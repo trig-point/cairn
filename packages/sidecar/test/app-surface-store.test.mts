@@ -58,7 +58,7 @@ void test("app state keeps ownership, event counters, and pending purges across 
   store.close();
   store = await openAppSurfaceStore(state);
   assert.equal(store.appendEvent(owner, "{}", later), 2);
-  assert.deepEqual(store.readEvents(owner, 1), { kind: "cursor_expired" });
+  assert.deepEqual(store.readEvents(owner, 1), { kind: "events", events: [{ eventId: 2, eventJson: "{}", createdAt: later }] });
   assert.deepEqual(store.countTurn(appId, 1, new Date(at)), { kind: "limit" });
   assert.deepEqual(store.countTurn(appId, 1, new Date(later)), { kind: "counted" });
   assert.equal(store.addDefinition({ ...definition, definitionVersion: 2, grantVersion: 2, updatedAt: later }, true, 1), true);

@@ -53,7 +53,7 @@ function readEvents(store: Store, owner: Owner, cursor: number) {
   if (page?.kind !== "events") return page?.kind ?? "not_found";
   return page.events.flatMap(({ eventId, eventJson, createdAt }) => {
     const event = schemas.event.parse(JSON.parse(eventJson));
-    if (event.type === "error" && event.code === "key_revoked" && event.turnId === undefined) return [];
+    if (event.type === "error" && event.code === "key_revoked") return [];
     return [{ eventId, conversationId: owner[2], createdAt, event, ...("turnId" in event ? { turnId: event.turnId } : {}) }];
   });
 }
@@ -146,7 +146,7 @@ export function createConversationHandler(options: ConversationOptions | undefin
       try {
         const page = readEvents(store, owner, cursor);
         if (typeof page === "string") finish();
-        else deliver(page.filter(({ event }) => event.type !== "error" || event.code !== "key_revoked"));
+        else deliver(page);
       } catch (error) {
         response.destroy(); report?.(`App event stream failed (${error instanceof Error ? error.name : "unknown"})`);
       }
@@ -159,7 +159,6 @@ export function createConversationHandler(options: ConversationOptions | undefin
     });
     const cancelHeartbeat = (settings.scheduleHeartbeat ?? scheduleHeartbeat)(() => {
       try {
-        store.sweepExpiredEvents(now());
         if (accessExpired() || store.readEvents(owner, cursor)?.kind !== "events") finish();
         else write(": heartbeat\n\n");
       } catch (error) {
@@ -198,7 +197,7 @@ export function createConversationHandler(options: ConversationOptions | undefin
         if (store.getKey(keyId)?.revokedAt !== null) return "invalid_api_key";
         if (accessExpired() || !store.deleteConversation(owner, "deleted", now().toISOString())) return "not_found";
         relay?.fence();
-        await relay?.purgePending(chat.workerNodeId);
+        await relay?.purge({ appId: owner[0], conversationId, workerNodeId: chat.workerNodeId });
         return success({ deleted: true, conversationId, purgeStatus: store.purgeNode(owner) === undefined ? "purged" : "purge_pending" });
       }
       if (method !== "POST") return "method_not_allowed";
@@ -219,11 +218,11 @@ export function createConversationHandler(options: ConversationOptions | undefin
         }
         if (questionId !== undefined && questionTurn !== undefined) {
           const parsed = schemas.questionAnswerRequest.safeParse(body.value); if (!parsed.success) return "validation_failed";
-          const result = await dispatch(relay, owner, { action: answerAction, payload: { conversationId: owner[2], turnId: questionTurn, questionId, response: parsed.data } });
+          const result = await dispatch(relay, owner, { action: answerAction, payload: { conversationId: owner[2], turnId: questionTurn, questionId, response: parsed.data } }, keyId);
           return typeof result === "string" ? result : success(result);
         }
         if (stopId === undefined) return "not_found";
-        const result = await dispatch(relay, owner, { action: stopAction, payload: { conversationId: owner[2], turnId: stopId } });
+        const result = await dispatch(relay, owner, { action: stopAction, payload: { conversationId: owner[2], turnId: stopId } }, keyId);
         return typeof result === "string" ? result : success({ stopped: true });
       }
     }
@@ -241,8 +240,9 @@ export function createConversationHandler(options: ConversationOptions | undefin
       if (saved?.kind === "replay") return success(schemas.toolResultResponse.parse(JSON.parse(saved.responseJson)));
       if (turnId === undefined) return "not_found";
       const context = await relayContext(options, owner); if (typeof context === "string") return context;
-      const result = await dispatch(context.relay, owner, { action: toolResultAction, payload: { conversationId: owner[2], turnId, callId, response: parsed.data } });
+      const result = await dispatch(context.relay, owner, { action: toolResultAction, payload: { conversationId: owner[2], turnId, callId, response: parsed.data } }, keyId);
       if (typeof result === "string") return result;
+      if (store.getKey(keyId)?.revokedAt !== null) return "invalid_api_key";
       const replay = { accepted: true, idempotent: true, endedTurn: "endedTurn" in result && result.endedTurn === true };
       const committed = store.recordIdempotency(...key, () => JSON.stringify(replay));
       return committed === null ? "not_found" : committed.kind === "conflict" ? "tool_result_conflict" : success(result);

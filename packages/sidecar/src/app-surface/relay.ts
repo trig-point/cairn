@@ -6,14 +6,17 @@ import { createStreamSecretRedactor } from "./auth.ts";
 import type { openAppSurfaceStore } from "./store.ts";
 type Store = Awaited<ReturnType<typeof openAppSurfaceStore>>;
 type Owner = Parameters<Store["getConversation"]>;
+type Purge = Pick<ReturnType<Store["pendingPurges"]>[number], "appId" | "workerNodeId" | "conversationId">;
 type Envelope = ReturnType<typeof schemas.eventEnvelope.parse>;
 type Active = { owner: Owner; nodeId: string; leg: object; turnId: string; generation: number; keyId?: string; failed?: true;
-  redact: ReturnType<typeof createStreamSecretRedactor>; grants: readonly string[] };
+  redact: ReturnType<typeof createStreamSecretRedactor>; grants: readonly string[];
+  stop?: { kind: "pending" } | { kind: "sending"; running: Promise<void> } };
 type Start = Extract<AppAgentRequest, { action: "app-agent.turn.start" }>;
 type Command = Exclude<AppAgentRequest, Start> | { action: Start["action"]; payload: Omit<Start["payload"], "definition" | "workerGeneration"> };
 const notFound = { outcome: "refused", refusal: "NOT_FOUND", message: "Corpus document unavailable" } as const;
 const sectionReply = (data: object): CorpusReadResult => ({ outcome: "answered", isError: false, text: JSON.stringify(data) });
 const [, , , stopAction, purgeAction] = APP_AGENT_ACTIONS;
+const purgeConcurrency = 4;
 function merge<Entry extends { path: string }>(entries: Map<string, Entry>, incoming: Entry[]) {
   for (const entry of incoming) if (!entries.has(entry.path)) entries.set(entry.path, entry);
 }
@@ -22,7 +25,10 @@ export function createAppAgentRelay(store: Store, uplink: ConnectorUplinkServer,
   const turns = new Map<string, Active>(), subscribers = new Set<(envelope: Envelope) => void>(); store.recoverTurns(new Date().toISOString());
   const streams = new Set<{ owner: Owner; keyId: string; close: (event?: Envelope) => void }>();
   const purges = new Map<string, { leg: object; running: Promise<void> }>();
-  function commit(active: Active, event: AppAgentEvent["event"]) {
+  let draining: Promise<void> | undefined;
+  const revoked = (keyId?: string) => keyId !== undefined && store.getKey(keyId)?.revokedAt !== null;
+  function commit(active: Active, event: AppAgentEvent["event"], fenceEvent = false) {
+    if (!fenceEvent && (active.stop !== undefined || revoked(active.keyId))) return;
     const createdAt = new Date().toISOString(), conversationId = active.owner[2], eventId = store.appendEvent(active.owner, JSON.stringify(event), createdAt, undefined,
       event.type === "turn_done" ? { turnId: active.turnId, status: event.reason } : undefined);
     if (event.type === "turn_done") turns.delete(conversationId);
@@ -37,42 +43,60 @@ export function createAppAgentRelay(store: Store, uplink: ConnectorUplinkServer,
   }
   function current(leg: object, frame: AppAgentEvent | AppAgentCorpus) {
     const active = turns.get(frame.conversationId);
-    return active?.leg === leg && !active.failed && active.nodeId === frame.nodeId && active.turnId === frame.turnId && active.generation === frame.workerGeneration ? active : undefined;
+    return active?.leg === leg && !active.failed && active.stop === undefined && !revoked(active.keyId) &&
+      active.nodeId === frame.nodeId && active.turnId === frame.turnId && active.generation === frame.workerGeneration ? active : undefined;
+  }
+  function stopFenced(active: Active) {
+    if (active.stop?.kind === "sending") return active.stop.running;
+    const { nodeId, turnId, owner } = active;
+    const running = app.stop(nodeId, owner[2], turnId).then(result => {
+      if ("code" in result) { onDiagnostic(result.code); return; }
+      commit(active, { type: "turn_done", turnId, reason: "stopped" }, true);
+    }).catch(onDiagnostic).finally(() => { active.stop = { kind: "pending" }; });
+    active.stop = { kind: "sending", running };
+    return running;
   }
   const app = {
     store,
     watchStream(owner: Owner, keyId: string, close: (event?: Envelope) => void) {
       const stream = { owner, keyId, close }; streams.add(stream); return () => streams.delete(stream);
     },
-    async purgePending(nodeId?: string) {
-      await Promise.all(store.pendingPurges(nodeId).map(async ({ conversationId, appId, workerNodeId }) => {
-        const route = (() => {
-          try {
-            return uplink.appAgentRoute(workerNodeId, purgeAction, budgetMs);
-          } catch (error) {
-            if (!(error instanceof Error && "code" in error && error.code === "worker_node_offline")) onDiagnostic(error);
-            return undefined;
-          }
-        })();
-        if (route === undefined) return;
+    async purge({ conversationId, appId, workerNodeId }: Purge): Promise<void> {
+      try {
+        const route = uplink.appAgentRoute(workerNodeId, purgeAction, budgetMs);
         const pending = purges.get(conversationId);
         if (pending?.leg === route.leg) return pending.running;
+        if (purges.size >= purgeConcurrency) return;
         const running = route.send({ action: purgeAction, payload: { conversationId } }).then(result => {
-          if ("accepted" in result) store.completePurge(appId, workerNodeId, conversationId, new Date().toISOString());
-          else onDiagnostic(result.code);
+          if ("code" in result) onDiagnostic(result.code);
+          else if (store.completePurge(appId, workerNodeId, conversationId, new Date().toISOString())) turns.delete(conversationId);
         }).catch(onDiagnostic).finally(() => {
           if (purges.get(conversationId)?.leg === route.leg) purges.delete(conversationId);
         });
         purges.set(conversationId, { leg: route.leg, running });
         return running;
-      }));
+      } catch (error) {
+        if (!(error instanceof Error && "code" in error && error.code === "worker_node_offline")) onDiagnostic(error);
+      }
+    },
+    async purgePending(nodeId?: string) {
+      if (draining !== undefined) return draining;
+      draining = (async () => {
+        for (const active of [...turns.values()]) {
+          if (active.stop !== undefined && (nodeId === undefined || active.nodeId === nodeId)) await stopFenced(active);
+        }
+        const queue = store.pendingPurges(nodeId);
+        for (let offset = 0; offset < queue.length; offset += purgeConcurrency) {
+          await Promise.all(queue.slice(offset, offset + purgeConcurrency).map(row => app.purge(row)));
+        }
+      })().finally(() => { draining = undefined; });
+      return draining;
     },
     fence() {
       const errors = new Map<string, Envelope>(), createdAt = new Date().toISOString();
       for (const stream of streams) {
-        const revoked = store.getKey(stream.keyId)?.revokedAt !== null;
         if (store.getConversation(...stream.owner) === null) stream.close();
-        else if (revoked) {
+        else if (revoked(stream.keyId)) {
           const conversationId = stream.owner[2];
           let envelope = errors.get(conversationId);
           if (envelope === undefined) {
@@ -83,15 +107,11 @@ export function createAppAgentRelay(store: Store, uplink: ConnectorUplinkServer,
           stream.close(envelope);
         }
       }
-      for (const [conversationId, active] of turns) {
+      for (const active of turns.values()) {
         const deleted = store.getConversation(...active.owner) === null;
-        if (!deleted && (active.keyId === undefined || store.getKey(active.keyId)?.revokedAt === null)) continue;
-        turns.delete(conversationId);
-        if (!deleted) {
-          commit(active, { type: "error", code: "key_revoked", message: "Key revoked", turnId: active.turnId });
-          commit(active, { type: "turn_done", turnId: active.turnId, reason: "stopped" });
-        }
-        void app.stop(active.nodeId, conversationId, active.turnId).catch(onDiagnostic);
+        if (active.stop !== undefined || (!deleted && !revoked(active.keyId))) continue;
+        if (!deleted) commit(active, { type: "error", code: "key_revoked", message: "Key revoked", turnId: active.turnId }, true);
+        void stopFenced(active);
       }
     },
     async stop(nodeId: string, conversationId: string, turnId?: string) {
@@ -99,6 +119,7 @@ export function createAppAgentRelay(store: Store, uplink: ConnectorUplinkServer,
     },
     subscribe(subscriber: (envelope: Envelope) => void) { subscribers.add(subscriber); return () => subscribers.delete(subscriber); },
     async dispatch(owner: Owner, command: Command, keyId?: string) {
+      if (revoked(keyId)) throw appAgentRefusal(401, "invalid_api_key");
       const chat = store.getConversation(...owner), nodeId = chat?.workerNodeId ?? (command.action === "app-agent.purge" ? store.purgeNode(owner) : undefined);
       if (nodeId === undefined || command.payload.conversationId !== owner[2]) throw appAgentRefusal(404, "not_found");
       const route = uplink.appAgentRoute(nodeId, command.action, budgetMs);

@@ -3,10 +3,12 @@ import { readFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from "jose";
 import { APP_KEY_PREFIX, APP_SURFACE_SCHEMAS as schemas } from "@cairn/contract/app-surface";
 import { APP_SETTINGS_SCHEMAS } from "@cairn/contract/config";
+import { APP_SURFACE_SQLITE_SUFFIX } from "@cairn/contract/host-state-list";
 import { CONNECTOR_PROTOCOL_VERSION, parseSidecarFrame, type AppAgentEvent, type AppAgentResult } from "@cairn/contract/fleet";
 import { withSharedPowerShell } from "@cairn/host-service";
 import { mintAppKey } from "../src/app-surface/auth.ts";
@@ -25,7 +27,7 @@ const base = "/api/app/v1/conversations", worker = { nodeId: "worker", secret: "
 const settings = "/api/settings/app-surface", operator = `operator@${ACCESS_TEAM_DOMAIN}`;
 const owner = schemas.appUserId.parse(valid.appUserId?.[0]);
 const activeFlags = schemas.capabilities.parse(valid.capabilities?.[0]).capabilities;
-async function fixture(context: TestContext) {
+async function fixture(context: TestContext, appTurns = definition.limits.maxConcurrentTurns) {
   const directory = await mkdtemp(join(tmpdir(), "cairn-app-conversations-")), fleet = join(directory, "private", "fleet"), release: Array<() => void | Promise<void>> = [];
   context.after(async () => {
     try { for (const close of release.reverse()) await close(); }
@@ -38,14 +40,15 @@ async function fixture(context: TestContext) {
     const credential = mintAppKey(store, appId, "test", now); assert.ok(credential);
     return { authorization: `Bearer ${credential.key}` };
   };
-  const key = seed(definition.appId), otherKey = seed("another-app", 2), thirdKey = seed(thirdApp);
+  const key = seed(definition.appId, appTurns), otherKey = seed("another-app", 2), thirdKey = seed(thirdApp);
   const memory = memoryUplink(secret => secret === worker.secret ? worker.nodeId : undefined);
   const uplink = await startUplink(close => release.push(close), {
     bindHost: "127.0.0.1", port: 0, verifier: new StaticMachineRegistry([worker]), helloTimeoutMs: TEST_HANG_CEILING_MILLISECONDS, transportFactory: memory.transportFactory,
   });
   const authority = new MachineAuthorityRegistry({ sendOnControlLeg: (nodeId, frame) => uplink.sendOnControlLeg(nodeId, frame) });
   uplink.useAuthority(authority); authority.bindDispatcher(uplink.actionDispatcher as unknown as AuthorityDispatcherPort);
-  let relay: ReturnType<typeof createAppAgentRelay> | undefined, refuseStart = false, refusePurge = false;
+  let relay: ReturnType<typeof createAppAgentRelay> | undefined, refuseStart = false, refusePurge = false, refuseStop = false;
+  let pendingPurgeReplies = 0, peakPurgeReplies = 0;
   const openRelay = () => Promise.resolve(relay ??= createAppAgentRelay(store, uplink, undefined, TEST_HANG_CEILING_MILLISECONDS, error => reports.push(String(error))));
   let replay: Promise<void> | undefined, replayAfterReconnect = false;
   release.push(authority.onFenceAcknowledged(nodeId => {
@@ -83,18 +86,24 @@ async function fixture(context: TestContext) {
         }
       }
       if (frame.action === "app-agent.question.answer") result = schemas.questionAnswerResponse.parse(valid.questionAnswerResponse?.[0]);
-      if (frame.action === "app-agent.stop" && frame.payload.turnId) {
-        stops.push(frame.payload.turnId); emit({ type: "turn_done", turnId: frame.payload.turnId, reason: "stopped" });
-      }
-      if (frame.action === "app-agent.purge") result = purgeReply(frame.payload.conversationId);
-      send({ type: "connector.action.reply", requestId: frame.requestId, action: frame.action, outcome: "ok", result });
+      if (frame.action === "app-agent.stop" && frame.payload.turnId) result = stopReply(frame.payload.turnId);
+      const reply = (result: AppAgentResult) => send({ type: "connector.action.reply", requestId: frame.requestId, action: frame.action, outcome: "ok", result });
+      if (frame.action === "app-agent.purge") return purgeReply(frame.payload.conversationId, reply);
+      reply(result);
     });
     send({ type: "connector.hello", protocolVersion: CONNECTOR_PROTOCOL_VERSION, forkCommit: "8504e5cf", daemonProtocolVersion: 20, ...(appAgent ? { appAgent: true } : {}) });
     send({ type: "connector.feed.status", status: "feed-available" });
   };
-  const purgeReply = (conversationId: string): AppAgentResult => {
+  const stopReply = (turnId: string): AppAgentResult => {
+    stops.push(turnId);
+    if (refuseStop) return { code: "internal_error" };
+    emit({ type: "turn_done", turnId, reason: "stopped" });
+    return { accepted: true };
+  };
+  const purgeReply = (conversationId: string, reply: (result: AppAgentResult) => void) => {
     purges.push(conversationId);
-    return refusePurge ? { code: "internal_error" } : { accepted: true };
+    peakPurgeReplies = Math.max(peakPurgeReplies, ++pendingPurgeReplies);
+    queueMicrotask(() => { pendingPurgeReplies--; reply(refusePurge ? { code: "internal_error" } : { accepted: true }); });
   };
   const audienceTag = "abcd".repeat(16), pair = await generateKeyPair("RS256", { extractable: true });
   const assertion = await new SignJWT({ type: "app", common_name: "test" }).setIssuer(`https://${ACCESS_TEAM_DOMAIN}`)
@@ -123,8 +132,11 @@ async function fixture(context: TestContext) {
       });
   };
   return { start, get store() { return store; }, refuseStart: (refuse: boolean) => { refuseStart = refuse; },
-    reopenStore: async () => { relay = undefined; store.close(); store = await openAppSurfaceStore(fleet); }, get relayOpened() { return relay !== undefined; },
+    reopenStore: async (beforeOpen?: (path: string) => void) => {
+      relay = undefined; store.close(); beforeOpen?.(fleet + APP_SURFACE_SQLITE_SUFFIX); store = await openAppSurfaceStore(fleet);
+    }, get relayOpened() { return relay !== undefined; },
     otherKey, thirdKey, thirdApp, reports, connect, startPayloads, emit, stops, purges, get replay() { return replay; },
+    openRelay, get peakPurgeReplies() { return peakPurgeReplies; }, refuseStop: (value: boolean) => { refuseStop = value; },
     refusePurge: (value: boolean) => { refusePurge = value; },
     disconnect: () => { replayAfterReconnect = true; peer.close(1000, "fixture offline"); },
     tick: () => { for (const run of heartbeats) run(); },
@@ -164,24 +176,51 @@ await withSharedPowerShell(async () => {
     context.after(() => replacementReader.cancel());
     const old = world.store.listKeys(definition.appId).find(key => key.label === "test");
     assert.ok(old);
+    world.refuseStop(true);
     assert.equal((await call(keys + "/" + old.keyId, undefined, {}, undefined, "DELETE")).status, 200);
     assert.deepEqual(world.stops, [turnId]);
     const data = (await stream.text()).split("\n").find(line => line.startsWith("data: "));
     assert.ok(data);
     const error = schemas.eventEnvelope.parse(JSON.parse(data.slice(6))).event;
     assert.deepEqual(error, { type: "error", code: "key_revoked", message: "Key revoked" });
+    const replay = async () => schemas.eventsResponse.parse(await (await call(events, undefined, replacement)).json()).events;
+    world.emit({ type: "status", state: "working" });
+    assert.equal(schemas.conversation.parse(await (await call(chat, undefined, replacement)).json()).activeTurnId, turnId);
+    assert.deepEqual(await replay(), []);
+    world.refuseStop(false);
+    await (await world.openRelay()).purgePending(worker.nodeId);
+    assert.deepEqual(world.stops, [turnId, turnId]);
     assert.match(new TextDecoder().decode((await replacementReader.read()).value), /^id: \d+\nevent: turn_done\n/u);
+    assert.deepEqual((await replay()).map(({ event }) => event.type), ["turn_done"]);
     await expectError(await call(events), 401, "invalid_api_key");
     await expectError(await call(events + "?stream=1"), 401, "invalid_api_key");
     assert.ok(world.store.listKeys(definition.appId).find(key => key.keyId === old.keyId)?.revokedAt);
     assert.equal(schemas.conversation.parse(await (await call(chat, undefined, replacement)).json()).lastTurn?.status, "stopped");
   });
+  await test("revocation between request admission and dispatch refuses a new turn and late events", async context => {
+    const world = await fixture(context, 2), call = await world.start();
+    world.connect(true);
+    const chat = await createChat(call), second = await createChat(call), relay = await world.openRelay(), appId = definition.appId;
+    const dispatch = relay.dispatch.bind(relay), key = world.store.listKeys(appId)[0]!;
+    assert.equal((await call(chat + "/turns", request)).status, 202);
+    context.mock.method(relay, "dispatch", (...args: Parameters<typeof dispatch>) => {
+      assert.ok(world.store.revokeKey(appId, key.keyId, world.now.toISOString()));
+      world.emit({ type: "status", state: "working" });
+      return dispatch(...args);
+    });
+    await expectError(await call(second + "/turns", request), 401, "invalid_api_key");
+    assert.equal(world.startPayloads.length, 1);
+    assert.deepEqual(world.store.readEvents([appId, owner, chat.slice(base.length + 1)], 0), { kind: "events", events: [] });
+  });
   await test("narrowing corpus access fences warm chats and advances the effective grant version", async context => {
     const world = await fixture(context), call = await world.start(), appId = definition.appId;
     const sections = settings + "/sections/notes", apps = settings + "/apps/" + appId;
     world.connect(true);
-    assert.equal((await call(sections, { name: "Notes", allowedPrefixes: ["docs"] }, {}, undefined, "PUT")).status, 200);
+    const scope = { name: "Notes", allowedPrefixes: ["docs"], includedPaths: ["private/note.md"], excludedPrefixes: ["private"] };
+    assert.equal((await call(sections, scope, {}, undefined, "PUT")).status, 200);
     const chat = await createChat(call), events = chat + "/events", conversationId = chat.slice(base.length + 1);
+    assert.equal((await call(sections, { ...scope, name: "Renamed notes" }, {}, undefined, "PUT")).status, 200);
+    assert.equal((await call(chat)).status, 200);
     const turn = schemas.createTurnResponse.parse(await (await call(chat + "/turns", request)).json());
     const stream = await call(events + "?stream=1"); assert.equal(stream.status, 200);
     world.refusePurge(true);
@@ -201,10 +240,15 @@ await withSharedPowerShell(async () => {
   await test("protected prefix additions and clearing fence persisted grants", async context => {
     const world = await fixture(context), call = await world.start(), appId = definition.appId;
     world.connect(true);
-    world.store.syncProtectedPrefixes(["restricted"], new Date().toISOString());
     const first = await createChat(call);
-    await world.reopenStore();
+    await world.reopenStore(path => {
+      const db = new DatabaseSync(path);
+      try { db.exec("DROP TABLE corpus_protection; ALTER TABLE event_sequences DROP COLUMN sweptThrough; PRAGMA user_version = 3"); }
+      finally { db.close(); }
+    });
     const reopened = await world.start();
+    world.store.syncProtectedPrefixes(["restricted"], new Date().toISOString());
+    assert.equal((await reopened(first)).status, 200);
     world.store.syncProtectedPrefixes(["restricted", "staff"], new Date().toISOString());
     await expectError(await reopened(first), 404, "not_found");
     const second = await createChat(reopened), grantVersion = world.store.getDefinition(appId)?.grantVersion;
@@ -220,6 +264,7 @@ await withSharedPowerShell(async () => {
     const conversationId = deleted.slice(base.length + 1), conversationSettings = settings + "/conversations";
     const { turnId } = schemas.createTurnResponse.parse(await (await call(deleted + "/turns", request)).json());
     assert.match(await (await call(conversationSettings)).text(), new RegExp(turnId, "u"));
+    assert.equal((await call(`${conversationSettings}/${conversationId}/stop`, {}, { origin: "https://wrong.example" })).status, 403);
     assert.equal((await call(`${conversationSettings}/${conversationId}/stop`, {})).status, 200);
     assert.deepEqual(world.stops, [turnId]);
     const remove = (path: string, headers?: Record<string, string>) => call(path, undefined, headers, undefined, "DELETE");
@@ -227,6 +272,8 @@ await withSharedPowerShell(async () => {
     await expectError(await remove(deleted, { "x-harborwall-app-user-id": "other-user" }), 404, "not_found");
     world.disconnect();
     assert.deepEqual(await (await remove(deleted)).json(), { deleted: true, conversationId, purgeStatus: "purge_pending" });
+    assert.equal((await call(conversationSettings + "/purge", { appId }, { origin: "https://wrong.example" })).status, 403);
+    assert.equal((await call(conversationSettings + "/purge", { appId, appUserID: "purge-user" })).status, 400);
     assert.equal((await call(conversationSettings + "/purge", { appId, appUserId: "purge-user" })).status, 200);
     assert.equal((await remove(settings + "/apps/another-app")).status, 200);
     await expectError(await call(deleted + "/events"), 404, "not_found");
@@ -236,9 +283,26 @@ await withSharedPowerShell(async () => {
     assert.deepEqual(world.store.pendingPurges("wrong-node"), []);
     world.refusePurge(true); world.connect(true); assert.ok(world.replay); await world.replay;
     assert.equal(world.store.pendingPurges(worker.nodeId).length, 3);
-    world.refusePurge(false); world.connect(true); await world.replay;
+    world.refusePurge(false); await (await world.openRelay()).purgePending(worker.nodeId);
     const ids = [deleted, purged, appDeleted].map(path => path.slice(base.length + 1)).sort();
     assert.deepEqual(world.purges.slice(-3).sort(), ids);
+    assert.deepEqual(world.store.pendingPurges(worker.nodeId), []);
+  });
+  await test("an owning connector drains a backlog in bounded batches while DELETE purges only its target", async context => {
+    const world = await fixture(context), call = await world.start();
+    world.connect(true);
+    const chat = await createChat(call), appId = definition.appId, conversationId = chat.slice(base.length + 1);
+    const row = world.store.getConversation(appId, owner, conversationId)!;
+    for (let index = 0; index < 70; index++) {
+      const id = `pending-${index}`;
+      assert.ok(world.store.addConversation({ ...row, conversationId: id }));
+      assert.ok(world.store.deleteConversation([appId, owner, id], "deleted", world.now.toISOString()));
+    }
+    assert.equal(schemas.deleteConversationResponse.parse(await (await call(chat, undefined, {}, undefined, "DELETE")).json()).purgeStatus, "purged");
+    assert.deepEqual(world.purges, [conversationId]);
+    const relay = await world.openRelay();
+    await relay.purgePending(worker.nodeId);
+    assert.ok(world.peakPurgeReplies <= 4, `Peak purge fan-out: ${world.peakPurgeReplies}`);
     assert.deepEqual(world.store.pendingPurges(worker.nodeId), []);
   });
   await test("event retention expires old cursors without recycling event IDs", async context => {
@@ -249,9 +313,15 @@ await withSharedPowerShell(async () => {
     const beforeClockReset = world.store.appendEvent([...owned], event, world.now.toISOString()); assert.ok(beforeClockReset);
     world.advanceHour(-2);
     const oldId = world.store.appendEvent([...owned], event, world.now.toISOString()); assert.ok(oldId);
+    const idle = (await call(path + "?stream=1&afterEventId=" + oldId)).body!.getReader();
+    context.after(() => idle.cancel());
     world.advanceHour(25);
-    await expectError(await call(path + "?afterEventId=" + oldId), 410, "cursor_expired");
     await expectError(await call(path, undefined, { "last-event-id": String(beforeClockReset), accept: "text/event-stream" }), 410, "cursor_expired");
+    assert.deepEqual(await (await call(path + "?afterEventId=" + oldId)).json(), { events: [] });
+    const sweep = context.mock.method(world.store, "sweepExpiredEvents", world.store.sweepExpiredEvents.bind(world.store));
+    world.tick(); world.tick();
+    assert.match(new TextDecoder().decode((await idle.read()).value), /^: heartbeat\n\n/u);
+    assert.equal(sweep.mock.callCount(), 0);
     const nextId = world.store.appendEvent([...owned], event, world.now.toISOString());
     assert.ok(nextId !== null && nextId > oldId);
     assert.deepEqual(schemas.eventsResponse.parse(await (await call(path)).json()).events.map(entry => entry.eventId), [beforeClockReset, nextId]);

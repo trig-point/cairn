@@ -417,7 +417,7 @@ await withSharedPowerShell(async () => {
     const app = http(handle.address.port, { ...world.appHeaders, ...bearer(key) });
     const read = APP_SURFACE_SCHEMAS.capabilities.parse(await (await app(capabilities)).json());
     assert.equal(read.limits.maxBodyBytes, APP_SETTINGS_SCHEMAS.maxBodyBytes);
-    assert.deepEqual(read.capabilities, { agent: true, questions: true, toolCallbacks: true, stop: true, resume: true, images: false, corpus: true });
+    assert.deepEqual(read.capabilities, { agent: false, questions: false, toolCallbacks: false, stop: false, resume: false, images: false, corpus: true });
     assert.equal((await app(corpus + "/search", "POST", { query: "note", scope: { allowedPrefixes: ["private"] } },
       { "content-type": "application/json; charset=utf-8" })).status, 200);
     assert.deepEqual(await (await app(corpus + "/list?limit=1")).json(), { docs: [doc] });

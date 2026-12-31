@@ -41,6 +41,7 @@ function appPeer(request: IncomingMessage, transport: AppTransport) {
 }
 function createAppSurfaceHandler(options: AppSurfaceOptions, access: AccessAssertionVerifier | undefined) {
   const conversationRoutesMounted = options.mountConversationRoutes ?? true;
+  const conversationAvailable = conversationRoutesMounted && options.conversations !== undefined;
   const conversations = createConversationHandler(options.conversations, options.report);
   let auth: ReturnType<typeof createAppAuth> | undefined;
   const handler = (transport: AppTransport) => (request: IncomingMessage, response: ServerResponse, target: AppRequestTarget) => {
@@ -78,8 +79,8 @@ function createAppSurfaceHandler(options: AppSurfaceOptions, access: AccessAsser
       if (query !== "") return appError(response, "validation_failed");
       return appReply(response, 200, {
         contractVersion: VERSION, appId, definitionVersion: definition.definitionVersion, sourceHash: definition.sourceHash,
-        capabilities: { agent: conversationRoutesMounted, questions: conversationRoutesMounted, toolCallbacks: conversationRoutesMounted,
-          stop: conversationRoutesMounted, resume: conversationRoutesMounted, images: false, corpus: corpusGrants.length > 0 },
+        capabilities: { agent: conversationAvailable, questions: conversationAvailable, toolCallbacks: conversationAvailable,
+          stop: conversationAvailable, resume: conversationAvailable, images: false, corpus: corpusGrants.length > 0 },
         limits: schemas.capabilities.shape.limits.strip().parse({ ...limits, maxBodyBytes }),
       });
     }
@@ -244,6 +245,7 @@ function createAppSettingsHandler({ loadStore, report, conversations }: AppSurfa
 }
 function purgeTarget(body: unknown) {
   if (body === null || typeof body !== "object" || !("appId" in body) || typeof body.appId !== "string" || !resourceId.test(body.appId)) return;
+  if (Object.keys(body).some(key => key !== "appId" && key !== "appUserId")) return;
   const appUserId = "appUserId" in body && typeof body.appUserId === "string" ? appUserIdHeader(body.appUserId) : null;
   if ("appUserId" in body && appUserId === null) return;
   return [body.appId, appUserId] as const;

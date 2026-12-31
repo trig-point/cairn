@@ -2831,12 +2831,8 @@ async function composeStartedSidecar(
     void openAppAgentRelay().then(relay => relay?.purgePending(nodeId)).catch(diagnostics);
   };
   const stopAppPurgeReplay = machineAuthority.onFenceAcknowledged(replayAppPurges);
-  let nextAppEventSweep = 0;
   const sweepAppEvents = () => {
-    const now = Date.now();
-    if (shuttingDown || now < nextAppEventSweep) return;
-    nextAppEventSweep = now + 60 * 60_000;
-    void loadStore().then(store => store.sweepExpiredEvents(new Date(now))).catch(diagnostics);
+    if (!shuttingDown) void loadStore().then(store => store.sweepExpiredEvents(new Date())).catch(diagnostics);
   };
   const closeAppStore = () => appStore?.then(store => store.close(), (error: unknown) => diagnostics(error instanceof Error ? error.name : typeof error));
   try {
@@ -2964,6 +2960,7 @@ async function composeStartedSidecar(
     recoverLaneReservations(); });
   const loadTimer = startAfterOpen(() => setInterval(() => {
     sweepAppEvents();
+    replayAppPurges();
     recoverLaneReservations();
     updates.checkMove();
     lastHostLoad = hostLoad();
