@@ -1386,8 +1386,7 @@ export async function deploy({ go, paths, digest, receipt, left, step, updateFac
   }
   requireInstallResult(install, receipt, () => releaseRefusedTarget(io, releaseDir, receipt, left, () => releaseInUse(releaseDir, { ...releasePaths(io, paths), rollbackSha: go.rollback.sha })));
   step("start-tasks");
-  const phaseGo = held ? { ...go, expectedTasks: go.expectedTasks.filter((name) => name !== NOTIFY_TASK) } : go;
-  const started = await startAndCheck(updateTaskIo({ paths, digest, recoverable }, io), phaseGo, checked, cairnTasks(phaseGo), go.target.sha, left(START_TASKS_MS), false, [], checkStarts, held, held ? [NOTIFY_TASK] : []);
+  const started = await startCandidate(updateTaskIo({ paths, digest, recoverable }, io), go, checked, cairnTasks(go), go.target.sha, left(START_TASKS_MS), held, checkStarts);
   receipt.tasks = started.tasks;
   receipt.served = started.served;
   if (started.problem !== undefined) throw new Error(started.problem);
@@ -1453,6 +1452,11 @@ function writeStopped({ go, paths, digest }: Run, now: number): void {
   replaceFile(stoppedFile(paths, digest), JSON.stringify(stopped));
 }
 
+function startCandidate(io: DeployIo, go: Pick<Go, "expectedTasks">, checked: Pick<Checked, "configPath">, start: string[], sha: string, timeoutMs: number, held: boolean, firstServing?: () => void) {
+  const phaseTasks = (names: string[]) => held ? names.filter((name) => name !== NOTIFY_TASK) : names;
+  return startAndCheck(io, { expectedTasks: phaseTasks(go.expectedTasks) }, checked, phaseTasks(start), sha, timeoutMs, false, [], firstServing, held, held ? [NOTIFY_TASK] : []);
+}
+
 /** Starts `start`, then requires `sha` served healthy and after that every expected task Running, before the time is up. */
 async function startAndCheck(io: DeployIo, go: Pick<Go, "expectedTasks">, checked: Pick<Checked, "configPath">, start: string[], sha: string, timeoutMs: number, partialStop = false, keepRunning: readonly string[] = [], firstServing?: () => void, heldOk = false, extraTasks: readonly string[] = []) {
   const began = io.now();
@@ -1467,6 +1471,7 @@ async function startAndCheck(io: DeployIo, go: Pick<Go, "expectedTasks">, checke
   let skipped = partialStop ? (first.skipped as string[]).filter((name) => !keepRunning.includes(name)) : [];
   const taskLimit = Math.min(timeoutMs, TASKS_RUNNING_MS);
   let tasks: Record<string, string> | undefined;
+  const holdProblem = () => heldOk && tasks?.[NOTIFY_TASK] === "Running" ? "cairn.notify is Running while the host is held" : undefined;
   for (;;) {
     const served = await io.loopbackRead(checked.configPath, remaining(LOOPBACK_READ_MS));
     const healthy = servedMatches(served, sha, heldOk);
@@ -1475,7 +1480,6 @@ async function startAndCheck(io: DeployIo, go: Pick<Go, "expectedTasks">, checke
     if (healthy || skipped.length > 0 || missing().length > 0) {
       tasks = (await io.powershell(TASK_STATES_SCRIPT, { CAIRN_RUNNER_TASKS: [...new Set([...go.expectedTasks, ...extraTasks])].join(",") }, remaining())).tasks as Record<string, string>;
     }
-    if (heldOk && tasks?.[NOTIFY_TASK] === "Running") return { tasks, served, problem: "cairn.notify is Running while the host is held" };
     const notRunning = missing(), spent = io.now() - began;
     // A task can still say Running while the failed stop is taking effect.
     const retry = skipped.filter((name) => tasks?.[name] === "Ready");
@@ -1483,7 +1487,7 @@ async function startAndCheck(io: DeployIo, go: Pick<Go, "expectedTasks">, checke
       const retried = await startTasks(retry, remaining(taskLimit - spent));
       skipped = [...skipped.filter((name) => !retry.includes(name)), ...retried.skipped as string[]];
     }
-    if (healthy && notRunning.length === 0 && (skipped.length === 0 || spent >= taskLimit)) return { tasks, served, problem: undefined };
+    if (healthy && notRunning.length === 0 && (skipped.length === 0 || spent >= taskLimit)) return { tasks, served, problem: holdProblem() };
     if (notRunning.length > 0 && spent >= taskLimit) return { tasks, served, problem: `tasks not Running: ${notRunning.join(",")}` };
     if (spent >= timeoutMs) return { tasks, served, problem: "served stamp or health is wrong" };
     await io.pause(remaining(spent < taskLimit ? Math.min(SERVED_RETRY_MS, taskLimit - spent) : SERVED_RETRY_MS));
@@ -1768,9 +1772,7 @@ async function restoreForRollback(run: WayBack, checked: Pick<Checked, "configPa
     if (changedNothing(run, error, releaseDir, backup, io)) {
       step("rollback-refused-restart");
       try {
-        const expectedTasks = fromHold ? go.expectedTasks.filter((name) => name !== NOTIFY_TASK) : go.expectedTasks;
-        const start = fromHold ? stopped.filter((name) => name !== NOTIFY_TASK) : stopped;
-        const started = await startAndCheck(tasksIo, { expectedTasks }, checked, start, go.target.sha, budget(START_TASKS_MS), false, [], undefined, fromHold, fromHold ? [NOTIFY_TASK] : []);
+        const started = await startCandidate(tasksIo, go, checked, stopped, go.target.sha, budget(START_TASKS_MS), fromHold);
         receipt.rollbackRestart = { ...started, healthy: started.problem === undefined };
         // The new release stays, so no sign-in may try that restore again.
         if (started.problem === undefined) rmSync(join(backup, RESTORE_PLAN_FILE), { force: true });
