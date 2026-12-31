@@ -25,13 +25,15 @@ type StepContext = Omit<GatewayStopContext, "adapter"> & Readonly<{
   operations: ConfigWriteOperations;
   /** Reads the authoritative, durable host entry when the source is a member. */
   readHostStarted?: () => Promise<HostRecordEntry>;
+  /** Reads from the source Docker check or the host's confirmed journal for this move. */
+  readSourceDisposition?: (entry: HostRecordEntry) => Promise<SourceDisposition | undefined>;
 }>;
 
-/** The host supplies this after removal has answered or after saving and confirming the removal debt. */
+/** Produced by a source check or a durable read on the authoritative host. */
 type SourceDisposition = Readonly<{ entry: HostRecordEntry }> &
   (Readonly<{ kind: "removed" }> | Readonly<{ kind: "owed"; journal: ProgramRun }>);
 
-export function gatewayMoveDockerSteps({ entry, environment: supplied, dockerHost, dockerAt, operations, readHostStarted, ...context }: StepContext) {
+export function gatewayMoveDockerSteps({ entry, environment: supplied, dockerHost, dockerAt, operations, readHostStarted, readSourceDisposition, ...context }: StepContext) {
   const environment = withSystemHome(supplied);
   const move = { role: "gateways", number: entry.number, recordAt: entry.at, dockerHost } as const;
   const site = { environment, move, operations };
@@ -55,19 +57,32 @@ export function gatewayMoveDockerSteps({ entry, environment: supplied, dockerHos
 
   function runFor(record: InstallRecord, opened: Pick<OpenedRecord, "paths" | "clock" | "progress">, moved = false) {
     const resources = record.movedGateways?.find(saved => saved.dockerHost === (dockerHost ?? undefined))?.resources;
-    const gateway = moved ? resources && { resources, publicCaPath: teamClaudeCaPath(opened.paths.cairnState) } : record.modelGateway;
+    const gateway = moved && resources !== undefined ? { resources, publicCaPath: teamClaudeCaPath(opened.paths.cairnState) } : record.modelGateway;
     if (gateway === undefined) throw new Error("No install record for the gateways on this Docker endpoint.");
     return { ...stopRun({ ...context, environment, adapter: adapter() }, { ...opened, gateway }, { count: 0 }), byId: true as const };
+  }
+
+  async function requireSourceCommitted(): Promise<HostRecordEntry> {
+    const local = await requirePhase("old", "open", "started", "done");
+    const authority = local.outcome === "open" ? await readHostStarted?.() : local;
+    if (authority === undefined || !isSameMove(authority, entry) || (authority.outcome !== "started" && authority.outcome !== "done")) {
+      throw new Error("Source removal requires a durably started move.");
+    }
+    return authority;
   }
 
   return {
     holdSource: () => lock(async (opened) => {
       await requirePhase("old", "open");
       const saved = await read();
-      const save = (held: readonly HeldGateway[]) => saveGatewayMoveState(site, { ...saved, held: held.map(item => {
-        const original = saved?.held?.find(prior => prior.id === item.id)?.wasDown;
-        return original === undefined ? item : { ...item, wasDown: original };
-      }) });
+      let originalHeld = saved?.held;
+      const save = (held: readonly HeldGateway[]) => {
+        originalHeld ??= held;
+        return saveGatewayMoveState(site, { ...saved, held: held.map(item => {
+          const original = originalHeld?.find(prior => prior.id === item.id)?.wasDown;
+          return original === undefined ? item : { ...item, wasDown: original };
+        }) });
+      };
       const result = await stopGatewaysForMove(runFor(opened.record, opened), save, saved?.held);
       if (result.problems.length > 0) throw new Error(result.problems.join(" "));
       await save(result.held);
@@ -87,20 +102,24 @@ export function gatewayMoveDockerSteps({ entry, environment: supplied, dockerHos
       const problems: string[] = [];
       const record = await readInstallRecord(paths.recordPath, problems);
       if (problems.length > 0) throw new Error(problems.join(" "));
-      const refusals = await releaseGateways(runFor(record, { paths, clock: context.clock ?? admissionClock,
+      const released = await releaseGateways(runFor(record, { paths, clock: context.clock ?? admissionClock,
         progress: context.progress ?? bindInstallProgress() }), saved.held);
-      if (refusals.length > 0) throw new Error(refusals.join(" "));
+      for (const name of released.gone) context.print(`${name} is gone.`);
+      if (released.problems.length > 0) throw new Error(released.problems.join(" "));
       await clearGatewayMoveState(site);
     },
     removeSource: (alsoRemove?: readonly string[]) => lock(async (opened) => {
-      const local = await requirePhase("old", "open", "started", "done");
-      const authority = local.outcome === "open" ? await readHostStarted?.() : local;
-      if (authority === undefined || !isSameMove(authority, entry) || !["started", "done"].includes(authority.outcome)) {
-        throw new Error("Source removal requires a durably started move.");
-      }
+      await requireSourceCommitted();
       const held = (await read())?.held;
       if (held === undefined) throw new Error("The durable source hold is missing.");
       return removeHeldGateways(runFor(opened.record, opened, true), held, alsoRemove);
+    }),
+    readSourceRemoval: () => lock(async (opened): Promise<SourceDisposition | undefined> => {
+      const committed = await requireSourceCommitted();
+      const held = (await read())?.held;
+      if (held === undefined) return undefined;
+      const { present } = await readStillStopped(runFor(opened.record, opened, true), held, "Source removal is unverified.");
+      return present.some(({ entry: item }) => item.created) ? undefined : { kind: "removed", entry: committed };
     }),
     unpack: <Result>(inputs: Omit<UnpackGatewayInputs, "adapter" | "save" | "leftovers">, unpackGateway: (input: UnpackGatewayInputs) => Promise<Result>) => lock(async () => {
       await requirePhase("new", "open");
@@ -112,8 +131,8 @@ export function gatewayMoveDockerSteps({ entry, environment: supplied, dockerHos
     stage: (plans: readonly GatewayMovePlannedContainer[]) => lock(async () => {
       await requirePhase("new", "open");
       const saved = await read();
-      if (saved?.unpacked === undefined) throw new Error("The durable destination unpack is missing.");
-      return stageGatewayContainers(adapter(), plans, saved.containers ?? [], containers => saveGatewayMoveState(site, { ...saved, containers }));
+      if (saved?.unpacked?.complete !== true) throw new Error("The durable destination unpack is incomplete.");
+      return stageGatewayContainers(adapter(), plans, saved.unpacked, saved.containers ?? [], containers => saveGatewayMoveState(site, { ...saved, containers }));
     }),
     undoDestination: () => lock(async () => {
       await requirePhase("new", "open", "went-back");
@@ -125,18 +144,20 @@ export function gatewayMoveDockerSteps({ entry, environment: supplied, dockerHos
       if (stays.length > 0) throw new Error(stays.map(({ message }) => message).join(" "));
       await clearGatewayMoveState(site);
     }),
-    startDestination: <Result>(source: SourceDisposition, start: (docker: ModelGatewayDockerAdapter) => Promise<Result>) => lock(async () => {
+    startDestination: <Result>(start: (docker: ModelGatewayDockerAdapter) => Promise<Result>) => lock(async () => {
       await requirePhase("new", "started", "done");
-      if (!isSameMove(source.entry, entry) || (source.kind === "owed" &&
-        (source.journal.direction !== "forward" || !journalMatchesMove(source.journal, entry) || !roleMoveStarted(source.journal) || source.journal.summary?.oldCopyKept !== true))) {
+      const source = await readSourceDisposition?.(entry);
+      if (source === undefined || !isSameMove(source.entry, entry) || (source.entry.outcome !== "started" && source.entry.outcome !== "done") ||
+        (source.kind === "owed" && (source.journal.recordAt !== entry.at ||
+        source.journal.direction !== "forward" || !journalMatchesMove(source.journal, entry) || !roleMoveStarted(source.journal) || source.journal.summary?.oldCopyKept !== true))) {
         throw new Error("Source removal has neither been verified nor recorded as owed.");
       }
       return start(adapter());
     }),
     clearCompleted: (side: "old" | "new") => lock(async (opened) => {
       await requirePhase(side, "done");
-      const held = side === "old" ? (await read())?.held : undefined;
-      if (held !== undefined && (await readStillStopped(runFor(opened.record, opened, true), held, "Recovery state stays.")).present.length > 0) {
+      const held = side === "old" ? (await read())?.held?.filter(item => item.created) : undefined;
+      if (held !== undefined && held.length > 0 && (await readStillStopped(runFor(opened.record, opened, true), held, "Recovery state stays.")).present.length > 0) {
         throw new Error("Source containers still need removal.");
       }
       await clearGatewayMoveState(site);
