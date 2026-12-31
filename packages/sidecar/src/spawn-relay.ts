@@ -299,8 +299,8 @@ function relayErrorText(message: string, dispatch: string, limit = 4096): string
   // A gateway refusal, or a conversation that may be open, is one sentence a person reads, with nothing added to it.
   if ([...Object.values<string>(GEMINI_GATEWAY_REFUSALS), ...Object.values<string>(MUSE_GATEWAY_REFUSALS)].includes(message) || isMayBeOpenCause(message) || isGeminiModelUnlistedCause(message)) return message;
   const failure = spawnErrorDetails(message, dispatch);
-  const fit = failure.message.slice(0, limit - failure.dispatch.length - 3);
-  return relaySpawnFailureText(fit, failure.dispatch);
+  const fit = failure.message.slice(0, Math.max(0, limit - failure.dispatch.length - 3));
+  return relaySpawnFailureText(fit, failure.dispatch).slice(0, limit);
 }
 
 function fencedStartReply(reply: ServerMessage): SpawnRelayReply {

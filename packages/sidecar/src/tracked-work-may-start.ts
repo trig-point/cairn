@@ -145,16 +145,16 @@ async function answer(options: MayStartOptions, key: string, { scope, reader }: 
   if (read.kind !== "read") return mayStartNotRead(REFUSED[read.kind]);
   const { category } = read.ticket.status;
   if (category === "completed" || category === "canceled") return { kind: "finished" };
-  if (read.issueId !== undefined) {
+  if (read.issueId !== undefined) try {
     const reasons = options.decisionStops?.({ ...read.ticket, description: read.description,
       connectionId: scope.holder, issueId: read.issueId }).reasons.filter(reason => reason.kind === "design-decision" && reason.holds) ?? [];
-    if (reasons.length > 0) try {
+    if (reasons.length > 0) {
       const lifts = options.lifts?.list().filter(({ subject }) => subject.kind === "start"
         && subject.connectionId === scope.holder && subject.issueId === read.issueId) ?? [];
       const { left } = reasonsLeft(reasons, lifts);
       if (left.length > 0) return { kind: "design-decision", message: ticketWaitsText(key, left) };
-    } catch (error) { options.diagnostics(error); }
-  }
+    }
+  } catch (error) { options.diagnostics(error); return mayStartNotRead("Design decision stops could not be checked"); }
   if (category === "started") return { kind: "already-started" };
   // A ticket in triage is judged by its plan alone, though the page also weighs its own holds on a plan row.
   const own = category === "triage" ? undefined : { descriptionWait: descriptionWaitOf(read.start?.descriptionWait), blockers: read.start?.blockers };

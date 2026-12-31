@@ -485,11 +485,13 @@ void test("may-start cannot verify a plan lift when its fresh plan read runs out
 });
 
 void test("may-start returns a distinct cached decision hold within its existing time budget", async context => {
-  const run = setup(context, { tickets: { "CAI-2": "started" }, plans: {}, decision: {
+  const world: World = { tickets: { "CAI-2": "started" }, plans: {}, decision: {
     kind: "design-decision", decisionId: "proxy", line: "Use the direct API", evidenceHash: "proof", holds: true,
-  } });
+  } };
+  const run = setup(context, world);
   assert.deepEqual(await run.ask("CAI-2"), { kind: "design-decision",
     message: "CAI-2 can't start yet: Against decision proxy: Use the direct API. Change the ticket or bring the proposed change to the operator." });
-  assert.deepEqual(run.delays, [10_000]);
-  assert.deepEqual(run.plansAsked, []);
+  assert.deepEqual([run.delays, run.plansAsked], [[10_000], []]);
+  world.lifts = "broken";
+  assert.deepEqual(await run.ask("CAI-2"), notRead("Design decision stops could not be checked"));
 });

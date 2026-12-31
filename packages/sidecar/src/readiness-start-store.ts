@@ -36,7 +36,7 @@ type RefusedStartCause = "ticket-waits";
 export type StartJudgmentAnswer = Readonly<{ ticket: string; judgment: Judgment }>;
 export type RecordedStart = Readonly<{
   ended(outcome: StartOutcomeName): void;
-  refused(cause: RefusedStartCause, reasons?: readonly StartReason[]): void;
+  refused(cause: RefusedStartCause, reasons?: readonly StartReason[], ticket?: Extract<ResumeTicket, { kind: "ticket" }>): void;
   /** Resolves with this acceptance's judgment, or undefined when no answer can come. Undefined when not waiting. */
   waitForJudgment?: ((cancel: AbortSignal) => Promise<StartJudgmentAnswer | undefined>) | undefined;
 }>;
@@ -65,7 +65,7 @@ type JudgmentWaiter = {
 type Ref = { id: string; dropped?: true; wait?: JudgmentWaiter | undefined };
 type Job = Readonly<{ kind: "begin"; ref: Ref; facts: StartFacts; atMs: number }> & { judged: Judged | undefined }
   | Readonly<{ kind: "end"; ref: Ref; outcome: StartOutcomeName; atMs: number }>
-  | Readonly<{ kind: "refuse"; ref: Ref; attemptId: string; cause: RefusedStartCause; reasons?: readonly StartReason[] | undefined; atMs: number }>
+  | Readonly<{ kind: "refuse"; ref: Ref; attemptId: string; cause: RefusedStartCause; reasons?: readonly StartReason[] | undefined; ticket?: Extract<ResumeTicket, { kind: "ticket" }> | undefined; atMs: number }>
   | Readonly<{ kind: "settle"; attemptId: string; outcome: AttemptProof; atMs: number }>
   | { kind: "judged"; start: Pick<StartToJudge, "startId" | "attemptId">; judgment: Judgment };
 
@@ -246,7 +246,7 @@ export class ReadinessStartStore {
     const awaitJudgment = !waitForJudgment ? undefined : (cancel: AbortSignal) => this.#awaitWaiter(waiter, cancel);
     return {
       ended: (outcome) => closeRef({ kind: "end", ref, outcome, atMs: this.#now() }),
-      refused: (cause, reasons) => closeRef({ kind: "refuse", ref, attemptId: facts.attemptId ?? "", cause, reasons, atMs: this.#now() }),
+      refused: (cause, reasons, ticket) => closeRef({ kind: "refuse", ref, attemptId: facts.attemptId ?? "", cause, reasons, ticket, atMs: this.#now() }),
       ...(awaitJudgment === undefined ? {} : { waitForJudgment: awaitJudgment }),
     };
   }
@@ -472,8 +472,8 @@ export class ReadinessStartStore {
       if (job.reasons !== undefined) {
         const compatible = job.reasons.map(reason => stringFields(reason.kind !== "design-decision" ? reason
           : { ...reason, kind: "wait", where: "description", decisionWords: reason.words, words: stopText(reason) }));
-        database.prepare("UPDATE readiness_starts SET answer = 'waits', would_refuse = 1, reasons = ?, unread_causes = '[]', facts_at_ms = ? WHERE start_id = ?")
-          .run(JSON.stringify(compatible), job.atMs, startId);
+        database.prepare("UPDATE readiness_starts SET answer = 'waits', would_refuse = 1, reasons = ?, unread_causes = '[]', facts_at_ms = ?, ticket = COALESCE(?, ticket), ticket_from = COALESCE(?, ticket_from) WHERE start_id = ?")
+          .run(JSON.stringify(compatible), job.atMs, job.ticket?.key ?? null, job.ticket?.from ?? null, startId);
       }
       database.prepare("INSERT OR IGNORE INTO refused_starts (start_id, attempt_id, refused_ms, cause) VALUES (?, ?, ?, ?)")
         .run(startId, job.attemptId, job.atMs, job.cause);

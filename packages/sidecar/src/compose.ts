@@ -2128,9 +2128,8 @@ async function composeStartedSidecar(
       const text = late ? `${key} started before a conflict with an operator decision was confirmed. Bring the proposed change to the operator.`
         : `${key} can't start because it conflicts with an operator decision. Change the ticket or bring the proposed change to the operator.`;
       const receipts = wanted === undefined ? undefined : { wanted, written: () => undefined, settled: () => undefined };
-      if (target !== undefined) reportPrompts.submitNotice(target, text, receipts);
-      if (director !== undefined && (director.nodeId !== target?.nodeId || director.sessionId !== target.sessionId))
-        reportPrompts.submitNotice(director, text, receipts);
+      for (const pane of new Set([target, director?.nodeId === target?.nodeId && director?.sessionId === target?.sessionId ? target : director]))
+        if (pane !== undefined) reportPrompts.submitNotice(pane, text, receipts);
     },
     accountRefusalFor,
     gatewayStartRefusal,
@@ -3779,9 +3778,7 @@ function composedSpawnHandler(options: Pick<ConstructorParameters<typeof SpawnHa
   const handler = new SpawnHandler({
     starts: options.starts,
     startStops: options.startStops,
-    readDecisionStart: options.readDecisionStart!,
-    resumeTicket: options.resumeTicket!,
-    decisionNotice: options.decisionNotice!,
+    readDecisionStart: options.readDecisionStart!, resumeTicket: options.resumeTicket!, decisionNotice: options.decisionNotice!,
     ...(options.reservations === undefined ? {} : { reservations: options.reservations }),
     readStartAttempt: (nodeId, id, revoke) => remotePort.recoverAttempt(nodeId, id, revoke),
     placement: {

@@ -71,16 +71,12 @@ void test("absent and degenerate quotes are not clear, and disagreement is cache
   assert.equal((await legacy.read(ticket, signal)).findings?.[0]?.kind, "not-sure");
   state.vote = model => ({ verdict: "against", quote: model === anthropic.model ? line : secondLine });
   const expected = { decisionId: decision.entry.id, kind: "against", line, normalizedLine: line.replace("  ", " "), holds: true };
-  assert.deepEqual((await read()).findings, [expected]);
-  assert.deepEqual((await read()).findings, [expected]);
-  assert.equal(calls.length, 4);
+  assert.deepEqual([(await read()).findings, (await read()).findings, calls.length], [[expected], [expected], 4]);
 
   for (const second of [{ verdict: "follows", quote: secondLine }, { verdict: "irrelevant", quote: secondLine }, { verdict: "against", quote: "missing line" }]) {
     const sample = fixture();
     sample.state.vote = model => model === anthropic.model ? { verdict: "against", quote: line } : second;
-    assert.equal((await sample.read()).findings?.[0]?.kind, "not-sure");
-    assert.equal((await sample.read()).findings?.[0]?.kind, "not-sure");
-    assert.equal(sample.calls.length, 2);
+    assert.deepEqual([(await sample.read()).findings?.[0]?.kind, (await sample.read()).findings?.[0]?.kind, sample.calls.length], ["not-sure", "not-sure", 2]);
   }
 });
 void test("Stops projects cached advice and binds a lift to its text and blocking findings", async () => {

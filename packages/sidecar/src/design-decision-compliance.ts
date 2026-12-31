@@ -92,8 +92,7 @@ export function designDecisionCompliance(options: Readonly<{
   const flights = new Map<string, Promise<Reading>>(), shutdown = new AbortController(), now = options.now ?? Date.now;
   const backoff = new Map<string, { version: string; until: number }>();
   const queue: { key: string; background: boolean; run: () => void; cancel: () => void }[] = [];
-  const waiters = new Map<string, number>();
-  const proofs = new WeakMap<Reading, CachedReading>();
+  const waiters = new Map<string, number>(), proofs = new WeakMap<Reading, CachedReading>();
   let running = 0, backgroundRunning = 0, warming = false, cursor = 0, stopping: Promise<unknown> | undefined;
   function dispatch() {
     while (running < complianceSlots) {

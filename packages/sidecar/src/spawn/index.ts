@@ -429,7 +429,7 @@ export class SpawnAdapterFailure extends Error {
 
 class SpawnDecisionRefusal extends SpawnAdapterFailure {
   public readonly reply: ErrorMessage;
-  public constructor(reply: ErrorMessage) { super(reply.message, { dispatch: NOT_DISPATCHED }); this.reply = reply; }
+  public constructor(reply: ErrorMessage) { super(reply.message, { dispatch: NOT_DISPATCHED, agentPresent: false }); this.reply = reply; }
 }
 
 export class SpawnLaunchFenced extends SpawnAdapterFailure {
@@ -1306,7 +1306,9 @@ export class SpawnHandler {
     try {
       const ordinary = waitForJudgment && recorded !== undefined
         ? this.waitForStartStop(message, spawnRequester, recorded) : undefined;
-      const inferred = facts.resumeSessionId === undefined ? undefined : this.#decision.resumeTicket?.(facts.resumeSessionId, Date.now());
+      let inferred: ReturnType<ResumeTicketLookup> | undefined;
+      try { if (facts.resumeSessionId !== undefined) inferred = this.#decision.resumeTicket?.(facts.resumeSessionId, Date.now()); }
+      catch (error) { this.#onDiagnostic(`Resume ticket not read: ${describeFailure(error)}`); }
       const keys = new Set([inferred?.kind === "ticket" ? inferred.key : undefined, facts.ticket]);
       const designs = [...keys].flatMap(key => key === undefined ? [] : this.readDesignStart(key, spawnRequester) ?? []);
       const [refused, readings] = await Promise.all([ordinary, Promise.all(designs.map(async design => ({ ...design, reading: await design.first })))]);
@@ -1317,7 +1319,7 @@ export class SpawnHandler {
         for (const { key, reading } of readings) {
           const left = this.designStillHolding(reading);
           if (left.length === 0) continue;
-          recorded?.refused("ticket-waits", left);
+          recorded?.refused("ticket-waits", left, inferred?.kind === "ticket" && inferred.key === key && facts.ticket !== key ? inferred : undefined);
           spawnRequester.onStartRefused?.("ticket-waits", key);
           this.noticeDecision(parentResolution, spawnRequester.source, key, false);
           return this.preSendError(message, "ticket-waits", ticketWaitsText(key, left), "ticket");
@@ -1326,8 +1328,7 @@ export class SpawnHandler {
       };
       result = check() ?? await this.startInCopy(message, parentResolution, spawnRequester, resolvedWorkingDirectory, progress, reservation?.id,
         state => { pane = state; }, designs[0] === undefined ? undefined : { left: designs[0].left, check });
-      if (result.type === "agent.spawned") for (const { reading, late, key } of readings) {
-        if (reading.kind !== "not-read") continue;
+      for (const { reading, late, key } of readings) if (result.type === "agent.spawned" && reading.kind === "not-read") {
         void late.then(answer => {
           const wanted = () => {
             try { return this.designStillHolding(answer).length > 0; }
@@ -1369,17 +1370,12 @@ export class SpawnHandler {
     const reasons = read.current().filter(({ holds }) => holds);
     if (reasons.length === 0) return reasons;
     try { return reasonsLeft(reasons, this.#startStops?.list({ kind: "start", ...read.issue }) ?? []).left; }
-    catch (error) {
-      this.#onDiagnostic(describeFailure(error));
-      return reasons;
-    }
+    catch (error) { this.#onDiagnostic(describeFailure(error)); return reasons; }
   }
 
   private noticeDecision(parent: ReadyParent, source: StartSource | undefined, key: string, late: boolean, wanted?: () => boolean): void {
-    queueMicrotask(() => {
-      try { this.#decision.decisionNotice?.(parent, source, key, late, wanted); }
-      catch (error) { this.#onDiagnostic(describeFailure(error)); }
-    });
+    try { this.#decision.decisionNotice?.(parent, source, key, late, wanted); }
+    catch (error) { this.#onDiagnostic(describeFailure(error)); }
   }
 
   private async waitForStartStop(message: AgentSpawnMessage, requester: SpawnRequester, recorded: RecordedStart): Promise<ErrorMessage | undefined> {
