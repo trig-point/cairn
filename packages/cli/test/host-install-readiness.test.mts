@@ -59,6 +59,7 @@ for (const { reported, recorded, answer } of [
 });
 
 const DOMAIN = ["example", "test"].join(".");
+const access = { teamDomain: `team.${DOMAIN}`, audienceTag: "a".repeat(64), operatorEmail: `operator@${DOMAIN}` };
 const readinessOptions = { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS };
 async function readinessFixture(body: (inputs: ReadinessInputs) => Promise<void>): Promise<void> {
   const root = await mkdtemp(join(tmpdir(), "cai2055-f2-"));
@@ -111,10 +112,14 @@ void test("host readiness announces the sidecar answering over HTTP before its l
     let upgraded = false;
     server.on("upgrade", (_request, socket) => { upgraded = true; socket.destroy(); stop(); });
     const upgradedAtAnnouncement: boolean[] = [];
+    await checkHostReadiness({ ...inputs, config, clock, services: [],
+      waitForRetry: () => assert.fail("A web-address host without Access must accept local health"),
+      onHttpReady: () => { upgradedAtAnnouncement.push(upgraded); stop(); } });
+    config.sidecar.access = access;
     const result = await checkHostReadiness({ ...inputs, config, clock, services: [],
       waitForRetry: () => { verification = "on"; return Promise.resolve(); },
       onHttpReady: () => { assert.equal(verification, "on"); upgradedAtAnnouncement.push(upgraded); stop(); } });
-    assert.deepEqual(upgradedAtAnnouncement, [false]);
+    assert.deepEqual(upgradedAtAnnouncement, [false, false]);
     assert.equal(result.ready, false);
   });
 });
@@ -137,7 +142,7 @@ void test("held host readiness verifies health and source revision without the w
     let upgraded = false;
     const server = createServer((request, response) => {
       paths.push(request.url ?? "");
-      if (request.url === "/healthz") return void response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ status: "ok", updateHold: true, accessVerification: "on" }));
+      if (request.url === "/healthz") return void response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ status: "ok", updateHold: true, accessVerification: "local" }));
       if (request.url === "/source-sha.txt") return void response.end("held-release\n");
       return void response.writeHead(503).end("still starting");
     });
@@ -148,7 +153,8 @@ void test("held host readiness verifies health and source revision without the w
     await mkdir(inputs.config.sidecar.webBuildDirectory!, { recursive: true });
     await writeFile(join(inputs.config.sidecar.webBuildDirectory!, "source-sha.txt"), "held-release\n");
     const config = { ...inputs.config, sidecar: { ...inputs.config.sidecar, bindHost: "127.0.0.1", port: (server.address() as { port: number }).port } };
-    assert.deepEqual(await checkHostReadiness({ ...inputs, config, services: [], updateHold: true }), { ready: true });
+    assert.deepEqual(await checkHostReadiness({ ...inputs, config, services: [], updateHold: true,
+      waitForRetry: () => assert.fail("Held web host without Access must accept local health") }), { ready: true });
     assert.deepEqual([...new Set(paths)].sort(), ["/healthz", "/source-sha.txt"]);
     assert.equal(upgraded, false);
   });
@@ -158,7 +164,7 @@ void test("held host readiness fails closed when access verification is not on o
   await readinessFixture(async (inputs) => {
     const server = createServer((request, response) => request.url === "/source-sha.txt"
       ? response.end("held-release\n")
-      : response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ status: "ok", updateHold: true, accessVerification: "off" })));
+      : response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ status: "ok", updateHold: true, accessVerification: "local" })));
     context.after(() => new Promise<void>((resolve) => { server.closeAllConnections(); server.close(() => resolve()); }));
     server.listen(0, "127.0.0.1");
     await once(server, "listening");
@@ -175,6 +181,7 @@ void test("held host readiness fails closed when access verification is not on o
       if (retries >= 3) stop();
       return Promise.resolve();
     };
+    config.sidecar.access = access;
     const result = await checkHostReadiness({ ...inputs, config, services: [], updateHold: true, clock, waitForRetry });
     assert.equal(result.ready, false);
   });
@@ -194,7 +201,7 @@ void test("held readiness names a source revision mismatch", readinessOptions, a
   await readinessFixture(async (inputs) => {
     const server = createServer((request, response) => request.url === "/source-sha.txt"
       ? response.end("other-release\n")
-      : response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ status: "ok", updateHold: true, accessVerification: "on" })));
+      : response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ status: "ok", updateHold: true, accessVerification: "local" })));
     context.after(() => new Promise<void>((resolve) => { server.closeAllConnections(); server.close(() => resolve()); }));
     server.listen(0, "127.0.0.1");
     await once(server, "listening");
@@ -215,7 +222,7 @@ void test("held readiness names a source revision mismatch", readinessOptions, a
 
 void test("host readiness uses the numeric IPv6 authority and passphrase for its feed", readinessOptions, async (context) => {
   await readinessFixture(async (inputs) => {
-    const server = createServer((request, response) => response.end(request.url === "/" ? "index" : '{"accessVerification":"on"}'));
+    const server = createServer((request, response) => response.end(request.url === "/" ? "index" : '{"accessVerification":"local"}'));
     context.after(() => new Promise<void>((resolve) => { server.closeAllConnections(); server.close(() => resolve()); }));
     server.listen(0, "::1");
     await once(server, "listening");

@@ -474,6 +474,10 @@ void test("a host mode changes only from local with complete web settings", asyn
   const complete = { ...request() };
   delete complete.tunnelName;
   const upgrade = await planRequest(complete, true);
+  assert.match((await planRequest({ ...complete, updateHold: true }, true)).problems[0]!, /cannot run with --update-hold/u);
+  for (const browserOrigin of [`http://localhost:${DEFAULT_INSTALL_SIDECAR_PORT}`, "https://[::1]"]) {
+    assert.match((await planRequest({ ...complete, browserOrigin }, true)).problems[0]!, /public HTTPS/u);
+  }
   assert.deepEqual(upgrade.problems, []);
   assert.equal(upgrade.planned!.config.tunnel.name, DEFAULT_INSTALL_TUNNEL_NAME);
   assert.equal(upgrade.planned!.config.sidecar.hostMode, undefined);
@@ -538,7 +542,7 @@ void test("resolveHostInstallRequest refuses --local over a recorded tunnel serv
 });
 
 void test("plain rerun of a local host with a recorded tunnel service refuses without mentioning --local", async (context) => {
-  const { paths, planRequest, save } = await setupPlan(context);
+  const { paths, planRequest, request, save } = await setupPlan(context);
   const local = await planRequest({ role: "host", nodeId: "fixture", local: true, overwrite: false });
   assert.deepEqual(local.problems, []);
   await save(local.planned!);
@@ -554,4 +558,5 @@ void test("plain rerun of a local host with a recorded tunnel service refuses wi
   const rerun = await planRequest({ role: "host", nodeId: "fixture", overwrite: false });
   assert.equal(rerun.planned, undefined);
   assert.deepEqual(rerun.problems, ["Cannot keep local host mode with an existing tunnel service; run cairn uninstall first."]);
+  assert.match((await planRequest(request(), true)).problems[0]!, /Cannot upgrade a local host with an existing tunnel service/u);
 });

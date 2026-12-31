@@ -164,19 +164,19 @@ async function checkInstalledHost(request: HostInstallRequest, context: HostInst
     const gateway = await checkGatewayContainers(request, context, paths.cairnState, record, signal);
     const result = gateway ?? await checkReadiness(request, context, paths, parsed.data, record, manager, services, signal);
     if (retireSignIns && result.state === "done-and-ours" && installedMode === "web-address" && parsed.data.sidecar.access?.operatorEmail !== undefined) {
-      await retrySignInRetirement(context.writeOperations, paths, configText, parsed.data, context.warn ?? context.print ?? console.warn);
+      await retrySignInRetirement(paths, configText, parsed.data, context.warn ?? context.print ?? console.warn);
     }
     return result;
 }
 
-async function retrySignInRetirement(operations: HostInstallContext["writeOperations"], paths: HostPaths, configText: string, config: CairnConfig,
+async function retrySignInRetirement(paths: HostPaths, configText: string, config: CairnConfig,
   warn: (line: string) => void): Promise<void> {
   try {
     const lock = await tryTakeRunLock(paths.lockPath, "retire local sign-ins");
     if (lock.kind !== "held") return;
     try {
       if (!await hostCutoverPending(paths) && await readOptionalText(paths.configPath) === configText) {
-        await retireLocalHostSignIns(config, paths, operations, warn);
+        await retireLocalHostSignIns(config, paths, warn);
       }
     } finally { lock.lock.release(); }
   } catch (error) {

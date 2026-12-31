@@ -283,9 +283,18 @@ function webIdentity(request: HostInstallRequest) {
 }
 
 export function plannedHostMode(request: HostInstallRequest, existingMode: HostInstallMode | undefined): HostInstallMode {
-  if (request.local === true) return "local";
-  if (existingMode === "local" && request.tunnelId === undefined && Object.values(webIdentity(request)).every(value => value === undefined)) return "local";
-  return "web-address";
+  return request.local === true || existingMode === "local" && request.tunnelId === undefined &&
+    Object.values(webIdentity(request)).every(value => value === undefined) ? "local" : "web-address";
+}
+
+function checkUpgradeSettings(request: HostInstallRequest, services: boolean, problems: string[]): boolean {
+  const browser = URL.parse(request.browserOrigin ?? "");
+  if (request.updateHold === true) problems.push("A local host upgrade cannot run with --update-hold.");
+  if (browser !== null && (browser.protocol !== "https:" || /(?:^|\.)localhost\.?$|^(?:127\.(?:\d+\.){2}\d+$|\[)/iu.test(browser.hostname))) problems.push("A local host upgrade requires a public HTTPS browser origin.");
+  const required = { ...webIdentity(request), ...(services ? { tunnelId: request.tunnelId, tunnelCredentialsFile: request.tunnelCredentialsFile } : {}) };
+  const missing = Object.keys(required).filter(key => required[key as keyof typeof required] === undefined);
+  if (missing.length > 0) problems.push(`A local host upgrade requires complete web address settings; missing ${missing.join(", ")}.`);
+  return problems.length === 0;
 }
 
 function planDesiredHostConfig(request: HostInstallRequest, existing: CairnConfigInput | undefined, context: HostInstallContext, paths: HostPaths, session: string | undefined, problems: string[], hasTunnelRecord: boolean, services: boolean): CairnConfigInput | undefined {
@@ -300,18 +309,10 @@ function planDesiredHostConfig(request: HostInstallRequest, existing: CairnConfi
     problems.push("Cannot use --local on a web-address host; uninstall first.");
     return undefined;
   }
-  if (existingMode === "local" && mode === "web-address") {
-    const required = { ...webIdentity(request), ...(services ? { tunnelId: request.tunnelId, tunnelCredentialsFile: request.tunnelCredentialsFile } : {}) };
-    const missing = Object.keys(required).filter(key => required[key as keyof typeof required] === undefined);
-    if (missing.length > 0) {
-      problems.push(`A local host upgrade requires complete web address settings; missing ${missing.join(", ")}.`);
-      return undefined;
-    }
-  }
+  if (existingMode === "local" && mode === "web-address" && !checkUpgradeSettings(request, services, problems)) return undefined;
   if (hasTunnelRecord) {
-    problems.push(request.local === true
-      ? "Cannot use --local with an existing tunnel service; run cairn uninstall first."
-      : "Cannot keep local host mode with an existing tunnel service; run cairn uninstall first.");
+    const action = request.local === true ? "use --local" : { local: "keep local host mode", "web-address": "upgrade a local host" }[mode];
+    problems.push(`Cannot ${action} with an existing tunnel service; run cairn uninstall first.`);
     return undefined;
   }
   const sharedInputs = {

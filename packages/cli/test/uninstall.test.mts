@@ -3,6 +3,7 @@ import { ABSENT_DOCKER } from "./support/fake-docker.mts";
 import { registerDarwinFixtureDirectory } from "../../../test-support/darwin-file-fixtures.mts";
 import assert from "node:assert/strict";
 import { chmod, link, lstat, mkdir, readFile, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
 import { fileSymlinkSkip, linkDirectory } from "../../../test-support/symlink.mts";
 import { dirname, join, win32 } from "node:path";
 import { type ConnectorRevokeSelfReplyFrame } from "@cairn/contract/fleet";
@@ -22,6 +23,8 @@ void test("uninstall removes the failed host upgrade snapshot and keeps a user b
   const config = await readFile(paths.configPath, "utf8");
   const { sidecar } = JSON.parse(config) as { sidecar: { port: number } };
   const backup = `${paths.configPath}.pre-upgrade`;
+  const cutover = `${paths.configPath}.local-cutover`;
+  const staged = `${cutover}.${process.pid}.${randomUUID()}.tmp`;
   const userBackup = `${paths.configPath}.personal-backup`;
   const outcome = await runInstall({ ...request, overwrite: true, sidecarPort: sidecar.port + 1 }, {
     ...context, host: { ...context.host, readiness: () => Promise.resolve({ ready: false, reason: "fixture not ready" }) },
@@ -29,8 +32,9 @@ void test("uninstall removes the failed host upgrade snapshot and keeps a user b
   assert.equal(outcome.status, "refused");
   assert.ok(await readFile(backup, "utf8") === config, "Failed readiness keeps the previous config");
   await writeFile(userBackup, "user backup");
+  for (const path of [cutover, staged]) await writeFile(path, config, { mode: 0o600 });
   assert.equal(await runUninstallCommand(["--yes"], uninstallContext(fixture)), 0, fixture.output.join("\n"));
-  await assert.rejects(readFile(backup), { code: "ENOENT" });
+  for (const path of [backup, cutover, staged]) await assert.rejects(readFile(path), { code: "ENOENT" });
   assert.equal(await readFile(userBackup, "utf8"), "user backup");
 }));
 

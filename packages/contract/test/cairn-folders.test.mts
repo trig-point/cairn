@@ -70,7 +70,7 @@ void test("the bootstrap folder on each system, with and without LOCALAPPDATA", 
 
 void test("what a way back leaves alone keeps its Cairn folder paths", () => {
   const paths = HOST_STATE_LEFT_ALONE.map(({ root, path }) => `${root}:${path}`);
-  for (const expected of ["state:.cairn-corpus-*", "home:.codex/.cairn-profile", "home:.cache/cairn", "home:.cairn/setup-check"]) {
+  for (const expected of ["state:.cairn-corpus-*", "home:.codex/.cairn-profile", "home:.cache/cairn", "home:.cairn/setup-check", "config:config.json.local-cutover.*.tmp"]) {
     assert.ok(paths.includes(expected), expected);
   }
 });

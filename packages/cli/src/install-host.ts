@@ -40,7 +40,7 @@ import {
   type ConfigPlan, type HostPaths,
 } from "./host-install-config.ts";
 import { inspectHostCredential, publishHostCredential } from "./host-install-materials.ts";
-import { hostCutoverPath, hostCutoverPending, prepareHostConfigBackup, retireLocalHostSignIns, rollbackHostCutover } from "./host-install-cutover.ts";
+import { HostCutoverError, hostCutoverPath, hostCutoverPending, isCutoverService, prepareHostConfigBackup, restoreCutoverConfig, retireLocalHostSignIns, rollbackHostCutover } from "./host-install-cutover.ts";
 import { createWindowsConfigWriteOperations, secureWindowsPrivateDirectories, WindowsPrivatePublicationError } from "./windows-private-publication.ts";
 import {
   applyServicePlan, digest, HERDR_ADDITION_KEPT, HostServiceFailure, isHerdrService, markApplicationPending, planService, readInstallRecord, savedServiceOwnsDefinitions, serviceOperationLabel, ServiceReplacementBlocked, verifyPlannedAntigravity, waitForServiceRestart, writeInstallRecord,
@@ -145,9 +145,10 @@ export async function runHostInstall(parsed: ParsedHostInstallRequest | "finaliz
 
 async function planOrInstallHost(request: HostInstallRequest, context: HostInstallContext, paths: HostPaths, manager: ServiceManager,
   stage: PlanStage, finish?: FinishInstall): Promise<InstallOutcome | CheckedHostInstall> {
-  const front = await installWait(context, "checking admission records", context.clock ?? admissionClock, () => timedHostAdmission(context, paths, manager, "before-lock"), result => result.kind !== "refused");
+  const wait = { progress: context.progress, phases: context.phases, signal: context.signal, print: (line: string) => context.print?.(line) };
+  const front = await installWait(wait, "checking admission records", context.clock ?? admissionClock, () => timedHostAdmission(context, paths, manager, "before-lock"), result => result.kind !== "refused");
   if (front.kind === "refused") return { status: "refused", reason: front.reason };
-  const preflight = await installWait(context, "checking release and programs", context.clock ?? admissionClock, () => preflightHost(request, context, paths), result => !("status" in result));
+  const preflight = await installWait(wait, "checking release and programs", context.clock ?? admissionClock, () => preflightHost(request, context, paths), result => !("status" in result));
   if ("status" in preflight) return preflight;
   const pureProblems = preflight.programs;
   context = { ...context, ...(preflight.release === undefined ? {} : { release: preflight.release }) };
@@ -258,7 +259,8 @@ async function installWithLock(request: HostInstallRequest, context: HostInstall
   if (lock.kind !== "held") return { status: "refused", reason: lock.kind === "busy" ? "install-running" : `cannot take install lock ${paths.lockPath}` };
   const attempt: HostInstallAttempt = { resumeIssues: [] };
   const tunnelTarget = hostServiceTarget({ platform: context.platform, servicePrefix: context.servicePrefix }, "tunnel");
-  const rollbackCutover = () => rollbackHostCutover(paths, context.writeOperations, manager, tunnelTarget)
+  const rollbackCutover = () => rollbackHostCutover(paths, context.writeOperations, manager, tunnelTarget,
+    (config, text, record) => restartLocalPlane(config, text, record, paths, context, programs.herdr, manager))
     .then(() => undefined, (error: unknown) => cutoverRollbackRefusal(paths, error));
   try {
     const moving = await unlessUnsafe(context, request.nodeId, () => installMoveRefusal(context.environment, lock.lock, paths.lockPath));
@@ -268,7 +270,7 @@ async function installWithLock(request: HostInstallRequest, context: HostInstall
     if (legacyRefusal !== undefined) return legacyRefusal;
     await requireNoMemberHandoff(context.environment);
     await chmod(paths.lockPath, 0o600);
-    const rollbackRefusal = await rollbackCutover();
+    const rollbackRefusal = await recoverCutoverAtStart(paths, context.environment, context.platform, request.nodeId, rollbackCutover);
     if (rollbackRefusal !== undefined) return rollbackRefusal;
     const verified = await verifyExpectedHostStateSnapshot(request.expectHostStateFile, {
       paths,
@@ -278,7 +280,8 @@ async function installWithLock(request: HostInstallRequest, context: HostInstall
     });
     if (verified !== undefined && "refusal" in verified) return verified.refusal;
     const suppliedInspections = verified?.inspections;
-    const lockedFront = await installWait(context, "checking admission records", context.clock ?? admissionClock, () => timedHostAdmission(context, paths, manager, "locked"), result => result.kind !== "refused");
+    const lockedFront = await installWait({ progress: context.progress, phases: context.phases, signal: context.signal, print: line => context.print?.(line) },
+      "checking admission records", context.clock ?? admissionClock, () => timedHostAdmission(context, paths, manager, "locked"), result => result.kind !== "refused");
     if (lockedFront.kind === "refused") return { status: "refused", reason: lockedFront.reason };
     // Completing an admission writes the record, so the Herdr question is asked on a plan that writes nothing first.
     if (lockedFront.kind === "completion" && lockedFront.decision.resolution === "admitted" && request.restartHerdr !== true) {
@@ -396,27 +399,30 @@ async function windowsBeforeLock(request: HostInstallRequest, context: HostInsta
   if (context.platform !== "win32") return undefined;
   const programs = await keptHostPrograms(request, context, found, false);
   if ("reason" in programs) return { status: "refused", reason: programs.reason };
+  const checkServices = async () => {
+    const problems: string[] = [];
+    const configPlan = await planHostConfig(request, context, paths, problems, stage === "services");
+    const record = await readInstallRecord(paths.recordPath, problems);
+    if (configPlan === undefined || problems.length > 0) return problems.join("; ") || "Windows host config is unavailable before writes";
+    const config = configSchema.parse(configPlan.config);
+    const tunnel = hostTunnelService(configPlan.tunnelText, programs.cloudflared, problems);
+    if (problems.length > 0) return problems.join("; ");
+    const services = await requiredHostServices(config, serializeConfig(configPlan.config, paths.configPath), tunnel, paths, context, programs.herdr, problems, record);
+    if (problems.length > 0) return problems.join("; ");
+    const herdr = services.find((service) => serviceName(service.spec.target).endsWith(".herdr"));
+    if (herdr === undefined) return "herdr-principal-refused: proposed herdr task is missing";
+    const rendered = await manager.render(herdr.spec);
+    if (rendered.status !== "rendered") return `herdr-principal-refused: ${rendered.message}`;
+    const saved = record.services[rendered.name];
+    problems.push(...await checkWindowsHerdrPrincipal({ manager, herdrPlan: { spec: herdr.spec, definitions: rendered.definitions }, recordedService: saved ?? null, feedUrl: config.daemon.stateFeedUrl, clientUrl: config.connector?.daemon.clientSocketUrl ?? "" }));
+    if (problems.length > 0) return problems.join("; ");
+    const legacyRefusal = await legacyHostInstallRefusal(context);
+    if (legacyRefusal !== undefined) return legacyRefusal.reason;
+    return undefined;
+  };
   return installWait({ progress: context.progress, phases: context.phases }, "checking windows services", context.clock ?? admissionClock, async () => {
-    if (!await hostCutoverPending(paths)) {
-      const problems: string[] = [];
-      const configPlan = await planHostConfig(request, context, paths, problems, stage === "services");
-      const record = await readInstallRecord(paths.recordPath, problems);
-      if (configPlan === undefined || problems.length > 0) return problems.join("; ") || "Windows host config is unavailable before writes";
-      const config = configSchema.parse(configPlan.config);
-      const tunnel = hostTunnelService(configPlan.tunnelText, programs.cloudflared, problems);
-      if (problems.length > 0) return problems.join("; ");
-      const services = await requiredHostServices(config, serializeConfig(configPlan.config, paths.configPath), tunnel, paths, context, programs.herdr, problems, record);
-      if (problems.length > 0) return problems.join("; ");
-      const herdr = services.find((service) => serviceName(service.spec.target).endsWith(".herdr"));
-      if (herdr === undefined) return "herdr-principal-refused: proposed herdr task is missing";
-      const rendered = await manager.render(herdr.spec);
-      if (rendered.status !== "rendered") return `herdr-principal-refused: ${rendered.message}`;
-      const saved = record.services[rendered.name];
-      problems.push(...await checkWindowsHerdrPrincipal({ manager, herdrPlan: { spec: herdr.spec, definitions: rendered.definitions }, recordedService: saved ?? null, feedUrl: config.daemon.stateFeedUrl, clientUrl: config.connector?.daemon.clientSocketUrl ?? "" }));
-      if (problems.length > 0) return problems.join("; ");
-      const legacyRefusal = await legacyHostInstallRefusal(context);
-      if (legacyRefusal !== undefined) return legacyRefusal.reason;
-    }
+    const problem = await hostCutoverPending(paths) ? undefined : await checkServices();
+    if (problem !== undefined) return problem;
     try {
       if (context.privatePublication !== undefined) await context.privatePublication(paths, "lock");
       else await secureWindowsPrivateDirectories(paths, undefined, "lock");
@@ -769,14 +775,11 @@ async function installUnderLock(request: HostInstallRequest, supplied: HostInsta
     await mkdir(paths.logDirectory, { recursive: true, mode: 0o700 });
     step = "service registration";
     const held = plans.some(startsHerdr) ? await restoreHerdr?.prepare(false, true) : undefined;
-    if (held !== undefined) {
-      await failCutoverRelease(configPlan, linked);
-      return { status: "refused", reason: held };
-    }
+    if (held !== undefined) return await failCutoverRelease(configPlan, linked, held);
     // Herdr reads its setting only when it starts, so this is the last step before services are applied.
     await settleRestartPair(paths, context);
     const watch = connectorRun = connectorWatch(paths, context);
-    const restoreGuard = linked.restoreGuards((linkTarget) => hostRestoreGuard(config, paths, context, backup, record, linkTarget),
+    const restoreGuard = linked.restoreGuards((linkTarget) => hostRestoreGuard(config, paths, context, backup, record, linkTarget, configPlan, text),
       linkRollbackCheck(config, context.environment, context.platform));
     await applyThenClearTunnelStrays(() => applyHostServices(manager, plans, record, paths, context, notificationPlanningFailed, checkHerdrRestart, restoreGuard, consent,
       { planned: (plan) => linked.planned(plan), started: (plan) => { linked.started(plan); watch.applied(plan); } }, outage, config, request.updateHold === true), {
@@ -800,7 +803,7 @@ async function installUnderLock(request: HostInstallRequest, supplied: HostInsta
     if (readiness.status === "written") {
       watch.finished();
       await completeVerifiedUpgrade(backupPath, backup, paths, configPlan.localToWeb);
-      await retireLocalHostSignIns(config, paths, context.writeOperations, context.warn ?? context.print ?? console.warn);
+      await retireLocalHostSignIns(config, paths, context.warn ?? context.print ?? console.warn);
       await context.onHostReady?.();
       step = "retired corpus sync cleanup";
       await retireHostCorpusSync(record, paths, context, manager, config);
@@ -821,7 +824,22 @@ async function installUnderLock(request: HostInstallRequest, supplied: HostInsta
 }
 
 function cutoverRollbackRefusal(paths: HostPaths, error: unknown): InstallRefusal {
-  return { status: "refused", reason: `Host upgrade rollback could not finish (${error instanceof Error ? error.name : "unknown error"}). Rerun install to recover from ${hostCutoverPath(paths)}.` };
+  const detail = error instanceof HostCutoverError ? error.message : error instanceof Error ? error.name : "Unknown error";
+  return { status: "refused", reason: `Host upgrade rollback could not finish. ${detail} Rerun install to recover from ${hostCutoverPath(paths)}.` };
+}
+
+async function restartLocalPlane(config: CairnConfig, text: string, record: InstallRecord, paths: HostPaths, context: HostInstallContext,
+  herdr: string, manager: ServiceManager): Promise<void> {
+  const problems: string[] = [];
+  const services = await requiredHostServices(config, text, undefined, paths, context, herdr, problems, record);
+  for (const { spec, digest } of services.filter(({ spec }) => isCutoverService(serviceName(spec.target)))) {
+    const plan = await planService(manager, spec, digest, record, false, problems);
+    if (plan === undefined || problems.length > 0) throw new HostCutoverError(`Cannot restore service ${serviceName(spec.target)}. ${problems.join("; ")}`);
+    markApplicationPending(record, [plan]);
+    const confirm = await confirmSidecarRestart(manager, plan, record, paths.configPath, context);
+    await applyServicePlan(manager, plan, record, paths.recordPath, context.writeOperations, confirm, { installRole: "host" });
+  }
+  if (services.length === 0) throw new HostCutoverError("Cannot plan local host services.", { cause: problems });
 }
 
 function hostInstallFailure(error: unknown, step: string, paths: HostPaths, record: InstallRecord, plans: readonly ServicePlan[]): InstallOutcome {
@@ -1044,8 +1062,9 @@ async function retainPreUpgradeConfig(path: string | undefined, prior: string | 
   return { text: prior, created: true };
 }
 
-async function failCutoverRelease(plan: ConfigPlan, linked: LinkedInstall): Promise<void> {
+async function failCutoverRelease(plan: ConfigPlan, linked: LinkedInstall, reason: string): Promise<InstallRefusal> {
   if (plan.localToWeb) await linked.failed();
+  return { status: "refused", reason };
 }
 
 async function completeVerifiedUpgrade(path: string, backup: string | undefined, paths: HostPaths, cutover: boolean): Promise<void> {
@@ -1070,13 +1089,15 @@ async function oldestLiveStart(record: InstallRecord, processes: TaskProcessRead
 }
 
 /** `linkTarget` is the release a flip-back points `current` at, which a restored definition naming the link launches. */
-function hostRestoreGuard(config: CairnConfig, paths: HostPaths, context: HostInstallContext, backup: string | undefined, record: InstallRecord, linkTarget?: string) {
+function hostRestoreGuard(config: CairnConfig, paths: HostPaths, context: HostInstallContext, backup: string | undefined, record: InstallRecord, linkTarget: string | undefined, configPlan: ConfigPlan, text: string) {
   return (plan: ServicePlan): Parameters<ServiceManager["replace"]>[3] => {
     const target = plan.spec.target;
     const component = serviceName(target).split(".").at(-1);
-    if (component !== "relay" && component !== "sidecar") return undefined;
+    if (!configPlan.localToWeb && component !== "relay" && component !== "sidecar") return undefined;
     return async (previous) => {
       try {
+        if (configPlan.localToWeb) await restoreCutoverConfig(paths.configPath, configPlan.priorConfigText!, text, context.writeOperations);
+        if (component !== "relay" && component !== "sidecar") return undefined;
         const version = await fleetStoreVersion(config, context.environment, context.platform);
         if (version === undefined) return ROLLBACK_INPUTS_UNVERIFIED;
         if (version === 2) {
@@ -1289,6 +1310,14 @@ async function saveVerifiedHostRecord(paths: HostPaths, plan: ConfigPlan, tunnel
   if (plan.fleetModelGateway !== undefined) record.fleetModelGateway = plan.fleetModelGateway;
   if (context.platform === "win32") step("pending restart record write");
   await writeInstallRecord(paths.recordPath, record, context.writeOperations);
+}
+
+async function recoverCutoverAtStart(paths: HostPaths, environment: ConfigEnvironment, platform: NodeJS.Platform, nodeId: string,
+  recover: () => Promise<InstallRefusal | undefined>): Promise<InstallRefusal | undefined> {
+  if (!await hostCutoverPending(paths)) return undefined;
+  if (await hasUnsafeFolder(environment, platform, nodeId)) return cutoverRollbackRefusal(paths, new HostCutoverError("Make the host configuration directory private."));
+  await sweepPosixHostStages(paths, `${paths.configPath}.pre-upgrade`, platform);
+  return recover();
 }
 
 async function sweepPosixHostStages(paths: HostPaths, backupPath: string, platform: NodeJS.Platform): Promise<void> {

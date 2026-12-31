@@ -9,7 +9,7 @@ import {
   type ServerMessage, type AgentFeedStatusMessage,
 } from "@cairn/contract";
 import { SOURCE_REVISION_FILE_NAME, SOURCE_REVISION_URL_PATH } from "@cairn/contract/config";
-import { expectedHostCompletion, HOST_INSTALL_READINESS_CEILING_MILLISECONDS, hostInstallMode, type HostCompletion } from "@cairn/contract/install-config";
+import { HOST_INSTALL_READINESS_CEILING_MILLISECONDS } from "@cairn/contract/install-config";
 import type { CairnConfig } from "@cairn/contract/config";
 import { serviceName, windowsTaskAssetHealthy, type ServiceManager, type ServiceSpec } from "@cairn/host-service";
 import { requiredAgentKinds, type SetupAgent } from "./setup-agent-types.ts";
@@ -56,7 +56,9 @@ export type ReadinessInputs = Readonly<{
 }>;
 
 /** Why a held /healthz body does not prove the hold, or undefined when it does. */
-export function heldHealthProblem(body: unknown, expected: HostCompletion["expectedAccessVerification"]): string | undefined {
+const expectedAccess = (config: CairnConfig): "on" | "local" => config.sidecar.access === undefined ? "local" : "on";
+
+export function heldHealthProblem(body: unknown, expected: ReturnType<typeof expectedAccess>): string | undefined {
   if (typeof body !== "object" || body === null) return "sidecar is not held for an update";
   const health = body as { updateHold?: unknown; accessVerification?: unknown; status?: unknown };
   if (health.updateHold !== true) return "sidecar is not held for an update";
@@ -147,7 +149,7 @@ async function waitHeldHttp(inputs: ReadinessInputs, signal: AbortSignal): Promi
       try { body = await health.json(); }
       catch (error) { body = { unreadable: (error as Error).name }; }
       const revisionText = revision.status === 200 ? (await revision.text()).trim() : "";
-      const problem = heldHttpProblem(health.status, revision.status, revisionText, expected, heldHealthProblem(body, expectedHostCompletion(hostInstallMode(config)).expectedAccessVerification));
+      const problem = heldHttpProblem(health.status, revision.status, revisionText, expected, heldHealthProblem(body, expectedAccess(config)));
       if (problem === undefined) return undefined;
       lastProblem = problem;
     } catch (error) { if (signal.aborted) break; lastProblem = (error as Error).name; }
@@ -184,7 +186,7 @@ async function waitHttp(inputs: ReadinessInputs, signal: AbortSignal): Promise<s
   try { index = await readFile(indexPath, "utf8"); }
   catch { return `sidecar web build is missing or unreadable at ${indexPath}`; }
   const origin = sidecarLoopbackOrigin(config.sidecar);
-  const expected = expectedHostCompletion(hostInstallMode(config)).expectedAccessVerification;
+  const expected = expectedAccess(config);
   while (!signal.aborted) {
     try {
       const [site, health] = await Promise.all([fetch(`${origin}/`, { signal }), fetch(`${origin}${SIDECAR_HEALTHZ_PATH}`, { signal })]);
