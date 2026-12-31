@@ -3,7 +3,7 @@ import { dirname } from "node:path";
 import { DatabaseSync, type SQLOutputValue } from "node:sqlite";
 import type { MayMergeAnswer, OpenPullRequests, RequiredCheckAnswer } from "@cairn/contract";
 import { MERGE_READINESS_ANSWERS_TABLE } from "@cairn/contract/host-state-list";
-import { readinessWait } from "./may-merge.ts";
+import { MAY_MERGE_RULE_VERSION, readinessWait } from "./may-merge.ts";
 import { PR_STATUS_INTERVAL_MS, REQUIRED_CHECKS_INTERVAL_MS } from "./tracked-work-limits.ts";
 import { writeTransaction } from "./tracked-work-store.ts";
 
@@ -296,7 +296,7 @@ export class ReadinessOpenPullsStore {
           const row = rows.get(number);
           const answer = typeof row?.answer === "string" ? JSON.parse(row.answer) as MayMergeAnswer : undefined;
           const stale = expired(Date.parse(status.lastGoodAt ?? ""), now) || expired(Number(row?.review_at), now);
-          const mayMerge = answer === undefined ? readinessWait("Being read again", changedAt)
+          const mayMerge = answer === undefined || answer.ruleVersion < MAY_MERGE_RULE_VERSION ? readinessWait("Being read again", changedAt)
             : answer.answer === "may-merge" && stale ? readinessWait("Readiness facts expired", answer.factsAt) : answer;
           return { ...pull, mayMerge };
         }) };

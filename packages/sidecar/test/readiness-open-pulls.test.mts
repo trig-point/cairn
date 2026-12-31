@@ -189,8 +189,10 @@ async function createWorld(context: TestContext, respond: (call: GraphqlCall, co
 
 const repository = "trig-point/cairn";
 const stamp = (now = START) => new Date(now).toISOString();
+const smallPull = { kind: "read" as const, lines: 0, limit: 600 };
 const goodAnswer = mayMerge({
   headReadAt: stamp(), required: { kind: "read", value: [], readAt: stamp() },
+  prSize: smallPull,
   checks: { kind: "read", value: { answer: "nothing-required" }, readAt: stamp() },
   review: { kind: "read", readAt: stamp(), value: passingReview({ repository, number: 1, head: HEAD_ONE, targetBranch: "main", mergeBase: "9".repeat(40) }) },
 });
@@ -251,6 +253,9 @@ void test("repository mismatch survives a restart and outage until GitHub confir
   store.observeReviews(repository, [{ number: 1, fingerprint: "first" }], START);
   store.saveAnswer(repository, 1, store.beginAnswer(repository, 1)!, goodAnswer, false, START);
   assert.equal(store.answers(repository, START)?.pulls[0]?.mayMerge?.answer, "may-merge");
+  store.saveAnswer(repository, 1, store.beginAnswer(repository, 1)!, { ...goodAnswer, ruleVersion: 2 }, false, START);
+  assert.equal(store.answers(repository, START)?.pulls[0]?.mayMerge?.answer, "waits");
+  store.saveAnswer(repository, 1, store.beginAnswer(repository, 1)!, goodAnswer, false, START);
   store.recordFailure(repository, "repository-mismatch", stamp(START + 1));
   store.close();
   const reopened = world.openStore();
@@ -305,7 +310,7 @@ void test("covered pulls refresh on list and review changes, hourly rules, and u
       ...(review.value.baseTip && { baseTip: review.value.baseTip }),
       required: requiredFact, checks, review: { kind: "read", value: { kind: "none-for-this-commit", olderCommit: null }, readAt },
       ticket: { kind: "not-read", reason: "Linear lookup omitted" },
-      mayMerge: mayMerge({ headReadAt: readAt, required: requiredFact, checks, review: { kind: "read", ...review } }) });
+      mayMerge: mayMerge({ headReadAt: readAt, required: requiredFact, checks, review: { kind: "read", ...review }, prSize: smallPull }) });
   };
   const tool = (body: unknown) => ({ outcome: "tool-result" as const, result: { content: [{ type: "text", text: JSON.stringify(body) }] } });
   const loop = world.startLoop(store, undefined, null, {
@@ -433,6 +438,7 @@ void test("open-pull polling rotates a bounded set of comparisons", async (conte
   const world = await createWorld(context, () => pageReply(repository, ids.map((head, index) =>
     pullNode(index + 1, { head, baseTip: index + 1 === failed ? initialTip : baseTip, rollup: null }))));
   const compared: string[] = [];
+  const configRefs: (string | null)[] = [];
   const batches: { number: number; mergeBase?: string; headFiles?: string[] }[][] = [];
   const store = world.openStore();
   const tool = (body: unknown) => ({ outcome: "tool-result" as const, result: { content: [{ type: "text", text: JSON.stringify(body) }] } });
@@ -450,43 +456,51 @@ void test("open-pull polling rotates a bounded set of comparisons", async (conte
       query: () => Promise.resolve({ failure: "fixture", record: false }),
       readBranch: () => Promise.resolve({ failure: "fixture" }),
       rest: (path) => {
+        if (path.includes("/contents/")) {
+          configRefs.push(new URL(path, "https://api.github.com").searchParams.get("ref"));
+          return Promise.resolve({ failure: "http-404" });
+        }
         const [tip, commit] = path.split("/compare/")[1]!.split("...");
         compared.push(commit!);
         if (commit === ids.at(-1)) return Promise.resolve({ failure: "fixture" });
         const length = commit === ids[2] ? 400_000 : 200_000;
         return Promise.resolve({ body: { base_commit: { sha: tip }, merge_base_commit: { sha: mergeBase },
-          files: ids.slice(0, 3).includes(commit!) ? [{ filename: "界".repeat(length) }] : [] } });
+          files: ids.slice(0, 3).includes(commit!) ? [{ filename: "界".repeat(length), additions: 0, deletions: 0 }] : [] } });
       },
     }) },
     readPull: (_repository, _number, _meter, input) => {
       const { value, readAt } = input!.review;
+      const required = { kind: "read" as const, value: [], readAt };
+      const checks = { kind: "read" as const, value: { answer: "nothing-required" as const }, readAt };
       return Promise.resolve({ kind: "reading", commit: value.head, branch: value.targetBranch,
         ...(value.baseTip && { baseTip: value.baseTip }), headReadAt: readAt, verifiedAt: readAt,
-        required: { kind: "read", value: [], readAt }, checks: { kind: "read", value: { answer: "nothing-required" }, readAt },
-        review: { kind: "not-read", reason: "fixture" }, ticket: { kind: "not-read", reason: "fixture" }, mayMerge: goodAnswer });
+        required, checks, review: { kind: "not-read", reason: "fixture" }, ticket: { kind: "not-read", reason: "fixture" },
+        mayMerge: mayMerge({ headReadAt: readAt, required, checks, review: { kind: "read", value, readAt }, prSize: input!.prSize }) });
     },
   });
   await loop.settled();
   assert.deepEqual(compared, ids);
+  assert.deepEqual(configRefs, [initialTip]);
   assert.equal(batches.length, 2, "two 600 KB file lists must use separate requests");
   const reviewed = batches.flat();
-  assert.deepEqual(reviewed.map(({ number }) => number), ids.slice(0, -1).map((_id, index) => index + 1));
+  assert.deepEqual(reviewed.map(({ number }) => number), ids.map((_id, index) => index + 1));
   assert.deepEqual(reviewed.slice(0, 3).map(({ headFiles, mergeBase: base }) => [headFiles?.length, base]),
     [[1, mergeBase], [1, mergeBase], [undefined, mergeBase]]);
   assert.equal(loop.answers(repository)?.pulls.filter(({ mayMerge }) => mayMerge?.answer === "may-merge").length, 10);
-  store.observeReviews(repository, [{ number: failed, fingerprint: "prior" }], START);
-  store.saveAnswer(repository, failed, store.beginAnswer(repository, failed)!, goodAnswer, false, START);
+  assert.ok(loop.answers(repository)?.pulls.at(-1)?.mayMerge?.reasons.some(({ kind }) => kind === "pr-size-not-read"));
   compared.length = 0;
   batches.length = 0;
   baseTip = "f".repeat(40);
   await world.stepTick(loop);
   assert.deepEqual(new Set(compared), new Set(ids));
-  assert.equal(batches.flat().length, 10);
+  assert.equal(batches.flat().length, 11);
+  assert.deepEqual(configRefs, [initialTip, baseTip]);
   assert.ok(world.diagnostics.includes("Pull request comparison failed"));
-  assert.equal(loop.answers(repository)?.pulls.filter(({ mayMerge }) => mayMerge?.answer === "may-merge").length, 11);
+  assert.equal(loop.answers(repository)?.pulls.filter(({ mayMerge }) => mayMerge?.answer === "may-merge").length, 10);
   compared.length = 0;
   await world.stepTick(loop);
   assert.deepEqual(compared, [ids.at(-1)]);
+  assert.deepEqual(configRefs, [initialTip, baseTip]);
 });
 
 void test("a stored target tip change fences an in-flight readiness answer", async (context) => {

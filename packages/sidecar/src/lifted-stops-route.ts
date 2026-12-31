@@ -131,7 +131,7 @@ const UNREAD: Readonly<Record<StartUnreadKind, string>> = {
 };
 
 function isUnreadMergeReason(reason: MergeReason): boolean {
-  if (reason.kind === "required-checks-not-read" || reason.kind === "checks-not-read" || reason.kind === "readiness") return true;
+  if (reason.kind === "required-checks-not-read" || reason.kind === "checks-not-read" || reason.kind === "pr-size-not-read" || reason.kind === "readiness") return true;
   if (reason.kind === "required-check" && reason.check?.answer === "not-read") return true;
   if (reason.kind === "repair-check" && reason.repair?.result === "not-read") return true;
   return reason.kind === "review"

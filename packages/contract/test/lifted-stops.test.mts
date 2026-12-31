@@ -129,6 +129,7 @@ void test("merge stop identities distinguish check reruns, missing-to-failed che
     { kind: "in-merge-queue", missing: "GitHub is processing the pull request in the merge queue", owner: "github-ci" },
     { kind: "required-checks-not-read", missing: "Could not read branch rules", owner: "github-ci" },
     { kind: "checks-not-read", missing: "Could not read required checks", owner: "github-ci" },
+    { kind: "pr-size-not-read", missing: "Could not verify pull request size", owner: "orchestrator" },
     { kind: "required-check", missing: "ci-result could not be read", owner: "github-ci", check: { name: "ci-result", app: 17, answer: "not-read", reason: "http-403" } },
     { kind: "review", missing: "Could not read the review store (offline)", owner: "orchestrator" },
     { kind: "review", reviewState: "not-read", missing: "Could not read the head review", owner: "pull-request-agent", reviewed: head, openHolds: [], unrecordedRuns: [] },
