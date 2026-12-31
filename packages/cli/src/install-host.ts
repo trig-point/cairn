@@ -1299,10 +1299,12 @@ async function sweepPosixHostStages(paths: HostPaths, backupPath: string, platfo
 async function sweepWindowsHostStages(paths: HostPaths, context: HostInstallContext, restoreTargets?: readonly string[]): Promise<void> {
   if (context.platform !== "win32" || context.writeOperations?.readSnapshot === undefined) return;
   const clock = context.clock ?? admissionClock;
-  await installWait(context, "checking staged configuration", clock, () => sweepWindowsPublicationTemps(restoreTargets ?? [
+  const sweep = () => sweepWindowsPublicationTemps(restoreTargets ?? [
     paths.configPath, `${paths.configPath}.pre-upgrade`, paths.publisherConfigPath, paths.recordPath,
     paths.credentialPath, paths.keyPath, `${paths.keyPath}.pub`, paths.tunnelConfigPath, join(paths.cairnState, HOST_RECORD_FILE_NAME),
-  ], context.warn ?? context.print ?? console.warn, { now: () => clock.now(), after: delay => clock.wait(delay, new AbortController().signal) }));
+  ], context.warn ?? context.print ?? console.warn, { now: () => clock.now(), after: delay => clock.wait(delay, new AbortController().signal) });
+  if (restoreTargets === undefined) await installWait(context, "checking staged configuration", clock, sweep);
+  else await sweep();
 }
 
 type VerifiedBaseline = NonNullable<ConfigFileBaseline>;

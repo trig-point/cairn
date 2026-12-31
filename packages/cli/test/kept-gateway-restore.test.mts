@@ -1,22 +1,22 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { link, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { test } from "node:test";
 import type { CairnConfigInput } from "@cairn/contract/config";
 import { MODEL_GATEWAY_IMAGES } from "@cairn/contract/fleet";
 import { CLIPROXYAPI_HOST_PORT } from "@cairn/contract/install-config";
-import { createWindowsConfigWriteOperations, securePrivateDirectory } from "@cairn/host-service";
+import { createWindowsConfigWriteOperations, securePrivateDirectory, withSharedPowerShell } from "@cairn/host-service";
 import { readVerifiedKeptGateways } from "../src/kept-gateways.ts";
 import { planKeptGatewayRestore, restoreKeptGateway } from "../src/kept-gateway-restore.ts";
 import { receiptSite } from "../src/install-receipt-writes.ts";
 import { writeInstallRecord } from "../src/host-install-record.ts";
 import type { InstallRecord } from "../src/install-shared-types.ts";
 import { ABSENT_DOCKER } from "./support/fake-docker.mts";
-import { finishTests, test } from "./support/shared-test-powershell.mts";
 import { scratchHome } from "./support/uninstall-fixture.mts";
 import { linkDirectory } from "../../../test-support/symlink.mts";
 
-void test("kept restore waits for a complete sweep and preserves the backup on retry", async () => scratchHome(async ({ home, environment }) => {
+void test("kept restore waits for a complete sweep and preserves the backup on retry", () => withSharedPowerShell(() => scratchHome(async ({ home, environment }) => {
   const folder = join(home, ".kept-model-gateways");
   const platform = process.platform;
   await securePrivateDirectory(folder, { platform });
@@ -53,18 +53,24 @@ void test("kept restore waits for a complete sweep and preserves the backup on r
   const verified = await check();
   assert.ok(verified && typeof verified === "object");
   const record: InstallRecord = { version: 1, services: {}, pendingRestarts: [], tunnelDigest: null };
-  const config = { daemon: { nodeId: "fixture" }, connector: { modelGateway: { mode: "gateway", gemini: { port: CLIPROXYAPI_HOST_PORT } } },
+  const config = { daemon: { nodeId: "fixture" }, connector: { paths: { stateRoot: home }, modelGateway: { mode: "gateway", gemini: { port: CLIPROXYAPI_HOST_PORT } } },
     modelRelay: { gatewayNodeId: "fixture", balancers: ["gemini"] } } as CairnConfigInput;
   const restore = planKeptGatewayRestore(verified, config, state, record);
   assert.ok(typeof restore === "object");
   assert.match(planKeptGatewayRestore(verified, config, state, { ...record, modelGateway: restore.gateway }) as string, /does not match/u);
   const recordPath = join(state, "install.json");
   const phase = async () => (JSON.parse(await readFile(recordPath, "utf8")) as InstallRecord).keptGatewayRestore?.phase;
-  const keyPath = join(state, "connector", "gateway-keys", "keys.json");
+  const keyPath = join(home, "gateway-keys", "keys.json");
+  const proofPath = join(home, "gateway-keys", `kept-${verified.digest}.json`);
+  const stage = join(home, "gateway-keys", "crashed.tmp");
+  const empty = '{"version":1,"keys":[]}';
   let complete = false, sweeps = 0;
+  let interruptCommit = false;
   const restoreFiles = (plan = restore, expected = keys) => restoreKeptGateway(plan, {
     state, recordPath, record, platform, operations, print: undefined, site: receiptSite(environment, platform, "install-host"),
-    persist: () => writeInstallRecord(recordPath, record, operations),
+    persist: () => interruptCommit && record.keptGatewayRestore?.phase === "swept"
+      ? Promise.reject(new Error("interrupted swept commit")) : writeInstallRecord(recordPath, record, operations),
+    sweepStages: async targets => { if (targets.includes(proofPath)) await rm(stage, { force: true }); },
     sweep: async ({ recordPath: geminiRecord, keyRecords, docker: pinned }) => {
       sweeps += 1;
       assert.notEqual(keyRecords.path, keyPath);
@@ -81,13 +87,25 @@ void test("kept restore waits for a complete sweep and preserves the backup on r
   assert.equal(await readFile(keptKeys, "utf8"), keys);
   await put(keyPath, "different");
   assert.match((await restoreFiles())!, /different key record/u);
-  await put(keyPath, '{"version":1,"keys":[]}');
+  await put(keyPath, empty);
+  await put(proofPath, empty);
+  assert.match((await restoreFiles())!, /missing saved keys/u);
+  await put(proofPath, keys);
+  await link(proofPath, stage);
   complete = true;
+  interruptCommit = true;
+  await assert.rejects(restoreFiles(), /interrupted swept commit/u);
+  assert.equal(await readFile(proofPath, "utf8"), keys);
+  assert.equal(await phase(), "pending");
+  record.keptGatewayRestore = { digest: verified.digest, phase: "pending" };
+  interruptCommit = false;
   assert.equal(await restoreFiles(), undefined);
   assert.deepEqual(JSON.parse(await readFile(keyPath, "utf8")), { version: 1, keys: [] });
   assert.equal(await phase(), "swept");
+  await put(proofPath, keys);
   assert.equal(await restoreFiles(), undefined);
-  assert.equal(sweeps, 2);
+  await assert.rejects(readFile(proofPath), { code: "ENOENT" });
+  assert.equal(sweeps, 3);
   assert.equal(await readFile(keptKeys, "utf8"), keys);
   await rm(keyPath);
   delete record.keptGatewayRestore;
@@ -98,9 +116,7 @@ void test("kept restore waits for a complete sweep and preserves the backup on r
   assert.equal(await readFile(keyPath, "utf8"), '{"version":1,"keys":[]}');
   const redirected = join(home, "redirected");
   await mkdir(redirected, { mode: 0o700 });
-  await linkDirectory(join(state, "connector"), join(redirected, "connector"));
+  await linkDirectory(state, join(redirected, "connector"));
   delete record.keptGatewayRestore;
   await assert.rejects(restoreFiles({ ...restore, connectorState: join(redirected, "connector") }), /unsafe protected directory|reparse|private/i);
-}));
-
-await finishTests();
+})));

@@ -48,10 +48,10 @@ export async function inspectKeptGatewayObjects(manifest: KeptManifest, platform
     hostPath: docker.hostPath,
     run: (args, mode = "capture", caller = signal) => holder === undefined ? docker.run(["--host", localEndpoint!, ...args], mode, caller)
       : runWsl("wsl.exe", [...keptWslDockerArguments(holder), ...args], mode, caller),
-    runWithInput: (args, input, caller, output) => {
-      if (holder !== undefined) return runDockerProgramWithInput("wsl.exe", [...keptWslDockerArguments(holder), ...args], input, caller, output);
+    runWithInput: (args, input, caller, output, mode) => {
+      if (holder !== undefined) return runDockerProgramWithInput("wsl.exe", [...keptWslDockerArguments(holder), ...args], input, caller, output, mode);
       if (docker.runWithInput === undefined) return Promise.reject(new Error("Docker cannot supply gateway key input"));
-      return docker.runWithInput(["--host", localEndpoint!, ...args], input, caller, output);
+      return docker.runWithInput(["--host", localEndpoint!, ...args], input, caller, output, mode);
     },
   };
   if (!await dockerAvailable(adapter)) return refused(`Docker did not answer at ${adapter.commandPrefix}. Start Docker, then retry.`);

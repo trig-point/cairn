@@ -140,7 +140,11 @@ void test("the gateway goes there and back, the old place keeps its volume names
   // Answers an earlier setup left, from before this machine took the gateway.
   await saveAnswers(environment, answersOn(NODE, "gateway-node", { gatewayClientPorts: { codex: 21000 } }));
   const restored = await json(fixture.paths.recordPath) as InstallRecord;
-  restored.keptGatewayRestore = { digest: "a".repeat(64), phase: "swept" };
+  restored.keptGatewayRestore = { digest: "a".repeat(64), phase: "pending" };
+  await writeFile(fixture.paths.recordPath, JSON.stringify(restored));
+  assert.deepEqual(await planGatewayRoleChange(back(fixture)), {
+    status: "refused", reason: "Finish the pending gateway takeover before moving gateways." });
+  restored.keptGatewayRestore = { ...restored.keptGatewayRestore, phase: "swept" };
   await writeFile(fixture.paths.recordPath, JSON.stringify(restored));
   const plan = await planned(back(fixture));
   await applyGatewayRoleFiles(plan, "darwin");

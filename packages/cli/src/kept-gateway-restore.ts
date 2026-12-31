@@ -68,8 +68,12 @@ export async function restoreKeptGateway(restore: Restore, inputs: RestoreInputs
   const destinations = gatewayMoveFiles({ stateDirectory: state, connectorStateRoot: connectorState });
   const keyPath = destinations.find(file => file.name === "keys")!.path;
   const proofPath = join(dirname(keyPath), `kept-${digest}.json`);
-  if (record.keptGatewayRestore?.phase === "swept") return undefined;
   await prepareRestoreDirectory(keyPath, inputs.platform);
+  await inputs.sweepStages?.([keyPath, proofPath]);
+  if (record.keptGatewayRestore?.phase === "swept") {
+    await rm(proofPath, { force: true });
+    return undefined;
+  }
   const keyBackup = files.get(KEPT_FILES.keys);
   const emptyKeys = '{"version":1,"keys":[]}';
   const prior = await protectedSnapshot(keyPath, inputs);
@@ -77,6 +81,7 @@ export async function restoreKeptGateway(restore: Restore, inputs: RestoreInputs
     !(record.keptGatewayRestore?.phase === "pending" && prior.text === emptyKeys)) return "Gateway takeover paused. The connector already has a different key record.";
   const evidence = await protectedSnapshot(proofPath, inputs);
   if (record.keptGatewayRestore === undefined && evidence.text !== undefined) return "Gateway takeover paused. The key sweep file already exists.";
+  if (!includesSavedKeys(evidence.text, keyBackup)) return "Gateway takeover paused. The key sweep file is missing saved keys.";
   record.modelGateway = gateway;
   record.keptGatewayRestore = { digest, phase: "pending" };
   await persist();
@@ -87,20 +92,26 @@ export async function restoreKeptGateway(restore: Restore, inputs: RestoreInputs
       : image.ownership === "created" && image.id !== undefined && image.removable ? "created" : "pre-existing";
     await recordInstallWrite(site, { kind: "docker", object: "image", name: image.name, ...(image.id === undefined ? {} : { id: image.id }) }, ownership);
   }
-  await inputs.sweepStages?.([keyPath, proofPath]);
   if (evidence.text === undefined) await writeConfigFileAtomically(proofPath, keyBackup ?? emptyKeys,
     { replaceExisting: false, flushFolder: true }, operations);
   const swept = await sweepKeptKeys(restore, inputs, proofPath);
   if (swept !== undefined) return swept;
   inputs.signal?.throwIfAborted();
   const latest = await protectedSnapshot(keyPath, inputs);
-  if (latest.text !== undefined && latest.text !== keyBackup && latest.text !== emptyKeys) return "Gateway takeover paused. The connector key record changed.";
+  if (![undefined, keyBackup, emptyKeys].includes(latest.text)) return "Gateway takeover paused. The connector key record changed.";
   await writeConfigFileAtomically(keyPath, emptyKeys,
     { replaceExisting: true, baseline: latest.baseline, flushFolder: true }, operations);
-  await rm(proofPath);
   record.keptGatewayRestore = { digest, phase: "swept" };
   await persist();
+  await rm(proofPath, { force: true });
   return undefined;
+}
+
+function includesSavedKeys(evidence: string | undefined, backup: string | undefined): boolean {
+  if (evidence === undefined || backup === undefined) return true;
+  const saved = (text: string) => (JSON.parse(text) as { keys: { nodeId: string; fingerprint: string }[] }).keys.map(entry => `${entry.nodeId}:${entry.fingerprint}`);
+  const retained = new Set(saved(evidence));
+  return saved(backup).every(key => retained.has(key));
 }
 
 async function prepareRestoreDirectory(path: string, platform: NodeJS.Platform): Promise<void> {
@@ -110,8 +121,9 @@ async function prepareRestoreDirectory(path: string, platform: NodeJS.Platform):
 }
 
 async function protectedSnapshot(path: string, { platform, operations }: RestoreInputs) {
+  const text = await readProtectedText(path, { platform });
   const snapshot = await readConfigFileSnapshot(path, undefined, operations);
-  if (snapshot.links > 1 || snapshot.text !== await readProtectedText(path, { platform })) throw new Error("Unsafe kept gateway destination");
+  if (snapshot.links > 1 || snapshot.text !== text) throw new Error("Unsafe kept gateway destination");
   return snapshot;
 }
 
@@ -141,11 +153,8 @@ async function sweepKeptKeys({ verified, dockerHost }: Restore, { platform, reco
       return signal.aborted ? { exitCode: 124, stdout: "" } : result;
     }
     if (docker.runWithInput === undefined) throw new Error("Docker cannot supply gateway key input");
-    let stdout = "";
-    const result = await docker.runWithInput(args, () => Promise.resolve(input), signal, (chunk, stream) => {
-      if (stream === "stdout") stdout += chunk;
-    });
-    return signal.aborted ? { exitCode: 124, stdout: "" } : { exitCode: result.exitCode, stdout };
+    const result = await docker.runWithInput(args, () => Promise.resolve(input), signal, undefined, "capture");
+    return signal.aborted ? { exitCode: 124, stdout: "" } : result;
   };
   const keyRecords = { path: keyPath, platform, ...(platform === "win32" ? { windowsPrivacy: powershellPrivacy() } : {}) };
   const ports = Object.fromEntries((["claude", "codex"] as const).flatMap(kind => {
