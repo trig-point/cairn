@@ -119,10 +119,10 @@ export function createReviewModelSettings(
       const previousDocument = saved?.previous?.document;
       if (restoring && previousDocument === undefined) return reject(reviewRefusal("validation", "There are no previous review model settings"));
       const document = restoring ? previousDocument ?? null : change.document;
-      const offers = restoring || document === null ? undefined : await availability();
+      const offers = document === null ? undefined : await availability();
       const savedBy = author();
       if (savedBy === undefined) return reject(denied());
-      if (document !== null && offers !== undefined) {
+      if (!restoring && document !== null && offers !== undefined) {
         for (const { list, choice } of selections(document)) {
           const available = offers(choice);
           const includes = (candidate: ReviewModelSettings | null | undefined) =>

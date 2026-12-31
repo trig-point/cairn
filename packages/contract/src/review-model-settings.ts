@@ -217,6 +217,14 @@ export const reviewModelSettingsAnswerSchema = z.discriminatedUnion("status", [
 export const reviewModelSettingsSaveSchema = z.strictObject({ revision, document: reviewModelSettingsSchema.nullable() });
 export const reviewModelSettingsUndoSchema = z.strictObject({ revision, undo: z.literal(true) });
 export const reviewModelSettingsWriteSchema = z.union([reviewModelSettingsSaveSchema, reviewModelSettingsUndoSchema]);
+
+// The host validates documents so callers receive the same field issues and voting floors as the web route.
+export const reviewModelSettingsToolInput = z.looseObject({
+  revision,
+  document: z.json().optional(),
+  undo: reviewModelSettingsUndoSchema.shape.undo.optional(),
+});
+
 export type ReviewModelSettings = z.infer<typeof reviewModelSettingsSchema>;
 export type ReviewModelSettingsAnswer = z.infer<typeof reviewModelSettingsAnswerSchema>;
 export type ReviewModelSettingsWrite = z.infer<typeof reviewModelSettingsWriteSchema>;
