@@ -37,8 +37,9 @@ async function setup(context: TestContext, state: unknown) {
     now: () => world.now,
     readHost: (digest) => {
       if (world.host === "unreachable") throw new Error("ssh exit 255");
-      if (digest === goDigest) return world.host;
-      const { served, health, signIn, disks } = world.host;
+      const reading = { signIn: "on", ...world.host };
+      if (digest === goDigest) return reading;
+      const { served, health, signIn, disks } = reading;
       return { served, health, ...(signIn === undefined ? {} : { signIn }), ...(disks === undefined ? {} : { disks }) } as HostReading;
     },
     readAddress: async () => {
@@ -158,14 +159,26 @@ void test("an unreadable access file is its own incident and keeps what the host
     "The deploy watchdog cannot check https://[::1]: access file is missing CF_ACCESS_CLIENT_ID")]);
 });
 
+void test("the watchdog checks sign-in against the deploy record", async (context) => {
+  for (const [before, after, healthy] of [
+    ["local", "local", true], ["local", "on", false], ["on", "local", false],
+    ["local", "off", false], ["on", "off", false], [undefined, "on", true],
+  ] as const) {
+    const { world, cycle } = await setup(context, { ...live, deploy: { ...live.deploy, accessVerification: before } });
+    world.host = { served: release, health: "ok", signIn: after };
+    await cycle();
+    assert.equal(world.sent.length, healthy ? 0 : 1, `${before} to ${after}`);
+  }
+});
+
 void test("Cairn's sign-in check being off alerts on an address behind sign-in", async (context) => {
   const { machine, world, cycle } = await setup(context, live);
   world.host = { served: release, health: "ok", signIn: "off" };
   await cycle();
-  assert.equal(world.sent.length, 0);
+  assert.deepEqual(world.sent.map((sent) => sent.split(".")[0]), ["Cairn's sign-in check is off"]);
   machine.accessFile = "/access";
   await cycle();
-  assert.deepEqual(world.sent.map((sent) => sent.split(".")[0]), ["Cairn's sign-in check is off"]);
+  assert.equal(world.sent.length, 1);
 });
 
 void test("a host that signs browsers in itself alerts on an address behind sign-in", async (context) => {
@@ -173,7 +186,7 @@ void test("a host that signs browsers in itself alerts on an address behind sign
   machine.accessFile = "/access";
   world.host = { served: release, health: "ok", signIn: "local" };
   await cycle();
-  assert.deepEqual(world.sent.map((sent) => sent.split(".")[0]), ["Cairn's sign-in check is off"]);
+  assert.deepEqual(world.sent.map((sent) => sent.split(".")[0]), ["Cairn's sign-in mode does not match the deploy"]);
 });
 
 void test("an unreachable host is called unreachable, and a recovery arms the next alert", async (context) => {

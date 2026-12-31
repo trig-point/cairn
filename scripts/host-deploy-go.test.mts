@@ -419,11 +419,13 @@ void test("the go file the M5 writes for each track is one the runner's own pars
   const now = Date.parse("2026-12-09T05:00:00.000Z");
   for (const track of ["cairn", "herdr"] as const) {
     const go = buildGo({
-      mode: "dry", track, nodeId: "host-a", now, target, targetStage: "cairn-stage-a226ca4a-ci-20261209", digest, watchdog, rollbackArchiveSha256: "4".repeat(64),
+      mode: "dry", track, accessVerification: "local", nodeId: "host-a", now, target, targetStage: "cairn-stage-a226ca4a-ci-20261209", digest, watchdog, rollbackArchiveSha256: "4".repeat(64),
       agents: [idle, { ...idle, name: "fresh", pane: "w02:p1", sessionId: undefined },
         { ...idle, name: null, pane: "w03:p1" }, { ...idle, name: null, pane: "w04:p1", sessionId: undefined }], tasks: { "cairn.sidecar": "Running", "cairn.herdr": "Running", "cairn.old": "Disabled" }, runnerSha256: "d".repeat(64),
     });
-    assert.deepEqual(parseGo(Buffer.from(JSON.stringify(go)), now + 1000), go, track);
+    const decoded = parseGo(Buffer.from(JSON.stringify(go)), now + 1000);
+    assert.equal(decoded.accessVerification, "local", track);
+    assert.deepEqual(decoded, go, track);
     assert.deepEqual({ track: go.track, rollback: [go.rollback.sha, go.rollback.stage], tasks: go.expectedTasks, herdr: Object.hasOwn(go, "herdr") }, { track, rollback: [live, "cairn-stage-1642a099-20261208"], tasks: ["cairn.herdr", "cairn.sidecar"], herdr: false }, track);
     assert.deepEqual(go.allow.map((entry) => [entry.name, entry.pane]), track === "herdr" ? [["darkroom", "w01:p1"], [null, "w03:p1"]] : [], track);
   }
@@ -654,7 +656,7 @@ void test("adopt-held requires the pinned receipt and served build and leaves pu
   const held = readFileSync(statePath);
   const receipt = { digest: goDigest, mode: "run", outcome, target: { sha: target, stage: targetStage },
     rollback: { sha: live, stage: "cairn-stage-1642a099-20261208" } };
-  const reading = { served: target, health: "ok", unfinishedRestores: 0, claimed: true, taskState: "Ready", receipt };
+  const reading = { served: target, health: "ok", accessVerification: "on", unfinishedRestores: 0, claimed: true, taskState: "Ready", receipt };
   assert.throws(() => adoptHeld(statePath, held, goDigest, () => ({ ...reading, journal: makeJournal({ id: goDigest, direction: "back" }) })), /close-journal [a-f0-9]{64} stayed/u);
   assert.throws(() => hostDeploy.adoptHeld(statePath, held, digest, () => assert.fail("unexpected host read")), /held deployment/u);
   const back = { ...reading, served: live, receipt: { ...receipt, outcome: "ROLLED-BACK", earlier: { outcome } } };
@@ -937,6 +939,22 @@ void test("sender distinguishes interrupted from dead by the host clock, reports
   assert.deepEqual(deadWithStoppedList, { kind: "dead", direction: "forward", step: "preflight", beforeStop: false });
 });
 
+void test("the sender requires the original sign-in mode before adopting a stayed release", () => {
+  const deploy = { release: target, previous: live, stage: "target-stage", previousStage: "live-stage", mode: "installing", goDigest: digest };
+  for (const [before, after, expected] of [
+    ["local", "local", "live"], ["local", "on", "untouched"], ["on", "local", "untouched"],
+    ["local", "off", "untouched"], ["on", "off", "untouched"], [undefined, "on", "live"],
+  ] as const) {
+    const decision = settleUpdate({
+      phase: "takeover", mode: "run", deploy: { ...deploy, accessVerification: before },
+      sender: { ok: false, reason: "missing sender folder" }, nowMs: 0,
+      host: { unread: false, reading: { served: target, health: "ok", accessVerification: after, taskState: "Ready",
+        journal: makeJournal({ id: digest, end: "stayed" }) } },
+    });
+    assert.equal(decision.record, expected, `${before} to ${after}`);
+  }
+});
+
 void test("settleUpdate and applySettlement cover every prior-update and unwind row, retire go.json first, enforce command length, and agree with gateProblems", (context) => {
   const root = mkdtempSync(join(tmpdir(), "host-deploy-settle-"));
   context.after(() => { rmSync(root, { recursive: true, force: true }); });
@@ -1017,8 +1035,8 @@ void test("settleUpdate and applySettlement cover every prior-update and unwind 
     { name: "receipt ROLLBACK-UNSAFE", input: { host: { unread: false, reading: { receipt: { outcome: "ROLLBACK-UNSAFE" }, taskState: "Ready", resumeTaskState: "Ready" } } }, record: "alert-only", retireGo: false, sentence: /held \(ROLLBACK-UNSAFE\); run --adopt-held/u, nextUpdateAllowed: false },
     // Receipt FAILED + manual close-journal override.
     { name: "FAILED + closed went-back", input: { host: { unread: false, reading: { receipt: { outcome: "FAILED" }, taskState: "Ready", resumeTaskState: "Ready", journal: makeJournal({ id: runDigest, end: "went-back" }) } } }, record: "restore", retireGo: true, sentence: /closed as went-back; previous record restored/u, nextUpdateAllowed: true, servedForGate: live },
-    { name: "FAILED + closed stayed on release without sender folder", input: { sender: missingSender, host: { unread: false, reading: { receipt: { outcome: "FAILED" }, taskState: "Ready", resumeTaskState: "Ready", health: "ok", served: target, journal: makeJournal({ id: runDigest, end: "stayed" }) } } }, record: "live", retireGo: true, sentence: /closed as stayed on the new release; record updated to live/u, nextUpdateAllowed: true, servedForGate: target },
-    { name: "FAILED + closed stayed on previous", input: { host: { unread: false, reading: { receipt: { outcome: "FAILED" }, taskState: "Ready", resumeTaskState: "Ready", health: "ok", served: live, journal: makeJournal({ id: runDigest, end: "stayed" }) } } }, record: "restore", retireGo: true, sentence: /closed as stayed on the previous release; previous record restored/u, nextUpdateAllowed: true, servedForGate: live },
+    { name: "FAILED + closed stayed on release without sender folder", input: { sender: missingSender, host: { unread: false, reading: { receipt: { outcome: "FAILED" }, taskState: "Ready", resumeTaskState: "Ready", health: "ok", accessVerification: "on", served: target, journal: makeJournal({ id: runDigest, end: "stayed" }) } } }, record: "live", retireGo: true, sentence: /closed as stayed on the new release; record updated to live/u, nextUpdateAllowed: true, servedForGate: target },
+    { name: "FAILED + closed stayed on previous", input: { host: { unread: false, reading: { receipt: { outcome: "FAILED" }, taskState: "Ready", resumeTaskState: "Ready", health: "ok", accessVerification: "on", served: live, journal: makeJournal({ id: runDigest, end: "stayed" }) } } }, record: "restore", retireGo: true, sentence: /closed as stayed on the previous release; previous record restored/u, nextUpdateAllowed: true, servedForGate: live },
     { name: "FAILED + closed stayed unhealthy", input: { host: { unread: false, reading: { receipt: { outcome: "FAILED" }, taskState: "Ready", resumeTaskState: "Ready", health: "not ok", served: target, journal: makeJournal({ id: runDigest, end: "stayed" }) } } }, record: "untouched", retireGo: false, sentence: /not healthy on either release; follow docs\/wiki\/install\/go-back\.md/u, nextUpdateAllowed: false },
     { name: "FAILED without close", input: { host: { unread: false, reading: { receipt: { outcome: "FAILED" }, taskState: "Ready", resumeTaskState: "Ready" } } }, record: "untouched", retireGo: false, sentence: /ended FAILED; follow docs\/wiki\/install\/go-back\.md/u, nextUpdateAllowed: false },
     // No receipt + dead journal (before vs after stop).
@@ -1032,8 +1050,8 @@ void test("settleUpdate and applySettlement cover every prior-update and unwind 
     { name: "journal ended completed without sender folder", input: { sender: missingSender, host: { unread: false, reading: { taskState: "Ready", resumeTaskState: "Ready", receipt: null, journal: makeJournal({ id: runDigest, end: "completed" }) } } }, record: "live", retireGo: true, sentence: /completed by its journal; record updated to live/u, nextUpdateAllowed: true, servedForGate: target },
     { name: "journal ended went-back", input: { host: { unread: false, reading: { taskState: "Ready", resumeTaskState: "Ready", receipt: null, journal: makeJournal({ id: runDigest, end: "went-back" }) } } }, record: "restore", retireGo: true, sentence: /ended went-back by its journal; previous record restored/u, nextUpdateAllowed: true, servedForGate: live },
     { name: "journal ended refused", input: { host: { unread: false, reading: { taskState: "Ready", resumeTaskState: "Ready", receipt: null, journal: makeJournal({ id: runDigest, end: "refused" }) } } }, record: "restore", retireGo: true, sentence: /ended refused by its journal; previous record restored/u, nextUpdateAllowed: true, servedForGate: live },
-    { name: "journal ended stayed on release without sender folder", input: { sender: missingSender, host: { unread: false, reading: { taskState: "Ready", resumeTaskState: "Ready", receipt: null, health: "ok", served: target, journal: makeJournal({ id: runDigest, end: "stayed" }) } } }, record: "live", retireGo: true, sentence: /ended stayed on the new release; record updated to live/u, nextUpdateAllowed: true, servedForGate: target },
-    { name: "journal ended stayed on previous", input: { host: { unread: false, reading: { taskState: "Ready", resumeTaskState: "Ready", receipt: null, health: "ok", served: live, journal: makeJournal({ id: runDigest, end: "stayed" }) } } }, record: "restore", retireGo: true, sentence: /ended stayed on the previous release; previous record restored/u, nextUpdateAllowed: true, servedForGate: live },
+    { name: "journal ended stayed on release without sender folder", input: { sender: missingSender, host: { unread: false, reading: { taskState: "Ready", resumeTaskState: "Ready", receipt: null, health: "ok", accessVerification: "on", served: target, journal: makeJournal({ id: runDigest, end: "stayed" }) } } }, record: "live", retireGo: true, sentence: /ended stayed on the new release; record updated to live/u, nextUpdateAllowed: true, servedForGate: target },
+    { name: "journal ended stayed on previous", input: { host: { unread: false, reading: { taskState: "Ready", resumeTaskState: "Ready", receipt: null, health: "ok", accessVerification: "on", served: live, journal: makeJournal({ id: runDigest, end: "stayed" }) } } }, record: "restore", retireGo: true, sentence: /ended stayed on the previous release; previous record restored/u, nextUpdateAllowed: true, servedForGate: live },
     { name: "journal ended stayed unhealthy", input: { host: { unread: false, reading: { taskState: "Ready", resumeTaskState: "Ready", receipt: null, health: "not ok", served: target, journal: makeJournal({ id: runDigest, end: "stayed" }) } } }, record: "untouched", retireGo: false, sentence: /ended stayed, but host is not healthy.*go-back\.md/u, nextUpdateAllowed: false },
     { name: "journal ended failed", input: { host: { unread: false, reading: { taskState: "Ready", resumeTaskState: "Ready", receipt: null, journal: makeJournal({ id: runDigest, end: "failed" }) } } }, record: "untouched", retireGo: false, sentence: /ended failed by its journal; follow docs\/wiki\/install\/go-back\.md/u, nextUpdateAllowed: false },
     { name: "unreadable journal (tasks stopped)", input: { host: { unread: false, reading: { taskState: "Ready", resumeTaskState: "Ready", receipt: null, journal: { unreadable: true, cause: "corrupt" } } } }, record: "untouched", retireGo: false, sentence: /unreadable journal \(corrupt\); follow docs\/wiki\/install\/go-back\.md/u, nextUpdateAllowed: false },
@@ -1116,7 +1134,7 @@ void test("settleUpdate and applySettlement cover every prior-update and unwind 
     assert.equal(heldResult.applied, true);
     const heldBytes = readFileSync(statePath);
     const adoptReading: HostSettlementReading = {
-      served: target, health: "ok", claimed: true, taskState: "Ready", resumeTaskState: "Ready", unfinishedRestores: 0,
+      served: target, health: "ok", accessVerification: "on", claimed: true, taskState: "Ready", resumeTaskState: "Ready", unfinishedRestores: 0,
       journal: makeJournal({ id: runDigest, end: "stayed" }),
       receipt: { digest: runDigest, mode: "run", outcome, target: goObj.target, rollback: goObj.rollback },
     };

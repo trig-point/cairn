@@ -14,7 +14,7 @@ import { DISK_NAMES, diskSpaceText } from "../packages/contract/src/machine-disk
 import { REPOSITORY } from "./archive-names.mts";
 import { alertsPath, BLIND, lastCyclePath, readMachine, record, type Machine } from "./deploy-watchdog-machine.mts";
 import { classifyJournal, heldPath, hostJson, isStopped, judgeWaitMs, outcomeRecord, POLL_DEADLINE_MS, pollScript, receiptOutcome, SERVED_BUILD, type JournalReadingInput } from "./host-deploy-go.mts";
-import { JOURNAL_DEAD_AFTER_MS, type JudgeWait } from "./host-deploy-runner.mts";
+import { JOURNAL_DEAD_AFTER_MS, matchesAccessVerification, type JudgeWait } from "./host-deploy-runner.mts";
 import { isMainModule } from "./main-module.mts";
 
 export const UPDATE_WINDOW_MS = POLL_DEADLINE_MS + JOURNAL_DEAD_AFTER_MS * 2;
@@ -23,8 +23,8 @@ const ADDRESS_TIMEOUT_MS = 15_000;
 const SEND_TIMEOUT_MS = 30_000;
 const REPORTED_KEPT = 50;
 const WAY_BACK = `${GITHUB_WEB_ORIGIN}/${REPOSITORY}/blob/main/docs/wiki/install/go-back.md`;
-type Deploy = { release: string; previous: string; mode: string; goDigest?: string; startedAt?: string };
-type State = { expected: string; deploy: Deploy | null };
+type Deploy = { release: string; previous: string; mode: string; goDigest?: string; startedAt?: string; accessVerification?: unknown };
+type State = { expected: string; deploy: Deploy | null; accessVerification?: unknown };
 type DiskRow = NonNullable<FleetHealthSnapshotMessage["disks"]>[number];
 /** What one look at the host shows. `served` and `health` come from Cairn's own port on the host. */
 export type HostReading = JournalReadingInput & { served?: string; health: "ok" | "unhealthy" | "unanswered"; signIn?: string; claimed?: boolean; taskState?: string; receipt?: { outcome?: unknown } | null; disks?: DiskRow[] | string | null; wait?: JudgeWait | null };
@@ -54,7 +54,7 @@ function parseState(value: unknown): State {
   const fields = record(value);
   const deploy = fields?.deploy === null ? null : record(fields?.deploy);
   if (!fields || !isSha(fields.expected) || deploy === undefined) throw new Error("state file is not a deploy record");
-  if (deploy === null) return { expected: fields.expected, deploy };
+  if (deploy === null) return { expected: fields.expected, deploy, accessVerification: fields.accessVerification };
   if (!isSha(deploy.release) || !isSha(deploy.previous) || typeof deploy.mode !== "string"
     || (deploy.goDigest !== undefined && !isDigest(deploy.goDigest))
     || (deploy.mode === "installing" && !Number.isFinite(Date.parse(String(deploy.startedAt))))) {
@@ -174,7 +174,7 @@ async function judgeAddress(machine: Machine, up: boolean, release: string, deps
 }
 
 /** Not working and serving another build are two incidents, and neither hides what the public address shows. */
-async function judgeCairn(machine: Machine, host: HostReading, accepted: string[], release: string, deps: Deps): Promise<Incident[]> {
+async function judgeCairn(machine: Machine, host: HostReading, accepted: string[], release: string, deps: Deps, accessVerification: unknown): Promise<Incident[]> {
   const found: Incident[] = [];
   const up = host.health === "ok";
   if (!up) found.push({ key: "down", what: host.health === "unhealthy" ? "Cairn is unhealthy" : "Cairn does not answer on the host", release });
@@ -182,9 +182,11 @@ async function judgeCairn(machine: Machine, host: HostReading, accepted: string[
   if (served === undefined ? up : !accepted.includes(served)) {
     found.push({ key: "build", what: `Cairn serves the wrong build (${served?.slice(0, 8) ?? "unreadable"})`, release });
   }
-  // Without an access file the address is not behind a sign-in, so there is none to miss.
-  if (up && machine.accessFile !== undefined && (host.signIn === "off" || host.signIn === "local")) found.push({ key: "sign-in-off", what: "Cairn's sign-in check is off", release });
-  return [...found, ...await judgeAddress(machine, up, release, deps)];
+  const signInMatches = matchesAccessVerification(accessVerification, host.signIn);
+  if (up && !signInMatches) {
+    found.push({ key: "sign-in-off", what: host.signIn === "off" ? "Cairn's sign-in check is off" : "Cairn's sign-in mode does not match the deploy", release });
+  }
+  return [...found, ...await judgeAddress(machine, up && signInMatches, release, deps)];
 }
 
 const DISK_KEY = "disk:";
@@ -228,7 +230,8 @@ async function look(machine: Machine, state: State, deps: Deps, remembered: Upda
   const event = judged === "waiting" ? undefined : judged ?? held;
   const up = host.health === "ok";
   const journalEnd = journalStatus.kind === "ended" ? journalStatus.end : undefined;
-  const conditions = [...await judgeCairn(machine, host, acceptedBuilds(expected, installing, outcome, journalEnd), release, deps), ...disks.low];
+  const accessVerification = deploy === null ? state.accessVerification : deploy.accessVerification;
+  const conditions = [...await judgeCairn(machine, host, acceptedBuilds(expected, installing, outcome, journalEnd), release, deps, accessVerification), ...disks.low];
   const addressUnread = conditions.some((incident) => incident.key === "address-unchecked");
   return {
     events: event ? [event] : [],
@@ -335,7 +338,7 @@ function readHost(sshHost: string, digest: string | undefined): HostReading {
 try {
 ${SERVED_BUILD}
 $body=Invoke-RestMethod -TimeoutSec 5 -Uri ('http://127.0.0.1:'+$port+'/healthz')
-$health=if($body.status -eq 'ok'){'ok'}else{'unhealthy'}
+$health=if($body.status -ceq 'ok'){'ok'}else{'unhealthy'}
 $signIn=$body.accessVerification
 } catch { $health=if($_.Exception.Response){'unhealthy'}else{'unanswered'} }
 if($health -ne 'unanswered'){ try { $read=(Invoke-RestMethod -TimeoutSec 5 -Uri ('http://127.0.0.1:'+$port+'/fleet-occupancy')).disks
