@@ -2,9 +2,11 @@ import type { DatabaseSync } from "node:sqlite";
 import { isObject } from "./round/format.ts";
 import type { AidbReviewPublication, HistoryRow } from "./types.ts";
 
+const queuedReceipt = JSON.stringify({ status: "queued" });
+
 const ensureTable = (database: DatabaseSync) => database.exec(`CREATE TABLE IF NOT EXISTS review_aidb_publication (
     round_key TEXT PRIMARY KEY REFERENCES review_round(round_key) ON DELETE CASCADE,
-    receipt_json TEXT CHECK (json_valid(receipt_json))
+    receipt_json TEXT NOT NULL CHECK (json_valid(receipt_json))
   ) STRICT`);
 
 const tableExists = (database: DatabaseSync) =>
@@ -12,15 +14,16 @@ const tableExists = (database: DatabaseSync) =>
 
 export function queueAidbPublication(database: DatabaseSync, roundKey: string): boolean {
   ensureTable(database);
-  return database.prepare(`INSERT INTO review_aidb_publication VALUES (?, NULL)
-    ON CONFLICT (round_key) DO UPDATE SET receipt_json = NULL
-    WHERE receipt_json IS NULL OR json_extract(receipt_json, '$.status') = 'failed'`).run(roundKey).changes !== 0;
+  return database.prepare(`INSERT INTO review_aidb_publication VALUES (?, ?)
+    ON CONFLICT (round_key) DO UPDATE SET receipt_json = excluded.receipt_json
+    WHERE receipt_json IS NULL OR receipt_json = excluded.receipt_json
+      OR json_extract(receipt_json, '$.status') = 'failed'`).run(roundKey, queuedReceipt).changes !== 0;
 }
 
 export function pendingAidbPublications(database: DatabaseSync): string[] {
   if (!tableExists(database)) return [];
-  return database.prepare("SELECT round_key FROM main.review_aidb_publication WHERE receipt_json IS NULL ORDER BY rowid")
-    .all().map(({ round_key }) => String(round_key));
+  return database.prepare("SELECT round_key FROM main.review_aidb_publication WHERE receipt_json IS NULL OR receipt_json = ? ORDER BY rowid")
+    .all(queuedReceipt).map(({ round_key }) => String(round_key));
 }
 
 export function recordAidbPublication(database: DatabaseSync, roundKey: string, publication: AidbReviewPublication): void {
@@ -50,6 +53,6 @@ export function aidbReviewFields(database: DatabaseSync, round: HistoryRow<"revi
   return {
     ...(runId === undefined ? {} : { runId }),
     ...(round.review_service_version == null ? {} : { reviewServiceVersion: round.review_service_version }),
-    ...(typeof receipt?.receipt_json === "string" ? { aidbReview: parseReceipt(receipt.receipt_json) } : {}),
+    ...(typeof receipt?.receipt_json === "string" && receipt.receipt_json !== queuedReceipt ? { aidbReview: parseReceipt(receipt.receipt_json) } : {}),
   };
 }

@@ -3980,7 +3980,11 @@ void test("review documents are deterministic and hash their exact UTF-8 bytes",
 });
 
 void test("AIDB receipts survive a revision-two database reopen and can be replaced", (context) => {
-  const { open, read } = fixture(context);
+  const { open, read, sql } = fixture(context);
+  sql.exec(`CREATE TABLE review_aidb_publication (
+    round_key TEXT PRIMARY KEY REFERENCES review_round(round_key) ON DELETE CASCADE,
+    receipt_json TEXT NOT NULL CHECK (json_valid(receipt_json))
+  ) STRICT`);
   const writer = open();
   const recorded = writer.recordRound(input, timestamp);
   assert.ok(recorded.ok);
@@ -3991,10 +3995,12 @@ void test("AIDB receipts survive a revision-two database reopen and can be repla
   assert.equal(read().readRound(roundKey)?.aidbReview, undefined);
   assert.equal(writer.queueAidbPublication(roundKey), true);
   assert.deepEqual(read().pendingAidbPublications(), [roundKey]);
+  assert.equal(read().readRound(roundKey)?.aidbReview, undefined);
   writer.recordAidbPublication(roundKey, failed);
   writer.close();
   assert.deepEqual(read().readRound(roundKey)?.aidbReview, failed);
   const reopened = open();
+  assert.equal(reopened.queueAidbPublication(roundKey), true);
   reopened.recordAidbPublication(roundKey, published);
   assert.equal(reopened.queueAidbPublication(roundKey), false);
   reopened.close();
