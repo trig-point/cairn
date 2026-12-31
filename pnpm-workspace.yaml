@@ -5,10 +5,11 @@ overrides:
   cross-spawn: 7.1.1
   dompurify: 3.5.0
   es-toolkit: 1.53.1
-  glob: 15.0.5
+  glob: 15.0.14
   hono: 4.13.26
-  fastembed>onnxruntime-node: 1.31.1
-  ws: 8.23.2
+  fastembed>onnxruntime-node: 1.23.2
+  onnxruntime-node@1.23.2>adm-zip: 0.6.1
+  ws: 8.23.4
 allowBuilds:
   esbuild: true
   # Native ONNX runtime for the dense embedder (fastembed): it must build on
