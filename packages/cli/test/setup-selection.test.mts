@@ -6,7 +6,7 @@ import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { darwinPrivateTempDirectory } from "../../../test-support/darwin-file-fixtures.mts";
-import { askSetupSelection, readConfirmedSelection, readSavedSetupSelection, readSetupSelection, removeSavedSetupSelection, resolveSetupJoin, saveSetupSelection, setupJoinPayload, setupSelectionPath, readInstalledGateways, type SetupSelection } from "../src/setup-selection.ts";
+import { askSetupSelection, readConfirmedSelection, readSavedSetupSelection, readSetupSelection, removeSavedSetupSelection, resolveSetupJoin, saveSetupSelection, setupJoinPayload, setupSelectionPath, readInstalledGateways, readInstalledValues, type SetupSelection } from "../src/setup-selection.ts";
 import { setupAnswersStep } from "../src/setup-answers.ts";
 import { parseSetupAnswers, type SetupAnswers } from "../src/setup-answer-schema.ts";
 import { encodeSetupJoin } from "../src/setup-join.ts";
@@ -18,6 +18,25 @@ import { createWindowsConfigWriteOperations } from "@cairn/host-service";
 import { windowsChildVariables } from "@cairn/host-service/windows-child-environment";
 // The product reports a path's long spelling; a Windows runner's temp folder is an 8.3 short spelling.
 const scratchBase = process.platform === "win32" ? realpathSync.native(tmpdir()) : tmpdir();
+
+void test("bootstrap carries the local host mode from saved answers and installed config", async context => {
+  const root = await darwinPrivateTempDirectory(join(scratchBase, "setup-selection-local-"));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const environment = { HOME: root, ...windowsChildVariables(process.env) };
+  const answers: SetupAnswers = { version: 1, role: "host", hostMode: "local", nodeId: "host", agents: ["codex"], gatewayKinds: [],
+    destination: { hostNodeId: "host", reviewResearchHost: "host", modelGatewayMachine: null } };
+  await setupAnswersStep(answers, undefined).action({ answers, environment, platform: process.platform, repositoryRoot: root },
+    {} as SetupHandoffs, new AbortController().signal);
+  assert.deepEqual(await readSavedSetupSelection(environment, assert.fail), {
+    role: "host", hostMode: "local", nodeId: "host", agents: ["codex"], gatewayKinds: [], modelGatewayMachine: null,
+  });
+  const configPath = join(dirname(setupSelectionPath(environment)), "config.json");
+  await writeFile(configPath, JSON.stringify({ sidecar: { hostMode: "local" } }), { mode: 0o600 });
+  assert.deepEqual(await readInstalledValues(environment), { hostMode: "local" });
+  assert.deepEqual(readSetupSelection({ role: "host", hostMode: "local", nodeId: "host", agents: ["codex"] }), {
+    role: "host", hostMode: "local", nodeId: "host", agents: ["codex"], gatewayKinds: [], modelGatewayMachine: null,
+  });
+});
 
 void test("saved selections offer Enter reuse, n replacement, or one notice before new questions", async context => {
   const root = await darwinPrivateTempDirectory(join(scratchBase, "setup-selection-"));
@@ -39,6 +58,7 @@ void test("saved selections offer Enter reuse, n replacement, or one notice befo
     if (saved === "malformed") await writeFile(setupSelectionPath(environment), "{");
     const lines: string[] = [], pending = [...replies];
     const previous = await readSavedSetupSelection(environment, line => lines.push(line));
+    if (saved === "complete") assert.equal(previous?.hostMode, "web-address");
     const result = await askSetupSelection((question, fallback) => { if (question === "Use these answers?") assert.equal(fallback, "Y/n"); assert.ok(pending.length); return Promise.resolve(pending.shift()!); }, "default", new AbortController().signal, undefined, previous, undefined, line => lines.push(line));
     assert.deepEqual([result, pending.length], [{ ...selection, nodeId }, 0]);
     assert.deepEqual(lines, saved === "malformed" ? [`Cannot read saved answers: ${setupSelectionPath(environment)}`] : ["Machine: host (host)", "Agents here: codex", "Gateway machine: none", "Gateway agents: none"]);
@@ -49,7 +69,7 @@ void test("saved selections offer Enter reuse, n replacement, or one notice befo
   const answersPath = join(dirname(setupSelectionPath(environment)), "setup-answers.json");
   await writeFile(answersPath, JSON.stringify({ ...member, destination: { ...member.destination, publicationMarker: "old" } }));
   const saved = await readSavedSetupSelection(environment, assert.fail);
-  assert.deepEqual([saved?.nodeId, saved?.join], ["m1", encodeSetupJoin(member.destination)]);
+  assert.deepEqual([saved?.nodeId, saved?.join], ["m1", encodeSetupJoin(destination)]);
 });
 
 void test("saving setup answers stops the step on a refused or unconfirmed write", async context => {

@@ -1573,11 +1573,15 @@ void test("HOST_INSTALL_COMPLETION defines exact completion requirements for eve
       requiredServices: ["sidecar", "herdr", "connector"],
       requiresCloudflared: false,
       requiresCloudflareCleanup: false,
+      requiredSetupParts: ["install", "agents"],
+      expectedAccessVerification: "local",
     },
     "web-address": {
       requiredServices: ["sidecar", "herdr", "connector", "tunnel"],
       requiresCloudflared: true,
       requiresCloudflareCleanup: true,
+      requiredSetupParts: ["install", "connect", "agents"],
+      expectedAccessVerification: "on",
     },
   } as const;
   assert.deepEqual(Object.keys(HOST_INSTALL_COMPLETION).sort(), ["local", "web-address"]);

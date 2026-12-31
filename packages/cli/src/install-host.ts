@@ -536,7 +536,7 @@ async function preflightHost(request: HostInstallRequest, context: HostInstallCo
   if ("refusal" in existingMode) return existingMode.refusal;
   const requiresCloudflared = expectedHostCompletion(request.local === true ? "local" : existingMode.mode ?? "web-address").requiresCloudflared;
   const programs = new Map<string, string>();
-  const saved = await lookUpHostPrograms(request, context, requiresCloudflared, programs, problems);
+  const saved = await lookUpHostPrograms(request, context, requiresCloudflared, programs, problems, existingMode.mode === undefined);
   const herdr = programs.get("herdr");
   const cloudflared = programs.get("cloudflared");
   if (!AGENT_COMMANDS.some((command) => programs.has(command))) problems.push(NO_AGENT_CLI);
@@ -545,7 +545,7 @@ async function preflightHost(request: HostInstallRequest, context: HostInstallCo
 }
 
 // A recorded job is asked before PATH; keptHostPrograms checks it against the live service.
-async function lookUpHostPrograms(request: HostInstallRequest, context: HostInstallContext, requiresCloudflared: boolean, programs: Map<string, string>, problems: string[]): Promise<string | undefined> {
+async function lookUpHostPrograms(request: HostInstallRequest, context: HostInstallContext, requiresCloudflared: boolean, programs: Map<string, string>, problems: string[], firstInstall: boolean): Promise<string | undefined> {
   const saved = request.herdr === undefined && request.restartHerdr !== true ? await savedHerdrProgram(context) : undefined;
   if (saved !== undefined) programs.set("herdr", saved);
   const commands = ["herdr", ...(requiresCloudflared ? ["cloudflared"] : []), ...AGENT_COMMANDS];
@@ -553,13 +553,13 @@ async function lookUpHostPrograms(request: HostInstallRequest, context: HostInst
     if (command === "herdr" && saved !== undefined) continue;
     const agent = AGENT_COMMANDS.includes(command);
     if (agent && AGENT_COMMANDS.some((other) => programs.has(other))) break;
-    const path = await resolveHostProgram(command, request, context, agent ? [] : problems);
+    const path = await resolveHostProgram(command, request, context, agent ? [] : problems, firstInstall);
     if (path !== undefined) programs.set(command, path);
   }
   return saved;
 }
 
-async function resolveHostProgram(command: string, request: HostInstallRequest, context: HostInstallContext, problems: string[]): Promise<string | undefined> {
+async function resolveHostProgram(command: string, request: HostInstallRequest, context: HostInstallContext, problems: string[], firstInstall = false): Promise<string | undefined> {
   const override = command === "herdr" ? request.herdr : command === "cloudflared" ? request.cloudflared : undefined;
   if (override !== undefined) {
     if (isAbsolute(override) && await regularFile(override)) return override;
@@ -567,7 +567,11 @@ async function resolveHostProgram(command: string, request: HostInstallRequest, 
     return undefined;
   }
   const lookup = await (context.resolveCli ?? resolveAgentCliInLoginShell)(command);
-  if (!lookup.found) { problems.push(`cannot resolve ${command}; CLI status is present only, never logged in`); return undefined; }
+  if (!lookup.found) {
+    const hint = command === "cloudflared" && firstInstall ? ". Use --local for setup on this computer only." : "";
+    problems.push(`cannot resolve ${command}; CLI status is present only, never logged in${hint}`);
+    return undefined;
+  }
   const path = context.platform === "win32" ? win32.join(lookup.directory, `${command}.exe`) : join(lookup.directory, command);
   if (context.platform === "win32" && (command === "herdr" || command === "cloudflared") && !(await regularFile(path))) {
     problems.push(`cannot resolve ${command} executable at ${path}`);

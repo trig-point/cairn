@@ -95,6 +95,6 @@ for (const file of ["pass", "registry"]) await test(`CAI-6887 a ${file} file tha
 });
 
 await test("CAI-6887 a member without a gateway record yet goes on to its install", async () => {
-  const member: SetupAnswers = { ...answers, role: "member", nodeId: "member", gatewayKinds: [] };
+  const member: SetupAnswers = { version: 1, agents: answers.agents, destination: answers.destination, role: "member", nodeId: "member", gatewayKinds: [] };
   assert.deepEqual(await checkSetupGateway({ ...context, answers: member }, { role: "host", nodeId: "member", overwrite: false }, new AbortController().signal), { state: "absent" });
 });

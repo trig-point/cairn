@@ -8,6 +8,8 @@ import {
   hostGatewayRerunCommand, hostTunnelRerunCommand, INSTALL_OPTIONS, installCommand,
   memberGatewayRerunCommand, memberStatusRerunCommand,
 } from "../src/install-command.ts";
+import { fileURLToPath } from "node:url";
+import { createSetupCommandRunner } from "../src/setup-command-runner.ts";
 import type { ParsedInstallRequest } from "./support/isolated-install-commands.mts";
 
 // Assembled from parts so the config guard reads no deployment hostname in this file.
@@ -160,6 +162,16 @@ void test("host install accepts --local, refuses it on a member, and refuses it 
     assert.equal(request.role, "host");
     assert.throws(() => validateHostFlags(request), new RegExp(`--local cannot be combined with .*${flags[0]}`, "u"), flags.join(" "));
   }
+});
+
+void test("host install help exits successfully and shows the local command", async () => {
+  const run = createSetupCommandRunner({ platform: process.platform, architecture: process.arch, environment: {},
+    signal: new AbortController().signal });
+  const bin = fileURLToPath(new URL("../src/bin.ts", import.meta.url));
+  const result = await run(process.execPath, ["--disable-warning=ExperimentalWarning", bin, "install", "--role", "host", "--help"]);
+  assert.equal(result.exitCode, 0, result.stderr);
+  assert.equal(result.stderr, "");
+  assert.match(result.stdout, /^ {2}cairn install --role host --local\b/mu);
 });
 
 void test("--update-hold is a host flag named in install help", () => {
