@@ -76,6 +76,7 @@ export {
   SecretValue,
   gatewayDockerEndpointSchema,
   isOperatorEmail,
+  isCorpusSectionPrefix,
   webhookSettingsSchema,
 } from "./config-schema.ts";
 export {

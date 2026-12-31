@@ -21,8 +21,9 @@ import { windowsUserEnvironment } from "./windows-user-environment.ts";
 
 export const HOST_STATE_USAGE = [
   "  cairn host-state save <new absolute folder> [--for-update]",
-  "  cairn host-state restore <saved folder> [--replace-changed]",
+  "  cairn host-state restore <saved folder> [--replace-changed] [--from-update-hold]",
   "  --replace-changed: also puts back what was changed since the save, or since a restore stopped, and keeps each changed file beside the saved one.",
+  "  --from-update-hold: after a held update that opened its stores, also puts back what changed since the save on a first restore, and keeps each changed file beside the saved one.",
 ].join("\n");
 
 type Context = Output & Readonly<{ environment: NodeJS.ProcessEnv; platform: NodeJS.Platform; repositoryRoot: string; progress?: InstallProgress }>;
@@ -32,10 +33,12 @@ export async function runHostStateCommand(args: readonly string[], context: Cont
   let exitCode = 1;
   let restoreLock: RunLock | undefined;
   try {
-    const [action, folder, option] = args, replaceChanged = action === "restore" && option === "--replace-changed";
-    const forUpdate = action === "save" && option === "--for-update";
+    const [action, folder, ...option] = args;
+    const replaceChanged = action === "restore" && option.includes("--replace-changed");
+    const fromUpdateHold = action === "restore" && option.includes("--from-update-hold");
+    const forUpdate = action === "save" && option.length === 1 && option[0] === "--for-update";
     const checkRestore = action === "check-restore" && context.platform === "win32";
-    if (args.length !== (replaceChanged || forUpdate ? 3 : 2) || folder === undefined || !hostStateAction(action, checkRestore)) {
+    if (folder === undefined || !hostStateOptions(action, option) || !hostStateAction(action, checkRestore)) {
       context.warn(hostStateUsage(context.platform));
       return exitCode = 64;
     }
@@ -62,7 +65,7 @@ export async function runHostStateCommand(args: readonly string[], context: Cont
     const computer = hostname();
     if (action === "restore") {
       const machine = { nodeId: liveNodeId(context), computer };
-      return exitCode = await installWait(context, "putting the host's state back", admissionClock, () => restoreHostState({ ...host, machine }, folder, replaceChanged));
+      return exitCode = await installWait(context, "putting the host's state back", admissionClock, () => restoreHostState({ ...host, machine }, folder, replaceChanged, fromUpdateHold));
     }
     const config = await loadConfig({ environment: context.environment });
     const saving = { ...host, machine: { nodeId: config.daemon.nodeId, computer }, paths: hostStatePaths(config, context), forUpdate };
@@ -78,6 +81,12 @@ export async function runHostStateCommand(args: readonly string[], context: Cont
 
 function hostStateUsage(platform: NodeJS.Platform): string {
   return platform === "win32" ? `${HOST_STATE_USAGE}\n  cairn host-state check-restore <saved folder>` : HOST_STATE_USAGE;
+}
+
+function hostStateOptions(action: string | undefined, option: readonly string[]): boolean {
+  if (action === "restore") return option.every((flag) => flag === "--replace-changed" || flag === "--from-update-hold") && new Set(option).size === option.length;
+  if (action === "save") return option.length === 0 || option.length === 1 && option[0] === "--for-update";
+  return option.length === 0;
 }
 
 function hostStateAction(action: string | undefined, checkRestore: boolean): action is "save" | "restore" | "check-restore" {

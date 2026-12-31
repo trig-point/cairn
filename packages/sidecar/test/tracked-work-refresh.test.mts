@@ -16,17 +16,17 @@ import { SessionTicketStore } from "../src/session-ticket-store.ts";
 import type { AskSessionTokens, BuildTokenSources } from "../src/tracked-work-build-tokens.ts";
 import { deriveAttention } from "../src/tracked-work-attention.ts";
 import { LinearTeamKeys } from "../src/linear-team-keys.ts";
-import type { OutsideReads, OutsideTicketReader } from "../src/tracked-work-outside-tickets.ts";
+import { decodeOutsideEntries, encodeOutsideEntries, type OutsideReads, type OutsideTicketReader } from "../src/tracked-work-outside-tickets.ts";
 import type { DescriptionReader } from "../src/tracked-work-ticket-requirements.ts";
 import { TrackerDriverRegistry, type LinkReads, type MembershipRead, type TrackerDriver } from "../src/tracked-work-drivers.ts";
 import { GitHubMergeReader, type MergeReadCaps } from "../src/tracked-work-github.ts";
 import { LinearDriver } from "../src/tracked-work-linear.ts";
 import { storedRepositoryNames } from "../src/repository-names.ts";
 import { readReviewTokens } from "../src/host-review-reads.ts";
-import { REVIEW_TOKENS_BATCH } from "../src/tracked-work-limits.ts";
+import { REVIEW_TOKENS_BATCH, SWEEP_TICKS_PER_INTERVAL } from "../src/tracked-work-limits.ts";
 import { connectionPolicy, keyFileSource, reconcileLinearConnections } from "../src/tracked-work-linear-connections.ts";
 import { LinearQuota, POINTS_BUDGET } from "../src/tracked-work-linear-quota.ts";
-import { decodeTrackedWorkSummary } from "@cairn/contract/tracked-work-page";
+import { decodeTrackedWorkSummary, encodeTrackedWorkPage } from "@cairn/contract/tracked-work-page";
 import { buildTrackedWorkPage } from "../src/tracked-work-page.ts";
 import { confirmFailure, loadStartedPrReads, ticketPrReads } from "../src/tracked-work-pr-status.ts";
 import { createTrackedWorkDispositions, loadItemEvidence } from "../src/tracked-work-read.ts";
@@ -104,7 +104,7 @@ function linearRefresher(store: TrackedWorkStore, source: Source | (() => Source
   });
   const refresher = new TrackedWorkRefresher({ store, policies: NO_POLICIES, registry: new TrackerDriverRegistry(new Map([["linear-work", driver]])), now, schedule, ...quota === undefined ? {} : { quota },
     diagnostics: (message) => diagnostics.push(message) });
-  return { refresher, calls, diagnostics };
+  return { refresher, driver, calls, diagnostics };
 }
 
 const membershipOf = (store: TrackedWorkStore, ref = projectRef()) => store.readObservation(ref, { role: "membership" });
@@ -586,13 +586,14 @@ function githubFetch(fake: { calls: { owner: string; numbers: number[] }[]; stat
   };
 }
 
-type Linked = { id: string; completedAt: string; category: "completed" | "canceled" | "started" | "unstarted"; prs: string[]; project: string; classLabels?: ("judgment" | "standard")[] };
-const present = ({ id, completedAt, category, classLabels }: Linked) => ({ ...classLabels && { classLabels }, issueRef: { connectionId: "linear-work", externalId: id }, presence: "present", identifier: `CAI-${id}`, previousIdentifiers: [],
+type Linked = { id: string; completedAt: string; category: "completed" | "canceled" | "started" | "unstarted"; prs: string[]; project: string; classLabels?: ("judgment" | "standard")[]; blockers?: readonly { externalId: string; identifier: string; category: WorkflowCategory }[] };
+const present = ({ id, completedAt, category, classLabels, blockers }: Linked) => ({ ...classLabels && { classLabels }, issueRef: { connectionId: "linear-work", externalId: id }, presence: "present", identifier: `CAI-${id}`, previousIdentifiers: [],
   title: id, url: `https://linear.app/cairn/issue/${id}`, teamId: "team", workflowStateId: "state", workflowStateName: category, category, priorityRank: null, transitions: [] as never[],
-  blockedBy: [] as never[], descriptionWait: null, sourceChangedAt: completedAt, completedAt: category === "completed" ? completedAt : null }) as const;
+  blockedBy: (blockers ?? []).map(({ externalId, identifier, category: blockerCategory }) => ({ issueRef: { connectionId: "linear-work", externalId }, identifier, category: blockerCategory, stateName: blockerCategory === "started" ? "Doing" : "Todo" })),
+  descriptionWait: null, sourceChangedAt: completedAt, completedAt: category === "completed" ? completedAt : null }) as const;
 
 /** Completed members with their PRs behind a stub driver, a GitHub transport that answers from `states`, and a clock the test steps. */
-function mergeSetup(options: { fleet?: () => FleetReading; path?: string; intervalMs?: number; caps?: Partial<MergeReadCaps>; keelSource?: KeelSource; linkedKeel?: KeelSource; onSend?: (store: TrackedWorkStore) => void; onAccess?: (store: TrackedWorkStore) => void; busy?: boolean; onKeelSource?: (repository: string) => void; status?: typeof fetch; required?: typeof fetch; readyOwners?: string[]; teams?: readonly string[]; readReviewHistory?: HostReviewRead; buildTokens?: BuildTokenSources } = {}) {
+function mergeSetup(options: { catchUpOnStart?: boolean; fleet?: () => FleetReading; path?: string; intervalMs?: number; caps?: Partial<MergeReadCaps>; keelSource?: KeelSource; linkedKeel?: KeelSource; onSend?: (store: TrackedWorkStore) => void; onAccess?: (store: TrackedWorkStore) => void; busy?: boolean; onKeelSource?: (repository: string) => void; status?: typeof fetch; required?: typeof fetch; readyOwners?: string[]; teams?: readonly string[]; readReviewHistory?: HostReviewRead; buildTokens?: BuildTokenSources } = {}) {
   const intervalMs = options.intervalMs ?? 15 * MINUTE;
   const busy = options.busy === true ? busyStoreSetup(storePath(), BUSY_READ, OPENED) : undefined;
   const store = busy?.store ?? openStore(options.path);
@@ -616,7 +617,7 @@ function mergeSetup(options: { fleet?: () => FleetReading; path?: string; interv
   const linked: { current: KeelSource | null | undefined } = { current: options.linkedKeel ?? null };
   let clock = NOW;
   /** Linear's plan tickets by key: a category, null for not found, or a failure's reason. A test sets `wait` to hold the answer. */
-  const outside = { askedAt: new Map<string, string>(), tickets: new Map<string, WorkflowCategory | null | Readonly<{ reason: string }>>(), asked: [] as string[][], wait: undefined as Promise<void> | undefined, teamsWait: undefined as Promise<void> | undefined, readTeams: undefined as LinearDriver["readTeamKeys"] | undefined };
+  const outside = { askedAt: new Map<string, string>(), tickets: new Map<string, WorkflowCategory | null | Readonly<{ reason: string }>>(), projects: new Map<string, Readonly<{ projectName: string; projectUrl: string }>>(), asked: [] as string[][], wait: undefined as Promise<void> | undefined, teamsWait: undefined as Promise<void> | undefined, readTeams: undefined as LinearDriver["readTeamKeys"] | undefined };
   /** Descriptions by issue id, or a failure's reason. */
   const descriptions = { texts: new Map<string, string | Readonly<{ reason: string }>>(), asked: [] as string[][] };
   const readTickets: OutsideTicketReader["readTickets"] = async (keys) => {
@@ -625,7 +626,7 @@ function mergeSetup(options: { fleet?: () => FleetReading; path?: string; interv
     const reads: OutsideReads["reads"] = new Map(keys.map((key) => {
       const found = outside.tickets.get(key) ?? null;
       return [key, typeof found === "object" && found !== null ? { kind: "failed", ...found } : { kind: "answered",
-        ticket: found === null ? null : { issueId: `uuid-${key}`, key, url: `https://localhost/issue/${key}`, statusName: found, category: found, blockedBy: [], descriptionWait: null } }] as const;
+        ticket: found === null ? null : { issueId: `uuid-${key}`, key, url: `https://localhost/issue/${key}`, statusName: found, category: found, blockedBy: [], descriptionWait: null, ...(outside.projects.get(key) ?? {}) } }] as const;
     }));
     return { reads, cost: { requests: 1, points: 1 }, askedAt: outside.askedAt };
   };
@@ -670,7 +671,7 @@ function mergeSetup(options: { fleet?: () => FleetReading; path?: string; interv
   });
   const derive = { refreshIntervalMs: { project: intervalMs, membership: intervalMs }, reviewStates: new Map() };
   const stepped = steppedSchedule(() => clock.getTime());
-  const refresher = new TrackedWorkRefresher({ store, policies: new Map([["linear-work", { derive, staleAfterMs: null }]]), registry: new TrackerDriverRegistry(new Map([["linear-work", driver]])), now: () => clock, schedule: stepped.schedule, merges: reader, ...options.fleet === undefined ? {} : { waits: new ReadyWaits({ hasTeam: () => true, store, fleet: options.fleet, now: () => clock.getTime() }) }, onKeelSource: options.onKeelSource, readReviewHistory: options.readReviewHistory, buildTokens: options.buildTokens, diagnostics: (message) => diagnostics.push(message), ...options.status === undefined ? {} : { quota }, ...options.teams === undefined ? {} : { teamKeys: new LinearTeamKeys(() => {}) } });
+  const refresher = new TrackedWorkRefresher({ store, catchUpOnStart: options.catchUpOnStart, policies: new Map([["linear-work", { derive, staleAfterMs: null }]]), registry: new TrackerDriverRegistry(new Map([["linear-work", driver]])), now: () => clock, schedule: stepped.schedule, merges: reader, ...options.fleet === undefined ? {} : { waits: new ReadyWaits({ hasTeam: () => true, store, fleet: options.fleet, now: () => clock.getTime() }) }, onKeelSource: options.onKeelSource, readReviewHistory: options.readReviewHistory, buildTokens: options.buildTokens, diagnostics: (message) => diagnostics.push(message), ...options.status === undefined ? {} : { quota }, ...options.teams === undefined ? {} : { teamKeys: new LinearTeamKeys(() => {}) } });
   const pass = (minutes: number) => {
     clock = new Date(NOW.getTime() + minutes * MINUTE);
     return refresher.passConnection("linear-work");
@@ -1659,6 +1660,212 @@ void test("after a restart the first passes ask nothing about open pull requests
   }
 });
 
+void test("a post-open pass catches up stored links and pull requests without webhooks", async () => {
+  const states = new Map<string, "CLOSED">();
+  const github = statusGithub(() => states);
+  const run = mergeSetup({ catchUpOnStart: true, status: github.status });
+  run.link("active", [cairnPr(1)], X, "started");
+  run.link("finished", [cairnPr(2)]);
+  await run.poll(0);
+  const prior = run.store.beginRefresh({ connectionId: "github-work", externalId: cairnPr(1) }, { role: "pr-status" }, NOW.toISOString());
+  assert.equal(prior.kind, "begun");
+  if (prior.kind !== "begun") return;
+  run.store.commitRefresh(prior.ticket, { outcome: "read", readAt: NOW.toISOString(), sourceChangedAt: null,
+    snapshot: { repositoryRef: { connectionId: "github-work", externalId: "trig-point/cairn" }, state: "open", draft: false, checks: "passed", headOid: "a".repeat(40) } });
+  const earlierLinks = run.linksAsked.length;
+  states.set(cairnPr(1), "CLOSED");
+  run.members[0]!.prs.push(cairnPr(3));
+  run.members[1]!.prs.push(cairnPr(4));
+  await run.refresher.start();
+  await run.refresher.idle();
+  assert.deepEqual(run.linksAsked.slice(earlierLinks).flat().sort(), ["active", "finished"]);
+  assert.deepEqual(github.sent.flat().sort(), [cairnPr(1), cairnPr(2), cairnPr(3), cairnPr(4)]);
+  assert.equal(stored(statusRow(run, cairnPr(1))).confirmed?.snapshot?.state, "closed");
+  assert.ok(run.calls.some((call) => call.numbers.includes(4)), "the completed ticket's new PR is read");
+  await run.refresher.stop();
+});
+
+void test("post-open catch-up waits for a connection discovered by reconcile", async () => {
+  const run = mergeSetup({ catchUpOnStart: true });
+  run.link("finished", [cairnPr(1)]);
+  await run.poll(0);
+  run.refresher.reconcile(new TrackerDriverRegistry(new Map()), new Map());
+  const earlierLinks = run.linksAsked.length;
+  run.members[0]!.prs.push(cairnPr(2));
+  await run.refresher.start();
+  run.refresher.reconcile(new TrackerDriverRegistry(new Map([["linear-work", run.driver]])), NO_POLICIES);
+  await run.refresher.idle();
+  assert.deepEqual(run.linksAsked.slice(earlierLinks), [["finished"]]);
+  assert.ok(run.calls.some((call) => call.numbers.includes(2)));
+  await run.refresher.stop();
+});
+
+void test("post-open catch-up reads a completed PR with a fresh GitHub reader", async () => {
+  const path = storePath();
+  const prior = mergeSetup({ path });
+  prior.link("finished", [cairnPr(7)]);
+  await prior.poll(0);
+  await prior.refresher.stop();
+  const restarted = mergeSetup({ path, catchUpOnStart: true, status: statusGithub().status });
+  restarted.link("finished", [cairnPr(7)]);
+  await restarted.refresher.start();
+  assert.ok(restarted.calls.some((call) => call.numbers.includes(7)));
+  await restarted.refresher.stop();
+});
+
+void test("post-open catch-up leaves a final merged PR alone", async () => {
+  const path = storePath();
+  const prior = mergeSetup({ path });
+  prior.states.set(cairnPr(10), "merged");
+  prior.link("finished", [cairnPr(10)]);
+  await prior.poll(0);
+  await prior.refresher.stop();
+  const github = statusGithub();
+  const restarted = mergeSetup({ path, catchUpOnStart: true, status: github.status });
+  restarted.link("finished", [cairnPr(10)]);
+  await restarted.refresher.start();
+  assert.deepEqual([restarted.calls, github.sent], [[], []]);
+  await restarted.refresher.stop();
+});
+
+void test("post-open catch-up retries a completed PR after GitHub cooldown", async () => {
+  const path = storePath();
+  const prior = mergeSetup({ path });
+  prior.link("finished", [cairnPr(8)]);
+  await prior.poll(0);
+  await prior.refresher.stop();
+  const github = statusGithub((_asked, sends) => sends === 1 ? new Response("slow down", { status: 429, headers: { "retry-after": "2400" } }) : new Map());
+  const restarted = mergeSetup({ path, catchUpOnStart: true, status: github.status });
+  restarted.link("finished", [cairnPr(8)]);
+  await restarted.refresher.start();
+  assert.equal(github.sent.length, 1);
+  await restarted.poll(41);
+  assert.equal(github.sent.length, 2);
+  await restarted.refresher.stop();
+});
+
+void test("post-open catch-up includes projects discovered by an initiative", async () => {
+  const github = statusGithub();
+  const run = mergeSetup({ catchUpOnStart: true, status: github.status });
+  assert.equal(run.store.registerInitiative({ initiativeRef: projectRef("linear-work", "a1b2c3d4e5f6"), tier: "now" }).kind, "registered");
+  let slugId = "bbbbbbbbbbbb";
+  Object.assign(run.driver, { readInitiative: () => Promise.resolve({ outcome: "read", name: "Setup", cost: NO_COST,
+    projects: [{ slugId, id: slugId === "bbbbbbbbbbbb" ? PROJECT_UUID : "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", finished: false }] }) });
+  run.link("active", [cairnPr(9)], X, "started", "bbbbbbbbbbbb");
+  await run.refresher.start();
+  assert.deepEqual(github.sent, [[cairnPr(9)]]);
+  slugId = "cccccccccccc";
+  run.link("new", [cairnPr(10)], X, "started", slugId);
+  run.refresher.refreshInitiative(run.store.listInitiatives()[0]!.initiativeId);
+  await run.refresher.idle();
+  assert.deepEqual(github.sent, [[cairnPr(9)], [cairnPr(10)]]);
+  await run.refresher.stop();
+});
+
+void test("starting after a connection is reconciled keeps one polling timer", async () => {
+  const run = mergeSetup();
+  run.link("finished", [cairnPr(11)]);
+  run.refresher.reconcile(new TrackerDriverRegistry(new Map()), new Map());
+  run.refresher.reconcile(new TrackerDriverRegistry(new Map([["linear-work", run.driver]])), NO_POLICIES);
+  await run.refresher.idle();
+  assert.equal(run.pending.filter((timer) => timer.delayMs === 15 * MINUTE / SWEEP_TICKS_PER_INTERVAL).length, 1);
+  await run.refresher.start();
+  assert.equal(run.pending.filter((timer) => timer.delayMs === 15 * MINUTE / SWEEP_TICKS_PER_INTERVAL).length, 1);
+  assert.equal(run.pending.filter((timer) => timer.delayMs === 15 * MINUTE).length, 1);
+  await run.refresher.stop();
+  assert.equal(run.pending.length, 0);
+});
+
+void test("terminal GitHub refusal settles catch-up without repeating links", async () => {
+  const github = statusGithub();
+  const run = mergeSetup({ catchUpOnStart: true, status: github.status });
+  run.link("finished", [cairnPr(1)]);
+  run.owners.set("trig-point", { kind: "no-access", reason: "denied" });
+  await run.refresher.start();
+  const reads = run.linksAsked.length;
+  await run.poll(1);
+  assert.deepEqual([run.linksAsked.length, run.calls.length, github.sent.length], [reads, 0, 0]);
+  await run.refresher.stop();
+  const temporary = statusGithub((_asked, sends) => sends === 1 ? new Response("offline", { status: 500 }) : new Map());
+  const retry = mergeSetup({ catchUpOnStart: true, status: temporary.status });
+  retry.link("active", [cairnPr(2)], X, "started");
+  await retry.refresher.start();
+  await retry.poll(1);
+  assert.equal(temporary.sent.length, 2);
+  await retry.refresher.stop();
+});
+
+void test("an absent project settles catch-up", async () => {
+  const run = mergeSetup({ catchUpOnStart: true, status: statusGithub().status });
+  run.link("active", [cairnPr(1)], X, "started");
+  await run.poll(0);
+  const original = run.driver.readMembership;
+  const absent = { outcome: "absent", readAt: NOW.toISOString(), sourceChangedAt: null } as const;
+  Object.assign(run.driver, { readMembership: () => Promise.resolve({ project: absent, membership: absent, cost: NO_COST }) });
+  await run.refresher.start();
+  Object.assign(run.driver, { readMembership: original });
+  const reads = run.linksAsked.length;
+  await run.poll(1);
+  assert.equal(run.linksAsked.length, reads);
+  await run.refresher.stop();
+});
+
+void test("a read already running cannot clear catch-up added at startup", async () => {
+  const run = mergeSetup({ catchUpOnStart: true });
+  run.link("finished", [cairnPr(1)]);
+  await run.poll(0);
+  const release = Promise.withResolvers<void>();
+  run.membership.wait = release.promise;
+  const reading = run.poll(1), starting = run.refresher.start();
+  release.resolve();
+  await Promise.all([reading, starting]);
+  const reads = run.linksAsked.length;
+  await run.poll(2);
+  assert.equal(run.linksAsked.length, reads + 1);
+  await run.refresher.stop();
+});
+
+void test("catch-up advances past PRs already read when the request budget is one", async () => {
+  const run = mergeSetup({ catchUpOnStart: true, intervalMs: 30_000, caps: { aliasesPerCall: 1 }, status: statusGithub().status });
+  run.link("finished", [cairnPr(1), cairnPr(2)]);
+  await run.refresher.start();
+  await run.poll(1);
+  assert.deepEqual(run.calls.flatMap((call) => call.numbers).filter(Number.isFinite), [1, 2]);
+  await run.refresher.stop();
+});
+
+void test("catch-up retries a status dropped by a busy store", async () => {
+  let sends = 0;
+  const run = mergeSetup({ busy: true, catchUpOnStart: true, status: () => {
+    sends++;
+    if (sends === 1) run.holder!.exec("BEGIN IMMEDIATE");
+    return Promise.resolve(statusReply("SUCCESS"));
+  } });
+  run.link("active", [cairnPr(1)], X, "started");
+  await run.refresher.start();
+  run.holder!.exec("ROLLBACK");
+  await run.poll(1);
+  assert.equal(sends, 2);
+  assert.equal(stored(statusRow(run, cairnPr(1))).confirmed?.outcome, "read");
+  await run.refresher.stop();
+});
+
+void test("post-open status reads ask for a closed linked PR only once", async () => {
+  const github = statusGithub(() => new Map([[cairnPr(1), "CLOSED"]]));
+  const run = mergeSetup({ catchUpOnStart: true, status: github.status });
+  run.link("active", [cairnPr(1)], X, "started");
+  await run.poll(0);
+  const ref = { connectionId: "github-work", externalId: cairnPr(1) };
+  const begun = run.store.beginRefresh(ref, { role: "pr-status" }, NOW.toISOString());
+  assert.equal(begun.kind, "begun");
+  if (begun.kind !== "begun") return;
+  run.store.commitRefresh(begun.ticket, { outcome: "read", readAt: NOW.toISOString(), sourceChangedAt: null,
+    snapshot: { repositoryRef: { connectionId: "github-work", externalId: "trig-point/cairn" }, state: "closed", draft: false, checks: "passed", headOid: "a".repeat(40) } });
+  await run.refresher.start();
+  assert.deepEqual(github.sent, [[cairnPr(1)]]);
+  await run.refresher.stop();
+});
+
 void test("draft and head changes reset failure confirmation and closed PRs wait for a membership pass", async () => {
   let draft = true;
   let oid = "a".repeat(40);
@@ -1868,6 +2075,28 @@ const removeLikeTheRoute = (store: TrackedWorkStore, refresher: TrackedWorkRefre
   store.remove(itemId);
   refresher.cancelItem(itemId);
 };
+
+void test("removing a waiting item clears its post-open catch-up", async () => {
+  const opened = openFastStore(storePath(), { newItemId: () => "same-item" });
+  assert.equal(opened.kind, "opened");
+  if (opened.kind !== "opened") return;
+  const store = opened.store;
+  openedStores.push(store);
+  const itemId = register(store);
+  const waiting = new TrackedWorkRefresher({ store, registry: new TrackerDriverRegistry(new Map()), policies: NO_POLICIES,
+    awaitingConnections: true, catchUpOnStart: true, now: () => NOW, schedule: steppedSchedule().schedule });
+  await waiting.start();
+  removeLikeTheRoute(store, waiting, itemId);
+  assert.equal(register(store), itemId);
+  const seeded = linearRefresher(store, completedSource([[issue("a", "completed", { completedAt: X }), { attachments: [pr(1)] }]]));
+  await seeded.refresher.start();
+  await seeded.refresher.stop();
+  seeded.calls.length = 0;
+  waiting.reconcile(new TrackerDriverRegistry(new Map([["linear-work", seeded.driver]])), NO_POLICIES);
+  await waiting.idle();
+  assert.deepEqual(askedIds(seeded.calls, "IssueLinks"), []);
+  await waiting.stop();
+});
 
 void test("CAI-5522: a project removed while the reader awaits the vault sends no GitHub request and leaves a surviving project's retry wait alone", async () => {
   let lookups = 0;
@@ -2151,7 +2380,7 @@ void test("a pass asks once for the plans' tickets outside the board, again afte
   run.outside.tickets.set("PER-1", "unstarted");
   await run.pass(0);
   assert.deepEqual([run.outside.asked, planStates(run)], [[["PER-1"], ["NOBODY-9"]], ["ready", "waiting", "not-found"]], "two plans name the key; a key of no team is asked alone and last, for it may be a renamed team's");
-  assert.ok(run.diagnostics.includes("Tracked work: asked linear-work for 2 plan tickets outside every tracked project: 2 answered, 0 refused, 0 failed, 2 requests, 2 points."));
+  assert.ok(run.diagnostics.includes("Tracked work: asked linear-work for 2 plan and blocker tickets outside every tracked project: 2 answered, 0 refused, 0 failed, 2 requests, 2 points."));
   await run.pass(15);
   assert.equal(run.outside.asked.length, 2);
   run.outside.tickets.set("PER-1", "completed");
@@ -2166,6 +2395,41 @@ void test("a pass asks once for the plans' tickets outside the board, again afte
   planOf(run, OUTSIDE_PLAN.slice(1).map((row) => ({ ...row, dependsOn: [] })));
   await run.pass(61);
   assert.equal(run.store.outsideTickets("linear-work").size, 0, "an entry no plan names goes");
+  await run.refresher.stop();
+});
+
+void test("CAI-8033 polish: an open blocker in an untracked project, named by no plan, is asked, stored with its project, and shown on the page", async () => {
+  const run = mergeSetup({ teams: ["CAI", "PER"], linkedKeel: KEEL_SOURCE });
+  run.addProject("project-2");
+  run.members.push({ id: "1", completedAt: X, category: "unstarted", prs: [], project: "project-1", blockers: [
+    { externalId: "uuid-PER-9", identifier: "PER-9", category: "unstarted" },
+    { externalId: "2", identifier: "CAI-2", category: "unstarted" },
+    { externalId: "uuid-PER-8", identifier: "PER-8", category: "completed" },
+  ] });
+  run.members.push({ id: "2", completedAt: X, category: "unstarted", prs: [], project: "project-2" });
+  planOf(run, [{ task: "1.1", ticket: "CAI-1" }]);
+  run.outside.tickets.set("PER-9", "unstarted");
+  run.outside.projects.set("PER-9", { projectName: "Side quest", projectUrl: "https://linear.app/cairn/project/side-quest" });
+  await run.pass(0);
+  const asked = run.outside.asked.flat();
+  assert.ok(asked.includes("PER-9"), "the untracked blocker is asked although no plan names it");
+  assert.ok(!asked.includes("PER-8") && !asked.includes("CAI-2"), "a closed blocker and a tracked project's ticket are not asked");
+  const entry = run.store.outsideTickets("linear-work").get("PER-9");
+  assert.deepEqual([entry?.answer?.ticket?.key, entry?.answer?.ticket?.projectName, entry?.answer?.ticket?.projectUrl],
+    ["PER-9", "Side quest", "https://linear.app/cairn/project/side-quest"], "the answer is stored with its project");
+  const roundTripped = decodeOutsideEntries(encodeOutsideEntries(run.store.outsideTickets("linear-work")));
+  assert.deepEqual([roundTripped.get("PER-9")?.answer?.ticket?.projectName, roundTripped.get("PER-9")?.answer?.ticket?.projectUrl],
+    ["Side quest", "https://linear.app/cairn/project/side-quest"], "the stored project survives a round trip");
+  const built = run.page();
+  assert.equal(encodeTrackedWorkPage(built).ok, true);
+  const { selection } = built;
+  assert.equal(selection.kind, "project");
+  if (selection.kind !== "project") return;
+  assert.deepEqual(selection.detail.members?.find(({ identifier }) => identifier === "CAI-1")?.blockedBy, [
+    { issueRef: { connectionId: "linear-work", externalId: "uuid-PER-9" }, identifier: "PER-9", category: "unstarted", title: null, projectName: "Side quest",
+      url: "https://localhost/issue/PER-9", projectUrl: "https://linear.app/cairn/project/side-quest" },
+    { issueRef: { connectionId: "linear-work", externalId: "2" }, identifier: "CAI-2", category: "unstarted", title: null, projectName: null, url: null },
+  ], "the page names the blocker's untracked project");
   await run.refresher.stop();
 });
 

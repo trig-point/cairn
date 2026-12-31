@@ -12,7 +12,10 @@ import {
   type MergeReason, type StartReason,
 } from "@cairn/contract/lifted-stops";
 import { personDigest } from "../src/person-check-store.ts";
-import { PERSON_CHECK_FILE_NAME, PERSON_CHECK_UNCHANGED } from "@cairn/contract";
+import { LIFT_STOP, PERSON_CHECK_FILE_NAME, PERSON_CHECK_PATH, PERSON_CHECK_PROOF_HEADER, PERSON_CHECK_UNCHANGED, SWITCH_START_STOPS, TAKE_BACK_LIFT } from "@cairn/contract";
+import { openPersonChecks } from "../src/person-check.ts";
+import { personCheckContentDigest, servePersonCheck } from "../src/person-check-http.ts";
+import { softwareKey } from "./support/person-check-key.mts";
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT, type JWTVerifyGetKey } from "jose";
 import { LiftedStopStore } from "../src/lifted-stops.ts";
 import { stopText } from "../src/tracked-work-judge-start.ts";
@@ -22,6 +25,7 @@ import type { StartReasons } from "../src/tracked-work-judge-start.ts";
 import { ACCESS_AUDIENCE_TAG, ACCESS_TEAM_DOMAIN, ALLOWED_ORIGIN, closeTestSidecar, sidecarConfig, startHandshakeTestSidecar, UNTRUSTED_ORIGIN, VALID_TOKEN } from "./helpers.mts";
 
 const OPERATOR = "operator@cairn.invalid";
+const LOCAL_CHALLENGE_PATH = `${PERSON_CHECK_PATH}?local-test`;
 const blocker = (issueId: string): StartReason => ({ kind: "blocker", connectionId: "work", issueId: `uuid-${issueId}`, ticket: issueId, holds: true });
 const [A, B] = [blocker("CAI-8"), blocker("CAI-9")];
 
@@ -45,6 +49,8 @@ type World = {
   reasons: Record<string, StartReason[]>; unread?: "plan"; holding?: StartReason[]; judgmentUnread?: boolean; workBegan?: boolean;
   whileReading?: () => Promise<void> | void; blockFile?: true; noLinear?: true; pulls?: Record<string, PullWorld>;
   personKey?: true;
+  local?: { expiresAt: number; revoked: boolean };
+  advisories?: string[];
   beforePerson?: () => void;
   holdReanswer?: Promise<void>; reanswerOutcome?: FreshPullReading; now?: () => number;
 };
@@ -62,10 +68,11 @@ async function host(context: TestContext, world: World) {
   const waitingPulls = new WaitingPullRequests(clock);
   const reanswers: string[] = [];
   const reanswerDone: Promise<void>[] = [];
-  const read = async (ticket: string): Promise<StartReasons> => {
+  const read = async (ticket: string, _signal: AbortSignal, view?: "stops" | "lift"): Promise<StartReasons> => {
     const reasons = world.reasons[ticket] ?? [];
     await world.whileReading?.();
-    return { issue: { connectionId: "work", issueId: `uuid-${ticket}` }, keys: [ticket], factsAt: 0, reasons, unread: world.unread === undefined ? [] : [{ kind: world.unread }] };
+    return { issue: { connectionId: "work", issueId: `uuid-${ticket}` }, keys: [ticket], factsAt: 0, reasons, unread: world.unread === undefined ? [] : [{ kind: world.unread }],
+      ...(view === "stops" && world.advisories !== undefined ? { advisories: world.advisories } : {}) };
   };
   const readPull = async (repository: string, number: number): Promise<FreshPullReading> => {
     const key = `${repository.toLowerCase()}#${number}`;
@@ -112,6 +119,10 @@ async function host(context: TestContext, world: World) {
   });
   const disposition = liftedStopsDisposition({ store, starts: startsStub, waitingPullRequests: () => waitingPulls.list(), mayRead: () => true, onError: (error) => diagnostics.push(String(error)) });
   const personCheckPath = join(root, PERSON_CHECK_FILE_NAME);
+  let localOrigin = "";
+  const localKey = softwareKey("http://localhost");
+  const localChecks = openPersonChecks(personCheckPath);
+  if (world.local) await writeFile(personCheckPath, JSON.stringify({ version: 1, everActive: true, keys: [localKey.key], events: [] }));
   if (world.personKey) {
     const rpId = new URL(ALLOWED_ORIGIN).hostname;
     const empty = { version: 1, everActive: false, keys: [], events: [] };
@@ -123,6 +134,15 @@ async function host(context: TestContext, world: World) {
     { ...config, access: { ...config.access!, operatorEmail: OPERATOR } },
     { accessKeySet: keySet, ...(world.personKey ? { personWebOrigin: ALLOWED_ORIGIN,
       localSignIns: { path: join(root, "sign-ins.json"), personCheckPath } } : {}), liftedStops: (request, response, verifier) => {
+      const local = world.local;
+      if (local !== undefined) {
+        const localVerifier = { localSignIn: true as const, localPersonCheck: true, personChecks: localChecks, ownOrigin: () => localOrigin,
+          verify: () => Promise.resolve({ kind: "identity" as const, email: OPERATOR, operatorAccess: {
+            email: OPERATOR, localOwnerId: "local-owner", get expiresAt() { return local.revoked ? 0 : local.expiresAt; },
+          } }) };
+        if (request.url === LOCAL_CHALLENGE_PATH) request.url = PERSON_CHECK_PATH;
+        return servePersonCheck(request, response, localVerifier, true, assert.fail) || route(request, response, localVerifier);
+      }
       let verified = false;
       return route(request, response, { ...verifier, ...(request.headers["x-local-sign-in-host"] === undefined ? {} : { localSignIn: true as const }),
         verify: headers => {
@@ -134,10 +154,11 @@ async function host(context: TestContext, world: World) {
   );
   context.after(async () => { await closeTestSidecar(sidecar); store.close(); await rm(root, { recursive: true, force: true }); });
   const base = `http://${sidecar.address.host}:${String(sidecar.address.port)}`;
+  localOrigin = `http://localhost:${String(sidecar.address.port)}`;
   const send = async (path: string, body?: object, headers?: Record<string, string>) => {
     const sent = headers ?? { "cf-access-jwt-assertion": await signIn() };
     const response = await fetch(base + path, body === undefined ? { headers: sent }
-      : { method: "POST", headers: { origin: ALLOWED_ORIGIN, "content-type": "application/json", ...sent }, body: JSON.stringify(body) });
+      : { method: "POST", headers: { origin: world.local ? localOrigin : ALLOWED_ORIGIN, "content-type": "application/json", ...sent }, body: JSON.stringify(body) });
     return { status: response.status, body: await response.json() as unknown };
   };
   const look = async (ticket: string) => ticketStopsSchema.parse((await send(`${LIFT_TICKET_API_PATH}?key=${ticket}`)).body);
@@ -157,8 +178,65 @@ async function host(context: TestContext, world: World) {
   const waitingLines = async () => liftedStopsSchema.parse((await send(LIFTED_STOPS_API_PATH)).body).waiting;
   const waitingPullLines = async () => liftedStopsSchema.parse((await send(LIFTED_STOPS_API_PATH)).body).waitingPullRequests;
   const waiting = async () => (await waitingLines()).map(({ liftedSince }) => liftedSince);
-  return { filePath, store, diagnostics, timers, reanswers, reanswerDone, waitingPulls, send, look, lookPull, lift, list, waiting, waitingLines, waitingPullLines, readViaMcp };
+  const proof = async (action: string, fields: object) => {
+    const answer = await send(LOCAL_CHALLENGE_PATH, { action, content: personCheckContentDigest(fields) }, {});
+    assert.equal(answer.status, 200);
+    const { outcome, id, options } = answer.body as { outcome: string; id: string; options: { challenge: string } };
+    assert.equal(outcome, "challenge", JSON.stringify(answer.body));
+    return { [PERSON_CHECK_PROOF_HEADER]: JSON.stringify({ id, response: localKey.assertion(options.challenge, localOrigin) }) };
+  };
+  return { filePath, store, diagnostics, timers, reanswers, reanswerDone, waitingPulls, send, look, lookPull, lift, list, waiting, waitingLines, waitingPullLines, readViaMcp, proof };
 }
+
+void test("local Stops writes require the right proof and a live sign-in", async context => {
+  const local = { expiresAt: Date.now() + 60_000, revoked: false };
+  const world: World = { reasons: { "CAI-1": [A] }, local };
+  const machine = await host(context, world);
+  const { subject, digest } = await machine.look("CAI-1");
+  const lift = { ticket: "CAI-1", subject, digest, why: "test" };
+  assert.equal((await machine.send(LIFT_STOP_API_PATH, lift, {})).status, 403);
+  const stale = await machine.proof(LIFT_STOP, lift);
+  world.reasons["CAI-1"] = [B];
+  assert.equal((await machine.send(LIFT_STOP_API_PATH, lift, stale)).status, 409);
+  world.reasons["CAI-1"] = [A];
+  for (const end of [() => { local.revoked = true; }, () => { local.expiresAt = 0; }]) {
+    const proof = await machine.proof(LIFT_STOP, lift);
+    world.whileReading = end;
+    assert.equal((await machine.send(LIFT_STOP_API_PATH, lift, proof)).status, 403);
+    delete world.whileReading;
+    local.revoked = false;
+    local.expiresAt = Date.now() + 60_000;
+  }
+  assert.deepEqual(await machine.list(), []);
+  for (const headers of [{ origin: UNTRUSTED_ORIGIN }, { authorization: `Bearer ${VALID_TOKEN}` }]) {
+    assert.equal((await machine.send(LIFT_STOP_API_PATH, lift, { ...await machine.proof(LIFT_STOP, lift), ...headers })).status, 403);
+  }
+  assert.equal((await machine.send(LIFT_STOP_API_PATH, lift, await machine.proof(LIFT_STOP, lift))).status, 200);
+  const [stored] = await machine.list();
+  const takeBack = { id: stored!.id };
+  assert.equal((await machine.send(TAKE_BACK_LIFT_API_PATH, takeBack, await machine.proof(LIFT_STOP, takeBack))).status, 403);
+  assert.equal((await machine.send(TAKE_BACK_LIFT_API_PATH, takeBack, await machine.proof(TAKE_BACK_LIFT, takeBack))).status, 200);
+  const toggle = { enabled: true };
+  assert.equal((await machine.send(START_STOPS_SWITCH_API_PATH, toggle, {})).status, 403);
+  assert.equal((await machine.send(START_STOPS_SWITCH_API_PATH, toggle, await machine.proof(SWITCH_START_STOPS, toggle))).status, 200);
+});
+
+void test("Stops shows cached advice and rejects a digest from earlier decision evidence", async context => {
+  const reason = { kind: "design-decision", decisionId: "decision", line: "Use the direct endpoint", evidenceHash: "old", holds: true } as const;
+  const world: World = { reasons: { "CAI-1": [reason] }, advisories: ["Design decisions not read"] };
+  const machine = await host(context, world);
+  const miss = await machine.look("CAI-2");
+  assert.deepEqual([miss.holds, miss.advisories], [[], ["Design decisions not read"]]);
+  world.advisories = ["first: Models disagree", "second: Conflict unclear", "third: Decision receipt unconfirmed"];
+  const shown = await machine.look("CAI-1");
+  assert.deepEqual(shown.advisories, world.advisories);
+  assert.equal(shown.holds.length, 1);
+  const fields = { ticket: "CAI-1", subject: shown.subject, digest: shown.digest, why: "test" };
+  assert.equal((await machine.send(LIFT_STOP_API_PATH, fields)).status, 200);
+  world.reasons["CAI-1"] = [{ ...reason, evidenceHash: "new" }];
+  assert.equal((await machine.send(LIFT_STOP_API_PATH, fields)).status, 409);
+  assert.equal((await machine.look("CAI-1")).holds.length, 1);
+});
 
 void test("a lane's credential, the host's token, an ended session and another page are refused for both writes", async (context) => {
   const machine = await host(context, { reasons: { "CAI-1": [A] } });

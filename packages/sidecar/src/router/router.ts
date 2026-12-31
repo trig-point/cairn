@@ -643,8 +643,9 @@ export class MessageRouter {
       await this.dispatchJoinAnswer(parseResult, requestId, context);
       return;
     }
-    if (messageType === "director.inbox.request" && context.version < DIRECTOR_INBOX_PROTOCOL_VERSION_MIN) {
-      context.send({ type: "error", requestId, code: "unknown-message-type", message: "Director inbox requires an updated peer" });
+    if ((messageType === "director.inbox.request" || messageType === "agent.inbox.request") && context.version < DIRECTOR_INBOX_PROTOCOL_VERSION_MIN) {
+      const inbox = messageType === "director.inbox.request" ? "Director inbox" : "Agent inbox";
+      context.send({ type: "error", requestId, code: "unknown-message-type", message: `${inbox} requires an updated peer` });
       return;
     }
     const disposition = this.options.dispositions[messageType];

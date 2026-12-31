@@ -558,7 +558,7 @@ export async function writeInstallRecord(path: string, record: InstallRecord, op
   await writeConfigFileAtomically(path, `${JSON.stringify(withAdvisoryModelRegistry(withAdvisoryTaskHostRestarts(record)), null, 2)}\n`, { replaceExisting: true }, operations);
 }
 
-export function markApplicationPending(record: InstallRecord, plans: readonly ServicePlan[]): void {
+export function markApplicationPending(record: InstallRecord, plans: readonly ServicePlan[], heldNames: readonly string[] = []): void {
   for (const plan of plans) {
     const name = serviceName(plan.spec.target);
     switch (plan.operation) {
@@ -566,7 +566,8 @@ export function markApplicationPending(record: InstallRecord, plans: readonly Se
       case "skip": case "start": continue;
       case "register": case "replace":
         record.services[name] = record.services[name] ?? { target: plan.spec.target, recorded: null, pending: null, adopted: plan.adopted, appliedDigest: null };
-        if (!record.pendingRestarts.includes(name)) record.pendingRestarts.push(name);
+        // A held service is recorded but not applied, so it owes no restart yet.
+        if (!heldNames.includes(name) && !record.pendingRestarts.includes(name)) record.pendingRestarts.push(name);
     }
   }
 }

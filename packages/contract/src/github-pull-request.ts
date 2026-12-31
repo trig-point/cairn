@@ -2,6 +2,11 @@ import { z } from "zod";
 import { normalizeRepositoryKey } from "./repository-key.ts";
 
 export const GITHUB_PULL_REQUEST_PATH = "/api/github/pull-request";
+export const GITHUB_MERGE_DEADLINE_ENV = "CAIRN_GITHUB_MERGE_DEADLINE_NS";
+export const GITHUB_MERGE_EXPIRED_EXIT = 75;
+export const GITHUB_MERGE_TIMEOUT_EXIT = 124;
+export const GITHUB_MERGE_WINDOW_MS = 30_000;
+export const githubMergeShaSchema = z.string().length(40).regex(/^[a-f0-9]{40}$/u);
 
 /** The largest value of GraphQL's 32-bit signed `Int`. */
 const GRAPHQL_INT_MAX = 2 ** 31 - 1;
@@ -64,3 +69,18 @@ export async function requestGitHubPullRequest({ repository, number, accessToken
   if (!response.ok) throw new Error(`GitHub pull request lookup failed (${response.status})`);
   return githubPullRequestResponseSchema.parse(await response.json());
 }
+const mergeCheckReasonSchema = z.looseObject({ kind: z.string().min(1), missing: z.string().min(1),
+  owner: z.enum(["pull-request-agent", "orchestrator", "github-ci"]) });
+export const mergeCheckJudgmentSchema = z.looseObject({ answer: z.enum(["may-merge", "waits"]), ruleVersion: z.int().positive(), factsAt: z.iso.datetime(),
+  reasons: z.array(mergeCheckReasonSchema) });
+export const mergeCheckAnswerSchema = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("repository-not-connected") }), z.strictObject({ kind: z.literal("not-read"), reason: z.string().min(1) }),
+  z.strictObject({
+    kind: z.literal("reading"), repository: githubRepositoryNameSchema, repositoryId: z.int().positive(), pr: githubPullRequestRequestSchema.shape.number,
+    state: z.literal("OPEN"), headSha: githubMergeShaSchema, targetBranch: z.string().min(1),
+    stops: z.enum(["on", "off", "not-read"]), enforcementSource: z.enum(["github-rule", "cairn-switch", "off", "not-read"]),
+    diagnostic: z.string().min(1).optional(), designDecision: z.enum(["none", "blocking", "not-read"]),
+    mayMerge: mergeCheckJudgmentSchema, rawReasons: z.array(mergeCheckReasonSchema), keptAnswer: mergeCheckJudgmentSchema.optional(),
+  }),
+]);
+export type MergeCheckAnswer = z.infer<typeof mergeCheckAnswerSchema>;

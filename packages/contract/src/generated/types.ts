@@ -2,7 +2,11 @@ import type {
   DirectorReport,
   DirectorStatus,
   DirectorEntryBody,
+  HostInboxEntry,
 } from "../director-inbox.ts";
+import type {
+  MergeCheckAnswer,
+} from "../github-pull-request.ts";
 import type {
   BoardSettingChangeRequest,
 } from "../tracked-work.ts";
@@ -431,6 +435,41 @@ export type DirectorInboxResultMessage = {
   } | {
     kind: "error";
     code: "unauthenticated" | "unauthorized" | "invalid" | "not-found" | "conflict" | "inbox-full" | "unavailable";
+    detail?: string | undefined;
+  });
+};
+
+export type AgentInboxRequestMessage = {
+  type: "agent.inbox.request";
+  requestId: string;
+  paneId: string;
+  operation: ({
+    action: "read";
+    box?: "lanes" | "orchestrators" | undefined;
+    cursor?: string | undefined;
+  } | {
+    action: "ack";
+    ids: Array<string>;
+  });
+};
+
+export type AgentInboxResultMessage = {
+  type: "agent.inbox.result";
+  requestId: string;
+  result: ({
+    kind: "entries";
+    entries: Array<HostInboxEntry>;
+    nextCursor?: string | undefined;
+    hasMore: boolean;
+  } | {
+    kind: "acked";
+    results: Array<{
+      id: string;
+      status: "acked" | "already-acked" | "not-found";
+    }>;
+  } | {
+    kind: "error";
+    code: "unauthenticated" | "unauthorized" | "invalid" | "not-found" | "conflict" | "unavailable";
     detail?: string | undefined;
   });
 };
@@ -1630,6 +1669,20 @@ export type TrackedWorkMayStartResultMessage = {
     kind: "not-read";
     reason: string;
   });
+};
+
+export type TrackedWorkPullRequestMergeCheckMessage = {
+  type: "tracked-work.pull-request.merge-check";
+  requestId: string;
+  repository: string;
+  number: number;
+  headSha: string;
+};
+
+export type TrackedWorkPullRequestMergeCheckResultMessage = {
+  type: "tracked-work.pull-request.merge-check.result";
+  requestId: string;
+  answer: MergeCheckAnswer;
 };
 
 export type TrackedWorkPullRequestGetMessage = {
@@ -4736,6 +4789,7 @@ export type ClientMessage =
   | DirectorCrewRequestMessage
   | RepositoryRenameRequestMessage
   | DirectorInboxRequestMessage
+  | AgentInboxRequestMessage
   | WorkflowChangeRequestMessage
   | DesignDecisionRequestMessage
   | ReceiptCheckRequestMessage
@@ -4754,6 +4808,7 @@ export type ClientMessage =
   | TrackedWorkSummaryGetMessage
   | TrackedWorkSliceGetMessage
   | TrackedWorkMayStartGetMessage
+  | TrackedWorkPullRequestMergeCheckMessage
   | TrackedWorkPullRequestGetMessage
   | TrackedWorkRegisterMessage
   | TrackedWorkRemoveMessage
@@ -4835,6 +4890,7 @@ export type ServerMessage =
   | DirectorCrewResultMessage
   | RepositoryRenameResultMessage
   | DirectorInboxResultMessage
+  | AgentInboxResultMessage
   | WorkflowChangeResultMessage
   | ReceiptCheckResultMessage
   | DesignDecisionResultMessage
@@ -4848,6 +4904,7 @@ export type ServerMessage =
   | TrackedWorkSummarySnapshotMessage
   | TrackedWorkSliceSnapshotMessage
   | TrackedWorkMayStartResultMessage
+  | TrackedWorkPullRequestMergeCheckResultMessage
   | TrackedWorkPullRequestResultMessage
   | TrackedWorkRegisteredMessage
   | TrackedWorkRemovedMessage

@@ -29,7 +29,7 @@ import { AGENT_PERMISSION_MODES, LAUNCH_ROUTE_LABEL_PATTERN, RESUME_SESSION_ID_P
 import { AGENT_MODEL_RESTART_OUTCOMES, AGENT_RESTART_OUTCOMES } from "./agent-restart.ts";
 import { PANE_READ_COVERAGES } from "./pane-read-coverage.ts";
 import { CORPUS_OPERATION_ID_PATTERN } from "./corpus-operation-id.ts";
-import { DIRECTOR_INBOX_MAX_UNREAD_BYTES, DIRECTOR_INBOX_MAX_UNREAD_ENTRIES, DIRECTOR_INBOX_MAX_WAKE_PROBLEM_CHARS } from "./director-inbox.ts";
+import { DIRECTOR_INBOX_MAX_UNREAD_BYTES, DIRECTOR_INBOX_MAX_UNREAD_ENTRIES, DIRECTOR_INBOX_MAX_WAKE_PROBLEM_CHARS, HOST_INBOX_BOXES, HOST_INBOX_LIMITS } from "./director-inbox.ts";
 import { MAX_USAGE_SNAPSHOT_BYTES } from "./fleet/provider-account-usage.ts";
 import { AGENT_NAME_PATTERN, NAMED_ORCHESTRATOR_STATES, TRACKED_WORK_PAGE_MAX_BYTES, TRACKED_WORK_REQUEST_MAX_BYTES } from "./tracked-work-page.ts";
 import { BOARD_SETTING_FIELDS, BOARD_SETTING_LIMIT, BOARD_SETTING_OPERATOR_FROM_ROUND, KEEL_TICKET_KEY, REVIEW_MISSING_LIMITS, REVIEW_TOUCHES } from "./tracked-work.ts";
@@ -1788,6 +1788,51 @@ export const wireMessageTable = {
       },
     },
   },
+  "agent.inbox.request": {
+    direction: "client-to-server",
+    unknownKeys: "strict",
+    fields: {
+      type: { kind: "literal", value: "agent.inbox.request" },
+      requestId: requestIdField,
+      paneId: requiredIdentifier,
+      operation: {
+        kind: "union", discriminator: "action", variants: {
+          read: {
+            box: { kind: "enum", values: HOST_INBOX_BOXES, optional: true },
+            cursor: { ...nonEmptyStringField, optional: true },
+          },
+          ack: { ids: { kind: "array", items: nonEmptyStringField, minItems: 1, maxItems: HOST_INBOX_LIMITS.boxEntries } },
+        },
+      },
+    },
+  },
+  "agent.inbox.result": {
+    direction: "server-to-client",
+    fields: {
+      type: { kind: "literal", value: "agent.inbox.result" },
+      requestId: requestIdField,
+      result: {
+        kind: "union", discriminator: "kind", variants: {
+          entries: {
+            entries: { kind: "array", maxItems: HOST_INBOX_LIMITS.pageEntries,
+              items: { kind: "schema", module: "../director-inbox.ts", schema: "hostInboxEntrySchema", type: "HostInboxEntry" } },
+            nextCursor: { ...nonEmptyStringField, optional: true },
+            hasMore: { kind: "boolean" },
+          },
+          acked: {
+            results: { kind: "array", minItems: 1, maxItems: HOST_INBOX_LIMITS.boxEntries, items: {
+              kind: "object", fields: { id: nonEmptyStringField,
+                status: { kind: "enum", values: ["acked", "already-acked", "not-found"] } },
+            } },
+          },
+          error: {
+            code: { kind: "enum", values: ["unauthenticated", "unauthorized", "invalid", "not-found", "conflict", "unavailable"] },
+            detail: { ...nonEmptyStringField, optional: true },
+          },
+        },
+      },
+    },
+  },
   "workflow-change.request": {
     direction: "client-to-server",
     unknownKeys: "strict",
@@ -2313,6 +2358,24 @@ export const wireMessageTable = {
           "not-read": { reason: nonEmptyStringField },
         },
       },
+    },
+  },
+  "tracked-work.pull-request.merge-check": {
+    direction: "client-to-server",
+    fields: {
+      type: { kind: "literal", value: "tracked-work.pull-request.merge-check" },
+      requestId: usageRequestIdField,
+      repository: nonEmptyStringField,
+      number: { kind: "integer", min: 1, max: 2_147_483_647 },
+      headSha: { kind: "string", pattern: "^[a-f0-9]{40}$" },
+    },
+  },
+  "tracked-work.pull-request.merge-check.result": {
+    direction: "server-to-client",
+    fields: {
+      type: { kind: "literal", value: "tracked-work.pull-request.merge-check.result" },
+      requestId: usageRequestIdField,
+      answer: { kind: "schema", module: "../github-pull-request.ts", schema: "mergeCheckAnswerSchema", type: "MergeCheckAnswer" },
     },
   },
   "tracked-work.pull-request.get": {

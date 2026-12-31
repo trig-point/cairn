@@ -7670,6 +7670,7 @@ const agyScreen = (rows: readonly string[], queued = true): string => ["─".rep
   queued ? "  Press up to edit queued messages" : "  ? for shortcuts"].join("\n");
 const agyWaiting = { waiting: [{ content: "take me", sendId: SEND }], popped: [], taken: [] };
 const agyDelivered = { waiting: [], popped: [], taken: [SEND] };
+const agyScrolledRows = ["\u2191 3 more lines", "take me"];
 cancelCases.push(
   { title: "a Gemini Cancel clears the line once it holds the asked texts and none was delivered", kind: "agy", keys: ["up", "ctrl+u"], queues: [agyWaiting],
     screens: [], raw: [agyScreen([""]), agyScreen(["take me"]), agyScreen(["take me"]), agyScreen([""])], took: [SEND],
@@ -7679,6 +7680,10 @@ cancelCases.push(
   { title: "a Gemini Cancel leaves a shortened line alone", kind: "agy", keys: ["up"], queues: [agyWaiting], screens: [],
     raw: [agyScreen([""]), agyScreen(["↑ 3 more lines", "take me"]), agyScreen(["↑ 3 more lines", "take me"])],
     took: [SEND], result: { accepted: true, cancel: "partly", inputLine: { rows: ["↑ 3 more lines", "take me"] } } },
+  { title: "Gemini Cancel preserves a scrolled draft even when its rows match the queued text", kind: "agy",
+    keys: ["up"], queues: [{ ...agyWaiting, waiting: [{ ...agyWaiting.waiting[0]!, content: agyScrolledRows.join("\n") }] }],
+    screens: [], raw: [agyScreen([""]), agyScreen(agyScrolledRows), agyScreen(agyScrolledRows), agyScreen([""])],
+    took: [SEND], result: { accepted: true, cancel: "partly", inputLine: { rows: agyScrolledRows } } },
   { title: "a Gemini Cancel that was too late closes the typed history", kind: "agy", keys: ["up", "down"], queues: [agyWaiting, agyDelivered], screens: [],
     raw: [agyScreen([""]), agyScreen(["take me"]), agyScreen(["take me"]), agyScreen([""])], result: { accepted: true, cancel: "already-received", inputLine: NONE } },
   { title: "a Gemini Cancel reads no footer in an answer that quotes it", kind: "agy", keys: [], queues: [agyWaiting], screens: [],
@@ -7716,6 +7721,45 @@ void test("Clear line presses a Gemini row once more when one Ctrl+U changes not
   await flushActionWork(4_000);
   assert.deepEqual(successfulResult(world.link), { accepted: true, inputLine: NONE });
   assert.equal(client.calls.filter((call) => call.method === "pane.send_keys" && call.written).length, 2);
+});
+
+void test("Gemini Clear Line accepts matching scrolled rows and rejects different rows", async () => {
+  for (const [shown, keys] of [[agyScrolledRows, 1], [agyScrolledRows.slice(1), 0]] as const) {
+    const client = new FakeDaemonClient();
+    const agent = { agent: "agy", pane_id: "pane-a", terminal_id: "term-a", agent_session: { kind: "id", value: "session-a" } };
+    for (let read = 0; read < 3; read += 1) client.enqueue("agent.get", { result: { agent } });
+    for (const rows of [agyScrolledRows, [""]]) client.enqueue("pane.read", { result: { read: { text: agyScreen(rows, false) } } });
+    client.enqueue("pane.send_keys", { result: { type: "ok" } });
+    const clock = new FakeClock();
+    const world = actionWorld(client, { clock, timer: (callback, delayMs) => {
+      const cancel = clock.timer(callback, delayMs);
+      if (delayMs === 100) setImmediate(() => { clock.advance(delayMs); clock.runDueTimers(); });
+      return cancel;
+    } });
+    world.executor.receive(actionRequest("pane.keys", { paneId: "pane-a", keys: ["ctrl+u"], expectedTerminalId: "term-a",
+      clearLine: { sessionId: "session-a", rows: shown } }, "clear-scrolled"), world.link);
+    await flushActionWork(50);
+    assert.deepEqual(successfulResult(world.link), { accepted: true, inputLine: keys === 1 ? NONE : { rows: agyScrolledRows } });
+    assert.equal(client.calls.filter(call => call.method === "pane.send_keys" && call.written).length, keys);
+  }
+});
+
+void test("Gemini switch recognizes only a complete plain exit command", async () => {
+  const client = new FakeDaemonClient();
+  client.enqueue("agent.get", { deferAdmission: true, error: new Error("end fixture action") });
+  const world = actionWorld(client);
+  world.executor.receive(actionRequest("agent.prompt", { paneId: "pane-a", text: "fixture", delivery: "queue" }, "switch-exit"), world.link);
+  await flushActionWork();
+  const entry = world.executor["pending"].get("switch-exit")!;
+  for (const [rows, matches] of [
+    [["/exit"], true], [["\u2191 1 more line", "/exit"], false], [["/exit", "\u2193 1 more line"], false], [[">/exit"], false],
+  ] as const) {
+    client.enqueue("pane.read", { result: { read: { text: agyScreen(rows, false) } } });
+    assert.equal(await world.executor["holdsExitText"](entry, "pane-a", "gemini", Deadline.after(500, world.clock.clock)),
+      matches, rows.join("\n"));
+  }
+  client.calls[0]!.admit();
+  await flushActionWork();
 });
 
 for (const [title, reply] of [["Cancel never says Not sent once the Up may have gone out", "up"]] as const) {
@@ -8060,6 +8104,7 @@ void test("Rule A refuses captured permission screens, blocked status, failed re
       };
       client.enqueue("agent.get", { result: { agent } });
       if (scenario.kind === "agy" && scenario.status === undefined) {
+        client.enqueue("pane.send_text", { result: { type: "ok" } });
         client.enqueue("pane.process_info", { result: { process_info: {
           foreground_process_group_id: 1,
           foreground_processes: [{ pid: 1, cwd: geminiHome, argv: ["agy.exe"] }],
@@ -8482,6 +8527,7 @@ void test("delivery enforces agy pane settings, accepts only agy for Gemini, and
       } } });
       geminiDraftClient.enqueue("agent.get", { result: { agent: agyAgent } });
       geminiDraftClient.enqueue("pane.read", { result: { read: { text: ansiFixture("agy-1.6.4-twoline-ansi") } } });
+      geminiDraftClient.enqueue("pane.send_text", { result: { type: "ok" } });
       const geminiDraftWorld = actionWorld(geminiDraftClient, { platform: "win32", geminiHome: defaultGeminiHome });
       geminiDraftWorld.executor.receive(actionRequest("agent.prompt", {
         paneId: "pane-a", text: "new", delivery: "now", inputLineCheck: true,
@@ -8491,6 +8537,7 @@ void test("delivery enforces agy pane settings, accepts only agy for Gemini, and
         code: "prompt-draft-present",
         inputLine: { rows: ["first line draft", "second line draft"] },
       });
+      assert.equal(geminiDraftClient.calls.some(call => call.method === "pane.send_text" && call.written), false);
     } finally {
       rmSync(defaultGeminiHome, { recursive: true, force: true });
     }
@@ -9117,3 +9164,163 @@ void test("agy delivery sends Enter for +lines and CRLF/LF chars paste placehold
     rmSync(geminiHome, { recursive: true, force: true });
   }
 });
+
+const deliveryFailures = [
+  { mode: "changed", title: "Gemini rechecks the occupant before writing Enter", stage: "before-write", reason: "occupant-changed", agentReads: 4, screenReads: 2 },
+  { mode: "hidden-below", title: "Gemini reports hidden rows below the composer and writes no Enter", stage: "wait", reason: "scrolled-up", agentReads: 3 },
+  { mode: "no-poll-budget", title: "Gemini reserves the final check and reply before its first poll", stage: "wait", reason: "deadline-exceeded", agentReads: 2, screenReads: 1 },
+  { mode: "last-poll", title: "Gemini stops before a pause that would spend the remaining poll budget", stage: "wait", reason: "screen-empty",
+    agentReads: 3, screenReads: 2, stop: "deadline-exceeded" },
+  { mode: "poll-agent-timeout", title: "Gemini stops polling when the occupant read spends the wait budget", stage: "wait", reason: "deadline-exceeded", agentReads: 3, screenReads: 1 },
+  { mode: "final-agent-timeout", title: "Gemini stops the final check when its occupant read spends the budget", stage: "before-write", reason: "deadline-exceeded", agentReads: 4, screenReads: 2 },
+  { mode: "local-deadline", title: "Gemini treats a local poll deadline as a timeout", stage: "wait", reason: "deadline-exceeded", agentReads: 3, screenReads: 2,
+    errorKind: "deadline-exceeded" },
+  { mode: "transport", title: "Gemini reports a transport failure without exposing diagnostic sentinels", stage: "before-write", reason: "herdr-error",
+    agentReads: 4, screenReads: 3, errorKind: "transport" },
+] as const;
+
+function geminiPasteFixture(context: TestContext, initialSession: string | undefined) {
+  const home = mkdtempSync(join(tmpdir(), "cairn-gemini-paste-guard-"));
+  context.after(() => rmSync(home, { recursive: true, force: true }));
+  const client = new FakeDaemonClient();
+  const clock = new FakeClock();
+  const world = actionWorld(client, { clock, platform: "darwin", geminiHome: home, timer: (callback, delayMs) => {
+    const cancel = clock.timer(callback, delayMs);
+    if (delayMs <= 400) setImmediate(() => { clock.advance(delayMs); clock.runDueTimers(); });
+    return cancel;
+  } });
+  const agent = { agent: "agy", agent_status: "working", pane_id: "pane-a", terminal_id: "term-a" };
+  client.enqueue("agent.get", { result: { agent: { ...agent, agent_session: { agent: "agy", value: initialSession } } } });
+  for (let read = 0; read < 4; read += 1) {
+    client.enqueue("agent.get", { result: { agent: { ...agent, agent_session: { agent: "agy", value: "session-a" } } } });
+  }
+  client.enqueue("pane.process_info", { result: { process_info: { foreground_process_group_id: 101,
+    foreground_processes: [{ pid: 101, cwd: home, argv: ["agy"] }] } } });
+  return { client, submit: async (text: string) => {
+    world.executor.receive(actionRequest("agent.prompt", { paneId: "pane-a", text, delivery: "queue" }, "gemini-paste-guard"), world.link);
+    await until(() => replies(world.link).length > 0, context.signal);
+    return refusalReason(world.link);
+  } };
+}
+
+void test("Gemini refuses a draft typed before paste admission", async context => {
+  const { client, submit } = geminiPasteFixture(context, "session-a");
+  const read = { text: agyScreen([""], false) };
+  client.enqueue("pane.read", { result: { read } });
+  client.enqueue("pane.send_text", { result: { type: "ok" }, beforeAdmission: () => { read.text = agyScreen(["operator draft"], false); } });
+  assert.deepEqual(await submit("new prompt"), { code: "prompt-draft-present", inputLine: { rows: ["operator draft"] } });
+  assert.equal(client.calls.some(call => call.method === "pane.send_text" && call.written), false);
+});
+
+void test("Gemini refuses scrolled delivery when the initial session is missing", async context => {
+  const { client, submit } = geminiPasteFixture(context, undefined);
+  const suffix = ["visible first draft row ".repeat(3).trim(), "visible second draft row ".repeat(3).trim()];
+  const empty = agyScreen([""], false);
+  const scrolled = agyScreen(["\u2191 1 more line", ...suffix], false);
+  for (const text of [empty, scrolled, scrolled, empty]) client.enqueue("pane.read", { result: { read: { text } } });
+  for (const method of ["pane.send_text", "pane.send_keys"]) client.enqueue(method, { result: { type: "ok" } });
+  assert.equal((await submit(["hidden prefix", ...suffix].join("\n")) as { code?: string } | undefined)?.code, "not-found");
+  assert.equal(client.calls.some(call => (call.method === "pane.send_text" || call.method === "pane.send_keys") && call.written), false);
+});
+
+function scriptGeminiDeliveryScreens(client: FakeDaemonClient, mode: typeof deliveryFailures[number]["mode"] | "success",
+  outcome: "held" | "confirmed", screens: Readonly<{ empty: string; scrolled: string; scrolledUp: string }>, errorSentinel: string): void {
+  const enqueue = (screen: string) => client.enqueue("pane.read", { result: { read: { text: screen } } });
+  enqueue(screens.empty);
+  switch (mode) {
+    case "hidden-below":
+      enqueue(screens.scrolledUp);
+      return;
+    case "last-poll":
+      enqueue(screens.empty);
+      return;
+    case "local-deadline":
+      client.enqueue("pane.read", { error: new HerdrDaemonClientError("deadline-exceeded", errorSentinel) });
+      return;
+    default:
+      break;
+  }
+  if (outcome === "confirmed") {
+    for (let read = 0; read < 30; read += 1) enqueue(screens.empty);
+  }
+  enqueue(screens.scrolled);
+  if (mode === "transport") {
+    client.enqueue("pane.read", { error: new HerdrDaemonClientError("transport", errorSentinel) });
+    return;
+  }
+  enqueue(screens.scrolled);
+  for (let read = 0; read < 3; read += 1) enqueue(outcome === "held" ? screens.scrolled : screens.empty);
+}
+
+function assertGeminiDeliveryHold(scenario: typeof deliveryFailures[number], client: FakeDaemonClient,
+  diagnosticCalls: readonly [message: string, error?: unknown][], clock: FakeClock): void {
+  assert.equal(client.calls.filter(call => call.method === "agent.get").length, scenario.agentReads);
+  if ("screenReads" in scenario) assert.equal(client.calls.filter(call => call.method === "pane.read").length, scenario.screenReads);
+  const stops = diagnosticCalls.filter(([message]) => message.includes("stage="));
+  assert.equal(stops.length, 1);
+  assert.equal(stops[0]!.length, 1);
+  const [message] = stops[0]!;
+  assert.match(message, new RegExp(`stage=${scenario.stage} reason=${scenario.reason}\\b`, "u"));
+  if ("errorKind" in scenario) assert.ok(message.includes(`herdrKind=${scenario.errorKind}`));
+  if (scenario.mode === "hidden-below") assert.match(message, /hiddenBelow=2\b/u);
+  if ("stop" in scenario) {
+    assert.ok(message.includes(`stop=${scenario.stop}`));
+    assert.equal(clock.nowMs, 0);
+  }
+}
+
+for (const scenario of [
+  { title: "Gemini waits past two seconds for a scrolled suffix and submits it", outcome: "confirmed" },
+  { title: "Gemini reports a matching scrolled suffix still standing after Enter as held", outcome: "held" },
+  ...deliveryFailures,
+] as const) {
+  void test(scenario.title, async context => {
+    const home = mkdtempSync(join(tmpdir(), "cairn-gemini-delivery-"));
+    context.after(() => rmSync(home, { recursive: true, force: true }));
+    const client = new FakeDaemonClient();
+    const clock = new FakeClock();
+    const diagnosticCalls: [message: string, error?: unknown][] = [];
+    const promptSentinel = "synthetic-private-prompt";
+    const screenSentinel = "synthetic-private-screen";
+    const errorSentinel = "synthetic-private-error";
+    const suffix = ["visible first draft row ".repeat(3).trim(), "visible second draft row ".repeat(3).trim()];
+    const text = [promptSentinel, ...suffix].join("\n");
+    const agent = { agent: "agy", agent_status: "working", pane_id: "pane-a", terminal_id: "term-a",
+      agent_session: { agent: "agy", value: "session-a" } };
+    const mode = "mode" in scenario ? scenario.mode : "success";
+    const outcome = "outcome" in scenario ? scenario.outcome : "held";
+    const budgetMs = mode === "no-poll-budget" ? 1_000 : mode === "last-poll" ? 1_050 : 8_000;
+    client.enqueue("pane.process_info", { result: { process_info: { foreground_process_group_id: 101,
+      foreground_processes: [{ pid: 101, cwd: home, argv: ["agy"] }] } } });
+    for (let read = 1; read <= 7; read += 1) {
+      client.enqueue("agent.get", { result: { agent: mode === "changed" && read === 4
+        ? { ...agent, agent_session: { ...agent.agent_session, value: "different-session" } } : agent },
+      afterAdmission: () => {
+        if (mode === "poll-agent-timeout" && read === 3) clock.advance(5_000);
+        if (mode === "final-agent-timeout" && read === 4) clock.advance(750);
+      } });
+    }
+    scriptGeminiDeliveryScreens(client, mode, outcome, {
+      empty: agyScreen([""], false),
+      scrolled: `${screenSentinel}\n${agyScreen(["\u2191 1 more line", ...suffix], false)}`,
+      scrolledUp: agyScreen([screenSentinel, ...suffix, "\u2193 2 more lines"], false),
+    }, errorSentinel);
+    client.enqueue("pane.send_text", { result: { type: "ok" } });
+    client.enqueue("pane.send_keys", { result: { type: "ok" } });
+    const world = actionWorld(client, { clock, platform: "darwin", geminiHome: home, diagnosticCalls,
+      maxBudgetMilliseconds: budgetMs, timer: (callback, delayMs) => {
+        const cancel = clock.timer(callback, delayMs);
+        if (delayMs <= 400) setImmediate(() => { clock.advance(delayMs); clock.runDueTimers(); });
+        return cancel;
+      } });
+    world.executor.receive(actionRequest("agent.prompt", { paneId: "pane-a", text, delivery: "queue" }, "gemini-delivery", budgetMs), world.link);
+    await until(() => replies(world.link).length > 0, context.signal);
+    assert.deepEqual(successfulResult(world.link), { accepted: true, submission: outcome });
+    assert.deepEqual(client.calls.filter(call => call.method === "pane.send_keys" && call.written).map(call => call.params.keys),
+      "outcome" in scenario ? [["enter"]] : []);
+    if ("outcome" in scenario) assert.equal(client.calls.find(call => call.method === "pane.send_keys")?.deadlineAt(), budgetMs - 250);
+    if ("reason" in scenario) assertGeminiDeliveryHold(scenario, client, diagnosticCalls, clock);
+    const detail = inspect(diagnosticCalls, { depth: null });
+    for (const sentinel of [promptSentinel, screenSentinel, errorSentinel]) assert.ok(!detail.includes(sentinel));
+  });
+}

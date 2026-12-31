@@ -10,7 +10,8 @@ import { createTransportReports } from "./transport-reports.ts";
 import { createRailGroupsDisposition } from "./rail-groups.ts";
 import { GitHubAccessRoutes, readOwnerAccess, readReadyOwners } from "./github-access.ts";
 import { LinearConnectionRoutes } from "./linear-connections-route.ts";
-import { GitHubAppRoutes, installedCheckRepositories } from "./github-app.ts";
+import { PULL_REQUEST_READ_DEADLINE_MS } from "@cairn/contract";
+import { GitHubAppRoutes, installedCheckRepositories, storedCheckAppId } from "./github-app.ts";
 import { createCommitLookUp } from "./github-commit-lookup.ts";
 import { createPullRequestLookUp } from "./github-pull-request-lookup.ts";
 import { allowsRepository } from "./tracked-work-read.ts";
@@ -56,6 +57,7 @@ import { ResetNews, type ResetAccountSample } from "./reset-news.ts";
 import { directorInboxDisposition } from "./director-inbox.ts";
 import { designDecisionDisposition } from "./design-decisions.ts";
 import { designDecisionCompliance } from "./design-decision-compliance.ts";
+import { designDecisionNotices } from "./design-decision-notices.ts";
 import { designDecisionReadings } from "./design-decision-readings-store.ts";
 import { readDesignDecisionsInForce } from "./design-decision-store.ts";
 import { receiptCheckDisposition } from "./receipt-check.ts";
@@ -189,6 +191,7 @@ import {
 } from "./feed/index.ts";
 import { countLiveLanes, laneLoadAllowsStart, readFleetOccupancy, type FleetOccupancyReport } from "./feed/lane-counts.ts";
 import { GitHubActionsActivity } from "./github-actions.ts";
+import { mergeSwitchTarget } from "./pull-request-merge-check.ts";
 import { createTrackedWorkDispositions } from "./tracked-work-read.ts";
 import { fleetReader } from "./tracked-work-owners.ts";
 import { GitHubMergeReader } from "./tracked-work-github.ts";
@@ -2476,17 +2479,20 @@ async function composeStartedSidecar(
   const buildTokens = buildTokenSourcesFor(uplink, machineAuthority, sessionTickets);
   const waitingPullRequests = new WaitingPullRequests();
   const boardAgents: { current?: PullRequestAgents | undefined } = {};
+  const decisions = () => readDesignDecisionsInForce(asks.openDatabase, diagnostics);
+  const directorPane = () => directorNoticeTarget(consumer, readDesignatedDirector());
   const decisionCompliance = designDecisionCompliance({
-    decisions: () => readDesignDecisionsInForce(asks.openDatabase, diagnostics),
+    decisions,
     cache: designDecisionReadings(statePath, diagnostics), diagnostics, drain: work => drainWithin(work, options.drainTimer),
   });
-  const trackedWork = await startTrackedWork({ decisionCompliance, lifts: liftedStops, onPullReading: (repository, number, reading) => waitingPullRequests.record(repository, number, reading), readReviewHistory, buildTokens, onKeelSource: recordKeelSource, onReviewsStored: () => repositoryMaps?.refile(), config, statePath, diagnostics, github, quota: linearQuota, linearVault, linearWebhookVault: linearWebhooksVault(vaultDirectory),
+  const trackedWork = await startTrackedWork({ afterOpen: defer, catchUpOnStart: updateHeld(), decisionCompliance, decisionNotices: designDecisionNotices({ statePath, decisions, director: directorPane, reports: reportPrompts, diagnostics }),
+    lifts: liftedStops, onPullReading: (repository, number, reading) => waitingPullRequests.record(repository, number, reading), readReviewHistory, buildTokens, onKeelSource: recordKeelSource, onReviewsStored: () => repositoryMaps?.refile(), config, statePath, diagnostics, github, quota: linearQuota, linearVault, linearWebhookVault: linearWebhooksVault(vaultDirectory),
     board: { fleet: readBoardLanes, sessions: sessionTickets, starts: reservations, agents: () => boardAgents.current?.reader(), questions: () => {
       const database = asks.openDatabase();
       // A host without an uplink keeps no asks store, so no question can be open there.
       return database !== undefined ? openTicketAsks(database) : configuredUplink === undefined ? [] : undefined;
     } },
-    keelNotices: { reports: reportPrompts, onLaneList: (listener) => consumer.onRosterComplete(listener), fleet: readLanes, director: { crews: () => asks.readDirectedCrews(), pane: () => directorNoticeTarget(consumer, readDesignatedDirector()) },
+    keelNotices: { reports: reportPrompts, onLaneList: (listener) => consumer.onRosterComplete(listener), fleet: readLanes, director: { crews: () => asks.readDirectedCrews(), pane: directorPane },
       ready: { notices: config.sidecar.readyTicketNotices, asks: (after) => {
         const database = asks.openDatabase();
         // A host without an uplink keeps no asks store, so nothing can be asked there.
@@ -2514,7 +2520,12 @@ async function composeStartedSidecar(
     staleAfterMs: (connectionId) => trackedWork.access?.policyFor(connectionId).staleAfterMs ?? null,
     onError: (error) => diagnostics(error) }));
   const lookupsStopping = new AbortController();
-  const readPullForStops = composeStopsPullReader(github, readReviewHistory, () => trackedWork.access?.store(), liftedStops, waitingPullRequests, lookupsStopping.signal, diagnostics);
+  const [readPullForStops, mergeCheck] = composeStopsPullReader(github, readReviewHistory, () => trackedWork.access?.store(), liftedStops, waitingPullRequests, lookupsStopping.signal, diagnostics, {
+    app: (owner, accountId) => storedCheckAppId(githubAppsVault(vaultDirectory), owner, accountId),
+    switchEnabled: (repositoryId) => liftedStops.mergeStops(repositoryId),
+    kept: (subject) => readinessOpenPulls.keptAnswer(subject),
+    designDecision: () => "none",
+  });
   const repositorySources = { fleet: readLanes, tracked: () => trackedWork.access };
   const githubLookups = { reader: github, allows: (repository: string) => allowsRepository(repository, repositorySources),
     stopping: lookupsStopping.signal, diagnostics };
@@ -2541,7 +2552,7 @@ async function composeStartedSidecar(
   const laneModelSettings = composeLaneModelSettings(options.laneTemplatesPath, uplink, diagnostics);
   const router = new MessageRouter({
     dispositions: {
-      ...controller.createDispositionTable(inbox),
+      ...controller.createDispositionTable(inbox, inbox.agentInbox),
       "workflow-change.request": workflowChanges,
       "pull-request-agent.request": pullRequestAgents.disposition,
       "pull-request-agent.find": pullRequestFindDisposition({ agents: pullRequestAgents, find: createOpenPullRequestFind(githubLookups),
@@ -2642,6 +2653,7 @@ async function composeStartedSidecar(
       ...terminalView.dispositions,
       "agent.roles.request": agentRoles.disposition,
       ...createTrackedWorkDispositions(trackedWork.access, {
+        mergeCheck, knownRepository: (key, id) => knownMergeRepository(repositories, liftedStops, key, id),
         openPullRequests: (repository) => openPullsLoop?.answers(repository),
         starts,
         stateEnvironment: options.stateEnvironment ?? process.env,
@@ -2774,6 +2786,7 @@ async function composeStartedSidecar(
       liftedStops: createLiftedStopsRoute({
         origin: publicPageOrigin, store: liftedStops, starts, reasons: () => trackedWork.access?.startReasons,
         readPull: () => readPullForStops, waitingPulls: waitingPullRequests,
+        mergeSwitchTarget: mergeSwitchLookup(github, lookupsStopping.signal),
         onDiagnostic: diagnostics,
       }),
       workflowChanges: composeWorkflowChanges({
@@ -3613,6 +3626,13 @@ function composeReadinessStarts(statePath: string, sessionTickets: SessionTicket
   return starts;
 }
 
+async function knownMergeRepository(store: ArchitectureStore | undefined, stops: LiftedStopStore, key: string, id?: number | null) {
+  const names = await store?.list();
+  return names?.kind !== "unreadable" && (names?.repositories.some(({ repository }) => repository === key) === true || id !== null && stops.hasMergeStops(key, id));
+}
+const mergeSwitchLookup = (github: GitHubMergeReader | undefined, stopping: AbortSignal) => github &&
+  ((repository: string, enabled: boolean) => mergeSwitchTarget(github, repository, enabled, AbortSignal.any([stopping, AbortSignal.timeout(PULL_REQUEST_READ_DEADLINE_MS)])));
+
 function composeStopsPullReader(
   github: GitHubMergeReader | undefined,
   reviews: HostReviewRead | undefined,
@@ -3621,15 +3641,17 @@ function composeStopsPullReader(
   waitingPullRequests: WaitingPullRequests,
   shutdown: AbortSignal,
   diagnostics: (message: unknown) => void,
+  merge: NonNullable<Parameters<typeof createReadPullNow>[0]["merge"]>,
 ) {
-  if (github === undefined) return undefined;
-  return createReadPullNow({
-    github, reviews, store, lifts, omitLinear: true,
+  if (github === undefined) return [] as const;
+  const reader = (mergeOptions?: typeof merge) => createReadPullNow({
+    github, reviews, store, lifts, omitLinear: true, ...(mergeOptions && { merge: mergeOptions }),
     onReading: (repository, number, reading) => waitingPullRequests.record(repository, number, reading),
     linkScopesToRead: () => [], ticketReads: new KeptReads(0), choose: () => ({ refusal: "unavailable" }),
     schedule: (delayMs, callback) => { const timer = setTimeout(callback, delayMs).unref(); return () => clearTimeout(timer); },
     shutdown, diagnostics,
   });
+  return [reader(), { read: reader(merge), github }] as const;
 }
 
 function composeReadinessOpenPulls(

@@ -11,6 +11,7 @@ import { GUIDE_USAGE, runGuideCommand } from "../src/guide-command.ts";
 import { LANE_SET_PARENT_USAGE, parseLaneSetParentRequest } from "../src/lane-set-parent.ts";
 import { LANE_START_USAGE, parseLaneStartArguments } from "../src/lane-start.ts";
 import { LANE_STOP_USAGE, parseLaneStopRequest } from "../src/lane-stop.ts";
+import { parsePullRequestMerge, PULL_REQUEST_MERGE_USAGE } from "../src/pull-request-merge.ts";
 import { parseReviewPanelOptions, REVIEW_PANEL_USAGE } from "../src/review-panel/options.ts";
 import { parseRepairOptions, REPAIR_USAGE } from "../src/review-panel/repair.ts";
 import { parseTrackedWorkItemsCommand, TRACKED_WORK_ITEMS_USAGE } from "../src/tracked-work-items.ts";
@@ -26,6 +27,8 @@ const PLACEHOLDER_VALUES = new Map<string, string>([
   ["<path>", "/tmp/payload.json"],
   ["<project folder>", "/work/repo"],
   ["<number>", "12"],
+  ["<repository>", "owner/repo"],
+  ["<head-sha>", "a".repeat(40)],
   ["<owner/name>", "owner/repo"],
   ["<repaired commit>", "b".repeat(40)],
   ["<model>", "claude-sonnet-5-6"],
@@ -51,6 +54,7 @@ const USAGE_BY_COMMAND = new Map<string, string>([
   ["review-panel", REVIEW_PANEL_USAGE],
   ["review-panel record", REVIEW_PANEL_USAGE],
   ["review-repair", REPAIR_USAGE],
+  ["pull-request merge", PULL_REQUEST_MERGE_USAGE],
   ["tracked-work list", TRACKED_WORK_ITEMS_USAGE],
   ["tracked-work show", TRACKED_WORK_ITEMS_USAGE],
   ["tracked-work may-start", TRACKED_WORK_ITEMS_USAGE],
@@ -145,6 +149,10 @@ async function parseGuideCommand(
     parsedState.trackedWorkCommands.push(key);
   } else if (key === "lane stop") {
     assert.ok(parseLaneStopRequest(resolved.slice(2)) !== undefined, command);
+  } else if (key === "pull-request merge") {
+    assert.deepEqual(parsePullRequestMerge(resolved.slice(2)), {
+      repository: "owner/repo", number: 12, headSha: "a".repeat(40), method: "squash", json: false,
+    }, command);
   } else if (key === "agent send") {
     assert.ok(parseAgentSendCommand(resolved.slice(2)).file.length > 0, command);
   } else if (key === "guide") {

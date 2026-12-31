@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, win32 } from "node:path";
+import { registerDarwinFixtureDirectory } from "../../../test-support/darwin-file-fixtures.mts";
 import { ABSENT_DOCKER } from "./support/fake-docker.mts";
 import { decideKeeping, keptGatewaysRefusal } from "../src/kept-gateways.ts";
 import type { KeptWslRuntime } from "../src/uninstall-wsl-holder.ts";
@@ -24,6 +25,28 @@ import { BALANCER_SIGN_OUT, discoverGateway, previewGateway, removeGateway } fro
 import type { ModelGatewayDockerAdapter } from "../src/model-gateway-runtime.ts";
 import { finishTests, test } from "./support/shared-test-powershell.mts";
 import { type Fixture, sandbox, scratchHome, uninstallContext, uninstall, put, entryAt, fakeContainerId, fakeDocker, domain } from "./support/uninstall-fixture.mts";
+
+void test("Darwin fixture lookup stays bounded as registered roots grow", async (context) => {
+  const parent = await mkdtemp(join(tmpdir(), "cairn-fixture-lookup-"));
+  const depth = win32.resolve(join(parent, "fixture", "file")).split(/[\\/]+/u).filter(Boolean).length;
+  try {
+    for (let index = 0; index <= depth; index += 1) {
+      const directory = join(parent, `fixture-${String(index)}`);
+      await mkdir(directory, { mode: 0o700 });
+      await registerDarwinFixtureDirectory(directory);
+    }
+    const path = join(parent, `fixture-${String(depth)}`, "file");
+    await writeFile(path, "fixture\n", { mode: 0o600 });
+    const relative = win32.relative.bind(win32);
+    let comparisons = 0;
+    const spy = context.mock.method(win32, "relative", (from: string, to: string) => { comparisons += 1; return relative(from, to); });
+    let mode: number;
+    try { mode = (await lstat(path)).mode & 0o777; }
+    finally { spy.mock.restore(); }
+    assert.equal(mode, 0o600);
+    assert.ok(comparisons <= depth, `fixture lookup made ${String(comparisons)} root comparisons for a path of depth ${String(depth)}`);
+  } finally { await rm(parent, { recursive: true, force: true }); }
+});
 
 async function gatewayHost(fixture: Fixture) {
   const record = JSON.parse(await readFile(fixture.paths.recordPath, "utf8")) as InstallRecord;

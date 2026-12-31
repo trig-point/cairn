@@ -125,6 +125,7 @@ function dialLeg(memory: MemoryUplink, credential: MachineCredential, options: R
   knowledgeTopicList?: true;
   knowledgeNameTopic?: true;
   knowledgeQuiz?: true;
+  corpusSectionRead?: true;
   googleSignIn?: true;
   onFrame?: (frame: SidecarToConnectorFrame, leg: RawLeg) => void;
 }> = {}): RawLeg {
@@ -186,6 +187,7 @@ function dialLeg(memory: MemoryUplink, credential: MachineCredential, options: R
     ...(options.knowledgeNameTopic === true ? {knowledgeNameTopic: true} : {}),
     ...(options.knowledgeQuiz === true ? {knowledgeQuiz: true} : {}),
     ...(options.googleSignIn === true ? {googleSignIn: true} : {}),
+    ...(options.corpusSectionRead === true ? {corpusSectionRead: true} : {}),
   }));
   return leg;
 }
@@ -585,6 +587,39 @@ void test("a member's read reaches the canonical leg under a sidecar-minted ID a
     } } });
     assert.deepEqual(await readOutcome(member, "read-1"), ANSWERED);
   }, "read route");
+});
+
+void test("section reads require a capable canonical leg and relay only the saved scope", async () => {
+  await withBoundedUplinkFixture((register) => world(register, {}, null), async ({ memory, sidecar }) => {
+    const scope = { canonicalNodeId: CANONICAL.nodeId, allowedPrefixes: ["notes"] };
+    const request = { type: "corpus.section.search", arguments: { query: "relay", scope: { allowedPrefixes: ["private"] } } } as const;
+    const call = () => sidecar.server.readCorpusSection(MEMBER.nodeId, scope, request);
+    const refused = { outcome: "refused", refusal: "NOT_FOUND", message: "No such corpus document" };
+    const other = dialLeg(memory, OTHER_MEMBER, { corpusSectionRead: true });
+    becomeControl(other);
+    assert.deepEqual(await call(), refused);
+    const answerSection = (frame: SidecarToConnectorFrame, leg: RawLeg): void => {
+      if (frame.type === "corpus.section.search" || frame.type === "connector.corpus.serve") {
+        leg.send({ type: "connector.corpus.serve.reply", requestId: frame.requestId, result: ANSWERED });
+      }
+    };
+    const legacy = dialLeg(memory, CANONICAL, { onFrame: answerSection });
+    becomeControl(legacy);
+    assert.deepEqual(await call(), refused);
+    assert.equal(legacy.received.some((frame) => frame.type.startsWith("corpus.section.") || frame.type === "connector.corpus.serve"), false);
+    const host = dialLeg(memory, CANONICAL, { corpusSectionRead: true, onFrame: answerSection });
+    becomeControl(host);
+    const invalid = { ...request, arguments: { ...request.arguments, regex: true } };
+    assert.deepEqual(await sidecar.server.readCorpusSection(MEMBER.nodeId, scope, invalid), refused);
+    assert.deepEqual(await sidecar.server.readCorpusSection(MEMBER.nodeId, undefined, request), refused);
+    assert.deepEqual(await sidecar.server.readCorpusSection(MEMBER.nodeId, { ...scope, allowedPrefixes: [] }, request), refused);
+    assert.deepEqual(await call(), ANSWERED);
+    const sent = host.received.filter((frame) => frame.type === request.type);
+    assert.equal(sent.length, 1);
+    assert.deepEqual(sent[0]?.scope, scope);
+    assert.deepEqual(sent[0]?.arguments, { query: "relay" });
+    assert.equal(other.received.some((frame) => frame.type.startsWith("corpus.section.") || frame.type === "connector.corpus.serve"), false);
+  }, "scoped read route");
 });
 
 void test("a knowledge read reaches only a canonical connector that offered to read knowledge", async () => {

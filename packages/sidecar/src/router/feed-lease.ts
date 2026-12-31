@@ -381,12 +381,16 @@ export class FeedLeaseRouterController {
     });
   }
 
-  public createDispositionTable(directorInbox: RouterDispositionTable["director.inbox.request"] = { kind: "unsupported" }): RouterDispositionTable {
-    const table = this.configuredDispositionTable(directorInbox);
+  public createDispositionTable(
+    directorInbox: RouterDispositionTable["director.inbox.request"] = { kind: "unsupported" },
+    agentInbox: RouterDispositionTable["agent.inbox.request"] = { kind: "unsupported" },
+  ): RouterDispositionTable {
+    const table = this.configuredDispositionTable(directorInbox, agentInbox);
     return this.noCorpusConfigured ? { ...table, ...this.noCorpusDispositions() } : table;
   }
 
-  private configuredDispositionTable(directorInbox: RouterDispositionTable["director.inbox.request"]): RouterDispositionTable {
+  private configuredDispositionTable(directorInbox: RouterDispositionTable["director.inbox.request"],
+    agentInbox: RouterDispositionTable["agent.inbox.request"]): RouterDispositionTable {
     const spawn: RouterDispositionTable["agent.spawn"] & RouterDispositionTable["agent.spawn.managed"] = this.spawnHandler === undefined
       ? { kind: "unsupported" }
       : { kind: "handler", handle: (message: AgentSpawnMessage | AgentSpawnManagedMessage, context: RouterHandlerContext) => this.spawnAgent(message, context) };
@@ -411,6 +415,7 @@ export class FeedLeaseRouterController {
       "machine.update.subscribe": { kind: "unsupported" },
       "operator.ruling.request": { kind: "unsupported" },
       "director.inbox.request": directorInbox,
+      "agent.inbox.request": agentInbox,
       "workflow-change.request": { kind: "unsupported" },
       "pull-request-agent.find": { kind: "unsupported" },
       "design-decision.request": { kind: "unsupported" },
@@ -438,6 +443,7 @@ export class FeedLeaseRouterController {
       "glossary.define": this.glossaryDisposition(),
       "tracked-work.slice.get": { kind: "unsupported" },
       "tracked-work.may-start.get": { kind: "unsupported" },
+      "tracked-work.pull-request.merge-check": { kind: "unsupported" },
       "tracked-work.pull-request.get": { kind: "unsupported" },
       "tracked-work.register": { kind: "unsupported" },
       "tracked-work.remove": { kind: "unsupported" },

@@ -158,7 +158,7 @@ import { MachineAuthorityRegistry, type AuthorityCaller } from "./machine-author
 import { launchStatusChanged } from "./launch-status.ts";
 import type { HarnessReading } from "../harness-status.ts";
 import type { CorpusPublicationObserver } from "../corpus-publication/store.ts";
-import type { CorpusReadHost, CorpusReadRouter } from "../corpus-read/index.ts";
+import { sectionNotFound, type CorpusReadHost, type CorpusReadRouter, type CorpusSectionReadRequest, type CorpusSectionReadScope } from "../corpus-read/index.ts";
 
 export { CONNECTOR_UPLINK_PATH } from "@cairn/contract";
 
@@ -412,6 +412,7 @@ type AdmittedLeg = {
   knowledgeRecord: boolean;
   knowledgeRead: boolean;
   knowledgeTopicList: boolean;
+  corpusSectionRead: boolean;
   knowledgeNameTopic: boolean;
   knowledgeQuiz: boolean;
   googleSignIn?: boolean;
@@ -1056,6 +1057,11 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     this.corpusReads = router;
   }
 
+  public readCorpusSection(callerId: string, savedSection: CorpusSectionReadScope | undefined, request: CorpusSectionReadRequest): Promise<CorpusReadResult> {
+    return this.corpusReads?.relaySection(callerId, savedSection, request, (nodeId) => this.corpusServeHost(nodeId))
+      ?? Promise.resolve(sectionNotFound);
+  }
+
   /** The host's own read of the review store on the data host. */
   public readReviewHistory(hostNodeId: string, operation: HostReviewOperation, signal?: AbortSignal): Promise<HostReviewResult> {
     return this.reviewHistory.readForHost(hostNodeId, operation, signal);
@@ -1674,6 +1680,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
       knowledgeRecord: false,
       knowledgeRead: false,
       knowledgeTopicList: false,
+      corpusSectionRead: false,
       knowledgeNameTopic: false,
       knowledgeQuiz: false,
       protocolVersion: CONNECTOR_PROTOCOL_VERSION,
@@ -1751,6 +1758,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     leg.knowledgeRecord = frame.knowledgeRecord === true;
     leg.knowledgeRead = frame.knowledgeRead === true;
     leg.knowledgeTopicList = frame.knowledgeTopicList === true;
+    leg.corpusSectionRead = frame.corpusSectionRead === true;
     leg.knowledgeNameTopic = frame.knowledgeNameTopic === true;
     leg.knowledgeQuiz = frame.knowledgeQuiz === true;
     leg.googleSignIn = frame.googleSignIn === true;
@@ -2425,8 +2433,9 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
 
   private corpusServeHost(canonicalNodeId: string): CorpusReadHost | undefined {
     const host = this.connections.get(canonicalNodeId)?.leg;
-    if (host === undefined) return undefined;
-    return { leg: host, readsKnowledge: host.knowledgeRead, listsKnowledgeTopics: host.knowledgeTopicList, send: (serve) => this.sendOn(host, serve) };
+    if (host === undefined || host.closed) return undefined;
+    return { leg: host, readsKnowledge: host.knowledgeRead, listsKnowledgeTopics: host.knowledgeTopicList,
+      corpusSectionRead: host.corpusSectionRead, send: (serve) => this.sendOn(host, serve) };
   }
 
   /**

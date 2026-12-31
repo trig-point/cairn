@@ -8,7 +8,7 @@ import {
   blockedMembers, inFlightElsewhere, latestCompletion, listedGroups, MERGE_WORDS, outsideKeel, readyTicketOf, readyWithoutRow, refKey, sectionGroups, stagesByTask, STAGE_WORDS, ticketElsewhere, ticketNames, type KeelTask, type TaskGroup,
 } from "./issuesBottomModel.ts";
 import { askOn, type TaskOpenRequest } from "./issues/issuesModel.ts";
-import { AskLink } from "./issues/links.tsx";
+import { AskLink, ExternalLink } from "./issues/links.tsx";
 import { RowStateChip } from "./issues/RowStateChip.tsx";
 import { OtherProjectTicket, type OpenProjectTicket } from "./OtherProjectTicket.tsx";
 import type { ListControl, Paging, PullRequestRow as PagedPullRequest } from "./pagedLists.ts";
@@ -219,6 +219,21 @@ function SectionHeading({ title, count }: { title: string; count?: string | unde
   return <div className="tw-heading"><h3>{title}</h3>{count !== undefined && <span className="tw-count">{count}</span>}</div>;
 }
 
+type Blocker = PageMember["blockedBy"][number];
+
+/** A blocker's other project: a tracked one opens in place, an untracked Linear one opens in Linear, else plain words. A same-project blocker shows nothing. */
+function BlockerProject({ blocker, onOpenProjectTicket }: { blocker: Blocker; onOpenProjectTicket: OpenProjectTicket | undefined }): React.JSX.Element | null {
+  const name = blocker.projectName ?? "Other project";
+  if (blocker.projectItemId !== undefined && onOpenProjectTicket !== undefined) {
+    const { projectItemId, identifier } = blocker;
+    return <button className="tw-task max-w-full wrap-anywhere" type="button" title={`Open ${identifier} in ${name}`} aria-label={`Open ${identifier} in ${name}`} onClick={() => onOpenProjectTicket(projectItemId, identifier)}>{name}</button>;
+  }
+  if (blocker.projectUrl !== undefined) {
+    return <ExternalLink title={`Open ${name} in Linear`} url={blocker.projectUrl}>{name}</ExternalLink>;
+  }
+  return blocker.projectItemId !== undefined || blocker.title === null ? <span className="tw-muted">{name}</span> : null;
+}
+
 /** Project asks, open tickets with open blockers or open earlier tasks, and keel tasks waiting on prerequisites or an outside event. */
 export function BlockedBy({ detail, onOpenTask, onOpenProjectTicket, notSetUp }: IssuesSectionProps): React.JSX.Element {
   const { asks, assignments } = detail;
@@ -256,9 +271,9 @@ export function BlockedBy({ detail, onOpenTask, onOpenProjectTicket, notSetUp }:
               <span>{[label(member.issueRef), laneOf.get(refKey(member.issueRef))].filter(Boolean).join(" · ")}</span>
               <span className="tw-muted">waits for</span>
               {member.blockedBy.map((blocker) => (
-                <Fragment key={blocker.identifier}>
+                <Fragment key={refKey(blocker.issueRef)}>
                   {blocker.url === null ? <code>{blocker.identifier}</code> : <TicketLink member={{ ...blocker, url: blocker.url, title: blocker.title ?? blocker.identifier }} />}
-                  {blocker.title === null && <span className="tw-muted">{blocker.projectName ?? "Other project"}</span>}
+                  <BlockerProject blocker={blocker} onOpenProjectTicket={onOpenProjectTicket} />
                 </Fragment>
               ))}
               {member.earlierTasks?.filter(({ ticket }) => !member.blockedBy.some(({ identifier }) => identifier === ticket)).map(({ task, ticket }) => <span key={task}>{[`Task ${task}`, ticket].filter(Boolean).join(" · ")}</span>)}

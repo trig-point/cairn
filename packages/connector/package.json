@@ -82,6 +82,7 @@
     "@cairn/model-relay": "workspace:*",
     "@cairn/review-store": "workspace:*",
     "@modelcontextprotocol/sdk": "^1.32.2",
+    "ajv": "8.20.0",
     "smol-toml": "1.9.1",
     "ws": "8.21.3",
     "yaml": "2.9.0"

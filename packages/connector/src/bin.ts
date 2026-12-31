@@ -5,6 +5,7 @@ import type { AccessVerifierOptions } from "@cairn/host-service/access-assertion
 import { isLoopbackBind, SETUP_AGENT_KINDS, type SetupAgentKind } from "@cairn/contract";
 import { prepareConnectorLocalListeners, startConnectorGitHubRelay } from "./local-listeners.ts";
 import { readGatewaysMovingSync, readGatewayWritesPaused, readRunningMoveSync } from "@cairn/contract/host-record";
+import { readHostUpdateHold } from "@cairn/contract/host-state-list";
 import { createLaneCopies } from "./lane-copies/setup.ts";
 import { GITHUB_CLI_NOT_FOUND, GITHUB_LANE_GIT_NOT_FOUND, installGitHubLaneCommands } from "./github-lane-environment.ts";
 import { scheduledGitFetch } from "./github-scheduled-fetch.ts";
@@ -43,6 +44,7 @@ import { configuredReviewRoundWriter } from "./review-round-writer.ts";
 import { homedir, hostname } from "node:os";
 import { defaultMachineName, harnessVersionIn } from "@cairn/contract/fleet";
 import { existsSync, realpathSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -51,6 +53,8 @@ import {
   loadConfig,
   readMachineName,
   readReleaseBuild,
+  resolveFleetStatePath,
+  withSystemHome,
   resolveConfigFilePath,
   resolveCorpusSyncPaths,
   resolveDispatchRosterPath,
@@ -266,6 +270,20 @@ export function createConnectorDirectoryListing(
 ): ConnectorDirectoryListing {
   const connectorConfig = requireConnectorConfig(config);
   return new ConnectorDirectoryListing(nodeId, connectorConfig.paths.spawnRoot);
+}
+
+export async function connectorHostUpdateHeld(nodeId: string, releaseBuild: string | undefined, environment: NodeJS.ProcessEnv,
+  diagnostics: (error: unknown) => void): Promise<boolean> {
+  const hold = await readHostUpdateHold(dirname(resolveFleetStatePath(undefined, withSystemHome(environment))), releaseBuild, nodeId, diagnostics, false);
+  if (hold.kind === "none") return false;
+  if (!("decisionPath" in hold)) { diagnostics(hold.unreadableReason); return true; }
+  try {
+    const decision: unknown = JSON.parse(await readFile(hold.decisionPath, "utf8"));
+    return typeof decision !== "object" || decision === null || !("word" in decision) || decision.word !== "open";
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") diagnostics(error);
+    return true;
+  }
 }
 
 /**
@@ -907,6 +925,10 @@ export async function buildConnector(
     providerUsage: { sources: getLocalProviderUsage(config), readers: heldUsageReaders(
       { claude: openTeamClaudeUsage, codex: createCodexLbUsageReader({ resetAccountKeyPath: join(connectorConfig.paths.stateRoot, "codex-limits.account-key"), onDiagnostic }) }, () => modelGateway?.held() !== undefined) },
     ...(corpusReader === undefined ? {} : { corpusReader }),
+    ...(config.corpus.canonicalNodeId === credential.nodeId ? { readCorpusSection: (frame) => CorpusReader.callSection({
+      nodeId: credential.nodeId, canonicalNodeId: config.corpus.canonicalNodeId,
+      corpusRoot: config.corpus.authoringRoot, protectedPrefixes: config.corpus.protectedPrefixes, onDiagnostic,
+    }, frame) } : {}),
     ...(corpusInbox === undefined ? {} : { corpusInbox }),
     ...await canonicalApprovalOptions(config, corpusInbox !== undefined, credential.nodeId, environment, corpusApprovalAccessKeySet, onDiagnostic),
     ...(publicationJob === undefined ? {} : {
@@ -1389,10 +1411,13 @@ async function runConnector(
           signal: localStarting.signal, log: writeDiagnostic });
       }
       if (config.reviewHistory?.dataHostNodeId !== undefined) {
+        const releaseBuild = readReleaseBuild(dirname(fileURLToPath(import.meta.url)), writeDiagnostic);
         await connector.startLocalReviewHistory((expected, signal) => startLocalReviewHistoryListener({
           stateRoot: listenerConfig.paths.stateRoot, credentialPath: listenerConfig.uplink.credentialPath,
         }, expected, operation => connector.callReviewHistory(operation), {
           signal, historyBusy: () => connector.reviewHistoryBusy,
+          updateHeld: () => connectorHostUpdateHeld(credential.nodeId, releaseBuild,
+            process.env, error => writeDiagnostic("Host update hold", error)),
           judge: (request, waiter) => connector.callLocalReviewJudge(request, waiter),
         }), localStarting.signal);
       }

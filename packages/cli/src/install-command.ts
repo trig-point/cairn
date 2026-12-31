@@ -38,6 +38,7 @@ export const INSTALL_OPTIONS = {
   "restart-herdr": { type: "boolean" },
   "take-over-herdr": { type: "boolean" },
   "launch-daemon": { type: "boolean" },
+  "update-hold": { type: "boolean" },
 } as const;
 
 type InstallOptions = typeof INSTALL_OPTIONS;

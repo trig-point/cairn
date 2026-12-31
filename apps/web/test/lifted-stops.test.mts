@@ -100,8 +100,8 @@ void test("Stops shows an alert when lifted stops cannot be read instead of an e
 
 void test("Stops names the switch state above the list in each of its three states", () => {
   const cases: readonly (readonly [StartStopsSwitch["state"], RegExp, boolean])[] = [
-    ["on", /Starts that have to wait are refused/u, false],
-    ["off", /Starts that have to wait aren(?:&#x27;|')t refused/u, false],
+    ["on", /Starts with ordinary stops are refused/u, false],
+    ["off", /Ordinary start stops are off\./u, false],
     ["not-read", /The switch can(?:&#x27;|')t be read, so starts aren(?:&#x27;|')t refused/u, true],
   ];
   for (const [state, text, alert] of cases) {
@@ -251,7 +251,7 @@ void test("setStartStops and its mutation save confirmed changes and keep the ol
   const savedTag = switchInput(renderClient(client, renderSection));
   assert.equal(savedTag.includes('checked=""'), true);
   assert.equal(savedTag.includes('disabled=""'), false);
-  assert.match(renderClient(client, renderStops), /Starts that have to wait are refused/u);
+  assert.match(renderClient(client, renderStops), /Starts with ordinary stops are refused/u);
 
   const failures: readonly (readonly [string, () => Promise<Response>, string, boolean])[] = [
     ["host 403 sentence", () => Promise.resolve(new Response(JSON.stringify({ error: "Operator sign-in required" }), { status: 403 })), "Operator sign-in required", false],

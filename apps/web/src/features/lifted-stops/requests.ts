@@ -1,4 +1,4 @@
-import { LIFT_STOP, SWITCH_START_STOPS, PERSON_CHECK_UNCHANGED } from "@cairn/contract";
+import { LIFT_STOP, TAKE_BACK_LIFT, SWITCH_START_STOPS, PERSON_CHECK_UNCHANGED } from "@cairn/contract";
 import { confirmPersonHeaders } from "../person-check/index.ts";
 import {
   LIFTED_STOPS_API_PATH, LIFT_PULL_REQUEST_API_PATH, LIFT_STOP_API_PATH, LIFT_TICKET_API_PATH, START_STOPS_SWITCH_API_PATH, TAKE_BACK_LIFT_API_PATH,
@@ -82,7 +82,7 @@ export async function liftPullRequestStop({ subject, digest }: PullRequestStops,
 
 export async function takeBackLift(id: string): Promise<void> {
   const fields = { id };
-  const proof = await confirmPersonHeaders("Confirm taking back this lift.", LIFT_STOP, fields);
+  const proof = await confirmPersonHeaders("Confirm taking back this lift.", TAKE_BACK_LIFT, fields);
   const response = await send(TAKE_BACK_LIFT_API_PATH, undefined, fields, proof);
   if (!response.ok) throw new Error("Take back not confirmed");
 }

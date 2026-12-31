@@ -75,16 +75,20 @@ void test("saving a lane template adds it beside the others, refuses a foreign o
   assert.equal((await save({ id: "m5-dev", kind: "claude", folder: "/dev" }, UNTRUSTED_ORIGIN)).status, 403);
   assert.equal((await save({ id: "m5-dev", kind: "claude", folder: "/dev", bypass: false })).status, 400);
   assert.equal((await save({ id: "two words", kind: "claude", folder: "/dev" })).status, 400);
+  assert.equal((await save({ id: "bad", agentName: "two words", kind: "claude", folder: "/dev" })).status, 400);
 
-  const saved = await save({ id: "m5-dev", machine: "box-a", kind: "claude", folder: "/work/dev", effort: "medium" });
+  const saved = await save({ id: "m5-dev", agentName: "twill", orchestrator: true, machine: "box-a", kind: "claude", folder: "/work/dev", effort: "medium" });
   assert.equal(saved.status, 200);
   const expected = [
     { id: "box-b-dev", machine: "box-b", kind: "codex", folder: "D:\\work" },
-    { id: "m5-dev", machine: "box-a", kind: "claude", folder: "/work/dev", effort: "medium" },
+    { id: "m5-dev", agentName: "twill", orchestrator: true, machine: "box-a", kind: "claude", folder: "/work/dev", effort: "medium" },
   ];
   assert.deepEqual(laneTemplatesResponseSchema.parse(await saved.json()).templates, expected);
   const listed = await fetch(url, { headers: { [LOCAL_SIGN_IN_HEADER]: signIn } });
   assert.deepEqual(laneTemplatesResponseSchema.parse(await listed.json()).templates, expected);
+  assert.deepEqual((JSON.parse(await readFile(templatesPath, "utf8")) as Record<string, unknown>)["m5-dev"],
+    { agentName: "twill", orchestrator: true, machine: "box-a", kind: "claude", folder: "/work/dev", effort: "medium" });
+  assert.equal((await save(expected[1])).status, 200);
 
   const risky = await save({ id: "risky", kind: "codex", folder: "/dev", bypass: true });
   assert.equal(risky.status, 200);
@@ -111,7 +115,7 @@ void test("renaming and deleting a saved lane template changes what the next rea
   ).templates.map((template) => template.id);
   // A file as it is stored today, read and rewritten without losing a field.
   const stored = {
-    misc: { machine: "box-a", kind: "claude", folder: "/work/dev", model: "opus", effort: "medium", bypass: true },
+    misc: { agentName: "twill", orchestrator: true, machine: "box-a", kind: "claude", folder: "/work/dev", model: "opus", effort: "medium", bypass: true },
     other: { kind: "codex", folder: "/dev" },
   };
   await writeFile(templatesPath, JSON.stringify(stored), "utf8");

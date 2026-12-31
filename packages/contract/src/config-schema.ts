@@ -64,6 +64,11 @@ export const DEFAULT_CORPUS_WRITE_TIMEOUT_MILLISECONDS = 30_000;
 // The corpus publisher's own config, relative to the user's home. Deliberately not a config key: the
 // publisher's write guard decides from that file alone and must not read the Cairn config.
 export const DEFAULT_CORPUS_PUBLISHER_CONFIG_RELATIVE_PATH = ".config/aidb-corpus/config.json";
+
+const CORPUS_SECTION_SEGMENT = /^[\p{L}\p{M}\p{N}_][\p{L}\p{M}\p{N}._-]*$/u;
+export function isCorpusSectionPrefix(prefix: string): boolean {
+  return prefix.normalize("NFC").split("/").every((part) => CORPUS_SECTION_SEGMENT.test(part) && !part.endsWith("."));
+}
 export const DEFAULT_CONNECTOR_UPLINK_MAX_OUTSTANDING_ACTIONS = 64;
 export const DEFAULT_CONNECTOR_UPLINK_KEEPALIVE_INTERVAL_MILLISECONDS = 25_000;
 export const DEFAULT_CONNECTOR_UPLINK_KEEPALIVE_TIMEOUT_MILLISECONDS = 10_000;
@@ -954,6 +959,7 @@ export const configSchemaForHome = (home?: string) => zod
     corpus: zod
       .object({
         authoringRoot: zod.string().trim().min(1).optional(),
+        protectedPrefixes: zod.array(zod.string().refine(isCorpusSectionPrefix, "Use a relative POSIX corpus prefix")).optional(),
         databasePath: zod.string().trim().min(1).optional(),
         freshnessWindowMilliseconds: timerDelayMillisecondsSchema.default(
           DEFAULT_CORPUS_FRESHNESS_WINDOW_MILLISECONDS,

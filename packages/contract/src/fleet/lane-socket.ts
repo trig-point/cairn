@@ -42,6 +42,7 @@ export const LANE_MESSAGE_TYPES: ReadonlySet<ClientMessageType> = new Set<Client
   "operator.ask.request",
   "operator.ruling.request",
   "director.inbox.request",
+  "agent.inbox.request",
   // Each agent reaches only its own changes; the host takes the owner from the pane.
   "workflow-change.request",
   "design-decision.request",
@@ -73,6 +74,7 @@ export const LANE_MESSAGE_TYPES: ReadonlySet<ClientMessageType> = new Set<Client
   "tracked-work.slice.get",
   "tracked-work.may-start.get",
   "tracked-work.pull-request.get",
+  "tracked-work.pull-request.merge-check",
 ]);
 
 /** The suffix the plane adds to a lane's prompt, so the target sees which machine sent it. */

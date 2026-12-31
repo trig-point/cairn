@@ -134,11 +134,10 @@ function fromRules(ref: Fields): Part {
   const found: Found[] = [];
   for (const entry of nodes) {
     const rule = object(entry);
-    if (rule === undefined) return { failure: "malformed-response:rules" };
+    const enforcement = object(rule?.repositoryRuleset)?.enforcement;
+    if (typeof rule?.type !== "string" || rule.type.length === 0 || (enforcement !== "ACTIVE" && enforcement !== "DISABLED" && enforcement !== "EVALUATE")) return { failure: "malformed-response:rules" };
     // A required workflow also holds back a merge and names no check, so such a branch is never "nothing required".
     if (rule.type !== "REQUIRED_STATUS_CHECKS" && rule.type !== "WORKFLOWS") continue;
-    const enforcement = object(rule.repositoryRuleset)?.enforcement;
-    if (typeof enforcement !== "string") return { failure: "malformed-response:rules" };
     if (enforcement !== "ACTIVE") continue;
     if (rule.type === "WORKFLOWS") return { failure: "required-workflows" };
     const checks = entries(object(rule.parameters)?.requiredStatusChecks, "rule", (check) => check.integrationId);

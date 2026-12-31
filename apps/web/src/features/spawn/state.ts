@@ -4,6 +4,7 @@ import {
   UNLINKABLE_PARENT_REASON,
   advanceActionStage,
   isGroupLeader,
+  isValidAgentName,
   savedLaneTemplateSchema,
   walkFleetGroupingParent,
   type ActionStage,
@@ -367,9 +368,9 @@ export function templateStartable(template: SavedLaneTemplate): boolean {
   return template.kind !== undefined && template.folder !== undefined;
 }
 
-/** Names the lane after the template; the host gives it the next free number when that name is in use. */
+/** The host gives the lane the next free number when its saved name is in use. */
 export function draftFromTemplate(template: SavedLaneTemplate): SpawnDraft {
-  const name = committedAgentName(normalizeAgentNameInput(template.id)).slice(0, AGENT_NAME_MAX_LENGTH).replace(/-+$/u, "");
+  const name = template.agentName ?? committedAgentName(normalizeAgentNameInput(template.id)).slice(0, AGENT_NAME_MAX_LENGTH).replace(/-+$/u, "");
   const kind = template.kind ?? "";
   const effort = template.effort !== undefined && kindAcceptsEffort(kind, template.effort) ? template.effort : "";
   return {
@@ -384,8 +385,9 @@ export function draftFromTemplate(template: SavedLaneTemplate): SpawnDraft {
 /** The template a Save would write from the form; undefined until it has a type and a folder. */
 export function templateFromDraft(id: string, draft: SpawnDraft): SavedLaneTemplate | undefined {
   const optional = (value: string) => value.trim() === "" ? undefined : value.trim();
+  const agentName = committedAgentName(normalizeAgentNameInput(draft.name)).slice(0, AGENT_NAME_MAX_LENGTH).replace(/-+$/u, "");
   const fields = {
-    id: optional(id), kind: optional(draft.kind), folder: optional(draft.workingDirectory),
+    id: optional(id), agentName: isValidAgentName(agentName) ? agentName : undefined, kind: optional(draft.kind), folder: optional(draft.workingDirectory),
     machine: optional(draft.machine), model: optional(draft.model), effort: optional(draft.effort),
     bypass: draft.bypass === true ? true : undefined,
     orchestrator: draft.orchestrator === true ? true : undefined,
