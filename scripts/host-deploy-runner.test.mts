@@ -1976,6 +1976,73 @@ void test("forward replay rejects changed snapshots, busy Herdr and partial step
   }
 });
 
+void test("a save interrupted before disable is copied again after sign-in", async (context) => {
+  const { paths, io, steps, pending, backup, savedTo } = interruptedForward(context, "store-backup");
+  mkdirSync(pending);
+  writeFileSync(join(pending, "set.json"), '{"stale":true}');
+  const child = io.runChild, shell = io.powershell;
+  io.runChild = async (...args) => {
+    const previous = savedTo.length;
+    const result = await child(...args);
+    if (savedTo.length > previous) writeFileSync(join(savedTo.at(-1)!, "set.json"), '{"afterSignIn":true}');
+    return result;
+  };
+  io.powershell = (script, env, timeout) => {
+    if (env.CAIRN_RUNNER_DISABLE === "1") assert.equal(existsSync(join(pending, "update-save")), false);
+    return shell(script, env, timeout);
+  };
+  assert.equal(await runner.scheduledUpdate(paths, false, io, steps), 0);
+  assert.equal(savedTo.length, 1);
+  assert.equal(readFileSync(join(backup, "set.json"), "utf8"), '{"afterSignIn":true}');
+});
+
+void test("a failed replay saves go back before deferring to its child", async (context) => {
+  for (const unverified of [false, true]) {
+    const { paths, io, steps, digest, children } = interruptedForward(context, "stop-tasks");
+    const shell = io.powershell;
+    let failed = false, live = true;
+    io.powershell = (script, env, timeout) => {
+      if (!failed && env.CAIRN_RUNNER_STOP !== undefined) {
+        failed = true;
+        writeFileSync(join(runner.runDir(paths, digest), "child.json"), encode({ name: "Global\\cairn-update-" + "a".repeat(32), deadline: io.now() + 60_000 }));
+        return Promise.reject(new Error("stop failed"));
+      }
+      if (env.CAIRN_DEPLOY_JOB !== undefined) {
+        if (unverified && live) return Promise.reject(new Error("job unavailable"));
+        return Promise.resolve({ active: Number(live) });
+      }
+      return shell(script, env, timeout);
+    };
+    const replay = runner.scheduledUpdate(paths, false, io, steps);
+    if (unverified) await assert.rejects(replay, /job unavailable/u);
+    else assert.equal(await replay, 0);
+    assert.partialDeepStrictEqual(JSON.parse(readFileSync(decisionFile(paths, digest), "utf8")) as unknown, { word: "go back", restartOld: true });
+    live = false;
+    assert.equal(await runner.scheduledUpdate(paths, false, io, steps), 2);
+    assert.equal(children.some((args) => args[2] === "save" || args.includes("--update-hold")), false);
+  }
+});
+
+void test("a Herdr replay from stop or save checks agents before installing", async (context) => {
+  for (const phase of ["stop-tasks", "store-backup"]) {
+    const { paths, io, steps, children } = interruptedForward(context, phase, { busyHerdr: true });
+    steps.rollBack = () => Promise.resolve();
+    assert.equal(await runner.scheduledUpdate(paths, false, io, steps), 1);
+    assert.match(receiptOf(paths).reason ?? "", /agent busy on busy is not allowed/u);
+    assert.equal(children.some((args) => args.includes("--update-hold")), false);
+  }
+});
+
+void test("a completed update or way back removes current and older pending saves", async (context) => {
+  for (const guardedRefusal of [false, true]) {
+    const { paths, io, steps, pending } = interruptedForward(context, "install", { guardedRefusal });
+    const older = join(paths.owned, `save-${"a".repeat(64)}`), unrelated = join(paths.owned, "save-local");
+    for (const folder of [pending, older, unrelated]) mkdirSync(folder);
+    assert.equal(await runner.scheduledUpdate(paths, false, io, steps), guardedRefusal ? 1 : 0);
+    assert.deepEqual([pending, older, unrelated].map(existsSync), [false, false, true]);
+  }
+});
+
 void test("a failed startup replay reads Herdr when install saved no after snapshot", async (context) => {
   const { paths, io, steps, digest, before } = interruptedForward(context, "start-tasks");
   const shell = io.powershell;

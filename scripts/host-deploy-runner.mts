@@ -1622,6 +1622,7 @@ const FACTS_FILE = "update.json";
 /** The restore writes it before its first change and removes it at its end; a test keeps it equal to the product's name. */
 export const RESTORE_PLAN_FILE = "restore-plan.json";
 const RESTORE_DONE_FILE = "restore-done.json";
+const PENDING_SAVE = /^save-[a-f0-9]{64}$/u;
 const SAVED_SET = /^([0-9a-f]{64})\.stores$/u;
 const HOST_STATE_FILE = /^([0-9a-f]{64})\.host-state\.json$/u;
 
@@ -1816,8 +1817,8 @@ export async function saveStores(run: Run, checked: Checked, bin: string, releas
     } };
   } catch (error) {
     if (run.recoverable) {
-      if (await waitForUpdateChild(paths, digest, io)) throw error;
       decideUpdate(paths, digest, { word: "go back", reason: message(error), restartOld: true });
+      if (await waitForUpdateChild(paths, digest, io)) throw error;
     }
     const problem = await restart("restart-tasks", !stopped);
     if (problem === undefined) throw new Refused(message(error));
@@ -1839,12 +1840,12 @@ async function finishStoreSave(run: Run, checked: Checked, bin: string, releaseD
     if (run.recoverable) rmSync(pending, { recursive: true, force: true });
     const lines = await hostState(io, paths, bin, releaseDir, ["save", pending, ...run.recoverable ? ["--for-update"] : []], left(HOST_STATE_MS), run.recoverable ? digest : undefined);
     receipt.storeBackup = { path: folder, lines };
-    if (run.recoverable) writeOnce(marker, digest);
   }
   const facts: UpdateFacts = { bin, releaseDir, configPath: checked.configPath, go: { track: go.track, target: go.target, rollback: go.rollback, accessVerification: go.accessVerification } };
   if (run.recoverable) {
-    if (readFileSync(marker, "utf8") !== digest || !existsSync(join(pending, "set.json"))) throw new Error("The saved set is incomplete or belongs to another update");
+    if ((existsSync(marker) && readFileSync(marker, "utf8") !== digest) || !existsSync(join(pending, "set.json"))) throw new Error("The saved set is incomplete or belongs to another update");
     await stopTasks(updateTaskIo(run, io), tasksToStop(go, run.keepRunning), left(STOP_TASKS_MS), false, true);
+    writeOnce(marker, digest);
     replaceFile(join(pending, FACTS_FILE), JSON.stringify(facts));
     if (!published) whileHeld(() => renameSync(pending, folder));
   } else writeFileSync(join(folder, FACTS_FILE), JSON.stringify(facts), { flag: "wx" });
@@ -3027,6 +3028,15 @@ function dropOlderRuns(owned: string, digest: string, left: string[]): void {
   }
 }
 
+function dropPendingSaves({ owned }: Paths, mode: Go["mode"] | undefined, outcome: ReceiptOutcome, receipt: Record<string, unknown>): void {
+  if (mode !== "run" || !(opensHost(outcome) || outcome === "ROLLED-BACK" || outcome === "REFUSED") || !existsSync(owned)) return;
+  try {
+    const problems = readdirSync(owned, { withFileTypes: true }).flatMap((entry) =>
+      entry.isDirectory() && PENDING_SAVE.test(entry.name) ? removeUnpacked(join(owned, entry.name)) ?? [] : []);
+    if (problems.length > 0) receipt.pendingSavesLeft = problems;
+  } catch (error) { receipt.pendingSavesLeft = [message(error)]; }
+}
+
 /** A saved set holds keys, so after a passed update only its own stays. DONE is written by then, and nothing here changes it. */
 async function dropOlderSets({ owned }: Paths, digest: string, receipt: Record<string, unknown>, writeAgain: () => Promise<unknown>): Promise<void> {
   if (!existsSync(owned)) return;
@@ -3101,6 +3111,7 @@ function receiptWriter(paths: Paths, digest: string, mode: "dry" | "run" | undef
         receipt.rollBackSkipped = reason ?? "Rollback did not start";
       }
     }
+    dropPendingSaves(paths, mode, outcome, receipt);
     // Its removal takes the words off a page that stayed connected. The next sidecar ignores a file left behind.
     clearUpdateNotice(receipt, true);
     const snapshot = hostStateSnapshotFile(paths, digest);
@@ -3265,11 +3276,11 @@ export async function runGo(paths: Paths, steps: Steps = WINDOWS_STEPS, clock: C
     return finish(outcome, reason);
   };
   const finishFailure = async (error: unknown): Promise<number> => {
-    if (options.locked && await waitForUpdateChild(paths, digest, runIo)) return 0;
     if (options.locked && crossed && rollBack === undefined) {
       activeJournal?.stopHeartbeat();
       return recoverUpdate(paths, digest, runIo, { cause: error });
     }
+    if (options.locked && await waitForUpdateChild(paths, digest, runIo)) return 0;
     const outage = canaryHoldOutcome(error), parts = [message(error)];
     try { if (outage !== undefined) return settle(outage, parts.concat(await verifyHerdr?.() ?? []).join("; ")); }
     catch (drift) { parts.push(openActivationProblem(paths, digest, drift)); }
@@ -3440,10 +3451,11 @@ function tryForwardReplay(paths: Paths, digest: string, journal: RunJournal, fac
 }
 
 function forwardReplayCeiling(step: ForwardStep, published: boolean, agentGate: boolean): number {
+  const agentRead = agentGate ? HERDR_LIST_MS : 0;
   switch (step) {
-    case "stop-tasks": return HOST_STATE_MS + STOP_TASKS_MS * 2;
-    case "store-backup": return published ? STOP_TASKS_MS : HOST_STATE_MS + STOP_TASKS_MS * 2;
-    case "install": return INSTALL_MS + RESIDUAL_CHECK_MS + HERDR_JOB_READ_MS * 2 + HERDR_LIST_MS * (agentGate ? 3 : 2);
+    case "stop-tasks": return HOST_STATE_MS + STOP_TASKS_MS * 2 + agentRead;
+    case "store-backup": return (published ? STOP_TASKS_MS : HOST_STATE_MS + STOP_TASKS_MS * 2) + agentRead;
+    case "install": return INSTALL_MS + RESIDUAL_CHECK_MS + HERDR_JOB_READ_MS * 2 + HERDR_LIST_MS * 2 + agentRead;
     case "start-tasks": return START_TASKS_MS;
   }
 }
@@ -3467,7 +3479,7 @@ async function resumeForward(run: Run, replay: UpdateReplay, clock: Clock, io: D
   }
   run.go = { ...run.go, expectedTasks: readExpectedTasks(["cairn.herdr", ...list(stopped.tasks, 32, "saved tasks", (name, at) => text(name, /^cairn\.[a-z0-9.-]+$/u, at))]) };
   run.keepRunning = forward.keepRunning;
-  if (forward.step === "install") run.replayInstall = true;
+  if (forward.installed === undefined) run.replayInstall = true;
   if (forward.installed !== undefined) {
     run.installed = forward.installed;
     if (isRecord(facts.herdrAfter)) receipt.herdrAfter = facts.herdrAfter;
@@ -3747,6 +3759,13 @@ function readRecoveryGo(facts: Record<string, unknown> | undefined, digest: stri
   return facts?.digest === digest ? parseGo(Buffer.from(JSON.stringify(facts.go)), Date.parse(startedAt)) : undefined;
 }
 
+function recordPreSwitchFailure(paths: Paths, digest: string, failure?: { cause: unknown }): UpdateDecision | undefined {
+  if (failure === undefined || !existsSync(stoppedFile(paths, digest)) || existsSync(switchIntentPath(paths, digest))) return undefined;
+  const decision = { word: "go back", reason: message(failure.cause), restartOld: true } as const;
+  decideUpdate(paths, digest, decision);
+  return decision;
+}
+
 export async function recoverUpdate(paths: Paths, digest: string, io: DeployIo = WINDOWS_IO, failure?: { cause: unknown },
   continueReplay?: (replay: UpdateReplay) => Promise<number>): Promise<number> {
   const file = join(paths.receipts.run, `${digest}.json`), fileIo = { releasePaths: io.releasePaths };
@@ -3761,11 +3780,13 @@ export async function recoverUpdate(paths: Paths, digest: string, io: DeployIo =
   let resumed: Awaited<ReturnType<typeof openResumeJournal>>;
   const writer = receiptWriter(paths, digest, "run", receipt, undefined, fileIo);
   const step = (name: string) => { writer.step(name); resumed?.step(name); };
-  const word = readDecision(paths, digest), resultPath = runResultPath(paths, digest);
+  const word = readDecision(paths, digest);
+  const resultPath = runResultPath(paths, digest);
   const finish = async (outcome: ReceiptOutcome, reason: string) => {
     await resumed?.stop();
     requireOutcomeDecision(paths, digest, outcome, reason, receipt, held);
     if (opensHost(outcome)) await activateAfterOpen(paths, digest, io, receipt, word?.word === "open");
+    dropPendingSaves(paths, "run", outcome, receipt);
     try { replaceFile(runResultPath(paths, digest), JSON.stringify({ ...receipt, outcome, reason })); } catch (error) {
       if (outcome !== "ROLLBACK-UNSAFE") throw error;
       receipt.resultWriteProblem = message(error);
@@ -3785,6 +3806,7 @@ export async function recoverUpdate(paths: Paths, digest: string, io: DeployIo =
   if (journal === undefined) throw new Error("The update journal cannot be verified");
   const replayOptions = { enabled: continueReplay !== undefined, held, failure, releases: fileIo.releasePaths?.releases, native: io === WINDOWS_IO };
   const forwardEligible = canReplayForward(word, failure, continueReplay);
+  const recoveryWord = word ?? recordPreSwitchFailure(paths, digest, failure);
   const recover = async (): Promise<{ outcome: ReceiptOutcome; reason: string } | UpdateReplay | undefined> => {
     const facts = readOptionalJson(runFactsPath(paths, digest));
     const go = readRecoveryGo(facts, digest, journal.startedAt);
@@ -3794,7 +3816,7 @@ export async function recoverUpdate(paths: Paths, digest: string, io: DeployIo =
     const switched = existsSync(intent) || journal.steps.some((entry) => entry.name === "install" && entry.state !== "waiting");
     const validIntent = existsSync(intent) && readJson(intent).digest === digest;
     const childAlive = await waitForUpdateChild(paths, digest, io);
-    const action = interruptedUpdateAction({ ended: false, word: word?.word, childAlive, usable: validIntent, switched, stopped, restartOld: word?.word === "go back" && word.restartOld === true });
+    const action = interruptedUpdateAction({ ended: false, word: recoveryWord?.word, childAlive, usable: validIntent, switched, stopped, restartOld: recoveryWord?.word === "go back" && recoveryWord.restartOld === true });
     if (action === "wait") return undefined;
     if (action === "fail") throw new Error("The update journal or switch intent cannot be verified");
     if (action === "refuse") return recoverPreparation(paths, digest, journal, facts, receipt, replayOptions);
