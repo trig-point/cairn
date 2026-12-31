@@ -1005,16 +1005,42 @@ void test("an opened run settles with a warning when the sidecar is unhealthy or
 });
 
 void test("close-journal can record a rollback after an open decision", async (context) => {
+  for (const mismatch of [true, false]) {
+    const go = trackGo("cairn"), { paths } = harness(context, go), digest = goDigestOf(paths), { io } = fakeIo();
+    const journal = runner.runJournalPath(paths, digest);
+    writeJournal(paths, digest, "canary");
+    writeFileSync(runner.runFactsPath(paths, digest), JSON.stringify({ held: true, go }));
+    writeFileSync(decisionFile(paths, digest), '{"word":"open","outcome":"DONE"}');
+    if (mismatch) {
+      io.loopbackRead = () => Promise.resolve({ served: target, health: "ok", accessVerification: "local" });
+      await assert.rejects(runner.recoverUpdate(paths, digest, io), /sign-in/iu);
+      io.loopbackRead = () => Promise.resolve({ served: undefined, health: undefined });
+      await assert.rejects(runner.scheduledUpdate(paths, true, io), /sign-in/iu);
+    } else {
+      io.loopbackRead = () => Promise.resolve({ served: undefined, health: undefined });
+      assert.equal(await runner.recoverUpdate(paths, digest, io), 0);
+    }
+    await runner.closeRunJournal(paths, digest, "went-back", "Restored by hand", pastJournalDeadLimit(), io);
+    assert.match(readFileSync(decisionFile(paths, digest), "utf8"), /"word":"go back"/u);
+    assert.equal(receiptOf(paths).outcome, "ROLLED-BACK");
+    assert.equal((JSON.parse(readFileSync(journal, "utf8")) as RunJournal).end, "went-back");
+  }
+});
+
+void test("opened recovery remembers a mode mismatch when the last poll times out", async (context) => {
   const go = trackGo("cairn"), { paths } = harness(context, go), digest = goDigestOf(paths), { io } = fakeIo();
-  const journal = runner.runJournalPath(paths, digest), result = runner.runResultPath(paths, digest);
   writeJournal(paths, digest, "canary");
   writeFileSync(runner.runFactsPath(paths, digest), JSON.stringify({ held: true, go }));
   writeFileSync(decisionFile(paths, digest), '{"word":"open","outcome":"DONE"}');
-  writeFileSync(result, '{"outcome":"DONE"}');
-  await runner.closeRunJournal(paths, digest, "went-back", "Restored by hand", pastJournalDeadLimit(), io);
-  assert.match(readFileSync(decisionFile(paths, digest), "utf8"), /"word":"go back"/u);
-  assert.match(readFileSync(result, "utf8"), /"outcome":"ROLLED-BACK"/u);
-  assert.equal((JSON.parse(readFileSync(journal, "utf8")) as RunJournal).end, "went-back");
+  let timedOut = false;
+  io.loopbackRead = (_configPath, timeout) => {
+    if (timeout !== 1) return Promise.resolve({ served: target, health: "ok", accessVerification: "local" });
+    timedOut = true;
+    return Promise.resolve({ served: undefined, health: undefined });
+  };
+  await assert.rejects(runner.recoverUpdate(paths, digest, io), /sign-in/iu);
+  assert.equal(timedOut, true);
+  assert.equal(existsSync(runner.runResultPath(paths, digest)), false);
 });
 
 void test("recovery leaves an open decision unsettled while sign-in differs from the saved mode", async (context) => {
@@ -1040,6 +1066,10 @@ void test("recovery leaves an open decision unsettled while sign-in differs from
     assert.equal(existsSync(result), saved);
     assert.equal(existsSync(join(paths.receipts.run, `${digest}.json`)), false);
     assert.equal(existsSync(paths.go), true);
+    fake.io.loopbackRead = () => Promise.resolve({ served: rollback, health: "ok", accessVerification: before });
+    await assert.rejects(runner.recoverUpdate(paths, digest, fake.io), /sign-in/iu);
+    fake.io.loopbackRead = () => Promise.resolve({ served: target, health: "unhealthy", accessVerification: before });
+    await assert.rejects(runner.recoverUpdate(paths, digest, fake.io), /sign-in/iu);
     fake.io.loopbackRead = () => Promise.resolve({ served: target, health: "ok", accessVerification: before });
     assert.equal(await runner.recoverUpdate(paths, digest, fake.io), 0);
     assert.equal(receiptOf(paths).outcome, "DONE");

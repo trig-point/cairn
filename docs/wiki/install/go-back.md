@@ -70,10 +70,10 @@ Run the three health checks again.
   `302` leads to the sign-in page. If it is open, close it now, then fix its Cloudflare Access
   application: `Stop-ScheduledTask -TaskPath '\' -TaskName cairn.tunnel`. The `curl.exe` line must no
   longer print `200`. Members disconnect until you start the task again.
-- If the sign-in mode differs, check `sidecar.access` in `config.json`. A watchdog record with no
-  sign-in mode expects `on`. If the host is intentionally local-only and reports `local`, set
-  `deploy.accessVerification` to `"local"` in the JSON file named by `stateFile` in the watchdog
-  machine config before retrying the update.
+- If the sign-in mode differs, check `sidecar.access` in `config.json`. In the watchdog's `stateFile`,
+  set `deploy.accessVerification` to `"local"` for an intentionally local-only host or `"on"` for
+  a host protected by Cloudflare Access. For a held record (`deploy: null`), set `accessVerification`
+  at the top level. A missing mode defaults to `on`.
 - The watchdog cannot check: going back does not help. The alert names what it could not read.
 
 Go back only when Cairn does not work on the new release.
@@ -162,9 +162,16 @@ Use the same window.
 
    It prints `Gemini page is off.` If it fails, go on: going back matters more.
 
-2. Stop Cairn's tasks. Herdr and its agents keep running.
+2. Disable the minute recovery task, then wait for any running update or recovery to finish.
+   Stop Cairn's tasks only after both are idle. Herdr and its agents keep running.
 
    ```powershell
+   if (Get-ScheduledTask -TaskPath '\' -TaskName 'Cairn-deploy-resume' -ErrorAction SilentlyContinue) {
+     Disable-ScheduledTask -TaskPath '\' -TaskName 'Cairn-deploy-resume' -ErrorAction Stop
+   }
+   if (Get-ScheduledTask -TaskPath '\' | Where-Object { $_.TaskName -in 'Cairn-deploy-runner','Cairn-deploy-resume' -and $_.State -eq 'Running' }) {
+     throw 'Wait for the update and recovery tasks to finish, then retry this step.'
+   }
    $list    = "$runner\private\$digest.stopped.json"
 if (Test-Path $list) {
     $before = (Get-Content $list -Raw | ConvertFrom-Json).tasks

@@ -1462,7 +1462,7 @@ function writeStopped({ go, paths, digest }: Run, now: number): void {
 }
 
 /** Starts `start`, then requires `sha` served healthy and after that every expected task Running, before the time is up. */
-async function startAndCheck(io: DeployIo, go: Pick<Go, "expectedTasks" | "accessVerification">, checked: Pick<Checked, "configPath">, start: string[], sha: string, timeoutMs: number, partialStop = false, keepRunning: readonly string[] = [], firstServing?: () => void, heldOk = false) {
+async function startAndCheck(io: DeployIo, go: Pick<Go, "expectedTasks" | "accessVerification">, checked: Pick<Checked, "configPath">, start: string[], sha: string, timeoutMs: number, partialStop = false, keepRunning: readonly string[] = [], firstServing?: () => void, heldOk = false, observe?: (reading: Awaited<ReturnType<typeof loopbackRead>>) => void) {
   const began = io.now();
   const remaining = (ceiling = timeoutMs) => Math.max(1, Math.min(ceiling, began + timeoutMs - io.now()));
   const startTasks = (names: string[], budget: number) => names.length === 0 ? Promise.resolve({ skipped: [] })
@@ -1485,6 +1485,7 @@ async function startAndCheck(io: DeployIo, go: Pick<Go, "expectedTasks" | "acces
     ? `${NOTIFY_TASK} is ${tasks?.[NOTIFY_TASK] ?? "unreadable"} while the host is held` : undefined;
   for (;;) {
     const served = await io.loopbackRead(checked.configPath, remaining(LOOPBACK_READ_MS));
+    observe?.(served);
     const healthy = healthyBuild(served);
     if (healthy) announceFirstServing();
     if (readTasks(healthy)) {
@@ -2385,10 +2386,22 @@ function releaseHold(paths: Pick<Paths, "owned" | "profile">, digest: string, io
 }
 const notifyHint = `run cairn install --role host --overwrite to activate ${NOTIFY_TASK}`;
 class OpenSignInMismatch extends Error {}
-function requireOpenSignInParity(before: unknown, after: unknown): void {
-  if (hasReadSignInMode(after)) {
-    const problem = signInModeProblem(before, after);
-    if (problem) throw new OpenSignInMismatch(problem);
+function checkOpenSettlement(paths: Pick<Paths, "owned">, digest: string, reading?: Awaited<ReturnType<typeof loopbackRead>>): void {
+  const path = join(runDir(paths, digest), "sign-in-mismatch.txt");
+  if (reading === undefined) {
+    if (existsSync(path)) throw new OpenSignInMismatch(readFileSync(path, "utf8") || "The saved sign-in mismatch is unreadable");
+  } else if (hasReadSignInMode(reading.accessVerification)) {
+    try {
+      const go = readOptionalJson(runFactsPath(paths, digest))?.go as Partial<Go> | undefined;
+      const problem = signInModeProblem(go?.accessVerification, reading.accessVerification);
+      if (problem) {
+        if (!existsSync(path)) writeOnce(path, problem);
+      } else if (go?.target?.sha && reading.served === go.target.sha && reading.health === "ok" && reading.held !== true) {
+        whileHeld(() => rmSync(path, { force: true }));
+      }
+    } catch (error) {
+      throw new OpenSignInMismatch("Could not save the open update's sign-in check", { cause: error });
+    }
   }
 }
 
@@ -2399,14 +2412,14 @@ function openActivationProblem(paths: Paths, digest: string, error: unknown): st
 
 async function checkSavedOpenSignIn(paths: Pick<Paths, "owned" | "profile">, digest: string, read: typeof loopbackRead, receipt: Record<string, unknown>): Promise<void> {
   try {
-    const go = readOptionalJson(runFactsPath(paths, digest))?.go as Partial<Go> | undefined;
     const current = await read(win32.join(paths.profile, ".config", "cairn", "config.json"));
-    requireOpenSignInParity(go?.accessVerification, current.accessVerification);
-    if (current.health !== "ok") throw new Error("served stamp or health is wrong");
+    checkOpenSettlement(paths, digest, current);
+    if (current.health !== "ok" || !hasReadSignInMode(current.accessVerification)) throw new Error("served stamp or health is wrong");
   } catch (error) {
     if (error instanceof OpenSignInMismatch) throw error;
     console.warn(receipt.notifyActivationWarning = `${message(error)}. To finish, ${notifyHint}.`);
   }
+  checkOpenSettlement(paths, digest);
 }
 
 async function checkSavedResult(paths: Paths, digest: string, read: typeof loopbackRead, outcome: ReceiptOutcome, receipt: Record<string, unknown>): Promise<void> {
@@ -2418,6 +2431,7 @@ async function checkSavedResult(paths: Paths, digest: string, read: typeof loopb
 async function activateAfterOpen(paths: Paths, digest: string, io: DeployIo, receipt: Record<string, unknown>, replayingOpen = false): Promise<void> {
   const held = isHeldRun(paths, digest, { releasePaths: io.releasePaths });
   if (!held && !replayingOpen) return;
+  const observe = (reading: Awaited<ReturnType<typeof loopbackRead>>) => checkOpenSettlement(paths, digest, reading);
   try {
     const { bin, releaseDir, managedHerdr, go, checkStartedAt, tasks } = readJson(runFactsPath(paths, digest));
     const savedGo = go as Partial<Go> | undefined;
@@ -2426,8 +2440,7 @@ async function activateAfterOpen(paths: Paths, digest: string, io: DeployIo, rec
     const now = io.now(), checkEnd = typeof checkStartedAt === "string" ? Date.parse(checkStartedAt) + CHECK_RUN_MS : now;
     const deadline = checkEnd > now ? Math.max(checkEnd, now + START_TASKS_MS) : now + CHECK_RUN_MS;
     const checked = { configPath: win32.join(paths.profile, ".config", "cairn", "config.json") };
-    const ready = await startAndCheck(io, { expectedTasks: [], accessVerification }, checked, [], target, timeBefore(io, deadline, START_TASKS_MS));
-    requireOpenSignInParity(accessVerification, ready.served.accessVerification);
+    const ready = await startAndCheck(io, { expectedTasks: [], accessVerification }, checked, [], target, timeBefore(io, deadline, START_TASKS_MS), false, [], undefined, false, observe);
     if (ready.problem) throw new Error(ready.problem);
     if (!held || receipt.notifyActivated === true || receipt.notifyActivationWarning !== undefined) return;
     const args = hostInstallArguments(text(bin, /./u, "activation bin"), text(managedHerdr, /./u, "activation Herdr"), []);
@@ -2436,14 +2449,15 @@ async function activateAfterOpen(paths: Paths, digest: string, io: DeployIo, rec
     await installAfterOpen(paths, digest, io, args, text(releaseDir, /./u, "activation release"), deadline);
     const expected = tasks ?? savedGo?.expectedTasks;
     if ((Array.isArray(expected) && expected.includes(NOTIFY_TASK)) || (isRecord(notify) && (Array.isArray(notify.pending) || Array.isArray(notify.recorded)))) {
-      const { problem, served } = await startAndCheck(io, { expectedTasks: [NOTIFY_TASK], accessVerification }, checked, [], target, timeBefore(io, deadline, TASKS_RUNNING_MS));
-      requireOpenSignInParity(accessVerification, served.accessVerification);
+      const { problem } = await startAndCheck(io, { expectedTasks: [NOTIFY_TASK], accessVerification }, checked, [], target, timeBefore(io, deadline, TASKS_RUNNING_MS), false, [], undefined, false, observe);
       if (problem) throw new Error(problem);
     }
     receipt.notifyActivated = true;
   } catch (error) {
     if (error instanceof UpdateChildBusy || error instanceof OpenSignInMismatch) throw error;
     console.warn(receipt.notifyActivationWarning = `${message(error)}. To finish, ${notifyHint}.`);
+  } finally {
+    checkOpenSettlement(paths, digest);
   }
 }
 async function installAfterOpen(paths: Paths, digest: string, io: DeployIo, args: string[], cwd: string, deadline: number): Promise<void> {
@@ -2539,23 +2553,25 @@ async function closeRunJournalUnlocked(
   const saveClosed = async (journal: RunJournal): Promise<void> => {
     const open = end === "completed" || end === "stayed";
     const receipt = options.receipt ?? {};
-    if (held && manual) {
-      if (open) await checkSavedOpenSignIn(paths, digest, io.loopbackRead ?? loopbackRead, receipt);
+    if (manual && open) await checkSavedOpenSignIn(paths, digest, io.loopbackRead ?? loopbackRead, receipt);
+    if (manual && (held || end === "went-back")) {
       decideUpdate(paths, digest, open ? { word: "open", outcome: "DONE", reason } : { word: "go back", reason }, true);
     }
     else if (held && readDecision(paths, digest)?.word !== (open ? "open" : "go back")) throw new Error("The held update has no matching decision");
+    if (open) checkOpenSettlement(paths, digest);
     if (manual && end === "stayed") rmSync(join(paths.owned, `${digest}.stores`, RESTORE_PLAN_FILE), { force: true });
     await saveRunJournal(path, journal);
     if (held) releaseHold(paths, digest, io, receipt);
     if (manual) writeOnce(manualRecoveryPath(paths, digest), new Date().toISOString());
-    if (!manual || (!held && receipt.holdClearProblem === undefined)) return;
+    if (!manual) return;
     const result = runResultPath(paths, digest), file = join(paths.receipts.run, `${digest}.json`), prior = readOptionalJson(file);
     const saved = readOptionalJson(result) ?? prior;
     const body = JSON.stringify({ ...saved, mode: "run", reason, digest, ...receipt,
       outcome: open ? saved?.outcome ?? "DONE" : "ROLLED-BACK", ...(!open && saved && saved.outcome !== "ROLLED-BACK" ? { earlier: saved } : {}),
       notifyActivationWarning: receipt.notifyActivationWarning ?? (warning.slice(2) || undefined) });
     replaceFile(result, body);
-    if (prior) replaceFile(file, body);
+    mkdirSync(paths.receipts.run, { recursive: true });
+    replaceFile(file, body);
   };
   if (reading.kind === "unreadable") {
     const kept = join(runDir(paths, digest), `journal.damaged.${new Date().toISOString().replaceAll(":", "-")}.json`);
@@ -2569,8 +2585,9 @@ async function closeRunJournalUnlocked(
     await saveClosed(replaced);
     return `Closed journal ${digest} as ${end} (damaged copy kept at ${kept})${warning}`;
   }
-  const canReplaceFailed = options.allowReplaceFailed === true && reading.run.end === "failed" && (end === "went-back" || end === "stayed");
-  if (reading.run.end !== null && !options.replaceEnded && !canReplaceFailed) {
+  const replaceableEnds = end === "went-back" ? ["failed", "completed", "stayed"] : ["failed"];
+  const canReplaceEnded = manual && replaceableEnds.includes(reading.run.end ?? "");
+  if (reading.run.end !== null && !options.replaceEnded && !canReplaceEnded) {
     throw new Error(`Journal for ${digest} is already ended (${reading.run.end})`);
   }
   if (reading.run.end === null && options.requireSilentNow !== undefined) {
@@ -2925,7 +2942,7 @@ async function claimRun(paths: Paths, bytes: Buffer, digest: string, started: nu
   const claim = async (): Promise<ClaimOutcome> => {
     const resultFile = runResultPath(paths, digest);
     const receiptFile = join(paths.receipts.run, `${digest}.json`);
-    if (existsSync(resultFile) && !existsSync(receiptFile)) {
+    if (existsSync(resultFile) && (!existsSync(receiptFile) || existsSync(manualRecoveryPath(paths, digest)))) {
       const saved = readFileSync(resultFile, "utf8");
       const parsed = JSON.parse(saved) as { outcome?: unknown; reason?: unknown };
       const outcome: ReceiptOutcome = typeof parsed.outcome === "string" && Object.hasOwn(EXIT_CODES, parsed.outcome) ? parsed.outcome as ReceiptOutcome : "FAILED";
