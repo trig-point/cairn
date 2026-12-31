@@ -17,7 +17,7 @@ type AppRow = {
   appId: string; name: string; kind: string; definitionVersion: number; sourceHash?: string; model: string; effort: string; systemPrompt: string;
   corpusGrants: { sectionId: string; access: string }[]; tools: unknown[]; limits: Record<string, number>;
 };
-type Faults = { getStatus?: Record<string, number>; writeStatus?: number | undefined; mintBody?: object | undefined; personMessage?: string | undefined; malformedGet?: string | undefined; mintNull?: boolean; nestedError?: boolean; purgeBad?: boolean; keysHang?: boolean };
+type Faults = { getStatus?: Record<string, number>; writeStatus?: number | undefined; mintBody?: object | undefined; personMessage?: string | undefined; malformedGet?: string | undefined; mintNull?: boolean; nestedError?: boolean; purgeBad?: boolean; keysHang?: boolean; nullRow?: string | undefined };
 type KeyRow = { keyId: string; appId: string; label: string; createdAt: string; revokedAt: string | null; expiresAt: string | null };
 type ConversationRow = { appId: string; appUserId: string; conversationId: string; workerNodeId: string; activeTurnId: string | null; updatedAt: string };
 type StubState = { writes: { method: string; path: string; body: unknown }[]; faults: Faults; personChecks: number; sections: SectionRow[]; apps: AppRow[]; keys: KeyRow[]; conversations: ConversationRow[] };
@@ -75,7 +75,7 @@ function handleConversations(path: string, method: string, body: unknown, state:
   }
   return /^\/conversations\/([^/]+)\/stop$/u.test(path) && method === "POST";
 }
-function faultFor(state: StubState, method: string, path: string): readonly [number, object] | undefined { if (method === "GET" && state.faults.malformedGet === path) return [200, { bad: "payload" }]; const status = method === "GET" ? state.faults.getStatus?.[path] : state.faults.writeStatus; if (status === undefined) return undefined;
+function faultFor(state: StubState, method: string, path: string): readonly [number, object] | undefined { if (method === "GET" && state.faults.malformedGet === path) return [200, { bad: "payload" }]; if (method === "GET" && state.faults.nullRow === path) return [200, { sections: [null] }]; const status = method === "GET" ? state.faults.getStatus?.[path] : state.faults.writeStatus; if (status === undefined) return undefined;
   const message = method === "GET" ? "Operator sign-in required" : ({ 400: "Invalid request", 409: "Another app settings change is in progress", 503: "App settings unavailable" } as Record<number, string>)[status] ?? "Request refused"; return [status, state.faults.nestedError === true && method !== "GET" ? { error: { message } } : { error: message }]; }
 async function serveAppSurface(route: Route, state: StubState): Promise<void> {
   const request = route.request();
@@ -145,7 +145,7 @@ void test("section save and delete and definition import call the exact app-surf
   await section.getByText("App definition imported", { exact: true }).waitFor();
   await section.getByText("Imported App", { exact: true }).waitFor();
   await section.getByRole("button", { name: "Delete section docs-sec" }).click();
-  await section.getByText(/also purges conversations in this section/u).waitFor();
+  await section.getByText(/purges all conversations for apps granted access to it/u).waitFor();
   await section.getByRole("button", { name: "Confirm delete section docs-sec" }).click();
   await section.getByText("Section deleted", { exact: true }).waitFor();
   assert.equal(await section.getByText("Docs", { exact: true }).count(), 0);
@@ -224,6 +224,9 @@ void test("failed loads show an error with Reload instead of empty states", { ti
   await form.getByLabel("Section ID").fill("errsec"); await form.getByLabel("Name").fill("Err Sec"); await form.getByLabel("Allowed prefixes").fill("guides");
   await form.getByRole("button", { name: "Save section" }).click(); await section.getByText(/Could not load corpus sections: Operator sign-in required/u).waitFor();
   assert.equal(await section.getByText("Docs", { exact: true }).count(), 0);
+  state.faults.getStatus = {}; state.faults.nullRow = "/sections"; await section.getByRole("button", { name: "Reload" }).first().click(); await section.getByText(/Could not load corpus sections: Unexpected response format/u).waitFor();
+  assert.equal(await section.getByText("No corpus sections", { exact: true }).count(), 0); assert.equal(await section.getByText("Docs", { exact: true }).count(), 0); assert.ok(await section.getByRole("button", { name: "Reload" }).first().isVisible());
+  state.faults.nullRow = undefined; await section.getByRole("button", { name: "Reload" }).first().click(); await section.getByText("Docs", { exact: true }).waitFor();
 });
 void test("write refusals show the server message and a cancelled confirmation keeps its message", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
   const { section, state, personChecks } = await open(context, { writeStatus: 400 });
