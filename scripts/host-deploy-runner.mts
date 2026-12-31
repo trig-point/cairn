@@ -925,6 +925,9 @@ export function isHeldHealth(reading: { health?: string | undefined; held?: bool
 export function isFullHealth(reading: { health?: string | undefined; held?: boolean | undefined }): boolean {
   return reading.health === "ok" && reading.held !== true;
 }
+function servedMatches(reading: { served?: string | undefined; health?: string | undefined; held?: boolean | undefined }, sha: string, heldOk: boolean): boolean {
+  return reading.served === sha && (heldOk ? isHeldHealth(reading) : reading.health === "ok");
+}
 async function loopbackRead(configPath: string, timeoutMs = LOOPBACK_READ_MS): Promise<{ served: string | undefined; health: string | undefined; held: boolean }> {
   const sidecar = readJson(configPath).sidecar as { bindHost?: unknown; port?: unknown };
   if (sidecar.bindHost !== "127.0.0.1" || !Number.isInteger(sidecar.port)) throw new Refused("sidecar is not on loopback");
@@ -1470,7 +1473,7 @@ async function startAndCheck(io: DeployIo, go: Pick<Go, "expectedTasks">, checke
   let tasks: Record<string, string> | undefined;
   for (;;) {
     const served = await io.loopbackRead(checked.configPath, remaining(LOOPBACK_READ_MS));
-    const healthy = heldOk ? served.served === sha && isHeldHealth(served) : served.served === sha && served.health === "ok";
+    const healthy = servedMatches(served, sha, heldOk);
     if (healthy) announceFirstServing();
     const missing = () => go.expectedTasks.filter((name) => tasks?.[name] !== "Running");
     if (healthy || skipped.length > 0 || missing().length > 0) {
@@ -1977,6 +1980,14 @@ async function requireHerdrUnchanged(receipt: Record<string, unknown>, before: H
   if (failures.length > 0) throw new Error(failures.join("; "));
 }
 
+/** An outside fault is honoured only after the Herdr unchanged check passes on the cairn track. */
+async function honourExternalOutage(track: Track | undefined, before: HerdrSnapshot | undefined,
+  read: (() => Promise<HerdrSnapshot>) | undefined, step: (name: string) => void, receipt: Record<string, unknown>, error: unknown): Promise<boolean> {
+  if (track !== "cairn") return true;
+  try { await requireHerdrUnchanged(receipt, before, read, step); return true; }
+  catch (driftError) { (error as Error).message = `${message(error)}; ${message(driftError)}`; return false; }
+}
+
 /** The best-effort after-read for a cairn-track failure past the line, unless the DONE check already took one. */
 async function driftAfterFailure(receipt: Record<string, unknown>, before: HerdrSnapshot | undefined, read: (() => Promise<HerdrSnapshot>) | undefined): Promise<string[]> {
   if (before === undefined || read === undefined || Object.hasOwn(receipt, "herdrAfter")) return [];
@@ -2207,6 +2218,9 @@ function decideUpdate(paths: Paths, digest: string, decision: UpdateDecision): U
   const recorded = readDecision(paths, digest);
   if (recorded === undefined) throw new Error("The update decision disappeared");
   return recorded;
+}
+function readDecisionSafe(paths: Paths, digest: string): UpdateDecision | undefined {
+  try { return readDecision(paths, digest); } catch (error) { console.error(`Could not read the update decision: ${message(error)}`); return undefined; }
 }
 function wentBack(paths: Paths, digest: string | undefined): boolean {
   if (digest === undefined) return false;
@@ -2780,8 +2794,7 @@ export async function runGo(paths: Paths, steps: Steps = WINDOWS_STEPS, clock: C
   let readHerdr: (() => Promise<HerdrSnapshot>) | undefined;
   const settle = async (outcome: "DONE" | "RESUME-UNCONFIRMED" | "EXTERNAL-OUTAGE", reason?: string): Promise<number> => {
     recordTerminalDecision(paths, digest, outcome, reason, receipt);
-    let word: UpdateDecision | undefined;
-    try { word = readDecision(paths, digest); } catch (error) { console.error(`Could not read the update decision: ${message(error)}`); }
+    const word = readDecisionSafe(paths, digest);
     if (word?.word === "go back") { activeJournal?.stopHeartbeat(); return recoverUpdate(paths, digest, runIo); }
     await activateAfterOpen(paths, digest, runIo, receipt);
     return finish(word?.word === "open" ? word.outcome : outcome, word?.word === "open" ? word.reason : reason);
@@ -2793,13 +2806,7 @@ export async function runGo(paths: Paths, steps: Steps = WINDOWS_STEPS, clock: C
       return recoverUpdate(paths, digest, runIo, { cause: error });
     }
     const held = canaryHoldOutcome(error);
-    if (held !== undefined) {
-      let honoured = true;
-      if (track === "cairn") {
-        try { await requireHerdrUnchanged(receipt, before, readHerdr, step); } catch (driftError) { honoured = false; (error as Error).message = `${message(error)}; ${message(driftError)}`; }
-      }
-      if (honoured) return settle(held, message(error));
-    }
+    if (held !== undefined && await honourExternalOutage(track, before, readHerdr, step, receipt, error)) return settle(held, message(error));
     const parts = [message(error)];
     if (!crossed && unpacked !== undefined) parts.push(removeUnpacked(unpacked) ?? "");
     // The first failure stays first; what Herdr looks like afterwards is appended to it.
