@@ -2,7 +2,6 @@ import { createHash, randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { readSeatLogin, repairSeats, runReviewSeat, seatNotSetUp } from "@cairn/connector/review-seat-login";
 import { BUILT_IN_LAUNCH_MODELS, comparedQuote } from "@cairn/contract";
-import type { StartReason } from "@cairn/contract/lifted-stops";
 import { repairModels } from "@cairn/contract/review-panel";
 import { approachBriefLimit, type SeatProcessGate } from "@cairn/critic-harness";
 import { holdsKey } from "@cairn/corpus-core/secret-shapes";
