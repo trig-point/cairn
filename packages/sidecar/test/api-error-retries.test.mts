@@ -70,8 +70,7 @@ async function fixture(context: TestContext, { enabled = true, saved, parent = t
     deliveryTimeoutMs: timeout, pollIntervalMs: 1, observationLines: 40,
   });
   const owner = { ref: { kind: "session", node: parentNode, value: JSON.stringify(["claude", "session-orch"]) } } as const;
-  const db = storeNotices ? openInbox(join(directory, "inbox.sqlite")) : undefined;
-  const inbox = db && hostInboxStorage(() => db, assert.fail);
+  const db = storeNotices ? openInbox(join(directory, "inbox")) : undefined, inbox = db && hostInboxStorage(() => db, assert.fail);
   const open = () => apiErrorRetries({
     enabled, path: join(directory, "retries.json"), feed, input,
     leases: { release: (...args) => leases.release(...args), claim: (...args) => {
@@ -85,10 +84,8 @@ async function fixture(context: TestContext, { enabled = true, saved, parent = t
       parentOf: row => LaneFinishedNotices.parentOf(feed, row),
       inbox: inbox && { accepts: () => true, withdraw: id => inbox.withdrawHostNotice(id).kind === "withdrawn" },
       reports: { submitNotice: (target, text, callbacks, delivery) => {
-        if (inbox && typeof delivery === "object" && "id" in delivery) {
-          assert.equal(inbox.appendNotice(owner, { ...delivery, box: "lanes", subject: owner.ref, text }).kind, "stored");
-          callbacks?.beforeDispatch?.(delivery.id); callbacks?.settled("written"); return;
-        }
+        if (inbox && typeof delivery === "object" && "id" in delivery)
+          return assert.equal(inbox.appendNotice(owner, { ...delivery, box: "lanes", subject: owner.ref, text }).kind, "stored");
         assert.equal(target.sessionId, "session-orch");
         assert.equal(callbacks?.respectDraft, true);
         notices.push(text);
@@ -927,12 +924,9 @@ void test("an accepted question answer ends a Stop and a later failed turn is el
   await agent.pass(1);
   assert.deepEqual(agent.typed.map(each => each.turnId), ["after-answer"]);
 });
-
 void test("recovery withdraws the pending API-error inbox notice after restart", { timeout }, async context => {
-  const rig = await fixture(context, { storeNotices: true });
-  await rig.ends("failed", { curable: false });
-  assert.match(JSON.stringify(rig.stored()), /stopped on an API error/u);
-  rig.restart();
+  const rig = await fixture(context, { storeNotices: true }); await rig.ends("failed", { curable: false });
+  assert.match(JSON.stringify(rig.stored()), /stopped on an API error/u); rig.restart();
   await rig.ends("clean", { clean: true });
   assert.deepEqual(rig.stored(), { kind: "open", entries: [] });
 });

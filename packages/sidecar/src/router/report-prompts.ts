@@ -79,10 +79,9 @@ type InboxRecipient = Readonly<{ kind: "director" | "orchestrator"; ref: AgentPa
 export type ReportInbox = Readonly<{
   destination: (target: QueuedReport["target"]) => InboxRecipient | "direct" | undefined;
   notice: (target: NoticeTarget, text: string, receipts?: NoticeReceipts, delivery?: NoticeDelivery) => boolean | undefined;
-  report: (owner: InboxRecipient, report: Pick<QueuedReport, "sender" | "senderNodeId" | "target" | "sendId"> &
-    { id: string; text: string }, attempts?: ReportAttemptSource) => string | false | undefined;
+  report: (owner: InboxRecipient | "direct" | undefined, report: Omit<QueuedReport, "attemptId" | "completionHeadline"> & { id: string; text: string },
+    attempts?: ReportAttemptSource, queuedId?: string) => "direct" | "wait" | "stored" | { error: string } | false | undefined;
 }>;
-
 type ReportRecord = {
   readonly id: string;
   readonly scope: string;
@@ -104,8 +103,9 @@ type ReportAttempt = {
   readonly context: RouterHandlerContext;
   readonly sender: ReportSender | undefined;
   readonly notice: NoticeReceipts | undefined;
-  readonly delivery: NoticeDelivery | undefined;
+  delivery: NoticeDelivery | undefined;
   announced?: boolean;
+  announce: (occurrenceId: string | undefined) => void;
   readonly record: ReportRecord;
   readonly bytes: number;
   readonly deadline: number;
@@ -196,11 +196,11 @@ export class ReportPrompts {
   }
 
   public submit(message: SessionPromptMessage, context: RouterHandlerContext, receivedAt = this.now()): void {
-    this.enqueue(message, context, receivedAt, undefined, message.attachments?.length ? "direct" : undefined);
+    this.enqueue(message, context, receivedAt, undefined);
   }
 
   /** Returns whether the attempt was queued; a refusal has already been sent to the caller. */
-  private enqueue(message: SessionPromptMessage, context: RouterHandlerContext, receivedAt: number, receipts: NoticeReceipts | undefined, delivery?: NoticeDelivery): boolean {
+  private enqueue(message: SessionPromptMessage, context: RouterHandlerContext, receivedAt: number, receipts: NoticeReceipts | undefined, delivery: NoticeDelivery | undefined = message.attachments?.length ? "direct" : undefined): boolean {
     const key = targetKey(message);
     const notice = context.laneNodeId === NOTICE_SENDER;
     const turnedAway = (response: ErrorMessage, sendId?: string): void => {
@@ -252,6 +252,7 @@ export class ReportPrompts {
     const attempt: ReportAttempt = {
       message, context, record, bytes, deadline, delivery, wait: { kind: "ready" }, signal: new AbortController(), epochs: new Set(),
       sender: notice ? undefined : this.senderOf(context.laneNodeId, text), notice: receipts,
+      announce: occurrenceId => announce(occurrenceId),
       cancelTimer: this.timer(() => this.expireAttempt(key, attempt), Math.ceil(deadline - now)),
     };
     const queue = this.queues.get(key) ?? new Set<ReportAttempt>();
@@ -261,48 +262,40 @@ export class ReportPrompts {
     this.count += 1;
     this.bytes += bytes;
     this.tellQueued(attempt);
-    const target = { nodeId: message.nodeId, sessionId: message.sessionId, occurrenceId: targetOccurrence };
-    if (delivery === "direct" || !this.options.inbox || this.options.inbox().destination(target) === "direct") this.announceQueued(attempt, target);
+    const announce = (occurrenceId: string | undefined) => {
+      if (notice || attempt.announced) return;
+      attempt.announced = true;
+      const { sender } = attempt;
+      const headline = sender !== undefined && readCompletionReport(message.prompt) !== undefined
+        ? completionHeadline(text.split("\n").slice(1).find(line => line.trim()))
+        : undefined;
+      this.attempts.announce(listener => listener.queued({ attemptId: id, sendId, senderNodeId: context.laneNodeId, sender,
+        target: { nodeId: message.nodeId, sessionId: message.sessionId, occurrenceId }, completionHeadline: headline }));
+    };
+    if (delivery === "direct" || !this.options.inbox) announce(targetOccurrence);
     this.wake();
     return true;
   }
-
-  private announceQueued(attempt: ReportAttempt, target: QueuedReport["target"]): void {
-    if (attempt.announced || attempt.context.laneNodeId === NOTICE_SENDER) return;
-    attempt.announced = true;
-    const { sender, record, message, context } = attempt;
-    const completion = sender && readCompletionReport(message.prompt);
-    this.attempts.announce(listener => listener.queued({ attemptId: record.id, sendId: record.sendId, senderNodeId: context.laneNodeId!,
-      sender, target, completionHeadline: completion && completionHeadline(message.prompt.split("\n").slice(1).find(line => line.trim())) }));
-  }
-
   private routeInbox(key: string, attempt: ReportAttempt, target: QueuedReport["target"] | undefined): boolean {
     const { message, context, record, notice, delivery } = attempt, inbox = this.options.inbox?.();
     if (!inbox || !target || delivery === "direct") return false;
     if (context.laneNodeId === NOTICE_SENDER) {
-      const occurrenceId = target.occurrenceId;
-      const result = occurrenceId ? inbox.notice({ ...target, occurrenceId }, message.prompt, notice, delivery) : undefined;
+      const { occurrenceId } = target, result = occurrenceId ? inbox.notice({ ...target, occurrenceId }, message.prompt, notice, delivery) : undefined;
       if (result === false) return false;
       if (result === true) this.finish(key, attempt, undefined, false);
       else this.defer(attempt);
       return true;
     }
-    const owner = inbox.destination(target);
-    if (owner === "direct") return false;
-    if (!owner || !target.occurrenceId) { this.defer(attempt); return true; }
-    const suffix = laneSenderSuffix(context.laneNodeId!), text = message.prompt.endsWith(suffix) ? message.prompt.slice(0, -suffix.length) : message.prompt;
-    let failure: string | false | undefined;
-    try {
-      failure = inbox.report(owner, { id: record.lookupKey, text, sendId: record.sendId, sender: attempt.sender ?? this.senderOf(context.laneNodeId!, text),
-        senderNodeId: context.laneNodeId!, target }, attempt.announced ? undefined : this.attempts);
-    } catch (error) { this.options.diagnostics(error); failure = "Report inbox unavailable"; }
+    const owner = inbox.destination(target), senderNodeId = context.laneNodeId!, suffix = laneSenderSuffix(senderNodeId);
+    const text = message.prompt.endsWith(suffix) ? message.prompt.slice(0, -suffix.length) : message.prompt;
+    const result = inbox.report(owner, { id: record.lookupKey, text, sendId: record.sendId, senderNodeId, target,
+      sender: attempt.sender ?? this.senderOf(senderNodeId, text) }, this.attempts, attempt.announced ? record.id : undefined);
+    if (result === "wait") { this.defer(attempt); return true; }
+    if (result === "direct") { if (typeof owner === "object") attempt.delivery = "direct"; return false; }
     const { requestId, sessionId, epoch } = message;
-    if (typeof failure === "string") this.complete(key, attempt, refusal(requestId, "operator-session-required", failure));
+    if (typeof result === "object") this.complete(key, attempt, refusal(requestId, "operator-session-required", result.error));
     else {
-      record.status = "written"; attempt.writtenAt = this.now();
-      if (failure !== false && attempt.announced && target.occurrenceId !== undefined)
-        this.attempts.announce(listener => listener.written?.(record.id, target.occurrenceId!));
-      this.logAttempt("report delivered", attempt);
+      record.status = "written"; attempt.writtenAt = this.now(); this.logAttempt("report delivered", attempt);
       this.complete(key, attempt, { type: "prompt.delivered", requestId, sessionId, epoch });
     }
     return true;
@@ -417,14 +410,18 @@ export class ReportPrompts {
       this.wakePending = false;
       for (const [key, queue] of this.queues) {
         const attempts = [...queue];
-        const next = attempts.find(item => item.epoch !== undefined) ?? attempts.find(item => item.wait.kind === "ready");
-        if (next !== undefined) this.advance(key, next);
+        const active = attempts.find(({ epoch }) => epoch !== undefined);
+        const firstReport = attempts.find(({ context }) => context.laneNodeId !== NOTICE_SENDER);
+        for (const attempt of active ? [active] : attempts) {
+          if (attempt.wait.kind === "ready" && (attempt === active || attempt === firstReport || attempt.context.laneNodeId === NOTICE_SENDER)) this.advance(key, attempt);
+          if (attempt.epoch !== undefined) break;
+        }
       }
     });
   }
 
   private advance(key: string, attempt: ReportAttempt): void {
-    if (attempt.started) return;
+    if (attempt.started || attempt.finished) return;
     if (!currentLane(attempt.context)) { this.finish(key, attempt, "sender gone or credential revoked"); return; }
     if (this.now() >= attempt.deadline) { this.expireAttempt(key, attempt); return; }
     const { nodeId, sessionId, requestId } = attempt.message;
@@ -433,7 +430,7 @@ export class ReportPrompts {
     const occurrenceId = this.occurrenceFor(attempt.message);
     const target = { nodeId, sessionId, occurrenceId };
     if (this.routeInbox(key, attempt, targetKnown && occurrenceId === undefined ? undefined : target)) return;
-    this.announceQueued(attempt, target);
+    attempt.announce(occurrenceId);
     const holder = this.options.authority.holderOf(nodeId, sessionId);
     if (attempt.epoch !== undefined && (holder?.ownerId !== attempt.record.id || holder.epoch !== attempt.epoch)) {
       this.complete(key, attempt, refusal(requestId, "stale-owner", "Report lease lost"));
@@ -582,24 +579,25 @@ export class ReportPrompts {
       this.tellQueued(attempt);
     }
     if (retry === "line") this.defer(attempt, response);
-    if (epoch !== undefined) this.options.leases.release(attempt.message, record.id, epoch, record.id);
+    const { nodeId, sessionId } = attempt.message;
+    if (epoch !== undefined) this.options.leases.release({ nodeId, sessionId }, record.id, epoch, record.id);
     this.wake();
     return true;
   }
 
   private defer(attempt: ReportAttempt, refusal?: ErrorMessage): void {
     const cancel = this.timer(() => {
-      clearWait(attempt);
-      if (!refusal || (!this.occurrenceFor(attempt.message) && this.options.feed.rosterGenerationFor(attempt.message.nodeId) !== undefined)) return this.wake();
-      void this.options.input.occupiedLine(attempt.message).then(reason => {
-        if (attempt.finished || attempt.started || attempt.wait.kind !== "ready") return;
-        if (reason !== undefined) this.defer(attempt, refusal);
-        else this.wake();
-      }).catch(this.options.diagnostics);
+      const { message, wait } = attempt, occurrenceId = this.occurrenceFor(message);
+      const owner = attempt.delivery !== "direct" && this.options.inbox?.().destination({ ...message, occurrenceId });
+      const ready = () => { clearWait(attempt); this.wake(); };
+      if (!refusal || typeof owner === "object" || (!occurrenceId && this.options.feed.rosterGenerationFor(message.nodeId) !== undefined)) return ready();
+      const checked = (occupied: boolean) => { if (attempt.wait === wait) { if (occupied) this.defer(attempt, refusal); else ready(); } };
+      void this.options.input.occupiedLine(message).then(reason => checked(reason !== undefined), (error: unknown) => {
+        this.options.diagnostics(error); checked(true);
+      });
     }, OCCUPIED_LINE_RETRY_MS);
     attempt.wait = refusal ? { kind: "occupied-line", cancel, refusal } : { kind: "inbox-retry", cancel };
-    const { epoch, message, record } = attempt;
-    attempt.epoch = undefined;
+    const { epoch, message, record } = attempt; attempt.epoch = undefined;
     if (epoch !== undefined) this.options.leases.release(message, record.id, epoch, record.id);
     this.wake();
   }

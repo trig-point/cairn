@@ -1137,24 +1137,20 @@ void test("a returning lane's lower counter sorts after its last completion", ()
 void test("turn notices replace the pending row across restart and a lower completion sequence", context => {
   const checkpoint = checkpointAt(context), owner = { ref: { kind: "session", node: PARENT_NODE, value: JSON.stringify(["claude", "session-orch"]) } } as const;
   const binding = { cairn_agent_id: "8fd90661-cb05-4b40-9bd2-79b9741e4890", cairn_agent_id_status: "bound" } as const;
-  const run = (steps: (live: World) => void) => {
-    const db = openInbox(join(checkpoint.path, "..", "inbox.sqlite"));
-    const inbox = hostInboxStorage(() => db, assert.fail);
+  for (const [generation, sequence] of [[0, 500], [1, 2]] as const) {
+    const db = openInbox(join(checkpoint.path, "..", "inbox")), inbox = hostInboxStorage(() => db, assert.fail);
     const live = world({ checkpoint, storeNotice: (text, delivery) => {
       assert.ok(typeof delivery === "object" && "noticeKind" in delivery);
       assert.equal(inbox.upsertNotice(owner, { ...delivery, text }).kind, "stored");
     } });
-    try { steps(live); return inbox.openEntries(owner, "lanes"); }
-    finally { live.close(); db.close(); }
-  };
-  const expected = (generation: number, sequence: number) => ({ kind: "open", entries: [{ entry: {
-    subjectLaneRef: { kind: "cairn", node: LANE_NODE, value: binding.cairn_agent_id }, completionIdentity: { generation, sequence } } }] });
-  assert.partialDeepStrictEqual(run(live => { live.list(turn(499), binding); live.list(turn(500), binding); }), expected(0, 500));
-  assert.partialDeepStrictEqual(run(live => {
-    live.list({ ...turn(0), agent_status: "idle" }, binding); live.list({ ...busy, completion_seq: 0 }, binding); live.list(turn(2), binding);
-  }), expected(1, 2));
+    try {
+      const before: RawAgentSnapshot[] = generation ? [{ ...turn(0), agent_status: "idle" }, { ...busy, completion_seq: 0 }] : [turn(499)];
+      for (const row of [...before, turn(sequence)]) live.list(row, binding);
+      assert.partialDeepStrictEqual(inbox.openEntries(owner, "lanes"), { kind: "open", entries: [{ entry: {
+        subjectLaneRef: { kind: "cairn", node: LANE_NODE, value: binding.cairn_agent_id }, completionIdentity: { generation, sequence } } }] });
+    } finally { live.close(); db.close(); }
+  }
 });
-
 void test("a downward completion counter advances the generation even before the next finish", () => {
   const live = world();
   try {

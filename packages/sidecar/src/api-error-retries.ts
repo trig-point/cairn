@@ -265,8 +265,8 @@ export function apiErrorRetries(options: ApiErrorRetriesOptions): ApiErrorRetrie
     if (stop === undefined) stops!.delete(key);
     else stops!.set(key, stop);
     let pruned = false;
-    for (const [other, { firstAt, triedAt, continuedAt, ended, answeredAt, told: notice, noticeDue, inboxNoticeId }] of stops!) {
-      if (other !== key && ended !== "stopped" && inboxNoticeId === undefined && typeof notice !== "object" && !(ended === undefined && noticeDue && notice === undefined)
+    for (const [other, { firstAt, triedAt, continuedAt, ended, answeredAt, told: notice, noticeDue }] of stops!) {
+      if (other !== key && ended !== "stopped" && stops!.get(other)?.inboxNoticeId === undefined && typeof notice !== "object" && !(ended === undefined && noticeDue && notice === undefined)
         && now() - Math.max(firstAt, triedAt ?? 0, answeredAt ?? 0, continuedAt ?? 0) > KEEP_MS) {
         stops!.delete(other);
         noticeWaitUntil.delete(other);
@@ -363,16 +363,21 @@ export function apiErrorRetries(options: ApiErrorRetriesOptions): ApiErrorRetrie
       options.log(`API error ${stop.code}: ask posted for ${label}`);
       return;
     }
+    queueNotice(ports, key, row, stop, parent.target, text);
+  }
+  function queueNotice(ports: NonNullable<ApiErrorRetriesOptions["notices"]>, key: string, row: Row, stop: Stop, target: NoticeTarget, text: string): void {
+    const id = stop.inboxNoticeId ?? roleFaultAskId(["api-error-notice", key, stop.firstAt, stop.turnId]);
+    if (ports.inbox && !save(key, { ...stop, inboxNoticeId: id })) { stops!.set(key, stop); return; }
     queuedNotices.add(key);
-    const markSent = (inboxNoticeId?: string) => {
+    const markSent = (typed = false) => {
       const current = stops!.get(key);
       if (current?.firstAt !== stop.firstAt || current.ended !== undefined) return false;
       if (current.told === "sent") return !behind;
-      if (save(key, inboxNoticeId === undefined ? { ...current, told: "sent" } : { ...current, inboxNoticeId })) return true;
+      if (save(key, { ...current, told: "sent", inboxNoticeId: typed ? undefined : current.inboxNoticeId })) return true;
       stops!.set(key, current);
       return false;
     };
-    ports.reports.submitNotice(parent.target, text, {
+    ports.reports.submitNotice(target, text, {
       respectDraft: true,
       wanted: () => {
         const latest = rowOf(row.nodeId, row.sessionId!);
@@ -380,10 +385,10 @@ export function apiErrorRetries(options: ApiErrorRetriesOptions): ApiErrorRetrie
         if (closing.signal.aborted || current?.firstAt !== stop.firstAt || current.ended !== undefined
           || latest?.occurrenceId !== row.occurrenceId || !reachable(latest) || latest.lastTurn?.error === undefined) return false;
         const destination = ports.parentOf(latest);
-        return destination.kind === "found" && destination.target.nodeId === parent.target.nodeId
-          && destination.target.occurrenceId === parent.target.occurrenceId && receiverReady(parent.target);
+        return destination.kind === "found" && destination.target.nodeId === target.nodeId
+          && destination.target.occurrenceId === target.occurrenceId && receiverReady(target);
       },
-      beforeDispatch: inboxId => { if (!markSent(inboxId)) throw new Error("API error notice could not be saved"); },
+      beforeDispatch: inboxId => { if (!markSent(inboxId === undefined)) throw new Error("API error notice could not be saved"); },
       written: () => undefined,
       settled: outcome => {
         queuedNotices.delete(key);
@@ -398,7 +403,7 @@ export function apiErrorRetries(options: ApiErrorRetriesOptions): ApiErrorRetrie
         if (current?.firstAt !== stop.firstAt) return;
         save(key, { ...current, told: undefined, inboxNoticeId: undefined });
       },
-    }, { id: stop.inboxNoticeId ?? randomUUID() });
+    }, { id });
   }
 
   const presentForInput = (row: Row): boolean =>

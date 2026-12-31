@@ -144,7 +144,7 @@ const inboxSchema = `
       ) STRICT, WITHOUT ROWID;
       CREATE INDEX IF NOT EXISTS inbox_notices_subject ON inbox_notices (subject);
   `;
-export const PENDING_RESET_NOTICE_SQL = `unread = 1 AND (json_extract(record, '$.hostNotice') = 1 OR (
+export const PENDING_RESET_NOTICE_SQL = `unread = 1 AND ((json_extract(record, '$.hostNotice') = 1 AND json_extract(record, '$.acknowledgedAt') IS NULL) OR (
   json_extract(record, '$.body.kind') = 'message' AND json_extract(record, '$.sender.kind') = 'cairn' AND json_extract(record, '$.sender.value') = ?))`;
 
 const directorTables = ["entries", "host_notices", "snapshots", "aliases"];
@@ -867,12 +867,10 @@ export function hostInboxStorage(store: () => DatabaseSync, onError: (error: unk
         return { kind: "committed", receipt };
       }),
     appendNotice: (owner: HostInboxOwner, { id, box, subject, text }: { id: string; box: HostInboxBox; subject: AgentRoleRef; text: string }): NoticeResult =>
-      transaction(db => Buffer.byteLength(text) > AGENT_MESSAGE_MAX_BYTES ? inboxRefusal("invalid", "Invalid host notice")
-        : writeNotice(db, owner, keysOfOwner(db, owner), { subjectLaneRef: subject, noticeKind: id,
-          completionIdentity: { generation: 0, sequence: 0 } }, text, now(), { id, box })),
+      transaction(db => Buffer.byteLength(text) > AGENT_MESSAGE_MAX_BYTES ? inboxRefusal("invalid", "Invalid host notice") : writeNotice(db, owner,
+        keysOfOwner(db, owner), { subjectLaneRef: subject, noticeKind: id, completionIdentity: { generation: 0, sequence: 0 } }, text, now(), { id, box })),
     hasHostNotice: (id: string) => run(db => ({ kind: "checked" as const,
-      found: db.prepare("SELECT 1 FROM inbox_entries WHERE id = ? AND json_extract(record, '$.source') = 'host'").get(id) !== undefined,
-    })),
+      found: db.prepare("SELECT 1 FROM inbox_entries WHERE id = ? AND json_extract(record, '$.source') = 'host'").get(id) !== undefined })),
     withdrawHostNotice: (id: string) => transaction(db => {
       db.prepare("DELETE FROM inbox_entries WHERE id = ? AND acked_at IS NULL AND json_extract(record, '$.source') = 'host'").run(id);
       db.prepare("DELETE FROM entries WHERE id = ? AND unread = 1 AND json_extract(record, '$.hostNotice') = 1").run(id);
@@ -921,8 +919,7 @@ function storeEntry(db: DatabaseSync, id: string, body: Entry["body"], sender: A
   }
   const checked = check();
   if (checked.kind === "error") return checked;
-  const counts = db.prepare(`SELECT count(*) AS unread, sum(open) AS open FROM entries WHERE ${inKeys} AND unread = 1
-    AND coalesce(json_extract(record, '$.hostNotice'), 0) = ?`).get(JSON.stringify(directorKeys), Number(hostNotice));
+  const counts = db.prepare(`SELECT count(*) AS unread, sum(open) AS open FROM entries WHERE ${inKeys} AND unread = 1 AND coalesce(json_extract(record, '$.hostNotice'), 0) = ?`).get(JSON.stringify(directorKeys), Number(hostNotice));
   if (Number(counts?.unread) >= maxUnread) return refuse("inbox-full", "Too many unread entries");
   if (Number(counts?.open) >= maxOpen) return refuse("inbox-full", "Too many open entries");
   const entry: Entry = { id, sender, director, postedAt: now.toISOString(), body: checked, acknowledgedAt: null, askId: null };
@@ -976,8 +973,7 @@ export function announceStored(attempts: ReportAttemptSource, { id, text, report
   const senderNodeId = report?.sender?.nodeId ?? report?.senderNodeId;
   if (report === undefined || senderNodeId === undefined) return;
   const attemptId = randomUUID();
-  const headline = report.sender === undefined || readCompletionReport(text) === undefined
-    ? undefined : completionHeadline(text.split("\n").slice(1).find(line => line.trim()));
+  const headline = report.sender && readCompletionReport(text) && completionHeadline(text.split("\n").slice(1).find(line => line.trim()));
   attempts.announce(listener => listener.queued({ attemptId, sendId, senderNodeId,
     sender: report.sender, target: report.target, completionHeadline: headline }));
   const { occurrenceId } = report.target;
@@ -1193,8 +1189,7 @@ export function directorInboxDisposition(options: Options): Handler & DirectorIn
       if (stored === "stored") for (const listener of listeners) listener("changed");
       return stored !== "refused";
     },
-    holds,
-    postMessage(message) {
+    holds, postMessage(message) {
       let result: Result;
       try {
         const director = options.asks.readDirectorDesignation()?.ref;

@@ -3038,10 +3038,7 @@ async function composeStartedSidecar(
     log: line => diagnostics(line),
     notices: {
       reports: reportPrompts, asks, machineName: machineNameFor,
-      inbox: {
-        accepts: target => typeof noticesInbox.destination(target) === "object",
-        withdraw: id => inbox.hostInbox.withdrawHostNotice(id).kind === "withdrawn",
-      },
+      inbox: { accepts: target => typeof noticesInbox.destination(target) === "object", withdraw: id => inbox.hostInbox.withdrawHostNotice(id).kind === "withdrawn" },
       parentOf: row => apiErrorNoticeParent(consumer, row, readDesignatedDirector),
     },
   });

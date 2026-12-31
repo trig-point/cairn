@@ -220,8 +220,7 @@ export class LaneFinishedNotices {
     if (state.finish !== undefined) this.end(state.finish);
     const { cairnAgentId, cairnAgentIdStatus, completionIdentity } = listed;
     const notice: HostInboxNoticeKey | undefined = cairnAgentIdStatus === "bound" && cairnAgentId && completionIdentity
-      ? { subjectLaneRef: { kind: "cairn", node: state.nodeId, value: cairnAgentId }, noticeKind: "turn-finished", completionIdentity }
-      : undefined;
+      ? { subjectLaneRef: { kind: "cairn", node: state.nodeId, value: cairnAgentId }, noticeKind: "turn-finished", completionIdentity } : undefined;
     state.finish = { at, notice, number: ++this.events, terminalId: listed.terminalId, occurrenceId: listed.lane.occurrenceId, name: nameOf(listed.lane), reports: state.open, marks: state.marks, recovered: listed.recovered,
       shell: listed.sessionStatus === "shell" || listed.geminiScreen !== undefined ? "running" : "ended",
       gemini: listed.geminiScreen !== undefined, geminiReason: "unread", undecided: 0, apiLists: 0, done: false,
