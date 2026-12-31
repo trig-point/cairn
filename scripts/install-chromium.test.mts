@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { Readable } from "node:stream";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import { installChromium } from "../ci/install-chromium.mts";
 
 const playwright = ["pnpm", "--filter", "@cairn/web", "exec", "playwright"];
@@ -88,4 +88,132 @@ await test("cancelling a preinstalled runner waits for the installer group witho
   assert.equal(status, 1);
   assert.deepEqual(signal.mock.calls.map(({ arguments: args }) => args), [[-12345, "SIGTERM"]]);
   assert.equal(readProcesses.mock.callCount(), 1);
+});
+
+function stalledInstaller() {
+  const children: (EventEmitter & { pid: number; exitCode: number | null; signalCode: NodeJS.Signals | null })[] = [];
+  const started = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+  const groupChecked = Promise.withResolvers<void>();
+  const calls: string[][] = [];
+  let groupAlive = false;
+  const launch: NonNullable<Parameters<typeof installChromium>[2]> = (command, args) => {
+    calls.push([command, ...args]);
+    const child = Object.assign(new EventEmitter(), {
+      pid: 12345 + children.length, exitCode: null, signalCode: null, stdout: null,
+    });
+    children.push(child);
+    started[children.length - 1]?.resolve();
+    return child;
+  };
+  const runSudo = (args: string[]) => {
+    calls.push(["sudo", ...args]);
+    if (args[0] === "mktemp") return "/etc/apt/apt.conf.d/fixture\n";
+    if (args[0] === "apt-config") return 'Acquire::ForceIPv4 "true";\nAcquire::Retries "3";\n';
+    if (args[0] === "ps") {
+      groupChecked.resolve();
+      return groupAlive ? "12345 S\n" : "";
+    }
+    return "";
+  };
+  return { children, started, groupChecked, calls, launch, runSudo, setGroupAlive: (alive: boolean) => { groupAlive = alive; } };
+}
+
+await test("a stalled install waits for its process group before retrying", async (context) => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  const report = context.mock.method(console, "error", () => {});
+  const fixture = stalledInstaller();
+  fixture.setGroupAlive(true);
+  const result = installChromium({}, fixture.runSudo, fixture.launch);
+  await fixture.started[0]!.promise;
+  context.mock.timers.tick(6 * 60 * 1000);
+  assert.deepEqual(fixture.calls.at(-1), ["sudo", "kill", "-TERM", "--", "-12345"]);
+  fixture.children[0]!.emit("close", null, "SIGTERM");
+  await Promise.race([fixture.groupChecked.promise, fixture.started[1]!.promise]);
+  assert.equal(fixture.children.length, 1);
+  fixture.setGroupAlive(false);
+  context.mock.timers.tick(50);
+  await fixture.started[1]!.promise;
+  fixture.children[1]!.emit("close", 0, null);
+  assert.equal(await result, 0);
+  assert.deepEqual(report.mock.calls.map(({ arguments: args }) => args), [
+    ["Chromium install stalled after 6 minutes: pnpm --filter @cairn/web exec playwright install --with-deps chromium"],
+  ]);
+});
+
+await test("a second stalled install fails after reporting both stalls", async (context) => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  const report = context.mock.method(console, "error", () => {});
+  const fixture = stalledInstaller();
+  const result = installChromium({}, fixture.runSudo, fixture.launch);
+  for (const attempt of [0, 1]) {
+    await fixture.started[attempt]!.promise;
+    context.mock.timers.tick(6 * 60 * 1000);
+    assert.deepEqual(fixture.calls.at(-1), ["sudo", "kill", "-TERM", "--", `-${12345 + attempt}`]);
+    fixture.children[attempt]!.emit("close", null, "SIGTERM");
+  }
+  assert.equal(await result, 1);
+  assert.equal(fixture.children.length, 2);
+  assert.deepEqual(report.mock.calls.map(({ arguments: args }) => args), [
+    ["Chromium install stalled after 6 minutes: pnpm --filter @cairn/web exec playwright install --with-deps chromium"],
+    ["Chromium install stalled after 6 minutes: pnpm --filter @cairn/web exec playwright install --with-deps chromium"],
+  ]);
+});
+
+await test("a stalled installer that ignores termination is killed before retrying", async (context) => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  context.mock.method(console, "error", () => {});
+  const fixture = stalledInstaller();
+  const result = installChromium({}, fixture.runSudo, fixture.launch);
+  await fixture.started[0]!.promise;
+  context.mock.timers.tick(6 * 60 * 1000);
+  context.mock.timers.tick(5_000);
+  assert.deepEqual(fixture.calls.at(-1), ["sudo", "kill", "-KILL", "--", "-12345"]);
+  assert.equal(fixture.children.length, 1);
+  fixture.children[0]!.emit("close", null, "SIGKILL");
+  await fixture.started[1]!.promise;
+  fixture.children[1]!.emit("close", 0, null);
+  assert.equal(await result, 0);
+});
+
+await test("an installer failure is returned without retrying", async (context) => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  const fixture = stalledInstaller();
+  const launch: NonNullable<Parameters<typeof installChromium>[2]> = (command, args, options) => {
+    const child = fixture.launch(command, args, options);
+    if (fixture.children.length === 2) queueMicrotask(() => child.emit("close", 2, null));
+    return child;
+  };
+  const result = installChromium({}, fixture.runSudo, launch);
+  await fixture.started[0]!.promise;
+  fixture.children[0]!.emit("close", 2, null);
+  assert.equal(await result, 2);
+  assert.equal(fixture.children.length, 1);
+});
+
+async function checkCancellation(context: TestContext, cancelAttempt: 0 | 1) {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  context.mock.method(console, "error", () => {});
+  const fixture = stalledInstaller();
+  const result = installChromium({}, fixture.runSudo, fixture.launch);
+  await fixture.started[0]!.promise;
+  if (cancelAttempt === 1) {
+    context.mock.timers.tick(6 * 60 * 1000);
+    fixture.children[0]!.emit("close", null, "SIGTERM");
+    await fixture.started[1]!.promise;
+  }
+  process.emit("SIGTERM", "SIGTERM");
+  assert.deepEqual(fixture.calls.at(-1), ["sudo", "kill", "-TERM", "--", `-${12345 + cancelAttempt}`]);
+  fixture.children[cancelAttempt]!.emit("close", null, "SIGTERM");
+  assert.equal(await result, 1);
+  context.mock.timers.tick(6 * 60 * 1000);
+  assert.equal(fixture.children.length, cancelAttempt + 1);
+}
+
+await test("cancellation during install attempt 1 stops without another retry", async (context) => {
+  await checkCancellation(context, 0);
+});
+
+await test("cancellation during install attempt 2 stops without another retry", async (context) => {
+  await checkCancellation(context, 1);
 });
