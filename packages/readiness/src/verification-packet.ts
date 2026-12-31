@@ -1,5 +1,5 @@
 import { holdsKey } from "@cairn/corpus-core/secret-shapes";
-import { z } from "zod";
+import { Ajv, type JTDSchemaType } from "ajv/dist/jtd.js";
 import { digestRef, isDigestRef } from "./packet/digest.ts";
 import { IDENTITY_ROLES, VERIFICATION_STEP_KINDS, type PacketIdentities } from "./packet/evidence-class.ts";
 import { ingest } from "./packet/ingest.ts";
@@ -12,39 +12,69 @@ const MAX_BYTES = 64 * 1024;
 const MAX_ARRAY = 256;
 const MAX_DEPTH = 6;
 const safeText = (value: string) => !value.includes("\0") && !holdsKey(value) && !/(?:^|\s)[A-Za-z_][A-Za-z_0-9]*=\S/u.test(value);
-const text = z.string().min(1).refine(safeText);
-const digest = text.refine(isDigestRef);
-const count = z.int().nonnegative().refine(value => !Object.is(value, -0));
-const texts = z.array(text).max(MAX_ARRAY).readonly();
-const subjectSchema = z.strictObject({
-  repository: text, pullNumber: count.positive().exactOptional(), headSha: text, baseTip: text, targetBranch: text.exactOptional(),
-}).readonly();
-const payloadSchema = z.strictObject({
-  payloadType: z.literal(VERIFICATION_PAYLOAD_TYPE),
-  stepKind: z.enum(VERIFICATION_STEP_KINDS), stepKey: text, claim: text,
-  outcome: z.enum(["pass", "fail", "inconclusive"]),
-  inconclusiveReasons: z.array(z.enum([
-    "timeout", "skipped-required", "zero-selected-tests", "missing-tool", "stale-cache", "inference-only", "unverified-receipt",
-    "evidence-missing", "truncated-input", "non-evidence", "scope-mismatch", "weakening-detected", "storage-unreadable",
-  ])).max(MAX_ARRAY).readonly(),
-  subject: subjectSchema, ruleVersion: count.positive(), harnessDigest: digest,
-  scope: z.strictObject({
-    riskLevel: text.exactOptional(), panelTier: text.exactOptional(), roundsRun: count.exactOptional(),
-    reviewServiceVersion: text.exactOptional(), tools: z.array(z.strictObject({ name: text, version: text }).readonly()).max(MAX_ARRAY).readonly(),
-    excludedChecks: texts, excludedPaths: texts, assumptions: texts, notProven: texts,
-  }).readonly(),
-  replay: z.discriminatedUnion("kind", [
-    z.strictObject({ kind: z.literal("command"), argv: texts, cwd: text.refine(value =>
-      !/^(?:[/\\]|[A-Za-z]:)/u.test(value) && !value.split(/[/\\]/u).includes("..")),
-    envKeys: z.array(z.string().regex(/^[A-Za-z_][A-Za-z_0-9]*$/u).refine(safeText)).max(MAX_ARRAY).readonly() }),
-    z.strictObject({ kind: z.literal("host-lookup"), target: text, id: text }),
-  ]).readonly(),
-  evidenceDigests: z.array(z.strictObject({ label: text, digest }).readonly()).max(MAX_ARRAY).readonly(),
-  acknowledgedEvidenceDigest: digest.exactOptional(),
-}).readonly();
+const INCONCLUSIVE_REASONS = [
+  "timeout", "skipped-required", "zero-selected-tests", "missing-tool", "stale-cache", "inference-only", "unverified-receipt",
+  "evidence-missing", "truncated-input", "non-evidence", "scope-mismatch", "weakening-detected", "storage-unreadable",
+] as const;
 
-export type VerificationPayload = z.infer<typeof payloadSchema>;
-export type VerificationSubject = VerificationPayload["subject"];
+export type VerificationSubject = Readonly<{
+  repository: string; pullNumber?: number; headSha: string; baseTip: string; targetBranch?: string;
+}>;
+export type VerificationPayload = Readonly<{
+  payloadType: typeof VERIFICATION_PAYLOAD_TYPE;
+  stepKind: (typeof VERIFICATION_STEP_KINDS)[number];
+  stepKey: string;
+  claim: string;
+  outcome: "pass" | "fail" | "inconclusive";
+  inconclusiveReasons: readonly (typeof INCONCLUSIVE_REASONS)[number][];
+  subject: VerificationSubject;
+  ruleVersion: number;
+  harnessDigest: string;
+  scope: Readonly<{
+    riskLevel?: string; panelTier?: string; roundsRun?: number; reviewServiceVersion?: string;
+    tools: readonly Readonly<{ name: string; version: string }>[];
+    excludedChecks: readonly string[]; excludedPaths: readonly string[];
+    assumptions: readonly string[]; notProven: readonly string[];
+  }>;
+  replay: Readonly<{ kind: "command"; argv: readonly string[]; cwd: string; envKeys: readonly string[] }>
+    | Readonly<{ kind: "host-lookup"; target: string; id: string }>;
+  evidenceDigests: readonly Readonly<{ label: string; digest: string }>[];
+  acknowledgedEvidenceDigest?: string;
+}>;
+
+const text = { type: "string" } as const;
+const number = { type: "float64" } as const;
+const texts = { elements: text };
+const schema: JTDSchemaType<VerificationPayload> = {
+  properties: {
+    payloadType: { enum: [VERIFICATION_PAYLOAD_TYPE] },
+    stepKind: { enum: [...VERIFICATION_STEP_KINDS] }, stepKey: text, claim: text,
+    outcome: { enum: ["pass", "fail", "inconclusive"] },
+    inconclusiveReasons: { elements: { enum: [...INCONCLUSIVE_REASONS] } },
+    subject: {
+      properties: { repository: text, headSha: text, baseTip: text },
+      optionalProperties: { pullNumber: number, targetBranch: text },
+    },
+    ruleVersion: number, harnessDigest: text,
+    scope: {
+      properties: {
+        tools: { elements: { properties: { name: text, version: text } } },
+        excludedChecks: texts, excludedPaths: texts, assumptions: texts, notProven: texts,
+      },
+      optionalProperties: { riskLevel: text, panelTier: text, roundsRun: number, reviewServiceVersion: text },
+    },
+    replay: {
+      discriminator: "kind",
+      mapping: {
+        command: { properties: { argv: texts, cwd: text, envKeys: texts } },
+        "host-lookup": { properties: { target: text, id: text } },
+      },
+    },
+    evidenceDigests: { elements: { properties: { label: text, digest: text } } },
+  },
+  optionalProperties: { acknowledgedEvidenceDigest: text },
+};
+const checkShape = new Ajv({ ownProperties: true }).compile(schema);
 type VerificationMintInput = Pick<PacketMintInput, "identities" | "mintedAt" | "observedAt">;
 
 function canonical(value: unknown): string {
@@ -57,7 +87,7 @@ function canonical(value: unknown): string {
   };
   function visit(item: unknown, depth: number): void {
     if (depth > MAX_DEPTH) throw new TypeError("Verification payload is nested too deeply");
-    if (typeof item === "string" && item.length <= MAX_BYTES) {
+    if (typeof item === "string" && item.length > 0 && item.length <= MAX_BYTES && safeText(item)) {
       write(JSON.stringify(item));
     } else if (typeof item === "number" && Number.isSafeInteger(item) && item >= 0 && !Object.is(item, -0)) {
       write(String(item));
@@ -96,12 +126,19 @@ function parseVerificationPayload(bytes: Uint8Array): VerificationPayload {
   const decoded = decodeUtf8Strict(bytes);
   if (!decoded.ok) throw new TypeError("Invalid verification payload encoding");
   const parsed: unknown = JSON.parse(decoded.text);
-  const checked = payloadSchema.safeParse(parsed);
-  if (!checked.success || (checked.data.acknowledgedEvidenceDigest !== undefined &&
-    checked.data.stepKind !== "operator_acknowledgement") || canonical(checked.data) !== decoded.text || encodeUtf8(decoded.text).length !== bytes.length) {
+  if (!checkShape(parsed) || canonical(parsed) !== decoded.text || encodeUtf8(decoded.text).length !== bytes.length) {
     throw new TypeError("Verification payload is invalid or noncanonical");
   }
-  return checked.data;
+  const { replay, ruleVersion, subject, harnessDigest, evidenceDigests, acknowledgedEvidenceDigest } = parsed;
+  if (ruleVersion < 1 || (subject.pullNumber !== undefined && subject.pullNumber < 1) ||
+    !isDigestRef(harnessDigest) || !evidenceDigests.every(evidence => isDigestRef(evidence.digest)) ||
+    (acknowledgedEvidenceDigest !== undefined &&
+      (parsed.stepKind !== "operator_acknowledgement" || !isDigestRef(acknowledgedEvidenceDigest))) ||
+    (replay.kind === "command" && (/^(?:[/\\]|[A-Za-z]:)/u.test(replay.cwd) ||
+      replay.cwd.split(/[/\\]/u).includes("..") || !replay.envKeys.every(key => /^[A-Za-z_][A-Za-z_0-9]*$/u.test(key))))) {
+    throw new TypeError("Invalid verification payload fields");
+  }
+  return parsed;
 }
 
 export function mintVerificationPacket(payload: VerificationPayload, input: VerificationMintInput) {
