@@ -11,8 +11,7 @@ import { readMusePrompt } from "@cairn/contract/fleet";
 
 import { AGENT_MENU_MARKERS, MAX_ACTIVE_LINES_WITHOUT_COMPOSER, QUEUED_MESSAGES_TEXT, RULE_PATTERN,
   matchAgyDraft, parseAgyScreen, type AgyScreen } from "./agy-screen.ts";
-export { GEMINI_TASK_ROW, GEMINI_TURN_FOOTER, MAX_GEMINI_TASK_ROWS, QUEUED_MESSAGES_TEXT,
-  geminiActivity, isGeminiTurnFooter } from "./agy-screen.ts";
+export { GEMINI_TURN_FOOTER, QUEUED_MESSAGES_TEXT } from "./agy-screen.ts";
 
 /** The image prompt the connector typed: the operator's text and the paths it appended. */
 export type ClaudeImagePrompt = Readonly<{

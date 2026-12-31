@@ -109,7 +109,7 @@ export function uncounted(result: "not-recorded" | "not-read", missing: string):
     reviewers: [], openHolds: [], unrecordedRuns: [], files: [] };
 }
 
-const needsReader = (path: string) => !harmlessPath(path, generalRiskEntries, new Set()) && !PRODUCED.test(path);
+export const needsReader = (path: string) => !harmlessPath(path, generalRiskEntries, new Set()) && !PRODUCED.test(path);
 const keyOf = ({ machine, runId }: CountKey) => JSON.stringify([machine, runId]);
 const optInReviewers = new Set([...optInReviewSeatIds].flatMap((id) => reviewerOf(id) ?? []));
 

@@ -1,4 +1,4 @@
-import { readDeliveryScreen, readIdleEmptyComposer } from "@cairn/connector";
+import { parseAgyScreen, readDeliveryScreen, readIdleEmptyComposer } from "@cairn/connector";
 import type { SupportedAgentKind } from "@cairn/contract";
 import { parseInteraction, recognizeEmptyPrompt, recognizeGeminiWorkingEmptyPrompt } from "../answer/index.ts";
 import { MENU_OPEN_TEXT, NO_CLAUDE_COMPOSER_TEXT, NO_COMPOSER_TEXT } from "./prompt-attachment-refusal.ts";
@@ -16,11 +16,12 @@ export function occupiedLineReason(screen: string, agentKind: SupportedAgentKind
   }
   // Herdr can report a Gemini turn as done while it still runs.
   // What waits for the agent to rest must not take that turn's empty line.
-  if (agentKind === "gemini" && recognizeGeminiWorkingEmptyPrompt(screen)) return atRest ? NO_COMPOSER_TEXT : undefined;
+  const gemini = agentKind === "gemini" ? parseAgyScreen(screen) : undefined;
+  if (gemini !== undefined && recognizeGeminiWorkingEmptyPrompt(gemini)) return atRest ? NO_COMPOSER_TEXT : undefined;
   // An open question can stand over an empty line, so check for it first. One that Codex only wrote in prose
   // has no options and nothing to open, and a report is how it gets its answer.
   const question = parseInteraction(screen, agentKind);
   const onlyProse = agentKind === "codex" && question?.options.length === 0 && question.needsOpen !== true;
   if (question !== undefined && !onlyProse) return MENU_OPEN_TEXT;
-  return recognizeEmptyPrompt(screen, agentKind) ? undefined : NO_COMPOSER_TEXT;
+  return recognizeEmptyPrompt(screen, agentKind, gemini) ? undefined : NO_COMPOSER_TEXT;
 }

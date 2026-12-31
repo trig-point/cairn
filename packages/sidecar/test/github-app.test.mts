@@ -11,7 +11,7 @@ import { CHANGE_GITHUB_APP, PERSON_CHECK_PROOF_HEADER, PERSON_CHECK_UNCHANGED, C
 import { GITHUB_API_ORIGIN } from "@cairn/contract/config";
 import { PRODUCT_NAME } from "@cairn/contract/config-values";
 import { takeVaultWriteLock, type CredentialVault } from "../src/credential-vault.ts";
-import { createRepositoryToken, GITHUB_APP_EXCHANGE_ATTEMPTS, GITHUB_APP_MARK_LIFETIME_MS, GitHubAppRoutes, installedCheckRepositories } from "../src/github-app.ts";
+import { createRepositoryToken, GITHUB_APP_EXCHANGE_ATTEMPTS, GITHUB_APP_MARK_LIFETIME_MS, GitHubAppRoutes, installedCheckRepositories, storedCheckAppId } from "../src/github-app.ts";
 import { softwareKey } from "./support/person-check-key.mts";
 import { personDigest } from "../src/person-check-store.ts";
 import { personCheckContentDigest } from "../src/person-check-http.ts";
@@ -482,12 +482,14 @@ void test("GitHub app begin says GitHub did not answer when the account lookup f
 void test("a short-lived key finds the app of a renamed account by its number", () => using({}, async ({ begin, finish, github, saved }) => {
   await finish(await begin());
   const dependencies = keyDependencies(github.request);
+  assert.equal(await storedCheckAppId(saved.vault, "new-name", ACCOUNT), conversion(ACCOUNT).id);
   assert.equal((await createRepositoryToken(saved.vault, "new-name/cairn", { checks: "write" }, dependencies)).kind, "token");
   assert.equal(github.calls.some(call => call.path === "/users/new-name"), true);
 
   github.answers.account = () => Response.json({ id: ACCOUNT + 1, type: "User" });
   github.answers.conversion = () => Response.json({ ...conversion(ACCOUNT + 1), id: 78, client_id: "Iv1.second" }, { status: 201 });
   await finish(await begin());
+  assert.equal(await storedCheckAppId(saved.vault, "trig-point", ACCOUNT), 77);
   await createRepositoryToken(saved.vault, "trig-point/cairn", { checks: "write" }, dependencies);
   const payload = github.calls.at(-1)!.authorization!.split(".")[1]!;
   assert.equal((JSON.parse(Buffer.from(payload, "base64url").toString()) as { iss: string }).iss, "Iv1.second");
