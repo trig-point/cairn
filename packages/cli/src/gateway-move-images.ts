@@ -22,7 +22,7 @@ export function exportImage(adapter: ModelGatewayDockerAdapter, imageId: string,
 }
 
 /** The new machine's side. Returns the ID the image has here, which can differ from the old one. */
-async function importImage(adapter: ModelGatewayDockerAdapter, input: Readable, signal: AbortSignal | undefined, loaded: string[]): Promise<string> {
+async function importImage(adapter: ModelGatewayDockerAdapter, input: Readable, signal: AbortSignal | undefined, loaded: string[], approvedImageId?: string): Promise<string> {
   if (adapter.stream === undefined) throw new Error("This Docker connection cannot stream.");
   const loading = await adapter.stream(["image", "load"], input, signal);
   let text = "";
@@ -30,7 +30,12 @@ async function importImage(adapter: ModelGatewayDockerAdapter, input: Readable, 
   try { for await (const chunk of loading.output) text += String(chunk); }
   finally { loaded.push(...[...text.matchAll(/Loaded image(?: ID)?: (\S+)/gu)].map((match) => match[1]!)); }
   if (loaded[0] === undefined) throw new Error("Docker did not name the loaded image.");
-  return dockerText(adapter, ["image", "inspect", "--format", "{{.Id}}", loaded[0]], "read the loaded image", signal);
+  const readId = (reference: string) => dockerText(adapter, ["image", "inspect", "--format", "{{.Id}}", reference], "read the loaded image", signal);
+  if (approvedImageId === undefined) return readId(loaded[0]);
+  for (const reference of loaded) {
+    if (await readId(reference) !== approvedImageId) throw new Error("The loaded image does not match the planned image ID.");
+  }
+  return approvedImageId;
 }
 
 export type PrepareImagesInputs = Readonly<{
@@ -155,8 +160,7 @@ async function sendImage(inputs: PrepareImagesInputs, container: GatewayMoveCont
       throw new Error("Only the planned Codex image can be received before the move opens.");
     }
     sent = await inputs.readImage(imageId, signal);
-    const id = await importImage(adapter, sent, signal, loaded);
-    if (inputs.approvedImageId !== undefined && id !== inputs.approvedImageId) throw new Error("The loaded image does not match the planned image ID.");
+    const id = await importImage(adapter, sent, signal, loaded, inputs.approvedImageId);
     progress(`Starting ${plan.name}'s image once`);
     const problem = await tryImage(inputs, container, id, refusals);
     if (problem === undefined) {

@@ -95,7 +95,7 @@ function gatewayStepParticipant(environment: ConfigEnvironment, nodeId: string, 
         if (stepCall === undefined || run === undefined) return denied("Gateway move steps are unavailable here.");
         const { request, action } = stepCall;
         if (action === "cancel" && job !== undefined && isDeepStrictEqual(job.request, request)) {
-          return { question, entries: [...entries], stepResult: job.result.status === "running" ? { status: "ready" } : job.result };
+          return { question, entries: [...entries], stepResult: job.result.status === "running" && !job.stop.signal.aborted ? { status: "ready" } : job.result };
         }
         if (!permitsGatewayStep(request, nodeId, entries)) return denied("The local move phase or participant differs.");
         if (job?.request.runStartedAt === request.runStartedAt && job.request.number === request.number
@@ -120,12 +120,8 @@ function gatewayStepParticipant(environment: ConfigEnvironment, nodeId: string, 
       job = current;
       const signal = AbortSignal.any([lifetime, current.stop.signal, AbortSignal.timeout(GATEWAY_STEP_LIMIT_MILLISECONDS)]);
       const settle = (result: GatewayStepResult) => {
-        if (current.result.status === "running") current.result = result;
-        signal.removeEventListener("abort", stopped);
+        current.result = signal.aborted ? { status: "failed", reason: "The gateway step was stopped." } : result;
       };
-      const stopped = () => settle({ status: "failed", reason: "The gateway step was stopped." });
-      signal.addEventListener("abort", stopped, { once: true });
-      if (signal.aborted) { stopped(); return; }
       void Promise.resolve().then(() => {
         signal.throwIfAborted();
         return run(request, signal);

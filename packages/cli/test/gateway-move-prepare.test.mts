@@ -292,9 +292,13 @@ void test("images reach the new machine", async (t) => {
     assert.equal(approved.customCodexImage, IMAGE);
     const record = { role: "gateways", number: 1, outcome: "pre-open", receiverKey: ID, planDigest: ID, imageId: approved.customCodexImage } as const;
     const options = { record, maxStagingBytes: 1024, signal: t.signal, dial: () => assert.fail("The transfer fixture supplies the staged file.") };
-    for (const loadedId of [IMAGE, HAND_BUILT]) {
-      const fake = docker([[/^image inspect/u, { stdout: loadedId }], [/^container inspect/u, { stdout: "true" }],
-        [/^exec/u, { stdout: "  0: 00000000:0997 00000000:0000 0A" }]], `Loaded image ID: ${loadedId}\n`);
+    const kept = "kept:1";
+    for (const loadedIds of [[IMAGE], [HAND_BUILT], [IMAGE, HAND_BUILT, kept]]) {
+      const valid = loadedIds.every(id => id === IMAGE);
+      const fake = docker([[/^image ls/u, { stdout: kept }],
+        ...loadedIds.map(id => [new RegExp(`^image inspect .* ${id}$`, "u"), { stdout: id }] as const),
+        [/^container inspect/u, { stdout: "true" }], [/^exec/u, { stdout: "  0: 00000000:0997 00000000:0000 0A" }]],
+      loadedIds.map(id => `Loaded image: ${id}\n`).join(""));
       const name = preOpenImageItem(record);
       const result = await stagePreOpenCodexImage(options, {
         fingerprint: ID,
@@ -304,9 +308,13 @@ void test("images reach the new machine", async (t) => {
           return use([{ name, open: () => Readable.from("tar") }]);
         },
       }, "test-state", { source: from, adapter: fake.adapter, clock: steppedClock() });
-      assert.deepEqual(codes(result), loadedId === IMAGE ? [] : ["image-transfer"]);
-      assert.equal(fake.asked.some(line => line.startsWith("run --detach ")), loadedId === IMAGE);
-      if (loadedId !== IMAGE) assert.ok(fake.asked.includes(`image rm ${loadedId}`));
+      assert.deepEqual(codes(result), valid ? [] : ["image-transfer"]);
+      assert.equal(fake.asked.some(line => line.startsWith("run --detach ")), valid);
+      if (!valid) {
+        assert.ok(fake.asked.includes(`image rm ${HAND_BUILT}`));
+        assert.ok(fake.asked.includes(`image rm ${IMAGE}`));
+        assert.ok(!fake.asked.includes(`image rm ${kept}`));
+      }
     }
   });
   await t.test("a hand-built image is sent and started without a network", async () => {
