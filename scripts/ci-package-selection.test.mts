@@ -98,7 +98,8 @@ void test("CLI host install source starts macOS CI", () => {
   for (const path of ["packages/cli/src/install-host.ts", "packages/cli/src/host-install-config.ts"]) assert.equal(selectPlatforms([path]).macos, true, path);
 });
 void test("CLI host install tests start macOS CI", () => {
-  for (const path of ["packages/cli/test/install-host.test.mts", "packages/cli/test/host-install-config.test.mts"]) assert.equal(selectPlatforms([path]).macos, true, path);
+  const paths = ["packages/cli/test/install-host.test.mts", "packages/cli/test/install-host-ports.test.mts", "packages/cli/test/host-install-config.test.mts", "packages/cli/test/host-install-fixture.mts", "packages/cli/test/host-release-application.test.mts", "packages/cli/test/host-admission-completion.test.mts"];
+  assert.deepEqual(paths.map(path => [path, selectPlatforms([path]).macos]), paths.map(path => [path, true]));
 });
 void test("CLI host state snapshot files start macOS CI", () => {
   for (const path of ["packages/cli/src/host-state-snapshot.ts", "packages/cli/test/host-state-snapshot.test.mts"]) assert.equal(selectPlatforms([path]).macos, true, path);
@@ -107,7 +108,8 @@ void test("CLI host install helpers start macOS CI", () => {
   for (const path of ["packages/cli/src/host-gateway-add-check.ts", "packages/cli/src/install-release-link.ts"]) assert.equal(selectPlatforms([path]).macos, true, path);
 });
 void test("nearby unrelated files skip macOS CI", () => {
-  for (const path of ["packages/host-service/package.json", "packages/cli/src/install-member.ts", "packages/cli/test/install.test.mts", "packages/sidecar/src/index.ts"]) assert.equal(selectPlatforms([path]).macos, false, path);
+  const paths = ["packages/host-service/package.json", "packages/cli/src/install-member.ts", "packages/cli/test/install.test.mts", "packages/sidecar/src/index.ts", "packages/cli/test/install-host-admission-windows.test.mts", "packages/cli/test/install-host-windows.test.mts"];
+  assert.deepEqual(paths.map(path => [path, selectPlatforms([path]).macos]), paths.map(path => [path, false]));
 });
 
 void test("a change to the CI workflow starts macOS CI", () => {

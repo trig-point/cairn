@@ -115,8 +115,8 @@ export function selectPlatforms(paths: string[] | null, touchedNightly: readonly
     macos: paths.some((path) => /^packages\/(?!journeys\/)[^/]+\/(?:src|test)\/(?:.*\/)?[^/]*(?:macos|darwin|launchd)[^/]*$/u.test(path)
       || /^packages\/host-service\/(?:src|test)\//u.test(path)
       || /^packages\/cli\/src\/(?:install-host|host-install-[^/]+|host-state-snapshot|host-gateway-add-check|install-release-link)\.ts$/u.test(path)
-      || /^packages\/cli\/test\/(?:install-host(?:-[^/]+)?|host-install-[^/]+)\.(?:test\.)?mts$/u.test(path)
-      || path === "packages/cli/test/host-state-snapshot.test.mts"
+      || /^packages\/cli\/test\/(?!install-host-(?:admission-)?windows\.test\.mts$)(?:install-host(?:-[^/]+)?|host-install-[^/]+)\.(?:test\.)?mts$/u.test(path)
+      || ["packages/cli/test/host-state-snapshot.test.mts", "packages/cli/test/host-release-application.test.mts", "packages/cli/test/host-admission-completion.test.mts"].includes(path)
       || /^packages\/(?!journeys\/)[^/]+\/.*\.plist$/u.test(path) || [".github/workflows/ci.yml", "packages/critic-harness/test/seat-launcher.test.mts", "packages/critic-harness/test/judge-subscription-seat.test.mts", "packages/cli/test/corpus-launch-mux.test.mts"].includes(path)),
   };
 }
