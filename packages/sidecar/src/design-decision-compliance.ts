@@ -4,7 +4,7 @@ import { readSeatLogin, repairSeats, runReviewSeat, seatNotSetUp } from "@cairn/
 import { BUILT_IN_LAUNCH_MODELS } from "@cairn/contract";
 import { repairModels } from "@cairn/contract/review-panel";
 import { approachBriefLimit, reviewPanelRoster, type SeatProcessGate } from "@cairn/critic-harness";
-import type { CachedReading, Finding, designDecisionReadings } from "./design-decision-readings-store.ts";
+import type { Finding, designDecisionReadings } from "./design-decision-readings-store.ts";
 import type { readDesignDecisionsInForce, CheckedDesignDecision } from "./design-decision-store.ts";
 
 const versions = { prompt: 1, reader: 1 };
@@ -188,34 +188,28 @@ export function designDecisionCompliance(options: Readonly<{
     return { findings, failed: failed || signal.aborted };
   }
 
-  async function evaluate(ticket: Ticket, textHash: string, initial: Snapshot, authors: readonly string[]): Promise<Flight> {
-    const deadline = Date.now() + flightMs;
-    const signal = AbortSignal.timeout(flightMs);
-    let current = initial;
+  async function evaluate(ticket: Ticket, textHash: string, current: Snapshot, authors: readonly string[],
+    deadline = Date.now() + flightMs, signal = AbortSignal.timeout(flightMs), retry = true): Promise<Flight> {
+    if (current.decisions.length === 0) return { kind: "clear", findings: [] };
+    const installed = inventory();
     const key = ticketKey(ticket);
-    for (const attempt of [0, 1]) {
-      if (current.decisions.length === 0) return { kind: "clear", findings: [] };
-      const installed = inventory();
-      const cached = options.cache.get(key);
-      const hit = cached?.decisionsHash === current.decisionsHash && cached.textHash === textHash && eligible(cached.models, installed, authors);
-      const models = hit ? cached.models : choose(installed, authors);
-      if (models === undefined) return notRead("Two independent models were not available");
-      const result = hit ? { findings: cached.findings, failed: false } : await check(ticket, current, models, installed, deadline, signal);
-      const latest = snapshot();
-      if (latest === undefined) return notRead("Design decisions could not be read");
-      if (latest.decisionsHash !== current.decisionsHash) {
-        if (attempt === 1 || signal.aborted) break;
-        current = latest;
-        continue;
-      }
-      if (!eligible(models, inventory(), authors)) return notRead("Model eligibility changed during the reading");
-      const provenance = { models, decisionsHash: latest.decisionsHash };
-      if (result.failed) return { ...notRead("Some decisions could not be read", live(result.findings, latest)), ...provenance };
-      if (!hit || cached.updatedAt !== ticket.updatedAt) options.cache.put(key, { textHash, decisionsHash: latest.decisionsHash,
-        updatedAt: ticket.updatedAt, models, findings: result.findings });
-      return { ...reading(result.findings, latest), ...provenance };
+    const cached = options.cache.get(key);
+    const hit = cached?.decisionsHash === current.decisionsHash && cached.textHash === textHash && eligible(cached.models, installed, authors);
+    const models = hit ? cached.models : choose(installed, authors);
+    if (models === undefined) return notRead("Two independent models were not available");
+    const result = hit ? { findings: cached.findings, failed: false } : await check(ticket, current, models, installed, deadline, signal);
+    const latest = snapshot();
+    if (latest === undefined) return notRead("Design decisions could not be read");
+    if (latest.decisionsHash !== current.decisionsHash) {
+      return retry && !signal.aborted ? evaluate(ticket, textHash, latest, authors, deadline, signal, false)
+        : notRead("Design decisions changed during the reading");
     }
-    return notRead("Design decisions changed during the reading");
+    if (!eligible(models, inventory(), authors)) return notRead("Model eligibility changed during the reading");
+    const provenance = { models, decisionsHash: latest.decisionsHash };
+    if (result.failed) return { ...notRead("Some decisions could not be read", live(result.findings, latest)), ...provenance };
+    if (!hit || cached.updatedAt !== ticket.updatedAt) options.cache.put(key, { textHash, decisionsHash: latest.decisionsHash,
+      updatedAt: ticket.updatedAt, models, findings: result.findings });
+    return { ...reading(result.findings, latest), ...provenance };
   }
 
   async function read(ticket: Ticket, signal: AbortSignal, excludeAuthorModels: readonly string[] = []): Promise<Reading> {

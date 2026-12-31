@@ -2443,7 +2443,7 @@ async function composeStartedSidecar(
   const buildTokens = buildTokenSourcesFor(uplink, machineAuthority, sessionTickets);
   const waitingPullRequests = new WaitingPullRequests();
   const boardAgents: { current?: PullRequestAgents | undefined } = {};
-  const decisionCompliance = configuredUplink === undefined ? undefined : designDecisionCompliance({
+  const decisionCompliance = designDecisionCompliance({
     decisions: () => readDesignDecisionsInForce(asks.openDatabase, diagnostics),
     cache: designDecisionReadings(statePath, diagnostics), diagnostics,
   });

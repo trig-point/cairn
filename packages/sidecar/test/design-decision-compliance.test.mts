@@ -21,7 +21,7 @@ function fixture() {
   const records = new Map<string, CachedReading>();
   const calls: { model: string; prompt: string }[] = [];
   const state = { rows: [decision], unreadable: false, seats: [anthropic, openai], multiple: true,
-    vote: (_model: string, _id: string): unknown => ({ verdict: "against", quote: line.replace("  ", " ") }) };
+    vote: (() => ({ verdict: "against", quote: line.replace("  ", " ") })) as (model: string, id: string) => unknown };
   const options: Parameters<typeof designDecisionCompliance>[0] = {
     decisions: () => state.unreadable ? { kind: "unreadable" } : { kind: "read", decisions: state.rows },
     cache: { get: key => records.get(key), put: (key, record) => records.set(key, record) },

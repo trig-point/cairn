@@ -89,6 +89,11 @@ const TICKET_QUERY = ticketQuery("");
 const TICKET_TEXT_QUERY = ticketQuery(" id description");
 /** For the start check only: the ticket lookup asks Linear for no description. */
 const TICKET_START_QUERY = ticketQuery(` id description inverseRelations(first: ${MAY_START_MAX_BLOCKERS}) { ${RELATION_PAGE} }`);
+const ticketQueryFor = (mode: boolean | "text") => mode === true ? TICKET_START_QUERY : mode === "text" ? TICKET_TEXT_QUERY : TICKET_QUERY;
+const ticketTextOf = ({ id, description }: Fields) => ({
+  ...(typeof id === "string" && id !== "" ? { issueId: id } : {}),
+  ...(description === undefined ? {} : { description: descriptionText(description) }),
+});
 const WEBHOOK_QUERY = "query WebhookState($id: String!) { webhook(id: $id) { enabled archivedAt } }";
 const CLASS_LABELS_QUERY = `query ClassLabels($names: [String!]!, $after: String) {
   issueLabels(first: ${MAX_PAGE_SIZE}, after: $after, includeArchived: true, filter: { name: { in: $names } }) { nodes { id name } ${PAGE_INFO} } }`;
@@ -557,7 +562,7 @@ export class LinearDriver implements TrackerDriver {
     try {
       const session: Session = { token: await this.#token(), signal, requests: 0, sent: 0, replied: 0, budget: 1, points: 0, uncounted: false, refusal: null, keepReserve: true };
       opened = session;
-      const issue = single(await this.#post(session, withStart === true ? TICKET_START_QUERY : withStart === "text" ? TICKET_TEXT_QUERY : TICKET_QUERY, { id: key }), "issue", "Issue");
+      const issue = single(await this.#post(session, ticketQueryFor(withStart), { id: key }), "issue", "Issue");
       if (issue === MISSING || issue.trashed === true) return { kind: "not-found" };
       const state = fields(issue.state);
       const project = issue.project == null ? null : fields(issue.project);
@@ -566,8 +571,7 @@ export class LinearDriver implements TrackerDriver {
         key: text(issue.identifier), title: text(issue.title), status: { name: text(state.name), category: categoryOf(state.type) },
         project: project === null ? null : text(project.name), updatedAt: text(issue.updatedAt),
       }, earlierKeys: issue.previousIdentifiers.map(text), project: project === null ? null : { id: text(project.id), slugId: text(project.slugId), link: keelFieldsOfLinks(project.externalLinks) }, ...withStart === true ? { start: this.#ticketStart(issue) } : {},
-        ...withStart && typeof issue.id === "string" && issue.id !== "" ? { issueId: issue.id } : {},
-        ...withStart && issue.description !== undefined ? { description: descriptionText(issue.description) } : {} };
+        ...withStart ? ticketTextOf(issue) : {} };
     } catch (error) {
       const reason = signal.aborted ? "aborted" : error instanceof ReadFailure ? error.reason : "read-error";
       // The session latches every quota, points and rate-limit refusal.
