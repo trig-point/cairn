@@ -32,7 +32,6 @@ function comparison(body: unknown, baseTip: string) {
   return typeof base === "string" && githubMergeShaSchema.safeParse(base).success && record(compare?.base_commit)?.sha === baseTip
     ? { base, files: compare?.files } : undefined;
 }
-
 function fileOf(row: unknown): File | undefined {
   const { filename: name, previous_filename: previous, changes, patch, status } = record(row) ?? {};
   if (typeof name !== "string" || !name || (previous !== undefined && (typeof previous !== "string" || !previous)) ||
@@ -42,7 +41,6 @@ function fileOf(row: unknown): File | undefined {
   const missing = patch === undefined ? changes > 0 : patch.split("\n").filter(line => /^[+-]/u.test(line)).length !== changes;
   return { name, previous, patch: patch ?? "", excluded, missing };
 }
-
 function prepare(files: unknown, title: string, body: string, decisions: readonly Decision[]) {
   if (!Array.isArray(files)) return { cause: badComparison, transient: true };
   if (files.length >= GITHUB_COMPARE_FILE_LIMIT) return { cause: badComparison };
@@ -63,7 +61,6 @@ function prepare(files: unknown, title: string, body: string, decisions: readonl
   const lines = frameDecisionInput([title, body, ...included.flatMap(({ patch }) => patch.split("\n").filter(line => /^[+-]/u.test(line)))].join("\n"), null, "PULL REQUEST").lines;
   return { prompt, excluded, lines };
 }
-
 function checkVotes(decisionId: string, replies: Vote[][], input: { lines: ReturnType<typeof frameDecisionInput>["lines"]; excluded: string[] }): Finding | undefined {
   const [first, second] = replies.map(reply => reply.find(vote => vote.decisionId === decisionId)!);
   const lines = [first!, second!].filter(vote => vote.verdict === "against").map(vote => ground(input.lines, vote.quote, true));
@@ -78,7 +75,6 @@ function checkVotes(decisionId: string, replies: Vote[][], input: { lines: Retur
   return { decisionId, kind: verdict === "against" || verdict !== second!.verdict || (verdict === "follows" && input.excluded.length > 0)
     ? "not-sure" : verdict };
 }
-
 function project(reading: PullReading, current: readonly Decision[], head: string, base: string, textHash: string): DesignDecisionReading {
   if (reading.kind === "not-read") return unreadDecision(reading.cause);
   const reasons: DesignDecisionReading["reasons"][number][] = [], advisories: string[] = [];
