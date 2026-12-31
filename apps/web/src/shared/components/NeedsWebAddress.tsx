@@ -7,7 +7,7 @@ export function NeedsWebAddress({ feature }: { readonly feature?: string }): Rea
       {feature === undefined ? null : <p className="m-0 font-medium">{feature}</p>}
       <p className="m-0">{NEEDS_WEB_ADDRESS}</p>
       <p className="m-0">Run <code>{SETUP_CONNECT_COMMAND}</code> on the host.</p>
-      <a className="w-fit underline" href={fileOnMain("docs/wiki/install/day-two.md#add-a-web-address")} target="_blank" rel="noreferrer">Add a web address</a>
+      <a className="w-fit underline" href={fileOnMain("docs/wiki/install/day-two.md", "add-a-web-address")} target="_blank" rel="noreferrer">Add a web address</a>
     </div>
   );
 }

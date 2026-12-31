@@ -70,7 +70,9 @@ async function open(context: TestContext, host: { apps: GitHubApp[]; action?: st
     const request = route.request();
     const json = (status: number, body: object) => route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
     if (path === LOCAL_SIGN_IN_PATH) {
-      return json(200, { mode: mode === "passphrase" ? "passphrase" : "local", person: mode !== "passphrase" });
+      return json(200, mode === "passphrase"
+        ? { mode: "passphrase", person: false }
+        : { mode: "local", person: true, hostMode: "web-address" });
     }
     if ([GITHUB_ACCESS_PATH, GITHUB_APPS_PATH, LINEAR_CONNECTIONS_PATH,
       PROVIDER_ACCOUNTS_PATH, PROVIDER_KEYS_PATH, PROVIDER_ENDPOINTS_PATH].includes(path)) {
@@ -188,8 +190,8 @@ void test("localhost Settings shows credential controls and saves with the sign-
   await remove();
   const linear = tab.locator(`#${LINEAR_ACCESS_SECTION_ID}`);
   await linear.getByRole("button", { name: "Add workspace" }).waitFor();
-  await linear.getByText("Needs a web address", { exact: true }).waitFor();
-  assert.equal(await linear.getByRole("button", { name: /Set up Linear updates/ }).count(), 0);
+  await linear.getByRole("button", { name: "Set up Linear updates for work" }).waitFor();
+  assert.equal(await linear.getByText("Needs a web address", { exact: true }).count(), 0);
   const providers = tab.getByRole("region", { name: "Providers", exact: true });
   await providers.getByRole("button", { name: "Add account", exact: true }).first().waitFor();
   await providers.getByText("No endpoints", { exact: true }).waitFor();
