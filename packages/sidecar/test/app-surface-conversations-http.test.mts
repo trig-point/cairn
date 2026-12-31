@@ -322,22 +322,25 @@ await withSharedPowerShell(async () => {
     enablePhotos(world, { maxBytes: 3, maxCount: 1, mediaTypes: ["image/jpeg"], maxImagesPerConversation: 1 });
     const call = await world.start(undefined, undefined, false, false, true), chat = await createChat(call);
     const db = new DatabaseSync(world.databasePath);
-    context.after(() => db.close());
-    const usage = () => db.prepare("SELECT imageCount, encodedBytes FROM conversation_image_usage WHERE conversationId = ?").get(chatId(chat));
-    const body = { ...request, images: [jpeg] }, turns = chat + "/turns";
-    db.exec(`CREATE TRIGGER ignore_start BEFORE UPDATE OF activeTurnId ON conversations
-      WHEN NEW.activeTurnId IS NOT NULL BEGIN SELECT RAISE(IGNORE); END`);
-    await expectError(await call(turns, body), 409, "turn_in_progress");
-    assert.equal(usage()?.imageCount ?? 0, 0);
-    assert.equal(usage()?.encodedBytes ?? 0, 0);
-    assert.equal(world.startPayloads.length, 0);
-    db.exec("DROP TRIGGER ignore_start");
-    world.disconnectOnStart();
-    await expectError(await call(turns, body), 503, "worker_node_offline");
-    assert.equal(world.startPayloads.length, 1);
-    assert.deepEqual({ ...usage() }, { imageCount: 1, encodedBytes: 4 });
-    assert.equal((await call(chat, undefined, {}, undefined, "DELETE")).status, 200);
-    assert.equal(usage(), undefined);
+    try {
+      const usage = () => db.prepare("SELECT imageCount, encodedBytes FROM conversation_image_usage WHERE conversationId = ?").get(chatId(chat));
+      const body = { ...request, images: [jpeg] }, turns = chat + "/turns";
+      db.exec(`CREATE TRIGGER ignore_start BEFORE UPDATE OF activeTurnId ON conversations
+        WHEN NEW.activeTurnId IS NOT NULL BEGIN SELECT RAISE(IGNORE); END`);
+      await expectError(await call(turns, body), 409, "turn_in_progress");
+      assert.equal(usage()?.imageCount ?? 0, 0);
+      assert.equal(usage()?.encodedBytes ?? 0, 0);
+      assert.equal(world.startPayloads.length, 0);
+      db.exec("DROP TRIGGER ignore_start");
+      world.disconnectOnStart();
+      await expectError(await call(turns, body), 503, "worker_node_offline");
+      assert.equal(world.startPayloads.length, 1);
+      assert.deepEqual({ ...usage() }, { imageCount: 1, encodedBytes: 4 });
+      assert.equal((await call(chat, undefined, {}, undefined, "DELETE")).status, 200);
+      assert.equal(usage(), undefined);
+    } finally {
+      db.close();
+    }
   });
 
   await test("idle photo chats expire using their pinned definition and pre-restart activity", async context => {
