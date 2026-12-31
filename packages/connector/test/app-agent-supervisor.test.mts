@@ -6,6 +6,7 @@ import { dirname, join } from "node:path";
 import { setImmediate as nextPoll } from "node:timers/promises";
 import test, { type TestContext } from "node:test";
 import { APP_KEY_PREFIX, APP_SURFACE_SCHEMAS } from "@cairn/contract/app-surface";
+import { APP_AGENT_ACTIONS } from "@cairn/contract/fleet";
 import { withSharedPowerShell } from "@cairn/host-service";
 import { createAppAgentRelay } from "../src/app-agent/relay.ts";
 import { fakeSocket } from "./support/fake-socket.mts";
@@ -20,6 +21,7 @@ const definition = APP_SURFACE_SCHEMAS.appDefinition.parse({
 });
 const gatewayToken = "fake-gateway-credential", windowsPath = ["C:", "Users", "runner", "AppData", "Local", "Temp", "x"].join(String.fromCharCode(92));
 const appKey = APP_KEY_PREFIX + "fixture";
+const [startTurnAction] = APP_AGENT_ACTIONS;
 const photoDefinition = APP_SURFACE_SCHEMAS.appDefinition.parse({ ...definition,
   images: { maxCount: 2, maxBytes: 1024 * 1024, mediaTypes: ["image/jpeg"] } });
 const sentinel = { mediaType: "image/jpeg" as const, data: "/9j/" + Buffer.from("photo-sentinel").toString("base64") };
@@ -158,7 +160,7 @@ await withSharedPowerShell(async () => {
       [{ ...limits, maxBytes: 5 }, [sentinel]], [{ ...limits, mediaTypes: ["image/png"] }, [sentinel]],
       [limits, [{ ...sentinel, data: "AAAA" }]],
     ] satisfies [typeof definition.images, typeof sentinel[]][]) {
-      const result = await relay.execute({ action: "app-agent.turn.start", payload: {
+      const result = await relay.execute({ action: startTurnAction, payload: {
         conversationId: input.conversationId, turnId: input.turnId, questions: false, text: "", workerGeneration: 1,
         definition: { ...definition, images }, images: photos,
       } }, { send: frame => sent.push(frame) }, context.signal, () => {});
@@ -177,7 +179,7 @@ await withSharedPowerShell(async () => {
     try {
       connector.start(); socket.open();
       socket.receive(JSON.stringify({ type: "connector.action.request", requestId: "photo", nodeId: "gateway",
-        action: "app-agent.turn.start", budgetMs: 5000, fence: 1, daemonGeneration: 1,
+        action: startTurnAction, budgetMs: 5000, fence: 1, daemonGeneration: 1,
         payload: { ...payload, images: [{ ...sentinel, mediaType: "image/png" }] } }));
       assert.ok(diagnostics.includes("sidecar sent a frame the connector refused"));
     } finally { await connector.stop(); }
@@ -187,7 +189,7 @@ await withSharedPowerShell(async () => {
       const { supervisor, root } = await fixture(context, mode, { diagnostic },
         mode === "missing" ? join(tmpdir(), "nonexistent-app-agent.exe") : process.execPath);
       const relay = createAppAgentRelay("worker", { config: { paths: { stateRoot: root } }, diagnostic }, () => supervisor);
-      const start = relay.execute({ action: "app-agent.turn.start", payload }, link, context.signal, () => {});
+      const start = relay.execute({ action: startTurnAction, payload }, link, context.signal, () => {});
       if (mode === "missing") await assert.rejects(start, { message: "Claude worker failed" });
       else {
         assert.deepEqual(await start, { accepted: true });
