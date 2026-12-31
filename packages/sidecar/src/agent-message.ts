@@ -498,7 +498,7 @@ function postInbox(options: InboxRouting, request: AgentMessageRequest, sender: 
   return result.kind === "error" ? inboxFailure(result) : { outcome: "delivered" };
 }
 
-function inboxFailure(result: { code: string; detail?: string }): Answer {
+function inboxFailure(result: { code: string; detail?: string | undefined }): Answer {
   if (result.code === "conflict") return CONFLICTING_ID;
   return refused(result.code === "unavailable" ? INBOX_UNAVAILABLE : result.detail ?? "Inbox refused the message");
 }

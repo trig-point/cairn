@@ -66,7 +66,7 @@ function host(context: TestContext) {
     return database;
   }, () => undefined);
   const handler = (storeAvailable: boolean) => agentMessageDisposition({ ...fleet, diagnostics: (error) => { if (typeof error === "string") { audit.push(error); return; } if (world.fail === undefined && !world.inboxUnreadable && world.roleUnread.size === 0) throw error; },
-    messages: !storeAvailable ? undefined : { store, delivery: { urgentPrompt: async (...args) => prompt.send?.(...args) ?? "pending", submit: (message) => {
+    messages: !storeAvailable ? undefined : { store, delivery: { urgentPrompt: (...args) => Promise.resolve(prompt.send?.(...args) ?? "pending"), submit: (message) => {
       if (world.fail === "before") return Promise.reject(new Error("disk full"));
       const accepted = store.accept(message);
       if (accepted.kind === "differs") return Promise.resolve({ state: "differs" });
