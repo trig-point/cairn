@@ -1071,6 +1071,82 @@ cases.push(suite.test("a first restore can go on over everything entered after t
     [[], [], "old", "new", "cairn-old", []]);
 }));
 
+cases.push(suite.test("a restore from an update hold goes over what the held candidate changed and keeps each file beside", async (context) => {
+  const { live, link, lines, folder, host: saved } = host(context);
+  const config = (corpus: object) => JSON.stringify({ corpus }), credential = (name: string) => join(dirname(live("credentials")), name);
+  writeFileSync(live("config"), config({}));
+  writeFileSync(live("lane-templates"), '{"version":1}');
+  writeFileSync(credential("changed.json"), "old");
+  assert.equal(await saveHostState(saved, folder), 0, lines.join("\n"));
+  writeFileSync(live("config"), config({ canonicalNodeId: "host-a" }));
+  writeFileSync(live("lane-templates"), '{"version":2,"words":"mine"}');
+  writeFileSync(credential("changed.json"), "new");
+  link.release = "cairn-new";
+  lines.length = 0;
+  assert.equal(await restoreHostState(saved, folder), 2);
+  assert.deepEqual([readFileSync(live("config"), "utf8"), link.release], [config({ canonicalNodeId: "host-a" }), "cairn-new"]);
+  lines.length = 0;
+  assert.equal(await restoreHostState(saved, folder, false, true), 0, lines.join("\n"));
+  assert.deepEqual([readFileSync(live("config"), "utf8"), readFileSync(live("lane-templates"), "utf8"), readFileSync(credential("changed.json"), "utf8"), link.release],
+    [config({}), '{"version":1}', "old", "cairn-old"]);
+  for (const path of [live("config"), live("lane-templates"), credential("changed.json")]) {
+    assert.ok(lines.includes(`${path} was changed since. It is kept as ${path}.changed-1`), lines.join("\n"));
+    assert.ok(existsSync(`${path}.changed-1`));
+  }
+  assert.deepEqual([live("config"), live("lane-templates"), credential("changed.json")].map((path) => readFileSync(`${path}.changed-1`, "utf8")),
+    [config({ canonicalNodeId: "host-a" }), '{"version":2,"words":"mine"}', "new"]);
+}));
+
+cases.push(suite.test("a restore from an update hold still refuses unclear, damaged, busy and interrupted state", async (context) => {
+  { // Unclear: an empty store cannot be compared, so the hold flag does not go over it.
+    const { live, link, lines, folder, host: saved } = smallHost(context, ["operator-asks"]), asks = live("operator-asks");
+    assert.equal(await saveHostState(saved, folder), 0);
+    writeFileSync(asks, "");
+    link.release = "cairn-new";
+    lines.length = 0;
+    assert.equal(await restoreHostState(saved, folder, false, true), 4);
+    assert.match(lines[0] ?? "", /store is empty/u);
+    assert.deepEqual([link.release, existsSync(`${asks}.changed-1`), existsSync(join(folder, "restore-plan.json"))], ["cairn-new", false, false]);
+  }
+  { // Integrity: a damaged saved file refuses before anything moves.
+    const { live, link, lines, folder, host: saved } = host(context);
+    const config = (corpus: object) => JSON.stringify({ corpus });
+    writeFileSync(live("config"), config({}));
+    assert.equal(await saveHostState(saved, folder), 0, lines.join("\n"));
+    writeFileSync(live("config"), config({ canonicalNodeId: "host-a" }));
+    const set = JSON.parse(readFileSync(join(folder, "set.json"), "utf8")) as { files: readonly { saved: string }[] };
+    writeFileSync(join(folder, set.files[0]!.saved), "damaged");
+    link.release = "cairn-new";
+    lines.length = 0;
+    assert.equal(await restoreHostState(saved, folder, false, true), 4);
+    assert.match(lines.join("\n"), /missing or damaged/u);
+    assert.deepEqual([readFileSync(live("config"), "utf8"), link.release], [config({ canonicalNodeId: "host-a" }), "cairn-new"]);
+  }
+  { // Busy: a running program stops the restore before its first change.
+    const { live, link, running, lines, folder, host: saved } = host(context);
+    const config = (corpus: object) => JSON.stringify({ corpus });
+    writeFileSync(live("config"), config({}));
+    assert.equal(await saveHostState(saved, folder), 0, lines.join("\n"));
+    writeFileSync(live("config"), config({ canonicalNodeId: "host-a" }));
+    link.release = "cairn-new";
+    running.add("cairn.sidecar");
+    lines.length = 0;
+    assert.equal(await restoreHostState(saved, folder, false, true), 1);
+    assert.ok(lines.includes("Still running: cairn.sidecar. Stop it first. Nothing was changed."), lines.join("\n"));
+    assert.deepEqual([readFileSync(live("config"), "utf8"), link.release, existsSync(join(folder, "restore-plan.json"))], [config({ canonicalNodeId: "host-a" }), "cairn-new", false]);
+  }
+  { // Interrupted: what changed since a stopped restore still refuses with exit 3.
+    const each = smallHost(context, ["tracked-work"]), { live, link, folder, host: saved } = each;
+    assert.equal(await saveHostState(saved, folder), 0);
+    writeFileSync(live("config"), "new config");
+    link.release = "cairn-new";
+    assert.equal(await restoreHostState(stopping(each, 3, false).host, folder), 1);
+    writeFileSync(live("install-record"), "{}");
+    assert.equal(await restoreHostState(saved, folder, false, true), 3);
+    assert.deepEqual([readFileSync(live("install-record"), "utf8"), link.release], ["{}", "cairn-new"]);
+  }
+}));
+
 cases.push(suite.test("host-state leaves scoped markers on disk and disarms a restored pending web key", async context => {
   const { live, folder, host, lines } = smallHost(context, ["local-person-check"]);
   const path = live("local-person-check");
@@ -1832,4 +1908,14 @@ void test("Windows check-restore confirms admission and distinguishes busy and u
   assert.match(lines.join("\n"), /Gateways are moving to next/u);
   writeFileSync(resolveHostRecordPaths(environment).recordPath, "{");
   assert.equal(await check(), 1);
+});
+
+void test("host-state restore help names --from-update-hold and refuses unknown restore options", async () => {
+  const lines: string[] = [], print = (line: string) => { lines.push(line); };
+  const context = { environment: {}, platform: "darwin" as const, repositoryRoot: "/unused", print, warn: print };
+  assert.equal(await runHostStateCommand(["restore"], context), 64);
+  assert.ok(lines.join("\n").includes("[--from-update-hold]"), lines.join("\n"));
+  lines.length = 0;
+  assert.equal(await runHostStateCommand(["restore", "/unused/set", "--from-update-hold", "--bogus"], context), 64);
+  assert.equal(await runHostStateCommand(["restore", "/unused/set", "--from-update-hold", "--from-update-hold"], context), 64);
 });

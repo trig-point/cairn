@@ -8,6 +8,7 @@ import {
   SIDECAR_HEALTHZ_PATH, SIDECAR_WEBSOCKET_PATH, SPAWN_ACTION_CAPABILITIES,
   type ServerMessage, type AgentFeedStatusMessage,
 } from "@cairn/contract";
+import { SOURCE_REVISION_FILE_NAME, SOURCE_REVISION_URL_PATH } from "@cairn/contract/config";
 import { HOST_INSTALL_READINESS_CEILING_MILLISECONDS } from "@cairn/contract/install-config";
 import type { CairnConfig } from "@cairn/contract/config";
 import { serviceName, windowsTaskAssetHealthy, type ServiceManager, type ServiceSpec } from "@cairn/host-service";
@@ -50,7 +51,18 @@ export type ReadinessInputs = Readonly<{
   relayMustResolve?: boolean;
   /** The sidecar answers over HTTP again, whatever the later checks find. */
   onHttpReady?: () => void;
+  /** The sidecar starts held for an update: check its hold and source revision, not the web build or feed. */
+  updateHold?: boolean;
 }>;
+
+/** Why a held /healthz body does not prove the hold, or undefined when it does. */
+export function heldHealthProblem(body: unknown): string | undefined {
+  if (typeof body !== "object" || body === null) return "sidecar is not held for an update";
+  const health = body as { updateHold?: unknown; accessVerification?: unknown; status?: unknown };
+  if (health.updateHold !== true) return "sidecar is not held for an update";
+  if (health.accessVerification !== "on" && health.accessVerification !== "local") return "sidecar access verification is not on or local";
+  return health.status === "ok" ? undefined : "sidecar is not ready";
+}
 export type HostReadiness = (inputs: ReadinessInputs) => Promise<FeedReadiness>;
 
 export const checkHostReadiness: HostReadiness = async (inputs) => {
@@ -81,9 +93,9 @@ export const checkHostReadiness: HostReadiness = async (inputs) => {
     inputs.print(`readiness: running continuous services: ${continuous.join(", ")}`);
     const scheduled = inputs.services.filter((spec) => spec.run.kind === "every").map((spec) => serviceName(spec.target));
     if (scheduled.length > 0) inputs.print(`readiness: loaded scheduled services: ${scheduled.join(", ")}`);
-    inputs.print("readiness: sidecar serves the web build");
+    inputs.print(inputs.updateHold === true ? "readiness: sidecar is held for an update and serves this release" : "readiness: sidecar serves the web build");
     if (!result.ready) return result;
-    inputs.print("readiness: host feed is available with every spawn capability");
+    if (inputs.updateHold !== true) inputs.print("readiness: host feed is available with every spawn capability");
     const relay = await unresolvedRelayHostname(inputs.config, inputs.relayLookup);
     if (relay !== undefined && inputs.relayMustResolve === true) return { ready: false, reason: relay };
     if (relay !== undefined) inputs.print(`readiness: ${relay}`);
@@ -96,9 +108,42 @@ export const checkHostReadiness: HostReadiness = async (inputs) => {
 };
 
 async function waitSidecar(inputs: ReadinessInputs, signal: AbortSignal): Promise<Readonly<{ httpFailure: string | undefined; result: FeedReadiness }>> {
+  if (inputs.updateHold === true) {
+    const httpFailure = await waitHeldHttp(inputs, signal);
+    if (httpFailure === undefined) inputs.onHttpReady?.();
+    return { httpFailure, result: httpFailure === undefined ? { ready: true } : { ready: false, reason: httpFailure } };
+  }
   const httpFailure = await waitHttp(inputs, signal);
   if (httpFailure === undefined) inputs.onHttpReady?.();
   return { httpFailure, result: httpFailure === undefined ? await waitFeed(inputs, signal) : { ready: false, reason: httpFailure } };
+}
+
+/** The held sidecar answers only /healthz and /source-sha.txt; the web build and feed stay held back. */
+async function waitHeldHttp(inputs: ReadinessInputs, signal: AbortSignal): Promise<string | undefined> {
+  const { config } = inputs;
+  if (config.sidecar.webBuildDirectory === undefined) return "sidecar web build path is missing";
+  const revisionPath = join(config.sidecar.webBuildDirectory, SOURCE_REVISION_FILE_NAME);
+  let expected: string;
+  try { expected = (await readFile(revisionPath, "utf8")).trim(); }
+  catch (error) { return `sidecar source revision is missing or unreadable at ${revisionPath} (${(error as Error).name})`; }
+  const origin = sidecarLoopbackOrigin(config.sidecar);
+  let lastProblem = "no answer yet";
+  while (!signal.aborted) {
+    try {
+      const [health, revision] = await Promise.all([
+        fetch(`${origin}${SIDECAR_HEALTHZ_PATH}`, { signal }),
+        fetch(`${origin}${SOURCE_REVISION_URL_PATH}`, { signal }),
+      ]);
+      let body: unknown;
+      try { body = await health.json(); }
+      catch (error) { body = { unreadable: (error as Error).name }; }
+      const problem = heldHealthProblem(body);
+      if (health.status === 200 && revision.status === 200 && (await revision.text()).trim() === expected && problem === undefined) return undefined;
+      lastProblem = problem ?? `health ${health.status}, source revision ${revision.status}`;
+    } catch (error) { if (signal.aborted) break; lastProblem = (error as Error).name; }
+    await (inputs.waitForRetry ?? ((retrySignal) => (inputs.clock ?? admissionClock).wait(100, retrySignal)))(signal);
+  }
+  return `sidecar not answering held with this release (${lastProblem})`;
 }
 
 async function waitServices(inputs: ReadinessInputs, signal: AbortSignal): Promise<string | undefined> {

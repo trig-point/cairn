@@ -132,6 +132,7 @@ export class LinkedInstall {
 
   private readonly progress: ProgressContext;
   private readonly clock: AdmissionClock;
+  private readonly holdPrune: boolean;
   private readonly oldestStart: () => Promise<RetentionInputs["oldestLiveStart"]>;
   /** The record's release root and last good release before this install changed them. */
   private readonly previousReleases: readonly string[];
@@ -142,8 +143,11 @@ export class LinkedInstall {
     /** When the oldest process in any recorded task started; without it the prune keeps every release. */
     oldestStart?: (() => Promise<RetentionInputs["oldestLiveStart"]>) | undefined;
     fs?: ReleaseLinkFileSystem;
+    /** Held for an update: the prune waits, so the candidate release stays whole for the canary. */
+    updateHold?: boolean;
   }>) {
     this.fs = install.fs;
+    this.holdPrune = install.updateHold === true;
     this.link = link;
     this.record = record;
     this.persist = persist;
@@ -299,6 +303,7 @@ export class LinkedInstall {
   async prune(saved: Readonly<{ read: () => Promise<InstallRecord | undefined>; write: (record: InstallRecord) => Promise<void> }>, options?: Readonly<{
     oldestStart: () => Promise<RetentionInputs["oldestLiveStart"]>; rollbackTarget?: string;
   }>): Promise<void> {
+    if (this.holdPrune) { this.print("Kept old releases: the sidecar is held for an update"); return; }
     if (this.link === undefined) return;
     const link = this.link;
     try {

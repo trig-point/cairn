@@ -925,19 +925,22 @@ async function startLines(set: SavedSet, { put }: Plan["tasks"], system: HostSys
     `${idle.length === ours.length ? "Cairn is" : `${idle.join(", ")} ${idle.length === 1 ? "is" : "are"}`} not started. In PowerShell: ${idle.map((name) => `'${name}'`).join(", ")} | ${each}`];
 }
 
-type InTheWay = Readonly<{ since: ReadonlySet<string>; refusal?: Readonly<{ code: number; says: readonly string[]; wayOn?: string }> }>;
+type InTheWay = Readonly<{ since: ReadonlySet<string>; goOver?: true; refusal?: Readonly<{ code: number; says: readonly string[]; wayOn?: string }> }>;
 
-/** What was changed since the save, or since the earlier run stopped. Only the option goes over it, and never over what cannot be compared. */
-async function inTheWay(set: SavedSet, folder: string, system: HostSystem | undefined, earlier: Plan | undefined, replaceChanged: boolean): Promise<InTheWay> {
+/** What was changed since the save, or since the earlier run stopped. Only the options go over it, and never over what cannot be compared. */
+async function inTheWay(set: SavedSet, folder: string, system: HostSystem | undefined, earlier: Plan | undefined, replaceChanged: boolean, fromUpdateHold = false): Promise<InTheWay> {
   if (earlier?.step === undefined) {
     const { files, lines, unclear } = await changesSince(set, folder);
-    if (unclear.length === 0 && (lines.length === 0 || replaceChanged)) return { since: files };
+    // A held candidate may have opened its stores before rollback, so its first-run changes may go over; nothing unclear may.
+    if (unclear.length === 0 && (lines.length === 0 || replaceChanged || fromUpdateHold)) {
+      return { since: files, ...(replaceChanged || fromUpdateHold && lines.length > 0 ? { goOver: true as const } : {}) };
+    }
     const says = [...lines, ...missingFiles(set).map(({ live }) => `${live} was deleted since. The saved one would come back.`), ...unclear];
     return { since: files, refusal: unclear.length === 0 ? { code: RESTORE_CHANGED_EXIT_CODE, says }
       : { code: RESTORE_REFUSED_EXIT_CODE, says, wayOn: `Stop every program that uses it and run this again. If it stays, get help, and delete neither that file nor "${folder}".` } };
   }
   const since = new Set<string>();
-  if (replaceChanged) return { since };
+  if (replaceChanged) return { since, goOver: true };
   const changed = [...otherRelease(set, earlier, system) ? ["the current release"] : [], ...changedSinceStop(set, earlier, folder)];
   return changed.length === 0 ? { since } : { since, refusal: { code: RESTORE_INTERRUPTED_CHANGED_EXIT_CODE, says: [`Changed since this restore stopped: ${changed.join(", ")}`] } };
 }
@@ -959,12 +962,12 @@ function completedRestore(donePath: string, output: Output): number | undefined 
 }
 
 /** With `replaceChanged`, it goes on over what somebody changed since the save, or since it stopped, and keeps that beside. */
-export async function restoreHostState(host: Host, folder: string, replaceChanged = false): Promise<number> {
+export async function restoreHostState(host: Host, folder: string, replaceChanged = false, fromUpdateHold = false): Promise<number> {
   const { system, output } = host, planPath = join(folder, PLAN_FILE), again = `${host.program} host-state restore "${folder}"`;
   const donePath = join(folder, RESTORE_DONE_FILE), completed = completedRestore(donePath, output);
   if (completed !== undefined) return completed;
   const earlier = existsSync(planPath) ? JSON.parse(readFileSync(planPath, "utf8")) as Plan : undefined;
-  let tasks: "may be off" | "are off" | "are registered again" | undefined, wayOn = `Run it again: ${again}${replaceChanged ? " --replace-changed" : ""}`;
+  let tasks: "may be off" | "are off" | "are registered again" | undefined, wayOn = `Run it again: ${again}${replaceChanged ? " --replace-changed" : ""}${fromUpdateHold ? " --from-update-hold" : ""}`;
   const over = `To put the saved files back and keep the changed ones beside them, where Cairn does not read them, run: ${again} --replace-changed`;
   // A refusal of a first run has a way on; its other failures say all there is.
   let hasWay = earlier !== undefined;
@@ -1009,14 +1012,14 @@ export async function restoreHostState(host: Host, folder: string, replaceChange
     }
     return whileSidecarStopped(set.paths.fleetStatePath, output, async () => {
       if (earlier !== undefined && await stillRunning(host, [...earlier.tasks.off, ...earlier.tasks.gone])) return 1;
-      const { since, refusal } = await inTheWay(set, folder, system, earlier, replaceChanged);
+      const { since, goOver, refusal } = await inTheWay(set, folder, system, earlier, replaceChanged, fromUpdateHold);
       if (refusal !== undefined) {
         refusal.says.forEach(output.warn);
         wayOn = refusal.wayOn ?? over;
         hasWay = true;
         return refusal.code;
       }
-      const plan = replaceChanged ? await planOver(set, folder, host, earlier, since) : earlier?.step === undefined ? await planRestore(set, folder, host, earlier) : earlier;
+      const plan = goOver === true ? await planOver(set, folder, host, earlier, since) : earlier?.step === undefined ? await planRestore(set, folder, host, earlier) : earlier;
       if (plan !== earlier && await stillRunning(host, [...plan.tasks.off, ...plan.tasks.gone])) return 1;
       await savePlan(folder, plan);
       tasks = "may be off";

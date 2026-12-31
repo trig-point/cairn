@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { InstallInputError } from "@cairn/contract/install-config";
 import { chooseGatewayKinds } from "../src/gateway-kind-selection.ts";
-import { parseInstallArguments, UsageError } from "../src/cli-main.ts";
+import { parseInstallArguments, USAGE, UsageError } from "../src/cli-main.ts";
 import { validateHostFlags } from "../src/host-install-config.ts";
 import {
   hostGatewayRerunCommand, hostTunnelRerunCommand, INSTALL_OPTIONS, installCommand,
@@ -162,6 +162,14 @@ void test("host install accepts --local, refuses it on a member, and refuses it 
   }
 });
 
+void test("--update-hold is a host flag named in install help", () => {
+  assert.deepEqual(parseInstallArguments(["install", "--role", "host", "--update-hold"], "host-node"),
+    { role: "host", nodeId: "host-node", nodeIdDefaulted: true, overwrite: false, updateHold: true });
+  assert.throws(() => parseInstallArguments(["install", "--role", "member", "--update-hold"], "member-node"),
+    { name: "UsageError", message: /host options cannot be given to a member/u });
+  assert.ok(USAGE.split("\n").some((line) => /^\s*cairn install --role host\b/u.test(line) && line.includes("[--update-hold]")), USAGE);
+});
+
 void test("INSTALL_OPTIONS declares every install flag and option shape", () => {
   const expected = {
     "print-admit-line": { type: "boolean" },
@@ -200,6 +208,7 @@ void test("INSTALL_OPTIONS declares every install flag and option shape", () => 
     "restart-herdr": { type: "boolean" },
     "take-over-herdr": { type: "boolean" },
     "launch-daemon": { type: "boolean" },
+    "update-hold": { type: "boolean" },
   } as const;
   assert.deepEqual(Object.keys(INSTALL_OPTIONS).sort(), Object.keys(expected).sort());
   assert.deepEqual(INSTALL_OPTIONS, expected);
