@@ -2943,12 +2943,9 @@ async function composeStartedSidecar(
   void afterOpen(() => { compactPresses.settleAfterRestart();
     reservations?.refreshRecoveryOnInventory(recoverLaneReservations);
     recoverLaneReservations(); });
-  let lastGateway = fleetModelGateway.modelGatewayFor();
   const gatewayRecordWatch = startAfterOpen(() => gatewayRecord.watch(loadInterval, () => {
-    const current = fleetModelGateway.modelGatewayFor();
-    if (isDeepStrictEqual(lastGateway, current)) return;
-    lastGateway = current;
-    if (gatewayRecord.current().kind === "readable") uplink?.broadcastModelGateway();
+    const view = gatewayRecord.current();
+    if (view.kind === "readable" && view.open === undefined) uplink?.broadcastModelGateway();
   }));
   const loadTimer = startAfterOpen(() => setInterval(() => {
     recoverLaneReservations();

@@ -5,7 +5,7 @@ import { isDeepStrictEqual } from "node:util";
 import type { ConfigEnvironment, ModelBalancerId } from "@cairn/contract/config";
 import { confirmConfigFileSurvives } from "@cairn/contract/config-writer";
 import type { ConnectorHelloAckFrame, RoleNumber, RoleReport } from "@cairn/contract/fleet";
-import { readRecordEntries, resolveHostRecordPaths, type AnnouncedRole, type HostRecordEntry } from "@cairn/contract/host-record";
+import { readRecordEntriesIfPresent, resolveHostRecordPaths, type AnnouncedRole, type HostRecordEntry } from "@cairn/contract/host-record";
 import { securePrivateDirectory, type PrivateDirectoryOptions } from "@cairn/host-service";
 
 type FleetModelGateway = NonNullable<ConnectorHelloAckFrame["modelGateway"]>;
@@ -105,31 +105,44 @@ export function createGatewayRecord(
   const { recordPath } = resolveHostRecordPaths(environment);
   let view: GatewayRecordView = { kind: "unavailable" };
   let confirmed: HostRecordEntry | undefined;
-  let lastError: string | undefined;
+  let observedFile = false;
+  let lastReadError: string | undefined;
+
+  const report = (error: unknown): void => {
+    try { onError(error); }
+    catch (sinkError) { process.emitWarning("Gateway record diagnostic failed", { detail: String(sinkError) }); }
+  };
+  const readGateways = async () => {
+    const entries = await readRecordEntriesIfPresent(environment);
+    if (entries === undefined && observedFile) throw new Error(`The host record disappeared: ${recordPath}`);
+    observedFile ||= entries !== undefined;
+    return entries?.filter(entry => entry.role === "gateways") ?? [];
+  };
+  const committed = (entry: HostRecordEntry) => entry.outcome === "started" || entry.outcome === "done";
 
   const refresh = async (): Promise<void> => {
     let previousMachine = gatewayRecordMachine(view) ?? undefined;
     try {
-      const entries = await readRecordEntries(environment);
-      const latest = entries.findLast(entry => entry.role === "gateways");
-      const candidate = entries.findLast(entry => entry.role === "gateways" && (entry.outcome === "started" || entry.outcome === "done"));
+      let entries = await readGateways();
+      const candidate = entries.findLast(committed);
       if (candidate !== undefined && !isDeepStrictEqual(candidate, confirmed)) {
-        previousMachine = candidate.previousMachine ?? previousMachine;
+        previousMachine ??= candidate.previousMachine ?? undefined;
         await confirm(recordPath);
-        // An atomic replacement during confirmation must be read and confirmed on its own.
-        if (!isDeepStrictEqual(entries, await readRecordEntries(environment))) throw new Error("The host record changed during confirmation.");
+        entries = await readGateways();
+        if (!isDeepStrictEqual(candidate, entries.findLast(committed))) throw new Error("The gateway record changed during confirmation.");
       }
+      const latest = entries.at(-1);
       confirmed = candidate;
       view = { kind: "readable",
         ...(candidate === undefined ? {} : { announced: { role: candidate.role, machine: candidate.machine, number: candidate.number } }),
         ...(latest?.outcome === "open" ? { open: latest } : {}) };
-      lastError = undefined;
+      lastReadError = undefined;
     } catch (error) {
       confirmed = undefined;
       view = { kind: "unavailable", ...(previousMachine === undefined ? {} : { previousMachine }) };
       const message = String(error);
-      if (lastError !== message) onError(error);
-      lastError = message;
+      if (lastReadError !== message) report(error);
+      lastReadError = message;
     }
   };
 
@@ -140,28 +153,50 @@ export function createGatewayRecord(
       let closed = false;
       let running = false;
       let again = false;
+      let watcher: ReturnType<typeof watch> | undefined;
+      let lastWatchError: string | undefined;
+      const directory = dirname(recordPath);
+      const forgetWatcher = (current: NonNullable<typeof watcher>) => {
+        if (watcher !== current) return;
+        watcher = undefined;
+        current.close();
+      };
+      const arm = () => {
+        if (watcher !== undefined) return;
+        try {
+          const current = watch(directory, { persistent: false }, (event, name) => {
+            if (event === "rename" && (name === null || name === basename(directory))) forgetWatcher(current);
+            if (watcher === undefined || name === null || name === basename(recordPath)) request();
+          });
+          watcher = current;
+          current.on("close", () => { if (watcher === current) watcher = undefined; });
+          current.on("error", error => { forgetWatcher(current); report(error); });
+          lastWatchError = undefined;
+        } catch (error) {
+          const message = String(error);
+          if (message !== lastWatchError) report(error);
+          lastWatchError = message;
+        }
+      };
       const request = () => {
         if (closed) return;
+        arm();
         if (running) { again = true; return; }
         running = true;
         const before = view;
-        void refresh().then(() => { if (!closed && !isDeepStrictEqual(before, view)) afterRefresh(); }).catch(onError).finally(() => {
+        void refresh().then(() => { if (!closed && !isDeepStrictEqual(before, view)) afterRefresh(); }).catch(report).finally(() => {
           running = false;
           if (again) { again = false; request(); }
         });
       };
-      let watcher: ReturnType<typeof watch> | undefined;
-      try {
-        watcher = watch(dirname(recordPath), { persistent: false }, (_event, name) => {
-          if (name === null || name === basename(recordPath)) request();
-        });
-        watcher.on("error", (error) => { watcher?.close(); onError(error); });
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ENOENT") onError(error);
-      }
-      const timer = setInterval(request, interval).unref();
+      const reread = () => {
+        // A directory replacement can leave a watcher attached to the old directory.
+        if (watcher !== undefined) forgetWatcher(watcher);
+        request();
+      };
+      const timer = setInterval(reread, interval).unref();
       request();
-      return { close() { closed = true; clearInterval(timer); watcher?.close(); } };
+      return { refresh: reread, close() { closed = true; clearInterval(timer); watcher?.close(); } };
     },
   };
 }
@@ -202,6 +237,8 @@ export function composeFleetModelGateway(options: FleetModelGatewayComposition):
   return {
     onGatewayCa: (nodeId, bundle) => store?.report(nodeId, bundle),
     modelGatewayFor: () => {
+      const mode = readFleetModelGatewayMode(recordPath);
+      if (mode === "own-logins") return { mode };
       const view = options.readRecord();
       if (view.kind === "unavailable" || (view.open !== undefined && view.open.machine === gatewayNodeId)) return undefined;
       const { announced } = view;
@@ -212,7 +249,7 @@ export function composeFleetModelGateway(options: FleetModelGatewayComposition):
         : undefined;
       if (mismatch !== undefined && mismatch !== lastMismatch) options.onDiagnostic(mismatch);
       lastMismatch = mismatch;
-      return fleetModelGatewayAck({ mode: readFleetModelGatewayMode(recordPath), relayHostname: options.relayHostname,
+      return fleetModelGatewayAck({ mode, relayHostname: options.relayHostname,
         gatewayNodeId, claudeCa: claudeCa(), recorded, ...(options.balancers === undefined ? {} : { balancers: options.balancers }) });
     },
     onRoleReports: (nodeId, reports) => {

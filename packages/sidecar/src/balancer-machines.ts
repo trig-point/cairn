@@ -15,7 +15,8 @@ export function balancerMachines({ config, recordedMachine, nameFor }: Inputs): 
     // A gateway balancer is installed even while no usage source reads it; after a move the record knows where.
     const nodeId = relay?.balancers.includes(balancer) ? recordedMachine === undefined ? relay.gatewayNodeId : recordedMachine
       : balancer === "gemini" ? undefined : getProviderUsageSource(config, balancer)?.nodeId;
-    if (nodeId == null) return [];
+    if (nodeId === null) return [[balancer, {}]];
+    if (nodeId === undefined) return [];
     const machine = nameFor(nodeId);
     return [[balancer, machine === undefined ? {} : { machine }]];
   }));

@@ -802,9 +802,13 @@
       "name": "Connector uplink",
       "technology": "WebSocket server, own port",
       "description": "The port connectors dial: machine registry, fences, revocation, action replies and fenced app-agent events.",
-      "details": "Carries actions, feed and move questions. Scoped corpus search, get and list go only to the canonical host when its connector advertises section reads. Heartbeats ask participants to confirm records saved under the move lock. Connectors check while control is down. The old sidecar can restart with its move record route, and the new host confirms retries from its finished record. Changes and starts pause during a move. The pipe stores no bytes. HPKE Base mode protects against passive eavesdropping. The host can inject items or swap receiver keys. Sender authentication is deferred.",
+      "details": "Carries actions, feed, move questions and scoped corpus reads. Heartbeats ask participants to confirm records saved under the move lock. Connectors check while control is down. The old sidecar can restart with its move record route. The new host confirms retries from its finished record. A live host-record read drives confirmed gateway placement announcements. Changes and starts pause during a move. The pipe stores no bytes. HPKE Base mode protects against passive eavesdropping. The host can inject items or swap receiver keys. Sender authentication is deferred.",
       "parent": "sidecar",
       "pointers": [
+        {
+          "path": "packages/sidecar/src/fleet-model-gateway.ts",
+          "symbol": "export function createGatewayRecord("
+        },
         {
           "path": "packages/sidecar/src/move-record-route.ts",
           "symbol": "export function createMoveRecordRoute("
