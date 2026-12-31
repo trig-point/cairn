@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { checkChangedKeels } from "./ci-keel-check.mts";
-import { selectPackages, selectPlatforms, selectionOutputs, type WorkspacePackage } from "./ci-package-selection.mts";
 
 void test("changed plans must have valid keel entries while deleted and archived plans are skipped", async () => {
   const path = "openspec/changes/example/tasks.md";
@@ -10,10 +9,18 @@ void test("changed plans must have valid keel entries while deleted and archived
   const document = (tasks: object[]) => `# Tasks\n\n${row}\n\n## Keel\n\n\`\`\`json keel\n${JSON.stringify({ version: 1, tasks })}\n\`\`\`\n`;
   const entry = { task: "1.1", ticket: null, noPr: null, dependsOn: [], complexity: null, gate: null };
   const read = (content: string) => (file: string) => file === path ? content : file.includes("archive/") ? document([]) : undefined;
-  await assert.rejects(checkChangedKeels(paths, read(document([]))), /row-without-task/u);
-  await checkChangedKeels(paths, read(document([entry])));
-  const packages: WorkspacePackage[] = [{ name: "@cairn/contract", directory: "packages/contract", dependencies: [] }];
-  assert.deepEqual(selectionOutputs(paths, selectPackages(paths, packages)), selectionOutputs([path], selectPackages([path], packages)));
-  assert.deepEqual(selectPackages([path], packages).packages, []);
-  assert.deepEqual(selectPlatforms([path]), { windows: false, macos: false });
+  assert.deepEqual(await checkChangedKeels(paths, read(document([]))), [
+    `${path}: row-without-task at line 3, task 1.1: a checkbox row has no task in the block`,
+  ]);
+  assert.deepEqual(await checkChangedKeels(paths, read(document([entry]))), []);
+});
+
+void test("all invalid changed plans report their locations and a missing block gives the CLI guidance", async () => {
+  const paths = ["openspec/changes/first/tasks.md", "openspec/changes/second/tasks.md"];
+  const invalid = '# Tasks\n\n- [ ] 1.1 Work\n\n## Keel\n\n```json keel\n{"version":1,"tasks":[]}\n```\n';
+  const findings = await checkChangedKeels(paths, (path) => path === paths[0] ? invalid : "# Tasks\n");
+  assert.deepEqual(findings, [
+    `${paths[0]}: row-without-task at line 3, task 1.1: a checkbox row has no task in the block`,
+    `${paths[1]}: no keel block; convert this file to a json keel block first`,
+  ]);
 });

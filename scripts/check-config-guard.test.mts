@@ -1,6 +1,31 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { fileScanFindings, listSourcePaths, parseBaseline, scanSourceTexts, unscannedAllowlist } from "./check-config-guard.mts";
+import { fileScanFindings, listSourcePaths, parseBaseline, runConfigGuard, scanSourceTexts, unscannedAllowlist } from "./check-config-guard.mts";
+
+void test("repository checks run keel validation and the config scan for CI changes", async () => {
+  const path = "openspec/changes/example/tasks.md";
+  const row = "- [ ] 1.1 Work";
+  const entry = { task: "1.1", ticket: null, noPr: null, dependsOn: [], complexity: null, gate: null };
+  const document = (tasks: object[]) => `# Tasks\n\n${row}\n\n## Keel\n\n\`\`\`json keel\n${JSON.stringify({ version: 1, tasks })}\n\`\`\`\n`;
+  const reports: string[] = [];
+  const scanResults: string[] = [];
+  const scan = () => {
+    const result = scanSourceTexts([{ path: "fixture.txt", sourceText: "HOST=relay.example.com\n" }], false);
+    scanResults.push(...result.hits.map((hit) => hit.className));
+  };
+  const environment = { GITHUB_EVENT_NAME: "pull_request" };
+  const invalid = { readDiff: () => [path], read: () => document([]) };
+  const valid = { readDiff: () => [path], read: () => document([entry]) };
+  assert.equal(await runConfigGuard([], "fixture", environment, scan, invalid, (finding) => reports.push(finding)), true);
+  assert.deepEqual(reports, [`${path}: row-without-task at line 3, task 1.1: a checkbox row has no task in the block`]);
+  assert.deepEqual(scanResults, ["hostname"]);
+  assert.equal(await runConfigGuard([], "fixture", environment, scan, valid, (finding) => reports.push(finding)), false);
+  assert.deepEqual(scanResults, ["hostname", "hostname"]);
+  const queue = { GITHUB_EVENT_NAME: "push", GITHUB_REF: "refs/heads/mergify/merge-queue/bundle" };
+  assert.equal(await runConfigGuard([], "fixture", queue, scan, invalid, (finding) => reports.push(finding)), true);
+  assert.equal(reports.length, 2);
+  assert.deepEqual(scanResults, ["hostname", "hostname", "hostname"]);
+});
 
 const host = ["relay", "example", "com"].join(".");
 const workflow = ".github/workflows/install-windows.yml";

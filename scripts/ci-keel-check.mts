@@ -1,31 +1,49 @@
 #!/usr/bin/env node
 import { readFileSync, statSync } from "node:fs";
 import { resolve } from "node:path";
-import { changedPaths, ciBase, ciEvent, isQueuePush } from "./ci-package-selection.mts";
+import { changedPaths, ciBase, ciEvent, isQueuePush, type CiEvent } from "./ci-package-selection.mts";
 
-export async function checkChangedKeels(paths: readonly string[], read: (path: string) => string | undefined): Promise<void> {
+export async function checkChangedKeels(paths: readonly string[], read: (path: string) => string | undefined): Promise<string[]> {
   const plans = paths.filter((path) => /^openspec\/changes\/(?!archive\/)[^/]+\/tasks\.md$/u.test(path));
-  if (plans.length === 0) return;
+  if (plans.length === 0) return [];
   const { readKeel } = await import("../packages/contract/src/keel.ts");
+  const findings: string[] = [];
   for (const path of plans) {
-    const document = read(path);
+    let document: string | undefined;
+    try { document = read(path); }
+    catch (error) {
+      findings.push(`${path}: ${error instanceof Error ? error.message : String(error)}`);
+      continue;
+    }
     if (document === undefined) continue;
     const result = readKeel(document, null);
-    if (result.status !== "read") {
-      throw new Error(`${path}: keel ${result.status === "rejected" ? `${result.reason}: ${result.detail}` : result.status}`);
+    if (result.status === "unavailable") {
+      findings.push(`${path}: no keel block; convert this file to a json keel block first`);
+    } else if (result.status === "rejected") {
+      const where = [result.line === null ? "" : `line ${result.line}`, result.task === null ? "" : `task ${result.task}`].filter(Boolean).join(", ");
+      findings.push(`${path}: ${result.reason}${where === "" ? "" : ` at ${where}`}: ${result.detail}`.replace(/[\n\r\u2028\u2029\u0085\v\f]+/gu, " "));
     }
   }
+  return findings;
 }
 
-export async function checkCiKeels(root: string, environment = process.env): Promise<void> {
+export type KeelCheckIO = Readonly<{
+  readDiff?: (root: string, event: CiEvent) => string[] | null;
+  read?: (path: string) => string | undefined;
+}>;
+
+export async function checkCiKeels(root: string, environment = process.env, io: KeelCheckIO = {}): Promise<string[]> {
   const event = ciEvent(environment);
-  if (event.eventName !== "pull_request" && !isQueuePush(event)) return;
-  const base = ciBase(root, event);
-  const paths = base === undefined ? null : changedPaths(root, undefined, base);
+  if (event.eventName !== "pull_request" && !isQueuePush(event)) return [];
+  const readDiff = io.readDiff ?? ((directory: string, ciEventValue: CiEvent) => {
+    const base = ciBase(directory, ciEventValue);
+    return base === undefined ? null : changedPaths(directory, undefined, base);
+  });
+  const paths = readDiff(root, event);
   if (paths === null) throw new Error("Cannot read the CI diff for keel checks");
-  await checkChangedKeels(paths, (path) => {
+  return checkChangedKeels(paths, io.read ?? ((path) => {
     const file = resolve(root, path);
     if (statSync(file, { throwIfNoEntry: false }) === undefined) return undefined;
     return readFileSync(file, "utf8");
-  });
+  }));
 }
