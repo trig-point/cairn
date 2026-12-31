@@ -83,7 +83,7 @@ void test("a broken or incomplete bundle history posts no checks", async () => {
 
 void test("an unconfirmed status receipt rolls back the attempted head", async () => {
   for (const invalid of [null, { id: undefined }, { id: 0 }, { id: "1" }, { context: "wrong" },
-    { state: "success" }, { description: "" }, { target_url: "https://example.invalid" }]) {
+    { state: "success" }, { description: "" }, { target_url: "wrong" }]) {
     const api = checksApi((_path, status) => status?.state === "pending"
       ? Response.json(invalid === null ? null : { ...status, id: 1, ...invalid }, { status: 201 }) : undefined);
     await assert.rejects(publishBundleChecks(history, head, base, endpoint, api.request), /did not confirm/u);
