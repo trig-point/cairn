@@ -1,6 +1,6 @@
 import { NO_LAUNCHD_JOBS } from "./fake-launchd.mts";
 import { ABSENT_DOCKER } from "./fake-docker.mts";
-import { darwinPrivateTempDirectory } from "../../../../test-support/darwin-file-fixtures.mts";
+import { darwinPrivateTempDirectory, unregisterDarwinFixtureDirectory } from "../../../../test-support/darwin-file-fixtures.mts";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { lstat, mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
@@ -56,7 +56,7 @@ export async function sandbox(body: (fixture: Fixture) => Promise<void>, parent 
     await publishHostMaterials(paths, request.nodeId, { credentialText: await readFile(paths.credentialPath, "utf8"), publicKey: undefined, keyAction: "generate" }, runKeyTool);
     fixture.output.length = 0;
     await body({ ...fixture, root, paths: resolveHostInstallPaths(context.environment, request.nodeId) });
-  } finally { restore(); await rm(root, { recursive: true, force: true }); }
+  } finally { restore(); await rm(root, { recursive: true, force: true }); unregisterDarwinFixtureDirectory(root); }
 }
 
 export async function scratchHome(body: (scratch: Readonly<{ root: string; home: string; environment: NodeJS.ProcessEnv }>) => Promise<void>) {
@@ -66,7 +66,7 @@ export async function scratchHome(body: (scratch: Readonly<{ root: string; home:
     const home = join(root, "home");
     await mkdir(home);
     await body({ root, home, environment: { HOME: home, XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "state") } });
-  } finally { restore(); await rm(root, { recursive: true, force: true }); }
+  } finally { restore(); await rm(root, { recursive: true, force: true }); unregisterDarwinFixtureDirectory(root); }
 }
 
 export function uninstallContext(fixture: Fixture): UninstallContext {
