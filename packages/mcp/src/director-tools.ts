@@ -1327,7 +1327,7 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 		description: "A limit shown by a CLI is one account of a pool; this reads the whole pool. " +
 			"Returns a summary, the same as cairn usage, then the snapshot as JSON, the same as cairn usage --json: " +
 			"for Claude and Codex, each account's label and its 5-hour and weekly windows, or why a provider was not read; " +
-			"for Gemini, each Google account's 5-hour and weekly windows (read on demand, waiting up to 20 seconds, at most every 30 minutes per account) or why they were not read, and each API key's request counts since the balancer last started and its state. Includes reset news when available.",
+			"for Gemini, each Google account's 5-hour and weekly windows (read on demand, waiting up to 20 seconds, at most every 30 minutes per account) or why they were not read, and each API key's request counts since the balancer last started and its state. Includes both Muse Code windows or why they were not read, and reset news when available.",
 		annotations: {readOnlyHint: true},
 	}, () => readUsage(options));
 	registrar.registerTool("gateway_keys_read", {

@@ -31,6 +31,7 @@ import { SpawnRelay } from "./spawn-relay.ts";
 import { fleetMachines } from "./spawn-relay-fleet.ts";
 import { HostUpdateNotice } from "./host-update-notice.ts";
 import { effectiveFleetRole, LANE_PROFILE_SUBPROTOCOL, machineNameSchema, type AgentConfigHead, type PaneOccupancyActionResult, type UsageSnapshot } from "@cairn/contract/fleet";
+import { createMuseUsage } from "./connector-uplink/muse-usage.ts";
 import { createGeminiUsage } from "./connector-uplink/gemini-usage.ts";
 import { ProviderUsageReadings } from "./connector-uplink/provider-usage.ts";
 import { createGatewayAccountRefusal, createGatewayStartRefusal, createPaidKeyRefusal } from "./gateway-accounts.ts";
@@ -2450,6 +2451,36 @@ async function composeStartedSidecar(
     },
     dispatch: dispatchGeminiUsage,
   });
+  const readMuseUsage = createMuseUsage(
+    () => {
+      const relay = config.modelRelay;
+      return relay?.balancers.includes("gemini") === true && uplink?.supportsMuseUsage(relay.gatewayNodeId) === true
+        ? relay.gatewayNodeId : undefined;
+    },
+    async (nodeId, request, budgetMs) => {
+      const deadline = Deadline.after(budgetMs, monotonicNowMs);
+      const held = await gatewayPause.begin("muse-usage", budgetMs);
+      if (held === undefined) return { status: "unavailable", reason: "moving" };
+      let ended: true | undefined;
+      try {
+        if (uplink?.supportsMuseUsage(nodeId) !== true) return { status: "unavailable", reason: "not-in-gateway" };
+        const outcome = machineAuthority.dispatch(
+          nodeId,
+          { sessionKey: { nodeId, sessionId: "muse-usage" }, ownerId: "sidecar-muse-usage", epoch: 0 },
+          geminiUsageAction, request, { deadline, mutation: false, onSent: held.left },
+        );
+        if (outcome.kind === "refused") return { status: "unavailable", reason: "unreachable" };
+        const { settlement } = await outcome.settled;
+        if (settlement.cause === "reply" && settlement.outcome === "ok") ended = true;
+        if (settlement.outcome === "ok") return settlement.result;
+        diagnostics(`muse usage: action ${settlement.outcome} (${settlement.cause})`);
+        return { status: "muse-usage", muse: { status: "unavailable", reason: "failed" } };
+      } finally {
+        held.end(ended);
+      }
+    },
+    diagnostics,
+  );
   const resetNews = new ResetNews({
     ...options.resetNewsIO,
     path: `${statePath}${RESET_NEWS_SUFFIX}`,
@@ -2718,6 +2749,7 @@ async function composeStartedSidecar(
     readUsageSnapshot,
     readBalancerMachines: () => balancerMachines({ config, recordedMachine: options.announcedGateways?.machine, nameFor: machineNameFor }),
     readGeminiUsage,
+    readMuseUsage,
     readFleetHealth: createFleetHealthReader({
       hostNodeId,
       corpusNodeId: config.corpus.canonicalNodeId,

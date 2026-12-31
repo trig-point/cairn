@@ -1560,6 +1560,7 @@ export type UsageGetMessage = {
   limits?: true | undefined;
   resetNews?: true | undefined;
   museResetNews?: true | undefined;
+  museUsage?: true | undefined;
 };
 
 export type UsageSnapshotMessage = {

@@ -184,6 +184,7 @@ async function startWorld(context: TestContext, profile?: { separation?: () => P
     resetNewsIO?: NonNullable<Parameters<typeof composeSidecar>[1]>["resetNewsIO"];
     resetProvider?: "codex" | "gemini" | "musecode";
     geminiResetReading?: (includeAccountIds: boolean) => import("@cairn/contract").ProviderAccountsResult;
+    museUsage?: () => boolean;
     reviewCheckpoint?: true;
     launchRoutes?: object;
     hostAgents?: readonly Record<string, unknown>[];
@@ -353,6 +354,7 @@ async function startWorld(context: TestContext, profile?: { separation?: () => P
         ...(report?.terminalPane ? ["transcript.read"] : []),
         ...(report?.reviewCheckpoint ? ["review-round.checkpoint"] : []), ...(report?.resolvesFolders ? ["directory.resolve"] : []), ...(report?.parentSet ? ["agent.parent.set"] : [])],
       ...(report?.boundPrompt === true ? { boundPrompt: true } : {}),
+      ...(report?.museUsage?.() === true ? { museUsage: true } : {}),
       ...(report?.terminals === true ? { terminals: true } : {}),
       ...(profile?.movedFromGateway === undefined ? {} : { machineName: "gateway-box" }),
       ...(profile?.gatewayOnLane ? { resume: true, launchRoutes: { claude: { route: "configured", label: "model gateway" } } } : {}),
@@ -507,7 +509,7 @@ void test("a host naming a gateway machine secures the model-gateway folder unde
   await assert.rejects(fs.stat(gatewayFolder(processStateHome)), { code: "ENOENT" }, "the process state home is left untouched");
 });
 
-// One PowerShell session for both: the file's Windows start allowance has no room for another.
+// One PowerShell session for this group: the file's Windows start allowance has no room for another.
 void test("a gateway host's usage readings reach its starts and its sockets", (grouped) => withSharedPowerShell(async () => {
   await grouped.test("a composed host refuses a Claude start while its gateway lists no account", async (context) => {
     const world = await startWorld(context, { usage: true, gatewayOnLane: true });
@@ -586,6 +588,67 @@ void test("a gateway host's usage readings reach its starts and its sockets", (g
         providers: { claude: { status: "unavailable", reason: "disconnected", lastObservedAt: null } } }, "an unreachable pool has no fresh reading");
     }
     assert.deepEqual(await profileLane(world, { ...request, requestId: "bad\n".repeat(64) }), { type: "error", code: "unauthorized", message: "Usage access denied" });
+  });
+
+  await grouped.test("Muse usage skips unsupported connectors and holds a gateway move until the reply", async context => {
+    for (const refused of [false, true]) {
+      let supported = false;
+      const world = await startWorld(context, { usage: true, gatewayOnLane: true }, {
+        resetProvider: "gemini", museUsage: () => supported,
+        geminiResetReading: () => ({ status: "usage", accounts: { status: "read", rows: [] }, keys: { status: "read", rows: [] } }),
+        holdReply: request => request.action === "balancer.accounts" && request.payload.op === "muse-usage",
+      });
+      const lane = await openLane(world);
+      const uplink = world.sidecar.connectorUplink!;
+      const probes = () => world.actionRequests.filter(request => request.action === "balancer.accounts" && request.payload.op === "muse-usage");
+      const read = async () => {
+        const reply = await exchange(lane, { type: "usage.get", requestId: randomUUID(), version: PROVIDER_USAGE_VERSION, limits: true, museUsage: true });
+        assert.equal(reply?.type, "usage.snapshot");
+        return decodeUsageSnapshot(reply.snapshot)?.muse;
+      };
+      const pause = async () => {
+        const reply = await exchange(lane, { type: "gateway.pause.request", requestId: randomUUID() });
+        assert.equal(reply?.type, "gateway.pause.result");
+        return reply;
+      };
+      const untilReply = async <Reply,>(ask: () => Promise<Reply>, matches: (reply: Reply) => boolean) => {
+        const deadline = performance.now() + TEST_HANG_CEILING_MILLISECONDS;
+        while (performance.now() < deadline) {
+          const reply = await ask();
+          if (matches(reply)) return reply;
+        }
+        assert.fail("Muse read did not settle");
+      };
+      await waitFor(() => uplink.actionCapabilitiesFor(LANE_NODE_ID).includes("balancer.accounts"), "account capability without Muse");
+      assert.deepEqual(await read(), { status: "not-installed" });
+      assert.equal(probes().length, 0);
+      world.control.terminate();
+      supported = true;
+      const control = await world.openControl("muse-capable");
+      await waitFor(() => uplink.supportsMuseUsage(LANE_NODE_ID), "Muse capability");
+      assert.deepEqual(await read(), { status: "unavailable", reason: "reading", limitsReading: true });
+      await waitFor(() => probes().length === 1, "Muse request");
+      const environment = { XDG_STATE_HOME: world.stateHome };
+      await recordOpenMove({ role: "gateways", machine: OTHER_NODE_ID, previousMachine: LANE_NODE_ID, by: "test", how: "terminal" }, environment);
+      const waiting = await pause();
+      assert.equal(waiting.state, "waiting");
+      assert.ok(waiting.waitingOn.includes("muse-usage"));
+      control.send(serializeFrame({ type: "connector.action.reply", requestId: probes()[0]!.requestId, action: "balancer.accounts",
+        ...(refused ? { outcome: "refused", reason: { code: "budget-expired" } }
+          : { outcome: "ok", result: { status: "unavailable", reason: "container-stopped" } }) }));
+      const reason = refused ? "failed" : "container-stopped";
+      assert.deepEqual(await untilReply(read, muse => muse?.status === "unavailable" && muse.reason === reason),
+        { status: "unavailable", reason });
+      assert.equal((await pause()).waitingOn.includes("muse-usage"), refused);
+      control.terminate();
+      await waitFor(() => !uplink.supportsMuseUsage(LANE_NODE_ID), "offline gateway");
+      assert.deepEqual(await read(), { status: "not-installed" });
+      await world.openControl("muse-paused");
+      await waitFor(() => uplink.supportsMuseUsage(LANE_NODE_ID), "reconnected gateway");
+      assert.deepEqual(await untilReply(read, muse => muse?.status === "unavailable" && muse.reason === "moving"),
+        { status: "unavailable", reason: "moving" });
+      assert.equal(probes().length, 1);
+    }
   });
 }));
 
