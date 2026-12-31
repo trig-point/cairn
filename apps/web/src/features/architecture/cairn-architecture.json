@@ -191,7 +191,7 @@
       "name": "Connector",
       "technology": "Node.js, one per machine",
       "description": "Dials the sidecar, carries out its actions against the herdr on the same machine, and runs review judge rounds.",
-      "details": "The connector authenticates to the sidecar and uses Herdr to run agents, send input and resume after restart. It rejects stale writes, verifies Gemini models and closes unused restored workspaces. Windows Gemini sync reads presence locks through shared PowerShell and checks the starter record before updating Herdr. The connector checks for merged work before removing lane copies and records recovery in SQLite. It handles role, mode and model changes, transcripts, corpus access, lane starts, gateway traffic and reviews. It picks judges by usage and reports agent-config sync.",
+      "details": "The connector authenticates to the sidecar and uses Herdr to run agents, send input and resume after restart. It rejects stale writes, verifies Gemini models and closes unused restored workspaces. Windows Gemini sync reads presence locks through shared PowerShell and checks the starter record before updating Herdr. The connector checks for merged work before removing lane copies and records recovery in SQLite. It handles role, mode and model changes, transcripts, corpus access, lane starts, gateway traffic and reviews. It picks judges, reports config sync, and hosts the app-agent MCP bridge.",
       "parent": "cairn",
       "libraries": [
         "@cairn/agent-environment",
@@ -208,6 +208,10 @@
         {
           "path": "packages/connector/src/bin.ts",
           "symbol": "async function runConnector("
+        },
+        {
+          "path": "packages/connector/src/app-agent/tool-bridge.ts",
+          "symbol": "export async function startToolBridge("
         }
       ]
     },
