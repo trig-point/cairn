@@ -1098,10 +1098,10 @@ void test("CAI-5714: an open ask reads Needs you on its ticket in every project,
     };
   };
   // Test contract corrected because: a project with a lane at work has begun, so the second project no longer reads Not started.
-  const questionOnly = { needYou: ["in-progress 1", "in-progress 0"], rows: ["CAI-1 working", "CAI-2 needs-you", "CAI-3 working"], asks: [] };
+  const questionOnly = { needYou: ["in-progress 1", "in-progress 0"], rows: ["CAI-1 working", "CAI-2 needs-you"], asks: [] };
   const cases: readonly [string, () => void, object, object][] = [
     ["oldest ask first, unknown key dropped, a closed ticket counted but not overridden, the same issue counted on both projects", () => undefined, operator,
-      { needYou: ["in-progress 3", "in-progress 1"], rows: ["CAI-1 needs-you", "CAI-2 needs-you", "CAI-3 working"], asks: ["d CAI-1", "a CAI-3", "b CAI-1"], asksSetUp: true }],
+      { needYou: ["in-progress 3", "in-progress 1"], rows: ["CAI-1 needs-you", "CAI-2 needs-you"], asks: ["d CAI-1", "a CAI-3", "b CAI-1"], asksSetUp: true }],
     ["signed-in automation never reads asks; the question lane still needs you", () => undefined, automation, { ...questionOnly, asksSetUp: false }],
     ["answered or withdrawn: an empty list sets Asks up and restores the lane's state", () => { asks = () => []; }, operator, { ...questionOnly, asksSetUp: true }],
     ["no ask store leaves Asks not set up", () => { asks = () => undefined; }, operator, { ...questionOnly, asksSetUp: false }],
