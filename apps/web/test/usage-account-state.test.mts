@@ -1233,6 +1233,31 @@ void test("the Usage page shows unread reset news, and nothing extra when it is 
   }
 });
 
+void test("the Usage page shows reset news beside a status line", async () => {
+  const browser = await chromium.launch();
+  const unconfigured = { claude: { status: "unconfigured" }, codex: { status: "unconfigured" } } as const;
+  try {
+    const cases: Array<readonly [string, UsageReading, string, string]> = [
+      ["no balancers", { kind: "ready", providers: unconfigured, balancers: {},
+        resetNews: { si: "read", when: "read", announced: ["codex"] } }, "No shared accounts in use", "Codex reset announced"],
+      ["balancers unknown", { kind: "ready", providers: unconfigured,
+        resetNews: { si: "unread", when: "unread", announced: [] } }, "Usage unavailable", "Reset news not read"],
+    ];
+    for (const [label, usage, status, headline] of cases) {
+      const shown = await shownUsagePage(browser, usage);
+      assert.ok(shown.text.includes(status), label);
+      assert.ok(shown.text.includes(headline), label);
+      assert.deepEqual(shown.links, usagePageResetLinks, label);
+    }
+    const quiet = await shownUsagePage(browser, { kind: "ready", providers: unconfigured, balancers: {},
+      resetNews: { si: "read", when: "read", announced: [] } });
+    assert.ok(quiet.text.includes("No shared accounts in use"), "quiet");
+    assert.deepEqual(quiet.links, [], "quiet");
+  } finally {
+    await browser.close();
+  }
+});
+
 void test("provider key refusal reports when the device key was saved first", async () => {
   const [module] = await loadWebSsrModules(["/src/features/settings/providers/GeminiKeys.tsx"]);
   const notice = (module as { providerKeyNotice: typeof providerKeyNotice }).providerKeyNotice;

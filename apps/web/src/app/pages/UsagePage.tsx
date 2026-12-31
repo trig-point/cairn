@@ -43,17 +43,13 @@ export function UsagePage(): React.JSX.Element {
         <header className="border-b border-border pb-4">
           <h1 className="m-0 text-step-3 font-semibold tracking-tight">Usage</h1>
         </header>
-        {status !== undefined ? <p role="status" className="m-0 text-ink-2">{status}</p> : (
-          <>
-            <ResetNewsNotice news={resetNews} />
-            {installed.map((balancer) => (
-              <section key={balancer} className="grid min-w-0 gap-3" aria-label={headings[balancer]}>
-                <h2 className="m-0 text-step-1 font-semibold">{headings[balancer]}</h2>
-                <BalancerLink balancer={balancer} balancers={balancers} />
-              </section>
-            ))}
-          </>
-        )}
+        <ResetNewsNotice news={resetNews} />
+        {status !== undefined ? <p role="status" className="m-0 text-ink-2">{status}</p> : installed.map((balancer) => (
+          <section key={balancer} className="grid min-w-0 gap-3" aria-label={headings[balancer]}>
+            <h2 className="m-0 text-step-1 font-semibold">{headings[balancer]}</h2>
+            <BalancerLink balancer={balancer} balancers={balancers} />
+          </section>
+        ))}
       </div>
     )} />
   );

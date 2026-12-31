@@ -39,6 +39,13 @@ function expireProvider(provider: UsageProviderState): UsageProviderState {
     : provider;
 }
 
+function sameResetNews(first: ResetNewsStatus | undefined, second: ResetNewsStatus | undefined): boolean {
+  return first === second
+    || (first !== undefined && second !== undefined && first.si === second.si && first.when === second.when
+      && first.announced.length === second.announced.length
+      && first.announced.every((provider, index) => provider === second.announced[index]));
+}
+
 function frameFits(text: string): boolean {
   return text.length <= MAX_USAGE_REPLY_BYTES && encoder.encode(text).byteLength <= MAX_USAGE_REPLY_BYTES;
 }
@@ -116,7 +123,7 @@ export function createUsageReader(send: (text: string) => boolean, now = () => D
       failRead();
     }
     const requestId = createClientRequestId(requestPrefix);
-    const request: UsageGetMessage = { type: "usage.get", requestId, version: PROVIDER_USAGE_VERSION };
+    const request: UsageGetMessage = { type: "usage.get", requestId, version: PROVIDER_USAGE_VERSION, resetNews: true, museResetNews: true };
     const timer = setTimeout(() => timeOutRequest(requestId), USAGE_REQUEST_DEADLINE_MS);
     pending = { requestId, startedAt, timer };
     try {
@@ -139,6 +146,8 @@ export function createUsageReader(send: (text: string) => boolean, now = () => D
       expire();
       if (reading.kind !== "ready") {
         publish(ready({ claude: expireProvider(providers.claude), codex: expireProvider(providers.codex) }, balancers, snapshot.resetNews));
+      } else if (!sameResetNews(reading.resetNews, snapshot.resetNews)) {
+        publish(ready(reading.providers, reading.balancers, snapshot.resetNews));
       }
       return;
     }

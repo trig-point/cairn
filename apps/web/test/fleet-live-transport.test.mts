@@ -615,7 +615,7 @@ const noSources: UsageSnapshot["providers"] = {
 
 function usageReply(harness: FleetHelloHarness, nextFreshnessInMs: number | null, resetNews?: ResetNewsStatus): string {
   const request = JSON.parse(harness.sentPayloads.at(-1)!) as { type: string; requestId: string; version: number };
-  assert.deepEqual(request, { type: "usage.get", requestId: request.requestId, version: 2 });
+  assert.deepEqual(request, { type: "usage.get", requestId: request.requestId, version: 2, resetNews: true, museResetNews: true });
   assert.match(request.requestId, /^web-usage-/u);
   const snapshot: UsageSnapshot = {
     version: 2, evaluatedAt: usageObservedAt, nextFreshnessInMs,
@@ -754,6 +754,48 @@ void test("an already-expired snapshot still carries its reset news", (context) 
   assert.deepEqual(usage.read(), { kind: "ready", providers: {
     claude: { status: "unavailable", reason: "stale", lastObservedAt: usageObservedAt }, codex: noSources.codex,
   }, resetNews });
+  release();
+});
+
+void test("an already-expired refresh applies the new reset news to a ready reading", (context) => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  let now = 0;
+  const harness = createFleetHelloHarness(() => now);
+  openFleetHello(harness);
+  acknowledgeFleetHello(harness);
+  const { usage, callbacks } = harness.bridge;
+  const release = usage.activate();
+  const announced: ResetNewsStatus = { si: "read", when: "read", announced: ["codex"] };
+  const updated: ResetNewsStatus = { si: "unread", when: "read", announced: ["gemini"] };
+  callbacks.onMessage({ data: usageReply(harness, 60_000, announced) } as MessageEvent);
+  const first = usage.read();
+  assert.ok(first.kind === "ready");
+  assert.deepEqual(first.resetNews, announced);
+
+  now = 1_000;
+  usage.refresh();
+  const updatedReply = usageReply(harness, 20, updated);
+  now = 2_000;
+  callbacks.onMessage({ data: updatedReply } as MessageEvent);
+  const afterUpdate = usage.read();
+  assert.ok(afterUpdate.kind === "ready");
+  assert.deepEqual(afterUpdate.resetNews, updated);
+  assert.equal(afterUpdate.providers.claude.status, "fresh");
+
+  usage.refresh();
+  const sameReply = usageReply(harness, 20, updated);
+  now = 3_000;
+  callbacks.onMessage({ data: sameReply } as MessageEvent);
+  assert.equal(usage.read(), afterUpdate);
+
+  usage.refresh();
+  const clearedReply = usageReply(harness, 20);
+  now = 4_000;
+  callbacks.onMessage({ data: clearedReply } as MessageEvent);
+  const cleared = usage.read();
+  assert.ok(cleared.kind === "ready");
+  assert.equal("resetNews" in cleared, false);
+  assert.equal(cleared.providers.claude.status, "fresh");
   release();
 });
 

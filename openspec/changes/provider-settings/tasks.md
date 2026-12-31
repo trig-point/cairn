@@ -512,7 +512,7 @@ A paid key is used only when somebody asks for it and is never a silent fallback
 
 - [ ] 12.22 Cairn checks every hour for free limit resets of Codex, Gemini, Claude and Muse and says when one is announced, has landed or must be clicked (CAI-7937)
 
-- [x] 12.23 The Usage page shows an announced Codex limit reset, with a link to the reset tracker (CAI-7938)
+- [ ] 12.23 The Usage page shows an announced Codex limit reset, with a link to the reset tracker (CAI-7938)
 
 - [ ] 12.24 Cairn's reset news checks a reported reset against the install's own Codex and Gemini accounts, and covers Muse when a Muse account exists (CAI-7943)
 
