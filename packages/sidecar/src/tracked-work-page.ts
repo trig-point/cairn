@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { GITHUB_HOST } from "@cairn/contract/config";
 import { DEFAULT_NEGLECT_DAYS } from "@cairn/contract/config-values";
 import { earlierTasks, planKeelTasks, splitWaves } from "@cairn/contract/keel";
-import { CLASS_CHANGES_SHOWN, isClosedUnmerged, KEEL_NOT_FOUND, KEEL_WAITS_FOR_MAX, pullRequestReview, scopeKey, type DerivePolicy, type DerivedResult, type EvidenceRole, type ExternalRef, type KeelNote, type KeelSource, type Observation, type StoredSnapshot, type TrackedActor, type TrackedItem, type WorkflowCategory } from "@cairn/contract/tracked-work";
+import { CLASS_CHANGES_SHOWN, isClosedUnmerged, KEEL_NOT_FOUND, KEEL_WAITS_FOR_MAX, postMergeStatusNames, pullRequestReview, REPOSITORY_WORKFLOW_PATH, scopeKey, type DerivePolicy, type DerivedResult, type EvidenceRole, type ExternalRef, type KeelNote, type KeelSource, type Observation, type StoredSnapshot, type TrackedActor, type TrackedItem, type WorkflowCategory } from "@cairn/contract/tracked-work";
 import {
   deriveSourceStatuses,
   failedSourceReads,
@@ -765,16 +765,33 @@ type Selection = Readonly<{
 }>;
 type Selected = Selection & Readonly<{ derived: Derived; blockerState: BlockerState; readAt: number; keelCheck: readonly KeelNote[]; failedReads: Pick<ProjectDetail, "failedReads">; ready: Pick<ProjectDetail, "readyTickets">; next: Pick<ProjectDetail, "nextStep" | "noNextStep">; namedElsewhere: ReadonlySet<IssueKey> }>;
 
+function workflowFailureText(failure: string): string {
+  switch (failure) {
+    case "workflow-multiple-repositories": return `${REPOSITORY_WORKFLOW_PATH}: pull requests in several repositories`;
+    case "workflow-not-json": return `${REPOSITORY_WORKFLOW_PATH} not read: not valid JSON`;
+    case "workflow-invalid": return `${REPOSITORY_WORKFLOW_PATH} not read: invalid settings or version`;
+    case "workflow-unreadable": return `${REPOSITORY_WORKFLOW_PATH} not read: file is unreadable`;
+    case "repository-mismatch": return `${REPOSITORY_WORKFLOW_PATH} not read: repository did not match`;
+    case "forbidden": return `${REPOSITORY_WORKFLOW_PATH} not read: no access on GitHub`;
+    case "rate-limited":
+    case "rate-limited-sent": return `${REPOSITORY_WORKFLOW_PATH} not read: GitHub rate limit`;
+    default: return `${REPOSITORY_WORKFLOW_PATH} not read`;
+  }
+}
+
 function postMergeForProject(item: TrackedItem, evidence: ItemEvidence): ProjectDetail["workflow"] {
   const repository = keelSourceOf(item, newestConfirmed(evidence.project))?.repository;
   const workflow = repository === undefined ? evidence.workflow?.[0] : evidence.workflow?.find((row) => row.scope.repository?.toLowerCase() === repository.toLowerCase());
   if (workflow === undefined || (workflow.latest.outcome !== "failed" && workflow.confirmed?.outcome !== "read")) return undefined;
-  const statuses = workflow.confirmed?.snapshot?.postMerge?.statuses ?? [];
+  const postMerge = workflow.confirmed?.snapshot?.postMerge;
+  const statuses = postMerge?.statuses ?? [];
+  const declared = postMerge === undefined ? [] : postMergeStatusNames(postMerge);
   const teams = evidence.workflowTeams?.[0];
-  const missing = teams?.confirmed?.snapshot === undefined ? [] : statuses.filter((name) => !teams.confirmed!.snapshot!.teams.some((team) => team.states.includes(name)));
-  const problems = [workflow.latest.failure, statuses.length > 0 && teams?.confirmed?.outcome !== "read" ? "Team statuses not read" : null,
-    statuses.length > 0 ? teams?.latest.failure : null, missing.length > 0 ? `Unknown team statuses: ${missing.join(", ")}` : null].filter((problem): problem is string => problem !== null && problem !== undefined);
-  return { statuses, problem: problems.length > 0 ? problems.join("; ").slice(0, 1000) : null };
+  const missing = teams?.confirmed?.snapshot === undefined ? [] : declared.filter((name) => !teams.confirmed!.snapshot!.teams.some((team) => team.states.includes(name)));
+  const problems = [workflow.latest.failure === null ? null : workflowFailureText(workflow.latest.failure),
+    declared.length > 0 && (teams?.confirmed?.outcome !== "read" || teams.latest.outcome === "failed") ? `${REPOSITORY_WORKFLOW_PATH}: team statuses not read` : null,
+    ...missing.map((name) => `${REPOSITORY_WORKFLOW_PATH}: no status ${JSON.stringify(name)} in the team`)].filter((problem): problem is string => problem !== null);
+  return { statuses, problems };
 }
 
 /** Indexes the link and merge rows once, so each member's delivery is a lookup rather than a scan. */

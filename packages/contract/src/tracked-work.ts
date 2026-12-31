@@ -11,13 +11,16 @@ export const REPOSITORY_WORKFLOW_PATH = ".cairn/workflow.json";
 export const repositoryWorkflowSchema = zod.object({
   version: zod.literal(1),
   postMerge: zod.object({
-    statuses: zod.array(label(200)),
+    statuses: zod.array(label(200)).optional(),
     onMerge: label(200),
-    onDeploy: label(200),
-    onVerify: label(200),
+    onDeploy: label(200).optional(),
+    onVerify: label(200).optional(),
   }).strict().optional(),
 });
 export type RepositoryWorkflow = zod.output<typeof repositoryWorkflowSchema>;
+export const postMergeStatusNames = (postMerge: NonNullable<RepositoryWorkflow["postMerge"]>): string[] =>
+  [...new Set([...postMerge.statuses ?? [], postMerge.onMerge, ...postMerge.onDeploy === undefined ? [] : [postMerge.onDeploy],
+    ...postMerge.onVerify === undefined ? [] : [postMerge.onVerify]])];
 
 /** An opaque source ref; the connection names the configured account, so equal external IDs on two connections differ. */
 export const externalRefSchema = zod.object({ connectionId: label(200), externalId: label(500) }).strict();

@@ -2446,7 +2446,7 @@ void test("workflow refresh keeps its confirmed file when the next file is inval
     Object.assign(response.data.repository, { defaultRevision: { oid: "a".repeat(40) }, workflow: blob(text) });
     return Response.json(response);
   };
-  Object.assign(run.driver, { readWorkflowTeams: () => Promise.resolve({ outcome: "read", snapshot: { teams: [{ id: "team", name: "Team", states: ["Awaiting deploy"] }] },
+  Object.assign(run.driver, { readWorkflowTeams: () => Promise.resolve({ outcome: "read", snapshot: { teams: [{ id: "team", name: "Team", states: ["Awaiting deploy", "Done"] }] },
     readAt: NOW.toISOString(), sourceChangedAt: null }) });
   run.keel.reply = () => reply(JSON.stringify(workflow));
   await run.poll(0);
@@ -2456,7 +2456,23 @@ void test("workflow refresh keeps its confirmed file when the next file is inval
   assert.equal(storedWorkflow.latest.failure, "workflow-not-json");
   assert.deepEqual(storedWorkflow.confirmed?.snapshot, workflow);
   const { selection } = run.page();
-  assert.deepEqual(selection.kind === "project" && selection.detail.workflow, { statuses: ["Awaiting deploy"], problem: "workflow-not-json" });
+  assert.deepEqual(selection.kind === "project" && selection.detail.workflow, { statuses: ["Awaiting deploy"], problems: [".cairn/workflow.json not read: not valid JSON"] });
+});
+
+void test("a merge-only workflow checks its transition against project teams", async () => {
+  const run = mergeSetup({ keelSource: KEEL_SOURCE });
+  const response = keelReply(blob()) as { data: { repository: Record<string, unknown> } };
+  Object.assign(response.data.repository, { defaultRevision: { oid: "a".repeat(40) }, workflow: blob('{"version":1,"postMerge":{"onMerge":"Done"}}') });
+  run.keel.reply = () => Response.json(response);
+  let reads = 0;
+  Object.assign(run.driver, { readWorkflowTeams: () => {
+    reads += 1;
+    return Promise.resolve({ outcome: "read", snapshot: { teams: [{ id: "team", name: "Team", states: [] }] }, readAt: NOW.toISOString(), sourceChangedAt: null });
+  } });
+  await run.poll(0);
+  assert.equal(reads, 1);
+  const { selection } = run.page();
+  assert.deepEqual(selection.kind === "project" ? selection.detail.workflow?.problems : null, ['.cairn/workflow.json: no status "Done" in the team']);
 });
 
 void test("a project without a plan uses its known repository and reports multiple repositories", async () => {
@@ -2471,7 +2487,7 @@ void test("a project without a plan uses its known repository and reports multip
   const problem = stored(run.store.readObservation(projectRef(), { role: "workflow", repository: null }));
   assert.equal(problem.latest.failure, "workflow-multiple-repositories");
   const { selection } = run.page();
-  assert.equal(selection.kind === "project" ? selection.detail.workflow?.problem : null, "workflow-multiple-repositories");
+  assert.deepEqual(selection.kind === "project" ? selection.detail.workflow?.problems : null, [".cairn/workflow.json: pull requests in several repositories"]);
 });
 
 /** A plan whose first task names a ticket no tracked project holds, and whose second waits for it. */

@@ -1151,7 +1151,7 @@ export class TrackedWorkRefresher {
     const repository = keelSourceOf(item, "confirmed" in project ? project.confirmed : null)?.repository;
     const reads = this.#store.listObservations("workflow", item.projectRef);
     const workflow = repository === undefined ? reads[0] : reads.find((row) => row.scope.repository?.toLowerCase() === repository.toLowerCase());
-    if (workflow?.confirmed?.outcome !== "read" || !workflow.confirmed.snapshot.postMerge?.statuses.length || signal.aborted) return;
+    if (workflow?.confirmed?.outcome !== "read" || workflow.confirmed.snapshot.postMerge === undefined || signal.aborted) return;
     const begun = this.#begin(item.projectRef, { role: "workflow-teams" }, this.#now().toISOString(), item.itemId);
     if (begun.kind !== "begun") return;
     const result = driver.readWorkflowTeams === undefined ? { outcome: "failed" as const, failure: "workflow-teams-unavailable", readAt: this.#now().toISOString() }

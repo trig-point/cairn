@@ -74,19 +74,33 @@ void test("project workflow preserves status order and checks every project team
   const workflow = { version: 1 as const, postMerge: { statuses: ["Awaiting deploy", "Awaiting proof"], onMerge: "Awaiting deploy", onDeploy: "Awaiting proof", onVerify: "Done" } };
   const reads = { ...evidence([]), workflow: [row({ role: "workflow", repository: "example/project" }, workflow)],
     workflowTeams: [row({ role: "workflow-teams" }, { teams: [{ id: "team-one", name: "One", states: ["Awaiting deploy"] },
-      { id: "team-two", name: "Two", states: ["Awaiting proof"] }] })] };
-  assert.deepEqual(detail(page([{ item: item("one"), evidence: reads }])).workflow, { statuses: workflow.postMerge.statuses, problem: null });
-  const missing = { ...reads, workflowTeams: [row({ role: "workflow-teams" }, { teams: [{ id: "team-one", name: "One", states: ["Awaiting deploy"] }] })] };
+      { id: "team-two", name: "Two", states: ["Awaiting proof", "Done"] }] })] };
+  assert.deepEqual(detail(page([{ item: item("one"), evidence: reads }])).workflow, { statuses: workflow.postMerge.statuses, problems: [] });
+  const missing = { ...reads, workflowTeams: [row({ role: "workflow-teams" }, { teams: [{ id: "team-one", name: "One", states: ["Awaiting deploy", "Done"] }] })] };
   assert.deepEqual(detail(page([{ item: item("one"), evidence: missing }])).workflow,
-    { statuses: workflow.postMerge.statuses, problem: "Unknown team statuses: Awaiting proof" });
+    { statuses: workflow.postMerge.statuses, problems: ['.cairn/workflow.json: no status "Awaiting proof" in the team'] });
+});
+
+void test("workflow checks each transition status across all project teams", () => {
+  const workflow = { version: 1 as const, postMerge: { statuses: ["Waiting"], onMerge: "Merged", onDeploy: "Deployed", onVerify: "Done" } };
+  const reads = { ...evidence([]), workflow: [row({ role: "workflow", repository: "example/project" }, workflow)],
+    workflowTeams: [row({ role: "workflow-teams" }, { teams: [{ id: "one", name: "One", states: ["Waiting", "Merged"] },
+      { id: "two", name: "Two", states: ["Deployed", "Done"] }] })] };
+  assert.deepEqual(detail(page([{ item: item("one"), evidence: reads }])).workflow?.problems, []);
+  const missing = { ...reads, workflowTeams: [row({ role: "workflow-teams" }, { teams: [{ id: "one", name: "One", states: ["Waiting"] }] })] };
+  assert.deepEqual(detail(page([{ item: item("one"), evidence: missing }])).workflow?.problems,
+    ['.cairn/workflow.json: no status "Merged" in the team', '.cairn/workflow.json: no status "Deployed" in the team', '.cairn/workflow.json: no status "Done" in the team']);
+  const statuses = [...Array(12).keys()].map((index) => `Waiting ${index} ${"x".repeat(100)}`);
+  const many = { ...missing, workflow: [row({ role: "workflow", repository: "example/project" }, { version: 1, postMerge: { statuses, onMerge: "Merged" } })] };
+  assert.equal(detail(page([{ item: item("one"), evidence: many }])).workflow?.problems.length, statuses.length + 1);
 });
 
 void test("a failed workflow read reports its problem while retaining the confirmed file", () => {
   const workflow = { version: 1 as const, postMerge: { statuses: ["Awaiting deploy"], onMerge: "Awaiting deploy", onDeploy: "Done", onVerify: "Done" } };
   const prior = row({ role: "workflow", repository: "example/project" }, workflow);
   const failed = { ...prior, latest: { ...prior.latest, outcome: "failed" as const, failure: "workflow-invalid" } };
-  const reads = { ...evidence([]), workflow: [failed], workflowTeams: [row({ role: "workflow-teams" }, { teams: [{ id: "team", name: "Team", states: ["Awaiting deploy"] }] })] };
-  assert.deepEqual(detail(page([{ item: item("one"), evidence: reads }])).workflow, { statuses: ["Awaiting deploy"], problem: "workflow-invalid" });
+  const reads = { ...evidence([]), workflow: [failed], workflowTeams: [row({ role: "workflow-teams" }, { teams: [{ id: "team", name: "Team", states: ["Awaiting deploy", "Done"] }] })] };
+  assert.deepEqual(detail(page([{ item: item("one"), evidence: reads }])).workflow, { statuses: ["Awaiting deploy"], problems: [".cairn/workflow.json not read: invalid settings or version"] });
   assert.equal(detail(page([{ item: item("one"), evidence: { ...reads, workflow: [row({ role: "workflow", repository: "example/project" }, "absent")] } }])).workflow, undefined);
 });
 
@@ -95,8 +109,22 @@ void test("a workflow failure stays on its project", () => {
   const first = { item: item("first"), evidence: { ...evidence([]), workflow: [{ ...failed, latest: { ...failed.latest, outcome: "failed" as const, failure: "workflow-invalid" } }] } };
   const second = { item: item("second"), evidence: evidence([]) };
   const request = { ...ALL, project: "second" };
-  assert.equal(detail(page([first, second])).workflow?.problem, "workflow-invalid");
+  assert.deepEqual(detail(page([first, second])).workflow?.problems, [".cairn/workflow.json not read: invalid settings or version"]);
   assert.equal(detail(page([first, second], request)).workflow, undefined);
+});
+
+void test("workflow read problems use plain words", () => {
+  const prior = row({ role: "workflow", repository: "example/project" }, "absent");
+  const failures = [["workflow-not-json", ".cairn/workflow.json not read: not valid JSON"],
+    ["workflow-invalid", ".cairn/workflow.json not read: invalid settings or version"],
+    ["workflow-multiple-repositories", ".cairn/workflow.json: pull requests in several repositories"],
+    ["forbidden", ".cairn/workflow.json not read: no access on GitHub"],
+    ["rate-limited", ".cairn/workflow.json not read: GitHub rate limit"],
+    ["other-error", ".cairn/workflow.json not read"]] as const;
+  for (const [failure, expected] of failures) {
+    const read = { ...prior, latest: { ...prior.latest, outcome: "failed" as const, failure } };
+    assert.deepEqual(detail(page([{ item: item("one"), evidence: { ...evidence([]), workflow: [read] } }])).workflow?.problems, [expected]);
+  }
 });
 /** The page as the host builds it for the first project: with the judge's own causes of doubt. */
 const judgedPage = (items: readonly Readonly<{ item: TrackedItem; evidence: ItemEvidence }>[], outside: OutsideEntries = new Map()): TrackedWorkPage => {

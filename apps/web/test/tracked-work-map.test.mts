@@ -84,9 +84,10 @@ void test("CAI-6641: the header shows one line for each owner without access, ap
 });
 
 void test("the project view lists its workflow read problem", () => {
-  const notes = projectNoteLines({ ...detail, workflow: { statuses: [], problem: "workflow-invalid" } }, null);
-  assert.ok(notes.failedReads.includes("Workflow: workflow-invalid"));
-  assert.equal(projectNoteLines({ ...detail, workflow: { statuses: [], problem: null } }, null).failedReads.includes("Workflow: workflow-invalid"), false);
+  const problem = ".cairn/workflow.json not read: not valid JSON";
+  const notes = projectNoteLines({ ...detail, workflow: { statuses: [], problems: [problem] } }, null);
+  assert.ok(notes.failedReads.includes(problem));
+  assert.equal(projectNoteLines({ ...detail, workflow: { statuses: [], problems: [] } }, null).failedReads.includes(problem), false);
 });
 
 void test("the header names only the recorded parts of who added the project and who set its orchestrator", () => {

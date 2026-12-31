@@ -20,10 +20,19 @@ void test("Repository workflow accepts ordered post-merge states and ignores oth
   assert.deepEqual(repositoryWorkflowSchema.parse({ version: 1 }), { version: 1 });
 });
 
+void test("Repository workflow accepts a merge-only transition", () => {
+  assert.deepEqual(repositoryWorkflowSchema.safeParse({ version: 1, postMerge: { onMerge: "Done" } }).success, true);
+  assert.deepEqual(repositoryWorkflowSchema.parse({ version: 1, postMerge: { statuses: [], onMerge: "Done" } }),
+    { version: 1, postMerge: { statuses: [], onMerge: "Done" } });
+  assert.equal(repositoryWorkflowSchema.safeParse({ version: 1, postMerge: { onMerge: "Done", onDeploy: "Done" } }).success, true);
+  assert.equal(repositoryWorkflowSchema.safeParse({ version: 1, postMerge: { onMerge: "Done", onVerify: "Done" } }).success, true);
+});
+
 void test("Repository workflow rejects wrong versions and malformed post-merge settings", () => {
   const postMerge = { statuses: ["Awaiting deploy"], onMerge: "Awaiting deploy", onDeploy: "Done", onVerify: "Done" };
   for (const value of [{ version: 2, postMerge }, { version: 1, postMerge: { ...postMerge, unknown: true } },
-    { version: 1, postMerge: { ...postMerge, statuses: [""] } }, { version: 1, postMerge: { ...postMerge, onMerge: 4 } }]) {
+    { version: 1, postMerge: { ...postMerge, statuses: [""] } }, { version: 1, postMerge: { ...postMerge, onMerge: 4 } },
+    { version: 1, postMerge: { ...postMerge, onDeploy: null } }, { version: 1, postMerge: { ...postMerge, onVerify: "" } }]) {
     assert.equal(repositoryWorkflowSchema.safeParse(value).success, false);
   }
 });
