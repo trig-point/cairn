@@ -12,7 +12,7 @@ import { readVerifiedKeptGateways } from "../src/kept-gateways.ts";
 import { finishKeptGateway, planKeptGatewayRestore, restoreKeptGateway } from "../src/kept-gateway-restore.ts";
 import { receiptLocation, receiptSite } from "../src/install-receipt-writes.ts";
 import { writeInstallRecord } from "../src/host-install-record.ts";
-import type { InstallRecord } from "../src/install-shared-types.ts";
+import type { HostInstallContext, InstallRecord } from "../src/install-shared-types.ts";
 import { ABSENT_DOCKER } from "./support/fake-docker.mts";
 import { fakeContainerId, IMAGE_ID, keptFolder, keptHost, put as writeFixture, sandbox as oldInstall, scratchHome, uninstallContext, changeRecord } from "./support/uninstall-fixture.mts";
 import { linkDirectory } from "../../../test-support/symlink.mts";
@@ -500,15 +500,18 @@ await withSharedPowerShell(async () => {
     const { signal } = new AbortController();
     const setupContext = { ...context, answers, keptGatewayDigest: digest };
     await cases.test("swept config still needs its publisher config", async () => {
+      const servicePrefix = installation.host?.servicePrefix;
+      assert.ok(servicePrefix);
+      const configContext = { ...installation, servicePrefix, keptGatewayDigest: digest } satisfies HostInstallContext;
       const publisher = await readFile(paths.publisherConfigPath, "utf8");
       await rm(paths.publisherConfigPath);
       try {
-        assert.deepEqual(await checkSetupHostConfig(request, setupContext, signal), { state: "absent" });
+        assert.deepEqual(await checkSetupHostConfig(request, configContext, signal), { state: "absent" });
         await writeFixture(paths.publisherConfigPath, "{}");
-        assert.deepEqual(await checkSetupHostConfig(request, setupContext, signal), { state: "absent" });
+        assert.deepEqual(await checkSetupHostConfig(request, configContext, signal), { state: "absent" });
       }
       finally { await writeFixture(paths.publisherConfigPath, publisher); }
-      assert.deepEqual(await checkSetupHostConfig(request, setupContext, signal), { state: "done-and-ours" });
+      assert.deepEqual(await checkSetupHostConfig(request, configContext, signal), { state: "done-and-ours" });
     });
     await cases.test("install compares the kept digest supplied by setup", async () => {
       const changed = await runInstall(flagFree, { ...installation, keptGatewayDigest: null });
