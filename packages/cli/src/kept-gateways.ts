@@ -21,7 +21,6 @@ import { quoted, removalCommand } from "./uninstall-state.ts";
 import { findRecordedContainer } from "./uninstall-docker.ts";
 import { keptWslDockerCommand, keptWslRemoval, keepWslHolder, validKeptWslTask, type KeptWslRuntime, type KeptWslTask } from "./uninstall-wsl-holder.ts";
 import { inspectKeptGatewayObjects, validKeptImageId, type KeptContainer, type KeptManifest } from "./kept-gateway-inspection.ts";
-export type { KeptManifest } from "./kept-gateway-inspection.ts";
 
 // Stays through the product's rename: a fresh install under other names finds it.
 const KEPT_GATEWAYS_FOLDER = ".kept-model-gateways";
