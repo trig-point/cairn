@@ -17,7 +17,7 @@ import { activateReviewAdmission, verifyReviewAdmissionCutover } from "../src/re
 import { parseApproachOptions } from "../src/review-panel/approach.ts";
 import { superviseReviewCalibration } from "../src/review-panel/calibration-supervisor.ts";
 import { calibrationPanelIdentity, joinAloneSeats, launchSeat, missingCredentialHandoff, panelSeatGate, requestFingerprint, runCalibrationPanel, runReviewPanelCommand } from "../src/review-panel/command.ts";
-import { parseReviewPanelOptions } from "../src/review-panel/options.ts";
+import { parseReviewPanelOptions, REVIEW_PANEL_USAGE } from "../src/review-panel/options.ts";
 import { seatNotSetUp } from "@cairn/connector/review-seat-login";
 import { runShipReviewCommand } from "../src/review-panel/ship-review.ts";
 import { STANDARD_REVIEW_BRIEF } from "../src/review-panel/standard-brief.ts";
@@ -276,6 +276,40 @@ void test("minimax-m3.1-flash is omitted from default options and selectable wit
   const included = parseReviewPanelOptions([...args, "--include", "minimax-m3.1-flash"]);
   if (included === "help") assert.fail("Expected review options");
   assert.deepEqual(included.seats.map(seat => seat.id), ["minimax-m3.1-flash-gw"]);
+});
+
+void test("the help text shows Windows gateway seats need --include and names the CLI-only pin", async () => {
+  const printed: string[] = [];
+  assert.equal(await runReviewPanelCommand(["--help"], line => printed.push(line)), 0);
+  const help = printed.join("\n");
+  assert.equal(help, REVIEW_PANEL_USAGE);
+  assert.ok(help.includes("cairn-review-credential-owner --gateway [--google <approved-google-base-url>] -- cairn review-panel ..."));
+  assert.ok(help.includes("cairn-review-credential-owner.cmd --gateway [--google <approved-google-base-url>] -- <absolute-path-to-cairn.mjs> review-panel --include <seat-ids> ..."));
+  assert.ok(help.includes("default seats are CLI-only (plus any unpaused direct seat)"));
+  assert.ok(help.includes("with --include listing every seat you want (since --include replaces defaults)"));
+  assert.ok(help.includes("To pin a Windows CLI-only round without the gateway, pass --include codex-gpt-6.2-sol,sonnet,conventions,neon-agy with --timeout-ms up to 7200000"));
+  assert.ok(!help.includes("GLM-5.4"));
+  const args = ["--prompt-file", "focus.md", "--request-id", "help-seat-check"];
+  for (const seat of ["glm-5.4", "glm-5.3", "qwen3.8", "deepseek-v4.1-flash-1214", "kimi-k3.1-pro", "minimax-m3.1-flash", "ember1"]) {
+    assert.ok(help.includes(seat), `help names gateway seat ${seat}`);
+    const parsed = parseReviewPanelOptions([...args, "--include", seat]);
+    assert.ok(parsed !== "help", seat);
+    assert.equal(parsed.seats.length, 1, seat);
+  }
+  const advertised = /gateway seats \(([^)]*)\)/u.exec(help)?.[1];
+  assert.ok(advertised !== undefined, "help names the gateway seat list");
+  const advertisedTokens = advertised.split(/[,\s/]+/u).filter(token => token !== "" && token !== "and" && token !== "opt-in");
+  const parsedGatewayIds = new Set<string>();
+  for (const token of advertisedTokens) {
+    const parsed = parseReviewPanelOptions([...args, "--include", token]);
+    assert.ok(parsed !== "help", token);
+    for (const seat of parsed.seats) parsedGatewayIds.add(seat.id);
+  }
+  assert.deepEqual([...parsedGatewayIds].sort(), reviewPanelRoster.filter(seat => seat.kind === "gateway").map(seat => seat.id).sort());
+  const cliOnly = parseReviewPanelOptions([...args, "--include", "codex-gpt-6.2-sol,sonnet,conventions,neon-agy"]);
+  assert.ok(cliOnly !== "help");
+  assert.equal(cliOnly.seats.length, 4);
+  assert.throws(() => parseReviewPanelOptions([...args, "--include", "GLM-5.4"]), /Unknown or retired seat/u);
 });
 
 void test("the default panel and a named include carry both Codex seats", () => {

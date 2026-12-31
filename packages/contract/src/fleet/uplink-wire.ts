@@ -1,3 +1,5 @@
+import { APP_AGENT_ACTIONS, appAgentCorpus, appAgentEvent, appAgentResult, parseAppAgentAction,
+  type AppAgentCorpus, type AppAgentEvent, type AppAgentReply, type AppAgentRequest } from "./app-agent-wire.ts";
 import { corpusToolsReportSchema, type CorpusToolsReport } from "../corpus-mcp-tools.ts";
 import { z } from "zod";
 import { APP_SURFACE_SCHEMAS } from "../app-surface.ts";
@@ -293,6 +295,7 @@ export const UPLINK_ACTION_NAMES = [
   "agent.compact.proof",
   "gateway.key.issue",
   "gateway.key.store",
+  ...APP_AGENT_ACTIONS,
   "gateway.keys.reconcile",
   "balancer.accounts",
   "balancer.gatewayEndpoints",
@@ -1319,6 +1322,8 @@ export type PromptInputActionPayload = Readonly<{
   /** The operator's own message: nothing is typed into a Claude pane whose input line holds text. */
   inputLineCheck?: true;
   requireEmptyInputLine?: true;
+  /** Type a plain prompt only after checking the current agent and its idle, empty composer. */
+  requireIdleComposer?: true;
   /** Type only over an empty composer of this idle Claude session; only a connector offering agent.command.proof does. */
   requireIdleEmpty?: Readonly<{
     claudeSessionId: string;
@@ -1611,6 +1616,7 @@ export type CorpusApprovalResult =
   | Readonly<{ outcome: Exclude<(typeof CORPUS_APPROVAL_OUTCOMES)[number], "refused"> }>;
 
 type UplinkActionRequest =
+  | AppAgentRequest
   | Readonly<{ action: "bulk-move.hold"; payload: Readonly<{ operationId: string }> }>
   | Readonly<{ action: "agent.start.attempt"; payload: StartAttemptActionPayload }>
   | Readonly<{ action: "lane.copy"; payload: LaneCopyActionPayload }>
@@ -2155,6 +2161,7 @@ type UplinkUnknownActionReply = UplinkActionReplyBase & Readonly<{
 }>;
 
 export type ConnectorActionReplyFrame =
+  | AppAgentReply
   | UplinkSuccessfulActionReply
   | UplinkRefusedActionReply
   | UplinkUnknownActionReply;
@@ -2166,6 +2173,7 @@ export type UplinkGeometry = Readonly<{
 
 export type ConnectorHelloFrame = Readonly<{
   corpusSectionRead?: true;
+  appAgent?: true;
   knowledgeRecord?: true;
   knowledgeRead?: true;
   knowledgeTopicList?: true;
@@ -2215,6 +2223,7 @@ export type ConnectorHelloFrame = Readonly<{
   /** Present when pane.keys reads a Claude input line and clears it on request. */
   clearLine?: true;
   strictInputLine?: true;
+  requireIdleComposer?: true;
   /** Present when this connector reads Muse conversations; absent refuses a Muse bypass start. */
   museRead?: true;
   museSwitch?: true;
@@ -2487,6 +2496,8 @@ type ObserveCloseFrame = Readonly<{
 }>;
 
 export type ConnectorToSidecarFrame =
+  | AppAgentEvent
+  | AppAgentCorpus
   | ProviderUsageInboundFrame
   | AgentReportFrame
   | ConnectorHelloFrame
@@ -2708,6 +2719,13 @@ function asRecord(value: unknown, context: string): Record<string, unknown> {
 
 function offeredFlag<TKey extends string>(record: Record<string, unknown>, key: TKey): Partial<Record<TKey, true>> {
   return (record[key] === true ? { [key]: true } : {}) as Partial<Record<TKey, true>>;
+}
+
+function idleComposerFlag(record: Record<string, unknown>): { requireIdleComposer?: true } {
+  if (record.requireIdleComposer !== undefined && record.requireIdleComposer !== true) {
+    throw new UplinkWireError("Uplink requireIdleComposer must be true when present");
+  }
+  return offeredFlag(record, "requireIdleComposer");
 }
 
 function requiredString(record: Record<string, unknown>, key: string): string {
@@ -3578,8 +3596,23 @@ function parseCompactRequirement(value: unknown): Readonly<{ confirmed?: Readonl
   return { confirmed: { pressId: requiredString(confirmed, "pressId"), from: requiredNonNegativeInteger(confirmed, "from") } };
 }
 
+const IDLE_COMPOSER_PROMPT_FIELDS: ReadonlySet<string> = new Set(["paneId", "text", "requireIdleComposer", "expectedAgent"]);
+
+export function hasOnlyIdleComposerPromptFields(payload: object): boolean {
+  return Object.keys(payload).every(field => IDLE_COMPOSER_PROMPT_FIELDS.has(field));
+}
+
+function promptIdleComposerFlag(payload: Record<string, unknown>): { requireIdleComposer?: true } {
+  const flag = idleComposerFlag(payload);
+  if (flag.requireIdleComposer === true && !hasOnlyIdleComposerPromptFields(payload)) {
+    throw new UplinkWireError("Uplink agent.prompt requireIdleComposer requires a plain prompt");
+  }
+  return flag;
+}
+
 function parsePromptInputPayload(value: unknown): PromptInputActionPayload {
   const payload = asRecord(value, "Uplink agent.prompt payload");
+  const idleComposer = promptIdleComposerFlag(payload);
   if (payload.composerGuard !== undefined && payload.composerGuard !== true) {
     throw new UplinkWireError("Uplink agent.prompt composerGuard must be true when present");
   }
@@ -3611,6 +3644,7 @@ function parsePromptInputPayload(value: unknown): PromptInputActionPayload {
     ...(delivery === undefined ? {} : { delivery }),
     ...offeredFlag(payload, "inputLineCheck"),
     ...offeredFlag(payload, "requireEmptyInputLine"),
+    ...idleComposer,
     ...(first === undefined ? {} : { firstClaudeBrief: first }),
     ...(expected === undefined ? {} : { expectedAgent: expected }),
   };
@@ -4415,6 +4449,7 @@ function parseActionRequest(record: Record<string, unknown>): ConnectorActionReq
       return { ...base, action, payload: providerEndpointsRequestSchema.parse(record.payload) };
     case "balancer.providerKeys":
       return { ...base, action, payload: providerKeysRequestSchema.parse(record.payload) };
+    default: return { ...base, ...parseAppAgentAction(action, record.payload) };
   }
 }
 
@@ -6114,6 +6149,7 @@ function parseActionReply(record: Record<string, unknown>): ConnectorActionReply
         result: providerEndpointsResultSchema.parse(record.result), ...replyTiming };
     case "balancer.providerKeys":
       return { type: "connector.action.reply", requestId, action, outcome, result: providerKeysResultSchema.parse(record.result), ...replyTiming };
+    default: return { type: "connector.action.reply", requestId, action, outcome, result: appAgentResult.parse(record.result), ...replyTiming };
   }
 }
 
@@ -6175,8 +6211,16 @@ function managedRouteStatus(record: Record<string, unknown>, dropped?: LaunchMod
   return result.success ? { managedRoutes: result.data } : {};
 }
 
-function promptHelloFlags(record: Record<string, unknown>): Pick<ConnectorHelloFrame, "promptAttachments" | "boundPrompt" | "guardedStop" | "clearLine" | "strictInputLine" | "museRead" | "museSwitch"> {
+function promptHelloFlags(
+  record: Record<string, unknown>,
+  capabilities: ConnectorHelloFrame["capabilities"],
+): Pick<ConnectorHelloFrame, "promptAttachments" | "boundPrompt" | "guardedStop" | "clearLine" | "strictInputLine" | "requireIdleComposer" | "museRead" | "museSwitch"> {
+  const idleComposer = idleComposerFlag(record);
+  if (idleComposer.requireIdleComposer === true && capabilities?.includes("agent.prompt") !== true) {
+    throw new UplinkWireError("Uplink hello requireIdleComposer requires agent.prompt capability");
+  }
   return {
+    ...idleComposer,
     ...(record.museRead === true ? { museRead: true as const } : {}),
     ...(record.museSwitch === true ? { museSwitch: true as const } : {}),
     ...(record.promptAttachments === true ? { promptAttachments: true as const } : {}),
@@ -6310,7 +6354,7 @@ function parseHelloFrame(
   return {
     ...frame,
     ...machineNameHelloFields(record),
-    ...promptHelloFlags(record),
+    ...promptHelloFlags(record, capabilities),
     ...paneCloseHelloFields(record),
     ...(build === undefined ? {} : { build }),
     ...reportedOs(record.os),
@@ -6331,6 +6375,7 @@ function parseHelloFrame(
     ...(record.agentTicketSet === true ? { agentTicketSet: true as const } : {}),
     ...offeredFlag(record, "agentRestarts"),
     ...offeredFlag(record, "agentSettingsRead"),
+    ...offeredFlag(record, "appAgent"),
     ...offeredFlag(record, "agentSessionsTokens"),
     ...offeredFlag(record, "agentCommandProof"),
     ...offeredFlag(record, "sessionCommands"),
@@ -6649,6 +6694,8 @@ export function parseConnectorFrame(
       return parseConnectorAgentSpawn(text);
     case "connector.corpus.write":
       return parseCorpusRelayFrame(record);
+    case "connector.app-agent.event": return appAgentEvent.parse(record);
+    case "connector.app-agent.corpus": return appAgentCorpus.parse(record);
     case "connector.corpus.read":
       return parseCorpusReadFrame(record);
     case "connector.corpus.serve.reply":

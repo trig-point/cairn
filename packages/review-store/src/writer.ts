@@ -1,3 +1,4 @@
+import { queueAidbPublication, recordAidbPublication } from "./aidb-review-publication.ts";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 import { recordApproachWithin } from "./approach-checks.ts";
@@ -20,7 +21,7 @@ import { roundKey, unstamped, unstampedPayload, type StampedHold } from "./round
 import { recordRunFindingsWithin, runFindingsAnswer } from "./run-findings.ts";
 import { isISO8601DateTime } from "@cairn/contract/review-panel";
 import { judgeWriteRequest } from "@cairn/contract/judge-history";
-import type { ReviewRecordResult } from "./types.ts";
+import type { AidbReviewPublication, ReviewRecordResult } from "./types.ts";
 import { dispositionProblems, normalizeDispositionInput, recordDispositionWithin } from "./write-disposition.ts";
 import type { ClusterDispositionInput, ClusterDispositionResult } from "./write-disposition.ts";
 import { invalidLegacyReactivation, reactivateLegacyWithin, validLegacyBatchId } from "./write-legacy.ts";
@@ -38,6 +39,8 @@ export interface ReviewRoundWriter {
   /** Safe to repeat, so it takes no receipt. */
   changeRepositoryLink(change: RepositoryLinkChange): RepositoryLinkResult;
   readonly databasePath: string;
+  queueAidbPublication(roundKey: string): boolean;
+  recordAidbPublication(roundKey: string, publication: AidbReviewPublication): void;
   recordRiskAnswer(answer: StoredRiskAnswer): void;
   recordRound(round: ReviewRoundInput, timestamp: string): ReviewRecordResult;
   /** Reuse the authenticated caller node and operation ID to retry the same parsed JSON input. */
@@ -386,6 +389,9 @@ export function openReviewRoundWriter(options: WriterOptions): ReviewRoundWriter
   const { database, checkIdentity, path } = openWritableHistory(options);
   return {
     databasePath: path,
+    queueAidbPublication: (roundKey) => withWriteLock(database, checkIdentity, () => queueAidbPublication(database, roundKey)),
+    recordAidbPublication: (roundKey, publication) => withWriteLock(database, checkIdentity, () =>
+      recordAidbPublication(database, roundKey, publication)),
     recordRiskAnswer: (answer) => withWriteLock(database, checkIdentity, () => {
       verifyWriterSchema(database);
       recordRiskAnswerWithin(database, answer);

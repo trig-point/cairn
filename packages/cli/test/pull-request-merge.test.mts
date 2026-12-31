@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -16,15 +16,17 @@ import { REMOTE_NODE, startFakePlane } from "./support/setup-plane.mts";
 
 const head = "a".repeat(40);
 const sha = "b".repeat(40);
+const title = "Change the relay";
 const reason = { kind: "future-reason", missing: "A future condition", owner: "orchestrator" } as const;
 const verdict: Extract<MergeCheckAnswer, { kind: "reading" }> = {
   kind: "reading", repository: "acme/app", repositoryId: 654, pr: 42,
   state: "OPEN", headSha: head, targetBranch: "main", stops: "on", enforcementSource: "github-rule",
+  baseTip: sha, titleBodyDigest: createHash("sha256").update(JSON.stringify([title, ""])).digest("hex"),
   designDecision: "none", mayMerge: { answer: "may-merge", ruleVersion: 99, factsAt: new Date().toISOString(), reasons: [] },
   rawReasons: [{ ...reason, missing: "Lifted condition" }],
 };
 const waiting: typeof verdict.mayMerge = { ...verdict.mayMerge, answer: "waits", reasons: [reason] };
-const matching = { state: "open", head: { sha: head }, base: { ref: "main", repo: { id: 654 } } };
+const matching = { state: "open", title, body: null, head: { sha: head }, base: { ref: "main", sha, repo: { id: 654 } } };
 const http = (status: number, body: unknown) => ({ code: status >= 400 ? 1 : 0, stdout: `HTTP/2.0 ${status}\r\n\r\n${JSON.stringify(body)}` });
 const get = http(200, matching);
 const merged = http(200, { merged: true, sha });
@@ -125,17 +127,28 @@ void test("merge enforces stops and reports effective watch reasons across rule 
   assert.equal(watched.code, 0);
   assert.match(watched.out.join("\n"), /Would have stopped[\s\S]*future-reason[\s\S]*A future condition/u);
   assert.doesNotMatch(watched.out.join("\n"), /Lifted condition/u);
-  for (const designDecision of ["blocking", "not-read"] as const) {
-    const refused = await run({ ...watch, designDecision });
-    assert.equal(refused.code, 1);
-    assert.deepEqual(refused.calls, ["ledger"]);
-  }
+  const blocker = { ...reason, kind: "design-decision", decisionId: "relay", decisionWords: "Use the relay", decisionDate: "2026-12-29",
+    line: "Changed to direct\u001b[31m", evidenceHash: "proof" };
+  const stoppedByDecision = await run({ ...watch, designDecision: "blocking", mayMerge: { ...waiting, reasons: [blocker] } }, { plain: true });
+  assert.deepEqual([stoppedByDecision.code, stoppedByDecision.calls], [1, ["ledger"]]);
+  assert.match(stoppedByDecision.err.join("\n"), /A design decision stops this merge[\s\S]*2026-12-29[\s\S]*Use the relay[\s\S]*Changed to direct\\u001b\[31m[\s\S]*Change the work, bring the pivot to the operator, or lift the stop on Stops/u);
+  const cause = "Decision store unavailable";
+  const unread = await run({ ...watch, designDecision: "not-read", mayMerge: { ...waiting,
+    reasons: [{ ...reason, kind: "design-decision-not-read", missing: cause, cause }] } });
+  assert.deepEqual([unread.code, unread.calls, unread.result?.message], [1, ["ledger"], cause]);
+  const withDetails = { ...watch, designDecisionExcludedFiles: ["lock\u001b[31m"], designDecisionAdvisories: ["Could not verify receipt\u009b"] };
+  const plain = await run(withDetails, { plain: true });
+  assert.equal(plain.code, 0);
+  assert.match(plain.out.join("\n"), /Excluded from design decision review: lock\\u001b\[31m[\s\S]*Could not verify receipt\\u009b/u);
+  assert.deepEqual((await run(withDetails)).result, { ...watched.result, outcome: "merged", sha, message: "Merged", reasons: [reason],
+    stops: "off", designDecisionExcludedFiles: ["lock\\u001b[31m"], designDecisionAdvisories: ["Could not verify receipt\\u009b"] });
 });
 
 void test("merge refuses invalid or missing ledger evidence before calling gh", bounds, async context => {
   const { run, close } = await fixture(context);
   for (const answer of [{ kind: "not-read", reason: "Unavailable" }, { kind: "repository-not-connected" },
-    { ...verdict, headSha: sha }, { ...verdict, stops: "not-read" }] satisfies MergeCheckAnswer[]) {
+    { ...verdict, headSha: sha }, { ...verdict, stops: "not-read" }, { ...verdict, baseTip: undefined },
+    { ...verdict, titleBodyDigest: undefined }] satisfies MergeCheckAnswer[]) {
     const result = await run(answer);
     assert.equal(result.code, 1);
     assert.equal(result.result?.message, "Ledger can't be read, merges wait");
@@ -155,6 +168,10 @@ void test("merge refuses a changed or expired pull request before PUT", bounds, 
     const result = await run(verdict, { get: http(200, body) });
     assert.equal(result.code, 1);
     assert.deepEqual(result.calls, ["ledger", "GET"]);
+  }
+  for (const body of [{ ...matching, title: "Edited" }, { ...matching, body: "Edited" }, { ...matching, base: { ...matching.base, sha: head } }]) {
+    const drift = await run(verdict, { get: http(200, body) });
+    assert.deepEqual([drift.code, drift.calls, drift.result?.message], [1, ["ledger", "GET"], "Pull request head, base, repository or state changed"]);
   }
   const expired = await run(verdict, { age: 30_000 });
   assert.equal(expired.code, 1);

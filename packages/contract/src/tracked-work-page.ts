@@ -230,6 +230,10 @@ export const projectStatusSchema = zod.discriminatedUnion("word", [
   /** No open ticket can move. `notConnected` names the machines whose lanes this read could not see, sorted; absent when there are none. */
   zod.object({ word: zod.literal("blocked"), reason: statusReason, needYou: count.optional(), notConnected: zod.array(notReportingMachineSchema.shape.machine).min(1).optional() }).strict(),
   zod.object({ word: zod.literal("in-progress"), blocked: count, needYou: count }).strict(),
+  /** No lane works and no pull request is open, and nothing waits only on a deploy. `reason` says why it is idle. */
+  zod.object({ word: zod.literal("idle"), reason: statusReason, blocked: count.optional(), needYou: count.optional(), notConnected: zod.array(notReportingMachineSchema.shape.machine).min(1).optional() }).strict(),
+  /** Every open ticket that can no longer be built waits only on its merged pull request reaching deploy or live verification. */
+  zod.object({ word: zod.literal("ready-to-deploy"), needYou: count.optional() }).strict(),
   /** `needYou` is present only when a ticket in the project needs the operator. */
   zod.object({ word: zod.literal("not-started"), needYou: count.optional() }).strict(),
 ]);

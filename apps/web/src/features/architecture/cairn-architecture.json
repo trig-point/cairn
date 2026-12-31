@@ -167,7 +167,7 @@
       "name": "Sidecar",
       "technology": "Node.js, HTTP and WebSocket server",
       "description": "Serves the page, routes actions, holds leases and stores lane settings. It saves corpus approval without Access.",
-      "details": "The host named in the operator's record serves the web build, /healthz, browser WebSockets and connector uplinks. During a host switch the old sidecar can answer the move record route alone. The host checks browser origin and Access or a token, tracks machines and revocations, routes spawns and input, owns the typing lease and relays the corpus. It reads Linear, GitHub, local Herdr and agent-config. For Run or Update, the connector opens a terminal and closes it when the command finishes.",
+      "details": "The host named in the operator's record serves the web build, /healthz, browser WebSockets and connector uplinks. During a host switch the old sidecar can answer the move record route alone. The host checks browser origin and Access or a token, tracks machines and revocations, routes spawns and input, owns the typing lease and relays the corpus. It reads Linear, GitHub, local Herdr and agent-config. For Run or Update, the connector opens a terminal and closes it when the command finishes. It persists redacted app-agent events before delivery.",
       "parent": "cairn",
       "libraries": [
         "@cairn/connector",
@@ -191,7 +191,7 @@
       "name": "Connector",
       "technology": "Node.js, one per machine",
       "description": "Dials the sidecar, carries out its actions against the herdr on the same machine, and runs review judge rounds.",
-      "details": "The connector authenticates to the sidecar and uses Herdr to run agents, send input and resume after restart. It rejects stale writes and closes unused restored workspaces. Windows Gemini sync reads presence locks through shared PowerShell and checks the starter record before updating Herdr. The connector checks for merged work before removing lane copies and records recovery in SQLite. It handles role, mode and model changes, transcripts, corpus access, lane starts, gateway traffic and reviews. The app-agent stdio bridge process connects over private local IPC. It supervises Claude workers.",
+      "details": "The connector authenticates to the sidecar and uses Herdr to run agents, send input and resume after restart. It rejects stale writes and closes unused restored workspaces. Windows Gemini sync reads presence locks through shared PowerShell and checks the starter record before updating Herdr. The connector checks for merged work before removing lane copies and records recovery in SQLite. It handles role, mode and model changes, transcripts, corpus access, lane starts, gateway traffic and reviews. The app-agent stdio bridge process connects over private local IPC. It leases Claude workers.",
       "parent": "cairn",
       "libraries": [
         "@cairn/agent-environment",
@@ -448,7 +448,7 @@
       "name": "Corpus folder",
       "technology": "Markdown files on the host",
       "description": "Plans, notes and handoffs; writes wait in _inbox/, or are live at once when the approval is off.",
-      "details": "The corpus is a folder of Markdown files on the host, set by corpus.authoringRoot. The cairn CLI makes it or puts a backup in its place. Members keep no copy and reach it through the sidecar. The write tools stage documents in _inbox/ with a create-only write that rejects symlinks, after a write guard and a secret scan, and a promote step publishes them later. With the Settings switch for approving agent documents off, new documents and updates are live at once instead, and handoffs always publish live. The browser reads documents from the same folder through the sidecar.",
+      "details": "The host stores Markdown at corpus.authoringRoot. The cairn CLI creates the folder or restores a backup. Members keep no copy and reach it through the sidecar. The write tools check paths and scan for secrets, then stage files in _inbox/ with a create-only write that rejects symlinks. The host promotes staged files after approval. With approval off, writes go live immediately. Handoffs always go live. If the corpus host also serves review history, its connector publishes recorded PR reviews here and saves receipts in reviews.db. The browser reads this folder through the sidecar.",
       "parent": "cairn",
       "pointers": [
         {
@@ -610,13 +610,17 @@
       "kind": "part",
       "name": "Web server",
       "technology": "node:http, ws",
-      "description": "Serves the page files, /healthz, settings and repository routes and /ws.",
-      "details": "HTTP and WebSocket share a port. /healthz reports version, build and readiness (503 if unready or Access lacks an operator email). HTTP serves pages, settings, reads, images, profiles, moves, stops and workflow changes. Without Access, both require direct loopback. WebAuthn verifies new browser sign-ins on single-computer local installs with an active key. Signed-in browsers can see and cancel key recovery. Leases and confirmations use the sign-in ID. The operator authorizes starts. Static HTML has a CSP. /ws checks access and hello before routing.",
+      "description": "Serves the page files, /healthz, settings and repository routes, /ws and the external app API.",
+      "details": "HTTP and WebSocket share a port and require direct loopback without Access. /healthz reports version, build and readiness (503 if unready or Access lacks an operator email). Static HTML has a CSP. /ws checks access and hello. WebAuthn verifies new browser sign-ins on single-computer local installs with an active key. Signed-in browsers manage key recovery, leases and confirmations. The operator authorizes starts and manages app sections, definitions and keys in Settings. Apps use a separate Access audience and scoped keys to check capabilities and read corpus sections via the host connector.",
       "parent": "sidecar",
       "pointers": [
         {
           "path": "packages/sidecar/src/sidecar.ts",
           "symbol": "export async function startSidecar("
+        },
+        {
+          "path": "packages/sidecar/src/app-surface/http.ts",
+          "symbol": "export function mountAppSurface("
         },
         {
           "path": "packages/sidecar/src/static-web.ts",
@@ -789,7 +793,7 @@
       "kind": "part",
       "name": "Connector uplink",
       "technology": "WebSocket server, own port",
-      "description": "The port connectors dial: machine registry, fences, revocation, action replies.",
+      "description": "The port connectors dial: machine registry, fences, revocation, action replies and fenced app-agent events.",
       "details": "Carries actions, feed and move questions. Scoped corpus search, get and list go only to the canonical host when its connector advertises section reads. Heartbeats ask participants to confirm records saved under the move lock. Connectors check while control is down. The old sidecar can restart with its move record route, and the new host confirms retries from its finished record. Changes and starts pause during a move. The pipe stores no bytes. HPKE Base mode protects against passive eavesdropping. The host can inject items or swap receiver keys. Sender authentication is deferred.",
       "parent": "sidecar",
       "pointers": [
@@ -804,6 +808,10 @@
         {
           "path": "packages/sidecar/src/connector-uplink/server.ts",
           "symbol": "export class ConnectorUplinkServer implements PaneSourceProvider {"
+        },
+        {
+          "path": "packages/sidecar/src/app-surface/relay.ts",
+          "symbol": "export function createAppAgentRelay("
         }
       ]
     },
@@ -938,7 +946,7 @@
       "kind": "part",
       "name": "Uplink",
       "technology": "ws client",
-      "description": "Dials the sidecar with the machine credential and keeps the link alive.",
+      "description": "Dials the sidecar, keeps the link alive and carries app-agent controls, events and corpus requests.",
       "details": "Pings keep the WebSocket live behind a proxy. Heartbeats carry load, gateway health and agent tools, and ask how a locally open move ended. Usage reporting publishes balancer limits every minute. Settings manages codex-lb and TeamClaude accounts, CLIProxyAPI endpoints, Gemini and paid keys, and Google sign-in. On request, the uplink reads Google and Gemini key counts and asks the balancer for Google limits. An unfinished limits request blocks further ones until the container restarts or google-limits.json is removed. Refused dials report why; closes redial.",
       "parent": "connector",
       "pointers": [

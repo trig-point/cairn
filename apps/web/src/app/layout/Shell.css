@@ -1,4 +1,4 @@
-/* The app bar: Cairn, the page's counts, and the menu. */
+/* The app bar: the menu, Cairn, and the page's counts. */
 .cairn-app-bar {
   display: flex;
   min-width: 0;
@@ -6,7 +6,7 @@
   align-items: center;
   gap: var(--spacing-3);
   border-bottom: 1px solid var(--color-border);
-  padding: var(--spacing-2) var(--spacing-2) var(--spacing-2) var(--spacing-4);
+  padding: var(--spacing-2) var(--spacing-4) var(--spacing-2) var(--spacing-2);
 }
 
 .cairn-app-bar__home {
@@ -65,7 +65,7 @@
 .cairn-app-bar__menu {
   z-index: 50;
   display: flex;
-  width: 220px;
+  width: min(220px, calc(100vw - 16px));
   flex-direction: column;
   border: 1px solid var(--color-border-strong);
   border-radius: var(--radius);
@@ -136,8 +136,8 @@
   .cairn-app-bar {
     min-height: max(60px, var(--cairn-titlebar-bottom));
     padding-top: calc(var(--cairn-titlebar-top) + var(--spacing-2));
-    padding-right: calc(var(--cairn-titlebar-inset-right) + var(--spacing-2));
-    padding-left: calc(var(--cairn-titlebar-inset-left) + var(--spacing-4));
+    padding-right: calc(var(--cairn-titlebar-inset-right) + var(--spacing-4));
+    padding-left: calc(var(--cairn-titlebar-inset-left) + var(--spacing-2));
     background: var(--color-bg);
     -webkit-app-region: drag;
     app-region: drag;

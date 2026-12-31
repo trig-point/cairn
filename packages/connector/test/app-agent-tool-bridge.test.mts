@@ -156,6 +156,15 @@ void test("queued suspensions use their emit time and cannot open at the turn de
   assert.equal((await reading).isError, true);
 });
 
+void test("a tool call budget refuses the next call and resets every turn", async () => {
+  for (const turnId of ["first", "second"]) {
+    const turn = createToolTurn({ turnId, turnDeadlineAt: 100, toolTimeoutMs: 10, questionTimeoutMs: 10, maxToolCalls: 1,
+      clock: { now: () => 0, at: () => () => undefined }, emit() {} });
+    assert.notEqual((await turn.corpus(() => Promise.resolve(hit))).isError, true);
+    assert.equal((await turn.corpus(() => assert.fail("tool executed beyond its limit"))).isError, true); turn.stop();
+  }
+});
+
 void test("terminal results and stop preserve committed retry precedence", async () => {
   const { turn, events } = fixture();
   const question = turn.question({ prompt: "Choose", mode: "single", options: [{ id: "yes", label: "Yes" }], allowFreeText: false });

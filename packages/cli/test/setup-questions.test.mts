@@ -18,7 +18,7 @@ import { setupAdmissionWaiting, takeSetupAdmissionWait } from "../src/member-han
 import { memberAdmitLine } from "../src/install-member.ts";
 import { readMachineName } from "@cairn/contract/config";
 import { runMachineRenameCommand } from "../src/machine-rename.ts";
-import { parseSetupAnswers, type SetupAnswers } from "../src/setup-answer-schema.ts";
+import { parseSetupAnswers, type SetupAnswers, type SetupDestination } from "../src/setup-answer-schema.ts";
 import { askSetupQuestions, setupSummary } from "../src/setup-questions.ts";
 import { fixtureAgentResolution } from "../../../test-support/agent-cli.mts";
 import { decodeSetupJoin, encodeSetupJoin } from "../src/setup-join.ts";
@@ -41,10 +41,10 @@ import { finishTests, test } from "./support/shared-test-powershell.mts";
 
 const standardUser = () => Promise.resolve({ exitCode: 0, stdout: "False", stderr: "" });
 
-const host: SetupAnswers = { version: 1, role: "host", nodeId: "host", agents: ["claude"], gatewayKinds: ["codex"],
+const host: SetupAnswers = { version: 1, role: "host", hostMode: "web-address", nodeId: "host", agents: ["claude"], gatewayKinds: ["codex"],
   destination: { hostNodeId: "host", browserOrigin: `https://${["browser", "example", "test"].join(".")}`, uplinkUrl: "wss://uplink.example.test/connector", reviewResearchHost: "host", modelGatewayMachine: "gateway" },
   cloudflare: { domain: "example.test", browserHostname: "browser.example.test", uplinkHostname: "uplink.example.test", relayHostname: "relay.example.test", allowedEmail: "tester@example.test" } };
-const member: SetupAnswers = { version: 1, role: "member", nodeId: "member", agents: ["codex"], gatewayKinds: [], destination: { ...host.destination, corpusRepository: "git@github.com:tester/corpus.git" } };
+const member: Extract<SetupAnswers, { role: "member" }> = { version: 1, role: "member", nodeId: "member", agents: ["codex"], gatewayKinds: [], destination: { ...host.destination, corpusRepository: "git@github.com:tester/corpus.git" } };
 const databaseExec = Object.getOwnPropertyDescriptor(DatabaseSync.prototype, "exec")!.value as DatabaseSync["exec"];
 const testOptions = { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS };
 const noPrint = (): void => undefined;
@@ -363,7 +363,7 @@ await test("agents-only setup refuses a changed gateway port from an answers fil
   await input.document(host);
   assert.equal(await runSetupCommand(["install", "--answers", input.input], input.options), 0, input.lines.join("\n"));
   const saved = await readSavedSetupAnswers(input.environment, process.platform);
-  assert.ok(saved);
+  assert.ok(saved?.role === "host" && saved.hostMode !== "local");
   await input.document({ ...saved, gatewayClientPorts: { codex: 23456 } });
   assert.equal(await runSetupCommand(["agents", "--answers", input.input], input.options), 1);
   assert.match(input.lines.join("\n"), /Change gateway client ports with cairn setup install/u);
@@ -432,6 +432,23 @@ await test("the member summary shows the scheduled review repository or none, an
   assert.ok(setupSummary(member).includes("Scheduled reviews: none"));
   assert.equal(setupSummary(host).some(line => line.startsWith("Scheduled reviews")), false);
 });
+await test("local answers require only a local destination and reject web fields", () => {
+  const { cloudflare, hostMode, ...legacy } = host;
+  assert.ok(cloudflare);
+  const destination = { hostNodeId: "host", reviewResearchHost: "host", modelGatewayMachine: null };
+  const local = { ...legacy, hostMode: "local", destination, gatewayKinds: [] };
+  assert.deepEqual(parseSetupAnswers(local), local);
+  for (const fields of [{ cloudflare }, { gatewayClientPorts: { codex: 12345 } }, { gatewayKinds: ["codex"] },
+    ...Object.entries({ uplinkUrl: host.destination.uplinkUrl, browserOrigin: host.destination.browserOrigin,
+      relayHostname: cloudflare.relayHostname, corpusRepository: member.destination.corpusRepository,
+      modelGatewayMachine: "other", hostNodeId: "other" }).map(([key, value]) => ({ destination: { ...destination, [key]: value } }))]) {
+    assert.throws(() => parseSetupAnswers({ ...local, ...fields }), /local|Unknown setup field/u, JSON.stringify(fields));
+  }
+  assert.throws(() => parseSetupAnswers({ ...member, hostMode }), /Invalid host mode/u);
+  assert.equal(parseSetupAnswers({ ...legacy, cloudflare }).hostMode, "web-address");
+  assert.throws(() => parseSetupAnswers(legacy), /Invalid setup object/u);
+});
+
 await test("schema rejects missing, malformed, duplicate and secret fields without quoting values", async context => {
   for (const browserOrigin of [undefined, host.destination.browserOrigin]) assert.equal(parseSetupAnswers({ ...member, destination: { ...member.destination, browserOrigin } }).destination.browserOrigin, browserOrigin);
   for (const browserOrigin of ["", "http://browser", "https://browser", `${host.destination.browserOrigin}/`, `${host.destination.browserOrigin}:443`, `${host.destination.browserOrigin}?x`, `${host.destination.browserOrigin}#x`, `https://user@${host.cloudflare!.browserHostname}`]) assert.throws(() => parseSetupAnswers({ ...member, destination: { ...member.destination, browserOrigin } }), { message: "Invalid browser address." });
@@ -729,9 +746,12 @@ await test("installed immutable identity survives a removed answers file; refusa
   await input.document(host);
   assert.equal(await runSetupCommand(["--answers", input.input], input.options), 0);
   const saved = await readFile(input.path, "utf8");
-  for (const changed of [{ ...host, nodeId: "other", destination: { ...host.destination, hostNodeId: "other" } }, { ...host, cloudflare: { ...host.cloudflare!, browserHostname: "other.example.test" } }]) {
+  const local = parseSetupAnswers({ version: 1, role: "host", hostMode: "local", nodeId: host.nodeId, agents: host.agents, gatewayKinds: [],
+    destination: { hostNodeId: host.nodeId, reviewResearchHost: host.nodeId, modelGatewayMachine: null } });
+  for (const changed of [local, { ...host, nodeId: "other", destination: { ...host.destination, hostNodeId: "other" } }, { ...host, cloudflare: { ...host.cloudflare!, browserHostname: "other.example.test" } }]) {
     await input.document(changed);
     assert.equal(await runSetupCommand(["--answers", input.input], input.options), 1);
+    if (changed.hostMode === "local") assert.match(input.lines.join("\n"), /Host mode cannot change after installation/u);
     assert.equal(await readFile(input.path, "utf8"), saved);
   }
   await rm(input.path);
@@ -1058,7 +1078,7 @@ await test("declining a saved summary asks again from the saved answers and save
     destination: { ...host.destination, browserOrigin: "https://other.example.test" }, cloudflare: { ...host.cloudflare!, browserHostname: "other.example.test" } });
 });
 
-async function reask(previous: SetupAnswers, changes: Record<string, string> = {}, joined?: SetupAnswers["destination"]) {
+async function reask(previous: SetupAnswers, changes: Record<string, string> = {}, joined?: SetupDestination) {
   const defaults = Object.create(null) as Record<string, string>;
   const answers = await askSetupQuestions((question, fallback) => { defaults[question] = fallback; return Promise.resolve(changes[question] ?? ""); }, noPrint, "machine", new AbortController().signal, joined, previous);
   return { answers, defaults };
@@ -1090,7 +1110,7 @@ await test("bootstrap choices are reused without repeating role, agent or gatewa
   assert.deepEqual([joined.nodeId, joined.agents, joined.destination], ["new-member", ["claude"], member.destination]);
   const input = scripted(["example.test", "browser", "uplink", "relay", "tester@example.test"]);
   const result = await askSetupQuestions(input.prompt, noPrint, "default", new AbortController().signal,
-    undefined, undefined, { role: "host", nodeId: "new-host", agents: ["claude", "codex"], gatewayKinds: ["codex"], modelGatewayMachine: "gateway" });
+    undefined, undefined, { role: "host", nodeId: "new-host", agents: ["claude", "codex"], gatewayKinds: ["codex"], modelGatewayMachine: "gateway" }, undefined, false, undefined, { hostMode: "local" });
   assert.deepEqual(input.questions, ["Your domain on Cloudflare?", "Browser hostname?", "Uplink hostname?", "Gateway relay hostname?", "Allowed sign-in email?"]);
   assert.equal(result.nodeId, "new-host");
   assert.deepEqual(result.agents, ["claude", "codex"]);

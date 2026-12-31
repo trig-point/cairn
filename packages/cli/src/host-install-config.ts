@@ -266,6 +266,7 @@ function hostPlanIdentity(request: HostInstallRequest, existing: CairnConfigInpu
   const uplinkHostname = request.uplinkHostname ?? existing?.tunnel.uplinkHostname;
   const reviewResearchHost = request.reviewResearchHost ?? existing?.fleet?.reviewResearchHostNodeId;
   for (const [key, value] of Object.entries({ browserOrigin, uplinkHostname, reviewResearchHost })) if (value === undefined) problems.push(`missing ${key}`);
+  if (existing === undefined && browserOrigin === undefined && uplinkHostname === undefined) problems.push("Use --local for setup on this computer only.");
   return browserOrigin === undefined || uplinkHostname === undefined || reviewResearchHost === undefined ? undefined : { browserOrigin, uplinkHostname, reviewResearchHost };
 }
 
