@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { GEMINI_HELIUM_MODEL } from "@cairn/contract";
-import { formatReviewSeatDisplayName, reviewPanelProfile, reviewPanelRoster } from "../src/review-admission/profile.ts";
+import * as contract from "@cairn/contract";
+import { approachSeats } from "../src/approach-seat.ts";
+import { formatReviewSeatDisplayName, optInReviewSeatIds, pausedSeatIds, reviewPanelProfile, reviewPanelRoster } from "../src/review-admission/profile.ts";
 import { neonReviewEffort } from "../src/seat-neon.ts";
+
+const { GEMINI_HELIUM_MODEL, defaultReviewModelSettings, reviewSeatIdentity, reviewConventionsIdentity } = contract;
 
 void test("formatReviewSeatDisplayName derives CLI, direct, gateway, conventions and agy labels from model and effort", () => {
   const cases = [
@@ -62,4 +65,30 @@ void test("reviewPanelProfile keeps the same key when only a seat label changes"
   Object.defineProperty(seat, "displayName", { value: "Renamed Gemini seat" });
 
   assert.equal(reviewPanelProfile(input).key, original.key);
+});
+
+void test("review settings preserve the live review and approach rows and caller IDs", () => {
+  assert.equal(typeof defaultReviewModelSettings, "function");
+  const settings = defaultReviewModelSettings();
+  const review = reviewPanelRoster.filter(seat => seat.kind !== "conventions");
+  assert.deepEqual(settings.full, review.map(seat => ({
+    provider: seat.kind === "sonnet" ? "claude" : seat.kind === "direct" || seat.kind === "neon" ? "gemini" : seat.kind,
+    model: seat.model, effort: seat.kind === "neon" ? neonReviewEffort : seat.effort,
+    on: !optInReviewSeatIds.has(seat.id) && !pausedSeatIds.includes(seat.callerId),
+  })));
+  assert.deepEqual(settings.full.map(row => {
+    const seat = reviewSeatIdentity("review", row.provider, row.model, row.effort);
+    return [seat.id, seat.callerName, seat.pool, seat.whenAlone];
+  }), review.map(seat => [seat.id, seat.callerId, seat.pool, seat.whenAlone === true]));
+  assert.deepEqual(settings.approach, approachSeats.map(seat => ({
+    provider: seat.kind, model: seat.model, effort: seat.effort, on: seat.id !== "claude-fable",
+  })));
+  assert.deepEqual(settings.approach.map(row => {
+    const seat = reviewSeatIdentity("approach", row.provider, row.model, row.effort);
+    return [seat.id, seat.callerName];
+  }), approachSeats.map(seat => [seat.id, seat.id]));
+  const conventions = reviewPanelRoster.find(seat => seat.kind === "conventions");
+  assert.ok(conventions && "effort" in conventions);
+  assert.deepEqual(settings.conventions, { model: conventions.model, effort: conventions.effort });
+  assert.deepEqual(reviewConventionsIdentity, { id: conventions.id, callerName: conventions.callerId, pool: conventions.pool, voting: false });
 });
