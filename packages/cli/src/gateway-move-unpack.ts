@@ -5,9 +5,10 @@ import { chmod, mkdir, readFile, rm } from "node:fs/promises";
 import { dirname } from "node:path";
 import { PassThrough, type Readable } from "node:stream";
 import { writeConfigFileAtomically } from "@cairn/contract/config-writer";
+import { GOOGLE_LIMITS_ASK_AGAIN_MS, museCooldownUntilSchema } from "@cairn/contract/fleet";
 import { createWindowsConfigWriteOperations, securePrivateDirectory } from "@cairn/host-service";
 import { removeThrowaway, type GatewayMoveRefusal } from "./gateway-move-cleanup.ts";
-import { gatewayMoveFiles, type GatewayMoveValues } from "./gateway-move-items.ts";
+import { gatewayMoveFiles, museLimitsPath, type GatewayMoveValues } from "./gateway-move-items.ts";
 import { sha256, type PackedManifest } from "./gateway-move-pack.ts";
 import { gatewayMoveOwnership, planContainers } from "./gateway-move-plan.ts";
 import type { GatewayMoveSource } from "./gateway-move-source.ts";
@@ -168,10 +169,13 @@ async function unpackVolume(inputs: UnpackGatewayInputs, read: ReadFrame, { kind
   await checkStores(adapter, kind, image, volume, signal, stays);
 }
 
-async function unpackFile(inputs: UnpackGatewayInputs, read: ReadFrame, name: string, path: string, sum: string): Promise<void> {
+type UnpackFile = Readonly<{ path: string; sha256: string } & ({ name: string } | { content: string })>;
+
+async function unpackFile(inputs: UnpackGatewayInputs, read: ReadFrame, file: UnpackFile): Promise<void> {
+  const { path, sha256: sum } = file;
   const parts: Buffer[] = [];
-  await readItem(read, inputs.signal, name, (bytes) => { parts.push(bytes); });
-  const bytes = Buffer.concat(parts);
+  if ("name" in file) await readItem(read, inputs.signal, file.name, (bytes) => { parts.push(bytes); });
+  const bytes = "content" in file ? Buffer.from(file.content) : Buffer.concat(parts);
   if (sha256(bytes) !== sum) throw damaged(path);
   const windows = inputs.platform === "win32";
   // On Windows this makes the folder itself: one that `mkdir` made would inherit rights, and then be refused.
@@ -184,6 +188,15 @@ async function unpackFile(inputs: UnpackGatewayInputs, read: ReadFrame, name: st
   await writeConfigFileAtomically(path, bytes.toString("utf8"), { replaceExisting: false }, windows ? createWindowsConfigWriteOperations() : undefined);
   if (!windows) await chmod(path, 0o600);
   if (await fileSum(path) !== sum) throw damaged(path);
+}
+
+function movedMuseCooldown(inputs: UnpackGatewayInputs, manifest: PackedManifest): UnpackFile[] {
+  if (!manifest.volumes.some(volume => volume.kind === "gemini")) return [];
+  const source = museCooldownUntilSchema.optional().safeParse(manifest.values.museCooldownUntil);
+  if (!source.success) throw new PackProblem("Muse cooldown did not arrive as it was.");
+  const until = Math.max(source.data ?? 0, Date.now() + GOOGLE_LIMITS_ASK_AGAIN_MS);
+  const content = JSON.stringify({ version: 1, status: "moved", until });
+  return [{ path: museLimitsPath(inputs), sha256: sha256(content), content }];
 }
 
 /**
@@ -206,15 +219,17 @@ export async function unpackGateway(inputs: UnpackGatewayInputs): Promise<Readon
       throw new PackProblem("The packed data is not this gateway's.");
     }
     const places = new Map(gatewayMoveFiles(inputs).map((file) => [file.name, file.path]));
-    const files = manifest.files.map(({ name, sha256: sum }) => ({ name, path: places.get(name) ?? "", sha256: sum }));
+    const files: UnpackFile[] = manifest.files.map(({ name, sha256: sum }) => ({ name, path: places.get(name) ?? "", sha256: sum }));
     if (files.some((file) => file.path === "")) throw new PackProblem("The packed data is not this gateway's.");
+    const cooldown = movedMuseCooldown(inputs, manifest);
     const codex = volumes.find((target) => target.kind === "codex");
     // An older codex-lb must never open a newer store.
     if (codex !== undefined && JSON.stringify(await readCodexImage(adapter, codex.image, signal)) !== JSON.stringify(manifest.codex)) {
       throw new PackProblem("This machine's codex-lb image is not the version that wrote the store. Nothing was unpacked.");
     }
     // Every place, also of a file the stream does not bring: the new gateway would use one that stayed.
-    await clearTargets(inputs, volumes, [...places.values()]);
+    await clearTargets(inputs, volumes, [...places.values(), ...cooldown.map(file => file.path)]);
+    files.push(...cooldown);
     const made = { volumes: volumes.map(({ volume, containerId }) => ({ name: volume, containerId })), files: files.map(({ path, sha256: sum }) => ({ path, sha256: sum })) };
     await inputs.save(made);
     const stays: GatewayMoveRefusal[] = [];
@@ -223,7 +238,7 @@ export async function unpackGateway(inputs: UnpackGatewayInputs): Promise<Readon
         progress(`Unpacking ${target.volume}`);
         await unpackVolume(inputs, read, target, stays);
       }
-      for (const { name, path, sha256: sum } of files) await unpackFile(inputs, read, name, path, sum);
+      for (const file of files) await unpackFile(inputs, read, file);
       // The list of what was packed, the values among it, has no other checksum.
       if ((await read(FRAME.end)).bytes.toString() !== sha256(listed.bytes)) throw damaged("The list of the packed data");
       signal.throwIfAborted();

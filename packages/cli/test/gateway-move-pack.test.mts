@@ -6,6 +6,7 @@ import { PassThrough, Readable } from "node:stream";
 import { buffer } from "node:stream/consumers";
 import test, { type TestContext } from "node:test";
 import { createMoveReceiver, type MoveTransferOptions } from "@cairn/host-service/move-transfer";
+import { GOOGLE_LIMITS_ASK_AGAIN_MS, MUSE_LIMITS_FILE, museLimitsFileSchema } from "@cairn/contract/fleet";
 import { codexLoginPaths } from "../src/codex-lb-logins.ts";
 import { gatewayMoveFiles } from "../src/gateway-move-items.ts";
 import { packGateway, sha256, type PackGatewayInputs } from "../src/gateway-move-pack.ts";
@@ -103,7 +104,7 @@ const source: GatewayMoveSource = { engineId: "old", containers: [container("cla
 const held = source.containers.map(({ id, plan }) => ({ id, name: plan.name, restart: "always", volume: plan.volume, created: true, startedAt: STARTED }));
 
 async function put(path: string, text: string) {
-  await mkdir(dirname(path), { recursive: true });
+  await mkdir(dirname(path), { recursive: true, mode: 0o700 });
   await writeFile(path, text, { mode: 0o600 });
 }
 
@@ -164,6 +165,36 @@ void test("a packed gateway arrives whole, its private files readable by their o
     if (process.platform !== "win32") assert.equal((await stat(file.path)).mode & 0o777, 0o600);
   }
   assert.equal(saved.length, 1);
+  await assert.rejects(stat(join(next.connectorStateRoot, MUSE_LIMITS_FILE)), { code: "ENOENT" });
+});
+
+void test("Gemini move seeds its Muse cooldown and journals it for retry and rollback", async context => {
+  const { old, next, from, to, pack, unpack, saved } = await machines(context);
+  const gemini: GatewayMoveContainer = { ...container("codex"), kind: "gemini",
+    plan: { ...container("codex").plan, kind: "cliproxyapi", name: "cliproxyapi" } };
+  const geminiSource = { ...source, containers: [gemini] };
+  const packGemini = () => pack({ containers: [gemini], held: [{ ...held[1]!, name: gemini.plan.name }] });
+  const path = join(next.connectorStateRoot, MUSE_LIMITS_FILE);
+  const original = join(old.connectorStateRoot, MUSE_LIMITS_FILE);
+  await put(original, JSON.stringify({ version: 1, status: "moved", until: -1 }));
+  await assert.rejects(packGemini(), /Muse cooldown could not be read/u);
+  await rm(original);
+  const now = Date.now();
+  const first = await unpack(await packGemini(), { source: geminiSource });
+  const floor = museLimitsFileSchema.parse(JSON.parse(await readFile(path, "utf8")));
+  assert.equal(floor.status, "moved");
+  assert.ok(floor.until >= now + GOOGLE_LIMITS_ASK_AGAIN_MS);
+  assert.ok(saved[0]?.files.some(file => file.path === path));
+  assert.deepEqual(await removeUnpacked(to.adapter, first.made), []);
+  await assert.rejects(stat(path), { code: "ENOENT" });
+
+  const future = now + GOOGLE_LIMITS_ASK_AGAIN_MS + 60_000;
+  await put(original, JSON.stringify({ version: 1, until: future, status: "refused",
+    run: { containerId: gemini.id, startedAt: STARTED }, account: OLD_ID.claude, reading: null, measuredAt: null }));
+  const second = await unpack(await packGemini(), { source: geminiSource });
+  await unpack(await packGemini(), { source: geminiSource, leftovers: second.made });
+  assert.deepEqual(museLimitsFileSchema.parse(JSON.parse(await readFile(path, "utf8"))), { version: 1, status: "moved", until: future });
+  assert.ok(from.volumes.has(gemini.plan.volume));
 });
 
 void test("a link gets its owner back", async (t) => {

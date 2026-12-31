@@ -2230,7 +2230,7 @@ export class ActionExecutor {
     if (request.op === "usage") return await accounts.gemini!.usage(signal, request.limits, request.resetAccountIds);
     if (await this.gatewaysMoving?.()) return { status: "unavailable", reason: "moving" };
     if (request.op === "muse-usage") {
-      const reading = await accounts.gemini?.museUsage?.(signal);
+      const reading = await accounts.gemini?.museUsage?.(signal, () => entry.deadline.remainingMs());
       if (reading === undefined || reading === "not-installed") return { status: "muse-usage", muse: { status: "not-installed" } };
       const muse = typeof reading === "object" && reading.measuredAt !== null
         ? { status: "available" as const, ...reading, measuredAt: reading.measuredAt }

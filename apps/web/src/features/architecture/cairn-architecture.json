@@ -315,7 +315,7 @@
       "name": "Model gateway",
       "technology": "Docker: teamclaude, codex-lb, optional cliproxyapi",
       "description": "Optional shared Claude Code and Codex accounts, and Gemini and Muse via cliproxyapi, on one machine.",
-      "details": "Docker containers on one machine: teamclaude and codex-lb for shared accounts, and optionally cliproxyapi for Gemini, on in a new setup; a new Antigravity lane uses it when the gateway serves Gemini; so does each Muse lane. cairn install uses pinned or your codex-lb images, makes a new codex-lb's logins, and records what uninstall removes or keeps. It also forwards to endpoints you add, holds paid OpenAI keys, and serves a pinned page locally. A new kind or pin leaves running ones alone. Commands refuse changes during a gateway move. Members reach it through the relay. Others keep their login.",
+      "details": "TeamClaude and codex-lb serve shared accounts. CLIProxyAPI serves Gemini and Muse, forwards configured endpoints, holds paid OpenAI keys, and serves its management page. Setup pins images, creates codex-lb logins, records what uninstall can remove, and stages the optional Muse usage helper. A new pin leaves running containers alone. The gateway move pack carries the validated Muse cooldown deadline. Unpacking seeds at least 30 minutes before the destination can probe. Members reach the gateway through the relay.",
       "parent": "cairn",
       "libraries": [],
       "pointers": [

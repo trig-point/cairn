@@ -489,6 +489,7 @@ async function reportGeminiNotRunning(inputs: Pick<ModelGatewayResourceInputs, "
 }
 
 async function installModelGatewayResources(inputs: ModelGatewayResourceInputs): Promise<string | undefined> {
+  const imageCache = inputs.adapter;
   if (inputs.receipt !== undefined) inputs = { ...inputs, adapter: recordingDockerAdapter(inputs.adapter, inputs.receipt) };
   const balancers = inputs.balancers ?? (inputs.record.modelGateway === undefined ? undefined : inputs.record.modelGateway.balancers ?? DEFAULT_MODEL_BALANCER_IDS);
   if (balancers === undefined || balancers.length === 0 || new Set(balancers).size !== balancers.length
@@ -519,7 +520,7 @@ async function installModelGatewayResources(inputs: ModelGatewayResourceInputs):
   } };
   if (inputs.receipt !== undefined) await markInstallReceipt(inputs.receipt, "begin");
   await recordUnfinished(inputs, plan, preflight);
-  const problem = await provisionModelGatewayInstall(inputs, preflight);
+  const problem = await provisionModelGatewayInstall(inputs, preflight, imageCache);
   if (problem === undefined && inputs.record.modelGateway !== undefined) {
     inputs.record.modelGateway = { ...inputs.record.modelGateway, balancers };
     await inputs.persist();
@@ -899,7 +900,7 @@ async function checkCliproxyOwnership(inputs: GatewayPreflightInputs, plan: Mode
 }
 
 async function provisionModelGatewayInstall(inputs: ModelGatewayResourceInputs,
-  preflight: ModelGatewayInstallPreflight): Promise<string | undefined> {
+  preflight: ModelGatewayInstallPreflight, imageCache: ModelGatewayDockerAdapter): Promise<string | undefined> {
   const { plan, existingContainers } = preflight;
   const initializeCaInContainerId = preflight.initializeCaInContainerId;
   if (initializeCaInContainerId !== undefined) {
@@ -925,16 +926,17 @@ async function provisionModelGatewayInstall(inputs: ModelGatewayResourceInputs,
   if (codexContainer !== undefined) await recordFinished(inputs, "codex");
   if (!plan.balancers.includes("gemini")) return claude.signIn;
   const geminiProblem = await installWait(inputs, "checking CLIProxyAPI", inputs.clock ?? admissionClock,
-    endLine => provisionCliproxy(inputs, plan, existingContainers.get(plan.cliproxy.name), endLine));
+    endLine => provisionCliproxy(inputs, plan, existingContainers.get(plan.cliproxy.name), endLine, imageCache));
   if (geminiProblem === undefined) await recordFinished(inputs, "gemini");
   // Reported last, so it never hides a failure of another kind.
   return geminiProblem ?? claude.signIn;
 }
 
-async function provisionCliproxy(inputs: ModelGatewayResourceInputs, plan: ModelGatewayPlan, existing: ExistingContainer | undefined, endLine: () => void): Promise<string | undefined> {
+async function provisionCliproxy(inputs: ModelGatewayResourceInputs, plan: ModelGatewayPlan, existing: ExistingContainer | undefined, endLine: () => void,
+  imageCache: ModelGatewayDockerAdapter): Promise<string | undefined> {
   const { adapter, record, signal } = inputs;
   const target = plan.cliproxy;
-  const { cliproxyDiagnostic, ensureCliproxyHelperImage, openInstalledGeminiPool, prepareCliproxyVolume, refreshGeminiModels, retryCliproxyReadiness } =
+  const { cliproxyDiagnostic, ensureCliproxyHelperImage, openInstalledGeminiPool, prepareCliproxyVolume, refreshGeminiModels, retryCliproxyReadiness, stageMuseHelperImage } =
     await import("./cliproxy-install.ts");
   const { assertCliproxyDebugSafe, cliproxyDeadline } = await import("@cairn/host-service/cliproxy-management");
   let lastRetry: unknown;
@@ -947,6 +949,7 @@ async function provisionCliproxy(inputs: ModelGatewayResourceInputs, plan: Model
     }
     await prepareCliproxyVolume(adapter, target, existing?.exists === true, signal);
     await ensureCliproxyHelperImage(adapter, signal);
+    stageMuseHelperImage(imageCache, inputs.print, signal);
     const container = await ensureGatewayContainer(inputs, target, existing, plan.publicCaPath, endLine);
     if ("reason" in container) return container.reason;
     const clock = inputs.clock ?? admissionClock;

@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { Readable } from "node:stream";
 import { CLIPROXY_CURL_IMAGE } from "@cairn/host-service/cliproxy-management";
+import { stageMuseHelperImage } from "./cliproxy-install.ts";
 import { CAIRN_CREATED_LABEL } from "./model-gateway-record.ts";
 import { failedStep, noteStop, refusal, removeThrowaway, type GatewayMoveRefusal } from "./gateway-move-cleanup.ts";
 import { moveClock, type GatewayMoveClock } from "./gateway-move-check.ts";
@@ -68,6 +69,7 @@ async function prepareImage(inputs: PrepareImagesInputs, container: GatewayMoveC
     return result.exitCode === 0;
   };
   if (container.kind === "gemini") {
+    stageMuseHelperImage(adapter, progress, signal);
     progress("Pulling the helper image");
     if (!await succeeds(["pull", CLIPROXY_CURL_IMAGE])) refusals.push(refusal("image-pull", "The new machine could not pull the helper image."));
   }

@@ -18,7 +18,8 @@ export function createMuseLimits(path: string, open: Open, onDiagnostic: (messag
       return "failed";
     }
   }
-  function cached(old: State, run: State["run"], account: string) {
+  function cached(old: State, run: Extract<State, { run: unknown }>["run"], account: string) {
+    if (old.status === "moved") return now() < old.until ? "not-asked" as const : undefined;
     if (old.status !== "settled" && !runEnded(old.run, run)) {
       if (old.status === "refused") return "refused" as const;
       onDiagnostic("Muse limits stopped after an unfinished request. Restart CLIProxyAPI or remove muse-limits.json.");
@@ -28,7 +29,7 @@ export function createMuseLimits(path: string, open: Open, onDiagnostic: (messag
       ? { ...old.reading, measuredAt: old.measuredAt } : "not-asked" as const;
     return undefined;
   }
-  async function read(opened: Extract<Reader, object>) {
+  async function read(opened: Extract<Reader, object>, signal: AbortSignal, remainingMs: () => number) {
     const { target, account, probeMs } = opened;
     const run = { containerId: target.id, startedAt: target.startedAt };
     const old = load();
@@ -37,6 +38,7 @@ export function createMuseLimits(path: string, open: Open, onDiagnostic: (messag
       const held = cached(old, run, account);
       if (held !== undefined) return held;
     }
+    if (signal.aborted || remainingMs() < probeMs) return "failed" as const;
     const deadline = now() + probeMs;
     const claim: State = { version: 1, until: deadline + GOOGLE_LIMITS_ASK_AGAIN_MS, run, status: "pending", account, reading: null, measuredAt: null };
     if (!save(claim)) return "failed" as const;
@@ -48,7 +50,7 @@ export function createMuseLimits(path: string, open: Open, onDiagnostic: (messag
     if (!save({ ...claim, status: answer === "refused" ? "refused" : "settled", reading, measuredAt })) return "stopped" as const;
     return typeof answer === "object" ? { ...answer, measuredAt } : answer;
   }
-  return async (signal: AbortSignal) => {
+  return async (signal: AbortSignal, remainingMs = () => Infinity) => {
     if (working) return "reading" as const;
     working = true;
     let close: (() => Promise<unknown>) | undefined;
@@ -56,7 +58,7 @@ export function createMuseLimits(path: string, open: Open, onDiagnostic: (messag
       const opened = await open(signal);
       if (opened === undefined || typeof opened === "string") return opened ?? "not-installed";
       if ("close" in opened) close = opened.close;
-      return await read(opened);
+      return await read(opened, signal, remainingMs);
     } catch (error) {
       const reason = cliproxyReadFailure(error);
       return reason === "container-stopped" ? reason : "failed" as const;

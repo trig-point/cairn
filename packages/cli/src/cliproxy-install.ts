@@ -9,8 +9,10 @@ import { readCliproxyGeminiUsage } from "@cairn/host-service/cliproxy-gemini-usa
 import { CONFIG_DRIFT, CONFIG_PROBLEM, PANEL_UNCONFIRMED, SECRET_PROBLEM, STOPPED, VOLUME_FAILURE, openInstalledCliproxyManagement, readVolume, verifyConfig, volumeCommand } from "@cairn/host-service/cliproxy-install";
 import { CliproxyReadError, validCliproxyManagementSecret, CLIPROXY_CURL_IMAGE, CLIPROXY_HELPER_FAILURE, CLIPROXY_DEBUG_REFUSAL, cliproxyDeadline, type CliproxyManagement } from "@cairn/host-service/cliproxy-management";
 import { GeminiNoRetry } from "@cairn/host-service/gemini-key-errors";
+import { CLIPROXY_MUSE_IMAGE } from "@cairn/host-service/cliproxy-muse-usage";
 import type { ModelGatewayInstallRecord } from "./model-gateway-record.ts";
 import type { ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
+import { bindInstallProgress, installProgressClock, installWait } from "./install-progress.ts";
 
 type VolumeTarget = Readonly<{ name: string; volume: string; image: string }>;
 
@@ -50,6 +52,35 @@ export async function ensureCliproxyHelperImage(adapter: ModelGatewayDockerAdapt
     (await adapter.run(["pull", CLIPROXY_CURL_IMAGE], "capture", cliproxyDeadline(signal))).exitCode !== 0) {
     throw new Error("CLIProxyAPI management helper image is unavailable.");
   }
+}
+
+const museImageStages = new Set<Promise<unknown>>();
+
+export function stageMuseHelperImage(adapter: ModelGatewayDockerAdapter, warn: (line: string) => void, signal?: AbortSignal): void {
+  const stage = pullMuseHelperImage(adapter, warn, signal)
+    .catch((error: unknown) => ({ error })).finally(() => { museImageStages.delete(stage); });
+  museImageStages.add(stage);
+}
+
+export async function finishMuseImageStages(): Promise<void> {
+  if (museImageStages.size === 0) return;
+  await installWait({ progress: bindInstallProgress(), heartbeat: true }, "staging the optional Muse usage helper", installProgressClock,
+    () => Promise.allSettled(museImageStages));
+}
+
+async function pullMuseHelperImage(adapter: ModelGatewayDockerAdapter, warn: (line: string) => void, signal?: AbortSignal): Promise<void | { error: unknown }> {
+  const timeout = AbortSignal.timeout(120_000);
+  const budget = signal === undefined ? timeout : AbortSignal.any([signal, timeout]);
+  const warning = "Muse usage helper image is unavailable. Rerun gateway setup to retry.";
+  try {
+    const image = await adapter.run(["image", "inspect", "--format", "{{.Id}}", CLIPROXY_MUSE_IMAGE], "capture", budget);
+    if (image.exitCode === 0) return;
+    if (!budget.aborted && (await adapter.run(["pull", CLIPROXY_MUSE_IMAGE], "capture", budget)).exitCode === 0) return;
+  } catch (error) {
+    if (signal?.aborted !== true) warn(warning);
+    return { error };
+  }
+  if (signal?.aborted !== true) warn(warning);
 }
 
 export async function openInstalledGeminiPool(adapter: ModelGatewayDockerAdapter, record: ModelGatewayInstallRecord | undefined,

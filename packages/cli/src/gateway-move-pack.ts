@@ -3,7 +3,8 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { Readable } from "node:stream";
 import type { CairnConfigInput, ModelBalancerId } from "@cairn/contract/config";
-import { gatewayMoveSourceFiles, type GatewayMoveFileName, type GatewayMoveValues } from "./gateway-move-items.ts";
+import { museLimitsFileSchema } from "@cairn/contract/fleet";
+import { gatewayMoveSourceFiles, museLimitsPath, type GatewayMoveFileName, type GatewayMoveValues } from "./gateway-move-items.ts";
 import type { GatewayMoveContainer } from "./gateway-move-source.ts";
 import { dataFrames, FRAME, frame, jsonFrame, PackProblem } from "./gateway-move-stream.ts";
 import { checkGatewayCertificate, checkStores, helperArguments, helperOutput, listVolume, readCodexStore, type CodexStore } from "./gateway-move-volume.ts";
@@ -59,6 +60,17 @@ async function readFiles(inputs: PackGatewayInputs): Promise<readonly Readonly<{
 
 const fileSums = (files: Awaited<ReturnType<typeof readFiles>>): readonly PackedFile[] => files.map(({ name, bytes }) => ({ name, sha256: sha256(bytes) }));
 
+async function readMuseCooldown(inputs: PackGatewayInputs): Promise<number | undefined> {
+  if (!inputs.containers.some(container => container.kind === "gemini")) return undefined;
+  try {
+    const text = await readFile(museLimitsPath(inputs), "utf8");
+    return museLimitsFileSchema.parse(JSON.parse(text)).until;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw new PackProblem("Muse cooldown could not be read.", { cause: error instanceof Error ? error.name : "unknown" });
+  }
+}
+
 async function readValues({ containers, connector, claudeCaPath }: PackGatewayInputs): Promise<GatewayMoveValues> {
   const claude = containers.some((container) => container.kind === "claude");
   const claudeCa = claude ? await readFile(claudeCaPath, "utf8").catch((error: NodeJS.ErrnoException) => { throw new PackProblem("TeamClaude's exported certificate is missing.", { cause: error.code }); }) : undefined;
@@ -77,7 +89,8 @@ export async function packGateway(inputs: PackGatewayInputs): Promise<Readable> 
   if (adapter.stream === undefined) throw new PackProblem("This Docker connection cannot stream.");
   await needStopped(inputs);
   const files = await readFiles(inputs);
-  const values = await readValues(inputs);
+  const museCooldownUntil = await readMuseCooldown(inputs);
+  const values = { ...await readValues(inputs), ...(museCooldownUntil === undefined ? {} : { museCooldownUntil }) };
   for (const { kind, imageId, plan } of containers) {
     const problem = kind === "claude" ? await checkGatewayCertificate(adapter, imageId, plan.volume, signal) : undefined;
     if (problem !== undefined) throw new PackProblem(problem);
@@ -124,5 +137,6 @@ async function* packed(inputs: PackGatewayInputs, manifest: PackedManifest, file
   // A gateway running in between may have changed what was already sent, and the connector may have changed a file.
   await needStopped(inputs);
   if (JSON.stringify(fileSums(await readFiles(inputs))) !== JSON.stringify(manifest.files)) throw new PackProblem("A gateway file changed while it was packed.");
+  if (await readMuseCooldown(inputs) !== manifest.values.museCooldownUntil) throw new PackProblem("Muse cooldown changed while it was packed.");
   yield* frame(FRAME.end, Buffer.from(sha256(listed)));
 }

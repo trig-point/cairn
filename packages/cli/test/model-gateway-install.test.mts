@@ -59,7 +59,8 @@ import { checkSetupMember } from "../src/setup-member-runtime.ts";
 import { runUninstallCommand } from "./support/isolated-install-commands.mts";
 import type { SetupAnswers } from "../src/setup-answer-schema.ts";
 import { companyName, companyUrl, TEAMCLAUDE_COMPANY_ACCOUNT_SCRIPT } from "../src/teamclaude-company-account.ts";
-import { addGeminiLoginKey, openInstalledGeminiPool } from "../src/cliproxy-install.ts";
+import { addGeminiLoginKey, finishMuseImageStages, openInstalledGeminiPool } from "../src/cliproxy-install.ts";
+import { CLIPROXY_MUSE_IMAGE } from "@cairn/host-service/cliproxy-muse-usage";
 import { GEMINI_PAGE_SHA256 } from "@cairn/host-service/cliproxy-page-asset";
 import { verifyKeyOnly } from "@cairn/host-service/cliproxy-install";
 import { runToolProcess, withPowerShellScript } from "@cairn/host-service/windows-powershell";
@@ -2775,6 +2776,32 @@ void test("Gemini installs through native and WSL Docker and resumes without rep
     assert.deepEqual(await (await openInstalledGeminiPool(adapter, record.modelGateway, undefined, name)).list(), [fingerprint]);
     assert.ok(state.deadlines > 0);
     assert.equal(output.join("\n").includes(secret) || output.join("\n").includes(key), false);
+  }
+});
+
+void test("Gemini setup and repair finish while the optional Muse image pull is pending", async () => {
+  const { adapter } = fakeGemini("darwin");
+  const record = emptyRecord();
+  for (const repair of [false, true]) {
+    const pulled = Promise.withResolvers<DockerCommandResult>();
+    const warning = Promise.withResolvers<string>();
+    let budget: AbortSignal | undefined;
+    const docker: ModelGatewayDockerAdapter = { ...adapter, run: (args, mode, signal) => {
+      if (args.at(-1) !== CLIPROXY_MUSE_IMAGE) return adapter.run(args, mode, signal);
+      if (args[0] === "image") return Promise.resolve({ exitCode: 1, stdout: "" });
+      budget = signal;
+      return pulled.promise;
+    } };
+    const result = await installModelGatewayProduction({ adapter: docker, record, platform: "darwin", stateDirectory: geminiStateDirectory,
+      balancers: ["gemini"], rerunCommand: "unused", persist: () => Promise.resolve(),
+      print: line => { if (line.startsWith("Muse usage helper")) warning.resolve(line); } });
+    assert.equal(result, undefined);
+    assert.ok(budget, "install should start a bounded helper pull");
+    const drained = finishMuseImageStages();
+    if (repair) pulled.reject(new Error("private Docker error"));
+    else pulled.resolve({ exitCode: 1, stdout: "", stderr: "private Docker error" });
+    assert.equal(await warning.promise, "Muse usage helper image is unavailable. Rerun gateway setup to retry.");
+    await drained;
   }
 });
 
