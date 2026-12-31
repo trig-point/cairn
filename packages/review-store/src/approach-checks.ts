@@ -38,7 +38,7 @@ export function recordApproachWithin(database: DatabaseSync, { runId, tickets, s
 function checkOf({ run_id: runId, seats_json: json, complete, ended_at: at }: Row): ApproachCheck {
   const payload = JSON.parse(json) as ApproachRecord["seats"] | Pick<ApproachRecord, "seats" | "modelSettings">;
   const stored: Pick<ApproachRecord, "seats" | "modelSettings"> = Array.isArray(payload)
-    ? { seats: payload } : payload as Pick<ApproachRecord, "seats" | "modelSettings">;
+    ? { seats: payload } : payload;
   const { seats, modelSettings } = stored;
   const words = seats.map((seat) => "word" in seat ? seat.word : undefined);
   const requirements = seats.flatMap((seat) => "word" in seat && seat.word === "APPROVE WITH REQUIREMENTS"

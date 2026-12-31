@@ -378,14 +378,14 @@ void test("only the full panel is said to have found it only where every quick s
   assert.match(report().markdown, /Found only by the full panel, this day\n\nNone\./u);
 });
 
-test("daily risk uses the fast reviewers saved with the round", (context) => {
+void test("daily risk uses the fast reviewers saved with the round", (context) => {
   const { round, answer, looks } = store(context);
   answer(1, "quick");
   round({ pr: 1, seats: ["sonnet", gateway, "codex-gpt-6.2-sol"], fastSeatIds: ["sonnet", gateway], found: [{ by: gateway }] });
   assert.deepEqual(looks(), ["right, a quick reader found it"]);
 });
 
-test("a malformed saved fast list is refused", (context) => {
+void test("a malformed saved fast list is refused", (context) => {
   const { writer } = store(context);
   const result = writer.recordRound({ repo: "owner/repo", correlationId: "bad-fast", targetRef: commitOf(1), changedFiles: [],
     fastSeatIds: "sonnet" as unknown as string[], findings: [],
