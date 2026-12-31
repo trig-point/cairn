@@ -330,9 +330,7 @@ export function directorInboxWake(options: DirectorInboxWakeOptions): Readonly<{
       state.retryAt = -Infinity;
       for (const entry of outcome.covered) {
         const schedule = state.schedules.get(entry.key);
-        if (schedule !== undefined && schedule.readAt === entry.readAt) {
-          schedule.retryAt = state.promptedAt + (state.unread >= 2 ? REMIND_MS : WAKE_INTERVAL_MS);
-        }
+        if (schedule !== undefined) schedule.retryAt = state.promptedAt + (state.unread >= 2 ? REMIND_MS : WAKE_INTERVAL_MS);
       }
     } else if (outcome.kind === "refused") {
       state.retryAt = now() + RETRY_MS;
