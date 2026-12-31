@@ -407,7 +407,7 @@ void test("the old and the new GLM name both mean the one GLM seat", () => {
     assert.deepEqual(seatsOf("--include", "qwen3.8,glm-5.3", "--exclude", name), ["qwen3.8-gw"]);
     assert.ok(!seatsOf("--exclude", `${name},qwen3.8,kimi-k3.1-pro`).includes("glm-gw"), name);
   }
-  assert.deepEqual(reviewPanelRoster.filter(seat => seat.id === "glm-gw").map(seat => [seat.model, seat.displayName]), [[glmReviewModelId, "GLM-5.4 (gateway)"]]);
+  assert.deepEqual(reviewPanelRoster.filter(seat => seat.id === "glm-gw").map(seat => [seat.model, seat.displayName]), [[glmReviewModelId, `${glmReviewModelId} (high, gateway)`]]);
 });
 
 void test("retired gateway IDs remain accepted only as exclusions", () => {
@@ -1961,7 +1961,7 @@ void test("with another company set up the request and the profile are named as 
   assert.notEqual(requestFingerprint(changedEffort, "prompt", undefined, { gateway: undefined, direct: undefined }, { head: "a".repeat(40), base: "b".repeat(40) }, { kind: "own" }),
     requestFingerprint(round, "prompt", undefined, { gateway: undefined, direct: undefined }, { head: "a".repeat(40), base: "b".repeat(40) }, { kind: "own" }));
   const { key: profileName } = reviewPanelProfile({ seatIds: round.seats.map(seat => seat.id), billing: "work" });
-  assert.equal(profileName, "review-panel-v1:a3f315ee968d106366aa01ae752b4ff5776ee9927104da58815e3c33d25d3bc6");
+  assert.equal(profileName, "review-panel-v1:3266e6f4e285f522b44f6370304254b506e8ac0fedee59e6b91419275caa5955");
 });
 
 function installStandInMuse(bin: string, body: string): void {
