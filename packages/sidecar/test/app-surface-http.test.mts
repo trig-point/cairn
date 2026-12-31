@@ -385,6 +385,19 @@ await withSharedPowerShell(async () => {
     assert.equal((await localSave(settings + "/sections/local", "PUT", section, { [PERSON_CHECK_PROOF_HEADER]: "malformed" })).status, 403);
     assert.equal((await localSave(settings + "/sections/local", "PUT", section)).status, 200);
   });
+  await test("photo definition import requires the photo switch", async context => {
+    const world = await fixture(context), disabled = await world.start();
+    const enabled = await world.start({ appSurface: mountAppSurface({ loadStore: () => world.store, photoUploads: true }) });
+    const off = http(disabled.address.port, world.operatorHeaders), on = http(enabled.address.port, world.operatorHeaders);
+    const body = { ...definition("photo-app"), images: { maxCount: 1, maxBytes: 100, mediaTypes: ["image/jpeg"] } };
+    const importPath = settings + "/apps/import", listPath = settings + "/apps";
+    const refusal = await off(importPath, "POST", body);
+    assert.equal(refusal.status, 400);
+    assert.deepEqual(await refusal.json(), { error: "Invalid request" });
+    assert.deepEqual(await (await off(listPath)).json(), { apps: [] });
+    assert.equal((await on(importPath, "POST", body)).status, 200);
+    assert.deepEqual(await (await on(listPath)).json(), { apps: [body] });
+  });
   await test("capabilities and corpus reads share an app budget and relay only saved sections", async context => {
     const world = await fixture(context), sectionIds = ["public", "second"];
     const key = seed(world.store, "app", sectionIds.map(sectionId => ({ sectionId, access: "read" })));

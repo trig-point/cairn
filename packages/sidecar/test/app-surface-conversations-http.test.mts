@@ -54,7 +54,8 @@ async function fixture(context: TestContext, appTurns = definition.limits.maxCon
   let replay: Promise<void> | undefined, replayAfterReconnect = false;
   release.push(authority.onFenceAcknowledged(nodeId => { if (replayAfterReconnect) replay = openRelay().then(active => active.purgePending(nodeId)); }));
   const stops: string[] = [], purges: string[] = [];
-  const startPayloads: Array<{ conversationId: string; turnId: string; workerGeneration: number; contextNote?: string | undefined }> = [];
+  const startPayloads: Array<{ conversationId: string; turnId: string; workerGeneration: number; contextNote?: string | undefined;
+    images?: ReturnType<typeof schemas.createTurnRequest.parse>["images"] }> = [];
   const accepted = new Map<string, string>();
   let peer: ReturnType<typeof memory.dialRawLeg>;
   const emit = (event: AppAgentEvent["event"], start = startPayloads.at(-1)) => {
@@ -106,11 +107,11 @@ async function fixture(context: TestContext, appTurns = definition.limits.maxCon
   const assertion = await sign({ common_name: "test" }, audienceTag), operatorAssertion = await sign({ email: operator }, ACCESS_AUDIENCE_TAG);
   const stopping = new AbortController(), heartbeats = new Set<() => void>();
   let clock = new Date(at.slice(0, 10) + "T00:00:00.000Z");
-  const start = async (mounted?: boolean, quotas?: NonNullable<AppSurfaceOptions["conversations"]>["quotas"], held = false, checkPerson = false) => {
+  const start = async (mounted?: boolean, quotas?: NonNullable<AppSurfaceOptions["conversations"]>["quotas"], held = false, checkPerson = false, photoUploads = false) => {
     const handle = await startHandshakeTestSidecar({ ...sidecarConfig(), access: { teamDomain: ACCESS_TEAM_DOMAIN, audienceTag: ACCESS_AUDIENCE_TAG, operatorEmail: operator }, appAccess: { teamDomain: ACCESS_TEAM_DOMAIN, audienceTag } }, {
       ...(checkPerson ? { personWebOrigin: ALLOWED_ORIGIN } : {}),
       readUpdateHold: () => held ? {} : undefined, accessKeySet: createLocalJWKSet({ keys: [await exportJWK(pair.publicKey)] }),
-      appSurface: mountAppSurface({ loadStore: () => store, ...(mounted === undefined ? {} : { mountConversationRoutes: mounted }),
+      appSurface: mountAppSurface({ loadStore: () => store, photoUploads, ...(mounted === undefined ? {} : { mountConversationRoutes: mounted }),
         report: message => reports.push(message), conversations: { openRelay, workerNodeId: worker.nodeId,
           checkWorker: nodeId => { uplink.appAgentRoute(nodeId, "app-agent.turn.start", TEST_HANG_CEILING_MILLISECONDS); },
           stopping: stopping.signal, now: () => clock, scheduleHeartbeat: run => { heartbeats.add(run); return () => { heartbeats.delete(run); }; },
@@ -193,12 +194,42 @@ await withSharedPowerShell(async () => {
     assert.ok(world.store.getKey(old.keyId)?.revokedAt);
     assert.equal(schemas.conversation.parse(await (await call(chat, undefined, replacement)).json()).lastTurn?.status, "stopped");
   });
-  await test("photo turns return validation_failed before dispatch", async context => {
+  await test("disabled photo turns respect the existing body cap and never dispatch", async context => {
     const { world, call } = await connected(context), chat = await createChat(call);
     const images = [{ mediaType: "image/jpeg", data: "/9j/" }];
     const reply = await call(chat + "/turns", { ...request, images });
     assert.deepEqual([reply.status, world.startPayloads.length], [400, 0]);
     assert.equal(schemas.httpError.parse(await reply.json()).error.code, "validation_failed");
+    const sized = [{ ...images[0]!, data: "/9j/" + "AAAA".repeat(65_536) }];
+    await expectError(await call(chat + "/turns", { ...request, images: sized }), 413, "payload_too_large");
+    assert.equal(world.startPayloads.length, 0);
+  });
+  await test("one photo switch controls capabilities and dispatch for pinned definitions", async context => {
+    const { world, call } = await connected(context), textChat = await createChat(call);
+    const enabled = await world.start(true, undefined, false, false, true);
+    const unmounted = await world.start(false, undefined, false, false, true);
+    const flags = async (client: typeof call) => schemas.capabilities.parse(await (await client("/api/app/v1/capabilities")).json());
+    assert.equal((await flags(enabled)).capabilities.images, false);
+    const imageSettings = { maxCount: 1, maxBytes: 100, mediaTypes: ["image/jpeg"] };
+    const photoDefinition = { ...definition, definitionVersion: definition.definitionVersion + 1, images: imageSettings };
+    assert.ok(world.store.addDefinition({ appId, definitionVersion: photoDefinition.definitionVersion,
+      definitionJson: JSON.stringify(photoDefinition), createdAt: world.now.toISOString(), updatedAt: world.now.toISOString() }));
+    const photoChat = await createChat(enabled);
+    const off = await flags(call), on = await flags(enabled);
+    assert.equal(off.capabilities.images, false);
+    assert.equal(Object.hasOwn(off.limits, "images"), false);
+    assert.equal((await flags(unmounted)).capabilities.images, false);
+    assert.equal(on.capabilities.images, true);
+    assert.deepEqual(on.limits.images, { ...imageSettings, maxImagesPerConversation: 20, maxTurnBodyBytes: 263432,
+      maxEncodedImageBytesPerConversation: 2720 });
+    const images = [{ mediaType: "image/jpeg", data: "/9j/" }];
+    await expectError(await call(photoChat + "/turns", { ...request, images }), 400, "validation_failed");
+    await expectError(await enabled(textChat + "/turns", { ...request, images }), 400, "validation_failed");
+    assert.equal(world.startPayloads.length, 0);
+    const accepted = await enabled(photoChat + "/turns", { ...request, images });
+    assert.equal(accepted.status, 202);
+    assert.equal(world.startPayloads.length, 1);
+    assert.deepEqual(world.startPayloads[0]?.images, images);
   });
   await test("revocation between request admission and dispatch refuses a new turn and late events", async context => {
     const { world, call } = await connected(context, 2), chat = await createChat(call), second = await createChat(call);

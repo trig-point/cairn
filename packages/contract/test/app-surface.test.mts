@@ -7,9 +7,11 @@ import { parseAppAgentAction } from "../src/fleet/app-agent-wire.ts";
 const { APP_KEY_PREFIX, APP_SURFACE_CONTRACT_VERSION, APP_SURFACE_HTTP_ERRORS, APP_SURFACE_SCHEMAS, buildAppSurfaceJsonSchemas } = appSurface;
 
 const fixtureRoot = new URL("../../../docs/app-surface-v1/", import.meta.url);
-const fixtures = JSON.parse(readFileSync(new URL("conformance-fixtures.json", fixtureRoot), "utf8")) as {
+type Fixtures = {
   license: string; valid: Record<string, unknown[]>; invalid: Record<string, unknown[]>;
 };
+const readFixtures = (name: string) => JSON.parse(readFileSync(new URL(name, fixtureRoot), "utf8")) as Fixtures;
+const fixtures = readFixtures("conformance-fixtures.json"), photos = readFixtures("photo-fixtures.json");
 
 void test("HTTP errors have exactly the specified statuses", () => {
   assert.deepEqual(APP_SURFACE_HTTP_ERRORS, {
@@ -34,23 +36,26 @@ void test("conformance fixtures accept valid wire values and reject invalid valu
     corpusSearchResponse: "object", corpusDocResponse: "object", corpusListResponse: "object", httpError: "object",
   });
   assert.equal(fixtures.license, "MIT");
+  assert.equal(photos.license, "MIT");
   assert.match(readFileSync(new URL("LICENSE-MIT", fixtureRoot), "utf8"), /MIT License/u);
-  for (const [name, examples] of Object.entries(fixtures.valid)) {
-    const schema = APP_SURFACE_SCHEMAS[name as keyof typeof APP_SURFACE_SCHEMAS];
-    assert.ok(schema, name);
-    assert.ok(examples.length, name);
-    for (const value of examples) assert.equal(schema.safeParse(value).success, true, name);
-  }
   assert.deepEqual(Object.keys(fixtures.valid).sort(), Object.keys(APP_SURFACE_SCHEMAS).sort());
   assert.deepEqual(Object.fromEntries(Object.entries(fixtures.invalid).map(([name, examples]) => [name, examples.length])), {
-    appUserId: 7, capabilities: 5, createConversationRequest: 1, appDefinition: 4,
-    conversation: 2, createTurnRequest: 4, event: 2, corpusSearchRequest: 4, questionAnswerRequest: 3, httpError: 2,
+    appUserId: 7, capabilities: 4, createConversationRequest: 1, appDefinition: 3,
+    conversation: 2, createTurnRequest: 1, event: 2, corpusSearchRequest: 4, questionAnswerRequest: 3, httpError: 2,
   });
-  for (const [name, examples] of Object.entries(fixtures.invalid)) {
-    const schema = APP_SURFACE_SCHEMAS[name as keyof typeof APP_SURFACE_SCHEMAS];
-    assert.ok(schema, name);
-    assert.ok(examples.length, name);
-    for (const value of examples) assert.equal(schema.safeParse(value).success, false, name);
+  assert.deepEqual(Object.fromEntries(Object.entries(photos.valid).map(([name, examples]) => [name, examples.length])), {
+    appDefinition: 1, capabilities: 1, createTurnRequest: 1,
+  });
+  assert.deepEqual(Object.fromEntries(Object.entries(photos.invalid).map(([name, examples]) => [name, examples.length])), {
+    appDefinition: 1, capabilities: 1, createTurnRequest: 3,
+  });
+  for (const group of [fixtures, photos]) for (const kind of ["valid", "invalid"] as const) {
+    for (const [name, examples] of Object.entries(group[kind])) {
+      const schema = APP_SURFACE_SCHEMAS[name as keyof typeof APP_SURFACE_SCHEMAS];
+      assert.ok(schema, name);
+      assert.ok(examples.length, name);
+      for (const value of examples) assert.equal(schema.safeParse(value).success, kind === "valid", name);
+    }
   }
 });
 
@@ -91,6 +96,14 @@ void test("turn body budget fits four maximum images and the text allowance", ()
   assert.equal(appSurface.computeMaxTurnBodyBytes({ ...limits, maxCount: 8 }, 512 * 1024), 8 * 1024 * 1024);
 });
 
+void test("resolved photo limits include default and configured conversation budgets", () => {
+  const images = { maxCount: 2, maxBytes: 100, mediaTypes: ["image/jpeg" as const] };
+  for (const [settings, count, budget] of [[images, 20, 2720], [{ ...images, maxImagesPerConversation: 3 }, 3, 408]] as const) {
+    assert.deepEqual(appSurface.resolveImageLimits(settings, 4096), { ...images,
+      maxTurnBodyBytes: 5648, maxImagesPerConversation: count, maxEncodedImageBytesPerConversation: budget });
+  }
+});
+
 void test("standalone JSON schemas match the published contract", () => {
   const source = readFileSync(new URL("schemas.json", fixtureRoot), "utf8");
   assert.equal(source, `${JSON.stringify(buildAppSurfaceJsonSchemas())}\n`);
@@ -98,7 +111,8 @@ void test("standalone JSON schemas match the published contract", () => {
     questionAnswerRequest: { anyOf: unknown }; appUserId: { minLength: number; maxLength: number; pattern: string };
     corpusSearchRequest: { properties: { query: { maxLength: number } } };
     appDefinition: { properties: { sourceHash: { maxLength: number } } };
-    capabilities: { if: unknown; then: unknown; else: unknown };
+    capabilities: { if: unknown; then: unknown; else: unknown; properties: { limits: { properties: { images: { required: string[] } } } } };
+    createTurnRequest: { properties: { images: { items: { allOf: unknown; properties: { data: { pattern: string } } } } } };
   };
   assert.deepEqual(schemas, buildAppSurfaceJsonSchemas());
   assert.deepEqual(schemas.questionAnswerRequest.anyOf, [
@@ -113,6 +127,15 @@ void test("standalone JSON schemas match the published contract", () => {
   assert.deepEqual(schemas.capabilities.if, { properties: { capabilities: { properties: { images: { const: true } } } } });
   assert.deepEqual(schemas.capabilities.then, { properties: { limits: { required: ["images"] } } });
   assert.deepEqual(schemas.capabilities.else, { properties: { limits: { not: { required: ["images"] } } } });
+  assert.ok(schemas.capabilities.properties.limits.properties.images.required.includes("maxEncodedImageBytesPerConversation"));
+  const image = schemas.createTurnRequest.properties.images.items;
+  const base64 = new RegExp(image.properties.data.pattern, "u");
+  assert.ok(base64.test("/9j/") && base64.test("iVBORw0KGgo="));
+  assert.ok(!base64.test("/9j//x==") && !base64.test("/9j/\n"));
+  assert.deepEqual(image.allOf, [
+    { if: { properties: { mediaType: { const: "image/jpeg" } } }, then: { properties: { data: { pattern: "^/9j/" } } } },
+    { if: { properties: { mediaType: { const: "image/png" } } }, then: { properties: { data: { pattern: "^iVBORw0KGg[opqr]" } } } },
+  ]);
   const reference = readFileSync(new URL("../../../docs/app-surface-contract.md", import.meta.url), "utf8");
   for (const detail of ["X-Harborwall-Contract-Version", "Accept: application/json", "Accept: text/event-stream",
     "event: <event.type>", ": heartbeat\\n\\n", "takes precedence", "corpus/doc?path=<posix-md-path>",

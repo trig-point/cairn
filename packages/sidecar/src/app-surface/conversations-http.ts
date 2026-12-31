@@ -56,7 +56,7 @@ function readEvents(store: Store, owner: Owner, cursor: number) {
     return { eventId, conversationId: owner[2], createdAt, event, ...("turnId" in event ? { turnId: event.turnId } : {}) };
   });
 }
-export function createConversationHandler(options: ConversationOptions | undefined, report?: (message: string) => void) {
+export function createConversationHandler(options: ConversationOptions | undefined, photoUploads: boolean, report?: (message: string) => void) {
   const quotas = { ...defaultQuotas, ...options?.quotas }, now = options?.now ?? (() => new Date());
   const streams = new Map<string, number>(), hours = new Map<string, number>(), pending = new Map<string, Promise<Reply>>();
   let streamCount = 0, hour = -1;
@@ -79,7 +79,7 @@ export function createConversationHandler(options: ConversationOptions | undefin
     catch (error) { const code = errorCode(error); if (code === undefined) throw error; return refusal(code); }
   }
   function submitTurn(settings: ConversationOptions, store: Store, relay: Relay, owner: Owner, chat: Chat, definition: Definition, input: ReturnType<typeof schemas.createTurnRequest.parse>, keyId: string) {
-    const { clientMessageId, text, contextNote = chat.contextNote ?? undefined, expectedDefinitionVersion } = input;
+    const { clientMessageId, text, contextNote = chat.contextNote ?? undefined, expectedDefinitionVersion, images } = input;
     const requestHash = createHash("sha256").update(JSON.stringify(input)).digest("hex"), operation = "turn";
     const conversationId = owner[2], turnId = randomUUID(), reply = { conversationId, turnId, idempotent: false };
     const at = now(), window = Math.floor(at.getTime() / hourMilliseconds);
@@ -110,7 +110,8 @@ export function createConversationHandler(options: ConversationOptions | undefin
     const result = (async (): Promise<Reply> => {
       let accepted = false;
       try {
-        const result = await dispatch(relay, owner, { action: startTurnAction, payload: { conversationId, turnId, text, contextNote, questions: true } }, keyId);
+        const result = await dispatch(relay, owner, { action: startTurnAction, payload: { conversationId, turnId, text, contextNote, questions: true,
+          ...(images === undefined ? {} : { images }) } }, keyId);
         if (store.getKey(keyId)?.revokedAt !== null) return "invalid_api_key";
         if (store.getConversation(...owner) === null) return "not_found";
         if (typeof result === "string") return result;
@@ -206,7 +207,7 @@ export function createConversationHandler(options: ConversationOptions | undefin
         const { relay, current } = context;
         if (child === "turns") {
           const parsed = schemas.createTurnRequest.safeParse(body.value);
-          if (!parsed.success || parsed.data.images !== undefined) return "validation_failed";
+          if (!parsed.success || (parsed.data.images !== undefined && (!photoUploads || pinnedDefinition.images === undefined))) return "validation_failed";
           return submitTurn(options, store, relay, owner, current, pinnedDefinition, parsed.data, keyId);
         }
         if (questionId !== undefined && questionTurn !== undefined) {

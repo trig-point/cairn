@@ -1,4 +1,5 @@
 import { githubAccessRowSchema, githubOwnerSchema, githubTokenSchema, type GitHubAccessChange } from "./github-access.ts";
+import { APP_SURFACE_MAX_BODY_BYTES } from "./app-surface.ts";
 export { GITHUB_FINE_GRAINED_TOKEN_PREFIX } from "./github-access.ts";
 import { inspect } from "node:util";
 import { isAbsolute, relative } from "node:path";
@@ -72,7 +73,7 @@ export function isCorpusSectionPrefix(prefix: string): boolean {
 }
 const sectionPrefix = zod.string().refine(isCorpusSectionPrefix);
 export const APP_SETTINGS_SCHEMAS = {
-  maxBodyBytes: 256 * 1024,
+  maxBodyBytes: APP_SURFACE_MAX_BODY_BYTES,
   section: zod.strictObject({ name: zod.string().min(1), allowedPrefixes: zod.array(sectionPrefix),
     includedPaths: zod.array(sectionPrefix.refine(path => path.endsWith(".md"))).default([]), excludedPrefixes: zod.array(sectionPrefix).default([]),
   }).refine(section => section.allowedPrefixes.length + section.includedPaths.length > 0),

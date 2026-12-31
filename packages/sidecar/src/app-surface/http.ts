@@ -1,7 +1,7 @@
 import { CHANGE_APP_DEFINITION, CHANGE_APP_SECTION, IMPORT_APP_DEFINITION, MINT_APP_KEY, REVOKE_APP_KEY, STOP_APP_CONVERSATION, PURGE_APP_CONVERSATIONS } from "@cairn/contract";
 import { checkPersonRequest, personCheckCompleted, personWriteRefusal } from "../person-check-http.ts";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { APP_SURFACE_CONTRACT_VERSION as VERSION, APP_SURFACE_HTTP_ERRORS, APP_SURFACE_SCHEMAS as schemas } from "@cairn/contract/app-surface";
+import { APP_SURFACE_CONTRACT_VERSION as VERSION, APP_SURFACE_HTTP_ERRORS, APP_SURFACE_SCHEMAS as schemas, resolveImageLimits } from "@cairn/contract/app-surface";
 import { APP_SETTINGS_SCHEMAS } from "@cairn/contract/config";
 import type { AccessAssertionVerifier } from "../access/index.ts";
 import type { CorpusReadResult } from "@cairn/contract/fleet";
@@ -14,6 +14,7 @@ import { APP_PATH, APP_SETTINGS_PATH, appError, appReply, isConversationPath, pa
 const versionPath = `${APP_PATH}/v${VERSION}`, capabilitiesPath = `${versionPath}/capabilities`;
 export type AppSurfaceOptions = {
   mountConversationRoutes?: boolean;
+  photoUploads?: boolean;
   conversations?: ConversationOptions;
   loadStore: () => Store | Promise<Store>;
   report?: ((message: string) => void) | undefined;
@@ -42,7 +43,7 @@ function appPeer(request: IncomingMessage, transport: AppTransport) {
 function createAppSurfaceHandler(options: AppSurfaceOptions, access: AccessAssertionVerifier | undefined) {
   const conversationRoutesMounted = options.mountConversationRoutes ?? true;
   const conversationAvailable = conversationRoutesMounted && options.conversations !== undefined;
-  const conversations = createConversationHandler(options.conversations, options.report);
+  const conversations = createConversationHandler(options.conversations, options.photoUploads === true, options.report);
   let auth: ReturnType<typeof createAppAuth> | undefined;
   const handler = (transport: AppTransport) => (request: IncomingMessage, response: ServerResponse, target: AppRequestTarget) => {
     void serve(request, response, target, transport).catch((error: unknown) => {
@@ -77,11 +78,13 @@ function createAppSurfaceHandler(options: AppSurfaceOptions, access: AccessAsser
     const maxBodyBytes = Math.min(limits.maxBodyBytes, APP_SETTINGS_SCHEMAS.maxBodyBytes);
     if (path === capabilitiesPath) {
       if (query !== "") return appError(response, "validation_failed");
+      const images = conversationAvailable && options.photoUploads === true && definition.images !== undefined
+        ? resolveImageLimits(definition.images, maxBodyBytes) : undefined;
       return appReply(response, 200, {
         contractVersion: VERSION, appId, definitionVersion: definition.definitionVersion, sourceHash: definition.sourceHash,
         capabilities: { agent: conversationAvailable, questions: conversationAvailable, toolCallbacks: conversationAvailable,
-          stop: conversationAvailable, resume: conversationAvailable, images: false, corpus: corpusGrants.length > 0 },
-        limits: schemas.capabilities.shape.limits.strip().parse({ ...limits, maxBodyBytes }),
+          stop: conversationAvailable, resume: conversationAvailable, images: images !== undefined, corpus: corpusGrants.length > 0 },
+        limits: schemas.capabilities.shape.limits.strip().parse({ ...limits, maxBodyBytes, ...(images === undefined ? {} : { images }) }),
       });
     }
     if (corpusGrants.length === 0) return appError(response, "corpus_not_granted");
@@ -170,7 +173,7 @@ const sectionView = (row: ReturnType<Store["listSections"]>[number]) => ({
 export function mountAppSurface(options: AppSurfaceOptions): MountAppSurface {
   return (appAccess, operator, origins) => ({ ...createAppSurfaceHandler(options, appAccess), settings: createAppSettingsHandler(options, operator, origins) });
 }
-function createAppSettingsHandler({ loadStore, report, conversations }: AppSurfaceOptions, verifier: AccessAssertionVerifier | undefined, origins: readonly string[]) {
+function createAppSettingsHandler({ loadStore, report, conversations, photoUploads = false }: AppSurfaceOptions, verifier: AccessAssertionVerifier | undefined, origins: readonly string[]) {
   let writing = false;
   return (request: IncomingMessage, response: ServerResponse, path: string) => {
     const reply = ([status, body, mint]: Reply) => replySettings(response, status, body, mint === true ? undefined : carriesSecret);
@@ -208,7 +211,7 @@ function createAppSettingsHandler({ loadStore, report, conversations }: AppSurfa
         if (conversationId !== undefined) { result = await stopConversation(store, relay, conversationId); return; }
         const target = purge === undefined ? undefined : purgeTarget(body);
         result = target !== undefined ? [200, { deleted: store.purgeConversations(...target, new Date().toISOString()) }]
-          : id === undefined ? invalid : write(store, section, id, keyId, action, method, body);
+          : id === undefined ? invalid : write(store, section, id, keyId, action, method, body, photoUploads);
         if (result[0] === 200 && relay !== undefined) {
           relay.fence(); void relay.purgePending().catch(error => report?.(`App purge failed (${error instanceof Error ? error.name : "unknown"})`));
         }
@@ -252,7 +255,7 @@ function read(store: Store, section: boolean, id?: string, keys?: string, keyId?
   const rows = store.listKeys(id); return keyId === undefined ? [200, { keys: rows }] : found(rows.find(row => row.keyId === keyId));
 }
 function write(store: Store, section: boolean, id: string, keyId: string | undefined,
-  action: string, method: string | undefined, body: unknown): Reply {
+  action: string, method: string | undefined, body: unknown, photoUploads: boolean): Reply {
   const now = new Date(), at = now.toISOString();
   if (section) {
     if (method === "DELETE") return changed(store.deleteSection(id, at));
@@ -272,7 +275,7 @@ function write(store: Store, section: boolean, id: string, keyId: string | undef
   }
   if (method === "DELETE") return changed(store.deleteApp(id, at));
   const parsed = schemas.appDefinition.safeParse(body);
-  if (!parsed.success || !resourceId.test(parsed.data.appId) ||
+  if (!parsed.success || (!photoUploads && parsed.data.images !== undefined) || !resourceId.test(parsed.data.appId) ||
     (action !== IMPORT_APP_DEFINITION && parsed.data.appId !== id)) return invalid;
   const { appId, definitionVersion, corpusGrants } = parsed.data;
   const current = store.getDefinition(appId), previous = readAppDefinition(store, appId);

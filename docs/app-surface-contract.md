@@ -2,6 +2,7 @@
 
 Use `/api/app/v1/` from an app server to connect an app to Harborwall.
 The standalone schemas and MIT-licensed examples are in `app-surface-v1/`.
+Photo examples are in [photo-fixtures.json](app-surface-v1/photo-fixtures.json).
 The `@cairn/contract/app-surface` export provides the same schemas for TypeScript.
 The path carries the version as `/api/app/v<N>/`. The optional
 `X-Harborwall-Contract-Version` header must match the path, so use `1` for v1.
@@ -39,42 +40,30 @@ must enforce it in addition to standard JSON Schema `maxLength` validation.
 
 ## Photo attachments
 
-The v1 schemas describe photos, but uploads are gated until worker delivery
-and idle purge are deployed. Until then, capabilities report `images: false`
-and omit `limits.images`. Turn requests with photos are rejected.
+Photo uploads are disabled. Capabilities report `images: false` and omit
+`limits.images`. Importing a definition with `images` returns `400`.
+
+While uploads are disabled, the request body cap is the app's `maxBodyBytes`
+or 256 KiB, whichever is smaller. Larger requests return `413 payload_too_large`.
+If the worker relay is unavailable, an in-limit photo request returns
+`503 worker_node_offline`. Otherwise photo turns return `400 validation_failed`.
 
 To opt in after rollout, import a new `definitionVersion` with `appDefinition.images`.
 Set `maxCount` to at most four, `maxBytes` to at most 1 MiB decoded per image,
 and `mediaTypes` to a nonempty list of distinct `image/jpeg` and `image/png` values.
 `maxImagesPerConversation` defaults to 20 and can be set lower. When
 `capabilities.images` is true, `limits.images` reports these four resolved
-settings plus `maxTurnBodyBytes`. The turn body limit includes base64 and JSON
-framing and is capped at 8 MiB. Non-image fields still have the app's
-`maxBodyBytes` allowance, capped at 256 KiB.
+settings, `maxTurnBodyBytes` and `maxEncodedImageBytesPerConversation`.
+The turn budget includes base64 and JSON framing and is capped at 8 MiB.
+The conversation budget counts base64 characters and equals the resolved
+image count times the maximum encoded length per image.
 
 Send `createTurnRequest.images` as a nonempty array of objects with `mediaType`
 and `data`. Omit the field for a text-only turn. Use canonical, unwrapped
-standard base64 with required padding. Runtime validation checks decoded size
-and verifies that the image signature matches `mediaType`. JSON Schema alone
-cannot guarantee those checks. On the enabled route, byte overruns return
-`413 payload_too_large`. Invalid base64, signatures, media types, image counts,
-or uploads while disabled return `400 validation_failed`.
-
-Once enabled, conversations pinned to photo-enabled definitions expire after
-about 24 hours idle, with up to about 15 minutes for the next sweep while the
-host is running. An offline worker keeps its files until it reconnects and
-acknowledges purge. `purge_pending` means worker cleanup is still outstanding.
-Text-only apps do not auto-expire.
-
-Deploy the contract first, idle purge second, and worker delivery and upload
-support last. Upgrade the workers before enabling images. To opt out, remove
-`images` in a new definition version and use operator purge for existing chats
-pinned to an image-enabled version. Before rolling back to a release without
-the image schemas, purge those chats and delete image-enabled app definitions.
-Wait for pending worker purges to finish before rolling back.
-
-TeamClaude 1.1.32 leaves `logDir` off by default. Enabling it can retain request
-bodies with photo data. If logs are needed, cap them at 256 KiB and 72 hours.
+standard base64 with required padding. The JSON Schema checks the base64
+pattern and signature prefixes. JPEG starts with `/9j/` and PNG typically
+starts with `iVBORw0KGgo`. Runtime validation checks decoded byte length
+and reads the signature bytes to verify the declared media type.
 
 ## Requests
 

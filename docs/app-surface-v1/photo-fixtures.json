@@ -1,0 +1,27 @@
+{
+  "license": "MIT",
+  "valid": {
+    "appDefinition": [
+      {"appId":"app","name":"App","definitionVersion":2,"sourceHash":"release-b","kind":"claude","model":"model","effort":"high","systemPrompt":"Help","tools":[{"name":"choose","description":"Choose","inputSchema":{"type":"object"},"terminal":true}],"corpusGrants":[{"sectionId":"notes","access":"read"}],"limits":{"maxToolCalls":4,"turnTimeoutMs":5000,"questionTimeoutMs":2000,"idleStopMs":6000,"maxConcurrentTurns":1,"maxBodyBytes":262144,"maxContextNoteBytes":32768},"images":{"maxCount":4,"maxBytes":1048576,"mediaTypes":["image/jpeg","image/png"]}}
+    ],
+    "capabilities": [
+      {"contractVersion":"1","appId":"app","definitionVersion":2,"sourceHash":"release-b","capabilities":{"agent":true,"images":true,"questions":true,"toolCallbacks":true,"stop":true,"resume":true,"corpus":true},"limits":{"maxBodyBytes":262144,"maxContextNoteBytes":32768,"maxToolCalls":4,"turnTimeoutMs":5000,"questionTimeoutMs":2000,"images":{"maxCount":4,"maxBytes":1048576,"mediaTypes":["image/jpeg","image/png"],"maxTurnBodyBytes":5856096,"maxImagesPerConversation":20,"maxEncodedImageBytesPerConversation":27962080}}}
+    ],
+    "createTurnRequest": [
+      {"clientMessageId":"message","text":"Hello","images":[{"mediaType":"image/png","data":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jI1sAAAAASUVORK5CYII="},{"mediaType":"image/jpeg","data":"/9j/"}]}
+    ]
+  },
+  "invalid": {
+    "capabilities": [
+      {"contractVersion":"1","appId":"app","definitionVersion":2,"sourceHash":"release-b","capabilities":{"agent":true,"images":false,"questions":true,"toolCallbacks":true,"stop":true,"resume":true,"corpus":true},"limits":{"maxBodyBytes":262144,"maxContextNoteBytes":32768,"maxToolCalls":4,"turnTimeoutMs":5000,"questionTimeoutMs":2000,"images":{"maxCount":4,"maxBytes":1048576,"mediaTypes":["image/jpeg","image/png"],"maxTurnBodyBytes":5856096,"maxImagesPerConversation":20,"maxEncodedImageBytesPerConversation":27962080}}}
+    ],
+    "appDefinition": [
+      {"appId":"app","name":"App","definitionVersion":2,"sourceHash":"release-b","kind":"claude","model":"model","effort":"high","systemPrompt":"Help","tools":[{"name":"choose","description":"Choose","inputSchema":{"type":"object"},"terminal":true}],"corpusGrants":[{"sectionId":"notes","access":"read"}],"limits":{"maxToolCalls":4,"turnTimeoutMs":5000,"questionTimeoutMs":2000,"idleStopMs":6000,"maxConcurrentTurns":1,"maxBodyBytes":262144,"maxContextNoteBytes":32768},"images":{"maxCount":4,"maxBytes":1048576,"mediaTypes":["image/png","image/png"]}}
+    ],
+    "createTurnRequest": [
+      {"clientMessageId":"message","text":"Hello","images":[]},
+      {"clientMessageId":"message","text":"Hello","images":[{"mediaType":"image/jpeg","data":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jI1sAAAAASUVORK5CYII="}]},
+      {"clientMessageId":"message","text":"Hello","images":[{"mediaType":"image/jpeg","data":"/9j//x=="}]}
+    ]
+  }
+}
