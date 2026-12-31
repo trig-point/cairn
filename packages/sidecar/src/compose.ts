@@ -3031,7 +3031,7 @@ async function composeStartedSidecar(
     ...(configuredUplink === undefined ? {} : { orchestrators: {
       inbox: inbox.hostInbox,
       recipients: () => orchestratorWakeRecipients(messageRouting, senderIdentity),
-      onChange: inbox.onHostInboxChange,
+      onChange: listener => inbox.onHostInboxChange(listener),
       requireIdleComposerFor: nodeId => uplink?.requireIdleComposerFor(nodeId) === true,
     } }),
     director: () => directorNoticeTarget(consumer, readDesignatedDirector()),
