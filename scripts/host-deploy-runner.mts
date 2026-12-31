@@ -2212,7 +2212,6 @@ async function activateAfterOpen(paths: Paths, digest: string, io: DeployIo, rec
     receipt.notifyActivated = true;
   } catch (error) { receipt.notifyActivationWarning = `${message(error)}. To finish, ${notifyHint}.`; }
 }
-
 async function installAfterOpen(paths: Paths, digest: string, io: DeployIo, args: string[], cwd: string, deadline: number): Promise<void> {
   const options = { cwd, env: cairnEnv(paths) };
   let failure = "Activation time ran out";
@@ -2225,7 +2224,6 @@ async function installAfterOpen(paths: Paths, digest: string, io: DeployIo, args
   }
   throw new Error(failure);
 }
-
 const decisionPath = (paths: Pick<Paths, "owned">, digest: string): string => join(runDir(paths, digest), "decision.json");
 type OpenOutcome = "DONE" | "RESUME-UNCONFIRMED" | "EXTERNAL-OUTAGE";
 type UpdateDecision = { word: "open"; outcome: OpenOutcome; reason?: string; receipt?: Record<string, unknown> }
@@ -3114,7 +3112,7 @@ async function interruptedDigest(paths: Paths): Promise<string | undefined> {
   return open[0];
 }
 
-function savedRestore(paths: Paths, digest: string, target: string, facts: Record<string, unknown>, io: DeployIo): { bin: string; releaseDir: string; backup: string } {
+function savedRestore(paths: Paths, digest: string, target: string, facts: Record<string, unknown>, io: Pick<DeployIo, "releasePaths">): { bin: string; releaseDir: string; backup: string } {
   const backup = join(paths.owned, `${digest}.stores`);
   const releaseDir = join(releasePaths(io, paths).releases, `cairn-${target}`);
   const bin = join(releaseDir, "packages", "cli", "dist", "bin.js");
