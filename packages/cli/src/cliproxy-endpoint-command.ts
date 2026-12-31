@@ -1,5 +1,6 @@
 import type { ReadStream } from "node:tty";
 import type { ConfigEnvironment } from "@cairn/contract/config";
+import { readGatewayMoveRefusal } from "@cairn/contract/host-record";
 import { resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { CliproxyEndpointRefusal, createCliproxyEndpoints, validateCliproxyEndpoint,
   type CliproxyEndpoint, type CliproxyEndpointChange } from "@cairn/host-service/cliproxy-endpoints";
@@ -92,6 +93,13 @@ async function locked(command: Command, context: Context): Promise<number> {
     return 1;
   }
   try {
+    if (command.action !== "list") {
+      const refusal = await readGatewayMoveRefusal(context.environment);
+      if (refusal !== undefined) {
+        context.print(refusal);
+        return 1;
+      }
+    }
     await requireNoMemberHandoff(context.environment);
     const problems: string[] = [];
     const record = await readInstallRecord(paths.recordPath, problems);

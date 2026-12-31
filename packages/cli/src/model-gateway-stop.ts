@@ -81,7 +81,7 @@ async function stopOrStart([verb, ...flags]: readonly string[], context: Gateway
       if (openGatewayMove(record.modelGateway)) throw new MoveProblem(GATEWAY_MOVE_OPEN);
       const run = stopRun(context, { gateway: record.modelGateway, clock, progress }, signals, failed);
       return stopping ? await stop(run, agreed) : await start(run);
-    });
+    }, stopping ? "stop" : "change");
   } catch (error) {
     return printFailure(error, stopping, failed, context);
   }
