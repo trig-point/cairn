@@ -82,7 +82,7 @@ const START_TASKS_MS = 120_000;
 const REVIEW_HISTORY_MS = 30_000;
 const HERDR_RESUME_CHECK_MS = 30_000;
 const PAGE_OFF_MS = 60_000;
-const FORWARD_RUN_MS = STOP_TASKS_MS * 2 + HOST_STATE_MS + INSTALL_MS + START_TASKS_MS + TASK_EXPORT_MS * 2 + FACTS_READ_MS;
+export const FORWARD_RUN_MS = STOP_TASKS_MS * 2 + HOST_STATE_MS + INSTALL_MS + START_TASKS_MS + TASK_EXPORT_MS * 2 + FACTS_READ_MS;
 const CHECK_RUN_MS = REVIEW_HISTORY_MS + CANARY_CEILING_MS + HERDR_RESUME_CHECK_MS + HERDR_JOB_READ_MS + HERDR_LIST_MS;
 const ROLLBACK_PASS_MS = PAGE_OFF_MS + ROLLBACK_JUDGE_WAIT_MS + STOP_TASKS_MS * 2 + HOST_STATE_MS * 2 + START_TASKS_MS + HERDR_JOB_READ_MS * 2 + HERDR_LIST_MS * 2;
 export const ROLLBACK_RUN_MS = ROLLBACK_PASS_MS * 2;
@@ -972,6 +972,7 @@ type Run = {
   flushJournal?: () => Promise<void>; markPastStop?: () => void; recoverable?: boolean | undefined; checkStarts?: () => void;
   keepRunning?: readonly string[] | undefined; hostStateFile?: string | undefined;
   preparationReplay?: { bootId: unknown };
+  installed?: { warning: string | null };
 };
 type Checked = {
   managedHerdr: string; configPath: string; archiveBytes: Buffer; readAgents: (left: Run["left"]) => Promise<string[]>;
@@ -1456,11 +1457,25 @@ class InstallRefused extends Error {
 }
 
 /** Install, start the Cairn tasks and check readiness. */
-export async function deploy({ go, paths, digest, receipt, left, step, updateFacts, hostStateFile, recoverable, checkStarts }: Run, checked: Checked, bin: string, releaseDir: string, io: DeployIo = WINDOWS_IO): Promise<string | void> {
-  const plan = trackPlan(go);
+export async function deploy(run: Run, checked: Checked, bin: string, releaseDir: string, io: DeployIo = WINDOWS_IO): Promise<string | void> {
+  const { go, paths, digest, receipt, left, step, updateFacts, recoverable, checkStarts } = run;
   const held = recoverable === true;
   if (held) { publishHold(paths, digest, go, { releasePaths: io.releasePaths }); updateFacts?.({ held: true }); }
+  const installed = run.installed ?? await installTarget(run, checked, bin, releaseDir, held, io);
+  step("start-tasks");
+  const started = await startAndCheck(updateTaskIo({ paths, digest, recoverable }, io), go, checked, cairnTasks(go), go.target.sha, left(START_TASKS_MS), false, [], checkStarts, held);
+  receipt.tasks = started.tasks;
+  receipt.served = started.served;
+  if (started.problem !== undefined) throw new Error(started.problem);
+  receipt.servedAt = new Date().toISOString();
+  return installed.warning ?? undefined;
+}
+
+async function installTarget({ go, paths, digest, receipt, left, step, updateFacts, hostStateFile, recoverable, flushJournal }: Run,
+  checked: Checked, bin: string, releaseDir: string, held: boolean, io: DeployIo): Promise<{ warning: string | null }> {
+  const plan = trackPlan(go);
   step("install");
+  await flushJournal?.();
   const log = win32.join(paths.owned, `${digest}.install.log`);
   const argv = [...hostInstallArguments(bin, checked.managedHerdr, [...plan.installFlags, ...(held ? ["--update-hold"] : [])]), ...(hostStateFile === undefined ? [] : ["--expect-host-state", hostStateFile])];
   const options = { cwd: releaseDir, log, env: cairnEnv(paths) };
@@ -1479,13 +1494,10 @@ export async function deploy({ go, paths, digest, receipt, left, step, updateFac
     throw new Error(`install timed out; ${String(residual.count)} installer processes left after taskkill`);
   }
   requireInstallResult(install, receipt, () => releaseRefusedTarget(io, releaseDir, receipt, left, () => releaseInUse(releaseDir, { ...releasePaths(io, paths), rollbackSha: go.rollback.sha })));
-  step("start-tasks");
-  const started = await startAndCheck(updateTaskIo({ paths, digest, recoverable }, io), go, checked, cairnTasks(go), go.target.sha, left(START_TASKS_MS), false, [], checkStarts, held);
-  receipt.tasks = started.tasks;
-  receipt.served = started.served;
-  if (started.problem !== undefined) throw new Error(started.problem);
-  receipt.servedAt = new Date().toISOString();
-  if (install.code === 5) return resumeIssues.length > 0 ? "Installer reported unconfirmed resumes" : "Installer reported exit 5 without resume details";
+  const warning = install.code !== 5 ? null : resumeIssues.length > 0 ? "Installer reported unconfirmed resumes" : "Installer reported exit 5 without resume details";
+  const installed = { warning };
+  updateFacts?.({ installed, installResumeIssues: resumeIssues });
+  return installed;
 }
 
 function requireInstallResult(install: ChildResult, receipt: Record<string, unknown>, freeTarget: () => Promise<void>): void {
@@ -1758,7 +1770,6 @@ export async function saveStores(run: Run, checked: Checked, bin: string, releas
       return started.problem;
     } catch (error) { return message(error); }
   };
-  const folder = join(paths.owned, `${digest}.stores`);
   let running: string[];
   // Before the last look for judges, so nothing slow stands between that look and the stop.
   try { running = (await io.powershell(RUNNING_TASKS_SCRIPT, {}, left(RUNNING_TASKS_READ_MS))).running as string[]; }
@@ -1786,13 +1797,7 @@ export async function saveStores(run: Run, checked: Checked, bin: string, releas
     const { stoppingAt } = await stopTasks(tasksIo, tasksToStop(run.go, run.keepRunning), left(STOP_TASKS_MS));
     stopped = true;
     receipt.judgeLook = { at: new Date(lookedAt).toISOString(), stoppingAt, gapMs: Date.parse(stoppingAt) - lookedAt };
-    step("store-backup");
-    receipt.storeBackup = { path: folder };
-    receipt.storeBackup = { path: folder, lines: await hostState(io, paths, bin, releaseDir, ["save", folder, ...run.recoverable ? ["--for-update"] : []], left(HOST_STATE_MS), run.recoverable ? digest : undefined) };
-    if (run.recoverable) await stopTasks(tasksIo, tasksToStop(run.go, run.keepRunning), left(STOP_TASKS_MS), false, true);
-    run.updateFacts?.({ backupFolder: folder });
-    const facts: UpdateFacts = { bin, releaseDir, configPath: checked.configPath, go: { track: go.track, target: go.target, rollback: go.rollback, accessVerification: go.accessVerification } };
-    writeFileSync(join(folder, FACTS_FILE), JSON.stringify(facts), { flag: "wx" });
+    const folder = await finishStoreSave(run, checked, bin, releaseDir, io);
     return { folder, recoverRefusal: async (bothTracks = false) => {
       if (!bothTracks && go.track !== "cairn") return { skip: "direct refusal restart only applies to cairn track" };
       const after = await fingerprint();
@@ -1811,6 +1816,40 @@ export async function saveStores(run: Run, checked: Checked, bin: string, releas
     if (problem === undefined) throw new Refused(message(error));
     throw new Error(`${message(error)}; ${problem}`, { cause: error });
   }
+}
+
+async function finishStoreSave(run: Run, checked: Checked, bin: string, releaseDir: string, io: DeployIo): Promise<string> {
+  const { go, paths, digest, receipt, left, step } = run;
+  const folder = join(paths.owned, `${digest}.stores`);
+  step("store-backup");
+  await run.flushJournal?.();
+  receipt.storeBackup = { path: folder };
+  if (!run.recoverable || !existsSync(folder)) await copyStoreBackup(run, bin, releaseDir, io, folder);
+  else if (readFileSync(join(folder, "update-save"), "utf8") !== digest) throw new Error("The saved set does not belong to this update");
+  const facts: UpdateFacts = { bin, releaseDir, configPath: checked.configPath, go: { track: go.track, target: go.target, rollback: go.rollback, accessVerification: go.accessVerification } };
+  if (run.recoverable) {
+    await stopTasks(updateTaskIo(run, io), tasksToStop(go, run.keepRunning), left(STOP_TASKS_MS), false, true);
+    replaceFile(join(folder, FACTS_FILE), JSON.stringify(facts));
+  } else writeFileSync(join(folder, FACTS_FILE), JSON.stringify(facts), { flag: "wx" });
+  run.updateFacts?.({ backupFolder: folder });
+  return folder;
+}
+
+async function copyStoreBackup(run: Run, bin: string, releaseDir: string, io: DeployIo, folder: string): Promise<void> {
+  const { paths, digest, receipt, left, recoverable } = run;
+  const runFolder = runDir(paths, digest);
+  if (recoverable) {
+    for (const entry of readdirSync(runFolder, { withFileTypes: true })) {
+      if (entry.isDirectory() && /^save-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u.test(entry.name)) rmSync(join(runFolder, entry.name), { recursive: true, force: true });
+    }
+  }
+  const pending = recoverable ? join(runFolder, `save-${randomUUID()}`) : folder;
+  const lines = await hostState(io, paths, bin, releaseDir, ["save", pending, ...recoverable ? ["--for-update"] : []], left(HOST_STATE_MS), recoverable ? digest : undefined);
+  receipt.storeBackup = { path: folder, lines };
+  if (pending === folder) return;
+  if (!existsSync(join(pending, "set.json"))) throw new Error("The saved set is incomplete");
+  writeFileSync(join(pending, "update-save"), digest, { flag: "wx", flush: true });
+  renameSync(pending, folder);
 }
 
 /** What a way back needs of its run, also when it goes on after a restart. */
@@ -2809,7 +2848,11 @@ function applyStepToJournal(journal: RunJournal, name: string, at: string, field
 const TIMED_PHASES = ["preparation", "forward", "check", "judge"] as const;
 type TimedPhase = (typeof TIMED_PHASES)[number];
 const PREPARATION_REPLAY_LIMIT = 2;
-type PreparationReplay = { journal: RunJournal; facts: Record<string, unknown>; bytes: Buffer; attempts: number };
+type ForwardStep = "stop-tasks" | "store-backup" | "install" | "start-tasks";
+const FORWARD_CHECK_STEPS: readonly UpdateJournalStep[] = ["review-history", "canary", "herdr-check"];
+type ForwardReplay = { step: ForwardStep; before: HerdrSnapshot; keepRunning: string[]; installed?: { warning: string | null } };
+type UpdateReplay = { journal: RunJournal; facts: Record<string, unknown>; bytes: Buffer; attempts: number; forward?: ForwardReplay };
+const FORWARD_REPLAY_LIMIT = 2;
 const preparationWakePath = (paths: Paths, digest: string): string => join(runDir(paths, digest), "preparation-wake");
 
 type UpdateJournalHandle = {
@@ -2825,7 +2868,7 @@ type UpdateJournalHandle = {
 };
 
 async function openUpdateJournal(paths: Paths, digest: string, started: number, go: Go, receipt: Record<string, unknown>,
-  clock: Clock, heartbeatMs = JOURNAL_HEARTBEAT_MS, replay?: PreparationReplay): Promise<UpdateJournalHandle> {
+  clock: Clock, heartbeatMs = JOURNAL_HEARTBEAT_MS, replay?: UpdateReplay): Promise<UpdateJournalHandle> {
   const folder = runDir(paths, digest);
   mkdirSync(folder, { recursive: true });
   const jPath = runJournalPath(paths, digest);
@@ -2844,23 +2887,24 @@ async function openUpdateJournal(paths: Paths, digest: string, started: number, 
   for (const phase of TIMED_PHASES) {
     if (replay === undefined) break;
     const value = isRecord(previous) ? previous[phase] : undefined;
-    if (typeof value !== "number" || !Number.isFinite(value) || value < 0) throw new Refused("The preparation clock cannot be verified");
+    if (typeof value !== "number" || !Number.isFinite(value) || value < 0) throw new Refused("The saved phase clock cannot be verified");
     usedMs[phase] = value;
   }
-  let active: TimedPhase | undefined = "preparation", since = liveNow(clock);
+  let active: TimedPhase | undefined = replay?.forward === undefined ? "preparation" : "forward", since = liveNow(clock);
   const used = (phase: TimedPhase) => usedMs[phase] + (phase === active ? liveNow(clock) - since : 0);
   const writeFacts = () => {
     facts.phaseUsedMs = Object.fromEntries(TIMED_PHASES.map((phase) => [phase, used(phase)]));
     replaceFile(fPath, `${JSON.stringify(facts, null, 2)}\n`);
   };
-  if (replay !== undefined) {
+  if (replay?.forward !== undefined) facts.forwardAttempts = replay.attempts + 1;
+  else if (replay !== undefined) {
     facts.preparationAttempts = replay.attempts + 1;
     journal = { ...journal, steps: journal.steps.map((entry) => ({ ...entry, state: "waiting", at: null, reason: null })) };
   }
   writeFacts();
   await saveRunJournal(jPath, journal);
   if (replay !== undefined) rmSync(preparationWakePath(paths, digest), { force: true });
-  let pastStop = false;
+  let pastStop = replay?.forward !== undefined;
   let prepError: { file: string; error: unknown } | undefined;
   const recordProblem = (file: string, error: unknown): void => {
     const list = (receipt.journalWriteProblems as { file: string; error: string }[] | undefined) ?? [];
@@ -2913,7 +2957,7 @@ async function openUpdateJournal(paths: Paths, digest: string, started: number, 
       if (warning !== undefined) warnings.push(warning);
       if (Array.isArray(resumeIssues)) warnings.push(...(resumeIssues as unknown[]));
       try { writeFacts(); } catch (error) {
-        if (!pastStop || patch.held === true) throw new Refused(`cannot write update facts (${fPath}): ${message(error)}`, { cause: error });
+        if (!pastStop || patch.held === true || patch.installed !== undefined) throw new Refused(`cannot write update facts (${fPath}): ${message(error)}`, { cause: error });
         recordProblem(fPath, error);
       }
     },
@@ -3192,8 +3236,8 @@ async function waitForRollbackAdmission(error: unknown, locked: boolean | undefi
  * `join` is `win32.join` on the host; it also lets tests use folders on any platform.
  */
 export async function runGo(paths: Paths, steps: Steps = WINDOWS_STEPS, clock: Clock = WINDOWS_IO,
-  options: { heartbeatMs?: number; locked?: boolean; io?: DeployIo; preparation?: PreparationReplay | undefined } = {}): Promise<number> {
-  const replay = options.preparation;
+  options: { heartbeatMs?: number; locked?: boolean; io?: DeployIo; replay?: UpdateReplay | undefined } = {}): Promise<number> {
+  const replay = options.replay;
   const started = replay === undefined ? clock.now() : Date.parse(replay.journal.startedAt);
   const bytes = replay?.bytes ?? readFileSync(paths.go), digest = sha256(bytes);
   const { mode, track } = declared(bytes);
@@ -3202,13 +3246,14 @@ export async function runGo(paths: Paths, steps: Steps = WINDOWS_STEPS, clock: C
     ...(track === undefined ? {} : { track }) };
   const runIo = options.io ?? WINDOWS_IO, fileIo = { releasePaths: runIo.releasePaths };
   const claim = await (replay
-    ? reopenPreparation(paths, digest, replay, receipt, clock, options.heartbeatMs)
+    ? reopenUpdate(paths, digest, replay, receipt, clock, options.heartbeatMs)
     : claimRun(paths, bytes, digest, started, mode, receipt, clock, options.heartbeatMs, options.locked, runIo));
   if ("exit" in claim) return claim.exit;
-  if ("error" in claim) return receiptWriter(paths, digest, mode, receipt, undefined, fileIo).finish("REFUSED", message(claim.error));
+  if ("error" in claim) return replay?.forward !== undefined ? recoverUpdate(paths, digest, runIo, { cause: claim.error })
+    : receiptWriter(paths, digest, mode, receipt, undefined, fileIo).finish("REFUSED", message(claim.error));
   const { go: parsedGo, journal: activeJournal } = claim;
   const waits = { waitedMs: activeJournal?.used("judge") ?? 0 };
-  let crossed = false, unpacked: string | undefined, before: HerdrSnapshot | undefined;
+  let crossed = replay?.forward !== undefined, unpacked: string | undefined, before: HerdrSnapshot | undefined;
   let rollBack: (() => Promise<void>) | undefined, recoverRefusal: StoreBackup["recoverRefusal"];
   const { step, finish } = receiptWriter(paths, digest, mode, receipt, () => activeJournal, fileIo);
   let readHerdr: (() => Promise<HerdrSnapshot>) | undefined, verifyHerdr: (() => Promise<string | undefined>) | undefined;
@@ -3250,10 +3295,8 @@ export async function runGo(paths: Paths, steps: Steps = WINDOWS_STEPS, clock: C
   };
   let settled: { outcome: "DONE" | "RESUME-UNCONFIRMED"; reason?: string } | undefined;
   try {
-    try {
-      const go = parsedGo ?? parseGo(bytes, started);
-      Object.assign(receipt, { mode: go.mode, target: go.target, rollback: { sha: go.rollback.sha, stage: go.rollback.stage } });
-      const run = buildRunContext(go, paths, digest, receipt, started, waits, clock, step, activeJournal);
+    const prepare = async (run: Run) => {
+      const { go } = run;
       beginPreparation(run, options.locked, replay, clock, activeJournal);
       const onceNoJudgeRuns = async (ready: Checked): Promise<Checked> => {
         let current = ready;
@@ -3268,7 +3311,7 @@ export async function runGo(paths: Paths, steps: Steps = WINDOWS_STEPS, clock: C
       run.keepRunning = keepRunning;
       run.hostStateFile = hostStateFile;
       unpacked = staging ?? releaseDir;
-      if (go.mode === "dry") { unpacked = undefined; removeDryStaging(staging ?? releaseDir); return await finish("DRY"); }
+      if (go.mode === "dry") { unpacked = undefined; removeDryStaging(staging ?? releaseDir); return { checked, bin, releaseDir, before: undefined }; }
       await steps.rehearse(run, checked.configPath, releaseDir);
       let backup: StoreBackup | undefined;
       for (;;) {
@@ -3277,6 +3320,9 @@ export async function runGo(paths: Paths, steps: Steps = WINDOWS_STEPS, clock: C
         before = await lastReadBeforeLine(run, checked);
         requireTimeToSwitch(run);
         startUpdatePhase(run, clock, "forward", FORWARD_RUN_MS, activeJournal);
+        if (run.recoverable && run.hostStateFile !== undefined) {
+          run.updateFacts?.({ keepRunning: run.keepRunning ?? [], hostStateHash: sha256(readFileSync(run.hostStateFile)), reviewDataHost: checked.readReviewHistory !== undefined });
+        }
         step("crossing");
         await activeJournal?.flush();
         crossed = true;
@@ -3294,7 +3340,19 @@ export async function runGo(paths: Paths, steps: Steps = WINDOWS_STEPS, clock: C
         run.keepRunning = refreshed.keepRunning;
         run.hostStateFile = refreshed.hostStateFile;
       }
+      return { checked, bin, releaseDir, backup, before };
+    };
+    try {
+      const go = parsedGo ?? parseGo(bytes, started);
+      Object.assign(receipt, { mode: go.mode, target: go.target, rollback: { sha: go.rollback.sha, stage: go.rollback.stage } });
+      const run = buildRunContext(go, paths, digest, receipt, started, waits, clock, step, activeJournal);
+      const prepared = replay?.forward === undefined ? await prepare(run) : await resumeForward(run, replay, clock, runIo, activeJournal);
+      const { checked, bin, releaseDir, backup }: { checked: Checked; bin: string; releaseDir: string; backup?: StoreBackup } = prepared;
+      before = prepared.before;
+      if (backup === undefined) return await finish("DRY");
+      readHerdr = checked.readHerdr === undefined ? undefined : () => checked.readHerdr!(run.left);
       const saving = checked, { folder } = backup;
+      if (before === undefined) throw new Error("The Herdr baseline is missing");
       await recordSwitchIntent(run, folder, clock, runIo, activeJournal);
       rollBack = () => run.recoverable ? updateRollback(run, saving, bin, releaseDir, folder, steps.rollBack) : steps.rollBack(run, saving, bin, releaseDir, folder);
       recoverRefusal = backup.recoverRefusal;
@@ -3312,7 +3370,7 @@ export async function runGo(paths: Paths, steps: Steps = WINDOWS_STEPS, clock: C
   } finally { activeJournal?.stopHeartbeat(); }
 }
 
-function beginPreparation(run: Run, locked: boolean | undefined, replay: PreparationReplay | undefined, clock: Clock, journal?: UpdateJournalHandle): void {
+function beginPreparation(run: Run, locked: boolean | undefined, replay: UpdateReplay | undefined, clock: Clock, journal?: UpdateJournalHandle): void {
   if (locked && run.go.mode === "run") run.recoverable = true;
   if (replay !== undefined) run.preparationReplay = { bootId: replay.facts.bootId };
   startUpdatePhase(run, clock, "preparation", RUN_DEADLINE_MS, journal);
@@ -3320,7 +3378,7 @@ function beginPreparation(run: Run, locked: boolean | undefined, replay: Prepara
   if (run.left(RUN_DEADLINE_MS) <= 0) throw new Refused("No preparation time left");
 }
 
-async function reopenPreparation(paths: Paths, digest: string, replay: PreparationReplay, receipt: Record<string, unknown>,
+async function reopenUpdate(paths: Paths, digest: string, replay: UpdateReplay, receipt: Record<string, unknown>,
   clock: Clock, heartbeatMs?: number): Promise<ClaimOutcome> {
   try {
     const started = Date.parse(replay.journal.startedAt);
@@ -3331,17 +3389,117 @@ async function reopenPreparation(paths: Paths, digest: string, replay: Preparati
   } catch (error) { return { error }; }
 }
 
-function readPreparationReplay(paths: Paths, digest: string, journal: RunJournal, facts: Record<string, unknown> | undefined, enabled: boolean): PreparationReplay | undefined {
+function readPreparationReplay(paths: Paths, digest: string, journal: RunJournal, facts: Record<string, unknown> | undefined, enabled: boolean): UpdateReplay | undefined {
   if (!enabled || journal.direction !== "forward" || facts?.digest !== digest || facts.phaseUsedMs === undefined) return undefined;
   const attempts = facts.preparationAttempts === undefined ? 0 : facts.preparationAttempts;
   if (typeof attempts !== "number" || !Number.isSafeInteger(attempts) || attempts < 0) throw new Refused("The preparation repeat count cannot be verified");
   if (attempts >= PREPARATION_REPLAY_LIMIT) throw new Refused("The preparation repeat limit was reached");
+  return { journal, facts, bytes: readClaimedGo(paths, digest), attempts };
+}
+
+function readClaimedGo(paths: Paths, digest: string): Buffer {
   const retired = join(paths.root, `go-${digest}.json`);
   const saved = existsSync(retired) ? retired : paths.go;
   if (!existsSync(saved)) throw new Refused("The saved go file is missing");
   const bytes = readFileSync(saved);
   if (sha256(bytes) !== digest) throw new Refused("The saved go file belongs to another update");
-  return { journal, facts, bytes, attempts };
+  return bytes;
+}
+
+function readForwardReplay(paths: Paths, digest: string, journal: RunJournal, facts: Record<string, unknown>): UpdateReplay | undefined {
+  const attempts = facts.forwardAttempts ?? 0, used = facts.phaseUsedMs;
+  if (typeof attempts !== "number" || !Number.isSafeInteger(attempts) || attempts < 0 || attempts >= FORWARD_REPLAY_LIMIT ||
+      !isRecord(used) || typeof used.forward !== "number" || !Number.isFinite(used.forward) || used.forward < 0 ||
+      facts.checkStartedAt !== undefined || used.check !== 0 || journal.direction !== "forward") return undefined;
+  const state = (name: UpdateJournalStep) => journal.steps.find((entry) => entry.name === name)?.state;
+  if (FORWARD_CHECK_STEPS.some((name) => state(name) !== "waiting")) return undefined;
+  const installed = facts.installed, warning = isRecord(installed) ? installed.warning : undefined;
+  if (installed !== undefined && warning !== null && typeof warning !== "string") return undefined;
+  const switching = existsSync(switchIntentPath(paths, digest));
+  if (installed === undefined ? state("start-tasks") !== "waiting" : !switching || state("install") === "waiting") return undefined;
+  const folder = join(paths.owned, `${digest}.stores`);
+  if (existsSync(join(folder, RESTORE_PLAN_FILE)) || existsSync(join(folder, RESTORE_DONE_FILE))) return undefined;
+  const step = installed !== undefined ? "start-tasks" : switching ? "install"
+    : state("stop-tasks") === "finished" || state("store-backup") === "begun" ? "store-backup" : "stop-tasks";
+  const ceiling = forwardReplayCeiling(step, existsSync(folder));
+  if (FORWARD_RUN_MS - used.forward < ceiling + FACTS_READ_MS) return undefined;
+  const before = readHerdrBaseline(facts.herdrBefore);
+  const keepRunning = list(facts.keepRunning, 32, "kept tasks", (name, at) => text(name, /^cairn\.[a-z0-9.-]+$/u, at));
+  return { journal, facts, bytes: readClaimedGo(paths, digest), attempts, forward: { step, before, keepRunning,
+    ...(warning === null || typeof warning === "string" ? { installed: { warning } } : {}) } };
+}
+
+const canReplayForward = (word: UpdateDecision | undefined, failure: unknown, continuation: unknown) =>
+  word === undefined && failure === undefined && continuation !== undefined;
+
+function tryForwardReplay(paths: Paths, digest: string, journal: RunJournal, facts: Record<string, unknown> | undefined, receipt: Record<string, unknown>, eligible: boolean): UpdateReplay | undefined {
+  if (!eligible || facts === undefined) return undefined;
+  try { return readForwardReplay(paths, digest, journal, facts); }
+  catch (error) { receipt.forwardReplayProblem = message(error); return undefined; }
+}
+
+function forwardReplayCeiling(step: ForwardStep, published: boolean): number {
+  switch (step) {
+    case "stop-tasks": return STOP_TASKS_MS;
+    case "store-backup": return published ? STOP_TASKS_MS : HOST_STATE_MS + STOP_TASKS_MS * 2;
+    case "install": return INSTALL_MS + Math.max(RESIDUAL_CHECK_MS, HERDR_JOB_READ_MS * 2 + HERDR_LIST_MS * 2);
+    case "start-tasks": return START_TASKS_MS;
+  }
+}
+
+function readHerdrBaseline(value: unknown): HerdrSnapshot {
+  if (!isRecord(value) || typeof value.pid !== "number" || typeof value.createdAt !== "string" || !Array.isArray(value.agents)) {
+    throw new Error("The saved Herdr baseline is unverified");
+  }
+  return value as HerdrSnapshot;
+}
+
+async function resumeForward(run: Run, replay: UpdateReplay, clock: Clock, io: DeployIo, journal?: UpdateJournalHandle) {
+  const { paths, digest, receipt } = run, { facts, forward } = replay;
+  if (forward === undefined) throw new Error("The forward step is missing");
+  run.recoverable = true;
+  startUpdatePhase(run, clock, "forward", FORWARD_RUN_MS, journal);
+  const stopped = readJson(stoppedFile(paths, digest));
+  if (stopped.digest !== digest || stopped.target !== run.go.target.sha || stopped.rollback !== run.go.rollback.sha ||
+      typeof facts.managedHerdr !== "string" || typeof facts.herdrLauncher !== "string" || typeof facts.configPath !== "string") {
+    throw new Error("The saved forward inputs are unverified");
+  }
+  run.go = { ...run.go, expectedTasks: readExpectedTasks(["cairn.herdr", ...list(stopped.tasks, 32, "saved tasks", (name, at) => text(name, /^cairn\.[a-z0-9.-]+$/u, at))]) };
+  run.keepRunning = forward.keepRunning;
+  if (forward.installed !== undefined) {
+    run.installed = forward.installed;
+    receipt.herdrAfter = facts.herdrAfter;
+    receipt.herdrResumeIssues = facts.installResumeIssues;
+  }
+  const hostStateFile = hostStateSnapshotFile(paths, digest);
+  if (forward.installed === undefined && sha256(readFileSync(hostStateFile)) !== facts.hostStateHash) throw new Error("The original install snapshot is unverified");
+  run.hostStateFile = hostStateFile;
+  const checked: Checked = { configPath: facts.configPath, archiveBytes: Buffer.alloc(0), managedHerdr: facts.managedHerdr,
+    ...await trackReads(run.go, facts.herdrLauncher, receipt, [], run.left, true, io),
+    ...(facts.reviewDataHost === true ? { readReviewHistory: (bin, releaseDir, budget) => readInstalledReviewHistory(bin, releaseDir, paths.profile, budget(REVIEW_HISTORY_MS)) } : {}),
+  };
+  const releaseDir = join(releasePaths(io, paths).releases, `cairn-${run.go.target.sha}`);
+  const bin = join(releaseDir, "packages", "cli", "dist", "bin.js");
+  if (facts.releaseDir !== releaseDir || facts.bin !== bin || !existsSync(bin) ||
+      readFileSync(join(releaseDir, "SOURCE_SHA.txt"), "utf8").trim() !== run.go.target.sha) throw new Error("The saved target release is unverified");
+  const published = existsSync(join(paths.owned, `${digest}.stores`));
+  const ceiling = forwardReplayCeiling(forward.step, published);
+  const bootBudget = Math.min(FACTS_READ_MS, run.left(FORWARD_RUN_MS) - ceiling);
+  if (bootBudget < FACTS_READ_MS) throw new Error("The interrupted step has too little time left");
+  const boot = await io.powershell(FACTS_SCRIPT, { CAIRN_RUNNER_PID: String(process.pid), CAIRN_RUNNER_TASK: TASK_NAME,
+    CAIRN_RUNNER_PRIVATE: paths.owned, CAIRN_RUNNER_CHECK_JUDGE: "false" }, bootBudget);
+  if (readBootIdentity(boot.bootIdentity) === undefined || boot.bootIdentity !== facts.bootId) throw new Error("The saved update was prepared in another or unverified Windows boot");
+  if (run.left(ceiling) < ceiling) throw new Error("The interrupted step has too little time left");
+  if (forward.step === "install" || forward.step === "start-tasks") {
+    const { backup } = savedRestore(paths, digest, run.go.target.sha, facts, io);
+    return { checked, bin, releaseDir, backup: { folder: backup } satisfies StoreBackup, before: forward.before };
+  }
+  if (!published) {
+    if (forward.step === "stop-tasks") { run.step("stop-tasks"); await run.flushJournal?.(); }
+    await stopTasks(updateTaskIo(run, io), tasksToStop(run.go, run.keepRunning), run.left(STOP_TASKS_MS));
+  }
+  const folder = await finishStoreSave(run, checked, bin, releaseDir, io);
+  return { checked, bin, releaseDir, backup: { folder } satisfies StoreBackup, before: forward.before };
 }
 
 function sweepInterruptedRehearsal(paths: Paths, receipt: Record<string, unknown>): void {
@@ -3583,8 +3741,12 @@ function interruptedResult(word: UpdateDecision | undefined, saved: Record<strin
   throw new Error("The ended update has no readable result");
 }
 
+function readRecoveryGo(facts: Record<string, unknown> | undefined, digest: string, startedAt: string): Go | undefined {
+  return facts?.digest === digest ? parseGo(Buffer.from(JSON.stringify(facts.go)), Date.parse(startedAt)) : undefined;
+}
+
 export async function recoverUpdate(paths: Paths, digest: string, io: DeployIo = WINDOWS_IO, failure?: { cause: unknown },
-  continuePreparation?: (replay: PreparationReplay) => Promise<number>): Promise<number> {
+  continueReplay?: (replay: UpdateReplay) => Promise<number>): Promise<number> {
   const file = join(paths.receipts.run, `${digest}.json`), fileIo = { releasePaths: io.releasePaths };
   const prior = statSync(file, { throwIfNoEntry: false })?.isFile() ? readJson(file) : undefined;
   const held = isHeldRun(paths, digest, fileIo);
@@ -3619,10 +3781,11 @@ export async function recoverUpdate(paths: Paths, digest: string, io: DeployIo =
     return finish(settled.outcome, settled.reason);
   }
   if (journal === undefined) throw new Error("The update journal cannot be verified");
-  const replayOptions = { enabled: continuePreparation !== undefined, held, failure, releases: fileIo.releasePaths?.releases, native: io === WINDOWS_IO };
-  const recover = async (): Promise<{ outcome: ReceiptOutcome; reason: string } | PreparationReplay | undefined> => {
+  const replayOptions = { enabled: continueReplay !== undefined, held, failure, releases: fileIo.releasePaths?.releases, native: io === WINDOWS_IO };
+  const forwardEligible = canReplayForward(word, failure, continueReplay);
+  const recover = async (): Promise<{ outcome: ReceiptOutcome; reason: string } | UpdateReplay | undefined> => {
     const facts = readOptionalJson(runFactsPath(paths, digest));
-    const go = facts?.digest === digest && parseGo(Buffer.from(JSON.stringify(facts.go)), Date.parse(journal.startedAt));
+    const go = readRecoveryGo(facts, digest, journal.startedAt);
     if (go) Object.assign(receipt, { track: go.track, target: go.target, rollback: { sha: go.rollback.sha, stage: go.rollback.stage } });
     const stopped = journalHasStopped(journal, paths, digest);
     const intent = switchIntentPath(paths, digest);
@@ -3633,6 +3796,8 @@ export async function recoverUpdate(paths: Paths, digest: string, io: DeployIo =
     if (action === "wait") return undefined;
     if (action === "fail") throw new Error("The update journal or switch intent cannot be verified");
     if (action === "refuse") return recoverPreparation(paths, digest, journal, facts, receipt, replayOptions);
+    const replay = tryForwardReplay(paths, digest, journal, facts, receipt, forwardEligible && Boolean(go));
+    if (replay !== undefined) return replay;
     sweepInterruptedRehearsal(paths, receipt);
     const configPath = win32.join(paths.profile, ".config", "cairn", "config.json");
     const stopList = readJson(stoppedFile(paths, digest));
@@ -3677,7 +3842,7 @@ export async function recoverUpdate(paths: Paths, digest: string, io: DeployIo =
   }
   if (result === undefined) return 0;
   if ("outcome" in result) return finish(result.outcome, result.reason);
-  return continuePreparation!(result);
+  return continueReplay!(result);
 }
 
 /** Handles the sign-in task, a published go file, or a minute recovery wake. */
@@ -3685,7 +3850,7 @@ export async function scheduledUpdate(paths: Paths, wake: boolean, io: DeployIo 
   let handoff: string | undefined;
   const code = await withRunLock(paths, async () => {
     const active = await interruptedDigest(paths);
-    let preparation: PreparationReplay | undefined;
+    let replayToRun: UpdateReplay | undefined;
     let code = 0;
     if (active !== undefined) {
       code = await recoverUpdate(paths, active, io, undefined, async (replay) => {
@@ -3697,12 +3862,12 @@ export async function scheduledUpdate(paths: Paths, wake: boolean, io: DeployIo 
             return recoverUpdate(paths, active, io, { cause: new Error("The runner did not pick up preparation") });
           }
         }
-        if (!wake) preparation = replay;
+        if (!wake) replayToRun = replay;
         return 0;
       });
-      if (preparation === undefined && await interruptedDigest(paths) !== undefined) return code;
+      if (replayToRun === undefined && await interruptedDigest(paths) !== undefined) return code;
     }
-    if (preparation === undefined && (wake || !existsSync(paths.go) || active !== undefined && settledReceiptOutcome(paths, active) === undefined)) {
+    if (replayToRun === undefined && (wake || !existsSync(paths.go) || active !== undefined && settledReceiptOutcome(paths, active) === undefined)) {
       const pending = pendingRestore(paths);
       if (pending !== undefined && (!wake || restoreWasWaiting(paths, pending))) {
         code = await resumeRestore(paths, io, { locked: true });
@@ -3711,7 +3876,7 @@ export async function scheduledUpdate(paths: Paths, wake: boolean, io: DeployIo 
       await setRecoveryTask(waiting, io);
       return code === HOST_STATE_RESTORE_WAIT_EXIT_CODE ? 1 : code;
     }
-    code = await runGo(paths, steps, io, { locked: true, io, preparation });
+    code = await runGo(paths, steps, io, { locked: true, io, replay: replayToRun });
     if (await interruptedDigest(paths) === undefined) {
       const pending = pendingRestore(paths);
       if (pending === undefined || !restoreWasWaiting(paths, pending)) await setRecoveryTask(false, io);
