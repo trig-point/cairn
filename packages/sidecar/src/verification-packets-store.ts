@@ -95,9 +95,9 @@ export class VerificationPacketsStore {
       const now = this.#now();
       const packet = mintVerificationPacket(payload, { identities, observedAt, mintedAt: now });
       const step = [...subjectKey(packet.payload.subject), packet.payload.stepKind, packet.payload.stepKey] as const;
-      const existing = this.#database.prepare(`SELECT * ${FROM_SUBJECT} AND step_kind = ? AND step_key = ? AND payload_digest = ? ${MOST_RECENT} LIMIT 1`)
-        .get(...step, packet.payloadDigest);
-      if (existing !== undefined) {
+      const existing = this.#database.prepare(`SELECT * ${FROM_SUBJECT} AND step_kind = ? AND step_key = ? ${MOST_RECENT} LIMIT 1`)
+        .get(...step);
+      if (existing?.payload_digest === packet.payloadDigest) {
         const kept = readRow(existing, packet.payload.subject, now, identities);
         if (kept.accepted || kept.nonEvidence.state !== "stale") return kept;
       }
