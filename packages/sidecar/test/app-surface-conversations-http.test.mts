@@ -193,6 +193,13 @@ await withSharedPowerShell(async () => {
     assert.ok(world.store.getKey(old.keyId)?.revokedAt);
     assert.equal(schemas.conversation.parse(await (await call(chat, undefined, replacement)).json()).lastTurn?.status, "stopped");
   });
+  await test("photo turns return validation_failed before dispatch", async context => {
+    const { world, call } = await connected(context), chat = await createChat(call);
+    const images = [{ mediaType: "image/jpeg", data: "/9j/" }];
+    const reply = await call(chat + "/turns", { ...request, images });
+    assert.deepEqual([reply.status, world.startPayloads.length], [400, 0]);
+    assert.equal(schemas.httpError.parse(await reply.json()).error.code, "validation_failed");
+  });
   await test("revocation between request admission and dispatch refuses a new turn and late events", async context => {
     const { world, call } = await connected(context, 2), chat = await createChat(call), second = await createChat(call);
     const relay = await world.openRelay();

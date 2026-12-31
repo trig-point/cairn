@@ -32,10 +32,49 @@ Definitions, capabilities and conversations may carry an opaque `sourceHash`
 for apps to compare with their own definition. Harborwall does not interpret it.
 The hash has 1 to 128 Unicode code points. Conversation `metadata` is app JSON.
 Capabilities report the definition version, available operations and limits.
-Version 1 does not accept images. `limits.maxContextNoteBytes` in a definition
+`limits.maxContextNoteBytes` in a definition
 and capabilities is a per-app cap of up to 32,768 UTF-8 bytes for `contextNote`.
 The schema's `x-max-utf8-bytes` extension gives the exact byte limit. Consumers
 must enforce it in addition to standard JSON Schema `maxLength` validation.
+
+## Photo attachments
+
+The v1 schemas describe photos, but uploads are gated until worker delivery
+and idle purge are deployed. Until then, capabilities report `images: false`,
+omit `limits.images`, and the turns endpoint rejects image submissions.
+
+To opt in after rollout, import a new `definitionVersion` with `appDefinition.images`.
+Set `maxCount` to at most four, `maxBytes` to at most 1 MiB decoded per image,
+and `mediaTypes` to a nonempty list of distinct `image/jpeg` and `image/png` values.
+`maxImagesPerConversation` defaults to 20 and can be set lower. When
+`capabilities.images` is true, `limits.images` reports these four resolved
+settings plus `maxTurnBodyBytes`. The turn body limit includes base64 and JSON
+framing and is capped at 8 MiB. Non-image fields still have the app's
+`maxBodyBytes` allowance, capped at 256 KiB.
+
+Send `createTurnRequest.images` as a nonempty array of objects with `mediaType`
+and `data`. Omit the field for a text-only turn. Use canonical, unwrapped
+standard base64 with required padding. Runtime validation checks decoded size
+and verifies that the image signature matches `mediaType`. JSON Schema alone
+cannot guarantee those checks. On the enabled route, byte overruns return
+`413 payload_too_large`. Invalid base64, signatures, media types, image counts,
+or uploads while disabled return `400 validation_failed`.
+
+Once enabled, conversations pinned to photo-enabled definitions expire after
+about 24 hours idle, with up to about 15 minutes for the next sweep while the
+host is running. An offline worker keeps its files until it reconnects and
+acknowledges purge. `purge_pending` means worker cleanup is still outstanding.
+Text-only apps do not auto-expire.
+
+Deploy the contract first, idle purge second, and worker delivery and upload
+support last. Upgrade the workers before enabling images. To opt out, remove
+`images` in a new definition version and use operator purge for existing chats
+pinned to an image-enabled version. Before rolling back to a release without
+the image schemas, purge those chats and delete image-enabled app definitions.
+Wait for pending worker purges to finish before rolling back.
+
+TeamClaude 1.1.32 leaves `logDir` off by default. Enabling it can retain request
+bodies with photo data. If logs are needed, cap them at 256 KiB and 72 hours.
 
 ## Requests
 
@@ -46,7 +85,7 @@ must enforce it in addition to standard JSON Schema `maxLength` validation.
 | `GET /api/app/v1/conversations` | List the user's conversations. |
 | `GET /api/app/v1/conversations/:id` | Read a conversation. |
 | `DELETE /api/app/v1/conversations/:id` | Delete a conversation. |
-| `POST /api/app/v1/conversations/:id/turns` | Submit `clientMessageId`, `text` and optional context. |
+| `POST /api/app/v1/conversations/:id/turns` | Submit `clientMessageId`, `text`, optional context, and photos when enabled. |
 | `GET /api/app/v1/conversations/:id/events?afterEventId=N` | Poll events or subscribe with SSE. |
 | `POST /api/app/v1/conversations/:id/tool-results/:callId` | Return a tool result. |
 | `POST /api/app/v1/conversations/:id/questions/:questionId/answer` | Answer a question. |

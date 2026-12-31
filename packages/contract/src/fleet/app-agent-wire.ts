@@ -6,7 +6,7 @@ const turn = conversation.extend({ turnId: id }), generation = z.number().int().
 export const APP_AGENT_ACTIONS = ["app-agent.turn.start", "app-agent.tool.result", "app-agent.question.answer", "app-agent.stop", "app-agent.purge"] as const;
 const payloads = {
   "app-agent.turn.start": turn.extend({ workerGeneration: generation, definition: schemas.appDefinition, questions: z.boolean(),
-    text: z.string(), contextNote: schemas.createTurnRequest.shape.contextNote }),
+    text: z.string(), contextNote: schemas.createTurnRequest.shape.contextNote, images: schemas.createTurnRequest.shape.images }),
   "app-agent.tool.result": turn.extend({ callId: id, response: schemas.toolResultRequest }),
   "app-agent.question.answer": turn.extend({ questionId: id, response: schemas.questionAnswerRequest }),
   "app-agent.stop": conversation.extend({ turnId: id.optional() }), "app-agent.purge": conversation,

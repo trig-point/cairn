@@ -101,6 +101,17 @@ function decodeBase64Prefix(text: string): Uint8Array {
   return Uint8Array.from(bytes);
 }
 
+export function inspectEncodedPromptImage(data: string, maxDecodedBytes: number):
+  | { ok: true; imageType: PromptImageType; decodedBytes: number }
+  | { ok: false; problem: "encoding" | "image-size" | "type" } {
+  if (data.length > maxEncodedLength(maxDecodedBytes)) return { ok: false, problem: "image-size" };
+  const decodedBytes = decodedBase64Length(data);
+  if (decodedBytes === undefined) return { ok: false, problem: "encoding" };
+  if (decodedBytes > maxDecodedBytes) return { ok: false, problem: "image-size" };
+  const imageType = promptImageTypeOf(decodeBase64Prefix(data));
+  return imageType === undefined ? { ok: false, problem: "type" } : { ok: true, imageType, decodedBytes };
+}
+
 /**
  * Checks a batch without decoding it: each length is read before its characters, so an oversize
  * image is refused before anything sized by it is allocated or scanned.
@@ -124,17 +135,9 @@ export function checkEncodedPromptAttachments(
   }
   let decodedTotal = 0;
   for (const attachment of attachments) {
-    const decodedLength = decodedBase64Length(attachment.data);
-    if (decodedLength === undefined) {
-      return "encoding";
-    }
-    if (decodedLength > MAX_PROMPT_ATTACHMENT_BYTES) {
-      return "image-size";
-    }
-    if (promptImageTypeOf(decodeBase64Prefix(attachment.data)) === undefined) {
-      return "type";
-    }
-    decodedTotal += decodedLength;
+    const image = inspectEncodedPromptImage(attachment.data, MAX_PROMPT_ATTACHMENT_BYTES);
+    if (!image.ok) return image.problem;
+    decodedTotal += image.decodedBytes;
   }
   return decodedTotal > MAX_PROMPT_ATTACHMENT_TOTAL_BYTES ? "total-size" : undefined;
 }

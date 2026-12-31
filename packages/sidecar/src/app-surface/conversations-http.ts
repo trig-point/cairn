@@ -206,7 +206,8 @@ export function createConversationHandler(options: ConversationOptions | undefin
         const { relay, current } = context;
         if (child === "turns") {
           const parsed = schemas.createTurnRequest.safeParse(body.value);
-          return parsed.success ? submitTurn(options, store, relay, owner, current, pinnedDefinition, parsed.data, keyId) : "validation_failed";
+          if (!parsed.success || parsed.data.images !== undefined) return "validation_failed";
+          return submitTurn(options, store, relay, owner, current, pinnedDefinition, parsed.data, keyId);
         }
         if (questionId !== undefined && questionTurn !== undefined) {
           const parsed = schemas.questionAnswerRequest.safeParse(body.value); if (!parsed.success) return "validation_failed";

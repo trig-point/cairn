@@ -1,7 +1,19 @@
 import { z } from "zod";
+import { inspectEncodedPromptImage, maxEncodedLength } from "./prompt-attachments.ts";
 
 export const APP_KEY_PREFIX = "hwapp_v1_";
 export const APP_SURFACE_CONTRACT_VERSION = "1";
+export const APP_SURFACE_MAX_IMAGES_PER_TURN = 4;
+export const APP_SURFACE_MAX_IMAGE_BYTES = 1024 * 1024;
+export const APP_SURFACE_MAX_IMAGE_TURN_BODY_BYTES = 8 * 1024 * 1024;
+export const APP_SURFACE_DEFAULT_MAX_IMAGES_PER_CONVERSATION = 20;
+export const APP_SURFACE_IMAGE_MEDIA_TYPES = ["image/jpeg", "image/png"] as const;
+
+export function computeMaxTurnBodyBytes(images: { maxCount: number; maxBytes: number }, maxBodyBytes: number): number {
+  const imageAndFramingBytes = images.maxCount * (maxEncodedLength(images.maxBytes) + 128) + 1024;
+  return Math.min(APP_SURFACE_MAX_IMAGE_TURN_BODY_BYTES, Math.min(maxBodyBytes, 256 * 1024) + imageAndFramingBytes);
+}
+
 export const APP_SURFACE_HTTP_ERRORS = {
   validation_failed: 400, unsupported_contract_version: 400, invalid_api_key: 401,
   corpus_not_granted: 403, not_found: 404, method_not_allowed: 405,
@@ -27,9 +39,21 @@ const limits = z.strictObject({
   maxToolCalls: positive, turnTimeoutMs: positive, questionTimeoutMs: positive, idleStopMs: positive,
   maxConcurrentTurns: positive, maxBodyBytes: positive, maxContextNoteBytes: positive.max(32768),
 });
-const exposedLimits = limits.pick({ maxBodyBytes: true, maxContextNoteBytes: true, maxToolCalls: true, turnTimeoutMs: true, questionTimeoutMs: true });
+const imageMediaType = z.enum(APP_SURFACE_IMAGE_MEDIA_TYPES);
+const maxImagesPerConversation = positive.max(APP_SURFACE_DEFAULT_MAX_IMAGES_PER_CONVERSATION);
+const imageLimits = z.strictObject({
+  maxCount: positive.max(APP_SURFACE_MAX_IMAGES_PER_TURN),
+  maxBytes: positive.max(APP_SURFACE_MAX_IMAGE_BYTES),
+  mediaTypes: z.array(imageMediaType).min(1).max(APP_SURFACE_IMAGE_MEDIA_TYPES.length)
+    .refine((types) => new Set(types).size === types.length, { message: "Duplicate image mediaType" })
+    .meta({ uniqueItems: true }),
+});
+const exposedLimits = limits.pick({ maxBodyBytes: true, maxContextNoteBytes: true, maxToolCalls: true, turnTimeoutMs: true, questionTimeoutMs: true })
+  .extend({ images: imageLimits.extend({
+    maxTurnBodyBytes: positive.max(APP_SURFACE_MAX_IMAGE_TURN_BODY_BYTES), maxImagesPerConversation,
+  }).optional() });
 const capabilities = z.strictObject({
-  agent: z.boolean(), images: z.literal(false), questions: z.boolean(), toolCallbacks: z.boolean(),
+  agent: z.boolean(), images: z.boolean(), questions: z.boolean(), toolCallbacks: z.boolean(),
   stop: z.boolean(), resume: z.boolean(), corpus: z.boolean(),
 });
 
@@ -37,10 +61,17 @@ const appDefinitionSchema = z.strictObject({
   appId: id, name: id, definitionVersion, sourceHash, kind: z.literal("claude"), model: id, effort: id, systemPrompt: z.string(),
   tools: z.array(z.strictObject({ name: id, description: z.string(), inputSchema: jsonObject, terminal: z.boolean().optional() })),
   corpusGrants: z.array(z.strictObject({ sectionId: id, access: z.literal("read") })), limits,
+  images: imageLimits.extend({ maxImagesPerConversation: maxImagesPerConversation.optional() }).optional(),
 });
 const appUserIdSchema = z.string().min(1).max(128).regex(/^[\x21-\x7E]{1,128}$(?![\s\S])/u);
 const appCapabilitiesSchema = z.strictObject({
   contractVersion: z.literal(APP_SURFACE_CONTRACT_VERSION), appId: id, definitionVersion, sourceHash, capabilities, limits: exposedLimits,
+}).refine((value) => value.capabilities.images === (value.limits.images !== undefined), {
+  path: ["limits", "images"], message: "Image limits must match the images capability",
+}).meta({
+  if: { properties: { capabilities: { properties: { images: { const: true } } } } },
+  then: { properties: { limits: { required: ["images"] } } },
+  else: { properties: { limits: { not: { required: ["images"] } } } },
 });
 const createConversationRequestSchema = z.strictObject({
   expectedDefinitionVersion: definitionVersion.optional(), contextNote: contextNote.optional(), metadata: jsonObject.optional(),
@@ -53,8 +84,19 @@ const conversationSchema = z.strictObject({
 });
 const conversationListSchema = z.strictObject({ conversations: z.array(conversationSchema) });
 const deleteConversationResponseSchema = z.strictObject({ deleted: z.literal(true), conversationId: id, purgeStatus: z.enum(["purged", "purge_pending"]) });
+const turnImageSchema = z.strictObject({
+  mediaType: imageMediaType,
+  data: z.string().min(4).max(maxEncodedLength(APP_SURFACE_MAX_IMAGE_BYTES))
+    .meta({ contentEncoding: "base64", "x-max-decoded-bytes": APP_SURFACE_MAX_IMAGE_BYTES }),
+}).superRefine((value, context) => {
+  const image = inspectEncodedPromptImage(value.data, APP_SURFACE_MAX_IMAGE_BYTES);
+  if (!image.ok || value.mediaType !== `image/${image.imageType}`) {
+    context.addIssue({ code: "custom", path: ["data"], message: "Invalid image data for the declared media type" });
+  }
+});
 const createTurnRequestSchema = z.strictObject({
   clientMessageId: id, text: z.string(), contextNote: contextNote.optional(), expectedDefinitionVersion: definitionVersion.optional(),
+  images: z.array(turnImageSchema).min(1).max(APP_SURFACE_MAX_IMAGES_PER_TURN).optional(),
 });
 const createTurnResponseSchema = z.strictObject({ turnId: id, conversationId: id, idempotent: z.boolean() });
 const appSurfaceStreamErrorCodeSchema = z.enum([
