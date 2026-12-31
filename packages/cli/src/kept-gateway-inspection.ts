@@ -1,0 +1,81 @@
+import { MODEL_GATEWAY_CONTAINER_NAMES } from "@cairn/contract/fleet";
+import type { KeptManifest } from "./kept-gateways.ts";
+import { dockerAvailable, runDockerProgram, volumeLabelState } from "./model-gateway-install.ts";
+import { CAIRN_CREATED_LABEL } from "./model-gateway-record.ts";
+import type { DockerProgramRunner, ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
+import { LOCAL_TOOL_HANG_CEILING_MS } from "./outside-command-limits.ts";
+import { quoted } from "./uninstall-state.ts";
+import { keptWslDockerArguments, keptWslDockerCommand } from "./uninstall-wsl-holder.ts";
+
+const [labelKey = "", labelValue = ""] = CAIRN_CREATED_LABEL.split("=");
+const CONTAINER_FORMAT = `{"id":{{json .Id}},"imageId":{{json .Image}},"running":{{json .State.Running}},"mounts":{{json .Mounts}},"label":{{json (index .Config.Labels "${labelKey}")}}}`;
+
+type Result = Readonly<{ kind: "verified"; manifest: KeptManifest }> | Readonly<{ kind: "refused"; reason: string; cause?: unknown }>;
+const refused = (reason: string): Result => ({ kind: "refused", reason });
+export const validKeptImageId = (id: unknown): id is string => typeof id === "string" && /^sha256:[a-f0-9]{64}$/u.test(id);
+
+export async function inspectKeptGatewayObjects(manifest: KeptManifest, platform: NodeJS.Platform, docker: ModelGatewayDockerAdapter,
+  runWsl: DockerProgramRunner = runDockerProgram): Promise<Result> {
+  const gemini = manifest.containers.find(({ name }) => name === MODEL_GATEWAY_CONTAINER_NAMES.gemini);
+  if (manifest.dockerHost !== undefined) return refused(`Takeover cannot verify old machine keys at ${manifest.dockerHost}.`);
+  if (gemini?.created === false) return refused(`Takeover cannot verify old machine keys for the externally owned Gemini container ${gemini.name}.`);
+  const holder = manifest.wslHolder;
+  if (holder !== undefined && platform !== "win32") return refused(`Kept gateways use Docker in WSL distribution ${holder.distribution}. Run setup on that Windows machine.`);
+  const signal = AbortSignal.timeout(LOCAL_TOOL_HANG_CEILING_MS);
+  const adapter: ModelGatewayDockerAdapter = {
+    get commandPrefix() { return holder === undefined ? docker.commandPrefix ?? "docker" : keptWslDockerCommand(holder); },
+    hostPath: docker.hostPath,
+    run: (args, mode = "capture") => holder === undefined ? docker.run(args, mode, signal)
+      : runWsl("wsl.exe", [...keptWslDockerArguments(holder), ...args], mode, signal),
+  };
+  if (!await dockerAvailable(adapter)) return refused(`Docker did not answer at ${adapter.commandPrefix}. Start Docker, then retry.`);
+  for (const container of manifest.containers) {
+    const problem = await checkContainer(adapter, container, platform);
+    if (problem !== undefined) return problem;
+  }
+  for (const volume of manifest.volumes) {
+    const label = await volumeLabelState(adapter, volume.name);
+    if (label === "unread") return missingOrUnreadable(adapter, "volume", volume.name);
+    if (volume.created && label !== "cairn") return refused(`Docker volume ${volume.name} lost its ownership label. Restore the recorded volume, then retry.`);
+  }
+  return { kind: "verified", manifest };
+}
+
+async function checkContainer(adapter: ModelGatewayDockerAdapter, container: KeptManifest["containers"][number],
+  platform: NodeJS.Platform): Promise<Result | undefined> {
+  const { name } = container;
+  try {
+    const inspected = await adapter.run(["container", "inspect", "--format", CONTAINER_FORMAT, name]);
+    if (inspected.exitCode !== 0) return missingOrUnreadable(adapter, "container", name);
+    const live = JSON.parse(inspected.stdout) as { id?: unknown; imageId?: unknown; mounts?: unknown; label?: unknown; running?: unknown } | null;
+    if (typeof live?.id !== "string" || !/^[a-f0-9]{64}$/u.test(live.id) || !validKeptImageId(live.imageId) || !Array.isArray(live.mounts)
+      || typeof live.running !== "boolean") return refused(unreadable(adapter, name));
+    const mounted = (live.mounts as readonly ({ Type?: unknown; Name?: unknown } | null)[])
+      .some(mount => mount?.Type === "volume" && mount.Name === container.volume);
+    const changed = live.id !== container.id ? "container ID" : live.imageId !== container.imageId ? "image ID"
+      : !mounted ? "volume" : container.created && live.label !== labelValue ? "ownership label" : undefined;
+    if (changed !== undefined) return refused(`Docker container ${name} changed ${changed}. Restore the recorded container, then retry.`);
+    if (!live.running && !name.endsWith("-login")) return refused(`${name} is stopped. Run: ${adapter.commandPrefix} start ${quoted(name, platform)}`);
+    return undefined;
+  } catch (cause) {
+    return { kind: "refused", reason: unreadable(adapter, name), cause };
+  }
+}
+
+async function missingOrUnreadable(adapter: ModelGatewayDockerAdapter, kind: "container" | "volume", name: string): Promise<Result> {
+  try {
+    const args = kind === "container" ? ["--all", "--format", "{{.Names}}"] : ["--format", "{{.Name}}"];
+    const listed = await adapter.run([kind, "ls", ...args]);
+    const names = listed.stdout.trim().split(/\r?\n/u).filter(Boolean);
+    if (listed.exitCode === 0 && names.every(listedName => /^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/u.test(listedName)) && !names.includes(name)) {
+      return refused(`Docker ${kind} ${name} is missing. Restore the recorded ${kind}, then retry.`);
+    }
+    return refused(unreadable(adapter, name));
+  } catch (cause) {
+    return { kind: "refused", reason: unreadable(adapter, name), cause };
+  }
+}
+
+function unreadable(adapter: ModelGatewayDockerAdapter, name: string): string {
+  return `Docker could not verify ${name} at ${adapter.commandPrefix}. Check Docker, then retry.`;
+}

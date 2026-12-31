@@ -27,6 +27,8 @@ const distributionName = (name: unknown): name is string => typeof name === "str
 const unixSocket = (address: unknown): address is string => typeof address === "string" && /^unix:\/\/\/[^"\p{Cc}]+$/u.test(address);
 const distroArgs = (distribution: string): string[] => ["--distribution", distribution, "--exec"];
 const unsetDockerEnvironment = ["env", "-u", "DOCKER_HOST", "-u", "DOCKER_CONTEXT"];
+export const keptWslDockerArguments = ({ distribution, socket }: WslDocker): string[] =>
+  [...distroArgs(distribution), ...unsetDockerEnvironment, "docker", "--host", socket];
 export const keptWslDockerCommand = ({ distribution, socket }: WslDocker): string =>
   `wsl.exe --distribution ${quoted(distribution, "win32")} --exec ${unsetDockerEnvironment.join(" ")} docker --host ${quoted(socket, "win32")}`;
 export const keptWslRemoval = [`schtasks.exe /Change /TN '${TASK_PATH}' /Disable`, `schtasks.exe /End /TN '${TASK_PATH}'`, `schtasks.exe /Delete /TN '${TASK_PATH}' /F`];
@@ -49,7 +51,7 @@ async function gatewayDistribution(runtime: KeptWslRuntime, program: string, con
   const endpoint = await runtime.run(program, [...prefix, "docker", "context", "inspect"]);
   const socket = dockerSocket(endpoint, distribution);
   // The default distribution and Docker context can both change after discovery.
-  const inspect = await runtime.run(program, [...prefix, ...unsetDockerEnvironment, "docker", "--host", socket,
+  const inspect = await runtime.run(program, [...keptWslDockerArguments({ distribution, socket }),
     "container", "inspect", "--format", "{{.Id}}", ...containers.map(({ name }) => name)]);
   if (inspect.exitCode !== 0 || !isDeepStrictEqual(inspect.stdout.trim().split(/\r?\n/u), containers.map(({ id }) => id))) {
     throw new Error(`Docker in ${distribution} does not hold the recorded gateway containers`);
