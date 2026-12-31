@@ -12,7 +12,7 @@ const ASK_AGAIN_AT = 100;
 const bot = /bot|cubic|coderabbit|sourcery|greptile|devin|aikido|copilot|macroscope|^caller:/iu;
 const quick: ReadonlySet<string> = new Set(RISK_RULES.quickSeats);
 // Only what can pass later: no answer from GitHub, a time limit, a server error, a rate limit or a busy store.
-const passing = /GitHub answered (5\d\d|429|403 \(rate limit\))|GitHub token for [^:]+: unavailable|ran out of time|TimeoutError|fetch failed|terminated|Review history lock is busy|^changed$/u;
+const passing = /GitHub answered (5\d\d|429|403 \(rate limit\))|GitHub token for [^:]+: unavailable|ran out of time|TimeoutError|fetch failed|terminated|Review history lock is busy|^(changed|head)$/u;
 const refused = /GitHub answered (401|404|403(?! \(rate limit\)))|GitHub token for [^:]+: (?!unavailable)/u;
 export const riskCausePasses = (causes: readonly string[]) => causes.some((cause) => passing.test(cause));
 /** The lists over all days show this many, the newest. */

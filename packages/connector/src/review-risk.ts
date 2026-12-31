@@ -1,6 +1,6 @@
 import { GITHUB_API_ORIGIN } from "@cairn/contract/config";
 import type { GitHubTokenResult } from "@cairn/contract/fleet";
-import type { RiskReadInput } from "@cairn/contract/review-history-tools";
+import type { MergeReview, RiskReadInput } from "@cairn/contract/review-history-tools";
 import type { openReviewHistory } from "@cairn/review-store";
 import type { ReviewRoundInput } from "@cairn/review-store/round";
 import type { RiskAnswerKey, RoundHistory, StoredRiskAnswer } from "@cairn/review-store/risk";
@@ -10,6 +10,8 @@ const AT_ONCE = 2;
 const MAX_WAITING = 100;
 // A report retries this many at a time, so a day of failures asks GitHub in small parts.
 const RETRY_AT_ONCE = 25;
+const MAX_ATTEMPTS = 3;
+const RETRY_DELAY_MS = 60_000;
 // Trees and blobs are asked for by object ID, so an answer never changes. One tree can be over a megabyte.
 export const KEPT = { trees: 4, blobs: 200 } as const;
 const fixedObject = /\/git\/(trees|blobs)\/[0-9a-f]{40}(\?|$)/u;
@@ -41,6 +43,7 @@ type Question = Readonly<{
   askedBy: StoredRiskAnswer["askedBy"];
   /** The round named no commit, so the pull request's head stands for it. */
   fromHead?: boolean;
+  reportRetry?: true;
 }>;
 
 function timer(milliseconds: number) {
@@ -114,19 +117,20 @@ export async function createReviewRisk(options: ReviewRiskOptions) {
     const signal = AbortSignal.any([limit.signal, closing.signal, done.signal]);
     try {
       const stored = options.read((reader) => reader.readRiskAnswer(key));
-      if (stored?.level) return;
+      if (!canCalculate(stored, key.scope !== undefined, question.reportRetry)) return;
       // An unread row is tried again with its own cut-off, so later rounds never count. The caller names none.
       const at = stored?.cutOff ?? options.read((reader) => reader.earliestRoundTime(key.commit)) ?? now().toISOString();
       const base = stored?.base ?? question.base;
       const pr = stored?.pr ?? question.pr;
       const askedBy = stored?.askedBy ?? question.askedBy;
-      const baseCommit = stored?.answer.baseCommit ?? question.baseCommit;
+      const baseCommit = question.baseCommit ?? stored?.answer.baseCommit;
       const history: RoundHistory = { readTransaction: (run) => options.read((reader) => reader.readTransaction(run)) };
       const request = github(key.repository, signal);
-      const read = (headSha: string) => assessReview({ repository: key.repository, pr, base: base || undefined, baseCommit, headSha, at }, request, history);
+      const read = (headSha: string) => assessReview({ repository: key.repository, pr, base: base || undefined, baseCommit, headSha, at,
+        mergeBase: key.scope?.mergeBase }, request, history);
       let answer = await read(key.commit);
       // A commit GitHub no longer has is judged at the pull request's present head, and the answer says so.
-      const gone = answer.missing !== undefined && pr !== undefined && answer.causes.some((cause) => /GitHub answered (404|422)/u.test(String(cause)));
+      const gone = key.scope === undefined && answer.missing !== undefined && pr !== undefined && answer.causes.some((cause) => /GitHub answered (404|422)/u.test(String(cause)));
       // A head that is the asked commit is not read twice. A head that can't be read is the cause kept.
       let head: string | undefined;
       if (gone) {
@@ -143,15 +147,21 @@ export async function createReviewRisk(options: ReviewRiskOptions) {
       if (closing.signal.aborted) return;
       const level = answer.level === "could-not-decide" ? null : answer.level;
       const input = answer.reasons.find((reason) => reason.startsWith("unread-") || (reason.startsWith("map-") && reason !== "map-changed"));
+      const attempts = (stored?.answer.attempts ?? 0) + 1;
+      const answeredAt = now();
+      const retry = level === null && key.scope !== undefined && canRetry(answer.causes, fromHead, attempts);
       options.write({
         // A number GitHub didn't name is dropped. Where nothing was read it stays, to be checked on the retry.
-        ...key, base, mergeBase: answer.mergeBaseSha ?? null, pr: (answer.missing ? pr : answer.pr) ?? null, cutOff: at, askedBy,
-        answeredAt: now().toISOString(), level,
+        ...key, base, mergeBase: key.scope?.mergeBase ?? answer.mergeBaseSha ?? null,
+        pr: key.scope?.pr ?? (answer.missing ? pr : answer.pr) ?? null, cutOff: at, askedBy,
+        answeredAt: answeredAt.toISOString(), level,
         answer: {
           reasons: answer.reasons, ...(answer.score === undefined ? {} : { score: answer.score, facts: answer.facts }),
           places: answer.places.map(({ path, kind, reason }) => ({ path, kind, reason })),
           ...(baseCommit && { baseCommit }), ...(fromHead && { fromHead: true as const }),
           ...(level === null && input !== undefined ? { input } : {}), causes: answer.causes.map(String),
+          ...(key.scope !== undefined && { attempts }),
+          ...(retry && { retryAt: new Date(answeredAt.getTime() + RETRY_DELAY_MS * attempts).toISOString() }),
         },
       });
     } finally {
@@ -159,6 +169,22 @@ export async function createReviewRisk(options: ReviewRiskOptions) {
       done.abort();
       limit.clear();
     }
+  }
+
+  function canRetry(causes: readonly unknown[], fromHead: boolean, attempts: number): boolean {
+    return attempts < MAX_ATTEMPTS && (fromHead || riskCausePasses(causes.map(String)));
+  }
+
+  function canCalculate(stored: StoredRiskAnswer | undefined, exact: boolean, reportRetry = false): boolean {
+    if (stored === undefined) return true;
+    if (!exact) return stored.level === null;
+    return reportRetry ? reportRetryDue(stored) : stored.answer.retryAt !== undefined && stored.answer.retryAt <= now().toISOString();
+  }
+
+  function reportRetryDue(stored: StoredRiskAnswer | undefined): boolean {
+    return stored?.level === null && riskCausePasses(stored.answer.causes) &&
+      (stored.scope === undefined || (stored.answer.attempts ?? 0) >= MAX_ATTEMPTS &&
+        now().getTime() - Date.parse(stored.answeredAt) >= RETRY_DELAY_MS * MAX_ATTEMPTS);
   }
 
   function pump(): void {
@@ -186,13 +212,34 @@ export async function createReviewRisk(options: ReviewRiskOptions) {
   }
 
   return {
+    attach(review: MergeReview, read: Reader["readRiskAnswer"], afterRead: (() => void)[]): MergeReview {
+      const { repository, number: pr, head, targetBranch, mergeBase, baseTip } = review;
+      if (mergeBase === undefined || baseTip === undefined) return review;
+      const key = { ...keyOf(repository, head), scope: { pr, targetBranch, mergeBase } };
+      const stored = read(key);
+      const reportRetry = reportRetryDue(stored);
+      if (canCalculate(stored, true) || reportRetry) {
+        afterRead.push(() => start({ key, base: targetBranch, baseCommit: baseTip, pr, askedBy: "panel-start", ...(reportRetry && { reportRetry: true }) }));
+      }
+      const risk = stored === undefined || stored.answer.retryAt !== undefined || reportRetry
+        ? { state: "calculating" as const, reasons: [...stored?.answer.reasons ?? []] }
+        : stored.level === null || stored.answer.fromHead === true
+          ? { state: "could-not-decide" as const, reasons: [...stored.answer.reasons] }
+          : { state: "answered" as const, level: stored.level, reasons: [...stored.answer.reasons] };
+      return { ...review, risk };
+    },
     /** The stored answer or "calculating", at once. An unread answer is shown and calculated again. */
     ask(input: RiskReadInput): Record<string, unknown> {
       const commit = fullCommit(input.commit);
       if (commit === undefined) return { state: "could-not-decide", input: "no commit", ...said };
-      const key = keyOf(input.repo, commit);
+      const baseCommit = input.baseCommit?.toLowerCase();
+      const mergeBase = input.mergeBase?.toLowerCase();
+      const { base, pr } = input;
+      const scope = mergeBase !== undefined && base !== undefined && pr !== undefined && baseCommit !== undefined
+        ? { pr, targetBranch: base, mergeBase } : undefined;
+      const key = { ...keyOf(input.repo, commit), ...(scope && { scope }) };
       const stored = options.read((reader) => reader.readRiskAnswer(key));
-      if (!stored?.level) start({ key, base: input.base ?? "", baseCommit: input.baseCommit?.toLowerCase(), pr: input.pr, askedBy: "panel-start" });
+      if (canCalculate(stored, scope !== undefined)) start({ key, base: base ?? "", baseCommit, pr, askedBy: "panel-start" });
       if (stored === undefined) return { state: "calculating", ...said };
       return {
         state: stored.level === null ? "could-not-decide" : "answered", ...(stored.level === null ? {} : { level: stored.level }),
@@ -216,11 +263,12 @@ export async function createReviewRisk(options: ReviewRiskOptions) {
     },
     /** Asks again for answers that failed on something that can pass, the longest waiting first. */
     retryUnread(): void {
-      const unread = options.read((reader) => reader.readRiskAnswers()).filter((stored) => stored.level === null &&
-        stored.scoreVersion === SCORE_VERSION && stored.rulesVersion === RISK_RULES.version && riskCausePasses(stored.answer.causes));
+      const unread = options.read((reader) => reader.readRiskAnswers()).filter((stored) => reportRetryDue(stored) &&
+        stored.scoreVersion === SCORE_VERSION && stored.rulesVersion === RISK_RULES.version);
       unread.sort((left, right) => left.answeredAt.localeCompare(right.answeredAt));
       for (const stored of unread.slice(0, RETRY_AT_ONCE)) {
-        start({ key: keyOf(stored.repository, stored.commit), base: stored.base, pr: stored.pr ?? undefined, askedBy: stored.askedBy });
+        start({ key: { ...keyOf(stored.repository, stored.commit), ...(stored.scope && { scope: stored.scope }) }, base: stored.base,
+          pr: stored.pr ?? undefined, baseCommit: stored.answer.baseCommit, askedBy: stored.askedBy, reportRetry: true });
       }
     },
     close(): void {

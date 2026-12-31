@@ -2,7 +2,7 @@ import { createPrivateKey, randomBytes, randomInt } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { isDeepStrictEqual } from "node:util";
 import {
-  GITHUB_APP_STATUS_PATH, GITHUB_APPS_MAX, GITHUB_APPS_PATH, GITHUB_WORKFLOW_PUSH_CALLBACK_PATH, githubAccountSchema, githubAppChangeSchema, githubAppConversionSchema, githubAppDetailSchema,
+  CHANGE_GITHUB_APP, GITHUB_APP_STATUS_PATH, GITHUB_APPS_MAX, GITHUB_APPS_PATH, GITHUB_WORKFLOW_PUSH_CALLBACK_PATH, githubAccountSchema, githubAppChangeSchema, githubAppConversionSchema, githubAppDetailSchema,
   githubWorkflowAppConversionSchema, githubWorkflowAppVaultSchema,
   CAIRN_SOURCE_REPOSITORY, GITHUB_WEB_ORIGIN, githubAppVaultSchema, githubInstallationsSchema, githubInstallationRepositoriesSchema,
   githubRepositoryInstallationSchema, githubRepositoryTokenSchema, normalizeRepositoryKey,
@@ -14,6 +14,7 @@ import { ConfigPublicationError } from "@cairn/contract/config-writer";
 import { SignJWT } from "jose";
 import type { AccessAssertionVerifier } from "./access/index.ts";
 import { mayHoldEntry, readCredentialVault, type CredentialVault, type VaultRowsSchema } from "./credential-vault.ts";
+import { checkPersonRequest, personCheckCompleted, personWriteRefusal } from "./person-check-http.ts";
 import { replySettings, serveSettingsRoute, type SettingsChangeContext } from "./settings-http.ts";
 
 const GITHUB_APP_REQUEST_LIMIT_MS = 7000;
@@ -257,7 +258,15 @@ export class GitHubAppRoutes {
         return live() ? replySettings(reply, 200, body) : replySettings(reply, SIGN_IN.code, SIGN_IN.body);
       },
       change: async (change, context) => {
-        const { code, body } = await this.#change(change, context);
+        let result: Reply | undefined;
+        if (change.operation === "finish") result = await this.#change(change, context);
+        else {
+          const checked = await checkPersonRequest(request, verifier, CHANGE_GITHUB_APP, change, async live => {
+            result = await this.#change(change, { ...context, live: () => context.live() && live() });
+          }, this.#config.allowedOrigins);
+          if (!personCheckCompleted(checked) || result === undefined) return replySettings(response, 403, personWriteRefusal);
+        }
+        const { code, body } = result;
         replySettings(context.response, code, body);
       },
     });
@@ -378,10 +387,11 @@ export class GitHubAppRoutes {
       this.#pending.delete(state);
       return ALREADY_SAVED;
     }
+    const markLive = () => this.#pending.get(state) === pending && pending.expiresAt > this.#dependencies.now();
     const next = [...rows, row].sort((first, second) => first.owner.localeCompare(second.owner));
     for (let attempt = 1; attempt <= SAVE_ATTEMPTS; attempt++) {
-      const outcome = await this.#save(row.kind, next, live);
-      if (outcome === "signed-out") return SIGN_IN;
+      const outcome = await this.#save(row.kind, next, () => live() && markLive());
+      if (outcome === "signed-out") return markLive() ? SIGN_IN : START_AGAIN;
       if (outcome === "saved") {
         this.#pending.delete(state);
         return { code: 200, body: { app: publicApp(row) } };
@@ -445,13 +455,15 @@ export class GitHubAppRoutes {
   }
 
   async #save(kind: Kind, rows: readonly Row[], live: () => boolean): Promise<"saved" | "signed-out" | "failed"> {
+    const expired = new Error("Operator sign-in required");
     try {
       return await this.#inVault(kind, async () => {
         if (!live()) return "signed-out";
-        await this.#stores[kind].vault.write(JSON.stringify(rows));
+        await this.#stores[kind].vault.write(JSON.stringify(rows), () => { if (!live()) throw expired; });
         return "saved";
       });
     } catch (error) {
+      if (error === expired || (error instanceof ConfigPublicationError && error.cause === expired)) return "signed-out";
       const outcome = error instanceof ConfigPublicationError ? error.outcome : error instanceof Error ? error.name : "unknown";
       this.#dependencies.diagnostics(`GitHub app save failed: ${outcome}`);
       return "failed";

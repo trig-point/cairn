@@ -7,6 +7,7 @@ import test from "node:test";
 import { DEFAULT_TRANSCRIPT_INLINE_CLIP_BYTES } from "@cairn/contract/config";
 import { fileSymlinkSkip, linkDirectory } from "../../../test-support/symlink.mts";
 import { transcriptMask, type MaskedText } from "../src/transcript/mask.ts";
+import { museSessionLane } from "../src/transcript/muse/file-reader.ts";
 import { MuseTranscriptReader } from "../src/transcript/muse/mapping.ts";
 import { TranscriptReaderRegistry, type TranscriptReaderPage, type TranscriptReadRequest } from "../src/transcript/registry.ts";
 import { CONNECTOR_TEST_HANG_CEILING_MILLISECONDS as timeout } from "./support/await-with-deadline.mts";
@@ -29,6 +30,15 @@ async function home(context: test.TestContext, lines: readonly string[]) {
   await writeFile(file, text(lines));
   return { museHome, folder, file, append: async (more: readonly string[]) => { await appendFile(file, text(more)); } };
 }
+
+void test("a Muse side header takes precedence over an earlier main header", { timeout }, async context => {
+  const stream = { id: SESSION };
+  const { museHome, folder } = await home(context, [
+    JSON.stringify({ stream, sequence: 1, payload_type: "session.started" }),
+    JSON.stringify({ stream, sequence: 2, record_type: "session.side.started", payload: { side_lane: { kind: "side" } } }),
+  ]);
+  assert.equal(await museSessionLane(museHome, SESSION, folder), "side_lane");
+});
 
 function opened(museHome: string) {
   const diagnostics: string[] = [];

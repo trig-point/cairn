@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { parsePullRequestRef } from "@cairn/contract";
 import { LIFT_WHY_MAX_CHARS, type LiftedStops, type PullRequestStops, type TicketStops } from "@cairn/contract/lifted-stops";
 
@@ -44,15 +44,21 @@ function Lines({ lines }: Readonly<{ lines: readonly string[] }>): React.JSX.Ele
 type LiftFormProps = Readonly<{
   stops: Pick<TicketStops, "holds" | "unread" | "lifted">;
   note: string;
-  submit: (why: string) => Promise<void>;
+  submit: (why: string, signal: AbortSignal) => Promise<void>;
   done: () => void;
 }>;
 
 function LiftForm({ stops, note, submit, done }: LiftFormProps): React.JSX.Element {
   const queryClient = useQueryClient();
   const [why, setWhy] = useState("");
+  const lifetime = useRef<AbortController | null>(null);
+  useEffect(() => {
+    const abort = new AbortController();
+    lifetime.current = abort;
+    return () => abort.abort();
+  }, []);
   const lift = useMutation({
-    mutationFn: () => submit(why),
+    mutationFn: () => submit(why, lifetime.current!.signal),
     onSuccess: done,
     onSettled: () => queryClient.invalidateQueries({ queryKey: liftKeys.all() }),
   });
@@ -82,7 +88,7 @@ function TicketLiftDialog({ ticket, close }: Readonly<{ ticket: string; close: (
       <DialogDescription className="sr-only">What holds the ticket now</DialogDescription>
       {stops.isError ? <p role="alert">{stops.error.message}</p> : data === undefined ? <p role="status">Reading</p>
         : <LiftForm stops={data} note={`Future starts of ${data.ticket} stop waiting for these until you take it back, and nothing starts now`}
-          submit={(why) => liftStop(data, why)} done={close} />}
+          submit={(why, signal) => liftStop(data, why, signal)} done={close} />}
     </DialogContent>
   </Dialog>;
 }
@@ -110,7 +116,7 @@ function PullRequestLiftDialog({ repository, number, close }: Readonly<{ reposit
           {data.subject !== undefined && (
             <p className="m-0 text-ink-2">{data.subject.targetBranch}, {data.subject.commit.slice(0, 7)}</p>
           )}
-          <LiftForm stops={data} note={pullRequestNote(data)} submit={(why) => liftPullRequestStop(data, why)} done={close} />
+          <LiftForm stops={data} note={pullRequestNote(data)} submit={(why, signal) => liftPullRequestStop(data, why, undefined, signal)} done={close} />
         </>}
     </DialogContent>
   </Dialog>;

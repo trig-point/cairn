@@ -36,6 +36,7 @@ const DIRECTOR_TOOLS = [
 	"agents_not_back_dismiss",
 	"agents_not_back_read",
 	"directed_crews_read",
+	"director_agent_stop",
 	"director_crew_set",
 	"director_pane_size",
 	"director_role_set",
@@ -138,8 +139,8 @@ async function machine(context: TestContext, port: number, environment: NodeJS.P
 	await server.connect(far);
 	await client.connect(near);
 	context.after(() => client.close());
-	const call = async (request: typeof ADD | ReturnType<typeof setTo> | typeof USAGE | typeof KEYS | typeof STARTUPS | typeof MAY_START | typeof ENDPOINTS | ReturnType<typeof ready> | ReturnType<typeof change> | ReturnType<typeof report> | ReturnType<typeof notBack> | typeof DISMISS | {name: string; arguments: Record<string, unknown>}) => {
-		const {content, isError} = await client.callTool(request);
+	const call = async (request: typeof ADD | ReturnType<typeof setTo> | typeof USAGE | typeof KEYS | typeof STARTUPS | typeof MAY_START | typeof ENDPOINTS | ReturnType<typeof ready> | ReturnType<typeof change> | ReturnType<typeof report> | ReturnType<typeof notBack> | typeof DISMISS | {name: string; arguments: Record<string, unknown>}, signal?: AbortSignal) => {
+		const {content, isError} = await client.callTool(request, undefined, signal === undefined ? undefined : {signal});
 		return {text: (content as {text: string}[]).map(part => part.text).join("\n"), isError: isError === true};
 	};
 	return {call, credentialPath, options, configPath: configured.configPath};
@@ -572,8 +573,9 @@ void test("tracked_work_pull_request_read returns the same fresh reading as pr-r
 		checks: {kind: "read" as const, value: {answer: "passed" as const, checks: [{name: "ci-result", app: null, answer: "passed" as const}]}, readAt: stamp},
 		review: {kind: "read" as const, value: {kind: "round" as const, round: {number: 1, result: "SHIP" as const, commit: head, at: stamp, worst: "none" as const, touches: [], targetBranch: null}}, readAt: stamp},
 		ticket: {kind: "not-read" as const, reason: "Membership of board was not read"},
-		mayMerge: {answer: "may-merge" as const, ruleVersion: 1, factsAt: stamp, watchingOnly: true as const,
-			note: "Watching only. Review need and size were not checked.", reasons: [], declaredWrong: [], declinedHolds: []},
+		mayMerge: {answer: "may-merge" as const, ruleVersion: 2, factsAt: stamp, watchingOnly: true as const,
+			reviewNeed: {status: "answered" as const, required: "quick" as const, achieved: "full" as const, reasons: ["very-low-score"], creditedBasis: other},
+			note: "Watching only.", reasons: [], declaredWrong: [], declinedHolds: []},
 	};
 	const changed = {kind: "changed" as const, firstCommit: head, lastCommit: other, firstBranch: "main", lastBranch: "main"};
 	const tooSoon = {type: "error", code: "too-soon", message: "detail"};
@@ -592,7 +594,7 @@ void test("tracked_work_pull_request_read returns the same fresh reading as pr-r
 		const sidecar = await host(context, () => replies.shift(), options);
 		const {call} = await machine(context, sidecar.port, {});
 		const result = await call(PULL_READ);
-		assert.deepEqual(result, {text: JSON.stringify(expected), isError: false});
+		assert.deepEqual({text: JSON.parse(result.text) as unknown, isError: result.isError}, {text: JSON.parse(JSON.stringify(expected)) as unknown, isError: false});
 		if ("kind" in expected && expected.kind === "reading") {
 			assert.deepEqual((JSON.parse(result.text) as {mayMerge?: unknown}).mayMerge, reading.mayMerge);
 		}
@@ -928,8 +930,11 @@ void test("only a session started as a lane hides the tools that do not name lan
 		context.after(() => client.close());
 		const {tools} = await client.listTools();
 		const listed = tools.map(tool => tool.name);
-		const director = kind === "lane" ? [] : DIRECTOR_TOOLS;
+		const stopVisible = kind === "director" || kind === "" || kind === undefined;
+		const director = kind === "lane" ? [] : DIRECTOR_TOOLS.filter(name => stopVisible || name !== "director_agent_stop");
 		assert.deepEqual(listed.sort(), ["lane_probe", ...EVERY_AGENT_TOOLS, ...director].sort(), String(kind));
+		assert.equal(tools.find(tool => tool.name === "director_agent_stop")?.annotations?.destructiveHint, stopVisible ? true : undefined);
+		assert.equal(registrar.describe().split(". Hidden: ")[1]?.includes("director_agent_stop"), !stopVisible, String(kind));
 		if (kind === "director") assert.match(tools.find(tool => tool.name === PULL_READ.name)?.description ?? "", /Omit number to read the repository's kept openPullRequests/u);
 	}
 });
@@ -1472,4 +1477,140 @@ void test("agent_send behind a Mac host's shared process names the CLI command w
 	assert.equal(toParent.text.includes("message ID"), false);
 	assert.equal(toParent.text.includes(secret), false);
 	assert.equal(sidecar.connections.length, 0);
+});
+
+const STOP = {name: "director_agent_stop", arguments: {agent: "lane-one"}};
+const STOP_REQUEST = ["agent", "kill"].join(".");
+const STOP_FEED = {type: "agent.feed.status", nodeId: "member", status: "feed-available", rosterComplete: true};
+const stopSnapshot = (frame: Record<string, unknown>, target = LANE) =>
+	frame.type === "agent.feed.subscribe" ? [STOP_FEED, target]
+	: frame.type === "lease.release" ? {type: "error", code: "no-lease", message: "no fence lease"} : undefined;
+const stopTarget = (frame: Record<string, unknown>) => ({nodeId: frame.nodeId, agentId: frame.agentId, occurrenceId: frame.occurrenceId,
+	sessionId: frame.sessionId, paneId: frame.paneId});
+const stopAck = (frame: Record<string, unknown>) => ({...stopTarget(frame), type: "agent.kill.ack", daemonResult: "accepted", reportDueMs: 1_000});
+const stopReport = (frame: Record<string, unknown>) => ({...stopTarget(frame), type: "agent.kill.report", revision: 1,
+	departure: "pane-closed-seen", verdict: "none-running", fullyRemoved: true, agentProcess: "gone", agentIdentified: true, coverage: "complete",
+	unobservedCount: 0, survivors: [], zombies: []});
+
+void test("director_agent_stop closes orchestrators and sessionless lanes over a single connection with room for the roster", async context => {
+	for (const role of ["orchestrator", "lane"]) {
+		const target = role === "lane" ? {...LANE, role, sessionId: null, state: "starting"} : {...LANE, role};
+		const sidecar = await host(context, frame => {
+			if (frame.type === "agent.feed.subscribe") return [STOP_FEED, target, {...LANE, name: "a".repeat(3 * 1024 * 1024), occurrenceId: "another"}];
+			if (frame.type !== "agent.kill") return stopSnapshot(frame);
+			return [{...stopTarget(frame), sessionId: target.sessionId, type: "agent.gone", reason: "pane-closed"}, stopAck(frame), stopReport(frame)];
+		});
+		const checked: string[] = [];
+		const {call} = await machine(context, sidecar.port, {HERDR_PANE_ID: PANE}, pane => { checked.push(pane); return Promise.resolve(undefined); });
+		assert.deepEqual(await call({...STOP, arguments: {...STOP.arguments, withLanesLeft: role === "orchestrator"}}),
+			{text: "lane-one on member: pane closed (pane-closed-seen); nothing left running; gone from the roster", isError: false});
+		assert.deepEqual(checked, [PANE]);
+		assert.equal(sidecar.connections.length, 1);
+		const frames = sidecar.connections[0].frames;
+		assert.deepEqual(frames.map(frame => frame.type), ["hello", "agent.feed.subscribe", "lease.release", "agent.kill"]);
+		const kill = frames.at(-1)!;
+		assert.match(String(kill.requestId), /^director-agent-stop-/u);
+		assert.deepEqual(kill, {type: "agent.kill", requestId: kill.requestId, nodeId: "member", sessionId: role === "lane" ? "occurrence/occurrence-one" : "session-one",
+			agentId: "agent-one", occurrenceId: "occurrence-one", paneId: "w1:p2", epoch: 1, takeover: true, callerPaneId: PANE,
+			...(role === "lane" ? {callerScope: "crew"} : {withLanesLeft: true})});
+	}
+});
+
+void test("director_agent_stop sends crew scope and withLanesLeft for a name-only crew leader", async context => {
+	const target = {...LANE, name: "old-orch"};
+	const reason = `run cairn director role set ${target.name} first`;
+	const sidecar = await host(context, frame => frame.type === STOP_REQUEST
+		? {type: "error", code: "unauthorized", message: reason} : stopSnapshot(frame, target));
+	const {call} = await machine(context, sidecar.port);
+	const result = await call({...STOP, arguments: {agent: target.name, withLanesLeft: true}});
+	assert.deepEqual(result, {text: `refused (unauthorized): ${reason}`, isError: true});
+	assert.equal(sidecar.connections.length, 1);
+	assert.partialDeepStrictEqual(sidecar.connections[0].frames.at(-1), {type: STOP_REQUEST, callerScope: "crew", withLanesLeft: true});
+});
+
+void test("director_agent_stop preserves host refusals and process evidence, and lost replies are uncertain", async context => {
+	for (const scenario of ["unauthorized", "feed-unavailable", "survivors", "unknown", "socket", "timeout"]) {
+		const timer = new AbortController();
+		const sidecar = await host(context, (frame, socket) => {
+			if (frame.type !== "agent.kill") return stopSnapshot(frame);
+			if (scenario === "socket") { socket.close(1011); return undefined; }
+			if (scenario === "timeout") { timer.abort(new DOMException("stop deadline", "TimeoutError")); return undefined; }
+			if (scenario === "unknown") return {...stopAck(frame), daemonResult: "unknown"};
+			if (scenario === "survivors") return [stopAck(frame), {...stopReport(frame), verdict: "survivors", fullyRemoved: false,
+				survivors: [{pid: 123, basename: "node", label: "started-by-agent"}], zombies: [{pid: 456, basename: "claude", label: "agent"}]}];
+			return {type: "error", code: scenario, message: "host reason"};
+		});
+		const {call} = await machine(context, sidecar.port, undefined, undefined, undefined, milliseconds => {
+			assert.equal(milliseconds, 60_000);
+			return timer.signal;
+		});
+		const reply = await call(STOP);
+		assert.equal(reply.isError, true, scenario);
+		if (scenario === "unauthorized" || scenario === "feed-unavailable") assert.equal(reply.text, `refused (${scenario}): host reason`);
+		else if (scenario === "survivors") assert.match(reply.text, /pid 123[^\n]*\n\s*zombie pid 456/u);
+		else assert.match(reply.text, /Close not confirmed\. Check whether the agent is still listed before trying again\./u);
+	}
+});
+
+void test("director_agent_stop validates input and refuses shared servers or missing pane IDs before connecting", async context => {
+	const sidecar = await host(context, frame => stopSnapshot(frame));
+	const {call} = await machine(context, sidecar.port, {MCPMUX_ENGINE: "1"});
+	assert.deepEqual(await call({...STOP, arguments: {...STOP.arguments, machine: "member", withLanesLeft: true}}),
+		{text: "[pane-proof-needed] Run `cairn lane stop lane-one --machine member --with-lanes-left` instead.", isError: true});
+	for (const fields of [{machine: "member;other"}, {node: "member"}]) {
+		const invalid = await call({...STOP, arguments: {...STOP.arguments, ...fields}});
+		assert.equal(invalid.isError, true);
+		assert.match(invalid.text, /Input validation error/u);
+		assert.doesNotMatch(invalid.text, /\[pane-proof-needed\]/u);
+	}
+	const missing = await machine(context, sidecar.port, {});
+	assert.match((await missing.call(STOP)).text, /no Herdr pane ID/u);
+	assert.equal(sidecar.connections.length, 0);
+});
+
+void test("director_agent_stop confirms a joined kill from roster departure without claiming process removal", async context => {
+	const sidecar = await host(context, frame => frame.type === STOP_REQUEST
+		? [{...stopTarget(frame), type: "agent.gone", reason: "pane-closed"}, {...stopAck(frame), reportDueMs: undefined}]
+		: stopSnapshot(frame));
+	const {call} = await machine(context, sidecar.port);
+	assert.deepEqual(await call(STOP), {text: "lane-one on member: close accepted, no process report; gone from the roster", isError: false});
+});
+
+void test("director_agent_stop sends no kill if the pane check refuses or the budget ends during it", async context => {
+	for (const cancel of [false, true]) {
+		const timer = new AbortController();
+		let markClosed: () => void = () => undefined;
+		const closed = new Promise<void>(resolve => { markClosed = resolve; });
+		const sidecar = await host(context, (frame, socket) => {
+			if (frame.type === "agent.feed.subscribe") socket.once("close", markClosed);
+			return stopSnapshot(frame);
+		});
+		const {call} = await machine(context, sidecar.port, undefined, () => {
+			if (cancel) { timer.abort(); return Promise.resolve(undefined); }
+			return Promise.resolve({refusal: "not-in-pane"});
+		}, undefined, () => timer.signal);
+		const reply = await call(STOP);
+		await closed;
+		assert.equal(reply.isError, true);
+		assert.match(reply.text, cancel ? /canceled before sending/u : /not-in-pane/u);
+		assert.equal(sidecar.connections.length, 1);
+		assert.equal(sidecar.connections[0].frames.some(frame => frame.type === "agent.kill"), false);
+	}
+});
+
+void test("canceling director_agent_stop after sending closes the connection with no second kill", async context => {
+	const caller = new AbortController();
+	let markClosed: () => void = () => undefined;
+	const closed = new Promise<void>(resolve => { markClosed = resolve; });
+	const sidecar = await host(context, (frame, socket) => {
+		if (frame.type !== "agent.kill") return stopSnapshot(frame);
+		socket.once("close", markClosed);
+		caller.abort(new Error("caller canceled"));
+		return undefined;
+	});
+	const {call} = await machine(context, sidecar.port);
+	await assert.rejects(call(STOP, caller.signal), /caller canceled/u);
+	await closed;
+	assert.equal(sidecar.connections.length, 1);
+	assert.equal(sidecar.connections[0].frames.filter(frame => frame.type === "agent.kill").length, 1);
 });

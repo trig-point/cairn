@@ -1,5 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
-import type { NoPanelRecord, ReviewsInput } from "@cairn/contract/review-history-tools";
+import { requiredReviewLevel, type NoPanelRecord, type ReviewsInput } from "@cairn/contract/review-history-tools";
 import { exactTableExists } from "../judge-owner.ts";
 import { AmbiguousRepoError, resolveRepoSpellings } from "../repo-key.ts";
 import { readRepoLinks } from "../repository-links.ts";
@@ -46,13 +46,16 @@ export function noPanelReader(database: DatabaseSync, pulls: ReviewsInput["pullR
 
 /** Stores that this commit needs no panel, only where the host's own answer says so for exactly this change of text. */
 export function recordNoPanelWithin(database: DatabaseSync, nodeId: string, input: NoPanelRecord, recordedAt: string) {
-  const { runId, repository, commit, targetBranch, mergeBase, scoreVersion, rulesVersion } = input;
-  const held = readRiskAnswerWithin(database, { repository, commit, scoreVersion, rulesVersion });
+  const { runId, repository, commit, targetBranch, mergeBase, scoreVersion, rulesVersion, pr } = input;
+  const scope = pr === undefined ? undefined : { pr, targetBranch, mergeBase };
+  const held = readRiskAnswerWithin(database, { repository, commit, scoreVersion, rulesVersion, scope });
   if (held === undefined) return { ok: false as const, code: "PANEL_NEEDED" as const, problems: ["no answer is stored"] };
-  const problem = held.level !== "none" || !held.answer.reasons.includes("harmless-text") ? "the stored level is not none for text"
-    : held.answer.fromHead ? "the answer was read at another commit"
-      : held.mergeBase !== mergeBase ? "the answer was read against another merge base"
-        : held.pr === null ? "no pull request is known for the commit" : undefined;
+  const unverified = held.answer.fromHead ? "the answer was read at another commit"
+    : held.mergeBase !== mergeBase ? "the answer was read against another merge base"
+      : held.pr === null ? "no pull request is known for the commit"
+        : held.base !== "" && held.base !== targetBranch ? "the answer was read against another branch" : undefined;
+  const { required } = requiredReviewLevel({ level: held.level ?? undefined, reasons: [...held.answer.reasons] }, unverified);
+  const problem = required === "none" ? undefined : unverified ?? "the stored level is not none for text";
   if (problem !== undefined) return { ok: false as const, code: "PANEL_NEEDED" as const, problems: [problem] };
   if (!exactTableExists(database, table, definition, "No-panel table is incompatible")) database.exec(definition);
   changeOneReviewRow(database.prepare(`INSERT INTO main.${table} VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),

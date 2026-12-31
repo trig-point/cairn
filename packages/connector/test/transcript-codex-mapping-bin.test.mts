@@ -239,6 +239,16 @@ void test("a connector built from config serves transcript.read at the configure
       () => Promise.resolve({ kind: "failed", reason: "no codex catalog in this test" }),
       undefined,
       world.server,
+      undefined,
+      undefined,
+      undefined,
+      {
+        agentCli: {
+          resolveCli: command => Promise.resolve({ found: false, command, detail: "fixture has no agent CLIs", absent: true }),
+          run: () => Promise.resolve({ kind: "spawn-error", code: "ENOENT", message: "fixture has no agent CLIs" }),
+        },
+        readHarnessVersion: () => Promise.resolve({ status: "unknown", reason: "not-installed" }),
+      },
     );
     const { readers } = (connector as unknown as { options: { transcript: { readers: Record<string, TranscriptReader> } } }).options.transcript;
     await context.test("the readers of a connector built from config mask its own credential and its gateway key", async () => {

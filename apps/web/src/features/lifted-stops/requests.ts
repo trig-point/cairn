@@ -1,3 +1,5 @@
+import { LIFT_STOP, SWITCH_START_STOPS, PERSON_CHECK_UNCHANGED } from "@cairn/contract";
+import { confirmPersonHeaders } from "../person-check/index.ts";
 import {
   LIFTED_STOPS_API_PATH, LIFT_PULL_REQUEST_API_PATH, LIFT_STOP_API_PATH, LIFT_TICKET_API_PATH, START_STOPS_SWITCH_API_PATH, TAKE_BACK_LIFT_API_PATH,
   liftedStopsSchema, pullRequestStopsSchema, startStopsSwitchSchema, ticketStopsSchema,
@@ -18,17 +20,20 @@ const REQUEST_TIMEOUT_MILLISECONDS = 20_000;
 const POLL_MILLISECONDS = 30_000;
 
 /** `manual` keeps a redirect to the sign-in page apart from a host that doesn't answer. */
-async function sendRaw(path: string, signal?: AbortSignal, body?: object): Promise<Response> {
+async function sendRaw(path: string, signal?: AbortSignal, body?: object, headers?: Record<string, string>): Promise<Response> {
   const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MILLISECONDS);
   const response = await fetch(path, {
     cache: "no-store", mode: "same-origin", redirect: "manual", signal: signal === undefined ? timeout : AbortSignal.any([signal, timeout]),
-    ...(body === undefined ? {} : { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }),
+    ...(body === undefined ? {} : { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) }),
   });
   return response;
 }
 
-async function send(path: string, signal?: AbortSignal, body?: object): Promise<Response> {
-  const response = await sendRaw(path, signal, body);
+async function send(path: string, signal?: AbortSignal, body?: object, headers?: Record<string, string>): Promise<Response> {
+  const response = await sendRaw(path, signal, body, headers);
+  if (response.status === 403 && body !== undefined && hostErrorSentence(await readJsonBody(response)) === PERSON_CHECK_UNCHANGED) {
+    throw new Error(PERSON_CHECK_UNCHANGED);
+  }
   if (response.type === "opaqueredirect" || response.status === 401 || response.status === 403) throw new Error("Sign in again");
   return response;
 }
@@ -57,20 +62,28 @@ export const readPullRequestStops = async (repository: string, number: number, s
     signal,
   ));
 
-export async function liftStop({ ticket, subject, digest }: TicketStops, why: string): Promise<void> {
-  const response = await send(LIFT_STOP_API_PATH, undefined, { ticket, subject, digest, why });
+export async function liftStop({ ticket, subject, digest }: TicketStops, why: string, signal?: AbortSignal): Promise<void> {
+  const fields = { ticket, subject, digest, why: why.trim() };
+  const proof = await confirmPersonHeaders(`Confirm lifting the stop for ${ticket}.`, LIFT_STOP, fields, signal);
+  signal?.throwIfAborted();
+  const response = await send(LIFT_STOP_API_PATH, undefined, fields, proof);
   if (response.status === 409) throw new Error("The stops changed, check them again");
   if (!response.ok) throw new Error("Lift not confirmed");
 }
 
-export async function liftPullRequestStop({ subject, digest }: PullRequestStops, why: string): Promise<void> {
-  const response = await send(LIFT_STOP_API_PATH, undefined, { subject, digest, why });
+export async function liftPullRequestStop({ subject, digest }: PullRequestStops, why: string, confirm = confirmPersonHeaders, signal?: AbortSignal): Promise<void> {
+  const fields = { subject, digest, why: why.trim() };
+  const proof = await confirm("Confirm lifting this merge stop.", LIFT_STOP, fields, signal);
+  signal?.throwIfAborted();
+  const response = await send(LIFT_STOP_API_PATH, undefined, fields, proof);
   if (response.status === 409) throw new Error("The stops changed, check them again");
   if (!response.ok) throw new Error("Lift not confirmed");
 }
 
 export async function takeBackLift(id: string): Promise<void> {
-  const response = await send(TAKE_BACK_LIFT_API_PATH, undefined, { id });
+  const fields = { id };
+  const proof = await confirmPersonHeaders("Confirm taking back this lift.", LIFT_STOP, fields);
+  const response = await send(TAKE_BACK_LIFT_API_PATH, undefined, fields, proof);
   if (!response.ok) throw new Error("Take back not confirmed");
 }
 
@@ -96,10 +109,12 @@ function parseStartStopsReply(value: unknown): StartStopsSwitch {
 }
 
 /** Saves the start switch; shows the host's error sentence when refused, or "Change not confirmed" without one. */
-export async function setStartStops(enabled: boolean): Promise<StartStopsSwitch> {
+export async function setStartStops(enabled: boolean, confirm = confirmPersonHeaders): Promise<StartStopsSwitch> {
+  const fields = { enabled };
+  const proof = await confirm(`Confirm turning start stops ${enabled ? "on" : "off"}.`, SWITCH_START_STOPS, fields);
   let response: Response;
   try {
-    response = await sendRaw(START_STOPS_SWITCH_API_PATH, undefined, { enabled });
+    response = await sendRaw(START_STOPS_SWITCH_API_PATH, undefined, fields, proof);
   } catch (error: unknown) {
     throw new Error("Change not confirmed", { cause: error });
   }

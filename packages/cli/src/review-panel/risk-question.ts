@@ -5,7 +5,7 @@ import { riskReadReply, type RiskReadReply } from "@cairn/contract/review-histor
 import { withWindowsScriptSignal } from "@cairn/host-service";
 import { repositoryOf } from "./repository-of.ts";
 
-type RiskQuestion = Readonly<{ repo: string; commit: string; base: string; baseCommit: string }>;
+type RiskQuestion = Readonly<{ repo: string; commit: string; base: string; baseCommit: string; pr?: number; mergeBase?: string }>;
 /** Gives the host's answer as sent; the caller checks it. */
 export type RiskAsk = (question: RiskQuestion, signal: AbortSignal) => Promise<unknown>;
 

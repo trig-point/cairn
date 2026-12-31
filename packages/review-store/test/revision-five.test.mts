@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { backup, DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
-import { openReviewHistory, openReviewRoundWriter, provisionReviewReceipts, readScorecardSnapshot } from "../src/index.ts";
+import { checkReviewHistory, createReviewHistory, openReviewHistory, openReviewRoundWriter, provisionReviewReceipts, readScorecardSnapshot, REVIEW_HISTORY_CHANGED_FROM } from "../src/index.ts";
 import { choiceDefinition } from "../src/judge-owner.ts";
 import { checkParity, type LegacyReader } from "../src/parity.mts";
 import type { ReviewRoundInput } from "../src/round/index.ts";
@@ -374,4 +374,99 @@ void test("matches the pinned revision-five timeout totals and seat metadata", (
   assert.deepEqual(emptySelection.seats, []);
   assert.ok(emptySelection.driftSeatIds.includes("ergo-1.0-gw"));
   assert.ok(emptySelection.driftSeatIds.includes("gemini-4-neon"));
+});
+
+void test("creates fresh review_seat with nullable asked_effort and migrates pre-migration stores idempotently", (context) => {
+  assert.deepEqual([...REVIEW_HISTORY_CHANGED_FROM].sort(), ["2", "5"]);
+  const root = mkdtempSync(join(tmpdir(), "review-asked-effort-"));
+  context.after(() => rmSync(root, { recursive: true, force: true }));
+
+  const freshPath = join(root, "fresh.db");
+  createReviewHistory(freshPath);
+  const freshSql = new DatabaseSync(freshPath, { readOnly: true });
+  try {
+    const column = freshSql.prepare("SELECT name, upper(type) AS type, [notnull] AS required FROM pragma_table_info('review_seat') WHERE name = 'asked_effort'").get();
+    assert.deepEqual(column === undefined ? undefined : { ...column }, { name: "asked_effort", type: "TEXT", required: 0 });
+  } finally {
+    freshSql.close();
+  }
+  checkReviewHistory(freshPath);
+  openReviewHistory({ databasePath: freshPath, environment: {} }).close();
+  openReviewRoundWriter({ databasePath: freshPath, environment: {} }).close();
+
+  const preMigrationRevFive = pinnedDdl.replace("        asked_effort TEXT,\n", "");
+  assert.notEqual(preMigrationRevFive, pinnedDdl);
+  for (const [label, ddl] of [
+    ["revision-5", preMigrationRevFive],
+    ["revision-2", `${revisionTwoDdl}\nINSERT INTO store_meta VALUES ('schema_revision', '2');`],
+  ] as const) {
+    const options = fixture(context, ddl);
+    const seed = options.openSql();
+    seed.exec(`INSERT INTO review_round
+      (round_key, correlation_id, repo, target_ref, recorded_at, adjudicator, comparable, comparability_reason, changed_files_json, payload_json)
+      VALUES ('legacy-round', 'pr:1', 'owner/repo', 'head', '2026-12-01T00:00:00.000Z', 'judge', 1, '', '[]', '{}');
+      INSERT INTO review_seat
+      (round_key, seat_id, outcome_status, verdict, inspected_json, has_inspected_scope, charges_model_quality, in_model_hit_rate, excluded_from_integrity, charges_harness)
+      VALUES ('legacy-round', 'codex', 'reviewed', 'pass', '[]', 1, 1, 1, 0, 0);`);
+
+    const beforeBytes = readFileSync(options.databasePath);
+    const beforeReader = openReviewHistory(options);
+    try {
+      const round = beforeReader.readRound("legacy-round");
+      assert.ok(round !== null, label);
+      assert.equal(round.seats.length, 1, label);
+      assert.equal(round.seats[0]?.seat_id, "codex", label);
+      assert.equal(round.seats[0]?.asked_effort, undefined, label);
+    } finally {
+      beforeReader.close();
+    }
+    assert.deepEqual(readFileSync(options.databasePath), beforeBytes, `${label}: read-only open must not modify file`);
+
+    // First writable open migrates review_seat.asked_effort without losing existing rows.
+    openReviewRoundWriter(options).close();
+    // Reopening is idempotent.
+    openReviewRoundWriter(options).close();
+
+    const afterSql = options.openSql(true);
+    const migratedColumn = afterSql.prepare("SELECT name, upper(type) AS type, [notnull] AS required FROM pragma_table_info('review_seat') WHERE name = 'asked_effort'").get();
+    assert.deepEqual(migratedColumn === undefined ? undefined : { ...migratedColumn }, { name: "asked_effort", type: "TEXT", required: 0 }, label);
+    const seatRow = afterSql.prepare("SELECT round_key, seat_id, outcome_status, verdict, asked_effort FROM review_seat WHERE round_key = 'legacy-round'").get();
+    assert.deepEqual(seatRow === undefined ? undefined : { ...seatRow }, { round_key: "legacy-round", seat_id: "codex", outcome_status: "reviewed", verdict: "pass", asked_effort: null }, label);
+
+    const afterReader = openReviewHistory(options);
+    try {
+      const round = afterReader.readRound("legacy-round");
+      assert.ok(round !== null, label);
+      assert.equal(round.seats[0]?.asked_effort, null, label);
+    } finally {
+      afterReader.close();
+    }
+  }
+});
+
+void test("checks parity on a read-only pre-migration revision-five backup without asked_effort", async (context) => {
+  const preMigrationRevFive = pinnedDdl.replace("        asked_effort TEXT,\n", "");
+  assert.notEqual(preMigrationRevFive, pinnedDdl);
+  const options = fixture(context, preMigrationRevFive);
+  const seed = options.openSql();
+  seed.exec(`INSERT INTO review_round
+    (round_key, correlation_id, repo, target_ref, recorded_at, adjudicator, comparable, comparability_reason, changed_files_json, payload_json)
+    VALUES ('pre-mig-round', 'pr:9', 'owner/repo', 'head', '2026-12-01T00:00:00.000Z', 'judge', 1, '', '[]', '{}');
+    INSERT INTO review_seat
+    (round_key, seat_id, outcome_status, verdict, inspected_json, has_inspected_scope, charges_model_quality, in_model_hit_rate, excluded_from_integrity, charges_harness)
+    VALUES ('pre-mig-round', 'codex', 'reviewed', 'pass', '[]', 1, 1, 1, 0, 0);
+    INSERT INTO review_event
+    (round_key, ordinal, component, seat_id, verdict, event_json)
+    VALUES ('pre-mig-round', 0, 'critic:codex', 'codex', 'pass', '{}');`);
+  const copy = await protectedCopy(options, "pre-migration-copy.db");
+  const world = legacyWithoutOptionalRows(copy);
+  try {
+    const result = await checkParity(copy, () => world.legacy);
+    assert.deepEqual(result.tableMismatches, []);
+    assert.deepEqual(result.counts?.review_seat, { legacy: 1, cairn: 1 });
+    assert.equal(result.ok, true);
+    assert.equal(result.stage, "complete");
+  } finally {
+    world.close();
+  }
 });

@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState, type FormEvent, type Ref } from "react";
 import {
-  otherProvidersKey, paidKeyName, PROVIDER_KEYS_REASON_TEXT, providerKey, requestProviderKeys, SAVE_PROVIDER_KEY, type ProviderKeysRequest, type ProviderKeysResult,
+  PERSON_CHECK_REFUSED, otherProvidersKey, paidKeyName, PROVIDER_KEYS_REASON_TEXT, providerKey, requestProviderKeys, SAVE_PROVIDER_KEY, type ProviderKeysRequest, type ProviderKeysResult,
   type ProviderKeysUnavailable,
 } from "@cairn/contract";
 import { Button } from "../../../shared/ui/button.tsx";
@@ -27,7 +27,14 @@ const views = {
 } satisfies Record<Balancer, { title: string; field: string; add: string; reasons: Record<ProviderKeysUnavailable, string> }>;
 
 /** What a send came to. A lost reply reads as not confirmed: the page never infers "Added" or "Removed". */
-function notice(request: ProviderKeysRequest, result: ProviderKeysResult | undefined, reasons: Record<ProviderKeysUnavailable, string>): string {
+export function providerKeyNotice(request: ProviderKeysRequest, result: (ProviderKeysResult & { message?: string }) | undefined,
+  reasons: Record<ProviderKeysUnavailable, string>, enrolled?: boolean): string {
+  if (enrolled && result?.status === "unavailable") {
+    const refusal = result.message ?? (result.reason === PERSON_CHECK_REFUSED
+      ? "Provider key save cancelled." : reasons[result.reason]);
+    return `Device key saved. ${refusal}`;
+  }
+  if (result?.message !== undefined) return result.message;
   if (result?.status === "added") return "Added";
   if (result?.status === "removed") return "Removed. Delete the key at OpenAI too";
   if (result?.status !== "unavailable") return "Not confirmed";
@@ -145,8 +152,11 @@ export function GeminiKeys({ operator, balancer = "gemini", onSent, offerKey = t
         // A lost or unreadable reply leaves the result unset.
         if (!(error instanceof Error)) throw error;
       }
-      const summary = result?.message ?? notice(request, result, view.reasons);
-      setTold(check?.notice === undefined ? summary : `${summary}. ${check.notice}`);
+      const summary = providerKeyNotice(request, result, view.reasons, check?.enrolled);
+      const refused = result?.status === "unavailable" && result.reason === PERSON_CHECK_REFUSED;
+      const extra = refused || result?.message !== undefined || (check?.enrolled && result?.status === "unavailable") ? undefined : check?.notice;
+      setTold(extra === undefined ? summary : `${summary.replace(/\.$/u, "")}. ${extra}`);
+      if (refused) return;
       onSent?.();
       // Drops the list from before the send, and any read of it still under way.
       void client.resetQueries({ queryKey });

@@ -1,3 +1,4 @@
+import type { HostUpdateHold } from "@cairn/contract/host-state-list";
 import { openAskOutputs, readOutput, saveOutput } from "../src/ask-output.ts";
 import { DatabaseSync } from "node:sqlite";
 import { openAsks } from "../src/operator-asks.ts";
@@ -628,13 +629,15 @@ void test("the held sidecar serves only direct update probes until open", { time
   const pinned = new DatabaseSync(`${statePath}.pinned-sizes.sqlite`);
   pinned.exec("CREATE TABLE pinned_sizes (node_id TEXT, cairn_agent_id TEXT, seen_ms INTEGER); INSERT INTO pinned_sizes VALUES ('member', 'agent', 0)");
   const actions = context.mock.method(GitHubActionsActivity.prototype, "refresh", () => Promise.resolve());
+  const updateHold: HostUpdateHold = { kind: "hold" as const, digest: "a".repeat(64), journalPath: join(root, "journal.json"),
+    pointerPath: join(root, "pointer.json"), decisionPath, reread: async () => updateHold };
   const sidecar = await composeSidecar({ ...base, sidecar: { ...base.sidecar,
     fleet: { statePath, machines: [], uplink: { bindHost: "127.0.0.1", port: 0 } },
     githubActions: { repository: "example/project", token: new SecretValue("fixture"), runnerToNode: {} },
   } }, {
     revocationStore,
     releaseBuild: "b".repeat(40),
-    updateHold: { kind: "hold", digest: "a".repeat(64), journalPath: join(root, "journal.json"), pointerPath: join(root, "pointer.json"), decisionPath },
+    updateHold,
   });
   try {
     const url = `http://127.0.0.1:${sidecar.address.port}`;

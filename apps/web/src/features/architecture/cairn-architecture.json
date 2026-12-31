@@ -258,7 +258,7 @@
       "name": "Cairn MCP server",
       "technology": "Node.js, MCP over stdio",
       "description": "Gives agents a start text, guides, corpus reads and writes, knowledge records, and director and orchestrator tools.",
-      "details": "Setup registers it; connector passes it to Codex lanes. Agents forward corpus reads via connector (except aidb_conventions); only the host reader and publisher read locally. Writes pass a secret scan, then await approval or go live; topicless ones ask the host reader for topics. Agents read guides, record decisions, find PR owners, submit workflow changes (off Mac hosts), read lane model settings (director saves). Non-lanes get Tracked Work, usage with Google limits (up to 20s), role/crew/endpoint changes (pane checked off Mac hosts), repo renames, CLI repairs, ready tickets, fresh PR reads.",
+      "details": "Setup registers it; Codex lanes get it from the connector. Corpus reads go via connector except conventions and local host reads. Writes get a secret scan and may need approval. Topicless writes ask the host for topics. Agents read guides, save decisions, find PR owners, read lane model settings, and submit workflows off Mac hosts. Non-lanes get Tracked Work, usage and Google limits, role, crew and gateway changes, repo renames, CLI repairs, ready tickets and PR reads. Directors save lane settings. director_agent_stop checks the local pane and closes crew agents over /lane.",
       "parent": "cairn",
       "libraries": [
         "@cairn/connector",
@@ -469,7 +469,7 @@
       "name": "Fleet state",
       "technology": "Files and SQLite on the host",
       "description": "Fleet and work records, inboxes, terminals, chat and answer images, repositories, and rulings with their check results.",
-      "details": "Host identity and stops, move journals and host-move-view.json, registry and revocations, tracked work, lanes and roster agents, asks and output, design decisions, open PRs and readiness answers, lifted stops, rulings and receipt checks, director inbox, reset news, agent messages and senders, workflow changes and presses, Compact presses, API error retries, sessions, turns and terminals, repos and maps, builds and reports, chat and answer images, Mac Keychain vaults, and person-check keys, history, latch and recovery permit. host-state-list.ts lists these files and folders.",
+      "details": "Host identity and stops, move journals and host-move-view.json, registry and revocations, tracked work, lanes and roster agents, asks and output, design decisions, open PRs and readiness answers, lifted stops, rulings and receipt checks, director inbox, reset news, agent messages and senders, workflow changes and presses, Compact presses, API error retries, sessions, turns and terminals, repos and maps, builds and reports, chat and answer images, Mac Keychain vaults, and host-scoped device keys, history, latch and recovery permit. host-state-list.ts lists these files and folders.",
       "parent": "cairn",
       "pointers": [
         {
@@ -735,7 +735,7 @@
       "name": "Agent feed",
       "technology": "TypeScript",
       "description": "Turns herdr pane states into agent states the page shows.",
-      "details": "This keeps the page's agent list. It reads every machine's pane feed and turns each raw agent into a state message with its kind, working state and session. For the host's own Claude, Codex and Gemini agents it reads their files for model, effort and permission mode; for Muse on a Mac, those three. It also reads Claude's and Codex's last turn end, and sends agent gone and feed status messages, flagging a lost feed. The router sends these to browsers. Input and spawn find a session's pane in it, and lane counts come from it.",
+      "details": "This keeps the page's agent list. It reads every machine's pane feed and turns each raw agent into a state message with its kind, working state and session. For the host's own Claude, Codex and Gemini agents it reads their files for model, effort and permission mode; for Muse on macOS and Windows, those three. It also reads Claude's and Codex's last turn end, and sends agent gone and feed status messages, flagging a lost feed. The router sends these to browsers. Input and spawn find a session's pane in it, and lane counts come from it.",
       "parent": "sidecar",
       "pointers": [
         {
@@ -750,7 +750,7 @@
       "name": "Host herdr reader",
       "technology": "@cairn/herdr-client",
       "description": "Reads the host machine's panes and agents directly, for the feed and input checks.",
-      "details": "The sidecar connects to the host's local herdr socket, lists agents and panes, and then listens for events such as an agent detected, a pane closed or exited, or an agent status change. If the connection drops it reconnects with growing delays and sends a heartbeat. It also reads recent pane text on request, which the input handler uses to check that typed text landed. On a Mac it reads the process on a Muse launch terminal to tell when that launch has ended. It never changes a pane. Paid-key panes are marked from the connector's files.",
+      "details": "The sidecar connects to the host's local herdr socket, lists agents and panes, and then listens for events such as an agent detected, a pane closed or exited, or an agent status change. If the connection drops it reconnects with growing delays and sends a heartbeat. It also reads recent pane text on request, which the input handler uses to check that typed text landed. On macOS and Windows it reads the process on a Muse launch terminal to tell when that launch has ended. It never changes a pane. Paid-key panes are marked from the connector's files.",
       "parent": "sidecar",
       "pointers": [
         {
@@ -908,7 +908,7 @@
       "name": "Review risk",
       "technology": "TypeScript, data host",
       "description": "Calculates how much review a commit needs and records the answer.",
-      "details": "Only the connector on the data host does this. It reads the commit's change from GitHub with a token from the sidecar, gives the calculation ten seconds, runs two at once at most, and stores one answer for each commit. With panel selection enabled on the host, a caller can ask for automatic selection. A known pull request can get a quick panel or skip the panel for text-only changes. Reading the daily review report tries again, oldest first and 25 at a time, the answers that failed on something that can pass, such as a time-out, a server error or a rate limit.",
+      "details": "The data host's connector uses GitHub to calculate risk at a pinned head and merge base. It attaches risk and reviews in one snapshot. Readiness polls queue missing or retryable answers for that pull request. Each job gets ten seconds, with two jobs at once. The daily report retries transient errors for legacy answers and pull requests that exhausted poll retries, oldest first and 25 at a time. With automatic panel selection enabled, callers can get a quick panel or skip review for text-only changes.",
       "pointers": [
         {
           "path": "packages/connector/src/review-risk.ts",
@@ -1092,7 +1092,7 @@
       "name": "Transcript reader",
       "technology": "Session file readers, codex app-server",
       "description": "Reads each agent's conversation for the chat view and masks the keys in it.",
-      "details": "The transcript reader serves the chat view a page of a conversation at a time, with a reader each for Claude Code, Codex, Gemini and Muse. Claude Code, Gemini and Muse readers walk session files; Codex is asked through codex app-server. Pages fit one reply frame and a cursor continues. Known key shapes, the connector's credential and the gateway key are masked before any cut. It reads Gemini's waiting messages in history.jsonl, its conversation in agy's lock and, on macOS, the one a running Muse is in; it also checks for a running Muse before a resume or a Forget.",
+      "details": "The connector transcript reader reads Claude Code, Gemini and Muse session files and asks Codex through codex app-server. Each page fits one reply frame and a cursor continues. Known key shapes, the connector's credential and the gateway key are masked before any cut. It reads Gemini's waiting messages in history.jsonl and its conversation from agy's lock. It identifies Muse conversations from registry files on macOS and session file locks on Windows. On macOS it checks for a running Muse before resume or Forget. Windows turn tracking leaves Muse resume unavailable.",
       "parent": "connector",
       "pointers": [
         {
@@ -1242,7 +1242,7 @@
       "from": "web",
       "to": "sidecar-web-server",
       "kind": "http",
-      "label": "Local sign-in, Settings confirmation and recovery",
+      "label": "Local sign-in and local or web device confirmation",
       "pointers": [
         {
           "path": "apps/web/src/features/transport/localSignIn.ts",
@@ -1718,7 +1718,7 @@
       "from": "sidecar-tracked-work",
       "to": "github",
       "kind": "http",
-      "label": "Reads open PRs, app installs, checks and branch rules",
+      "label": "Reads open PRs, checks, branch rules and merge bases",
       "pointers": [
         {
           "path": "packages/sidecar/src/tracked-work-github.ts",
@@ -1820,7 +1820,7 @@
       "pointers": [
         {
           "path": "packages/sidecar/src/github-app.ts",
-          "symbol": "await this.#stores[kind].vault.write(JSON.stringify(rows))"
+          "symbol": "await this.#stores[kind].vault.write(JSON.stringify(rows),"
         }
       ]
     },
@@ -2523,7 +2523,7 @@
       "from": "mcp-server",
       "to": "sidecar-uplink",
       "kind": "websocket",
-      "label": "Reads work, PR readiness and decisions, sends messages",
+      "label": "Reads work, PRs, decisions, sends messages, closes agents",
       "pointers": [
         {
           "path": "packages/mcp/src/director-tools.ts",

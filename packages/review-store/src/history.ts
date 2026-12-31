@@ -28,7 +28,7 @@ import { AmbiguousRepoError } from "./repo-key.ts";
 import type { LiveScorecard, ReconciledScorecard, ReviewScorecard, ScorecardFilters } from "./scorecard-types.ts";
 import type { BackfillInput, DispositionFilters, RecurrenceFilters, ReviewsInput, RoundFilters } from "@cairn/contract/review-history-tools";
 import type { SourceSnapshot } from "@cairn/contract/tracked-work";
-import { REVIEW_HISTORY_REVISION, historySchema, revision5Schema, verifySchema, type Table } from "./schema.ts";
+import { REVIEW_HISTORY_REVISION, hasReviewSeatAskedEffortColumn, historySchema, revision5Schema, verifySchema, type Table } from "./schema.ts";
 import type { HistoryKeyPrefix, HistoryRead, HistoryRow, HistoryTable, ReviewHistory, RoundKey } from "./types.ts";
 
 function decodeRow(table: string, columns: Table["columns"], row: Record<string, SQLOutputValue>): void {
@@ -63,12 +63,17 @@ export function* iterateHistoryRows(
 function readWithin<Result>(database: DatabaseSync, read: (history: HistoryRead) => Result, revisionFive = false): Result {
   const iterators = new Set<IterableIterator<unknown>>();
   let active = true;
+  let seatHasAskedEffort: boolean | undefined;
   const requireActive = () => {
     if (!active) throw new ReviewHistoryError("invalid-use", "Review history transaction has ended");
   };
   const query = <Table extends HistoryTable>(table: Table, columns: readonly string[], values: readonly SQLInputValue[]) => {
     requireActive();
-    const projection = revisionFive && table === "review_round" ? revision5Schema.review_round : historySchema[table];
+    const projection = revisionFive && table === "review_round"
+      ? revision5Schema.review_round
+      : table === "review_seat" && (seatHasAskedEffort ??= hasReviewSeatAskedEffortColumn(database))
+        ? revision5Schema.review_seat
+        : historySchema[table];
     const rows = iterateHistoryRows(database, table, projection, columns, values) as IterableIterator<HistoryRow<Table>>;
     const iterator = (function* () {
       try {
@@ -141,7 +146,8 @@ export interface ReviewToolReads {
   queryReport(date: string, now: string): ReturnType<typeof queryReviewReport>;
   queryPanelRuns(asked: PanelRunRead): ReturnType<typeof queryPanelRuns> & { repair?: RepairAnswer };
   startRepair(asked: RepairStart): RepairAnswer | RepairReady;
-  queryMergeReviews(asked: MergeReviewsInput): MergeReview[];
+  queryMergeReviews(asked: MergeReviewsInput, attach?: (review: MergeReview,
+    readRisk: (key: RiskAnswerKey) => StoredRiskAnswer | undefined) => MergeReview): MergeReview[];
   reviewedRepositories(): string[];
   queryLastReviews(input: ReviewsInput): SourceSnapshot<"reviews"> & { tokens?: SourceSnapshot<"review-tokens"> };
 }
@@ -281,7 +287,9 @@ export function openReviewHistory(options: JudgeHistoryOptions = {}): ReviewHist
       queryPanelRuns: (asked) => readWithin(opened, () => ({ ...queryPanelRuns(opened, asked, options.requiredCompanies),
         ...("commit" in asked && { repair: readRepair(opened, asked, options.requiredCompanies) }) })),
       startRepair: (asked) => readWithin(opened, () => startRepair(opened, asked, options.requiredCompanies)),
-      queryMergeReviews: (asked) => readWithin(opened, () => readMergeReviews(opened, asked, options.requiredCompanies)),
+      queryMergeReviews: (asked, attach) => readWithin(opened, () =>
+        readMergeReviews(opened, asked, options.requiredCompanies).map((review) =>
+          attach === undefined ? review : attach(review, (key) => readRiskAnswerWithin(opened, key)))),
       reviewedRepositories: () => readWithin(opened, () => reviewedRepositories(opened)),
       queryLastReviews: ({ pullRequests, tickets, tokens }) => readWithin(opened, () => {
         const readNoPanel = noPanelReader(opened, pullRequests);

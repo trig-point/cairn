@@ -520,6 +520,7 @@ export async function openLocalSignIns(options: LocalSignInOptions & Readonly<{
     },
     verifier: {
       localSignIn: true,
+      localPersonCheck: options.requirePersonAtSignIn === true,
       ...(personChecks === undefined ? {} : { personChecks }),
       localSignInRow(ownerId) {
         const entry = [...live.values()].find(({ record }) => record.ownerId === ownerId);

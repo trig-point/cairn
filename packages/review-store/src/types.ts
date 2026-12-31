@@ -17,11 +17,14 @@ type ColumnValue<Column> =
     : never;
 
 type RiskColumns = Omit<typeof revision5Schema.review_round.columns, keyof Columns<"review_round">>;
+type SeatAdditiveColumns = Omit<typeof revision5Schema.review_seat.columns, keyof Columns<"review_seat">>;
 
 export type HistoryRow<Table extends HistoryTable> = {
   readonly [Key in keyof Columns<Table>]: ColumnValue<Columns<Table>[Key]>;
 } & (Table extends "review_round" ? {
   readonly [Key in keyof RiskColumns]?: ColumnValue<RiskColumns[Key]>;
+} : Table extends "review_seat" ? {
+  readonly [Key in keyof SeatAdditiveColumns]?: ColumnValue<SeatAdditiveColumns[Key]>;
 } : unknown);
 
 type KeyValues<Table extends HistoryTable, Keys extends readonly string[] = Schema[Table]["key"]> =

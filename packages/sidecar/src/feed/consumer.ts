@@ -19,6 +19,8 @@ import {
   type AgentFeedUnsubscribeMessage,
   type AgentGoneMessage as ContractAgentGoneMessage,
   type AgentStateMessage,
+  type FleetGroupableAgent,
+  type FleetParentRef,
   type LaunchSeat,
   type SupportedAgentKind,
 } from "@cairn/contract";
@@ -38,7 +40,10 @@ import {
 import {
   agentKindForSnapshot,
   classifyRawAgent,
+  displayNameForSnapshot,
   mapRawAgentSnapshot,
+  parentRefForSnapshot,
+  roleField,
   waitingFromHerdr,
   withoutSessionStatus,
   usableSessionId,
@@ -371,6 +376,7 @@ type MachineState = {
 };
 
 export type ListedAgent = Pick<InternalAgentRecord, "snapshot" | "message" | "screenMessage" | "mappedFromList" | "mappedWithSessionStatus">;
+type UnlistedAgent = FleetGroupableAgent & Readonly<{ herdrName: string | undefined; linksUnreadable: boolean }>;
 
 export class FeedConsumer implements RawRecordSource, AgentStateReader {
   private readonly options: FeedConsumerOptions;
@@ -710,6 +716,31 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     return !this.closed && machine !== undefined && this.absenceProven(machine);
   }
 
+  /** Checks raw records, including panes whose status keeps them out of the published roster. */
+  public parentRefAbsent(ref: FleetParentRef): boolean {
+    const machine = this.machines.get(ref.node);
+    if (this.closed || machine === undefined || !this.absenceProven(machine)) return false;
+    for (const { snapshot, away, sessionId } of machine.agents.values()) {
+      if (away === true) continue;
+      switch (ref.kind) {
+        case "id":
+          if (snapshot.terminal_id === ref.id) return false;
+          break;
+        case "cairn":
+          if (snapshot.cairn_agent_id === ref.id || snapshot.cairn_agent_id_status === "unproven"
+            || snapshot.cairn_agent_id_status === "store-unreadable") return false;
+          break;
+        case "session":
+          if (stableAgentRef({ nodeId: ref.node, agentKind: agentKindForSnapshot(snapshot), sessionId })?.value === ref.id) return false;
+          break;
+        case "name":
+          if (displayNameForSnapshot(snapshot) === ref.name || snapshot.restored_name === ref.name) return false;
+          break;
+      }
+    }
+    return true;
+  }
+
   /** Derived on each read: a list with a null position skips `publishTurns`, and a feed loss must read as not proven. */
   private absenceProven(machine: MachineState): boolean {
     if (!machine.available || !machine.rosterComplete) return false;
@@ -943,6 +974,29 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
       }
     }
     return roster;
+  }
+
+  /** Present agents that need to count in ancestry checks even though they publish no state. */
+  public getUnlistedAgents(): readonly UnlistedAgent[] {
+    const agents: UnlistedAgent[] = [];
+    for (const [nodeId, machine] of this.machines) {
+      if (!machine.available || !machine.rosterComplete) continue;
+      const context = this.mappingContextFor(machine);
+      for (const { snapshot, message, away, absenceObserved, sessionId } of machine.agents.values()) {
+        if (message !== undefined || away === true || absenceObserved) continue;
+        const parentRef = parentRefForSnapshot(snapshot, context);
+        const linksUnreadable = snapshot.parent_links_unavailable === true || snapshot.dispatch_roster_unavailable === true;
+        const herdrName = snapshot.name?.trim() ? snapshot.name : snapshot.restored_name?.trim() ? snapshot.restored_name : undefined;
+        agents.push({
+          nodeId, agentId: snapshot.terminal_id, name: displayNameForSnapshot(snapshot), herdrName,
+          agentKind: agentKindForSnapshot(snapshot), sessionId, cairnAgentId: snapshot.cairn_agent_id,
+          cairnAgentIdStatus: snapshot.cairn_agent_id_status, linksUnreadable,
+          ...roleField(snapshot, sessionId ?? null, context),
+          ...(linksUnreadable || parentRef === undefined ? {} : { parentRef }),
+        });
+      }
+    }
+    return agents;
   }
 
   /** A machine's agents as last listed, each with the state the page shows for it; undefined unless the list is whole. */

@@ -24,6 +24,7 @@ export type DirectorCrewStore = Readonly<{
 
 const directedSchema = operatorAskResultSchema.shape.result.options[4].shape.directed;
 const keyOf = (ref: AgentRoleRef) => fleetParentRefKey(fleetParentRefFromWire(ref));
+const REMOVED_REF_PREFIX = ":removed:";
 const overlaps = (one: readonly AgentRoleRef[], other: readonly AgentRoleRef[]) => {
   const keys = new Set(one.map(keyOf));
   return other.some(ref => keys.has(keyOf(ref)));
@@ -47,6 +48,17 @@ function writeListed(db: DatabaseSync, names: readonly string[]): void {
 }
 const without = (names: readonly string[], name: string) => names.filter(other => other !== name);
 
+type CrewIdentity = Readonly<{ name: string | undefined; refs: readonly AgentRoleRef[] }>;
+
+function hasRemoval(marks: ReadonlyMap<string, Mark>, agents: readonly CrewIdentity[]): boolean {
+  return [...marks].some(([other, mark]) => mark.takenOffAt !== undefined
+    && agents.some(({ name, refs }) => (!other.startsWith(REMOVED_REF_PREFIX) && other === name) || overlaps(mark.refs, refs)));
+}
+
+export function crewTakenOff(db: DatabaseSync, agents: readonly CrewIdentity[]): boolean {
+  return hasRemoval(readMarks(db), agents);
+}
+
 /** The crews that count now: a name the director added stops counting while another agent holds it. */
 export function countingCrews(db: DatabaseSync, configured: readonly string[], holders: CrewHolders): string[] {
   const marks = readMarks(db);
@@ -68,13 +80,16 @@ export function directorAddedCrews(db: DatabaseSync, configured: readonly string
 export function setCrewByOperator(db: DatabaseSync, configured: readonly string[], name: string, directed: boolean, holders: CrewHolders): void {
   askTransaction(db, () => {
     const listed = readListed(db, configured);
+    const marks = readMarks(db);
+    const liveRefs = holders(name).flat();
     if (directed) {
       writeListed(db, [...without(listed, name), name]);
       deleteMark(db, name);
+      clearRestoredRefs(db, marks, name, liveRefs);
+      preserveRemovedRefs(db, marks.get(name), liveRefs);
       return;
     }
-    const marks = readMarks(db);
-    const refs = [...new Map([...marks.get(name)?.refs ?? [], ...holders(name).flat()].map(ref => [keyOf(ref), ref])).values()];
+    const refs = [...new Map([...(marks.get(name)?.refs ?? []), ...liveRefs].map(ref => [keyOf(ref), ref])).values()];
     // A renamed crew can be listed under two names; those the director added go together.
     const gone = new Set([name, ...listed.filter(other => {
       const mark = marks.get(other);
@@ -86,6 +101,24 @@ export function setCrewByOperator(db: DatabaseSync, configured: readonly string[
   });
 }
 
+function preserveRemovedRefs(db: DatabaseSync, mark: Mark | undefined, liveRefs: readonly AgentRoleRef[]): void {
+  if (mark?.takenOffAt === undefined) return;
+  const { takenOffAt } = mark;
+  // A restored name may now belong to a different crew, so keep the previous removal by identity.
+  for (const ref of mark.refs) {
+    if (!overlaps([ref], liveRefs)) writeMark(db, `${REMOVED_REF_PREFIX}${keyOf(ref)}`, { refs: [ref], takenOffAt });
+  }
+}
+
+function clearRestoredRefs(db: DatabaseSync, marks: ReadonlyMap<string, Mark>, name: string, refs: readonly AgentRoleRef[]): void {
+  for (const [alias, mark] of marks) {
+    if (alias === name || mark.takenOffAt === undefined || !overlaps(mark.refs, refs)) continue;
+    const remaining = mark.refs.filter(ref => !overlaps([ref], refs));
+    if (remaining.length === 0) deleteMark(db, alias);
+    else writeMark(db, alias, { ...mark, refs: remaining });
+  }
+}
+
 export function addCrewByDirector(db: DatabaseSync, configured: readonly string[], name: string, by: string | null,
   refs: readonly AgentRoleRef[]): CrewChange {
   return askTransaction(db, () => {
@@ -95,7 +128,7 @@ export function addCrewByDirector(db: DatabaseSync, configured: readonly string[
     if (listed.includes(name) && (held?.added === undefined || overlaps(held.refs, refs))) {
       return { outcome: "done", reason: "already on the list" };
     }
-    if ([...marks].some(([other, mark]) => mark.takenOffAt !== undefined && (other === name || overlaps(mark.refs, refs)))) {
+    if (hasRemoval(marks, [{ name, refs }])) {
       return { outcome: "refused", reason: "the operator took this crew off the list" };
     }
     writeListed(db, [...without(listed, name), name]);

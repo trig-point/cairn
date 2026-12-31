@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { githubPullRequestRequestSchema, pullRequestReasonText, type TrackedWorkLiftedStopsResultMessage } from "@cairn/contract";
+import { LIFT_STOP, SWITCH_START_STOPS, githubPullRequestRequestSchema, pullRequestReasonText, type TrackedWorkLiftedStopsResultMessage } from "@cairn/contract";
 import {
   LIFTED_STOPS_API_PATH, LIFT_PULL_REQUEST_API_PATH, LIFT_STOP_API_PATH, LIFT_TICKET_API_PATH, START_STOPS_SWITCH_API_PATH, TAKE_BACK_LIFT_API_PATH,
   liftRequestSchema, mergeReasonsLeft, mergeStopReasonsOf, reasonsLeft, startStopsSwitchRequestSchema, stopReasonOf, takeBackRequestSchema,
@@ -13,6 +13,7 @@ import { isLiveOperator, type AccessAssertionVerifier, type VerifiedOperatorAcce
 import { digestOf, stopDigest, type LiftedStopStore } from "./lifted-stops.ts";
 import type { RouterDispositionTable, RouterHandlerContext } from "./router/router.ts";
 import type { LiftedStopsRoute } from "./sidecar.ts";
+import { checkPersonRequest, personCheckCompleted, personWriteRefusal } from "./person-check-http.ts";
 import { readSettingsJson, replySettings } from "./settings-http.ts";
 import { START_JUDGE_LIMITS, stopText, type ReadStartReasons, type StartReasons, type StartUnreadKind } from "./tracked-work-judge-start.ts";
 import type { FreshPullReading, ReadPullNow } from "./tracked-work-read-pull.ts";
@@ -315,87 +316,93 @@ export function createLiftedStopsRoute(options: Options): LiftedStopsRoute {
     }
   }
 
+  type Guard = (action: string, fields: object, save: (live: () => boolean) => void | Promise<void>) => Promise<void>;
+
   async function liftStart(
     sent: Readonly<{ ticket: string; subject: StartStopSubject; digest: string; why: string }>,
     response: ServerResponse,
     access: VerifiedOperatorAccess,
+    guard: Guard,
   ): Promise<void> {
     const ticket = normalizeTicketKey(sent.ticket);
     if (ticket === undefined) return replySettings(response, 400, { error: "Give a reason of 1 to 1000 characters" });
     const { subject: shown, digest, why } = sent;
-    const read = await readTicket(ticket);
-    const { view, left, canLift } = judge(ticket, read);
-    const { subject } = read;
-    const changed = () => replySettings(response, 409, { refused: "changed", view });
-    if (subject === undefined || subject.issueId !== shown.issueId || subject.connectionId !== shown.connectionId) return changed();
-    // A second click shows the digest of a lift in force; anything else that differs has changed.
-    const again = store.list(subject).find((each) => each.takenBack === undefined && digestOf(subject, each.reasons.map(({ reason }) => reason)) === digest);
-    if (again === undefined && (!canLift || view.digest !== digest)) return changed();
-    // CAI-7552: requirePersonFor("lift-stop") goes here; until then the verified sign-in stands alone.
-    if (!isLiveOperator({ operatorAccess: access })) return replySettings(response, 403, { error: "Operator sign-in required" });
-    const stored = again ?? store.lift({ subject, ticket, why, by: access.email, reasons: left });
-    if (stored === undefined) return changed();
-    replySettings(response, 200, { lift: stored });
+    return guard(LIFT_STOP, sent, async live => {
+      const read = await readTicket(ticket);
+      const { view, left, canLift } = judge(ticket, read);
+      const { subject } = read;
+      const changed = () => replySettings(response, 409, { refused: "changed", view });
+      if (subject === undefined || subject.issueId !== shown.issueId || subject.connectionId !== shown.connectionId) return changed();
+      // A second click shows the digest of a lift in force; anything else that differs has changed.
+      const again = store.list(subject).find((each) => each.takenBack === undefined && digestOf(subject, each.reasons.map(({ reason }) => reason)) === digest);
+      if (again === undefined && (!canLift || view.digest !== digest)) return changed();
+      if (!live()) return replySettings(response, 403, personWriteRefusal);
+      const stored = again ?? store.lift({ subject, ticket, why, by: access.email, reasons: left });
+      if (stored === undefined) return changed();
+      replySettings(response, 200, { lift: stored });
+    });
   }
 
   async function liftMerge(
     sent: Readonly<{ subject: MergeStopSubject; digest: string; why: string }>,
     response: ServerResponse,
     access: VerifiedOperatorAccess,
+    guard: Guard,
   ): Promise<void> {
-    const read = options.readPull?.();
-    if (read === undefined) return replySettings(response, 503, { error: "Pull request stops can't be read" });
-    const shown = sent.subject;
-    const repository = shown.repository.toLowerCase();
-    const reading = await read(repository, shown.number);
-    if (reading.kind === "not-read") return replySettings(response, 503, { error: "Pull request stops can't be read" });
-    const { view, subject, entries, rawReasons, factsAt, canLift } = judgePullRequest(repository, shown.number, reading);
-    const changed = () => replySettings(response, 409, { refused: "changed", view });
-    if (!sameMergeSubject(subject, repository, shown)) return changed();
-    // A second click shows the digest of a lift in force; anything else that differs has changed.
-    const again = store.list(subject).find((each) => each.takenBack === undefined && digestOf(subject, each.reasons.map(({ reason }) => reason)) === sent.digest);
-    if (again === undefined && (!canLift || view.digest !== sent.digest)) return changed();
-    // CAI-7552: requirePersonFor("lift-stop") goes here; until then the verified sign-in stands alone.
-    if (!isLiveOperator({ operatorAccess: access })) return replySettings(response, 403, { error: "Operator sign-in required" });
-    const stored = again ?? store.liftMerge({ subject, why: sent.why, by: access.email, entries });
-    if (stored === undefined) return changed();
-    if (again === undefined) {
-      const remaining = mergeReasonsLeft(rawReasons, store.list(subject)).left;
-      options.waitingPulls?.updateAfterLift(subject, remaining, factsAt);
-      void reanswerMerge(subject, "lift");
-    }
-    replySettings(response, 200, { lift: stored });
+    return guard(LIFT_STOP, sent, async live => {
+      const read = options.readPull?.();
+      if (read === undefined) return replySettings(response, 503, { error: "Pull request stops can't be read" });
+      const shown = sent.subject;
+      const repository = shown.repository.toLowerCase();
+      const reading = await read(repository, shown.number);
+      if (reading.kind === "not-read") return replySettings(response, 503, { error: "Pull request stops can't be read" });
+      const { view, subject, entries, rawReasons, factsAt, canLift } = judgePullRequest(repository, shown.number, reading);
+      const changed = () => replySettings(response, 409, { refused: "changed", view });
+      if (!sameMergeSubject(subject, repository, shown)) return changed();
+      // A second click shows the digest of a lift in force; anything else that differs has changed.
+      const again = store.list(subject).find((each) => each.takenBack === undefined && digestOf(subject, each.reasons.map(({ reason }) => reason)) === sent.digest);
+      if (again === undefined && (!canLift || view.digest !== sent.digest)) return changed();
+      if (!live()) return replySettings(response, 403, personWriteRefusal);
+      const stored = again ?? store.liftMerge({ subject, why: sent.why, by: access.email, entries });
+      if (stored === undefined) return changed();
+      if (again === undefined) {
+        const remaining = mergeReasonsLeft(rawReasons, store.list(subject)).left;
+        options.waitingPulls?.updateAfterLift(subject, remaining, factsAt);
+        void reanswerMerge(subject, "lift");
+      }
+      replySettings(response, 200, { lift: stored });
+    });
   }
 
-  async function lift(request: IncomingMessage, response: ServerResponse, access: VerifiedOperatorAccess): Promise<void> {
+  async function lift(request: IncomingMessage, response: ServerResponse, access: VerifiedOperatorAccess, guard: Guard): Promise<void> {
     const sent = liftRequestSchema.safeParse(await readSettingsJson(request));
     if (!sent.success) return replySettings(response, 400, { error: "Give a reason of 1 to 1000 characters" });
-    return "ticket" in sent.data ? liftStart(sent.data, response, access) : liftMerge(sent.data, response, access);
+    return "ticket" in sent.data ? liftStart(sent.data, response, access, guard) : liftMerge(sent.data, response, access, guard);
   }
 
-  async function takeBack(request: IncomingMessage, response: ServerResponse, access: VerifiedOperatorAccess): Promise<void> {
+  async function takeBack(request: IncomingMessage, response: ServerResponse, access: VerifiedOperatorAccess, guard: Guard): Promise<void> {
     const sent = takeBackRequestSchema.safeParse(await readSettingsJson(request));
     if (!sent.success) return replySettings(response, 400, { error: "Name the lift" });
-    // CAI-7552: requirePersonFor("lift-stop") goes here; until then the verified sign-in stands alone.
-    if (!isLiveOperator({ operatorAccess: access })) return replySettings(response, 403, { error: "Operator sign-in required" });
-    const outcome = store.takeBackWithStatus(sent.data.id, access.email);
-    if (outcome === undefined) return replySettings(response, 404, { error: "No such lift" });
-    if (outcome.changed && outcome.lift.subject.kind === "merge") {
-      if (options.readPull?.() !== undefined) {
-        options.waitingPulls?.markWaiting(outcome.lift.subject, outcome.lift.reasons.map(({ text }) => text), new Date(now()).toISOString());
+    return guard(LIFT_STOP, sent.data, () => {
+      const outcome = store.takeBackWithStatus(sent.data.id, access.email);
+      if (outcome === undefined) return replySettings(response, 404, { error: "No such lift" });
+      if (outcome.changed && outcome.lift.subject.kind === "merge") {
+        if (options.readPull?.() !== undefined) {
+          options.waitingPulls?.markWaiting(outcome.lift.subject, outcome.lift.reasons.map(({ text }) => text), new Date(now()).toISOString());
+        }
+        void reanswerMerge(outcome.lift.subject, "take-back");
       }
-      void reanswerMerge(outcome.lift.subject, "take-back");
-    }
-    replySettings(response, 200, { lift: outcome.lift });
+      replySettings(response, 200, { lift: outcome.lift });
+    });
   }
 
-  async function switchStartStops(request: IncomingMessage, response: ServerResponse, access: VerifiedOperatorAccess): Promise<void> {
+  async function switchStartStops(request: IncomingMessage, response: ServerResponse, access: VerifiedOperatorAccess, guard: Guard): Promise<void> {
     const sent = startStopsSwitchRequestSchema.safeParse(await readSettingsJson(request));
     if (!sent.success) return replySettings(response, 400, { error: "Say whether start stops are on or off" });
-    // CAI-7552: requirePersonFor("switch-start-stops") goes here; until then the verified sign-in stands alone.
-    if (!isLiveOperator({ operatorAccess: access })) return replySettings(response, 403, { error: "Operator sign-in required" });
-    const startStops = store.setStartStops(sent.data.enabled, access.email);
-    replySettings(response, 200, { startStops });
+    return guard(SWITCH_START_STOPS, sent.data, () => {
+      const startStops = store.setStartStops(sent.data.enabled, access.email);
+      replySettings(response, 200, { startStops });
+    });
   }
 
   async function readPullRequestStops(query: URLSearchParams, response: ServerResponse): Promise<void> {
@@ -425,10 +432,10 @@ export function createLiftedStopsRoute(options: Options): LiftedStopsRoute {
     return undefined;
   }
 
-  function handlePost(path: string, request: IncomingMessage, response: ServerResponse, access: VerifiedOperatorAccess): Promise<void> | undefined {
-    if (path === LIFT_STOP_API_PATH) return lift(request, response, access);
-    if (path === TAKE_BACK_LIFT_API_PATH) return takeBack(request, response, access);
-    if (path === START_STOPS_SWITCH_API_PATH) return switchStartStops(request, response, access);
+  function handlePost(path: string, request: IncomingMessage, response: ServerResponse, access: VerifiedOperatorAccess, guard: Guard): Promise<void> | undefined {
+    if (path === LIFT_STOP_API_PATH) return lift(request, response, access, guard);
+    if (path === TAKE_BACK_LIFT_API_PATH) return takeBack(request, response, access, guard);
+    if (path === START_STOPS_SWITCH_API_PATH) return switchStartStops(request, response, access, guard);
     return undefined;
   }
 
@@ -445,7 +452,12 @@ export function createLiftedStopsRoute(options: Options): LiftedStopsRoute {
     }
     // A computer without a web address can't lift or switch start stops.
     if (request.method === "POST" && verifier?.localSignIn !== true && origin !== undefined && request.headers.origin === origin) {
-      const posted = handlePost(url.path, request, response, access);
+      const guard: Guard = async (action, fields, save) => {
+        if (!isLiveOperator({ operatorAccess: access })) return replySettings(response, 403, { error: "Operator sign-in required" });
+        const checked = await checkPersonRequest(request, verifier, action, fields, live => Promise.resolve(save(live)), [origin]);
+        if (!personCheckCompleted(checked)) replySettings(response, 403, personWriteRefusal);
+      };
+      const posted = handlePost(url.path, request, response, access, guard);
       if (posted !== undefined) return posted;
     }
     replySettings(response, 403, { error: "Request refused" });

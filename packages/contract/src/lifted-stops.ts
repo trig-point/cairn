@@ -28,7 +28,8 @@ export type StopReason =
   | Readonly<{ kind: "required-check"; name: string; app: number | null; checkRun: number | null; workflowRun: number | null; answer: RequiredCheckAnswer }>
   | Readonly<{ kind: "review"; reviewState: MergeReviewState | null; reviewed: string | null; openHolds: readonly MergeReviewHold[]; unrecordedRuns: readonly MergeReviewRun[]; findings?: readonly MergeReviewFinding[] }>
   | Readonly<{ kind: "finding"; commit: string; round: string; id: string; critical: boolean | null; touches: readonly string[] | null }>
-  | Readonly<{ kind: "repair-check"; pr: number; head: string; targetBranch: string; reviewDigest: string | null; result: MergeRepairResult; cause: string | null }>;
+  | Readonly<{ kind: "repair-check"; pr: number; head: string; targetBranch: string; reviewDigest: string | null; result: MergeRepairResult; cause: string | null }>
+  | Readonly<{ kind: "review-size" } & NonNullable<MergeReason["shortfall"]>>;
 
 export type StartStopSubject = Readonly<{ kind: "start"; connectionId: string; issueId: string }>;
 export type MergeStopSubject = Readonly<{ kind: "merge"; repository: string; number: number; targetBranch: string; commit: string }>;
@@ -122,6 +123,7 @@ export function mergeStopReasonsOf(reason: MergeReason): readonly MergeStopEntry
     case "review": return reviewStopEntry(reason);
     case "serious-findings": return findingStopEntries(reason);
     case "repair-check": return repairStopEntry(reason);
+    case "review-size": return reason.shortfall === undefined ? [] : [{ reason: { kind: "review-size", ...reason.shortfall }, text: reason.missing }];
     case "conflict":
     case "mergeable-unknown":
     case "in-merge-queue":
@@ -164,6 +166,9 @@ export function stopReasonKey(reason: StopReason): string {
     }
     case "repair-check":
       return JSON.stringify([reason.kind, reason.pr, reason.head, reason.targetBranch, reason.reviewDigest, reason.result, reason.cause]);
+    case "review-size":
+      return JSON.stringify([reason.kind, reason.repository.toLowerCase(), reason.pr, reason.head, reason.targetBranch,
+        reason.mergeBase, reason.required, reason.achieved, [...new Set(reason.deficits)].sort()]);
   }
 }
 
