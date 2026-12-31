@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { once } from "node:events";
+import { createServer } from "node:http";
+import { json } from "node:stream/consumers";
 import { test } from "node:test";
 import { GITHUB_WEB_ORIGIN } from "../packages/contract/src/config-values.ts";
 import { publishBundleChecks } from "./queue-result.mts";
@@ -16,64 +19,56 @@ const history = [
   second, `${first} ${testedHeads[1]}`, "Merge of PR 20",
   first, `${base} ${oldHead}`, "Merge of PR 19", "",
 ].join("\0");
+const singleHistory = (number: number) => [first, `${base} ${oldHead}`, `Merge of PR ${number}`, ""].join("\0");
 const repositoryUrl = GITHUB_WEB_ORIGIN + "/owner/repo";
 const endpoint = { repositoryApi: "/repos/owner/repo", token: "fixture", runUrl: repositoryUrl + "/actions/runs/42", runAttempt: "1" };
-type ActionCheck = { id: number; name: string; head_sha: string; status: string; conclusion?: string; details_url?: string; output?: { title?: string; summary?: string | null } | null; app?: { id: number } };
-type RequestOverride = (path: string, options: RequestInit, checks: ActionCheck[]) => Response | undefined;
+type Status = { state: string; context: string; description: string; target_url: string };
+const testedStatusPath = (testedHead: string) => `${endpoint.repositoryApi}/statuses/${testedHead}`;
+const guardrails = (bundleHead: string) => ({
+  total_count: 1, check_runs: [{ name: "guardrails", head_sha: bundleHead, status: "completed", conclusion: "success", app: { id: 15368 }, id: 1 }],
+});
 
-function rememberCheck(checks: ActionCheck[], request: ActionCheck): ActionCheck {
-  const id = checks.length + 2;
-  const check = { ...request, id, app: request.app ?? { id: 15368 }, details_url: repositoryUrl + "/runs/" + id };
-  checks.push(check);
-  return check;
-}
-
-function checksApi(override?: RequestOverride) {
-  const checks: ActionCheck[] = [];
+function checksApi(override?: (path: string, status: Status | undefined) => Response | undefined, bundleHead = head) {
+  const checks: { path: string; status: Status }[] = [];
   const requests: string[] = [];
-  const guardrails = (conclusion?: string, status = "completed", tested = head) => Response.json({
-    total_count: 1, check_runs: [{ name: "guardrails", head_sha: tested, status, conclusion, app: { id: 15368 }, id: 1 }],
-  });
   const request = (path: string, options: RequestInit): Promise<Response> => {
     requests.push(`${options.method} ${path}`);
-    const controlled = override?.(path, options, checks);
-    if (controlled) return Promise.resolve(controlled);
-    if (path.startsWith(`${endpoint.repositoryApi}/commits/${head}/check-runs?`)) return Promise.resolve(guardrails("success"));
-    if (path.endsWith("/pulls/19")) return Promise.resolve(Response.json({ head: { sha: newerHead } }));
     if (options.method === "GET") {
-      const checkRuns = checks.filter(check => path.startsWith(`${endpoint.repositoryApi}/commits/${check.head_sha}/check-runs?`));
-      return Promise.resolve(Response.json({ total_count: checkRuns.length, check_runs: checkRuns }));
+      assert.ok(path.startsWith(`${endpoint.repositoryApi}/commits/${bundleHead}/check-runs?`));
+      return Promise.resolve(override?.(path, undefined) ?? Response.json(guardrails(bundleHead)));
     }
+    assert.equal(options.method, "POST");
     assert.ok(typeof options.body === "string");
-    const check = JSON.parse(options.body) as ActionCheck;
-    if (options.method === "POST") {
-      assert.equal(path, `${endpoint.repositoryApi}/check-runs`);
-      assert.equal(check.name, "ci-result");
-      assert.equal(check.status, "in_progress");
-      assert.ok(!("details_url" in check));
-      return Promise.resolve(Response.json(rememberCheck(checks, check), { status: 201 }));
-    }
-    assert.equal(options.method, "PATCH");
-    const id = Number(path.split("/").at(-1));
-    const existing = checks.find(item => item.id === id);
-    assert.ok(existing);
-    Object.assign(existing, check);
-    return Promise.resolve(Response.json(existing));
+    const status = JSON.parse(options.body) as Status;
+    checks.push({ path, status });
+    return Promise.resolve(override?.(path, status) ?? Response.json({ ...status, id: checks.length }, { status: 201 }));
   };
   return { checks, requests, request };
 }
 
-void test("a bundle posts checks to its tested second parents even when a PR has a newer head", async () => {
+void test("a bundle posts pending on every tested PR head before posting success", async () => {
   const api = checksApi();
   const receipt = await publishBundleChecks(history, head, base, endpoint, api.request);
   assert.deepEqual(receipt.map(member => member.number), [19, 20, 21]);
-  assert.deepEqual(api.checks.map(check => check.head_sha), testedHeads);
-  assert.deepEqual(api.checks.map(check => check.details_url), [2, 3, 4].map(id => repositoryUrl + "/runs/" + id));
-  for (const [index, check] of api.checks.entries()) {
-    assert.equal(check.output?.summary, `Tested PR #${19 + index} at ${testedHeads[index]} in bundle ${head}.\n\n[Workflow run](${endpoint.runUrl}), attempt 1`);
+  assert.deepEqual(api.checks, ["pending", "success"].flatMap(state => testedHeads.map((testedHead, index) => ({
+    path: testedStatusPath(testedHead), status: {
+      state, context: "ci-result", description: `PR #${19 + index} in bundle ${head.slice(0, 12)}, attempt 1`,
+      target_url: endpoint.runUrl,
+    },
+  }))));
+});
+
+void test("a single PR posts pending then success with bounded status descriptions", async () => {
+  const api = checksApi(undefined, first);
+  const maximum = Number.MAX_SAFE_INTEGER;
+  await publishBundleChecks(singleHistory(maximum), first, base, { ...endpoint, runAttempt: String(maximum) }, api.request);
+  assert.deepEqual(api.checks.map(({ path, status }) => [path, status.state]), [
+    [testedStatusPath(oldHead), "pending"], [testedStatusPath(oldHead), "success"],
+  ]);
+  for (const { status } of api.checks) {
+    assert.ok(status.description.length <= 140);
+    assert.equal(status.description, `PR #${maximum} in bundle ${first.slice(0, 12)}, attempt ${maximum}`);
   }
-  assert.ok(api.checks.every(check => check.conclusion === "success" && check.head_sha !== newerHead));
-  assert.ok(!api.requests.some(path => path.includes("/pulls/")));
 });
 
 void test("a broken or incomplete bundle history posts no checks", async () => {
@@ -86,29 +81,26 @@ void test("a broken or incomplete bundle history posts no checks", async () => {
   ]) await assert.rejects(publishBundleChecks(invalid, head, base, endpoint, request), /bundle/i);
 });
 
-void test("a publish reply must confirm the GitHub Actions check on the exact tested head", async () => {
-  for (const override of [{ head_sha: newerHead }, { app: { id: 42 } }, { output: { summary: "Unexpected run" } }, { conclusion: "neutral" }]) {
-    const api = checksApi((_path, options, checks) => {
-      if (options.method !== "POST") return undefined;
-      assert.ok(typeof options.body === "string");
-      const check = JSON.parse(options.body) as ActionCheck;
-      if (check.head_sha !== oldHead) return undefined;
-      const created = rememberCheck(checks, check);
-      return Response.json({ ...created, ...override }, { status: 201 });
-    });
+void test("an unconfirmed status receipt rolls back the attempted head", async () => {
+  for (const invalid of [null, { id: undefined }, { id: 0 }, { id: "1" }, { context: "wrong" },
+    { state: "success" }, { description: "" }, { target_url: "https://example.invalid" }]) {
+    const api = checksApi((_path, status) => status?.state === "pending"
+      ? Response.json(invalid === null ? null : { ...status, id: 1, ...invalid }, { status: 201 }) : undefined);
     await assert.rejects(publishBundleChecks(history, head, base, endpoint, api.request), /did not confirm/u);
-    assert.deepEqual(api.checks.map(check => check.conclusion), ["failure", "failure"]);
+    assert.deepEqual(api.checks.map(({ path, status }) => [path, status.state]), [
+      [testedStatusPath(oldHead), "pending"], [testedStatusPath(oldHead), "failure"],
+    ]);
   }
-  const api = checksApi((_path, options) => options.method === "POST" ? new Response(null, { status: 403 }) : undefined);
-  await assert.rejects(publishBundleChecks(history, head, base, endpoint, api.request), /HTTP 403/u);
+  const api = checksApi((_path, status) => status?.state === "pending" ? Response.json({ ...status, id: 1 }) : undefined);
+  await assert.rejects(publishBundleChecks(history, head, base, endpoint, api.request), /HTTP 200/u);
+  assert.deepEqual(api.checks.map(({ status }) => status.state), ["pending", "failure"]);
 });
 
 void test("bundle checks wait for passing Guardrails on the exact bundle before writing", async () => {
   let clock = 0;
   const poll = { now: () => clock, wait: (milliseconds: number) => { clock += milliseconds; return Promise.resolve(); } };
-  const api = checksApi((_path, options, checks) => {
-    if (options.method !== "GET" || clock > 0) return undefined;
-    assert.deepEqual(checks, []);
+  const api = checksApi((_path, status) => {
+    if (status || clock > 0) return undefined;
     return Response.json({ total_count: 0, check_runs: [] });
   });
   await publishBundleChecks(history, head, base, endpoint, api.request, poll);
@@ -126,111 +118,69 @@ void test("bundle checks wait for passing Guardrails on the exact bundle before 
   }
 });
 
-void test("bundle publication retries failed writes and marks all created checks failed if a write still fails", async () => {
-  let postAttempts = 0;
-  let updateAttempts = 0;
-  const api = checksApi((path, options) => {
-    if (options.method === "POST" && ++postAttempts === 1) return new Response(null, { status: 503 });
-    if (options.method !== "PATCH" || !path.endsWith("/3")) return undefined;
-    assert.ok(typeof options.body === "string");
-    const patch = JSON.parse(options.body) as { conclusion: string };
-    if (patch.conclusion !== "success") return undefined;
-    updateAttempts += 1;
-    return new Response(null, { status: 503 });
-  });
-  await assert.rejects(publishBundleChecks(history, head, base, endpoint, api.request), /failed twice.*503/u);
-  assert.equal(postAttempts, 4);
-  assert.equal(updateAttempts, 2);
-  assert.deepEqual(api.checks.map(check => check.conclusion), ["failure", "failure", "failure"]);
-
-  let attempts = 0;
-  const failedCreate = checksApi((_path, options) => options.method === "POST" && ++attempts >= 3 ? new Response(null, { status: 503 }) : undefined);
-  await assert.rejects(publishBundleChecks(history, head, base, endpoint, failedCreate.request), /failed twice.*503/u);
-  assert.equal(attempts, 4);
-  assert.deepEqual(failedCreate.checks.map(check => check.conclusion), ["failure", "failure"]);
+void test("a pending HTTP error fails every attempted head and stops publication", async () => {
+  const failedPath = testedStatusPath(testedHeads[1]!);
+  const api = checksApi((path, status) => path === failedPath && status?.state === "pending"
+    ? new Response(null, { status: 503 }) : undefined);
+  await assert.rejects(publishBundleChecks(history, head, base, endpoint, api.request), /HTTP 503/u);
+  assert.deepEqual(api.checks.map(({ path, status }) => [path, status.state]), [
+    [testedStatusPath(oldHead), "pending"], [failedPath, "pending"],
+    [testedStatusPath(oldHead), "failure"], [failedPath, "failure"],
+  ]);
 });
 
 void test("a transient Guardrails read failure is retried before any bundle checks are written", async () => {
   let reads = 0;
-  const api = checksApi((_path, options, checks) => {
-    if (options.method !== "GET") return undefined;
-    assert.deepEqual(checks, []);
+  const api = checksApi((_path, status) => {
+    if (status) return undefined;
     if (++reads === 1) return new Response(null, { status: 502 });
     return undefined;
   });
   await publishBundleChecks(history, head, base, endpoint, api.request);
   assert.equal(reads, 2);
-  assert.deepEqual(api.checks.map(check => check.conclusion), ["success", "success", "success"]);
+  assert.deepEqual(api.requests.slice(0, 3).map(call => call.split(" ")[0]), ["GET", "GET", "POST"]);
 });
 
-void test("unconfirmed creates close only this run's checks before retrying or giving up", async () => {
-  for (const giveUp of [false, true]) {
-    let attempts = 0;
-    const api = checksApi((path, options, checks) => {
-      if (options.method === "GET" && path.includes(oldHead)) {
-        return Response.json({ total_count: checks.length, check_runs: checks });
-      }
-      if (options.method !== "POST") return undefined;
-      assert.ok(typeof options.body === "string");
-      const check = JSON.parse(options.body) as ActionCheck;
-      if (check.head_sha !== oldHead) return undefined;
-      attempts += 1;
-      if (attempts === 1) {
-        const { output, ...withoutOutput } = check;
-        const summary = output?.summary;
-        assert.ok(summary);
-        const unrelated = [
-          { ...check, output: { summary: summary.replace(endpoint.runUrl, repositoryUrl + "/actions/runs/99") } },
-          { ...check, output: { summary: summary.replace(head, newerHead) } },
-          { ...check, output: { summary: summary.replace("#19", "#29") } },
-          { ...check, output: { summary: summary.replace(oldHead, newerHead) } },
-          { ...check, head_sha: newerHead },
-          { ...check, app: { id: 42 } },
-          { ...check, name: "another-check" },
-          withoutOutput,
-        ];
-        for (const other of unrelated) rememberCheck(checks, { ...other, status: "completed", conclusion: "success" });
-      } else {
-        assert.equal(checks.at(-1)?.conclusion, "failure", "the first unconfirmed check should be closed before the retry");
-        if (!giveUp) return undefined;
-      }
-      rememberCheck(checks, check);
-      return new Response(null, { status: 502 });
+void test("a lost second success reply rolls back both heads over HTTP", async () => {
+  const saved = new Map<string, string>();
+  const writes: string[] = [];
+  const secondPath = testedStatusPath(testedHeads[1]!);
+  const server = createServer((request, response) => {
+    if (request.method === "GET") { response.end(JSON.stringify(guardrails(second))); return; }
+    void json(request).then(value => {
+      const status = value as Status;
+      const path = request.url!;
+      writes.push(`${status.state} ${path}`);
+      saved.set(path, status.state);
+      if (path === secondPath && status.state === "success") { request.socket.destroy(); return; }
+      response.writeHead(201).end(JSON.stringify({ ...status, id: writes.length }));
+    }).catch(error => response.destroy(error instanceof Error ? error : new Error(String(error))));
+  });
+  const listening = once(server, "listening");
+  server.listen(0, "127.0.0.1");
+  try {
+    await listening;
+    const address = server.address();
+    assert.ok(address && typeof address === "object");
+    const repositoryApi = `http://127.0.0.1:${address.port}${endpoint.repositoryApi}`;
+    const pair = history.split("\0").slice(3).join("\0");
+    await assert.rejects(publishBundleChecks(pair, second, base, { ...endpoint, repositoryApi }), /fetch failed/u);
+    const paths = [testedStatusPath(oldHead), secondPath];
+    assert.deepEqual(writes.slice(0, 4), ["pending", "success"].flatMap(state => paths.map(path => `${state} ${path}`)));
+    assert.deepEqual(writes.slice(4).sort(), paths.map(path => `failure ${path}`).sort());
+    assert.deepEqual([...saved], paths.map(path => [path, "failure"]));
+  } finally {
+    await new Promise<void>((resolve, reject) => {
+      server.close(error => error ? reject(error) : resolve());
+      server.closeAllConnections();
     });
-    const result = publishBundleChecks(history, head, base, endpoint, api.request);
-    if (giveUp) await assert.rejects(result, /failed twice.*502/u);
-    else await result;
-    assert.equal(attempts, 2);
-    assert.deepEqual(api.checks.slice(0, 8).map(check => check.conclusion), Array.from({ length: 8 }, () => "success"));
-    assert.deepEqual(api.checks.slice(8).map(check => check.conclusion), giveUp ? ["failure", "failure"] : ["failure", "success", "success", "success"]);
   }
 });
 
-void test("a failed recovery lookup reports the unconfirmed PR head and stops creating checks", async () => {
-  let posts = 0;
-  let recoveryReads = 0;
-  const api = checksApi((path, options) => {
-    if (options.method === "GET" && path.includes(testedHeads[1]!)) {
-      recoveryReads += 1;
-      return new Response(null, { status: 502 });
-    }
-    if (options.method === "POST" && ++posts > 1) return new Response(null, { status: 503 });
-    return undefined;
-  });
-  await assert.rejects(publishBundleChecks(history, head, base, endpoint, api.request),
-    error => error instanceof Error && error.message.includes(`PR #20 at ${testedHeads[1]}`));
-  assert.equal(posts, 2);
-  assert.equal(recoveryReads, 2);
-  assert.equal(api.checks[0]?.conclusion, "failure");
-});
-
 void test("failed rollback identifies every PR head whose check may still be green", async () => {
-  const api = checksApi((path, options) => {
-    if (options.method !== "PATCH") return undefined;
-    assert.ok(typeof options.body === "string");
-    const patch = JSON.parse(options.body) as { conclusion: string };
-    const lastCheck = path.endsWith("/4");
-    if (patch.conclusion === "success" ? lastCheck : !lastCheck) return new Response(null, { status: 503 });
+  const api = checksApi((path, status) => {
+    const last = path === testedStatusPath(testedHeads[2]!);
+    if (status?.state === "success" ? last : status?.state === "failure" && !last) return new Response(null, { status: 503 });
     return undefined;
   });
   await assert.rejects(publishBundleChecks(history, head, base, endpoint, api.request), error => {
@@ -240,30 +190,30 @@ void test("failed rollback identifies every PR head whose check may still be gre
     assert.ok(!error.message.includes(`PR #21 at ${testedHeads[2]}`));
     return true;
   });
-  assert.deepEqual(api.checks.map(check => check.conclusion), ["success", "success", "failure"]);
+  assert.deepEqual(api.checks.filter(({ status }) => status.state === "failure").map(({ path }) => path).sort(),
+    [testedHeads[0], testedHeads[0], testedHeads[1], testedHeads[1], testedHeads[2]].map(testedHead => testedStatusPath(testedHead!)).sort());
 });
 
-void test("pending check creation, recovery lookup and updates report their progress after two seconds", async context => {
+void test("pending, success and rollback writes report their progress after two seconds", async context => {
   context.mock.timers.enable({ apis: ["setTimeout"] });
-  const api = checksApi();
+  const api = checksApi(undefined, first);
   const steps = [
-    { method: "POST", title: "Creating", waiting: Promise.withResolvers<void>(), resume: Promise.withResolvers<void>() },
-    { method: "GET", title: "Looking up", waiting: Promise.withResolvers<void>(), resume: Promise.withResolvers<void>() },
-    { method: "PATCH", title: "Updating", waiting: Promise.withResolvers<void>(), resume: Promise.withResolvers<void>() },
-  ];
+    ["pending", "Posting pending"], ["success", "Posting success"], ["failure", "Rolling back"],
+  ].map(([state, title]) => ({ state, title, waiting: Promise.withResolvers<void>(), resume: Promise.withResolvers<void>() }));
   const progress: string[] = [];
   let clock = 0;
   let next = 0;
-  const publication = publishBundleChecks(history, head, base, endpoint, (path, options) => {
+  const publication = publishBundleChecks(singleHistory(19), first, base, endpoint, (path, options) => {
     const request = steps[next];
-    if (!request || request.method !== options.method) return api.request(path, options);
+    if (!request || typeof options.body !== "string" || (JSON.parse(options.body) as Status).state !== request.state) return api.request(path, options);
     next += 1;
     request.waiting.resolve();
-    return request.resume.promise.then(() => request.method === "POST" ? new Response(null, { status: 502 }) : api.request(path, options));
+    return request.resume.promise.then(() => request.state === "success" ? new Response(null, { status: 502 }) : api.request(path, options));
   }, { now: () => clock, progress: (message: string) => progress.push(message) });
+  const rejected = assert.rejects(publication, /HTTP 502/u);
   try {
     for (const [index, step] of steps.entries()) {
-      await Promise.race([step.waiting.promise, publication]);
+      await Promise.race([step.waiting.promise, rejected.then(() => assert.fail(`publication ended before ${step.state}`))]);
       clock += 1_999;
       context.mock.timers.tick(1_999);
       assert.equal(progress.length, index);
@@ -275,28 +225,9 @@ void test("pending check creation, recovery lookup and updates report their prog
   } finally {
     for (const step of steps) step.resume.resolve();
     context.mock.timers.reset();
-    await publication;
+    await rejected;
   }
   assert.equal(progress.length, steps.length);
-});
-
-void test("a rerun recovers only its own attempt on the same PR head", async () => {
-  let rerun = false;
-  let returned502 = false;
-  const api = checksApi((_path, options, checks) => {
-    if (!rerun || returned502 || options.method !== "POST") return undefined;
-    assert.ok(typeof options.body === "string");
-    const pending = JSON.parse(options.body) as ActionCheck;
-    assert.equal(pending.head_sha, oldHead);
-    rememberCheck(checks, pending);
-    returned502 = true;
-    return new Response(null, { status: 502 });
-  });
-  await publishBundleChecks(history, head, base, endpoint, api.request);
-  rerun = true;
-  await publishBundleChecks(history, head, base, { ...endpoint, runAttempt: "2" }, api.request);
-  assert.equal(returned502, true);
-  assert.deepEqual(api.checks.map(check => check.conclusion), ["success", "success", "success", "failure", "success", "success", "success"]);
 });
 
 void test("publication requires a valid Actions run attempt before any API calls", async () => {
