@@ -84,7 +84,7 @@ export async function askSetupQuestions(prompt: SetupPrompt, print: (line: strin
   }
   const savedReviewHost = saved?.destination.reviewResearchHost ?? kept.reviewResearchHost;
   const reviewResearchHost = savedReviewHost === undefined || savedReviewHost === saved?.nodeId ? nodeId : savedReviewHost;
-  if ((selection.hostMode ?? kept.hostMode) === "local") return parseSetupAnswers({
+  if (selection.hostMode === "local") return parseSetupAnswers({
     version: 1, role: "host", hostMode: "local", nodeId, agents, gatewayKinds: [],
     destination: { hostNodeId: nodeId, reviewResearchHost, modelGatewayMachine: null },
     ...(saved?.corpus === undefined ? {} : { corpus: saved.corpus }),

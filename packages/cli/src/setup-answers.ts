@@ -69,6 +69,10 @@ export function followInstalledGateways(answers: SetupAnswers, installed: Instal
   return parseSetupAnswers({ ...answers, gatewayKinds, ...(ownLogins ? { destination: { ...answers.destination, modelGatewayMachine: installed.machine },
     cloudflare: { ...answers.cloudflare, relayHostname: installed.relayHostname } } : {}) });
 }
+export function requireInstalledHostMode(config: CairnConfig, answers: SetupAnswers): void {
+  requireSetup(answers.role !== "host" || config.sidecar.fleet === undefined || hostInstallMode(config) === (answers.hostMode ?? "web-address"),
+    "Host mode cannot change after installation.");
+}
 async function installedAnswers(answers: SetupAnswers, environment: ConfigEnvironment, previous: SetupAnswers | undefined): Promise<CairnConfig | undefined> {
   let raw: unknown;
   let text: string;
@@ -83,7 +87,7 @@ async function installedAnswers(answers: SetupAnswers, environment: ConfigEnviro
   requireSetup(config.success, "Cannot validate installed config.");
   requireSetup(config.data.daemon.nodeId === answers.nodeId, "Node ID cannot change after installation.");
   requireSetup((config.data.sidecar.fleet !== undefined) === (answers.role === "host"), "Machine role cannot change after installation.");
-  requireSetup(answers.role !== "host" || hostInstallMode(config.data) === (answers.hostMode ?? "web-address"), "Host mode cannot change after installation.");
+  requireInstalledHostMode(config.data, answers);
   if (answers.corpus !== undefined) {
     for (const key of ["authoringRoot", "databasePath"] as const) {
       requireSetup(config.data.corpus[key] === undefined || config.data.corpus[key] === answers.corpus[key], "Corpus paths cannot change after installation.");
@@ -183,7 +187,8 @@ export function setupAnswersStep(answers: SetupAnswers, expected: SetupAnswers |
       const windows = context.writeOperations === undefined && context.platform === "win32" ? createWindowsConfigWriteOperations() : undefined;
       if (windows !== undefined) await windows.createPrivateDirectory(dirname(path));
       const operations = context.writeOperations ?? windows ?? nodeConfigWriteOperations;
-      await writeConfigFileAtomically(path, `${JSON.stringify(answers, null, 2)}\n`, { replaceExisting: invalid !== undefined || current !== undefined }, operations);
+      const saved = { ...answers, hostMode: answers.hostMode === "local" ? "local" : undefined };
+      await writeConfigFileAtomically(path, `${JSON.stringify(saved, null, 2)}\n`, { replaceExisting: invalid !== undefined || current !== undefined }, operations);
     },
   };
 }

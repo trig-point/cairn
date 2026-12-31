@@ -38,7 +38,7 @@ import { parseSetupAnswers, requireSetup, retainGatewayClientPorts, setupObject,
 import { SetupInputError } from "./setup-input-error.ts";
 import { createSetupHandoffs, desktopPasteFiles, HumanStepRequired } from "./setup-handoffs.ts";
 import { SetupCancelled, SetupStepFailed, setupCommandName } from "./setup-types.ts";
-import { cannotReplaceAnswers, replaceableAnswersFile, followInstalledGateways, readSavedSetupAnswers, readSetupDocument, setupAnswersStep } from "./setup-answers.ts";
+import { cannotReplaceAnswers, replaceableAnswersFile, followInstalledGateways, readSavedSetupAnswers, readSetupDocument, requireInstalledHostMode, setupAnswersStep } from "./setup-answers.ts";
 import { decodeSetupJoin, hostSetupDestination, printedHostDestination, retainMemberRepository, setupJoinCommand, setupJoinPrinter } from "./setup-join.ts";
 import { askAddedGatewayAnswers, askMachineName, askSetupQuestions, askYesNo, setupSummary, type SetupPrompt, type SetupCloudflareQuestions } from "./setup-questions.ts";
 import type { ToolClock } from "./herdr-signing/mac-tools.ts";
@@ -516,10 +516,12 @@ function requireWebSetup(option: string | undefined, answers: SetupAnswers | und
   requireSetup(option === undefined || answers?.hostMode !== "local", `${option} requires a web address.`);
 }
 
-async function refuseInstalledLocalSetup(option: string | undefined, environment: ConfigEnvironment): Promise<void> {
-  if (option === undefined) return;
+async function refuseInstalledHostMode(option: string | undefined, environment: ConfigEnvironment, answers?: SetupAnswers): Promise<void> {
+  if (option === undefined && answers?.role !== "host") return;
   const config = await loadConfig({ environment }).catch((error: unknown) => ({ unreadable: error }));
-  requireSetup("unreadable" in config || hostInstallMode(config) !== "local", `${option} requires a web address.`);
+  if ("unreadable" in config) return;
+  requireSetup(option === undefined || hostInstallMode(config) !== "local", `${option} requires a web address.`);
+  if (answers !== undefined) requireInstalledHostMode(config, answers);
 }
 
 function earlySavedAnswersMode(values: SetupValues, webOption: string | undefined, confirmSaved: boolean) {
@@ -536,7 +538,7 @@ async function executeSetupCommand({ values, positionals }: ReturnType<typeof pa
     }
     const { selected, confirmSaved } = setupSelection(values, positionals, signal);
     const webOption = webSetupOption(selected, values);
-    await refuseInstalledLocalSetup(webOption, options.environment);
+    await refuseInstalledHostMode(webOption, options.environment);
     const jobs = adoptJobs(values["adopt-connector"], values["adopt-herdr"]);
     // The handoff takes the setup lock itself and recovers its own journal, so it runs before both.
     if (jobs !== undefined) {
@@ -754,6 +756,7 @@ async function runSetupInvocation(part: RunnablePart | undefined, values: SetupV
     if (!confirmed) { options.print("setup-confirmation: Confirm these answers before continuing."); return 3; }
     requireSetupPartAnswers(part, values, previous, answers);
     await preflightLegacyCorpus(options, legacySetup);
+    await refuseInstalledHostMode(undefined, options.environment, answers);
     await requireOpenGateway(answers, options.environment);
     if ((options.steps ?? options.partSteps) === undefined) await withOutsideCommands(options,
       () => checkSetupPrerequisites(answers, options.platform, options.environment, signal, undefined, legacySetup),

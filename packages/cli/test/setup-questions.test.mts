@@ -1110,7 +1110,7 @@ await test("bootstrap choices are reused without repeating role, agent or gatewa
   assert.deepEqual([joined.nodeId, joined.agents, joined.destination], ["new-member", ["claude"], member.destination]);
   const input = scripted(["example.test", "browser", "uplink", "relay", "tester@example.test"]);
   const result = await askSetupQuestions(input.prompt, noPrint, "default", new AbortController().signal,
-    undefined, undefined, { role: "host", nodeId: "new-host", agents: ["claude", "codex"], gatewayKinds: ["codex"], modelGatewayMachine: "gateway" });
+    undefined, undefined, { role: "host", nodeId: "new-host", agents: ["claude", "codex"], gatewayKinds: ["codex"], modelGatewayMachine: "gateway" }, undefined, false, undefined, { hostMode: "local" });
   assert.deepEqual(input.questions, ["Your domain on Cloudflare?", "Browser hostname?", "Uplink hostname?", "Gateway relay hostname?", "Allowed sign-in email?"]);
   assert.equal(result.nodeId, "new-host");
   assert.deepEqual(result.agents, ["claude", "codex"]);

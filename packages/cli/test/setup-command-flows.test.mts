@@ -209,12 +209,23 @@ await test("confirmed local answers finish install and agents without Cloudflare
   }), 0, lines.join("\n"));
   assert.deepEqual(Object.keys((await readSetupParts({ environment, platform: process.platform })).parts), ["install", "agents"]);
   assert.deepEqual(await readSavedSetupAnswers(environment, process.platform), answers);
+  assert.match(await readFile(resolveSetupAnswersPath(environment), "utf8"), /"hostMode": "local"/u);
   assert.ok(observed.includes("host-install") && observed.includes("setup-mcp-codex"));
   assert.doesNotMatch(observed.join("\n"), /cloudflare|connect|host-reachability|permit/u);
   assert.deepEqual(browserCalls, []);
   for (const line of ["Run cairn open.", "A phone or a second computer needs a web address."]) assert.ok(lines.includes(line), lines.join("\n"));
   assert.equal(lines.filter(line => line.includes(`http://localhost:${port}/settings#`)).length, 2, lines.join("\n"));
   assert.doesNotMatch(lines.join("\n"), /--join/u);
+
+  const web = hostAnswers();
+  await writeFile(file, JSON.stringify({ confirmed: true, answers: { ...web, gatewayKinds: ["codex"],
+    destination: { ...web.destination, modelGatewayMachine: nodeId },
+    cloudflare: { ...web.cloudflare, relayHostname: `relay.${recorded.zone.name}` } } }));
+  afterSteps = () => assert.fail("Mode switch reached setup steps");
+  lines.length = 0;
+  assert.equal(await runSetupCommand(["--answers", file], { ...OFFLINE, environment: { ...environment, CAIRN_CHECKED_PREREQUISITES: undefined, SHELL: join(root, "missing-shell") },
+    platform: "darwin", repositoryRoot: root, print: line => lines.push(line) }), 1);
+  assert.match(lines.at(-1)!, /Host mode cannot change after installation/u);
 });
 
 for (const role of ["host", "member"] as const) for (const platform of ["darwin", "win32"] as const) {
@@ -238,6 +249,7 @@ for (const role of ["host", "member"] as const) for (const platform of ["darwin"
         const step = steps.find(step => step.id === "setup-answers")!, signal = new AbortController().signal, nativeContext = { ...setupContext, platform: process.platform };
         await step.action(nativeContext, {} as Parameters<typeof step.action>[1], signal);
         assert.deepEqual(await readSavedSetupAnswers(environment, process.platform), setupContext.answers);
+        assert.doesNotMatch(await readFile(resolveSetupAnswersPath(environment), "utf8"), /"hostMode"/u);
         await assert.rejects(access(setupSelectionPath(environment)), { code: "ENOENT" });
         await mkdir(setupSelectionPath(environment)); assert.equal((await step.check(nativeContext, signal)).state, "done-and-ours");
       };
@@ -739,7 +751,7 @@ await test("an update reuses the host and member answers and keeps the terminal 
   assert.ok(plain.questions.some(question => question.startsWith("Continue with host")));
 });
 
-await test("a host setup on a stopped host refuses before it changes a byte", async context => {
+await test("a host setup on a stopped host refuses before it changes a byte", context => withSharedPowerShell(async () => {
   const root = await adoptRoot(context, "setup-stopped-host-");
   const environment = { HOME: root };
   const saved = resolveSetupAnswersPath(environment), file = join(root, "answers.json");
@@ -755,9 +767,9 @@ await test("a host setup on a stopped host refuses before it changes a byte", as
     assert.match(lines.join("\n"), /^Stopped: other-node answers as host \(number 2\)\. .*; nothing was written$/u);
     assert.deepEqual(await treeBytes(root), before, command.join(" "));
   }
-});
+}));
 
-await test("setup refuses under its lock, before it changes a byte, while a move is open on this machine, host or member", async context => {
+await test("setup refuses under its lock, before it changes a byte, while a move is open on this machine, host or member", context => withSharedPowerShell(async () => {
   const root = await adoptRoot(context, "setup-during-move-");
   const environment = { HOME: root };
   const saved = resolveSetupAnswersPath(environment);
@@ -780,7 +792,7 @@ await test("setup refuses under its lock, before it changes a byte, while a move
       assert.deepEqual(await treeBytes(root), before, command.join(" "));
     }
   }
-});
+}));
 
 await test("an update asks again and saves answers when the original answers are unusable", { skip: process.platform === "win32" }, async context => {
   const root = await adoptRoot(context, "setup-update-fallback-");
