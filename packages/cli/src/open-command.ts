@@ -12,6 +12,7 @@ type Context = Readonly<{
   environment: NodeJS.ProcessEnv;
   /** Its own opener: it neither prints nor logs the address, which carries the code. */
   browser: DashboardBrowser;
+  openOnly?: boolean;
   signal: AbortSignal;
   print: (line: string) => void;
   warn: (line: string) => void;
@@ -41,6 +42,7 @@ async function open(context: Context, recovery: boolean): Promise<number> {
     return 1;
   }
   if (sidecar.access !== undefined) {
+    if (context.openOnly === true) return 1;
     context.print(tunnel.browserHostname === undefined ? "This install signs in through Cloudflare." : `Open https://${tunnel.browserHostname}`);
     return 0;
   }
@@ -75,6 +77,7 @@ async function open(context: Context, recovery: boolean): Promise<number> {
     context.print("Opened Cairn in your browser.");
     return 0;
   }
+  if (context.openOnly === true) return 1;
   context.print(`Open ${reply.origin} on this computer and enter the code within ${LOCAL_SIGN_IN_CODE_MS / 1_000} seconds.`);
   context.print(context.browser.highlight(reply.code));
   return 0;

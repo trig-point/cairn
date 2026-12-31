@@ -193,7 +193,6 @@ export async function checkSetupHostConfig(request: HostInstallRequest, context:
 type HostSetupContext = SetupDockerContext & Readonly<{
   deferLauncher?: boolean;
   herdrResume?: HerdrResumeIssue[];
-  onFirstPersonSetup?: NonNullable<HostInstallContext["onFirstPersonSetup"]>;
 }>;
 
 async function checkInstalledLauncher(services: Promise<SetupCheck>, { platform, environment, repositoryRoot, deferLauncher }: HostSetupContext, nodeId: string): Promise<SetupCheck> {
@@ -276,7 +275,6 @@ function localGatewayInstall({ adapter, signal }: ReturnType<typeof setupGateway
 function setupInstallContext(context: HostSetupContext, print: (line: string) => void, legacySetup?: LegacySetup): HostInstallContext {
   return { ...context, servicePrefix: HOST_INSTALL_SERVICE_PREFIX, runningNodeVersion: process.versions.node,
     progress: bindInstallProgress(), print, warn: print, host: { guidedSetup: true, deferLauncher: context.deferLauncher === true,
-      ...(context.onFirstPersonSetup === undefined ? {} : { onFirstPersonSetup: context.onFirstPersonSetup }),
       ...(legacySetup === undefined ? {} : { legacySetup }) } };
 }
 
