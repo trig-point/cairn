@@ -2304,7 +2304,7 @@ void test("historical minimax-m3.1-flash-gw verdicts still count while its setup
 
 /** A store with receipts, and one call of its tools by a computer. */
 function storeCalls(context: TestContext) {
-  const { options, open, sql } = fixture(context);
+  const { options, open, read, sql } = fixture(context);
   provisionReviewReceipts(options);
   const writer = open();
   let operation = 0;
@@ -2320,7 +2320,7 @@ function storeCalls(context: TestContext) {
       reader.close();
     }
   };
-  return { sql, writer, call };
+  return { sql, writer, call, read };
 }
 
 void test("read-only readiness replay keeps the round that was active at merge time", (context) => {
@@ -4140,7 +4140,7 @@ void test("the parser keeps a second reviewer optional when its effort changes",
   assert.ok(!result.fullMissing?.some((reason) => reason.includes("opus")));
 });
 
-void test("an added reviewer with an unknown company still casts its vote", () => {
+void test("an added reviewer with an unknown company still casts its vote", (context) => {
   const added = "review.gateway.high.unlisted-model-4";
   const at = "2026-12-28T00:00:00.000Z";
   const setup = [{ ...reported(at, sol, "sonnet", added), enabledOnly: true as const }];
@@ -4151,4 +4151,16 @@ void test("an added reviewer with an unknown company still casts its vote", () =
   const uncertain = [{ ...reported(at, sol, added), enabledOnly: true as const }];
   assert.equal(companiesNowOf(uncertain).state, "unknown");
   assert.equal(counted([countRun("r2", [[sol, "SHIP"], [added, "SHIP"]])], { setUp: uncertain }).result, "no-result");
+  const { call, read } = storeCalls(context);
+  const timed = { durationSource: "measured", timedOut: false };
+  assert.equal(call("review_run_record", panelRun({ seats: [
+    panelSeat(sol, "VERDICT: SHIP", { ...timed, askedModel: "gpt-6.2-sol" }),
+    panelSeat("sonnet", "VERDICT: SHIP", { ...timed, askedModel: "claude-sonnet-5-6" }),
+    panelSeat(added, "VERDICT: HOLD", { ...timed, askedModel: "unlisted-model-4" }),
+  ], setUp: setup[0]!.reviewers, enabledOnly: true })).status, "recorded");
+  const round = call("review_findings_record", { runId: "panel-run-1", findings: [] }) as Recorded;
+  assert.equal(round.status, "recorded");
+  const document = read().readAidbReviewDocument(round.roundKey!);
+  assert.ok(document);
+  assert.match(document.markdown, /## Counted reviewers[\s\S]*\| review\.gateway\.high\.unlisted-model-4 \| Unknown \|/u);
 });
