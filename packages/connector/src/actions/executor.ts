@@ -802,32 +802,38 @@ function idleComposerReading(kind: SupportedAgentKind, screen: string): string {
   switch (kind) {
     case "claude":
       return readIdleEmptyComposer(screen);
-    case "codex": {
-      const reading = retryScreenReading(kind, screen);
-      if (reading !== "ready") return reading;
-      const rows = stripVTControlCharacters(screen).split(/\r?\n/u).map(row => row.trimEnd());
-      const queue = rows.findLastIndex(row => CODEX_QUEUE_HEADING_PATTERN.test(row));
-      const prompt = rows.findLastIndex(row => row.startsWith("›"));
-      return queue >= 0 && rows.slice(queue + 1, prompt > queue ? prompt : rows.length)
-        .every(row => row === "" || /^\s|^─{10,}$/u.test(row)) ? "queued" : "ready";
-    }
-    case "gemini": {
-      const agy = parseAgyScreen(screen);
-      if (agy.kind === "blocked") return "menu";
-      if (agy.kind === "unclear") return "unconfirmed";
-      if (agy.footer.kind === "slash-menu") return "menu";
-      if (agy.kind === "draft") return "draft";
-      if (agy.activity.status === "unclear" || !agy.bordersEqual) return "unconfirmed";
-      if (agy.activity.hasQueuedRow || agy.footer.kind === "turn-queued") return "queued";
-      if (agy.activity.hasSpinner || agy.footer.kind === "turn-cancel" || agy.taskStrip.status === "running") return "busy";
-      return agy.footer.kind === "idle" && !agy.activity.hasTaskRow
-        && (agy.taskStrip.status === "none" || agy.taskStrip.status === "passive") ? "ready" : "unconfirmed";
-    }
+    case "codex":
+      return idleCodexComposerReading(screen);
+    case "gemini":
+      return idleGeminiComposerReading(screen);
     case "muse": {
       const state = readMuseScreen(screen);
       return state === "empty" ? "ready" : state === "working" ? "busy" : "unconfirmed";
     }
   }
+}
+
+function idleCodexComposerReading(screen: string): string {
+  const reading = retryScreenReading("codex", screen);
+  if (reading !== "ready") return reading;
+  const rows = stripVTControlCharacters(screen).split(/\r?\n/u).map(row => row.trimEnd());
+  const queue = rows.findLastIndex(row => CODEX_QUEUE_HEADING_PATTERN.test(row));
+  const prompt = rows.findLastIndex(row => /^ ?›/u.test(row));
+  return queue >= 0 && rows.slice(queue + 1, prompt > queue ? prompt : rows.length)
+    .every(row => row === "" || /^\s|^─{10,}$/u.test(row)) ? "queued" : "ready";
+}
+
+function idleGeminiComposerReading(screen: string): string {
+  const agy = parseAgyScreen(screen);
+  if (agy.kind === "blocked") return "menu";
+  if (agy.kind === "unclear") return "unconfirmed";
+  if (agy.footer.kind === "slash-menu") return "menu";
+  if (agy.kind === "draft") return "draft";
+  if (agy.activity.status === "unclear" || !agy.bordersEqual) return "unconfirmed";
+  if (agy.activity.hasQueuedRow || agy.footer.kind === "turn-queued") return "queued";
+  if (agy.activity.hasSpinner || agy.footer.kind === "turn-cancel" || agy.taskStrip.status === "running") return "busy";
+  const quietTasks = agy.taskStrip.status === "none" || agy.taskStrip.status === "passive";
+  return agy.footer.kind === "idle" && !agy.activity.hasTaskRow && quietTasks ? "ready" : "unconfirmed";
 }
 
 const RETRY_PROMPT_FIELDS: ReadonlySet<string> = new Set(["paneId", "text", "requireFailedTurn"]);

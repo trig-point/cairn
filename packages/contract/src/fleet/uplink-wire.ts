@@ -3550,13 +3550,18 @@ function parseCompactRequirement(value: unknown): Readonly<{ confirmed?: Readonl
   return { confirmed: { pressId: requiredString(confirmed, "pressId"), from: requiredNonNegativeInteger(confirmed, "from") } };
 }
 
-function parsePromptInputPayload(value: unknown): PromptInputActionPayload {
-  const payload = asRecord(value, "Uplink agent.prompt payload");
-  const idleComposer = idleComposerFlag(payload);
-  if (idleComposer.requireIdleComposer === true && (payload.delivery !== undefined || payload.attachments !== undefined
-    || payload.requireIdleEmpty !== undefined || payload.requireFailedTurn !== undefined || payload.firstClaudeBrief !== undefined)) {
+function promptIdleComposerFlag(payload: Record<string, unknown>): { requireIdleComposer?: true } {
+  const flag = idleComposerFlag(payload);
+  if (flag.requireIdleComposer === true && ["delivery", "attachments", "requireIdleEmpty", "requireFailedTurn", "firstClaudeBrief"]
+    .some(field => payload[field] !== undefined)) {
     throw new UplinkWireError("Uplink agent.prompt requireIdleComposer requires a plain prompt");
   }
+  return flag;
+}
+
+function parsePromptInputPayload(value: unknown): PromptInputActionPayload {
+  const payload = asRecord(value, "Uplink agent.prompt payload");
+  const idleComposer = promptIdleComposerFlag(payload);
   if (payload.composerGuard !== undefined && payload.composerGuard !== true) {
     throw new UplinkWireError("Uplink agent.prompt composerGuard must be true when present");
   }
