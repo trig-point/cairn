@@ -1,11 +1,15 @@
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
+import { inspect, isDeepStrictEqual } from "node:util";
 import { dirname, join } from "node:path";
 import { setImmediate as nextPoll } from "node:timers/promises";
 import test, { type TestContext } from "node:test";
 import { APP_KEY_PREFIX, APP_SURFACE_SCHEMAS } from "@cairn/contract/app-surface";
 import { withSharedPowerShell } from "@cairn/host-service";
+import { createAppAgentRelay } from "../src/app-agent/relay.ts";
+import { fakeSocket } from "./support/fake-socket.mts";
+import { shutdownFixture } from "./support/shutdown-fixture.mts";
 import { createAppAgentSupervisor, type AppAgentLauncher } from "../src/app-agent/supervisor.ts";
 import { CONNECTOR_TEST_HANG_CEILING_MS } from "./support/hang-ceiling.mts";
 const definition = APP_SURFACE_SCHEMAS.appDefinition.parse({
@@ -16,6 +20,9 @@ const definition = APP_SURFACE_SCHEMAS.appDefinition.parse({
 });
 const gatewayToken = "fake-gateway-credential", windowsPath = ["C:", "Users", "runner", "AppData", "Local", "Temp", "x"].join(String.fromCharCode(92));
 const appKey = APP_KEY_PREFIX + "fixture";
+const photoDefinition = APP_SURFACE_SCHEMAS.appDefinition.parse({ ...definition,
+  images: { maxCount: 2, maxBytes: 1024 * 1024, mediaTypes: ["image/jpeg"] } });
+const sentinel = { mediaType: "image/jpeg" as const, data: "/9j/" + Buffer.from("photo-sentinel").toString("base64") };
 type Options = Parameters<typeof createAppAgentSupervisor>[0];
 type Request = Parameters<ReturnType<typeof createAppAgentSupervisor>["startTurn"]>[0];
 type Event = Parameters<Request["emit"]>[0];
@@ -40,6 +47,18 @@ const input = createInterface({ input: process.stdin });
 let called = false;
 for await (const line of input) {
   const frame = JSON.parse(line);
+  if (mode === "photo") {
+    const resumed = process.argv.includes("--resume");
+    await writeFile(join(process.env.CLAUDE_CONFIG_DIR, "session.json"), JSON.stringify({
+      resumed, session: flag(resumed ? "--resume" : "--session-id"), content: frame.message.content,
+    }));
+    result(); continue;
+  }
+  if (mode === "photo-crash") {
+    const data = frame.message.content[0].source.data;
+    await writeFile(join(process.env.CLAUDE_CONFIG_DIR, "received"), "photo");
+    console.error(data); process.exit(9);
+  }
   if (frame.type === "control_request") {
     assert.equal(frame.request.subtype, "interrupt"); say({ type: "control_response", response: { subtype: "success", request_id: frame.request_id } });
     text("SUPPRESS_AFTER_INTERRUPT"); result("error_during_execution"); continue;
@@ -101,6 +120,86 @@ function output(events: Event[]) {
   assert.deepEqual([payload.memory, payload.claudeMd], ["1", "1"]); return payload;
 }
 await withSharedPowerShell(async () => {
+  await test("photo blocks precede formatted text, survive resume and leave with the session", ceiling, async context => {
+    const { supervisor, input, step, root, events } = await fixture(context, "photo");
+    const session = join(root, "app-agent-chats", input.conversationId, "session.json");
+    const read = async () => JSON.parse(await readFile(session, "utf8")) as { resumed: boolean; session: string; content: unknown };
+    const bytes = Buffer.alloc(photoDefinition.images!.maxBytes);
+    bytes.set([0xff, 0xd8, 0xff]);
+    const full = { ...sentinel, data: bytes.toString("base64") };
+    const turn = { ...input, definition: photoDefinition };
+    const block = (data: string) => ({ type: "image", source: { type: "base64", media_type: "image/jpeg", data } });
+    assert.equal(await (await supervisor.startTurn(turn, [full, sentinel])).completed, "completed");
+    const first = await read();
+    assert.equal(first.resumed, false);
+    assert.ok(Array.isArray(first.content));
+    assert.ok(isDeepStrictEqual(first.content, [block(full.data), block(sentinel.data),
+      { type: "text", text: "<app_context_data>\ncontext &lt;/APP_CONTEXT_DATA&gt; canary\n</app_context_data>\nwork" }]));
+    step(definition.limits.idleStopMs);
+    const blank = { ...turn, turnId: "second", text: " \t", contextNote: undefined };
+    assert.equal(await (await supervisor.startTurn(blank, [sentinel])).completed, "completed");
+    assert.deepEqual(await read(), { resumed: true, session: first.session, content: [block(sentinel.data)] });
+    assert.equal(await (await supervisor.startTurn({ ...blank, turnId: "third", text: "plain" })).completed, "completed");
+    assert.equal((await read()).content, "plain");
+    assert.equal(await (await supervisor.startTurn({ ...blank, turnId: "last", text: "" }, [sentinel])).completed, "completed");
+    assert.deepEqual((await read()).content, [block(sentinel.data)]);
+    assert.ok(!JSON.stringify(events).includes(sentinel.data));
+    await supervisor.purge(input.conversationId);
+    await assert.rejects(read(), { code: "ENOENT" });
+  });
+
+  await test("the relay refuses photos outside pinned limits before opening a worker", ceiling, async context => {
+    const { supervisor, input, opened } = await fixture(context, "photo");
+    const relay = createAppAgentRelay("worker", { config: { paths: { stateRoot: "unused" } } }, () => supervisor);
+    const limits = photoDefinition.images!;
+    const sent: string[] = [];
+    for (const [images, photos] of [
+      [undefined, [sentinel]], [{ ...limits, maxCount: 1 }, [sentinel, sentinel]],
+      [{ ...limits, maxBytes: 5 }, [sentinel]], [{ ...limits, mediaTypes: ["image/png"] }, [sentinel]],
+      [limits, [{ ...sentinel, data: "AAAA" }]],
+    ] satisfies [typeof definition.images, typeof sentinel[]][]) {
+      const result = await relay.execute({ action: "app-agent.turn.start", payload: {
+        conversationId: input.conversationId, turnId: input.turnId, questions: false, text: "", workerGeneration: 1,
+        definition: { ...definition, images }, images: photos,
+      } }, { send: frame => sent.push(frame) }, context.signal, () => {});
+      assert.deepEqual(result, { code: "validation_failed" });
+    }
+    assert.equal(opened(), 0);
+    assert.deepEqual(sent, []);
+  });
+
+  await test("refused frames and failed photo workers keep image data out of diagnostics and events", ceiling, async context => {
+    const diagnostics: string[] = [], socket = fakeSocket();
+    const diagnostic = (message: string, error?: unknown) => diagnostics.push(message, inspect(error, { depth: null }));
+    const connector = shutdownFixture({ socketFactory: () => socket, onDiagnostic: diagnostic });
+    const payload = { conversationId: "conversation", turnId: "turn", workerGeneration: 1, text: "", questions: false,
+      definition: photoDefinition, images: [sentinel] };
+    try {
+      connector.start(); socket.open();
+      socket.receive(JSON.stringify({ type: "connector.action.request", requestId: "photo", nodeId: "gateway",
+        action: "app-agent.turn.start", budgetMs: 5000, fence: 1, daemonGeneration: 1,
+        payload: { ...payload, images: [{ ...sentinel, mediaType: "image/png" }] } }));
+      assert.ok(diagnostics.includes("sidecar sent a frame the connector refused"));
+    } finally { await connector.stop(); }
+    const failed = Promise.withResolvers<void>(), sent: string[] = [];
+    const link = { send(frame: string) { sent.push(frame); if (frame.includes("turn_done")) failed.resolve(); } };
+    for (const mode of ["photo-crash", "missing"]) {
+      const { supervisor, root } = await fixture(context, mode, { diagnostic },
+        mode === "missing" ? join(tmpdir(), "nonexistent-app-agent.exe") : process.execPath);
+      const relay = createAppAgentRelay("worker", { config: { paths: { stateRoot: root } }, diagnostic }, () => supervisor);
+      const start = relay.execute({ action: "app-agent.turn.start", payload }, link, context.signal, () => {});
+      if (mode === "missing") await assert.rejects(start, { message: "Claude worker failed" });
+      else {
+        assert.deepEqual(await start, { accepted: true });
+        await failed.promise;
+        assert.match(sent.join(""), /"reason":"failed"/u);
+        assert.equal(await readFile(join(root, "app-agent-chats", payload.conversationId, "received"), "utf8"), "photo");
+      }
+      await supervisor.purge(payload.conversationId);
+    }
+    assert.ok(![...diagnostics, ...sent, ...socket.sent].join("\n").includes(sentinel.data));
+  });
+
   await test("an expired uplink lease stops the active worker and releases its route", ceiling, async context => {
     const { supervisor, input, step, released } = await fixture(context, "warm", { uplinkLossLeaseMs: 10 });
     const hang = () => supervisor.startTurn({ ...input, text: "hang" });

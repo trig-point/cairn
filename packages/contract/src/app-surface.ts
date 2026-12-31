@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { inspectEncodedPromptImage, maxEncodedLength } from "./prompt-attachments.ts";
+export { inspectEncodedPromptImage };
 
 export const APP_KEY_PREFIX = "hwapp_v1_";
 export const APP_SURFACE_CONTRACT_VERSION = "1";
