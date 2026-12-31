@@ -51,7 +51,7 @@ type Unavailable = Extract<KeelNote, { code: "keel-check-unavailable" }>;
 export function membersOutsidePlan(tasks: readonly ResolvedTask[], present: readonly Present[], namedElsewhere?: () => ReadonlySet<IssueKey> | undefined, onBlocker?: (member: Present) => void): Present[] {
   const covered = new Set(tasks.flatMap(({ issue }) => issue === null ? [] : [refKey(issue)]));
   const byRef = new Map(present.map((member) => [refKey(member.issueRef), member]));
-  const pending = [...covered];
+  const pending = [...covered].filter((key) => { const member = byRef.get(key); return member !== undefined && isOpen(member.category); });
   for (let index = 0; index < pending.length; index += 1) {
     const member = byRef.get(pending[index]!);
     for (const blocker of member?.blockedBy ?? []) {

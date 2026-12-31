@@ -808,7 +808,7 @@ void test("CAI-6116: the page lists open and triage members outside the keel, le
   assert.deepEqual(mapped(detail(buildTrackedWorkPage(outsideKeelInput))).outside, ["CAI-7", "CAI-11"]);
 });
 
-const driftCases: readonly (readonly [string, readonly Member[], readonly string[]])[] = [
+const driftCases: readonly (readonly [string, readonly Member[], readonly string[], (readonly Member[])?])[] = [
   ["an unplanned backlog ticket", [member("IDEA-1", "todo"), member("IDEA-2", "backlog")], []],
   ["a planned backlog ticket", [member("IDEA-1", "backlog")], []],
   ["a direct blocker", [member("IDEA-1", "todo", [blockedByLink("IDEA-2")]), member("IDEA-2", "todo")], []],
@@ -816,11 +816,15 @@ const driftCases: readonly (readonly [string, readonly Member[], readonly string
   ["a cycle of blockers", [member("IDEA-1", "todo", [blockedByLink("IDEA-2")]), member("IDEA-2", "todo", [blockedByLink("IDEA-3")]), member("IDEA-3", "doing", [blockedByLink("IDEA-2")])], []],
   ["a cycle unrelated to the plan", [member("IDEA-1", "todo"), member("IDEA-2", "todo", [blockedByLink("IDEA-3")]), member("IDEA-3", "doing", [blockedByLink("IDEA-2")])], ["IDEA-2", "IDEA-3"]],
   ["a closed ticket in the blocker chain", [member("IDEA-1", "todo", [blockedByLink("IDEA-2")]), member("IDEA-2", "done", [blockedByLink("IDEA-3")]), member("IDEA-3", "todo")], ["IDEA-3"]],
+  ["a blocker of a finished planned ticket", [member("IDEA-1", "done", [blockedByLink("IDEA-2")]), member("IDEA-2", "todo")], ["IDEA-2"]],
+  ["a blocker of a canceled planned ticket", [member("IDEA-1", "dropped", [blockedByLink("IDEA-2")]), member("IDEA-2", "todo")], ["IDEA-2"]],
+  ["a blocker chain through another project", [member("IDEA-1", "todo", [blockedByLink("IDEA-2")]), member("IDEA-3", "todo")], ["IDEA-3"], [member("IDEA-2", "todo", [blockedByLink("IDEA-3")])]],
   ["an unrelated todo ticket", [member("IDEA-1", "todo"), member("IDEA-2", "todo")], ["IDEA-2"]],
 ];
-for (const [description, members, expected] of driftCases) {
+for (const [description, members, expected, otherMembers] of driftCases) {
   void test(`drift notes and the page agree for ${description}`, () => {
-    const input = crossInput([{ item: keeled, evidence: { ...evidence(members), keel: planOf(["1.1", "IDEA-1"]) } }]);
+    const input = crossInput([{ item: keeled, evidence: { ...evidence(members), keel: planOf(["1.1", "IDEA-1"]) } },
+      ...(otherMembers === undefined ? [] : [projectHolding("other", otherMembers)])]);
     const full = detail(buildTrackedWorkPage(input));
     const summary = pickedSummary(input);
     assert.deepEqual(full.members?.map(({ identifier }) => identifier), members.map(({ identifier }) => identifier));
