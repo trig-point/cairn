@@ -725,13 +725,16 @@ void test("the lane turn checkpoint sits beside the fleet state, and a machine r
     });
     await first.close();
     const path = `${world.statePath}.turn-completions.sqlite`;
-    const seed = new TurnCheckpointStore({ path });
-    const agent = { key: JSON.stringify(["session", "session-lane"]), completionSeq: 10, stateSeq: 11, sawWorking: true };
-    // machine-c was never in the fleet, like a machine whose delete failed before the sidecar restarted.
-    for (const nodeId of [world.rowA.nodeId, world.rowB.nodeId, "machine-c"]) {
-      assert.equal(seed.write([{ nodeId, machine: { mode: "sequence", highWater: 11, lastSeenMs: Date.now() }, upserts: [agent], deletes: [], replace: false }]), "written");
-    }
-    seed.close();
+    const seed = new TurnCheckpointStore({ path, onDiagnostic: (message, error) => world.diagnostics.push(`${message}: ${String(error)}`) });
+    const completionIdentity = { generation: 0, sequence: 10 };
+    const agent = { key: JSON.stringify(["session", "session-lane"]), completionSeq: 10, stateSeq: 11, sawWorking: true, completionIdentity };
+    const machine = { mode: "sequence", highWater: 11, lastSeenMs: Date.now(), generation: completionIdentity.generation } as const;
+    try {
+      // machine-c was never in the fleet, like a machine whose delete failed before the sidecar restarted.
+      for (const nodeId of [world.rowA.nodeId, world.rowB.nodeId, "machine-c"]) {
+        assert.equal(seed.write([{ nodeId, machine, upserts: [agent], deletes: [], replace: false }]), "written", world.diagnostics.join("\n"));
+      }
+    } finally { seed.close(); }
 
     const afterRemovalWhileDown = await composeSidecar(world, world.configWith([world.rowA]), {
       onDiagnostic: (message) => world.diagnostics.push(message),

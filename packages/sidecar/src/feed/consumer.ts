@@ -53,7 +53,7 @@ import {
 import type { LaunchRecordStore } from "./launch-records.ts";
 import type { TurnCheckpointStore } from "./turn-checkpoint.ts";
 import type { TicketStamps } from "../tracked-work-review-stamp.ts";
-import { agentKey, turnKey, TurnCompletions, type AuthoritativeListListener, type TurnRow } from "./turn-completions.ts";
+import { agentKey, turnKey, TurnCompletions, type AuthoritativeListListener, type ListedTurn, type TurnRow } from "./turn-completions.ts";
 import { inventoryIsFresh, type InventoryActivity, type LaneCountInventory, type OccupancyInventory } from "./lane-counts.ts";
 import {
   QUESTION_DISCOVERY_SCHEDULE_MS,
@@ -1710,7 +1710,8 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     // Every raw row counts toward the high-water, including rows with no roster record.
     const highestSeq = snapshots.flatMap(({ state_change_seq: state, completion_seq: done }) => [state, done])
       .reduce<number | undefined>((max, value) => value === undefined || (max !== undefined && max >= value) ? max : value, undefined);
-    const { completed, recovered } = this.turns.list(machine.source.nodeId, machine.generation, rows, complete, { highestSeq, subscribed: this.listListeners.size > 0 });
+    const { completed, recovered, identities } = this.turns.list(machine.source.nodeId, machine.generation, rows, complete,
+      { highestSeq, subscribed: this.listListeners.size > 0 });
     for (const { snapshot, key } of listed) {
       if (!completed.has(key) || agentKindForSnapshot(snapshot) !== "gemini" || this.questionState === undefined) continue;
       const pane = machine.questionPanes.get(snapshot.pane_id);
@@ -1721,9 +1722,10 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
         this.issueQuestionRead(machine, pane);
       } else pane.finishReadGeneration = pane.issueGeneration;
     }
-    const turns = listed.flatMap(({ record: { message }, snapshot, key }) => message === undefined ? [] : [{
+    const turns = listed.flatMap<ListedTurn>(({ record: { message }, snapshot, key }) => message === undefined ? [] : [{
       lane: { occurrenceId: message.occurrenceId, sessionId: message.sessionId, name: message.name, agentName: message.agentName,
-        role: message.role, parentRef: message.parentRef },
+        role: message.role, parentRef: message.parentRef, cairnAgentId: message.cairnAgentId, cairnAgentIdStatus: message.cairnAgentIdStatus },
+      cairnAgentId: message.cairnAgentId, cairnAgentIdStatus: message.cairnAgentIdStatus, completionIdentity: identities.get(key),
       terminalId: snapshot.terminal_id, status: snapshot.agent_status, sessionStatus: snapshot.claude_session_status, completed: completed.has(key), recovered: recovered.has(key),
       geminiScreen: agentKindForSnapshot(snapshot) === "gemini" && this.questionState !== undefined
         && machine.questionPanes.get(snapshot.pane_id)?.waiting === true
