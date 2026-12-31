@@ -40,7 +40,7 @@
       "name": "Agent CLIs",
       "technology": "Claude Code, Codex, Gemini, Muse",
       "description": "The coding agents themselves, each in a herdr pane, on its own login or the gateway.",
-      "details": "Cairn starts Claude Code, Codex, Gemini and Muse as ordinary programs inside herdr panes. When it starts one, the connector adds the model and effort flags, spelled the way each CLI expects. cairn setup registers the Cairn MCP server in Claude Code's, Codex's and Gemini's own config, and the connector also passes it to each Codex lane as launch flags. Muse, and any CLI whose gateway is set up, runs through the gateway; the rest use the machine's CLI login. For the chat view the connector reads Codex threads through codex app-server, and the review panel starts its seats as CLI processes.",
+      "details": "Cairn starts Claude Code, Codex, Gemini and Muse in herdr panes. When it starts one, the connector adds the model and effort flags, spelled the way each CLI expects. cairn setup registers the Cairn MCP server in Claude Code's, Codex's and Gemini's own config, and the connector also passes it to each Codex lane as launch flags. Muse, and any CLI whose gateway is set up, runs through the gateway; the rest use the machine's CLI login. For the chat view the connector reads Codex threads through codex app-server, and the review panel and the host ticket reader start local review seats.",
       "parent": null,
       "pointers": [
         {
@@ -469,7 +469,7 @@
       "name": "Fleet state",
       "technology": "Files and SQLite on the host",
       "description": "Fleet and work records, inboxes, terminals, chat and answer images, repositories, and rulings with their check results.",
-      "details": "Host identity and stops, move journals and host-move-view.json, registry and revocations, tracked work, lanes and roster agents, asks and output, design decisions, open PRs and readiness answers, lifted stops, rulings and receipt checks, director inbox, reset news, agent messages and senders, workflow changes and presses, Compact presses, API error retries, sessions, turns and terminals, repos and maps, builds and reports, chat and answer images, Mac Keychain vaults, and host-scoped device keys, history, latch and recovery permit. host-state-list.ts lists these files and folders.",
+      "details": "Host identity and stops, move journals and host-move-view.json, registry and revocations, tracked work, lanes and roster agents, asks and output, design decisions and cached readings, open PRs and readiness answers, lifted stops, rulings and receipt checks, director inbox, reset news, agent messages and senders, workflow changes and presses, Compact presses, API error retries, sessions, turns and terminals, repos and maps, builds and reports, chat and answer images, Mac Keychain vaults, and host device keys, history, latch and recovery permit. host-state-list.ts lists these files and folders.",
       "parent": "cairn",
       "pointers": [
         {
@@ -838,9 +838,13 @@
       "name": "Tracked work",
       "technology": "TypeScript, webhook listener",
       "description": "Builds the Tracked Work page from Linear and GitHub reads and webhooks.",
-      "details": "Reads Linear projects, plan tickets, approach requirements and initiatives. Follows renamed repositories. Stores PR bases, reviews, review tokens, merges, checks and ready waits. Batches review reads and refreshes kept readiness answers for covered repositories. Receives build tokens. Loopback webhooks refresh tracked work. Settings manages connections. Directors register projects and initiatives and set orchestrators and board settings. Stores next steps, PR agents, end reasons, ready order and commits. Notifies orchestrators and marks lanes in review or finished.",
+      "details": "Reads Linear projects, plan tickets, approach requirements and initiatives. Follows renamed repositories. Stores PR bases, reviews, review tokens, merges, checks and ready waits. Batches review reads, refreshes readiness answers and checks tickets against design decisions with local review seats and receives build tokens. Loopback webhooks refresh tracked work. Settings manages connections. Directors register projects and initiatives and set orchestrators and board settings. Stores next steps, PR agents, end reasons, ready order and commits. Notifies orchestrators and marks lane progress.",
       "parent": "sidecar",
       "pointers": [
+        {
+          "path": "packages/sidecar/src/design-decision-compliance.ts",
+          "symbol": "export function designDecisionCompliance("
+        },
         {
           "path": "packages/sidecar/src/tracked-work-refresh.ts",
           "symbol": "export class TrackedWorkRefresher {"

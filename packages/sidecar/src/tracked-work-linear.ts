@@ -86,8 +86,9 @@ const TEAM_KEYS_QUERY = `query WorkspaceTeams($first: Int!, $after: String) {
 const ticketQuery = (extra: string) => `query TicketByKey($id: String!) {
   issue(id: $id) { identifier previousIdentifiers title updatedAt trashed state { name type } project { id slugId name externalLinks(first: ${MAX_PAGE_SIZE}) { nodes { label url } } }${extra} } }`;
 const TICKET_QUERY = ticketQuery("");
+const TICKET_TEXT_QUERY = ticketQuery(" id description");
 /** For the start check only: the ticket lookup asks Linear for no description. */
-const TICKET_START_QUERY = ticketQuery(` description inverseRelations(first: ${MAY_START_MAX_BLOCKERS}) { ${RELATION_PAGE} }`);
+const TICKET_START_QUERY = ticketQuery(` id description inverseRelations(first: ${MAY_START_MAX_BLOCKERS}) { ${RELATION_PAGE} }`);
 const WEBHOOK_QUERY = "query WebhookState($id: String!) { webhook(id: $id) { enabled archivedAt } }";
 const CLASS_LABELS_QUERY = `query ClassLabels($names: [String!]!, $after: String) {
   issueLabels(first: ${MAX_PAGE_SIZE}, after: $after, includeArchived: true, filter: { name: { in: $names } }) { nodes { id name } ${PAGE_INFO} } }`;
@@ -106,7 +107,7 @@ const DETAIL_BATCH_SHAPE: BatchShape = { name: "IssueDetails", fields: DETAIL_FI
 const BLOCKER_BATCH_SHAPE: BatchShape = { name: "IssueBlockerPages", fields: `description inverseRelations(first: 20) { ${RELATION_PAGE} }`, variables: "", size: LIGHT_BATCH };
 const PLACEMENT_BATCH_SHAPE: BatchShape = { name: "IssuePlacements", fields: "trashed project { id }", variables: "", size: LIGHT_BATCH };
 const LINK_BATCH_SHAPE: BatchShape = { name: "IssueLinks", fields: LINK_FIELDS, variables: "$first: Int!", size: LIGHT_BATCH };
-const TICKET_BATCH_SHAPE: BatchShape = { name: "IssueTickets", fields: `id identifier url trashed description state { name type } inverseRelations(first: 20) { ${RELATION_PAGE} }`, variables: "", size: LIGHT_BATCH };
+const TICKET_BATCH_SHAPE: BatchShape = { name: "IssueTickets", fields: `id identifier url updatedAt trashed description state { name type } inverseRelations(first: 20) { ${RELATION_PAGE} }`, variables: "", size: LIGHT_BATCH };
 const DESCRIPTION_BATCH_SHAPE: BatchShape = { name: "IssueDescriptions", fields: "description", variables: "", size: DETAIL_BATCH };
 const PROJECT_LINK_BATCH_SHAPE: BatchShape = { name: "ProjectLinks", fields: `externalLinks(first: ${MAX_PAGE_SIZE}) { nodes { label url } }`, variables: "", size: DETAIL_BATCH, entity: "Project" };
 const COMMENT_BATCH_SHAPE: BatchShape = { name: "IssueCommentPages", fields: `comments(first: 50) { ${COMMENT_PAGE} }`, variables: "", size: DETAIL_BATCH };
@@ -202,6 +203,7 @@ function outsideTicket(reply: Fields, issueId: string, blockedBy: readonly Outsi
     key: text(reply.identifier),
     url: text(reply.url),
     statusName: text(state.name),
+    ...(typeof reply.updatedAt === "string" ? { updatedAt: reply.updatedAt } : {}),
     category: categoryOf(state.type),
     blockedBy,
     descriptionWait: parseDescriptionWait(descriptionText(reply.description)),
@@ -550,12 +552,12 @@ export class LinearDriver implements TrackerDriver {
   }
 
   /** One ticket by its key, never from the share of the hour kept for follow-up reads. */
-  async readTicket(key: string, signal: AbortSignal, withStart = false): Promise<TicketRead> {
+  async readTicket(key: string, signal: AbortSignal, withStart: boolean | "text" = false): Promise<TicketRead> {
     let opened: Session | undefined;
     try {
       const session: Session = { token: await this.#token(), signal, requests: 0, sent: 0, replied: 0, budget: 1, points: 0, uncounted: false, refusal: null, keepReserve: true };
       opened = session;
-      const issue = single(await this.#post(session, withStart ? TICKET_START_QUERY : TICKET_QUERY, { id: key }), "issue", "Issue");
+      const issue = single(await this.#post(session, withStart === true ? TICKET_START_QUERY : withStart === "text" ? TICKET_TEXT_QUERY : TICKET_QUERY, { id: key }), "issue", "Issue");
       if (issue === MISSING || issue.trashed === true) return { kind: "not-found" };
       const state = fields(issue.state);
       const project = issue.project == null ? null : fields(issue.project);
@@ -563,7 +565,9 @@ export class LinearDriver implements TrackerDriver {
       return { kind: "read", ticket: {
         key: text(issue.identifier), title: text(issue.title), status: { name: text(state.name), category: categoryOf(state.type) },
         project: project === null ? null : text(project.name), updatedAt: text(issue.updatedAt),
-      }, earlierKeys: issue.previousIdentifiers.map(text), project: project === null ? null : { id: text(project.id), slugId: text(project.slugId), link: keelFieldsOfLinks(project.externalLinks) }, ...withStart ? { start: this.#ticketStart(issue) } : {} };
+      }, earlierKeys: issue.previousIdentifiers.map(text), project: project === null ? null : { id: text(project.id), slugId: text(project.slugId), link: keelFieldsOfLinks(project.externalLinks) }, ...withStart === true ? { start: this.#ticketStart(issue) } : {},
+        ...withStart && typeof issue.id === "string" && issue.id !== "" ? { issueId: issue.id } : {},
+        ...withStart && issue.description !== undefined ? { description: descriptionText(issue.description) } : {} };
     } catch (error) {
       const reason = signal.aborted ? "aborted" : error instanceof ReadFailure ? error.reason : "read-error";
       // The session latches every quota, points and rate-limit refusal.

@@ -1,3 +1,4 @@
+import type { designDecisionCompliance } from "./design-decision-compliance.ts";
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import type { CairnConfig } from "@cairn/contract/config";
 import { describeLockRefusal, tryTakeRunLock } from "@cairn/host-service";
@@ -15,7 +16,7 @@ import { createStartReasons, linkedPullsBefore } from "./tracked-work-judge-star
 import { createReadPullNow, type FreshPullReading } from "./tracked-work-read-pull.ts";
 import type { LiftedStopStore } from "./lifted-stops.ts";
 import { createMayStart } from "./tracked-work-may-start.ts";
-import { chooseTicketConnection, createTicketLookUp, ticketsUnavailable, type LookUpTicket, type TicketRead } from "./linear-ticket-lookup.ts";
+import { readsTickets, chooseTicketConnection, createTicketLookUp, ticketsUnavailable, type LookUpTicket, type TicketRead } from "./linear-ticket-lookup.ts";
 import { TrackerDriverRegistry, TrackerReadRefusal, type LinkReads, type MembershipBaseline, type MembershipRead, type ReadCost, type TrackerDriver } from "./tracked-work-drivers.ts";
 import { FollowUpLedger, MEMBERSHIP_RETRYABLE, retryable } from "./tracked-work-follow-ups.ts";
 import type { AccessDecision, GitHubMergeReader, MergeReads } from "./tracked-work-github.ts";
@@ -54,6 +55,7 @@ export type MergePhase = Pick<GitHubMergeReader, "readMerges" | "readPrStatuses"
 
 export type TrackedWorkRefresherOptions = Readonly<{
   store: TrackedWorkStore;
+  decisionCompliance?: ReturnType<typeof designDecisionCompliance> | undefined;
   registry: TrackerDriverRegistry;
   /** Each configured connection's policy; an item on any other connection is never evaluated for follow-ups. */
   policies: ReadonlyMap<string, ConnectionPolicy>;
@@ -167,6 +169,7 @@ export class TrackedWorkRefresher {
   /** Connections held by a Settings replace or remove while their old driver's reads end. */
   readonly #held = new Set<string>();
   readonly #discover: () => void;
+  readonly #decisionCompliance: TrackedWorkRefresherOptions["decisionCompliance"];
   readonly #ledger = new FollowUpLedger();
   readonly #plans = new Map<string, readonly FollowUp[]>();
   /** Merge reads that sent nothing and wrote nothing, not asked again until the item's next tick. */
@@ -219,6 +222,7 @@ export class TrackedWorkRefresher {
 
   constructor(options: TrackedWorkRefresherOptions) {
     this.#store = options.store;
+    this.#decisionCompliance = options.decisionCompliance;
     this.#registry = options.registry;
     this.#policies = options.policies;
     this.#quota = options.quota;
@@ -524,6 +528,7 @@ export class TrackedWorkRefresher {
       for (const connectionId of connectionIds) this.#passing.delete(connectionId);
       for (const close of rounds) close();
     }
+    this.#warmDecisionReadings();
     await this.#dispatchDue();
   }
 
@@ -605,7 +610,7 @@ export class TrackedWorkRefresher {
     });
   }
 
-  /** Local reads only: a tick found overdue starts through `#poll`, and every other idle connection's items are evaluated. */
+  /** A tick found overdue starts through `#poll`, and every other idle connection's items are evaluated. */
   async #sweep(): Promise<void> {
     if (this.#shutdown.signal.aborted) return;
     const now = this.#now().getTime();
@@ -617,8 +622,35 @@ export class TrackedWorkRefresher {
       const { connectionId } = item.projectRef;
       if (!overdue.has(connectionId) && !this.#passing.has(connectionId)) this.#evaluate(item.itemId);
     }
+    this.#warmDecisionReadings();
     await this.#sendNotices();
     await this.#dispatchDue();
+  }
+
+  #warmDecisionReadings(): void {
+    if (!this.#decisionCompliance || this.#shutdown.signal.aborted) return;
+    const ready = this.readyTickets();
+    const items = this.#store.listItems();
+    const available = (id: string) => !this.#held.has(id) && !this.#passing.has(id);
+    const members = items.filter(({ projectRef }) => available(projectRef.connectionId)).flatMap(({ projectRef }) =>
+      presentMembers(this.#store.readObservation(projectRef, { role: "membership" }))
+        .filter(({ issueRef, category }) => category === "started" || ready.has(refKey(issueRef)))
+        .map(({ issueRef, sourceChangedAt }) => ({ issueRef, updatedAt: sourceChangedAt })));
+    const outside = this.#registry.connections().flatMap(([connectionId]) => available(connectionId)
+      ? [...this.#store.outsideTickets(connectionId).values()].flatMap(({ answer }) => answer?.ticket?.updatedAt === undefined ? [] : [{
+        issueRef: { connectionId, externalId: answer.ticket.issueId }, updatedAt: answer.ticket.updatedAt,
+      }]) : []);
+    const candidates = new Map([...outside, ...members].map(({ issueRef, updatedAt }) =>
+      [refKey(issueRef), { connectionId: issueRef.connectionId, issueId: issueRef.externalId, updatedAt }]));
+    const signal = this.#shutdown.signal;
+    this.#spawn(this.#decisionCompliance.preRead([...candidates.values()], async ({ connectionId, issueId }) => {
+      const driver = this.#driverOf(connectionId);
+      if (!available(connectionId) || driver === undefined || !readsTickets(driver)) return undefined;
+      const result = await driver.readTicket(issueId, signal, "text");
+      return result.kind === "read" && result.issueId === issueId && driver === this.#driverOf(connectionId) && !this.#held.has(connectionId)
+        ? { connectionId, issueId, title: result.ticket.title, updatedAt: result.ticket.updatedAt, description: result.description }
+        : undefined;
+    }, signal));
   }
 
   /** One round of notices over all projects; only a sweep starts it. */
@@ -1802,6 +1834,7 @@ const LINEAR_WORKSPACE_URL = /^https:\/\/linear\.app\/([^/]+)\//u;
  * `stop` hides the store from the routes, stops webhooks and the refresher, then closes the store and drops the hold.
  */
 export async function startTrackedWork(options: Readonly<{
+  decisionCompliance?: TrackedWorkRefresherOptions["decisionCompliance"];
   lifts?: Pick<LiftedStopStore, "list"> | undefined;
   onPullReading?: ((repository: string, number: number, reading: FreshPullReading) => void) | undefined;
   config: CairnConfig;
@@ -1908,7 +1941,7 @@ export async function startTrackedWork(options: Readonly<{
     vault: options.linearWebhookVault, retryMs: DISCOVERY_RETRY_MS, schedule, diagnostics,
     onLoaded: () => { for (const [connectionId] of snapshot.registry.connections()) refresher?.readWebhook(connectionId); },
   }, snapshot);
-  const refresher = store === undefined ? undefined : new TrackedWorkRefresher({ store, registry: snapshot.registry, policies: snapshot.policies, quota, diagnostics,
+  const refresher = store === undefined ? undefined : new TrackedWorkRefresher({ store, decisionCompliance: options.decisionCompliance, registry: snapshot.registry, policies: snapshot.policies, quota, diagnostics,
     schedule, awaitingConnections: !settled, discover, ...(merges === undefined ? {} : { merges }), notices, waits, teamKeys, webhooks, ticketReads, onKeelSource: options.onKeelSource, onReviewsStored: options.onReviewsStored, readReviewHistory: options.readReviewHistory, buildTokens: options.buildTokens, board: boardPassesFor(store, options.board, teamKeys, diagnostics) });
   const stopLaneLists = options.keelNotices?.onLaneList?.(() => refresher?.lanesListed());
   void refresher?.start();

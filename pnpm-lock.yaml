@@ -677,6 +677,9 @@ importers:
       '@cairn/corpus-core':
         specifier: workspace:*
         version: link:../corpus-core
+      '@cairn/critic-harness':
+        specifier: workspace:*
+        version: link:../critic-harness
       '@cairn/fleet-settings':
         specifier: workspace:*
         version: link:../fleet-settings

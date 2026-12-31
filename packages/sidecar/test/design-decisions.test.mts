@@ -547,6 +547,7 @@ for (const typed of ["Call Muse directly, from now on", ""]) {
     assert.ok((await question(askId)).decisionOutcome!.includes(entry!.id));
     const inForce = readDesignDecisionsInForce(database, () => undefined);
     assert.deepEqual(inForce.kind === "read" && inForce.decisions.map(({ entry }) => entry.id), [entry!.id]);
+    assert.equal(inForce.kind === "read" && inForce.decisions[0]?.replacement, typed === "" ? TRIED.instead : undefined);
     assert.deepEqual((await summaries(browser)).map((row) => [row.id, row.ended?.replacedBy]), [[entry!.id, undefined], [id, entry!.id]]);
     const again = await ask({ ...NO_RECEIPT, words: typed || "Change it", ask: askId }, "same");
     assert.equal(again.decision.id, entry!.id);

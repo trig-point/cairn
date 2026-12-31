@@ -54,6 +54,9 @@ import { createRulingWorkClosed, operatorRulingDisposition } from "./operator-ru
 import { ResetNews, type ResetAccountSample } from "./reset-news.ts";
 import { directorInboxDisposition } from "./director-inbox.ts";
 import { designDecisionDisposition } from "./design-decisions.ts";
+import { designDecisionCompliance } from "./design-decision-compliance.ts";
+import { designDecisionReadings } from "./design-decision-readings-store.ts";
+import { readDesignDecisionsInForce } from "./design-decision-store.ts";
 import { receiptCheckDisposition } from "./receipt-check.ts";
 import { createWorkflowChangeLookUp } from "./workflow-change-view.ts";
 import { composeWorkflowChanges } from "./workflow-press-compose.ts";
@@ -2440,7 +2443,11 @@ async function composeStartedSidecar(
   const buildTokens = buildTokenSourcesFor(uplink, machineAuthority, sessionTickets);
   const waitingPullRequests = new WaitingPullRequests();
   const boardAgents: { current?: PullRequestAgents | undefined } = {};
-  const trackedWork = await startTrackedWork({ lifts: liftedStops, onPullReading: (repository, number, reading) => waitingPullRequests.record(repository, number, reading), readReviewHistory, buildTokens, onKeelSource: recordKeelSource, onReviewsStored: () => repositoryMaps?.refile(), config, statePath, diagnostics, github, quota: linearQuota, linearVault, linearWebhookVault: linearWebhooksVault(vaultDirectory),
+  const decisionCompliance = configuredUplink === undefined ? undefined : designDecisionCompliance({
+    decisions: () => readDesignDecisionsInForce(asks.openDatabase, diagnostics),
+    cache: designDecisionReadings(statePath, diagnostics), diagnostics,
+  });
+  const trackedWork = await startTrackedWork({ decisionCompliance, lifts: liftedStops, onPullReading: (repository, number, reading) => waitingPullRequests.record(repository, number, reading), readReviewHistory, buildTokens, onKeelSource: recordKeelSource, onReviewsStored: () => repositoryMaps?.refile(), config, statePath, diagnostics, github, quota: linearQuota, linearVault, linearWebhookVault: linearWebhooksVault(vaultDirectory),
     board: { fleet: readBoardLanes, sessions: sessionTickets, starts: reservations, agents: () => boardAgents.current?.reader(), questions: () => {
       const database = asks.openDatabase();
       // A host without an uplink keeps no asks store, so no question can be open there.
