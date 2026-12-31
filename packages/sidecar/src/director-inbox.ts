@@ -841,8 +841,8 @@ export function hostInboxStorage(store: () => DatabaseSync, onError: (error: unk
           const update = detail === null ? "json_remove(record, '$.wakeProblem')" : "json_set(record, '$.wakeProblem', ?1)";
           db.prepare(`UPDATE entries SET record = ${update} WHERE id = ?2 AND director IN (SELECT value FROM json_each(?3)) AND open = 1`)
             .run(detail, target.id, keys);
-        } else db.prepare(`UPDATE inbox_entries SET wake_problem = ? WHERE id = ? AND recipient IN ${forKeys} AND acked_at IS NULL`)
-          .run(detail, target.id, keys);
+        } else db.prepare(`UPDATE inbox_entries SET wake_problem = ? WHERE id = ? AND recipient IN ${forKeys} AND acked_at IS NULL AND wake_problem IS NOT ?`)
+          .run(detail, target.id, keys, detail);
       }
       return { kind: "saved" } as const;
     }),
