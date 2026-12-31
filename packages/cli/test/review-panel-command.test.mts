@@ -1062,6 +1062,53 @@ void test("calibration activation rolls back when the approval write fails", pos
     { calibration: null, activity: { activePanelCount: 0, observedAt: 100 } });
 });
 
+void test("reuses a selected pre-upgrade calibration while its approval and time window are valid", posix, async context => {
+  const directory = await admissionFixture(context);
+  const { key, approval } = approvalFixture();
+  const service = { ...snapshotService(directory), profile: approval.profile };
+  const legacyRosterVersion = "75be6c0b9274788ee8934189977aeb2b9ac4a0226f40ac1a818bcd1d0ef239aa";
+  const measurement = { ...approval.measurement, rosterVersion: legacyRosterVersion };
+  const legacyKey = `${measurement.workloadVersion}:${legacyRosterVersion}`;
+  const value = JSON.stringify(measurement);
+  const binding = JSON.stringify({ nodeId: service.nodeId, profileKey: legacyKey,
+    measurementDigest: createHash("sha256").update(value).digest("hex") });
+  let now = 100;
+  const host = calibrationHost(() => now);
+  const admission = await ReviewAdmission.open(directory, host);
+  const database = new DatabaseSync(join(directory, "admission.sqlite"));
+  context.after(() => { database.close(); admission.close(); });
+  const save = database.prepare("INSERT OR REPLACE INTO calibration (profile, value) VALUES (?, ?)");
+  save.run(legacyKey, value);
+  save.run(`@approval:${legacyKey}`, binding);
+  save.run("@review-capacity", legacyKey);
+
+  const readCalibration = async () => (await ReviewAdmission.readCapacity(service, host)).calibration;
+  assert.notEqual(key, legacyKey);
+  assert.deepEqual(await readCalibration(), measurement);
+
+  save.run(legacyKey, JSON.stringify({ ...measurement, maxConcurrentPanels: 99 }));
+  assert.equal(await readCalibration(), null);
+  save.run(legacyKey, value);
+  now = measurement.expiresAt;
+  assert.equal(await readCalibration(), null);
+
+  now = 100;
+  const signal = new AbortController().signal;
+  await admission.reserve("legacy-first", key, signal);
+  await admission.launch("legacy-first", signal, record => record(process.pid));
+  admission.endBurst("legacy-first");
+  now += measurement.minStartSpacingMs;
+  const contender = new AbortController();
+  const waiting = admission.reserve("legacy-second", key, contender.signal);
+  try {
+    assert.equal(database.prepare("SELECT phase FROM panels WHERE id=?").get("legacy-second")?.phase, "reserved");
+    await waiting;
+  } finally {
+    contender.abort();
+    await waiting.catch(error => { if (!(error instanceof Error) || error.name !== "AbortError") throw error; });
+  }
+});
+
 void test("launcher replacement withdraws calibration independently of zero activity", posix, async context => {
   const directory = await admissionFixture(context);
   const script = join(directory, "codex-fixture");

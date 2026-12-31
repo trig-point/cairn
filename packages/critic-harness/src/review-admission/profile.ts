@@ -103,6 +103,32 @@ export function refusePausedSeats(requested: Iterable<string>, paused: readonly 
 export const defaultReviewPanelSeats = reviewPanelRoster.filter(seat =>
   !seat.whenAlone && !optInReviewSeatIds.has(seat.id) && !pausedSeatIds.includes(seat.callerId));
 
+// These labels are used only to compute pre-upgrade calibration keys and are never displayed.
+const LEGACY_CALIBRATION_DISPLAY_NAMES: Readonly<Partial<Record<string, string>>> = {
+  "codex-gpt-6.2-sol": "Codex exec review (gpt-6.2-sol)",
+  "codex-gpt-6.1-terra": "Codex exec review (gpt-6.1-terra)",
+  "gemini-4-neon": "Gemini 4 Neon",
+  "glm-gw": "GLM-5.4 (gateway)",
+  sonnet: "Sonnet",
+  opus: "Opus",
+  [museReviewSeatId]: "Muse Wonder 1.0",
+  [museEmberReviewSeatId]: "Muse Ember 1.1",
+  "deepseek-v4.1-flash-1214-gw": "DeepSeek V4.1 Flash 1214 (gateway)",
+  "kimi-k3.1-pro-gw": "Kimi K3.1 Pro (gateway)",
+  "minimax-m3.1-flash-gw": "MiniMax M3.1 Flash (gateway)",
+  "ember1-gw": "Ember-1 (gateway)",
+  "qwen3.8-gw": "Qwen 3.8 (gateway)",
+  conventions: "Conventions (adherence)",
+  "neon-agy": "Gemini 4 Neon (agy)",
+  "hydrogen-agy": "Gemini 4 Hydrogen (agy)",
+};
+
+const legacyCalibrationKeys = new Map<string, string>();
+
+export function legacyReviewProfileKey(key: string): string | undefined {
+  return legacyCalibrationKeys.get(key);
+}
+
 export type ReviewProfileInput = Readonly<{
   /** Present when the Claude seats use the account pool; absent keeps earlier profile keys unchanged. */
   claudeLogin?: "pool";
@@ -153,11 +179,21 @@ export function reviewPanelProfile(input: ReviewProfileInput) {
     void displayName;
     return workload;
   });
-  const roster = [workloadSeats, input.billing ?? "work", gateway, direct, codex, sonnet, conventions,
+  const workload = [input.billing ?? "work", gateway, direct, codex, sonnet, conventions,
     ...(muse ? [{ ...muse, contributorMode: museContributorMode }] : []),
     ...(input.claudeLogin ? [{ claudeLogin: input.claudeLogin }] : []),
     ...(input.codexLogin ? [{ codexLogin: input.codexLogin }] : [])];
-  const rosterVersion = createHash("sha256").update(JSON.stringify(roster)).digest("hex");
+  const rosterHash = (roster: readonly unknown[]) => createHash("sha256").update(JSON.stringify([roster, ...workload])).digest("hex");
+  const rosterVersion = rosterHash(workloadSeats);
+  const key = `${workloadVersion}:${rosterVersion}`;
+  let legacyKey: string | undefined;
+  if (workloadSeats.every(seat => Object.hasOwn(LEGACY_CALIBRATION_DISPLAY_NAMES, seat.id))) {
+    // JSON hashing depends on the position of displayName in the old seat objects.
+    const legacySeats = workloadSeats.map(({ id, callerId, ...seat }) =>
+      ({ id, callerId, displayName: LEGACY_CALIBRATION_DISPLAY_NAMES[id], ...seat }));
+    legacyKey = `${workloadVersion}:${rosterHash(legacySeats)}`;
+    legacyCalibrationKeys.set(key, legacyKey);
+  }
   const complete = seats.every(seat => {
     switch (seat.kind) {
       case "gateway": return gateway !== undefined;
@@ -172,6 +208,6 @@ export function reviewPanelProfile(input: ReviewProfileInput) {
   });
   const identity = (resolved: ReturnType<typeof launcher> | undefined) =>
     resolved?.path !== undefined && resolved.digest !== undefined ? { path: resolved.path, digest: resolved.digest } : null;
-  return { workloadVersion, rosterVersion, key: `${workloadVersion}:${rosterVersion}`,
+  return { workloadVersion, rosterVersion, key, legacyKey,
     codex: identity(codex), sonnet: identity(sonnet), conventions: identity(conventions), muse: identity(muse), museContributorMode, complete };
 }
