@@ -306,32 +306,40 @@ for (const part of REST_PARTS) {
   });
 }
 
-void test("build-test-cli runs its tests in two shards beside a typecheck leg, each shard with its own coverage", async () => {
-  const { source, workflow } = await readWorkflow("ci.yml");
-  const job = workflow.jobs["build-test-cli"]!;
-  const shards = Array.from({ length: REST_TEST_SHARDS }, (_, index) => ({ part: REST_PARTS[0], shard: index + 1 }));
-  assert.deepEqual(job.strategy, { "fail-fast": false, matrix: { include: [...shards, { part: REST_PARTS[1] }] } });
-  const gate = job.steps.find(step => step.name === "Test and typecheck selected packages")!;
-  assert.equal(gate.run, "node scripts/ci-test-selection.mts --run --only=${{ matrix.part }}");
-  assert.equal(gate.env?.CAIRN_TEST_SHARD, `\${{ matrix.shard && format('{0}/${String(REST_TEST_SHARDS)}', matrix.shard) || '' }}`);
-  for (const name of ["Check coverage reports", "Upload coverage reports", "Report unfinished package test files", "Send test file durations to Grafana"]) {
-    const condition = job.steps.find(step => step.name === name)!.if!;
-    const runs = REST_PARTS.filter(part => evaluateCondition(condition, { matrix: { part }, env: {}, steps: { test_packages: { outcome: "success", outputs: {} } } }));
-    assert.deepEqual(runs, ["test"], name);
-  }
-  assert.match(String(job.steps.find(step => step.name === "Upload coverage reports")!.with?.name), /-shard\$\{\{ matrix\.shard \}\}-/u);
-  assert.match(String(job.steps.find(step => step.name === "Cache Turbo build outputs")!.with?.key), /matrix\.part.*matrix\.shard/u);
-  for (const { shard } of shards) assert.ok(source.includes(`'cli-shard${String(shard)}'`), `the coverage job does not collect shard ${String(shard)}`);
-});
+for (const producer of ["cli", "sidecar"]) {
+  const jobName = `build-test-${producer}`;
+  void test(`build-test-${producer} runs its tests in two shards beside a typecheck leg, each shard with its own coverage`, async () => {
+    const { workflow } = await readWorkflow("ci.yml");
+    const job = workflow.jobs[jobName]!;
+    const shards = Array.from({ length: REST_TEST_SHARDS }, (_, index) => ({ part: REST_PARTS[0], shard: index + 1 }));
+    assert.deepEqual(job.strategy, { "fail-fast": false, matrix: { include: [...shards, { part: REST_PARTS[1] }] } });
+    const gate = job.steps.find(step => step.name === "Test and typecheck selected packages")!;
+    assert.equal(gate.run, "node scripts/ci-test-selection.mts --run --only=${{ matrix.part }}");
+    assert.equal(gate.env?.CAIRN_TEST_SHARD, `\${{ matrix.shard && format('{0}/${String(REST_TEST_SHARDS)}', matrix.shard) || '' }}`);
+    for (const name of ["Check coverage reports", "Upload coverage reports", "Report unfinished package test files", "Send test file durations to Grafana"]) {
+      const condition = job.steps.find(step => step.name === name)!.if!;
+      const runs = REST_PARTS.filter(part => evaluateCondition(condition, { matrix: { part }, env: {}, steps: { test_packages: { outcome: "success", outputs: {} } } }));
+      assert.deepEqual(runs, ["test"], name);
+    }
+    assert.match(String(job.steps.find(step => step.name === "Upload coverage reports")!.with?.name), /-shard\$\{\{ matrix\.shard \}\}-/u);
+    assert.match(String(job.steps.find(step => step.name === "Cache Turbo build outputs")!.with?.key), /matrix\.part.*matrix\.shard/u);
+    const coverage = workflow.jobs.coverage!;
+    const artifactScript = String(coverage.steps.find(step => step.id === "artifacts")!.with?.script);
+    for (const { shard } of shards) assert.ok(artifactScript.includes(`'${producer}-shard${String(shard)}'`), `the coverage job does not collect shard ${String(shard)}`);
+  });
 
-void test("a failed or cancelled leg of build-test-cli fails ci-result", async () => {
-  const job = (await readWorkflow("ci.yml")).workflow.jobs["build-test-cli"]!;
-  assert.equal(job["continue-on-error"], undefined);
-  assert.equal(job.steps.find(step => step.name === "Test and typecheck selected packages")!["continue-on-error"], undefined);
-  const passed = allGreen();
-  for (const result of ["failure", "cancelled"]) assert.deepEqual(checkCiResult({ ...passed, "build-test-cli": { result } }), [`build-test-cli: ${result} (no skip reason)`]);
-  assert.deepEqual(checkCiResult({ ...passed, "build-test-cli": undefined }), ["build-test-cli: missing (no skip reason)"]);
-});
+  void test(`a failed or cancelled leg of build-test-${producer} fails ci-result`, async () => {
+    const { workflow } = await readWorkflow("ci.yml");
+    const job = workflow.jobs[jobName]!;
+    assert.ok(workflow.jobs["ci-result"]!.needs?.includes(jobName));
+    assert.equal(job.strategy?.["fail-fast"], false);
+    assert.equal(job["continue-on-error"], undefined);
+    assert.equal(job.steps.find(step => step.name === "Test and typecheck selected packages")!["continue-on-error"], undefined);
+    const passed = allGreen();
+    for (const result of ["failure", "cancelled"]) assert.deepEqual(checkCiResult({ ...passed, [jobName]: { result } }), [`${jobName}: ${result} (no skip reason)`]);
+    assert.deepEqual(checkCiResult({ ...passed, [jobName]: undefined }), [`${jobName}: missing (no skip reason)`]);
+  });
+}
 
 void test("platform paths select native suites without selecting ordinary PRs", () => {
   assert.deepEqual(selectPlatforms(["apps/web/src/main.ts", "packages/notify/src/index.ts"]), { windows: false, macos: false });

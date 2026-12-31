@@ -71,8 +71,14 @@ void test("classifies a Blacksmith Windows job by its runner label", () => {
   assert.deepEqual(report.groups.map(group => [group.runner, group.runner_name]), [["blacksmith", label]]);
 });
 
-void test("counts both build-test-rest matrix legs", () => {
-  for (const name of ["build-test-rest (test)", "build-test-rest (test, 1)", "build-test-rest (test, 2)", "build-test-rest (typecheck)", "build-test-cli (test, 1)", "build-test-cli (test, 2)", "build-test-cli (typecheck)"]) assert.equal(isCiTestJob(name), true, name);
+void test("counts the Linux package job matrix legs", () => {
+  assert.equal(isCiTestJob("build-test-rest (test)"), true);
+  for (const job of ["build-test-cli", "build-test-sidecar", "build-test-rest"]) {
+    for (const leg of ["test, 1", "test, 2", "typecheck"]) {
+      const name = `${job} (${leg})`;
+      assert.equal(isCiTestJob(name), true, name);
+    }
+  }
   for (const name of ["build-test-rest (lint)", "build-test-cli (test)"]) assert.equal(isCiTestJob(name), false, name);
 });
 
