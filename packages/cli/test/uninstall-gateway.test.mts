@@ -1023,7 +1023,7 @@ void test("install checks kept container identity even when Cairn did not create
 void test("install fails closed for kept SSH Docker and externally owned Gemini", async () => scratchHome(async ({ home, environment }) => {
   const folder = join(home, ".kept-model-gateways");
   const file = join(folder, "kept.json");
-  const endpoint = "ssh://test@gateway.example";
+  const endpoint = MOVED_HOST;
   const check = async () => {
     const outcome = await runInstallCommand({ role: "host", nodeId: "host" }, { environment, platform: "darwin", docker: {
       ...ABSENT_DOCKER, run: () => assert.fail("Docker must not run for an unsupported takeover"),
@@ -1043,7 +1043,7 @@ void test("install fails closed for kept SSH Docker and externally owned Gemini"
 }));
 
 void test("kept WSL inspection uses the saved distribution and socket", async () => {
-  const socket = "unix:///run/fixture.sock";
+  const socket = "unix:///run/fixture-socket";
   const expected = ["--distribution", "Kept Linux", "--exec", "env", "-u", "DOCKER_HOST", "-u", "DOCKER_CONTEXT", "docker", "--host", socket];
   const calls: string[] = [];
   const observed = await inspectKeptGatewayObjects({ version: 1, kinds: ["claude"], containers: [keptReading],
