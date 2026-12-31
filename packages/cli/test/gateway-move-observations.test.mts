@@ -13,7 +13,7 @@ const earlier: Busy = {
   machines: ["unlisted"],
 };
 const signal = (): AbortSignal => new AbortController().signal;
-const clock: RetryClock = { now: () => 0, wait: async () => undefined };
+const clock: RetryClock = { now: () => 0, wait: () => Promise.resolve() };
 
 void test("waits until the host reports the pause reached", async () => {
   let requests = 0;
@@ -24,7 +24,7 @@ void test("waits until the host reports the pause reached", async () => {
     requests += 1;
     return [{ type: "gateway.pause.result", requestId: request.requestId, state: requests === 1 ? "waiting" : "reached", waitingOn: requests === 1 ? ["write"] : [] }];
   });
-  await waitForGatewayPause(fake.plane, signal(), { clock: { ...clock, wait: async () => { waits += 1; } }, onWaiting: waitingOn => updates.push(waitingOn) });
+  await waitForGatewayPause(fake.plane, signal(), { clock: { ...clock, wait: () => { waits += 1; return Promise.resolve(); } }, onWaiting: waitingOn => updates.push(waitingOn) });
   assert.equal(requests, 2);
   assert.equal(waits, 1);
   assert.deepEqual(updates, [["write"]]);
@@ -58,7 +58,7 @@ void test("cancelling during the pause delay stops the next request", async () =
     return [{ type: "gateway.pause.result", requestId: request.requestId, state: "waiting", waitingOn: [] }];
   });
   await assert.rejects(waitForGatewayPause(fake.plane, controller.signal, {
-    clock: { ...clock, wait: async () => { controller.abort(new Error("cancelled")); } },
+    clock: { ...clock, wait: () => { controller.abort(new Error("cancelled")); return Promise.resolve(); } },
   }), /cancelled/);
   assert.equal(fake.sent.length, 1);
 });
