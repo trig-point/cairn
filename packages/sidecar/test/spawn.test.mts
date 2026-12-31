@@ -1925,8 +1925,7 @@ void test("the day-one decision stops all four spawn paths even when start recor
     decisionNotice: (_parent, _source, key) => { notices.push(key); },
   } });
   starts.drain();
-  const lock = new DatabaseSync(startsPath);
-  lock.exec("BEGIN IMMEDIATE");
+  const lock = new DatabaseSync(startsPath); lock.exec("BEGIN IMMEDIATE");
   const caller = { ownerId: "op", admissionOwner: "op" };
   const send = (name: string, ticket?: string, resumeSessionId?: string) => handler.handleClientMessage({
     ...SPAWN_MESSAGE, requestId: name, name, ...(resumeSessionId === undefined ? {} : { resumeSessionId }),
@@ -1951,13 +1950,11 @@ void test("the day-one decision stops all four spawn paths even when start recor
     assert.deepEqual([notices, port.calls, copies], [requested.slice(0, -1), [], []]);
     pool.checkCapacity("machine-a", 2);
   } finally { lock.close(); }
-  const { matching, ...history } = starts.read({ wouldRefuse: true });
-  assert.equal(matching, 5);
+  const { matching, ...history } = starts.read({ wouldRefuse: true }); assert.equal(matching, 5);
   assert.partialDeepStrictEqual(history.rows.find(row => row.requestId === "reticketed"), { ticket: "CAI-7632", ticketFrom: "session" });
   assert.equal(encodeReadinessStarts({ ...history, readAt: new Date(0).toISOString(), leftOut: 0 }).ok, true);
   assert.ok(latest);
-  const lift = lifts.lift({ subject: { kind: "start", ...designIssue }, ticket: "CAI-7618", why: "Operator approved", by: "operator", reasons: [latest] });
-  assert.ok(lift);
+  const lift = lifts.lift({ subject: { kind: "start", ...designIssue }, ticket: "CAI-7618", why: "Operator approved", by: "operator", reasons: [latest] }); assert.ok(lift);
   assert.deepEqual([(await send("lifted", "CAI-7618")).type, copies], ["agent.spawned", ["machine-a"]]);
   const calls: string[] = [];
   port.laneCopy = (_node, payload) => {
@@ -1971,8 +1968,7 @@ void test("the day-one decision stops all four spawn paths even when start recor
   assert.deepEqual([calls, port.calls], [["make", "remove"], []]);
   const duringDispatch = lifts.lift({ subject: { kind: "start", ...designIssue }, ticket: "CAI-7618", why: "Approved", by: "operator", reasons: [museStop] })!;
   const remote = spawnHarness("machine-a", { managedStartRefusal: (_node, start) => {
-    if (start.action === "agent.start") lifts.takeBack(duringDispatch.id, "operator");
-    return undefined;
+    if (start.action === "agent.start") lifts.takeBack(duringDispatch.id, "operator"); return undefined;
   } });
   const remoteHandler = new SpawnHandler({ machines: { isConnected: () => true }, port: remote.port, startStops: lifts,
     accountRefusalFor: () => undefined, startTimeoutMs: 5000, readinessTimeoutMs: 1000, daemonCallTimeoutMs: 1000,
@@ -1981,11 +1977,9 @@ void test("the day-one decision stops all four spawn paths even when start recor
   });
   assert.partialDeepStrictEqual(await remoteHandler.handleClientMessage(SPAWN_MESSAGE, { ownerId: "op", ticket: "CAI-7618" }), { code: "ticket-waits", dispatch: NOT_DISPATCHED });
   assert.deepEqual([remote.dispatcher.actions.at(-1), remote.dispatcher.actions.includes("agent.start")], ["pane.close", false]);
-  lookupLocked = true;
-  assert.equal((await send("lookup-locked", "CAI-1", "fc6ddb56-fabd-483c-9d4c-33d92451785b")).type, "agent.spawned");
+  lookupLocked = true; assert.equal((await send("lookup-locked", "CAI-1", "fc6ddb56-fabd-483c-9d4c-33d92451785b")).type, "agent.spawned");
   assert.match(diagnostics.join(" "), /Resume ticket not read:.*database is locked/u);
 });
-
 void test("a late reading only alerts for a successful start with a live receipt and no lift", async context => {
   for (const condition of ["conflict", "receipt changed", "lifted", "sender gone", "read failed"] as const) {
     const answer = Promise.withResolvers<StartReading>(), reading = Promise.withResolvers<void>(), sender = new AbortController();
@@ -1993,8 +1987,7 @@ void test("a late reading only alerts for a successful start with a live receipt
     const { handler, clock, lifts, diagnostics } = await startStopWorld(context, { read: emptyJudgment, design: {
       readDecisionStart: async (_key, signal) => {
         reading.resolve(); const value = await answer.promise;
-        if (condition === "conflict") assert.equal(signal.aborted, false);
-        return value;
+        if (condition === "conflict") assert.equal(signal.aborted, false); return value;
       },
       decisionNotice: (_parent, _source, _key, late) => { notices.push(late); },
     } });
@@ -2006,14 +1999,12 @@ void test("a late reading only alerts for a successful start with a live receipt
     assert.equal((await start).type, condition === "sender gone" ? "error" : "agent.spawned");
     if (condition !== "sender gone") assert.match(diagnostics.join(" "), condition === "read failed" ? /Model failed/u : /No answer/u);
     if (condition === "lifted") lifts.lift({ subject: { kind: "start", ...designIssue }, ticket: "CAI-7618", why: "Approved", by: "operator", reasons: [museStop] });
-    sender.abort();
-    clock.stepTo(DESIGN_START_WAIT_MS + 1);
+    sender.abort(); clock.stepTo(DESIGN_START_WAIT_MS + 1);
     answer.resolve({ kind: "read", issue: designIssue, current: () => condition === "receipt changed" ? [] : [museStop] });
     await new Promise<void>(resolve => setImmediate(resolve));
     assert.deepEqual(notices, condition === "conflict" ? [true] : [], condition);
   }
 });
-
 void test("long decision refusals keep both ways forward", async context => {
   const reasons: Extract<StartReason, { kind: "design-decision" }>[] = Array.from({ length: 8 }, (_, index) => ({
     ...museStop, decisionId: "decision-" + index, words: "Proxy " + "x".repeat(5000), line: "Direct " + "y".repeat(5000),

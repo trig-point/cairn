@@ -1,3 +1,5 @@
+import { reasonsLeft } from "@cairn/contract/lifted-stops";
+import { LiftedStopStore } from "../src/lifted-stops.ts";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -191,7 +193,7 @@ void test("a click-only answer can hold only when bound to the replacement", asy
   state.rows = [{ ...state.rows[0]!, replacement: "Use the new proxy" }];
   await read(); assert.match(calls[3]!.prompt, /Use the new proxy/u);
 });
-void test("an unread batch keeps another batch's corroborated stop and cannot be cached", async () => {
+void test("an unread batch keeps another batch's corroborated stop and cannot be cached", async context => {
   const { state, reader, read, records } = fixture();
   state.rows = ["first", "second"].map(id => ({ ...decision, entry: { ...decision.entry, id, proposal: "x".repeat(70_000) } }));
   state.vote = (_model, id) => {
@@ -200,8 +202,13 @@ void test("an unread batch keeps another batch's corroborated stop and cannot be
   };
   const result = await read(); assert.equal(result.kind, "not-read");
   const checked = reader.startResult(ticket, result, () => true);
-  assert.equal(checked.kind === "read" && checked.current()[0]?.decisionId, "first");
-  assert.equal(records.size, 0);
+  assert.deepEqual([checked.kind === "read" && checked.current()[0]?.decisionId, records.size], ["first", 0]);
+  const reasons = reader.stops(ticket).reasons, subject = { kind: "start", connectionId: ticket.connectionId, issueId: ticket.issueId } as const;
+  const folder = mkdtempSync(join(tmpdir(), "partial-decision-")), lifts = new LiftedStopStore(join(folder, "lifts.sqlite"));
+  context.after(() => { lifts.close(); rmSync(folder, { recursive: true, force: true }); });
+  assert.ok(lifts.lift({ subject, ticket: "CAI-7630", by: "operator", why: "Approved", reasons }));
+  assert.deepEqual(reasonsLeft(checked.kind === "read" ? checked.current() : reasons, lifts.list(subject)).left, []);
+  assert.deepEqual(reader.stops({ ...ticket, title: "Edited" }).reasons, []);
 });
 void test("background pre-reads skip unchanged timestamps and reread when decisions change", async () => {
   const { state, options, calls } = fixture();
@@ -217,7 +224,6 @@ void test("background pre-reads skip unchanged timestamps and reread when decisi
   await warm(); await warm({ ...newer, updatedAt: "2026-12-30T00:00:00Z" });
   assert.deepEqual([fetches, calls.length], [3, 4]);
 });
-
 void test("an interactive read has a reserved slot and rechecks an uncached proof against the live receipt", async () => {
   const { options, state, calls } = fixture();
   const background = { ...ticket, issueId: "background", title: "Background", description: "A background change" };
@@ -238,7 +244,8 @@ void test("an interactive read has a reserved slot and rechecks an uncached proo
     assert.equal(checked.kind, "read");
     if (checked.kind !== "read") assert.fail("Expected a corroborated, unwritten reading");
     assert.partialDeepStrictEqual(checked.current()[0], { kind: "design-decision", line, holds: true, words: decision.entry.words });
+    assert.deepEqual(host.stops(ticket).reasons, checked.current());
     state.rows = [{ ...decision, check: { result: "unreadable" } }];
-    assert.deepEqual(checked.current(), []);
+    assert.deepEqual([checked.current(), host.stops(ticket).reasons], [[], []]);
   } finally { release.resolve(); await warming; await host.stop(); }
 });

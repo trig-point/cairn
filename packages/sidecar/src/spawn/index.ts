@@ -431,7 +431,6 @@ class SpawnDecisionRefusal extends SpawnAdapterFailure {
   public readonly reply: ErrorMessage;
   public constructor(reply: ErrorMessage) { super(reply.message, { dispatch: NOT_DISPATCHED, agentPresent: false }); this.reply = reply; }
 }
-
 export class SpawnLaunchFenced extends SpawnAdapterFailure {
   public readonly proof: RecoveredAttempt;
 
@@ -1314,13 +1313,14 @@ export class SpawnHandler {
       const [refused, readings] = await Promise.all([ordinary, Promise.all(designs.map(async design => ({ ...design, reading: await design.first })))]);
       if (refused !== undefined) return result = refused;
       for (const { key, reading } of readings) if (reading.kind === "not-read") this.#onDiagnostic(`Design decisions for ${key} not read: ${reading.cause}`);
+      let blockedTicket: string | undefined;
       const check = () => {
         if (this.senderGone(spawnRequester)) return this.preSendError(message, "machine-not-connected", "Source disconnected");
         for (const { key, reading } of readings) {
           const left = this.designStillHolding(reading);
           if (left.length === 0) continue;
           recorded?.refused("ticket-waits", left, inferred?.kind === "ticket" && inferred.key === key && facts.ticket !== key ? inferred : undefined);
-          spawnRequester.onStartRefused?.("ticket-waits", key);
+          blockedTicket = key;
           this.noticeDecision(parentResolution, spawnRequester.source, key, false);
           return this.preSendError(message, "ticket-waits", ticketWaitsText(key, left), "ticket");
         }
@@ -1328,6 +1328,7 @@ export class SpawnHandler {
       };
       result = check() ?? await this.startInCopy(message, parentResolution, spawnRequester, resolvedWorkingDirectory, progress, reservation?.id,
         state => { pane = state; }, designs[0] === undefined ? undefined : { left: designs[0].left, check });
+      if (blockedTicket !== undefined && result.type === "error" && result.code === "ticket-waits") spawnRequester.onStartRefused?.("ticket-waits", blockedTicket);
       for (const { reading, late, key } of readings) if (result.type === "agent.spawned" && reading.kind === "not-read") {
         void late.then(answer => {
           const wanted = () => {
@@ -1343,10 +1344,7 @@ export class SpawnHandler {
     }
   }
 
-  private senderGone(requester: SpawnRequester): boolean {
-    return requester.isCurrent?.() === false || requester.signal?.aborted === true;
-  }
-
+  private senderGone(requester: SpawnRequester): boolean { return requester.isCurrent?.() === false || requester.signal?.aborted === true; }
   private readDesignStart(key: string, requester: SpawnRequester) {
     const read = this.#decision.readDecisionStart;
     if (read === undefined) return undefined;
@@ -1355,8 +1353,7 @@ export class SpawnHandler {
     const limit = new AbortController();
     const cancelFlight = this.#timer(() => limit.abort(), DESIGN_START_WAIT_MS * 2);
     const pending = read(key, limit.signal).catch((error): Awaited<ReturnType<ReadDecisionStart>> => {
-      this.#onDiagnostic(describeFailure(error));
-      return { kind: "not-read", cause: "Reading failed" };
+      this.#onDiagnostic(describeFailure(error)); return { kind: "not-read", cause: "Reading failed" };
     }).finally(cancelFlight);
     const cutoff = new AbortController();
     const cancelWait = this.#timer(() => cutoff.abort(), Math.min(DESIGN_START_WAIT_MS, Math.max(0, left())));

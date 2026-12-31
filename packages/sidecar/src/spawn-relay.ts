@@ -285,7 +285,7 @@ function managedErrorReply(result: Extract<ServerMessage, { type: "error" }>, re
 function confirmedPlacementRefusal(reply: AgentSpawnPlacementMessage, refusalCode: string | undefined, refusedTicket?: string): SpawnRelayReply | undefined {
   if (refusalCode === undefined || (reply.status !== "consumed" && reply.status !== "reusable")) return undefined;
   return { relay: 1, outcome: "refused", code: refusalCode,
-    ...(reply.message === undefined ? {} : { message: reply.message }),
+    ...(reply.message === undefined ? {} : { message: reply.message.slice(0, refusalCode === "ticket-waits" ? 3999 : 4096) }),
     ...(refusedTicket === undefined ? {} : { ticket: refusedTicket }) };
 }
 

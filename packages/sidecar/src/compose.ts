@@ -2122,10 +2122,8 @@ async function composeStartedSidecar(
         parent.kind === "grouped" ? nodeId === parent.parentNode && message.agentId === parent.parentAgentId
           : nodeId === source?.machine && message.name === source.agent && message.role === "orchestrator");
       const target = other !== undefined || orchestrator?.message.sessionId == null ? undefined : {
-        nodeId: orchestrator.nodeId, sessionId: orchestrator.message.sessionId, occurrenceId: orchestrator.message.occurrenceId,
-      };
-      const director = directorPane();
-      const text = late ? `${key} started before a conflict with an operator decision was confirmed. Bring the proposed change to the operator.`
+        nodeId: orchestrator.nodeId, sessionId: orchestrator.message.sessionId, occurrenceId: orchestrator.message.occurrenceId };
+      const director = directorPane(), text = late ? `${key} started before a conflict with an operator decision was confirmed. Bring the proposed change to the operator.`
         : `${key} can't start because it conflicts with an operator decision. Change the ticket or bring the proposed change to the operator.`;
       const receipts = wanted === undefined ? undefined : { wanted, written: () => undefined, settled: () => undefined };
       for (const pane of new Set([target, director?.nodeId === target?.nodeId && director?.sessionId === target?.sessionId ? target : director]))

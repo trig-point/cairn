@@ -45,7 +45,7 @@ type UnreadCause = "not-judged-yet" | "session-history" | "attempts" | "conversa
 type WaitingTicket = Readonly<{ ticket: string; holding: readonly StartReason[]; unread: boolean; outcome: StartOutcomeName | null; refused: boolean; workBegan: boolean }>;
 function waitingOf(row: Record<string, SQLOutputValue>): WaitingTicket {
   const holding = (JSON.parse(String(row.reasons)) as Readonly<Record<string, string>>[])
-    .filter(({ kind }) => kind !== "finished").map((reason) => ({ ...reason, ...(reason.decisionId === undefined ? {} : { kind: "design-decision", words: reason.decisionWords }), holds: true }) as unknown as StartReason & Readonly<{ liftId?: string }>);
+    .filter(({ kind }) => kind !== "finished").map((reason) => ({ ...reason, ...(reason.decisionId === undefined ? {} : { kind: "design-decision", words: reason.decisionWords ?? reason.words }), holds: true }) as unknown as StartReason & Readonly<{ liftId?: string }>);
   return {
     ticket: String(row.ticket),
     outcome: row.outcome as WaitingTicket["outcome"],
@@ -458,7 +458,7 @@ export class ReadinessStartStore {
       const { answer, wouldRefuse, reasons, unread, factsAt } = job.judgment;
       // The attempt too: a retry that went on in the row is judged for itself.
       database.prepare(`UPDATE readiness_starts SET answer = ?, would_refuse = ?, reasons = ?, unread_causes = ?, facts_at_ms = ?
-        WHERE start_id = ? AND attempt_id IS ? AND json_extract(reasons, '$[0].decisionId') IS NULL`).run(answer, wouldRefuse === null ? null : wouldRefuse ? 1 : 0, JSON.stringify(reasons),
+        WHERE start_id = ? AND attempt_id IS ? AND NOT EXISTS (SELECT 1 FROM json_each(readiness_starts.reasons) WHERE json_extract(value, '$.decisionId') IS NOT NULL)`).run(answer, wouldRefuse === null ? null : wouldRefuse ? 1 : 0, JSON.stringify(reasons),
         JSON.stringify(unread), factsAt, job.start.startId, job.start.attemptId ?? null);
       return;
     }
