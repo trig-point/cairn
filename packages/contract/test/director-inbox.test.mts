@@ -64,14 +64,15 @@ void test("agent inbox validates ownerless read and bounded acknowledgement requ
 });
 
 void test("agent inbox validates page entries and per-ID acknowledgement results", () => {
-  const parse = (result: unknown) => parseServerMessage({ ...reply, type: "agent.inbox.result", result });
+  const envelope = { ...reply, type: "agent.inbox.result" };
+  const parse = (result: unknown) => parseServerMessage({ ...envelope, result });
   const message = { id, seq: 1, recipientRef: director, box: "lanes", priority: "normal", text: "Report", postedAt,
     readAt: postedAt, ackedAt: null, wakeProblem: null, kind: "message", source: "agent", senderRef: sender,
     senderName: "Writer", senderMachine: sender.node, question: false };
   const page = { kind: "entries", entries: [message], hasMore: true, nextCursor: "next" };
-  assert.deepEqual(parse(page), { ...reply, type: "agent.inbox.result", result: page });
+  assert.deepEqual(parse(page), { ...envelope, result: page });
   assert.throws(() => parse({ ...page, entries: [{ ...message, seq: 0 }] }), /seq/);
   const ack = { kind: "acked", results: [{ id, status: "already-acked" }] };
-  assert.deepEqual(parse(ack), { ...reply, type: "agent.inbox.result", result: ack });
+  assert.deepEqual(parse(ack), { ...envelope, result: ack });
   assert.throws(() => parse({ ...ack, results: [{ id, status: "unknown" }] }), /status/);
 });
