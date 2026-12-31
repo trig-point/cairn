@@ -2,6 +2,7 @@ import { z } from "zod";
 
 export const AGENT_MESSAGE_ID_CONFLICT = "this ID was used before, by another message or from another pane, and that one may have arrived; nothing was typed now; to send this text, leave the ID out";
 export const AGENT_MESSAGE_MAX_BYTES = 80_000;
+export const MESSAGE_KEPT_MS = 30 * 24 * 60 * 60_000;
 
 export const agentSendToolInputSchema = z.object({
   agent: z.string().min(1).optional(),
