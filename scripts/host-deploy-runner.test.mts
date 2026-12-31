@@ -677,7 +677,10 @@ void test("preparation after a reboot waits for Herdr and the pinned old host", 
     const after = { ...before, tasks: { "cairn.herdr": "Running" } };
     let reads = 0, healthReads = 0;
     io.loopbackRead = (_configPath, timeout) => {
-      if (scenario === "ready") AbortSignal.timeout(timeout);
+      if (scenario === "ready") {
+        assert.ok(timeout !== undefined);
+        AbortSignal.timeout(timeout);
+      }
       healthReads += 1;
       assert.ok(reads > 0);
       return Promise.resolve({ served: ready && healthReads > 1 ? rollback : target, health: "ok", accessVerification: "on" });
