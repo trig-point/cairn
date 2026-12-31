@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { parseArgs, promisify } from "node:util";
 import { GITHUB_MERGE_DEADLINE_ENV, GITHUB_MERGE_EXPIRED_EXIT, githubPullRequestRequestSchema,
-  GITHUB_MERGE_TIMEOUT_EXIT, GITHUB_MERGE_WINDOW_MS, githubMergeShaSchema, PULL_REQUEST_MERGE_CHECK_DEADLINE_MS, pullTitleBodyDigest, type MergeCheckAnswer } from "@cairn/contract";
+  MAY_MERGE_RULE_VERSION, PULL_REQUEST_MERGE_MAX_REPLY_BYTES, GITHUB_MERGE_TIMEOUT_EXIT, GITHUB_MERGE_WINDOW_MS, githubMergeShaSchema, PULL_REQUEST_MERGE_CHECK_DEADLINE_MS, pullTitleBodyDigest, type MergeCheckAnswer } from "@cairn/contract";
 import { loadConfig } from "@cairn/contract/config";
 import { mergeDecisionLines } from "@cairn/contract/lifted-stops";
 import { laneGitHubCli } from "@cairn/connector";
@@ -68,7 +68,7 @@ type Request = ReturnType<typeof parsePullRequestMerge>;
 
 async function readLedger(context: Context, { repository, number, headSha }: Request): Promise<MergeCheckAnswer> {
   const signal = AbortSignal.timeout(PULL_REQUEST_MERGE_CHECK_DEADLINE_MS);
-  const endpoint = await loadLanePlaneEndpoint(context.environment, signal, 256 * 1024);
+  const endpoint = await loadLanePlaneEndpoint(context.environment, signal, PULL_REQUEST_MERGE_MAX_REPLY_BYTES);
   const plane = await openPlaneConnection(endpoint, signal);
   try {
     const reply = await sendAndWait(plane, { type: "tracked-work.pull-request.merge-check", requestId: randomUUID(), repository, number, headSha }, signal);
@@ -127,6 +127,7 @@ function writeMergeResult(context: Context, json: boolean, reading: Reading | un
 function ledgerRefusal(reading: Reading, args: Request): string | undefined {
   if (reading.repository !== args.repository || reading.pr !== args.number || reading.headSha !== args.headSha ||
     reading.state !== "OPEN") return LEDGER_UNREAD;
+  if (reading.designDecision === "none" && reading.mayMerge.ruleVersion < MAY_MERGE_RULE_VERSION) return LEDGER_UNREAD;
   if (reading.designDecision === "blocking") return "A design decision stops this merge";
   if (reading.designDecision === "not-read") {
     return reading.mayMerge.reasons.find(({ kind }) => kind === "design-decision-not-read")?.cause

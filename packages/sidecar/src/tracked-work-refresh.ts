@@ -1,4 +1,5 @@
 import type { designDecisionCompliance } from "./design-decision-compliance.ts";
+import { pullDesignDecisionReader } from "./design-decision-pull.ts";
 import type { designDecisionNotices } from "./design-decision-notices.ts";
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import type { CairnConfig } from "@cairn/contract/config";
@@ -15,7 +16,7 @@ import { KeptReads, LOOKUP_ANSWER_KEPT_MS } from "./operator-lookup.ts";
 import { boardReviewsToRead } from "./tracked-work-board-after.ts";
 import { BoardPasses, type BoardPassReaders } from "./tracked-work-board-pass.ts";
 import { createStartReasons, linkedPullsBefore } from "./tracked-work-judge-start.ts";
-import { createReadPullNow, type FreshPullReading, type PullDesignDecisionReader } from "./tracked-work-read-pull.ts";
+import { createReadPullNow, type FreshPullReading } from "./tracked-work-read-pull.ts";
 import type { LiftedStopStore } from "./lifted-stops.ts";
 import { createMayStart } from "./tracked-work-may-start.ts";
 import { readsTickets, chooseTicketConnection, createTicketLookUp, ticketsUnavailable, type LookUpTicket, type TicketRead } from "./linear-ticket-lookup.ts";
@@ -1900,6 +1901,9 @@ const DISCOVERY_RETRY_MS = 60_000;
 const TEAM_RECHECK_MS = 3_000;
 const LINEAR_WORKSPACE_URL = /^https:\/\/linear\.app\/([^/]+)\//u;
 
+function configuredPullCompliance({ pullDecisions, decisionCompliance, diagnostics, github }: Parameters<typeof startTrackedWork>[0]) {
+  return pullDecisions && decisionCompliance && pullDesignDecisionReader({ ...pullDecisions, diagnostics, github, compliance: decisionCompliance });
+}
 /**
  * Opens the tracked-work store when Linear is configured or a Settings vault exists; a store that cannot open leaves reads off.
  * Config connections are read immediately; the vault is read after startup returns and retried until it responds.
@@ -1910,7 +1914,7 @@ export async function startTrackedWork(options: Readonly<{
   catchUpOnStart?: boolean;
   decisionCompliance?: TrackedWorkRefresherOptions["decisionCompliance"];
   decisionNotices?: TrackedWorkRefresherOptions["decisionNotices"];
-  pullDesignDecision?: PullDesignDecisionReader;
+  pullDecisions?: Pick<Parameters<typeof pullDesignDecisionReader>[0], "decisions" | "cache" | "authors">;
   lifts?: Pick<LiftedStopStore, "list"> | undefined;
   onPullReading?: ((repository: string, number: number, reading: FreshPullReading) => void) | undefined;
   config: CairnConfig;
@@ -1935,15 +1939,16 @@ export async function startTrackedWork(options: Readonly<{
   buildTokens?: BuildTokenSources | undefined;
   /** What the pass over the board's next steps reads; without it no next step is written down. */
   board?: BoardPassReaders | undefined;
-}>): Promise<Readonly<{ stop: () => Promise<void>; access: TrackedWorkAccess | undefined; linear: LinearConnectionsControl | undefined; teamKeys: () => LinearTeamKeysResponse; lookUpTicket: LookUpTicket; stopLookups: () => void; lacksTeam: (teamKey: string) => Promise<boolean> }>> {
+}>): Promise<Readonly<{ stop: () => Promise<void>; access: TrackedWorkAccess | undefined; linear: LinearConnectionsControl | undefined; teamKeys: () => LinearTeamKeysResponse; lookUpTicket: LookUpTicket; pullCompliance: ReturnType<typeof pullDesignDecisionReader> | undefined; stopLookups: () => void; lacksTeam: (teamKey: string) => Promise<boolean> }>> {
   const { quota, linearVault: vault, diagnostics } = options;
+  const pullCompliance = configuredPullCompliance(options);
   const configured = options.config.sidecar.linear?.connections;
   // Configured webhooks still report why they stay off.
   if (configured === undefined && vault === undefined) {
     let stopped = false;
     let stopWebhooks: (() => Promise<void>) | undefined;
     (options.afterOpen ?? (start => start()))(() => { if (!stopped) stopWebhooks = startWebhooks({ ...options, tracked: () => undefined }); });
-    return { stop: async () => { stopped = true; await stopWebhooks?.(); }, access: undefined, linear: undefined, teamKeys: () => ({ teams: [], incomplete: null }), lookUpTicket: ticketsUnavailable, stopLookups: () => {}, lacksTeam: () => Promise.resolve(false) };
+    return { pullCompliance, stop: async () => { stopped = true; await stopWebhooks?.(); }, access: undefined, linear: undefined, teamKeys: () => ({ teams: [], incomplete: null }), lookUpTicket: ticketsUnavailable, stopLookups: () => {}, lacksTeam: () => Promise.resolve(false) };
   }
   const connections = configured ?? {};
   const tuning = options.fetchRequest === undefined ? {} : { fetchRequest: options.fetchRequest };
@@ -2113,6 +2118,7 @@ export async function startTrackedWork(options: Readonly<{
     return tickets.size === 1 ? options.decisionCompliance.cachedAdvice([...tickets.values()][0]!) : [];
   };
   return {
+    pullCompliance,
     linear,
     lookUpTicket: createTicketLookUp({ reads: ticketReads, diagnostics, shutdown: refresher?.shutdownSignal, stopping: lookups.signal, choose }),
     stopLookups: () => lookups.abort(),
@@ -2135,7 +2141,7 @@ export async function startTrackedWork(options: Readonly<{
       mergeReader: merges !== undefined,
       ...merges === undefined ? {} : { hasGitHubOwner: () => merges.hasReadyOwner() },
       readPullNow: createReadPullNow({ github: merges, reviews: options.readReviewHistory, store: () => (open ? store : undefined),
-        lifts: options.lifts, onReading: options.onPullReading, designDecision: options.pullDesignDecision,
+        lifts: options.lifts, onReading: options.onPullReading, designDecision: pullCompliance?.read,
         linkScopesToRead: (project) => refresher?.linkScopesToRead(project) ?? [], ticketReads: freshTicketReads,
         choose, schedule, shutdown: lookups.signal, diagnostics }),
       readRepositoryNames: () => refresher?.readRepositoryNames(),

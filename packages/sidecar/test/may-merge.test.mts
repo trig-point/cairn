@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { JudgedCheck, ReadinessChecks } from "@cairn/contract";
+import { MAY_MERGE_RULE_VERSION, type JudgedCheck, type ReadinessChecks } from "@cairn/contract";
 import { mergeStopReasonsOf, type CoveringLift, type MergeReason } from "@cairn/contract/lifted-stops";
 import type { MergeReview } from "@cairn/contract/review-history-tools";
 import { mayMerge } from "../src/may-merge.ts";
@@ -81,7 +81,7 @@ void test("readiness compares required and achieved review without waiving other
   ] as const) {
     const answer = evaluate(level, size);
     assert.deepEqual([answer.answer, answer.ruleVersion, answer.watchingOnly, answer.reviewNeed?.required, answer.reviewNeed?.achieved],
-      [expected, 3, true, level ?? "full", size]);
+      [expected, MAY_MERGE_RULE_VERSION, true, level ?? "full", size]);
   }
   const held = evaluate("full", "quick", true);
   assert.deepEqual(kinds(held), ["review", "review-size"]);

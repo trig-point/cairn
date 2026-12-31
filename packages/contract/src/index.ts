@@ -268,7 +268,7 @@ export {
   pullRequestNotRead,
   pullRequestReadPayload,
   pullRequestReasonText,
-  DEFAULT_MAX_PR_LINES, READINESS_CONFIG_PATH, countsTowardPrSize, readinessConfigSchema,
+  MAY_MERGE_RULE_VERSION, PULL_REQUEST_MERGE_MAX_REPLY_BYTES, DEFAULT_MAX_PR_LINES, READINESS_CONFIG_PATH, countsTowardPrSize, readinessConfigSchema,
   type PullRequestConnectFailure,
   type PullRequestReadAnswer,
   type OpenPullRequests,

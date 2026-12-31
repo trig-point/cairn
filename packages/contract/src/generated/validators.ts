@@ -1867,6 +1867,7 @@ export const trackedWorkPullRequestResultSchema = zod.object({
       "mayMerge": zod.object({
         "answer": zod.enum(["may-merge", "waits"]),
         "ruleVersion": zod.number().int().min(1),
+        "decisionsHash": zod.string().min(1).optional(),
         "factsAt": zod.string().min(1),
         "watchingOnly": zod.literal(true),
         "note": zod.string().min(1),
@@ -2211,6 +2212,7 @@ export const trackedWorkPullRequestResultSchema = zod.object({
     "mayMerge": zod.object({
       "answer": zod.enum(["may-merge", "waits"]),
       "ruleVersion": zod.number().int().min(1),
+      "decisionsHash": zod.string().min(1).optional(),
       "factsAt": zod.string().min(1),
       "watchingOnly": zod.literal(true),
       "note": zod.string().min(1),

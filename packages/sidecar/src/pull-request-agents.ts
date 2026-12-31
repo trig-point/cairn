@@ -53,7 +53,22 @@ const schema = `CREATE TABLE IF NOT EXISTS pull_request_agents (
   cairn_id TEXT, session TEXT, node TEXT NOT NULL, name TEXT NOT NULL,
   since TEXT NOT NULL, said_by TEXT NOT NULL,
   PRIMARY KEY (repository, number)
+) STRICT;
+CREATE TABLE IF NOT EXISTS pull_request_author_families (
+  repository TEXT NOT NULL, number INTEGER NOT NULL, family TEXT NOT NULL,
+  PRIMARY KEY (repository, number, family)
 ) STRICT;`;
+
+const authorFamilies = (entry: Entry, agent?: Agent["message"]): string[] => {
+  const session: unknown = entry.session === null ? null : JSON.parse(entry.session);
+  const families = { codex: "openai", claude: "anthropic", gemini: "google", muse: "muse" };
+  return [Array.isArray(session) ? session[0] as unknown : undefined, agent?.agentKind, agent?.model, agent?.agentSwitch?.launch?.from?.model].flatMap(value => {
+    if (typeof value !== "string") return [];
+    if (Object.hasOwn(families, value)) return [families[value as keyof typeof families]];
+    const model = value.toLowerCase().split("/").at(-1);
+    return model?.startsWith("gpt-") ? ["openai"] : model?.startsWith("claude-") ? ["anthropic"] : model?.startsWith("gemini-") ? ["google"] : [];
+  });
+};
 
 const refuse = (code: Refusal["code"], detail: string): Refusal => ({ kind: "error", code, detail });
 /** GitHub's names ignore case. */
@@ -121,6 +136,14 @@ export class PullRequestAgents {
     try { if (!this.#closed && existsSync(options.path)) this.#store(); } catch (error) { options.onError(error); }
   }
 
+  authorFamilies(pull: Pull): string[] {
+    if (this.#closed) return [];
+    const names = this.#names(), kept = keptUnder(pull, names), entry = this.#entry(kept);
+    const saved = this.#store().prepare("SELECT family FROM pull_request_author_families WHERE repository IN (SELECT value FROM json_each(?)) AND number = ?")
+      .all(JSON.stringify((names.linkOf(pull.repository)?.names ?? [kept.repository]).map(oneCase)), kept.number).map(row => String(row.family));
+    return [...new Set([...saved, ...entry ? authorFamilies(entry, listed(entry, this.#options.fleet().roster)?.message) : []])];
+  }
+
   readonly disposition: RouterDispositionTable["pull-request-agent.request"] = {
     kind: "handler",
     handle: async (request: PullRequestAgentRequestMessage, context: RouterHandlerContext) => {
@@ -166,7 +189,7 @@ export class PullRequestAgents {
       return answer("not-open");
     }
     const named = entry === undefined ? undefined : listed(entry, fleet.roster);
-    if (named !== undefined) this.#remember(kept, seenAs(entry!, named));
+    if (named !== undefined) this.#remember(kept, seenAs(entry!, named), named.message);
     const { state, agents, reason } = this.#whoWorks({ entry, named, keys, fleet, unread: github.outcome === "refused" ? github.reason : undefined });
     return answer(state, agents, reason);
   }
@@ -298,7 +321,7 @@ export class PullRequestAgents {
     // gh read the name from GitHub's own address.
     const shown = action === "opened" ? pull.repository : entry?.shown ?? pull.repository;
     const since = same ? entry!.since : new Date(this.#now()).toISOString();
-    this.#remember(pull, { ...same ? seenAs(entry!, target) : { ...keysOf(target), node: target.nodeId, name: nameOf(target) }, shown, saidBy, since });
+    this.#remember(pull, { ...same ? seenAs(entry!, target) : { ...keysOf(target), node: target.nodeId, name: nameOf(target) }, shown, saidBy, since }, target.message);
     return { kind: "named", repository: shown, name: nameOf(target), node: target.nodeId };
   }
 
@@ -393,13 +416,17 @@ export class PullRequestAgents {
       for (const { from, to, entry } of former) {
         const standing = this.#entry(to);
         if (standing === undefined || standing.since < entry.since) this.#write(to, entry);
+        database.prepare("INSERT OR IGNORE INTO pull_request_author_families SELECT ?, number, family FROM pull_request_author_families WHERE repository = ? AND number = ?")
+          .run(oneCase(to.repository), oneCase(from.repository), from.number);
         this.#delete(from);
       }
     });
   }
 
-  #delete({ repository, number }: Pull): void {
-    this.#store().prepare("DELETE FROM pull_request_agents WHERE repository = ? AND number = ?").run(oneCase(repository), number);
+  #delete({ repository, number }: Pull, keepAuthors = false): void {
+    const db = this.#store();
+    if (!keepAuthors) db.prepare("DELETE FROM pull_request_author_families WHERE repository = ? AND number = ?").run(oneCase(repository), number);
+    db.prepare("DELETE FROM pull_request_agents WHERE repository = ? AND number = ?").run(oneCase(repository), number);
   }
 
   #entry({ repository, number }: Pull): Entry | undefined {
@@ -407,10 +434,15 @@ export class PullRequestAgents {
     return row === undefined ? undefined : entryOf(row);
   }
 
-  #remember(pull: Pull, entry: Entry): void {
-    // Each write is a full disk sync.
-    if (isDeepStrictEqual(this.#entry(pull), entry)) return;
-    inTransaction(this.#store(), () => this.#write(pull, entry));
+  #remember(pull: Pull, entry: Entry, agent: Agent["message"]): void {
+    const previous = this.#entry(pull), db = this.#store();
+    inTransaction(db, () => {
+      if (!isDeepStrictEqual(previous, entry)) this.#write(pull, entry);
+      const keep = db.prepare("INSERT OR IGNORE INTO pull_request_author_families VALUES (?, ?, ?)");
+      for (const family of [...previous ? authorFamilies(previous) : [], ...authorFamilies(entry, agent)]) {
+        keep.run(oneCase(pull.repository), pull.number, family);
+      }
+    });
   }
 
   #write({ repository, number }: Pull, { shown, cairnId, session, node, name, since, saidBy }: Entry): void {
@@ -421,7 +453,7 @@ export class PullRequestAgents {
   /** A kept answer from before the agent was named says nothing about that naming. */
   #forgetIfNewer(pull: Pull, entry: Entry, github: GitHubPullRequestResponse): void {
     if (github.outcome !== "read" || !isOver(github) || Date.parse(github.readAt) <= Date.parse(entry.since)) return;
-    this.#delete(pull);
+    inTransaction(this.#store(), () => this.#delete(pull, github.pullRequest.state === "closed"));
   }
 }
 

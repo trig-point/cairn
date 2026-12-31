@@ -105,7 +105,7 @@ function host(context: TestContext) {
   /** What the next read of CAI-1's links stores. */
   const linked = (repository: string) => commit({ connectionId: "linear", externalId: "id-CAI-1" }, { role: "open-links" },
     { outcome: "read", snapshot: { links: [{ prRef: { connectionId: "github", externalId: `${repository}#1` } }] } });
-  return { stored, world, ask, read, name, restart, watch, emptyProject, stop, completed, renamed, linked };
+  return { stored, world, ask, read, name, restart, watch, emptyProject, stop, completed, renamed, linked, authors: () => agents.authorFamilies({ repository: REPOSITORY, number: 40 }) };
 }
 
 void test("a lane counts for each pull request its ticket links, and for another ticket's once it is named", async (context) => {
@@ -139,6 +139,19 @@ void test("gh names the opener before the links are read again, also a lane with
   world.roster = [agent("fresh"), agent("other", { ticket: "CAI-2" })];
   assert.equal((await ask(40, { action: "opened" }, "fresh")).kind, "named");
   assert.deepEqual(await read(40), ["worker", "fresh:named"]);
+});
+
+void test("pull request authors survive a handover and host restart", async context => {
+  const { world, ask, name, restart, authors, read } = host(context);
+  const first = agent("first"), next = agent("next", { role: "orchestrator" });
+  world.roster = [first];
+  assert.equal((await ask(40, { action: "opened" }, "first")).kind, "named");
+  world.roster = [{ ...next, message: { ...next.message, agentKind: "codex", model: "gpt-6.2-sol" } }];
+  assert.equal(await name(40, undefined, "next"), "named");
+  restart();
+  assert.deepEqual(authors().sort(), ["anthropic", "openai"]);
+  world.github = open("closed"); assert.deepEqual(await read(40), ["not-open"]);
+  world.github = open(); assert.deepEqual(authors().sort(), ["anthropic", "openai"]);
 });
 
 void test("a late report from gh never undoes a handover", async (context) => {

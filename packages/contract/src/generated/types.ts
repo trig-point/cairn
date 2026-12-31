@@ -1713,6 +1713,7 @@ export type TrackedWorkPullRequestResultMessage = {
       mayMerge?: {
         answer: "may-merge" | "waits";
         ruleVersion: number;
+        decisionsHash?: string | undefined;
         factsAt: string;
         watchingOnly: true;
         note: string;
@@ -2009,6 +2010,7 @@ export type TrackedWorkPullRequestResultMessage = {
     mayMerge: {
       answer: "may-merge" | "waits";
       ruleVersion: number;
+      decisionsHash?: string | undefined;
       factsAt: string;
       watchingOnly: true;
       note: string;
