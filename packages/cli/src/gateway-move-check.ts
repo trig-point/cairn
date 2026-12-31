@@ -157,26 +157,41 @@ async function probeEngine(inputs: CheckNewMachineInputs, requiredBytes: number,
     // A port the connector frees cannot be published yet.
     const ports = source.containers.flatMap(({ kind, ports }) => ports.filter(({ hostPort }) => !freedPorts.includes(hostPort))
       .map(({ hostPort }) => ({ kind, hostPort })));
+    if (!await helpers.removeContainer()) {
+      reportUnchecked(0);
+      return free;
+    }
     for (const [index, { kind, hostPort }] of ports.entries()) {
-      signal?.throwIfAborted();
+      if (signal?.aborted) break;
       const holder = await portProblem(kind, hostPort);
       if (holder !== undefined) refusals.push(refusal("port-taken", `Port ${hostPort}, which ${gatewayName(kind)} needs, is not free (${holder})`));
-      else if (!await probePort(inputs, `${namePrefix}-probe-${randomUUID()}`, hostPort, refusals, helpers)) {
-        const unchecked = ports.slice(index + 1).map(({ hostPort }) => hostPort);
-        if (unchecked.length > 0) refusals.push(refusal("ports-unchecked", `Ports not checked: ${unchecked.join(", ")}.`));
+      else {
+        const outcome = await probePort(inputs, `${namePrefix}-probe-${randomUUID()}`, hostPort, refusals, helpers);
+        if (outcome === "checked") continue;
+        reportUnchecked(outcome === "unchecked" ? index : index + 1);
         break;
       }
     }
     return free;
+
+    function reportUnchecked(from: number): void {
+      const unchecked = ports.slice(from).map(({ hostPort }) => hostPort);
+      if (unchecked.length > 0) refusals.push(refusal("ports-unchecked", `Ports not checked: ${unchecked.join(", ")}.`));
+    }
   }
 }
 
-async function probePort({ adapter, signal, clock = moveClock }: CheckNewMachineInputs, name: string, port: number, refusals: GatewayMoveRefusal[], helpers: CheckHelpers): Promise<boolean> {
+async function probePort({ adapter, signal, clock = moveClock }: CheckNewMachineInputs, name: string, port: number, refusals: GatewayMoveRefusal[], helpers: CheckHelpers): Promise<"checked" | "unchecked" | "cleanup-failed"> {
   const nonce = randomUUID();
-  await helpers.save(name);
+  try { await helpers.save(name); }
+  catch (error) {
+    refusals.push(failedStep(`Preparing to check port ${port}`, error, signal));
+    return "unchecked";
+  }
   try {
     const started = await adapter.run(probeArguments(name, `127.0.0.1:${port}:${PROBE_PORT}`, "timeout", CLIPROXY_CURL_IMAGE,
       [String(PROBE_LIFETIME_SECONDS), "sh", "-c", `while true; do echo ${nonce} | nc -l -p ${PROBE_PORT}; done`], ["--label", moveLabel(helpers.sourceId)]), "capture", signal);
+    signal?.throwIfAborted();
     if (started.exitCode !== 0) {
       refusals.push(/port is already allocated|address already in use|ports are not available/iu.test(started.stderr ?? "")
         ? refusal("port-taken", `Port ${port} is not free in the new machine's Docker.`)
@@ -187,7 +202,7 @@ async function probePort({ adapter, signal, clock = moveClock }: CheckNewMachine
   } catch (error) {
     refusals.push(failedStep(`Checking port ${port}`, error, signal));
   }
-  return helpers.removeContainer();
+  return await helpers.removeContainer() ? "checked" : "cleanup-failed";
 }
 
 /** What the plan shows and the yes screen asks about. It holds names and sizes, never a value. */

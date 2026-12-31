@@ -795,11 +795,13 @@ async function endMove(context: Context, flag?: string, expected?: string): Prom
       if (recovery !== undefined) await writeRecovery(context, recovery, lost);
       if (!lost && own?.outcome === "open") await recordMoveOutcome(own, "went-back", environment);
       const cleared = await clearEndedMove(context, lost ? undefined : run, damaged);
+      const ended = cleared || serviceRemoval.removed || restartRemoved || recovery !== undefined;
+      if (ended) context.print("Ended.");
       const waiting = { print: context.print, elapsed: true, heartbeat: true, progress: context.progress };
       try {
         const helpersRemoved = await installWait(waiting, "removing gateway check helpers", context.progressClock ?? installProgressClock,
           () => removeGatewayCheckHelpers(environment, context.platform ?? process.platform, context.checkDocker));
-        context.print(cleared || serviceRemoval.removed || restartRemoved || recovery !== undefined || helpersRemoved ? "Ended." : "No move is running.");
+        if (!ended) context.print(helpersRemoved ? "Ended." : "No move is running.");
       } finally {
         if (!lost && run !== undefined) for (const line of leftBehind(run, entries)) context.print(line);
       }

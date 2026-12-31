@@ -47,14 +47,17 @@ async function removeHelper(adapter: ModelGatewayDockerAdapter, helper: NonNulla
 }
 async function engineName(adapter: ModelGatewayDockerAdapter): Promise<string> {
   const result = await (adapter.runCleanup ?? adapter.run)(["info", "--format", "{{.ID}}"], "capture", AbortSignal.timeout(LOCAL_TOOL_HANG_CEILING_MS));
-  if (result.exitCode !== 0 || result.stdout.trim() === "") throw new Error("Docker engine cannot be identified.");
+  if (result.exitCode !== 0 || result.stdout.trim() === "") {
+    const reason = result.stderr?.trim() || (result.exitCode === 0 ? "Docker returned no engine ID." : `Docker exit code ${result.exitCode}.`);
+    throw new Error(reason);
+  }
   return result.stdout.trim();
 }
 
 async function removeSaved(path: string, adapter: ModelGatewayDockerAdapter, saved: CheckRecord): Promise<void> {
   const name = [saved.helper?.name, saved.image].filter(Boolean).join(", ") || path;
-  if (await engineName(adapter).catch((error: unknown) => { throw new Error(`Could not check ${name} in Docker.`, { cause: error }); }) !== saved.engine) {
-    throw new Error(`Could not check ${name}: the Docker engine changed. Switch back to the recorded Docker engine, or delete ${path} if that engine no longer exists.`);
+  if (await engineName(adapter).catch((error: unknown) => { throw new Error(`Could not check ${name} in Docker: ${message(error)}`, { cause: error }); }) !== saved.engine) {
+    throw new Error(`Could not check ${name}: the Docker engine changed. Switch back to the recorded Docker engine.`);
   }
   if (saved.helper !== undefined) await removeHelper(adapter, saved.helper).catch((error: unknown) => {
     if (!(error instanceof Error) || saved.image === undefined) throw error;
@@ -63,26 +66,32 @@ async function removeSaved(path: string, adapter: ModelGatewayDockerAdapter, sav
   if (saved.image !== undefined) {
     const refusals: GatewayMoveRefusal[] = [];
     await removeThrowaway(adapter, ["image", "rm", saved.image], `image ${saved.image}`, refusals);
+    const problem = refusals[0]?.message ?? `Could not confirm removal of image ${saved.image}.`;
     const inspect = await (adapter.runCleanup ?? adapter.run)(["image", "inspect", saved.image], "capture", AbortSignal.timeout(LOCAL_TOOL_HANG_CEILING_MS))
-      .catch((error: unknown) => { throw new Error(`Could not confirm removal of ${name}.`, { cause: error }); });
+      .catch((error: unknown) => { throw new Error(`${problem} ${message(error)}`, { cause: error }); });
     if (refusals.length > 0 || inspect.exitCode === 0 || !/\bno such image\b/iu.test(inspect.stderr ?? "")) {
-      throw new Error(`Could not confirm removal of ${name}.`);
+      throw new Error(refusals.length > 0 || inspect.exitCode === 0 ? problem : `${problem} ${inspect.stderr?.trim() ?? ""}`.trimEnd());
     }
   }
   await removeHostFile(path);
   await confirmConfigFileSurvives(path, writes());
 }
 
+const message = (error: unknown): string => error instanceof Error ? error.message : String(error);
+
 export async function removeGatewayCheckHelpers(environment: NodeJS.ProcessEnv, platform: NodeJS.Platform, adapter?: ModelGatewayDockerAdapter): Promise<boolean> {
   const path = resolveProgramRunPath(GATEWAY_CHECK_HELPERS, environment);
-  const saved = await readSaved(path);
-  if (saved === undefined) return false;
-  try { await removeSaved(path, adapter ?? createConfiguredGatewayDockerAdapter(platform, environment), saved); }
-  catch (error) {
-    const detail = error instanceof Error ? error.message : String(error);
-    throw new Error(`${detail} Start Docker on the recorded engine and run cairn role-move end again. If that engine is gone for good, delete ${path}.`, { cause: error });
+  try {
+    const saved = await readSaved(path);
+    if (saved === undefined) return false;
+    await removeSaved(path, adapter ?? createConfiguredGatewayDockerAdapter(platform, environment), saved);
+    return true;
+  } catch (error) {
+    const recovery = error instanceof UnreadableHostFile
+      ? `Verify that no check helpers remain before deleting ${path}, then run cairn role-move end again.`
+      : `When the recorded Docker engine is reachable, run cairn role-move end again. If that engine is gone for good, delete ${path}.`;
+    throw new Error(`${message(error)} ${recovery}`, { cause: error });
   }
-  return true;
 }
 export type CheckHelpers = HelperJournal & Readonly<{ savePull(): Promise<void>; removeContainer(): Promise<boolean> }>;
 
@@ -97,7 +106,9 @@ export async function withGatewayCheckHelpers<Result>(environment: NodeJS.Proces
     await protectInstallLock(lock);
     const path = resolveProgramRunPath(GATEWAY_CHECK_HELPERS, environment);
     const previous = await readSaved(path);
-    if (previous !== undefined) await removeSaved(path, adapter, previous);
+    if (previous !== undefined) await removeSaved(path, adapter, previous).catch((error: unknown) => {
+      throw withStays(message(error), [], error);
+    });
     let saved: CheckRecord | undefined;
     const sourceId = randomBytes(32).toString("hex");
     const save = async (change: Omit<CheckRecord, "engine">) => {
@@ -108,10 +119,10 @@ export async function withGatewayCheckHelpers<Result>(environment: NodeJS.Proces
     let cleanupFailed = false;
     const removeContainer = async () => {
       if (saved?.helper === undefined) return true;
-      try { await removeHelper(adapter, saved.helper); return true; }
+      try { await removeHelper(adapter, saved.helper); delete saved.helper; return true; }
       catch (error) {
         cleanupFailed = true;
-        const detail = error instanceof Error ? error.message : String(error);
+        const detail = message(error);
         refusals.push(refusal("cleanup-failed", saved.image === undefined ? detail : `${detail} Image ${saved.image} is still recorded.`));
         return false;
       }
@@ -128,12 +139,12 @@ export async function withGatewayCheckHelpers<Result>(environment: NodeJS.Proces
       });
     } catch (error) {
       await clean().catch((cleanup: unknown) => {
-        throw withStays(error instanceof Error ? error.message : String(error),
-          [refusal("cleanup-failed", cleanup instanceof Error ? cleanup.message : String(cleanup))], error);
+        throw withStays(message(error),
+          [refusal("cleanup-failed", message(cleanup))], error);
       });
       throw error;
     }
-    await clean().catch((error: unknown) => { throw withStays(error instanceof Error ? error.message : String(error), [], error); });
+    await clean().catch((error: unknown) => { throw withStays(message(error), [], error); });
     return result;
 
     async function clean(): Promise<void> {

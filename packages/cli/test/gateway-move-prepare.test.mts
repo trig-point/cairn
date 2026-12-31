@@ -46,7 +46,7 @@ function docker(answers: readonly (readonly [RegExp, Answer | (() => Answer | Pr
       const answer = typeof found === "function" ? await found() : found;
       if (line.startsWith("run --detach")) helperId = /cairn\.move=([a-f0-9]+)/u.exec(line)?.[1];
       if (line.startsWith("rm --force")) helperId = undefined;
-      if (line.startsWith("container inspect") && /cairn-move-(?:helper|probe)-/u.test(line)) {
+      if (!answer?.stderr?.includes("Cannot inspect helper") && line.startsWith("container inspect") && /cairn-move-(?:helper|probe)-/u.test(line)) {
         return helperId === undefined ? { exitCode: 1, stdout: "", stderr: "No such container" }
           : { exitCode: 0, stdout: `${helperId}|${ID}|running|no` };
       }
@@ -243,6 +243,24 @@ void test("the new machine is checked", async (t) => {
     assert.equal(result.asked.filter(line => line.startsWith("run --detach")).length, 1);
     assert.ok(result.asked.some((line) => /^run --detach --rm --init .*--entrypoint timeout \S+ \d+ sh -c /u.test(line)));
     assert.equal(result.asked.some((line) => line.startsWith("image rm")), false);
+  });
+  await t.test("an unconfirmed disk helper leaves the ports unchecked", async () => {
+    const result = await check({ inputs: { source: source(2455) }, answers: [
+      [/^container inspect .*cairn-move-helper-/u, { exitCode: 1, stderr: "Cannot inspect helper" }],
+    ] });
+    assert.deepEqual(codes(result), ["cleanup-failed", "ports-unchecked"]);
+    assert.equal(result.engineFreeBytes, PLENTY * 1024);
+    assert.match(result.refusals[1]!.message, /2455/u);
+    assert.ok(!result.asked.some(line => line.startsWith("run --detach")));
+    await unlink(resolveProgramRunPath(GATEWAY_CHECK_HELPERS, process.env));
+  });
+  await t.test("a stopped port probe keeps measured free space", async () => {
+    const stop = new AbortController();
+    const result = await check({ inputs: { source: source(2455), signal: stop.signal }, answers: [
+      [/^run --detach/u, () => { stop.abort(); return { exitCode: 1 }; }],
+    ] });
+    assert.deepEqual(codes(result), ["stopped"]);
+    assert.equal(result.engineFreeBytes, PLENTY * 1024);
   });
   await t.test("a port the role change frees is not probed", async () => {
     const port = await freePort();
@@ -473,7 +491,7 @@ void test("gateway checks recover saved helpers and refuse unreadable or foreign
   const rows = [
     ["du", false, "owned"], ["df", false, "owned"], ["port", false, "owned"],
     ["du", true, "owned"], ["df", true, "owned"], ["port", true, "owned"],
-    ["port", false, "foreign"], ["df", true, "unreadable"], ["du", true, "damaged"], ["df", true, "engine-changed"],
+    ["port", false, "foreign"], ["port", false, "stopped"], ["df", true, "info-failed"], ["df", true, "unreadable"], ["du", true, "damaged"], ["df", true, "engine-changed"],
     ["image", false, "owned"], ["image", true, "owned"], ["image", true, "remove-failed"], ["image", true, "still-present"], ["both", true, "inspect-rejected"],
   ] as const;
   for (const row of rows) await recover(row);
@@ -482,6 +500,7 @@ void test("gateway checks recover saved helpers and refuse unreadable or foreign
     const name = `leftover-${probe}`;
     const image = probe === "image" || probe === "both";
     const helper = probe !== "image";
+    const stop = new AbortController();
     let dockerUnreadable = state === "unreadable";
     let exists = true;
     const saved = { engine: "new-engine", ...(image ? { image: CLIPROXY_CURL_IMAGE } : {}), ...(helper ? { helper: { name, owner: ID } } : {}) };
@@ -492,7 +511,11 @@ void test("gateway checks recover saved helpers and refuse unreadable or foreign
       [/^container inspect .*leftover-/u, () => !exists ? { exitCode: 1, stderr: "No such container" }
         : dockerUnreadable ? { exitCode: 1, stderr: "Docker unavailable" }
         : { stdout: `${state === "foreign" ? "other" : ID}|${ID}|running|no` }],
-      [/^rm --force/u, () => { exists = false; return {}; }],
+      [/^rm --force/u, () => {
+        if (state === "stopped") { stop.abort(); return { exitCode: 1 }; }
+        exists = false;
+        return {};
+      }],
       [/^image rm/u, () => {
         if (state === "remove-failed") return { exitCode: 1, stderr: "Image is in use" };
         exists = state === "still-present";
@@ -503,25 +526,30 @@ void test("gateway checks recover saved helpers and refuse unreadable or foreign
         if (state === "inspect-rejected") throw new Error("Inspect failed");
         return exists ? {} : { exitCode: 1, stderr: "No such image" };
       }],
-      [/^info/u, { stdout: state === "engine-changed" ? "other-engine" : "new-engine" }], [/--entrypoint df/u, df(PLENTY)],
+      [/^info/u, state === "info-failed" ? { exitCode: 1, stderr: "Docker access denied" } : { stdout: state === "engine-changed" ? "other-engine" : "new-engine" }], [/--entrypoint df/u, df(PLENTY)],
     ]);
     const warnings: string[] = [];
     const progress: string[] = [];
+    const output: string[] = [];
     const end = () => runRoleMoveCommand(["end"], { environment, platform: "linux", checkDocker: fake.adapter,
       progress: { isTerminal: false, write: line => { progress.push(line); } },
-      now: () => Date.now() + 3_600_000, print: () => undefined, warn: line => { warnings.push(line); } });
-    const success = throughEnd ? await end() === 0
-      : (await checkNewMachine({ environment, source: source(2455), adapter: fake.adapter, platform: "linux",
-        freedPorts: [2455], portProblem: () => Promise.resolve(undefined) })).refusals.length === 0;
+      now: () => Date.now() + 3_600_000, print: line => { output.push(line); }, warn: line => { warnings.push(line); } });
+    const checked = throughEnd ? undefined : await checkNewMachine({ environment, source: source(2455), adapter: fake.adapter,
+      platform: "linux", signal: stop.signal, freedPorts: [2455], portProblem: () => Promise.resolve(undefined) });
+    const success = checked === undefined ? await end() === 0 : checked.refusals.length === 0;
+    if (state === "stopped") {
+      assert.deepEqual(codes(checked!), ["stopped"]);
+      assert.match(checked!.refusals[0]!.message, /leftover-port.*Docker exit code 1/u);
+    }
     assert.equal(success, state === "owned", `${probe} ${state}`);
-    assert.equal(fake.asked.includes(`rm --force ${ID}`), helper && (state === "owned" || state === "inspect-rejected"));
+    assert.equal(fake.asked.includes(`rm --force ${ID}`), helper && (state === "owned" || state === "inspect-rejected" || state === "stopped"));
     assert.equal(fake.asked.includes(`image rm ${CLIPROXY_CURL_IMAGE}`), image);
     if (state === "owned") await assert.rejects(readFile(path), { code: "ENOENT" });
     else assert.ok(await readFile(path, "utf8"));
-    if (state === "damaged") assert.match(warnings.join("\n"), /gateway-check-helpers\.json/u);
-    if (state === "inspect-rejected") assert.ok(warnings.some(line => line.includes(CLIPROXY_CURL_IMAGE) && line.includes(name)));
+    checkWarnings(state, warnings.join("\n"), name);
     if (state === "unreadable") {
       assert.notEqual((await readProgramRun(ROLE_MOVE_RUN, environment)).kind, "run");
+      assert.ok(output.includes("Ended."));
       assert.ok(warnings.some(line => line.includes(path) && line.includes(name) && line.includes("run cairn role-move end again")));
       assert.ok(progress.some(line => line.includes("removing gateway check helpers")));
       await checkBusy(end, fake.adapter, warnings);
@@ -529,10 +557,22 @@ void test("gateway checks recover saved helpers and refuse unreadable or foreign
       assert.equal(await end(), 0);
       await assert.rejects(readFile(path), { code: "ENOENT" });
     }
-    if (state === "engine-changed") {
-      assert.ok(warnings.some(line => line.includes(path) && line.includes("Switch back") && line.includes("delete")));
-    }
   }
+
+  function checkWarnings(state: typeof rows[number][2], warning: string, name: string): void {
+    if (state === "damaged") assert.ok(warning.includes(path) && warning.includes("run cairn role-move end again"));
+    if (state === "engine-changed") {
+      assert.ok(warning.includes("Switch back"));
+      assert.equal(warning.split("delete ").length, 2);
+    }
+    if (state === "inspect-rejected") {
+      assert.ok(warning.includes(CLIPROXY_CURL_IMAGE) && warning.includes("Inspect failed"));
+      assert.ok(!warning.includes(name) && !warning.includes("Start Docker"));
+    }
+    if (state === "remove-failed") assert.match(warning, /Docker exit code 1/u);
+    if (state === "info-failed") assert.ok(warning.includes(name) && warning.includes("Docker access denied"));
+  }
+
   async function checkBusy(end: () => Promise<number>, adapter: ModelGatewayDockerAdapter, warnings: string[]): Promise<void> {
     const held = await tryTakeRunLock(resolveInstallLockPath(environment), "checking gateway move");
     assert.equal(held.kind, "held");

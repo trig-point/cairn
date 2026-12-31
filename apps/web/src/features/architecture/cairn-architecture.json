@@ -425,7 +425,7 @@
       "name": "Role move programs",
       "technology": "Node.js, 60-second OS service",
       "description": "Runs a host or gateway move from its journal outside the plane and removes its own job at the end.",
-      "details": "The runner wakes every 60 seconds under launchd or Task Scheduler and holds a SQLite lock. The CLI and web request rollback under a decision lock. The runner reports to the new host and removes its job after outcome confirmation. The receiver stages sealed items in private state. A separately scheduled, fixed-name participant job restarts role services under the install locks, saves an attempt-bound result, and removes itself. End and uninstall clear abandoned jobs. Only a replacement connector with an admitted control link confirms restart success.",
+      "details": "The runner wakes every 60 seconds under launchd or Task Scheduler and holds a SQLite lock. CLI and web rollback use a decision lock. The runner reports to the new host and removes its job after confirmation. The receiver stages sealed items privately. A fixed-name participant job restarts services under install locks, saves its attempt result, and removes itself. Only a replacement connector with an admitted link confirms success. End and uninstall clear abandoned jobs. Role-move end removes Docker check helpers recorded in program-runs/gateway-check-helpers.json.",
       "parent": "cairn",
       "libraries": [
         "@cairn/contract",
