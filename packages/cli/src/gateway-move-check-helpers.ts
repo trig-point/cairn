@@ -5,7 +5,7 @@ import { removeHostFile, UnreadableHostFile } from "@cairn/contract/host-record"
 import { resolveProgramRunPath } from "@cairn/contract/program-run";
 import { resolveInstallLockPath } from "@cairn/contract/install-config";
 import { createWindowsConfigWriteOperations, describeLockRefusal, protectInstallLock, tryTakeRunLock } from "@cairn/host-service";
-import { CLIPROXY_CURL_IMAGE } from "@cairn/host-service/cliproxy-management";
+import type { CLIPROXY_CURL_IMAGE } from "@cairn/host-service/cliproxy-management";
 import { removeThrowaway, refusal, type GatewayMoveRefusal } from "./gateway-move-cleanup.ts";
 import { gatewayMoveOwnership, removeOwnedContainer } from "./gateway-move-plan.ts";
 import { withStays, type HelperJournal } from "./gateway-move-volume.ts";
@@ -17,6 +17,11 @@ type CheckRecord = { engine: string; helper?: { name: string; owner: string }; i
 export const GATEWAY_CHECK_HELPERS = "gateway-check-helpers";
 const writes = () => process.platform === "win32" ? createWindowsConfigWriteOperations() : undefined;
 
+async function helperImage(): Promise<typeof CLIPROXY_CURL_IMAGE> {
+  const { CLIPROXY_CURL_IMAGE } = await import("@cairn/host-service/cliproxy-management");
+  return CLIPROXY_CURL_IMAGE;
+}
+
 async function readSaved(path: string): Promise<CheckRecord | undefined> {
   const { text, links } = await readConfigFileSnapshot(path, undefined, writes());
   if (text === undefined) return undefined;
@@ -25,7 +30,7 @@ async function readSaved(path: string): Promise<CheckRecord | undefined> {
     if (links !== 1 || saved === null || typeof saved !== "object" || Array.isArray(saved) ||
       Object.keys(saved).some(key => key !== "engine" && key !== "helper" && key !== "image") ||
       typeof saved.engine !== "string" || saved.engine.length === 0 ||
-      (saved.image !== undefined && saved.image !== CLIPROXY_CURL_IMAGE) ||
+      (saved.image !== undefined && saved.image !== await helperImage()) ||
       (saved.helper !== undefined && (typeof saved.helper.name !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/u.test(saved.helper.name) ||
         typeof saved.helper.owner !== "string" || !/^[a-f0-9]{64}$/u.test(saved.helper.owner)))) throw new Error("Invalid check helper record.");
     return saved;
@@ -119,7 +124,7 @@ export async function withGatewayCheckHelpers<Result>(environment: NodeJS.Proces
           if (!await removeContainer()) throw new Error("The previous gateway check helper could not be removed.");
           await save({ helper: { name, owner: sourceId } });
         },
-        savePull: () => save({ image: CLIPROXY_CURL_IMAGE }),
+        savePull: async () => save({ image: await helperImage() }),
       });
     } catch (error) {
       await clean().catch((cleanup: unknown) => {
