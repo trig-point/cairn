@@ -25,6 +25,7 @@ const node = "test-host";
 const director = { kind: "session", node, value: JSON.stringify(["claude", "session-director"]) } as const;
 const successor = { kind: "session", node, value: JSON.stringify(["claude", "session-other"]) } as const;
 const poster = { kind: "session", node, value: JSON.stringify(["claude", "session-orch"]) } as const;
+const cairnPoster = { kind: "cairn", node, value: "orch-cairn-id" } as const;
 const start = Date.parse("2026-12-17T14:00:00.000Z");
 type Operation = DirectorInboxRequestMessage["operation"];
 type Result = DirectorInboxResultMessage["result"];
@@ -75,7 +76,7 @@ async function fixture(context: TestContext, enableOrchestrator = false) {
   let claims = 0;
   let wakeReads = 0;
   const port = { send: written, screen: "", connected: true, question: false, failLook: false, onScreenRead: undefined as (() => void) | undefined };
-  const orchestrator = { capable: true, supported: true, fault: false, discoveryFault: false, changed: () => {}, checks: [] as unknown[] };
+  const orchestrator = { capable: true, supported: true, fault: false, discoveryFault: false, hidden: false, cairnRef: false, changed: () => {}, checks: [] as unknown[] };
   let directorChanged: () => void = () => undefined;
   function designate(ref: typeof director | typeof successor): void {
     asks.openDatabase()!.prepare("UPDATE director_designation SET record = ?")
@@ -116,7 +117,11 @@ async function fixture(context: TestContext, enableOrchestrator = false) {
         } },
         recipients: () => {
           if (orchestrator.discoveryFault) throw new Error("Recipient discovery failed");
-          return [poster, successor].map(ref => ({ ref, target: () => directorNoticeTarget(feed, { ref, label: null, updatedAt: new Date(start).toISOString() }) }));
+          return [poster, successor].flatMap(ref => {
+            if (ref === poster && orchestrator.hidden) return [];
+            const owner = ref === poster && orchestrator.cairnRef ? { ref: cairnPoster, provenAlias: poster } : { ref };
+            return [{ ...owner, target: () => directorNoticeTarget(feed, { ref, label: null, updatedAt: new Date(start).toISOString() }) }];
+          });
         },
         onChange: listener => { orchestrator.changed = listener; return () => {}; },
         requireIdleComposerFor: () => orchestrator.capable,
@@ -589,4 +594,54 @@ void test("reading one box leaves the other box on its existing retry deadline",
   readBox("lanes");
   await advance(2 * 60 * 60_000);
   assert.deepEqual(times(typed), [900_000, 1_800_000, 5_400_000, 9_000_000]);
+});
+
+for (const [name, change] of [
+  ["the recipient drops from one discovery", async (fake: Awaited<ReturnType<typeof fixture>>) => {
+    fake.orchestrator.hidden = true;
+    fake.orchestrator.changed();
+    await fake.advance(0);
+    fake.orchestrator.hidden = false;
+    fake.orchestrator.changed();
+  }],
+  ["the recipient gains a Cairn ref with the session as proven alias", async (fake: Awaited<ReturnType<typeof fixture>>) => {
+    fake.orchestrator.cairnRef = true;
+    fake.orchestrator.changed();
+  }],
+] as const) {
+  void test(`an orchestrator keeps its wake history when ${name}`, { timeout }, async context => {
+    const fake = await fixture(context, true);
+    fake.mail("lanes");
+    await fake.advance(15_000);
+    assert.deepEqual(times(fake.typed), [15_000]);
+    await change(fake);
+    await fake.advance(0);
+    assert.deepEqual(times(fake.typed), [15_000]);
+    await fake.advance(WAKE_INTERVAL_MS - 1);
+    assert.deepEqual(times(fake.typed), [15_000]);
+    await fake.advance(1);
+    assert.deepEqual(times(fake.typed), [15_000, 15_000 + WAKE_INTERVAL_MS]);
+  });
+}
+
+void test("acknowledging the last item after a refused wake frees the next Lanes item", { timeout }, async context => {
+  const fake = await fixture(context, true);
+  fake.orchestrator.capable = false;
+  fake.mail("lanes");
+  await fake.advance(15_000);
+  assert.deepEqual(times(fake.typed), []);
+  const lanes = fake.host().openEntries({ ref: poster }, "lanes");
+  const item = lanes.kind === "open" ? lanes.entries[0] : undefined;
+  assert.ok(item !== undefined);
+  const acked = fake.host().ack({ ref: poster }, [{ store: "orchestrator", id: item.entry.id }]);
+  assert.equal(acked.kind, "acks");
+  if (acked.kind === "acks") assert.equal(acked.results[0]?.kind, "acked");
+  fake.orchestrator.changed();
+  await fake.advance(0);
+  fake.orchestrator.capable = true;
+  fake.mail("lanes");
+  await fake.advance(14_999);
+  assert.deepEqual(times(fake.typed), []);
+  await fake.advance(1);
+  assert.deepEqual(times(fake.typed), [30_000]);
 });
