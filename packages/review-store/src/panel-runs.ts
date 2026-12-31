@@ -76,13 +76,16 @@ export function recordPanelRunWithin(database: DatabaseSync, nodeId: string, { b
   const stored = database.prepare(`SELECT body_json, brief_gzip FROM main.${table} WHERE node_id = ? AND run_id = ?`)
     .get(nodeId, run.runId) as Pick<Row, "body_json" | "brief_gzip"> | undefined;
   if (stored !== undefined) {
-    // A run stored before the version stamp matches the same run sent again.
+    // A run stored before the version stamp matches the same run sent again; two different stamps conflict.
+    const storedVersion = (JSON.parse(stored.body_json) as Record<string, unknown>).reviewServiceVersion;
+    const incomingVersion = (JSON.parse(body) as Record<string, unknown>).reviewServiceVersion;
+    const versionsAgree = storedVersion === undefined || incomingVersion === undefined || storedVersion === incomingVersion;
     const withoutVersion = (json: string) => {
       const parsed = JSON.parse(json) as Record<string, unknown>;
       delete parsed.reviewServiceVersion;
       return JSON.stringify(parsed);
     };
-    return withoutVersion(stored.body_json) === withoutVersion(body) && gunzipSync(stored.brief_gzip).toString("utf8") === brief.text
+    return versionsAgree && withoutVersion(stored.body_json) === withoutVersion(body) && gunzipSync(stored.brief_gzip).toString("utf8") === brief.text
       ? { ok: true, status: "already_recorded", runId: run.runId }
       : { ok: false, code: "RUN_CONFLICT", problems: [`run ${run.runId} is already recorded with different content`] };
   }

@@ -109,11 +109,13 @@ export function savePanelRun(draft: Awaited<ReturnType<typeof draftPanelRun>>, {
 async function sendSaved(runId: string, send: PanelSend, signal: AbortSignal) {
   const path = join(unsentRunsRoot(), `${runId}.json`);
   const operation = JSON.parse(readFileSync(path, "utf8")) as ReviewHistoryOperation;
-  let answer = await send(operation, signal);
   // An older host refuses the version field outright; sending the same run without it still stores the run.
   const { reviewServiceVersion, ...withoutVersion } = operation.arguments as Record<string, unknown>;
-  if (answer.kind === "refused" && answer.code === "BAD_INPUT" && reviewServiceVersion !== undefined) {
-    answer = await send({ ...operation, arguments: withoutVersion } as ReviewHistoryOperation, signal);
+  const stripped = { ...operation, arguments: withoutVersion } as ReviewHistoryOperation;
+  let answer!: Awaited<ReturnType<typeof send>>;
+  for (const attempt of [operation, stripped]) {
+    answer = await send(attempt, signal);
+    if (answer.kind !== "refused" || answer.code !== "BAD_INPUT" || reviewServiceVersion === undefined) break;
   }
   if (answer.kind === "stored") rmSync(path, { force: true });
   if (answer.kind === "refused") renameSync(path, join(unsentRunsRoot(), `${runId}${REFUSED}`));

@@ -1,6 +1,5 @@
 import type { DatabaseSync, SQLInputValue, StatementSync } from "node:sqlite";
 import { normalizeAskedEffort } from "./round/format.ts";
-import { REVIEW_SERVICE_VERSION } from "./version.ts";
 import type { projectValidatedReviewRound } from "./round/projection.ts";
 
 type Projection = Extract<ReturnType<typeof projectValidatedReviewRound>, { ok: true }>;
@@ -25,7 +24,7 @@ export function insertReviewRound(database: DatabaseSync, projection: Projection
     Number(comparison.comparable), comparison.reason, JSON.stringify(round.changedFiles), payloadJson,
     round.disposition ?? null, round.dispositionReason ?? null, round.survivingRequirements ?? null,
     round.warnedFamilyIds === undefined ? null : JSON.stringify([...round.warnedFamilyIds].sort((left, right) => left.localeCompare(right))),
-    round.reviewServiceVersion === undefined ? REVIEW_SERVICE_VERSION : round.reviewServiceVersion,
+    round.reviewServiceVersion ?? null,
   );
 
   const insertEvent = database.prepare(`INSERT INTO review_event

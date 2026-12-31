@@ -32,7 +32,7 @@ function summaryLines(metrics: Section, minimum: number): string[] {
     `- Results: SHIP ${results.ship}, HOLD ${results.hold}, result not recorded ${results.notRecorded}`,
     `- Known PR number: ${share(metrics.knownPr, metrics.rounds, minimum)}`,
     `- Rounds by producing service version: ${serviceVersions.map(({ version, count }) =>
-      version === "unknown" ? `unknown (before version stamping) ${count}` : `${version} ${count}`).join(", ") || "none"}`,
+      version === "unknown" ? `unknown (no version recorded) ${count}` : `${version} ${count}`).join(", ") || "none"}`,
     `- Pull requests: ${pullRequests.count}. With 3 or more reviewed commits: ${pullRequests.threeOrMoreCommits}`,
     `- Lost rounds: ${metrics.lostRounds}`,
     `- Rounds without a stored panel run: ${metrics.withoutStoredRun}`,
