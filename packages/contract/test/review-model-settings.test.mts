@@ -65,7 +65,7 @@ void test("review rows reject duplicate models, invalid efforts and mutable alia
 
 void test("gateway models have stable companies and new row IDs retain provider, model and effort", () => {
   assert.equal(typeof companyOf, "function");
-  const cases = [
+  const cases: readonly (readonly [model: string, company: string])[] = [
     ["ember-1", "ember"], ["ergo-1.0", "ember"], ["qwen3.8-2.4t-a95b", "alibaba"],
     ["deepseek-v4.1-flash-1017", "deepseek"], ["deepseek-v4.1-flash-1214", "deepseek"],
     ["glm-5.3", "zhipu"], ["glm-5.4", "zhipu"], ["kimi-k3.1-pro", "moonshot"], ["minimax-m3.1-flash", "minimax"],
