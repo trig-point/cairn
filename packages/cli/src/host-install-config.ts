@@ -277,16 +277,12 @@ async function recordHasTunnelService(recordPath: string): Promise<boolean> {
   return recordProblems.length === 0 && Object.keys(record.services).some((name) => name.endsWith(".tunnel"));
 }
 
-function webIdentity(request: HostInstallRequest) {
-  const { browserOrigin, uplinkHostname, accessTeamDomain, accessAudienceTag, accessOperatorEmail } = request;
-  return { browserOrigin, uplinkHostname, accessTeamDomain, accessAudienceTag, accessOperatorEmail };
-}
-
+const webIdentity = ({ browserOrigin, uplinkHostname, accessTeamDomain, accessAudienceTag, accessOperatorEmail }: HostInstallRequest) =>
+  ({ browserOrigin, uplinkHostname, accessTeamDomain, accessAudienceTag, accessOperatorEmail });
 export function plannedHostMode(request: HostInstallRequest, existingMode: HostInstallMode | undefined): HostInstallMode {
   return request.local === true || existingMode === "local" && request.tunnelId === undefined &&
     Object.values(webIdentity(request)).every(value => value === undefined) ? "local" : "web-address";
 }
-
 function checkUpgradeSettings(request: HostInstallRequest, services: boolean, problems: string[]): boolean {
   const browser = URL.parse(request.browserOrigin ?? "");
   if (request.updateHold === true) problems.push("A local host upgrade cannot run with --update-hold.");
@@ -383,6 +379,7 @@ export async function planHostConfig(request: HostInstallRequest, context: HostI
     catch { problems.push("cannot inspect tunnel.credentialsFile"); }
   }
   const localToWeb = existing?.sidecar.hostMode === "local" && hostInstallMode(config) === "web-address";
+  await checkCutoverDirectories(paths, problems, context.platform, localToWeb);
   return { config, configText: serializeConfig(config, paths.configPath), priorConfigText, localToWeb, publisherText, priorPublisherText, windowsPrior, tunnelText: renderTunnelConfig(config, "route" in webhookRoute ? webhookRoute.route : undefined), webhookRoute, fleetModelGateway, codexUsageAdded,
     releaseRoot: hostReleaseRoot(context), movedLines: movedLines(releaseDecisions) };
 }
@@ -650,6 +647,8 @@ function applyWebhookHostname(config: CairnConfigInput, request: HostInstallRequ
   config.sidecar.webhooks ??= { port: DEFAULT_INSTALL_WEBHOOK_PORT };
 }
 
+export const checkCutoverDirectories = (paths: HostPaths, problems: string[], platform: NodeJS.Platform, localToWeb = true) =>
+  localToWeb && platform !== "win32" ? checkSecretDirectories(paths, problems, true) : Promise.resolve();
 export async function checkSecretDirectories(paths: HostPaths, problems: string[], includeConfig = false): Promise<void> {
   for (const path of [paths.cairnState, dirname(paths.credentialPath), dirname(paths.keyPath), ...(includeConfig ? [dirname(paths.configPath)] : [])]) {
     try {

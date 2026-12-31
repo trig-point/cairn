@@ -695,9 +695,12 @@ void test("a last good write that lands and then throws leaves the saved record 
 void test("a refused flip-back leaves the served release to be checked", async () => {
   const steps = await memoryLink();
   await steps.install.flip();
-  steps.refuse.rename = () => true;
   const guard = steps.install.restoreGuards(() => () => undefined, () => Promise.resolve(undefined));
-  const plan = { operation: "replace", spec: { target: { kind: "windows-task", taskName: "cairn.notify" } } } as unknown as ServicePlan;
+  const plan = { operation: "replace", spec: { target: { kind: "windows-task", taskName: "cairn.notify" },
+    arguments: [win32.join(steps.current, "packages", "notify", "dist", "bin.js")] } } as unknown as ServicePlan;
+  await steps.install.restoreGuards(() => () => undefined, () => Promise.resolve(undefined), true)(plan)?.([]);
+  assert.equal(steps.target(), steps.release("b"), "a cutover's retryable notify failure leaves the release selected");
+  steps.refuse.rename = () => true;
   assert.match(await guard(plan)!([]) ?? "", /Could not point the release link back: rename denied/u);
   let asked = false;
   const outcome = await steps.install.settle({ status: "written" }, () => { asked = true; return Promise.resolve(undefined); }, refused);

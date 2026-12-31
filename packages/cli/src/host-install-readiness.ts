@@ -55,9 +55,8 @@ export type ReadinessInputs = Readonly<{
   updateHold?: boolean;
 }>;
 
-/** Why a held /healthz body does not prove the hold, or undefined when it does. */
 const expectedAccess = (config: CairnConfig): "on" | "local" => config.sidecar.access === undefined ? "local" : "on";
-
+/** Why a held /healthz body does not prove the hold, or undefined when it does. */
 export function heldHealthProblem(body: unknown, expected: ReturnType<typeof expectedAccess>): string | undefined {
   if (typeof body !== "object" || body === null) return "sidecar is not held for an update";
   const health = body as { updateHold?: unknown; accessVerification?: unknown; status?: unknown };

@@ -10,18 +10,15 @@ import { digest, readInstallRecord, savedServiceOwnsDefinitions, writeInstallRec
 export const hostCutoverPath = (paths: HostPaths): string => paths.configPath + HOST_CUTOVER_SUFFIX;
 export class HostCutoverError extends Error {}
 export const isCutoverService = (name: string): boolean => /\.(sidecar|connector|relay)$/u.test(name);
-export const hostCutoverPending = (paths: HostPaths): Promise<boolean> => lstat(hostCutoverPath(paths)).then(() => true, (error: NodeJS.ErrnoException) => {
-  if (error.code === "ENOENT") return false;
-  throw error;
-});
+export const hostCutoverPending = (paths: HostPaths): Promise<boolean> => lstat(hostCutoverPath(paths))
+  .then(() => true, (error: NodeJS.ErrnoException) => error.code === "ENOENT" ? false : Promise.reject(error));
 export async function prepareHostConfigBackup(paths: HostPaths, operations: ConfigWriteOperations | undefined, plan: ConfigPlan, text: string,
   priorTunnel: string | undefined, record: InstallRecord, backupPath: string): Promise<string | undefined> {
   if (!plan.localToWeb) return backupPath;
-  await writeConfigFileAtomically(hostCutoverPath(paths), JSON.stringify({
+  return writeConfigFileAtomically(hostCutoverPath(paths), JSON.stringify({
     config: plan.priorConfigText, nextConfig: digest(text), tunnel: priorTunnel ?? null,
     nextTunnel: plan.tunnelText === undefined ? null : digest(plan.tunnelText), tunnelDigest: record.tunnelDigest,
-  }), { replaceExisting: false, flushFolder: true }, operations);
-  return undefined;
+  }), { replaceExisting: false, flushFolder: true }, operations).then(() => undefined);
 }
 async function checkFile(path: string, prior: string | null, next: string, operations: ConfigWriteOperations | undefined) {
   const snapshot = await readConfigFileSnapshot(path, undefined, operations);
@@ -40,8 +37,7 @@ async function checkPrivateFile(path: string, { baseline, links }: Awaited<Retur
 }
 export async function rollbackHostCutover(paths: HostPaths, operations: ConfigWriteOperations | undefined, manager: ServiceManager, target: ServiceTarget,
   restartPlane: (config: CairnConfig, configText: string, record: InstallRecord) => Promise<void>): Promise<void> {
-  const path = hostCutoverPath(paths);
-  const snapshot = await readConfigFileSnapshot(path, undefined, operations);
+  const path = hostCutoverPath(paths), snapshot = await readConfigFileSnapshot(path, undefined, operations);
   if (snapshot.baseline === null) return;
   await checkPrivateFile(path, snapshot, operations);
   const saved = JSON.parse(snapshot.text ?? "null") as Record<string, unknown> | null;
@@ -64,12 +60,9 @@ export async function rollbackHostCutover(paths: HostPaths, operations: ConfigWr
     await restoreTunnel();
   }
   delete record.services[name];
-  record.pendingRestarts = record.pendingRestarts.filter(pending => pending !== name);
-  for (const [label, service] of Object.entries(record.services)) {
-    if (!isCutoverService(label)) continue;
-    service.appliedDigest = null;
-    if (!record.pendingRestarts.includes(label)) record.pendingRestarts.push(label);
-  }
+  const localServices = Object.keys(record.services).filter(isCutoverService);
+  for (const label of localServices) record.services[label]!.appliedDigest = null;
+  record.pendingRestarts = [...new Set([...record.pendingRestarts.filter(pending => pending !== name), ...localServices])];
   record.tunnelDigest = saved.tunnelDigest;
   await writeInstallRecord(paths.recordPath, record, operations);
   await restoreConfig();
@@ -86,8 +79,7 @@ export async function retireLocalHostSignIns(config: CairnConfig, paths: HostPat
       if (snapshot.baseline === null) continue;
       await checkPrivateFile(path, snapshot, operations);
       await unlink(path);
-    }
-    catch (error) {
+    } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") warn(`Could not remove ${name} (${error instanceof Error ? error.name : "unknown error"}). Rerun host install to retry.`);
     }
   }
