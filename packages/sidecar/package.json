@@ -36,6 +36,7 @@
     "@cairn/connector": "workspace:*",
     "@cairn/contract": "workspace:*",
     "@cairn/corpus-core": "workspace:*",
+    "@cairn/critic-harness": "workspace:*",
     "@cairn/herdr-client": "workspace:*",
     "@cairn/host-service": "workspace:*",
     "@simplewebauthn/server": "14.2.1",
