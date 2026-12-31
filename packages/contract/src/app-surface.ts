@@ -1,4 +1,3 @@
-import { Buffer } from "node:buffer";
 import { z } from "zod";
 
 export const APP_KEY_PREFIX = "hwapp_v1_";
@@ -9,21 +8,24 @@ export const APP_SURFACE_HTTP_ERRORS = {
   definition_mismatch: 409, turn_in_progress: 409, idempotency_conflict: 409, tool_result_conflict: 409,
   tool_call_closed: 409, question_closed: 409, cursor_expired: 410,
   payload_too_large: 413, rate_limited: 429, worker_node_offline: 503,
-  claude_route_unavailable: 503,
+  claude_route_unavailable: 503, internal_error: 500,
 } as const;
 
 const id = z.string().min(1);
+const codePointBounded = (max: number) => z.string().min(1)
+  .refine((value) => Array.from(value).length <= max, { message: `Must contain at most ${String(max)} characters` })
+  .meta({ maxLength: max });
 const positive = z.number().int().positive();
 const json = z.json();
 const jsonObject = z.record(z.string(), json);
 const contextNote = z.string().max(32768)
-  .refine((value) => Buffer.byteLength(value, "utf8") <= 32768, { message: "contextNote exceeds 32768 UTF-8 bytes" })
+  .refine((value) => new TextEncoder().encode(value).byteLength <= 32768, { message: "contextNote exceeds 32768 UTF-8 bytes" })
   .meta({ "x-max-utf8-bytes": 32768 });
 const definitionVersion = positive;
-const sourceHash = z.string().min(1).max(128).optional();
+const sourceHash = codePointBounded(128).optional();
 const limits = z.strictObject({
   maxToolCalls: positive, turnTimeoutMs: positive, questionTimeoutMs: positive, idleStopMs: positive,
-  maxConcurrentTurns: positive, maxBodyBytes: positive, maxContextNoteBytes: positive,
+  maxConcurrentTurns: positive, maxBodyBytes: positive, maxContextNoteBytes: positive.max(32768),
 });
 const exposedLimits = limits.pick({ maxBodyBytes: true, maxContextNoteBytes: true, maxToolCalls: true, turnTimeoutMs: true, questionTimeoutMs: true });
 const capabilities = z.strictObject({
@@ -36,7 +38,7 @@ const appDefinitionSchema = z.strictObject({
   tools: z.array(z.strictObject({ name: id, description: z.string(), inputSchema: jsonObject, terminal: z.boolean().optional() })),
   corpusGrants: z.array(z.strictObject({ sectionId: id, access: z.literal("read") })), limits,
 });
-const appUserIdSchema = z.string().min(1).max(256);
+const appUserIdSchema = codePointBounded(128);
 const appCapabilitiesSchema = z.strictObject({
   contractVersion: z.literal(APP_SURFACE_CONTRACT_VERSION), appId: id, definitionVersion, sourceHash, capabilities, limits: exposedLimits,
 });
@@ -78,10 +80,12 @@ const toolResultRequestSchema = z.discriminatedUnion("ok", [
   z.strictObject({ ok: z.literal(false), error: z.string(), endTurn: z.boolean().optional() }),
 ]);
 const toolResultResponseSchema = z.strictObject({ accepted: z.literal(true), idempotent: z.boolean().optional(), endedTurn: z.boolean().optional() });
-const questionAnswerRequestSchema = z.strictObject({ selectedIds: z.array(id).optional(), freeText: z.string().optional() });
+const questionAnswerRequestSchema = z.union([
+  z.strictObject({ selectedIds: z.array(id).min(1) }), z.strictObject({ freeText: z.string().min(1) }),
+]);
 const questionAnswerResponseSchema = z.strictObject({ accepted: z.literal(true), idempotent: z.boolean().optional() });
 const stopResponseSchema = z.strictObject({ stopped: z.literal(true) });
-const corpusSearchRequestSchema = z.strictObject({ query: z.string().min(1).max(512), pathPrefix: z.string().optional(), limit: positive.optional() });
+const corpusSearchRequestSchema = z.strictObject({ query: codePointBounded(512), pathPrefix: z.string().optional(), limit: positive.optional() });
 const corpusDocRequestSchema = z.strictObject({ path: id });
 const corpusListRequestSchema = z.strictObject({ pathPrefix: z.string().optional(), limit: positive.optional() });
 const corpusDocument = z.strictObject({ path: id, h1: z.string().nullable(), mtimeMs: z.number() });

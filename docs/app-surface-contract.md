@@ -3,13 +3,15 @@
 Use `/api/app/v1/` from an app server to connect an app to Harborwall.
 The standalone schemas and MIT-licensed examples are in `app-surface-v1/`.
 The `@cairn/contract/app-surface` export provides the same schemas for TypeScript.
-Use contract version `1`. Other versions return `unsupported_contract_version`.
+The path carries the version as `/api/app/v<N>/`. The optional
+`X-Harborwall-Contract-Version` header must match the path, so use `1` for v1.
+An unknown path version or mismatched header returns `400 unsupported_contract_version`.
 
 ## Connect and authenticate
 
 Send `Authorization: Bearer hwapp_v1_<keyId>_<secret>` and
 `X-Harborwall-App-User-Id: <opaque-id>` with every request. The user ID is a
-non-empty string of at most 256 characters. Keep it in the header, not the URL.
+non-empty string of at most 128 Unicode code points. Keep it in the header.
 Keep the key on the app server. Conversations belong to the app and that user ID.
 When using Cloudflare Access, provide `CF-Access-Client-Id` and
 `CF-Access-Client-Secret` for the separate app-only `appAccess` audience.
@@ -19,7 +21,7 @@ The listener serves app routes only. Do not expose an operator session to an app
 
 ## Definitions and limits
 
-An operator imports a C1 app definition containing its ID, name, positive
+An operator imports a pinned app definition containing its ID, name, positive
 `definitionVersion`, Claude model and effort, system prompt, tools, read-only
 corpus grants and limits. Tools include a JSON input schema and may be terminal.
 The same `appDefinition` schema validates the JSON import payload.
@@ -27,6 +29,7 @@ Each conversation pins its definition version. Send `expectedDefinitionVersion`
 when creating a conversation or turn to detect a mismatch.
 Definitions, capabilities and conversations may carry an opaque `sourceHash`
 for apps to compare with their own definition. Harborwall does not interpret it.
+The hash has 1 to 128 Unicode code points. Conversation `metadata` is app JSON.
 Capabilities report the definition version, available operations and limits.
 Version 1 does not accept images. The `contextNote` limit is 32,768 UTF-8 bytes.
 The schema's `x-max-utf8-bytes` extension gives the exact byte limit. Consumers
@@ -42,29 +45,38 @@ must enforce it in addition to standard JSON Schema `maxLength` validation.
 | `GET /api/app/v1/conversations/:id` | Read a conversation. |
 | `DELETE /api/app/v1/conversations/:id` | Delete a conversation. |
 | `POST /api/app/v1/conversations/:id/turns` | Submit `clientMessageId`, `text` and optional context. |
-| `GET /api/app/v1/conversations/:id/events` | Poll events or subscribe with SSE. |
+| `GET /api/app/v1/conversations/:id/events?afterEventId=N` | Poll events or subscribe with SSE. |
 | `POST /api/app/v1/conversations/:id/tool-results/:callId` | Return a tool result. |
 | `POST /api/app/v1/conversations/:id/questions/:questionId/answer` | Answer a question. |
 | `POST /api/app/v1/conversations/:id/turns/:turnId/stop` | Stop the specified turn. |
 | `POST /api/app/v1/corpus/search` | Search granted sections. |
-| `GET /api/app/v1/corpus/doc` | Read a granted document by path. |
-| `GET /api/app/v1/corpus/list` | List granted documents. |
+| `GET /api/app/v1/corpus/doc?path=<posix-md-path>` | Read a granted document by path. |
+| `GET /api/app/v1/corpus/list?pathPrefix=<optional-prefix>` | List granted documents. |
 
 Corpus access is read-only and limited to the app's granted sections. Search
-requires a non-empty query of at most 512 characters. It accepts `pathPrefix`
+requires a non-empty query of at most 512 Unicode code points. It accepts `pathPrefix`
 and `limit`, and rejects `regex` and other extra fields.
-Search returns `hits` and `searchMode`. Each hit has a path, title, modification
-time, match locations and snippet. Document reads return content and redaction
-count. Lists return `docs` with each path, title and modification time.
+The list request also accepts optional `limit`. Capabilities, conversation list
+and conversation reads have no query parameters. `afterEventId` is optional and
+must be a non-negative integer. Search returns `hits` and `searchMode`. Each hit
+has `path`, `h1`, `mtimeMs`, `matchedIn` and `snippet`. Document reads return
+`content`, `redactions` and optional `sha256`. Lists return `docs` with `path`,
+`h1` and `mtimeMs`.
 
 ## Turns and events
 
 Retry a turn with the same `clientMessageId` and identical request to get the
 original `turnId` without starting it again. Turn idempotency is scoped to app,
-user, conversation, operation and message ID. Events have increasing `eventId` values, which are
-never reused after retention sweeps. Poll with `afterEventId` or reconnect SSE
-with `Last-Event-ID` to receive later events. SSE also sends heartbeats. An
-expired cursor returns `cursor_expired`.
+user, conversation, operation and message ID. Events have increasing `eventId`
+values that are never reused after retention sweeps. `GET .../events` returns
+`{ "events": [...] }` by default or with `Accept: application/json`. Send
+`Accept: text/event-stream` for SSE. Use `afterEventId` or `Last-Event-ID` to
+resume. When both are supplied, `Last-Event-ID` takes precedence. An expired
+cursor returns `cursor_expired`.
+
+Each SSE frame has `id: <eventId>`, `event: <event.type>`, and `data:` containing
+the full JSON event envelope, identical to the polling response. Heartbeats are
+SSE comments `: heartbeat\n\n` with no `id:` field.
 Reusing a turn's `clientMessageId` with different content returns
 `idempotency_conflict`. Deletion returns the conversation ID and a purge status
 of `purged` or `purge_pending`.
@@ -96,6 +108,7 @@ active stream or turn emits `key_revoked` as an event instead.
 | 410 | `cursor_expired` |
 | 413 | `payload_too_large` |
 | 429 | `rate_limited` |
+| 500 | `internal_error` |
 | 503 | `worker_node_offline`, `claude_route_unavailable` |
 
 Stream errors also include `worker_node_offline`, `claude_route_unavailable`,
