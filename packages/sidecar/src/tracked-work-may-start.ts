@@ -211,8 +211,8 @@ async function answerFromPlans({ store, github, hasTeam, staleAfterMs }: MayStar
   const unplaced: Unread[] = placed.filter(({ plan }) => plan === "unknown")
     .map(({ project, item }) => ({ reason: `Plan of ${project}: its Keel link is not read or names no plan`, item }));
   if (found !== undefined) {
-    // The ticket's own unread plan and unresolved names in other plans can hide a hold.
-    const hiding = found.kind === "ready" ? first.unread[0] ?? meter(() => [...unread, ...deleted, ...unplaced].find(({ item, source }) => item === undefined || prior(item, source) !== "not-named")) : undefined;
+    // A ready plan is doubted only by an unread plan that previously named the ticket.
+    const hiding = found.kind === "ready" ? meter(() => [...first.unread, ...unread, ...deleted, ...unplaced].find(({ item, source }) => item !== undefined && prior(item, source) === "named")) : undefined;
     return hiding === undefined ? found : mayStartNotRead(hiding.reason);
   }
   // An unread plan casts doubt when it is the ticket's own, or when its last accepted read cannot rule the ticket out.

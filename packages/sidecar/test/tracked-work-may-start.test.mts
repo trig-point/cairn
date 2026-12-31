@@ -332,6 +332,10 @@ void test("a ready answer needs every plan that names the ticket, and doubts an 
     ["an unread plan that named it before an earlier address was read", { tickets: open, plans: unreadOther, storedOther: ["CAI-2"], formerOther: "former-plan" }, notRead("Plan of other, acme/app openspec/changes/other-plan/tasks.md: keel-unavailable")],
     ["a deleted project whose plan named it", { tickets: open, plans: { "board-plan": own }, storedOther: ["CAI-2"], otherLinks: "deleted" }, notRead("Plan of other: the project is deleted in Linear")],
     ["an unread plan that did not name it", { tickets: open, plans: unreadOther, storedOther: ["CAI-3"] }, { kind: "ready" }],
+    ["a ready plan and another plan never read", { tickets: open, plans: unreadOther }, { kind: "ready" }],
+    ["a ready plan and an unresolved name in another plan", { tickets: open, plans: unreadOther, storedOther: ["CAI-999"] }, { kind: "ready" }],
+    ["an unread own plan without the ticket beside a ready plan", { tickets: open, plans: { "board-plan": "# Tasks\n", "other-plan": own }, storedBoardEmpty: true }, { kind: "ready" }],
+    ["an unread own plan that named the ticket beside a ready plan", { tickets: open, plans: { "board-plan": "# Tasks\n", "other-plan": own } }, notRead("Plan of board, acme/app openspec/changes/board-plan/tasks.md: keel-unavailable")],
     ["held in the other while its own plan is unread", { tickets: open, plans: { "board-plan": "# Tasks\n", "other-plan": [{ task: "7.1", ticket: "CAI-7" }, { task: "7.2", ticket: "CAI-2", dependsOn: ["7.1"] }] } }, waitsFor("CAI-7", "7.1")],
   ];
   for (const [name, world, expected] of rows) assert.deepEqual(await setup(context, world).ask("CAI-2"), expected, name);
@@ -377,13 +381,16 @@ void test("the board and may-start judge the same ticket alike", async (context)
     assert.deepEqual(verdictOf(ownName(member as never)), board);
   }
   const storedPlans = [
-    ["known other ticket", ["CAI-3"], "ready"],
-    ["this ticket", ["CAI-2"], "not-read"],
-    ["unknown ticket", ["CAI-999"], "not-read"],
-    ["never read", undefined, "not-read"],
+    ["known other ticket", ["CAI-3"], "ready", false],
+    ["this ticket", ["CAI-2"], "not-read", false],
+    ["unknown ticket", ["CAI-999"], "not-read", false],
+    ["never read", undefined, "not-read", false],
+    ["ready plan and never read", undefined, "ready", true],
+    ["ready plan and unknown ticket", ["CAI-999"], "ready", true],
   ] as const;
-  for (const [name, storedOther, expected] of storedPlans) {
-    const run = setup(context, { tickets: unplannedTicket, plans: unplannedWithBrokenOther, storedOther, storedBoardEmpty: true });
+  for (const [name, storedOther, expected, hasReadyPlan] of storedPlans) {
+    const plans = hasReadyPlan ? { ...unplannedWithBrokenOther, "board-plan": [{ task: "1.1", ticket: "CAI-2" }] } : unplannedWithBrokenOther;
+    const run = setup(context, { tickets: unplannedTicket, plans, storedOther, storedBoardEmpty: !hasReadyPlan });
     const otherItem = run.store.listItems().find(({ words }) => words === "other")!;
     const refresh = run.store.beginRefresh(otherItem.projectRef, { role: "keel", ...source("other-plan") }, NOW.toISOString(), otherItem.itemId);
     if (refresh.kind !== "begun") return assert.fail(refresh.kind);
