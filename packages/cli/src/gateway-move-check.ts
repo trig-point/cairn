@@ -12,7 +12,8 @@ import { helperOutput } from "./gateway-move-volume.ts";
 import { gatewayMoveOwns, moveLabel } from "./gateway-move-plan.ts";
 import { failedStep, noteStop, refusal, type GatewayMoveRefusal } from "./gateway-move-cleanup.ts";
 import { LOCAL_TOOL_HANG_CEILING_MS } from "./outside-command.ts";
-import { dockerText, GATEWAY_MOVE_HEADROOM_BYTES, parseFreeBytes, type GatewayMoveContainer, type GatewayMoveSource, type PortProblem } from "./gateway-move-source.ts";
+import { dockerText, GATEWAY_MOVE_HEADROOM_BYTES, parseFreeBytes, type PortProblem } from "./gateway-move-source.ts";
+import type { GatewayMoveContainer, GatewayMoveSource } from "./gateway-move-source-types.ts";
 import type { ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
 
 const run = promisify(execFile);

@@ -14,13 +14,15 @@ import { preOpenImageItem } from "@cairn/contract/host-move";
 import type { MovePlan } from "@cairn/contract/host-move-view";
 import { MODEL_GATEWAY_IMAGES } from "@cairn/contract/fleet";
 import { createWindowsConfigWriteOperations } from "@cairn/host-service";
+import { CLIPROXY_CURL_IMAGE } from "@cairn/host-service/cliproxy-management";
 import { CLIPROXY_MUSE_IMAGE } from "@cairn/host-service/cliproxy-muse-usage";
 import { checkNewMachine, summarizeGatewayMove, type CheckNewMachineInputs, type GatewayMoveClock } from "../src/gateway-move-check.ts";
 import { exportImage, planCustomCodexImage, prepareImages, stagePreOpenCodexImage } from "../src/gateway-move-images.ts";
 import { GATEWAY_CHECK_HELPERS } from "../src/gateway-move-check-helpers.ts";
 import { runRoleMoveCommand } from "../src/role-move-command.ts";
 import { planContainers } from "../src/gateway-move-plan.ts";
-import { PrivateEnvironment, readOldGateway, type GatewayMoveSource, type ReadOldGatewayInputs } from "../src/gateway-move-source.ts";
+import { readOldGateway, type ReadOldGatewayInputs } from "../src/gateway-move-source.ts";
+import { PrivateEnvironment, type GatewayMoveSource } from "../src/gateway-move-source-types.ts";
 import type { ModelGatewayDockerAdapter } from "../src/model-gateway-runtime.ts";
 
 const ID = "a".repeat(64);
@@ -453,18 +455,30 @@ void test("gateway checks recover saved helpers and refuse unreadable or foreign
   for (const [probe, throughEnd, state] of [
     ["du", false, "owned"], ["df", false, "owned"], ["port", false, "owned"],
     ["du", true, "owned"], ["df", true, "owned"], ["port", true, "owned"],
-    ["port", false, "foreign"], ["df", true, "unreadable"], ["du", true, "damaged"],
+    ["port", false, "foreign"], ["df", true, "unreadable"], ["du", true, "damaged"], ["df", true, "engine-changed"],
+    ["image", false, "owned"], ["image", true, "owned"], ["image", true, "remove-failed"], ["image", true, "still-present"],
   ] as const) {
     const name = `leftover-${probe}`;
+    const image = probe === "image";
     let exists = true;
-    await writeConfigFileAtomically(path, JSON.stringify({ engine: "new-engine", helper: { name, owner: ID } }), { replaceExisting: true }, writes);
+    const saved = { engine: "new-engine", ...(image ? { image: CLIPROXY_CURL_IMAGE } : { helper: { name, owner: ID } }) };
+    await writeConfigFileAtomically(path, JSON.stringify(saved), { replaceExisting: true }, writes);
     if (state === "damaged") await writeFile(path, "{");
     const fake = docker([
       [/^container inspect .*leftover-/u, () => !exists ? { exitCode: 1, stderr: "No such container" }
         : state === "unreadable" ? { exitCode: 1, stderr: "Docker unavailable" }
         : { stdout: `${state === "foreign" ? "other" : ID}|${ID}|running|no` }],
       [/^rm --force/u, () => { exists = false; return {}; }],
-      [/^info/u, { stdout: "new-engine" }], [/--entrypoint df/u, df(PLENTY)],
+      [/^image rm/u, () => {
+        if (state === "remove-failed") return { exitCode: 1, stderr: "Image is in use" };
+        exists = state === "still-present";
+        return {};
+      }],
+      [/^image inspect [^-]/u, async () => {
+        assert.deepEqual(JSON.parse(await readFile(path, "utf8")), saved);
+        return exists ? {} : { exitCode: 1, stderr: "No such image" };
+      }],
+      [/^info/u, { stdout: state === "engine-changed" ? "other-engine" : "new-engine" }], [/--entrypoint df/u, df(PLENTY)],
     ]);
     const warnings: string[] = [];
     const success = throughEnd ? await runRoleMoveCommand(["end"], { environment, platform: "linux", checkDocker: fake.adapter,
@@ -472,11 +486,14 @@ void test("gateway checks recover saved helpers and refuse unreadable or foreign
       : (await checkNewMachine({ environment, source: source(2455), adapter: fake.adapter, platform: "linux",
         freedPorts: [2455], portProblem: () => Promise.resolve(undefined) })).refusals.length === 0;
     assert.equal(success, state === "owned", `${probe} ${state}`);
-    assert.equal(fake.asked.includes(`rm --force ${ID}`), state === "owned");
-    assert.equal(fake.asked.some(line => line.startsWith("image rm")), false);
+    assert.equal(fake.asked.includes(`rm --force ${ID}`), !image && state === "owned");
+    assert.equal(fake.asked.includes(`image rm ${CLIPROXY_CURL_IMAGE}`), image);
     if (state === "owned") await assert.rejects(readFile(path), { code: "ENOENT" });
     else assert.ok(await readFile(path, "utf8"));
     if (state === "damaged") assert.match(warnings.join("\n"), /gateway-check-helpers\.json/u);
+    if (state === "engine-changed") {
+      assert.ok(warnings.some(line => line.includes(path) && line.includes("Switch back") && line.includes("delete")));
+    }
   }
 });
 

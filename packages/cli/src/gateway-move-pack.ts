@@ -5,7 +5,7 @@ import { Readable } from "node:stream";
 import type { CairnConfigInput, ModelBalancerId } from "@cairn/contract/config";
 import { museLimitsFileSchema } from "@cairn/contract/fleet";
 import { gatewayMoveSourceFiles, museLimitsPath, type GatewayMoveFileName, type GatewayMoveValues } from "./gateway-move-items.ts";
-import type { GatewayMoveContainer } from "./gateway-move-source.ts";
+import type { GatewayMoveContainer } from "./gateway-move-source-types.ts";
 import { dataFrames, FRAME, frame, jsonFrame, PackProblem } from "./gateway-move-stream.ts";
 import { checkGatewayCertificate, checkStores, helperArguments, helperOutput, listVolume, readCodexStore, type CodexStore } from "./gateway-move-volume.ts";
 import { readStillStopped, type HeldGateway } from "./model-gateway-move-stop.ts";

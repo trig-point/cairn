@@ -49,7 +49,7 @@ async function engineName(adapter: ModelGatewayDockerAdapter): Promise<string> {
 async function removeSaved(path: string, adapter: ModelGatewayDockerAdapter, saved: CheckRecord): Promise<void> {
   const name = saved.helper?.name ?? saved.image ?? path;
   if (await engineName(adapter).catch((error: unknown) => { throw new Error(`Could not check ${name} in Docker.`, { cause: error }); }) !== saved.engine) {
-    throw new Error(`Could not check ${name}: the Docker engine changed.`);
+    throw new Error(`Could not check ${name}: the Docker engine changed. Switch back to the recorded Docker engine, or delete ${path} if that engine no longer exists.`);
   }
   if (saved.helper !== undefined) await removeHelper(adapter, saved.helper);
   if (saved.image !== undefined) {
