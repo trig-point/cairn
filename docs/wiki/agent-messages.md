@@ -9,8 +9,8 @@ request to the host and follow the same rules.
 Run it in the sending agent's own Herdr pane.
 
 ```
-cairn agent send <agent> --file <path | -> [--machine <node>] [--question] [--id <uuid>]
-cairn agent send --parent --file <path | -> [--question] [--id <uuid>]
+cairn agent send <agent> --file <path | -> [--machine <node>] [--question] [--id <uuid>] [--urgent live-fault --reason <one line>]
+cairn agent send --parent --file <path | -> [--question] [--id <uuid>] [--urgent live-fault --reason <one line>]
 ```
 
 `--parent` writes to the agent above you. `--question` marks the message as needing an answer.
@@ -19,8 +19,9 @@ cairn agent send --parent --file <path | -> [--question] [--id <uuid>]
 ## MCP tool (`agent_send`)
 
 Lanes, orchestrators and the director all see `agent_send`. Pass `text` and either `agent` (with
-optional `machine`) or `parent: true`, plus optional `question` and `id`. Every answer carries the
-message ID, including one the tool generated.
+optional `machine`) or `parent: true`, plus optional `question`, `id`, and
+`urgent: { kind: "live-fault", reason: "..." }`. Every send answer carries the message ID, including
+one the tool generated.
 
 On a Mac host behind a shared MCP server, the server cannot prove which session is calling. The tool
 answers `pane-proof-needed`, tells you to put the message text in a file first, and gives the quoted
@@ -45,8 +46,24 @@ where the message stands without typing it again. If a repeat fails before reach
 answer not confirmed (exit 4 for the command, error for the tool) because the earlier try may have
 typed.
 
-For Claude, "delivered" rests on proof that the message was submitted. For Codex, Gemini and Muse it
-means the message was typed.
+For ordinary terminal messages, "delivered" rests on proof that the message was submitted in Claude
+and means the message was typed in Codex, Gemini and Muse.
+
+## Urgent live faults
+
+Use urgency only when something live is broken now. Send it to an orchestrator whose role Cairn can
+verify. Give a nonblank reason on one line without control characters. If it starts with a dash, use
+`--reason="..."`. The message goes to the recipient's inbox, where `cairn agent inbox read` marks it as
+urgent and shows the reason.
+
+| Urgent prompt | What happened | What to do |
+|---|---|---|
+| typed | Cairn typed the prompt. | Nothing. |
+| pending | Cairn will type the prompt when the agent can take it. | Wait. |
+| unconfirmed | The prompt may have been typed. Cairn leaves the message in the inbox. | Leave it there. |
+
+All three prompt states accompany a delivered message. If the send itself comes back pending or not
+confirmed, keep the same urgent kind and reason when you repeat the original request to check delivery.
 
 ## Who can write to whom
 

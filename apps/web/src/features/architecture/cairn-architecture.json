@@ -486,7 +486,7 @@
       "name": "Fleet state",
       "technology": "Files and SQLite on the host",
       "description": "Fleet and work records, inboxes, terminals, images, repos, rulings, app state and review-model-settings.json.",
-      "details": "Host identity, stops, move journals, host-move-view.json, registry, revocations, tracked work, lanes, roster, asks, decisions, readings, decision notices, PRs, readiness answers, lifts, rulings and receipt checks. The host inbox keeps director entries, two boxes per orchestrator, send receipts and turn notices. Stores reset news, agent messages and senders, workflow changes and presses, Compact presses, API error retries, sessions, turns, terminals, repos, maps, builds, reports, chat and answer images, Mac Keychain vaults, and device keys, history, latch and recovery permit.",
+      "details": "Host identity, stops, move journals, host-move-view.json, registry, revocations, tracked work, lanes, roster, asks, decisions and notices, readings, PRs, readiness answers, lifts, rulings and receipts. Host inboxes keep director entries, two boxes per orchestrator, send receipts, turn notices, urgent fault reasons and prompt attempts. Also stores reset news, agent messages and senders, workflow changes and presses, Compact presses, API retries, sessions, turns, terminals, repos, maps, builds, reports, chat and answer images, Mac Keychain vaults, device keys, history, latch and recovery permit.",
       "parent": "cairn",
       "pointers": [
         {
@@ -2864,7 +2864,7 @@
       "from": "cli",
       "to": "sidecar-uplink",
       "kind": "websocket",
-      "label": "cairn agent send: a message, and whether it arrived",
+      "label": "cairn agent send reports delivery and urgent prompt status",
       "pointers": [
         {
           "path": "packages/cli/src/agent-send.ts",
@@ -2881,7 +2881,7 @@
       "from": "cli",
       "to": "sidecar-uplink",
       "kind": "websocket",
-      "label": "cairn agent inbox read and ack over /lane",
+      "label": "cairn agent inbox: read urgent reasons and ack entries",
       "pointers": [
         {
           "path": "packages/cli/src/agent-inbox.ts",

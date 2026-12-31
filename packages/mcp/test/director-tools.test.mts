@@ -1632,6 +1632,7 @@ void test("repository_renamed and repository_forget send the names to the host w
 
 const SEND_TARGET = {name: "lane-one", machine: "alpha"};
 const MESSAGE_RESULT = ["agent", "message", "result"].join(".");
+const LIVE_FAULT = {kind: "live-fault", reason: "The live service is down"} as const;
 
 void test("agent_send answers delivered, pending, refused and not confirmed with the message ID and tool follow-up", async context => {
 	const sendPlane = (reply: Record<string, unknown>) => (frame: Record<string, unknown>) => ({
@@ -1643,6 +1644,12 @@ void test("agent_send answers delivered, pending, refused and not confirmed with
 	for (const [args, reply, expected, isError] of [
 		[{agent: "lane-one", text: "hello"}, {outcome: "delivered", target: SEND_TARGET}, "delivered to lane-one on alpha", false],
 		[{parent: true, question: true, text: "ready?"}, {outcome: "delivered"}, "delivered to your parent", false],
+		[{agent: "lead", urgent: LIVE_FAULT, text: "hello"}, {outcome: "delivered", urgentPrompt: "typed"},
+			"Saved in the inbox for lead. Urgent prompt typed.", false],
+		[{parent: true, urgent: LIVE_FAULT, text: "hello"}, {outcome: "delivered", urgentPrompt: "pending"},
+			"Saved in the inbox for your parent. Urgent prompt pending.", false],
+		[{parent: true, urgent: LIVE_FAULT, text: "hello"}, {outcome: "delivered", urgentPrompt: "unconfirmed"},
+			"Saved in the inbox for your parent. Urgent prompt unconfirmed.", false],
 		[{agent: "lane-one", text: "hello", id: "id-pending"}, {outcome: "pending", target: SEND_TARGET, unsearched: ["beta"]},
 			"pending for lane-one on alpha; not searched: beta. The host has it and delivers it; don't send it again. To check where it stands, call agent_send with the same text, options and id.", false],
 		[{agent: "lane-one", text: "hello"}, {outcome: "refused", reason: "lane-one was not found; not searched: beta", unsearched: ["beta"]},
@@ -1660,6 +1667,7 @@ void test("agent_send answers delivered, pending, refused and not confirmed with
 		assert.ok(messageId.length > 0);
 		assert.deepEqual(answered, {text: `${expected} (message ID ${messageId})`, isError});
 		assert.equal(answered.text.includes("cairn agent send"), false);
+		assert.deepEqual(sent?.urgent, "urgent" in args ? args.urgent : undefined);
 		assert.partialDeepStrictEqual(sent, {
 			type: "agent.message.request",
 			question: "question" in args ? args.question : false,
@@ -1692,6 +1700,13 @@ void test("agent_send refuses invalid target arguments and text over the byte li
 	const overLimitRepeat = await call({name: "agent_send", arguments: {agent: "lane-one", text: tooLong, id: "id-over"}});
 	assert.equal(overLimitRepeat.isError, true);
 	assert.match(overLimitRepeat.text, /^not confirmed for lane-one: the text is over 80,000 bytes\. Repeat only with the same text, options and id\. \(message ID id-over\)$/u);
+	for (const urgent of [
+		null, {kind: "other", reason: LIVE_FAULT.reason}, {reason: LIVE_FAULT.reason}, {kind: "live-fault"},
+		...["", " ", "two\nlines", "has\tcontrol", "x".repeat(201)].map(reason => ({kind: "live-fault", reason})),
+	]) {
+		const answered = await call({name: "agent_send", arguments: {parent: true, text: "hello", urgent}});
+		assert.equal(answered.isError, true, JSON.stringify(urgent));
+	}
 	assert.equal(sidecar.connections.length, 0);
 
 	const offline = await host(context, () => ({}), {startingConnections: Number.POSITIVE_INFINITY});
@@ -1758,6 +1773,10 @@ void test("agent_send behind a Mac host's shared process names the CLI command w
 	});
 	assert.equal(toParent.text.includes("message ID"), false);
 	assert.equal(toParent.text.includes(secret), false);
+	const urgent = await call({name: "agent_send", arguments: {parent: true, text: secret,
+		urgent: {kind: "live-fault", reason: "-service's $endpoint is down"}}});
+	assert.equal(urgent.isError, true);
+	assert.ok(urgent.text.endsWith(" `cairn agent send --parent '--file=PATH_TO_TEXT_FILE' '--urgent=live-fault' '--reason=-service'\\''s $endpoint is down'`."));
 	assert.equal(sidecar.connections.length, 0);
 });
 
