@@ -9198,7 +9198,7 @@ function geminiPasteFixture(context: TestContext, initialSession: string | undef
     foreground_processes: [{ pid: 101, cwd: home, argv: ["agy"] }] } } });
   return { client, submit: async (text: string) => {
     world.executor.receive(actionRequest("agent.prompt", { paneId: "pane-a", text, delivery: "queue" }, "gemini-paste-guard"), world.link);
-    await flushActionWork(100);
+    await until(() => replies(world.link).length > 0, context.signal);
     return refusalReason(world.link);
   } };
 }
@@ -9314,8 +9314,8 @@ for (const scenario of [
         return cancel;
       } });
     world.executor.receive(actionRequest("agent.prompt", { paneId: "pane-a", text, delivery: "queue" }, "gemini-delivery", budgetMs), world.link);
-    await flushActionWork(300);
-    assert.equal((successfulResult(world.link) as { submission?: string }).submission, outcome);
+    await until(() => replies(world.link).length > 0, context.signal);
+    assert.deepEqual(successfulResult(world.link), { accepted: true, submission: outcome });
     assert.deepEqual(client.calls.filter(call => call.method === "pane.send_keys" && call.written).map(call => call.params.keys),
       "outcome" in scenario ? [["enter"]] : []);
     if ("outcome" in scenario) assert.equal(client.calls.find(call => call.method === "pane.send_keys")?.deadlineAt(), budgetMs - 250);
