@@ -43,7 +43,7 @@ import { FleetDefaultsSource } from "./fleet-defaults.ts";
 import { configuredPageOrigin, configuredPublicBrowserOrigin, resolveFleetDefaultsSourcePath } from "@cairn/contract/config";
 import { installLockDiagnosticPaths } from "@cairn/contract/install-config";
 import { SERVER_LOCK_COMMAND } from "@cairn/host-service";
-import { readMoveRefusal, type AnnouncedRole } from "@cairn/contract/host-record";
+import { readMoveRefusal } from "@cairn/contract/host-record";
 import { createHash, randomUUID } from "node:crypto";
 import { rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -171,7 +171,7 @@ import { RepositoryMaps } from "./architecture-maps.ts";
 import { OnboardingStarts, type OnboardingStartsOptions } from "./architecture-onboarding.ts";
 import { ArchitectureStore, seedRepositories, startSightings } from "./architecture-store.ts";
 import { balancerMachines } from "./balancer-machines.ts";
-import { composeFleetModelGateway, secureFleetGatewayCaDirectory } from "./fleet-model-gateway.ts";
+import { composeFleetModelGateway, createGatewayRecord, gatewayRecordMachine, secureFleetGatewayCaDirectory } from "./fleet-model-gateway.ts";
 import {
   AppliedPaneGeometry,
   Deadline,
@@ -340,8 +340,6 @@ export type ComposeSidecarOptions = Readonly<{
   hostNumber?: number;
   /** When the host record named this machine, for the notice about a machine that stopped as host. */
   hostSince?: string;
-  /** The gateways' machine and number in the host record, announced to every member. */
-  announcedGateways?: AnnouncedRole | undefined;
   /** This release's build, named to a connector on another protocol version; absent reads as unknown. */
   releaseBuild?: string;
   updateHold?: HostUpdateHold;
@@ -1479,9 +1477,11 @@ async function composeStartedSidecar(
     onDiagnostic: (message) => diagnostics(message),
   });
   const caDirectoryPrivate = await secureFleetGatewayCaDirectory(cairnStateDirectory, config.modelRelay?.gatewayNodeId, (message) => diagnostics(message));
+  const gatewayRecord = createGatewayRecord(options.stateEnvironment ?? process.env, diagnostics);
+  await gatewayRecord.refresh();
   const fleetModelGateway = composeFleetModelGateway({
     cairnState: cairnStateDirectory, localNodeId: config.daemon.nodeId, gatewayNodeId: config.modelRelay?.gatewayNodeId,
-    balancers: config.modelRelay?.balancers, caDirectoryPrivate, announced: options.announcedGateways,
+    balancers: config.modelRelay?.balancers, caDirectoryPrivate, readRecord: gatewayRecord.current,
     relayHostname: config.tunnel.relayHostname, onDiagnostic: (message) => diagnostics(message),
   });
   let saidMoveRefusal: string | undefined;
@@ -2747,7 +2747,7 @@ async function composeStartedSidecar(
     },
     acceptingUsage: () => acceptingUsage,
     readUsageSnapshot,
-    readBalancerMachines: () => balancerMachines({ config, recordedMachine: options.announcedGateways?.machine, nameFor: machineNameFor }),
+    readBalancerMachines: () => balancerMachines({ config, recordedMachine: gatewayRecordMachine(gatewayRecord.current()), nameFor: machineNameFor }),
     readGeminiUsage,
     readMuseUsage,
     readFleetHealth: createFleetHealthReader({
@@ -2975,6 +2975,10 @@ async function composeStartedSidecar(
   void afterOpen(() => { compactPresses.settleAfterRestart();
     reservations?.refreshRecoveryOnInventory(recoverLaneReservations);
     recoverLaneReservations(); });
+  const gatewayRecordWatch = startAfterOpen(() => gatewayRecord.watch(loadInterval, () => {
+    const view = gatewayRecord.current();
+    if (view.kind === "readable" && view.open === undefined) uplink?.broadcastModelGateway();
+  }));
   const loadTimer = startAfterOpen(() => setInterval(() => {
     recoverLaneReservations();
     updates.checkMove();
@@ -3049,6 +3053,7 @@ async function composeStartedSidecar(
         // Readiness drops first, so a deploy check sees 503 for the whole drain.
         shuttingDown = true;
         holdStopping.abort(); await opened.catch(diagnostics);
+        gatewayRecordWatch()?.close();
         // A lookup may outlast shutdown, so its waiters are released before the server closes.
         trackedWork.stopLookups();
         const decisionReadingsStopped = decisionCompliance.stop();

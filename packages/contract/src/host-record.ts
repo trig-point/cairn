@@ -430,7 +430,12 @@ const runningMove = (entries: readonly HostRecordEntry[]) => entries.find(({ out
 
 /** Every entry of this machine's record, oldest first. A damaged record throws. */
 export async function readRecordEntries(environment: ConfigEnvironment = process.env): Promise<readonly HostRecordEntry[]> {
-  return (await readHostFile(resolveHostRecordPaths(environment).recordPath, recordSchema))?.entries ?? [];
+  return (await readRecordEntriesIfPresent(environment)) ?? [];
+}
+
+/** Undefined means the file is absent. A present record may contain zero entries. */
+export async function readRecordEntriesIfPresent(environment: ConfigEnvironment = process.env): Promise<readonly HostRecordEntry[] | undefined> {
+  return (await readHostFile(resolveHostRecordPaths(environment).recordPath, recordSchema))?.entries;
 }
 
 /** The move of either role that is open or started on this machine. A damaged record throws. */
