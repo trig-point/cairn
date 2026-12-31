@@ -82,52 +82,57 @@ export function createMoveRecordReporter(environment: ConfigEnvironment) {
 
 type GatewayStepHandler = (request: GatewayStepRequest, signal: AbortSignal) => Promise<void | "detached">;
 
+async function confirmGatewayRestart(environment: ConfigEnvironment, replaced: boolean, controlConnected: () => boolean): Promise<GatewayStepResult> {
+  if (!replaced || !controlConnected()) return { status: "running" };
+  const writes = process.platform === "win32" ? createWindowsConfigWriteOperations() : undefined;
+  await confirmConfigFileSurvives(gatewayRestartPath(environment), writes);
+  return { status: controlConnected() ? "done" : "running" };
+}
+
 export function gatewayStepParticipant(environment: ConfigEnvironment, nodeId: string, lifetime: AbortSignal, run: GatewayStepHandler | undefined, connector: string | undefined, controlConnected: () => boolean) {
   let job: { request: GatewayStepRequest; result: GatewayStepResult; stop: AbortController } | undefined;
   async function permitted(request: GatewayStepRequest): Promise<boolean> {
     return !lifetime.aborted && permitsGatewayStep(request, nodeId, await readRecordEntries(environment));
   }
+  async function restartAnswer(request: GatewayStepRequest, admitted: boolean): Promise<GatewayStepResult | undefined> {
+    if (connector === undefined || (request.step !== "restart" && job?.request.step !== "restart")) return undefined;
+    const saved = await readGatewayRestart(environment);
+    if (saved === undefined) return undefined;
+    const { attempt, result } = saved;
+    if (result.status === "failed" && job !== undefined && isDeepStrictEqual(job.request, attempt.request)) job.result = result;
+    if (!admitted) return undefined;
+    if (isDeepStrictEqual(attempt.request, request)) {
+      return result.status === "done" ? confirmGatewayRestart(environment, attempt.connector !== connector, controlConnected) : result;
+    }
+    if (result.status === "running" || (attempt.request.runStartedAt === request.runStartedAt
+      && attempt.request.number === request.number && attempt.request.attempt >= request.attempt)) {
+      return { status: "failed", reason: "Another gateway restart attempt owns this job." };
+    }
+    return undefined;
+  }
+  function localAnswer({ request, action }: GatewayStepCall, admitted: boolean): GatewayStepResult {
+    if (action === "cancel" && job !== undefined && isDeepStrictEqual(job.request, request)) {
+      return job.result.status === "running" && !job.stop.signal.aborted ? { status: "ready" } : job.result;
+    }
+    if (!admitted) return { status: "failed", reason: "The local move phase or participant differs." };
+    if (job?.request.runStartedAt === request.runStartedAt && job.request.number === request.number
+      && job.request.recordAt === request.recordAt && job.request.attempt >= request.attempt) {
+      return isDeepStrictEqual(job.request, request) ? job.result : { status: "failed", reason: "This gateway step attempt was superseded." };
+    }
+    if (action !== "dispatch") return { status: "failed", reason: "This gateway step attempt is unknown." };
+    if (job?.result.status === "running") return { status: "failed", reason: "Another gateway step is still running." };
+    return { status: "ready" };
+  }
   return {
     async answer({ question, stepCall }: Question): Promise<Answer> {
       try {
         const entries = await readRecordEntries(environment);
-        const denied = (message: string): Answer => ({ question, entries: [...entries], stepResult: { status: "failed", reason: message } });
-        if (stepCall === undefined || run === undefined) return denied("Gateway move steps are unavailable here.");
-        const { request, action } = stepCall;
-        const saved = connector !== undefined && (request.step === "restart" || job?.request.step === "restart")
-          ? await readGatewayRestart(environment) : undefined;
-        if (job?.request.step === "restart" && saved?.result.status === "failed" && isDeepStrictEqual(job.request, saved.attempt.request)) {
-          job.result = saved.result;
+        if (stepCall === undefined || run === undefined) {
+          return { question, entries: [...entries], stepResult: { status: "failed", reason: "Gateway move steps are unavailable here." } };
         }
-        if (permitsGatewayStep(request, nodeId, entries) && saved !== undefined) {
-          if (isDeepStrictEqual(saved.attempt.request, request)) {
-            if (saved.result.status === "done") {
-              if (saved.attempt.connector === connector || !controlConnected()) {
-                return { question, entries: [...entries], stepResult: { status: "running" } };
-              }
-              const writes = process.platform === "win32" ? createWindowsConfigWriteOperations() : undefined;
-              await confirmConfigFileSurvives(gatewayRestartPath(environment), writes);
-              if (!controlConnected()) return denied("The replacement connector lost its control link.");
-            }
-            return { question, entries: [...entries], stepResult: saved.result };
-          }
-          if (saved.result.status === "running" || (saved.attempt.request.runStartedAt === request.runStartedAt
-            && saved.attempt.request.number === request.number && saved.attempt.request.attempt >= request.attempt)) {
-            return denied("Another gateway restart attempt owns this job.");
-          }
-        }
-        if (action === "cancel" && job !== undefined && isDeepStrictEqual(job.request, request)) {
-          return { question, entries: [...entries], stepResult: job.result.status === "running" && !job.stop.signal.aborted ? { status: "ready" } : job.result };
-        }
-        if (!permitsGatewayStep(request, nodeId, entries)) return denied("The local move phase or participant differs.");
-        if (job?.request.runStartedAt === request.runStartedAt && job.request.number === request.number
-          && job.request.recordAt === request.recordAt && job.request.attempt >= request.attempt) {
-          if (!isDeepStrictEqual(job.request, request)) return denied("This gateway step attempt was superseded.");
-          return { question, entries: [...entries], stepResult: job.result };
-        }
-        if (action !== "dispatch") return denied("This gateway step attempt is unknown.");
-        if (job?.result.status === "running") return denied("Another gateway step is still running.");
-        return { question, entries: [...entries], stepResult: { status: "ready" } };
+        const admitted = permitsGatewayStep(stepCall.request, nodeId, entries);
+        const stepResult = await restartAnswer(stepCall.request, admitted) ?? localAnswer(stepCall, admitted);
+        return { question, entries: [...entries], stepResult };
       } catch (error) {
         return { question, failed: reason(error) };
       }

@@ -726,6 +726,19 @@ async function removeMoveServiceForEnd(
   return { ok: true, removed: removal.removed };
 }
 
+async function removeRestartJobForEnd(context: Context, manager: ServiceManager | undefined): Promise<boolean> {
+  if (manager === undefined) return false;
+  const { environment, platform = process.platform } = context;
+  const target = roleMoveServiceTarget(platform, GATEWAY_RESTART_SERVICE_NAME);
+  const launchers = context.launchersDirectory ?? join(resolveHostInstallPaths(environment, "").cairnState, "launchers");
+  const waiting = { print: context.print, elapsed: true, heartbeat: true,
+    ...(context.progress === undefined ? {} : { progress: context.progress }) };
+  const restart = await installWait(waiting, "removing the gateway restart job", context.progressClock ?? installProgressClock,
+    () => removeOwnedMoveJob(manager, target, launchers), result => result.ok);
+  if (!restart.ok) throw new Error(restart.message);
+  return await removeHostFile(gatewayRestartPath(environment)) || restart.removed;
+}
+
 /** Cleans up an ended or abandoned move under the move lock after confirming the OS job is absent. */
 async function endMove(context: Context, flag?: string, expected?: string): Promise<number> {
   const { environment, warn, now = Date.now } = context;
@@ -760,14 +773,7 @@ async function endMove(context: Context, flag?: string, expected?: string): Prom
       ? await removeMoveServiceForEnd(context, manager, ifRegistered)
       : endWithoutService(warn, ifRegistered);
     if (!serviceRemoval.ok) return 1;
-    let restartRemoved = false;
-    if (manager !== undefined) {
-      const platform = context.platform ?? process.platform;
-      const launchers = context.launchersDirectory ?? join(resolveHostInstallPaths(environment, "").cairnState, "launchers");
-      const restart = await removeOwnedMoveJob(manager, roleMoveServiceTarget(platform, GATEWAY_RESTART_SERVICE_NAME), launchers);
-      if (!restart.ok) throw new Error(restart.message);
-      restartRemoved = await removeHostFile(gatewayRestartPath(environment)) || restart.removed;
-    }
+    const restartRemoved = await removeRestartJobForEnd(context, manager);
     const own = run === undefined ? undefined : ownEntry(run, entries);
     if (recovery !== undefined) await writeRecovery(context, recovery, lost);
     if (!lost && own?.outcome === "open") await recordMoveOutcome(own, "went-back", environment);
