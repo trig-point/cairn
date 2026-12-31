@@ -17,7 +17,7 @@ import { GitHubMergeReader } from "../src/tracked-work-github.ts";
 import { KeptReads } from "../src/operator-lookup.ts";
 import { membersToRead } from "../src/tracked-work-pr-status.ts";
 import { allowsRepository, createTrackedWorkDispositions, type TrackedWorkAccess } from "../src/tracked-work-read.ts";
-import { createReadPullNow, placeholderPullDesignDecision, type FreshPullReading, type PullDesignDecisionReader } from "../src/tracked-work-read-pull.ts";
+import { createReadPullNow, type FreshPullReading, type PullDesignDecisionReader } from "../src/tracked-work-read-pull.ts";
 import { openFastStore } from "./support/tracked-work-fast-store.mts";
 
 const REPO = "trig-point/cairn";
@@ -753,6 +753,11 @@ void test("merge-check verifies live rules, plan capability, design decisions an
   const second = await readMerge({ plan: "free" }) as typeof paid;
   assert.deepEqual(second.mayMerge.reasons.filter(({ kind }) => kind === "design-decision").map(({ decisionId }) => decisionId), ["second"]);
   assert.equal(mergeCheckAnswerSchema.safeParse({ ...second, rawReasons: [{ ...secondDecision, evidenceHash: "" }] }).success, false);
+  reasons = [firstDecision];
+  lifts.setMergeStops(42, false, REPO);
+  const lifted = await readMerge({ plan: "free" }) as typeof paid;
+  assert.deepEqual([lifted.stops, lifted.designDecision, lifted.mayMerge.answer], ["off", "none", "may-merge"]);
+  lifts.setMergeStops(42, true, REPO);
   reasons = [firstDecision, unread];
   assert.equal((await readMerge({ plan: "free" }) as typeof paid).designDecision, "not-read");
   modes.length = 0;
@@ -780,20 +785,6 @@ void test("merge-check verifies live rules, plan capability, design decisions an
   assert.equal((await readMerge({ nothingRequired: false, missingCheck: true }) as typeof paid).mayMerge.answer, "waits");
   assert.equal((await readMerge({ lifts: new LiftedStopStore(folder) })).kind, "not-read");
   cache.close(); assert.equal((await readMerge()).kind, "not-read");
-});
-
-void test("placeholder treats active or unreadable design decisions as unread", async () => {
-  const entry = { id: "decision", node: "host", words: "Use the relay", saidAt: STORED_AT, writtenAt: STORED_AT,
-    covers: "Merges", proof: "Uses the relay", receipt: { kind: "ask", id: "question" } as const, tickets: [] };
-  const subject = { kind: "merge", repository: REPO, number: 1, targetBranch: "main", commit: HEAD } as const;
-  for (const current of [{ kind: "read", decisions: [] }, { kind: "read", decisions: [{ entry, check: { result: "not-checked" } }] },
-    { kind: "unreadable" }] as const) {
-    const reader = placeholderPullDesignDecision(() => current.kind === "read" ? { ...current, decisions: [...current.decisions] } : current);
-    for (const mode of ["live", "cached"] as const) {
-      const { reasons } = await reader({ subject, mode, signal: new AbortController().signal });
-      assert.deepEqual(reasons.map(({ kind }) => kind), current.kind === "read" && current.decisions.length === 0 ? [] : ["design-decision-not-read"]);
-    }
-  }
 });
 
 void test("Pull request size uses changed lines and the verified base configuration", async (context) => {

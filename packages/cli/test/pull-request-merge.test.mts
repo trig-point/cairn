@@ -4,7 +4,7 @@ import { mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
-import { GITHUB_MERGE_DEADLINE_ENV, GITHUB_MERGE_TIMEOUT_EXIT, GITHUB_WEB_ORIGIN, type MergeCheckAnswer } from "@cairn/contract";
+import { GITHUB_MERGE_DEADLINE_ENV, GITHUB_MERGE_TIMEOUT_EXIT, GITHUB_WEB_ORIGIN, MAY_MERGE_RULE_VERSION, type MergeCheckAnswer } from "@cairn/contract";
 import { resolveConfigFilePath } from "@cairn/contract/config";
 import { LANE_UPLINK_PATH, machineSubprotocols } from "@cairn/contract/fleet";
 import { buildHostInstallConfig, buildInstallConfig } from "@cairn/contract/install-config";
@@ -142,6 +142,12 @@ void test("merge enforces stops and reports effective watch reasons across rule 
   assert.match(plain.out.join("\n"), /Excluded from design decision review: lock\\u001b\[31m[\s\S]*Could not verify receipt\\u009b/u);
   assert.deepEqual((await run(withDetails)).result, { ...watched.result, outcome: "merged", sha, message: "Merged", reasons: [reason],
     stops: "off", designDecisionExcludedFiles: ["lock\\u001b[31m"], designDecisionAdvisories: ["Could not verify receipt\\u009b"] });
+});
+
+void test("merge refuses a placeholder host verdict with Stops off", bounds, async context => {
+  const { run } = await fixture(context);
+  const result = await run({ ...verdict, stops: "off", mayMerge: { ...verdict.mayMerge, ruleVersion: MAY_MERGE_RULE_VERSION - 1 } });
+  assert.deepEqual([result.code, result.calls], [1, ["ledger"]]);
 });
 
 void test("merge refuses invalid or missing ledger evidence before calling gh", bounds, async context => {
