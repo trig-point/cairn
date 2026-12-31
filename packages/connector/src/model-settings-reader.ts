@@ -13,7 +13,7 @@ type Answer = LaneModelSettingsAnswer | ReviewModelSettingsAnswer;
 type SettingsKind = "lane" | "review";
 const unreadable = (error: string): Answer => ({ status: "unreadable", error });
 
-export function hostDidNotAnswer(error: unknown, signal: AbortSignal): boolean {
+function hostDidNotAnswer(error: unknown, signal: AbortSignal): boolean {
   if (error instanceof PlaneConnectionError) {
     const cause = error.connectCause;
     return cause === undefined || connectCauseRetryable(cause)
