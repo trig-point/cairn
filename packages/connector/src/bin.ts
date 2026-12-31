@@ -723,6 +723,7 @@ export async function buildConnector(
   const reviewCapacity = installedReviewCapacityPublisher(admissionService,
     connectorConfig.uplink.keepaliveIntervalMilliseconds, onDiagnostic);
   const reviewHistoryHost = await configureReviewHistoryHost({
+    corpusPublisherConfigured: Boolean(publication.options.corpusPublisher),
     config, nodeId: credential.nodeId, environment, localReader: corpusReader,
     relayRead: (request, signal) => connector.relayCorpusRead(request, signal),
     riskAccess: {

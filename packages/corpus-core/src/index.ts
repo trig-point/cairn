@@ -2,7 +2,7 @@
 export {registerCorpusTools, searchHealthcheck} from "./register-tools.ts";
 export type {CorpusReadForwardOptions, CorpusToolDeps, PublicationReader, ReadRootResolver, ReadRootSelection} from "./register-tools.ts";
 export {resolveCurrent} from "./snapshot/current-pointer.mts";
-export {aidbWrite, SERVER_VERSION} from "./write.ts";
+export {aidbWrite, publishStoredPrReview, SERVER_VERSION} from "./write.ts";
 export {aidbUpdate} from "./update.ts";
 export {PENDING_TOPIC_SUGGESTIONS_LINE} from "./topic-warning.ts";
 export {isKnowledgePath} from "./inbox/knowledge-path.ts";

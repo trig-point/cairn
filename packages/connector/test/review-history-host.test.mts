@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { test, type TestContext } from "node:test";
+import { publishStoredPrReview } from "@cairn/corpus-core";
+import { CORPUS_CONFIG_ENV, shortHostname } from "@cairn/corpus-core/corpus-write-guard";
 import type { CairnConfig } from "@cairn/contract/config";
 import { encodeReviewHistoryFrame, MAX_REVIEW_HISTORY_IN_FLIGHT, parseLocalReviewHistoryOperation, parseReviewHistoryConnectorFrame,
   ReviewHistoryTransfer, sendReviewHistoryText,
@@ -12,7 +15,7 @@ import { encodeReviewHistoryFrame, MAX_REVIEW_HISTORY_IN_FLIGHT, parseLocalRevie
 import { ReviewHistoryClient } from "../src/uplink/review-history.ts";
 import type { OwnedSocket } from "../src/uplink/socket.ts";
 import { createReviewHistoryHost } from "../src/review-history-host.ts";
-import { provisionReviewReceipts } from "@cairn/review-store";
+import { openReviewHistory, openReviewRoundWriter, provisionReviewReceipts, warmColdReviewHistory } from "@cairn/review-store";
 
 const provenance = { review: { state: "unknown", basis: "test" }, agentWritten: { value: "unknown", basis: "test" },
   author: { value: null, reason: "no author field" }, source: { value: null, reason: "no provenance stamp" } } as const;
@@ -58,7 +61,8 @@ const coldQuery = { name: "review_query", arguments: { repo: "example/repo" } } 
 const coldScorecard = "## Running totals\n\n| Gemini | 1 | 1 | 1 | 0 | 0 | 0 | 50% |\n\n## Scorecard\n\n" +
   "| 2026-07-20 | #3 | example/project | Gemini | 1 | 1 | 0 | 0 | no | Synthetic. |\n\n## Cost\n";
 
-function coldStore(context: TestContext, requiredCompanies?: readonly "google"[]) {
+function coldStore(context: TestContext, requiredCompanies?: readonly "google"[],
+  publishReview?: Parameters<typeof createReviewHistoryHost>[6]) {
   const directory = mkdtempSync(join(tmpdir(), "review-cold-"));
   context.after(() => rmSync(directory, { recursive: true, force: true }));
   const databasePath = join(directory, "history.sqlite");
@@ -75,9 +79,10 @@ function coldStore(context: TestContext, requiredCompanies?: readonly "google"[]
   const nodeId = "writer";
   const config = { daemon: { nodeId }, reviewHistory: { dataHostNodeId: nodeId, databasePath,
     serveOnDataHost: true, judgeWrites: true, ...(requiredCompanies && { requiredCompanies }) } } as CairnConfig;
-  const route = createReviewHistoryHost(config, databasePath, join(directory, "config.json"), undefined,
+  const start = () => createReviewHistoryHost(config, databasePath, join(directory, "config.json"), undefined,
     (path) => Promise.resolve({ outcome: "answered", isError: false, text: "Document read", structuredContent: {
-      path, content: coldScorecard, redactions: 0, provenance } }));
+      path, content: coldScorecard, redactions: 0, provenance } }), undefined, publishReview);
+  const route = start();
   const serveCold = (operation: ReviewHistoryOperation, afterColdCheck?: () => void) => {
     for (const sidecar of ["-wal", "-shm"]) assert.equal(existsSync(databasePath + sidecar), false);
     afterColdCheck?.();
@@ -90,7 +95,7 @@ function coldStore(context: TestContext, requiredCompanies?: readonly "google"[]
     assert.ok(outcome.outcome === "tool-result" && outcome.result.isError !== true, JSON.stringify(outcome));
     return JSON.stringify(outcome.result.content);
   };
-  return { databasePath, serveCold, succeeds };
+  return { databasePath, serveCold, succeeds, start };
 }
 
 void test("a cold store serves review_query twice", async context => {
@@ -105,19 +110,24 @@ void test("a cold store serves review_record", async context => {
     repo: "example/repo", correlationId: "cold-round", targetRef: "head", changedFiles: [], findings: [],
     census: [{ seatId: "codex", inspected: [], outcome: { status: "reviewed", text: "VERDICT: SHIP", usage: null } }],
   } });
-  assert.match(await succeeds(coldQuery), /cold-round/u);
+  const rows = await succeeds(coldQuery);
+  assert.match(rows, /cold-round/u);
+  assert.match(rows, /Review data host has no local corpus publisher/u);
 });
+
+const panelCommit = "a".repeat(40);
+const panelRun = { name: "review_run_record", operationId: "panel", arguments: { version: 1, runId: "run", repository: "example/repo",
+    commit: panelCommit, tree: "b".repeat(40), targetBranch: "main", targetCommit: "c".repeat(40), mergeBase: "c".repeat(40), changedFiles: ["a.ts"],
+    filesNotInPatch: [], cleanBefore: true, cleanAfter: true, complete: true, stopCode: null,
+    brief: { text: "Review it", bytes: 9, sha256: "d".repeat(64) },
+    seats: [{ seatId: "sonnet", askedModel: "claude-sonnet-5-5", askedEffort: "high",
+      cannotRunHere: false, votes: true, status: "reviewed", text: "VERDICT: SHIP",
+      startedAt: "2026-12-28T00:00:00.000Z", durationMs: 5 }] } } as const satisfies ReviewHistoryOperation;
 
 void test("the served count asks for the companies the config requires", async context => {
   const { succeeds } = coldStore(context, ["google"]);
-  const commit = "a".repeat(40);
-  await succeeds({ name: "review_run_record", operationId: "panel", arguments: { version: 1, runId: "run", repository: "example/repo",
-    commit, tree: "b".repeat(40), targetBranch: "main", targetCommit: "c".repeat(40), mergeBase: "c".repeat(40), changedFiles: ["a.ts"],
-    filesNotInPatch: [], cleanBefore: true, cleanAfter: true, complete: true, stopCode: null,
-    brief: { text: "Review it", bytes: 9, sha256: "d".repeat(64) },
-    seats: [{ seatId: "sonnet", askedModel: "sonnet", cannotRunHere: false, votes: true, status: "reviewed", text: "VERDICT: SHIP",
-      startedAt: "2026-12-28T00:00:00.000Z", durationMs: 5 }] } });
-  assert.match(await succeeds({ name: "review_run_read", arguments: { repository: "example/repo", commit } }), /the required company google/u);
+  await succeeds(panelRun);
+  assert.match(await succeeds({ name: "review_run_read", arguments: { repository: "example/repo", commit: panelCommit } }), /the required company google/u);
 });
 
 const coldPreflight = { name: "judge.preflight",
@@ -332,4 +342,104 @@ void test("every scripted review host arrival is admitted or explicitly refused"
     }
   }
   context.diagnostic(`Explored ${states.size} states and ${transitions} transitions for ${limit + 2} requests.`);
+});
+
+void test("recorded findings publish in order and a failed publisher keeps the review", async (context) => {
+  const directory = mkdtempSync(join(tmpdir(), "review-corpus-"));
+  const root = join(directory, "corpus");
+  mkdirSync(root);
+  const configPath = join(directory, "config.json");
+  const priorConfig = process.env[CORPUS_CONFIG_ENV];
+  writeFileSync(configPath, JSON.stringify({ corpusHome: join(directory, "state"), fetchIntervalMinutes: 5, freshnessWindowMinutes: 15,
+    canonical: { host: shortHostname(), authoringRoot: root } }));
+  process.env[CORPUS_CONFIG_ENV] = configPath;
+  context.after(() => {
+    if (priorConfig === undefined) delete process.env[CORPUS_CONFIG_ENV];
+    else process.env[CORPUS_CONFIG_ENV] = priorConfig;
+    rmSync(directory, { recursive: true, force: true });
+  });
+  const first = Promise.withResolvers<void>();
+  const publications: { path: string; markdown: string; sha256: string }[] = [];
+  const { databasePath, succeeds, start } = coldStore(context, undefined, async (document) => {
+    publications.push(document);
+    if (publications.length === 1) await first.promise;
+    if (publications.length === 3) throw new Error("Corpus refused the review");
+    return (await publishStoredPrReview(root, document.path, document.markdown)).contentSha256;
+  });
+  context.after(() => first.resolve());
+  await succeeds({ ...panelRun, arguments: { ...panelRun.arguments,
+    seats: panelRun.arguments.seats.map((seat) => ({ ...seat, observedModel: "claude-sonnet-5-6", text: "VERDICT: HOLD" })) } });
+  const operation = { name: "review_findings_record", operationId: "findings", arguments: { runId: "run", pr: 12, findings: [{
+    assessment: "accepted", summary: "Check the receipt before reading it", severity: "low",
+    foundBy: "sonnet", critical: false, touches: [],
+  }] } } as const satisfies ReviewHistoryOperation;
+  const record = async (request: ReviewHistoryOperation) => {
+    const [content] = JSON.parse(await succeeds(request)) as [{ text: string }];
+    const result = JSON.parse(content.text) as { roundKey: string };
+    assert.ok(result.roundKey);
+    return result.roundKey;
+  };
+  const initialKey = await record(operation);
+  await nextTurn();
+  assert.equal(publications.length, 1);
+  assert.match(publications[0]!.markdown, /\| sonnet \| anthropic \| claude-sonnet-5-6 \(high\) \| HOLD \| HOLD/u);
+  const correction = { ...operation, operationId: "correction", arguments: { ...operation.arguments,
+    declinedHolds: [{ reviewer: "sonnet", reason: "The source already checks it" }] } } satisfies ReviewHistoryOperation;
+  const correctedKey = await record(correction);
+  assert.notEqual(correctedKey, initialKey);
+  assert.equal(publications.length, 1);
+  first.resolve();
+  const options = { databasePath, environment: {} };
+  const receipt = async (roundKey: string, runId?: string) => {
+    for (;;) {
+      context.signal.throwIfAborted();
+      const keeper = warmColdReviewHistory(options);
+      const reader = openReviewHistory(options);
+      try {
+        const stored = reader.readRound(roundKey);
+        assert.ok(stored);
+        assert.equal(stored.runId, runId);
+        if (stored.aidbReview !== undefined) return stored.aidbReview;
+      } finally {
+        reader.close();
+        keeper?.close();
+      }
+      await nextTurn();
+    }
+  };
+  const published = await receipt(correctedKey, "run");
+  assert.ok(published.status === "published");
+  assert.equal(published.path, publications[0]!.path);
+  assert.equal(published.sha256, publications[1]!.sha256);
+  assert.equal(readFileSync(join(root, published.path), "utf8"), publications[1]!.markdown);
+  assert.match(publications[1]!.markdown, /declined \| The source already checks it/u);
+  assert.equal(await record(operation), initialKey);
+  await nextTurn();
+  await succeeds({ ...panelRun, operationId: "other-panel", arguments: { ...panelRun.arguments, runId: "other-run",
+    seats: panelRun.arguments.seats.map((seat) => ({ ...seat, askedEffort: "medium", text: "VERDICT: HOLD" })) } });
+  assert.equal(await record(correction), correctedKey);
+  await nextTurn();
+  assert.equal(publications.length, 2);
+  const failedKey = await record({ ...correction, operationId: "fail", arguments: { ...correction.arguments,
+    declinedHolds: [{ reviewer: "sonnet", reason: "The source checks the digest too" }] } });
+  const failed = await receipt(failedKey, "run");
+  assert.ok(failed.status === "failed");
+  assert.equal(failed.error, "Corpus refused the review");
+
+  const keeper = warmColdReviewHistory(options);
+  const writer = openReviewRoundWriter(options);
+  const pending = writer.recordRound({ repo: "example/repo", correlationId: "interrupted", targetRef: panelCommit,
+    runs: [{ machine: "caller", runId: "run" }, { machine: "caller", runId: "other-run" }],
+    declinedHolds: [{ machine: "caller", runId: "run", reviewer: "sonnet", reason: "Only this run is declined" }],
+    changedFiles: ["a.ts"], findings: [], census: [{ seatId: "sonnet", inspected: ["a.ts"], outcome: { status: "reviewed", text: "VERDICT: HOLD", usage: null } }] },
+    "2026-12-28T00:00:00.000Z");
+  assert.ok(pending.ok);
+  assert.equal(writer.queueAidbPublication(pending.roundKey), true);
+  writer.close();
+  keeper?.close();
+  start();
+  await nextTurn();
+  assert.equal(publications.length, 4);
+  assert.equal((await receipt(pending.roundKey, "other-run")).status, "published");
+  assert.match(publications[3]!.markdown, /claude-sonnet-5-5 \(medium\), claude-sonnet-5-6 \(high\) \| HOLD \| HOLD \| Only this run is declined/u);
 });
