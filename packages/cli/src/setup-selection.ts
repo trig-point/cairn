@@ -16,7 +16,7 @@ export type SetupSelection = Readonly<{
 const GATEWAY_KINDS = { claude: true, codex: true, gemini: true } satisfies Record<ModelBalancerId, true>;
 const isGatewayKind = (name: unknown): name is ModelBalancerId => typeof name === "string" && Object.hasOwn(GATEWAY_KINDS, name);
 /** The fleet's gateways as this host's config has them. */
-export type InstalledGateways = Readonly<{ kinds: ModelBalancerId[]; machine: string; relayHostname: string | undefined }>;
+export type InstalledGateways = Readonly<{ kinds: ModelBalancerId[]; machine: string; relayHostname: string | undefined; kept?: true }>;
 type Prompt = (question: string, fallback: string, signal: AbortSignal) => Promise<string>;
 export type AbsentAgentsReader = () => Promise<AbsentAgents>;
 
@@ -277,7 +277,7 @@ async function askGatewaySelection(ask: (question: string, fallback: string) => 
   const savedGateway = saved?.modelGatewayMachine ?? installed?.machine;
   const fallback = savedGateway === undefined || savedGateway === saved?.nodeId ? nodeId : savedGateway;
   const offered = saved?.gatewayKinds ?? installed?.kinds ?? unsaved;
-  const gatewayKinds = await askGatewayKinds(ask, offered, installed === undefined);
+  const gatewayKinds = await askGatewayKinds(ask, offered, installed === undefined || installed.kept === true);
   const modelGatewayMachine = gatewayKinds.length === 0 ? null : await ask("Gateway machine's node ID?", fallback);
   return { gatewayKinds, modelGatewayMachine };
 }

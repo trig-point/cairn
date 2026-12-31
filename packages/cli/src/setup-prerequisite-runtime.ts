@@ -18,12 +18,12 @@ import type { SetupToolContext } from "./setup-tool-spec.ts";
 import { installHome } from "./install-receipt-writes.ts";
 import { publicSetupFailureReason, SetupStepFailed } from "./setup-types.ts";
 
-export async function checkSetupPrerequisites(answers: SetupAnswers, platform: NodeJS.Platform, environment: NodeJS.ProcessEnv, signal: AbortSignal, progress = bindInstallProgress(), legacySetup?: LegacySetup): Promise<void> {
+export async function checkSetupPrerequisites(answers: SetupAnswers, platform: NodeJS.Platform, environment: NodeJS.ProcessEnv, signal: AbortSignal, progress = bindInstallProgress(), legacySetup?: LegacySetup, retiring = false): Promise<void> {
   const proof = legacySetup ?? { expected: await checkOlderCorpusInstall(environment) };
   requireLegacySelection(proof.expected, answers);
   await preflightLegacyCorpus({ platform, environment }, proof);
   const checked = await installWait({ progress, signal }, "checking prerequisites", admissionClock,
-    endLine => checkPrerequisites(answers, platform, environment, signal, line => { endLine(); installStep({ progress }, line); }));
+    endLine => checkPrerequisites(answers, platform, environment, signal, line => { endLine(); installStep({ progress }, line); }, retiring));
   if (platform === "darwin" || platform === "linux") {
     await checkSetupGitHubCli(checked.context, progress, checked.resolveLogin);
   }
@@ -69,8 +69,8 @@ async function checkSetupGitHubCli(context: SetupToolContext, progress: InstallP
   }
 }
 
-async function checkPrerequisites(answers: SetupAnswers, platform: NodeJS.Platform, environment: NodeJS.ProcessEnv, signal: AbortSignal, warn: (line: string) => void) {
-  const selection = { agents: answers.agents, gateway: answers.nodeId === answers.destination.modelGatewayMachine };
+async function checkPrerequisites(answers: SetupAnswers, platform: NodeJS.Platform, environment: NodeJS.ProcessEnv, signal: AbortSignal, warn: (line: string) => void, retiring: boolean) {
+  const selection = { agents: answers.agents, gateway: !retiring && answers.nodeId === answers.destination.modelGatewayMachine };
   const alreadyChecked = environment.CAIRN_CHECKED_PREREQUISITES === JSON.stringify(selection);
   if (platform === "win32" && !alreadyChecked) {
     const refreshed = await runToolPowerShell({ platform, architecture: process.arch, environment, signal }, `${windowsPathRefreshSource()} [Console]::Write($env:Path)`);

@@ -464,7 +464,7 @@ function validKeptObjects(manifest: KeptManifest): boolean {
     && (image.id === undefined || validKeptImageId(image.id)) && (image.removable === undefined || typeof image.removable === "boolean"));
 }
 
-export async function readVerifiedKeptGateways(environment: NodeJS.ProcessEnv, platform: NodeJS.Platform, docker: ModelGatewayDockerAdapter, takeover = false) {
+export async function readVerifiedKeptGateways(environment: NodeJS.ProcessEnv, platform: NodeJS.Platform, docker: ModelGatewayDockerAdapter, takeover = false, onRetiring?: () => void) {
   const home = environment.HOME;
   if (home === undefined) return undefined;
   const folder = keptGatewaysFolder(home);
@@ -473,6 +473,7 @@ export async function readVerifiedKeptGateways(environment: NodeJS.ProcessEnv, p
   const record = takeover ? await readInstallRecord(resolveHostInstallPaths(environment, "").recordPath, problems) : undefined;
   if (problems.length) return `Nothing changed. ${problems.join("; ")}.`;
   const state = classifyKeptTakeover(found.kind === "complete" ? found.digest : null, record);
+  if (state.kind === "retiring") onRetiring?.();
   if (found.kind === "absent") return state.kind === "conflict" ? state.reason : undefined;
   if (found.kind === "incomplete") return `Nothing changed. ${folder} holds kept model gateways. The copy is incomplete. Run: ${COMMAND} ${KEEP_OPTION}`;
   if (found.kind === "newer") return `Nothing changed. A newer Cairn wrote ${folder}. Update Cairn, then retry.`;
