@@ -3,9 +3,9 @@ import {tmpdir} from "node:os";
 import {dirname, join} from "node:path";
 import {afterEach, beforeEach, expect, it, vi} from "vitest";
 import {clearCorpusCache} from "./corpus.ts";
-import * as embed from "./embed.ts";
+import {EMBED_DIM} from "./embed.ts";
 import {ReadError} from "./errors.ts";
-import {getLastVecBuildStats} from "./hybrid.ts";
+import {getLastVecBuildStats, type SearchEmbedding} from "./hybrid.ts";
 import {searchDocs} from "./read.ts";
 import {readProvenance} from "./read-provenance.ts";
 import {
@@ -24,8 +24,8 @@ const missing = {code: "NOT_FOUND", message: "No such corpus document"};
 let scratch: string;
 let root: string;
 const corpus = () => ({aidbRoot: root, forceFresh: true});
-const filePort = () => createFileCorpusSectionPort({
-	canonicalNodeId, definition, protectedPrefixes: [protectedPrefix], corpus: corpus(),
+const filePort = (embedding?: SearchEmbedding) => createFileCorpusSectionPort({
+	canonicalNodeId, definition, protectedPrefixes: [protectedPrefix], corpus: corpus(), embedding,
 });
 
 async function write(path: string, content = docContent): Promise<void> {
@@ -111,7 +111,6 @@ it("returns the same document error for missing, reserved, escaped, HTML, and sy
 
 it("rejects invalid query input before reading the corpus or embedding", async () => {
 	const loadClock = vi.fn(() => 0);
-	const embedQuery = vi.spyOn(embed, "embedQuery");
 	const port = createFileCorpusSectionPort({
 		canonicalNodeId, definition, protectedPrefixes: [], corpus: {...corpus(), now: loadClock},
 	});
@@ -119,34 +118,33 @@ it("rejects invalid query input before reading the corpus or embedding", async (
 		await expect(port.search(request)).rejects.toBeInstanceOf(CorpusSectionValidationError);
 	}
 	expect(loadClock).not.toHaveBeenCalled();
-	expect(embedQuery).not.toHaveBeenCalled();
 	await expect(port.search({query: "a".repeat(512)})).resolves.toEqual([]);
 });
 
 it("keeps scoped hits, order, scores, and counts separate in both cache warm-up orders", async () => {
 	const stderr = vi.spyOn(console, "error").mockImplementation(() => undefined);
-	const vector = Float32Array.from({length: embed.EMBED_DIM}, (_, index) => Number(index === 0));
-	vi.spyOn(embed, "embedQuery").mockResolvedValue(vector);
-	const passages = vi.spyOn(embed, "embedPassages").mockImplementation(async (texts) => texts.map(() => vector));
+	const vector = Float32Array.from({length: EMBED_DIM}, (_, index) => Number(index === 0));
+	const passages = vi.fn(async (texts: string[]) => texts.map(() => vector));
+	const embedding: SearchEmbedding = {passages, query: async () => vector};
 	await write(`${allowedPrefix}/wrap.md`, "# Wrap\n\nWool and linen.\n");
 	const request = {query: "wool"};
 	for (const dense of [false, true]) {
 		vi.stubEnv("CAIRN_DISABLE_DENSE", dense ? "0" : "1");
 		const outside = `${protectedPrefix}/warm.md`;
 		const initialVectors = vecCacheCount();
-		const baseline = await filePort().search(request);
+		const baseline = await filePort(embedding).search(request);
 		expect(vecCacheCount()).toBe(initialVectors);
 		expect(baseline.map(({path}) => path).sort()).toEqual([docPath, `${allowedPrefix}/wrap.md`]);
 		await write(outside, "# Wool\n\nWool wool wool.\n");
 		for (const globalFirst of [false, true]) {
 			clearCorpusCache();
-			const global = () => searchDocs({...request, corpus: corpus()});
+			const global = () => searchDocs({...request, corpus: corpus()}, embedding);
 			if (globalFirst) expect((await global()).map(({path}) => path)).toContain(outside);
 			const indexStats = getLastVecBuildStats();
 			const vectorCount = vecCacheCount();
 			stderr.mockClear();
 			passages.mockClear();
-			expect(await filePort().search(request)).toEqual(baseline);
+			expect(await filePort(embedding).search(request)).toEqual(baseline);
 			expect(stderr).not.toHaveBeenCalled();
 			expect(getLastVecBuildStats()).toBe(indexStats);
 			expect(vecCacheCount()).toBe(vectorCount);

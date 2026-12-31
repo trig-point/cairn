@@ -50,7 +50,7 @@ import {type HtmlDocument} from "./html-document.ts";
 import {formatProvenanceLine, readProvenance, type DocProvenance} from "./read-provenance.ts";
 import {redactPinnedSecrets, redactSecrets} from "./redact.ts";
 import {getBm25Index, scoreBm25, tokenize} from "./search.ts";
-import {denseRank, getLastVecBuildStats, getVecIndex, rrfFuseScored, type DenseHit, type VecBuildStats, type VecIndex} from "./hybrid.ts";
+import {defaultSearchEmbedding, denseRank, getLastVecBuildStats, getVecIndex, rrfFuseScored, type DenseHit, type SearchEmbedding, type VecBuildStats, type VecIndex} from "./hybrid.ts";
 import {duplicatesOfText, nearDuplicatesScan, type DupHit, type DupPair} from "./dedupe.ts";
 import {
 	suggestLabelsForDoc,
@@ -290,6 +290,7 @@ async function searchHybrid(
 	req: SearchRequest,
 	limit: number,
 	audience: SearchAudience,
+	embedding: SearchEmbedding,
 ): Promise<HybridOutcome> {
 	const index = getBm25Index(corpus);
 	const qTokens = new Set(tokenize(req.query));
@@ -301,9 +302,9 @@ async function searchHybrid(
 
 	let waitExpired = false;
 	const denseWork = (async (): Promise<{vec: VecIndex; dense: DenseHit[]} | null> => {
-		const vec = await getVecIndex(corpus, audience);
+		const vec = await getVecIndex(corpus, audience, embedding.passages);
 		if (waitExpired || !vec) return null;
-		const dense = await denseRank(vec, req.query);
+		const dense = await denseRank(vec, req.query, embedding.query);
 		if (waitExpired || !dense) return null;
 		return {vec, dense};
 	})();
@@ -382,11 +383,13 @@ function searchLimit(limit: number | undefined): number {
 	return Math.max(1, Math.min(limit ?? DEFAULT_SEARCH_LIMIT, MAX_SEARCH_LIMIT));
 }
 
-export async function searchSectionCorpus(corpus: Corpus, query: string, limit?: number): Promise<RankedSearchHit[]> {
-	return (await searchHybrid(corpus, {query}, searchLimit(limit), "section")).hits;
+export async function searchSectionCorpus(
+	corpus: Corpus, query: string, limit?: number, embedding = defaultSearchEmbedding,
+): Promise<RankedSearchHit[]> {
+	return (await searchHybrid(corpus, {query}, searchLimit(limit), "section", embedding)).hits;
 }
 
-export async function searchDocs(req: SearchRequest): Promise<SearchDocsResult> {
+export async function searchDocs(req: SearchRequest, embedding = defaultSearchEmbedding): Promise<SearchDocsResult> {
 	if (typeof req.query !== "string" || req.query.trim().length === 0) {
 		throw new ReadError("INVALID_PATH", "search query is empty");
 	}
@@ -395,10 +398,10 @@ export async function searchDocs(req: SearchRequest): Promise<SearchDocsResult> 
 	const limit = searchLimit(req.limit);
 	const search = req.regex
 		? {hits: searchRegex(corpus, req, limit), searchMode: "regex" as const, keywordOnlyReason: null}
-		: await searchHybrid(corpus, req, limit, "global");
+		: await searchHybrid(corpus, req, limit, "global", embedding);
 	const hits = search.hits.map((hit) => {
-		if (!("score" in hit)) return hit;
-		const {score: _score, ...unranked} = hit;
+		const unranked: SearchHit & {score?: number} = {...hit};
+		delete unranked.score;
 		return unranked;
 	}) as SearchDocsResult;
 	hits.corpusFreshness = corpus.freshness;

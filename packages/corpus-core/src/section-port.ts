@@ -1,6 +1,7 @@
 import {relative, sep} from "node:path";
 import {loadCorpus, type Corpus, type CorpusOptions} from "./corpus.ts";
 import {ReadError} from "./errors.ts";
+import type {SearchEmbedding} from "./hybrid.ts";
 import {readMarkdownDoc, searchSectionCorpus, type GetDocResult, type SearchHit} from "./read.ts";
 import {
 	isPathInSectionScope, normalizeSectionScope, scopedMarkdownPath, sectionDirectoryMayContainDocs,
@@ -31,6 +32,7 @@ export interface FileCorpusSectionOptions {
 	readonly definition?: CorpusSectionDefinition;
 	readonly protectedPrefixes?: readonly string[];
 	readonly corpus: CorpusOptions & {aidbRoot: string};
+	readonly embedding?: SearchEmbedding;
 }
 
 export class CorpusSectionValidationError extends Error {
@@ -63,6 +65,7 @@ function validateSearch(request: CorpusSectionSearchRequest): void {
 export function createFileCorpusSectionPort(options: FileCorpusSectionOptions): CorpusSectionPort {
 	const scope = normalizeSectionScope(options.definition, options.protectedPrefixes, options.canonicalNodeId);
 	const source = {...options.corpus};
+	const embedding = options.embedding;
 	const views = new WeakMap<Corpus["bodies"], Corpus>();
 	const allowed = (path: string) => isPathInSectionScope(scope, path);
 
@@ -105,7 +108,7 @@ export function createFileCorpusSectionPort(options: FileCorpusSectionOptions): 
 	return {
 		async search(request) {
 			validateSearch(request);
-			return searchSectionCorpus(await view(), request.query, request.limit);
+			return searchSectionCorpus(await view(), request.query, request.limit, embedding);
 		},
 		async get(path) {
 			const clean = scopedMarkdownPath(path);

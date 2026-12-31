@@ -48,6 +48,13 @@ export interface VecIndex {
 
 const indexCache = new WeakMap<Corpus["bodies"], Promise<VecIndex | null>>();
 
+export interface SearchEmbedding {
+	readonly passages: typeof embedPassages;
+	readonly query: typeof embedQuery;
+}
+
+export const defaultSearchEmbedding: SearchEmbedding = {passages: embedPassages, query: embedQuery};
+
 /** Stats from the most recent dense index BUILD (not a cache-hit reuse), for
  *  index_status (CAI-133). `cacheHits` = distinct chunk vectors already in the
  *  on-disk cache; `misses` = newly embedded this build. Null until a build runs. */
@@ -65,10 +72,14 @@ export function getLastVecBuildStats(): VecBuildStats | null {
 /** Build-or-reuse the dense index for a Corpus (the build promise is cached, so
  *  concurrent callers in one turn share a single embed pass). Returns null when
  *  the dense layer is disabled or the embedder is unavailable. */
-export function getVecIndex(corpus: Corpus, audience: "global" | "section" = "global"): Promise<VecIndex | null> {
+export function getVecIndex(
+	corpus: Corpus,
+	audience: "global" | "section" = "global",
+	embed = defaultSearchEmbedding.passages,
+): Promise<VecIndex | null> {
 	let p = indexCache.get(corpus.bodies);
 	if (!p) {
-		p = buildVecIndex(corpus, audience);
+		p = buildVecIndex(corpus, audience, embed);
 		indexCache.set(corpus.bodies, p);
 		const pending = p;
 		void pending.catch(() => {
@@ -78,7 +89,9 @@ export function getVecIndex(corpus: Corpus, audience: "global" | "section" = "gl
 	return p;
 }
 
-async function buildVecIndex(corpus: Corpus, audience: "global" | "section"): Promise<VecIndex | null> {
+async function buildVecIndex(
+	corpus: Corpus, audience: "global" | "section", embed: SearchEmbedding["passages"],
+): Promise<VecIndex | null> {
 	if (!denseEnabled()) return null;
 
 	// One whole-doc passage per doc (search uses whole-doc dense: measured
@@ -100,7 +113,19 @@ async function buildVecIndex(corpus: Corpus, audience: "global" | "section"): Pr
 	}
 	if (embedTexts.length === 0) return {docs: corpus.docs, chunks: []};
 
-	// Reuse cached vectors; embed only distinct missing chunk texts.
+	const cached = await loadVectors(hashes, embedTexts, audience, embed);
+	if (cached === null) return null;
+	const chunks: ChunkRec[] = [];
+	for (const [index, hash] of hashes.entries()) {
+		const vec = cached.get(hash);
+		if (vec) chunks.push({docIdx: owner[index], vec, text: snippetTexts[index]});
+	}
+	return {docs: corpus.docs, chunks};
+}
+
+async function loadVectors(
+	hashes: string[], embedTexts: string[], audience: "global" | "section", embed: SearchEmbedding["passages"],
+): Promise<Map<string, Float32Array> | null> {
 	const distinct = [...new Set(hashes)];
 	const cached = audience === "global" ? getCachedVectors(distinct) : new Map<string, Float32Array>();
 	const missing = distinct.filter((h) => !cached.has(h));
@@ -108,7 +133,7 @@ async function buildVecIndex(corpus: Corpus, audience: "global" | "section"): Pr
 		const hashToText = new Map<string, string>();
 		for (let i = 0; i < hashes.length; i++) if (!hashToText.has(hashes[i])) hashToText.set(hashes[i], embedTexts[i]);
 		const missTexts = missing.map((h) => hashToText.get(h) as string);
-		const vecs = await embedPassages(missTexts);
+		const vecs = await embed(missTexts);
 		if (vecs === null) return null; // embedder died mid-build → degrade to BM25
 		const toPut: {hash: string; vec: Float32Array}[] = [];
 		for (let i = 0; i < missing.length; i++) {
@@ -121,12 +146,7 @@ async function buildVecIndex(corpus: Corpus, audience: "global" | "section"): Pr
 		lastBuildStats = {distinctChunks: distinct.length, cacheHits: distinct.length - missing.length, misses: missing.length};
 	}
 
-	const chunks: ChunkRec[] = [];
-	for (let i = 0; i < embedTexts.length; i++) {
-		const vec = cached.get(hashes[i]);
-		if (vec) chunks.push({docIdx: owner[i], vec, text: snippetTexts[i]});
-	}
-	return {docs: corpus.docs, chunks};
+	return cached;
 }
 
 export interface DenseHit {
@@ -139,8 +159,8 @@ export interface DenseHit {
 
 /** Rank docs by max-pooled cosine of their chunks against the query. Null if the
  *  query can't be embedded (degrade to BM25). */
-export async function denseRank(index: VecIndex, query: string): Promise<DenseHit[] | null> {
-	const q = await embedQuery(query);
+export async function denseRank(index: VecIndex, query: string, embed = defaultSearchEmbedding.query): Promise<DenseHit[] | null> {
+	const q = await embed(query);
 	if (q === null) return null;
 	const best = new Map<number, {score: number; text: string}>();
 	for (const c of index.chunks) {
