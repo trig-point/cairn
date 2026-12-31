@@ -10,7 +10,7 @@ import { request } from "node:http";
 import { access, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import test, { type TestContext } from "node:test";
+import test from "node:test";
 import { useTemporaryStateHome } from "./private-file-fixtures.mts";
 import {
   LOCAL_SIGN_IN_HEADER,
@@ -23,7 +23,7 @@ import {
 } from "@cairn/contract";
 import { WORKFLOW_CHANGE_HAND_BACK_API_PATH, WORKFLOW_CHANGE_PRESS_API_PATH } from "@cairn/contract/workflow-change-view";
 import { CONNECTOR_PROTOCOL_VERSION, FLEET_REFUSAL_HEADER, FLEET_REFUSAL_UNAVAILABLE, machineSubprotocols, parseSidecarFrame, serializeFrame } from "@cairn/contract/fleet";
-import { tryTakeRunLock, withSharedPowerShell } from "@cairn/host-service";
+import { tryTakeRunLock } from "@cairn/host-service";
 import { openAppSurfaceStore } from "../src/app-surface/store.ts";
 import { TrackedWorkStore, trackedWorkHoldPath, trackedWorkStorePath } from "../src/tracked-work-store.ts";
 import { openUplinkSocket, upgradeRefusal } from "./connector-uplink-harness.mts";
@@ -174,7 +174,7 @@ function webSocketDataText(data: RawData): string {
   return data.toString("utf8");
 }
 
-async function localhostWorkflowRequests(context: TestContext) {
+void test("a composed host with an HTTPS browser address and no Access accepts localhost workflow requests", async (context) => {
   const socketAddress = socketFixtureAddress(process.platform);
   const daemon = new CompositionFeedServer(socketAddress.socketPath);
   context.after(() => daemon.close());
@@ -197,7 +197,7 @@ async function localhostWorkflowRequests(context: TestContext) {
     });
     assert.deepEqual([response.status, await response.json()], [400, { error }], path);
   }
-}
+});
 
 void test("the composed lane count serves unknown to direct loopback GETs only", async (context) => {
   const socketAddress = socketFixtureAddress(process.platform);
@@ -610,7 +610,7 @@ void test("a configured Linear connection opens the tracked-work store on a side
   if (released.kind === "held") released.lock.release();
 });
 
-async function startupWithoutUplink(context: TestContext) {
+void test("startup without an uplink leaves an active app turn alone", async context => {
   await useTemporaryStateHome(context);
   const directory = await mkdtemp(join(tmpdir(), "cairn-compose-app-state-")), statePath = join(directory, "private", "fleet");
   const socketAddress = socketFixtureAddress(process.platform, undefined, directory);
@@ -641,11 +641,6 @@ async function startupWithoutUplink(context: TestContext) {
     await daemon.close();
     await rm(directory, { recursive: true, force: true });
   }
-}
-
-await withSharedPowerShell(async () => {
-  await test("a composed host with an HTTPS browser address and no Access accepts localhost workflow requests", localhostWorkflowRequests);
-  await test("startup without an uplink leaves an active app turn alone", startupWithoutUplink);
 });
 
 void test("the held sidecar serves only direct update probes until open", { timeout: COMPOSE_TEST_HANG_CEILING_MILLISECONDS }, async context => {
