@@ -102,6 +102,7 @@ const DECLARED_NON_CORPUS_WRITERS: Readonly<Record<string, string>> = {
 	"agent-profile.ts#prepareProfileLockFile": "prepares the verified coordinator path outside the corpus",
 	"agent-profile.ts#readProfileFile": "opens validated profile records read-only",
 	"html-file.ts#readHtmlFile": "opens validated HTML documents read-only",
+	"section-port.ts#readScopedFile": "opens validated section Markdown documents read-only",
 	"inbox-publisher.ts#loadStagedEntry": "opens the staged file read-only to snapshot bytes and metadata together",
 	"knowledge-read-count.ts#endsMidLine": "opens reads.jsonl read-only to check its last byte",
 	"cockpit-handoff.ts#writeHandoff": "writes under ~/.cache/cairn/cockpit, outside every corpus root",

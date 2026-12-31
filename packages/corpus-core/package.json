@@ -29,12 +29,16 @@
       "import": "./dist/redact.js"
     },
     "./read": {
-      "types": "./dist/read.d.ts",
-      "import": "./dist/read.js"
+      "types": "./dist/read-public.d.ts",
+      "import": "./dist/read-public.js"
     },
     "./read-path": {
       "types": "./dist/read-path.d.ts",
       "import": "./dist/read-path.js"
+    },
+    "./section-scope": {
+      "types": "./dist/section-port.d.ts",
+      "import": "./dist/section-port.js"
     },
     "./snapshot/current-pointer": {
       "types": "./dist/snapshot/current-pointer.d.mts",

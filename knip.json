@@ -147,6 +147,7 @@
         "src/aidb-root.ts",
         "src/corpus.ts",
         "src/errors.ts",
+        "src/read-public.ts",
         "src/read.ts",
         "src/read-path.ts",
         "src/inbox/index.ts",
