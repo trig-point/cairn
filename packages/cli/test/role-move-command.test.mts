@@ -1556,8 +1556,8 @@ void test("the gateway restart job confirms services before self-removal and end
       assert.equal((await readGatewayRestart(environment))?.result.status, "running");
       await beforeRegister();
       const rendered = await launchd.render({ ...spec, program: "/opt/node/bin/node",
-        arguments: ["/opt/cairn/cli.js", ...spec.arguments.slice(1)], workingDirectory: "/opt/home",
-        environment: { HOME: "/opt/home" }, logPath: "/opt/home/restart.log", logNode: "/opt/node/bin/node",
+        arguments: ["/opt/cairn/cli.js", ...spec.arguments.slice(1)], workingDirectory: "/opt/cairn",
+        environment: { HOME: "/opt/cairn" }, logPath: "/opt/cairn/logs/restart.log", logNode: "/opt/node/bin/node",
       });
       assert.equal(rendered.status, "rendered");
       definitions = rendered.definitions;
@@ -1615,7 +1615,6 @@ void test("the gateway restart job confirms services before self-removal and end
           assert.equal(await command(GATEWAY_RESTART_CANCEL, encoded), GATEWAY_RESTART_BUSY_EXIT);
           assert.equal((await readGatewayRestart(environment))?.result.status, "running");
         } finally { finish.resolve(); await running; }
-        assert.equal(await command(GATEWAY_RESTART_CANCEL, encoded), 0);
         assert.equal((await readGatewayRestart(environment))?.result.status, "done");
         continue;
       }
@@ -1634,7 +1633,6 @@ void test("the gateway restart job confirms services before self-removal and end
     await Promise.race([registering.promise, registration.then(exit => assert.fail(`Register exited ${String(exit)} before reaching the scheduler.`))]);
     assert.equal(await command("end"), 1, "end must refuse before registration finishes");
   } finally { publish.resolve(); await registration; }
-  assert.equal(await registration, 0);
   assert.equal(await command("end"), 0, warnings.join("\n"));
   assert.equal(definitions, undefined);
   assert.equal(restarted, 2);

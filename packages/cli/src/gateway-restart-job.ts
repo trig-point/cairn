@@ -25,7 +25,6 @@ async function save(state: GatewayRestartState, { environment, writes }: Options
 async function current(attempt: GatewayRestartState["attempt"], environment: ConfigEnvironment): Promise<boolean> {
   return attempt.expiresAt > Date.now() && permitsGatewayStep(attempt.request, await configuredNodeId(environment), await readRecordEntries(environment));
 }
-
 function readAttempt(payload: string): GatewayRestartState["attempt"] {
   return gatewayRestartAttemptSchema.parse(JSON.parse(Buffer.from(payload, "base64url").toString("utf8")));
 }
@@ -44,7 +43,6 @@ async function failAttempt(state: GatewayRestartState, reason: string, options: 
   if (!removed.ok) throw new Error(removed.message);
   await save({ ...state, result: { status: "failed", reason } }, options);
 }
-
 function matchesJob(job: ServiceInspection, target: ServiceTarget, payload: string): boolean {
   if (job.status !== "present") return false;
   const command = target.kind === "launchd"

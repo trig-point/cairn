@@ -157,12 +157,11 @@ void test("gateway restart needs the exact durable result and an admitted replac
   assert.equal((await participant(original).answer(ask)).stepResult?.status, "running");
   assert.equal((await next.answer(ask)).stepResult?.status, "done");
   const registration = Promise.withResolvers<"detached">();
-  const entered = Promise.withResolvers<void>();
   const pending = { ...attempt, request: { ...request, attempt: 3 } };
   const nextCall = { action: "dispatch", request: { ...request, step: "check", attempt: 4 } } as const;
   let actionSeen: "inspect" | "cancel" | undefined;
   const dispatcher = gatewayStepParticipant(environment, "new", new AbortController().signal,
-    async () => { entered.resolve(); return await registration.promise; }, replacement, () => admitted,
+    () => registration.promise, replacement, () => admitted,
     async (observed, action) => {
       assert.deepEqual(observed, pending);
       actionSeen = action;
@@ -171,7 +170,6 @@ void test("gateway restart needs the exact durable result and an admitted replac
       return "settled";
     });
   await dispatcher.start({ action: "dispatch", request: pending.request });
-  await entered.promise;
   await persist({ version: 1, attempt: pending, result: { status: "running" } });
   registration.resolve("detached");
   const cancel = { action: "cancel", request: pending.request } as const;
