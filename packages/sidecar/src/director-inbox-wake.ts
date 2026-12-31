@@ -140,7 +140,10 @@ export function directorInboxWake(options: DirectorInboxWakeOptions): Readonly<{
       const previous = state.schedules.get(entry.key);
       // An open notice retains its wait when SQLite replaces its row with a new unread version.
       const read = entry.readAt !== undefined && entry.readAt !== previous?.readAt;
-      if (read && previous !== undefined) state.reads += 1;
+      if (read && previous !== undefined) {
+        state.reads += 1;
+        state.retryAt = -Infinity;
+      }
       schedules.set(entry.key, previous !== undefined && !read ? previous
         : { due: entry.due, readAt: entry.readAt, retryAt: -Infinity });
     }
@@ -327,7 +330,9 @@ export function directorInboxWake(options: DirectorInboxWakeOptions): Readonly<{
       state.retryAt = -Infinity;
       for (const entry of outcome.covered) {
         const schedule = state.schedules.get(entry.key);
-        if (schedule !== undefined) schedule.retryAt = state.promptedAt + (state.unread >= 2 ? REMIND_MS : WAKE_INTERVAL_MS);
+        if (schedule !== undefined && schedule.readAt === entry.readAt) {
+          schedule.retryAt = state.promptedAt + (state.unread >= 2 ? REMIND_MS : WAKE_INTERVAL_MS);
+        }
       }
     } else if (outcome.kind === "refused") {
       state.retryAt = now() + RETRY_MS;
@@ -360,7 +365,10 @@ export function directorInboxWake(options: DirectorInboxWakeOptions): Readonly<{
     }),
     options.asks.onDirectorChange(request),
     options.feed.subscribe(({ nodeId }) => { onNode(nodeId); }),
-    options.feed.onRosterComplete(onNode),
+    options.feed.onRosterComplete(nodeId => {
+      onNode(nodeId);
+      if (orchestrators !== undefined) request();
+    }),
     options.authority.onFenceAcknowledged(onNode),
     ...(orchestrators === undefined ? [] : [orchestrators.onChange(request)]),
   ];

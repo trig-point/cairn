@@ -779,7 +779,8 @@ function writeNotice(db: DatabaseSync, owner: HostInboxOwner, keys: DirectorKeys
 }
 
 /** The caller proves the recipient and any alias. Both roles use the same boxes, with earlier director mail in the orchestrators box. */
-export function hostInboxStorage(store: () => DatabaseSync, onError: (error: unknown) => void, now: () => Date = () => new Date()) {
+export function hostInboxStorage(store: () => DatabaseSync, onError: (error: unknown) => void, now: () => Date = () => new Date(),
+  onChange?: () => void) {
   const keysOfOwner = (db: DatabaseSync, owner: HostInboxOwner) => directorKeys(db, owner.ref, owner.provenAlias, onError);
   const keysJson = (db: DatabaseSync, owner: HostInboxOwner) => JSON.stringify(keysOfOwner(db, owner));
   function run<Value>(work: (db: DatabaseSync) => Value): Value | InboxFailure {
@@ -792,8 +793,13 @@ export function hostInboxStorage(store: () => DatabaseSync, onError: (error: unk
   }
   const transaction = <Value>(work: (db: DatabaseSync) => Value): Value | InboxFailure =>
     run(db => inTransaction(db, () => work(db)));
+  const mutate = <Value extends { kind: string }>(work: (db: DatabaseSync) => Value): Value | InboxFailure => {
+    const result = transaction(work);
+    if (result.kind !== "error") onChange?.();
+    return result;
+  };
   return {
-    bindAlias: (owner: HostInboxOwner) => transaction(db => {
+    bindAlias: (owner: HostInboxOwner) => mutate(db => {
       if (owner.provenAlias !== undefined && !bindInboxAlias(db, owner.ref, owner.provenAlias)) {
         onError(new Error(aliasConflict));
         return inboxRefusal("conflict", aliasConflict);
@@ -808,10 +814,10 @@ export function hostInboxStorage(store: () => DatabaseSync, onError: (error: unk
     holds: (recipient: AgentRoleRef, candidate: AgentRoleRef) => run(db => ({
       kind: "ownership" as const, same: inboxKeys(db, refKey(recipient), onError).includes(refKey(candidate)),
     })),
-    read: (owner: HostInboxOwner, box: HostInboxBox, after?: HostInboxCursor) => transaction(db => ({
+    read: (owner: HostInboxOwner, box: HostInboxBox, after?: HostInboxCursor) => mutate(db => ({
       kind: "page" as const, ...readInboxPage(db, keysJson(db, owner), box, now().toISOString(), after),
     })),
-    ack: (owner: HostInboxOwner, targets: readonly HostInboxAddress[]) => transaction(db => {
+    ack: (owner: HostInboxOwner, targets: readonly HostInboxAddress[]) => mutate(db => {
       const keys = keysJson(db, owner), at = now().toISOString();
       return { kind: "acks" as const, results: targets.map(target => acknowledgeInbox(db, keys, target, at)) };
     }),
@@ -847,7 +853,7 @@ export function hostInboxStorage(store: () => DatabaseSync, onError: (error: unk
     }),
     send: (owner: HostInboxOwner, request: HostInboxSend,
       destination: { box: HostInboxBox; priority: HostInboxPriority; senderName: string; senderMachine: string }): SendResult =>
-      transaction(db => {
+      mutate(db => {
         const checked = checkAgentMessageText(request.text);
         const known = receiptFor(db, request, checked.ok ? checked.text : undefined);
         if (known !== undefined) return known;
@@ -867,23 +873,23 @@ export function hostInboxStorage(store: () => DatabaseSync, onError: (error: unk
         return { kind: "committed", receipt };
       }),
     appendNotice: (owner: HostInboxOwner, { id, box, subject, text }: { id: string; box: HostInboxBox; subject: AgentRoleRef; text: string }): NoticeResult =>
-      transaction(db => Buffer.byteLength(text) > AGENT_MESSAGE_MAX_BYTES ? inboxRefusal("invalid", "Invalid host notice") : writeNotice(db, owner,
+      mutate(db => Buffer.byteLength(text) > AGENT_MESSAGE_MAX_BYTES ? inboxRefusal("invalid", "Invalid host notice") : writeNotice(db, owner,
         keysOfOwner(db, owner), { subjectLaneRef: subject, noticeKind: id, completionIdentity: { generation: 0, sequence: 0 } }, text, now(), { id, box })),
     hasHostNotice: (id: string) => run(db => ({ kind: "checked" as const,
       found: db.prepare("SELECT 1 FROM inbox_entries WHERE id = ? AND json_extract(record, '$.source') = 'host'").get(id) !== undefined })),
-    withdrawHostNotice: (id: string) => transaction(db => {
+    withdrawHostNotice: (id: string) => mutate(db => {
       db.prepare("DELETE FROM inbox_entries WHERE id = ? AND acked_at IS NULL AND json_extract(record, '$.source') = 'host'").run(id);
       db.prepare("DELETE FROM entries WHERE id = ? AND unread = 1 AND json_extract(record, '$.hostNotice') = 1").run(id);
       db.prepare("DELETE FROM inbox_notices WHERE entry_id = ? AND NOT EXISTS (SELECT 1 FROM inbox_entries WHERE id = ?)").run(id, id);
       return { kind: "withdrawn" } as const;
     }),
     upsertNotice: (owner: HostInboxOwner, notice: HostInboxNoticeKey & { text: string }): NoticeResult =>
-      transaction(db => Buffer.byteLength(notice.text) > AGENT_MESSAGE_MAX_BYTES
+      mutate(db => Buffer.byteLength(notice.text) > AGENT_MESSAGE_MAX_BYTES
         ? inboxRefusal("invalid", `Turn notice exceeds ${String(AGENT_MESSAGE_MAX_BYTES)} bytes`)
         : writeNotice(db, owner, keysOfOwner(db, owner), notice, notice.text, now())),
     withdrawNotice: (owner: HostInboxOwner, notice: HostInboxNoticeKey): NoticeResult =>
-      transaction(db => writeNotice(db, owner, keysOfOwner(db, owner), notice, undefined, now())),
-    purge: () => transaction(db => { purgeExpiredInboxRows(db, now()); return { kind: "purged" } as const; }),
+      mutate(db => writeNotice(db, owner, keysOfOwner(db, owner), notice, undefined, now())),
+    purge: () => mutate(db => { purgeExpiredInboxRows(db, now()); return { kind: "purged" } as const; }),
   };
 }
 
@@ -992,6 +998,7 @@ export function directorInboxDisposition(options: Options): Handler & DirectorIn
   findMessage(id: string, sender: AgentRoleRef | undefined, text: string, question: boolean, identity?: MessageIdentity): "same" | "differs" | undefined;
   open(): void;
   hostInbox: ReturnType<typeof hostInboxStorage>;
+  onHostInboxChange(listener: () => void): () => void;
   agentInbox: RouterDispositionTable["agent.inbox.request"] & { kind: "handler" };
   close(): void;
 } {
@@ -1014,6 +1021,8 @@ export function directorInboxDisposition(options: Options): Handler & DirectorIn
     return database;
   };
   const listeners = new Set<(change: "changed" | "read") => void>();
+  const hostListeners = new Set<() => void>();
+  const hostChanged = () => { for (const listener of hostListeners) listener(); };
   // Memory only: after a restart a repeat announces again.
   const announced = new Set<string>();
 
@@ -1085,7 +1094,11 @@ export function directorInboxDisposition(options: Options): Handler & DirectorIn
   return {
     kind: "handler",
     open() { if (!closed) try { store(); } catch (error) { options.onError(error); } },
-    hostInbox: hostInboxStorage(store, error => { options.onError(error); }, now),
+    hostInbox: hostInboxStorage(store, error => { options.onError(error); }, now, hostChanged),
+    onHostInboxChange(listener) {
+      hostListeners.add(listener);
+      return () => { hostListeners.delete(listener); };
+    },
     agentInbox: {
       kind: "handler",
       handle(message, context) {
@@ -1097,6 +1110,7 @@ export function directorInboxDisposition(options: Options): Handler & DirectorIn
           options.onError(error);
         }
         context.send({ type: "agent.inbox.result", requestId: message.requestId, result });
+        if (result.kind !== "error") hostChanged();
         if (legacyChanged && result.kind !== "error") {
           for (const listener of listeners) listener(result.kind === "entries" ? "read" : "changed");
         }
