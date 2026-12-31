@@ -1,3 +1,4 @@
+import { stopText } from "./tracked-work-judge-start.ts";
 import { randomUUID } from "node:crypto";
 import { closeSync, mkdirSync, openSync } from "node:fs";
 import { dirname } from "node:path";
@@ -35,7 +36,7 @@ type RefusedStartCause = "ticket-waits";
 export type StartJudgmentAnswer = Readonly<{ ticket: string; judgment: Judgment }>;
 export type RecordedStart = Readonly<{
   ended(outcome: StartOutcomeName): void;
-  refused(cause: RefusedStartCause): void;
+  refused(cause: RefusedStartCause, reasons?: readonly StartReason[]): void;
   /** Resolves with this acceptance's judgment, or undefined when no answer can come. Undefined when not waiting. */
   waitForJudgment?: ((cancel: AbortSignal) => Promise<StartJudgmentAnswer | undefined>) | undefined;
 }>;
@@ -44,7 +45,7 @@ type UnreadCause = "not-judged-yet" | "session-history" | "attempts" | "conversa
 type WaitingTicket = Readonly<{ ticket: string; holding: readonly StartReason[]; unread: boolean; outcome: StartOutcomeName | null; refused: boolean; workBegan: boolean }>;
 function waitingOf(row: Record<string, SQLOutputValue>): WaitingTicket {
   const holding = (JSON.parse(String(row.reasons)) as Readonly<Record<string, string>>[])
-    .filter(({ kind }) => kind !== "finished").map((reason) => ({ ...reason, holds: true }) as unknown as StartReason & Readonly<{ liftId?: string }>);
+    .filter(({ kind }) => kind !== "finished").map((reason) => ({ ...reason, ...(reason.decisionId === undefined ? {} : { kind: "design-decision", words: reason.decisionWords }), holds: true }) as unknown as StartReason & Readonly<{ liftId?: string }>);
   return {
     ticket: String(row.ticket),
     outcome: row.outcome as WaitingTicket["outcome"],
@@ -64,7 +65,7 @@ type JudgmentWaiter = {
 type Ref = { id: string; dropped?: true; wait?: JudgmentWaiter | undefined };
 type Job = Readonly<{ kind: "begin"; ref: Ref; facts: StartFacts; atMs: number }> & { judged: Judged | undefined }
   | Readonly<{ kind: "end"; ref: Ref; outcome: StartOutcomeName; atMs: number }>
-  | Readonly<{ kind: "refuse"; ref: Ref; attemptId: string; cause: RefusedStartCause; atMs: number }>
+  | Readonly<{ kind: "refuse"; ref: Ref; attemptId: string; cause: RefusedStartCause; reasons?: readonly StartReason[] | undefined; atMs: number }>
   | Readonly<{ kind: "settle"; attemptId: string; outcome: AttemptProof; atMs: number }>
   | { kind: "judged"; start: Pick<StartToJudge, "startId" | "attemptId">; judgment: Judgment };
 
@@ -245,7 +246,7 @@ export class ReadinessStartStore {
     const awaitJudgment = !waitForJudgment ? undefined : (cancel: AbortSignal) => this.#awaitWaiter(waiter, cancel);
     return {
       ended: (outcome) => closeRef({ kind: "end", ref, outcome, atMs: this.#now() }),
-      refused: (cause) => closeRef({ kind: "refuse", ref, attemptId: facts.attemptId ?? "", cause, atMs: this.#now() }),
+      refused: (cause, reasons) => closeRef({ kind: "refuse", ref, attemptId: facts.attemptId ?? "", cause, reasons, atMs: this.#now() }),
       ...(awaitJudgment === undefined ? {} : { waitForJudgment: awaitJudgment }),
     };
   }
@@ -457,7 +458,7 @@ export class ReadinessStartStore {
       const { answer, wouldRefuse, reasons, unread, factsAt } = job.judgment;
       // The attempt too: a retry that went on in the row is judged for itself.
       database.prepare(`UPDATE readiness_starts SET answer = ?, would_refuse = ?, reasons = ?, unread_causes = ?, facts_at_ms = ?
-        WHERE start_id = ? AND attempt_id IS ?`).run(answer, wouldRefuse === null ? null : wouldRefuse ? 1 : 0, JSON.stringify(reasons),
+        WHERE start_id = ? AND attempt_id IS ? AND json_extract(reasons, '$[0].decisionId') IS NULL`).run(answer, wouldRefuse === null ? null : wouldRefuse ? 1 : 0, JSON.stringify(reasons),
         JSON.stringify(unread), factsAt, job.start.startId, job.start.attemptId ?? null);
       return;
     }
@@ -468,6 +469,13 @@ export class ReadinessStartStore {
     if (job.kind === "refuse") {
       const startId = ids.get(job.ref) ?? job.ref.id;
       database.prepare(OUTCOME_OF_START).run("not-sent", job.atMs, startId);
+      if (job.reasons !== undefined) {
+        // Older hosts render the description wait. New hosts recover the decision from the same JSON.
+        const compatible = job.reasons.map(reason => reason.kind !== "design-decision" ? reason
+          : { ...reason, kind: "wait", where: "description", decisionWords: reason.words, words: stopText(reason) });
+        database.prepare("UPDATE readiness_starts SET answer = 'waits', would_refuse = 1, reasons = ?, unread_causes = '[]', facts_at_ms = ? WHERE start_id = ?")
+          .run(JSON.stringify(compatible), job.atMs, startId);
+      }
       database.prepare("INSERT OR IGNORE INTO refused_starts (start_id, attempt_id, refused_ms, cause) VALUES (?, ?, ?, ?)")
         .run(startId, job.attemptId, job.atMs, job.cause);
       return;

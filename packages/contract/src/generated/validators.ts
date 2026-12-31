@@ -1797,6 +1797,9 @@ export const trackedWorkMayStartResultSchema = zod.object({
   }).strict(), zod.object({
     "kind": zod.literal("already-started"),
   }).strict(), zod.object({
+    "kind": zod.literal("design-decision"),
+    "message": zod.string().min(1),
+  }).strict(), zod.object({
     "kind": zod.literal("finished"),
   }).strict(), zod.object({
     "kind": zod.literal("waits-for-task"),

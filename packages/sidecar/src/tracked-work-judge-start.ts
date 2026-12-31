@@ -54,7 +54,8 @@ export function stopText(reason: StartReason): string {
     case "blocker": return `Blocked by ${reason.ticket}`;
     case "wait": return `Waits for: ${reason.words}`;
     case "finished": return "The ticket is finished";
-    case "design-decision": return `Against decision ${reason.decisionId}: ${reason.line}`;
+    case "design-decision": return reason.words === undefined ? `Against decision ${reason.decisionId}: ${reason.line}`
+      : `${JSON.stringify(reason.words)} (${reason.saidAt?.slice(0, 10) ?? reason.decisionId}) conflicts with ${JSON.stringify(reason.line)}`;
   }
 }
 
@@ -69,6 +70,17 @@ export function ticketWaitsText(ticket: string, reasons: readonly StartReason[])
       case "design-decision": return [stopText(reason)];
     }
   });
+  const decisions = reasons.filter(reason => reason.kind === "design-decision");
+  if (decisions.length > 0) {
+    const suffix = ". Change the ticket or bring the proposed change to the operator.";
+    const prefix = `${ticket} can't start yet: `;
+    const limit = 3999 - prefix.length - suffix.length;
+    const width = Math.max(0, Math.floor(limit / decisions.length / 2) - 32);
+    const shorten = (words: string) => words.length > width ? words.slice(0, width) + "…" : words;
+    const detail = decisions.map(reason => stopText({ ...reason, line: shorten(reason.line),
+      ...(reason.words === undefined ? {} : { words: shorten(reason.words) }) })).join("; ");
+    return prefix + detail.slice(0, limit) + suffix;
+  }
   return `${ticket} can't start yet: ${clauses.join("; ")}. The operator can let it start under Stops on Operator asks.`.slice(0, 4000);
 }
 

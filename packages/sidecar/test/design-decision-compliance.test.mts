@@ -207,3 +207,28 @@ void test("background pre-reads skip unchanged timestamps and reread when decisi
   await warm(); await warm({ ...newer, updatedAt: "2026-12-30T00:00:00Z" });
   assert.deepEqual([fetches, calls.length], [3, 4]);
 });
+
+void test("an interactive read has a reserved slot and rechecks an uncached proof against the live receipt", async () => {
+  const { options, state, calls } = fixture();
+  const background = { ...ticket, issueId: "background", title: "Background", description: "A background change" };
+  const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  const run = options.run!;
+  const host = designDecisionCompliance({ ...options, cache: { ...options.cache, put: () => false },
+    run: async input => {
+      if (input.prompt.includes(background.title)) { entered.resolve(); await release.promise; }
+      return await run(input);
+    } });
+  const warming = host.preRead([background], (_ref, read) => read(background, signal), signal);
+  try {
+    await entered.promise;
+    const interactive = host.read(ticket, signal);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.equal(calls.length, 2);
+    const checked = host.startResult(ticket, await interactive, () => true);
+    assert.equal(checked.kind, "read");
+    if (checked.kind !== "read") assert.fail("Expected a corroborated, unwritten reading");
+    assert.partialDeepStrictEqual(checked.current()[0], { kind: "design-decision", line, holds: true, words: decision.entry.words });
+    state.rows = [{ ...decision, check: { result: "unreadable" } }];
+    assert.deepEqual(checked.current(), []);
+  } finally { release.resolve(); await warming; await host.stop(); }
+});

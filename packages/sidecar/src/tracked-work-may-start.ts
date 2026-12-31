@@ -10,7 +10,7 @@ import { keelFilePath, type GitHubMergeReader } from "./tracked-work-github.ts";
 import { keelSnapshot } from "./tracked-work-keel-notes.ts";
 import { linearUuid } from "./tracked-work-keys.ts";
 import { readsOutsideTickets, type OutsideTicketReader } from "./tracked-work-outside-tickets.ts";
-import { createStartReasons, stopText } from "./tracked-work-judge-start.ts";
+import { createStartReasons, stopText, ticketWaitsText, type StartReasonsOptions } from "./tracked-work-judge-start.ts";
 import { descriptionWaitOf, judgeReadiness, type ReadinessFacts, type ReadinessVerdict } from "./tracked-work-readiness.ts";
 import { newestConfirmed } from "./tracked-work-state.ts";
 import type { TrackedWorkStore } from "./tracked-work-store.ts";
@@ -46,6 +46,7 @@ export type MayStartOptions = Readonly<{
   shutdown: AbortSignal;
   schedule: LeaseScheduler;
   diagnostics: (message: unknown) => void;
+  decisionStops?: StartReasonsOptions["decisionStops"];
   lifts?: Readonly<{ list(): readonly Lift[] }> | undefined;
 }>;
 
@@ -144,6 +145,16 @@ async function answer(options: MayStartOptions, key: string, { scope, reader }: 
   if (read.kind !== "read") return mayStartNotRead(REFUSED[read.kind]);
   const { category } = read.ticket.status;
   if (category === "completed" || category === "canceled") return { kind: "finished" };
+  if (read.issueId !== undefined) {
+    const reasons = options.decisionStops?.({ ...read.ticket, description: read.description,
+      connectionId: scope.holder, issueId: read.issueId }).reasons.filter(reason => reason.kind === "design-decision" && reason.holds) ?? [];
+    if (reasons.length > 0) {
+      const lifts = options.lifts?.list().filter(({ subject }) => subject.kind === "start"
+        && subject.connectionId === scope.holder && subject.issueId === read.issueId) ?? [];
+      const { left } = reasonsLeft(reasons, lifts);
+      if (left.length > 0) return { kind: "design-decision", message: ticketWaitsText(key, left) };
+    }
+  }
   if (category === "started") return { kind: "already-started" };
   // A ticket in triage is judged by its plan alone, though the page also weighs its own holds on a plan row.
   const own = category === "triage" ? undefined : { descriptionWait: descriptionWaitOf(read.start?.descriptionWait), blockers: read.start?.blockers };

@@ -2342,6 +2342,7 @@ export const wireMessageTable = {
             lifted: { kind: "object", optional: true, fields: { id: nonEmptyStringField, by: nonEmptyStringField } },
           },
           "already-started": {},
+          "design-decision": { message: nonEmptyStringField },
           finished: {},
           /** The first open earlier task in plan order; `ticket` is null when the task has none. */
           "waits-for-task": { task: nonEmptyStringField, ticket: { ...nonEmptyStringField, nullable: true }, title: nonEmptyStringField },

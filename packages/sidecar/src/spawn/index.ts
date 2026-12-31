@@ -4,7 +4,8 @@ import { Deadline } from "@cairn/herdr-client";
 import { GEMINI_GATEWAY_REFUSALS, isGeminiModelUnlistedCause, MUSE_GATEWAY_REFUSALS, sameManagedRoute, SPAWN_PERSON_GATE_REASONS, type ClaudeResumeSelection, type LaneCopyActionPayload, type ManagedRoute } from "@cairn/contract/fleet";
 import { COPY_MAKE_MIN_MS, dropOwnCopy, makeOwnCopy, OWN_COPY_DEADLINE_MS, requestAttemptId, type AskForCopy, type LaneCopyAnswer, type OwnCopy } from "./own-copy.ts";
 import { OnboardingAlreadyStarted, ReservationRefused, START_RELEASED_REASON, StartAlreadyPending, StartIdUsed, StartDispatched, type LaneReservations, type LaneReservation, type OnboardingClaim, type ReadStartAttempt, type RecoveredAttempt, type SpawnReplyFields } from "./reservations.ts";
-import type { ReadinessStartStore, RecordedStart, StartFacts, StartJudgmentAnswer, StartOutcomeName, StartVia } from "../readiness-start-store.ts";
+import { DESIGN_START_WAIT_MS, type ReadDecisionStart } from "../design-decision-compliance.ts";
+import type { ResumeTicketLookup, ReadinessStartStore, RecordedStart, StartFacts, StartJudgmentAnswer, StartOutcomeName, StartVia } from "../readiness-start-store.ts";
 import { reasonsLeft, type Lift, type StartReason, type StartStopsSwitch, type StopSubject } from "@cairn/contract/lifted-stops";
 import { holdingReasons, ticketWaitsText, type Judgment } from "../tracked-work-judge-start.ts";
 /**
@@ -314,6 +315,14 @@ function managedPlacementError(response: PlacementResponse, requestId: string, e
   return response(refusedPlacementStatus(error, reservation), { ...target, message: error.message });
 }
 
+async function untilSpawnRead(read: ReturnType<ReadDecisionStart>, signal: AbortSignal): ReturnType<ReadDecisionStart> {
+  const timeout = Promise.withResolvers<Awaited<ReturnType<ReadDecisionStart>>>();
+  const abort = () => timeout.resolve({ kind: "not-read", cause: "No answer before the start deadline" });
+  if (signal.aborted) abort(); else signal.addEventListener("abort", abort, { once: true });
+  try { return await Promise.race([read, timeout.promise]); }
+  finally { signal.removeEventListener("abort", abort); }
+}
+
 function startFacts(message: AgentSpawnMessage, requester: SpawnRequester, reservation: LaneReservation | undefined): StartFacts {
   const { source } = requester;
   return {
@@ -527,6 +536,9 @@ export interface DaemonSpawnPort {
 }
 
 export type SpawnHandlerOptions = Readonly<{
+  readDecisionStart?: ReadDecisionStart;
+  resumeTicket?: ResumeTicketLookup;
+  decisionNotice?: (parent: ReadyParent, source: StartSource | undefined, ticket: string, late: boolean, wanted?: () => boolean) => void;
   starts?: Pick<ReadinessStartStore, "accepted"> | undefined;
   startStops?: Readonly<{
     startStops(): StartStopsSwitch;
@@ -803,6 +815,7 @@ function placedRoute(kind: string, route: ManagedRoute, { message, preflight }: 
 
 export class SpawnHandler {
   readonly #starts: SpawnHandlerOptions["starts"];
+  readonly #decision: Pick<SpawnHandlerOptions, "readDecisionStart" | "resumeTicket" | "decisionNotice">;
   readonly #startStops: SpawnHandlerOptions["startStops"];
   readonly #machines: MachineDirectory;
   readonly #reservations: LaneReservations | undefined;
@@ -860,6 +873,7 @@ export class SpawnHandler {
     }
     this.#starts = options.starts;
     this.#startStops = options.startStops;
+    this.#decision = options;
     this.#machines = options.machines;
     this.#reservations = options.reservations;
     this.#readStartAttempt = options.readStartAttempt;
@@ -1274,8 +1288,8 @@ export class SpawnHandler {
     progress: SpawnProgress | undefined,
   ): Promise<ServerMessage> {
     const waitForJudgment = this.#startStops?.startStops().state === "on";
-    // The one place every start passes, new or resumed; when the switch is off nothing waits or sets a timer.
-    const recorded = this.#starts?.accepted(startFacts(message, spawnRequester, reservation), waitForJudgment);
+    const facts = startFacts(message, spawnRequester, reservation);
+    const recorded = this.#starts?.accepted(facts, waitForJudgment);
     let pane: PaneState = "none";
     let paneClosed = false;
     let maybeSent = false;
@@ -1284,24 +1298,90 @@ export class SpawnHandler {
     spawnRequester = { ...spawnRequester, onStartMaybeSent: () => { maybeSent = true; },
       onPaneClosed: (closed) => { paneClosed = true; onPaneClosed?.(closed); } };
     try {
-      const refused = waitForJudgment && recorded !== undefined
-        ? await this.waitForStartStop(message, spawnRequester, recorded) : undefined;
-      if (refused !== undefined) {
-        result = refused;
-        return result;
+      const ordinary = waitForJudgment && recorded !== undefined
+        ? this.waitForStartStop(message, spawnRequester, recorded) : undefined;
+      const design = this.readDesignStart(facts, spawnRequester);
+      const [refused, reading] = await Promise.all([ordinary, design?.first]);
+      if (refused !== undefined) return result = refused;
+      if (reading?.kind === "not-read") this.#onDiagnostic(`Design decisions for ${design!.key} not read: ${reading.cause}`);
+      if (this.senderGone(spawnRequester)) return result = this.preSendError(message, "machine-not-connected", "Source disconnected");
+      const check = () => {
+        if (this.senderGone(spawnRequester)) return this.preSendError(message, "machine-not-connected", "Source disconnected");
+        const left = this.designStillHolding(reading);
+        if (left.length === 0) return undefined;
+        const key = design!.key;
+        recorded?.refused("ticket-waits", left);
+        spawnRequester.onStartRefused?.("ticket-waits", key);
+        this.noticeDecision(parentResolution, spawnRequester.source, key, false);
+        return this.preSendError(message, "ticket-waits", ticketWaitsText(key, left), "ticket");
+      };
+      result = check() ?? await this.startInCopy(message, parentResolution, spawnRequester, resolvedWorkingDirectory, progress, reservation?.id,
+        state => { pane = state; }, design === undefined ? undefined : { left: design.left, check });
+      if (result.type === "agent.spawned" && reading?.kind === "not-read") {
+        void design!.late.then(answer => {
+          const wanted = () => {
+            try { return this.designStillHolding(answer).length > 0; }
+            catch (error) { this.#onDiagnostic(describeFailure(error)); return false; }
+          };
+          if (wanted()) this.noticeDecision(parentResolution, spawnRequester.source, design!.key, true, wanted);
+        }).catch(error => this.#onDiagnostic(describeFailure(error)));
       }
-      result = await this.startInCopy(message, parentResolution, spawnRequester, resolvedWorkingDirectory, progress, reservation?.id,
-        state => { pane = state; });
       return result;
     } finally {
       recorded?.ended(startOutcome(result, pane, maybeSent, paneClosed));
     }
   }
 
+  private senderGone(requester: SpawnRequester): boolean {
+    return requester.isCurrent?.() === false || requester.signal?.aborted === true;
+  }
+
+  private readDesignStart(facts: StartFacts, requester: SpawnRequester) {
+    const read = this.#decision.readDecisionStart;
+    if (read === undefined) return undefined;
+    const inferred = facts.ticket === undefined && facts.resumeSessionId !== undefined
+      ? this.#decision.resumeTicket?.(facts.resumeSessionId, Date.now()) : undefined;
+    const key = facts.ticket ?? (inferred?.kind === "ticket" ? inferred.key : undefined);
+    if (key === undefined) return undefined;
+    const deadline = this.#clock() + OWN_COPY_DEADLINE_MS;
+    const left = requester.copyTimeLeft ?? (() => deadline - this.#clock());
+    const start = this.#clock(), limit = new AbortController();
+    const cancelFlight = this.#timer(() => limit.abort(), DESIGN_START_WAIT_MS * 2);
+    const observer = requester.signal === undefined ? limit.signal : AbortSignal.any([limit.signal, requester.signal]);
+    const pending = read(key, observer).catch((error): Awaited<ReturnType<ReadDecisionStart>> => {
+      this.#onDiagnostic(describeFailure(error));
+      return { kind: "not-read", cause: "Reading failed" };
+    }).finally(cancelFlight);
+    const cutoff = new AbortController();
+    const cancelWait = this.#timer(() => cutoff.abort(), Math.min(DESIGN_START_WAIT_MS, Math.max(0, left())));
+    const first = untilSpawnRead(pending, requester.signal === undefined ? cutoff.signal : AbortSignal.any([cutoff.signal, requester.signal]))
+      .finally(cancelWait);
+    const late = pending.then(answer => this.#clock() - start <= DESIGN_START_WAIT_MS * 2 ? answer : undefined);
+    return { first, late, left, key };
+  }
+
+  private designStillHolding(read: Awaited<ReturnType<ReadDecisionStart>> | undefined): StartReason[] {
+    if (read?.kind !== "read") return [];
+    const reasons = read.current().filter(({ holds }) => holds);
+    if (reasons.length === 0) return reasons;
+    try { return reasonsLeft(reasons, this.#startStops?.list({ kind: "start", ...read.issue }) ?? []).left; }
+    catch (error) {
+      this.#onDiagnostic(describeFailure(error));
+      return reasons;
+    }
+  }
+
+  private noticeDecision(parent: ReadyParent, source: StartSource | undefined, key: string, late: boolean, wanted?: () => boolean): void {
+    queueMicrotask(() => {
+      try { this.#decision.decisionNotice?.(parent, source, key, late, wanted); }
+      catch (error) { this.#onDiagnostic(describeFailure(error)); }
+    });
+  }
+
   private async waitForStartStop(message: AgentSpawnMessage, requester: SpawnRequester, recorded: RecordedStart): Promise<ErrorMessage | undefined> {
     const wait = recorded.waitForJudgment;
     if (wait === undefined) return undefined;
-    const senderGone = () => requester.isCurrent?.() === false || requester.signal?.aborted === true;
+    const senderGone = () => this.senderGone(requester);
     const answer = await this.awaitStartJudgment(wait, requester, senderGone);
     if (senderGone()) return this.preSendError(message, "machine-not-connected", "Source disconnected");
     if (answer === undefined || answer.judgment.wouldRefuse !== true || this.#startStops?.startStops().state !== "on") return undefined;
@@ -1341,20 +1421,26 @@ export class SpawnHandler {
     progress: SpawnProgress | undefined,
     startId: string | undefined,
     onPane: (pane: PaneState) => void,
+    design?: { left: () => number; check: () => ErrorMessage | undefined },
   ): Promise<ServerMessage> {
     const ask = this.copyAsker(message.nodeId, spawnRequester);
     // Not the reservation's ID: the machine never frees one of those that it refused, and a repeat needs the same copy.
     const copyId = requestAttemptId(spawnRequester.admissionOwner ?? spawnRequester.ownerId, spawnRequester.placementStartId ?? message.requestId);
     // One deadline for the copy, the start and, after a failure, the removal.
     const copyDeadline = this.#clock() + OWN_COPY_DEADLINE_MS;
-    const left = spawnRequester.copyTimeLeft ?? (() => copyDeadline - this.#clock());
+    const left = design?.left ?? spawnRequester.copyTimeLeft ?? (() => copyDeadline - this.#clock());
+    if (design !== undefined && left() <= 0) return this.preSendError(message, "spawn-failed", "Start deadline passed");
     const copy = await this.ownCopy(ask, copyId, message, spawnRequester, resolvedWorkingDirectory, left);
+    if (copy.kind === "none") {
+      const refused = design?.check();
+      if (refused !== undefined) return refused;
+    }
     if (copy.kind === "refused") return this.preSendError(message, "spawn-failed", withDispatchDetail(copy.line, "not dispatched"));
     const folder = copy.kind === "copy" ? copy.folder : resolvedWorkingDirectory;
     if (copy.kind === "copy") message = { ...message, workingDirectory: folder };
     // After a copy the start gets what the answer's time leaves, so its reason still arrives.
     // Read before the terminal opens, so that opening it counts against the same time.
-    const startBy = copy.kind === "copy" ? this.#clock() + Math.min(this.#startTimeoutMs, Math.max(1, left())) : undefined;
+    const startBy = copy.kind === "copy" || design !== undefined ? this.#clock() + Math.min(this.#startTimeoutMs, Math.max(1, left())) : undefined;
     const result = await this.spawnInPane(message, parentResolution, withCopyLine(spawnRequester, copy), folder, progress, startBy, onPane);
     return await this.withOwnCopy(result, copy, ask, copyId, left, startId);
   }

@@ -9,7 +9,7 @@ export type StartReason = Readonly<{ holds: boolean }> & (
   | Readonly<{ kind: "wait"; words: string; where: "plan"; repository: string; change: string; task: string }>
   | Readonly<{ kind: "wait"; words: string; where: "description" }>
   | Readonly<{ kind: "blocker"; connectionId: string; issueId?: string | undefined; ticket: string }>
-  | Readonly<{ kind: "design-decision"; decisionId: string; line: string; evidenceHash: string }>
+  | Readonly<{ kind: "design-decision"; decisionId: string; line: string; evidenceHash: string; words?: string; saidAt?: string }>
   | Readonly<{ kind: "finished" }>);
 
 export type MergeReason = MayMergeAnswer["reasons"][number];
