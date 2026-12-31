@@ -3,9 +3,11 @@ import { GITHUB_API_ORIGIN } from "@cairn/contract/config";
 import { githubLimitEnd, namesRateLimit, readGitHubBody, SECONDARY_LIMIT_MINIMUM_MS } from "./tracked-work-limits.ts";
 
 /** What a fine-grained key is given or refused one at a time. */
-export type GitHubRestResource = "actions" | "branches" | "contents";
+export type GitHubRestResource = "actions" | "branches" | "contents" | "rulesets";
 export type GitHubRestReply = Readonly<{ body: unknown }> | Readonly<{ failure: string; error?: unknown }>;
 
+const refusalMessage = (refusal: Awaited<ReturnType<typeof readGitHubBody>>): unknown =>
+  "text" in refusal ? refusal.text : "body" in refusal ? (refusal.body as { message?: unknown } | null)?.message : undefined;
 export class GitHubRest {
   readonly #fetch: typeof fetch;
   readonly #now: () => Date;
@@ -30,6 +32,7 @@ export class GitHubRest {
         signal,
       });
       let limited = false;
+      let planLimited = false;
       if (response.status === 403) {
         const assumeLimit = () => { limited = true; this.#pauseAfter(owner, resource, response, true); };
         signal.addEventListener("abort", assumeLimit, { once: true });
@@ -37,14 +40,16 @@ export class GitHubRest {
           if (signal.aborted) assumeLimit();
           else {
             const refusal = await readGitHubBody(response);
-            limited ||= "error" in refusal || namesRateLimit("text" in refusal ? refusal.text : (refusal.body as { message?: unknown } | null)?.message);
-            this.#pauseAfter(owner, resource, response, limited);
+            const message = refusalMessage(refusal);
+            limited ||= "error" in refusal || namesRateLimit(message);
+            planLimited = typeof message === "string" && /^Upgrade to GitHub (?:Pro|Team|Enterprise)(?:,? or make this repository public)? to enable this feature\.?$/iu.test(message);
+            if (!planLimited || limited || Number(response.headers.get("retry-after")) > 0 || response.headers.get("x-ratelimit-remaining") === "0") this.#pauseAfter(owner, resource, response, limited);
           }
         } finally {
           signal.removeEventListener("abort", assumeLimit);
         }
       } else this.#pauseAfter(owner, resource, response, false);
-      return response.ok ? { body: await response.json() as unknown } : { failure: limited ? "rate-limited" : `http-${response.status}` };
+      return response.ok ? { body: await response.json() as unknown } : { failure: limited ? "rate-limited" : planLimited ? "plan-limited" : `http-${response.status}` };
     } catch (error) {
       return { failure: "unreachable", error };
     }

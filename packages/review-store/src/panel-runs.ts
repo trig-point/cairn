@@ -115,6 +115,43 @@ export function readStoredRun(database: DatabaseSync, machine: string, runId: st
   return row && { ...JSON.parse(row.body_json) as Body, machine };
 }
 
+export type StoredRunSlice = Readonly<{
+  machine: string;
+  runId: string;
+  commit: string;
+  changedFiles: readonly string[];
+  filesNotInPatch: readonly string[];
+  targetBranch: string;
+  mergeBase: string;
+  seats?: readonly Readonly<{ status: string }>[];
+}>;
+
+export function readStoredRunSlices(database: DatabaseSync, keys: readonly Readonly<{ machine: string; runId: string }>[]): Map<string, StoredRunSlice> {
+  const found = new Map<string, StoredRunSlice>();
+  if (keys.length === 0 || !tableExists(database)) return found;
+  const lookup = database.prepare(`SELECT commit_id,
+      CASE WHEN json_valid(body_json) AND json_type(body_json, '$.changedFiles') = 'array' THEN json_extract(body_json, '$.changedFiles') ELSE NULL END AS changed_files_json,
+      CASE WHEN json_valid(body_json) AND json_type(body_json, '$.filesNotInPatch') = 'array' THEN json_extract(body_json, '$.filesNotInPatch') ELSE NULL END AS files_not_in_patch_json,
+      CASE WHEN json_valid(body_json) AND json_type(body_json, '$.targetBranch') = 'text' THEN json_extract(body_json, '$.targetBranch') ELSE NULL END AS target_branch,
+      CASE WHEN json_valid(body_json) AND json_type(body_json, '$.mergeBase') = 'text' THEN json_extract(body_json, '$.mergeBase') ELSE NULL END AS merge_base,
+      CASE WHEN json_valid(body_json) AND json_type(body_json, '$.seats') = 'array'
+        AND EXISTS (SELECT 1 FROM json_each(body_json, '$.seats') AS s WHERE json_extract(s.value, '$.status') IN ('reviewed', 'under_delivered'))
+        THEN 1 ELSE 0 END AS has_answer
+    FROM main.${table} WHERE node_id = ? AND run_id = ?`);
+  for (const { machine, runId } of keys) {
+    const mapKey = JSON.stringify([machine, runId]);
+    if (found.has(mapKey)) continue;
+    const row = lookup.get(machine, runId) as { commit_id: string; changed_files_json: string | null; files_not_in_patch_json: string | null; target_branch: string | null; merge_base: string | null; has_answer: number } | undefined;
+    if (row === undefined || row.has_answer !== 1 || row.changed_files_json === null || row.files_not_in_patch_json === null || row.target_branch === null || row.merge_base === null) continue;
+    found.set(mapKey, {
+      machine, runId, commit: row.commit_id, targetBranch: row.target_branch, mergeBase: row.merge_base,
+      changedFiles: JSON.parse(row.changed_files_json) as readonly string[],
+      filesNotInPatch: JSON.parse(row.files_not_in_patch_json) as readonly string[],
+    });
+  }
+  return found;
+}
+
 type RoundRow = { round_key: string; recorded_at: string; payload_json: string };
 /** The rounds of this commit no later record replaced, under every name the repository has had. */
 const activeRounds = (database: DatabaseSync, repository: string, commit: string) =>
@@ -306,7 +343,7 @@ export function countStoredRuns(runs: readonly ReturnType<typeof timedRun>[], ro
   const setUpAt = ordered.at(-1)?.at;
   if (!newest || setUpAt === undefined) return { count: asked.mergeBase === undefined ? uncounted("not-recorded", "no stored run")
     : countReview({ runs: [], others: runs, rounds, setUp: setUpAt ? setUp(setUpAt) : [], required, at: setUpAt ?? "" }),
-  at: undefined, reviewAt: undefined, unjudged: false, rounds };
+  at: undefined, reviewAt: undefined, unjudged: false, unjudgedRuns: [] as readonly ReturnType<typeof timedRun>[], rounds };
   // What is set up is asked for the commit's newest run, whichever branch is read.
   const at = asked.targetBranch === undefined ? setUpAt : newest.at;
   const runKey = ({ machine, runId }: { machine: string; runId: string }) => JSON.stringify([machine, runId]);
@@ -318,7 +355,9 @@ export function countStoredRuns(runs: readonly ReturnType<typeof timedRun>[], ro
   const counted = branchRuns.filter(group);
   const reviewAt = ordered.findLast((run) => run.targetBranch === newest.targetBranch && group(run) && gaveReview(run))?.at;
   const named = new Set(branchRounds.flatMap((round) => round.runs.map(runKey)));
-  return { at, reviewAt, rounds: branchRounds, unjudged: branchRuns.some((run) => gaveReview(run) && !named.has(runKey(run))),
+  const unjudgedRuns = ordered.filter((run) => (asked.mergeBase !== undefined || run.targetBranch === newest.targetBranch)
+    && gaveReview(run) && !named.has(runKey(run)));
+  return { at, reviewAt, rounds: branchRounds, unjudged: unjudgedRuns.length > 0, unjudgedRuns,
     count: countReview({ runs: counted, others: branchRuns.filter((run) => !group(run)), rounds: branchRounds,
       setUp: setUp(setUpAt), required, at: setUpAt }) };
 }

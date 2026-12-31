@@ -12,7 +12,8 @@ import { createServer, type Server } from "node:http";
 import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { copyFile, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { createServer as createUnixServer, type Server as UnixServer, type Socket } from "node:net";
-import { homedir, tmpdir } from "node:os";
+import os, { homedir, tmpdir } from "node:os";
+import { syncBuiltinESMExports } from "node:module";
 import { basename, dirname, join, resolve } from "node:path";
 import { writeHostFault } from "@cairn/contract/host-record";
 import test, { type TestContext } from "node:test";
@@ -20,7 +21,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { runInNewContext } from "node:vm";
 import ts from "typescript";
-import { configSchema, resolveConfigFilePath, type CairnConfigInput } from "@cairn/contract/config";
+import { configSchema, resolveConfigFilePath, resolveFleetStatePath, type CairnConfigInput } from "@cairn/contract/config";
+import { HOST_UPDATE_HOLD_FILE_NAME, hostUpdateDecisionPath } from "@cairn/contract/host-state-list";
 import { resolveSetupAnswersPath } from "@cairn/contract/install-config";
 import { receiptPath } from "@cairn/contract/install-receipt";
 import { AGY_PATH_KEY, LAUNCHD_SYSTEM_PATH, createWindowsTaskServiceManager, parseWindowsTaskName, quote, runScript, withSharedPowerShell, stopTaskJobLines, windowsTaskHostAsset, windowsTaskHostPath, windowsTaskXml } from "@cairn/host-service";
@@ -46,6 +48,7 @@ import {
   requireConnectorConfig,
   closeOperationStore,
   canonicalApprovalOptions,
+  connectorHostUpdateHeld,
 } from "../src/bin.ts";
 import { corpusApprovalHello } from "../src/connector.ts";
 import type { createCodexJudge } from "../src/subscription-judge.ts";
@@ -77,6 +80,31 @@ const LOOPBACK_HOST = "127.0.0.1";
 // Written out here rather than taken from the product, so a wrong resolver cannot also fix the expectation.
 const SYSTEM_POWERSHELL = process.platform === "win32" ? join(process.env.SystemRoot!, "System32", "WindowsPowerShell", "v1.0", "powershell.exe") : "powershell.exe";
 const RESTART_PROCESS_PROBE = fileURLToPath(new URL("./restart-process-probe.mts", import.meta.url));
+
+void test("connector host hold reads the decision without deleting the pointer", async context => {
+  const root = await mkdtemp(join(tmpdir(), "connector-host-hold-"));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const environment = { XDG_STATE_HOME: root }, state = dirname(resolveFleetStatePath(undefined, environment));
+  await mkdir(state, { recursive: true });
+  const digest = "a".repeat(64), build = "b".repeat(40), journalPath = join(root, "journal.json");
+  const pointerPath = join(state, HOST_UPDATE_HOLD_FILE_NAME);
+  await writeFile(pointerPath, JSON.stringify({ digest, journalPath, targetSha: build, nodeId: "host" }));
+  await writeFile(journalPath, JSON.stringify({ version: 1, run: "host-update", id: digest, startedAt: "2026-12-30T00:00:00.000Z", reason: null, direction: "forward",
+    steps: [{ name: "start", state: "waiting", at: null, reason: null }], end: null }));
+  const read = () => connectorHostUpdateHeld("host", build, environment, () => {});
+  assert.equal(await read(), true);
+  await writeFile(hostUpdateDecisionPath(journalPath), JSON.stringify({ word: "open" }));
+  assert.equal(await read(), false);
+  assert.equal(existsSync(pointerPath), true);
+  await writeFile(pointerPath, "{");
+  const diagnostics: unknown[] = [];
+  assert.equal(await connectorHostUpdateHeld("host", build, environment, error => diagnostics.push(error)), true);
+  assert.ok(diagnostics.some(error => String(error).includes("Cannot read the host update pointer")));
+  context.mock.method(os, "homedir", () => root);
+  syncBuiltinESMExports();
+  try { assert.equal(await connectorHostUpdateHeld("host", build, {}, () => {}), false); }
+  finally { context.mock.restoreAll(); syncBuiltinESMExports(); }
+});
 // Windows ends a process signalled with SIGTERM without running its handler, with exit code 1.
 const STOPPED_BY_SIGTERM = process.platform === "win32" ? { code: 1, signal: null } : { code: 0, signal: null };
 

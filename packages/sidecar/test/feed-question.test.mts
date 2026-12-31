@@ -206,6 +206,63 @@ void test("Gemini repaints change Fleet activity after discovery with the same d
   });
 });
 
+void test("Gemini clipped shell commands still report background running", async () => {
+  for (const fixture of ["path-task", "cwd-task"]) {
+    const screen = readFileSync(new URL(
+      `../../connector/test/fixtures/claude-input/agy-1.6.6-${fixture}-derived-plain.txt`, import.meta.url), "utf8");
+    await withFakeClock(async clock => {
+      const harness = createQuestionHarness();
+      const reads: string[] = [];
+      const unsubscribe = harness.consumer.onGeminiRead((_nodeId, _terminalId, _occurrenceId, outcome) => {
+        reads.push(outcome);
+      });
+      try {
+        harness.source.open(1);
+        harness.reader.screens.set(PANE_ID, screen);
+        harness.source.emit(agentList([waitingAgent("done", { agent: "gemini" })]));
+        await clock.flush();
+        assert.deepEqual(reads, ["background-running"], fixture);
+        const frame = latestAgentStateFrame(harness);
+        assert.deepEqual([frame?.state, frame?.background, frame?.unknownReason], ["running", true, undefined], fixture);
+      } finally {
+        unsubscribe();
+        harness.close();
+      }
+    });
+  }
+});
+
+void test("a scrolled Gemini draft keeps prior Idle without establishing it", async () => {
+  await withFakeClock(async clock => {
+    let now = Date.parse("2026-12-30T12:00:00Z");
+    const harness = createQuestionHarness({ now: () => new Date(now).toISOString() });
+    const snapshot = agentList([waitingAgent("done", { agent: "gemini", state_change_seq: 12 })]);
+    const empty = readPromptFixture("agy-1.5.27-empty-plain.txt");
+    const draft = empty.replace("\n>\n", "\n > ↑ 3 more lines\n  draft text\n");
+    const latest = () => latestAgentStateFrame(harness);
+    const refresh = async (screen: string) => {
+      now += QUESTION_TRACKING_INTERVAL_MS;
+      harness.reader.screens.set(PANE_ID, screen);
+      harness.source.emit(snapshot);
+      await clock.flush();
+      return latest();
+    };
+    try {
+      harness.source.open(1);
+      harness.reader.screens.set(PANE_ID, draft);
+      harness.source.emit(snapshot);
+      await clock.advance(QUESTION_DISCOVERY_SCHEDULE_MS.at(-1)!);
+      assert.equal(latest()?.state, "unknown");
+      const idle = await refresh(empty);
+      assert.equal(idle?.state, "waiting");
+      assert.deepEqual(await refresh(draft), idle);
+      assert.deepEqual(await refresh(draft), idle);
+    } finally {
+      harness.close();
+    }
+  });
+});
+
 void test("Gemini Idle survives a draft and one bad reread but two consecutive bad reads show unknown", async () => {
   await withFakeClock(async clock => {
     let now = Date.parse("2026-12-30T12:00:00Z");
