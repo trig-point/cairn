@@ -25,7 +25,8 @@ const receipt = { pr: 1, head, targetBranch: "main", reviewed, reviewDigest: "di
 const absent: MergeReview["headCount"] = { result: "not-recorded", missing: [], openHolds: [], unrecordedRuns: [], reviewers: [] };
 const repaired: MergeReview = { ...passed, headCount: absent, findings: [finding],
   basis: { reviewed, reviewDigest: "digest", size: "full" }, repair: { result: "pass", receipt } };
-const base = { headReadAt: at, required: read([]), checks: read<ReadinessChecks>({ answer: "nothing-required" }), review: read(passed) };
+const base = { headReadAt: at, required: read([]), checks: read<ReadinessChecks>({ answer: "nothing-required" }), review: read(passed),
+  prSize: { kind: "read" as const, lines: 0, limit: 600 } };
 const kinds = (answer: ReturnType<typeof mayMerge>) => answer.reasons.map(({ kind }) => kind);
 
 void test("harmless text keeps serious findings and unread repair stops", () => {
@@ -80,7 +81,7 @@ void test("readiness compares required and achieved review without waiving other
   ] as const) {
     const answer = evaluate(level, size);
     assert.deepEqual([answer.answer, answer.ruleVersion, answer.watchingOnly, answer.reviewNeed?.required, answer.reviewNeed?.achieved],
-      [expected, 2, true, level ?? "full", size]);
+      [expected, 3, true, level ?? "full", size]);
   }
   const held = evaluate("full", "quick", true);
   assert.deepEqual(kinds(held), ["review", "review-size"]);

@@ -49,10 +49,25 @@ function trackedStore(context: TestContext, linkCount: number) {
   return { store, put, issues };
 }
 
+type SizeFixture = { files?: unknown; compareStatus?: number; config?: string; configStatus?: number };
+
+function sizeResponse(address: string, size: SizeFixture | undefined, baseTip: string | undefined): Response | undefined {
+  if (address.includes("/compare/")) return Response.json({ base_commit: { sha: address.split("/compare/")[1]?.split("...")[0] },
+    merge_base_commit: { sha: "c".repeat(40) },
+    files: size === undefined ? [{ filename: "src/a.ts", status: "modified", additions: 1, deletions: 0 }] : size.files,
+  }, { status: size?.compareStatus ?? 200 });
+  if (!address.includes("/contents/")) return undefined;
+  assert.equal(new URL(address).searchParams.get("ref"), baseTip);
+  const config = size?.config;
+  return Response.json(config === undefined ? {} : { type: "file", encoding: "base64", content: Buffer.from(config).toString("base64") },
+    { status: size?.configStatus ?? (config === undefined ? 404 : 200) });
+}
+
 function fixture(context: TestContext, options: { reviewCommit?: string; changed?: boolean; missingCheck?: boolean; reviewDown?: boolean; hangReview?: boolean;
   holdBoard?: boolean; retargeted?: boolean; rulesDown?: boolean; reviewBusy?: boolean; linkCount?: number; lateTicket?: boolean; hangRules?: boolean; holdVerification?: boolean; holdAccess?: boolean; mergeable?: readonly string[];
   omitLinear?: boolean; nothingRequired?: boolean; inQueue?: boolean; headCommit?: string; targetBranch?: string; pullNumber?: number;
   baseTips?: readonly [string, string, string?];
+  size?: SizeFixture;
   conflictAfterVerification?: boolean;
   closedOnFinalRead?: boolean;
   merge?: NonNullable<Parameters<typeof createReadPullNow>[0]["merge"]>; plan?: "free" | "paid" | "unknown";
@@ -93,7 +108,7 @@ function fixture(context: TestContext, options: { reviewCommit?: string; changed
     const baseTip = baseTips[heads > 1 ? 1 : 0];
     if (baseTip !== undefined) reviewedBaseTips.push(baseTip);
     const scoped = baseTip === undefined ? address : { ...address, baseTip, mergeBase: "c".repeat(40), headFiles: ["src/a.ts"] };
-    assert.deepEqual(operation, { name: "host_merge_reviews", arguments: { pullRequests: [scoped] } });
+    if (options.size === undefined) assert.deepEqual(operation, { name: "host_merge_reviews", arguments: { pullRequests: [scoped] } });
     if (options.hangReview) return new Promise(() => undefined);
     if (options.reviewBusy) return { outcome: "busy" };
     if (options.reviewDown) return { outcome: "unavailable", reason: "data-host-unavailable" };
@@ -145,8 +160,8 @@ function fixture(context: TestContext, options: { reviewCommit?: string; changed
       if (address.endsWith("/rulesets")) return rulesets();
       if (address.includes("/branches/")) return Response.json({ protection: { enabled: false } });
       if (address.includes("/actions/runs")) return Response.json({ total_count: 0, workflow_runs: [] });
-      if (address.includes("/compare/")) return Response.json({ base_commit: { sha: address.split("/compare/")[1]?.split("...")[0] },
-        merge_base_commit: { sha: "c".repeat(40) }, files: [{ filename: "src/a.ts", status: "modified" }] });
+      const diff = sizeResponse(address, options.size, baseTips[Number(heads > 1)]);
+      if (diff !== undefined) return diff;
       const { query, variables } = JSON.parse(typeof init?.body === "string" ? init.body : "{}") as { query: string; variables: Record<string, unknown> };
       if (query === "board" && options.holdBoard) {
         enteredBoard.resolve();
@@ -218,6 +233,7 @@ void test("two asked reads displace the background read without an interactive b
   const world = fixture(context, { holdAccess: true });
   const background = world.reader(REPO, 1, undefined, {
     ownApp: null, signal: new AbortController().signal,
+    prSize: { kind: "read", lines: 1, limit: 600 },
     required: { value: { checks: [REQUIRED] }, readAt: STORED_AT },
     review: { readAt: STORED_AT, value: {
       repository: REPO, number: 1, head: HEAD, targetBranch: "main", round: null, basis: { reviewed: HEAD },
@@ -642,9 +658,8 @@ void test("Fresh pull request reads resolve a renamed repository alias to its ca
 void test("merge-check verifies live rules, plan capability, design decisions and lifts without Linear", async (context) => {
   const folder = await mkdtemp(join(tmpdir(), "cairn-merge-check-"));
   const lifts = new LiftedStopStore(join(folder, "lifts.sqlite"));
-  context.after(async () => { lifts.close(); await rm(folder, { recursive: true, force: true }); });
   const cache = new ReadinessOpenPullsStore({ path: join(folder, "readiness.sqlite") });
-  context.after(() => cache.close());
+  context.after(async () => { cache.close(); lifts.close(); await rm(folder, { recursive: true, force: true }); });
   let designDecision: "none" | "not-read" = "none";
   let kept: Parameters<NonNullable<Parameters<typeof createReadPullNow>[0]["merge"]>["kept"]>[0] | undefined;
   const readMerge = async (overrides: Parameters<typeof fixture>[1] = {}, headSha = HEAD): Promise<MergeCheckAnswer> => {
@@ -676,6 +691,8 @@ void test("merge-check verifies live rules, plan capability, design decisions an
     assert.equal(unread.kind === "reading" && unread.stops, "not-read");
   }
   assert.equal(free.keptAnswer?.ruleVersion, 1);
+  const oversized = await readMerge({ plan: "free", size: { files: [{ filename: "src/a.ts", additions: 601, deletions: 0 }] } });
+  assert.equal(oversized.kind === "reading" && oversized.mayMerge.reasons.some(({ kind }) => kind === "pr-size"), true);
   const pinned = await readMerge({ productionApp: 17 });
   assert.equal(pinned.kind === "reading" && pinned.enforcementSource, "github-rule");
   assert.equal((await readMerge({ noGitHub: true })).kind, "repository-not-connected");
@@ -699,4 +716,41 @@ void test("merge-check verifies live rules, plan capability, design decisions an
   const outage = new LiftedStopStore(folder);
   context.after(() => outage.close());
   assert.equal((await readMerge({ lifts: outage })).kind, "not-read");
+});
+
+void test("Pull request size uses changed lines and the verified base configuration", async (context) => {
+  const file = (additions: number, deletions = 0, filename = "src/a.ts") => ({ filename, additions, deletions });
+  const readSize = async (files: unknown, config?: string, configStatus?: number, compareStatus?: number) => {
+    const answer = await fixture(context, { omitLinear: true, size: { files,
+      ...(config === undefined ? {} : { config }), ...(configStatus === undefined ? {} : { configStatus }),
+      ...(compareStatus === undefined ? {} : { compareStatus }) } }).read();
+    assert.equal(answer.kind, "reading");
+    assert.equal(answer.checks.kind, "read");
+    assert.equal(answer.checks.value.answer, "passed");
+    return answer.mayMerge;
+  };
+  for (const answer of [
+    await readSize([]), await readSize([file(500, 100)]),
+    await readSize([file(500), file(400, 0, "pnpm-lock.yaml"), file(400, 0, "src/view.gen.ts")]),
+    await readSize([file(700)], '{"maxPrLines":800}'),
+  ]) assert.equal(answer.answer, "may-merge");
+  for (const [answer, lines, limit] of [
+    [await readSize([file(500, 101)]), 601, 600],
+    [await readSize([file(400)], '{"maxPrLines":300}'), 400, 300],
+  ] as const) {
+    assert.equal(answer.answer, "waits");
+    assert.deepEqual(answer.reasons.map((reason) => [reason.kind, reason.prSize]), [["pr-size", { lines, limit }]]);
+  }
+  for (const answer of [
+    await readSize(undefined), await readSize([file(-1)]), await readSize([{ filename: "src/a.ts" }]),
+    await readSize(Array.from({ length: 300 }, (_unused, index) => file(1, 0, `src/file-${index}.ts`))),
+    await readSize([file(1)], undefined, undefined, 503),
+    await readSize([file(1)], "{"), await readSize([file(1)], '{"maxPrLines":0}'),
+    await readSize([file(1)], '{"maxPrLine":300}'), await readSize([file(1)], undefined, 200), await readSize([file(1)], undefined, 503),
+  ]) {
+    assert.equal(answer.answer, "waits");
+    const reason = answer.reasons.find(({ kind }) => kind === "pr-size-not-read");
+    assert.ok(reason);
+    assert.deepEqual(mergeStopReasonsOf(reason), []);
+  }
 });

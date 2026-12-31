@@ -266,6 +266,7 @@ export {
   pullRequestNotRead,
   pullRequestReadPayload,
   pullRequestReasonText,
+  DEFAULT_MAX_PR_LINES, READINESS_CONFIG_PATH, countsTowardPrSize, readinessConfigSchema,
   type PullRequestConnectFailure,
   type PullRequestReadAnswer,
   type OpenPullRequests,

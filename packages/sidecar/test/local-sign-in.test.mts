@@ -1135,7 +1135,7 @@ void test("only a local operator can confirm merge stops for the same repository
   const diagnostics: string[] = [];
   const liftedStops = createLiftedStopsRoute({ origin: undefined, store, reasons: () => undefined,
     starts: { waitingTickets: () => ({ state: "read", rows: [] }), liftsStarted: () => new Map() },
-    mergeSwitchTarget: async (repository) => ({ repository, repositoryId: 42, isPrivate: true }), onDiagnostic: (message) => diagnostics.push(message) });
+    mergeSwitchTarget: (repository) => Promise.resolve({ repository, repositoryId: 42, isPrivate: true }), onDiagnostic: (message) => diagnostics.push(message) });
   const world = await host(context, { personCheck: "local", providers: { liftedStops } });
   const localSignIn = await world.signIn();
   const key = softwareKey(world.local);

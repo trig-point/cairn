@@ -133,7 +133,7 @@ const UNREAD: Readonly<Record<StartUnreadKind, string>> = {
 };
 
 function isUnreadMergeReason(reason: MergeReason): boolean {
-  if (reason.kind === "required-checks-not-read" || reason.kind === "checks-not-read" || reason.kind === "readiness") return true;
+  if (reason.kind === "required-checks-not-read" || reason.kind === "checks-not-read" || reason.kind === "pr-size-not-read" || reason.kind === "readiness") return true;
   if (reason.kind === "required-check" && reason.check?.answer === "not-read") return true;
   if (reason.kind === "repair-check" && reason.repair?.result === "not-read") return true;
   return reason.kind === "review"
@@ -454,10 +454,12 @@ export function createLiftedStopsRoute(options: Options): LiftedStopsRoute {
     if (target === undefined) return replySettings(response, 503, { error: "GitHub repository could not be read" });
     if ("error" in target) return replySettings(response, 409, { error: target.error });
     const fields = { repositoryId: target.repositoryId, enabled };
-    const checked = await checkPersonRequest(request, verifier, SWITCH_MERGE_STOPS, fields, async (live) => {
-      if (!live()) return replySettings(response, 403, personWriteRefusal);
-      store.setMergeStops(fields.repositoryId, enabled);
-      replySettings(response, 200, { mergeStops: fields });
+    const checked = await checkPersonRequest(request, verifier, SWITCH_MERGE_STOPS, fields, (live) => {
+      if (live()) {
+        store.setMergeStops(fields.repositoryId, enabled);
+        replySettings(response, 200, { mergeStops: fields });
+      } else replySettings(response, 403, personWriteRefusal);
+      return Promise.resolve();
     }, allowed);
     if (!personCheckCompleted(checked)) replySettings(response, 403, personWriteRefusal);
   }

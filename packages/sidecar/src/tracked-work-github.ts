@@ -283,7 +283,7 @@ export class GitHubMergeReader {
         this.#readRest(owner, "branches", `/repos/${repository}/branches/${encodeURIComponent(branch)}`, signal, slot),
       query: (call: SingleCall) => this.sendCall(owner, call, signal, share, undefined, slot),
       readRulesets: (repository: string) => this.#readRest(owner, "rulesets", `/repos/${repository}/rulesets`, signal, slot),
-      rest: (path: string) => this.#readRest(owner, path.includes("/compare/") ? "contents" : "actions", path, signal, slot),
+      rest: (path: string) => this.#readRest(owner, path.includes("/compare/") || path.includes("/contents/") ? "contents" : "actions", path, signal, slot),
     };
   }
 
