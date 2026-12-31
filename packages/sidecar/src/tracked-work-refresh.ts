@@ -1901,6 +1901,9 @@ const DISCOVERY_RETRY_MS = 60_000;
 const TEAM_RECHECK_MS = 3_000;
 const LINEAR_WORKSPACE_URL = /^https:\/\/linear\.app\/([^/]+)\//u;
 
+function configuredPullCompliance({ pullDecisions, decisionCompliance, diagnostics, github }: Parameters<typeof startTrackedWork>[0]) {
+  return pullDecisions && decisionCompliance && pullDesignDecisionReader({ ...pullDecisions, diagnostics, github, compliance: decisionCompliance });
+}
 /**
  * Opens the tracked-work store when Linear is configured or a Settings vault exists; a store that cannot open leaves reads off.
  * Config connections are read immediately; the vault is read after startup returns and retried until it responds.
@@ -1937,8 +1940,8 @@ export async function startTrackedWork(options: Readonly<{
   /** What the pass over the board's next steps reads; without it no next step is written down. */
   board?: BoardPassReaders | undefined;
 }>): Promise<Readonly<{ stop: () => Promise<void>; access: TrackedWorkAccess | undefined; linear: LinearConnectionsControl | undefined; teamKeys: () => LinearTeamKeysResponse; lookUpTicket: LookUpTicket; pullCompliance: ReturnType<typeof pullDesignDecisionReader> | undefined; stopLookups: () => void; lacksTeam: (teamKey: string) => Promise<boolean> }>> {
-  const { quota, linearVault: vault, diagnostics, decisionCompliance, pullDecisions, github } = options;
-  const pullCompliance = pullDecisions && decisionCompliance && pullDesignDecisionReader({ ...pullDecisions, diagnostics, github, compliance: decisionCompliance });
+  const { quota, linearVault: vault, diagnostics } = options;
+  const pullCompliance = configuredPullCompliance(options);
   const configured = options.config.sidecar.linear?.connections;
   // Configured webhooks still report why they stay off.
   if (configured === undefined && vault === undefined) {
