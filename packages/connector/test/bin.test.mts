@@ -67,7 +67,7 @@ import { fixtureAgentResolution } from "../../../test-support/agent-cli.mts";
 import { linkDirectory } from "../../../test-support/symlink.mts";
 import { canonicalCorpus } from "./support/canonical-corpus.mts";
 import { ManualTimer } from "./support/manual-timer.mts";
-import { runGatewayPrepareChild } from "../src/gateway-prepare-child.ts";
+import { GATEWAY_PREPARE_CANCEL_LIMIT_MILLISECONDS, runGatewayPrepareChild } from "../src/gateway-prepare-child.ts";
 import { FakeBalancers, SteppedClock } from "./support/gateway-balancers.mts";
 import { ShutdownBudget } from "../src/shutdown.ts";
 import { recordAgentIdentity, resolveAgentIdentitiesPath } from "../src/agent-identities.ts";
@@ -109,13 +109,26 @@ void test("prepare cancellation waits for CLI cleanup and sends no facts in argu
   const stop = new AbortController();
   context.after(() => stop.abort());
   const at = "2026-12-31T10:00:00.000Z";
-  const result = runGatewayPrepareChild(cli, { step: "prepare-source", phase: "pre-open", attempt: 1, number: 1,
-    old: "old", destination: "new", runStartedAt: at, recordAt: at }, stop.signal);
+  const request = { step: "prepare-source", phase: "pre-open", attempt: 1, number: 1,
+    old: "old", destination: "new", runStartedAt: at, recordAt: at } as const;
+  const result = runGatewayPrepareChild(cli, request, stop.signal);
   const failed = assert.rejects(result, /The prepare was stopped. One helper remains./u);
   await awaitWithDeadline(Promise.race([reached.promise, result]), "prepare child started");
   stop.abort();
   await awaitWithDeadline(failed, "prepare child exited");
   assert.equal(await readFile(cleaned, "utf8"), "done");
+
+  const hung = new AbortController();
+  const deadline = Promise.withResolvers<void>();
+  const scheduled = Promise.withResolvers<number>();
+  await writeFile(cli, 'process.on("message", () => undefined);');
+  const timedOut = assert.rejects(runGatewayPrepareChild(cli, request, hung.signal, {
+    now: () => 0, wait: milliseconds => { scheduled.resolve(milliseconds); return deadline.promise; },
+  }), /did not stop in time.*helper may remain/u);
+  hung.abort();
+  try { assert.equal(await awaitWithDeadline(scheduled.promise, "cancel limit scheduled"), GATEWAY_PREPARE_CANCEL_LIMIT_MILLISECONDS); }
+  finally { deadline.resolve(); }
+  await awaitWithDeadline(timedOut, "hung prepare child killed");
 });
 
 void test("connector host hold reads the decision without deleting the pointer", async context => {

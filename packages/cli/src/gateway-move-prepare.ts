@@ -1,5 +1,6 @@
 import { loadConfig, withSystemHome } from "@cairn/contract/config";
-import { GATEWAY_PREPARE_COMMAND, gatewayPrepareFactsSchema, gatewayStepRequestSchema, type GatewayStepRequest } from "@cairn/contract/host-move";
+import { gatewayPrepareFactsSchema, gatewayStepRequestSchema, type GatewayStepRequest } from "@cairn/contract/host-move";
+import { GATEWAY_PREPARE_COMMAND } from "@cairn/contract/protocol";
 import { DEFAULT_GATEWAY_CLIENT_PORTS, resolveHostInstallPaths, resolveSetupAnswersPath } from "@cairn/contract/install-config";
 import { gatewayClientPorts } from "./fleet-model-gateway.ts";
 import { gatewayPortProblem } from "./gateway-client-preflight.ts";
@@ -15,9 +16,26 @@ import { readOptionalText } from "./optional-text.ts";
 import { parseSetupAnswers } from "./setup-answer-schema.ts";
 
 export async function prepareGatewayMachine(request: GatewayStepRequest, environment: NodeJS.ProcessEnv, platform: NodeJS.Platform,
-  signal: AbortSignal, adapter: ModelGatewayDockerAdapter = createConfiguredGatewayDockerAdapter(platform, environment)) {
-  const options = { environment, platform, signal, adapter, portProblem: gatewayPortProblem };
-  const config = await loadConfig({ environment });
+  signal: AbortSignal, adapter?: ModelGatewayDockerAdapter) {
+  try { return await checkMachine(request, environment, platform, signal, adapter); }
+  catch (error) {
+    if (!(error instanceof PrepareInputFailure)) throw error;
+    return { refused: error.message };
+  }
+}
+
+class PrepareInputFailure extends Error {}
+
+async function readPrepareInput<Result>(label: string, read: () => Result | Promise<Result>): Promise<Result> {
+  try { return await read(); }
+  catch (error) { throw new PrepareInputFailure(`Could not check ${label} during gateway prepare.`, { cause: error }); }
+}
+
+async function checkMachine(request: GatewayStepRequest, environment: NodeJS.ProcessEnv, platform: NodeJS.Platform,
+  signal: AbortSignal, adapter: ModelGatewayDockerAdapter | undefined) {
+  const config = await readPrepareInput("the Cairn config", () => loadConfig({ environment }));
+  const docker = adapter ?? await readPrepareInput("the Docker endpoint", () => createConfiguredGatewayDockerAdapter(platform, environment));
+  const options = { environment, platform, signal, adapter: docker, portProblem: gatewayPortProblem };
   const block = config.connector?.modelGateway;
   if (request.step === "prepare-destination") {
     if (block?.mode !== "client" || config.daemon.nodeId !== request.destination || request.sourceProbe === undefined) {
@@ -25,7 +43,8 @@ export async function prepareGatewayMachine(request: GatewayStepRequest, environ
     }
     const source = { engineId: request.sourceProbe.engineId, containers: request.sourceProbe.containers
       .map(container => ({ ...container, plan: { name: container.name, volume: container.volume } })) };
-    const { refusals, ...facts } = await checkNewMachine({ ...options, source, freedPorts: Object.values(gatewayClientPorts(block)) });
+    const { refusals, ...facts } = await readPrepareInput("destination Docker",
+      () => checkNewMachine({ ...options, source, freedPorts: Object.values(gatewayClientPorts(block)) }));
     if (refusals.length > 0) return { refused: refusals.map(({ message }) => message).join(" ").slice(0, 1_000) };
     return publicFacts({ step: request.step, engineFreeBytes: facts.engineFreeBytes, driveFreeBytes: facts.driveFreeBytes, leftovers: facts.leftovers });
   }
@@ -33,18 +52,20 @@ export async function prepareGatewayMachine(request: GatewayStepRequest, environ
     return { refused: "This machine is not the source gateway." };
   }
   const paths = resolveHostInstallPaths(withSystemHome(environment), config.daemon.nodeId);
-  const claudeCa = await readOptionalText(teamClaudeCaPath(paths.cairnState));
-  const trial = await planGatewayRoleChange({ environment, platform,
-    move: { number: request.number, recordAt: request.recordAt, from: request.old, to: request.destination },
-    ...(claudeCa === undefined ? {} : { claudeCa }) });
-  if (trial.status === "refused") return { refused: trial.reason.slice(0, 1_000) };
   const problems: string[] = [];
-  const { modelGateway: gateway } = await readInstallRecord(paths.recordPath, problems);
+  const { modelGateway: gateway } = await readPrepareInput("the gateway install record", () => readInstallRecord(paths.recordPath, problems));
   if (problems.length > 0 || gateway === undefined) return { refused: "The gateway install record could not be read." };
-  const answers = await readOptionalText(resolveSetupAnswersPath(environment));
-  const source = await readOldGateway({ ...options, gateway, stateDirectory: paths.cairnState,
-    codexGatewayImage: config.connector?.codexGatewayImage, clientPorts: { ...DEFAULT_GATEWAY_CLIENT_PORTS,
-      ...(answers === undefined ? {} : parseSetupAnswers(JSON.parse(answers)).gatewayClientPorts) } });
+  const savedPorts = await readPrepareInput("the setup answers", async () => {
+    const answers = await readOptionalText(resolveSetupAnswersPath(environment));
+    return answers === undefined ? undefined : parseSetupAnswers(JSON.parse(answers)).gatewayClientPorts;
+  });
+  const claudeCa = await readPrepareInput("the TeamClaude CA", () => readOptionalText(teamClaudeCaPath(paths.cairnState)));
+  const trial = await readPrepareInput("the source role change", () => planGatewayRoleChange({ environment, platform,
+    move: { number: request.number, recordAt: request.recordAt, from: request.old, to: request.destination },
+    ...(claudeCa === undefined ? {} : { claudeCa }) }));
+  if (trial.status === "refused") return { refused: trial.reason.slice(0, 1_000) };
+  const source = await readPrepareInput("source Docker", () => readOldGateway({ ...options, gateway, stateDirectory: paths.cairnState,
+    codexGatewayImage: config.connector?.codexGatewayImage, clientPorts: { ...DEFAULT_GATEWAY_CLIENT_PORTS, ...savedPorts } }));
   if (source.refusals.length > 0) return { refused: source.refusals.map(({ message }) => message).join(" ").slice(0, 1_000) };
   return sourcePrepareFacts(source);
 }
@@ -67,10 +88,8 @@ export async function serveGatewayPrepare(incoming: Promise<unknown>, signal: Ab
   if (!process.connected) return;
   const value = await Promise.race([incoming, new Promise<undefined>(resolve => signal.addEventListener("abort", () => resolve(undefined), { once: true }))]);
   if (signal.aborted) { if (process.connected) process.disconnect?.(); return; }
-  const reply = await Promise.resolve().then(() => prepareGatewayMachine(gatewayStepRequestSchema.parse(value),
-    withSystemHome(process.env), process.platform, signal)).catch((error: unknown) => {
-    if (!(error instanceof Error)) throw error;
-    return { refused: "Could not read the gateway prepare inputs." };
-  });
+  const request = gatewayStepRequestSchema.safeParse(value);
+  const reply = request.success ? await prepareGatewayMachine(request.data, withSystemHome(process.env), process.platform, signal)
+    : { refused: "Invalid gateway prepare request." };
   if (process.connected) process.send(reply, () => { if (process.connected) process.disconnect?.(); });
 }

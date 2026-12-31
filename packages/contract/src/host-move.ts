@@ -129,8 +129,6 @@ export function gatewaySourceProbe(facts: Extract<GatewayPrepareFacts, { step: "
   return { engineId: facts.engineId, containers: facts.containers.map(({ kind, name, volume, id, imageBytes, volumeBytes, ports }) =>
     ({ kind, name, volume, id, imageBytes, volumeBytes, ports: ports.map(({ hostPort }) => ({ hostPort })) })) };
 }
-export const GATEWAY_PREPARE_CANCEL = "cancel";
-export const GATEWAY_PREPARE_COMMAND = "gateway-move-prepare";
 export const isGatewayPrepare = (step: string) => step === "prepare-source" || step === "prepare-destination";
 
 export const gatewayStepRequestSchema = z.strictObject({

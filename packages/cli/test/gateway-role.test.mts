@@ -151,6 +151,11 @@ void test("the gateway goes there and back, the old place keeps its volume names
     old: NODE, destination: "gateway-node", runStartedAt: back(fixture).move.recordAt } as const;
   assert.deepEqual(await prepareGatewayMachine(request, environment, "darwin", new AbortController().signal, ABSENT_DOCKER),
     { refused: "Finish the pending gateway takeover before moving gateways." });
+  const answersText = await readFile(answersPath);
+  await writeFile(answersPath, '{ "private": "made-up-secret"');
+  assert.deepEqual(await prepareGatewayMachine(request, environment, "darwin", new AbortController().signal, ABSENT_DOCKER),
+    { refused: "Could not check the setup answers during gateway prepare." });
+  await writeFile(answersPath, answersText);
   restored.keptGatewayRestore = { ...restored.keptGatewayRestore, phase: "swept" };
   await writeFile(fixture.paths.recordPath, JSON.stringify(restored));
   const plan = await planned(back(fixture));
