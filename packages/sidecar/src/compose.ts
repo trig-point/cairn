@@ -187,7 +187,7 @@ import {
 import { countLiveLanes, laneLoadAllowsStart, readFleetOccupancy, type FleetOccupancyReport } from "./feed/lane-counts.ts";
 import { GitHubActionsActivity } from "./github-actions.ts";
 import { mergeSwitchTarget } from "./pull-request-merge-check.ts";
-import { createTrackedWorkDispositions, mergeCheckDisposition } from "./tracked-work-read.ts";
+import { createTrackedWorkDispositions } from "./tracked-work-read.ts";
 import { fleetReader } from "./tracked-work-owners.ts";
 import { GitHubMergeReader } from "./tracked-work-github.ts";
 import { SETTINGS_REFRESH_INTERVAL_SECONDS } from "./tracked-work-linear-connections.ts";
@@ -2476,7 +2476,7 @@ async function composeStartedSidecar(
     staleAfterMs: (connectionId) => trackedWork.access?.policyFor(connectionId).staleAfterMs ?? null,
     onError: (error) => diagnostics(error) });
   const lookupsStopping = new AbortController();
-  const readPullForStops = composeStopsPullReader(github, readReviewHistory, () => trackedWork.access?.store(), liftedStops, waitingPullRequests, lookupsStopping.signal, diagnostics, {
+  const [readPullForStops, mergeCheck] = composeStopsPullReader(github, readReviewHistory, () => trackedWork.access?.store(), liftedStops, waitingPullRequests, lookupsStopping.signal, diagnostics, {
     app: (owner) => storedCheckAppId(githubAppsVault(vaultDirectory), owner),
     switchEnabled: (repositoryId) => liftedStops.mergeStops(repositoryId),
     kept: (subject) => readinessOpenPulls.keptAnswer(subject),
@@ -2555,7 +2555,6 @@ async function composeStartedSidecar(
         repositoryNames: () => storedRepositoryNames(trackedWork.access?.store()) }),
       "repository.rename.request": repositoryLinkDisposition({ github, reviews: readReviewHistory, changed: () => trackedWork.access?.readRepositoryNames?.(),
         stopping: lookupsStopping.signal, onError: error => diagnostics(error) }),
-      "tracked-work.pull-request.merge-check": mergeCheckDisposition(readPullForStops, diagnostics),
       "tracked-work.lifted-stops.get": liftedStopsDisposition({ store: liftedStops, starts, waitingPullRequests: () => waitingPullRequests.list(), onError: error => diagnostics(error),
         mayRead: (context, paneId) => mayReadLiftedStops(context, paneId, { feed: consumer, identities: senderIdentity, asks }) }),
       "director.startup-asks.request": directorStartupAsksDisposition({
@@ -2610,6 +2609,7 @@ async function composeStartedSidecar(
       ...terminalView.dispositions,
       "agent.roles.request": agentRoles.disposition,
       ...createTrackedWorkDispositions(trackedWork.access, {
+        mergeCheck,
         openPullRequests: (repository) => openPullsLoop?.answers(repository),
         starts,
         stateEnvironment: options.stateEnvironment ?? process.env,
@@ -3562,9 +3562,8 @@ function composeReadinessStarts(statePath: string, sessionTickets: SessionTicket
 }
 
 function mergeSwitchLookup(github: GitHubMergeReader | undefined, stopping: AbortSignal) {
-  if (github === undefined) return undefined;
-  return (repository: string, enabled: boolean) => mergeSwitchTarget(github, repository, enabled,
-    AbortSignal.any([stopping, AbortSignal.timeout(PULL_REQUEST_READ_DEADLINE_MS)]));
+  return github && ((repository: string, enabled: boolean) => mergeSwitchTarget(github, repository, enabled,
+    AbortSignal.any([stopping, AbortSignal.timeout(PULL_REQUEST_READ_DEADLINE_MS)])));
 }
 
 function composeStopsPullReader(
@@ -3577,14 +3576,15 @@ function composeStopsPullReader(
   diagnostics: (message: unknown) => void,
   merge: NonNullable<Parameters<typeof createReadPullNow>[0]["merge"]>,
 ) {
-  if (github === undefined) return undefined;
-  return createReadPullNow({
-    github, reviews, store, lifts, omitLinear: true, merge,
+  if (github === undefined) return [] as const;
+  const reader = (mergeOptions?: typeof merge) => createReadPullNow({
+    github, reviews, store, lifts, omitLinear: true, ...(mergeOptions && { merge: mergeOptions }),
     onReading: (repository, number, reading) => waitingPullRequests.record(repository, number, reading),
     linkScopesToRead: () => [], ticketReads: new KeptReads(0), choose: () => ({ refusal: "unavailable" }),
     schedule: (delayMs, callback) => { const timer = setTimeout(callback, delayMs).unref(); return () => clearTimeout(timer); },
     shutdown, diagnostics,
   });
+  return [reader(), { read: reader(merge), github }] as const;
 }
 
 function composeReadinessOpenPulls(

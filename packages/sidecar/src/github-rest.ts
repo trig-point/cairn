@@ -7,10 +7,8 @@ export type GitHubRestResource = "actions" | "branches" | "contents" | "rulesets
 export type GitHubRestReply = Readonly<{ body: unknown }> | Readonly<{ failure: string; error?: unknown }>;
 
 function refusalMessage(refusal: Awaited<ReturnType<typeof readGitHubBody>>): unknown {
-  if ("text" in refusal) return refusal.text;
-  return "body" in refusal ? (refusal.body as { message?: unknown } | null)?.message : undefined;
+  return "text" in refusal ? refusal.text : "body" in refusal ? (refusal.body as { message?: unknown } | null)?.message : undefined;
 }
-
 export class GitHubRest {
   readonly #fetch: typeof fetch;
   readonly #now: () => Date;

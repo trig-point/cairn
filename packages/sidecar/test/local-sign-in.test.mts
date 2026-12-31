@@ -1,5 +1,4 @@
 import { MERGE_STOPS_SWITCH_API_PATH } from "@cairn/contract/lifted-stops";
-import { PERSON_CHECK_PROOF_HEADER, SWITCH_MERGE_STOPS } from "@cairn/contract";
 import { LiftedStopStore } from "../src/lifted-stops.ts";
 import { createLiftedStopsRoute } from "../src/lifted-stops-route.ts";
 import { personCheckContentDigest } from "../src/person-check-http.ts";
@@ -20,7 +19,7 @@ import {
   LOCAL_SIGN_IN_CAPABILITY, LOCAL_SIGN_IN_LIST_CAPABILITY, LOCAL_SIGN_IN_CODE_PATH, LOCAL_SIGN_IN_LIST_PATH, LOCAL_SIGN_IN_END_OTHER_PATH, type LocalSignInList, LOCAL_SIGN_IN_END_PATH, LOCAL_SIGN_IN_HEADER, LOCAL_SIGN_IN_PATH, LOCAL_SIGN_IN_REPAIR, LOCAL_SIGN_IN_UNAVAILABLE, LOCAL_SIGN_IN_SUBPROTOCOL_PREFIX, LOCAL_SIGN_IN_USE_PATH,
   LANE_TEMPLATES_PATH, LINEAR_TEAM_KEYS_PATH, LINEAR_TICKET_PATH, REPOSITORY_LAYOUT_PATH, REPOSITORY_ONBOARDING_PATH, PROTOCOL_VERSION_MAX, PROTOCOL_VERSION_MIN, SIDECAR_AUTH_SUBPROTOCOL, SIDECAR_HEALTHZ_PATH,
   PROVIDER_ACCOUNTS_PATH, PROVIDER_ENDPOINTS_PATH, PROVIDER_KEYS_PATH, LOCAL_SIGN_IN_CODE_MS, PROFILE_CONTROL_PATH, PROFILE_REVIEW_API_PATH,
-  UPDATE_NOTICE_CAPABILITY, PERSON_CHECK_CHALLENGE_MS, PERSON_CHECK_FILE_NAME, PERSON_CHECK_PATH, SAVE_PROVIDER_KEY, PERSON_CHECK_RECOVERY_FLAG, PERSON_CHECK_REPAIR,
+  PERSON_CHECK_PROOF_HEADER, SWITCH_MERGE_STOPS, UPDATE_NOTICE_CAPABILITY, PERSON_CHECK_CHALLENGE_MS, PERSON_CHECK_FILE_NAME, PERSON_CHECK_PATH, SAVE_PROVIDER_KEY, PERSON_CHECK_RECOVERY_FLAG, PERSON_CHECK_REPAIR,
 } from "@cairn/contract";
 import { SecretValue, type CairnConfig } from "@cairn/contract/config";
 import { MOVE_STOP_API_PATH, MOVE_YES_API_PATH } from "@cairn/contract/host-move-view";
@@ -1132,10 +1131,9 @@ void test("only a local operator can confirm merge stops for the same repository
   const folder = await mkdtemp(join(tmpdir(), "cairn-merge-switch-"));
   const store = new LiftedStopStore(join(folder, "stops.sqlite"));
   context.after(async () => { store.close(); await rm(folder, { recursive: true, force: true }); });
-  const diagnostics: string[] = [];
   const liftedStops = createLiftedStopsRoute({ origin: undefined, store, reasons: () => undefined,
     starts: { waitingTickets: () => ({ state: "read", rows: [] }), liftsStarted: () => new Map() },
-    mergeSwitchTarget: (repository) => Promise.resolve({ repository, repositoryId: 42, isPrivate: true }), onDiagnostic: (message) => diagnostics.push(message) });
+    mergeSwitchTarget: (repository) => Promise.resolve({ repository, repositoryId: 42, isPrivate: true }), onDiagnostic: (message) => context.diagnostic(message) });
   const world = await host(context, { personCheck: "local", providers: { liftedStops } });
   const localSignIn = await world.signIn();
   const key = softwareKey(world.local);
@@ -1156,7 +1154,7 @@ void test("only a local operator can confirm merge stops for the same repository
   assert.equal(await set("owner/first", true, { authorization: `Bearer ${VALID_TOKEN}` }), 403);
   assert.equal(await set("owner/first", true), 403);
   assert.equal(await set("owner/first", true, await ask(false)), 403);
-  assert.equal(await set("owner/first", true, await ask(true)), 200, diagnostics.join("\n"));
+  assert.equal(await set("owner/first", true, await ask(true)), 200);
   assert.equal(await set("owner/second", false, { authorization: `Bearer ${VALID_TOKEN}` }), 403);
   assert.equal(store.mergeStops(42), true);
   assert.equal(await set("owner/second", false, await ask(false)), 200);

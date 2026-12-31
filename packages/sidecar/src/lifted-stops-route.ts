@@ -182,10 +182,13 @@ function listLiftedStops(
 ): LiftedStops {
   const waiting = starts.waitingTickets(now - WAITING_MS);
   let lifts: Lift[] = [];
+  let mergeStops: LiftedStops["mergeStops"];
   let liftsState: LiftedStops["liftsState"] = "read";
   try {
+    mergeStops = store.listMergeStops();
     lifts = store.list().reverse();
   } catch (error: unknown) {
+    mergeStops = undefined;
     liftsState = "not-read";
     onError(error);
   }
@@ -194,7 +197,7 @@ function listLiftedStops(
     starts: waiting.state,
     liftsState,
     startStops: store.startStops(),
-    ...(liftsState === "read" && { mergeStops: store.listMergeStops() }),
+    ...(mergeStops?.length && { mergeStops }),
     waiting: waiting.rows.map(({ ticket, outcome, holding, unread, refused, workBegan }) => {
       const { left } = liftsState === "read"
         ? reasonsLeft(holding, lifts.filter((lift) => lift.subject.kind === "start" && lift.ticket === ticket))

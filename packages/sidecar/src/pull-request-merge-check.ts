@@ -1,27 +1,22 @@
 import { READINESS_CHECK_NAMES, type MergeCheckAnswer } from "@cairn/contract";
 import { record, type GitHubMergeReader } from "./tracked-work-github.ts";
 import type { BranchChecks } from "./tracked-work-store.ts";
-
 type Source = ReturnType<GitHubMergeReader["freshSource"]>;
 type Checks = Extract<BranchChecks, { checks: unknown }>["checks"];
 const MERGE_RULE_DIAGNOSTIC = `Require "${READINESS_CHECK_NAMES[0]}" in an active ruleset pinned to the Cairn GitHub App.`;
 export const mergeRepositoryFields = "nameWithOwner databaseId isPrivate";
-
 export function mergeRepository(value: unknown, expected: string) {
-  const repo = record(value);
-  const { nameWithOwner, databaseId, isPrivate } = repo ?? {};
+  const { nameWithOwner, databaseId, isPrivate } = record(value) ?? {};
   if (typeof nameWithOwner !== "string" || nameWithOwner.toLowerCase() !== expected ||
       typeof databaseId !== "number" || !Number.isSafeInteger(databaseId) || databaseId < 1 || typeof isPrivate !== "boolean") return undefined;
   return { repository: nameWithOwner, repositoryId: databaseId, isPrivate };
 }
-
 export async function mergePlan(source: Source, repository: NonNullable<ReturnType<typeof mergeRepository>>, checks: Checks): Promise<"supported" | "limited" | "not-read"> {
   if (!repository.isPrivate || checks.length > 0) return "supported";
   const reply = await source.readRulesets(repository.repository);
   if ("failure" in reply) return reply.failure === "plan-limited" ? "limited" : "not-read";
   return Array.isArray(reply.body) ? "supported" : "not-read";
 }
-
 export async function mergeSwitchTarget(github: GitHubMergeReader, repository: string, enabled: boolean, signal: AbortSignal) {
   const [owner, name] = repository.toLowerCase().split("/") as [string, string];
   const source = github.freshSource(owner, signal);
@@ -30,8 +25,7 @@ export async function mergeSwitchTarget(github: GitHubMergeReader, repository: s
     repository(owner: $owner, name: $name) { ${mergeRepositoryFields} }
   }` });
   const target = "failure" in reply || reply.errors.length > 0 ? undefined : mergeRepository(reply.data.repository, `${owner}/${name}`);
-  if (target === undefined) return { error: "GitHub repository could not be read" };
-  if (!enabled) return target;
+  if (target === undefined || !enabled) return target ?? { error: "GitHub repository could not be read" };
   const plan = await mergePlan(source, target, []);
   return plan === "limited" ? target : { error: plan === "supported" ? MERGE_RULE_DIAGNOSTIC : "GitHub plan could not be read" };
 }
@@ -46,7 +40,7 @@ export function mergeEnforcement(plan: Awaited<ReturnType<typeof mergePlan>>, ch
     return rules.length === 1 && rules[0]?.app === ownApp && rules[0].sources.includes("rule")
       ? { stops: "on", enforcementSource: "github-rule" } : unread(MERGE_RULE_DIAGNOSTIC);
   }
-  if (plan === "not-read") return unread("GitHub plan could not be read");
-  if (enabled && plan === "supported") return unread(`${MERGE_RULE_DIAGNOSTIC} Or switch merge stops off in Cairn.`);
+  if (plan === "not-read" || enabled && plan === "supported") return unread(plan === "not-read"
+    ? "GitHub plan could not be read" : `${MERGE_RULE_DIAGNOSTIC} Or switch merge stops off in Cairn.`);
   return enabled ? { stops: "on", enforcementSource: "cairn-switch" } : { stops: "off", enforcementSource: "off" };
 }

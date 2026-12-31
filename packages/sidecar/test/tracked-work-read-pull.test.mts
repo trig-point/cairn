@@ -14,7 +14,7 @@ import { LiftedStopStore } from "../src/lifted-stops.ts";
 import { GitHubMergeReader } from "../src/tracked-work-github.ts";
 import { KeptReads } from "../src/operator-lookup.ts";
 import { membersToRead } from "../src/tracked-work-pr-status.ts";
-import { mergeCheckDisposition } from "../src/tracked-work-read.ts";
+import { createTrackedWorkDispositions } from "../src/tracked-work-read.ts";
 import { createReadPullNow, type FreshPullReading } from "../src/tracked-work-read-pull.ts";
 import { openFastStore } from "./support/tracked-work-fast-store.mts";
 
@@ -71,7 +71,7 @@ function fixture(context: TestContext, options: { reviewCommit?: string; changed
   conflictAfterVerification?: boolean;
   closedOnFinalRead?: boolean;
   merge?: NonNullable<Parameters<typeof createReadPullNow>[0]["merge"]>; plan?: "free" | "paid" | "unknown";
-  noGitHub?: boolean; rulesChange?: boolean; productionApp?: number | null;
+  noGitHub?: boolean; rulesChange?: boolean; productionApp?: number | null; malformedRules?: boolean; queuedAtFinish?: boolean;
   lifts?: LiftedStopStore; onReading?: (repository: string, number: number, reading: FreshPullReading) => void } = {}) {
   const { store, put, issues } = trackedStore(context, options.linkCount ?? 1);
   const deadlines = new Map<() => void, number>();
@@ -125,7 +125,7 @@ function fixture(context: TestContext, options: { reviewCommit?: string; changed
       if (options.holdVerification) await releaseVerification.promise;
     }
     return { nameWithOwner: REPO, databaseId: 42, isPrivate: options.plan !== undefined,
-      pullRequest: { mergeable: "MERGEABLE", isInMergeQueue: false, state: options.closedOnFinalRead && heads > 2 ? "CLOSED" : "OPEN", headRefOid: options.changed && final ? OTHER : currentHead,
+      pullRequest: { mergeable: "MERGEABLE", isInMergeQueue: options.queuedAtFinish === true && heads > 1, state: options.closedOnFinalRead && heads > 2 ? "CLOSED" : "OPEN", headRefOid: options.changed && final ? OTHER : currentHead,
       baseRefName: options.retargeted && final ? "next" : currentBranch, baseRefOid: heads > 2 ? baseTips[2] ?? baseTips[1] : baseTips[final ? 1 : 0] } };
   };
   const answerRules = async (signal: AbortSignal | null | undefined) => {
@@ -141,7 +141,7 @@ function fixture(context: TestContext, options: { reviewCommit?: string; changed
     if (options.productionApp !== undefined) requiredStatusChecks.push({ context: READINESS_CHECK_NAMES[0], integrationId: options.productionApp });
     const repository = { nameWithOwner: REPO, pr0: { state: "OPEN", baseRefName: currentBranch,
       baseRef: { rules: { totalCount: 1, nodes: [{ type: "REQUIRED_STATUS_CHECKS",
-        repositoryRuleset: { enforcement: "ACTIVE" }, parameters: { requiredStatusChecks } }] } } } };
+        repositoryRuleset: { enforcement: options.malformedRules ? "BROKEN" : "ACTIVE" }, parameters: { requiredStatusChecks } }] } } } };
     return Response.json({ data: { repository } });
   };
   const rulesets = () => options.plan === "paid" ? Response.json([])
@@ -661,18 +661,25 @@ void test("merge-check verifies live rules, plan capability, design decisions an
   const cache = new ReadinessOpenPullsStore({ path: join(folder, "readiness.sqlite") });
   context.after(async () => { cache.close(); lifts.close(); await rm(folder, { recursive: true, force: true }); });
   let designDecision: "none" | "not-read" = "none";
-  let kept: Parameters<NonNullable<Parameters<typeof createReadPullNow>[0]["merge"]>["kept"]>[0] | undefined;
-  const readMerge = async (overrides: Parameters<typeof fixture>[1] = {}, headSha = HEAD): Promise<MergeCheckAnswer> => {
+  const subject = { kind: "merge", repository: REPO, number: 1, targetBranch: "main", commit: HEAD } as const;
+  const readMerge = async (overrides: Parameters<typeof fixture>[1] = {}, headSha = HEAD, lane?: AbortController) => {
     const world = fixture(context, { omitLinear: true, lifts, nothingRequired: true,
       merge: { app: () => Promise.resolve(17), switchEnabled: (id) => lifts.mergeStops(id),
-        designDecision: () => designDecision, kept: (subject) => { kept = subject; return cache.keptAnswer(subject); } }, ...overrides });
-    const handler = mergeCheckDisposition(world.reader, () => undefined);
+        designDecision: () => designDecision, kept: (target) => cache.keptAnswer(target) }, ...overrides });
+    const route = createTrackedWorkDispositions(undefined, { mergeCheck: { read: world.reader, github: world.github } })["tracked-work.pull-request.merge-check"];
     const sent = Promise.withResolvers<MergeCheckAnswer>();
-    assert.equal(handler.kind, "handler");
-    await handler.handle({ type: "tracked-work.pull-request.merge-check", repository: REPO, number: 1, headSha, requestId: "merge" },
-      { send: (reply: { answer: MergeCheckAnswer }) => sent.resolve(mergeCheckAnswerSchema.parse(reply.answer)) } as Parameters<typeof handler.handle>[1], 0);
+    assert.equal(route.kind, "handler");
+    const access = lane === undefined ? { operatorAccess: { expiresAt: Date.now() + 60_000 } }
+      : { laneNodeId: "member", laneAskOwner: "lane", laneCredentialCurrent: () => true, revoked: lane.signal };
+    const pending = route.handle({ type: "tracked-work.pull-request.merge-check", repository: REPO, number: 1, headSha, requestId: "merge" },
+      { ...access, send: (reply: { answer?: MergeCheckAnswer; code?: string }) => sent.resolve(reply.code === "unauthorized"
+        ? { kind: "not-read", reason: "unauthorized" } : mergeCheckAnswerSchema.parse(reply.answer)) } as Parameters<typeof route.handle>[1], 0);
+    if (overrides?.holdVerification) { await world.verified.promise; lane?.abort(); world.releaseVerification.resolve(); }
+    await pending;
     return sent.promise;
   };
+  const lane = new AbortController();
+  for (const holdVerification of [true, false]) assert.deepEqual(await readMerge({ holdVerification }, HEAD, lane), { kind: "not-read", reason: "unauthorized" });
   const paid = await readMerge({ plan: "paid" });
   assert.equal(paid.kind, "reading");
   assert.deepEqual([paid.repositoryId, paid.stops, paid.enforcementSource], [42, "off", "off"]);
@@ -692,13 +699,12 @@ void test("merge-check verifies live rules, plan capability, design decisions an
   }
   assert.equal(free.keptAnswer?.ruleVersion, 1);
   const oversized = await readMerge({ plan: "free", size: { files: [{ filename: "src/a.ts", additions: 601, deletions: 0 }] } });
-  assert.equal(oversized.kind === "reading" && oversized.mayMerge.reasons.some(({ kind }) => kind === "pr-size"), true);
-  const pinned = await readMerge({ productionApp: 17 });
-  assert.equal(pinned.kind === "reading" && pinned.enforcementSource, "github-rule");
+  assert.equal((oversized as typeof free).mayMerge.reasons.some(({ kind }) => kind === "pr-size"), true);
+  assert.equal((await readMerge({ productionApp: 17 }) as typeof free).enforcementSource, "github-rule");
   assert.equal((await readMerge({ noGitHub: true })).kind, "repository-not-connected");
   assert.equal((await readMerge({}, OTHER)).kind, "not-read");
-  assert.equal((await readMerge({ rulesChange: true })).kind, "not-read");
-  assert.equal((await readMerge({ closedOnFinalRead: true })).kind, "not-read");
+  for (const flags of [{ rulesChange: true }, { malformedRules: true }, { closedOnFinalRead: true }]) assert.equal((await readMerge(flags)).kind, "not-read");
+  assert.ok((await readMerge({ queuedAtFinish: true, nothingRequired: false }) as typeof free).rawReasons.some(({ kind }) => kind === "in-merge-queue"));
   lifts.setMergeStops(42, false);
   designDecision = "not-read";
   const design = await readMerge();
@@ -707,15 +713,12 @@ void test("merge-check verifies live rules, plan capability, design decisions an
   designDecision = "none";
   const held = await readMerge({ nothingRequired: false, missingCheck: true });
   assert.equal(held.kind, "reading");
-  assert.ok(kept);
-  const lifted = lifts.liftMerge({ subject: kept, why: "verified", by: "operator",
-    entries: held.rawReasons.flatMap((reason) => mergeStopReasonsOf(reason as Parameters<typeof mergeStopReasonsOf>[0])) });
-  assert.ok(lifted);
-  const covered = await readMerge({ nothingRequired: false, missingCheck: true });
-  assert.equal(covered.kind === "reading" && covered.mayMerge.answer, "may-merge");
-  const outage = new LiftedStopStore(folder);
-  context.after(() => outage.close());
-  assert.equal((await readMerge({ lifts: outage })).kind, "not-read");
+  assert.ok(lifts.liftMerge({ subject, why: "verified", by: "operator",
+    entries: held.rawReasons.flatMap((reason) => mergeStopReasonsOf(reason as Parameters<typeof mergeStopReasonsOf>[0])) }));
+  assert.equal((await readMerge({ nothingRequired: false, missingCheck: true }) as typeof free).mayMerge.answer, "may-merge");
+  assert.equal((await readMerge({ lifts: new LiftedStopStore(folder) })).kind, "not-read");
+  cache.close();
+  assert.equal((await readMerge()).kind, "not-read");
 });
 
 void test("Pull request size uses changed lines and the verified base configuration", async (context) => {

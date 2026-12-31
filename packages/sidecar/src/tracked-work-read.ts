@@ -1,5 +1,6 @@
+import type { GitHubMergeReader } from "./tracked-work-github.ts";
 import type { ReadPullNow } from "./tracked-work-read-pull.ts";
-import { githubPullRequestRequestSchema, type MergeCheckAnswer, type OpenPullRequests } from "@cairn/contract";
+import { githubPullRequestRequestSchema, pullRequestReasonText, type MergeCheckAnswer, type TrackedWorkPullRequestMergeCheckMessage, type OpenPullRequests } from "@cairn/contract";
 import type { EarlierWork, ReadStartReasons } from "./tracked-work-judge-start.ts";
 import { performance } from "node:perf_hooks";
 import { normalizePullRequestAnswer, normalizeRepositoryKey, parseLinearTarget, projectRegistrationInput, PULL_REQUEST_REPOSITORY_NOT_CONNECTED, PULL_REQUEST_REVIEW_NO_TARGET_BRANCH, pullRequestNotRead, type ErrorMessage, type MayStartAnswer, type PullRequestReadAnswer, type TrackedWorkBoardSettingRequestMessage, type TrackedWorkDirectorRequestMessage, type TrackedWorkDirectorResultMessage } from "@cairn/contract";
@@ -32,7 +33,7 @@ import type { AttributedAgentStateMessage } from "./feed/types.ts";
 import type { DirectorCheck, NamedDirector } from "./named-director.ts";
 import type { RoleSetter } from "./sender-identity.ts";
 import type { RouterDispositionTable, RouterHandlerContext } from "./router/router.ts";
-import type { TicketAsk } from "./operator-asks.ts";
+import { isCurrentLane, type TicketAsk } from "./operator-asks.ts";
 import type { MayStart, Meter } from "./tracked-work-may-start.ts";
 import { confirmedMembers } from "./tracked-work-attention.ts";
 import { readBoardAfter, type AfterSources } from "./tracked-work-board-after.ts";
@@ -461,8 +462,9 @@ function wirePullReading(reading: FreshPullReading): PullRequestReadAnswer {
 
 export function createTrackedWorkDispositions(
   access: TrackedWorkAccess | undefined,
-  options: Readonly<{ now?: () => number; monotonicNow?: () => number; diagnostics?: (message: unknown) => void; fleet?: () => FleetReading; asks?: () => readonly TicketAsk[] | undefined; freeLanes?: () => FreeLanes; onKeelSource?: (repository: string) => void; onOrchestratorNamed?: ((agent: AttributedAgentStateMessage, changed: boolean, director?: RoleSetter) => BoardOrchestratorRoleOutcome) | undefined; checkDirector?: (context: RouterHandlerContext, paneId: string) => DirectorCheck; directedCrews?: () => string[]; paidAgents?: () => PaidAgent[]; starts?: Pick<ReadinessStartStore, "read">; machines?: () => DirectorMachine[] | undefined; directorWait?: (() => DirectorWait) | undefined; board?: AfterSources; stateEnvironment?: ConfigEnvironment; openPullRequests?: (repository: string) => OpenPullRequests | undefined }> = {},
-): Pick<RouterDispositionTable, "tracked-work.page.get" | "tracked-work.summary.get" | "tracked-work.slice.get" | "tracked-work.may-start.get" | "tracked-work.pull-request.get" | "tracked-work.register" | "tracked-work.remove" | "tracked-work.orchestrator.set" | "tracked-work.director.request" | "tracked-work.board-setting.request"> {
+  options: Readonly<{ now?: () => number; monotonicNow?: () => number; diagnostics?: (message: unknown) => void; fleet?: () => FleetReading; asks?: () => readonly TicketAsk[] | undefined; freeLanes?: () => FreeLanes; onKeelSource?: (repository: string) => void; onOrchestratorNamed?: ((agent: AttributedAgentStateMessage, changed: boolean, director?: RoleSetter) => BoardOrchestratorRoleOutcome) | undefined; checkDirector?: (context: RouterHandlerContext, paneId: string) => DirectorCheck; directedCrews?: () => string[]; paidAgents?: () => PaidAgent[]; starts?: Pick<ReadinessStartStore, "read">; machines?: () => DirectorMachine[] | undefined; directorWait?: (() => DirectorWait) | undefined; board?: AfterSources; stateEnvironment?: ConfigEnvironment; openPullRequests?: (repository: string) => OpenPullRequests | undefined;
+    mergeCheck?: Readonly<{ read: ReadPullNow; github: Pick<GitHubMergeReader, "keyFor"> }> | undefined }> = {},
+): Pick<RouterDispositionTable, "tracked-work.page.get" | "tracked-work.summary.get" | "tracked-work.slice.get" | "tracked-work.may-start.get" | "tracked-work.pull-request.get" | "tracked-work.pull-request.merge-check" | "tracked-work.register" | "tracked-work.remove" | "tracked-work.orchestrator.set" | "tracked-work.director.request" | "tracked-work.board-setting.request"> {
   const now = options.now ?? Date.now;
   const monotonicNow = options.monotonicNow ?? (() => performance.now());
   const hostStartedAt = monotonicNow();
@@ -486,6 +488,7 @@ export function createTrackedWorkDispositions(
     "tracked-work.pull-request.get": { kind: "handler", async handle({ requestId, repository, number, includeOpenPullRequests }, context) {
       context.send(await readPullRequest(requestId, repository, number, includeOpenPullRequests === true, context));
     } },
+    "tracked-work.pull-request.merge-check": { kind: "handler", handle: readMergeCheck },
     "tracked-work.register": { kind: "handler", handle({ requestId, registration }, context) {
       context.send(register(requestId, registration, context));
     } },
@@ -536,6 +539,33 @@ export function createTrackedWorkDispositions(
     if (!mayRead(context)) return denied(requestId);
     if (answer === "busy") return tooSoon(requestId);
     return { type: "tracked-work.may-start.result", requestId, answer: answer.kind === "ready" ? withFirst(key, answer, meter, context) : answer };
+  }
+
+  async function readMergeCheck({ requestId, repository, number, headSha }: TrackedWorkPullRequestMergeCheckMessage, context: RouterHandlerContext) {
+    const allowed = () => mayRead(context) && (context.laneNodeId === undefined ? isLiveOperator(context) : isCurrentLane(context));
+    if (!allowed()) return context.send(denied(requestId));
+    if (overLaneBudget(context)) return context.send(tooSoon(requestId));
+    const unavailable = (reason: string): MergeCheckAnswer => ({ kind: "not-read", reason: pullRequestReasonText(reason) });
+    const ports = options.mergeCheck;
+    const meter = meterFor(context);
+    const owner = repository.split("/")[0]!;
+    const reply = (answer: MergeCheckAnswer) => context.send(allowed() ? { type: "tracked-work.pull-request.merge-check.result", requestId, answer } : denied(requestId));
+    if (!githubPullRequestRequestSchema.safeParse({ repository, number }).success) return reply(unavailable("Invalid pull request"));
+    if (ports === undefined) return reply(unavailable("GitHub reader is not configured"));
+    try {
+      const key = await ports.github.keyFor(owner);
+      if (!allowed()) return context.send(denied(requestId));
+      if (key.kind !== "ready") return reply(key.kind === "refused" ? { kind: "repository-not-connected" } : unavailable(key.reason));
+      const result = await ports.read(repository, number, meter, undefined, headSha);
+      const latest = await ports.github.keyFor(owner);
+      if (latest.kind !== "ready" || latest.generation !== key.generation) return reply(unavailable("GitHub access changed"));
+      if (result.kind === "reading" && result.mergeCheck !== undefined) return reply(result.mergeCheck);
+      const reason = result.kind === "not-read" ? result.reason : "Pull request changed or could not be verified";
+      return reply(reason === GITHUB_NO_ACCESS ? { kind: "repository-not-connected" } : unavailable(reason));
+    } catch (error) {
+      diagnostics(error);
+      return reply(unavailable("Merge readiness could not be read"));
+    }
   }
 
   /** Checks repository access before any source read and again before replying, alongside credential checks. */
@@ -1073,25 +1103,4 @@ export function createTrackedWorkDispositions(
       }
     }
   }
-}
-
-export function mergeCheckDisposition(read: ReadPullNow | undefined, onError: (error: unknown) => void): RouterDispositionTable["tracked-work.pull-request.merge-check"] {
-  return { kind: "handler", async handle({ requestId, repository, number, headSha }, context) {
-    let answer: MergeCheckAnswer;
-    try {
-      const parsed = githubPullRequestRequestSchema.safeParse({ repository, number });
-      if (!parsed.success) answer = { kind: "not-read", reason: "Invalid pull request" };
-      else if (read === undefined) answer = { kind: "repository-not-connected" };
-      else {
-        const result = await read(repository, number, undefined, undefined, headSha);
-        if (result.kind === "reading" && result.mergeCheck !== undefined) answer = result.mergeCheck;
-        else if (result.kind === "not-read" && result.reason === GITHUB_NO_ACCESS) answer = { kind: "repository-not-connected" };
-        else answer = { kind: "not-read", reason: result.kind === "not-read" ? result.reason : "Pull request changed or could not be verified" };
-      }
-    } catch (error) {
-      onError(error);
-      answer = { kind: "not-read", reason: "Merge readiness could not be read" };
-    }
-    context.send({ type: "tracked-work.pull-request.merge-check.result", requestId, answer });
-  } };
 }

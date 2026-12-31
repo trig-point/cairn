@@ -132,12 +132,20 @@ async function savedRows<Saved>(vault: CredentialVault, schema: VaultRowsSchema<
   return [];
 }
 
+async function checkAppFor(vault: CredentialVault, owner: string, dependencies: GitHubAppDependencies, signal: AbortSignal) {
+  const rows = await savedRows(vault, githubAppVaultSchema);
+  const exact = rows.findLast(candidate => candidate.owner === owner.toLowerCase());
+  if (exact !== undefined || rows.length === 0) return exact;
+  const lookup = await dependencies.fetch(new URL(`/users/${encodeURIComponent(owner)}`, GITHUB_API_ORIGIN), { headers: githubHeaders(), signal, redirect: "error" });
+  if (lookup.status === 404) return undefined;
+  if (!lookup.ok) throw new Error("GitHub account could not be read");
+  const account = githubAccountSchema.parse(await lookup.json());
+  return rows.findLast(candidate => candidate.accountId === account.id);
+}
+
 export async function storedCheckAppId(vault: CredentialVault | undefined, owner: string): Promise<number | null> {
   if (vault === undefined) throw new Error("GitHub App credential store is unavailable");
-  const rows = await savedRows(vault, githubAppVaultSchema);
-  const matching = rows.filter((row) => row.owner.toLowerCase() === owner.toLowerCase());
-  if (matching.length > 1) throw new Error("More than one GitHub check app is configured for this owner");
-  return matching[0]?.appId ?? null;
+  return (await checkAppFor(vault, owner, nativeDependencies, nativeDependencies.deadline(GITHUB_APP_REQUEST_LIMIT_MS)))?.appId ?? null;
 }
 
 export async function installedCheckRepositories(vault: CredentialVault, shutdown: AbortSignal, dependencies = nativeDependencies) {
@@ -201,18 +209,8 @@ export async function createRepositoryToken(
   if (name === "" || extra !== undefined) return { kind: "no-app" };
   const signal = dependencies.deadline(GITHUB_APP_REQUEST_LIMIT_MS);
   try {
-    const rows = await savedRows<GitHubAppVaultRow>(vault, githubAppVaultSchema);
-    // GitHub frees a login after a rename, so the newest app saved under it is the right one.
-    let row = rows.findLast(candidate => candidate.owner === owner.toLowerCase());
-    if (row === undefined) {
-      // A renamed account keeps its number.
-      const lookup = await dependencies.fetch(new URL(`/users/${encodeURIComponent(owner)}`, GITHUB_API_ORIGIN), { headers: githubHeaders(), signal, redirect: "error" });
-      if (lookup.status === 404) return { kind: "no-app" };
-      if (!lookup.ok) return { kind: "unverified" };
-      const account = githubAccountSchema.parse(await lookup.json());
-      row = rows.find(candidate => candidate.accountId === account.id);
-      if (row === undefined) return { kind: "no-app" };
-    }
+    const row = await checkAppFor(vault, owner, dependencies, signal);
+    if (row === undefined) return { kind: "no-app" };
     const headers = githubHeaders(await appSignature(row, dependencies.now()));
     const path = `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/installation`;
     const found = await dependencies.fetch(new URL(path, GITHUB_API_ORIGIN), { headers, signal, redirect: "error" });

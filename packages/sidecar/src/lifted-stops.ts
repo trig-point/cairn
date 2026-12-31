@@ -140,11 +140,10 @@ export class LiftedStopStore {
     return this.#open().prepare(`SELECT enabled FROM ${MERGE_STOPS_SWITCH_TABLE} WHERE repository_id = ?`).get(repositoryId)?.enabled === 1;
   }
 
-  public listMergeStops(): { repositoryId: number; enabled: boolean }[] {
+  public listMergeStops() {
     return this.#open().prepare(`SELECT repository_id, enabled FROM ${MERGE_STOPS_SWITCH_TABLE} ORDER BY repository_id`).all()
       .map((row) => ({ repositoryId: Number(row.repository_id), enabled: row.enabled === 1 }));
   }
-
   public setMergeStops(repositoryId: number, enabled: boolean): void {
     this.#write(() => this.#open().prepare(`INSERT INTO ${MERGE_STOPS_SWITCH_TABLE} (repository_id, enabled) VALUES (?, ?)
       ON CONFLICT(repository_id) DO UPDATE SET enabled = excluded.enabled`).run(repositoryId, Number(enabled)));

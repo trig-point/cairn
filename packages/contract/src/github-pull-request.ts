@@ -67,7 +67,7 @@ export async function requestGitHubPullRequest({ repository, number, accessToken
 
 const mergeCheckReasonSchema = z.looseObject({ kind: z.string().min(1), missing: z.string().min(1),
   owner: z.enum(["pull-request-agent", "orchestrator", "github-ci"]) });
-const mergeCheckJudgmentSchema = z.looseObject({
+export const mergeCheckJudgmentSchema = z.looseObject({
   answer: z.enum(["may-merge", "waits"]), ruleVersion: z.int().positive(), factsAt: z.iso.datetime(),
   reasons: z.array(mergeCheckReasonSchema),
 });
