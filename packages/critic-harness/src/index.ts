@@ -41,8 +41,8 @@ export type { CalibrationLaunch } from "./review-admission/calibration-processes
 export { validCalibrationThresholds } from "./review-admission/calibration-recovery.ts";
 export { takeReservationLock } from "./review-admission/reservation-lock.ts";
 export { launchNeonReviewSeat, neonReviewEffort } from "./seat-neon.ts";
-export { defaultReviewPanelSeats, optInReviewSeatIds, pausedSeatIds, refusePausedSeats, reviewPanelRoster, reviewPanelProfile } from "./review-admission/profile.ts";
-export type { ReviewPanelSeat, ReviewProfileInput } from "./review-admission/profile.ts";
+export { defaultReviewPanelSeats, formatReviewSeatDisplayName, optInReviewSeatIds, pausedSeatIds, refusePausedSeats, reviewPanelRoster, reviewPanelProfile } from "./review-admission/profile.ts";
+export type { ReviewPanelSeat, ReviewProfileInput, ReviewSeatDisplayNameInput } from "./review-admission/profile.ts";
 export { resolveQualifiedMuse, resolveReviewExecutable, resolveWindowsReviewGit, reviewLauncherFingerprint } from "./review-launcher.ts";
 export { readMuseContributorMode, viewProgram } from "./seat-cli-profile.ts";
 export { checkCheckoutStartup, reviewMachinePolicy } from "./seat-cli-profile.ts";

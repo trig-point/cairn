@@ -327,6 +327,7 @@ export const HOST_STATE_LEFT_ALONE: readonly Readonly<{ root: PlaceRoot; path: s
     config: ["grafana-cloud.env", "review/adapter.json"],
     account: [`${REVIEW_ADMISSION_DIRECTORY}/${FLEET_REVIEW_TOKEN_FILE_NAME}`],
   }),
+  ...leftAlone("Muse account limit readings and refusals.", { connector: ["muse-limits.json"] }),
   ...leftAlone("Google account limit readings and refusals; deleting it lifts a refusal.", { connector: ["google-limits.json"] }),
 ];
 

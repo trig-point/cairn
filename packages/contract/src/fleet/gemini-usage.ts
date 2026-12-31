@@ -37,6 +37,20 @@ const usageWindow = zod.discriminatedUnion("status", [
 const accountReading = account.extend({ resetAccountId: zod.string().regex(/^[a-f0-9]{64}$/u).optional(), limits: zod.strictObject({ fiveHour: readingWindow, weekly: readingWindow }).optional() });
 const accountUsageRow = account.extend({ fiveHour: usageWindow.optional(), weekly: usageWindow.optional() });
 const storedShare = zod.strictObject({ percentUsed: measured.percentUsed, resetAt: measured.resetAt }).nullable();
+export const museShareSchema = zod.union([
+  zod.strictObject({ percentUsed: measured.percentUsed, resetAt: measured.resetAt }),
+  zod.enum(["not-reported", "not-understood"]),
+]);
+export const museReadingSchema = zod.strictObject({ fiveHour: museShareSchema, weekly: museShareSchema });
+export const museLimitsFileSchema = zod.strictObject({
+  version: zod.literal(1),
+  until: zod.int().nonnegative(),
+  run: zod.strictObject({ containerId: zod.string().regex(/^[a-f0-9]{64}$/u), startedAt: zod.iso.datetime() }),
+  status: zod.enum(["pending", "refused", "settled"]),
+  account: zod.string().regex(/^[a-f0-9]{64}$/u),
+  reading: museReadingSchema.nullable(),
+  measuredAt: timestamp.nullable(),
+});
 const containerMark = zod.strictObject({ containerId: zod.string(), startedAt: zod.string(), account: zod.string() });
 /** The gateway machine's own file. Accounts are keyed by a hash of the balancer's file name, which can hold an address. */
 export const googleLimitsFileSchema = zod.strictObject({
