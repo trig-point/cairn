@@ -1,9 +1,11 @@
+import { isDeepStrictEqual } from "node:util";
 import { loadConfig, resolveFleetStatePath, type CairnConfig, type ConfigEnvironment } from "@cairn/contract/config";
 import { systemRetryClock } from "@cairn/contract/connect-retry";
 import { readRegistrySnapshot } from "@cairn/contract/fleet-revocation";
 import { isSameMove, readHostStanding, readRecordEntries, readRunningMove, UnreadableHostFile } from "@cairn/contract/host-record";
-import { heardRemoteMoveProgram, journalMatchesMove, moveProgramReportSchema, readProgramRun, ROLE_MOVE_RUN, saveReceivedMoveEnd } from "@cairn/contract/program-run";
-import { isMoveReplaced, moveAnswerMessageSchema, readHostMove, readMoveAnswer, readMoveMachines, readMoveQuestion, saveMoveAnswer, writeHostMove } from "@cairn/contract/host-move";
+import { heardRemoteMoveProgram, journalMatchesMove, moveProgramReportSchema, programRunSeenAt, PROGRAM_RUN_SILENT_AFTER_MILLISECONDS, readProgramRun, readRoleMoveDecision, ROLE_MOVE_RUN, saveReceivedMoveEnd } from "@cairn/contract/program-run";
+import { isMoveReplaced, moveAnswerMessageSchema, movePlanDigest, permitsGatewayStep, readHostMove, readMoveAnswer, readMoveMachines,
+  readMoveQuestion, readMoveYes, readSavedMoveView, saveMoveAnswer, writeHostMove, type GatewayStepRequest, type MoveQuestion } from "@cairn/contract/host-move";
 import { describeLockRefusal, protectInstallLock, resolveRoleMoveLockPath, tryTakeRunLock } from "@cairn/host-service";
 import { machineSecretHash, RevocableMachineRegistry } from "./connector-uplink/registry.ts";
 import { readMachineRegistryCredential } from "./connector-uplink/registry-reload.ts";
@@ -94,7 +96,52 @@ export async function startHostMoveRecovery(config: RecoveryConfig, environment:
     } });
 }
 
+async function stepIsCurrent(request: GatewayStepRequest, nodeId: string, environment: ConfigEnvironment): Promise<boolean> {
+  const [journal, entries, seenAt] = await Promise.all([
+    readProgramRun(ROLE_MOVE_RUN, environment), readRecordEntries(environment), programRunSeenAt(ROLE_MOVE_RUN, environment),
+  ]);
+  if (journal.kind !== "run" || journal.run.end !== null || journal.run.id !== `gateways-${request.number}`
+    || journal.run.startedAt !== request.runStartedAt || seenAt === undefined
+    || Math.abs(Date.now() - seenAt) >= PROGRAM_RUN_SILENT_AFTER_MILLISECONDS
+    || !permitsGatewayStep(request, nodeId, entries)) return false;
+  if (request.phase === "went-back") return journal.run.direction === "back" && journal.run.recordAt === request.recordAt;
+  if (journal.run.direction !== "forward" || await readRoleMoveDecision(journal.run, environment) === "go-back") return false;
+  if (request.phase !== "pre-open") return journal.run.recordAt === request.recordAt;
+  const [view, yes, shown] = await Promise.all([readSavedMoveView(environment), readMoveYes(environment), readHostMove(environment)]);
+  const previous = entries.findLast(entry => entry.role === "gateways");
+  return request.number === (previous?.number ?? 0) + 1
+    && view?.accepted === true && view.runId === journal.run.id && view.at === request.recordAt && yes?.at === view.at
+    && Date.parse(view.at) >= Date.parse(journal.run.startedAt)
+    && view.plan.role === "gateways" && view.plan.from.nodeId === request.old && view.plan.to.nodeId === request.destination
+    && shown !== undefined && yes.digest === movePlanDigest(view.plan) && yes.digest === movePlanDigest(shown.plan);
+}
+
+async function gatewayStepTurn(asked: MoveQuestion, nodeId: string, environment: ConfigEnvironment, answering: Set<number>): Promise<MoveRecordTurn | undefined> {
+  const { question, stepCall } = asked;
+  if (stepCall === undefined || asked.save !== null || asked.makeKey || !await stepIsCurrent(stepCall.request, nodeId, environment)) return undefined;
+  if ((await readMoveAnswer(environment))?.question === question) return nothingAsked;
+  return { message: { question, save: null, stepCall }, async take(wire, stillAdmitted = () => true) {
+    const answer = moveAnswerMessageSchema.parse(JSON.parse(wire));
+    if (answer.question !== question || (answer.stepResult === undefined && answer.failed === undefined)
+      || (answer.stepResult?.status === "ready" && stepCall.action !== "dispatch")) throw new Error("Invalid gateway step answer.");
+    if (answering.has(question)) throw new Error("The gateway step turn is already being answered.");
+    answering.add(question);
+    try {
+      if (!await stepIsCurrent(stepCall.request, nodeId, environment) || (await readMoveAnswer(environment))?.question === question
+        || !isDeepStrictEqual(await readMoveQuestion(environment), asked) || !stillAdmitted()) {
+        throw new Error("The gateway step turn is no longer current.");
+      }
+      await saveMoveAnswer({ ...answer, machine: nodeId }, environment);
+      if (answer.stepResult?.status === "ready" && isDeepStrictEqual(await readMoveQuestion(environment), asked) && stillAdmitted()) {
+        return { attempt: stepCall.request.attempt };
+      }
+      return undefined;
+    } finally { answering.delete(question); }
+  } };
+}
+
 export function createMoveRecordRoute(environment: ConfigEnvironment, localNodeId?: string): MoveRecordRoute {
+  const answering = new Set<number>();
   const ownsMove = async (nodeId: string) => {
     const entries = await readRecordEntries(environment);
     const host = entries.findLast(({ role }) => role === "host");
@@ -144,6 +191,7 @@ export function createMoveRecordRoute(environment: ConfigEnvironment, localNodeI
     const reading = await readProgramRun(ROLE_MOVE_RUN, environment);
     if (reading.kind === "unreadable") throw new Error(`Can't read ${reading.path}: ${reading.cause}`);
     const asked = await readMoveQuestion(environment);
+    if (asked?.machine === nodeId && asked.stepCall !== undefined) return gatewayStepTurn(asked, nodeId, environment, answering);
     const backed = reading.kind === "run" && reading.run.end === "went-back" && asked?.save?.role === "host"
       && reading.run.id === `host-${String(asked.save.number)}` && asked.save.entries.some(entry =>
         entry.role === "host" && entry.number === asked.save?.number && entry.at === reading.run.recordAt
