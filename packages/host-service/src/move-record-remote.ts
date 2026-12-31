@@ -5,7 +5,7 @@ import { ConfigResolutionError, loadConfig, type ConfigEnvironment } from "@cair
 import { CONNECT_RETRY_BUDGET_MILLISECONDS, systemRetryClock, type RetryClock } from "@cairn/contract/connect-retry";
 import { decodeSocketText } from "@cairn/contract/fleet";
 import { MOVE_ANSWER_WITHIN_MILLISECONDS, MOVE_RECORD_PATH, readHostMove, readMoveAnswer, removeHostMove, removeMoveAnswer, removeMoveQuestion, removeMoveYes,
-  saveMoveQuestion, type MoveAnswer, type MoveQuestion } from "@cairn/contract/host-move";
+  saveMoveQuestion, gatewayStepCallSchema, type GatewayStepCall, type GatewayStepResult, type MoveAnswer, type MoveQuestion } from "@cairn/contract/host-move";
 import { followRecord, hostRecordEntrySchema, MOVE_END_REASON_MAX_LENGTH, readRecordEntries, saveRecordCopy, type HostRecordEntry } from "@cairn/contract/host-record";
 import { journalMatchesMove, MOVE_PROGRAM_REPORT_PARAMETER, saveProgramRun, type MoveProgramReport, type ProgramRun } from "@cairn/contract/program-run";
 import { MachineNotReached, type RecordCopy } from "./move-record.ts";
@@ -96,6 +96,16 @@ async function askMachine(asked: Omit<MoveQuestion, "question">, environment: Co
     await removeMoveQuestion(environment);
     await removeMoveAnswer(environment);
   }
+}
+
+/** The move program serializes these short turns and increases attempt numbers per participant within a move.
+ * A ready reply means a grant was offered. Poll for running or done to confirm it reached the participant.
+ */
+export async function askGatewayStep(machine: string, call: GatewayStepCall, environment: ConfigEnvironment,
+  clock: RetryClock = systemRetryClock): Promise<GatewayStepResult> {
+  const answer = await askMachine({ machine, save: null, stepCall: gatewayStepCallSchema.parse(call) }, environment, clock);
+  if (answer.stepResult === undefined) throw new Error("The participant did not answer the gateway step.");
+  return answer.stepResult;
 }
 
 /** Has another machine make a new key pair, which it keeps in memory only, and returns the fingerprint. */
