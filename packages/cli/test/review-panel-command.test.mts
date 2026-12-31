@@ -17,7 +17,7 @@ import { activateReviewAdmission, verifyReviewAdmissionCutover } from "../src/re
 import { parseApproachOptions } from "../src/review-panel/approach.ts";
 import { superviseReviewCalibration } from "../src/review-panel/calibration-supervisor.ts";
 import { calibrationPanelIdentity, joinAloneSeats, launchSeat, missingCredentialHandoff, panelSeatGate, requestFingerprint, runCalibrationPanel, runReviewPanelCommand } from "../src/review-panel/command.ts";
-import { parseReviewPanelOptions } from "../src/review-panel/options.ts";
+import { parseReviewPanelOptions, REVIEW_PANEL_USAGE } from "../src/review-panel/options.ts";
 import { seatNotSetUp } from "@cairn/connector/review-seat-login";
 import { runShipReviewCommand } from "../src/review-panel/ship-review.ts";
 import { STANDARD_REVIEW_BRIEF } from "../src/review-panel/standard-brief.ts";
@@ -276,6 +276,22 @@ void test("minimax-m3.1-flash is omitted from default options and selectable wit
   const included = parseReviewPanelOptions([...args, "--include", "minimax-m3.1-flash"]);
   if (included === "help") assert.fail("Expected review options");
   assert.deepEqual(included.seats.map(seat => seat.id), ["minimax-m3.1-flash-gw"]);
+});
+
+void test("the help text shows Windows gateway seats and names the CLI-only form as a fallback", async () => {
+  const printed: string[] = [];
+  assert.equal(await runReviewPanelCommand(["--help"], line => printed.push(line)), 0);
+  const help = printed.join("\n");
+  assert.equal(help, REVIEW_PANEL_USAGE);
+  assert.ok(help.includes("cairn-review-credential-owner.cmd --gateway --google <approved-google-base-url> -- <absolute-path-to-cairn.mjs> review-panel ..."));
+  assert.ok(help.includes("native Windows"));
+  for (const seat of ["glm-5.3", "GLM-5.4", "qwen3.8", "deepseek-v4.1-flash-1214", "kimi-k3.1-pro", "minimax-m3.1-flash"]) {
+    assert.ok(help.includes(seat), `help names gateway seat ${seat}`);
+  }
+  assert.ok(help.includes("cairn-review-credential-owner.cmd --gateway"));
+  assert.ok(help.includes("--include codex-gpt-6.2-sol,sonnet,conventions,neon-agy"));
+  assert.ok(help.includes("fallback"));
+  assert.ok(!help.includes("For a Windows CLI-only round, use"));
 });
 
 void test("the default panel and a named include carry both Codex seats", () => {
