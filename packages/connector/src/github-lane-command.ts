@@ -1,10 +1,11 @@
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Writable } from "node:stream";
+import { GITHUB_MERGE_DEADLINE_ENV, GITHUB_MERGE_EXPIRED_EXIT, GITHUB_MERGE_TIMEOUT_EXIT, GITHUB_MERGE_WINDOW_MS } from "@cairn/contract";
 import { GITHUB_HOST } from "@cairn/contract/config";
 import type { GitHubTokenResult } from "@cairn/contract/fleet";
 import { inheritedModuleCachePath } from "@cairn/host-service/windows-child-environment";
@@ -26,13 +27,15 @@ type CommandOptions = Readonly<{
   windows?: { launcher: string; git: string; systemRoot: string; entry: string };
 }>;
 class LaneCommandError extends Error {}
+class MergeDecisionExpired extends LaneCommandError {}
 const TOKEN_READ_LIMIT_MS = 10_000;
 const NOT_HTTPS_ORIGIN = "Use an HTTPS GitHub or GitHub relay origin.";
 const NO_REPOSITORY = "No GitHub repository here. Run gh in a checkout, set CAIRN_GITHUB_REPO to <owner>/<name>, "
   + "or add -R <owner>/<name> where the command takes it.";
 const AUTH_STATUS = "Check GitHub access with: gh repo view <owner>/<name>";
 const PUBLIC_REPOSITORY_HINT = " To read a public repository, set CAIRN_GITHUB_REPO to one of your own.";
-type TokenReadClock = Readonly<{ signal(milliseconds: number): AbortSignal; now(): number; every(callback: () => void, milliseconds: number): () => void }>;
+type TokenReadClock = Readonly<{ signal(milliseconds: number): AbortSignal; now(): number; monotonicNow?: () => bigint;
+  every(callback: () => void, milliseconds: number): () => void }>;
 const tokenReadClock: TokenReadClock = { signal: milliseconds => AbortSignal.timeout(milliseconds), now: () => performance.now(),
   every: (callback, milliseconds) => { const timer = setInterval(callback, milliseconds).unref(); return () => clearInterval(timer); } };
 
@@ -84,6 +87,37 @@ async function readToken(owner: string, options: CommandOptions, progressOutput:
     const key = await loadSpawnRelayKey(options.credentialPath, options.stateRoot);
     return await readTokenBeforeDeadline(owner, (signal, deadlineAt) => readGitHubTokenViaRelay(options.socketPath, key, owner, signal, deadlineAt), clock, missingHint);
   } finally { stopProgress(); }
+}
+
+function requireMergeDecisionFresh(deadline: string | undefined, clock: TokenReadClock, cause?: unknown): void {
+  if (deadline !== undefined && (!/^\d+$/u.test(deadline) || (clock.monotonicNow ?? process.hrtime.bigint)() >= BigInt(deadline))) {
+    throw new MergeDecisionExpired("Merge decision expired.", { cause });
+  }
+}
+
+function githubCliFailure(error: unknown, output: Writable): number {
+  const known = error instanceof LaneCommandError || error instanceof GitHubWorktreeRefusal;
+  output.write((known ? error.message : "GitHub token unavailable.") + "\n");
+  return error instanceof MergeDecisionExpired ? GITHUB_MERGE_EXPIRED_EXIT : 1;
+}
+
+async function waitForGitHub(child: ChildProcess, deadline: string | undefined, clock: TokenReadClock): Promise<number | null> {
+  const closed = once(child, "close") as Promise<[number | null]>;
+  if (deadline === undefined) return (await closed)[0];
+  const remaining = Number(BigInt(deadline) - (clock.monotonicNow ?? process.hrtime.bigint)()) / 1_000_000;
+  let stopped = false;
+  const stop = () => { stopped = true; child.kill("SIGKILL"); };
+  const timer = setTimeout(stop, Math.max(1, Math.min(GITHUB_MERGE_WINDOW_MS, Math.ceil(remaining)))).unref();
+  process.on("SIGTERM", stop);
+  process.on("SIGINT", stop);
+  try {
+    const [status] = await closed;
+    return stopped ? GITHUB_MERGE_TIMEOUT_EXIT : status;
+  } finally {
+    clearTimeout(timer);
+    process.off("SIGTERM", stop);
+    process.off("SIGINT", stop);
+  }
 }
 
 /**
@@ -174,7 +208,13 @@ export async function runGitHubCli(args: readonly string[], options: CommandOpti
       await mkdir(config);
       const commandsEnvironment = await prepareChildCommands(bin, options);
       const disabled = options.windows === undefined ? "/usr/bin/false" : "false.exe";
-      const token = await readToken(owner, options, output.stderr, clock, recorded === undefined ? PUBLIC_REPOSITORY_HINT : "");
+      const deadline = environment[GITHUB_MERGE_DEADLINE_ENV];
+      requireMergeDecisionFresh(deadline, clock);
+      const token = await readToken(owner, options, output.stderr, clock, recorded === undefined ? PUBLIC_REPOSITORY_HINT : "").catch((error: unknown) => {
+        requireMergeDecisionFresh(deadline, clock, error);
+        throw error;
+      });
+      requireMergeDecisionFresh(deadline, clock);
       const child = spawn(options.executable, [command, ...checkedArguments], { env: {
         HOME: home, GH_CONFIG_DIR: config, ...commandsEnvironment,
         ...(options.windows === undefined ? {} : windowsGitHubCliVariables(home, environment)),
@@ -191,7 +231,7 @@ export async function runGitHubCli(args: readonly string[], options: CommandOpti
       const openedPullRequest = watchForPullRequest(command, parameters, child.stdout);
       forwardFiltered(child.stdout, output.stdout, secrets);
       forwardFiltered(child.stderr, output.stderr, secrets);
-      const [status] = await once(child, "close") as [number | null];
+      const status = await waitForGitHub(child, deadline, clock);
       const opened = status === 0 ? openedPullRequest?.() : undefined;
       if (opened !== undefined) await report(opened, environment, output.stderr);
       return status ?? 1;
@@ -200,8 +240,6 @@ export async function runGitHubCli(args: readonly string[], options: CommandOpti
         output.stderr.write("GitHub command cleanup failed.\n"));
     }
   } catch (error) {
-    const known = error instanceof LaneCommandError || error instanceof GitHubWorktreeRefusal;
-    output.stderr.write((known ? error.message : "GitHub token unavailable.") + "\n");
-    return 1;
+    return githubCliFailure(error, output.stderr);
   }
 }

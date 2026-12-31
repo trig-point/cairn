@@ -71,6 +71,7 @@ export const CAIRN_COMMANDS: ReadonlyMap<string, CommandHelp> = new Map<string, 
   ["tracked-work review-tokens", ["Shows the tokens that reviews and builds used for recently merged pull requests.", "tracked-work-states.md"]],
   ["tracked-work may-start", ["Says whether a lane may start on a ticket, or what it waits for.", "tracked-work-states.md#whether-a-lane-may-start"]],
   ["tracked-work pr-read", ["Reads one pull request fresh: head commit, required checks, review and ticket.", "tracked-work-states.md#reading-one-pull-request-fresh"]],
+  ["pull-request merge", ["Checks the ledger and merges one pull request at the given head.", "tracked-work-states.md"]],
   ["tracked-work starts", ["Shows recorded agent starts and the may-start answer each one got.", "tracked-work-states.md#recorded-agent-starts"]],
   ["tracked-work board-setting", ["Shows or changes, on the host, which projects the board covers and its limits.", "tracked-work-states.md#what-happened-after-each-recorded-step"]],
   ["tracked-work clear-merge-observations", ["Deletes the stored merge observations from tracked work, with the sidecar stopped.", "install/reference.md#rollback"]],
@@ -177,6 +178,7 @@ export const CAIRN_COMMANDS_WITHOUT_OPERANDS: ReadonlySet<string> = new Set([
 
 /** Words that only lead to a command: typed alone they do nothing but show how to go on. */
 export const CAIRN_COMMAND_GROUPS: ReadonlyMap<string, CommandHelp> = new Map<string, CommandHelp>([
+  ["pull-request", ["Works with pull requests on GitHub.", "tracked-work-states.md"]],
   ["lane", ["Starts, stops, reopens and lists agent lanes.", "features.md#managed-lanes"]],
   ["lane starts", ["Lists or clears agent starts that did not finish.", "features.md#spawning-and-reopening-lanes"]],
   ["lane direct", ["Starts or registers an agent on this machine without the host, during an outage.", "fleet-grouping.md#start-or-register-an-agent-during-an-outage"]],

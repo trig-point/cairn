@@ -416,6 +416,14 @@ async function runCli(): Promise<number> {
       warn: line => { process.stderr.write(`${line}\n`); },
     });
     case "role-move": return runRoleMoveCli(argumentList.slice(1));
+    case "pull-request": {
+      const { runPullRequestCommand } = await import("./pull-request-merge.ts");
+      return runPullRequestCommand(argumentList.slice(1), {
+        progress: bindInstallProgress(), environment: process.env,
+        print: line => { process.stdout.write(`${line}\n`); },
+        warn: line => { process.stderr.write(`${line}\n`); },
+      });
+    }
     case "tracked-work": return runTrackedWorkCommand(argumentList.slice(1), {
       progress: bindInstallProgress(), environment: process.env,
       print: line => { process.stdout.write(`${line}\n`); },
