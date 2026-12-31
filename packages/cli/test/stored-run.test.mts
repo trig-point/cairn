@@ -290,8 +290,10 @@ void test("one verdict from three seats still exits 0 with a failed panel", posi
     if (header === undefined) delete process.env.CAIRN_REVIEW_GATEWAY_HEADER_FILE;
     else process.env.CAIRN_REVIEW_GATEWAY_HEADER_FILE = header;
   });
+  const headerFile = join(fixture.repo, "..", "fixture.header");
+  writeFileSync(headerFile, "Authorization: Bearer fixture-only\n", { mode: 0o600 });
   process.env.CAIRN_REVIEW_GATEWAY_BASE_URL = "http://127.0.0.1:1/v1";
-  process.env.CAIRN_REVIEW_GATEWAY_HEADER_FILE = join(fixture.repo, "..", "absent.header");
+  process.env.CAIRN_REVIEW_GATEWAY_HEADER_FILE = headerFile;
   const result = await fixture.run("one-verdict", "--include", "qwen3.8,glm-5.3");
   assert.equal(result.output.length, 1, fixture.errors.join(""));
   const envelope = JSON.parse(result.output[0]!) as PanelEnvelope;
