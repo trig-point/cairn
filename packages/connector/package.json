@@ -44,6 +44,10 @@
       "types": "./dist/dispatch-roster.d.ts",
       "import": "./dist/dispatch-roster.js"
     },
+    "./review-seat-login": {
+      "types": "./dist/review-seat-login.d.ts",
+      "import": "./dist/review-seat-login.js"
+    },
     "./spawn-relay-client": {
       "types": "./dist/spawn-relay-client.d.ts",
       "import": "./dist/spawn-relay-client.js"

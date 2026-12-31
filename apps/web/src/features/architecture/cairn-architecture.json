@@ -2994,7 +2994,7 @@
           "symbol": "export async function openReviewClaudeRoute("
         },
         {
-          "path": "packages/cli/src/review-panel/seat-login.ts",
+          "path": "packages/connector/src/review-seat-login.ts",
           "symbol": "async function openGeminiSeatRoute("
         }
       ]
@@ -3011,7 +3011,7 @@
           "symbol": "export async function openReviewClaudeRoute("
         },
         {
-          "path": "packages/cli/src/review-panel/seat-login.ts",
+          "path": "packages/connector/src/review-seat-login.ts",
           "symbol": "async function openGeminiSeatRoute("
         }
       ]

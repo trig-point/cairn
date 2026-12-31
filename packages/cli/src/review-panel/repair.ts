@@ -5,7 +5,7 @@ import { parseArgs } from "node:util";
 import { repairClosing, repairMoveGrounds, type RepairAnswer, type RepairFinding, type RepairMoveGround, type RepairReady,
   type RepairReceipt, type RepairRecord } from "@cairn/contract/review-history-tools";
 import type { ReviewHistoryOperation } from "@cairn/contract/fleet";
-import { apiStageBudgetMs, approachBriefLimit, approachLauncher, createApproachView, launchApproachSeat, repairSeats, REVIEW_SEAT_SCRATCH_PREFIX,
+import { apiStageBudgetMs, approachBriefLimit, createApproachView, REVIEW_SEAT_SCRATCH_PREFIX,
   separateSeatRoots, type ApproachAnswer, type ApproachSeat, type ApproachView, type ReviewAdmission, type ReviewRequestResult, type SeatTask } from "@cairn/critic-harness";
 import { emitCommandRun } from "../command-telemetry.ts";
 import { askReviewStore, ReviewStoreRefusal } from "../review-request.ts";
@@ -15,7 +15,7 @@ import { requestIdOption } from "./options.ts";
 import { readRepairDifference, readRepairHead, type OlderCommitDifference, type RepairDifference } from "./repair-difference.ts";
 import { remoteOf } from "./repository-of.ts";
 import { roundStop, roundStopReason } from "./round-stop.ts";
-import { openSeatLogins, readSeatLogin, seatNotSetUp, type SeatLogin } from "./seat-login.ts";
+import { readSeatLogin, repairSeats, runReviewSeat, seatNotSetUp, type SeatLogin } from "@cairn/connector/review-seat-login";
 
 export const REPAIR_USAGE = `usage: cairn review-repair --pr <number> --pr-repo <owner/name> --head <full-sha> [--target-branch <name>] --author <model|person> [--author ...] [--moved <finding>=<ticket>[:old|not-live|low]] [--repo <path>] --request-id <id>
 One model that isn't an author reads what changed since the pull request's passed review and checks every open serious finding, answering pass or fail.
@@ -214,17 +214,9 @@ type Round = { admission: ReviewAdmission; signal: AbortSignal; deadline: number
 async function askSeat(seat: ApproachSeat, { requestId, repo }: Options, prompt: string, task: SeatTask, view: ApproachView, login: SeatLogin,
   { admission, signal, deadline, unverifiedDrain, refused }: Round): Promise<ApproachAnswer> {
   const gates = approachGates({ requestId, seats: [seat] }, admission, signal, unverifiedDrain, refused, deadline);
-  const logins = openSeatLogins(login, [seat], signal);
   const cwd = realpathSync.native(process.cwd());
-  try {
-    const signIn = await logins.for(seat);
-    if (signIn.refusal !== undefined) return { exitCode: 3, reason: signIn.refusal };
-    return await launchApproachSeat({ seat, ...signIn, launcher: await approachLauncher(seat, cwd, [repo]), cwd, prompt, round: task, signal, ...gates.forSeat(seat.id),
-      unverifiedDrain, view, excluded: [repo], deadline });
-  } finally {
-    gates.seatStartedOrFailed(seat.id);
-    await logins.release();
-  }
+  return runReviewSeat({ seat, login, cwd, prompt, round: task, signal, ...gates.forSeat(seat.id), unverifiedDrain, view, excluded: [repo], deadline,
+    onSettled: () => gates.seatStartedOrFailed(seat.id) });
 }
 
 /** Reads the difference and asks the models in order. Only one that gave no answer at all lets the next one try. */
