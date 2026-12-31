@@ -23,15 +23,20 @@ see [Fleet and service checks](troubleshooting.md#fleet-and-service-checks).
 
 ## Add a web address
 
-On the computer where you set up Cairn for local use, run `cairn setup connect`.
+On the computer where you set up Cairn for local use, run the following command.
+
+```text
+cairn setup connect
+```
+
 Follow the prompts for your [Cloudflare token and addresses](cloudflare.md).
-Your local install keeps working while setup prepares the web address. Once the switch
+Your local address works until setup switches the host to the web address. Once the switch
 finishes, use the HTTPS address setup prints and run `cairn setup check`.
 If setup stops partway, run `cairn setup connect` again.
 
 If you set up the GitHub app that sends workflow changes, update its callback URL in
 GitHub to `https://<browser hostname>/settings/github-apps/workflow-push/callback`.
-If you supply `webhookHostname` in the Cloudflare answers, use
+To set `webhookHostname`, supply it in the Cloudflare answers with `--answers`. Use
 `https://<webhook hostname>/linear` for Linear webhook deliveries. This hostname needs
 its own route without a Cloudflare Access sign-in.
 

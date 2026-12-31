@@ -144,8 +144,7 @@ export function setupInvocationSteps<Answers>(invocation: RunnablePart | undefin
     if (cutover) {
       const installed = steps.findIndex(step => step.id === "host-install");
       if (installed < 0 || !steps.slice(installed + 1).some(step => step.id === "host-reachability")) throw new SetupStepFailed("Cannot plan the web address cutover.");
-      steps.splice(installed + 1, 0, started);
-      steps.push(saveAfterCutover);
+      steps.splice(installed + 1, 0, started, saveAfterCutover);
     } else steps.unshift(started);
     return [...steps, finishedStep(invocation, stamp)];
   }

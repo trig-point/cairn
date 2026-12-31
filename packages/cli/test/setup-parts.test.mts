@@ -84,6 +84,19 @@ async function writeLocalConfig(setup: Awaited<ReturnType<typeof machine>>) {
   })));
 }
 
+await test("check names install when local answers were saved before config", options, async context => withWindowsFixturePowerShell(async () => {
+  const setup = await machine(context, local, seeded(), true);
+  assert.equal(await setup.run(["check"], undefined, undefined, { isTTY: true }), 1);
+  assert.equal(setup.lines.at(-1), "check: Run cairn setup install first.");
+}));
+
+await test("connect points to agents when only install is finished", options, async context => withWindowsFixturePowerShell(async () => {
+  const setup = await machine(context, host, seeded("install"));
+  assert.equal(await setup.run(["connect"]), 0, setup.lines.join("\n"));
+  assert.ok(setup.lines.includes("next: cairn setup agents"));
+  assert.ok(!setup.lines.includes("next: cairn setup check"));
+}));
+
 await test("local setup refuses web options before touching parts", options, async context => withWindowsFixturePowerShell(async () => {
   const saved = await machine(context, local, seeded("install"), true);
   const direct = await machine(context);

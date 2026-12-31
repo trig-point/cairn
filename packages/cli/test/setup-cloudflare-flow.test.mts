@@ -27,6 +27,7 @@ import { readSetupParts, setupPartsPath } from "../src/setup-parts.ts";
 import { readSavedSetupAnswers } from "../src/setup-answers.ts";
 import type { SetupHostRuntime } from "../src/setup-host-types.ts";
 import type { SetupPlaneReport } from "../src/setup-final-types.ts";
+import { hostCutoverPath } from "../src/host-install-cutover.ts";
 
 const hostArguments: (readonly string[])[] = [];
 let cutoverRuntime: SetupHostRuntime | undefined;
@@ -148,7 +149,7 @@ async function localUpgradeFixture(context: TestContext, webhook = false) {
   const before = () => Promise.all([readFile(answersPath, "utf8"), readFile(partsPath, "utf8")]);
   const commit = () => write(paths.configPath, web);
   context.after(() => { cutoverRuntime = undefined; });
-  return { ...input, lines, opts, file, commit, before, localText, parts, origin: `https://${cloudflare!.browserHostname}`,
+  return { ...input, lines, opts, file, commit, before, write, answersPath, checkpoint: hostCutoverPath(paths), local, localText, parts, origin: `https://${cloudflare!.browserHostname}`,
     completion: join(dirname(argumentsList[3]!), "completed.json"),
     saved: () => readSavedSetupAnswers(environment, platform), state: () => readSetupParts(input.setupContext) };
 }
@@ -180,8 +181,14 @@ await test("connect verifies Cloudflare and publishes web answers after local ho
     ["Uplink hostname?", names.uplinkHostname], ["Allowed sign-in email?", names.allowedEmail]]);
   let confirms = 0;
   assert.equal(await runSetupCommand(["connect", "--cloudflare-token-file", input.tokenFile], { ...input.opts, isTTY: true,
-    prompt: question => Promise.resolve(question.startsWith("Continue with host") ? (++confirms === 1 ? "no" : "yes")
-      : question === "Change the answers?" ? "yes" : questions.get(question) ?? assert.fail(question)) }), 0, input.lines.join("\n"));
+    prompt: (question, fallback) => {
+      if (confirms === 1 && questions.has(question)) {
+        assert.equal(fallback, questions.get(question), question);
+        return Promise.resolve("");
+      }
+      return Promise.resolve(question.startsWith("Continue with host") ? (++confirms === 1 ? "no" : "yes")
+        : question === "Change the answers?" ? "yes" : questions.get(question) ?? assert.fail(question));
+    } }), 0, input.lines.join("\n"));
   assert.equal(confirms, 2);
   const saved = await input.saved();
   assert.deepEqual([saved?.hostMode, saved?.nodeId, saved?.agents, saved?.corpus, saved?.destination.reviewResearchHost,
@@ -242,11 +249,57 @@ await test("connect recovers stale local answers after cutover and check uses th
     assert.deepEqual(await input.before(), [input.localText, input.parts]);
   }
   await writeFile(input.completion, completion);
+  assert.equal(await runSetupCommand(["connect"], { ...opts, prompt: question => {
+    assert.match(question, /^Continue with host/u);
+    return Promise.resolve("no");
+  } }), 0, input.lines.join("\n"));
+  assert.equal(input.lines.at(-1), "No changes made.");
+  assert.deepEqual(await input.before(), [input.localText, input.parts]);
   assert.equal(await runSetupCommand(["connect"], opts), 0, input.lines.join("\n"));
   assert.deepEqual((await input.saved())?.cloudflare, input.answers.cloudflare);
   assert.equal(await runSetupCommand(["check"], opts), 0, input.lines.join("\n"));
   assert.deepEqual(opened, [input.origin]);
   assert.ok(input.lines.includes(`Check ${input.origin}/healthz: HTTP 200, status ok, accessVerification on.`));
+});
+
+await test("connect resumes after Cloudflare repair clears completion and stops", macFiles, async context => {
+  const input = await localUpgradeFixture(context);
+  await input.commit();
+  mockFetch(context, input.fetcher);
+  let repairNeeded = true;
+  cutoverRuntime = { check: () => Promise.resolve({ state: "done-and-ours" }), install: () => assert.fail("Cutover already committed"),
+    reachable: () => Promise.resolve(repairNeeded ? { state: "absent", cloudflareMissing: true } : { state: "done-and-ours" }) };
+  const args = ["connect", "--answers", input.file];
+  assert.notEqual(await runSetupCommand(args, input.opts), 0, input.lines.join("\n"));
+  assert.equal(JSON.parse(await readFile(input.completion, "utf8")), null);
+  assert.equal((await input.state()).parts.connect, undefined);
+  repairNeeded = false;
+  assert.equal(await runSetupCommand([...args, "--cloudflare-token-file", input.tokenFile], input.opts), 0, input.lines.join("\n"));
+  assert.ok((await input.state()).parts.connect);
+});
+
+await test("setup directs an interrupted host cutover back to connect", macFiles, async context => {
+  const input = await localUpgradeFixture(context);
+  await input.commit();
+  await input.write(input.checkpoint, {});
+  for (const part of [[], ["install"]]) {
+    assert.equal(await runSetupCommand(part, { ...input.opts, isTTY: true, prompt: () => assert.fail("Unexpected setup question") }), 1);
+    assert.equal(input.lines.at(-1), "Run cairn setup connect to finish adding the web address.");
+    assert.deepEqual(await input.before(), [input.localText, input.parts]);
+  }
+});
+
+await test("connect accepts the same agents in a different order", macFiles, async context => {
+  const input = await localUpgradeFixture(context);
+  await input.commit();
+  await input.write(input.answersPath, { ...input.local, agents: ["codex", "claude"] });
+  await input.write(input.file, { answers: { ...input.answers, agents: ["claude", "codex"] }, confirmed: true });
+  mockFetch(context, () => assert.fail("Committed Cloudflare setup should be reused."));
+  cutoverRuntime = { check: () => Promise.resolve({ state: "done-and-ours" }), install: () => assert.fail("Cutover already committed"),
+    reachable: () => Promise.resolve({ state: "done-and-ours" }) };
+  assert.equal(await runSetupCommand(["connect", "--answers", input.file], { ...input.opts,
+    environment: { ...input.opts.environment, CAIRN_CHECKED_PREREQUISITES: JSON.stringify({ agents: ["claude", "codex"], gateway: false }) } }), 0, input.lines.join("\n"));
+  assert.deepEqual((await input.saved())?.agents, ["claude", "codex"]);
 });
 await test("default command creates tunnel, DNS and Access in order and fresh flow adopts them", { ...timeout, skip: process.platform === "win32" ? "Simulates macOS directory fsync, which a Windows host cannot provide" : false }, async (context) => {
   const input = await fixture(context);

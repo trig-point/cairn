@@ -77,10 +77,13 @@ function printNamedPass(report: SetupPlaneReport, machine: string | undefined, p
 }
 
 async function checkPage(answers: SetupAnswers | undefined, environment: ConfigEnvironment) {
-  const config = answers?.hostMode === "local" ? await loadConfig({ environment }) : undefined;
+  const config = answers?.hostMode === "local" ? await loadConfig({ environment }).catch((error: unknown) => {
+    if (error instanceof ConfigResolutionError && error.failure === "missing") return undefined;
+    throw error;
+  }) : undefined;
   if (config !== undefined) requireSetup(!await hostCutoverPending(resolveHostInstallPaths(environment, config.daemon.nodeId)),
     "check: Run cairn setup connect first.");
-  const mode = config === undefined ? "web-address" : hostInstallMode(config);
+  const mode = config === undefined ? answers?.hostMode ?? "web-address" : hostInstallMode(config);
   const hostname = config === undefined ? answers?.cloudflare?.browserHostname : config.tunnel.browserHostname;
   return { mode, origin: mode === "local" && config !== undefined ? configuredPageOrigin(config.sidecar)
     : hostname === undefined ? undefined : `https://${hostname}` };
