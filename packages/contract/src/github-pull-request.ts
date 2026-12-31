@@ -64,24 +64,19 @@ export async function requestGitHubPullRequest({ repository, number, accessToken
   if (!response.ok) throw new Error(`GitHub pull request lookup failed (${response.status})`);
   return githubPullRequestResponseSchema.parse(await response.json());
 }
-
 const mergeCheckReasonSchema = z.looseObject({ kind: z.string().min(1), missing: z.string().min(1),
   owner: z.enum(["pull-request-agent", "orchestrator", "github-ci"]) });
-export const mergeCheckJudgmentSchema = z.looseObject({
-  answer: z.enum(["may-merge", "waits"]), ruleVersion: z.int().positive(), factsAt: z.iso.datetime(),
-  reasons: z.array(mergeCheckReasonSchema),
-});
+export const mergeCheckJudgmentSchema = z.looseObject({ answer: z.enum(["may-merge", "waits"]), ruleVersion: z.int().positive(), factsAt: z.iso.datetime(),
+  reasons: z.array(mergeCheckReasonSchema) });
 export const mergeCheckAnswerSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("repository-not-connected") }),
   z.strictObject({ kind: z.literal("not-read"), reason: z.string().min(1) }),
   z.strictObject({
-    kind: z.literal("reading"), repository: githubRepositoryNameSchema,
-    repositoryId: z.int().positive(), pr: githubPullRequestRequestSchema.shape.number,
+    kind: z.literal("reading"), repository: githubRepositoryNameSchema, repositoryId: z.int().positive(), pr: githubPullRequestRequestSchema.shape.number,
     state: z.literal("OPEN"), headSha: z.string().regex(/^[a-f0-9]{40}$/u), targetBranch: z.string().min(1),
     stops: z.enum(["on", "off", "not-read"]), enforcementSource: z.enum(["github-rule", "cairn-switch", "off", "not-read"]),
     diagnostic: z.string().min(1).optional(), designDecision: z.enum(["none", "blocking", "not-read"]),
-    mayMerge: mergeCheckJudgmentSchema, rawReasons: z.array(mergeCheckReasonSchema),
-    keptAnswer: mergeCheckJudgmentSchema.optional(),
+    mayMerge: mergeCheckJudgmentSchema, rawReasons: z.array(mergeCheckReasonSchema), keptAnswer: mergeCheckJudgmentSchema.optional(),
   }),
 ]);
 export type MergeCheckAnswer = z.infer<typeof mergeCheckAnswerSchema>;

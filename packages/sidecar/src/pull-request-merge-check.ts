@@ -14,13 +14,11 @@ export function mergeRepository(value: unknown, expected: string) {
 export async function mergePlan(source: Source, repository: NonNullable<ReturnType<typeof mergeRepository>>, checks: Checks): Promise<"supported" | "limited" | "not-read"> {
   if (!repository.isPrivate || checks.length > 0) return "supported";
   const reply = await source.readRulesets(repository.repository);
-  if ("failure" in reply) return reply.failure === "plan-limited" ? "limited" : "not-read";
-  return Array.isArray(reply.body) ? "supported" : "not-read";
+  return "failure" in reply && reply.failure === "plan-limited" ? "limited" : "body" in reply && Array.isArray(reply.body) ? "supported" : "not-read";
 }
 export async function mergeSwitchTarget(github: GitHubMergeReader, repository: string, enabled: boolean, signal: AbortSignal) {
   const [owner, name] = repository.toLowerCase().split("/") as [string, string];
-  const source = github.freshSource(owner, signal);
-  const reply = await source.query({ variables: { owner, name }, query: `query MergeSwitchRepository($owner: String!, $name: String!) {
+  const source = github.freshSource(owner, signal), reply = await source.query({ variables: { owner, name }, query: `query MergeSwitchRepository($owner: String!, $name: String!) {
     rateLimit { cost limit remaining resetAt }
     repository(owner: $owner, name: $name) { ${mergeRepositoryFields} }
   }` });

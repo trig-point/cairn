@@ -446,21 +446,16 @@ export function createLiftedStopsRoute(options: Options): LiftedStopsRoute {
 
   async function switchMergeStops(request: IncomingMessage, response: ServerResponse, verifier: AccessAssertionVerifier | undefined): Promise<void> {
     const allowed = origin === undefined ? [] : [origin];
-    if (request.method !== "POST" || !await savesCredentialsFromPage(request, allowed, verifier)) {
-      return replySettings(response, 403, { error: "Request refused" });
-    }
+    if (request.method !== "POST" || !await savesCredentialsFromPage(request, allowed, verifier)) return replySettings(response, 403, { error: "Request refused" });
     const sent = mergeStopsSwitchRequestSchema.safeParse(await readSettingsJson(request));
     if (!sent.success) return replySettings(response, 400, { error: "Give a repository and whether merge stops are on or off" });
-    const { repository, enabled } = sent.data;
-    const target = await options.mergeSwitchTarget?.(repository, enabled);
-    if (target === undefined) return replySettings(response, 503, { error: "GitHub repository could not be read" });
-    if ("error" in target) return replySettings(response, 409, { error: target.error });
-    const fields = { repositoryId: target.repositoryId, enabled };
+    const target = await options.mergeSwitchTarget?.(sent.data.repository, sent.data.enabled);
+    if (!target || "error" in target) return replySettings(response, target ? 409 : 503, target ?? { error: "GitHub repository could not be read" });
+    const fields = { repositoryId: target.repositoryId, enabled: sent.data.enabled };
     const checked = await checkPersonRequest(request, verifier, SWITCH_MERGE_STOPS, fields, (live) => {
-      if (live()) {
-        store.setMergeStops(fields.repositoryId, enabled);
-        replySettings(response, 200, { mergeStops: fields });
-      } else replySettings(response, 403, personWriteRefusal);
+      if (!live()) return Promise.resolve(replySettings(response, 403, personWriteRefusal));
+      store.setMergeStops(fields.repositoryId, fields.enabled, target.repository);
+      replySettings(response, 200, { mergeStops: fields });
       return Promise.resolve();
     }, allowed);
     if (!personCheckCompleted(checked)) replySettings(response, 403, personWriteRefusal);

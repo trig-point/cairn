@@ -1137,18 +1137,14 @@ void test("fleet local sign-in leaves person confirmation off for both HTTP and 
 });
 
 void test("only a local operator can confirm merge stops for the same repository ID and switch value", async (context) => {
-  const folder = await mkdtemp(join(tmpdir(), "cairn-merge-switch-"));
-  const store = new LiftedStopStore(join(folder, "stops.sqlite"));
+  const folder = await mkdtemp(join(tmpdir(), "cairn-merge-switch-")), store = new LiftedStopStore(join(folder, "stops.sqlite"));
   context.after(async () => { store.close(); await rm(folder, { recursive: true, force: true }); });
   const liftedStops = createLiftedStopsRoute({ origin: undefined, store, reasons: () => undefined,
     starts: { waitingTickets: () => ({ state: "read", rows: [] }), liftsStarted: () => new Map() },
     mergeSwitchTarget: (repository) => Promise.resolve({ repository, repositoryId: 42, isPrivate: true }), onDiagnostic: (message) => context.diagnostic(message) });
   const world = await host(context, { personCheck: "local", providers: { liftedStops } });
-  const localSignIn = await world.signIn();
-  const key = softwareKey(world.local);
-  await writeFile(join(world.directory, PERSON_CHECK_FILE_NAME), JSON.stringify({
-    version: 1, everActive: true, keys: [key.key], events: [],
-  }));
+  const localSignIn = await world.signIn(), key = softwareKey(world.local);
+  await writeFile(join(world.directory, PERSON_CHECK_FILE_NAME), JSON.stringify({ version: 1, everActive: true, keys: [key.key], events: [] }));
   const headers = { origin: world.local, [LOCAL_SIGN_IN_HEADER]: localSignIn, "content-type": "application/json" };
   const set = (repository: string, enabled: boolean, extra: Record<string, string> = {}) =>
     world.save(MERGE_STOPS_SWITCH_API_PATH, { ...headers, ...extra }, { repository, enabled });
@@ -1161,11 +1157,9 @@ void test("only a local operator can confirm merge stops for the same repository
     return { [PERSON_CHECK_PROOF_HEADER]: JSON.stringify({ id: question.id, response: key.assertion(question.options.challenge) }) };
   };
   assert.equal(await set("owner/first", true, { authorization: `Bearer ${VALID_TOKEN}` }), 403);
-  assert.equal(await set("owner/first", true), 403);
-  assert.equal(await set("owner/first", true, await ask(false)), 403);
+  assert.deepEqual([await set("owner/first", true), await set("owner/first", true, await ask(false))], [403, 403]);
   assert.equal(await set("owner/first", true, await ask(true)), 200);
   assert.equal(await set("owner/second", false, { authorization: `Bearer ${VALID_TOKEN}` }), 403);
-  assert.equal(store.mergeStops(42), true);
-  assert.equal(await set("owner/second", false, await ask(false)), 200);
-  assert.equal(store.mergeStops(42), false);
+  assert.deepEqual([store.mergeStops(42), await set("owner/second", false, await ask(false))], [true, 200]);
+  assert.deepEqual([store.mergeStops(42), store.hasMergeStops("owner/second", 42), store.hasMergeStops("owner/second", 43)], [false, true, false]);
 });

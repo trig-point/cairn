@@ -489,6 +489,7 @@ void test("a short-lived key finds the app of a renamed account by its number", 
   github.answers.account = () => Response.json({ id: ACCOUNT + 1, type: "User" });
   github.answers.conversion = () => Response.json({ ...conversion(ACCOUNT + 1), id: 78, client_id: "Iv1.second" }, { status: 201 });
   await finish(await begin());
+  assert.equal(await storedCheckAppId(saved.vault, "trig-point", ACCOUNT), 77);
   await createRepositoryToken(saved.vault, "trig-point/cairn", { checks: "write" }, dependencies);
   const payload = github.calls.at(-1)!.authorization!.split(".")[1]!;
   assert.equal((JSON.parse(Buffer.from(payload, "base64url").toString()) as { iss: string }).iss, "Iv1.second");

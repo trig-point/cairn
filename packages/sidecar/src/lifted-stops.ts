@@ -10,7 +10,7 @@ import { writeTransaction } from "./tracked-work-store.ts";
 
 const SCHEMA = `CREATE TABLE IF NOT EXISTS lifts (id TEXT PRIMARY KEY NOT NULL, subject TEXT NOT NULL, record TEXT NOT NULL) STRICT;
   CREATE INDEX IF NOT EXISTS lifts_subject ON lifts (subject);
-  CREATE TABLE IF NOT EXISTS ${MERGE_STOPS_SWITCH_TABLE} (repository_id INTEGER PRIMARY KEY, enabled INTEGER NOT NULL CHECK (enabled IN (0, 1))) STRICT;
+  CREATE TABLE IF NOT EXISTS ${MERGE_STOPS_SWITCH_TABLE} (repository_id INTEGER PRIMARY KEY, repository TEXT NOT NULL, enabled INTEGER NOT NULL CHECK (enabled IN (0, 1))) STRICT;
   CREATE TABLE IF NOT EXISTS start_stops_switch (id INTEGER PRIMARY KEY AUTOINCREMENT, enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)), by TEXT NOT NULL, at TEXT NOT NULL) STRICT;`;
 
 const SWITCH_RETRY_MS = 5_000;
@@ -144,9 +144,12 @@ export class LiftedStopStore {
     return this.#open().prepare(`SELECT repository_id, enabled FROM ${MERGE_STOPS_SWITCH_TABLE} ORDER BY repository_id`).all()
       .map((row) => ({ repositoryId: Number(row.repository_id), enabled: row.enabled === 1 }));
   }
-  public setMergeStops(repositoryId: number, enabled: boolean): void {
-    this.#write(() => this.#open().prepare(`INSERT INTO ${MERGE_STOPS_SWITCH_TABLE} (repository_id, enabled) VALUES (?, ?)
-      ON CONFLICT(repository_id) DO UPDATE SET enabled = excluded.enabled`).run(repositoryId, Number(enabled)));
+  public hasMergeStops(repository: string, id?: number): boolean {
+    return this.#open().prepare(`SELECT 1 FROM ${MERGE_STOPS_SWITCH_TABLE} WHERE repository = ? AND (? IS NULL OR repository_id = ?)`).get(repository, id ?? null, id ?? null) !== undefined;
+  }
+  public setMergeStops(repositoryId: number, enabled: boolean, repository: string): void {
+    this.#write(() => this.#open().prepare(`INSERT INTO ${MERGE_STOPS_SWITCH_TABLE} (repository_id, enabled, repository) VALUES (?, ?, ?)
+      ON CONFLICT(repository_id) DO UPDATE SET enabled = excluded.enabled, repository = excluded.repository`).run(repositoryId, Number(enabled), repository.toLowerCase()));
   }
 
   public close(): void {

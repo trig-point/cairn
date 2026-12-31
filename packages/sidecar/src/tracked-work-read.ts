@@ -463,7 +463,7 @@ function wirePullReading(reading: FreshPullReading): PullRequestReadAnswer {
 export function createTrackedWorkDispositions(
   access: TrackedWorkAccess | undefined,
   options: Readonly<{ now?: () => number; monotonicNow?: () => number; diagnostics?: (message: unknown) => void; fleet?: () => FleetReading; asks?: () => readonly TicketAsk[] | undefined; freeLanes?: () => FreeLanes; onKeelSource?: (repository: string) => void; onOrchestratorNamed?: ((agent: AttributedAgentStateMessage, changed: boolean, director?: RoleSetter) => BoardOrchestratorRoleOutcome) | undefined; checkDirector?: (context: RouterHandlerContext, paneId: string) => DirectorCheck; directedCrews?: () => string[]; paidAgents?: () => PaidAgent[]; starts?: Pick<ReadinessStartStore, "read">; machines?: () => DirectorMachine[] | undefined; directorWait?: (() => DirectorWait) | undefined; board?: AfterSources; stateEnvironment?: ConfigEnvironment; openPullRequests?: (repository: string) => OpenPullRequests | undefined;
-    mergeCheck?: Readonly<{ read: ReadPullNow; github: Pick<GitHubMergeReader, "keyFor"> }> | undefined }> = {},
+    knownRepository?: (repository: string, repositoryId?: number) => Promise<boolean>; mergeCheck?: Readonly<{ read: ReadPullNow; github: Pick<GitHubMergeReader, "keyFor"> }> | undefined }> = {},
 ): Pick<RouterDispositionTable, "tracked-work.page.get" | "tracked-work.summary.get" | "tracked-work.slice.get" | "tracked-work.may-start.get" | "tracked-work.pull-request.get" | "tracked-work.pull-request.merge-check" | "tracked-work.register" | "tracked-work.remove" | "tracked-work.orchestrator.set" | "tracked-work.director.request" | "tracked-work.board-setting.request"> {
   const now = options.now ?? Date.now;
   const monotonicNow = options.monotonicNow ?? (() => performance.now());
@@ -546,22 +546,28 @@ export function createTrackedWorkDispositions(
     if (!allowed()) return context.send(denied(requestId));
     if (overLaneBudget(context)) return context.send(tooSoon(requestId));
     const unavailable = (reason: string): MergeCheckAnswer => ({ kind: "not-read", reason: pullRequestReasonText(reason) });
-    const ports = options.mergeCheck;
-    const meter = meterFor(context);
-    const owner = repository.split("/")[0]!;
+    const ports = options.mergeCheck, meter = meterFor(context);
+    const keyName = repository.toLowerCase(), owner = keyName.split("/")[0]!;
+    const connected = async (id?: number) => meter(() => repositoryAllowed(keyName)) || await options.knownRepository?.(keyName, id) === true;
+    const disconnected = { kind: "repository-not-connected" } as const;
     const reply = (answer: MergeCheckAnswer) => context.send(allowed() ? { type: "tracked-work.pull-request.merge-check.result", requestId, answer } : denied(requestId));
     if (!githubPullRequestRequestSchema.safeParse({ repository, number }).success) return reply(unavailable("Invalid pull request"));
     if (ports === undefined) return reply(unavailable("GitHub reader is not configured"));
     try {
+      if (!await connected()) return reply(disconnected);
+      if (!allowed()) return context.send(denied(requestId));
       const key = await ports.github.keyFor(owner);
       if (!allowed()) return context.send(denied(requestId));
-      if (key.kind !== "ready") return reply(key.kind === "refused" ? { kind: "repository-not-connected" } : unavailable(key.reason));
+      if (key.kind !== "ready") return reply(key.kind === "refused" ? disconnected : unavailable(key.reason));
       const result = await ports.read(repository, number, meter, undefined, headSha);
       const latest = await ports.github.keyFor(owner);
       if (latest.kind !== "ready" || latest.generation !== key.generation) return reply(unavailable("GitHub access changed"));
-      if (result.kind === "reading" && result.mergeCheck !== undefined) return reply(result.mergeCheck);
-      const reason = result.kind === "not-read" ? result.reason : "Pull request changed or could not be verified";
-      return reply(reason === GITHUB_NO_ACCESS ? { kind: "repository-not-connected" } : unavailable(reason));
+      const pending = result.kind === "reading" ? result.mergeCheck : undefined;
+      if (!await connected(pending?.repositoryId)) return reply(disconnected);
+      if (!allowed()) return context.send(denied(requestId));
+      if (pending) return reply(pending.read());
+      return reply(result.kind === "not-read" && result.reason === GITHUB_NO_ACCESS ? disconnected :
+        unavailable(result.kind === "not-read" ? result.reason : "Pull request changed or could not be verified"));
     } catch (error) {
       diagnostics(error);
       return reply(unavailable("Merge readiness could not be read"));

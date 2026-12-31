@@ -2642,7 +2642,7 @@ async function composeStartedSidecar(
       ...terminalView.dispositions,
       "agent.roles.request": agentRoles.disposition,
       ...createTrackedWorkDispositions(trackedWork.access, {
-        mergeCheck,
+        mergeCheck, knownRepository: (key, id) => knownMergeRepository(repositories, liftedStops, key, id),
         openPullRequests: (repository) => openPullsLoop?.answers(repository),
         starts,
         stateEnvironment: options.stateEnvironment ?? process.env,
@@ -3613,10 +3613,13 @@ function composeReadinessStarts(statePath: string, sessionTickets: SessionTicket
   return starts;
 }
 
-function mergeSwitchLookup(github: GitHubMergeReader | undefined, stopping: AbortSignal) {
-  return github && ((repository: string, enabled: boolean) => mergeSwitchTarget(github, repository, enabled,
-    AbortSignal.any([stopping, AbortSignal.timeout(PULL_REQUEST_READ_DEADLINE_MS)])));
+async function knownMergeRepository(store: ArchitectureStore | undefined, stops: LiftedStopStore, key: string, id?: number) {
+  const names = await store?.list();
+  return names?.kind !== "unreadable" && (names?.moved.has(key) === true ||
+    names?.repositories.some(({ repository }) => repository === key) === true || stops.hasMergeStops(key, id));
 }
+const mergeSwitchLookup = (github: GitHubMergeReader | undefined, stopping: AbortSignal) => github &&
+  ((repository: string, enabled: boolean) => mergeSwitchTarget(github, repository, enabled, AbortSignal.any([stopping, AbortSignal.timeout(PULL_REQUEST_READ_DEADLINE_MS)])));
 
 function composeStopsPullReader(
   github: GitHubMergeReader | undefined,

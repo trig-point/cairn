@@ -135,7 +135,7 @@ async function savedRows<Saved>(vault: CredentialVault, schema: VaultRowsSchema<
 export async function storedCheckAppId(vault: CredentialVault | undefined, owner: string, accountId: unknown): Promise<number | null> {
   if (vault === undefined) throw new Error("GitHub App credential store is unavailable");
   const rows = await savedRows(vault, githubAppVaultSchema);
-  return (rows.findLast(row => row.owner === owner) ?? rows.findLast(row => row.accountId === accountId))?.appId ?? null;
+  return rows.findLast(row => typeof accountId === "number" ? row.accountId === accountId : row.owner === owner)?.appId ?? null;
 }
 
 export async function installedCheckRepositories(vault: CredentialVault, shutdown: AbortSignal, dependencies = nativeDependencies) {
