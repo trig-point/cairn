@@ -220,14 +220,7 @@ export class RemoteInputPort implements DaemonInputPort {
       requireFailedTurn?: Readonly<{ sessionId: string; turnId: string }>;
     }>,
   ): Promise<void> {
-    if (options?.requireIdleComposer === true) {
-      if (attachments !== undefined) throw new PromptAttachmentRefusal("Idle composer checks require a plain prompt", "validation-failed");
-      await this.#dispatch(nodeId, paneId, "agent.prompt",
-        { paneId, text: prompt, requireIdleComposer: true, ...expectedPromptAgent(admission) },
-        admission, onLateAccepted, undefined, options.requestId);
-      return;
-    }
-    const checked = this.#submitChecked(nodeId, paneId, prompt, admission, onLateAccepted, options);
+    const checked = this.#submitChecked(nodeId, paneId, prompt, admission, onLateAccepted, options, attachments);
     if (checked !== undefined) return checked;
     const idleEmpty = options?.requireIdleEmpty;
     const requireImageSubmission = attachments !== undefined && options?.requireImageSubmission === true;
@@ -305,11 +298,15 @@ export class RemoteInputPort implements DaemonInputPort {
       : {};
   }
 
-  /** A session command and a retry each have a payload of their own; undefined for any other prompt. */
   #submitChecked(nodeId: string, paneId: string, text: string, admission: InputAdmissionValidator, onLateAccepted: (() => void) | undefined,
-    options: Parameters<DaemonInputPort["submitPrompt"]>[6]): Promise<void> | undefined {
+    options: Parameters<DaemonInputPort["submitPrompt"]>[6], attachments: readonly EncodedPromptAttachment[] | undefined): Promise<void> | undefined {
+    if (options?.requireIdleComposer === true) {
+      if (attachments !== undefined) throw new PromptAttachmentRefusal("Idle composer checks require a plain prompt", "validation-failed");
+      return this.#submitPlain(nodeId, paneId, { paneId, text, requireIdleComposer: true, ...expectedPromptAgent(admission) },
+        admission, onLateAccepted, options.requestId);
+    }
     if (options?.requireFailedTurn !== undefined) {
-      return this.#submitRetry(nodeId, paneId, { paneId, text, requireFailedTurn: options.requireFailedTurn },
+      return this.#submitPlain(nodeId, paneId, { paneId, text, requireFailedTurn: options.requireFailedTurn },
         admission, onLateAccepted, options.requestId);
     }
     const idleEmpty = options?.requireIdleEmpty;
@@ -317,8 +314,7 @@ export class RemoteInputPort implements DaemonInputPort {
     return this.#submitStrict(nodeId, paneId, text, admission, idleEmpty, options?.requestId);
   }
 
-  /** The connector refuses a retry that carries any other field. */
-  async #submitRetry(nodeId: string, paneId: string, payload: InputActionPayload<"agent.prompt">, admission: InputAdmissionValidator,
+  async #submitPlain(nodeId: string, paneId: string, payload: InputActionPayload<"agent.prompt">, admission: InputAdmissionValidator,
     onLateAccepted: (() => void) | undefined, requestId: string | undefined): Promise<void> {
     await this.#dispatch(nodeId, paneId, "agent.prompt", payload, admission, onLateAccepted, undefined, requestId);
   }

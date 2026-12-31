@@ -989,7 +989,8 @@ function typedPrompt(prompt: string, claim: ClaimedDelivery | undefined, senderL
  * What the machine checks before it types. Reports and answers (automation to a named occurrence) are typed at
  * once like herdr agent prompt, busy or not; a command is typed only over an idle, empty composer.
  */
-function screenCheck(admission: InputAdmission, requestId: string, idleEmpty: SessionPromptContext["idleEmpty"], proof?: true) {
+function screenCheck(admission: InputAdmission, requestId: string, idleEmpty: SessionPromptContext["idleEmpty"], proof?: true, requireIdleComposer?: true) {
+  if (requireIdleComposer) return { requireIdleComposer, requestId };
   if (idleEmpty !== undefined) return { requireIdleEmpty: idleEmpty, requestId, ...(proof ? { requireSubmissionProof: true } : {}) };
   return sendsAtOnce(admission) ? { requestId } : { composerGuard: admission.origin !== "operator", requestId };
 }
@@ -2313,8 +2314,8 @@ export class SessionInputHandler {
       const writeIssuedAt = this.#now();
       watch.markWriteIssued();
       const askImages = message.attachments !== undefined && sender?.kind === "operator" && sender.via === "ask";
-      const baseOptions = screenCheck(admission, message.requestId, idleEmpty, submissionProof);
-      const options = requireIdleComposer ? { requireIdleComposer, requestId: message.requestId } : {
+      const baseOptions = screenCheck(admission, message.requestId, idleEmpty, submissionProof, requireIdleComposer);
+      const options = {
         ...baseOptions,
         ...(message.delivery === undefined ? {} : { delivery: message.delivery }),
         ...(askImages ? { requireImageSubmission: true } : {}),

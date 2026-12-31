@@ -134,24 +134,26 @@ export function directorInboxWake(options: DirectorInboxWakeOptions): Readonly<{
       return undefined;
     }
     state.storeFault = false;
-    if (recipient.kind === "orchestrator") {
-      const schedules = new Map<string, Schedule>();
-      for (const entry of entries) {
-        const previous = state.schedules.get(entry.key);
-        // An open notice retains its wait when SQLite replaces its row with a new unread version.
-        const read = entry.readAt !== undefined && entry.readAt !== previous?.readAt;
-        if (read && previous !== undefined) {
-          state.reads += 1;
-          if (Number.isFinite(previous.retryAt)) clearUnread(state);
-        }
-        schedules.set(entry.key, previous !== undefined && !read ? previous
-          : { due: entry.due, readAt: entry.readAt, retryAt: -Infinity });
-      }
-      state.schedules = schedules;
-      if (state.unread > 0 && ![...schedules.values()].some(schedule => Number.isFinite(schedule.retryAt))) clearUnread(state);
-    }
+    if (recipient.kind === "orchestrator") updateSchedules(entries, state);
     if (entries.length === 0) clearUnread(state);
     return entries;
+  }
+
+  function updateSchedules(entries: readonly Entry[], state: State): void {
+    const schedules = new Map<string, Schedule>();
+    for (const entry of entries) {
+      const previous = state.schedules.get(entry.key);
+      // An open notice retains its wait when SQLite replaces its row with a new unread version.
+      const read = entry.readAt !== undefined && entry.readAt !== previous?.readAt;
+      if (read && previous !== undefined) {
+        state.reads += 1;
+        if (Number.isFinite(previous.retryAt)) clearUnread(state);
+      }
+      schedules.set(entry.key, previous !== undefined && !read ? previous
+        : { due: entry.due, readAt: entry.readAt, retryAt: -Infinity });
+    }
+    state.schedules = schedules;
+    if (state.unread > 0 && ![...schedules.values()].some(schedule => Number.isFinite(schedule.retryAt))) clearUnread(state);
   }
 
   function clearUnread(state: State): void {
