@@ -230,6 +230,9 @@ function validNotificationRetry(value: unknown): boolean {
 
 function validGatewayFields(raw: Record<string, unknown>): boolean {
   if (raw.modelGateway !== undefined && !validModelGatewayRecord(raw.modelGateway)) return false;
+  const restore = raw.keptGatewayRestore;
+  if (restore !== undefined && (raw.modelGateway === undefined || !objectRecord(restore) || typeof restore.digest !== "string"
+    || !validDigest(restore.digest) || (restore.phase !== "pending" && restore.phase !== "swept"))) return false;
   if (raw.movedGateways !== undefined && !validMovedGateways(raw.movedGateways)) return false;
   return raw.fleetModelGateway === undefined || raw.fleetModelGateway === "gateway" || raw.fleetModelGateway === "own-logins";
 }
@@ -554,8 +557,9 @@ function serviceAdoption(spec: ServiceSpec, inspection: ServiceInspection, saved
 }
 
 /** Writes the record as a reader will see it, so a stale advisory field never makes the bytes differ from the parsed record. */
-export async function writeInstallRecord(path: string, record: InstallRecord, operations?: ConfigWriteOperations): Promise<void> {
-  await writeConfigFileAtomically(path, `${JSON.stringify(withAdvisoryModelRegistry(withAdvisoryTaskHostRestarts(record)), null, 2)}\n`, { replaceExisting: true }, operations);
+export async function writeInstallRecord(path: string, record: InstallRecord, operations?: ConfigWriteOperations, flushFolder?: true): Promise<void> {
+  await writeConfigFileAtomically(path, `${JSON.stringify(withAdvisoryModelRegistry(withAdvisoryTaskHostRestarts(record)), null, 2)}\n`,
+    { replaceExisting: true, ...(flushFolder === true ? { flushFolder } : {}) }, operations);
 }
 
 export function markApplicationPending(record: InstallRecord, plans: readonly ServicePlan[], heldNames: readonly string[] = []): void {

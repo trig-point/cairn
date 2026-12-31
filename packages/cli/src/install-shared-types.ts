@@ -173,6 +173,7 @@ export interface InstallContext {
   readonly phases?: InstallPhases;
   readonly onHostReady?: () => void | Promise<void>;
   readonly modelGatewayRuntime?: ModelGatewayRuntime;
+  readonly restoreKeptGateway?: true;
   /** Only the CLI entry and the smokes pass the real Docker adapter; tests pass a fake (CAI-3172). */
   readonly docker: ModelGatewayDockerAdapter;
   /** Reads the saved Claude corpus registration and runs `cairn mcp`; a test injects both. */
@@ -311,6 +312,7 @@ export type InstallRecord = {
   memberApplication?: MemberInstallApplication;
   admissions?: AdmissionAttempt[];
   modelGateway?: ModelGatewayInstallRecord;
+  keptGatewayRestore?: Readonly<{ digest: string; phase: "pending" | "swept" }>;
   /** The containers and volumes moved gateways left, one entry for each Docker address. */
   movedGateways?: readonly MovedGateway[];
   /** The host's choice for the whole fleet; absent on a member and on a host installed before the choice existed. */

@@ -224,8 +224,10 @@ export class BalancerKeyAdmin {
     if (unchecked.length === 0) return {};
     const containers = await this.#inventoryNames("container", ["--all"], budget);
     if (containers === undefined) return {};
-    const withoutContainer = unchecked.filter(balancer =>
-      !containers.has(balancer === "gemini" ? MODEL_GATEWAY_CONTAINER_NAMES.gemini : this.#containers[balancer]));
+    const withoutContainer = unchecked.filter(balancer => {
+      const name = balancer === "gemini" ? MODEL_GATEWAY_CONTAINER_NAMES.gemini : this.#containers[balancer];
+      return ![name, `${name}-moving`, `${name}-previous`].some(candidate => containers.has(candidate));
+    });
     if (withoutContainer.length === 0) return {};
     const volumes = await this.#inventoryNames("volume", [], budget);
     return Object.fromEntries(withoutContainer.map(balancer => [balancer, volumes === undefined ? "gateway-volumes-unreadable"

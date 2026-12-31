@@ -2,7 +2,7 @@ import { win32 } from "node:path";
 import type { ModelBalancerId } from "@cairn/contract/config";
 import { MODEL_GATEWAY_CONTAINER_NAMES } from "@cairn/contract/fleet";
 import { createWindowsTaskServiceManager, type ToolRun } from "@cairn/host-service";
-import { dockerAvailable, runDockerProgram, volumeLabelState } from "./model-gateway-install.ts";
+import { dockerAvailable, runDockerProgram, runDockerProgramWithInput, volumeLabelState } from "./model-gateway-install.ts";
 import { CAIRN_CREATED_LABEL, type ModelGatewayInstallRecord } from "./model-gateway-record.ts";
 import type { DockerProgramRunner, ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
 import { LOCAL_TOOL_HANG_CEILING_MS } from "./outside-command-limits.ts";
@@ -22,7 +22,7 @@ export type KeptManifest = Readonly<{
 const [labelKey = "", labelValue = ""] = CAIRN_CREATED_LABEL.split("=");
 const CONTAINER_FORMAT = `{"id":{{json .Id}},"imageId":{{json .Image}},"running":{{json .State.Running}},"mounts":{{json .Mounts}},"label":{{json (index .Config.Labels "${labelKey}")}}}`;
 
-type Result = Readonly<{ kind: "verified"; manifest: KeptManifest }> | Readonly<{ kind: "refused"; reason: string; cause?: unknown }>;
+type Result = Readonly<{ kind: "verified"; docker: ModelGatewayDockerAdapter }> | Readonly<{ kind: "refused"; reason: string; cause?: unknown }>;
 const refused = (reason: string): Result => ({ kind: "refused", reason });
 export const validKeptImageId = (id: unknown): id is string => typeof id === "string" && /^sha256:[a-f0-9]{64}$/u.test(id);
 
@@ -46,8 +46,13 @@ export async function inspectKeptGatewayObjects(manifest: KeptManifest, platform
   const adapter: ModelGatewayDockerAdapter = {
     get commandPrefix() { return holder === undefined ? docker.commandPrefix ?? "docker" : keptWslDockerCommand(holder); },
     hostPath: docker.hostPath,
-    run: (args, mode = "capture") => holder === undefined ? docker.run(["--host", localEndpoint!, ...args], mode, signal)
-      : runWsl("wsl.exe", [...keptWslDockerArguments(holder), ...args], mode, signal),
+    run: (args, mode = "capture", caller = signal) => holder === undefined ? docker.run(["--host", localEndpoint!, ...args], mode, caller)
+      : runWsl("wsl.exe", [...keptWslDockerArguments(holder), ...args], mode, caller),
+    runWithInput: (args, input, caller, output) => {
+      if (holder !== undefined) return runDockerProgramWithInput("wsl.exe", [...keptWslDockerArguments(holder), ...args], input, caller, output);
+      if (docker.runWithInput === undefined) return Promise.reject(new Error("Docker cannot supply gateway key input"));
+      return docker.runWithInput(["--host", localEndpoint!, ...args], input, caller, output);
+    },
   };
   if (!await dockerAvailable(adapter)) return refused(`Docker did not answer at ${adapter.commandPrefix}. Start Docker, then retry.`);
   for (const container of manifest.containers) {
@@ -59,7 +64,7 @@ export async function inspectKeptGatewayObjects(manifest: KeptManifest, platform
     if (label === "unread") return missingOrUnreadable(adapter, "volume", volume.name);
     if (volume.created && label !== "cairn") return refused(`Docker volume ${volume.name} lost its ownership label. Restore the recorded volume, then retry.`);
   }
-  return { kind: "verified", manifest };
+  return { kind: "verified", docker: adapter };
 }
 
 async function readLocalEndpoint(docker: ModelGatewayDockerAdapter, environment: NodeJS.ProcessEnv, signal: AbortSignal):
