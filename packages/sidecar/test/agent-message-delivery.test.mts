@@ -62,10 +62,7 @@ function host(context: TestContext, realInput?: (leases: LeaseRegistry) => Pick<
       ...(inboxRouting ? { routeHeld: saved => routeHeldMessage({
         feed: { getRoster: roster, absenceProvenFor: () => false, parentRosterUnread: () => false },
         director: () => null, hidden: () => false, machines: () => [],
-        savedRole: () => {
-          if (world.role === undefined) throw new Error("role unreadable");
-          return world.role;
-        },
+        savedRole: () => { if (world.role === undefined) throw new Error("role unreadable"); return world.role; },
         inbox: { hostInbox, postMessage: () => { throw new Error("no director"); }, findMessage: () => undefined },
         diagnostics: error => { world.errors.push(error); },
       }, saved) } : {}),
@@ -683,8 +680,9 @@ void test("held inbox migration survives an unreadable store and a restart after
   };
   const stored = entries();
   assert.partialDeepStrictEqual(stored, [{ text: mail.text }]);
+  const before = retries;
   await tick(1, false);
-  assert.ok(retries >= 2);
+  assert.ok(retries > before);
   closeInbox();
   Object.assign(world, { role: "lane", may: { refused: "parent changed after commit" } });
   const restarted = start();
@@ -697,15 +695,18 @@ void test("held inbox migration survives an unreadable store and a restart after
 void test("a pinned inbox failure expires and later offline mail settles its report", async context => {
   const { world, agent, start, tick, inboxPath } = host(context, undefined, true);
   agent(lane);
+  world.connected.delete("jetragon");
   world.role = "orchestrator";
   writeFileSync(inboxPath, "not a database");
   const { delivery, store } = start();
   const mail = message("expires", { written: "--parent" }, { byParent: true });
   assert.equal((await delivery.submit(mail)).state, "pending");
-  await tick(MESSAGE_LIFE_MS);
+  await tick(MESSAGE_LIFE_MS + 1);
+  assert.partialDeepStrictEqual(store.answered(mail), { state: "held" });
+  rmSync(inboxPath);
+  await tick();
   assert.partialDeepStrictEqual(store.answered(mail), { state: "given-up" });
   assert.match(world.typed.at(-1)?.prompt ?? "", /not delivered/u);
-  rmSync(inboxPath);
   const next = message("next", { text: DONE_TEXT }, { byParent: true });
   assert.equal((await delivery.submit(next)).state, "delivered");
   assert.deepEqual(world.events.slice(-2), ["queued next lane-o rest", "settled next written"]);

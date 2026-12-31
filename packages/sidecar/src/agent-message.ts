@@ -337,7 +337,7 @@ export function routeHeldMessage(options: InboxRouting, message: SavedAgentMessa
   if (target.inbox !== undefined) {
     const known = inboxAnswer(options, request, refOf(message.sender as MessageAgent));
     if (known?.outcome === "delivered") return "posted";
-    if (known?.reason === INBOX_UNAVAILABLE) return "wait";
+    if (known?.reason === INBOX_UNAVAILABLE) return "unreadable";
     if (known !== undefined) return { refused: AGENT_MESSAGE_ID_CONFLICT };
   }
   const destination = heldDestination(options, target);

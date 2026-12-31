@@ -615,10 +615,9 @@ void test("agent messages use the proven recipient and sender roles for inbox ro
   const { world, listed, send, hostInbox } = host(context);
   listed("boss").role = "lane";
   const text = "From director. To orchestrators box.";
-  for (const [from, to, box] of [
-    ["lane-a", "a-orch", "lanes"], ["a-orch", "b-orch", "orchestrators"],
-    ["boss", "b-orch", "orchestrators"], ["helper", "lead", "lanes"],
-  ] as const) {
+  const routes = [["lane-a", "a-orch", "lanes"], ["a-orch", "b-orch", "orchestrators"],
+    ["boss", "b-orch", "orchestrators"], ["helper", "lead", "lanes"]] as const;
+  for (const [from, to, box] of routes) {
     assert.equal((await send(from, { agent: to, text, question: true })).outcome, "delivered");
     const page = hostInbox.openEntries({ ref: { kind: "cairn", node: listed(to).node, value: `c-${to}` } }, box);
     assert.equal(page.kind, "open");
@@ -663,8 +662,7 @@ void test("direct inbox retries check the whole request and unreadable inboxes r
   const message = { requestId: "inbox-retry", agent: "b-orch" };
   world.fail = "after";
   context.mock.method(store, "posted", () => { throw new Error("legacy receipt write failed"); });
-  assert.equal((await send("a-orch", message)).outcome, "delivered");
-  assert.equal((await send("a-orch", message)).outcome, "delivered");
+  for (const attempt of ["initial", "retry"]) assert.equal((await send("a-orch", message)).outcome, "delivered", attempt);
   for (const [from, retry] of [["boss", message], ["a-orch", { ...message, text: "changed" }],
     ["a-orch", { ...message, question: true }], ["a-orch", { ...message, agent: "lane-a" }],
     ["a-orch", { requestId: message.requestId, parent: true }]] as const) {

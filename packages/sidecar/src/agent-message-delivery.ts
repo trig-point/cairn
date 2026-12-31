@@ -45,7 +45,7 @@ export type MayWrite = "yes" | "wait" | Readonly<{ refused: string }>;
 export type AgentMessageOutcome = Readonly<{ state: Exclude<AgentMessageState, "held" | "trying"> | "pending" | "refused"; reason?: string }>
   | Readonly<{ state: "differs" }>;
 
-export type HeldRoute = "direct" | "wait" | "posted" | { refused: string } | (() => "posted" | "wait" | { refused: string });
+export type HeldRoute = "direct" | "wait" | "unreadable" | "posted" | { refused: string } | (() => "posted" | "wait" | { refused: string });
 
 type Options = Readonly<{
   store: AgentMessageStore;
@@ -240,6 +240,7 @@ export class AgentMessageDelivery {
 
   #considerHeld(message: SavedAgentMessage, busy: Set<string>): void {
     const route = this.#route(message);
+    if (route === "unreadable") { busy.add(message.targetKey); return; }
     const found = this.#find(message);
     const pane = typeof found === "object" && !("gone" in found) ? found : undefined;
     if (route === "posted") return this.#posted(message, pane);
