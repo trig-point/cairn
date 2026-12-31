@@ -147,6 +147,10 @@ export class GitHubMergeReader {
     return this.#names();
   }
 
+  async hasReadyOwner(): Promise<boolean> {
+    return (await this.#readyOwners()).length > 0;
+  }
+
   /** The number of the repository that answers to exactly this name, asked with the present owner's key; undefined when GitHub cannot say. */
   async repositoryNumber(repository: string, presentRepository: string, signal: AbortSignal): Promise<number | undefined> {
     const [owner, name] = repository.toLowerCase().split("/") as [string, string];

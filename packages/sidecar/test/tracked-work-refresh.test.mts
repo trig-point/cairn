@@ -7,10 +7,10 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test, { after } from "node:test";
 import { format, inspect } from "node:util";
-import type { CairnConfig } from "@cairn/contract/config";
+import { GITHUB_FINE_GRAINED_TOKEN_PREFIX, type CairnConfig } from "@cairn/contract/config";
 import { BUILD_TOKENS_SUBJECT, REVIEWS_SUBJECT, REVIEW_TOKENS_SUBJECT, ticketApproach, type DerivePolicy, type EvidenceRole, type ExternalRef, type KeelSource, type Observation, type RefreshResult, type WorkflowCategory } from "@cairn/contract/tracked-work";
 import type { CredentialVault } from "../src/credential-vault.ts";
-import type { OwnerAccess } from "../src/github-access.ts";
+import { readReadyOwners, type OwnerAccess } from "../src/github-access.ts";
 import type { HostReviewRead } from "../src/host-review-reads.ts";
 import { SessionTicketStore } from "../src/session-ticket-store.ts";
 import type { AskSessionTokens, BuildTokenSources } from "../src/tracked-work-build-tokens.ts";
@@ -2278,6 +2278,40 @@ const linearSources = (store: TrackedWorkStore, itemId: string, evaluatedAt: Dat
   items: [{ item: store.item(itemId)!, evidence: loadItemEvidence(store, store.item(itemId)!) }], neglectWindowMs: new Map(), claims: [],
   policyFor: () => connectionPolicy({ refreshIntervalSeconds: 900, reviewStates: {} }),
 }).sources.linear;
+
+void test("removing the last GitHub token hides the last-read time of a stored merged pull request", async () => {
+  const statePath = join(directory, "removed-github-token.json");
+  const run = mergeSetup({ path: trackedWorkStorePath(statePath) });
+  const pr = cairnPr(1);
+  run.link("a", [pr]);
+  run.states.set(pr, "merged");
+  await run.poll(0);
+  openedStores.splice(openedStores.indexOf(run.store), 1);
+  run.store.close();
+
+  const token = GITHUB_FINE_GRAINED_TOKEN_PREFIX + "Fixture".repeat(5);
+  let saved = JSON.stringify([{ owner: "trig-point", token, generation: randomUUID(), expiresAt: null, status: "readable" }]);
+  const vault = { ...vaultOf(() => Promise.resolve(saved)), write: (value: string) => { saved = value; return Promise.resolve(); } };
+  const github = new GitHubMergeReader({ access: () => Promise.resolve(READY), readyOwners: () => readReadyOwners(vault), refreshIntervalMs: REQUEST_TIMEOUT_MS });
+  const config = { sidecar: { linear: { connections: {} } } } as CairnConfig;
+  const started = await startTrackedWork({ config, statePath, quota: new LinearQuota(() => NOW), github, diagnostics: () => {}, afterOpen: () => {} });
+  try {
+    const route = createTrackedWorkDispositions(started.access, { now: () => NOW.getTime() })["tracked-work.summary.get"];
+    assert.equal(route.kind, "handler");
+    const source = async () => {
+      const sent: { type: string; summary?: string }[] = [];
+      const message = { type: "tracked-work.summary.get", requestId: "r1", version: "1", request: JSON.stringify({ directors: { scope: "all" }, project: null }) } as const;
+      await route.handle(message, { operatorAccess: TEST_OPERATOR_ACCESS, send: (reply: { type: string; summary?: string }) => sent.push(reply) } as Parameters<typeof route.handle>[1], 0);
+      const decoded = decodeTrackedWorkSummary(sent[0]?.summary ?? assert.fail(JSON.stringify(sent)));
+      return decoded.ok ? decoded.value.sources.github : assert.fail(decoded.detail);
+    };
+    assert.deepEqual(await source(), CONNECTED);
+    await vault.write("[]");
+    assert.deepEqual(await source(), { ...CONNECTED, lastReadAt: null });
+  } finally {
+    await started.stop();
+  }
+});
 
 void test("CAI-5528: membership is stale only once its accepted read is older than the poll interval plus one sweep tick", async () => {
   const store = openStore();

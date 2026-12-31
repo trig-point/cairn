@@ -736,18 +736,20 @@ void test("CAI-5426: a failed keel attempt keeps the last accepted keel and coun
 
 void test("missing credentials suppress last-read times even with stored coverage", () => {
   const rows = { ...evidence([member("CAI-1", "done")], [["CAI-1", []]]), keel: [row(keelScope, KEEL_SNAPSHOT)] };
-  const unavailable = <Role extends "project" | "membership">(stored: StoredObservation<Role>): StoredObservation<Role> =>
-    ({ ...stored, latest: { ...stored.latest, outcome: "failed", failure: "credential-unreadable", readAt: iso(1), sequence: 2 } });
+  const unavailable = <Role extends "project" | "membership">(stored: StoredObservation<Role>, failure: string): StoredObservation<Role> =>
+    ({ ...stored, latest: { ...stored.latest, outcome: "failed", failure, readAt: iso(1), sequence: 2 } });
   const input = { request: ALL, evaluatedAt: T0, policyFor: () => policy, neglectWindowMs: new Map(), claims: [] };
   const available = buildTrackedWorkPage({ ...input, items: [{ item: keeled, evidence: rows }], mergeReader: true }).sources;
   assert.deepEqual([available.linear.lastReadAt, available.github.lastReadAt], [iso(0), iso(0)]);
   for (const role of ["project", "membership"] as const) {
-    const withoutLinear = { ...rows, [role]: rows[role].map(unavailable) };
-    const missing = buildTrackedWorkPage({ ...input, items: [{ item: keeled, evidence: withoutLinear }], mergeReader: false }).sources;
-    assert.deepEqual(missing, {
-      linear: { state: "partial", oldestConfirmedAt: iso(0), lastReadAt: null, failedOrUnread: 1 },
-      github: { state: "connected", oldestConfirmedAt: iso(0), lastReadAt: null, failedOrUnread: 0 },
-    }, role);
+    for (const failure of ["credential-unreadable", "http-401", "connection-unknown"]) {
+      const withoutLinear = { ...rows, [role]: rows[role].map((stored) => unavailable(stored, failure)) };
+      const missing = buildTrackedWorkPage({ ...input, items: [{ item: keeled, evidence: withoutLinear }], mergeReader: false }).sources;
+      assert.deepEqual(missing, {
+        linear: { state: "partial", oldestConfirmedAt: iso(0), lastReadAt: null, failedOrUnread: 1 },
+        github: { state: "connected", oldestConfirmedAt: iso(0), lastReadAt: null, failedOrUnread: 0 },
+      }, `${role}: ${failure}`);
+    }
   }
 });
 

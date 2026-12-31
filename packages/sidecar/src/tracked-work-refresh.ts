@@ -2133,6 +2133,7 @@ export async function startTrackedWork(options: Readonly<{
       refreshInitiative: (initiativeId) => refresher?.refreshInitiative(initiativeId),
       cancelItem: (itemId) => refresher?.cancelItem(itemId),
       mergeReader: merges !== undefined,
+      ...merges === undefined ? {} : { hasGitHubOwner: () => merges.hasReadyOwner() },
       readPullNow: createReadPullNow({ github: merges, reviews: options.readReviewHistory, store: () => (open ? store : undefined),
         lifts: options.lifts, onReading: options.onPullReading, designDecision: options.pullDesignDecision,
         linkScopesToRead: (project) => refresher?.linkScopesToRead(project) ?? [], ticketReads: freshTicketReads,

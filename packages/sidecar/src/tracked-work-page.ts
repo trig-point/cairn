@@ -101,6 +101,7 @@ export type PageInput = Readonly<{
   linearUpdatesPaused?: readonly string[];
   /** True when a GitHub merge reader is running; Merge state leaves Not set up once any merge read is confirmed. */
   mergeReader?: boolean;
+  hasGitHubOwner?: boolean | undefined;
   /** Lane admission headroom; a known count above 0 splits each wave too big for it into parts. Absent means unknown. */
   freeLanes?: FreeLanes;
   /** Reads the store dropped as busy, by `requestKey`; each counts as a failed latest attempt in the source statuses only. */
@@ -390,7 +391,7 @@ function pageFrame(input: PageInput): Readonly<{ frame: Omit<TrackedWorkPage, "s
     frame: {
       request,
       readAt: new Date(evaluatedAt).toISOString(),
-      sources: input.mergeReader === false ? { ...sources, github: { ...sources.github, lastReadAt: null } } : sources,
+      sources: input.mergeReader === false || input.hasGitHubOwner === false ? { ...sources, github: { ...sources.github, lastReadAt: null } } : sources,
       tiers,
       rail: inScope.map((entry) => ({ ...railEntry(entry, input.fleet), ...readyWaitsCount(input.readyWaits?.get(entry.item.itemId)) })),
       selection: { kind: request.project === null ? "none" : "missing" },
