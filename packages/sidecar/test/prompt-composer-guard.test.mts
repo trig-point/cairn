@@ -28,7 +28,7 @@ const REMOTE_CAPABILITIES = ["pane.input", "agent.prompt", "pane.keys"] as const
 const hang = { timeout: TEST_HANG_CEILING_MILLISECONDS };
 
 type Settlement =
-  | Readonly<{ outcome: "ok"; submission?: "held" }>
+  | Readonly<{ outcome: "ok"; submission?: "held"; onDispatch?: (() => void) | undefined }>
   | Readonly<{ outcome: "refused"; code: string }>
   | Readonly<{ outcome: "unknown" }>;
 
@@ -39,6 +39,7 @@ function remotePort(settlement: Settlement, capabilities: readonly UplinkActionN
     authority: {
       dispatch: (_nodeId, _caller, action, payload) => {
         payloads.push(payload);
+        if (settlement.outcome === "ok") settlement.onDispatch?.();
         const settled = settlement.outcome === "ok"
           ? { requestId: "uplink-1", action, outcome: "ok" as const, cause: "reply", result: { accepted: true, submission: settlement.submission, transcriptMark: 41 } }
           : settlement.outcome === "refused"
@@ -158,8 +159,8 @@ const laneState = (name: string): AgentStateMessage => ({ type: "agent.state", a
   paneId: name, occurrenceId: `occurrence-${name}`, sessionId: `session-${name}`, parentAgentId: null, questionId: null,
   role: "lane", parentRef: { kind: "name", node: NODE_ID, value: "orch" }, state: "running" });
 
-function noticeReportPath(screen = "", questionOpen = false, online = true, getRoster: FeedConsumer["getRoster"] = () => [], pane?: Pane) {
-  const { remote, payloads } = remotePort({ outcome: "ok" });
+function noticeReportPath(screen = "", questionOpen = false, online = true, getRoster: FeedConsumer["getRoster"] = () => [], pane?: Pane, onDispatch?: () => void) {
+  const { remote, payloads } = remotePort({ outcome: "ok", onDispatch });
   const clock = pane?.clock ?? new SteppedClock();
   const leases = new LeaseRegistry({ ttlMs: 10_000, schedule: NO_EXPIRY_SCHEDULER });
   const logs: string[] = [];
@@ -183,7 +184,8 @@ function noticeReportPath(screen = "", questionOpen = false, online = true, getR
 
 void test("a notice is typed during the parent's turn and only a lane's report reaches the attempt callbacks, settled as written", async () => {
   const sender = laneState("lane");
-  const { reports, payloads, leases } = noticeReportPath("", false, true, () => [{ nodeId: laneNodeId, message: sender }]);
+  const { reports, payloads, leases, connect } = noticeReportPath("", false, true,
+    () => [{ nodeId: laneNodeId, message: sender }], undefined, () => { if (payloads.length === 2) connect({ targetGone: true }); });
   const events: unknown[] = [];
   const noticeReceipts: string[] = [];
   reports.onReportAttempts({ queued: report => events.push({ ...report, attemptId: typeof report.attemptId }),

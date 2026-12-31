@@ -9,7 +9,7 @@ import { announceStored, inboxHoldsTarget, DIRECTOR_MESSAGE_QUESTION_PREFIX, typ
 import { roleFaultAskId } from "./host-ask-id.ts";
 import type { FeedConsumer } from "./feed/index.ts";
 import { isCurrentLane, type DirectorDesignation } from "./operator-asks.ts";
-import { NOTICE_SENDER, type NoticeDelivery, type NoticeReceipts, type NoticeTarget, type QueuedReport, type ReportAttemptSource, type ReportInbox } from "./router/report-prompts.ts";
+import { NOTICE_SENDER, type NoticeDelivery, type NoticeReceipts, type NoticeTarget, type ReportAttemptSource, type ReportInbox } from "./router/report-prompts.ts";
 import type { RouterDispositionTable, RouterHandlerContext } from "./router/router.ts";
 import { toGroupable, type AgentRoleRef } from "./sender-identity.ts";
 import type { TerminalProtection, TerminalRecord } from "./terminal-record.ts";
@@ -293,7 +293,7 @@ function recordInbox(send: Send, message: NewAgentMessage, destination: AgentMes
 }
 
 type AgentMessageInbox = Readonly<{ kind: "director" | "orchestrator"; ref: AgentRoleRef }>;
-type InboxRouting = Omit<AgentMessageOptions, "messages">;
+type InboxRouting = Omit<AgentMessageOptions, "messages"> & { hosted?: boolean };
 
 const refOf = (agent: MessageAgent): AgentRoleRef | undefined =>
   stableAgentRef({ ...agent, nodeId: agent.node, cairnAgentIdStatus: "bound" });
@@ -331,23 +331,19 @@ function liveDestination(options: InboxRouting, agents: Row[], to: number): Agen
   return ref && { kind, ref };
 }
 
-/** Resolve automated notices with the same director-first role check as agent messages. */
-export function reportInbox(options: InboxRouting & { hosted?: boolean }): ReportInbox {
+export function reportInbox(options: InboxRouting): ReportInbox {
   const { feed, inbox, diagnostics } = options;
-  const resolve = ({ nodeId, sessionId, occurrenceId }: QueuedReport["target"]) => {
+  const resolve: ReportInbox["destination"] = ({ nodeId, sessionId, occurrenceId }) => {
     if (options.hosted === false) return "direct";
     const roster = feed.getRoster({ completedOnly: true });
     const matches = roster.flatMap((row, index) => row.nodeId === nodeId && row.message.sessionId === sessionId
       && (occurrenceId === undefined || row.message.occurrenceId === occurrenceId) ? [index] : []);
-    const [index] = matches;
-    if (index === undefined || matches.length !== 1) return undefined;
-    const agents = readRows(options, roster, diagnostics);
-    if (agents[index]?.hidden === true || mayBeDirector(options, agents, index)) return undefined;
-    return liveDestination(options, agents, index);
+    if (matches.length !== 1) return undefined;
+    const index = matches[0]!, agents = readRows(options, roster, diagnostics);
+    return agents[index]?.hidden || mayBeDirector(options, agents, index) ? undefined : liveDestination(options, agents, index);
   };
   const destination: ReportInbox["destination"] = target => {
-    try { return resolve(target); }
-    catch (error) { diagnostics(error); return undefined; }
+    try { return resolve(target); } catch (error) { diagnostics(error); return undefined; }
   };
   return {
     destination,
@@ -358,24 +354,22 @@ export function reportInbox(options: InboxRouting & { hosted?: boolean }): Repor
     report: (owner, { id, text, sendId, sender, senderNodeId, target }, attempts) => {
       const row = feed.getRoster({ completedOnly: true })
         .find(entry => entry.nodeId === sender?.nodeId && entry.message.occurrenceId === sender.occurrenceId);
-      const senderRef = row && stableAgentRef({ ...row.message, nodeId: row.nodeId });
       const name = row?.message.agentName ?? row?.message.name ?? "cairn-report";
-      const message = { id: inboxId("report", id), senderRef: senderRef ?? hostSender(senderNodeId),
-        text, question: false, written: JSON.stringify(owner.ref) };
-      const known = owner.kind === "director" ? inbox.findMessage(message.id, message.senderRef, text, false)
-        : inbox.hostInbox.receipt(message).kind === "committed" ? "same" : undefined;
+      const senderRef = (row && stableAgentRef({ ...row.message, nodeId: row.nodeId })) ?? hostSender(senderNodeId);
+      const message = { id: inboxId("report", id), senderRef, text, question: false, written: JSON.stringify(owner.ref) };
+      const legacy = inbox.findMessage(message.id, message.senderRef, text, false), receipt = inbox.hostInbox.receipt(message);
+      if (legacy === "same" || receipt.kind === "committed") return false;
+      if (legacy === "differs" || receipt.kind === "error") return "Report receipt unavailable or conflicting";
       const result = owner.kind === "director" ? inbox.postMessage({ ...message, sender: message.senderRef, name, machine: senderNodeId })
         : inbox.hostInbox.send({ ref: owner.ref }, message, { box: "lanes", priority: "normal", senderName: name, senderMachine: senderNodeId });
       if (result.kind === "error") return result.detail ?? "Inbox refused the report";
-      if (known !== "same" && inboxHoldsTarget(feed, owner.ref, target)) {
-        announceStored(attempts, { id: message.id, text, report: { sender, senderNodeId, target }, sendId });
-      }
+      if (attempts && inboxHoldsTarget(feed, owner.ref, target)) announceStored(attempts, { id: message.id, text, report: { sender, senderNodeId, target }, sendId });
       return undefined;
     },
   };
 }
 
-const inboxId = (scope: string, id: string): string => roleFaultAskId([scope, id]).replace(/^(........-....-).(...-)./u, (_match, prefix: string, middle: string) => `${prefix}5${middle}8`);
+const inboxId = (scope: string, id: string): string => roleFaultAskId([scope, id]).replace(/^(?<first>........-....-).(?<middle>...-)./u, "$<first>5$<middle>8");
 const hostSender = (node: string): AgentRoleRef => ({ kind: "cairn", node, value: NOTICE_SENDER });
 
 function postHostNotice(inbox: InboxRouting["inbox"], owner: AgentMessageInbox, sender: AgentRoleRef, id: string,
@@ -391,13 +385,15 @@ function settleInboxNotice(options: InboxRouting, owner: AgentMessageInbox, targ
   try {
     if (receipts?.wanted?.() !== false) {
       const id = (typeof delivery === "object" && "id" in delivery ? delivery.id : undefined) ?? randomUUID();
-      receipts?.beforeDispatch?.(id);
       const result = postHostNotice(options.inbox, owner, hostSender(target.nodeId), id, text, delivery);
       if (result.kind === "error") {
         options.diagnostics(result.detail);
         if (result.code === "inbox-full" || result.code === "unavailable") return undefined;
-      } else stored = true;
-      if (stored) receipts?.written();
+      } else {
+        try { receipts?.beforeDispatch?.(id); }
+        catch (error) { options.inbox.hostInbox.withdrawHostNotice(id); throw error; }
+        stored = true; receipts?.written();
+      }
     }
   } catch (error) { options.diagnostics(error); }
   receipts?.settled(stored ? "written" : "not-written");
@@ -405,14 +401,14 @@ function settleInboxNotice(options: InboxRouting, owner: AgentMessageInbox, targ
 }
 
 function routeHeldNotice(options: InboxRouting, target: MessageAgent, saved: { id: string; text: string }): HeldRoute {
+  if (options.hosted === false) return "direct";
   const request = { ...saved, id: inboxId("failure-notice", saved.id) };
   const sender = hostSender(target.node);
   if (target.inbox !== undefined) {
     const seen = options.inbox.hostInbox.hasHostNotice(request.id);
     if (seen.kind === "error") return "unreadable";
-    try {
-      if (seen.found || options.inbox.findMessage(request.id, sender, request.text, false) === "same") return "posted";
-    } catch (error) { options.diagnostics(error); return "unreadable"; }
+    try { if (seen.found || options.inbox.findMessage(request.id, sender, request.text, false) === "same") return "posted"; }
+    catch (error) { options.diagnostics(error); return "unreadable"; }
   }
   const destination = heldDestination(options, target);
   if (destination === undefined || destination === "direct") return destination ?? "wait";

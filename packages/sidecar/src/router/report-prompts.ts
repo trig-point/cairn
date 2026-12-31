@@ -80,7 +80,7 @@ export type ReportInbox = Readonly<{
   destination: (target: QueuedReport["target"]) => InboxRecipient | "direct" | undefined;
   notice: (target: NoticeTarget, text: string, receipts?: NoticeReceipts, delivery?: NoticeDelivery) => boolean | undefined;
   report: (owner: InboxRecipient, report: Pick<QueuedReport, "sender" | "senderNodeId" | "target" | "sendId"> &
-    { id: string; text: string }, attempts: ReportAttemptSource) => string | undefined;
+    { id: string; text: string }, attempts?: ReportAttemptSource) => string | false | undefined;
 }>;
 
 type ReportRecord = {
@@ -193,7 +193,7 @@ export class ReportPrompts {
   }
 
   public submit(message: SessionPromptMessage, context: RouterHandlerContext, receivedAt = this.now()): void {
-    this.enqueue(message, context, receivedAt, undefined);
+    this.enqueue(message, context, receivedAt, undefined, message.attachments === undefined ? undefined : "direct");
   }
 
   /** Returns whether the attempt was queued; a refusal has already been sent to the caller. */
@@ -229,11 +229,12 @@ export class ReportPrompts {
     }
     const deadline = receivedAt + REPORT_HOLD_MS;
     if (deadline <= now) { turnedAway(refusal(message.requestId, "no-lease", "Report wait expired"), sendId); return false; }
-    const targetOccurrence = this.occurrenceFor(message);
-    if (!notice && this.options.authority.controlReadiness(message.nodeId).leg === undefined && this.direct({ ...message, occurrenceId: targetOccurrence })) {
+    // Not every sender repeats a refused notice, so a notice waits for the link; a lane can retry its own report.
+    if (!notice && this.options.authority.controlReadiness(message.nodeId).leg === undefined) {
       turnedAway(refusal(message.requestId, "machine-not-connected", "Report target is offline"), sendId);
       return false;
     }
+    const targetOccurrence = this.occurrenceFor(message);
     if (this.options.feed.rosterGenerationFor(message.nodeId) !== undefined && targetOccurrence === undefined) {
       turnedAway(this.targetChanged(message, notice), sendId);
       return false;
@@ -258,62 +259,59 @@ export class ReportPrompts {
     this.bytes += bytes;
     this.tellQueued(attempt);
     const target = { nodeId: message.nodeId, sessionId: message.sessionId, occurrenceId: targetOccurrence };
-    if (this.direct(target)) this.announceQueued(attempt, target);
+    if (delivery === "direct" || this.direct(target)) this.announceQueued(attempt, target);
     this.wake();
     return true;
   }
 
   private announceQueued(attempt: ReportAttempt, target: QueuedReport["target"]): void {
-    if (!attempt.announced && attempt.context.laneNodeId !== NOTICE_SENDER) {
-      attempt.announced = true;
-      const { sender, record, message } = attempt;
-      const headline = sender !== undefined && readCompletionReport(message.prompt) !== undefined
-        ? completionHeadline(message.prompt.split("\n").slice(1).find(line => line.trim())) : undefined;
-      this.attempts.announce(listener => listener.queued({ attemptId: record.id, sendId: record.sendId, senderNodeId: attempt.context.laneNodeId!,
-        sender, target, completionHeadline: headline }));
-    }
+    if (attempt.announced || attempt.context.laneNodeId === NOTICE_SENDER) return;
+    attempt.announced = true;
+    const { sender, record, message, context } = attempt;
+    const completion = sender && readCompletionReport(message.prompt);
+    this.attempts.announce(listener => listener.queued({ attemptId: record.id, sendId: record.sendId, senderNodeId: context.laneNodeId!,
+      sender, target, completionHeadline: completion && completionHeadline(message.prompt.split("\n").slice(1).find(line => line.trim())) }));
   }
 
   private direct(target: QueuedReport["target"]): boolean {
-    const inbox = this.options.inbox?.();
-    return inbox === undefined || inbox.destination(target) === "direct";
+    return !this.options.inbox || this.options.inbox().destination(target) === "direct";
   }
 
   private routeInbox(key: string, attempt: ReportAttempt, target: QueuedReport["target"]): boolean {
     const { message, context, record, notice, delivery } = attempt;
     const inbox = this.options.inbox?.();
-    if (inbox === undefined || delivery === "direct" || attempt.started) return false;
+    if (!inbox || delivery === "direct" || attempt.started) return false;
     if (context.laneNodeId === NOTICE_SENDER) {
       const result = target.occurrenceId === undefined ? undefined : inbox.notice({ ...target, occurrenceId: target.occurrenceId }, message.prompt, notice, delivery);
       if (result === false) return false;
       if (result === true) this.finish(key, attempt, undefined, false);
-      else attempt.cancelReread ??= this.timer(() => { delete attempt.cancelReread; this.wake(); }, OCCUPIED_LINE_RETRY_MS);
+      else attempt.cancelReread = this.timer(() => { delete attempt.cancelReread; this.wake(); }, OCCUPIED_LINE_RETRY_MS);
+      this.wake();
       return true;
     }
-    const owner = inbox.destination(target);
+    const owner = target.occurrenceId === undefined ? undefined : inbox.destination(target);
     if (owner === "direct") return false;
     if (owner === undefined) return true;
-    const suffix = laneSenderSuffix(context.laneNodeId!);
-    const text = message.prompt.endsWith(suffix) ? message.prompt.slice(0, -suffix.length) : message.prompt;
-    let failure: string | undefined;
+    const suffix = laneSenderSuffix(context.laneNodeId!), text = message.prompt.endsWith(suffix) ? message.prompt.slice(0, -suffix.length) : message.prompt;
+    let failure: string | false | undefined;
     try {
       failure = inbox.report(owner, { id: record.lookupKey, text, sendId: record.sendId, sender: attempt.sender ?? this.senderOf(context.laneNodeId!, text),
-        senderNodeId: context.laneNodeId!, target }, this.attempts);
+        senderNodeId: context.laneNodeId!, target }, attempt.announced ? undefined : this.attempts);
     } catch (error) { this.options.diagnostics(error); failure = "Report inbox unavailable"; }
     const { requestId, sessionId, epoch } = message;
-    if (failure !== undefined) this.complete(key, attempt, refusal(requestId, "operator-session-required", failure));
+    if (typeof failure === "string") this.complete(key, attempt, refusal(requestId, "operator-session-required", failure));
     else {
-      record.status = "written";
+      record.status = "written"; attempt.writtenAt = this.now();
+      if (failure !== false && attempt.announced && target.occurrenceId !== undefined)
+        this.attempts.announce(listener => listener.written?.(record.id, target.occurrenceId!));
       this.logAttempt("report delivered", attempt);
-      this.finish(key, attempt);
-      context.send({ type: "prompt.delivered", requestId, sessionId, epoch });
+      this.complete(key, attempt, { type: "prompt.delivered", requestId, sessionId, epoch });
     }
     return true;
   }
 
   /** Sends a sidecar-written notice through the receipt-only report path. */
   public submitNotice(target: NoticeTarget, text: string, receipts?: NoticeReceipts, delivery?: NoticeDelivery): void {
-    if (this.closed) { receipts?.settled("not-written"); return; }
     const { nodeId, sessionId, occurrenceId } = target;
     const context: RouterHandlerContext = {
       ownerId: NOTICE_SENDER, laneNodeId: NOTICE_SENDER, laneAskOwner: NOTICE_SENDER, revoked: new AbortController().signal,
@@ -420,7 +418,7 @@ export class ReportPrompts {
     queueMicrotask(() => {
       this.wakePending = false;
       for (const [key, queue] of this.queues) {
-        const attempts = [...queue];
+        const attempts = [...queue].filter(attempt => attempt.epoch !== undefined || attempt.context.laneNodeId !== NOTICE_SENDER || !attempt.cancelReread);
         // A held report keeps its place before later reports, but a notice does not wait for the input line.
         const next = attempts.find(({ epoch }) => epoch !== undefined)
           ?? (attempts[0]?.held === undefined ? undefined : attempts.find(({ context }) => context.laneNodeId === NOTICE_SENDER)) ?? attempts[0];
@@ -436,12 +434,12 @@ export class ReportPrompts {
     const targetKnown = this.options.authority.controlReadiness(nodeId).acknowledgedFence !== undefined
       && this.options.feed.rosterGenerationFor(nodeId) !== undefined;
     const occurrenceId = this.occurrenceFor(attempt.message);
-    if (targetKnown && occurrenceId === undefined) {
-      this.complete(key, attempt, this.targetChanged(attempt.message, attempt.context.laneNodeId === NOTICE_SENDER));
+    const target = { nodeId, sessionId, occurrenceId };
+    if ((!targetKnown || occurrenceId !== undefined) && this.routeInbox(key, attempt, target)) return;
+    if (attempt.held !== undefined) {
+      if (targetKnown && occurrenceId === undefined) this.complete(key, attempt, this.targetChanged(attempt.message, false));
       return;
     }
-    const target = { nodeId, sessionId, occurrenceId };
-    if (this.routeInbox(key, attempt, target) || attempt.held !== undefined) return;
     this.announceQueued(attempt, target);
     const holder = this.options.authority.holderOf(nodeId, sessionId);
     if (attempt.epoch !== undefined && (holder?.ownerId !== attempt.record.id || holder.epoch !== attempt.epoch)) {
@@ -450,7 +448,11 @@ export class ReportPrompts {
     }
     const operatorView = holder !== undefined && attempt.epoch === undefined && this.options.holdsOperatorView?.(holder.ownerId) === true;
     if (attempt.started || (holder !== undefined && attempt.epoch === undefined && !operatorView)) return;
-    if (!targetKnown || occurrenceId === undefined) return;
+    if (!targetKnown) return;
+    if (occurrenceId === undefined) {
+      this.complete(key, attempt, this.targetChanged(attempt.message, attempt.context.laneNodeId === NOTICE_SENDER));
+      return;
+    }
     if (attempt.epoch === undefined) {
       this.claimForReport(key, attempt, operatorView);
       return;

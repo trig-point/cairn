@@ -144,8 +144,8 @@ const inboxSchema = `
       ) STRICT, WITHOUT ROWID;
       CREATE INDEX IF NOT EXISTS inbox_notices_subject ON inbox_notices (subject);
   `;
-export const PENDING_RESET_NOTICE_SQL = `unread = 1 AND json_extract(record, '$.body.kind') = 'message'
-  AND json_extract(record, '$.sender.kind') = 'cairn' AND json_extract(record, '$.sender.value') = ?`;
+export const PENDING_RESET_NOTICE_SQL = `unread = 1 AND (json_extract(record, '$.hostNotice') = 1 OR (
+  json_extract(record, '$.body.kind') = 'message' AND json_extract(record, '$.sender.kind') = 'cairn' AND json_extract(record, '$.sender.value') = ?))`;
 
 const directorTables = ["entries", "host_notices", "snapshots", "aliases"];
 const hostInboxTables = ["inbox_entries", "inbox_receipts", "inbox_notices", "sqlite_sequence"];
@@ -599,7 +599,7 @@ export function readInboxNoticeSnapshot(live: DatabaseSync) {
   const checked = live.prepare("PRAGMA quick_check").all();
   if (checked.length !== 1 || checked[0]?.quick_check !== "ok") throw new Error("The live inbox failed its integrity check");
   const turns = hasHostInboxTables(live) ? readTurnNotices(live) : { notices: [], pending: new Map<string, PendingNotice>() };
-  const resets = live.prepare(`SELECT id, director, crew, ask_key, record FROM entries WHERE (${PENDING_RESET_NOTICE_SQL}) OR json_extract(record, '$.hostNotice') = 1 ORDER BY sequence`)
+  const resets = live.prepare(`SELECT id, director, crew, ask_key, record FROM entries WHERE ${PENDING_RESET_NOTICE_SQL} ORDER BY sequence`)
     .all(DIRECTOR_RESET_NOTICE_SENDER);
   for (const { record } of resets) entrySchema.parse(JSON.parse(String(record)));
   const resetKeys = live.prepare("SELECT key FROM host_notices").all();
@@ -674,7 +674,7 @@ export function mergeRestoredInboxNotices(staged: DatabaseSync, live: InboxNotic
   const current = groupRestoredNotices(live, liveKey);
   normalizeSavedNotices(staged, saved);
   const insert = staged.prepare(`INSERT INTO inbox_entries (id, recipient, box, priority, record, posted_at, read_at, wake_problem)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?)`);
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING`);
   const replace = staged.prepare(`UPDATE inbox_entries SET id = ?, recipient = ?, box = ?, priority = ?, record = ?,
     posted_at = ?, read_at = ?, wake_problem = ? WHERE id = ?`);
   const queueOrder = ({ state }: NoticeGroup) => state.kind === "pending" ? state.entry.seq : 0;
@@ -701,6 +701,11 @@ export function mergeRestoredInboxNotices(staged: DatabaseSync, live: InboxNotic
       }
     }
   }
+  staged.exec(`DELETE FROM inbox_entries WHERE acked_at IS NULL AND json_extract(record, '$.source') = 'host'
+    AND NOT EXISTS (SELECT 1 FROM inbox_notices WHERE entry_id = inbox_entries.id);
+    DELETE FROM entries WHERE unread = 1 AND json_extract(record, '$.hostNotice') = 1`);
+  for (const { entry, recipient } of live.pending.values()) if (entry.noticeKind === entry.id)
+    insert.run(entry.id, liveKey(recipient), entry.box, priorityOf(entry.priority), storedRecord(entry), entry.postedAt, entry.readAt, entry.wakeProblem);
   mergeRestoredResetNotices(staged, live, liveKey);
 }
 
@@ -748,7 +753,8 @@ function writeNotice(db: DatabaseSync, owner: HostInboxOwner, keys: DirectorKeys
     return inboxRefusal("invalid", "Invalid turn notice identity");
   }
   const next = noticeKeyFor(db, keys[0], notice);
-  const found = db.prepare("SELECT * FROM inbox_notices WHERE recipient = ? AND subject = ? AND kind = ?")
+  if (append && db.prepare("SELECT 1 FROM inbox_entries WHERE id = ?").get(append.id)) return { kind: "replayed" };
+  const found = append ? undefined : db.prepare("SELECT * FROM inbox_notices WHERE recipient = ? AND subject = ? AND kind = ?")
     .get(next.recipient, next.subject, next.kind);
   const previous = found === undefined ? undefined : noticeState(found);
   const order = previous === undefined ? 1 : compareCompletion(next.completion, previous.completion);
@@ -768,7 +774,7 @@ function writeNotice(db: DatabaseSync, owner: HostInboxOwner, keys: DirectorKeys
   const record = storedRecord(parsed.data);
   if (!hasSpace(db, JSON.stringify(keys), parsed.data.box, record, replacing)) return inboxFull;
   writeInboxEntry(db, keys[0], parsed.data, record, replacing);
-  saveNoticeState(db, { ...next, entryId: parsed.data.id });
+  if (!append) saveNoticeState(db, { ...next, entryId: parsed.data.id });
   return { kind: "stored", id: parsed.data.id };
 }
 
@@ -868,9 +874,9 @@ export function hostInboxStorage(store: () => DatabaseSync, onError: (error: unk
       found: db.prepare("SELECT 1 FROM inbox_entries WHERE id = ? AND json_extract(record, '$.source') = 'host'").get(id) !== undefined,
     })),
     withdrawHostNotice: (id: string) => transaction(db => {
-      const at = now().toISOString();
-      db.prepare("UPDATE inbox_entries SET acked_at = ? WHERE id = ? AND acked_at IS NULL AND json_extract(record, '$.source') = 'host'").run(at, id);
-      db.prepare("UPDATE entries SET record = json_set(record, '$.acknowledgedAt', ?) WHERE id = ? AND unread = 1 AND json_extract(record, '$.hostNotice') = 1").run(at, id);
+      db.prepare("DELETE FROM inbox_entries WHERE id = ? AND acked_at IS NULL AND json_extract(record, '$.source') = 'host'").run(id);
+      db.prepare("DELETE FROM entries WHERE id = ? AND unread = 1 AND json_extract(record, '$.hostNotice') = 1").run(id);
+      db.prepare("DELETE FROM inbox_notices WHERE kind = ? AND entry_id = ? AND NOT EXISTS (SELECT 1 FROM inbox_entries WHERE id = ?)").run(id, id, id);
       return { kind: "withdrawn" } as const;
     }),
     upsertNotice: (owner: HostInboxOwner, notice: HostInboxNoticeKey & { text: string }): NoticeResult =>
@@ -965,7 +971,6 @@ function updateEntry(db: DatabaseSync, operation: Extract<Operation, { action: "
   return entryResult(entry);
 }
 
-/** Whether the listed target owns the inbox that stored the report. */
 export function inboxHoldsTarget(feed: Pick<FeedConsumer, "getRoster">, recipient: AgentRoleRef,
   { nodeId, sessionId, occurrenceId }: QueuedReport["target"]): boolean {
   const rows = feed.getRoster({ completedOnly: true })

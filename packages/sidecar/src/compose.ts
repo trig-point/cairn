@@ -2271,8 +2271,8 @@ async function composeStartedSidecar(
     savedRole: (ref: AgentRoleRef) => senderIdentity.roleForRef(ref, { explicitOnly: true }),
     // Built at each call: the terminal protection is composed further down.
     hidden: (nodeId: string, paneId: string, agentId: string) => hiddenPanes(terminalRecord, paneProtection)(nodeId, paneId, agentId) };
-  const messageRouting = { ...messageFleet, inbox, diagnostics, inboxAttempts };
-  const noticesInbox = reportInbox({ ...messageRouting, hosted: configuredUplink !== undefined });
+  const messageRouting = { ...messageFleet, inbox, diagnostics, inboxAttempts, hosted: configuredUplink !== undefined };
+  const noticesInbox = reportInbox(messageRouting);
   const agentMessageMachines = messageFleet.machines;
   const agentMessages = openAgentMessages(`${statePath}.agent-messages.sqlite`, {
     routeHeld: message => routeHeldMessage(messageRouting, message),

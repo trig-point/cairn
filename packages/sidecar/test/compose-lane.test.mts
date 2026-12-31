@@ -1391,9 +1391,8 @@ function doneReportOf(identity: CompletingIdentity): string {
 const doneReport = doneReportOf(defaultIdentity);
 
 function setReportParentRole(world: World, role: "lane" | "orchestrator"): void {
-  const identities = new SenderIdentityStore({ path: `${world.config.sidecar.fleet!.statePath}.sender-identity.sqlite` });
-  try { identities.setRole({ kind: "session", node: LANE_NODE_ID, value: JSON.stringify(["claude", SESSION_ID]) }, role); }
-  finally { identities.close(); }
+  const store = new SenderIdentityStore({ path: `${world.config.sidecar.fleet!.statePath}.sender-identity.sqlite` });
+  try { store.setRole({ kind: "session", node: LANE_NODE_ID, value: JSON.stringify(["claude", SESSION_ID]) }, role); } finally { store.close(); }
 }
 
 async function autoCloseWorld(context: TestContext, options: NonNullable<Parameters<typeof startWorld>[2]> = {},
@@ -1550,31 +1549,36 @@ void test("a DONE sent as a message holds off the no-report notice and closes it
 });
 
 void test("a stored cairn-report closes a one-shot lane without a missing-report notice", async (context) => {
-  const rig = await autoCloseWorld(context, { reportParentRole: "orchestrator" });
+  const rig = await autoCloseWorld(context), holder = await openLane(rig.world, undefined, OTHER_SECRET);
+  holder.socket.send(JSON.stringify({ type: "lease.claim", requestId: "hold-done", ...reportTarget }));
+  await waitFor(() => replyTo(holder.messages, "hold-done", "lease.granted") !== undefined, "the parent lease is held");
   laneReport(rig.lane, rig.identity.sendId, doneReportOf(rig.identity), rig.identity.reportRequest);
-  await waitFor(() => replyTo(rig.lane.messages, rig.identity.reportRequest, "prompt.delivered") !== undefined
-    || replyTo(rig.lane.messages, rig.identity.reportRequest, "error") !== undefined, "the host answers the report");
-  assert.equal(replyTo(rig.lane.messages, rig.identity.reportRequest, "error") ?? replyTo(rig.lane.messages, rig.identity.reportRequest, "prompt.pending"), undefined);
-  assert.equal((await reportStatus(rig.lane, rig.identity.sendId))?.status, "written");
-  assert.equal(rig.world.actionRequests.some(request => request.action === "agent.prompt"), false);
+  await waitFor(() => rig.diagnostics.some(line => line.includes("report arrived")), "the DONE queues behind the lease");
+  setReportParentRole(rig.world, "orchestrator");
   await rig.finish();
-  assert.ok(rig.timer.timeoutDelays().includes(30_000), rig.diagnostics.join("\n"));
+  await waitFor(() => replyTo(rig.lane.messages, rig.identity.reportRequest, "prompt.delivered") !== undefined, "the host stores the report"); holder.socket.close();
+  assert.deepEqual([(await reportStatus(rig.lane, rig.identity.sendId))?.status, rig.world.actionRequests.some(request => request.action === "agent.prompt"),
+    rig.timer.timeoutDelays().includes(30_000), replyTo(rig.lane.messages, rig.identity.reportRequest, "error") ?? replyTo(rig.lane.messages, rig.identity.reportRequest, "prompt.pending")],
+  ["written", false, true, undefined]);
   rig.advance(30_000);
   await waitFor(() => rig.closes().length === 1, "the stored DONE closes the lane");
   const db = new DatabaseSync(rig.world.config.sidecar.fleet!.statePath + DIRECTOR_INBOX_SUFFIX);
   try {
     const entries = () => db.prepare("SELECT box, json_extract(record, '$.text') AS text FROM inbox_entries ORDER BY seq").all();
-    db.exec("CREATE TRIGGER hold_notice BEFORE INSERT ON inbox_entries BEGIN SELECT raise(ABORT, 'hold notice'); END");
+    db.exec("CREATE TRIGGER hold_notice BEFORE INSERT ON inbox_entries WHEN json_extract(NEW.record, '$.source') = 'host' BEGIN SELECT raise(ABORT, 'hold notice'); END");
     await rig.depart();
     await waitFor(() => rig.diagnostics.some(line => line.includes("hold notice")), "the inbox write was refused");
-    assert.equal(entries().length, 1);
-    db.exec("DROP TRIGGER hold_notice");
+    laneReport(rig.lane, rig.identity.laterSendId, "Follow-up", "behind-notice");
+    assert.equal((await reportStatus(rig.lane, rig.identity.laterSendId)).status, "written", "the report passes the deferred notice");
     const retry = Math.min(...rig.timer.timeoutDelays());
-    assert.ok(retry < 30_000, "the refused notice is queued for retry");
-    rig.advance(retry);
-    await waitFor(() => entries().length >= 2, "the reopen notice reaches the inbox");
-    assert.deepEqual(entries().map(row => [row.box, String(row.text).includes("lane reopen")]), [["lanes", false], ["lanes", true]]);
+    assert.equal(entries().length, 2); assert.ok(retry < 30_000);
+    db.exec("DROP TRIGGER hold_notice"); rig.advance(retry);
+    await waitFor(() => entries().length >= 3, "the reopen notice reaches the inbox");
+    assert.deepEqual(entries().map(row => [row.box, String(row.text).includes("lane reopen")]), [["lanes", false], ["lanes", false], ["lanes", true]]);
     assert.match(String(entries()[0]?.text), /Implemented close timing/u);
+    rig.lane.socket.send(JSON.stringify({ ...reportTarget, type: "session.prompt", requestId: "image-report", epoch: 1, takeover: true, prompt: "Image", attachments: [{ data: "iVBORw0KGgo=" }] }));
+    await waitFor(() => (["error", "prompt.delivered"] as const).some(type => replyTo(rig.lane.messages, "image-report", type) !== undefined), "the attachment route answers");
+    assert.equal(entries().length, 3);
   } finally { db.close(); }
 });
 
@@ -2121,8 +2125,7 @@ void test("a disconnected DONE report stays unconfirmed and leaves the lane open
   try {
     const notices = () => db.prepare("SELECT json_extract(record, '$.text') AS text FROM inbox_entries WHERE box = 'lanes'").all();
     await waitFor(() => notices().length === 2, "the parent gets both notices in Lanes");
-    assert.match(JSON.stringify(notices()), /delivery is unconfirmed.*00005925/u);
-    assert.match(JSON.stringify(notices()), /stays open: its report was not confirmed/u);
+    for (const text of [/delivery is unconfirmed.*00005925/u, /stays open: its report was not confirmed/u]) assert.match(JSON.stringify(notices()), text);
   } finally { db.close(); }
   endCompletingTurn(rig.world);
   rig.advance(30_000);
