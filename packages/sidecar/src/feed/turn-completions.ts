@@ -155,28 +155,10 @@ export class TurnCompletions {
     if (sequenceEvidence) machine.sequenceMode = true;
     this.updateMode(nodeId, machine, rows, sequenceEvidence);
     const listMax = rows.reduce<number | undefined>((max, row) => maxSeq(max, maxSeq(row.stateSeq, row.completionSeq)), context.highestSeq);
-    const priorGeneration = machine.completionGeneration;
-    if (live) this.checkRestored(machine, rows, listMax);
-    if (machine.completionGeneration === priorGeneration && rows.some(row => {
-      const agent = machine.agents.get(row.key);
-      return agent?.restored === false && agent.completionSeq !== undefined
-        && row.completionSeq !== undefined && row.completionSeq < agent.completionSeq;
-    })) {
-      advanceCompletionGeneration(machine);
-      machine.highWater = undefined;
-    }
-    const completed = new Set<string>();
-    const recovered = new Set<string>();
-    const identities = new Map<string, TurnCompletionIdentity>();
+    this.checkResets(machine, rows, listMax, live);
     // Restored sequence rows wait for sequence evidence and a listener that can receive their finish.
     const compareRestored = live && (sequenceEvidence || machine.loaded?.mode !== "sequence");
-    for (const row of rows) {
-      const finish = this.applyRow(machine, row, compareRestored);
-      if (finish !== undefined) completed.add(row.key);
-      if (finish === "recovered") recovered.add(row.key);
-      const identity = machine.agents.get(row.key)?.completionIdentity;
-      if (identity !== undefined) identities.set(row.key, identity);
-    }
+    const completions = this.applyRows(machine, rows, compareRestored);
     // Herdr may list nothing just after it starts, so an empty list leaves restored rows for a later list or their age limit.
     if (complete) prune(machine, listed, live && rows.length > 0);
     machine.highWater = maxSeq(machine.highWater, listMax);
@@ -184,6 +166,20 @@ export class TurnCompletions {
     if (this.store !== undefined) {
       machine.lastSeenMs = this.store.nowMs();
       if (live) this.commit(nodeId, machine);
+    }
+    return completions;
+  }
+
+  private applyRows(machine: MachineTurns, rows: readonly TurnRow[], compareRestored: boolean): ListedCompletions {
+    const completed = new Set<string>();
+    const recovered = new Set<string>();
+    const identities = new Map<string, TurnCompletionIdentity>();
+    for (const row of rows) {
+      const finish = this.applyRow(machine, row, compareRestored);
+      if (finish !== undefined) completed.add(row.key);
+      if (finish === "recovered") recovered.add(row.key);
+      const identity = machine.agents.get(row.key)?.completionIdentity;
+      if (identity !== undefined) identities.set(row.key, identity);
     }
     return { completed, recovered, identities };
   }
@@ -226,14 +222,7 @@ export class TurnCompletions {
     } else if (machine.sequenceMode ? sequenceFinished(agent, row) : fallbackFinished(agent, row)) {
       finish = "live";
     }
-    if (finish !== undefined) {
-      const sequence = machine.sequenceMode ? row.completionSeq : row.stateSeq;
-      if (sequence !== undefined) {
-        const previous = agent.completionIdentity;
-        if (previous?.generation === machine.completionGeneration && sequence <= previous.sequence) advanceCompletionGeneration(machine);
-        agent.completionIdentity = { generation: machine.completionGeneration, sequence };
-      }
-    }
+    if (finish !== undefined) recordCompletion(machine, agent, machine.sequenceMode ? row.completionSeq : row.stateSeq);
     if (gainedSession || !samePersisted(before, persisted(agent))) machine.dirty.add(row.key);
     return finish;
   }
@@ -273,6 +262,20 @@ export class TurnCompletions {
     if (compared) return;
     machine.mode = "unknown";
     machine.rewrite = true;
+  }
+
+  private checkResets(machine: MachineTurns, rows: readonly TurnRow[], listMax: number | undefined, live: boolean): void {
+    const priorGeneration = machine.completionGeneration;
+    if (live) this.checkRestored(machine, rows, listMax);
+    if (machine.completionGeneration !== priorGeneration) return;
+    const reset = rows.some(row => {
+      const agent = machine.agents.get(row.key);
+      return agent?.restored === false && agent.completionSeq !== undefined
+        && row.completionSeq !== undefined && row.completionSeq < agent.completionSeq;
+    });
+    if (!reset) return;
+    advanceCompletionGeneration(machine);
+    machine.highWater = undefined;
   }
 
   /** The whole-list restart scan, run before deciding any restored row. */
@@ -392,6 +395,13 @@ function liveAgent(row: TurnRow, completionIdentity: TurnCompletionIdentity | un
 function advanceCompletionGeneration(machine: MachineTurns): void {
   machine.completionGeneration += 1;
   machine.machineDirty = true;
+}
+
+function recordCompletion(machine: MachineTurns, agent: AgentTurns, sequence: number | undefined): void {
+  if (sequence === undefined) return;
+  const previous = agent.completionIdentity;
+  if (previous?.generation === machine.completionGeneration && sequence <= previous.sequence) advanceCompletionGeneration(machine);
+  agent.completionIdentity = { generation: machine.completionGeneration, sequence };
 }
 
 /** A restored row finishes only on a value above both its stored value and the loaded high-water; a missing value keeps the stored value. */
