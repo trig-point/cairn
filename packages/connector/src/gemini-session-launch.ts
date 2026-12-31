@@ -127,7 +127,7 @@ function currentLaunchStartupRows(rows: readonly string[]): readonly string[] {
 export function hasGeminiStartupFooter(screen: string): boolean {
   const rows = stripVTControlCharacters(screen).replace(/\r\n?/gu, "\n").split("\n");
   const { kind } = classifyAgyFooter(rows);
-  return kind === "idle" || kind === "model-only" || kind === "turn-cancel" || kind === "turn-queued";
+  return kind === "idle" || kind === "turn-cancel" || kind === "turn-queued";
 }
 
 function collectWarningBlock(rows: readonly string[], startIndex: number): Readonly<{ text: string; nextIndex: number }> {

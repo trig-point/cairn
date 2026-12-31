@@ -48,7 +48,6 @@ export const GEMINI_TURN_FOOTER = new RegExp("^(?:esc to cancel|" + QUEUED_MESSA
 export const MAX_GEMINI_TASK_ROWS = 8;
 export const GEMINI_TASK_ROW = /^● \[\d{2}:\d{2}:\d{2}\] (?=\S)/u;
 const QUEUED_ROW = /^▸\s/u;
-
 export function geminiActivity(rows: readonly string[], upperRuleIndex: number) {
   let hasQueuedRow = false;
   const last = rows.slice(0, upperRuleIndex).findLast((row) => {
@@ -63,7 +62,6 @@ export function geminiActivity(rows: readonly string[], upperRuleIndex: number) 
 export function isGeminiTurnFooter(footer: string): boolean {
   return GEMINI_TURN_FOOTER.test(footer);
 }
-
 export function classifyAgyFooter(rows: readonly string[]): AgyFooter {
   const nonempty = rows.filter(row => row.trim() !== "");
   const footer = nonempty.at(-1)?.trim();
@@ -102,7 +100,7 @@ function parseTaskRow(row: string): AgyTaskRow {
 function parseTaskStrip(taskRows: readonly string[], footerRows: readonly string[], hasStripRule: boolean, validBorders: boolean): AgyTaskStrip {
   const footer = footerRows.at(-1)?.trim() ?? "";
   const count = /(?:^| · )(\d+) task(?:s|\(s\))?(?: · |$)/u.exec(footer);
-  const footerClipped = /(?:…|(?<![./])\.{3}| · \d+ ta(?:s(?:k(?:\((?:s)?)?)?)?)$/u.test(footer);
+  const footerClipped = /(?:…|(?<![./])\.{3})$/u.test(footer) || (count === null && / · \d+ (?:ta|tas|task\(|task\(s)$/u.test(footer));
   const declaredCount = count === null ? undefined : Number(count[1]);
   const invalid = !validBorders || (!hasStripRule && taskRows.length > 0) || (!footerClipped && taskRows.some(row => !GEMINI_TASK_ROW.test(row.trim())));
   const rows = footerClipped || invalid ? [] : taskRows.map(parseTaskRow);
@@ -231,7 +229,7 @@ export function parseAgyScreen(screen: string): AgyScreen {
   }
   const tail = lines.slice(-MAX_ACTIVE_LINES_WITHOUT_COMPOSER);
   const lastMenu = tail.findLastIndex(row => hasMenu([row]));
-  const activeStart = lastMenu < 0 ? 0 : tail.slice(0, lastMenu).findLastIndex(row => row.trim() === "") + 1;
+  const activeStart = lastMenu < 0 ? 0 : tail.slice(0, lastMenu).findLastIndex(row => RULE_PATTERN.test(row)) + 1;
   if (raw.slice(-tail.length).slice(activeStart).some(row => styledCharacters(row) === undefined)) {
     return { kind: "unclear", reason: "malformed-ansi" };
   }
@@ -264,19 +262,21 @@ function fitsHiddenPrefix(safe: string, compactPrefix: string, draft: Extract<Ag
   const width = boxWidth - 2;
   const start = [...safe.matchAll(/\S/gu)][[...compactPrefix].length]?.index;
   if (start === undefined || width <= 0) return false;
-  const visibleEnds = new Set<number>();
+  const visibleEnds: number[] = [];
   let visibleEnd = 0;
-  for (const row of draft.visibleRows) visibleEnds.add(visibleEnd += row.replace(/\s+/gu, "").length);
+  for (const row of draft.visibleRows) visibleEnds.push(visibleEnd += row.replace(/\s+/gu, "").length);
   let logicalEnd = 0;
+  let previousEnd = -1;
   for (const row of safe.slice(start).split("\n").slice(0, -1)) {
     logicalEnd += row.replace(/\s+/gu, "").length;
-    if (!visibleEnds.has(logicalEnd)) return false;
+    previousEnd = visibleEnds.indexOf(logicalEnd, previousEnd + 1);
+    if (previousEnd < 0) return false;
   }
   const prefix = safe.slice(0, start).replace(/[^\S\n]*$/u, "").replace(/\n$/u, "").split("\n");
   const visibleBlanks = draft.visibleRows.findIndex(row => row.trim() !== "");
   for (let offset = 0; offset < visibleBlanks && prefix.at(-1)?.trim() === ""; offset += 1) prefix.pop();
   const wrapped = prefix.reduce((total, row) => total + wrappedRows(row, width), 0);
-  const minimum = prefix.reduce((total, row) => total + Math.max(1, Math.ceil([...row].length / width)), 0);
+  const minimum = prefix.reduce((total, row) => total + Math.max(1, Math.ceil([...row.trimEnd()].length / width)), 0);
   return draft.hiddenAbove >= minimum && draft.hiddenAbove <= wrapped;
 }
 
