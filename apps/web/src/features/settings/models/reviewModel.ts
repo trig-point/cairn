@@ -1,5 +1,5 @@
 import {
-  reviewModelSettingsSchema, type ReviewModelProvider, type ReviewModelSettings,
+  defaultReviewModelSettings, type reviewModelSettingsSchema, type ReviewModelProvider, type ReviewModelSettings,
 } from "@cairn/contract";
 import type { MachineFeed } from "../../../shared/fleet/model.ts";
 import { isModelNotOffered, providerEffortChoices, providerModelChoices } from "./model.ts";
@@ -17,19 +17,31 @@ export const REVIEW_PROVIDER_LABELS: Readonly<Record<ReviewModelProvider, string
   codex: "Codex", claude: "Claude", gemini: "Gemini", muse: "Muse", gateway: "Gateway" };
 const GATEWAY_EFFORTS = ["default", "none", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 
-function findFloorIssue(document: ReviewModelSettings, list?: ReviewListKey) {
-  const parsed = reviewModelSettingsSchema.safeParse(document);
-  if (parsed.success) return undefined;
-  return parsed.error.issues.find((entry) => {
-    const params = (entry as unknown as { params?: Readonly<{ list?: string }> }).params;
-    return params?.list !== undefined && (list === undefined || params.list === list);
-  });
+const defaults = defaultReviewModelSettings();
+export function defaultReviewRow(provider: ReviewModelProvider, list: ReviewListKey, rows: readonly ReviewRow[]): ReviewRow {
+  const choices = [...defaults[list], ...defaults.full].filter((row) => row.provider === provider);
+  return choices.find((choice) => !rows.some((row) => row.provider === provider && row.model === choice.model)) ?? choices[0]!;
 }
 
-/** The host floor message for one list, read from the shared schema so both sides count the same way. */
-export const listFloorIssue = (document: ReviewModelSettings, list: ReviewListKey): string | undefined =>
-  findFloorIssue(document, list)?.message;
-export const hasFloorIssue = (document: ReviewModelSettings): boolean => findFloorIssue(document) !== undefined;
+type Issue = NonNullable<ReturnType<typeof reviewModelSettingsSchema.safeParse>["error"]>["issues"][number];
+export function reviewIssueText(issue: Issue): string {
+  const floor = issue.code === "custom" ? issue.params : undefined;
+  if (floor !== undefined) {
+    const label = REVIEW_LISTS.find(({ key }) => key === floor.list)?.label;
+    const count = Number(floor.required);
+    if (floor.field === "outside-gateway") return `${label} needs ${count} models outside Gateway and Muse`;
+    if (floor.field === "outside-gateway-companies") return `${label} needs ${count} companies outside Gateway and Muse`;
+    if (floor.field === "outside-gateway-codex-or-claude") return `${label} needs a Codex or Claude model`;
+    return `${label} needs at least ${count} ${floor.field === "companies" ? "companies" : "models"}`;
+  }
+  switch (issue.message) {
+    case "Duplicate review model": return "Already in this list";
+    case "Choose a pinned Claude model": return "Choose a versioned Claude model";
+    case "Put Gemini effort in the effort field": return "Choose Gemini effort separately";
+    case "Review model and effort must fit a 64-character seat ID": return "Shorten the model name";
+    default: return issue.path.at(-1) === "effort" ? "Choose a supported effort" : "Enter a valid model name";
+  }
+}
 
 const withList = (document: ReviewModelSettings, list: ReviewListKey, rows: readonly ReviewRow[]): ReviewModelSettings =>
   ({ ...document, [list]: rows });
@@ -53,12 +65,4 @@ export function reviewModelChoices(provider: ReviewModelProvider, document: Revi
 export function isReviewRowNotOffered(row: ReviewRow, feeds: readonly MachineFeed[], serverNotOffered: readonly ReviewNotOffered[]): boolean {
   if (serverNotOffered.some((entry) => entry.provider === row.provider && entry.model === row.model && entry.effort === row.effort)) return true;
   return row.provider !== "gateway" && isModelNotOffered(row.provider, row, feeds, []);
-}
-
-export function firstIssueMessage(document: ReviewModelSettings): string {
-  const parsed = reviewModelSettingsSchema.safeParse(document);
-  const message = parsed.success ? undefined : parsed.error.issues[0]?.message;
-  return message === "Duplicate review model" ? "Row already exists"
-    : message === "Unknown effort for this model" ? "Effort not supported for this model"
-    : message ?? "Enter a valid model name";
 }

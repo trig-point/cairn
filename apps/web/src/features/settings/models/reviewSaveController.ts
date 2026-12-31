@@ -2,156 +2,106 @@ import {
   REVIEW_MODEL_SETTINGS_PATH, REVIEW_MODEL_SETTINGS_UNSET, defaultReviewModelSettings, reviewModelSettingsAnswerSchema,
   reviewModelSettingsSchema, type ReviewModelSettings, type ReviewModelSettingsAnswer, type ReviewModelSettingsWrite,
 } from "@cairn/contract";
-import { RELOAD_BEFORE_SAVING, SAVE_UNCONFIRMED } from "../saveOutcome.ts";
-import { firstIssueMessage, hasFloorIssue, type ReviewNotOffered } from "./reviewModel.ts";
+import { NOT_SAVED, SAVE_UNCONFIRMED } from "../saveOutcome.ts";
+import { reviewIssueText, REVIEW_LISTS, type ReviewNotOffered } from "./reviewModel.ts";
 
-type ReviewSaveResult =
-  | Readonly<{ kind: "saved"; answer: ReviewModelSettingsAnswer }>
-  | Readonly<{ kind: "refused"; error: string; code: string }>
-  | Readonly<{ kind: "unconfirmed" }>;
-export interface ReviewTransport { read(): Promise<ReviewModelSettingsAnswer>; write(change: ReviewModelSettingsWrite): Promise<ReviewSaveResult> }
-export interface ReviewState {
+type ReviewTransport = (change?: ReviewModelSettingsWrite) => Promise<ReviewModelSettingsAnswer>;
+const defaults = defaultReviewModelSettings();
+const readError = "Could not load review models";
+
+export function createHttpReviewTransport(accessToken?: string): ReviewTransport {
+  return async (change) => {
+    try {
+      const response = await fetch(REVIEW_MODEL_SETTINGS_PATH, {
+        method: change === undefined ? "GET" : "document" in change && change.document === null ? "DELETE" : "PUT",
+        cache: "no-store", mode: "same-origin", redirect: "error", signal: AbortSignal.timeout(20_000),
+        headers: { ...(accessToken === undefined ? {} : { authorization: `Bearer ${accessToken}` }),
+          ...(change === undefined ? {} : { "content-type": "application/json" }) },
+        ...(change === undefined ? {} : { body: JSON.stringify(change) }),
+      });
+      const parsed = reviewModelSettingsAnswerSchema.safeParse(await response.json());
+      if (parsed.success && (response.ok || parsed.data.status === "refused")) return parsed.data;
+    } catch (error) {
+      console.warn("Review model settings request failed", error);
+    }
+    return { status: "unreadable", error: readError };
+  };
+}
+
+interface ReviewState {
   readonly phase: "loading" | "ready" | "unreadable";
   readonly saved: ReviewModelSettings | null; readonly displayed: ReviewModelSettings | null;
   readonly revision: string; readonly notOffered: readonly ReviewNotOffered[];
   readonly saving: boolean; readonly notice: string | undefined; readonly canUndo: boolean;
-}
-type ReadyPayload = Readonly<{ kind: "ready"; saved: ReviewModelSettings | null; revision: string; notOffered: readonly ReviewNotOffered[] }>;
-
-const logRequestError = (error: unknown): void => { console.warn("Review model settings request failed", error); };
-async function readJsonBody(response: Response): Promise<{ ok: true; value: unknown } | { ok: false; error: unknown }> {
-  try { return { ok: true, value: await response.json() as unknown }; } catch (error) { return { ok: false, error }; }
-}
-const parseAnswer = (value: unknown): ReviewModelSettingsAnswer | undefined => {
-  const parsed = reviewModelSettingsAnswerSchema.safeParse(value);
-  return parsed.success ? parsed.data : undefined;
-};
-
-export function createHttpReviewTransport(
-  accessToken?: string, onError: (error: unknown) => void = logRequestError, fetchImpl: typeof fetch = fetch,
-  timeoutMs = 20_000,
-): ReviewTransport {
-  const authHeaders = accessToken === undefined ? undefined : { authorization: `Bearer ${accessToken}` };
-  const baseInit = { cache: "no-store" as const, mode: "same-origin" as const, redirect: "error" as const };
-  async function request(method: string, change?: ReviewModelSettingsWrite): Promise<Response> {
-    return fetchImpl(REVIEW_MODEL_SETTINGS_PATH, {
-      ...baseInit, method, signal: AbortSignal.timeout(timeoutMs),
-      ...(authHeaders === undefined ? {} : { headers: authHeaders }),
-      ...(change === undefined ? {} : { headers: { ...authHeaders, "content-type": "application/json" }, body: JSON.stringify(change) }),
-    });
-  }
-  return {
-    async read(): Promise<ReviewModelSettingsAnswer> {
-      try {
-        const response = await request("GET");
-        const body = await readJsonBody(response);
-        if (!body.ok) { onError(body.error); return { status: "unreadable", error: "Could not load review model settings" }; }
-        const answer = parseAnswer(body.value);
-        if (answer !== undefined && answer.status !== "refused") return answer;
-        return { status: "unreadable", error: answer?.status === "refused" ? answer.error : "Could not load review model settings" };
-      } catch (error) { onError(error); return { status: "unreadable", error: "Could not load review model settings" }; }
-    },
-    async write(change: ReviewModelSettingsWrite): Promise<ReviewSaveResult> {
-      try {
-        const response = await request("document" in change && change.document === null ? "DELETE" : "PUT", change);
-        const body = await readJsonBody(response);
-        if (!body.ok) { onError(body.error); return { kind: "unconfirmed" }; }
-        const answer = parseAnswer(body.value);
-        if (answer?.status === "refused") return answer.code === "unconfirmed"
-          ? { kind: "unconfirmed" } : { kind: "refused", error: answer.error, code: answer.code };
-        return answer !== undefined && response.ok ? { kind: "saved", answer } : { kind: "unconfirmed" };
-      } catch (error) { onError(error); return { kind: "unconfirmed" }; }
-    },
-  };
+  readonly issues: readonly string[]; readonly canRetry: boolean;
 }
 
-function unwrapAnswer(answer: ReviewModelSettingsAnswer): ReadyPayload | Readonly<{ kind: "unreadable"; error: string }> {
-  if (answer.status === "fresh") return { kind: "ready", saved: answer.document, revision: answer.revision, notOffered: answer.notOffered };
-  if (answer.status === "not-set") return { kind: "ready", saved: null, revision: answer.revision, notOffered: [] };
-  if (answer.status === "saved-copy") return answer.copy.status === "fresh"
-    ? { kind: "ready", saved: answer.copy.document, revision: answer.copy.revision, notOffered: [] }
-    : { kind: "ready", saved: null, revision: answer.copy.revision, notOffered: [] };
-  return { kind: "unreadable", error: answer.error };
+function readSnapshot(answer: ReviewModelSettingsAnswer) {
+  const snapshot = answer.status === "saved-copy" ? answer.copy : answer;
+  if (snapshot.status !== "fresh" && snapshot.status !== "not-set") return undefined;
+  return { saved: snapshot.status === "fresh" ? snapshot.document : null, revision: snapshot.revision,
+    previous: snapshot.previous?.document, notOffered: "notOffered" in snapshot ? snapshot.notOffered : [] };
 }
+
+const documentKeys = [...REVIEW_LISTS.map(({ key }) => key), "conventions", "provider", "model", "effort", "on"];
 const sameDocument = (left: ReviewModelSettings | null, right: ReviewModelSettings | null): boolean =>
-  JSON.stringify(left === null ? null : reviewModelSettingsSchema.parse(left)) === JSON.stringify(right === null ? null : reviewModelSettingsSchema.parse(right));
+  JSON.stringify(left, documentKeys) === JSON.stringify(right, documentKeys);
 
-export function createReviewController(transport: ReviewTransport) {
+export function createReviewController(request: ReviewTransport) {
   let state: ReviewState = { phase: "loading", saved: null, displayed: null, revision: REVIEW_MODEL_SETTINGS_UNSET,
-    notOffered: [], saving: false, notice: undefined, canUndo: false };
-  let undoTarget: ReviewModelSettings | null | undefined;
-  let lastOwnRevision: string | undefined; let generation = 0;
+    notOffered: [], saving: false, notice: undefined, canUndo: false, canRetry: false, issues: [] };
+  let previous: ReviewModelSettings | null | undefined;
+  let generation = 0;
   const listeners = new Set<() => void>();
-  const update = (patch: Partial<ReviewState>): void => {
-    state = { ...state, ...patch, canUndo: (patch.phase ?? state.phase) === "ready" && undoTarget !== undefined };
+  function update(patch: Partial<ReviewState>): void {
+    state = { ...state, ...patch, canUndo: previous !== undefined };
+    state = { ...state, canRetry: !state.saving && state.issues.length === 0 && dirty() };
     for (const listener of listeners) listener();
-  };
-  const applyReady = (ready: ReadyPayload, extra: Partial<ReviewState> = {}): void => update({
-    phase: "ready", saved: ready.saved, displayed: ready.saved ?? defaultReviewModelSettings(),
-    revision: ready.revision, notOffered: ready.notOffered, saving: false, ...extra });
-  const enterUnreadable = (error: string): void =>
-    update({ phase: "unreadable", saved: null, displayed: null, saving: false, notice: error });
+  }
+  const dirty = (): boolean => state.displayed !== null && !sameDocument(state.displayed, state.saved ?? defaults);
   async function load(): Promise<void> {
     if (state.saving) return;
     const seen = ++generation;
     if (state.phase !== "ready") update({ phase: "loading", notice: undefined });
-    const parsed = unwrapAnswer(await transport.read());
-    if (seen !== generation || state.saving) return;
-    if (parsed.kind === "unreadable") return enterUnreadable(parsed.error);
-    if (lastOwnRevision !== undefined && parsed.revision !== lastOwnRevision) undoTarget = undefined;
-    applyReady(parsed, { notice: parsed.saved === null ? "Not saved yet" : undefined });
+    const fresh = readSnapshot(await request());
+    if (seen !== generation) return;
+    if (fresh === undefined) {
+      update(state.phase === "ready" ? { notice: readError } : { phase: "unreadable", notice: readError });
+      return;
+    }
+    if (fresh.revision !== state.revision) previous = fresh.previous;
+    update({ ...fresh, phase: "ready", ...(dirty() ? {} : { displayed: fresh.saved ?? defaults, issues: [],
+      notice: fresh.saved === null ? "Not saved yet" : undefined }) });
   }
-  const finishSaved = (ready: ReadyPayload, beforeSave: ReviewModelSettings | null, isUndo: boolean): void => {
-    lastOwnRevision = ready.revision;
-    undoTarget = isUndo ? undefined : beforeSave;
-    applyReady(ready, { notice: ready.saved === null ? "Not saved yet" : "Saved" });
-  };
-  async function handleUnconfirmed(target: ReviewModelSettings | null, beforeSave: ReviewModelSettings | null, isUndo: boolean): Promise<void> {
-    const reread = unwrapAnswer(await transport.read());
-    if (reread.kind === "unreadable") { undoTarget = undefined; return enterUnreadable(`${SAVE_UNCONFIRMED}. ${RELOAD_BEFORE_SAVING}`); }
-    if (sameDocument(reread.saved, target)) return finishSaved(reread, beforeSave, isUndo);
-    undoTarget = undefined; applyReady(reread, { notice: SAVE_UNCONFIRMED });
-  }
-  async function runWrite(change: ReviewModelSettingsWrite, target: ReviewModelSettings | null, isUndo: boolean): Promise<void> {
+  async function write(change: ReviewModelSettingsWrite, target: ReviewModelSettings | null): Promise<void> {
     generation += 1;
-    const beforeSave = state.saved;
-    update({ saving: true, notice: undefined });
-    const result = await transport.write(change);
-    if (result.kind === "saved") {
-      const parsed = unwrapAnswer(result.answer);
-      if (parsed.kind === "unreadable") { undoTarget = undefined; return enterUnreadable(parsed.error); }
-      return finishSaved(parsed, beforeSave, isUndo);
+    update({ displayed: target ?? defaults, saving: true, notice: undefined, issues: [] });
+    const answer = await request(change);
+    const refused = answer.status === "refused" && answer.code !== "unconfirmed";
+    const conflict = answer.status === "refused" && answer.code === "revision-conflict";
+    const confirmed = answer.status === "fresh" || answer.status === "not-set";
+    const fresh = readSnapshot(conflict || (!refused && !confirmed) ? await request() : answer);
+    if (!refused && fresh !== undefined && fresh.revision !== change.revision && sameDocument(fresh.saved, target)) {
+      previous = "undo" in change ? undefined : fresh.previous;
+      update({ ...fresh, displayed: fresh.saved ?? defaults, saving: false, notice: "Saved" });
+      return;
     }
-    if (result.kind === "refused") return update({ saving: false, notice: result.error });
-    return await handleUnconfirmed(target, beforeSave, isUndo);
+    if (fresh !== undefined && fresh.revision !== state.revision) previous = fresh.previous;
+    update({ ...fresh, saving: false,
+      ...(refused && (!conflict || "undo" in change || change.document === null) ? { displayed: (fresh === undefined ? state.saved : fresh.saved) ?? defaults } : {}),
+      notice: conflict ? "Review models changed elsewhere" : !refused ? SAVE_UNCONFIRMED
+        : answer.field === "model" ? "Model not offered" : NOT_SAVED });
   }
-  function save(nextDocument: ReviewModelSettings): Promise<void> {
-    if (state.phase !== "ready" || state.saving) return Promise.resolve();
-    update({ displayed: nextDocument, notice: undefined });
-    return runWrite({ revision: state.revision, document: nextDocument }, nextDocument, false);
+  function edit(next: ReviewModelSettings): void {
+    if (state.phase !== "ready" || state.saving) return;
+    const parsed = reviewModelSettingsSchema.safeParse(next);
+    if (parsed.success) void write({ revision: state.revision, document: parsed.data }, parsed.data);
+    else update({ displayed: next, issues: [...new Set(parsed.error.issues.map(reviewIssueText))], notice: undefined });
   }
-  /** Holds floor-blocked edits on screen without sending them; reverts edits the shared schema rejects for other reasons. */
-  function edit(nextDocument: ReviewModelSettings): boolean {
-    if (state.phase !== "ready" || state.saving) return false;
-    const parsed = reviewModelSettingsSchema.safeParse(nextDocument);
-    if (!parsed.success) {
-      if (hasFloorIssue(nextDocument)) { update({ displayed: nextDocument, notice: undefined }); return true; }
-      update({ notice: firstIssueMessage(nextDocument) });
-      return false;
-    }
-    void save(parsed.data);
-    return true;
-  }
-  function undo(): Promise<void> {
-    if (state.phase !== "ready" || state.saving || undoTarget === undefined) return Promise.resolve();
-    update({ displayed: undoTarget ?? defaultReviewModelSettings(), notice: undefined });
-    return runWrite({ revision: state.revision, undo: true }, undoTarget, true);
-  }
-  function reset(): Promise<void> {
-    if (state.phase !== "ready" || state.saving || state.saved === null) return Promise.resolve();
-    update({ displayed: defaultReviewModelSettings(), notice: undefined });
-    return runWrite({ revision: state.revision, document: null }, null, false);
-  }
-  return { getSnapshot: (): ReviewState => state, load, edit, undo, reset,
+  return { getSnapshot: (): ReviewState => state, load, edit,
+    undo: () => state.phase === "ready" && !state.saving && previous !== undefined ? write({ revision: state.revision, undo: true }, previous) : undefined,
+    reset: () => state.phase === "ready" && !state.saving && state.saved !== null ? write({ revision: state.revision, document: null }, null) : undefined,
+    retry: () => state.displayed !== null && state.issues.length === 0 && dirty() && !state.saving
+      ? write({ revision: state.revision, document: state.displayed }, state.displayed) : undefined,
     subscribe: (listener: () => void): (() => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; } };
 }
