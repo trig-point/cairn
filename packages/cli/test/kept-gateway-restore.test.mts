@@ -488,8 +488,10 @@ await withSharedPowerShell(async () => {
     const { signal } = new AbortController();
     const registration = createSetupHostRuntime({ ...context, answers, keptGatewayDigest: digest }, () => undefined, {
       install: async (selected, options) => {
+        assert.ok(selected.role === "host");
         assert.equal(options.keptGatewayDigest, digest);
-        const result = await runInstall({ ...selected, nodeIdDefaulted: true }, { ...installation, keptGatewayDigest: options.keptGatewayDigest,
+        const result = await runInstall({ ...selected, nodeIdDefaulted: true }, { ...installation,
+          ...(options.keptGatewayDigest === undefined ? {} : { keptGatewayDigest: options.keptGatewayDigest }),
           repointAgentCorpus: () => Promise.reject(new Error("fixture registration failure")) });
         assert.ok(result.status === "written" && result.claudeRegistrationFailed, JSON.stringify(result));
         return result;
