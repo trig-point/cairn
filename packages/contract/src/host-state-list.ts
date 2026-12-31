@@ -304,7 +304,7 @@ export const HOST_STATE_LEFT_ALONE: readonly Readonly<{ root: PlaceRoot; path: s
   ...leftAlone("Another program's, or a cache that fills again.", { home: [".cm/*", `.cache/${CONFIG_DIRECTORY_NAME}`, SETUP_PROBE_DIRECTORY, ".gemini/*"],
     state: [`${LANE_MODEL_SETTINGS_CACHE_PREFIX}*.json`, `${REVIEW_MODEL_SETTINGS_CACHE_PREFIX}*.json`] }),
   ...leftAlone("A lock.", {
-    state: ["install-lock*", "notification-lock.db*"],
+    state: ["install-lock*", "notification-lock.db*", `${LANE_MODEL_SETTINGS_CACHE_PREFIX}*.json.lock*`, `${REVIEW_MODEL_SETTINGS_CACHE_PREFIX}*.json.lock*`],
     account: [
       "*-lock.db*",
       `${REVIEW_ADMISSION_DIRECTORY}/launch.lock`,
