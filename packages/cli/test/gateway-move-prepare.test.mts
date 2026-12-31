@@ -1,16 +1,24 @@
 import assert from "node:assert/strict";
+import "../../../test-support/isolated-home.mts";
+import "../../../test-support/require-isolated-home.mts";
+import { readFile, writeFile } from "node:fs/promises";
+import { resolveProgramRunPath } from "@cairn/contract/program-run";
+import { writeConfigFileAtomically } from "@cairn/contract/config-writer";
 import { createServer, type Server } from "node:net";
 import { resolve as absolute } from "node:path";
 import { PassThrough, Readable } from "node:stream";
 import { buffer } from "node:stream/consumers";
 import { inspect } from "node:util";
-import test from "node:test";
+import { test, finishTests } from "./support/shared-test-powershell.mts";
 import { preOpenImageItem } from "@cairn/contract/host-move";
 import type { MovePlan } from "@cairn/contract/host-move-view";
 import { MODEL_GATEWAY_IMAGES } from "@cairn/contract/fleet";
+import { createWindowsConfigWriteOperations } from "@cairn/host-service";
 import { CLIPROXY_MUSE_IMAGE } from "@cairn/host-service/cliproxy-muse-usage";
 import { checkNewMachine, summarizeGatewayMove, type CheckNewMachineInputs, type GatewayMoveClock } from "../src/gateway-move-check.ts";
 import { exportImage, planCustomCodexImage, prepareImages, stagePreOpenCodexImage } from "../src/gateway-move-images.ts";
+import { GATEWAY_CHECK_HELPERS } from "../src/gateway-move-check-helpers.ts";
+import { runRoleMoveCommand } from "../src/role-move-command.ts";
 import { planContainers } from "../src/gateway-move-plan.ts";
 import { PrivateEnvironment, readOldGateway, type GatewayMoveSource, type ReadOldGatewayInputs } from "../src/gateway-move-source.ts";
 import type { ModelGatewayDockerAdapter } from "../src/model-gateway-runtime.ts";
@@ -26,12 +34,26 @@ function docker(answers: readonly (readonly [RegExp, Answer | (() => Answer | Pr
   const asked: string[] = [];
   const signals: (AbortSignal | undefined)[] = [];
   const received: string[] = [];
+  let helperId: string | undefined;
   const adapter: ModelGatewayDockerAdapter = {
     run: async (argumentsList) => {
       const line = argumentsList.join(" ");
       asked.push(line);
       const found = answers.find(([pattern]) => pattern.test(line))?.[1];
       const answer = typeof found === "function" ? await found() : found;
+      if (line.startsWith("run --detach")) helperId = /cairn\.move=([a-f0-9]+)/u.exec(line)?.[1];
+      if (line.startsWith("rm --force")) helperId = undefined;
+      if (line.startsWith("container inspect") && /cairn-move-(?:helper|probe)-/u.test(line)) {
+        return helperId === undefined ? { exitCode: 1, stdout: "", stderr: "No such container" }
+          : { exitCode: 0, stdout: `${helperId}|${ID}|running|no` };
+      }
+      if (answer === undefined && line.startsWith("image inspect") && !line.includes("--format")) return { exitCode: 1, stdout: "", stderr: "No such image" };
+      const owned = /--name (cairn-move-(?:helper|probe)-[^ ]+).*cairn\.move=([a-f0-9]+)/u.exec(line);
+      if (owned !== null) {
+        const saved = JSON.parse(await readFile(resolveProgramRunPath(GATEWAY_CHECK_HELPERS, process.env), "utf8")) as unknown;
+        assert.ok(typeof saved === "object" && saved !== null && "helper" in saved);
+        assert.deepEqual(saved.helper, { name: owned[1], owner: owned[2] });
+      }
       return { exitCode: 0, stdout: "", ...answer };
     },
     stream: async (argumentsList, input, signal) => {
@@ -74,7 +96,7 @@ async function read(container = oldContainer(), changes: Partial<ReadOldGatewayI
     [/--entrypoint du/u, { stdout: "4\t/measure" }],
     [/--entrypoint df/u, df(free)],
   ]);
-  return readOldGateway({ adapter, gateway: record, stateDirectory: absolute("/made-up"), codexGatewayImage: undefined, clientPorts: { claude: 13456 },
+  return readOldGateway({ environment: process.env, adapter, gateway: record, stateDirectory: absolute("/made-up"), codexGatewayImage: undefined, clientPorts: { claude: 13456 },
     portProblem: () => Promise.resolve(undefined), ...changes });
 }
 const codes = (result: Readonly<{ refusals: readonly Readonly<{ code: string }>[] }>) => result.refusals.map((entry) => entry.code);
@@ -158,13 +180,13 @@ void test("the new machine is checked", async (t) => {
       }],
       [/^rm --force/u, () => { server?.close(); return {}; }],
     ]);
-    const result = await checkNewMachine({ source: source(port), adapter: fake.adapter, portProblem: () => Promise.resolve(undefined), platform: "linux", clock: steppedClock(), ...changes.inputs });
+    const result = await checkNewMachine({ environment: process.env, source: source(port), adapter: fake.adapter, portProblem: () => Promise.resolve(undefined), platform: "linux", clock: steppedClock(), ...changes.inputs });
     return { ...result, asked: fake.asked, port };
   };
   await t.test("a machine that passes, with its probe removed", async () => {
     const result = await check();
     assert.deepEqual([codes(result), result.leftovers], [[], []]);
-    assert.ok(result.asked.some((line) => line.startsWith("rm --force cairn-move-probe-")));
+    assert.ok(result.asked.some((line) => line === `rm --force ${ID}`));
   });
   await t.test("leftovers of an earlier move", async () => {
     const result = await check({ answers: [[/^container ls/u, { stdout: "created" }], [/^container inspect/u, { stdout: `${ID}|${ID}|created|no` }], [/^volume ls/u, { stdout: "codex-lb-data" }], [/^volume inspect/u, { stdout: ID }]] });
@@ -208,9 +230,9 @@ void test("the new machine is checked", async (t) => {
   });
   await t.test("a probe that cannot be removed is named, and ends by itself", async () => {
     const result = await check({ answers: [[/^image inspect/u, { exitCode: 1, stderr: "Error: No such image: helper" }], [/^rm --force/u, () => Promise.reject(new Error("made up"))]] });
-    assert.ok(result.refusals.some((entry) => entry.code === "cleanup-failed" && entry.message.includes("cairn-move-probe-")));
+    assert.ok(result.refusals.some((entry) => entry.message.includes("cairn-move-probe-")));
     assert.ok(result.asked.some((line) => /^run --detach --rm --init .*--entrypoint timeout \S+ \d+ sh -c /u.test(line)));
-    assert.ok(result.asked.some((line) => line.startsWith("image rm")));
+    assert.equal(result.asked.some((line) => line.startsWith("image rm")), false);
   });
   await t.test("a port the role change frees is not probed", async () => {
     const port = await freePort();
@@ -366,13 +388,13 @@ void test("optional Muse image failure warns without delaying or refusing the mo
 void test("a failed Docker call is a refusal that keeps what was already found", async (t) => {
   await t.test("reading the old machine", async () => {
     const { adapter } = docker([[/^info/u, broken]]);
-    const result = await readOldGateway({ adapter, gateway: { ...record, removingGemini: true }, stateDirectory: absolute("/made-up"), codexGatewayImage: undefined,
+    const result = await readOldGateway({ environment: process.env, adapter, gateway: { ...record, removingGemini: true }, stateDirectory: absolute("/made-up"), codexGatewayImage: undefined,
       clientPorts: {}, portProblem: () => Promise.resolve(undefined) });
     assert.deepEqual(codes(result), ["removal-unfinished", "docker-failed"]);
   });
   await t.test("checking the new machine", async () => {
     const { adapter } = docker([[/^info/u, { stdout: "new-engine" }], [/^container ls/u, { stdout: "created" }], [/^container inspect/u, { stdout: `${ID}|${ID}|created|no` }], [/^volume ls/u, broken]]);
-    const result = await checkNewMachine({ source: source(2455), adapter, portProblem: () => Promise.resolve(undefined), platform: "linux" });
+    const result = await checkNewMachine({ environment: process.env, source: source(2455), adapter, portProblem: () => Promise.resolve(undefined), platform: "linux" });
     assert.deepEqual([codes(result), result.leftovers], [["docker-failed"], [{ kind: "container", name: "codex-lb" }]]);
   });
   await t.test("bringing the images", async () => {
@@ -410,7 +432,7 @@ void test("a stop during the last cleaning reads as stopped", async (t) => {
     const { adapter } = docker([[/^info/u, { stdout: "new-engine" }], [/--entrypoint df/u, df(PLENTY)],
       [/^image inspect/u, { exitCode: 1, stderr: "Error: No such image: helper" }], [/^image rm/u, () => { stop.abort(); return {}; }]]);
     const from = source(2455);
-    const result = await checkNewMachine({ source: from, adapter, signal: stop.signal, platform: "linux", freedPorts: [2455], portProblem: () => Promise.resolve(undefined) });
+    const result = await checkNewMachine({ environment: process.env, source: from, adapter, signal: stop.signal, platform: "linux", freedPorts: [2455], portProblem: () => Promise.resolve(undefined) });
     assert.deepEqual(codes(result), ["stopped"]);
   });
 });
@@ -423,3 +445,39 @@ void test("a planned container is made stopped, with the old one's settings", ()
     "--name", "codex-lb", "--label", "cairn.created=1", "--restart", "no", "--network", "bridge", "--env", `OWNER_KEY=${SECRET}`,
     "--publish", "127.0.0.1:2455:2455", "--volume", "codex-lb-data:/var/lib/codex-lb", HAND_BUILT]]);
 });
+
+void test("gateway checks recover saved helpers and refuse unreadable or foreign leftovers", async () => {
+  const environment = process.env;
+  const path = resolveProgramRunPath(GATEWAY_CHECK_HELPERS, environment);
+  const writes = process.platform === "win32" ? createWindowsConfigWriteOperations() : undefined;
+  for (const [probe, throughEnd, state] of [
+    ["du", false, "owned"], ["df", false, "owned"], ["port", false, "owned"],
+    ["du", true, "owned"], ["df", true, "owned"], ["port", true, "owned"],
+    ["port", false, "foreign"], ["df", true, "unreadable"], ["du", true, "damaged"],
+  ] as const) {
+    const name = `leftover-${probe}`;
+    let exists = true;
+    await writeConfigFileAtomically(path, JSON.stringify({ engine: "new-engine", helper: { name, owner: ID } }), { replaceExisting: true }, writes);
+    if (state === "damaged") await writeFile(path, "{");
+    const fake = docker([
+      [/^container inspect .*leftover-/u, () => !exists ? { exitCode: 1, stderr: "No such container" }
+        : state === "unreadable" ? { exitCode: 1, stderr: "Docker unavailable" }
+        : { stdout: `${state === "foreign" ? "other" : ID}|${ID}|running|no` }],
+      [/^rm --force/u, () => { exists = false; return {}; }],
+      [/^info/u, { stdout: "new-engine" }], [/--entrypoint df/u, df(PLENTY)],
+    ]);
+    const warnings: string[] = [];
+    const success = throughEnd ? await runRoleMoveCommand(["end"], { environment, platform: "linux", checkDocker: fake.adapter,
+      print: () => undefined, warn: line => { warnings.push(line); } }) === 0
+      : (await checkNewMachine({ environment, source: source(2455), adapter: fake.adapter, platform: "linux",
+        freedPorts: [2455], portProblem: () => Promise.resolve(undefined) })).refusals.length === 0;
+    assert.equal(success, state === "owned", `${probe} ${state}`);
+    assert.equal(fake.asked.includes(`rm --force ${ID}`), state === "owned");
+    assert.equal(fake.asked.some(line => line.startsWith("image rm")), false);
+    if (state === "owned") await assert.rejects(readFile(path), { code: "ENOENT" });
+    else assert.ok(await readFile(path, "utf8"));
+    if (state === "damaged") assert.match(warnings.join("\n"), /gateway-check-helpers\.json/u);
+  }
+});
+
+await finishTests();

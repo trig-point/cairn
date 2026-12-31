@@ -1,6 +1,8 @@
 import { inspect } from "node:util";
 import { findGatewayPin } from "@cairn/contract/fleet";
 import { MODEL_BALANCER_IDS, type ModelBalancerId } from "@cairn/contract/config";
+import { withGatewayCheckHelpers, type CheckHelpers } from "./gateway-move-check-helpers.ts";
+import { helperOutput } from "./gateway-move-volume.ts";
 import { failedStep, refusal, type GatewayMoveRefusal } from "./gateway-move-cleanup.ts";
 import { buildPlan, type ContainerPlan } from "./model-gateway-install.ts";
 import { gatewayName, resolveInstalledGemini, type ModelGatewayInstallRecord } from "./model-gateway-record.ts";
@@ -86,6 +88,7 @@ function plannedContainer(plan: NonNullable<ReturnType<typeof buildPlan>>, kind:
 
 export type ReadOldGatewayInputs = Readonly<{
   adapter: ModelGatewayDockerAdapter;
+  environment: NodeJS.ProcessEnv;
   gateway: ModelGatewayInstallRecord;
   stateDirectory: string;
   codexGatewayImage: string | undefined;
@@ -102,15 +105,17 @@ export async function readOldGateway(inputs: ReadOldGatewayInputs): Promise<Gate
   const containers: GatewayMoveContainer[] = [];
   let engineId = "";
   try {
-    engineId = await dockerText(inputs.adapter, ["info", "--format", "{{.ID}}"], "read the engine's ID", inputs.signal);
-    await readGateways(inputs, containers, refusals);
+    await withGatewayCheckHelpers(inputs.environment, inputs.adapter, async helpers => {
+      engineId = await dockerText(inputs.adapter, ["info", "--format", "{{.ID}}"], "read the engine's ID", inputs.signal);
+      await readGateways(inputs, containers, refusals, helpers);
+    });
   } catch (error) {
     refusals.push(failedStep("Reading this gateway", error, inputs.signal));
   }
   return { engineId, containers, refusals };
 }
 
-async function readGateways(inputs: ReadOldGatewayInputs, containers: GatewayMoveContainer[], refusals: GatewayMoveRefusal[]): Promise<void> {
+async function readGateways(inputs: ReadOldGatewayInputs, containers: GatewayMoveContainer[], refusals: GatewayMoveRefusal[], helpers: CheckHelpers): Promise<void> {
   const { adapter, gateway, stateDirectory, override, signal } = inputs;
   const balancers = setUpBalancers(gateway, override, stateDirectory);
   const plan = buildPlan(stateDirectory, override, balancers);
@@ -120,7 +125,7 @@ async function readGateways(inputs: ReadOldGatewayInputs, containers: GatewayMov
   }
   const logDriver = await dockerText(adapter, ["info", "--format", "{{.LoggingDriver}}"], "read the engine's log driver", signal);
   for (const kind of balancers) {
-    const read = await readContainer(inputs, plannedContainer(plan, kind), kind, logDriver);
+    const read = await readContainer(inputs, plannedContainer(plan, kind), kind, logDriver, helpers);
     if ("code" in read) refusals.push(read);
     else containers.push(read);
     const port = inputs.clientPorts[kind];
@@ -129,7 +134,7 @@ async function readGateways(inputs: ReadOldGatewayInputs, containers: GatewayMov
   }
   const first = containers[0];
   if (first !== undefined) {
-    const free = parseFreeBytes(await dockerText(adapter, ["run", "--rm", "--network", "none", "--entrypoint", "df", first.imageId, "-Pk", "/"], "read free disk space", signal));
+    const free = parseFreeBytes(await helperOutput(adapter, ["run", "--rm", "--network", "none", "--entrypoint", "df", first.imageId, "-Pk", "/"], "Docker could not read free disk space.", signal ?? new AbortController().signal, [], helpers));
     if (free < GATEWAY_MOVE_HEADROOM_BYTES) refusals.push(refusal("old-engine-disk", "Not enough free disk in this machine's Docker."));
   }
 }
@@ -148,7 +153,7 @@ type Inspected = Readonly<{
 type InspectedImage = Readonly<{ Size: number; Architecture: string; RepoDigests: readonly string[] | null;
   Config: Readonly<Record<string, unknown>> & Readonly<{ Env?: readonly string[] | null; Cmd?: readonly string[] | null; Entrypoint?: readonly string[] | null }> }>;
 
-async function readContainer(inputs: ReadOldGatewayInputs, plan: ContainerPlan, kind: ModelBalancerId, logDriver: string): Promise<GatewayMoveContainer | GatewayMoveRefusal> {
+async function readContainer(inputs: ReadOldGatewayInputs, plan: ContainerPlan, kind: ModelBalancerId, logDriver: string, helpers: CheckHelpers): Promise<GatewayMoveContainer | GatewayMoveRefusal> {
   const { adapter, gateway } = inputs;
   const name = plan.name;
   const { signal } = inputs;
@@ -172,8 +177,8 @@ async function readContainer(inputs: ReadOldGatewayInputs, plan: ContainerPlan, 
   const volume = await dockerText(adapter, ["volume", "inspect", "--format", "{{.Driver}} {{len .Options}}", plan.volume], `read volume ${plan.volume}`, signal);
   if (volume !== "local 0") cannot.push("volume driver");
   if (cannot.length > 0) return refusal("setting-cannot-move", `${name} has settings that cannot move: ${cannot.join(", ")}.`);
-  const measured = await dockerText(adapter, ["run", "--rm", "--network", "none", "--user", "0", "--entrypoint", "du",
-    "--volume", `${plan.volume}:/measure:ro`, container.Image, "-sk", "/measure"], `measure volume ${plan.volume}`, signal);
+  const measured = await helperOutput(adapter, ["run", "--rm", "--network", "none", "--user", "0", "--entrypoint", "du",
+    "--volume", `${plan.volume}:/measure:ro`, container.Image, "-sk", "/measure"], `Docker could not measure volume ${plan.volume}.`, signal ?? new AbortController().signal, [], helpers);
   const imageEnvironment = new Set(image.Config.Env ?? []);
   const environment = (container.Config.Env ?? []).filter((entry) => !imageEnvironment.has(entry))
     .map((entry) => [entry.slice(0, entry.indexOf("=")), entry.slice(entry.indexOf("=") + 1)] as const);

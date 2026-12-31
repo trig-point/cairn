@@ -3174,6 +3174,12 @@
     "packages/cli/src/agent-report-command.ts#reportFromStdin": {
       "reason": "reportFromStdin starts PowerShell inside and hands callers data only"
     },
+    "packages/cli/src/gateway-move-check-helpers.ts#removeGatewayCheckHelpers": {
+      "reason": "removeGatewayCheckHelpers starts PowerShell inside and hands callers data only"
+    },
+    "packages/cli/src/gateway-move-check-helpers.ts#withGatewayCheckHelpers": {
+      "reason": "withGatewayCheckHelpers starts PowerShell inside and hands callers data only"
+    },
     "packages/cli/src/gateway-role-files.ts#applyGatewayRoleFiles": {
       "reason": "applyGatewayRoleFiles starts PowerShell inside and hands callers data only"
     },
@@ -3530,6 +3536,10 @@
     "packages/cli/src/corpus-restore-command.ts": {
       "count": 1,
       "reason": "putCorpusInPlace in runCorpusRestoreCommand"
+    },
+    "packages/cli/src/gateway-move-check-helpers.ts": {
+      "count": 1,
+      "reason": "createWindowsConfigWriteOperations in writes"
     },
     "packages/cli/src/gateway-move-unpack.ts": {
       "count": 3,

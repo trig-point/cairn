@@ -22,6 +22,8 @@ import { installProgressClock, installWait, type InstallProgress } from "./insta
 import { ReleaseLinkError, type ReleaseLinkFileSystem } from "./release-link.ts";
 import { refuseLocalRoleMove, removeOwnedMoveJob, startRoleMove } from "./role-move-start.ts";
 import { markGatewayRestartEnded, reconcileGatewayRestart, registerGatewayRestart, runGatewayRestart, withGatewayRestartLock } from "./gateway-restart-job.ts";
+import type { ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
+import { removeGatewayCheckHelpers } from "./gateway-move-check-helpers.ts";
 import { hostWriteOperations } from "./install-host.ts";
 import type { GatewayRoleRestart } from "./gateway-role-restart.ts";
 import type { Output } from "./tracked-work-rollback.ts";
@@ -59,6 +61,7 @@ type Context = Output & Readonly<{
   ask?: (question: string) => Promise<boolean>;
   emitTelemetry?: typeof emitCommandRun;
   exit?: (code: number) => void;
+  checkDocker?: ModelGatewayDockerAdapter;
   restartGateways?: () => Promise<GatewayRoleRestart>;
 }>;
 
@@ -787,21 +790,22 @@ async function endMove(context: Context, flag?: string, expected?: string): Prom
         ? await removeMoveServiceForEnd(context, manager, ifRegistered)
         : endWithoutService(warn, ifRegistered);
       if (!serviceRemoval.ok) return 1;
+      const helpersRemoved = await removeGatewayCheckHelpers(environment, context.platform ?? process.platform, context.checkDocker);
       const restartRemoved = await removeRestartJobForEnd(context, manager);
       const own = run === undefined ? undefined : ownEntry(run, entries);
       if (recovery !== undefined) await writeRecovery(context, recovery, lost);
       if (!lost && own?.outcome === "open") await recordMoveOutcome(own, "went-back", environment);
-      await clearEndedMove(context, entries, lost ? undefined : run, damaged, serviceRemoval.removed || restartRemoved || recovery !== undefined);
+      await clearEndedMove(context, entries, lost ? undefined : run, damaged, serviceRemoval.removed || helpersRemoved || restartRemoved || recovery !== undefined);
       return 0;
     };
-    return await finishMoveEnd(context, manager, finish);
+    return await finishMoveEnd(context, finish);
   } finally {
     try { releaseDecision?.(); } finally { held.lock.release(); }
   }
 }
 
-async function finishMoveEnd({ environment, warn }: Context, manager: ServiceManager | undefined, finish: () => Promise<number>): Promise<number> {
-  const ended = manager === undefined ? await finish() : await withGatewayRestartLock(environment, finish);
+async function finishMoveEnd({ environment, warn }: Context, finish: () => Promise<number>): Promise<number> {
+  const ended = await withGatewayRestartLock(environment, finish);
   if (ended !== GATEWAY_RESTART_BUSY_EXIT) return ended;
   warn("Can't end it: a gateway restart or install is running.");
   return 1;
