@@ -1,6 +1,16 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { LaneTemplateError, laneTemplatesResponseSchema, parseLaneTemplatesText, toSavedLaneTemplates } from "../src/index.ts";
+import { LaneTemplateError, laneTemplatesResponseSchema, parseLaneTemplatesText, savedLaneTemplateSchema, toSavedLaneTemplates } from "../src/index.ts";
+
+void test("saved templates preserve a valid agent name and reject invalid agent names", () => {
+  const read = (agentName: string) => parseLaneTemplatesText(JSON.stringify({ setup: { agentName, orchestrator: true } }), "templates.json");
+  assert.deepEqual(toSavedLaneTemplates(read("twill")), [{ id: "setup", agentName: "twill", orchestrator: true }]);
+  assert.deepEqual(toSavedLaneTemplates(parseLaneTemplatesText('{"legacy":{"kind":"codex"}}', "templates.json")), [{ id: "legacy", kind: "codex" }]);
+  for (const agentName of ["", "two words", "twill\n", "Twill", "9twill", "a".repeat(33)]) {
+    assert.equal(savedLaneTemplateSchema.safeParse({ id: "setup", agentName }).success, false);
+    assert.throws(() => read(agentName), LaneTemplateError);
+  }
+});
 
 void test("parseLaneTemplatesText parses valid templates, normalizes agy for API rows, keeps a saved bypass, and rejects malformed entries", () => {
   const filePath = "/work/cairn/lane-templates.json";

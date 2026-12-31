@@ -1,19 +1,21 @@
 import { z } from "zod";
 import { AGENT_EFFORT_LEVELS, agentKindAcceptsEffort, isAgentEffortLevel } from "./agent-effort.ts";
 import { SUPPORTED_AGENT_KINDS, supportedAgentKindFor } from "./agent-kinds.ts";
+import { isValidAgentName } from "./agent-name.ts";
 
 export const LANE_TEMPLATES_PATH = "/api/lanes/templates";
 export const LANE_TEMPLATES_FILE_NAME = "lane-templates.json";
 
-const ALLOWED_TEMPLATE_FIELDS: ReadonlySet<string> = new Set(["machine", "kind", "folder", "model", "effort"]);
+const ALLOWED_TEMPLATE_FIELDS: ReadonlySet<string> = new Set(["agentName", "machine", "kind", "folder", "model", "effort"]);
 const CONTROL_CHAR = /\p{Cc}/u;
 const INVALID_ID_CHAR = /[\s\p{Cc}]/u;
 
-type MutableLaneTemplate = { machine?: string; kind?: string; folder?: string; model?: string; effort?: string; bypass?: true; orchestrator?: true };
+type MutableLaneTemplate = { agentName?: string; machine?: string; kind?: string; folder?: string; model?: string; effort?: string; bypass?: true; orchestrator?: true };
 export type LaneTemplate = Readonly<MutableLaneTemplate>;
 
 export const savedLaneTemplateSchema = z.strictObject({
   id: z.string().min(1),
+  agentName: z.string().refine(isValidAgentName).optional(),
   machine: z.string().min(1).optional(),
   kind: z.enum(SUPPORTED_AGENT_KINDS).optional(),
   folder: z.string().min(1).optional(),
@@ -45,7 +47,8 @@ const isPlainObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
 function assignTemplateField(target: MutableLaneTemplate, key: string, value: string): void {
-  if (key === "machine") target.machine = value;
+  if (key === "agentName") target.agentName = value;
+  else if (key === "machine") target.machine = value;
   else if (key === "kind") target.kind = value;
   else if (key === "folder") target.folder = value;
   else if (key === "model") target.model = value;
@@ -53,6 +56,9 @@ function assignTemplateField(target: MutableLaneTemplate, key: string, value: st
 }
 
 function validateTemplateSemantics(id: string, template: LaneTemplate, filePath: string): void {
+  if (template.agentName !== undefined && !isValidAgentName(template.agentName)) {
+    throw new LaneTemplateError(`malformed lane templates file ${filePath}: template "${id}" has invalid agent name`);
+  }
   if (template.machine !== undefined && /\s/u.test(template.machine)) {
     throw new LaneTemplateError(`malformed lane templates file ${filePath}: template "${id}" has invalid machine "${template.machine}"`);
   }
@@ -106,12 +112,12 @@ export function parseLaneTemplatesText(rawText: string, filePath: string): Reado
 }
 
 export function toSavedLaneTemplates(templates: ReadonlyMap<string, LaneTemplate>): SavedLaneTemplate[] {
-  const rows: SavedLaneTemplate[] = [];
-  for (const [id, template] of templates) {
+  return Array.from(templates, ([id, template]) => {
     const kind = template.kind === undefined ? undefined : supportedAgentKindFor(template.kind);
     const effort = template.effort !== undefined && isAgentEffortLevel(template.effort) ? template.effort : undefined;
-    rows.push({
+    return {
       id,
+      ...(template.agentName === undefined ? {} : { agentName: template.agentName }),
       ...(template.machine === undefined ? {} : { machine: template.machine }),
       ...(kind === undefined ? {} : { kind }),
       ...(template.folder === undefined ? {} : { folder: template.folder }),
@@ -119,9 +125,8 @@ export function toSavedLaneTemplates(templates: ReadonlyMap<string, LaneTemplate
       ...(effort === undefined ? {} : { effort }),
       ...(template.bypass === true ? { bypass: true as const } : {}),
       ...(template.orchestrator === true ? { orchestrator: true as const } : {}),
-    });
-  }
-  return rows;
+    };
+  });
 }
 
 export async function requestLaneTemplates({ accessToken, signal }: Readonly<{

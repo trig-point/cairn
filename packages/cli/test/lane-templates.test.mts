@@ -8,7 +8,7 @@ import { parseLaneStartArguments, runLaneStartCommand } from "../src/lane-start.
 import { runLaneTemplatesCommand } from "../src/lane-templates.ts";
 
 const SAMPLES = {
-  "box-a": { machine: "machine-a", kind: "claude", folder: "projects", model: "opus", effort: "medium" },
+  "box-a": { agentName: "twill", machine: "machine-a", kind: "claude", folder: "projects", model: "opus", effort: "medium" },
   "dev-box": { machine: "machine-b", kind: "claude", folder: "C:\\work", model: "opus", effort: "medium" },
 };
 async function makeSandbox(context: test.TestContext) {
@@ -28,7 +28,7 @@ void test("cairn lane templates prints saved templates, handles empty and help, 
   const { environment, templatesPath } = await makeSandbox(context);
   await writeFile(templatesPath, JSON.stringify(SAMPLES), "utf8");
   assert.deepEqual(await runCommand(["templates"], environment), { code: 0, warnings: [], output: [
-    "box-a  machine=machine-a  kind=claude  folder=projects  model=opus  effort=medium",
+    "box-a  agentName=twill  machine=machine-a  kind=claude  folder=projects  model=opus  effort=medium",
     "dev-box  machine=machine-b  kind=claude  folder=C:\\work  model=opus  effort=medium",
   ] });
   await writeFile(templatesPath, "{}", "utf8");
