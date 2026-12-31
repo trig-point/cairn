@@ -772,8 +772,10 @@ function workflowFailureText(failure: string): string {
     case "workflow-not-json": return `${REPOSITORY_WORKFLOW_PATH} not read: not valid JSON`;
     case "workflow-invalid": return `${REPOSITORY_WORKFLOW_PATH} not read: invalid settings or version`;
     case "workflow-unreadable": return `${REPOSITORY_WORKFLOW_PATH} not read: file is unreadable`;
+    case "repository-unreadable": return `${REPOSITORY_WORKFLOW_PATH} not read: repository is unreadable`;
     case "repository-mismatch": return `${REPOSITORY_WORKFLOW_PATH} not read: repository did not match`;
     case "forbidden": return `${REPOSITORY_WORKFLOW_PATH} not read: no access on GitHub`;
+    case GITHUB_NO_ACCESS: return `${REPOSITORY_WORKFLOW_PATH} not read: no access on GitHub`;
     case "rate-limited":
     case "rate-limited-sent": return `${REPOSITORY_WORKFLOW_PATH} not read: GitHub rate limit`;
     default: return `${REPOSITORY_WORKFLOW_PATH} not read`;
@@ -782,16 +784,23 @@ function workflowFailureText(failure: string): string {
 
 function postMergeForProject(item: TrackedItem, evidence: ItemEvidence): Readonly<{ detail: NonNullable<ProjectDetail["workflow"]>; declared: readonly string[] }> | undefined {
   const repository = keelSourceOf(item, newestConfirmed(evidence.project))?.repository;
-  const workflow = repository === undefined ? evidence.workflow?.[0] : evidence.workflow?.find((row) => row.scope.repository?.toLowerCase() === repository.toLowerCase());
+  const latest = repository === undefined ? evidence.workflow?.[0] : evidence.workflow?.find((row) => row.scope.repository?.toLowerCase() === repository.toLowerCase());
+  const ambiguous = latest?.latest.failure === "workflow-multiple-repositories";
+  const workflow = ambiguous ? evidence.workflow?.find((row) => row.confirmed?.outcome === "read") : latest;
+  if (ambiguous && workflow === undefined) return undefined;
   if (workflow === undefined || (workflow.latest.outcome !== "failed" && workflow.confirmed?.outcome !== "read")) return undefined;
   const postMerge = workflow.confirmed?.snapshot?.postMerge;
   const statuses = postMerge?.statuses ?? [];
   const declared = postMerge === undefined ? [] : postMergeStatusNames(postMerge);
   const teams = evidence.workflowTeams?.[0];
   const missing = teams?.confirmed?.snapshot === undefined ? [] : declared.filter((name) => !teams.confirmed!.snapshot!.teams.some((team) => team.states.includes(name)));
-  const problems = [workflow.latest.failure === null ? null : workflowFailureText(workflow.latest.failure),
-    declared.length > 0 && (teams?.confirmed?.outcome !== "read" || teams.latest.outcome === "failed") ? `${REPOSITORY_WORKFLOW_PATH}: team statuses not read` : null,
-    ...missing.map((name) => `${REPOSITORY_WORKFLOW_PATH}: no status ${JSON.stringify(name)} in the team`)].filter((problem): problem is string => problem !== null);
+  const failure = ambiguous ? latest!.latest.failure : workflow.latest.failure;
+  const owner = workflow.scope.repository?.split("/")[0]?.toLowerCase();
+  const problems: NonNullable<ProjectDetail["workflow"]>["problems"] = [
+    ...(failure === null ? [] : failure === GITHUB_NO_ACCESS && owner !== undefined
+      ? [{ kind: "access" as const, text: workflowFailureText(failure), owner }] : [{ kind: "read" as const, text: workflowFailureText(failure) }]),
+    ...(declared.length > 0 && (teams?.confirmed?.outcome !== "read" || teams.latest.outcome === "failed") ? [{ kind: "read" as const, text: `${REPOSITORY_WORKFLOW_PATH}: team statuses not read` }] : []),
+    ...missing.map((name) => ({ kind: "status" as const, text: `${REPOSITORY_WORKFLOW_PATH}: no status ${JSON.stringify(name)} in ${teams!.confirmed!.snapshot!.teams.length > 1 ? "any team" : "the team"}` }))];
   return { detail: { statuses, problems }, declared };
 }
 

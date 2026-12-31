@@ -208,12 +208,6 @@ export class GitHubMergeReader {
     return undefined;
   }
 
-  /** Reads one project's tasks.md at its repository's default branch, queued behind every other read. */
-  async readKeelFile(source: KeelSource, signal: AbortSignal): Promise<KeelFileRead> {
-    const { result, record } = await this.readKeelAndWorkflow(source, signal);
-    return { result, record };
-  }
-
   readKeelAndWorkflow(source: KeelSource, signal: AbortSignal): Promise<KeelAndWorkflowRead> {
     const run = this.#tail.then(() => this.#readKeelFile(source, signal));
     this.#tail = run.catch(() => undefined);

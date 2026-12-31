@@ -2446,8 +2446,8 @@ void test("workflow refresh keeps its confirmed file when the next file is inval
     Object.assign(response.data.repository, { defaultRevision: { oid: "a".repeat(40) }, workflow: blob(text) });
     return Response.json(response);
   };
-  Object.assign(run.driver, { readWorkflowTeams: () => Promise.resolve({ outcome: "read", snapshot: { teams: [{ id: "team", name: "Team", states: ["Awaiting deploy", "Done"] }] },
-    readAt: NOW.toISOString(), sourceChangedAt: null }) });
+  Object.assign(run.driver, { readWorkflowTeams: () => Promise.resolve({ result: { outcome: "read", snapshot: { teams: [{ id: "team", name: "Team", states: ["Awaiting deploy", "Done"] }] },
+    readAt: NOW.toISOString(), sourceChangedAt: null }, cost: { requests: 1, points: 1 } }) });
   run.keel.reply = () => reply(JSON.stringify(workflow));
   await run.poll(0);
   run.keel.reply = () => reply("{");
@@ -2456,7 +2456,7 @@ void test("workflow refresh keeps its confirmed file when the next file is inval
   assert.equal(storedWorkflow.latest.failure, "workflow-not-json");
   assert.deepEqual(storedWorkflow.confirmed?.snapshot, workflow);
   const { selection } = run.page();
-  assert.deepEqual(selection.kind === "project" && selection.detail.workflow, { statuses: ["Awaiting deploy"], problems: [".cairn/workflow.json not read: not valid JSON"] });
+  assert.deepEqual(selection.kind === "project" && selection.detail.workflow, { statuses: ["Awaiting deploy"], problems: [{ kind: "read", text: ".cairn/workflow.json not read: not valid JSON" }] });
 });
 
 void test("a merge-only workflow checks its transition against project teams", async () => {
@@ -2467,17 +2467,24 @@ void test("a merge-only workflow checks its transition against project teams", a
   let reads = 0;
   Object.assign(run.driver, { readWorkflowTeams: () => {
     reads += 1;
-    return Promise.resolve({ outcome: "read", snapshot: { teams: [{ id: "team", name: "Team", states: [] }] }, readAt: NOW.toISOString(), sourceChangedAt: null });
+    return Promise.resolve({ result: { outcome: "read", snapshot: { teams: [{ id: "team", name: "Team", states: [] }] }, readAt: NOW.toISOString(), sourceChangedAt: null }, cost: { requests: 1, points: 1 } });
   } });
   await run.poll(0);
   assert.equal(reads, 1);
+  assert.ok(run.diagnostics.some((line) => line.includes("1 requests, 1 points")));
   const { selection } = run.page();
-  assert.deepEqual(selection.kind === "project" ? selection.detail.workflow?.problems : null, ['.cairn/workflow.json: no status "Done" in the team']);
+  assert.deepEqual(selection.kind === "project" ? selection.detail.workflow?.problems : null, [{ kind: "status", text: '.cairn/workflow.json: no status "Done" in the team' }]);
 });
 
 void test("a project without a plan uses its known repository and reports multiple repositories", async () => {
+  const ambiguous = mergeSetup();
+  ambiguous.link("one", ["sample/first#1"]);
+  ambiguous.link("two", ["sample/second#2"]);
+  await ambiguous.poll(0);
+  const firstPage = ambiguous.page().selection;
+  assert.equal(firstPage.kind === "project" ? firstPage.detail.workflow : null, undefined);
   const run = mergeSetup();
-  run.workflow.text = '{"version":1}';
+  run.workflow.text = '{"version":1,"postMerge":{"statuses":["Waiting"],"onMerge":"Done"}}';
   run.link("one", ["sample/first#1"]);
   await run.poll(0);
   assert.deepEqual(run.workflow.asked, ["sample/first"]);
@@ -2487,7 +2494,21 @@ void test("a project without a plan uses its known repository and reports multip
   const problem = stored(run.store.readObservation(projectRef(), { role: "workflow", repository: null }));
   assert.equal(problem.latest.failure, "workflow-multiple-repositories");
   const { selection } = run.page();
-  assert.deepEqual(selection.kind === "project" ? selection.detail.workflow?.problems : null, [".cairn/workflow.json: pull requests in several repositories"]);
+  assert.deepEqual(selection.kind === "project" ? selection.detail.workflow?.problems : null, [{ kind: "read", text: ".cairn/workflow.json: pull requests in several repositories" }, { kind: "read", text: ".cairn/workflow.json: team statuses not read" }]);
+  assert.deepEqual(selection.kind === "project" ? selection.detail.workflow?.statuses : null, ["Waiting"]);
+});
+
+void test("a moved plan link uses the workflow of the new repository", async () => {
+  const run = mergeSetup({ linkedKeel: KEEL_SOURCE });
+  const response = keelReply(blob()) as { data: { repository: Record<string, unknown> } };
+  Object.assign(response.data.repository, { defaultRevision: { oid: "a".repeat(40) }, workflow: blob('{"version":1,"postMerge":{"statuses":["First"],"onMerge":"Done"}}') });
+  run.keel.reply = () => Response.json(response);
+  await run.poll(0);
+  run.linked.current = { ...KEEL_SOURCE, repository: "sample/second" };
+  Object.assign(response.data.repository, { nameWithOwner: "sample/second", workflow: blob('{"version":1,"postMerge":{"statuses":["Second"],"onMerge":"Done"}}') });
+  await run.poll(15);
+  const selection = run.page().selection;
+  assert.deepEqual(selection.kind === "project" ? selection.detail.workflow?.statuses : null, ["Second"]);
 });
 
 /** A plan whose first task names a ticket no tracked project holds, and whose second waits for it. */

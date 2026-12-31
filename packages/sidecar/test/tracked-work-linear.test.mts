@@ -43,7 +43,7 @@ function linear(source: Source, options: Options = {}) {
     links: (ids: readonly string[]) => driver.readLinks(ids, new AbortController().signal),
     initiative: () => driver.readInitiative("a1b2c3d4e5f6", new AbortController().signal),
     teamKeys: () => driver.readTeamKeys(new AbortController().signal),
-    workflowTeams: () => driver.readWorkflowTeams("project-1", new AbortController().signal),
+    workflowTeams: (project = "project-1") => driver.readWorkflowTeams(project, new AbortController().signal),
     ticket: (key: string) => driver.readTicket(key, new AbortController().signal),
     tickets: (keys: readonly string[], signal = new AbortController().signal) => driver.readTickets(keys, signal),
     descriptions: (ids: readonly string[]) => driver.readDescriptions(ids, new AbortController().signal),
@@ -67,13 +67,19 @@ const failure = (read: MembershipRead) => read.membership.outcome === "failed" ?
 
 void test("workflow status names are read for every project team", async () => {
   const pageInfo = { hasNextPage: false, endCursor: null };
-  const { workflowTeams } = linear({ issues: [], respond: (call) => {
+  const { workflowTeams, read, openRound, calls } = linear({ issues: [], respond: (call) => {
     if (call.name === "ProjectWorkflowTeams") return { data: { project: { teams: { nodes: [{ id: "one", name: "One" }, { id: "two", name: "Two" }], pageInfo } } } };
-    if (call.name === "WorkflowNames") return { data: { workflowStates: { nodes: [{ name: "Awaiting deploy", team: { id: "one" } }, { name: "Awaiting proof", team: { id: "two" } },
-      { name: "Other", team: { id: "outside" } }], pageInfo } } };
+    if (call.name === "WorkspaceStates") return { data: { workflowStates: { nodes: [{ id: "state-one", name: "Awaiting deploy", team: { id: "one" } }, { id: "state-two", name: "Awaiting proof", team: { id: "two" } },
+      { id: "state-other", name: "Other", team: { id: "outside" } }], pageInfo } } };
     return undefined;
-  } });
-  const result = await workflowTeams();
+  } }, { reviewStates: { one: ["state-one"] } });
+  const close = openRound();
+  assert.equal((await read()).membership.outcome, "read");
+  const { result, cost } = await workflowTeams();
+  await workflowTeams("project-2");
+  close();
+  assert.equal(calls.filter((call) => call.name === "WorkspaceStates").length, 1);
+  assert.equal(cost.requests, 1);
   assert.deepEqual(result.outcome === "read" ? result.snapshot.teams : result, [
     { id: "one", name: "One", states: ["Awaiting deploy"] }, { id: "two", name: "Two", states: ["Awaiting proof"] },
   ]);
@@ -1050,7 +1056,7 @@ void test("a state or class label created between two reads of one round gives t
     const full = await linear({ issues: [ticket], details, ...after }).read();
     let later = false;
     const source: Source = { issues: [ticket], details, respond: (call) => call.name === "ClassLabels" && !later && "labels" in before ? { data: { issueLabels: { nodes: [], pageInfo: { hasNextPage: false } } } }
-      : call.name === "WorkspaceStates" && !later && "teamStates" in before ? { data: { workflowStates: { nodes: [{ id: "state-backlog", team: { id: team } }], pageInfo: { hasNextPage: false } } } } : undefined };
+      : call.name === "WorkspaceStates" && !later && "teamStates" in before ? { data: { workflowStates: { nodes: [{ id: "state-backlog", name: "Backlog", team: { id: team } }], pageInfo: { hasNextPage: false } } } } : undefined };
     const driver = linear({ teamStates: "teamStates" in after ? after.teamStates : {}, ...source });
     const close = driver.openRound();
     await driver.read(baselineOf(full));

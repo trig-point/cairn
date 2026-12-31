@@ -176,5 +176,6 @@ export function projectNoteLines(detail: ProjectDetail, summary: SummaryDetail |
   const listed = (note: ProjectNote) => note.code === "keel-check-unavailable" && note.reason === "failed" && failed.some(({ read }) => read === note.read);
   const noAccess = (detail.noAccess ?? []).map((owner) => `No access to ${owner} on GitHub`);
   const problems = (summary ?? detail).workflow?.problems ?? [];
-  return { noAccess, failedReads: [...failed.map(failedReadText), ...problems], notes: (summary?.notes ?? detail.notes).filter((note) => !listed(note)).map((note) => noteText(note, name)) };
+  return { noAccess, failedReads: [...failed.map(failedReadText), ...problems.filter((problem) => problem.kind !== "status" && (problem.kind !== "access" || !detail.noAccess?.includes(problem.owner))).map((problem) => problem.text)],
+    notes: [...(summary?.notes ?? detail.notes).filter((note) => !listed(note)).map((note) => noteText(note, name)), ...problems.filter((problem) => problem.kind === "status").map((problem) => problem.text)] };
 }

@@ -54,7 +54,7 @@ import type { LinearConnectionsControl } from "./linear-connections-route.ts";
 const withinLimit = <Asked>(first: readonly Asked[], more: readonly Asked[], limit: number): Asked[] => [...first, ...more.slice(0, Math.max(0, limit - first.length))];
 
 /** The GitHub reader; it alone decides an owner's effective refusal. */
-export type MergePhase = Pick<GitHubMergeReader, "readMerges" | "readPrStatuses" | "readKeelFile" | "readKeelAndWorkflow" | "readRepositoryWorkflow" | "accessDecision" | "followRepositoryNames" | "repositoryNumber" | "sendCall" | "readBranch">;
+export type MergePhase = Pick<GitHubMergeReader, "readMerges" | "readPrStatuses" | "readKeelAndWorkflow" | "readRepositoryWorkflow" | "accessDecision" | "followRepositoryNames" | "repositoryNumber" | "sendCall" | "readBranch">;
 
 export type TrackedWorkRefresherOptions = Readonly<{
   store: TrackedWorkStore;
@@ -927,22 +927,21 @@ export class TrackedWorkRefresher {
     const { projectRef: ref, itemId } = item;
     const { driver, stored } = membership;
     if (stored) this.#healthy.add(ref.connectionId);
-    const spent = driver !== undefined && stored ? addCost(membership.cost, await this.#readLinks(ref, driver, itemId, signal,
+    let spent = driver !== undefined && stored ? addCost(membership.cost, await this.#readLinks(ref, driver, itemId, signal,
       catchUp ? { ids: new Set(this.#completedMembers(ref).keys()), refusal: undefined } : undefined)) : membership.cost;
-    this.#log(ref, membership.outcome, spent);
-    if (driver === undefined) return false;
+    if (driver === undefined) { this.#log(ref, membership.outcome, spent); return false; }
     await this.#readKeel(item, signal);
-    if (!stored) return membership.outcome === "absent";
+    if (!stored) { this.#log(ref, membership.outcome, spent); return membership.outcome === "absent"; }
     const pending = this.#catchUpProgress.get(itemId) ?? { retry: false, merges: new Set<string>(), statuses: new Set<string>() };
     pending.retry = false;
     if (catchUp) this.#catchUpProgress.set(itemId, pending);
     const due = catchUp ? new Set([...this.#mergeGroups(ref)].filter(([key, group]) => !pending.merges.has(key) && !this.#finalMerge(group)).map(([key]) => key)) : undefined;
     await this.#readMerges(ref, driver.refreshIntervalMs, itemId, signal, due, catchUp ? pending : undefined);
-    if (this.#merges === undefined) return true;
-    await this.#readOpenLinks(item, driver, signal, catchUp, catchUp ? new Set(this.#ticketsToRead(ref).map((issue) => issue.externalId)) : undefined);
+    if (this.#merges === undefined) { this.#log(ref, membership.outcome, spent); return true; }
+    spent = addCost(spent, await this.#readOpenLinks(item, driver, signal, catchUp, catchUp ? new Set(this.#ticketsToRead(ref).map((issue) => issue.externalId)) : undefined));
     await this.#readClosedStatuses(item, signal, passAt, catchUp, pending);
     await this.#readWorkflowWithoutPlan(item, signal);
-    await this.#readWorkflowTeams(item, driver, signal);
+    this.#log(ref, membership.outcome, addCost(spent, await this.#readWorkflowTeams(item, driver, signal)));
     return !pending.retry;
   }
 
@@ -1146,17 +1145,20 @@ export class TrackedWorkRefresher {
     if (!signal.aborted && record) this.#commit(begun.ticket, result);
   }
 
-  async #readWorkflowTeams(item: TrackedItem, driver: TrackerDriver, signal: AbortSignal): Promise<void> {
+  async #readWorkflowTeams(item: TrackedItem, driver: TrackerDriver, signal: AbortSignal): Promise<ReadCost> {
     const project = this.#store.readObservation(item.projectRef, { role: "project" });
     const repository = keelSourceOf(item, "confirmed" in project ? project.confirmed : null)?.repository;
     const reads = this.#store.listObservations("workflow", item.projectRef);
-    const workflow = repository === undefined ? reads[0] : reads.find((row) => row.scope.repository?.toLowerCase() === repository.toLowerCase());
-    if (workflow?.confirmed?.outcome !== "read" || workflow.confirmed.snapshot.postMerge === undefined || signal.aborted) return;
+    const latest = repository === undefined ? reads[0] : reads.find((row) => row.scope.repository?.toLowerCase() === repository.toLowerCase());
+    const workflow = latest?.latest.failure === "workflow-multiple-repositories" ? reads.find((row) => row.confirmed?.outcome === "read") : latest;
+    const noCost = { requests: 0, points: 0 };
+    if (workflow?.confirmed?.outcome !== "read" || workflow.confirmed.snapshot.postMerge === undefined || signal.aborted) return noCost;
     const begun = this.#begin(item.projectRef, { role: "workflow-teams" }, this.#now().toISOString(), item.itemId);
-    if (begun.kind !== "begun") return;
-    const result = driver.readWorkflowTeams === undefined ? { outcome: "failed" as const, failure: "workflow-teams-unavailable", readAt: this.#now().toISOString() }
+    if (begun.kind !== "begun") return noCost;
+    const { result, cost } = driver.readWorkflowTeams === undefined ? { result: { outcome: "failed" as const, failure: "workflow-teams-unavailable", readAt: this.#now().toISOString() }, cost: noCost }
       : await driver.readWorkflowTeams(item.projectRef.externalId, signal);
     if (!signal.aborted) this.#commit(begun.ticket, result);
+    return cost;
   }
 
   /**

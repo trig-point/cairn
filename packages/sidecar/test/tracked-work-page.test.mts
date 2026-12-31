@@ -76,9 +76,11 @@ void test("project workflow preserves status order and checks every project team
     workflowTeams: [row({ role: "workflow-teams" }, { teams: [{ id: "team-one", name: "One", states: ["Awaiting deploy"] },
       { id: "team-two", name: "Two", states: ["Awaiting proof", "Done"] }] })] };
   assert.deepEqual(detail(page([{ item: item("one"), evidence: reads }])).workflow, { statuses: workflow.postMerge.statuses, problems: [] });
+  const manyTeams = { ...reads, workflowTeams: [row({ role: "workflow-teams" }, { teams: [{ id: "team-one", name: "One", states: [] }, { id: "team-two", name: "Two", states: [] }] })] };
+  assert.ok(detail(page([{ item: item("one"), evidence: manyTeams }])).workflow?.problems.every((problem) => problem.text.includes("in any team")));
   const missing = { ...reads, workflowTeams: [row({ role: "workflow-teams" }, { teams: [{ id: "team-one", name: "One", states: ["Awaiting deploy", "Done"] }] })] };
   assert.deepEqual(detail(page([{ item: item("one"), evidence: missing }])).workflow,
-    { statuses: workflow.postMerge.statuses, problems: ['.cairn/workflow.json: no status "Awaiting proof" in the team'] });
+    { statuses: workflow.postMerge.statuses, problems: [{ kind: "status", text: '.cairn/workflow.json: no status "Awaiting proof" in the team' }] });
 });
 
 void test("workflow checks each transition status across all project teams", () => {
@@ -89,7 +91,7 @@ void test("workflow checks each transition status across all project teams", () 
   assert.deepEqual(detail(page([{ item: item("one"), evidence: reads }])).workflow?.problems, []);
   const missing = { ...reads, workflowTeams: [row({ role: "workflow-teams" }, { teams: [{ id: "one", name: "One", states: ["Waiting"] }] })] };
   assert.deepEqual(detail(page([{ item: item("one"), evidence: missing }])).workflow?.problems,
-    ['.cairn/workflow.json: no status "Merged" in the team', '.cairn/workflow.json: no status "Deployed" in the team', '.cairn/workflow.json: no status "Done" in the team']);
+    ["Merged", "Deployed", "Done"].map((name) => ({ kind: "status", text: `.cairn/workflow.json: no status "${name}" in the team` })));
   const statuses = [...Array(12).keys()].map((index) => `Waiting ${index} ${"x".repeat(100)}`);
   const many = { ...missing, workflow: [row({ role: "workflow", repository: "example/project" }, { version: 1, postMerge: { statuses, onMerge: "Merged" } })] };
   assert.equal(detail(page([{ item: item("one"), evidence: many }])).workflow?.problems.length, statuses.length + 1);
@@ -100,8 +102,17 @@ void test("a failed workflow read reports its problem while retaining the confir
   const prior = row({ role: "workflow", repository: "example/project" }, workflow);
   const failed = { ...prior, latest: { ...prior.latest, outcome: "failed" as const, failure: "workflow-invalid" } };
   const reads = { ...evidence([]), workflow: [failed], workflowTeams: [row({ role: "workflow-teams" }, { teams: [{ id: "team", name: "Team", states: ["Awaiting deploy", "Done"] }] })] };
-  assert.deepEqual(detail(page([{ item: item("one"), evidence: reads }])).workflow, { statuses: ["Awaiting deploy"], problems: [".cairn/workflow.json not read: invalid settings or version"] });
+  assert.deepEqual(detail(page([{ item: item("one"), evidence: reads }])).workflow, { statuses: ["Awaiting deploy"], problems: [{ kind: "read", text: ".cairn/workflow.json not read: invalid settings or version" }] });
   assert.equal(detail(page([{ item: item("one"), evidence: { ...reads, workflow: [row({ role: "workflow", repository: "example/project" }, "absent")] } }])).workflow, undefined);
+});
+
+void test("multiple repositories preserve a confirmed workflow without inventing one", () => {
+  const ambiguity = failed(row({ role: "workflow", repository: null }, "absent"), "workflow-multiple-repositories");
+  const prior = row({ role: "workflow", repository: "example/project" }, { version: 1, postMerge: { statuses: ["Waiting"], onMerge: "Done" } });
+  const workflowOf = (workflow: ItemEvidence["workflow"]) => detail(page([{ item: item("one"), evidence: { ...evidence([]), workflow } }])).workflow;
+  assert.equal(workflowOf([ambiguity]), undefined);
+  assert.deepEqual(workflowOf([ambiguity, prior])?.statuses, ["Waiting"]);
+  assert.ok(workflowOf([ambiguity, prior])?.problems.some((problem) => problem.kind === "read" && problem.text.includes("several repositories")));
 });
 
 void test("a workflow failure stays on its project", () => {
@@ -109,21 +120,23 @@ void test("a workflow failure stays on its project", () => {
   const first = { item: item("first"), evidence: { ...evidence([]), workflow: [{ ...failed, latest: { ...failed.latest, outcome: "failed" as const, failure: "workflow-invalid" } }] } };
   const second = { item: item("second"), evidence: evidence([]) };
   const request = { ...ALL, project: "second" };
-  assert.deepEqual(detail(page([first, second])).workflow?.problems, [".cairn/workflow.json not read: invalid settings or version"]);
+  assert.deepEqual(detail(page([first, second])).workflow?.problems, [{ kind: "read", text: ".cairn/workflow.json not read: invalid settings or version" }]);
   assert.equal(detail(page([first, second], request)).workflow, undefined);
 });
 
 void test("workflow read problems use plain words", () => {
-  const prior = row({ role: "workflow", repository: "example/project" }, "absent");
+  const prior = row({ role: "workflow", repository: "example/project" }, { version: 1 });
   const failures = [["workflow-not-json", ".cairn/workflow.json not read: not valid JSON"],
     ["workflow-invalid", ".cairn/workflow.json not read: invalid settings or version"],
     ["workflow-multiple-repositories", ".cairn/workflow.json: pull requests in several repositories"],
     ["forbidden", ".cairn/workflow.json not read: no access on GitHub"],
+    ["no-access", ".cairn/workflow.json not read: no access on GitHub"],
+    ["repository-unreadable", ".cairn/workflow.json not read: repository is unreadable"],
     ["rate-limited", ".cairn/workflow.json not read: GitHub rate limit"],
     ["other-error", ".cairn/workflow.json not read"]] as const;
   for (const [failure, expected] of failures) {
     const read = { ...prior, latest: { ...prior.latest, outcome: "failed" as const, failure } };
-    assert.deepEqual(detail(page([{ item: item("one"), evidence: { ...evidence([]), workflow: [read] } }])).workflow?.problems, [expected]);
+    assert.deepEqual(detail(page([{ item: item("one"), evidence: { ...evidence([]), workflow: [read] } }])).workflow?.problems.map((problem) => problem.text), [expected]);
   }
 });
 /** The page as the host builds it for the first project: with the judge's own causes of doubt. */
@@ -667,6 +680,8 @@ void test("a declared post-merge status needs a confirmed merged pull request to
     ["confirmed merge followed by failure", "Waiting", "failed", true, false],
     ["merge-only status and merged", "Waiting", "merged", true, false],
     ["merge-only status without merge", "Waiting", "closed", true, true],
+    ["list-only status and merged", "Waiting", "merged", true, false],
+    ["real review state without PR", "Reviewing", "unread", true, true],
     ["coding and merged", "Working", "merged", true, true],
     ["review and merged", "Reviewing", "merged", true, true],
     ["declared and closed", "Waiting", "closed", true, true],
@@ -676,11 +691,11 @@ void test("a declared post-merge status needs a confirmed merged pull request to
     ["merged on another ticket", "Waiting", "other", true, true],
   ] as const;
   for (const [name, statusName, state, configured, warns] of cases) {
-    const own = { ...member("TEST-2", "doing"), workflowStateName: statusName };
+    const own = { ...member("TEST-2", name.startsWith("real review") ? "review" : "doing"), workflowStateName: statusName };
     const task = { ...KEEL_SNAPSHOT.tasks[1]!, ticket: "TEST-2", dependsOn: [], noPr: null };
     const keel = [row(keelScope, { ...KEEL_SNAPSHOT, tasks: [task] })];
     const workflow = configured ? [row({ role: "workflow", repository: KEEL_SOURCE.repository },
-      { version: 1, postMerge: { ...name.startsWith("merge-only") ? {} : { statuses: ["Waiting"] }, onMerge: "Waiting" } })] : [];
+      { version: 1, postMerge: { ...name.startsWith("merge-only") ? {} : { statuses: ["Waiting"] }, onMerge: name.startsWith("list-only") ? "Done" : "Waiting" } })] : [];
     const prRef = ref("example/project#1", "github");
     const prStatus = warningPrStatus(state);
     const issueRef = state === "other" ? ref("TEST-3") : own.issueRef;

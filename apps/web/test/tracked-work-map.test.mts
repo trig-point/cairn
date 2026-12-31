@@ -85,8 +85,13 @@ void test("CAI-6641: the header shows one line for each owner without access, ap
 
 void test("the project view lists its workflow read problem", () => {
   const problem = ".cairn/workflow.json not read: not valid JSON";
-  const notes = projectNoteLines({ ...detail, workflow: { statuses: [], problems: [problem] } }, null);
+  const missing = '.cairn/workflow.json: no status "Waiting" in any team';
+  const notes = projectNoteLines({ ...detail, workflow: { statuses: [], problems: [{ kind: "read", text: problem }, { kind: "status", text: missing }] } }, null);
   assert.ok(notes.failedReads.includes(problem));
+  assert.ok(notes.notes.includes(missing));
+  assert.equal(notes.failedReads.includes(missing), false);
+  const access = projectNoteLines({ ...detail, noAccess: ["example"], workflow: { statuses: [], problems: [{ kind: "access", owner: "example", text: "no access" }] } }, null);
+  assert.deepEqual([access.noAccess, access.failedReads], [["No access to example on GitHub"], []]);
   assert.equal(projectNoteLines({ ...detail, workflow: { statuses: [], problems: [] } }, null).failedReads.includes(problem), false);
 });
 
