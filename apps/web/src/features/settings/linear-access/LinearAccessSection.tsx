@@ -64,12 +64,13 @@ export function LinearAccessSection(): React.JSX.Element {
   const auth = useOptionalAuth();
   const local = auth?.hostMode === "local";
   const webNotice = local ? <NeedsWebAddress feature="Linear notices" /> : null;
-  return isPersonContext(auth) ? <LinearAccessEditor webNotice={webNotice} /> : (
+  const canSetUpWebhook = !local && auth?.signInMode !== "local";
+  return isPersonContext(auth) ? <LinearAccessEditor webNotice={webNotice} canSetUpWebhook={canSetUpWebhook} /> : (
     <CredentialSignIn id={LINEAR_ACCESS_SECTION_ID} title="Linear access" notice={personNeeded(auth)}>{webNotice}</CredentialSignIn>
   );
 }
 
-function LinearAccessEditor({ webNotice }: { readonly webNotice: React.JSX.Element | null }): React.JSX.Element {
+function LinearAccessEditor({ webNotice, canSetUpWebhook }: { readonly webNotice: React.JSX.Element | null; readonly canSetUpWebhook: boolean }): React.JSX.Element {
   const queryKey = linearAccessKeys.connections();
   const queryClient = useQueryClient();
   const access = useQuery({
@@ -153,7 +154,7 @@ function LinearAccessEditor({ webNotice }: { readonly webNotice: React.JSX.Eleme
               <p className="m-0 text-step--1 text-ink-2">{row.workspace ?? "Workspace not set"}</p>
               <p className="m-0 text-step--1 text-ink-2">{connectionState(row)}</p>
               {row.source === "config" ? <p className="m-0 text-step--1 text-ink-2">Set in host config</p> : null}
-              <LinearUpdates row={row} locked={locked} onSetUp={writable && webNotice === null ? () => { void save({ operation: "webhook", name: row.name }); } : undefined} />
+              <LinearUpdates row={row} locked={locked} onSetUp={writable && canSetUpWebhook ? () => { void save({ operation: "webhook", name: row.name }); } : undefined} />
             </div>
             {row.source === "config" || !writable ? null : (
               <RowActions

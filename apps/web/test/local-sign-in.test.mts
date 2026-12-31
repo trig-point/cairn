@@ -546,6 +546,27 @@ async function advanceUntil(tab: Page, observed: () => boolean | Promise<boolean
   assert.ok(await observed(), failure);
 }
 
+void test("signing in again after expiry restores the local web address notice", { timeout: WEB_TEST_HANG_CEILING_MS }, async context => {
+  const played = await browserAtHost(context, { hostMode: "local", replacement: "fresh-sign-in" });
+  const tab = await played.tab();
+  await tab.clock.install();
+  await tab.addInitScript(REFUSED_SOCKET);
+  await tab.goto(`${ORIGIN}/signin#code=one-time`);
+  await menu(tab).click();
+  await tab.getByRole("menuitem", { name: "Settings" }).click();
+  const phone = tab.getByRole("region", { name: "Phone", exact: true });
+  await phone.getByText("Needs a web address", { exact: true }).waitFor();
+  played.change("ended");
+  await advanceUntil(tab, () => signedOut(tab).isVisible(), "the page never showed the end of its sign-in");
+  await tab.getByLabel("Code").fill("second");
+  await tab.getByRole("button", { name: "Sign in", exact: true }).first().click();
+  await menu(tab).click();
+  await tab.getByRole("menuitem", { name: "Settings" }).click();
+  await tab.getByRole("heading", { name: "Settings", exact: true }).waitFor();
+  assert.ok(await phone.getByText("Needs a web address", { exact: true }).isVisible());
+  assert.ok(played.requests.some(({ path, signIn }) => path === `GET ${LOCAL_SIGN_IN_PATH}` && signIn === "fresh-sign-in"));
+});
+
 void test("an open page shows a newer local sign-in and keeps an ended row in Settings", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
   const list: LocalSignInRow[] = [{ ownerId: "own", browser: "Safari on macOS", createdAt: 1_000, usedAt: 1_000 }];
   const played = await browserAtHost(context, { list });

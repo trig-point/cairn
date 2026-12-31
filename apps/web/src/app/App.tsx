@@ -151,13 +151,6 @@ export function App({
     setLocalSignIn(undefined);
     setSignInNotice(notice);
   }, [localSignIn]);
-  const enterCode = useCallback(async (code: string): Promise<string | undefined> => {
-    const traded = await redeemSignInCode(code);
-    if ("problem" in traded) return traded.problem;
-    setLocalSignIn(traded.signIn);
-    if (hasPendingSignOuts()) setNeedsSignOutRetry(true);
-    return undefined;
-  }, []);
   const checkSignIn = useCallback(async (notice?: string) => {
     const held = readLocalSignIn();
     const host = await readHostSignIn(held);
@@ -176,6 +169,15 @@ export function App({
     setHostAuth(next.auth);
     return "reachable";
   }, [setSigningRequests]);
+  const enterCode = useCallback(async (code: string): Promise<string | undefined> => {
+    const traded = await redeemSignInCode(code);
+    if ("problem" in traded) return traded.problem;
+    if (await checkSignIn() === "unreachable" && readLocalSignIn() === traded.signIn) {
+      setLocalSignIn(traded.signIn);
+    }
+    if (hasPendingSignOuts()) setNeedsSignOutRetry(true);
+    return undefined;
+  }, [checkSignIn]);
   const endLocalSession = useCallback((): boolean => {
     const held = readLocalSignIn();
     if (held === undefined) return false;

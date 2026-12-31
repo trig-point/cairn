@@ -16,6 +16,7 @@ import {
 } from "@cairn/host-service";
 import type { AdmissionClock } from "./admission-probe.ts";
 import { withReleaseLink, type ReleaseLinkPaths } from "./definition-root.ts";
+import { hostCutoverPending } from "./host-install-cutover.ts";
 import { installProgressClock, installWait, type InstallProgress } from "./install-progress.ts";
 import type { Output } from "./tracked-work-rollback.ts";
 
@@ -24,7 +25,12 @@ const FIRST_PLAN_POLL_MILLISECONDS = 250;
 
 export async function refuseLocalRoleMove(environment: ConfigEnvironment, warn: Output["warn"]): Promise<boolean> {
   try {
-    if (hostInstallMode(await loadConfig({ environment })) !== "local") return false;
+    const config = await loadConfig({ environment });
+    if (hostInstallMode(config) !== "local") {
+      if (!await hostCutoverPending(resolveHostInstallPaths(environment, config.daemon.nodeId))) return false;
+      warn(`Finish adding the web address with ${SETUP_CONNECT_COMMAND} first.`);
+      return true;
+    }
   } catch (error) {
     if (error instanceof ConfigResolutionError && error.failure === "missing") return false;
     throw error;

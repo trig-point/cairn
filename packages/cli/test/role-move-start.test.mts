@@ -12,7 +12,7 @@ import type { RetryClock } from "@cairn/contract/connect-retry";
 import { HOST_MOVE_FILE_NAME, writeHostMove } from "@cairn/contract/host-move";
 import type { MovePlan } from "@cairn/contract/host-move-view";
 import { recordFirstHost, resolveHostRecordPaths } from "@cairn/contract/host-record";
-import { buildHostInstallConfig } from "@cairn/contract/install-config";
+import { buildHostInstallConfig, resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { openProgramRun, readProgramRun, resolveProgramRunPath, ROLE_MOVE_RUN, saveProgramRun } from "@cairn/contract/program-run";
 import {
   createLaunchdServiceManager, createWindowsTaskServiceManager, launcherArgumentsLine, localRecordCopy,
@@ -23,6 +23,8 @@ import {
 } from "@cairn/host-service";
 import { pruneAfterUpgrade, pruneReleases, releasesToKeep, type ReleaseLinkFileSystem } from "../src/release-link.ts";
 import { runRoleMoveCommand } from "../src/role-move-command.ts";
+import { hostCutoverPath } from "../src/host-install-cutover.ts";
+import { digest } from "../src/host-install-record.ts";
 
 const AT = new Date(Date.now() + 60_000).toISOString();
 const makePlan = (role: "host" | "gateways", to: string, madeAt = AT): MovePlan => ({
@@ -153,6 +155,28 @@ void test("role-move start refuses both roles on local hosts before writing or r
     assert.equal(existsSync(resolveProgramRunPath(ROLE_MOVE_RUN, environment)), false, role);
     assert.equal(registeredSpecs.length, 0, role);
   }
+});
+
+void test("role-move start refuses a pending web address upgrade before writing or registering", async context => {
+  const { environment, root, warnings, registeredSpecs, manager } = await setup(context);
+  const paths = resolveHostInstallPaths(environment, "old");
+  const inputs = { nodeId: "old", reviewResearchHostNodeId: "old", environment, repositoryRoot: root, nodeProgram: process.execPath, connectorLabel: "test-connector" };
+  const domain = ["example", "test"].join(".");
+  const config = JSON.stringify(buildHostInstallConfig({ ...inputs, browserOrigin: `https://browser.${domain}`, uplinkHostname: `uplink.${domain}`, tunnelName: "test" }));
+  await mkdir(dirname(paths.configPath), { recursive: true });
+  await writeFile(paths.configPath, config, { mode: 0o600 });
+  await writeFile(hostCutoverPath(paths), JSON.stringify({
+    config: JSON.stringify(buildHostInstallConfig({ ...inputs, hostMode: "local" })),
+    nextConfig: digest(config), tunnel: null, nextTunnel: null, tunnelDigest: null,
+  }), { mode: 0o600 });
+  assert.equal(await runRoleMoveCommand(["start", "--role", "host", "--to", "new"], {
+    environment, platform: "darwin", nodeProgram: "/opt/node/bin/node", cliPath: "/opt/cairn/bin.js",
+    manager, steps: dummySteps(environment), waitTimeoutMilliseconds: 0,
+    print: () => undefined, warn: line => { warnings.push(line); },
+  }), 1);
+  assert.deepEqual(warnings, ["Finish adding the web address with cairn setup connect first."]);
+  assert.equal(existsSync(resolveProgramRunPath(ROLE_MOVE_RUN, environment)), false);
+  assert.equal(registeredSpecs.length, 0);
 });
 
 void test("role-move start allocates next number, writes journal, registers 60s service and waits for first plan", async (context) => {
