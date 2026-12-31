@@ -387,7 +387,7 @@ function mergeReview(database: DatabaseSync, asked: MergeReviewsInput["pullReque
   const repair = repairForMerge(basis, receipt, failure, asked);
   const basisCount = repair.result === "pass" ? reading.count(repair.receipt.reviewed).count : undefined;
   return { ...asked,
-    round: mergeDisplayRound(reading.ownBranch, head, headReading),
+    round: mergeDisplayRound(reading.ownBranch, head, headReading, stored.runs),
     headCount: { ...headReading.count, missing: [...headReading.count.missing], openHolds: [...headReading.count.openHolds],
       ...(headReading.count.fullMissing !== undefined && { fullMissing: [...headReading.count.fullMissing] }),
       unrecordedRuns: [...headReading.count.unrecordedRuns],
