@@ -115,6 +115,12 @@ void describe("regenerating disputed classifications", () => {
     assert.deepEqual(conflicts, []);
   });
 
+  void it("updates the reason when a use changes without changing the count", async () => {
+    const seed = { guarded: {}, internal: {}, barrels: {}, files: { [added]: { count: 1, reason: "runScript in start" } } };
+    const generated = await generateAllowances(seed, () => [report(added, [{ what: "a PowerShell string", where: "start" }])]);
+    assert.deepEqual(generated.files[added], { count: 1, reason: "a PowerShell string in start" });
+  });
+
   void it("keeps callers counted and adds a new reach using the rule", async () => {
     const nativeFile = "packages/host-service/src/native-file.ts";
     const seed = {

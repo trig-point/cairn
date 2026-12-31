@@ -116,15 +116,6 @@ function classifyCarrier(carrier: Collected["carriers"][number], next: Allowance
   next.guarded[carrier.key] = { value: carrier.value, result: carrier.result, arguments: carrier.launches === undefined ? "data" : "launch", reason: `${name}: ${why.filter(Boolean).join("; ")}` };
 }
 
-function keepReasons(original: Allowances, next: Allowances): void {
-  for (const category of ["guarded", "internal", "files"] as const) {
-    for (const [key, entry] of Object.entries(next[category])) {
-      const previous = original[category][key];
-      if (previous !== undefined && JSON.stringify({ ...entry, reason: "" }) === JSON.stringify({ ...previous, reason: "" })) entry.reason = previous.reason;
-    }
-  }
-}
-
 /** The allowance file the analyzer implies, keeping the hand-written shared-module entries. */
 function derive(allowances: Allowances, reports: Collected[], original = allowances, conflicts = new Set<string>()): Allowances {
   const shared = (key: string): boolean => SHARED_MODULES.includes(fileOf(key));
@@ -137,12 +128,12 @@ function derive(allowances: Allowances, reports: Collected[], original = allowan
       if (shared(carrier.key)) continue;
       const previous = original.guarded[carrier.key];
       if (previous !== undefined && !carrier.material && carrier.launches === undefined && !carrier.stores) {
+        // The proof can miss a returned launcher, so the reviewed guard wins.
         next.guarded[carrier.key] = previous;
         conflicts.add(carrier.key);
       } else classifyCarrier(carrier, next);
     }
   }
-  keepReasons(original, next);
   return { guarded: sorted(next.guarded), internal: sorted(next.internal), barrels: sorted(next.barrels), files: sorted(next.files) };
 }
 
