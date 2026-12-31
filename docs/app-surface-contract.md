@@ -40,15 +40,12 @@ must enforce it in addition to standard JSON Schema `maxLength` validation.
 
 ## Photo attachments
 
-Photo uploads are disabled. Capabilities report `images: false` and omit
-`limits.images`. Importing a definition with `images` returns `400`.
+To accept photos, import a new `definitionVersion` with `appDefinition.images`
+in Settings > External Apps. Check `GET /api/app/v1/capabilities` before
+sending photos. Only apps that opt in and have conversation support report
+`capabilities.images: true`. Otherwise the response omits `limits.images`.
+External Apps shows the imported limits. To change them, import a new version.
 
-While uploads are disabled, the request body cap is the app's `maxBodyBytes`
-or 256 KiB, whichever is smaller. Larger requests return `413 payload_too_large`.
-If the worker relay is unavailable, an in-limit photo request returns
-`503 worker_node_offline`. Otherwise photo turns return `400 validation_failed`.
-
-To opt in after rollout, import a new `definitionVersion` with `appDefinition.images`.
 Set `maxCount` to at most four, `maxBytes` to at most 1 MiB decoded per image,
 and `mediaTypes` to a nonempty list of distinct `image/jpeg` and `image/png` values.
 `maxImagesPerConversation` defaults to 20 and can be set lower. When
@@ -67,11 +64,29 @@ return `400 validation_failed`. When upload slots are busy, a turn with a body
 above the ordinary limit or without a `Content-Length` returns `429 rate_limited`.
 Small turns with a `Content-Length` can proceed.
 
-Conversations pinned to photo-enabled definitions expire after more than
-24 hours of inactivity while no turn is active. An accepted turn can be
-retried with the same `clientMessageId` and payload to recover its turn ID.
-If delivery is uncertain, the photos stay counted. Retrying the turn counts
-its photos again.
+Retry an accepted turn with the same `clientMessageId` and payload to
+recover its turn ID without counting photos twice. If delivery is uncertain
+or the worker refuses a turn after dispatch, its photos still count.
+Resubmitting that turn counts the photos again.
+
+The worker keeps photos in owner-only Claude session files. Deleting or
+purging a conversation queues removal of its files. The host also purges
+inactive conversations pinned to photo-enabled definitions, even if no
+photos were sent. After 24 idle hours, the next sweep checks for conversations
+with no active turn. Sweeps run about every 15 minutes. An offline worker
+removes queued files when it reconnects. Conversations pinned to text-only
+definitions never expire automatically.
+
+To opt out, import a new version without `images`. Existing conversations
+keep their original limits. In Settings > External Apps, enter the app ID
+under **Purge conversations** and leave the user ID blank to purge all
+users' conversations for that app.
+
+Before rolling back the host to a version without photo support, delete
+every app that ever imported a definition with `images`, including apps
+that later opted out. Settings shows only the newest version. Deleting
+an app revokes its keys and purges its chats. Let workers finish pending
+purges before rolling back.
 
 Send `createTurnRequest.images` as a nonempty array of objects with `mediaType`
 and `data`. Omit the field for a text-only turn. Use canonical, unwrapped

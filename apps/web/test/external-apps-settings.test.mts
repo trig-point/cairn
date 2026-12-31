@@ -15,7 +15,7 @@ const TOKEN = "hwapp_v1_" + "testsecret123";
 type SectionRow = { sectionId: string; name: string; allowedPrefixes: string[]; includedPaths: string[]; excludedPrefixes: string[] };
 type AppRow = {
   appId: string; name: string; kind: string; definitionVersion: number; sourceHash?: string; model: string; effort: string; systemPrompt: string;
-  corpusGrants: { sectionId: string; access: string }[]; tools: unknown[]; limits: Record<string, number>;
+  corpusGrants: { sectionId: string; access: string }[]; tools: unknown[]; limits: Record<string, number>; images?: unknown;
 };
 type Faults = { getStatus?: Record<string, number>; writeStatus?: number | undefined; mintBody?: object | undefined; personMessage?: string | undefined; malformedGet?: string | undefined; mintNull?: boolean; nestedError?: boolean; purgeBad?: boolean; keysHang?: boolean; nullRow?: string | undefined };
 type KeyRow = { keyId: string; appId: string; label: string; createdAt: string; revokedAt: string | null; expiresAt: string | null };
@@ -118,6 +118,28 @@ async function open(context: TestContext, faults: Faults = {}) {
   await section.getByRole("heading", { name: "External Apps" }).waitFor();
   return { tab, section, writes: state.writes, state, personChecks: () => state.personChecks };
 }
+void test("External Apps shows photo limits and retention only for opted-in apps", { timeout: WEB_TEST_HANG_CEILING_MS }, async context => {
+  const { tab, section, state } = await open(context);
+  const app = state.apps[0]!;
+  await section.getByText("Now App", { exact: true }).waitFor();
+  assert.equal(await section.getByText(/photos|24 hours/iu).count(), 0);
+  const images = { maxCount: 2, maxBytes: 1024 * 1024, mediaTypes: ["image/jpeg", "image/png"] };
+  app.images = images;
+  await tab.reload();
+  await section.getByText("Now App", { exact: true }).waitFor();
+  const row = section.getByRole("listitem").filter({ hasText: "Now App" });
+  assert.ok(await row.getByText("Photos: 2 per turn, 1 MB each, JPEG or PNG, 20 per conversation").isVisible());
+  assert.ok(await row.getByText(/owner-only session files on the worker.*deleted.*purged.*about 24 hours/iu).isVisible());
+  app.images = { ...images, maxBytes: 4095 };
+  await tab.reload();
+  await section.getByText("Now App", { exact: true }).waitFor();
+  assert.ok(await row.getByText(/3\.9 KB each/u).isVisible());
+  app.images = { ...images, maxCount: 0 };
+  await tab.reload();
+  const failure = section.getByText(/Could not load app definitions: Unexpected response format/u);
+  await failure.or(section.getByText("Now App", { exact: true })).waitFor();
+  assert.ok(await failure.isVisible());
+});
 void test("External Apps renders sections, definitions, keys, and conversations with disclosures", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
   const { section, writes } = await open(context);
   await section.getByText("Docs", { exact: true }).waitFor(); await section.getByText("docs-sec", { exact: true }).waitFor();
