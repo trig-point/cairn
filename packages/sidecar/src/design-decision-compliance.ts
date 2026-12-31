@@ -8,7 +8,7 @@ import { holdsKey } from "@cairn/corpus-core/secret-shapes";
 import type { CachedReading, Finding, designDecisionReadings } from "./design-decision-readings-store.ts";
 import type { readDesignDecisionsInForce, CheckedDesignDecision } from "./design-decision-store.ts";
 import { DESIGN_START_WAIT_MS, type DecisionStop, type StartReading } from "./design-decision-start.ts";
-const versions = { prompt: 1, reader: 1 };
+const versions = { prompt: 1, reader: 2 };
 const flightMs = DESIGN_START_WAIT_MS * 2;
 const backgroundLimit = 4;
 const complianceSlots = 2;
@@ -202,7 +202,7 @@ export function designDecisionCompliance(options: Readonly<{
         }
         try {
           const [second] = await ask(models[1], [decision]);
-          findings.push(second?.verdict === "against" && ground(framed.lines, second.quote) === line
+          findings.push(second?.verdict === "against" && ground(framed.lines, second.quote) !== undefined
             ? { decisionId, kind: "against", line: line.raw, normalizedLine: line.normalized }
             : { decisionId, kind: "not-sure" });
         } catch (error) { diagnostics(error instanceof SyntaxError ? new Error("Invalid model JSON") : error); failed = true; }

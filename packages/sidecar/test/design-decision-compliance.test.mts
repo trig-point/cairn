@@ -65,9 +65,23 @@ void test("absent and degenerate quotes are not clear, and disagreement is cache
     assert.equal((await read()).findings?.[0]?.kind, "not-clear");
     assert.equal(calls.length, 1);
   }
-  const { state, read, calls } = fixture();
+  const { state, options, read, calls } = fixture();
+  state.vote = model => ({ verdict: "against", quote: model === anthropic.model ? line : "missing line" });
+  const legacy = designDecisionCompliance({ ...options, version: { prompt: 1, reader: 1 } });
+  assert.equal((await legacy.read(ticket, signal)).findings?.[0]?.kind, "not-sure");
   state.vote = model => ({ verdict: "against", quote: model === anthropic.model ? line : secondLine });
-  assert.deepEqual([(await read()).findings?.[0]?.kind, (await read()).findings?.[0]?.kind, calls.length], ["not-sure", "not-sure", 2]);
+  const expected = { decisionId: decision.entry.id, kind: "against", line, normalizedLine: line.replace("  ", " "), holds: true };
+  assert.deepEqual((await read()).findings, [expected]);
+  assert.deepEqual((await read()).findings, [expected]);
+  assert.equal(calls.length, 4);
+
+  for (const second of [{ verdict: "follows", quote: secondLine }, { verdict: "irrelevant", quote: secondLine }, { verdict: "against", quote: "missing line" }]) {
+    const sample = fixture();
+    sample.state.vote = model => model === anthropic.model ? { verdict: "against", quote: line } : second;
+    assert.equal((await sample.read()).findings?.[0]?.kind, "not-sure");
+    assert.equal((await sample.read()).findings?.[0]?.kind, "not-sure");
+    assert.equal(sample.calls.length, 2);
+  }
 });
 void test("Stops projects cached advice and binds a lift to its text and blocking findings", async () => {
   const { state, reader, read, calls } = fixture();
@@ -75,7 +89,7 @@ void test("Stops projects cached advice and binds a lift to its text and blockin
   assert.equal(calls.length, 0);
   const checks = [
     { expected: "Conflict unclear", vote: () => ({ verdict: "against", quote: "absent" }) },
-    { expected: "Models disagree", vote: (model: string) => ({ verdict: "against", quote: model === anthropic.model ? line : secondLine }) },
+    { expected: "Models disagree", vote: (model: string) => ({ verdict: "against", quote: model === anthropic.model ? line : "missing line" }) },
     { expected: "Decision receipt unconfirmed", vote: () => ({ verdict: "against", quote: line }) },
   ];
   for (const { expected, vote } of checks) {
