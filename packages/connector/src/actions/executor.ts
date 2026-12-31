@@ -68,6 +68,7 @@ import { access, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises
 import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, normalize, posix, win32 } from "node:path";
 import { resolveCodexHome, sameCodexHome, type codexAppServerFromConfig } from "../transcript/codex/app-server.ts";
+import { matchAgyDraft, parseAgyScreen, type AgyDraft, type AgyDraftMismatchReason, type AgyUnclearReason } from "./agy-screen.ts";
 import { runLaneCopyAction } from "../lane-copies/action.ts";
 import type { LaneCopies } from "../lane-copies/lane-copies.ts";
 import { codexConfigurationPath } from "../trust/codex-trust.ts";
@@ -80,6 +81,7 @@ import {
   monotonicNowMs,
   readCodexStopScreen,
   type DaemonRequestOptions,
+  type HerdrDaemonClientErrorKind,
   type MonotonicClock, isInsideRoot,
 } from "@cairn/herdr-client";
 import {
@@ -838,6 +840,7 @@ const TRANSCRIPT_DRAIN_POLL_MS = 10;
 const PROMPT_SUBMIT_CHECK_DELAYS_MS = [500, 1_000, 1_500, 2_000, 2_000] as const;
 // Held back from the action budget so a submission check settles with its own reply.
 const PROMPT_SUBMIT_REPLY_RESERVE_MS = 250;
+const GEMINI_PRE_KEY_WAIT_MS = 5_000;
 const CLAUDE_IMAGE_STAGE_MS = 2_000;
 const CLAUDE_IMAGE_SUBMIT_RESERVE_MS = PROMPT_SUBMIT_CHECK_DELAYS_MS.reduce((total: number, delay) => total + delay, 0)
   + PROMPT_SUBMIT_REPLY_RESERVE_MS;
@@ -870,6 +873,7 @@ function showsQueuedFooter(screen: string): boolean {
   return under.some((row) => row.trim().startsWith(QUEUED_MESSAGES_TEXT));
 }
 type CancelTarget = Readonly<{ paneId: string; sessionId: string; terminalId: string; kind: "claude" | "gemini" }>;
+type CancelLineReading = InputLineReading & { agyDraftKind?: AgyDraft["kind"] };
 /** Row wrapping moves spacing, so it is left out of a comparison. */
 const compactText = (parts: readonly string[]): string => parts.join("").replace(/\s+/gu, "");
 
@@ -2743,7 +2747,10 @@ export class ActionExecutor {
             const line = await this.inputLineOf(entry, paneId, kind);
             if (line.state === "unclear") throw new ActionRefusalError("prompt-composer-unconfirmed", "Input line unreadable");
             const rows = line.state === "text" ? line.rows : [];
-            if (rows.length === 0 || !sameRows(rows, shown)) throw new InputLineStands(rows);
+            if (rows.length === 0 || !sameRows(rows, shown)
+              || (beforeFirstKey !== undefined && kind === "gemini" && line.agyDraftKind !== "plain")) {
+              throw new InputLineStands(rows);
+            }
             if (!pressed) await beforeFirstKey?.(rows);
           },
         });
@@ -2843,7 +2850,7 @@ export class ActionExecutor {
     }
     const tookBack = () => { reader.tookBack?.(target.sessionId, target.sendIds); };
     // Compared without spaces, since agy wraps the text.
-    if (compactText(reading.rows) !== target.expected) {
+    if (reading.agyDraftKind !== "plain" || compactText(reading.rows) !== target.expected) {
       tookBack();
       return cancelAnswer("partly", inputLineRows(reading.rows));
     }
@@ -2965,7 +2972,7 @@ export class ActionExecutor {
   }
 
   /** Claude records the take-back before its box shows the text, so a box without it is read again while time lasts. */
-  private async readingAfterTakeBack(entry: PendingAction, { paneId, kind }: Pick<CancelTarget, "paneId" | "kind">): Promise<InputLineReading> {
+  private async readingAfterTakeBack(entry: PendingAction, { paneId, kind }: Pick<CancelTarget, "paneId" | "kind">): Promise<CancelLineReading> {
     for (let reads = 1; ; reads += 1) {
       const line = await this.inputLineOf(entry, paneId, kind);
       if (line.state === "text" || reads >= CLEAR_LINE_MAX_REREADS || !this.hasTimeToClear(entry)) return line;
@@ -2986,8 +2993,12 @@ export class ActionExecutor {
     return kind;
   }
 
-  private async inputLineOf(entry: PendingAction, paneId: string, kind: CancelTarget["kind"]): Promise<InputLineReading> {
-    return readAgentInputLine(kind, await this.screenOf(entry, paneId));
+  private async inputLineOf(entry: PendingAction, paneId: string, kind: CancelTarget["kind"]): Promise<CancelLineReading> {
+    const screen = await this.screenOf(entry, paneId);
+    if (kind !== "gemini") return readAgentInputLine(kind, screen);
+    const agy = parseAgyScreen(screen);
+    return agy.kind === "draft" ? { state: "text", rows: agy.draft.rows, agyDraftKind: agy.draft.kind }
+      : { state: agy.kind === "empty" ? "empty" : "unclear" };
   }
 
   private async screenOf(entry: PendingAction, paneId: string): Promise<string> {
@@ -3881,15 +3892,41 @@ export class ActionExecutor {
     imagePrompt: ClaudeImagePrompt | undefined,
     deadline: Deadline,
     checkAgent: boolean,
-  ): Promise<"ready" | "rest" | "wait" | "abort"> {
-    const agent = checkAgent ? await this.paneAgent(entry, paneId, { readOnly: true }, deadline) : undefined;
-    if (checkAgent && (!sameDeliveryOccupant(delivery.initialAgent, agent) || asOptionalRecord(agent)?.agent_status === "blocked")) {
-      return "abort";
+  ): Promise<DeliveryDraftCheck> {
+    const stopped = () => deliveryDraftStopReason(entry, deadline);
+    const beforeAgent = stopped();
+    if (beforeAgent !== undefined) return { kind: "abort", reason: beforeAgent };
+    let agent: unknown;
+    let screen: string;
+    try {
+      if (checkAgent) {
+        agent = await this.paneAgent(entry, paneId, { readOnly: true }, deadline);
+        const beforeScreen = stopped();
+        if (beforeScreen !== undefined) return { kind: "abort", reason: beforeScreen };
+        if (!sameDeliveryOccupant(delivery.initialAgent, agent)) return { kind: "abort", reason: "occupant-changed" };
+        if (asOptionalRecord(agent)?.agent_status === "blocked") return { kind: "abort", reason: "agent-blocked" };
+      }
+      screen = await this.visibleScreen(entry, paneId, { readOnly: true }, deadline, "ansi");
+    } catch (error: unknown) {
+      const herdrKind = error instanceof HerdrDaemonClientError ? error.kind : undefined;
+      const reason = herdrKind === "deadline-exceeded" ? herdrKind
+        : herdrKind === undefined && entry.abort.signal.aborted ? "aborted" : "herdr-error";
+      return { kind: "abort", reason, herdrKind };
     }
-    const screen = await this.visibleScreen(entry, paneId, { readOnly: true }, deadline, "ansi");
-    if (readDeliveryScreen(delivery.kind, screen).state === "blocked") return "abort";
-    if (promptStandsInLine(delivery.kind, screen, text, imagePrompt) !== "held") return "wait";
-    return checkAgent && isAgentAtRest(agent) ? "rest" : "ready";
+    const afterScreen = stopped();
+    if (afterScreen !== undefined) return { kind: "abort", reason: afterScreen };
+    const hold = deliveryDraftHold(delivery.kind, screen, text, imagePrompt);
+    return hold ?? { kind: isAgentAtRest(agent) ? "rest" : "ready" };
+  }
+
+  private logDeliveryDraftHold(stage: "wait" | "before-write", check: DeliveryDraftHold,
+    startedAt: number, waitLimitMs: number, polls: number, stop?: DeliveryDraftStopReason): void {
+    const { counts, herdrKind, reason } = check;
+    this.onDiagnostic(`Pre-key delivery held stage=${stage} reason=${reason}`
+      + (stop === undefined ? "" : ` stop=${stop}`)
+      + (herdrKind === undefined ? "" : ` herdrKind=${herdrKind}`)
+      + (counts === undefined ? "" : ` visibleRowCount=${counts.visibleRowCount} hiddenAbove=${counts.hiddenAbove} hiddenBelow=${counts.hiddenBelow}`)
+      + ` polls=${polls} elapsedMs=${Math.round(this.clock() - startedAt)} waitLimitMs=${Math.round(waitLimitMs)}`);
   }
 
   private async waitForDeliveryDraftBeforeKey(
@@ -3899,26 +3936,24 @@ export class ActionExecutor {
     text: string,
     imagePrompt?: ClaudeImagePrompt,
   ): Promise<"ready" | "rest" | "abort"> {
-    const pastedLength = stripControlsForPaste(text).length;
-    const waitLimitMs = delivery.kind === "codex"
-      ? Math.min(PROMPT_DELIVERY_PASTE_WAIT_MS, Math.max(2_000, pastedLength * 4))
-      : 2_000;
-    const deadline = Deadline.after(
-      Math.min(waitLimitMs, Math.max(0, entry.deadline.remainingMs() - PROMPT_SUBMIT_REPLY_RESERVE_MS)),
-      this.clock,
-    );
-    try {
-      const first = await this.verifyDeliveryDraftReady(entry, paneId, delivery, text, imagePrompt, deadline, true);
-      if (first !== "wait") return first;
-      while (!deadline.expired() && !entry.abort.signal.aborted) {
-        await this.pause(Math.min(COMPOSER_REREAD_INTERVAL_MS, Math.max(1, deadline.remainingMs())), entry.abort.signal);
-        const step = await this.verifyDeliveryDraftReady(entry, paneId, delivery, text, imagePrompt, deadline, false);
-        if (step !== "wait") return step;
+    const ceilingMs = delivery.kind === "codex"
+      ? Math.min(PROMPT_DELIVERY_PASTE_WAIT_MS, Math.max(2_000, stripControlsForPaste(text).length * 4))
+      : delivery.kind === "gemini" ? GEMINI_PRE_KEY_WAIT_MS : 2_000;
+    const startedAt = this.clock();
+    const reserveMs = PROMPT_SUBMIT_REPLY_RESERVE_MS + (delivery.kind === "gemini" ? INPUT_LINE_CHECK_MS : 0);
+    const waitLimitMs = Math.min(ceilingMs, Math.max(0, entry.deadline.atMs - startedAt - reserveMs));
+    const deadline = Deadline.at(startedAt + waitLimitMs, this.clock);
+    for (let polls = 1; ; polls += 1) {
+      const check = await this.verifyDeliveryDraftReady(entry, paneId, delivery, text, imagePrompt, deadline, polls === 1);
+      if (!("reason" in check)) return check.kind;
+      const stop = deliveryDraftStopReason(entry, deadline)
+        ?? (deadline.remainingMs() <= COMPOSER_REREAD_INTERVAL_MS ? "deadline-exceeded" : undefined);
+      if (check.kind === "abort" || stop !== undefined) {
+        this.logDeliveryDraftHold("wait", check, startedAt, waitLimitMs, polls, check.kind === "wait" ? stop : undefined);
+        return "abort";
       }
-    } catch (error: unknown) {
-      this.onDiagnostic("Pre-key delivery check stopped", safeErrorName(error));
+      await this.pause(COMPOSER_REREAD_INTERVAL_MS, entry.abort.signal);
     }
-    return "abort";
   }
 
   private async confirmDeliveryPostKey(
@@ -3948,7 +3983,8 @@ export class ActionExecutor {
           return { agent: latestAgent, submission: "unconfirmed" };
         }
         const screen = await this.visibleScreen(entry, paneId, { readOnly: true }, deadline, "ansi");
-        lastState = promptStandsInLine(delivery.kind, screen, text, imagePrompt);
+        lastState = promptStandsInLine(delivery.kind, screen, text, imagePrompt,
+          delivery.kind === "gemini" ? { allowScrolledSuffix: true } : undefined);
         readsCompleted += 1;
         if (lastState === "empty") {
           if (imagePrompt !== undefined) this.panesWithImageDrafts.delete(paneId);
@@ -3972,7 +4008,15 @@ export class ActionExecutor {
     delivery: PromptDeliveryTarget,
     imagePrompt?: ClaudeImagePrompt,
   ): Promise<Readonly<{ agent: unknown; submission: PromptSubmission }>> {
-    if (imagePrompt === undefined) await this.checkInputLine(entry, paneId);
+    if (delivery.kind === "gemini") {
+      // A scrolled suffix is evidence only after an empty composer on this occupant, immediately before paste.
+      const startedAt = this.clock();
+      const deadline = Deadline.at(Math.min(startedAt + INPUT_LINE_CHECK_MS,
+        entry.deadline.atMs - PROMPT_SUBMIT_REPLY_RESERVE_MS), this.clock);
+      await this.readDeliveryScreenBeforeTyping(entry, paneId, startedAt, deadline, delivery);
+    } else if (imagePrompt === undefined) {
+      await this.checkInputLine(entry, paneId);
+    }
     await this.requestDaemon(entry, "pane.send_text", { pane_id: paneId, text: wrapBracketedPaste(text) }, "ok", undefined, this.promptWriteHooks(entry, paneId, true));
     const draftState = await this.waitForDeliveryDraftBeforeKey(entry, paneId, delivery, text, imagePrompt);
     if (draftState === "abort") {
@@ -3982,22 +4026,15 @@ export class ActionExecutor {
     try {
       await this.requestDaemon(entry, "pane.send_keys", keyParams, "ok", undefined, {
         beforeWrite: async () => {
-          if (entry.deadline.remainingMs() <= PROMPT_SUBMIT_REPLY_RESERVE_MS) {
+          const startedAt = this.clock();
+          const waitLimitMs = Math.max(0, Math.min(INPUT_LINE_CHECK_MS, entry.deadline.atMs - startedAt - PROMPT_SUBMIT_REPLY_RESERVE_MS));
+          const deadline = Deadline.at(startedAt + waitLimitMs, this.clock);
+          const check = await this.verifyDeliveryDraftReady(entry, paneId, delivery, text, imagePrompt, deadline, true);
+          if ("reason" in check) {
+            this.logDeliveryDraftHold("before-write", check, startedAt, waitLimitMs, 1);
             throw new DeliveryKeyHoldError();
           }
-          const preKeyDeadline = Deadline.after(
-            Math.min(INPUT_LINE_CHECK_MS, entry.deadline.remainingMs() - PROMPT_SUBMIT_REPLY_RESERVE_MS),
-            this.clock,
-          );
-          let state: "ready" | "rest" | "wait" | "abort";
-          try {
-            state = await this.verifyDeliveryDraftReady(entry, paneId, delivery, text, imagePrompt, preKeyDeadline, true);
-          } catch (error: unknown) {
-            this.onDiagnostic("Pre-key delivery verification failed before writing key", safeErrorName(error));
-            throw new DeliveryKeyHoldError();
-          }
-          if (state !== "ready" && state !== "rest") throw new DeliveryKeyHoldError();
-          keyParams.keys = state === "rest" ? ["enter"] : [...delivery.spec.keys];
+          keyParams.keys = check.kind === "rest" ? ["enter"] : [...delivery.spec.keys];
         },
       });
     } catch (error: unknown) {
@@ -4136,7 +4173,8 @@ export class ActionExecutor {
     return screen;
   }
 
-  private async readDeliveryScreenBeforeTyping(entry: PendingAction, paneId: string, startedAt: number, deadline: Deadline): Promise<string> {
+  private async readDeliveryScreenBeforeTyping(entry: PendingAction, paneId: string, startedAt: number, deadline: Deadline,
+    delivery?: PromptDeliveryTarget): Promise<string> {
     let screen: string | undefined;
     let lineKind: PromptDeliveryAgentKind | undefined;
     let reading: { state: "empty" | "blocked" | "unclear" } | { state: "draft"; rows: readonly string[] } = { state: "unclear" };
@@ -4144,6 +4182,9 @@ export class ActionExecutor {
     try {
       const agent = await this.paneAgent(entry, paneId, { readOnly: true }, deadline);
       if (deadline.expired()) throw new ActionRefusalError("prompt-pane-unread", "the pane could not be read before typing");
+      if (delivery !== undefined && !sameDeliveryOccupant(delivery.initialAgent, agent)) {
+        throw new ActionRefusalError("not-found", "Agent session changed");
+      }
       lineKind = deliveryKindOfAgent(agent);
       if (lineKind === undefined) throw new ActionRefusalError("prompt-delivery-not-proven", "Delivery is not proven for this agent");
       if (asOptionalRecord(agent)?.agent_status === "blocked") {
@@ -4170,7 +4211,9 @@ export class ActionExecutor {
       entry.composerReading = "draft";
       throw new InputLineRefusalError(reading.rows, lineKind === "claude" || lineKind === "gemini");
     }
-    if (reading.state !== "empty" || screen === undefined) throw new ActionRefusalError("prompt-composer-unconfirmed", "no ready input line was recognised");
+    if (reading.state !== "empty" || screen === undefined || (delivery !== undefined && deadline.expired())) {
+      throw new ActionRefusalError("prompt-composer-unconfirmed", "no ready input line was recognised");
+    }
     return screen;
   }
 
@@ -6242,8 +6285,13 @@ export class ActionExecutor {
 
   private async holdsExitText(entry: PendingAction, paneId: string, kind: "codex" | "gemini", deadline: Deadline): Promise<boolean> {
     const screen = await this.readSwitchScreen(entry, paneId, deadline, "ansi");
-    const read = screen === undefined ? undefined : readDeliveryScreen(kind, screen);
-    return read?.state === "draft" && read.rows.join("").replace(/^\s*>/u, "").trim() === "/exit";
+    if (screen === undefined) return false;
+    if (kind === "gemini") {
+      const agy = parseAgyScreen(screen);
+      return agy.kind === "draft" && agy.draft.kind === "plain" && agy.draft.rows.join("\n").trim() === "/exit";
+    }
+    const read = readDeliveryScreen(kind, screen);
+    return read.state === "draft" && read.rows.join("").replace(/^\s*>/u, "").trim() === "/exit";
   }
 
   /** The conversation the checked agy holds. Windows names no lock, so what Herdr lists in the pane stands for it. */
@@ -11583,6 +11631,40 @@ type ClaudeOccupant = Readonly<{ paneId: string; sessionId: string; terminalId?:
 class DeliveryKeyHoldError extends Error {}
 
 type PromptDeliveryTarget = Readonly<{ kind: PromptDeliveryAgentKind; spec: PromptDeliverySpec; way: PromptDeliveryWay; initialAgent: unknown }>;
+
+type DeliveryDraftStopReason = "aborted" | "deadline-exceeded";
+type DeliveryDraftHold = Readonly<{
+  kind: "wait" | "abort";
+  reason: DeliveryDraftStopReason | AgyDraftMismatchReason | AgyUnclearReason
+    | "occupant-changed" | "agent-blocked" | "screen-blocked" | "screen-empty" | "screen-unclear" | "herdr-error";
+  counts?: Readonly<{ visibleRowCount: number; hiddenAbove: number; hiddenBelow: number }>;
+  herdrKind?: HerdrDaemonClientErrorKind | undefined;
+}>;
+type DeliveryDraftCheck = Readonly<{ kind: "ready" | "rest" }> | DeliveryDraftHold;
+
+function deliveryDraftStopReason(entry: PendingAction, deadline: Deadline): DeliveryDraftStopReason | undefined {
+  if (entry.abort.signal.aborted) return "aborted";
+  return deadline.expired() ? "deadline-exceeded" : undefined;
+}
+
+function deliveryDraftHold(kind: PromptDeliveryAgentKind, screen: string, text: string,
+  imagePrompt: ClaudeImagePrompt | undefined): DeliveryDraftHold | undefined {
+  if (kind !== "gemini") {
+    if (readDeliveryScreen(kind, screen).state === "blocked") return { kind: "abort", reason: "screen-blocked" };
+    return promptStandsInLine(kind, screen, text, imagePrompt) === "held" ? undefined : { kind: "wait", reason: "screen-unclear" };
+  }
+  const agy = parseAgyScreen(screen);
+  if (agy.kind === "blocked") return { kind: "abort", reason: "screen-blocked" };
+  if (agy.kind === "unclear") return { kind: "wait", reason: agy.reason };
+  if (agy.kind === "empty") return { kind: "wait", reason: "screen-empty" };
+  const { draft } = agy;
+  const match = matchAgyDraft(draft, text, { allowScrolledSuffix: true, boxWidth: agy.borderWidth });
+  if (match.matched) return undefined;
+  const counts = draft.kind === "scrolled"
+    ? { visibleRowCount: draft.visibleRows.length, hiddenAbove: draft.hiddenAbove, hiddenBelow: draft.hiddenBelow }
+    : { visibleRowCount: draft.rows.length, hiddenAbove: 0, hiddenBelow: 0 };
+  return { kind: match.reason === "scrolled-up" ? "abort" : "wait", reason: match.reason, counts };
+}
 
 function isAgentAtRest(agent: unknown): boolean {
   const status = asOptionalRecord(agent)?.agent_status;
