@@ -100,6 +100,12 @@
 - 2026-12-31 | 9.4 | dependency | split | Live PR compliance reader and activation wait on the contract, seam, lifts, and CLI UX in 9.9 (CAI-8056).
 - 2026-12-31 | 9.10 | added | split | Split durable host-verified merged-commit follows proof store and DesignDecisionView built status out of 9.4 (CAI-7648) per R2 approach check and the 600-line PR ceiling (CAI-8057).
 - 2026-12-31 | 5.4 | dependency | split | Required check activation waits on durable built-proof status in 9.10 (CAI-8057).
+- 2026-12-31 | 12.6a | added | split | Split canonical verification-payload/v1 and append-only host packet store out of 12.1 (CAI-8006) per R2 approach check and the 600-line ceiling (CAI-8064).
+- 2026-12-31 | 12.6b | added | split | Split complete host packet producers ahead of v5 merge-authority cutover per codex R2 approach check, ordered after 9.4 v4 (CAI-8065).
+- 2026-12-31 | 12.1a | added | split | Split 3-state MayMergeAnswer (inconclusive), mandatory VerdictScope, preserved check conclusions, and evaluateMayMerge v5 out of 12.1 (CAI-8066).
+- 2026-12-31 | 12.1 | dependency | split | Weakening-diff detector, verified operator acknowledgement, and rich CLI/web scope rendering wait on v5 verdict cutover in 12.1a (CAI-8066).
+- 2026-12-31 | 12.2a | added | split | Split base-tip .cairn/workflow.json schema, provenance-verified host ingestion, and cairn-adapter/v1 driver out of 12.2 (CAI-8008) per R2 approach check (CAI-8067).
+- 2026-12-31 | 12.2 | dependency | split | CTRF normalizer, 6-stack fixtures, and adapter gate wiring wait on workflow schema and ingestion in 12.2a (CAI-8067).
 
 Requirement, 2026-12-28, task 3.5 (CAI-7669): a named wait also stands at the start of a ticket's description, and a repair is one on a held ticket in work.
 Requirement, 2026-12-29, task 3.6 (CAI-7887): earlier work also counts when a resumed conversation worked on the ticket before in any open status, and unreadable or unresolvable lifts on a held ticket read not-read.

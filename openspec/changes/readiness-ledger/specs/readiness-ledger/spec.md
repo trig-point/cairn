@@ -454,3 +454,36 @@ For an open pull request, named by repository and number, the host SHALL answer 
 
 - **WHEN** an orchestrator was named for the pull request and no lane works on it
 - **THEN** the review starts, and the round says that it was an orchestrator
+
+### Requirement: Epistemic proof deficits are first-class inconclusive with mandatory scope and sealed verification packets
+
+The ledger's merge answer SHALL distinguish `"may-merge"`, `"waits"`, and `"inconclusive"`. Whenever proof drops below threshold, relies only on inference, hits timeouts/cancellations/skips/neutral required checks, zero selected tests, missing tools, stale or corrupt packets, unreadable policy/storage, unacknowledged test-weakening diffs, or unverified second-party receipts, the answer SHALL be `"inconclusive"` rather than `"may-merge"`. Every verdict SHALL carry a mandatory `scope` record naming risk level, panel tier, rounds run, review-service version, tools/versions, excluded checks/paths, assumptions, and concrete `notProven` limits, and neither CLI nor web UI SHALL display "verified" or "may merge" without its scope. Each applicable ledger step SHALL mint a canonical, host-verified sealed verification packet stored append-only in `.verification-packets.sqlite` (`HOST_STATE` `after: "kept"`) with read-path digest re-verification, committed durably before any `"may-merge"` answer is persisted. Proof gaps SHALL be classified before ordinary lifts; acknowledgeable gaps MAY be acknowledged only by the signed-in operator through a verified `ACKNOWLEDGE_INCONCLUSIVE` person check bound to the exact subject and `evidenceDigest`, recording an `operator_acknowledgement` packet while retaining the gap in `scope.notProven`. Storage corruption and digest-tamper errors SHALL NOT be operator-acknowledgeable. On GitHub, `"inconclusive"` SHALL publish as `failure`, never `neutral` or `skipped`.
+
+#### Scenario: A required check is skipped or timed out
+
+- **WHEN** a required check concludes `skipped`, `neutral`, `timed_out`, `cancelled`, `stale`, or `action_required`
+- **THEN** the ledger preserves that conclusion, answers `"inconclusive"` with the gap named in `scope.notProven`, and refuses merge until resolved or validly acknowledged by the operator
+
+#### Scenario: A fix commit weakens tests or exclusions
+
+- **WHEN** a PR or post-review fix commit adds skip markers in test files, deletes test files, narrows runner configuration, or widens `.cairn/workflow.json`/`.cairn/readiness.json` exclusions over `mergeBase..headSha`
+- **THEN** the host records a mechanical weakening notice and answers `"inconclusive"` requiring explicit operator acknowledgement
+
+#### Scenario: Stored packet bytes are tampered or missing
+
+- **WHEN** a packet row fails read-path digest/envelope verification or is absent for an asserted-passing step
+- **THEN** the ledger degrades to `"inconclusive"` and refuses operator acknowledgement bypass
+
+### Requirement: Verification adapters are language-agnostic and base-ref trusted
+
+Repository verification adapters SHALL be declared in `.cairn/workflow.json` (`version: 1`, strictly rejecting unknown keys inside `verification.*` while reserving optional `postMerge` and `triggers`), read strictly from the verified base tip, with zero Node-only or Harborwall-only assumptions in the core schema. Commands MUST be `argv` arrays (never shell strings) with repo-relative paths. PR-head commands SHALL NOT execute on the operator host; adapters run in CI or an isolated runner without host credentials, and the host SHALL assign provenance tiers (`forge-attested`, `isolated-runner`, or `agent-submitted`) strictly from the authenticated ingestion channel. `agent-submitted` reports SHALL always mint `"inconclusive"` (`unverified-receipt`). The host SHALL normalize `cairn-adapter/v1` and bucket-reconciled CTRF reports across stacks, promoting zero-selected tests (unless explicitly opted in), disallowed skips/pending/other, count mismatches, timeouts, and runner crashes to `"inconclusive"`, while preserving confirmed test failures as `"fail"`.
+
+#### Scenario: An agent submits a self-certified passing report
+
+- **WHEN** an agent submits a passing JSON or CTRF report over an unverified channel claiming `forge-attested`
+- **THEN** the host ignores the self-declared tier, assigns `agent-submitted`, and records `"inconclusive"` (`unverified-receipt`)
+
+#### Scenario: CTRF summary counts disagree with test entries
+
+- **WHEN** a CTRF report declares `summary.failed: 0` while `results.tests[]` contains a failed, pending, or other entry or disagrees in length
+- **THEN** the normalizer rejects the pass and records `"inconclusive"` (or `"fail"` when confirmed failures exist)
