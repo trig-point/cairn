@@ -1,20 +1,23 @@
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
+import { fleetParentRefFromWire, fleetParentRefKey } from "@cairn/contract";
 import { resolveConfigFilePath, resolveFleetStateLockPaths, resolveFleetStatePath } from "@cairn/contract/config";
+import { DIRECTOR_INBOX_SUFFIX } from "@cairn/contract/host-state-list";
 import { serializeConfig } from "@cairn/contract/config-writer";
 import { buildInstallConfig } from "@cairn/contract/install-config";
-import { createNodeRevocationStateFilesystem, DurableRevocationStore, openAsks, openOperatorRulings, operatorAskDisposition, reconcileAskImages, TrackedWorkStore, trackedWorkHoldPath, trackedWorkStorePath, UNNAMED_STATE_HOLDER } from "@cairn/sidecar";
+import { createNodeRevocationStateFilesystem, DurableRevocationStore, hostInboxStorage, openAsks, openInbox, openOperatorRulings, operatorAskDisposition, reconcileAskImages, TrackedWorkStore, trackedWorkHoldPath, trackedWorkStorePath, UNNAMED_STATE_HOLDER } from "@cairn/sidecar";
 import { tryTakeRunLock } from "../src/backup/run-lock.ts";
-import { restoreStores, TRACKED_WORK_REFRESH_EXCLUSIONS } from "../src/tracked-work-rollback.ts";
+import { checkUnchanged, restoreStores, TRACKED_WORK_REFRESH_EXCLUSIONS } from "../src/tracked-work-rollback.ts";
 import { runTrackedWorkCommand } from "../src/tracked-work-command.ts";
 
 const versionOneDump = readFileSync(new URL("../../sidecar/test/stores/tracked-work-store-v1.sql", import.meta.url), "utf8");
+const inboxVersionZero = readFileSync(new URL("../../sidecar/test/stores/director-inbox-v0.sql", import.meta.url), "utf8");
 const sha256 = (path: string): string => createHash("sha256").update(readFileSync(path)).digest("hex");
 const withDatabase = <Result,>(path: string, work: (database: DatabaseSync) => Result): Result => {
   const database = new DatabaseSync(path);
@@ -87,6 +90,86 @@ void test("CAI-7358: between two version 16 stores a cleared group blocks an unc
   assert.equal((await run("backup", folder)).code, 0);
   withDatabase(storePath, (database) => database.exec("UPDATE tracked_items SET initiative_id = NULL"));
   assert.deepEqual(await run("restore", folder, "--if-unchanged"), { code: 2, lines: ["Restore blocked by changes in tracked-work.tracked_items."] });
+});
+
+void test("inbox rollback allows host notices and reads but refuses mail and acknowledgements", async context => {
+  const { statePath, folder } = await fixture(context);
+  mkdirSync(folder);
+  const saved = join(folder, "director-inbox");
+  const live = statePath + DIRECTOR_INBOX_SUFFIX;
+  withDatabase(saved, database => database.exec(inboxVersionZero));
+  copyFileSync(saved, live);
+  const lines: string[] = [];
+  const check = () => checkUnchanged([{ name: "director-inbox", livePath: live }], folder,
+    { print: line => lines.push(line), warn: line => lines.push(line) });
+  const database = openInbox(live);
+  let open = true;
+  context.after(() => { if (open) database.close(); });
+  const inbox = hostInboxStorage(() => database, error => assert.fail(String(error)));
+  const ref = { kind: "cairn", node: "host", value: randomUUID() } as const;
+  const writer = { ...ref, value: randomUUID() };
+  const owner = { ref };
+  const notice = inbox.upsertNotice(owner, { subjectLaneRef: writer, noticeKind: "turn", completionIdentity: { generation: 1, sequence: 1 }, text: "Turn ended" });
+  assert.equal(notice.kind, "stored");
+  const noticeTarget = { store: "orchestrator", id: notice.id } as const;
+  inbox.read(owner, "lanes");
+  inbox.setWakeProblem(owner, [noticeTarget], "Could not wake");
+  database.prepare("INSERT INTO host_notices VALUES (?)").run("reset");
+  assert.equal(check(), 0, lines.join("\n"));
+  const send = inbox.send(owner, { id: randomUUID(), senderRef: writer, written: "--parent", question: false, text: "Keep this" },
+    { box: "lanes", priority: "normal", senderName: "writer", senderMachine: ref.node });
+  assert.equal(send.kind, "committed");
+  assert.equal(check(), 2);
+  assert.deepEqual(lines.splice(0), ["Restore blocked by changes in director-inbox.inbox_entries."]);
+  database.close();
+  open = false;
+  copyFileSync(live, saved);
+  const reopened = openInbox(live);
+  try {
+    const updated = hostInboxStorage(() => reopened, error => assert.fail(String(error)));
+    const target = { store: "orchestrator", id: send.receipt.entryId } as const;
+    updated.read(owner, "lanes");
+    updated.setWakeProblem(owner, [target], "Read pending");
+    assert.equal(check(), 0, lines.join("\n"));
+    updated.ack(owner, [target]);
+    assert.equal(check(), 2);
+    assert.deepEqual(lines, ["Restore blocked by changes in director-inbox.inbox_entries."]);
+  } finally { reopened.close(); }
+});
+
+void test("an older inbox backup reaches migration before the version comparison", async context => {
+  const { statePath, folder } = await fixture(context);
+  mkdirSync(folder);
+  const live = statePath + DIRECTOR_INBOX_SUFFIX;
+  const saved = join(folder, "director-inbox");
+  openInbox(live).close();
+  withDatabase(live, database => database.exec("PRAGMA user_version = 1"));
+  withDatabase(saved, database => database.exec("CREATE TABLE entries (id TEXT PRIMARY KEY)"));
+  const lines: string[] = [];
+  assert.equal(checkUnchanged([{ name: "director-inbox", livePath: live }], folder,
+    { print: line => lines.push(line), warn: line => lines.push(line) }), 1);
+  assert.match(lines.join("\n"), /Cannot compare the director-inbox store: The inbox is missing tables/u);
+});
+
+void test("inbox rollback preserves aliases needed to find saved mail", async context => {
+  const { statePath, folder } = await fixture(context);
+  mkdirSync(folder);
+  const live = statePath + DIRECTOR_INBOX_SUFFIX;
+  const cairn = { kind: "cairn", node: "host", value: "owner" } as const;
+  const alias = { kind: "session", node: "host", value: "owner-session" } as const;
+  const key = (ref: typeof cairn | typeof alias) => fleetParentRefKey(fleetParentRefFromWire(ref));
+  const database = openInbox(live);
+  database.prepare("INSERT INTO entries (id, director, ask_key, record) VALUES (?, ?, ?, ?)").run("message", key(alias), "ask", "{}");
+  database.close();
+  copyFileSync(live, join(folder, "director-inbox"));
+  const lines: string[] = [];
+  const check = () => checkUnchanged([{ name: "director-inbox", livePath: live }], folder,
+    { print: line => lines.push(line), warn: line => lines.push(line) });
+  withDatabase(live, db => db.exec("INSERT INTO aliases VALUES ('unrelated', 'old-session')"));
+  assert.equal(check(), 0);
+  withDatabase(live, db => db.prepare("INSERT INTO aliases VALUES (?, ?)").run(key(cairn), key(alias)));
+  assert.equal(check(), 2);
+  assert.deepEqual(lines, ["Restore blocked by changes in director-inbox.aliases."]);
 });
 
 void test("a restore on a machine that is not the host leaves its stores alone", async (context) => {

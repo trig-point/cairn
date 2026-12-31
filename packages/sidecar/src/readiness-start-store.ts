@@ -150,6 +150,7 @@ type StoreOptions = Readonly<{
   /** What the attempts prove, asked once for the rows a host before this one left unconfirmed. */
   proofs?: (() => ReadonlyMap<string, AttemptProof>) | undefined;
   now?: () => number;
+  afterOpen?: (start: () => void) => void;
   schedule?: (drain: () => void) => void;
   limits?: typeof READINESS_START_LIMITS;
   onDiagnostic?: ((message: string, error: unknown) => void) | undefined;
@@ -174,6 +175,7 @@ export class ReadinessStartStore {
   /** Written before the judge was there; the host starts taking starts before tracked work is up. */
   readonly #unjudged: StartToJudge[] = [];
   #scheduled = false;
+  #held = false;
   #closed = false;
   #lost = 0;
 
@@ -182,7 +184,15 @@ export class ReadinessStartStore {
     this.#now = options.now ?? Date.now;
     this.#limits = options.limits ?? READINESS_START_LIMITS;
     this.#hostStartedMs = this.#now();
-    this.#schedule();
+    if (options.afterOpen === undefined) { this.#schedule(); return; }
+    this.#held = true;
+    this.#openDatabase();
+    options.afterOpen(() => {
+      this.#database?.close();
+      this.#database = undefined;
+      this.#held = false;
+      this.#schedule();
+    });
   }
 
   /** Hears of each written start with a ticket, once. Rows of an earlier host are never judged. */
@@ -376,7 +386,7 @@ export class ReadinessStartStore {
 
   /** Writes what waits. The host also calls this on a timer, so a locked file is not left until the next start. */
   public drain(): void {
-    if (this.#closed) return;
+    if (this.#closed || this.#held) return;
     // Lookups first: they read other stores, which must not happen inside this file's write lock.
     for (const job of this.#jobs) {
       if (job.kind !== "begin") continue;
@@ -508,10 +518,11 @@ export class ReadinessStartStore {
       if (version !== 0 && version !== SCHEMA_VERSION) throw new Error(`version ${String(version)} is not supported`);
       opened.exec("PRAGMA journal_mode = WAL");
       // Read before the write lock is taken, like every look into another store.
-      const proofs = this.#attemptProofs();
+      const proofs = this.#held ? undefined : this.#attemptProofs();
       const busy = writeTransaction(opened, () => {
         if (version === 0) opened.exec(SCHEMA);
         opened.exec(REFUSED_STARTS_SCHEMA);
+        if (this.#held) return;
         // "Recording since": a host that died shows as a gap before this line.
         opened.prepare("INSERT OR IGNORE INTO host_runs VALUES (?, 0)").run(this.#hostStartedMs);
         opened.prepare(OUTCOME_LEFT_OPEN).run("unconfirmed", null, this.#hostStartedMs);
@@ -548,7 +559,7 @@ export class ReadinessStartStore {
   }
 
   #schedule(): void {
-    if (this.#scheduled || this.#closed) return;
+    if (this.#scheduled || this.#closed || this.#held) return;
     this.#scheduled = true;
     const run = () => {
       this.#scheduled = false;

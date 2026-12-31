@@ -50,14 +50,14 @@ async function world(context: test.TestContext) {
   };
   const timers: { run: () => void; delayMs: number; cancelled: boolean }[] = [];
   let nowMs = 1_000;
-  const store = (): PinnedSizes => {
+  const store = (options: Partial<ConstructorParameters<typeof PinnedSizes>[0]> = {}): PinnedSizes => {
     const pinned = new PinnedSizes({ path: join(directory, "pinned.sqlite"), authority, callDeadlineMs: 5_000, nowMs: () => nowMs,
       onDiagnostic: () => undefined,
       timer: (run, delayMs) => {
         const timer = { run, delayMs, cancelled: false };
         timers.push(timer);
         return () => { timer.cancelled = true; };
-      } });
+      }, ...options });
     closers.push(() => pinned.close());
     return pinned;
   };
@@ -146,7 +146,11 @@ void test("the setting outlives the host and a new session, follows only its Cai
   state(restarted, PHONE, { cairnAgentId: undefined, cairnAgentIdStatus: "unproven" });
   assert.equal(restarted.sizeFor(NODE, PANE, PHONE), PHONE);
 
+  let prune = () => assert.fail("Prune was not scheduled");
+  const held = store({ afterOpen: start => { prune = start; } });
   advance(PINNED_SIZE_KEEP_MS + 1);
+  prune();
+  assert.equal(held.state(NODE, "cairn-one"), "off");
   assert.equal(store().state(NODE, "cairn-one"), "off");
 });
 
@@ -192,11 +196,15 @@ void test("a settings file that is broken or locked stops nothing and is reporte
   const locked = store();
   locked.set(NODE, "cairn-one", true);
   const other = new DatabaseSync(join(directory, "pinned.sqlite"));
-  other.exec("BEGIN EXCLUSIVE");
+  other.exec("BEGIN IMMEDIATE");
   advance(2 * 60 * 60_000);
   state(locked, PHONE);
   assert.deepEqual(locked.sizeFor(NODE, PANE, PHONE), PINNED);
-  other.close();
+  let prune = () => assert.fail("Prune was not scheduled");
+  const messages: string[] = [];
+  const deferred = store({ afterOpen: start => { prune = start; }, onDiagnostic: message => messages.push(message) });
+  try { prune(); assert.equal(deferred.available, false); assert.match(messages.join(), /locked/u); }
+  finally { other.close(); }
   locked.close();
 
   await writeFile(join(directory, "pinned.sqlite"), "not a database ".repeat(100));

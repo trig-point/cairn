@@ -1,3 +1,8 @@
+import type { HostUpdateHold } from "@cairn/contract/host-state-list";
+import { openAskOutputs, readOutput, saveOutput } from "../src/ask-output.ts";
+import { DatabaseSync } from "node:sqlite";
+import { openAsks } from "../src/operator-asks.ts";
+import { insertUpdate, UPDATE_RUNS_SCHEMA } from "../src/machine-update-store.ts";
 import type { FleetOccupancyReport } from "../src/feed/lane-counts.ts";
 import assert from "node:assert/strict";
 import { once } from "node:events";
@@ -17,10 +22,10 @@ import {
   type ServerMessage,
 } from "@cairn/contract";
 import { WORKFLOW_CHANGE_HAND_BACK_API_PATH, WORKFLOW_CHANGE_PRESS_API_PATH } from "@cairn/contract/workflow-change-view";
-import { CONNECTOR_PROTOCOL_VERSION, machineSubprotocols, parseSidecarFrame, serializeFrame } from "@cairn/contract/fleet";
+import { CONNECTOR_PROTOCOL_VERSION, FLEET_REFUSAL_HEADER, FLEET_REFUSAL_UNAVAILABLE, machineSubprotocols, parseSidecarFrame, serializeFrame } from "@cairn/contract/fleet";
 import { tryTakeRunLock } from "@cairn/host-service";
 import { trackedWorkHoldPath, trackedWorkStorePath } from "../src/tracked-work-store.ts";
-import { openUplinkSocket } from "./connector-uplink-harness.mts";
+import { openUplinkSocket, upgradeRefusal } from "./connector-uplink-harness.mts";
 import { configSchema, SecretValue, type CairnConfig } from "@cairn/contract/config";
 import {
   PaneFrameRing,
@@ -34,6 +39,8 @@ import type {
   PaneSourceTarget,
 } from "../src/attach/pane-sources.ts";
 import WebSocket, { type RawData } from "ws";
+import { machineSecretHash, MemoryRevocationStore } from "../src/connector-uplink/registry.ts";
+import { GitHubActionsActivity } from "../src/github-actions.ts";
 import { composeSidecar, startPaneStatus } from "../src/compose.ts";
 import { DurableRevocationStore, RevocationStateIndeterminateError } from "../src/connector-uplink/revocation-store.ts";
 import { CompositionFeedServer } from "./composition-daemon-server.mts";
@@ -44,7 +51,7 @@ import {
   closeWebSocket,
   localPageCredentials,
   openLocalPage,
-  openWebSocket,
+  openWebSocket, rawUpgrade,
   VALID_TOKEN,
   withTestDeadline,
 } from "./helpers.mts";
@@ -600,4 +607,69 @@ void test("a configured Linear connection opens the tracked-work store on a side
   const released = await tryTakeRunLock(hold);
   assert.equal(released.kind, "held");
   if (released.kind === "held") released.lock.release();
+});
+
+void test("the held sidecar serves only direct update probes until open", { timeout: COMPOSE_TEST_HANG_CEILING_MILLISECONDS }, async context => {
+  const root = await mkdtemp(join(tmpdir(), "sidecar-update-"));
+  await useTemporaryStateHome(context);
+  const decisionPath = join(root, "decision.json"), base = compositionConfig(socketFixtureAddress(process.platform, undefined, root));
+  const secret = "host-compose-secret-value";
+  const revocationStore = new MemoryRevocationStore();
+  await revocationStore.commit({ generation: 1, revokedHashes: [], admitted: [
+    { nodeId: base.daemon.nodeId, secretHash: machineSecretHash(secret), credentialGeneration: 1 },
+    { nodeId: "member", secretHash: machineSecretHash("member-compose-secret-value"), credentialGeneration: 1 },
+  ] });
+  const statePath = join(root, "fleet");
+  const asks = openAsks(`${statePath}.operator-asks`);
+  asks.exec(UPDATE_RUNS_SCHEMA);
+  insertUpdate(asks, { nodeId: "member", runId: "run", terminalId: "pane", wantedBuild: "b".repeat(40), state: "exited", close: "done" });
+  const outputs = openAskOutputs(`${statePath}.operator-ask-output`, asks);
+  saveOutput(outputs, "settled", "run", "output");
+  saveOutput(outputs, "locked", "run", "output");
+  outputs.exec("CREATE TRIGGER block_output BEFORE DELETE ON outputs WHEN old.ask_id = 'locked' BEGIN SELECT RAISE(ABORT, 'output locked'); END");
+  asks.close();
+  const pinned = new DatabaseSync(`${statePath}.pinned-sizes.sqlite`);
+  pinned.exec("CREATE TABLE pinned_sizes (node_id TEXT, cairn_agent_id TEXT, seen_ms INTEGER); INSERT INTO pinned_sizes VALUES ('member', 'agent', 0)");
+  const actions = context.mock.method(GitHubActionsActivity.prototype, "refresh", () => Promise.resolve());
+  const updateHold: HostUpdateHold = { kind: "hold" as const, digest: "a".repeat(64), journalPath: join(root, "journal.json"),
+    pointerPath: join(root, "pointer.json"), decisionPath, reread: () => Promise.resolve(updateHold) };
+  const diagnostics: unknown[] = [];
+  const sidecar = await composeSidecar({ ...base, sidecar: { ...base.sidecar,
+    fleet: { statePath, machines: [], uplink: { bindHost: "127.0.0.1", port: 0 } },
+    githubActions: { repository: "example/project", token: new SecretValue("fixture"), runnerToNode: {} },
+  } }, {
+    revocationStore, onDiagnostic: error => diagnostics.push(error), releaseBuild: "b".repeat(40), updateHold,
+  });
+  try {
+    const url = `http://127.0.0.1:${sidecar.address.port}`;
+    const health = await fetch(`${url}/healthz`);
+    assert.equal(health.status, 200);
+    assert.partialDeepStrictEqual(await health.json(), { status: "ok", build: "b".repeat(40), ready: true, accessVerification: "local", updateHold: true });
+    assert.equal((await fetch(`${url}/healthz`, { headers: { "cf-connecting-ip": "127.0.0.1" } })).status, 503);
+    assert.equal((await fetch(url)).status, 503);
+    const uplinkPort = sidecar.connectorUplink!.address().port;
+    assert.equal((await upgradeRefusal(uplinkPort, machineSubprotocols("member-compose-secret-value"))).headers[FLEET_REFUSAL_HEADER], FLEET_REFUSAL_UNAVAILABLE);
+    await openUplinkSocket(cleanup => context.after(cleanup), uplinkPort, machineSubprotocols(secret));
+    const rows = openAsks(`${statePath}.operator-asks`);
+    try { assert.ok(rows.prepare("SELECT node_id FROM update_runs WHERE node_id = 'member'").get()); }
+    finally { rows.close(); }
+    assert.ok(readOutput(outputs, "settled"));
+    assert.ok(pinned.prepare("SELECT seen_ms FROM pinned_sizes").get());
+    const starts = new DatabaseSync(`${statePath}.readiness-starts.sqlite`, { readOnly: true });
+    try { assert.equal(starts.prepare("SELECT started_ms FROM host_runs").get(), undefined); } finally { starts.close(); }
+    assert.equal(actions.mock.callCount(), 0);
+    assert.match(await rawUpgrade(sidecar), /^HTTP\/1\.1 503/u);
+    assert.match(await rawUpgrade({ ...sidecar, address: { host: "127.0.0.1", port: uplinkPort } }, { path: "/connector",
+      headers: ["CF-Connecting-IP: 127.0.0.1", `Sec-WebSocket-Protocol: ${machineSubprotocols(secret).join(", ")}`] }), /^HTTP\/1\.1 503/u);
+    await writeFile(decisionPath, JSON.stringify({ word: "open" }));
+    await sidecar.opened;
+    assert.equal(readOutput(outputs, "settled"), undefined);
+    assert.ok(diagnostics.some(error => String(error).includes("output locked")));
+    assert.equal(actions.mock.callCount(), 1);
+    assert.ok(!("updateHold" in await (await fetch(`${url}/healthz`)).json()));
+  } finally {
+    await sidecar.close();
+    pinned.close(); outputs.close();
+    await rm(root, { recursive: true, force: true });
+  }
 });

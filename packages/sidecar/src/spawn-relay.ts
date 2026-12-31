@@ -37,6 +37,7 @@ export type DirectorStarts = Readonly<{
 }>;
 type Options = Readonly<{
   spawn: Pick<SpawnHandler, "handleClientMessage"> & Partial<Pick<SpawnHandler, "claimReservation" | "handleManagedMessage" | "handleStartOnly">>;
+  updateHeldOn?: () => string | undefined;
   canarySpawnRoot?: string | undefined;
   input: Pick<SessionInputHandler, "handleClientMessage" | "deliverOccurrenceKeys">;
   feed: Pick<FeedConsumer, "subscribe" | "getRoster" | "availability" | "absenceProvenFor">;
@@ -346,11 +347,16 @@ export class SpawnRelay {
     return frame.kind === "muse" || frame.kind === "gemini" || frame.resumeSessionId !== undefined ? null : await this.approveProfile(frame.profile, signal);
   }
   public async relay(source: string, request: ConnectorAgentSpawnFrame, sourceSignal: AbortSignal): Promise<SpawnRelayReply> {
+    const heldNode = this.#options.updateHeldOn?.();
+    if (heldNode !== undefined && (source !== heldNode || request.startOnly !== true)) {
+      return { relay: 1, outcome: "refused", code: "sidecar is still starting" };
+    }
     if (request.startOnly === true) return await this.startOnly(source, request, sourceSignal);
     return await this.startAndBrief(source, request, sourceSignal);
   }
   /** The host's own managed start, briefed under a lease like a relayed one. */
   public async relayForHost(source: string, request: ManagedRelayFrame, host: HostStart, signal: AbortSignal): Promise<SpawnRelayReply> {
+    if (this.#options.updateHeldOn?.() !== undefined) return { relay: 1, outcome: "refused", code: "sidecar is still starting" };
     return await this.startAndBrief(source, request, signal, host);
   }
   private recordDirectorStart(request: Pick<PromptRelayFrame, "orchestrator" | "resumeSessionId">, spawned: AgentSpawnedMessage,
