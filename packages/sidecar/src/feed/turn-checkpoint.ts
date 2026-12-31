@@ -16,6 +16,7 @@ export type MachineWrite = Readonly<{
 export type WriteOutcome = "written" | "failed" | "off";
 export type TurnCheckpointOptions = Readonly<{ path: string; nowMs?: (() => number) | undefined; onDiagnostic?: ((message: string, error?: unknown) => void) | undefined }>;
 
+/** The latest checkpoint schema. Version one is migrated in place when possible. */
 const SCHEMA_VERSION = 2;
 const MODES: ReadonlySet<string> = new Set<TurnMode>(["unknown", "sequence", "transition"]);
 const TABLES = "CREATE TABLE IF NOT EXISTS machine (node_id TEXT PRIMARY KEY, mode TEXT NOT NULL, high_water INTEGER, last_seen_ms INTEGER NOT NULL, generation INTEGER NOT NULL);"
@@ -86,7 +87,10 @@ export class TurnCheckpointStore {
         const sequence = optionalSeq(row.completion_sequence);
         if (typeof row.node_id !== "string" || typeof row.agent_key !== "string" || completionSeq === null || stateSeq === null
           || generation === null || sequence === null || (generation === undefined) !== (sequence === undefined)
-          || (row.saw_working !== 0 && row.saw_working !== 1)) continue;
+          || (row.saw_working !== 0 && row.saw_working !== 1)) {
+          this.logOnce("invalid-agent", "Lane turn checkpoint contains an invalid agent row");
+          continue;
+        }
         const completionIdentity = generation === undefined || sequence === undefined ? undefined : { generation, sequence };
         const list = agents.get(row.node_id) ?? [];
         list.push({ key: row.agent_key, completionSeq, stateSeq, sawWorking: row.saw_working === 1, completionIdentity });
@@ -96,7 +100,10 @@ export class TurnCheckpointStore {
         const highWater = optionalSeq(row.high_water);
         const generation = optionalSeq(row.generation);
         if (typeof row.node_id !== "string" || typeof row.mode !== "string" || !MODES.has(row.mode) || highWater === null
-          || generation == null || typeof row.last_seen_ms !== "number" || !Number.isSafeInteger(row.last_seen_ms)) return [];
+          || generation == null || typeof row.last_seen_ms !== "number" || !Number.isSafeInteger(row.last_seen_ms)) {
+          this.logOnce("invalid-machine", "Lane turn checkpoint contains an invalid machine row");
+          return [];
+        }
         return [{ nodeId: row.node_id, mode: row.mode as TurnMode, highWater, generation, lastSeenMs: row.last_seen_ms, agents: agents.get(row.node_id) ?? [] }];
       });
     } catch (error: unknown) {
@@ -137,8 +144,22 @@ export class TurnCheckpointStore {
       this.#logged.delete("write");
       return "written";
     } catch (error: unknown) {
+      this.#release();
       this.logOnce("write", `Lane turn checkpoint at ${this.#path} could not be written; finishes during a restart may be missed`, error);
       return "failed";
+    }
+  }
+
+  /** Reserves a generation independently of agent writes, leaving recovery counters untouched. */
+  public reserveGeneration(nodeId: string, generation: number): boolean {
+    const db = this.#open();
+    if (db === undefined) return false;
+    try {
+      return db.prepare("UPDATE machine SET generation = ? WHERE node_id = ? AND generation < ?").run(generation, nodeId, generation).changes === 1;
+    } catch (error: unknown) {
+      this.#release();
+      this.logOnce("generation", `Lane turn checkpoint at ${this.#path} could not reserve a completion generation`, error);
+      return false;
     }
   }
 
@@ -155,6 +176,7 @@ export class TurnCheckpointStore {
       return "written";
     } catch (error: unknown) {
       rollbackQuietly(db);
+      this.#release();
       this.#pendingForgets.add(nodeId);
       this.logOnce("write", `Lane turn checkpoint at ${this.#path} could not be written; finishes during a restart may be missed`, error);
       return "failed";
@@ -163,6 +185,10 @@ export class TurnCheckpointStore {
 
   public close(): void {
     this.#closed = true;
+    this.#release();
+  }
+
+  #release(): void {
     this.#db?.close();
     this.#db = undefined;
   }
@@ -177,30 +203,41 @@ export class TurnCheckpointStore {
       db = new DatabaseSync(this.#path);
       db.exec("PRAGMA journal_mode = WAL;");
       const version = db.prepare("PRAGMA user_version").get()?.user_version;
-      if (version === 1) {
-        db.exec("BEGIN IMMEDIATE;"
-          + " ALTER TABLE machine ADD COLUMN generation INTEGER NOT NULL DEFAULT 0;"
-          + " ALTER TABLE agent ADD COLUMN completion_generation INTEGER;"
-          + " ALTER TABLE agent ADD COLUMN completion_sequence INTEGER;"
-          + " UPDATE agent SET completion_generation = 0, completion_sequence = completion_seq WHERE completion_seq IS NOT NULL;"
-          + ` PRAGMA user_version = ${SCHEMA_VERSION}; COMMIT;`);
-      } else if (version !== SCHEMA_VERSION) {
-        if (version !== 0) this.logOnce("version", `Lane turn checkpoint at ${this.#path} has version ${String(version)}; starting it again`);
-        db.exec(`DROP TABLE IF EXISTS agent; DROP TABLE IF EXISTS machine; ${TABLES} PRAGMA user_version = ${String(SCHEMA_VERSION)};`);
+      if (version !== SCHEMA_VERSION && !(version === 1 && this.#migrate(db))) {
+        if (version !== 0 && version !== 1) this.logOnce("version", `Lane turn checkpoint at ${this.#path} has version ${String(version)}; starting it again`);
+        db.exec(`BEGIN IMMEDIATE; DROP TABLE IF EXISTS agent; DROP TABLE IF EXISTS machine; ${TABLES} PRAGMA user_version = ${SCHEMA_VERSION}; COMMIT;`);
       }
       this.#db = db;
       return db;
     } catch (error: unknown) {
-      db?.close();
+      if (db !== undefined) {
+        rollbackQuietly(db);
+        db.close();
+      }
       this.#turnOff("be opened", error);
       return undefined;
     }
   }
 
+  #migrate(db: DatabaseSync): boolean {
+    try {
+      db.exec("BEGIN IMMEDIATE;"
+        + " ALTER TABLE machine ADD COLUMN generation INTEGER NOT NULL DEFAULT 0;"
+        + " ALTER TABLE agent ADD COLUMN completion_generation INTEGER;"
+        + " ALTER TABLE agent ADD COLUMN completion_sequence INTEGER;"
+        + " UPDATE agent SET completion_generation = 0, completion_sequence = completion_seq WHERE completion_seq IS NOT NULL;"
+        + ` PRAGMA user_version = ${SCHEMA_VERSION}; COMMIT;`);
+      return true;
+    } catch (error: unknown) {
+      rollbackQuietly(db);
+      this.logOnce("migration", `Lane turn checkpoint at ${this.#path} could not be migrated; starting it again`, error);
+      return false;
+    }
+  }
+
   #turnOff(failure: "be opened" | "be read", error: unknown): void {
     this.#off = true;
-    this.#db?.close();
-    this.#db = undefined;
+    this.#release();
     this.logOnce(failure, `Lane turn checkpoint at ${this.#path} could not ${failure}; lane turns are kept in memory only`, error);
   }
 }

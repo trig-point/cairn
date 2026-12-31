@@ -7,7 +7,7 @@ import test from "node:test";
 import { herdrSessionSourceFor } from "@cairn/contract";
 import { FeedConsumer, QUESTION_DISCOVERY_SCHEDULE_MS, type ListedTurn, type RawAgentSnapshot } from "../src/feed/index.ts";
 import { TurnCheckpointStore } from "../src/feed/turn-checkpoint.ts";
-import { TURN_CHECKPOINT_MAX_AGE_MS } from "../src/feed/turn-completions.ts";
+import { TURN_CHECKPOINT_MAX_AGE_MS, TurnCompletions } from "../src/feed/turn-completions.ts";
 import { LaneFinishedNotices, PARENT_WAIT_MS, SHELL_HOLD_MS } from "../src/router/lane-finished-notices.ts";
 import { ReportAttemptSource, type NoticeReceipts, type ReportAttemptListener, type ReportOutcome } from "../src/router/report-prompts.ts";
 import { agentList, paneClosed, rawAgent, readPromptFixture, RecordingQuestionObserver, ScriptedFeedSource, ScriptedPaneReader, withFakeClock } from "./feed-question-harness.mts";
@@ -84,7 +84,7 @@ function world({ parentListed = true, parentRole = "orchestrator", settleNotices
     subscribe() { notices = subscribe(); },
     texts: () => sent.map(({ text }) => text),
     indexedAttempts: () => (notices as unknown as { attempts: Map<string, unknown> }).attempts.size,
-    list(step: Step, extra: Partial<RawAgentSnapshot> = {}, fresh?: false, others: readonly RawAgentSnapshot[] = []) {
+    list(step: Step, extra: Partial<RawAgentSnapshot> = {}, fresh?: boolean, others: readonly RawAgentSnapshot[] = []) {
       const { at, ...fields } = step;
       listAt = at ?? listAt;
       laneSource.emit({ ...agentList([{ ...lane, ...extra, ...fields }, ...others]), ...(fresh === undefined ? {} : { fresh }) });
@@ -1096,9 +1096,11 @@ void test("completion identity advances in one generation and survives list repl
     const { turns, unsubscribe } = watchTurns(live);
     live.list(turn(1)); live.list(turn(4)); live.list(turn(5));
     live.list(turn(4), {}, false);
+    live.list(turn(4), {}, true);
     live.list(turn(5));
     assert.deepEqual(turns.slice(1).map(({ completed, completionIdentity }) => [completed, completionIdentity]), [
       [true, { generation: 0, sequence: 4 }], [true, { generation: 0, sequence: 5 }],
+      [false, { generation: 0, sequence: 5 }],
       [false, { generation: 0, sequence: 5 }],
     ]);
     unsubscribe();
@@ -1109,6 +1111,22 @@ void test("completion identity advances in one generation and survives list repl
       [false, { generation: 0, sequence: 5 }], [true, { generation: 0, sequence: 6 }],
     ]);
   } finally { live.close(); }
+});
+
+void test("a returning lane's lower counter sorts after its last completion", () => {
+  for (const scenario of ["new terminal", "empty list"] as const) {
+    const live = world();
+    try {
+      const { turns } = watchTurns(live);
+      live.list(turn(499)); live.list(turn(500));
+      live.laneSource.close("daemon restarted"); live.laneSource.open(2);
+      if (scenario === "empty list") live.laneSource.emit(agentList([]));
+      const terminal = scenario === "new terminal" ? { terminal_id: "replacement" } : {};
+      live.list(turn(1), terminal); live.list(turn(2), terminal);
+      assert.deepEqual(turns.filter(row => row.completed).map(row => row.completionIdentity),
+        [{ generation: 0, sequence: 500 }, { generation: 1, sequence: 2 }], scenario);
+    } finally { live.close(); }
+  }
 });
 
 void test("a downward completion counter advances the generation even before the next finish", () => {
@@ -1129,20 +1147,24 @@ void test("a downward completion counter advances the generation even before the
 
 void test("a reset baseline survives checkpoint reload and late listener subscription", (context) => {
   const checkpoint = checkpointAt(context);
-  life(checkpoint, live => { live.list(turn(4)); live.list(turn(5)); live.list(turn(1)); });
+  life(checkpoint, live => {
+    live.list(turn(4)); live.list(turn(5));
+    live.laneSource.close("daemon restarted"); live.laneSource.open(2);
+    live.list(turn(1));
+  });
   life(checkpoint, live => {
     live.list(turn(2));
     const { turns } = watchTurns(live);
     live.list(turn(2)); live.list(turn(2));
     assert.deepEqual(turns.map(({ completed, recovered, completionIdentity }) => [completed, recovered, completionIdentity]), [
-      [true, true, { generation: 1, sequence: 2 }], [false, false, { generation: 1, sequence: 2 }],
+      [true, true, { generation: 2, sequence: 2 }], [false, false, { generation: 2, sequence: 2 }],
     ]);
   }, { subscribed: false });
   life(checkpoint, live => {
     const { turns } = watchTurns(live);
     live.list(turn(2)); live.list(turn(3));
     assert.deepEqual(turns.map(({ completed, completionIdentity }) => [completed, completionIdentity]), [
-      [false, { generation: 1, sequence: 2 }], [true, { generation: 1, sequence: 3 }],
+      [false, { generation: 2, sequence: 2 }], [true, { generation: 3, sequence: 3 }],
     ]);
   });
 });
@@ -1161,7 +1183,7 @@ void test("a version one checkpoint keeps its counter in completion generation z
     const { turns } = watchTurns(live);
     live.list(turn(5)); live.list(turn(6));
     assert.deepEqual(turns.map(({ completed, completionIdentity }) => [completed, completionIdentity]), [
-      [false, { generation: 0, sequence: 5 }], [true, { generation: 0, sequence: 6 }],
+      [false, { generation: 0, sequence: 5 }], [true, { generation: 1, sequence: 6 }],
     ]);
   });
 });
@@ -1195,6 +1217,65 @@ void test("transition-only turns preserve their identity across checkpoint reloa
       [true, { generation: 1, sequence: 2 }],
     ]);
   });
+});
+
+void test("a transition working list before subscription still arms the next finish", (context) => {
+  const checkpoint = checkpointAt(context);
+  life(checkpoint, live => { live.list(busy); live.list({ agent_status: "idle", state_change_seq: 5 }); });
+  life(checkpoint, live => {
+    live.list({ agent_status: "working", state_change_seq: 6 });
+    const { turns } = watchTurns(live);
+    live.list({ agent_status: "idle", state_change_seq: 7 });
+    assert.deepEqual(turns.map(row => [row.completed, row.completionIdentity]), [[true, { generation: 1, sequence: 7 }]]);
+  }, { subscribed: false });
+});
+
+void test("a partial sequence upgrade saves the new counter high-water", (context) => {
+  const checkpoint = checkpointAt(context);
+  const store = new TurnCheckpointStore(checkpoint);
+  try {
+    const old = { key: "old", completionSeq: undefined, stateSeq: 100, sawWorking: false, completionIdentity: { generation: 0, sequence: 100 } };
+    assert.equal(store.write([{ nodeId: LANE_NODE, machine: { mode: "transition", highWater: 100, lastSeenMs: Date.now(), generation: 0 },
+      upserts: [old], deletes: [], replace: false }]), "written");
+    new TurnCompletions(store).list(LANE_NODE, 1, [
+      { key: "new", sessionKey: "new", status: "done", stateSeq: 2, completionSeq: 2, hasSession: true },
+    ], false);
+    assert.equal(storedHighWater(checkpoint.path), 2);
+  } finally { store.close(); }
+});
+
+void test("an incompatible version one checkpoint is recreated after migration fails", (context) => {
+  const checkpoint = checkpointAt(context);
+  const database = new DatabaseSync(checkpoint.path);
+  try { database.exec("CREATE TABLE machine (node_id TEXT PRIMARY KEY); PRAGMA user_version = 1"); }
+  finally { database.close(); }
+  life(checkpoint, live => live.list(turn(10)));
+  assert.deepEqual(storedAgents(checkpoint.path), [LANE_ROW]);
+  assert.equal(checkpoint.logs.filter(line => line.includes("no such table: agent")).length, 1);
+});
+
+void test("malformed checkpoint rows are skipped with one diagnostic per table", (context) => {
+  const checkpoint = checkpointAt(context);
+  life(checkpoint, live => live.list(turn(10)));
+  const database = new DatabaseSync(checkpoint.path);
+  try {
+    database.exec("UPDATE agent SET completion_generation = -1");
+    database.prepare("UPDATE machine SET generation = -1 WHERE node_id = ?").run(PARENT_NODE);
+  }
+  finally { database.close(); }
+  const store = new TurnCheckpointStore({ path: checkpoint.path, onDiagnostic: message => checkpoint.logs.push(message) });
+  try {
+    assert.deepEqual(store.load().map(machine => [machine.nodeId, machine.agents.length]), [[LANE_NODE, 0]]);
+    store.load();
+    assert.equal(checkpoint.logs.filter(message => message.includes("invalid")).length, 2);
+  } finally { store.close(); }
+});
+
+void test("opening the store removes expired rows even when their machine stays offline", (context) => {
+  const checkpoint = checkpointAt(context);
+  life(checkpoint, live => live.list(turn(500)));
+  checkpoint.wall.ms += TURN_CHECKPOINT_MAX_AGE_MS + 1;
+  life(checkpoint, () => assert.deepEqual(storedAgents(checkpoint.path), []));
 });
 
 function storedAgents(path: string): string[] {
@@ -1297,6 +1378,25 @@ function storedCompletion(path: string): unknown {
   const database = new DatabaseSync(path, { readOnly: true });
   try { return database.prepare("SELECT completion_seq FROM agent WHERE node_id = ? AND agent_key = ?").get(LANE_NODE, savedKey("session-lane", "terminal-lane"))?.completion_seq; } finally { database.close(); }
 }
+
+void test("a failed agent checkpoint write cannot rewind a published completion after restart", (context) => {
+  const checkpoint = checkpointAt(context);
+  life(checkpoint, live => {
+    live.list(turn(500));
+    const { turns } = watchTurns(live);
+    refusingUpdates(checkpoint.path, "ABORT", () => {
+      live.laneSource.close("daemon restarted"); live.laneSource.open(2);
+      live.list(turn(1)); live.list(turn(9));
+    });
+    assert.equal(storedCompletion(checkpoint.path), 500);
+    assert.deepEqual(turns.at(-1)?.completionIdentity, { generation: 1, sequence: 9 });
+  });
+  life(checkpoint, live => {
+    const { turns } = watchTurns(live);
+    live.list(turn(1)); live.list(turn(2));
+    assert.deepEqual(turns.at(-1)?.completionIdentity, { generation: 2, sequence: 2 });
+  });
+});
 
 void test("a failed checkpoint write is rewritten on the next list, so a restart repeats no notice", (context) => {
   const checkpoint = checkpointAt(context);

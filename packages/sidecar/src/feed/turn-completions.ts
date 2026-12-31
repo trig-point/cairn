@@ -62,6 +62,7 @@ type Loaded = { mode: TurnMode; highWater: number | undefined; lastSeenMs: numbe
 type MachineTurns = {
   feedGeneration: number | undefined;
   completionGeneration: number;
+  generationWritten: number | undefined;
   sequenceMode: boolean;
   mode: TurnMode;
   highWater: number | undefined;
@@ -121,7 +122,10 @@ export class TurnCompletions {
     const now = store.nowMs();
     for (const stored of store.load()) {
       const machine = restoredMachine(stored);
-      if (expired(stored.lastSeenMs, now)) this.expireStale(machine);
+      if (expired(stored.lastSeenMs, now)) {
+        this.expireStale(machine);
+        this.commit(stored.nodeId, machine);
+      }
       this.machines.set(stored.nodeId, machine);
     }
   }
@@ -157,31 +161,40 @@ export class TurnCompletions {
     const listMax = rows.reduce<number | undefined>((max, row) => maxSeq(max, maxSeq(row.stateSeq, row.completionSeq)), context.highestSeq);
     this.checkResets(machine, rows, listMax, live);
     // Restored sequence rows wait for sequence evidence and a listener that can receive their finish.
-    const compareRestored = live && (sequenceEvidence || machine.loaded?.mode !== "sequence");
-    const completions = this.applyRows(machine, rows, compareRestored);
+    const compareRestored = live && sequenceEvidence;
     // Herdr may list nothing just after it starts, so an empty list leaves restored rows for a later list or their age limit.
     if (complete) prune(machine, listed, live && rows.length > 0);
+    const completions = this.applyRows(machine, rows, compareRestored);
     machine.highWater = maxSeq(machine.highWater, listMax);
     if (machine.loaded !== undefined && ![...machine.agents.values()].some(agent => agent.restored)) machine.loaded = undefined;
     if (this.store !== undefined) {
       machine.lastSeenMs = this.store.nowMs();
       if (live) this.commit(nodeId, machine);
     }
-    return completions;
+    return { ...completions, identities: this.listedIdentities(machine, rows) };
   }
 
-  private applyRows(machine: MachineTurns, rows: readonly TurnRow[], compareRestored: boolean): ListedCompletions {
+  private listedIdentities(machine: MachineTurns, rows: readonly TurnRow[]): ReadonlyMap<string, TurnCompletionIdentity> {
+    // A failed reservation must not expose a generation that could be reused after a restart.
+    const identities = new Map<string, TurnCompletionIdentity>();
+    for (const { key } of rows) {
+      const identity = machine.agents.get(key)?.completionIdentity;
+      if (identity !== undefined && (this.store === undefined || identity.generation <= (machine.generationWritten ?? -1))) {
+        identities.set(key, identity);
+      }
+    }
+    return identities;
+  }
+
+  private applyRows(machine: MachineTurns, rows: readonly TurnRow[], compareRestored: boolean): Omit<ListedCompletions, "identities"> {
     const completed = new Set<string>();
     const recovered = new Set<string>();
-    const identities = new Map<string, TurnCompletionIdentity>();
     for (const row of rows) {
       const finish = this.applyRow(machine, row, compareRestored);
       if (finish !== undefined) completed.add(row.key);
       if (finish === "recovered") recovered.add(row.key);
-      const identity = machine.agents.get(row.key)?.completionIdentity;
-      if (identity !== undefined) identities.set(row.key, identity);
     }
-    return { completed, recovered, identities };
+    return { completed, recovered };
   }
 
   private machineAt(nodeId: string, generation: number | undefined): MachineTurns {
@@ -215,10 +228,11 @@ export class TurnCompletions {
     agent.hasSession = row.hasSession;
     let finish: "live" | "recovered" | undefined;
     if (agent.restored) {
-      if (!compareRestored || row.delivered === false) return undefined;
-      agent.restored = false;
-      if (machine.loaded?.mode !== "sequence") Object.assign(agent, liveAgent(row, agent.completionIdentity));
-      else if (restoredFinished(agent, row, machine.loaded.highWater)) finish = "recovered";
+      if (machine.loaded?.mode === "sequence") {
+        if (!compareRestored || row.delivered === false) return undefined;
+        agent.restored = false;
+        if (restoredFinished(agent, row, machine.loaded.highWater)) finish = "recovered";
+      } else Object.assign(agent, liveAgent(row, agent.completionIdentity));
     } else if (machine.sequenceMode ? sequenceFinished(agent, row) : fallbackFinished(agent, row)) {
       finish = "live";
     }
@@ -243,6 +257,7 @@ export class TurnCompletions {
       if (machine.loaded !== undefined) {
         this.store?.logOnce(`upgrade:${nodeId}`, `Lane turn checkpoint for ${nodeId} was saved before its Herdr reported completion_seq; starting it again`);
       }
+      machine.highWater = undefined;
       machine.mode = "sequence";
       machine.machineDirty = true;
       machine.rewrite = true;
@@ -257,7 +272,6 @@ export class TurnCompletions {
     const { loaded } = machine;
     if (loaded === undefined || (this.store !== undefined && !expired(loaded.lastSeenMs, this.store.nowMs()))) return;
     const compared = [...machine.agents.values()].some(agent => !agent.restored);
-    advanceCompletionGeneration(machine);
     this.dropRestored(machine, compared ? machine.highWater : undefined);
     if (compared) return;
     machine.mode = "unknown";
@@ -265,13 +279,10 @@ export class TurnCompletions {
   }
 
   private checkResets(machine: MachineTurns, rows: readonly TurnRow[], listMax: number | undefined, live: boolean): void {
-    const priorGeneration = machine.completionGeneration;
     if (live) this.checkRestored(machine, rows, listMax);
-    if (machine.completionGeneration !== priorGeneration) return;
     const reset = rows.some(row => {
       const agent = machine.agents.get(row.key);
-      return agent?.restored === false && agent.completionSeq !== undefined
-        && row.completionSeq !== undefined && row.completionSeq < agent.completionSeq;
+      return agent?.restored === false && counterDecreased(agent, row) && resetEvidence(agent, row);
     });
     if (!reset) return;
     advanceCompletionGeneration(machine);
@@ -290,7 +301,6 @@ export class TurnCompletions {
       return agent?.restored === true && (moved(row.stateSeq, agent.stateSeq) || moved(row.completionSeq, agent.completionSeq));
     });
     if (!restarted) return;
-    advanceCompletionGeneration(machine);
     const byKey = new Map(rows.map(row => [row.key, row]));
     for (const [key, agent] of machine.agents) {
       const row = agent.restored ? byKey.get(key) : undefined;
@@ -327,7 +337,7 @@ export class TurnCompletions {
     const deletes = machine.rewrite ? [] : [...machine.deleted];
     // While restored rows wait, the stored high-water and last-seen time stay at their loaded values, so a later restart
     // still compares the rows against that high-water and they cannot renew their own age limit.
-    const { loaded } = machine;
+    const loaded = machine.loaded?.mode === machine.mode ? machine.loaded : undefined;
     const highWater = loaded === undefined ? machine.highWater : loaded.highWater;
     const lastSeenMs = loaded?.lastSeenMs ?? machine.lastSeenMs ?? now;
     const lastSeenDue = loaded === undefined && (machine.lastSeenWrittenMs === undefined || now - machine.lastSeenWrittenMs >= LAST_SEEN_WRITE_MS);
@@ -337,7 +347,13 @@ export class TurnCompletions {
     }
     const outcome = store.write([{ nodeId, machine: { mode: machine.mode, highWater, lastSeenMs, generation: machine.completionGeneration },
       upserts, deletes, replace: machine.rewrite }]);
-    if (outcome === "failed") { machine.rewrite = true; return; }
+    if (outcome !== "written") {
+      machine.rewrite = true;
+      if (outcome === "failed" && machine.generationWritten !== machine.completionGeneration
+        && store.reserveGeneration(nodeId, machine.completionGeneration)) machine.generationWritten = machine.completionGeneration;
+      return;
+    }
+    machine.generationWritten = machine.completionGeneration;
     machine.highWaterWritten = highWater;
     machine.dirty.clear();
     machine.deleted.clear();
@@ -367,18 +383,19 @@ function prune(machine: MachineTurns, listed: ReadonlySet<string>, pruneRestored
     if (listed.has(key) || (agent.restored && !pruneRestored)) continue;
     machine.agents.delete(key);
     machine.deleted.add(key);
+    if (agent.completionIdentity?.generation === machine.completionGeneration) advanceCompletionGeneration(machine);
   }
 }
 
 function newMachine(generation: number | undefined): MachineTurns {
-  return { feedGeneration: generation, completionGeneration: 0, sequenceMode: false, mode: "unknown", highWater: undefined, lastSeenMs: undefined, agents: new Map(), loaded: undefined,
+  return { feedGeneration: generation, completionGeneration: 0, generationWritten: undefined, sequenceMode: false, mode: "unknown", highWater: undefined, lastSeenMs: undefined, agents: new Map(), loaded: undefined,
     dirty: new Set(), deleted: new Set(), machineDirty: true, rewrite: false, lastSeenWrittenMs: undefined, highWaterWritten: undefined };
 }
 
 function restoredMachine(stored: StoredMachine): MachineTurns {
   const machine: MachineTurns = { ...newMachine(undefined), mode: stored.mode, highWater: stored.highWater, lastSeenMs: stored.lastSeenMs,
-    completionGeneration: stored.generation,
-    machineDirty: false, lastSeenWrittenMs: stored.lastSeenMs, highWaterWritten: stored.highWater,
+    completionGeneration: stored.generation + 1, generationWritten: stored.generation,
+    lastSeenWrittenMs: stored.lastSeenMs, highWaterWritten: stored.highWater,
     loaded: { mode: stored.mode, highWater: stored.highWater, lastSeenMs: stored.lastSeenMs } };
   for (const agent of stored.agents) {
     machine.agents.set(agent.key, { completionSeq: agent.completionSeq, stateSeq: agent.stateSeq, status: "unknown", sawWorking: agent.sawWorking,
@@ -422,6 +439,7 @@ function restoredFinished(agent: AgentTurns, row: TurnRow, highWater: number | u
 
 /** A higher value is a finish; a lower one is a daemon restart, a finish only if the agent was seen working since. */
 function sequenceFinished(agent: AgentTurns, row: TurnRow): boolean {
+  if (counterDecreased(agent, row) && !resetEvidence(agent, row)) return false;
   agent.status = row.status;
   agent.stateSeq = row.stateSeq;
   const value = row.completionSeq;
@@ -434,6 +452,16 @@ function sequenceFinished(agent: AgentTurns, row: TurnRow): boolean {
   agent.completionSeq = value;
   if (value !== last) { agent.sawWorking = false; agent.ranTurn = false; }
   return finished;
+}
+
+function counterDecreased(agent: AgentTurns, row: TurnRow): boolean {
+  return agent.completionSeq !== undefined && row.completionSeq !== undefined && row.completionSeq < agent.completionSeq;
+}
+
+function resetEvidence(agent: AgentTurns, row: TurnRow): boolean {
+  // A lower nonzero counter on the same connection needs fresh activity to distinguish it from an old list.
+  return agent.stateSeq === undefined || row.completionSeq === 0
+    || (agent.sawWorking && row.stateSeq !== undefined && row.stateSeq >= agent.stateSeq);
 }
 
 function fallbackFinished(agent: AgentTurns, row: TurnRow): boolean {
