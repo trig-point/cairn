@@ -7,7 +7,7 @@ import { delimiter, dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { APP_KEY_PREFIX, inspectEncodedPromptImage, resolveImageLimits, type APP_SURFACE_SCHEMAS } from "@cairn/contract/app-surface";
+import { APP_KEY_PREFIX, APP_SURFACE_SCHEMAS, resolveImageLimits } from "@cairn/contract/app-surface";
 import { MAXIMUM_TIMER_DELAY_MILLISECONDS } from "@cairn/contract/config";
 import { checkCheckoutStartup, resolveReviewExecutable, reviewMachinePolicy } from "@cairn/critic-harness";
 import { securePrivateDirectory, startWindowsJobTool } from "@cairn/host-service";
@@ -127,12 +127,12 @@ function validateImages(images: Images, definition: Definition) {
   if (images === undefined) return;
   if (definition.images === undefined) throw refuse("validation_failed");
   const limits = resolveImageLimits(definition.images, definition.limits.maxBodyBytes);
-  if (images.length === 0 || images.length > Math.min(limits.maxCount, limits.maxImagesPerConversation)) {
+  if (images.length > Math.min(limits.maxCount, limits.maxImagesPerConversation)
+    || !APP_SURFACE_SCHEMAS.createTurnRequest.shape.images.safeParse(images).success) {
     throw refuse("validation_failed");
   }
   for (const { mediaType, data } of images) {
-    const image = inspectEncodedPromptImage(data, limits.maxBytes);
-    if (!image.ok || mediaType !== `image/${image.imageType}` || !limits.mediaTypes.includes(mediaType)) {
+    if (Buffer.byteLength(data, "base64") > limits.maxBytes || !limits.mediaTypes.includes(mediaType)) {
       throw refuse("validation_failed");
     }
   }
