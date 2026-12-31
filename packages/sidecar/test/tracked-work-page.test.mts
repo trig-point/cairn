@@ -653,6 +653,41 @@ void test("CAI-6173: a started task with no live lane and no open PR warns", () 
     [["1.1", "done", undefined], ["1.3", "not-read", undefined], ["1.4", "not-read", undefined]]);
 });
 
+void test("a declared post-merge status needs a confirmed merged pull request to avoid the warning", () => {
+  const cases = [
+    ["declared and merged", "Waiting", "merged", true, false],
+    ["declared and merged through reader", "Waiting", "merged", true, false],
+    ["confirmed merge followed by failure", "Waiting", "failed", true, false],
+    ["coding and merged", "Working", "merged", true, true],
+    ["review and merged", "Reviewing", "merged", true, true],
+    ["declared and closed", "Waiting", "closed", true, true],
+    ["declared and open", "Waiting", "open", true, false],
+    ["declared and unread", "Waiting", "unread", true, true],
+    ["no workflow file", "Waiting", "merged", false, true],
+    ["merged on another ticket", "Waiting", "other", true, true],
+  ] as const;
+  for (const [name, statusName, state, configured, warns] of cases) {
+    const own = { ...member("TEST-2", "doing"), workflowStateName: statusName };
+    const task = { ...KEEL_SNAPSHOT.tasks[1]!, ticket: "TEST-2", dependsOn: [], noPr: null };
+    const keel = [row(keelScope, { ...KEEL_SNAPSHOT, tasks: [task] })];
+    const workflow = configured ? [row({ role: "workflow", repository: KEEL_SOURCE.repository },
+      { version: 1, postMerge: { statuses: ["Waiting"], onMerge: "Waiting" } })] : [];
+    const prRef = ref("example/project#1", "github");
+    const confirmed = state === "unread" ? { outcome: "unread" as const }
+      : row<"pr-status">({ role: "pr-status" }, { repositoryRef: ref("example/project", "github"), state: state === "other" || state === "failed" ? "merged" : state,
+        draft: false, checks: "none", headOid: "a".repeat(40) });
+    const prStatus = state === "failed" && "latest" in confirmed ? { ...confirmed, latest: { ...confirmed.latest, outcome: "failed" as const, failure: "unavailable" } } : confirmed;
+    const issueRef = state === "other" ? ref("TEST-3") : own.issueRef;
+    const reads = [{ prRef, row: prStatus }];
+    const startedPrReads = new Map(name === "declared and merged through reader" ? [] : [[refKey(issueRef), reads]]);
+    const pullRequestsOf = name === "declared and merged through reader" ? (asked: ExternalRef) => refKey(asked) === refKey(issueRef) ? reads : [] : undefined;
+    const built = buildTrackedWorkPage({ request: ALL, evaluatedAt: T0, items: [{ item: keeled, evidence: { ...withKeel([own], keel), workflow } }],
+      policyFor: () => policy, neglectWindowMs: new Map(), claims: [], fleetReporting: true, startedPrReads, pullRequestsOf });
+    const shown = detail(built).keel?.tasks.find((entry) => entry.task === "1.2");
+    assert.deepEqual([shown?.state, shown?.warning], ["in-flight", warns ? { reason: "no-lane-or-pr" } : undefined], name);
+  }
+});
+
 void test("a started task counts work on its open blockers", async (context) => {
   const subject = (blockers: string[] = []) => member("TEST-2", "doing", blockers.map(blockedByLink));
   const blocker = (state: string, blockers: string[] = []) => member("TEST-3", state, blockers.map(blockedByLink));
