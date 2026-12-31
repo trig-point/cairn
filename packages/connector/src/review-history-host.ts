@@ -213,7 +213,7 @@ export function createReviewHistoryHost(
   const reportPublication = (message: string, cause: unknown) => {
     const detail = redactSecrets(cause instanceof Error ? cause.message : String(cause)).text;
     if (riskAccess === undefined) process.emitWarning(`${message}: ${detail}`, { code: "CAIRN_REVIEW_PUBLICATION" });
-    else riskAccess.report(`${message}: ${detail}`);
+    else riskAccess.report(message, detail);
   };
   const publishRecorded = (roundKey: string, read: StoreRead,
     save: (publication: AidbReviewPublication) => void) => {

@@ -3996,5 +3996,7 @@ void test("AIDB receipts survive a revision-two database reopen and can be repla
   reopened.recordAidbPublication(roundKey, published);
   reopened.close();
   assert.deepEqual(read().readRound(roundKey)?.aidbReview, published);
-  assert.deepEqual(read().queryRounds({ roundKey }, timestamp)[0]?.aidbReview, published);
+  const rows = read().queryRounds({ roundKey }, timestamp);
+  assert.ok(!("status" in rows));
+  assert.deepEqual(rows[0]?.aidbReview, published);
 });
