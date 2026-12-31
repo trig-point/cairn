@@ -457,7 +457,7 @@ void test("open-pull polling rotates a bounded set of comparisons", async (conte
       readBranch: () => Promise.resolve({ failure: "fixture" }),
       rest: (path) => {
         if (path.includes("/contents/")) {
-          configRefs.push(new URL(path, "https://api.github.com").searchParams.get("ref"));
+          configRefs.push(new URLSearchParams(path.split("?")[1]).get("ref"));
           return Promise.resolve({ failure: "http-404" });
         }
         const [tip, commit] = path.split("/compare/")[1]!.split("...");

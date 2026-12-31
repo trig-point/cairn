@@ -46,11 +46,25 @@ function trackedStore(context: TestContext, linkCount: number) {
   return { store, put, issues };
 }
 
+type SizeFixture = { files?: unknown; compareStatus?: number; config?: string; configStatus?: number };
+
+function sizeResponse(address: string, size: SizeFixture | undefined, baseTip: string | undefined): Response | undefined {
+  if (address.includes("/compare/")) return Response.json({ base_commit: { sha: address.split("/compare/")[1]?.split("...")[0] },
+    merge_base_commit: { sha: "c".repeat(40) },
+    files: size === undefined ? [{ filename: "src/a.ts", status: "modified", additions: 1, deletions: 0 }] : size.files,
+  }, { status: size?.compareStatus ?? 200 });
+  if (!address.includes("/contents/")) return undefined;
+  assert.equal(new URL(address).searchParams.get("ref"), baseTip);
+  const config = size?.config;
+  return Response.json(config === undefined ? {} : { type: "file", encoding: "base64", content: Buffer.from(config).toString("base64") },
+    { status: size?.configStatus ?? (config === undefined ? 404 : 200) });
+}
+
 function fixture(context: TestContext, options: { reviewCommit?: string; changed?: boolean; missingCheck?: boolean; reviewDown?: boolean; hangReview?: boolean;
   holdBoard?: boolean; retargeted?: boolean; rulesDown?: boolean; reviewBusy?: boolean; linkCount?: number; lateTicket?: boolean; hangRules?: boolean; holdVerification?: boolean; holdAccess?: boolean; mergeable?: readonly string[];
   omitLinear?: boolean; nothingRequired?: boolean; inQueue?: boolean; headCommit?: string; targetBranch?: string; pullNumber?: number;
   baseTips?: readonly [string, string, string?];
-  size?: { files?: unknown; compareStatus?: number; config?: string; configStatus?: number };
+  size?: SizeFixture;
   conflictAfterVerification?: boolean;
   closedOnFinalRead?: boolean;
   lifts?: LiftedStopStore; onReading?: (repository: string, number: number, reading: FreshPullReading) => void } = {}) {
@@ -134,17 +148,8 @@ function fixture(context: TestContext, options: { reviewCommit?: string; changed
       const address = typeof url === "string" ? url : url instanceof URL ? url.href : url.url;
       if (address.includes("/branches/")) return Response.json({ protection: { enabled: false } });
       if (address.includes("/actions/runs")) return Response.json({ total_count: 0, workflow_runs: [] });
-      if (address.includes("/compare/")) return Response.json({ base_commit: { sha: address.split("/compare/")[1]?.split("...")[0] },
-        merge_base_commit: { sha: "c".repeat(40) },
-        files: options.size === undefined ? [{ filename: "src/a.ts", status: "modified", additions: 1, deletions: 0 }] : options.size.files,
-      }, { status: options.size?.compareStatus ?? 200 });
-      if (address.includes("/contents/")) {
-        const ref = new URL(address).searchParams.get("ref");
-        assert.equal(ref, baseTips[heads > 1 ? 1 : 0]);
-        const config = options.size?.config;
-        return Response.json(config === undefined ? {} : { type: "file", encoding: "base64", content: Buffer.from(config).toString("base64") },
-          { status: options.size?.configStatus ?? (config === undefined ? 404 : 200) });
-      }
+      const diff = sizeResponse(address, options.size, baseTips[Number(heads > 1)]);
+      if (diff !== undefined) return diff;
       const { query, variables } = JSON.parse(typeof init?.body === "string" ? init.body : "{}") as { query: string; variables: Record<string, unknown> };
       if (query === "board" && options.holdBoard) {
         enteredBoard.resolve();
