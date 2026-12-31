@@ -1,4 +1,5 @@
 import { z as zod } from "zod";
+import { reviewSettingsUsedSchema } from "./review-model-settings.ts";
 
 const SINGLE_LINE = /^[^\r\n]*$/u;
 const label = (max: number) => zod.string().trim().min(1).max(max).regex(SINGLE_LINE);
@@ -390,6 +391,9 @@ const approachCheckSchema = zod.object({
   approved: nonNegative,
   asked: sequence,
   at: timestamp,
+  modelSettings: reviewSettingsUsedSchema.optional(),
+  reviewers: zod.array(zod.object({ seatId: zod.string().min(1), askedModel: zod.string().min(1).optional(),
+    askedEffort: zod.string().min(1).optional(), observedModel: zod.string().min(1).optional() }).strict()).optional(),
   /** The seats that approved with requirements; absent when none did, and on reads stored before counts were kept. */
   requirements: zod.array(zod.object({ seatId: zod.string().min(1), count: zod.union([sequence, zod.enum(["not-numbered", "not-recorded"])]) }).strict()).optional(),
 }).strict();

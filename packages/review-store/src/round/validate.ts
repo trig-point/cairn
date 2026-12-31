@@ -1,4 +1,5 @@
-import { isISO8601DateTime, isMuseRefusal, isMuseReviewSeatId, museRefusalStatuses, previousReviewEnvelopeVersion } from "@cairn/contract/review-panel";
+import { isISO8601DateTime, isMuseRefusal, museRefusalStatuses, previousReviewEnvelopeVersion } from "@cairn/contract/review-panel";
+import { parseReviewSeatId, reviewSettingsUsedSchema } from "@cairn/contract";
 import { REVIEW_TOUCHES } from "@cairn/contract/tracked-work";
 import { currentEnvelopeVersion, legacyEnvelopeVersion, isObject, isStringArray } from "./format.ts";
 import type { ReviewRoundInput } from "./format.ts";
@@ -54,6 +55,7 @@ function outcomeProblems(entry: Record<string, unknown>, seatId: string, version
   isReviewingSource: boolean;
 } {
   const problems: string[] = [...timingProblems(entry, seatId, version), ...askedEffortProblems(entry, seatId)];
+  if (entry.askedModel !== undefined && !isNonBlankText(entry.askedModel)) problems.push(`seat '${seatId}' has an invalid askedModel`);
   const status: unknown = isObject(entry.outcome) ? entry.outcome.status : undefined;
   if (entry.costUsd !== undefined &&
     entry.costUsd !== null &&
@@ -69,7 +71,7 @@ function outcomeProblems(entry: Record<string, unknown>, seatId: string, version
     if (typeof reason !== "string" || reason.trim() === "") {
       problems.push(`seat '${seatId}' is '${status}' but carries no reason; a non-review with no explanation is a shrug`);
     }
-    if (isMuseRefusal(status) && outcome && (version !== currentEnvelopeVersion || !isMuseReviewSeatId(seatId) ||
+    if (isMuseRefusal(status) && outcome && (version !== currentEnvelopeVersion || parseReviewSeatId(seatId)?.provider !== "muse" ||
       "usage" in outcome || entry.costUsd != null || ("verdict" in outcome && outcome.verdict !== null))) {
       problems.push(`'${status}' requires a version ${currentEnvelopeVersion} Muse seat without usage, cost or verdict`);
     }
@@ -251,6 +253,12 @@ export function validateRound(round: ReviewRoundInput): string[] {
   }
   if (!isStringArray(round.changedFiles)) {
     problems.push("changedFiles is not an array of strings");
+  }
+  if (round.modelSettings !== undefined && !reviewSettingsUsedSchema.safeParse(round.modelSettings).success) {
+    problems.push("modelSettings is invalid");
+  }
+  if (round.fastSeatIds !== undefined && !isStringArray(round.fastSeatIds)) {
+    problems.push("fastSeatIds is not an array of strings");
   }
   if (round.adjudicator !== undefined && (typeof round.adjudicator !== "string" || round.adjudicator.trim() === "")) {
     problems.push("adjudicator is present but is not a non-empty string");

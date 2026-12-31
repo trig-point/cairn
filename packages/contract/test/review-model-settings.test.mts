@@ -138,3 +138,27 @@ void test("review settings reads carry previous edits and preserve typed write r
   }
   assert.equal(reviewModelSettingsSchema.safeParse(undefined).success, false);
 });
+
+void test("reviewer IDs round-trip their parts and keep a pinned model name across efforts", () => {
+  const parse = contract.parseReviewSeatId;
+  const pinned = parse("sonnet") as { provider: string; model: string; effort: string; name: string };
+  const derived = parse("review.claude.max.claude-sonnet-5-6") as typeof pinned;
+  assert.deepEqual([pinned.provider, pinned.model, pinned.effort, pinned.name], ["claude", "claude-sonnet-5-6", "high", "sonnet"]);
+  assert.deepEqual([derived.provider, derived.model, derived.effort, derived.name], ["claude", "claude-sonnet-5-6", "max", "sonnet"]);
+  assert.equal(parse("review.claude.high.claude-sonnet-5-6"), undefined);
+  assert.equal(parse("review.gateway.high.ember_x_bad"), undefined);
+  const encoded = reviewSeatIdentity("review", "gateway", "vendor/ember_1:2", "max");
+  const decoded = parse(encoded.id);
+  assert.equal(decoded?.kind, "reviewer");
+  if (decoded?.kind === "reviewer") assert.deepEqual([decoded.provider, decoded.model, decoded.effort], ["gateway", "vendor/ember_1:2", "max"]);
+  assert.equal(parse("codex-exec-review")?.kind, "legacy");
+});
+
+void test("the retired paid Gemini reviewer remains readable but cannot be enabled", () => {
+  const defaults = defaultReviewModelSettings();
+  const paid = { provider: "gemini", model: "gemini-4-neon", effort: "xhigh", on: true };
+  assert.equal(defaults.full.some((row) => row.provider === paid.provider && row.model === paid.model && row.effort === paid.effort), false);
+  const full = defaults.full.filter((row) => row.provider !== paid.provider || row.model !== paid.model);
+  assert.equal(reviewModelSettingsSchema.safeParse({ ...defaults, full: [...full, paid] }).success, false);
+  assert.ok(contract.parseReviewSeatId("gemini-4-neon"));
+});

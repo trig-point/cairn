@@ -92,7 +92,7 @@ export function recordPanelRunWithin(database: DatabaseSync, nodeId: string, { b
   changeOneReviewRow(database.prepare(`INSERT INTO main.${table} VALUES (?, ?, ?, ?, ?, ?, ?)`),
     nodeId, run.runId, run.repository, run.commit, receivedAt, body, gzipSync(brief.text));
   if (run.setUp !== undefined && run.seats.length > 0) {
-    insertSetUp(database, nodeId, run.runId, run.setUpAt === undefined ? ranAt(run.seats) : new Date(run.setUpAt).toISOString(), receivedAt, run.setUp);
+    insertSetUp(database, nodeId, run.runId, run.setUpAt === undefined ? ranAt(run.seats) : new Date(run.setUpAt).toISOString(), receivedAt, run.setUp, run.fullSeatIds);
   }
   return { ok: true, status: "recorded", runId: run.runId };
 }
@@ -275,22 +275,22 @@ function companiesNow(database: DatabaseSync): CompaniesNow {
   }
 }
 
-function insertSetUp(database: DatabaseSync, nodeId: string, runId: string, at: string, receivedAt: string, reviewers: unknown): void {
+function insertSetUp(database: DatabaseSync, nodeId: string, runId: string, at: string, receivedAt: string, reviewers: unknown, fullSeatIds?: readonly string[]): void {
   if (!setUpExists(database)) {
     database.exec(setUpDefinition);
     database.exec(`CREATE INDEX ${setUpTable}_ran ON ${setUpTable} (ran_at)`);
   }
   changeOneReviewRow(database.prepare(`INSERT INTO main.${setUpTable} VALUES (?, ?, ?, ?, ?)`),
-    nodeId, runId, at, receivedAt, JSON.stringify(reviewers));
+    nodeId, runId, at, receivedAt, JSON.stringify(fullSeatIds === undefined ? reviewers : { reviewers, fullSeatIds }));
 }
 
 export type PanelSetUpWriteResult = { readonly ok: true; readonly companies: CompaniesNow };
 
-export function recordPanelSetUpWithin(database: DatabaseSync, nodeId: string, { runId, at, setUp }: PanelSetUpRecord,
+export function recordPanelSetUpWithin(database: DatabaseSync, nodeId: string, { runId, at, setUp, fullSeatIds }: PanelSetUpRecord,
   receivedAt: string): PanelSetUpWriteResult {
   const stored = setUpExists(database)
     && database.prepare(`SELECT 1 FROM main.${setUpTable} WHERE node_id = ? AND run_id = ?`).get(nodeId, runId) !== undefined;
-  if (!stored) insertSetUp(database, nodeId, runId, new Date(at).toISOString(), receivedAt, setUp);
+  if (!stored) insertSetUp(database, nodeId, runId, new Date(at).toISOString(), receivedAt, setUp, fullSeatIds);
   return { ok: true, companies: companiesNow(database) };
 }
 
@@ -300,8 +300,11 @@ function setUpReports(database: DatabaseSync, at: string, until = at): CountSetU
   const from = new Date(Date.parse(at) - 30 * 86_400_000).toISOString();
   const rows = database.prepare(`SELECT node_id, ran_at, received_at, set_up_json FROM main.${setUpTable} WHERE ran_at BETWEEN ? AND ?`)
     .all(from, until) as { node_id: string; ran_at: string; received_at: string; set_up_json: string }[];
-  return rows.map((row) => ({ machine: row.node_id, at: row.ran_at, receivedAt: row.received_at,
-    reviewers: JSON.parse(row.set_up_json) as CountSetUp["reviewers"] }));
+  return rows.map((row) => {
+    const stored = JSON.parse(row.set_up_json) as CountSetUp["reviewers"] | Pick<CountSetUp, "reviewers" | "fullSeatIds">;
+    return { machine: row.node_id, at: row.ran_at, receivedAt: row.received_at,
+      ...(Array.isArray(stored) ? { reviewers: stored } : stored as Pick<CountSetUp, "reviewers" | "fullSeatIds">) };
+  });
 }
 
 /** A round counted as if it were recorded already, in the place of the one it replaces. */

@@ -175,3 +175,8 @@ void test("Muse Ember keeps its own scorecard row and Muse pool apart from Wonde
   }] });
   assert.match(costSection, /\*\*Agentic repo-reading \u2014 muse-cap\*\*/u);
 });
+
+void test("scorecard identifies a reviewer added in Settings", () => {
+  assert.equal(scorecardSeatPool("review.gateway.high.grok-4.8", true), "gateway-budget");
+  assert.equal(scorecardSeatPool("review.muse.max.muse-wonder-2.0", true), "muse-cap");
+});

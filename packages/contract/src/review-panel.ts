@@ -10,6 +10,11 @@ export function isMuseReviewSeatId(seatId: string): boolean {
 }
 /** The gateway's own ID for the GLM reviewer's model: the seat asks for it and the yo adapter lets it through. */
 export const glmReviewModelId = "glm-5.4";
+export const deepseekReviewModelId = "deepseek-v4.1-flash-1214";
+export const kimiReviewModelId = "kimi-k3.1-pro";
+export const minimaxReviewModelId = "minimax-m3.1-flash";
+export const emberReviewModelId = "ember-1";
+export const qwenReviewModelId = "qwen3.8-2.4t-a95b";
 /** Why yo refused a request, as the adapter passes it on: yo's HTTP status and, when yo names one, its code word. */
 export const yoRefusalReason = /^\d{3}(?:\/(?=.{1,48}$)[a-z]+(?:[_-][a-z]+)*)?$/iu;
 /** The companies whose models review. */

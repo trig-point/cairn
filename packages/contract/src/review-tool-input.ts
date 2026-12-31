@@ -2,6 +2,7 @@ import { z } from "zod";
 import { githubRepositoryNameSchema } from "./github-pull-request.ts";
 import { APPROACH_WORDS, noPanelHeadSchema, normalizeTicketKey, REVIEW_COUNT_RESULTS, REVIEW_TOUCHES, sourceSnapshotSchemas } from "./tracked-work.ts";
 import { currentEnvelopeVersion, extractMachineVerdict, isISO8601DateTime, museRefusalStatuses, panelSeatVerdict, REVIEW_COMPANY_NAMES, type ReviewCompany } from "./review-panel.ts";
+import { reviewSettingsUsedSchema } from "./review-model-settings.ts";
 
 export const dispositionActions = ["campaign", "elimination", "education_or_lint", "dismiss"] as const;
 export const dispositionSeverities = ["concurrency", "authorization", "data-loss", "cross-module"] as const;
@@ -69,6 +70,7 @@ const storedRun = { machine: text, runId: z.string().regex(/^[a-z0-9][a-z0-9._-]
 
 export const roundInput = z.strictObject({
   version: z.number().int().min(1).max(currentEnvelopeVersion).optional(),
+  modelSettings: reviewSettingsUsedSchema.optional(),
   correlationId: text,
   repo: repo(text),
   targetRef: text,
@@ -76,10 +78,12 @@ export const roundInput = z.strictObject({
   supersedesRoundKey: trimmedText.optional(),
   changedFiles: z.array(z.string()),
   selectedSeatIds: z.array(text).optional(),
+  fastSeatIds: z.array(text).optional(),
   expectedSeats: count.optional(),
   neonVotes: z.boolean().optional(),
   census: z.array(z.strictObject({
     seatId: text, outcome, inspected: z.array(text),
+    askedModel: text.optional(), askedEffort: trimmedText.optional(),
     startedAt: dateTime.optional(), durationMs: count.optional(),
     durationSource: z.enum(["reported", "measured"]).optional(), timedOut: z.boolean().optional(),
     voteWeight: z.union([z.literal(0), z.literal(1)]).optional(),
@@ -218,15 +222,17 @@ export const approachTickets = z.array(z.string().transform((raw, context) => {
 
 const seatId = z.string().regex(/^[a-z0-9][a-z0-9._-]{0,63}$/u);
 /** A seat's word alone, or a fixed reason for none, so no text of a review can be stored. */
+const approachModel = { askedModel: text.optional(), askedEffort: trimmedText.optional(), observedModel: text.optional() };
 const approachSeat = z.union([
-  z.strictObject({ seatId, word: z.enum(APPROACH_WORDS),
+  z.strictObject({ seatId, ...approachModel, word: z.enum(APPROACH_WORDS),
     requirements: z.union([z.number().int().positive(), z.literal("not-numbered")]).optional() })
     .refine((seat) => seat.requirements === undefined || seat.word === "APPROVE WITH REQUIREMENTS",
       { message: "Invalid requirements: only APPROVE WITH REQUIREMENTS has them" }),
-  z.strictObject({ seatId, noWord: z.enum(["unavailable", "no-verdict", "time-limit", "not-run"]) }),
+  z.strictObject({ seatId, ...approachModel, noWord: z.enum(["unavailable", "no-verdict", "time-limit", "not-run"]) }),
 ]);
 export const approachRecordInput = z.strictObject({
   tickets: approachTickets,
+  modelSettings: reviewSettingsUsedSchema.optional(),
   runId: z.string().regex(/^[a-z0-9][a-z0-9._-]{0,127}$/u),
   round: z.enum(["R1", "R2", "R3"]).refine((round) => round === "R2",
     { message: "Only the second round (R2) is stored: in R1 no seat has read the others' findings yet, and R3 chooses between options and approves nothing" }),
@@ -275,6 +281,7 @@ const setUpReviewers = z.array(z.strictObject({ seatId, state: z.enum(["set-up",
 
 export const panelRunInput = z.strictObject({
   reviewServiceVersion: z.string().regex(/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/u).optional(),
+  modelSettings: reviewSettingsUsedSchema.optional(),
   pullRequestAgent: pullRequestAgentRecord.optional(),
   pullRequest: z.strictObject({ repository: repositoryName, number: z.number().int().positive() }).optional(),
   version: z.literal(1), runId: storedRunId, repository: repositoryName, commit: commitId, tree: commitId,
@@ -288,6 +295,7 @@ export const panelRunInput = z.strictObject({
   /** What the calling computer says about every reviewer it knows, chosen for this run or not. */
   setUp: setUpReviewers.optional(),
   setUpAt: dateTime.optional(),
+  fullSeatIds: z.array(seatId).max(100).optional(),
   /** What the risk level said and which panel ran for it: code whose level was "none" gets the quick panel. */
   panelChoice: z.strictObject({ panel: z.enum(["quick", "full"]), level: riskLevel, reasons: z.array(text),
     scoreVersion: count, rulesVersion: count }).optional(),
@@ -309,7 +317,7 @@ export const companiesNowSchema = z.discriminatedUnion("state", [
 export type CompaniesNow = z.output<typeof companiesNowSchema>;
 
 /** What setup says about its own computer, so that the answer counts before its next review. `at` is its own time, like a run's. */
-export const panelSetUpInput = z.strictObject({ runId: storedRunId, at: dateTime, setUp: setUpReviewers });
+export const panelSetUpInput = z.strictObject({ runId: storedRunId, at: dateTime, setUp: setUpReviewers, fullSeatIds: z.array(seatId).max(100).optional() });
 export type PanelSetUpRecord = z.output<typeof panelSetUpInput>;
 
 const decidedFinding = {

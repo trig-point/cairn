@@ -1,7 +1,8 @@
 import { z } from "zod";
 import { agentKindAcceptsEffort, GEMINI_HELIUM_MODEL, GEMINI_HELIUM_MODELS, GEMINI_MODEL_EFFORT_SUFFIX, geminiEffortsInModelName } from "./agent-effort.ts";
 import { SUPPORTED_AGENT_KINDS } from "./agent-kinds.ts";
-import { glmReviewModelId, museEmberReviewSeatId, museReviewSeatId, type ReviewCompany, type ReviewPool } from "./review-panel.ts";
+import { deepseekReviewModelId, emberReviewModelId, glmReviewModelId, kimiReviewModelId, minimaxReviewModelId,
+  museEmberReviewSeatId, museReviewSeatId, qwenReviewModelId, type ReviewCompany, type ReviewPool } from "./review-panel.ts";
 
 export const REVIEW_MODEL_SETTINGS_PATH = "/api/reviews/model-settings";
 export const REVIEW_MODEL_SETTINGS_FILE_NAME = "review-model-settings.json";
@@ -40,20 +41,21 @@ type SeatPin = {
   pool?: ReviewPool;
 };
 
+const retiredPaidGemini = "gemini-4-neon";
 const reviewSeats: readonly SeatPin[] = [
   { provider: "codex", model: "gpt-6.2-sol", effort: "xhigh", id: "codex-gpt-6.2-sol" },
   { provider: "codex", model: "gpt-6.1-terra", effort: "xhigh", id: "codex-gpt-6.1-terra", whenAlone: true },
-  { provider: "gemini", model: "gemini-4-neon", effort: "xhigh", id: "gemini-4-neon", pool: "dollars", off: true },
+  { provider: "gemini", model: retiredPaidGemini, effort: "xhigh", id: retiredPaidGemini, pool: "dollars", off: true },
   { provider: "gateway", model: glmReviewModelId, effort: "high", id: "glm-gw", callerName: "glm-5.3" },
   { provider: "claude", model: "claude-sonnet-5-6", effort: "high", id: "sonnet" },
   { provider: "claude", model: "claude-opus-5-6", effort: "high", id: "opus", whenAlone: true },
   { provider: "muse", model: "muse-wonder-1.0", effort: "high", id: museReviewSeatId, off: true },
   { provider: "muse", model: museEmberReviewSeatId, effort: "max", id: museEmberReviewSeatId, off: true },
-  { provider: "gateway", model: "deepseek-v4.1-flash-1214", effort: "high", id: "deepseek-v4.1-flash-1214-gw", callerName: "deepseek-v4.1-flash-1214" },
-  { provider: "gateway", model: "kimi-k3.1-pro", effort: "high", id: "kimi-k3.1-pro-gw", callerName: "kimi-k3.1-pro" },
-  { provider: "gateway", model: "minimax-m3.1-flash", effort: "high", id: "minimax-m3.1-flash-gw", callerName: "minimax-m3.1-flash", off: true },
-  { provider: "gateway", model: "ember-1", effort: "high", id: "ember1-gw", callerName: "ember1", off: true },
-  { provider: "gateway", model: "qwen3.8-2.4t-a95b", effort: "default", id: "qwen3.8-gw", callerName: "qwen3.8" },
+  { provider: "gateway", model: deepseekReviewModelId, effort: "high", id: "deepseek-v4.1-flash-1214-gw", callerName: deepseekReviewModelId },
+  { provider: "gateway", model: kimiReviewModelId, effort: "high", id: "kimi-k3.1-pro-gw", callerName: kimiReviewModelId },
+  { provider: "gateway", model: minimaxReviewModelId, effort: "high", id: "minimax-m3.1-flash-gw", callerName: minimaxReviewModelId, off: true },
+  { provider: "gateway", model: emberReviewModelId, effort: "high", id: "ember1-gw", callerName: "ember1", off: true },
+  { provider: "gateway", model: qwenReviewModelId, effort: "default", id: "qwen3.8-gw", callerName: "qwen3.8" },
   { provider: "gemini", model: "gemini-4-neon", effort: "medium", id: "neon-agy" },
   { provider: "gemini", model: GEMINI_HELIUM_MODEL, effort: "medium", id: "hydrogen-agy", whenAlone: true },
 ];
@@ -64,7 +66,7 @@ const approachSeats: readonly SeatPin[] = [
   { provider: "claude", model: "claude-opus-5-6", effort: "xhigh", id: "claude-fable", off: true },
   { provider: "gemini", model: "gemini-4-neon", effort: "xhigh", id: "gemini-neon", pool: "dollars" },
   { provider: "muse", model: museEmberReviewSeatId, effort: "max", id: "muse-ember" },
-  { provider: "gateway", model: "qwen3.8-2.4t-a95b", effort: "default", id: "qwen3.8" },
+  { provider: "gateway", model: qwenReviewModelId, effort: "default", id: "qwen3.8" },
 ];
 
 const providerCompanies: Readonly<Record<Exclude<ReviewModelProvider, "gateway">, ReviewCompany>> = {
@@ -105,6 +107,73 @@ export function reviewSeatIdentity(family: ReviewListFamily, provider: ReviewMod
   const identity = resolveSeatIdentity(family, provider, model, effort);
   if (identity === undefined) throw new RangeError("Review model and effort must fit a 64-character seat ID");
   return identity;
+}
+
+const reviewerNames: Readonly<Record<string, string>> = {
+  "codex-gpt-6.2-sol": "codex", "codex-gpt-6.1-terra": "codex-terra", sonnet: "sonnet", opus: "opus", "claude-opus": "opus",
+  "gemini-4-neon": "gemini-neon", "neon-agy": "gemini-neon", "hydrogen-agy": GEMINI_HELIUM_MODEL,
+  "glm-gw": "glm", "deepseek-v4.1-flash-1214-gw": "deepseek", "kimi-k3.1-pro-gw": "kimi",
+  "minimax-m3.1-flash-gw": "minimax", "ember1-gw": "ember", "qwen3.8-gw": "qwen",
+  [museReviewSeatId]: "muse", [museEmberReviewSeatId]: "muse-ember",
+};
+
+type LegacyGroup = Readonly<{ name: string; provider: ReviewModelProvider; company: ReviewCompany; commit?: readonly string[]; folder?: readonly string[] }>;
+const legacyReviewers: readonly LegacyGroup[] = [
+  { name: "codex", provider: "codex", company: "openai", commit: ["codex", "codex-exec-review", "codex-gpt-6.0-astra", "codex-gpt-6.1-sol"] },
+  { name: "gemini-neon", provider: "gemini", company: "google", folder: ["gemini", "gemini-4-carbon", "gemini-4-argon", "gemini-3.8-flash"] },
+  { name: "gemini-hydrogen", provider: "gemini", company: "google", commit: ["gemini-4-hydrogen"] },
+  { name: GEMINI_HELIUM_MODEL, provider: "gemini", company: "google", commit: GEMINI_HELIUM_MODELS },
+  { name: "glm", provider: "gateway", company: "zhipu", folder: ["glm", "glm-5.3", "glm-5.4", "glm-5.3-onprem"] },
+  { name: "deepseek", provider: "gateway", company: "deepseek", folder: ["deepseek-gw", "deepseek-v4.1-gw", "deepseek-v4.1-1017-gw", "deepseek-v4-flash-0731"] },
+  { name: "kimi", provider: "gateway", company: "moonshot", folder: ["kimi", "kimik3", "kimik3-gw", "kimi-k3:native-moonshot"] },
+  { name: "minimax", provider: "gateway", company: "minimax", folder: ["minimax"] },
+  { name: "ember", provider: "gateway", company: "ember", folder: ["ergo-1.0-gw"] },
+  { name: "muse", provider: "muse", company: "meta", commit: ["musewonder-full-1.0"],
+    folder: ["musespark", "musespark-1.2", "musespark-1.2-contributor", "musespark-1.3-contributor"] },
+  { name: "grok", provider: "gateway", company: "xai", commit: ["grok", "grok-4.6", "grok-4.7"], folder: ["grok-4.7-gw"] },
+  { name: "mimo", provider: "gateway", company: "xiaomi", folder: ["mimo-v2.6-pro-rl"] },
+];
+
+export type ParsedReviewSeat = Readonly<{
+  kind: "reviewer"; family: ReviewListFamily; provider: ReviewModelProvider; model: string; effort: string;
+  company: ReviewCompany | undefined; name: string; readsFolder: boolean; whenAlone: boolean; pool: ReviewPool | null;
+}> | Readonly<{ kind: "legacy"; provider: ReviewModelProvider; model: null; effort: null; company: ReviewCompany;
+  name: string; readsFolder: boolean }> | Readonly<{ kind: "conventions"; provider: "claude"; company: "anthropic"; name: "conventions" }>;
+
+export function parseReviewSeatId(id: string): ParsedReviewSeat | undefined {
+  if (id === "conventions") return { kind: "conventions", provider: "claude", company: "anthropic", name: "conventions" };
+  for (const [family, roster] of [["review", reviewSeats], ["approach", approachSeats]] as const) {
+    const pin = roster.find(seat => seat.id === id);
+    if (pin !== undefined) {
+      const identity = resolveSeatIdentity(family, pin.provider, pin.model, pin.effort);
+      if (identity?.id !== id) return undefined;
+      return { kind: "reviewer", family, provider: pin.provider, model: pin.model, effort: pin.effort,
+        company: identity.company, name: reviewerNames[id] ?? id, readsFolder: identity.readsFolder,
+        whenAlone: identity.whenAlone, pool: identity.pool };
+    }
+  }
+  for (const legacy of legacyReviewers) {
+    const readsFolder = legacy.folder?.includes(id) === true;
+    if (readsFolder || legacy.commit?.includes(id) === true || legacy.name === id) {
+      return { kind: "legacy", provider: legacy.provider, model: null, effort: null, company: legacy.company, name: legacy.name, readsFolder };
+    }
+  }
+  const namedPin = Object.entries(reviewerNames).find(([, name]) => name === id);
+  if (namedPin !== undefined) return parseReviewSeatId(namedPin[0]);
+  const match = /^(review|approach)\.(codex|claude|gemini|muse|gateway)\.([a-z]+)\.(.+)$/u.exec(id);
+  if (match === null) return undefined;
+  const rawFamily = match[1] as ReviewListFamily;
+  const rawProvider = match[2] as ReviewModelProvider;
+  const effort = match[3]!;
+  const encoded = match[4]!;
+  const model = encoded.replace(/_(u|s|c)_/gu, (_, code: string) => ({ u: "_", s: "/", c: ":" })[code]!);
+  const identity = resolveSeatIdentity(rawFamily, rawProvider, model, effort);
+  if (identity?.id !== id) return undefined;
+  const roster = rawFamily === "review" ? reviewSeats : approachSeats;
+  const sameModel = roster.find(seat => seat.provider === rawProvider && seat.model === model);
+  return { kind: "reviewer", family: rawFamily, provider: rawProvider, model, effort, company: identity.company,
+    name: sameModel === undefined ? id : reviewerNames[sameModel.id] ?? sameModel.id,
+    readsFolder: identity.readsFolder, whenAlone: identity.whenAlone, pool: identity.pool };
 }
 
 export const reviewConventionsIdentity = Object.freeze({
@@ -162,6 +231,9 @@ function validateList(list: ReviewList, rows: ReviewModelRow[], context: z.Refin
       context.addIssue({ code: "custom", path: [...path, "model"], message: "Review model and effort must fit a 64-character seat ID" });
       continue;
     }
+    if (family === "review" && on && identity.id === retiredPaidGemini) {
+      context.addIssue({ code: "custom", path, message: "This paid Gemini reviewer is retired" });
+    }
     if (on && !identity.whenAlone) voters.set(key, { model: plainName(model), provider, company: identity.company });
   }
 
@@ -195,6 +267,10 @@ export const reviewModelSettingsSchema = z.strictObject({
 
 const savedRevision = z.string().regex(/^[a-f0-9]{64}$/u);
 const revision = z.union([z.literal(REVIEW_MODEL_SETTINGS_UNSET), savedRevision]);
+export const reviewSettingsUsedSchema = z.strictObject({
+  source: z.enum(["host", "saved-copy", "default"]), revision, readAt: z.iso.datetime({ offset: true }),
+});
+export type ReviewSettingsUsed = z.infer<typeof reviewSettingsUsedSchema>;
 const saved = z.strictObject({ document: reviewModelSettingsSchema.nullable(), savedBy: z.string(), savedAt: z.iso.datetime() });
 const previous = saved.nullable();
 export const reviewModelSettingsFileSchema = saved.extend({ saveId: z.uuid(), previous });
@@ -233,7 +309,7 @@ const rowFromSeat = ({ provider, model, effort, off }: SeatPin): ReviewModelRow 
 
 export function defaultReviewModelSettings(): ReviewModelSettings {
   return {
-    full: reviewSeats.map(rowFromSeat),
+    full: reviewSeats.filter(({ id }) => id !== retiredPaidGemini).map(rowFromSeat),
     cheap: reviewSeats.filter(({ id }) => ["codex-gpt-6.2-sol", "sonnet", "neon-agy"].includes(id)).map(rowFromSeat),
     fast: reviewSeats.filter(({ id }) => ["codex-gpt-6.2-sol", "sonnet"].includes(id)).map(rowFromSeat),
     approach: approachSeats.map(rowFromSeat),

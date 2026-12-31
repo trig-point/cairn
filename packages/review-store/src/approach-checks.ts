@@ -20,9 +20,10 @@ type Row = { run_id: string; ticket: string; seats_json: string; complete: numbe
 export type ApproachWriteResult = ApproachRecorded | { readonly ok: false; readonly code: "RUN_CONFLICT"; readonly problems: string[] };
 
 /** Writes every ticket of one run inside the caller's transaction; the first write adds the table. */
-export function recordApproachWithin(database: DatabaseSync, { runId, tickets, seats, complete, endedAt }: ApproachRecord): ApproachWriteResult {
+export function recordApproachWithin(database: DatabaseSync, { runId, tickets, seats, complete, endedAt, modelSettings }: ApproachRecord): ApproachWriteResult {
   if (!tableExists(database)) database.exec(definition);
-  const rows = tickets.map((ticket) => [runId, ticket, JSON.stringify(seats), Number(complete), endedAt] as const);
+  const payload = modelSettings === undefined ? seats : { seats, modelSettings };
+  const rows = tickets.map((ticket) => [runId, ticket, JSON.stringify(payload), Number(complete), endedAt] as const);
   const stored = database.prepare(`SELECT run_id, ticket, seats_json, complete, ended_at FROM main.${table} WHERE run_id = ? ORDER BY ticket`).all(runId);
   if (stored.length > 0) {
     return JSON.stringify(stored.map((row) => Object.values(row))) === JSON.stringify(rows)
@@ -35,12 +36,19 @@ export function recordApproachWithin(database: DatabaseSync, { runId, tickets, s
 
 /** Approved only when the run was complete and every asked seat approved. */
 function checkOf({ run_id: runId, seats_json: json, complete, ended_at: at }: Row): ApproachCheck {
-  const seats = JSON.parse(json) as ApproachRecord["seats"];
+  const payload = JSON.parse(json) as ApproachRecord["seats"] | Pick<ApproachRecord, "seats" | "modelSettings">;
+  const stored: Pick<ApproachRecord, "seats" | "modelSettings"> = Array.isArray(payload)
+    ? { seats: payload } : payload as Pick<ApproachRecord, "seats" | "modelSettings">;
+  const { seats, modelSettings } = stored;
   const words = seats.map((seat) => "word" in seat ? seat.word : undefined);
   const requirements = seats.flatMap((seat) => "word" in seat && seat.word === "APPROVE WITH REQUIREMENTS"
     ? [{ seatId: seat.seatId, count: seat.requirements ?? "not-recorded" as const }] : []);
   const approved = words.filter((word) => word === "APPROVE" || word === "APPROVE WITH REQUIREMENTS").length;
-  return { runId, approved, asked: words.length, at, ...(requirements.length > 0 && { requirements }), result: complete !== 1 || approved < words.length ? "not-approved"
+  const reviewers = seats.filter((seat) => seat.askedModel !== undefined || seat.askedEffort !== undefined || seat.observedModel !== undefined)
+    .map(({ seatId, askedModel, askedEffort, observedModel }) => ({ seatId, ...(askedModel !== undefined && { askedModel }),
+      ...(askedEffort !== undefined && { askedEffort }), ...(observedModel !== undefined && { observedModel }) }));
+  return { runId, approved, asked: words.length, at, ...(modelSettings !== undefined && { modelSettings }),
+    ...(reviewers.length > 0 && { reviewers }), ...(requirements.length > 0 && { requirements }), result: complete !== 1 || approved < words.length ? "not-approved"
     : words.includes("APPROVE WITH REQUIREMENTS") ? "approved-with-requirements" : "approved" };
 }
 

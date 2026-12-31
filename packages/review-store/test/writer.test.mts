@@ -2251,13 +2251,13 @@ void test("a commit's result is counted from its stored verdicts by companies, m
 
 void test("countReview counts Muse Ember as a Meta reviewer distinct from Wonder", () => {
   const emberOnly = counted([countRun("r1", [["muse-ember-1.1", "SHIP"], ["sonnet", "SHIP"]])]);
-  assert.equal(emberOnly.version, 5);
+  assert.equal(emberOnly.version, 6);
   assert.equal(emberOnly.result, "passed", emberOnly.missing.join("; "));
   assert.deepEqual(emberOnly.reviewers.map(({ reviewer, company }) => [reviewer, company]), [
     ["muse-ember", "meta"], ["sonnet", "anthropic"],
   ]);
   const bothMuse = counted([countRun("r1", [["musewonder-1.0", "SHIP"], ["muse-ember-1.1", "SHIP"], ["sonnet", "SHIP"]])]);
-  assert.equal(bothMuse.version, 5);
+  assert.equal(bothMuse.version, 6);
   assert.equal(bothMuse.result, "passed", bothMuse.missing.join("; "));
   assert.deepEqual([bothMuse.own, bothMuse.counted], [{ ship: 3, hold: 0 }, { ship: 3, hold: 0 }]);
   assert.deepEqual(bothMuse.reviewers.map(({ reviewer, company }) => [reviewer, company]), [
@@ -2283,7 +2283,7 @@ void test("opt-in Muse setup reports do not raise the two-company bar for later 
 
 void test("historical minimax-m3.1-flash-gw verdicts still count while its setup reports stay opt-in", () => {
   const historical = counted([countRun("r1", [["minimax-m3.1-flash-gw", "SHIP"], ["sonnet", "SHIP"]])]);
-  assert.equal(historical.version, 5);
+  assert.equal(historical.version, 6);
   assert.equal(historical.result, "passed", historical.missing.join("; "));
   assert.deepEqual([historical.own, historical.counted], [{ ship: 2, hold: 0 }, { ship: 2, hold: 0 }]);
   assert.deepEqual(historical.reviewers.map(({ reviewer, company }) => [reviewer, company]), [
@@ -2947,7 +2947,7 @@ void test("a computer that could tell about no reviewer leaves the state unknown
   const at = "2026-12-28T00:00:00.000Z";
   const silent = { ...reported(at), machine: "two", reviewers: [{ seatId: "sonnet", state: "unknown" as const }] };
   assert.deepEqual(companiesNowOf([reported(at, sol), silent]), { state: "unknown" });
-  assert.deepEqual(companiesNowOf([reported(at, sol), reported(at, "sonnet"), silent]), { state: "several" });
+  assert.deepEqual(companiesNowOf([reported(at, sol, "sonnet"), silent]), { state: "several" });
   assert.equal(companiesNowOf([reported(at, sol), { ...silent, reviewers: [{ seatId: sol, state: "set-up" as const }] }]).state, "one");
 });
 
@@ -4008,4 +4008,122 @@ void test("AIDB receipts survive a revision-two database reopen and can be repla
   const rows = read().queryRounds({ roundKey }, timestamp);
   assert.ok(!("status" in rows));
   assert.deepEqual(rows[0]?.aidbReview, published);
+});
+
+void test("an effort change keeps one vote and its open HOLD", () => {
+  const runs = [countRun("earlier", [["sonnet", "HOLD"]]),
+    countRun("later", [["review.claude.max.claude-sonnet-5-6", "SHIP"], [sol, "SHIP"]])];
+  const result = counted(runs);
+  assert.equal(result.reviewers.filter((reviewer) => reviewer.reviewer === "sonnet").length, 1);
+  assert.equal(result.reviewers.find((reviewer) => reviewer.reviewer === "sonnet")?.effective, "HOLD");
+  assert.deepEqual(result.reviewers.find((reviewer) => reviewer.reviewer === "sonnet")?.runs.map(({ runId }) => runId), ["earlier", "later"]);
+  assert.deepEqual(result.openHolds, [{ machine: "one", runId: "earlier", reviewer: "sonnet" }]);
+});
+
+void test("a Muse reviewer added in Settings can record a typed refusal", (context) => {
+  const { open } = fixture(context);
+  const seatId = "review.muse.max.muse-wonder-2.0";
+  const seat = { seatId, inspected: [], outcome: { status: "signed_out" as const, reason: "Muse could not review" },
+    startedAt: timestamp, durationMs: 1, durationSource: "measured" as const, timedOut: false };
+  const round = { version: 11, repo: "test", correlationId: "added-muse", targetRef: "head", changedFiles: [], findings: [],
+    selectedSeatIds: [seatId], census: [seat] };
+  assert.equal(open().recordRound(round, timestamp).ok, true);
+});
+
+void test("setup counts an enabled Muse reviewer", () => {
+  const at = "2026-12-28T00:00:00.000Z";
+  const setup = [{ ...reported(at, sol, "musewonder-1.0"), fullSeatIds: [sol, "musewonder-1.0"] }];
+  assert.equal(companiesNowOf(setup).state, "several");
+  const result = counted([countRun("r1", [[sol, "SHIP"], ["musewonder-1.0", "SHIP"]])], { setUp: setup });
+  assert.equal(result.size, "full");
+  assert.deepEqual(companiesNowOf([{ ...reported(at, sol), fullSeatIds: [sol, "musewonder-1.0"] }]),
+    { state: "one", line: "Reduced: only Codex reviews." });
+});
+
+void test("setup does not require an off reviewer when two companies are set up", () => {
+  const at = "2026-12-28T00:00:00.000Z";
+  const setup = [{ ...reported(at, sol, "sonnet", glm), fullSeatIds: [sol, "sonnet"] }];
+  const result = counted([countRun("r1", [[sol, "SHIP"], ["sonnet", "SHIP"]])], { setUp: setup });
+  assert.equal(result.size, "full");
+  assert.ok(!result.fullMissing?.some((reason) => reason.includes("glm")));
+});
+
+void test("only the newest setup report from each machine counts", () => {
+  const old = reported("2026-12-28T00:00:00.000Z", sol, "sonnet");
+  const latest = reported("2026-12-28T01:00:00.000Z", sol);
+  assert.equal(companiesNowOf([old, latest]).state, "one");
+});
+
+void test("a stored setup preserves the enabled full list for counting", (context) => {
+  const { call } = storeCalls(context);
+  const run = panelRun({
+    seats: [panelSeat(sol, "VERDICT: SHIP", { askedModel: "gpt-6.2-sol" }),
+      panelSeat("sonnet", "VERDICT: SHIP", { askedModel: "claude-sonnet-5-6" })],
+    setUp: [sol, "sonnet", glm].map((seatId) => ({ seatId, state: "set-up" })), fullSeatIds: [sol, "sonnet"],
+  });
+  assert.equal(call("review_run_record", run).status, "recorded");
+  const result = call("review_run_read", { repository: "owner/repo", commit: "a".repeat(40) });
+  assert.equal((result.count as unknown as ReturnType<typeof countReview>).size, "full");
+});
+
+void test("an approach check retains the settings and model that answered", (context) => {
+  const { record, stored } = approachStore(context);
+  const modelSettings = { source: "host", revision: "a".repeat(64), readAt: timestamp };
+  const seats = [{ ...word("codex"), askedModel: "gpt-6.2-sol", askedEffort: "max", observedModel: "gpt-6.2-sol" }];
+  assert.equal(record({ modelSettings, seats }).status, "recorded");
+  const check = stored("CAI-1")[0] as unknown as { modelSettings: unknown; reviewers: unknown };
+  assert.deepEqual(check.modelSettings, modelSettings);
+  assert.deepEqual(check.reviewers, [{ seatId: "codex", askedModel: "gpt-6.2-sol", askedEffort: "max", observedModel: "gpt-6.2-sol" }]);
+});
+
+void test("a stored run returns its settings and reviewer model evidence", (context) => {
+  const { call } = storeCalls(context);
+  const modelSettings = { source: "saved-copy", revision: "b".repeat(64), readAt: timestamp };
+  const seats = [panelSeat("sonnet", "VERDICT: SHIP", { askedModel: "claude-sonnet-5-6", askedEffort: "high", observedModel: "claude-sonnet-5-6" })];
+  assert.equal(call("review_run_record", panelRun({ modelSettings, seats })).status, "recorded");
+  const result = call("review_run_read", { machine: "one", runId: "panel-run-1" }).run as unknown as { modelSettings: unknown; seats: typeof seats };
+  assert.deepEqual(result.modelSettings, modelSettings);
+  assert.deepEqual([result.seats[0]?.askedModel, result.seats[0]?.askedEffort, result.seats[0]?.observedModel],
+    ["claude-sonnet-5-6", "high", "claude-sonnet-5-6"]);
+});
+
+void test("an added reviewer keeps one vote across efforts and its HOLD can be declined", () => {
+  const first = "review.gateway.high.grok-4.8";
+  const second = "review.gateway.max.grok-4.8";
+  const runs = [countRun("earlier", [[first, "HOLD"]]), countRun("later", [[second, "SHIP"], ["sonnet", "SHIP"]])];
+  const result = counted(runs);
+  assert.equal(result.reviewers.filter((reviewer) => reviewer.company === "xai").length, 1);
+  assert.equal(result.reviewers.find((reviewer) => reviewer.company === "xai")?.effective, "HOLD");
+  assert.equal(result.reviewers.find((reviewer) => reviewer.company === "xai")?.runs.length, 2);
+  assert.deepEqual(counted(runs, { rounds: [judged(runs, { declinedHolds: [
+    { machine: "one", runId: "earlier", reviewer: first, reason: "declined" },
+  ] })] }).openHolds, []);
+});
+
+void test("a stored run counts and shows a reviewer added in Settings", (context) => {
+  const { call } = storeCalls(context);
+  const added = "review.gateway.high.grok-4.8";
+  const run = panelRun({ seats: [panelSeat(added, "VERDICT: SHIP", { askedModel: "grok-4.8", askedEffort: "high" }),
+    panelSeat("sonnet", "VERDICT: SHIP", { askedModel: "claude-sonnet-5-6", askedEffort: "high" })],
+  setUp: [added, "sonnet"].map((seatId) => ({ seatId, state: "set-up" })), fullSeatIds: [added, "sonnet"] });
+  assert.equal(call("review_run_record", run).status, "recorded");
+  const read = call("review_run_read", { repository: "owner/repo", commit: "a".repeat(40) });
+  const count = read.count as unknown as ReturnType<typeof countReview>;
+  assert.equal(count.reviewers.find((reviewer) => reviewer.reviewer === added)?.company, "xai");
+  assert.equal(count.size, "full");
+  assert.equal((read.runs as unknown as { seats: { seatId: string }[] }[])[0]?.seats[0]?.seatId, added);
+});
+
+void test("a stored review round returns settings and requested model evidence", (context) => {
+  const { open, read } = fixture(context);
+  const modelSettings = { source: "host" as const, revision: "a".repeat(64), readAt: timestamp };
+  const result = open().recordRound({ repo: "test", correlationId: "settings-round", targetRef: "head", changedFiles: [], findings: [],
+    modelSettings, fastSeatIds: ["sonnet"], census: [{ seatId: "sonnet", askedModel: "claude-sonnet-5-6", askedEffort: "high", inspected: [],
+      outcome: { status: "reviewed", text: "VERDICT: SHIP", usage: null, observedModel: "claude-sonnet-5-6" } }] }, timestamp);
+  assert.equal(result.ok, true);
+  const rows = read().queryRounds({ repo: "test" }, timestamp);
+  assert.ok(Array.isArray(rows));
+  const seat = rows.find((row) => row.seat === "sonnet") as unknown as Record<string, unknown>;
+  assert.deepEqual([seat.modelSettings, seat.fastSeatIds, seat.askedModel, seat.askedEffort, seat.observedModel],
+    [modelSettings, ["sonnet"], "claude-sonnet-5-6", "high", "claude-sonnet-5-6"]);
 });
