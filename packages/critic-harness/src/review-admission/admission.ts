@@ -6,7 +6,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { setImmediate as checkpoint, setTimeout as delay } from "node:timers/promises";
 import { reviewCapacitySampleForWire, type ReviewActivity, type ReviewCalibration } from "@cairn/contract/fleet";
 import { REVIEW_ADMISSION_DIRECTORY, REVIEW_CALIBRATION_RECOVERY_PREFIX } from "@cairn/contract/host-state-list";
-import { reviewPanelProfile, type ReviewProfileInput } from "./profile.ts";
+import { legacyReviewProfileKey, reviewPanelProfile, type ReviewProfileInput } from "./profile.ts";
 import { readMuseContributorMode } from "../seat-cli-profile.ts";
 import { installedAdmissionDirectory } from "./admission-host.ts";
 import { ReviewLaunchLockHeld, reviewAdmissionPlatform as platform, type ProcessEvidence } from "./platform.ts";
@@ -682,15 +682,21 @@ export class ReviewAdmission {
     }));
   }
 
-  private readCalibration(profile: string): ReviewCalibration | undefined {
+  private readCalibration(profile: string, fallbackKey = legacyReviewProfileKey(profile)): ReviewCalibration | undefined {
     try {
-      if (this.calibrationRow(selectedCapacityKey) !== profile) return undefined;
-      const value = this.calibrationRow(profile);
-      const raw = this.calibrationRow(approvalKey(profile));
+      const selected = this.calibrationRow(selectedCapacityKey);
+      if (selected === undefined || selected !== profile && selected !== fallbackKey) return undefined;
+      const value = this.calibrationRow(selected);
+      const raw = this.calibrationRow(approvalKey(selected));
       if (value === undefined || raw === undefined) return undefined;
       const binding = JSON.parse(raw) as StoredApproval;
-      if (binding.nodeId !== this.node || binding.profileKey !== profile || binding.measurementDigest !== digest(value)) return undefined;
-      return calibrationMeasurement(profile, JSON.parse(value));
+      if (binding.nodeId !== this.node || binding.profileKey !== selected || binding.measurementDigest !== digest(value)) return undefined;
+      const measurement = calibrationMeasurement(selected, JSON.parse(value));
+      if (selected !== profile && measurement !== undefined) {
+        const now = this.host.wall();
+        if (measurement.measuredAt > now || measurement.expiresAt <= now) return undefined;
+      }
+      return measurement;
     } catch { return undefined; }
   }
 
@@ -727,7 +733,7 @@ export class ReviewAdmission {
           activity = { activePanelCount: activity.activePanelCount + 1, observedAt };
         }
       }
-      const calibration = profile?.complete ? this.readCalibration(profile.key) : undefined;
+      const calibration = profile?.complete ? this.readCalibration(profile.key, profile.legacyKey) : undefined;
       this.authority();
       return { activity, calibration: calibration ?? null };
     }, true);
