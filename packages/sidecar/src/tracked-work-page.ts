@@ -1120,7 +1120,7 @@ function keelView(snapshot: ResolvedPlan | null, present: readonly PresentMember
 
 /** Open members whose identifier no keel task names as a ticket, in membership order: the board's "outside the keel" set. */
 function membersOutsideKeel(tasks: readonly ResolvedTask[], present: readonly PresentMember[], namedElsewhere?: () => ReadonlySet<IssueKey> | undefined): PresentMember[] {
-  return membersOutsidePlan(tasks, present, namedElsewhere?.());
+  return membersOutsidePlan(tasks, present, namedElsewhere);
 }
 
 export type OutsideKeelMember = Readonly<{ issueRef: ExternalRef; key: string; title: string; category: PresentMember["category"] }>;

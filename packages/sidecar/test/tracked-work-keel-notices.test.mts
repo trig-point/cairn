@@ -855,6 +855,16 @@ void test("CAI-6167: one pass reads the fleet once for every item with a ticket 
   reads.mock.resetCalls();
   evaluateBeforeFleet(noCandidates);
   assert.equal(reads.mock.callCount(), 0, "an empty pass never loads the resolver");
+
+  for (const [projectId, planned, blockerKey, backlogKey] of [["project-1", "IDEA-1", "IDEA-11", "IDEA-21"], ["project-2", "IDEA-2", "IDEA-12", "IDEA-22"], ["project-3", "IDEA-3", "IDEA-13", "IDEA-23"]] as const) {
+    const blocker = member(blockerKey);
+    const linked = { ...member(planned), blockedBy: [{ issueRef: blocker.issueRef, identifier: blocker.identifier, category: blocker.category, stateName: blocker.workflowStateName }] };
+    observe(store, projectId, { members: [linked, blocker, member(backlogKey, "backlog")], keel: [planned], readAt: NOW + 2 * MINUTE });
+  }
+  const covered = preloaded();
+  reads.mock.resetCalls();
+  evaluateBeforeFleet(covered);
+  assert.equal(reads.mock.callCount(), 0, "backlog and covered blockers never load the resolver");
 });
 
 void test("CAI-6167: after stop nothing is sent and a late written receipt records nothing, and a receipt never throws", (context) => {

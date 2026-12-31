@@ -48,7 +48,7 @@ export type KeelCheckInput = Readonly<{
 type Present = Extract<StoredSnapshot<"membership">["members"][number], { presence: "present" }>;
 type Unavailable = Extract<KeelNote, { code: "keel-check-unavailable" }>;
 
-export function membersOutsidePlan(tasks: readonly ResolvedTask[], present: readonly Present[], namedElsewhere?: ReadonlySet<IssueKey>): Present[] {
+export function membersOutsidePlan(tasks: readonly ResolvedTask[], present: readonly Present[], namedElsewhere?: () => ReadonlySet<IssueKey> | undefined): Present[] {
   const covered = new Set(tasks.flatMap(({ issue }) => issue === null ? [] : [refKey(issue)]));
   const byRef = new Map(present.map((member) => [refKey(member.issueRef), member]));
   const pending = [...covered];
@@ -62,8 +62,9 @@ export function membersOutsidePlan(tasks: readonly ResolvedTask[], present: read
       pending.push(key);
     }
   }
-  return present.filter(({ category, issueRef }) => isOpen(category) && category !== "backlog" && !covered.has(refKey(issueRef))
-    && namedElsewhere?.has(issueKeyOf(issueRef)) !== true);
+  const candidates = present.filter(({ category, issueRef }) => isOpen(category) && category !== "backlog" && !covered.has(refKey(issueRef)));
+  const elsewhere = candidates.length === 0 ? undefined : namedElsewhere?.();
+  return elsewhere === undefined ? candidates : candidates.filter(({ issueRef }) => !elsewhere.has(issueKeyOf(issueRef)));
 }
 
 /**
@@ -163,7 +164,7 @@ function compare(tasks: readonly ResolvedTask[], present: readonly Present[], in
     const stateNote: KeelNote[] = stateDisagrees(task, member) ? [{ code: "task-state-disagrees", task: task.task, issueRef: member.issueRef, checked: task.checked }] : [];
     return [...stateNote, ...waitNotes(task, member, input.membership), ...dependencyNotes(task.task, member, input.membership)];
   });
-  const unkeeled = membersOutsidePlan(tasks, present, namedElsewhere).filter(({ category }) => category !== "triage");
+  const unkeeled = membersOutsidePlan(tasks, present, () => namedElsewhere).filter(({ category }) => category !== "triage");
   return [...notes, ...unkeeled.map((member): KeelNote => ({ code: "ticket-not-in-keel", issueRef: member.issueRef }))];
 }
 
