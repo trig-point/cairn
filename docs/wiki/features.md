@@ -718,6 +718,10 @@ If there is nothing to show, the page reads `Not found: <name>` or `Couldn't ope
   and pick where helper work, normal tickets, hard tickets, crew leaders and automatic escalation sit.
   Changes save at once with **Undo** for the last change; if settings changed elsewhere, the section
   shows both versions so you can choose **Use mine** or **Keep theirs**.
+- **Review models**: the models for a full review, a cheap review, a fast review, an approach check
+  and a crucible, plus one Claude model and effort for conventions. Turn a row off, add or remove rows,
+  or type a model name machines do not list yet. Changes save at once with **Undo**, and
+  **Reset to defaults** clears back to the models that run by default.
 - **GitHub access**: **Add organization** to connect a GitHub organization.
 - **Linear access**: **Add workspace** to connect a Linear workspace. On a host with a webhook hostname,
   **Set up** turns on updates from Linear for that workspace, and each workspace shows whether they are
