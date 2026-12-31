@@ -104,8 +104,12 @@ Each task is one Linear ticket in the project "Readiness ledger" and lands in on
 
 ## 12. Inconclusive state, sealed verification packets, and universal adapters
 
-- [ ] 12.1 CAI-8006: first-class inconclusive ledger state requiring operator intervention whenever proof drops below threshold or relies only on inference, explicit scope and assumptions record on every verdict, and sealed self-contained verification packets per ledger step (update OpenSpec, run approach check, and split under the 600-line ceiling before building)
-- [ ] 12.2 CAI-8008: strict language-agnostic universal adapter and driver contracts across stacks with zero Harborwall-only assumptions in the core ledger schema (update OpenSpec, run approach check, and split under the 600-line ceiling before building)
+- [ ] 12.6a CAI-8064: canonical v1 verification payload in `@cairn/readiness` (extending the v1 readiness evidence envelope) and append-only verification-packets SQLite host store (`HOST_STATE` `after: "kept"`, `UPDATE`/`DELETE` abort triggers, logical idempotency, read-path tamper verification)
+- [ ] 12.6b CAI-8065: carry credited `(machine, runId)`, coverage, carried-forward review subject, and optional `CAI-8052` `aidbReview` digest through `mergeReviewsReply` and wire live host packet producers for `review_round`, `test_step`, `risk_check`, `repair_check`, and `design_decision_check` ahead of v5 cutover
+- [ ] 12.1a CAI-8066: preserve full GitHub check conclusions, widen `MayMergeAnswer` to 3-state (`inconclusive`) with mandatory `VerdictScope` and `PacketSummary[]`, bump `evaluateMayMerge()` to v5 with pre-lift proof-gap classification and `due()`/`keptAnswer` invalidation, and keep CLI/web/GitHub (`CAI-7523` -> `failure`) fail-closed
+- [ ] 12.1 CAI-8006: SHA-pinned three-dot `weakening-diff.ts` detector, distinct verified `ACKNOWLEDGE_INCONCLUSIVE` operator person check (barring storage/tamper bypass and retaining `scope.notProven`), and rich CLI/web scope and inconclusive rendering
+- [ ] 12.2a CAI-8067: base-tip `.cairn/workflow.json` (`version: 1`) strict schema, bounded redirect-safe artifact fetch, host-assigned provenance-verified ingestion, and `cairn-adapter/v1` universal driver
+- [ ] 12.2 CAI-8008: full bucket-reconciled CTRF normalizer (real tool-generated fixture + 6-stack normalization tests) and `evaluateMayMerge()` adapter gate wiring
 - [x] 12.3 CAI-8045, SPIKE (no PR): audit every mandatory agent and orchestrator duty across agent-config skills, rules, and Cairn workflows for already-receipted vs honor-system gaps and publish an AIDB report with follow-up keel tasks
 - [ ] 12.4 CAI-8046: emit host-recorded repo-recon receipts pinned to the base commit for approach panels and verify them in Readiness Ledger (split under the 600-line ceiling after approach check)
 - [ ] 12.5 CAI-8047: verify research-fanout build-vs-buy runId receipts or an explicit internal-wiring-only exemption on approach panels in Readiness Ledger (approach check before building)
@@ -185,8 +189,12 @@ Each task is one Linear ticket in the project "Readiness ledger" and lands in on
     { "task": "11.1", "ticket": "CAI-7704", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "11.2", "ticket": "CAI-7705", "noPr": null, "dependsOn": ["11.1"], "complexity": "standard", "gate": "none" },
     { "task": "11.3", "ticket": "CAI-7688", "noPr": null, "dependsOn": ["1.1", "11.1"], "complexity": "judgment", "gate": "none" },
-    { "task": "12.1", "ticket": "CAI-8006", "noPr": null, "dependsOn": ["4.4", "9.2"], "complexity": "judgment", "gate": "none" },
-    { "task": "12.2", "ticket": "CAI-8008", "noPr": null, "dependsOn": ["12.1"], "complexity": "judgment", "gate": "none" },
+    { "task": "12.6a", "ticket": "CAI-8064", "noPr": null, "dependsOn": ["4.4", "9.2"], "complexity": "judgment", "gate": "none" },
+    { "task": "12.6b", "ticket": "CAI-8065", "noPr": null, "dependsOn": ["12.6a", "9.4"], "complexity": "judgment", "gate": "none" },
+    { "task": "12.1a", "ticket": "CAI-8066", "noPr": null, "dependsOn": ["12.6b"], "complexity": "judgment", "gate": "none" },
+    { "task": "12.1", "ticket": "CAI-8006", "noPr": null, "dependsOn": ["12.1a"], "complexity": "judgment", "gate": "none" },
+    { "task": "12.2a", "ticket": "CAI-8067", "noPr": null, "dependsOn": ["12.1"], "complexity": "judgment", "gate": "none" },
+    { "task": "12.2", "ticket": "CAI-8008", "noPr": null, "dependsOn": ["12.2a"], "complexity": "judgment", "gate": "none" },
     { "task": "12.3", "ticket": "CAI-8045", "noPr": "SPIKE", "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "12.4", "ticket": "CAI-8046", "noPr": null, "dependsOn": ["12.1", "12.3"], "complexity": "judgment", "gate": "none" },
     { "task": "12.5", "ticket": "CAI-8047", "noPr": null, "dependsOn": ["12.1", "12.3"], "complexity": "judgment", "gate": "none" }
