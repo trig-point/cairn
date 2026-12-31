@@ -6,7 +6,7 @@ import {test, type TestContext} from "node:test";
 import {fileURLToPath} from "node:url";
 
 import {startLocalReviewHistoryListener} from "@cairn/connector/local-review-history";
-import {agentInboxRequestSchema, AGENT_MESSAGE_ID_CONFLICT, AGENT_MESSAGE_MAX_BYTES, CORPUS_READER_MCP_CLIENT_NAME, DEFAULT_LANE_MODEL_SETTINGS, PROVIDER_ENDPOINTS_DEADLINE_MILLISECONDS, PULL_REQUEST_GITHUB_LIMIT_TEXT, PULL_REQUEST_POINTS_BUDGET_TEXT, PULL_REQUEST_READ_CHANGED, PULL_REQUEST_READ_NOTICE, PULL_REQUEST_REVIEW_NO_TARGET_BRANCH, pullRequestConnectReason, pullRequestReadPayload, USAGE_LIMITS_WAIT_MS, USAGE_REQUEST_DEADLINE_MS} from "@cairn/contract";
+import {agentInboxRequestSchema, AGENT_MESSAGE_ID_CONFLICT, AGENT_MESSAGE_MAX_BYTES, CORPUS_READER_MCP_CLIENT_NAME, DEFAULT_LANE_MODEL_SETTINGS, defaultReviewModelSettings, REVIEW_MODEL_SETTINGS_UNSET, type ReviewModelSettingsAnswer, PROVIDER_ENDPOINTS_DEADLINE_MILLISECONDS, PULL_REQUEST_GITHUB_LIMIT_TEXT, PULL_REQUEST_POINTS_BUDGET_TEXT, PULL_REQUEST_READ_CHANGED, PULL_REQUEST_READ_NOTICE, PULL_REQUEST_REVIEW_NO_TARGET_BRANCH, pullRequestConnectReason, pullRequestReadPayload, USAGE_LIMITS_WAIT_MS, USAGE_REQUEST_DEADLINE_MS} from "@cairn/contract";
 import {CONNECT_RETRY_BUDGET_MILLISECONDS} from "@cairn/contract/connect-retry";
 import {LANE_UPLINK_PATH, machineSubprotocols, PROVIDER_USAGE_VERSION, type UsageSnapshot} from "@cairn/contract/fleet";
 import {buildMemberInstallConfig} from "@cairn/contract/install-config";
@@ -50,6 +50,7 @@ const DIRECTOR_TOOLS = [
 	"paid_agents_read",
 	"repository_forget",
 	"repository_renamed",
+	"review_model_settings_write",
 	"review_repair",
 	"review_report_read",
 	"review_risk_read",
@@ -67,7 +68,7 @@ const DIRECTOR_TOOLS = [
 	"tracked_work_starts_read",
 ];
 /** Listed for every agent. */
-const EVERY_AGENT_TOOLS = ["agent_inbox_ack", "agent_inbox_read", "agent_send", "design_decision", "receipt_check", "workflow_change", "pull_request_agent", "review_findings_record", "lane_model_settings_read"];
+const EVERY_AGENT_TOOLS = ["agent_inbox_ack", "agent_inbox_read", "agent_send", "design_decision", "receipt_check", "workflow_change", "pull_request_agent", "review_findings_record", "lane_model_settings_read", "review_model_settings_read"];
 const FIRST_SETTING = {sequence: 0, listed: [], limit: 1, operatorFromRound: 4, unreadable: [], setAt: null, setBy: null};
 const SETTING = {...FIRST_SETTING, sequence: 1, listed: ["item-1"], projects: ["item-1"], skipped: [], setAt: "2026-12-25T10:00:00.000Z", setBy: {kind: "host-command"}, previous: FIRST_SETTING};
 const USAGE = {name: "account_usage_read", arguments: {}};
@@ -143,7 +144,7 @@ async function machine(context: TestContext, port: number, environment: NodeJS.P
 		const {content, isError} = await client.callTool(request, undefined, signal === undefined ? undefined : {signal});
 		return {text: (content as {text: string}[]).map(part => part.text).join("\n"), isError: isError === true};
 	};
-	return {call, credentialPath, options, configPath: configured.configPath};
+	return {call, client, credentialPath, options, configPath: configured.configPath};
 }
 
 const host = async (context: TestContext, reply: Parameters<typeof fakeSidecar>[0], options?: FakeOptions) => {
@@ -255,6 +256,74 @@ void test("lane model settings write sends the pane and change and reports an un
 	assert.partialDeepStrictEqual(sidecar.connections[0]?.frames.at(-1), {
 		type: "lane-model-settings.request", operation: {op: "write", paneId: PANE, change: JSON.stringify(change)},
 	});
+});
+
+const REVIEW_SETTINGS_READ = {name: "review_model_settings_read", arguments: {}};
+const reviewSettingsWrite = (input: Record<string, unknown>) => ({name: "review_model_settings_write", arguments: input});
+const reviewSettingsReply = (answer: ReviewModelSettingsAnswer) => ({type: "review-model-settings.result", answer: JSON.stringify(answer)});
+
+void test("review model settings read, save, undo and reset work through the shared MCP server", async context => {
+	const document = defaultReviewModelSettings();
+	const readAt = "2026-12-31T16:00:00.000Z";
+	const unset = {status: "not-set", revision: REVIEW_MODEL_SETTINGS_UNSET, readAt, previous: null} as const;
+	const saved = {document, savedAt: readAt, savedBy: "Director"};
+	const fresh = {...saved, status: "fresh" as const, revision: "a".repeat(64), readAt,
+		previous: {...saved, document: null}, notOffered: [{provider: "gemini" as const, model: "gemini-4-neon", effort: "high"}]};
+	let answer: ReviewModelSettingsAnswer = unset;
+	const sidecar = await host(context, () => reviewSettingsReply(answer));
+	const {call} = await machine(context, sidecar.port, {HERDR_PANE_ID: PANE, CAIRN_AGENT_KIND: "director", MCPMUX_ENGINE: "1"},
+		() => assert.fail("A shared MCP server cannot check a local pane"));
+	const lane = await machine(context, sidecar.port, {CAIRN_AGENT_KIND: "lane"});
+	assert.deepEqual(await lane.call(REVIEW_SETTINGS_READ), {text: JSON.stringify(unset), isError: false});
+	assert.deepEqual(await call(REVIEW_SETTINGS_READ), {text: JSON.stringify(unset), isError: false});
+	assert.partialDeepStrictEqual(sidecar.connections.at(-1)?.frames.at(-1), {
+		type: "review-model-settings.request", operation: {op: "read"},
+	});
+	const unsetAgain = {...unset, revision: "b".repeat(64), previous: saved};
+	for (const [change, response] of [
+		[{revision: unset.revision, document}, fresh],
+		[{revision: fresh.revision, undo: true}, unsetAgain],
+		[{revision: unsetAgain.revision, document: null}, {...unsetAgain, revision: "c".repeat(64)}],
+	] as const) {
+		answer = response;
+		const result = await call(reviewSettingsWrite(change));
+		assert.equal(result.isError, false, result.text);
+		assert.deepEqual(JSON.parse(result.text), response);
+		assert.partialDeepStrictEqual(sidecar.connections.at(-1)?.frames.at(-1), {
+			type: "review-model-settings.request", operation: {op: "write", paneId: PANE, change: JSON.stringify(change)},
+		});
+		assert.deepEqual(JSON.parse((await call(REVIEW_SETTINGS_READ)).text), response);
+	}
+});
+
+void test("review model settings carries structured host refusals through MCP", async context => {
+	const refusal = {status: "refused", error: "Change refused"} as const;
+	let answer: ReviewModelSettingsAnswer = {...refusal, code: "denied"};
+	const sidecar = await host(context, () => reviewSettingsReply(answer));
+	const ordinary = await machine(context, sidecar.port, {HERDR_PANE_ID: "w1:p2"});
+	const director = await machine(context, sidecar.port, {HERDR_PANE_ID: PANE, CAIRN_AGENT_KIND: "director"});
+	const attempt = async (client: Client, change: Record<string, unknown>) => {
+		const result = await client.callTool(reviewSettingsWrite({revision: REVIEW_MODEL_SETTINGS_UNSET, ...change}));
+		assert.equal(result.isError, true);
+		assert.deepEqual(result.structuredContent, answer);
+		assert.ok(Array.isArray(result.content));
+		const [content] = result.content as {type: string; text?: string}[];
+		assert.ok(content?.type === "text" && typeof content.text === "string");
+		assert.deepEqual(JSON.parse(content.text), answer);
+	};
+	await attempt(ordinary.client, {document: null});
+	await attempt(director.client, {document: null});
+	const document = defaultReviewModelSettings();
+	for (const [change, response] of [
+		[{document: {...document, fast: []}}, {...refusal, code: "floor", list: "fast", field: "models", required: 2, actual: 0}],
+		[{document: {...document, fast: "invalid"}}, {...refusal, code: "validation", list: "fast", field: "model",
+			issues: [{path: ["fast"], message: "Expected an array"}]}],
+		[{document: null}, {...refusal, code: "revision-conflict"}],
+		[{undo: true}, {...refusal, code: "unconfirmed"}],
+	] as const satisfies readonly (readonly [Record<string, unknown>, ReviewModelSettingsAnswer])[]) {
+		answer = response;
+		await attempt(director.client, change);
+	}
 });
 
 void test("each call sends the pane ID and the contract's operation over the lane socket and answers in one line", async context => {
@@ -943,11 +1012,11 @@ void test("only a session started as a lane hides the tools that do not name lan
 		context.after(() => client.close());
 		const {tools} = await client.listTools();
 		const listed = tools.map(tool => tool.name);
-		const stopVisible = kind === "director" || kind === "" || kind === undefined;
-		const director = kind === "lane" ? [] : DIRECTOR_TOOLS.filter(name => stopVisible || name !== "director_agent_stop");
+		const directorOnlyVisible = kind === "director" || kind === "" || kind === undefined;
+		const director = kind === "lane" ? [] : DIRECTOR_TOOLS.filter(name => directorOnlyVisible || !["director_agent_stop", "review_model_settings_write"].includes(name));
 		assert.deepEqual(listed.sort(), ["lane_probe", ...EVERY_AGENT_TOOLS, ...director].sort(), String(kind));
-		assert.equal(tools.find(tool => tool.name === "director_agent_stop")?.annotations?.destructiveHint, stopVisible ? true : undefined);
-		assert.equal(registrar.describe().split(". Hidden: ")[1]?.includes("director_agent_stop"), !stopVisible, String(kind));
+		assert.equal(tools.find(tool => tool.name === "director_agent_stop")?.annotations?.destructiveHint, directorOnlyVisible ? true : undefined);
+		assert.equal(registrar.describe().split(". Hidden: ")[1]?.includes("director_agent_stop"), !directorOnlyVisible, String(kind));
 		if (kind === "director") assert.match(tools.find(tool => tool.name === PULL_READ.name)?.description ?? "", /Omit number to read the repository's kept openPullRequests/u);
 		if (kind === "director") assert.match(tools.find(tool => tool.name === "machines_read")?.description ?? "", /false when no public HTTPS browser origin is resolved/u);
 	}

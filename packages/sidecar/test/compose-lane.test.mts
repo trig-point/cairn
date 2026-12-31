@@ -15,7 +15,7 @@ import { DIRECTOR_INBOX_SUFFIX, RESET_NEWS_SUFFIX } from "@cairn/contract/host-s
 import { Readable } from "node:stream";
 import test, { after, type TestContext } from "node:test";
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from "jose";
-import { APPROVE_REVIEW_ROUND, DEFAULT_LANE_MODEL_SETTINGS, REPORT_QUEUED_CAPABILITY, TRACKED_WORK_SLICES_CAPABILITY, LEASE_RENEW_CAPABILITY, JOIN_ANSWER_CAPABILITY, JOIN_REQUESTS_CAPABILITY, laneModelSettingsAnswerSchema, machineUpdateOutcome, PROTOCOL_VERSION_MAX, PROTOCOL_VERSION_MIN, SIDECAR_AUTH_SUBPROTOCOL, SIDECAR_HEALTHZ_PATH, SIDECAR_TOKEN_SUBPROTOCOL_PREFIX, type ClientMessage, type ServerMessage, UPDATE_RUNNING_CLOSE } from "@cairn/contract";
+import { APPROVE_REVIEW_ROUND, DEFAULT_LANE_MODEL_SETTINGS, defaultReviewModelSettings, REVIEW_MODEL_SETTINGS_UNSET, reviewModelSettingsAnswerSchema, REPORT_QUEUED_CAPABILITY, TRACKED_WORK_SLICES_CAPABILITY, LEASE_RENEW_CAPABILITY, JOIN_ANSWER_CAPABILITY, JOIN_REQUESTS_CAPABILITY, laneModelSettingsAnswerSchema, machineUpdateOutcome, PROTOCOL_VERSION_MAX, PROTOCOL_VERSION_MIN, SIDECAR_AUTH_SUBPROTOCOL, SIDECAR_HEALTHZ_PATH, SIDECAR_TOKEN_SUBPROTOCOL_PREFIX, type ClientMessage, type ServerMessage, UPDATE_RUNNING_CLOSE } from "@cairn/contract";
 import { CONNECTOR_CLOSE_REVOKED_CODE, CONNECTOR_PROTOCOL_VERSION, CONNECTOR_PROTOCOL_VERSION_MIN, PROVIDER_USAGE_VERSION, PROVIDER_USAGE_FRAME, decodeSocketText, decodeUsageSnapshot, LANE_MESSAGE_TYPES, LANE_PROFILE_SUBPROTOCOL, machineSubprotocols, serializeFrame, type ConnectorActionReplyFrame, type ConnectorActionRequestFrame, type HarnessReport, type RawAgentSnapshot } from "@cairn/contract/fleet";
 import { configSchema, resolveConfigFilePath, resolveFleetStatePath, SecretValue, type CairnConfig } from "@cairn/contract/config";
 import { roleGuideLine } from "@cairn/contract/guides";
@@ -1224,6 +1224,54 @@ void test("the composed host refuses an ordinary lane's model settings write and
     operation: { action: "set-director", ref, occurrenceId: agent.occurrenceId, expected: null } });
   assert.ok(designation?.type === "operator.ask.result" && designation.result.kind === "director");
   assert.partialDeepStrictEqual(await write("director-write"), { status: "fresh", document, savedBy: "lane-target" });
+});
+
+void test("the composed host serves review settings on the lane socket and rechecks the named director", async context => {
+  const world = await startWorld(context, {}, { laneModelSettings: true });
+  const lane = await openLane(world);
+  const browser = await openBrowser(world, await world.assertion(OPERATOR_EMAIL));
+  lane.socket.send(serializeFrame({ type: "agent.feed.subscribe", requestId: "review-settings-feed" }));
+  const successor = moveSnapshot("successor", "claude", "idle");
+  world.control.send(agentList("idle", [successor]));
+  const state = () => lane.messages.find(message => message.type === "agent.state" && message.sessionId === SESSION_ID);
+  await waitFor(() => state() !== undefined, "the lane's feed row");
+  const agent = state();
+  assert.ok(agent?.type === "agent.state" && agent.occurrenceId);
+  const setting = async (operation: Extract<ClientMessage, { type: "review-model-settings.request" }>["operation"]) => {
+    const reply = await exchange(lane, { type: "review-model-settings.request", requestId: randomUUID(), operation });
+    assert.equal(reply?.type, "review-model-settings.result");
+    return reviewModelSettingsAnswerSchema.parse(JSON.parse(reply.answer));
+  };
+  const read = () => setting({ op: "read" });
+  const write = (change: object) => setting({ op: "write", paneId: PANE_ID, change: JSON.stringify(change) });
+  const unset = await read();
+  assert.partialDeepStrictEqual(unset, { status: "not-set", revision: REVIEW_MODEL_SETTINGS_UNSET, previous: null });
+  const document = defaultReviewModelSettings();
+  const change = { revision: REVIEW_MODEL_SETTINGS_UNSET, document };
+  assert.partialDeepStrictEqual(await write(change), { status: "refused", code: "denied" });
+  const ref = { kind: "session", node: LANE_NODE_ID, value: JSON.stringify(["claude", SESSION_ID]) } as const;
+  const designation = await exchange(browser, { type: "operator.ask.request", requestId: "review-settings-director",
+    operation: { action: "set-director", ref, occurrenceId: agent.occurrenceId, expected: null } });
+  assert.ok(designation?.type === "operator.ask.result" && designation.result.kind === "director");
+  assert.partialDeepStrictEqual(await write({ ...change, document: { ...document, fast: [] } }), {
+    status: "refused", code: "floor", list: "fast", field: "models", required: 2, actual: 0,
+  });
+  const saved = await write(change);
+  assert.equal(saved.status, "fresh");
+  assert.partialDeepStrictEqual(await read(), { status: "fresh", document, previous: { document: null }, notOffered: [] });
+  assert.partialDeepStrictEqual(await write(change), { status: "refused", code: "revision-conflict" });
+  const undone = await write({ revision: saved.revision, undo: true });
+  assert.equal(undone.status, "not-set");
+  assert.deepEqual(undone.previous?.document, document);
+  const reset = await write({ revision: undone.revision, document: null });
+  assert.equal(reset.status, "not-set");
+  const next = lane.messages.find(message => message.type === "agent.state" && message.paneId === successor.pane_id);
+  assert.ok(next?.type === "agent.state" && next.sessionId && next.occurrenceId && designation.result.designation);
+  const reassigned = await exchange(browser, { type: "operator.ask.request", requestId: "review-settings-successor",
+    operation: { action: "set-director", ref: { kind: "session", node: LANE_NODE_ID, value: JSON.stringify(["claude", next.sessionId]) },
+      occurrenceId: next.occurrenceId, expected: designation.result.designation.updatedAt } });
+  assert.ok(reassigned?.type === "operator.ask.result" && reassigned.result.kind === "director");
+  assert.partialDeepStrictEqual(await write({ ...change, revision: reset.revision }), { status: "refused", code: "denied" });
 });
 
 void test("the operator answer to an inbox escalation is sent to the director's pane", async context => {

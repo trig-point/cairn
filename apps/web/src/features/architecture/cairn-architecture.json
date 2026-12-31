@@ -271,7 +271,7 @@
       "name": "Cairn MCP server",
       "technology": "Node.js, MCP over stdio",
       "description": "Gives agents a start text, guides, corpus reads and writes, knowledge records, and director and orchestrator tools.",
-      "details": "Setup registers it; Codex lanes get it from the connector. Corpus reads go via connector except conventions and local host reads. Writes get a secret scan and may need approval. Topicless writes ask the host for topics. Agents read guides, save decisions, find PR owners, read lane model settings, and submit workflows off Mac hosts. Non-lanes get Tracked Work, usage with Google and Muse limits, role, crew and gateway changes, repo renames, CLI repairs, ready tickets and PR reads. Directors save lane settings. director_agent_stop checks the local pane and closes crew agents over /lane.",
+      "details": "Setup registers it; Codex lanes get it from the connector. Corpus reads go via connector except conventions and local reads. Writes get a secret scan and may need approval. Agents read guides and lane model settings, save decisions, find PR owners and submit workflows off Mac hosts. Non-lanes get Tracked Work, usage, role, crew and gateway changes, repo renames and CLI repairs. Directors save lane settings. Agents read review model settings and the named director can save, reset or undo them. director_agent_stop checks the local pane and closes crew agents over /lane.",
       "parent": "cairn",
       "libraries": [
         "@cairn/connector",
@@ -481,10 +481,14 @@
       "kind": "store",
       "name": "Fleet state",
       "technology": "Files and SQLite on the host",
-      "description": "Fleet and work records, inboxes, terminals, chat and answer images, repos, rulings, and external app SQLite state.",
+      "description": "Fleet and work records, inboxes, terminals, images, repos, rulings, app state and review-model-settings.json.",
       "details": "Host identity, stops, move journals, host-move-view.json, registry, revocations, tracked work, lanes, roster, asks, decisions, readings, decision notices, PRs, readiness answers, lifts, rulings and receipt checks. The host inbox keeps director entries, two boxes per orchestrator, send receipts and turn notices. Stores reset news, agent messages and senders, workflow changes and presses, Compact presses, API error retries, sessions, turns, terminals, repos, maps, builds, reports, chat and answer images, Mac Keychain vaults, and device keys, history, latch and recovery permit.",
       "parent": "cairn",
       "pointers": [
+        {
+          "path": "packages/sidecar/src/compose.ts",
+          "symbol": "reviewModelSettings: createReviewModelSettings("
+        },
         {
           "path": "packages/sidecar/src/app-surface/store.ts",
           "symbol": "export async function openAppSurfaceStore("
@@ -614,7 +618,7 @@
       "kind": "part",
       "name": "Web server",
       "technology": "node:http, ws, node:https",
-      "description": "Serves web, health, settings, repositories, /ws and app routes. An optional HTTPS port serves only /api/app/v1/*.",
+      "description": "Serves web, health, settings, repositories, /ws, app routes and /api/reviews/model-settings.",
       "details": "HTTP and /ws share a port, loopback-only without Access. /healthz shows version, build and readiness (503 if unready or Access lacks an operator email). HTML has a CSP. /ws checks Access and hello. WebAuthn verifies new browser sign-ins on single-computer local installs. The operator authorizes starts. App routes on the main port need dedicated Access and a scoped bearer key. The optional app-only HTTPS port needs only the scoped key. Corpus reads use the host connector. Operators list, stop and purge worker conversations. The sidecar replays pending purges and sweeps events after 24 hours.",
       "parent": "sidecar",
       "pointers": [
@@ -645,6 +649,10 @@
         {
           "path": "packages/sidecar/src/lifted-stops-route.ts",
           "symbol": "export function createLiftedStopsRoute("
+        },
+        {
+          "path": "packages/sidecar/src/review-model-settings-routes.ts",
+          "symbol": "request.url !== REVIEW_MODEL_SETTINGS_PATH"
         }
       ]
     },
@@ -1754,6 +1762,19 @@
       ]
     },
     {
+      "id": "sidecar-review-settings-file",
+      "from": "sidecar-router",
+      "to": "fleet-state",
+      "kind": "file",
+      "label": "Reads and saves review model settings",
+      "pointers": [
+        {
+          "path": "packages/sidecar/src/review-model-settings.ts",
+          "symbol": "await writeConfigFileAtomically(path, bytes"
+        }
+      ]
+    },
+    {
       "id": "server-move-state",
       "from": "sidecar-web-server",
       "to": "fleet-state",
@@ -2597,7 +2618,7 @@
       "from": "mcp-server",
       "to": "sidecar-uplink",
       "kind": "websocket",
-      "label": "Work, PRs, decisions, messages, inbox, agent stops",
+      "label": "Work, PRs, inbox, agent actions and review settings on /lane",
       "pointers": [
         {
           "path": "packages/mcp/src/director-tools.ts",
@@ -2610,6 +2631,22 @@
         {
           "path": "packages/mcp/src/director-tools.ts",
           "symbol": "registrar.registerTool(\"agent_inbox_ack\""
+        },
+        {
+          "path": "packages/mcp/src/director-tools.ts",
+          "symbol": "registrar.registerTool(\"review_model_settings_read\""
+        },
+        {
+          "path": "packages/mcp/src/director-tools.ts",
+          "symbol": "registrar.registerTool(\"review_model_settings_write\""
+        },
+        {
+          "path": "packages/connector/src/review-model-settings.ts",
+          "symbol": "type: \"review-model-settings.request\""
+        },
+        {
+          "path": "packages/sidecar/src/review-model-settings-socket.ts",
+          "symbol": "type: \"review-model-settings.result\""
         },
         {
           "path": "packages/host-service/src/plane-client.ts",

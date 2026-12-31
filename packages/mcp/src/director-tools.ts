@@ -10,6 +10,8 @@ import {fileURLToPath} from "node:url";
 import {promisify} from "node:util";
 import {modelSettingsAnswer, readLaneModelSettings} from "./lane-model-settings.ts";
 import {laneModelSettingsWriteSchema, type LaneModelSettingsAnswer} from "@cairn/contract";
+import {requestReviewModelSettings} from "@cairn/connector";
+import {reviewModelSettingsToolInput, reviewModelSettingsToolResult, reviewModelSettingsWriteResult} from "./review-model-settings.ts";
 
 import {requestLocalReviewHistory, type LocalReviewHistoryResult} from "@cairn/connector/local-review-history";
 import {
@@ -1193,6 +1195,23 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 		type: "lane-model-settings.request", requestId: randomUUID(),
 		operation: {op: "write", paneId, change: JSON.stringify(input)},
 	}), reply => modelSettingsResult(modelSettingsAnswer(reply, true)), "change-unconfirmed", {undoable: false}, options));
+	registrar.registerTool("review_model_settings_read", {
+		roles: EVERY_AGENT,
+		title: "Read fleet review model settings",
+		description: "Reads the host's model settings for reviews, approach checks, crucibles and conventions.",
+		annotations: {readOnlyHint: true},
+	}, async () => reviewModelSettingsToolResult(await requestReviewModelSettings(options.environment, {op: "read"},
+		{report: console.error, ...(options.clock === undefined ? {} : {clock: options.clock})})));
+	registrar.registerTool("review_model_settings_write", {
+		roles: ROLES,
+		hideFromOtherRoles: true,
+		title: "Save fleet review model settings",
+		description: "Use the revision from a read. Send document to save, document: null to reset, or undo: true to restore the previous settings.",
+		inputSchema: reviewModelSettingsToolInput,
+	}, input => askAsSession(paneId => ({
+		type: "review-model-settings.request", requestId: randomUUID(),
+		operation: {op: "write", paneId, change: JSON.stringify(input)},
+	}), reviewModelSettingsWriteResult, "change-unconfirmed", {undoable: true}, options));
 	const [add, setOrchestrator, , , , , , setBoardSetting] = trackedWorkDirectorRequestSchema.shape.operation.options;
 	registrar.registerTool("design_decision", {
 		roles: EVERY_AGENT,
