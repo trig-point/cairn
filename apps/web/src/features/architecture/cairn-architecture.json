@@ -2134,6 +2134,19 @@
       ]
     },
     {
+      "id": "connector-starts-gateway-prepare",
+      "from": "connector-uplink",
+      "to": "cli",
+      "kind": "process",
+      "label": "Check gateway readiness and return bounded facts over IPC",
+      "pointers": [
+        {
+          "path": "packages/connector/src/gateway-prepare-child.ts",
+          "symbol": "export function runGatewayPrepareChild("
+        }
+      ]
+    },
+    {
       "id": "conn-uplink-to-core",
       "from": "connector-uplink",
       "to": "connector-core",

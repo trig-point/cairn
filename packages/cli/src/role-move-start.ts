@@ -5,7 +5,7 @@ import { ConfigResolutionError, loadConfig, type ConfigEnvironment } from "@cair
 import type { ConfigWriteOperations } from "@cairn/contract/config-writer";
 import { systemRetryClock, type RetryClock } from "@cairn/contract/connect-retry";
 import { readHostMove } from "@cairn/contract/host-move";
-import { readRecordEntries, type MoveReference } from "@cairn/contract/host-record";
+import { gatewayMoveSourceMachine, readRecordEntries, type MoveReference } from "@cairn/contract/host-record";
 import { hostInstallMode, resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { openProgramRun, readProgramRun, removeProgramRun, ROLE_MOVE_RUN, saveProgramRun, type ProgramRun } from "@cairn/contract/program-run";
 import {
@@ -276,9 +276,12 @@ export async function startRoleMove(request: RoleMoveStartRequest, context: Role
     }
 
     const number = (entries.findLast(({ role }) => role === request.role)?.number ?? 0) + 1;
-    const old = entries.findLast(entry => entry.role === "gateways" && entry.outcome === "done")?.machine;
-    const gatewayPair = request.role === "gateways" && old !== undefined && old !== request.targetMachine
-      ? { old, destination: request.targetMachine } : undefined;
+    const old = request.role === "gateways" ? await gatewayMoveSourceMachine(entries, environment) : undefined;
+    if (old === request.targetMachine) {
+      warn("The gateway already runs there.");
+      return 1;
+    }
+    const gatewayPair = old === undefined ? undefined : { old, destination: request.targetMachine };
     const id = roleMoveId({ role: request.role, number });
     const parts = await factory({ role: request.role, targetMachine: request.targetMachine, number }, { environment, report: () => undefined });
     const stepNames = roleMoveSteps(parts).map(({ name }) => name);

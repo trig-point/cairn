@@ -10,6 +10,7 @@ import type { GatewayMoveSource } from "./gateway-move-source-types.ts";
 import { readOldGateway } from "./gateway-move-source.ts";
 import { planGatewayRoleChange } from "./gateway-role-files.ts";
 import { readInstallRecord } from "./host-install-record.ts";
+import { CODEX_SIGN_IN_OWED, GATEWAY_LOGIN_COMMAND, GATEWAY_MOVE_OPEN } from "./model-gateway-record.ts";
 import { teamClaudeCaPath } from "./model-gateway-install.ts";
 import type { ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
 import { readOptionalText } from "./optional-text.ts";
@@ -45,7 +46,7 @@ async function checkMachine(request: GatewayStepRequest, environment: NodeJS.Pro
       .map(container => ({ ...container, plan: { name: container.name, volume: container.volume } })) };
     const { refusals, ...facts } = await readPrepareInput("destination Docker",
       () => checkNewMachine({ ...options, source, freedPorts: Object.values(gatewayClientPorts(block)) }));
-    if (refusals.length > 0) return { refused: refusals.map(({ message }) => message).join(" ").slice(0, 1_000) };
+    if (refusals.length > 0) return gatewayProbeRefusal(refusals);
     return publicFacts({ step: request.step, engineFreeBytes: facts.engineFreeBytes, driveFreeBytes: facts.driveFreeBytes, leftovers: facts.leftovers });
   }
   if (request.step !== "prepare-source" || block?.mode !== "gateway" || config.daemon.nodeId !== request.old) {
@@ -63,11 +64,54 @@ async function checkMachine(request: GatewayStepRequest, environment: NodeJS.Pro
   const trial = await readPrepareInput("the source role change", () => planGatewayRoleChange({ environment, platform,
     move: { number: request.number, recordAt: request.recordAt, from: request.old, to: request.destination },
     ...(claudeCa === undefined ? {} : { claudeCa }) }));
-  if (trial.status === "refused") return { refused: trial.reason.slice(0, 1_000) };
+  if (trial.status === "refused") return gatewayRoleRefusal(trial.reason);
   const source = await readPrepareInput("source Docker", () => readOldGateway({ ...options, gateway, stateDirectory: paths.cairnState,
     codexGatewayImage: config.connector?.codexGatewayImage, clientPorts: { ...DEFAULT_GATEWAY_CLIENT_PORTS, ...savedPorts } }));
-  if (source.refusals.length > 0) return { refused: source.refusals.map(({ message }) => message).join(" ").slice(0, 1_000) };
+  if (source.refusals.length > 0) return gatewayProbeRefusal(source.refusals);
   return sourcePrepareFacts(source);
+}
+
+const probeReasons = new Map([
+  ["drive-unread", "Free space on the destination drive could not be read."],
+  ["drive-full", "Free space on the destination drive before retrying."],
+  ["engine-disk", "Free space in destination Docker before retrying."],
+  ["old-engine-disk", "Free space in source Docker before retrying."],
+  ["same-engine", "Both machines use the same Docker engine."],
+  ["source-engine-missing", "The source Docker engine ID is missing."],
+  ["port-taken", "Free the required destination ports before retrying."],
+  ["client-port-taken", "Free the required source client ports before retrying."],
+  ["port-unreachable", "The participant could not reach a published Docker port."],
+  ["ports-unchecked", "Some ports were not checked."],
+  ["container-taken", "A required container name is already in use on the destination."],
+  ["volume-taken", "A required destination volume belongs to another owner."],
+  ["image-unread", "The Docker helper image could not be inspected."],
+  ["image-pull", "The Docker helper image could not be pulled."],
+  ["image-unknown", "The source runs a gateway image that Cairn does not know."],
+  ["setting-cannot-move", "A source container has settings that cannot move. Check the source container configuration."],
+  ["nothing-set-up", "No gateway is set up on the source."],
+  ["gateway-down", "Start the source gateways before retrying."],
+  ["gemini-identity", "Check that the source Gemini container is the one Cairn installed."],
+  ["update-unfinished", "Finish the TeamClaude update before retrying."],
+  ["setup-unfinished", "Finish gateway setup before retrying."],
+  ["removal-unfinished", "Finish Gemini removal before retrying."],
+  ["stopped", "The gateway check was stopped. A check helper may remain."],
+  ["cleanup-failed", "A check helper may remain. Retry the check or run cairn role-move end."],
+]);
+export function gatewayProbeRefusal(refusals: readonly { code: string }[]) {
+  return { refused: [...new Set(refusals.map(({ code }) => probeReasons.get(code)
+    ?? "Docker could not finish the gateway check. Check Docker and retry. A check helper may remain."))].join(" ").slice(0, 1_000) };
+}
+
+const safeRoleRefusals = new Set([
+  "Finish the pending gateway takeover before moving gateways.", GATEWAY_MOVE_OPEN,
+  `${CODEX_SIGN_IN_OWED} Run: ${GATEWAY_LOGIN_COMMAND}`,
+  "Gemini's removal is not finished. Run cairn install on this machine first.",
+  "TeamClaude's certificate is missing or not valid.",
+  "Another gateway change is saved here; undo first.",
+]);
+export function gatewayRoleRefusal(reason: string) {
+  return { refused: safeRoleRefusals.has(reason) ? reason
+    : "The source role check refused. Check the local install record and finish gateway setup before retrying." };
 }
 
 export function sourcePrepareFacts(source: GatewayMoveSource) {
@@ -83,13 +127,13 @@ function publicFacts(value: unknown) {
   return parsed.success ? parsed.data : { refused: `Invalid gateway prepare fact: ${parsed.error.issues[0]?.path.join(".") || "result"}.` };
 }
 
-export async function serveGatewayPrepare(incoming: Promise<unknown>, signal: AbortSignal): Promise<void> {
-  if (process.send === undefined) throw new Error(`${GATEWAY_PREPARE_COMMAND} requires a parent process.`);
-  if (!process.connected) return;
-  const value = await Promise.race([incoming, new Promise<undefined>(resolve => signal.addEventListener("abort", () => resolve(undefined), { once: true }))]);
-  if (signal.aborted) { if (process.connected) process.disconnect?.(); return; }
+export async function serveGatewayPrepare(incoming: Promise<unknown>, signal: AbortSignal, channel: Pick<NodeJS.Process, "send" | "connected" | "disconnect"> = process): Promise<void> {
+  if (channel.send === undefined) throw new Error(`${GATEWAY_PREPARE_COMMAND} requires a parent process.`);
+  if (!channel.connected) return;
+  const value = signal.aborted ? undefined : await Promise.race([incoming, new Promise<undefined>(resolve => signal.addEventListener("abort", () => resolve(undefined), { once: true }))]);
+  if (signal.aborted) { if (channel.connected) channel.disconnect?.(); return; }
   const request = gatewayStepRequestSchema.safeParse(value);
   const reply = request.success ? await prepareGatewayMachine(request.data, withSystemHome(process.env), process.platform, signal)
     : { refused: "Invalid gateway prepare request." };
-  if (process.connected) process.send(reply, () => { if (process.connected) process.disconnect?.(); });
+  if (channel.connected) channel.send(reply, () => { if (channel.connected) channel.disconnect?.(); });
 }

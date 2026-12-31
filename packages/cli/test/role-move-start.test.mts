@@ -86,6 +86,12 @@ async function setup(context: TestContext) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "cairn-role-move-start-")));
   context.after(() => rm(root, { recursive: true, force: true }));
   const environment = { HOME: root };
+  const configPath = resolveConfigFilePath(environment);
+  await mkdir(dirname(configPath), { recursive: true, mode: 0o700 });
+  const domain = ["example", "test"].join(".");
+  const config = buildHostInstallConfig({ nodeId: "old", reviewResearchHostNodeId: "old", environment, repositoryRoot: root,
+    nodeProgram: process.execPath, connectorLabel: "test-connector", browserOrigin: `https://browser.${domain}`, uplinkHostname: `uplink.${domain}`, tunnelName: "test" });
+  await writeFile(configPath, JSON.stringify({ ...config, modelRelay: { bindHost: "127.0.0.1", port: 8424, gatewayNodeId: "configured-gateway" } }), { mode: 0o600 });
   const lines: string[] = [];
   const warnings: string[] = [];
   const registeredSpecs: ServiceSpec[] = [];
@@ -214,25 +220,29 @@ void test("role-move start allocates next number, writes journal, registers 60s 
 });
 
 void test("gateway start saves the recorded machine pair before registering its job", async context => {
-  const { environment, manager, setOnRegister } = await setup(context);
-  const { recordPath } = resolveHostRecordPaths(environment);
-  await mkdir(dirname(recordPath), { recursive: true });
-  await writeFile(recordPath, JSON.stringify({ version: 1, entries: [{ role: "gateways", machine: "gw-old",
-    number: 1, previousMachine: null, at: AT, by: "operator", how: "setup", outcome: "done" }] }), { mode: 0o600 });
-  let pair: unknown;
-  setOnRegister(async spec => {
-    const reading = await readProgramRun(ROLE_MOVE_RUN, environment);
-    assert.equal(reading.kind, "run");
-    pair = reading.run.gatewayPair;
-    assert.ok(spec.arguments.includes("gw-new"));
-    await writeHostMove({ plan: makePlan("gateways", "gw-new"), seenAt: AT }, environment);
-    return { outcome: "registered", name: ROLE_MOVE_SERVICE_NAME, definitionPath: "/tmp/role-move.plist", path: "/usr/bin" };
-  });
-  assert.equal(await runRoleMoveCommand(["start", "--role", "gateways", "--to", "gw-new"], {
-    environment, platform: "darwin", nodeProgram: "/opt/node/bin/node", cliPath: "/opt/cairn/bin.js",
-    manager, steps: dummySteps(environment), print: () => undefined, warn: () => undefined,
-  }), 0);
-  assert.deepEqual(pair, { old: "gw-old", destination: "gw-new" });
+  for (const recorded of [false, true]) await check(recorded);
+  async function check(recorded: boolean) {
+    const { environment, manager, warnings, setOnRegister } = await setup(context);
+    const { recordPath } = resolveHostRecordPaths(environment);
+    await mkdir(dirname(recordPath), { recursive: true, mode: 0o700 });
+    await writeFile(recordPath, JSON.stringify({ version: 1, entries: [{ role: recorded ? "gateways" : "host", machine: "gw-old",
+      number: 1, previousMachine: null, at: AT, by: "operator", how: "setup", outcome: "done" }] }), { mode: 0o600 });
+    let pair: unknown;
+    setOnRegister(async spec => {
+      const reading = await readProgramRun(ROLE_MOVE_RUN, environment);
+      assert.equal(reading.kind, "run");
+      pair = reading.run.gatewayPair;
+      assert.ok(spec.arguments.includes("gw-new"));
+      await writeHostMove({ plan: makePlan("gateways", "gw-new"), seenAt: AT }, environment);
+      return { outcome: "registered", name: ROLE_MOVE_SERVICE_NAME, definitionPath: "/tmp/role-move.plist", path: "/usr/bin" };
+    });
+    const code = await runRoleMoveCommand(["start", "--role", "gateways", "--to", "gw-new"], {
+      environment, platform: "darwin", nodeProgram: "/opt/node/bin/node", cliPath: "/opt/cairn/bin.js",
+      manager, steps: dummySteps(environment), print: () => undefined, warn: line => { warnings.push(line); },
+    });
+    assert.equal(code, 0, warnings.join("\n"));
+    assert.deepEqual(pair, { old: recorded ? "gw-old" : "configured-gateway", destination: "gw-new" });
+  }
 });
 
 void test("role-move start removes the journal if service registration fails or throws", async (context) => {

@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import { loadConfig, resolveFleetStatePath, type CairnConfig, type ConfigEnvironment } from "@cairn/contract/config";
 import { systemRetryClock } from "@cairn/contract/connect-retry";
 import { readRegistrySnapshot } from "@cairn/contract/fleet-revocation";
-import { isSameMove, readHostStanding, readRecordEntries, readRunningMove, UnreadableHostFile, type HostRecordEntry } from "@cairn/contract/host-record";
+import { gatewayMoveSourceMachine, isSameMove, readHostStanding, readRecordEntries, readRunningMove, UnreadableHostFile, type HostRecordEntry } from "@cairn/contract/host-record";
 import { heardRemoteMoveProgram, journalMatchesMove, moveProgramReportSchema, programRunSeenAt, PROGRAM_RUN_SILENT_AFTER_MILLISECONDS, readProgramRun, readRoleMoveDecision, ROLE_MOVE_RUN, saveReceivedMoveEnd, type ProgramRun } from "@cairn/contract/program-run";
 import { isGatewayPrepare, isMoveReplaced, moveAnswerMessageSchema, movePlanDigest, permitsGatewayStep, readHostMove, readMoveAnswer, readMoveMachines,
   readMoveQuestion, readMoveYes, readSavedMoveView, saveMoveAnswer, writeHostMove, type GatewayStepCall, type MoveQuestion } from "@cairn/contract/host-move";
@@ -128,7 +128,7 @@ async function preOpenStepIsCurrent(request: GatewayStepCall["request"], action:
   if (isGatewayPrepare(request.step)) {
     const pair = run.gatewayPair;
     return (action === "cancel" || !goingBack) && request.recordAt === run.startedAt && pair?.old === request.old && pair.destination === request.destination
-      && entries.findLast(entry => entry.role === "gateways" && entry.outcome === "done")?.machine === pair.old;
+      && await gatewayMoveSourceMachine(entries, environment) === pair.old;
   }
   const [view, yes, shown] = await Promise.all([readSavedMoveView(environment), readMoveYes(environment), readHostMove(environment)]);
   return view?.accepted === true && view.runId === run.id && view.at === request.recordAt && yes?.at === view.at

@@ -118,6 +118,25 @@ void test("prepare cancellation waits for CLI cleanup and sends no facts in argu
   await awaitWithDeadline(failed, "prepare child exited");
   assert.equal(await readFile(cleaned, "utf8"), "done");
 
+  const replied = Promise.withResolvers<void>();
+  server.once("request", () => replied.resolve());
+  await writeFile(cli, `
+    process.once("message", () => {
+      process.once("message", () => process.disconnect());
+      process.send({ step: "prepare-source", engineId: "engine", engineFreeBytes: 1, containers: [{
+        kind: "codex", name: "codex-lb", volume: "codex-lb-data", id: "a".repeat(64),
+        ports: [], imageBytes: 1, volumeBytes: 1, customImageId: "sha256:" + "a".repeat(64),
+        architecture: "arm64", createdByCairn: true
+      }] }, () => require("node:http").get("http://127.0.0.1:${address.port}", response => response.resume()));
+    });
+  `);
+  const lateStop = new AbortController();
+  context.after(() => lateStop.abort());
+  const stopped = assert.rejects(runGatewayPrepareChild(cli, request, lateStop.signal), /prepare was stopped/u);
+  await awaitWithDeadline(replied.promise, "prepare replied");
+  lateStop.abort();
+  await awaitWithDeadline(stopped, "late prepare cancel finished");
+
   const hung = new AbortController();
   const deadline = Promise.withResolvers<void>();
   const scheduled = Promise.withResolvers<number>();

@@ -6,6 +6,7 @@ import { mkdir, mkdtemp, realpath, rm, stat, utimes, writeFile } from "node:fs/p
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
+import { resolveConfigFilePath } from "@cairn/contract/config";
 import type { RetryClock } from "@cairn/contract/connect-retry";
 import { CONNECTOR_PROTOCOL_VERSION, machineSubprotocols, parseSidecarFrame, serializeFrame } from "@cairn/contract/fleet";
 import { MOVE_QUESTION_FILE_NAME, MOVE_RECORD_PATH, movePlanDigest, readHostMove, readMoveAnswer, removeHostMove, removeMoveQuestion, saveMoveQuestion, saveMoveView, saveMoveYes, writeHostMove, type GatewayStepCall, type GatewayStepRequest } from "@cairn/contract/host-move";
@@ -442,15 +443,21 @@ void test("the uplink serves a move only to its machines by their credential, an
 
 void test("before the yes only the saved gateway pair can prepare and return current facts", async context => {
   const { environment, record } = await host(context);
-  await record([{ ...ENTRY, number: ENTRY.number - 1, machine: "old", outcome: "done" }]);
+  const config = resolveConfigFilePath(environment);
+  await mkdir(dirname(config), { recursive: true, mode: 0o700 });
+  await writeFile(config, JSON.stringify({ modelRelay: { gatewayNodeId: "old" } }), { mode: 0o600 });
+  await record([{ ...ENTRY, role: "host", machine: "host", outcome: "done" }]);
+  await removeProgramRun("role-move", environment);
+  await openProgramRun({ run: "role-move", id: "gateways-1", steps: ["prepare"] }, environment);
   const journal = await readProgramRun("role-move", environment);
   assert.equal(journal.kind, "run");
   const at = journal.run.startedAt;
-  const request = { step: "prepare-source", phase: "pre-open", attempt: 1, number: ENTRY.number,
+  const request = { step: "prepare-source", phase: "pre-open", attempt: 1, number: 1,
     recordAt: at, runStartedAt: at, old: "old", destination: "new" } as const;
   const route = createMoveRecordRoute(environment);
+  let question = 41;
   const ask = async (wanted: GatewayStepRequest, machine = "old") => {
-    await saveMoveQuestion({ question: 42, machine, save: null, stepCall: { action: "poll", request: wanted } }, environment);
+    await saveMoveQuestion({ question: ++question, machine, save: null, stepCall: { action: "poll", request: wanted } }, environment);
     return route(machine);
   };
   assert.equal(await ask(request), undefined);
@@ -468,10 +475,16 @@ void test("before the yes only the saved gateway pair can prepare and return cur
     containers: sourceProbe.containers.map(container => ({ ...container, ports: [{ hostPort: 2455, containerPort: 2455 }],
       architecture: "arm64", createdByCairn: false,
       customImageId: `sha256:${"a".repeat(64)}` })) };
-  const reply = { question: 42, entries: [], stepResult: { status: "done" } };
+  const reply = { question, entries: [], stepResult: { status: "done" } };
   await assert.rejects(turn.take(JSON.stringify({ ...reply, prepareFacts: { attempt: 2, facts } })), /attempt/u);
   await turn.take(JSON.stringify({ ...reply, prepareFacts: { attempt: 1, facts } }));
   assert.deepEqual((await readMoveAnswer(environment))?.prepareFacts, { attempt: 1, facts });
+  await saveProgramRun({ ...run, id: "gateways-2" }, environment);
+  await record([{ ...ENTRY, number: 1, machine: "third", outcome: "done" }]);
+  await removeMoveQuestion(environment);
+  assert.equal(await ask({ ...request, number: 2 }), undefined);
+  await saveProgramRun(run, environment);
+  await record([]);
   await saveRoleMoveDecision(run, "go-back", environment);
   assert.equal(await ask(request), undefined);
 });

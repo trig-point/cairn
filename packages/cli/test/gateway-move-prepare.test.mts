@@ -19,7 +19,7 @@ import { CLIPROXY_CURL_IMAGE } from "@cairn/host-service/cliproxy-management";
 import { CLIPROXY_MUSE_IMAGE } from "@cairn/host-service/cliproxy-muse-usage";
 import { checkNewMachine, summarizeGatewayMove, type CheckNewMachineInputs, type GatewayMoveClock } from "../src/gateway-move-check.ts";
 import { exportImage, planCustomCodexImage, prepareImages, stagePreOpenCodexImage } from "../src/gateway-move-images.ts";
-import { sourcePrepareFacts } from "../src/gateway-move-prepare.ts";
+import { gatewayProbeRefusal, gatewayRoleRefusal, serveGatewayPrepare, sourcePrepareFacts } from "../src/gateway-move-prepare.ts";
 import { GATEWAY_CHECK_HELPERS } from "../src/gateway-move-check-helpers.ts";
 import { runRoleMoveCommand } from "../src/role-move-command.ts";
 import { planContainers } from "../src/gateway-move-plan.ts";
@@ -119,11 +119,31 @@ void test("the old machine is read with environment values that only their own m
       name: "teamclaude", volume: "teamclaude-data", id: ID, imageBytes: 1000, volumeBytes: 4096, ports: [{ hostPort: 3456 }] }] });
   }
   assert.deepEqual(sourcePrepareFacts({ ...source, engineId: "" }), { refused: "Invalid gateway prepare fact: engineId." });
-  const brokenRead = await read(`{"Config":{"Env":["OWNER_KEY=${SECRET}"]
-`);
-  assert.doesNotMatch(JSON.stringify(brokenRead.refusals), new RegExp(SECRET, "u"));
+  const brokenRead = await read("OWNER_KEY=private");
+  assert.doesNotMatch(JSON.stringify(brokenRead.refusals), /OWNER_KEY=private/u);
   const summary = summarizeGatewayMove(source, { refusals: [], leftovers: [], requiredBytes: 0 });
   assert.deepEqual(summary.containers, [{ name: "teamclaude", kind: "claude", imageBytes: 1000, volumeBytes: 4096, sendsImage: false, environmentNames: ["OWNER_KEY"], createdByCairn: false }]);
+});
+
+void test("prepare replies keep local refusal details private", () => {
+  for (const [code, message] of [["drive-unread", `/${SECRET} could not be read.`],
+    ["docker-failed", `Docker info failed: ${SECRET}`], ["install-record", `Invalid record at /${SECRET}`]]) {
+    const reply = code === "install-record" ? gatewayRoleRefusal(message) : gatewayProbeRefusal([{ code, ...{ message } }]);
+    assert.doesNotMatch(reply.refused, new RegExp(SECRET, "u"));
+    assert.match(reply.refused, /drive|Docker|install record/u);
+  }
+});
+
+void test("an already cancelled CLI prepare disconnects without a request", async context => {
+  let disconnected = false;
+  const stop = AbortSignal.abort();
+  const served = serveGatewayPrepare(new Promise(() => undefined), stop, {
+    connected: true, send: () => assert.fail("cancelled prepare sent a reply"),
+    disconnect: () => { disconnected = true; },
+  });
+  context.after(() => { assert.ok(disconnected); });
+  assert.equal(disconnected, true);
+  await served;
 });
 
 void test("the old machine refuses by name", async (t) => {

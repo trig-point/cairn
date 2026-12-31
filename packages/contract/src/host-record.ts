@@ -116,6 +116,14 @@ export async function configuredNodeId(environment: ConfigEnvironment): Promise<
   return (await readRecordConfig(environment, z.object({ daemon: z.object({ nodeId: machineSchema }) }))).daemon.nodeId;
 }
 
+export async function gatewayMoveSourceMachine(entries: readonly HostRecordEntry[], environment: ConfigEnvironment): Promise<string> {
+  const recorded = entries.findLast(entry => entry.role === "gateways" && entry.outcome === "done");
+  if (recorded !== undefined) return recorded.machine;
+  const config = await readRecordConfig(environment, z.object({ modelRelay: z.object({ gatewayNodeId: machineSchema }).optional() }));
+  if (config.modelRelay === undefined) throw new Error("The host config names no gateway machine.");
+  return config.modelRelay.gatewayNodeId;
+}
+
 async function readRecordConfig<Value>(environment: ConfigEnvironment, schema: z.ZodType<Value>): Promise<Value> {
   const path = resolveConfigFilePath(environment);
   try {

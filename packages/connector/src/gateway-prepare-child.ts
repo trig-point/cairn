@@ -9,7 +9,8 @@ export const GATEWAY_PREPARE_CANCEL_LIMIT_MILLISECONDS = 65 * 60_000;
 export function runGatewayPrepareChild(cli: string, request: GatewayStepRequest, signal: AbortSignal, clock: RetryClock = systemRetryClock): Promise<GatewayPrepareFacts> {
   signal.throwIfAborted();
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [cli, GATEWAY_PREPARE_COMMAND], { stdio: ["ignore", "ignore", "ignore", "ipc"], windowsHide: true });
+    const child = spawn(process.execPath, [cli, GATEWAY_PREPARE_COMMAND], { stdio: ["ignore", "ignore", "pipe", "ipc"], windowsHide: true });
+    child.stderr.resume();
     let reply: unknown;
     let failure: unknown;
     const send = (message: GatewayStepRequest | typeof GATEWAY_PREPARE_CANCEL) => {
@@ -43,7 +44,7 @@ export function runGatewayPrepareChild(cli: string, request: GatewayStepRequest,
     });
     child.once("spawn", () => { if (signal.aborted) stop(); else send(request); });
     child.once("message", value => { reply = value; });
-    child.once("exit", code => {
+    child.once("close", code => {
       signal.removeEventListener("abort", stop);
       watchdog.abort();
       if (forced) {
@@ -54,7 +55,8 @@ export function runGatewayPrepareChild(cli: string, request: GatewayStepRequest,
       if (code !== 0 || failure !== undefined || !parsed.success) {
         reject(new Error("The gateway prepare process did not finish.", { cause: failure }));
       } else if ("refused" in parsed.data) reject(new Error(parsed.data.refused));
-      else if (signal.aborted || parsed.data.step !== request.step) reject(new Error("The prepare reply names a different step."));
+      else if (signal.aborted) reject(new Error("The gateway prepare was stopped."));
+      else if (parsed.data.step !== request.step) reject(new Error("The prepare reply names a different step."));
       else resolve(parsed.data);
     });
   });

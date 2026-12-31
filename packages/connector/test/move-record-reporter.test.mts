@@ -203,3 +203,19 @@ void test("gateway restart needs the exact durable result and an admitted replac
   await writeFile(path, "{");
   assert.match((await next.answer(ask)).failed ?? "", /gateway-restart\.json/u);
 });
+
+
+void test("a completed prepare answers with facts only for its own attempt", async context => {
+  const { environment } = await machine(context);
+  const at = "2026-12-29T12:00:00Z";
+  const request = { step: "prepare-destination", phase: "pre-open", attempt: 2, number: 1, recordAt: at,
+    runStartedAt: at, old: "old", destination: "new" } as const;
+  const facts = { step: request.step, engineFreeBytes: 1024, leftovers: [] } as const;
+  const participant = gatewayStepParticipant(environment, "new", new AbortController().signal,
+    () => Promise.resolve({ ...facts, leftovers: [] }), undefined, () => true);
+  await participant.start({ action: "dispatch", request });
+  const answer = (attempt: number) => participant.answer({ question: 1, save: null,
+    stepCall: { action: "poll", request: { ...request, attempt } } });
+  assert.deepEqual(await answer(2), { question: 1, entries: [], stepResult: { status: "done" }, prepareFacts: { attempt: 2, facts } });
+  assert.equal((await answer(1)).prepareFacts, undefined);
+});
