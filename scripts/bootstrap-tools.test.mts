@@ -152,9 +152,9 @@ for (const [name, installed, kind] of [["Claude", "claude", "claude"], ["Gemini"
     : { found: true as const, command, directory: root, executable: join(root, command), environment: {} });
   const selection = await bootstrapSelection([], new AbortController().signal, () => {}, () => resolver, { HOME: root, XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "state") },
     question => { questions.push(question); return Promise.resolve(""); });
-  assert.deepEqual([selection.role, selection.agents, selection.gatewayKinds, selection.modelGatewayMachine], ["host", [kind], [], null]);
-  assert.deepEqual(questions.slice(2), [`Use Claude Code here?${kind === "claude" ? "" : " (not found)"}`, "Use Codex here? (not found)",
-    `Use Gemini here?${kind === "gemini" ? "" : " (not found)"}`, "Which model gateways (claude, codex, gemini or none)?"]);
+  assert.deepEqual([selection.role, selection.hostMode, selection.agents, selection.gatewayKinds, selection.modelGatewayMachine], ["host", "local", [kind], [], null]);
+  assert.deepEqual(questions, ["Where will you use Cairn? (1. Only on this computer, 2. With a web address)", "Node ID (permanent)?", `Use Claude Code here?${kind === "claude" ? "" : " (not found)"}`, "Use Codex here? (not found)",
+    `Use Gemini here?${kind === "gemini" ? "" : " (not found)"}`]);
 });
 
 void test("CAI-6888 Enter on a bootstrap rerun keeps the gateways this host has installed", async context => {
@@ -163,7 +163,7 @@ void test("CAI-6888 Enter on a bootstrap rerun keeps the gateways this host has 
   const folder = join(root, "config", "cairn"), lines: string[] = [];
   mkdirSync(folder, { recursive: true, mode: 0o700 });
   writeFileSync(join(folder, "setup-answers.json"), JSON.stringify({ role: "host", nodeId: "host", agents: ["claude"], gatewayKinds: ["claude", "codex"],
-    destination: { modelGatewayMachine: "gateway" } }), { mode: 0o600 });
+    cloudflare: {}, destination: { modelGatewayMachine: "gateway" } }), { mode: 0o600 });
   writeFileSync(join(folder, "config.json"), JSON.stringify({ modelRelay: { gatewayNodeId: "gateway", balancers: ["claude", "codex", "gemini"] } }));
   const questions: string[] = [];
   const rerun = (replies: string[]) => bootstrapSelection([], new AbortController().signal, line => lines.push(line), bothAgents, environment, question => {
@@ -173,8 +173,8 @@ void test("CAI-6888 Enter on a bootstrap rerun keeps the gateways this host has 
   assert.deepEqual((await rerun([""])).gatewayKinds, ["claude", "codex", "gemini"]);
   assert.deepEqual(questions, ["Use these answers?"]);
   assert.ok(lines.includes("Gateway agents: claude, codex, gemini"), lines.join("\n"));
-  assert.deepEqual((await rerun(["n", "", "", "", "", "", "", ""])).gatewayKinds, ["claude", "codex", "gemini"]);
-  assert.deepEqual((await rerun(["n", "", "", "", "", "", "claude, codex", ""])).gatewayKinds, ["claude", "codex"]);
+  assert.deepEqual((await rerun(["n", "", "", "", "", "", "", "", ""])).gatewayKinds, ["claude", "codex", "gemini"]);
+  assert.deepEqual((await rerun(["n", "", "", "", "", "", "", "claude, codex", ""])).gatewayKinds, ["claude", "codex"]);
 });
 
 void test("an update's bootstrap checks the tools with good saved answers and asks about a newer choice or a bad path", { skip: process.platform === "win32" }, async context => {
