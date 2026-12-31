@@ -46,8 +46,8 @@ void test("director notices batch linked tickets and rearm only after confirmed 
     statePath: join(folder, "state"), decisions: () => ({ kind: "read", decisions }),
     director: () => { if (directorFails || (failSecond && sent.length === 1)) throw new Error("Director read failed"); return { nodeId: "host", sessionId: "director", occurrenceId: "one" }; },
     reports: { submitNotice: (_target, text, receipts) => {
-      if (fail) throw new Error("Queue failed");
       assert.ok(receipts);
+      if (fail) { receipts.settled("not-written"); throw new Error("Queue failed"); }
       sent.push({ text, receipts });
     } }, diagnostics: error => errors.push(error),
   });
@@ -72,8 +72,13 @@ void test("director notices batch linked tickets and rearm only after confirmed 
   assert.equal(sent[0]!.receipts.wanted?.(), true);
   await poll(); assert.equal(sent.length, 2);
   const db = database = new DatabaseSync(join(folder, "state") + DESIGN_DECISION_NOTICES_SUFFIX);
-  db.exec("CREATE TRIGGER fail_receipt BEFORE INSERT ON notices BEGIN SELECT RAISE(FAIL, 'blocked'); END");
+  assert.equal(db.prepare("SELECT count(*) AS total FROM notices WHERE outcome = 'possibly-written'").get()?.total, 2);
+  const original = notices;
+  db.exec("CREATE TRIGGER fail_receipt BEFORE UPDATE ON notices BEGIN SELECT RAISE(FAIL, 'blocked'); END");
   sent[0]!.receipts.written();
+  assert.equal(db.prepare("SELECT outcome FROM notices WHERE decision_id = 'first'").get()?.outcome, "possibly-written");
+  notices = make(); await poll(); assert.equal(sent.length, 2);
+  notices = original;
   await poll(); assert.equal(sent.length, 2);
   db.exec("DROP TRIGGER fail_receipt");
   await poll(); assert.deepEqual({ ...db.prepare("SELECT outcome FROM notices WHERE decision_id = 'first'").get() }, { outcome: "written" });

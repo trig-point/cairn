@@ -1070,6 +1070,7 @@ void test("a store of the version before keeps its items and takes outside ticke
   assert.notEqual(store.outsideStamp(), before);
   store.close();
   store = openStore(path);
+  assert.deepEqual(store.outsideTicketConnections().sort(), ["gone-work", "linear-work"]);
   assert.deepEqual([store.listItems().length, store.outsideTicketsAsStored("linear-work")], [2, entries]);
   assert.equal(store.keepOutsideTickets(new Set(["linear-work"])).kind, "kept");
   assert.deepEqual([store.outsideTicketsAsStored("linear-work").size, store.outsideTicketsAsStored("gone-work").size], [2, 0]);

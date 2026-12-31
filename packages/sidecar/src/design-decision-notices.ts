@@ -49,7 +49,7 @@ export function designDecisionNotices({ statePath, decisions, director, reports,
   diagnostics: (error: unknown) => void;
 }>) {
   const pending = new Map<string, { id: string }>();
-  const receipts = new Map<string, { id: string; hash: string; outcome: Exclude<ReportOutcome, "not-written"> }>();
+  const receipts = new Map<string, { id: string; hash: string; outcome: ReportOutcome }>();
   let wanted = new Map<string, string>(), reading = false;
   function withStore<Value>(run: (db: ReturnType<typeof openWalStore>) => Value): Value {
     const db = openWalStore(statePath + DESIGN_DECISION_NOTICES_SUFFIX, "design decision notices", schema);
@@ -57,7 +57,8 @@ export function designDecisionNotices({ statePath, decisions, director, reports,
   }
   function save(db: ReturnType<typeof openWalStore>) {
     for (const [key, { id, hash, outcome }] of receipts) {
-      db.prepare("INSERT OR REPLACE INTO notices VALUES (?, ?, ?)").run(id, hash, outcome);
+      if (outcome === "not-written") db.prepare("DELETE FROM notices WHERE decision_id = ? AND tickets_hash = ? AND outcome = 'possibly-written'").run(id, hash);
+      else db.prepare("UPDATE notices SET outcome = ? WHERE decision_id = ? AND tickets_hash = ?").run(outcome, id, hash);
       receipts.delete(key);
     }
   }
@@ -71,13 +72,14 @@ export function designDecisionNotices({ statePath, decisions, director, reports,
     function finish(outcome: ReportOutcome) {
       if (pending.get(key) !== attempt) return;
       pending.delete(key);
-      if (outcome === "not-written") return;
+      if (outcome === "possibly-written") return;
       receipts.set(key, { id, hash, outcome });
       try { withStore(save); } catch (error) { diagnostics(error); }
     }
     try {
       const target = director();
       if (target === undefined || pending.has(key) || receipts.has(key)) return;
+      if (withStore(db => db.prepare("INSERT OR IGNORE INTO notices VALUES (?, ?, 'possibly-written')").run(id, hash).changes) === 0) return;
       pending.set(key, attempt);
       reports.submitNotice(target, `Automated notice: nobody builds this design decision (${JSON.stringify(id)}).`, {
         wanted: () => {
@@ -118,7 +120,8 @@ export function designDecisionNotices({ statePath, decisions, director, reports,
             db.prepare("DELETE FROM notices WHERE decision_id = ?").run(id);
             for (const [key, attempt] of pending) if (attempt.id === id) pending.delete(key);
           } else if (answers.every(state => state === "canceled" || state === "not-found") &&
-            db.prepare("SELECT 1 FROM notices WHERE decision_id = ? AND tickets_hash = ?").get(id, hash) === undefined) next.set(id, hash);
+            (pending.has(JSON.stringify([id, hash])) ||
+              db.prepare("SELECT 1 FROM notices WHERE decision_id = ? AND tickets_hash = ?").get(id, hash) === undefined)) next.set(id, hash);
         }
       });
       wanted = next;

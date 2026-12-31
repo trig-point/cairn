@@ -88,7 +88,7 @@ function TicketLiftDialog({ ticket, close }: Readonly<{ ticket: string; close: (
       <DialogTitle>Lift stops on {ticket}</DialogTitle>
       <DialogDescription className="sr-only">What holds the ticket now</DialogDescription>
       {stops.isError ? <p role="alert">{stops.error.message}</p> : data === undefined ? <p role="status">Reading</p>
-        : <LiftForm stops={data} note={`Future starts of ${data.ticket} stop waiting for these until you take it back, and nothing starts now`}
+        : <LiftForm stops={data} note="Lifting ordinary stops applies to future starts."
           submit={(why, signal) => liftStop(data, why, signal)} done={close} />}
     </DialogContent>
   </Dialog>;

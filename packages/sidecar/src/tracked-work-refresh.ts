@@ -2085,7 +2085,7 @@ export async function startTrackedWork(options: Readonly<{
       if (isOpen(member.category) && (member.identifier === key || member.previousIdentifiers?.includes(key)))
         add(member.issueRef.connectionId, member.issueRef.externalId, member.sourceChangedAt);
     }
-    for (const [connectionId] of snapshot.registry.connections()) {
+    for (const connectionId of store.outsideTicketConnections()) {
       const ticket = store.outsideTickets(connectionId).get(key)?.answer?.ticket;
       if (ticket?.updatedAt !== undefined && isOpen(ticket.category)) add(connectionId, ticket.issueId, ticket.updatedAt);
     }
