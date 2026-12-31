@@ -1,7 +1,9 @@
+import { LOCAL_TOOL_HANG_CEILING_MS } from "./outside-command-limits.ts";
 import { ConfigPublicationError, type ConfigWriteOperations } from "@cairn/contract/config-writer";
 import { spawn } from "node:child_process";
 import { createDockerBackendSelector, securePrivateDirectory } from "@cairn/host-service";
 import { randomUUID, X509Certificate } from "node:crypto";
+import { addAbortListener } from "node:events";
 import { existsSync } from "node:fs";
 import { chmod, lstat, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { homedir, userInfo } from "node:os";
@@ -287,8 +289,9 @@ export function createModelGatewayDockerAdapter(platform: NodeJS.Platform, runne
   // The first call's limit ends the check too, or a hung Docker would hold that call's lock.
   let checkSignal: AbortSignal | undefined;
   const chooseBackend = createDockerBackendSelector((program, argumentsList) => runner(program, argumentsList, "capture", checkSignal));
-  const select = (signal?: AbortSignal): Promise<DockerCommandResult> => selection ??= (async () => {
-    checkSignal = signal;
+  const discover = (signal?: AbortSignal): Promise<DockerCommandResult> => selection ??= (async () => {
+    const ceiling = AbortSignal.timeout(LOCAL_TOOL_HANG_CEILING_MS);
+    checkSignal = signal === undefined ? ceiling : AbortSignal.any([signal, ceiling]);
     const chosen = await chooseBackend();
     backend = chosen.backend;
     if (backend === undefined && chosen.wsl !== undefined) {
@@ -297,7 +300,16 @@ export function createModelGatewayDockerAdapter(platform: NodeJS.Platform, runne
         ?? `Docker is missing or unreachable. Native Docker: ${dockerProbeFailure(chosen.native)}. WSL Docker: ${dockerProbeFailure(chosen.wsl)}.`;
     }
     return chosen.result;
-  })();
+  })().then(result => { if (backend === undefined && checkSignal?.aborted) selection = undefined; return result; },
+    (error: unknown) => { selection = undefined; throw error; });
+  const select = async (signal?: AbortSignal): Promise<DockerCommandResult> => {
+    signal?.throwIfAborted();
+    const pending = selection;
+    if (pending === undefined || signal === undefined) return discover(signal);
+    const cancelled = Promise.withResolvers<never>();
+    const listener = addAbortListener(signal, () => cancelled.reject(signal.reason));
+    return Promise.race([pending, cancelled.promise]).finally(() => listener[Symbol.dispose]());
+  };
   return {
     get commandPrefix() { return backend === "wsl" ? "wsl.exe --exec docker" : "docker"; },
     get unavailableReason() { return unavailableReason; },
@@ -328,7 +340,7 @@ export function createModelGatewayDockerAdapter(platform: NodeJS.Platform, runne
     },
     runWithInput: async (argumentsList, input, signal, output, mode) => {
       if (platform !== "win32" || argumentsList[0] === "--host") return inputRunner("docker", argumentsList, input, signal, output, mode);
-      await select();
+      await select(signal);
       if (backend === undefined) throw new Error(unavailableReason);
       return inputRunner(backend === "wsl" ? "wsl.exe" : "docker", backend === "wsl" ? ["--exec", "docker", ...argumentsList] : argumentsList, input, signal, output, mode);
     },
@@ -339,8 +351,14 @@ export function createModelGatewayDockerAdapter(platform: NodeJS.Platform, runne
       }
       return runDockerStream(backend === "wsl" ? "wsl.exe" : "docker", [...(backend === "wsl" ? ["--exec", "docker"] : []), ...argumentsList], dockerEnvironment(), input, signal);
     },
-    runCleanup: (argumentsList, outputMode = "capture", signal) => cleanupRunner(backend === "wsl" ? "wsl.exe" : "docker",
-      [...(backend === "wsl" ? ["--exec", "docker"] : []), ...argumentsList], outputMode, signal),
+    runCleanup: async (argumentsList, outputMode = "capture", signal) => {
+      if (platform === "win32") {
+        const result = await select(signal);
+        if (backend === undefined) return result;
+      }
+      return cleanupRunner(backend === "wsl" ? "wsl.exe" : "docker",
+        [...(backend === "wsl" ? ["--exec", "docker"] : []), ...argumentsList], outputMode, signal);
+    },
     hostPath: async (path) => {
       if (platform !== "win32") return path;
       await select();
