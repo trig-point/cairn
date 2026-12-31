@@ -23,7 +23,7 @@
 import type {ParsedDoc} from "@cairn/core";
 import {docEmbedText, docSnippetText} from "./chunk.ts";
 import type {Corpus} from "./corpus.ts";
-import {denseEnabled, embedPassages, embedQuery} from "./embed.ts";
+import {denseEnabled, EMBED_DIM, embedPassages, embedQuery} from "./embed.ts";
 import {isHtmlPath} from "./read-path.ts";
 import {getCachedVectors, hashChunk, putVectors} from "./vec-store.ts";
 
@@ -54,6 +54,8 @@ export interface SearchEmbedding {
 }
 
 export const defaultSearchEmbedding: SearchEmbedding = {passages: embedPassages, query: embedQuery};
+const validVector = (vector: Float32Array) => vector instanceof Float32Array
+	&& vector.length === EMBED_DIM && vector.every(Number.isFinite);
 
 /** Stats from the most recent dense index BUILD (not a cache-hit reuse), for
  *  index_status (CAI-133). `cacheHits` = distinct chunk vectors already in the
@@ -134,7 +136,8 @@ async function loadVectors(
 		for (let i = 0; i < hashes.length; i++) if (!hashToText.has(hashes[i])) hashToText.set(hashes[i], embedTexts[i]);
 		const missTexts = missing.map((h) => hashToText.get(h) as string);
 		const vecs = await embed(missTexts);
-		if (vecs === null) return null; // embedder died mid-build → degrade to BM25
+		if (vecs === null || (audience === "section" && (vecs.length !== missing.length
+			|| !Array.from(vecs).every(validVector)))) return null;
 		const toPut: {hash: string; vec: Float32Array}[] = [];
 		for (let i = 0; i < missing.length; i++) {
 			cached.set(missing[i], vecs[i]);
@@ -159,9 +162,9 @@ export interface DenseHit {
 
 /** Rank docs by max-pooled cosine of their chunks against the query. Null if the
  *  query can't be embedded (degrade to BM25). */
-export async function denseRank(index: VecIndex, query: string, embed = defaultSearchEmbedding.query): Promise<DenseHit[] | null> {
+export async function denseRank(index: VecIndex, query: string, embed = defaultSearchEmbedding.query, scoped = false): Promise<DenseHit[] | null> {
 	const q = await embed(query);
-	if (q === null) return null;
+	if (q === null || (scoped && !validVector(q))) return null;
 	const best = new Map<number, {score: number; text: string}>();
 	for (const c of index.chunks) {
 		const v = c.vec;

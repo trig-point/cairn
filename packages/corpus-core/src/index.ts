@@ -19,4 +19,7 @@ export {bindPublishPolicy, PUBLISH_FILE_BYTE_LIMIT, PUBLISH_POLICY_FILENAME, RIG
 export {redactSecrets} from "./redact.ts";
 export {corpusBodyIdentity, createKeptSearchStore, keptSearchKey, KEPT_SEARCH_MAX_WAITING, KEPT_SEARCH_RETENTION_MS, KEPT_SEARCH_WAIT_MS, searchQueueFullText, STILL_SEARCHING_TEXT, type KeptSearchBackgroundErrorSource, type KeptSearchCall, type KeptSearchOptions, type KeptSearchOutcome, type KeptSearchRunResult, type KeptSearchStore, type KeptSearchTimer} from "./kept-bridge-search.ts";
 export type {SuggestBridgesResult} from "./read.ts";
-export * from "./section-port.ts";
+export {computeScopeFingerprint, CorpusSectionValidationError, createFileCorpusSectionPort, isPathInSectionScope,
+	normalizeSectionScope, type CorpusSectionDefinition, type CorpusSectionDocument, type CorpusSectionListEntry,
+	type CorpusSectionPort, type CorpusSectionScope, type CorpusSectionSearchHit, type CorpusSectionSearchRequest,
+	type CorpusSectionSearchResult, type FileCorpusSectionOptions} from "./section-scope.ts";

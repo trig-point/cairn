@@ -67,6 +67,7 @@ import {
 	type BridgeHit,
 } from "./bridges.ts";
 import {EMBED_DIM, EMBED_MODEL_ID, denseEnabled, denseUnavailableReason, type DenseUnavailableReason} from "./embed.ts";
+import {bindFileCorpusSectionPort, type CorpusSectionPort, type FileCorpusSectionOptions} from "./section-port.ts";
 import {vecCacheCount} from "./vec-store.ts";
 
 const MAX_SNIPPET_CHARS = 240;
@@ -304,7 +305,7 @@ async function searchHybrid(
 	const denseWork = (async (): Promise<{vec: VecIndex; dense: DenseHit[]} | null> => {
 		const vec = await getVecIndex(corpus, audience, embedding.passages);
 		if (waitExpired || !vec) return null;
-		const dense = await denseRank(vec, req.query, embedding.query);
+		const dense = await denseRank(vec, req.query, embedding.query, audience === "section");
 		if (waitExpired || !dense) return null;
 		return {vec, dense};
 	})();
@@ -383,13 +384,16 @@ function searchLimit(limit: number | undefined): number {
 	return Math.max(1, Math.min(limit ?? DEFAULT_SEARCH_LIMIT, MAX_SEARCH_LIMIT));
 }
 
-export async function searchSectionCorpus(
-	corpus: Corpus, query: string, limit?: number, embedding = defaultSearchEmbedding,
-): Promise<RankedSearchHit[]> {
-	return (await searchHybrid(corpus, {query}, searchLimit(limit), "section", embedding)).hits;
+export function createFileCorpusSectionPort(options: FileCorpusSectionOptions): CorpusSectionPort {
+	return bindFileCorpusSectionPort(options, async (corpus, {query, limit}, embedding) => {
+		const hits = embedding === undefined
+			? {hits: searchBm25(corpus, {query}, searchLimit(limit), "section"), searchMode: "keyword-only" as const}
+			: await searchHybrid(corpus, {query}, searchLimit(limit), "section", embedding);
+		return {hits: hits.hits, searchMode: hits.searchMode};
+	});
 }
 
-export async function searchDocs(req: SearchRequest, embedding = defaultSearchEmbedding): Promise<SearchDocsResult> {
+export async function searchDocs(req: SearchRequest): Promise<SearchDocsResult> {
 	if (typeof req.query !== "string" || req.query.trim().length === 0) {
 		throw new ReadError("INVALID_PATH", "search query is empty");
 	}
@@ -398,7 +402,7 @@ export async function searchDocs(req: SearchRequest, embedding = defaultSearchEm
 	const limit = searchLimit(req.limit);
 	const search = req.regex
 		? {hits: searchRegex(corpus, req, limit), searchMode: "regex" as const, keywordOnlyReason: null}
-		: await searchHybrid(corpus, req, limit, "global", embedding);
+		: await searchHybrid(corpus, req, limit, "global", defaultSearchEmbedding);
 	const hits = search.hits.map((hit) => {
 		const unranked: SearchHit & {score?: number} = {...hit};
 		delete unranked.score;
@@ -733,7 +737,7 @@ export interface GetDocResult {
 
 /** Resolve an AIDB-relative read path to an absolute path that is proven to be
  *  a regular file inside the tree, with no symlink in the resolved chain. */
-async function resolveExistingDoc(root: string, relPath: string): Promise<{abs: string; relativePath: string}> {
+async function resolveExistingDoc(root: string, relPath: string): Promise<string> {
 	const targetAbs = join(root, ...relPath.split("/"));
 	let info;
 	try {
@@ -761,17 +765,11 @@ async function resolveExistingDoc(root: string, relPath: string): Promise<{abs: 
 	if (fileReal !== rootReal && !fileReal.startsWith(rootReal + sep)) {
 		throw new ReadError("ESCAPES_ROOT", `resolved path escapes the AIDB root: ${relPath}`);
 	}
-	return {abs: fileReal, relativePath: resolvedRelativePath.split(sep).join("/")};
+	return fileReal;
 }
 
-export async function readMarkdownDoc(
-	cleanRel: string,
-	corpus: Corpus,
-	typed: boolean | undefined,
-	isAllowed?: (canonicalPath: string) => boolean,
-): Promise<GetDocResult> {
-	const {abs, relativePath} = await resolveExistingDoc(corpus.root, cleanRel);
-	if (isAllowed !== undefined && !isAllowed(relativePath)) throw new ReadError("NOT_FOUND", "No such corpus document");
+async function readMarkdownDoc(cleanRel: string, corpus: Corpus, typed: boolean | undefined): Promise<GetDocResult> {
+	const abs = await resolveExistingDoc(corpus.root, cleanRel);
 	const bytes = await readFile(abs);
 	const raw = bytes.toString("utf8");
 	const redact = typed ? redactPinnedSecrets : redactSecrets;
