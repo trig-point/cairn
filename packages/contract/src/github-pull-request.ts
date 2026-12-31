@@ -2,6 +2,9 @@ import { z } from "zod";
 import { normalizeRepositoryKey } from "./repository-key.ts";
 
 export const GITHUB_PULL_REQUEST_PATH = "/api/github/pull-request";
+export const GITHUB_MERGE_DEADLINE_ENV = "CAIRN_GITHUB_MERGE_DEADLINE_NS";
+export const GITHUB_MERGE_EXPIRED_EXIT = 75;
+export const githubMergeShaSchema = z.string().length(40).regex(/^[a-f0-9]{40}$/u);
 
 /** The largest value of GraphQL's 32-bit signed `Int`. */
 const GRAPHQL_INT_MAX = 2 ** 31 - 1;
@@ -72,7 +75,7 @@ export const mergeCheckAnswerSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("repository-not-connected") }), z.strictObject({ kind: z.literal("not-read"), reason: z.string().min(1) }),
   z.strictObject({
     kind: z.literal("reading"), repository: githubRepositoryNameSchema, repositoryId: z.int().positive(), pr: githubPullRequestRequestSchema.shape.number,
-    state: z.literal("OPEN"), headSha: z.string().regex(/^[a-f0-9]{40}$/u), targetBranch: z.string().min(1),
+    state: z.literal("OPEN"), headSha: githubMergeShaSchema, targetBranch: z.string().min(1),
     stops: z.enum(["on", "off", "not-read"]), enforcementSource: z.enum(["github-rule", "cairn-switch", "off", "not-read"]),
     diagnostic: z.string().min(1).optional(), designDecision: z.enum(["none", "blocking", "not-read"]),
     mayMerge: mergeCheckJudgmentSchema, rawReasons: z.array(mergeCheckReasonSchema), keptAnswer: mergeCheckJudgmentSchema.optional(),

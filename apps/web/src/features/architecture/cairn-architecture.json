@@ -233,7 +233,7 @@
       "name": "cairn CLI",
       "technology": "Node.js command",
       "description": "Setup, install, lane start, lane copies, review panel and the other commands people and agents run.",
-      "details": "Setup confirms saved answers on update. The CLI installs and uninstalls services, admits and revokes machines, and starts lanes via the connector. Install and revoke can report a sidecar restart. It runs usage (waiting up to 20s for Google limits), the review database and panel, director role and crew, agent command and send, workflow-change, lane not-back and pull-request, tracked-work (pr-read), host-state, role-move, corpus, backup, paths, model gateway and repo rename commands. The review panel runs the listeners pool that Claude, Codex and Gemini seats use for model requests.",
+      "details": "Setup confirms saved answers on update. The CLI manages services, admits and revokes machines, and starts lanes via the connector. It reads usage, tracked work and PRs, runs review panels, sends agent commands and messages, and manages director roles, workflow changes, host moves, corpus and backups. The review panel runs the listeners pool for Claude, Codex and Gemini. Pull-request merge asks the host about one head commit, then verifies and merges it through the lane GitHub CLI.",
       "parent": "cairn",
       "libraries": [
         "@cairn/agent-environment",
@@ -2781,6 +2781,19 @@
         {
           "path": "packages/cli/src/managed-lane-start.ts",
           "symbol": "async function openFleetFeed("
+        }
+      ]
+    },
+    {
+      "id": "cli-reads-merge-ledger",
+      "from": "cli",
+      "to": "sidecar-uplink",
+      "kind": "websocket",
+      "label": "Reads the merge decision for one PR head",
+      "pointers": [
+        {
+          "path": "packages/cli/src/pull-request-merge.ts",
+          "symbol": "async function readLedger("
         }
       ]
     },

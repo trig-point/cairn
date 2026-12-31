@@ -1,0 +1,177 @@
+import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
+import { mkdir, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import test, { type TestContext } from "node:test";
+import { type MergeCheckAnswer } from "@cairn/contract";
+import { resolveConfigFilePath } from "@cairn/contract/config";
+import { LANE_UPLINK_PATH, machineSubprotocols } from "@cairn/contract/fleet";
+import { buildHostInstallConfig, buildInstallConfig } from "@cairn/contract/install-config";
+import { laneGitHubCli } from "@cairn/connector";
+import { privateTempDirectory } from "../../../test-support/private-directory.mts";
+import { runPullRequestCommand } from "../src/pull-request-merge.ts";
+import { BACKUP_TEST_HANG_CEILING_MILLISECONDS } from "./support/backup-hang-ceiling.mts";
+import { REMOTE_NODE, startFakePlane } from "./support/setup-plane.mts";
+
+const head = "a".repeat(40);
+const sha = "b".repeat(40);
+const reason = { kind: "future-reason", missing: "A future condition", owner: "orchestrator" } as const;
+const verdict: Extract<MergeCheckAnswer, { kind: "reading" }> = {
+  kind: "reading", repository: "acme/app", repositoryId: 654, pr: 42,
+  state: "OPEN", headSha: head, targetBranch: "main", stops: "on", enforcementSource: "github-rule",
+  designDecision: "none", mayMerge: { answer: "may-merge", ruleVersion: 99, factsAt: new Date().toISOString(), reasons: [] },
+  rawReasons: [{ ...reason, missing: "Lifted condition" }],
+};
+const waiting: typeof verdict.mayMerge = { ...verdict.mayMerge, answer: "waits", reasons: [reason] };
+const matching = { state: "open", head: { sha: head }, base: { ref: "main", repo: { id: 654 } } };
+const http = (status: number, body: unknown) => ({ code: status >= 400 ? 1 : 0, stdout: `HTTP/2.0 ${status}\r\n\r\n${JSON.stringify(body)}` });
+const get = http(200, matching);
+const merged = http(200, { merged: true, sha });
+const bounds = { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS };
+
+async function fixture(context: TestContext, hosted = false) {
+  const root = await privateTempDirectory(join(tmpdir(), "cai-merge-"));
+  const environment = { HOME: root, XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "state") };
+  const secret = randomBytes(32).toString("base64url");
+  const nodeId = hosted ? "standalone" : REMOTE_NODE;
+  let answer: MergeCheckAnswer = verdict;
+  const calls: string[] = [];
+  const plane = await startFakePlane({ statuses: [], path: LANE_UPLINK_PATH, protocols: machineSubprotocols(secret),
+    trackedWorkReplies: message => {
+      if (message.type !== "tracked-work.pull-request.merge-check") return assert.fail(message.type);
+      assert.deepEqual({ repository: message.repository, number: message.number, headSha: message.headSha }, { repository: "acme/app", number: 42, headSha: head });
+      calls.push("ledger");
+      return [{ type: "tracked-work.pull-request.merge-check.result", requestId: message.requestId, answer }];
+    },
+  });
+  let closed = false;
+  async function close() { if (!closed) { closed = true; await plane.close(); } }
+  context.after(async () => { await close(); await rm(root, { recursive: true, force: true }); });
+  const url = new URL(plane.endpoint.url);
+  const config = hosted ? buildHostInstallConfig({
+    hostMode: "local", nodeId, environment, repositoryRoot: root, reviewResearchHostNodeId: nodeId,
+    nodeProgram: process.execPath, connectorLabel: "test", ports: { sidecar: 8765, uplink: Number(url.port) },
+  }) : buildInstallConfig({ role: "member", nodeId, environment, uplinkUrl: url.href });
+  const connector = config.connector!;
+  for (const [path, value] of [[resolveConfigFilePath(environment), config], [connector.uplink.credentialPath, { nodeId, secret }]] as const) {
+    await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+    await writeFile(path, JSON.stringify(value), { mode: 0o600 });
+  }
+  return {
+    close,
+    async run(next: MergeCheckAnswer, options: { get?: typeof get; put?: typeof merged | Error; age?: number; args?: string[]; plain?: boolean; method?: string } = {}) {
+      answer = next;
+      calls.length = 0;
+      const out: string[] = [], err: string[] = [];
+      let now = 1n;
+      const code = await runPullRequestCommand(options.args ?? ["merge", "Acme/App", "42", head, ...(options.plain ? [] : ["--json"]),
+        ...(options.method === undefined ? [] : ["--method", options.method])],
+      { environment, print: line => out.push(line), warn: line => err.push(line) },
+      { now: () => now, gh: async (executable, args, env) => {
+        assert.equal(executable, laneGitHubCli(connector.paths.stateRoot));
+        assert.equal(env.CAIRN_GITHUB_REPO, "acme/app");
+        assert.equal(env.GH_PROMPT_DISABLED, "1");
+        if (args[3] === "GET") {
+          calls.push("GET");
+          assert.deepEqual(args, ["api", "--include", "--method", "GET", "/repos/acme/app/pulls/42"]);
+          now += BigInt(options.age ?? 0) * 1_000_000n;
+          return options.get ?? get;
+        }
+        calls.push("PUT");
+        assert.deepEqual(args, ["api", "--include", "--method", "PUT", "/repos/acme/app/pulls/42/merge",
+          "-f", `sha=${head}`, "-f", `merge_method=${options.method ?? "squash"}`]);
+        if (options.put instanceof Error) throw options.put;
+        return options.put ?? merged;
+      } });
+      return { code, out, err, calls: [...calls], result: options.plain || out.length === 0 ? undefined : JSON.parse(out.join("\n")) };
+    },
+  };
+}
+
+void test("merge reads the ledger first on a standalone host and an admitted member", bounds, async context => {
+  for (const hosted of [true, false]) {
+    const { run } = await fixture(context, hosted);
+    const result = await run(verdict, { method: "rebase" });
+    assert.deepEqual(result.calls, ["ledger", "GET", "PUT"]);
+    assert.equal(result.code, 0);
+    assert.deepEqual(result.result, { outcome: "merged", sha, message: "Merged", reasons: [], stops: "on" });
+  }
+});
+
+void test("merge enforces stops and reports effective watch reasons across rule versions", bounds, async context => {
+  const { run } = await fixture(context);
+  const stopped = await run({ ...verdict, mayMerge: { ...waiting } });
+  assert.equal(stopped.code, 1);
+  assert.deepEqual(stopped.calls, ["ledger"]);
+  assert.deepEqual(stopped.result.reasons, [reason]);
+  const watch: MergeCheckAnswer = { ...verdict, stops: "off", mayMerge: { ...waiting } };
+  const watched = await run(watch, { plain: true });
+  assert.equal(watched.code, 0);
+  assert.match(watched.out.join("\n"), /Would have stopped[\s\S]*future-reason[\s\S]*A future condition/u);
+  assert.doesNotMatch(watched.out.join("\n"), /Lifted condition/u);
+  for (const designDecision of ["blocking", "not-read"] as const) {
+    const refused = await run({ ...watch, designDecision });
+    assert.equal(refused.code, 1);
+    assert.deepEqual(refused.calls, ["ledger"]);
+  }
+});
+
+void test("merge refuses invalid or missing ledger evidence before calling gh", bounds, async context => {
+  const { run, close } = await fixture(context);
+  for (const answer of [{ kind: "not-read", reason: "Unavailable" }, { kind: "repository-not-connected" },
+    { ...verdict, headSha: sha }, { ...verdict, stops: "not-read" }] satisfies MergeCheckAnswer[]) {
+    const result = await run(answer);
+    assert.equal(result.code, 1);
+    assert.equal(result.result.message, "Ledger can't be read, merges wait");
+    assert.deepEqual(result.calls, ["ledger"]);
+  }
+  await close();
+  const down = await run(verdict);
+  assert.equal(down.code, 1);
+  assert.equal(down.result.message, "Ledger can't be read, merges wait");
+  assert.deepEqual(down.calls, []);
+});
+
+void test("merge refuses a changed or expired pull request before PUT", bounds, async context => {
+  const { run } = await fixture(context);
+  for (const body of [{ ...matching, head: { sha } }, { ...matching, state: "closed" },
+    { ...matching, base: { ...matching.base, ref: "other" } }, { ...matching, base: { ...matching.base, repo: { id: 655 } } }]) {
+    const result = await run(verdict, { get: http(200, body) });
+    assert.equal(result.code, 1);
+    assert.deepEqual(result.calls, ["ledger", "GET"]);
+  }
+  const expired = await run(verdict, { age: 30_000 });
+  assert.equal(expired.code, 1);
+  assert.deepEqual(expired.calls, ["ledger", "GET"]);
+});
+
+void test("merge separates definite refusals from unread or uncertain GitHub outcomes", bounds, async context => {
+  const { run } = await fixture(context);
+  for (const status of [405, 409, 422]) {
+    const result = await run(verdict, { put: http(status, {}) });
+    assert.equal(result.code, 1);
+    assert.deepEqual(result.result, { outcome: "refused", sha: null, message: `GitHub refused the merge (HTTP ${status})`, reasons: [], stops: "on" });
+  }
+  const failedGet = await run(verdict, { get: http(503, {}) });
+  assert.equal(failedGet.code, 2);
+  assert.deepEqual(failedGet.calls, ["ledger", "GET"]);
+  for (const put of [new Error("timeout"), http(503, {}), http(200, { merged: true }), http(200, { merged: false, sha }),
+    { code: 0, stdout: "HTTP/2.0 200 OK\n\ninvalid" }]) {
+    const result = await run(verdict, { put });
+    assert.equal(result.code, 2);
+    assert.equal(result.result.outcome, "unknown");
+    assert.deepEqual(Object.keys(result.result).sort(), ["message", "outcome", "reasons", "sha", "stops"]);
+  }
+});
+
+void test("merge rejects invalid operands and options before any connection", bounds, async context => {
+  const { run } = await fixture(context);
+  for (const args of [["merge"], ["merge", "acme/app", "0", head], ["merge", "acme/app", "1e2", head],
+    ["merge", "https://github.com/acme/app", "42", head], ["merge", "acme/app", "42", head.toUpperCase()],
+    ["merge", "acme/app", "42", head, "--method", "unknown"], ["merge", "acme/app", "42", head, "--delete-branch"]]) {
+    const result = await run(verdict, { args });
+    assert.equal(result.code, 64);
+    assert.deepEqual(result.calls, []);
+  }
+});

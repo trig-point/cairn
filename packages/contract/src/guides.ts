@@ -92,7 +92,6 @@ build anything. Write the yes into the file. After a change, take the yes out, s
 `;
 
 const REVIEW_GUIDE = `# Review a change
-
 If another agent gave you this work, or the project has its own way to review, use that instead.
 A review reads commits only. Never commit, stash or move the person's work for it: ask them first.
 
@@ -125,6 +124,7 @@ A review reads commits only. Never commit, stash or move the person's work for i
    A HOLD counts until you decline it. If none of its findings is right, add "declinedHolds": [{"reviewer": "<seatId>", "reason": "<why>"}].
 6. Run: cairn review-panel record <ID> --file "<path>". It returns the count and what is still open.
 7. Tell the person the count and which commit it is for: a later commit is not reviewed. Remove the folder you made.
+When a merge is authorized, use \`cairn pull-request merge <repository> <number> <head-sha>\` to check the ledger for that commit. If it exits 2, read the pull request before retrying.
 
 ## Repair only a change you wrote yourself in this session, or one you were asked to repair
 Asked only to review: tell the person the findings too, then stop. Edit nothing and push nothing.
@@ -169,7 +169,7 @@ At a permission question the person answers in Cairn; tell them which agent wait
 ## Review, merge and stop
 1. Read the \`review\` guide (\`cairn guide review\`) and review the pull request, then check \`gh pr diff <number>\` and \`gh pr checks <number>\` at the current head.
 2. Pending isn't green; "no checks reported" isn't red. Send red checks or open findings back to the same agent.
-3. Merge with \`gh pr merge <number> --squash\` (or another method) only when the person allowed merging.
+3. When the person allowed merging, run \`cairn pull-request merge <repository> <number> <head-sha>\`. It checks the ledger and defaults to squash. If it exits 2, read the pull request before retrying.
 4. The change counts once it is on the repository's default branch at GitHub. Then run \`cairn lane stop <name>\`.
 `;
 

@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { delimiter, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Writable } from "node:stream";
+import { GITHUB_MERGE_DEADLINE_ENV, GITHUB_MERGE_EXPIRED_EXIT } from "@cairn/contract";
 import { GITHUB_HOST } from "@cairn/contract/config";
 import type { GitHubTokenResult } from "@cairn/contract/fleet";
 import { inheritedModuleCachePath } from "@cairn/host-service/windows-child-environment";
@@ -32,7 +33,8 @@ const NO_REPOSITORY = "No GitHub repository here. Run gh in a checkout, set CAIR
   + "or add -R <owner>/<name> where the command takes it.";
 const AUTH_STATUS = "Check GitHub access with: gh repo view <owner>/<name>";
 const PUBLIC_REPOSITORY_HINT = " To read a public repository, set CAIRN_GITHUB_REPO to one of your own.";
-type TokenReadClock = Readonly<{ signal(milliseconds: number): AbortSignal; now(): number; every(callback: () => void, milliseconds: number): () => void }>;
+type TokenReadClock = Readonly<{ signal(milliseconds: number): AbortSignal; now(): number; monotonicNow?: () => bigint;
+  every(callback: () => void, milliseconds: number): () => void }>;
 const tokenReadClock: TokenReadClock = { signal: milliseconds => AbortSignal.timeout(milliseconds), now: () => performance.now(),
   every: (callback, milliseconds) => { const timer = setInterval(callback, milliseconds).unref(); return () => clearInterval(timer); } };
 
@@ -174,7 +176,18 @@ export async function runGitHubCli(args: readonly string[], options: CommandOpti
       await mkdir(config);
       const commandsEnvironment = await prepareChildCommands(bin, options);
       const disabled = options.windows === undefined ? "/usr/bin/false" : "false.exe";
-      const token = await readToken(owner, options, output.stderr, clock, recorded === undefined ? PUBLIC_REPOSITORY_HINT : "");
+      const deadline = environment[GITHUB_MERGE_DEADLINE_ENV];
+      const expired = () => deadline !== undefined &&
+        (!/^\d+$/u.test(deadline) || (clock.monotonicNow ?? process.hrtime.bigint)() >= BigInt(deadline));
+      if (expired()) return GITHUB_MERGE_EXPIRED_EXIT;
+      let token: string;
+      try {
+        token = await readToken(owner, options, output.stderr, clock, recorded === undefined ? PUBLIC_REPOSITORY_HINT : "");
+      } catch (error) {
+        if (expired()) return GITHUB_MERGE_EXPIRED_EXIT;
+        throw error;
+      }
+      if (expired()) return GITHUB_MERGE_EXPIRED_EXIT;
       const child = spawn(options.executable, [command, ...checkedArguments], { env: {
         HOME: home, GH_CONFIG_DIR: config, ...commandsEnvironment,
         ...(options.windows === undefined ? {} : windowsGitHubCliVariables(home, environment)),

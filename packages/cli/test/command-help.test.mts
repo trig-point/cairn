@@ -40,6 +40,7 @@ const DISPATCHERS: Readonly<Record<string, readonly Place[]>> = {
   "knowledge": [["knowledge-command.ts", compared(String.raw`positionals\[0\]`)]],
   "tracked-work": [["tracked-work-command.ts", compared("subcommand")], ["tracked-work-items.ts", compared("verb"), "runTrackedWorkItems"], ["tracked-work-items.ts", compared("verb"), "parseTrackedWorkItemsCommand"]],
   "keel": [["keel-command.ts", compared(String.raw`args\[0\]`)]],
+  "pull-request": [["pull-request-merge.ts", compared(String.raw`args\[0\]`), "runPullRequestCommand"]],
   "architecture": [["architecture-command.ts", compared("action")]],
   "corpus": [["corpus-init.ts", compared(String.raw`argumentsList\[0\]`)], ["cli-main.ts", compared("command"), "runCorpus"]],
   "backup": [["backup/commands.ts", cases, "runBackupCommand"]],
