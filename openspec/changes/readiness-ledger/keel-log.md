@@ -93,6 +93,9 @@
 - 2026-12-30 | 9.2 | dependency | split | Day-one start refusal waits on local lifts and notices in 9.8 (CAI-7999).
 - 2026-12-30 | 12.1 | added | operator | Operator design decisions add a first-class inconclusive ledger state, explicit scope and assumptions records, and sealed verification packets (CAI-8006).
 - 2026-12-30 | 12.2 | added | operator | Operator design decision keeps Readiness Ledger checks, verification packets, and workflow adapters strictly language-agnostic across stacks (CAI-8008).
+- 2026-12-31 | 12.3 | added | operator | Operator design decision extends second-party proof receipts beyond approach panels to every mandatory orchestration duty (CAI-8045 SPIKE).
+- 2026-12-31 | 12.4 | added | operator | Operator design decision requires host-recorded repo-recon receipts on approach panels verified in Readiness Ledger (CAI-8046).
+- 2026-12-31 | 12.5 | added | operator | Operator design decision requires verified research-fanout build-vs-buy receipts or explicit internal-only exemption on approach panels (CAI-8047).
 
 Requirement, 2026-12-28, task 3.5 (CAI-7669): a named wait also stands at the start of a ticket's description, and a repair is one on a held ticket in work.
 Requirement, 2026-12-29, task 3.6 (CAI-7887): earlier work also counts when a resumed conversation worked on the ticket before in any open status, and unreadable or unresolvable lifts on a held ticket read not-read.
