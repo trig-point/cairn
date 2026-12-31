@@ -1811,8 +1811,15 @@ export const trackedWorkPullRequestResultSchema = zod.object({
         "factsAt": zod.string().min(1),
         "watchingOnly": zod.literal(true),
         "note": zod.string().min(1),
+        "reviewNeed": zod.object({
+          "status": zod.enum(["answered", "calculating", "could-not-decide"]),
+          "required": zod.enum(["none", "quick", "full"]),
+          "reasons": zod.array(zod.string().min(1)),
+          "achieved": zod.enum(["neither", "quick", "full"]).optional(),
+          "creditedBasis": zod.string().min(1).optional(),
+        }).strip().optional(),
         "reasons": zod.array(zod.object({
-          "kind": zod.enum(["conflict", "mergeable-unknown", "required-checks-not-read", "checks-not-read", "in-merge-queue", "required-check", "review", "serious-findings", "repair-check", "readiness"]),
+          "kind": zod.enum(["conflict", "mergeable-unknown", "required-checks-not-read", "checks-not-read", "in-merge-queue", "required-check", "review", "serious-findings", "repair-check", "review-size", "readiness"]),
           "missing": zod.string().min(1),
           "owner": zod.enum(["pull-request-agent", "orchestrator", "github-ci"]),
           "check": zod.object({
@@ -1825,6 +1832,16 @@ export const trackedWorkPullRequestResultSchema = zod.object({
           }).strip().optional(),
           "reviewState": zod.enum(["held", "findings-not-recorded", "not-recorded", "no-result", "not-read"]).optional(),
           "reviewed": zod.string().min(1).optional(),
+          "shortfall": zod.object({
+            "repository": zod.string().min(1),
+            "pr": zod.number().int().min(1),
+            "head": zod.string().min(1),
+            "targetBranch": zod.string().min(1),
+            "mergeBase": zod.string().min(1),
+            "required": zod.enum(["none", "quick", "full"]),
+            "achieved": zod.enum(["neither", "quick", "full"]).nullable(),
+            "deficits": zod.array(zod.string().min(1)),
+          }).strip().optional(),
           "findings": zod.array(zod.object({
             "commit": zod.string().min(1),
             "round": zod.string().min(1),
@@ -2078,8 +2095,15 @@ export const trackedWorkPullRequestResultSchema = zod.object({
       "factsAt": zod.string().min(1),
       "watchingOnly": zod.literal(true),
       "note": zod.string().min(1),
+      "reviewNeed": zod.object({
+        "status": zod.enum(["answered", "calculating", "could-not-decide"]),
+        "required": zod.enum(["none", "quick", "full"]),
+        "reasons": zod.array(zod.string().min(1)),
+        "achieved": zod.enum(["neither", "quick", "full"]).optional(),
+        "creditedBasis": zod.string().min(1).optional(),
+      }).strip().optional(),
       "reasons": zod.array(zod.object({
-        "kind": zod.enum(["conflict", "mergeable-unknown", "required-checks-not-read", "checks-not-read", "in-merge-queue", "required-check", "review", "serious-findings", "repair-check", "readiness"]),
+        "kind": zod.enum(["conflict", "mergeable-unknown", "required-checks-not-read", "checks-not-read", "in-merge-queue", "required-check", "review", "serious-findings", "repair-check", "review-size", "readiness"]),
         "missing": zod.string().min(1),
         "owner": zod.enum(["pull-request-agent", "orchestrator", "github-ci"]),
         "check": zod.object({
@@ -2092,6 +2116,16 @@ export const trackedWorkPullRequestResultSchema = zod.object({
         }).strip().optional(),
         "reviewState": zod.enum(["held", "findings-not-recorded", "not-recorded", "no-result", "not-read"]).optional(),
         "reviewed": zod.string().min(1).optional(),
+        "shortfall": zod.object({
+          "repository": zod.string().min(1),
+          "pr": zod.number().int().min(1),
+          "head": zod.string().min(1),
+          "targetBranch": zod.string().min(1),
+          "mergeBase": zod.string().min(1),
+          "required": zod.enum(["none", "quick", "full"]),
+          "achieved": zod.enum(["neither", "quick", "full"]).nullable(),
+          "deficits": zod.array(zod.string().min(1)),
+        }).strip().optional(),
         "findings": zod.array(zod.object({
           "commit": zod.string().min(1),
           "round": zod.string().min(1),

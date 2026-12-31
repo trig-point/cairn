@@ -49,7 +49,7 @@ import { LiftedStopStore } from "./lifted-stops.ts";
 import { KeptReads } from "./operator-lookup.ts";
 import { createReadPullNow } from "./tracked-work-read-pull.ts";
 import { createMoveRecordRoute, moveQuestionPending } from "./move-record-route.ts";
-import { memberReviewRoundPort, ReviewLookupUnavailable } from "./operator-review-round.ts";
+import { memberReviewRoundPort, ReviewLookupUnavailable, selectReviewMembers } from "./operator-review-round.ts";
 import { createRulingWorkClosed, operatorRulingDisposition } from "./operator-rulings-handler.ts";
 import { ResetNews, type ResetAccountSample } from "./reset-news.ts";
 import { directorInboxDisposition } from "./director-inbox.ts";
@@ -2297,12 +2297,23 @@ async function composeStartedSidecar(
     return member === undefined ? null : { owner: askOwner(member)!, generation: member.credentialGeneration };
   };
   const currentAskOwner = (nodeId: string) => currentReviewAdmission(nodeId)?.owner;
+  const readReviewHistory = hostReviewReadFor(uplink, config, hostNodeId);
+  const reviewMembers = (postingMember: { nodeId: string; owner: string }) => selectReviewMembers(postingMember, {
+    hasConnection: nodeId => uplink?.controlProtocolFor(nodeId) !== undefined,
+    offeredCapabilitiesFor: nodeId => uplink?.offeredCapabilitiesFor(nodeId) ?? [],
+    admittedMembers: () => admissionGate.availability() === "available"
+      ? machineRegistry.snapshot.admitted.map(candidate => ({ nodeId: candidate.nodeId, owner: askOwner(candidate)! }))
+      : undefined,
+    hostStoreConfigured: readReviewHistory !== undefined,
+    preferredNodeId: config.reviewHistory?.dataHostNodeId,
+  });
   const trackedStore: { current?: () => TrackedWorkStore | undefined } = {};
   const asks = operatorAskDisposition(asksPath, { origin: pageOrigin, hostNodeId }, configuredUplink !== undefined,
     askAnswerDelivery(consumer, leases, inputHandler, currentAskOwner,
       diagnostics, () => asks.readDirectedCrews()),
     memberReviewRoundPort(machineAuthority, currentReviewAdmission, uplink?.reviewRoundCheckpoint.bind(uplink),
-      REVIEW_ROUND_DEADLINE_MS, error => diagnostics(error instanceof ReviewLookupUnavailable ? error.message : "Review receipt delivery failed")),
+      REVIEW_ROUND_DEADLINE_MS, error => diagnostics(error instanceof ReviewLookupUnavailable ? error.message : "Review receipt delivery failed"),
+      { readHostReview: readReviewHistory, reviewMembers }),
     nodeId => nodeId === hostNodeId || machineRegistry.snapshot.admitted.some(member => member.nodeId === nodeId), `${statePath}.operator-ask-output`,
     { configured: config.sidecar.directorCopyCrews, holders: crewHolders(consumer),
       knownRepositories: ticked => knownCrewRepositories(ticked, consumer, trackedStore.current?.(), error => diagnostics(error)),
@@ -2426,7 +2437,6 @@ async function composeStartedSidecar(
   const readLanes = fleetReader(consumer, fleetStampSources, machineNameFor);
   const readBoardLanes = fleetReader(consumer, fleetStampSources, machineNameFor, { screenOnly: true });
   const recordKeelSource = (repository: string) => repositories?.record(repository, new Date().toISOString());
-  const readReviewHistory = hostReviewReadFor(uplink, config, hostNodeId);
   const buildTokens = buildTokenSourcesFor(uplink, machineAuthority, sessionTickets);
   const waitingPullRequests = new WaitingPullRequests();
   const boardAgents: { current?: PullRequestAgents | undefined } = {};

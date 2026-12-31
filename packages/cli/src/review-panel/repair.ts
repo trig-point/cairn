@@ -12,7 +12,7 @@ import { askReviewStore, ReviewStoreRefusal } from "../review-request.ts";
 import { approachGates, removeView } from "./approach.ts";
 import { reviewGit, runPanel, type ReviewExecution } from "./command.ts";
 import { requestIdOption } from "./options.ts";
-import { readRepairDifference, type OlderCommitDifference, type RepairDifference } from "./repair-difference.ts";
+import { readRepairDifference, readRepairHead, type OlderCommitDifference, type RepairDifference } from "./repair-difference.ts";
 import { remoteOf } from "./repository-of.ts";
 import { roundStop, roundStopReason } from "./round-stop.ts";
 import { readSeatLogin, repairSeats, runReviewSeat, seatNotSetUp, type SeatLogin } from "@cairn/connector/review-seat-login";
@@ -220,11 +220,12 @@ async function askSeat(seat: ApproachSeat, { requestId, repo }: Options, prompt:
 }
 
 /** Reads the difference and asks the models in order. Only one that gave no answer at all lets the next one try. */
-async function checkRepair(options: Options, remote: string, ready: RepairReady, login: SeatLogin, round: Round, drained: () => boolean): Promise<Outcome> {
+async function checkRepair(options: Options, remote: string, ready: RepairReady, headDiff: NonNullable<RepairRecord["headDiff"]>,
+  login: SeatLogin, round: Round, drained: () => boolean): Promise<Outcome> {
   const { repo, head, pr, repository, targetBranch, authors, moved, requestId } = options;
   const { admission, signal, deadline, unverifiedDrain, refused, step } = round;
   step("reading the pull request from GitHub");
-  const difference = await readRepairDifference(() => reviewGit(repo), repo, remote, pr, head, ready);
+  const difference = await readRepairDifference(() => reviewGit(repo), repo, remote, pr, head, ready, headDiff);
   const prompt = repairPrompt(options, ready, difference);
   const size = Buffer.byteLength(prompt);
   if (size > approachBriefLimit) return notChecked(`too large: ${size} bytes, at most ${approachBriefLimit}`);
@@ -244,7 +245,8 @@ async function checkRepair(options: Options, remote: string, ready: RepairReady,
       if (answer.exitCode === 0 && answer.text !== undefined && line !== undefined) {
         const { result } = repairClosing(answer.text)!;
         return { result, line, model: answer.observedModel ?? seat.model, text: answer.text, record: { repository, pr, head, targetBranch, authors: [...authors], moved: [...moved],
-          reviewed: ready.reviewed, reviewDigest: ready.reviewDigest, askedModel: seat.model, ...(answer.observedModel !== undefined && { observedModel: answer.observedModel }), text: answer.text } };
+          reviewed: ready.reviewed, reviewDigest: ready.reviewDigest, basisMergeBase: ready.mergeBase, headDiff,
+          askedModel: seat.model, ...(answer.observedModel !== undefined && { observedModel: answer.observedModel }), text: answer.text } };
       }
       if (answer.text !== undefined) return notChecked(`${seat.model} answered without exactly one valid closing line: ${answer.text.trim().split("\n").at(-1)!.slice(0, 200)}`);
       silent.push(`${seat.model}: ${answer.reason ?? "no answer"}`);
@@ -264,7 +266,7 @@ async function storeRepair(result: ReviewRequestResult, ask: RepairAsk): Promise
   if (outcome.record === undefined) return result;
   const { observedModel, moved, ...answered } = outcome.record;
   const { repository, pr, head, targetBranch, reviewDigest } = answered;
-  const operationId = `repair-${createHash("sha256").update(JSON.stringify([repository, pr, head, targetBranch, reviewDigest])).digest("hex")}`;
+  const operationId = `repair-${createHash("sha256").update(JSON.stringify([repository, pr, head, targetBranch, reviewDigest, answered.headDiff])).digest("hex")}`;
   try {
     const { receipt } = await ask({ name: "review_repair_record", operationId,
       arguments: { ...answered, moved: jsonMoved(moved), ...(observedModel !== undefined && { observedModel }) } }) as { receipt?: RepairReceipt };
@@ -291,12 +293,14 @@ async function runRepair(options: Options, output: (text: string) => void, { ope
   const remote = await remoteOf(reviewGit(repo), repository);
   const login = readSeatLogin(repairSeats);
   const startable = repairSeats.filter(seat => seat.kind !== "muse" && seat.kind !== "gateway" && seatNotSetUp({ kind: seat.kind }, login) === undefined).map(seat => seat.model);
-  const answer = await ask({ name: "review_repair_start", arguments: { repository, pr, head, targetBranch, authors: [...authors], moved: jsonMoved(moved), startable } }) as RepairAnswer | RepairReady;
+  const { mergeBase, files } = await readRepairHead(() => reviewGit(repo), repo, remote, pr, targetBranch, head);
+  const headDiff = { mergeBase, files };
+  const answer = await ask({ name: "review_repair_start", arguments: { repository, pr, head, targetBranch, headDiff, authors: [...authors], moved: jsonMoved(moved), startable } }) as RepairAnswer | RepairReady;
   if (answer.result !== "ready") {
     output(JSON.stringify(answer));
     return EXIT[answer.result];
   }
-  const fingerprint = createHash("sha256").update(JSON.stringify(["review-repair-v1", repo, repository, pr, head, targetBranch, authors, moved, answer.reviewDigest])).digest("hex");
+  const fingerprint = createHash("sha256").update(JSON.stringify(["review-repair-v1", repo, repository, pr, head, targetBranch, authors, moved, answer.reviewDigest, headDiff])).digest("hex");
   return runPanel({ mode: "repair", requestId, timeoutMs: apiStageBudgetMs, start: {
     key: "review-repair-v1", fingerprint: () => fingerprint, storeFirst: result => storeRepair(result, ask),
     run: async (admission, abort, budget, noteUnverified, deadline) => {
@@ -309,7 +313,7 @@ async function runRepair(options: Options, output: (text: string) => void, { ope
       };
       const refused = (seat: string, error: unknown) => abort.abort(roundStop("Launch refused", { seat, error, refused: true }));
       const round = { admission, signal: AbortSignal.any([budget, abort.signal]), deadline, unverifiedDrain, refused, step: progress.step };
-      try { return { result: resultOf(await checkRepair(options, remote, answer, login, round, () => drained)) }; }
+      try { return { result: resultOf(await checkRepair(options, remote, answer, headDiff, login, round, () => drained)) }; }
       catch (error) { return { result: resultOf(notChecked(messageOf(error))) }; }
       finally { progress.stop(); }
     },

@@ -1,5 +1,5 @@
 import { currentEnvelopeVersion } from "@cairn/contract/review-panel";
-import type { NoPanelRecord, PanelRunWrite, RiskReadReply } from "@cairn/contract/review-history-tools";
+import { requiredReviewLevel, type NoPanelRecord, type PanelRunWrite, type RiskReadReply } from "@cairn/contract/review-history-tools";
 import type { ReviewPanelSeat } from "@cairn/critic-harness";
 
 /** What the risk answer said. "none" for code stays "none" here, although the quick panel runs for it. */
@@ -21,13 +21,15 @@ export function decidePanel(answer: RiskReadReply, mergeBase: string, resolveSea
   const { state, level, reasons, scoreVersion, rulesVersion, quickSeats } = answer;
   if (state !== "answered" || !level || !reasons || scoreVersion === undefined || rulesVersion === undefined) return fullPanel("the host could not decide");
   const said = { level, reasons, scoreVersion, rulesVersion };
-  if (level === "full") return fullPanel("the risk level is full", said);
+  if (level === "full") return fullPanel(requiredReviewLevel(said).reason, said);
   if (answer.pr == null) return fullPanel("no pull request is known for the commit", said);
   if (answer.fromHead) return fullPanel("the risk level was read at another commit", said);
   if (answer.mergeBase !== mergeBase) return fullPanel("the risk level was read against another merge base", said);
-  if (level === "none" && reasons.includes("harmless-text")) return { panel: "none", why: "only text changed", said };
+  const { required, reason } = requiredReviewLevel(said);
+  if (required === "full") return fullPanel(reason, said);
+  if (required === "none") return { panel: "none", why: reason, said };
   if (!quickSeats) return fullPanel("the host named no quick reviewers", said);
   const seats = resolveSeats(quickSeats);
   if (typeof seats === "string") return fullPanel(seats, said);
-  return { panel: "quick", why: level === "none" ? "the risk level is none, and code still gets the quick panel" : "the risk level is quick", seats, said };
+  return { panel: "quick", why: reason, seats, said };
 }

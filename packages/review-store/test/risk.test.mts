@@ -272,6 +272,26 @@ void test("a list that changes while it is read is missing", async () => {
   assert.deepEqual(reading, { read: false, missing: "changed" });
 });
 
+void test("a pinned risk read refuses a base tip move during file pagination", async () => {
+  const baseCommit = "d".repeat(40);
+  const pinned = { ...target, baseCommit, mergeBase: other };
+  const answer = async (route: string): Promise<unknown> => {
+    if (route.includes("/compare/")) return comparison(many(300));
+    if (route === pull) return { ...metadata(1), number: target.pr, base: { sha: baseCommit, ref: "main" } };
+    if (route === page(1)) return [file("src/a.ts")];
+    return request({})(route);
+  };
+  const good = await readPullFiles(pinned, answer);
+  assert.equal(good.read && good.mergeBaseSha, other);
+  let paged = false;
+  const moved = await readPullFiles(pinned, async (route) => {
+    if (route === page(1)) paged = true;
+    if (route === pull && paged) return { ...metadata(1), number: target.pr };
+    return answer(route);
+  });
+  assert.deepEqual(moved, { read: false, missing: "changed" });
+});
+
 void test("a commit that is no longer the head is read by comparing it", async () => {
   assert.equal(await missing({ [compared]: comparison([file("src/a.ts")], "diverged") }), "read");
 });

@@ -469,12 +469,14 @@ async function pickPanel(options: PanelOptions, commits: Commits, { billing, rou
     if (!checkout.treeClean || checkout.headSha !== head) return { ...fullPanel("the checkout is not a clean copy of the commit"), recordRisk: true };
     const repository = await repositoryOf(git, options.baseRemote);
     const mergeBase = await singleMergeBase(git, base, head);
-    const answer = await readRiskAnswer({ repo: repository, commit: head, base: options.targetBranch, baseCommit: base }, signal, execution.askRisk, execution.riskLimit);
+    const scope = options.pr === undefined ? undefined : { pr: options.pr, mergeBase };
+    const answer = await readRiskAnswer({ repo: repository, commit: head, base: options.targetBranch, baseCommit: base, ...scope }, signal, execution.askRisk, execution.riskLimit);
+    if (scope !== undefined && answer.state !== "calculating" && answer.pr !== scope.pr) return fullPanel("the risk level was read for another pull request");
     const picked = decidePanel(answer, mergeBase, ids => availableQuickSeats(ids, options, billing, routes, config));
     if (picked.panel === "full") return picked;
     if (picked.panel === "quick") return await stillClean(options, head) ? picked : fullPanel("the checkout changed while asking for risk", picked.said);
     const { scoreVersion, rulesVersion } = picked.said;
-    return { ...picked, change: { runId: options.requestId, repository, commit: head, targetBranch: options.targetBranch, mergeBase, scoreVersion, rulesVersion } };
+    return { ...picked, change: { runId: options.requestId, repository, commit: head, targetBranch: options.targetBranch, mergeBase, scoreVersion, rulesVersion, ...scope } };
   } catch (error) {
     signal.throwIfAborted();
     if (error instanceof ReviewCheckoutChanged) throw error;

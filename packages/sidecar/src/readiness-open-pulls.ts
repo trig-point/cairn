@@ -2,7 +2,8 @@
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { normalizeRepositoryKey, pullRequestReasonText, READINESS_CHECK_NAMES, type MayMergeAnswer, type OpenPullRequests } from "@cairn/contract";
-import { MAX_REVIEWS_PULL_REQUESTS, type MergeReview } from "@cairn/contract/review-history-tools";
+import { MAX_REVIEW_HISTORY_FRAME_BYTES } from "@cairn/contract/fleet";
+import { MAX_REVIEWS_PULL_REQUESTS, type MergeReview, type MergeReviewsInput } from "@cairn/contract/review-history-tools";
 import { readMergeReviews, readReviewedRepositories, type HostReviewRead } from "./host-review-reads.ts";
 import type { LeaseCancel, LeaseScheduler } from "./lease/index.ts";
 import { readinessWait } from "./may-merge.ts";
@@ -16,9 +17,9 @@ import type {
   ReadinessOpenPullsStore,
   StoredOpenPull,
 } from "./readiness-open-pulls-store.ts";
-import { record, type GitHubMergeReader } from "./tracked-work-github.ts";
+import { record, REVISION, type GitHubMergeReader } from "./tracked-work-github.ts";
 import { PR_STATUS_INTERVAL_MS, REQUIRED_CHECKS_INTERVAL_MS } from "./tracked-work-limits.ts";
-import { BACKGROUND_PULL_DISPLACED, type ReadPullNow } from "./tracked-work-read-pull.ts";
+import { BACKGROUND_PULL_DISPLACED, pullDiff, type ReadPullNow } from "./tracked-work-read-pull.ts";
 import { readRequiredBranch } from "./tracked-work-required-checks.ts";
 import type { BranchChecks } from "./tracked-work-store.ts";
 
@@ -26,6 +27,8 @@ const MERGE_QUEUE_BUNDLE_PREFIX = "mergify/merge-queue/";
 const MAX_INLINE_CHECKS = 100;
 const MAX_PULL_PAGES = 20;
 const REPOSITORIES_PER_OWNER = 6;
+const COMPARES_PER_BATCH = 4;
+const MAX_REVIEWS_REQUEST_BYTES = MAX_REVIEW_HISTORY_FRAME_BYTES / 4;
 
 const OPEN_PULLS_QUERY = `query ReadinessOpenPulls($owner: String!, $name: String!, $after: String) {
   rateLimit { cost limit remaining resetAt }
@@ -39,6 +42,7 @@ const OPEN_PULLS_QUERY = `query ReadinessOpenPulls($owner: String!, $name: Strin
         headRefName
         headRefOid
         baseRefName
+        baseRefOid
         mergeable
         commits(last: 1) {
           nodes {
@@ -67,6 +71,7 @@ export type ReadOpenPull = Readonly<{
   branch: string;
   head: string;
   base: string;
+  baseTip?: string;
   conflict: ReadOpenPullConflict;
   checks: readonly OpenPullCheck[];
   checksComplete: boolean;
@@ -159,6 +164,7 @@ export function compareOpenPull(
   const changed = stored === undefined
     || stored.head !== read.head
     || stored.base !== read.base
+    || stored.baseTip !== read.baseTip
     || stored.conflict !== conflict
     || stored.checksComplete !== read.checksComplete
     || countsChanged
@@ -171,6 +177,7 @@ export function compareOpenPull(
       branch: read.branch,
       head: read.head,
       base: read.base,
+      ...(read.baseTip && { baseTip: read.baseTip }),
       conflict,
       checks,
       checksComplete: read.checksComplete,
@@ -274,6 +281,7 @@ function parsePullNode(
       branch: headRefName,
       head: headRefOid,
       base: baseRefName,
+      ...(typeof pull.baseRefOid === "string" && REVISION.test(pull.baseRefOid) && { baseTip: pull.baseRefOid }),
       conflict,
       checks: parsedChecks.checks,
       checksComplete: parsedChecks.checksComplete,
@@ -391,6 +399,38 @@ type OpenPullsLoopOptions = Readonly<{
 
 type BranchReading = { value: BranchChecks; readAt: string };
 type PullInput = { pull: StoredOpenPull; review: { value: MergeReview; readAt: string }; required: BranchReading; ownApp: number | null };
+type PullDiff = NonNullable<Awaited<ReturnType<typeof pullDiff>>>;
+type ReviewRequest = { pull: StoredOpenPull; request: MergeReviewsInput["pullRequests"][number] };
+const diffKey = ({ repository, number, head, base, baseTip }: StoredOpenPull) => JSON.stringify([repository, number, head, base, baseTip]);
+const reviewFingerprint = (review: MergeReview) =>
+  createHash("sha256").update(JSON.stringify({ ...review, baseTip: undefined, headFiles: undefined })).digest("hex");
+
+function* reviewBatches(pulls: readonly StoredOpenPull[], diffs: ReadonlyMap<string, PullDiff>): Generator<ReviewRequest[]> {
+  const envelopeBytes = Buffer.byteLength(JSON.stringify({ pullRequests: [] }));
+  let chunk: ReviewRequest[] = [];
+  let bytes = envelopeBytes;
+  for (const pull of pulls) {
+    const { repository, number, head, base, baseTip } = pull;
+    const diff = diffs.get(diffKey(pull));
+    if (baseTip !== undefined && diff === undefined) continue;
+    const address = { repository, number, head, targetBranch: base, ...(baseTip && { baseTip }) };
+    let request = { ...address, ...diff };
+    let size = Buffer.byteLength(JSON.stringify(request));
+    if (size + envelopeBytes > MAX_REVIEWS_REQUEST_BYTES) {
+      request = { ...address, ...(diff && { mergeBase: diff.mergeBase }) };
+      size = Buffer.byteLength(JSON.stringify(request));
+    }
+    const separator = chunk.length === 0 ? 0 : 1;
+    if (chunk.length >= MAX_REVIEWS_PULL_REQUESTS || bytes + size + separator > MAX_REVIEWS_REQUEST_BYTES) {
+      yield chunk;
+      chunk = [];
+      bytes = envelopeBytes;
+    }
+    bytes += size + (chunk.length === 0 ? 0 : 1);
+    chunk.push({ pull, request });
+  }
+  if (chunk.length > 0) yield chunk;
+}
 
 function retryAnswer({ reasons }: MayMergeAnswer, review: MergeReview): boolean {
   if (review.headCount.result === "not-read" || review.repair.result === "not-read") return true;
@@ -419,6 +459,8 @@ export class ReadinessOpenPullsLoop {
   readonly #mismatched = new Set<string>();
   readonly #rules = new Map<string, BranchReading>();
   #inputs: PullInput[] = [];
+  readonly #diffs = new Map<string, PullDiff>();
+  #compareOffset = 0;
 
   public constructor(options: OpenPullsLoopOptions) {
     this.#options = options;
@@ -502,6 +544,7 @@ export class ReadinessOpenPullsLoop {
     const stored = this.#options.store.list();
     if (stored === undefined || reviews === undefined || signal.aborted) return;
     const pulls = stored.filter(({ repository, bundle }) => covered.has(repository) && !this.#mismatched.has(repository) && !bundle);
+    await this.#comparePulls(readiness.github, pulls, signal);
     const prepared: Promise<PullInput[]>[] = [];
     for (const group of Map.groupBy(pulls, (pull) => pull.repository).values()) {
       if (signal.aborted) break;
@@ -545,18 +588,43 @@ export class ReadinessOpenPullsLoop {
     }
   }
 
+  async #comparePulls(github: Pick<GitHubMergeReader, "freshSource">, pulls: readonly StoredOpenPull[], signal: AbortSignal): Promise<void> {
+    const active = new Set(pulls.map(diffKey));
+    for (const key of this.#diffs.keys()) {
+      if (!active.has(key)) this.#diffs.delete(key);
+    }
+    const candidates = pulls.filter((pull) => pull.baseTip !== undefined && !this.#diffs.has(diffKey(pull)));
+    if (candidates.length === 0) return;
+    const offset = this.#compareOffset % candidates.length;
+    const ordered = [...candidates.slice(offset), ...candidates.slice(0, offset)];
+    const budget = Math.min(PR_STATUS_INTERVAL_MS / 4, Math.max(1_000, this.#options.intervalMs ?? PR_STATUS_INTERVAL_MS));
+    const compareSignal = AbortSignal.any([signal, AbortSignal.timeout(budget)]);
+    for (let start = 0; start < ordered.length && !compareSignal.aborted; start += COMPARES_PER_BATCH) {
+      const batch = ordered.slice(start, start + COMPARES_PER_BATCH);
+      this.#compareOffset = offset + start + batch.length;
+      const results = await Promise.allSettled(batch.map(async (pull) => {
+        const source = github.freshSource(pull.repository.split("/")[0]!, compareSignal, "readiness-background");
+        const diff = await pullDiff(source, pull.repository, pull.head, pull.baseTip);
+        if (diff === undefined) throw new Error(`No verified diff for ${pull.repository}#${pull.number}`);
+        if (!compareSignal.aborted) this.#diffs.set(diffKey(pull), diff);
+      }));
+      for (const result of results) {
+        if (result.status === "rejected") this.#options.onDiagnostic?.("Pull request comparison failed", result.reason);
+      }
+    }
+  }
+
   async #readReviews(read: HostReviewRead, pulls: readonly StoredOpenPull[], signal: AbortSignal) {
     const inputs: Pick<PullInput, "pull" | "review">[] = [];
-    for (let start = 0; start < pulls.length && !signal.aborted; start += MAX_REVIEWS_PULL_REQUESTS) {
-      const chunk = pulls.slice(start, start + MAX_REVIEWS_PULL_REQUESTS);
+    for (const chunk of reviewBatches(pulls, this.#diffs)) {
+      if (signal.aborted) break;
       try {
-        const answer = await readMergeReviews(read, chunk.map(({ repository, number, head, base }) =>
-          ({ repository, number, head, targetBranch: base })), signal);
+        const answer = await readMergeReviews(read, chunk.map(({ request }) => request), signal);
         if ("reason" in answer) throw new Error(answer.reason);
         const readAt = new Date(this.#now()).toISOString();
-        inputs.push(...chunk.map((pull, index) => ({ pull, review: { value: answer.value[index]!, readAt } })));
+        inputs.push(...chunk.map(({ pull }, index) => ({ pull, review: { value: answer.value[index]!, readAt } })));
       } catch (error) {
-        if (!signal.aborted) this.#options.onDiagnostic?.(`Merge readiness reviews for ${chunk[0]!.repository} could not be read`, error);
+        if (!signal.aborted) this.#options.onDiagnostic?.(`Merge readiness reviews for ${chunk[0]!.pull.repository} could not be read`, error);
       }
     }
     return inputs;
@@ -566,7 +634,7 @@ export class ReadinessOpenPullsLoop {
     if (this.#stopping.signal.aborted || inputs.length === 0) return [];
     const store = this.#options.store;
     const fingerprints = inputs.map(({ pull, review }) =>
-      ({ number: pull.number, fingerprint: createHash("sha256").update(JSON.stringify(review.value)).digest("hex") }));
+      ({ number: pull.number, fingerprint: reviewFingerprint(review.value) }));
     if (store.observeReviews(repo, fingerprints, Date.parse(inputs[0]!.review.readAt)) !== "saved"
       || store.repositoryStatus(repo)?.failure !== null) return [];
     const result: PullInput[] = [];
@@ -605,18 +673,18 @@ export class ReadinessOpenPullsLoop {
       const input = this.#inputs.find(({ pull }) => !attempted.has(JSON.stringify([pull.repository, pull.number]))
         && this.#covered.has(pull.repository) && store.due(pull.repository, pull.number, this.#now()));
       if (input === undefined) return;
-      const { pull: { repository, number, head, base, changedAt }, ...facts } = input;
+      const { pull: { repository, number, head, base, baseTip, changedAt }, ...facts } = input;
       attempted.add(JSON.stringify([repository, number]));
       const generation = store.beginAnswer(repository, number);
       if (generation === undefined) continue;
       const result = await readPull(repository, number, undefined, { ...facts, signal });
       if (signal.aborted || !this.#covered.has(repository) || this.#mismatched.has(repository)) continue;
       if (result.kind === "not-read" && (result.reason === "busy" || result.reason === BACKGROUND_PULL_DISPLACED)) continue;
-      const matching = result.kind === "reading" && result.commit === head && result.branch === base;
+      const matching = result.kind === "reading" && result.commit === head && result.branch === base && result.baseTip === baseTip;
       const answer = matching ? result.mayMerge : readinessWait(result.kind === "not-read" ? pullRequestReasonText(result.reason) : "Pull request changed", changedAt);
       const retry = !matching || result.required.kind === "not-read" || result.checks.kind === "not-read"
         || retryAnswer(answer, facts.review.value);
-      store.saveAnswer(repository, number, generation, answer, retry, this.#now());
+      store.saveAnswer(repository, number, generation, answer, retry, this.#now(), { baseTip });
     }
   }
 

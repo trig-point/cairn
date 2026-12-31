@@ -46,7 +46,8 @@ export async function readMergeReviews(read: HostReviewRead, pullRequests: Merge
   const parsed = mergeReviewsReply.safeParse(answer.body);
   if (!parsed.success || parsed.data.length !== pullRequests.length || !parsed.data.every((item, index) => {
     const asked = pullRequests[index]!;
-    return item.repository === asked.repository && item.number === asked.number && item.head === asked.head && item.targetBranch === asked.targetBranch;
+    return item.repository === asked.repository && item.number === asked.number && item.head === asked.head && item.targetBranch === asked.targetBranch
+      && item.mergeBase === asked.mergeBase && item.baseTip === asked.baseTip;
   })) return { reason: "Review store did not identify this pull request and head" };
   return { value: parsed.data };
 }
