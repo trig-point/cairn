@@ -1,5 +1,9 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { createPrivateKey, X509Certificate } from "node:crypto";
+import { chmod, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { once } from "node:events";
+import { request } from "node:https";
+import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
@@ -8,14 +12,14 @@ import WebSocket from "ws";
 import { LOCAL_SIGN_IN_HEADER, PERSON_CHECK_PROOF_HEADER, SIDECAR_AUTH_SUBPROTOCOL } from "@cairn/contract";
 import { APP_KEY_PREFIX, APP_SURFACE_SCHEMAS } from "@cairn/contract/app-surface";
 import { APP_SETTINGS_SCHEMAS } from "@cairn/contract/config";
-import { withSharedPowerShell } from "@cairn/host-service";
+import { securePrivateDirectory, withSharedPowerShell } from "@cairn/host-service";
 import { mintAppKey } from "../src/app-surface/auth.ts";
 import { openAppSurfaceStore } from "../src/app-surface/store.ts";
 import { mountAppSurface } from "../src/app-surface/http.ts";
 import { CorpusReadRouter } from "../src/corpus-read/index.ts";
 import { ACCESS_AUDIENCE_TAG, ACCESS_TEAM_DOMAIN, ALLOWED_ORIGIN, closeTestSidecar, localPageCredentials, rawUpgrade,
   sidecarConfig, startHandshakeTestSidecar, TEST_HANG_CEILING_MILLISECONDS, VALID_TOKEN, withTestDeadline } from "./helpers.mts";
-import type { SidecarConfig, StartSidecarOptions } from "../src/sidecar.ts";
+import type { SidecarAddress, SidecarConfig, StartSidecarOptions } from "../src/sidecar.ts";
 const settings = "/api/settings/app-surface";
 const capabilities = "/api/app/v1/capabilities";
 const corpus = "/api/app/v1/corpus";
@@ -63,7 +67,107 @@ function seed(store: Awaited<ReturnType<typeof openAppSurfaceStore>>, appId: str
   const minted = mintAppKey(store, appId, "test", signedAt);
   assert.ok(minted); return minted.key;
 }
+async function tlsFiles(directory: string) {
+  const privateDir = join(directory, "tls");
+  await securePrivateDirectory(privateDir);
+  const certPath = join(privateDir, "cert.pem"), keyPath = join(privateDir, "key.pem");
+  const encodedCert = await readFile(new URL("fixtures/app-listener-cert.b64", import.meta.url), "utf8");
+  const cert = new X509Certificate(Buffer.from(encodedCert, "base64")).toString();
+  const encodedPkcs8 = await readFile(new URL("fixtures/app-listener-pkcs8.b64", import.meta.url), "utf8");
+  const key = createPrivateKey({ key: Buffer.from(encodedPkcs8, "base64"), format: "der", type: "pkcs8" }).export({ format: "pem", type: "pkcs8" });
+  const writePrivate = (path: string, data: string | Buffer) => writeFile(path, data, { mode: 0o600 });
+  await writePrivate(certPath, cert);
+  await writePrivate(keyPath, key);
+  return { cert, key, writePrivate, config: { bindHost: "127.0.0.1", port: 0, certPath, keyPath } };
+}
+function httpsCall(address: SidecarAddress, ca: string, path: string, headers: Record<string, string>, method = "GET") {
+  type Body = { error?: { code: string }; appId?: string };
+  return new Promise<{ status: number | undefined; headers: Record<string, unknown>; body: Body }>((resolve, reject) => {
+    const client = request({ hostname: address.host, port: address.port, path, method, ca, headers, agent: false,
+      signal: AbortSignal.timeout(TEST_HANG_CEILING_MILLISECONDS) }, response => {
+      let body = "";
+      response.setEncoding("utf8").on("data", (chunk: string) => { body += chunk; });
+      response.once("error", reject);
+      response.once("end", () => {
+        try { resolve({ status: response.statusCode, headers: response.headers, body: JSON.parse(body) as Body }); }
+        catch (error) { reject(new Error(`Expected JSON for ${path}`, { cause: error })); }
+      });
+    });
+    client.once("error", reject);
+    client.once("upgrade", (_response, socket) => { socket.destroy(); reject(new Error("Unexpected protocol upgrade")); });
+    client.end();
+  });
+}
 await withSharedPowerShell(async () => {
+  await test("app TLS startup refuses missing, malformed and exposed PEM files", async context => {
+    const world = await fixture(context);
+    const tls = await tlsFiles(world.directory);
+    const start = (appListener = tls.config) => world.start({}, { ...sidecarConfig(), hostMode: "local", appListener });
+    await assert.rejects(start({ ...tls.config, bindHost: "0.0.0.0", keyPath: "" }), /appListener\.keyPath/u);
+    for (const [path, bytes] of [[tls.config.certPath, tls.cert], [tls.config.keyPath, tls.key]] as const) {
+      await rm(path);
+      await assert.rejects(start(), /app listener TLS/iu);
+      if (process.platform !== "win32") {
+        await symlink(path === tls.config.certPath ? tls.config.keyPath : tls.config.certPath, path);
+        await assert.rejects(start(), /app listener TLS/iu);
+        await rm(path);
+      }
+      await tls.writePrivate(path, "not PEM");
+      await assert.rejects(start(), /app listener TLS/iu);
+      await tls.writePrivate(path, bytes);
+      if (process.platform !== "win32") {
+        for (const mode of [0o640, 0o644]) {
+          await chmod(path, mode);
+          await assert.rejects(start(), /app listener TLS/iu);
+        }
+        await chmod(path, 0o600);
+      }
+    }
+  });
+  await test("the app TLS listener serves scoped keys, refuses operator routes and closes pending TLS sockets", async context => {
+    const world = await fixture(context);
+    const tls = await tlsFiles(world.directory);
+    const handle = await world.start({}, { ...sidecarConfig(), hostMode: "local", appListener: tls.config });
+    const address = handle.appAddress;
+    assert.ok(address);
+    const headers = { ...bearer(seed(world.store, "app")), origin: ALLOWED_ORIGIN };
+    const call = (path: string, extra = {}, method = "GET") => httpsCall(address, tls.cert, path, { ...headers, ...extra }, method);
+    const accepted = await call(capabilities);
+    assert.equal(accepted.status, 200);
+    assert.equal(accepted.body.appId, "app");
+    assert.equal((await httpsCall(address, tls.cert, capabilities, {})).status, 401);
+    assert.equal((await call(capabilities, {}, "OPTIONS")).status, 405);
+    for (const answer of [await call("/api/app/v2/capabilities"), await call(capabilities, { "x-harborwall-contract-version": "2" })]) {
+      assert.equal(answer.status, 400);
+      assert.equal(answer.body.error?.code, "unsupported_contract_version");
+    }
+    for (const path of [settings, "/api%2Fsettings/app-surface", "/api%5Csettings/app-surface",
+      "/api/app/v1/../../settings/app-surface", "/api/app/v1/%2e%2e/settings/app-surface",
+      "/api//settings/app-surface", "/API/Settings/app-surface", "/WS", "/ws", "/healthz", "/", "/index.html"]) {
+      const answer = await call(path);
+      assert.equal(answer.status, 404, path);
+      assert.equal(answer.body.error?.code, "not_found");
+      assert.equal(answer.headers["content-security-policy"], "frame-ancestors 'none'");
+      assert.equal(answer.headers["cache-control"], "no-store");
+      assert.equal(answer.headers["x-content-type-options"], "nosniff");
+      assert.ok(Object.keys(answer.headers).every(name => !name.startsWith("access-control-")));
+    }
+    for (const path of ["/ws", capabilities]) {
+      assert.equal((await call(path, { connection: "Upgrade", upgrade: "websocket" })).status, 404);
+    }
+    assert.equal((await http(handle.address.port)(capabilities, "GET", undefined, headers)).status, 404);
+    await assert.rejects(http(address.port)(capabilities, "GET", undefined, headers), /fetch failed/u);
+    const pending = connect(address.port, address.host);
+    context.after(() => { pending.destroy(); });
+    const closed = new Promise<void>((resolve, reject) => {
+      pending.once("close", () => resolve());
+      pending.once("error", (error: NodeJS.ErrnoException) => { if (error.code !== "ECONNRESET") reject(error); });
+    });
+    await withTestDeadline(once(pending, "connect"), "TCP connection before TLS handshake");
+    await closeTestSidecar(handle);
+    await withTestDeadline(closed, "pending TLS socket closed");
+    await assert.rejects(call(capabilities), { code: "ECONNREFUSED" });
+  });
   await test("app transport separates credentials and refuses noncanonical and unmounted paths", async context => {
     const world = await fixture(context), handle = await world.start(), call = http(handle.address.port);
     const key = seed(world.store, "app");

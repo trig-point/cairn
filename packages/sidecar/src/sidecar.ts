@@ -77,6 +77,7 @@ import { personCheckEnabled, requirePersonForCaller, servePersonCheck, webPerson
 import { createSentImageHandler, type SentImageRoute } from "./sent-image-route.ts";
 import { SIDECAR_CLOSE_HANDSHAKE_MS } from "./shutdown.ts";
 import { APP_PATH, APP_SETTINGS_PATH, appError, appHeaders, parseRequestTarget, type MountAppSurface } from "./app-surface/request.ts";
+import { createAppListener } from "./app-surface/app-listener.ts";
 import { APP_KEY_PREFIX } from "@cairn/contract/app-surface";
 
 export const SIDECAR_VERSION = "0.1.0";
@@ -100,6 +101,7 @@ export type SidecarAddress = Readonly<{
 
 export type SidecarHandle = Readonly<{
   address: SidecarAddress;
+  appAddress?: SidecarAddress | undefined;
   close(): Promise<void>;
 }>;
 
@@ -187,6 +189,10 @@ export async function startSidecar(
   options: StartSidecarOptions = {},
 ): Promise<SidecarHandle> {
   const validatedConfig = validateConfig(config);
+  const appTls = await createAppListener(validatedConfig.appListener, options.appSurface !== undefined, (request, response, target) => {
+    if (options.readUpdateHold?.() !== undefined || appSurface === undefined) return appError(response, "not_found");
+    appSurface.appTls(request, response, target);
+  });
   const configuredToken =
     !validatedConfig.authToken.isConfigured()
       ? undefined
@@ -370,22 +376,43 @@ export async function startSidecar(
   await reportSignInOff(local.host, options.localSignIns);
 
   let closePromise: Promise<void> | undefined;
+  const appAddress = await bindAppListener(appTls, close);
+
+  function close(): Promise<void> {
+    closing = true;
+    closePromise ??= (async () => {
+      const appClosed = appTls?.server.listening ? appTls.close() : undefined;
+      const operatorClosed = async () => {
+        await local.host?.pending();
+        await Promise.all([closeServers(server, webSocketServer, local.host?.second()), localSignIns?.close()]);
+      };
+      await Promise.all([appClosed, operatorClosed()]);
+    })();
+    return closePromise;
+  }
   return {
     address: {
       host: boundAddress.address,
       port: boundAddress.port,
     },
-    close(): Promise<void> {
-      closing = true;
-      closePromise ??= localSignIns === undefined ? closeServers(server, webSocketServer)
-        : (async () => {
-          await local.host?.pending();
-          const servers = closeServers(server, webSocketServer, local.host?.second());
-          await Promise.all([servers, localSignIns.close()]);
-        })();
-      return closePromise;
-    },
+    appAddress,
+    close,
   };
+}
+
+async function bindAppListener(listener: Awaited<ReturnType<typeof createAppListener>>, rollback: () => Promise<void>) {
+  if (listener === undefined) return undefined;
+  const { server, port, bindHost } = listener;
+  server.on("upgrade", (_request, socket) => rejectUpgrade(socket, 404, "Not found"));
+  try {
+    await listen(server, port, bindHost);
+    const address = server.address();
+    if (address === null || typeof address === "string") throw new Error("App listener did not bind to a TCP address");
+    return { host: address.address, port: address.port };
+  } catch (error) {
+    await rollback();
+    throw error;
+  }
 }
 
 export type BrowserSocketOptions = Readonly<{
@@ -538,6 +565,7 @@ function validateConfig(config: SidecarConfig): SidecarConfig {
         : config.authToken.reveal(),
     ...(config.access === undefined ? {} : { access: config.access }),
     ...(config.appAccess === undefined ? {} : { appAccess: config.appAccess }),
+    ...(config.appListener === undefined ? {} : { appListener: config.appListener }),
     ...(config.webBuildDirectory === undefined ? {} : { webBuildDirectory: config.webBuildDirectory }),
   };
   const validationResult = configSchema.shape.sidecar.safeParse(rawConfig);
@@ -901,7 +929,7 @@ function rejectUpgrade(socket: Duplex, statusCode: number, message: string): voi
 }
 
 async function listen(
-  server: ReturnType<typeof createServer>,
+  server: Server | import("node:https").Server,
   port: number,
   host: string,
 ): Promise<void> {

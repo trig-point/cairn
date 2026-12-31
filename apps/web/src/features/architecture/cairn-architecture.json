@@ -609,8 +609,8 @@
       "id": "sidecar-web-server",
       "kind": "part",
       "name": "Web server",
-      "technology": "node:http, ws",
-      "description": "Serves the page files, /healthz, settings and repository routes, /ws and the external app API.",
+      "technology": "node:http, ws, node:https",
+      "description": "Serves web, health, settings, repositories, /ws and app routes. An optional HTTPS port serves only /api/app/v1/*.",
       "details": "HTTP and WebSocket share a port and require direct loopback without Access. /healthz reports version, build and readiness (503 if unready or Access lacks an operator email). Static HTML has a CSP. /ws checks access and hello. WebAuthn verifies new browser sign-ins on single-computer local installs with an active key. Signed-in browsers manage key recovery, leases and confirmations. The operator authorizes starts and manages app sections, definitions and keys in Settings. Apps use a separate Access audience and scoped keys to check capabilities and read corpus sections via the host connector.",
       "parent": "sidecar",
       "pointers": [

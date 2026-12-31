@@ -449,6 +449,15 @@ function isAbsoluteLocalFilePath(path: string): boolean {
   return !path.includes("\0") && (process.platform === "win32" ? /^[A-Za-z]:[\\/][^:]*$/u.test(path) : isAbsolute(path));
 }
 
+const appTlsPathSchema = zod.string().refine(isAbsoluteLocalFilePath, "Must be an absolute local file path");
+const appListenerSchema = zod.strictObject({
+  bindHost: zod.string().trim().min(1),
+  port: zod.number().int().min(0).max(65535),
+  certPath: appTlsPathSchema,
+  keyPath: appTlsPathSchema,
+}).optional();
+export type AppListenerConfig = NonNullable<zod.output<typeof appListenerSchema>>;
+
 export function isReviewHistoryDatabasePath(path: string): boolean {
   return isAbsoluteLocalFilePath(path);
 }
@@ -535,6 +544,7 @@ export const configSchemaForHome = (home?: string) => zod
           operatorEmail: zod.union([operatorEmailSchema, zod.string().trim().length(0).transform(() => undefined)]).optional(),
         }).optional(),
         appAccess: accessVerifierConfigSchema,
+        appListener: appListenerSchema,
         fleet: fleetRegistrySchema,
         fleetDefaults: fleetDefaultsSchema,
         githubActions: zod.object({

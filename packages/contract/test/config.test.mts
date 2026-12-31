@@ -381,6 +381,24 @@ void test("app Access requires a separate audience and rejects unknown config fi
   assert.equal(schema.safeParse({ ...input, hostMode: "local", appAccess }).success, false);
 });
 
+void test("the app listener opts in with strict absolute TLS paths and keeps the local operator bind on loopback", () => {
+  const input = validConfigInput();
+  const sidecar = { ...input.sidecar, hostMode: "local" as const, access: undefined, bindHost: "127.0.0.1" };
+  const base = { ...input, sidecar, tunnel: { name: LOCAL_HOST_TUNNEL_NAME_PLACEHOLDER } };
+  const appListener = { bindHost: "0.0.0.0", port: 8443, certPath: join(tmpdir(), "cert"), keyPath: join(tmpdir(), "key") };
+  assert.equal(configSchema.parse(base).sidecar.appListener, undefined);
+  assert.deepEqual(configSchema.parse({ ...base, sidecar: { ...sidecar, appListener } }).sidecar.appListener, appListener);
+  for (const invalid of [
+    { bindHost: appListener.bindHost, port: appListener.port },
+    { ...appListener, certPath: undefined }, { ...appListener, keyPath: undefined },
+    { ...appListener, certPath: "cert" }, { ...appListener, keyPath: "key" },
+    { ...appListener, plaintext: true },
+  ]) {
+    assert.equal(configSchema.safeParse({ ...base, sidecar: { ...sidecar, appListener: invalid } }).success, false);
+  }
+  assert.equal(configSchema.safeParse({ ...base, sidecar: { ...sidecar, bindHost: appListener.bindHost, appListener } }).success, false);
+});
+
 void test("a config file that still names a remote seat worker loads", () => {
   const reviewHistory = { dataHostNodeId: "review-data-host", seatWorkerNodeId: "m1" };
   assert.equal(configSchema.safeParse({ ...validConfigInput(), reviewHistory }).success, true);

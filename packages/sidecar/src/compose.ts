@@ -2794,7 +2794,11 @@ async function composeStartedSidecar(
   try {
     sidecar = await startSidecar(config.sidecar, {
       appSurface: mountAppSurface({
-        loadStore: () => appStore ??= openAppSurfaceStore(statePath), canonicalNodeId: config.corpus.canonicalNodeId, report: diagnostics,
+        loadStore: () => appStore ??= openAppSurfaceStore(statePath).catch((error: unknown) => {
+          appStore = undefined;
+          throw error;
+        }),
+        canonicalNodeId: config.corpus.canonicalNodeId, report: diagnostics,
         readCorpusSection: uplink?.readCorpusSection.bind(uplink),
       }),
       localSignIns: {

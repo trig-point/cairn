@@ -28,26 +28,33 @@ function readAppDefinition(store: Store, appId: string) {
   const row = store.getDefinition(appId);
   return row && schemas.appDefinition.parse(JSON.parse(row.definitionJson));
 }
+async function admitsAppAccess(access: AccessAssertionVerifier | undefined, headers: IncomingMessage["headers"]) {
+  const identity = await access?.verify(headers);
+  return identity?.kind === "anonymous" && (identity.serviceExpiresAt ?? 0) > Date.now();
+}
+type AppTransport = "access" | "tls";
+function appPeer(request: IncomingMessage, transport: AppTransport) {
+  return { socketIp: request.socket.remoteAddress,
+    ...(transport === "access" ? { verifiedAppAccess: { connectingIp: request.headers["cf-connecting-ip"] } } : {}) };
+}
 function createAppSurfaceHandler(options: AppSurfaceOptions, access: AccessAssertionVerifier | undefined) {
   let auth: ReturnType<typeof createAppAuth> | undefined;
-  return (request: IncomingMessage, response: ServerResponse, target: AppRequestTarget) => {
-    void serve(request, response, target).catch((error: unknown) => {
+  const handler = (transport: AppTransport) => (request: IncomingMessage, response: ServerResponse, target: AppRequestTarget) => {
+    void serve(request, response, target, transport).catch((error: unknown) => {
       options.report?.(`App request failed (${error instanceof Error ? error.name : "unknown"})`);
       if (!response.destroyed && !response.headersSent) appError(response, "internal_error");
     });
   };
-  async function serve(request: IncomingMessage, response: ServerResponse, { path, query }: AppRequestTarget) {
+  async function serve(request: IncomingMessage, response: ServerResponse, { path, query }: AppRequestTarget, transport: AppTransport) {
     if (request.method === "OPTIONS") return appError(response, "method_not_allowed");
-    const identity = await access?.verify(request.headers);
-    if (identity?.kind !== "anonymous" || (identity.serviceExpiresAt ?? 0) <= Date.now()) return appError(response, "not_found");
+    if (transport === "access" && !await admitsAppAccess(access, request.headers)) return appError(response, "not_found");
     if (unsupportedVersion(path, request.headers["x-harborwall-contract-version"])) return appError(response, "unsupported_contract_version");
     const method = routes.get(path);
     if (method === undefined) return appError(response, "not_found");
     if (request.method !== method) return appError(response, "method_not_allowed");
     const store = await options.loadStore();
     auth ??= createAppAuth(store, options.rateLimits ?? defaultRateLimits);
-    const credential = auth.verify(request.headers.authorization, { socketIp: request.socket.remoteAddress,
-      verifiedAppAccess: { connectingIp: request.headers["cf-connecting-ip"] } }, new Date());
+    const credential = auth.verify(request.headers.authorization, appPeer(request, transport), new Date());
     if (!credential.ok) return appError(response, credential.code);
     const definition = readAppDefinition(store, credential.appId);
     if (definition === null) return appError(response, "invalid_api_key");
@@ -78,6 +85,7 @@ function createAppSurfaceHandler(options: AppSurfaceOptions, access: AccessAsser
         JSON.stringify(sections()) !== JSON.stringify(snapshot)) return appError(response, "not_found");
     return typeof result === "string" ? appError(response, result) : appReply(response, 200, result);
   }
+  return { app: handler("access"), appTls: handler("tls") };
 }
 function unsupportedVersion(path: string, header: string | string[] | undefined) {
   const version = /^v\d+(?=\/|$)/u.exec(path.slice(APP_PATH.length + 1))?.[0];
@@ -144,7 +152,7 @@ const sectionView = (row: ReturnType<Store["listSections"]>[number]) => ({
   includedPaths: JSON.parse(row.includedPathsJson) as unknown, excludedPrefixes: JSON.parse(row.excludedPrefixesJson) as unknown,
 });
 export function mountAppSurface(options: AppSurfaceOptions): MountAppSurface {
-  return (appAccess, operator, origins) => ({ app: createAppSurfaceHandler(options, appAccess), settings: createAppSettingsHandler(options, operator, origins) });
+  return (appAccess, operator, origins) => ({ ...createAppSurfaceHandler(options, appAccess), settings: createAppSettingsHandler(options, operator, origins) });
 }
 function createAppSettingsHandler({ loadStore, report }: AppSurfaceOptions, verifier: AccessAssertionVerifier | undefined, origins: readonly string[]) {
   let writing = false;
