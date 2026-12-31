@@ -8,7 +8,7 @@ import {
   reviewModelSettingsAnswerSchema, type LaunchModels, type ServerMessage,
 } from "@cairn/contract";
 import { createReviewModelSettings } from "../src/review-model-settings.ts";
-import { reviewModelSettingsDisposition } from "../src/review-model-settings-routes.ts";
+import { reviewModelSettingsDisposition } from "../src/review-model-settings-socket.ts";
 import type { RouterHandlerContext } from "../src/router/router.ts";
 import { localPageCredentials, startLocalSignInTestSidecar, TEST_HANG_CEILING_MILLISECONDS, VALID_TOKEN } from "./helpers.mts";
 

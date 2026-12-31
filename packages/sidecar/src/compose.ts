@@ -9,7 +9,7 @@ import type { AgentPaidModelReadActionPayload, AgentPaidModelReadResult } from "
 import { herdrAgentKindFor, LANE_MODEL_SETTINGS_FILE_NAME, MODEL_SWITCH_NOTICES, modelSwitchTarget, REVIEW_MODEL_SETTINGS_FILE_NAME } from "@cairn/contract";
 import { readReviewGatewayModels } from "@cairn/connector/yo-adapter";
 import { createReviewModelSettings } from "./review-model-settings.ts";
-import { reviewModelSettingsDisposition } from "./review-model-settings-routes.ts";
+import { reviewModelSettingsDisposition } from "./review-model-settings-socket.ts";
 import { createLaneModelSettings } from "./lane-model-settings.ts";
 import { laneModelSettingsDisposition } from "./lane-model-settings-socket.ts";
 import { RevocationStateUnsupportedVersionError } from "@cairn/contract/fleet-revocation";
