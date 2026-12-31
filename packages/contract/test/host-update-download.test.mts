@@ -44,13 +44,14 @@ function fixture(context: TestContext) {
     archiveResponse: () => new Response(ARCHIVE_BYTES), herdrOutput: `herdr ${HERDR}\n`, proofBytes: () => Buffer.from(JSON.stringify(proof)),
     expectedDigest: (body: Buffer) => digest(body), listedDigest: (body: Buffer) => digest(body) };
   const timers = new Map<() => void, number>();
+  const deadlines: number[] = [];
   const run = () => {
     const bytes = state.proofBytes();
     proofBody = Uint8Array.from(bytes);
     proofFile.digest = state.listedDigest(bytes);
     return downloadProvenBuild({ commit: TARGET, proofDigest: state.expectedDigest(bytes) }, { installedReleaseRoot, managedHerdrPath, privateDirectory }, {
       readHerdr: program => { probes.push(program); return Promise.resolve(state.herdrOutput); },
-      schedule: (step, delayMs) => { timers.set(step, delayMs); return () => { timers.delete(step); }; },
+      schedule: (step, delayMs) => { deadlines.push(delayMs); timers.set(step, delayMs); return () => { timers.delete(step); }; },
       request: url => {
         calls.push(url);
         if (url === RELEASE) return Promise.resolve(state.listing());
@@ -60,7 +61,7 @@ function fixture(context: TestContext) {
       },
     });
   };
-  return { run, state, proof, files, proofFile, archiveFile, calls, probes, stampPath, managedHerdrPath, privateDirectory, timers };
+  return { run, state, proof, files, proofFile, archiveFile, calls, probes, stampPath, managedHerdrPath, privateDirectory, timers, deadlines };
 }
 
 void test("the runner uses the installed release and saves the verified archive in its private directory", async context => {
@@ -130,6 +131,44 @@ void test("an unavailable archive leaves the private directory empty", async con
   assert.deepEqual(readdirSync(world.privateDirectory), []);
 });
 
+void test("a retry reuses a verified archive and replaces a wrong size or digest", async context => {
+  const world = fixture(context);
+  const { archivePath } = await world.run();
+  const archiveRequests = () => world.calls.filter(url => url === `${DOWNLOADS}/${ARCHIVE}`).length;
+  await world.run();
+  assert.equal(archiveRequests(), 1);
+  for (const changed of [ARCHIVE_BYTES.slice(1), `!${ARCHIVE_BYTES.slice(1)}`]) {
+    const before = archiveRequests();
+    writeFileSync(archivePath, changed);
+    await world.run();
+    assert.equal(archiveRequests(), before + 1);
+    assert.equal(readFileSync(archivePath, "utf8"), ARCHIVE_BYTES);
+  }
+});
+
+void test("a retry removes a dead process's partial archive and preserves live and unrelated files", async context => {
+  const world = fixture(context);
+  const suffix = "df3bb80d-aa21-4e76-9434-2674186f1e67";
+  const abandoned = `.cairn-host-update-2147483647-${suffix}.part`;
+  const live = `.cairn-host-update-${process.pid}-${suffix}.part`;
+  const unrelated = `unrelated-${suffix}.part`;
+  for (const name of [abandoned, live, unrelated]) writeFileSync(join(world.privateDirectory, name), "partial");
+  const { archivePath } = await world.run();
+  assert.equal(readFileSync(archivePath, "utf8"), ARCHIVE_BYTES);
+  assert.deepEqual(readdirSync(world.privateDirectory).sort(), [ARCHIVE, live, unrelated].sort());
+});
+
+void test("a failed final rename removes its own staged archive and the next retry succeeds", async context => {
+  const world = fixture(context);
+  const archivePath = join(world.privateDirectory, ARCHIVE);
+  mkdirSync(archivePath);
+  await assert.rejects(world.run());
+  assert.deepEqual(readdirSync(world.privateDirectory), [ARCHIVE]);
+  rmSync(archivePath, { recursive: true });
+  await world.run();
+  assert.equal(readFileSync(archivePath, "utf8"), ARCHIVE_BYTES);
+});
+
 for (const [name, body, refusal] of [
   ["a short archive is refused and removed", ARCHIVE_BYTES.slice(1), /smaller than its listed size/u],
   ["a changed archive of the listed size is refused and removed", "!" + ARCHIVE_BYTES.slice(1), /Archive digest does not match/u],
@@ -154,10 +193,13 @@ void test("the stepped archive deadline cancels a stalled stream and removes its
   const running = world.run();
   const refused = assert.rejects(running, /Archive download timed out/u);
   await opened.promise;
-  assert.deepEqual(readdirSync(world.privateDirectory), [ARCHIVE]);
+  const staged = readdirSync(world.privateDirectory);
+  assert.equal(staged.length, 1);
+  assert.match(staged[0]!, /^\.cairn-host-update-.*\.part$/u);
+  assert.deepEqual(world.deadlines, [5 * 60_000, 15 * 60_000]);
   assert.equal(world.timers.size, 1);
   for (const [step, delay] of world.timers) {
-    assert.equal(delay, 5 * 60_000);
+    assert.equal(delay, 15 * 60_000);
     step();
   }
   await refused;
