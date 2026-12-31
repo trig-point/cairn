@@ -1,7 +1,7 @@
 import { probeBalancerPort } from "@cairn/connector";
 import { MODEL_BALANCER_IDS, resolveConfigFilePath, type ModelBalancerId } from "@cairn/contract/config";
 import { MODEL_GATEWAY_CONTAINER_NAMES, MODEL_GATEWAY_IMAGES, MODEL_GATEWAY_STOP_SECONDS } from "@cairn/contract/fleet";
-import { readGatewayMoveRefusal, readGatewayStanding, readGatewayUnreadable } from "@cairn/contract/host-record";
+import { readGatewayMoveRefusal, readGatewayStanding, readGatewayUnreadable, UnreadableHostFile } from "@cairn/contract/host-record";
 import { admissionClock, type AdmissionClock } from "./admission-probe.ts";
 import { emitCommandRun } from "./command-telemetry.ts";
 import { installWait, type InstallProgress } from "./install-progress.ts";
@@ -222,8 +222,10 @@ async function stop(run: StopRun, agreed: boolean): Promise<number> {
     for (const { state } of servers) if (!isUp(state) && endedBadly(state)) print(`${state.name} was already down (exit code ${state.exitCode}).`);
     if (up.length === 0) return finish(run, [], servers, { ended: [], closing: [] });
     if (!await staysDown(run.context)) print(`If this is interrupted, run: ${START}`);
+    const signalled = await closingFromMove(run, up);
+    if (run.signals.count > 0) throw new MoveProblem("Interrupted.");
     run.failed.line = STOP_UNKNOWN;
-    const stopped = await stopAll(run, up, await closingFromMove(run, up));
+    const stopped = await stopAll(run, up, signalled);
     if (looping.length > 0) print(`Kept restarting, not checked: ${names(looping)}.`);
     return finish(run, ran, servers, stopped);
   });
@@ -236,18 +238,21 @@ async function consent({ print, stdinIsTerminal, loginPrompt }: GatewayStopConte
 }
 
 async function closingFromMove(run: StopRun, servers: readonly Server[]): Promise<ReadonlySet<string>> {
-  const marks = await readGatewayStopMarkers(run.context.environment, ownAddress(run.context.adapter) ?? null);
-  const closing = await Promise.all(servers.map(async ({ state: { id } }) => marks.has(id) && marks.get(id) === (await readContainerRun(run, id)).startedAt ? [id] : []));
+  const marks = await readGatewayStopMarkers(run.context.environment, ownAddress(run.context.adapter) ?? null).catch((error: unknown) => {
+    if (error instanceof UnreadableHostFile) throw new MoveProblem(error.message, { cause: error });
+    throw error;
+  });
+  if (marks.size === 0) return new Set();
+  const closing = await installWait(run, "checking saved stop signals", run.clock, () =>
+    Promise.all(servers.map(async ({ state: { id } }) => marks.has(id) && marks.get(id) === (await readContainerRun(run, id)).startedAt ? [id] : [])));
   return new Set(closing.flat());
 }
-
 export async function readContainerRun(run: StopRun, id: string): Promise<Readonly<{ retries: string; startedAt: string }>> {
   const read = await docker(run.adapter, ["container", "inspect", "--format", "{{.HostConfig.RestartPolicy.MaximumRetryCount}}|{{.State.StartedAt}}", id], "Docker could not be read.");
   const [retries, startedAt] = read.stdout.trim().split("|");
   if (!retries || !startedAt) throw new MoveProblem("Docker could not be read.");
   return { retries, startedAt };
 }
-
 type Stopped = Readonly<{ ended: readonly StoppedServer[]; closing: readonly Server[] }>;
 
 /** One stop for all of them. Never a second in one run: another SIGTERM can end TeamClaude at once, with code 0. codex-lb goes on closing. */
@@ -392,7 +397,7 @@ async function start(run: StopRun): Promise<number> {
 export const answers = (run: StopRun, server: Server) => (run.context.probe ?? answersOnPort)(server.kind, server.port, PORT_CHECK_MILLISECONDS);
 
 /** The servers that ended meanwhile: a stop whose window was closed can still be ending one that Docker calls running. */
-export async function waitForClosing(run: StopRun, up: readonly Server[], signalled?: ReadonlySet<string>): Promise<readonly Server[]> {
+export async function waitForClosing(run: StopRun, up: readonly Server[], signalled?: ReadonlySet<string>, gone?: Set<string>): Promise<readonly Server[]> {
   const answering = await installWait(run, "checking the ports", run.clock, () => Promise.all(up.map(async (server) => !signalled?.has(server.state.id) && await answers(run, server))));
   const silent = up.filter((_server, index) => !answering[index]);
   if (silent.length === 0) return [];
@@ -402,6 +407,7 @@ export async function waitForClosing(run: StopRun, up: readonly Server[], signal
       const deadline = begun + MODEL_GATEWAY_STOP_SECONDS[server.kind] * 1000;
       while (true) {
         const state = await readState(run.adapter, server.state.id, true);
+        if (state === "gone" && gone !== undefined) { gone.add(server.state.id); return true; }
         if (typeof state === "object" && !isUp(state)) return true;
         if (run.clock.now() >= deadline || !signalled?.has(server.state.id) && await answers(run, server)) return false;
         await run.clock.wait(POLL_MILLISECONDS, new AbortController().signal);

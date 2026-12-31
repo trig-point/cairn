@@ -1,33 +1,39 @@
+import type { GatewayMoveState } from "@cairn/contract/gateway-move-state";
 import { inspect } from "node:util";
 import { removeThrowaway, type GatewayMoveRefusal } from "./gateway-move-cleanup.ts";
-import { CAIRN_CREATED_LABEL } from "./model-gateway-record.ts";
+import { CAIRN_CREATED_LABEL, GATEWAY_MOVE_LABEL } from "./model-gateway-record.ts";
 import type { ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
 import { createContainerArguments } from "./model-gateway-install.ts";
-import { GATEWAY_MOVE_LABEL } from "./model-gateway-record.ts";
+import { LOCAL_TOOL_HANG_CEILING_MS } from "./outside-command-limits.ts";
 import type { GatewayMoveContainer, GatewayMoveSource } from "./gateway-move-source.ts";
 
 /** Marks what this move makes: its value is the ID of the container being moved. */
 export const moveLabel = (containerId: string) => `${GATEWAY_MOVE_LABEL}=${containerId}`;
 
-export type GatewayMoveOwnership = "ours" | "not-ours" | "missing" | "unread";
+const CONTAINER_IDENTITY_FORMAT = "|{{.Id}}|{{.State.Status}}|{{.HostConfig.RestartPolicy.Name}}";
 
-/** Read through `runCleanup`, so it still answers after a stop. */
-export async function gatewayMoveOwnership(adapter: ModelGatewayDockerAdapter, kind: "container" | "volume", name: string, containerId: string): Promise<GatewayMoveOwnership> {
+type Ownership = { kind: "ours"; id: string; status: string; restart: string } | { kind: "missing" | "not-ours" | "unread" };
+export async function gatewayMoveOwnership(adapter: ModelGatewayDockerAdapter, kind: "container" | "volume", name: string, containerId: string): Promise<Ownership> {
   const labels = kind === "container" ? ".Config.Labels" : ".Labels";
+  const identity = kind === "container" ? CONTAINER_IDENTITY_FORMAT : "";
   try {
-    const result = await (adapter.runCleanup ?? adapter.run)([kind, "inspect", "--format", `{{index ${labels} "${GATEWAY_MOVE_LABEL}"}}`, name], "capture");
-    if (result.exitCode === 0) return result.stdout.trim() === containerId ? "ours" : "not-ours";
-    return /\bno such (?:container|volume|object)\b/iu.test(result.stderr ?? "") ? "missing" : "unread";
+    const run = adapter.runCleanup ?? adapter.run;
+    const result = await run.call(adapter, [kind, "inspect", "--format", `{{index ${labels} "${GATEWAY_MOVE_LABEL}"}}${identity}`, name],
+      "capture", AbortSignal.timeout(LOCAL_TOOL_HANG_CEILING_MS));
+    if (result.exitCode !== 0) return { kind: /\bno such (?:container|volume|object)\b/iu.test(result.stderr ?? "") ? "missing" : "unread" };
+    const [label, id = "", status = "", restart = ""] = result.stdout.trim().split("|");
+    if (label !== containerId) return { kind: "not-ours" };
+    if (kind === "container" && !/^[0-9a-f]{64}$/u.test(id)) return { kind: "unread" };
+    return { kind: "ours", id, status, restart };
   } catch (error) {
-    // A call that failed told nothing. Its words can name files, so none are passed on.
     if (!(error instanceof Error)) throw error;
-    return "unread";
+    return { kind: "unread" };
   }
 }
 
 /** Whether this move made the container or volume. Only such a thing is a leftover that may be removed. */
 export async function gatewayMoveOwns(adapter: ModelGatewayDockerAdapter, kind: "container" | "volume", name: string, containerId: string): Promise<boolean> {
-  return await gatewayMoveOwnership(adapter, kind, name, containerId) === "ours";
+  return (await gatewayMoveOwnership(adapter, kind, name, containerId)).kind === "ours";
 }
 
 /** `docker` arguments with environment values. JSON and `inspect` show names only; `entries` is the one way to the values. */
@@ -44,6 +50,7 @@ class PrivateArguments {
 export type GatewayMovePlannedContainer = Readonly<{
   name: string;
   sourceId: string;
+  volume: string;
   /** Makes the container's volume, marked as this move's. */
   volumeArguments: readonly string[];
   /** Makes the container stopped. */
@@ -57,6 +64,7 @@ export function planContainers(source: GatewayMoveSource, images: ReadonlyMap<st
   return source.containers.map((container) => ({
     name: container.plan.name,
     sourceId: container.id,
+    volume: container.plan.volume,
     volumeArguments: ["volume", "create", "--label", CAIRN_CREATED_LABEL, "--label", moveLabel(container.id), container.plan.volume],
     createArguments: new PrivateArguments(createArguments(container, "stream" in container.transfer ? images.get(container.imageId) ?? container.imageId : container.image)),
     restartPolicy: container.restartPolicy,
@@ -73,18 +81,25 @@ function createArguments(container: GatewayMoveContainer, image: string): string
   return ["create", ...(verb === "run" ? rest.slice(1) : rest)].toSpliced(1, 0, "--label", moveLabel(container.id),
     ...(container.stopTimeout === undefined ? [] : ["--stop-timeout", String(container.stopTimeout)]));
 }
-
 type StagedContainer = Readonly<{ name: string; sourceId: string; createdId?: string | undefined }>;
-
+async function requireUnpackedVolumes(adapter: ModelGatewayDockerAdapter, plans: readonly GatewayMovePlannedContainer[], unpacked: NonNullable<GatewayMoveState["unpacked"]>): Promise<void> {
+  if (!unpacked.complete) throw new Error("The gateway unpack is incomplete.");
+  for (const { volume, sourceId } of plans) {
+    const { kind } = await gatewayMoveOwnership(adapter, "volume", volume, sourceId);
+    if (kind === "unread") throw new Error(`Could not read volume ${volume}.`);
+    if (kind !== "ours" || !unpacked.volumes.some(item => item.name === volume && item.containerId === sourceId)) throw new Error(`Volume ${volume} is not owned by this move.`);
+  }
+}
 export async function stageGatewayContainers(adapter: ModelGatewayDockerAdapter, plans: readonly GatewayMovePlannedContainer[],
-  saved: readonly StagedContainer[], save: (containers: readonly StagedContainer[]) => Promise<void>): Promise<readonly StagedContainer[]> {
+  unpacked: NonNullable<GatewayMoveState["unpacked"]>, saved: readonly StagedContainer[], save: (containers: readonly StagedContainer[]) => Promise<void>): Promise<readonly StagedContainer[]> {
+  await requireUnpackedVolumes(adapter, plans, unpacked);
   if (saved.some(entry => !plans.some(plan => plan.name === entry.name && plan.sourceId === entry.sourceId))) {
     throw new Error("The saved gateway container plan changed.");
   }
   const owners = await Promise.all(plans.map(plan => gatewayMoveOwnership(adapter, "container", plan.name, plan.sourceId)));
   for (const [index, plan] of plans.entries()) {
     const existing = saved.find(entry => entry.name === plan.name);
-    const owner = owners[index];
+    const owner = owners[index]!.kind;
     if (owner === "missing" && existing?.createdId === undefined || owner === "ours" && existing !== undefined) continue;
     throw new Error(`Could not establish ownership of container ${plan.name}.`);
   }
@@ -92,25 +107,22 @@ export async function stageGatewayContainers(adapter: ModelGatewayDockerAdapter,
   await save(containers);
   for (const [index, plan] of plans.entries()) {
     const existing = saved.find(entry => entry.name === plan.name);
-    const result = owners[index] === "ours"
-      ? await adapter.run(["container", "inspect", "--format", "{{.Id}}|{{.State.Status}}|{{.HostConfig.RestartPolicy.Name}}", plan.name], "capture")
-      : await adapter.run(plan.createArguments.entries(), "capture");
-    const [createdId = "", status, restart] = result.stdout.trim().split("|");
-    if (owners[index] === "ours" && (!(status === "created" || status === "exited") || restart !== "no")) {
+    const owner = owners[index]!;
+    const created = owner.kind === "ours" ? undefined : await adapter.run(plan.createArguments.entries(), "capture");
+    if (owner.kind === "ours" && (!(owner.status === "created" || owner.status === "exited") || owner.restart !== "no")) {
       throw new Error(`Container ${plan.name} is not staged stopped with restart disabled.`);
     }
-    if (result.exitCode !== 0 || !/^[0-9a-f]{64}$/u.test(createdId) || (existing?.createdId !== undefined && existing.createdId !== createdId)) {
-      throw new Error(`Could not establish ownership of container ${plan.name}.`);
-    }
+    const createdId = owner.kind === "ours" ? owner.id : created?.stdout.trim() ?? "";
+    if ((created !== undefined && created.exitCode !== 0) || !/^[0-9a-f]{64}$/u.test(createdId) ||
+      (existing?.createdId !== undefined && existing.createdId !== createdId)) throw new Error(`Could not establish ownership of container ${plan.name}.`);
     containers = containers.map(entry => entry.name === plan.name ? { ...entry, createdId } : entry);
     await save(containers);
   }
   return containers;
 }
-
 export async function removeOwnedContainer(adapter: ModelGatewayDockerAdapter, name: string, ownerId: string, stays: GatewayMoveRefusal[],
   force = false): Promise<void> {
   const owner = await gatewayMoveOwnership(adapter, "container", name, ownerId);
-  if (owner === "unread") stays.push({ code: "cleanup-failed", message: `Could not read container ${name}.` });
-  if (owner === "ours") await removeThrowaway(adapter, ["rm", ...force ? ["--force"] : [], name], `container ${name}`, stays);
+  if (owner.kind === "unread") stays.push({ code: "cleanup-failed", message: `Could not read container ${name}.` });
+  if (owner.kind === "ours") await removeThrowaway(adapter, ["rm", ...force ? ["--force"] : [], owner.id], `container ${name}`, stays);
 }

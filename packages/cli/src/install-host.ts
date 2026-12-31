@@ -403,7 +403,7 @@ async function windowsBeforeLock(request: HostInstallRequest, context: HostInsta
   if ("reason" in programs) return { status: "refused", reason: programs.reason };
   const checkServices = async () => {
     const problems: string[] = [];
-    const configPlan = await planHostConfig(request, context, paths, problems, stage === "services");
+    const configPlan = await planHostConfig(request, context, paths, problems, stage === "services" ? "services" : "check");
     const record = await readInstallRecord(paths.recordPath, problems);
     if (configPlan === undefined || problems.length > 0) return problems.join("; ") || "Windows host config is unavailable before writes";
     const config = configSchema.parse(configPlan.config);
@@ -685,7 +685,7 @@ async function planHostApplication(request: HostInstallRequest, supplied: HostIn
   const context = recordSnapshot === undefined ? supplied : { ...supplied, writeOperations: pinInstallRecordWrites(paths.recordPath, recordSnapshot.baseline, supplied.writeOperations!) };
   const directoryRefusal = await installWait(context, "checking private directories", context.clock ?? admissionClock, () => directoriesAtStage(paths, context, problems, "before-planning"), result => result === undefined && problems.length === 0);
   if (directoryRefusal !== undefined) return { refusal: { status: "refused" as const, reason: directoryRefusal } };
-  const configPlan = await installWait(context, "checking configuration", context.clock ?? admissionClock, () => planHostConfig(request, context, paths, problems, stage === "services"), result => result !== undefined && problems.length === 0);
+  const configPlan = await installWait(context, "checking configuration", context.clock ?? admissionClock, () => planHostConfig(request, context, paths, problems, stage === "services" ? "services" : "check"), result => result !== undefined && problems.length === 0);
   const materials = await installWait(context, "checking keys", context.clock ?? admissionClock, () => checkedHostMaterials(paths, request.nodeId, context, problems), () => problems.length === 0);
   const record = await readInstallRecord(paths.recordPath, problems, recordSnapshot);
   if (configPlan === undefined) return { refusal: refusedProblems(problems, stage) };

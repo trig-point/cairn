@@ -9,9 +9,17 @@ Setup SHALL be four parts, each runnable on its own with `cairn setup <part>`, e
 
 `cairn setup` with no part SHALL still ask the questions once and walk a person through `install`, `connect` and `agents` in that order, then offer `check`. A part that needs another part's result SHALL refuse by naming that part and the command to run it. Running a part again SHALL skip every step whose result is already in place, as setup does today.
 
-A local host SHALL omit `connect` and require `install` and `agents` before `check`. `cairn setup connect` SHALL refuse on a local host.
+Plain setup on a local host SHALL omit `connect`. A local host SHALL require `install` and `agents` before `check`.
 
 Replaces, in `openspec/changes/cross-machine-control-plane/specs/beta-onboarding/spec.md`: line 19, the single uninterrupted guided run as the only shape of setup (its questions, prerequisite check, confirmation, resumability and join line stay).
+
+#### Scenario: Add a web address to a finished local host
+- **WHEN** a person runs `cairn setup connect` on a finished local host
+- **THEN** setup asks only for the web address settings, or reads them from an answers file, and keeps the host's node ID, agents, corpus and review host
+- **AND** setup verifies Cloudflare live and switches the host to web mode through the host install's service cutover, without initializing the corpus again
+- **AND** setup keeps the local answers and parts until the cutover commits, and marks `connect` finished only after the web address is reachable
+- **AND** if interrupted after cutover, a rerun uses the installed config and Cloudflare completion to recover the answers
+- **AND** plain `cairn setup` and `cairn setup install` direct a local host to `cairn setup connect` when asked to change to web mode
 
 #### Scenario: One part on its own
 - **WHEN** a person runs `cairn setup install` on a clean host and then stops

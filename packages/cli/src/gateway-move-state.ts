@@ -41,8 +41,6 @@ export async function saveGatewayMoveState({ environment, move, operations }: Ga
   await writeConfigFileAtomically(path, text, { replaceExisting: previous !== undefined, flushFolder: true }, operations);
   if (!isDeepStrictEqual(await readState(path, move), gatewayMoveStateSchema.parse(JSON.parse(text)))) throw new Error("Gateway recovery state did not read back as written.");
 }
-
-/** Called under the install lock once all local recovery work has finished. */
 export async function clearGatewayMoveState({ environment, move, operations }: GatewayMoveStateLocation): Promise<void> {
   const path = resolveGatewayMoveStatePath(environment);
   if (await readState(path, move) !== undefined) await removeHostFile(path);
@@ -53,7 +51,6 @@ export async function clearGatewayMoveState({ environment, move, operations }: G
   }
   await confirmConfigFileSurvives(path, operations);
 }
-
 /** A stop signal is tied to a Docker container run even when the host record is unavailable. */
 export async function readGatewayStopMarkers(environment: NodeJS.ProcessEnv, dockerHost: GatewayMoveStateIdentity["dockerHost"]) {
   const state = await readHostFile(resolveGatewayMoveStatePath(environment), gatewayMoveStateSchema);

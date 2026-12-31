@@ -13,12 +13,14 @@ import { sha256, type PackedManifest } from "./gateway-move-pack.ts";
 import { gatewayMoveOwnership, moveLabel, planContainers, removeOwnedContainer } from "./gateway-move-plan.ts";
 import type { GatewayMoveSource } from "./gateway-move-source.ts";
 import { FRAME, frameReader, PackProblem, parseFrame } from "./gateway-move-stream.ts";
-import { checkStores, helperArguments, helperOutput, listVolume, readCodexImage, withStays } from "./gateway-move-volume.ts";
+import { checkStores, helperArguments, helperOutput, listVolume, readCodexImage, withStays, type HelperJournal } from "./gateway-move-volume.ts";
 import type { ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
 
 /** What an unpack is about to make. The caller saves it, so that it can be taken away after a kill too. */
 type MadeFile = Readonly<{ path: string; sha256: string; previous?: string | undefined; previousMoveSha256?: string | undefined }>;
 export type UnpackedGateway = Readonly<{
+  complete?: true | undefined;
+  probe?: Readonly<{ name: string; sourceId: string }> | undefined;
   volumes: readonly Readonly<{ name: string; containerId: string; helper?: string | undefined }>[];
   /** With what each will hold, so that only that is ever removed. */
   files: readonly MadeFile[];
@@ -62,23 +64,16 @@ async function fileSum(path: string): Promise<string | undefined> {
   }
 }
 
-async function volumeThere(adapter: ModelGatewayDockerAdapter, name: string): Promise<boolean> {
-  const result = await adapter.run(["volume", "inspect", "--format", "{{.Name}}", name], "capture");
-  if (result.exitCode === 0) return true;
-  if (/\bno such volume\b/iu.test(result.stderr ?? "")) return false;
-  throw new PackProblem("Docker could not be read.");
-}
-
 /** Refuses before the first change unless every place is free or holds what the caller says an earlier move left. */
 async function clearTargets(inputs: UnpackGatewayInputs, volumes: readonly Target[], places: readonly string[]): Promise<void> {
   const { adapter, leftovers = { volumes: [], files: [] } } = inputs;
   const oldVolumes: string[] = [], oldFiles: string[] = [];
   for (const { volume, containerId } of volumes) {
-    if (!await volumeThere(adapter, volume)) continue;
+    const { kind: owner } = await gatewayMoveOwnership(adapter, "volume", volume, containerId);
+    if (owner === "missing") continue;
     const named = leftovers.volumes.some((left) => left.name === volume);
-    const owner = named ? await gatewayMoveOwnership(adapter, "volume", volume, containerId) : "not-ours";
     if (owner === "unread") throw new PackProblem("Docker could not be read.");
-    if (owner !== "ours") throw new PackProblem(`Volume ${volume} is already there. Nothing was unpacked.`);
+    if (!named || owner !== "ours") throw new PackProblem(`Volume ${volume} is already there. Nothing was unpacked.`);
     oldVolumes.push(volume);
   }
   for (const path of places) {
@@ -87,7 +82,7 @@ async function clearTargets(inputs: UnpackGatewayInputs, volumes: readonly Targe
     if (!leftovers.files.some((left) => left.path === path && left.sha256 === sum)) throw new PackProblem(`${path} is already there. Nothing was unpacked.`);
     oldFiles.push(path);
   }
-  await clearHelpers(adapter, leftovers);
+  await clearHelpers(adapter, { ...leftovers, probe: undefined });
   for (const path of oldFiles) await rm(path);
   for (const volume of oldVolumes) {
     if ((await adapter.run(["volume", "rm", volume], "capture")).exitCode !== 0) throw new PackProblem(`Volume ${volume} could not be removed.`);
@@ -96,19 +91,20 @@ async function clearTargets(inputs: UnpackGatewayInputs, volumes: readonly Targe
 
 async function clearHelpers(adapter: ModelGatewayDockerAdapter, leftovers: UnpackedGateway): Promise<void> {
   const stays: GatewayMoveRefusal[] = [];
+  if (leftovers.probe !== undefined) await removeOwnedContainer(adapter, leftovers.probe.name, leftovers.probe.sourceId, stays, true);
   for (const { helper, containerId } of leftovers.volumes) {
     if (helper !== undefined) await removeOwnedContainer(adapter, helper, containerId, stays, true);
   }
   if (stays.length > 0) throw withStays("Could not clear the last unpack.", stays);
 }
-
 /** Removes what an unpack made: a volume only with this move's label, a file only while it holds what was written. Answers with what stays. */
 export async function removeUnpacked(adapter: ModelGatewayDockerAdapter, made: UnpackedGateway): Promise<readonly GatewayMoveRefusal[]> {
   const refusals: GatewayMoveRefusal[] = [];
   const refuse = (message: string) => { refusals.push({ code: "cleanup-failed", message }); };
+  if (made.probe !== undefined) await removeOwnedContainer(adapter, made.probe.name, made.probe.sourceId, refusals, true);
   for (const { name, containerId, helper } of made.volumes) {
     if (helper !== undefined) await removeOwnedContainer(adapter, helper, containerId, refusals, true);
-    const owner = await gatewayMoveOwnership(adapter, "volume", name, containerId);
+    const { kind: owner } = await gatewayMoveOwnership(adapter, "volume", name, containerId);
     // An unread volume may well be ours, so it is named as one that stays.
     if (owner === "unread") refuse(`Could not read volume ${name}.`);
     else if (owner === "ours") await removeThrowaway(adapter, ["volume", "rm", name], `volume ${name}`, refusals);
@@ -145,9 +141,12 @@ async function readItem(read: ReadFrame, signal: AbortSignal, expected: string, 
   }
 }
 
-async function unpackVolume(inputs: UnpackGatewayInputs, read: ReadFrame, { kind, image, volume, create, helper, containerId }: Target, stays: GatewayMoveRefusal[]): Promise<void> {
+async function unpackVolume(inputs: UnpackGatewayInputs, read: ReadFrame, { kind, image, volume, create, helper, containerId }: Target, stays: GatewayMoveRefusal[], journal: HelperJournal): Promise<void> {
   const { adapter, signal } = inputs;
   if ((await adapter.run(create, "capture", signal)).exitCode !== 0) throw new PackProblem(`Volume ${volume} could not be made.`);
+  const { kind: owner } = await gatewayMoveOwnership(adapter, "volume", volume, containerId);
+  if (owner === "unread") throw new PackProblem(`Could not read volume ${volume}.`);
+  if (owner !== "ours") throw new PackProblem(`Volume ${volume} is not owned by this move.`);
   const input = new PassThrough();
   const [verb, ...options] = helperArguments(image, volume, "tar", false, true);
   const loading = adapter.stream!([verb!, "--name", helper, "--label", moveLabel(containerId), ...options, "-C", "/v", "--numeric-owner", "-xpf", "-"], input, signal)
@@ -172,11 +171,11 @@ async function unpackVolume(inputs: UnpackGatewayInputs, read: ReadFrame, { kind
   // busybox tar leaves a link with root as its owner.
   for (const line of end.files ?? []) {
     const [type, , owner, ...name] = line.split("|");
-    if (type === "symbolic link") await helperOutput(adapter, [...helperArguments(image, volume, "chown", false), "-h", owner!, `/v/${name.join("|")}`], `A link in volume ${volume} could not be restored.`, signal, stays);
+    if (type === "symbolic link") await helperOutput(adapter, [...helperArguments(image, volume, "chown", false), "-h", owner!, `/v/${name.join("|")}`], `A link in volume ${volume} could not be restored.`, signal, stays, journal);
   }
-  const list = await listVolume(adapter, image, volume, signal, stays);
+  const list = await listVolume(adapter, image, volume, signal, stays, journal);
   if (JSON.stringify(list.files) !== JSON.stringify(end.files)) throw damaged(`A file in volume ${volume}`);
-  await checkStores(adapter, kind, image, volume, signal, stays);
+  await checkStores(adapter, kind, image, volume, signal, stays, journal);
 }
 
 type CooldownFile = MadeFile & Readonly<{ content: string; replacedSum: string | undefined }>;
@@ -250,15 +249,22 @@ export async function unpackGateway(inputs: UnpackGatewayInputs): Promise<Readon
     if (!sourceUntil.success) throw new PackProblem("Muse cooldown did not arrive as it was.");
     const sourceDeadline = sourceUntil.data ?? 0;
     const cooldownPath = volumes.some(volume => volume.kind === "gemini") ? museLimitsPath(inputs) : undefined;
+    let made: UnpackedGateway = { ...inputs.leftovers ?? { volumes: [], files: [] }, complete: undefined };
+    if (inputs.leftovers?.complete) await inputs.save(made);
+    await clearHelpers(adapter, { volumes: [], files: [], probe: made.probe });
+    const journal = (sourceId: string): HelperJournal => ({ sourceId, save: async name => {
+      made = { ...made, probe: { name, sourceId } };
+      await inputs.save(made);
+    } });
     const codex = volumes.find((target) => target.kind === "codex");
     // An older codex-lb must never open a newer store.
-    if (codex !== undefined && JSON.stringify(await readCodexImage(adapter, codex.image, signal)) !== JSON.stringify(manifest.codex)) {
+    if (codex !== undefined && JSON.stringify(await readCodexImage(adapter, codex.image, signal, journal(codex.containerId))) !== JSON.stringify(manifest.codex)) {
       throw new PackProblem("This machine's codex-lb image is not the version that wrote the store. Nothing was unpacked.");
     }
     // Every place, also of a file the stream does not bring: the new gateway would use one that stayed.
     await clearTargets(inputs, volumes, [...places.values()]);
     const earlierCooldown = inputs.leftovers?.files.find(file => file.path === cooldownPath);
-    let made: UnpackedGateway = { volumes: volumes.map(({ volume, containerId, helper }) => ({ name: volume, containerId, helper })),
+    made = { ...made, volumes: volumes.map(({ volume, containerId, helper }) => ({ name: volume, containerId, helper })),
       files: [...files.map(({ path, sha256: sum }) => ({ path, sha256: sum })), ...(earlierCooldown === undefined ? [] : [earlierCooldown])] };
     async function* restoredFiles(): AsyncGenerator<UnpackFile> {
       yield* files;
@@ -275,22 +281,27 @@ export async function unpackGateway(inputs: UnpackGatewayInputs): Promise<Readon
     }
     await inputs.save(made);
     const stays: GatewayMoveRefusal[] = [];
+    let finalizing = false;
     try {
       for (const target of volumes) {
         progress(`Unpacking ${target.volume}`);
-        await unpackVolume(inputs, read, target, stays);
+        await unpackVolume(inputs, read, target, stays, journal(target.containerId));
       }
       for await (const file of restoredFiles()) await unpackFile(inputs, read, file);
       signal.throwIfAborted();
+      finalizing = true;
+      await inputs.save({ volumes: made.volumes, files: made.files, complete: true });
+      signal.throwIfAborted();
     } catch (failure) {
       const error = signal.aborted ? new PackProblem("Unpacking was stopped.") : failure;
+      if (finalizing) await inputs.save(made);
       stays.push(...await removeUnpacked(adapter, made));
       if (stays.length === 0) throw error;
       // A helper's own failure names what stays already.
       const named = (error as Error).message;
       throw withStays(named, stays.filter((stay) => !named.includes(stay.message)));
     }
-    return { made, values: manifest.values };
+    return { made: { volumes: made.volumes, files: made.files, complete: true }, values: manifest.values };
   } finally {
     signal.removeEventListener("abort", stop);
     // A source that nobody reads would keep the old machine sending.

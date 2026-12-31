@@ -87,7 +87,9 @@ export async function checkSetupHost(request: HostInstallRequest, context: HostI
       ? createWindowsTaskServiceManager({ launcherDirectory: join(paths.cairnState, "launchers"), ...(context.host?.runTool === undefined ? {} : { runTool: context.host.runTool }) })
       : createCairnLaunchdManager(context.host?.runTool === undefined ? {} : { runTool: context.host.runTool }, context.servicePrefix));
     if (configText === undefined) return await checkEmptyHost(request, context, paths, manager);
-    return await checkInstalledHost(request, context, paths, configText, manager, signal, retireSignIns);
+    const parsed = configSchema.safeParse(JSON.parse(configText));
+    if (!parsed.success) return conflict();
+    return await checkInstalledHost(request, context, paths, configText, parsed.data, manager, signal, retireSignIns);
   } catch (error) { return legacyConflict(error) ? conflict(LEGACY_CORPUS_CHANGED) : { state: "unknown", reason: publicSetupFailureReason(error, "Cannot verify the host install.") }; }
 }
 
@@ -129,28 +131,27 @@ function checkedTunnelService(text: string | undefined, program: string | undefi
   return program === undefined ? "missing-program" : { text, program };
 }
 
-async function checkInstalledHost(request: HostInstallRequest, context: HostInstallContext, paths: HostPaths, configText: string, manager: ServiceManager, signal: AbortSignal, retireSignIns: boolean): Promise<SetupCheck> {
-    const parsed = configSchema.safeParse(JSON.parse(configText));
-    if (!parsed.success) return conflict();
+async function checkInstalledHost(request: HostInstallRequest, context: HostInstallContext, paths: HostPaths, configText: string, config: CairnConfig, manager: ServiceManager, signal: AbortSignal, retireSignIns: boolean): Promise<SetupCheck> {
+    if (await hostCutoverPending(paths)) return { state: "absent" };
     const problems: string[] = [];
     const plan = await planHostConfig(request, { ...context, ...context.host }, paths, problems);
     if (plan === undefined || problems.length > 0) return conflict(problems.join("; ") || "Host configuration differs from the saved answers.");
   await verifyLegacyHostPlan({ ...context, ...context.host }, plan);
     const record = await readInstallRecord(paths.recordPath, problems);
     if (problems.length > 0 || record.member !== undefined) return conflict("Host install record is invalid.");
-    if (hostInstallMode(parsed.data) !== hostInstallMode(plan.config) || await hostCutoverPending(paths)) return { state: "absent" };
+    if (hostInstallMode(config) !== hostInstallMode(plan.config)) return { state: "absent" };
     const resolver = context.host?.resolveCli ?? (context.platform === "win32" ? createWindowsAgentCliResolver() : resolveAgentCliInLoginShell);
     const recorded = await checkedHerdr(request, context, manager);
     if (recorded?.state === "broken") return conflict(recorded.reason);
     const herdrLookup = recorded === undefined ? await resolver("herdr") : { found: false as const };
-    const requiresCloudflared = expectedHostCompletion(plannedHostMode(request, hostInstallMode(parsed.data))).requiresCloudflared;
+    const requiresCloudflared = expectedHostCompletion(plannedHostMode(request, hostInstallMode(config))).requiresCloudflared;
     const tunnelLookup = requiresCloudflared && request.cloudflared === undefined ? await resolver("cloudflared") : { found: false as const };
     const herdr = checkedHerdrProgram(request, context, recorded, herdrLookup);
     const cloudflared = checkedCloudflaredProgram(request, context, tunnelLookup, requiresCloudflared);
     if (herdr === undefined || !cloudflared.found) return unknown();
     const tunnel = checkedTunnelService(plan.tunnelText, cloudflared.program);
     if (tunnel === "missing-program") return unknown();
-    const services = await requiredHostServices(parsed.data, configText, tunnel, paths, { ...context, ...context.host, resolveCli: resolver }, herdr, problems, record);
+    const services = await requiredHostServices(config, configText, tunnel, paths, { ...context, ...context.host, resolveCli: resolver }, herdr, problems, record);
     if (problems.length > 0 || services.length === 0) {
       const pairingProblem = problems.find(problem => problem.startsWith("Antigravity:"));
       return pairingProblem === undefined ? unknown() : { state: "unknown", reason: pairingProblem };
@@ -162,9 +163,9 @@ async function checkInstalledHost(request: HostInstallRequest, context: HostInst
     if (!isDeepStrictEqual(JSON.parse(configText), JSON.parse(plan.configText)) || currentTunnel !== plan.tunnelText
       || plan.priorPublisherText === undefined || !isDeepStrictEqual(JSON.parse(plan.priorPublisherText), JSON.parse(plan.publisherText))) return { state: "absent" };
     const gateway = await checkGatewayContainers(request, context, paths.cairnState, record, signal);
-    const result = gateway ?? await checkReadiness(request, context, paths, parsed.data, record, manager, services, signal);
-    if (retireSignIns && result.state === "done-and-ours" && parsed.data.sidecar.access?.operatorEmail !== undefined)
-      await retrySignInRetirement(paths, configText, parsed.data, context.warn ?? context.print ?? console.warn, hostWriteOperations({ platform: context.platform }));
+    const result = gateway ?? await checkReadiness(request, context, paths, config, record, manager, services, signal);
+    if (retireSignIns && result.state === "done-and-ours" && config.sidecar.access?.operatorEmail !== undefined)
+      await retrySignInRetirement(paths, configText, config, context.warn ?? context.print ?? console.warn, hostWriteOperations({ platform: context.platform }));
     return result;
 }
 
@@ -297,7 +298,7 @@ function setupInstallContext(context: HostSetupContext, print: (line: string) =>
 /** Plans, without writing, the install config this request would write, and returns the webhook route decision over it. */
 export async function planSetupWebhookRoute(context: SetupDockerContext, request: HostInstallRequest, legacySetup?: LegacySetup): Promise<WebhookRouteDecision> {
   const problems: string[] = [];
-  const plan = await planHostConfig(request, setupInstallContext(context, () => undefined, legacySetup), resolveHostInstallPaths(context.environment, request.nodeId), problems);
+  const plan = await planHostConfig(request, setupInstallContext(context, () => undefined, legacySetup), resolveHostInstallPaths(context.environment, request.nodeId), problems, "webhook");
   return plan === undefined ? { refused: problems.join("; ") || "Cannot plan the host config." } : plan.webhookRoute;
 }
 

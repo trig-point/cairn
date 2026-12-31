@@ -18,6 +18,8 @@ const heldGateway = z.strictObject({
   stopping: name.optional(), startedAt: name.optional(),
 });
 const unpackedGateway = z.strictObject({
+  complete: z.literal(true).optional(),
+  probe: z.strictObject({ name, sourceId: dockerId }).optional(),
   volumes: z.array(z.strictObject({ name, containerId: dockerId, helper: name.optional() })).readonly(),
   files: z.array(z.strictObject({
     path: z.string().refine(isAbsolute), sha256: checksum, previous: z.string().optional(), previousMoveSha256: checksum.optional(),

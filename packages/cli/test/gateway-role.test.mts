@@ -225,7 +225,7 @@ void test("role file edits wait for a durable backup and retries use its move id
   const after = await bytes(plan);
   const later = { ...plan.move, recordAt: "2026-12-31T10:01:00.000Z" };
   assert.equal((await applyGatewayRoleFiles({ ...plan, move: later }, "darwin", fixture.context.environment)).status, "refused");
-  await assert.rejects(undoGatewayRoleFiles(request.environment, later, "darwin"), RoleRefusal);
+  await assert.rejects(undoGatewayRoleFiles(request.environment, later, "darwin"), (error: unknown) => error instanceof RoleRefusal && /undo first/u.test(error.message));
   await assert.rejects(undoGatewayRoleFiles(request.environment, plan.move, "darwin", operations), /may not survive/u);
   assert.deepEqual(await bytes(plan), after);
   const deletionFlush = { ...nodeConfigWriteOperations, flushFolder: (folder: string) => {

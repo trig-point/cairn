@@ -2,9 +2,10 @@ import { admissionClock } from "../admission-probe.ts";
 import { bindInstallProgress, installPhases, installWait } from "../install-progress.ts";
 import { dirname, join } from "node:path";
 import { ConfigPublicationError, type ConfigWriteOperations } from "@cairn/contract/config-writer";
-import type { ConfigEnvironment } from "@cairn/contract/config";
+import type { CairnConfig, ConfigEnvironment } from "@cairn/contract/config";
+import { CONNECTOR_UPLINK_PATH } from "@cairn/contract/config-values";
 import { resolveSetupLockPath } from "@cairn/contract/install-config";
-import { setupHostname, type SetupAnswers } from "../setup-answer-schema.ts";
+import { parseSetupAnswers, requireSetup, setupHostname, type SetupAnswers } from "../setup-answer-schema.ts";
 import { isDeepStrictEqual } from "node:util";
 import { tunnelFiles, tunnelId, accountId, tunnelSecret } from "./cloudflare-tunnel-files.ts";
 import { record } from "./cloudflare-client.ts";
@@ -16,12 +17,33 @@ import { setupCloudflareTunnel } from "./cloudflare-tunnel.ts";
 import { cloudflareResourceSetup } from "./cloudflare-resource-steps.ts";
 import { webhookRouteStep, type PlannedWebhookRoute } from "./webhook-route.ts";
 
+const cloudflareDirectory = (environment: ConfigEnvironment, nodeId: string) => join(dirname(resolveSetupLockPath(environment)), "setup-cloudflare", nodeId);
+const completionPath = (directory: string) => join(directory, "completed.json");
+
+export async function recoverConnectAnswers(local: Extract<SetupAnswers, { hostMode: "local" }>, config: CairnConfig,
+  environment: ConfigEnvironment, read: (path: string) => Promise<unknown>): Promise<SetupAnswers> {
+  const path = completionPath(cloudflareDirectory(environment, local.nodeId));
+  const refusal = `Cannot recover Cloudflare setup from ${path}.`;
+  const complete = await read(path).catch((error: unknown) => { throw new SetupStepFailed(refusal, { cause: error }); });
+  const { browserHostname, uplinkHostname, webhookHostname, id, credentialsFile } = config.tunnel;
+  const access = config.sidecar.access;
+  requireSetup(id !== undefined && credentialsFile !== undefined && access?.operatorEmail !== undefined &&
+    record(complete) && complete.version === 1 && complete.nodeId === local.nodeId && record(complete.cloudflare) &&
+    isDeepStrictEqual(complete.arguments, ["--tunnel-id", id, "--tunnel-credentials-file", credentialsFile,
+      "--access-team-domain", access.teamDomain, "--access-audience-tag", access.audienceTag]) &&
+    complete.cloudflare.browserHostname === browserHostname && complete.cloudflare.uplinkHostname === uplinkHostname &&
+    complete.cloudflare.webhookHostname === webhookHostname && complete.cloudflare.allowedEmail === access.operatorEmail, refusal);
+  return parseSetupAnswers({ ...local, hostMode: "web-address", cloudflare: complete.cloudflare,
+    destination: { ...local.destination, browserOrigin: `https://${browserHostname}`, uplinkUrl: `wss://${uplinkHostname}${CONNECTOR_UPLINK_PATH}` } });
+}
+
 export function cloudflareSetupFlow(options: {
   answers: SetupAnswers;
   environment: ConfigEnvironment;
   platform: NodeJS.Platform;
   timing?: (line: string) => void;
   beforeWrite?: () => Promise<unknown>;
+  verifyLive?: boolean;
   writeOperations?: ConfigWriteOperations;
   readiness: Pick<ReturnType<typeof cloudflareSetup>, "steps" | "getReadiness">;
   plannedWebhookRoute: PlannedWebhookRoute;
@@ -30,10 +52,10 @@ export function cloudflareSetupFlow(options: {
   if (answers.role === "member") return { steps: readiness.steps,
     hostInstallArguments: (): Promise<string[]> => Promise.reject(new Error("Host Cloudflare answers are required.")) };
   if (answers.cloudflare === undefined) throw new Error("Host Cloudflare answers are required.");
-  const directory = join(dirname(resolveSetupLockPath(options.environment)), "setup-cloudflare", answers.nodeId);
+  const directory = cloudflareDirectory(options.environment, answers.nodeId);
   const files = tunnelFiles(directory, options.platform, options.beforeWrite, options.writeOperations);
   const progress = bindInstallProgress();
-  const completedPath = join(directory, "completed.json");
+  const completedPath = completionPath(directory);
   let resumed = false;
   let saved: string[] | undefined;
   let initialized = false;
@@ -42,7 +64,7 @@ export function cloudflareSetupFlow(options: {
     catch (error) { if (!(error instanceof SyntaxError)) throw error; return {}; }
   }
   async function recordedArguments(signal?: AbortSignal): Promise<string[] | undefined> {
-    if (initialized) return saved;
+    if (initialized || options.verifyLive === true) return saved;
     initialized = true;
     const complete = await readRecorded(completedPath, signal);
     if (record(complete) && complete.version === 1 && isDeepStrictEqual(complete.cloudflare, answers.cloudflare)

@@ -14,7 +14,7 @@ export type HeldGateway = Readonly<{
   volume: string;
   /** False for a container its owner made. */
   created: boolean;
-  /** It was down in the run that began at `startedAt`. A newer run drops this: release brings back what ran at the last stop. */
+  /** The original down state tells rollback which gateways to leave down. */
   wasDown?: Readonly<{ exitCode: number; startedAt: string }> | undefined;
   /** Absent on the sign-in helper. */
   server?: Readonly<{ kind: ModelBalancerId; port: number }> | undefined;
@@ -45,7 +45,7 @@ export async function stopGatewaysForMove(run: StopRun, save: (held: readonly He
   const foreign = await readForeign(run, found, true);
   if (foreign !== undefined) throw new MoveProblem(`${foreign.name} uses the gateway volume ${foreign.volume}. Remove it first.`);
   await refuseTakenNames(run, found);
-  const held = found.map(asItRuns);
+  const held = found.map(({ entry }) => entry);
   await save(held);
   await installWait(run, "blocking the gateways", run.clock, async () => {
     for (const { entry, state } of found) {
@@ -69,7 +69,7 @@ export async function stopGatewaysForMove(run: StopRun, save: (held: readonly He
     return next === undefined ? entry : { ...entry, stopping: next.startedAt };
   });
   await save(marked);
-  if (run.signals.count > 0) return { held: marked, problems: ["Interrupted."] };
+  if (run.signals.count > 0) { await save(held); return { held, problems: ["Interrupted."] }; }
   if (toStop.length > 0) await stopAll(run, toStop.map(({ server }) => server));
   return judgeStop(run, marked);
 }
@@ -87,38 +87,46 @@ async function waitForEarlierStops(run: StopRun, up: readonly Stoppable[]): Prom
 
 async function judgeStop(run: StopRun, held: readonly HeldGateway[]): Promise<StopResult> {
   const ended = await readHeld(run, held);
-  const judged = ended.map(asItRuns);
-  const problems = ended.flatMap(({ entry, state, startedAt }, index) => {
+  const problems = ended.flatMap((reading) => {
+    const { entry, state, startedAt } = reading;
     if (entry.stopping !== undefined && entry.stopping !== startedAt) return [`${state.name} was started during the stop.`];
     if (isUp(state)) return [`${state.name} is still ${entry.server === undefined ? "running" : "closing"}.`];
-    return entry.server === undefined || judged[index]!.wasDown !== undefined ? [] : problemOf({ server: { ...entry.server, state }, state });
+    return entry.server === undefined || asItRuns(reading).wasDown !== undefined ? [] : problemOf({ server: { ...entry.server, state }, state });
   });
   if (run.signals.count > 0) problems.push("Interrupted.");
-  if (problems.length > 0) return { held: judged, problems };
+  if (problems.length > 0) return { held, problems };
   const flushed = await saveStoppedFiles(run, ended);
-  if (run.signals.count > 0) return { held: judged, problems: ["Interrupted."] };
-  if (flushed.problems !== undefined) return { held: judged, problems: flushed.problems };
+  if (run.signals.count > 0) return { held, problems: ["Interrupted."] };
+  if (flushed.problems !== undefined) return { held, problems: flushed.problems };
   // Saving can take a minute, so the volumes are checked after it.
   const foreign = await readForeign(run, ended, true);
   // One can have started and ended while the files were saved.
   const later = await readHeld(run, held);
   const rerun = later.flatMap(({ state, startedAt }, index) => startedAt === ended[index]!.startedAt ? [] : [`${state.name} was started during the stop.`]);
-  if (run.signals.count > 0) return { held: judged, problems: ["Interrupted."] };
-  if (foreign !== undefined) return { held: judged, problems: [`${foreign.name} uses the gateway volume ${foreign.volume}.`] };
-  if (rerun.length > 0) return { held: judged, problems: rerun };
+  if (run.signals.count > 0) return { held, problems: ["Interrupted."] };
+  if (foreign !== undefined) return { held, problems: [`${foreign.name} uses the gateway volume ${foreign.volume}.`] };
+  if (rerun.length > 0) return { held, problems: rerun };
   // The runs that were judged, so removal refuses one that began later.
-  return { held: judged.map((entry, index) => ({ ...entry, startedAt: ended[index]!.startedAt })), problems: [] };
+  return { held: held.map((entry, index) => ({ ...entry, startedAt: ended[index]!.startedAt })), problems: [] };
 }
 
 /** Gives each container its name and restart policy back, then starts those that ran. Safe to run again. */
-export async function releaseGateways(run: StopRun, held: readonly HeldGateway[]): Promise<readonly string[]> {
+export async function releaseGateways(run: StopRun, held: readonly HeldGateway[]): Promise<Readonly<{ gone: readonly string[]; problems: readonly string[] }>> {
   refuseOpenUpdate(run);
   const { found, gone } = await readPresent(run, held);
   const foreign = await readForeign(run, found, false);
   if (foreign !== undefined) throw new MoveProblem(`${foreign.name} uses the gateway volume ${foreign.volume}. Stop it first.`);
+  const signalled = new Set(found.filter(({ entry, startedAt }) => entry.stopping === startedAt).map(({ entry }) => entry.id));
+  const closing = found.flatMap(({ entry, state }) => entry.server !== undefined && isUp(state) && signalled.has(entry.id) ? [{ ...entry.server, state }] : []);
+  const disappeared = new Set<string>();
+  const ended = await waitForClosing(run, closing, signalled, disappeared);
   const failed = new Map<string, string>();
+  for (const { entry, state } of found) {
+    if (!disappeared.has(entry.id) && entry.wasDown !== undefined && isUp(state) && !ended.some(server => server.state.id === entry.id)) failed.set(entry.id, `${state.name} was started outside the move. Stop it before retrying.`);
+  }
   await installWait(run, "releasing the gateways", run.clock, async () => {
     for (const { entry, state } of found) {
+      if (failed.has(entry.id) || disappeared.has(entry.id)) continue;
       try {
         if (state.name !== entry.name) await docker(run.adapter, ["container", "rename", entry.id, entry.name], `Docker could not rename ${state.name}.`);
         await docker(run.adapter, ["container", "update", "--restart", entry.restart, entry.id], `Docker could not release ${entry.name}.`);
@@ -128,17 +136,21 @@ export async function releaseGateways(run: StopRun, held: readonly HeldGateway[]
       }
     }
   });
-  const released = found.flatMap(({ entry }) => failed.has(entry.id) ? [] : [entry]);
-  const servers: Server[] = (await readPresent(run, released)).found.flatMap((read) => {
+  const released = found.flatMap(({ entry }) => failed.has(entry.id) || disappeared.has(entry.id) ? [] : [entry]);
+  const checked = await readPresent(run, released);
+  const stillClosing = checked.found.filter(({ entry, state }) => isUp(state) && closing.some(server => server.state.id === entry.id && !ended.includes(server)));
+  const servers: Server[] = checked.found.flatMap((read) => {
     const { server, wasDown } = read.entry;
-    return server !== undefined && wasDown === undefined ? [{ ...server, state: read.state }] : [];
+    return server !== undefined && wasDown === undefined && !stillClosing.includes(read) ? [{ ...server, state: read.state }] : [];
   });
-  const problems = [...gone.map((name) => `${name} is gone.`), ...failed.values()];
-  if (servers.length === 0) return problems;
-  // A stop that hit its limit can still be closing a server that Docker calls running.
-  const ended = await waitForClosing(run, servers.filter((server) => isUp(server.state)));
-  const silent = await startAndWait(run, servers.filter((server) => !isUp(server.state) || ended.includes(server)), servers);
-  return silent.length > 0 ? [...problems, `No answer from: ${names(silent)}.`] : problems;
+  const result = { gone: [...gone, ...found.filter(({ entry }) => disappeared.has(entry.id)).map(({ entry }) => entry.name), ...checked.gone], problems: [...failed.values(), ...stillClosing.map(({ state }) => `${state.name} is still closing.`)] };
+  if (servers.length === 0) return result;
+  const closed = await waitForClosing(run, servers.filter((server) => isUp(server.state)), undefined, disappeared);
+  const present = servers.filter(({ state }) => !disappeared.has(state.id));
+  result.gone.push(...servers.filter(({ state }) => disappeared.has(state.id)).map(({ state }) => state.name));
+  const silent = await startAndWait(run, present.filter((server) => !isUp(server.state) || closed.includes(server)), present);
+  if (silent.length > 0) result.problems.push(`No answer from: ${names(silent)}.`);
+  return result;
 }
 
 /**
