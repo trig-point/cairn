@@ -106,3 +106,14 @@ void test("a route that turns unusable reaches launchRoutesFor on the next heart
     await rigged.release();
   }
 });
+
+void test("idle composer capability comes from the active connector hello", async () => {
+  for (const offered of [false, true]) {
+    const rigged = await admittedLeg({ capabilities: ["agent.prompt"], ...(offered ? { requireIdleComposer: true } : {}) });
+    try {
+      assert.equal(rigged.value.server.requireIdleComposerFor(CREDENTIAL.nodeId), offered);
+    } finally {
+      await rigged.release();
+    }
+  }
+});
