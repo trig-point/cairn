@@ -94,7 +94,7 @@ async function fixture(context: TestContext) {
     const handle = await startHandshakeTestSidecar({ ...sidecarConfig(), access: { teamDomain: ACCESS_TEAM_DOMAIN, audienceTag: ACCESS_AUDIENCE_TAG, operatorEmail: `operator@${ACCESS_TEAM_DOMAIN}` }, appAccess: { teamDomain: ACCESS_TEAM_DOMAIN, audienceTag } }, {
       accessKeySet: createLocalJWKSet({ keys: [await exportJWK(pair.publicKey)] }),
       appSurface: mountAppSurface({ loadStore: () => store, ...(mounted === undefined ? {} : { mountConversationRoutes: mounted }),
-        report: message => reports.push(message), conversations: { openRelay: async () => relay, workerNodeId: worker.nodeId,
+        report: message => reports.push(message), conversations: { openRelay: () => Promise.resolve(relay), workerNodeId: worker.nodeId,
           checkWorker: nodeId => { uplink.appAgentRoute(nodeId, "app-agent.turn.start", TEST_HANG_CEILING_MILLISECONDS); },
           stopping: stopping.signal, now: () => clock, scheduleHeartbeat: run => { heartbeats.add(run); return () => { heartbeats.delete(run); }; },
           ...(quotas === undefined ? {} : { quotas }) } }),
@@ -106,7 +106,7 @@ async function fixture(context: TestContext) {
         headers: { "cf-access-jwt-assertion": assertion, "x-harborwall-app-user-id": owner, ...key,
           ...(body === undefined && raw === undefined ? {} : { "content-type": "application/json" }), ...headers },
         ...(raw === undefined ? { ...(body === undefined ? {} : { body: JSON.stringify(body) }) } : { body: raw, duplex: "half" }),
-      } as RequestInit);
+      });
   };
   return { start, store, otherKey, thirdKey, reports, connect, startPayloads, emit, tick: () => { for (const run of heartbeats) run(); },
     advanceHour: () => { clock = new Date(clock.getTime() + 3_600_000); } };
