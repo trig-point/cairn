@@ -184,7 +184,7 @@ void test("Gemini move seeds its Muse cooldown and journals it for retry and rol
   const floor = museLimitsFileSchema.parse(JSON.parse(await readFile(path, "utf8")));
   assert.equal(floor.status, "moved");
   assert.ok(floor.until >= now + GOOGLE_LIMITS_ASK_AGAIN_MS);
-  assert.ok(saved[0]?.files.some(file => file.path === path));
+  assert.ok(saved.at(-1)?.files.some(file => file.path === path));
   assert.deepEqual(await removeUnpacked(to.adapter, first.made), []);
   await assert.rejects(stat(path), { code: "ENOENT" });
 
@@ -195,6 +195,38 @@ void test("Gemini move seeds its Muse cooldown and journals it for retry and rol
   await unpack(await packGemini(), { source: geminiSource, leftovers: second.made });
   assert.deepEqual(museLimitsFileSchema.parse(JSON.parse(await readFile(path, "utf8"))), { version: 1, status: "moved", until: future });
   assert.ok(from.volumes.has(gemini.plan.volume));
+});
+
+void test("Gemini unpack merges the destination cooldown after extraction and restores it on rollback", async context => {
+  const { old, next, to, pack, unpack, saved } = await machines(context);
+  const gemini: GatewayMoveContainer = { ...container("codex"), kind: "gemini",
+    plan: { ...container("codex").plan, kind: "cliproxyapi", name: "cliproxyapi" } };
+  const geminiSource = { ...source, containers: [gemini] };
+  const packGemini = () => pack({ containers: [gemini], held: [{ ...held[1]!, name: gemini.plan.name }] });
+  const path = join(next.connectorStateRoot, MUSE_LIMITS_FILE);
+  let now = Date.now();
+  context.mock.method(Date, "now", () => now);
+  to.state.started = () => { now += GOOGLE_LIMITS_ASK_AGAIN_MS; };
+  for (const offset of [-1, 3 * GOOGLE_LIMITS_ASK_AGAIN_MS]) {
+    const until = now + offset;
+    const original = JSON.stringify({ version: 1, status: "moved", until });
+    await put(path, original);
+    await put(join(old.connectorStateRoot, MUSE_LIMITS_FILE), JSON.stringify({ version: 1, status: "moved", until: now }));
+    if (offset < 0) {
+      await assert.rejects(unpack(await packGemini(), { source: geminiSource, save: made => {
+        if (made.files.some(file => file.path === path)) return Promise.reject(new Error("journal stopped"));
+        return Promise.resolve();
+      } }), /journal stopped/u);
+      assert.equal(await readFile(path, "utf8"), original);
+    }
+    const initial = await unpack(await packGemini(), { source: geminiSource });
+    const { made } = await unpack(await packGemini(), { source: geminiSource, leftovers: initial.made });
+    const content = await readFile(path, "utf8");
+    assert.deepEqual(JSON.parse(content), { version: 1, status: "moved", until: Math.max(until, now + GOOGLE_LIMITS_ASK_AGAIN_MS) });
+    assert.ok(saved.at(-1)?.files.some(file => file.path === path && file.sha256 === sha256(content)));
+    assert.deepEqual(await removeUnpacked(to.adapter, made), []);
+    assert.equal(await readFile(path, "utf8"), original);
+  }
 });
 
 void test("a link gets its owner back", async (t) => {

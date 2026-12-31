@@ -489,7 +489,6 @@ async function reportGeminiNotRunning(inputs: Pick<ModelGatewayResourceInputs, "
 }
 
 async function installModelGatewayResources(inputs: ModelGatewayResourceInputs): Promise<string | undefined> {
-  const imageCache = inputs.adapter;
   if (inputs.receipt !== undefined) inputs = { ...inputs, adapter: recordingDockerAdapter(inputs.adapter, inputs.receipt) };
   const balancers = inputs.balancers ?? (inputs.record.modelGateway === undefined ? undefined : inputs.record.modelGateway.balancers ?? DEFAULT_MODEL_BALANCER_IDS);
   if (balancers === undefined || balancers.length === 0 || new Set(balancers).size !== balancers.length
@@ -520,7 +519,7 @@ async function installModelGatewayResources(inputs: ModelGatewayResourceInputs):
   } };
   if (inputs.receipt !== undefined) await markInstallReceipt(inputs.receipt, "begin");
   await recordUnfinished(inputs, plan, preflight);
-  const problem = await provisionModelGatewayInstall(inputs, preflight, imageCache);
+  const problem = await provisionModelGatewayInstall(inputs, preflight);
   if (problem === undefined && inputs.record.modelGateway !== undefined) {
     inputs.record.modelGateway = { ...inputs.record.modelGateway, balancers };
     await inputs.persist();
@@ -798,7 +797,7 @@ export function recordingDockerAdapter(adapter: ModelGatewayDockerAdapter, recei
     const item = createdDockerObject(argumentsList);
     if (item !== undefined) await recordInstallWrite(receipt, item, "created");
     const result = await adapter.run(argumentsList, outputMode, signal);
-    return item?.kind === "docker" && item.object === "image" ? recordImageId(adapter, receipt, item.name, result) : result;
+    return item?.kind === "docker" && item.object === "image" ? recordImageId(adapter, receipt, item.name, result, signal) : result;
   };
   return Object.create(adapter, { run: { value: run, enumerable: true } }) as ModelGatewayDockerAdapter;
 }
@@ -807,9 +806,9 @@ export function recordingDockerAdapter(adapter: ModelGatewayDockerAdapter, recei
  * Uninstall removes an image only by its ID, so a pull whose ID Docker does not report, through a failed or thrown inspect or
  * malformed output, fails the install; the entry then has no ID and uninstall only names the image.
  */
-async function recordImageId(adapter: ModelGatewayDockerAdapter, receipt: ReceiptSite, image: string, pulled: DockerCommandResult): Promise<DockerCommandResult> {
+async function recordImageId(adapter: ModelGatewayDockerAdapter, receipt: ReceiptSite, image: string, pulled: DockerCommandResult, signal?: AbortSignal): Promise<DockerCommandResult> {
   if (pulled.exitCode !== 0) return pulled;
-  const inspected = await adapter.run(["image", "inspect", "--format", "{{.Id}}", image], "capture").catch(() => undefined);
+  const inspected = await adapter.run(["image", "inspect", "--format", "{{.Id}}", image], "capture", signal).catch(() => undefined);
   const id = inspected?.exitCode === 0 ? inspected.stdout.trim() : "";
   if (!IMAGE_ID.test(id)) throw new Error(`Docker pulled ${image} but its image ID could not be read; rerun the install, and after an uninstall remove the image by hand.`);
   await recordInstallWrite(receipt, { kind: "docker", object: "image", name: image, id }, "created");
@@ -900,7 +899,7 @@ async function checkCliproxyOwnership(inputs: GatewayPreflightInputs, plan: Mode
 }
 
 async function provisionModelGatewayInstall(inputs: ModelGatewayResourceInputs,
-  preflight: ModelGatewayInstallPreflight, imageCache: ModelGatewayDockerAdapter): Promise<string | undefined> {
+  preflight: ModelGatewayInstallPreflight): Promise<string | undefined> {
   const { plan, existingContainers } = preflight;
   const initializeCaInContainerId = preflight.initializeCaInContainerId;
   if (initializeCaInContainerId !== undefined) {
@@ -926,14 +925,13 @@ async function provisionModelGatewayInstall(inputs: ModelGatewayResourceInputs,
   if (codexContainer !== undefined) await recordFinished(inputs, "codex");
   if (!plan.balancers.includes("gemini")) return claude.signIn;
   const geminiProblem = await installWait(inputs, "checking CLIProxyAPI", inputs.clock ?? admissionClock,
-    endLine => provisionCliproxy(inputs, plan, existingContainers.get(plan.cliproxy.name), endLine, imageCache));
+    endLine => provisionCliproxy(inputs, plan, existingContainers.get(plan.cliproxy.name), endLine));
   if (geminiProblem === undefined) await recordFinished(inputs, "gemini");
   // Reported last, so it never hides a failure of another kind.
   return geminiProblem ?? claude.signIn;
 }
 
-async function provisionCliproxy(inputs: ModelGatewayResourceInputs, plan: ModelGatewayPlan, existing: ExistingContainer | undefined, endLine: () => void,
-  imageCache: ModelGatewayDockerAdapter): Promise<string | undefined> {
+async function provisionCliproxy(inputs: ModelGatewayResourceInputs, plan: ModelGatewayPlan, existing: ExistingContainer | undefined, endLine: () => void): Promise<string | undefined> {
   const { adapter, record, signal } = inputs;
   const target = plan.cliproxy;
   const { cliproxyDiagnostic, ensureCliproxyHelperImage, openInstalledGeminiPool, prepareCliproxyVolume, refreshGeminiModels, retryCliproxyReadiness, stageMuseHelperImage } =
@@ -949,7 +947,7 @@ async function provisionCliproxy(inputs: ModelGatewayResourceInputs, plan: Model
     }
     await prepareCliproxyVolume(adapter, target, existing?.exists === true, signal);
     await ensureCliproxyHelperImage(adapter, signal);
-    stageMuseHelperImage(imageCache, inputs.print, signal);
+    stageMuseHelperImage(adapter, line => { endLine(); inputs.print(line); }, signal);
     const container = await ensureGatewayContainer(inputs, target, existing, plan.publicCaPath, endLine);
     if ("reason" in container) return container.reason;
     const clock = inputs.clock ?? admissionClock;

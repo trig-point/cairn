@@ -311,13 +311,19 @@ void test("optional Muse image failure warns without delaying or refusing the mo
     [/^image inspect .*Architecture/u, { stdout: "arm64" }],
     [/^info/u, { stdout: "aarch64" }],
   ]);
-  const result = await prepareImages({ source: source(8317, { kind: "gemini", transfer: { pull: image }, image }),
+  const prepared = Promise.withResolvers<void>();
+  const move = prepareImages({ source: source(8317, { kind: "gemini", transfer: { pull: image }, image }),
     adapter, readImage: () => assert.fail("nothing is sent"),
-    progress: line => { if (line.startsWith("Muse usage helper")) warning.resolve(line); } });
+    progress: line => {
+      if (line.startsWith("Muse usage helper")) warning.resolve(line);
+      if (line === "Pulling codex-lb's image") prepared.resolve();
+    } });
+  await prepared.promise;
+  pulled.resolve({ exitCode: 1, stderr: "private Docker error" });
+  const result = await move;
   assert.deepEqual(result.refusals, []);
   assert.ok(asked.includes(`pull ${CLIPROXY_MUSE_IMAGE}`));
-  pulled.resolve({ exitCode: 1, stderr: "private Docker error" });
-  assert.equal(await warning.promise, "Muse usage helper image is unavailable. Rerun gateway setup to retry.");
+  assert.equal(await warning.promise, "Muse usage helper image is unavailable. Retry: cairn model-gateway login");
 });
 
 void test("a failed Docker call is a refusal that keeps what was already found", async (t) => {

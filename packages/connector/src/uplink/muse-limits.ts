@@ -38,7 +38,10 @@ export function createMuseLimits(path: string, open: Open, onDiagnostic: (messag
       const held = cached(old, run, account);
       if (held !== undefined) return held;
     }
-    if (signal.aborted || remainingMs() < probeMs) return "failed" as const;
+    if (signal.aborted || remainingMs() < probeMs) {
+      onDiagnostic("Muse usage skipped because the probe budget was too short.");
+      return "failed" as const;
+    }
     const deadline = now() + probeMs;
     const claim: State = { version: 1, until: deadline + GOOGLE_LIMITS_ASK_AGAIN_MS, run, status: "pending", account, reading: null, measuredAt: null };
     if (!save(claim)) return "failed" as const;

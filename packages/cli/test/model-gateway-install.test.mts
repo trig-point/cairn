@@ -2779,29 +2779,47 @@ void test("Gemini installs through native and WSL Docker and resumes without rep
   }
 });
 
-void test("Gemini setup and repair finish while the optional Muse image pull is pending", async () => {
+void test("Gemini setup and repair finish while the optional Muse image pull is pending", async context => {
   const { adapter } = fakeGemini("darwin");
   const record = emptyRecord();
-  for (const repair of [false, true]) {
+  const home = await mkdtemp(join(tmpdir(), "cairn-muse-image-"));
+  context.after(() => rm(home, { recursive: true, force: true }));
+  const environment = { HOME: home, XDG_STATE_HOME: home };
+  const imageId = fixtureImageId(CLIPROXY_MUSE_IMAGE);
+  for (const result of ["exit", "throw", "stalled", "pulled"] as const) {
     const pulled = Promise.withResolvers<DockerCommandResult>();
     const warning = Promise.withResolvers<string>();
     let budget: AbortSignal | undefined;
+    let installed = false;
     const docker: ModelGatewayDockerAdapter = { ...adapter, run: (args, mode, signal) => {
       if (args.at(-1) !== CLIPROXY_MUSE_IMAGE) return adapter.run(args, mode, signal);
-      if (args[0] === "image") return Promise.resolve({ exitCode: 1, stdout: "" });
+      if (args[0] === "image") return Promise.resolve(installed ? { exitCode: 0, stdout: imageId } : { exitCode: 1, stdout: "" });
       budget = signal;
       return pulled.promise;
     } };
-    const result = await installModelGatewayProduction({ adapter: docker, record, platform: "darwin", stateDirectory: geminiStateDirectory,
+    const problem = await installModelGatewayProduction({ adapter: docker, record, platform: "darwin", stateDirectory: geminiStateDirectory,
       balancers: ["gemini"], rerunCommand: "unused", persist: () => Promise.resolve(),
+      receipt: receiptSite(environment, "darwin", "model-gateway"),
       print: line => { if (line.startsWith("Muse usage helper")) warning.resolve(line); } });
-    assert.equal(result, undefined);
+    assert.equal(problem, undefined);
     assert.ok(budget, "install should start a bounded helper pull");
-    const drained = finishMuseImageStages();
-    if (repair) pulled.reject(new Error("private Docker error"));
-    else pulled.resolve({ exitCode: 1, stdout: "", stderr: "private Docker error" });
-    assert.equal(await warning.promise, "Muse usage helper image is unavailable. Rerun gateway setup to retry.");
+    const drained = finishMuseImageStages(result === "stalled" ? 0 : undefined);
+    if (result === "pulled") {
+      installed = true;
+      pulled.resolve({ exitCode: 0, stdout: "" });
+      await drained;
+      const receipt = await readReceipt(receiptPath(environment, "darwin")!);
+      assert.ok(receipt?.entries.some(entry => entry.kind === "docker" && entry.object === "image" && entry.name === CLIPROXY_MUSE_IMAGE && entry.id === imageId));
+      continue;
+    }
+    if (result === "throw") pulled.reject(new Error("private Docker error"));
+    if (result === "exit") pulled.resolve({ exitCode: 1, stdout: "", stderr: "private Docker error" });
+    assert.equal(await warning.promise, "Muse usage helper image is unavailable. Retry: cairn model-gateway login");
     await drained;
+    if (result === "stalled") {
+      assert.equal(budget.aborted, true);
+      pulled.resolve({ exitCode: 1, stdout: "" });
+    }
   }
 });
 

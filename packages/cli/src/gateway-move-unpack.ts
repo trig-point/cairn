@@ -1,11 +1,11 @@
 /** Unpacks a packed gateway into fresh volumes and files, and takes away again what it made. */
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { chmod, mkdir, readFile, rm } from "node:fs/promises";
+import { chmod, lstat, mkdir, readFile, rm } from "node:fs/promises";
 import { dirname } from "node:path";
 import { PassThrough, type Readable } from "node:stream";
 import { writeConfigFileAtomically } from "@cairn/contract/config-writer";
-import { GOOGLE_LIMITS_ASK_AGAIN_MS, museCooldownUntilSchema } from "@cairn/contract/fleet";
+import { GOOGLE_LIMITS_ASK_AGAIN_MS, museCooldownUntilSchema, museLimitsFileSchema } from "@cairn/contract/fleet";
 import { createWindowsConfigWriteOperations, securePrivateDirectory } from "@cairn/host-service";
 import { removeThrowaway, type GatewayMoveRefusal } from "./gateway-move-cleanup.ts";
 import { gatewayMoveFiles, museLimitsPath, type GatewayMoveValues } from "./gateway-move-items.ts";
@@ -17,10 +17,11 @@ import { checkStores, helperArguments, helperOutput, listVolume, readCodexImage,
 import type { ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
 
 /** What an unpack is about to make. The caller saves it, so that it can be taken away after a kill too. */
+type MadeFile = Readonly<{ path: string; sha256: string; previous?: string; previousMoveSha256?: string }>;
 export type UnpackedGateway = Readonly<{
   volumes: readonly Readonly<{ name: string; containerId: string }>[];
   /** With what each will hold, so that only that is ever removed. */
-  files: readonly Readonly<{ path: string; sha256: string }>[];
+  files: readonly MadeFile[];
 }>;
 
 export type UnpackGatewayInputs = Readonly<{
@@ -102,11 +103,13 @@ export async function removeUnpacked(adapter: ModelGatewayDockerAdapter, made: U
     if (owner === "unread") refuse(`Could not read volume ${name}.`);
     else if (owner === "ours") await removeThrowaway(adapter, ["volume", "rm", name], `volume ${name}`, refusals);
   }
-  for (const { path, sha256: written } of made.files) {
+  for (const { path, sha256: written, previous, previousMoveSha256 } of made.files) {
     try {
       const sum = await fileSum(path);
-      if (sum === written) await rm(path);
-      else if (sum !== undefined) refuse(`Not removed, changed since: ${path}.`);
+      if (sum !== undefined && (sum === written || sum === previousMoveSha256)) {
+        if (previous === undefined) await rm(path);
+        else await writeConfigFileAtomically(path, previous, { replaceExisting: true, flushFolder: true });
+      } else if (sum !== undefined && (previous === undefined || sum !== sha256(previous))) refuse(`Not removed, changed since: ${path}.`);
     } catch (error) { refuse(`Could not remove ${path} (${(error as NodeJS.ErrnoException).code ?? "unread"}).`); }
   }
   return refusals;
@@ -169,7 +172,8 @@ async function unpackVolume(inputs: UnpackGatewayInputs, read: ReadFrame, { kind
   await checkStores(adapter, kind, image, volume, signal, stays);
 }
 
-type UnpackFile = Readonly<{ path: string; sha256: string } & ({ name: string } | { content: string })>;
+type CooldownFile = MadeFile & Readonly<{ content: string; replacedSum: string | undefined }>;
+type UnpackFile = (MadeFile & { name: string }) | CooldownFile;
 
 async function unpackFile(inputs: UnpackGatewayInputs, read: ReadFrame, file: UnpackFile): Promise<void> {
   const { path, sha256: sum } = file;
@@ -185,18 +189,32 @@ async function unpackFile(inputs: UnpackGatewayInputs, read: ReadFrame, file: Un
     // The connector refuses its key folder in any other mode, and `mkdir` leaves an existing one as it is.
     await chmod(dirname(path), 0o700);
   }
-  await writeConfigFileAtomically(path, bytes.toString("utf8"), { replaceExisting: false }, windows ? createWindowsConfigWriteOperations() : undefined);
+  if ("replacedSum" in file && await fileSum(path) !== file.replacedSum) throw damaged(path);
+  await writeConfigFileAtomically(path, bytes.toString("utf8"), {
+    replaceExisting: "replacedSum" in file && file.replacedSum !== undefined, flushFolder: true,
+  }, windows ? createWindowsConfigWriteOperations() : undefined);
   if (!windows) await chmod(path, 0o600);
   if (await fileSum(path) !== sum) throw damaged(path);
 }
 
-function movedMuseCooldown(inputs: UnpackGatewayInputs, manifest: PackedManifest): UnpackFile[] {
-  if (!manifest.volumes.some(volume => volume.kind === "gemini")) return [];
-  const source = museCooldownUntilSchema.optional().safeParse(manifest.values.museCooldownUntil);
-  if (!source.success) throw new PackProblem("Muse cooldown did not arrive as it was.");
-  const until = Math.max(source.data ?? 0, Date.now() + GOOGLE_LIMITS_ASK_AGAIN_MS);
+async function movedMuseCooldown(inputs: UnpackGatewayInputs, path: string, sourceUntil: number): Promise<CooldownFile> {
+  const current = await lstat(path).then(async info => {
+    if (!info.isFile()) throw damaged(path);
+    return readFile(path, "utf8");
+  }, (error: NodeJS.ErrnoException) => {
+    if (error.code !== "ENOENT") throw error;
+    return undefined;
+  });
+  const destination = current === undefined ? undefined : museLimitsFileSchema.parse(JSON.parse(current));
+  const currentSum = current === undefined ? undefined : sha256(current);
+  const leftover = currentSum === undefined ? undefined : inputs.leftovers?.files.find(file =>
+    file.path === path && (file.sha256 === currentSum || file.previousMoveSha256 === currentSum));
+  const previous = leftover === undefined ? current : leftover.previous;
+  const until = Math.max(destination?.until ?? 0, sourceUntil, Date.now() + GOOGLE_LIMITS_ASK_AGAIN_MS);
   const content = JSON.stringify({ version: 1, status: "moved", until });
-  return [{ path: museLimitsPath(inputs), sha256: sha256(content), content }];
+  return { path, sha256: sha256(content), content, replacedSum: currentSum,
+    ...(previous === undefined ? {} : { previous }),
+    ...(leftover === undefined || currentSum === undefined ? {} : { previousMoveSha256: currentSum }) };
 }
 
 /**
@@ -219,18 +237,35 @@ export async function unpackGateway(inputs: UnpackGatewayInputs): Promise<Readon
       throw new PackProblem("The packed data is not this gateway's.");
     }
     const places = new Map(gatewayMoveFiles(inputs).map((file) => [file.name, file.path]));
-    const files: UnpackFile[] = manifest.files.map(({ name, sha256: sum }) => ({ name, path: places.get(name) ?? "", sha256: sum }));
+    const files = manifest.files.map(({ name, sha256: sum }) => ({ name, path: places.get(name) ?? "", sha256: sum }));
     if (files.some((file) => file.path === "")) throw new PackProblem("The packed data is not this gateway's.");
-    const cooldown = movedMuseCooldown(inputs, manifest);
+    const sourceUntil = museCooldownUntilSchema.optional().safeParse(manifest.values.museCooldownUntil);
+    if (!sourceUntil.success) throw new PackProblem("Muse cooldown did not arrive as it was.");
+    const sourceDeadline = sourceUntil.data ?? 0;
+    const cooldownPath = volumes.some(volume => volume.kind === "gemini") ? museLimitsPath(inputs) : undefined;
     const codex = volumes.find((target) => target.kind === "codex");
     // An older codex-lb must never open a newer store.
     if (codex !== undefined && JSON.stringify(await readCodexImage(adapter, codex.image, signal)) !== JSON.stringify(manifest.codex)) {
       throw new PackProblem("This machine's codex-lb image is not the version that wrote the store. Nothing was unpacked.");
     }
     // Every place, also of a file the stream does not bring: the new gateway would use one that stayed.
-    await clearTargets(inputs, volumes, [...places.values(), ...cooldown.map(file => file.path)]);
-    files.push(...cooldown);
-    const made = { volumes: volumes.map(({ volume, containerId }) => ({ name: volume, containerId })), files: files.map(({ path, sha256: sum }) => ({ path, sha256: sum })) };
+    await clearTargets(inputs, volumes, [...places.values()]);
+    const earlierCooldown = inputs.leftovers?.files.find(file => file.path === cooldownPath);
+    let made: UnpackedGateway = { volumes: volumes.map(({ volume, containerId }) => ({ name: volume, containerId })),
+      files: [...files.map(({ path, sha256: sum }) => ({ path, sha256: sum })), ...(earlierCooldown === undefined ? [] : [earlierCooldown])] };
+    async function* restoredFiles(): AsyncGenerator<UnpackFile> {
+      yield* files;
+      // The manifest checksum covers the source cooldown. Only publish the destination cooldown once it is verified.
+      if ((await read(FRAME.end)).bytes.toString() !== sha256(listed.bytes)) throw damaged("The list of the packed data");
+      signal.throwIfAborted();
+      if (cooldownPath === undefined) return;
+      const cooldown = await movedMuseCooldown(inputs, cooldownPath, sourceDeadline);
+      const { content, replacedSum, ...journal } = cooldown;
+      made = { ...made, files: [...made.files.filter(file => file.path !== cooldownPath), journal] };
+      await inputs.save(made);
+      signal.throwIfAborted();
+      yield { ...journal, content, replacedSum };
+    }
     await inputs.save(made);
     const stays: GatewayMoveRefusal[] = [];
     try {
@@ -238,9 +273,7 @@ export async function unpackGateway(inputs: UnpackGatewayInputs): Promise<Readon
         progress(`Unpacking ${target.volume}`);
         await unpackVolume(inputs, read, target, stays);
       }
-      for (const file of files) await unpackFile(inputs, read, file);
-      // The list of what was packed, the values among it, has no other checksum.
-      if ((await read(FRAME.end)).bytes.toString() !== sha256(listed.bytes)) throw damaged("The list of the packed data");
+      for await (const file of restoredFiles()) await unpackFile(inputs, read, file);
       signal.throwIfAborted();
     } catch (failure) {
       const error = signal.aborted ? new PackProblem("Unpacking was stopped.") : failure;

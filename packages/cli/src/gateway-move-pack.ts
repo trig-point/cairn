@@ -62,12 +62,13 @@ const fileSums = (files: Awaited<ReturnType<typeof readFiles>>): readonly Packed
 
 async function readMuseCooldown(inputs: PackGatewayInputs): Promise<number | undefined> {
   if (!inputs.containers.some(container => container.kind === "gemini")) return undefined;
+  const path = museLimitsPath(inputs);
   try {
-    const text = await readFile(museLimitsPath(inputs), "utf8");
+    const text = await readFile(path, "utf8");
     return museLimitsFileSchema.parse(JSON.parse(text)).until;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-    throw new PackProblem("Muse cooldown could not be read.", { cause: error instanceof Error ? error.name : "unknown" });
+    throw new PackProblem(`Muse cooldown could not be read: ${path}.`, { cause: error instanceof Error ? error.name : "unknown" });
   }
 }
 

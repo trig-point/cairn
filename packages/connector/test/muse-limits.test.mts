@@ -17,6 +17,7 @@ function fixture(context: TestContext) {
   let now = Date.parse(target.startedAt);
   const reading = { fiveHour: { percentUsed: 5, resetAt: null }, weekly: { percentUsed: 8, resetAt: null } };
   let calls = 0;
+  const diagnostics: string[] = [];
   const reader = (result: "lost" | "refused" | typeof reading = reading) => createMuseLimits(path, () => Promise.resolve({
     account, target, probeMs,
     probe: deadline => {
@@ -24,8 +25,8 @@ function fixture(context: TestContext) {
       assert.equal(deadline, now + probeMs);
       return Promise.resolve(result);
     },
-  }), () => undefined, () => now);
-  return { path, target, probeMs, reader, now: () => now, advance(ms: number) { now += ms; }, calls: () => calls, signal: new AbortController().signal };
+  }), message => diagnostics.push(message), () => now);
+  return { path, target, probeMs, reader, diagnostics, now: () => now, advance(ms: number) { now += ms; }, calls: () => calls, signal: new AbortController().signal };
 }
 
 void test("Muse persists a lost request and a refusal across connector restarts", async (context) => {
@@ -77,4 +78,5 @@ void test("Muse writes no pending claim when the action lacks probe time", async
     assert.equal(world.calls(), 0);
     assert.equal(existsSync(world.path), false);
   }
+  assert.deepEqual(world.diagnostics, Array<string>(3).fill("Muse usage skipped because the probe budget was too short."));
 });

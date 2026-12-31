@@ -1,6 +1,7 @@
 import { applyGoogleModelNames, readGoogleAccounts } from "@cairn/host-service/cliproxy-google";
 import { PROVIDER_KEYS_REASON_TEXT } from "@cairn/contract";
 import { randomBytes } from "node:crypto";
+import { setTimeout as wait } from "node:timers/promises";
 import { machineSecretHash } from "@cairn/contract/fleet-revocation";
 import { writeInitialCliproxyConfig } from "./cliproxy-config.ts";
 import { PAGE_PROBLEMS } from "./cliproxy-page.ts";
@@ -54,33 +55,55 @@ export async function ensureCliproxyHelperImage(adapter: ModelGatewayDockerAdapt
   }
 }
 
-const museImageStages = new Set<Promise<unknown>>();
+const MUSE_IMAGE_WARNING = "Muse usage helper image is unavailable. Retry: cairn model-gateway login";
+const museImageStages = new Set<{ stop: AbortController; warn: () => void; done: Promise<unknown>; endLine: () => void }>();
 
 export function stageMuseHelperImage(adapter: ModelGatewayDockerAdapter, warn: (line: string) => void, signal?: AbortSignal): void {
-  const stage = pullMuseHelperImage(adapter, warn, signal)
-    .catch((error: unknown) => ({ error })).finally(() => { museImageStages.delete(stage); });
+  const stop = new AbortController();
+  const budget = AbortSignal.any([stop.signal, AbortSignal.timeout(45_000), ...(signal === undefined ? [] : [signal])]);
+  let warned = false;
+  const stage = {
+    stop, endLine: (): void => undefined, warn: () => {
+      if (warned || signal?.aborted === true) return;
+      warned = true;
+      stage.endLine();
+      try { warn(MUSE_IMAGE_WARNING); } catch (error) { return { error }; }
+      return undefined;
+    }, done: pullMuseHelperImage(adapter, budget)
+      .then((result): unknown => {
+        if (result !== true) stage.warn();
+        return result;
+      }).catch((error: unknown) => ({ error })).finally(() => { museImageStages.delete(stage); }),
+  };
   museImageStages.add(stage);
 }
 
-export async function finishMuseImageStages(): Promise<void> {
+export async function finishMuseImageStages(graceMs = 8_000): Promise<void> {
   if (museImageStages.size === 0) return;
-  await installWait({ progress: bindInstallProgress(), heartbeat: true }, "staging the optional Muse usage helper", installProgressClock,
-    () => Promise.allSettled(museImageStages));
+  await installWait({ progress: bindInstallProgress(), heartbeat: true }, "staging the optional Muse usage helper", installProgressClock, async endLine => {
+    const stages = [...museImageStages];
+    for (const stage of stages) stage.endLine = endLine;
+    const timer = new AbortController();
+    try {
+      await Promise.race([Promise.allSettled(stages.map(stage => stage.done)), wait(graceMs, undefined, { signal: timer.signal })]);
+    } finally {
+      timer.abort();
+      for (const stage of stages) {
+        if (!museImageStages.delete(stage)) continue;
+        stage.stop.abort();
+        stage.warn();
+      }
+    }
+  });
 }
 
-async function pullMuseHelperImage(adapter: ModelGatewayDockerAdapter, warn: (line: string) => void, signal?: AbortSignal): Promise<void | { error: unknown }> {
-  const timeout = AbortSignal.timeout(120_000);
-  const budget = signal === undefined ? timeout : AbortSignal.any([signal, timeout]);
-  const warning = "Muse usage helper image is unavailable. Rerun gateway setup to retry.";
+async function pullMuseHelperImage(adapter: ModelGatewayDockerAdapter, budget: AbortSignal): Promise<boolean | { error: unknown }> {
   try {
     const image = await adapter.run(["image", "inspect", "--format", "{{.Id}}", CLIPROXY_MUSE_IMAGE], "capture", budget);
-    if (image.exitCode === 0) return;
-    if (!budget.aborted && (await adapter.run(["pull", CLIPROXY_MUSE_IMAGE], "capture", budget)).exitCode === 0) return;
+    return image.exitCode === 0 || !budget.aborted && (await adapter.run(["pull", CLIPROXY_MUSE_IMAGE], "capture", budget)).exitCode === 0;
   } catch (error) {
-    if (signal?.aborted !== true) warn(warning);
     return { error };
   }
-  if (signal?.aborted !== true) warn(warning);
 }
 
 export async function openInstalledGeminiPool(adapter: ModelGatewayDockerAdapter, record: ModelGatewayInstallRecord | undefined,

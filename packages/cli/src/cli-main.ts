@@ -710,7 +710,7 @@ export async function runCliEntry(): Promise<void> {
     process.stderr.write(`cairn: ${error instanceof Error ? error.message : String(error)}\n`);
     exitCode = EXIT_REFUSED;
   }
-  if (process.argv[2] === "setup" || process.argv[2] === "install" || process.argv[2] === "model-gateway") {
+  if (["setup", "install", "model-gateway", "role-move"].includes(process.argv[2] ?? "")) {
     const { finishMuseImageStages } = await import("./cliproxy-install.ts");
     await finishMuseImageStages();
   }
