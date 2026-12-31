@@ -26,6 +26,7 @@ export function createMuseLimits(path: string, open: Open, onDiagnostic: (messag
     }
     if (now() < old.until) return old.account === account && old.reading && old.measuredAt
       ? { ...old.reading, measuredAt: old.measuredAt } : "not-asked" as const;
+    return undefined;
   }
   async function read(opened: Extract<Reader, object>) {
     const { target, account, probeMs } = opened;
