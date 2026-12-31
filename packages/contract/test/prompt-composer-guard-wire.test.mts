@@ -5,6 +5,7 @@ import {
   parseConnectorFrame,
   parseSidecarFrame,
   serializeFrame,
+  UplinkWireError,
   type ConnectorActionRequestFrame,
 } from "../src/fleet.ts";
 
@@ -65,5 +66,50 @@ void test("the strict input-line guard survives the wire and requires true", () 
   for (const flags of [{}, { strictInputLine: true }]) {
     const frame = parseConnectorFrame(JSON.stringify({ ...hello, ...flags }));
     assert.equal(frame.type === "connector.hello" && frame.strictInputLine, flags.strictInputLine);
+  }
+});
+
+void test("the idle-composer prompt flag survives the wire with or without an expected agent", () => {
+  const prompt = { paneId: "w1:p1", text: "notice", requireIdleComposer: true };
+  assert.deepEqual(parsedPayload(prompt), prompt);
+  const bound = { ...prompt, expectedAgent: { sessionId: "session", terminalId: "terminal" } };
+  assert.deepEqual(parsedPayload(bound), bound);
+});
+
+void test("the idle-composer prompt flag rejects non-true values and alternate write paths", () => {
+  const prompt = { paneId: "w1:p1", text: "notice" };
+  for (const value of [false, "true", 1, null]) {
+    assert.throws(() => parsedPayload({ ...prompt, requireIdleComposer: value }), UplinkWireError);
+  }
+  for (const extra of [
+    { attachments: [] }, { delivery: "now" }, { requireIdleEmpty: { claudeSessionId: "session", sessionCommand: true } },
+    { requireFailedTurn: { sessionId: "session", turnId: "turn" } },
+    { firstClaudeBrief: { sessionId: "session", terminalId: "terminal" } },
+  ]) {
+    assert.throws(() => parsedPayload({ ...prompt, requireIdleComposer: true, ...extra }), /requireIdleComposer/u);
+  }
+});
+
+void test("the hello carries the idle-composer flag outside the action capabilities and requires true", () => {
+  const hello = { type: "connector.hello", protocolVersion: CONNECTOR_PROTOCOL_VERSION, daemonProtocolVersion: 20,
+    forkCommit: "8504e5cf", capabilities: ["agent.prompt"], requireIdleComposer: true } as const;
+  assert.deepEqual(parseConnectorFrame(serializeFrame({ ...hello, capabilities: ["agent.prompt"] })), hello);
+  for (const value of [false, "true", 1, null]) {
+    assert.throws(() => parseConnectorFrame(JSON.stringify({ ...hello, requireIdleComposer: value })), UplinkWireError);
+  }
+});
+
+void test("the idle-composer prompt rejects fields outside the plain prompt allowlist", () => {
+  const prompt = { paneId: "w1:p1", text: "notice", requireIdleComposer: true };
+  for (const field of ["requireEmptyInputLine", "inputLineCheck", "composerGuard", "verifySubmission", "unknownField"]) {
+    assert.throws(() => parsedPayload({ ...prompt, [field]: true }), /requireIdleComposer/u, field);
+  }
+});
+
+void test("the hello rejects an idle-composer flag without prompt capability", () => {
+  const hello = { type: "connector.hello", protocolVersion: CONNECTOR_PROTOCOL_VERSION, daemonProtocolVersion: 20,
+    forkCommit: "8504e5cf", requireIdleComposer: true };
+  for (const capabilities of [undefined, [], ["pane.keys"]]) {
+    assert.throws(() => parseConnectorFrame(JSON.stringify({ ...hello, capabilities })), /requireIdleComposer/u);
   }
 });

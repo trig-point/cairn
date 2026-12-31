@@ -74,6 +74,7 @@ import type { LaneCopies } from "../lane-copies/lane-copies.ts";
 import { codexConfigurationPath } from "../trust/codex-trust.ts";
 import { noHookTrustBypass, type checkCodexHookTrust, type CodexHookLaunchContext } from "./codex-hook-trust.ts";
 import {
+  CODEX_QUEUE_HEADING_PATTERN,
   Deadline,
   HerdrDaemonClientError,
   HerdrDaemonGenerationError,
@@ -123,6 +124,7 @@ import {
   paneReadRowCount,
   UPLINK_ACTION_NAMES,
   parseRawFeedEvent,
+  hasOnlyIdleComposerPromptFields,
   type AgentParentLink,
   type RawFeedEvent,
   UPLINK_REFUSAL_CODES,
@@ -796,6 +798,45 @@ function retryScreenReading(kind: "claude" | "codex", screen: string): string {
   if (state === "blocked") return "menu";
   return state === "empty" && codexComposerRows(screen) === 1 ? "ready" : "unconfirmed";
 }
+
+function idleComposerReading(kind: SupportedAgentKind, screen: string): string {
+  switch (kind) {
+    case "claude":
+      return readIdleEmptyComposer(screen);
+    case "codex":
+      return idleCodexComposerReading(screen);
+    case "gemini":
+      return idleGeminiComposerReading(screen);
+    case "muse": {
+      const state = readMuseScreen(screen);
+      return state === "empty" ? "ready" : state === "working" ? "busy" : "unconfirmed";
+    }
+  }
+}
+
+function idleCodexComposerReading(screen: string): string {
+  const reading = retryScreenReading("codex", screen);
+  if (reading !== "ready") return reading;
+  const rows = stripVTControlCharacters(screen).split(/\r?\n/u).map(row => row.trimEnd());
+  const queue = rows.findLastIndex(row => CODEX_QUEUE_HEADING_PATTERN.test(row));
+  const prompt = rows.findLastIndex(row => /^ ?›/u.test(row));
+  return queue >= 0 && rows.slice(queue + 1, prompt > queue ? prompt : rows.length)
+    .every(row => row === "" || /^\s|^─{10,}$/u.test(row)) ? "queued" : "ready";
+}
+
+function idleGeminiComposerReading(screen: string): string {
+  const agy = parseAgyScreen(screen);
+  if (agy.kind === "blocked") return "menu";
+  if (agy.kind === "unclear") return "unconfirmed";
+  if (agy.footer.kind === "slash-menu") return "menu";
+  if (agy.kind === "draft" || agy.composerRows !== 1) return "draft";
+  if (agy.activity.status === "unclear" || !agy.bordersEqual) return "unconfirmed";
+  if (agy.activity.hasQueuedRow || agy.footer.kind === "turn-queued") return "queued";
+  if (agy.activity.hasSpinner || agy.footer.kind === "turn-cancel" || agy.taskStrip.status === "running") return "busy";
+  const quietTasks = agy.taskStrip.status === "none" || agy.taskStrip.status === "passive";
+  return agy.footer.kind === "idle" && !agy.activity.hasTaskRow && quietTasks ? "ready" : "unconfirmed";
+}
+
 const RETRY_PROMPT_FIELDS: ReadonlySet<string> = new Set(["paneId", "text", "requireFailedTurn"]);
 const REPLAY_EVICTION_LOG_INTERVAL_MS = 60_000;
 // At the measured collapse rate of about one in two, three screen-high replies in a row is about one in 8.
@@ -3859,17 +3900,49 @@ export class ActionExecutor {
   private promptWriteHooks(entry: PendingAction, paneId: string, skipEmptyBoxCheck = false) {
     const checkGemini = this.unroutedGemini?.tracks(paneId) === true;
     const checkImages = this.panesWithImageDrafts.has(paneId) && this.imagePromptPanes.get(paneId) !== entry;
-    const hasDelivery = entry.request.action === "agent.prompt" && entry.request.payload.delivery !== undefined;
+    const prompt = entry.request.action === "agent.prompt" ? entry.request.payload : undefined;
+    const checkIdle = prompt?.requireIdleComposer === true;
+    const hasDelivery = prompt?.delivery !== undefined;
     const checkLine = !skipEmptyBoxCheck
-      && (hasDelivery || (entry.request.action === "agent.prompt"
-        && (entry.request.payload.inputLineCheck === true || entry.request.payload.requireEmptyInputLine === true)));
-    return checkGemini || checkImages || checkLine ? { beforeWrite: async () => {
+      && (hasDelivery || prompt?.inputLineCheck === true || prompt?.requireEmptyInputLine === true);
+    return checkGemini || checkImages || checkLine || checkIdle ? { writeWithConnect: checkIdle, beforeWrite: async () => {
       // Ahead of the held image draft, so text that stands there is shown with its rows.
       if (checkLine) await this.checkInputLine(entry, paneId);
       if (checkGemini) await this.requireRoutedGemini(entry, paneId, undefined, true);
       if (checkImages && classifyPaneAgent(await this.paneAgent(entry, paneId, { readOnly: true })) === "other") this.panesWithImageDrafts.delete(paneId);
       if (checkImages && this.panesWithImageDrafts.has(paneId)) this.refuseHeldImageDraft(paneId, await this.promptBaselineOf(entry, paneId));
+      if (checkIdle) await this.checkIdleComposerBeforeWrite(entry, paneId, prompt.expectedAgent);
     } } : undefined;
+  }
+
+  private async checkIdleComposerBeforeWrite(entry: PendingAction, paneId: string, expected: PromptInputActionPayload["expectedAgent"]): Promise<void> {
+    await this.resizesSettled(entry, paneId);
+    const readAgent = () => this.readBeforePromptWrite(() => this.verifyPromptTarget(entry, paneId, expected));
+    const agent = await readAgent();
+    if (agent?.pane_id !== paneId || typeof agent.terminal_id !== "string") {
+      throw new ActionRefusalError("not-found", "No agent occupies this pane");
+    }
+    const kind = supportedAgentKindFor(typeof agent.agent === "string" ? agent.agent : undefined);
+    if (kind === undefined) throw new ActionRefusalError("unsupported-action", "Cannot check this agent's composer");
+    if (agent.agent_status !== "idle" && agent.agent_status !== "done") throw new ActionRefusalError("busy", "The agent is not idle");
+    await this.requireIdleComposerScreen(entry, paneId, kind);
+    const current = await readAgent();
+    if (current?.pane_id !== paneId || current.terminal_id !== agent.terminal_id || current.agent !== agent.agent
+      || asOptionalRecord(current.agent_session)?.value !== asOptionalRecord(agent.agent_session)?.value) {
+      throw new ActionRefusalError("not-found", "The agent changed while reading its composer");
+    }
+    if (current.agent_status !== "idle" && current.agent_status !== "done") throw new ActionRefusalError("busy", "The agent is not idle");
+    await this.requireIdleComposerScreen(entry, paneId, kind);
+  }
+
+  private async requireIdleComposerScreen(entry: PendingAction, paneId: string, kind: SupportedAgentKind): Promise<void> {
+    const screen = await this.readBeforePromptWrite(() => this.visibleScreen(entry, paneId, { readOnly: true }, undefined, "ansi"));
+    const reading = idleComposerReading(kind, screen);
+    entry.composerReads += 1;
+    entry.composerReading = reading;
+    if (reading !== "ready") {
+      throw new ActionRefusalError(RETRY_SCREEN_REFUSALS.get(reading) ?? "prompt-composer-unconfirmed", `The composer reads ${reading}`);
+    }
   }
 
   private writePromptDelivery(
@@ -4528,7 +4601,7 @@ export class ActionExecutor {
   ): Promise<void> {
     const refuse = (code: UplinkRefusalCode, why: string): never => { throw new ActionRefusalError(code, why); };
     await this.resizesSettled(entry, paneId);
-    const agent = asOptionalRecord(await this.readBeforeRetry(() => this.paneAgent(entry, paneId, { readOnly: true })));
+    const agent = asOptionalRecord(await this.readBeforePromptWrite(() => this.paneAgent(entry, paneId, { readOnly: true })));
     const kind = supportedAgentKindFor(typeof agent?.agent === "string" ? agent.agent : undefined);
     if ((kind !== "claude" && kind !== "codex") || this.failedTurns === undefined) return refuse("unsupported-action", "no failed turn is read for this agent");
     if (asOptionalRecord(agent?.agent_session)?.value !== sessionId) refuse("not-found", "the pane does not hold that session");
@@ -4538,7 +4611,7 @@ export class ActionExecutor {
     });
     if (turn?.id !== turnId || turn.error === undefined) refuse("failed-turn-changed", "that failed turn is not the last one");
     // Read last, so it is the newest thing known at the write.
-    const screen = await this.readBeforeRetry(() => this.visibleScreen(entry, paneId, { readOnly: true }, undefined, "ansi"));
+    const screen = await this.readBeforePromptWrite(() => this.visibleScreen(entry, paneId, { readOnly: true }, undefined, "ansi"));
     const reading = retryScreenReading(kind, screen);
     const idle = agent?.agent_status === "idle" || agent?.agent_status === "done";
     const shown = !idle && (reading === "ready" || reading === "unconfirmed") ? "busy" : reading;
@@ -4547,12 +4620,12 @@ export class ActionExecutor {
     if (shown !== "ready") refuse(RETRY_SCREEN_REFUSALS.get(shown) ?? "prompt-composer-unconfirmed", `the retry's check reads ${shown}`);
   }
 
-  private async readBeforeRetry<Result>(read: () => Promise<Result>): Promise<Result> {
+  private async readBeforePromptWrite<Result>(read: () => Promise<Result>): Promise<Result> {
     try {
       return await read();
     } catch (error: unknown) {
       if (error instanceof ActionRefusalError) throw error;
-      this.onDiagnostic("Could not read the pane before a retry", error);
+      this.onDiagnostic("Could not read the pane before typing", error);
       throw new ActionRefusalError("prompt-pane-unread", "the pane could not be read before typing");
     }
   }
@@ -11061,7 +11134,8 @@ function decodedPromptImages(attachments: readonly Readonly<{ data: string }>[])
 
 function invalidPayloadCode(request: ConnectorActionRequestFrame): UplinkRefusalCode | undefined {
   if (request.action === "agent.prompt") {
-    const { attachments, requireIdleEmpty, requireFailedTurn } = request.payload;
+    const { attachments, requireIdleComposer, requireIdleEmpty, requireFailedTurn } = request.payload;
+    if (requireIdleComposer !== undefined && (requireIdleComposer !== true || !hasOnlyIdleComposerPromptFields(request.payload))) return "invalid-payload";
     // A retry is one plain text write, and any other field would be dropped unread.
     if (requireFailedTurn !== undefined && Object.keys(request.payload).some((field) => !RETRY_PROMPT_FIELDS.has(field))) return "invalid-payload";
     if (isStrictSend(requireIdleEmpty) && attachments !== undefined) return "invalid-payload";

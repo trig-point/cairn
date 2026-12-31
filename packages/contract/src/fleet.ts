@@ -186,6 +186,7 @@ export {
   type AgentIdentityRecordOutcome,
   type AgentIdentityUnrecordedReason,
   UplinkWireError,
+  hasOnlyIdleComposerPromptFields,
   heartbeatAckNonce,
   parseConnectorFrame,
   parseMemberQualification,
