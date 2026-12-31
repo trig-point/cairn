@@ -114,11 +114,12 @@ async function retryModelGatewayLogin(argumentsList: readonly string[], context:
   }
 }
 
-async function reportGatewayMoveRefusal({ environment, print }: Pick<Parameters<typeof runModelGatewayLoginCommand>[1], "environment" | "print">): Promise<boolean> {
+class GatewayLoginMoveRefusal extends Error {}
+
+async function requireGatewayLoginAdmission(environment: ConfigEnvironment): Promise<void> {
   const refusal = await readGatewayMoveRefusal(environment);
-  if (refusal === undefined) return false;
-  print(refusal);
-  return true;
+  if (refusal !== undefined) throw new GatewayLoginMoveRefusal(refusal);
+  await requireNoMemberHandoff(environment);
 }
 
 function parseGatewayCommand(args: readonly string[]) {
@@ -135,6 +136,7 @@ function parseGatewayCommand(args: readonly string[]) {
 }
 
 async function reportLoginFailure(variant: "default" | "gemini" | "gemini-key", error: unknown, print: (line: string) => void, retryLine: string): Promise<1 | 130> {
+  if (error instanceof GatewayLoginMoveRefusal) { print(error.message); return 1; }
   if (error instanceof WindowsPasteCancelled) { print(error.message); return 130; }
   if (error instanceof MemberHandoffPending || error instanceof GeminiNoRetry) { print(error.message); return 1; }
   if (error instanceof GatewayImageUnreadable) { print(error.message); print(retryLine); return 1; }
