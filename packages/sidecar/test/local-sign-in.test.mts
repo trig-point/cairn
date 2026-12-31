@@ -22,13 +22,19 @@ import {
   PERSON_CHECK_PROOF_HEADER, SWITCH_MERGE_STOPS, UPDATE_NOTICE_CAPABILITY, PERSON_CHECK_CHALLENGE_MS, PERSON_CHECK_FILE_NAME, PERSON_CHECK_PATH, SAVE_PROVIDER_KEY, PERSON_CHECK_RECOVERY_FLAG, PERSON_CHECK_REPAIR,
 } from "@cairn/contract";
 import { SecretValue, type CairnConfig } from "@cairn/contract/config";
-import { MOVE_STOP_API_PATH, MOVE_YES_API_PATH } from "@cairn/contract/host-move-view";
+import { machineSubprotocols } from "@cairn/contract/fleet";
+import { movePlanDigest, readMoveYes, writeHostMove } from "@cairn/contract/host-move";
+import { MOVE_STOP_API_PATH, MOVE_VIEW_API_PATH, MOVE_YES_API_PATH, type MovePlan } from "@cairn/contract/host-move-view";
+import { hostInstallMode } from "@cairn/contract/install-config";
+import { openProgramRun, readRoleMoveDecision, ROLE_MOVE_RUN } from "@cairn/contract/program-run";
 import { WORKFLOW_CHANGE_HAND_BACK_API_PATH, WORKFLOW_CHANGE_PRESS_API_PATH, WORKFLOW_CHANGE_VIEW_API_PATH } from "@cairn/contract/workflow-change-view";
 import { AgentProfileRoutes } from "../src/agent-profile.ts";
 import { credentialSubprotocol } from "../src/auth.ts";
 import { FeedConsumer } from "../src/feed/index.ts";
 import { CorpusApprovalHandler } from "../src/corpus-approval/index.ts";
 import { MachineAuthorityRegistry } from "../src/connector-uplink/machine-authority.ts";
+import { StaticMachineRegistry } from "../src/connector-uplink/registry.ts";
+import { dialOutcome, startUplink } from "./connector-uplink-harness.mts";
 import { runClientHello } from "../src/handshake/hello.ts";
 import { createHostMoveRoute } from "../src/host-move.ts";
 import { LeaseRegistry } from "../src/lease/index.ts";
@@ -72,21 +78,25 @@ async function host(context: TestContext, extra: { personCheck?: "local" | "publ
     history: () => Promise.resolve({ head, revisions: [] }),
     publish: () => Promise.resolve(head),
   } : { readProposal: () => Promise.resolve({}) };
-  const start = async (port = extra.port ?? 0, hold: Pick<StartSidecarOptions, "readUpdateHold" | "afterOpen"> = {}) => {
+  const start = async (port = extra.port ?? 0, hold: Pick<StartSidecarOptions, "readUpdateHold" | "afterOpen"> = {}, upgraded = false) => {
     const config = { ...sidecarConfig({ ...(extra.passphrase === false ? {} : { authToken: VALID_TOKEN }), ...(extra.bindHost === undefined ? {} : { bindHost: extra.bindHost }), ...(extra.access === true ? { access: true } : {}) }), port,
       ...(extra.personCheck === "local" || extra.personCheck === "missing" ? { hostMode: "local" as const } : {}),
       ...(extra.withoutAuthenticator === true ? { localPersonCheckWithoutAuthenticator: true } : {}),
       ...(extra.listsItself === true ? { allowedOrigins: [ALLOWED_ORIGIN, `http://localhost:${String(port)}`] } : {}) };
+    if (upgraded) {
+      delete config.hostMode;
+      config.access = { ...sidecarConfig({ access: true }).access!, operatorEmail: `operator@${["example", "test"].join(".")}` };
+    }
     const handle = await startHandshakeTestSidecar(config, {
       agentProfile: new AgentProfileRoutes({ sidecar: config, tunnel: {} } as CairnConfig,
         profile as never, () => Promise.resolve("isolated")),
       onConnection: connection => { connections.push(connection); },
       readTeamKeys: () => ({ teams: [], unread: false }),
-      ...extra.providers, ...hold,
+      ...extra.providers, ...hold, ...(upgraded ? { personWebOrigin: ALLOWED_ORIGIN } : {}),
       laneTemplatesPath: join(directory, "lane-templates.json"),
       saveRepositoryLayout: () => Promise.resolve("saved"),
       linearTickets: {} as never,
-      hostMove: createHostMoveRoute({ origin: undefined, environment: { HOME: directory }, onDiagnostic: message => diagnostics.push(message) }),
+      hostMove: createHostMoveRoute({ hostMode: hostInstallMode({ sidecar: config }), origin: undefined, environment: { HOME: directory }, onDiagnostic: message => diagnostics.push(message) }),
       workflowChanges: createWorkflowChangeRoute({ origin: undefined, changes: {} as never, lookUp: assert.fail, diagnostics: () => undefined }),
       // Stands in for the three Settings routes, which all go through this one function.
       linearConnections: { handleHttp: (request, response, verifier) => {
@@ -223,7 +233,7 @@ void test("a browser sign-in survives a host restart with an active key", async 
   await world.activateKey();
   await closeTestSidecar(world.handle);
   await world.start(world.handle.address.port);
-  assert.deepEqual(await world.check(signIn), { status: 200, body: { mode: "local", person: true } });
+  assert.deepEqual(await world.check(signIn), { status: 200, body: { mode: "local", person: true, hostMode: "local" } });
   const { code } = (await world.mint()).body;
   const reOpened = await world.call(LOCAL_SIGN_IN_PATH, { method: "POST", headers: {
     origin: world.local, "content-type": "application/json", [LOCAL_SIGN_IN_HEADER]: signIn,
@@ -584,6 +594,29 @@ void test("with Cloudflare Access there is no local sign-in", async context => {
   assert.equal((await throughProxy.json() as { accessVerification: string }).accessVerification, health.accessVerification);
 });
 
+void test("Access rejects credentials from the local browser and accepts the machine on its uplink", async context => {
+  const local = await host(context, { personCheck: "local" });
+  const signIn = await local.signIn();
+  const { code } = (await local.mint()).body;
+  assert.ok(code);
+  assert.equal((await local.check(signIn)).status, 200);
+  await closeTestSidecar(local.handle);
+  const upgraded = await local.start(0, {}, true);
+  const call = (path: string, init?: RequestInit) => fetch(`http://127.0.0.1:${upgraded.address.port}${path}`, init);
+  assert.equal((await (await call(SIDECAR_HEALTHZ_PATH)).json() as { accessVerification: string }).accessVerification, "on");
+  assert.equal((await call(LINEAR_TEAM_KEYS_PATH, { headers: { [LOCAL_SIGN_IN_HEADER]: signIn } })).status, 403);
+  assert.match(await rawUpgrade(upgraded, { headers: [`Origin: ${ALLOWED_ORIGIN}`,
+    `Sec-WebSocket-Protocol: ${SIDECAR_AUTH_SUBPROTOCOL}, ${LOCAL_SIGN_IN_SUBPROTOCOL_PREFIX}${signIn}`] }), /^HTTP\/1\.1 403/u);
+  const post = (path: string, body: object, headers?: Record<string, string>) => call(path, { method: "POST",
+    headers: { origin: ALLOWED_ORIGIN, "content-type": "application/json", ...headers }, body: JSON.stringify(body) });
+  assert.equal((await post(LOCAL_SIGN_IN_PATH, { code })).status, 404);
+  assert.equal((await post(PERSON_CHECK_PATH, {}, { authorization: `Bearer ${VALID_TOKEN}` })).status, 403);
+  const machine = { nodeId: "host", secret: randomUUID() };
+  const uplink = await startUplink(close => context.after(close), { bindHost: upgraded.address.host, port: 0,
+    verifier: new StaticMachineRegistry([machine]), helloTimeoutMs: TEST_HANG_CEILING_MILLISECONDS });
+  assert.equal(await dialOutcome(uplink.address().port, machineSubprotocols(machine.secret)), "opened");
+});
+
 void test("a settings route takes a sign-in and refuses passphrases or a missing credential", async context => {
   const world = await host(context);
   const asked = async (headers: Record<string, string>) => (await world.call(LINEAR_TEAM_KEYS_PATH, { headers })).status;
@@ -758,8 +791,8 @@ void test("a file that could not be read at the start is read again before it is
   const file = await stat(world.path, { bigint: true });
   assert.equal(await world.save(LOCAL_SIGN_IN_LIST_PATH, manageHeaders), 200);
   const unsigned = await world.call(LOCAL_SIGN_IN_PATH);
-  assert.deepEqual([unsigned.status, await unsigned.json()], [200, { mode: "local", person: false }]);
-  assert.deepEqual(await world.check(token), { status: 200, body: { mode: "local", person: true } });
+  assert.deepEqual([unsigned.status, await unsigned.json()], [200, { mode: "local", person: false, hostMode: "web-address" }]);
+  assert.deepEqual(await world.check(token), { status: 200, body: { mode: "local", person: true, hostMode: "web-address" } });
   assert.equal((await stat(world.path, { bigint: true })).mtimeNs, file.mtimeNs, "recovery wrote the store");
   const added = await world.signIn();
   assert.equal((await world.check(added)).status, 200);
@@ -838,11 +871,42 @@ void test("the host says how it signs people in and whether the request is the p
     const answer = await world.call(LOCAL_SIGN_IN_PATH, { headers });
     return [answer.status, await answer.json() as unknown];
   };
-  assert.deepEqual(await ask(), [200, { mode: "local", person: false }]);
-  assert.deepEqual(await ask({ authorization: `Bearer ${VALID_TOKEN}` }), [200, { mode: "local", person: false }]);
-  assert.deepEqual(await ask({ [LOCAL_SIGN_IN_HEADER]: token }), [200, { mode: "local", person: true }]);
+  assert.deepEqual(await ask(), [200, { mode: "local", person: false, hostMode: "web-address" }]);
+  assert.deepEqual(await ask({ authorization: `Bearer ${VALID_TOKEN}` }), [200, { mode: "local", person: false, hostMode: "web-address" }]);
+  assert.deepEqual(await ask({ [LOCAL_SIGN_IN_HEADER]: token }), [200, { mode: "local", person: true, hostMode: "web-address" }]);
   await world.check(token, "POST", LOCAL_SIGN_IN_END_PATH);
   assert.deepEqual(await ask({ [LOCAL_SIGN_IN_HEADER]: token }), [401, { error: "Signed out" }]);
+});
+
+void test("sign-in reports the install mode even without Cloudflare Access", async context => {
+  const local = await host(context, { personCheck: "local" });
+  const web = await host(context);
+  for (const [world, hostMode] of [[local, "local"], [web, "web-address"]] as const) {
+    const response = await world.call(LOCAL_SIGN_IN_PATH);
+    assert.deepEqual([response.status, await response.json()], [200, { mode: "local", person: false, hostMode }]);
+  }
+});
+
+void test("local hosts refuse move approval but allow viewing and stopping a move", async context => {
+  const world = await host(context, { personCheck: "local" });
+  const token = await world.signIn();
+  const environment = { HOME: world.directory };
+  const run = await openProgramRun({ run: ROLE_MOVE_RUN, id: "host-1", steps: ["wait-for-yes"] }, environment);
+  const move = { id: run.id, startedAt: run.startedAt };
+  const plan: MovePlan = {
+    role: "host", from: { nodeId: "old", name: "Old host" }, to: { nodeId: "new", name: "New host" },
+    moves: ["Corpus"], away: { minutes: 5, measuredAt: run.startedAt }, copyCheckedAt: run.startedAt, modelCalls: "go-on",
+    agents: [], leftovers: [], notReported: [], wayBack: "Move back", waitsForWindowsSignIn: false, madeAt: run.startedAt,
+  };
+  await writeHostMove({ plan, seenAt: run.startedAt }, environment);
+  const digest = movePlanDigest(plan);
+  const headers = { origin: world.local, [LOCAL_SIGN_IN_HEADER]: token, "content-type": "application/json" };
+  assert.partialDeepStrictEqual(await world.check(token, "GET", MOVE_VIEW_API_PATH), { status: 200, body: { kind: "ready", digest, stop: move } });
+  const approval = await world.call(MOVE_YES_API_PATH, { method: "POST", headers, body: JSON.stringify({ digest }) });
+  assert.deepEqual([approval.status, await approval.json()], [403, { error: "Needs a web address" }]);
+  assert.equal(await readMoveYes(environment), undefined);
+  assert.equal(await world.save(MOVE_STOP_API_PATH, headers, move), 200);
+  assert.equal(await readRoleMoveDecision(run, environment), "go-back");
 });
 
 void test("a closed page stops listening for the end of its sign-in", context => {
@@ -1042,7 +1106,7 @@ void test("a sign-in that fails to save twice costs none of the others", async c
 void test("no code is given while the host says why not, even once localhost is claimed", async context => {
   const directory = await mkdtemp(join(tmpdir(), "cairn-sign-in-"));
   context.after(() => rm(directory, { recursive: true, force: true }));
-  const signIns = await openLocalSignIns({ path: join(directory, "local-sign-ins.json"), authToken: new SecretValue(VALID_TOKEN),
+  const signIns = await openLocalSignIns({ hostMode: "local", path: join(directory, "local-sign-ins.json"), authToken: new SecretValue(VALID_TOKEN),
     origin: () => "http://localhost:1", address: () => "http://localhost:1", claim: () => Promise.resolve("The host is stopping") });
   context.after(() => signIns.close());
   const answered = Promise.withResolvers<[number, string]>();

@@ -30,7 +30,7 @@ export async function prepareAdoptedMemberRecord(input: AdoptedRecordInput) {
     throw new Error("Adoption requires both agent CLIs.");
   }
 
-  const metadata = adoptedMetadata(input);
+  const metadata = adoptedMetadata(input, answers.destination.uplinkUrl);
   const problems: string[] = [];
   const connector = memberConnectorService(config, paths, { ...context, platform: "darwin", servicePrefix: MEMBER_INSTALL_SERVICE_PREFIX }, requiredAgentKinds(answers.agents), problems);
   if (problems.length !== 0) throw new Error(problems.join("\n"));
@@ -68,12 +68,12 @@ export async function prepareAdoptedMemberRecord(input: AdoptedRecordInput) {
   return { record, spec, definition: rendered.definitions[0]!, answers: { ...answers, agents: canonicalAgentKinds(answers.agents) } };
 }
 
-function adoptedMetadata({ answers, config, evidence, paths, sourceCredentialPath, preservedPaths }: AdoptedRecordInput) {
+function adoptedMetadata({ answers, config, evidence, paths, sourceCredentialPath, preservedPaths }: AdoptedRecordInput, uplinkUrl: string) {
   const { connector, herdr, sockets } = evidence;
   const urls = [config.daemon.stateFeedUrl, config.connector?.daemon.clientSocketUrl];
   const metadata = {
     nodeId: answers.nodeId,
-    uplinkUrl: answers.destination.uplinkUrl,
+    uplinkUrl,
     reviewResearchHostNodeId: answers.destination.reviewResearchHost,
     credentialPath: paths.credentialPath,
     adopted: true,

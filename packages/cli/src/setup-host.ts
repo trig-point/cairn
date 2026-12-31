@@ -20,17 +20,19 @@ export type { HostCloudflareArguments } from "./setup-host-types.ts";
 
 /** `undefined` arguments are the install part's request: the host install runs with no tunnel or Access values. */
 export function setupHostRequest(answers: SetupAnswers, argumentsList: readonly string[] | undefined): HostInstallRequest {
-  if (answers.role !== "host" || answers.cloudflare === undefined) throw new Error("Host answers are required.");
+  if (answers.role !== "host") throw new Error("Host answers are required.");
+  const shared = { role: "host" as const, nodeId: answers.nodeId, overwrite: false, keepReviewHistory: true as const,
+    reviewResearchHost: answers.destination.reviewResearchHost, ...(answers.corpus === undefined ? {} : { corpus: answers.corpus }) };
+  if (answers.hostMode === "local") return { ...shared, local: true };
+  if (answers.cloudflare === undefined) throw new Error("Cloudflare answers are required.");
   const { values } = parseArgs({ args: [...argumentsList ?? []], strict: true, allowPositionals: false, options: {
     "tunnel-id": { type: "string" }, "tunnel-credentials-file": { type: "string" },
     "access-team-domain": { type: "string" }, "access-audience-tag": { type: "string" },
   } });
   if (argumentsList !== undefined && (argumentsList.length !== 8 || Object.values(values).length !== 4 || Object.values(values).some((value) => typeof value !== "string" || value.length === 0))) throw new Error("Verify the Cloudflare install values.");
   return {
-    role: "host", nodeId: answers.nodeId, overwrite: false, keepReviewHistory: true,
+    ...shared,
     browserOrigin: `https://${answers.cloudflare.browserHostname}`, uplinkHostname: answers.cloudflare.uplinkHostname,
-    reviewResearchHost: answers.destination.reviewResearchHost,
-    ...(answers.corpus === undefined ? {} : { corpus: answers.corpus }),
     tunnelName: `cairn-${answers.nodeId}`,
     // Only the connect path, after the webhook route plan and the Access check, publishes a new webhook route.
     ...(argumentsList === undefined ? {} : { tunnelId: values["tunnel-id"]!, tunnelCredentialsFile: values["tunnel-credentials-file"]!,
@@ -59,9 +61,8 @@ type SetupHostStepOptions = {
   /** Consent to restart Herdr; setup sets the install request's field from it. */
   restartHerdr?: boolean;
   deferLauncher?: boolean;
-  onFirstPersonSetup?: (permit: string) => void;
   hostInstallArguments: HostCloudflareArguments;
-  repairCloudflare?: (context: SetupContext<SetupAnswers>, handoffs: SetupHandoffs, signal: AbortSignal) => Promise<void>;
+  repairCloudflare?: ((context: SetupContext<SetupAnswers>, handoffs: SetupHandoffs, signal: AbortSignal) => Promise<void>) | undefined;
   /** The install part's host install, which never asks for the Cloudflare values. */
   withoutCloudflare?: true;
   print: (line: string) => void;
@@ -77,7 +78,6 @@ function hostStepParts(options: SetupHostStepOptions) {
       current = options.runtime === undefined
         ? createSetupHostRuntime({
           ...context, docker: options.docker, deferLauncher: options.deferLauncher === true,
-          ...(options.onFirstPersonSetup === undefined ? {} : { onFirstPersonSetup: options.onFirstPersonSetup }),
         }, options.print, {}, options.legacySetup)
         : options.runtime(context);
       runtimes.set(context, current);
@@ -86,7 +86,7 @@ function hostStepParts(options: SetupHostStepOptions) {
   };
   const applies = ({ answers }: SetupContext<SetupAnswers>) => answers.role === "host";
   const request = async (context: SetupContext<SetupAnswers>, signal: AbortSignal): Promise<HostInstallRequest> => ({
-    ...setupHostRequest(context.answers, options.withoutCloudflare === true ? undefined : await options.hostInstallArguments(signal)),
+    ...setupHostRequest(context.answers, options.withoutCloudflare === true || context.answers.hostMode === "local" ? undefined : await options.hostInstallArguments(signal)),
     ...(options.restartHerdr === true ? { restartHerdr: true } : {}),
   });
   const refusals = createGatewayRefusals();
@@ -148,7 +148,7 @@ export function setupHostSteps(options: SetupHostStepOptions & { printJoin: (ans
   // Reachability alone cannot prove repair publication and host installation finished.
   const repairFailures = new WeakMap<SetupContext<SetupAnswers>, Error>();
   return [hostInstallStep("host-install", parts), hostInstallStep("host-connect", parts), {
-    id: "host-reachability", applies, actionCeilingMs: () => HOST_NAME_WAIT_MILLISECONDS + 300_000 + (options.restartHerdr === true ? HERDR_RESTORE_CEILING_MILLISECONDS : 0),
+    id: "host-reachability", applies: context => applies(context) && context.answers.hostMode !== "local", actionCeilingMs: () => HOST_NAME_WAIT_MILLISECONDS + 300_000 + (options.restartHerdr === true ? HERDR_RESTORE_CEILING_MILLISECONDS : 0),
     check: async (context, signal) => {
       const failure = repairFailures.get(context);
       if (failure !== undefined) throw failure;

@@ -59,20 +59,28 @@ export async function askAddedGatewayAnswers(prompt: SetupPrompt, print: (line: 
   return parseSetupAnswers({ ...saved, gatewayKinds: selection.gatewayKinds, destination: { ...saved.destination, modelGatewayMachine: selection.modelGatewayMachine },
     cloudflare: { ...names, relayHostname } });
 }
-function selectionDefaults(previous: SetupAnswers | undefined) {
+function selectionDefaults(previous: SetupAnswers | undefined): SetupSelection | undefined {
   if (previous === undefined) return undefined;
-  return { ...previous, modelGatewayMachine: previous.destination.modelGatewayMachine,
+  const { role, nodeId, agents, hostMode, gatewayKinds, destination } = previous;
+  return { role, nodeId, agents, gatewayKinds, modelGatewayMachine: destination.modelGatewayMachine,
+    ...(hostMode !== undefined || previous.cloudflare !== undefined ? { hostMode: hostMode ?? "web-address" } : {}),
     ...(previous.role === "member" ? { join: encodeSetupJoin(previous.destination) } : {}) };
 }
+export function askConnectWebAddressAnswers(prompt: SetupPrompt, print: (line: string) => void, signal: AbortSignal, saved: Extract<SetupAnswers, { role: "host" }>, cloudflare?: SetupCloudflareQuestions): Promise<SetupAnswers> {
+  const { nodeId, agents } = saved;
+  return askSetupQuestions(prompt, print, nodeId, signal, undefined, saved, {
+    role: "host", hostMode: "web-address", nodeId, agents, gatewayKinds: [], modelGatewayMachine: null,
+  }, cloudflare);
+}
+
 export async function askSetupQuestions(prompt: SetupPrompt, print: (line: string) => void, defaultNodeId: string, signal: AbortSignal, joined?: SetupDestination, previous?: SetupAnswers, initial?: SetupSelection, cloudflare?: SetupCloudflareQuestions, skipScheduledReviews = false, installed?: InstalledGateways, kept: InstalledValues = {}, readAbsent?: AbsentAgentsReader): Promise<SetupAnswers> {
   const { askUntil } = setupAsker(prompt, print, signal);
   const selection = initial ?? await askSetupSelection(prompt, defaultNodeId, signal, joined,
     selectionDefaults(previous),
-    undefined, undefined, readJoinDestination, installed, readAbsent);
+    undefined, undefined, readJoinDestination, installed, readAbsent, kept.hostMode);
   const { nodeId, agents, modelGatewayMachine } = selection;
-  const role = selection.role === "member" ? "fleet" : "host";
   const saved = previous?.role === selection.role ? previous : undefined;
-  if (role === "fleet") {
+  if (selection.role === "member") {
     const destination = joined ?? decodeSetupJoin(selection.join!);
     const scheduledReviewRepository = skipScheduledReviews ? undefined : await askUntil("Repository for scheduled reviews (owner/repo, Enter to skip)?", saved?.scheduledReviewRepository ?? "", answer => {
       if (answer === "") return { value: undefined };
@@ -83,11 +91,18 @@ export async function askSetupQuestions(prompt: SetupPrompt, print: (line: strin
       ...savedClientPorts(saved, nodeId, destination.modelGatewayMachine),
       ...(scheduledReviewRepository === undefined ? {} : { scheduledReviewRepository }) });
   }
+  const savedReviewHost = saved?.destination.reviewResearchHost ?? kept.reviewResearchHost;
+  const reviewResearchHost = savedReviewHost === undefined || savedReviewHost === saved?.nodeId ? nodeId : savedReviewHost;
+  if (selection.hostMode === "local") return parseSetupAnswers({
+    version: 1, role: "host", hostMode: "local", nodeId, agents, gatewayKinds: [],
+    destination: { hostNodeId: nodeId, reviewResearchHost, modelGatewayMachine: null },
+    ...(saved?.corpus === undefined ? {} : { corpus: saved.corpus }),
+  });
   const gatewayKinds: SetupAnswers["gatewayKinds"] = modelGatewayMachine === null ? [] : selection.gatewayKinds!;
   const zones = await cloudflare?.zones(signal);
   if (zones !== undefined) {
     print("Cairn's addresses go under your domain.");
-    for (const [index, zone] of zones.entries()) print(`${index + 1}. ${zone.name}`);
+    zones.forEach((zone, index) => print(`${index + 1}. ${zone.name}`));
   }
   // An IP address parses as a host, but no hostname can sit under it.
   const domain = await askUntil("Your domain on Cloudflare?", saved?.cloudflare?.domain ?? (zones?.length === 1 ? zones[0]!.name : ""), (answer) => {
@@ -105,9 +120,7 @@ export async function askSetupQuestions(prompt: SetupPrompt, print: (line: strin
   const relay = modelGatewayMachine === null ? {} : { relayHostname: await hostname("Gateway relay hostname?", installed?.relayHostname ?? savedNames?.relayHostname, "relay", "cairn-relay") };
   const allowedEmail = await askUntil("Allowed sign-in email?", saved?.cloudflare?.allowedEmail ?? "",
     (answer) => isOperatorEmail(answer) ? { value: answer } : { problem: "That is not an email address." });
-  const savedReviewHost = saved === undefined ? kept.reviewResearchHost : saved.destination.reviewResearchHost;
-  const reviewResearchHost = savedReviewHost === undefined || savedReviewHost === saved?.nodeId ? nodeId : savedReviewHost;
-  return parseSetupAnswers({ version: 1, role: "host", nodeId, agents, gatewayKinds,
+  return parseSetupAnswers({ version: 1, role: "host", hostMode: "web-address", nodeId, agents, gatewayKinds,
     ...savedClientPorts(saved, nodeId, modelGatewayMachine),
     ...(saved?.corpus === undefined ? {} : { corpus: saved.corpus }),
     destination: { hostNodeId: nodeId, browserOrigin: `https://${browserHostname}`, uplinkUrl: `wss://${uplinkHostname}/connector`, reviewResearchHost, modelGatewayMachine },
@@ -127,13 +140,13 @@ export function setupSummary(answers: SetupAnswers, machineName = defaultMachine
   const destination = answers.destination;
   return [
     `Machine: ${answers.nodeId} (${answers.role})`, `Machine name: ${machineName}`, `Agents here: ${answers.agents.join(", ")}`,
-    `Destination host: ${destination.hostNodeId}`, `Uplink: ${destination.uplinkUrl}`, `Review and research host: ${destination.reviewResearchHost}`,
+    `Destination host: ${destination.hostNodeId}`, ...(answers.hostMode === "local" ? [] : [`Uplink: ${answers.destination.uplinkUrl}`]), `Review and research host: ${destination.reviewResearchHost}`,
     `Gateway machine: ${destination.modelGatewayMachine ?? "none"}`,
     ...(answers.role === "member" && scheduledReviews ? [`Scheduled reviews: ${answers.scheduledReviewRepository ?? "none"}`] : []),
     ...Object.entries(answers.gatewayClientPorts ?? {}).map(([kind, port]) => `${kind === "claude" ? "Claude Code" : kind === "gemini" ? "Gemini" : "Codex"} gateway client port: ${port}`),
     ...(answers.corpus === undefined ? [] : [`Corpus folder: ${answers.corpus.authoringRoot}`, `Corpus database: ${answers.corpus.databasePath}`]),
-    ...(answers.role === "host" ? [`Gateway kinds: ${answers.gatewayKinds.join(", ") || "none"}`, `Domain: ${answers.cloudflare!.domain}`,
-      `Browser: ${answers.cloudflare!.browserHostname}`, `Relay: ${answers.cloudflare!.relayHostname ?? "none"}`,
-      ...(answers.cloudflare!.webhookHostname === undefined ? [] : [`Webhooks: ${answers.cloudflare!.webhookHostname}`]), `Allowed email: ${answers.cloudflare!.allowedEmail}`] : []),
+    ...(answers.cloudflare !== undefined ? [`Gateway kinds: ${answers.gatewayKinds.join(", ") || "none"}`, `Domain: ${answers.cloudflare.domain}`,
+      `Browser: ${answers.cloudflare.browserHostname}`, `Relay: ${answers.cloudflare.relayHostname ?? "none"}`,
+      ...(answers.cloudflare.webhookHostname === undefined ? [] : [`Webhooks: ${answers.cloudflare.webhookHostname}`]), `Allowed email: ${answers.cloudflare.allowedEmail}`] : []),
   ];
 }

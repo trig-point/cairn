@@ -1,17 +1,21 @@
 import { requireReviewHistoryDatabase, resolveConfigFilePath, type CairnConfig } from "@cairn/contract/config";
 import { backfillMode, riskReadInput, roundInput } from "@cairn/contract/review-history-tools";
+import { redactSecrets } from "@cairn/corpus-core/redact";
 import { reviewBootIdentity } from "@cairn/critic-harness";
 import { randomUUID } from "node:crypto";
 import {
   CORPUS_RELAY_LOCAL_VERSION, encodeReviewHistoryFrame, requiresJudgeWriter, REVIEW_HISTORY_ATTEMPT_MS, reviewHistoryDeliveryFailure, reviewHistoryOperationId,
   type CorpusReadLocalReply, type CorpusReadLocalRequest, type ReviewHistoryResult, type ReviewHistoryServeOperation,
 } from "@cairn/contract/fleet";
-import type { CanonicalDocumentRead, openReviewHistory, ReceiptedReviewResult, ReviewToolStore } from "@cairn/review-store";
+import type { AidbReviewPublication, CanonicalDocumentRead, openReviewHistory, ReceiptedReviewResult, ReviewToolStore } from "@cairn/review-store";
 import type { CorpusReaderPort } from "./corpus/reader.ts";
 import { createReviewRisk, type ReviewRiskOptions } from "./review-risk.ts";
 import type { ReviewHistoryRoute } from "./uplink/review-history.ts";
 
 type ReviewHistoryStore = ReviewToolStore & Pick<ReturnType<typeof openReviewHistory>, "readRound">;
+type Store = typeof import("@cairn/review-store");
+type ReviewDocument = NonNullable<ReturnType<ReturnType<typeof openReviewHistory>["readAidbReviewDocument"]>>;
+type ReviewDocumentPublisher = (document: ReviewDocument) => Promise<string>;
 type RiskService = Awaited<ReturnType<typeof createReviewRisk>>;
 type StoreRead = <Result>(run: (reader: ReturnType<typeof openReviewHistory>) => Result) => Result;
 
@@ -55,19 +59,22 @@ export async function configureReviewHistoryHost(options: Readonly<{
   relayRead: Parameters<typeof canonicalDocumentReader>[1];
   localReader?: Pick<CorpusReaderPort, "call"> | undefined;
   riskAccess?: Pick<ReviewRiskOptions, "requestToken" | "report"> | undefined;
+  corpusPublisherConfigured?: boolean;
 }>): Promise<ReviewHistoryRoute | undefined> {
   const { config, nodeId, environment, relayRead, localReader, riskAccess } = options;
   const dataHostNodeId = config.reviewHistory?.dataHostNodeId;
   if (config.reviewHistory?.serveOnDataHost !== true || dataHostNodeId !== nodeId || config.daemon.nodeId !== nodeId) {
     return undefined;
   }
-  const canonicalNodeId = config.corpus.canonicalNodeId;
-  if (canonicalNodeId === undefined || (canonicalNodeId === nodeId && localReader === undefined)) {
-    return undefined;
-  }
+  const corpusRoot = options.corpusPublisherConfigured && config.corpus.canonicalNodeId === nodeId
+    ? config.corpus.authoringRoot : undefined;
+  const publishReview: ReviewDocumentPublisher | undefined = corpusRoot === undefined ? undefined : async ({ path, markdown }) => {
+    const { publishStoredPrReview } = await import("@cairn/corpus-core");
+    return (await publishStoredPrReview(corpusRoot, path, markdown)).contentSha256;
+  };
   const { resolveReviewStorePath } = await import("@cairn/review-store");
   return createReviewHistoryHost(config, resolveReviewStorePath(environment), resolveConfigFilePath(environment),
-    undefined, canonicalDocumentReader(config, relayRead, localReader), riskAccess);
+    undefined, canonicalDocumentReader(config, relayRead, localReader), riskAccess, publishReview);
 }
 
 const canonicalReadBudgetMs = REVIEW_HISTORY_ATTEMPT_MS - 5_000;
@@ -132,6 +139,7 @@ export function createReviewHistoryHost(
   dispatch?: (operation: ReviewHistoryServeOperation, store: ReviewHistoryStore) => ReviewHistoryResult,
   readCanonical: CanonicalDocumentRead = noCanonicalRead,
   riskAccess?: Omit<ReviewRiskOptions, "read" | "write" | "picksPanel">,
+  publishReview?: ReviewDocumentPublisher,
 ): ReviewHistoryRoute {
   const dataHostNodeId = config.reviewHistory?.dataHostNodeId;
   if (dataHostNodeId !== config.daemon.nodeId) throw new Error("Review history is assigned to another node");
@@ -150,21 +158,33 @@ export function createReviewHistoryHost(
     databasePath: requireReviewHistoryDatabase(config, legacyDatabasePath, configPath), environment: {}, judgeWrites,
     requiredCompanies: config.reviewHistory?.requiredCompanies,
   });
+  const held = <Result>(store: Store, run: (opened: ReturnType<typeof databaseOptions>) => Result, options = databaseOptions): Result => {
+    const opened = options();
+    const keeper = store.warmColdReviewHistory(opened);
+    try {
+      return run(opened);
+    } finally {
+      keeper?.close();
+    }
+  };
+  const using = <Resource extends { close(): void }, Result>(resource: Resource, run: (resource: Resource) => Result): Result => {
+    try {
+      return run(resource);
+    } finally {
+      resource.close();
+    }
+  };
+  const hostRead = <Result>(store: Store, run: (reader: ReturnType<typeof openReviewHistory>) => Result, options = databaseOptions) =>
+    held(store, (opened) => using(store.openReviewHistory(opened), run), options);
+  const hostWrite = <Result>(store: Store, run: (writer: ReturnType<Store["openReviewRoundWriter"]>) => Result, options = databaseOptions) =>
+    held(store, (opened) => using(store.openReviewRoundWriter(opened), run), options);
   const picksPanel = config.reviewHistory?.riskPicksPanel === true;
   let risk: ReturnType<typeof createReviewRisk> | undefined;
   const riskService = (store: typeof import("@cairn/review-store"), access: NonNullable<typeof riskAccess>) => {
-    const held = <Result>(run: (opened: ReturnType<typeof databaseOptions>) => Result): Result => {
-      const opened = databaseOptions();
-      const keeper = store.warmColdReviewHistory(opened);
-      try {
-        return run(opened);
-      } finally {
-        keeper?.close();
-      }
-    };
+    const withHistory = <Result>(run: (opened: ReturnType<typeof databaseOptions>) => Result) => held(store, run);
     return risk ??= createReviewRisk({
       ...access, picksPanel,
-      read: (run) => held((opened) => {
+      read: (run) => withHistory((opened) => {
         const reader = store.openReviewHistory(opened);
         try {
           return run(reader);
@@ -172,7 +192,7 @@ export function createReviewHistoryHost(
           reader.close();
         }
       }),
-      write: (answer) => held((opened) => {
+      write: (answer) => withHistory((opened) => {
         const writer = store.openReviewRoundWriter(opened);
         try {
           writer.recordRiskAnswer(answer);
@@ -201,8 +221,44 @@ export function createReviewHistoryHost(
       return undefined;
     });
   };
+  let publicationTail = Promise.resolve();
+  const reportPublication = (message: string, cause: unknown) => {
+    const detail = redactSecrets(cause instanceof Error ? cause.message : String(cause)).text;
+    if (riskAccess === undefined || publishReview === undefined) process.emitWarning(`${message}: ${detail}`, { code: "CAIRN_REVIEW_PUBLICATION" });
+    else riskAccess.report(message, detail);
+  };
+  const scheduled = new Set<string>();
+  const publishRecorded = (store: Store, roundKey: string) => {
+    if (scheduled.has(roundKey)) return;
+    scheduled.add(roundKey);
+    publicationTail = publicationTail.then(async () => {
+      const attemptedAt = new Date().toISOString();
+      let receipt: AidbReviewPublication;
+      try {
+        const document = hostRead(store, (reader) => reader.readAidbReviewDocument(roundKey));
+        if (document === undefined) throw new Error("Review was superseded before publication");
+        if (publishReview === undefined) throw new Error("Review data host has no local corpus publisher");
+        const digest = await publishReview(document);
+        if (digest !== document.sha256) throw new Error("Published PR review digest differs from rendered bytes");
+        receipt = { status: "published", path: document.path, sha256: document.sha256, publishedAt: new Date().toISOString() };
+      } catch (cause) {
+        const error = redactSecrets(cause instanceof Error ? cause.message : String(cause)).text;
+        reportPublication("PR review publication failed", cause);
+        receipt = { status: "failed", error, attemptedAt };
+      }
+      hostWrite(store, (writer) => writer.recordAidbPublication(roundKey, receipt));
+    }).catch((cause: unknown) => reportPublication("PR review publication receipt could not be saved", cause))
+      .finally(() => { scheduled.delete(roundKey); });
+  };
+  if (enabled) {
+    void import("@cairn/review-store").then((store) => {
+      const pending = hostRead(store, (reader) => reader.pendingAidbPublications());
+      for (const key of pending) publishRecorded(store, key);
+    }).catch((cause: unknown) => reportPublication("Pending PR reviews could not be read", cause));
+  }
   const noteRecorded = (store: typeof import("@cairn/review-store"), operation: ReviewHistoryServeOperation,
-    result: ReviewHistoryResult, built: BuiltRound | undefined) => {
+    result: ReviewHistoryResult, built: BuiltRound | undefined, publish: () => void) => {
+    if (result.outcome === "tool-result" && result.result.isError !== true) publish();
     if (riskAccess === undefined) return;
     if (operation.name === "review_report" && result.outcome === "tool-result" && result.result.isError !== true) {
       void riskService(store, riskAccess).then((risk) => risk.retryUnread()).catch((cause: unknown) => riskAccess.report("Risk answers were not retried", cause));
@@ -217,7 +273,7 @@ export function createReviewHistoryHost(
     },
     async serve({ callerNodeId, operation, requestId, largeReply, judgeWriter }, isCurrent) {
       const deadline = performance.now() + canonicalReadBudgetMs;
-      let store: typeof import("@cairn/review-store");
+      let store: Store;
       try {
         store = await import("@cairn/review-store");
       } catch {
@@ -237,31 +293,9 @@ export function createReviewHistoryHost(
         }
       };
       // Held for one call only: a lasting handle would block replacing or uninstalling the file.
-      const withStore = <Result>(run: (opened: ReturnType<typeof options>) => Result): Result => {
-        const opened = options();
-        const keeper = store.warmColdReviewHistory(opened);
-        try {
-          return run(opened);
-        } finally {
-          keeper?.close();
-        }
-      };
-      const read = <Result>(run: (reader: ReturnType<typeof openReviewHistory>) => Result): Result => withStore((opened) => {
-        const reader = store.openReviewHistory(opened);
-        try {
-          return run(reader);
-        } finally {
-          reader.close();
-        }
-      });
-      const write = <Result>(run: (writer: ReturnType<typeof store.openReviewRoundWriter>) => Result): Result => withStore((opened) => {
-        const writer = store.openReviewRoundWriter(opened);
-        try {
-          return run(writer);
-        } finally {
-          writer.close();
-        }
-      });
+      const withStore = <Result>(run: (opened: ReturnType<typeof options>) => Result) => held(store, run, options);
+      const read: StoreRead = (run) => hostRead(store, run, options);
+      const write = <Result>(run: (writer: ReturnType<Store["openReviewRoundWriter"]>) => Result) => hostWrite(store, run, options);
       const serveJudge = (): ReviewHistoryResult => {
         // The lazy store import can finish after the authenticated leg has been replaced.
         if (!judgeWrites || judgeWriter !== true || isCurrent?.() !== true || callerNodeId === dataHostNodeId) {
@@ -273,6 +307,7 @@ export function createReviewHistoryHost(
         return { outcome: "judge-result", result };
       };
       let built: BuiltRound | undefined;
+      let recordedRoundKey: string | undefined;
       const afterRead: (() => void)[] = [];
       const run = (mergeRisk: RiskService | undefined) => (dispatch ?? store.dispatchReviewHistoryTool)(operation, {
         readRound: (roundKey) => read((reader) => reader.readRound(roundKey)),
@@ -302,6 +337,9 @@ export function createReviewHistoryHost(
           if (operationId === undefined) throw new Error("Review history write requires an operation ID");
           const answer = write(writer => writer.writeWithReceipt({ callerNodeId, operationId }, request));
           if ("round" in answer) built = answer.round;
+          if (answer.ok && "roundKey" in answer && (request.operation === "round" || request.operation === "run-findings")) {
+            recordedRoundKey = answer.roundKey;
+          }
           return answer;
         },
       });
@@ -324,7 +362,16 @@ export function createReviewHistoryHost(
         }
         const result = run(await loadMergeRisk(operation, store));
         afterRead.forEach((enqueue) => enqueue());
-        noteRecorded(store, operation, result, built);
+        noteRecorded(store, operation, result, built, () => {
+          const key = recordedRoundKey;
+          if (key === undefined || scheduled.has(key)) return;
+          try {
+            if (hostWrite(store, (writer) => writer.queueAidbPublication(key))) publishRecorded(store, key);
+          } catch (cause) {
+            reportPublication("PR review publication could not be queued", cause);
+            publishRecorded(store, key);
+          }
+        });
         return preflightFailed ? reviewHistoryDeliveryFailure(false) : result;
       } catch (cause) {
         if (preflightFailed) return reviewHistoryDeliveryFailure(false);

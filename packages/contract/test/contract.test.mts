@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { AGENT_SWITCH_REFUSALS } from "../src/agent-switch.ts";
-import { ZodError } from "zod";
+import { z, ZodError } from "zod";
 import {
   agentGoneSchema,
   agentFeedStatusSchema,
@@ -19,6 +19,7 @@ import {
   PROTOCOL_VERSION_MAX,
   PROTOCOL_VERSION_MIN,
   questionAnswerAcceptedSchema,
+  signInReadingSchema,
   wireMessageTable,
   type FieldDefinition,
   type MessageDefinition,
@@ -41,6 +42,14 @@ function captureParseError(parseMessage: () => unknown): ZodError {
   }
   throw new Error("expected message parsing to fail");
 }
+
+void test("sign-in readings accept both install modes and older replies without one", () => {
+  const base = { mode: "local", person: true };
+  for (const reading of [base, { ...base, hostMode: "local" }, { ...base, hostMode: "web-address" }]) {
+    assert.deepEqual(signInReadingSchema.parse(reading), reading);
+  }
+  assert.equal(signInReadingSchema.safeParse({ ...base, hostMode: "access" }).success, false);
+});
 
 void test("loopback binds require literal loopback IP addresses", () => {
   assert.equal(isLoopbackBind("127.0.0.1"), true);
@@ -99,6 +108,7 @@ const fleetWideClientMessageTypes: ReadonlySet<string> = new Set([
   "tracked-work.lifted-stops.result",
   "director.gateway.request", // The gateway machine is set in config.
   "lane-model-settings.request",
+  "review-model-settings.request",
   "gateway.pause.request", // One answer for the whole fleet.
   "gateway.move.agents.request", // The lists cover every machine.
   "director.role.request", // The target machine is inside the operation.
@@ -1079,6 +1089,44 @@ void test("the director's tracked-work message is strict, leaves a bad address o
   const savedMissing = { type: "tracked-work.orchestrator.saved", requestId: "r", itemId: "item-1", roleMissing: true };
   assert.deepEqual(parseServerMessage(savedMissing), savedMissing);
   assert.throws(() => parseServerMessage({ ...savedMissing, roleMissing: false }));
+});
+
+const hostMachine = { name: "host", connected: true, disk: "Not read" };
+const machinesResult = (machines: unknown[]) => ({
+  type: "tracked-work.director.result",
+  requestId: "r",
+  result: { kind: "machines", machines },
+});
+
+void test("the old machines decoder strips a newer host row's webAddress", () => {
+  const oldDecoder = z.object({
+    type: z.literal("tracked-work.director.result"),
+    requestId: z.string(),
+    result: z.object({
+      kind: z.literal("machines"),
+      machines: z.array(z.object({
+        name: z.string().min(1),
+        nodeId: z.string().min(1).optional(),
+        connected: z.boolean(),
+        build: z.string().min(1).optional(),
+        update: z.string().min(1).optional(),
+        disk: z.string().min(1),
+      })),
+    }).strict(),
+  }).strict();
+  for (const webAddress of [true, false]) {
+    assert.deepEqual(oldDecoder.parse(machinesResult([{ ...hostMachine, webAddress }])), machinesResult([hostMachine]));
+  }
+});
+
+void test("the current machines decoder accepts an omitted or boolean webAddress on a row", () => {
+  for (const machines of [[], [hostMachine], [{ ...hostMachine, webAddress: true }], [{ ...hostMachine, webAddress: false }]]) {
+    const reply = machinesResult(machines);
+    assert.deepEqual(parseServerMessage(reply), reply);
+  }
+  assert.throws(() => parseServerMessage(machinesResult([{ ...hostMachine, webAddress: "true" }])), ZodError);
+  const reply = machinesResult([hostMachine]);
+  assert.throws(() => parseServerMessage({ ...reply, result: { ...reply.result, webAddress: true } }), ZodError);
 });
 
 void test("the board setting's actions come last in the director's union, and its change is strict but leaves bad values to the host", () => {

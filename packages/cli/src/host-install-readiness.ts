@@ -55,12 +55,13 @@ export type ReadinessInputs = Readonly<{
   updateHold?: boolean;
 }>;
 
+const expectedAccess = (config: CairnConfig): "on" | "local" => config.sidecar.access === undefined ? "local" : "on";
 /** Why a held /healthz body does not prove the hold, or undefined when it does. */
-export function heldHealthProblem(body: unknown): string | undefined {
+export function heldHealthProblem(body: unknown, expected: ReturnType<typeof expectedAccess>): string | undefined {
   if (typeof body !== "object" || body === null) return "sidecar is not held for an update";
   const health = body as { updateHold?: unknown; accessVerification?: unknown; status?: unknown };
   if (health.updateHold !== true) return "sidecar is not held for an update";
-  if (health.accessVerification !== "on" && health.accessVerification !== "local") return "sidecar access verification is not on or local";
+  if (health.accessVerification !== expected) return `sidecar access verification must be ${expected}`;
   return health.status === "ok" ? undefined : "sidecar is not ready";
 }
 
@@ -147,7 +148,7 @@ async function waitHeldHttp(inputs: ReadinessInputs, signal: AbortSignal): Promi
       try { body = await health.json(); }
       catch (error) { body = { unreadable: (error as Error).name }; }
       const revisionText = revision.status === 200 ? (await revision.text()).trim() : "";
-      const problem = heldHttpProblem(health.status, revision.status, revisionText, expected, heldHealthProblem(body));
+      const problem = heldHttpProblem(health.status, revision.status, revisionText, expected, heldHealthProblem(body, expectedAccess(config)));
       if (problem === undefined) return undefined;
       lastProblem = problem;
     } catch (error) { if (signal.aborted) break; lastProblem = (error as Error).name; }
@@ -184,12 +185,15 @@ async function waitHttp(inputs: ReadinessInputs, signal: AbortSignal): Promise<s
   try { index = await readFile(indexPath, "utf8"); }
   catch { return `sidecar web build is missing or unreadable at ${indexPath}`; }
   const origin = sidecarLoopbackOrigin(config.sidecar);
+  const expected = expectedAccess(config);
   while (!signal.aborted) {
     try {
       const [site, health] = await Promise.all([fetch(`${origin}/`, { signal }), fetch(`${origin}${SIDECAR_HEALTHZ_PATH}`, { signal })]);
       if (site.status === 200 && await site.text() === index) {
-        if (health.status === 200) return undefined;
-        if (config.sidecar.access !== undefined && config.sidecar.access.operatorEmail === undefined
+        if (health.status === 200) {
+          const body = await health.json() as { accessVerification?: unknown } | null;
+          if (body?.accessVerification === expected) return undefined;
+        } else if (config.sidecar.access !== undefined && config.sidecar.access.operatorEmail === undefined
           && await isMissingOperatorEmailHealth(health)) {
           inputs.print("Set sidecar.access.operatorEmail in config.json, then restart the host sidecar.");
           return undefined;

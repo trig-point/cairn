@@ -4,13 +4,15 @@ import { dirname, join } from "node:path";
 import { loadConfig, resolveConfigFilePath, resolveDispatchRosterPath, resolveFleetStatePath, resolveModelSettingsPaths, type CairnConfig } from "@cairn/contract/config";
 import { resolveHostInstallPaths, resolveInstallLockPath } from "@cairn/contract/install-config";
 import { HOST_STATE_RESTORE_READY, HOST_STATE_RESTORE_WAIT_EXIT_CODE } from "@cairn/contract/config-values";
+import { rehearsesStore } from "@cairn/sidecar";
+import { HOST_STATE } from "@cairn/contract/host-state-list";
 import { readInstallMoveRefusal } from "@cairn/contract/program-run";
 import { installedAdmissionDirectory } from "@cairn/critic-harness";
 import { describeLockRefusal, protectInstallLock, putTaskXml, readTaskJobProcesses, readTaskXml, tryTakeRunLock, type RunLock } from "@cairn/host-service";
 import { resolveReviewStorePath } from "@cairn/review-store";
 import { admissionClock } from "./admission-probe.ts";
 import { emitCommandRun } from "./command-telemetry.ts";
-import { restoreHostState, saveHostState, type HostStatePaths, type HostSystem } from "./host-state.ts";
+import { hostStateFiles, restoreHostState, saveHostState, type HostStatePaths, type HostSystem } from "./host-state.ts";
 import { installWait, type InstallProgress } from "./install-progress.ts";
 import { configFile, registeredEntry, switchedOff } from "./mcp-registration-record.ts";
 import { setupAgents } from "./setup-agent-types.ts";
@@ -29,6 +31,7 @@ export const HOST_STATE_USAGE = [
 type Context = Output & Readonly<{ environment: NodeJS.ProcessEnv; platform: NodeJS.Platform; repositoryRoot: string; progress?: InstallProgress }>;
 
 export async function runHostStateCommand(args: readonly string[], context: Context): Promise<number> {
+  if (args[0] === "rehearsal-stores") return printRehearsalStores(args, context);
   const started = process.hrtime.bigint();
   let exitCode = 1;
   let restoreLock: RunLock | undefined;
@@ -36,7 +39,6 @@ export async function runHostStateCommand(args: readonly string[], context: Cont
     const [action, folder, ...option] = args;
     const replaceChanged = action === "restore" && option.includes("--replace-changed");
     const fromUpdateHold = action === "restore" && option.includes("--from-update-hold");
-    const forUpdate = action === "save" && option.length === 1 && option[0] === "--for-update";
     const checkRestore = action === "check-restore" && context.platform === "win32";
     if (folder === undefined || !hostStateOptions(action, option) || !hostStateAction(action, checkRestore)) {
       context.warn(hostStateUsage(context.platform));
@@ -68,7 +70,7 @@ export async function runHostStateCommand(args: readonly string[], context: Cont
       return exitCode = await installWait(context, "putting the host's state back", admissionClock, () => restoreHostState({ ...host, machine }, folder, replaceChanged, fromUpdateHold));
     }
     const config = await loadConfig({ environment: context.environment });
-    const saving = { ...host, machine: { nodeId: config.daemon.nodeId, computer }, paths: hostStatePaths(config, context), forUpdate };
+    const saving = { ...host, machine: { nodeId: config.daemon.nodeId, computer }, paths: hostStatePaths(config, context), forUpdate: option[0] === "--for-update" };
     return exitCode = await installWait(context, "saving the host's state", admissionClock, () => saveHostState(saving, folder));
   } catch (error) {
     context.warn(error instanceof Error ? error.message : String(error));
@@ -100,6 +102,16 @@ function liveNodeId({ environment, warn }: Context): string | undefined {
     warn(`The config cannot be read (${(error as Error).name}). The computer's name is checked instead.`);
     return undefined;
   }
+}
+
+async function printRehearsalStores([, configPath, ...options]: readonly string[], context: Context): Promise<number> {
+  if (configPath === undefined || options.length !== 0) return 64;
+  try {
+    const config = await loadConfig({ configPath, environment: context.environment });
+    const stores = hostStateFiles(hostStatePaths(config, context), HOST_STATE.filter(entry => rehearsesStore(entry.name) && entry.kind === "sqlite" && entry.keys !== true));
+    context.print(JSON.stringify(stores.map(({ entry, live, saved }) => ({ entry: { name: entry.name }, live, saved }))));
+    return 0;
+  } catch (error) { context.warn(error instanceof Error ? error.message : String(error)); return 1; }
 }
 
 function hostStatePaths(config: CairnConfig, { environment, platform }: Pick<Context, "environment" | "platform">): HostStatePaths {

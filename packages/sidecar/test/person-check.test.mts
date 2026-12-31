@@ -252,7 +252,7 @@ void test("a saved key recreates the latch and missing person state is refused",
     createdAt: host.time.value, usedAt: host.time.value,
   }] }));
   const open = () => openLocalSignIns({
-    path: signInPath, personCheckPath: host.path, authToken: undefined, requirePersonAtSignIn: true,
+    path: signInPath, personCheckPath: host.path, authToken: undefined, hostMode: "local", requirePersonAtSignIn: true,
     origin: () => ORIGIN, address: () => ORIGIN, claim: () => Promise.resolve(undefined),
   });
   const signIns = await open();
@@ -517,6 +517,9 @@ void test("a first web-address key activates after 24 hours and binds the exact 
   assert.equal(registration.outcome, "challenge");
   assert.equal(registration.options.rp.id, new URL(origin).hostname);
   assert.equal((await checks.register(caller, { id: registration.id, response: authenticator.registration(registration.options.challenge) })).outcome, "verified");
+  const enrolled = JSON.parse(await readFile(host.path, "utf8")) as PersonState & { web?: Record<string, PersonState> };
+  assert.deepEqual(enrolled.keys, [key]);
+  assert.equal(Object.values(enrolled.web ?? {})[0]?.pending?.key.rpId, new URL(origin).hostname);
   host.time.value += PERSON_CHECK_WAIT_MS - 1;
   assert.equal((await save()).outcome, "written-unchecked");
   host.time.value += 1;

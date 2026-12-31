@@ -1,0 +1,140 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import * as contract from "../src/index.ts";
+import { REVIEW_COMPANIES } from "../src/review-panel.ts";
+
+const { companyOf, defaultReviewModelSettings, reviewModelSettingsSchema, reviewModelSettingsAnswerSchema,
+  reviewModelSettingsFileSchema, reviewModelSettingsWriteSchema, reviewSeatIdentity } = contract;
+
+function floorDetails(issue: { code: string } | undefined) {
+  return issue?.code === "custom" && "params" in issue ? issue.params : undefined;
+}
+
+void test("review settings defaults are writable and every list reports its missing voters", () => {
+  assert.equal(typeof defaultReviewModelSettings, "function");
+  const defaults = defaultReviewModelSettings();
+  assert.deepEqual(reviewModelSettingsSchema.parse(defaults), defaults);
+  const floors = { full: 5, cheap: 3, fast: 2, approach: 3, crucible: 3 };
+  for (const list of Object.keys(floors) as (keyof typeof floors)[]) {
+    const result = reviewModelSettingsSchema.safeParse({ ...defaults, [list]: [] });
+    assert.equal(result.success, false, list);
+    assert.deepEqual(floorDetails(result.error?.issues[0]), { list, field: "models", required: floors[list], actual: 0 });
+  }
+});
+
+void test("a model offered by two providers counts once toward the voting floor", () => {
+  const defaults = defaultReviewModelSettings();
+  const fast = [
+    { provider: "codex", model: "gpt-6.2-sol", effort: "xhigh", on: true },
+    { provider: "gateway", model: "gpt-6.2-sol", effort: "high", on: true },
+  ];
+  const result = reviewModelSettingsSchema.safeParse({ ...defaults, fast });
+  assert.deepEqual(result.error?.issues.map(floorDetails), [
+    { list: "fast", field: "models", required: 2, actual: 1 },
+    { list: "fast", field: "companies", required: 2, actual: 1 },
+  ]);
+  const [codex, gateway] = fast;
+  assert.ok(reviewModelSettingsSchema.safeParse({
+    ...defaults, fast: [codex, { ...gateway, model: "glm-5.4" }],
+  }).success);
+});
+
+void test("conditional and Muse seats cannot satisfy the independent sign-in floor", () => {
+  assert.equal(typeof defaultReviewModelSettings, "function");
+  const defaults = defaultReviewModelSettings();
+  const full = defaults.full.map(row => ({ ...row, on: row.provider !== "gemini" && row.model !== "claude-sonnet-5-6" }));
+  const result = reviewModelSettingsSchema.safeParse({ ...defaults, full });
+  assert.equal(result.success, false);
+  assert.deepEqual(floorDetails(result.error?.issues[0]), { list: "full", field: "outside-gateway", required: 2, actual: 1 });
+  const approach = [
+    ...defaults.approach.filter(row => row.provider === "muse" || row.provider === "gateway"),
+    { provider: "gemini", model: "gemini-4-neon", effort: "high", on: true },
+    { provider: "gemini", model: "gemini-5-neon", effort: "high", on: true },
+  ];
+  const gap = reviewModelSettingsSchema.safeParse({ ...defaults, approach });
+  assert.equal(gap.success, false);
+  assert.deepEqual(gap.error?.issues.map(floorDetails), [
+    { list: "approach", field: "outside-gateway-companies", required: 2, actual: 1 },
+    { list: "approach", field: "outside-gateway-codex-or-claude", required: 1, actual: 0 },
+  ]);
+});
+
+void test("review rows reject duplicate models, invalid efforts and mutable aliases", () => {
+  assert.equal(typeof defaultReviewModelSettings, "function");
+  const defaults = defaultReviewModelSettings();
+  const [codex] = defaults.fast;
+  assert.ok(codex);
+  const accepts = (extra: object) => reviewModelSettingsSchema.safeParse({ ...defaults, ...extra }).success;
+  assert.equal(accepts({ fast: [...defaults.fast, { ...codex, on: false }] }), false);
+  assert.equal(accepts({ fast: [...defaults.fast, { ...codex, effort: "low" }] }), false);
+  assert.equal(accepts({ fast: [...defaults.fast, { ...codex, effort: "low", on: false }] }), true);
+  for (const model of ["opus", "sonnet", "haiku", "claude-opus", "claude-sonnet", "claude-haiku", "claude-sonnet-5-6-latest"]) {
+    assert.equal(accepts({ conventions: { model, effort: "high" } }), false, model);
+    assert.equal(accepts({ fast: [...defaults.fast, { provider: "claude", model, effort: "high", on: false }] }), false, model);
+  }
+  assert.equal(accepts({ conventions: { ...defaults.conventions, effort: "none" } }), false);
+  for (const [model, effort] of [["gemini-4-neon-high", "high"], ["gemini-4-neon", "max"], ["gemini-4-neon", "minimal"]]) {
+    assert.equal(accepts({ fast: [...defaults.fast, { provider: "gemini", model, effort, on: false }] }), false);
+  }
+  assert.equal(accepts({ fast: [...defaults.fast, { provider: "gemini", model: "gemini-helium", effort: "minimal", on: false }] }), true);
+  for (const effort of ["default", "none", "minimal", "low", "medium", "high", "xhigh", "max"]) {
+    assert.equal(accepts({ fast: [...defaults.fast, { provider: "gateway", model: "ember-1", effort, on: false }] }), true);
+  }
+});
+
+void test("gateway models have stable companies and new row IDs retain provider, model and effort", () => {
+  assert.equal(typeof companyOf, "function");
+  const cases: readonly (readonly [model: string, company: string])[] = [
+    ["gpt-6.2-sol", "openai"], ["claude-sonnet-5-6", "anthropic"], ["gemini-4-neon", "google"],
+    ["muse-ember-1.1", "meta"], ["grok-4.7", "xai"], ["mimo-v2.6-pro-rl", "xiaomi"],
+    ["ember-1", "ember"], ["ergo-1.0", "ember"], ["qwen3.8-2.4t-a95b", "alibaba"],
+    ["deepseek-v4.1-flash-1017", "deepseek"], ["deepseek-v4.1-flash-1214", "deepseek"],
+    ["glm-5.3", "zhipu"], ["glm-5.4", "zhipu"], ["kimi-k3.1-pro", "moonshot"], ["minimax-m3.1-flash", "minimax"],
+  ];
+  assert.deepEqual([...new Set(cases.map(([, company]) => company))].sort(), [...REVIEW_COMPANIES].sort());
+  for (const [model, company] of cases) assert.equal(companyOf(model), company, model);
+  assert.equal(companyOf("gateway/Ergo-1.0-fast"), "ember");
+  const seat = reviewSeatIdentity("review", "gateway", "vendor/ember_1:2", "max");
+  assert.equal(seat.id, "review.gateway.max.vendor_s_ember_u_1_c_2");
+  assert.match(seat.id, /^[a-z0-9][a-z0-9._-]{0,63}$/u);
+  assert.equal(reviewSeatIdentity("review", "gateway", "ergo-1.0", "max").temperature, 1);
+  assert.equal(reviewSeatIdentity("review", "gateway", "glm-5.4", "high").temperature, undefined);
+  assert.notEqual(seat.id, reviewSeatIdentity("review", "gateway", "vendor_s_ember_u_1_c_2", "max").id);
+  assert.notEqual(seat.id, reviewSeatIdentity("review", "gateway", "vendor/ember_1:2", "low").id);
+  assert.throws(() => reviewSeatIdentity("review", "gateway", "m".repeat(65), "high"), RangeError);
+  const providers = [
+    { provider: "codex", company: "openai", pool: "codex-cap" },
+    { provider: "claude", company: "anthropic", pool: "claude-cap" },
+    { provider: "muse", company: "meta", pool: "muse-cap" },
+    { provider: "gemini", company: "google", pool: null },
+    { provider: "gateway", company: "zhipu", pool: "gateway-budget" },
+  ] satisfies { provider: contract.ReviewModelProvider; company: string; pool: string | null }[];
+  for (const { provider, company, pool } of providers) {
+    const metadata = reviewSeatIdentity("review", provider, "glm-5.3", "high");
+    assert.deepEqual([metadata.company, metadata.pool, metadata.readsFolder, metadata.isMuse], [company, pool, provider === "gateway", provider === "muse"]);
+  }
+});
+
+void test("review settings reads carry previous edits and preserve typed write refusals", () => {
+  assert.equal(typeof defaultReviewModelSettings, "function");
+  const defaults = defaultReviewModelSettings();
+  const stamp = { savedBy: "director", savedAt: "2026-12-31T16:00:00.000Z" };
+  for (const document of [null, defaults]) {
+    const previous = { ...stamp, document };
+    assert.ok(reviewModelSettingsFileSchema.safeParse({ ...stamp, document: null, previous, saveId: "687bb8ba-f588-4f75-bf7a-d883016afe53" }).success);
+    assert.ok(reviewModelSettingsAnswerSchema.safeParse({ status: "not-set", revision: "unset", readAt: stamp.savedAt, previous }).success);
+  }
+  const hash = "a".repeat(64);
+  const fresh = { ...stamp, status: "fresh", document: defaults, readAt: stamp.savedAt, previous: null, notOffered: [] };
+  assert.equal(reviewModelSettingsAnswerSchema.safeParse({ ...fresh, revision: "unset" }).success, false);
+  assert.ok(reviewModelSettingsAnswerSchema.safeParse({ ...fresh, revision: hash }).success);
+  assert.ok(reviewModelSettingsAnswerSchema.safeParse({
+    status: "not-set", revision: hash, readAt: stamp.savedAt, previous: { ...stamp, document: defaults },
+  }).success);
+  assert.ok(reviewModelSettingsWriteSchema.safeParse({ revision: "unset", document: null }).success);
+  for (const code of ["validation", "floor", "revision-conflict", "denied", "unconfirmed"]) {
+    assert.ok(reviewModelSettingsAnswerSchema.safeParse({ status: "refused", code, error: "Refused",
+      list: "full", field: "models", required: 5, actual: 4 }).success);
+  }
+  assert.equal(reviewModelSettingsSchema.safeParse(undefined).success, false);
+});

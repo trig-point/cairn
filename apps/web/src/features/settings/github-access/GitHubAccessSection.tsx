@@ -2,6 +2,7 @@ import { isPersonContext, personNeeded, useOptionalAuth } from "../../../app/aut
 import { useQuery } from "@tanstack/react-query";
 import type { FormEvent } from "react";
 import { GITHUB_ACCESS_PATH, GITHUB_ACCESS_REVISION_HEADER, GITHUB_ACCESS_SECTION_ID, githubAccessResponseSchema, type GitHubAccessChange, type GitHubAccessRow } from "@cairn/contract";
+import { NeedsWebAddress } from "../../../shared/components/NeedsWebAddress.tsx";
 import { ChangeNotice, CredentialSection, EditorButtons, CredentialSignIn, inputClass, RowActions, throwKnownRefusal, useCredentialChanges } from "./credentialSection.tsx";
 import { githubAccessKeys } from "./queries/queryKeys.ts";
 
@@ -32,10 +33,13 @@ async function readRows(response: Response): Promise<GitHubAccessView> {
 
 export function GitHubAccessSection(): React.JSX.Element {
   const auth = useOptionalAuth();
-  return isPersonContext(auth) ? <GitHubAccessEditor /> : <CredentialSignIn id={GITHUB_ACCESS_SECTION_ID} title="GitHub access" notice={personNeeded(auth)} />;
+  const webNotice = auth?.hostMode === "local" ? <NeedsWebAddress feature="GitHub notices" /> : null;
+  return isPersonContext(auth) ? <GitHubAccessEditor webNotice={webNotice} /> : (
+    <CredentialSignIn id={GITHUB_ACCESS_SECTION_ID} title="GitHub access" notice={personNeeded(auth)}>{webNotice}</CredentialSignIn>
+  );
 }
 
-function GitHubAccessEditor(): React.JSX.Element {
+function GitHubAccessEditor({ webNotice }: { readonly webNotice: React.JSX.Element | null }): React.JSX.Element {
   const queryKey = githubAccessKeys.owners();
   const access = useQuery({
     queryKey,
@@ -80,6 +84,7 @@ function GitHubAccessEditor(): React.JSX.Element {
       label: "Add organization", disabled: rows === undefined || locked,
       onClick: () => { if (view !== undefined) setEditor({ revision: view.revision }); setRemoving(undefined); },
     }}>
+      {webNotice}
       <details className="text-step--1 text-ink-2">
         <summary className="cursor-pointer pointer-coarse:min-h-[44px]">Token permissions</summary>
         <dl className="my-2 grid gap-x-4 gap-y-1 sm:grid-cols-[max-content_1fr]">

@@ -23,7 +23,7 @@ import {
   READINESS_SAMPLE_INTERVAL_MS,
   READINESS_STABLE_WINDOW_MS,
 } from "@cairn/contract/config";
-import type { ReviewRoundReceipt, ServerMessage } from "@cairn/contract";
+import { providerAccountsRequestSchema, type ReviewRoundReceipt, type ServerMessage } from "@cairn/contract";
 import { MANAGED_CODEX_VERSION, wrapBracketedPaste } from "@cairn/contract/fleet";
 import { parseConnectorFrame, parseSidecarFrame, serializeFrame, type TerminalListActionResult } from "@cairn/contract/fleet";
 import { windowsGitHubLaneReadiness, windowsGitHubSetupFailure } from "../src/bin.ts";
@@ -6439,6 +6439,37 @@ void test("a Codex profile saved before the pane setting resumes with one --no-d
   await until(() => replies(world.link).length > 0, context.signal);
   assert.equal(launched.replace(/^exec '[^']+' /u, ""), shellArguments([...saved, "-c", "mcp_servers.cairn-corpus.env.HERDR_PANE_ID='pane-a'"]),
     diagnostics.join("\n"));
+});
+
+void test("Muse usage requires limits and sends nothing while gateways move", async () => {
+  let probes = 0, moving = true;
+  let reading = true;
+  const unused = () => Promise.reject(new Error("unused"));
+  const clock = new FakeClock();
+  const world = actionWorld(new FakeDaemonClient(), { clock, accounts: { providerAccounts: { gemini: {
+    list: unused, usage: unused, write: unused, signIn: unused,
+    museUsage: (_signal, remainingMs) => {
+      const before = remainingMs?.();
+      assert.ok(before !== undefined && before < MAX_BUDGET_MILLISECONDS);
+      clock.advance(10);
+      assert.equal(remainingMs?.(), before - 10);
+      probes += 1;
+      return Promise.resolve(reading ? "reading" : "no-account");
+    },
+  } }, gatewaysMoving: () => Promise.resolve(moving) } });
+  const payload = { balancer: "gemini", op: "muse-usage", limits: true } as const;
+  assert.equal(providerAccountsRequestSchema.safeParse({ balancer: "gemini", op: "muse-usage" }).success, false);
+  for (const [id, calls] of [["moving", 0], ["reading", 1], ["no-account", 2]] as const) {
+    world.executor.receive(actionRequest("balancer.accounts", payload, id), world.link);
+    await flushActionWork();
+    const reply = replies(world.link).at(-1);
+    assert.equal(reply?.outcome, "ok");
+    assert.deepEqual(reply.result, moving ? { status: "unavailable", reason: "moving" }
+      : { status: "muse-usage", muse: { status: "unavailable", reason: id } });
+    assert.equal(probes, calls);
+    if (!moving) reading = false;
+    moving = false;
+  }
 });
 
 void test("cancelling a balancer account list aborts the read", async () => {

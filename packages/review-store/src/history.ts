@@ -1,3 +1,5 @@
+import { renderAidbPrReview } from "./aidb-pr-review.ts";
+import { aidbReviewFields, pendingAidbPublications } from "./aidb-review-publication.ts";
 import { judgeClaimEvidence, judgeGrantMatchesRound, readJudgeClaimReceipt, readSubscriptionTerminal } from "./write-judge.ts";
 import { statSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
@@ -108,6 +110,7 @@ function readWithin<Result>(database: DatabaseSync, read: (history: HistoryRead)
     if (!round) return null;
     return {
       round,
+      ...aidbReviewFields(database, round, JSON.parse(round.payload_json)),
       events: readRows("review_event", [roundKey]),
       seats: readRows("review_seat", [roundKey]),
       findings: readRows("review_finding", [roundKey]),
@@ -259,6 +262,8 @@ export function readJudgePreflight(options: JudgeHistoryOptions, callerNodeId: s
 }
 
 export function openReviewHistory(options: JudgeHistoryOptions = {}): ReviewHistory & ReviewToolReads & ReviewScorecardRead & {
+  pendingAidbPublications(): string[];
+  readAidbReviewDocument(roundKey: RoundKey): ReturnType<typeof renderAidbPrReview>;
   readLegacyPreviewBaseline(): ReturnType<typeof readLegacyPreviewBaseline>;
   readRiskAnswer(key: RiskAnswerKey): StoredRiskAnswer | undefined;
   earliestRoundTime(commit: string): string | undefined;
@@ -275,6 +280,12 @@ export function openReviewHistory(options: JudgeHistoryOptions = {}): ReviewHist
       databasePath: path,
       readRows,
       readRound: (roundKey) => readTransaction((history) => history.readRound(roundKey)),
+      pendingAidbPublications: () => readTransaction(() => pendingAidbPublications(opened)),
+      readAidbReviewDocument: (roundKey) => readTransaction((history) => {
+        const [round] = history.readRows("review_round", [roundKey]);
+        if (round === undefined) throw new ReviewHistoryError("invalid-row", "Recorded review round could not be read");
+        return renderAidbPrReview(opened, round, history.readRows("review_seat", [roundKey]), options.requiredCompanies ?? []);
+      }),
       queryRounds: (filters, now, onCutOff) => readTransaction((history) =>
         queryReviewRounds(opened, history, filters, now, options.judgeClock, onCutOff)),
       queryDispositions: (filters, now) => readWithin(opened, (history) => queryReviewDispositions(opened, history, filters, now)),

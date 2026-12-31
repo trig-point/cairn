@@ -3,16 +3,21 @@ import { readFile } from "node:fs/promises";
 import { hostJoinDestination } from "@cairn/contract/fleet";
 import { loadConfig, parseExistingConfig, resolveConfigFilePath, type ConfigEnvironment } from "@cairn/contract/config";
 import { parseSetupDestination, requireSetup, setupObject, type SetupAnswers, type SetupDestination } from "./setup-answer-schema.ts";
+import { hostInstallMode } from "@cairn/contract/install-config";
 import { SetupInputError } from "./setup-input-error.ts";
 import { setupJoinPayload } from "./setup-selection.ts";
 
+const LOCAL_JOIN_REFUSAL = "A local host has no join address.";
 const MAX_JOIN_BYTES = 4096;
 export function retainMemberRepository(destination: SetupDestination, previous?: SetupAnswers): SetupDestination {
   return destination.corpusRepository === undefined && previous?.role === "member" && previous.destination.corpusRepository !== undefined
     ? { ...destination, corpusRepository: previous.destination.corpusRepository } : destination;
 }
 export function hostSetupDestination(answers: SetupAnswers): SetupDestination {
-  const destination = { ...answers.destination, browserOrigin: `https://${answers.cloudflare!.browserHostname}` };
+  requireSetup(answers.role === "host", "Print join requires a host.");
+  requireSetup(answers.hostMode !== "local", LOCAL_JOIN_REFUSAL);
+  requireSetup(answers.cloudflare !== undefined, "Print join requires Cloudflare answers.");
+  const destination = { ...answers.destination, browserOrigin: `https://${answers.cloudflare.browserHostname}` };
   delete destination.corpusRepository;
   return parseSetupDestination(destination);
 }
@@ -33,6 +38,7 @@ async function readInstalledSetupDestination(environment: ConfigEnvironment): Pr
   const config = await loadConfig({ environment });
   const configPath = resolveConfigFilePath(environment);
   requireSetup(config.sidecar.fleet !== undefined, `Print join requires a host. Config: ${configPath}`);
+  requireSetup(hostInstallMode(config) !== "local", LOCAL_JOIN_REFUSAL);
   const destination = hostJoinDestination(config);
   requireSetup(destination !== undefined, `Set tunnel.browserHostname, tunnel.uplinkHostname and fleet.reviewResearchHostNodeId in ${configPath}.`);
   return parseSetupDestination(destination);

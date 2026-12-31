@@ -147,6 +147,11 @@ export class AgentMessageStore {
     });
   }
 
+  /** A retry checks the inbox receipt before sending by another route. */
+  public pinInbox(id: string): boolean {
+    return this.#db.prepare(`UPDATE messages SET target = json_set(target, '$.inbox', 1) WHERE id = ? AND state = 'held'`).run(id).changes === 1;
+  }
+
   /**
    * Returns false, and changes nothing, unless the message stands where the move starts. A `notice` is saved in the
    * same write if the sender is owed one, so that line is neither lost nor repeated.

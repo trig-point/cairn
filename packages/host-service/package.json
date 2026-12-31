@@ -92,6 +92,10 @@
       "types": "./dist/cliproxy-gemini-usage.d.ts",
       "import": "./dist/cliproxy-gemini-usage.js"
     },
+    "./cliproxy-muse-usage": {
+      "types": "./dist/cliproxy-muse-usage.d.ts",
+      "import": "./dist/cliproxy-muse-usage.js"
+    },
     "./cliproxy-google-quota": {
       "types": "./dist/cliproxy-google-quota.d.ts",
       "import": "./dist/cliproxy-google-quota.js"

@@ -4,14 +4,15 @@ Use this when the deploy watchdog alerts, or a host update left Cairn broken. Th
 what it sees. It never goes back by itself, and you decide here.
 
 The registered update runner recovers an interrupted update on the next minute tick or at sign-in.
-Before a manual repair, find the update and its backup below, then end automatic recovery:
+Find the update and its backup below. For an update without a hold, end automatic recovery before repair.
 
 ```powershell
 & $node "$runner\host-deploy-runner.mts" end $digest
 ```
 
-If recovery is busy, let it finish before starting a manual repair. If an update has already ended,
-use its receipt to decide what to do.
+If recovery is busy, let it finish. Keep a `ROLLBACK-UNSAFE` hold during repair. After verifying the release, run
+`close-journal $digest stayed` to keep the candidate or `close-journal $digest went-back` after restoring the old release.
+If you stayed and use notifications, run `cairn install --role host --overwrite`. Then run `--adopt-held` from the sender.
 
 ## Do you need to go back?
 

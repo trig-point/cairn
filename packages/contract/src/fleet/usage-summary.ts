@@ -1,5 +1,5 @@
 import { RESET_NEWS_SOURCES, resetNewsText } from "./provider-account-usage.ts";
-import type { GeminiAccountUsage, GeminiKeyUsage, GeminiUsage, GeminiUsageWindow } from "./gemini-usage.ts";
+import type { GeminiAccountUsage, GeminiKeyUsage, GeminiUsage, GeminiUsageWindow, MuseUsage } from "./gemini-usage.ts";
 import type { PlaneUsageWindow, UsageProviderState, UsageSnapshot } from "./provider-account-usage.ts";
 
 type UsageAccount = Extract<UsageProviderState, { status: "fresh" }>["accounts"][number];
@@ -185,13 +185,31 @@ function geminiLines(gemini: GeminiUsage | undefined, now: number, format: Forma
   return [`Gemini: ${halves.join(", ") || "no accounts or keys"}`, ...rows([...accountEntries, ...keyEntries])];
 }
 
+const MUSE_UNAVAILABLE = {
+  "no-account": "no account", "not-asked": "not read yet", refused: "Meta refused the reading",
+  stopped: "reading stopped", failed: "could not read", "subscription-inactive": "subscription inactive",
+  "container-stopped": "gateway stopped", "helper-unavailable": "usage helper unavailable",
+  moving: "gateway moving", reading: "limits are being read",
+};
+
+function museLines(muse: MuseUsage | undefined, now: number, format: FormatTime): string[] {
+  if (muse === undefined || muse.status === "not-installed") return [];
+  if (muse.status === "unavailable") return [`Muse Code: ${MUSE_UNAVAILABLE[muse.reason]}`];
+  const window = (label: string, key: "fiveHour" | "weekly") => {
+    const value = muse[key];
+    if (typeof value === "string") return `${label} ${value === "not-reported" ? "not reported" : "not understood"}`;
+    return geminiWindowText(label, { status: "available", ...value, measuredAt: muse.measuredAt, stale: muse.stale[key] }, now, format);
+  };
+  return [`Muse Code: ${window("5 hours", "fiveHour")} · ${window("week", "weekly")}`];
+}
+
 /** One line per provider at the left edge, then its accounts indented, then the zone. Times are in `timeZone`, by default the reader's. */
-export function usageSummary({ providers: { claude, codex }, gemini, resetNews }: UsageSnapshot, now: number, timeZone?: string): string {
-  if (claude.status === "unconfigured" && codex.status === "unconfigured" && (gemini?.status ?? "not-installed") === "not-installed" && resetNews === undefined) {
+export function usageSummary({ providers: { claude, codex }, gemini, muse, resetNews }: UsageSnapshot, now: number, timeZone?: string): string {
+  if (claude.status === "unconfigured" && codex.status === "unconfigured" && (gemini?.status ?? "not-installed") === "not-installed" && (muse?.status ?? "not-installed") === "not-installed" && resetNews === undefined) {
     return NO_GATEWAY;
   }
   const format = timeFormat(now, timeZone);
-  return [...providerLines("Claude", claude, now, format), ...providerLines("Codex", codex, now, format), ...geminiLines(gemini, now, format),
+  return [...providerLines("Claude", claude, now, format), ...providerLines("Codex", codex, now, format), ...geminiLines(gemini, now, format), ...museLines(muse, now, format),
     ...(resetNews === undefined ? [] : [[resetNewsText(resetNews),
       ...Object.values(RESET_NEWS_SOURCES).map(source => `Data from ${source.name}: ${source.url}`)].join(" · ")]),
     `Times: ${zoneName(now, timeZone)}`].join("\n");

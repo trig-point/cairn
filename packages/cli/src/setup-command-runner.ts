@@ -113,7 +113,7 @@ export function createLoggedDockerAdapter(context: SetupToolContext, runners = {
       // Container logs can carry secrets such as codex-lb's bootstrap token, so only their size is logged.
       { tool: program, arguments: args, kind: "local", ...(isImageDownload(args) ? { limitMs: GATEWAY_IMAGE_DOWNLOAD_MILLISECONDS } : {}), ...(args.includes("logs") ? { stderr: "bytes" as const } : {}) },
       (signal, record) => runners.run(program, args, mode, signal, result => record({ exitCode: result.exitCode, stderr: result.stderr ?? "" })))).value,
-    undefined, (program, args, input, caller, output) => runners.withInput(program, args, input, caller === undefined ? context.signal : AbortSignal.any([context.signal, caller]), output),
+    undefined, (program, args, input, caller, output, mode) => runners.withInput(program, args, input, caller === undefined ? context.signal : AbortSignal.any([context.signal, caller]), output, mode),
     (program, args, mode, cleanup = new AbortController().signal) => withOutsideCommandStep({ signal: cleanup, milliseconds: LOCAL_TOOL_HANG_CEILING_MS, clock: SYSTEM_TOOL_CLOCK, now: Date.now }, async () =>
       (await runOutsideCommand({ ...context, signal: cleanup }, { tool: program, arguments: args, kind: "local" },
         (signal, record) => runners.run(program, args, mode, signal, result => record({ exitCode: result.exitCode, stderr: result.stderr ?? "" })))).value),

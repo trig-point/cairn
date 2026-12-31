@@ -2,7 +2,7 @@ import { readFile, lstat, readdir, unlink } from "node:fs/promises";
 import { dirname, basename, isAbsolute } from "node:path";
 import { configSchema, DEFAULT_MODEL_BALANCER_IDS, isOperatorEmail, MODEL_BALANCER_IDS, RETIRED_AGENT_CREDENTIALS_KEY, type CairnConfigInput } from "@cairn/contract/config";
 import { readConfigFileSnapshot, serializeConfig, type ConfigFileSnapshot, type ConfigWriteOperations } from "@cairn/contract/config-writer";
-import { buildHostInstallConfig, DEFAULT_INSTALL_TUNNEL_NAME, DEFAULT_INSTALL_WEBHOOK_PORT, gatewayListenerPorts, hostInstallMode, hostListenerPorts, InstallInputError, LOOPBACK_BIND_HOST, requireInstallPort, resolveHostInstallPaths, type HostInstallMode } from "@cairn/contract/install-config";
+import { buildHostInstallConfig, DEFAULT_INSTALL_TUNNEL_NAME, DEFAULT_INSTALL_WEBHOOK_PORT, gatewayListenerPorts, hostInstallMode, hostListenerPorts, InstallInputError, LOCAL_HOST_TUNNEL_NAME_PLACEHOLDER, LOOPBACK_BIND_HOST, requireInstallPort, resolveHostInstallPaths, type HostInstallMode } from "@cairn/contract/install-config";
 import { parseCorpusConfig, shortHostname } from "@cairn/corpus-core/corpus-write-guard";
 import { parseGithubRepository } from "./backup/git.ts";
 import { selectSnapshotRoots } from "./host-install-corpus-paths.ts";
@@ -28,6 +28,7 @@ export type ConfigPlan = Readonly<{
   config: CairnConfigInput;
   configText: string;
   priorConfigText: string | undefined;
+  localToWeb: boolean;
   publisherText: string;
   priorPublisherText: string | undefined;
   windowsPrior: Readonly<{ config: ConfigFileSnapshot; publisher: ConfigFileSnapshot }> | undefined;
@@ -266,6 +267,7 @@ function hostPlanIdentity(request: HostInstallRequest, existing: CairnConfigInpu
   const uplinkHostname = request.uplinkHostname ?? existing?.tunnel.uplinkHostname;
   const reviewResearchHost = request.reviewResearchHost ?? existing?.fleet?.reviewResearchHostNodeId;
   for (const [key, value] of Object.entries({ browserOrigin, uplinkHostname, reviewResearchHost })) if (value === undefined) problems.push(`missing ${key}`);
+  if (existing === undefined && browserOrigin === undefined && uplinkHostname === undefined) problems.push("Use --local for setup on this computer only.");
   return browserOrigin === undefined || uplinkHostname === undefined || reviewResearchHost === undefined ? undefined : { browserOrigin, uplinkHostname, reviewResearchHost };
 }
 
@@ -275,10 +277,32 @@ async function recordHasTunnelService(recordPath: string): Promise<boolean> {
   return recordProblems.length === 0 && Object.keys(record.services).some((name) => name.endsWith(".tunnel"));
 }
 
-function planDesiredHostConfig(request: HostInstallRequest, existing: CairnConfigInput | undefined, context: HostInstallContext, paths: HostPaths, session: string | undefined, problems: string[], hasTunnelRecord: boolean): CairnConfigInput | undefined {
+const webIdentity = ({ browserOrigin, uplinkHostname, accessTeamDomain, accessAudienceTag, accessOperatorEmail }: HostInstallRequest) =>
+  ({ browserOrigin, uplinkHostname, accessTeamDomain, accessAudienceTag, accessOperatorEmail });
+export function plannedHostMode(request: HostInstallRequest, existingMode: HostInstallMode | undefined): HostInstallMode {
+  return request.local === true || existingMode === "local" && request.tunnelId === undefined &&
+    Object.values(webIdentity(request)).every(value => value === undefined) ? "local" : "web-address";
+}
+type ConfigPlanStage = "check" | "services" | "webhook";
+
+function checkUpgradeSettings(request: HostInstallRequest, stage: ConfigPlanStage, problems: string[]): boolean {
+  const browser = URL.parse(request.browserOrigin ?? "");
+  if (request.updateHold === true) problems.push("A local host upgrade cannot run with --update-hold.");
+  if (request.browserOrigin !== undefined && (browser === null || browser.protocol !== "https:" || /(?:^|\.)localhost\.?$|^(?:127\.(?:\d+\.){2}\d+$|\[)/iu.test(browser.hostname))) problems.push("A local host upgrade requires a public HTTPS browser origin.");
+  const gatewayInputs = [request.modelGatewayMachine, request.modelGatewayKinds, request.gatewayClientPorts, request.relayHostname, request.relayPort];
+  if (request.modelGateway || request.dropGatewayKinds || request.removeGemini || gatewayInputs.some(value => value !== undefined)) problems.push("Set up model gateways after adding the web address.");
+  const required = stage === "webhook" ? { browserOrigin: request.browserOrigin, uplinkHostname: request.uplinkHostname }
+    : { ...webIdentity(request), ...(stage === "services" ? { tunnelId: request.tunnelId, tunnelCredentialsFile: request.tunnelCredentialsFile } : {}) };
+  const missing = Object.keys(required).filter(key => required[key as keyof typeof required] === undefined);
+  if (missing.length > 0) problems.push(`A local host upgrade requires complete web address settings; missing ${missing.join(", ")}.`);
+  return problems.length === 0;
+}
+
+function planDesiredHostConfig(request: HostInstallRequest, existing: CairnConfigInput | undefined, context: HostInstallContext, paths: HostPaths, session: string | undefined, problems: string[], hasTunnelRecord: boolean, stage: ConfigPlanStage): CairnConfigInput | undefined {
   const existingMode: HostInstallMode | undefined = existing === undefined ? undefined : hostInstallMode(existing);
+  const mode = plannedHostMode(request, existingMode);
   const webFlags = webAddressFlags(request);
-  if (existingMode === "local" && webFlags.length > 0) {
+  if (existingMode === "local" && mode === "local" && webFlags.length > 0) {
     problems.push(`Cannot use ${webFlags.join(", ")} on a local host; uninstall first.`);
     return undefined;
   }
@@ -286,11 +310,10 @@ function planDesiredHostConfig(request: HostInstallRequest, existing: CairnConfi
     problems.push("Cannot use --local on a web-address host; uninstall first.");
     return undefined;
   }
-  const mode: HostInstallMode = request.local === true ? "local" : existingMode ?? "web-address";
-  if (mode === "local" && hasTunnelRecord) {
-    problems.push(request.local === true
-      ? "Cannot use --local with an existing tunnel service; run cairn uninstall first."
-      : "Cannot keep local host mode with an existing tunnel service; run cairn uninstall first.");
+  if (existingMode === "local" && mode === "web-address" && !checkUpgradeSettings(request, stage, problems)) return undefined;
+  if (hasTunnelRecord) {
+    const action = request.local === true ? "use --local" : { local: "keep local host mode", "web-address": "upgrade a local host" }[mode];
+    problems.push(`Cannot ${action} with an existing tunnel service; run cairn uninstall first.`);
     return undefined;
   }
   const sharedInputs = {
@@ -311,12 +334,12 @@ function planDesiredHostConfig(request: HostInstallRequest, existing: CairnConfi
   if (identity === undefined || problems.length > 0) return undefined;
   return buildDesiredHostConfig({
     ...sharedInputs, ...identity,
-    tunnelName: request.tunnelName ?? existing?.tunnel.name ?? DEFAULT_INSTALL_TUNNEL_NAME,
+    tunnelName: request.tunnelName ?? (existing?.tunnel.name === LOCAL_HOST_TUNNEL_NAME_PLACEHOLDER ? undefined : existing?.tunnel.name) ?? DEFAULT_INSTALL_TUNNEL_NAME,
     reviewResearchHostNodeId: identity.reviewResearchHost,
   }, context, paths, problems);
 }
 
-export async function planHostConfig(request: HostInstallRequest, context: HostInstallContext, paths: HostPaths, problems: string[]): Promise<ConfigPlan | undefined> {
+export async function planHostConfig(request: HostInstallRequest, context: HostInstallContext, paths: HostPaths, problems: string[], stage: ConfigPlanStage = "check"): Promise<ConfigPlan | undefined> {
   if (Object.hasOwn(request, "nodeIdDefaulted")) { problems.push("host install request must resolve nodeIdDefaulted before planning"); return undefined; }
   const { legacy, priorConfigText, priorPublisherText, windowsPrior } = await readPriorHostPlan(request, context, paths);
   const existing = readExisting(priorConfigText, paths.configPath, request.nodeId, problems);
@@ -330,7 +353,7 @@ export async function planHostConfig(request: HostInstallRequest, context: HostI
   catch (error) { problems.push(legacy !== undefined ? LEGACY_CORPUS_CHANGED : error instanceof Error ? error.message : "cannot resolve snapshot roots"); return undefined; }
   validateInheritedValues(request, paths, request.uplinkHostname ?? existing?.tunnel.uplinkHostname, request.corpusRepository ?? publisher?.remoteUrl, problems);
   const hasTunnelRecord = request.local === true || existing?.sidecar.hostMode === "local" ? await recordHasTunnelService(paths.recordPath) : false;
-  const desired = planDesiredHostConfig(request, existing, context, paths, session, problems, hasTunnelRecord);
+  const desired = planDesiredHostConfig(request, existing, context, paths, session, problems, hasTunnelRecord, stage);
   if (desired === undefined) return undefined;
   desired.paths.corpusRoot = roots.corpusRoot;
   desired.corpus = { ...desired.corpus, ...request.corpus,
@@ -358,7 +381,8 @@ export async function planHostConfig(request: HostInstallRequest, context: HostI
     try { if (!(await lstat(request.tunnelCredentialsFile)).isFile()) problems.push("tunnel.credentialsFile must be a regular file"); }
     catch { problems.push("cannot inspect tunnel.credentialsFile"); }
   }
-  return { config, configText: serializeConfig(config, paths.configPath), priorConfigText, publisherText, priorPublisherText, windowsPrior, tunnelText: renderTunnelConfig(config, "route" in webhookRoute ? webhookRoute.route : undefined), webhookRoute, fleetModelGateway, codexUsageAdded,
+  const localToWeb = existing?.sidecar.hostMode === "local" && hostInstallMode(config) === "web-address";
+  return { config, configText: serializeConfig(config, paths.configPath), priorConfigText, localToWeb, publisherText, priorPublisherText, windowsPrior, tunnelText: renderTunnelConfig(config, "route" in webhookRoute ? webhookRoute.route : undefined), webhookRoute, fleetModelGateway, codexUsageAdded,
     releaseRoot: hostReleaseRoot(context), movedLines: movedLines(releaseDecisions) };
 }
 
@@ -532,9 +556,14 @@ function mergeHostConfig(existing: CairnConfigInput | undefined, desired: CairnC
     ["sidecar.webBuildDirectory", unmatchedDetail(releaseDecisions, "sidecar.webBuildDirectory")],
     ["connector.corpusMcpHost", unmatchedDetail(releaseDecisions, "connector.corpusMcpHost.serverPath")],
   ]);
-  for (const path of OWNED_CONFIG_PATHS) setOwned(result, path, getPath(desired, path), request.overwrite, problems, details.get(path.join(".")));
+  const localToWeb = hostInstallMode(existing) === "local" && hostInstallMode(desired) === "web-address";
+  for (const path of OWNED_CONFIG_PATHS) {
+    const replacingPlaceholder = localToWeb && path[0] === "tunnel" && path[1] === "name" && existing.tunnel.name === LOCAL_HOST_TUNNEL_NAME_PLACEHOLDER;
+    setOwned(result, path, getPath(desired, path), request.overwrite || replacingPlaceholder, problems, details.get(path.join(".")));
+  }
   // Compare host kind rather than the raw field so an explicit "web-address" stays intact on reruns.
   if (hostInstallMode(desired) === "local") setPath(result, ["sidecar", "hostMode"], "local");
+  if (localToWeb) setPath(result, ["sidecar", "hostMode"], undefined);
   if (request.tunnelId !== undefined) {
     setOwned(result, ["tunnel", "id"], request.tunnelId, request.overwrite, problems);
     setOwned(result, ["tunnel", "credentialsFile"], request.tunnelCredentialsFile, request.overwrite, problems);
@@ -552,7 +581,7 @@ function mergeHostConfig(existing: CairnConfigInput | undefined, desired: CairnC
     const url = URL.parse(origin);
     return url?.protocol === "https:" ? desiredHttpsOrigins.get(url.hostname) ?? origin : origin;
   });
-  setPath(result, ["sidecar", "allowedOrigins"], [...new Set([...retainedOrigins, ...desired.sidecar.allowedOrigins])]);
+  setPath(result, ["sidecar", "allowedOrigins"], localToWeb ? desired.sidecar.allowedOrigins : [...new Set([...retainedOrigins, ...desired.sidecar.allowedOrigins])]);
   const members = new Map(existing.sidecar.fleet?.machines.map((row) => [row.nodeId, row]) ?? []);
   for (const row of desired.sidecar.fleet?.machines ?? []) {
     const previous = members.get(row.nodeId);
@@ -620,11 +649,14 @@ function applyWebhookHostname(config: CairnConfigInput, request: HostInstallRequ
   config.sidecar.webhooks ??= { port: DEFAULT_INSTALL_WEBHOOK_PORT };
 }
 
-export async function checkSecretDirectories(paths: HostPaths, problems: string[]): Promise<void> {
-  for (const path of [paths.cairnState, dirname(paths.credentialPath), dirname(paths.keyPath)]) {
+export const checkCutoverDirectories = (paths: HostPaths, problems: string[], platform: NodeJS.Platform, localToWeb = true) =>
+  localToWeb && platform !== "win32" ? checkSecretDirectories(paths, problems, true) : Promise.resolve();
+export async function checkSecretDirectories(paths: HostPaths, problems: string[], includeConfig = false): Promise<void> {
+  for (const path of [paths.cairnState, dirname(paths.credentialPath), dirname(paths.keyPath), ...(includeConfig ? [dirname(paths.configPath)] : [])]) {
     try {
       const stats = await lstat(path);
       if (!stats.isDirectory()) problems.push(`${path}: secret path must be a real directory`);
+      else if (includeConfig && process.getuid !== undefined && stats.uid !== process.getuid()) problems.push(`${path}: secret directory has a different owner`);
       else if ((stats.mode & 0o077) !== 0) {
         const mode = (stats.mode & 0o7777).toString(8).padStart(4, "0");
         const quotedPath = `'${path.replaceAll("'", "'\\''")}'`;

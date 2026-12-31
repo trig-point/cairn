@@ -41,7 +41,7 @@ import { linearUuid, requestKey } from "./tracked-work-keys.ts";
 import { PR_STATUS_MAX_AGE_MS, READY_LINKS_INTERVAL_MS } from "./tracked-work-limits.ts";
 import { entriesByIssue, outsideCategories, outsideMemberOf, tooOld, type OutsideEntries, type OutsideEntry } from "./tracked-work-outside-tickets.ts";
 import { openBlockers } from "./tracked-work-readiness.ts";
-import { membersToRead, confirmedPrStatus, OPEN_LINKS_REFUSALS, type StartedPrReads } from "./tracked-work-pr-status.ts";
+import { membersToRead, confirmedPrStatus, OPEN_LINKS_REFUSALS, type StartedPrReads, type TicketPrReads } from "./tracked-work-pr-status.ts";
 import type { ReadyOrder } from "./tracked-work-board-record.ts";
 import { lanesNeverSetUp, planNextStep, planReadyOrder, readyTicketRows, readyWaitsCount, type OrderInput, type ReadyWaitsAnswer } from "./tracked-work-ready-view.ts";
 import { asNewestRead, countedFor, newestReads, NOT_STARTED, askedAs, planNames, planResolver, type ResolvedPlan, type ResolvedTask, type ResolvePlan, type NewestRead, type TicketName } from "./tracked-work-plan-reading.ts";
@@ -101,6 +101,7 @@ export type PageInput = Readonly<{
   linearUpdatesPaused?: readonly string[];
   /** True when a GitHub merge reader is running; Merge state leaves Not set up once any merge read is confirmed. */
   mergeReader?: boolean;
+  hasGitHubOwner?: boolean | undefined;
   /** Lane admission headroom; a known count above 0 splits each wave too big for it into parts. Absent means unknown. */
   freeLanes?: FreeLanes;
   /** Reads the store dropped as busy, by `requestKey`; each counts as a failed latest attempt in the source statuses only. */
@@ -113,6 +114,8 @@ export type PageInput = Readonly<{
   readsTeam?: (connectionId: string, teamKey: string) => boolean;
   /** An open ticket's stored pull requests, looked up when no lane, ask or review state decides whether it can move. */
   pullRequestsOf?: StatusInput["pullRequestsOf"];
+  /** Each ticket's pull request reads with their latest outcome; absent leaves their certainty to direct callers. */
+  pullRequestReadOf?: (issueRef: ExternalRef) => TicketPrReads;
   /** An unfinished ticket's stored link read; `ready` when the links of a ticket not started are read too. */
   openTicketReads?: (issueRef: ExternalRef) => Readonly<{ ready: boolean; links: Observation<"open-links"> }>;
   /** The stored read of what the reviews of merged pull requests took. */
@@ -199,7 +202,8 @@ export function buildKeelTicketResolver(items: readonly KeelItem[], now: number,
       const matches = holders.get(issueKeyOf(issueRef));
       if (matches === undefined) return { where: "outside" };
       if (matches.some((holder) => holder.item.itemId === item.itemId)) return { where: "own" };
-      const holder = matches.find((match) => !sameProject(match.item, item));
+      const readAt = ({ membership }: TicketHolder) => "latest" in membership && membership.confirmed !== null ? Date.parse(membership.confirmed.readAt) : -Infinity;
+      const holder = matches.filter((match) => !sameProject(match.item, item)).sort((left, right) => readAt(right) - readAt(left))[0];
       return holder === undefined ? { where: "own" } : { where: "tracked", holder };
     },
     namedElsewhere: new Set((membersByItem.get(item.itemId) ?? []).map(({ issueRef }) => issueKeyOf(issueRef))
@@ -357,12 +361,13 @@ function pageFrame(input: PageInput): Readonly<{ frame: Omit<TrackedWorkPage, "s
     const attention = deriveAttention({ ...base, neglectWindowMs: input.neglectWindowMs, claims: input.claims, blockerState });
     const result = deriveTrackedWork(base);
     const { needYou, ...asked } = withAsks(attention, evidence, joined);
-    const plan = planHolds({ item, evidence, now: evaluatedAt, staleAfterMs, lostAttempts: input.lostAttempts }, planReading(item, evidence, input, resolveKeelTickets(item), currentItems, resolverOf(item)), blockerState);
+    const plan = planHolds({ item, evidence, now: evaluatedAt, staleAfterMs, lostAttempts: input.lostAttempts }, planReading(item, evidence, input, resolveKeelTickets(item), currentItems, resolverOf(item)), blockerState,
+      input.outsideTickets?.(item.projectRef.connectionId));
     // The one set of blocked tickets: an open link, or a confirmed open earlier task in the plan.
     const blocked = new Set([...(attention.work?.blocked ?? []).map(({ issueRef }) => refKey(issueRef)), ...plan.tickets.keys()]).size;
     const status = projectStatus({
       item, evidence, result, assignments: attention.assignments, blocked, plan, needYou, now: evaluatedAt, staleAfterMs, policy: derive, blockerState,
-      asked: new Set(asked.asks.map(({ issueRef }) => refKey(issueRef))), fleet: input.fleet, hostStarting: input.hostStarting === true, lostAttempts: input.lostAttempts, pullRequestsOf: input.pullRequestsOf,
+      asked: new Set(asked.asks.map(({ issueRef }) => refKey(issueRef))), fleet: input.fleet, hostStarting: input.hostStarting === true, lostAttempts: input.lostAttempts, pullRequestsOf: input.pullRequestsOf, pullRequestReadOf: input.pullRequestReadOf,
     });
     return { item, evidence, result, ...asked, status, planned: plan.tickets };
   });
@@ -381,11 +386,12 @@ function pageFrame(input: PageInput): Readonly<{ frame: Omit<TrackedWorkPage, "s
   const numbers = input.directorWait === undefined ? stored : { ...stored, directorWait: input.directorWait };
   const waiting = SECTIONS_NOT_SET_UP.filter((section) => !fleetSections.includes(section) && (section !== "merge" || !mergeSetUp) && (section !== "keel" || !keelSetUp)
     && (section !== "asks" || input.asks === undefined) && (section !== "reviewRounds" || !reviewsRead(input.reviews)));
+  const sources = deriveSourceStatuses(sourceEvidence(inScope, input.policyFor, input.lostAttempts), { now: evaluatedAt, staleAfterMs: { project: null, membership: null, links: null, merge: null, keel: null } }, [...statusReads.values()]);
   return {
     frame: {
       request,
       readAt: new Date(evaluatedAt).toISOString(),
-      sources: deriveSourceStatuses(sourceEvidence(inScope, input.policyFor, input.lostAttempts), { now: evaluatedAt, staleAfterMs: { project: null, membership: null, links: null, merge: null, keel: null } }, [...statusReads.values()]),
+      sources: input.mergeReader === false || input.hasGitHubOwner === false ? { ...sources, github: { ...sources.github, lastReadAt: null } } : sources,
       tiers,
       rail: inScope.map((entry) => ({ ...railEntry(entry, input.fleet), ...readyWaitsCount(input.readyWaits?.get(entry.item.itemId)) })),
       selection: { kind: request.project === null ? "none" : "missing" },
@@ -1497,6 +1503,12 @@ function pullRequestUrl(externalId: string): string | null {
   return match === null ? null : `https://${GITHUB_HOST}/${match[1]!}/${match[2]!}/pull/${match[3]!}`;
 }
 
+function lacksLinearCredentials(read: Observation<"project" | "membership">): boolean {
+  if (!("latest" in read) || read.latest.outcome !== "failed") return false;
+  const { failure } = read.latest;
+  return failure === "credential-unreadable" || failure === "connection-unknown" || failure === "http-401";
+}
+
 /**
  * Each item's exact rows, read against its connection's schedule: a link read may wait a sweep longer than the others.
  * A stored row whose newer read was lost to a busy store counts as a failed attempt, on a copy the detail never reads.
@@ -1514,8 +1526,11 @@ function sourceEvidence(derived: readonly Derived[], policyFor: PageInput["polic
     items: derived.map(({ item, evidence }) => {
       const { staleAfterMs } = policyFor(item.projectRef.connectionId);
       const keel = keelObservation(item, evidence);
+      const project = exact(item.projectRef, evidence.project);
+      const membership = exact(item.projectRef, evidence.membership);
       return {
-        project: exact(item.projectRef, evidence.project), membership: exact(item.projectRef, evidence.membership),
+        project, membership,
+        linearCredentialsMissing: lacksLinearCredentials(project) || lacksLinearCredentials(membership),
         staleAfterMs: { project: staleAfterMs, membership: staleAfterMs, links: staleAfterMs === null ? null : LINK_SWEEP_MS + staleAfterMs, keel: staleAfterMs },
         ...keel === undefined ? {} : { keel: "latest" in keel ? counted(item.projectRef, keel) : keel },
       };

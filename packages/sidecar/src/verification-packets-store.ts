@@ -25,7 +25,6 @@ const guards = ["UPDATE", "DELETE", "INSERT"].map(action => ({
 }));
 const FROM_SUBJECT = `FROM verification_packets
   WHERE repository = ? AND pull_number = ? AND head_sha = ? AND base_tip = ?`;
-
 const MOST_RECENT = "ORDER BY recorded_at DESC, rowid DESC";
 
 type Row = Record<string, SQLOutputValue>;
@@ -54,8 +53,7 @@ function readRow(row: Row, subject: VerificationSubject, now: string): Reading {
   const invalid = () => rejected(malformed(ref, "field-type", "Verification packet row metadata is invalid"));
   if (!isDigestRef(ref) || !(row.statement_wire_bytes instanceof Uint8Array) ||
     !(row.canonical_payload_bytes instanceof Uint8Array) || row.provenance_tier !== HOST_PROVENANCE) return invalid();
-  const result = verifyVerificationPacket(row.statement_wire_bytes, row.canonical_payload_bytes,
-    { subject, now, expectedPacketDigest: ref });
+  const result = verifyVerificationPacket(row.statement_wire_bytes, row.canonical_payload_bytes, { subject, now, expectedPacketDigest: ref });
   if (!result.accepted) return result;
   if (result.payloadDigest !== row.payload_digest || result.payload.stepKind !== row.step_kind ||
     result.payload.stepKey !== row.step_key || result.statement.mintedAt !== row.minted_at ||

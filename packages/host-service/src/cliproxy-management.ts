@@ -123,7 +123,7 @@ export class CliproxyInvalidWriteReceipt extends CliproxyReadError {
 
 export type CliproxyManagement = (request: ManagementRequest, signal?: AbortSignal) => Promise<ManagementResponse>;
 
-async function verifiedTarget(
+export async function verifiedTarget(
   adapter: CliproxyDocker, id: string, expectedName: string, pinnedImage: string,
   signal: AbortSignal | undefined, expectedStartedAt?: string,
 ): Promise<boolean> {

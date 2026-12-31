@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import test from "node:test";
 import type { LinearVaultRows } from "@cairn/contract";
 import { CredentialVaultError, type CredentialVault } from "../src/credential-vault.ts";
-import { reconcileLinearConnections, vaultKeySource } from "../src/tracked-work-linear-connections.ts";
+import { reconcileLinearConnections, settingsPolling, vaultKeySource } from "../src/tracked-work-linear-connections.ts";
 import { LinearQuota } from "../src/tracked-work-linear-quota.ts";
 
 const row = (name: string, workspace: string, key = `lin_api_${name}`) => ({ name, workspace, organizationId: randomUUID(), key, generation: randomUUID(), checkedAt: "2026-12-11T12:00:00.000Z" });
@@ -29,6 +29,12 @@ void test("config wins a name or workspace held by both sources, and Settings ro
   assert.deepEqual(snapshot.policies.get("config-work")?.derive.reviewStates, new Map([["team", new Set(["state"])]]));
   const configOnly = reconcileLinearConnections({ config: { unnamed: configConnection() }, settings: undefined, quota: new LinearQuota(() => new Date()) });
   assert.deepEqual([configOnly.snapshot.connections, configOnly.diagnostics], [[{ connectionId: "unnamed" }], []]);
+});
+
+void test("Settings polling keeps the GitHub budget tied to explicit config on local hosts", () => {
+  const config = { configured: configConnection() };
+  assert.deepEqual(settingsPolling(true, config), { settingsRefreshIntervalSeconds: 300, githubBudgetFloorMs: 900_000 });
+  assert.deepEqual(settingsPolling(false, config), { settingsRefreshIntervalSeconds: 3600, githubBudgetFloorMs: 0 });
 });
 
 void test("a Settings key is read from the vault on every read, and a vault that does not answer is a retryable failure apart from an unreadable key", async () => {

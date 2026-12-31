@@ -70,6 +70,7 @@ import { PATHS_USAGE, runPathsCommand } from "./paths-command.ts";
 export const USAGE = [
   "usage:",
   "  cairn install --role host --browser-origin <https origin> --uplink-hostname <host> --review-research-host <node> [--tunnel-name <name>] [--node-id <id>] [--model-gateway-machine <node> --relay-hostname <host>] [--model-gateway] [--model-gateway-kinds <claude,codex,gemini>] [--sidecar-port <port>] [--uplink-port <port>] [--relay-port <port>] [--allow-bypass | --no-allow-bypass] [--overwrite] [--restart-herdr] [--update-hold] [--expect-host-state <absolute path>]",
+  "  cairn install --role host --local [--node-id <id>] [--sidecar-port <port>] [--update-hold]",
   "  Host rerun: saved flags may be omitted. Optional paired flags: --tunnel-id <uuid> --tunnel-credentials-file <absolute path>; --access-team-domain <host> --access-audience-tag <64 hex> [--access-operator-email <email>]. Also --session <name>, --herdr <absolute path>, --cloudflared <absolute path>.",
   "  Corpus: a folder on the host, shared with members through Cairn.",
   HOST_INSTALL_CHECK_USAGE,
@@ -589,6 +590,11 @@ async function runInstallCli(argumentList: readonly string[]): Promise<number> {
   let phases: InstallPhases | undefined;
   let exitCode = EXIT_REFUSED;
   try {
+    if (argumentList[0] === "install" && argumentList.at(-1) === "--help") {
+      process.stdout.write(`${USAGE}\n`);
+      exitCode = 0;
+      return exitCode;
+    }
     let request: ParsedInstallRequest;
     try {
       request = parseInstallArguments(argumentList, defaultNodeId());
@@ -703,6 +709,10 @@ export async function runCliEntry(): Promise<void> {
   } catch (error: unknown) {
     process.stderr.write(`cairn: ${error instanceof Error ? error.message : String(error)}\n`);
     exitCode = EXIT_REFUSED;
+  }
+  if (["setup", "install", "model-gateway", "role-move"].includes(process.argv[2] ?? "")) {
+    const { finishMuseImageStages } = await import("./cliproxy-install.ts");
+    await finishMuseImageStages();
   }
   await finishCli(exitCode);
 }

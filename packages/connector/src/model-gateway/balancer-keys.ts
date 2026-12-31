@@ -108,7 +108,8 @@ export type HandMadeKeys = Readonly<{ names: readonly string[]; unnamed: number;
 export type MachineKeySweep = Readonly<{
   passes: readonly BalancerKeyOutcome<GatewayKeysReconcileActionResult>[];
   expiredAt?: ModelBalancerId;
-  inventory: Readonly<Partial<Record<ModelBalancerId, "absent" | "gateway-volume-without-container" | "gateway-volumes-unreadable">>>;
+  inventory: Readonly<Partial<Record<ModelBalancerId, "absent" | "gateway-volume-without-container" | "gateway-volumes-unreadable"
+    | "gateway-containers-unreadable" | "gateway-transition-container-present">>>;
   left: Readonly<Partial<Record<Balancer, HandMadeKeys | undefined>>>;
 }>;
 
@@ -221,15 +222,15 @@ export class BalancerKeyAdmin {
   }
 
   async #uncheckedInventory(unchecked: readonly ModelBalancerId[], budget: Budget): Promise<MachineKeySweep["inventory"]> {
-    if (unchecked.length === 0) return {};
     const containers = await this.#inventoryNames("container", ["--all"], budget);
-    if (containers === undefined) return {};
-    const withoutContainer = unchecked.filter(balancer =>
-      !containers.has(balancer === "gemini" ? MODEL_GATEWAY_CONTAINER_NAMES.gemini : this.#containers[balancer]));
-    if (withoutContainer.length === 0) return {};
-    const volumes = await this.#inventoryNames("volume", [], budget);
-    return Object.fromEntries(withoutContainer.map(balancer => [balancer, volumes === undefined ? "gateway-volumes-unreadable"
-      : volumes.has(MODEL_GATEWAY_VOLUME_NAMES[balancer]) ? "gateway-volume-without-container" : "absent"]));
+    type Entry = NonNullable<MachineKeySweep["inventory"][ModelBalancerId]>;
+    if (containers === undefined) return Object.fromEntries<Entry>(MODEL_BALANCER_IDS.map(kind => [kind, "gateway-containers-unreadable"]));
+    const name = (kind: ModelBalancerId) => kind === "gemini" ? MODEL_GATEWAY_CONTAINER_NAMES.gemini : this.#containers[kind];
+    const transitioning = MODEL_BALANCER_IDS.filter(kind => ["-moving", "-previous"].some(suffix => containers.has(name(kind) + suffix)));
+    const absent = unchecked.filter(kind => !transitioning.includes(kind) && !containers.has(name(kind)));
+    const volumes = absent.length === 0 ? undefined : await this.#inventoryNames("volume", [], budget);
+    return Object.fromEntries<Entry>([...transitioning.map(kind => [kind, "gateway-transition-container-present"] as const), ...absent.map(kind => [kind,
+      volumes === undefined ? "gateway-volumes-unreadable" : volumes.has(MODEL_GATEWAY_VOLUME_NAMES[kind]) ? "gateway-volume-without-container" : "absent"] as const)]);
   }
 
   async #inventoryNames(resource: "container" | "volume", flags: readonly string[], budget: Budget): Promise<ReadonlySet<string> | undefined> {

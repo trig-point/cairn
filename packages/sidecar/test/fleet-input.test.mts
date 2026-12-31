@@ -426,3 +426,29 @@ void test("a Cancel gets its own call deadline, and a refused one says so in our
   await assert.rejects(remote.sendKeys(HARNESS_NODE_ID, PANE_ID, ["up"], admission), { message: "Not sent" });
   assert.equal(budget, CANCEL_CALL_DEADLINE_MILLISECONDS);
 });
+
+void test("an idle composer prompt requires connector support and stays plain on the wire", async () => {
+  let capable = false;
+  const sent: unknown[] = [];
+  const remote = createRemoteInputPort({
+    authority: { dispatch: (_nodeId, _caller, action, payload) => {
+      sent.push({ action, payload });
+      return { kind: "dispatched", settled: Promise.resolve({
+        settlement: { requestId: "wake", action, outcome: "ok", cause: "reply", result: { accepted: true } },
+        provenance: "unknown",
+      }) } as never;
+    } },
+    capabilitiesFor: () => REMOTE_CAPABILITIES, requireIdleComposerFor: () => capable,
+    strictInputLineFor: () => true, callDeadlineMs: 2_000,
+  });
+  const admission = { ...inputAdmission(OWNER_ID, 1), expectedTerminalId: "terminal-1" };
+  const send = () => remote.submitPrompt(HARNESS_NODE_ID, PANE_ID, "Inbox waiting", admission, undefined, undefined,
+    { requireIdleComposer: true, composerGuard: true, delivery: "queue", requireSubmissionProof: true, respectDraft: true });
+  await assert.rejects(send(), /connector.*idle composer/i);
+  assert.deepEqual(sent, []);
+  capable = true;
+  await send();
+  assert.deepEqual(sent, [{ action: "agent.prompt", payload: {
+    paneId: PANE_ID, text: "Inbox waiting", expectedAgent: { sessionId: SESSION_ID, terminalId: "terminal-1" }, requireIdleComposer: true,
+  } }]);
+});

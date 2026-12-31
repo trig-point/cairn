@@ -13,6 +13,10 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 
 export const MAX_SETTINGS_BYTES = 32 * 1024;
 
+export function matchesModelOffer(provider: keyof LaunchModels, model: string, effort: string, offer: string): boolean {
+  return offer === model || (provider === "gemini" && offer === `${model}-${effort}`);
+}
+
 export function createLaneModelSettings(
   filePath: string, offers: () => readonly LaunchModels[], onError: (error: unknown) => void,
 ) {
@@ -39,8 +43,8 @@ export function createLaneModelSettings(
           if (lists.length === 0) return [];
           return [...new Set(line.steps.map(step => step.model))]
             .filter(model => provider !== "gemini" || !GEMINI_HELIUM_MODELS.some(helium => helium === model))
-            .filter(model => !lists.some(list => list.some(offer => offer === model
-              || (provider === "gemini" && line.steps.some(step => step.model === model && offer === `${model}-${step.effort}`)))))
+            .filter(model => !lists.some(list => list.some(offer => line.steps.some(step => step.model === model
+              && matchesModelOffer(provider, model, step.effort, offer)))))
             .map(model => ({ provider, model }));
         });
         return { status: "fresh", document, revision, savedAt, savedBy, readAt, notOffered };

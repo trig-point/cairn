@@ -1,5 +1,6 @@
 import type { AgentCliResolver, RunLock } from "@cairn/host-service";
-import { ConfigResolutionError, loadConfig, resolveConfigFilePath, type ConfigEnvironment } from "@cairn/contract/config";
+import { ConfigResolutionError, configuredPageOrigin, loadConfig, resolveConfigFilePath, type ConfigEnvironment } from "@cairn/contract/config";
+import { expectedHostCompletion, hostInstallMode, resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { hostStandingProblem, readFaultTaker, readHostStanding } from "@cairn/contract/host-record";
 import { requireSetup, type SetupAnswers } from "./setup-answer-schema.ts";
 import { showBrowserPage, type DashboardBrowser } from "./dashboard-browser.ts";
@@ -10,6 +11,7 @@ import { admissionClock } from "./admission-probe.ts";
 import { bindInstallProgress, installWait } from "./install-progress.ts";
 import { missingMcpRegistrationWarning, missingMcpRegistrationWarnings } from "./setup-mcp.ts";
 import { SETUP_AGENTS } from "./setup-agent-types.ts";
+import { hostCutoverPending } from "./host-install-cutover.ts";
 
 export type SetupCheckOptions = Readonly<{
   /** --machine-only: the unattended form: the probe only, with no browser, question or confirmation. */
@@ -74,6 +76,19 @@ function printNamedPass(report: SetupPlaneReport, machine: string | undefined, p
   print(`check: ${machine} passed (${kinds.join(", ")}).`);
 }
 
+async function checkPage(answers: SetupAnswers | undefined, environment: ConfigEnvironment) {
+  const config = answers?.hostMode === "local" ? await loadConfig({ environment }).catch((error: unknown) => {
+    if (error instanceof ConfigResolutionError && error.failure === "missing") return undefined;
+    throw error;
+  }) : undefined;
+  if (config !== undefined) requireSetup(!await hostCutoverPending(resolveHostInstallPaths(environment, config.daemon.nodeId)),
+    "check: Run cairn setup connect first.");
+  const mode = config === undefined ? answers?.hostMode ?? "web-address" : hostInstallMode(config);
+  const hostname = config === undefined ? answers?.cloudflare?.browserHostname : config.tunnel.browserHostname;
+  return { mode, origin: mode === "local" && config !== undefined ? configuredPageOrigin(config.sidecar)
+    : hostname === undefined ? undefined : `https://${hostname}` };
+}
+
 /** `cairn setup check`: refuses before starting any agent if it cannot finish, runs the plane probe, then asks the person. */
 export async function runSetupCheck(options: SetupCheckOptions): Promise<number> {
   const { answers, print, signal } = options;
@@ -88,9 +103,13 @@ export async function runSetupCheck(options: SetupCheckOptions): Promise<number>
     checked: unattended ? {} : (await readSetupParts(options)).parts,
     machines: answers ?? (unattended ? await installedHostMachines(options.environment) : undefined),
   }));
-  const missing = unattended ? undefined : missingPrerequisite("check", checked)
-    ?? (answers === undefined ? "install" : answers.cloudflare === undefined ? "connect" : undefined);
+  const page = unattended ? undefined : await checkPage(answers, options.environment);
+  const completion = expectedHostCompletion(page?.mode ?? "web-address");
+  const missing = unattended ? undefined : missingPrerequisite("check", checked, completion.requiredSetupParts);
   requireSetup(missing === undefined && machines !== undefined, `check: Run cairn setup ${missing ?? "install"} first.`);
+  const origin = page?.origin;
+  requireSetup(unattended || origin !== undefined, page?.mode === "local"
+    ? "check: Cannot read the local Cairn address." : "check: Run cairn setup connect first.");
   if ((options.machine ?? machines.nodeId) === machines.nodeId && (options.finalCheck?.runtime === undefined || options.resolveAgentCli !== undefined)) {
     const warnings = await wait("checking for missing MCP registrations", () => missingMcpRegistrationWarnings(options, signal, undefined, options.resolveAgentCli));
     for (const warning of warnings) print(warning);
@@ -103,18 +122,17 @@ export async function runSetupCheck(options: SetupCheckOptions): Promise<number>
   signal.throwIfAborted();
   if (report === undefined) return 1;
   printNamedPass(report, options.machine, print);
-  if (unattended) return 0;
-  const origin = `https://${answers!.cloudflare!.browserHostname}`;
+  if (origin === undefined) return 0;
   await wait("opening Cairn", endLine => showBrowserPage({ name: "Cairn", address: origin, open: true }, options.browser,
     line => { endLine(); print(line); }, signal));
-  print("Sign in through Access.");
-  print(`Check ${origin}/healthz: HTTP 200, status ok, accessVerification on.`);
+  print(page?.mode === "local" ? "Run cairn open to sign in." : "Sign in through Access.");
+  print(`Check ${origin}/healthz: HTTP 200, status ok, accessVerification ${completion.expectedAccessVerification}.`);
   print(`Check live machines: ${report.machines.map(machine => machine.nodeId).join(", ")}.`);
   print("Check Corpus opens a document.");
   const confirmed = await options.confirm("Did each check pass?");
   signal.throwIfAborted();
   if (!confirmed) { print("check: not confirmed"); return 1; }
-  if (!await wait("saving check confirmation", () => recordCheckConfirmation(options, options.stamp, checked, options.heldLock))) { print("check: Setup ran during the check; run it again."); return 1; }
+  if (!await wait("saving check confirmation", () => recordCheckConfirmation(options, options.stamp, checked, options.heldLock, completion.requiredSetupParts))) { print("check: Setup ran during the check; run it again."); return 1; }
   print("check: confirmed");
   return 0;
 }

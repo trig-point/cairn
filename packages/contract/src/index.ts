@@ -69,6 +69,7 @@ export {
 } from "./agent-kinds.ts";
 export type { AgentCliPresence, LaunchModels, SetupAgentKind, SupportedAgentKind } from "./agent-kinds.ts";
 export * from "./lane-model-settings.ts";
+export * from "./review-model-settings.ts";
 export { CORPUS_BOOTSTRAP_COMMAND, NO_CORPUS_CONFIGURED_MESSAGE, NO_CORPUS_ON_MEMBER_MESSAGE, noCorpusMessageFor } from "./corpus-bootstrap.ts";
 export {
   CORPUS_SYNC_RECORD_LIMIT_BYTES, corpusSyncJobSchema, parseCorpusSyncRecord, equalCorpusSyncFileIdentity, type CorpusSyncJob,
@@ -248,6 +249,7 @@ export * from "./fleet/provider-account-usage.ts";
 export * from "./fleet/usage-summary.ts";
 export * from "./launchd-missing.ts";
 export * from "./local-sign-in.ts";
+export { NEEDS_WEB_ADDRESS, SETUP_CONNECT_COMMAND } from "./config-values.ts";
 export * from "./person-check.ts";
 export { askMayStart, MAY_START_DEADLINE_MS, MAY_START_LIMIT_MS, MAY_START_MAX_BLOCKERS, MAY_START_UNREACHABLE, mayStartNotRead, type MayStartAnswer } from "./tracked-work-may-start.ts";
 export {
@@ -257,7 +259,7 @@ export {
   PULL_REQUEST_GITHUB_LIMIT_TEXT,
   PULL_REQUEST_POINTS_BUDGET_TEXT,
   PULL_REQUEST_READ_CHANGED,
-  PULL_REQUEST_READ_DEADLINE_MS,
+  PULL_REQUEST_READ_DEADLINE_MS, PULL_REQUEST_MERGE_CHECK_DEADLINE_MS,
   PULL_REQUEST_READ_NOTICE,
   PULL_REQUEST_READ_UNREACHABLE,
   PULL_REQUEST_REPOSITORY_NOT_CONNECTED,
@@ -298,7 +300,7 @@ export {
   GITHUB_PULL_REQUEST_PATH, githubRepositoryNameSchema, githubPullRequestRequestSchema, githubPullRequestResponseSchema, githubPullRequestSchema, requestGitHubPullRequest,
   type GitHubLookupRefusal, type GitHubPullRequest, type GitHubPullRequestRequest, type GitHubPullRequestResponse,
   GITHUB_MERGE_DEADLINE_ENV, GITHUB_MERGE_EXPIRED_EXIT, GITHUB_MERGE_TIMEOUT_EXIT, GITHUB_MERGE_WINDOW_MS,
-  githubMergeShaSchema, mergeCheckAnswerSchema, mergeCheckJudgmentSchema, type MergeCheckAnswer,
+  githubMergeShaSchema, mergeCheckAnswerSchema, mergeCheckJudgmentSchema, pullTitleBodyDigest, type MergeCheckAnswer,
 } from "./github-pull-request.ts";
 export {
   GITHUB_COMMIT_PATH, githubCommitRequestSchema, githubCommitResponseSchema, githubCommitSchema, requestGitHubCommit,

@@ -8,8 +8,11 @@ import { GITHUB_APPS_VAULT_DIRECTORY, GITHUB_WORKFLOW_PUSH_VAULT_DIRECTORY } fro
 import { LOCAL_SIGN_IN_FILE_NAME } from "./local-sign-in.ts";
 import { HOST_MOVE_VIEW_FILE_NAME } from "./host-move.ts";
 import { PERSON_CHECK_FILE_NAME, PERSON_CHECK_LATCH_FILE_NAME, PERSON_CHECK_WEB_LATCH_PREFIX, isPersonCheckWebLatchFile, PERSON_CHECK_RECOVERY_FILE_NAME, PERSON_CHECK_RECOVERY_LOCK_FILE_NAME } from "./person-check.ts";
+import { REVIEW_MODEL_SETTINGS_CACHE_PREFIX, REVIEW_MODEL_SETTINGS_FILE_NAME } from "./review-model-settings.ts";
 import { LANE_MODEL_SETTINGS_CACHE_PREFIX, LANE_MODEL_SETTINGS_FILE_NAME } from "./lane-model-settings.ts";
 import { SETUP_PROBE_DIRECTORY } from "./protocol.ts";
+import { CONFIG_FILE_NAME, HOST_CUTOVER_SUFFIX } from "./config.ts";
+import { MUSE_LIMITS_FILE } from "./fleet/gemini-usage.ts";
 import { GITHUB_ACCESS_VAULT_DIRECTORY, LINEAR_CONNECTIONS_VAULT_DIRECTORY, LINEAR_WEBHOOKS_VAULT_DIRECTORY } from "./vault-directories.ts";
 
 /** Everything on a host that an update can change. A way back after a failed update decides about each of these. */
@@ -40,6 +43,8 @@ export const REVIEW_RESERVATION_LOCK_PREFIX = "review-";
 export const REVIEW_CALIBRATION_RESULTS_DIRECTORY = "calibration-results";
 export const REVIEW_CALIBRATION_RECOVERY_PREFIX = "recovery-";
 export const REVIEW_NO_CHECKOUT_DIRECTORY = "no-checkout";
+export const GATEWAY_ROLE_SAVED_FILE = "gateway-role-change.json";
+export const GATEWAY_MOVE_STATE_FILE = "gateway-move-state.json";
 export const APPROACH_RUN_STAGING_PREFIX = ".approach-run-";
 
 /** Where a path of the list is under its root. */
@@ -127,6 +132,7 @@ export const HOST_STATE: readonly HostStateEntry[] = [
   { name: "install-admission", root: "state", path: "install-admission", kind: "folder", after: admission },
   { name: "lane-templates", root: "config", path: "lane-templates.json", kind: "file", after: "stays" },
   { name: "lane-model-settings", root: "config", path: LANE_MODEL_SETTINGS_FILE_NAME, kind: "file", after: "stays" },
+  { name: "review-model-settings", root: "config", path: REVIEW_MODEL_SETTINGS_FILE_NAME, kind: "file", after: "stays" },
   { name: "machine-name", root: "config", path: "machine-name.json", kind: "file", after: "stays" },
   { name: "dispatch-roster", root: "roster", path: "", kind: "file", after: "stays" },
   { name: "model-settings", root: "models", path: "", also: [".installed.json"], kind: "file", after: "stays" },
@@ -149,6 +155,7 @@ export const HOST_STATE: readonly HostStateEntry[] = [
   { name: "herdr-config", root: "herdr", path: "config.toml", also: ["config.toml.cairn-member-restore.json"], kind: "file", after: "stays" },
   { name: "config", root: "config", path: "config.json", kind: "file", after: admission, keys: true },
   { name: "config-before-upgrade", root: "config", path: "config.json.pre-upgrade", kind: "file", after: installer, keys: true },
+  { name: "config-local-cutover", root: "config", path: CONFIG_FILE_NAME + HOST_CUTOVER_SUFFIX, kind: "file", after: installer, keys: true },
   { name: "setup-answers", root: "config", path: "setup-answers.json", kind: "file", after: followed },
   { name: "tunnel-config", root: "config", path: "cloudflared.yml", kind: "file", after: installer },
   { name: "publisher-config", root: "publisher", path: "config.json", kind: "file", after: installer, keys: true },
@@ -245,6 +252,7 @@ const leftAlone = (why: string, places: Readonly<Partial<Record<PlaceRoot, reado
 
 /** What a way back leaves alone, with everything under it, and why. A save names every path that is on neither list. */
 export const HOST_STATE_LEFT_ALONE: readonly Readonly<{ root: PlaceRoot; path: string; why: string; matchFile?: (name: string) => boolean }>[] = [
+  ...leftAlone("Install sweeps staging files before recovering an interrupted cutover.", { config: [`${CONFIG_FILE_NAME}${HOST_CUTOVER_SUFFIX}.*.tmp`] }),
   ...leftAlone("Per-chat Claude settings and session data.", { connector: [APP_AGENT_CHATS_DIRECTORY] }),
   ...leftAlone("Disposable ticket readings.", { fleet: ["", "-wal", "-shm", "-journal"].map(side => DESIGN_DECISION_READINGS_SUFFIX + side) }),
   ...leftAlone("Records that a person-check key has been active on this host.", { state: [PERSON_CHECK_LATCH_FILE_NAME] }),
@@ -267,7 +275,7 @@ export const HOST_STATE_LEFT_ALONE: readonly Readonly<{ root: PlaceRoot; path: s
   ...leftAlone("Logs only grow.", { state: ["logs"], config: ["logs"], notify: ["notifications.log*"], launcher: ["logs"] }),
   ...leftAlone("The gateways keep their own sign-ins.", { state: ["model-gateway"], config: ["codex-lb-*.json"] }),
   ...leftAlone("A program goes on or goes back from it after a break.", { state: ["program-runs"] }),
-  ...leftAlone("Only a gateway move writes it, to undo itself.", { state: ["gateway-role-change.json"] }),
+  ...leftAlone("Only a gateway move writes it, to undo itself.", { state: [`${GATEWAY_ROLE_SAVED_FILE}*`, `${GATEWAY_MOVE_STATE_FILE}*`] }),
   ...leftAlone("A followed move, finished at the next start.", { connector: ["fleet-gateway-change.json"] }),
   ...leftAlone("Review runs go on during an update.", {
     state: ["review-runs", "review-unsent", REVIEW_NO_CHECKOUT_DIRECTORY, `${APPROACH_RUN_STAGING_PREFIX}*`],
@@ -294,7 +302,7 @@ export const HOST_STATE_LEFT_ALONE: readonly Readonly<{ root: PlaceRoot; path: s
   ...leftAlone("Herdr's own, except its config.", { herdr: ["*"] }),
   ...leftAlone("A host update runs only on Windows.", { state: ["services"], home: ["Library/LaunchAgents", ".codex/hooks.json", `.codex/${CODEX_PROFILE_FOLDER_NAME}`] }),
   ...leftAlone("Another program's, or a cache that fills again.", { home: [".cm/*", `.cache/${CONFIG_DIRECTORY_NAME}`, SETUP_PROBE_DIRECTORY, ".gemini/*"],
-    state: [`${LANE_MODEL_SETTINGS_CACHE_PREFIX}*.json`] }),
+    state: [`${LANE_MODEL_SETTINGS_CACHE_PREFIX}*.json`, `${REVIEW_MODEL_SETTINGS_CACHE_PREFIX}*.json`] }),
   ...leftAlone("A lock.", {
     state: ["install-lock*", "notification-lock.db*"],
     account: [
@@ -329,6 +337,7 @@ export const HOST_STATE_LEFT_ALONE: readonly Readonly<{ root: PlaceRoot; path: s
     config: ["grafana-cloud.env", "review/adapter.json"],
     account: [`${REVIEW_ADMISSION_DIRECTORY}/${FLEET_REVIEW_TOKEN_FILE_NAME}`],
   }),
+  ...leftAlone("Muse account limit readings and refusals.", { connector: [MUSE_LIMITS_FILE] }),
   ...leftAlone("Google account limit readings and refusals; deleting it lifts a refusal.", { connector: ["google-limits.json"] }),
 ];
 

@@ -41,7 +41,6 @@ Run activate once on each computer. The reviewers get a standard brief.
   --leave-out <path>                Keep this changed file out of the patch (repeatable, taken literally);
                                     name both paths of a renamed file
   --codex-command <absolute path>    Signed-in Codex executable
-  --tool-capability <value>         full, degraded, or undetermined
   --disposition needs-rewrite       Requires --disposition-reason <text>
                                     and --surviving-requirements <text>
   --harness-path, --harness-runner   Accepted for callers using the previous runtime
@@ -49,7 +48,8 @@ Run activate once on each computer. The reviewers get a standard brief.
 Where one company alone is set up, a second model of it joins and votes:
 Opus for Claude, gpt-6.1-terra for Codex, Gemini 4 Hydrogen (hydrogen-agy) for Gemini.
 
-For a Windows CLI-only round, use --include codex-gpt-6.2-sol,sonnet,conventions,neon-agy with --timeout-ms up to 7200000.
+On Windows, default seats are CLI-only (plus any unpaused direct seat). Native Windows supports the gateway seats (glm-5.4 / glm-5.3, qwen3.8, deepseek-v4.1-flash-1214, kimi-k3.1-pro, and opt-in minimax-m3.1-flash, ember1) when launched through ${windowsCredentialOwner} --gateway with --include listing every seat you want (since --include replaces defaults).
+To pin a Windows CLI-only round without the gateway, pass --include codex-gpt-6.2-sol,sonnet,conventions,neon-agy with --timeout-ms up to 7200000.
 Muse reviewers are opt-in on all platforms (Windows included): pass --include muse-ember-1.1 or --include musewonder-1.0.
 
 Admitted runs print a versioned JSON result. panelStatus is passed when more than half of the voting seats gave a SHIP or HOLD:
@@ -73,9 +73,9 @@ The answer gives the commit's count and what is still open.
 
 Reviewers that need a key or a gateway:
 For API seats on macOS and Linux, launch through the installed credential owner:
-  cairn-review-credential-owner --gateway --google <approved-google-base-url> -- cairn review-panel ...
+  cairn-review-credential-owner --gateway [--google <approved-google-base-url>] -- cairn review-panel ...
 Gateway settings use YO_PROXY_URL and YO_PROXY_SECRET.
-On Windows, use ${windowsCredentialOwner} --google <approved-google-base-url> -- <absolute-path-to-cairn.mjs> review-panel ...
+On Windows, use ${windowsCredentialOwner} --gateway [--google <approved-google-base-url>] -- <absolute-path-to-cairn.mjs> review-panel --include <seat-ids> ...
 Gemini 4 Neon through agy (neon-agy) runs by default, through this machine's Gemini gateway.`;
 
 const CLI_STAGE_BUDGET_MS = process.platform === "win32" ? 7_200_000 : 2_147_483_647;
@@ -114,6 +114,7 @@ interface PanelOptions {
   /** Sorted paths kept out of the patch; absent when none were named. */
   readonly leftOutPaths?: readonly string[];
   readonly timeoutMs: number;
+  readonly legacyToolCapability: string;
   readonly seats: readonly ReviewPanelSeat[];
   /** Join `seats` where their company is the only one set up; absent when --include chose. */
   readonly aloneSeats?: readonly ReviewPanelSeat[];
@@ -123,7 +124,6 @@ interface PanelOptions {
   readonly panel?: "auto";
   /** What the level said, for the stored run. */
   readonly panelChoice?: PanelRunWrite["panelChoice"];
-  readonly toolCapability: PanelEnvelope["toolCapability"];
   readonly finalDisposition?: Required<Pick<PanelEnvelope, "disposition" | "dispositionReason" | "survivingRequirements">>;
 }
 
@@ -215,6 +215,7 @@ export function parseReviewPanelOptions(args: string[]): PanelOptions | "help" {
     "harness-path": { type: "string" }, "harness-runner": { type: "string" }, "codex-command": { type: "string" },
     "leave-out": { type: "string", multiple: true }, panel: { type: "string" },
     "timeout-ms": { type: "string" }, "sidecar-dir": { type: "string" },
+    // Keep the installed launcher's value for request replay.
     "tool-capability": { type: "string", default: "undetermined" }, disposition: { type: "string" },
     "disposition-reason": { type: "string" }, "surviving-requirements": { type: "string" },
     include: { type: "string", multiple: true }, exclude: { type: "string", multiple: true },
@@ -238,10 +239,6 @@ export function parseReviewPanelOptions(args: string[]): PanelOptions | "help" {
   if ((timeout !== undefined && !/^\d+$/u.test(timeout)) || timeoutMs < 1 || timeoutMs > maxTimeoutMs) {
     throw new Error(`--timeout-ms must be between 1 and ${maxTimeoutMs}`);
   }
-  const toolCapability = values["tool-capability"];
-  if (toolCapability !== "full" && toolCapability !== "degraded" && toolCapability !== "undetermined") {
-    throw new Error("Invalid --tool-capability");
-  }
   const disposition = values.disposition;
   const dispositionReason = values["disposition-reason"]?.trim();
   const survivingRequirements = values["surviving-requirements"]?.trim();
@@ -259,7 +256,8 @@ export function parseReviewPanelOptions(args: string[]): PanelOptions | "help" {
   const baseRemote = values["base-remote"].trim();
   if (!targetBranch || !baseRemote || /\s/u.test(targetBranch + baseRemote)) throw new Error("Expected a base remote and target branch");
   return {
-    ...promptFile, requestId, repo: resolve(values.repo ?? "."), seats, timeoutMs, toolCapability,
+    ...promptFile, requestId, repo: resolve(values.repo ?? "."), seats, timeoutMs,
+    legacyToolCapability: values["tool-capability"],
     ...secondSeatOptions(include, exclude), ...auto,
     targetBranch, baseRemote, ...pullRequest,
     ...optionalReviewHead(values["expected-head"]),

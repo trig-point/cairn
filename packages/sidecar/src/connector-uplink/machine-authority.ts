@@ -161,6 +161,15 @@ export type AuthorityOutcome<TAction extends UplinkActionName> =
 
 export type PaneSizeVerdict = "allowed" | "no-lease" | "stale-owner";
 
+/** A typed delivery on the wire (`started`) or settled (`settled`); a pre-send refusal fires neither. */
+export type DeliveryEvent = Readonly<{
+  kind: "started" | "settled";
+  nodeId: string;
+  paneId: string;
+  action: UplinkActionName;
+  requestId: string;
+}>;
+
 /**
  * Who may size a pane, decided over every key its lease can sit on: nobody holding allows anyone,
  * the one holder allows only its own owner and epoch, and two different holders allow nobody.
@@ -248,6 +257,11 @@ type ActionEvidenceKind = "workspace" | "readiness" | "none";
  * `packages/sidecar/test/fleet-fence-authority.test.mts` writes every row out independently.
  */
 const ACTION_AUTHORITY = {
+  "app-agent.turn.start": { mutation: true, scope: "spawn", evidence: "none" },
+  "app-agent.tool.result": { mutation: true, scope: "spawn", evidence: "none" },
+  "app-agent.question.answer": { mutation: true, scope: "spawn", evidence: "none" },
+  "app-agent.stop": { mutation: true, scope: "spawn", evidence: "none" },
+  "app-agent.purge": { mutation: true, scope: "spawn", evidence: "none" },
   "bulk-move.hold": { mutation: true, scope: "spawn", evidence: "none" },
   "agent.start.attempt": { mutation: true, scope: "spawn", evidence: "none" },
   "lane.copy": { mutation: true, scope: "spawn", evidence: "none" },
@@ -326,6 +340,13 @@ const ACTION_AUTHORITY = {
 // the operator set to keep one size. Only sidecar code passes it.
 const OPERATOR_GRANT_ACTIONS: ReadonlySet<UplinkActionName> = new Set(["pane.input", "pane.resize"]);
 
+const DELIVERY_ACTIONS: ReadonlySet<UplinkActionName> = new Set(["agent.prompt", "pane.input", "pane.keys"]);
+
+function deliveryPaneIdOf(action: UplinkActionName, payload: unknown): string | undefined {
+  const paneId = (payload as Readonly<{ paneId?: unknown }>).paneId;
+  return DELIVERY_ACTIONS.has(action) && typeof paneId === "string" && paneId.length > 0 ? paneId : undefined;
+}
+
 export const ACTION_AUTHORITY_TABLE: Readonly<
   Record<
     UplinkActionName,
@@ -387,6 +408,8 @@ export class MachineAuthorityRegistry {
   private readonly machines = new Map<string, MachineState>();
   private readonly fenceAcknowledgedListeners = new Set<(nodeId: string) => void>();
   private readonly controlAdmittedListeners = new Set<(nodeId: string) => void>();
+  private readonly deliveryListeners = new Set<(event: DeliveryEvent) => void>();
+  private readonly deliveryRequests = new Map<string, DeliveryEvent>();
 
   private readonly updateHeldOn: MachineAuthorityRegistryOptions["updateHeldOn"];
 
@@ -508,6 +531,29 @@ export class MachineAuthorityRegistry {
   public onControlAdmitted(listener: (nodeId: string) => void): () => void {
     this.controlAdmittedListeners.add(listener);
     return () => this.controlAdmittedListeners.delete(listener);
+  }
+
+  /** Every pane delivery passes through here, on host and remote machines alike. */
+  public onDelivery(listener: (event: DeliveryEvent) => void): () => void {
+    this.deliveryListeners.add(listener);
+    return () => this.deliveryListeners.delete(listener);
+  }
+
+  private notifyDelivery(event: DeliveryEvent): void {
+    for (const listener of [...this.deliveryListeners]) {
+      try {
+        listener(event);
+      } catch (error: unknown) {
+        this.onDiagnostic(`delivery observer failed for ${event.action} into ${event.paneId} on ${event.nodeId}`, error);
+      }
+    }
+  }
+
+  private settleDelivery(requestId: string): void {
+    const started = this.deliveryRequests.get(requestId);
+    if (started === undefined) return;
+    this.deliveryRequests.delete(requestId);
+    this.notifyDelivery({ ...started, kind: "settled" });
   }
 
   /** Mutations may go out only while the fence is acknowledged on the current leg. */
@@ -711,6 +757,7 @@ export class MachineAuthorityRegistry {
     const closeEvidence = action === "pane.close"
       ? state.evidenceByPane.get((payload as Readonly<{ paneId: string }>).paneId)
       : undefined;
+    const deliveryPaneId = deliveryPaneIdOf(action, payload);
     const settlementPromise = dispatcher.dispatch(nodeId, action, payload, {
       deadline: options.deadline,
       fence,
@@ -727,12 +774,22 @@ export class MachineAuthorityRegistry {
         return sendCheck.beforeSend === undefined ? budgetRefusal() : sendCheck.beforeSend(budgetRefusal);
       },
       ...(options.onLateOk === undefined ? {} : { onLateOk: options.onLateOk }),
-      ...(options.onSent === undefined ? {} : { onSent: options.onSent }),
+      ...(options.onSent === undefined && deliveryPaneId === undefined ? {} : {
+        onSent: (requestId: string) => {
+          options.onSent?.(requestId);
+          if (deliveryPaneId !== undefined) {
+            const started: DeliveryEvent = { kind: "started", nodeId, paneId: deliveryPaneId, action, requestId };
+            this.deliveryRequests.set(requestId, started);
+            this.notifyDelivery(started);
+          }
+        },
+      }),
       ...(options.correlationId === undefined ? {} : { correlationId: options.correlationId }),
     });
     return {
       kind: "dispatched",
       settled: settlementPromise.then((settlement) => {
+        this.settleDelivery(settlement.requestId);
         const provenance = this.bindEvidence(
           nodeId,
           rule.evidence,

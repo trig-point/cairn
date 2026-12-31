@@ -9,7 +9,7 @@ import { systemPowerShell } from "../packages/host-service/src/windows-powershel
 import { readWindowsFileDescriptor } from "../packages/host-service/src/windows-key-acl.ts";
 import { planPrivateDirectory } from "../packages/host-service/src/private-directory.ts";
 
-import { askSetupSelection, hasClaudeRegistration, keepInstalledGateways, readConfirmedSelection, readInstalledGateways, readSavedSetupSelection, readSetupSelection, resolveSetupJoin, saveSetupSelection, selectionJoinDestination, setupSelectionPath, type JoinDetailsReader, type SetupSelection } from "../packages/cli/src/setup-selection.ts";
+import { askSetupSelection, hasClaudeRegistration, keepInstalledGateways, readConfirmedSelection, readInstalledGateways, readInstalledValues, readSavedSetupSelection, readSetupSelection, resolveSetupJoin, saveSetupSelection, selectionJoinDestination, setupSelectionPath, type JoinDetailsReader, type SetupSelection } from "../packages/cli/src/setup-selection.ts";
 import { claudeVersionRefusalLine } from "../packages/contract/src/managed-cli.ts";
 import { readJoinDestination } from "../packages/contract/src/fleet/join-details.ts";
 import { LOCAL_TOOL_HANG_CEILING_MS } from "../packages/cli/src/outside-command-limits.ts";
@@ -355,10 +355,11 @@ export async function bootstrapSelection(argumentsList: string[], signal: AbortS
   try {
     const installed = await readInstalledGateways(environment);
     const previous = keepInstalledGateways(await readSavedSetupSelection(environment, say), installed);
+    const { hostMode } = await readInstalledValues(environment);
     const asking = terminal?.signal ?? signal;
     const readAbsent = () => readAbsentAgents(resolverFor(asking), { progress: bindInstallProgress(), signal: asking, heartbeat: true });
     const selection = requireLegacySelection(legacy, await askSetupSelection(prompt ?? terminal!.prompt, hostname().split(".")[0]!, asking,
-      join === undefined ? undefined : selectionJoinDestination(join), previous, join, say, readJoin, installed, readAbsent));
+      join === undefined ? undefined : selectionJoinDestination(join), previous, join, say, readJoin, installed, readAbsent, hostMode));
     await validateBootstrapCorpus(environment, legacy);
     return selection;
   } finally { terminal?.close(); }

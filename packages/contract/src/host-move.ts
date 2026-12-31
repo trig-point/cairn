@@ -4,7 +4,7 @@ import { z } from "zod";
 import type { ConfigEnvironment } from "./config.ts";
 import { writeConfigFileAtomically, type ConfigWriteOperations } from "./config-writer.ts";
 import { machineRoleSchema, recordNumberSchema } from "./fleet/role-number.ts";
-import { movePlanSchema, type MovePlan } from "./host-move-view.ts";
+import { customCodexImageIdSchema, movePlanSchema, type MovePlan } from "./host-move-view.ts";
 import { hostRecordEntrySchema, type HostRecordEntry, keyFingerprintSchema, readHostFile, readRunningMove, removeHostFile, resolveHostRecordPaths } from "./host-record.ts";
 import { PROGRAM_RUN_SEEN_EVERY_MILLISECONDS, PROGRAM_RUN_SILENT_AFTER_MILLISECONDS, readProgramRun, ROLE_MOVE_RUN } from "./program-run.ts";
 
@@ -28,7 +28,18 @@ const hostMoveSchema = z.strictObject({
 });
 /** `digest` names the plan that was on the screen; `by` and `how` go into the record's entry. */
 const moveYesSchema = z.strictObject({ version: z.literal(1), digest: digestSchema, by: z.string().min(1), how: z.enum(["button", "terminal"]), at: z.iso.datetime() });
-const moveViewFileSchema = z.strictObject({ version: z.literal(1), plan: movePlanSchema, at: z.iso.datetime(), runId: z.string().min(1), accepted: z.literal(true).optional() });
+const moveViewFileSchema = z.strictObject({ version: z.literal(1), plan: movePlanSchema, at: z.iso.datetime(),
+  runId: z.string().min(1), accepted: z.literal(true).optional(), imageReceiverKey: keyFingerprintSchema.optional() });
+
+export const preOpenImageTransferSchema = z.strictObject({
+  role: z.literal("gateways"), number: recordNumberSchema, outcome: z.literal("pre-open"),
+  receiverKey: keyFingerprintSchema, planDigest: digestSchema, imageId: customCodexImageIdSchema,
+});
+export type PreOpenImageTransfer = z.infer<typeof preOpenImageTransferSchema>;
+export const PRE_OPEN_IMAGE_PIPE_PREFIX = "image:";
+export const preOpenImagePipeKey = ({ planDigest, receiverKey }: Pick<PreOpenImageTransfer, "planDigest" | "receiverKey">): string =>
+  `${PRE_OPEN_IMAGE_PIPE_PREFIX}${planDigest}:${receiverKey}`;
+export const preOpenImageItem = (image: PreOpenImageTransfer): string => `codex-lb-image-${image.imageId.slice("sha256:".length)}`;
 export type HostMove = Omit<z.infer<typeof hostMoveSchema>, "version">;
 export type MoveYes = Omit<z.infer<typeof moveYesSchema>, "version">;
 export type SavedMoveView = Omit<z.infer<typeof moveViewFileSchema>, "version">;
@@ -85,16 +96,60 @@ export const MOVE_SEAL_FRAME_BYTES = MOVE_SEAL_CHUNK_BYTES + MOVE_SEAL_CHUNK_HEA
 export const MOVE_SEAL_CHECKPOINT_BYTES = 8 + MOVE_SEAL_KEY_BYTES;
 export const MOVE_SEAL_VERSION = "cairn-move-seal-v1";
 
+const gatewayStepNames = ["prepare-source", "prepare-destination", "hold-source", "release-source", "remove-source",
+  "pack", "unpack", "write-role-files", "restart", "start", "check"] as const;
+const gatewayStepPhaseSchema = z.enum(["pre-open", "open", "started", "done", "went-back"]);
+const gatewayStepRequestSchema = z.strictObject({
+  step: z.enum(gatewayStepNames), phase: gatewayStepPhaseSchema, attempt: z.int().positive(), number: recordNumberSchema,
+  runStartedAt: z.iso.datetime(), recordAt: z.iso.datetime(), old: z.string().min(1), destination: z.string().min(1),
+  receiverKey: keyFingerprintSchema.optional(),
+});
+const reasonSchema = z.string().min(1).max(1_000);
+export const gatewayStepResultSchema = z.discriminatedUnion("status", [
+  z.strictObject({ status: z.enum(["ready", "running", "done"]) }),
+  z.strictObject({ status: z.literal("failed"), reason: reasonSchema }),
+]);
+export const gatewayStepCallSchema = z.strictObject({ action: z.enum(["dispatch", "poll"]), request: gatewayStepRequestSchema });
+export const gatewayStepGrantSchema = z.strictObject({ attempt: z.int().positive() });
+export type GatewayStepRequest = z.infer<typeof gatewayStepRequestSchema>;
+export type GatewayStepResult = z.infer<typeof gatewayStepResultSchema>;
+export type GatewayStepCall = z.infer<typeof gatewayStepCallSchema>;
+
+const stepAdmission: Record<GatewayStepRequest["step"], readonly [side: "old" | "destination" | "either", ...phases: GatewayStepRequest["phase"][]]> = {
+  "prepare-source": ["old", "pre-open"],
+  "prepare-destination": ["destination", "pre-open"],
+  "hold-source": ["old", "open"],
+  "release-source": ["old", "went-back"],
+  "remove-source": ["old", "started", "done"],
+  pack: ["old", "open"],
+  unpack: ["destination", "open"],
+  "write-role-files": ["either", "open", "went-back"],
+  restart: ["either", "open", "went-back"],
+  start: ["destination", "started", "done"],
+  check: ["either", "pre-open", "open", "started", "done", "went-back"],
+};
+
+export function permitsGatewayStep(request: GatewayStepRequest, machine: string, entries: readonly HostRecordEntry[]): boolean {
+  const [side, ...phases] = stepAdmission[request.step];
+  if (request.old === request.destination || !phases.includes(request.phase)
+    || !(side !== "destination" && machine === request.old || side !== "old" && machine === request.destination)) return false;
+  const latest = entries.findLast(entry => entry.role === "gateways");
+  if (request.phase === "pre-open") return !entries.some(entry => entry.outcome === "open" || entry.outcome === "started")
+    && (latest?.number ?? 0) < request.number;
+  return latest?.number === request.number && latest.at === request.recordAt && latest.outcome === request.phase
+    && latest.machine === request.destination && latest.previousMachine === request.old
+    && (request.step !== "pack" && request.step !== "unpack" || request.receiverKey !== undefined && latest.receiverKey === request.receiverKey);
+}
+
 const questionNumberSchema = z.int().positive();
 const saveSchema = z.strictObject({ role: machineRoleSchema, number: recordNumberSchema }).nullable();
 const entriesSchema = z.array(hostRecordEntrySchema);
-const reasonSchema = z.string().min(1).max(1_000);
 /** What installs or updates Cairn on the machine now: its name, null for nothing, or why the machine can't tell. */
 const installingSchema = z.union([z.strictObject({ running: reasonSchema.nullable() }), z.strictObject({ failed: reasonSchema })]);
 /** `installing` comes with an answer to a question without `save`. Left out, it means "can't tell" and never "nothing". */
 const answered = { question: questionNumberSchema, entries: entriesSchema.optional(), failed: reasonSchema.optional(), installing: installingSchema.optional(),
   /** Fingerprint of the key the machine made because `makeKey` asked for one. */
-  receiverKey: keyFingerprintSchema.optional() };
+  receiverKey: keyFingerprintSchema.optional(), stepResult: gatewayStepResultSchema.optional() };
 /** Asks the new machine for a new key pair, which it keeps in memory only. */
 const makeKey = z.literal(true).optional();
 const isOneAnswer = ({ entries, failed }: { entries?: unknown; failed?: unknown }) => (entries === undefined) !== (failed === undefined);
@@ -102,7 +157,7 @@ const isOneAnswer = ({ entries, failed }: { entries?: unknown; failed?: unknown 
 /** What the host sends: nothing to do, or one question. With `save` it carries the host's entries to follow. */
 export const moveQuestionMessageSchema = z.union([
   z.strictObject({ question: z.null() }),
-  z.strictObject({ question: questionNumberSchema, save: saveSchema, entries: entriesSchema.optional(), makeKey }),
+  z.strictObject({ question: questionNumberSchema, save: saveSchema, entries: entriesSchema.optional(), makeKey, stepCall: gatewayStepCallSchema.optional() }),
 ]);
 /** What the machine sends back: its own entries after the question, or why it has none. */
 export const moveAnswerMessageSchema = z.strictObject(answered).refine(isOneAnswer, "either entries or a failure");
@@ -110,7 +165,7 @@ export type MoveQuestionMessage = z.infer<typeof moveQuestionMessageSchema>;
 
 /** A save keeps the entries the program wants saved: a machine that is told first is ahead of the host's own record. */
 const questionSchema = z.strictObject({ version: z.literal(1), question: questionNumberSchema, machine: z.string().min(1),
-  save: saveSchema.unwrap().extend({ entries: entriesSchema }).nullable(), makeKey });
+  save: saveSchema.unwrap().extend({ entries: entriesSchema }).nullable(), makeKey, stepCall: gatewayStepCallSchema.optional() });
 const answerSchema = z.strictObject({ version: z.literal(1), machine: z.string().min(1), ...answered }).refine(isOneAnswer, "either entries or a failure");
 export type MoveQuestion = Omit<z.infer<typeof questionSchema>, "version">;
 export type MoveAnswer = Omit<z.infer<typeof answerSchema>, "version">;

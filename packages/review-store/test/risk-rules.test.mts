@@ -5,6 +5,7 @@ import { join, relative, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
+import * as contract from "@cairn/contract";
 import { GITHUB_API_ORIGIN } from "@cairn/contract/config";
 import { openReviewHistory, openReviewRoundWriter } from "../src/index.ts";
 import {
@@ -432,4 +433,11 @@ void test("changes in which a quick panel missed a serious finding, on score alo
     const score = riskScore({ lines, files, areas, entropy, tests, docs, deleted, fresh, ci, prs30, hot60 });
     assert.equal(decide("src/a.ts", score), `${level}: production-file`, `${score}`);
   }
+});
+
+void test("fast review settings and conventions match the live quick roster", () => {
+  assert.equal(typeof contract.defaultReviewModelSettings, "function");
+  const { fast } = contract.defaultReviewModelSettings();
+  const voters = fast.filter(row => row.on).map(row => contract.reviewSeatIdentity("review", row.provider, row.model, row.effort).id);
+  assert.deepEqual([...voters, contract.reviewConventionsIdentity.id], [...RISK_RULES.quickSeats]);
 });

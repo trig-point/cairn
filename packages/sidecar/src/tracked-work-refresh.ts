@@ -2,6 +2,7 @@ import type { designDecisionCompliance } from "./design-decision-compliance.ts";
 import type { designDecisionNotices } from "./design-decision-notices.ts";
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import type { CairnConfig } from "@cairn/contract/config";
+import { hostInstallMode } from "@cairn/contract/install-config";
 import { describeLockRefusal, tryTakeRunLock } from "@cairn/host-service";
 import { isDeepStrictEqual } from "node:util";
 import { BUILD_TOKENS_SUBJECT, isFinalMergeSnapshot, REVIEWS_SUBJECT, REVIEW_TOKENS_SUBJECT, type CompletionObservation, type EvidenceRole, type RepositoryLink, type ExternalRef, type KeelSource, type Observation, type RefreshRequest, type RefreshResult, type RefreshScope, type ScopeFor, type StoredSnapshot, type TrackedItem } from "@cairn/contract/tracked-work";
@@ -14,7 +15,7 @@ import { KeptReads, LOOKUP_ANSWER_KEPT_MS } from "./operator-lookup.ts";
 import { boardReviewsToRead } from "./tracked-work-board-after.ts";
 import { BoardPasses, type BoardPassReaders } from "./tracked-work-board-pass.ts";
 import { createStartReasons, linkedPullsBefore } from "./tracked-work-judge-start.ts";
-import { createReadPullNow, type FreshPullReading } from "./tracked-work-read-pull.ts";
+import { createReadPullNow, type FreshPullReading, type PullDesignDecisionReader } from "./tracked-work-read-pull.ts";
 import type { LiftedStopStore } from "./lifted-stops.ts";
 import { createMayStart } from "./tracked-work-may-start.ts";
 import { readsTickets, chooseTicketConnection, createTicketLookUp, ticketsUnavailable, type LookUpTicket, type TicketRead } from "./linear-ticket-lookup.ts";
@@ -23,7 +24,7 @@ import { FollowUpLedger, MEMBERSHIP_RETRYABLE, retryable } from "./tracked-work-
 import { RATE_LIMITED_SENT, type AccessDecision, type GitHubMergeReader, type MergeReads } from "./tracked-work-github.ts";
 import { linearVaultRowsSchema, type LinearTeamKeysResponse, type LinearVaultRows, type MayStartAnswer } from "@cairn/contract";
 import { readCredentialVault, type CredentialVault } from "./credential-vault.ts";
-import { keyFileSource, reconcileLinearConnections, SETTINGS_REFRESH_INTERVAL_SECONDS } from "./tracked-work-linear-connections.ts";
+import { keyFileSource, reconcileLinearConnections, settingsPolling } from "./tracked-work-linear-connections.ts";
 import { leavesContentUnquestioned, SIGNAL_REQUEST_PACE_MS, type LinearQuota } from "./tracked-work-linear-quota.ts";
 import { drainMirrors, stageItemMirror } from "./tracked-work-mirror.ts";
 import { BOARD_PASS_INTERVAL_MS, BUILD_TOKENS_INTERVAL_MS, dueOnTick, OPEN_LINKS_INTERVAL_MS, PR_STATUS_INTERVAL_MS, PR_STATUS_MAX_AGE_MS, PR_STATUS_MAX_BACKOFF_MS, PR_STATUS_MAX_FAILURES, READY_LINKS_INTERVAL_MS, REQUIRED_CHECKS_INTERVAL_MS, REVIEWS_INTERVAL_MS, SWEEP_TICKS_PER_INTERVAL, LIGHT_BATCH } from "./tracked-work-limits.ts";
@@ -1909,6 +1910,7 @@ export async function startTrackedWork(options: Readonly<{
   catchUpOnStart?: boolean;
   decisionCompliance?: TrackedWorkRefresherOptions["decisionCompliance"];
   decisionNotices?: TrackedWorkRefresherOptions["decisionNotices"];
+  pullDesignDecision?: PullDesignDecisionReader;
   lifts?: Pick<LiftedStopStore, "list"> | undefined;
   onPullReading?: ((repository: string, number: number, reading: FreshPullReading) => void) | undefined;
   config: CairnConfig;
@@ -1945,7 +1947,11 @@ export async function startTrackedWork(options: Readonly<{
   }
   const connections = configured ?? {};
   const tuning = options.fetchRequest === undefined ? {} : { fetchRequest: options.fetchRequest };
-  const build = (rows: LinearVaultRows | undefined) => reconcileLinearConnections({ config: connections, settings: vault === undefined || rows === undefined ? undefined : { vault, rows }, quota, tuning });
+  const { settingsRefreshIntervalSeconds, githubBudgetFloorMs } = settingsPolling(hostInstallMode(options.config) === "local", connections);
+  const build = (rows: LinearVaultRows | undefined) => reconcileLinearConnections({
+    config: connections, settings: vault === undefined || rows === undefined ? undefined : { vault, rows },
+    settingsRefreshIntervalSeconds, quota, tuning,
+  });
   let snapshot = build(undefined).snapshot;
   const path = trackedWorkStorePath(options.statePath);
   const attempt = await tryTakeRunLock(trackedWorkHoldPath(path));
@@ -1963,10 +1969,9 @@ export async function startTrackedWork(options: Readonly<{
   const schedule = options.schedule ?? scheduleUnref;
   const intervalMs = () => {
     const intervals = snapshot.registry.connections().map(([, driver]) => driver.refreshIntervalMs);
-    return intervals.length === 0 ? SETTINGS_REFRESH_INTERVAL_SECONDS * 1000 : Math.min(...intervals);
+    return intervals.length === 0 ? settingsRefreshIntervalSeconds * 1000 : Math.min(...intervals);
   };
-  // Its sends per read follow the current shortest interval, or the hourly Settings interval with no connection.
-  options.github?.followRefreshInterval(intervalMs);
+  options.github?.followRefreshInterval(intervalMs, githubBudgetFloorMs);
   const merges = store === undefined ? undefined : options.github;
   let open = true;
   let settled = vault === undefined;
@@ -2128,8 +2133,9 @@ export async function startTrackedWork(options: Readonly<{
       refreshInitiative: (initiativeId) => refresher?.refreshInitiative(initiativeId),
       cancelItem: (itemId) => refresher?.cancelItem(itemId),
       mergeReader: merges !== undefined,
+      ...merges === undefined ? {} : { hasGitHubOwner: () => merges.hasReadyOwner() },
       readPullNow: createReadPullNow({ github: merges, reviews: options.readReviewHistory, store: () => (open ? store : undefined),
-        lifts: options.lifts, onReading: options.onPullReading,
+        lifts: options.lifts, onReading: options.onPullReading, designDecision: options.pullDesignDecision,
         linkScopesToRead: (project) => refresher?.linkScopesToRead(project) ?? [], ticketReads: freshTicketReads,
         choose, schedule, shutdown: lookups.signal, diagnostics }),
       readRepositoryNames: () => refresher?.readRepositoryNames(),

@@ -1,7 +1,7 @@
 import { harmlessPath } from "./risk/decide.ts";
 import { generalRiskEntries } from "./risk/risk-map.ts";
 import { PRODUCED } from "./risk/diff-facts.ts";
-import { GEMINI_HELIUM_MODEL, GEMINI_HELIUM_MODELS } from "@cairn/contract";
+import { GEMINI_HELIUM_MODEL, GEMINI_HELIUM_MODELS, modelName } from "@cairn/contract";
 import { museEmberReviewSeatId, oneCompanyLine, REVIEW_COMPANY_NAMES, type ReviewCompany } from "@cairn/contract/review-panel";
 import type { CompaniesNow, FindingMarks } from "@cairn/contract/review-history-tools";
 import { optInReviewSeatIds, pausedSeatIds, reviewPanelRoster, type ReviewPanelSeat } from "@cairn/critic-harness";
@@ -48,16 +48,6 @@ for (const [name, reviewer] of Object.entries(REVIEWERS)) {
 const reviewerOf = (id: string) => bySeat.get(id)?.name ?? (Object.hasOwn(REVIEWERS, id) ? id : undefined);
 const soloVoters = new Set(reviewPanelRoster.filter((seat) => seat.whenAlone)
   .flatMap(({ id }) => id === GEMINI_HYDROGEN_SEAT ? GEMINI_HELIUM_MODEL : reviewerOf(id) ?? []));
-
-/** The model's name without its effort, tier, date and contributor mark. */
-export function modelName(model: string): string {
-  const mark = /(?:-contributor|-(?:low|medium|high|xhigh|max)|-\d{4}-\d{2}-\d{2}|-\d{8}|-\d{4}|\[[^\]]*\])$/u;
-  let name = model.toLowerCase();
-  if (GEMINI_HELIUM_MODELS.some(variant => variant === name)) return GEMINI_HELIUM_MODEL;
-  while (mark.test(name)) name = name.replace(mark, "");
-  return GEMINI_HELIUM_MODELS.some(variant => variant === name) ? GEMINI_HELIUM_MODEL : name;
-}
-
 
 type CountKey = Readonly<{ machine: string; runId: string }>;
 export type CountRun = CountKey & Readonly<{
@@ -323,4 +313,5 @@ export function countReview(input: CountInput): ReviewCount {
 }
 
 /** Whether this seat ID and that one are the same reviewer. */
+export const reviewSeatCompany = (id: string) => bySeat.get(id)?.company;
 export const sameReviewer = (left: string, right: string) => reviewerOf(left) !== undefined && reviewerOf(left) === reviewerOf(right);

@@ -2863,7 +2863,6 @@ void test("returns read-only tool results and keeps the seat running after refus
     ["list_dir", { path: "." }, /^fixture\.ts$/mu],
     ["grep", { pattern: "BEACON|beac.n" }, /fixture\.ts:1:export const beacon/u],
     ["grep", { pattern: "[" }, /^ERROR: invalid pattern \(use RE2 syntax\)$/u],
-    ["semantic_search", { query: "find beacon" }, /^semantic search unavailable.*use grep\/read_file instead$/u],
     ["cairn_search", { query: "beacon", kind: "plan" }, /"name":"aidb_search".*"query":"beacon"/u],
     ["cairn_get", { path: "scope/doc.md" }, /"name":"aidb_get".*"relative_path":"scope\/doc.md"/u],
     ["cairn_get", { path: "scope/doc.md", write: true }, /^ERROR: invalid corpus path$/u],
@@ -2899,13 +2898,11 @@ void test("returns read-only tool results and keeps the seat running after refus
     repo, head, baseRef: "HEAD", input: { prompt: "Exercise the available read tools." },
     provider: "fixture", model: "model-fixture", providerUrls: { gateway },
     route: { kind: "gateway" as const, baseUrl: gateway.href, credentialHeaderFile: credential },
-    tools: { corpus: { root: corpusRoot, server: corpusServer },
-      semanticSearch: { command: join(scratch, "missing-backend"), config: corpusServer, index: join(scratch, "missing-index") } },
+    tools: { corpus: { root: corpusRoot, server: corpusServer } },
     reasoningEffort: "default", maxCompletionTokens: 2000,
   };
   const result = await launchReviewSeat(opts);
   assert.equal(result.status, "reviewed", `${result.status}: ${"reason" in result ? result.reason : ""} (exit ${result.exitCode})`);
-  assert.deepEqual(result.unavailableTools, ["semantic_search"]);
   assert.doesNotMatch(requests[0] ?? "", /"name":"aidb_write"|fixture-only/u);
   const response = JSON.parse(requests[1] ?? "{}") as { messages: { role: string; tool_call_id: string; content: string }[] };
   const results = response.messages.filter((message) => message.role === "tool");
@@ -2923,123 +2920,6 @@ void test("returns read-only tool results and keeps the seat running after refus
     assert.equal(aliased.status, "config_error");
   }
   assert.equal(requests.length, 2);
-});
-
-function semanticFixture(context: TestContext, stop?: () => Promise<void>) {
-  const scratch = realpathSync.native(mkdtempSync(join(tmpdir(), "cairn-semantic-test-")));
-  context.after(async () => {
-    await stop?.();
-    rmSync(scratch, { recursive: true, force: true });
-  });
-  const repo = join(scratch, "repo");
-  const index = join(scratch, "source.duckdb");
-  const command = join(scratch, "chunkhound.mjs");
-  const config = join(scratch, "config.json");
-  const caBundle = join(scratch, "ca.pem");
-  mkdirSync(join(repo, "-scope"), { recursive: true });
-  writeFileSync(join(repo, "-scope", "code.ts"), "export const indexedCode = 42;\n");
-  writeFileSync(join(repo, "-scope", "Makefile"), "fixture target\n");
-  writeFileSync(join(repo, "outside.ts"), "outside scope\n");
-  writeFileSync(index, "closed fixture", { mode: 0o400 });
-  writeFileSync(config, "{}");
-  writeFileSync(caBundle, "fixture CA");
-  return { repo, scratch, settings: { command, config, index, caBundle } };
-}
-
-void test("scopes semantic results and searches only the private index copy", async (context) => {
-  const { repo, scratch, settings } = semanticFixture(context);
-  const { index, command, caBundle } = settings;
-  writeFileSync(command, `
-import assert from "node:assert/strict";
-import { readFileSync, writeFileSync } from "node:fs";
-const args = process.argv.slice(2);
-if (args[args.indexOf("--") + 1] === "oversized") {
-  console.log("=== Semantic Search Results ===\\n[1] -scope/code.ts\\n[INFO] Lines 1");
-  console.log("overflow".repeat(30_000));
-} else if (args[args.indexOf("--") + 1] === "exhausted") {
-  console.log("=== Semantic Search Results ===");
-  for (let rank = 1; rank <= 32; rank++) console.log("[" + rank + "] outside.ts\\n[INFO] Lines 1");
-} else {
-const db = args[args.indexOf("--db") + 1];
-assert.notEqual(db, ${JSON.stringify(index)});
-assert.equal(readFileSync(db, "utf8"), "closed fixture");
-assert.equal(process.env.REQUESTS_CA_BUNDLE, ${JSON.stringify(caBundle)});
-assert.equal(process.env.SSL_CERT_FILE, process.env.REQUESTS_CA_BUNDLE);
-assert.equal(process.env.CHUNKHOUND_EMBEDDING__API_KEY, undefined);
-assert.ok(args.includes("--ssl-verify") && args.includes("--rerank-ssl-verify"));
-assert.ok(args.includes("--path-filter=-scope/code.ts"));
-assert.equal(args[args.indexOf("--") + 1], "--literal query");
-assert.equal(process.cwd(), args.at(-1));
-assert.notEqual(process.env.HOME, process.cwd());
-writeFileSync(db, "backend may write its copy");
-console.log("=== Semantic Search Results ===");
-console.log("[1] outside.ts\\n[INFO] Lines 1\\n[2] -scope/code.ts\\n[INFO] Lines 2");
-console.log("[3] -scope/code.ts\\n[INFO] [blue][INFO][/blue] Score: 0.802\\n[INFO] [blue][INFO][/blue] Lines 1");
-}
-`);
-  const discovery = discoverSeatTools(repo, { semanticSearch: settings });
-  const before = statSync(index);
-  const tools = seatToolDependencies(discovery, scratch, new AbortController().signal);
-  const runtime = tools.buildToolRuntime(repo, false);
-  context.after(tools.closeSemantic);
-  assert.equal(await runtime.run("semantic_search", { query: "--literal query", path: "-scope/code.ts" }),
-    join("-scope", "code.ts") + ":1-1\nexport const indexedCode = 42;");
-  assert.match(await runtime.run("semantic_search", { query: "oversized" }), /use grep\/read_file instead$/u);
-  assert.match(await runtime.run("semantic_search", { query: "exhausted", path: "-scope" }),
-    /^semantic search could not verify a full scoped page/u);
-  assert.equal(await runtime.run("semantic_search", { query: "\0" }), "ERROR: invalid semantic search arguments");
-  assert.equal(await runtime.run("semantic_search", { query: "out of root", path: "../config.json" }),
-    "ERROR: invalid or inaccessible semantic search path");
-  assert.match(await runtime.run("semantic_search", { query: "extensionless file", path: "-scope/Makefile" }),
-    /^semantic search unavailable for this path/u);
-  await tools.closeSemantic();
-  assert.ok(!readdirSync(scratch).some((name) => name.startsWith("cairn-seat-index-")));
-  assert.equal(readFileSync(index, "utf8"), "closed fixture");
-  assert.equal(statSync(index).mtimeMs, before.mtimeMs);
-  writeFileSync(index + ".wal", "live snapshot");
-  assert.deepEqual(discoverSeatTools(repo, { semanticSearch: settings }).unavailableTools, ["semantic_search"]);
-});
-
-void test("waits for the semantic backend to exit when a seat aborts", async (context) => {
-  const ready = createSocketServer();
-  const controller = new AbortController();
-  const fixture: { connection?: Socket; closeSemantic?: () => Promise<void> } = {};
-  const { repo, scratch, settings } = semanticFixture(context, async () => {
-    controller.abort();
-    fixture.connection?.destroy();
-    await Promise.all([fixture.closeSemantic?.(), new Promise<void>(resolve => ready.close(() => resolve()))]);
-  });
-  ready.listen(0, "127.0.0.1");
-  await once(ready, "listening");
-  const endpoint = ready.address();
-  assert.ok(endpoint && typeof endpoint !== "string");
-  writeFileSync(settings.command, `
-import { connect } from "node:net";
-const started = connect(${endpoint.port}, ${JSON.stringify(endpoint.address)}, () => {
-  started.write(String(process.pid));
-});
-`);
-  const tools = seatToolDependencies(discoverSeatTools(repo, { semanticSearch: settings }), scratch, controller.signal);
-  fixture.closeSemantic = tools.closeSemantic;
-  const runtime = tools.buildToolRuntime(repo, false);
-  const running = runtime.run("semantic_search", { query: "running search" });
-  const queued = runtime.run("semantic_search", { query: "queued search" });
-  const [socket] = await once(ready, "connection") as [Socket];
-  fixture.connection = socket;
-  let socketError: Error | undefined;
-  socket.on("error", (error: NodeJS.ErrnoException) => {
-    if (!controller.signal.aborted || error.code !== "ECONNRESET") socketError ??= error;
-  });
-  const closed = new Promise<void>(resolve => socket.once("close", resolve));
-  const [pid] = await once(socket, "data") as [Buffer];
-  assert.ok(readdirSync(scratch).some((name) => name.startsWith("cairn-seat-index-")));
-  controller.abort();
-  await tools.closeSemantic();
-  assert.throws(() => process.kill(Number(pid), 0), { code: "ESRCH" });
-  assert.ok(!readdirSync(scratch).some((name) => name.startsWith("cairn-seat-index-")));
-  await closed;
-  assert.equal(socketError, undefined);
-  for (const result of await Promise.all([running, queued])) assert.match(result, /use grep\/read_file instead$/u);
 });
 
 void test("review credentials use the required store and Windows reports containment separately", { skip: unsupportedCredentialPlatform }, context => {
@@ -3510,17 +3390,9 @@ const HELD_CORPUS_SERVER = `
   });
 `;
 
-const HELD_CODE_SEARCH = `#!/bin/sh
-cd "$(dirname "$0")"
-/bin/sleep 1000 &
-echo $! > search-child-pid
-echo $$ > search-pid
-wait
-`;
-
 const rpc = (message: object) => JSON.stringify({ jsonrpc: "2.0", ...message });
 
-/** A seat that starts the real file server, leaves both helpers busy, ends the server by a signal and then exits or waits. */
+/** Signal the file server while the corpus request is pending, then exit or wait. */
 const HELPER_SEAT = `
 mkfifo requests replies
 "$1" "$2" "$PWD" "$3" < requests > replies 2>/dev/null &
@@ -3529,19 +3401,18 @@ echo $server > server-pid
 exec 3> requests 4< replies
 printf '%s\\n' "$4" >&3
 read -r reply <&4
-printf '%s\\n' "$5" "$6" "$7" >&3
-until [ -s corpus-pid ] && [ -s search-pid ] && [ -s search-child-pid ]; do /bin/sleep 0.01; done
+printf '%s\\n' "$5" "$6" >&3
+until [ -s corpus-pid ]; do /bin/sleep 0.01; done
 kill -INT $server
 wait $server
 echo ready
-[ "$8" = exit ] || exec /bin/sleep 1000
+[ "$7" = exit ] || exec /bin/sleep 1000
 `;
 
 const HELPER_REQUESTS = [
   rpc({ id: 1, method: "initialize", params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "seat", version: "1" } } }),
   rpc({ method: "notifications/initialized" }),
   rpc({ id: 2, method: "tools/call", params: { name: "cairn_search", arguments: { query: "fixture" } } }),
-  rpc({ id: 3, method: "tools/call", params: { name: "semantic_search", arguments: { query: "fixture" } } }),
 ];
 
 for (const [finish, title] of [
@@ -3549,7 +3420,7 @@ for (const [finish, title] of [
   ["wait", "an aborted seat finds and stops the helpers of its signalled file server"],
 ] as const) void test(title, { skip: process.platform !== "darwin" && process.platform !== "linux" }, async context => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "cairn-seat-helpers-")));
-  const names = ["corpus", "search", "search-child"];
+  const names = ["corpus"];
   const pid = (name: string) => Number(readFileSync(join(root, `${name}-pid`), "utf8"));
   context.after(() => {
     for (const name of ["server", ...names]) {
@@ -3559,11 +3430,8 @@ for (const [finish, title] of [
     rmSync(root, { recursive: true, force: true });
   });
   writeFileSync(join(root, "corpus.mjs"), HELD_CORPUS_SERVER);
-  writeFileSync(join(root, "search.sh"), HELD_CODE_SEARCH, { mode: 0o700 });
-  writeFileSync(join(root, "index"), "snapshot");
   const env = { PATH: process.env.PATH, HOME: root };
-  const discovery = { env, corpus: { server: join(root, "corpus.mjs"), env }, semanticConfigured: true,
-    semantic: { command: join(root, "search.sh"), config: join(root, "index"), index: join(root, "index") }, unavailableTools: [] };
+  const discovery = { env, corpus: { server: join(root, "corpus.mjs"), env }, unavailableTools: [] };
   const server = new URL("../src/seat-tools-server.ts", import.meta.url).pathname;
   const args = ["-c", HELPER_SEAT, "seat", process.execPath, server, JSON.stringify({ discovery, scratch: root }),
     ...HELPER_REQUESTS, finish];
@@ -3711,7 +3579,7 @@ void test("the process keeps answering while two reviewers search", async contex
   const root = searchable(context);
   const reviewers = [0, 1].map(() => {
     const tools = seatToolDependencies(discoverSeatTools(root, undefined), root, new AbortController().signal);
-    context.after(tools.closeSemantic);
+    context.after(tools.closeReader);
     return tools.buildToolRuntime(root, false);
   });
   let finished = 0;
@@ -3729,7 +3597,7 @@ void test("a stopped review ends its running search", async context => {
   const root = searchable(context);
   const stopped = new AbortController();
   const tools = seatToolDependencies({ ...discoverSeatTools(root, undefined), pagedReads: true }, root, stopped.signal);
-  context.after(tools.closeSemantic);
+  context.after(tools.closeReader);
   const runtime = tools.buildToolRuntime(root, false);
   const search = runtime.run("grep", { pattern: "needle" });
   const page = assert.rejects(async () => runtime.run("read_file", { path: "needle.txt" }),

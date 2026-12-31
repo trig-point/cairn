@@ -17,7 +17,7 @@ import { activateReviewAdmission, verifyReviewAdmissionCutover } from "../src/re
 import { parseApproachOptions } from "../src/review-panel/approach.ts";
 import { superviseReviewCalibration } from "../src/review-panel/calibration-supervisor.ts";
 import { calibrationPanelIdentity, joinAloneSeats, launchSeat, missingCredentialHandoff, panelSeatGate, requestFingerprint, runCalibrationPanel, runReviewPanelCommand } from "../src/review-panel/command.ts";
-import { parseReviewPanelOptions } from "../src/review-panel/options.ts";
+import { parseReviewPanelOptions, REVIEW_PANEL_USAGE } from "../src/review-panel/options.ts";
 import { seatNotSetUp } from "@cairn/connector/review-seat-login";
 import { runShipReviewCommand } from "../src/review-panel/ship-review.ts";
 import { STANDARD_REVIEW_BRIEF } from "../src/review-panel/standard-brief.ts";
@@ -278,6 +278,40 @@ void test("minimax-m3.1-flash is omitted from default options and selectable wit
   assert.deepEqual(included.seats.map(seat => seat.id), ["minimax-m3.1-flash-gw"]);
 });
 
+void test("the help text shows Windows gateway seats need --include and names the CLI-only pin", async () => {
+  const printed: string[] = [];
+  assert.equal(await runReviewPanelCommand(["--help"], line => printed.push(line)), 0);
+  const help = printed.join("\n");
+  assert.equal(help, REVIEW_PANEL_USAGE);
+  assert.ok(help.includes("cairn-review-credential-owner --gateway [--google <approved-google-base-url>] -- cairn review-panel ..."));
+  assert.ok(help.includes("cairn-review-credential-owner.cmd --gateway [--google <approved-google-base-url>] -- <absolute-path-to-cairn.mjs> review-panel --include <seat-ids> ..."));
+  assert.ok(help.includes("default seats are CLI-only (plus any unpaused direct seat)"));
+  assert.ok(help.includes("with --include listing every seat you want (since --include replaces defaults)"));
+  assert.ok(help.includes("To pin a Windows CLI-only round without the gateway, pass --include codex-gpt-6.2-sol,sonnet,conventions,neon-agy with --timeout-ms up to 7200000"));
+  assert.ok(!help.includes("GLM-5.4"));
+  const args = ["--prompt-file", "focus.md", "--request-id", "help-seat-check"];
+  for (const seat of ["glm-5.4", "glm-5.3", "qwen3.8", "deepseek-v4.1-flash-1214", "kimi-k3.1-pro", "minimax-m3.1-flash", "ember1"]) {
+    assert.ok(help.includes(seat), `help names gateway seat ${seat}`);
+    const parsed = parseReviewPanelOptions([...args, "--include", seat]);
+    assert.ok(parsed !== "help", seat);
+    assert.equal(parsed.seats.length, 1, seat);
+  }
+  const advertised = /gateway seats \(([^)]*)\)/u.exec(help)?.[1];
+  assert.ok(advertised !== undefined, "help names the gateway seat list");
+  const advertisedTokens = advertised.split(/[,\s/]+/u).filter(token => token !== "" && token !== "and" && token !== "opt-in");
+  const parsedGatewayIds = new Set<string>();
+  for (const token of advertisedTokens) {
+    const parsed = parseReviewPanelOptions([...args, "--include", token]);
+    assert.ok(parsed !== "help", token);
+    for (const seat of parsed.seats) parsedGatewayIds.add(seat.id);
+  }
+  assert.deepEqual([...parsedGatewayIds].sort(), reviewPanelRoster.filter(seat => seat.kind === "gateway").map(seat => seat.id).sort());
+  const cliOnly = parseReviewPanelOptions([...args, "--include", "codex-gpt-6.2-sol,sonnet,conventions,neon-agy"]);
+  assert.ok(cliOnly !== "help");
+  assert.equal(cliOnly.seats.length, 4);
+  assert.throws(() => parseReviewPanelOptions([...args, "--include", "GLM-5.4"]), /Unknown or retired seat/u);
+});
+
 void test("the default panel and a named include carry both Codex seats", () => {
   const args = ["--prompt-file", "focus.md", "--request-id", "codex-seats"];
   const selected = (...extra: string[]) => {
@@ -407,7 +441,7 @@ void test("the old and the new GLM name both mean the one GLM seat", () => {
     assert.deepEqual(seatsOf("--include", "qwen3.8,glm-5.3", "--exclude", name), ["qwen3.8-gw"]);
     assert.ok(!seatsOf("--exclude", `${name},qwen3.8,kimi-k3.1-pro`).includes("glm-gw"), name);
   }
-  assert.deepEqual(reviewPanelRoster.filter(seat => seat.id === "glm-gw").map(seat => [seat.model, seat.displayName]), [[glmReviewModelId, "GLM-5.4 (gateway)"]]);
+  assert.deepEqual(reviewPanelRoster.filter(seat => seat.id === "glm-gw").map(seat => [seat.model, seat.displayName]), [[glmReviewModelId, `${glmReviewModelId} (high, gateway)`]]);
 });
 
 void test("retired gateway IDs remain accepted only as exclusions", () => {
@@ -856,7 +890,7 @@ void test("a pool run with a Codex seat never replays a run recorded while that 
   const earlier = (seats: string, login: string[]) => {
     const options = parsed(seats);
     return createHash("sha256").update(JSON.stringify(["review-panel-request-v1", "drydock", options.repo, options.targetBranch,
-      options.baseRemote, options.seats.map(seat => [seat.id, seat.model]), options.timeoutMs, options.toolCapability,
+      options.baseRemote, options.seats.map(seat => [seat.id, seat.model]), options.timeoutMs, "undetermined",
       null, null, null, null, null, null, process.env.CODEX_HOME ?? null, commits.head, commits.base,
       createHash("sha256").update("Focus").digest("hex"), ...login])).digest("hex");
   };
@@ -879,6 +913,13 @@ void test("a request without --leave-out keeps the fingerprint of earlier releas
   // Printed by commit a201c5ee's command, which had no --leave-out.
   const earlier = "1efdbc23ff139962c53b0f55be9afc992b21ad1f048d16d18d1a775d224bcee9";
   assert.equal(fingerprint(), earlier);
+  const options = parseReviewPanelOptions(["--prompt-file", "focus.md", "--request-id", "fingerprint-fixture", "--repo", "/fixture/repo",
+    "--include", "sonnet"]);
+  assert.ok(options !== "help");
+  const legacyDegraded = createHash("sha256").update(JSON.stringify(["review-panel-request-v1", "drydock", options.repo, "main",
+    "origin", options.seats.map(seat => [seat.id, seat.model]), options.timeoutMs, "degraded",
+    null, null, null, null, null, null, null, "a".repeat(40), "b".repeat(40), createHash("sha256").update("Focus").digest("hex")])).digest("hex");
+  assert.equal(fingerprint("--tool-capability", "degraded"), legacyDegraded);
   const both = fingerprint("--leave-out", "b.txt", "--leave-out", "a.txt");
   assert.equal(both, fingerprint("--leave-out", "a.txt", "--leave-out", "b.txt", "--leave-out", "a.txt"));
   assert.equal(new Set([earlier, both, fingerprint("--leave-out", "a.txt")]).size, 3);
@@ -1060,6 +1101,54 @@ void test("calibration activation rolls back when the approval write fails", pos
     .run(JSON.stringify({ ...approval.measurement, maxConcurrentPanels: 99 }));
   assert.deepEqual(await ReviewAdmission.readCapacity(service, fixtureHost()),
     { calibration: null, activity: { activePanelCount: 0, observedAt: 100 } });
+});
+
+void test("reuses a selected pre-upgrade calibration while its approval and time window are valid", posix, async context => {
+  const directory = await admissionFixture(context);
+  const { key, approval } = approvalFixture();
+  const service = { ...snapshotService(directory), profile: approval.profile };
+  // This is the exact roster hash from origin/main before PR #1672 changed displayName.
+  const legacyRosterVersion = "75be6c0b9274788ee8934189977aeb2b9ac4a0226f40ac1a818bcd1d0ef239aa";
+  const measurement = { ...approval.measurement, rosterVersion: legacyRosterVersion };
+  const legacyKey = `${measurement.workloadVersion}:${legacyRosterVersion}`;
+  const value = JSON.stringify(measurement);
+  const binding = JSON.stringify({ nodeId: service.nodeId, profileKey: legacyKey,
+    measurementDigest: createHash("sha256").update(value).digest("hex") });
+  let now = 100;
+  const host = calibrationHost(() => now);
+  const admission = await ReviewAdmission.open(directory, host);
+  const database = new DatabaseSync(join(directory, "admission.sqlite"));
+  context.after(() => { database.close(); admission.close(); });
+  const save = database.prepare("INSERT OR REPLACE INTO calibration (profile, value) VALUES (?, ?)");
+  save.run(legacyKey, value);
+  save.run(`@approval:${legacyKey}`, binding);
+  save.run("@review-capacity", legacyKey);
+
+  const readCalibration = async () => (await ReviewAdmission.readCapacity(service, host)).calibration;
+  assert.notEqual(key, legacyKey);
+  assert.deepEqual(await readCalibration(), measurement);
+
+  save.run(legacyKey, JSON.stringify({ ...measurement, maxConcurrentPanels: 99 }));
+  assert.equal(await readCalibration(), null);
+  save.run(legacyKey, value);
+  now = measurement.expiresAt;
+  assert.equal(await readCalibration(), null);
+
+  now = 100;
+  const signal = new AbortController().signal;
+  await admission.reserve("legacy-first", key, signal);
+  await admission.launch("legacy-first", signal, record => record(process.pid));
+  admission.endBurst("legacy-first");
+  now += measurement.minStartSpacingMs;
+  const contender = new AbortController();
+  const waiting = admission.reserve("legacy-second", key, contender.signal);
+  try {
+    assert.equal(database.prepare("SELECT phase FROM panels WHERE id=?").get("legacy-second")?.phase, "reserved");
+    await waiting;
+  } finally {
+    contender.abort();
+    await waiting.catch(error => { if (!(error instanceof Error) || error.name !== "AbortError") throw error; });
+  }
 });
 
 void test("launcher replacement withdraws calibration independently of zero activity", posix, async context => {
@@ -1961,7 +2050,7 @@ void test("with another company set up the request and the profile are named as 
   assert.notEqual(requestFingerprint(changedEffort, "prompt", undefined, { gateway: undefined, direct: undefined }, { head: "a".repeat(40), base: "b".repeat(40) }, { kind: "own" }),
     requestFingerprint(round, "prompt", undefined, { gateway: undefined, direct: undefined }, { head: "a".repeat(40), base: "b".repeat(40) }, { kind: "own" }));
   const { key: profileName } = reviewPanelProfile({ seatIds: round.seats.map(seat => seat.id), billing: "work" });
-  assert.equal(profileName, "review-panel-v1:a3f315ee968d106366aa01ae752b4ff5776ee9927104da58815e3c33d25d3bc6");
+  assert.equal(profileName, "review-panel-v1:81ba978f95b7ece6c4088d9f118c99d758328d708a462225612b97802e33c2d7");
 });
 
 function installStandInMuse(bin: string, body: string): void {

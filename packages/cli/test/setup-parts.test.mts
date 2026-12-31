@@ -12,12 +12,14 @@ import { buildHostInstallConfig, buildInstallConfig, resolveSetupAnswersPath, re
 import { withWindowsFixturePowerShell, writeWindowsPrivateFixture } from "./support/windows-private-fixture.mts";
 import { runSetupCommand } from "../src/setup-command.ts";
 import { setupInvocationSteps, setupPartsPath, type PartStep } from "../src/setup-parts.ts";
-import { runSetupSteps } from "../src/setup-runner.ts";
+import { runSetupSteps, type SetupResult } from "../src/setup-runner.ts";
 import { refusePublication } from "./support/publication-refusal.mts";
 import type { SetupPlaneReport } from "../src/setup-final-types.ts";
 import { BACKUP_TEST_HANG_CEILING_MILLISECONDS } from "./support/backup-sandbox.mts";
 import { receiptPath } from "@cairn/contract/install-receipt";
 import { createWindowsConfigWriteOperations, takePrivateRunLock } from "@cairn/host-service";
+import { nodeConfigWriteOperations } from "@cairn/contract/config-writer";
+import { setupAnswersStep } from "../src/setup-answers.ts";
 import { runOutsideCommand } from "../src/outside-command.ts";
 import { fixtureAgentResolution } from "../../../test-support/agent-cli.mts";
 import { configFile } from "../src/mcp-registration-record.ts";
@@ -32,11 +34,14 @@ const recorded = JSON.parse(await readFile(new URL("./fixtures/setup-cloudflare/
 const host: SetupAnswers = { version: 1, role: "host", nodeId: "host", agents: ["codex"], gatewayKinds: [],
   destination: { hostNodeId: "host", ...recorded.testInputs, reviewResearchHost: "host", modelGatewayMachine: null },
   cloudflare: { domain: recorded.zone.name, browserHostname: recorded.dns.name, uplinkHostname: `uplink.${recorded.zone.name}`, allowedEmail: recorded.policy.include[0]!.email.email } };
+const local: SetupAnswers = { version: 1, role: "host", hostMode: "local", nodeId: "host", agents: ["codex"], gatewayKinds: [],
+  destination: { hostNodeId: "host", reviewResearchHost: "host", modelGatewayMachine: null } };
+const LOCAL_PORT = 9417;
 const finished = { finishedAt: "2026-11-12T04:00:00.000Z", build: BUILD };
 const seeded = (...parts: string[]) => JSON.stringify({ version: 1, parts: Object.fromEntries(parts.map(part => [part, finished])) });
 
 /** `saved` keeps the answers where a finished install leaves them and runs without `--answers`. */
-async function machine(context: TestContext, answers = host, record?: string, saved = false) {
+async function machine(context: TestContext, answers: SetupAnswers = host, record?: string, saved = false) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "setup-parts-")));
   context.after(() => rm(root, { recursive: true, force: true }));
   const environment = { HOME: root, XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "state") };
@@ -63,7 +68,7 @@ async function machine(context: TestContext, answers = host, record?: string, sa
       print: line => lines.push(line), partSteps, now: () => Date.UTC(2026, 10, 12, 4), ...(signal === undefined ? {} : { signal }), ...extra });
   const parts = async () => (JSON.parse(await readFile(path, "utf8")) as { parts: unknown }).parts;
   const tree = async () => Promise.all((await readdir(root, { recursive: true })).sort().map(async name => [name, await readFile(join(root, name)).catch(() => "dir")]));
-  return { ran, lines, run, parts, tree, step, path, environment, writePrivate };
+  return { ran, lines, run, parts, tree, step, path, environment, writePrivate, root };
 }
 
 await test("CAI-3910 install alone records its time and build, plain setup records each part and skips finished steps", options, async context => withWindowsFixturePowerShell(async () => {
@@ -74,11 +79,65 @@ await test("CAI-3910 install alone records its time and build, plain setup recor
   assert.deepEqual([setup.ran, await setup.parts()], [["files", "tunnel", "mcp"], { install: finished, connect: finished, agents: finished }]);
 }));
 
+async function writeLocalConfig(setup: Awaited<ReturnType<typeof machine>>) {
+  await setup.writePrivate(join(setup.environment.XDG_CONFIG_HOME, "cairn", "config.json"), JSON.stringify(buildHostInstallConfig({
+    hostMode: "local", nodeId: local.nodeId, reviewResearchHostNodeId: local.nodeId, environment: setup.environment,
+    repositoryRoot: setup.root, nodeProgram: process.execPath, connectorLabel: "cairn.connector", ports: { sidecar: LOCAL_PORT },
+  })));
+}
+
+await test("check names install when local answers were saved before config", options, async context => withWindowsFixturePowerShell(async () => {
+  const setup = await machine(context, local, seeded(), true);
+  assert.equal(await setup.run(["check"], undefined, undefined, { isTTY: true }), 1);
+  assert.equal(setup.lines.at(-1), "check: Run cairn setup install first.");
+}));
+
+await test("connect points to agents when only install is finished", options, async context => withWindowsFixturePowerShell(async () => {
+  const setup = await machine(context, host, seeded("install"));
+  assert.equal(await setup.run(["connect"]), 0, setup.lines.join("\n"));
+  assert.ok(setup.lines.includes("next: cairn setup agents"));
+  assert.ok(!setup.lines.includes("next: cairn setup check"));
+}));
+
+await test("local setup refuses web options before touching parts", options, async context => withWindowsFixturePowerShell(async () => {
+  const saved = await machine(context, local, seeded("install"), true);
+  const direct = await machine(context);
+  await writeLocalConfig(direct);
+  const runDirect = (args: string[]) => runSetupCommand(args, { docker: ABSENT_DOCKER, environment: direct.environment, platform: process.platform,
+    windowsTokenRunner: standardUser, repositoryRoot: direct.root, print: line => direct.lines.push(line) });
+  for (const args of [["--print-join"], ["--add-gateway"], ["--cloudflare-token-file", "unused"]]) {
+    for (const [setup, run] of [[saved, saved.run], [direct, runDirect]] as const) {
+      const before = await setup.tree();
+      assert.equal(await run(args), 1, setup.lines.join("\n"));
+      assert.match(setup.lines.at(-1)!, /requires a web address/u);
+      assert.deepEqual(await setup.tree(), before);
+    }
+  }
+  assert.equal(await saved.run(["connect"], undefined, undefined, { isTTY: true }), 1);
+  assert.equal(saved.lines.at(-1), "Cannot read installed host config.");
+  await writeLocalConfig(saved);
+  assert.equal(await saved.run(["connect"], undefined, undefined, { isTTY: false }), 3);
+  assert.match(saved.lines.at(-1)!, /Answer the setup questions in a terminal/u);
+  assert.deepEqual(await saved.parts(), { install: finished });
+}));
+
+await test("setup flushes the answers folder after publishing the file", options, async context => withWindowsFixturePowerShell(async () => {
+  const { environment, root } = await machine(context);
+  const path = resolveSetupAnswersPath(environment);
+  const flushed: string[] = [];
+  const writer = process.platform === "win32" ? createWindowsConfigWriteOperations() : nodeConfigWriteOperations;
+  const result = await runSetupSteps([setupAnswersStep(local, undefined)], { answers: local, environment, platform: process.platform, repositoryRoot: root,
+    writeOperations: { ...writer, async flushFolder(folder) { assert.deepEqual(JSON.parse(await readFile(path, "utf8")), local); flushed.push(folder); } },
+  }, { print: () => undefined });
+  assert.equal(result.exitCode, 0, result.reason);
+  assert.deepEqual(flushed, [dirname(path)]);
+}));
+
 await test("recording a finished part stops the step on a refused or unconfirmed write", options, async context => withWindowsFixturePowerShell(async () => {
   for (const outcome of ["confirmed-refused", "unconfirmed"] as const) {
     const { environment, path, parts } = await machine(context, host, seeded("install"));
     const finish = setupInvocationSteps<SetupAnswers>("connect", [], () => finished).at(-1)!;
-    const result = await runSetupSteps([finish], { answers: host, environment, platform: process.platform, repositoryRoot: environment.HOME,
+    const result: SetupResult = await runSetupSteps([finish], { answers: host, environment, platform: process.platform, repositoryRoot: environment.HOME,
       writeOperations: refusePublication(path, outcome, process.platform === "win32" ? createWindowsConfigWriteOperations() : undefined) }, { print: () => undefined });
     assert.deepEqual([result.exitCode, result.reason?.split(" Log: ")[0]], [1, outcome + ": move at " + path]);
     assert.deepEqual(await parts(), outcome === "confirmed-refused" ? { install: finished } : { install: finished, connect: finished });
@@ -135,6 +194,21 @@ function probe(ok: boolean, nodeId = "host", kind: SetupPlaneReport["results"][n
     results: [{ machine: nodeId, kind, ok, stage: ok ? "gone" : "start", cleanup: ok ? "gone" : "not-needed", evidence: [{}], ...(ok ? { tools } : { reason: SIGNED_OUT }) }] };
   return { runs: () => runs, asked, expected, finalCheck: { runtime: () => ({ plane: (_signal?: AbortSignal, only?: string, expect?: unknown) => { runs += 1; asked.push(only); expected.push(expect); return Promise.resolve(report); }, save: () => Promise.resolve("/evidence.json") }) } };
 }
+
+await test("local check confirms install and agents through the configured localhost address", options, async context => withWindowsFixturePowerShell(async () => {
+  const setup = await machine(context, local, seeded("install", "agents"), true);
+  await writeLocalConfig(setup);
+  const opened: string[] = [];
+  assert.equal(await setup.run(["check"], undefined, undefined, {
+    finalCheck: probe(true).finalCheck, isTTY: true, prompt: () => Promise.resolve("yes"),
+    browser: { open: address => { opened.push(address); return Promise.resolve(true); }, highlight: text => text },
+  }), 0, setup.lines.join("\n"));
+  const origin = `http://localhost:${LOCAL_PORT}`;
+  assert.deepEqual(opened, [origin]);
+  assert.ok(setup.lines.includes("Run cairn open to sign in."));
+  assert.ok(setup.lines.includes(`Check ${origin}/healthz: HTTP 200, status ok, accessVerification local.`));
+  assert.deepEqual(await setup.parts(), { install: finished, agents: finished, check: finished });
+}));
 
 async function expectGeminiWarning(context: TestContext, args: string[], saved = true) {
   const answers: SetupAnswers = { ...host, agents: ["claude", "codex"] };

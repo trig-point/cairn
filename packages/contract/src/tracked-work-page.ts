@@ -198,17 +198,20 @@ export const trackedWorkPageRequestSchema = zod.object({
 }).strict();
 export type TrackedWorkPageRequest = zod.output<typeof trackedWorkPageRequestSchema>;
 
+const lastReadAtSchema = timestamp.nullable().optional();
+
 /**
  * One source's standing across the page's current reads. `oldestConfirmedAt` is the oldest confirmation among the
  * reads that are not final (a PR read as merged or closed unmerged is never read again); `failedOrUnread` counts
  * current reads whose latest attempt failed or never ran. A source with failures is stale when any such read is past
  * its limit. A confirmed absence is a confirmation, never a failure. A read refused for access is not counted at all.
+ * `lastReadAt` is the newest confirmation from an available source. A failed retry leaves its confirmation in place.
  */
 export const sourceStatusSchema = zod.discriminatedUnion("state", [
-  zod.object({ state: zod.literal("connected"), oldestConfirmedAt: timestamp, failedOrUnread: zod.literal(0) }).strict(),
-  zod.object({ state: zod.literal("stale"), oldestConfirmedAt: timestamp, failedOrUnread: count }).strict(),
-  zod.object({ state: zod.literal("partial"), oldestConfirmedAt: timestamp.nullable(), failedOrUnread: zod.number().int().positive() }).strict(),
-  zod.object({ state: zod.literal("not-read-yet"), oldestConfirmedAt: zod.null(), failedOrUnread: count }).strict(),
+  zod.object({ state: zod.literal("connected"), oldestConfirmedAt: timestamp, failedOrUnread: zod.literal(0), lastReadAt: lastReadAtSchema }).strict(),
+  zod.object({ state: zod.literal("stale"), oldestConfirmedAt: timestamp, failedOrUnread: count, lastReadAt: lastReadAtSchema }).strict(),
+  zod.object({ state: zod.literal("partial"), oldestConfirmedAt: timestamp.nullable(), failedOrUnread: zod.number().int().positive(), lastReadAt: lastReadAtSchema }).strict(),
+  zod.object({ state: zod.literal("not-read-yet"), oldestConfirmedAt: zod.null(), failedOrUnread: count, lastReadAt: lastReadAtSchema }).strict(),
 ]);
 export type SourceStatus = zod.output<typeof sourceStatusSchema>;
 
@@ -230,6 +233,10 @@ export const projectStatusSchema = zod.discriminatedUnion("word", [
   /** No open ticket can move. `notConnected` names the machines whose lanes this read could not see, sorted; absent when there are none. */
   zod.object({ word: zod.literal("blocked"), reason: statusReason, needYou: count.optional(), notConnected: zod.array(notReportingMachineSchema.shape.machine).min(1).optional() }).strict(),
   zod.object({ word: zod.literal("in-progress"), blocked: count, needYou: count }).strict(),
+  /** No lane works and no pull request is open, and nothing waits only on a deploy. `reason` says why it is idle. */
+  zod.object({ word: zod.literal("idle"), reason: statusReason, blocked: count.optional(), needYou: count.optional(), notConnected: zod.array(notReportingMachineSchema.shape.machine).min(1).optional() }).strict(),
+  /** Every open ticket that can no longer be built waits only on its merged pull request reaching deploy or live verification. */
+  zod.object({ word: zod.literal("ready-to-deploy"), needYou: count.optional() }).strict(),
   /** `needYou` is present only when a ticket in the project needs the operator. */
   zod.object({ word: zod.literal("not-started"), needYou: count.optional() }).strict(),
 ]);
@@ -1156,6 +1163,7 @@ export type SourceEvidence = Readonly<{
   items: readonly Readonly<{
     project: Observation<"project">;
     membership: Observation<"membership">;
+    linearCredentialsMissing?: boolean;
     staleAfterMs?: Readonly<{ project: number | null; membership: number | null; links?: number | null; keel?: number | null }>;
     /** Present only for an item with a keel source: the read of its current source. */
     keel?: Observation<"keel">;
@@ -1168,7 +1176,7 @@ export type SourceEvidence = Readonly<{
 export type SourceFreshness = Readonly<{ now: number; staleAfterMs: Readonly<Record<PageRole, number | null>> }>;
 
 /** `subject` is set for link and merge reads; an item's own reads are about the item. */
-type CurrentRead = Readonly<{ role: PageRole; observation: Observation<PageRole>; staleAfterMs?: number | null; subject?: ExternalRef }>;
+type CurrentRead = Readonly<{ role: PageRole; observation: Observation<PageRole>; staleAfterMs?: number | null; subject?: ExternalRef; credentialsMissing?: boolean }>;
 
 /**
  * Derives each source's status from the current reads only: each item's project and membership, the links read for
@@ -1178,7 +1186,7 @@ type CurrentRead = Readonly<{ role: PageRole; observation: Observation<PageRole>
  */
 export function deriveSourceStatuses(evidence: SourceEvidence, freshness: SourceFreshness, prStatuses: readonly Observation<"pr-status">[] = []): SourceStatuses {
   const reads = currentReads(evidence);
-  const statusFor = (source: PageSource) => statusOf(reads.filter((read) => sourceOf(read.role) === source), freshness, source === "github" ? prStatuses : []);
+  const statusFor = (source: PageSource) => statusOf(reads.filter((read) => sourceOf(read.role) === source), freshness, source === "github" && evidence.items.length > 0 ? prStatuses : []);
   return { linear: statusFor("linear"), github: statusFor("github") };
 }
 
@@ -1196,25 +1204,26 @@ function currentReads(evidence: SourceEvidence): CurrentRead[] {
   const linkRows = byScope(evidence.links);
   const mergeRows = byScope(evidence.merges);
   const reads = new Map<string, CurrentRead>();
-  const current = <Role extends "links" | "merge">(role: Role, rows: ReadonlyMap<string, StoredRow<Role>>, subject: ExternalRef, scope: ScopeFor<Role>, staleAfterMs?: number | null) => {
+  const current = <Role extends "links" | "merge">(role: Role, rows: ReadonlyMap<string, StoredRow<Role>>, subject: ExternalRef, scope: ScopeFor<Role>, staleAfterMs?: number | null, credentialsMissing = false) => {
     const key = rowKey(subject, scope);
     const observation: Observation<Role> = rows.get(key) ?? { outcome: "unread" };
-    reads.set(key, { role, observation, subject, ...limit(staleAfterMs) });
+    reads.set(key, { role, observation, subject, credentialsMissing, ...limit(staleAfterMs) });
     return observation;
   };
   const itemReads = evidence.items.flatMap((item): CurrentRead[] => {
-    const project: CurrentRead = { role: "project", observation: item.project, ...limit(item.staleAfterMs?.project) };
+    const credentialsMissing = item.linearCredentialsMissing === true;
+    const project: CurrentRead = { role: "project", observation: item.project, credentialsMissing, ...limit(item.staleAfterMs?.project) };
     if ("latest" in item.project && item.project.confirmed?.outcome === "absent") return [project];
     for (const member of confirmedSnapshot(item.membership)?.members ?? []) {
       if (member.presence !== "present" || member.completion === null) continue;
       const { issueRef: memberRef, completion } = member;
-      const links = current("links", linkRows, memberRef, { role: "links", completion }, item.staleAfterMs?.links);
+      const links = current("links", linkRows, memberRef, { role: "links", completion }, item.staleAfterMs?.links, credentialsMissing);
       for (const { prRef, linkGeneration } of confirmedSnapshot(links)?.links ?? []) {
         current("merge", mergeRows, prRef, { role: "merge", memberRef, completion, linkGeneration });
       }
     }
     const keel: CurrentRead[] = item.keel === undefined ? [] : [{ role: "keel", observation: item.keel, ...limit(item.staleAfterMs?.keel) }];
-    return [project, { role: "membership", observation: item.membership, ...limit(item.staleAfterMs?.membership) }, ...keel];
+    return [project, { role: "membership", observation: item.membership, credentialsMissing, ...limit(item.staleAfterMs?.membership) }, ...keel];
   });
   // A refused read is neither failed nor unread, and its old copy cannot make a source stale.
   return [...itemReads, ...reads.values()].filter(({ observation }) => !isRefused(observation));
@@ -1244,22 +1253,29 @@ function isFailedRead({ role, observation }: CurrentRead): boolean {
   return role !== "keel" || observation.latest.failure !== KEEL_NOT_FOUND || observation.lastGood !== null;
 }
 
+function latestReadAt(confirmedAt: string, credentialsMissing: boolean, previous: string | null): string | null {
+  if (credentialsMissing) return previous;
+  return previous === null || Date.parse(confirmedAt) > Date.parse(previous) ? confirmedAt : previous;
+}
+
 function statusOf(reads: readonly CurrentRead[], freshness: SourceFreshness, prStatuses: readonly Observation<"pr-status">[]): SourceStatus {
   let failedOrUnread = 0;
   let failed = 0;
   let oldestAgingAt: string | null = null;
   let oldestConfirmedAt: string | null = null;
+  let lastReadAt: string | null = null;
   let stale = false;
   const older = (candidate: string, current: string | null) => (current === null || Date.parse(candidate) < Date.parse(current) ? candidate : current);
   const pageReads = reads.map((read) => ({
     observation: read.observation,
+    credentialsMissing: read.credentialsMissing === true,
     failed: isFailedRead(read), final: isFinalMerge(read),
     staleAfterMs: read.staleAfterMs === undefined ? freshness.staleAfterMs[read.role] : read.staleAfterMs,
   }));
   const statusReads = prStatuses.flatMap((observation) => "latest" in observation && !isRefused(observation)
-    ? [{ observation, failed: observation.latest.outcome === "failed", final: observation.confirmed?.snapshot?.state === "merged", staleAfterMs: null }]
+    ? [{ observation, credentialsMissing: false, failed: observation.latest.outcome === "failed", final: observation.confirmed?.snapshot?.state === "merged", staleAfterMs: null }]
     : []);
-  for (const { observation, failed: readFailed, final, staleAfterMs } of [...pageReads, ...statusReads]) {
+  for (const { observation, credentialsMissing, failed: readFailed, final, staleAfterMs } of [...pageReads, ...statusReads]) {
     if (!("latest" in observation)) {
       failedOrUnread += 1;
       continue;
@@ -1270,6 +1286,7 @@ function statusOf(reads: readonly CurrentRead[], freshness: SourceFreshness, prS
     }
     const confirmedAt = observation.confirmed?.readAt;
     if (confirmedAt === undefined) continue;
+    lastReadAt = latestReadAt(confirmedAt, credentialsMissing, lastReadAt);
     oldestConfirmedAt = older(confirmedAt, oldestConfirmedAt);
     if (final) continue;
     oldestAgingAt = older(confirmedAt, oldestAgingAt);
@@ -1277,13 +1294,13 @@ function statusOf(reads: readonly CurrentRead[], freshness: SourceFreshness, prS
   }
   if (oldestConfirmedAt === null) {
     return failed === 0
-      ? { state: "not-read-yet", oldestConfirmedAt: null, failedOrUnread }
-      : { state: "partial", oldestConfirmedAt: null, failedOrUnread };
+      ? { state: "not-read-yet", oldestConfirmedAt: null, failedOrUnread, lastReadAt }
+      : { state: "partial", oldestConfirmedAt: null, failedOrUnread, lastReadAt };
   }
-  if (stale && oldestAgingAt !== null) return { state: "stale", oldestConfirmedAt: oldestAgingAt, failedOrUnread };
+  if (stale && oldestAgingAt !== null) return { state: "stale", oldestConfirmedAt: oldestAgingAt, failedOrUnread, lastReadAt };
   // With a failure, no time beats a final read's date; with none, every read is confirmed and the page still needs one.
-  if (failedOrUnread > 0) return { state: "partial", oldestConfirmedAt: oldestAgingAt, failedOrUnread };
-  return { state: "connected", oldestConfirmedAt: oldestAgingAt ?? oldestConfirmedAt, failedOrUnread: 0 };
+  if (failedOrUnread > 0) return { state: "partial", oldestConfirmedAt: oldestAgingAt, failedOrUnread, lastReadAt };
+  return { state: "connected", oldestConfirmedAt: oldestAgingAt ?? oldestConfirmedAt, failedOrUnread: 0, lastReadAt };
 }
 
 export type PageCodecResult<Value> =

@@ -157,3 +157,6 @@
 - 2026-12-28 | 4.24, 4.43, 4.45, 5.6, 10.6 | dependency | other | What they waited for is settled.
 - 2026-12-29 | 12.22, 12.23 | added | operator | Hourly AI limit-reset tracker and Usage page notice requested by the operator.
 - 2026-12-29 | 12.24 | added | split | Split from 12.22 to compare reported resets against installed Codex/Gemini accounts and cover Muse.
+- 2026-12-31 | 10.13 | dependency | other | CAI-7307, CAI-7385, CAI-7650 and CAI-7651 are Done.
+- 2026-12-31 | 13.11, 13.12 | added | split | Split from 13.4 to keep each takeover pull request under the 600-line ceiling.
+- 2026-12-31 | 13.4 | dependency | split | Waits for 13.11 and 13.12.

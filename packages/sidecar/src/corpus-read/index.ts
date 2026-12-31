@@ -100,7 +100,8 @@ export class CorpusReadRouter {
     hostFor: HostLookup): Promise<CorpusReadResult> {
     if (!this.#canonicalNodeId || savedSection?.canonicalNodeId !== this.#canonicalNodeId) return sectionNotFound;
     const canonical = hostFor(this.#canonicalNodeId);
-    if (canonical?.corpusSectionRead !== true) return sectionNotFound;
+    if (canonical === undefined) return this.#unreachable("no-connector");
+    if (canonical.corpusSectionRead !== true) return sectionNotFound;
     const args: Record<string, unknown> = { ...request.arguments };
     delete args.scope;
     let frame: SidecarToConnectorFrame;

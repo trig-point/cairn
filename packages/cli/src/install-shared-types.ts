@@ -135,8 +135,6 @@ type HostInstallOptions = Readonly<{
   tunnelStrays?: TunnelStraySweeper;
   /** Setup creates the relay DNS record before installing, so readiness requires the relay hostname to resolve. */
   guidedSetup?: boolean;
-  /** The interactive local setup owns the handoff of this permit to its browser. */
-  onFirstPersonSetup?: (permit: string) => void;
   deferLauncher?: boolean;
   /** Reads the revision the sidecar serves; a test injects one in place of the loopback request. */
   servedRevision?: (url: string) => Promise<string | undefined>;
@@ -175,6 +173,8 @@ export interface InstallContext {
   readonly phases?: InstallPhases;
   readonly onHostReady?: () => void | Promise<void>;
   readonly modelGatewayRuntime?: ModelGatewayRuntime;
+  readonly restoreKeptGateway?: true;
+  readonly sweepKeptKeys?: typeof import("@cairn/connector/gateway-key-removal").removeAllMachineKeys;
   /** Only the CLI entry and the smokes pass the real Docker adapter; tests pass a fake (CAI-3172). */
   readonly docker: ModelGatewayDockerAdapter;
   /** Reads the saved Claude corpus registration and runs `cairn mcp`; a test injects both. */
@@ -313,6 +313,7 @@ export type InstallRecord = {
   memberApplication?: MemberInstallApplication;
   admissions?: AdmissionAttempt[];
   modelGateway?: ModelGatewayInstallRecord;
+  keptGatewayRestore?: Readonly<{ digest: string; phase: "pending" | "swept" }>;
   /** The containers and volumes moved gateways left, one entry for each Docker address. */
   movedGateways?: readonly MovedGateway[];
   /** The host's choice for the whole fleet; absent on a member and on a host installed before the choice existed. */

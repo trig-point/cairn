@@ -2,11 +2,12 @@ import { realpathSync } from "node:fs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { test } from "node:test";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { darwinPrivateTempDirectory } from "../../../test-support/darwin-file-fixtures.mts";
-import { askSetupSelection, readConfirmedSelection, readSavedSetupSelection, readSetupSelection, removeSavedSetupSelection, resolveSetupJoin, saveSetupSelection, setupJoinPayload, setupSelectionPath, readInstalledGateways, type SetupSelection } from "../src/setup-selection.ts";
+import { askSetupSelection, readConfirmedSelection, readSavedSetupSelection, readSetupSelection, removeSavedSetupSelection, resolveSetupJoin, saveSetupSelection, setupJoinPayload, setupSelectionPath, readInstalledGateways, readInstalledValues, type SetupSelection } from "../src/setup-selection.ts";
 import { setupAnswersStep } from "../src/setup-answers.ts";
 import { parseSetupAnswers, type SetupAnswers } from "../src/setup-answer-schema.ts";
 import { encodeSetupJoin } from "../src/setup-join.ts";
@@ -18,6 +19,55 @@ import { createWindowsConfigWriteOperations } from "@cairn/host-service";
 import { windowsChildVariables } from "@cairn/host-service/windows-child-environment";
 // The product reports a path's long spelling; a Windows runner's temp folder is an 8.3 short spelling.
 const scratchBase = process.platform === "win32" ? realpathSync.native(tmpdir()) : tmpdir();
+
+const modeQuestion = "Where will you use Cairn? (1. Only on this computer, 2. With a web address)";
+
+void test("setup selection loads without any workspace packages", async context => {
+  const root = await darwinPrivateTempDirectory(join(scratchBase, "setup-selection-source-"));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  await cp(new URL("../src/", import.meta.url), root, { recursive: true });
+  const isolated = await import(pathToFileURL(join(root, "setup-selection.ts")).href) as typeof import("../src/setup-selection.ts");
+  assert.equal(isolated.readSetupSelection({ role: "host", nodeId: "host", agents: ["codex"], hostMode: "local" }).hostMode, "local");
+});
+
+void test("Enter uses saved mode, installed mode, or local in that order", async () => {
+  const local = readSetupSelection({ role: "host", nodeId: "host", agents: ["codex"], hostMode: "local" });
+  const web = { ...local, hostMode: "web-address" } as const;
+  for (const [previous, installed, expected] of [
+    [undefined, undefined, "local"], [undefined, "web-address", "web-address"],
+    [local, "web-address", "local"], [web, "local", "web-address"],
+  ] as const) {
+    const questions: string[] = [];
+    const selection = await askSetupSelection((question, fallback) => {
+      questions.push(question);
+      if (question === modeQuestion) assert.equal(fallback, expected === "local" ? "1" : "2");
+      return Promise.resolve("");
+    }, "host", new AbortController().signal, undefined, previous, undefined, undefined, undefined, undefined, undefined, installed);
+    assert.equal(selection.hostMode, expected);
+    assert.equal(questions[0], modeQuestion);
+    assert.equal(questions.includes("Host or member?"), expected === "web-address");
+    assert.equal(questions.some(question => question.startsWith("Which model gateways")), expected === "web-address");
+  }
+});
+
+void test("bootstrap carries the local host mode from saved answers and installed config", async context => {
+  const root = await darwinPrivateTempDirectory(join(scratchBase, "setup-selection-local-"));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const environment = { HOME: root, ...windowsChildVariables(process.env) };
+  const answers: SetupAnswers = { version: 1, role: "host", hostMode: "local", nodeId: "host", agents: ["codex"], gatewayKinds: [],
+    destination: { hostNodeId: "host", reviewResearchHost: "host", modelGatewayMachine: null } };
+  await setupAnswersStep(answers, undefined).action({ answers, environment, platform: process.platform, repositoryRoot: root },
+    {} as SetupHandoffs, new AbortController().signal);
+  assert.deepEqual(await readSavedSetupSelection(environment, assert.fail), {
+    role: "host", hostMode: "local", nodeId: "host", agents: ["codex"], gatewayKinds: [], modelGatewayMachine: null,
+  });
+  const configPath = join(dirname(setupSelectionPath(environment)), "config.json");
+  await writeFile(configPath, JSON.stringify({ sidecar: { hostMode: "local" } }), { mode: 0o600 });
+  assert.deepEqual(await readInstalledValues(environment), { hostMode: "local" });
+  assert.deepEqual(readSetupSelection({ role: "host", hostMode: "local", nodeId: "host", agents: ["codex"] }), {
+    role: "host", hostMode: "local", nodeId: "host", agents: ["codex"], gatewayKinds: [], modelGatewayMachine: null,
+  });
+});
 
 void test("saved selections offer Enter reuse, n replacement, or one notice before new questions", async context => {
   const root = await darwinPrivateTempDirectory(join(scratchBase, "setup-selection-"));
@@ -32,15 +82,16 @@ void test("saved selections offer Enter reuse, n replacement, or one notice befo
   const saveAnswers = (answers: SetupAnswers, expected?: SetupAnswers): Promise<void> =>
     setupAnswersStep(answers, expected).action({ answers, environment, platform: process.platform, repositoryRoot: root }, {} as SetupHandoffs, new AbortController().signal);
   // "complete": setup saved its complete answers, removed the selection, then stopped at a later step; Enter keeps the saved node ID.
-  for (const [saved, replies, nodeId] of [["selection", [""], "host"], ["selection", ["n", "host", "changed", "n", "y", "n", "none"], "changed"],
-    ["malformed", ["host", "changed", "n", "y", "n", "none"], "changed"], ["complete", ["n", "host", "", "n", "y", "n", "none"], "host"]] as const) {
+  for (const [saved, replies, nodeId] of [["selection", [""], "host"], ["selection", ["n", "2", "host", "changed", "n", "y", "n", "none"], "changed"],
+    ["malformed", ["2", "host", "changed", "n", "y", "n", "none"], "changed"], ["complete", ["n", "2", "host", "", "n", "y", "n", "none"], "host"]] as const) {
     if (saved === "complete") await removeSavedSetupSelection(environment).then(() => saveAnswers(hostAnswers));
     else await saveSetupSelection(selection, environment, process.platform);
     if (saved === "malformed") await writeFile(setupSelectionPath(environment), "{");
     const lines: string[] = [], pending = [...replies];
     const previous = await readSavedSetupSelection(environment, line => lines.push(line));
+    if (saved === "complete") assert.equal(previous?.hostMode, "web-address");
     const result = await askSetupSelection((question, fallback) => { if (question === "Use these answers?") assert.equal(fallback, "Y/n"); assert.ok(pending.length); return Promise.resolve(pending.shift()!); }, "default", new AbortController().signal, undefined, previous, undefined, line => lines.push(line));
-    assert.deepEqual([result, pending.length], [{ ...selection, nodeId }, 0]);
+    assert.deepEqual([result, pending.length], [{ ...selection, nodeId, ...(saved === "selection" && replies.length === 1 ? {} : { hostMode: "web-address" }) }, 0]);
     assert.deepEqual(lines, saved === "malformed" ? [`Cannot read saved answers: ${setupSelectionPath(environment)}`] : ["Machine: host (host)", "Agents here: codex", "Gateway machine: none", "Gateway agents: none"]);
   }
   const member = parseSetupAnswers({ version: 1, role: "member", nodeId: "m1", agents: ["claude"], gatewayKinds: [], destination });
@@ -49,7 +100,7 @@ void test("saved selections offer Enter reuse, n replacement, or one notice befo
   const answersPath = join(dirname(setupSelectionPath(environment)), "setup-answers.json");
   await writeFile(answersPath, JSON.stringify({ ...member, destination: { ...member.destination, publicationMarker: "old" } }));
   const saved = await readSavedSetupSelection(environment, assert.fail);
-  assert.deepEqual([saved?.nodeId, saved?.join], ["m1", encodeSetupJoin(member.destination)]);
+  assert.deepEqual([saved?.nodeId, saved?.join], ["m1", encodeSetupJoin(destination)]);
 });
 
 void test("saving setup answers stops the step on a refused or unconfirmed write", async context => {
@@ -78,14 +129,14 @@ void test("selection asks fleet gateway choices and the machine once when needed
     [["claude"], ["codex"]], [["claude", "codex"], ["codex"]], [["claude", "codex"], ["claude"]], [["claude", "codex"], ["claude", "codex"]]];
   for (const [agents, gatewayKinds] of cases) {
     const questions: string[] = [];
-    const replies = ["host", "m1", agents.includes("claude") ? "y" : "n", agents.includes("codex") ? "y" : "n", agents.includes("gemini") ? "y" : "n",
+    const replies = ["2", "host", "m1", agents.includes("claude") ? "y" : "n", agents.includes("codex") ? "y" : "n", agents.includes("gemini") ? "y" : "n",
       gatewayKinds.join(", ") || "none", ...(gatewayKinds.length ? ["gateway"] : [])];
     const selection = await askSetupSelection(question => {
       questions.push(question); const reply = replies.shift(); assert.notEqual(reply, undefined, question); return Promise.resolve(reply!);
     }, "default", new AbortController().signal);
-    assert.deepEqual(questions, ["Host or member?", "Node ID (permanent)?", "Use Claude Code here?", "Use Codex here?", "Use Gemini here?",
+    assert.deepEqual(questions, [modeQuestion, "Host or member?", "Node ID (permanent)?", "Use Claude Code here?", "Use Codex here?", "Use Gemini here?",
       "Which model gateways (claude, codex, gemini or none)?", ...(gatewayKinds.length ? ["Gateway machine's node ID?"] : [])]);
-    assert.deepEqual(selection, { role: "host", nodeId: "m1", agents, gatewayKinds, modelGatewayMachine: gatewayKinds.length ? "gateway" : null });
+    assert.deepEqual(selection, { role: "host", hostMode: "web-address", nodeId: "m1", agents, gatewayKinds, modelGatewayMachine: gatewayKinds.length ? "gateway" : null });
     await saveSetupSelection(selection, environment, process.platform);
     const saved = await readSavedSetupSelection(environment, assert.fail);
     assert.deepEqual(saved, selection);
@@ -126,7 +177,7 @@ void test("with no agent found and all declined, setup names each with its link"
 
 void test("CAI-6888 one question offers the saved gateways, and Enter keeps them", async () => {
   for (const gatewayKinds of [["claude", "codex", "gemini"], ["claude", "codex"], ["gemini"]] as const) {
-    const previous = { role: "host" as const, nodeId: "m1", agents: ["claude" as const], gatewayKinds: [...gatewayKinds], modelGatewayMachine: "gateway" };
+    const previous = { role: "host" as const, hostMode: "web-address" as const, nodeId: "m1", agents: ["claude" as const], gatewayKinds: [...gatewayKinds], modelGatewayMachine: "gateway" };
     const offered: string[] = [];
     const selection = await askSetupSelection((question, fallback) => { if (question.includes("gateways")) offered.push(`${question} ${fallback}`); return Promise.resolve(""); }, "default", new AbortController().signal, undefined, previous);
     assert.deepEqual(selection.gatewayKinds, gatewayKinds);
@@ -139,6 +190,7 @@ void test("CAI-6888 the gateway question takes names in any case and order, and 
   const ask = async (replies: string[], installed?: Parameters<typeof askSetupSelection>[8]) => {
     const asked: string[] = [];
     const selection = await askSetupSelection((question, fallback) => {
+      if (question === modeQuestion) return Promise.resolve("2");
       if (!question.includes("claude, codex")) return Promise.resolve("");
       asked.push(`${question} ${fallback}`);
       return Promise.resolve(replies.shift()!);
@@ -180,7 +232,7 @@ void test("member selection accepts member and legacy fleet answers and defaults
   const join = `${data}.${createHash("sha256").update(data).digest("hex")}`;
   const previous = { role: "member" as const, nodeId: "member", agents: ["codex" as const], modelGatewayMachine: null, join };
   for (const answer of ["member", "fleet", ""]) {
-    const replies = [answer, "", "", "", "", ""];
+    const replies = ["", answer, "", "", "", "", ""];
     const selection = await askSetupSelection((question, fallback) => {
       if (question === "Host or member?") assert.equal(fallback, "member");
       const reply = replies.shift(); assert.notEqual(reply, undefined, `Unexpected prompt: ${question}`);
@@ -192,14 +244,14 @@ void test("member selection accepts member and legacy fleet answers and defaults
 
 void test("joined selection skips host questions and uses the gateway from the host", async () => {
   const replies = ["member", "no", "yes", "no"];
-  const selection = await askSetupSelection(question => { assert.ok(!question.includes("gateway") && !question.startsWith("Host")); return Promise.resolve(replies.shift()!); }, "default", new AbortController().signal, { modelGatewayMachine: "gateway" });
+  const selection = await askSetupSelection(question => { assert.ok(question !== modeQuestion && !question.includes("gateway") && !question.startsWith("Host")); return Promise.resolve(replies.shift()!); }, "default", new AbortController().signal, { modelGatewayMachine: "gateway" });
   assert.deepEqual(selection, { role: "member", nodeId: "member", agents: ["codex"], modelGatewayMachine: "gateway" });
 });
 
 void test("a member typing the host's address gets the host's join line", async () => {
   const UPLINK = ["uplink", "example", "test"].join(".");
   const destination = { hostNodeId: "host", uplinkUrl: `wss://${UPLINK}/connector`, reviewResearchHost: "host", modelGatewayMachine: "gateway" };
-  const replies = ["member", "member", "", "", "no", UPLINK];
+  const replies = ["2", "member", "member", "", "", "no", UPLINK];
   const selection = await askSetupSelection(() => Promise.resolve(replies.shift()!), "default", new AbortController().signal, undefined, undefined, undefined, undefined,
     value => Promise.resolve(value === UPLINK ? destination : undefined));
   assert.deepEqual(selection, { role: "member", nodeId: "member", agents: ["claude", "codex"], modelGatewayMachine: "gateway", join: setupJoinPayload(destination) });

@@ -5,6 +5,8 @@ import type { LinearConnectionRoutes } from "./linear-connections-route.ts";
 import { keepBrowserSocketAlive } from "./browser-socket-keepalive.ts";
 import { logPageConnectionEnd } from "./page-connection-log.ts";
 import { createLaneTemplatesHandler } from "./lane-templates.ts";
+import { reviewModelSettingsRoute } from "./review-model-settings-routes.ts";
+import type { createReviewModelSettings } from "./review-model-settings.ts";
 import { laneModelSettingsRoute, type createLaneModelSettings } from "./lane-model-settings.ts";
 import { createProviderAccountsHandler, type ProviderAccountsDispatch } from "./provider-accounts.ts";
 import { createProviderEndpointsHandler, type ProviderEndpointsDispatch } from "./provider-endpoints.ts";
@@ -64,6 +66,7 @@ import {
 } from "./access/index.ts";
 import { SESSION_COMMAND_CAPABILITY } from "@cairn/contract/fleet";
 import { LOCAL_SIGN_IN_CAPABILITY, LOCAL_SIGN_IN_HEADER, LOCAL_SIGN_IN_LIST_CAPABILITY, LOCAL_SIGN_IN_PATH, type ServerMessage, type SignInReading } from "@cairn/contract";
+import { hostInstallMode, type HostInstallMode } from "@cairn/contract/install-config";
 import { runServerHello, type HelloIdentity } from "./handshake/hello.ts";
 import type { FleetOccupancyReport, LaneCounts } from "./feed/lane-counts.ts";
 import type { HostMoveRoute } from "./host-move.ts";
@@ -76,6 +79,9 @@ import { openLocalSignIns, type LocalSignIn, type LocalSignInOptions, type Local
 import { personCheckEnabled, requirePersonForCaller, servePersonCheck, webPersonCaller, type PersonWriteCheck } from "./person-check-http.ts";
 import { createSentImageHandler, type SentImageRoute } from "./sent-image-route.ts";
 import { SIDECAR_CLOSE_HANDSHAKE_MS } from "./shutdown.ts";
+import { APP_PATH, APP_SETTINGS_PATH, appError, appHeaders, parseRequestTarget, type MountAppSurface } from "./app-surface/request.ts";
+import { createAppListener } from "./app-surface/app-listener.ts";
+import { APP_KEY_PREFIX } from "@cairn/contract/app-surface";
 
 export const SIDECAR_VERSION = "0.1.0";
 
@@ -98,6 +104,7 @@ export type SidecarAddress = Readonly<{
 
 export type SidecarHandle = Readonly<{
   address: SidecarAddress;
+  appAddress?: SidecarAddress | undefined;
   close(): Promise<void>;
 }>;
 
@@ -146,6 +153,7 @@ export type StartSidecarOptions = Readonly<{
   githubApps?: GitHubAppRoutes | undefined;
   linearConnections?: LinearConnectionRoutes | undefined;
   laneTemplatesPath?: string | undefined;
+  reviewModelSettings?: ReturnType<typeof createReviewModelSettings> | undefined;
   laneModelSettings?: ReturnType<typeof createLaneModelSettings> | undefined;
   providerAccounts?: Readonly<{ dispatch: ProviderAccountsDispatch; onDiagnostic: (message: string) => void }> | undefined;
   providerEndpoints?: Readonly<{ dispatch: ProviderEndpointsDispatch; onDiagnostic: (message: string) => void }> | undefined;
@@ -176,6 +184,7 @@ export type StartSidecarOptions = Readonly<{
   /** Whether lanes are served; /healthz answers 503 while this is false. Absent means always. */
   readReady?: () => boolean;
   afterOpen?: ((start: () => void) => void) | undefined;
+  appSurface?: MountAppSurface | undefined;
   readUpdateHold?: () => { unreadableReason?: string } | undefined;
 }>;
 
@@ -184,6 +193,10 @@ export async function startSidecar(
   options: StartSidecarOptions = {},
 ): Promise<SidecarHandle> {
   const validatedConfig = validateConfig(config);
+  const appTls = await createAppListener(validatedConfig.appListener, options.appSurface !== undefined, (request, response, target) => {
+    if (appSurface === undefined || (request.method !== "OPTIONS" && options.readUpdateHold?.() !== undefined)) return appError(response, "not_found");
+    appSurface.appTls(request, response, target);
+  });
   const configuredToken =
     !validatedConfig.authToken.isConfigured()
       ? undefined
@@ -197,14 +210,17 @@ export async function startSidecar(
   const accessConfigured = cloudflareVerifier !== undefined;
   // Set once the first listener has its port.
   const local: { host?: ReturnType<typeof localhostListeners> | undefined } = {};
-  const localHost = validatedConfig.hostMode === "local";
+  const hostMode = hostInstallMode({ sidecar: validatedConfig });
+  const localHost = hostMode === "local";
   const localSignIns = await localSignInsWithoutAccess(accessConfigured, options.localSignIns,
-    { authToken: configuredToken, requirePersonAtSignIn: localHost, afterOpen: options.afterOpen,
+    { authToken: configuredToken, hostMode, requirePersonAtSignIn: localHost, afterOpen: options.afterOpen,
       withoutAuthenticator: validatedConfig.localPersonCheckWithoutAuthenticator,
       origin: () => local.host?.origin(), address: () => local.host?.address, claim: () => local.host?.claim() ?? Promise.resolve("The host is still starting") });
   const accessVerifier = cloudflareVerifier ?? localSignIns?.verifier;
+  const appSurface = options.appSurface?.(appAccessVerifier(validatedConfig, options.accessKeySet), accessVerifier, validatedConfig.allowedOrigins);
   const laneTemplates = options.laneTemplatesPath === undefined ? undefined
     : createLaneTemplatesHandler(validatedConfig, options.laneTemplatesPath, accessVerifier);
+  const reviewModelSettings = reviewModelSettingsRoute(options.reviewModelSettings, validatedConfig);
   const laneModelSettings = options.laneModelSettings === undefined ? undefined
     : laneModelSettingsRoute(options.laneModelSettings, validatedConfig);
   const providerAccounts = options.providerAccounts === undefined ? undefined
@@ -302,7 +318,7 @@ export async function startSidecar(
     if (pullRequests?.(request, response) === true) return;
     if (commits?.(request, response) === true) return;
     if (options.agentProfile?.handleHttp(request, response, accessVerifier) === true) return;
-    if ([options.hostMove, options.liftedStops, options.workflowChanges, laneModelSettings].some((route) => route?.(request, response, accessVerifier) === true)) return;
+    if ([options.hostMove, options.liftedStops, options.workflowChanges, laneModelSettings, reviewModelSettings].some((route) => route?.(request, response, accessVerifier) === true)) return;
     if (laneTemplates?.(request, response) === true) return;
     void handleHttpRequest(request, response, startedAt, { verification, operatorEmailMissing }, staticWeb, {
       build: options.build ?? RELEASE_BUILD_UNKNOWN,
@@ -310,13 +326,20 @@ export async function startSidecar(
     });
   };
   const reportSignIn = options.localSignIns?.onDiagnostic;
-  const serveSignIn = signInRoutesFirst(localSignIns, cloudflareVerifier, reportSignIn, (request, response) => {
+  const serveSignIn = signInRoutesFirst(localSignIns, cloudflareVerifier, hostMode, reportSignIn, (request, response) => {
     if (!servePersonCheck(request, response, accessVerifier, localHost, reportSignIn)) handleRequest(request, response);
   });
   const serve = (request: IncomingMessage, response: ServerResponse): void => {
+    const target = parseRequestTarget(request);
+    if (target === null) return appError(response, "not_found");
+    const { path } = target;
     const hold = options.readUpdateHold?.();
-    if (hold !== undefined) {
-      const path = requestPath(request.url);
+    if (path === APP_PATH || path.startsWith(`${APP_PATH}/`)) {
+      if (appSurface !== undefined && (hold === undefined || request.method === "OPTIONS")) return appSurface.app(request, response, target);
+      return appError(response, request.method === "OPTIONS" ? "method_not_allowed" : "not_found");
+    }
+    if (hold !== undefined) return serveHeld(hold);
+    function serveHeld(hold: { unreadableReason?: string }) {
       const build = options.build ?? RELEASE_BUILD_UNKNOWN;
       response.setHeader("cache-control", "no-store");
       if (request.method === "GET" && directLoopbackRequest(request)) {
@@ -330,6 +353,11 @@ export async function startSidecar(
       return sendJson(response, 503, { error: "The host is still starting" });
     }
     if (!accessConfigured && serveLocalRequest(request, response, local.host?.origin())) return;
+    if ((path === "/api/settings" || path.startsWith("/api/settings/")) &&
+        request.headers.authorization?.toLowerCase().startsWith(`bearer ${APP_KEY_PREFIX}`) === true) return appError(response, "invalid_api_key");
+    if (path === APP_SETTINGS_PATH || path.startsWith(`${APP_SETTINGS_PATH}/`)) {
+      return appSurface === undefined ? appError(response, "not_found") : appSurface.settings(request, response, path);
+    }
     serveSignIn(request, response);
   };
   let closing = false;
@@ -354,22 +382,48 @@ export async function startSidecar(
   await reportSignInOff(local.host, options.localSignIns);
 
   let closePromise: Promise<void> | undefined;
+  const appAddress = await bindAppListener(appTls, close);
+
+  function close(): Promise<void> {
+    closing = true;
+    closePromise ??= (async () => {
+      const operatorClosed = async () => {
+        await local.host?.pending();
+        const results = await Promise.allSettled([closeServers(server, webSocketServer, local.host?.second()), localSignIns?.close()]);
+        const failure = results.find(result => result.status === "rejected");
+        if (failure !== undefined) throw failure.reason;
+      };
+      const results = await Promise.allSettled([appTls?.close(), operatorClosed()]);
+      const errors = results.flatMap(result => result.status === "rejected" ? [result.reason as unknown] : []);
+      if (errors.length === 1) throw errors[0];
+      if (errors.length > 1) throw new AggregateError(errors, "Sidecar listeners failed to close");
+    })();
+    return closePromise;
+  }
   return {
     address: {
       host: boundAddress.address,
       port: boundAddress.port,
     },
-    close(): Promise<void> {
-      closing = true;
-      closePromise ??= localSignIns === undefined ? closeServers(server, webSocketServer)
-        : (async () => {
-          await local.host?.pending();
-          const servers = closeServers(server, webSocketServer, local.host?.second());
-          await Promise.all([servers, localSignIns.close()]);
-        })();
-      return closePromise;
-    },
+    appAddress,
+    close,
   };
+}
+
+async function bindAppListener(listener: Awaited<ReturnType<typeof createAppListener>>, rollback: () => Promise<void>) {
+  if (listener === undefined) return undefined;
+  const { server, port, bindHost } = listener;
+  server.on("upgrade", (_request, socket) => rejectUpgrade(socket, 404, "Not found"));
+  try {
+    await listen(server, port, bindHost);
+    const address = server.address();
+    if (address === null || typeof address === "string") throw new Error("App listener did not bind to a TCP address");
+    return { host: address.address, port: address.port };
+  } catch (error) {
+    try { await rollback(); }
+    catch (closeError) { throw new AggregateError([error, closeError], "App listener startup and rollback failed", { cause: closeError }); }
+    throw error;
+  }
 }
 
 export type BrowserSocketOptions = Readonly<{
@@ -521,6 +575,8 @@ function validateConfig(config: SidecarConfig): SidecarConfig {
         ? null
         : config.authToken.reveal(),
     ...(config.access === undefined ? {} : { access: config.access }),
+    ...(config.appAccess === undefined ? {} : { appAccess: config.appAccess }),
+    ...(config.appListener === undefined ? {} : { appListener: config.appListener }),
     ...(config.webBuildDirectory === undefined ? {} : { webBuildDirectory: config.webBuildDirectory }),
   };
   const validationResult = configSchema.shape.sidecar.safeParse(rawConfig);
@@ -561,11 +617,11 @@ function signedInSocket(
 }
 
 /** Answers how a host without local sign-in signs people in, so the page asks every host the same question. */
-function answeredSignInReading(request: IncomingMessage, response: ServerResponse, cloudflareVerifier: AccessAssertionVerifier | undefined, report: ((message: string) => void) | undefined): boolean {
+function answeredSignInReading(request: IncomingMessage, response: ServerResponse, cloudflareVerifier: AccessAssertionVerifier | undefined, hostMode: HostInstallMode, report: ((message: string) => void) | undefined): boolean {
   if (requestPath(request.url) !== LOCAL_SIGN_IN_PATH || request.method !== "GET") return false;
   void Promise.resolve(cloudflareVerifier?.verify(request.headers)).then(identity => {
     const operatorAccess = identity?.kind === "identity" ? identity.operatorAccess : undefined;
-    replySettings(response, 200, { mode: cloudflareVerifier === undefined ? "local" : "access", person: operatorAccess !== undefined && isLiveOperator({ operatorAccess }) } satisfies SignInReading);
+    replySettings(response, 200, { mode: cloudflareVerifier === undefined ? "local" : "access", person: operatorAccess !== undefined && isLiveOperator({ operatorAccess }), hostMode } satisfies SignInReading);
   }).catch((error: unknown) => {
     report?.(`Sign-in reading failed: ${String(error)}`);
     if (!response.headersSent && !response.destroyed) replySettings(response, 503, { error: "Sign-in unavailable" });
@@ -577,7 +633,7 @@ function answeredSignInReading(request: IncomingMessage, response: ServerRespons
 function localSignInsWithoutAccess(
   accessConfigured: boolean,
   options: LocalSignInOptions | undefined,
-  host: Pick<Parameters<typeof openLocalSignIns>[0], "authToken" | "origin" | "address" | "claim" | "requirePersonAtSignIn" | "withoutAuthenticator" | "afterOpen">,
+  host: Pick<Parameters<typeof openLocalSignIns>[0], "hostMode" | "authToken" | "origin" | "address" | "claim" | "requirePersonAtSignIn" | "withoutAuthenticator" | "afterOpen">,
 ): Promise<LocalSignIns | undefined> {
   if (accessConfigured || options === undefined) return Promise.resolve(undefined);
   return openLocalSignIns({ ...options, ...host });
@@ -591,11 +647,12 @@ function accessVerification(accessConfigured: boolean, localSignIns: LocalSignIn
 function signInRoutesFirst(
   localSignIns: LocalSignIns | undefined,
   cloudflareVerifier: AccessAssertionVerifier | undefined,
+  hostMode: HostInstallMode,
   report: ((message: string) => void) | undefined,
   handleRequest: (request: IncomingMessage, response: ServerResponse) => void,
 ): (request: IncomingMessage, response: ServerResponse) => void {
   return (request, response) => {
-    if (!(localSignIns?.handleHttp(request, response) ?? answeredSignInReading(request, response, cloudflareVerifier, report))) handleRequest(request, response);
+    if (!(localSignIns?.handleHttp(request, response) ?? answeredSignInReading(request, response, cloudflareVerifier, hostMode, report))) handleRequest(request, response);
   };
 }
 
@@ -708,10 +765,7 @@ async function handleHttpRequest(
     return;
   }
   if (requestPath(request.url) !== SIDECAR_HEALTHZ_PATH) {
-    if (requestPath(request.url) === SIDECAR_WEBSOCKET_PATH) {
-      sendJson(response, 404, { error: "not found" });
-      return;
-    }
+    if (parseRequestTarget(request)?.path === SIDECAR_WEBSOCKET_PATH) return sendJson(response, 404, { error: "not found" });
     await staticWeb(request, response);
     return;
   }
@@ -742,12 +796,9 @@ async function handleUpgrade(
   closing: () => boolean,
 ): Promise<void> {
   socket.on("error", () => undefined);
+  if (parseRequestTarget(request)?.path !== SIDECAR_WEBSOCKET_PATH) return rejectUpgrade(socket, 404, "WebSocket path not found");
   if (accessVerifier === undefined && !directLoopbackRequest(request, { originCheckedSeparately: true, exactAuthority: true })) {
     rejectUpgrade(socket, 403, "Loopback only");
-    return;
-  }
-  if (requestPath(request.url) !== SIDECAR_WEBSOCKET_PATH) {
-    rejectUpgrade(socket, 404, "WebSocket path not found");
     return;
   }
   if (closing()) {
@@ -809,6 +860,9 @@ function recordUpgradeAuth(
   }
 }
 
+function appAccessVerifier({ appAccess, access }: SidecarConfig, keySet: StartSidecarOptions["accessKeySet"]) {
+  return appAccess && createAccessAssertionVerifier({ ...appAccess, excludedAudienceTag: access?.audienceTag, keySet });
+}
 function buildAccessVerifier(
   config: SidecarConfig,
   { accessKeySet: keySet, personWebOrigin, localSignIns }: StartSidecarOptions,
@@ -821,6 +875,7 @@ function buildAccessVerifier(
     teamDomain: access.teamDomain,
     audienceTag: access.audienceTag,
     ...(access.operatorEmail === undefined ? {} : { operatorEmail: access.operatorEmail }),
+    ...(config.appAccess === undefined ? {} : { excludedAudienceTag: config.appAccess.audienceTag }),
     ...(keySet === undefined ? {} : { keySet }),
   });
   if (personWebOrigin === undefined) return verifier;
@@ -879,13 +934,16 @@ function rejectUpgrade(socket: Duplex, statusCode: number, message: string): voi
   const statusText = statusCode === 400 ? "Bad Request" : statusCode === 403 ? "Forbidden"
     : statusCode === 503 ? "Service Unavailable" : "Not Found";
   const payload = JSON.stringify({ error: message });
+  const headers = Object.entries(appHeaders).map(([name, value]) => `${name}: ${value}\r\n`).join("");
+  socket.on("error", () => socket.destroy());
   socket.end(
-    `HTTP/1.1 ${statusCode} ${statusText}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(payload)}\r\n\r\n${payload}`,
+    `HTTP/1.1 ${statusCode} ${statusText}\r\nConnection: close\r\nContent-Type: application/json\r\n${headers}Content-Length: ${Buffer.byteLength(payload)}\r\n\r\n${payload}`,
+    () => socket.destroy(),
   );
 }
 
 async function listen(
-  server: ReturnType<typeof createServer>,
+  server: Server | import("node:https").Server,
   port: number,
   host: string,
 ): Promise<void> {

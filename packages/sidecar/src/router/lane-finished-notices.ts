@@ -1,7 +1,7 @@
 import { fleetParentRefFromWire, isGroupLeader, resolveFleetParentRef } from "@cairn/contract";
 import type { FenceReadinessTimer } from "../connector-uplink/fence-readiness.ts";
 import { agentKey, type AuthoritativeList, type FeedConsumer, type ListedLane, type ListedTurn } from "../feed/index.ts";
-import type { NoticeTarget, QueuedReport, ReportOutcome, ReportPrompts } from "./report-prompts.ts";
+import type { HostInboxNoticeKey, NoticeTarget, QueuedReport, ReportOutcome, ReportPrompts } from "./report-prompts.ts";
 
 type Options = Readonly<{
   feed: Pick<FeedConsumer, "onAuthoritativeList" | "onGeminiRead" | "onRosterComplete" | "getRoster" | "absenceProvenFor" | "subscribe" | "locateOccurrence" | "occurrenceAfterReconnect">;
@@ -50,6 +50,7 @@ type Finish = {
   readonly at: Date;
   readonly number: number;
   readonly terminalId: string;
+  readonly notice: HostInboxNoticeKey | undefined;
   occurrenceId: string;
   /** The finished row's own lane: every row of the session overwrites the state's lane. */
   readonly name: string;
@@ -217,7 +218,10 @@ export class LaneFinishedNotices {
 
   private completed(state: LaneState, listed: ListedTurn, at: Date): void {
     if (state.finish !== undefined) this.end(state.finish);
-    state.finish = { at, number: ++this.events, terminalId: listed.terminalId, occurrenceId: listed.lane.occurrenceId, name: nameOf(listed.lane), reports: state.open, marks: state.marks, recovered: listed.recovered,
+    const { cairnAgentId, cairnAgentIdStatus, completionIdentity } = listed;
+    const notice: HostInboxNoticeKey | undefined = cairnAgentIdStatus === "bound" && cairnAgentId && completionIdentity
+      ? { subjectLaneRef: { kind: "cairn", node: state.nodeId, value: cairnAgentId }, noticeKind: "turn-finished", completionIdentity } : undefined;
+    state.finish = { at, notice, number: ++this.events, terminalId: listed.terminalId, occurrenceId: listed.lane.occurrenceId, name: nameOf(listed.lane), reports: state.open, marks: state.marks, recovered: listed.recovered,
       shell: listed.sessionStatus === "shell" || listed.geminiScreen !== undefined ? "running" : "ended",
       gemini: listed.geminiScreen !== undefined, geminiReason: "unread", undecided: 0, apiLists: 0, done: false,
       cancelParentWait: undefined, cancelShellWait: undefined };
@@ -265,7 +269,7 @@ export class LaneFinishedNotices {
         if (outcome === "written") this.raise(state, to, finish.number);
         this.decide(state);
       },
-    });
+    }, finish.notice);
   }
 
   private end(finish: Finish): void {

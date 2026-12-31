@@ -2,17 +2,21 @@ import assert from "node:assert/strict";
 import "../../../test-support/isolated-home.mts";
 import "../../../test-support/require-isolated-home.mts";
 import { createHash, randomBytes } from "node:crypto";
-import { mkdir, mkdtemp, readdir, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, realpath, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { Readable } from "node:stream";
+import { buffer } from "node:stream/consumers";
 import test, { type TestContext } from "node:test";
 import { resolveConfigFilePath } from "@cairn/contract/config";
 import type { RetryClock } from "@cairn/contract/connect-retry";
 import { machineSubprotocols } from "@cairn/contract/fleet";
-import { MOVE_PIPE_KEY_HEADER, MOVE_PIPE_PATH } from "@cairn/contract/host-move";
+import { MOVE_PIPE_KEY_HEADER, MOVE_PIPE_PATH, movePlanDigest, preOpenImageItem, preOpenImagePipeKey,
+  saveMoveView, saveMoveYes, writeHostMove } from "@cairn/contract/host-move";
 import { resolveHostRecordPaths, type HostRecordEntry } from "@cairn/contract/host-record";
 import { buildInstallConfig } from "@cairn/contract/install-config";
-import { openProgramRun, readProgramRun, resolveProgramRunPath, saveProgramRun } from "@cairn/contract/program-run";
+import { openProgramRun, readProgramRun, removeRoleMoveDecision, resolveProgramRunPath, saveProgramRun, saveRoleMoveDecision } from "@cairn/contract/program-run";
+import { createMoveReceiver, sendMoveItems } from "@cairn/host-service/move-transfer";
 import { loadMovePipeEndpoint, MovePipeRefused, openMovePipe, type MovePipeEnd } from "@cairn/host-service/move-pipe-client";
 import WebSocket from "ws";
 import type { ConnectorUplinkServer } from "../src/connector-uplink/server.ts";
@@ -49,7 +53,7 @@ async function configured(root: string, machine: string, port: number): Promise<
   const environment = { HOME: home, XDG_CONFIG_HOME: join(home, "config"), XDG_STATE_HOME: join(home, "state") };
   const config = buildInstallConfig({ role: "member", nodeId: machine, environment, uplinkUrl: `ws://127.0.0.1:${String(port)}/connector` });
   for (const [path, value] of [[resolveConfigFilePath(environment), config], [config.connector!.uplink.credentialPath, { nodeId: machine, secret: secretOf(machine) }]] as const) {
-    await mkdir(dirname(path), { recursive: true });
+    await mkdir(dirname(path), { recursive: true, mode: 0o700 });
     await writeFile(path, JSON.stringify(value), { mode: 0o600 });
   }
   return environment;
@@ -64,6 +68,7 @@ type Fixture = Readonly<{
   diagnostics: string[];
   record(entries: readonly HostRecordEntry[] | "damaged"): Promise<void>;
   pass(milliseconds: number): Promise<void>;
+  delayUpgrade(): Readonly<{ ready: Promise<void>; resume(): void }>;
   dial(machine: string, key?: string): Promise<MovePipeEnd>;
   /** Both sides, once the host has joined them. */
   both(): Promise<Readonly<{ sender: MovePipeEnd; receiver: MovePipeEnd }>>;
@@ -88,6 +93,14 @@ async function withPipe(context: TestContext, work: (fixture: Fixture) => Promis
   let failing = false;
   const seenByHost = { get HOME() { const home = failing ? damagedHome : root; failing = false; return home; } };
   const registry = new StaticMachineRegistry(["old", "new", "third"].map((nodeId) => ({ nodeId, secret: secretOf(nodeId) })));
+  const movePipe = createMovePipe(seenByHost, (line) => lines.push(line), clock);
+  let pendingUpgrade: Readonly<{ ready(): void; resumed: Promise<void> }> | undefined;
+  const delayUpgrade = () => {
+    const ready = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    pendingUpgrade = { ready: () => ready.resolve(), resumed: resume.promise };
+    return { ready: ready.promise, resume: () => resume.resolve() };
+  };
   let sealed = false;
   const verifier: MachineCredentialVerifier = { availability: () => sealed ? "unavailable" : registry.availability(), resolve: (secret) => registry.resolve(secret), resolveHash: (hash) => registry.resolveHash(hash) };
   const diagnostics: string[] = [];
@@ -96,7 +109,16 @@ async function withPipe(context: TestContext, work: (fixture: Fixture) => Promis
   try {
     await withBoundedUplinkFixture(
       async (register) => await startUplink(register, { bindHost: "127.0.0.1", port: 0, helloTimeoutMs: 2_000, verifier, onDiagnostic: (message) => { diagnostics.push(message); },
-        movePipe: createMovePipe(seenByHost, (line) => lines.push(line), clock) }),
+        movePipe: async (nodeId, key) => {
+          const heldUpgrade = pendingUpgrade;
+          pendingUpgrade = undefined;
+          const join = await movePipe(nodeId, key);
+          if (heldUpgrade !== undefined) {
+            heldUpgrade.ready();
+            await heldUpgrade.resumed;
+          }
+          return join;
+        } }),
       async (server) => {
         const hungUp = new AbortController();
         const dial = async (machine: string, key = KEY) => openMovePipe(await loadMovePipeEndpoint(await configured(root, machine, server.address().port), key, hungUp.signal), hungUp.signal);
@@ -115,7 +137,7 @@ async function withPipe(context: TestContext, work: (fixture: Fixture) => Promis
           await logged(/are connected/u);
           return { sender, receiver };
         };
-        try { await work({ server, lines, environment, failNextRead: () => { failing = true; }, seal: () => { sealed = true; }, diagnostics, record, pass, dial, both, logged }); } finally { hungUp.abort(); }
+        try { await work({ server, lines, environment, failNextRead: () => { failing = true; }, seal: () => { sealed = true; }, diagnostics, record, pass, dial, both, logged, delayUpgrade }); } finally { hungUp.abort(); }
       },
     );
   } catch (error) {
@@ -166,6 +188,97 @@ void test("the two machines of the open move send each other bytes through the h
     assert.equal((await answer).toString(), "written");
     assert.deepEqual(await readdir(folder, { recursive: true }), before);
     assert.ok(!lines.join("\n").includes("made-up-content-marker") && !lines.join("\n").includes(KEY), lines.join("\n"));
+  });
+});
+
+void test("only the approved image attempt can use the pipe before open", async (context) => {
+  await withPipe(context, async ({ dial, environment, record, pass, logged, delayUpgrade }) => {
+    await record([{ ...ENTRY, number: 6, outcome: "went-back" }]);
+    const reading = await readProgramRun("role-move", environment);
+    assert.equal(reading.kind, "run");
+    const at = reading.run.startedAt;
+    const plan = {
+      role: "gateways", from: { nodeId: "old", name: "old" }, to: { nodeId: "new", name: "new" }, moves: ["codex-lb"],
+      away: { minutes: 1, measuredAt: at }, copyCheckedAt: at, modelCalls: "stop", agents: [], leftovers: [], notReported: [],
+      wayBack: "Keep the old gateway.", waitsForWindowsSignIn: false, madeAt: at, customCodexImage: `sha256:${OTHER_KEY}`,
+    } satisfies Parameters<typeof movePlanDigest>[0];
+    const receiver = await createMoveReceiver();
+    const attempt = { role: "gateways", number: 7, outcome: "pre-open", receiverKey: receiver.fingerprint,
+      planDigest: movePlanDigest(plan), imageId: plan.customCodexImage } as const;
+    const view = { plan, runId: reading.run.id, at, imageReceiverKey: receiver.fingerprint } as const;
+    const key = preOpenImagePipeKey(attempt);
+    await writeHostMove({ plan: view.plan, seenAt: at }, environment);
+    await saveMoveYes({ digest: attempt.planDigest, at, by: "operator", how: "button" }, environment);
+    await saveMoveView(view, environment);
+    await assert.rejects(dial("new", key), MovePipeRefused);
+    await saveMoveView({ ...view, accepted: true, runId: "gateways-6" }, environment);
+    await assert.rejects(dial("new", key), MovePipeRefused);
+    await saveMoveView({ ...view, accepted: true }, environment);
+    await assert.rejects(dial("third", key), MovePipeRefused);
+    await assert.rejects(dial("new", receiver.fingerprint), MovePipeRefused);
+    await assert.rejects(dial("old", preOpenImagePipeKey({ ...attempt, planDigest: KEY })), MovePipeRefused);
+    await assert.rejects(dial("new", preOpenImagePipeKey({ ...attempt, receiverKey: KEY })), MovePipeRefused);
+    await writeHostMove({ plan: { ...view.plan, customCodexImage: `sha256:${KEY}` }, seenAt: at }, environment);
+    await assert.rejects(dial("old", key), MovePipeRefused);
+    await writeHostMove({ plan: view.plan, seenAt: at }, environment);
+
+    const options = (machine: string) => ({ record: attempt, signal: context.signal, dial: (pipeKey: string) => dial(machine, pipeKey) });
+    const payload = Buffer.from("synthetic codex image");
+    await assert.rejects(sendMoveItems(options("old"), [{ name: "gateway-pack", chunks: Readable.from([payload]) }]), /Only the approved image/u);
+    const name = preOpenImageItem(attempt);
+    const receiving = receiver.receive(options("new"), [name], dirname(resolveHostRecordPaths(environment).recordPath),
+      ([item]) => buffer(item!.open()));
+    const sending = sendMoveItems(options("old"), [{ name, chunks: Readable.from([payload]) }]);
+    const [received] = await awaitUplinkOperation(Promise.all([receiving, sending]), "sealed image delivery");
+    assert.deepEqual(received, payload);
+
+    const journalPath = resolveProgramRunPath("role-move", environment);
+    await utimes(journalPath, 1, 1);
+    await assert.rejects(dial("new", key), MovePipeRefused);
+    await logged(/move program is silent/u);
+    await saveProgramRun(reading.run, environment);
+
+    const pair = async () => {
+      const sender = await dial("old", key), receiver = await dial("new", key);
+      await sender.send(payload);
+      assert.deepEqual(await take(receiver, payload.length), payload);
+      return { sender, receiver };
+    };
+    const stopped = await pair();
+    await saveRoleMoveDecision(reading.run, "go-back", environment);
+    await assert.rejects(dial("new", key), MovePipeRefused);
+    await pass(MOVE_PIPE_CHECK_MILLISECONDS);
+    await logged(/closed for old: stop was requested/u);
+    assert.equal((await drain(stopped.sender)).error, "The pipe was cut.");
+    await removeRoleMoveDecision(environment);
+
+    const replaced = await pair();
+    await saveProgramRun({ ...reading.run, startedAt: new Date(Date.parse(at) - 1_000).toISOString() }, environment);
+    await pass(MOVE_PIPE_CHECK_MILLISECONDS);
+    await logged(/closed for old: its move changed/u);
+    assert.equal((await drain(replaced.receiver)).error, "The pipe was cut.");
+
+    const delayed = delayUpgrade();
+    const oldDial = dial("old", key);
+    const oldResult = oldDial.then(end => drain(end));
+    void oldResult.catch((error: unknown) => context.diagnostic(String(error)));
+    try {
+      await awaitUplinkOperation(delayed.ready, "pre-open admission");
+      await record([{ ...ENTRY, receiverKey: receiver.fingerprint }]);
+      const opened = await dial("old", receiver.fingerprint);
+      const destination = await dial("new", receiver.fingerprint);
+      await opened.send(payload);
+      assert.deepEqual(await take(destination, payload.length), payload);
+      const openEnded = opened.received[Symbol.asyncIterator]().next().then(
+        () => assert.fail("The active sender received no reply before the delayed upgrade was closed."),
+        (error: unknown) => { throw new Error("The delayed upgrade cut the active pipe.", { cause: error }); },
+      );
+      delayed.resume();
+      assert.equal((await Promise.race([oldResult, openEnded])).error, "The pipe was cut.");
+      await opened.send(payload);
+      assert.deepEqual(await take(destination, payload.length), payload);
+      await assert.rejects(dial("new", key), MovePipeRefused);
+    } finally { delayed.resume(); }
   });
 });
 

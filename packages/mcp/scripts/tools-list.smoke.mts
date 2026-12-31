@@ -62,6 +62,8 @@ const EXPECTED: readonly [string, readonly string[]][] = [
 	["repository_forget", ["name"]],
 	["repository_renamed", ["from", "to"]],
 	["review_findings_record", ["findings", "runId"]],
+	["review_model_settings_read", []],
+	["review_model_settings_write", ["revision"]],
 	["review_repair", ["repo", "repository", "pr", "head", "authors", "requestId"]],
 	["review_report_read", ["date"]],
 	["review_risk_read", ["repo", "commit"]],
@@ -101,6 +103,7 @@ const HIDDEN_FROM_LANES = [
 	"paid_agents_read",
 	"repository_forget",
 	"repository_renamed",
+	"review_model_settings_write",
 	"review_repair",
 	"review_report_read",
 	"review_risk_read",
@@ -154,7 +157,7 @@ try {
 	const orchestrator = await connectBundle({...environment, CAIRN_AGENT_KIND: "orchestrator"});
 	try {
 		const names = (await orchestrator.listTools()).tools.map(tool => tool.name).sort();
-		assert.deepEqual(names, EXPECTED.map(([name]) => name).filter(name => name !== "director_agent_stop"));
+		assert.deepEqual(names, EXPECTED.map(([name]) => name).filter(name => !["director_agent_stop", "review_model_settings_write"].includes(name)));
 	} finally { await orchestrator.close(); }
 	const director = await connectBundle({...environment, CAIRN_AGENT_KIND: "director"});
 	try {
@@ -182,6 +185,8 @@ try {
 				assert.partialDeepStrictEqual(schema.properties?.[field], {anyOf: [{type: "string"}, {type: "object", required: ["question", "answer", "reason"]}]});
 			} else if (name === "tracked_work_set_orchestrator" && field === "name") {
 				assert.partialDeepStrictEqual(schema.properties?.[field], {type: ["string", "null"]});
+			} else if (name === "review_model_settings_write" && field === "revision") {
+				assert.partialDeepStrictEqual(schema.properties?.[field], {anyOf: [{type: "string"}, {type: "string"}]});
 			} else if (name === "lane_model_settings_write" && field === "document") {
 				const document: unknown = schema.properties?.[field];
 				assert.ok(typeof document === "object" && document !== null && "anyOf" in document);

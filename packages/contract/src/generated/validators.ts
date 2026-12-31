@@ -88,6 +88,8 @@ import type {
   DirectorStartupAsksResultMessage,
   LaneModelSettingsRequestMessage,
   LaneModelSettingsResultMessage,
+  ReviewModelSettingsRequestMessage,
+  ReviewModelSettingsResultMessage,
   DirectorGatewayRequestMessage,
   DirectorGatewayResultMessage,
   GatewayPauseRequestMessage,
@@ -1725,6 +1727,7 @@ export const usageGetSchema = zod.object({
   "limits": zod.literal(true).optional(),
   "resetNews": zod.literal(true).optional(),
   "museResetNews": zod.literal(true).optional(),
+  "museUsage": zod.literal(true).optional(),
 }).strip();
 export const usageSnapshotSchema = zod.object({
   "type": zod.literal("usage.snapshot"),
@@ -1875,9 +1878,17 @@ export const trackedWorkPullRequestResultSchema = zod.object({
           "creditedBasis": zod.string().min(1).optional(),
         }).strip().optional(),
         "reasons": zod.array(zod.object({
-          "kind": zod.enum(["conflict", "mergeable-unknown", "required-checks-not-read", "checks-not-read", "in-merge-queue", "required-check", "review", "serious-findings", "repair-check", "review-size", "pr-size", "pr-size-not-read", "readiness"]),
+          "kind": zod.enum(["conflict", "mergeable-unknown", "required-checks-not-read", "checks-not-read", "in-merge-queue", "required-check", "review", "serious-findings", "repair-check", "review-size", "pr-size", "pr-size-not-read", "readiness", "design-decision", "design-decision-not-read"]),
           "missing": zod.string().min(1),
           "owner": zod.enum(["pull-request-agent", "orchestrator", "github-ci"]),
+          "decisionId": zod.string().min(1).optional(),
+          "line": zod.string().min(1).regex(new RegExp("^[\\s\\S]{0,2000}$", "u")).optional(),
+          "evidenceHash": zod.string().min(1).optional(),
+          "decisionWords": zod.string().regex(new RegExp("^[\\s\\S]{0,2000}$", "u")).optional(),
+          "decisionDate": zod.string().min(1).optional(),
+          "chose": zod.string().min(1).regex(new RegExp("^[\\s\\S]{0,2000}$", "u")).optional(),
+          "proposal": zod.string().min(1).regex(new RegExp("^[\\s\\S]{0,2000}$", "u")).optional(),
+          "cause": zod.string().min(1).regex(new RegExp("^[\\s\\S]{0,2000}$", "u")).optional(),
           "check": zod.object({
             "name": zod.string().min(1),
             "app": zod.number().int().min(1).nullable(),
@@ -1931,7 +1942,55 @@ export const trackedWorkPullRequestResultSchema = zod.object({
             "targetBranch": zod.string().min(1),
             "reviewDigest": zod.string().min(1).optional(),
           }).strip().optional(),
-        }).strip()),
+        }).strip().superRefine((message, context) => {
+  if (message["kind"] === "design-decision" && (message["decisionId"] === null || message["decisionId"] === undefined)) {
+    context.addIssue({
+      code: "custom",
+      path: ["decisionId"],
+      message: "decisionId must be present when kind equals \"design-decision\"",
+    });
+  }
+}).superRefine((message, context) => {
+  if (message["kind"] === "design-decision" && (message["line"] === null || message["line"] === undefined)) {
+    context.addIssue({
+      code: "custom",
+      path: ["line"],
+      message: "line must be present when kind equals \"design-decision\"",
+    });
+  }
+}).superRefine((message, context) => {
+  if (message["kind"] === "design-decision" && (message["evidenceHash"] === null || message["evidenceHash"] === undefined)) {
+    context.addIssue({
+      code: "custom",
+      path: ["evidenceHash"],
+      message: "evidenceHash must be present when kind equals \"design-decision\"",
+    });
+  }
+}).superRefine((message, context) => {
+  if (message["kind"] === "design-decision" && (message["decisionWords"] === null || message["decisionWords"] === undefined)) {
+    context.addIssue({
+      code: "custom",
+      path: ["decisionWords"],
+      message: "decisionWords must be present when kind equals \"design-decision\"",
+    });
+  }
+}).superRefine((message, context) => {
+  if (message["kind"] === "design-decision" && (message["decisionDate"] === null || message["decisionDate"] === undefined)) {
+    context.addIssue({
+      code: "custom",
+      path: ["decisionDate"],
+      message: "decisionDate must be present when kind equals \"design-decision\"",
+    });
+  }
+}).superRefine((message, context) => {
+  if (message["kind"] === "design-decision-not-read" && (message["cause"] === null || message["cause"] === undefined)) {
+    context.addIssue({
+      code: "custom",
+      path: ["cause"],
+      message: "cause must be present when kind equals \"design-decision-not-read\"",
+    });
+  }
+})),
         "declaredWrong": zod.array(zod.object({
           "commit": zod.string().min(1),
           "round": zod.string().min(1),
@@ -2163,9 +2222,17 @@ export const trackedWorkPullRequestResultSchema = zod.object({
         "creditedBasis": zod.string().min(1).optional(),
       }).strip().optional(),
       "reasons": zod.array(zod.object({
-        "kind": zod.enum(["conflict", "mergeable-unknown", "required-checks-not-read", "checks-not-read", "in-merge-queue", "required-check", "review", "serious-findings", "repair-check", "review-size", "pr-size", "pr-size-not-read", "readiness"]),
+        "kind": zod.enum(["conflict", "mergeable-unknown", "required-checks-not-read", "checks-not-read", "in-merge-queue", "required-check", "review", "serious-findings", "repair-check", "review-size", "pr-size", "pr-size-not-read", "readiness", "design-decision", "design-decision-not-read"]),
         "missing": zod.string().min(1),
         "owner": zod.enum(["pull-request-agent", "orchestrator", "github-ci"]),
+        "decisionId": zod.string().min(1).optional(),
+        "line": zod.string().min(1).regex(new RegExp("^[\\s\\S]{0,2000}$", "u")).optional(),
+        "evidenceHash": zod.string().min(1).optional(),
+        "decisionWords": zod.string().regex(new RegExp("^[\\s\\S]{0,2000}$", "u")).optional(),
+        "decisionDate": zod.string().min(1).optional(),
+        "chose": zod.string().min(1).regex(new RegExp("^[\\s\\S]{0,2000}$", "u")).optional(),
+        "proposal": zod.string().min(1).regex(new RegExp("^[\\s\\S]{0,2000}$", "u")).optional(),
+        "cause": zod.string().min(1).regex(new RegExp("^[\\s\\S]{0,2000}$", "u")).optional(),
         "check": zod.object({
           "name": zod.string().min(1),
           "app": zod.number().int().min(1).nullable(),
@@ -2219,7 +2286,55 @@ export const trackedWorkPullRequestResultSchema = zod.object({
           "targetBranch": zod.string().min(1),
           "reviewDigest": zod.string().min(1).optional(),
         }).strip().optional(),
-      }).strip()),
+      }).strip().superRefine((message, context) => {
+  if (message["kind"] === "design-decision" && (message["decisionId"] === null || message["decisionId"] === undefined)) {
+    context.addIssue({
+      code: "custom",
+      path: ["decisionId"],
+      message: "decisionId must be present when kind equals \"design-decision\"",
+    });
+  }
+}).superRefine((message, context) => {
+  if (message["kind"] === "design-decision" && (message["line"] === null || message["line"] === undefined)) {
+    context.addIssue({
+      code: "custom",
+      path: ["line"],
+      message: "line must be present when kind equals \"design-decision\"",
+    });
+  }
+}).superRefine((message, context) => {
+  if (message["kind"] === "design-decision" && (message["evidenceHash"] === null || message["evidenceHash"] === undefined)) {
+    context.addIssue({
+      code: "custom",
+      path: ["evidenceHash"],
+      message: "evidenceHash must be present when kind equals \"design-decision\"",
+    });
+  }
+}).superRefine((message, context) => {
+  if (message["kind"] === "design-decision" && (message["decisionWords"] === null || message["decisionWords"] === undefined)) {
+    context.addIssue({
+      code: "custom",
+      path: ["decisionWords"],
+      message: "decisionWords must be present when kind equals \"design-decision\"",
+    });
+  }
+}).superRefine((message, context) => {
+  if (message["kind"] === "design-decision" && (message["decisionDate"] === null || message["decisionDate"] === undefined)) {
+    context.addIssue({
+      code: "custom",
+      path: ["decisionDate"],
+      message: "decisionDate must be present when kind equals \"design-decision\"",
+    });
+  }
+}).superRefine((message, context) => {
+  if (message["kind"] === "design-decision-not-read" && (message["cause"] === null || message["cause"] === undefined)) {
+    context.addIssue({
+      code: "custom",
+      path: ["cause"],
+      message: "cause must be present when kind equals \"design-decision-not-read\"",
+    });
+  }
+})),
       "declaredWrong": zod.array(zod.object({
         "commit": zod.string().min(1),
         "round": zod.string().min(1),
@@ -2342,6 +2457,22 @@ export const laneModelSettingsRequestSchema = zod.object({
 }).strict();
 export const laneModelSettingsResultSchema = zod.object({
   "type": zod.literal("lane-model-settings.result"),
+  "requestId": zod.string().regex(new RegExp("^[A-Za-z0-9._-]{1,64}$", "u")),
+  "answer": zod.string(),
+}).strict();
+export const reviewModelSettingsRequestSchema = zod.object({
+  "type": zod.literal("review-model-settings.request"),
+  "requestId": zod.string().regex(new RegExp("^[A-Za-z0-9._-]{1,64}$", "u")),
+  "operation": zod.discriminatedUnion("op", [zod.object({
+    "op": zod.literal("read"),
+  }).strict(), zod.object({
+    "op": zod.literal("write"),
+    "paneId": zod.string().min(1),
+    "change": zod.string(),
+  }).strict()]),
+}).strict();
+export const reviewModelSettingsResultSchema = zod.object({
+  "type": zod.literal("review-model-settings.result"),
   "requestId": zod.string().regex(new RegExp("^[A-Za-z0-9._-]{1,64}$", "u")),
   "answer": zod.string(),
 }).strict();
@@ -2579,6 +2710,7 @@ export const trackedWorkDirectorResultSchema = zod.object({
       "build": zod.string().min(1).optional(),
       "update": zod.string().min(1).optional(),
       "disk": zod.string().min(1),
+      "webAddress": zod.boolean().optional(),
     }).strip()),
   }).strict(), zod.object({
     "kind": zod.literal("error"),
@@ -5316,6 +5448,8 @@ export const wireMessageSchemas = {
   "director.startup-asks.result": directorStartupAsksResultSchema,
   "lane-model-settings.request": laneModelSettingsRequestSchema,
   "lane-model-settings.result": laneModelSettingsResultSchema,
+  "review-model-settings.request": reviewModelSettingsRequestSchema,
+  "review-model-settings.result": reviewModelSettingsResultSchema,
   "director.gateway.request": directorGatewayRequestSchema,
   "director.gateway.result": directorGatewayResultSchema,
   "gateway.pause.request": gatewayPauseRequestSchema,
@@ -5488,6 +5622,7 @@ export const clientMessageSchema: zod.ZodType<ClientMessage> = zod.discriminated
   trackedWorkLiftedStopsGetSchema,
   directorStartupAsksRequestSchema,
   laneModelSettingsRequestSchema,
+  reviewModelSettingsRequestSchema,
   directorGatewayRequestSchema,
   gatewayPauseRequestSchema,
   gatewayMoveAgentsRequestSchema,
@@ -5585,6 +5720,7 @@ export const serverMessageSchema: zod.ZodType<ServerMessage> = zod.discriminated
   trackedWorkLiftedStopsResultSchema,
   directorStartupAsksResultSchema,
   laneModelSettingsResultSchema,
+  reviewModelSettingsResultSchema,
   directorGatewayResultSchema,
   gatewayPauseResultSchema,
   gatewayMoveAgentsResultSchema,
@@ -5697,6 +5833,7 @@ export const wireMessageSchema: zod.ZodType<WireMessage> = zod.discriminatedUnio
   trackedWorkLiftedStopsGetSchema,
   directorStartupAsksRequestSchema,
   laneModelSettingsRequestSchema,
+  reviewModelSettingsRequestSchema,
   directorGatewayRequestSchema,
   gatewayPauseRequestSchema,
   gatewayMoveAgentsRequestSchema,
@@ -5792,6 +5929,7 @@ export const wireMessageSchema: zod.ZodType<WireMessage> = zod.discriminatedUnio
   trackedWorkLiftedStopsResultSchema,
   directorStartupAsksResultSchema,
   laneModelSettingsResultSchema,
+  reviewModelSettingsResultSchema,
   directorGatewayResultSchema,
   gatewayPauseResultSchema,
   gatewayMoveAgentsResultSchema,
@@ -6023,6 +6161,10 @@ type LaneModelSettingsRequestMessageConformance = AssertMutuallyAssignable<LaneM
 void (true satisfies LaneModelSettingsRequestMessageConformance);
 type LaneModelSettingsResultMessageConformance = AssertMutuallyAssignable<LaneModelSettingsResultMessage, zod.infer<typeof laneModelSettingsResultSchema>>;
 void (true satisfies LaneModelSettingsResultMessageConformance);
+type ReviewModelSettingsRequestMessageConformance = AssertMutuallyAssignable<ReviewModelSettingsRequestMessage, zod.infer<typeof reviewModelSettingsRequestSchema>>;
+void (true satisfies ReviewModelSettingsRequestMessageConformance);
+type ReviewModelSettingsResultMessageConformance = AssertMutuallyAssignable<ReviewModelSettingsResultMessage, zod.infer<typeof reviewModelSettingsResultSchema>>;
+void (true satisfies ReviewModelSettingsResultMessageConformance);
 type DirectorGatewayRequestMessageConformance = AssertMutuallyAssignable<DirectorGatewayRequestMessage, zod.infer<typeof directorGatewayRequestSchema>>;
 void (true satisfies DirectorGatewayRequestMessageConformance);
 type DirectorGatewayResultMessageConformance = AssertMutuallyAssignable<DirectorGatewayResultMessage, zod.infer<typeof directorGatewayResultSchema>>;

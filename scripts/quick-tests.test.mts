@@ -2,7 +2,18 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { readPackages } from "./ci-package-selection.mts";
-import { planQuickTests } from "./quick-tests.mts";
+import { planQuickCommands, planQuickTests } from "./quick-tests.mts";
+
+void test("quick CI builds typechecked and tested packages before typechecking", () => {
+  const workspace = readPackages(process.cwd());
+  const selected = ["@cairn/contract", "@cairn/host-service"];
+  const launches = [{ directory: "packages/host-service" }, { directory: "apps/web" }];
+
+  assert.deepEqual(planQuickCommands(selected, launches, workspace), [
+    ["turbo", "run", "build", "--filter=@cairn/contract...", "--filter=@cairn/host-service...", "--filter=@cairn/web^..."],
+    ["turbo", "run", "typecheck", "--filter=@cairn/contract", "--filter=@cairn/host-service"],
+  ]);
+});
 
 void test("touched files use their package runner without launching the rest of its suite", () => {
   const files = ["packages/cli/test/bin.test.mts", "packages/corpus-core/eval/judge-seats.test.ts", "apps/web/test/layout.test.mts", "packages/journeys/test/gateway.test.mts"];

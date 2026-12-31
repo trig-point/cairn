@@ -52,7 +52,7 @@ async function host(context: TestContext, { withAccess = true, onTime, report }:
   const config = sidecarConfig({ access: withAccess, authToken: VALID_TOKEN });
   const sidecar = await startHandshakeTestSidecar(
     config.access === undefined ? config : { ...config, access: { ...config.access, operatorEmail: OPERATOR } },
-    { accessKeySet: keySet, hostMove: createHostMoveRoute({ origin: ALLOWED_ORIGIN, environment, now: () => { onTime?.(folder); return NOW; }, onDiagnostic: (line) => report?.(line) }) },
+    { accessKeySet: keySet, hostMove: createHostMoveRoute({ hostMode: "web-address", origin: ALLOWED_ORIGIN, environment, now: () => { onTime?.(folder); return NOW; }, onDiagnostic: (line) => report?.(line) }) },
   );
   context.after(() => closeTestSidecar(sidecar));
   const base = `http://${sidecar.address.host}:${String(sidecar.address.port)}`;
@@ -219,12 +219,12 @@ void test("only the operator's valid Access sign-in on the public page gives a y
 
 void test("a host without local sign-in says how it signs people in too", async (context) => {
   const withAccess = await host(context);
-  assert.deepEqual(await withAccess.askSignIn({ "cf-access-jwt-assertion": await signIn(OPERATOR) }), { status: 200, body: { mode: "access", person: true } });
+  assert.deepEqual(await withAccess.askSignIn({ "cf-access-jwt-assertion": await signIn(OPERATOR) }), { status: 200, body: { mode: "access", person: true, hostMode: "web-address" } });
   for (const headers of [{}, { authorization: `Bearer ${VALID_TOKEN}` }, { "cf-access-jwt-assertion": await signIn("other@cairn.invalid") }]) {
-    assert.deepEqual(await withAccess.askSignIn(headers as Record<string, string>), { status: 200, body: { mode: "access", person: false } });
+    assert.deepEqual(await withAccess.askSignIn(headers as Record<string, string>), { status: 200, body: { mode: "access", person: false, hostMode: "web-address" } });
   }
   const without = await host(context, { withAccess: false });
-  assert.deepEqual(await without.askSignIn({}), { status: 200, body: { mode: "local", person: false } });
+  assert.deepEqual(await without.askSignIn({}), { status: 200, body: { mode: "local", person: false, hostMode: "web-address" } });
 });
 
 void test("a sign-in that ends before the yes is saved gives none", async (context) => {

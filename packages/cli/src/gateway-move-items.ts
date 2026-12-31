@@ -1,6 +1,7 @@
 /** The one list of what a gateway move takes to the new machine, and of what stays. */
 import { join } from "node:path";
 import type { CairnConfigInput, ModelBalancerId } from "@cairn/contract/config";
+import { MUSE_LIMITS_FILE } from "@cairn/contract/fleet";
 import { codexLoginPaths } from "./codex-lb-logins.ts";
 
 /** The stores each gateway itself opens, by their place in its volume. Only these are checked; every other file just moves. */
@@ -14,6 +15,7 @@ export type GatewayMoveFileName = "keys" | "codexLogins" | "codexOperator" | "co
 export type GatewayMoveFile = Readonly<{ name: GatewayMoveFileName; path: string; required: boolean }>;
 
 type FilePlaces = Readonly<{ stateDirectory: string; connectorStateRoot: string }>;
+export const museLimitsPath = ({ connectorStateRoot }: FilePlaces): string => join(connectorStateRoot, MUSE_LIMITS_FILE);
 
 /**
  * Every gateway container's volume moves whole, once. Beside the volumes, these files move; on the new machine they are
@@ -48,6 +50,7 @@ export type GatewayMoveValues = Readonly<{
   codexGatewayImage?: string;
   /** Stands for the usage settings: Claude's reader follows from the gateway itself. */
   codexReader: boolean;
+  museCooldownUntil?: number;
 }>;
 
 /** Files a gateway machine writes that do not move, under Cairn's state folder and the connector's. */
@@ -63,5 +66,6 @@ export const GATEWAY_MOVE_STAYING: Readonly<Record<"state" | "connector", Readon
     "codex-ingress-port": "this machine's own port",
     "paid-codex-ingress-port": "this machine's own port",
     "gemini-ingress-port": "this machine's own port",
+    [MUSE_LIMITS_FILE]: "only the validated cooldown moves, as a value",
   },
 };

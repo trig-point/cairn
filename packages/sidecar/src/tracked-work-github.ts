@@ -102,7 +102,7 @@ export class GitHubMergeReader {
   readonly #fetch: typeof fetch;
   readonly #now: () => Date;
   readonly #caps: MergeReadCaps;
-  #refreshIntervalMs: () => number;
+  #requestBudgetIntervalMs: () => number;
   readonly #gates = new Map<string, SendGate>();
   readonly #deniedGeneration = new Map<string, string>();
   readonly #rest: GitHubRest;
@@ -129,13 +129,13 @@ export class GitHubMergeReader {
     this.#workflowRuns = new WorkflowRunReads(this.#rest, this.#now);
     this.#caps = { ...MERGE_READ_CAPS, ...options.caps };
     const first = options.refreshIntervalMs;
-    this.#refreshIntervalMs = () => first;
+    this.#requestBudgetIntervalMs = () => first;
     if (!Number.isFinite(first) || first <= 0) throw new RangeError("The poll interval must be a positive number");
   }
 
-  /** Tracked Work's shortest interval, asked on each read so it follows connections added or removed while the reader runs. */
-  followRefreshInterval(intervalMs: () => number): void {
-    this.#refreshIntervalMs = intervalMs;
+  /** Apply the budget floor so faster local Settings polls do not squeeze GitHub's reads. */
+  followRefreshInterval(intervalMs: () => number, budgetFloorMs = 0): void {
+    this.#requestBudgetIntervalMs = () => Math.max(intervalMs(), budgetFloorMs);
   }
 
   /** The links are stored with Tracked work, which may open after this reader. */
@@ -145,6 +145,10 @@ export class GitHubMergeReader {
 
   names(): RepositoryNames {
     return this.#names();
+  }
+
+  async hasReadyOwner(): Promise<boolean> {
+    return (await this.#readyOwners()).length > 0;
   }
 
   /** The number of the repository that answers to exactly this name, asked with the present owner's key; undefined when GitHub cannot say. */
@@ -519,7 +523,7 @@ export class GitHubMergeReader {
   }
 
   #overBudget(owner: string, sent: number, sentToOwner: number, held?: PointsShare): string | null {
-    const interval = held === "status" ? PR_STATUS_INTERVAL_MS : this.#refreshIntervalMs();
+    const interval = held === "status" ? PR_STATUS_INTERVAL_MS : this.#requestBudgetIntervalMs();
     if (sent >= Math.max(1, Math.floor(interval / REQUEST_TIMEOUT_MS))) return "request-budget";
     const window = this.#hourlyPoints.get(owner);
     // A token's limit is known only from a reply, so a read sends one call per owner to learn it before it spends a share.

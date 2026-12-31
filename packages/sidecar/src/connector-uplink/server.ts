@@ -150,7 +150,8 @@ import {
   type UplinkActionTransportResult,
 } from "./action-dispatcher.ts";
 import { REVIEW_ROUND_CHECKPOINT_VERSION, REVIEW_ROUND_RECEIPT_LOOKUP_VERSION, parseReviewRoundCheckpointRequest, type ReviewRoundCheckpointRequest, type ReviewRoundCheckpointResult } from "@cairn/contract";
-import type { Deadline } from "@cairn/herdr-client";
+import { Deadline, monotonicNowMs } from "@cairn/herdr-client";
+import { APP_AGENT_ACTIONS, type AppAgentRequest, type AppAgentEvent, type AppAgentCorpus } from "@cairn/contract/fleet";
 import { MOVE_ANSWER_WITHIN_MILLISECONDS, MOVE_PIPE_KEY_HEADER, MOVE_PIPE_MESSAGE_BYTES, MOVE_PIPE_PATH, MOVE_RECORD_PATH, type MoveQuestionMessage } from "@cairn/contract/host-move";
 import type { JoinMovePipe, MovePipe } from "../move-pipe.ts";
 import { MOVE_PROGRAM_REPORT_PARAMETER } from "@cairn/contract/program-run";
@@ -349,10 +350,13 @@ type MachineConnection = Readonly<{
 const passwordNeed = ({ updateNeedsPassword }: Readonly<{ updateNeedsPassword?: true }>): Readonly<{ updateNeedsPassword?: true }> =>
   updateNeedsPassword === true ? { updateNeedsPassword } : {};
 
+export const appAgentRefusal = (status: number, code: string) => Object.assign(new Error(code), { status, code });
+
 function actionCapabilitiesOf(frame: ConnectorHelloFrame): UplinkActionName[] {
   const capabilities = (frame.capabilities ?? []).filter((name) =>
     name !== "review-round.checkpoint" && name !== "bulk-move.hold" && name !== "review-round.write" && name !== "corpus.approval.read" && name !== "corpus.approval.save");
-  const admitted: UplinkActionName[] = [...capabilities];
+  const admitted: UplinkActionName[] = capabilities.filter(name => !APP_AGENT_ACTIONS.some(action => action === name));
+  if (frame.appAgent === true) admitted.push(...APP_AGENT_ACTIONS);
   if (frame.agentRename === true) admitted.push("agent.rename");
   if (frame.terminals === true) admitted.push("terminal.open", "terminal.list");
   if (frame.terminalClose === true) admitted.push("terminal.close");
@@ -416,6 +420,7 @@ type AdmittedLeg = {
   knowledgeNameTopic: boolean;
   knowledgeQuiz: boolean;
   googleSignIn?: boolean;
+  museUsage?: true;
   directWriteReceipts?: true;
   reviewRoundReceiptLookup?: true;
   readonly id: string;
@@ -428,6 +433,7 @@ type AdmittedLeg = {
   judgeHistoryAcknowledged?: true;
   role: LegRole;
   helloAccepted: boolean;
+  lastModelGateway?: ConnectorHelloAckFrame["modelGateway"];
   protocolVersion: number;
   /** From the accepted hello. */
   report?: MachineReport;
@@ -445,6 +451,7 @@ type AdmittedLeg = {
   guardedStop: boolean;
   clearLine: boolean;
   strictInputLine: boolean;
+  requireIdleComposer: boolean;
   museRead: boolean;
   museSwitch: boolean;
   sessionCommands: boolean;
@@ -948,6 +955,8 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     this.mergedPullRequests = read;
   }
   private corpusRelay: CorpusRelayPort | undefined;
+  private appAgent?: { event(leg: object, frame: AppAgentEvent): void;
+    corpus(leg: object, frame: AppAgentCorpus): Promise<CorpusReadResult>; disconnected(leg: object): void };
   private corpusReads: CorpusReadRouter | undefined;
   private readonly agentProfiles: FleetAgentProfiles | undefined;
   private readonly profileAuthorizationStore: AgentProfileAuthorizationStore | undefined;
@@ -1055,6 +1064,22 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
   /** Installed after construction, like the write relay; absent answers every read not-canonical-host. */
   public useCorpusReadRouter(router: CorpusReadRouter): void {
     this.corpusReads = router;
+  }
+
+  public useAppAgentRelay(relay: NonNullable<ConnectorUplinkServer["appAgent"]>) { this.appAgent = relay; }
+  public appAgentRoute(nodeId: string, action: AppAgentRequest["action"], budgetMs: number) {
+    const leg = this.connections.get(nodeId)?.leg;
+    if (leg === undefined || leg.closed) throw appAgentRefusal(503, "worker_node_offline");
+    if (!leg.capabilities.includes(action)) throw appAgentRefusal(503, "connector_upgrade_required");
+    return { leg, send: async (request: AppAgentRequest) => {
+      const outcome = this.authority?.dispatch(nodeId, {
+        sessionKey: { nodeId, sessionId: request.payload.conversationId }, ownerId: "app-surface", epoch: 0,
+      }, request.action, request.payload, { deadline: Deadline.after(budgetMs, monotonicNowMs), mutation: true, expectedLeg: leg });
+      const reply = outcome?.kind === "dispatched" ? (await outcome.settled).settlement : undefined;
+      if (reply?.outcome === "ok") return reply.result;
+      if (leg.closed || this.connections.get(nodeId)?.leg !== leg) throw appAgentRefusal(503, "worker_node_offline");
+      throw appAgentRefusal(503, "claude_route_unavailable");
+    } };
   }
 
   public readCorpusSection(callerId: string, savedSection: CorpusSectionReadScope | undefined, request: CorpusSectionReadRequest): Promise<CorpusReadResult> {
@@ -1211,6 +1236,10 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
 
   public clearLineFor(nodeId: string): boolean {
     return this.connections.get(nodeId)?.leg.clearLine === true;
+  }
+
+  public requireIdleComposerFor(nodeId: string): boolean {
+    return this.connections.get(nodeId)?.leg.requireIdleComposer === true;
   }
 
   public strictInputLineFor(nodeId: string): boolean {
@@ -1381,6 +1410,11 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
 
   public takesGoogleSignIn(nodeId: string): boolean {
     return this.connections.get(nodeId)?.leg?.googleSignIn === true;
+  }
+
+  public supportsMuseUsage(nodeId: string): boolean {
+    return this.connections.get(nodeId)?.leg?.museUsage === true
+      && this.actionCapabilitiesFor(nodeId).includes("balancer.accounts");
   }
 
   public supportsKnowledgeQuiz(nodeId: string): boolean {
@@ -1690,6 +1724,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
       guardedStop: false,
       clearLine: false,
       strictInputLine: false,
+      requireIdleComposer: false,
       museRead: false,
       museSwitch: false,
       sessionCommands: false,
@@ -1762,6 +1797,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     leg.knowledgeNameTopic = frame.knowledgeNameTopic === true;
     leg.knowledgeQuiz = frame.knowledgeQuiz === true;
     leg.googleSignIn = frame.googleSignIn === true;
+    if (frame.museUsage === true) leg.museUsage = true;
     leg.helloAccepted = true;
     leg.judgeHistory = frame.judgeHistory;
     this.loggedVersionMismatches.delete(leg.nodeId);
@@ -1786,6 +1822,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     leg.guardedStop = frame.guardedStop === true;
     leg.clearLine = frame.clearLine === true;
     leg.strictInputLine = frame.strictInputLine === true;
+    leg.requireIdleComposer = frame.requireIdleComposer === true;
     leg.museRead = frame.museRead === true;
     leg.museSwitch = frame.museSwitch === true;
     leg.sessionCommands = frame.sessionCommands === true && frame.boundPrompt === true && leg.capabilities.some((action) => action === "agent.prompt");
@@ -1856,15 +1893,27 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     return [...new Set(waiting.map((leg) => leg.nodeId))];
   }
 
-  private sendHelloAck(leg: AdmittedLeg): void {
-    const modelGateway = this.modelGatewayFor?.();
-    leg.gatewayHealthBinding = modelGateway?.mode === "gateway" ? gatewayHealthBinding(modelGateway) : undefined;
-    leg.geminiGatewayAcknowledged = modelGateway?.mode === "gateway" && modelGateway.balancers?.includes("gemini") === true;
+  public broadcastModelGateway(): void {
+    const gateway = this.modelGatewayFor?.();
+    if (gateway?.mode !== "gateway") return;
+    for (const leg of this.legs) {
+      if (leg.helloAccepted && !leg.closed && leg.role !== "session") this.updateModelGateway(leg, gateway);
+    }
+  }
+
+  private updateModelGateway(leg: AdmittedLeg, gateway = this.modelGatewayFor?.()): void {
+    if (gateway?.mode === "gateway" && (gateway.recorded !== undefined || leg.lastModelGateway === undefined)
+      && !isDeepStrictEqual(leg.lastModelGateway, gateway)) {
+      this.sendHelloAck(leg, gateway);
+    }
+  }
+
+  private sendHelloAck(leg: AdmittedLeg, modelGateway = this.modelGatewayFor?.()): void {
+    this.setGatewayHealthBinding(leg, modelGateway);
     const judgeHistory = leg.judgeHistory !== undefined && leg.role === "control" && this.connections.get(leg.nodeId)?.leg === leg;
-    const moving = this.tellMove(leg);
     const sent = this.sendOn(leg, {
       type: "connector.hello.ack",
-      ...moving,
+      ...this.tellMove(leg),
       startRefusalCause: true,
       museRelay: true,
       geminiRelay: true,
@@ -1890,7 +1939,13 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
       ...(modelGateway === undefined ? {} : { modelGateway }),
       ...(this.canonicalCorpusNodeId === undefined ? {} : { canonicalCorpusNodeId: this.canonicalCorpusNodeId }),
     });
+    if (sent) leg.lastModelGateway = modelGateway;
     if (sent && judgeHistory) leg.judgeHistoryAcknowledged = true;
+  }
+
+  private setGatewayHealthBinding(leg: AdmittedLeg, gateway: ConnectorHelloAckFrame["modelGateway"]): void {
+    leg.gatewayHealthBinding = gateway?.mode === "gateway" ? gatewayHealthBinding(gateway) : undefined;
+    leg.geminiGatewayAcknowledged = gateway?.mode === "gateway" && gateway.balancers?.includes("gemini") === true;
   }
 
   private takeLaneCredentials(leg: AdmittedLeg, readings: LaneCredentials | undefined): void {
@@ -2112,6 +2167,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     if (leg.role === "unassigned") {
       leg.role = "control";
       this.registerControlConnection(leg);
+      this.updateModelGateway(leg);
     }
     this.routeFeedFrame(leg, frame);
   }
@@ -2390,8 +2446,20 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     void this.agentProfiles.receive(leg, owns, request, send, authorizeWorkspace);
   }
 
+  private receiveAppAgent(leg: AdmittedLeg, frame: Extract<ConnectorToSidecarFrame, { type: "connector.app-agent.event" | "connector.app-agent.corpus" }>) {
+    if (leg.closed || this.connections.get(leg.nodeId)?.leg !== leg || this.appAgent === undefined) return;
+    if (frame.type === "connector.app-agent.event") this.appAgent.event(leg, frame);
+    else void this.appAgent.corpus(leg, frame)
+      .catch(error => { this.onDiagnostic("App agent corpus read failed", error); return sectionNotFound; })
+      .then(result => { if (!leg.closed) this.sendOn(leg, { type: "connector.corpus.read.reply", requestId: frame.requestId, result }); });
+  }
+
   private handleCorpusFrame(leg: AdmittedLeg, frame: ConnectorToSidecarFrame): boolean {
     switch (frame.type) {
+      case "connector.app-agent.event":
+      case "connector.app-agent.corpus":
+        this.receiveAppAgent(leg, frame);
+        return true;
       case "connector.corpus.write":
         this.relayCorpusWrite(leg, frame);
         return true;
@@ -2554,6 +2622,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     const nodeId = leg.nodeId;
     this.corpusPublication?.legClosed(nodeId, leg);
     this.corpusReads?.legClosed(leg);
+    this.appAgent?.disconnected(leg);
     this.agentProfiles?.retire(leg);
     this.authority?.legGone(nodeId, leg);
     if (leg.role === "control" && this.connections.get(nodeId)?.leg === leg) {
@@ -2848,6 +2917,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
       && (!sameActionCapabilitySet(replaced.leg.capabilities, leg.capabilities)
         || leg.capabilities.includes("corpus.approval.save")
         || replaced.leg.promptAttachments !== leg.promptAttachments
+        || replaced.leg.requireIdleComposer !== leg.requireIdleComposer
         || replaced.leg.guardedStop !== leg.guardedStop
         || replaced.leg.clearLine !== leg.clearLine
         || replaced.leg.museRead !== leg.museRead
@@ -2891,7 +2961,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     feed.controlAdmitted(leg.id);
     feed.connected();
     // The first hello acknowledges identity before the feed identifies the control leg.
-    if (leg.judgeHistory !== undefined) this.sendHelloAck(leg);
+    if (leg.judgeHistory !== undefined) this.sendHelloAck(leg, this.modelGatewayFor?.() ?? leg.lastModelGateway);
     if (nodeId === this.canonicalCorpusNodeId) this.feedConsumer?.restateStatuses(this.feedConsumer.availability().keys());
     // An attach that arrived while this machine was between dials has been waiting for this leg.
     for (const entry of this.targetsForMachine(nodeId)) {

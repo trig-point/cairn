@@ -24,7 +24,7 @@ import type { ModelGatewayResourceRecord } from "./model-gateway-record.ts";
 import { staying, type Keeping } from "./kept-gateways.ts";
 import type { ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
 import { dockerServerUnreachable, leftoverDockerLine, foreignVolumeLine } from "./uninstall-docker.ts";
-import { WSL_HOLDER_TASK } from "./setup-readiness-runtime.ts";
+import { bareWslHolderSpec, WSL_HOLDER_TASK } from "./setup-readiness-runtime.ts";
 import { sameUserValue, type UserEnvironment } from "./windows-user-environment.ts";
 
 type Entry<Kind extends ReceiptEntry["kind"]> = Extract<ReceiptEntry, { kind: Kind }>;
@@ -420,9 +420,16 @@ async function removeWindowsHolder({ manager, spec }: ReturnType<NonNullable<Rep
   const expected = await manager.render(spec);
   if (current.status !== "present" || expected.status !== "rendered") throw new Error(`Cannot verify ${WSL_HOLDER_TASK} ownership`);
   const live = enabledTaskDefinitions(current.definitions);
-  const legacy = legacyWindowsTaskDefinitions(expected.definitions);
-  if (!isDeepStrictEqual(live, enabledTaskDefinitions(expected.definitions))
-    && (legacy === undefined || !isDeepStrictEqual(live, enabledTaskDefinitions(legacy)))) throw new Error(`Cannot verify ${WSL_HOLDER_TASK} ownership`);
+  if (!isDeepStrictEqual(live, enabledTaskDefinitions(expected.definitions))) {
+    const bare = await manager.render(bareWslHolderSpec(spec));
+    let allowed = false;
+    for (const definitions of bare.status === "rendered" ? [expected.definitions, bare.definitions] : [expected.definitions]) {
+      const legacy = legacyWindowsTaskDefinitions(definitions);
+      if (isDeepStrictEqual(live, enabledTaskDefinitions(definitions))
+        || (legacy !== undefined && isDeepStrictEqual(live, enabledTaskDefinitions(legacy)))) allowed = true;
+    }
+    if (!allowed) throw new Error(`Cannot verify ${WSL_HOLDER_TASK} ownership`);
+  }
   if (retained !== undefined && (await Promise.all(current.definitions.filter(({ path }) => !path.startsWith("windows-task:")).map(({ path }) => retained.protects(path)))).includes(true)) return false;
   try { await beforeRemove?.(); }
   catch (cause) {

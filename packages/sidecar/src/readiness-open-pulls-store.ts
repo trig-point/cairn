@@ -158,6 +158,14 @@ type ReadinessOpenPullsStoreOptions = Readonly<{
   onDiagnostic?: ((message: string, error: unknown) => void) | undefined;
 }>;
 
+export function openReadinessOpenPullsDatabase(path: string, busyMs = READINESS_BUSY_MS): DatabaseSync {
+  return openReadinessDatabase(path, SCHEMA, busyMs, (database) => {
+    if (!database.prepare("SELECT name FROM pragma_table_info('open_pulls') WHERE name = 'base_tip'").get()) {
+      database.exec("ALTER TABLE open_pulls ADD COLUMN base_tip TEXT");
+    }
+  });
+}
+
 /** Stores each watched repository's open pull requests and last read status in `.readiness.sqlite`. */
 export class ReadinessOpenPullsStore {
   readonly #options: ReadinessOpenPullsStoreOptions;
@@ -165,6 +173,7 @@ export class ReadinessOpenPullsStore {
   #database: DatabaseSync | undefined;
   #closed = false;
   #lastGeneration = 0;
+  #decisionVersion: string | undefined;
 
   public constructor(options: ReadinessOpenPullsStoreOptions) {
     this.#options = options;
@@ -249,6 +258,15 @@ export class ReadinessOpenPullsStore {
 
   public invalidate(repository: string, number: number): WriteOutcome {
     return this.#write((database) => { database.prepare(INVALIDATE).run(repository, number); });
+  }
+
+  public observeDecisions(hash: string): WriteOutcome {
+    const version = JSON.stringify([MAY_MERGE_RULE_VERSION, hash]);
+    if (version === this.#decisionVersion) return "saved";
+    const outcome = this.#write(database => database.exec(`UPDATE ${MERGE_READINESS_ANSWERS_TABLE}
+      SET generation = generation + 1, answer = NULL, retry_at = 0, failures = 0`));
+    if (outcome === "saved") this.#decisionVersion = version;
+    return outcome;
   }
 
   public due(repository: string, number: number, now: number): boolean {
@@ -368,11 +386,7 @@ export class ReadinessOpenPullsStore {
     if (this.#closed) return undefined;
     if (this.#database !== undefined) return this.#database;
     try {
-      this.#database = openReadinessDatabase(this.#options.path, SCHEMA, this.#options.busyMs ?? READINESS_BUSY_MS, (database) => {
-        if (!database.prepare("SELECT name FROM pragma_table_info('open_pulls') WHERE name = 'base_tip'").get()) {
-          database.exec("ALTER TABLE open_pulls ADD COLUMN base_tip TEXT");
-        }
-      });
+      this.#database = openReadinessOpenPullsDatabase(this.#options.path, this.#options.busyMs);
       this.#reported.delete("opened");
       return this.#database;
     } catch (error: unknown) {

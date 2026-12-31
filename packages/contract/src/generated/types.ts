@@ -1560,6 +1560,7 @@ export type UsageGetMessage = {
   limits?: true | undefined;
   resetNews?: true | undefined;
   museResetNews?: true | undefined;
+  museUsage?: true | undefined;
 };
 
 export type UsageSnapshotMessage = {
@@ -1723,9 +1724,17 @@ export type TrackedWorkPullRequestResultMessage = {
           creditedBasis?: string | undefined;
         } | undefined;
         reasons: Array<{
-          kind: "conflict" | "mergeable-unknown" | "required-checks-not-read" | "checks-not-read" | "in-merge-queue" | "required-check" | "review" | "serious-findings" | "repair-check" | "review-size" | "pr-size" | "pr-size-not-read" | "readiness";
+          kind: "conflict" | "mergeable-unknown" | "required-checks-not-read" | "checks-not-read" | "in-merge-queue" | "required-check" | "review" | "serious-findings" | "repair-check" | "review-size" | "pr-size" | "pr-size-not-read" | "readiness" | "design-decision" | "design-decision-not-read";
           missing: string;
           owner: "pull-request-agent" | "orchestrator" | "github-ci";
+          decisionId?: string | undefined;
+          line?: string | undefined;
+          evidenceHash?: string | undefined;
+          decisionWords?: string | undefined;
+          decisionDate?: string | undefined;
+          chose?: string | undefined;
+          proposal?: string | undefined;
+          cause?: string | undefined;
           check?: {
             name: string;
             app: number | null;
@@ -2011,9 +2020,17 @@ export type TrackedWorkPullRequestResultMessage = {
         creditedBasis?: string | undefined;
       } | undefined;
       reasons: Array<{
-        kind: "conflict" | "mergeable-unknown" | "required-checks-not-read" | "checks-not-read" | "in-merge-queue" | "required-check" | "review" | "serious-findings" | "repair-check" | "review-size" | "pr-size" | "pr-size-not-read" | "readiness";
+        kind: "conflict" | "mergeable-unknown" | "required-checks-not-read" | "checks-not-read" | "in-merge-queue" | "required-check" | "review" | "serious-findings" | "repair-check" | "review-size" | "pr-size" | "pr-size-not-read" | "readiness" | "design-decision" | "design-decision-not-read";
         missing: string;
         owner: "pull-request-agent" | "orchestrator" | "github-ci";
+        decisionId?: string | undefined;
+        line?: string | undefined;
+        evidenceHash?: string | undefined;
+        decisionWords?: string | undefined;
+        decisionDate?: string | undefined;
+        chose?: string | undefined;
+        proposal?: string | undefined;
+        cause?: string | undefined;
         check?: {
           name: string;
           app: number | null;
@@ -2202,6 +2219,24 @@ export type LaneModelSettingsRequestMessage = {
 
 export type LaneModelSettingsResultMessage = {
   type: "lane-model-settings.result";
+  requestId: string;
+  answer: string;
+};
+
+export type ReviewModelSettingsRequestMessage = {
+  type: "review-model-settings.request";
+  requestId: string;
+  operation: ({
+    op: "read";
+  } | {
+    op: "write";
+    paneId: string;
+    change: string;
+  });
+};
+
+export type ReviewModelSettingsResultMessage = {
+  type: "review-model-settings.result";
   requestId: string;
   answer: string;
 };
@@ -2447,6 +2482,7 @@ export type TrackedWorkDirectorResultMessage = {
       build?: string | undefined;
       update?: string | undefined;
       disk: string;
+      webAddress?: boolean | undefined;
     }>;
   } | {
     kind: "error";
@@ -4819,6 +4855,7 @@ export type ClientMessage =
   | TrackedWorkLiftedStopsGetMessage
   | DirectorStartupAsksRequestMessage
   | LaneModelSettingsRequestMessage
+  | ReviewModelSettingsRequestMessage
   | DirectorGatewayRequestMessage
   | GatewayPauseRequestMessage
   | GatewayMoveAgentsRequestMessage
@@ -4915,6 +4952,7 @@ export type ServerMessage =
   | TrackedWorkLiftedStopsResultMessage
   | DirectorStartupAsksResultMessage
   | LaneModelSettingsResultMessage
+  | ReviewModelSettingsResultMessage
   | DirectorGatewayResultMessage
   | GatewayPauseResultMessage
   | GatewayMoveAgentsResultMessage

@@ -675,7 +675,7 @@ void test("the plane's own catch-all code is not read as the daemon's", () => {
 });
 
 for (const [daemonCode, fault] of [
-  ["claude-signed-out", "outside"], ["gateway_unreachable", "outside"], ["mcp-list-unavailable", "uncertain"],
+  ["claude-signed-out", "outside"], ["gateway_unreachable", "uncertain"], ["mcp-list-unavailable", "uncertain"],
 ] as const) {
   void test(`a start refused with ${daemonCode} is ${fault}`, SOCKET_TEST, async () => withPlane({ spawnError: { code: "spawn-failed", daemonCode, message: "refused" } }, async ({ runtime }) => {
     const result = await checkPlaneAgent(INPUT, {}, runtime);

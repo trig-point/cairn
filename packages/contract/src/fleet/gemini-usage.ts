@@ -37,6 +37,36 @@ const usageWindow = zod.discriminatedUnion("status", [
 const accountReading = account.extend({ resetAccountId: zod.string().regex(/^[a-f0-9]{64}$/u).optional(), limits: zod.strictObject({ fiveHour: readingWindow, weekly: readingWindow }).optional() });
 const accountUsageRow = account.extend({ fiveHour: usageWindow.optional(), weekly: usageWindow.optional() });
 const storedShare = zod.strictObject({ percentUsed: measured.percentUsed, resetAt: measured.resetAt }).nullable();
+export const museShareSchema = zod.union([
+  zod.strictObject({ percentUsed: measured.percentUsed, resetAt: measured.resetAt }),
+  zod.enum(["not-reported", "not-understood"]),
+]);
+export const museReadingSchema = zod.strictObject({ fiveHour: museShareSchema, weekly: museShareSchema });
+export const museUsageReadingSchema = zod.discriminatedUnion("status", [
+  museReadingSchema.extend({ status: zod.literal("available"), measuredAt: timestamp }),
+  zod.strictObject({ status: zod.literal("not-installed") }),
+  zod.strictObject({ status: zod.literal("unavailable"), reason: zod.enum([
+    "no-account", "not-asked", "refused", "stopped", "failed", "subscription-inactive", "container-stopped", "helper-unavailable", "moving", "reading",
+  ]) }),
+]);
+export const museUsageSchema = zod.union([
+  museUsageReadingSchema.options[0].extend({ stale: zod.strictObject({ fiveHour: zod.boolean(), weekly: zod.boolean() }) }),
+  museUsageReadingSchema.options[1],
+  museUsageReadingSchema.options[2].extend({ reason: museUsageReadingSchema.options[2].shape.reason.exclude(["reading"]) }),
+  zod.strictObject({ status: zod.literal("unavailable"), reason: zod.literal("reading"), limitsReading: zod.literal(true) }),
+]);
+export type MuseUsage = zod.infer<typeof museUsageSchema>;
+export const MUSE_LIMITS_FILE = "muse-limits.json";
+export const museCooldownUntilSchema = zod.int().nonnegative();
+export const museLimitsFileSchema = zod.union([zod.strictObject({
+  version: zod.literal(1),
+  until: museCooldownUntilSchema,
+  run: zod.strictObject({ containerId: zod.string().regex(/^[a-f0-9]{64}$/u), startedAt: zod.iso.datetime() }),
+  status: zod.enum(["pending", "refused", "settled"]),
+  account: zod.string().regex(/^[a-f0-9]{64}$/u),
+  reading: museReadingSchema.nullable(),
+  measuredAt: timestamp.nullable(),
+}), zod.strictObject({ version: zod.literal(1), status: zod.literal("moved"), until: museCooldownUntilSchema })]);
 const containerMark = zod.strictObject({ containerId: zod.string(), startedAt: zod.string(), account: zod.string() });
 /** The gateway machine's own file. Accounts are keyed by a hash of the balancer's file name, which can hold an address. */
 export const googleLimitsFileSchema = zod.strictObject({

@@ -6,7 +6,7 @@ import { extname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { PERSON_CHECK_PATH, PERSON_CHECK_UNCHANGED, PERSON_CHECK_WEB_KEY_MISSING, GITHUB_APP_STATUS_PATH, GITHUB_APPS_PATH, GITHUB_WEB_ORIGIN, type GitHubApp,
   GITHUB_ACCESS_PATH, GITHUB_ACCESS_REVISION_HEADER, GITHUB_ACCESS_SECTION_ID, LINEAR_ACCESS_SECTION_ID, LINEAR_CONNECTIONS_PATH,
-  LOCAL_SIGN_IN_HEADER, LOCAL_SIGN_IN_PATH, PROVIDER_ACCOUNTS_PATH, PROVIDER_ENDPOINTS_PATH, PROVIDER_KEYS_PATH } from "@cairn/contract";
+  LOCAL_SIGN_IN_HEADER, LOCAL_SIGN_IN_PATH, PROVIDER_ACCOUNTS_PATH, PROVIDER_ENDPOINTS_PATH, PROVIDER_KEYS_PATH, type SignInReading } from "@cairn/contract";
 import { LIFTED_STOPS_API_PATH, LIFT_PULL_REQUEST_API_PATH, LIFT_STOP_API_PATH, LIFT_TICKET_API_PATH, START_STOPS_SWITCH_API_PATH } from "@cairn/contract/lifted-stops";
 import { formatEastern } from "../src/shared/easternTime.ts";
 import { WEB_CONTENT_SECURITY_POLICY, WEB_REFERRER_POLICY } from "@cairn/contract/web-content-policy";
@@ -45,7 +45,7 @@ async function servePage(route: Route, path: string): Promise<void> {
 }
 
 /** The built app over HTTPS with the host's own page headers, a scripted host and a GitHub that only records. */
-async function open(context: TestContext, host: { apps: GitHubApp[]; action?: string; finishes?: Answer[]; statusFails?: boolean; holdsFirstList?: boolean; unreadable?: GitHubApp["kind"][]; githubStays?: boolean; missingPersonKey?: boolean; local?: "person" | "passphrase" | "refused" }) {
+async function open(context: TestContext, host: { apps: GitHubApp[]; action?: string; finishes?: Answer[]; statusFails?: boolean; holdsFirstList?: boolean; unreadable?: GitHubApp["kind"][]; githubStays?: boolean; missingPersonKey?: boolean; local?: "person" | "passphrase" | "refused"; hostMode?: SignInReading["hostMode"] }) {
   const browser = await chromium.launch();
   context.after(() => browser.close());
   const tab = await browser.newPage();
@@ -70,7 +70,9 @@ async function open(context: TestContext, host: { apps: GitHubApp[]; action?: st
     const request = route.request();
     const json = (status: number, body: object) => route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
     if (path === LOCAL_SIGN_IN_PATH) {
-      return json(200, { mode: mode === "passphrase" ? "passphrase" : "local", person: mode !== "passphrase" });
+      return json(200, mode === "passphrase"
+        ? { mode: "passphrase", person: false }
+        : { mode: "local", person: true, hostMode: host.hostMode ?? "web-address" });
     }
     if ([GITHUB_ACCESS_PATH, GITHUB_APPS_PATH, LINEAR_CONNECTIONS_PATH,
       PROVIDER_ACCOUNTS_PATH, PROVIDER_KEYS_PATH, PROVIDER_ENDPOINTS_PATH].includes(path)) {
@@ -188,13 +190,24 @@ void test("localhost Settings shows credential controls and saves with the sign-
   await remove();
   const linear = tab.locator(`#${LINEAR_ACCESS_SECTION_ID}`);
   await linear.getByRole("button", { name: "Add workspace" }).waitFor();
-  await linear.getByText("Needs a web address", { exact: true }).waitFor();
-  assert.equal(await linear.getByRole("button", { name: /Set up Linear updates/ }).count(), 0);
+  await linear.getByText("Linear updates not set up", { exact: true }).waitFor();
+  assert.equal(await linear.getByRole("button", { name: "Set up Linear updates for work" }).count(), 0);
+  assert.equal(await linear.getByText("Needs a web address", { exact: true }).count(), 0);
   const providers = tab.getByRole("region", { name: "Providers", exact: true });
   await providers.getByRole("button", { name: "Add account", exact: true }).first().waitFor();
   await providers.getByText("No endpoints", { exact: true }).waitFor();
   await providers.getByRole("region", { name: "Gemini accounts", exact: true }).waitFor();
   await providers.getByRole("region", { name: "Paid key", exact: true }).first().waitFor();
+});
+
+void test("local install Settings shows the Linear notice and keeps key setup available", { timeout: WEB_TEST_HANG_CEILING_MS }, async context => {
+  const { tab } = await open(context, { apps: [], local: "person", hostMode: "local" });
+  await tab.goto(`${LOCAL}/settings`);
+  const linear = tab.locator(`#${LINEAR_ACCESS_SECTION_ID}`);
+  await linear.getByText("Needs a web address", { exact: true }).waitFor();
+  await linear.getByRole("button", { name: "Add workspace" }).click();
+  assert.ok(await linear.getByLabel("API key", { exact: true }).isEditable());
+  assert.equal(await linear.getByRole("button", { name: "Set up Linear updates for work" }).count(), 0);
 });
 
 void test("Settings asks for a person with only the passphrase", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {

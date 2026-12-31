@@ -5,6 +5,7 @@ import { isAbsolute, relative } from "node:path";
 import { z as zod } from "zod";
 import {
   DEFAULT_CONNECTOR_RESTART_TIMEOUT_MILLISECONDS,
+  HOST_INSTALL_MODES,
   SYSTEMD_UNIT_TYPE_SUFFIX_PATTERN,
   SYSTEMD_USER_UNIT_NAME_MAX_LENGTH,
   SYSTEMD_USER_UNIT_NAME_PATTERN,
@@ -30,7 +31,7 @@ import { isLoopbackBind } from "./protocol.ts";
 
 export { DEFAULT_MODEL_BALANCER_IDS, MODEL_BALANCER_IDS, type ModelBalancerId } from "./model-balancer-ids.ts";
 
-export const HOST_INSTALL_MODES = ["local", "web-address"] as const;
+export { HOST_INSTALL_MODES };
 export type HostInstallMode = (typeof HOST_INSTALL_MODES)[number];
 
 /**
@@ -69,6 +70,14 @@ const CORPUS_SECTION_SEGMENT = /^[\p{L}\p{M}\p{N}_][\p{L}\p{M}\p{N}._-]*$/u;
 export function isCorpusSectionPrefix(prefix: string): boolean {
   return prefix.normalize("NFC").split("/").every((part) => CORPUS_SECTION_SEGMENT.test(part) && !part.endsWith("."));
 }
+const sectionPrefix = zod.string().refine(isCorpusSectionPrefix);
+export const APP_SETTINGS_SCHEMAS = {
+  maxBodyBytes: 256 * 1024,
+  section: zod.strictObject({ name: zod.string().min(1), allowedPrefixes: zod.array(sectionPrefix),
+    includedPaths: zod.array(sectionPrefix.refine(path => path.endsWith(".md"))).default([]), excludedPrefixes: zod.array(sectionPrefix).default([]),
+  }).refine(section => section.allowedPrefixes.length + section.includedPaths.length > 0),
+  key: zod.strictObject({ label: zod.string().trim().min(1), expiresAt: zod.iso.datetime().optional() }),
+};
 export const DEFAULT_CONNECTOR_UPLINK_MAX_OUTSTANDING_ACTIONS = 64;
 export const DEFAULT_CONNECTOR_UPLINK_KEEPALIVE_INTERVAL_MILLISECONDS = 25_000;
 export const DEFAULT_CONNECTOR_UPLINK_KEEPALIVE_TIMEOUT_MILLISECONDS = 10_000;
@@ -441,6 +450,15 @@ function isAbsoluteLocalFilePath(path: string): boolean {
   return !path.includes("\0") && (process.platform === "win32" ? /^[A-Za-z]:[\\/][^:]*$/u.test(path) : isAbsolute(path));
 }
 
+const appTlsPathSchema = zod.string().refine(isAbsoluteLocalFilePath, "Must be an absolute local file path");
+const appListenerSchema = zod.strictObject({
+  bindHost: zod.string().trim().min(1),
+  port: zod.number().int().min(0).max(65535),
+  certPath: appTlsPathSchema,
+  keyPath: appTlsPathSchema,
+}).optional();
+export type AppListenerConfig = NonNullable<zod.output<typeof appListenerSchema>>;
+
 export function isReviewHistoryDatabasePath(path: string): boolean {
   return isAbsoluteLocalFilePath(path);
 }
@@ -526,6 +544,8 @@ export const configSchemaForHome = (home?: string) => zod
           // Blank operator config must reach the sidecar's health check.
           operatorEmail: zod.union([operatorEmailSchema, zod.string().trim().length(0).transform(() => undefined)]).optional(),
         }).optional(),
+        appAccess: accessVerifierConfigSchema,
+        appListener: appListenerSchema,
         fleet: fleetRegistrySchema,
         fleetDefaults: fleetDefaultsSchema,
         githubActions: zod.object({
@@ -606,7 +626,13 @@ export const configSchemaForHome = (home?: string) => zod
             departedSessionGraceMilliseconds: DEFAULT_TRANSCRIPT_DEPARTED_SESSION_GRACE_MILLISECONDS,
           }),
       })
-      .strict(),
+      .strict()
+      .superRefine(({ hostMode, bindHost }, context) => {
+        if (hostMode === "local") validateLocalLoopbackBind(bindHost, ["bindHost"], "sidecar.bindHost", context);
+      })
+      .refine(({ access, appAccess, hostMode }) => appAccess === undefined ||
+        (hostMode !== "local" && access !== undefined && access.audienceTag !== appAccess.audienceTag),
+      { path: ["appAccess"], message: "App Access requires a separate audience on an Access host" }),
     daemon: zod
       .object({
         baseUrl: zod.string().url(),
@@ -1083,18 +1109,20 @@ export const configSchemaForHome = (home?: string) => zod
 
 export const configSchema = configSchemaForHome();
 
+function validateLocalLoopbackBind(value: string | undefined, path: readonly string[], field: string, context: zod.RefinementCtx): void {
+  if (value === undefined || isLoopbackBind(value)) return;
+  const rule = `sidecar.hostMode "local" requires a loopback ${field} (${value})`;
+  context.addIssue({ code: "custom", path: [...path], message: rule, params: { rule } });
+}
+
 function validateLocalHostMode(config: CairnConfig, context: zod.RefinementCtx): void {
   if (config.sidecar.hostMode !== "local") return;
   const bindHosts = [
-    [["sidecar", "bindHost"], config.sidecar.bindHost],
     [["sidecar", "fleet", "uplink", "bindHost"], config.sidecar.fleet?.uplink?.bindHost],
     [["connector", "uplink", "bindHost"], config.connector?.uplink.bindHost],
   ] as const;
   for (const [path, value] of bindHosts) {
-    if (value === undefined || isLoopbackBind(value)) continue;
-    const field = path.join(".");
-    const rule = `sidecar.hostMode "local" requires a loopback ${field} (${value})`;
-    context.addIssue({ code: "custom", path: [...path], message: rule, params: { rule } });
+    validateLocalLoopbackBind(value, path, path.join("."), context);
   }
   const hostnames = [
     ["tunnel", "browserHostname", config.tunnel.browserHostname],
@@ -1233,6 +1261,12 @@ export const identityBearingConfigPaths = [
   "sidecar.access.teamDomain",
   "sidecar.access.audienceTag",
   "sidecar.access.operatorEmail",
+  "sidecar.appAccess.teamDomain",
+  "sidecar.appAccess.audienceTag",
+  "sidecar.appListener.bindHost",
+  "sidecar.appListener.port",
+  "sidecar.appListener.certPath",
+  "sidecar.appListener.keyPath",
   "sidecar.fleet.machines",
   "sidecar.fleetDefaults.path",
   "sidecar.githubActions.repository",

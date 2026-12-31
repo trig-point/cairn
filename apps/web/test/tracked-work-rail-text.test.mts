@@ -13,6 +13,7 @@ import { boardStopsText } from "../src/features/tracked-work/boardList.ts";
 import { INITIATIVE_STATE_ORDER, initiativeReading, initiatives, partitionDoneProjects, readyNote } from "../src/features/tracked-work/initiativeModel.ts";
 import type { InitiativeSummary as InitiativeSummaryComponent } from "../src/features/tracked-work/InitiativeSummary.tsx";
 import { noteText, notReportingText, ORCHESTRATOR_STATE_TEXT, orchestratorText, SAVE_TEXT, statusText } from "../src/features/tracked-work/railText.ts";
+import type { SourceIndicators as SourceIndicatorsComponent } from "../src/features/tracked-work/SourceIndicators.tsx";
 import type { ProjectRail as ProjectRailComponent } from "../src/features/tracked-work/ProjectRail.tsx";
 import type { LinearPausedLines as LinearPausedLinesComponent, NumberLines as NumberLinesComponent } from "../src/features/tracked-work/NotReportingLines.tsx";
 import { loadWebSsrModules } from "./support/load-web-ssr-modules.mts";
@@ -96,6 +97,15 @@ void test("a Blocked project shows its reason, its need-you count and the machin
   const shown = (status: Parameters<typeof statusText>[0]) => { const { word, detail } = statusText(status); return [word, detail]; };
   assert.deepEqual(shown({ word: "blocked", reason: "Waits for CAI-50" }), ["Blocked", "Waits for CAI-50"]);
   assert.deepEqual(shown({ word: "blocked", reason: "Waiting on you", needYou: 1, notConnected: ["laptop", "studio"] }), ["Blocked", "Waiting on you · 1 needs you · laptop, studio not connected"]);
+});
+
+void test("CAI-8032: an idle project shows its reason and counts, and a ready one shows Ready to deploy", () => {
+  const shown = (status: Parameters<typeof statusText>[0]) => { const { word, tone, detail } = statusText(status); return [word, tone, detail]; };
+  assert.deepEqual(shown({ word: "idle", reason: "In review with no lane or open PR" }), ["Idle", "tone-caution", "In review with no lane or open PR"]);
+  assert.deepEqual(shown({ word: "idle", reason: "Ready tickets waiting for a lane", blocked: 2, needYou: 1, notConnected: ["studio"] }),
+    ["Idle", "tone-caution", "Ready tickets waiting for a lane · 2 blocked · 1 needs you · studio not connected"]);
+  assert.deepEqual(shown({ word: "ready-to-deploy" }), ["Ready to deploy", "tone-ok", null]);
+  assert.deepEqual(shown({ word: "ready-to-deploy", needYou: 2 }), ["Ready to deploy", "tone-ok", "2 need you"]);
 });
 
 void test("the page shows one line for each connection Linear has paused, and none otherwise", () => {
@@ -244,6 +254,8 @@ const blocked: Status = { word: "blocked", reason: "CAI-2 waits for CAI-1" };
 const missing: Status = { word: "missing", reason: "Project not found" };
 const unread: Status = { word: "not-read-yet" };
 const unstarted: Status = { word: "not-started" };
+const idleProject: Status = { word: "idle", reason: "Ready tickets waiting for a lane" };
+const readyToDeploy: Status = { word: "ready-to-deploy" };
 const finished: Status = { word: "done" };
 const abandoned: Status = { word: "abandoned" };
 
@@ -258,7 +270,7 @@ function initiativePage(statuses: readonly Status[], change: (entry: RailEntry, 
 }
 
 void test("CAI-7359: an initiative's state is its projects' most urgent one, by one written order", () => {
-  assert.deepEqual(INITIATIVE_STATE_ORDER, ["missing", "blocked", "needs-you", "not-read-yet", "in-progress", "not-started", "done", "abandoned"]);
+  assert.deepEqual(INITIATIVE_STATE_ORDER, ["missing", "blocked", "needs-you", "not-read-yet", "in-progress", "ready-to-deploy", "idle", "not-started", "done", "abandoned"]);
   const rows: readonly [readonly Status[], string, string | null][] = [
     [[blocked, missing, running()], "Missing", null],
     [[running(2), blocked], "Blocked", null],
@@ -267,6 +279,8 @@ void test("CAI-7359: an initiative's state is its projects' most urgent one, by 
     [[unread, { word: "not-started", needYou: 1 }], "Needs you", "1 not read yet"],
     [[running(), unread, finished], "Not read yet", null],
     [[unstarted, running()], "In progress", null],
+    [[readyToDeploy, idleProject], "Ready to deploy", null],
+    [[idleProject, unstarted], "Idle", null],
     [[finished, finished, unstarted], "In progress", null],
     [[unstarted, abandoned], "Not started", null],
     [[finished, abandoned], "Done", null],
@@ -468,4 +482,22 @@ void test("a host without a Linear key shows one line that says to add one, link
   const [{ TrackedWorkPageView }] = await loadWebSsrModules(["/src/app/pages/TrackedWorkPage.tsx"]) as [{ TrackedWorkPageView: typeof TrackedWorkPageViewComponent }];
   const markup = renderToStaticMarkup(createElement(TrackedWorkPageView, { page: null, status: "Add a Linear key to see your projects" } as Parameters<typeof TrackedWorkPageViewComponent>[0]));
   assert.match(markup, /<p role="status" class="tracked-work__empty"><a [^>]*href="\/settings#linear-access"[^>]*>Add a Linear key to see your projects<\/a><\/p>/u);
+});
+
+void test("the source footer updates each last-read time independently of coverage", async () => {
+  const [{ SourceIndicators }] = await loadWebSsrModules(["/src/features/tracked-work/SourceIndicators.tsx"]) as [{ SourceIndicators: typeof SourceIndicatorsComponent }];
+  const snapshot = (lastReadAt: string | null) => ({ state: "connected", oldestConfirmedAt: "2026-01-01T13:00:00.000Z", lastReadAt, failedOrUnread: 0 } as const);
+  const render = (sources: Parameters<typeof SourceIndicators>[0]["sources"]) => renderToStaticMarkup(createElement(SourceIndicators, { sources }));
+  const github = snapshot("2026-01-01T14:00:00.000Z");
+  const initial = render({ linear: snapshot("2026-01-01T15:00:00.000Z"), github });
+  const refreshed = render({ linear: snapshot("2026-01-01T16:00:00.000Z"), github });
+  assert.match(initial, /Linear.*all read since 1\/1 · last read Jan 1, 10:00 AM ET.*GitHub.*all read since 1\/1 · last read Jan 1, 9:00 AM ET/u);
+  assert.match(refreshed, /Linear.*all read since 1\/1 · last read Jan 1, 11:00 AM ET.*GitHub.*all read since 1\/1 · last read Jan 1, 9:00 AM ET/u);
+  const empty = { state: "not-read-yet", oldestConfirmedAt: null, lastReadAt: null, failedOrUnread: 0 } as const;
+  for (const sources of [null, { linear: empty, github: empty }]) {
+    const markup = render(sources);
+    assert.match(markup, /Linear.*not read yet.*GitHub.*not read yet/u);
+    assert.doesNotMatch(markup, /last read|all read since/u);
+  }
+  assert.doesNotMatch(render({ linear: snapshot(null), github: empty }), /last read/u);
 });

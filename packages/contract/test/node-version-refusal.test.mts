@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { parseConnectorFrame } from "@cairn/contract/fleet";
+import { parseConnectorFrame } from "../src/fleet/uplink-wire.ts";
 
 function refusedFrame(reason: unknown): string {
   return JSON.stringify({ type: "connector.action.reply", requestId: "create-1",

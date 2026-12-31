@@ -22,6 +22,7 @@ export interface AuthContext {
   accessSession?: boolean;
   /** How the host signs people in; absent while only the address tells. */
   signInMode?: SignInReading["mode"] | "local-unavailable";
+  hostMode?: SignInReading["hostMode"];
   /** This browser's sign-in from `cairn open`. */
   localSignIn?: string | undefined;
   /** Asks the host whether the local sign-in still counts, and drops it if it ended. */
