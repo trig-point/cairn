@@ -2876,9 +2876,15 @@ async function composeStartedSidecar(
     void openAppAgentRelay().then(relay => relay?.purgePending(nodeId)).catch(diagnostics);
   };
   const stopAppPurgeReplay = machineAuthority.onFenceAcknowledged(replayAppPurges);
-  const sweepAppEvents = () => {
-    if (!shuttingDown) void appStore?.then(store => store.sweepExpiredEvents(new Date())).catch(diagnostics);
+  const sweepAppEvents = async (startup = false) => {
+    if (shuttingDown) return;
+    const store = await (uplink !== undefined && startup && appStore === undefined && existsSync(statePath + APP_SURFACE_SQLITE_SUFFIX) ? loadStore() : appStore);
+    if (store === undefined || shuttingDown) return;
+    const now = new Date();
+    store.sweepExpiredEvents(now);
+    if (uplink !== undefined && store.sweepIdleImageConversations(now) > 0) (await openAppAgentRelay())?.fence();
   };
+  const sweepAndReplayAppPurges = (startup = false) => sweepAppEvents(startup).catch(diagnostics).then(() => replayAppPurges());
   const closeAppStore = () => appStore?.then(store => store.close(), (error: unknown) => diagnostics(error instanceof Error ? error.name : typeof error));
   try {
     sidecar = await startSidecar(config.sidecar, {
@@ -3009,15 +3015,14 @@ async function composeStartedSidecar(
     if (view.kind === "readable" && view.open === undefined) uplink?.broadcastModelGateway();
   }));
   const loadTimer = startAfterOpen(() => setInterval(() => {
-    sweepAppEvents();
-    replayAppPurges();
+    void sweepAndReplayAppPurges();
     recoverLaneReservations();
     updates.checkMove();
     lastHostLoad = hostLoad();
     sessionTickets.record(readLanes(), Date.now());
     starts.drain();
   }, loadInterval).unref());
-  void afterOpen(() => { sweepAppEvents(); replayAppPurges(); });
+  void afterOpen(() => { void sweepAndReplayAppPurges(true); });
   const stopActionsPoll = startAfterOpen(() => actionsActivity.start());
   void afterOpen(() => {
     provenBuilds?.start();

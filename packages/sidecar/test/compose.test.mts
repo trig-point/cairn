@@ -24,6 +24,7 @@ import {
 import { WORKFLOW_CHANGE_HAND_BACK_API_PATH, WORKFLOW_CHANGE_PRESS_API_PATH } from "@cairn/contract/workflow-change-view";
 import { CONNECTOR_PROTOCOL_VERSION, FLEET_REFUSAL_HEADER, FLEET_REFUSAL_UNAVAILABLE, machineSubprotocols, parseSidecarFrame, serializeFrame } from "@cairn/contract/fleet";
 import { tryTakeRunLock } from "@cairn/host-service";
+import { openAppSurfaceStore } from "../src/app-surface/store.ts";
 import { TrackedWorkStore, trackedWorkHoldPath, trackedWorkStorePath } from "../src/tracked-work-store.ts";
 import { openUplinkSocket, upgradeRefusal } from "./connector-uplink-harness.mts";
 import { configSchema, SecretValue, type CairnConfig } from "@cairn/contract/config";
@@ -607,6 +608,39 @@ void test("a configured Linear connection opens the tracked-work store on a side
   const released = await tryTakeRunLock(hold);
   assert.equal(released.kind, "held");
   if (released.kind === "held") released.lock.release();
+});
+
+void test("startup without an uplink leaves an active app turn alone", async context => {
+  await useTemporaryStateHome(context);
+  const directory = await mkdtemp(join(tmpdir(), "cairn-compose-app-state-")), statePath = join(directory, "private", "fleet");
+  const socketAddress = socketFixtureAddress(process.platform, undefined, directory);
+  const daemon = new CompositionFeedServer(socketAddress.socketPath);
+  let sidecar: Awaited<ReturnType<typeof composeSidecar>> | undefined;
+  try {
+    await daemon.ready();
+    const store = await openAppSurfaceStore(statePath);
+    try {
+      const at = new Date().toISOString(), appId = "app", appUserId = "user", conversationId = "chat", turnId = "turn";
+      const app = { appId, definitionVersion: 1, grantVersion: 1, createdAt: at, updatedAt: at };
+      assert.ok(store.addDefinition({ ...app, definitionJson: "{}" }));
+      assert.ok(store.addConversation({ ...app, appUserId, conversationId, workerNodeId: "worker", sourceHash: null, metadataJson: null }));
+      assert.ok(store.updateTurn([appId, appUserId, conversationId], null, turnId, null, at));
+    } finally { store.close(); }
+    const base = compositionConfig(socketAddress);
+    sidecar = await composeSidecar({
+      ...base, sidecar: { ...base.sidecar, authToken: new SecretValue(VALID_TOKEN), fleet: { statePath, machines: [] } },
+      tunnel: { ...base.tunnel, browserHostname: new URL(ALLOWED_ORIGIN).hostname },
+    });
+    assert.equal(sidecar.connectorUplink, undefined);
+    const { origin, signIn } = await localPageCredentials(sidecar.address.port, VALID_TOKEN);
+    const response = await fetch(origin + "/api/settings/app-surface/conversations", { headers: { origin, [LOCAL_SIGN_IN_HEADER]: signIn } });
+    assert.equal(response.status, 200);
+    assert.partialDeepStrictEqual(await response.json(), { conversations: [{ conversationId: "chat", activeTurnId: "turn" }] });
+  } finally {
+    await sidecar?.close();
+    await daemon.close();
+    await rm(directory, { recursive: true, force: true });
+  }
 });
 
 void test("the held sidecar serves only direct update probes until open", { timeout: COMPOSE_TEST_HANG_CEILING_MILLISECONDS }, async context => {
