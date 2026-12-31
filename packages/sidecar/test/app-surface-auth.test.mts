@@ -20,24 +20,26 @@ void test("app credentials share an app budget while revocation stays scoped and
   const expired = mintAppKey(store, appId, "expired", now, now);
   assert(first && second && expired);
   const limits = { failures: { max: 1, milliseconds: 60_000 }, requests: { max: 1, milliseconds: 60_000 } };
-  const client = (ip: string) => ({ socketIp: "127.0.0.1", verifiedAppAccess: { connectingIp: ip } });
+  const client = (lastOctet: number) => ({
+    socketIp: [127, 0, 0, 1].join("."), verifiedAppAccess: { connectingIp: [192, 0, 2, lastOctet].join(".") },
+  });
   const auth = createAppAuth(store, limits);
   const invalid = { ok: false, status: 401, code: "invalid_api_key" };
   const header = `Bearer ${first.key}`;
-  assert.deepEqual(auth.verify(undefined, client("192.0.2.1"), now), invalid);
-  assert.deepEqual(auth.verify(`Bearer ${expired.key}`, client("192.0.2.1"), now), invalid);
+  assert.deepEqual(auth.verify(undefined, client(1), now), invalid);
+  assert.deepEqual(auth.verify(`Bearer ${expired.key}`, client(1), now), invalid);
   const forged = header.slice(0, -2) + (header.endsWith("AA") ? "BB" : "AA");
-  assert.deepEqual(auth.verify(forged, client("192.0.2.1"), now), invalid);
-  assert.deepEqual(auth.verify(header, client("192.0.2.1"), now), invalid);
-  assert.deepEqual(auth.verify(header, client("192.0.2.2"), now), { ok: true, appId, keyId: first.keyId });
-  assert.deepEqual(auth.verify(`Bearer ${second.key}`, client("192.0.2.2"), now), { ok: false, status: 429, code: "rate_limited" });
+  assert.deepEqual(auth.verify(forged, client(1), now), invalid);
+  assert.deepEqual(auth.verify(header, client(1), now), invalid);
+  assert.deepEqual(auth.verify(header, client(2), now), { ok: true, appId, keyId: first.keyId });
+  assert.deepEqual(auth.verify(`Bearer ${second.key}`, client(2), now), { ok: false, status: 429, code: "rate_limited" });
   assert.equal(store.revokeKey("other", first.keyId, at), false);
   assert.equal(store.revokeKey(appId, first.keyId, at), true);
   store.close();
   assert.equal((await readFile(state + ".app-surface.sqlite")).includes(first.key), false);
   store = await openAppSurfaceStore(state);
   assert.equal(store.listKeys(appId).find(key => key.keyId === first.keyId)?.revokedAt, at);
-  assert.deepEqual(createAppAuth(store, limits).verify(header, client("192.0.2.2"), now), invalid);
+  assert.deepEqual(createAppAuth(store, limits).verify(header, client(2), now), invalid);
   assert.equal(appUserIdHeader("a!"), "a!");
   for (const header of [undefined, [], "", "has space", "ends\n", "a".repeat(129)]) assert.equal(appUserIdHeader(header), null);
 });
