@@ -665,6 +665,10 @@
     "CAI-4734": { "reason": "operator-request" },
     "CAI-4423": { "reason": "install-run-fix" },
     "CAI-6611": { "reason": "operator-request" },
-    "CAI-7874": { "reason": "operator-request" }
+    "CAI-7874": { "reason": "operator-request" },
+    "CAI-8037": { "reason": "operator-request" },
+    "CAI-8038": { "reason": "operator-request" },
+    "CAI-8039": { "reason": "operator-request" },
+    "CAI-8040": { "reason": "operator-request" }
   }
 }

@@ -25,7 +25,7 @@ export type MergeReadCaps = { -readonly [Name in keyof typeof MERGE_READ_CAPS]: 
 const UNREADABLE = "repository-unreadable";
 const MISMATCH = "repository-mismatch";
 /** A limit GitHub answered; the gate's own refusal is plain "rate-limited", so only this one counts as an attempt on the PR. */
-const RATE_LIMITED_SENT = "rate-limited-sent";
+export const RATE_LIMITED_SENT = "rate-limited-sent";
 /** The documented minimum cost of one call, used to guess a send's cost until a reply measures it. */
 const MINIMUM_CALL_POINTS = 1;
 /** The largest value of GraphQL's 32-bit signed `Int`, the type of `pullRequest(number:)`. */
