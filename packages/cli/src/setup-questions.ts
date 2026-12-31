@@ -66,6 +66,13 @@ function selectionDefaults(previous: SetupAnswers | undefined): SetupSelection |
     ...(hostMode !== undefined || previous.cloudflare !== undefined ? { hostMode: hostMode ?? "web-address" } : {}),
     ...(previous.role === "member" ? { join: encodeSetupJoin(previous.destination) } : {}) };
 }
+export function askConnectWebAddressAnswers(prompt: SetupPrompt, print: (line: string) => void, signal: AbortSignal, saved: Extract<SetupAnswers, { hostMode: "local" }>, cloudflare?: SetupCloudflareQuestions): Promise<SetupAnswers> {
+  const { nodeId, agents } = saved;
+  return askSetupQuestions(prompt, print, nodeId, signal, undefined, saved, {
+    role: "host", hostMode: "web-address", nodeId, agents, gatewayKinds: [], modelGatewayMachine: null,
+  }, cloudflare);
+}
+
 export async function askSetupQuestions(prompt: SetupPrompt, print: (line: string) => void, defaultNodeId: string, signal: AbortSignal, joined?: SetupDestination, previous?: SetupAnswers, initial?: SetupSelection, cloudflare?: SetupCloudflareQuestions, skipScheduledReviews = false, installed?: InstalledGateways, kept: InstalledValues = {}, readAbsent?: AbsentAgentsReader): Promise<SetupAnswers> {
   const { askUntil } = setupAsker(prompt, print, signal);
   const selection = initial ?? await askSetupSelection(prompt, defaultNodeId, signal, joined,

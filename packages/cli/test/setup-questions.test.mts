@@ -16,13 +16,13 @@ import fc from "fast-check";
 import { buildHostInstallConfig, buildInstallConfig, installLockDiagnosticPaths, resolveHostInstallPaths, resolveMemberInstallPaths, resolveSetupAnswersPath, resolveSetupLockPath } from "@cairn/contract/install-config";
 import { setupAdmissionWaiting, takeSetupAdmissionWait } from "../src/member-handoff-guard.ts";
 import { memberAdmitLine } from "../src/install-member.ts";
-import { readMachineName } from "@cairn/contract/config";
+import { configSchema, readMachineName } from "@cairn/contract/config";
 import { runMachineRenameCommand } from "../src/machine-rename.ts";
 import { parseSetupAnswers, type SetupAnswers, type SetupDestination } from "../src/setup-answer-schema.ts";
-import { askSetupQuestions, setupSummary } from "../src/setup-questions.ts";
+import { askConnectWebAddressAnswers, askSetupQuestions, setupSummary } from "../src/setup-questions.ts";
 import { fixtureAgentResolution } from "../../../test-support/agent-cli.mts";
 import { decodeSetupJoin, encodeSetupJoin } from "../src/setup-join.ts";
-import { readSavedSetupAnswers, readSetupDocument } from "../src/setup-answers.ts";
+import { installedAnswers, readSavedSetupAnswers, readSetupDocument, requireInstalledHostMode } from "../src/setup-answers.ts";
 import { runSetupCommand } from "../src/setup-command.ts";
 import { readInstalledGateways } from "../src/setup-selection.ts";
 import type { SetupStep } from "../src/setup-runner.ts";
@@ -42,9 +42,10 @@ import { finishTests, test } from "./support/shared-test-powershell.mts";
 const standardUser = () => Promise.resolve({ exitCode: 0, stdout: "False", stderr: "" });
 
 const modeQuestion = "Where will you use Cairn? (1. Only on this computer, 2. With a web address)";
+const webNames = { domain: "example.test", browserHostname: "browser.example.test", uplinkHostname: "uplink.example.test", allowedEmail: "tester@example.test" };
 const host: SetupAnswers = { version: 1, role: "host", hostMode: "web-address", nodeId: "host", agents: ["claude"], gatewayKinds: ["codex"],
   destination: { hostNodeId: "host", browserOrigin: `https://${["browser", "example", "test"].join(".")}`, uplinkUrl: "wss://uplink.example.test/connector", reviewResearchHost: "host", modelGatewayMachine: "gateway" },
-  cloudflare: { domain: "example.test", browserHostname: "browser.example.test", uplinkHostname: "uplink.example.test", relayHostname: "relay.example.test", allowedEmail: "tester@example.test" } };
+  cloudflare: { ...webNames, relayHostname: "relay.example.test" } };
 const member: Extract<SetupAnswers, { role: "member" }> = { version: 1, role: "member", nodeId: "member", agents: ["codex"], gatewayKinds: [], destination: { ...host.destination, corpusRepository: "git@github.com:tester/corpus.git" } };
 const databaseExec = Object.getOwnPropertyDescriptor(DatabaseSync.prototype, "exec")!.value as DatabaseSync["exec"];
 const testOptions = { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS };
@@ -201,6 +202,87 @@ async function installedMember(input: Awaited<ReturnType<typeof fixture>>) {
   await writeFile(paths.recordPath, JSON.stringify({ version: 1, services: {}, pendingRestarts: [], tunnelDigest: null, member: { nodeId: member.nodeId, uplinkUrl: member.destination.uplinkUrl, reviewResearchHostNodeId: member.destination.reviewResearchHost, credentialPath: paths.credentialPath, adopted: false } }));
   await writeFile(paths.publisherConfigPath, JSON.stringify({ remoteUrl: member.destination.corpusRepository }));
 }
+
+const localHost: Extract<SetupAnswers, { hostMode: "local" }> = {
+  version: 1, role: "host", hostMode: "local", nodeId: host.nodeId, agents: ["codex", "claude"], gatewayKinds: [],
+  destination: { hostNodeId: host.nodeId, reviewResearchHost: "review-host", modelGatewayMachine: null },
+};
+const upgradeWithoutCloudflare = {
+  ...localHost, hostMode: "web-address" as const,
+  destination: { ...localHost.destination, browserOrigin: host.destination.browserOrigin!, uplinkUrl: host.destination.uplinkUrl },
+};
+const upgradedHost = { ...upgradeWithoutCloudflare, cloudflare: webNames };
+function localHostConfig(input: Awaited<ReturnType<typeof fixture>>) {
+  return buildHostInstallConfig({ hostMode: "local", nodeId: localHost.nodeId,
+    reviewResearchHostNodeId: localHost.destination.reviewResearchHost, environment: input.environment,
+    repositoryRoot: input.root, nodeProgram: process.execPath, connectorLabel: "cairn.connector" });
+}
+
+await test("connect asks only for the web address and keeps the installed host choices", testOptions, async (context) => {
+  const { root } = await fixture(context);
+  const corpus = { authoringRoot: join(root, "corpus"), databasePath: join(root, "corpus.db") };
+  const input = scripted(["", "", "", webNames.allowedEmail]);
+  const answers = await askConnectWebAddressAnswers(input.prompt, noPrint, new AbortController().signal, { ...localHost, corpus }, {
+    zones: () => Promise.resolve([{ name: webNames.domain }]),
+    hostnameDefault: (domain, label) => {
+      assert.equal(domain, webNames.domain);
+      return Promise.resolve(label === "cairn" ? webNames.browserHostname : webNames.uplinkHostname);
+    },
+  });
+  assert.deepEqual(input.questions, ["Your domain on Cloudflare?", "Browser hostname?", "Uplink hostname?", "Allowed sign-in email?"]);
+  assert.deepEqual(answers, { ...upgradedHost, corpus });
+});
+
+await test("host mode changes require opt-in and complete web settings without gateways", testOptions, async (context) => {
+  const input = await fixture(context);
+  const config = configSchema.parse(localHostConfig(input));
+  const options = { allowLocalUpgrade: true };
+  assert.throws(() => requireInstalledHostMode(config, upgradedHost), /Host mode cannot change/u);
+  assert.doesNotThrow(() => requireInstalledHostMode(config, upgradedHost, options));
+  for (const key of ["domain", "browserHostname", "uplinkHostname", "allowedEmail"] as const) {
+    assert.throws(() => requireInstalledHostMode(config, { ...upgradedHost,
+      cloudflare: { ...webNames, [key]: "" } }, options), /Invalid hostnames|Invalid allowed email/u);
+  }
+  assert.throws(() => requireInstalledHostMode(config, upgradeWithoutCloudflare, options), /Invalid setup object/u);
+  for (const answers of [{ ...upgradedHost, gatewayKinds: host.gatewayKinds },
+    { ...upgradedHost, destination: host.destination }, { ...upgradedHost, gatewayClientPorts: { codex: 12345 } },
+    { ...upgradedHost, cloudflare: host.cloudflare! }]) {
+    assert.throws(() => requireInstalledHostMode(config, answers, options), /Set up model gateways after adding the web address/u);
+  }
+  const webConfig = { ...config, sidecar: { ...config.sidecar, hostMode: "web-address" as const } };
+  assert.throws(() => requireInstalledHostMode(webConfig, localHost), /Host mode cannot change/u);
+  assert.throws(() => requireInstalledHostMode(webConfig, localHost, options), /Host mode cannot change/u);
+});
+
+await test("installed answers validate a local upgrade without writing or allowing protected changes", testOptions, async (context) => {
+  const input = await fixture(context);
+  const { configPath, publisherConfigPath } = resolveHostInstallPaths(input.environment, localHost.nodeId);
+  const corpus = { authoringRoot: join(input.root, "corpus"), databasePath: join(input.root, "corpus.db") };
+  const config = localHostConfig(input);
+  const configText = JSON.stringify({ ...config, corpus: { ...config.corpus, ...corpus } });
+  const publisher = JSON.stringify({ canonical: { authoringRoot: corpus.authoringRoot } });
+  await privateDirectory(dirname(configPath));
+  await privateDirectory(dirname(publisherConfigPath));
+  await writeFile(configPath, configText);
+  await writeFile(publisherConfigPath, publisher);
+  const previous = { ...localHost, corpus };
+  const answers = { ...upgradedHost, corpus };
+  await assert.rejects(installedAnswers(answers, input.environment, previous), /Host mode cannot change/u);
+  const validate = (candidate: SetupAnswers) => installedAnswers(candidate, input.environment, previous, { allowLocalUpgrade: true });
+  assert.equal((await validate(answers))?.tunnel.name, config.tunnel.name);
+  await assert.rejects(validate({ ...answers, nodeId: "other" }), /Node ID cannot change/u);
+  await assert.rejects(validate({ ...answers, corpus: { ...corpus, databasePath: join(input.root, "other.db") } }), /Corpus paths cannot change/u);
+  await assert.rejects(validate({ ...answers, destination: { ...answers.destination, reviewResearchHost: "other" } }), /Review host cannot change/u);
+  assert.equal(await readFile(configPath, "utf8"), configText);
+  assert.equal(await readFile(publisherConfigPath, "utf8"), publisher);
+  await assert.rejects(readFile(input.path), { code: "ENOENT" });
+
+  await installedHost(input);
+  const renamed = parseSetupAnswers({ ...upgradedHost, cloudflare: { ...webNames, browserHostname: `other.${webNames.domain}` },
+    destination: { ...upgradedHost.destination, reviewResearchHost: host.nodeId, browserOrigin: `https://other.${webNames.domain}` } });
+  await assert.rejects(installedAnswers(renamed, input.environment, undefined, { allowLocalUpgrade: true }), /Hostnames cannot change/u);
+});
+
 await test("host gateway choices include agents used only by members", testOptions, async () => {
   const input = scripted(["2", "host", "", "yes", "no", "no", "codex", "gateway", "example.test", "browser.example.test", "uplink.example.test", "relay.example.test", "tester@example.test"]);
   assert.deepEqual(await askSetupQuestions(input.prompt, noPrint, "host", new AbortController().signal), host);
