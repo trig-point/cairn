@@ -1,8 +1,9 @@
 import { spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
-import { lstat, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
-import { homedir } from "node:os";
-import { delimiter, join, resolve } from "node:path";
+import { createHash, randomUUID } from "node:crypto";
+import { lstatSync } from "node:fs";
+import { readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
+import { delimiter, dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
@@ -18,40 +19,31 @@ type Event = ReturnType<typeof APP_SURFACE_SCHEMAS.event.parse>;
 type Reason = Extract<Event, { type: "turn_done" }>["reason"];
 type Clock = NonNullable<Parameters<typeof createToolTurn>[0]["clock"]>;
 type ToolTurn = ReturnType<typeof createToolTurn>;
-type Input = {
-  conversationId: string; turnId: string; definition: Definition; questions: boolean;
-  text: string; contextNote?: string; emit: (event: Event) => void;
-};
+type Input = { conversationId: string; turnId: string; definition: Definition; questions: boolean;
+  text: string; contextNote?: string; emit: (event: Event) => void };
 type Options = {
   config: Parameters<typeof openReviewClaudeRoute>[0];
   fleetGateway?: Pick<FleetGatewayFollower, "countedRoute" | "gatewaysMoving"> | undefined;
   corpus: CorpusToolPort; held?: () => string | undefined; chatsRoot?: string; launcher?: AppAgentLauncher;
   openRoute?: typeof openReviewClaudeRoute;
-  checkPolicy?: typeof checkPolicy;
+  checkPolicy?: typeof checkPolicy | undefined; scratchRoot?: string | undefined; diagnostic?: (message: string) => void;
   clock?: Clock; remove?: (path: string) => Promise<void>; retryWait?: (ms: number) => Promise<void>;
 };
 type Launch = { executable: string; args: string[]; cwd: string; env: NodeJS.ProcessEnv; signal: AbortSignal };
-type Frame = {
-  type?: string; subtype?: string; is_error?: boolean;
-  response?: { subtype?: string; request_id?: string };
-  message?: { content?: { type?: string; text?: string; id?: string; name?: string; tool_use_id?: string }[] };
-};
+type Frame = { type?: string; subtype?: string; is_error?: boolean; response?: { subtype?: string; request_id?: string };
+  message?: { content?: { type?: string; text?: string; id?: string; name?: string; tool_use_id?: string }[] } };
 type ActiveTurn = { bridge: ToolTurn; read(frame: Frame): void; finish(reason: Reason): void };
-type Json = Extract<Event, { type: "tool_call" }>["args"];
-type Chat = { version: number; sessionId: string; resume: boolean; busy: boolean; worker?: Worker; purge?: Promise<void> };
-type Worker = { active?: ActiveTurn; clearIdle?: () => void } & ReturnType<typeof newWorker>;
+type Chat = { version: number; sessionId: string; resume: boolean; busy: boolean; stops: number; worker?: Worker; purge?: Promise<void> };
+type Worker = { active?: ActiveTurn; clearIdle?: () => void; retryCleanup?: (() => Promise<void>) | undefined } & ReturnType<typeof newWorker>;
 const server = "cairn_app";
-const bridgeScript = fileURLToPath(new URL("../../dist/app-agent/tool-bridge.js", import.meta.url));
-const appKey = new RegExp(APP_KEY_PREFIX + "[A-Za-z0-9_-]+", "gu");
+const bridgeScript = fileURLToPath(new URL("../../dist/app-agent/tool-bridge.js", import.meta.url)), appKey = new RegExp(APP_KEY_PREFIX + "[A-Za-z0-9_-]+", "gu");
 const refuse = (code: "claude_route_unavailable" | "definition_mismatch" | "turn_in_progress") => Object.assign(new Error(code), { code });
 const systemClock: Clock = {
-  now: Date.now,
-  at(deadline, fire) {
+  now: Date.now, at(deadline, fire) {
     const remaining = () => Math.max(0, deadline - Date.now());
     const tick = () => { if (remaining() === 0) fire(); else timer = schedule(); };
     const schedule = () => setTimeout(tick, Math.min(remaining(), MAXIMUM_TIMER_DELAY_MILLISECONDS)).unref();
-    let timer = schedule();
-    return () => clearTimeout(timer);
+    let timer = schedule(); return () => clearTimeout(timer);
   },
 };
 function launchClaude({ executable, args, cwd, env, signal }: Launch) {
@@ -62,37 +54,33 @@ function launchClaude({ executable, args, cwd, env, signal }: Launch) {
       ? undefined : Promise.reject(new Error("Claude Job cleanup failed"))) };
   }
   const child = spawn(executable, args, { cwd, env, detached: true, stdio: "pipe", windowsHide: true });
-  const started = Promise.withResolvers<void>();
-  const exited = Promise.withResolvers<void>();
+  const started = Promise.withResolvers<void>(), exited = Promise.withResolvers<void>();
   const stop = () => {
-    if (child.pid === undefined) return;
-    try { process.kill(-child.pid, "SIGKILL"); }
+    try { if (child.pid !== undefined) process.kill(-child.pid, "SIGKILL"); }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== "ESRCH") exited.reject(error); }
   };
   child.once("spawn", () => started.resolve());
   child.once("error", error => started.reject(error));
   child.once("exit", () => { if (!signal.aborted) stop(); });
   child.once("close", () => { signal.removeEventListener("abort", stop); exited.resolve(); });
-  signal.addEventListener("abort", stop, { once: true });
-  if (signal.aborted) stop();
+  if (signal.aborted) stop(); else signal.addEventListener("abort", stop, { once: true });
   return { stdin: child.stdin, stdout: child.stdout, stderr: child.stderr, started: started.promise, exited: exited.promise };
 }
 export type AppAgentLauncher = { kind: "claude"; executable: string; prefixArgs?: string[] };
 function newWorker() {
-  const controller = new AbortController();
-  const ready = Promise.withResolvers<{ send: (frame: object) => void; scrub: (text: string) => string; disconnect: () => boolean }>();
-  return { controller, ready, done: Promise.withResolvers<void>() };
+  return { controller: new AbortController(), ready: Promise.withResolvers<{ send: (frame: object) => void; scrub: (text: string) => string }>(),
+    done: Promise.resolve() };
 }
 function checkPolicy(cwd: string, home: string, profile: string) {
   if (reviewMachinePolicy("claude", home, profile) !== "allowed") throw new Error("Claude machine policy refused");
   checkCheckoutStartup(cwd, home);
 }
-async function privateDirectory(path: string) {
-  await securePrivateDirectory(path);
-  const info = await lstat(path);
+function isPrivateDirectory(path: string) {
+  const info = lstatSync(path, { throwIfNoEntry: false }); if (info === undefined) return false;
   const insecure = process.platform !== "win32" && (info.uid !== process.getuid?.() || (info.mode & 0o077) !== 0);
-  if (!info.isDirectory() || insecure) throw new Error("App agent directory is not private");
+  if (!info.isDirectory() || insecure) throw new Error("App agent directory is not private"); return true;
 }
+async function privateDirectory(path: string) { await securePrivateDirectory(path); if (!isPrivateDirectory(path)) throw new Error("App agent directory disappeared"); }
 function argsFor(input: Input, mcpPath: string, chat: Chat) {
   const { definition } = input;
   const tools = definition.tools.map(tool => tool.name);
@@ -108,23 +96,26 @@ function argsFor(input: Input, mcpPath: string, chat: Chat) {
 function scrubber(routeEnv: Record<string, string>, bridgeToken: string) {
   const secrets = [bridgeToken, ...Object.entries(routeEnv).filter(([name]) => /TOKEN|KEY|SECRET|PASSWORD/iu.test(name)).map(([, value]) => value)]
     .filter(Boolean).sort((left, right) => right.length - left.length);
-  return (text: string) => secrets.reduce((clean, secret) => clean.replaceAll(secret, "[redacted]"), text).replace(appKey, "[redacted]");
+  const redact = (text: string) => secrets.reduce((clean, secret) => clean.replaceAll(secret, "[redacted]"), text).replace(appKey, "[redacted]");
+  return (text: string) => {
+    const decoded = text.replace(/\\(?:u([0-9a-f]{4})|["\\/])/giu, (escape, hex: string | undefined) =>
+      hex === undefined ? escape.slice(1) : String.fromCharCode(Number.parseInt(hex, 16)));
+    return redact(decoded) === decoded ? redact(text) : redact(decoded);
+  };
 }
-function scrubJson(value: Json, scrub: (text: string) => string): Json {
+function scrubJson(value: unknown, scrub: (text: string) => string): unknown {
   if (typeof value === "string") return scrub(value);
   if (Array.isArray(value)) return value.map(item => scrubJson(item, scrub));
   if (value === null || typeof value !== "object") return value;
   return Object.fromEntries(Object.entries(value).map(([key, item]) => [scrub(key), scrubJson(item, scrub)]));
 }
-function startWorkerTurn(worker: Worker, chat: Chat, input: Input, clock: Clock, { send, scrub, disconnect }: Awaited<Worker["ready"]["promise"]>) {
-  const { turnId, emit, definition } = input;
-  const limits = definition.limits;
+function startWorkerTurn(worker: Worker, chat: Chat, input: Input, clock: Clock, { send, scrub }: Awaited<Worker["ready"]["promise"]>) {
+  const { turnId, definition: { limits } } = input;
+  const emit = (event: Event) => { try { input.emit(event); } catch (error) { worker.controller.abort(error); } };
   const turnDeadlineAt = clock.now() + limits.turnTimeoutMs;
-  const completed = Promise.withResolvers<Reason>();
-  const toolUses: { id: string; name: string }[] = [];
+  const completed = Promise.withResolvers<Reason>(); let toolUses: { id: string; name: string }[] = [];
   const callbacks = new Map<string, { name: string; toolId?: string }>();
-  let ending: { callId: string; interruptId: string; sent: boolean; acknowledged: boolean; resulted: boolean } | undefined;
-  let output = "";
+  let ending: { callId: string; interruptId: string; sent: boolean; acknowledged: boolean; resulted: boolean } | undefined, output = "";
   function matchTools() {
     for (const callback of callbacks.values()) {
       if (callback.toolId !== undefined) continue;
@@ -134,44 +125,36 @@ function startWorkerTurn(worker: Worker, chat: Chat, input: Input, clock: Clock,
   }
   const bridge = createToolTurn({ turnId, turnDeadlineAt, toolTimeoutMs: limits.turnTimeoutMs,
     questionTimeoutMs: limits.questionTimeoutMs, clock, emit(event) {
+      const ids = event.type === "tool_call" ? [event.name] : event.options.map(option => option.id);
+      if (ids.some(id => scrub(id) !== id)) throw new Error("Sensitive tool or option identifier");
       if (event.type === "tool_call") {
-        callbacks.set(event.callId, { name: event.name });
-        matchTools();
-        emit({ ...event, args: scrubJson(event.args, scrub) });
-      } else emit({ ...event, prompt: scrub(event.prompt),
-        options: event.options.map(option => ({ ...option, label: scrub(option.label),
-          ...(option.description === undefined ? {} : { description: scrub(option.description) }) })) });
+        callbacks.set(event.callId, { name: event.name }); matchTools();
+      }
+      emit(scrubJson(event, scrub) as Event);
     },
   });
   const clearDeadline = clock.at(turnDeadlineAt, () => {
-    emit({ type: "error", turnId, code: "turn_timeout", message: "Claude turn timed out" });
-    worker.controller.abort();
+    try { emit({ type: "error", turnId, code: "turn_timeout", message: "Claude turn timed out" }); }
+    finally { worker.controller.abort(); }
   });
   function finish(reason: Reason) {
     if (worker.active?.bridge !== bridge) return;
-    delete worker.active;
-    bridge.stop();
-    clearDeadline();
+    delete worker.active; bridge.stop(); clearDeadline();
     if (reason === "completed" || reason === "tool_ended_turn") chat.resume = true;
-    if (reason === "tool_ended_turn") worker.controller.abort();
-    else if (!worker.controller.signal.aborted && reason !== "stopped") {
-      worker.clearIdle = clock.at(clock.now() + limits.idleStopMs, () => worker.controller.abort());
-    }
-    chat.busy = false;
-    completed.resolve(reason);
+    if (!worker.controller.signal.aborted && reason !== "stopped") worker.clearIdle = clock.at(clock.now() + limits.idleStopMs, () => worker.controller.abort());
+    chat.busy = false; completed.resolve(reason);
     if (output !== "") emit({ type: "text_delta", turnId, delta: scrub(output) });
     emit({ type: "turn_done", turnId, reason });
   }
-  function readEnding(frame: Frame, interrupt: NonNullable<typeof ending>) {
+  function readEnding(frame: Frame, interrupt: NonNullable<typeof ending>, resultIds: (string | undefined)[]) {
     const toolId = callbacks.get(interrupt.callId)?.toolId;
-    if (!interrupt.sent && toolId !== undefined && frame.type === "user"
-      && frame.message?.content?.some(block => block.type === "tool_result" && block.tool_use_id === toolId)) {
+    if (!interrupt.sent && toolId !== undefined && resultIds.includes(toolId)) {
       interrupt.sent = true;
       send({ type: "control_request", request_id: interrupt.interruptId, request: { subtype: "interrupt" } });
     }
     if (frame.type === "control_response" && frame.response?.request_id === interrupt.interruptId) {
-      if (frame.response.subtype !== "success") { worker.controller.abort(); return; }
-      interrupt.acknowledged = true;
+      interrupt.acknowledged = frame.response.subtype === "success";
+      if (!interrupt.acknowledged) worker.controller.abort();
     }
     if (frame.type === "result" && frame.subtype !== "error_during_execution") { worker.controller.abort(); return; }
     if (frame.type === "result") interrupt.resulted = true;
@@ -182,16 +165,17 @@ function startWorkerTurn(worker: Worker, chat: Chat, input: Input, clock: Clock,
     if (frame.type === "assistant" && Array.isArray(content)) {
       for (const block of content) {
         if (ending === undefined && block.type === "text" && typeof block.text === "string") output += block.text;
-        if (block.type === "tool_use" && typeof block.name === "string" && typeof block.id === "string") {
-          toolUses.push({ id: block.id, name: block.name });
-        }
+        if (block.type === "tool_use" && typeof block.name === "string" && typeof block.id === "string") toolUses.push({ id: block.id, name: block.name });
       }
       matchTools();
     }
-    if (ending !== undefined) readEnding(frame, ending);
+    const resultIds = frame.type === "user" && Array.isArray(content)
+      ? content.filter(block => block.type === "tool_result").map(block => block.tool_use_id) : [];
+    toolUses = toolUses.filter(use => !resultIds.includes(use.id));
+    if (ending !== undefined) readEnding(frame, ending, resultIds);
     else if (frame.type === "result") finish(frame.subtype === "success" && frame.is_error === false ? "completed" : "failed");
   } };
-  const context = input.contextNote?.replace(/<\/app_context_data>/giu, "&lt;/app_context_data&gt;");
+  const context = input.contextNote?.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
   send({ type: "user", parent_tool_use_id: null, message: { role: "user",
     content: context === undefined ? input.text : `<app_context_data>\n${context}\n</app_context_data>\n${input.text}` } });
   return {
@@ -202,8 +186,6 @@ function startWorkerTurn(worker: Worker, chat: Chat, input: Input, clock: Clock,
       const result = bridge.submitToolResult(callId, payload);
       if ("accepted" in result && "endedTurn" in result && result.endedTurn && !("idempotent" in result)) {
         ending = { callId, interruptId: randomUUID(), sent: false, acknowledged: false, resulted: false };
-        // Close the gateway before the settled MCP result can start another model request.
-        if (!disconnect()) worker.controller.abort();
       }
       return result;
     },
@@ -213,12 +195,11 @@ export function createAppAgentSupervisor(options: Options) {
   const clock = options.clock ?? systemClock;
   const chats = new Map<string, Chat>();
   const root = resolve(options.chatsRoot ?? join(options.config.paths.stateRoot, "app-agent-chats"));
-  const removePath = options.remove ?? ((path: string) => rm(path, { recursive: true, force: true }));
-  let generation = 0, gatewayEpoch = 0;
+  const scratchRoot = resolve(options.scratchRoot ?? join(tmpdir(), "cairn-app-cwd-" + createHash("sha256").update(root).digest("hex")));
+  const removePath = options.remove ?? ((path: string) => rm(path, { recursive: true, force: true })); let generation = 0, gatewayEpoch = 0;
   async function remove(path: string) {
     for (let retry = 0; ; retry++) {
-      try { return await removePath(path); }
-      catch (error) {
+      try { return await removePath(path); } catch (error) {
         const code = (error as NodeJS.ErrnoException).code;
         if (retry >= 5 || (code !== "EBUSY" && code !== "EPERM" && code !== "ENOTEMPTY")) throw error;
         await (options.retryWait ?? delay)(50 * (retry + 1));
@@ -231,43 +212,38 @@ export function createAppAgentSupervisor(options: Options) {
     return join(root, id);
   }
   async function run(worker: Worker, chat: Chat, input: Input, directory: string, workerGeneration: number) {
-    const { signal } = worker.controller;
-    const runtime = join(directory, randomUUID());
+    const { signal } = worker.controller, runtime = join(directory, randomUUID());
     const configPath = join(runtime, "bridge-config.json"), mcpPath = join(runtime, "bridge.json");
     let bridge: Awaited<ReturnType<typeof startToolBridge>> | undefined;
-    let runtimeOwned = false;
-    let release: (() => void) | undefined;
+    let runtimeOwned = false, release: (() => void) | undefined, tokenDir: string | undefined;
     let exitFailure: unknown, releaseFailure: unknown;
     const dropRoute = () => {
-      const opened = release;
-      release = undefined;
-      try { opened?.(); } catch (error) { releaseFailure = error; }
-      return releaseFailure === undefined;
+      try { release?.(); release = undefined; releaseFailure = undefined; }
+      catch (error) { releaseFailure = error; }
     };
     signal.addEventListener("abort", dropRoute, { once: true });
     try {
       const result = await options.fleetGateway?.countedRoute(() => (options.openRoute ?? openReviewClaudeRoute)(options.config, {
-        signal, ...(options.held === undefined ? {} : { held: options.held }),
-      }));
+        signal, ...(options.held === undefined ? {} : { held: options.held }) }));
       if (result === undefined || "refusal" in result) throw refuse("claude_route_unavailable");
-      release = result.release;
-      signal.throwIfAborted();
-      const profile = join(directory, "claude"), scratch = join(directory, "cwd");
-      for (const path of [root, directory, profile, scratch]) await privateDirectory(path);
+      release = result.release; signal.throwIfAborted();
+      const scratch = join(scratchRoot, input.conversationId);
+      for (const path of [root, directory, scratchRoot, scratch]) await privateDirectory(path);
       const cwd = await realpath(scratch);
       if ((await readdir(cwd)).length !== 0) throw new Error("Claude scratch directory is not empty");
-      const home = homedir();
-      (options.checkPolicy ?? checkPolicy)(cwd, home, profile);
-      await privateDirectory(runtime);
-      runtimeOwned = true;
-      const { definition, questions, conversationId } = input;
-      bridge = await startToolBridge({ conversationId, workerGeneration }, { definition, questions }, () => worker.active?.bridge, options.corpus);
+      (options.checkPolicy ?? checkPolicy)(cwd, homedir(), directory);
+      await privateDirectory(runtime); runtimeOwned = true;
+      bridge = await startToolBridge({ conversationId: input.conversationId, workerGeneration }, input, () => worker.active?.bridge, options.corpus);
       const scrub = scrubber(result.env, await readFile(bridge.endpoint.tokenFile, "utf8"));
-      await writeFile(configPath, JSON.stringify({ endpoint: bridge.endpoint, definition, questions }), { mode: 0o600, flag: "wx" });
+      await writeFile(configPath, JSON.stringify({ endpoint: bridge.endpoint, definition: input.definition, questions: input.questions }), { mode: 0o600, flag: "wx" });
       await writeFile(mcpPath, JSON.stringify({ mcpServers: { [server]: { command: process.execPath, args: [bridgeScript, configPath] } } }), { mode: 0o600, flag: "wx" });
       signal.throwIfAborted();
       const { PATH, HOME, USERPROFILE, TMPDIR, TEMP, TMP } = process.env;
-      const env: NodeJS.ProcessEnv = { PATH, HOME, USERPROFILE, TMPDIR, TEMP, TMP, ...result.env, CLAUDE_CONFIG_DIR: profile };
+      const env: NodeJS.ProcessEnv = { PATH, HOME, USERPROFILE, TMPDIR, TEMP, TMP, ...result.env, CLAUDE_CONFIG_DIR: directory };
+      if (process.platform === "win32") {
+        const { SystemRoot, SYSTEMROOT, SystemDrive, WINDIR } = process.env;
+        Object.assign(env, { SystemRoot: SystemRoot ?? SYSTEMROOT, SystemDrive, WINDIR, NoDefaultCurrentDirectoryInExePath: "1" });
+      }
       for (const name of Object.keys(env)) if (name.toUpperCase() === "ANTHROPIC_API_KEY") delete env[name];
       const executable = options.launcher?.executable ?? resolveReviewExecutable(directory, (PATH ?? "").split(delimiter), "claude");
       if (executable === undefined) throw new Error("Claude executable unavailable");
@@ -282,63 +258,76 @@ export function createAppAgentSupervisor(options: Options) {
         catch (error) { worker.controller.abort(error); }
       });
       try {
-        await child.started;
-        signal.throwIfAborted();
-        worker.ready.resolve({ send: frame => child.stdin.write(JSON.stringify(frame) + "\n"), scrub, disconnect: dropRoute });
+        await child.started; signal.throwIfAborted();
+        worker.ready.resolve({ send: frame => child.stdin.write(JSON.stringify(frame) + "\n"), scrub });
       } finally {
-        await child.exited.catch(error => { exitFailure = error; });
-        lines.close();
+        await child.exited.catch(error => { exitFailure = error; }); lines.close();
       }
     } catch (error) {
       worker.ready.reject(error instanceof Error && error.message === "claude_route_unavailable"
         ? refuse(error.message) : new Error("Claude worker failed"));
     } finally {
-      worker.controller.abort();
-      worker.clearIdle?.();
-      dropRoute();
-      try { await bridge?.close(); }
-      finally { if (runtimeOwned && exitFailure === undefined) await remove(runtime); }
+      worker.controller.abort(); worker.clearIdle?.();
+      const cleanup = async () => {
+        dropRoute();
+        try { await bridge?.close(); bridge = undefined; }
+        catch (error) {
+          tokenDir ??= bridge && dirname(bridge.endpoint.tokenFile);
+          const failedPath = (error as NodeJS.ErrnoException).path;
+          if (tokenDir === undefined || (failedPath !== tokenDir && failedPath !== bridge?.endpoint.tokenFile) || failedPath === undefined) throw error;
+          bridge = undefined;
+        } finally { if (runtimeOwned && exitFailure === undefined) await remove(runtime); }
+        if (tokenDir !== undefined) { await remove(tokenDir); tokenDir = undefined; }
+        if (releaseFailure !== undefined) throw new Error("Claude route release failed", { cause: releaseFailure });
+      };
+      if (exitFailure === undefined) worker.retryCleanup = cleanup;
+      await cleanup();
     }
-    const cleanupFailure = exitFailure ?? releaseFailure;
-    if (cleanupFailure !== undefined) throw new Error("Claude worker cleanup failed", { cause: cleanupFailure });
+    if (exitFailure !== undefined) throw new Error("Claude process exit unproven", { cause: exitFailure });
   }
   function prepare(chat: Chat, input: Input, directory: string): Worker {
-    const worker: Worker = newWorker();
-    chat.worker = worker;
+    const worker: Worker = newWorker(); chat.worker = worker;
     worker.controller.signal.addEventListener("abort", () => worker.active?.finish("failed"), { once: true });
-    void run(worker, chat, input, directory, ++generation).then(worker.done.resolve,
-      error => worker.done.reject(new Error(error instanceof Error ? "Claude worker cleanup failed" : "Unknown worker cleanup failure")));
-    void worker.done.promise.catch((error: unknown) => input.emit({ type: "error", code: "internal_error",
-      message: error instanceof Error ? error.message : "Claude worker failed" }));
+    worker.done = run(worker, chat, input, directory, ++generation).catch(async error => {
+      try { options.diagnostic?.("Claude worker cleanup failed"); }
+      finally { await cleanupError(error); }
+    });
+    void worker.done.catch(error => worker.controller.abort(error));
     return worker;
   }
+  const cleanupError = (error: unknown) => Promise.reject<void>(new Error(error instanceof Error ? "Claude worker cleanup failed" : "Unknown worker cleanup failure"));
+  async function drain(worker: Worker | undefined) {
+    if (worker === undefined) return;
+    const pending = worker.done;
+    try { await pending; }
+    catch (error) {
+      if (worker.retryCleanup === undefined) throw error;
+      if (pending === worker.done) worker.done = worker.retryCleanup().catch(cleanupError);
+      await worker.done;
+    }
+  }
   async function stopWorker(worker: Worker | undefined) {
-    worker?.active?.finish("stopped");
-    worker?.controller.abort();
-    await worker?.done.promise;
+    try { worker?.active?.finish("stopped"); }
+    finally { worker?.controller.abort(); await drain(worker); }
   }
   const unavailable = () => options.fleetGateway === undefined || options.fleetGateway.gatewaysMoving() || Boolean(options.held?.());
   async function startTurn(input: Input) {
     const directory = chatPath(input.conversationId);
     if (unavailable()) throw refuse("claude_route_unavailable");
-    const chat = chats.get(input.conversationId) ?? { version: input.definition.definitionVersion, sessionId: randomUUID(), resume: false, busy: false };
+    const chat = chats.get(input.conversationId) ?? { version: input.definition.definitionVersion, sessionId: randomUUID(), resume: false, busy: false, stops: 0 };
     if (chat.version !== input.definition.definitionVersion) throw refuse("definition_mismatch");
     if (chat.busy || chat.purge !== undefined) throw refuse("turn_in_progress");
-    chats.set(input.conversationId, chat);
-    chat.busy = true;
-    const epoch = gatewayEpoch;
+    chats.set(input.conversationId, chat); chat.busy = true;
+    const epoch = gatewayEpoch, stops = chat.stops;
     try {
-      const previous = chat.worker;
-      previous?.clearIdle?.();
+      const previous = chat.worker; previous?.clearIdle?.();
       if (previous?.controller.signal.aborted) {
-        await previous.done.promise;
-        if (chats.get(input.conversationId) !== chat || chat.purge !== undefined || epoch !== gatewayEpoch || unavailable()) {
-          throw refuse("claude_route_unavailable");
-        }
+        await drain(previous);
+        if (chat.stops !== stops) throw new Error("Claude start stopped");
+        if (chats.get(input.conversationId) !== chat || chat.purge !== undefined || epoch !== gatewayEpoch || unavailable()) throw refuse("claude_route_unavailable");
       }
       const worker = previous === undefined || previous.controller.signal.aborted ? prepare(chat, input, directory) : previous;
-      const transport = await worker.ready.promise;
-      worker.controller.signal.throwIfAborted();
+      const transport = await worker.ready.promise; worker.controller.signal.throwIfAborted();
       return startWorkerTurn(worker, chat, input, clock, transport);
     } catch (error) {
       chat.busy = false;
@@ -347,19 +336,15 @@ export function createAppAgentSupervisor(options: Options) {
         ? refuse("claude_route_unavailable") : new Error("Claude worker failed"));
     }
   }
-  const stopAll = async () => {
-    gatewayEpoch++;
-    await Promise.all([...chats.values()].map(chat => stopWorker(chat.worker)));
-  };
+  const stopAll = () => { gatewayEpoch++; return Promise.all([...chats.values()].map(chat => stopWorker(chat.worker))); };
   return {
-    startTurn,
-    stop: (id: string) => stopWorker(chats.get(id)?.worker),
-    onGatewayHold: stopAll, onHostMove: stopAll,
+    startTurn, onGatewayHold: stopAll, onHostMove: stopAll,
+    stop(id: string) { const chat = chats.get(id); if (chat !== undefined) chat.stops++; return stopWorker(chat?.worker); },
     purge(id: string) {
-      const directory = chatPath(id);
-      const chat = chats.get(id) ?? { version: 0, sessionId: "", resume: false, busy: false };
+      chatPath(id); const chat = chats.get(id) ?? { version: 0, sessionId: "", resume: false, busy: false, stops: 0 };
       chats.set(id, chat);
-      return chat.purge ??= stopWorker(chat.worker).then(() => remove(directory))
+      return chat.purge ??= stopWorker(chat.worker).then(() => Promise.all([root, scratchRoot].map(async parent => {
+        if (isPrivateDirectory(parent)) await remove(join(parent, id)); })))
         .then(() => { chats.delete(id); }).finally(() => { delete chat.purge; });
     },
   };
