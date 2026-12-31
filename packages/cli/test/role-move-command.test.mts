@@ -1540,7 +1540,7 @@ void test("status treats a present but disabled or unloaded move job as absent w
 });
 
 void test("the gateway restart job confirms services before self-removal and end removes an interrupted job", async (context) => {
-  const { environment, root, manager, warnings } = await serviceSetup(context);
+  const { environment, root, manager, warnings, lines } = await serviceSetup(context);
   const config = resolveConfigFilePath(environment);
   await mkdir(dirname(config), { recursive: true, mode: 0o700 });
   await writeFile(config, JSON.stringify({ daemon: { nodeId: "new" } }), { mode: 0o600 });
@@ -1583,7 +1583,7 @@ void test("the gateway restart job confirms services before self-removal and end
     },
   };
   const command = (...args: string[]) => runRoleMoveCommand(args, { environment, platform: "darwin", manager: supervised,
-    cliPath: join(root, "cli.js"), print: () => undefined, warn: line => { warnings.push(line); },
+    cliPath: join(root, "cli.js"), print: line => { lines.push(line); }, warn: line => { warnings.push(line); },
     progress: { write: line => { progressLines.push(line); }, isTerminal: false },
     emitTelemetry: (_command, _started, code) => {
       if (args[0] === GATEWAY_RESTART_WORKER) sigtermEvents.push(`telemetry:${String(code)}`);
@@ -1652,9 +1652,13 @@ void test("the gateway restart job confirms services before self-removal and end
   assert.equal(definitions, undefined);
   assert.equal(restarted, 2);
   assert.deepEqual(await readGatewayRestartFile(environment), { version: 1, endedThrough: opened.number });
-  await rm(gatewayRestartPath(environment));
-  assert.equal(await command("end"), 0);
-  assert.equal(await command(GATEWAY_RESTART_REGISTER, payload(7, "went-back")), 1);
+  for (const receipt of ["missing", "damaged"]) {
+    if (receipt === "missing") await rm(gatewayRestartPath(environment));
+    else await writeFile(gatewayRestartPath(environment), "{");
+    assert.equal(await command("end"), 0, receipt);
+    assert.equal(lines.at(-1), "No move is running.", receipt);
+    assert.equal(await command(GATEWAY_RESTART_REGISTER, payload(7, "went-back")), 1);
+  }
   assert.equal(definitions, undefined);
   const newer = await recordOpenMove({ ...MOVE, number: opened.number + 1 }, environment);
   beforeRegister = () => Promise.resolve();

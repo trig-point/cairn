@@ -100,9 +100,9 @@ export function gatewayStepParticipant(environment: ConfigEnvironment, nodeId: s
   let inspection: Promise<"busy" | "queued" | "settled"> | undefined;
   async function inspectRestart(attempt: GatewayRestartState["attempt"], remainingMilliseconds: number) {
     if (reconcile === undefined) return undefined;
-    inspection ??= reconcile(attempt, "inspect").finally(() => { inspection = undefined; });
     const budget = Math.min(CONNECT_RETRY_BUDGET_MILLISECONDS / 2, remainingMilliseconds - 1_000);
     if (budget <= 0) return undefined;
+    inspection ??= reconcile(attempt, "inspect").finally(() => { inspection = undefined; });
     const timer = new AbortController();
     try {
       return await Promise.race([inspection, clock.wait(budget, timer.signal).then(() => undefined)]);

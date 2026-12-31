@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import type { ConfigEnvironment } from "@cairn/contract/config";
 import { writeConfigFileAtomically, type ConfigWriteOperations } from "@cairn/contract/config-writer";
 import { gatewayRestartAttemptSchema, gatewayRestartPath, permitsGatewayStep, readGatewayRestart, readGatewayRestartFile, type GatewayRestartFile, type GatewayRestartState } from "@cairn/contract/host-move";
-import { configuredNodeId, readRecordEntries } from "@cairn/contract/host-record";
+import { configuredNodeId, readRecordEntries, UnreadableHostFile } from "@cairn/contract/host-record";
 import { resolveInstallLockPath } from "@cairn/contract/install-config";
 import { describeLockRefusal, protectInstallLock, tryTakeRunLock, recordedLaunchCommand, recordedProgramArguments, GATEWAY_RESTART_BUSY_EXIT, GATEWAY_RESTART_QUEUED_EXIT, GATEWAY_RESTART_STALE_EXIT, GATEWAY_RESTART_WORKER, type ServiceInspection, type ServiceManager, type ServiceSpec, type ServiceTarget } from "@cairn/host-service";
 import { removeOwnedMoveJob } from "./role-move-start.ts";
@@ -72,10 +72,13 @@ export function reconcileGatewayRestart(payload: string, cancel: boolean, option
 export async function markGatewayRestartEnded(environment: ConfigEnvironment, writes: ConfigWriteOperations | undefined): Promise<boolean> {
   const entry = (await readRecordEntries(environment)).findLast(({ role }) => role === "gateways");
   if (entry === undefined) return false;
-  const saved = await readGatewayRestartFile(environment);
+  const saved = await readGatewayRestartFile(environment).catch((error: unknown) => {
+    if (error instanceof UnreadableHostFile) return error;
+    throw error;
+  });
   if (saved !== undefined && "endedThrough" in saved && saved.endedThrough >= entry.number) return false;
   await save({ version: 1, endedThrough: entry.number }, { environment, writes });
-  return true;
+  return saved !== undefined && "attempt" in saved;
 }
 
 export async function registerGatewayRestart(payload: string, options: Options, spec: ServiceSpec): Promise<void> {
