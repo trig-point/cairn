@@ -49,7 +49,7 @@ export interface ShellProps {
   phoneFullScreen?: boolean;
   /** The page has no rail at any width, so its centre takes the full width on desktop too. */
   railless?: boolean;
-  /** A page opened from the menu shows Back to the agents view at the left of the app bar. */
+  /** On a menu-opened page the app bar shows Back to the agents view, after the menu button. */
   backToAgents?: boolean;
 }
 

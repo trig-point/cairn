@@ -107,6 +107,7 @@ void test("the app bar menu button sits to the left of the Harborwall name and t
     await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
     await page.goto(sharedWebTestServerUrl(), { waitUntil: "load" });
     await page.evaluate(async (origin) => {
+      await import(`${origin}/src/styles.css`);
       const { act, createElement, createRoot } = await import(`${origin}/sign-out-shell-browser-harness.js`) as PageStoryHarnessModule & { readonly createElement: typeof CreateElement };
       const { AuthProvider } = await import(`${origin}/src/app/auth.ts`) as typeof import("../src/app/auth.ts");
       const { Shell } = await import(`${origin}/src/app/layout/Shell.tsx`) as typeof import("../src/app/layout/Shell.tsx");
@@ -128,8 +129,14 @@ void test("the app bar menu button sits to the left of the Harborwall name and t
       return { menuBeforeBack: before(menuButton, backLink), menuBeforeBrand: before(menuButton, brandName) };
     });
     assert.deepEqual(order, { menuBeforeBack: true, menuBeforeBrand: true });
+    const headerStyle = await page.locator(".cairn-app-bar").evaluate((header) => {
+      const style = getComputedStyle(header);
+      return { columnGap: style.columnGap, paddingLeft: style.paddingLeft, paddingRight: style.paddingRight };
+    });
+    assert.deepEqual(headerStyle, { columnGap: "12px", paddingLeft: "8px", paddingRight: "16px" });
     const [menuBox, backBox, brandBox] = await Promise.all([menu.boundingBox(), back.boundingBox(), brand.boundingBox()]);
     assert.ok(menuBox && backBox && brandBox);
+    assert.ok(menuBox.x >= 8, JSON.stringify(menuBox));
     assert.ok(menuBox.x + menuBox.width <= backBox.x, JSON.stringify({ menuBox, backBox }));
     assert.ok(menuBox.x + menuBox.width <= brandBox.x, JSON.stringify({ menuBox, brandBox }));
   });
@@ -137,11 +144,12 @@ void test("the app bar menu button sits to the left of the Harborwall name and t
 
 void test("the app bar menu opens under its button at the left edge and stays in the viewport", ceiling, async () => {
   await withBrowser(async (browser) => {
-    for (const width of [1280, 412]) {
+    for (const width of [1280, 412, 220]) {
       const page = await browser.newPage({ viewport: { width, height: 900 } });
       await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
       await page.goto(sharedWebTestServerUrl(), { waitUntil: "load" });
       await page.evaluate(async (origin) => {
+        await import(`${origin}/src/styles.css`);
         const { createRoot, createShellStory } = await import(`${origin}/sign-out-shell-browser-harness.js`) as {
           createRoot: typeof import("react-dom/client").createRoot;
           createShellStory: (mode: "none") => import("react").ReactNode;
@@ -149,13 +157,50 @@ void test("the app bar menu opens under its button at the left edge and stays in
         createRoot(document.getElementById("root") ?? document.body).render(createShellStory("none"));
       }, sharedWebTestServerUrl());
       const trigger = page.locator('[data-walk="app-menu"]');
+      const menuContent = page.locator('[role="menu"]');
       await trigger.waitFor();
+      const headerStyle = await page.locator(".cairn-app-bar").evaluate((header) => {
+        const style = getComputedStyle(header);
+        return { columnGap: style.columnGap, paddingLeft: style.paddingLeft, paddingRight: style.paddingRight };
+      });
+      assert.deepEqual(headerStyle, { columnGap: "12px", paddingLeft: "8px", paddingRight: "16px" }, `${String(width)} px wide`);
       await trigger.click();
       await page.getByRole("menuitem", { name: "Settings" }).waitFor();
+      assert.equal(await menuContent.getAttribute("data-align"), "start", `${String(width)} px wide`);
       const [triggerBox, menuBox] = await Promise.all([trigger.boundingBox(), page.locator(".cairn-app-bar__menu").boundingBox()]);
       assert.ok(triggerBox && menuBox, `${String(width)} px wide`);
-      assert.ok(Math.abs(menuBox.x - triggerBox.x) <= 8, `${String(width)} px wide: ${JSON.stringify({ triggerBox, menuBox })}`);
-      assert.ok(menuBox.x >= 0 && menuBox.x + menuBox.width <= width, `${String(width)} px wide: ${JSON.stringify(menuBox)}`);
+      assert.ok(Math.abs(menuBox.x - triggerBox.x) <= 1, `${String(width)} px wide: ${JSON.stringify({ triggerBox, menuBox })}`);
+      assert.ok(menuBox.x >= 8, `${String(width)} px wide: ${JSON.stringify(menuBox)}`);
+      assert.ok(menuBox.y >= triggerBox.y + triggerBox.height, `${String(width)} px wide: ${JSON.stringify({ triggerBox, menuBox })}`);
+      assert.ok(menuBox.x + menuBox.width <= width - 8, `${String(width)} px wide: ${JSON.stringify(menuBox)}`);
+      if (width === 220) {
+        assert.ok(menuBox.width <= 204, JSON.stringify(menuBox));
+      }
+      if (width === 1280) {
+        // With the button shifted right, align end would clamp to the viewport edge instead of the button.
+        await page.keyboard.press("Escape");
+        await menuContent.waitFor({ state: "detached" });
+        await page.locator(".cairn-app-bar").evaluate((header) => header.setAttribute("style", "padding-left: 120px;"));
+        await trigger.click();
+        await page.getByRole("menuitem", { name: "Settings" }).waitFor();
+        assert.equal(await menuContent.getAttribute("data-align"), "start");
+        const [shiftedTriggerBox, shiftedMenuBox] = await Promise.all([trigger.boundingBox(), page.locator(".cairn-app-bar__menu").boundingBox()]);
+        assert.ok(shiftedTriggerBox && shiftedMenuBox);
+        assert.ok(Math.abs(shiftedMenuBox.x - shiftedTriggerBox.x) <= 1, JSON.stringify({ shiftedTriggerBox, shiftedMenuBox }));
+        assert.ok(shiftedMenuBox.y >= shiftedTriggerBox.y + shiftedTriggerBox.height, JSON.stringify({ shiftedTriggerBox, shiftedMenuBox }));
+      }
+      if (width === 412) {
+        // With the button pushed right, collision padding keeps the menu off both viewport edges.
+        await page.keyboard.press("Escape");
+        await menuContent.waitFor({ state: "detached" });
+        await page.locator(".cairn-app-bar").evaluate((header) => header.setAttribute("style", "padding-left: 300px;"));
+        await trigger.click();
+        await page.getByRole("menuitem", { name: "Settings" }).waitFor();
+        assert.equal(await menuContent.getAttribute("data-align"), "start");
+        const collisionMenuBox = await page.locator(".cairn-app-bar__menu").boundingBox();
+        assert.ok(collisionMenuBox);
+        assert.ok(collisionMenuBox.x >= 8 && collisionMenuBox.x + collisionMenuBox.width <= width - 8, JSON.stringify(collisionMenuBox));
+      }
       await page.close();
     }
   });
