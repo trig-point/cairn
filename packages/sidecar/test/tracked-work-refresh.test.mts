@@ -3484,12 +3484,13 @@ async function startWith(name: string, vault: CredentialVault, options: Readonly
   const messages: string[] = [];
   const waiters: { prefix: string; settle: () => void }[] = [];
   const logged = (prefix: string) => (messages.some((message) => message.startsWith(prefix)) ? Promise.resolve() : new Promise<void>((settle) => { waiters.push({ prefix, settle }); }));
-  const { configWork = true, configKeyPath = join(directory, "absent.key"), configNamesNoWorkspace = false, hostMode, ownerAccess, ...startOptions } = options;
+  const { configWork = true, configKeyPath = join(directory, "absent.key"), configNamesNoWorkspace = false, ownerAccess, ...startOptions } = options;
+  const { hostMode, ...runtimeOptions } = startOptions;
   const github = ownerAccess === undefined ? undefined : new GitHubMergeReader({ access: ownerAccess, refreshIntervalMs: 3_600_000 });
   const connection = { tokenPath: configKeyPath, reviewStates: {}, pullRequestConnectionId: "github-work", refreshIntervalSeconds: 900, ...configNamesNoWorkspace ? {} : { workspace: "config-ws" } };
   // A webhook block with no port reads the webhook vault and opens no listener.
   const config = { sidecar: { linear: { connections: configWork ? { "config-work": connection } : {} }, ...options.linearWebhookVault === undefined ? {} : { webhooks: {} } } } as unknown as CairnConfig;
-  const started = await startTrackedWork({ config: { ...config, sidecar: { ...config.sidecar, hostMode } }, statePath, quota: new LinearQuota(() => NOW), linearVault: vault, ...startOptions, ...github === undefined ? {} : { github }, diagnostics: (message) => {
+  const started = await startTrackedWork({ config: { ...config, sidecar: { ...config.sidecar, hostMode } }, statePath, quota: new LinearQuota(() => NOW), linearVault: vault, ...runtimeOptions, ...github === undefined ? {} : { github }, diagnostics: (message) => {
     const text = String(message);
     messages.push(text);
     printed.push(printedAs(message));
