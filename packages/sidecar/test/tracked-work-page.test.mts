@@ -1093,6 +1093,40 @@ void test("CAI-8032: a project that has not begun reads In progress with an unkn
   assert.deepEqual(statusOf([], { ...notBegun, pullRequestsOf: () => openPr }), { word: "in-progress", blocked: 1, needYou: 1 });
 });
 
+void test("CAI-8032 R3: a 30-ticket chain blocked in both Linear and the plan resolves to Ready to deploy without blowing up", () => {
+  const tickets = Array.from({ length: 30 }, (_unused, index) => `T-${index}`);
+  const chain = tickets.map((id, index) => index === 0 ? member(id, "review") : member(id, "todo", [blockedBy(tickets[index - 1]!)]));
+  const plan = planOf(...tickets.map((ticket, index): PlanRow => [`1.${index + 1}`, ticket, index === 0 ? [] : [`1.${index}`]]));
+  const mergedOf = (issueRef: ExternalRef) => issueRef.externalId === "T-0" ? mergedPr("pr-T-0") : [];
+  const started = Date.now();
+  assert.deepEqual(statusOf(chain, { pullRequestsOf: mergedOf, plan }), { word: "ready-to-deploy" });
+  assert.ok(Date.now() - started < 2_000, "the duplicate-edge chain resolves promptly, not in exponential time");
+});
+
+void test("CAI-8032 R3: a ticket behind a merged ticket that also waits on an outside event reads Blocked naming the event", () => {
+  const mergedOf = (issueRef: ExternalRef) => issueRef.externalId === "CAI-1" ? mergedPr("pr-CAI-1") : [];
+  const waiting = { ...member("CAI-2", "todo", [blockedBy("CAI-1")]), descriptionWait: "vendor reply" };
+  assert.deepEqual(statusOf([member("CAI-1", "review"), waiting], { pullRequestsOf: mergedOf }),
+    { word: "blocked", reason: "Waits for: vendor reply" });
+});
+
+void test("CAI-8032 R3: a ready or waiting plan task for a ticket outside the project stops Ready to deploy", () => {
+  const mergedOf = (issueRef: ExternalRef) => issueRef.externalId === "CAI-1" ? mergedPr("pr-CAI-1") : [];
+  const owner = [projectHolding("owner", [member("PER-1", "todo")])];
+  const ready = planOf(["1.1", "CAI-1"], ["1.2", "PER-1"]);
+  assert.deepEqual(statusOf([member("CAI-1", "review")], { pullRequestsOf: mergedOf, plan: ready, others: owner }),
+    { word: "idle", reason: "Ready tickets waiting for a lane" });
+  const waiting = planOf(["1.1", "CAI-1"], ["1.2", "PER-1", ["1.1"]]);
+  assert.deepEqual(statusOf([member("CAI-1", "review")], { pullRequestsOf: mergedOf, plan: waiting, others: owner }),
+    { word: "idle", reason: "No active lane or open PR" });
+});
+
+void test("CAI-8032 R3: a merged ticket masking a blocker cycle reads Blocked naming the cycle ticket", () => {
+  const mergedOf = (issueRef: ExternalRef) => issueRef.externalId === "CAI-1" ? mergedPr("pr-CAI-1") : [];
+  const cyclic = [member("CAI-1", "review"), member("CAI-2", "todo", [blockedBy("CAI-1"), blockedBy("CAI-3")]), member("CAI-3", "todo", [blockedBy("CAI-2")])];
+  assert.deepEqual(statusOf(cyclic, { pullRequestsOf: mergedOf }), { word: "blocked", reason: "Waits for CAI-2" });
+});
+
 void test("the Blocked reason names you first, then the ticket at the end of the chain, then the event", () => {
   const event = planFor("CAI-3", "a vendor reply");
   const asked = member("CAI-4", "todo");

@@ -38,6 +38,8 @@ type EarlierTask = Wait & Readonly<{ task: string; ticket: string | null }>;
 /** What the plan holds. An old plan holds nothing, but a task without a ticket that is ready there can still move. */
 export type PlanHolds = Readonly<{
   readyTask: boolean;
+  /** A plan task naming a ticket that is not a member of this project: "ready" when it can move, "waiting" when it waits on an earlier task. */
+  outsideTask: "ready" | "waiting" | null;
   /** The outside event each named ticket waits for, by `refKey`; the first task that has one. */
   events: ReadonlyMap<string, string>;
   /** The confirmed open earlier tasks of each ticket that is not started, by `refKey`. */
@@ -152,7 +154,7 @@ function quietWork(input: StatusInput): QuietWork {
   const mergedReview = new Set<string>();
   let memberOpen = false;
   let uncertain = false;
-  let movable = input.plan.readyTask;
+  let movable = input.plan.readyTask || input.plan.outsideTask === "ready";
   let stalledReview = false;
   for (const member of (confirmedMembers(input.evidence) ?? []).filter(({ category }) => isOpen(category))) {
     const work = memberWork(input, member, moving.has(refKey(member.issueRef)), mergedByMember.has(refKey(member.issueRef)), holdOf);
@@ -170,19 +172,23 @@ function quietWork(input: StatusInput): QuietWork {
 
 /** Whether every open ticket and waiting task that is not itself merged in review waits only on one that is, following blocker and plan-task chains. */
 function waitsOnlyOnDeploy(input: StatusInput, mergedReview: ReadonlySet<string>, holdOf: (member: Member) => Hold | null): boolean {
-  if (input.plan.readyTask) return false;
+  if (input.plan.readyTask || input.plan.outsideTask !== null) return false;
   const holds = new Map<string, Hold | null>();
   for (const member of (confirmedMembers(input.evidence) ?? []).filter(({ category }) => isOpen(category))) holds.set(refKey(member.issueRef), holdOf(member));
   for (const { key, earlier, event } of input.plan.tasks) holds.set(key, holdFrom(earlier, event));
+  const settled = new Map<string, boolean>();
   const visiting = new Set<string>();
   const resolves = (key: string): boolean => {
     if (mergedReview.has(key)) return true;
+    const cached = settled.get(key);
+    if (cached !== undefined) return cached;
     const hold = holds.get(key);
-    if (hold?.kind !== "blockers" || visiting.has(key)) return false;
+    if (hold?.kind !== "blockers" || hold.event !== undefined || visiting.has(key)) return false;
     visiting.add(key);
-    const settled = hold.blockers.every(({ key: blockerKey }) => resolves(blockerKey));
+    const done = hold.blockers.every(({ key: blockerKey }) => resolves(blockerKey));
     visiting.delete(key);
-    return settled;
+    settled.set(key, done);
+    return done;
   };
   return [...holds.keys()].every((key) => mergedReview.has(key) || resolves(key));
 }
@@ -262,11 +268,15 @@ const taskKey = (task: string): string => `task:${task}`;
 
 /** The plan's holds, from the given task states. An earlier task in an unknown state holds nothing. */
 export function planHolds(input: FreshInput, reading: PlanReading | null, blockerState: BlockerState): PlanHolds {
-  if (reading === null) return { readyTask: false, tickets: new Map(), tasks: [], events: new Map() };
+  if (reading === null) return { readyTask: false, outsideTask: null, tickets: new Map(), tasks: [], events: new Map() };
   const { snapshot, planned, states, tracked, isCurrent } = reading;
-  const readyTask = snapshot.tasks.some(({ task, name }) => name === null && states.get(task) === "ready");
-  if (freshPlan(input) === null) return { readyTask, tickets: new Map(), tasks: [], events: new Map() };
   const members = new Map((confirmedMembers(input.evidence) ?? []).map((member) => [issueKeyOf(member.issueRef), member]));
+  const readyTask = snapshot.tasks.some(({ task, name }) => name === null && states.get(task) === "ready");
+  const outsideInState = (state: string) => snapshot.tasks.some(({ task, name, issue }) =>
+    name !== null && (issue === null || !members.has(issueKeyOf(issue))) && states.get(task) === state);
+  const fresh = freshPlan(input) !== null;
+  const outsideTask: PlanHolds["outsideTask"] = outsideInState("ready") ? "ready" : fresh && outsideInState("waiting") ? "waiting" : null;
+  if (!fresh) return { readyTask, outsideTask, tickets: new Map(), tasks: [], events: new Map() };
   const byTask = new Map(snapshot.tasks.map((entry) => [entry.task, entry]));
   const earlierOf = ({ task, name: ticket, issue, doubled, title }: ResolvedTask): EarlierTask[] => {
     if (ticket === null) return [{ task, ticket, key: taskKey(task), name: `task ${task} (${Array.from(title).slice(0, TASK_TITLE_SHOWN).join("")})` }];
@@ -287,6 +297,7 @@ export function planHolds(input: FreshInput, reading: PlanReading | null, blocke
   const waiting = snapshot.tasks.filter(({ task }) => states.get(task) === "waiting").map((entry) => ({ entry, earlier: openBefore(entry) }));
   return {
     readyTask,
+    outsideTask,
     events: new Map(snapshot.tasks.flatMap(({ waitsFor, doubled, issue }): [string, string][] => {
       if (issue === null) return [];
       if (doubled) return [[refKey(issue), "two tasks name this ticket"]];
@@ -306,11 +317,11 @@ function silentMachines({ fleet, hostStarting }: StatusInput): string[] | null {
   return silent.map(({ machine }) => machine).sort();
 }
 
-type Hold = Readonly<{ kind: "ask" }> | Readonly<{ kind: "blockers"; blockers: readonly Wait[] }> | Readonly<{ kind: "event"; event: string }> | Readonly<{ kind: "deploy" }>;
+type Hold = Readonly<{ kind: "ask" }> | Readonly<{ kind: "blockers"; blockers: readonly Wait[]; event?: string }> | Readonly<{ kind: "event"; event: string }> | Readonly<{ kind: "deploy" }>;
 
-/** Blockers hold a ticket or a task first, then its outside event; with neither it can move. */
+/** Blockers hold a ticket or a task first, then its outside event; with neither it can move. Both can hold at once. */
 const holdFrom = (blockers: readonly Wait[], event: string | undefined): Hold | null =>
-  blockers.length > 0 ? { kind: "blockers", blockers } : event === undefined ? null : { kind: "event", event };
+  blockers.length > 0 ? { kind: "blockers", blockers, ...(event === undefined ? {} : { event }) } : event === undefined ? null : { kind: "event", event };
 
 /** What holds the project when no open ticket and no task without a ticket can move, or null when one can. */
 function blockedReason(input: StatusInput): string | null {
@@ -322,7 +333,7 @@ function blockedReason(input: StatusInput): string | null {
     if (hold === null) return null;
     holds.set(key, hold);
   }
-  if (holds.size === 0 || input.plan.readyTask) return null;
+  if (holds.size === 0 || input.plan.readyTask || input.plan.outsideTask === "ready") return null;
   for (const { key, earlier, event } of input.plan.tasks) {
     const hold = holdFrom(earlier, event);
     if (hold === null) return null;
@@ -330,7 +341,8 @@ function blockedReason(input: StatusInput): string | null {
   }
   const all = [...holds.values()];
   const blocker = decidingBlocker(holds)?.name;
-  const event = all.find((hold) => hold.kind === "event")?.event;
+  const event = all.find((hold): hold is Extract<Hold, { kind: "event" }> => hold.kind === "event")?.event
+    ?? all.find((hold): hold is Extract<Hold, { kind: "blockers" }> => hold.kind === "blockers")?.event;
   if (all.some(({ kind }) => kind === "ask")) {
     return blocker !== undefined ? `Waiting on you, and on ${blocker}` : event !== undefined ? "Waiting on you and an outside event" : "Waiting on you";
   }
@@ -356,7 +368,6 @@ function holdReader(input: StatusInput): (member: Member) => Hold | null {
     // A review state alone moves nothing: only a lane above or a confirmed open pull request below counts as moving.
     const statuses = (pullRequestsOf?.(member.issueRef) ?? []).map(({ row }) => confirmedPrStatus(row));
     if (statuses.some((status) => counts(member, status))) return null;
-    if (prReadUncertain(input, member)) return null;
     // A merged pull request in a review state waits on a deploy, not on a lane: it holds the ticket without naming a blocker.
     if (isReviewState(input.policy, member.teamId, member.workflowStateId, member.workflowStateName)
       && (mergedByMember.has(key) || statuses.some((status) => status?.snapshot.state === "merged"))) return { kind: "deploy" };
@@ -365,8 +376,9 @@ function holdReader(input: StatusInput): (member: Member) => Hold | null {
       const state = blockerState(here ?? blocker, readAt);
       return state.open ? [{ key: refKey(blocker.issueRef), name: state.identifier }] : [];
     });
-    const blockers = [...linked, ...plan.tickets.get(key) ?? []];
+    const blockers = [...new Map([...linked, ...plan.tickets.get(key) ?? []].map((wait) => [wait.key, wait])).values()];
     const event = member.category === "started" ? undefined : plan.events.get(key) ?? member.descriptionWait ?? undefined;
+    // An unread pull request read does not lift a blocker or event hold; memberWork judges the uncertainty itself.
     return holdFrom(blockers, event);
   };
 }
@@ -379,10 +391,11 @@ function decidingBlocker(holds: ReadonlyMap<string, Hold>): Wait | undefined {
   const chains = [...holds].flatMap(([key, hold]) => (hold.kind === "blockers" ? [{ key, blockers: hold.blockers }] : []));
   const outside = chains.flatMap(({ blockers }) => blockers.filter(({ key }) => !holds.has(key)));
   if (outside.length > 0) return outside.sort(byName)[0];
-  const explained = new Set([...holds].filter(([, { kind }]) => kind !== "blockers").map(([key]) => key));
-  const reaches = ({ key, blockers }: (typeof chains)[number]) => !explained.has(key) && blockers.some((blocker) => explained.has(blocker.key));
+  const explained = new Set([...holds].filter(([, hold]) => hold.kind !== "blockers" || hold.event !== undefined).map(([key]) => key));
+  const reaches = ({ key, blockers }: (typeof chains)[number]) => !explained.has(key) && blockers.every((blocker) => explained.has(blocker.key));
   for (let next = chains.find(reaches); next !== undefined; next = chains.find(reaches)) explained.add(next.key);
-  return chains.filter(({ key }) => !explained.has(key)).flatMap(({ blockers }) => blockers).sort(byName)[0];
+  const deployKeys = new Set([...holds].filter(([, hold]) => hold.kind === "deploy").map(([key]) => key));
+  return chains.filter(({ key }) => !explained.has(key)).flatMap(({ blockers }) => blockers.filter((blocker) => !deployKeys.has(blocker.key))).sort(byName)[0];
 }
 
 const keyOrder = new Intl.Collator("en", { numeric: true });
