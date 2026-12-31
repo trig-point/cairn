@@ -75,9 +75,7 @@ async function fixture(context: TestContext, enableOrchestrator = false) {
   let claims = 0;
   let wakeReads = 0;
   const port = { send: written, screen: "", connected: true, question: false, failLook: false, onScreenRead: undefined as (() => void) | undefined };
-  const orchestrator = { capable: true, supported: true, fault: false };
-  const checks: unknown[] = [];
-  let changed = () => {};
+  const orchestrator = { capable: true, supported: true, fault: false, discoveryFault: false, changed: () => {}, checks: [] as unknown[] };
   let directorChanged: () => void = () => undefined;
   function designate(ref: typeof director | typeof successor): void {
     asks.openDatabase()!.prepare("UPDATE director_designation SET record = ?")
@@ -112,20 +110,20 @@ async function fixture(context: TestContext, enableOrchestrator = false) {
       crewFor: () => undefined, now: () => new Date(clock), onError: error => { failures.push(error); } });
     const wake = directorInboxWake({
       ...(enableOrchestrator ? { orchestrators: {
-        inbox: {
-          ...inbox.hostInbox,
-          openEntriesForWake: (owner: HostInboxOwner) => {
-            if (orchestrator.fault) throw new Error("corrupt inbox");
-            return inbox.hostInbox.openEntriesForWake(owner);
-          },
+        inbox: { ...inbox.hostInbox, openEntriesForWake: (owner: HostInboxOwner) => {
+          if (orchestrator.fault) throw new Error("corrupt inbox");
+          return inbox.hostInbox.openEntriesForWake(owner);
+        } },
+        recipients: () => {
+          if (orchestrator.discoveryFault) throw new Error("Recipient discovery failed");
+          return [poster, successor].map(ref => ({ ref, target: () => directorNoticeTarget(feed, { ref, label: null, updatedAt: new Date(start).toISOString() }) }));
         },
-        recipients: () => [{ ref: poster, target: () => directorNoticeTarget(feed, { ref: poster, label: null, updatedAt: new Date(start).toISOString() }) }],
-        onChange: (listener: () => void) => { changed = listener; return () => {}; },
+        onChange: listener => { orchestrator.changed = listener; return () => {}; },
         requireIdleComposerFor: () => orchestrator.capable,
       } } : {}),
       inbox: { ...inbox, openEntries: ref => {
         wakeReads += 1;
-        if (port.failLook) { port.failLook = false; throw new Error("store busy"); }
+        if (port.failLook || orchestrator.fault) { port.failLook = false; throw new Error("store busy"); }
         return inbox.openEntries(ref);
       } },
       asks: { onDirectorChange: listener => { directorChanged = listener; return () => undefined; },
@@ -144,11 +142,9 @@ async function fixture(context: TestContext, enableOrchestrator = false) {
       isConnected: () => port.connected, holdsOperatorView: () => false,
       leases: { claim: (...args) => { claims += 1; return registry.claim(...args); }, release: (...args) => registry.release(...args) },
       input: { handleClientMessage: input.handleClientMessage.bind(input), occupiedLine: (target, guard) => {
-        if (target.sessionId === "session-orch") {
-          checks.push(guard);
-          return Promise.resolve(undefined);
-        }
-        return input.occupiedLine(target, guard);
+        if (target.sessionId !== "session-orch") return input.occupiedLine(target, guard);
+        orchestrator.checks.push(guard);
+        return Promise.resolve(undefined);
       } }, sendLimitMs: timeout, now: () => clock, timer, diagnostics: error => { failures.push(error); },
     });
     return { inbox, wake, close: () => { wake.close(); inbox.close(); } };
@@ -188,16 +184,15 @@ async function fixture(context: TestContext, enableOrchestrator = false) {
   const mail = (box: HostInboxBox, question = false) => {
     assert.equal(host().send(owner, { id: randomUUID(), senderRef: successor, text: "New mail", written: "test", question },
       { box, priority: "normal", senderName: "Other", senderMachine: node }).kind, "committed");
-    changed();
+    orchestrator.changed();
   };
-  const notice = (sequence: number) => {
-    assert.equal(host().upsertNotice(owner, {
-      subjectLaneRef: successor, noticeKind: "turn", completionIdentity: { generation: 1, sequence }, text: "Turn finished",
-    }).kind, "stored");
-    changed();
+  const notice = (sequence: number, subjectLaneRef = successor) => {
+    const completionIdentity = { generation: 1, sequence };
+    assert.equal(host().upsertNotice(owner, { subjectLaneRef, noticeKind: "turn", completionIdentity, text: "Turn finished" }).kind, "stored");
+    orchestrator.changed();
   };
-  const readBox = (box: HostInboxBox) => { assert.equal(host().read(owner, box).kind, "page"); changed(); };
-  return { advance, status, port, typed, post, read, request, stored, failures, inboxPath, orchestrator, checks, changed, mail, notice, readBox, host,
+  const readBox = (box: HostInboxBox) => { assert.equal(host().read(owner, box).kind, "page"); orchestrator.changed(); };
+  return { advance, status, port, typed, post, read, request, stored, failures, inboxPath, orchestrator, mail, notice, readBox, host,
     claims: () => claims, wakeReads: () => wakeReads, designate, restart: () => { instance.close(); instance = open(); } };
 }
 
@@ -489,7 +484,9 @@ void test("orchestrator boxes keep their gather and reminder deadlines through a
 });
 
 void test("orchestrator reads release the retry floor and notice replacements keep coverage", { timeout }, async context => {
-  const { advance, notice, mail, readBox, typed } = await fixture(context, true);
+  const { advance, notice, mail, readBox, typed, host } = await fixture(context, true);
+  const alias = { ...successor, value: JSON.stringify(["claude", "session-previous"]) };
+  assert.equal(host().bindAlias({ ref: successor, provenAlias: alias }).kind, "bound");
   notice(1);
   await advance(15_000);
   notice(2);
@@ -498,7 +495,7 @@ void test("orchestrator reads release the retry floor and notice replacements ke
   assert.deepEqual(times(typed), [15_000, 915_000, 4_515_000]);
   readBox("lanes");
   await advance(1);
-  notice(3);
+  notice(3, alias);
   await advance(0);
   assert.equal(typed.length, 3);
   mail("lanes");
@@ -507,33 +504,31 @@ void test("orchestrator reads release the retry floor and notice replacements ke
 });
 
 void test("orchestrator store faults report once per episode and preserve the wake cycle", { timeout }, async context => {
-  const { advance, mail, typed, failures, orchestrator, changed } = await fixture(context, true);
+  const { advance, mail, typed, failures, orchestrator } = await fixture(context, true);
   mail("lanes");
   await advance(15_000);
   orchestrator.fault = true;
-  changed();
+  orchestrator.changed();
   await advance(2 * 60_000);
   assert.equal(failures.length, 1);
   orchestrator.fault = false;
-  changed();
+  orchestrator.changed();
   await advance(0);
   assert.deepEqual(times(typed), [15_000]);
   orchestrator.fault = true;
-  changed();
+  orchestrator.changed();
   await advance(0);
   assert.equal(failures.length, 2);
 });
 
 void test("orchestrator wakes visibly refuse missing guards and use the strict host precheck", { timeout }, async context => {
-  const { advance, mail, typed, orchestrator, checks, host } = await fixture(context, true);
+  const { advance, mail, typed, orchestrator, host } = await fixture(context, true);
   orchestrator.capable = false;
   mail("lanes");
   const problem = () => {
     const open = host().openEntries({ ref: poster }, "lanes");
-    assert.equal(open.kind, "open");
-    const item = open.entries[0];
-    assert.equal(item?.store, "orchestrator");
-    return item.entry.wakeProblem;
+    const item = open.kind === "open" ? open.entries[0] : undefined;
+    return item?.store === "orchestrator" ? item.entry.wakeProblem : undefined;
   };
   await advance(15_000);
   assert.match(problem() ?? "", /connector.*idle composer/i);
@@ -541,16 +536,15 @@ void test("orchestrator wakes visibly refuse missing guards and use the strict h
   orchestrator.supported = false;
   await advance(60_000);
   assert.match(problem() ?? "", /agent.*idle composer/i);
-  assert.deepEqual([times(typed), checks], [[], []]);
+  assert.deepEqual([times(typed), orchestrator.checks], [[], []]);
   orchestrator.supported = true;
   await advance(60_000);
-  assert.deepEqual(checks, [{ atRest: true, strict: true }]);
-  assert.equal(typed[0]?.text, "Inbox waiting. Run the shell command cairn agent inbox read.");
-  assert.equal(typed[0]?.options?.requireIdleComposer, true);
+  assert.deepEqual(orchestrator.checks, [{ atRest: true, strict: true }]);
+  assert.deepEqual([typed[0]?.text, typed[0]?.options?.requireIdleComposer], ["Inbox waiting. Run the shell command cairn agent inbox read.", true]);
 });
 
 void test("a director send in flight leaves the orchestrator free to wake", { timeout }, async context => {
-  const { advance, mail, post, port, typed, read, readBox, status } = await fixture(context, true);
+  const { advance, mail, post, port, typed, read, readBox, status, designate, orchestrator } = await fixture(context, true);
   let finish: (() => void) | undefined;
   port.send = validator => {
     if (validator.inputAdmission.sessionId !== "session-director") return written(validator);
@@ -574,6 +568,12 @@ void test("a director send in flight leaves the orchestrator free to wake", { ti
   mail("lanes");
   await advance(15_000);
   assert.deepEqual(times(typed), [60_000, 60_000, 960_000, 1_035_000]);
+  port.send = written;
+  orchestrator.discoveryFault = true;
+  designate(successor);
+  status("idle");
+  await advance(0);
+  assert.equal(typed.length, 4);
 });
 
 void test("reading one box leaves the other box on its existing retry deadline", { timeout }, async context => {
@@ -585,10 +585,8 @@ void test("reading one box leaves the other box on its existing retry deadline",
   readBox("lanes");
   await advance(0);
   assert.deepEqual(times(typed), [900_000]);
-  mail("lanes");
-  await advance(15_000);
-  assert.deepEqual(times(typed), [900_000, 915_000]);
+  await advance(900_000);
   readBox("lanes");
-  await advance(885_000);
-  assert.deepEqual(times(typed), [900_000, 915_000, 1_800_000]);
+  await advance(2 * 60 * 60_000);
+  assert.deepEqual(times(typed), [900_000, 1_800_000, 5_400_000, 9_000_000]);
 });

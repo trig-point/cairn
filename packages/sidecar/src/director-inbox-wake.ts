@@ -62,25 +62,24 @@ type Outcome = Readonly<{ kind: "skipped" }> | Readonly<{ kind: "written"; reads
   | Readonly<{ kind: "refused"; reason: string }>;
 type State = {
   recipient: Recipient; active: boolean; reads: number; blockedOn?: string | undefined; sending: boolean;
-  cancel: () => void; storeFault: boolean; schedules: Map<string, Schedule>;
+  cancel: () => void; schedules: Map<string, Schedule>;
   promptedAt: number; unread: number; marked: boolean; retryAt: number; problem?: string | undefined;
 };
 
 const ownerKey = (ref: HostInboxOwner["ref"]) => fleetParentRefKey(fleetParentRefFromWire(ref));
 
-/** Evaluates each recipient independently. Orchestrators opt in through the host's routing layer. */
 export function directorInboxWake(options: DirectorInboxWakeOptions): Readonly<{ close: () => void }> {
   const now = options.now ?? Date.now;
   const timer = options.timer ?? ((callback: () => void, delayMs: number) => {
     const handle = setTimeout(callback, delayMs).unref();
     return () => clearTimeout(handle);
   });
-  // Memory only: a host restart can bring one prompt early.
   const states = new Map<string, State>();
   const orchestrators = options.orchestrators;
+  let storeFault = false;
   let closed = false;
   let pending = false;
-  let cancelDiscovery = () => {};
+  let cancelDiscovery: (() => void) | undefined;
   const stopping = new AbortController();
 
   function idleTarget(state: State) {
@@ -101,8 +100,8 @@ export function directorInboxWake(options: DirectorInboxWakeOptions): Readonly<{
     const existing = states.get(key);
     if (existing !== undefined && existing.recipient.kind !== recipient.kind) existing.cancel();
     const state = (existing?.recipient.kind === recipient.kind ? existing : undefined) ?? {
-      recipient, active: true, reads: 0, sending: false, cancel: () => undefined, storeFault: false,
-      schedules: new Map<string, Schedule>(), promptedAt: -Infinity, unread: 0, marked: false, retryAt: -Infinity,
+      recipient, active: true, reads: 0, sending: false, cancel: () => {}, schedules: new Map<string, Schedule>(),
+      promptedAt: -Infinity, unread: 0, marked: false, retryAt: -Infinity,
     };
     Object.assign(state, { recipient, active: true });
     states.set(key, state);
@@ -118,22 +117,18 @@ export function directorInboxWake(options: DirectorInboxWakeOptions): Readonly<{
         entries = options.inbox.openEntries(recipient.ref).map(({ id, postedAt, readAt }) => ({
           store: "director", id, key: id, due: readAt === undefined ? Date.parse(postedAt) + GATHER_MS : Date.parse(readAt) + REMIND_MS,
         }));
-      } else {
-        entries = recipient.inbox.openEntriesForWake(recipient).map(({ store, entry }) => {
-          const box = "box" in entry ? entry.box : "orchestrators";
-          const key = "kind" in entry && entry.kind === "notice"
-            ? JSON.stringify([ownerKey(entry.subjectLaneRef), entry.noticeKind, entry.postedAt]) : `${store}:${entry.id}`;
-          const readAt = entry.readAt ?? undefined;
-          return { store, id: entry.id, key, readAt,
-            due: readAt === undefined ? Date.parse(entry.postedAt) + BOX_GATHER_MS[box] : Date.parse(readAt) + REMIND_MS };
-        });
-      }
+      } else entries = recipient.inbox.openEntriesForWake(recipient).map(({ store, entry, key }) => {
+        const box = "box" in entry ? entry.box : "orchestrators";
+        const readAt = entry.readAt ?? undefined;
+        return { store, id: entry.id, key, readAt,
+          due: readAt === undefined ? Date.parse(entry.postedAt) + BOX_GATHER_MS[box] : Date.parse(readAt) + REMIND_MS };
+      });
     } catch (error: unknown) {
-      if (!state.storeFault) options.diagnostics(new Error(`Could not read ${recipient.kind} inbox for wake`, { cause: error }));
-      state.storeFault = true;
+      if (!storeFault) options.diagnostics(new Error(`Could not read ${recipient.kind} inbox for wake`, { cause: error }));
+      storeFault = true;
       return undefined;
     }
-    state.storeFault = false;
+    storeFault = false;
     if (recipient.kind === "orchestrator") updateSchedules(entries, state);
     if (entries.length === 0) clearUnread(state);
     return entries;
@@ -145,10 +140,7 @@ export function directorInboxWake(options: DirectorInboxWakeOptions): Readonly<{
       const previous = state.schedules.get(entry.key);
       // An open notice retains its wait when SQLite replaces its row with a new unread version.
       const read = entry.readAt !== undefined && entry.readAt !== previous?.readAt;
-      if (read && previous !== undefined) {
-        state.reads += 1;
-        if (Number.isFinite(previous.retryAt)) clearUnread(state);
-      }
+      if (read && previous !== undefined) state.reads += 1;
       schedules.set(entry.key, previous !== undefined && !read ? previous
         : { due: entry.due, readAt: entry.readAt, retryAt: -Infinity });
     }
@@ -198,11 +190,8 @@ export function directorInboxWake(options: DirectorInboxWakeOptions): Readonly<{
 
   function evaluate(state: State): void {
     const entries = waiting(state);
-    if (entries === undefined) {
-      state.cancel = timer(() => look(state), RETRY_MS);
-      return;
-    }
-    if (entries.length === 0) return;
+    if (entries === undefined) state.cancel = timer(() => look(state), RETRY_MS);
+    if (!entries?.length) return;
     const at = now();
     const notReadAt = state.unread > 0 && !state.marked ? state.promptedAt + WAKE_INTERVAL_MS : Infinity;
     if (at >= notReadAt) {
@@ -228,30 +217,23 @@ export function directorInboxWake(options: DirectorInboxWakeOptions): Readonly<{
     queueMicrotask(() => {
       pending = false;
       if (closed) return;
-      cancelDiscovery();
-      let ref: HostInboxOwner["ref"] | undefined;
-      let owners: ReturnType<OrchestratorWakeOptions["recipients"]> | undefined;
+      cancelDiscovery?.();
+      cancelDiscovery = undefined;
+      for (const state of states.values()) state.active = false;
       try {
-        ref = options.asks.readDirectorDesignation()?.ref;
-        owners = orchestrators?.recipients();
+        const ref = options.asks.readDirectorDesignation()?.ref;
+        if (ref !== undefined) stateOf({ kind: "director", ref, target: options.director });
+        if (orchestrators !== undefined) for (const owner of orchestrators.recipients()) {
+          if (ref === undefined || ownerKey(ref) !== ownerKey(owner.ref)) stateOf({ ...orchestrators, ...owner, kind: "orchestrator" });
+        }
       } catch (error: unknown) {
         options.diagnostics(new Error("Could not find inbox wake recipients", { cause: error }));
         cancelDiscovery = timer(request, RETRY_MS);
-        return;
-      }
-      for (const state of states.values()) state.active = false;
-      if (ref !== undefined) stateOf({ kind: "director", ref, target: options.director });
-      if (orchestrators !== undefined) for (const owner of owners ?? []) {
-        if (ref === undefined || ownerKey(ref) !== ownerKey(owner.ref)) stateOf({
-          ...owner, kind: "orchestrator", inbox: orchestrators.inbox, requireIdleComposerFor: orchestrators.requireIdleComposerFor,
-        });
       }
       for (const [key, state] of states) {
-        if (state.active) look(state);
-        else {
-          state.cancel();
-          if (state.recipient.kind === "orchestrator") states.delete(key);
-        }
+        if (state.active) { look(state); continue; }
+        state.cancel();
+        if (cancelDiscovery === undefined && state.recipient.kind === "orchestrator") states.delete(key);
       }
     });
   }
@@ -274,7 +256,6 @@ export function directorInboxWake(options: DirectorInboxWakeOptions): Readonly<{
     const stop = () => limit.abort();
     stopping.signal.addEventListener("abort", stop, { once: true });
     const late = (): Outcome => closed ? { kind: "skipped" } : { kind: "refused", reason: "timed out before the prompt was typed" };
-    // Kept apart from the answer, whose text for a failed check speaks of a sign-in.
     let unneeded = false;
     let covered: readonly Entry[] = [];
     const stillWanted = () => {
@@ -388,7 +369,7 @@ export function directorInboxWake(options: DirectorInboxWakeOptions): Readonly<{
   return {
     close: () => {
       closed = true;
-      cancelDiscovery();
+      cancelDiscovery?.();
       for (const state of states.values()) state.cancel();
       stopping.abort();
       for (const stop of stops) stop();

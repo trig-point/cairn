@@ -537,6 +537,7 @@ type NoticeState = Readonly<{
 const compareCompletion = (left: TurnCompletionIdentity, right: TurnCompletionIdentity): number =>
   left.generation - right.generation || left.sequence - right.sequence;
 const canonicalKey = (db: DatabaseSync, key: string): string => inboxKeys(db, key).toSorted()[0]!;
+const canonicalSubject = (db: DatabaseSync, subject: AgentRoleRef) => canonicalKey(db, refKey(subject));
 
 function noticeState(row: SqlRow): NoticeState {
   return { recipient: String(row.recipient), subject: String(row.subject), kind: String(row.kind),
@@ -733,7 +734,7 @@ function mergeNoticeAliases(db: DatabaseSync, keys: DirectorKeys): void {
 }
 
 function noticeKeyFor(db: DatabaseSync, recipient: string, notice: HostInboxNoticeKey): NoticeState {
-  return { recipient: canonicalKey(db, recipient), subject: canonicalKey(db, refKey(notice.subjectLaneRef)),
+  return { recipient: canonicalKey(db, recipient), subject: canonicalSubject(db, notice.subjectLaneRef),
     kind: notice.noticeKind, completion: notice.completionIdentity, entryId: null };
 }
 
@@ -802,9 +803,15 @@ export function hostInboxStorage(store: () => DatabaseSync, onError: (error: unk
     openEntries: (owner: HostInboxOwner, box: HostInboxBox) => transaction(db => ({
       kind: "open" as const, entries: inboxRows(db, keysJson(db, owner), box, true).map(itemFrom),
     })),
-    openEntriesForWake: (owner: HostInboxOwner): readonly HostInboxItem[] => {
+    openEntriesForWake: (owner: HostInboxOwner) => {
       const db = store();
-      return inTransaction(db, () => inboxRows(db, keysJson(db, owner), null, true).map(itemFrom));
+      return inTransaction(db, () => inboxRows(db, keysJson(db, owner), null, true).map(row => {
+        const item = itemFrom(row), { entry, store } = item;
+        const key = store === "orchestrator" && item.entry.kind === "notice"
+          ? JSON.stringify([canonicalSubject(db, item.entry.subjectLaneRef), item.entry.noticeKind, entry.postedAt])
+          : `${store}:${entry.id}`;
+        return { ...item, key };
+      }));
     },
     setWakeProblem: (owner: HostInboxOwner, targets: readonly HostInboxAddress[], problem: string | null) => transaction(db => {
       const keys = keysJson(db, owner), detail = problem?.slice(0, DIRECTOR_INBOX_MAX_WAKE_PROBLEM_CHARS) || null;
