@@ -687,6 +687,14 @@ async function setupFileExists(path: string): Promise<boolean> {
   }
 }
 
+type LocalOpen = "skip" | "first" | "existing";
+
+async function planLocalOpen(interactive: boolean, part: RunnablePart | undefined, answers: SetupAnswers, environment: ConfigEnvironment): Promise<LocalOpen> {
+  if (!interactive || part !== undefined || answers.hostMode !== "local") return "skip";
+  const hadPriorInstallRecord = await setupFileExists(resolveHostInstallPaths(environment, answers.nodeId).recordPath);
+  return hadPriorInstallRecord ? "existing" : "first";
+}
+
 async function firstSetupPermit(directory: string, options: SetupCommandOptions): Promise<string | undefined> {
   const path = join(directory, PERSON_CHECK_FILE_NAME);
   if (await setupFileExists(path) || await setupFileExists(join(directory, PERSON_CHECK_LATCH_FILE_NAME))) return undefined;
@@ -709,19 +717,19 @@ async function openAfterSetup(options: SetupCommandOptions, signal: AbortSignal)
 /** `cairn setup agents` can finish a setup whose install part could not turn reviews on. */
 async function printSetupEnd(answers: SetupAnswers, options: SetupCommandOptions, signal: AbortSignal,
   part: RunnablePart | undefined, legacySetup: LegacySetup, succeeded: boolean, exitCode: number,
-  localOpen: "skip" | "first" | "existing"): Promise<boolean> {
+  localOpen: LocalOpen): Promise<boolean> {
   const complete = exitCode === 0 && canPrintSetupComplete(part, options, legacySetup);
   if (!complete && (!succeeded || options.steps !== undefined || options.partSteps !== undefined)) return false;
   const { environment, platform, print, recordSetUp } = options;
   const reviews = complete ? await reviewsNotActiveLine({ answers, environment, platform }) : undefined;
   const alone = await oneCompanyAtSetupEnd({ environment, platform }, signal, recordSetUp);
-  if (localOpen === "first" && !signal.aborted) {
+  if (complete && localOpen === "first" && !signal.aborted) {
     const permit = await firstSetupPermit(resolveHostInstallPaths(environment, answers.nodeId).cairnState, options)
       .catch((error: unknown) => ({ error }));
     if (typeof permit === "string") print(`Setup permit for Settings (expires in ${PERSON_CHECK_SETUP_MS / 60_000} minutes): ${permit}`);
     else if (permit !== undefined && !(permit.error instanceof ConfigFileExistsError)) print("Could not save a setup permit.");
   }
-  const opened = localOpen !== "skip" && !signal.aborted && await openAfterSetup(options, signal);
+  const opened = complete && localOpen !== "skip" && !signal.aborted && await openAfterSetup(options, signal);
   if (complete) print("Setup complete.");
   if (reviews !== undefined) print(reviews);
   if (alone !== undefined) print(alone);
@@ -806,8 +814,7 @@ async function runSetupInvocation(part: RunnablePart | undefined, values: SetupV
     const plannedWebhookRoute: PlannedWebhookRoute = (context) => planSetupWebhookRoute({ ...context, docker: options.docker }, setupWebhookRouteRequest(context.answers), legacySetup);
     const flow = answers.hostMode === "local" ? undefined : cloudflareSetupFlow({ answers, environment: options.environment, platform: options.platform, readiness: cloudflare, beforeWrite, plannedWebhookRoute, ...(setupTiming === undefined ? {} : { timing: setupTiming }) });
     const printJoin = setupJoinPrinter(options.print);
-    const openLocal = interactive && part === undefined && answers.hostMode === "local";
-    const hadPriorInstallRecord = openLocal && await setupFileExists(resolveHostInstallPaths(options.environment, answers.nodeId).recordPath);
+    const localOpen = await planLocalOpen(interactive, part, answers, options.environment);
     const steps = invocationSteps(part, () => defaultSetupSteps(part, answers, { ...options, printAdmitLine: values["print-admit-line"] === true, restartHerdr: values["restart-herdr"] === true, takeOverHerdr: values["take-over-herdr"] === true }, flow, printJoin, legacySetup), options, legacySetup);
     const result = await asReceiptRun(receiptSite(options.environment, options.platform, "setup"), folders, () => runSetupSteps([pinnedNodeStep(), saveCompleteAnswers(answers, previous, machineName, options.print,
       part !== "agents" && options.adopted === undefined && options.steps === undefined && options.partSteps === undefined, repairAnswers), ...steps], {
@@ -819,7 +826,6 @@ async function runSetupInvocation(part: RunnablePart | undefined, values: SetupV
     closingLines = succeeded ? await setupClosingLines(part, answers, previous, options, signal) : [];
     // The success line depends on both the part record and the receipt.
     const exitCode = setupExitCode(result.exitCode, herdrResume);
-    const localOpen = !openLocal || exitCode !== 0 || signal.aborted ? "skip" : hadPriorInstallRecord ? "existing" : "first";
     const opened = await printSetupEnd(answers, options, signal, part, legacySetup, succeeded, exitCode, localOpen);
     printSetupResult(result.exitCode, answers, options.print, part, printJoin, opened);
     retryGateway = !succeeded && result.stepId === "host-gateway";

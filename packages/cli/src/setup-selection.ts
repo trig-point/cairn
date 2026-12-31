@@ -321,6 +321,20 @@ async function askHostMode(ask: ReturnType<typeof textAsker>, fallback: SetupSel
   }
 }
 
+async function askRole(ask: ReturnType<typeof textAsker>, hostMode: SetupSelection["hostMode"], previous: SetupSelection | undefined): Promise<SetupSelection["role"]> {
+  if (hostMode === undefined) return "member";
+  if (hostMode === "local") return "host";
+  const answer = await ask("Host or member?", previous?.role ?? "host");
+  if (answer === "host") return answer;
+  if (answer === "member" || answer === "fleet") return "member";
+  throw new Error("Choose host or member.");
+}
+
+async function askMemberJoin(ask: ReturnType<typeof textAsker>, fallback: string, readJoin: JoinDetailsReader | undefined, signal: AbortSignal): Promise<string> {
+  const typed = await ask("Host's uplink address or join line?", fallback);
+  return readJoin === undefined ? typed : resolveSetupJoin(typed, readJoin, signal);
+}
+
 export async function askSetupSelection(prompt: Prompt, defaultNodeId: string, signal: AbortSignal,
   joined?: { modelGatewayMachine: string | null }, previous?: SetupSelection, join?: string, print?: (line: string) => void,
   readJoin?: JoinDetailsReader, installed?: InstalledGateways, readAbsentAgents?: AbsentAgentsReader, installedHostMode?: SetupSelection["hostMode"]): Promise<SetupSelection> {
@@ -331,15 +345,12 @@ export async function askSetupSelection(prompt: Prompt, defaultNodeId: string, s
   const ask = textAsker(prompt, signal);
   const defaultMode = previous?.role === "member" ? "web-address" : previous?.hostMode ?? installedHostMode;
   const hostMode = joined !== undefined || join !== undefined ? undefined : await askHostMode(ask, defaultMode);
-  const answer = hostMode === undefined ? "member" : hostMode === "local" ? "host" : await ask("Host or member?", previous?.role ?? "host");
-  const role = answer === "fleet" ? "member" : answer;
-  if (role !== "host" && role !== "member") throw new Error("Choose host or member.");
+  const role = await askRole(ask, hostMode, previous);
   const saved = previous?.role === role ? previous : undefined;
   const nodeId = await ask("Node ID (permanent)?", saved?.nodeId ?? defaultNodeId);
   const agents = await askAgents(prompt, signal, saved, readAbsentAgents);
   if (role === "member") {
-    const typed = join === undefined && joined === undefined ? await ask("Host's uplink address or join line?", saved?.join ?? "") : undefined;
-    const payload = join ?? (typed === undefined || readJoin === undefined ? typed : await resolveSetupJoin(typed, readJoin, signal));
+    const payload = join ?? (joined === undefined ? await askMemberJoin(ask, saved?.join ?? "", readJoin, signal) : undefined);
     const destination = joined ?? selectionJoinDestination(payload!);
     return readSetupSelection({ role: "member", nodeId, agents, modelGatewayMachine: destination.modelGatewayMachine, ...(payload === undefined ? {} : { join: payload }) });
   }

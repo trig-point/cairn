@@ -286,7 +286,7 @@ async function installWithLock(request: HostInstallRequest, context: HostInstall
       await recordLauncherPin(context, { path: paths.recordPath, install: attempt.install });
     }
     const finished = stage === "services" && finish ? await finish(outcome, lock.lock) : outcome;
-    if (finished.status === "written" && attempt.additionKeptBack === true) context.print?.(HERDR_ADDITION_KEPT);
+    printKeptHerdrAddition(finished, attempt, context);
     return withHerdrResume(finished, attempt.resumeIssues);
   } catch (error) {
     const handled = lockedInstallCatch(error, attempt, context);
@@ -309,6 +309,10 @@ function lockedInstallCatch(error: unknown, attempt: HostInstallAttempt, context
   if (error instanceof ConfigPublicationError) return withHerdrResume(checkingHostConfigFailure(error), attempt.resumeIssues);
   herdrResumeLines(attempt.resumeIssues).forEach(line => (context.warn ?? context.print)?.(line));
   return undefined;
+}
+
+function printKeptHerdrAddition(outcome: InstallOutcome, attempt: HostInstallAttempt, context: HostInstallContext): void {
+  if (outcome.status === "written" && attempt.additionKeptBack === true) context.print?.(HERDR_ADDITION_KEPT);
 }
 
 async function readRecordOrUndefined(path: string): Promise<InstallRecord | undefined> {

@@ -235,8 +235,34 @@ await test("confirmed local answers finish install and agents without Cloudflare
   assert.match(lines.at(-1)!, /Host mode cannot change after installation/u);
 });
 
-for (const scenario of ["success", "browser failure", "mint refusal", "prior record", "existing permit", "active latch",
-  "answers on a TTY", "non-TTY", "install", "agents", "manual resume", "failed step"] as const) {
+const handoffCases = ["success", "browser failure", "mint refusal", "prior record", "existing permit", "active latch",
+  "answers on a TTY", "non-TTY", "install", "agents", "manual resume", "failed step"] as const;
+
+function expectedHandoff(scenario: typeof handoffCases[number], file: string) {
+  const unattended = scenario === "answers on a TTY" || scenario === "non-TTY";
+  const partial = scenario === "install" || scenario === "agents";
+  const exitCode = scenario === "manual resume" ? HERDR_MANUAL_RESUME_EXIT_CODE : scenario === "failed step" ? 1 : 0;
+  const mint = !unattended && !partial && exitCode === 0;
+  const issue = mint && scenario !== "prior record" && scenario !== "active latch" && scenario !== "existing permit";
+  const launch = mint && scenario !== "mint refusal";
+  const openHint = launch && scenario !== "browser failure" ? "Opened Cairn in your browser." : "Run cairn open.";
+  const hints = scenario === "agents" ? [] : [openHint, "A phone or a second computer needs a web address."];
+  return { args: unattended ? ["--answers", file] : partial ? [scenario] : [], exitCode, mint, issue, launch, hints };
+}
+
+async function assertSetupPermit(permit: string | undefined, path: string, clock: number, retained: boolean): Promise<void> {
+  if (permit === undefined) {
+    if (retained) assert.equal(await readFile(path, "utf8"), "existing");
+    else await assert.rejects(access(path), { code: "ENOENT" });
+    return;
+  }
+  assert.match(permit, /^[\w-]{43}$/u);
+  const stored = await readFile(path, "utf8");
+  assert.deepEqual(JSON.parse(stored).setup, { expiresAt: clock + PERSON_CHECK_SETUP_MS, hash: createHash("sha256").update(permit).digest("base64url") });
+  assert.equal(stored.includes(permit), false);
+}
+
+for (const scenario of handoffCases) {
   await test(`local setup handoff: ${scenario}`, { skip: process.platform === "win32" }, async context => {
     const root = await adoptRoot(context, "setup-local-handoff-");
     const platform = "darwin", nodeId = "host", clock = 10_000;
@@ -244,6 +270,7 @@ for (const scenario of ["success", "browser failure", "mint refusal", "prior rec
     const paths = resolveHostInstallPaths(environment, nodeId);
     const permitPath = join(paths.cairnState, PERSON_CHECK_FILE_NAME);
     const file = join(root, "answers.json");
+    const expected = expectedHandoff(scenario, file);
     savedOverride = { version: 1, role: "host", hostMode: "local", nodeId, agents: ["codex"], gatewayKinds: [],
       destination: { hostNodeId: nodeId, reviewResearchHost: nodeId, modelGatewayMachine: null } };
     await mkdir(paths.cairnState, { recursive: true, mode: 0o700 });
@@ -275,7 +302,7 @@ for (const scenario of ["success", "browser failure", "mint refusal", "prior rec
     await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
     const listener = server.address();
     assert.ok(listener !== null && typeof listener !== "string");
-    runCompletionSteps = scenario !== "manual resume" && scenario !== "failed step";
+    runCompletionSteps = expected.exitCode === 0;
     context.after(() => { runCompletionSteps = false; });
     afterSteps = async (_steps, setupContext) => {
       setupCommandLog(JSON.stringify({ tool: "fixture" }));
@@ -287,9 +314,7 @@ for (const scenario of ["success", "browser failure", "mint refusal", "prior rec
       if (scenario === "manual resume") setupContext.herdrResume?.push({ status: "unconfirmed", paneId: "w1:p1", name: "test", reason: "fixture" });
       if (scenario === "failed step") stepResult = { exitCode: 1 };
     };
-    const unattended = scenario === "answers on a TTY" || scenario === "non-TTY";
-    const partial = scenario === "install" || scenario === "agents";
-    assert.equal(await runSetupCommand(unattended ? ["--answers", file] : partial ? [scenario] : [], {
+    assert.equal(await runSetupCommand(expected.args, {
       ...OFFLINE, environment, platform, repositoryRoot: root, now: () => clock, isTTY: scenario !== "non-TTY",
       prompt: () => Promise.resolve("yes"), print: line => {
         if (line.startsWith("Setup permit")) receiptAtPermit = readFileSync(receiptFile, "utf8");
@@ -304,32 +329,21 @@ for (const scenario of ["success", "browser failure", "mint refusal", "prior rec
         queueMicrotask(() => child.emit("exit", 0));
         return child;
       },
-    }), scenario === "manual resume" ? HERDR_MANUAL_RESUME_EXIT_CODE : scenario === "failed step" ? 1 : 0);
+    }), expected.exitCode);
 
-    const mints = !unattended && !partial && scenario !== "manual resume" && scenario !== "failed step";
-    const issues = mints && scenario !== "prior record" && scenario !== "active latch" && scenario !== "existing permit";
-    assert.deepEqual(requests, mints ? [`POST ${LOCAL_SIGN_IN_CODE_PATH}`] : []);
-    assert.deepEqual(opened, mints && scenario !== "mint refusal" ? [address] : []);
+    assert.deepEqual(requests, expected.mint ? [`POST ${LOCAL_SIGN_IN_CODE_PATH}`] : []);
+    assert.deepEqual(opened, expected.launch ? [address] : []);
     assert.equal(loggedBrowserCalls, 0);
     for (const receipt of await Promise.all(receipts)) assert.ok(receipt?.runs.some(run => run.writer === "setup" && run.ended));
     const permitLines = lines.filter(line => line.startsWith("Setup permit"));
-    assert.equal(permitLines.length, issues ? 1 : 0);
+    assert.equal(permitLines.length, expected.issue ? 1 : 0);
     const permit = permitLines[0]?.split(": ").at(-1);
     if (permit !== undefined) {
-      assert.match(permit, /^[\w-]{43}$/u);
       assert.ok(lines.indexOf(permitLines[0]!) < lines.indexOf("Setup complete."));
       assert.match(receiptAtPermit ?? "", /"kind":"end".*"writer":"setup"/u);
-      const stored = await readFile(permitPath, "utf8");
-      assert.deepEqual(JSON.parse(stored).setup, { expiresAt: clock + PERSON_CHECK_SETUP_MS, hash: createHash("sha256").update(permit).digest("base64url") });
-      assert.equal(stored.includes(permit), false);
-    } else if (scenario === "existing permit") assert.equal(await readFile(permitPath, "utf8"), "existing");
-    else await assert.rejects(access(permitPath), { code: "ENOENT" });
-    const succeeded = scenario !== "manual resume" && scenario !== "failed step";
-    if (succeeded) assert.deepEqual(lines.filter(line => /cairn open\.|needs a web address|Opened Cairn/u.test(line)),
-      scenario === "agents" ? [] : [
-        mints && scenario !== "browser failure" && scenario !== "mint refusal" ? "Opened Cairn in your browser." : "Run cairn open.",
-        "A phone or a second computer needs a web address.",
-      ]);
+    }
+    await assertSetupPermit(permit, permitPath, clock, scenario === "existing permit");
+    if (expected.exitCode === 0) assert.deepEqual(lines.filter(line => /cairn open\.|needs a web address|Opened Cairn/u.test(line)), expected.hints);
     const logs = (await readdir(root, { recursive: true })).filter(path => path.endsWith("setup-commands.jsonl"));
     assert.equal(logs.length, 1);
     const logged = await readFile(join(root, logs[0]!), "utf8");
