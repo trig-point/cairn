@@ -283,6 +283,7 @@ void test("the help text shows Windows gateway seats need --include and names th
   assert.equal(await runReviewPanelCommand(["--help"], line => printed.push(line)), 0);
   const help = printed.join("\n");
   assert.equal(help, REVIEW_PANEL_USAGE);
+  assert.ok(help.includes("cairn-review-credential-owner --gateway [--google <approved-google-base-url>] -- cairn review-panel ..."));
   assert.ok(help.includes("cairn-review-credential-owner.cmd --gateway [--google <approved-google-base-url>] -- <absolute-path-to-cairn.mjs> review-panel --include <seat-ids> ..."));
   assert.ok(help.includes("default seats are CLI-only (plus any unpaused direct seat)"));
   assert.ok(help.includes("with --include listing every seat you want (since --include replaces defaults)"));
@@ -295,6 +296,16 @@ void test("the help text shows Windows gateway seats need --include and names th
     assert.ok(parsed !== "help", seat);
     assert.equal(parsed.seats.length, 1, seat);
   }
+  const advertised = /gateway seats \(([^)]*)\)/u.exec(help)?.[1];
+  assert.ok(advertised !== undefined, "help names the gateway seat list");
+  const advertisedTokens = advertised.split(/[,\s/]+/u).filter(token => token !== "" && token !== "and" && token !== "opt-in");
+  const parsedGatewayIds = new Set<string>();
+  for (const token of advertisedTokens) {
+    const parsed = parseReviewPanelOptions([...args, "--include", token]);
+    assert.ok(parsed !== "help", token);
+    for (const seat of parsed.seats) parsedGatewayIds.add(seat.id);
+  }
+  assert.deepEqual([...parsedGatewayIds].sort(), reviewPanelRoster.filter(seat => seat.kind === "gateway").map(seat => seat.id).sort());
   const cliOnly = parseReviewPanelOptions([...args, "--include", "codex-gpt-6.2-sol,sonnet,conventions,neon-agy"]);
   assert.ok(cliOnly !== "help");
   assert.equal(cliOnly.seats.length, 4);
