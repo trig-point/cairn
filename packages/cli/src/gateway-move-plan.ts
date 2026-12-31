@@ -13,7 +13,6 @@ export const moveLabel = (containerId: string) => `${GATEWAY_MOVE_LABEL}=${conta
 const CONTAINER_IDENTITY_FORMAT = "|{{.Id}}|{{.State.Status}}|{{.HostConfig.RestartPolicy.Name}}";
 
 type Ownership = { kind: "ours"; id: string; status: string; restart: string } | { kind: "missing" | "not-ours" | "unread" };
-
 export async function gatewayMoveOwnership(adapter: ModelGatewayDockerAdapter, kind: "container" | "volume", name: string, containerId: string): Promise<Ownership> {
   const labels = kind === "container" ? ".Config.Labels" : ".Labels";
   const identity = kind === "container" ? CONTAINER_IDENTITY_FORMAT : "";
@@ -82,9 +81,7 @@ function createArguments(container: GatewayMoveContainer, image: string): string
   return ["create", ...(verb === "run" ? rest.slice(1) : rest)].toSpliced(1, 0, "--label", moveLabel(container.id),
     ...(container.stopTimeout === undefined ? [] : ["--stop-timeout", String(container.stopTimeout)]));
 }
-
 type StagedContainer = Readonly<{ name: string; sourceId: string; createdId?: string | undefined }>;
-
 async function requireUnpackedVolumes(adapter: ModelGatewayDockerAdapter, plans: readonly GatewayMovePlannedContainer[], unpacked: NonNullable<GatewayMoveState["unpacked"]>): Promise<void> {
   if (!unpacked.complete) throw new Error("The gateway unpack is incomplete.");
   for (const { volume, sourceId } of plans) {
@@ -93,7 +90,6 @@ async function requireUnpackedVolumes(adapter: ModelGatewayDockerAdapter, plans:
     if (kind !== "ours" || !unpacked.volumes.some(item => item.name === volume && item.containerId === sourceId)) throw new Error(`Volume ${volume} is not owned by this move.`);
   }
 }
-
 export async function stageGatewayContainers(adapter: ModelGatewayDockerAdapter, plans: readonly GatewayMovePlannedContainer[],
   unpacked: NonNullable<GatewayMoveState["unpacked"]>, saved: readonly StagedContainer[], save: (containers: readonly StagedContainer[]) => Promise<void>): Promise<readonly StagedContainer[]> {
   await requireUnpackedVolumes(adapter, plans, unpacked);
@@ -124,7 +120,6 @@ export async function stageGatewayContainers(adapter: ModelGatewayDockerAdapter,
   }
   return containers;
 }
-
 export async function removeOwnedContainer(adapter: ModelGatewayDockerAdapter, name: string, ownerId: string, stays: GatewayMoveRefusal[],
   force = false): Promise<void> {
   const owner = await gatewayMoveOwnership(adapter, "container", name, ownerId);

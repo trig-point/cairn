@@ -6377,7 +6377,6 @@ void test("gateway stop honors a saved signal even while the closing port answer
   assert.equal(await runModelGatewayStopCommand(["stop", "--yes"], gateway.context), 1);
   assert.ok(gateway.output.some(line => line.includes(path) && line.includes("Can't read")));
 });
-
 void test("gateway stop during a move does not name a server as stopped that was started during the stop", async (t) => {
   const gateway = await stoppable(t);
   await recordOpenMove(HELD_MOVE, gateway.context.environment);
@@ -6469,16 +6468,24 @@ void test("the files of WSL are saved through wsl.exe, and only when Docker runs
 
 void test("Docker cleanup selects the Windows backend on its first call", async () => {
   const calls: string[] = [];
-  const adapter = createModelGatewayDockerAdapter("win32", (program) =>
-    Promise.resolve({ exitCode: program === "docker" ? 1 : 0, stdout: "27.0" }), undefined, undefined,
+  const discovery = Promise.withResolvers<DockerCommandResult>();
+  let available = false;
+  const adapter = createModelGatewayDockerAdapter("win32", program =>
+    available ? Promise.resolve({ exitCode: program === "docker" ? 1 : 0, stdout: "27.0" }) : discovery.promise, undefined, undefined,
   (program, args) => {
     calls.push([program, ...args].join(" "));
     return Promise.resolve({ exitCode: 0, stdout: "" });
   });
-  assert.equal((await adapter.runCleanup!(["container", "inspect", "fixture"])).exitCode, 0);
+  const args = ["container", "inspect", "fixture"];
+  const first = adapter.runCleanup!(args), stop = new AbortController();
+  const cancelled = assert.rejects(adapter.runCleanup!(args, "capture", stop.signal), { name: "AbortError" });
+  stop.abort();
+  discovery.resolve({ exitCode: 1, stdout: "" });
+  assert.equal((await Promise.all([first, cancelled]))[0].exitCode, 1);
+  available = true;
+  assert.equal((await adapter.runCleanup!(args)).exitCode, 0);
   assert.deepEqual(calls, ["wsl.exe --exec docker container inspect fixture"]);
 });
-
 const PAGE_ON = { "allow-remote": true, "disable-control-panel": false, "disable-auto-update-panel": true };
 const PAGE_OFF = { "allow-remote": false, "disable-control-panel": true, "disable-auto-update-panel": false };
 
@@ -6795,13 +6802,10 @@ void test("rollback waits for a signalled gateway even while its port answers", 
   const before = gateway.clock.now();
   assert.deepEqual((await releaseGateways(release, first.held)).problems, ["teamclaude is still closing."]);
   assert.ok(gateway.clock.now() > before, "rollback waited for Docker to close");
-  assert.equal(claude.name, "teamclaude");
-  assert.equal(claude.restart, "always");
-  assert.equal(gatewayStops(gateway).length, 1);
+  assert.deepEqual([claude.name, claude.restart, gatewayStops(gateway).length], ["teamclaude", "always", 1]);
   gateway.clock.schedule(() => { adapter.containers.delete(claude.name); }, 1);
   assert.ok((await releaseGateways(release, first.held)).gone.includes("teamclaude"));
 });
-
 void test("a move stop sends no signal to a gateway that does not answer on its port", async (t) => {
   const gateway = await moveGateway(t);
   const { context, claude } = gateway;

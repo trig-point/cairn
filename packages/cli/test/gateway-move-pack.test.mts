@@ -177,9 +177,7 @@ void test("a packed gateway arrives whole, its private files readable by their o
     assert.equal(await readFile(file.path, "utf8"), `made-up ${file.name}`);
     if (process.platform !== "win32") assert.equal((await stat(file.path)).mode & 0o777, 0o600);
   }
-  assert.equal(saved.at(0)?.complete, undefined);
-  assert.equal(saved.at(-2)?.complete, undefined);
-  assert.equal(saved.at(-1)?.complete, true);
+  assert.deepEqual([saved.at(0)?.complete, saved.at(-2)?.complete, saved.at(-1)?.complete], [undefined, undefined, true]);
   await assert.rejects(stat(join(next.connectorStateRoot, MUSE_LIMITS_FILE)), { code: "ENOENT" });
 });
 
@@ -376,7 +374,6 @@ void test("unpack retry removes the saved extraction helper before the volume", 
   await unpack(await pack(), { leftovers: journal });
   assert.equal(to.helpers.has(volume.helper), false);
 });
-
 void test("a stopped container created before its ID was saved is found by its ownership label", async () => {
   const { adapter } = engine();
   const plans = planContainers(source).slice(0, 1);
@@ -403,7 +400,6 @@ void test("a stopped container created before its ID was saved is found by its o
   await stageGatewayContainers(docker, plans, unpacked, saved, save);
   assert.deepEqual([creates, saved[0]?.createdId], [1, id]);
 });
-
 void test("unpack journals named helpers before Docker and refuses a volume made by another owner", async (t) => {
   const { to, pack, unpack, saved } = await machines(t);
   const run = to.adapter.run;
@@ -427,7 +423,6 @@ void test("unpack journals named helpers before Docker and refuses a volume made
   assert.equal(to.volumes.get("codex-volume")?.content, "theirs");
   assert.equal(saved.some(state => state.complete), false);
 });
-
 void test("another codex-lb version or store revision is refused before anything is made", async (t) => {
   const { to, pack, unpack, left } = await machines(t);
   const whole = await bytes(pack());

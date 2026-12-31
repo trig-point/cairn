@@ -247,14 +247,12 @@ async function closingFromMove(run: StopRun, servers: readonly Server[]): Promis
     Promise.all(servers.map(async ({ state: { id } }) => marks.has(id) && marks.get(id) === (await readContainerRun(run, id)).startedAt ? [id] : [])));
   return new Set(closing.flat());
 }
-
 export async function readContainerRun(run: StopRun, id: string): Promise<Readonly<{ retries: string; startedAt: string }>> {
   const read = await docker(run.adapter, ["container", "inspect", "--format", "{{.HostConfig.RestartPolicy.MaximumRetryCount}}|{{.State.StartedAt}}", id], "Docker could not be read.");
   const [retries, startedAt] = read.stdout.trim().split("|");
   if (!retries || !startedAt) throw new MoveProblem("Docker could not be read.");
   return { retries, startedAt };
 }
-
 type Stopped = Readonly<{ ended: readonly StoppedServer[]; closing: readonly Server[] }>;
 
 /** One stop for all of them. Never a second in one run: another SIGTERM can end TeamClaude at once, with code 0. codex-lb goes on closing. */

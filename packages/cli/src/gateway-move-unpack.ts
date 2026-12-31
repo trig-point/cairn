@@ -97,7 +97,6 @@ async function clearHelpers(adapter: ModelGatewayDockerAdapter, leftovers: Unpac
   }
   if (stays.length > 0) throw withStays("Could not clear the last unpack.", stays);
 }
-
 /** Removes what an unpack made: a volume only with this move's label, a file only while it holds what was written. Answers with what stays. */
 export async function removeUnpacked(adapter: ModelGatewayDockerAdapter, made: UnpackedGateway): Promise<readonly GatewayMoveRefusal[]> {
   const refusals: GatewayMoveRefusal[] = [];

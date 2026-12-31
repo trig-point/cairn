@@ -29,8 +29,6 @@ export const withStays = (problem: string, stays: readonly GatewayMoveRefusal[])
   new PackProblem([problem, ...stays.map((stay) => stay.message)].join(" "));
 
 export type HelperJournal = Readonly<{ sourceId: string; save(name: string): Promise<void> }>;
-
-/** A stop ends the Docker client and can leave its container. */
 export async function helperOutput(adapter: ModelGatewayDockerAdapter, argumentsList: readonly string[], problem: string, signal: AbortSignal,
   stays: GatewayMoveRefusal[] = [], journal?: HelperJournal): Promise<string> {
   const [verb, ...rest] = argumentsList;
