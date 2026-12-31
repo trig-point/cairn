@@ -114,6 +114,7 @@ interface PanelOptions {
   /** Sorted paths kept out of the patch; absent when none were named. */
   readonly leftOutPaths?: readonly string[];
   readonly timeoutMs: number;
+  readonly legacyToolCapability: string;
   readonly seats: readonly ReviewPanelSeat[];
   /** Join `seats` where their company is the only one set up; absent when --include chose. */
   readonly aloneSeats?: readonly ReviewPanelSeat[];
@@ -214,8 +215,8 @@ export function parseReviewPanelOptions(args: string[]): PanelOptions | "help" {
     "harness-path": { type: "string" }, "harness-runner": { type: "string" }, "codex-command": { type: "string" },
     "leave-out": { type: "string", multiple: true }, panel: { type: "string" },
     "timeout-ms": { type: "string" }, "sidecar-dir": { type: "string" },
-    // Installed agent-config launchers still pass this flag during rollout.
-    "tool-capability": { type: "string" }, disposition: { type: "string" },
+    // Keep the installed launcher's value for request replay.
+    "tool-capability": { type: "string", default: "undetermined" }, disposition: { type: "string" },
     "disposition-reason": { type: "string" }, "surviving-requirements": { type: "string" },
     include: { type: "string", multiple: true }, exclude: { type: "string", multiple: true },
     pr: { type: "string" }, "pr-repo": { type: "string" },
@@ -256,6 +257,7 @@ export function parseReviewPanelOptions(args: string[]): PanelOptions | "help" {
   if (!targetBranch || !baseRemote || /\s/u.test(targetBranch + baseRemote)) throw new Error("Expected a base remote and target branch");
   return {
     ...promptFile, requestId, repo: resolve(values.repo ?? "."), seats, timeoutMs,
+    legacyToolCapability: values["tool-capability"],
     ...secondSeatOptions(include, exclude), ...auto,
     targetBranch, baseRemote, ...pullRequest,
     ...optionalReviewHead(values["expected-head"]),

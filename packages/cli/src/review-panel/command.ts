@@ -397,13 +397,10 @@ const effortFingerprint = (seats: readonly Seat[]) => {
   return changed.length > 0 ? ["seat-effort", ...changed] : [];
 };
 
-// Retain the old default in the hash so recorded requests still replay.
-const legacyToolCapabilityFingerprintSlot = "undetermined";
-
 export function requestFingerprint(options: PanelOptions, prompt: string, billing: Billing["requested"] | undefined,
   routes: ApiRoutes, commits: Commits, login: SeatLogin): string {
   return createHash("sha256").update(JSON.stringify(["review-panel-request-v1", "drydock", options.repo, options.targetBranch,
-    options.baseRemote, options.seats.map(seat => [seat.id, seat.model]), options.timeoutMs, legacyToolCapabilityFingerprintSlot,
+    options.baseRemote, options.seats.map(seat => [seat.id, seat.model]), options.timeoutMs, options.legacyToolCapability,
     options.finalDisposition ?? null, options.sidecarDir ?? null, options.codexCommand ?? null, billing ?? null,
     routes.gateway?.baseUrl ?? null, routes.direct?.baseUrl ?? null, process.env.CODEX_HOME ?? null, commits.head, commits.base,
     createHash("sha256").update(prompt).digest("hex"),
@@ -421,7 +418,7 @@ function automaticFingerprint(options: StartOptions, prompt: string, calibration
   if (calibration !== undefined || options.mode !== undefined || options.panel !== "auto") return undefined;
   const { repo, targetBranch, baseRemote, expectedHead, timeoutMs, finalDisposition, sidecarDir, codexCommand, leftOutPaths } = options;
   return createHash("sha256").update(JSON.stringify(["review-panel-auto-v1", repo, targetBranch, baseRemote, expectedHead, timeoutMs,
-    legacyToolCapabilityFingerprintSlot, finalDisposition, sidecarDir, codexCommand, leftOutPaths, prompt,
+    options.legacyToolCapability, finalDisposition, sidecarDir, codexCommand, leftOutPaths, prompt,
     ...(options.promptFile === undefined ? ["standard-brief"] : []), ...prFingerprint(options)])).digest("hex");
 }
 

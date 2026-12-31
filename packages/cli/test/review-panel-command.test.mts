@@ -261,14 +261,6 @@ void test("rejects an API stage outside the credential budget and invalid seat I
   assert.throws(() => parseReviewPanelOptions(["--prompt-file", "focus.md", "--request-id", "Options-Check"]), /--request-id/u);
 });
 
-void test("accepts and ignores the legacy tool capability flag", () => {
-  const args = ["--prompt-file", "focus.md", "--request-id", "legacy-tool-capability"];
-  const options = parseReviewPanelOptions(args);
-  assert.ok(options !== "help");
-  assert.equal(Object.hasOwn(options, "toolCapability"), false);
-  assert.deepEqual(parseReviewPanelOptions([...args, "--tool-capability", "degraded"]), options);
-});
-
 void test("Ember remains selectable by its caller ID", () => {
   const args = ["--prompt-file", "focus.md", "--request-id", "default-seats"];
   const ember = parseReviewPanelOptions([...args, "--include", "ember1"]);
@@ -921,6 +913,13 @@ void test("a request without --leave-out keeps the fingerprint of earlier releas
   // Printed by commit a201c5ee's command, which had no --leave-out.
   const earlier = "1efdbc23ff139962c53b0f55be9afc992b21ad1f048d16d18d1a775d224bcee9";
   assert.equal(fingerprint(), earlier);
+  const options = parseReviewPanelOptions(["--prompt-file", "focus.md", "--request-id", "fingerprint-fixture", "--repo", "/fixture/repo",
+    "--include", "sonnet"]);
+  assert.ok(options !== "help");
+  const legacyDegraded = createHash("sha256").update(JSON.stringify(["review-panel-request-v1", "drydock", options.repo, "main",
+    "origin", options.seats.map(seat => [seat.id, seat.model]), options.timeoutMs, "degraded",
+    null, null, null, null, null, null, null, "a".repeat(40), "b".repeat(40), createHash("sha256").update("Focus").digest("hex")])).digest("hex");
+  assert.equal(fingerprint("--tool-capability", "degraded"), legacyDegraded);
   const both = fingerprint("--leave-out", "b.txt", "--leave-out", "a.txt");
   assert.equal(both, fingerprint("--leave-out", "a.txt", "--leave-out", "b.txt", "--leave-out", "a.txt"));
   assert.equal(new Set([earlier, both, fingerprint("--leave-out", "a.txt")]).size, 3);

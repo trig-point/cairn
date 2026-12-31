@@ -64,6 +64,7 @@ export function loadCalibrationPlan(file: string) {
   const artifactPlan: Plan = { approval, node, repo, promptFile: validated.promptFile, head, base, baseRemote, targetBranch, include,
     billing, panels, soloRuns, timeoutMs, durationMs, spacingMs, recoveryMs, minLoad, maxLoad, minFreeBytes,
     maxSwapBytes, maxMemoryPressure };
-  const fingerprint = createHash("sha256").update(JSON.stringify(["review-calibration-v1", artifactPlan, prompt, panel.identity])).digest("hex");
+  // Saved steps were fingerprinted from the original plan's fields and key order.
+  const fingerprint = createHash("sha256").update(JSON.stringify(["review-calibration-v1", validated, prompt, panel.identity])).digest("hex");
   return { plan: artifactPlan, prompt, panel, fingerprint };
 }
