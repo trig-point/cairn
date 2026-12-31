@@ -44,16 +44,16 @@ export type Attention = Readonly<{
   staleness: Staleness;
   /** Null until a membership read is confirmed, and once a read confirms the project or membership gone. */
   work: Readonly<{ blocked: readonly BlockedMember[]; nextStep: NextStep | null }> | null;
-  /** Every present member's current claims in `ownerOf` order, completed members included. */
+  /** Every open member's current claims in `ownerOf` order. */
   assignments: readonly Assignment[];
-  /** Distinct claiming lanes, and the orchestrator holding the most of them. */
+  /** Distinct open-ticket lanes, and the orchestrator holding the most lanes. */
   lanes: Readonly<{ inUse: number; orchestrator: AgentRef | null }>;
 }>;
 
 /** Staleness, blocked members and the next step with its owner, from the same stored rows the reducer reads. */
 export function deriveAttention(input: AttentionInput): Attention {
   const assignments = assignmentsOf(input);
-  return { staleness: staleness(input), work: work(input), assignments, lanes: lanesOf(assignments) };
+  return { staleness: staleness(input), work: work(input), assignments, lanes: lanesOf(assignments, input) };
 }
 
 function staleness({ item, evidence, evaluatedAt, policy, neglectWindowMs }: AttentionInput): Staleness {
@@ -123,19 +123,23 @@ function work({ evidence, claims, blockerState }: AttentionInput): Attention["wo
   return { blocked, nextStep: next === undefined ? null : { issueRef: next.issueRef, identifier: next.identifier, owner: ownerOf(next, claims) } };
 }
 
-function assignmentsOf({ evidence, claims }: AttentionInput): Assignment[] {
-  return (confirmedMembers(evidence) ?? []).flatMap((member) => claimsOn(member, claims).map((claim) => ({ issueRef: member.issueRef, claim })));
+function assignmentsOf({ evidence, claims }: AttentionInput, openOnly = true): Assignment[] {
+  return (confirmedMembers(evidence) ?? []).filter((member) => !openOnly || isOpen(member.category))
+    .flatMap((member) => claimsOn(member, claims).map((claim) => ({ issueRef: member.issueRef, claim })));
 }
 
-/** One count per lane even when it claims several tickets; the orchestrator is the one with most lanes, ties by claim order. */
-function lanesOf(assignments: readonly Assignment[]): Attention["lanes"] {
+/** Count open lanes; use finished lanes for the orchestrator when no open lane has one. */
+function lanesOf(assignments: readonly Assignment[], input: AttentionInput): Attention["lanes"] {
   const lanes = new Map<string, AssignmentClaim>();
-  for (const { claim } of assignments) if (!lanes.has(laneKey(claim.lane))) lanes.set(laneKey(claim.lane), claim);
+  const inUse = new Set(assignments.map(({ claim }) => laneKey(claim.lane))).size;
+  const candidates = assignments.some(({ claim }) => claim.orchestrator !== null) ? assignments
+    : assignmentsOf(input, false).filter(({ claim }) => claim.orchestrator !== null);
+  for (const { claim } of candidates) if (!lanes.has(laneKey(claim.lane))) lanes.set(laneKey(claim.lane), claim);
   const held = new Map<string, number>();
   for (const { orchestrator } of lanes.values()) if (orchestrator !== null) held.set(laneKey(orchestrator), (held.get(laneKey(orchestrator)) ?? 0) + 1);
   const [leading] = [...lanes.values()].filter((claim) => claim.orchestrator !== null)
     .sort((left, right) => held.get(laneKey(right.orchestrator!))! - held.get(laneKey(left.orchestrator!))! || compareClaims(left, right));
-  return { inUse: lanes.size, orchestrator: leading?.orchestrator ?? null };
+  return { inUse, orchestrator: leading?.orchestrator ?? null };
 }
 
 /** A claim must name the member's full identifier on its connection, so a bare number never matches. */
