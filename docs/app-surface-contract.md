@@ -80,9 +80,13 @@ definitions never expire automatically.
 To opt out, import a new version without `images`. Existing conversations
 keep their original limits. In Settings > External Apps, enter the app ID
 under **Purge conversations** and leave the user ID blank to purge all
-users' conversations for that app. Before rolling back the host to a version
-without photo support, delete apps with photo definitions and let workers
-finish pending purges. Deleting an app revokes its keys and purges its chats.
+users' conversations for that app.
+
+Before rolling back the host to a version without photo support, delete
+every app that ever imported a definition with `images`, including apps
+that later opted out. Settings shows only the newest version. Deleting
+an app revokes its keys and purges its chats. Let workers finish pending
+purges before rolling back.
 
 Send `createTurnRequest.images` as a nonempty array of objects with `mediaType`
 and `data`. Omit the field for a text-only turn. Use canonical, unwrapped

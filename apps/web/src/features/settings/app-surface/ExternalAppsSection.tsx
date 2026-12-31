@@ -217,7 +217,7 @@ function ExternalAppsEditor(): React.JSX.Element {
       </section>
       <section aria-label="App definitions" className="grid gap-3">
         <h3 className="m-0 text-step-0 font-semibold">App definitions</h3>
-        <p className="m-0 text-step--1 text-ink-2">Claude session transcripts stay in owner-only folders on the worker. Conversations with text-only apps never expire automatically.</p>
+        <p className="m-0 text-step--1 text-ink-2">Claude session transcripts stay in owner-only folders on the worker. Conversations started on text-only definitions never expire automatically.</p>
         {apps.isPending ? <p className="m-0 text-ink-2">Loading app definitions</p> : null}
         <LoadError text="Could not load app definitions" query={apps} />
         {appRows.length === 0 && apps.isSuccess ? <p className="m-0 text-ink-2">No app definitions</p> : null}
