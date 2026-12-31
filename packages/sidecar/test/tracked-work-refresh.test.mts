@@ -23,7 +23,7 @@ import { GitHubMergeReader, type MergeReadCaps } from "../src/tracked-work-githu
 import { LinearDriver } from "../src/tracked-work-linear.ts";
 import { storedRepositoryNames } from "../src/repository-names.ts";
 import { readReviewTokens } from "../src/host-review-reads.ts";
-import { REVIEW_TOKENS_BATCH } from "../src/tracked-work-limits.ts";
+import { REVIEW_TOKENS_BATCH, SWEEP_TICKS_PER_INTERVAL } from "../src/tracked-work-limits.ts";
 import { connectionPolicy, keyFileSource, reconcileLinearConnections } from "../src/tracked-work-linear-connections.ts";
 import { LinearQuota, POINTS_BUDGET } from "../src/tracked-work-linear-quota.ts";
 import { decodeTrackedWorkSummary } from "@cairn/contract/tracked-work-page";
@@ -1747,11 +1747,17 @@ void test("post-open catch-up includes projects discovered by an initiative", as
   const github = statusGithub();
   const run = mergeSetup({ catchUpOnStart: true, status: github.status });
   assert.equal(run.store.registerInitiative({ initiativeRef: projectRef("linear-work", "a1b2c3d4e5f6"), tier: "now" }).kind, "registered");
+  let slugId = "bbbbbbbbbbbb";
   Object.assign(run.driver, { readInitiative: () => Promise.resolve({ outcome: "read", name: "Setup", cost: NO_COST,
-    projects: [{ slugId: "bbbbbbbbbbbb", id: PROJECT_UUID, finished: false }] }) });
+    projects: [{ slugId, id: slugId === "bbbbbbbbbbbb" ? PROJECT_UUID : "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", finished: false }] }) });
   run.link("active", [cairnPr(9)], X, "started", "bbbbbbbbbbbb");
   await run.refresher.start();
   assert.deepEqual(github.sent, [[cairnPr(9)]]);
+  slugId = "cccccccccccc";
+  run.link("new", [cairnPr(10)], X, "started", slugId);
+  run.refresher.refreshInitiative(run.store.listInitiatives()[0]!.initiativeId);
+  await run.refresher.idle();
+  assert.deepEqual(github.sent, [[cairnPr(9)], [cairnPr(10)]]);
   await run.refresher.stop();
 });
 
@@ -1761,9 +1767,9 @@ void test("starting after a connection is reconciled keeps one polling timer", a
   run.refresher.reconcile(new TrackerDriverRegistry(new Map()), new Map());
   run.refresher.reconcile(new TrackerDriverRegistry(new Map([["linear-work", run.driver]])), NO_POLICIES);
   await run.refresher.idle();
-  assert.deepEqual([run.linksAsked, run.pending], [[], []]);
+  assert.equal(run.pending.filter((timer) => timer.delayMs === 15 * MINUTE / SWEEP_TICKS_PER_INTERVAL).length, 1);
   await run.refresher.start();
-  assert.deepEqual(run.linksAsked, [["finished"]]);
+  assert.equal(run.pending.filter((timer) => timer.delayMs === 15 * MINUTE / SWEEP_TICKS_PER_INTERVAL).length, 1);
   assert.equal(run.pending.filter((timer) => timer.delayMs === 15 * MINUTE).length, 1);
   await run.refresher.stop();
   assert.equal(run.pending.length, 0);

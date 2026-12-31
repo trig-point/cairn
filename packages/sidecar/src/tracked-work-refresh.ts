@@ -188,7 +188,6 @@ export class TrackedWorkRefresher {
   readonly #catchUpItems = new Set<string>();
   readonly #catchUpProgress = new Map<string, CatchUp>();
   readonly #catchUpOnStart: boolean;
-  #started = false;
   readonly #discover: () => void;
   readonly #ledger = new FollowUpLedger();
   readonly #plans = new Map<string, readonly FollowUp[]>();
@@ -267,7 +266,6 @@ export class TrackedWorkRefresher {
   }
 
   start(): Promise<void> {
-    this.#started = true;
     if (this.#catchUpOnStart) for (const item of this.#store.listItems()) this.#catchUpItems.add(item.itemId);
     const connections = this.#registry.connections();
     for (const [connectionId, driver] of connections) this.#arm(connectionId, driver.refreshIntervalMs);
@@ -343,14 +341,11 @@ export class TrackedWorkRefresher {
       void this.#webhooks?.forget(connectionId);
       void this.#ticketReads?.forget(connectionId);
     }
-    if (!this.#started) return;
     const added = [...next].filter(([connectionId]) => !known.has(connectionId));
     for (const [connectionId, driver] of added) {
       this.#disarm(connectionId);
       this.#arm(connectionId, driver.refreshIntervalMs);
     }
-    this.#sweepCancel?.();
-    this.#sweepCancel = undefined;
     this.#armSweep();
     this.#armStatus();
     for (const connectionId of new Set([...added.map(([connectionId]) => connectionId), ...replaced])) void this.#queuePass(connectionId);
@@ -538,8 +533,7 @@ export class TrackedWorkRefresher {
       // Without a tracked initiative the pass starts its first read in the same tick.
       const ours = (initiative: StoredInitiative) => connectionIds.includes(initiative.ref.connectionId);
       if (this.#store.listInitiatives().some(ours)) {
-        const added = await this.#syncInitiatives(ours);
-        if (this.#catchUpOnStart) for (const itemId of added) this.#catchUpItems.add(itemId);
+        await this.#syncInitiatives(ours);
       }
       for (const item of items()) {
         if (this.#shutdown.signal.aborted) return;
@@ -583,6 +577,7 @@ export class TrackedWorkRefresher {
         continue;
       }
       for (const itemId of synced.removed) this.cancelItem(itemId);
+      if (this.#catchUpOnStart) for (const itemId of synced.added) this.#catchUpItems.add(itemId);
       added.push(...synced.added);
     }
     return added;
