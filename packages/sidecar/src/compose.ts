@@ -234,7 +234,7 @@ import {
 import { PaneRecentReader } from "./pane-recent/index.ts";
 import { SessionListReader } from "./session-list/index.ts";
 import { agentCommandDisposition } from "./agent-command.ts";
-import { agentMessageDisposition, hiddenPanes, mayStillType } from "./agent-message.ts";
+import { agentMessageDisposition, hiddenPanes, mayStillType, routeHeldMessage } from "./agent-message.ts";
 import { agentCompactDisposition, CompactPresses } from "./compact-press.ts";
 import { agentRestartsDisposition } from "./agent-restarts.ts";
 import { laneCopiesDisposition } from "./lane-copies-read.ts";
@@ -2255,18 +2255,29 @@ async function composeStartedSidecar(
     reports: reportPrompts,
     diagnostics,
   });
-  const messageFleet = { feed: consumer, director: () => asks.readDirectorDesignation(), machines: () => agentMessageMachines(),
+  const inboxAttempts = new ReportAttemptSource(diagnostics);
+  const inbox: ReturnType<typeof directorInboxDisposition> = directorInboxDisposition({
+    path: statePath + DIRECTOR_INBOX_SUFFIX,
+    hosted: configuredUplink !== undefined, feed: consumer,
+    identities: senderIdentity, asks: { readDirectorDesignation: () => asks.readDirectorDesignation(),
+      postInboxAsk: (...args) => asks.postInboxAsk(...args) }, crewFor: nodeId => inboxFleetMachines?.find(row => row.nodeId === nodeId)?.crew,
+    attempts: inboxAttempts, onError: error => diagnostics(error),
+  });
+  void afterOpen(() => { inbox.open(); });
+  const messageFleet = { feed: consumer, director: () => asks.readDirectorDesignation(), machines: () => [config.daemon.nodeId, ...machineRegistry.snapshot.admitted.map(member => member.nodeId)],
+    savedCairnRefs: () => senderIdentity.listRoles().map(row => row.ref),
     savedRole: (ref: AgentRoleRef) => senderIdentity.roleForRef(ref, { explicitOnly: true }),
     // Built at each call: the terminal protection is composed further down.
     hidden: (nodeId: string, paneId: string, agentId: string) => hiddenPanes(terminalRecord, paneProtection)(nodeId, paneId, agentId) };
-  const agentMessageMachines = () => [config.daemon.nodeId, ...machineRegistry.snapshot.admitted.map(member => member.nodeId)];
+  const messageRouting = { ...messageFleet, inbox, diagnostics, inboxAttempts };
+  const agentMessageMachines = messageFleet.machines;
   const agentMessages = openAgentMessages(`${statePath}.agent-messages.sqlite`, {
+    routeHeld: message => routeHeldMessage(messageRouting, message),
     mayWrite: (message, target) => mayStillType(messageFleet, message, target),
     feed: consumer, leases, input: inputHandler, holderOf: (nodeId, sessionId) => machineAuthority.holderOf(nodeId, sessionId),
     holdsOperatorView: ownerId => controller.ownsBrowserView(ownerId), diagnostics,
     machines: agentMessageMachines, afterOpen: defer,
   });
-  const inboxAttempts = new ReportAttemptSource(diagnostics);
   // A message between agents counts as its lane's report, however the host delivers it.
   const { messageSources, messageWaiting } = laneMessages(agentMessages, inboxAttempts);
   void afterOpen(() => { laneAutoClose = new LaneAutoClose({ feed: consumer, reports: reportPrompts, messageSources, reservations, leases, input: inputHandler, port: killPort,
@@ -2413,12 +2424,6 @@ async function composeStartedSidecar(
   });
   void afterOpen(() => { askRuns.resume(); updates.resume(); });
   const receiptChecks = { database: asks.openDatabase, identities: senderIdentity, onError: (error: unknown) => diagnostics(error) };
-  const inbox = directorInboxDisposition({
-    path: statePath + DIRECTOR_INBOX_SUFFIX,
-    hosted: configuredUplink !== undefined, feed: consumer,
-    identities: senderIdentity, asks, crewFor: nodeId => inboxFleetMachines?.find(row => row.nodeId === nodeId)?.crew,
-    attempts: inboxAttempts, onError: error => diagnostics(error),
-  });
   const geminiUsageAction = "balancer.accounts";
   const dispatchGeminiUsage: Parameters<typeof createGeminiUsage>[0]["dispatch"] = async (request) => {
     const gatewayNodeId = config.modelRelay!.gatewayNodeId;
@@ -2600,7 +2605,7 @@ async function composeStartedSidecar(
         capabilitiesFor: (nodeId) => uplink?.actionCapabilitiesFor(nodeId) ?? [],
         isConnected: (nodeId) => uplink?.hasControlLeg(nodeId) === true,
         diagnostics }),
-      "agent.message.request": agentMessageDisposition({ ...messageFleet, messages: agentMessages, inbox, diagnostics }),
+      "agent.message.request": agentMessageDisposition({ ...messageRouting, messages: agentMessages }),
       "agent.compact.request": agentCompactDisposition(compactPresses),
       "agent.restarts.request": agentRestartsDisposition({
         authority: machineAuthority,

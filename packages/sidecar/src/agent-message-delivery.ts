@@ -34,6 +34,7 @@ export type MessageAgent = Readonly<{
   relation?: PromptSender["relation"];
   /** Set for --parent: the message follows the agent into a new conversation. */
   byParent?: boolean;
+  inbox?: true;
   /** The sender's parent when it sent, kept for when the sender is no longer listed. */
   parentRef?: WireRef;
 }>;
@@ -43,6 +44,8 @@ export type MayWrite = "yes" | "wait" | Readonly<{ refused: string }>;
 
 export type AgentMessageOutcome = Readonly<{ state: Exclude<AgentMessageState, "held" | "trying"> | "pending" | "refused"; reason?: string }>
   | Readonly<{ state: "differs" }>;
+
+export type HeldRoute = "direct" | "wait" | "unreadable" | "posted" | { refused: string } | (() => "posted" | "wait" | { refused: string });
 
 type Options = Readonly<{
   store: AgentMessageStore;
@@ -55,6 +58,7 @@ type Options = Readonly<{
   input: Pick<SessionInputHandler, "handleClientMessage" | "occupiedLine">;
   /** Asked again before typing: the fleet may have changed since the message was saved. */
   mayWrite?: (message: SavedAgentMessage, target?: Readonly<{ nodeId: string; occurrenceId: string }>) => MayWrite;
+  routeHeld?: (message: SavedAgentMessage) => HeldRoute;
   diagnostics: (error: unknown) => void;
   now?: () => number;
   timer?: (callback: () => void, delayMs: number) => () => void;
@@ -221,13 +225,7 @@ export class AgentMessageDelivery {
           busy.add(message.targetKey);
           continue;
         }
-        const found = this.#find(message);
-        // Asked on every pass, so a sender whose parent changed hears of the new one while the old one is away or busy.
-        const may = this.#stillAllowed(message, typeof found === "object" && !("gone" in found) ? found : undefined);
-        if (typeof may === "object" || this.#expire(message, found) || busy.has(message.targetKey)) continue;
-        busy.add(message.targetKey);
-        // What can wait is a fact about the target's pane, so it holds every message to it.
-        if (may === "yes" && typeof found === "object" && !("gone" in found)) this.#start(message, found);
+        try { this.#considerHeld(message, busy); } catch (error) { this.#options.diagnostics(error); }
       }
       this.#cancelTick();
       if (open.length === 0) return;
@@ -238,6 +236,31 @@ export class AgentMessageDelivery {
     } catch (error: unknown) {
       this.#options.diagnostics(error);
     }
+  }
+
+  #considerHeld(message: SavedAgentMessage, busy: Set<string>): void {
+    const route = this.#route(message);
+    if (route === "unreadable") { busy.add(message.targetKey); return; }
+    const found = this.#find(message);
+    const pane = typeof found === "object" && !("gone" in found) ? found : undefined;
+    if (route === "posted") return this.#posted(message, pane);
+    const may = this.#stillAllowed(message, pane);
+    if (typeof may === "object" || this.#expire(message, found) || busy.has(message.targetKey)) return;
+    busy.add(message.targetKey);
+    if (may !== "yes") return;
+    if (route === "direct" && pane !== undefined) return this.#start(message, pane);
+    const result = typeof route === "function" ? this.#options.store.pinInbox(message.id) ? route() : "wait" : route;
+    if (result === "posted") this.#posted(message, pane);
+    if (typeof result === "object") this.#abandon(message, result.refused);
+  }
+
+  #route(message: SavedAgentMessage): HeldRoute { return this.#options.routeHeld?.(message) ?? "direct"; }
+
+  #posted(message: SavedAgentMessage, pane?: Found): void {
+    if (!this.#options.store.move(message.id, "posted")) return;
+    const target = agentOf(message.target);
+    this.#announce(message, pane ?? { nodeId: target.node, sessionId: target.sessionId, occurrenceId: undefined });
+    this.#settle(message, "written", pane?.occurrenceId);
   }
 
   #start(message: SavedAgentMessage, found: Found): void {
@@ -286,9 +309,7 @@ export class AgentMessageDelivery {
     }
     if (reason === undefined && now - message.createdAt >= MESSAGE_LIFE_MS) reason = "it was not delivered within 24 hours";
     if (reason === undefined) return false;
-    if (this.#options.store.move(message.id, "abandon", { reason, ...this.#notice(message, "not delivered", reason) })) {
-      this.#settle(message, "not-written");
-    }
+    this.#abandon(message, reason);
     return true;
   }
 
@@ -364,6 +385,7 @@ export class AgentMessageDelivery {
     if (access === undefined) return false;
     const may = this.#stillAllowed(message, found);
     if (may !== "yes") return typeof may === "object";
+    if (this.#route(message) !== "direct") return false;
     const requestId = randomUUID();
     const ownerId = `agent.message.${requestId}`;
     const key = { nodeId, sessionId };
@@ -397,7 +419,8 @@ export class AgentMessageDelivery {
         { receiptOnly: true, expectedTerminalId: found.terminalId, senderLine: { answerNeeded: message.question },
           sender: { kind: sender.role ?? "lane", ...(sender.name === undefined ? {} : { name: sender.name }), ...(message.notice ? {} : { machine: sender.node }),
             ...(sender.relation === undefined ? {} : { relation: sender.relation }) },
-          canDispatch: () => (!idleOnly || rests()) && (message.notice || (this.#options.mayWrite?.(message, found) ?? "yes") === "yes"),
+          canDispatch: () => (!idleOnly || rests()) && this.#route(message) === "direct"
+            && (message.notice || (this.#options.mayWrite?.(message, found) ?? "yes") === "yes"),
           atRest: idleOnly && found.agentKind === "gemini", ...way },
       );
       if (this.#closing.signal.aborted) return false;
@@ -410,9 +433,12 @@ export class AgentMessageDelivery {
   /** Whether the message may be typed now; a "no" gives it up with a word to its sender. */
   #stillAllowed(message: SavedAgentMessage, found?: Found): MayWrite {
     const answer = message.notice ? "yes" : this.#options.mayWrite?.(message, found) ?? "yes";
-    if (typeof answer === "object" && this.#options.store.move(message.id, "abandon",
-      { reason: answer.refused, ...this.#notice(message, "not delivered", answer.refused) })) this.#settle(message, "not-written");
+    if (typeof answer === "object") this.#abandon(message, answer.refused);
     return answer;
+  }
+
+  #abandon(message: SavedAgentMessage, reason: string): void {
+    if (this.#options.store.move(message.id, "abandon", { reason, ...this.#notice(message, "not delivered", reason) })) this.#settle(message, "not-written");
   }
 
   #dated(message: SavedAgentMessage): string {
@@ -421,14 +447,14 @@ export class AgentMessageDelivery {
   }
 
   /** Once for a message, however many tries it takes. The sender is the stored one, never a name in the text. */
-  #announce(message: SavedAgentMessage, found: Found): void {
+  #announce(message: SavedAgentMessage, found: QueuedReport["target"]): void {
     if (message.notice || this.#announced.has(message.id)) return;
     this.#announced.add(message.id);
     const report = this.#report(message, found);
     this.#tell(listener => { listener.queued(report); });
   }
 
-  #report(message: SavedAgentMessage, { nodeId, sessionId, occurrenceId }: Found): QueuedReport {
+  #report(message: SavedAgentMessage, { nodeId, sessionId, occurrenceId }: QueuedReport["target"]): QueuedReport {
     const sender = agentOf(message.sender);
     const listed = this.#options.feed.getRoster({ completedOnly: true })
       .find(({ nodeId, message: agent }) => nodeId === sender.node && agent.sessionId === sender.sessionId);
@@ -447,7 +473,7 @@ export class AgentMessageDelivery {
     this.#idleOnly.delete(message.id);
     if (!this.#options.store.open().some(other => other.targetKey === message.targetKey)) this.#looked.delete(message.targetKey);
     if (!this.#announced.delete(message.id)) return;
-    if (outcome === "written") this.#tell(listener => { listener.written?.(message.id, occurrenceId!); });
+    if (outcome === "written" && occurrenceId !== undefined) this.#tell(listener => { listener.written?.(message.id, occurrenceId); });
     this.#tell(listener => { listener.settled(message.id, outcome, false); });
   }
 
