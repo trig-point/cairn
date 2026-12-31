@@ -2539,7 +2539,7 @@ async function composeStartedSidecar(
   const [readPullForStops, mergeCheck] = composeStopsPullReader(github, readReviewHistory, () => trackedWork.access?.store(), liftedStops, waitingPullRequests, lookupsStopping.signal, diagnostics, pullDesignDecision, {
     app: (owner, accountId) => storedCheckAppId(githubAppsVault(vaultDirectory), owner, accountId),
     switchEnabled: (repositoryId) => liftedStops.mergeStops(repositoryId),
-    kept: (subject) => readinessOpenPulls.keptAnswer(subject),
+    kept: (subject) => readinessOpenPulls.observeDecisions(decisionsHash()) === "saved" ? readinessOpenPulls.keptAnswer(subject) : undefined,
     decisionsHash,
   });
   const repositorySources = { fleet: readLanes, tracked: () => trackedWork.access };

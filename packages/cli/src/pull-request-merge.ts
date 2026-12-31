@@ -92,8 +92,7 @@ async function matches(body: unknown, reading: Reading): Promise<boolean> {
   const pull = record(body), base = record(pull?.base);
   return pull?.state === "open" && record(pull.head)?.sha === reading.headSha &&
     base?.ref === reading.targetBranch && record(base.repo)?.id === reading.repositoryId &&
-    (reading.baseTip === undefined || base.sha === reading.baseTip) &&
-    (reading.titleBodyDigest === undefined || await pullTitleBodyDigest(pull.title, pull.body) === reading.titleBodyDigest);
+    base.sha === reading.baseTip && await pullTitleBodyDigest(pull.title, pull.body) === reading.titleBodyDigest;
 }
 
 const definiteRefusal = (status: number) => status >= 400 && status < 500 && status !== 408 && status !== 429;
@@ -133,7 +132,7 @@ function ledgerRefusal(reading: Reading, args: Request): string | undefined {
     return reading.mayMerge.reasons.find(({ kind }) => kind === "design-decision-not-read")?.cause
       ?? reading.diagnostic ?? "Design decisions could not be read";
   }
-  if (reading.stops === "not-read") return LEDGER_UNREAD;
+  if (reading.stops === "not-read" || reading.baseTip === undefined || reading.titleBodyDigest === undefined) return LEDGER_UNREAD;
   return reading.stops === "on" && reading.mayMerge.answer !== "may-merge" ? "The ledger says to wait" : undefined;
 }
 

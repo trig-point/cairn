@@ -71,7 +71,7 @@ function fixture(context: TestContext, options: { reviewCommit?: string; changed
   baseTips?: readonly [string, string, string?];
   size?: SizeFixture;
   conflictAfterVerification?: boolean;
-  closedOnFinalRead?: boolean; titleChangedOnFinalRead?: boolean;
+  closedOnFinalRead?: boolean; titleChangedOnFinalRead?: boolean; finalReadAt?: number;
   merge?: NonNullable<Parameters<typeof createReadPullNow>[0]["merge"]>; plan?: "free" | "paid" | "unknown";
   noGitHub?: boolean; rulesChange?: boolean; productionApp?: number | null; malformedRules?: "type" | "enforcement"; queuedAtFinish?: boolean; beforeFinal?: () => void;
   lifts?: LiftedStopStore; designDecision?: PullDesignDecisionReader; onReading?: (repository: string, number: number, reading: FreshPullReading) => void } = {}) {
@@ -122,7 +122,10 @@ function fixture(context: TestContext, options: { reviewCommit?: string; changed
   const answerHead = async (query: string) => {
     if (query.includes("MergeSwitchRepository")) return { nameWithOwner: REPO, databaseId: 42, isPrivate: true };
     heads++;
-    if (heads === 3) options.beforeFinal?.();
+    if (heads === 3) {
+      if (options.finalReadAt !== undefined) advance(options.finalReadAt);
+      options.beforeFinal?.();
+    }
     const final = heads > 1;
     if (final) {
       verified.resolve();
@@ -675,7 +678,7 @@ void test("merge-check verifies live rules, plan capability, design decisions an
   const scope: { known: boolean; afterAccess?: () => void } = { known: true };
   const readMerge = async (overrides: Parameters<typeof fixture>[1] = {}, headSha = HEAD, lane?: AbortController | "access" | "loopback") => {
     const world = fixture(context, { omitLinear: true, lifts, nothingRequired: true,
-      designDecision: async ({ mode }) => { modes.push(mode); return { reasons }; },
+      designDecision: ({ mode }) => { modes.push(mode); return { reasons }; },
       onReading: (repository, number, reading) => waiting.record(repository, number, reading),
       merge: { app: () => Promise.resolve(17), switchEnabled: (id) => lifts.mergeStops(id),
         kept: (target) => cache.keptAnswer(target), decisionsHash: () => decisionsHash }, ...overrides });
@@ -713,6 +716,7 @@ void test("merge-check verifies live rules, plan capability, design decisions an
   assert.deepEqual([paid.repository, paid.repositoryId, paid.stops, paid.enforcementSource, paid.keptAnswer], [REPO, 42, "off", "off", undefined]);
   assert.match(paid.titleBodyDigest ?? "", /^[a-f0-9]{64}$/u);
   assert.equal((await readMerge({ titleChangedOnFinalRead: true })).kind, "not-read");
+  assert.equal((await readMerge({ finalReadAt: 5_000 })).kind, "reading");
   cache.saveRepository(REPO, STORED_AT, () => [{ repository: REPO, number: 1, branch: "topic", head: HEAD,
     base: "main", conflict: "none", checks: [], checksComplete: true, checkCounts: null, bundle: false, changedAt: STORED_AT }]);
   cache.saveAnswer(REPO, 1, cache.beginAnswer(REPO, 1)!, { ...readinessWait("Earlier answer", STORED_AT), ruleVersion: 1 }, false, LIVE_TIME);
@@ -751,11 +755,19 @@ void test("merge-check verifies live rules, plan capability, design decisions an
   assert.equal(mergeCheckAnswerSchema.safeParse({ ...second, rawReasons: [{ ...secondDecision, evidenceHash: "" }] }).success, false);
   reasons = [firstDecision, unread];
   assert.equal((await readMerge({ plan: "free" }) as typeof paid).designDecision, "not-read");
+  modes.length = 0;
+  const ordinaryStop = { size: { files: [{ filename: "src/a.ts", additions: 601, deletions: 0 }] } };
+  assert.equal((await readMerge({ plan: "free", ...ordinaryStop }) as typeof paid).designDecision, "not-read");
+  assert.deepEqual(modes, []);
+  assert.equal((await readMerge({ plan: "paid", ...ordinaryStop }) as typeof paid).designDecision, "not-read");
+  assert.deepEqual(modes, ["live"]);
   scope.afterAccess = () => { lifts.setMergeStops(42, false, REPO); };
-  const switched = await readMerge({ plan: "free", nothingRequired: false, missingCheck: true }) as typeof paid;
+  const switched = await readMerge({ plan: "free", ...ordinaryStop }) as typeof paid;
   assert.deepEqual([switched.stops, switched.designDecision], ["off", "not-read"]);
   delete scope.afterAccess;
   reasons = [];
+  assert.equal((await readMerge(ordinaryStop) as typeof paid).designDecision, "none");
+  assert.deepEqual(waiting.list(), []);
   scope.afterAccess = () => { decisionsHash = "updated"; };
   assert.equal((await readMerge() as typeof paid).designDecision, "not-read");
   delete scope.afterAccess;

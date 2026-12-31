@@ -6,7 +6,7 @@ import { MAX_REVIEW_HISTORY_FRAME_BYTES } from "@cairn/contract/fleet";
 import { MAX_REVIEWS_PULL_REQUESTS, type MergeReview, type MergeReviewsInput } from "@cairn/contract/review-history-tools";
 import { readMergeReviews, readReviewedRepositories, type HostReviewRead } from "./host-review-reads.ts";
 import type { LeaseCancel, LeaseScheduler } from "./lease/index.ts";
-import { MAY_MERGE_RULE_VERSION, readinessWait, type PrSizeReading } from "./may-merge.ts";
+import { readinessWait, type PrSizeReading } from "./may-merge.ts";
 import { addContexts, CONTEXTS } from "./readiness-checks-reader.ts";
 import type { CommitCheckRun, CommitStatus } from "./readiness-checks.ts";
 import type {
@@ -530,6 +530,7 @@ export class ReadinessOpenPullsLoop {
 
   async #pollReadiness(readiness: NonNullable<OpenPullsLoopOptions["readiness"]>): Promise<void> {
     this.#inputs = [];
+    if (readiness.decisionsHash !== undefined && this.#options.store.observeDecisions(readiness.decisionsHash()) !== "saved") return;
     const signal = this.#stopping.signal;
     const reviews = readiness.reviews;
     const readCoverage = reviews === undefined ? undefined : readReviewedRepositories(reviews, signal).then((names) => { this.#reviewed = names; });
@@ -549,11 +550,10 @@ export class ReadinessOpenPullsLoop {
     const pulls = stored.filter(({ repository, bundle }) => covered.has(repository) && !this.#mismatched.has(repository) && !bundle);
     await this.#comparePulls(readiness.github, pulls, signal);
     const prepared: Promise<PullInput[]>[] = [];
-    const judgmentVersion = JSON.stringify([MAY_MERGE_RULE_VERSION, readiness.decisionsHash?.()]);
     for (const group of Map.groupBy(pulls, (pull) => pull.repository).values()) {
       if (signal.aborted) break;
       const inputs = await this.#readReviews(reviews, group, signal);
-      prepared.push(this.#prepareInputs(readiness.github, group[0]!.repository, inputs, judgmentVersion).catch((error: unknown) => {
+      prepared.push(this.#prepareInputs(readiness.github, group[0]!.repository, inputs).catch((error: unknown) => {
         this.#options.onDiagnostic?.("Merge readiness branch rules could not be read", error);
         return [];
       }));
@@ -652,11 +652,11 @@ export class ReadinessOpenPullsLoop {
     return inputs;
   }
 
-  async #prepareInputs(github: Pick<GitHubMergeReader, "freshSource">, repo: string, inputs: Pick<PullInput, "pull" | "review" | "prSize">[], version: string): Promise<PullInput[]> {
+  async #prepareInputs(github: Pick<GitHubMergeReader, "freshSource">, repo: string, inputs: Pick<PullInput, "pull" | "review" | "prSize">[]): Promise<PullInput[]> {
     if (this.#stopping.signal.aborted || inputs.length === 0) return [];
     const store = this.#options.store;
     const fingerprints = inputs.map(({ pull, review }) =>
-      ({ number: pull.number, fingerprint: JSON.stringify([version, reviewFingerprint(review.value)]) }));
+      ({ number: pull.number, fingerprint: reviewFingerprint(review.value) }));
     if (store.observeReviews(repo, fingerprints, Date.parse(inputs[0]!.review.readAt)) !== "saved"
       || store.repositoryStatus(repo)?.failure !== null) return [];
     const result: PullInput[] = [];

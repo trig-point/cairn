@@ -16,15 +16,17 @@ import { REMOTE_NODE, startFakePlane } from "./support/setup-plane.mts";
 
 const head = "a".repeat(40);
 const sha = "b".repeat(40);
+const title = "Change the relay";
 const reason = { kind: "future-reason", missing: "A future condition", owner: "orchestrator" } as const;
 const verdict: Extract<MergeCheckAnswer, { kind: "reading" }> = {
   kind: "reading", repository: "acme/app", repositoryId: 654, pr: 42,
   state: "OPEN", headSha: head, targetBranch: "main", stops: "on", enforcementSource: "github-rule",
+  baseTip: sha, titleBodyDigest: createHash("sha256").update(JSON.stringify([title, ""])).digest("hex"),
   designDecision: "none", mayMerge: { answer: "may-merge", ruleVersion: 99, factsAt: new Date().toISOString(), reasons: [] },
   rawReasons: [{ ...reason, missing: "Lifted condition" }],
 };
 const waiting: typeof verdict.mayMerge = { ...verdict.mayMerge, answer: "waits", reasons: [reason] };
-const matching = { state: "open", head: { sha: head }, base: { ref: "main", repo: { id: 654 } } };
+const matching = { state: "open", title, body: null, head: { sha: head }, base: { ref: "main", sha, repo: { id: 654 } } };
 const http = (status: number, body: unknown) => ({ code: status >= 400 ? 1 : 0, stdout: `HTTP/2.0 ${status}\r\n\r\n${JSON.stringify(body)}` });
 const get = http(200, matching);
 const merged = http(200, { merged: true, sha });
@@ -145,7 +147,8 @@ void test("merge enforces stops and reports effective watch reasons across rule 
 void test("merge refuses invalid or missing ledger evidence before calling gh", bounds, async context => {
   const { run, close } = await fixture(context);
   for (const answer of [{ kind: "not-read", reason: "Unavailable" }, { kind: "repository-not-connected" },
-    { ...verdict, headSha: sha }, { ...verdict, stops: "not-read" }] satisfies MergeCheckAnswer[]) {
+    { ...verdict, headSha: sha }, { ...verdict, stops: "not-read" }, { ...verdict, baseTip: undefined },
+    { ...verdict, titleBodyDigest: undefined }] satisfies MergeCheckAnswer[]) {
     const result = await run(answer);
     assert.equal(result.code, 1);
     assert.equal(result.result?.message, "Ledger can't be read, merges wait");
@@ -166,12 +169,8 @@ void test("merge refuses a changed or expired pull request before PUT", bounds, 
     assert.equal(result.code, 1);
     assert.deepEqual(result.calls, ["ledger", "GET"]);
   }
-  const title = "Change the relay";
-  const pinned = { ...verdict, baseTip: sha, titleBodyDigest: createHash("sha256").update(JSON.stringify([title, ""])).digest("hex") };
-  const unchanged = { ...matching, title, body: null, base: { ...matching.base, sha } };
-  assert.equal((await run(pinned, { get: http(200, unchanged) })).code, 0);
-  for (const body of [{ ...unchanged, title: "Edited" }, { ...unchanged, body: "Edited" }, { ...unchanged, base: { ...unchanged.base, sha: head } }]) {
-    const drift = await run(pinned, { get: http(200, body) });
+  for (const body of [{ ...matching, title: "Edited" }, { ...matching, body: "Edited" }, { ...matching, base: { ...matching.base, sha: head } }]) {
+    const drift = await run(verdict, { get: http(200, body) });
     assert.deepEqual([drift.code, drift.calls, drift.result?.message], [1, ["ledger", "GET"], "Pull request head, base, repository or state changed"]);
   }
   const expired = await run(verdict, { age: 30_000 });

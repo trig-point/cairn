@@ -96,7 +96,7 @@ export const mergeCheckAnswerSchema = z.discriminatedUnion("kind", [
     stops: z.enum(["on", "off", "not-read"]), enforcementSource: z.enum(["github-rule", "cairn-switch", "off", "not-read"]),
     diagnostic: z.string().min(1).optional(), designDecision: z.enum(["none", "blocking", "not-read"]),
     designDecisionExcludedFiles: z.array(z.string().min(1)).optional(), designDecisionAdvisories: z.array(z.string().min(1)).optional(),
-    baseTip: githubMergeShaSchema.optional(), titleBodyDigest: z.string().min(1).optional(),
+    baseTip: githubMergeShaSchema.optional(), titleBodyDigest: z.string().regex(/^[a-f0-9]{64}$/u).optional(),
     mayMerge: mergeCheckJudgmentSchema, rawReasons: z.array(mergeCheckReasonSchema), keptAnswer: mergeCheckJudgmentSchema.optional(),
   }),
 ]);

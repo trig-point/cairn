@@ -137,8 +137,8 @@ export function mergeStopReasonsOf(reason: MergeReason): readonly MergeStopEntry
     case "review-size": return reason.shortfall === undefined ? [] : [{ reason: { kind: "review-size", ...reason.shortfall }, text: reason.missing }];
     case "pr-size": return reason.prSize === undefined ? [] : [{ reason: { kind: "pr-size", ...reason.prSize }, text: reason.missing }];
     case "design-decision": {
-      const { decisionId, line, evidenceHash } = reason;
-      return decisionId && line && evidenceHash?.trim()
+      const { decisionId, line, evidenceHash, decisionDate, decisionWords } = reason;
+      return decisionId && line && evidenceHash?.trim() && decisionDate && decisionWords !== undefined
         ? [{ reason: { kind: "design-decision", decisionId, line, evidenceHash }, text: mergeDecisionLines(reason).join("\n") }] : [];
     }
     case "design-decision-not-read":

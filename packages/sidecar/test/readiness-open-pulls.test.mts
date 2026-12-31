@@ -285,6 +285,7 @@ void test("covered pulls refresh on list and review changes, hourly rules, and u
   let baseTip = "c".repeat(40), riskPending = true;
   let displaced = false;
   let decisionsHash = "initial";
+  let reviewsUnavailable = false;
   const world = await createWorld(context, (call) => {
     const name = `${String(call.variables.owner)}/${String(call.variables.name)}`;
     if (name !== repository) return pageReply(name, [pullNode(7)]);
@@ -321,6 +322,7 @@ void test("covered pulls refresh on list and review changes, hourly rules, and u
     reviews: (operation) => {
       if (operation.name === "host_reviewed_repositories") return Promise.resolve(tool(["trig-point/old"]));
       assert.equal(operation.name, "host_merge_reviews");
+      if (reviewsUnavailable) return Promise.resolve({ outcome: "unavailable", reason: "data-host-unavailable" });
       const owner = operation.arguments.pullRequests[0]?.repository;
       if (owner === "other/app") return Promise.resolve({ outcome: "unavailable", reason: "data-host-unavailable" });
       assert.ok(operation.arguments.pullRequests.every((pull) => pull.repository === repository));
@@ -366,6 +368,10 @@ void test("covered pulls refresh on list and review changes, hourly rules, and u
   await step([1]);
   assert.equal(kept()?.reviewNeed?.required, "quick");
   decisionsHash = "changed receipt";
+  reviewsUnavailable = true;
+  await world.stepTick(loop);
+  assert.equal(store.keptAnswer({ kind: "merge", repository, number: 1, commit: head, targetBranch: base }), undefined);
+  reviewsUnavailable = false;
   await step([1]);
   displaced = true;
   baseTip = "d".repeat(40);
