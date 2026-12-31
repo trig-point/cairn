@@ -120,7 +120,8 @@ const panelRun = { name: "review_run_record", operationId: "panel", arguments: {
     commit: panelCommit, tree: "b".repeat(40), targetBranch: "main", targetCommit: "c".repeat(40), mergeBase: "c".repeat(40), changedFiles: ["a.ts"],
     filesNotInPatch: [], cleanBefore: true, cleanAfter: true, complete: true, stopCode: null,
     brief: { text: "Review it", bytes: 9, sha256: "d".repeat(64) },
-    seats: [{ seatId: "sonnet", askedModel: "sonnet", cannotRunHere: false, votes: true, status: "reviewed", text: "VERDICT: SHIP",
+    seats: [{ seatId: "sonnet", askedModel: "claude-sonnet-5-5", askedEffort: "high",
+      cannotRunHere: false, votes: true, status: "reviewed", text: "VERDICT: SHIP",
       startedAt: "2026-12-28T00:00:00.000Z", durationMs: 5 }] } } as const satisfies ReviewHistoryOperation;
 
 void test("the served count asks for the companies the config requires", async context => {
@@ -367,7 +368,7 @@ void test("recorded findings publish in order and a failed publisher keeps the r
   });
   context.after(() => first.resolve());
   await succeeds({ ...panelRun, arguments: { ...panelRun.arguments,
-    seats: panelRun.arguments.seats.map((seat) => ({ ...seat, text: "VERDICT: HOLD" })) } });
+    seats: panelRun.arguments.seats.map((seat) => ({ ...seat, observedModel: "claude-sonnet-5-6", text: "VERDICT: HOLD" })) } });
   const operation = { name: "review_findings_record", operationId: "findings", arguments: { runId: "run", pr: 12, findings: [{
     assessment: "accepted", summary: "Check the receipt before reading it", severity: "low",
     foundBy: "sonnet", critical: false, touches: [],
@@ -381,7 +382,7 @@ void test("recorded findings publish in order and a failed publisher keeps the r
   const initialKey = await record(operation);
   await nextTurn();
   assert.equal(publications.length, 1);
-  assert.match(publications[0]!.markdown, /sonnet .* HOLD \| HOLD/u);
+  assert.match(publications[0]!.markdown, /\| sonnet \| anthropic \| claude-sonnet-5-6 \(high\) \| HOLD \| HOLD/u);
   const correction = { ...operation, operationId: "correction", arguments: { ...operation.arguments,
     declinedHolds: [{ reviewer: "sonnet", reason: "The source already checks it" }] } } satisfies ReviewHistoryOperation;
   const correctedKey = await record(correction);
@@ -415,7 +416,7 @@ void test("recorded findings publish in order and a failed publisher keeps the r
   assert.equal(await record(operation), initialKey);
   await nextTurn();
   await succeeds({ ...panelRun, operationId: "other-panel", arguments: { ...panelRun.arguments, runId: "other-run",
-    seats: panelRun.arguments.seats.map((seat) => ({ ...seat, text: "VERDICT: HOLD" })) } });
+    seats: panelRun.arguments.seats.map((seat) => ({ ...seat, askedEffort: "medium", text: "VERDICT: HOLD" })) } });
   assert.equal(await record(correction), correctedKey);
   await nextTurn();
   assert.equal(publications.length, 2);
@@ -440,5 +441,5 @@ void test("recorded findings publish in order and a failed publisher keeps the r
   await nextTurn();
   assert.equal(publications.length, 4);
   assert.equal((await receipt(pending.roundKey, "other-run")).status, "published");
-  assert.match(publications[3]!.markdown, /sonnet .* HOLD \| HOLD \| Only this run is declined/u);
+  assert.match(publications[3]!.markdown, /claude-sonnet-5-5 \(medium\), claude-sonnet-5-6 \(high\) \| HOLD \| HOLD \| Only this run is declined/u);
 });
