@@ -34,7 +34,7 @@ export type CountRun = CountKey & Readonly<{
 type DeclinedHold = CountKey & Readonly<{ reviewer: string; reason: string }>;
 /** A recorded round that is not replaced, and the runs it names. */
 export type CountRound = Readonly<{ runs: readonly CountKey[]; declinedHolds: readonly DeclinedHold[]; findings: FindingMarks | null }>;
-export type CountSetUp = Readonly<{ machine: string; at: string; receivedAt: string; enabledOnly?: true;
+export type CountSetUp = Readonly<{ machine: string; at: string; receivedAt: string; fullSeatIds?: readonly string[];
   reviewers: readonly Readonly<{ seatId: string; state: "set-up" | "not-set-up" | "unknown" }>[] }>;
 export type CountInput = Readonly<{
   runs: readonly CountRun[];
@@ -127,9 +127,10 @@ function newestAnswers(reports: readonly CountSetUp[]) {
   for (const report of latest.values()) {
     // One reviewer can be reached in more than one way, and any way that is set up will do.
     const answers = new Map<string, { key: string; reviewer: string; company: ReviewCompany | null; whenAlone: boolean; setUp: boolean }>();
+    const enabled = report.fullSeatIds === undefined ? undefined : new Set(report.fullSeatIds.flatMap((id) => knownSeat(id)?.key ?? []));
     for (const { seatId, state } of report.reviewers) {
       const known = knownSeat(seatId);
-      if (!known || known.aside || state === "unknown" || (report.enabledOnly !== true && optInReviewSeatIds.has(seatId))) continue;
+      if (!known || known.aside || state === "unknown" || (enabled === undefined ? optInReviewSeatIds.has(seatId) : !enabled.has(known.key))) continue;
       answers.set(known.key, { key: known.key, reviewer: known.name, company: known.company, whenAlone: known.whenAlone,
         setUp: state === "set-up" || answers.get(known.key)?.setUp === true });
     }
@@ -138,9 +139,8 @@ function newestAnswers(reports: readonly CountSetUp[]) {
   const eligible = [...newest.values()].filter((answer) => answer.setUp);
   const companies = new Set(eligible.flatMap(({ company }) => company === null ? [] : [company]));
   const unknownCompany = eligible.some(({ company }) => company === null);
-  const configured = [...latest.values()].filter((report) => report.enabledOnly === true);
-  const enabled = configured.length === 0 ? undefined : new Set(configured.flatMap(({ reviewers }) =>
-    reviewers.flatMap(({ seatId }) => knownSeat(seatId)?.key ?? [])));
+  const configured = [...latest.values()].flatMap(({ fullSeatIds }) => fullSeatIds === undefined ? [] : [fullSeatIds]);
+  const enabled = configured.length === 0 ? undefined : new Set(configured.flatMap((ids) => ids.flatMap((id) => knownSeat(id)?.key ?? [])));
   return { reported: newest.size > 0, companies, unknownCompany, latest: [...latest.values()],
     enabled,
     reviewers: new Map(eligible.filter(({ whenAlone }) => companies.size === 1 || !whenAlone).map(({ key, reviewer }) => [key, reviewer])) };
@@ -168,14 +168,14 @@ export function companiesNowOf(reports: readonly CountSetUp[], offered?: readonl
   if (unknownCompany && companies.size < 2) return { state: "unknown" };
   // A computer that could not tell for any reviewer may be the one with the second company.
   const told = new Set(latest.filter((report) => report.reviewers.some(({ seatId, state }) => state !== "unknown" && knownSeat(seatId) !== undefined
-    && (report.enabledOnly === true || !optInReviewSeatIds.has(seatId))))
+    && (report.fullSeatIds === undefined ? !optInReviewSeatIds.has(seatId) : report.fullSeatIds.some((id) => sameReviewer(id, seatId)))))
     .map((report) => report.machine));
   if (companies.size < 2 && latest.some((report) => report.reviewers.length > 0 && !told.has(report.machine))) return { state: "unknown" };
   const [only, ...rest] = companies;
   if (only === undefined) return { state: "none" };
-  const configured = latest.filter((report) => report.enabledOnly === true);
-  const available = configured.length === 0 ? offeredCompanies() : [...new Set(configured.flatMap(({ reviewers }) =>
-    reviewers.flatMap(({ seatId }) => knownSeat(seatId)?.company ?? [])))];
+  const configured = latest.flatMap(({ fullSeatIds }) => fullSeatIds === undefined ? [] : [fullSeatIds]);
+  const available = configured.length === 0 ? offeredCompanies() : [...new Set(configured.flatMap((ids) =>
+    ids.flatMap((id) => knownSeat(id)?.company ?? [])))];
   return rest.length ? { state: "several" }
     : { state: "one", line: oneCompanyLine(only, offered ?? available) };
 }

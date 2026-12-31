@@ -4035,11 +4035,11 @@ void test("a Muse reviewer added in Settings can record a typed refusal", (conte
 
 void test("setup counts an enabled Muse reviewer", () => {
   const at = "2026-12-28T00:00:00.000Z";
-  const setup = [{ ...reported(at, sol, "musewonder-1.0"), enabledOnly: true as const }];
+  const setup = [{ ...reported(at, sol, "musewonder-1.0"), fullSeatIds: [sol, "musewonder-1.0"] }];
   assert.equal(companiesNowOf(setup).state, "several");
   const result = counted([countRun("r1", [[sol, "SHIP"], ["musewonder-1.0", "SHIP"]])], { setUp: setup });
   assert.equal(result.size, "full");
-  assert.deepEqual(companiesNowOf([{ ...reported(at, sol), enabledOnly: true as const, reviewers: [
+  assert.deepEqual(companiesNowOf([{ ...reported(at, sol), fullSeatIds: [sol, "musewonder-1.0"], reviewers: [
     { seatId: sol, state: "set-up" }, { seatId: "musewonder-1.0", state: "not-set-up" },
   ] }]),
     { state: "one", line: "Reduced: only Codex reviews." });
@@ -4048,7 +4048,7 @@ void test("setup counts an enabled Muse reviewer", () => {
 void test("setup does not require an off reviewer when two companies are set up", () => {
   const at = "2026-12-28T00:00:00.000Z";
   const setup = [reported(at, sol, "sonnet", glm),
-    { ...reported("2026-12-28T01:00:00.000Z", sol, "sonnet"), enabledOnly: true as const }];
+    { ...reported("2026-12-28T01:00:00.000Z", sol, "sonnet", glm), fullSeatIds: [sol, "sonnet"] }];
   const result = counted([countRun("r1", [[sol, "SHIP"], ["sonnet", "SHIP"]])], { setUp: setup });
   assert.equal(result.size, "full");
   assert.ok(!result.fullMissing?.some((reason) => reason.includes("glm")));
@@ -4065,11 +4065,13 @@ void test("a stored setup preserves the enabled full list for counting", (contex
   const run = panelRun({
     seats: [panelSeat(sol, "VERDICT: SHIP", { askedModel: "gpt-6.2-sol" }),
       panelSeat("musewonder-1.0", "VERDICT: SHIP", { askedModel: "muse-wonder-1.0" })],
-    setUp: [sol, "musewonder-1.0"].map((seatId) => ({ seatId, state: "set-up" })), enabledOnly: true,
+    setUp: [sol, "musewonder-1.0"].map((seatId) => ({ seatId, state: "set-up" })), fullSeatIds: [sol, "musewonder-1.0"],
   });
   assert.equal(call("review_run_record", run).status, "recorded");
   const result = call("review_run_read", { repository: "owner/repo", commit: "a".repeat(40) });
   assert.equal((result.count as unknown as ReturnType<typeof countReview>).size, "full");
+  assert.equal(call("review_set_up_record", { runId: "setup-full", at: new Date().toISOString(),
+    setUp: [sol, "sonnet"].map((seatId) => ({ seatId, state: "set-up" })), fullSeatIds: [sol] }).companies?.state, "one");
 });
 
 void test("an approach check retains the settings and model that answered", (context) => {
@@ -4112,7 +4114,7 @@ void test("a stored run counts and shows a reviewer added in Settings", (context
   const added = "review.gateway.high.grok-4.8";
   const run = panelRun({ seats: [panelSeat(added, "VERDICT: SHIP", { askedModel: "grok-4.8", askedEffort: "high" }),
     panelSeat("sonnet", "VERDICT: SHIP", { askedModel: "claude-sonnet-5-6", askedEffort: "high" })],
-  setUp: [added, "sonnet"].map((seatId) => ({ seatId, state: "set-up" })), enabledOnly: true });
+  setUp: [added, "sonnet"].map((seatId) => ({ seatId, state: "set-up" })), fullSeatIds: [added, "sonnet"] });
   assert.equal(call("review_run_record", run).status, "recorded");
   const read = call("review_run_read", { repository: "owner/repo", commit: "a".repeat(40) });
   const count = read.count as unknown as ReturnType<typeof countReview>;
@@ -4138,7 +4140,7 @@ void test("a stored review round returns settings and requested model evidence",
 void test("the parser keeps a second reviewer optional when its effort changes", () => {
   const at = "2026-12-28T00:00:00.000Z";
   const opus = "review.claude.max.claude-opus-5-6";
-  const setup = [{ ...reported(at, sol, "sonnet", opus), enabledOnly: true as const }];
+  const setup = [{ ...reported(at, sol, "sonnet", opus), fullSeatIds: [sol, "sonnet", opus] }];
   const result = counted([countRun("r1", [[sol, "SHIP"], ["sonnet", "SHIP"]])], { setUp: setup });
   assert.equal(result.size, "full");
   assert.ok(!result.fullMissing?.some((reason) => reason.includes("opus")));
@@ -4147,12 +4149,12 @@ void test("the parser keeps a second reviewer optional when its effort changes",
 void test("an added reviewer with an unknown company still casts its vote", (context) => {
   const added = "review.gateway.high.unlisted-model-4";
   const at = "2026-12-28T00:00:00.000Z";
-  const setup = [{ ...reported(at, sol, "sonnet", added), enabledOnly: true as const }];
+  const setup = [{ ...reported(at, sol, "sonnet", added), fullSeatIds: [sol, "sonnet", added] }];
   const result = counted([countRun("r1", [[sol, "SHIP"], ["sonnet", "SHIP"], [added, "HOLD"]])], { setUp: setup });
   assert.equal(result.result, "passed");
   assert.deepEqual(result.own, { ship: 2, hold: 1 });
   assert.equal(result.reviewers.find((reviewer) => reviewer.reviewer === added)?.company, null);
-  const uncertain = [{ ...reported(at, sol, added), enabledOnly: true as const }];
+  const uncertain = [{ ...reported(at, sol, added), fullSeatIds: [sol, added] }];
   assert.equal(companiesNowOf(uncertain).state, "unknown");
   assert.equal(counted([countRun("r2", [[sol, "SHIP"], [added, "SHIP"]])], { setUp: uncertain }).result, "no-result");
   const { call, read } = storeCalls(context);
@@ -4161,7 +4163,7 @@ void test("an added reviewer with an unknown company still casts its vote", (con
     panelSeat(sol, "VERDICT: SHIP", { ...timed, askedModel: "gpt-6.2-sol" }),
     panelSeat("sonnet", "VERDICT: SHIP", { ...timed, askedModel: "claude-sonnet-5-6" }),
     panelSeat(added, "VERDICT: HOLD", { ...timed, askedModel: "unlisted-model-4" }),
-  ], setUp: setup[0]!.reviewers, enabledOnly: true })).status, "recorded");
+  ], setUp: setup[0]!.reviewers, fullSeatIds: setup[0]!.fullSeatIds })).status, "recorded");
   const round = call("review_findings_record", { runId: "panel-run-1", findings: [] }) as Recorded;
   assert.equal(round.status, "recorded");
   const document = read().readAidbReviewDocument(round.roundKey!);
