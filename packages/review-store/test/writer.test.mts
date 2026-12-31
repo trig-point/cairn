@@ -4084,7 +4084,8 @@ void test("a stored run returns its settings and reviewer model evidence", (cont
   const modelSettings = { source: "saved-copy", revision: "b".repeat(64), readAt: timestamp };
   const seats = [panelSeat("sonnet", "VERDICT: SHIP", { askedModel: "claude-sonnet-5-6", askedEffort: "high", observedModel: "claude-sonnet-5-6" })];
   assert.equal(call("review_run_record", panelRun({ modelSettings, seats })).status, "recorded");
-  const result = call("review_run_read", { machine: "one", runId: "panel-run-1" }).run as unknown as { modelSettings: unknown; seats: typeof seats };
+  const result = call("review_run_read", { machine: "one", runId: "panel-run-1" }).run as unknown as {
+    modelSettings: unknown; seats: { askedModel: string; askedEffort: string; observedModel: string }[] };
   assert.deepEqual(result.modelSettings, modelSettings);
   assert.deepEqual([result.seats[0]?.askedModel, result.seats[0]?.askedEffort, result.seats[0]?.observedModel],
     ["claude-sonnet-5-6", "high", "claude-sonnet-5-6"]);
