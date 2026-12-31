@@ -448,7 +448,7 @@ function restoredFinished(agent: AgentTurns, row: TurnRow, highWater: number | u
 /** A lower counter needs reconnect or work evidence before it replaces the baseline. */
 function sequenceFinished(agent: AgentTurns, row: TurnRow): boolean {
   if (counterDecreased(agent, row) && !resetEvidence(agent, row)) return false;
-  const shortTurn = agent.awaitingCompletion && row.completionSeq !== 0
+  const shortTurn = agent.awaitingCompletion === true && row.completionSeq !== 0
     && agent.stateSeq !== undefined && row.stateSeq !== undefined && row.stateSeq > agent.stateSeq;
   agent.status = row.status;
   agent.stateSeq = row.stateSeq;
