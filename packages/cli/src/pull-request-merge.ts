@@ -29,7 +29,7 @@ type Outcome = { outcome: "merged"; sha: string } | { outcome: "refused" | "unkn
 const refused = { outcome: "refused", sha: null } as const;
 const unknown = { outcome: "unknown", sha: null } as const;
 
-const runtime: Runtime = { now: process.hrtime.bigint, gh: async (executable, args, env) => {
+const runtime: Runtime = { now: () => process.hrtime.bigint(), gh: async (executable, args, env) => {
   try {
     const { stdout } = await execute(executable, args, { env, windowsHide: true, timeout: GITHUB_REQUEST_TIMEOUT_MS, killSignal: "SIGKILL" });
     return { code: 0, stdout };
