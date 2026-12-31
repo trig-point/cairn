@@ -186,7 +186,7 @@ void test("a host that signs browsers in itself alerts on an address behind sign
   machine.accessFile = "/access";
   world.host = { served: release, health: "ok", signIn: null };
   await cycle();
-  assert.deepEqual(world.sent, []);
+  assert.equal(world.sent.length, 0);
   world.host = { served: release, health: "ok", signIn: "local" };
   await cycle();
   assert.deepEqual(world.sent.map((sent) => sent.split(".")[0]), ["Sign-in mode mismatch (recorded on, read local)"]);

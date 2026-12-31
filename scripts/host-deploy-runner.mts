@@ -126,6 +126,7 @@ export const hasReadSignInMode = (value: unknown): value is DeployAccessVerifica
 export function signInModeProblem(before: unknown, after: unknown): string | undefined {
   if (!hasReadSignInMode(after)) return `${SIGN_IN_MODE} could not be read`;
   if (!matchesAccessVerification(before, after)) return `${SIGN_IN_MODE} mismatch (recorded ${String(before === undefined ? "on" : before)}, read ${after})`;
+  return undefined;
 }
 export type Go = {
   mode: "dry" | "run"; nodeId: string; issuedAt: string; notAfter: string; target: Release; rollback: Release;
