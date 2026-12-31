@@ -31,7 +31,7 @@ cairn setup connect
 
 Follow the prompts for your [Cloudflare token and addresses](cloudflare.md).
 Your local address works until setup switches the host to the web address. Once the switch
-finishes, use the HTTPS address setup prints and run `cairn setup check`.
+finishes, use the HTTPS address and follow the next command setup prints.
 If setup stops partway, run `cairn setup connect` again.
 
 If you set up the GitHub app that sends workflow changes, update its callback URL in

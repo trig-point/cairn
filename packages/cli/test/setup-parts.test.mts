@@ -18,6 +18,8 @@ import type { SetupPlaneReport } from "../src/setup-final-types.ts";
 import { BACKUP_TEST_HANG_CEILING_MILLISECONDS } from "./support/backup-sandbox.mts";
 import { receiptPath } from "@cairn/contract/install-receipt";
 import { createWindowsConfigWriteOperations, takePrivateRunLock } from "@cairn/host-service";
+import { nodeConfigWriteOperations } from "@cairn/contract/config-writer";
+import { setupAnswersStep } from "../src/setup-answers.ts";
 import { runOutsideCommand } from "../src/outside-command.ts";
 import { fixtureAgentResolution } from "../../../test-support/agent-cli.mts";
 import { configFile } from "../src/mcp-registration-record.ts";
@@ -111,10 +113,24 @@ await test("local setup refuses web options before touching parts", options, asy
       assert.deepEqual(await setup.tree(), before);
     }
   }
+  assert.equal(await saved.run(["connect"], undefined, undefined, { isTTY: true }), 1);
+  assert.equal(saved.lines.at(-1), "Cannot read installed host config.");
   await writeLocalConfig(saved);
   assert.equal(await saved.run(["connect"], undefined, undefined, { isTTY: false }), 3);
   assert.match(saved.lines.at(-1)!, /Answer the setup questions in a terminal/u);
   assert.deepEqual(await saved.parts(), { install: finished });
+}));
+
+await test("setup flushes the answers folder after publishing the file", options, async context => withWindowsFixturePowerShell(async () => {
+  const { environment, root } = await machine(context);
+  const path = resolveSetupAnswersPath(environment);
+  const flushed: string[] = [];
+  const writer = process.platform === "win32" ? createWindowsConfigWriteOperations() : nodeConfigWriteOperations;
+  const result = await runSetupSteps([setupAnswersStep(local, undefined)], { answers: local, environment, platform: process.platform, repositoryRoot: root,
+    writeOperations: { ...writer, async flushFolder(folder) { assert.deepEqual(JSON.parse(await readFile(path, "utf8")), local); flushed.push(folder); } },
+  }, { print: () => undefined });
+  assert.equal(result.exitCode, 0, result.reason);
+  assert.deepEqual(flushed, [dirname(path)]);
 }));
 
 await test("recording a finished part stops the step on a refused or unconfirmed write", options, async context => withWindowsFixturePowerShell(async () => {

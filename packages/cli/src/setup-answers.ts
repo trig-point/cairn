@@ -206,7 +206,7 @@ export function setupAnswersStep(answers: SetupAnswers, expected: SetupAnswers |
       if (windows !== undefined) await windows.createPrivateDirectory(dirname(path));
       const operations = context.writeOperations ?? windows ?? nodeConfigWriteOperations;
       const saved = { ...answers, hostMode: answers.hostMode === "local" ? "local" : undefined };
-      await writeConfigFileAtomically(path, `${JSON.stringify(saved, null, 2)}\n`, { replaceExisting: invalid !== undefined || current !== undefined }, operations);
+      await writeConfigFileAtomically(path, `${JSON.stringify(saved, null, 2)}\n`, { replaceExisting: invalid !== undefined || current !== undefined, flushFolder: true }, operations);
     },
   };
 }

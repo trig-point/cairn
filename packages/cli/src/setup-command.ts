@@ -808,7 +808,10 @@ async function readConnectUpgrade(part: RunnablePart | undefined, file: string |
   requireSetup(part === "connect" || !pending, "Run cairn setup connect to finish adding the web address.");
   if (part !== "connect") return undefined;
   if (file === undefined && !setupTTY(options)) throw new HumanStepRequired("setup-questions: Answer the setup questions in a terminal.");
-  const config = await loadConfig({ environment });
+  const config = await loadConfig({ environment }).catch((error: unknown) => {
+    if (error instanceof ConfigResolutionError) throw new SetupInputError("Cannot read installed host config.", { cause: error });
+    throw error;
+  });
   const recovered = hostInstallMode(config) === "local" ? undefined : await recoverConnectAnswers(previous, config, environment,
     path => readSetupDocument(path, options.platform));
   requireSetup(await installedAnswers(recovered ?? previous, environment, previous) !== undefined, "Cannot read installed host config.");
