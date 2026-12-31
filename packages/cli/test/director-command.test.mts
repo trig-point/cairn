@@ -6,7 +6,7 @@ import { createServer } from "node:net";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test, { type TestContext } from "node:test";
-import type { DirectorInboxResultMessage } from "@cairn/contract";
+import { agentInboxRequestSchema, type AgentInboxRequestMessage, type AgentInboxResultMessage, type DirectorInboxResultMessage } from "@cairn/contract";
 import type { PaneCheck } from "@cairn/host-service/plane-client";
 import { windowsChildVariables } from "@cairn/host-service/windows-child-environment";
 import { resolveConfigFilePath } from "@cairn/contract/config";
@@ -25,19 +25,19 @@ const timestamp = "2026-12-17T14:00:00.000Z";
 const status = { ticket: body.ticket, whatChanged: "CLI verified", timestamp };
 
 /** A Herdr whose every pane has this process as its shell, so a command it starts is in its pane. */
-async function herdr(context: TestContext, root: string) {
+async function herdr(context: TestContext, root: string, reportedPane?: string) {
   const path = process.platform === "win32" ? `//./pipe/cairn-director-${randomUUID()}` : join(root, "herdr.sock");
   const server = createServer(socket => socket.setEncoding("utf8").on("error", () => undefined).once("data", (frame: string) => {
     const { id, method, params } = JSON.parse(frame) as { id: string; method: string; params: { pane_id?: string } };
     socket.end(`${JSON.stringify({ id, result: method === "ping" ? { type: "pong", protocol: 22 }
-      : { type: "pane_process_info", process_info: { ...params, shell_pid: process.pid } } })}\n`);
+      : { type: "pane_process_info", process_info: { pane_id: reportedPane ?? params.pane_id, shell_pid: process.pid } } })}\n`);
   }));
   await new Promise<void>(resolve => { server.listen(path, resolve); });
   context.after(() => { server.close(); });
   return `unix:///${encodeURIComponent(path.slice(1))}`;
 }
 
-async function member(context: TestContext, paneId: string, url?: string) {
+async function member(context: TestContext, paneId: string, url?: string, reportedPane?: string) {
   const root = await mkdtemp(join(tmpdir(), "cairn-director-"));
   context.after(() => rm(root, { recursive: true, force: true }));
   const environment = { ...windowsChildVariables(process.env), HOME: root, XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "state"), HERDR_PANE_ID: paneId };
@@ -46,7 +46,7 @@ async function member(context: TestContext, paneId: string, url?: string) {
   if (url !== undefined) {
     const nodeId = paneId;
     const config = buildInstallConfig({ role: "member", nodeId, environment, uplinkUrl: url });
-    config.daemon.stateFeedUrl = await herdr(context, root);
+    config.daemon.stateFeedUrl = await herdr(context, root, reportedPane);
     const configPath = resolveConfigFilePath(environment);
     const credentialPath = config.connector!.uplink.credentialPath;
     await mkdir(dirname(configPath), { recursive: true });
@@ -57,8 +57,11 @@ async function member(context: TestContext, paneId: string, url?: string) {
   return { environment, protocols };
 }
 
-async function run(context: TestContext, environment: NodeJS.ProcessEnv, ...args: string[]) {
-  const { child, exited } = launchCairnBin(process.execPath, [...REFUSE_CLI_MAIN, bin, "director", ...args], environment);
+const run = (context: TestContext, environment: NodeJS.ProcessEnv, ...args: string[]) =>
+  runBin(context, environment, ["director", ...args]);
+
+async function runBin(context: TestContext, environment: NodeJS.ProcessEnv, args: string[]) {
+  const { child, exited } = launchCairnBin(process.execPath, [...REFUSE_CLI_MAIN, bin, ...args], environment);
   context.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill(); });
   let stdout = "";
   let stderr = "";
@@ -269,4 +272,119 @@ void test("an unconfirmed post prints the UUID reused by the retry", { timeout }
   assert.deepEqual(JSON.parse(retry.stdout), { ok: true, result: { kind: "entry", entry: stored } });
   assert.equal(requests[1]?.id, id);
   assert.notEqual(requests[1]?.requestId, requests[0]?.requestId);
+});
+
+const inbox = (context: TestContext, environment: NodeJS.ProcessEnv, ...args: string[]) =>
+  runBin(context, environment, ["agent", "inbox", ...args]);
+
+void test("agent inbox reads pages and acknowledges IDs through the caller pane", { timeout }, async context => {
+  const entry = {
+    kind: "message", source: "agent", id: "entry-1", seq: 1, box: "lanes", priority: "normal",
+    recipientRef: { kind: "session", node: "member", value: "reader" },
+    senderRef: { kind: "session", node: "member", value: "sender" },
+    senderName: "sender", senderMachine: "member", question: false, text: "Please check this",
+    postedAt: timestamp, readAt: null, ackedAt: null, wakeProblem: null,
+  } as const;
+  const page = { kind: "entries", entries: [entry], hasMore: true, nextCursor: "next-page" } satisfies AgentInboxResultMessage["result"];
+  const calls: AgentInboxRequestMessage[] = [];
+  const host = await startFakePlane({ statuses: [], path: "/lane", agentInboxReplies: request => {
+    calls.push(request);
+    const result: AgentInboxResultMessage["result"] = request.operation.action === "read" ? page : { kind: "acked", results: [
+      { id: "entry-1", status: "acked" }, { id: "entry-2", status: "already-acked" }, { id: "entry-3", status: "not-found" },
+    ] };
+    return [{ type: "agent.inbox.result", requestId: request.requestId, result }];
+  } });
+  context.after(host.close);
+  const { environment } = await member(context, "w1:p7", host.endpoint.url);
+  const human = await inbox(context, environment, "read");
+  assert.equal(human.code, 0, human.stderr);
+  for (const field of ["lanes", "normal", "sender", timestamp, entry.id, entry.text, "next-page"]) {
+    assert.ok(human.stdout.includes(field), field);
+  }
+  const filtered = await inbox(context, environment, "read", "--box", "orchestrators");
+  assert.equal(filtered.code, 0, filtered.stderr);
+  assert.match(filtered.stdout, /cairn agent inbox read --box=orchestrators --cursor=next-page/u);
+  const json = await inbox(context, environment, "read", "--box", "orchestrators", "--cursor", "next-page", "--json");
+  assert.equal(json.code, 0, json.stderr);
+  assert.deepEqual(JSON.parse(json.stdout), page);
+  const ack = await inbox(context, environment, "ack", "entry-1", "entry-2", "entry-3");
+  assert.equal(ack.code, 0, ack.stderr);
+  assert.equal(ack.stdout, "entry-1: acked\nentry-2: already-acked\nentry-3: not-found\n");
+  assert.deepEqual(calls.map(({ paneId, operation }) => ({ paneId, operation })), [
+    { paneId: "w1:p7", operation: { action: "read" } },
+    { paneId: "w1:p7", operation: { action: "read", box: "orchestrators" } },
+    { paneId: "w1:p7", operation: { action: "read", box: "orchestrators", cursor: "next-page" } },
+    { paneId: "w1:p7", operation: { action: "ack", ids: ["entry-1", "entry-2", "entry-3"] } },
+  ]);
+});
+
+void test("agent inbox shows help and rejects invalid arguments before connecting", { timeout }, async context => {
+  const { environment } = await member(context, "w1:p7");
+  const help = await inbox(context, environment, "--help");
+  assert.equal(help.code, 0, help.stderr);
+  assert.match(help.stdout, /cairn agent inbox read/u);
+  assert.match(help.stdout, /cairn agent inbox ack/u);
+  for (const args of [["read", "--box", "director"], ["read", "--cursor", ""], ["read", "--recipient", "other"], ["ack"], ["ack", ""]]) {
+    const answer = await inbox(context, environment, ...args);
+    assert.equal(answer.code, 2, answer.stderr);
+    assert.match(answer.stderr, /cairn agent inbox/u);
+  }
+});
+
+void test("agent inbox reports host refusals, an old peer and an unreachable host", { timeout }, async context => {
+  const codes = ["unauthenticated", "unauthorized", "invalid", "not-found", "conflict", "unavailable"] as const;
+  const host = await startFakePlane({ statuses: [], path: "/lane", agentInboxReplies: ({ requestId, operation }) => {
+    const code = operation.action === "read" ? codes.find(value => value === operation.cursor) : undefined;
+    return code === undefined ? [{ type: "error", requestId, code: "unknown-message-type", message: "Unknown request" }]
+      : [{ type: "agent.inbox.result", requestId, result: { kind: "error", code } }];
+  } });
+  context.after(host.close);
+  const { environment } = await member(context, "w1:p7", host.endpoint.url);
+  for (const expected of [...codes, "host-too-old"]) {
+    const answer = await inbox(context, environment, "read", "--cursor", expected);
+    assert.equal(answer.code, expected === "not-found" ? 6 : 5, answer.stderr);
+    assert.match(answer.stderr, new RegExp(`\\[${expected}\\]`, "u"));
+    assert.equal(answer.stdout, "");
+  }
+  const closed = await startFakePlane({ statuses: [], path: "/lane" });
+  await closed.close();
+  const offline = await member(context, "w1:p7", closed.endpoint.url);
+  const unreachable = await inbox(context, offline.environment, "read");
+  assert.equal(unreachable.code, 4, unreachable.stderr);
+  assert.match(unreachable.stderr, /\[host-unreachable\].*ECONNREFUSED/u);
+
+  const denied = await startFakePlane({ statuses: [], path: "/lane", unauthorized: () => true });
+  context.after(denied.close);
+  const rejected = await member(context, "w1:p7", denied.endpoint.url);
+  const forbidden = await inbox(context, rejected.environment, "read");
+  assert.equal(forbidden.code, 5, forbidden.stderr);
+  assert.match(forbidden.stderr, /\[refused\].*HTTP 401/u);
+  assert.ok(!forbidden.stderr.includes(rejected.environment.HOME));
+});
+
+
+void test("agent inbox sends no requests when Herdr reports a different pane", { timeout }, async context => {
+  const host = await startFakePlane({ statuses: [], path: "/lane" });
+  context.after(host.close);
+  const { environment } = await member(context, "w1:p7", host.endpoint.url, "w1:p8");
+  for (const args of [["read"], ["ack", "entry-1"]]) {
+    const answer = await inbox(context, environment, ...args);
+    assert.equal(answer.code, 2, answer.stderr);
+    assert.match(answer.stderr, /\[not-in-pane\]/u);
+  }
+  assert.deepEqual(host.received.map(({ type }) => type), ["hello", "hello"]);
+});
+
+void test("agent inbox ack reports an unconfirmed result on a lost reply", { timeout }, async context => {
+  const host = await startFakePlane({ statuses: [], path: "/lane", agentInboxReplies: () => {
+    host.closePeers();
+    return [];
+  } });
+  context.after(host.close);
+  const { environment } = await member(context, "w1:p7", host.endpoint.url);
+  const answer = await inbox(context, environment, "ack", "entry-1");
+  assert.equal(answer.code, 4, answer.stderr);
+  assert.match(answer.stderr, /\[unconfirmed\].*Safe to retry.*close 1005/u);
+  assert.equal(answer.stdout, "");
+  assert.equal(host.received.filter(({ type }) => type === agentInboxRequestSchema.shape.type.value).length, 1);
 });

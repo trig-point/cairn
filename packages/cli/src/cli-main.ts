@@ -36,6 +36,7 @@ import { INSTALL_OPTIONS } from "./install-command.ts";
 import { createDashboardBrowser } from "./dashboard-browser.ts";
 import { REVOKE_USAGE, runRevokeCommand } from "./revoke-command.ts";
 import { AGENT_COMMAND_USAGE } from "./agent-command.ts";
+import { AGENT_INBOX_USAGE } from "./agent-inbox.ts";
 import { AGENT_SEND_USAGE, runAgentSendCommand } from "./agent-send.ts";
 import { LANE_START_USAGE, runAgentCommand, runLaneStartCommand } from "./lane-start.ts";
 import { runLaneDirectCommand } from "./lane-direct.ts";
@@ -90,6 +91,7 @@ export const USAGE = [
   "  cairn agent report",
   AGENT_COMMAND_USAGE,
   AGENT_SEND_USAGE,
+  AGENT_INBOX_USAGE,
   PROFILE_USAGE,
   USAGE_COMMAND_HELP,
   ASK_USAGE,

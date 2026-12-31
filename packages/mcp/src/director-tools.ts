@@ -44,6 +44,8 @@ import {
 	type WorkflowChangeToolInput,
 	agentCommandToolInputSchema,
 	agentRestartsRequestSchema,
+	agentInboxRequestSchema,
+	type AgentInboxRequestMessage,
 	agentSendToolInputSchema,
 	askMayStart,
 	askPullRequestRead,
@@ -102,6 +104,7 @@ import {
 	readyWaitsLines,
 	reviewTokensListRequestSchema,
 } from "@cairn/contract/tracked-work-page";
+import {shellCommandLine} from "@cairn/host-service";
 import {readWorkflowCheckout, workflowChangeResultLines, WorkflowCheckoutError, workflowCheckoutLines, type WorkflowCheckout} from "@cairn/host-service/workflow-change-checkout";
 import {awaitFeedSnapshot, CALLER_PANE_REFUSALS, callerPane, createPaneCheck, closeLaneAndReport, findLane, laneKill, LaneLookupError, LANE_STOP_MILLISECONDS, readLaneSnapshot, loadLanePlaneEndpoint, openPlaneConnectionWithRetry, PANE_CHECK_MILLISECONDS, planeConnectFailure, readPlaneUsageOnConnection, sendAndWait, USAGE_TOTAL_DEADLINE_MS, type PaneCheck, type PlaneConnection, type PlaneEndpoint} from "@cairn/host-service/plane-client";
 
@@ -1134,8 +1137,47 @@ async function pullRequestAgent(options: SessionToolOptions, input: PullRequestA
 	}
 }
 
+const [inboxRead, inboxAck] = agentInboxRequestSchema.shape.operation.options;
+
+function agentInbox(options: SessionToolOptions, operation: AgentInboxRequestMessage["operation"]) {
+	if (isSharedToolServer(options.environment)) {
+		const args = operation.action === "read" ? [
+			...(operation.box === undefined ? [] : [`--box=${operation.box}`]),
+			...(operation.cursor === undefined ? [] : [`--cursor=${operation.cursor}`]),
+		] : ["--", ...operation.ids];
+		const command = shellCommandLine(process.platform, ["cairn", "agent", "inbox", operation.action, ...args]);
+		return {...line(`[pane-proof-needed] Run ${command} from your pane.`), isError: true as const};
+	}
+	return askAsSession(paneId => ({type: "agent.inbox.request", requestId: randomUUID(), paneId, operation}), reply => {
+		if (reply.type === "error") {
+			return reply.code === "unknown-message-type" ? failure("host-too-old")
+				: {...line(`[${reply.code}] ${reply.message}`), isError: true as const};
+		}
+		if (reply.type !== "agent.inbox.result") return failure("invalid-reply");
+		const {result} = reply;
+		if (result.kind === "error") {
+			return {...line(`[${result.code}] ${result.detail ?? "The host could not complete the inbox request."}`), isError: true as const};
+		}
+		if (result.kind !== (operation.action === "read" ? "entries" : "acked")) return failure("invalid-reply");
+		return line(JSON.stringify(result));
+	}, operation.action === "read" ? "no-answer" : "unconfirmed", {undoable: false}, options, REPLY_MILLISECONDS,
+	reply => reply.type === "error" || reply.type === "agent.inbox.result");
+}
+
 export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...given}: DirectorToolOptions & {readonly checkPane?: PaneCheck}): void {
 	const options = {...given, checkPane: checkPane ?? createPaneCheck(given.environment)};
+	registrar.registerTool("agent_inbox_read", {
+		roles: EVERY_AGENT,
+		title: "Read your inbox",
+		description: "Reads a page of your inbox. To continue, pass the next cursor with the same box filter.",
+		inputSchema: inboxRead.omit({action: true}),
+	}, input => agentInbox(options, {action: "read", ...input}));
+	registrar.registerTool("agent_inbox_ack", {
+		roles: EVERY_AGENT,
+		title: "Acknowledge inbox entries",
+		description: "Acknowledges entries in your inbox and returns one status per ID.",
+		inputSchema: inboxAck.omit({action: true}),
+	}, input => agentInbox(options, {action: "ack", ...input}));
 	registrar.registerTool("lane_model_settings_read", {
 		roles: EVERY_AGENT,
 		title: "Read fleet lane model settings",

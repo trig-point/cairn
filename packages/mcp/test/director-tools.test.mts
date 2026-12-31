@@ -6,7 +6,7 @@ import {test, type TestContext} from "node:test";
 import {fileURLToPath} from "node:url";
 
 import {startLocalReviewHistoryListener} from "@cairn/connector/local-review-history";
-import {AGENT_MESSAGE_ID_CONFLICT, AGENT_MESSAGE_MAX_BYTES, CORPUS_READER_MCP_CLIENT_NAME, DEFAULT_LANE_MODEL_SETTINGS, PROVIDER_ENDPOINTS_DEADLINE_MILLISECONDS, PULL_REQUEST_GITHUB_LIMIT_TEXT, PULL_REQUEST_POINTS_BUDGET_TEXT, PULL_REQUEST_READ_CHANGED, PULL_REQUEST_READ_NOTICE, PULL_REQUEST_REVIEW_NO_TARGET_BRANCH, pullRequestConnectReason, pullRequestReadPayload, USAGE_LIMITS_WAIT_MS, USAGE_REQUEST_DEADLINE_MS} from "@cairn/contract";
+import {agentInboxRequestSchema, AGENT_MESSAGE_ID_CONFLICT, AGENT_MESSAGE_MAX_BYTES, CORPUS_READER_MCP_CLIENT_NAME, DEFAULT_LANE_MODEL_SETTINGS, PROVIDER_ENDPOINTS_DEADLINE_MILLISECONDS, PULL_REQUEST_GITHUB_LIMIT_TEXT, PULL_REQUEST_POINTS_BUDGET_TEXT, PULL_REQUEST_READ_CHANGED, PULL_REQUEST_READ_NOTICE, PULL_REQUEST_REVIEW_NO_TARGET_BRANCH, pullRequestConnectReason, pullRequestReadPayload, USAGE_LIMITS_WAIT_MS, USAGE_REQUEST_DEADLINE_MS} from "@cairn/contract";
 import {CONNECT_RETRY_BUDGET_MILLISECONDS} from "@cairn/contract/connect-retry";
 import {LANE_UPLINK_PATH, machineSubprotocols, PROVIDER_USAGE_VERSION, type UsageSnapshot} from "@cairn/contract/fleet";
 import {buildMemberInstallConfig} from "@cairn/contract/install-config";
@@ -67,7 +67,7 @@ const DIRECTOR_TOOLS = [
 	"tracked_work_starts_read",
 ];
 /** Listed for every agent. */
-const EVERY_AGENT_TOOLS = ["agent_send", "design_decision", "receipt_check", "workflow_change", "pull_request_agent", "review_findings_record", "lane_model_settings_read"];
+const EVERY_AGENT_TOOLS = ["agent_inbox_ack", "agent_inbox_read", "agent_send", "design_decision", "receipt_check", "workflow_change", "pull_request_agent", "review_findings_record", "lane_model_settings_read"];
 const FIRST_SETTING = {sequence: 0, listed: [], limit: 1, operatorFromRound: 4, unreadable: [], setAt: null, setBy: null};
 const SETTING = {...FIRST_SETTING, sequence: 1, listed: ["item-1"], projects: ["item-1"], skipped: [], setAt: "2026-12-25T10:00:00.000Z", setBy: {kind: "host-command"}, previous: FIRST_SETTING};
 const USAGE = {name: "account_usage_read", arguments: {}};
@@ -1613,4 +1613,67 @@ void test("canceling director_agent_stop after sending closes the connection wit
 	await closed;
 	assert.equal(sidecar.connections.length, 1);
 	assert.equal(sidecar.connections[0].frames.filter(frame => frame.type === "agent.kill").length, 1);
+});
+
+void test("agent inbox tools use the caller pane over /lane and return page and per-ID results", async context => {
+	const page = {kind: "entries", hasMore: true, nextCursor: "next-page", entries: [{
+		kind: "notice", source: "host", id: "entry-1", seq: 1, box: "orchestrators", priority: "normal", text: "Review ready",
+		recipientRef: {kind: "session", node: "member", value: "reader"},
+		subjectLaneRef: {kind: "session", node: "member", value: "lane"},
+		noticeKind: "review", completionIdentity: {generation: 1, sequence: 1},
+		postedAt: "2026-12-24T10:00:00.000Z", readAt: null, ackedAt: null, wakeProblem: null,
+	}]};
+	const acked = {kind: "acked", results: [
+		{id: "entry-1", status: "acked"}, {id: "entry-2", status: "already-acked"}, {id: "entry-3", status: "not-found"},
+	]};
+	const sidecar = await host(context, frame => frame.type !== agentInboxRequestSchema.shape.type.value ? undefined : ({
+		type: "agent.inbox.result", requestId: frame.requestId,
+		result: (frame.operation as {action: string}).action === "read" ? page : acked,
+	}));
+	const checked: string[] = [];
+	const {call} = await machine(context, sidecar.port, {HERDR_PANE_ID: PANE}, paneId => {
+		checked.push(paneId);
+		return Promise.resolve(undefined);
+	});
+	const read = {box: "orchestrators", cursor: "first-page"};
+	const ack = {ids: ["entry-1", "entry-2", "entry-3"]};
+	for (const [action, args, expected] of [["read", read, page], ["ack", ack, acked]] as const) {
+		const answer = await call({name: `agent_inbox_${action}`, arguments: args});
+		assert.equal(answer.isError, false, answer.text);
+		assert.deepEqual(JSON.parse(answer.text), expected);
+	}
+	assert.deepEqual(checked, [PANE, PANE]);
+	assert.deepEqual(sidecar.connections.map(connection => connection.path), ["/lane", "/lane"]);
+	assert.deepEqual(sidecar.connections.flatMap(connection => connection.frames)
+		.filter(frame => frame.type === "agent.inbox.request").map(({paneId, operation}) => ({paneId, operation})), [
+		{paneId: PANE, operation: {action: "read", ...read}},
+		{paneId: PANE, operation: {action: "ack", ...ack}},
+	]);
+});
+
+void test("agent inbox tools reject recipient, invalid box, cursor and ID arrays before connecting", async context => {
+	const sidecar = await host(context, () => undefined);
+	const {call} = await machine(context, sidecar.port);
+	for (const [action, args] of [
+		["read", {recipient: "other"}], ["ack", {ids: ["entry-1"], recipient: "other"}],
+		["read", {box: "director"}], ["read", {cursor: ""}],
+		["ack", {}], ["ack", {ids: []}], ["ack", {ids: [""]}], ["ack", {ids: Array(129).fill("entry-1")}],
+	] as const) {
+		const answer = await call({name: `agent_inbox_${action}`, arguments: args});
+		assert.equal(answer.isError, true);
+		assert.match(answer.text, /invalid arguments/iu);
+	}
+	assert.deepEqual(sidecar.connections, []);
+});
+
+void test("shared MCP refuses both agent inbox tools with the CLI fallback before connecting", async context => {
+	const sidecar = await host(context, () => undefined);
+	const {call} = await machine(context, sidecar.port, {HERDR_PANE_ID: PANE, MCPMUX_ENGINE: "1"});
+	const read = await call({name: "agent_inbox_read", arguments: {box: "orchestrators", cursor: "page $HOME"}});
+	assert.deepEqual(read, {isError: true,
+		text: "[pane-proof-needed] Run cairn agent inbox read --box=orchestrators '--cursor=page $HOME' from your pane."});
+	const ack = await call({name: "agent_inbox_ack", arguments: {ids: ["--json", "entry with 'quotes'"]}});
+	const quotedId = process.platform === "win32" ? "'entry with ''quotes'''" : "'entry with '\\''quotes'\\'''";
+	assert.deepEqual(ack, {isError: true, text: `[pane-proof-needed] Run cairn agent inbox ack -- --json ${quotedId} from your pane.`});
+	assert.deepEqual(sidecar.connections, []);
 });
