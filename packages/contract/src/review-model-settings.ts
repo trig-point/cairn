@@ -164,6 +164,10 @@ export function parseReviewSeatId(id: string, family?: ReviewListFamily): Parsed
   if (legacy !== undefined) return legacy;
   const namedPin = [...reviewerNames].find(([, name]) => name === id);
   if (namedPin !== undefined && family !== "approach") return parseReviewSeatId(namedPin[0], family);
+  return parseDerivedSeat(id, family);
+}
+
+function parseDerivedSeat(id: string, family?: ReviewListFamily): ParsedReviewSeat | undefined {
   const match = /^(review|approach)\.(codex|claude|gemini|muse|gateway)\.([a-z]+)\.(.+)$/u.exec(id);
   if (match === null) return undefined;
   const rawFamily = match[1] as ReviewListFamily;
