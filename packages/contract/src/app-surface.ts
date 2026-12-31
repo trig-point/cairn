@@ -3,11 +3,11 @@ import { inspectEncodedPromptImage, maxEncodedLength } from "./prompt-attachment
 
 export const APP_KEY_PREFIX = "hwapp_v1_";
 export const APP_SURFACE_CONTRACT_VERSION = "1";
-export const APP_SURFACE_MAX_IMAGES_PER_TURN = 4;
-export const APP_SURFACE_MAX_IMAGE_BYTES = 1024 * 1024;
-export const APP_SURFACE_MAX_IMAGE_TURN_BODY_BYTES = 8 * 1024 * 1024;
-export const APP_SURFACE_DEFAULT_MAX_IMAGES_PER_CONVERSATION = 20;
-export const APP_SURFACE_IMAGE_MEDIA_TYPES = ["image/jpeg", "image/png"] as const;
+const APP_SURFACE_MAX_IMAGES_PER_TURN = 4;
+const APP_SURFACE_MAX_IMAGE_BYTES = 1024 * 1024;
+const APP_SURFACE_MAX_IMAGE_TURN_BODY_BYTES = 8 * 1024 * 1024;
+const APP_SURFACE_DEFAULT_MAX_IMAGES_PER_CONVERSATION = 20;
+const APP_SURFACE_IMAGE_MEDIA_TYPES = ["image/jpeg", "image/png"] as const;
 
 export function computeMaxTurnBodyBytes(images: { maxCount: number; maxBytes: number }, maxBodyBytes: number): number {
   const imageAndFramingBytes = images.maxCount * (maxEncodedLength(images.maxBytes) + 128) + 1024;
