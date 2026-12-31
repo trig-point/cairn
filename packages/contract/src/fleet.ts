@@ -1,3 +1,4 @@
+export { APP_AGENT_ACTIONS, type AppAgentRequest, type AppAgentResult, type AppAgentEvent, type AppAgentCorpus } from "./fleet/app-agent-wire.ts";
 export { MAX_LANE_EVIDENCE_BYTES, parseLaneCalibrationSample, type LaneCalibrationObservation, type LaneCalibrationReceipt, type LaneCalibrationSample } from "./fleet/lane-calibration.ts";
 export { GITHUB_ACCESS_SECTION_ID, githubOwnerSchema, localGitHubTokenRequestSchema, githubTokenResultSchema,
   type GitHubTokenRequestFrame, type GitHubTokenResult } from "./github-access.ts";

@@ -31,7 +31,7 @@ void privateFixtureTest("default connector startup and legacy key actions work w
     const issued = await gateway.keys.issue("alpha");
     assert.equal(issued.kind, "ok");
     assert.deepEqual(await gateway.keys.reconcile(["gateway", "alpha"], 1).then(result => result.kind === "ok" && result.value.expected), ["claude", "codex"]);
-    assert.deepEqual([...loaded].filter(url => /\/(?:cliproxy-[^/]+\.(?:ts|js)$|(?:bcryptjs|yaml)\/)/u.test(url)), []);
+    assert.deepEqual([...loaded].filter(url => /\/(?:cliproxy-[^/]+\.(?:ts|js)$|(?:bcryptjs|yaml)\/|app-agent\/supervisor\.(?:ts|js)$)/u.test(url)), []);
     await mkdir(join(root, "cairn"), { recursive: true });
     await writeFile(join(root, "cairn", "install-record.json"), JSON.stringify({ version: 1, modelGateway: { balancers: ["claude"], resources: [
       { kind: "container", name: "cliproxyapi", image: MODEL_GATEWAY_IMAGES.gemini.repoDigest, containerId: "a".repeat(64),

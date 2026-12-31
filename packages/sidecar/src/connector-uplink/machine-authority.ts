@@ -248,6 +248,11 @@ type ActionEvidenceKind = "workspace" | "readiness" | "none";
  * `packages/sidecar/test/fleet-fence-authority.test.mts` writes every row out independently.
  */
 const ACTION_AUTHORITY = {
+  "app-agent.turn.start": { mutation: true, scope: "spawn", evidence: "none" },
+  "app-agent.tool.result": { mutation: true, scope: "spawn", evidence: "none" },
+  "app-agent.question.answer": { mutation: true, scope: "spawn", evidence: "none" },
+  "app-agent.stop": { mutation: true, scope: "spawn", evidence: "none" },
+  "app-agent.purge": { mutation: true, scope: "spawn", evidence: "none" },
   "bulk-move.hold": { mutation: true, scope: "spawn", evidence: "none" },
   "agent.start.attempt": { mutation: true, scope: "spawn", evidence: "none" },
   "lane.copy": { mutation: true, scope: "spawn", evidence: "none" },

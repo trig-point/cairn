@@ -1,3 +1,4 @@
+import type { createAppAgentRelay } from "./app-agent/relay.ts";
 import type { SessionRotation } from "./agent-identities.ts";
 import type { LaneCopy } from "./lane-copies/store.ts";
 import { moveCopy, outsideTerminal, terminalInCopy } from "./lane-copies/native.ts";
@@ -282,6 +283,7 @@ type CorpusPublicationRunner = Readonly<{
 }>;
 
 export type FleetConnectorOptions = Readonly<{
+  appAgent?: ReturnType<typeof createAppAgentRelay>;
   githubLaneCommands?: ActionExecutorOptions["githubLaneCommands"];
   githubLaneReady?: ActionExecutorOptions["githubLaneReady"];
   readGithubWithoutRepository?: ActionExecutorOptions["readGithubWithoutRepository"];
@@ -867,6 +869,7 @@ export class FleetConnector {
     const actionExecutor = daemonClient === undefined
       ? undefined
       : new ActionExecutor({
+          appAgent: options.appAgent,
           codexSkills: options.slashCommands?.codexSkillNames.bind(options.slashCommands),
           ...this.museProofOptions(),
           reviewRoundCheckpoint: options.reviewRoundCheckpoint,
@@ -1082,7 +1085,8 @@ export class FleetConnector {
     for (const stop of [() => this.dispatchRoster?.stop(), () => this.laneTickets?.close(),
       () => this.options.slashCommands?.stop(), () => this.options.environmentProbe?.stop(), () => this.options.stopLaunchModels?.(),
       () => this.options.fleetSettings?.stop(), () => this.options.corpusPublication?.stop()]) budget.attempt(stop);
-    const corpusReaderStop = Promise.resolve().then(() => this.options.corpusReader?.stop());
+    const corpusReaderStop = Promise.all([Promise.resolve().then(() => this.options.corpusReader?.stop()),
+      Promise.resolve().then(() => this.options.appAgent?.stop())]).then(() => undefined);
     void corpusReaderStop.catch(() => undefined);
     if (this.reconnectTimer !== undefined) {
       budget.attempt(() => this.reconnectDelayTimer.clearTimeout(this.reconnectTimer));
@@ -1940,7 +1944,7 @@ export class FleetConnector {
         if (frame.type !== "connector.heartbeat.ack") return;
         // Whichever heartbeat it echoes: the keepalive takes every one, so this is where the flag arrives.
         this.hostMoveUnknown = frame.gatewaysMoving === "move-unknown";
-        this.options.gatewayMove?.hostMove(frame.gatewaysMoving === true);
+        this.applyGatewayMove(frame.gatewaysMoving);
         if (frame.endedMove !== undefined) this.options.recordedMove?.ended(frame.endedMove);
         if (matched === true && frame.moveQuestion === true) this.options.recordedMove?.asked?.();
         this.reconcileAgentProfile(link);
@@ -1999,6 +2003,7 @@ export class FleetConnector {
     socket.onClose((close) => {
       usage?.close();
       link.noteClosed();
+      this.options.appAgent?.uplinkLost(link);
       this.localReviewJudge.linkGone(link);
       this.corpusRelay?.linkGone(link);
       this.profileLinkGone(link);
@@ -2458,11 +2463,17 @@ export class FleetConnector {
     return this.options.corpusTools === undefined ? {} : { corpusTools: this.options.corpusTools() };
   }
 
-  private corpusHelloFields(): { corpusTools?: CorpusToolsReport; corpusSectionRead?: true } {
+  private corpusHelloFields(): { corpusTools?: CorpusToolsReport; corpusSectionRead?: true; appAgent?: true } {
     return {
       ...this.corpusToolsField(),
+      ...(this.options.appAgent !== undefined && this.options.daemonClient !== undefined ? { appAgent: true } : {}),
       ...(this.options.readCorpusSection === undefined ? {} : { corpusSectionRead: true }),
     };
+  }
+
+  private applyGatewayMove(moving: Extract<SidecarToConnectorFrame, { type: "connector.hello.ack" }>["gatewaysMoving"]) {
+    this.options.gatewayMove?.hostMove(moving === true);
+    if (moving === true) void this.options.appAgent?.stop()?.catch(error => this.onDiagnostic("App worker stop failed", error));
   }
 
   private helloFrame(control = false): ConnectorToSidecarFrame {
@@ -3064,7 +3075,9 @@ export class FleetConnector {
       this.usageHeartbeat?.close();
       this.signInPair?.reset();
     }
-    if (this.receiptAdmittedLink === link && previous !== link) this.options.reviewCapacity?.admit?.(nodeId);
+    if (this.receiptAdmittedLink === link && previous !== link) {
+      this.options.appAgent?.uplinkRestored(); this.options.reviewCapacity?.admit?.(nodeId);
+    }
     this.judgeHistoryAckLink = judgeHistory === true ? this.receiptAdmittedLink : undefined;
   }
 
@@ -3151,7 +3164,7 @@ export class FleetConnector {
       this.fence.helloAckReceived(frame.fence, frame.incarnation);
       this.applyFleetModelGateway(frame, originatingLink);
       this.hostMoveUnknown = frame.gatewaysMoving === "move-unknown";
-      this.options.gatewayMove?.hostMove(frame.gatewaysMoving === true);
+      this.applyGatewayMove(frame.gatewaysMoving);
       this.options.laneCredentials?.bind(this.receiptAdmittedLink, this.daemonGeneration);
       this.onDiagnostic(`connector admitted as node ${frame.nodeId}`);
       this.startAdmittedFeed(originatingLink);
@@ -3182,11 +3195,10 @@ export class FleetConnector {
       void this.resizeObservation(frame.observationId, frame.geometry);
       return;
     }
-    if (frame.type === "connector.action.request") {
-      this.receiveAction(frame, originatingLink);
-      return;
-    }
     switch (frame.type) {
+      case "connector.action.request":
+        this.receiveAction(frame, originatingLink);
+        return;
       case "connector.agent.spawn.reply":
         this.spawnRelay.reply(frame, originatingLink);
         return;
@@ -3208,7 +3220,7 @@ export class FleetConnector {
         this.receiveCorpusRelayReply(frame, originatingLink);
         return;
       case "connector.corpus.read.reply":
-        this.corpusRelay?.readReplyReceived(frame, originatingLink);
+        if (!this.options.appAgent?.readReply(frame, originatingLink)) this.corpusRelay?.readReplyReceived(frame, originatingLink);
         return;
       case "connector.corpus.serve":
       case "corpus.section.search":

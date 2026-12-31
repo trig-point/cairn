@@ -172,6 +172,11 @@ function writeWorld(refusal?: "stale-fence") {
 
 // Which keys an action records: the caller's, the ones it checked, or none.
 const RECORDS = {
+  "app-agent.turn.start": "none",
+  "app-agent.tool.result": "none",
+  "app-agent.question.answer": "none",
+  "app-agent.stop": "none",
+  "app-agent.purge": "none",
   "bulk-move.hold": "none", "agent.start.attempt": "none", "lane.copy": "none", "workspace.create": "none", "agent.start": "none",
   "pane.input": "caller", "agent.prompt": "caller", "pane.keys": "caller", "pane.close": "close", "pane.resize": "view",
   "agent.forget": "none", "agent.switch": "none", "review-round.write": "none", "corpus.write": "none", "corpus.approval.save": "none",
