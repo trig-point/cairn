@@ -20,7 +20,8 @@ import { entryAt } from "./uninstall-files.ts";
 import { quoted, removalCommand } from "./uninstall-state.ts";
 import { findRecordedContainer } from "./uninstall-docker.ts";
 import { keptWslDockerCommand, keptWslRemoval, keepWslHolder, validKeptWslTask, type KeptWslRuntime, type KeptWslTask } from "./uninstall-wsl-holder.ts";
-import { inspectKeptGatewayObjects, validKeptImageId } from "./kept-gateway-inspection.ts";
+import { inspectKeptGatewayObjects, validKeptImageId, type KeptContainer, type KeptManifest } from "./kept-gateway-inspection.ts";
+export type { KeptManifest } from "./kept-gateway-inspection.ts";
 
 // Stays through the product's rename: a fresh install under other names finds it.
 const KEPT_GATEWAYS_FOLDER = ".kept-model-gateways";
@@ -31,16 +32,6 @@ const KEPT_FILES = { keys: "keys.json", codexLogins: "codex-lb-logins.json", cod
 const VERSION = 1;
 export const KEEP_OPTION = "--keep-gateways";
 const COMMAND = "cairn uninstall";
-
-type KeptContainer = Readonly<{ name: string; id: string; image: string; imageId: string; volume: string; ports: readonly number[]; created: boolean; running: boolean; restart: string }>;
-export type KeptManifest = Readonly<{
-  version: number; nodeId?: string; dockerHost?: string; kinds: readonly ModelBalancerId[];
-  codexOnboarding?: ModelGatewayInstallRecord["codexOnboarding"]; codexGatewayImage?: string;
-  containers: readonly KeptContainer[]; volumes: readonly Readonly<{ name: string; created: boolean }>[];
-  receiptImages: readonly Readonly<{ name: string; id?: string; ownership: string; removable?: boolean }>[];
-  files: readonly Readonly<{ name: string; sha256: string }>[];
-  wslHolder?: KeptWslTask;
-}>;
 
 export type Keeping = Readonly<{
   folder: string;

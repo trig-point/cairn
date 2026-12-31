@@ -1,11 +1,21 @@
+import type { ModelBalancerId } from "@cairn/contract/config";
 import { MODEL_GATEWAY_CONTAINER_NAMES } from "@cairn/contract/fleet";
-import type { KeptManifest } from "./kept-gateways.ts";
 import { dockerAvailable, runDockerProgram, volumeLabelState } from "./model-gateway-install.ts";
-import { CAIRN_CREATED_LABEL } from "./model-gateway-record.ts";
+import { CAIRN_CREATED_LABEL, type ModelGatewayInstallRecord } from "./model-gateway-record.ts";
 import type { DockerProgramRunner, ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
 import { LOCAL_TOOL_HANG_CEILING_MS } from "./outside-command-limits.ts";
 import { quoted } from "./uninstall-state.ts";
-import { keptWslDockerArguments, keptWslDockerCommand } from "./uninstall-wsl-holder.ts";
+import { keptWslDockerArguments, keptWslDockerCommand, type KeptWslTask } from "./uninstall-wsl-holder.ts";
+
+export type KeptContainer = Readonly<{ name: string; id: string; image: string; imageId: string; volume: string; ports: readonly number[]; created: boolean; running: boolean; restart: string }>;
+export type KeptManifest = Readonly<{
+  version: number; nodeId?: string; dockerHost?: string; kinds: readonly ModelBalancerId[];
+  codexOnboarding?: ModelGatewayInstallRecord["codexOnboarding"]; codexGatewayImage?: string;
+  containers: readonly KeptContainer[]; volumes: readonly Readonly<{ name: string; created: boolean }>[];
+  receiptImages: readonly Readonly<{ name: string; id?: string; ownership: string; removable?: boolean }>[];
+  files: readonly Readonly<{ name: string; sha256: string }>[];
+  wslHolder?: KeptWslTask;
+}>;
 
 const [labelKey = "", labelValue = ""] = CAIRN_CREATED_LABEL.split("=");
 const CONTAINER_FORMAT = `{"id":{{json .Id}},"imageId":{{json .Image}},"running":{{json .State.Running}},"mounts":{{json .Mounts}},"label":{{json (index .Config.Labels "${labelKey}")}}}`;
