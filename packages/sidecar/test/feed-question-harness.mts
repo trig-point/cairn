@@ -377,6 +377,7 @@ export function createQuestionHarness(
     reader?: ScriptedPaneReader;
     extraSources?: readonly ScriptedFeedSource[];
     readsClaudeSessionStatusFor?: FeedConsumerOptions["readsClaudeSessionStatusFor"];
+    isKnownStartupScreen?: FeedConsumerOptions["isKnownStartupScreen"];
     onDiagnostic?: FeedConsumerOptions["onDiagnostic"];
   }> = {},
 ): QuestionHarness {
@@ -387,6 +388,7 @@ export function createQuestionHarness(
   const consumer = new FeedConsumer([source, ...(options.extraSources ?? [])], {
     heartbeatSilenceMs: 60_000,
     ...(options.readsClaudeSessionStatusFor === undefined ? {} : { readsClaudeSessionStatusFor: options.readsClaudeSessionStatusFor }),
+    ...(options.isKnownStartupScreen === undefined ? {} : { isKnownStartupScreen: options.isKnownStartupScreen }),
     ...(options.onDiagnostic === undefined ? {} : { onDiagnostic: options.onDiagnostic }),
     ...(options.now === undefined ? {} : { now: options.now }),
     question: {
