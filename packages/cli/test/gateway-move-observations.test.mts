@@ -31,7 +31,13 @@ void test("waits until the host reports the pause reached", async () => {
 });
 
 void test("pause failures never report success", async () => {
-  for (const failure of ["none", "error", "wrong", "close", "cancel"] as const) {
+  for (const { failure, expected } of [
+    { failure: "none", expected: /no open gateway move/ },
+    { failure: "error", expected: /Host refused the request: validation-failed: refused/ },
+    { failure: "wrong", expected: /Unexpected host reply: gateway\.move\.agents\.result/ },
+    { failure: "close", expected: /plane connection closed/ },
+    { failure: "cancel", expected: /aborted/ },
+  ] as const) {
     const controller = new AbortController();
     const fake = fakePlane({}, request => {
       assert.equal(request.type, "gateway.pause.request");
@@ -41,7 +47,7 @@ void test("pause failures never report success", async () => {
       if (failure === "wrong") return [{ type: "gateway.move.agents.result", requestId: request.requestId, result: { kind: "fleet-not-read" } }];
       return [{ type: "gateway.pause.result", requestId: request.requestId, state: "none", waitingOn: [] }];
     });
-    await assert.rejects(waitForGatewayPause(fake.plane, controller.signal, { clock }), undefined, failure);
+    await assert.rejects(waitForGatewayPause(fake.plane, controller.signal, { clock }), expected, failure);
   }
 });
 
@@ -72,7 +78,13 @@ void test("preserves both earlier lists and unlisted machines through the move",
 
 void test("agent reads reject incomplete and wrong replies", async () => {
   for (const before of [true, false]) {
-    for (const failure of ["fleet-not-read", "wrong-kind", "error", "wrong-message", "close"] as const) {
+    for (const { failure, expected } of [
+      { failure: "fleet-not-read", expected: /fleet-not-read/ },
+      { failure: "wrong-kind", expected: before ? /Cannot read busy agents: stopped/ : /Cannot read stopped agents: busy/ },
+      { failure: "error", expected: /Host refused the request: validation-failed: refused/ },
+      { failure: "wrong-message", expected: /Unexpected host reply: gateway\.pause\.result/ },
+      { failure: "close", expected: /plane connection closed/ },
+    ] as const) {
       const fake = fakePlane({}, request => {
         assert.equal(request.type, "gateway.move.agents.request");
         if (failure === "close") return ["close"];
@@ -83,7 +95,7 @@ void test("agent reads reject incomplete and wrong replies", async () => {
         return [{ type: "gateway.move.agents.result", requestId: request.requestId, result }];
       });
       const read = before ? readGatewayMoveAgents(fake.plane, signal()) : readGatewayMoveStoppedAgents(fake.plane, earlier, signal());
-      await assert.rejects(read, undefined, `${String(before)} ${failure}`);
+      await assert.rejects(read, expected, `${String(before)} ${failure}`);
     }
   }
 });
