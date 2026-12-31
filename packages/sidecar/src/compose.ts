@@ -2245,6 +2245,18 @@ async function composeStartedSidecar(
       maxCapturedProcesses: config.kill.maxCapturedProcesses,
     },
   });
+  const reportPrompts: ReportPrompts = new ReportPrompts({ authority: machineAuthority, feed: consumer, leases, input: inputHandler,
+    inbox: () => noticesInbox,
+    holdsOperatorView: (ownerId: string): boolean => controller.ownsBrowserView(ownerId),
+    resolveSender: resolvePromptSender,
+    closedLaneCommand: message => reservations?.closedLaneCommand(message),
+    diagnostics, now: options.fenceReadinessClock, timer: options.fenceReadinessTimer });
+  roleGuideNotifier.current = createRoleGuideNotifier({
+    identities: senderIdentity,
+    roster: () => consumer.getRoster({ completedOnly: true }),
+    reports: reportPrompts,
+    diagnostics,
+  });
   const inboxAttempts = new ReportAttemptSource(diagnostics);
   const inbox: ReturnType<typeof directorInboxDisposition> = directorInboxDisposition({
     path: statePath + DIRECTOR_INBOX_SUFFIX,
@@ -2261,18 +2273,6 @@ async function composeStartedSidecar(
     hidden: (nodeId: string, paneId: string, agentId: string) => hiddenPanes(terminalRecord, paneProtection)(nodeId, paneId, agentId) };
   const messageRouting = { ...messageFleet, inbox, diagnostics, inboxAttempts };
   const noticesInbox = reportInbox({ ...messageRouting, hosted: configuredUplink !== undefined });
-  const reportPrompts: ReportPrompts = new ReportPrompts({ authority: machineAuthority, feed: consumer, leases, input: inputHandler,
-    inbox: noticesInbox,
-    holdsOperatorView: (ownerId: string): boolean => controller.ownsBrowserView(ownerId),
-    resolveSender: resolvePromptSender,
-    closedLaneCommand: message => reservations?.closedLaneCommand(message),
-    diagnostics, now: options.fenceReadinessClock, timer: options.fenceReadinessTimer });
-  roleGuideNotifier.current = createRoleGuideNotifier({
-    identities: senderIdentity,
-    roster: () => consumer.getRoster({ completedOnly: true }),
-    reports: reportPrompts,
-    diagnostics,
-  });
   const agentMessageMachines = messageFleet.machines;
   const agentMessages = openAgentMessages(`${statePath}.agent-messages.sqlite`, {
     routeHeld: message => routeHeldMessage(messageRouting, message),

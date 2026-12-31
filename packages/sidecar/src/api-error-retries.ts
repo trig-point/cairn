@@ -395,8 +395,8 @@ export function apiErrorRetries(options: ApiErrorRetriesOptions): ApiErrorRetrie
         options.log(`API error ${stop.code}: notice refused for ${labelOf(row)}`);
         noticeWaitUntil.set(key, now() + REFUSED_WAIT_MS);
         const current = stops!.get(key);
-        if (current?.firstAt !== stop.firstAt || current.told !== "sent") return;
-        save(key, { ...current, told: undefined });
+        if (current?.firstAt !== stop.firstAt) return;
+        save(key, { ...current, told: undefined, inboxNoticeId: undefined });
       },
     }, { id: stop.inboxNoticeId ?? randomUUID() });
   }
@@ -453,7 +453,7 @@ export function apiErrorRetries(options: ApiErrorRetriesOptions): ApiErrorRetrie
     const stop = after(before, turn, workStarted.get(key), now());
     if (before !== undefined && before.turnId !== turn.id) workStarted.delete(key);
     if (before !== undefined && (stop === undefined || stop.firstAt !== before.firstAt)) {
-      retireNotice(key);
+      retireAsk(key);
       const remaining = stops!.get(key);
       if (typeof remaining?.told === "object" || remaining?.inboxNoticeId !== undefined) return undefined;
       noticeWaitUntil.delete(key);
@@ -472,7 +472,7 @@ export function apiErrorRetries(options: ApiErrorRetriesOptions): ApiErrorRetrie
     noteWork(key, row);
     // Absent while it is read again, which says nothing.
     if (lastTurn === undefined || row.away === true) return;
-    if (stops!.get(key)?.ended !== undefined) retireNotice(key);
+    if (stops!.get(key)?.ended !== undefined) retireAsk(key);
     const stop = settle(key, row, lastTurn);
     if (stop === undefined || lastTurn.error === undefined) return;
     const turn = lastTurn as Failed;
@@ -576,7 +576,7 @@ export function apiErrorRetries(options: ApiErrorRetriesOptions): ApiErrorRetrie
     refused(key, row, `the machine answered ${refusal ?? answer.code}`);
   }
 
-  function retireNotice(key: string): void {
+  function retireAsk(key: string): void {
     const stop = stops!.get(key);
     if (stop === undefined) return;
     try {
@@ -600,7 +600,7 @@ export function apiErrorRetries(options: ApiErrorRetriesOptions): ApiErrorRetrie
     save(key, { ...stop, turnId: last !== undefined && Date.parse(last.at) <= at ? last.id : stop.turnId,
       tries: 0, ended: "replied", answeredAt: at });
     const label = row === undefined ? named(nodeId, sessionId) : labelOf(row);
-    retireNotice(key);
+    retireAsk(key);
     options.feed.restateApiErrorRetry();
     const outcome = stop.ended === "stopped" ? "the stop is over" : "the count starts again";
     options.log(`API error: a person wrote to ${label}, ${outcome}`);
@@ -620,7 +620,7 @@ export function apiErrorRetries(options: ApiErrorRetriesOptions): ApiErrorRetrie
     if (options.feed.absenceProvenFor(nodeId)) {
       const prefix = JSON.stringify([nodeId]).slice(0, -1) + ",";
       for (const key of stops.keys()) {
-        if (key.startsWith(prefix) && !present.has(key)) retireNotice(key);
+        if (key.startsWith(prefix) && !present.has(key)) retireAsk(key);
       }
     }
     for (const row of roster) {
@@ -639,7 +639,7 @@ export function apiErrorRetries(options: ApiErrorRetriesOptions): ApiErrorRetrie
   });
   const unsubscribeGone = options.feed.subscribe(({ nodeId, message }) => {
     if (message.type === "agent.gone" && message.sessionId !== null && message.reason === "pane-closed" && message.switched !== true) {
-      retireNotice(keyOf(nodeId, message.sessionId));
+      retireAsk(keyOf(nodeId, message.sessionId));
     }
   });
 
@@ -655,7 +655,7 @@ export function apiErrorRetries(options: ApiErrorRetriesOptions): ApiErrorRetrie
         const ended: Stop = { turnId: "", code: "", firstAt: now(), tries: 0, ...stop, triedAt: now(), ended: "stopped",
           answeredAt: undefined, continuedAt: undefined };
         save(key, ended);
-        retireNotice(key);
+        retireAsk(key);
         options.feed.restateApiErrorRetry();
         options.log(`API error: ${named(nodeId, sessionId)} was stopped by a person`);
       } else reply(nodeId, sessionId, at);
@@ -664,7 +664,7 @@ export function apiErrorRetries(options: ApiErrorRetriesOptions): ApiErrorRetrie
     removeMachine: nodeId => {
       const prefix = JSON.stringify([nodeId]).slice(0, -1) + ",";
       for (const key of stops.keys()) {
-        if (key.startsWith(prefix)) retireNotice(key);
+        if (key.startsWith(prefix)) retireAsk(key);
       }
     },
     finishedTurn: (nodeId, occurrenceId) => {

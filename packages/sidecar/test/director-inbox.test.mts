@@ -16,7 +16,7 @@ import {
   AGENT_MESSAGE_MAX_BYTES, HOST_INBOX_LIMITS, MESSAGE_KEPT_MS,
 } from "@cairn/contract";
 import { decodeSocketText, machineSubprotocols } from "@cairn/contract/fleet";
-import { reportInbox } from "../src/agent-message.ts";
+import { reportInbox, routeHeldMessage } from "../src/agent-message.ts";
 import { machineSecretHash, RevocableMachineRegistry } from "../src/connector-uplink/registry.ts";
 import { ConnectorUplinkServer } from "../src/connector-uplink/server.ts";
 import { directorGatewayDisposition } from "../src/director-gateway.ts";
@@ -28,6 +28,7 @@ import { runClientHello } from "../src/handshake/hello.ts";
 import { LeaseRegistry } from "../src/lease/index.ts";
 import { askOwner, operatorAskDisposition } from "../src/operator-asks.ts";
 import { FeedLeaseRouterController } from "../src/router/feed-lease.ts";
+import { ReportAttemptSource } from "../src/router/report-prompts.ts";
 import { MessageRouter, type RouterHandlerContext } from "../src/router/router.ts";
 import { checkNamedDirector } from "../src/named-director.ts";
 import { SenderIdentityStore } from "../src/sender-identity.ts";
@@ -194,9 +195,10 @@ async function fixture(context: TestContext, beforeOpen?: (path: string) => void
 
 void test("host notice delivery honors receipts and director-first routing", { timeout }, async context => {
   const rig = await fixture(context);
-  const routes = reportInbox({ feed: rig.feed, director: rig.asks.readDirectorDesignation,
-    savedRole: ref => rig.roles.roleForRef(ref), hidden: () => false, machines: () => [host, member],
-    inbox: rig.inbox, diagnostics: assert.fail });
+  const routing = { feed: rig.feed, director: rig.asks.readDirectorDesignation,
+    savedRole: (ref: Parameters<typeof rig.roles.roleForRef>[0]) => rig.roles.roleForRef(ref), hidden: () => false, machines: () => [host, member],
+    inbox: rig.inbox, diagnostics: () => undefined };
+  const routes = reportInbox(routing);
   const target = (nodeId: string, sessionId: string) => {
     const row = rig.feed.getRoster({ completedOnly: true }).find(entry => entry.nodeId === nodeId && entry.message.sessionId === sessionId);
     assert.ok(row);
@@ -224,6 +226,25 @@ void test("host notice delivery honors receipts and director-first routing", { t
     assert.deepEqual(opened.entries.map(item => "text" in item.entry ? item.entry.text : ""), texts);
   }
   assert.deepEqual(rig.openEntries().map(entry => entry.body.kind === "message" && entry.body.text), ["director keel copy"]);
+  assert.equal(routes.notice({ ...orchestrator, occurrenceId: "not listed" }, "wait", receipts), undefined);
+  for (let index = 4; index < HOST_INBOX_LIMITS.boxEntries; index += 1) assert.equal(rig.hostInbox().send({ ref: sender }, sendRequest(), laneMail).kind, "committed");
+  assert.equal(routes.notice(orchestrator, "full", receipts), undefined);
+  assert.deepEqual(calls.slice(-2), ["wanted", "beforeDispatch"]);
+  const parent = target(member, "session-director"), recipient = routes.destination(parent);
+  assert.ok(recipient && recipient !== "direct");
+  const attempts = new ReportAttemptSource(assert.fail);
+  const reportArgs = { id: "report:stable-id", sendId: "1234abcd", sender: undefined, target: parent, senderNodeId: host, text: "Still working" };
+  const ids: string[] = [];
+  attempts.onReportAttempts({ queued: report => { ids.push(report.sendId); }, settled: () => undefined });
+  for (const attempt of [reportArgs, reportArgs]) assert.equal(routes.report(recipient, attempt, attempts), undefined);
+  assert.deepEqual(ids, ["1234abcd"]);
+  const failure = routeHeldMessage(routing, { notice: true, id: "saved:notice", text: "Delivery failed",
+    target: { node: member, agentKind: "claude", sessionId: parent.sessionId } } as never);
+  assert.equal(typeof failure === "function" && failure(), "posted");
+  const id = randomUUID();
+  routes.notice(parent, "API-error", receipts, { id });
+  assert.equal(rig.hostInbox().withdrawHostNotice(id).kind, "withdrawn");
+  assert.equal(rig.openEntries().some(entry => entry.id === id), false);
 });
 
 void test("an inbox post survives reopening and a retry returns the saved entry", { timeout }, async context => {
@@ -1258,9 +1279,12 @@ void test("restore joins aliased recipient and subject notices by completion", a
   assert.equal(live.inbox.bindAlias({ ref: subject, provenAlias: sender }).kind, "bound");
   assert.equal(live.inbox.withdrawNotice({ ref: recipient }, { ...noticeFor(1), subjectLaneRef: subject }).kind, "withdrawn");
 
+  const appended = live.inbox.appendNotice(owner, { id: randomUUID(), box: "orchestrators", subject: sender, text: "Crew update" });
+  assert.equal(appended.kind, "stored");
   inTransaction(saved.database(), () => mergeRestoredInboxNotices(saved.database(), readInboxNoticeSnapshot(live.database())));
+  assert.partialDeepStrictEqual(saved.inbox.openEntries(owner, "orchestrators"), { kind: "open", entries: [{ entry: { text: "Crew update" } }] });
   checkNoticeReferences(saved.database());
-  assert.deepEqual(readInboxNoticeSnapshot(saved.database()).notices.map(row => row.entryId), [newer.id]);
+  assert.deepEqual(new Set(readInboxNoticeSnapshot(saved.database()).notices.map(row => row.entryId)), new Set([newer.id, appended.id]));
   assert.equal(saved.inbox.upsertNotice(owner, noticeFor(2)).kind, "replayed");
 });
 

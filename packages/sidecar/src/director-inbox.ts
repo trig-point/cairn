@@ -51,6 +51,7 @@ export type DirectorInboxMessage = Readonly<{
   name: string;
   machine: string;
   text: string;
+  hostNotice?: boolean;
   question?: boolean | undefined;
   identity?: MessageIdentity | undefined;
   /** The proven sending lane and the parent it has now, when the sender is a lane. */
@@ -503,7 +504,7 @@ function hasSpace(db: DatabaseSync, keys: string, box: HostInboxBox, record: str
       SELECT record FROM inbox_entries WHERE recipient IN (SELECT value FROM json_each(?1)) AND box = ?2 AND acked_at IS NULL AND id IS NOT ?3
       UNION ALL
       SELECT json_remove(record, '$.readAt', '$.wakeProblem') FROM entries
-        WHERE director IN (SELECT value FROM json_each(?1)) AND ?2 = 'orchestrators' AND open = 1
+        WHERE director IN (SELECT value FROM json_each(?1)) AND ?2 = 'orchestrators' AND open = 1 AND json_extract(record, '$.hostNotice') IS NOT 1
     ) SELECT count(*) AS entries, coalesce(sum(length(CAST(record AS BLOB))), 0) AS bytes FROM waiting`).get(keys, box, replacing);
   return Number(used?.entries) < HOST_INBOX_LIMITS.boxEntries && Number(used?.bytes) + Buffer.byteLength(record) <= HOST_INBOX_LIMITS.boxBytes;
 }
@@ -598,7 +599,7 @@ export function readInboxNoticeSnapshot(live: DatabaseSync) {
   const checked = live.prepare("PRAGMA quick_check").all();
   if (checked.length !== 1 || checked[0]?.quick_check !== "ok") throw new Error("The live inbox failed its integrity check");
   const turns = hasHostInboxTables(live) ? readTurnNotices(live) : { notices: [], pending: new Map<string, PendingNotice>() };
-  const resets = live.prepare(`SELECT id, director, crew, ask_key, record FROM entries WHERE ${PENDING_RESET_NOTICE_SQL} ORDER BY sequence`)
+  const resets = live.prepare(`SELECT id, director, crew, ask_key, record FROM entries WHERE (${PENDING_RESET_NOTICE_SQL}) OR json_extract(record, '$.hostNotice') = 1 ORDER BY sequence`)
     .all(DIRECTOR_RESET_NOTICE_SENDER);
   for (const { record } of resets) entrySchema.parse(JSON.parse(String(record)));
   const resetKeys = live.prepare("SELECT key FROM host_notices").all();
@@ -741,7 +742,7 @@ function noticeKeyFor(db: DatabaseSync, recipient: string, notice: HostInboxNoti
     kind: notice.noticeKind, completion: notice.completionIdentity, entryId: null };
 }
 
-function writeNotice(db: DatabaseSync, owner: HostInboxOwner, keys: DirectorKeys, notice: HostInboxNoticeKey, text: string | undefined, now: Date): NoticeResult {
+function writeNotice(db: DatabaseSync, owner: HostInboxOwner, keys: DirectorKeys, notice: HostInboxNoticeKey, text: string | undefined, now: Date, append?: { id: string; box: HostInboxBox }): NoticeResult {
   const { generation, sequence } = notice.completionIdentity;
   if (notice.noticeKind.length === 0 || !Number.isSafeInteger(generation) || generation < 0 || !Number.isSafeInteger(sequence) || sequence < 0) {
     return inboxRefusal("invalid", "Invalid turn notice identity");
@@ -759,7 +760,7 @@ function writeNotice(db: DatabaseSync, owner: HostInboxOwner, keys: DirectorKeys
     return { kind: "withdrawn" };
   }
   const waitingSince = pendingNotice(db, lastId);
-  const parsed = hostInboxEntrySchema.safeParse({ id: randomUUID(), seq: 1, recipientRef: owner.ref, box: "lanes", priority: "normal",
+  const parsed = hostInboxEntrySchema.safeParse({ id: append?.id ?? randomUUID(), seq: 1, recipientRef: owner.ref, box: append?.box ?? "lanes", priority: "normal",
     kind: "notice", source: "host", subjectLaneRef: notice.subjectLaneRef, noticeKind: notice.noticeKind,
     completionIdentity: next.completion, text, postedAt: waitingSince ?? now.toISOString(), readAt: null, ackedAt: null, wakeProblem: null });
   if (!parsed.success) return inboxRefusal("invalid", "Invalid turn notice");
@@ -860,23 +861,16 @@ export function hostInboxStorage(store: () => DatabaseSync, onError: (error: unk
         return { kind: "committed", receipt };
       }),
     appendNotice: (owner: HostInboxOwner, { id, box, subject, text }: { id: string; box: HostInboxBox; subject: AgentRoleRef; text: string }): NoticeResult =>
-      transaction(db => {
-        const keys = keysOfOwner(db, owner);
-        if (db.prepare("SELECT 1 FROM inbox_entries WHERE id = ?").get(id) !== undefined) return { kind: "replayed" };
-        const parsed = hostInboxEntrySchema.safeParse({ id, seq: 1, recipientRef: owner.ref, box, priority: "normal",
-          kind: "notice", source: "host", subjectLaneRef: subject, noticeKind: id, completionIdentity: { generation: 0, sequence: 0 },
-          text, postedAt: now().toISOString(), readAt: null, ackedAt: null, wakeProblem: null });
-        if (!parsed.success || Buffer.byteLength(text) > AGENT_MESSAGE_MAX_BYTES) return inboxRefusal("invalid", "Invalid host notice");
-        const record = storedRecord(parsed.data);
-        if (!hasSpace(db, JSON.stringify(keys), box, record, null)) return inboxFull;
-        writeInboxEntry(db, keys[0], parsed.data, record, null);
-        return { kind: "stored", id };
-      }),
+      transaction(db => Buffer.byteLength(text) > AGENT_MESSAGE_MAX_BYTES ? inboxRefusal("invalid", "Invalid host notice")
+        : writeNotice(db, owner, keysOfOwner(db, owner), { subjectLaneRef: subject, noticeKind: id,
+          completionIdentity: { generation: 0, sequence: 0 } }, text, now(), { id, box })),
     hasHostNotice: (id: string) => run(db => ({ kind: "checked" as const,
       found: db.prepare("SELECT 1 FROM inbox_entries WHERE id = ? AND json_extract(record, '$.source') = 'host'").get(id) !== undefined,
     })),
     withdrawHostNotice: (id: string) => transaction(db => {
-      db.prepare("DELETE FROM inbox_entries WHERE id = ? AND acked_at IS NULL AND json_extract(record, '$.source') = 'host'").run(id);
+      const at = now().toISOString();
+      db.prepare("UPDATE inbox_entries SET acked_at = ? WHERE id = ? AND acked_at IS NULL AND json_extract(record, '$.source') = 'host'").run(at, id);
+      db.prepare("UPDATE entries SET record = json_set(record, '$.acknowledgedAt', ?) WHERE id = ? AND unread = 1 AND json_extract(record, '$.hostNotice') = 1").run(at, id);
       return { kind: "withdrawn" } as const;
     }),
     upsertNotice: (owner: HostInboxOwner, notice: HostInboxNoticeKey & { text: string }): NoticeResult =>
@@ -910,7 +904,7 @@ function inboxEntryProblem(entry: Entry, askKey: string): Refusal | undefined {
 
 /** One entry for each ID: a repeat by the same sender with the same body answers with the saved one. */
 function storeEntry(db: DatabaseSync, id: string, body: Entry["body"], sender: AgentRoleRef, director: AgentRoleRef,
-  directorKeys: DirectorKeys, crew: string | undefined, now: Date, check: () => Entry["body"] | Refusal, question?: boolean, identity?: MessageIdentity): Extract<Result, { kind: "entry" | "error" }> {
+  directorKeys: DirectorKeys, crew: string | undefined, now: Date, check: () => Entry["body"] | Refusal, question?: boolean, identity?: MessageIdentity, hostNotice = false): Extract<Result, { kind: "entry" | "error" }> {
   const existing = db.prepare("SELECT record FROM entries WHERE id = ?").get(id);
   if (existing !== undefined) {
     const saved = JSON.parse(String(existing.record)) as { messageIdentity?: unknown; messageQuestion?: unknown };
@@ -921,15 +915,16 @@ function storeEntry(db: DatabaseSync, id: string, body: Entry["body"], sender: A
   }
   const checked = check();
   if (checked.kind === "error") return checked;
-  const counts = db.prepare(`SELECT count(*) AS unread, sum(open) AS open FROM entries WHERE ${inKeys} AND unread = 1`).get(JSON.stringify(directorKeys));
+  const counts = db.prepare(`SELECT count(*) AS unread, sum(open) AS open FROM entries WHERE ${inKeys} AND unread = 1
+    AND coalesce(json_extract(record, '$.hostNotice'), 0) = ?`).get(JSON.stringify(directorKeys), Number(hostNotice));
   if (Number(counts?.unread) >= maxUnread) return refuse("inbox-full", "Too many unread entries");
   if (Number(counts?.open) >= maxOpen) return refuse("inbox-full", "Too many open entries");
   const entry: Entry = { id, sender, director, postedAt: now.toISOString(), body: checked, acknowledgedAt: null, askId: null };
   const askKey = randomUUID();
   const problem = inboxEntryProblem(entry, askKey);
   if (problem !== undefined) return problem;
-  const record = JSON.stringify({ ...entry, messageQuestion: question, messageIdentity: identity });
-  if (!hasSpace(db, JSON.stringify(directorKeys), "orchestrators", record, null)) return refuse("inbox-full", "Inbox box is full");
+  const record = JSON.stringify({ ...entry, messageQuestion: question, messageIdentity: identity, ...(hostNotice ? { hostNotice } : {}) });
+  if (!hostNotice && !hasSpace(db, JSON.stringify(directorKeys), "orchestrators", record, null)) return refuse("inbox-full", "Inbox box is full");
   db.prepare("INSERT INTO entries (id, director, crew, ask_key, record) VALUES (?, ?, ?, ?, ?)")
     .run(id, directorKeys[0], crew ?? null, askKey, record);
   return entryResult(entry);
@@ -1202,14 +1197,14 @@ export function directorInboxDisposition(options: Options): Handler & DirectorIn
         const director = options.asks.readDirectorDesignation()?.ref;
         if (closed) return refuse("unavailable", "Director inbox unavailable");
         if (director === undefined) return directorRefusals["no-director-named"];
-        if (Buffer.byteLength(message.text) > DIRECTOR_MESSAGE_MAX_BYTES) {
+        if (!message.hostNotice && Buffer.byteLength(message.text) > DIRECTOR_MESSAGE_MAX_BYTES) {
           return refuse("invalid", `A message holds at most ${String(DIRECTOR_MESSAGE_MAX_BYTES)} bytes. For a longer one use cairn director post`);
         }
         const database = store();
         const keys = keysOf(database, director);
         const body: DirectorMessage = { kind: "message", text: message.text, from: { name: message.name, machine: message.machine } };
         result = inTransaction(database, () => storeEntry(database, message.id, body, message.sender, director, keys,
-          options.crewFor(message.sender.node), now(), () => body, message.question, message.identity));
+          options.crewFor(message.sender.node), now(), () => body, message.question, message.identity, message.hostNotice));
       } catch (error) {
         options.onError(error);
         return refuse("unavailable", "Director inbox unavailable");

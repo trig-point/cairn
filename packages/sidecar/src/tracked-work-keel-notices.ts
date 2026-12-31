@@ -230,7 +230,6 @@ function noticed(row: KeelNoticeRow, audience: Audience, at: string, typed: bool
   return { ...row, lastNoticeAt: at, crew: audience.crew.name, toldTimes: (newTo(row, audience.crew) ? 0 : row.toldTimes) + (typed ? 1 : 0) };
 }
 
-/** Crew notices belong in Orchestrators. The designated director keeps its own inbox. */
 function sendKeelNotice(reports: KeelNoticeOptions["reports"], target: NoticeTarget, text: string, receipts: NoticeReceipts): void {
   reports.submitNotice(target, text, receipts, "orchestrators");
 }
