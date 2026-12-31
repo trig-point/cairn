@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import * as ts from "typescript";
 import { isPair, isScalar, parseDocument, visit } from "yaml";
 import { completeGuardScan, recordGuardCatch } from "./guard-catches.mts";
-import { checkCiKeels } from "./ci-package-selection.mts";
+import { checkCiKeels } from "./ci-keel-check.mts";
 import { isMainModule } from "./main-module.mts";
 import { FINDINGS_EXIT, READ_PREFIX } from "./push-checks.mts";
 export type ConfigGuardClass = "home path" | "hostname" | "key material" | "owner identity" | "personal home join";

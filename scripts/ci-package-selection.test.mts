@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { assertQueueDiff, changedPaths, checkChangedKeels, ciBase, selectCiForm, touchedQuickFiles, packageJob, readPackages, selectNightlyTouched, selectPackages, selectPlatforms, selectionOutputs, type WorkspacePackage } from "./ci-package-selection.mts";
+import { assertQueueDiff, changedPaths, ciBase, selectCiForm, touchedQuickFiles, packageJob, readPackages, selectNightlyTouched, selectPackages, selectPlatforms, selectionOutputs, type WorkspacePackage } from "./ci-package-selection.mts";
 
 const packages: WorkspacePackage[] = [
   { name: "@cairn/contract", directory: "packages/contract", dependencies: [] },
@@ -10,19 +10,6 @@ const packages: WorkspacePackage[] = [
   { name: "@cairn/journeys", directory: "packages/journeys", dependencies: ["@cairn/connector", "@cairn/web"] },
 ];
 const all = ["@cairn/connector", "@cairn/contract", "@cairn/journeys", "@cairn/web"];
-void test("changed plans must have valid keel entries while deleted and archived plans are skipped", async () => {
-  const path = "openspec/changes/example/tasks.md";
-  const paths = [path, "openspec/changes/deleted/tasks.md", "openspec/changes/archive/old/tasks.md"];
-  const row = "- [ ] 1.1 Work";
-  const document = (tasks: object[]) => `# Tasks\n\n${row}\n\n## Keel\n\n\`\`\`json keel\n${JSON.stringify({ version: 1, tasks })}\n\`\`\`\n`;
-  const entry = { task: "1.1", ticket: null, noPr: null, dependsOn: [], complexity: null, gate: null };
-  const read = (content: string) => (file: string) => file === path ? content : file.includes("archive/") ? document([]) : undefined;
-  await assert.rejects(checkChangedKeels(paths, read(document([]))), /row-without-task/u);
-  await checkChangedKeels(paths, read(document([entry])));
-  assert.deepEqual(selectionOutputs(paths, selectPackages(paths, packages)), selectionOutputs([path], selectPackages([path], packages)));
-  assert.deepEqual(selectPackages([path], packages).packages, []);
-  assert.deepEqual(selectPlatforms([path]), { windows: false, macos: false });
-});
 void test("root data diff selects no package tests", () => { for (const [paths, reason] of [[["scripts/lane-allowlist.json"], ""], [["docs/setup.md", "openspec/change.md", "README.md"], "docs-only"]] as [string[], string][]) assert.deepEqual(selectPackages(paths, packages), { mode: "affected", packages: [], reason }); });
 void test("package test and root data select the package and its dependents", () => assert.deepEqual(selectPackages(["packages/connector/test/client.test.mts", "scripts/lane-allowlist.json"], packages).packages, ["@cairn/connector", "@cairn/journeys"]));
 for (const [name, paths] of [
