@@ -61,7 +61,8 @@ Run the three health checks again.
   `& $node "$runner\host-deploy-runner.mts" close-journal $digest stayed` (if `close-journal` says
   the journal is already ended, that is fine; there is nothing left to end).
 - **The receipt says the update broke off before it stopped Cairn: do not go back.** The old build
-  is still installed.
+  is still installed. This also applies when the receipt gives a reason preparation could not repeat,
+  such as a missing or mismatched go file, a reached repeat limit, or a runner that did not pick up.
 - The host cannot be reached: going back does not help. Check that the machine is on and online and
   that its SSH service answers.
 - Only the public address fails: going back does not help. Look at the tunnel task and Cloudflare.
@@ -70,7 +71,10 @@ Run the three health checks again.
   `302` leads to the sign-in page. If it is open, close it now, then fix its Cloudflare Access
   application: `Stop-ScheduledTask -TaskPath '\' -TaskName cairn.tunnel`. The `curl.exe` line must no
   longer print `200`. Members disconnect until you start the task again.
-- The sign-in check is off: going back does not help. Look at `sidecar.access` in `config.json`.
+- If the sign-in mode differs, check `sidecar.access` in `config.json`. In the watchdog's `stateFile`,
+  set `deploy.accessVerification` to `"local"` for an intentionally local-only host or `"on"` for
+  a host protected by Cloudflare Access. For a held record (`deploy: null`), set `accessVerification`
+  at the top level. A missing mode defaults to `on`.
 - The watchdog cannot check: going back does not help. The alert names what it could not read.
 
 Go back only when Cairn does not work on the new release.
@@ -84,9 +88,10 @@ If you updated by hand after the last update by the update tool, this page does 
 **Restoring puts back Cairn's settings, stores, tasks and release from before the update.** The corpus stays
 as it is.
 
-If Windows restarted, sign in and let automatic recovery finish. If the update stopped before
-installation began, the runner starts the old tasks. If it stopped during or after installation, the
-runner restores the saved state and checks the old release. Its receipt says what happened.
+If Windows restarted, sign in and let automatic recovery finish. The runner repeats interrupted
+preparation while time remains. If the update stopped Cairn before installation began, the runner
+starts the old tasks. If it broke off during or after installation, the runner restores the saved
+state and checks the old release. Its receipt says what happened.
 
 No update task may be `Running`. An update can wait up to 62 minutes for a review judge. Let the
 update finish before stopping the tunnel or starting the restore:
@@ -159,7 +164,19 @@ Use the same window.
 
    It prints `Gemini page is off.` If it fails, go on: going back matters more.
 
-2. Stop Cairn's tasks. Herdr and its agents keep running.
+2. Disable the minute recovery task, then wait for any running update or recovery to finish.
+   Stop Cairn's tasks only after both are idle. Herdr and its agents keep running.
+
+   ```powershell
+   if (Get-ScheduledTask -TaskPath '\' -TaskName 'Cairn-deploy-resume' -ErrorAction SilentlyContinue) {
+     Disable-ScheduledTask -TaskPath '\' -TaskName 'Cairn-deploy-resume' -ErrorAction Stop
+   }
+   if (Get-ScheduledTask -TaskPath '\' | Where-Object { $_.TaskName -in 'Cairn-deploy-runner','Cairn-deploy-resume' -and $_.State -eq 'Running' }) {
+     throw 'Wait for the update and recovery tasks to finish, then retry this step.'
+   }
+   ```
+
+   Once both tasks are idle, run the block below.
 
    ```powershell
    $list    = "$runner\private\$digest.stopped.json"

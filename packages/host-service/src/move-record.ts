@@ -136,16 +136,15 @@ const followHost = (copy: RecordCopy, decided: Entries, reference: MoveReference
 });
 
 /**
- * Writes the key of a new transfer attempt into the open entry of this move, on the host first and then on the old
- * machine, which seals only to that key. It replaces the key of an earlier attempt, which ends a pipe with that one within 5 seconds.
+ * Writes the key of a new transfer attempt into the open entry. Gateway moves give the destination the same key. It replaces the key of an earlier attempt, which ends a pipe with that one within 5 seconds.
  */
-export async function recordReceiverKey({ copies: { host, old }, reference, entry }: Pick<RoleMoveParts, "copies" | "reference" | "entry">, receiverKey: string): Promise<void> {
+export async function recordReceiverKey({ copies: { host, old, new: destination }, reference, entry }: Pick<RoleMoveParts, "copies" | "reference" | "entry">, receiverKey: string): Promise<void> {
   const entries = await ask(host, host.read);
   const own = findMove(entries, reference);
   if (own === undefined || !isSameMove(own, await entry())) throw new Error(`The host's record has no entry for ${nameOf(reference)}.`);
   if (own.outcome !== "open") throw new Error(`${nameOf(reference)} is ${own.outcome}, so it takes no key.`);
   const decided = entries.map((one) => one === own ? { ...one, receiverKey } : one);
-  for (const copy of once([host, old])) await followHost(copy, decided, reference);
+  for (const copy of once(reference.role === "gateways" ? [host, old, destination] : [host, old])) await followHost(copy, decided, reference);
 }
 
 /** The steps of one move in the order the record needs; the parts say what is moved. */

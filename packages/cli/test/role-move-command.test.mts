@@ -8,12 +8,14 @@ import { basename, dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
 import { resolveConfigFilePath, resolveFleetStatePath, resolveMachineReportsPath } from "@cairn/contract/config";
-import { nodeConfigWriteOperations } from "@cairn/contract/config-writer";
-import { HOST_MOVE_FILE_NAME, HOST_MOVE_VIEW_FILE_NAME, HOST_MOVE_YES_FILE_NAME, MOVE_ANSWER_FILE_NAME, MOVE_QUESTION_FILE_NAME, movePlanDigest, readHostMove, readMoveYes, removeHostMove, removeMoveYes, saveMoveYes, writeHostMove } from "@cairn/contract/host-move";
+import { nodeConfigWriteOperations, writeConfigFileAtomically } from "@cairn/contract/config-writer";
+import { gatewayRestartPath, readGatewayRestart, readGatewayRestartFile, type GatewayRestartState, HOST_MOVE_FILE_NAME, HOST_MOVE_VIEW_FILE_NAME, HOST_MOVE_YES_FILE_NAME, MOVE_ANSWER_FILE_NAME, MOVE_QUESTION_FILE_NAME, movePlanDigest, readHostMove, readMoveYes, removeHostMove, removeMoveYes, saveMoveYes, writeHostMove } from "@cairn/contract/host-move";
 import type { MovePlan } from "@cairn/contract/host-move-view";
 import { readGatewayMoveRefusal, readHostStanding, readRecordEntries, recordFirstHost, recordMoveOutcome, recordOpenMove, resolveHostRecordPaths, type HostRecordEntry, type MoveReference } from "@cairn/contract/host-record";
 import { endMoveByHand, openProgramRun, readProgramRun, readRoleMoveDecision, resolveProgramRunPath, ROLE_MOVE_RUN, saveProgramRun, type ProgramRun } from "@cairn/contract/program-run";
 import {
+  GATEWAY_RESTART_BUSY_EXIT, GATEWAY_RESTART_CANCEL, GATEWAY_RESTART_INSPECT, GATEWAY_RESTART_QUEUED_EXIT,
+  GATEWAY_RESTART_REGISTER, GATEWAY_RESTART_SERVICE_NAME, GATEWAY_RESTART_WORKER,
   continueRoleMove, createLaunchdServiceManager, localRecordCopy, MachineNotReached, resolveRoleMoveLockPath,
   ROLE_MOVE_RUN_COMMAND, ROLE_MOVE_SERVICE_NAME, roleMoveServiceSpec, roleMoveServiceTarget, roleMoveSteps,
   runRoleMove, tryTakeRunLock, waitForYesStep, type MoveEntry, type RoleMoveParts, type RoleMoveRequest, type RoleMoveStepRegistry,
@@ -1535,4 +1537,132 @@ void test("status treats a present but disabled or unloaded move job as absent w
     manager, steps: commandDummySteps(environment), print: () => undefined, warn: (line) => { warnings.push(line); },
   }), 1);
   assert.match(warnings.join("\n"), /no program behind it.*cairn role-move end/u);
+});
+
+void test("the gateway restart job confirms services before self-removal and end removes an interrupted job", async (context) => {
+  const { environment, root, manager, warnings, lines } = await serviceSetup(context);
+  const config = resolveConfigFilePath(environment);
+  await mkdir(dirname(config), { recursive: true, mode: 0o700 });
+  await writeFile(config, JSON.stringify({ daemon: { nodeId: "new" } }), { mode: 0o600 });
+  const opened = await recordOpenMove({ ...MOVE, at: at(60) }, environment);
+  const launchd = createLaunchdServiceManager({ platform: "darwin", userId: 501, agentsDirectory: join(root, "agents") });
+  let definitions: readonly ServiceDefinition[] | undefined;
+  let restarted = 0;
+  const sigtermEvents: string[] = [], progressLines: string[] = [];
+  let signalOnRemoval = true;
+  let beforeRegister: () => Promise<void> = () => Promise.resolve();
+  let afterBegin: () => Promise<void> = () => Promise.resolve();
+  const supervised: ServiceManager = { ...manager,
+    async register(spec) {
+      assert.deepEqual(spec.target, roleMoveServiceTarget("darwin", GATEWAY_RESTART_SERVICE_NAME));
+      assert.equal((await readGatewayRestart(environment))?.result.status, "running");
+      await beforeRegister();
+      const rendered = await launchd.render({ ...spec, program: "/opt/node/bin/node",
+        arguments: ["/opt/cairn/cli.js", ...spec.arguments.slice(1)], workingDirectory: "/opt/cairn",
+        environment: { HOME: "/opt/cairn" }, logPath: "/opt/cairn/logs/restart.log", logNode: "/opt/node/bin/node",
+      });
+      assert.equal(rendered.status, "rendered");
+      definitions = rendered.definitions;
+      return manager.register(spec);
+    },
+    inspect: target => Promise.resolve(target.kind === "launchd" && target.label === GATEWAY_RESTART_SERVICE_NAME && definitions !== undefined
+      ? { status: "present", name: target.label, definitions, loaded: true, running: false } : { status: "absent", name: "absent" }),
+    async removeSelf(target) {
+      assert.equal((await readGatewayRestart(environment))?.result.status, "done");
+      if (signalOnRemoval) {
+        process.emit("SIGTERM", "SIGTERM");
+        signalOnRemoval = false;
+      }
+      return supervised.remove(target, definitions);
+    },
+    remove(target, expected) {
+      assert.deepEqual(target, roleMoveServiceTarget("darwin", GATEWAY_RESTART_SERVICE_NAME));
+      assert.deepEqual(expected, definitions);
+      definitions = undefined;
+      return manager.remove(target, expected);
+    },
+  };
+  const command = (...args: string[]) => runRoleMoveCommand(args, { environment, platform: "darwin", manager: supervised,
+    cliPath: join(root, "cli.js"), print: line => { lines.push(line); }, warn: line => { warnings.push(line); },
+    progress: { write: line => { progressLines.push(line); }, isTerminal: false },
+    emitTelemetry: (_command, _started, code) => {
+      if (args[0] === GATEWAY_RESTART_WORKER) sigtermEvents.push(`telemetry:${String(code)}`);
+      return Promise.resolve();
+    },
+    exit: code => { sigtermEvents.push(`exit:${String(code)}`); },
+    restartGateways: async () => { restarted++; await afterBegin(); return { status: "running", services: ["connector"] }; },
+  });
+  const attemptFor = (attempt: number, phase: "open" | "went-back" = "open"): GatewayRestartState["attempt"] => ({
+    connector: "7c812a83-3f63-4a7a-8345-1b91fe430e67", expiresAt: Date.parse("2099-01-01T00:00:00Z"),
+    request: { step: "restart", phase, attempt, number: opened.number, runStartedAt: opened.at, recordAt: opened.at, old: "old", destination: "new" },
+  });
+  const encode = (attempt: GatewayRestartState["attempt"]) => Buffer.from(JSON.stringify(attempt)).toString("base64url");
+  const payload = (attempt: number, phase?: "open" | "went-back") => encode(attemptFor(attempt, phase));
+  assert.equal(await command(GATEWAY_RESTART_REGISTER, payload(1)), 0, warnings.join("\n"));
+  assert.equal(restarted, 0);
+  assert.equal(await command(GATEWAY_RESTART_WORKER, payload(1)), 0, warnings.join("\n"));
+  assert.equal(restarted, 1);
+  assert.deepEqual(sigtermEvents, ["telemetry:0", "exit:0"]);
+  assert.equal(definitions, undefined);
+  for (const [number, scenario] of [[2, "expired without a job"], [3, "register throws"], [4, "cancel queued"], [5, "cancel begun"]] as const) {
+    const attempt = scenario === "expired without a job" ? { ...attemptFor(number), expiresAt: 1 } : attemptFor(number);
+    const encoded = encode(attempt);
+    if (scenario === "expired without a job") {
+      const state: GatewayRestartState = { version: 1, attempt, result: { status: "running" } };
+      await writeConfigFileAtomically(gatewayRestartPath(environment), JSON.stringify(state), { replaceExisting: true, flushFolder: true });
+      assert.equal(await command(GATEWAY_RESTART_INSPECT, encoded), 0, scenario);
+    } else if (scenario === "register throws") {
+      beforeRegister = () => Promise.reject(new Error("Scheduler refused the job."));
+      assert.equal(await command(GATEWAY_RESTART_REGISTER, encoded), 1, scenario);
+      assert.equal(warnings.at(-1), "Scheduler refused the job.");
+      assert.deepEqual(progressLines, [], "restart diagnostics must start with the error");
+      beforeRegister = () => Promise.resolve();
+    } else {
+      assert.equal(await command(GATEWAY_RESTART_REGISTER, encoded), 0, warnings.join("\n"));
+      assert.equal(await command(GATEWAY_RESTART_INSPECT, encoded), GATEWAY_RESTART_QUEUED_EXIT, scenario);
+      if (scenario === "cancel begun") {
+        const begun = Promise.withResolvers<void>();
+        const finish = Promise.withResolvers<void>();
+        afterBegin = () => { begun.resolve(); return finish.promise; };
+        const running = command(GATEWAY_RESTART_WORKER, encoded);
+        try {
+          await Promise.race([begun.promise, running.then(exit => assert.fail(`Worker exited ${String(exit)} before beginning.`))]);
+          assert.equal(await command(GATEWAY_RESTART_CANCEL, encoded), GATEWAY_RESTART_BUSY_EXIT);
+          assert.equal((await readGatewayRestart(environment))?.result.status, "running");
+        } finally { finish.resolve(); await running; }
+        assert.equal((await readGatewayRestart(environment))?.result.status, "done");
+        continue;
+      }
+      assert.equal(await command(GATEWAY_RESTART_CANCEL, encoded), 0, scenario);
+      assert.equal(await command(GATEWAY_RESTART_WORKER, encoded), 1, scenario);
+    }
+    assert.equal((await readGatewayRestart(environment))?.result.status, "failed", scenario);
+    assert.equal(definitions, undefined, scenario);
+  }
+  await recordMoveOutcome(opened, "went-back", environment);
+  const registering = Promise.withResolvers<void>();
+  const publish = Promise.withResolvers<void>();
+  beforeRegister = () => { registering.resolve(); return publish.promise; };
+  const registration = command(GATEWAY_RESTART_REGISTER, payload(6, "went-back"));
+  try {
+    await Promise.race([registering.promise, registration.then(exit => assert.fail(`Register exited ${String(exit)} before reaching the scheduler.`))]);
+    assert.equal(await command("end"), 1, "end must refuse before registration finishes");
+  } finally { publish.resolve(); await registration; }
+  assert.equal(await command("end"), 0, warnings.join("\n"));
+  assert.equal(definitions, undefined);
+  assert.equal(restarted, 2);
+  assert.deepEqual(await readGatewayRestartFile(environment), { version: 1, endedThrough: opened.number });
+  for (const receipt of ["missing", "damaged"]) {
+    if (receipt === "missing") await rm(gatewayRestartPath(environment));
+    else await writeFile(gatewayRestartPath(environment), "{");
+    assert.equal(await command("end"), 0, receipt);
+    assert.equal(lines.at(-1), "No move is running.", receipt);
+    assert.equal(await command(GATEWAY_RESTART_REGISTER, payload(7, "went-back")), 1);
+  }
+  assert.equal(definitions, undefined);
+  const newer = await recordOpenMove({ ...MOVE, number: opened.number + 1 }, environment);
+  beforeRegister = () => Promise.resolve();
+  const nextAttempt = attemptFor(1);
+  assert.equal(await command(GATEWAY_RESTART_REGISTER, encode({ ...nextAttempt,
+    request: { ...nextAttempt.request, number: newer.number, recordAt: newer.at, runStartedAt: newer.at } })), 0, warnings.join("\n"));
 });

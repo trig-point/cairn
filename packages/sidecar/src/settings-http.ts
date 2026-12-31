@@ -36,10 +36,10 @@ export function bearerMatches(header: string | undefined, token: string): boolea
   return timingSafeEqual(digest(header), digest(`Bearer ${token}`));
 }
 
-export async function readSettingsJson(request: IncomingMessage, maxBytes = 4096, oversized?: symbol): Promise<unknown> {
+export async function readSettingsJson(request: IncomingMessage, maxBytes = 4096, oversized?: symbol, timeoutMs = 7000): Promise<unknown> {
   if (Number(request.headers["content-length"]) > maxBytes) return oversized;
   if (request.headers["content-type"]?.split(";", 1)[0]?.trim().toLowerCase() !== "application/json") return undefined;
-  const deadline = AbortSignal.timeout(7000);
+  const deadline = AbortSignal.timeout(timeoutMs);
   const stopReading = () => request.destroy();
   deadline.addEventListener("abort", stopReading, { once: true });
   const chunks: Buffer[] = [];

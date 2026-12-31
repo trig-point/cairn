@@ -73,6 +73,10 @@ void test("built rehearsal migrates online copies with live home and host servic
   invalid.exec("INSERT INTO machine (node_id, mode, last_seen_ms, generation) VALUES ('fixture', 'invalid', 0, 0)");
   invalid.close();
   stores.push({ entry: { name: "turn-completions" }, live: checkpoint, saved: "turn-completions" });
+  const lanes = join(liveHome, "lane-attempts"), oldLanes = new DatabaseSync(lanes);
+  oldLanes.exec("CREATE TABLE lane_attempts (request_id TEXT PRIMARY KEY, state TEXT NOT NULL) STRICT");
+  oldLanes.close();
+  stores.push({ entry: { name: "lane-attempts" }, live: lanes, saved: "lane-attempts" });
   const before = stores.map(({ live }) => readFileSync(live));
   await rehearseRelease({ go: { target: { sha } }, paths: { owned, profile: liveHome }, left: () => RUN_DEADLINE_MS }, { configPath: sentinel }, release, {
     stores: () => Promise.resolve(stores), freeBytes: () => Number.MAX_SAFE_INTEGER,
@@ -84,11 +88,13 @@ void test("built rehearsal migrates online copies with live home and host servic
       await probeRehearsal(release, scratch, expected, milliseconds);
       const tracked = new DatabaseSync(join(scratch, "stores", "tracked-work"), { readOnly: true });
       const asks = new DatabaseSync(join(scratch, "stores", "operator-asks"), { readOnly: true });
+      const rehearsedLanes = new DatabaseSync(join(scratch, "stores", "lane-attempts"), { readOnly: true });
       try {
         assert.ok(Number(tracked.prepare("PRAGMA user_version").get()?.user_version) > 0);
         assert.equal(tracked.prepare("SELECT name FROM fixture").get()?.name, "wal row");
         assert.deepEqual(asks.prepare("SELECT id FROM asks").all(), []);
-      } finally { tracked.close(); asks.close(); }
+        assert.deepEqual(rehearsedLanes.prepare("SELECT id FROM seen_agents").all(), []);
+      } finally { tracked.close(); asks.close(); rehearsedLanes.close(); }
     },
   });
   assert.deepEqual(readdirSync(owned), []);

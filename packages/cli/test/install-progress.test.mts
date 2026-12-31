@@ -53,6 +53,24 @@ void test("a redirected install gets its timing lines and a terminal gets none",
   assert.deepEqual(written, ["[timing] one\n"]);
 });
 
+void test("a redirected wait reports elapsed time while the operation is pending", async () => {
+  const output: string[] = [];
+  const operation = Promise.withResolvers<string>();
+  let now = 0;
+  let heartbeat: (() => void) | undefined;
+  const clock = { now: () => now, schedule: (callback: () => void) => { heartbeat = callback; return () => { heartbeat = undefined; }; } };
+  const running = installWait({ progress: { isTerminal: false, write: text => { output.push(text); } }, elapsed: true, heartbeat: true },
+    "reading review model settings", clock, () => operation.promise);
+  assert.deepEqual(output, ["cairn: reading review model settings (0s)\n"]);
+  now = 2_000;
+  assert.ok(heartbeat);
+  heartbeat();
+  assert.deepEqual(output, ["cairn: reading review model settings (0s)\n", "cairn: reading review model settings (2s)\n"]);
+  operation.resolve("done");
+  assert.equal(await running, "done");
+  assert.equal(heartbeat, undefined);
+});
+
 void test("broken progress clocks and output preserve the operation result and error", async () => {
   for (const isTerminal of [true, false]) for (const fault of ["now", "schedule", "cancel", "write", "phase"] as const) {
     const failure = new Error(fault);

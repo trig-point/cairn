@@ -13,7 +13,7 @@ import { namesOfReviews, type RepositoryNames } from "./repository-names.ts";
 import { deliveryReader, LINK_SWEEP_MS, PULL_REQUEST_REF, railOrder } from "./tracked-work-page.ts";
 import { confirmedPrStatus, ticketPrReads } from "./tracked-work-pr-status.ts";
 import { descriptionWaitOf, openBlockers, outsideBlockerSnapshots } from "./tracked-work-readiness.ts";
-import { NOT_STARTED, countedFor, newestReads, planNaming, ticketNaming, type HasTeam } from "./tracked-work-plan-reading.ts";
+import { NOT_STARTED, countedFor, newestReads, planDoubt, planNaming, ticketNaming, type HasTeam, type PlanDoubt } from "./tracked-work-plan-reading.ts";
 import { boardOf, laneDoubt, lanesOn, laneNames, machinesOff, pullRequestsOf, readinessOf } from "./tracked-work-ready-waits.ts";
 import { isCurrentRead, isOpen, keelLinkUnreadable, newestConfirmed, refKey, type ItemEvidence } from "./tracked-work-state.ts";
 import { blockerStateReader } from "./tracked-work-status.ts";
@@ -243,17 +243,13 @@ export function loadBoardFacts(item: TrackedItem, sources: BoardSources): BoardF
   }
 
   function plansOf({ ref, issueRef, keys, found }: Ticket): BoardInput["plan"] {
-    // A plan's failed read puts only the tickets it names, or may name, in doubt.
-    if (plan.doubt !== null && (plan.names === null || plan.names(issueRef))) return { doubt: plan.doubt };
     const holding = [plan, ...otherPlans].filter(({ doubt, tasks }) => doubt === null && tasks.has(ref));
-    // An unread plan hides a hold when it named the ticket before; one that was never read may name a ticket without a plan.
-    const hidden = otherPlans.find(({ doubt, names }) => doubt !== null && (names === null ? holding.length === 0 : names(issueRef)));
-    if (hidden !== undefined) return { doubt: hidden.doubt! };
-    // A name nobody can resolve may be this ticket's, and no plan that was read holds it.
-    // A plan decides nothing about work that began, so only a ticket nobody started waits for the unknown name.
     const category = found?.member.category ?? keys.flatMap((name) => categories.get(name) ?? [])[0];
     const isNotBegun = category === undefined || NOT_STARTED.has(category) || category === "triage";
-    if (isNotBegun && (naming.isDoubled(issueRef) || holding.length === 0 && naming.mayBeNamed)) return { doubt: "ticket-not-read" };
+    const of = ({ doubt, names }: PlanRead): PlanDoubt => doubt === null ? { kind: "clear" } : { kind: "unread", reason: doubt,
+      names: names === null ? "unknown" : names(issueRef) ? "named" : "not-named" };
+    const doubt = planDoubt(of(plan), otherPlans.map(of), holding.length > 0, isNotBegun, naming.isDoubled(issueRef), naming.mayBeNamed);
+    if (doubt !== null) return { doubt };
     const [readAt = plan.readAt] = holding.map((read) => read.readAt).sort();
     return { value: holding.length === 0 && plan.none ? null : holding.map(({ tasks }) => tasks.get(ref)!), readAt };
   }

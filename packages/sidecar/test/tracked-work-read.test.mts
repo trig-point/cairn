@@ -1027,7 +1027,7 @@ void test("the page and its summary name the connections whose webhook Linear tu
   assert.deepEqual([lists(["work", "personal"]), lists([])], [[["personal", "work"], ["personal", "work"]], ["left out", "left out"]]);
 });
 
-void test("CAI-5641: a completed ticket with a live lane enters the summary's members and still appears in the completed slice", (t) => {
+void test("a completed ticket with a live lane stays in the completed slice without an assignment", (t) => {
   const { register, call, store } = harness(t, { ...SEEDED, fleet: () => ({ roster: [agent({ id: "closer", ticket: "CAI-2" })], stamping: new Set(["m5"]), notReporting: new Map() }) });
   const registered = register(registration());
   assert.ok(registered.type === "tracked-work.registered");
@@ -1035,7 +1035,7 @@ void test("CAI-5641: a completed ticket with a live lane enters the summary's me
   seed(store, [done("CAI-2"), done("CAI-3")], new Map([["CAI-2", ["trig-point/cairn#2"]], ["CAI-3", ["trig-point/cairn#3"]]]));
   const summary = summaryOf(call("tracked-work.summary.get", JSON.stringify({ directors: { scope: "all" }, project: registered.itemId })));
   const detail = summary.selection.kind === "project" ? summary.selection.detail : assert.fail();
-  assert.deepEqual([detail.members?.map(({ identifier }) => identifier), detail.assignments.map(({ lane }) => lane.agentId)], [["CAI-2"], ["closer"]]);
+  assert.deepEqual([detail.members?.map(({ identifier }) => identifier), detail.assignments.map(({ lane }) => lane.agentId)], [[], []]);
   const slice = sliceOf(call("tracked-work.slice.get", JSON.stringify({ directors: { scope: "all" }, project: registered.itemId, list: "completed", revision: detail.completed!.list.revision })));
   assert.ok(slice.kind === "completed");
   assert.deepEqual(slice.rows.map(({ identifier }) => identifier), ["CAI-2", "CAI-3"]);
@@ -1098,10 +1098,10 @@ void test("CAI-5714: an open ask reads Needs you on its ticket in every project,
     };
   };
   // Test contract corrected because: a project with a lane at work has begun, so the second project no longer reads Not started.
-  const questionOnly = { needYou: ["in-progress 1", "in-progress 0"], rows: ["CAI-1 working", "CAI-2 needs-you", "CAI-3 working"], asks: [] };
+  const questionOnly = { needYou: ["in-progress 1", "in-progress 0"], rows: ["CAI-1 working", "CAI-2 needs-you"], asks: [] };
   const cases: readonly [string, () => void, object, object][] = [
     ["oldest ask first, unknown key dropped, a closed ticket counted but not overridden, the same issue counted on both projects", () => undefined, operator,
-      { needYou: ["in-progress 3", "in-progress 1"], rows: ["CAI-1 needs-you", "CAI-2 needs-you", "CAI-3 working"], asks: ["d CAI-1", "a CAI-3", "b CAI-1"], asksSetUp: true }],
+      { needYou: ["in-progress 3", "in-progress 1"], rows: ["CAI-1 needs-you", "CAI-2 needs-you"], asks: ["d CAI-1", "a CAI-3", "b CAI-1"], asksSetUp: true }],
     ["signed-in automation never reads asks; the question lane still needs you", () => undefined, automation, { ...questionOnly, asksSetUp: false }],
     ["answered or withdrawn: an empty list sets Asks up and restores the lane's state", () => { asks = () => []; }, operator, { ...questionOnly, asksSetUp: true }],
     ["no ask store leaves Asks not set up", () => { asks = () => undefined; }, operator, { ...questionOnly, asksSetUp: false }],
