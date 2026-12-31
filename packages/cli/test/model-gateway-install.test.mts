@@ -16,6 +16,7 @@ import { WindowsPasteCancelled } from "../src/setup-handoffs.ts";
 import { runModelGatewayLoginCommand } from "../src/commands.ts";
 import { createDashboardBrowser, type DashboardBrowser } from "../src/dashboard-browser.ts";
 import { previewGateway, removeGateway } from "../src/uninstall-gateway.ts";
+import { saveGatewayMoveState } from "../src/gateway-move-state.ts";
 import { runModelGatewayStopCommand, stopRun, type GatewayStopContext } from "../src/model-gateway-stop.ts";
 import { releaseGateways, removeHeldGateways, stopGatewaysForMove, type HeldGateway } from "../src/model-gateway-move-stop.ts";
 import { runModelGatewayUpdateCommand, type GatewayUpdateContext } from "../src/model-gateway-update.ts";
@@ -2796,12 +2797,12 @@ void test("Gemini setup and repair finish while the optional Muse image pull is 
   for (const result of ["exit", "throw", "stalled", "pulled"] as const) {
     const pulled = Promise.withResolvers<DockerCommandResult>();
     const warning = Promise.withResolvers<string>();
-    let budget: AbortSignal | undefined;
+    const pullBegan = Promise.withResolvers<AbortSignal | undefined>();
     let installed = false;
     const docker: ModelGatewayDockerAdapter = { ...adapter, run: (args, mode, signal) => {
       if (args.at(-1) !== CLIPROXY_MUSE_IMAGE) return adapter.run(args, mode, signal);
       if (args[0] === "image") return Promise.resolve(installed ? { exitCode: 0, stdout: imageId } : { exitCode: 1, stdout: "" });
-      budget = signal;
+      pullBegan.resolve(signal);
       return pulled.promise;
     } };
     const problem = await installModelGatewayProduction({ adapter: docker, record, platform: "darwin", stateDirectory: geminiStateDirectory,
@@ -2809,7 +2810,8 @@ void test("Gemini setup and repair finish while the optional Muse image pull is 
       receipt: receiptSite(environment, "darwin", "model-gateway"),
       print: line => { if (line.startsWith("Muse usage helper")) warning.resolve(line); } });
     assert.equal(problem, undefined);
-    assert.ok(budget, "install should start a bounded helper pull");
+    const budget = await pullBegan.promise;
+    assert.ok(budget, "the optional helper pull must be bounded");
     const drained = finishMuseImageStages(result === "stalled" ? 0 : undefined);
     if (result === "pulled") {
       installed = true;
@@ -6359,6 +6361,18 @@ void test("gateway stop during a move leaves a server that is still closing unna
   assert.deepEqual(gateway.output.filter((output) => output.startsWith("Left stopped") && upNow(gateway).some((name) => output.includes(name))), []);
 });
 
+void test("gateway stop honors a saved signal even while the closing port answers", async (t) => {
+  const gateway = await stoppable(t);
+  const { environment } = gateway.context;
+  const entry = await recordOpenMove(HELD_MOVE, environment);
+  await saveGatewayMoveState({ environment, move: { role: "gateways", number: entry.number, recordAt: entry.at, dockerHost: null },
+    operations: nodeConfigWriteOperations }, { held: [{ id: gateway.codex.containerId, name: gateway.codex.name,
+    restart: "always", volume: gateway.codex.volume, created: true, stopping: "first" }] });
+  assert.equal(await runModelGatewayStopCommand(["stop", "--yes"], gateway.context), 1);
+  assert.deepEqual(gatewayStops(gateway), [["teamclaude", "cliproxyapi"]]);
+  assert.equal(gateway.codex.running, true);
+});
+
 void test("gateway stop during a move does not name a server as stopped that was started during the stop", async (t) => {
   const gateway = await stoppable(t);
   await recordOpenMove(HELD_MOVE, gateway.context.environment);
@@ -6764,7 +6778,7 @@ void test("a move stop sends no signal to a gateway that does not answer on its 
   assert.equal(gatewayStops(gateway).some((stop) => stop.includes(claude.containerId)), false);
 });
 
-void test("a gateway started again after a move stop found it down is judged and released as running", async (t) => {
+void test("rollback leaves a gateway down if it was down before the move and ran again during the stop", async (t) => {
   const gateway = await moveGateway(t);
   const { adapter, codex, run } = gateway;
   Object.assign(codex, { running: false, exitCode: 1 });
@@ -6774,7 +6788,7 @@ void test("a gateway started again after a move stop found it down is judged and
   const again = await stopGatewaysForMove(run(), unsaved, first.held);
   assert.deepEqual(again.problems, ["codex-lb-moving did not close cleanly (exit code 137)."]);
   assert.deepEqual(await releaseGateways(run(), first.held), []);
-  assert.deepEqual(containerStates(gateway), BEFORE_MOVE);
+  assert.deepEqual(containerStates(gateway), ["cliproxyapi always up", "codex-lb always down", "teamclaude always up"]);
 });
 
 void test("a move stop is not clean when WSL cannot save its files", async (t) => {

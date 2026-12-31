@@ -15,7 +15,7 @@ import { gatewayClientPorts } from "../src/fleet-model-gateway.ts";
 import type { InstallRecord } from "../src/install-shared-types.ts";
 import { recordedGateway, removeGateway } from "../src/uninstall-gateway.ts";
 import { prepareHostFixture } from "./host-install-fixture.mts";
-import { applyGatewayRoleFiles, forgetGatewayRoleChange, planGatewayRoleChange, undoGatewayRoleFiles, type GatewayRolePlan, type GatewayRoleRequest, type NewGatewayMachine } from "../src/gateway-role-files.ts";
+import { applyGatewayRoleFiles, forgetGatewayRoleChange, planGatewayRoleChange, RoleRefusal, undoGatewayRoleFiles, type GatewayRolePlan, type GatewayRoleRequest, type NewGatewayMachine } from "../src/gateway-role-files.ts";
 import { fleetModeRecordPath } from "@cairn/sidecar/registry-install";
 import { resolveMemberContext } from "../src/install-member.ts";
 import { planMemberServices } from "../src/member-install-services.ts";
@@ -225,7 +225,7 @@ void test("role file edits wait for a durable backup and retries use its move id
   const after = await bytes(plan);
   const later = { ...plan.move, recordAt: "2026-12-31T10:01:00.000Z" };
   assert.equal((await applyGatewayRoleFiles({ ...plan, move: later }, "darwin", fixture.context.environment)).status, "refused");
-  await assert.rejects(undoGatewayRoleFiles(request.environment, later, "darwin"), /undo first/u);
+  await assert.rejects(undoGatewayRoleFiles(request.environment, later, "darwin"), RoleRefusal);
   await assert.rejects(undoGatewayRoleFiles(request.environment, plan.move, "darwin", operations), /may not survive/u);
   assert.deepEqual(await bytes(plan), after);
   const deletionFlush = { ...nodeConfigWriteOperations, flushFolder: (folder: string) => {

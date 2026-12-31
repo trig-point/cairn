@@ -10,16 +10,16 @@ import { createWindowsConfigWriteOperations, securePrivateDirectory } from "@cai
 import { removeThrowaway, type GatewayMoveRefusal } from "./gateway-move-cleanup.ts";
 import { gatewayMoveFiles, museLimitsPath, type GatewayMoveValues } from "./gateway-move-items.ts";
 import { sha256, type PackedManifest } from "./gateway-move-pack.ts";
-import { gatewayMoveOwnership, planContainers } from "./gateway-move-plan.ts";
+import { gatewayMoveOwnership, moveLabel, planContainers, removeOwnedContainer } from "./gateway-move-plan.ts";
 import type { GatewayMoveSource } from "./gateway-move-source.ts";
 import { FRAME, frameReader, PackProblem, parseFrame } from "./gateway-move-stream.ts";
 import { checkStores, helperArguments, helperOutput, listVolume, readCodexImage, withStays } from "./gateway-move-volume.ts";
 import type { ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
 
 /** What an unpack is about to make. The caller saves it, so that it can be taken away after a kill too. */
-type MadeFile = Readonly<{ path: string; sha256: string; previous?: string; previousMoveSha256?: string }>;
+type MadeFile = Readonly<{ path: string; sha256: string; previous?: string | undefined; previousMoveSha256?: string | undefined }>;
 export type UnpackedGateway = Readonly<{
-  volumes: readonly Readonly<{ name: string; containerId: string }>[];
+  volumes: readonly Readonly<{ name: string; containerId: string; helper?: string | undefined }>[];
   /** With what each will hold, so that only that is ever removed. */
   files: readonly MadeFile[];
 }>;
@@ -42,12 +42,12 @@ export type UnpackGatewayInputs = Readonly<{
   progress?: (step: string) => void;
 }>;
 
-type Target = Readonly<{ kind: "claude" | "codex" | "gemini"; image: string; volume: string; containerId: string; create: readonly string[] }>;
+type Target = Readonly<{ kind: "claude" | "codex" | "gemini"; image: string; volume: string; containerId: string; helper: string; create: readonly string[] }>;
 
 function targets({ source, images }: UnpackGatewayInputs): readonly Target[] {
   const planned = planContainers(source, images);
   return source.containers.map((container, index) => ({
-    kind: container.kind, volume: container.plan.volume, containerId: container.id, create: planned[index]!.volumeArguments,
+    kind: container.kind, volume: container.plan.volume, containerId: container.id, helper: `cairn-move-load-${randomUUID()}`, create: planned[index]!.volumeArguments,
     image: "pull" in container.transfer ? container.transfer.pull : images.get(container.imageId) ?? container.imageId,
   }));
 }
@@ -87,17 +87,27 @@ async function clearTargets(inputs: UnpackGatewayInputs, volumes: readonly Targe
     if (!leftovers.files.some((left) => left.path === path && left.sha256 === sum)) throw new PackProblem(`${path} is already there. Nothing was unpacked.`);
     oldFiles.push(path);
   }
+  await clearHelpers(adapter, leftovers);
   for (const path of oldFiles) await rm(path);
   for (const volume of oldVolumes) {
     if ((await adapter.run(["volume", "rm", volume], "capture")).exitCode !== 0) throw new PackProblem(`Volume ${volume} could not be removed.`);
   }
 }
 
+async function clearHelpers(adapter: ModelGatewayDockerAdapter, leftovers: UnpackedGateway): Promise<void> {
+  const stays: GatewayMoveRefusal[] = [];
+  for (const { helper, containerId } of leftovers.volumes) {
+    if (helper !== undefined) await removeOwnedContainer(adapter, helper, containerId, stays, true);
+  }
+  if (stays.length > 0) throw withStays("Could not clear the last unpack.", stays);
+}
+
 /** Removes what an unpack made: a volume only with this move's label, a file only while it holds what was written. Answers with what stays. */
 export async function removeUnpacked(adapter: ModelGatewayDockerAdapter, made: UnpackedGateway): Promise<readonly GatewayMoveRefusal[]> {
   const refusals: GatewayMoveRefusal[] = [];
   const refuse = (message: string) => { refusals.push({ code: "cleanup-failed", message }); };
-  for (const { name, containerId } of made.volumes) {
+  for (const { name, containerId, helper } of made.volumes) {
+    if (helper !== undefined) await removeOwnedContainer(adapter, helper, containerId, refusals, true);
     const owner = await gatewayMoveOwnership(adapter, "volume", name, containerId);
     // An unread volume may well be ours, so it is named as one that stays.
     if (owner === "unread") refuse(`Could not read volume ${name}.`);
@@ -135,14 +145,12 @@ async function readItem(read: ReadFrame, signal: AbortSignal, expected: string, 
   }
 }
 
-async function unpackVolume(inputs: UnpackGatewayInputs, read: ReadFrame, { kind, image, volume, create }: Target, stays: GatewayMoveRefusal[]): Promise<void> {
+async function unpackVolume(inputs: UnpackGatewayInputs, read: ReadFrame, { kind, image, volume, create, helper, containerId }: Target, stays: GatewayMoveRefusal[]): Promise<void> {
   const { adapter, signal } = inputs;
   if ((await adapter.run(create, "capture", signal)).exitCode !== 0) throw new PackProblem(`Volume ${volume} could not be made.`);
   const input = new PassThrough();
-  // Named, because a stop ends the Docker client and can leave the container holding the volume.
-  const helper = `cairn-move-load-${randomUUID()}`;
   const [verb, ...options] = helperArguments(image, volume, "tar", false, true);
-  const loading = adapter.stream!([verb!, "--name", helper, ...options, "-C", "/v", "--numeric-owner", "-xpf", "-"], input, signal)
+  const loading = adapter.stream!([verb!, "--name", helper, "--label", moveLabel(containerId), ...options, "-C", "/v", "--numeric-owner", "-xpf", "-"], input, signal)
     .then(async ({ output, result }) => { output.resume(); return await result; });
   let end: Awaited<ReturnType<typeof readItem>>;
   const failures: string[] = [];
@@ -159,7 +167,6 @@ async function unpackVolume(inputs: UnpackGatewayInputs, read: ReadFrame, { kind
     // The program holds the volume until it ends, so it ends before anything is refused or removed.
     input.end();
     exitCode = await loading.then((result) => result.exitCode, (error: Error) => { failures.push(error.name); return undefined; });
-    if (exitCode !== 0) await removeThrowaway(adapter, ["rm", "--force", helper], `container ${helper}`, stays);
   }
   if (exitCode !== 0 || end.received !== end.sha256) throw damaged(`Volume ${volume}`);
   // busybox tar leaves a link with root as its owner.
@@ -251,7 +258,7 @@ export async function unpackGateway(inputs: UnpackGatewayInputs): Promise<Readon
     // Every place, also of a file the stream does not bring: the new gateway would use one that stayed.
     await clearTargets(inputs, volumes, [...places.values()]);
     const earlierCooldown = inputs.leftovers?.files.find(file => file.path === cooldownPath);
-    let made: UnpackedGateway = { volumes: volumes.map(({ volume, containerId }) => ({ name: volume, containerId })),
+    let made: UnpackedGateway = { volumes: volumes.map(({ volume, containerId, helper }) => ({ name: volume, containerId, helper })),
       files: [...files.map(({ path, sha256: sum }) => ({ path, sha256: sum })), ...(earlierCooldown === undefined ? [] : [earlierCooldown])] };
     async function* restoredFiles(): AsyncGenerator<UnpackFile> {
       yield* files;

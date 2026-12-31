@@ -5,6 +5,7 @@ import { readGatewayMoveRefusal, readGatewayStanding, readGatewayUnreadable } fr
 import { admissionClock, type AdmissionClock } from "./admission-probe.ts";
 import { emitCommandRun } from "./command-telemetry.ts";
 import { installWait, type InstallProgress } from "./install-progress.ts";
+import { readGatewayStopMarkers } from "./gateway-move-state.ts";
 import { configuredGatewayDockerEndpoint } from "./gateway-docker-endpoint.ts";
 import { confirmLogin, createModelGatewayDockerAdapter, dockerAvailable, teamClaudeCaPath, TEAMCLAUDE_HEALTH_TIMEOUT_MILLISECONDS, terminalLoginPrompt } from "./model-gateway-install.ts";
 import { GATEWAY_MOVE_OPEN, openGatewayMove, type ModelGatewayContainerRecord, type ModelGatewayInstallRecord } from "./model-gateway-record.ts";
@@ -222,7 +223,7 @@ async function stop(run: StopRun, agreed: boolean): Promise<number> {
     if (up.length === 0) return finish(run, [], servers, { ended: [], closing: [] });
     if (!await staysDown(run.context)) print(`If this is interrupted, run: ${START}`);
     run.failed.line = STOP_UNKNOWN;
-    const stopped = await stopAll(run, up);
+    const stopped = await stopAll(run, up, await closingFromMove(run, up));
     if (looping.length > 0) print(`Kept restarting, not checked: ${names(looping)}.`);
     return finish(run, ran, servers, stopped);
   });
@@ -234,20 +235,35 @@ async function consent({ print, stdinIsTerminal, loginPrompt }: GatewayStopConte
   if (!await confirmLogin(`Stop ${names(up)}? [y/N] `, loginPrompt ?? terminalLoginPrompt, undefined, false)) throw new NotAgreed("Not confirmed.");
 }
 
+async function closingFromMove(run: StopRun, servers: readonly Server[]): Promise<ReadonlySet<string>> {
+  const marks = await readGatewayStopMarkers(run.context.environment, ownAddress(run.context.adapter) ?? null);
+  const closing = await Promise.all(servers.map(async ({ state: { id } }) => marks.has(id) && marks.get(id) === (await readContainerRun(run, id)).startedAt ? [id] : []));
+  return new Set(closing.flat());
+}
+
+export async function readContainerRun(run: StopRun, id: string): Promise<Readonly<{ retries: string; startedAt: string }>> {
+  const read = await docker(run.adapter, ["container", "inspect", "--format", "{{.HostConfig.RestartPolicy.MaximumRetryCount}}|{{.State.StartedAt}}", id], "Docker could not be read.");
+  const [retries, startedAt] = read.stdout.trim().split("|");
+  if (!retries || !startedAt) throw new MoveProblem("Docker could not be read.");
+  return { retries, startedAt };
+}
+
 type Stopped = Readonly<{ ended: readonly StoppedServer[]; closing: readonly Server[] }>;
 
 /** One stop for all of them. Never a second in one run: another SIGTERM can end TeamClaude at once, with code 0. codex-lb goes on closing. */
-export async function stopAll(run: StopRun, up: readonly Server[]): Promise<Stopped> {
+export async function stopAll(run: StopRun, up: readonly Server[], signalled?: ReadonlySet<string>): Promise<Stopped> {
   const limit = Math.max(...up.map((server) => MODEL_GATEWAY_STOP_SECONDS[server.kind])) * 1000;
   return installWait(run, `closing ${names(up)}`, run.clock, async () => {
     const deadline = run.clock.now() + limit;
     // With no time limit Docker never kills a server, and it finishes the stop after its client is gone.
-    const confirmed = (await docker(limited(run.context.adapter, run.clock, limit), ["container", "stop", "--time", "-1", ...up.map((server) => server.state.id)], undefined)).exitCode === 0;
+    const pending = up.map(({ state }) => state.id).filter(id => !signalled?.has(id));
+    const confirmed = pending.length > 0 && (await docker(limited(run.context.adapter, run.clock, limit),
+      ["container", "stop", "--time", "-1", ...pending], undefined)).exitCode === 0;
     while (true) {
       const read = await Promise.all(up.map(async (server) => ({ server, state: await readState(run.adapter, server.state.id, true) })));
       if (run.clock.now() >= deadline || read.every(({ state }) => typeof state === "object" && !isUp(state))) {
         const now = read.map(({ server, state }) => ({ server, state: typeof state === "object" ? state : undefined }));
-        const closing = now.filter(({ state }) => state === undefined ? !confirmed : isUp(state));
+        const closing = now.filter(({ state, server }) => state === undefined ? !confirmed || signalled?.has(server.state.id) : isUp(state));
         return { ended: now.filter((entry) => !closing.includes(entry)), closing: closing.map(({ server }) => server) };
       }
       await run.clock.wait(POLL_MILLISECONDS, new AbortController().signal);
@@ -376,8 +392,8 @@ async function start(run: StopRun): Promise<number> {
 export const answers = (run: StopRun, server: Server) => (run.context.probe ?? answersOnPort)(server.kind, server.port, PORT_CHECK_MILLISECONDS);
 
 /** The servers that ended meanwhile: a stop whose window was closed can still be ending one that Docker calls running. */
-export async function waitForClosing(run: StopRun, up: readonly Server[]): Promise<readonly Server[]> {
-  const answering = await installWait(run, "checking the ports", run.clock, () => Promise.all(up.map((server) => answers(run, server))));
+export async function waitForClosing(run: StopRun, up: readonly Server[], signalled?: ReadonlySet<string>): Promise<readonly Server[]> {
+  const answering = await installWait(run, "checking the ports", run.clock, () => Promise.all(up.map(async (server) => !signalled?.has(server.state.id) && await answers(run, server))));
   const silent = up.filter((_server, index) => !answering[index]);
   if (silent.length === 0) return [];
   return installWait(run, `waiting for ${names(silent)} to close or answer`, run.clock, async () => {
@@ -387,7 +403,7 @@ export async function waitForClosing(run: StopRun, up: readonly Server[]): Promi
       while (true) {
         const state = await readState(run.adapter, server.state.id, true);
         if (typeof state === "object" && !isUp(state)) return true;
-        if (run.clock.now() >= deadline || await answers(run, server)) return false;
+        if (run.clock.now() >= deadline || !signalled?.has(server.state.id) && await answers(run, server)) return false;
         await run.clock.wait(POLL_MILLISECONDS, new AbortController().signal);
       }
     }));

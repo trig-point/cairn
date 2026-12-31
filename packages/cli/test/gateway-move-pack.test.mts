@@ -8,6 +8,7 @@ import test, { type TestContext } from "node:test";
 import { createMoveReceiver, type MoveTransferOptions } from "@cairn/host-service/move-transfer";
 import { GOOGLE_LIMITS_ASK_AGAIN_MS, MUSE_LIMITS_FILE, museLimitsFileSchema } from "@cairn/contract/fleet";
 import { codexLoginPaths } from "../src/codex-lb-logins.ts";
+import { planContainers, stageGatewayContainers } from "../src/gateway-move-plan.ts";
 import { gatewayMoveFiles } from "../src/gateway-move-items.ts";
 import { packGateway, sha256, type PackGatewayInputs } from "../src/gateway-move-pack.ts";
 import { PrivateEnvironment, type GatewayMoveContainer, type GatewayMoveSource } from "../src/gateway-move-source.ts";
@@ -43,8 +44,15 @@ function volumeCommand(volumes: Volumes, state: State, line: string, name: strin
 function engine(contents: Readonly<Record<string, string>> = {}) {
   const volumes = new Map(Object.entries(contents).map(([name, content]) => [name, { content, label: "" }]));
   const state: State = freshState();
+  const helpers = new Map<string, string>();
   const asked: string[] = [];
   const volumeOf = (args: readonly string[]) => /src=([^,]+),/u.exec(args.join(" "))?.[1] ?? "";
+  const inspectHelper = (id: string) => helpers.has(id) ? answer(helpers.get(id)) : answer("", 1, "no such container");
+  const removeHelper = (id: string) => {
+    if (state.helperStays) return answer("", 1, "Cannot connect to the Docker daemon");
+    if (helpers.delete(id)) state.loading -= 1;
+    return answer();
+  };
   const adapter: ModelGatewayDockerAdapter = {
     // eslint-disable-next-line @typescript-eslint/require-await -- the fake answers at once, as the real call does later
     run: async (args) => {
@@ -52,6 +60,7 @@ function engine(contents: Readonly<Record<string, string>> = {}) {
       asked.push(line);
       if (args[0] === "container" && args[1] === "inspect") {
         const format = args[3]!, id = args[4]!;
+        if (format.includes("cairn.move")) return inspectHelper(id);
         return answer(format.includes("StartedAt") ? `0|${state.startedAt}` : `${id}|/held|no|${state.status}|0|false|`);
       }
       if (line.includes("quick_check")) {
@@ -60,7 +69,7 @@ function engine(contents: Readonly<Record<string, string>> = {}) {
         return answer("", named.some((store) => state.damaged.includes(store)) ? 1 : 0);
       }
       if (line.startsWith("volume ")) return volumeCommand(volumes, state, line, last);
-      if (args[0] === "rm" && state.helperStays) return answer("", 1, "Cannot connect to the Docker daemon");
+      if (args[0] === "rm") return removeHelper(last);
       if (line.includes("--entrypoint sh")) return answer(`${state.listedExtra}regular file|600|0:0|./data\n${volumes.get(volumeOf(args))!.content.split("~")[0]}  ./data\n`);
       if (line.includes("chainShortfall")) return answer(state.certificate);
       if (line.includes("alembic_version")) return answer(STORE);
@@ -76,6 +85,8 @@ function engine(contents: Readonly<Record<string, string>> = {}) {
         setImmediate(() => output.destroy(new Error("Docker exited with code 2: tar: made-up-account.json: Cannot open")));
         return { output, result: Promise.resolve({ exitCode: 2, stdout: "" }) };
       }
+      const helper = args[args.indexOf("--name") + 1]!;
+      if (input !== undefined && args.includes("--name")) helpers.set(helper, args.find(arg => arg.startsWith("cairn.move="))?.split("=")[1] ?? "");
       if (input !== undefined && state.tarFails === "load") {
         input.resume();
         output.end();
@@ -87,12 +98,12 @@ function engine(contents: Readonly<Record<string, string>> = {}) {
       }
       state.loading += 1;
       state.started();
-      const result = buffer(input).then((content) => { volume.content = String(content); state.loading -= 1; output.end(); return done; });
+      const result = buffer(input).then((content) => { volume.content = String(content); state.loading -= 1; helpers.delete(helper); output.end(); return done; });
       return { output, result };
     },
     hostPath: (path) => Promise.resolve(path),
   };
-  return { adapter, volumes, state, asked };
+  return { adapter, volumes, state, asked, helpers };
 }
 
 const container = (kind: "claude" | "codex"): GatewayMoveContainer => ({
@@ -342,6 +353,41 @@ void test("what an unpack saved takes it away again, and nothing it did not make
   to.volumes.set("claude-volume", { content: "theirs", label: "" });
   assert.deepEqual(await removeUnpacked(to.adapter, saved[0]!), []);
   assert.deepEqual([left(), await arrived()], [["claude-volume"], []]);
+});
+
+void test("unpack retry removes the saved extraction helper before the volume", async (t) => {
+  const { to, pack, unpack, saved } = await machines(t);
+  await unpack(await pack());
+  const journal = saved[0]!;
+  const volume = journal.volumes[0]!;
+  assert.ok(volume.helper);
+  to.helpers.set(volume.helper, volume.containerId);
+  to.state.loading = 1;
+  await unpack(await pack(), { leftovers: journal });
+  assert.equal(to.helpers.has(volume.helper), false);
+});
+
+void test("a stopped container created before its ID was saved is found by its ownership label", async () => {
+  const { adapter } = engine();
+  const plans = planContainers(source).slice(0, 1);
+  let saved: Awaited<ReturnType<typeof stageGatewayContainers>> = [];
+  let label: string | undefined;
+  let creates = 0;
+  const id = "b".repeat(64);
+  const docker = { ...adapter, run: (args: readonly string[]) => {
+    if (args[0] === "create") {
+      creates += 1;
+      label = args.find(arg => arg.startsWith("cairn.move="))?.split("=")[1];
+      assert.ok(saved[0]?.sourceId);
+      return Promise.reject(new Error("lost Docker reply"));
+    }
+    return Promise.resolve(label === undefined ? answer("", 1, "no such container") : answer(args[3]?.startsWith("{{.Id}}") ? `${id}|created|no` : label));
+  } };
+  const save = (entries: typeof saved) => { saved = entries; return Promise.resolve(); };
+  await assert.rejects(stageGatewayContainers(docker, plans, saved, save), /lost Docker reply/u);
+  assert.equal(saved[0]?.createdId, undefined);
+  await stageGatewayContainers(docker, plans, saved, save);
+  assert.deepEqual([creates, saved[0]?.createdId], [1, id]);
 });
 
 void test("another codex-lb version or store revision is refused before anything is made", async (t) => {
