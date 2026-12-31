@@ -10,6 +10,7 @@ import { HOST_MOVE_VIEW_FILE_NAME } from "./host-move.ts";
 import { PERSON_CHECK_FILE_NAME, PERSON_CHECK_LATCH_FILE_NAME, PERSON_CHECK_WEB_LATCH_PREFIX, isPersonCheckWebLatchFile, PERSON_CHECK_RECOVERY_FILE_NAME, PERSON_CHECK_RECOVERY_LOCK_FILE_NAME } from "./person-check.ts";
 import { LANE_MODEL_SETTINGS_CACHE_PREFIX, LANE_MODEL_SETTINGS_FILE_NAME } from "./lane-model-settings.ts";
 import { SETUP_PROBE_DIRECTORY } from "./protocol.ts";
+import { CONFIG_FILE_NAME, HOST_CUTOVER_SUFFIX } from "./config.ts";
 import { MUSE_LIMITS_FILE } from "./fleet/gemini-usage.ts";
 import { GITHUB_ACCESS_VAULT_DIRECTORY, LINEAR_CONNECTIONS_VAULT_DIRECTORY, LINEAR_WEBHOOKS_VAULT_DIRECTORY } from "./vault-directories.ts";
 
@@ -148,6 +149,7 @@ export const HOST_STATE: readonly HostStateEntry[] = [
   { name: "herdr-config", root: "herdr", path: "config.toml", also: ["config.toml.cairn-member-restore.json"], kind: "file", after: "stays" },
   { name: "config", root: "config", path: "config.json", kind: "file", after: admission, keys: true },
   { name: "config-before-upgrade", root: "config", path: "config.json.pre-upgrade", kind: "file", after: installer, keys: true },
+  { name: "config-local-cutover", root: "config", path: CONFIG_FILE_NAME + HOST_CUTOVER_SUFFIX, kind: "file", after: installer, keys: true },
   { name: "setup-answers", root: "config", path: "setup-answers.json", kind: "file", after: followed },
   { name: "tunnel-config", root: "config", path: "cloudflared.yml", kind: "file", after: installer },
   { name: "publisher-config", root: "publisher", path: "config.json", kind: "file", after: installer, keys: true },
@@ -244,6 +246,7 @@ const leftAlone = (why: string, places: Readonly<Partial<Record<PlaceRoot, reado
 
 /** What a way back leaves alone, with everything under it, and why. A save names every path that is on neither list. */
 export const HOST_STATE_LEFT_ALONE: readonly Readonly<{ root: PlaceRoot; path: string; why: string; matchFile?: (name: string) => boolean }>[] = [
+  ...leftAlone("Install sweeps staging files before recovering an interrupted cutover.", { config: [`${CONFIG_FILE_NAME}${HOST_CUTOVER_SUFFIX}.*.tmp`] }),
   ...leftAlone("Per-chat Claude settings and session data.", { connector: [APP_AGENT_CHATS_DIRECTORY] }),
   ...leftAlone("Disposable ticket readings.", { fleet: ["", "-wal", "-shm", "-journal"].map(side => DESIGN_DECISION_READINGS_SUFFIX + side) }),
   ...leftAlone("Records that a person-check key has been active on this host.", { state: [PERSON_CHECK_LATCH_FILE_NAME] }),

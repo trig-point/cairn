@@ -195,7 +195,7 @@ void test("a Windows member's service check is done only while its tasks read he
 /** A live sidecar that serves the web build and the host feed, so only the services decide the readiness. */
 async function withReadySidecar(signal: AbortSignal, body: (config: CairnConfig, root: string) => Promise<void>): Promise<void> {
   const root = await mkdtemp(join(tmpdir(), "cai3085-ready-"));
-  const server = createServer((_request, response) => response.end("<html>ready</html>"));
+  const server = createServer((request, response) => response.end(request.url === "/" ? "<html>ready</html>" : '{"accessVerification":"local"}'));
   const sockets = new WebSocketServer({ server });
   try {
     server.listen(0, "127.0.0.1");

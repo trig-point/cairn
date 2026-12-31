@@ -8,6 +8,7 @@ import type { ServicePlan } from "./host-install-record.ts";
 import { canonicalStartedRelease } from "./release-paths.ts";
 import type { InstallRecord } from "./install-shared-types.ts";
 import { releaseFlipBack, restoreGuardsWithFlipBack } from "./release-flip-back.ts";
+import { isNotificationService } from "./notification-service.ts";
 import { installWait, type ProgressContext } from "./install-progress.ts";
 import { admissionClock, type AdmissionClock } from "./admission-probe.ts";
 
@@ -212,7 +213,7 @@ export class LinkedInstall {
    * failure does with no restored definition. A refusal disarms the flip-back.
    */
   restoreGuards(checks: (linkTarget: string | undefined) => (plan: ServicePlan) => RestoreGuard,
-    rollbackCheck: (release: string, applied: readonly string[]) => Promise<string | undefined>): (plan: ServicePlan) => RestoreGuard {
+    rollbackCheck: (release: string, applied: readonly string[]) => Promise<string | undefined>, localToWeb = false): (plan: ServicePlan) => RestoreGuard {
     this.rollbackCheck = rollbackCheck;
     const rollback = checks(this.link === undefined ? undefined : this.target ?? this.link.release);
     const checked = (plan: ServicePlan): RestoreGuard => {
@@ -232,6 +233,7 @@ export class LinkedInstall {
       return this.back?.();
     });
     return (plan) => {
+      if (localToWeb && isNotificationService(plan.spec)) return checked(plan);
       const guard = guards(plan);
       const link = this.link;
       // A plan with no check of its own still restarts through the link, on a rerun of the same release too.
