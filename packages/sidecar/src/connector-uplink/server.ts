@@ -1885,6 +1885,12 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     return [...new Set(waiting.map((leg) => leg.nodeId))];
   }
 
+  public broadcastModelGateway(): void {
+    for (const { leg } of this.connections.values()) {
+      if (leg.helloAccepted && !leg.closed && leg.role === "control") this.sendHelloAck(leg);
+    }
+  }
+
   private sendHelloAck(leg: AdmittedLeg): void {
     const modelGateway = this.modelGatewayFor?.();
     leg.gatewayHealthBinding = modelGateway?.mode === "gateway" ? gatewayHealthBinding(modelGateway) : undefined;

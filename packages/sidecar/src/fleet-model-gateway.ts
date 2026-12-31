@@ -1,9 +1,11 @@
-import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { readFileSync, watch } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import { gatewayCaFingerprint, readGatewayCaFile, validatedGatewayCa, writeGatewayCaFile, type DurableWrite, type StoredGatewayCa } from "@cairn/connector";
-import type { ModelBalancerId } from "@cairn/contract/config";
+import { isDeepStrictEqual } from "node:util";
+import type { ConfigEnvironment, ModelBalancerId } from "@cairn/contract/config";
+import { confirmConfigFileSurvives } from "@cairn/contract/config-writer";
 import type { ConnectorHelloAckFrame, RoleNumber, RoleReport } from "@cairn/contract/fleet";
-import type { AnnouncedRole } from "@cairn/contract/host-record";
+import { readRecordEntries, resolveHostRecordPaths, type AnnouncedRole, type HostRecordEntry } from "@cairn/contract/host-record";
 import { securePrivateDirectory, type PrivateDirectoryOptions } from "@cairn/host-service";
 
 type FleetModelGateway = NonNullable<ConnectorHelloAckFrame["modelGateway"]>;
@@ -91,6 +93,84 @@ export function fleetModelGatewayAck(inputs: FleetModelGatewayInputs): FleetMode
   };
 }
 
+export type GatewayRecordView =
+  | Readonly<{ kind: "unavailable"; previousMachine?: string }>
+  | Readonly<{ kind: "readable"; announced?: AnnouncedRole; open?: HostRecordEntry }>;
+
+export function createGatewayRecord(
+  environment: ConfigEnvironment,
+  onError: (error: unknown) => void,
+  confirm = confirmConfigFileSurvives,
+) {
+  const { recordPath } = resolveHostRecordPaths(environment);
+  let view: GatewayRecordView = { kind: "unavailable" };
+  let confirmed: HostRecordEntry | undefined;
+  let lastError: string | undefined;
+
+  const refresh = async (): Promise<void> => {
+    let previousMachine = gatewayRecordMachine(view) ?? undefined;
+    try {
+      const entries = await readRecordEntries(environment);
+      const latest = entries.findLast(entry => entry.role === "gateways");
+      const candidate = entries.findLast(entry => entry.role === "gateways" && (entry.outcome === "started" || entry.outcome === "done"));
+      if (candidate !== undefined && !isDeepStrictEqual(candidate, confirmed)) {
+        previousMachine = candidate.previousMachine ?? previousMachine;
+        await confirm(recordPath);
+        // An atomic replacement during confirmation must be read and confirmed on its own.
+        if (!isDeepStrictEqual(entries, await readRecordEntries(environment))) throw new Error("The host record changed during confirmation.");
+      }
+      confirmed = candidate;
+      view = { kind: "readable",
+        ...(candidate === undefined ? {} : { announced: { role: candidate.role, machine: candidate.machine, number: candidate.number } }),
+        ...(latest?.outcome === "open" ? { open: latest } : {}) };
+      lastError = undefined;
+    } catch (error) {
+      confirmed = undefined;
+      view = { kind: "unavailable", ...(previousMachine === undefined ? {} : { previousMachine }) };
+      const message = String(error);
+      if (lastError !== message) onError(error);
+      lastError = message;
+    }
+  };
+
+  return {
+    current: () => view,
+    refresh,
+    watch(interval: number, afterRefresh: () => void) {
+      let closed = false;
+      let running = false;
+      let again = false;
+      const request = () => {
+        if (closed) return;
+        if (running) { again = true; return; }
+        running = true;
+        const before = view;
+        void refresh().then(() => { if (!closed && !isDeepStrictEqual(before, view)) afterRefresh(); }).catch(onError).finally(() => {
+          running = false;
+          if (again) { again = false; request(); }
+        });
+      };
+      let watcher: ReturnType<typeof watch> | undefined;
+      try {
+        watcher = watch(dirname(recordPath), { persistent: false }, (_event, name) => {
+          if (name === null || name === basename(recordPath)) request();
+        });
+        watcher.on("error", (error) => { watcher?.close(); onError(error); });
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") onError(error);
+      }
+      const timer = setInterval(request, interval).unref();
+      request();
+      return { close() { closed = true; clearInterval(timer); watcher?.close(); } };
+    },
+  };
+}
+
+export function gatewayRecordMachine(view: GatewayRecordView): string | null | undefined {
+  if (view.kind === "unavailable") return view.previousMachine ?? null;
+  return view.announced?.machine ?? (view.open === undefined ? undefined : view.open.previousMachine);
+}
+
 export type FleetModelGatewayComposition = Readonly<{
   cairnState: string;
   localNodeId: string;
@@ -100,8 +180,7 @@ export type FleetModelGatewayComposition = Readonly<{
   balancers?: readonly ModelBalancerId[] | undefined;
   /** False when the CA's folder could not be made private, so no CA is saved into it. */
   caDirectoryPrivate?: boolean;
-  /** The gateways' machine as host-record.json had it at start; undefined while it has no such entry. */
-  announced?: AnnouncedRole | undefined;
+  readRecord: () => GatewayRecordView;
 }>;
 
 /** The uplink's two gateway hooks: keep the gateway machine's CA, and say the fleet's choice on every ack. */
@@ -110,12 +189,8 @@ export function composeFleetModelGateway(options: FleetModelGatewayComposition):
   modelGatewayFor: () => FleetModelGateway | undefined;
   onRoleReports: (nodeId: string, reports: readonly RoleReport[]) => void;
 }> {
-  const { gatewayNodeId, announced } = options;
-  // The relay sends to the config's machine, so the record's number goes out only once both name the same one.
-  const recorded = announced === undefined || announced.machine !== gatewayNodeId ? undefined : { role: announced.role, number: announced.number };
-  if (announced !== undefined && recorded === undefined && gatewayNodeId !== undefined) {
-    options.onDiagnostic(`model gateway: the config names ${gatewayNodeId}, the record names ${announced.machine} (number ${String(announced.number)}); announcing ${gatewayNodeId} without a number`);
-  }
+  const { gatewayNodeId } = options;
+  let lastMismatch: string | undefined;
   const refusals = new Map<string, string>();
   const recordPath = hostInstallRecordPath(options.cairnState);
   const store = gatewayNodeId === undefined ? undefined
@@ -126,8 +201,20 @@ export function composeFleetModelGateway(options: FleetModelGatewayComposition):
     : store?.current();
   return {
     onGatewayCa: (nodeId, bundle) => store?.report(nodeId, bundle),
-    modelGatewayFor: () => fleetModelGatewayAck({ mode: readFleetModelGatewayMode(recordPath), relayHostname: options.relayHostname,
-      gatewayNodeId, claudeCa: claudeCa(), recorded, ...(options.balancers === undefined ? {} : { balancers: options.balancers }) }),
+    modelGatewayFor: () => {
+      const view = options.readRecord();
+      if (view.kind === "unavailable" || (view.open !== undefined && view.open.machine === gatewayNodeId)) return undefined;
+      const { announced } = view;
+      const recorded = announced !== undefined && announced.machine === gatewayNodeId
+        ? { role: announced.role, number: announced.number } : undefined;
+      const mismatch = announced !== undefined && recorded === undefined && gatewayNodeId !== undefined
+        ? `model gateway: the config names ${gatewayNodeId}, the record names ${announced.machine} (number ${String(announced.number)}); announcing ${gatewayNodeId} without a number`
+        : undefined;
+      if (mismatch !== undefined && mismatch !== lastMismatch) options.onDiagnostic(mismatch);
+      lastMismatch = mismatch;
+      return fleetModelGatewayAck({ mode: readFleetModelGatewayMode(recordPath), relayHostname: options.relayHostname,
+        gatewayNodeId, claudeCa: claudeCa(), recorded, ...(options.balancers === undefined ? {} : { balancers: options.balancers }) });
+    },
     onRoleReports: (nodeId, reports) => {
       const report = reports.find(({ role }) => role === "gateways");
       if (report?.refused === undefined) return;

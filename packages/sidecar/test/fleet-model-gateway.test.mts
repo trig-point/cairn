@@ -24,11 +24,12 @@ import { MachineAuthorityRegistry } from "../src/connector-uplink/machine-author
 import { CorpusPublicationStore } from "../src/corpus-publication/store.ts";
 import { GatewayKeyCoordinator, type GatewayKeyDispatch } from "../src/gateway-keys/coordinator.ts";
 import { FleetConnector, gatewayCaFingerprint, gatewayHealthBinding, readGatewayCaFile, validatedGatewayCa } from "@cairn/connector";
-import { composeFleetModelGateway, FleetGatewayCa, fleetGatewayCaPath, fleetModelGatewayAck, readLocalGatewayCa, secureFleetGatewayCaDirectory } from "../src/fleet-model-gateway.ts";
+import { composeFleetModelGateway, createGatewayRecord, FleetGatewayCa, fleetGatewayCaPath, fleetModelGatewayAck, readLocalGatewayCa, secureFleetGatewayCaDirectory } from "../src/fleet-model-gateway.ts";
 import { fakeObservations, scriptedFeedSource, startUplink, uplinkUrlFor, type ResourceRegistrar } from "./connector-uplink-harness.mts";
 import { composeSidecar } from "../src/compose.ts";
 import { operatorAskDisposition } from "../src/operator-asks.ts";
 import { createFleetHealthReader } from "../src/fleet-health.ts";
+import { confirmConfigFileSurvives } from "@cairn/contract/config-writer";
 import { configSchema, resolveFleetStateLockPaths, resolveFleetStatePath } from "@cairn/contract/config";
 import { readReportedMachines } from "@cairn/host-service";
 import { dirname } from "node:path";
@@ -101,7 +102,7 @@ void test("the host announces the machine and number of its record, and exactly 
     const said: string[] = [];
     const announce = (announced?: AnnouncedRole) => {
       const gateway = composeFleetModelGateway({ cairnState: directory, localNodeId: "host-node", gatewayNodeId: GATEWAY.nodeId, relayHostname: RELAY_HOSTNAME,
-        onDiagnostic: (line) => said.push(line), announced });
+        onDiagnostic: (line) => said.push(line), readRecord: () => ({ kind: "readable", ...(announced === undefined ? {} : { announced }) }) });
       gateway.onGatewayCa(GATEWAY.nodeId, CA);
       return gateway;
     };
@@ -449,11 +450,80 @@ void test("composed gateway acknowledgments carry the whole list to every member
     } finally { await composed.close(); }
   }));
 
+void test("an open gateway move withholds the destination until a live numbered announcement", () =>
+  withComposedGateway(async (config, cairnState) => {
+    const entry = await recordOpenMove({ role: "gateways", machine: GATEWAY.nodeId, previousMachine: "old-node", by: "operator", how: "button" });
+    const said: string[] = [];
+    const composed = await composeSidecar(config, { localClaudeSessionStatus: "none", onDiagnostic: (line) => said.push(String(line)) });
+    try {
+      const port = composed.connectorUplink!.address().port;
+      const gateway = await openRawLeg(port, GATEWAY, { ...baseHello, gatewayCa: CA });
+      const connected = await openRawLeg(port, CLIENT, baseHello);
+      const acknowledgments = connected.received.filter(frame => frame.type === "connector.hello.ack");
+      assert.equal(acknowledgments.length, 1);
+      assert.equal(acknowledgments[0]?.modelGateway, undefined);
+      assert.equal((await probe(port, undefined, CLIENT.secret)).modelGateway, undefined);
+      assert.equal(said.some(line => line.includes("without a number")), false);
+      await connected.exchange({ type: "connector.feed.status", status: "feed-available" }, frame => frame.type === "connector.fence");
+
+      await recordMoveOutcome(entry, "started");
+      const expected = { ...GATEWAY_FLEET, balancers: ["claude", "codex", "gemini"], claudeCa: normalizedCaBundle(CA),
+        recorded: { role: "gateways", number: entry.number } };
+      const live = () => connected.received.find(frame => frame.type === "connector.hello.ack" && frame.modelGateway !== undefined);
+      await waitForUplinkCondition(() => live() !== undefined, "a connected member's gateway announcement");
+      assert.deepEqual(live()?.modelGateway, expected);
+      assert.deepEqual((await probe(port, undefined, CLIENT.secret)).modelGateway, expected);
+      const disconnected = once(connected.socket, "close");
+      connected.socket.terminate();
+      await disconnected;
+      const returning = await openRawLeg(port, CLIENT, baseHello);
+      assert.deepEqual(returning.received.find(frame => frame.type === "connector.hello.ack")?.modelGateway, expected);
+      assert.equal(gateway.socket.readyState, WebSocket.OPEN);
+      assert.deepEqual(readGatewayCaFile(fleetGatewayCaPath(cairnState)), { gatewayNodeId: GATEWAY.nodeId, bundle: normalizedCaBundle(CA) });
+    } finally { await composed.close(); }
+  }));
+
+void test("gateway announcements recover from an unreadable record and a failed durability check", () =>
+  withComposedGateway(async (_config, cairnState) => {
+    const entry = await recordOpenMove({ role: "gateways", machine: GATEWAY.nodeId, previousMachine: "old-node", by: "operator", how: "button" });
+    await recordMoveOutcome(entry, "started");
+    const { recordPath } = resolveHostRecordPaths();
+    const saved = await readFile(recordPath, "utf8");
+    await writeFile(recordPath, "{", { mode: 0o600 });
+    const failures: unknown[] = [];
+    const diagnostics: string[] = [];
+    let refuseFlush = true;
+    const record = createGatewayRecord(process.env, error => failures.push(error), path => refuseFlush
+      ? Promise.reject(new Error("injected gateway record flush failure")) : confirmConfigFileSurvives(path));
+    const gateway = composeFleetModelGateway({ cairnState, localNodeId: "host-node", gatewayNodeId: GATEWAY.nodeId,
+      relayHostname: RELAY_HOSTNAME, onDiagnostic: line => diagnostics.push(line), readRecord: record.current });
+    await record.refresh();
+    assert.equal(record.current().kind, "unavailable");
+    assert.equal(gateway.modelGatewayFor(), undefined);
+    const published: NonNullable<ReturnType<typeof gateway.modelGatewayFor>>[] = [];
+    const observer = record.watch(50, () => {
+      const ack = gateway.modelGatewayFor();
+      if (ack !== undefined) published.push(ack);
+    });
+    try {
+      await writeFile(recordPath, saved, { mode: 0o600 });
+      await waitForUplinkCondition(() => published.length > 0 || failures.some(error => String(error).includes("injected gateway record flush failure")), "the first read of the restored record");
+      assert.equal(record.current().kind, "unavailable");
+      assert.equal(gateway.modelGatewayFor(), undefined);
+      assert.deepEqual(published, []);
+      assert.deepEqual(diagnostics, []);
+      refuseFlush = false;
+      await waitForUplinkCondition(() => published.length > 0, "numbered announcement on fallback reread");
+      assert.deepEqual(published[0]?.recorded, { role: "gateways", number: entry.number });
+    } finally { observer.close(); }
+  }));
+
 void test("the composed host announces its record's number and logs a member's refusal", () =>
   withComposedGateway(async config => {
     const said: string[] = [];
-    const options = { localClaudeSessionStatus: "none", onDiagnostic: (line: unknown) => { said.push(String(line)); },
-      announcedGateways: { role: "gateways", number: 3, machine: GATEWAY.nodeId } } as const;
+    const entry = await recordOpenMove({ role: "gateways", number: 3, machine: GATEWAY.nodeId, previousMachine: "old-node", by: "operator", how: "button" });
+    await recordMoveOutcome(entry, "started");
+    const options = { localClaudeSessionStatus: "none", onDiagnostic: (line: unknown) => { said.push(String(line)); } } as const;
     const asked = () => {
       const asks = operatorAskDisposition(`${config.sidecar.fleet!.statePath!}.operator-asks`, undefined, true);
       try { return asks.openRoleFaultAsks().map(({ role, machine }) => [role, machine]); } finally { asks.close(); }
@@ -591,7 +661,7 @@ void test("on a Windows host the gateway CA folder is made private at each start
     assert.deepEqual(diagnostics, [`model gateway: ${dirname(fleetGatewayCaPath(other))} could not be made private (private directory has a foreign owner); `
       + "make this user its owner and remove every other account's access, then restart Cairn"]);
     const gateway = composeFleetModelGateway({ cairnState: other, localNodeId: "host-node", gatewayNodeId: "gateway-node", relayHostname: RELAY_HOSTNAME,
-      onDiagnostic: (line) => diagnostics.push(line), caDirectoryPrivate: refused });
+      onDiagnostic: (line) => diagnostics.push(line), readRecord: () => ({ kind: "readable" }), caDirectoryPrivate: refused });
     gateway.onGatewayCa("gateway-node", CA);
     assert.equal(existsSync(dirname(fleetGatewayCaPath(other))), false, "a CA save created the folder the sidecar could not make private");
     assert.match(diagnostics.at(-1) ?? "", /could not be saved .*its folder is not private/u);

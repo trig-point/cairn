@@ -1994,7 +1994,7 @@
       "from": "connector-uplink",
       "to": "sidecar-uplink",
       "kind": "websocket",
-      "label": "Uplink: actions, feed, disks, lane copy merges by branch",
+      "label": "Actions, feed, disks, branch copies and gateway placement",
       "pointers": [
         {
           "path": "packages/connector/src/uplink/socket.ts",
