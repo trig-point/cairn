@@ -15,6 +15,7 @@ export const SAVE_PROVIDER_KEY = "save-provider-key";
 export const SWITCH_CORPUS_APPROVAL = "switch-corpus-approval";
 export const LIFT_STOP = "lift-stop";
 export const TAKE_BACK_LIFT = "take-back-lift";
+export const SWITCH_MERGE_STOPS = "switch-merge-stops";
 export const SWITCH_START_STOPS = "switch-start-stops";
 export const CHANGE_GITHUB_APP = "change-github-app";
 export const END_DESIGN_DECISION = "end-design-decision";

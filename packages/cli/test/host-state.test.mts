@@ -1,3 +1,4 @@
+import { MERGE_STOPS_SWITCH_TABLE } from "@cairn/contract/lifted-stops";
 import "../../../test-support/isolated-home.mts";
 import "../../../test-support/require-isolated-home.mts";
 import assert from "node:assert/strict";
@@ -406,6 +407,22 @@ cases.push(suite.test("undoing an update keeps the live open pull list and its a
   assert.equal(link.release, "cairn-old");
   assert.deepEqual(query(readiness, "SELECT * FROM open_pulls ORDER BY number"), [{ number: 1 }, { number: 2 }]);
   assert.deepEqual(query(readiness, `SELECT * FROM ${MERGE_READINESS_ANSWERS_TABLE}`), [{ generation: 2 }]);
+}));
+cases.push(suite.test("undo keeps live lifts and both stops switches across the additive table", async (context) => {
+  const { live, lines, folder, host: saved, link } = host(context);
+  const stops = live("lifted-stops");
+  run(stops, "CREATE TABLE lifts (id INTEGER); CREATE TABLE start_stops_switch (enabled INTEGER);");
+  assert.equal(await saveHostState(saved, folder), 0, lines.join("\n"));
+  link.release = "cairn-new";
+  run(stops, `CREATE TABLE ${MERGE_STOPS_SWITCH_TABLE} (repository_id INTEGER PRIMARY KEY, enabled INTEGER);
+    INSERT INTO ${MERGE_STOPS_SWITCH_TABLE} VALUES (42, 1); INSERT INTO lifts VALUES (1); INSERT INTO start_stops_switch VALUES (1);`);
+  assert.equal(await restoreHostState(saved, folder), 0, lines.join("\n"));
+  assert.deepEqual(query(stops, `SELECT * FROM ${MERGE_STOPS_SWITCH_TABLE}`), [{ repository_id: 42, enabled: 1 }]);
+  assert.equal(await saveHostState(saved, folder + "-reverse"), 0, lines.join("\n"));
+  run(stops, `DROP TABLE ${MERGE_STOPS_SWITCH_TABLE}; INSERT INTO lifts VALUES (2); INSERT INTO start_stops_switch VALUES (0);`);
+  assert.equal(await restoreHostState(saved, folder + "-reverse"), 0, lines.join("\n"));
+  assert.deepEqual(query(stops, "SELECT * FROM lifts ORDER BY id"), [{ id: 1 }, { id: 2 }]);
+  assert.deepEqual(query(stops, "SELECT * FROM start_stops_switch ORDER BY rowid"), [{ enabled: 1 }, { enabled: 0 }]);
 }));
 cases.push(suite.test("a saved set holds every file on the list, and the tasks, variables and release link", async (context) => {
   const { live, lines, folder, host: saved } = host(context);

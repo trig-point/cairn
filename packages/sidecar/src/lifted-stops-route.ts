@@ -1,8 +1,8 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { LIFT_STOP, TAKE_BACK_LIFT, SWITCH_START_STOPS, githubPullRequestRequestSchema, pullRequestReasonText, type TrackedWorkLiftedStopsResultMessage } from "@cairn/contract";
+import { LIFT_STOP, TAKE_BACK_LIFT, SWITCH_MERGE_STOPS, SWITCH_START_STOPS, githubPullRequestRequestSchema, pullRequestReasonText, type TrackedWorkLiftedStopsResultMessage } from "@cairn/contract";
 import {
-  LIFTED_STOPS_API_PATH, LIFT_PULL_REQUEST_API_PATH, LIFT_STOP_API_PATH, LIFT_TICKET_API_PATH, START_STOPS_SWITCH_API_PATH, TAKE_BACK_LIFT_API_PATH,
-  liftRequestSchema, mergeReasonsLeft, mergeStopReasonsOf, reasonsLeft, startStopsSwitchRequestSchema, stopReasonKey, stopReasonOf, takeBackRequestSchema,
+  LIFTED_STOPS_API_PATH, LIFT_PULL_REQUEST_API_PATH, LIFT_STOP_API_PATH, LIFT_TICKET_API_PATH, MERGE_STOPS_SWITCH_API_PATH, START_STOPS_SWITCH_API_PATH, TAKE_BACK_LIFT_API_PATH,
+  liftRequestSchema, mergeStopsSwitchRequestSchema, mergeReasonsLeft, mergeStopReasonsOf, reasonsLeft, startStopsSwitchRequestSchema, stopReasonKey, stopReasonOf, takeBackRequestSchema,
   type Lift, type LiftedStops, type MergeReason, type MergeStopEntry, type MergeStopSubject, type PullRequestStops, type StartReason, type StartStopSubject, type TicketStops,
 } from "@cairn/contract/lifted-stops";
 import { normalizeTicketKey } from "@cairn/contract/tracked-work";
@@ -15,9 +15,10 @@ import type { RouterDispositionTable, RouterHandlerContext } from "./router/rout
 import type { LiftedStopsRoute } from "./sidecar.ts";
 import { checkPersonRequest, personCheckCompleted, personWriteRefusal } from "./person-check-http.ts";
 import { directLoopbackRequest } from "./lane-count-http.ts";
-import { readSettingsJson, replySettings } from "./settings-http.ts";
+import { readSettingsJson, replySettings, savesCredentialsFromPage } from "./settings-http.ts";
 import { START_JUDGE_LIMITS, stopText, type ReadStartReasons, type StartReasons, type StartUnreadKind } from "./tracked-work-judge-start.ts";
 import type { FreshPullReading, ReadPullNow } from "./tracked-work-read-pull.ts";
+import type { mergeSwitchTarget } from "./pull-request-merge-check.ts";
 import type { ReadinessStartStore } from "./readiness-start-store.ts";
 
 /** The stops list shows tickets whose newest judged start is this young. */
@@ -113,6 +114,7 @@ type Options = Readonly<{
   reasons: () => ReadStartReasons | undefined;
   starts: Pick<ReadinessStartStore, "waitingTickets" | "liftsStarted">;
   /** Host-only pull request lookup (`omitLinear: true`), independent of Linear. */
+  mergeSwitchTarget?: ((repository: string, enabled: boolean) => ReturnType<typeof mergeSwitchTarget>) | undefined;
   readPull?: (() => ReadPullNow | undefined) | undefined;
   waitingPulls?: Pick<WaitingPullRequests, "list" | "updateAfterLift" | "markWaiting"> | undefined;
   waitingPullRequests?: (() => readonly WaitingPullRequest[]) | undefined;
@@ -181,6 +183,7 @@ function listLiftedStops(
 ): LiftedStops {
   const waiting = starts.waitingTickets(now - WAITING_MS);
   let lifts: Lift[] = [];
+  let mergeStops: LiftedStops["mergeStops"];
   let liftsState: LiftedStops["liftsState"] = "read";
   try {
     lifts = store.list().reverse();
@@ -188,11 +191,13 @@ function listLiftedStops(
     liftsState = "not-read";
     onError(error);
   }
+  try { mergeStops = store.listMergeStops(); } catch (error) { onError(error); }
   const started = liftsState === "read" ? starts.liftsStarted(lifts) : undefined;
   return {
     starts: waiting.state,
     liftsState,
     startStops: store.startStops(),
+    ...(mergeStops?.length && { mergeStops }),
     waiting: waiting.rows.map(({ ticket, outcome, holding, unread, refused, workBegan }) => {
       const { left } = liftsState === "read"
         ? reasonsLeft(holding, lifts.filter((lift) => lift.subject.kind === "start" && lift.ticket === ticket))
@@ -447,6 +452,22 @@ export function createLiftedStopsRoute(options: Options): LiftedStopsRoute {
     return undefined;
   }
 
+  async function switchMergeStops(request: IncomingMessage, response: ServerResponse, verifier: AccessAssertionVerifier | undefined): Promise<void> {
+    const allowed = origin === undefined ? [] : [origin];
+    if (request.method !== "POST" || !await savesCredentialsFromPage(request, allowed, verifier)) return replySettings(response, 403, { error: "Request refused" });
+    const sent = mergeStopsSwitchRequestSchema.safeParse(await readSettingsJson(request));
+    if (!sent.success) return replySettings(response, 400, { error: "Give a repository and whether merge stops are on or off" });
+    const target = await options.mergeSwitchTarget?.(sent.data.repository, sent.data.enabled);
+    if (!target || "error" in target) return replySettings(response, target ? 409 : 503, target ?? { error: "GitHub repository could not be read" });
+    const fields = { repositoryId: target.repositoryId, enabled: sent.data.enabled };
+    const checked = await checkPersonRequest(request, verifier, SWITCH_MERGE_STOPS, fields, (live) => {
+      if (!live()) return Promise.resolve(replySettings(response, 403, personWriteRefusal));
+      store.setMergeStops(fields.repositoryId, fields.enabled, target.repository);
+      return Promise.resolve(replySettings(response, 200, { mergeStops: fields }));
+    }, allowed);
+    if (!personCheckCompleted(checked)) replySettings(response, 403, personWriteRefusal);
+  }
+
   async function handle(request: IncomingMessage, response: ServerResponse, url: Readonly<{ path: string; query: URLSearchParams }>, verifier: AccessAssertionVerifier | undefined): Promise<void> {
     const identity = await verifier?.verify(request.headers);
     const access = identity?.kind === "identity" ? identity.operatorAccess : undefined;
@@ -458,6 +479,7 @@ export function createLiftedStopsRoute(options: Options): LiftedStopsRoute {
       const handled = handleGet(url, response);
       if (handled !== undefined) return handled;
     }
+    if (url.path === MERGE_STOPS_SWITCH_API_PATH) return switchMergeStops(request, response, verifier);
     const local = verifier?.localSignIn === true;
     const writeOrigin = local ? verifier.ownOrigin?.() : origin;
     if (request.method === "POST" && writeOrigin !== undefined && request.headers.origin === writeOrigin
@@ -474,7 +496,7 @@ export function createLiftedStopsRoute(options: Options): LiftedStopsRoute {
     replySettings(response, 403, { error: "Request refused" });
   }
 
-  const paths = new Set([LIFTED_STOPS_API_PATH, LIFT_TICKET_API_PATH, LIFT_PULL_REQUEST_API_PATH, LIFT_STOP_API_PATH, TAKE_BACK_LIFT_API_PATH, START_STOPS_SWITCH_API_PATH]);
+  const paths = new Set([LIFTED_STOPS_API_PATH, LIFT_TICKET_API_PATH, LIFT_PULL_REQUEST_API_PATH, LIFT_STOP_API_PATH, TAKE_BACK_LIFT_API_PATH, START_STOPS_SWITCH_API_PATH, MERGE_STOPS_SWITCH_API_PATH]);
   return (request, response, verifier) => {
     const [path = "", query] = (request.url ?? "").split("?", 2);
     if (!paths.has(path)) return false;

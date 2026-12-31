@@ -43,6 +43,47 @@ void test("agy preserves composer readability when a task strip is uncertain or 
   assert.deepEqual(parseAgyScreen(strip([])), { kind: "unclear", reason: "empty-task-strip" });
 });
 
+void test("agy validates the task footer and timestamps before reporting running work", () => {
+  const running = task("sleep 30");
+  const cases = [
+    [strip([running], FOOTER + " · 1 task · /tas"), "model-only", "unclear"],
+    [strip([running], "Gemini 4 Neon · turbo · 1 task · /tasks"), "other", "unclear"],
+    [strip([running], FOOTER), "model-only", "unclear"],
+    [strip(["  ● sleep 30 running"], FOOTER + " · 1 ta..."), "other", "invalid"],
+  ] as const;
+  for (const [input, footer, status] of cases) {
+    const screen = parseAgyScreen(input);
+    assert.equal(screen.kind, "empty");
+    assert.equal(screen.taskStrip.status, status, input);
+    assert.equal(screen.footer.kind, footer, input);
+  }
+});
+
+void test("agy reports a running task alongside an unclear sibling when the footer is complete", () => {
+  const rows = [task("sleep 30"), task("8m tim...")];
+  for (const [suffix, status] of [
+    [" · 2 tasks · /tasks", "running"],
+    [" · 2 ta...", "unclear"],
+    [" · 2 tasks · /tas", "unclear"],
+  ] as const) {
+    const screen = parseAgyScreen(strip(rows, FOOTER + suffix));
+    assert.equal(screen.kind, "empty");
+    assert.equal(screen.taskStrip.status, status, suffix);
+  }
+});
+
+void test("agy rejects task rows with out-of-range timestamps", () => {
+  for (const [timestamp, status] of [
+    ["00:00:00", "running"], ["23:59:59", "running"], ["24:00:00", "invalid"],
+    ["16:99:05", "invalid"], ["16:42:60", "invalid"],
+  ] as const) {
+    const row = task("sleep 30").replace("18:24:45", timestamp);
+    const screen = parseAgyScreen(strip([row], FOOTER + " · 1 task · /tasks"));
+    assert.equal(screen.kind, "empty");
+    assert.equal(screen.taskStrip.status, status, timestamp);
+  }
+});
+
 void test("agy separates queued turns and slash menus from task activity", () => {
   const queued = parseAgyScreen(["⣾ Generating...", "▸ queued note... (alt+m to send immediately)",
     strip([task("cron (45 */2 * * *)")], "  Press up to edit queued messages   Gemini 4 Neon · high · 1 task(s) · /tasks"),

@@ -274,6 +274,8 @@ export const LIFT_TICKET_API_PATH = "/cairn/stops/ticket";
 export const LIFT_PULL_REQUEST_API_PATH = "/cairn/stops/pull-request";
 export const LIFT_STOP_API_PATH = "/cairn/stops/lift";
 export const TAKE_BACK_LIFT_API_PATH = "/cairn/stops/take-back";
+export const MERGE_STOPS_SWITCH_API_PATH = "/cairn/stops/merge-stops";
+export const MERGE_STOPS_SWITCH_TABLE = "merge_stops_switch";
 export const START_STOPS_SWITCH_API_PATH = "/cairn/stops/start-switch";
 export const LIFT_WHY_MAX_CHARS = 1_000;
 
@@ -285,6 +287,8 @@ export const startStopsSwitchSchema = z.strictObject({
 });
 export type StartStopsSwitch = z.infer<typeof startStopsSwitchSchema>;
 
+const mergeStopsSwitchSchema = z.strictObject({ repositoryId: z.int().positive(), enabled: z.boolean() });
+export const mergeStopsSwitchRequestSchema = z.strictObject({ repository: githubRepositoryNameSchema, enabled: z.boolean() });
 export const startStopsSwitchRequestSchema = z.strictObject({ enabled: z.boolean() });
 
 const startSubjectSchema = z.strictObject({ kind: z.literal("start"), connectionId: z.string(), issueId: z.string() });
@@ -355,6 +359,7 @@ export const liftedStopsSchema = z.strictObject({
   /** "not-read" says nothing about whether any stop was lifted; an empty lifts list never stands for it. */
   liftsState: z.enum(["read", "not-read"]),
   startStops: startStopsSwitchSchema,
+  mergeStops: z.array(mergeStopsSwitchSchema).optional(),
   waiting: z.array(z.strictObject({
     ticket: z.string(), outcome: z.enum(["started", "not-sent", "failed", "unconfirmed"]).nullable(), reasons: z.array(z.string()),
     /** Lifts in force now cover every reason of this start, so they count from the next one. */

@@ -1,4 +1,5 @@
 [
+  ["docs/app-surface-v1/schemas.json", [{"className": "hostname", "values": ["json-schema\u002eorg"], "reason": "Standard JSON Schema Draft 2020-12 meta-schema URI emitted by z.toJSONSchema"}]],
   [".github/pull_request_template.md", [{"className": "hostname", "values": ["linear\u002eapp"], "reason": "The PR template shows the required Linear issue URL"}]],
   ["AGENTS.md", [{"className": "hostname", "values": ["linear\u002eapp"], "reason": "The PR metadata instructions show the required Linear issue URL"}]],
   ["docs/agent-rules.md", [{"className": "hostname", "values": ["linear\u002eapp"], "reason": "The PR metadata rule shows the required Linear issue URL"}]],
