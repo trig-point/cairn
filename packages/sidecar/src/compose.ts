@@ -1369,7 +1369,7 @@ async function composeStartedSidecar(
   const reportedCorpusTools = new Map<string, CorpusToolsReport>();
   const releaseFleetStateLock = closeRevocationStore;
   const { reservations, repositories, repositoryMaps, onStartReply, close: closeFleetState } = composeLaneReservations({
-    github, config, statePath, diagnostics, policy: lanePolicyFor(config),
+    github, config, statePath, diagnostics, policy: lanePolicyFor(config), afterOpen: defer,
     closeLock: async () => {
       moveCheck.closed = true;
       await machineReports.written();
@@ -3393,6 +3393,7 @@ function composeLaneReservations(options: Readonly<{
   diagnostics: (message: string) => void;
   policy: ReservationPolicy | undefined;
   closeLock(): Promise<void>;
+  afterOpen: (start: () => void) => void;
   uplinkConfigured: boolean;
   injectedStore: RevocationStore | undefined;
   fleetStateReadable: boolean;
@@ -3404,7 +3405,7 @@ function composeLaneReservations(options: Readonly<{
   let reservations: LaneReservations | undefined;
   if (options.uplinkConfigured && options.injectedStore === undefined && options.fleetStateReadable) {
     reservations = LaneReservations.open(`${statePath}.lane-attempts.sqlite`, policy, () =>
-      readFleetOccupancy(options.inventory(), [], performance.now(), config.feed.heartbeatSilenceMilliseconds, 0));
+      readFleetOccupancy(options.inventory(), [], performance.now(), config.feed.heartbeatSilenceMilliseconds, 0), options.afterOpen);
   } else if (policy !== undefined) throw new Error("Lane admission requires the fleet-state lock");
   // Only the holder of the fleet-state lock may write the store beside it.
   const store = reservations === undefined ? undefined : new ArchitectureStore(resolveArchitectureStorePath(statePath), options.diagnostics);

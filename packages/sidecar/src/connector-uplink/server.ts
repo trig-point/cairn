@@ -2220,6 +2220,11 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
         case "connector.github-token.request": return reply({ type: "connector.github-token.reply", requestId: frame.requestId, result: { kind: "unavailable" } });
         case "connector.merged-pulls.request": return reply({ type: "connector.merged-pulls.reply", requestId: frame.requestId, result: { kind: "unread" } });
         case "connector.lane-attempts.read": return reply({ type: "connector.lane-attempts.reply", requestId: frame.requestId, result: { kind: "store-unavailable" } });
+        case "connector.corpus.read": return reply({ type: "connector.corpus.read.reply", requestId: frame.requestId,
+          result: { outcome: "refused", refusal: "host-corpus-restarting", message: "The host is still starting" } });
+        case "connector.corpus.write": return reply({ type: "connector.corpus.write.reply", requestId: frame.requestId,
+          operationId: frame.operationId, result: relayError("machine-not-connected", "The host is still starting") });
+        case "connector.revoke.self": return reply({ type: "connector.revoke.self.reply", requestId: frame.requestId, result: { kind: "refused", reason: "lock-unavailable" } });
         default: return !["connector.agent.spawn", "connector.action.reply", "connector.fence.ack", "connector.feed", "connector.feed.status"].includes(frame.type);
       }
     }

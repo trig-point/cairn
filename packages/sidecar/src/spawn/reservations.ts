@@ -318,7 +318,7 @@ export class LaneReservations {
   private constructor(
     database: DatabaseSync,
     policy: ReservationPolicy | undefined,
-    occupancy: () => ReturnType<typeof readFleetOccupancy>,
+    occupancy: () => ReturnType<typeof readFleetOccupancy>, afterOpen: (start: () => void) => void,
   ) {
     this.database = database;
     this.policy = policy;
@@ -345,14 +345,15 @@ export class LaneReservations {
       } else if (row.phase !== "held") this.index(row);
     }
     // Only the fleet-state lock holder can revoke holds left before any dispatch intent.
-    database.prepare("DELETE FROM lane_attempts WHERE json_extract(state, '$.phase') = 'held'").run();
+    afterOpen(() => { database.prepare("DELETE FROM lane_attempts WHERE json_extract(state, '$.phase') = 'held'").run(); });
   }
 
-  public static open(path: string, policy: ReservationPolicy | undefined, occupancy: () => ReturnType<typeof readFleetOccupancy>): LaneReservations {
+  public static open(path: string, policy: ReservationPolicy | undefined, occupancy: () => ReturnType<typeof readFleetOccupancy>,
+    afterOpen: (start: () => void) => void = start => start()): LaneReservations {
     const database = new DatabaseSync(path);
     try {
       database.exec(`PRAGMA busy_timeout = ${STORE_BUSY_TIMEOUT_MS}`);
-      const reservations = new LaneReservations(database, policy, occupancy);
+      const reservations = new LaneReservations(database, policy, occupancy, afterOpen);
       syncDirectory(dirname(path), process.platform);
       return reservations;
     }

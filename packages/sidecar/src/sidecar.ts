@@ -317,7 +317,7 @@ export async function startSidecar(
       response.setHeader("cache-control", "no-store");
       if (request.method === "GET" && directLoopbackRequest(request)) {
         if (path === SIDECAR_HEALTHZ_PATH) return void handleHttpRequest(request, response, startedAt, { verification, operatorEmailMissing }, staticWeb,
-          { build, ready: () => !operatorEmailMissing, hold });
+          { build, ready: () => !closing && (options.readReady?.() ?? true), hold });
         if (path === SOURCE_REVISION_URL_PATH) {
           response.writeHead(200, { "content-type": "text/plain" }).end(`${build}\n`);
           return;

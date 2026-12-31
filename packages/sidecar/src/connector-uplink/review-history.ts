@@ -111,6 +111,7 @@ export class ReviewHistoryRouter {
 
   /** The host's own reads, on the data host connection with a connector request's reply checks and time limit. */
   readForHost(hostNodeId: string, operation: HostReviewOperation, signal?: AbortSignal): Promise<HostReviewResult> {
+    if (this.updateHeld?.()) return Promise.resolve(reviewHistoryDeliveryFailure(false));
     const dataHost = this.dataHostNodeId;
     const host = dataHost === undefined ? undefined : this.currentLeg(dataHost);
     if (dataHost === undefined || host === undefined || signal?.aborted) return Promise.resolve(reviewHistoryDeliveryFailure(false));

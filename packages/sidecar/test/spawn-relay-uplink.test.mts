@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import test from "node:test";
 import WebSocket from "ws";
-import { CONNECTOR_PROTOCOL_VERSION, machineSubprotocols, parseSidecarFrame, type RawFeedEvent } from "@cairn/contract/fleet";
+import { CONNECTOR_PROTOCOL_VERSION, decodeSocketText, machineSubprotocols, parseSidecarFrame, type RawFeedEvent } from "@cairn/contract/fleet";
 import { ConnectorUplinkServer } from "../src/connector-uplink/server.ts";
 import { StaticMachineRegistry } from "../src/connector-uplink/registry.ts";
 import { TEST_HANG_CEILING_MILLISECONDS } from "./helpers.mts";
@@ -93,6 +93,25 @@ void test("start-only rejects nonlocal requests without closing the control leg"
     try {
       await rig.control();
       if (localNode === credential.nodeId) {
+        const calls = [
+          [{ type: "connector.corpus.read", canonicalNodeId: credential.nodeId, tool: "aidb_search", arguments: { query: "notes" } }, { outcome: "refused", refusal: "host-corpus-restarting" }],
+          [{ type: "connector.corpus.write", canonicalNodeId: credential.nodeId, operationId: "caller:write", payload: { kind: "write", relativePath: "notes.md", content: "notes" } }, { outcome: "error", code: "machine-not-connected" }],
+          [{ type: "connector.revoke.self" }, { kind: "refused", reason: "lock-unavailable" }],
+        ] as const;
+        const replies: unknown[] = [];
+        const collect = (bytes: WebSocket.RawData) => { replies.push(parseSidecarFrame(decodeSocketText(bytes))); };
+        rig.socket.on("message", collect);
+        for (const [payload] of calls) rig.socket.send(JSON.stringify({ ...payload, requestId: "held" }));
+        const barrier = Promise.withResolvers<void>();
+        const acknowledge = (bytes: WebSocket.RawData) => {
+          if (parseSidecarFrame(decodeSocketText(bytes)).type === "connector.heartbeat.ack") barrier.resolve();
+        };
+        rig.socket.on("message", acknowledge);
+        rig.socket.send(JSON.stringify({ type: "connector.heartbeat", nonce: "held", sentAtMilliseconds: 0 }));
+        await barrier.promise;
+        rig.socket.off("message", acknowledge);
+        rig.socket.off("message", collect);
+        assert.partialDeepStrictEqual(replies.slice(0, -1), calls.map(([, result]) => ({ result })));
         const profile = await rig.request("profile", { type: "connector.agent-profile.request", request: { operation: "desired" } });
         assert.partialDeepStrictEqual(profile, { type: "connector.agent-profile.reply", result: { outcome: "refused", reason: "unavailable" } });
       }

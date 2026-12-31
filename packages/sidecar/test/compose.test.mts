@@ -1,3 +1,4 @@
+import { openAskOutputs, readOutput, saveOutput } from "../src/ask-output.ts";
 import { DatabaseSync } from "node:sqlite";
 import { openAsks } from "../src/operator-asks.ts";
 import { insertUpdate, UPDATE_RUNS_SCHEMA } from "../src/machine-update-store.ts";
@@ -621,6 +622,8 @@ void test("the held sidecar serves only direct update probes until open", { time
   const asks = openAsks(`${statePath}.operator-asks`);
   asks.exec(UPDATE_RUNS_SCHEMA);
   insertUpdate(asks, { nodeId: "member", runId: "run", terminalId: "pane", wantedBuild: "b".repeat(40), state: "exited", close: "done" });
+  const outputs = openAskOutputs(`${statePath}.operator-ask-output`, asks);
+  saveOutput(outputs, "settled", "run", "output");
   asks.close();
   const pinned = new DatabaseSync(`${statePath}.pinned-sizes.sqlite`);
   pinned.exec("CREATE TABLE pinned_sizes (node_id TEXT, cairn_agent_id TEXT, seen_ms INTEGER); INSERT INTO pinned_sizes VALUES ('member', 'agent', 0)");
@@ -646,6 +649,7 @@ void test("the held sidecar serves only direct update probes until open", { time
     const rows = openAsks(`${statePath}.operator-asks`);
     try { assert.ok(rows.prepare("SELECT node_id FROM update_runs WHERE node_id = 'member'").get()); }
     finally { rows.close(); }
+    assert.ok(readOutput(outputs, "settled"));
     assert.ok(pinned.prepare("SELECT seen_ms FROM pinned_sizes").get());
     const starts = new DatabaseSync(`${statePath}.readiness-starts.sqlite`, { readOnly: true });
     try { assert.equal(starts.prepare("SELECT started_ms FROM host_runs").get(), undefined); } finally { starts.close(); }
@@ -655,11 +659,13 @@ void test("the held sidecar serves only direct update probes until open", { time
       headers: ["CF-Connecting-IP: 127.0.0.1", `Sec-WebSocket-Protocol: ${machineSubprotocols(secret).join(", ")}`] }), /^HTTP\/1\.1 503/u);
     await writeFile(decisionPath, JSON.stringify({ word: "open" }));
     await sidecar.opened;
+    assert.equal(readOutput(outputs, "settled"), undefined);
     assert.equal(actions.mock.callCount(), 1);
     assert.ok(!("updateHold" in await (await fetch(`${url}/healthz`)).json()));
   } finally {
     await sidecar.close();
     pinned.close();
+    outputs.close();
     await rm(root, { recursive: true, force: true });
   }
 });

@@ -75,12 +75,13 @@ export class PinnedSizes {
     this.#options = options;
     this.#database = this.#open();
     (options.afterOpen ?? (start => start()))(() => {
-      this.#database?.prepare("DELETE FROM pinned_sizes WHERE seen_ms < ?").run(this.#now() - PINNED_SIZE_KEEP_MS);
+      try { this.#database?.prepare("DELETE FROM pinned_sizes WHERE seen_ms < ?").run(this.#now() - PINNED_SIZE_KEEP_MS); }
+      catch (error) { this.close(); this.#pinned.clear(); options.onDiagnostic(`pinned sizes are unavailable: ${String(error)}`); }
     });
   }
 
   public get available(): boolean {
-    return this.#database !== undefined;
+    return !this.#closed && this.#database !== undefined;
   }
 
   #open(): DatabaseSync | undefined {

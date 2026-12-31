@@ -105,9 +105,10 @@ void test("close tells an open browser socket 1012 and lets the close frame arri
 void test("healthz fails when Access lacks an operator email", async () => {
   const config = sidecarConfig({ access: true });
   const fixtureEmail = ["operator", config.access!.teamDomain].join("@");
-  for (const operatorEmail of [fixtureEmail, undefined, ""]) {
+  for (const held of [true, false]) for (const operatorEmail of [fixtureEmail, undefined, ""]) {
     const access = { ...config.access!, ...(operatorEmail === undefined ? {} : { operatorEmail }) };
-    const handle = await startHandshakeTestSidecar({ ...config, access }, { readUpdateHold: () => ({}) });
+    let ready = true;
+    const handle = await startHandshakeTestSidecar({ ...config, access }, { readUpdateHold: () => held ? {} : undefined, readReady: () => ready });
     try {
       const result = await fetch(`http://127.0.0.1:${handle.address.port}${SIDECAR_HEALTHZ_PATH}`);
       const body: unknown = await result.json();
@@ -115,6 +116,8 @@ void test("healthz fails when Access lacks an operator email", async () => {
       assert.equal(result.status, configured ? 200 : 503);
       assert.partialDeepStrictEqual(body, configured ? { status: "ok", accessVerification: "on" }
         : { status: "error", accessVerification: "on", error: "Missing sidecar.access.operatorEmail" });
+      ready = false;
+      assert.equal((await fetch(result.url)).status, 503);
     } finally {
       await closeTestSidecar(handle);
     }
