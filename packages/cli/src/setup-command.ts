@@ -599,8 +599,8 @@ function setupSelection(values: SetupValues, positionals: readonly string[], sig
   return { selected, confirmSaved };
 }
 
-async function refuseKeptGateways({ environment, platform, docker, clock }: SetupCommandOptions): Promise<void> {
-  const kept = await installWait({ progress: bindInstallProgress(), heartbeat: true }, "checking kept gateways", clock ?? admissionClock,
+async function refuseKeptGateways({ environment, platform, docker }: SetupCommandOptions): Promise<void> {
+  const kept = await installWait({ progress: bindInstallProgress(), heartbeat: true }, "checking kept gateways", admissionClock,
     () => keptGatewaysRefusal(environment, platform, docker), result => result === undefined);
   requireSetup(kept === undefined, kept ?? "");
 }

@@ -1,11 +1,13 @@
+import { win32 } from "node:path";
 import type { ModelBalancerId } from "@cairn/contract/config";
 import { MODEL_GATEWAY_CONTAINER_NAMES } from "@cairn/contract/fleet";
+import { createWindowsTaskServiceManager, type ToolRun } from "@cairn/host-service";
 import { dockerAvailable, runDockerProgram, volumeLabelState } from "./model-gateway-install.ts";
 import { CAIRN_CREATED_LABEL, type ModelGatewayInstallRecord } from "./model-gateway-record.ts";
 import type { DockerProgramRunner, ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
 import { LOCAL_TOOL_HANG_CEILING_MS } from "./outside-command-limits.ts";
 import { quoted } from "./uninstall-state.ts";
-import { keptWslDockerArguments, keptWslDockerCommand, type KeptWslTask } from "./uninstall-wsl-holder.ts";
+import { keptWslDockerArguments, keptWslDockerCommand, verifyKeptWslHolder, type KeptWslRuntime, type KeptWslTask } from "./uninstall-wsl-holder.ts";
 
 export type KeptContainer = Readonly<{ name: string; id: string; image: string; imageId: string; volume: string; ports: readonly number[]; created: boolean; running: boolean; restart: string }>;
 export type KeptManifest = Readonly<{
@@ -25,17 +27,26 @@ const refused = (reason: string): Result => ({ kind: "refused", reason });
 export const validKeptImageId = (id: unknown): id is string => typeof id === "string" && /^sha256:[a-f0-9]{64}$/u.test(id);
 
 export async function inspectKeptGatewayObjects(manifest: KeptManifest, platform: NodeJS.Platform, docker: ModelGatewayDockerAdapter,
-  runWsl: DockerProgramRunner = runDockerProgram): Promise<Result> {
+  environment: NodeJS.ProcessEnv, folder: string, runWsl: DockerProgramRunner = runDockerProgram, wsl?: KeptWslRuntime): Promise<Result> {
   const gemini = manifest.containers.find(({ name }) => name === MODEL_GATEWAY_CONTAINER_NAMES.gemini);
   if (manifest.dockerHost !== undefined) return refused(`Takeover cannot verify old machine keys at ${manifest.dockerHost}.`);
   if (gemini?.created === false) return refused(`Takeover cannot verify old machine keys for the externally owned Gemini container ${gemini.name}.`);
   const holder = manifest.wslHolder;
   if (holder !== undefined && platform !== "win32") return refused(`Kept gateways use Docker in WSL distribution ${holder.distribution}. Run setup on that Windows machine.`);
   const signal = AbortSignal.timeout(LOCAL_TOOL_HANG_CEILING_MS);
+  let localEndpoint: string | undefined;
+  if (holder === undefined) {
+    const target = await readLocalEndpoint(docker, environment, signal);
+    if (target.kind === "refused") return target;
+    localEndpoint = target.address;
+  } else {
+    try { await verifyKeptWslHolder(wsl ?? keptWslInspectionRuntime(environment), folder, holder); }
+    catch (cause) { return { kind: "refused", reason: `Could not confirm the kept WSL holder in ${holder.distribution}.`, cause }; }
+  }
   const adapter: ModelGatewayDockerAdapter = {
     get commandPrefix() { return holder === undefined ? docker.commandPrefix ?? "docker" : keptWslDockerCommand(holder); },
     hostPath: docker.hostPath,
-    run: (args, mode = "capture") => holder === undefined ? docker.run(args, mode, signal)
+    run: (args, mode = "capture") => holder === undefined ? docker.run(["--host", localEndpoint!, ...args], mode, signal)
       : runWsl("wsl.exe", [...keptWslDockerArguments(holder), ...args], mode, signal),
   };
   if (!await dockerAvailable(adapter)) return refused(`Docker did not answer at ${adapter.commandPrefix}. Start Docker, then retry.`);
@@ -49,6 +60,32 @@ export async function inspectKeptGatewayObjects(manifest: KeptManifest, platform
     if (volume.created && label !== "cairn") return refused(`Docker volume ${volume.name} lost its ownership label. Restore the recorded volume, then retry.`);
   }
   return { kind: "verified", manifest };
+}
+
+async function readLocalEndpoint(docker: ModelGatewayDockerAdapter, environment: NodeJS.ProcessEnv, signal: AbortSignal):
+  Promise<Readonly<{ kind: "local"; address: string }> | Extract<Result, { kind: "refused" }>> {
+  if (environment.DOCKER_HOST || environment.DOCKER_CONTEXT || process.env.DOCKER_HOST || process.env.DOCKER_CONTEXT) {
+    return { kind: "refused", reason: "Select a local Docker engine without DOCKER_HOST or DOCKER_CONTEXT, then retry." };
+  }
+  try {
+    const endpoint = await docker.run(["context", "inspect", "--format", "{{json .}}"], "capture", signal);
+    const context = endpoint.exitCode === 0 ? JSON.parse(endpoint.stdout) as { Endpoints?: { docker?: { Host?: unknown } } } | null : null;
+    const address = context?.Endpoints?.docker?.Host;
+    if (typeof address === "string" && /^(?:unix:\/\/\/[^\r\n]+|npipe:\/\/\/\/\.\/pipe\/[^\r\n]+)$/u.test(address)
+      && !docker.commandPrefix?.includes("--host")) return { kind: "local", address };
+    return { kind: "refused", reason: "Docker endpoint is not confirmed local. Select a local Docker engine, then retry." };
+  } catch (cause) { return { kind: "refused", reason: "Docker endpoint could not be checked.", cause }; }
+}
+
+function keptWslInspectionRuntime(environment: NodeJS.ProcessEnv): KeptWslRuntime {
+  const root = environment.SystemRoot ?? environment.SYSTEMROOT;
+  if (root === undefined || !win32.isAbsolute(root)) throw new Error("Windows directory missing");
+  const run = async (program: string, args: readonly string[], signal?: AbortSignal): Promise<ToolRun> => {
+    const result = await runDockerProgram(program, args, "capture", signal);
+    return { ...result, stderr: result.stderr ?? "" };
+  };
+  return { program: () => win32.join(root, "System32", "wsl.exe"), run,
+    manager: folder => createWindowsTaskServiceManager({ platform: "win32", launcherDirectory: folder }) };
 }
 
 async function checkContainer(adapter: ModelGatewayDockerAdapter, container: KeptManifest["containers"][number],

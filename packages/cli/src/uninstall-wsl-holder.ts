@@ -78,12 +78,12 @@ async function linuxHolderRunning(runtime: KeptWslRuntime, program: string, dist
     const fields = /^\s*(\d+)\s+(\d+)\s+(.*)$/u.exec(line);
     return fields === null ? [] : [{ pid: fields[1], parent: fields[2], args: fields[3] }];
   });
-  const launcher = rows.find(({ args }) => args === `sh -c ${HOLDER_SCRIPT} ${KEPT_WSL_TASK}`);
-  return launcher !== undefined && rows.some(({ args, parent }) => parent === launcher.pid && args === "sleep infinity");
+  const launchers = rows.filter(({ args }) => args === `sh -c ${HOLDER_SCRIPT} ${KEPT_WSL_TASK}`);
+  return launchers.length === 1 && rows.some(({ args, parent }) => parent === launchers[0]?.pid && args === "sleep infinity");
 }
 
 async function confirmTask(runtime: KeptWslRuntime, manager: ReturnType<KeptWslRuntime["manager"]>, program: string,
-  docker: WslDocker, expected: readonly ServiceDefinition[]): Promise<KeptWslTask> {
+  docker: WslDocker, expected: readonly ServiceDefinition[], wait = true): Promise<KeptWslTask> {
   const clock = runtime.clock ?? admissionClock;
   const deadline = clock.now() + WSL_HOLDER_START_MILLISECONDS;
   const signal = AbortSignal.timeout(WSL_HOLDER_START_MILLISECONDS);
@@ -104,9 +104,14 @@ async function confirmTask(runtime: KeptWslRuntime, manager: ReturnType<KeptWslR
         return { name: KEPT_WSL_TASK, ...docker, definitions: task.definitions };
       }
     }
+    if (!wait) break;
     await clock.wait(Math.max(0, Math.min(START_POLL_MS, deadline - clock.now())), signal);
   } while (!signal.aborted && clock.now() < deadline);
   throw new Error(`task ${KEPT_WSL_TASK} did not start its WSL process in ${docker.distribution}`);
+}
+
+export async function verifyKeptWslHolder(runtime: KeptWslRuntime, folder: string, saved: KeptWslTask): Promise<void> {
+  await confirmTask(runtime, runtime.manager(folder), runtime.program(), saved, saved.definitions, false);
 }
 
 async function startTask(manager: ReturnType<KeptWslRuntime["manager"]>, spec: ServiceSpec, expected: readonly ServiceDefinition[]): Promise<boolean> {

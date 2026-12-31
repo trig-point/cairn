@@ -749,7 +749,7 @@ async function wslKeepFixture(fixture: Fixture, failure?: WslFailure, contextSha
     running = false;
     savedDefinition = definitions.map(({ path, text }) => ({ path, text: text.replace("Task/Settings/Enabled=dHJ1ZQ==", "Task/Settings/Enabled=ZmFsc2U=") }));
   };
-  return { definitions, distro, socket, events, folder, name, replay, setProblem, disableTask, oldExists: () => oldExists, neutralExists: () => exists };
+  return { definitions, distro, socket, events, folder, name, replay, runtime, setProblem, disableTask, oldExists: () => oldExists, neutralExists: () => exists };
 }
 
 void test("WSL uninstall confirms the new holder before removing the old task and saves its definition and removal commands", async () => sandbox(async (fixture) => {
@@ -938,7 +938,7 @@ void test("a config that can't be read is named instead of a Docker that is gone
 }));
 
 void test("an install refuses while gateways are kept", async () => scratchHome(async ({ home, environment }) => {
-  await mkdir(join(home, ".kept-model-gateways"));
+  await mkdir(join(home, ".kept-model-gateways"), { mode: 0o700 });
   const result = await runInstallCommand({ role: "host", nodeId: "host" } as never, { environment, platform: "darwin" } as never);
   assert.equal(result.status, "refused", JSON.stringify(result));
   assert.match(JSON.stringify(result), /holds kept model gateways/u);
@@ -973,6 +973,7 @@ const fixtureCa = { name: "teamclaude-ca.pem", sha256: createHash("sha256").upda
 
 void test("install checks kept container identity even when Cairn did not create it", async () => scratchHome(async ({ home, environment }) => {
   const folder = join(home, ".kept-model-gateways");
+  await mkdir(folder, { mode: 0o700 });
   const file = join(folder, "kept.json");
   const fixture = { version: 1, kinds: ["claude"], containers: [keptReading], volumes: [{ name: keptReading.volume, created: false }],
     files: [fixtureCa], receiptImages: [] };
@@ -984,7 +985,10 @@ void test("install checks kept container identity even when Cairn did not create
   let listed = "";
   let inspectExit = 0;
   const calls: (readonly string[])[] = [];
-  const docker: ModelGatewayDockerAdapter = { hostPath: ABSENT_DOCKER.hostPath, run: args => {
+  const docker: ModelGatewayDockerAdapter = { hostPath: ABSENT_DOCKER.hostPath, run: request => {
+    if (request[0] === "context") return Promise.resolve({ exitCode: 0, stdout: JSON.stringify({ Endpoints: { docker: { Host: "unix:///run/docker-fixture" } } }) });
+    assert.deepEqual(request.slice(0, 2), ["--host", "unix:///run/docker-fixture"]);
+    const args = request.slice(2);
     calls.push(args);
     if (args[0] === "info") return Promise.resolve({ exitCode: 0, stdout: "28.0.0" });
     if (args[0] === "container" && args[1] === "inspect") return Promise.resolve({ exitCode: inspectExit, stdout: JSON.stringify(args.at(-1) === "teamclaude-login" ? helper : container) });
@@ -992,11 +996,13 @@ void test("install checks kept container identity even when Cairn did not create
     if (args[0] === "volume" && args[1] === "inspect") return Promise.resolve({ exitCode: 0, stdout: "1" });
     return Promise.resolve({ exitCode: 1, stdout: "" });
   } };
-  const check = async () => {
-    const outcome = await runInstallCommand({ role: "host", nodeId: "host" }, { environment, platform: "darwin", docker } as never);
+  const check = async (given = environment) => {
+    const outcome = await runInstallCommand({ role: "host", nodeId: "host", overwrite: false }, { environment: given, platform: "darwin", docker } as never);
     assert.equal(outcome.status, "refused");
     return outcome.reason;
   };
+  assert.match(await check({ ...environment, DOCKER_HOST: MOVED_HOST }), /Select a local Docker engine/u);
+  assert.equal(calls.length, 0);
   assert.match(await check(), /holds kept model gateways/u);
   await writeFile(file, JSON.stringify({ ...fixture, containers: [keptReading, { ...keptReading, name: "teamclaude-login", id: helper.id }] }));
   assert.match(await check(), /holds kept model gateways/u);
@@ -1022,10 +1028,11 @@ void test("install checks kept container identity even when Cairn did not create
 
 void test("install fails closed for kept SSH Docker and externally owned Gemini", async () => scratchHome(async ({ home, environment }) => {
   const folder = join(home, ".kept-model-gateways");
+  await mkdir(folder, { mode: 0o700 });
   const file = join(folder, "kept.json");
   const endpoint = MOVED_HOST;
   const check = async () => {
-    const outcome = await runInstallCommand({ role: "host", nodeId: "host" }, { environment, platform: "darwin", docker: {
+    const outcome = await runInstallCommand({ role: "host", nodeId: "host", overwrite: false }, { environment, platform: "darwin", docker: {
       ...ABSENT_DOCKER, run: () => assert.fail("Docker must not run for an unsupported takeover"),
     } } as never);
     assert.equal(outcome.status, "refused");
@@ -1042,14 +1049,15 @@ void test("install fails closed for kept SSH Docker and externally owned Gemini"
   assert.equal(await check(), "Nothing changed. Takeover cannot verify old machine keys for the externally owned Gemini container cliproxyapi.");
 }));
 
-void test("kept WSL inspection uses the saved distribution and socket", async () => {
-  const socket = "unix:///run/fixture-socket";
-  const expected = ["--distribution", "Kept Linux", "--exec", "env", "-u", "DOCKER_HOST", "-u", "DOCKER_CONTEXT", "docker", "--host", socket];
+void test("kept WSL inspection uses the saved distribution and socket", async () => sandbox(async fixture => {
+  const { runtime, distro, socket, folder, name, definitions, replay, setProblem } = await wslKeepFixture(fixture);
+  await replay();
+  const expected = ["--distribution", distro, "--exec", "env", "-u", "DOCKER_HOST", "-u", "DOCKER_CONTEXT", "docker", "--host", socket];
   const calls: string[] = [];
-  const observed = await inspectKeptGatewayObjects({ version: 1, kinds: ["claude"], containers: [keptReading],
+  const check = () => inspectKeptGatewayObjects({ version: 1, kinds: ["claude"], containers: [keptReading],
     volumes: [{ name: keptReading.volume, created: false }], files: [fixtureCa], receiptImages: [],
-    wslHolder: { name: "kept-model-gateways-wsl", distribution: "Kept Linux", socket, definitions: [] },
-  }, "win32", { ...ABSENT_DOCKER, run: () => assert.fail("unexpected default Docker call") }, (program, args) => {
+    wslHolder: { name: name as "kept-model-gateways-wsl", distribution: distro, socket, definitions },
+  }, "win32", ABSENT_DOCKER, {}, folder, (program, args) => {
     assert.equal(program, "wsl.exe");
     assert.deepEqual(args.slice(0, expected.length), expected);
     const [resource, action] = args.slice(expected.length);
@@ -1058,10 +1066,17 @@ void test("kept WSL inspection uses the saved distribution and socket", async ()
       ...keptReading, mounts: [{ Type: "volume", Name: keptReading.volume }], label: "1",
     });
     return Promise.resolve({ exitCode: 0, stdout });
-  });
-  assert.equal(observed.kind, "verified");
+  }, runtime);
+  setProblem("confirm");
+  assert.equal((await check()).kind, "refused");
+  assert.deepEqual(calls, []);
+  setProblem("linux");
+  assert.equal((await check()).kind, "refused");
+  assert.deepEqual(calls, []);
+  setProblem();
+  assert.equal((await check()).kind, "verified");
   assert.deepEqual(calls, ["info --format", "container inspect", "volume inspect"]);
-});
+}));
 
 void test("kept gateways use permanent names across the product rename", async () => {
   assert.deepEqual(MODEL_GATEWAY_CONTAINER_NAMES, { claude: "teamclaude", codex: "codex-lb", gemini: "cliproxyapi" });

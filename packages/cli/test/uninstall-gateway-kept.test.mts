@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import filesystem from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ABSENT_DOCKER } from "./support/fake-docker.mts";
@@ -140,11 +142,36 @@ void test("a Docker that is gone for good stops the uninstall until its record e
 }));
 
 void test("an install and a second machine setup refuse while gateways are kept", async () => scratchHome(async ({ home, environment }) => {
-  assert.equal(await keptGatewaysRefusal(environment), undefined);
-  await mkdir(join(home, ".kept-model-gateways"));
-  assert.match((await keptGatewaysRefusal(environment))!, /^Nothing changed\. .* holds kept model gateways\. The copy is incomplete\. Run: cairn uninstall --keep-gateways$/u);
+  const refusal = () => keptGatewaysRefusal(environment, "darwin", ABSENT_DOCKER);
+  assert.equal(await refusal(), undefined);
+  await mkdir(join(home, ".kept-model-gateways"), { mode: 0o700 });
+  assert.match((await refusal())!, /^Nothing changed\. .* holds kept model gateways\. The copy is incomplete\. Run: cairn uninstall --keep-gateways$/u);
   await put(join(home, ".kept-model-gateways", "kept.json"), "{}");
-  assert.match((await keptGatewaysRefusal(environment))!, /Update Cairn, or delete them: see .*remove\.txt\.$/u);
+  assert.match((await refusal())!, /is damaged\. Restore the kept folder, then retry\.$/u);
+}));
+
+void test("kept folder checks refuse exposed directories and a swapped manifest", async context => scratchHome(async ({ home, environment }) => {
+  const folder = join(home, ".kept-model-gateways");
+  await mkdir(folder, { mode: 0o755 });
+  const check = () => keptGatewaysRefusal(environment, "darwin", ABSENT_DOCKER);
+  assert.match((await check())!, /Make .* private to your account/u);
+  await chmod(folder, 0o700);
+  const path = join(folder, "kept.json");
+  await put(path, "{}");
+  const open = filesystem.open;
+  const swap = context.mock.method(filesystem, "open", async (...args: Parameters<typeof open>) => {
+    if (args[0] === path) {
+      await filesystem.rename(path, join(folder, "original"));
+      await put(path, '{"version":2}');
+    }
+    return open(...args);
+  });
+  syncBuiltinESMExports();
+  try { assert.match((await check())!, /is damaged/u); }
+  finally { swap.mock.restore(); syncBuiltinESMExports(); }
+  await rm(path);
+  await mkdir(path, { mode: 0o700 });
+  assert.match((await check())!, /is damaged/u);
 }));
 
 void test("with no record, removing the state paths the message names gets the uninstall past the stop", async () => sandbox(async (fixture) => {

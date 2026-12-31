@@ -1,6 +1,7 @@
 /** The model gateways an uninstall leaves running: what stays, and the folder that records it for a later install. */
 import { createHash } from "node:crypto";
-import { chmod, lstat, mkdir, readFile } from "node:fs/promises";
+import { constants, type BigIntStats } from "node:fs";
+import { chmod, lstat, mkdir, open, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { findGatewayPin, MODEL_GATEWAY_CONTAINER_NAMES } from "@cairn/contract/fleet";
 import { ConfigPublicationError, nodeConfigWriteOperations, readConfigFileSnapshot, writeConfigFileAtomically, type ConfigWriteOperations } from "@cairn/contract/config-writer";
@@ -370,30 +371,56 @@ async function discardKeptManifest(path: string, text: string, operations: Confi
 
 const sha256 = (text: string): string => createHash("sha256").update(text).digest("hex");
 
-type KeptFolder = Readonly<{ kind: "absent" | "incomplete" | "exposed" | "damaged" | "newer" }> | Readonly<{ kind: "complete"; manifest: KeptManifest }>;
+type KeptFolder = Readonly<{ kind: "absent" | "incomplete" | "exposed" | "damaged" | "newer"; cause?: unknown }> | Readonly<{ kind: "complete"; manifest: KeptManifest }>;
 
-async function isPrivate(path: string, platform: NodeJS.Platform): Promise<boolean> {
-  const entry = await lstat(path, { bigint: true });
-  if (!entry.isFile()) return false;
-  if (platform === "win32") return isPrivateNativeReading(await inspectNativeFile(path, "file"), path, nativeHandleIdentity(entry));
+async function isPrivate(path: string, platform: NodeJS.Platform, kind: "file" | "directory", entry: BigIntStats): Promise<boolean> {
+  if (platform === "win32") return isPrivateNativeReading(await inspectNativeFile(path, kind), path, nativeHandleIdentity(entry));
   // A Windows process has no user ID or mode to compare.
   const user = process.getuid?.();
   return user === undefined || entry.uid === BigInt(user) && (entry.mode & 0o077n) === 0n;
 }
 
-async function readKeptFolder(folder: string, platform: NodeJS.Platform, privateFile = (path: string) => isPrivate(path, platform)): Promise<KeptFolder> {
-  const entry = await entryAt(folder);
+const sameIdentity = (left: BigIntStats, right: BigIntStats): boolean => left.dev === right.dev && left.ino === right.ino;
+
+async function readKeptFile(path: string, entry: BigIntStats,
+  privateFile: (path: string, kind: "file" | "directory", entry: BigIntStats) => Promise<boolean>): Promise<string | undefined> {
+  if (!entry.isFile() || entry.nlink !== 1n) throw new Error("Unsafe kept file");
+  const flags = constants.O_RDONLY | (process.platform === "win32" ? 0 : constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  const handle = await open(path, flags);
+  try {
+    const opened = await handle.stat({ bigint: true });
+    if (!opened.isFile() || opened.nlink !== 1n || !sameIdentity(entry, opened)) throw new Error("Kept file changed");
+    if (!await privateFile(path, "file", opened)) return undefined;
+    const text = await handle.readFile("utf8");
+    const current = await lstat(path, { bigint: true });
+    if (!current.isFile() || current.nlink !== 1n || !sameIdentity(opened, current) ||
+      current.ctimeNs !== opened.ctimeNs || current.mtimeNs !== opened.mtimeNs) throw new Error("Kept file changed");
+    return text;
+  } finally { await handle.close(); }
+}
+
+async function readKeptFolder(folder: string, platform: NodeJS.Platform, privateFile = (path: string, kind: "file" | "directory", entry: BigIntStats) => isPrivate(path, platform, kind, entry)): Promise<KeptFolder> {
+  try { return await readKeptFolderContents(folder, privateFile); }
+  catch (cause) { return { kind: "damaged", cause }; }
+}
+
+const keptEntry = (path: string) => lstat(path, { bigint: true }).catch((cause: NodeJS.ErrnoException) => {
+  if (cause.code === "ENOENT") return undefined;
+  throw cause;
+});
+
+async function readKeptFolderContents(folder: string,
+  privateFile: (path: string, kind: "file" | "directory", entry: BigIntStats) => Promise<boolean>): Promise<KeptFolder> {
+  const entry = await keptEntry(folder);
   if (entry === undefined) return { kind: "absent" };
   if (!entry.isDirectory()) return { kind: "damaged" };
+  if (!await privateFile(folder, "directory", entry)) return { kind: "exposed" };
   const path = join(folder, MANIFEST);
-  if (await entryAt(path) === undefined) return { kind: "incomplete" };
-  if (!await privateFile(path)) return { kind: "exposed" };
-  let manifest: Partial<KeptManifest> | null;
-  try { manifest = JSON.parse(await readFile(path, "utf8")) as Partial<KeptManifest> | null; }
-  catch (error) {
-    if (!(error instanceof SyntaxError)) throw error;
-    return { kind: "damaged" };
-  }
+  const manifestEntry = await keptEntry(path);
+  if (manifestEntry === undefined) return { kind: "incomplete" };
+  const text = await readKeptFile(path, manifestEntry, privateFile);
+  if (text === undefined) return { kind: "exposed" };
+  const manifest = JSON.parse(text) as Partial<KeptManifest> | null;
   if (typeof manifest?.version === "number" && manifest.version > VERSION) return { kind: "newer" };
   if (manifest?.version !== VERSION || ![manifest.containers, manifest.volumes, manifest.receiptImages, manifest.files, manifest.kinds].every(Array.isArray)) return { kind: "damaged" };
   if (manifest.wslHolder !== undefined && !validKeptWslTask(manifest.wslHolder, folder)) return { kind: "damaged" };
@@ -403,8 +430,12 @@ async function readKeptFolder(folder: string, platform: NodeJS.Platform, private
       || typeof file.sha256 !== "string" || !/^[a-f0-9]{64}$/u.test(file.sha256)) return { kind: "damaged" };
     names.add(file.name);
     const held = join(folder, file.name);
-    if (await entryAt(held) === undefined || !await privateFile(held) || sha256(await readFile(held, "utf8")) !== file.sha256) return { kind: "damaged" };
+    const fileEntry = await keptEntry(held);
+    const contents = fileEntry === undefined ? undefined : await readKeptFile(held, fileEntry, privateFile);
+    if (contents === undefined || sha256(contents) !== file.sha256) return { kind: "damaged" };
   }
+  const current = await lstat(folder, { bigint: true });
+  if (!current.isDirectory() || !sameIdentity(entry, current) || current.ctimeNs !== entry.ctimeNs) return { kind: "damaged" };
   return { kind: "complete", manifest: manifest as KeptManifest };
 }
 
@@ -428,7 +459,7 @@ function validKeptObjects(manifest: KeptManifest): boolean {
 }
 
 /** Until an install can take them over, it must not build over kept gateways. */
-export async function keptGatewaysRefusal(environment: Readonly<{ HOME?: string | undefined }>, platform: NodeJS.Platform,
+export async function keptGatewaysRefusal(environment: NodeJS.ProcessEnv, platform: NodeJS.Platform,
   docker: ModelGatewayDockerAdapter): Promise<string | undefined> {
   if (environment.HOME === undefined) return undefined;
   const folder = keptGatewaysFolder(environment.HOME);
@@ -438,7 +469,7 @@ export async function keptGatewaysRefusal(environment: Readonly<{ HOME?: string 
   if (found.kind === "newer") return `Nothing changed. A newer Cairn wrote ${folder}. Update Cairn, then retry.`;
   if (found.kind === "exposed") return `Nothing changed. Make ${folder} private to your account, then retry.`;
   if (found.kind !== "complete" || !validKeptObjects(found.manifest)) return `Nothing changed. ${folder} is damaged. Restore the kept folder, then retry.`;
-  const reading = await inspectKeptGatewayObjects(found.manifest, platform, docker);
+  const reading = await inspectKeptGatewayObjects(found.manifest, platform, docker, environment, folder);
   return reading.kind === "refused" ? `Nothing changed. ${reading.reason}`
     : `Nothing changed. ${folder} holds kept model gateways. Update Cairn, or delete them: see ${join(folder, REMOVE_NOTES)}.`;
 }

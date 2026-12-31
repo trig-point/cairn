@@ -468,6 +468,14 @@
       "arguments": "launch",
       "reason": "runInstallCommand: a parameter reaches planMemberHerdrTakeOver"
     },
+    "packages/cli/src/kept-gateway-inspection.ts#inspectKeptGatewayObjects": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "inspectKeptGatewayObjects: a parameter reaches an expression the rule cannot follow"
+    },
     "packages/cli/src/kept-gateways.ts#decideKeeping": {
       "value": [
         ""
@@ -482,7 +490,7 @@
       ],
       "result": [],
       "arguments": "launch",
-      "reason": "keptGatewaysRefusal: a parameter reaches readKeptFolder"
+      "reason": "keptGatewaysRefusal: a parameter reaches inspectKeptGatewayObjects"
     },
     "packages/cli/src/lane-direct-runtime.ts#openDirectRuntime": {
       "value": [
@@ -3525,9 +3533,13 @@
       "count": 16,
       "reason": "claudeRegistrationDrift in registerInstalledCorpus; finish in runInstallOperation (2); installPreflight in runInstallOperation; keptGatewaysRefusal in installPreflight; planMemberHerdrTakeOver in runInstallCommand; registerInstalledCorpus in finish; resolveMemberContext in runInstallCommand; runHostInstall in runInstallOperation (3); runInstallOperation in prepareHostInstallConfig; runInstallOperation in runInstall; runInstallOperation in runInstallCommand; runMcpCommand in registerInstalledCorpus; runMemberInstall in runInstallOperation"
     },
+    "packages/cli/src/kept-gateway-inspection.ts": {
+      "count": 1,
+      "reason": "createWindowsTaskServiceManager in manager"
+    },
     "packages/cli/src/kept-gateways.ts": {
-      "count": 10,
-      "reason": "createWindowsConfigWriteOperations in writeKeptFolder; inspectNativeFile in isPrivate; isPrivate in readKeptFolder; keepingOf in decideKeeping (2); readKeptFolder in decideKeeping; readKeptFolder in keptGatewaysRefusal; readKeptFolder in writeKeptFolder; securePrivateDirectory in writeKeptFolder; writeKeptFolder in save"
+      "count": 11,
+      "reason": "createWindowsConfigWriteOperations in writeKeptFolder; inspectKeptGatewayObjects in keptGatewaysRefusal; inspectNativeFile in isPrivate; isPrivate in readKeptFolder; keepingOf in decideKeeping (2); readKeptFolder in decideKeeping; readKeptFolder in keptGatewaysRefusal; readKeptFolder in writeKeptFolder; securePrivateDirectory in writeKeptFolder; writeKeptFolder in save"
     },
     "packages/cli/src/lane-direct-runtime.ts": {
       "count": 5,

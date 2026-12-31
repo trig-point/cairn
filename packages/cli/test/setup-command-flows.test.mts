@@ -74,7 +74,7 @@ await test("setup refuses a malformed kept manifest before asking or writing", a
   const home = await darwinPrivateTempDirectory(join(tmpdir(), "setup-kept-"));
   context.after(() => rm(home, { recursive: true, force: true }));
   const folder = join(home, ".kept-model-gateways");
-  await mkdir(folder);
+  await mkdir(folder, { mode: 0o700 });
   const outside = "fixture outside kept folder";
   await writeFile(join(home, "outside"), outside, { mode: 0o600 });
   const manifest = JSON.stringify({ version: 1, kinds: ["gemini"],
