@@ -45,6 +45,7 @@ export { defaultReviewPanelSeats, optInReviewSeatIds, pausedSeatIds, refusePause
 export type { ReviewPanelSeat, ReviewProfileInput } from "./review-admission/profile.ts";
 export { resolveQualifiedMuse, resolveReviewExecutable, resolveWindowsReviewGit, reviewLauncherFingerprint } from "./review-launcher.ts";
 export { readMuseContributorMode, viewProgram } from "./seat-cli-profile.ts";
+export { checkCheckoutStartup, reviewMachinePolicy } from "./seat-cli-profile.ts";
 export { approachAnswerLimit, approachBriefLimit, approachLauncher, approachRequirements, approachSeats, approachVerdict, launchApproachSeat, repairSeats } from "./approach-seat.ts";
 export type { ApproachAnswer, ApproachRound, ApproachSeat, SeatTask } from "./approach-seat.ts";
 export { COMMITTED_VIEW_DIRECTORY, createApproachView, OPERATOR_RULES_PATH, setViewDirectories, type ApproachRepository, type ApproachView } from "./approach-view.ts";

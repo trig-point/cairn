@@ -169,7 +169,7 @@ export function reviewMachinePolicy(binary: Binary, home: string, claudeFolder?:
   catch { return "unavailable"; }
 }
 
-function checkCheckoutStartup(cwd: string, home: string): void {
+export function checkCheckoutStartup(cwd: string, home: string): void {
   const names = [".git", ".codex", ".claude", ".muse", ".mcp.json", "AGENTS.md", "AGENTS.override.md", "CLAUDE.md", "MUSE.md"];
   for (let directory = cwd; ; directory = join(directory, "..")) {
     if (process.platform === "win32" && directory.toLowerCase() === home.toLowerCase()) break;
