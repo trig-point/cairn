@@ -631,16 +631,16 @@ void test("a move ended while a retry waits for a machine stays ended, and was s
   assert.equal((await readProgramRun("role-move", made.environment)).kind, "none");
 });
 
-void test("a receiver's key goes into the open entry on the host and the old machine, and a newer attempt replaces it", async (context) => {
+void test("a receiver's key goes into the open entry on the host and both machines, and a newer attempt replaces it", async (context) => {
   const home = await machines(context);
   for (const machine of ["host", "old", "new"]) await put(home(machine), [said("open")]);
   const copies = { host: localRecordCopy("host", home("host")), old: localRecordCopy("old", home("old")), new: localRecordCopy("new", home("new")) };
   const parts = { copies, reference: ENTRY, entry: () => Promise.resolve(ENTRY) };
   const keysOf = async () => Promise.all([copies.host, copies.old, copies.new].map(async (copy) => (await copy.read())[0]?.receiverKey));
   await recordReceiverKey(parts, "c".repeat(64));
-  assert.deepEqual(await keysOf(), ["c".repeat(64), "c".repeat(64), undefined]);
+  assert.deepEqual(await keysOf(), ["c".repeat(64), "c".repeat(64), "c".repeat(64)]);
   await recordReceiverKey(parts, "d".repeat(64));
-  assert.deepEqual(await keysOf(), ["d".repeat(64), "d".repeat(64), undefined]);
+  assert.deepEqual(await keysOf(), ["d".repeat(64), "d".repeat(64), "d".repeat(64)]);
 });
 
 void test("no key goes into an entry that isn't open, nor into another move's entry with the same number", async (context) => {

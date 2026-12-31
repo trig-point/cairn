@@ -5,10 +5,12 @@ import { PassThrough, Readable } from "node:stream";
 import { buffer } from "node:stream/consumers";
 import { inspect } from "node:util";
 import test from "node:test";
+import { preOpenImageItem } from "@cairn/contract/host-move";
+import type { MovePlan } from "@cairn/contract/host-move-view";
 import { MODEL_GATEWAY_IMAGES } from "@cairn/contract/fleet";
 import { CLIPROXY_MUSE_IMAGE } from "@cairn/host-service/cliproxy-muse-usage";
 import { checkNewMachine, summarizeGatewayMove, type CheckNewMachineInputs, type GatewayMoveClock } from "../src/gateway-move-check.ts";
-import { exportImage, prepareImages } from "../src/gateway-move-images.ts";
+import { exportImage, planCustomCodexImage, prepareImages, stagePreOpenCodexImage } from "../src/gateway-move-images.ts";
 import { planContainers } from "../src/gateway-move-plan.ts";
 import { PrivateEnvironment, readOldGateway, type GatewayMoveSource, type ReadOldGatewayInputs } from "../src/gateway-move-source.ts";
 import type { ModelGatewayDockerAdapter } from "../src/model-gateway-runtime.ts";
@@ -279,6 +281,33 @@ void test("images reach the new machine", async (t) => {
     const result = await prepareImages({ source: source(2455), adapter: fake.adapter, readImage: () => Promise.resolve(Readable.from("tar")) });
     assert.deepEqual(codes(result), ["image-transfer"]);
     assert.ok(fake.asked.includes("image rm new:1"));
+  });
+  await t.test("pre-open import checks the loaded image ID before starting it", async () => {
+    const from = source(2455);
+    const at = "2026-12-31T12:00:00.000Z";
+    const plan: MovePlan = { role: "gateways", from: { nodeId: "old", name: "Old" }, to: { nodeId: "new", name: "New" },
+      moves: ["Codex"], away: { minutes: 1, measuredAt: at }, copyCheckedAt: at, modelCalls: "stop", agents: [], leftovers: [],
+      notReported: [], wayBack: "Keep the old gateway.", waitsForWindowsSignIn: false, madeAt: at };
+    const approved = planCustomCodexImage(plan, from);
+    assert.equal(approved.customCodexImage, IMAGE);
+    const record = { role: "gateways", number: 1, outcome: "pre-open", receiverKey: ID, planDigest: ID, imageId: approved.customCodexImage } as const;
+    const options = { record, maxStagingBytes: 1024, signal: t.signal, dial: () => assert.fail("The transfer fixture supplies the staged file.") };
+    for (const loadedId of [IMAGE, HAND_BUILT]) {
+      const fake = docker([[/^image inspect/u, { stdout: loadedId }], [/^container inspect/u, { stdout: "true" }],
+        [/^exec/u, { stdout: "  0: 00000000:0997 00000000:0000 0A" }]], `Loaded image ID: ${loadedId}\n`);
+      const name = preOpenImageItem(record);
+      const result = await stagePreOpenCodexImage(options, {
+        fingerprint: ID,
+        receive: (transfer, names, _root, use) => {
+          assert.equal(transfer.maxStagingBytes, options.maxStagingBytes);
+          assert.deepEqual(names, [name]);
+          return use([{ name, open: () => Readable.from("tar") }]);
+        },
+      }, "test-state", { source: from, adapter: fake.adapter, clock: steppedClock() });
+      assert.deepEqual(codes(result), loadedId === IMAGE ? [] : ["image-transfer"]);
+      assert.equal(fake.asked.some(line => line.startsWith("run --detach ")), loadedId === IMAGE);
+      if (loadedId !== IMAGE) assert.ok(fake.asked.includes(`image rm ${loadedId}`));
+    }
   });
   await t.test("a hand-built image is sent and started without a network", async () => {
     const result = await prepare(source(2455), [loaded, [/^container inspect/u, { stdout: "true" }], [/^exec/u, { stdout: "  0: 00000000:0997 00000000:0000 0A" }]]);

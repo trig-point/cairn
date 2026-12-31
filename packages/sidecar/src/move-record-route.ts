@@ -5,7 +5,7 @@ import { readRegistrySnapshot } from "@cairn/contract/fleet-revocation";
 import { isSameMove, readHostStanding, readRecordEntries, readRunningMove, UnreadableHostFile } from "@cairn/contract/host-record";
 import { heardRemoteMoveProgram, journalMatchesMove, moveProgramReportSchema, programRunSeenAt, PROGRAM_RUN_SILENT_AFTER_MILLISECONDS, readProgramRun, readRoleMoveDecision, ROLE_MOVE_RUN, saveReceivedMoveEnd } from "@cairn/contract/program-run";
 import { isMoveReplaced, moveAnswerMessageSchema, movePlanDigest, permitsGatewayStep, readHostMove, readMoveAnswer, readMoveMachines,
-  readMoveQuestion, readMoveYes, readSavedMoveView, saveMoveAnswer, writeHostMove, type GatewayStepRequest, type MoveQuestion } from "@cairn/contract/host-move";
+  readMoveQuestion, readMoveYes, readSavedMoveView, saveMoveAnswer, writeHostMove, type GatewayStepCall, type MoveQuestion } from "@cairn/contract/host-move";
 import { describeLockRefusal, protectInstallLock, resolveRoleMoveLockPath, tryTakeRunLock } from "@cairn/host-service";
 import { machineSecretHash, RevocableMachineRegistry } from "./connector-uplink/registry.ts";
 import { readMachineRegistryCredential } from "./connector-uplink/registry-reload.ts";
@@ -96,16 +96,27 @@ export async function startHostMoveRecovery(config: RecoveryConfig, environment:
     } });
 }
 
-async function stepIsCurrent(request: GatewayStepRequest, nodeId: string, environment: ConfigEnvironment): Promise<boolean> {
+async function stepIsCurrent({ request, action }: GatewayStepCall, nodeId: string, environment: ConfigEnvironment): Promise<boolean> {
   const [journal, entries, seenAt] = await Promise.all([
     readProgramRun(ROLE_MOVE_RUN, environment), readRecordEntries(environment), programRunSeenAt(ROLE_MOVE_RUN, environment),
   ]);
   if (journal.kind !== "run" || journal.run.end !== null || journal.run.id !== `gateways-${request.number}`
     || journal.run.startedAt !== request.runStartedAt || seenAt === undefined
-    || Math.abs(Date.now() - seenAt) >= PROGRAM_RUN_SILENT_AFTER_MILLISECONDS
-    || !permitsGatewayStep(request, nodeId, entries)) return false;
+    || Math.abs(Date.now() - seenAt) >= PROGRAM_RUN_SILENT_AFTER_MILLISECONDS) return false;
+  const goingBack = journal.run.direction === "back" || await readRoleMoveDecision(journal.run, environment) === "go-back";
+  if (action === "cancel") {
+    if (!goingBack || (request.phase !== "pre-open" && request.phase !== "open")) return false;
+    if (request.phase === "open") {
+      const latest = entries.findLast(entry => entry.role === "gateways");
+      const original = latest?.outcome === "went-back"
+        ? entries.map(entry => entry === latest ? { ...entry, outcome: "open" as const, receiverKey: request.receiverKey } : entry)
+        : entries;
+      return journal.run.recordAt === request.recordAt && permitsGatewayStep(request, nodeId, original);
+    }
+  }
+  if (!permitsGatewayStep(request, nodeId, entries)) return false;
   if (request.phase === "went-back") return journal.run.direction === "back" && journal.run.recordAt === request.recordAt;
-  if (journal.run.direction !== "forward" || await readRoleMoveDecision(journal.run, environment) === "go-back") return false;
+  if (goingBack && action !== "cancel") return false;
   if (request.phase !== "pre-open") return journal.run.recordAt === request.recordAt;
   const [view, yes, shown] = await Promise.all([readSavedMoveView(environment), readMoveYes(environment), readHostMove(environment)]);
   const previous = entries.findLast(entry => entry.role === "gateways");
@@ -118,16 +129,16 @@ async function stepIsCurrent(request: GatewayStepRequest, nodeId: string, enviro
 
 async function gatewayStepTurn(asked: MoveQuestion, nodeId: string, environment: ConfigEnvironment, answering: Set<number>): Promise<MoveRecordTurn | undefined> {
   const { question, stepCall } = asked;
-  if (stepCall === undefined || asked.save !== null || asked.makeKey || !await stepIsCurrent(stepCall.request, nodeId, environment)) return undefined;
+  if (stepCall === undefined || asked.save !== null || asked.makeKey || !await stepIsCurrent(stepCall, nodeId, environment)) return undefined;
   if ((await readMoveAnswer(environment))?.question === question) return nothingAsked;
   return { message: { question, save: null, stepCall }, async take(wire, stillAdmitted = () => true) {
     const answer = moveAnswerMessageSchema.parse(JSON.parse(wire));
     if (answer.question !== question || (answer.stepResult === undefined && answer.failed === undefined)
-      || (answer.stepResult?.status === "ready" && stepCall.action !== "dispatch")) throw new Error("Invalid gateway step answer.");
+      || (answer.stepResult?.status === "ready" && stepCall.action === "poll")) throw new Error("Invalid gateway step answer.");
     if (answering.has(question)) throw new Error("The gateway step turn is already being answered.");
     answering.add(question);
     try {
-      if (!await stepIsCurrent(stepCall.request, nodeId, environment) || (await readMoveAnswer(environment))?.question === question
+      if (!await stepIsCurrent(stepCall, nodeId, environment) || (await readMoveAnswer(environment))?.question === question
         || !isDeepStrictEqual(await readMoveQuestion(environment), asked) || !stillAdmitted()) {
         throw new Error("The gateway step turn is no longer current.");
       }

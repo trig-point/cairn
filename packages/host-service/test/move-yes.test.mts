@@ -7,7 +7,7 @@ import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { resolveFleetStateLockPaths, resolveFleetStatePath, resolveMachineReportsPath } from "@cairn/contract/config";
 import { recordMoveOutcome, recordOpenMove } from "@cairn/contract/host-record";
-import { movePlanDigest, readHostMove, readMoveYes, readSavedMoveView, saveMoveView, saveMoveYes } from "@cairn/contract/host-move";
+import { movePlanDigest, readHostMove, readMoveQuestion, readMoveYes, readSavedMoveView, saveMoveAnswer, saveMoveView, saveMoveYes } from "@cairn/contract/host-move";
 import type { MovePlan } from "@cairn/contract/host-move-view";
 import { ROLE_MOVE_RUN, saveProgramRun } from "@cairn/contract/program-run";
 import { continueProgramRun, type ProgramStep } from "../src/program-run.ts";
@@ -385,4 +385,21 @@ void test("of two machines with one name, the one that stops reporting after the
   assert.equal((await agreed(5)).number, 5);
   await saveMachines({ old: true, new: true, "twin-one": true, "twin-two": false });
   await assert.rejects(agreed(5), { message: "Not heard from since the yes: twin." });
+});
+
+void test("an accepted custom Codex image plan publishes a new destination receiver", async context => {
+  const { environment } = await realHost(context, () => Promise.resolve());
+  const plan: MovePlan = { ...REAL_PLAN, madeAt: iso(START), copyCheckedAt: iso(START), notReported: [], customCodexImage: `sha256:${"a".repeat(64)}` };
+  const receiverKey = "b".repeat(64);
+  const port = hostYesPort({ environment, statePath: resolveFleetStatePath(undefined, environment), draft: () => Promise.resolve(plan),
+    clock: { now: () => START, async wait() {
+      const asked = await readMoveQuestion(environment);
+      assert.equal(asked?.machine, plan.to.nodeId);
+      assert.equal(asked.makeKey, true);
+      await saveMoveAnswer({ machine: asked.machine, question: asked.question, entries: [], receiverKey }, environment);
+    } },
+  });
+  const yes = { at: iso(START), by: "operator", how: "button", digest: movePlanDigest(plan) } as const;
+  await port.saveAcceptedView?.(plan, yes);
+  assert.deepEqual(await readSavedMoveView(environment), { version: 1, plan, at: yes.at, runId: "gateways-1", accepted: true, imageReceiverKey: receiverKey });
 });

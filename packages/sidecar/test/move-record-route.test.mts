@@ -11,7 +11,7 @@ import { CONNECTOR_PROTOCOL_VERSION, machineSubprotocols, parseSidecarFrame, ser
 import { MOVE_QUESTION_FILE_NAME, MOVE_RECORD_PATH, movePlanDigest, readHostMove, readMoveAnswer, removeHostMove, removeMoveQuestion, saveMoveQuestion, saveMoveView, saveMoveYes, writeHostMove, type GatewayStepCall, type GatewayStepRequest } from "@cairn/contract/host-move";
 import { readRecordEntries, resolveHostRecordPaths, saveRecordCopy, type HostRecordEntry } from "@cairn/contract/host-record";
 import { MOVE_PROGRAM_REPORT_PARAMETER, openProgramRun, PROGRAM_RUN_SEEN_EVERY_MILLISECONDS, PROGRAM_RUN_SILENT_AFTER_MILLISECONDS,
-  readProgramRun, readUpdatesHeldSync, removeProgramRun, resolveProgramRunPath, saveProgramRun } from "@cairn/contract/program-run";
+  readProgramRun, readUpdatesHeldSync, removeProgramRun, resolveProgramRunPath, saveProgramRun, saveRoleMoveDecision } from "@cairn/contract/program-run";
 import { askGatewayStep, continueRoleMove, exchangeMoveRecord, localRecordCopy, remoteRecordCopy, resolveRoleMoveLockPath, roleMoveSteps, tryTakeRunLock, type RoleMoveParts } from "@cairn/host-service";
 import { followMoveRecords } from "@cairn/connector";
 import WebSocket from "ws";
@@ -454,7 +454,8 @@ void test("gateway steps require a current authenticated grant and outlive their
   context.after(() => stop.abort());
   const finish = Promise.withResolvers<void>();
   const hung = Promise.withResolvers<void>();
-  const deadline = new AbortController();
+  const cancelWork = Promise.withResolvers<void>();
+  let deadline = new AbortController();
   const timeout = AbortSignal.timeout.bind(AbortSignal);
   context.mock.method(AbortSignal, "timeout", (milliseconds: number) =>
     milliseconds === 30 * 60_000 ? deadline.signal : timeout(milliseconds));
@@ -554,6 +555,7 @@ void test("gateway steps require a current authenticated grant and outlive their
           started.push(step);
           if (step.attempt === 2) throw new Error("Image metadata was missing.");
           if (step.attempt === 3) return hung.promise;
+          if (step.attempt === 4) return cancelWork.promise;
           return finish.promise;
         },
       });
@@ -593,7 +595,17 @@ void test("gateway steps require a current authenticated grant and outlive their
     assert.deepEqual(await ask("old", poll), { status: "failed", reason: "The gateway step was stopped." });
     hung.resolve();
     assert.deepEqual(await ask("old", poll), { status: "failed", reason: "The gateway step was stopped." });
-    assert.deepEqual(started, [request, unpack, later, stuck]);
+    deadline = new AbortController();
+    const toCancel = { ...stuck, attempt: 4 } as const;
+    assert.equal((await ask("old", { ...dispatch, request: toCancel })).status, "ready");
+    const cancel = { action: "cancel", request: toCancel } as const;
+    await saveMoveQuestion({ question: 39, machine: "old", save: null, stepCall: cancel }, environment);
+    assert.equal(await route("old"), undefined);
+    await saveRoleMoveDecision(journal.run, "go-back", environment);
+    assert.equal((await ask("old", cancel)).status, "ready");
+    assert.deepEqual(await ask("old", cancel), { status: "failed", reason: "The gateway step was stopped." });
+    cancelWork.resolve();
+    assert.deepEqual(started, [request, unpack, later, stuck, toCancel]);
     stop.abort();
   });
 });

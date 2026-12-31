@@ -8,7 +8,7 @@ import { PassThrough, Readable } from "node:stream";
 import { buffer } from "node:stream/consumers";
 import test, { type TestContext } from "node:test";
 import { CONNECT_RETRY_BUDGET_MILLISECONDS, type RetryClock } from "@cairn/contract/connect-retry";
-import { MOVE_PIPE_MESSAGE_BYTES, MOVE_SEAL_CHUNK_BYTES, MOVE_SEAL_FRAME_BYTES } from "@cairn/contract/host-move";
+import { MOVE_PIPE_MESSAGE_BYTES, MOVE_SEAL_CHUNK_BYTES, MOVE_SEAL_FRAME_BYTES, preOpenImageItem } from "@cairn/contract/host-move";
 import { WebSocketServer, type WebSocket } from "ws";
 import { MovePipeCut, MovePipeRefused, openMovePipe, type DialMovePipe, type MovePipeEnd } from "../src/move-pipe-client.ts";
 import { makeMoveReceiver, moveSealInfo, openMoveSender } from "../src/move-seal.ts";
@@ -419,6 +419,20 @@ void test("the staging cap counts encrypted bytes across items", ceiling, async 
   const received = receiver.receive({ ...move.options("receiver"), record: shared.record, maxStagingBytes: SECRET.length * 2 },
     [ITEM, "host-key"], move.root, () => assert.fail("Unexpected handoff"));
   await assert.rejects(received, /staging.*limit/u);
+  move.network.close();
+  assert.ok(await sent instanceof MovePipeCut);
+});
+
+void test("pre-open image staging refuses bytes beyond the supplied limit", ceiling, async context => {
+  const move = await fixture(context);
+  const receiver = await createMoveReceiver();
+  const record = { ...move.record, outcome: "pre-open", receiverKey: receiver.fingerprint,
+    planDigest: "a".repeat(64), imageId: `sha256:${"b".repeat(64)}` } as const;
+  const name = preOpenImageItem(record);
+  const sent = sendMoveItems({ ...move.options("sender"), record }, [{ name, chunks: Readable.from([SECRET]) }])
+    .then(() => undefined, (error: unknown) => error);
+  await assert.rejects(receiver.receive({ ...move.options("receiver"), record, maxStagingBytes: SECRET.length },
+    [name], move.root, () => assert.fail("An oversized image was handed off.")), /staging.*limit/u);
   move.network.close();
   assert.ok(await sent instanceof MovePipeCut);
 });
