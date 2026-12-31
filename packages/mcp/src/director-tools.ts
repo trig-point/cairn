@@ -1294,7 +1294,7 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 		description: `Returns as JSON each machine the host lists: name, whether it is connected, its build when reported, update, how the machine's last update from the web app and its offer stand, and disk, its free space, marked low below the host's limit. ${FOR_WHOM} ` +
 			"Updated doesn't say that the machine has the host's build. No update field means there is nothing to tell. " +
 			"nodeId is given where two machines share a name. " +
-			"On the host entry, webAddress is true when a web address is configured and false when the host is local-only. Older hosts and member entries omit it.",
+			"On the host entry, webAddress is true when a public HTTPS browser origin is resolved and false when no public HTTPS browser origin is resolved. Older hosts and member entries omit it.",
 		annotations: {readOnlyHint: true},
 	}, () => askHost({action: "machines"}, {undoable: true}, options));
 	registrar.registerTool("role_move_read", {

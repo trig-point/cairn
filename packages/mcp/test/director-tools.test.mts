@@ -948,6 +948,7 @@ void test("only a session started as a lane hides the tools that do not name lan
 		assert.equal(tools.find(tool => tool.name === "director_agent_stop")?.annotations?.destructiveHint, stopVisible ? true : undefined);
 		assert.equal(registrar.describe().split(". Hidden: ")[1]?.includes("director_agent_stop"), !stopVisible, String(kind));
 		if (kind === "director") assert.match(tools.find(tool => tool.name === PULL_READ.name)?.description ?? "", /Omit number to read the repository's kept openPullRequests/u);
+		if (kind === "director") assert.match(tools.find(tool => tool.name === "machines_read")?.description ?? "", /false when no public HTTPS browser origin is resolved/u);
 	}
 });
 

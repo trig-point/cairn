@@ -1158,22 +1158,34 @@ void test("the composed host refuses an ordinary lane's model settings write and
 });
 
 void test("the operator answer to an inbox escalation is sent to the director's pane", async context => {
+  const openDirector = async (world: World, browser: Awaited<ReturnType<typeof openBrowser>>) => {
+    const lane = await openLane(world);
+    lane.socket.send(serializeFrame({ type: "agent.feed.subscribe", requestId: "director-feed" }));
+    world.control.send(agentList("idle", []));
+    const state = () => lane.messages.find(message => message.type === "agent.state" && message.sessionId === SESSION_ID);
+    await waitFor(() => state() !== undefined, "the director's feed row");
+    const agent = state();
+    assert.ok(agent?.type === "agent.state" && agent.occurrenceId);
+    const ref = { kind: "session", node: LANE_NODE_ID, value: JSON.stringify(["claude", SESSION_ID]) } as const;
+    const role = await exchange(browser, { type: "agent.roles.request", requestId: "director-role",
+      operation: { action: "set", ref, role: "director" } });
+    assert.equal(role?.type, "agent.roles.snapshot");
+    const designation = await exchange(browser, { type: "operator.ask.request", requestId: "set-director",
+      operation: { action: "set-director", ref, occurrenceId: agent.occurrenceId, expected: null } });
+    assert.ok(designation?.type === "operator.ask.result" && designation.result.kind === "director");
+    return lane;
+  };
+  const checkMachines = async (world: World, lane: Awaited<ReturnType<typeof openLane>>, webAddress: boolean) => {
+    const listed = await exchange(lane, { type: "tracked-work.director.request", requestId: "machines", paneId: PANE_ID, operation: { action: "machines" } });
+    assert.ok(listed?.type === "tracked-work.director.result" && listed.result.kind === "machines");
+    assert.partialDeepStrictEqual(listed.result.machines, [{ name: LANE_NODE_ID, connected: true, build: LANE_BUILD }]);
+    assert.equal(listed.result.machines.find(machine => machine.name === world.config.daemon.nodeId)?.webAddress, webAddress);
+  };
+  const local = await startWorld(context, undefined, { boundPrompt: true });
+  await checkMachines(local, await openDirector(local, await openBrowser(local)), false);
   const world = await startWorld(context, {}, { boundPrompt: true });
-  const lane = await openLane(world);
   const browser = await openBrowser(world, await world.assertion(OPERATOR_EMAIL));
-  lane.socket.send(serializeFrame({ type: "agent.feed.subscribe", requestId: "director-feed" }));
-  world.control.send(agentList("idle", []));
-  const state = () => lane.messages.find(message => message.type === "agent.state" && message.sessionId === SESSION_ID);
-  await waitFor(() => state() !== undefined, "the director's feed row");
-  const agent = state();
-  assert.ok(agent?.type === "agent.state" && agent.occurrenceId);
-  const ref = { kind: "session", node: LANE_NODE_ID, value: JSON.stringify(["claude", SESSION_ID]) } as const;
-  const role = await exchange(browser, { type: "agent.roles.request", requestId: "director-role",
-    operation: { action: "set", ref, role: "director" } });
-  assert.equal(role?.type, "agent.roles.snapshot");
-  const designation = await exchange(browser, { type: "operator.ask.request", requestId: "set-director",
-    operation: { action: "set-director", ref, occurrenceId: agent.occurrenceId, expected: null } });
-  assert.ok(designation?.type === "operator.ask.result" && designation.result.kind === "director");
+  const lane = await openDirector(world, browser);
   await exchange(browser, { type: "operator.ask.request", requestId: "tick-crew",
     operation: { action: "set-directed", crew: "providers-orch", directed: true } });
   const directed = await exchange(lane, { type: "tracked-work.director.request", requestId: "directed", paneId: PANE_ID,
@@ -1192,9 +1204,7 @@ void test("the operator answer to an inbox escalation is sent to the director's 
     pane_id: "w9:p1", workspace_id: "paid-workspace", paid_record: "unreadable" }]));
   await waitFor(() => lane.messages.some(message => message.type === "agent.state" && message.paidRecord === "unreadable"), "the unreadable row");
   assert.deepEqual(await paidAgents("one-unreadable"), { kind: "paid-agents", agents: [{ machine: LANE_NODE_ID, agent: "paid-lane", paidRecord: "unreadable" }] });
-  const listed = await exchange(lane, { type: "tracked-work.director.request", requestId: "machines", paneId: PANE_ID, operation: { action: "machines" } });
-  assert.ok(listed?.type === "tracked-work.director.result" && listed.result.kind === "machines");
-  assert.partialDeepStrictEqual(listed.result.machines, [{ name: LANE_NODE_ID, connected: true, build: LANE_BUILD }]);
+  await checkMachines(world, lane, true);
   const id = randomUUID();
   const posted = await exchange(lane, { type: "director.inbox.request", requestId: "post", paneId: PANE_ID,
     operation: { action: "post", id, body: { kind: "decision", ticket: "CAI-6096", need: "Choose", evidence: "#3057" } } });
