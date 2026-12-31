@@ -120,6 +120,13 @@ function repairStopEntry(reason: MergeReason): readonly MergeStopEntry[] {
   }];
 }
 
+export function mergeDecisionLines({ decisionId, decisionWords, decisionDate, line, chose, proposal, missing }:
+  Pick<MergeReason, "decisionId" | "decisionWords" | "decisionDate" | "line" | "chose" | "proposal" | "missing">): string[] {
+  if (decisionId === undefined || decisionDate === undefined || line === undefined) return [missing];
+  return [`Decision ${decisionId} (${decisionDate})`, ...(decisionWords ? [`Operator's words: ${decisionWords}`] : []),
+    ...(chose ? [`Operator chose ${chose}`] : []), ...(proposal ? [`Proposal: ${proposal}`] : []), `Pull request line: ${line}`];
+}
+
 /** Empty for what nobody can lift: conflicts, unknown mergeability, the merge queue, and unread sources. */
 export function mergeStopReasonsOf(reason: MergeReason): readonly MergeStopEntry[] {
   switch (reason.kind) {
@@ -129,6 +136,12 @@ export function mergeStopReasonsOf(reason: MergeReason): readonly MergeStopEntry
     case "repair-check": return repairStopEntry(reason);
     case "review-size": return reason.shortfall === undefined ? [] : [{ reason: { kind: "review-size", ...reason.shortfall }, text: reason.missing }];
     case "pr-size": return reason.prSize === undefined ? [] : [{ reason: { kind: "pr-size", ...reason.prSize }, text: reason.missing }];
+    case "design-decision": {
+      const { decisionId, line, evidenceHash } = reason;
+      return decisionId && line && evidenceHash?.trim()
+        ? [{ reason: { kind: "design-decision", decisionId, line, evidenceHash }, text: mergeDecisionLines(reason).join("\n") }] : [];
+    }
+    case "design-decision-not-read":
     case "conflict":
     case "mergeable-unknown":
     case "in-merge-queue":
