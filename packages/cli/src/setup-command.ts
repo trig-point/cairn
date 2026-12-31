@@ -810,11 +810,12 @@ function printLeftOut(herdrResume: readonly HerdrResumeIssue[], print: (line: st
   if (manual !== undefined) print(manual);
 }
 
-function requireSetupPartAnswers(part: RunnablePart | undefined, values: SetupValues, previous: SetupAnswers | undefined, answers: SetupAnswers): void {
+function requireSetupPartAnswers(part: RunnablePart | undefined, values: SetupValues, previous: SetupAnswers | undefined, answers: SetupAnswers, retiring: boolean): void {
   requireSetup(values["take-over-herdr"] !== true || answers.role === "member", "--take-over-herdr requires a member.");
   requireSetup(part !== "connect" || answers.role === "host", CONNECT_ON_MEMBER);
   requireSetup(part !== "agents" || isDeepStrictEqual(answers.gatewayClientPorts, previous?.gatewayClientPorts),
     "Change gateway client ports with cairn setup install.");
+  requireSetup(!retiring || answers.role === "host" && part !== "agents", "Run cairn setup install to finish retiring the kept gateways.");
 }
 
 async function setupClosingLines(part: RunnablePart | undefined, answers: SetupAnswers, previous: SetupAnswers | undefined,
@@ -899,12 +900,11 @@ async function runSetupInvocation(part: RunnablePart | undefined, values: SetupV
     requireLegacySelection(legacySetup.expected, answers);
     requireSetup(values["print-admit-line"] !== true || answers.role === "member", "--print-admit-line requires a member.");
     if (!confirmed) { options.print("setup-confirmation: Confirm these answers before continuing."); return 3; }
-    requireSetupPartAnswers(part, values, previous, answers);
-    requireSetup(options.retiring !== true || answers.role === "host" && part !== "agents", "Run cairn setup install to finish retiring the kept gateways.");
+    const retiring = options.retiring === true;
+    requireSetupPartAnswers(part, values, previous, answers, retiring);
     await preflightLegacyCorpus(options, legacySetup);
     await validateSetupHost(answers, previous, options.environment, upgrade);
     await requireOpenGateway(answers, options.environment);
-    const retiring = options.retiring === true;
     if ((options.steps ?? options.partSteps) === undefined) await withOutsideCommands(options,
       () => checkSetupPrerequisites(answers, options.platform, options.environment, signal, undefined, legacySetup),
       { path: join(tmpdir(), `cairn-prerequisites-${randomUUID()}.jsonl`), recordReceipt: false, report: options.print });
