@@ -60,6 +60,8 @@ export function createConversationHandler(options: ConversationOptions | undefin
   const quotas = { ...defaultQuotas, ...options?.quotas }, now = options?.now ?? (() => new Date());
   const streams = new Map<string, number>(), hours = new Map<string, number>(), pending = new Map<string, Promise<Reply>>();
   let streamCount = 0, hour = -1;
+  const allowsTurnImages = (definition: Definition, input: ReturnType<typeof schemas.createTurnRequest.parse>) =>
+    input.images === undefined || (photoUploads && definition.images !== undefined);
   function refusal(code: string): ErrorCode {
     if (code === "connector_upgrade_required") { report?.(code); return "worker_node_offline"; }
     return Object.hasOwn(APP_SURFACE_HTTP_ERRORS, code) ? code as ErrorCode : "internal_error";
@@ -207,7 +209,7 @@ export function createConversationHandler(options: ConversationOptions | undefin
         const { relay, current } = context;
         if (child === "turns") {
           const parsed = schemas.createTurnRequest.safeParse(body.value);
-          if (!parsed.success || (parsed.data.images !== undefined && (!photoUploads || pinnedDefinition.images === undefined))) return "validation_failed";
+          if (!parsed.success || !allowsTurnImages(pinnedDefinition, parsed.data)) return "validation_failed";
           return submitTurn(options, store, relay, owner, current, pinnedDefinition, parsed.data, keyId);
         }
         if (questionId !== undefined && questionTurn !== undefined) {
