@@ -141,11 +141,17 @@ export type ParsedReviewSeat = Readonly<{
 }> | Readonly<{ kind: "legacy"; provider: ReviewModelProvider | null; model: null; effort: null; company: ReviewCompany;
   name: string; readsFolder: boolean; whenAlone: boolean }> | Readonly<{ kind: "conventions"; provider: "claude"; company: "anthropic"; name: "conventions" }>;
 
+function legacyReviewSeat(id: string): Extract<ParsedReviewSeat, { kind: "legacy" }> | undefined {
+  const legacy = legacyReviewers.find((entry) => entry.name === id || entry.commit?.includes(id) || entry.folder?.includes(id));
+  return legacy === undefined ? undefined : { kind: "legacy", provider: legacy.provider, model: null, effort: null, company: legacy.company,
+    name: legacy.name, readsFolder: legacy.folder?.includes(id) === true, whenAlone: legacy.whenAlone === true };
+}
+
 export function parseReviewSeatId(id: string, family?: ReviewListFamily): ParsedReviewSeat | undefined {
   if (id === "conventions") return family === "approach" ? undefined : { kind: "conventions", provider: "claude", company: "anthropic", name: "conventions" };
-  const legacyName = legacyReviewers.some((legacy) => legacy.name === id || legacy.commit?.includes(id) || legacy.folder?.includes(id));
+  const legacy = family === "approach" ? undefined : legacyReviewSeat(id);
   for (const [rosterFamily, roster] of [["review", reviewSeats], ["approach", approachSeats]] as const) {
-    if ((family !== undefined && family !== rosterFamily) || (family === undefined && rosterFamily === "approach" && legacyName)) continue;
+    if ((family !== undefined && family !== rosterFamily) || (family === undefined && rosterFamily === "approach" && legacy !== undefined)) continue;
     const pin = roster.find(seat => seat.id === id);
     if (pin !== undefined) {
       const identity = resolveSeatIdentity(rosterFamily, pin.provider, pin.model, pin.effort);
@@ -155,13 +161,7 @@ export function parseReviewSeatId(id: string, family?: ReviewListFamily): Parsed
         whenAlone: identity.whenAlone, pool: identity.pool };
     }
   }
-  for (const legacy of family === "approach" ? [] : legacyReviewers) {
-    const readsFolder = legacy.folder?.includes(id) === true;
-    if (readsFolder || legacy.commit?.includes(id) === true || legacy.name === id) {
-      return { kind: "legacy", provider: legacy.provider, model: null, effort: null, company: legacy.company,
-        name: legacy.name, readsFolder, whenAlone: legacy.whenAlone === true };
-    }
-  }
+  if (legacy !== undefined) return legacy;
   const namedPin = [...reviewerNames].find(([, name]) => name === id);
   if (namedPin !== undefined && family !== "approach") return parseReviewSeatId(namedPin[0], family);
   const match = /^(review|approach)\.(codex|claude|gemini|muse|gateway)\.([a-z]+)\.(.+)$/u.exec(id);
