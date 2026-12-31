@@ -1888,14 +1888,15 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
 
   public broadcastModelGateway(): void {
     const gateway = this.modelGatewayFor?.();
-    if (gateway?.mode !== "gateway" || gateway.recorded === undefined) return;
+    if (gateway?.mode !== "gateway") return;
     for (const leg of this.legs) {
       if (leg.helloAccepted && !leg.closed && leg.role !== "session") this.updateModelGateway(leg, gateway);
     }
   }
 
   private updateModelGateway(leg: AdmittedLeg, gateway = this.modelGatewayFor?.()): void {
-    if (gateway?.mode === "gateway" && gateway.recorded !== undefined && !isDeepStrictEqual(leg.lastModelGateway, gateway)) {
+    if (gateway?.mode === "gateway" && (gateway.recorded !== undefined || leg.lastModelGateway === undefined)
+      && !isDeepStrictEqual(leg.lastModelGateway, gateway)) {
       this.sendHelloAck(leg, gateway);
     }
   }
@@ -2953,7 +2954,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     feed.controlAdmitted(leg.id);
     feed.connected();
     // The first hello acknowledges identity before the feed identifies the control leg.
-    if (leg.judgeHistory !== undefined) this.sendHelloAck(leg);
+    if (leg.judgeHistory !== undefined) this.sendHelloAck(leg, this.modelGatewayFor?.() ?? leg.lastModelGateway);
     if (nodeId === this.canonicalCorpusNodeId) this.feedConsumer?.restateStatuses(this.feedConsumer.availability().keys());
     // An attach that arrived while this machine was between dials has been waiting for this leg.
     for (const entry of this.targetsForMachine(nodeId)) {

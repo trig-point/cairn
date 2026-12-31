@@ -456,7 +456,7 @@ void test("an open gateway move withholds the destination until a live numbered 
     const composed = await composeSidecar(config, { localClaudeSessionStatus: "none", onDiagnostic: (line) => said.push(String(line)) });
     try {
       const port = composed.connectorUplink!.address().port;
-      const gateway = await openRawLeg(port, GATEWAY, { ...baseHello, gatewayCa: CA });
+      const gateway = await openRawLeg(port, GATEWAY, { ...baseHello, gatewayCa: CA, judgeHistory: "request" });
       const connected = await openRawLeg(port, CLIENT, baseHello);
       const acknowledgments = (leg: RawLeg) => leg.received.filter(frame => frame.type === "connector.hello.ack");
       const initial = acknowledgments(connected)[0]?.modelGateway;
@@ -472,8 +472,16 @@ void test("an open gateway move withholds the destination until a live numbered 
         return open;
       };
       const abandoned = await openAndCheck();
+      await gateway.exchange({ type: "connector.feed.status", status: "feed-available" },
+        frame => frame.type === "connector.hello.ack" && frame.judgeHistory === true);
+      assert.deepEqual(acknowledgments(gateway).at(-1)?.modelGateway, initial);
+      const rolledBack = await openRawLeg(port, CLIENT, baseHello);
+      assert.equal(acknowledgments(rolledBack)[0]?.modelGateway, undefined);
       await recordMoveOutcome(abandoned, "went-back");
       await waitForUplinkCondition(async () => (await probe(port, undefined, CLIENT.secret)).modelGateway !== undefined, "the rolled back gateway record");
+      await waitForUplinkCondition(() => acknowledgments(rolledBack).length > 1, "the restored unnumbered gateway");
+      assert.deepEqual(acknowledgments(rolledBack)[1]?.modelGateway, initial);
+      rolledBack.socket.terminate();
       assert.equal(acknowledgments(connected).length, 1);
       const entry = await openAndCheck();
       const waiting = await openRawLeg(port, CLIENT, baseHello);
@@ -523,7 +531,7 @@ void test("gateway announcements recover from an unreadable record and a failed 
     const diagnostics: string[] = [];
     let refuseFlush = true;
     let writeHost = true;
-    const record = createGatewayRecord(process.env, error => failures.push(error), async path => {
+    const record = createGatewayRecord(process.env, error => { failures.push(error); return Promise.reject(new Error("diagnostic rejected")); }, async path => {
       if (refuseFlush) throw new Error("injected gateway record flush failure");
       await confirmConfigFileSurvives(path);
       if (!writeHost) return;
@@ -537,6 +545,9 @@ void test("gateway announcements recover from an unreadable record and a failed 
     await record.refresh();
     assert.equal(record.current().kind, "unavailable");
     assert.equal(gateway.modelGatewayFor(), undefined);
+    await rm(recordPath);
+    await record.refresh();
+    assert.equal(gateway.modelGatewayFor(), undefined, "deleting the damaged record must not announce an unnumbered gateway");
     const published: NonNullable<ReturnType<typeof gateway.modelGatewayFor>>[] = [];
     const observer = record.watch(50, () => {
       const ack = gateway.modelGatewayFor();

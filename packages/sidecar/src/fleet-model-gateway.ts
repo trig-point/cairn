@@ -5,7 +5,7 @@ import { isDeepStrictEqual } from "node:util";
 import type { ConfigEnvironment, ModelBalancerId } from "@cairn/contract/config";
 import { confirmConfigFileSurvives } from "@cairn/contract/config-writer";
 import type { ConnectorHelloAckFrame, RoleNumber, RoleReport } from "@cairn/contract/fleet";
-import { readRecordEntriesIfPresent, resolveHostRecordPaths, type AnnouncedRole, type HostRecordEntry } from "@cairn/contract/host-record";
+import { readRecordEntriesIfPresent, resolveHostRecordPaths, UnreadableHostFile, type AnnouncedRole, type HostRecordEntry } from "@cairn/contract/host-record";
 import { securePrivateDirectory, type PrivateDirectoryOptions } from "@cairn/host-service";
 
 type FleetModelGateway = NonNullable<ConnectorHelloAckFrame["modelGateway"]>;
@@ -99,7 +99,7 @@ export type GatewayRecordView =
 
 export function createGatewayRecord(
   environment: ConfigEnvironment,
-  onError: (error: unknown) => void,
+  onError: (error: unknown) => void | Promise<void>,
   confirm = confirmConfigFileSurvives,
 ) {
   const { recordPath } = resolveHostRecordPaths(environment);
@@ -109,8 +109,9 @@ export function createGatewayRecord(
   let lastReadError: string | undefined;
 
   const report = (error: unknown): void => {
-    try { onError(error); }
-    catch (sinkError) { process.emitWarning("Gateway record diagnostic failed", { detail: String(sinkError) }); }
+    const warn = (sinkError: unknown) => process.emitWarning("Gateway record diagnostic failed", { detail: String(sinkError) });
+    try { void Promise.resolve(onError(error)).catch(warn); }
+    catch (sinkError) { warn(sinkError); }
   };
   const readGateways = async () => {
     const entries = await readRecordEntriesIfPresent(environment);
@@ -138,6 +139,7 @@ export function createGatewayRecord(
         ...(latest?.outcome === "open" ? { open: latest } : {}) };
       lastReadError = undefined;
     } catch (error) {
+      if (error instanceof UnreadableHostFile) observedFile = true;
       confirmed = undefined;
       view = { kind: "unavailable", ...(previousMachine === undefined ? {} : { previousMachine }) };
       const message = String(error);
