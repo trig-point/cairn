@@ -219,16 +219,25 @@ export function placeTickets(snapshot: ResolvedPlan, present: readonly PresentMe
   return { tracked, outside };
 }
 
-/** Every key the plans name, and those that no tracked ticket has now or had, by uppercase key. The items share one connection. */
+/**
+ * Every key the plans name and every open blocker no tracked project holds, and those outside keys no tracked
+ * ticket has now or had, by uppercase key. The items share one connection.
+ */
 export function plannedTickets(items: readonly KeelItem[]): Readonly<{ named: ReadonlySet<string>; outside: ReadonlySet<string> }> {
   const tracked = new Set(items.flatMap(({ evidence }) => (confirmedMembers(evidence) ?? [])
     .flatMap(({ identifier, previousIdentifiers = [] }) => [identifier, ...previousIdentifiers].map((key) => key.toUpperCase()))));
+  const held = new Set(items.flatMap(({ evidence }) => (confirmedMembers(evidence) ?? []).map(({ issueRef }) => refKey(issueRef))));
   // The names a plan is judged by, which a broken link does not drop.
   const plans = items.map(({ item, evidence }) => ({ read: confirmedMembers(evidence) !== null,
     keys: (planNames(item, evidence).snapshot?.tasks ?? []).flatMap(({ ticket }) => ticket === null ? [] : [ticket.toUpperCase()]) }));
-  return { named: new Set(plans.flatMap(({ keys }) => keys)),
+  // An open blocker a confirmed member waits on, held by no tracked project, is asked for like a plan ticket so its project can be named.
+  const blocks = items.map(({ item, evidence }) => (confirmedMembers(evidence) ?? []).flatMap((member) => member.blockedBy.flatMap((blocker) =>
+    isOpen(blocker.category) && blocker.issueRef.connectionId === item.projectRef.connectionId
+      && !held.has(refKey(blocker.issueRef)) && !tracked.has(blocker.identifier.toUpperCase())
+      ? [blocker.identifier.toUpperCase()] : [])));
+  return { named: new Set([...plans.flatMap(({ keys }) => keys), ...blocks.flat()]),
     // Until the project's own members are read, none of its plan's tickets counts as outside.
-    outside: new Set(plans.flatMap(({ read, keys }) => read ? keys.filter((key) => !tracked.has(key)) : [])) };
+    outside: new Set([...plans.flatMap(({ read, keys }) => read ? keys.filter((key) => !tracked.has(key)) : []), ...blocks.flat()]) };
 }
 
 type KeelTaskState = PageKeel["tasks"][number]["state"];
@@ -1366,7 +1375,7 @@ function blockerLookupOf(items: PageInput["items"], newest: ReadonlyMap<string, 
     const held = newest.get(refKey(issueRef));
     const holder = held === undefined ? undefined : byItemId.get(held.itemId);
     if (held !== undefined && holder !== undefined && !sameProject(asking, holder.item)) {
-      return { projectName: holder.name, projectItemId: held.itemId, title: held.member.title, url: held.member.url };
+      return { projectName: holder.name, projectItemId: held.itemId, title: held.member.title, url: httpsUrl(held.member.url) ?? null };
     }
     if (held !== undefined && holder !== undefined) return undefined;
     const outside = outsideByConnection.get(issueRef.connectionId)
@@ -1374,7 +1383,7 @@ function blockerLookupOf(items: PageInput["items"], newest: ReadonlyMap<string, 
     const ticket = outside.get(issueKeyOf(issueRef))?.answer?.ticket;
     const projectUrl = httpsUrl(ticket?.projectUrl);
     if (ticket == null || (ticket.projectName === undefined && projectUrl === undefined)) return undefined;
-    return { projectName: ticket.projectName ?? null, ...(projectUrl === undefined ? {} : { projectUrl }), url: ticket.url };
+    return { projectName: ticket.projectName ?? null, ...(projectUrl === undefined ? {} : { projectUrl }), url: httpsUrl(ticket.url) ?? null };
   };
 }
 

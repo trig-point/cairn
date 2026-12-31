@@ -226,7 +226,7 @@ function BlockerProject({ blocker, onOpenProjectTicket }: { blocker: Blocker; on
   const name = blocker.projectName ?? "Other project";
   if (blocker.projectItemId !== undefined && onOpenProjectTicket !== undefined) {
     const { projectItemId, identifier } = blocker;
-    return <button className="tw-task" type="button" title={`Open ${identifier} in ${name}`} onClick={() => onOpenProjectTicket(projectItemId, identifier)}>{name}</button>;
+    return <button className="tw-task max-w-full wrap-anywhere" type="button" title={`Open ${identifier} in ${name}`} aria-label={`Open ${identifier} in ${name}`} onClick={() => onOpenProjectTicket(projectItemId, identifier)}>{name}</button>;
   }
   if (blocker.projectUrl !== undefined) {
     return <ExternalLink title={`Open ${name} in Linear`} url={blocker.projectUrl}>{name}</ExternalLink>;
@@ -271,7 +271,7 @@ export function BlockedBy({ detail, onOpenTask, onOpenProjectTicket, notSetUp }:
               <span>{[label(member.issueRef), laneOf.get(refKey(member.issueRef))].filter(Boolean).join(" · ")}</span>
               <span className="tw-muted">waits for</span>
               {member.blockedBy.map((blocker) => (
-                <Fragment key={blocker.identifier}>
+                <Fragment key={refKey(blocker.issueRef)}>
                   {blocker.url === null ? <code>{blocker.identifier}</code> : <TicketLink member={{ ...blocker, url: blocker.url, title: blocker.title ?? blocker.identifier }} />}
                   <BlockerProject blocker={blocker} onOpenProjectTicket={onOpenProjectTicket} />
                 </Fragment>

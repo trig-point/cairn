@@ -16,7 +16,7 @@ import { SessionTicketStore } from "../src/session-ticket-store.ts";
 import type { AskSessionTokens, BuildTokenSources } from "../src/tracked-work-build-tokens.ts";
 import { deriveAttention } from "../src/tracked-work-attention.ts";
 import { LinearTeamKeys } from "../src/linear-team-keys.ts";
-import type { OutsideReads, OutsideTicketReader } from "../src/tracked-work-outside-tickets.ts";
+import { decodeOutsideEntries, encodeOutsideEntries, type OutsideReads, type OutsideTicketReader } from "../src/tracked-work-outside-tickets.ts";
 import type { DescriptionReader } from "../src/tracked-work-ticket-requirements.ts";
 import { TrackerDriverRegistry, type LinkReads, type MembershipRead, type TrackerDriver } from "../src/tracked-work-drivers.ts";
 import { GitHubMergeReader, type MergeReadCaps } from "../src/tracked-work-github.ts";
@@ -26,7 +26,7 @@ import { readReviewTokens } from "../src/host-review-reads.ts";
 import { REVIEW_TOKENS_BATCH, SWEEP_TICKS_PER_INTERVAL } from "../src/tracked-work-limits.ts";
 import { connectionPolicy, keyFileSource, reconcileLinearConnections } from "../src/tracked-work-linear-connections.ts";
 import { LinearQuota, POINTS_BUDGET } from "../src/tracked-work-linear-quota.ts";
-import { decodeTrackedWorkSummary } from "@cairn/contract/tracked-work-page";
+import { decodeTrackedWorkSummary, encodeTrackedWorkPage } from "@cairn/contract/tracked-work-page";
 import { buildTrackedWorkPage } from "../src/tracked-work-page.ts";
 import { confirmFailure, loadStartedPrReads, ticketPrReads } from "../src/tracked-work-pr-status.ts";
 import { createTrackedWorkDispositions, loadItemEvidence } from "../src/tracked-work-read.ts";
@@ -586,10 +586,11 @@ function githubFetch(fake: { calls: { owner: string; numbers: number[] }[]; stat
   };
 }
 
-type Linked = { id: string; completedAt: string; category: "completed" | "canceled" | "started" | "unstarted"; prs: string[]; project: string; classLabels?: ("judgment" | "standard")[] };
-const present = ({ id, completedAt, category, classLabels }: Linked) => ({ ...classLabels && { classLabels }, issueRef: { connectionId: "linear-work", externalId: id }, presence: "present", identifier: `CAI-${id}`, previousIdentifiers: [],
+type Linked = { id: string; completedAt: string; category: "completed" | "canceled" | "started" | "unstarted"; prs: string[]; project: string; classLabels?: ("judgment" | "standard")[]; blockers?: readonly { externalId: string; identifier: string; category: WorkflowCategory }[] };
+const present = ({ id, completedAt, category, classLabels, blockers }: Linked) => ({ ...classLabels && { classLabels }, issueRef: { connectionId: "linear-work", externalId: id }, presence: "present", identifier: `CAI-${id}`, previousIdentifiers: [],
   title: id, url: `https://linear.app/cairn/issue/${id}`, teamId: "team", workflowStateId: "state", workflowStateName: category, category, priorityRank: null, transitions: [] as never[],
-  blockedBy: [] as never[], descriptionWait: null, sourceChangedAt: completedAt, completedAt: category === "completed" ? completedAt : null }) as const;
+  blockedBy: (blockers ?? []).map(({ externalId, identifier, category: blockerCategory }) => ({ issueRef: { connectionId: "linear-work", externalId }, identifier, category: blockerCategory, stateName: blockerCategory === "started" ? "Doing" : "Todo" })),
+  descriptionWait: null, sourceChangedAt: completedAt, completedAt: category === "completed" ? completedAt : null }) as const;
 
 /** Completed members with their PRs behind a stub driver, a GitHub transport that answers from `states`, and a clock the test steps. */
 function mergeSetup(options: { catchUpOnStart?: boolean; fleet?: () => FleetReading; path?: string; intervalMs?: number; caps?: Partial<MergeReadCaps>; keelSource?: KeelSource; linkedKeel?: KeelSource; onSend?: (store: TrackedWorkStore) => void; onAccess?: (store: TrackedWorkStore) => void; busy?: boolean; onKeelSource?: (repository: string) => void; status?: typeof fetch; required?: typeof fetch; readyOwners?: string[]; teams?: readonly string[]; readReviewHistory?: HostReviewRead; buildTokens?: BuildTokenSources } = {}) {
@@ -616,7 +617,7 @@ function mergeSetup(options: { catchUpOnStart?: boolean; fleet?: () => FleetRead
   const linked: { current: KeelSource | null | undefined } = { current: options.linkedKeel ?? null };
   let clock = NOW;
   /** Linear's plan tickets by key: a category, null for not found, or a failure's reason. A test sets `wait` to hold the answer. */
-  const outside = { askedAt: new Map<string, string>(), tickets: new Map<string, WorkflowCategory | null | Readonly<{ reason: string }>>(), asked: [] as string[][], wait: undefined as Promise<void> | undefined, teamsWait: undefined as Promise<void> | undefined, readTeams: undefined as LinearDriver["readTeamKeys"] | undefined };
+  const outside = { askedAt: new Map<string, string>(), tickets: new Map<string, WorkflowCategory | null | Readonly<{ reason: string }>>(), projects: new Map<string, Readonly<{ projectName: string; projectUrl: string }>>(), asked: [] as string[][], wait: undefined as Promise<void> | undefined, teamsWait: undefined as Promise<void> | undefined, readTeams: undefined as LinearDriver["readTeamKeys"] | undefined };
   /** Descriptions by issue id, or a failure's reason. */
   const descriptions = { texts: new Map<string, string | Readonly<{ reason: string }>>(), asked: [] as string[][] };
   const readTickets: OutsideTicketReader["readTickets"] = async (keys) => {
@@ -625,7 +626,7 @@ function mergeSetup(options: { catchUpOnStart?: boolean; fleet?: () => FleetRead
     const reads: OutsideReads["reads"] = new Map(keys.map((key) => {
       const found = outside.tickets.get(key) ?? null;
       return [key, typeof found === "object" && found !== null ? { kind: "failed", ...found } : { kind: "answered",
-        ticket: found === null ? null : { issueId: `uuid-${key}`, key, url: `https://localhost/issue/${key}`, statusName: found, category: found, blockedBy: [], descriptionWait: null } }] as const;
+        ticket: found === null ? null : { issueId: `uuid-${key}`, key, url: `https://localhost/issue/${key}`, statusName: found, category: found, blockedBy: [], descriptionWait: null, ...(outside.projects.get(key) ?? {}) } }] as const;
     }));
     return { reads, cost: { requests: 1, points: 1 }, askedAt: outside.askedAt };
   };
@@ -2379,7 +2380,7 @@ void test("a pass asks once for the plans' tickets outside the board, again afte
   run.outside.tickets.set("PER-1", "unstarted");
   await run.pass(0);
   assert.deepEqual([run.outside.asked, planStates(run)], [[["PER-1"], ["NOBODY-9"]], ["ready", "waiting", "not-found"]], "two plans name the key; a key of no team is asked alone and last, for it may be a renamed team's");
-  assert.ok(run.diagnostics.includes("Tracked work: asked linear-work for 2 plan tickets outside every tracked project: 2 answered, 0 refused, 0 failed, 2 requests, 2 points."));
+  assert.ok(run.diagnostics.includes("Tracked work: asked linear-work for 2 plan and blocker tickets outside every tracked project: 2 answered, 0 refused, 0 failed, 2 requests, 2 points."));
   await run.pass(15);
   assert.equal(run.outside.asked.length, 2);
   run.outside.tickets.set("PER-1", "completed");
@@ -2394,6 +2395,41 @@ void test("a pass asks once for the plans' tickets outside the board, again afte
   planOf(run, OUTSIDE_PLAN.slice(1).map((row) => ({ ...row, dependsOn: [] })));
   await run.pass(61);
   assert.equal(run.store.outsideTickets("linear-work").size, 0, "an entry no plan names goes");
+  await run.refresher.stop();
+});
+
+void test("CAI-8033 polish: an open blocker in an untracked project, named by no plan, is asked, stored with its project, and shown on the page", async () => {
+  const run = mergeSetup({ teams: ["CAI", "PER"], linkedKeel: KEEL_SOURCE });
+  run.addProject("project-2");
+  run.members.push({ id: "1", completedAt: X, category: "unstarted", prs: [], project: "project-1", blockers: [
+    { externalId: "uuid-PER-9", identifier: "PER-9", category: "unstarted" },
+    { externalId: "2", identifier: "CAI-2", category: "unstarted" },
+    { externalId: "uuid-PER-8", identifier: "PER-8", category: "completed" },
+  ] });
+  run.members.push({ id: "2", completedAt: X, category: "unstarted", prs: [], project: "project-2" });
+  planOf(run, [{ task: "1.1", ticket: "CAI-1" }]);
+  run.outside.tickets.set("PER-9", "unstarted");
+  run.outside.projects.set("PER-9", { projectName: "Side quest", projectUrl: "https://linear.app/cairn/project/side-quest" });
+  await run.pass(0);
+  const asked = run.outside.asked.flat();
+  assert.ok(asked.includes("PER-9"), "the untracked blocker is asked although no plan names it");
+  assert.ok(!asked.includes("PER-8") && !asked.includes("CAI-2"), "a closed blocker and a tracked project's ticket are not asked");
+  const entry = run.store.outsideTickets("linear-work").get("PER-9");
+  assert.deepEqual([entry?.answer?.ticket?.key, entry?.answer?.ticket?.projectName, entry?.answer?.ticket?.projectUrl],
+    ["PER-9", "Side quest", "https://linear.app/cairn/project/side-quest"], "the answer is stored with its project");
+  const roundTripped = decodeOutsideEntries(encodeOutsideEntries(run.store.outsideTickets("linear-work")));
+  assert.deepEqual([roundTripped.get("PER-9")?.answer?.ticket?.projectName, roundTripped.get("PER-9")?.answer?.ticket?.projectUrl],
+    ["Side quest", "https://linear.app/cairn/project/side-quest"], "the stored project survives a round trip");
+  const built = run.page();
+  assert.equal(encodeTrackedWorkPage(built).ok, true);
+  const { selection } = built;
+  assert.equal(selection.kind, "project");
+  if (selection.kind !== "project") return;
+  assert.deepEqual(selection.detail.members?.find(({ identifier }) => identifier === "CAI-1")?.blockedBy, [
+    { issueRef: { connectionId: "linear-work", externalId: "uuid-PER-9" }, identifier: "PER-9", category: "unstarted", title: null, projectName: "Side quest",
+      url: "https://localhost/issue/PER-9", projectUrl: "https://linear.app/cairn/project/side-quest" },
+    { issueRef: { connectionId: "linear-work", externalId: "2" }, identifier: "CAI-2", category: "unstarted", title: null, projectName: null, url: null },
+  ], "the page names the blocker's untracked project");
   await run.refresher.stop();
 });
 

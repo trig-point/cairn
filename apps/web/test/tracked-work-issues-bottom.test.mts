@@ -85,6 +85,7 @@ void test("CAI-8033: a blocker in another tracked project is a button naming it,
     { detail: { ...tracker, assignments: [], taskMapping: [], members: [{ ...first, category: "unstarted" as const, blockedBy: [row] }] }, onOpenProjectTicket: open }));
   const trackedRow = { ...blocker, title: "Ticket CAI-5126", projectName: "Billing", projectItemId: "billing" };
   assert.match(markup(trackedRow, () => undefined), /<button[^>]*title="Open CAI-5126 in Billing"[^>]*>Billing<\/button>/u, "tracked other project opens in place");
+  assert.match(markup(trackedRow, () => undefined), /<button[^>]*aria-label="Open CAI-5126 in Billing"[^>]*>/u, "the button's accessible name carries the ticket key and its project");
   assert.doesNotMatch(markup(trackedRow), /<button[^>]*>Billing<\/button>/u, "without the opener it is plain words");
   assert.match(markup({ ...blocker, projectName: "Side quest", projectUrl: "https://localhost/cairn/project/sidequest" }),
     /<a[^>]*href="https:\/\/localhost\/cairn\/project\/sidequest"[^>]*>Side quest<\/a>/u, "untracked other project links to Linear");
