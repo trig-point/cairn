@@ -1,13 +1,4 @@
-import {reviewModelSettingsAnswerSchema, reviewModelSettingsSaveSchema, reviewModelSettingsUndoSchema,
-	type ReviewModelSettingsAnswer, type ServerMessage} from "@cairn/contract";
-import {z} from "zod";
-
-// The host validates documents so callers receive the same field issues and voting floors as the web route.
-export const reviewModelSettingsToolInput = z.looseObject({
-	revision: reviewModelSettingsSaveSchema.shape.revision,
-	document: z.json().optional(),
-	undo: reviewModelSettingsUndoSchema.shape.undo.optional(),
-});
+import {reviewModelSettingsAnswerSchema, type ReviewModelSettingsAnswer, type ServerMessage} from "@cairn/contract";
 
 export function reviewModelSettingsToolResult(answer: ReviewModelSettingsAnswer) {
 	return {

@@ -9,9 +9,9 @@ import {isAbsolute} from "node:path";
 import {fileURLToPath} from "node:url";
 import {promisify} from "node:util";
 import {modelSettingsAnswer, readLaneModelSettings} from "./lane-model-settings.ts";
-import {laneModelSettingsWriteSchema, type LaneModelSettingsAnswer} from "@cairn/contract";
+import {laneModelSettingsWriteSchema, reviewModelSettingsToolInput, type LaneModelSettingsAnswer} from "@cairn/contract";
 import {requestReviewModelSettings} from "@cairn/connector";
-import {reviewModelSettingsToolInput, reviewModelSettingsToolResult, reviewModelSettingsWriteResult} from "./review-model-settings.ts";
+import {reviewModelSettingsToolResult, reviewModelSettingsWriteResult} from "./review-model-settings.ts";
 
 import {requestLocalReviewHistory, type LocalReviewHistoryResult} from "@cairn/connector/local-review-history";
 import {
