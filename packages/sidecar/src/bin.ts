@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 import { writeSync } from "node:fs";
+import { readHostUpdateHold } from "@cairn/contract/host-state-list";
 import { dirname } from "node:path";
 import { listenForWindowsStop, withSharedPowerShell, type WindowsStopListener } from "@cairn/host-service";
 import { fileURLToPath } from "node:url";
-import { loadConfig, readBootstrapUrl, readCommitCount, readReleaseBuild, readSidecarRuntimeDigest, readSidecarRuntimeDigestParallel, resolveLaneTemplatesPath } from "@cairn/contract/config";
+import { loadConfig, readBootstrapUrl, readCommitCount, readReleaseBuild, readSidecarRuntimeDigest, readSidecarRuntimeDigestParallel, resolveLaneTemplatesPath, resolveFleetStatePath } from "@cairn/contract/config";
 import type { FleetReloadOutcome } from "./connector-uplink/registry-reload.ts";
 import { ExactReloadConfigError, captureRegistryReloadReporter, createRequestedReload, readExactReloadConfig, reportRegistryReload, type RequestedReloadResult } from "./connector-uplink/registry-reload-report.ts";
 import { startRegistryReloadTrigger } from "./connector-uplink/registry-reload-trigger.ts";
@@ -124,6 +125,8 @@ async function main(): Promise<void> {
     const { composeSidecar } = await import("./compose.ts");
     const warnOfRelease = (message: string) => { process.stderr.write(`cairn-sidecar: warning: ${message}\n`); };
     const releaseBuild = readReleaseBuild(dirname(fileURLToPath(import.meta.url)), warnOfRelease);
+    const hold = await readHostUpdateHold(dirname(resolveFleetStatePath(undefined)), releaseBuild, config.daemon.nodeId,
+      error => warnOfRelease(String(error)));
     const releaseRoot = fileURLToPath(new URL("../../../", import.meta.url));
     // Only reload reports use it, so the server listens without waiting for a slow disk.
     const readingDigest = readRuntimeDigest(releaseRoot);
@@ -132,6 +135,7 @@ async function main(): Promise<void> {
       hostSince: hostStart.since,
       announcedGateways: await readAnnouncedRole("gateways"),
       releaseBuild,
+      ...(hold.kind === "hold" ? { updateHold: hold } : {}),
       bootstrapUrl: readBootstrapUrl(releaseRoot, releaseBuild, warnOfRelease),
       commitCount: readCommitCount(releaseRoot, releaseBuild, warnOfRelease) ?? undefined,
       laneTemplatesPath: resolveLaneTemplatesPath(),
@@ -149,6 +153,7 @@ async function main(): Promise<void> {
       });
     }
     reloadFleet = async (): Promise<void> => {
+      if (sidecar.updateHeld()) { warnOfRelease("The host is still starting"); return; }
       // Re-read from disk, because a registry row edited in the file is the whole point of the
       // signal; a load that fails keeps the registry that is live.
       let next: Awaited<ReturnType<typeof readExactReloadConfig>>;
@@ -174,6 +179,8 @@ async function main(): Promise<void> {
         process.stdout.write(`cairn-sidecar: fleet reload reporting degraded: ${status.cause}\n`);
       }
     };
+    await sidecar.opened;
+    if (shutdownRequested) { await closePromise; return; }
     // Windows: the request is the trigger, so the registry is applied only for a checked, matching request.
     const requestedReload = createRequestedReload({ environment: process.env, releaseDigest: await readingDigest,
       onConfigUnavailable: sidecar.invalidateLaneAdmissionConfig, apply: (next, digest) => sidecar.reloadFleet(next, digest) });

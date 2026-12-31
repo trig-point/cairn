@@ -393,7 +393,7 @@ type AskPageAddress = Readonly<{ origin: string | undefined; hostNodeId: string 
 export function operatorAskDisposition(path: string, browserOrigin: string | AskPageAddress | undefined, hosted = true, delivery?: AskDelivery, review?: ReviewRoundPort,
   knowsMachine: KnowsMachine = () => false, outputPath = `${path}.output`, crews: DirectedPorts = {},
   checkFolder?: CheckFolder,
-  imageOptions: { limit?: number; ready?: () => Promise<void> } = {}): AskDisposition {
+  imageOptions: { limit?: number; ready?: () => Promise<void>; afterOpen?: (start: () => void) => void } = {}): AskDisposition {
   const address = typeof browserOrigin === "string" ? browserOrigin : browserOrigin?.origin;
   const origin = address === undefined ? undefined : new URL(address);
   const originFor = (context: RouterHandlerContext): URL | undefined => {
@@ -418,15 +418,16 @@ export function operatorAskDisposition(path: string, browserOrigin: string | Ask
   };
   const images = askImageStore(path, imageOptions.limit);
   let imagesWritable = hosted;
-  if (hosted) {
+  const afterOpen = imageOptions.afterOpen ?? ((start: () => void) => start());
+  if (hosted) afterOpen(() => {
     try { reconcileAskImages(path); }
     catch (error) {
       imagesWritable = false;
       delivery?.onError(new Error(`Answer image cleanup failed (${(error as NodeJS.ErrnoException).code ?? "unreadable"})`));
     }
-  }
+  });
   let outputs: DatabaseSync | undefined;
-  const outputStore = () => outputs ??= openAskOutputs(outputPath, store());
+  const outputStore = () => outputs ??= openAskOutputs(outputPath, store(), afterOpen, error => delivery?.onError(error instanceof Error ? error : new Error("Ask output cleanup failed", { cause: error })));
 
   const pendingReviews = new Set<string>();
   function flushReviewReceipts(): void {
@@ -464,8 +465,8 @@ export function operatorAskDisposition(path: string, browserOrigin: string | Ask
     }
   }
   const flush = () => { try { flushReviewReceipts(); } catch (error) { review?.onError(error); } };
-  const retryReceipts = review === undefined || closed ? undefined : setInterval(flush, 5_000).unref();
-  if (retryReceipts !== undefined) queueMicrotask(flush);
+  let retryReceipts: ReturnType<typeof setInterval> | undefined;
+  if (review !== undefined && !closed) afterOpen(() => { retryReceipts = setInterval(flush, 5_000).unref(); queueMicrotask(flush); });
 
   function deliver(ask: StoredAsk, manualRetry: boolean, director = false, attachments?: EncodedPromptAttachment[]): void {
     const recipient = director ? ask.directorDelivery : ask;

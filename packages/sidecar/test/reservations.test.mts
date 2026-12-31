@@ -2657,3 +2657,19 @@ void test("sessionWorkedOn returns undefined when only an answered resume withou
     paneId: "pane-bare", sessionId: "conv-1", occurrenceId: "occ-bare", parentAgentId: null });
   assert.equal(pool.sessionWorkedOn("conv-1", { startId: "other", attemptId: "other-att", keys: ["CAI-1"], beforeMs: 1_000_200 }), undefined);
 });
+
+void test("startup only removes saved holds after the host opens", async context => {
+  const dir = await mkdtemp(join(tmpdir(), "cairn-held-start-"));
+  const path = join(dir, "attempts.sqlite"), read = () => reading(undefined, 0);
+  const original = LaneReservations.open(path, policy, read);
+  claim(original).reserve();
+  original.close();
+  let cleanup = () => assert.fail("Cleanup was not scheduled");
+  const pool = LaneReservations.open(path, policy, read, start => { cleanup = start; });
+  const db = new DatabaseSync(path);
+  context.after(async () => { db.close(); pool.close(); await rm(dir, { recursive: true, force: true }); });
+  const row = () => db.prepare("SELECT state FROM lane_attempts").get();
+  assert.ok(row());
+  cleanup();
+  assert.equal(row(), undefined);
+});

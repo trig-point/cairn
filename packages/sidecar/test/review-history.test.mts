@@ -39,7 +39,7 @@ const query = (roundKey: string): ReviewHistoryOperation => ({ name: "review_que
 const output = (result: unknown): ReviewHistoryResult =>
   ({ outcome: "tool-result", result: { content: [{ type: "text", text: JSON.stringify(result) }] } });
 
-async function historyWorld(register: ResourceRegistrar, canonicalNodeId = corpusHost.nodeId) {
+async function historyWorld(register: ResourceRegistrar, canonicalNodeId = corpusHost.nodeId, updateHeld?: () => boolean) {
   const directory = mkdtempSync(join(tmpdir(), "review-route-"));
   register(() => rmSync(directory, { recursive: true, force: true }));
   const databasePath = join(directory, "private.sqlite");
@@ -71,7 +71,7 @@ async function historyWorld(register: ResourceRegistrar, canonicalNodeId = corpu
     return output(row?.round.round_key ?? null);
   });
   const server = await startUplink(register, { bindHost: "127.0.0.1", port: 0, reviewDataHostNodeId: host.nodeId,
-    verifier: new StaticMachineRegistry([member, host, corpusHost]), helloTimeoutMs: 2_000, canonicalCorpusNodeId: canonicalNodeId });
+    verifier: new StaticMachineRegistry([member, host, corpusHost]), helloTimeoutMs: 2_000, canonicalCorpusNodeId: canonicalNodeId, ...(updateHeld === undefined ? {} : { updateHeld }) });
   server.useCorpusReadRouter(new CorpusReadRouter({ canonicalNodeId }));
   const port = server.address().port;
   const connect = async (credential: MachineCredential, reviewHistory: ReviewHistoryRoute | undefined, beforeFeed?: ReviewHistoryOperation,
@@ -129,10 +129,13 @@ async function historyWorld(register: ResourceRegistrar, canonicalNodeId = corpu
 const report = { name: "review_report", arguments: { date: "2026-12-23" } } as const;
 
 void test("the host reads a report and last rounds and approach checks from the data host, and names a data host that is not connected", async () => {
-  await withBoundedUplinkFixture(historyWorld, async (world) => {
+  let held = true;
+  await withBoundedUplinkFixture(register => historyWorld(register, corpusHost.nodeId, () => held), async (world) => {
     assert.deepEqual(await world.server.readReviewHistory(member.nodeId, report),
       { outcome: "unavailable", reason: "data-host-unavailable" });
     await world.openHost(world.adapterHost);
+    assert.deepEqual(await world.server.readReviewHistory(member.nodeId, report), { outcome: "unavailable", reason: "data-host-unavailable" });
+    held = false;
     const reply = await world.server.readReviewHistory(member.nodeId, report);
     assert.ok(reply.outcome === "tool-result" && reply.result.isError !== true);
     const [content] = reply.result.content;

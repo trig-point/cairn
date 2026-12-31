@@ -1,3 +1,4 @@
+import { SOURCE_REVISION_URL_PATH } from "@cairn/contract/config";
 import type { GitHubAccessRoutes } from "./github-access.ts";
 import type { GitHubAppRoutes } from "./github-app.ts";
 import type { LinearConnectionRoutes } from "./linear-connections-route.ts";
@@ -174,6 +175,8 @@ export type StartSidecarOptions = Readonly<{
   build?: string | undefined;
   /** Whether lanes are served; /healthz answers 503 while this is false. Absent means always. */
   readReady?: () => boolean;
+  afterOpen?: ((start: () => void) => void) | undefined;
+  readUpdateHold?: () => { unreadableReason?: string } | undefined;
 }>;
 
 export async function startSidecar(
@@ -196,7 +199,7 @@ export async function startSidecar(
   const local: { host?: ReturnType<typeof localhostListeners> | undefined } = {};
   const localHost = validatedConfig.hostMode === "local";
   const localSignIns = await localSignInsWithoutAccess(accessConfigured, options.localSignIns,
-    { authToken: configuredToken, requirePersonAtSignIn: localHost,
+    { authToken: configuredToken, requirePersonAtSignIn: localHost, afterOpen: options.afterOpen,
       withoutAuthenticator: validatedConfig.localPersonCheckWithoutAuthenticator,
       origin: () => local.host?.origin(), address: () => local.host?.address, claim: () => local.host?.claim() ?? Promise.resolve("The host is still starting") });
   const accessVerifier = cloudflareVerifier ?? localSignIns?.verifier;
@@ -311,11 +314,27 @@ export async function startSidecar(
     if (!servePersonCheck(request, response, accessVerifier, localHost, reportSignIn)) handleRequest(request, response);
   });
   const serve = (request: IncomingMessage, response: ServerResponse): void => {
+    const hold = options.readUpdateHold?.();
+    if (hold !== undefined) {
+      const path = requestPath(request.url);
+      const build = options.build ?? RELEASE_BUILD_UNKNOWN;
+      response.setHeader("cache-control", "no-store");
+      if (request.method === "GET" && directLoopbackRequest(request)) {
+        if (path === SIDECAR_HEALTHZ_PATH) return void handleHttpRequest(request, response, startedAt, { verification, operatorEmailMissing }, staticWeb,
+          { build, ready: () => !closing && (options.readReady?.() ?? true), hold });
+        if (path === SOURCE_REVISION_URL_PATH) {
+          response.writeHead(200, { "content-type": "text/plain" }).end(`${build}\n`);
+          return;
+        }
+      }
+      return sendJson(response, 503, { error: "The host is still starting" });
+    }
     if (!accessConfigured && serveLocalRequest(request, response, local.host?.origin())) return;
     serveSignIn(request, response);
   };
   let closing = false;
   const upgrade = (request: IncomingMessage, socket: Duplex, head: Buffer): void => {
+    if (options.readUpdateHold?.() !== undefined) { rejectUpgrade(socket, 503, "The host is still starting"); return; }
     void handleUpgrade(request, socket, head, validatedConfig, webSocketServer, cloudflareVerifier, localSignIns, local.host?.origin(), options.authenticateSetupHost, () => closing);
   };
   const server = createServer(serve);
@@ -558,7 +577,7 @@ function answeredSignInReading(request: IncomingMessage, response: ServerRespons
 function localSignInsWithoutAccess(
   accessConfigured: boolean,
   options: LocalSignInOptions | undefined,
-  host: Pick<Parameters<typeof openLocalSignIns>[0], "authToken" | "origin" | "address" | "claim" | "requirePersonAtSignIn" | "withoutAuthenticator">,
+  host: Pick<Parameters<typeof openLocalSignIns>[0], "authToken" | "origin" | "address" | "claim" | "requirePersonAtSignIn" | "withoutAuthenticator" | "afterOpen">,
 ): Promise<LocalSignIns | undefined> {
   if (accessConfigured || options === undefined) return Promise.resolve(undefined);
   return openLocalSignIns({ ...options, ...host });
@@ -678,7 +697,7 @@ async function handleHttpRequest(
   startedAt: number,
   access: Readonly<{ verification: "on" | "off" | "local"; operatorEmailMissing: boolean }>,
   staticWeb: Awaited<ReturnType<typeof createStaticWebHandler>>,
-  serving: Readonly<{ build: string; ready: () => boolean }>,
+  serving: Readonly<{ build: string; ready: () => boolean; hold?: { unreadableReason?: string } }>,
 ): Promise<void> {
   if (request.method !== "GET" && request.method !== "HEAD") {
     sendJson(response, 404, { error: "not found" });
@@ -705,6 +724,7 @@ async function handleHttpRequest(
     uptimeSeconds: Math.floor((performance.now() - startedAt) / 1_000),
     // Deploy checks use this to distinguish a local host from a host behind Access.
     accessVerification: access.verification,
+    ...(serving.hold === undefined ? {} : { updateHold: true, updateHoldReason: serving.hold.unreadableReason }),
     ...(access.operatorEmailMissing ? { error: SIDECAR_OPERATOR_EMAIL_MISSING } : {}),
   });
 }

@@ -35,6 +35,7 @@ type Entry = Readonly<{ shown: string; node: string; name: string; since: string
 type Keys = Readonly<{ cairnId: string | null; session: string | null }>;
 
 type PullRequestAgentsOptions = Readonly<{
+  afterOpen?: (start: () => void) => void;
   path: string;
   /** A host without an uplink has no lanes to answer about. */
   hosted: boolean;
@@ -104,7 +105,7 @@ export class PullRequestAgents {
   readonly #options: PullRequestAgentsOptions;
   readonly #now: () => number;
   readonly #startedAt: number;
-  readonly #stopRefresh: () => void;
+  #stopRefresh = () => {};
   /** When GitHub was last asked about an entry whose agent is gone. */
   readonly #swept = new Map<string, number>();
   #database: DatabaseSync | undefined;
@@ -115,7 +116,7 @@ export class PullRequestAgents {
     this.#now = options.now ?? Date.now;
     this.#startedAt = this.#now();
     this.#closed = !options.hosted;
-    this.#stopRefresh = options.feed.onRosterComplete((nodeId) => { this.#refreshListed(nodeId); });
+    (options.afterOpen ?? (start => start()))(() => { this.#stopRefresh = options.feed.onRosterComplete(nodeId => this.#refreshListed(nodeId)); });
     // After a restart the entries are refreshed before anybody asks.
     try { if (!this.#closed && existsSync(options.path)) this.#store(); } catch (error) { options.onError(error); }
   }

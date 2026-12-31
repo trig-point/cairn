@@ -119,6 +119,7 @@ export async function openLocalSignIns(options: LocalSignInOptions & Readonly<{
   withoutAuthenticator?: boolean | undefined;
   authToken: SecretValue | undefined;
   requirePersonAtSignIn?: boolean;
+  afterOpen?: ((start: () => void) => void) | undefined;
   /** Where the page is served, e.g. http://localhost:4319; absent while another program may answer there. */
   origin: () => string | undefined;
   /** The same address, known as soon as the host listens. */
@@ -240,7 +241,7 @@ export async function openLocalSignIns(options: LocalSignInOptions & Readonly<{
       }, Math.min(Math.max(operatorAccess.expiresAt - now(), 0), 2 ** 31 - 1));
       ended.signal.addEventListener("abort", stop, { once: true });
     };
-    arm();
+    (options.afterOpen ?? (start => start()))(() => { if (!closed && !ended.signal.aborted) arm(); });
   };
   function load(records: readonly Stored[]): void {
     for (const record of records) {
