@@ -522,6 +522,12 @@ async function refuseInstalledLocalSetup(option: string | undefined, environment
   requireSetup("unreadable" in config || hostInstallMode(config) !== "local", `${option} requires a web address.`);
 }
 
+function earlySavedAnswersMode(values: SetupValues, webOption: string | undefined, confirmSaved: boolean) {
+  if (values["print-admit-line"] === true && confirmSaved) return "confirm";
+  if (values["print-join"] === true || values["print-admit-line"] === true || values["add-gateway"] === true) return "strict";
+  return webOption !== undefined && values.answers === undefined ? "preflight" : "skip";
+}
+
 async function executeSetupCommand({ values, positionals }: ReturnType<typeof parseSetupArguments>, options: SetupCommandOptions, prompt: SetupPrompt, signal: AbortSignal, suspendQuestions: () => () => void, legacySetup: LegacySetup): Promise<number> {
     if (options.environment[BOOTSTRAP_DEFER_LAUNCHER] === "published") {
       requireSetup(positionals.length === 0 && Object.keys(values).length === 0, "Launcher finalization takes no setup options.");
@@ -538,10 +544,10 @@ async function executeSetupCommand({ values, positionals }: ReturnType<typeof pa
     const adopted = jobs === undefined ? undefined : await adoptConnector(jobs, selected, values, options, prompt, signal);
     if (typeof adopted === "number") return adopted;
     if (adopted === undefined) await requireNoMemberHandoff(options.environment);
-    const shortcut = values["print-join"] === true || values["print-admit-line"] === true || values["add-gateway"] === true;
-    const ignoreInvalid = !shortcut || confirmSaved && values["print-admit-line"] === true;
-    const previous = shortcut || (webOption !== undefined && values.answers === undefined)
-      ? await readSavedAnswers(shortcut ? options : { ...options, print: () => undefined }, ignoreInvalid ? () => undefined : undefined) : undefined;
+    const readMode = earlySavedAnswersMode(values, webOption, confirmSaved);
+    const previous = readMode === "skip" ? undefined
+      : await readSavedAnswers(readMode === "preflight" ? { ...options, print: () => undefined } : options,
+        readMode === "strict" ? undefined : () => undefined);
     requireWebSetup(webOption, previous);
     if (values["add-gateway"] === true && gatewayAlreadyChosen(selected, values, previous, options)) return 0;
     const answered = options.bootstrap ? undefined : await runWithoutSteps(selected, values, previous, options);
@@ -685,6 +691,13 @@ function printLeftOut(herdrResume: readonly HerdrResumeIssue[], print: (line: st
   if (manual !== undefined) print(manual);
 }
 
+function requireSetupPartAnswers(part: RunnablePart | undefined, values: SetupValues, previous: SetupAnswers | undefined, answers: SetupAnswers): void {
+  requireSetup(values["take-over-herdr"] !== true || answers.role === "member", "--take-over-herdr requires a member.");
+  requireSetup(part !== "connect" || answers.role === "host", CONNECT_ON_MEMBER);
+  requireSetup(part !== "agents" || isDeepStrictEqual(answers.gatewayClientPorts, previous?.gatewayClientPorts),
+    "Change gateway client ports with cairn setup install.");
+}
+
 async function runSetupInvocation(part: RunnablePart | undefined, values: SetupValues, previous: SetupAnswers | undefined,
   options: SetupCommandOptions, prompt: SetupPrompt, signal: AbortSignal, suspendQuestions: () => () => void,
   heldLock: NonNullable<SetupOptions["heldLock"]>, folders: SetupReceiptFolders, legacySetup: LegacySetup, repairAnswers: boolean): Promise<number> {
@@ -704,7 +717,7 @@ async function runSetupInvocation(part: RunnablePart | undefined, values: SetupV
     const pasteFiles = options.readSecret === undefined ? desktopPasteFiles(options.environment, options.platform) : undefined;
     const handoffs = createSetupHandoffs({ ...options, clock: options.clock ?? SYSTEM_TOOL_CLOCK, signal, mode: "interactive",
       isTTY: interactive, suspendQuestions, ...(pasteFiles === undefined ? {} : { pasteFiles }) });
-    const cloudQuestions = values.answers === undefined && previous?.hostMode !== "local" && (part === undefined || part === "connect") ? cloudflare.questions(options, handoffs) : undefined;
+    const cloudQuestions = part === undefined || part === "connect" ? cloudflare.questions(options, handoffs) : undefined;
     let succeeded = false;
     let retryGateway = false;
     let closingLines: string[] = [];
@@ -720,10 +733,7 @@ async function runSetupInvocation(part: RunnablePart | undefined, values: SetupV
     requireLegacySelection(legacySetup.expected, answers);
     requireSetup(values["print-admit-line"] !== true || answers.role === "member", "--print-admit-line requires a member.");
     if (!confirmed) { options.print("setup-confirmation: Confirm these answers before continuing."); return 3; }
-    requireSetup(values["take-over-herdr"] !== true || answers.role === "member", "--take-over-herdr requires a member.");
-    requireSetup(part !== "connect" || answers.role === "host", CONNECT_ON_MEMBER);
-    requireSetup(part !== "agents" || isDeepStrictEqual(answers.gatewayClientPorts, previous?.gatewayClientPorts),
-      "Change gateway client ports with cairn setup install.");
+    requireSetupPartAnswers(part, values, previous, answers);
     await preflightLegacyCorpus(options, legacySetup);
     await requireOpenGateway(answers, options.environment);
     if ((options.steps ?? options.partSteps) === undefined) await withOutsideCommands(options,
