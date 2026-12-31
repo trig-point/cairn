@@ -104,6 +104,39 @@ function githubEnvironment(environment: NodeJS.ProcessEnv, repository: string, d
     CAIRN_GITHUB_REPO: repository, GH_PROMPT_DISABLED: "1", [GITHUB_MERGE_DEADLINE_ENV]: String(deadline) };
 }
 
+function writeMergeResult(context: Context, json: boolean, reading: Reading | undefined, result: Outcome, message: string): void {
+  const reasons = reading?.mayMerge.reasons ?? [];
+  const stops = reading?.stops ?? null;
+  const { designDecisionExcludedFiles, designDecisionAdvisories } = reading ?? {};
+  if (json) {
+    context.print(JSON.stringify({ ...result, message, reasons, stops, designDecisionExcludedFiles, designDecisionAdvisories },
+      (_key, value: unknown) => typeof value === "string" ? escapeUnprintable(value) : value));
+    return;
+  }
+  const write = result.outcome === "merged" ? context.print : context.warn;
+  write(result.outcome === "merged" ? `Merged ${result.sha}` : escapeUnprintable(message));
+  if (result.outcome === "merged" && stops === "off" && reasons.length > 0) write("Would have stopped");
+  for (const reason of reasons) {
+    const lines = reason.kind === "design-decision" ? mergeDecisionLines(reason) : [`${reason.kind} (${reason.owner}): ${reason.missing}`];
+    for (const line of lines) write(`  ${escapeUnprintable(line)}`);
+  }
+  if (reading?.designDecision === "blocking") write("Change the work, bring the pivot to the operator, or lift the stop on Stops");
+  for (const file of designDecisionExcludedFiles ?? []) write(`Excluded from design decision review: ${escapeUnprintable(file)}`);
+  for (const advisory of designDecisionAdvisories ?? []) write(escapeUnprintable(advisory));
+}
+
+function ledgerRefusal(reading: Reading, args: Request): string | undefined {
+  if (reading.repository !== args.repository || reading.pr !== args.number || reading.headSha !== args.headSha ||
+    reading.state !== "OPEN") return LEDGER_UNREAD;
+  if (reading.designDecision === "blocking") return "A design decision stops this merge";
+  if (reading.designDecision === "not-read") {
+    return reading.mayMerge.reasons.find(({ kind }) => kind === "design-decision-not-read")?.cause
+      ?? reading.diagnostic ?? "Design decisions could not be read";
+  }
+  if (reading.stops === "not-read") return LEDGER_UNREAD;
+  return reading.stops === "on" && reading.mayMerge.answer !== "may-merge" ? "The ledger says to wait" : undefined;
+}
+
 async function merge(args: Request, context: Context, io: Runtime): Promise<number> {
   const wait = <Result>(label: string, operation: () => Promise<Result>) =>
     installWait({ progress: context.progress, elapsed: true, heartbeat: true }, label, admissionClock, operation);
@@ -112,35 +145,12 @@ async function merge(args: Request, context: Context, io: Runtime): Promise<numb
   const deadline = io.now() + DECISION_LIFETIME_NS;
   const reading = ledger.kind === "reading" ? ledger : undefined;
   const finish = (result: Outcome, message: string): number => {
-    const reasons = reading?.mayMerge.reasons ?? [];
-    const stops = reading?.stops ?? null;
-    const { designDecisionExcludedFiles, designDecisionAdvisories } = reading ?? {};
-    if (args.json) context.print(JSON.stringify({ ...result, message, reasons, stops, designDecisionExcludedFiles, designDecisionAdvisories },
-      (_key, value: unknown) => typeof value === "string" ? escapeUnprintable(value) : value));
-    else {
-      const write = result.outcome === "merged" ? context.print : context.warn;
-      write(result.outcome === "merged" ? `Merged ${result.sha}` : escapeUnprintable(message));
-      if (reasons.length > 0) {
-        if (result.outcome === "merged" && stops === "off") write("Would have stopped");
-        for (const reason of reasons) {
-          const lines = reason.kind === "design-decision" ? mergeDecisionLines(reason) : [`${reason.kind} (${reason.owner}): ${reason.missing}`];
-          for (const line of lines) write(`  ${escapeUnprintable(line)}`);
-        }
-      }
-      if (reading?.designDecision === "blocking") write("Change the work, bring the pivot to the operator, or lift the stop on Stops");
-      for (const file of designDecisionExcludedFiles ?? []) write(`Excluded from design decision review: ${escapeUnprintable(file)}`);
-      for (const advisory of designDecisionAdvisories ?? []) write(escapeUnprintable(advisory));
-    }
+    writeMergeResult(context, args.json, reading, result, message);
     return result.outcome === "merged" ? 0 : result.outcome === "refused" ? 1 : 2;
   };
   if (reading === undefined) return finish(refused, LEDGER_UNREAD);
-  if (reading.repository !== args.repository || reading.pr !== args.number || reading.headSha !== args.headSha ||
-    reading.state !== "OPEN") return finish(refused, LEDGER_UNREAD);
-  if (reading.designDecision === "blocking") return finish(refused, "A design decision stops this merge");
-  if (reading.designDecision === "not-read") return finish(refused,
-    reading.mayMerge.reasons.find(({ kind }) => kind === "design-decision-not-read")?.cause ?? reading.diagnostic ?? "Design decisions could not be read");
-  if (reading.stops === "not-read") return finish(refused, LEDGER_UNREAD);
-  if (reading.stops === "on" && reading.mayMerge.answer !== "may-merge") return finish(refused, "The ledger says to wait");
+  const refusal = ledgerRefusal(reading, args);
+  if (refusal !== undefined) return finish(refused, refusal);
 
   if (transportDebugEnabled(context.environment)) return finish(refused, "Disable NODE_DEBUG for GitHub requests");
   const env = githubEnvironment(context.environment, reading.repository, deadline);
