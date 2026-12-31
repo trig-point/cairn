@@ -118,7 +118,7 @@ function startedStatus(input: StatusInput, needs: Readonly<{ needYou?: number }>
 const hasActiveLane = (assignments: StatusInput["assignments"]): boolean =>
   assignments.some(({ claim: { rowState } }) => rowState === "working" || rowState === "waiting-on-run" || rowState === "unknown");
 
-const countedOpenPr = (member: Member, now: number, reads: ReturnType<StartedPrReads["get"]>): boolean =>
+export const countedOpenPr = (member: Member, now: number, reads: ReturnType<StartedPrReads["get"]>): boolean =>
   reads?.some(({ row }) => {
     const status = confirmedPrStatus(row);
     return status?.snapshot.state === "open" && (member.category === "started" || now - Date.parse(status.readAt) <= PR_STATUS_MAX_AGE_MS);

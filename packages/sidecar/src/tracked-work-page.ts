@@ -47,7 +47,7 @@ import { lanesNeverSetUp, planNextStep, planReadyOrder, readyTicketRows, readyWa
 import { asNewestRead, countedFor, newestReads, NOT_STARTED, askedAs, planNames, planResolver, type ResolvedPlan, type ResolvedTask, type ResolvePlan, type NewestRead, type TicketName } from "./tracked-work-plan-reading.ts";
 import { ticketVerdicts } from "./tracked-work-ready-verdict.ts";
 import type { ReadinessVerdict } from "./tracked-work-readiness.ts";
-import { blockerStateReader, planHolds, projectStatus, type BlockerState, type PlanHolds, type PlanReading, type StatusInput } from "./tracked-work-status.ts";
+import { blockerStateReader, countedOpenPr, planHolds, projectStatus, type BlockerState, type PlanHolds, type PlanReading, type StatusInput } from "./tracked-work-status.ts";
 import type { LostAttempt, StoredInitiative, StoredObservation } from "./tracked-work-store.ts";
 import { buildTokensOf } from "./tracked-work-build-tokens.ts";
 import { namesOfReviews, presentAddress, type RepositoryNames } from "./repository-names.ts";
@@ -768,7 +768,7 @@ type Selected = Selection & Readonly<{ derived: Derived; blockerState: BlockerSt
 
 /** Indexes the link and merge rows once, so each member's delivery is a lookup rather than a scan. */
 function selectProject(item: TrackedItem, evidence: ItemEvidence, resolve: ResolvePlan, freeLanes: FreeLanes | undefined, lanes: Derived["attention"]["assignments"] | null, roundOf: RoundField, names: RepositoryNames, tickets?: KeelTickets,
-  statuses?: Pick<PageInput, "startedPrReads" | "evaluatedAt" | "pullRequestsOf">, answers = NO_ANSWERS, rows?: RowReads, newest: ReadonlyMap<string, NewestRead> = new Map(), blockerLookup?: BlockerLookup): Selection {
+  statuses?: Pick<PageInput, "startedPrReads" | "evaluatedAt" | "pullRequestsOf">, answers = NO_ANSWERS, rows?: RowReads, newest: ReadonlyMap<string, NewestRead> = new Map(), blockerLookup?: BlockerLookup, blockerState?: BlockerState): Selection {
   const present = confirmedMembers(evidence);
   const links = indexRows(evidence.links);
   const merges = indexRows(evidence.merges);
@@ -794,7 +794,7 @@ function selectProject(item: TrackedItem, evidence: ItemEvidence, resolve: Resol
     item, present, delivery, startedNoAccess, names, byRef: new Map((present ?? []).map((member) => [refKey(member.issueRef), member])),
     startedPrRows: new Map(started.map(({ issueRef, rows }) => [refKey(issueRef), rows.slice(0, MAX_MEMBER_PULL_REQUESTS)])),
     keelNotMerged: snapshot === null ? keelNotMerged(item, evidence) : undefined,
-    resolvedTickets: placed.tracked, ...keelView(snapshot, judged, freeLanes?.kind === "known" ? freeLanes.count : null, worked, placed, answers, rowVerdicts(item, evidence, snapshot, judged, placed, answers, rows, newest), tickets?.namedElsewhere, blockerLookup, statuses),
+    resolvedTickets: placed.tracked, ...keelView(snapshot, judged, freeLanes?.kind === "known" ? freeLanes.count : null, worked, placed, answers, rowVerdicts(item, evidence, snapshot, judged, placed, answers, rows, newest), tickets?.namedElsewhere, blockerLookup, statuses, blockerState, newest),
     keelLink: keelLinkUnreadable(item, newestConfirmed(evidence.project)) ? { keelLinkUnreadable: true } : {},
     blockerLookup,
   };
@@ -816,7 +816,7 @@ function selectedProject(derived: Derived, input: PageInput, tickets: KeelTicket
   const newest = newestReads(railOrder(input.items), derived.item.itemId);
   const selection = selectProject(derived.item, derived.evidence, resolve, input.freeLanes, lanesKnown(input) ? assignments : null,
     reviewRounds(input.reviews, input.evaluatedAt, input.prStatusOf), namesOfReviews(input.reviews), tickets, input, outsideAnswersOf(input, derived.item.projectRef.connectionId),
-    rowReads(input, derived.item.projectRef.connectionId, blockerState), newest, blockerLookupOf(input.items, newest, input.outsideTickets, derived.item));
+    rowReads(input, derived.item.projectRef.connectionId, blockerState), newest, blockerLookupOf(input.items, newest, input.outsideTickets, derived.item), blockerState);
   const { ready, order } = orderInputOf(derived, input, selection, input.readyWaits?.get(derived.item.itemId));
   const readAt = Date.parse(newestConfirmed(derived.evidence.membership)?.readAt ?? "");
   return { ...selection, derived, blockerState, readAt, namedElsewhere: tickets.namedElsewhere, ready, next: nextStepOf(derived, input, selection, order),
@@ -1033,7 +1033,7 @@ const wholeKeys = (keys: readonly string[]): string => {
 
 function keelView(snapshot: ResolvedPlan | null, present: readonly PresentMember[] | null, freeLanes: number | null, worked: ReadonlySet<string> | null,
   placed: PlacedTickets, answers: OutsideAnswers, rows: ReturnType<typeof rowVerdicts>, namedElsewhere?: ReadonlySet<IssueKey>, blockerLookup?: BlockerLookup,
-  statuses?: Pick<PageInput, "startedPrReads" | "pullRequestsOf">): Pick<Selection, "keel" | "taskMapping" | "notInKeel"> {
+  statuses?: Pick<PageInput, "startedPrReads" | "pullRequestsOf" | "evaluatedAt">, blockerState?: BlockerState, newest: ReadonlyMap<string, NewestRead> = new Map()): Pick<Selection, "keel" | "taskMapping" | "notInKeel"> {
   if (snapshot === null) return { keel: null, taskMapping: [], notInKeel: [] };
   const { plan, planned, states, gaps } = planTaskStates(snapshot, present, placed, answers.categories, answers.unread);
   const byIdentifier = new Map((present ?? []).map((member) => [member.identifier.toUpperCase(), member]));
@@ -1042,10 +1042,12 @@ function keelView(snapshot: ResolvedPlan | null, present: readonly PresentMember
     const pending = new Map([[refKey(member.issueRef), member.issueRef]]);
     for (const [key, issueRef] of pending) {
       const current = byRef.get(key) ?? blockerLookup?.(issueRef)?.member;
-      if (current === undefined || !isOpen(current.category)) continue;
+      if (current === undefined) continue;
+      const state = blockerState!(current, newest.get(key)?.readAt ?? -Infinity);
+      if (!state.open) continue;
       if (claims.has(key)) return true;
       const reads = statuses?.pullRequestsOf?.(issueRef) ?? statuses?.startedPrReads?.get(key);
-      if (reads?.some(({ row }) => confirmedPrStatus(row)?.snapshot.state === "open")) return true;
+      if (countedOpenPr({ ...current, category: state.category }, statuses!.evaluatedAt, reads)) return true;
       for (const blocker of current.blockedBy) pending.set(refKey(blocker.issueRef), blocker.issueRef);
     }
     return false;

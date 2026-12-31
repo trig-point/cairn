@@ -572,7 +572,7 @@ void test("CAI-6173: a started task with no live lane and no open PR warns", () 
 void test("a started task counts work on its open blockers", async (context) => {
   const subject = (blockers: string[] = []) => member("TEST-2", "doing", blockers.map(blockedByLink));
   const blocker = (state: string, blockers: string[] = []) => member("TEST-3", state, blockers.map(blockedByLink));
-  const cases: readonly [string, Member[], string[], boolean, "OPS" | "SPIKE" | null, boolean, Member[]?][] = [
+  const cases: readonly [string, Member[], string[], boolean, "OPS" | "SPIKE" | null, boolean, Member[]?, { oldPr?: boolean; newerClosed?: boolean }?][] = [
     ["own lane", [subject()], ["TEST-2"], false, null, false],
     ["blocking ticket with a lane", [subject(["TEST-3"]), blocker("doing")], ["TEST-3"], false, null, false],
     ["blocking ticket with an open pull request", [subject(["TEST-3"]), blocker("doing")], [], true, null, false],
@@ -584,20 +584,26 @@ void test("a started task counts work on its open blockers", async (context) => 
     ["lane beyond a blocker in another project", [subject(["TEST-3"])], ["TEST-4"], false, null, false, [blocker("todo", ["TEST-4"]), member("TEST-4", "doing")]],
     ["open pull request on a blocker in another project", [subject(["TEST-3"])], [], true, null, false, [blocker("doing")]],
     ["open pull request on an unstarted blocker", [subject(["TEST-3"]), blocker("todo")], [], true, null, false],
+    ["old pull request on an unstarted blocker", [subject(["TEST-3"]), blocker("todo")], [], true, null, true, undefined, { oldPr: true }],
     ["lane behind a finished blocker", [subject(["TEST-3"]), blocker("done", ["TEST-4"]), member("TEST-4", "doing")], ["TEST-4"], false, null, true],
+    ["newer read closes a blocker before a lane", [subject(["TEST-3"]), blocker("todo", ["TEST-4"]), member("TEST-4", "doing")], ["TEST-4"], false, null, true,
+      [member("TEST-8", "todo", [{ ...blockedByLink("TEST-3"), category: "completed" }])], { newerClosed: true }],
     ["OPS task", [subject()], [], false, "OPS", false],
     ["SPIKE task", [subject()], [], false, "SPIKE", false],
     ["ordinary task without work", [subject()], [], false, null, true],
   ];
-  for (const [name, members, laneTickets, hasPr, noPr, warns, otherMembers] of cases) {
+  for (const [name, members, laneTickets, hasPr, noPr, warns, otherMembers, options] of cases) {
     await context.test(name, () => {
       const task = { ...KEEL_SNAPSHOT.tasks[1]!, ticket: "TEST-2", dependsOn: [], noPr };
       const keel = [row(keelScope, { ...KEEL_SNAPSHOT, tasks: [task] })];
       const prRef = ref("example/project#1", "github");
-      const status = row<"pr-status">({ role: "pr-status" }, { repositoryRef: ref("example/project", "github"), state: "open", draft: false, checks: "none", headOid: "a".repeat(40) });
+      const read = row<"pr-status">({ role: "pr-status" }, { repositoryRef: ref("example/project", "github"), state: "open", draft: false, checks: "none", headOid: "a".repeat(40) });
+      const status = options?.oldPr ? { ...read, confirmed: { ...read.confirmed!, readAt: new Date(T0 - PR_STATUS_MAX_AGE_MS - 1).toISOString() } } : read;
       const pullRequestsOf = (issueRef: ExternalRef) => hasPr && refKey(issueRef) === refKey(ref("TEST-3")) ? [{ prRef, row: status }] : [];
       const startedPrReads = new Map(members.filter(({ category }) => category === "started").map(({ issueRef }) => [refKey(issueRef), pullRequestsOf(issueRef)]));
-      const items = [{ item: keeled, evidence: withKeel(members, keel) }, ...otherMembers === undefined ? [] : [projectHolding("other", otherMembers)]];
+      const own = withKeel(members, keel);
+      const membership = options?.newerClosed ? own.membership.map((entry) => ({ ...entry, confirmed: { ...entry.confirmed!, readAt: iso(-1) } })) : own.membership;
+      const items = [{ item: keeled, evidence: { ...own, membership } }, ...otherMembers === undefined ? [] : [projectHolding("other", otherMembers)]];
       const built = buildTrackedWorkPage({ request: ALL, evaluatedAt: T0, items,
         policyFor: () => policy, neglectWindowMs: new Map(), claims: laneTickets.map(laneOn), fleetReporting: true, startedPrReads, pullRequestsOf });
       const shown = detail(built).keel?.tasks.find((entry) => entry.task === "1.2");
