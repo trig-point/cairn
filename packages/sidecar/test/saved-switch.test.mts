@@ -506,6 +506,13 @@ void test("a Gemini agent with a background task or an unfinished turn gets the 
   }
 });
 
+void test("a Gemini footer with an unseen task prevents an immediate saved switch", async () => {
+  const rig = await started(world({ agent: "agy", agent_status: "idle" }, { kind: "gemini" }));
+  rig.seen.box = agyScreen({ footer: "? for shortcuts  Gemini 4 Neon · high · 1 task · /tasks" });
+  await next(rig);
+  assert.deepEqual(rig.seen.writes, ["prompt"]);
+});
+
 void test("a Gemini agent's question stops the switch and is never answered", async () => {
   const rig = await started(world({ agent: "agy", agent_status: "blocked" }, { kind: "gemini" }));
   await next(rig);

@@ -43,6 +43,22 @@ void test("agy preserves composer readability when a task strip is uncertain or 
   assert.deepEqual(parseAgyScreen(strip([])), { kind: "unclear", reason: "empty-task-strip" });
 });
 
+void test("agy validates the task footer and timestamps before reporting running work", () => {
+  const running = task("sleep 30");
+  const cases = [
+    [strip([running], FOOTER + " · 1 task · /tas"), "model-only", "unclear"],
+    [strip([running], "Gemini 4 Neon · turbo · 1 task · /tasks"), "other", "unclear"],
+    [strip([running], FOOTER), "model-only", "unclear"],
+    [strip(["  ● sleep 30 running"], FOOTER + " · 1 ta..."), "other", "invalid"],
+  ] as const;
+  for (const [input, footer, status] of cases) {
+    const screen = parseAgyScreen(input);
+    assert.equal(screen.kind, "empty");
+    assert.equal(screen.taskStrip.status, status, input);
+    assert.equal(screen.footer.kind, footer, input);
+  }
+});
+
 void test("agy separates queued turns and slash menus from task activity", () => {
   const queued = parseAgyScreen(["⣾ Generating...", "▸ queued note... (alt+m to send immediately)",
     strip([task("cron (45 */2 * * *)")], "  Press up to edit queued messages   Gemini 4 Neon · high · 1 task(s) · /tasks"),
