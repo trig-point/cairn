@@ -345,14 +345,19 @@ function stampLegacyRead(db: DatabaseSync, id: string, at: string): void {
   db.prepare("UPDATE entries SET record = json_remove(json_set(record, '$.readAt', ?), '$.wakeProblem') WHERE id = ?").run(at, id);
 }
 
-function inboxRows(db: DatabaseSync, keys: string, box: HostInboxBox, openOnly: boolean, after?: HostInboxCursor): SqlRow[] {
-  return db.prepare(`WITH waiting AS (
+function waitingInboxRows(openOnly: boolean): string {
+  return `
     SELECT 'orchestrator' AS origin, seq, id, priority, box, record, posted_at, read_at, acked_at, wake_problem
-      FROM inbox_entries WHERE recipient IN (SELECT value FROM json_each(?1)) AND box = ?2 AND acked_at IS NULL
+      FROM inbox_entries WHERE recipient IN (SELECT value FROM json_each(?1)) AND (?2 IS NULL OR box = ?2) AND acked_at IS NULL
     UNION ALL
-    SELECT 'director', sequence, id, ${String(normalPriority)}, ?2, record, NULL, NULL, NULL, NULL FROM entries
-      WHERE director IN (SELECT value FROM json_each(?1)) AND ?2 = 'orchestrators' AND unread = 1 ${openOnly ? "AND open = 1" : ""}
-    ) SELECT * FROM waiting WHERE ?3 IS NULL OR (priority, origin, seq) > (?3, ?4, ?5)
+    SELECT 'director', sequence, id, ${String(normalPriority)}, 'orchestrators', record, NULL, NULL, NULL, NULL FROM entries
+      WHERE director IN (SELECT value FROM json_each(?1)) AND (?2 IS NULL OR ?2 = 'orchestrators') AND unread = 1 ${openOnly ? "AND open = 1" : ""}
+  `;
+}
+
+function inboxRows(db: DatabaseSync, keys: string, box: HostInboxBox, openOnly: boolean, after?: HostInboxCursor): SqlRow[] {
+  return db.prepare(`WITH waiting AS (${waitingInboxRows(openOnly)})
+    SELECT * FROM waiting WHERE ?3 IS NULL OR (priority, origin, seq) > (?3, ?4, ?5)
       ORDER BY priority, origin, seq LIMIT ?6`)
     .all(keys, box, after?.priority ?? null, after?.store ?? null, after?.seq ?? null, openOnly ? -1 : HOST_INBOX_LIMITS.pageEntries + 1);
 }
@@ -403,6 +408,23 @@ function acknowledgeInbox(db: DatabaseSync, keys: string, target: HostInboxAddre
   return { target, kind: "acked" };
 }
 
+function agentInboxEntry(row: SqlRow, at: string): HostInboxEntry {
+  if (row.origin !== "director") return hostEntryFrom({ ...row, read_at: at, wake_problem: null });
+  const saved = JSON.parse(String(row.record)) as { messageQuestion?: unknown };
+  const { id, director, sender, body, postedAt, askId } = entrySchema.parse(saved);
+  const text = body.kind === "message" ? body.text : [
+    `${body.ticket} ${body.kind}`, askBody(body),
+    body.kind === "decision" && body.options?.length ? `Options: ${body.options.join(", ")}` : undefined,
+    askId === null ? undefined : `Ask: ${askId}`,
+  ].filter(part => part !== undefined).join("\n");
+  return hostInboxEntrySchema.parse({
+    id, seq: row.seq, recipientRef: director, box: row.box, priority: "normal", text, postedAt, readAt: at,
+    ackedAt: null, wakeProblem: null, kind: "message", source: "agent", senderRef: sender,
+    senderName: body.kind === "message" ? body.from.name : sender.value,
+    senderMachine: body.kind === "message" ? body.from.machine : sender.node, question: saved.messageQuestion === true,
+  });
+}
+
 type AgentInboxRead = Extract<AgentInboxRequestMessage["operation"], { action: "read" }>;
 
 function readAgentInbox(db: DatabaseSync, keys: DirectorKeys, { box, cursor }: AgentInboxRead,
@@ -410,43 +432,52 @@ function readAgentInbox(db: DatabaseSync, keys: DirectorKeys, { box, cursor }: A
   const owner = keys.find(cairnKey) ?? keys[0];
   const sign = (position: string) => createHmac("sha256", cursorKey)
     .update(JSON.stringify([owner, box ?? "all", position])).digest("base64url");
-  const [, point, mac] = cursor?.match(/^(\d+\.[0-2]\.\d+)\.([\w-]+)$/u) ?? [];
+  const [, point, mac] = cursor?.match(/^(\d+\.\d+\.[0-3]\.(?:director|orchestrator)\.\d+)\.([\w-]+)$/u) ?? [];
   const expected = point === undefined ? undefined : Buffer.from(sign(point));
   const supplied = mac === undefined ? undefined : Buffer.from(mac);
   if (cursor !== undefined && (supplied === undefined || expected === undefined ||
     supplied.length !== expected.length || !timingSafeEqual(supplied, expected))) {
     return { kind: "error", code: "invalid", detail: "Invalid inbox cursor" };
   }
-  const [watermark, rank = "-1", seq = "0"] = point?.split(".") ?? [];
-  const snapshot = watermark === undefined
-    ? Number(db.prepare("SELECT seq FROM sqlite_sequence WHERE name = 'inbox_entries'").get()?.seq ?? 0)
-    : Number(watermark);
-  const rows = db.prepare(`WITH waiting AS (
-    SELECT *, CASE WHEN box = 'orchestrators' THEN priority ELSE ${String(normalPriority + 1)} END AS rank
-    FROM inbox_entries WHERE recipient IN ${forKeys} AND acked_at IS NULL AND seq <= ? AND (? IS NULL OR box = ?)
-  ) SELECT * FROM waiting WHERE (rank, seq) > (?, ?) ORDER BY rank, seq LIMIT ?`)
-    .all(JSON.stringify(keys), snapshot, box ?? null, box ?? null, Number(rank), Number(seq), HOST_INBOX_LIMITS.pageEntries + 1);
+  const [hostMark, legacyMark, rank = "-1", origin = "", seq = "0"] = point?.split(".") ?? [];
+  const snapshot = hostMark === undefined ? db.prepare(`SELECT
+    coalesce((SELECT seq FROM sqlite_sequence WHERE name = 'inbox_entries'), 0) AS host,
+    coalesce((SELECT max(sequence) FROM entries), 0) AS legacy`).get()! : { host: Number(hostMark), legacy: Number(legacyMark) };
+  const rows = db.prepare(`WITH waiting AS (${waitingInboxRows(false)}), ranked AS (
+    SELECT *, priority + CASE WHEN box = 'lanes' THEN 2 ELSE 0 END AS rank FROM waiting
+    WHERE seq <= CASE WHEN origin = 'director' THEN ?3 ELSE ?4 END
+  ) SELECT * FROM ranked WHERE (rank, origin, seq) > (?5, ?6, ?7)
+    ORDER BY rank, origin, seq LIMIT ?8`)
+    .all(JSON.stringify(keys), box ?? null, snapshot.legacy!, snapshot.host!, Number(rank), origin, Number(seq), HOST_INBOX_LIMITS.pageEntries + 1);
   const entries: HostInboxEntry[] = [];
   for (const row of rows.slice(0, HOST_INBOX_LIMITS.pageEntries)) {
-    const entry = hostEntryFrom({ ...row, read_at: at, wake_problem: null });
+    const entry = agentInboxEntry(row, at);
     if (entries.length > 0 && inboxJsonBytes([...entries, entry]) > HOST_INBOX_LIMITS.pageBytes) break;
     entries.push(entry);
-    stampHostRead(db, entry.id, at);
+    if (row.origin === "director") stampLegacyRead(db, entry.id, at);
+    else stampHostRead(db, entry.id, at);
   }
   const last = rows[entries.length - 1];
   if (entries.length === rows.length || last === undefined) return { kind: "entries", entries, hasMore: false };
-  const next = [snapshot, last.rank, last.seq].join(".");
+  const next = [snapshot.host, snapshot.legacy, last.rank, last.origin, last.seq].join(".");
   return { kind: "entries", entries, hasMore: true, nextCursor: `${next}.${sign(next)}` };
 }
 
 function acknowledgeAgentInbox(db: DatabaseSync, owners: DirectorKeys, ids: readonly string[], at: string): AgentInboxResult {
   const keys = JSON.stringify(owners);
-  const find = db.prepare(`SELECT acked_at FROM inbox_entries WHERE id = ? AND recipient IN ${forKeys}`);
+  const owned = "(SELECT value FROM json_each(?2))";
+  const find = db.prepare(`SELECT 'orchestrator' AS origin, acked_at FROM inbox_entries WHERE id = ?1 AND recipient IN ${owned}
+    UNION ALL SELECT 'director', json_extract(record, '$.acknowledgedAt') FROM entries WHERE id = ?1 AND director IN ${owned}`);
   return { kind: "acked", results: ids.map(id => {
-    const entry = find.get(id, keys);
-    if (entry === undefined) return { id, status: "not-found" };
-    if (entry.acked_at !== null) return { id, status: "already-acked" };
-    return { id, status: acknowledgeInbox(db, keys, { store: "orchestrator", id }, at).kind };
+    const entries = find.all(id, keys);
+    if (entries.length === 0) return { id, status: "not-found" };
+    const pending = entries.filter(entry => entry.acked_at === null);
+    if (pending.length === 0) return { id, status: "already-acked" };
+    for (const entry of pending) {
+      const store = entry.origin === "director" ? "director" : "orchestrator";
+      acknowledgeInbox(db, keys, { store, id }, at);
+    }
+    return { id, status: "acked" };
   }) };
 }
 
@@ -481,13 +512,9 @@ function storedRecord(entry: HostInboxEntry): string {
 }
 
 function writeInboxEntry(db: DatabaseSync, recipient: string, entry: HostInboxEntry, record: string, replacing: string | null): void {
-  if (replacing === null) {
-    db.prepare("INSERT INTO inbox_entries (id, recipient, box, priority, record, posted_at) VALUES (?, ?, ?, ?, ?, ?)")
-      .run(entry.id, recipient, entry.box, priorityOf(entry.priority), record, entry.postedAt);
-  } else {
-    db.prepare("UPDATE inbox_entries SET id = ?, box = ?, priority = ?, record = ?, read_at = NULL, wake_problem = NULL WHERE id = ?")
-      .run(entry.id, entry.box, priorityOf(entry.priority), record, replacing);
-  }
+  removePendingNotice(db, replacing);
+  db.prepare("INSERT INTO inbox_entries (id, recipient, box, priority, record, posted_at) VALUES (?, ?, ?, ?, ?, ?)")
+    .run(entry.id, recipient, entry.box, priorityOf(entry.priority), record, entry.postedAt);
 }
 
 export function purgeExpiredInboxRows(db: DatabaseSync, at: Date, schema: "main" | "saved" = "main"): void {
@@ -1024,6 +1051,10 @@ export function directorInboxDisposition(options: Options): Handler & DirectorIn
           result = { kind: "error", code: "unavailable" };
         }
         context.send({ type: "agent.inbox.result", requestId: message.requestId, result });
+        if (result.kind === "entries") for (const listener of listeners) listener("read");
+        else if (result.kind === "acked" && result.results.some(({ status }) => status === "acked")) {
+          for (const listener of listeners) listener("changed");
+        }
       },
     },
     handle({ requestId, operation, paneId }, context) {

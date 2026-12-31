@@ -182,6 +182,7 @@ async function fixture(context: TestContext, beforeOpen?: (path: string) => void
     laneRequest(node, { type: "director.gateway.request", operation });
   return { endpoints, gateway, dispatched, recorded, request, roles, crews, reopen, listAsks, asks, designation, failures, inboxPath, laneRequest, operatorAsk, memberFeed, rotateDirectorCredential, tracked, trackedRoutes, write,
     hostInbox: () => inbox.hostInbox,
+    onInboxChange: inbox.onChange,
     advance: (ms: number) => { at = new Date(at.getTime() + ms); },
     closeInbox: () => inbox.close(),
     postMessage: (message: DirectorInboxMessage) => inbox.postMessage(message),
@@ -1383,7 +1384,7 @@ void test("agent inbox keeps aliased backlog with its demoted owner and scopes b
 });
 
 void test("agent inbox pages order both boxes and bind cursors to an owner and snapshot", { timeout }, async context => {
-  const { laneRequest, hostInbox, inboxPath } = await fixture(context);
+  const { laneRequest, hostInbox, inboxPath, request } = await fixture(context);
   const send = (box: "lanes" | "orchestrators", priority: "normal" | "director" = "normal", text?: string) =>
     storedId(hostInbox().send(owner, sendRequest(text), { ...laneMail, box, priority }));
   const lane = send("lanes");
@@ -1414,6 +1415,7 @@ void test("agent inbox pages order both boxes and bind cursors to an owner and s
   assert.deepEqual(await wire({ cursor: cursor.replace(/^\d+/, "99") }), invalid);
   send("orchestrators");
   send("lanes");
+  await request(report(), "entry");
   const next = await wire({ cursor });
   assert.equal(next.kind, "entries");
   assert.deepEqual(next.entries.map(entry => entry.id), [peer, peerLater, lane, laneLater]);
@@ -1422,4 +1424,89 @@ void test("agent inbox pages order both boxes and bind cursors to an owner and s
   const filtered = await wire({ box: "orchestrators" });
   assert.equal(filtered.kind, "entries");
   assert.deepEqual(filtered.entries.map(entry => entry.id), [large]);
+});
+
+void test("a demoted director can acknowledge legacy mail and free space", { timeout }, async context => {
+  const { request, laneRequest, hostInbox, asks, roles, onInboxChange } = await fixture(context);
+  const legacy = report();
+  await request(legacy, "entry");
+  const box = { ...laneMail, box: "orchestrators" } as const;
+  for (let index = 1; index < HOST_INBOX_LIMITS.boxEntries; index++) storedId(hostInbox().send(owner, sendRequest(), box));
+  assert.equal(hostInbox().send(owner, sendRequest(), box).kind, "error");
+  asks.openDatabase()!.exec("DELETE FROM director_designation");
+  roles.setRole(director, "lane");
+  await request({ action: "read" }, "error", member);
+  const changes: string[] = [];
+  onInboxChange(change => { changes.push(change); });
+  const wire = async (operation: object, node = member) => {
+    const reply = await laneRequest(node, { type: "agent.inbox.request", paneId: "pane-director", operation });
+    assert.equal(reply.type, "agent.inbox.result");
+    return reply.result;
+  };
+  assert.deepEqual(await wire({ action: "ack", ids: [legacy.id] }, host),
+    { kind: "acked", results: [{ id: legacy.id, status: "not-found" }] });
+  const read = await wire({ action: "read" });
+  assert.equal(read.kind, "entries");
+  assert.equal(read.entries[0]?.id, legacy.id);
+  assert.equal(read.entries[0]?.readAt, now);
+  assert.match(read.entries[0].text, /Select a release/);
+  assert.deepEqual(await wire({ action: "ack", ids: [legacy.id, legacy.id] }), { kind: "acked",
+    results: [{ id: legacy.id, status: "acked" }, { id: legacy.id, status: "already-acked" }] });
+  assert.deepEqual(changes, ["read", "changed"]);
+  assert.equal(hostInbox().send(owner, sendRequest(), box).kind, "committed");
+});
+
+void test("agent inbox resumes across boxes without reading replacement notices", { timeout }, async context => {
+  const { laneRequest, hostInbox } = await fixture(context);
+  const storage = hostInbox();
+  const lane = storedId(storage.send(owner, sendRequest(), laneMail));
+  const priority = storedId(storage.send(owner, sendRequest(), { ...laneMail, priority: "director" }));
+  assert.equal(storage.upsertNotice(owner, noticeFor(1)).kind, "stored");
+  const peers = Array.from({ length: 16 }, () =>
+    storedId(storage.send(owner, sendRequest(), { ...laneMail, box: "orchestrators" })));
+  const read = async (cursor?: string) => {
+    const reply = await laneRequest(member, { type: "agent.inbox.request", paneId: "pane-director",
+      operation: { action: "read", cursor } });
+    assert.equal(reply.type, "agent.inbox.result");
+    assert.equal(reply.result.kind, "entries");
+    return reply.result;
+  };
+  const first = await read();
+  assert.deepEqual(first.entries.map(entry => entry.id), peers.slice(0, 15));
+  assert.ok(first.nextCursor);
+  const replacement = storage.upsertNotice(owner, noticeFor(2));
+  assert.equal(replacement.kind, "stored");
+  const next = await read(first.nextCursor);
+  assert.deepEqual(next.entries.map(entry => entry.id), [peers[15], priority, lane]);
+  assert.equal(next.hasMore, false);
+  const open = storage.openEntries(owner, "lanes");
+  assert.equal(open.kind, "open");
+  const notice = open.entries.find(item => item.entry.id === replacement.id);
+  assert.equal(notice?.store, "orchestrator");
+  assert.equal(notice.entry.readAt, null);
+});
+
+void test("agent inbox returns at most 20 small entries per page", { timeout }, async context => {
+  const { laneRequest, hostInbox, inboxPath, memberFeed } = await fixture(context);
+  const sessionId = "short";
+  memberFeed.emit(agentList([rawAgent("director", {
+    agent_session: { source: "herdr:claude", agent: "claude", kind: "id", value: sessionId },
+  })]));
+  const recipientRef = { ...director, value: JSON.stringify(["claude", sessionId]) };
+  const shortSender = { kind: "cairn", node: "x", value: "x" };
+  assert.equal(hostInbox().bindAlias({ ref: recipientRef }).kind, "bound");
+  const database = new DatabaseSync(inboxPath);
+  try {
+    const insert = database.prepare(`INSERT INTO inbox_entries (id, recipient, box, priority, record, posted_at)
+      VALUES (?, ?, 'lanes', 1, ?, ?)`);
+    const record = JSON.stringify({ recipientRef, text: "x", kind: "message", source: "agent",
+      senderRef: shortSender, senderName: "x", senderMachine: shortSender.node, question: false });
+    const key = fleetParentRefKey(fleetParentRefFromWire(recipientRef));
+    for (let index = 1; index <= 21; index++) insert.run(String(index), key, record, now);
+  } finally { database.close(); }
+  const reply = await laneRequest(member, { type: "agent.inbox.request", paneId: "pane-director", operation: { action: "read" } });
+  assert.equal(reply.type, "agent.inbox.result");
+  assert.equal(reply.result.kind, "entries");
+  assert.equal(reply.result.entries.length, 20);
+  assert.ok(reply.result.nextCursor);
 });

@@ -72,6 +72,7 @@ void test("agent inbox validates page entries and per-ID acknowledgement results
   const page = { kind: "entries", entries: [message], hasMore: true, nextCursor: "next" };
   assert.deepEqual(parse(page), { ...envelope, result: page });
   assert.throws(() => parse({ ...page, entries: [{ ...message, seq: 0 }] }), /seq/);
+  assert.throws(() => parse({ ...page, entries: Array(21).fill(message) }), /20/);
   const ack = { kind: "acked", results: [{ id, status: "already-acked" }] };
   assert.deepEqual(parse(ack), { ...envelope, result: ack });
   assert.throws(() => parse({ ...ack, results: [{ id, status: "unknown" }] }), /status/);
