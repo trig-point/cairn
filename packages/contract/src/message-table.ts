@@ -3021,6 +3021,7 @@ export const wireMessageTable = {
       question: { kind: "boolean" },
       text: nonEmptyStringField,
       senderRef: { ...promptSenderRefField, optional: false },
+      urgent: { kind: "schema", module: "../director-inbox.ts", schema: "liveFaultSchema", type: "LiveFault", optional: true },
     },
   },
   // Compact behind a confirmed handoff. The host runs both steps; the agent's row says which one runs.
@@ -4324,6 +4325,7 @@ export const wireMessageTable = {
       reason: { ...nonEmptyStringField, optional: true },
       target: { kind: "object", optional: true, fields: { name: nonEmptyStringField, machine: nodeIdField } },
       unsearched: { kind: "array", optional: true, items: nodeIdField },
+      urgentPrompt: { kind: "enum", values: ["typed", "pending", "unconfirmed"], optional: true },
     },
   },
   "agent.compact.result": {
