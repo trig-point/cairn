@@ -2478,7 +2478,7 @@ async function composeStartedSidecar(
   const boardAgents: { current?: PullRequestAgents | undefined } = {};
   const decisionCompliance = designDecisionCompliance({
     decisions: () => readDesignDecisionsInForce(asks.openDatabase, diagnostics),
-    cache: designDecisionReadings(statePath, diagnostics), diagnostics,
+    cache: designDecisionReadings(statePath, diagnostics), diagnostics, drain: work => drainWithin(work, options.drainTimer),
   });
   const trackedWork = await startTrackedWork({ decisionCompliance, lifts: liftedStops, onPullReading: (repository, number, reading) => waitingPullRequests.record(repository, number, reading), readReviewHistory, buildTokens, onKeelSource: recordKeelSource, onReviewsStored: () => repositoryMaps?.refile(), config, statePath, diagnostics, github, quota: linearQuota, linearVault, linearWebhookVault: linearWebhooksVault(vaultDirectory),
     board: { fleet: readBoardLanes, sessions: sessionTickets, starts: reservations, agents: () => boardAgents.current?.reader(), questions: () => {
@@ -2944,7 +2944,7 @@ async function composeStartedSidecar(
         holdStopping.abort(); await opened.catch(diagnostics);
         // A lookup may outlast shutdown, so its waiters are released before the server closes.
         trackedWork.stopLookups();
-        const decisionReadingsStopped = decisionCompliance.stop(work => drainWithin(work, options.drainTimer));
+        const decisionReadingsStopped = decisionCompliance.stop();
         openPullsLoop?.stop();
         lookupsStopping.abort();
         laneAutoClose?.close();

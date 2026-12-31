@@ -316,6 +316,7 @@ export class TrackedWorkRefresher {
     this.#awaiting = false;
     this.#dropOutsideTickets();
     for (const connectionId of known) {
+      if (!next.has(connectionId) || replaced.includes(connectionId)) this.#cancels.get(decisionRead(connectionId))?.abort();
       if (next.has(connectionId)) continue;
       this.#disarm(connectionId);
       void this.#teamKeys?.forget(connectionId);
@@ -645,17 +646,18 @@ export class TrackedWorkRefresher {
       }) : []);
     const candidates = new Map([...outside, ...members].map(({ issueRef, updatedAt }) =>
       [refKey(issueRef), { connectionId: issueRef.connectionId, issueId: issueRef.externalId, updatedAt }]));
-    this.#spawn(this.#decisionCompliance.preRead([...candidates.values()], async ({ connectionId, issueId }) => {
+    this.#spawn(this.#decisionCompliance.preRead([...candidates.values()], async ({ connectionId, issueId }, read) => {
       const driver = this.#driverOf(connectionId);
-      if (!available(connectionId) || driver === undefined || !readsTickets(driver)) return undefined;
-      let text: Parameters<ReturnType<typeof designDecisionCompliance>["read"]>[0] | undefined;
-      await this.#track(decisionRead(connectionId), true, async (readSignal) => {
-        const result = await driver.readTicket(issueId, readSignal, "text");
-        if (result.kind === "read" && result.issueId === issueId && !readSignal.aborted && driver === this.#driverOf(connectionId)) {
-          text = { connectionId, issueId, title: result.ticket.title, updatedAt: result.ticket.updatedAt, description: result.description };
-        }
+      if (this.#shutdown.signal.aborted || !available(connectionId) || driver === undefined || !readsTickets(driver)) return undefined;
+      let reading: Awaited<ReturnType<typeof read>> | undefined;
+      await this.#track(decisionRead(connectionId), true, async (signal) => {
+        const result = await driver.readTicket(issueId, signal, "text"), key = refKey({ connectionId, externalId: issueId });
+        if (result.kind !== "read" || result.issueId !== issueId || signal.aborted || driver !== this.#driverOf(connectionId)) return;
+        const fresh = this.#readyTickets();
+        if (result.ticket.status.category === "started" || fresh.members.has(key) || [...fresh.outside.values()].some(refs => refs.some(ref => refKey(ref) === key)))
+          reading = await read({ connectionId, issueId, ...result.ticket, description: result.description }, signal);
       });
-      return text;
+      return reading;
     }, this.#shutdown.signal));
   }
 

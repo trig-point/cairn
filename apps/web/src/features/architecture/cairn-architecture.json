@@ -173,6 +173,7 @@
         "@cairn/connector",
         "@cairn/contract",
         "@cairn/corpus-core",
+        "@cairn/critic-harness",
         "@cairn/fleet-settings",
         "@cairn/herdr-client",
         "@cairn/host-service"

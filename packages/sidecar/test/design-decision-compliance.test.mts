@@ -94,20 +94,23 @@ void test("the flight survives the first caller's abort and another caller share
   assert.equal((await first).kind, "not-read");
   answer.resolve({ verdict: "against", quote: line });
   assert.deepEqual([(await second).kind, (await independent).kind, calls.length], ["against", "against", 4]);
-  const stopped = Promise.withResolvers<void>(), drain = Promise.withResolvers<void>();
-  const host = designDecisionCompliance({ ...fixture().options, platform: "win32",
-    async run({ signal: seatSignal, preparationGate, deadline }) {
-      assert.equal(preparationGate.windowsPreparation?.deadline, deadline);
-      await new Promise<void>(resolve => seatSignal.addEventListener("abort", resolve, { once: true }));
-      stopped.resolve(); await drain.promise;
-      throw new Error("Seat stopped");
-    },
-  });
-  const running = host.read(ticket, signal); await Promise.resolve();
-  let closed = false;
-  const closing = host.stop().then(() => { closed = true; });
-  await stopped.promise; assert.equal(closed, false);
-  drain.resolve(); await closing; assert.equal((await running).kind, "not-read");
+  for (const cancelConnection of [false, true]) {
+    const stopped = Promise.withResolvers<void>(), drain = Promise.withResolvers<void>(), lifetime = new AbortController();
+    const host = designDecisionCompliance({ ...fixture().options, platform: "win32",
+      async run({ signal: seatSignal, preparationGate, deadline }) {
+        assert.equal(preparationGate.windowsPreparation?.deadline, deadline);
+        await new Promise<void>(resolve => seatSignal.addEventListener("abort", resolve, { once: true }));
+        stopped.resolve(); await drain.promise;
+        throw new Error("Seat stopped");
+      },
+    });
+    const running = host.read({ ...ticket, lifetime: lifetime.signal }, signal); await Promise.resolve();
+    if (cancelConnection) { lifetime.abort(); await stopped.promise; }
+    let closed = false;
+    const closing = host.stop().then(() => { closed = true; });
+    await stopped.promise; assert.equal(closed, false);
+    drain.resolve(); await closing; assert.equal((await running).kind, "not-read");
+  }
 });
 void test("one snapshot change is retried and a second change discards all stale findings", async () => {
   for (const changes of [1, 2]) {
@@ -164,7 +167,7 @@ void test("background pre-reads skip unchanged timestamps and reread when decisi
   const { preRead } = designDecisionCompliance({ ...options, now: () => 0, cache: { ...options.cache,
     put: (key, value) => writable && options.cache.put(key, value) } });
   const newer = { ...ticket, updatedAt: "2026-12-30T00:00:01Z" };
-  const warm = (ref = newer) => preRead([ref], () => Promise.resolve(++fetches === 1 ? undefined : newer), signal);
+  const warm = (ref = newer) => preRead([ref], (_ref, read) => ++fetches === 1 ? Promise.resolve(undefined) : read(newer, signal), signal);
   await warm(); await warm(); assert.equal(fetches, 1);
   const changed = { ...newer, updatedAt: "2026-12-30T00:00:02Z" };
   await warm(changed); await warm(changed); assert.equal(fetches, 2);
