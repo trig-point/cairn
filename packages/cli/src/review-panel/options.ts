@@ -49,8 +49,8 @@ Run activate once on each computer. The reviewers get a standard brief.
 Where one company alone is set up, a second model of it joins and votes:
 Opus for Claude, gpt-6.1-terra for Codex, Gemini 4 Hydrogen (hydrogen-agy) for Gemini.
 
-On native Windows the five gateway seats (glm-5.3 / GLM-5.4, qwen3.8, deepseek-v4.1-flash-1214, kimi-k3.1-pro, minimax-m3.1-flash) run through ${windowsCredentialOwner} --gateway.
-Only when you are not using the gateway, use the Windows CLI-only fallback --include codex-gpt-6.2-sol,sonnet,conventions,neon-agy with --timeout-ms up to 7200000.
+On Windows, default seats are CLI-only (plus any unpaused direct seat). Native Windows supports the gateway seats (glm-5.4 / glm-5.3, qwen3.8, deepseek-v4.1-flash-1214, kimi-k3.1-pro, and opt-in minimax-m3.1-flash, ember1) when launched through ${windowsCredentialOwner} --gateway with --include listing every seat you want (since --include replaces defaults).
+To pin a Windows CLI-only round without the gateway, pass --include codex-gpt-6.2-sol,sonnet,conventions,neon-agy with --timeout-ms up to 7200000.
 Muse reviewers are opt-in on all platforms (Windows included): pass --include muse-ember-1.1 or --include musewonder-1.0.
 
 Admitted runs print a versioned JSON result. panelStatus is passed when more than half of the voting seats gave a SHIP or HOLD:
@@ -76,7 +76,7 @@ Reviewers that need a key or a gateway:
 For API seats on macOS and Linux, launch through the installed credential owner:
   cairn-review-credential-owner --gateway --google <approved-google-base-url> -- cairn review-panel ...
 Gateway settings use YO_PROXY_URL and YO_PROXY_SECRET.
-On Windows, use ${windowsCredentialOwner} --gateway --google <approved-google-base-url> -- <absolute-path-to-cairn.mjs> review-panel ...
+On Windows, use ${windowsCredentialOwner} --gateway [--google <approved-google-base-url>] -- <absolute-path-to-cairn.mjs> review-panel --include <seat-ids> ...
 Gemini 4 Neon through agy (neon-agy) runs by default, through this machine's Gemini gateway.`;
 
 const CLI_STAGE_BUDGET_MS = process.platform === "win32" ? 7_200_000 : 2_147_483_647;
