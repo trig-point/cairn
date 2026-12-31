@@ -14,6 +14,45 @@ An install or upgrade that restarts Herdr SHALL wait until Herdr has rebuilt its
 - **WHEN** an attached agent cannot be resumed
 - **THEN** the command names the agent and exits non-zero
 
+### Requirement: A host update rehearses before stopping and stays closed until checked
+
+The update runner SHALL rehearse the target release against online backups of approved non-secret SQLite stores before it stops a host task. After switching, it SHALL hold the new host closed until it records a decision to open or go back.
+
+#### Scenario: The rehearsal passes
+
+- **WHEN** the target release is unpacked for a run on either update track
+- **THEN** the runner uses its remaining time and free disk budget to copy the approved stores into a private scratch folder using SQLite's online backup
+- **AND** the target opens the copies on loopback, runs its rehearsal migrations, and serves the page and the target's build stamp without starting host services or using live credentials
+- **AND** the runner checks both replies and removes the rehearsal process and copies before stopping any host task
+
+#### Scenario: The rehearsal cannot finish
+
+- **WHEN** disk space is insufficient, an online backup or the target fails, time runs out, or the page or build stamp does not match the check
+- **THEN** the runner clears the rehearsal and records REFUSED before it stops a task or switches the release
+
+#### Scenario: The update is a dry run
+
+- **WHEN** the runner checks a target in dry mode
+- **THEN** it skips the online backups and rehearsal
+
+#### Scenario: The switched host is on hold
+
+- **WHEN** the new host starts during an update
+- **THEN** only the update checks reach it and its background jobs wait
+- **AND** after the checks pass, the runner records the decision to open before full service and notifications resume
+
+#### Scenario: The update has to go back
+
+- **WHEN** the runner records a decision to go back
+- **THEN** it stops the candidate, applies the guarded host-state restore, and starts the old release
+- **AND** if it cannot safely restore the host, it keeps the candidate on hold for manual recovery
+
+#### Scenario: The runner crashes after recording its decision
+
+- **WHEN** recovery finds a recorded decision
+- **THEN** it continues that decision without deciding again
+- **AND** if the decision was to open, recovery checks full health and finishes bringing up deferred services without rolling back
+
 ### Requirement: A failed host update is seen at once
 
 When a host update fails or the host stops working, the deploy watchdog SHALL alert the operator and, when configured, the agents at once, once per incident and once per update result, with one message for everything a cycle finds. Every message about an update or the host SHALL name the page that says what to do, going back and its loss included. The watchdog SHALL NOT judge whether going back helps, and SHALL change nothing on the host. It SHALL run on a machine that is always on and that the update does not touch at that moment.

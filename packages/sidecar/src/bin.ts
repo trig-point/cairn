@@ -1,15 +1,10 @@
 #!/usr/bin/env node
 import { writeSync } from "node:fs";
-import { readHostUpdateHold } from "@cairn/contract/host-state-list";
 import { dirname } from "node:path";
-import { listenForWindowsStop, withSharedPowerShell, type WindowsStopListener } from "@cairn/host-service";
+import { withSharedPowerShell, type WindowsStopListener } from "@cairn/host-service";
 import { fileURLToPath } from "node:url";
-import { loadConfig, readBootstrapUrl, readCommitCount, readReleaseBuild, readSidecarRuntimeDigest, readSidecarRuntimeDigestParallel, resolveLaneTemplatesPath, resolveFleetStatePath } from "@cairn/contract/config";
 import type { FleetReloadOutcome } from "./connector-uplink/registry-reload.ts";
-import { ExactReloadConfigError, captureRegistryReloadReporter, createRequestedReload, readExactReloadConfig, reportRegistryReload, type RequestedReloadResult } from "./connector-uplink/registry-reload-report.ts";
-import { startRegistryReloadTrigger } from "./connector-uplink/registry-reload-trigger.ts";
-import { NotHostError, requireHostStart } from "./host-start.ts";
-import { startHostMoveRecovery, waitForHostMoveRecovery } from "./move-record-route.ts";
+import type { RequestedReloadResult } from "./connector-uplink/registry-reload-report.ts";
 import { armShutdownDeadline } from "./shutdown.ts";
 
 function describeError(error: unknown): string {
@@ -38,6 +33,7 @@ function describeRequestedReload(result: RequestedReloadResult): string | undefi
 /** Undefined when the release's files cannot be read; the server runs without it. */
 async function readRuntimeDigest(releaseRoot: string): Promise<string | undefined> {
   try {
+    const { readSidecarRuntimeDigest, readSidecarRuntimeDigestParallel } = await import("@cairn/contract/config");
     return process.platform === "win32" ? await readSidecarRuntimeDigestParallel(releaseRoot) : readSidecarRuntimeDigest(releaseRoot);
   } catch {
     process.stdout.write("cairn-sidecar: fleet reload reporting degraded: runtime-unavailable\n");
@@ -46,6 +42,13 @@ async function readRuntimeDigest(releaseRoot: string): Promise<string | undefine
 }
 
 async function main(): Promise<void> {
+  const { listenForWindowsStop } = await import("@cairn/host-service");
+  const { readHostUpdateHold } = await import("@cairn/contract/host-state-list");
+  const { loadConfig, readBootstrapUrl, readCommitCount, readReleaseBuild, resolveLaneTemplatesPath, resolveFleetStatePath } = await import("@cairn/contract/config");
+  const { ExactReloadConfigError, captureRegistryReloadReporter, createRequestedReload, readExactReloadConfig, reportRegistryReload } = await import("./connector-uplink/registry-reload-report.ts");
+  const { startRegistryReloadTrigger } = await import("./connector-uplink/registry-reload-trigger.ts");
+  const { NotHostError, requireHostStart } = await import("./host-start.ts");
+  const { startHostMoveRecovery, waitForHostMoveRecovery } = await import("./move-record-route.ts");
   let announceStopped!: () => void;
   const stopped = new Promise<void>((resolve) => { announceStopped = resolve; });
   let closePromise: Promise<void> | undefined;
@@ -213,7 +216,11 @@ async function main(): Promise<void> {
   await closePromise;
 }
 
-void withSharedPowerShell(main).catch((error: unknown) => {
+const starting = process.argv[2] === "--rehearsal"
+  ? import("./rehearsal.ts").then(({ rehearse }) => rehearse(process.env.CAIRN_REHEARSAL_ROOT, Number(process.argv[3])))
+  : withSharedPowerShell(main);
+
+void starting.catch((error: unknown) => {
   // Failed composition can leave handles open; exit after the shared helper closes so supervision restarts us.
   process.stderr.write(`${error instanceof Error ? `${error.name}: ${error.message}` : String(error)}\n`, () => {
     process.exit(1);

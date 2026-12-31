@@ -81,6 +81,20 @@ function checkedJson(json: string, extraSecrets?: readonly string[], kind = "res
   if (carriesSecret(canonical, extraSecrets)) throw new Error(`App surface ${kind} contains a secret`);
   return canonical;
 }
+export function migrateAppSurface(db: DatabaseSync): void {
+  inTransaction(db, () => {
+    const version = db.prepare("PRAGMA user_version").get()?.user_version;
+    if (version === 0) db.exec(schema);
+    else if (version === 1 || version === 2 || version === 3) {
+      if (version === 1) db.exec("ALTER TABLE app_definitions ADD COLUMN deletedAt TEXT");
+      if (version < 3) db.exec("ALTER TABLE conversations ADD COLUMN contextNote TEXT");
+      db.exec(`ALTER TABLE event_sequences ADD COLUMN sweptThrough INTEGER NOT NULL DEFAULT 0; ${protectionSchema}`);
+    } else if (version !== 4) throw new Error("Unsupported app surface database version");
+    const tables = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map(row => row.name));
+    if ([...schema.matchAll(/^CREATE TABLE (\w+)/gmu)].some(match => !tables.has(match[1]))) throw new Error("App surface database is missing tables");
+  });
+}
+
 export async function openAppSurfaceStore(statePath: string) {
   const path = resolve(statePath + APP_SURFACE_SQLITE_SUFFIX), directory = dirname(path);
   await securePrivateDirectory(directory);
@@ -101,17 +115,7 @@ export async function openAppSurfaceStore(statePath: string) {
   try {
     db.exec("PRAGMA foreign_keys = ON");
     if (!await privatePath(path, "file")) throw new Error("App surface SQLite file must be private");
-    inTransaction(db, () => {
-      const version = db.prepare("PRAGMA user_version").get()?.user_version;
-      if (version === 0) db.exec(schema);
-      else if (version === 1 || version === 2 || version === 3) {
-        if (version === 1) db.exec("ALTER TABLE app_definitions ADD COLUMN deletedAt TEXT");
-        if (version < 3) db.exec("ALTER TABLE conversations ADD COLUMN contextNote TEXT");
-        db.exec(`ALTER TABLE event_sequences ADD COLUMN sweptThrough INTEGER NOT NULL DEFAULT 0; ${protectionSchema}`);
-      } else if (version !== 4) throw new Error("Unsupported app surface database version");
-      const tables = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map(row => row.name));
-      if ([...schema.matchAll(/^CREATE TABLE (\w+)/gmu)].some(match => !tables.has(match[1]))) throw new Error("App surface database is missing tables");
-    });
+    migrateAppSurface(db);
     if (process.platform !== "win32") for (const file of files.filter(file => !existing.has(file) && exists(file))) {
       const stat = lstatSync(file);
       if (!stat.isFile() || stat.nlink !== 1) throw new Error("App surface SQLite file must be private");

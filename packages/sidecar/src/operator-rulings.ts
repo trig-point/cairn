@@ -31,7 +31,7 @@ type WorkClosed = (work: readonly string[]) => boolean;
 
 const activeAt = "closed = 0 AND (expires_at IS NULL OR expires_at > ?)";
 
-function openDatabase(path: string): DatabaseSync {
+export function openRulingsDatabase(path: string): DatabaseSync {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   const descriptor = openSync(path, "a", 0o600);
   try {
@@ -414,7 +414,7 @@ function applyMutation(
 export function openOperatorRulings(
   statePath: string, check: CheckWords = () => NOT_CHECKED, workClosed: WorkClosed = () => false,
 ) {
-  const db = openDatabase(`${statePath}.operator-rulings`);
+  const db = openRulingsDatabase(`${statePath}.operator-rulings`);
   return {
     list: (includeEnded: boolean, receivedAt: string, cursor?: ListOperation["cursor"], withTexts?: boolean) =>
       listPage(db, { includeEnded, cursor, withTexts }, receivedAt, check),

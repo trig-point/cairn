@@ -4,13 +4,14 @@ import { dirname, join } from "node:path";
 import { loadConfig, resolveConfigFilePath, resolveDispatchRosterPath, resolveFleetStatePath, resolveModelSettingsPaths, type CairnConfig } from "@cairn/contract/config";
 import { resolveHostInstallPaths, resolveInstallLockPath } from "@cairn/contract/install-config";
 import { HOST_STATE_RESTORE_READY, HOST_STATE_RESTORE_WAIT_EXIT_CODE } from "@cairn/contract/config-values";
+import { HOST_STATE } from "@cairn/contract/host-state-list";
 import { readInstallMoveRefusal } from "@cairn/contract/program-run";
 import { installedAdmissionDirectory } from "@cairn/critic-harness";
 import { describeLockRefusal, protectInstallLock, putTaskXml, readTaskJobProcesses, readTaskXml, tryTakeRunLock, type RunLock } from "@cairn/host-service";
 import { resolveReviewStorePath } from "@cairn/review-store";
 import { admissionClock } from "./admission-probe.ts";
 import { emitCommandRun } from "./command-telemetry.ts";
-import { restoreHostState, saveHostState, type HostStatePaths, type HostSystem } from "./host-state.ts";
+import { hostStateFiles, restoreHostState, saveHostState, type HostStatePaths, type HostSystem } from "./host-state.ts";
 import { installWait, type InstallProgress } from "./install-progress.ts";
 import { configFile, registeredEntry, switchedOff } from "./mcp-registration-record.ts";
 import { setupAgents } from "./setup-agent-types.ts";
@@ -100,6 +101,20 @@ function liveNodeId({ environment, warn }: Context): string | undefined {
     warn(`The config cannot be read (${(error as Error).name}). The computer's name is checked instead.`);
     return undefined;
   }
+}
+
+/** The deploy runner is installed separately and loads this list from the unpacked release. */
+export async function rehearsalStores(configPath: string) {
+  const config = await loadConfig({ configPath });
+  // Ask output can hold raw credentials. A new SQLite store needs an explicit decision here.
+  const allowed = new Set([
+    "tracked-work", "operator-asks", "operator-rulings", "app-surface", "reset-news", "design-decision-notices",
+    "director-inbox", "workflow-changes", "pull-request-agents", "lane-attempts", "sender-identity", "agent-messages",
+    "session-tickets", "readiness-starts", "readiness", "lifted-stops", "pinned-sizes", "turn-completions", "terminals",
+    "webhooks", "start-attempts", "lane-copies", "corpus-operations", "notifications", "review-places", "review-history",
+  ]);
+  return hostStateFiles(hostStatePaths(config, { environment: process.env, platform: process.platform }),
+    HOST_STATE.filter(entry => allowed.has(entry.name) && entry.kind === "sqlite" && entry.keys !== true));
 }
 
 function hostStatePaths(config: CairnConfig, { environment, platform }: Pick<Context, "environment" | "platform">): HostStatePaths {

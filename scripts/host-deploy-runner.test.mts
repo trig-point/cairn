@@ -11,9 +11,10 @@ import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { Worker } from "node:worker_threads";
 import { upgradeOwnsDefinitions, writeInstallRecord } from "../packages/cli/src/host-install-record.ts";
+import { rehearsalStores } from "../packages/cli/src/host-state-command.ts";
 import { installCommandResult } from "../packages/cli/src/install-command-result.ts";
 import { HERDR_WENT_BACK } from "../packages/cli/src/host-state.ts";
-import { HOST_INSTALL_SERVICE_PREFIX } from "../packages/contract/src/install-config.ts";
+import { buildHostInstallConfig, HOST_INSTALL_SERVICE_PREFIX } from "../packages/contract/src/install-config.ts";
 import { HOST_STATE_CHANGED_EXIT_CODE, HOST_STATE_RESTORE_READY, HOST_STATE_RESTORE_WAIT_EXIT_CODE } from "../packages/contract/src/config-values.ts";
 import { HOST_CHECK_PLAN_PREFIX, hostKeepRunningAllowed, HOST_STATE_CHANGED_CODE, HOST_STATE_UNVERIFIED_CODE } from "../packages/cli/src/host-state-snapshot.ts";
 import { HOST_INSTALL_CHECK_USAGE } from "../packages/cli/src/install.ts";
@@ -655,6 +656,7 @@ function harness(context: Parameters<typeof scratch>[0], go: unknown, overrides:
     preflight: (run) => Promise.resolve({ managedHerdr: "herdr", configPath: "", archiveBytes: Buffer.alloc(0), readAgents: () => Promise.resolve([]),
       readHerdr: () => Promise.resolve(run.go.track === "herdr" ? resumeSnapshot(false) : herdrSnapshot()), pauseForResume: () => Promise.resolve() }),
     unpack: () => { mkdirSync(releaseDir, { recursive: true }); return Promise.resolve({ releaseDir, bin: "bin.js" }); },
+    rehearse: () => Promise.resolve(),
     saveStores: () => Promise.resolve({ folder: join(root, "private", "stores") }),
     deploy: () => Promise.resolve(),
     canary: () => Promise.resolve(),
@@ -664,6 +666,90 @@ function harness(context: Parameters<typeof scratch>[0], go: unknown, overrides:
   };
   return { paths, steps, releaseDir, neighbour };
 }
+
+void test("rehearsal refusals leave host tasks running and remove snapshots", async context => {
+  const cases = ["success", "herdr", "dry", "backup", "disk", "crash", "deadline", "stamp"] as const;
+  for (const scenario of cases) {
+    const { paths, steps } = harness(context, { ...goAt(scenario === "dry" ? "dry" : "run"), track: scenario === "herdr" ? "herdr" : "cairn" });
+    const live = join(paths.root, "live.sqlite");
+    if (scenario === "backup") writeFileSync(live, "invalid SQLite");
+    else {
+      const database = new DatabaseSync(live);
+      database.exec("CREATE TABLE fixture (value TEXT)");
+      database.close();
+    }
+    const stores = ["tracked-work", "operator-asks"].map(name => ({ entry: { name }, live, saved: name }));
+    let elapsed = false, entered = false, probed = false, stopped = false;
+    steps.rehearse = (run, configPath, release) => {
+      entered = true;
+      return runner.rehearseRelease({ ...run, left: ceiling => elapsed ? 0 : run.left(ceiling) }, { configPath }, release, {
+        stores: () => Promise.resolve(stores), freeBytes: () => scenario === "disk" ? 0 : Number.MAX_SAFE_INTEGER,
+        probe: (_release, scratch) => {
+          probed = true;
+          assert.deepEqual(readdirSync(join(scratch, "stores")).sort(), ["operator-asks", "tracked-work"]);
+          if (scenario === "crash") return Promise.reject(new Error("rehearsal child exited"));
+          if (scenario === "stamp") return Promise.reject(new Refused("rehearsal served the wrong SHA"));
+          elapsed = scenario === "deadline";
+          return Promise.resolve();
+        },
+      });
+    };
+    const save = steps.saveStores;
+    steps.saveStores = (...args) => {
+      stopped = true;
+      assert.equal(readdirSync(paths.owned).some(name => name.startsWith("rehearsal-")), false);
+      return save(...args);
+    };
+    const ok = scenario === "success" || scenario === "herdr" || scenario === "dry";
+    assert.equal(await runGo(paths, steps), ok ? 0 : EXIT_CODES.REFUSED, scenario);
+    assert.equal(entered, scenario !== "dry", scenario);
+    assert.equal(probed, !["dry", "backup", "disk"].includes(scenario), scenario);
+    assert.equal(stopped, ok && scenario !== "dry", scenario);
+    assert.equal(readdirSync(paths.owned).some(name => name.startsWith("rehearsal-")), false, scenario);
+  }
+});
+
+void test("rehearsal store discovery leaves ask output and live config out of the snapshot", async context => {
+  const root = scratch(context), statePath = join(root, "fleet"), configPath = join(root, "config.json");
+  const config = buildHostInstallConfig({
+    nodeId: "host-a", browserOrigin: "https://127.0.0.1", uplinkHostname: "localhost", tunnelName: "test",
+    reviewResearchHostNodeId: "host-a", environment: { HOME: root }, repositoryRoot: root, nodeProgram: process.execPath, connectorLabel: "test",
+  });
+  writeFileSync(configPath, JSON.stringify({ ...config, sidecar: { ...config.sidecar, fleet: { ...config.sidecar?.fleet, statePath } } }));
+  for (const suffix of [".tracked-work", ".operator-asks", ".operator-ask-output", ".gateway-keys.json"]) {
+    writeFileSync(statePath + suffix, "fixture");
+  }
+  assert.deepEqual((await rehearsalStores(configPath)).map(store => store.saved), ["tracked-work", "operator-asks"]);
+});
+
+void test("the rehearsal probe rejects a crashing child, the wrong build, and a child that never reports ready",
+  { timeout: readTestTimeout(undefined, "hangCeilingMs") }, async context => {
+    const release = scratch(context), home = join(release, "home"), dist = join(release, "packages", "sidecar", "dist");
+    mkdirSync(home);
+    mkdirSync(dist, { recursive: true });
+    const bin = join(dist, "bin.js");
+    const ceiling = readTestTimeout(undefined, "hangCeilingMs");
+    writeFileSync(bin, "process.exit(4);");
+    await assert.rejects(runner.probeRehearsal(release, home, target, ceiling), /child exited \(4\)/u);
+    writeFileSync(bin, `
+      import { createServer } from "node:http";
+      const server = createServer((request, response) => response.end(${JSON.stringify(rollback)}));
+      server.listen(0, "127.0.0.1", () => console.log("rehearsal listening", server.address().port));
+    `);
+    await assert.rejects(runner.probeRehearsal(release, home, target, ceiling), /wrong SHA/u);
+    const marker = join(home, "started"), abort = new AbortController();
+    const watcher = watch(home, () => { if (existsSync(marker)) abort.abort(); });
+    try {
+      writeFileSync(bin, `
+      import { createServer } from "node:net";
+      import { writeFileSync } from "node:fs";
+      createServer().listen(0, "127.0.0.1", () => writeFileSync(${JSON.stringify(marker)}, "started"));
+      `);
+      await assert.rejects(runner.probeRehearsal(release, home, target, ceiling,
+        AbortSignal.any([abort.signal, AbortSignal.timeout(ceiling)])), /deadline exceeded/u);
+      assert.equal(readFileSync(marker, "utf8"), "started");
+    } finally { watcher.close(); }
+  });
 
 void test("review database preflight accepts judge writes on the designated data host", () => {
   const databasePath = "C:/fixture/review.sqlite";

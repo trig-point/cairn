@@ -128,7 +128,7 @@ type CompactPressRecord = Readonly<{
   pressId: string; nodeId: string; sessionId: string; occurrenceId: string; caller: AgentCommandRecord["caller"];
 }>;
 
-function openDatabase(path: string): DatabaseSync {
+export function openSenderIdentityDatabase(path: string): DatabaseSync {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   closeSync(openSync(path, "a", 0o600));
   const db = new DatabaseSync(path);
@@ -289,7 +289,7 @@ export class SenderIdentityStore {
 
   #store(): DatabaseSync {
     if (this.#closed) throw new Error("Sender identity store is closed");
-    this.#db ??= openDatabase(this.#path);
+    this.#db ??= openSenderIdentityDatabase(this.#path);
     return this.#db;
   }
 
