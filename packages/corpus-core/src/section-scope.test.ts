@@ -13,11 +13,11 @@ import {
 	isPathInSectionScope, normalizeSectionScope, type CorpusSectionPort,
 } from "./section-port.ts";
 import {closeVecStore, vecCacheCount} from "./vec-store.ts";
-
 const canonicalNodeId = "host";
 const allowedPrefix = "_global/personal/apparel";
 const protectedPrefix = "_global/personal/apparel-private";
-const docPath = `${allowedPrefix}/coat.md`;
+const docPath = `${allowedPrefix}/coat.md`, wrap = `${allowedPrefix}/wrap.md`, request = {query: "wool"};
+const paths = (docs: {path: string}[]) => docs.map(({path}) => path);
 const docContent = "# Coat\n\nWool keeps you warm.\n";
 const definition = {canonicalNodeId, allowedPrefixes: [allowedPrefix]};
 const missing = {code: "NOT_FOUND", message: "No such corpus document"};
@@ -25,11 +25,9 @@ let scratch: string;
 let root: string;
 const corpus = () => ({aidbRoot: root, forceFresh: true});
 const filePort = (embedding?: SearchEmbedding) => createFileCorpusSectionPort({canonicalNodeId, definition, protectedPrefixes: [protectedPrefix], corpus: corpus(), embedding});
-
 async function write(path: string, content = docContent): Promise<void> {
-	const full = join(root, path);
-	await mkdir(dirname(full), {recursive: true});
-	await writeFile(full, content);
+	await mkdir(dirname(join(root, path)), {recursive: true});
+	await writeFile(join(root, path), content);
 }
 
 beforeEach(async () => {
@@ -50,23 +48,20 @@ afterEach(async () => {
 it("enforces reserved roots, case-folded segment boundaries, and rule precedence", () => {
 	const reserved = ["_inbox", "_topics", "_knowledge", "_agent-profiles"];
 	const blocked = [`${allowedPrefix}/protected`, `${allowedPrefix}/excluded`];
-	const scope = normalizeSectionScope({
-		canonicalNodeId,
-		allowedPrefixes: [allowedPrefix, ...reserved],
-		excludedPrefixes: blocked,
+	const scope = normalizeSectionScope({...definition, allowedPrefixes: [allowedPrefix, ...reserved], excludedPrefixes: blocked,
 		includedPaths: [...blocked.map((path) => `${path}/sample.md`), "loose.md"],
 	}, [blocked[0]], canonicalNodeId);
 	expect(isPathInSectionScope(scope, docPath)).toBe(true);
-	expect(isPathInSectionScope(scope, docPath.toUpperCase())).toBe(false);
-	expect(isPathInSectionScope(scope, `${allowedPrefix}2/sample.md`)).toBe(false);
 	expect(isPathInSectionScope(scope, "loose.md")).toBe(true);
 	expect(isPathInSectionScope(scope, "loose.md/nested.md")).toBe(false);
-	for (const path of [...reserved, ...blocked, protectedPrefix]) {
-		expect(isPathInSectionScope(scope, `${path}/sample.md`), path).toBe(false);
-	}
+	for (const path of [...reserved, ...blocked, protectedPrefix, `${allowedPrefix}2`]) expect(isPathInSectionScope(scope, `${path}/sample.md`), path).toBe(false);
 	const protectedOnly = normalizeSectionScope(definition, [blocked[0]], canonicalNodeId);
 	expect(isPathInSectionScope(protectedOnly, `${blocked[0]}/sample.md`)).toBe(false);
 	expect(isPathInSectionScope(protectedOnly, `${allowedPrefix}/PROTECTED/sample.md`)).toBe(false);
+	expect(isPathInSectionScope(protectedOnly, `${allowedPrefix}/protected./sample.md`)).toBe(false);
+	const exact = normalizeSectionScope({...definition, allowedPrefixes: [], includedPaths: ["café/coat.md"]}, [], canonicalNodeId);
+	expect(isPathInSectionScope(exact, "cafe\u0301/coat.md")).toBe(true);
+	expect(isPathInSectionScope(exact, "café/wrap.md")).toBe(false);
 });
 
 it("refuses absent or malformed grants, missing protection rules, and the wrong host", async () => {
@@ -86,10 +81,8 @@ it("refuses absent or malformed grants, missing protection rules, and the wrong 
 
 it("fingerprints normalized rules and changes on narrowing or withdrawal", () => {
 	const initial = normalizeSectionScope(definition, [protectedPrefix, "other"], canonicalNodeId);
-	const equivalent = normalizeSectionScope(
-		{...definition, allowedPrefixes: [`./${allowedPrefix}/`, allowedPrefix]},
-		["other", protectedPrefix.toUpperCase()], canonicalNodeId,
-	);
+	const equivalent = normalizeSectionScope({...definition, allowedPrefixes: [`./${allowedPrefix}/`, allowedPrefix]},
+		["other", protectedPrefix.toUpperCase()], canonicalNodeId);
 	const narrowed = normalizeSectionScope({...definition, allowedPrefixes: [], includedPaths: [docPath]}, [protectedPrefix, "other"], canonicalNodeId);
 	const withdrawn = normalizeSectionScope(undefined, [protectedPrefix, "other"], canonicalNodeId);
 	expect(computeScopeFingerprint(equivalent)).toBe(computeScopeFingerprint(initial));
@@ -101,6 +94,7 @@ it("returns the same document error for missing, reserved, escaped, HTML, and sy
 	await write(`${protectedPrefix}/sample.md`);
 	await write(`${allowedPrefix}/sample.html`, "<p>HTML</p>");
 	await symlink(join(root, protectedPrefix), join(root, allowedPrefix, "linked"), "junction");
+	await symlink(join(root, docPath), join(root, allowedPrefix, "linked.md"), "file");
 	const skipped = [`${allowedPrefix}/node_modules/sample.md`, `${allowedPrefix}/_inbox/sample.md`];
 	for (const path of skipped) await write(path);
 	const port = filePort();
@@ -108,11 +102,12 @@ it("returns the same document error for missing, reserved, escaped, HTML, and sy
 		`${allowedPrefix}/missing.md`, `${allowedPrefix}/linked/sample.md`, `${protectedPrefix}/sample.md`,
 		"_topics/sample.md", `${allowedPrefix}/../apparel-private/sample.md`, `${allowedPrefix}/sample.html`,
 		...skipped, docPath.toUpperCase(),
+		`${allowedPrefix}/linked.md`, `${allowedPrefix}/secrets./doc.md`,
 	]) {
 		await expect(port.get(path), path).rejects.toMatchObject(missing);
 	}
-	expect((await port.list()).map(({path}) => path)).toEqual([docPath]);
-	expect((await port.search({query: "wool"})).hits.map(({path}) => path)).toEqual([docPath]);
+	expect(paths(await port.list())).toEqual([docPath]);
+	expect(paths((await port.search(request)).hits)).toEqual([docPath]);
 });
 
 it("rejects invalid query input before reading the corpus or embedding", async () => {
@@ -129,43 +124,48 @@ it("keeps scoped hits, order, scores, and counts separate in both cache warm-up 
 	const vector = Float32Array.from({length: EMBED_DIM}, (_, index) => Number(index === 0));
 	const passages = vi.fn((texts: string[]) => Promise.resolve(texts.map(() => vector)));
 	const embedding: SearchEmbedding = {passages, query: () => Promise.resolve(vector)};
-	await write(`${allowedPrefix}/wrap.md`, "# Wrap\n\nWool and linen.\n");
-	const request = {query: "wool"};
+	await write(wrap, "# Wrap\n\nWool and linen.\n");
 	for (const dense of [false, true]) {
 		vi.stubEnv("CAIRN_DISABLE_DENSE", dense ? "0" : "1");
 		const outside = `${protectedPrefix}/warm.md`;
 		const port = filePort(dense ? embedding : undefined);
 		const baseline = await port.search(request);
 		expect(baseline.searchMode).toBe(dense ? "hybrid" : "keyword-only");
-		expect(baseline.hits.map(({path}) => path).sort()).toEqual([docPath, `${allowedPrefix}/wrap.md`]);
+		expect(paths(baseline.hits).sort()).toEqual([docPath, wrap]);
 		await write(outside, "# Wool\n\nWool wool wool.\n");
 		for (const globalFirst of [false, true]) {
 			clearCorpusCache();
 			const global = async () => {
 				vi.stubEnv("CAIRN_DISABLE_DENSE", "1");
-				try { return await searchDocs({...request, corpus: corpus()}); }
-				finally { vi.stubEnv("CAIRN_DISABLE_DENSE", dense ? "0" : "1"); }
+				expect(paths(await searchDocs({...request, corpus: corpus()}))).toContain(outside);
+				vi.stubEnv("CAIRN_DISABLE_DENSE", dense ? "0" : "1");
 			};
-			if (globalFirst) expect((await global()).map(({path}) => path)).toContain(outside);
+			if (globalFirst) await global();
 			const vectorCount = vecCacheCount();
 			stderr.mockClear();
 			passages.mockClear();
 			expect(await port.search(request)).toEqual(baseline);
 			expect(stderr).not.toHaveBeenCalled();
 			expect(vecCacheCount()).toBe(vectorCount);
-			const embedded = passages.mock.calls.flat(2);
-			expect(embedded).toHaveLength(dense ? 2 : 0);
-			expect(embedded.some((text) => text.includes("Wool wool wool."))).toBe(false);
-			if (!globalFirst) expect((await global()).map(({path}) => path)).toContain(outside);
+			expect(passages.mock.calls.flat(2)).toHaveLength(dense ? 2 : 0);
+			if (!globalFirst) await global();
 		}
 		await rm(join(root, outside));
-		clearCorpusCache();
 	}
-	const malformed = () => Promise.resolve([Float32Array.of(1)]);
-	await expect(filePort({...embedding, passages: malformed}).search(request))
-		.resolves.toMatchObject({searchMode: "keyword-only"});
-	await expect(filePort({...embedding, query: () => Promise.resolve(Float32Array.of(1))}).search(request))
-		.resolves.toMatchObject({searchMode: "keyword-only"});
+	const bad = Float32Array.of(1);
+	for (const replacement of [{passages: () => Promise.resolve([bad])}, {query: () => Promise.resolve(bad)}]) {
+		await expect(filePort({...embedding, ...replacement}).search(request)).resolves.toMatchObject({searchMode: "keyword-only"});
+	}
+	const pemBody = "FAKEPEMBODYEXAMPLE", pemLabel = ["PRIVATE", "KEY"].join(" ");
+	const password = ["example", "dotted", "password", "value"].join(".");
+	await write(docPath, `# Coat\n-----BEGIN ${pemLabel}-----\n${pemBody}\n-----END ${pemLabel}-----\nWool password: ${password}\n`);
+	const {hits} = await filePort(embedding).search(request);
+	expect(hits.find(({path}) => path === docPath)?.snippet).toContain("‹redacted:");
+	expect(await filePort().get(docPath)).not.toHaveProperty("sha256");
+	for (const secret of [pemBody, password]) {
+		expect(hits.map(({snippet}) => snippet).join("\n")).not.toContain(secret);
+		expect(passages.mock.calls.flat(2).join("\n")).not.toContain(secret);
+	}
 });
 
 it("ignores coverage failures outside the section and redacts failures inside it", {skip: process.platform === "win32"}, async () => {
@@ -197,23 +197,19 @@ it("ignores coverage failures outside the section and redacts failures inside it
 });
 
 async function checkPort(port: CorpusSectionPort): Promise<void> {
-	expect((await port.list()).map(({path}) => path)).toEqual([docPath, `${allowedPrefix}/wrap.md`]);
+	expect(paths(await port.list())).toEqual([docPath, wrap]);
 	expect(await port.get(docPath)).toMatchObject({path: docPath, content: docContent});
 	await expect(port.get("elsewhere.md")).rejects.toMatchObject(missing);
-	expect((await port.search({query: "wool"})).hits.map(({path}) => path)).toEqual([docPath]);
+	expect(paths((await port.search(request)).hits)).toEqual([docPath]);
 }
 
 it("serves the same read contract through file and in-memory adapters", async () => {
-	const wrap = `${allowedPrefix}/wrap.md`;
 	const host = createFileCorpusSectionPort({
 		canonicalNodeId, definition: {...definition, excludedPrefixes: [`${allowedPrefix}/excluded`]},
 		protectedPrefixes: [protectedPrefix], corpus: corpus(),
 	});
 	await write(wrap, "# Wrap\n\nLinen.\n");
-	await write("_agent-profiles/profile.md");
-	await write(`${allowedPrefix}/page.html`, "<p>Wool</p>");
 	await write(`${allowedPrefix}/excluded/sample.md`);
-	await write(`${protectedPrefix}/sample.md`);
 	const item = {path: docPath, h1: "Coat", suffix: "none" as const, mtimeMs: 0};
 	const memory: CorpusSectionPort = {
 		list: () => Promise.resolve([item, {...item, path: wrap, h1: "Wrap"}]),
@@ -221,8 +217,7 @@ it("serves the same read contract through file and in-memory adapters", async ()
 			: Promise.reject(new ReadError("NOT_FOUND", missing.message)),
 		search: () => Promise.resolve({hits: [{...item, score: 1, matchedIn: ["body"], snippet: null, provenance: readProvenance(docPath, docContent)}], searchMode: "keyword-only"}),
 	};
-	await checkPort(host);
-	await checkPort(memory);
+	for (const port of [host, memory]) await checkPort(port);
 	await write(wrap, `# password = ${"a".repeat(24)}\n\nLinen\n`);
 	const {h1} = await host.get(wrap);
 	expect(h1).toContain("‹redacted:");

@@ -30,7 +30,7 @@
     },
     "./read": {
       "types": "./dist/read-public.d.ts",
-      "import": "./dist/read.js"
+      "import": "./dist/read-public.js"
     },
     "./read-path": {
       "types": "./dist/read-path.d.ts",
@@ -38,7 +38,7 @@
     },
     "./section-scope": {
       "types": "./dist/section-port.d.ts",
-      "import": "./dist/section-scope.js"
+      "import": "./dist/section-port.js"
     },
     "./snapshot/current-pointer": {
       "types": "./dist/snapshot/current-pointer.d.mts",

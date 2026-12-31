@@ -24,6 +24,7 @@ import type {ParsedDoc} from "@cairn/core";
 import {docEmbedText, docSnippetText} from "./chunk.ts";
 import type {Corpus} from "./corpus.ts";
 import {denseEnabled, EMBED_DIM, embedPassages, embedQuery} from "./embed.ts";
+import {indexEntries, type SearchCorpus} from "./search.ts";
 import {isHtmlPath} from "./read-path.ts";
 import {getCachedVectors, hashChunk, putVectors} from "./vec-store.ts";
 
@@ -46,16 +47,14 @@ export interface VecIndex {
 	chunks: ChunkRec[];
 }
 
-const indexCache = new WeakMap<Corpus["bodies"], Promise<VecIndex | null>>();
+const indexCache = new WeakMap<Corpus["bodies"], Map<string, Promise<VecIndex | null>>>();
 
-export interface SearchEmbedding {
-	readonly passages: typeof embedPassages;
-	readonly query: typeof embedQuery;
-}
+export type SearchEmbedding = Readonly<{passages: typeof embedPassages; query: typeof embedQuery}>;
 
 export const defaultSearchEmbedding: SearchEmbedding = {passages: embedPassages, query: embedQuery};
 const validVector = (vector: Float32Array) => vector instanceof Float32Array
 	&& vector.length === EMBED_DIM && vector.every(Number.isFinite);
+const validBatch = (vectors: Float32Array[], count: number) => vectors.length === count && Array.from(vectors).every(validVector);
 
 /** Stats from the most recent dense index BUILD (not a cache-hit reuse), for
  *  index_status (CAI-133). `cacheHits` = distinct chunk vectors already in the
@@ -74,26 +73,22 @@ export function getLastVecBuildStats(): VecBuildStats | null {
 /** Build-or-reuse the dense index for a Corpus (the build promise is cached, so
  *  concurrent callers in one turn share a single embed pass). Returns null when
  *  the dense layer is disabled or the embedder is unavailable. */
-export function getVecIndex(
-	corpus: Corpus,
-	audience: "global" | "section" = "global",
-	embed = defaultSearchEmbedding.passages,
-): Promise<VecIndex | null> {
-	let p = indexCache.get(corpus.bodies);
+export function getVecIndex(corpus: SearchCorpus, embed = embedPassages): Promise<VecIndex | null> {
+	const entries = indexEntries(indexCache, corpus.bodies);
+	const key = corpus.scopeFingerprint ?? "global";
+	let p = entries.get(key);
 	if (!p) {
-		p = buildVecIndex(corpus, audience, embed);
-		indexCache.set(corpus.bodies, p);
+		p = buildVecIndex(corpus, embed);
+		entries.set(key, p);
 		const pending = p;
 		void pending.catch(() => {
-			if (indexCache.get(corpus.bodies) === pending) indexCache.delete(corpus.bodies);
+			if (entries.get(key) === pending) entries.delete(key);
 		});
 	}
 	return p;
 }
 
-async function buildVecIndex(
-	corpus: Corpus, audience: "global" | "section", embed: SearchEmbedding["passages"],
-): Promise<VecIndex | null> {
+async function buildVecIndex(corpus: SearchCorpus, embed: SearchEmbedding["passages"]): Promise<VecIndex | null> {
 	if (!denseEnabled()) return null;
 
 	// One whole-doc passage per doc (search uses whole-doc dense: measured
@@ -115,41 +110,27 @@ async function buildVecIndex(
 	}
 	if (embedTexts.length === 0) return {docs: corpus.docs, chunks: []};
 
-	const cached = await loadVectors(hashes, embedTexts, audience, embed);
-	if (cached === null) return null;
-	const chunks: ChunkRec[] = [];
-	for (const [index, hash] of hashes.entries()) {
-		const vec = cached.get(hash);
-		if (vec) chunks.push({docIdx: owner[index], vec, text: snippetTexts[index]});
-	}
-	return {docs: corpus.docs, chunks};
-}
-
-async function loadVectors(
-	hashes: string[], embedTexts: string[], audience: "global" | "section", embed: SearchEmbedding["passages"],
-): Promise<Map<string, Float32Array> | null> {
+	const scoped = corpus.scopeFingerprint !== undefined;
 	const distinct = [...new Set(hashes)];
-	const cached = audience === "global" ? getCachedVectors(distinct) : new Map<string, Float32Array>();
+	const cached = scoped ? new Map<string, Float32Array>() : getCachedVectors(distinct);
 	const missing = distinct.filter((h) => !cached.has(h));
 	if (missing.length > 0) {
-		const hashToText = new Map<string, string>();
-		for (let i = 0; i < hashes.length; i++) if (!hashToText.has(hashes[i])) hashToText.set(hashes[i], embedTexts[i]);
+		const hashToText = new Map(hashes.map((hash, index) => [hash, embedTexts[index]]));
 		const missTexts = missing.map((h) => hashToText.get(h) as string);
 		const vecs = await embed(missTexts);
-		if (vecs === null || (audience === "section" && (vecs.length !== missing.length
-			|| !Array.from(vecs).every(validVector)))) return null;
-		const toPut: {hash: string; vec: Float32Array}[] = [];
-		for (let i = 0; i < missing.length; i++) {
-			cached.set(missing[i], vecs[i]);
-			toPut.push({hash: missing[i], vec: vecs[i]});
-		}
-		if (audience === "global") putVectors(toPut);
+		if (vecs === null || (scoped && !validBatch(vecs, missing.length))) return null;
+		const toPut = missing.map((hash, index) => ({hash, vec: vecs[index]}));
+		toPut.forEach(({hash, vec}) => cached.set(hash, vec));
+		if (!scoped) putVectors(toPut);
 	}
-	if (audience === "global") {
-		lastBuildStats = {distinctChunks: distinct.length, cacheHits: distinct.length - missing.length, misses: missing.length};
-	}
+	if (!scoped) lastBuildStats = {distinctChunks: distinct.length, cacheHits: distinct.length - missing.length, misses: missing.length};
 
-	return cached;
+	const chunks: ChunkRec[] = [];
+	for (let i = 0; i < embedTexts.length; i++) {
+		const vec = cached.get(hashes[i]);
+		if (vec) chunks.push({docIdx: owner[i], vec, text: snippetTexts[i]});
+	}
+	return {docs: corpus.docs, chunks};
 }
 
 export interface DenseHit {

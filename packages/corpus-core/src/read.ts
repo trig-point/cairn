@@ -49,7 +49,7 @@ import {readHtmlFile} from "./html-file.ts";
 import {type HtmlDocument} from "./html-document.ts";
 import {formatProvenanceLine, readProvenance, type DocProvenance} from "./read-provenance.ts";
 import {redactPinnedSecrets, redactSecrets} from "./redact.ts";
-import {getBm25Index, scoreBm25, tokenize} from "./search.ts";
+import {getBm25Index, scoreBm25, tokenize, type SearchCorpus} from "./search.ts";
 import {defaultSearchEmbedding, denseRank, getLastVecBuildStats, getVecIndex, rrfFuseScored, type DenseHit, type SearchEmbedding, type VecBuildStats, type VecIndex} from "./hybrid.ts";
 import {duplicatesOfText, nearDuplicatesScan, type DupHit, type DupPair} from "./dedupe.ts";
 import {
@@ -147,7 +147,6 @@ type HybridOutcome =
 	| {hits: RankedSearchHit[]; searchMode: "hybrid"; keywordOnlyReason: null}
 	| {hits: RankedSearchHit[]; searchMode: "keyword-only"; keywordOnlyReason: DenseUnavailableReason};
 type RankedSearchHit = SearchHit & {score: number};
-type SearchAudience = "global" | "section";
 
 /** Read after the fallback, so it names the failure the fallback just recorded. The fallback
  *  covers an index cached before the dense switch flipped back on; it still says keyword-only. */
@@ -226,7 +225,7 @@ function lexicalHit(
 }
 
 /** BM25 ranks against the supplied corpus view before applying request filters. */
-function searchBm25(corpus: Corpus, req: SearchRequest, limit: number, audience: SearchAudience): RankedSearchHit[] {
+function searchBm25(corpus: SearchCorpus, req: SearchRequest, limit: number): RankedSearchHit[] {
 	const index = getBm25Index(corpus);
 	const qTokens = new Set(tokenize(req.query));
 	const lineMatches = (line: string) => tokenize(line).some((t) => qTokens.has(t));
@@ -242,7 +241,7 @@ function searchBm25(corpus: Corpus, req: SearchRequest, limit: number, audience:
 	}
 	scored.sort((a, b) => b.score - a.score || b.hit.mtimeMs - a.hit.mtimeMs);
 	const top = scored.slice(0, limit);
-	if (audience === "global") logSearch(req.query, "bm25", top.map((s) => ({path: s.hit.path, score: s.score})));
+	if (corpus.scopeFingerprint === undefined) logSearch(req.query, "bm25", top.map((s) => ({path: s.hit.path, score: s.score})));
 	return top.map(({hit, score}) => ({...labelHit(corpus, hit), score}));
 }
 
@@ -286,10 +285,9 @@ function awaitWithin<Value>(
  *  unavailable. A semantic-only hit (no lexical token overlap) gets its snippet
  *  from the best-matching chunk so the result still explains itself. */
 async function searchHybrid(
-	corpus: Corpus,
+	corpus: SearchCorpus,
 	req: SearchRequest,
 	limit: number,
-	audience: SearchAudience,
 	embedding: SearchEmbedding,
 ): Promise<HybridOutcome> {
 	const index = getBm25Index(corpus);
@@ -302,9 +300,9 @@ async function searchHybrid(
 
 	let waitExpired = false;
 	const denseWork = (async (): Promise<{vec: VecIndex; dense: DenseHit[]} | null> => {
-		const vec = await getVecIndex(corpus, audience, embedding.passages);
+		const vec = await getVecIndex(corpus, embedding.passages);
 		if (waitExpired || !vec) return null;
-		const dense = await denseRank(vec, req.query, embedding.query, audience === "section");
+		const dense = await denseRank(vec, req.query, embedding.query, corpus.scopeFingerprint !== undefined);
 		if (waitExpired || !dense) return null;
 		return {vec, dense};
 	})();
@@ -312,10 +310,10 @@ async function searchHybrid(
 		waitExpired = true;
 	});
 	if (denseOutcome === MODEL_WAIT_EXPIRED) {
-		return {hits: searchBm25(corpus, req, limit, audience), searchMode: "keyword-only", keywordOnlyReason: MODEL_LOADING_REASON};
+		return {hits: searchBm25(corpus, req, limit), searchMode: "keyword-only", keywordOnlyReason: MODEL_LOADING_REASON};
 	}
 	if (denseOutcome === null) {
-		return {hits: searchBm25(corpus, req, limit, audience), searchMode: "keyword-only", keywordOnlyReason: keywordOnlyReasonNow()};
+		return {hits: searchBm25(corpus, req, limit), searchMode: "keyword-only", keywordOnlyReason: keywordOnlyReasonNow()};
 	}
 	const {vec, dense} = denseOutcome;
 
@@ -338,7 +336,7 @@ async function searchHybrid(
 		}
 		hits.push({...labelHit(corpus, {path: doc.path, h1: doc.h1, suffix: doc.suffix, mtimeMs: doc.mtimeMs, matchedIn, snippet}), score});
 	}
-	if (audience === "global") logSearch(req.query, "hybrid", hits);
+	if (corpus.scopeFingerprint === undefined) logSearch(req.query, "hybrid", hits);
 	return {hits, searchMode: "hybrid", keywordOnlyReason: null};
 }
 
@@ -383,10 +381,10 @@ function searchLimit(limit: number | undefined): number {
 	return Math.max(1, Math.min(limit ?? DEFAULT_SEARCH_LIMIT, MAX_SEARCH_LIMIT));
 }
 
-export async function searchSectionCorpus(corpus: Corpus, query: string, limit?: number, embedding?: SearchEmbedding) {
+export async function searchSectionCorpus(corpus: SearchCorpus, query: string, limit?: number, embedding?: SearchEmbedding) {
 	const hits = embedding === undefined
-		? {hits: searchBm25(corpus, {query}, searchLimit(limit), "section"), searchMode: "keyword-only" as const}
-		: await searchHybrid(corpus, {query}, searchLimit(limit), "section", embedding);
+		? {hits: searchBm25(corpus, {query}, searchLimit(limit)), searchMode: "keyword-only" as const}
+		: await searchHybrid(corpus, {query}, searchLimit(limit), embedding);
 	return {hits: hits.hits, searchMode: hits.searchMode};
 }
 
@@ -399,7 +397,7 @@ export async function searchDocs(req: SearchRequest): Promise<SearchDocsResult> 
 	const limit = searchLimit(req.limit);
 	const search = req.regex
 		? {hits: searchRegex(corpus, req, limit), searchMode: "regex" as const, keywordOnlyReason: null}
-		: await searchHybrid(corpus, req, limit, "global", defaultSearchEmbedding);
+		: await searchHybrid(corpus, req, limit, defaultSearchEmbedding);
 	const hits = search.hits.map((hit) => {
 		const unranked: SearchHit & {score?: number} = {...hit};
 		delete unranked.score;
