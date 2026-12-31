@@ -778,18 +778,16 @@ function selectProject(item: TrackedItem, evidence: ItemEvidence, resolve: Resol
   const judged = present === null ? null : asNewestRead(present, newest);
   const snapshot = stored === null ? null : resolve(stored, judged);
   const placed = latestHolders(snapshot === null ? { tracked: new Map(), outside: new Set() } : placeTickets(snapshot, judged, tickets), newest);
-  const openPullRequests = delivery.flatMap(({ pullRequests }) => pullRequests.filter(({ merge }) => merge?.state === "open").map(({ issueRef }) => issueRef));
   const planRepository = keelSourceOf(item, newestConfirmed(evidence.project))?.repository;
   const started = (present ?? []).flatMap((member) => {
     const reads = startedPrReadsFor(member, statuses?.startedPrReads);
     return reads.length === 0 ? [] : [{ issueRef: member.issueRef, reads, rows: startedPrRows(reads, statuses!.evaluatedAt, roundOf, planRepository, names) }];
   });
-  for (const { issueRef, rows } of started) if (rows.some(({ state }) => state === "open")) openPullRequests.push(issueRef);
   const startedNoAccess = started.flatMap(({ reads }) => reads.flatMap(({ prRef, row }) => {
     const owner = PULL_REQUEST_REF.exec(presentAddress(prRef.externalId, names))?.[1]?.toLowerCase();
     return owner !== undefined && "latest" in row && row.latest.failure === GITHUB_NO_ACCESS ? [owner] : [];
   }));
-  const worked = lanes === null ? null : new Set([...lanes.map(({ issueRef }) => issueRef), ...openPullRequests].map(refKey));
+  const worked = lanes === null ? null : new Set(lanes.map(({ issueRef }) => refKey(issueRef)));
   return {
     item, present, delivery, startedNoAccess, names, byRef: new Map((present ?? []).map((member) => [refKey(member.issueRef), member])),
     startedPrRows: new Map(started.map(({ issueRef, rows }) => [refKey(issueRef), rows.slice(0, MAX_MEMBER_PULL_REQUESTS)])),
