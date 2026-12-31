@@ -10,8 +10,9 @@ An unknown path version or mismatched header returns `400 unsupported_contract_v
 ## Connect and authenticate
 
 Send `Authorization: Bearer hwapp_v1_<keyId>_<secret>` and
-`X-Harborwall-App-User-Id: <opaque-id>` with every request. The user ID is a
-non-empty string of at most 128 Unicode code points. Keep it in the header.
+`X-Harborwall-App-User-Id: <opaque-id>` with every request. The user ID has 1 to
+128 printable non-whitespace ASCII characters, from `0x21` to `0x7E`. It cannot
+contain spaces, control characters or non-ASCII characters. Keep it in the header.
 Keep the key on the app server. Conversations belong to the app and that user ID.
 When using Cloudflare Access, provide `CF-Access-Client-Id` and
 `CF-Access-Client-Secret` for the separate app-only `appAccess` audience.
@@ -31,7 +32,8 @@ Definitions, capabilities and conversations may carry an opaque `sourceHash`
 for apps to compare with their own definition. Harborwall does not interpret it.
 The hash has 1 to 128 Unicode code points. Conversation `metadata` is app JSON.
 Capabilities report the definition version, available operations and limits.
-Version 1 does not accept images. The `contextNote` limit is 32,768 UTF-8 bytes.
+Version 1 does not accept images. `limits.maxContextNoteBytes` in a definition
+and capabilities is a per-app cap of up to 32,768 UTF-8 bytes for `contextNote`.
 The schema's `x-max-utf8-bytes` extension gives the exact byte limit. Consumers
 must enforce it in addition to standard JSON Schema `maxLength` validation.
 
@@ -57,8 +59,10 @@ Corpus access is read-only and limited to the app's granted sections. Search
 requires a non-empty query of at most 512 Unicode code points. It accepts `pathPrefix`
 and `limit`, and rejects `regex` and other extra fields.
 The list request also accepts optional `limit`. Capabilities, conversation list
-and conversation reads have no query parameters. `afterEventId` is optional and
-must be a non-negative integer. Search returns `hits` and `searchMode`. Each hit
+and conversation reads have no query parameters. Decode `afterEventId` and
+`limit` from base-10 integer strings before schema validation. `afterEventId`
+is optional and at least 0. `limit` is optional and at least 1.
+Search returns `hits` and `searchMode`. Each hit
 has `path`, `h1`, `mtimeMs`, `matchedIn` and `snippet`. Document reads return
 `content`, `redactions` and optional `sha256`. Lists return `docs` with `path`,
 `h1` and `mtimeMs`.
@@ -71,11 +75,12 @@ user, conversation, operation and message ID. Events have increasing `eventId`
 values that are never reused after retention sweeps. `GET .../events` returns
 `{ "events": [...] }` by default or with `Accept: application/json`. Send
 `Accept: text/event-stream` for SSE. Use `afterEventId` or `Last-Event-ID` to
-resume. When both are supplied, `Last-Event-ID` takes precedence. An expired
-cursor returns `cursor_expired`.
+resume. When both are supplied, `Last-Event-ID` takes precedence. With neither,
+replay starts at event 0 from the earliest retained event. An expired cursor
+returns `cursor_expired`.
 
-Each SSE frame has `id: <eventId>`, `event: <event.type>`, and `data:` containing
-the full JSON event envelope, identical to the polling response. Heartbeats are
+Each SSE frame has `id: <eventId>` and `event: <event.type>`. Its `data:` line
+holds one JSON-encoded `eventEnvelope` object, not an `events` wrapper. Heartbeats are
 SSE comments `: heartbeat\n\n` with no `id:` field.
 Reusing a turn's `clientMessageId` with different content returns
 `idempotency_conflict`. Deletion returns the conversation ID and a purge status

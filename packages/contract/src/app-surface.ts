@@ -38,7 +38,7 @@ const appDefinitionSchema = z.strictObject({
   tools: z.array(z.strictObject({ name: id, description: z.string(), inputSchema: jsonObject, terminal: z.boolean().optional() })),
   corpusGrants: z.array(z.strictObject({ sectionId: id, access: z.literal("read") })), limits,
 });
-const appUserIdSchema = codePointBounded(128);
+const appUserIdSchema = z.string().min(1).max(128).regex(/^[\x21-\x7E]{1,128}$(?![\s\S])/u);
 const appCapabilitiesSchema = z.strictObject({
   contractVersion: z.literal(APP_SURFACE_CONTRACT_VERSION), appId: id, definitionVersion, sourceHash, capabilities, limits: exposedLimits,
 });

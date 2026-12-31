@@ -40,8 +40,8 @@ void test("conformance fixtures accept valid wire values and reject invalid valu
   }
   assert.deepEqual(Object.keys(fixtures.valid).sort(), Object.keys(APP_SURFACE_SCHEMAS).sort());
   assert.deepEqual(Object.fromEntries(Object.entries(fixtures.invalid).map(([name, examples]) => [name, examples.length])), {
-    appUserId: 4, capabilities: 4, createConversationRequest: 1, appDefinition: 3,
-    conversation: 2, createTurnRequest: 1, event: 1, corpusSearchRequest: 4, questionAnswerRequest: 3,
+    appUserId: 7, capabilities: 4, createConversationRequest: 1, appDefinition: 3,
+    conversation: 2, createTurnRequest: 1, event: 2, corpusSearchRequest: 4, questionAnswerRequest: 3, httpError: 2,
   });
   for (const [name, examples] of Object.entries(fixtures.invalid)) {
     const schema = APP_SURFACE_SCHEMAS[name as keyof typeof APP_SURFACE_SCHEMAS];
@@ -52,10 +52,10 @@ void test("conformance fixtures accept valid wire values and reject invalid valu
 });
 
 void test("standalone JSON schemas match the published contract", () => {
-  const source = readFileSync(new URL("schemas.json", fixtureRoot), "utf8").trim();
-  assert.equal(source, JSON.stringify(buildAppSurfaceJsonSchemas()));
+  const source = readFileSync(new URL("schemas.json", fixtureRoot), "utf8");
+  assert.equal(source, `${JSON.stringify(buildAppSurfaceJsonSchemas())}\n`);
   const schemas = JSON.parse(source) as {
-    questionAnswerRequest: { anyOf: unknown }; appUserId: { maxLength: number };
+    questionAnswerRequest: { anyOf: unknown }; appUserId: { minLength: number; maxLength: number; pattern: string };
     corpusSearchRequest: { properties: { query: { maxLength: number } } };
     appDefinition: { properties: { sourceHash: { maxLength: number } } };
   };
@@ -64,12 +64,16 @@ void test("standalone JSON schemas match the published contract", () => {
     { type: "object", properties: { selectedIds: { minItems: 1, type: "array", items: { type: "string", minLength: 1 } } }, required: ["selectedIds"], additionalProperties: false },
     { type: "object", properties: { freeText: { type: "string", minLength: 1 } }, required: ["freeText"], additionalProperties: false },
   ]);
+  assert.equal(schemas.appUserId.minLength, 1);
   assert.equal(schemas.appUserId.maxLength, 128);
+  assert.equal(schemas.appUserId.pattern, String.raw`^[\x21-\x7E]{1,128}$(?![\s\S])`);
   assert.equal(schemas.corpusSearchRequest.properties.query.maxLength, 512);
   assert.equal(schemas.appDefinition.properties.sourceHash.maxLength, 128);
   const reference = readFileSync(new URL("../../../docs/app-surface-contract.md", import.meta.url), "utf8");
   for (const detail of ["X-Harborwall-Contract-Version", "Accept: application/json", "Accept: text/event-stream",
     "event: <event.type>", ": heartbeat\\n\\n", "takes precedence", "corpus/doc?path=<posix-md-path>",
-    "corpus/list?pathPrefix=<optional-prefix>", "`sha256`", "`mtimeMs`", "`h1`", "`metadata`"])
+    "corpus/list?pathPrefix=<optional-prefix>", "`sha256`", "`mtimeMs`", "`h1`", "`metadata`",
+    "printable non-whitespace ASCII", "`0x21` to `0x7E`", "base-10 integer strings", "at least 0", "at least 1",
+    "earliest retained event", "holds one JSON-encoded", "per-app cap"])
     assert.ok(reference.includes(detail), detail);
 });
