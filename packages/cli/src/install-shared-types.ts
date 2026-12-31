@@ -101,6 +101,8 @@ export type HostInstallRequest = Readonly<{
   expectHostStateFile?: string;
   /** Owner-only file written by `--check` when asked to record the host input snapshot. */
   writeHostStateFile?: string;
+  /** Held update install: readiness checks the held sidecar only, notify stays registered but off, and nothing is pruned. */
+  updateHold?: true;
 }>;
 
 type HostInstallOptions = Readonly<{

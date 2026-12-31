@@ -3,7 +3,7 @@ import { randomBytes } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import { WebSocketServer } from "ws";
@@ -152,5 +152,51 @@ void test("host readiness uses the numeric IPv6 authority and passphrase for its
     const expectedToken = SIDECAR_TOKEN_SUBPROTOCOL_PREFIX + Buffer.from(sidecar.authToken.reveal()).toString("base64url");
     assert.ok(protocols?.split(",").map(value => value.trim()).includes(expectedToken), "The feed presents the configured passphrase");
     assert.ok(protocols?.split(",").map(value => value.trim()).includes(SIDECAR_AUTH_SUBPROTOCOL));
+  });
+});
+
+/** A held sidecar on an ephemeral port, recording every path asked for. The caller sets the health answer. */
+async function heldSidecar(context: TestContext, inputs: ReadinessInputs, health: () => unknown): Promise<Readonly<{ port: number; seen: string[] }>> {
+  const seen: string[] = [];
+  const server = createServer((request, response) => {
+    seen.push(request.url ?? "");
+    if (request.url === "/healthz") { response.setHeader("content-type", "application/json"); response.end(JSON.stringify(health())); }
+    else if (request.url === "/source-sha.txt") response.end("abc123\n");
+    else response.end("index");
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  context.after(() => new Promise<void>((resolve) => { server.closeAllConnections(); server.close(() => resolve()); }));
+  await mkdir(inputs.config.sidecar.webBuildDirectory!, { recursive: true });
+  await writeFile(join(inputs.config.sidecar.webBuildDirectory!, "source-sha.txt"), "abc123\n");
+  return { port: (server.address() as { port: number }).port, seen };
+}
+
+for (const accessVerification of ["on", "local"] as const) void test(`held readiness accepts updateHold with accessVerification ${accessVerification} and never asks for the page`, readinessOptions, async (context) => {
+  await readinessFixture(async (inputs) => {
+    const { port, seen } = await heldSidecar(context, inputs, () => ({ status: "ok", updateHold: true, accessVerification }));
+    const config = { ...inputs.config, sidecar: { ...inputs.config.sidecar, bindHost: "127.0.0.1", port } };
+    assert.deepEqual(await checkHostReadiness({ ...inputs, config, services: [], updateHold: true }), { ready: true });
+    assert.deepEqual([...new Set(seen)].sort(), ["/healthz", "/source-sha.txt"]);
+  });
+});
+
+for (const [name, health, problem] of [
+  ["without updateHold", { status: "ok", accessVerification: "on" }, /lacks updateHold: true/u],
+  ["with accessVerification off", { status: "ok", updateHold: true, accessVerification: "off" }, /accessVerification is off/u],
+] as const) void test(`held readiness refuses a sidecar ${name}`, readinessOptions, async (context) => {
+  await readinessFixture(async (inputs) => {
+    const { port, seen } = await heldSidecar(context, inputs, () => health);
+    const config = { ...inputs.config, sidecar: { ...inputs.config.sidecar, bindHost: "127.0.0.1", port } };
+    let stop = () => {};
+    const clock = { now: () => 0, schedule: (callback: () => void) => { stop = callback; return () => {}; },
+      wait: (_milliseconds: number, signal: AbortSignal) => signal.aborted ? Promise.resolve()
+        : new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve(), { once: true })) };
+    let polls = 0;
+    const waitForRetry = () => { polls += 1; if (polls > 1) stop(); return Promise.resolve(); };
+    const result = await checkHostReadiness({ ...inputs, config, services: [], updateHold: true, clock, waitForRetry });
+    assert.equal(result.ready, false);
+    if (!result.ready) assert.match(result.reason, problem);
+    assert.ok(!seen.includes("/"), seen.join(","));
   });
 });

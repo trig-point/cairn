@@ -35,6 +35,7 @@ export const INSTALL_OPTIONS = {
   "uplink-port": { type: "string" },
   "relay-port": { type: "string" },
   overwrite: { type: "boolean", default: false },
+  "update-hold": { type: "boolean" },
   "restart-herdr": { type: "boolean" },
   "take-over-herdr": { type: "boolean" },
   "launch-daemon": { type: "boolean" },

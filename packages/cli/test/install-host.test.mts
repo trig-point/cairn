@@ -46,6 +46,7 @@ import type { ConfigEnvironment } from "@cairn/contract/config";
 import { writeAttachedRecords } from "./support/attached-records.mts";
 import { HerdrRestoreGate } from "@cairn/connector";
 import { SteppedAdmissionClock } from "./member-install-fixture.mts";
+import { admissionClock, type AdmissionClock } from "../src/admission-probe.ts";
 
 const posixModes = { skip: process.platform === "win32" ? "Windows ACLs do not implement POSIX permission bits" : false };
 const launchdOnly = { skip: process.platform === "win32" ? "This case inspects launchd plists and Unix socket files" : false };
@@ -1361,6 +1362,101 @@ void test("host install refuses a failed connector self-check after the feed rep
   ({ signal }) => installWithSpawnReadiness(signal, true));
 void test("host install names an unreachable spawn relay after the feed reports ready", spawnReadinessOptions,
   ({ signal }) => installWithSpawnReadiness(signal, false));
+
+const heldSha = "held-source-revision";
+/** Turns notifications on in the saved config, as host-install-notifications.test.mts does. */
+async function enableNotifications(fixture: Fixture): Promise<void> {
+  const notifyRoot = join(fixture.context.repositoryRoot, "packages", "notify");
+  await mkdir(join(notifyRoot, "dist"), { recursive: true });
+  await writeFile(join(notifyRoot, "package.json"), JSON.stringify({ name: "@cairn/notify", bin: { "cairn-notify": "dist/bin.js" } }));
+  await writeFile(join(notifyRoot, "dist", "bin.js"), "notification worker fixture\n");
+  const raw = await rawConfig(fixture);
+  raw.notifications = { hostNodeId: request.nodeId, bindHost: "10.0.0.208", port: 8791,
+    ntfy: { serverUrl: `https://ntfy.${DOMAIN}`, topic: "glasses", token: "a".repeat(64) },
+    sources: { email: "b".repeat(64) }, stateDirectory: join(fixture.root, "notifications") };
+  await writeFile(fixture.paths.configPath, JSON.stringify(raw));
+}
+
+/** A sidecar stand-in answering the held health endpoint and the source revision, recording every path. */
+function heldSidecarServer(health: () => unknown, seen: string[], subscriptions: { count: number }) {
+  const server = createServer((req, response) => {
+    seen.push(req.url ?? "");
+    if (req.url === "/healthz") { response.setHeader("content-type", "application/json"); response.end(JSON.stringify(health())); }
+    else if (req.url === "/source-sha.txt") response.end(`${heldSha}\n`);
+    else response.end("<html>test</html>");
+  });
+  const sockets = new WebSocketServer({ server });
+  sockets.on("connection", (socket) => socket.on("message", (bytes) => {
+    const text = Array.isArray(bytes) ? Buffer.concat(bytes).toString("utf8") : bytes instanceof ArrayBuffer ? Buffer.from(bytes).toString("utf8") : bytes.toString("utf8");
+    if ((JSON.parse(text) as { type?: string }).type === "agent.feed.subscribe") subscriptions.count += 1;
+  }));
+  return { server, sockets };
+}
+
+async function closeHeldSidecar(server: ReturnType<typeof createServer>, sockets: WebSocketServer): Promise<void> {
+  for (const socket of sockets.clients) socket.terminate();
+  await new Promise<void>(resolve => sockets.close(() => resolve()));
+  if (server.listening) await new Promise<void>(resolve => server.close(() => resolve()));
+}
+
+void test("a held host install checks only the held sidecar and leaves notify registered but off", spawnReadinessOptions, ({ signal }) => sandbox(async (fixture) => {
+  await installed(fixture);
+  await enableNotifications(fixture);
+  await writeFile(join(fixture.context.repositoryRoot, "apps", "web", "dist", "source-sha.txt"), `${heldSha}\n`);
+  const seen: string[] = [], subscriptions = { count: 0 };
+  const { server, sockets } = heldSidecarServer(() => ({ status: "ok", updateHold: true, accessVerification: "local" }), seen, subscriptions);
+  const config = configSchema.parse(await rawConfig(fixture)), connector = config.connector!;
+  await mkdir(connector.paths.stateRoot, { recursive: true, mode: 0o700 });
+  const key = await loadSpawnRelayKey(connector.uplink.credentialPath, connector.paths.stateRoot);
+  let spawnChecks = 0;
+  const relay = await startSpawnRelayListener({ socketPath: resolveSpawnRelaySocketPath(connector.paths.stateRoot), key, privateWindowsPipe: {},
+    relay: () => assert.fail("A held install must not spawn an agent"),
+    checkSpawnReadiness: () => { spawnChecks += 1; return Promise.resolve({ ready: true as const }); } });
+  try {
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening", { signal });
+    const port = (server.address() as { port: number }).port;
+    const host = { ...fixture.context.host };
+    delete host.readiness;
+    const outcome = await runInstall({ ...rerun, overwrite: true, updateHold: true, sidecarPort: port }, { ...fixture.context, host });
+    assert.equal(outcome.status, "written", outcome.status === "refused" ? outcome.reason : "");
+    assert.deepEqual([seen.includes("/healthz"), seen.includes("/source-sha.txt"), seen.includes("/")], [true, true, false], seen.join(","));
+    assert.equal(subscriptions.count, 0);
+    assert.ok(spawnChecks >= 1, "spawn readiness was asked");
+    const record = JSON.parse(await readFile(fixture.paths.recordPath, "utf8")) as InstallRecord, notify = record.services[fixture.service("notify")];
+    assert.ok(notify !== undefined && notify.pending !== null && notify.pending.length > 0, "notify definitions are recorded");
+    assert.equal(notify?.appliedDigest, null);
+    assert.deepEqual([record.pendingRestarts, record.notificationRetry], [[], undefined]);
+    if (fixtureInstallPlatform === "darwin") assert.equal(fixture.launchctl.loaded.has(fixture.service("notify")), false);
+  } finally {
+    await relay.close();
+    key.fill(0);
+    await closeHeldSidecar(server, sockets);
+  }
+}, SOCKET_FIXTURE_PARENT));
+
+for (const [name, health, problem] of [
+  ["lacks updateHold", { status: "ok", accessVerification: "on" }, /lacks updateHold: true/u],
+  ["has accessVerification off", { status: "ok", updateHold: true, accessVerification: "off" }, /accessVerification is off/u],
+] as const) void test(`a held host install refuses when the sidecar healthz ${name}`, spawnReadinessOptions, ({ signal }) => sandbox(async (fixture) => {
+  await installed(fixture);
+  await writeFile(join(fixture.context.repositoryRoot, "apps", "web", "dist", "source-sha.txt"), `${heldSha}\n`);
+  const seen: string[] = [], subscriptions = { count: 0 };
+  const { server, sockets } = heldSidecarServer(() => health, seen, subscriptions);
+  try {
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening", { signal });
+    const port = (server.address() as { port: number }).port;
+    const clock: AdmissionClock = { now: () => admissionClock.now(), wait: (ms, s) => admissionClock.wait(ms, s),
+      schedule: (callback, ms) => admissionClock.schedule(callback, Math.min(ms, 300)) };
+    const host = { ...fixture.context.host, clock };
+    delete host.readiness;
+    const outcome = await runInstall({ ...rerun, overwrite: true, updateHold: true, sidecarPort: port }, { ...fixture.context, host });
+    assert.equal(outcome.status, "refused");
+    if (outcome.status === "refused") assert.match(outcome.reason, problem);
+    assert.deepEqual([seen.includes("/")], [false], seen.join(","));
+  } finally { await closeHeldSidecar(server, sockets); }
+}, SOCKET_FIXTURE_PARENT));
 
 for (const failure of ["config-commit", "registration", "readiness"] as const) void test(`post-mint ${failure} failure refuses without leaking a secret`, async () => {
   await sandbox(async (fixture) => {

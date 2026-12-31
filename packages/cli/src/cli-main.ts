@@ -66,9 +66,9 @@ import { ROLE_MOVE_USAGE, runRoleMoveCommand } from "./role-move-command.ts";
 import { TRACKED_WORK_USAGE, runTrackedWorkCommand } from "./tracked-work-command.ts";
 import { PATHS_USAGE, runPathsCommand } from "./paths-command.ts";
 
-const USAGE = [
+export const USAGE = [
   "usage:",
-  "  cairn install --role host --browser-origin <https origin> --uplink-hostname <host> --review-research-host <node> [--tunnel-name <name>] [--node-id <id>] [--model-gateway-machine <node> --relay-hostname <host>] [--model-gateway] [--model-gateway-kinds <claude,codex,gemini>] [--sidecar-port <port>] [--uplink-port <port>] [--relay-port <port>] [--allow-bypass | --no-allow-bypass] [--overwrite] [--restart-herdr] [--expect-host-state <absolute path>]",
+  "  cairn install --role host --browser-origin <https origin> --uplink-hostname <host> --review-research-host <node> [--tunnel-name <name>] [--node-id <id>] [--model-gateway-machine <node> --relay-hostname <host>] [--model-gateway] [--model-gateway-kinds <claude,codex,gemini>] [--sidecar-port <port>] [--uplink-port <port>] [--relay-port <port>] [--allow-bypass | --no-allow-bypass] [--overwrite] [--restart-herdr] [--expect-host-state <absolute path>] [--update-hold]",
   "  Host rerun: saved flags may be omitted. Optional paired flags: --tunnel-id <uuid> --tunnel-credentials-file <absolute path>; --access-team-domain <host> --access-audience-tag <64 hex> [--access-operator-email <email>]. Also --session <name>, --herdr <absolute path>, --cloudflared <absolute path>.",
   "  Corpus: a folder on the host, shared with members through Cairn.",
   HOST_INSTALL_CHECK_USAGE,
@@ -179,6 +179,7 @@ export function parseInstallArguments(argumentList: readonly string[], defaultNo
     return hostArguments(values, nodeId, overwrite);
   }
   if (values.role === "member") {
+    if (values["update-hold"] === true) throw new UsageError("--update-hold requires --role host");
     requireNoHostStateOptions(values);
     requireTakeOverForCheck(values);
     if (Object.keys(values).some((key) => !["role", "node-id", "uplink-url", "browser-origin", "review-research-host", "print-admit-line", "model-gateway", "model-gateway-kinds", "allow-bypass", "no-allow-bypass", "session", "herdr", "corpus-repository", "scheduled-review-repository", "review-data-host", "snapshot-producer-root", "register-claude-corpus", "claude-executable", "overwrite", "restart-herdr", "launch-daemon", "take-over-herdr", "check"].includes(key))) {
@@ -296,6 +297,7 @@ function hostArguments(values: Readonly<Record<string, string | boolean | undefi
     ...(values.check === true ? { check: true } : {}),
     ...(typeof values["write-host-state"] === "string" ? { writeHostStateFile: values["write-host-state"] } : {}),
     ...(typeof values["expect-host-state"] === "string" ? { expectHostStateFile: values["expect-host-state"] } : {}),
+    ...(values["update-hold"] === true ? { updateHold: true as const } : {}),
     ...(values["node-id"] === undefined ? { nodeIdDefaulted: true } : {}),
     ...registrationArguments(values), ...bypassArguments(values), ...restartHerdrArgument(values),
     ...(values["launch-daemon"] === true ? { launchDaemon: true } : {}),

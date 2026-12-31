@@ -283,7 +283,7 @@ async function installWithLock(request: HostInstallRequest, context: HostInstall
     if (stage === "services" && context.platform === "win32" && outcome.status === "written" && !context.deferLauncher) {
       await installWait({ progress: context.progress, phases: context.phases }, "Updating the Cairn launcher", admissionClock,
         () => refreshWindowsHostLauncher(context.environment, context.repositoryRoot));
-      await recordLauncherPin(context, { path: paths.recordPath, install: attempt.install });
+      await recordLauncherPin(context, { path: paths.recordPath, install: attempt.install, hold: request.updateHold === true });
     }
     const finished = stage === "services" && finish ? await finish(outcome, lock.lock) : outcome;
     await finishHostInstall(finished, attempt, context);
@@ -325,7 +325,7 @@ async function readRecordOrUndefined(path: string): Promise<InstallRecord | unde
 type LauncherContext = Pick<HostInstallContext, "platform" | "environment" | "repositoryRoot" | "print" | "warn" | "writeOperations" | "releaseProcesses">;
 
 /** Records the real launcher path under the host install lock before pruning. */
-async function recordLauncherPin(context: LauncherContext, active?: { path: string; install: LinkedInstall | undefined }): Promise<void> {
+async function recordLauncherPin(context: LauncherContext, active?: { path: string; install: LinkedInstall | undefined; hold?: boolean }): Promise<void> {
   if (context.platform !== "win32") return;
   const link = definitionRoot(context).link;
   if (link === undefined) return;
@@ -348,7 +348,7 @@ async function recordLauncherPin(context: LauncherContext, active?: { path: stri
     await write(record);
     const linked = active === undefined ? new LinkedInstall(link, record, () => write(record), { print: context.print }) : active.install;
     const previous = saved.flips.at(-1)?.from;
-    await linked?.prune({ read: () => readRecordOrUndefined(path), write }, {
+    if (active?.hold !== true) await linked?.prune({ read: () => readRecordOrUndefined(path), write }, {
       oldestStart: () => oldestLiveStart(record, context.releaseProcesses),
       ...(active === undefined && previous != null ? { rollbackTarget: previous } : {}),
     });
@@ -732,7 +732,7 @@ async function installUnderLock(request: HostInstallRequest, supplied: HostInsta
     installStep(context, "saving configuration");
     const saveRestartMarks = () => {
       recordNotificationPlanning(record, notificationPlanningFailed);
-      markApplicationPending(record, plans);
+      markApplicationPending(record, request.updateHold === true ? plans.filter((plan) => !isNotificationService(plan.spec)) : plans);
       linked.intend(stage);
     };
     // Before the config: once Gemini is chosen there, no earlier order may delete it.
@@ -766,7 +766,7 @@ async function installUnderLock(request: HostInstallRequest, supplied: HostInsta
     const restoreGuard = linked.restoreGuards((linkTarget) => hostRestoreGuard(config, paths, context, backup, record, linkTarget),
       linkRollbackCheck(config, context.environment, context.platform));
     await applyThenClearTunnelStrays(() => applyHostServices(manager, plans, record, paths, context, notificationPlanningFailed, checkHerdrRestart, restoreGuard, consent,
-      { planned: (plan) => linked.planned(plan), started: (plan) => { linked.started(plan); watch.applied(plan); } }, outage, config), {
+      { planned: (plan) => linked.planned(plan), started: (plan) => { linked.started(plan); watch.applied(plan); } }, outage, config, request.updateHold === true), {
       platform: context.platform, config, tunnelConfigPath: paths.tunnelConfigPath, programs: programs.cloudflared === undefined ? [] : [programs.cloudflared],
       targets: () => [...plans.map((plan) => plan.spec.target), ...Object.values(record.services).map((saved) => saved.target)],
       record, persist: () => writeInstallRecord(paths.recordPath, record, context.writeOperations),
@@ -946,7 +946,7 @@ function addHostGeminiPage(context: HostInstallContext, record: InstallRecord): 
 
 async function applyHostServices(manager: ServiceManager, plans: readonly ServicePlan[], record: import("./host-install-record.ts").InstallRecord,
   paths: HostPaths, context: HostInstallContext, notificationPlanningFailed: boolean, checkHerdrRestart: ReturnType<typeof herdrRestartCheck>,
-  restoreGuard: ReturnType<typeof hostRestoreGuard>, consent: boolean, linked: Pick<LinkedInstall, "planned" | "started">, outage: HostOutage, config: CairnConfig): Promise<void> {
+  restoreGuard: ReturnType<typeof hostRestoreGuard>, consent: boolean, linked: Pick<LinkedInstall, "planned" | "started">, outage: HostOutage, config: CairnConfig, updateHold = false): Promise<void> {
   if (!notificationPlanningFailed && !plans.some((plan) => isNotificationService(plan.spec))) {
     const target = context.platform === "win32"
       ? { kind: "windows-task" as const, taskName: `${context.servicePrefix}notify`.toLowerCase() }
@@ -960,6 +960,16 @@ async function applyHostServices(manager: ServiceManager, plans: readonly Servic
   }
   const clock = context.clock ?? admissionClock;
   for (const plan of plans) {
+    // Held update: notify is recorded with its planned definitions but never registered or started.
+    if (updateHold && isNotificationService(plan.spec)) {
+      if (plan.operation === "register" || plan.operation === "replace") {
+        const name = serviceName(plan.spec.target);
+        record.services[name] = record.services[name] ?? { target: plan.spec.target, recorded: null, pending: null, adopted: plan.adopted, appliedDigest: null };
+        record.services[name].pending = plan.definitions;
+        await writeInstallRecord(paths.recordPath, record, context.writeOperations);
+      }
+      continue;
+    }
     if (plan.operation === "skip") continue;
     if (isHerdrService(serviceName(plan.spec.target))) requireHerdrConsent(plan, consent);
     const confirm = await confirmSidecarRestart(manager, plan, record, paths.configPath, context);
@@ -1076,10 +1086,10 @@ async function checkedHostDirectories(paths: HostPaths, context: HostInstallCont
 
 /** Whether the host's services came up: the sidecar answers and its feed reads, and the connector can spawn. */
 export async function waitForHostServices(context: HostInstallContext, config: ReturnType<typeof configSchema.parse>, manager: ServiceManager,
-  agentKinds: NonNullable<InstallRecord["agentKinds"]>, services: readonly ServiceSpec[], paths: HostPaths, relayMustResolve = false, onHttpReady: () => void = () => undefined) {
+  agentKinds: NonNullable<InstallRecord["agentKinds"]>, services: readonly ServiceSpec[], paths: HostPaths, relayMustResolve = false, onHttpReady: () => void = () => undefined, updateHold = false) {
   const clock = context.clock ?? admissionClock;
   let ready = await installWait(context, "waiting for services to start", clock, (endLine) => (context.readiness ?? checkHostReadiness)({ config, agentKinds, manager, services, logDirectory: paths.logDirectory, clock,
-    relayMustResolve, onHttpReady, print: (line) => { endLine(); context.print?.(line); } }), (result) => result.ready);
+    relayMustResolve, onHttpReady, updateHold, print: (line) => { endLine(); context.print?.(line); } }), (result) => result.ready);
   if (ready.ready && context.readiness === undefined) {
     ready = await installWait(context, "checking connector spawn readiness", clock, async (): Promise<SpawnReadiness> => {
       const connector = config.connector;
@@ -1101,11 +1111,11 @@ async function finishHostReadiness(request: HostInstallRequest, context: HostIns
   if (agentKinds === undefined || agentKinds.length === 0) return { status: "refused", reason: "installed agent kinds are missing" };
   const clock = context.clock ?? admissionClock;
   const ready = await waitForHostServices(context, config, manager, agentKinds, plans.map((plan) => plan.spec).filter((spec) => !isNotificationService(spec)), paths,
-    context.guidedSetup === true && request.tunnelId !== undefined, () => outage.answered());
+    context.guidedSetup === true && request.tunnelId !== undefined, () => outage.answered(), request.updateHold === true);
   const notificationName = context.platform === "win32" ? `${context.servicePrefix}notify`.toLowerCase() : `${context.servicePrefix}notify`;
   if (ready.ready) {
     await verifyPlannedAntigravity(manager, plans, record, { clock, progress: context.progress, phases: context.phases, print: line => context.print?.(line) });
-    record.pendingRestarts = record.pendingRestarts.filter((name) => name === notificationName);
+    record.pendingRestarts = request.updateHold === true ? [] : record.pendingRestarts.filter((name) => name === notificationName);
     recordAntigravityRegistration(record, plans);
   }
   if (record.pendingRestarts.includes(notificationName)) record.notificationRetry ??= { operation: "application" };

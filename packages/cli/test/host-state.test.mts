@@ -1342,6 +1342,73 @@ cases.push(suite.test("a store that is open, empty or cannot be compared stops t
   }
 }));
 
+cases.push(suite.test("a restore from a held update goes over what the candidate changed and keeps each file beside, while a plain restore still refuses", async (context) => {
+  const { live, lines, folder, host: saved } = smallHost(context, ["operator-asks"]);
+  assert.equal(await saveHostState(saved, folder), 0, lines.join("\n"));
+  run(live("operator-asks"), "INSERT INTO asks VALUES ('new', 1, '{}')");
+  writeFileSync(live("config"), "candidate config");
+  lines.length = 0;
+  assert.equal(await restoreHostState(saved, folder), 2);
+  assert.deepEqual([readFileSync(live("config"), "utf8"), existsSync(`${live("config")}.changed-1`)], ["candidate config", false]);
+  lines.length = 0;
+  assert.equal(await restoreHostState(saved, folder, false, true), 0, lines.join("\n"));
+  assert.ok(lines.includes(`${live("config")} was changed since. It is kept as ${live("config")}.changed-1`), lines.join("\n"));
+  assert.deepEqual([readFileSync(live("config"), "utf8"), readFileSync(`${live("config")}.changed-1`, "utf8")], ["old config.json", "candidate config"]);
+  assert.deepEqual([query(live("operator-asks"), "SELECT id FROM asks"), query(`${live("operator-asks")}.changed-1`, "SELECT id FROM asks")], [[], [{ id: "new" }]]);
+}));
+
+cases.push(suite.test("a restore from a held update still refuses an empty store, a busy store, and a damaged saved set", async (context) => {
+  const empty = smallHost(context, ["operator-asks"]);
+  assert.equal(await saveHostState(empty.host, empty.folder), 0);
+  writeFileSync(empty.live("operator-asks"), "");
+  empty.lines.length = 0;
+  assert.equal(await restoreHostState(empty.host, empty.folder, false, true), 4);
+  assert.equal(empty.lines[0], `The operator-asks store is empty, and what it held is not known: ${empty.live("operator-asks")}`);
+
+  const busy = smallHost(context, ["operator-asks"]), asks = busy.live("operator-asks");
+  assert.equal(await saveHostState(busy.host, busy.folder), 0);
+  const bytes = readFileSync(asks);
+  writeFileSync(asks, bytes.fill(255, 4096, 8192));
+  const holder = new DatabaseSync(asks);
+  holder.exec("BEGIN IMMEDIATE");
+  try {
+    await assert.rejects(restoreHostState(busy.host, busy.folder, false, true), /operator-asks is still open in another program\. Stop Cairn's tasks first\.$/u);
+  } finally { holder.close(); }
+  assert.equal(existsSync(`${asks}.changed-1`), false);
+
+  const damaged = smallHost(context, ["operator-asks"]);
+  assert.equal(await saveHostState(damaged.host, damaged.folder), 0);
+  const set = JSON.parse(readFileSync(join(damaged.folder, "set.json"), "utf8")) as { files: readonly { saved: string }[] };
+  const savedFile = set.files.find((file) => file.saved.includes("operator-asks"))!.saved;
+  writeFileSync(join(damaged.folder, savedFile), "damaged saved");
+  damaged.lines.length = 0;
+  assert.equal(await restoreHostState(damaged.host, damaged.folder, false, true), 4);
+  assert.ok(damaged.lines.some((line) => line.includes("missing or damaged")), damaged.lines.join("\n"));
+}));
+
+cases.push(suite.test("a restore from a held update still refuses what changed since a restore stopped", async (context) => {
+  const each = smallHost(context, ["operator-asks"]), { live, lines, folder, host: saved } = each, asks = live("operator-asks");
+  assert.equal(await saveHostState(saved, folder), 0);
+  run(asks, "INSERT INTO asks VALUES ('new', 1, '{}')");
+  assert.equal(await restoreHostState(stopping(each, 1, false).host, folder, false, true), 1, lines.join("\n"));
+  run(asks, "INSERT INTO asks VALUES ('later', 2, '{}')");
+  lines.length = 0;
+  assert.equal(await restoreHostState(saved, folder, false, true), RESTORE_INTERRUPTED_CHANGED_EXIT_CODE);
+  assert.ok(lines.some((line) => line.includes("Changed since this restore stopped")), lines.join("\n"));
+  assert.equal(existsSync(`${asks}.changed-1`), false);
+  assert.equal(await restoreHostState(saved, folder, true), 0, lines.join("\n"));
+}));
+
+cases.push(suite.test("host-state restore usage names --from-update-hold and refuses unknown or repeated restore options", async (context) => {
+  const { lines } = host(context);
+  const commandContext = { environment: {}, platform: "darwin" as NodeJS.Platform, repositoryRoot: ".",
+    print: (line: string) => { lines.push(line); }, warn: (line: string) => { lines.push(line); } };
+  assert.equal(await runHostStateCommand(["restore"], commandContext), 64);
+  assert.ok(lines.some((line) => line.includes("--from-update-hold")), lines.join("\n"));
+  assert.equal(await runHostStateCommand(["restore", "/tmp/saved", "--bogus"], commandContext), 64);
+  assert.equal(await runHostStateCommand(["restore", "/tmp/saved", "--from-update-hold", "--from-update-hold"], commandContext), 64);
+}));
+
 cases.push(suite.test("what a start writes by itself does not block the way back", async (context) => {
   const { paths, live, lines, folder, host: saved } = host(context);
   run(live("lane-attempts"), `INSERT INTO lane_attempts VALUES ('running', '${lane("running", "start")}')`);

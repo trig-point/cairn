@@ -9,7 +9,7 @@ import {
   type ServerMessage, type AgentFeedStatusMessage,
 } from "@cairn/contract";
 import { HOST_INSTALL_READINESS_CEILING_MILLISECONDS } from "@cairn/contract/install-config";
-import type { CairnConfig } from "@cairn/contract/config";
+import { SOURCE_REVISION_FILE_NAME, SOURCE_REVISION_URL_PATH, type CairnConfig } from "@cairn/contract/config";
 import { serviceName, windowsTaskAssetHealthy, type ServiceManager, type ServiceSpec } from "@cairn/host-service";
 import { requiredAgentKinds, type SetupAgent } from "./setup-agent-types.ts";
 import { isNotificationService } from "./notification-service.ts";
@@ -50,6 +50,8 @@ export type ReadinessInputs = Readonly<{
   relayMustResolve?: boolean;
   /** The sidecar answers over HTTP again, whatever the later checks find. */
   onHttpReady?: () => void;
+  /** Held update: only the held health endpoint and the served source revision are checked, never the web page or the feed. */
+  updateHold?: boolean;
 }>;
 export type HostReadiness = (inputs: ReadinessInputs) => Promise<FeedReadiness>;
 
@@ -81,9 +83,10 @@ export const checkHostReadiness: HostReadiness = async (inputs) => {
     inputs.print(`readiness: running continuous services: ${continuous.join(", ")}`);
     const scheduled = inputs.services.filter((spec) => spec.run.kind === "every").map((spec) => serviceName(spec.target));
     if (scheduled.length > 0) inputs.print(`readiness: loaded scheduled services: ${scheduled.join(", ")}`);
-    inputs.print("readiness: sidecar serves the web build");
+    if (inputs.updateHold === true) inputs.print("readiness: sidecar is held for the update");
+    else inputs.print("readiness: sidecar serves the web build");
     if (!result.ready) return result;
-    inputs.print("readiness: host feed is available with every spawn capability");
+    if (inputs.updateHold !== true) inputs.print("readiness: host feed is available with every spawn capability");
     const relay = await unresolvedRelayHostname(inputs.config, inputs.relayLookup);
     if (relay !== undefined && inputs.relayMustResolve === true) return { ready: false, reason: relay };
     if (relay !== undefined) inputs.print(`readiness: ${relay}`);
@@ -96,6 +99,11 @@ export const checkHostReadiness: HostReadiness = async (inputs) => {
 };
 
 async function waitSidecar(inputs: ReadinessInputs, signal: AbortSignal): Promise<Readonly<{ httpFailure: string | undefined; result: FeedReadiness }>> {
+  if (inputs.updateHold === true) {
+    const heldFailure = await waitHeldHttp(inputs, signal);
+    if (heldFailure === undefined) inputs.onHttpReady?.();
+    return { httpFailure: heldFailure, result: heldFailure === undefined ? { ready: true } : { ready: false, reason: heldFailure } };
+  }
   const httpFailure = await waitHttp(inputs, signal);
   if (httpFailure === undefined) inputs.onHttpReady?.();
   return { httpFailure, result: httpFailure === undefined ? await waitFeed(inputs, signal) : { ready: false, reason: httpFailure } };
@@ -144,6 +152,44 @@ async function waitHttp(inputs: ReadinessInputs, signal: AbortSignal): Promise<s
     await (inputs.waitForRetry ?? ((retrySignal) => (inputs.clock ?? admissionClock).wait(100, retrySignal)))(signal);
   }
   return "sidecar not answering with the web build and healthy status";
+}
+
+async function heldProblem(health: Response, served: Response, expected: string): Promise<string | undefined> {
+  if (health.status !== 200) return `held healthz answered HTTP ${health.status}`;
+  let body: unknown;
+  try { body = await health.json(); }
+  catch (error) { return `held healthz is not JSON (${(error as Error).name})`; }
+  const record = body !== null && typeof body === "object" ? body as Readonly<Record<string, unknown>> : {};
+  if (record.updateHold !== true) return "held healthz lacks updateHold: true";
+  if (record.accessVerification !== "on" && record.accessVerification !== "local") return `held healthz accessVerification is ${String(record.accessVerification)}`;
+  if (record.status !== "ok") return "held healthz is not ok";
+  if (served.status !== 200) return `source revision answered HTTP ${served.status}`;
+  const actual = (await served.text()).trim();
+  return actual === expected ? undefined : `sidecar serves source revision ${actual === "" ? "nothing" : actual}, not ${expected}`;
+}
+
+/** Held readiness never asks for the web page or the feed: both stay closed until the update opens. */
+async function waitHeldHttp(inputs: ReadinessInputs, signal: AbortSignal): Promise<string | undefined> {
+  const { config } = inputs;
+  if (config.sidecar.webBuildDirectory === undefined) return "sidecar web build path is missing";
+  const shaPath = join(config.sidecar.webBuildDirectory, SOURCE_REVISION_FILE_NAME);
+  let expected: string;
+  try { expected = (await readFile(shaPath, "utf8")).trim(); }
+  catch (error) { return `sidecar web build is missing or unreadable at ${shaPath} (${(error as Error).name})`; }
+  const origin = sidecarLoopbackOrigin(config.sidecar);
+  let problem: string | undefined = "sidecar not answering held with updateHold";
+  while (!signal.aborted) {
+    try {
+      const [health, served] = await Promise.all([
+        fetch(`${origin}${SIDECAR_HEALTHZ_PATH}`, { signal }),
+        fetch(`${origin}${SOURCE_REVISION_URL_PATH}`, { signal }),
+      ]);
+      problem = await heldProblem(health, served, expected);
+      if (problem === undefined) return undefined;
+    } catch (error) { if (signal.aborted) break; problem = `sidecar not answering held with updateHold (${(error as Error).name})`; }
+    await (inputs.waitForRetry ?? ((retrySignal) => (inputs.clock ?? admissionClock).wait(100, retrySignal)))(signal);
+  }
+  return problem ?? "sidecar not answering held with updateHold";
 }
 
 async function waitFeed(inputs: ReadinessInputs, signal: AbortSignal): Promise<FeedReadiness> {

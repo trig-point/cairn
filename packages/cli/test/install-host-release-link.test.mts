@@ -753,6 +753,15 @@ void test("after readiness, a release nothing references is pruned and the flip 
   assert.deepEqual(record.releaseLink?.flips.map(({ from, to }) => [from, to]), [[fixture.release("a"), fixture.release("b")]]);
 }));
 
+void test("a held install keeps every release, and the next plain install prunes again", windowsOnly, () => linked(async (fixture) => {
+  await installed(request, await fixture.from("a"));
+  await mkdir(fixture.release("9"), { recursive: true });
+  await installed({ ...rerun, updateHold: true }, await fixture.from("b", nothingRuns));
+  assert.ok((await lstat(fixture.release("9"))).isDirectory(), "a held install prunes nothing");
+  await installed(rerun, await fixture.from("b", nothingRuns));
+  await assert.rejects(lstat(fixture.release("9")), { code: "ENOENT" }, "the next plain install prunes");
+}));
+
 void test("a failed readiness, or a process start that cannot be read, prunes nothing", windowsOnly, () => linked(async (fixture) => {
   await installed(request, await fixture.from("a"));
   await mkdir(fixture.release("9"), { recursive: true });

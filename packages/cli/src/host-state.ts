@@ -928,10 +928,10 @@ async function startLines(set: SavedSet, { put }: Plan["tasks"], system: HostSys
 type InTheWay = Readonly<{ since: ReadonlySet<string>; refusal?: Readonly<{ code: number; says: readonly string[]; wayOn?: string }> }>;
 
 /** What was changed since the save, or since the earlier run stopped. Only the option goes over it, and never over what cannot be compared. */
-async function inTheWay(set: SavedSet, folder: string, system: HostSystem | undefined, earlier: Plan | undefined, replaceChanged: boolean): Promise<InTheWay> {
+async function inTheWay(set: SavedSet, folder: string, system: HostSystem | undefined, earlier: Plan | undefined, replaceChanged: boolean, fromUpdateHold = false): Promise<InTheWay> {
   if (earlier?.step === undefined) {
     const { files, lines, unclear } = await changesSince(set, folder);
-    if (unclear.length === 0 && (lines.length === 0 || replaceChanged)) return { since: files };
+    if (unclear.length === 0 && (lines.length === 0 || replaceChanged || fromUpdateHold)) return { since: files };
     const says = [...lines, ...missingFiles(set).map(({ live }) => `${live} was deleted since. The saved one would come back.`), ...unclear];
     return { since: files, refusal: unclear.length === 0 ? { code: RESTORE_CHANGED_EXIT_CODE, says }
       : { code: RESTORE_REFUSED_EXIT_CODE, says, wayOn: `Stop every program that uses it and run this again. If it stays, get help, and delete neither that file nor "${folder}".` } };
@@ -958,8 +958,8 @@ function completedRestore(donePath: string, output: Output): number | undefined 
   return 0;
 }
 
-/** With `replaceChanged`, it goes on over what somebody changed since the save, or since it stopped, and keeps that beside. */
-export async function restoreHostState(host: Host, folder: string, replaceChanged = false): Promise<number> {
+/** With `replaceChanged`, it goes on over what somebody changed since the save, or since it stopped, and keeps that beside. With `fromUpdateHold`, it goes on only over what the held candidate changed since the save. */
+export async function restoreHostState(host: Host, folder: string, replaceChanged = false, fromUpdateHold = false): Promise<number> {
   const { system, output } = host, planPath = join(folder, PLAN_FILE), again = `${host.program} host-state restore "${folder}"`;
   const donePath = join(folder, RESTORE_DONE_FILE), completed = completedRestore(donePath, output);
   if (completed !== undefined) return completed;
@@ -1009,14 +1009,14 @@ export async function restoreHostState(host: Host, folder: string, replaceChange
     }
     return whileSidecarStopped(set.paths.fleetStatePath, output, async () => {
       if (earlier !== undefined && await stillRunning(host, [...earlier.tasks.off, ...earlier.tasks.gone])) return 1;
-      const { since, refusal } = await inTheWay(set, folder, system, earlier, replaceChanged);
+      const { since, refusal } = await inTheWay(set, folder, system, earlier, replaceChanged, fromUpdateHold);
       if (refusal !== undefined) {
         refusal.says.forEach(output.warn);
         wayOn = refusal.wayOn ?? over;
         hasWay = true;
         return refusal.code;
       }
-      const plan = replaceChanged ? await planOver(set, folder, host, earlier, since) : earlier?.step === undefined ? await planRestore(set, folder, host, earlier) : earlier;
+      const plan = replaceChanged || (fromUpdateHold && since.size > 0) ? await planOver(set, folder, host, earlier, since) : earlier?.step === undefined ? await planRestore(set, folder, host, earlier) : earlier;
       if (plan !== earlier && await stillRunning(host, [...plan.tasks.off, ...plan.tasks.gone])) return 1;
       await savePlan(folder, plan);
       tasks = "may be off";

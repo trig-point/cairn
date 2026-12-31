@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { InstallInputError } from "@cairn/contract/install-config";
 import { chooseGatewayKinds } from "../src/gateway-kind-selection.ts";
-import { parseInstallArguments, UsageError } from "../src/cli-main.ts";
+import { parseInstallArguments, USAGE, UsageError } from "../src/cli-main.ts";
 import { validateHostFlags } from "../src/host-install-config.ts";
 import {
   hostGatewayRerunCommand, hostTunnelRerunCommand, INSTALL_OPTIONS, installCommand,
@@ -48,6 +48,13 @@ void test("each printed command asks for what its step needs", () => {
   assert.deepEqual(runThroughParser(memberStatusRerunCommand("member-node", { browserOrigin: ["https://browser", "example", "test"].join("."), printAdmitLine: true })), { role: "member", overwrite: false, nodeId: "member-node", browserOrigin: ["https://browser", "example", "test"].join("."), printAdmitLine: true });
   const tunnel = runThroughParser(hostTunnelRerunCommand());
   assert.equal(tunnel.role === "host" ? tunnel.tunnelCredentialsFile : undefined, FILLED.get("<absolute path>"));
+});
+
+void test("cairn install --help names --update-hold, a host may take it, and a member refuses it", () => {
+  assert.ok(USAGE.includes("--update-hold"), USAGE);
+  assert.deepEqual(parseInstallArguments(["install", "--role", "host", "--update-hold"], "host-node"),
+    { role: "host", nodeId: "host-node", nodeIdDefaulted: true, overwrite: false, updateHold: true });
+  assert.throws(() => parseInstallArguments(["install", "--role", "member", "--node-id", "member-node", "--update-hold"], "host-node"), UsageError);
 });
 
 void test("a value the shell would split or expand is quoted, and placeholders print as written", () => {
@@ -200,6 +207,7 @@ void test("INSTALL_OPTIONS declares every install flag and option shape", () => 
     "restart-herdr": { type: "boolean" },
     "take-over-herdr": { type: "boolean" },
     "launch-daemon": { type: "boolean" },
+    "update-hold": { type: "boolean" },
   } as const;
   assert.deepEqual(Object.keys(INSTALL_OPTIONS).sort(), Object.keys(expected).sort());
   assert.deepEqual(INSTALL_OPTIONS, expected);
