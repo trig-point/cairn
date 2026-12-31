@@ -176,62 +176,64 @@ export function createConversationHandler(options: ConversationOptions | undefin
   }
   return async (request: IncomingMessage, response: ServerResponse, target: AppRequestTarget, store: Store, definition: Definition,
     keyId: string, accessExpiresAt: number) => {
-    const reply = await route();
+    const appUserId = appUserIdHeader(request.headers["x-harborwall-app-user-id"]);
+    const reply = appUserId === null ? "validation_failed" : await route(appUserId);
     if (response.destroyed || reply === undefined) return;
     if (typeof reply === "string") return appError(response, reply);
     appReply(response, reply.status, reply.body);
-    async function route(): Promise<Reply | undefined> {
-      const { appId } = definition, appUserId = appUserIdHeader(request.headers["x-harborwall-app-user-id"]);
-      if (appUserId === null) return "validation_failed";
+    async function route(appUserId: string): Promise<Reply | undefined> {
       if (options === undefined || options.stopping.aborted) return "worker_node_offline";
       const { path, query } = target, { method } = request, match = routes.exec(path.slice(base.length));
       if (path === base) return collection(options, appUserId);
       const [, conversationId, child, callId, questionId, stopId] = match ?? [];
       if (conversationId === undefined) return "not_found";
-      const owner: Owner = [appId, appUserId, conversationId];
+      const owner: Owner = [definition.appId, appUserId, conversationId];
       const chat = store.getConversation(...owner);
       if (chat === null) return "not_found";
       if (child === "events") return eventsRoute(options, owner);
       if (query !== "") return "validation_failed";
       if (path === `${base}/${conversationId}`) return method === "GET" ? success(view(chat)) : "method_not_allowed";
       if (method !== "POST") return "method_not_allowed";
-      const callbackTurn = linkedTurn();
-      if (callbackTurn === undefined) return "not_found";
-      const pinned = store.getDefinition(appId, chat.definitionVersion, chat.grantVersion);
-      if (pinned === null) return "definition_mismatch";
-      const pinnedDefinition = schemas.appDefinition.parse(JSON.parse(pinned.definitionJson)), body = await readBody(pinnedDefinition);
-      if (typeof body === "string") return body;
-      const relay = await options.openRelay();
-      const current = store.getConversation(...owner);
-      if (current === null || Date.now() >= accessExpiresAt) return "not_found";
-      if (relay === undefined) return "worker_node_offline";
-      if (child === "turns") {
-        const parsed = schemas.createTurnRequest.safeParse(body.value);
-        return parsed.success ? submitTurn(options, store, relay, owner, current, pinnedDefinition, parsed.data) : "validation_failed";
-      }
-      const command = callbackCommand(body.value);
-      if (typeof command === "string") return command;
-      const result = await dispatch(relay, owner, command);
-      return typeof result === "string" ? result : success(command.action === stopAction ? { stopped: true } : result);
-      function linkedTurn() {
-        if (callId !== undefined) return store.eventTurnId(owner, "tool_call", callId);
-        if (questionId !== undefined) return store.eventTurnId(owner, "question", questionId);
-        if (stopId === undefined) return null;
-        return stopId === chat?.activeTurnId || stopId === (chat && view(chat).lastTurn?.turnId) ? stopId : undefined;
-      }
-      function callbackCommand(value: unknown): Command | ErrorCode {
-        if (callId !== undefined && typeof callbackTurn === "string") {
-          const parsed = schemas.toolResultRequest.safeParse(value);
-          if (!parsed.success) return "validation_failed";
-          return { action: toolResultAction, payload: { conversationId: owner[2], turnId: callbackTurn, callId, response: parsed.data } };
+      return mutate(options, owner, chat);
+      async function mutate(options: ConversationOptions, owner: Owner, chat: Chat): Promise<Reply> {
+        const callbackTurn = linkedTurn();
+        if (callbackTurn === undefined) return "not_found";
+        const pinned = store.getDefinition(chat.appId, chat.definitionVersion, chat.grantVersion);
+        if (pinned === null) return "definition_mismatch";
+        const pinnedDefinition = schemas.appDefinition.parse(JSON.parse(pinned.definitionJson)), body = await readBody(pinnedDefinition);
+        if (typeof body === "string") return body;
+        const relay = await options.openRelay();
+        const current = store.getConversation(...owner);
+        if (current === null || Date.now() >= accessExpiresAt) return "not_found";
+        if (relay === undefined) return "worker_node_offline";
+        if (child === "turns") {
+          const parsed = schemas.createTurnRequest.safeParse(body.value);
+          return parsed.success ? submitTurn(options, store, relay, owner, current, pinnedDefinition, parsed.data) : "validation_failed";
         }
-        if (questionId !== undefined && typeof callbackTurn === "string") {
-          const parsed = schemas.questionAnswerRequest.safeParse(value);
-          if (!parsed.success) return "validation_failed";
-          return { action: answerAction, payload: { conversationId: owner[2], turnId: callbackTurn, questionId, response: parsed.data } };
+        const command = callbackCommand(body.value);
+        if (typeof command === "string") return command;
+        const result = await dispatch(relay, owner, command);
+        return typeof result === "string" ? result : success(command.action === stopAction ? { stopped: true } : result);
+        function linkedTurn() {
+          if (callId !== undefined) return store.eventTurnId(owner, "tool_call", callId);
+          if (questionId !== undefined) return store.eventTurnId(owner, "question", questionId);
+          if (stopId === undefined) return null;
+          return stopId === chat.activeTurnId || stopId === view(chat).lastTurn?.turnId ? stopId : undefined;
         }
-        if (stopId !== undefined) return { action: stopAction, payload: { conversationId: owner[2], turnId: stopId } };
-        return "not_found";
+        function callbackCommand(value: unknown): Command | ErrorCode {
+          if (callId !== undefined && typeof callbackTurn === "string") {
+            const parsed = schemas.toolResultRequest.safeParse(value);
+            if (!parsed.success) return "validation_failed";
+            return { action: toolResultAction, payload: { conversationId: owner[2], turnId: callbackTurn, callId, response: parsed.data } };
+          }
+          if (questionId !== undefined && typeof callbackTurn === "string") {
+            const parsed = schemas.questionAnswerRequest.safeParse(value);
+            if (!parsed.success) return "validation_failed";
+            return { action: answerAction, payload: { conversationId: owner[2], turnId: callbackTurn, questionId, response: parsed.data } };
+          }
+          if (stopId !== undefined) return { action: stopAction, payload: { conversationId: owner[2], turnId: stopId } };
+          return "not_found";
+        }
       }
     }
     async function collection(options: ConversationOptions, appUserId: string): Promise<Reply> {
