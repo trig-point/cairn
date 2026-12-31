@@ -73,6 +73,7 @@ export type TrackedWorkAccess = Readonly<{
   cancelItem: (itemId: string) => void;
   /** True when a GitHub merge reader runs. */
   mergeReader?: boolean;
+  hasGitHubOwner?: () => Promise<boolean>;
   readPullNow?: ReadPullNow;
   /** The connections whose webhook Linear has turned off. */
   linearUpdatesPaused?: () => readonly string[];
@@ -475,11 +476,13 @@ export function createTrackedWorkDispositions(
   let refusalLog = { startedAt: Number.NEGATIVE_INFINITY, lines: 0 };
   const neglectWindowMs = neglectWindows();
   return {
-    "tracked-work.page.get": { kind: "handler", handle({ requestId, request }, context) {
-      context.send(readPage(requestId, request, context, false));
+    "tracked-work.page.get": { kind: "handler", async handle({ requestId, request }, context) {
+      const reply = readPage(requestId, request, context, false);
+      context.send(reply instanceof Promise ? await reply : reply);
     } },
-    "tracked-work.summary.get": { kind: "handler", handle({ requestId, request }, context) {
-      context.send(readPage(requestId, request, context, true));
+    "tracked-work.summary.get": { kind: "handler", async handle({ requestId, request }, context) {
+      const reply = readPage(requestId, request, context, true);
+      context.send(reply instanceof Promise ? await reply : reply);
     } },
     "tracked-work.slice.get": { kind: "handler", handle({ requestId, request }, context) {
       context.send(readSlice(requestId, request, context));
@@ -724,9 +727,10 @@ export function createTrackedWorkDispositions(
   }
 
   /** The full page, or the summary without completed history. A selected project whose body is over the limit is sent without it. */
-  function readPage(requestId: string, requestJson: string, context: RouterHandlerContext, summary: boolean): Reply {
-    return read(requestId, decodeTrackedWorkPageRequest(requestJson), context, (store, request: TrackedWorkPageRequest) => store.withObservationRows(() => {
-      const input = pageInput(store, request, context);
+  function readPage(requestId: string, requestJson: string, context: RouterHandlerContext, summary: boolean): Reply | Promise<Reply> {
+    const decoded = decodeTrackedWorkPageRequest(requestJson);
+    const build = (hasGitHubOwner?: boolean) => read(requestId, decoded, context, (store, request) => store.withObservationRows(() => {
+      const input = { ...pageInput(store, request, context), hasGitHubOwner };
       const page = summary ? buildTrackedWorkSummary(input) : buildTrackedWorkPage(input);
       const encode = (value: unknown): PageCodecResult<Reply> => {
         const encoded = summary ? encodeTrackedWorkSummary(value) : encodeTrackedWorkPage(value);
@@ -753,6 +757,11 @@ export function createTrackedWorkDispositions(
       diagnostics(`Tracked work page failed its schema: ${encoded.detail}`);
       return refuse(requestId, "internal", "Tracked work read failed");
     }));
+    if (access?.hasGitHubOwner === undefined || !decoded.ok || !mayRead(context) || overLaneBudget(context)) return build();
+    return access.hasGitHubOwner().then(build, (error: unknown) => {
+      diagnostics(`Tracked work GitHub access read failed: ${error instanceof Error ? error.message : String(error)}`);
+      return build(false);
+    });
   }
 
   function readSlice(requestId: string, requestJson: string, context: RouterHandlerContext): Reply {

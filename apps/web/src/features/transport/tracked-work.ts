@@ -29,6 +29,7 @@ import {
   TRACKED_WORK_SLICE_FRAME_MAX_BYTES,
   TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES,
   type BoardList,
+  type SourceStatus,
   type TrackedWorkPage,
   type TrackedWorkPageRequest,
   type TrackedWorkSlice,
@@ -47,6 +48,8 @@ export type TrackedWorkFailure = "unsupported" | "unconfigured" | "no-linear" | 
 
 /** What a read shows: the full page, or a summary when the sidecar serves one. */
 export type TrackedWorkShown = TrackedWorkPage | TrackedWorkSummary;
+
+const EMPTY_SOURCE: SourceStatus = { state: "not-read-yet", oldestConfirmedAt: null, lastReadAt: null, failedOrUnread: 0 };
 
 /** What a slice read gave; `failed` is any read that gave no slice. */
 export type SliceReply = TrackedWorkSlice["result"] | { readonly kind: "failed" };
@@ -427,7 +430,8 @@ export function createTrackedWorkReader(send: (text: string) => boolean, now = (
       const shown = page.selection.kind === "project" ? page.selection.detail.itemId : page.selection.kind === "too-large" ? page.selection.itemId : null;
       const rail = page.rail.filter((entry) => !gone.has(entry.itemId))
         .map((entry) => (entry.initiative?.id === removedId ? { ...entry, initiative: undefined } : entry));
-      return { ...page, rail, initiatives: page.initiatives?.filter(({ id }) => id !== removedId), selection: shown !== null && gone.has(shown) ? { kind: "none" } : page.selection } as TrackedWorkShown;
+      const sources = rail.length === 0 ? { linear: EMPTY_SOURCE, github: EMPTY_SOURCE } : page.sources;
+      return { ...page, rail, sources, initiatives: page.initiatives?.filter(({ id }) => id !== removedId), selection: shown !== null && gone.has(shown) ? { kind: "none" } : page.selection } as TrackedWorkShown;
     };
     if (latest !== null) {
       latest = without(latest);

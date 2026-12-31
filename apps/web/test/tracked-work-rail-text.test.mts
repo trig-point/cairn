@@ -13,6 +13,7 @@ import { boardStopsText } from "../src/features/tracked-work/boardList.ts";
 import { INITIATIVE_STATE_ORDER, initiativeReading, initiatives, partitionDoneProjects, readyNote } from "../src/features/tracked-work/initiativeModel.ts";
 import type { InitiativeSummary as InitiativeSummaryComponent } from "../src/features/tracked-work/InitiativeSummary.tsx";
 import { noteText, notReportingText, ORCHESTRATOR_STATE_TEXT, orchestratorText, SAVE_TEXT, statusText } from "../src/features/tracked-work/railText.ts";
+import type { SourceIndicators as SourceIndicatorsComponent } from "../src/features/tracked-work/SourceIndicators.tsx";
 import type { ProjectRail as ProjectRailComponent } from "../src/features/tracked-work/ProjectRail.tsx";
 import type { LinearPausedLines as LinearPausedLinesComponent, NumberLines as NumberLinesComponent } from "../src/features/tracked-work/NotReportingLines.tsx";
 import { loadWebSsrModules } from "./support/load-web-ssr-modules.mts";
@@ -481,4 +482,22 @@ void test("a host without a Linear key shows one line that says to add one, link
   const [{ TrackedWorkPageView }] = await loadWebSsrModules(["/src/app/pages/TrackedWorkPage.tsx"]) as [{ TrackedWorkPageView: typeof TrackedWorkPageViewComponent }];
   const markup = renderToStaticMarkup(createElement(TrackedWorkPageView, { page: null, status: "Add a Linear key to see your projects" } as Parameters<typeof TrackedWorkPageViewComponent>[0]));
   assert.match(markup, /<p role="status" class="tracked-work__empty"><a [^>]*href="\/settings#linear-access"[^>]*>Add a Linear key to see your projects<\/a><\/p>/u);
+});
+
+void test("the source footer updates each last-read time independently of coverage", async () => {
+  const [{ SourceIndicators }] = await loadWebSsrModules(["/src/features/tracked-work/SourceIndicators.tsx"]) as [{ SourceIndicators: typeof SourceIndicatorsComponent }];
+  const snapshot = (lastReadAt: string | null) => ({ state: "connected", oldestConfirmedAt: "2026-01-01T13:00:00.000Z", lastReadAt, failedOrUnread: 0 } as const);
+  const render = (sources: Parameters<typeof SourceIndicators>[0]["sources"]) => renderToStaticMarkup(createElement(SourceIndicators, { sources }));
+  const github = snapshot("2026-01-01T14:00:00.000Z");
+  const initial = render({ linear: snapshot("2026-01-01T15:00:00.000Z"), github });
+  const refreshed = render({ linear: snapshot("2026-01-01T16:00:00.000Z"), github });
+  assert.match(initial, /Linear.*all read since 1\/1 · last read Jan 1, 10:00 AM ET.*GitHub.*all read since 1\/1 · last read Jan 1, 9:00 AM ET/u);
+  assert.match(refreshed, /Linear.*all read since 1\/1 · last read Jan 1, 11:00 AM ET.*GitHub.*all read since 1\/1 · last read Jan 1, 9:00 AM ET/u);
+  const empty = { state: "not-read-yet", oldestConfirmedAt: null, lastReadAt: null, failedOrUnread: 0 } as const;
+  for (const sources of [null, { linear: empty, github: empty }]) {
+    const markup = render(sources);
+    assert.match(markup, /Linear.*not read yet.*GitHub.*not read yet/u);
+    assert.doesNotMatch(markup, /last read|all read since/u);
+  }
+  assert.doesNotMatch(render({ linear: snapshot(null), github: empty }), /last read/u);
 });
