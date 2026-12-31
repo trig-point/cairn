@@ -9,8 +9,7 @@ import { askTransaction as inTransaction } from "../ask-transaction.ts";
 import { openWalStore } from "../director-inbox.ts";
 import { carriesSecret, type AppKeyRecord, type DailyTurnCount } from "./auth.ts";
 
-const protectionSchema = `CREATE TABLE corpus_protection (id INTEGER PRIMARY KEY CHECK (id = 1), prefixes TEXT NOT NULL) STRICT;
-PRAGMA user_version = 4;`;
+const protectionSchema = "CREATE TABLE corpus_protection (id INTEGER PRIMARY KEY CHECK (id = 1), prefixes TEXT NOT NULL) STRICT; PRAGMA user_version = 4;";
 const schema = `
 CREATE TABLE corpus_sections (
   sectionId TEXT PRIMARY KEY, name TEXT NOT NULL, allowedPrefixesJson TEXT NOT NULL, includedPathsJson TEXT NOT NULL, excludedPrefixesJson TEXT NOT NULL, createdAt TEXT NOT NULL, updatedAt TEXT NOT NULL) STRICT;
@@ -26,8 +25,7 @@ CREATE TABLE conversations (
   grantVersion INTEGER NOT NULL, workerNodeId TEXT NOT NULL, sourceHash TEXT, metadataJson TEXT, activeTurnId TEXT,
   lastTurnJson TEXT, createdAt TEXT NOT NULL, updatedAt TEXT NOT NULL, deletedAt TEXT, contextNote TEXT) STRICT;
 CREATE INDEX conversations_owner ON conversations (appId, appUserId, deletedAt);
-CREATE TABLE event_sequences (conversationId TEXT PRIMARY KEY REFERENCES conversations, lastEventId INTEGER NOT NULL,
-  sweptThrough INTEGER NOT NULL DEFAULT 0) STRICT;
+CREATE TABLE event_sequences (conversationId TEXT PRIMARY KEY REFERENCES conversations, lastEventId INTEGER NOT NULL, sweptThrough INTEGER NOT NULL DEFAULT 0) STRICT;
 CREATE TABLE conversation_events (conversationId TEXT NOT NULL REFERENCES conversations, eventId INTEGER NOT NULL, eventJson TEXT NOT NULL,
   createdAt TEXT NOT NULL, PRIMARY KEY (conversationId, eventId)) STRICT;
 CREATE INDEX events_retention ON conversation_events (createdAt);
@@ -52,21 +50,25 @@ type Tombstone = { conversationId: string; appId: string; workerNodeId: string; 
 type EventRow = { eventId: number; eventJson: string; createdAt: string };
 const owned = "appId = ? AND appUserId = ? AND conversationId = ? AND deletedAt IS NULL";
 const definitionFields = "appId, definitionVersion, grantVersion, definitionJson, createdAt, updatedAt";
-const eventRetentionMilliseconds = 24 * 60 * 60_000;
-const eventSweepIntervalMilliseconds = 60 * 60_000;
+const eventSweepIntervalMilliseconds = 60 * 60_000, eventRetentionMilliseconds = 24 * eventSweepIntervalMilliseconds;
 const grants = (definition: Definition) => APP_SURFACE_SCHEMAS.appDefinition.parse(JSON.parse(definition.definitionJson)).corpusGrants;
 const prefixes = (json: string) => JSON.parse(json) as string[];
 const covered = (path: string, rules: readonly string[]) => rules.some(rule => path === rule || path.startsWith(rule + "/"));
-function sectionNarrows(previous: Section, next: Section) {
-  const scope = (section: Section) => normalizeSectionScope({
+const replayableEvent = "NOT (json_extract(eventJson, '$.type') IS 'error' AND json_extract(eventJson, '$.code') IS 'key_revoked')";
+function sectionNarrows(previous: Section, next: Section, protectedPrefixes: readonly string[]) {
+  const scope = (section: Section, protection = protectedPrefixes) => normalizeSectionScope({
     canonicalNodeId: section.sectionId, allowedPrefixes: prefixes(section.allowedPrefixesJson),
-    includedPaths: prefixes(section.includedPathsJson), excludedPrefixes: prefixes(section.excludedPrefixesJson),
-  }, [], section.sectionId);
-  const before = scope(previous), after = scope(next);
-  return before.kind === "allowed" && (after.kind === "denied"
-    || before.allowedPrefixes.some(path => !covered(path, after.allowedPrefixes))
-    || before.includedPaths.some(path => isPathInSectionScope(before, path) && !isPathInSectionScope(after, path))
-    || after.excludedPrefixes.some(path => !covered(path, before.excludedPrefixes)));
+    includedPaths: prefixes(section.includedPathsJson), excludedPrefixes: prefixes(section.excludedPrefixesJson) }, protection, section.sectionId);
+  const before = scope(previous), after = scope(next); if (before.kind === "denied") return false;
+  const denied = [...before.excludedPrefixes, ...before.protectedPrefixes];
+  const excluded = after.kind === "allowed" ? after.excludedPrefixes.filter(path => !covered(path, denied)) : [];
+  return before.includedPaths.some(path => isPathInSectionScope(before, path) && !isPathInSectionScope(after, path))
+    || before.allowedPrefixes.some(path => {
+      const folded = scope(previous, [path]);
+      if (folded.kind === "denied" || covered(folded.protectedPrefixes[0]!, denied)) return false;
+      return after.kind === "denied" || !covered(path, after.allowedPrefixes)
+        || excluded.some(rule => covered(rule, folded.protectedPrefixes) || covered(folded.protectedPrefixes[0]!, [rule]));
+    });
 }
 function checkedJson(json: string, extraSecrets?: readonly string[], kind = "response") {
   if (carriesSecret(json, extraSecrets)) throw new Error(`App surface ${kind} contains a secret`);
@@ -102,14 +104,11 @@ export async function openAppSurfaceStore(statePath: string) {
     inTransaction(db, () => {
       const version = db.prepare("PRAGMA user_version").get()?.user_version;
       if (version === 0) db.exec(schema);
-      else if (version === 1 || version === 2) {
+      else if (version === 1 || version === 2 || version === 3) {
         if (version === 1) db.exec("ALTER TABLE app_definitions ADD COLUMN deletedAt TEXT");
-        db.exec("ALTER TABLE conversations ADD COLUMN contextNote TEXT");
-      } else if (version !== 3 && version !== 4) throw new Error("Unsupported app surface database version");
-      if (version === 1 || version === 2 || version === 3) {
-        db.exec("ALTER TABLE event_sequences ADD COLUMN sweptThrough INTEGER NOT NULL DEFAULT 0");
-        db.exec(protectionSchema);
-      }
+        if (version < 3) db.exec("ALTER TABLE conversations ADD COLUMN contextNote TEXT");
+        db.exec(`ALTER TABLE event_sequences ADD COLUMN sweptThrough INTEGER NOT NULL DEFAULT 0; ${protectionSchema}`);
+      } else if (version !== 4) throw new Error("Unsupported app surface database version");
       const tables = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map(row => row.name));
       if ([...schema.matchAll(/^CREATE TABLE (\w+)/gmu)].some(match => !tables.has(match[1]))) throw new Error("App surface database is missing tables");
     });
@@ -134,52 +133,41 @@ function storeOperations(db: DatabaseSync) {
     db.prepare("DELETE FROM idempotency_keys WHERE appId = ? AND appUserId = ? AND conversationId = ?").run(chat.appId, chat.appUserId, chat.conversationId);
     db.prepare("DELETE FROM conversation_events WHERE conversationId = ?").run(chat.conversationId);
   }
+  const readProtection = () => db.prepare("SELECT prefixes FROM corpus_protection WHERE id = 1").get() as { prefixes: string } | undefined;
   function narrow(sectionId: string | null, at: string) {
-    const definitions = db.prepare(`SELECT ${definitionFields} FROM app_definitions WHERE deletedAt IS NULL
-      ORDER BY definitionVersion DESC, grantVersion DESC`).all() as Definition[];
-    const affected = new Set(definitions.filter(row => grants(row).some(grant => sectionId === null || grant.sectionId === sectionId)).map(row => row.appId));
-    for (const appId of affected) {
+    const definitions = db.prepare(`SELECT ${definitionFields} FROM app_definitions WHERE deletedAt IS NULL ORDER BY definitionVersion DESC, grantVersion DESC`).all() as Definition[];
+    const affected = definitions.filter(row => grants(row).some(grant => sectionId === null || grant.sectionId === sectionId));
+    for (const appId of new Set(affected.map(row => row.appId))) {
       const latest = definitions.find(row => row.appId === appId)!;
-      db.prepare("INSERT INTO app_definitions VALUES (?, ?, ?, ?, ?, ?, NULL)").run(
-        appId, latest.definitionVersion, latest.grantVersion + 1, latest.definitionJson, latest.createdAt, at);
+      db.prepare("INSERT INTO app_definitions VALUES (?, ?, ?, ?, ?, ?, NULL)")
+        .run(appId, latest.definitionVersion, latest.grantVersion + 1, latest.definitionJson, latest.createdAt, at);
       const chats = db.prepare("SELECT * FROM conversations WHERE appId = ? AND deletedAt IS NULL").all(appId) as Conversation[];
-      for (const chat of chats) {
-        const pinned = definitions.find(row => row.appId === appId && row.definitionVersion === chat.definitionVersion && row.grantVersion === chat.grantVersion);
-        if (pinned !== undefined && grants(pinned).some(grant => sectionId === null || grant.sectionId === sectionId)) purge(chat, "grant_narrowed", at);
-      }
+      for (const chat of chats) if (affected.some(row => row.appId === appId && row.definitionVersion === chat.definitionVersion
+        && row.grantVersion === chat.grantVersion)) purge(chat, "grant_narrowed", at);
     }
   }
   return {
     close: () => db.close(),
-    putSection(section: Section) {
-      inTransaction(db, () => {
-        const previous = db.prepare("SELECT * FROM corpus_sections WHERE sectionId = ?").get(section.sectionId) as Section | undefined;
-        db.prepare(`INSERT INTO corpus_sections VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (sectionId) DO UPDATE SET
+    putSection: (section: Section) => inTransaction(db, () => {
+      const previous = db.prepare("SELECT * FROM corpus_sections WHERE sectionId = ?").get(section.sectionId) as Section | undefined;
+      db.prepare(`INSERT INTO corpus_sections VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (sectionId) DO UPDATE SET
         name = excluded.name, allowedPrefixesJson = excluded.allowedPrefixesJson, includedPathsJson = excluded.includedPathsJson,
         excludedPrefixesJson = excluded.excludedPrefixesJson, updatedAt = excluded.updatedAt`).run(
         section.sectionId, section.name, section.allowedPrefixesJson, section.includedPathsJson, section.excludedPrefixesJson, section.createdAt, section.updatedAt);
-        if (previous !== undefined && sectionNarrows(previous, section)) narrow(section.sectionId, section.updatedAt);
-      });
-    },
+      if (previous !== undefined && sectionNarrows(previous, section, prefixes(readProtection()?.prefixes ?? "[]"))) narrow(section.sectionId, section.updatedAt);
+    }),
     listSections: () => db.prepare("SELECT * FROM corpus_sections ORDER BY sectionId").all() as Section[],
     deleteSection: (sectionId: string, at = new Date().toISOString()) => inTransaction(db, () => {
       if (db.prepare("DELETE FROM corpus_sections WHERE sectionId = ?").run(sectionId).changes === 0) return false;
-      narrow(sectionId, at);
-      return true;
+      narrow(sectionId, at); return true;
     }),
-    syncProtectedPrefixes(next: readonly string[], at: string) {
+    syncProtectedPrefixes: (next: readonly string[], at: string) => inTransaction(db, () => {
       const normalized = normalizeSectionScope({ canonicalNodeId: "host", allowedPrefixes: ["scope"] }, next, "host");
       if (normalized.kind === "denied") throw new Error("Invalid protected prefixes");
-      const rules = normalized.protectedPrefixes;
-      inTransaction(db, () => {
-        const old = db.prepare("SELECT prefixes FROM corpus_protection WHERE id = 1").get();
-        if (old !== undefined) {
-          const previous = prefixes(String(old.prefixes));
-          if (rules.some(path => !covered(path, previous)) || (rules.length === 0 && previous.length > 0)) narrow(null, at);
-        }
-        db.prepare("INSERT INTO corpus_protection VALUES (1, ?) ON CONFLICT (id) DO UPDATE SET prefixes = excluded.prefixes").run(JSON.stringify(rules));
-      });
-    },
+      const { protectedPrefixes: rules } = normalized, saved = readProtection(), previous = prefixes(saved?.prefixes ?? "[]");
+      if (saved !== undefined && (rules.some(path => !covered(path, previous)) || (rules.length === 0 && previous.length > 0))) narrow(null, at);
+      db.prepare("INSERT INTO corpus_protection VALUES (1, ?) ON CONFLICT (id) DO UPDATE SET prefixes = excluded.prefixes").run(JSON.stringify(rules));
+    }),
     addDefinition(input: Omit<Definition, "grantVersion"> & { grantVersion?: number }, narrowsGrants = false, expectedDefinitionVersion?: number) {
       return inTransaction(db, () => {
         const current = db.prepare("SELECT definitionVersion, grantVersion, deletedAt FROM app_definitions WHERE appId = ? ORDER BY definitionVersion DESC, grantVersion DESC LIMIT 1").get(input.appId);
@@ -227,14 +215,13 @@ function storeOperations(db: DatabaseSync) {
     },
     listConversations: (appId: string, appUserId: string) => db.prepare(
       "SELECT * FROM conversations WHERE appId = ? AND appUserId = ? AND deletedAt IS NULL ORDER BY createdAt, conversationId").all(appId, appUserId) as Conversation[],
-    operatorConversations: () => db.prepare("SELECT * FROM conversations WHERE deletedAt IS NULL ORDER BY createdAt, conversationId").all() as Conversation[],
-    purgeConversations(appId: string, appUserId: string | null, at: string) {
-      return inTransaction(db, () => {
-        const chats = db.prepare("SELECT * FROM conversations WHERE appId = ? AND appUserId = coalesce(?, appUserId) AND deletedAt IS NULL").all(appId, appUserId) as Conversation[];
-        for (const chat of chats) purge(chat, "deleted", at);
-        return chats.length;
-      });
-    },
+    operatorConversations: () => db.prepare(`SELECT appId, appUserId, conversationId, workerNodeId, activeTurnId, updatedAt
+      FROM conversations WHERE deletedAt IS NULL ORDER BY createdAt, conversationId`).all() as Pick<Conversation, "appId" | "appUserId" | "conversationId" | "workerNodeId" | "activeTurnId" | "updatedAt">[],
+    purgeConversations: (appId: string, appUserId: string | null, at: string) => inTransaction(db, () => {
+      const chats = db.prepare("SELECT * FROM conversations WHERE appId = ? AND appUserId = coalesce(?, appUserId) AND deletedAt IS NULL").all(appId, appUserId) as Conversation[];
+      for (const chat of chats) purge(chat, "deleted", at);
+      return chats.length;
+    }),
     addConversation(chat: Omit<Conversation, "deletedAt" | "lastTurnJson" | "activeTurnId" | "contextNote"> & { contextNote?: string | null }) {
       return db.prepare(`INSERT INTO conversations SELECT ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, NULL, ?
         WHERE (?, ?) = (SELECT definitionVersion, grantVersion FROM app_definitions WHERE appId = ? AND deletedAt IS NULL
@@ -297,7 +284,7 @@ function storeOperations(db: DatabaseSync) {
         (? > 0 AND ? < sequence.sweptThrough) AS expired
         FROM (SELECT conversationId FROM conversations WHERE ${owned}) AS chat
         LEFT JOIN event_sequences AS sequence USING (conversationId)
-        LEFT JOIN conversation_events AS events ON events.conversationId = chat.conversationId AND events.eventId > ?
+        LEFT JOIN conversation_events AS events ON events.conversationId = chat.conversationId AND events.eventId > ? AND ${replayableEvent}
         ORDER BY events.eventId`).all(afterEventId, afterEventId, ...owner, afterEventId);
       if (rows.length === 0) return null;
       if (rows[0]?.expired === 1) return { kind: "cursor_expired" as const };
@@ -305,14 +292,14 @@ function storeOperations(db: DatabaseSync) {
     },
     sweepEvents: (before: string) => inTransaction(db, () => {
       db.prepare(`UPDATE event_sequences SET sweptThrough = max(sweptThrough, expired.eventId)
-        FROM (SELECT conversationId, max(eventId) AS eventId FROM conversation_events WHERE createdAt < ? GROUP BY conversationId) AS expired
+        FROM (SELECT conversationId, max(eventId) AS eventId FROM conversation_events WHERE createdAt < ? AND ${replayableEvent} GROUP BY conversationId) AS expired
         WHERE event_sequences.conversationId = expired.conversationId`).run(before);
       return db.prepare("DELETE FROM conversation_events WHERE createdAt < ?").run(before).changes;
     }),
     sweepExpiredEvents(now: Date) {
-      if (now.getTime() < nextEventSweep) return;
-      this.sweepEvents(new Date(now.getTime() - eventRetentionMilliseconds).toISOString());
-      nextEventSweep = now.getTime() + eventSweepIntervalMilliseconds;
+      const time = now.getTime(); if (time < nextEventSweep) return;
+      this.sweepEvents(new Date(time - eventRetentionMilliseconds).toISOString());
+      nextEventSweep = time + eventSweepIntervalMilliseconds;
     },
     recordIdempotency(owner: Owner, operation: string, key: string, requestSha256: string, respond: () => string | null, extraSecrets?: readonly string[]) {
       return inTransaction(db, () => {

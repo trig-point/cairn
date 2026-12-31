@@ -24,8 +24,9 @@ const { valid, invalid } = JSON.parse(readFileSync(new URL("../../../docs/app-su
 const definition = schemas.appDefinition.parse(valid.appDefinition?.[0]);
 const request = schemas.createTurnRequest.parse(valid.createTurnRequest?.[0]);
 const base = "/api/app/v1/conversations", worker = { nodeId: "worker", secret: "fixture-worker-transport" };
-const settings = "/api/settings/app-surface", operator = `operator@${ACCESS_TEAM_DOMAIN}`;
-const owner = schemas.appUserId.parse(valid.appUserId?.[0]);
+const secondWorker = { nodeId: "second-worker", secret: "fixture-second-transport" }, workers = [worker, secondWorker];
+const settings = "/api/settings/app-surface", conversationSettings = settings + "/conversations", operator = `operator@${ACCESS_TEAM_DOMAIN}`;
+const owner = schemas.appUserId.parse(valid.appUserId?.[0]), appId = definition.appId;
 const activeFlags = schemas.capabilities.parse(valid.capabilities?.[0]).capabilities;
 async function fixture(context: TestContext, appTurns = definition.limits.maxConcurrentTurns) {
   const directory = await mkdtemp(join(tmpdir(), "cairn-app-conversations-")), fleet = join(directory, "private", "fleet"), release: Array<() => void | Promise<void>> = [];
@@ -41,19 +42,17 @@ async function fixture(context: TestContext, appTurns = definition.limits.maxCon
     return { authorization: `Bearer ${credential.key}` };
   };
   const key = seed(definition.appId, appTurns), otherKey = seed("another-app", 2), thirdKey = seed(thirdApp);
-  const memory = memoryUplink(secret => secret === worker.secret ? worker.nodeId : undefined);
+  const memory = memoryUplink(secret => workers.find(node => node.secret === secret)?.nodeId);
   const uplink = await startUplink(close => release.push(close), {
-    bindHost: "127.0.0.1", port: 0, verifier: new StaticMachineRegistry([worker]), helloTimeoutMs: TEST_HANG_CEILING_MILLISECONDS, transportFactory: memory.transportFactory,
+    bindHost: "127.0.0.1", port: 0, verifier: new StaticMachineRegistry(workers), helloTimeoutMs: TEST_HANG_CEILING_MILLISECONDS, transportFactory: memory.transportFactory,
   });
   const authority = new MachineAuthorityRegistry({ sendOnControlLeg: (nodeId, frame) => uplink.sendOnControlLeg(nodeId, frame) });
   uplink.useAuthority(authority); authority.bindDispatcher(uplink.actionDispatcher as unknown as AuthorityDispatcherPort);
-  let relay: ReturnType<typeof createAppAgentRelay> | undefined, refuseStart = false, refusePurge = false, refuseStop = false;
-  let pendingPurgeReplies = 0, peakPurgeReplies = 0;
+  let relay: ReturnType<typeof createAppAgentRelay> | undefined, refuseStart = false, pendingPurgeReplies = 0, peakPurgeReplies = 0;
+  const refusal = { purge: false, stop: false };
   const openRelay = () => Promise.resolve(relay ??= createAppAgentRelay(store, uplink, undefined, TEST_HANG_CEILING_MILLISECONDS, error => reports.push(String(error))));
   let replay: Promise<void> | undefined, replayAfterReconnect = false;
-  release.push(authority.onFenceAcknowledged(nodeId => {
-    if (replayAfterReconnect) replay = openRelay().then(active => active.purgePending(nodeId));
-  }));
+  release.push(authority.onFenceAcknowledged(nodeId => { if (replayAfterReconnect) replay = openRelay().then(active => active.purgePending(nodeId)); }));
   const stops: string[] = [], purges: string[] = [];
   const startPayloads: Array<{ conversationId: string; turnId: string; workerGeneration: number; contextNote?: string | undefined }> = [];
   const accepted = new Map<string, string>();
@@ -63,9 +62,9 @@ async function fixture(context: TestContext, appTurns = definition.limits.maxCon
     peer.send(JSON.stringify({ type: "connector.app-agent.event", nodeId: worker.nodeId, conversationId: start.conversationId,
       turnId: start.turnId, workerGeneration: start.workerGeneration, event }));
   };
-  const connect = (appAgent: boolean) => {
-    peer?.close(1000, "replace fixture peer");
-    const socket = memory.dialRawLeg(worker.secret); assert.ok(socket); peer = socket;
+  const connect = (appAgent: boolean, node = worker) => {
+    const socket = memory.dialRawLeg(node.secret); assert.ok(socket);
+    if (node === worker) { peer?.close(1000, "replace fixture peer"); peer = socket; }
     const send = (body: object) => socket.send(JSON.stringify(body));
     socket.onMessage(text => {
       const frame = parseSidecarFrame(text);
@@ -86,34 +85,30 @@ async function fixture(context: TestContext, appTurns = definition.limits.maxCon
         }
       }
       if (frame.action === "app-agent.question.answer") result = schemas.questionAnswerResponse.parse(valid.questionAnswerResponse?.[0]);
-      if (frame.action === "app-agent.stop" && frame.payload.turnId) result = stopReply(frame.payload.turnId);
       const reply = (result: AppAgentResult) => send({ type: "connector.action.reply", requestId: frame.requestId, action: frame.action, outcome: "ok", result });
-      if (frame.action === "app-agent.purge") return purgeReply(frame.payload.conversationId, reply);
-      reply(result);
+      if (frame.action === "app-agent.stop" && frame.payload.turnId) return reply(stopReply(frame.payload.turnId));
+      if (frame.action !== "app-agent.purge") return reply(result);
+      purges.push(frame.payload.conversationId);
+      peakPurgeReplies = Math.max(peakPurgeReplies, ++pendingPurgeReplies);
+      queueMicrotask(() => { pendingPurgeReplies--; reply(refusal.purge ? { code: "internal_error" } : { accepted: true }); });
     });
     send({ type: "connector.hello", protocolVersion: CONNECTOR_PROTOCOL_VERSION, forkCommit: "8504e5cf", daemonProtocolVersion: 20, ...(appAgent ? { appAgent: true } : {}) });
     send({ type: "connector.feed.status", status: "feed-available" });
   };
   const stopReply = (turnId: string): AppAgentResult => {
     stops.push(turnId);
-    if (refuseStop) return { code: "internal_error" };
-    emit({ type: "turn_done", turnId, reason: "stopped" });
-    return { accepted: true };
-  };
-  const purgeReply = (conversationId: string, reply: (result: AppAgentResult) => void) => {
-    purges.push(conversationId);
-    peakPurgeReplies = Math.max(peakPurgeReplies, ++pendingPurgeReplies);
-    queueMicrotask(() => { pendingPurgeReplies--; reply(refusePurge ? { code: "internal_error" } : { accepted: true }); });
+    if (refusal.stop) return { code: "internal_error" };
+    emit({ type: "turn_done", turnId, reason: "stopped" }); return { accepted: true };
   };
   const audienceTag = "abcd".repeat(16), pair = await generateKeyPair("RS256", { extractable: true });
-  const assertion = await new SignJWT({ type: "app", common_name: "test" }).setIssuer(`https://${ACCESS_TEAM_DOMAIN}`)
-    .setAudience(audienceTag).setExpirationTime("5m").setProtectedHeader({ alg: "RS256" }).sign(pair.privateKey);
-  const operatorAssertion = await new SignJWT({ type: "app", email: operator }).setIssuer(`https://${ACCESS_TEAM_DOMAIN}`)
-    .setAudience(ACCESS_AUDIENCE_TAG).setExpirationTime("5m").setProtectedHeader({ alg: "RS256" }).sign(pair.privateKey);
+  const sign = (claims: object, audience: string) => new SignJWT({ type: "app", ...claims }).setIssuer(`https://${ACCESS_TEAM_DOMAIN}`)
+    .setAudience(audience).setExpirationTime("5m").setProtectedHeader({ alg: "RS256" }).sign(pair.privateKey);
+  const assertion = await sign({ common_name: "test" }, audienceTag), operatorAssertion = await sign({ email: operator }, ACCESS_AUDIENCE_TAG);
   const stopping = new AbortController(), heartbeats = new Set<() => void>();
   let clock = new Date(at.slice(0, 10) + "T00:00:00.000Z");
-  const start = async (mounted?: boolean, quotas?: NonNullable<AppSurfaceOptions["conversations"]>["quotas"], held = false) => {
-    const handle = await startHandshakeTestSidecar({ ...sidecarConfig(), access: { teamDomain: ACCESS_TEAM_DOMAIN, audienceTag: ACCESS_AUDIENCE_TAG, operatorEmail: `operator@${ACCESS_TEAM_DOMAIN}` }, appAccess: { teamDomain: ACCESS_TEAM_DOMAIN, audienceTag } }, {
+  const start = async (mounted?: boolean, quotas?: NonNullable<AppSurfaceOptions["conversations"]>["quotas"], held = false, checkPerson = false) => {
+    const handle = await startHandshakeTestSidecar({ ...sidecarConfig(), access: { teamDomain: ACCESS_TEAM_DOMAIN, audienceTag: ACCESS_AUDIENCE_TAG, operatorEmail: operator }, appAccess: { teamDomain: ACCESS_TEAM_DOMAIN, audienceTag } }, {
+      ...(checkPerson ? { personWebOrigin: ALLOWED_ORIGIN } : {}),
       readUpdateHold: () => held ? {} : undefined, accessKeySet: createLocalJWKSet({ keys: [await exportJWK(pair.publicKey)] }),
       appSurface: mountAppSurface({ loadStore: () => store, ...(mounted === undefined ? {} : { mountConversationRoutes: mounted }),
         report: message => reports.push(message), conversations: { openRelay, workerNodeId: worker.nodeId,
@@ -131,19 +126,24 @@ async function fixture(context: TestContext, appTurns = definition.limits.maxCon
         ...(raw === undefined ? { ...(body === undefined ? {} : { body: JSON.stringify(body) }) } : { body: raw, duplex: "half" }),
       });
   };
-  return { start, get store() { return store; }, refuseStart: (refuse: boolean) => { refuseStart = refuse; },
+  return { start, connect, openRelay, get store() { return store; }, refuseStart: (refuse: boolean) => { refuseStart = refuse; },
     reopenStore: async (beforeOpen?: (path: string) => void) => {
       relay = undefined; store.close(); beforeOpen?.(fleet + APP_SURFACE_SQLITE_SUFFIX); store = await openAppSurfaceStore(fleet);
-    }, get relayOpened() { return relay !== undefined; },
-    otherKey, thirdKey, thirdApp, reports, connect, startPayloads, emit, stops, purges, get replay() { return replay; },
-    openRelay, get peakPurgeReplies() { return peakPurgeReplies; }, refuseStop: (value: boolean) => { refuseStop = value; },
-    refusePurge: (value: boolean) => { refusePurge = value; },
+    },
+    get relayOpened() { return relay !== undefined; },
+    otherKey, thirdKey, thirdApp, reports, startPayloads, emit, stops, purges, get replay() { return replay; },
+    get peakPurgeReplies() { return peakPurgeReplies; }, refusal,
     disconnect: () => { replayAfterReconnect = true; peer.close(1000, "fixture offline"); },
     tick: () => { for (const run of heartbeats) run(); },
     get now() { return clock; }, advanceHour: (hours = 1) => { clock = new Date(clock.getTime() + hours * 3_600_000); } };
 }
 const createChat = async (call: Awaited<ReturnType<Awaited<ReturnType<typeof fixture>>["start"]>>, body: unknown = {}, headers?: Record<string, string>) =>
   base + "/" + schemas.conversation.parse(await (await call(base, body, headers)).json()).conversationId;
+const chatId = (path: string) => path.slice(base.length + 1);
+async function connected(context: TestContext, appTurns?: number) {
+  const world = await fixture(context, appTurns); world.connect(true);
+  return { world, call: await world.start() };
+}
 async function expectError(response: Response, status: number, code: string) {
   assert.equal(response.status, status); assert.equal(schemas.httpError.parse(await response.json()).error.code, code);
 }
@@ -161,46 +161,41 @@ await withSharedPowerShell(async () => {
     assert.deepEqual(schemas.conversationList.parse(await (await production(base)).json()).conversations, []);
   });
   await test("rotated keys keep chats and revoked keys close streams and cancel turns", async context => {
-    const world = await fixture(context), call = await world.start();
-    world.connect(true);
-    const chat = await createChat(call), events = chat + "/events", keys = settings + "/apps/" + definition.appId + "/keys";
+    const { world, call } = await connected(context), chat = await createChat(call);
+    const events = chat + "/events", keys = settings + "/apps/" + appId + "/keys";
     const { turnId } = schemas.createTurnResponse.parse(await (await call(chat + "/turns", request)).json());
     const stream = await call(events + "?stream=1"); assert.equal(stream.status, 200);
-    const { key: rotated } = await (await call(keys, { label: "replacement" })).json() as { key: string };
-    assert.ok(rotated);
-    const replacement = { authorization: `Bearer ${rotated}` };
+    const { key } = await (await call(keys, { label: "replacement" })).json() as { key: string };
+    assert.ok(key); const replacement = { authorization: `Bearer ${key}` };
     assert.equal((await call(chat, undefined, replacement)).status, 200);
-    const replacementStream = await call(events + "?stream=1", undefined, replacement);
-    assert.equal(replacementStream.status, 200);
-    const replacementReader = replacementStream.body!.getReader();
-    context.after(() => replacementReader.cancel());
-    const old = world.store.listKeys(definition.appId).find(key => key.label === "test");
-    assert.ok(old);
-    world.refuseStop(true);
+    const replacementStream = await call(events + "?stream=1", undefined, replacement); assert.equal(replacementStream.status, 200);
+    const replacementReader = replacementStream.body!.pipeThrough(new TextDecoderStream()).getReader(); context.after(() => replacementReader.cancel());
+    const [old] = world.store.listKeys(appId).filter(key => key.label === "test"); assert.ok(old);
+    const tool = schemas.event.parse(valid.event?.[5]); assert.equal(tool.type, "tool_call");
+    world.emit({ ...tool, turnId });
+    assert.match((await replacementReader.read()).value ?? "", /^id: \d+\nevent: tool_call\n/u);
+    world.refusal.stop = true;
     assert.equal((await call(keys + "/" + old.keyId, undefined, {}, undefined, "DELETE")).status, 200);
     assert.deepEqual(world.stops, [turnId]);
-    const data = (await stream.text()).split("\n").find(line => line.startsWith("data: "));
-    assert.ok(data);
-    const error = schemas.eventEnvelope.parse(JSON.parse(data.slice(6))).event;
-    assert.deepEqual(error, { type: "error", code: "key_revoked", message: "Key revoked" });
+    const data = (await stream.text()).split("\n").find(line => line.startsWith("data: ") && line.includes("key_revoked")); assert.ok(data);
+    assert.deepEqual(schemas.eventEnvelope.parse(JSON.parse(data.slice(6))).event, { type: "error", code: "key_revoked", message: "Key revoked" });
     const replay = async () => schemas.eventsResponse.parse(await (await call(events, undefined, replacement)).json()).events;
     world.emit({ type: "status", state: "working" });
     assert.equal(schemas.conversation.parse(await (await call(chat, undefined, replacement)).json()).activeTurnId, turnId);
-    assert.deepEqual(await replay(), []);
-    world.refuseStop(false);
-    await (await world.openRelay()).purgePending(worker.nodeId);
+    const result = await call(chat + "/tool-results/" + tool.callId, valid.toolResultRequest?.[0], replacement);
+    assert.deepEqual([result.status, world.store.recordIdempotency([definition.appId, owner, chatId(chat)], "tool_result", tool.callId, "0".repeat(64), () => null)], [409, null]);
+    assert.deepEqual((await replay()).map(({ event }) => event.type), ["tool_call"]);
+    world.refusal.stop = false; await (await world.openRelay()).purgePending(worker.nodeId);
     assert.deepEqual(world.stops, [turnId, turnId]);
-    assert.match(new TextDecoder().decode((await replacementReader.read()).value), /^id: \d+\nevent: turn_done\n/u);
-    assert.deepEqual((await replay()).map(({ event }) => event.type), ["turn_done"]);
-    await expectError(await call(events), 401, "invalid_api_key");
-    await expectError(await call(events + "?stream=1"), 401, "invalid_api_key");
-    assert.ok(world.store.listKeys(definition.appId).find(key => key.keyId === old.keyId)?.revokedAt);
+    assert.match((await replacementReader.read()).value ?? "", /^id: \d+\nevent: turn_done\n/u);
+    assert.deepEqual((await replay()).map(({ event }) => event.type), ["tool_call", "turn_done"]);
+    for (const path of [events, events + "?stream=1"]) await expectError(await call(path), 401, "invalid_api_key");
+    assert.ok(world.store.getKey(old.keyId)?.revokedAt);
     assert.equal(schemas.conversation.parse(await (await call(chat, undefined, replacement)).json()).lastTurn?.status, "stopped");
   });
   await test("revocation between request admission and dispatch refuses a new turn and late events", async context => {
-    const world = await fixture(context, 2), call = await world.start();
-    world.connect(true);
-    const chat = await createChat(call), second = await createChat(call), relay = await world.openRelay(), appId = definition.appId;
+    const { world, call } = await connected(context, 2), chat = await createChat(call), second = await createChat(call);
+    const relay = await world.openRelay();
     const dispatch = relay.dispatch.bind(relay), key = world.store.listKeys(appId)[0]!;
     assert.equal((await call(chat + "/turns", request)).status, 202);
     context.mock.method(relay, "dispatch", (...args: Parameters<typeof dispatch>) => {
@@ -210,41 +205,40 @@ await withSharedPowerShell(async () => {
     });
     await expectError(await call(second + "/turns", request), 401, "invalid_api_key");
     assert.equal(world.startPayloads.length, 1);
-    assert.deepEqual(world.store.readEvents([appId, owner, chat.slice(base.length + 1)], 0), { kind: "events", events: [] });
+    assert.deepEqual(world.store.readEvents([appId, owner, chatId(chat)], 0), { kind: "events", events: [] });
   });
   await test("narrowing corpus access fences warm chats and advances the effective grant version", async context => {
-    const world = await fixture(context), call = await world.start(), appId = definition.appId;
-    const sections = settings + "/sections/notes", apps = settings + "/apps/" + appId;
-    world.connect(true);
-    const scope = { name: "Notes", allowedPrefixes: ["docs"], includedPaths: ["private/note.md"], excludedPrefixes: ["private"] };
-    assert.equal((await call(sections, scope, {}, undefined, "PUT")).status, 200);
-    const chat = await createChat(call), events = chat + "/events", conversationId = chat.slice(base.length + 1);
-    assert.equal((await call(sections, { ...scope, name: "Renamed notes" }, {}, undefined, "PUT")).status, 200);
-    assert.equal((await call(chat)).status, 200);
+    const { world, call } = await connected(context), sections = settings + "/sections/notes", apps = settings + "/apps/" + appId;
+    world.store.syncProtectedPrefixes(["Protected"], world.now.toISOString());
+    const scope = { name: "Notes", allowedPrefixes: ["docs", "protected", "private"], includedPaths: ["private/note.md"], excludedPrefixes: ["private"] };
+    const put = (body: object) => call(sections, body, {}, undefined, "PUT").then(reply => reply.status);
+    assert.equal(await put(scope), 200);
+    const chat = await createChat(call), events = chat + "/events";
+    for (const edit of [{ name: "Renamed notes" }, { excludedPrefixes: ["private", "archive"] }, { allowedPrefixes: ["docs"] }]) {
+      assert.equal(await put({ ...scope, ...edit }), 200);
+      assert.equal((await call(chat)).status, 200, JSON.stringify(edit));
+    }
     const turn = schemas.createTurnResponse.parse(await (await call(chat + "/turns", request)).json());
     const stream = await call(events + "?stream=1"); assert.equal(stream.status, 200);
-    world.refusePurge(true);
-    assert.equal((await call(sections, { name: "Notes", allowedPrefixes: ["docs/public"] }, {}, undefined, "PUT")).status, 200);
+    world.refusal.purge = true;
+    assert.equal(await put({ name: "Notes", allowedPrefixes: ["docs/public"] }), 200);
     assert.deepEqual(world.stops, [turn.turnId]);
     assert.equal(await stream.text(), "");
     await expectError(await call(events), 404, "not_found");
     await expectError(await call(chat + "/turns", request), 404, "not_found");
-    assert.equal(world.store.getDefinition(appId)?.grantVersion, 2);
-    assert.equal(world.store.getDefinition(appId)?.definitionVersion, definition.definitionVersion);
-    assert.equal(world.store.pendingPurges(worker.nodeId)[0]?.conversationId, conversationId);
+    const narrowed = world.store.getDefinition(appId);
+    assert.deepEqual([narrowed?.grantVersion, narrowed?.definitionVersion], [2, definition.definitionVersion]);
+    assert.equal(world.store.pendingPurges(worker.nodeId)[0]?.conversationId, chatId(chat));
     const next = await createChat(call);
     assert.equal((await call(apps, { ...definition, definitionVersion: definition.definitionVersion + 1, corpusGrants: [] }, {}, undefined, "PUT")).status, 200);
     await expectError(await call(next), 404, "not_found");
     assert.equal(world.store.getDefinition(appId)?.grantVersion, 3);
   });
   await test("protected prefix additions and clearing fence persisted grants", async context => {
-    const world = await fixture(context), call = await world.start(), appId = definition.appId;
-    world.connect(true);
-    const first = await createChat(call);
+    const { world, call } = await connected(context), first = await createChat(call);
     await world.reopenStore(path => {
       const db = new DatabaseSync(path);
-      try { db.exec("DROP TABLE corpus_protection; ALTER TABLE event_sequences DROP COLUMN sweptThrough; PRAGMA user_version = 3"); }
-      finally { db.close(); }
+      try { db.exec("DROP TABLE corpus_protection; ALTER TABLE event_sequences DROP COLUMN sweptThrough; PRAGMA user_version = 3"); } finally { db.close(); }
     });
     const reopened = await world.start();
     world.store.syncProtectedPrefixes(["restricted"], new Date().toISOString());
@@ -257,64 +251,57 @@ await withSharedPowerShell(async () => {
     assert.equal(world.store.getDefinition(appId)?.grantVersion, Number(grantVersion) + 1);
   });
   await test("offline deletes and operator purges replay on the owning connector until acknowledged", async context => {
-    const world = await fixture(context), call = await world.start(), appId = definition.appId;
-    world.connect(true);
-    const deleted = await createChat(call), purged = await createChat(call, {}, { "x-harborwall-app-user-id": "purge-user" });
-    const appDeleted = await createChat(call, {}, world.otherKey);
-    const conversationId = deleted.slice(base.length + 1), conversationSettings = settings + "/conversations";
+    const { world, call } = await connected(context), purgeUser = { "x-harborwall-app-user-id": "purge-user" };
+    const deleted = await createChat(call), purged = await createChat(call, {}, purgeUser), appDeleted = await createChat(call, {}, world.otherKey);
+    const conversationId = chatId(deleted), stop = `${conversationSettings}/${conversationId}/stop`, purge = conversationSettings + "/purge";
     const { turnId } = schemas.createTurnResponse.parse(await (await call(deleted + "/turns", request)).json());
     assert.match(await (await call(conversationSettings)).text(), new RegExp(turnId, "u"));
-    assert.equal((await call(`${conversationSettings}/${conversationId}/stop`, {}, { origin: UNTRUSTED_ORIGIN })).status, 403);
-    assert.equal((await call(`${conversationSettings}/${conversationId}/stop`, {})).status, 200);
+    const guarded = await world.start(undefined, undefined, false, true);
+    assert.deepEqual([(await guarded(stop, {})).status, (await guarded(purge, { appId })).status, (await call(deleted)).status], [403, 403, 200]);
+    assert.deepEqual([(await call(stop, {}, { origin: UNTRUSTED_ORIGIN })).status, (await call(stop, {})).status], [403, 200]);
     assert.deepEqual(world.stops, [turnId]);
     const remove = (path: string, headers?: Record<string, string>) => call(path, undefined, headers, undefined, "DELETE");
-    await expectError(await remove(deleted, world.otherKey), 404, "not_found");
-    await expectError(await remove(deleted, { "x-harborwall-app-user-id": "other-user" }), 404, "not_found");
+    for (const headers of [world.otherKey, purgeUser]) await expectError(await remove(deleted, headers), 404, "not_found");
     world.disconnect();
+    const offlineStop = await call(stop, {}), queryPurge = await call(purge + "?appUserId=purge-user", { appId });
+    assert.deepEqual([offlineStop.status, await offlineStop.json(), queryPurge.status], [503, { error: "Worker unavailable" }, 400]);
     assert.deepEqual(await (await remove(deleted)).json(), { deleted: true, conversationId, purgeStatus: "purge_pending" });
-    assert.equal((await call(conversationSettings + "/purge", { appId }, { origin: UNTRUSTED_ORIGIN })).status, 403);
-    assert.equal((await call(conversationSettings + "/purge", { appId, appUserID: "purge-user" })).status, 400);
-    assert.equal((await call(conversationSettings + "/purge", { appId, appUserId: "purge-user" })).status, 200);
+    assert.deepEqual([(await call(purge, { appId }, { origin: UNTRUSTED_ORIGIN })).status,
+      (await call(purge, { appId, appUserID: "purge-user" })).status, (await call(purge, { appId, appUserId: "purge-user" })).status], [403, 400, 200]);
     assert.equal((await remove(settings + "/apps/another-app")).status, 200);
     await expectError(await call(deleted + "/events"), 404, "not_found");
-    await expectError(await call(purged, undefined, { "x-harborwall-app-user-id": "purge-user" }), 404, "not_found");
+    await expectError(await call(purged, undefined, purgeUser), 404, "not_found");
     await world.reopenStore();
+    assert.deepEqual([world.store.pendingPurges(worker.nodeId).length, world.store.pendingPurges("wrong-node")], [3, []]);
+    world.refusal.purge = true; world.connect(true); assert.ok(world.replay); await world.replay;
     assert.equal(world.store.pendingPurges(worker.nodeId).length, 3);
-    assert.deepEqual(world.store.pendingPurges("wrong-node"), []);
-    world.refusePurge(true); world.connect(true); assert.ok(world.replay); await world.replay;
-    assert.equal(world.store.pendingPurges(worker.nodeId).length, 3);
-    world.refusePurge(false); await (await world.openRelay()).purgePending(worker.nodeId);
-    const ids = [deleted, purged, appDeleted].map(path => path.slice(base.length + 1)).sort();
-    assert.deepEqual(world.purges.slice(-3).sort(), ids);
+    world.refusal.purge = false; await (await world.openRelay()).purgePending(worker.nodeId);
+    assert.deepEqual(world.purges.slice(-3).sort(), [deleted, purged, appDeleted].map(chatId).sort());
     assert.deepEqual(world.store.pendingPurges(worker.nodeId), []);
   });
   await test("an owning connector drains a backlog in bounded batches while DELETE purges only its target", async context => {
-    const world = await fixture(context), call = await world.start();
-    world.connect(true);
-    const chat = await createChat(call), appId = definition.appId, conversationId = chat.slice(base.length + 1);
+    const { world, call } = await connected(context), chat = await createChat(call), conversationId = chatId(chat);
     const row = world.store.getConversation(appId, owner, conversationId)!;
-    for (let index = 0; index < 70; index++) {
-      const id = `pending-${index}`;
-      assert.ok(world.store.addConversation({ ...row, conversationId: id }));
+    const pending = (id: string, workerNodeId = worker.nodeId) => {
+      assert.ok(world.store.addConversation({ ...row, conversationId: id, workerNodeId }));
       assert.ok(world.store.deleteConversation([appId, owner, id], "deleted", world.now.toISOString()));
-    }
+    };
+    for (let index = 0; index < 70; index++) pending(`pending-${index}`);
     assert.equal(schemas.deleteConversationResponse.parse(await (await call(chat, undefined, {}, undefined, "DELETE")).json()).purgeStatus, "purged");
     assert.deepEqual(world.purges, [conversationId]);
     const relay = await world.openRelay();
-    await relay.purgePending(worker.nodeId);
+    pending("pending-other-node", secondWorker.nodeId); world.connect(true, secondWorker);
+    await Promise.all([relay.purgePending(worker.nodeId), relay.purgePending(secondWorker.nodeId)]);
     assert.ok(world.peakPurgeReplies <= 4, `Peak purge fan-out: ${world.peakPurgeReplies}`);
-    assert.deepEqual(world.store.pendingPurges(worker.nodeId), []);
+    assert.deepEqual(world.store.pendingPurges(), []);
   });
   await test("event retention expires old cursors without recycling event IDs", async context => {
-    const world = await fixture(context), call = await world.start();
-    world.connect(true);
-    const chat = await createChat(call), path = chat + "/events", event = JSON.stringify({ type: "status", state: "working" });
-    const owned = [definition.appId, owner, chat.slice(base.length + 1)] as const;
-    const beforeClockReset = world.store.appendEvent([...owned], event, world.now.toISOString()); assert.ok(beforeClockReset);
-    world.advanceHour(-2);
-    const oldId = world.store.appendEvent([...owned], event, world.now.toISOString()); assert.ok(oldId);
-    const idle = (await call(path + "?stream=1&afterEventId=" + oldId)).body!.getReader();
-    context.after(() => idle.cancel());
+    const { world, call } = await connected(context), chat = await createChat(call), path = chat + "/events";
+    const event = { type: "status", state: "working" };
+    const append = (event: object) => world.store.appendEvent([appId, owner, chatId(chat)], JSON.stringify(event), world.now.toISOString());
+    const beforeClockReset = append(event); assert.ok(beforeClockReset);
+    world.advanceHour(-2); const oldId = append(event); assert.ok(oldId);
+    const idle = (await call(path + "?stream=1&afterEventId=" + oldId)).body!.getReader(); context.after(() => idle.cancel());
     world.advanceHour(25);
     await expectError(await call(path, undefined, { "last-event-id": String(beforeClockReset), accept: "text/event-stream" }), 410, "cursor_expired");
     assert.deepEqual(await (await call(path + "?afterEventId=" + oldId)).json(), { events: [] });
@@ -322,9 +309,11 @@ await withSharedPowerShell(async () => {
     world.tick(); world.tick();
     assert.match(new TextDecoder().decode((await idle.read()).value), /^: heartbeat\n\n/u);
     assert.equal(sweep.mock.callCount(), 0);
-    const nextId = world.store.appendEvent([...owned], event, world.now.toISOString());
-    assert.ok(nextId !== null && nextId > oldId);
+    const nextId = append(event); assert.ok(nextId !== null && nextId > oldId);
     assert.deepEqual(schemas.eventsResponse.parse(await (await call(path)).json()).events.map(entry => entry.eventId), [beforeClockReset, nextId]);
+    assert.ok(append({ type: "error", code: "key_revoked", message: "Key revoked" }));
+    assert.equal(world.store.sweepEvents("9999-01-01"), 3);
+    assert.deepEqual(await (await call(path + "?afterEventId=" + nextId)).json(), { events: [] });
   });
   await test("turns pin definitions and enforce idempotency and worker and turn quotas", async context => {
     const world = await fixture(context), call = await world.start(true, { workers: 2, hourlyTurns: 3, dailyTurns: 4 });

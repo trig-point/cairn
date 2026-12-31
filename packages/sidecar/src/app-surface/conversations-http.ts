@@ -51,10 +51,9 @@ function scheduleHeartbeat(run: () => void) {
 function readEvents(store: Store, owner: Owner, cursor: number) {
   const page = store.readEvents(owner, cursor);
   if (page?.kind !== "events") return page?.kind ?? "not_found";
-  return page.events.flatMap(({ eventId, eventJson, createdAt }) => {
+  return page.events.map(({ eventId, eventJson, createdAt }) => {
     const event = schemas.event.parse(JSON.parse(eventJson));
-    if (event.type === "error" && event.code === "key_revoked") return [];
-    return [{ eventId, conversationId: owner[2], createdAt, event, ...("turnId" in event ? { turnId: event.turnId } : {}) }];
+    return { eventId, conversationId: owner[2], createdAt, event, ...("turnId" in event ? { turnId: event.turnId } : {}) };
   });
 }
 export function createConversationHandler(options: ConversationOptions | undefined, report?: (message: string) => void) {
@@ -145,25 +144,18 @@ export function createConversationHandler(options: ConversationOptions | undefin
       if (accessExpired()) { finish(); return; }
       try {
         const page = readEvents(store, owner, cursor);
-        if (typeof page === "string") finish();
-        else deliver(page);
+        if (typeof page === "string") finish(); else deliver(page);
       } catch (error) {
         response.destroy(); report?.(`App event stream failed (${error instanceof Error ? error.name : "unknown"})`);
       }
     };
     response.on("drain", () => { blocked = false; flush(); });
     const unsubscribe = relay.subscribe(envelope => { if (envelope.conversationId === owner[2] && envelope.eventId > cursor) flush(); });
-    const unwatch = relay.watchStream(owner, keyId, event => {
-      if (event !== undefined) deliver([event]);
-      finish();
-    });
+    const unwatch = relay.watchStream(owner, keyId, event => { if (event !== undefined) deliver([event]); finish(); });
     const cancelHeartbeat = (settings.scheduleHeartbeat ?? scheduleHeartbeat)(() => {
       try {
-        if (accessExpired() || store.readEvents(owner, cursor)?.kind !== "events") finish();
-        else write(": heartbeat\n\n");
-      } catch (error) {
-        response.destroy(); report?.(`App event retention failed (${error instanceof Error ? error.name : "unknown"})`);
-      }
+        if (accessExpired() || store.readEvents(owner, cursor)?.kind !== "events") finish(); else write(": heartbeat\n\n");
+      } catch (error) { response.destroy(); report?.(`App event retention failed (${error instanceof Error ? error.name : "unknown"})`); }
     });
     response.once("close", () => {
       cancelHeartbeat(); unsubscribe(); unwatch(); settings.stopping.removeEventListener("abort", finish);
@@ -240,9 +232,11 @@ export function createConversationHandler(options: ConversationOptions | undefin
       if (saved?.kind === "replay") return success(schemas.toolResultResponse.parse(JSON.parse(saved.responseJson)));
       if (turnId === undefined) return "not_found";
       const context = await relayContext(options, owner); if (typeof context === "string") return context;
+      const callbackFenced = context.relay.callbackFence(owner);
       const result = await dispatch(context.relay, owner, { action: toolResultAction, payload: { conversationId: owner[2], turnId, callId, response: parsed.data } }, keyId);
       if (typeof result === "string") return result;
       if (store.getKey(keyId)?.revokedAt !== null) return "invalid_api_key";
+      if (callbackFenced()) return "tool_call_closed";
       const replay = { accepted: true, idempotent: true, endedTurn: "endedTurn" in result && result.endedTurn === true };
       const committed = store.recordIdempotency(...key, () => JSON.stringify(replay));
       return committed === null ? "not_found" : committed.kind === "conflict" ? "tool_result_conflict" : success(result);
@@ -275,8 +269,7 @@ export function createConversationHandler(options: ConversationOptions | undefin
       const sse = streamFlag === "1" || request.headers.accept?.split(",").some(value => value.split(";")[0]?.trim() === "text/event-stream");
       const relay = sse ? await options.openRelay() : undefined, cursor = parsed.data.afterEventId ?? 0;
       if (store.getKey(keyId)?.revokedAt !== null) return "invalid_api_key";
-      store.sweepExpiredEvents(now());
-      const page = readEvents(store, owner, cursor);
+      store.sweepExpiredEvents(now()); const page = readEvents(store, owner, cursor);
       if (typeof page === "string" || !sse) return typeof page === "string" ? page : success({ events: page });
       return relay === undefined ? "worker_node_offline" : stream(response, store, relay, owner, cursor, page, accessExpired, options, keyId);
     }

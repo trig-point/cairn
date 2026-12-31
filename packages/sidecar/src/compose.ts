@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { createAppAgentRelay } from "./app-surface/relay.ts";
 import { pollUpdateHoldOpen, type HostUpdateHold } from "@cairn/contract/host-state-list";
 import { openAppSurfaceStore } from "./app-surface/store.ts";
@@ -69,7 +70,7 @@ import { composeWorkflowChanges } from "./workflow-press-compose.ts";
 import { workflowChangeDisposition } from "./workflow-changes.ts";
 import { PullRequestAgents } from "./pull-request-agents.ts";
 import { createOpenPullRequestFind, pullRequestFindDisposition } from "./pull-request-head.ts";
-import { DIRECTOR_INBOX_SUFFIX, PULL_REQUEST_AGENTS_SUFFIX, RESET_NEWS_SUFFIX } from "@cairn/contract/host-state-list";
+import { APP_SURFACE_SQLITE_SUFFIX, DIRECTOR_INBOX_SUFFIX, PULL_REQUEST_AGENTS_SUFFIX, RESET_NEWS_SUFFIX } from "@cairn/contract/host-state-list";
 import { directorStartupAsksDisposition } from "./director-startup-asks.ts";
 import { GatewayRefusalAlerts, judgeByHostRecord } from "./gateway-refusal-alerts.ts";
 import { startRoleFaultAlerts, type RoleFaultAlerts } from "./role-fault-alerts.ts";
@@ -2828,11 +2829,12 @@ async function composeStartedSidecar(
       .catch(error => { appAgent = undefined; throw error; });
   }
   const replayAppPurges = (nodeId?: string) => {
+    if (uplink === undefined || (appStore === undefined && !existsSync(statePath + APP_SURFACE_SQLITE_SUFFIX))) return;
     void openAppAgentRelay().then(relay => relay?.purgePending(nodeId)).catch(diagnostics);
   };
   const stopAppPurgeReplay = machineAuthority.onFenceAcknowledged(replayAppPurges);
   const sweepAppEvents = () => {
-    if (!shuttingDown) void loadStore().then(store => store.sweepExpiredEvents(new Date())).catch(diagnostics);
+    if (!shuttingDown) void appStore?.then(store => store.sweepExpiredEvents(new Date())).catch(diagnostics);
   };
   const closeAppStore = () => appStore?.then(store => store.close(), (error: unknown) => diagnostics(error instanceof Error ? error.name : typeof error));
   try {
