@@ -21,6 +21,8 @@ import type { ModelGatewayDockerAdapter } from "../../src/model-gateway-runtime.
 import { type GitGlobalConfig } from "../../src/uninstall-bootstrap.ts";
 import { publishHostMaterials, runKeyTool } from "../../src/host-install-materials.ts";
 import { ALLOWED_TO_REMAIN, AUDIT_WRITES, FOLDER_FIELDS, KNOWN_LEFTOVERS, LAUNCHER_WRITES, PLATFORM_WRITES, RESOLVED_PATHS, SHARED_WRITES, resolvedPaths } from "./install-footprint.mts";
+import { codexLoginPaths } from "../../src/codex-lb-logins.ts";
+import { CODEX_LB_IMAGE, TEAMCLAUDE_IMAGE } from "../../src/model-gateway-install.ts";
 
 export const domain = ["example", "test"].join(".");
 
@@ -297,6 +299,56 @@ export function fakeDocker(containers: Map<string, string>, volumes: Set<string>
 }
 
 export function idleDocker() { return fakeDocker(new Map(), new Set(), new Set()); }
+
+export const MOVED_HOST = "ssh://someone@docker-machine";
+
+export async function gatewayHost(fixture: Fixture) {
+  const record = JSON.parse(await readFile(fixture.paths.recordPath, "utf8")) as InstallRecord;
+  const publicCaPath = join(fixture.paths.cairnState, "model-gateway", "teamclaude-ca.pem");
+  await put(publicCaPath, "public CA\n");
+  record.modelGateway = {
+    resources: [
+      { kind: "container", name: "teamclaude", image: TEAMCLAUDE_IMAGE, volume: "teamclaude-data", ports: [3456], created: true },
+      { kind: "container", name: "teamclaude-login", image: TEAMCLAUDE_IMAGE, volume: "teamclaude-data", ports: [], created: true },
+      { kind: "volume", name: "teamclaude-data", created: true },
+      { kind: "container", name: "codex-lb", image: CODEX_LB_IMAGE, volume: "codex-lb-data", ports: [2455, 1455], created: true },
+      { kind: "volume", name: "codex-lb-data", created: true },
+    ],
+    publicCaPath,
+  };
+  await writeFile(fixture.paths.recordPath, JSON.stringify(record));
+  const containers = new Map([["teamclaude", TEAMCLAUDE_IMAGE], ["teamclaude-login", TEAMCLAUDE_IMAGE], ["codex-lb", CODEX_LB_IMAGE]]);
+  return { publicCaPath, containers, volumes: new Set(["teamclaude-data", "codex-lb-data"]), images: new Set([TEAMCLAUDE_IMAGE, CODEX_LB_IMAGE]) };
+}
+
+/** The fake Docker, answering the inspect that keeping asks for. */
+export const IMAGE_ID = `sha256:${"a".repeat(64)}`;
+export function keepingDocker(gateway: Awaited<ReturnType<typeof gatewayHost>>, restart = "always", stopped: readonly string[] = []): ModelGatewayDockerAdapter {
+  const inner = fakeDocker(gateway.containers, gateway.volumes, gateway.images);
+  return { ...inner, run: (argumentsList) => {
+    const name = argumentsList.at(-1)!;
+    if (argumentsList[0] === "context") return Promise.resolve({ exitCode: 0, stdout: "made-up\n" });
+    if (argumentsList[0] === "image" && argumentsList[1] === "inspect") return Promise.resolve(gateway.images.has(name) ? { exitCode: 0, stdout: `${IMAGE_ID}\n` } : { exitCode: 1, stdout: "" });
+    if (argumentsList[1] !== "inspect" || !argumentsList[3]!.includes("RestartPolicy")) return inner.run(argumentsList);
+    const image = gateway.containers.get(name);
+    return Promise.resolve(image === undefined ? { exitCode: 1, stdout: "" } : { exitCode: 0, stdout: `${fakeContainerId(name)} sha256:${name} ${image} ${String(!stopped.includes(name))} ${restart}\n` });
+  } };
+}
+
+export const keptFolder = (fixture: Fixture) => join(fixture.paths.home, ".kept-model-gateways");
+
+export async function changeRecord(fixture: Fixture, change: (record: InstallRecord) => void) {
+  const record = JSON.parse(await readFile(fixture.paths.recordPath, "utf8")) as InstallRecord;
+  change(record);
+  await writeFile(fixture.paths.recordPath, JSON.stringify(record));
+}
+
+export async function keptHost(fixture: Fixture) {
+  const gateway = await gatewayHost(fixture), logins = codexLoginPaths(fixture.paths.cairnState);
+  const keys = join(fixture.paths.cairnState, "connector", "gateway-keys", "keys.json");
+  for (const path of [...Object.values(logins), keys]) await put(path, `synthetic ${path.slice(-9)}\n`);
+  return { ...gateway, docker: keepingDocker(gateway), keys, logins };
+}
 
 export const SIGNING_HASH = "A1".repeat(20);
 
