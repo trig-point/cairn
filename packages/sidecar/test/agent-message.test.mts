@@ -699,13 +699,13 @@ void test("urgent messages commit only for authorized orchestrator targets", asy
       assert.partialDeepStrictEqual(entry.entry, { urgent });
       assert.equal(recipient.value, `c-${to}`);
       assert.equal(entryId, entry.entry.id);
-      if (prompt !== "pending") hostInbox.urgentAttempt(entryId, "attempt");
-      if (prompt === "typed") hostInbox.urgentAttempt(entryId, "typed");
+      if (prompt !== "pending") hostInbox.urgentAttempt(entryId, "attempt", entryId);
+      if (prompt === "typed") hostInbox.urgentAttempt(entryId, "typed", entryId);
       return prompt;
     };
     assert.partialDeepStrictEqual(await send(from, request), { outcome: "delivered", urgentPrompt: prompt });
     bypass.send = () => { assert.fail("A retry must not type again"); };
-    assert.partialDeepStrictEqual(await send(from, request), { outcome: "delivered", urgentPrompt: prompt });
+    assert.partialDeepStrictEqual(await send(from, request, false), { outcome: "delivered", urgentPrompt: prompt });
     for (const retry of [{ requestId, agent: to, text }, { ...request, urgent: { ...urgent, reason: "Changed" } }]) {
       assert.equal((await send(from, retry)).reason, AGENT_MESSAGE_ID_CONFLICT);
     }
@@ -732,8 +732,8 @@ void test("urgent retries do not prompt again after a replayed send receipt", as
   let attempts = 0;
   prompt.send = (_ref, entryId) => {
     attempts += 1;
-    hostInbox.urgentAttempt(entryId, "attempt");
-    hostInbox.urgentAttempt(entryId, "typed");
+    hostInbox.urgentAttempt(entryId, "attempt", entryId);
+    hostInbox.urgentAttempt(entryId, "typed", entryId);
     return "typed";
   };
   assert.equal((await send("lane-a", request)).urgentPrompt, "typed");

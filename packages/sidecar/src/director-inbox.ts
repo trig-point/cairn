@@ -839,14 +839,14 @@ export function hostInboxStorage(store: () => DatabaseSync, onError: (error: unk
         return { ...item, key };
       }));
     },
-    urgentAttempt: (entryId: string, action: "attempt" | "typed" | "pending") => transaction(db => {
+    urgentAttempt: (entryId: string, action: "attempt" | "typed" | "pending", attemptId: string) => transaction(db => {
       const mark = action === "attempt";
       const update = action === "pending" ? "json_remove(record, '$.urgentAttempt')"
-        : `json_set(record, '$.urgentAttempt', json_object('at', ?2, 'status', '${mark ? "unconfirmed" : "typed"}'))`;
+        : `json_set(record, '$.urgentAttempt', json_object('at', ?3, 'id', ?2, 'status', '${mark ? "unconfirmed" : "typed"}'))`;
       const eligible = mark ? "read_at IS NULL AND acked_at IS NULL AND json_extract(record, '$.urgentAttempt') IS NULL"
-        : "json_extract(record, '$.urgentAttempt.status') = 'unconfirmed'";
+        : "json_extract(record, '$.urgentAttempt.status') = 'unconfirmed' AND json_extract(record, '$.urgentAttempt.id') = ?2";
       const statement = db.prepare(`UPDATE inbox_entries SET record = ${update} WHERE id = ?1 AND ${eligible}`);
-      const result = action === "pending" ? statement.run(entryId) : statement.run(entryId, now().toISOString());
+      const result = statement.run(entryId, attemptId, ...(action === "pending" ? [] : [now().toISOString()]));
       return { kind: "updated" as const, changed: result.changes === 1 };
     }),
     setWakeProblem: (owner: HostInboxOwner, targets: readonly HostInboxAddress[], problem: string | null) => transaction(db => {

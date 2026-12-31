@@ -592,7 +592,8 @@ async function byName(send: Send, name: string): Promise<Answer> {
 }
 
 /** The answer of an ID the host already has, asked before anything about the fleet. */
-function answeredBefore(store: AgentMessageStore, request: AgentMessageRequest): Answer | undefined {
+function answeredBefore(store: AgentMessageStore | undefined, request: AgentMessageRequest): Answer | undefined {
+  if (store === undefined) return undefined;
   const known = store.hear(request);
   if (known === undefined) return undefined;
   if (known.kind === "differs") return CONFLICTING_ID;
@@ -603,6 +604,9 @@ function answeredBefore(store: AgentMessageStore, request: AgentMessageRequest):
     ...(known.reason === undefined ? {} : { reason: known.reason }), ...target };
 }
 
+const unavailableMessageStore = (urgent: InboxRequest["urgent"]): Answer =>
+  urgent === undefined ? { outcome: "not-confirmed", reason: NOT_KEPT } : RECEIPT_UNREAD;
+
 async function run(options: AgentMessageOptions, message: AgentMessageRequestMessage, context: RouterHandlerContext): Promise<Answer> {
   const { requestId, senderRef, agent, machine, parent, question, urgent } = message;
   const node = context.laneNodeId;
@@ -610,11 +614,10 @@ async function run(options: AgentMessageOptions, message: AgentMessageRequestMes
   if (parent === true ? agent !== undefined || machine !== undefined : agent === undefined) return refused("name one agent, or the parent");
   const checked = checkAgentMessageText(message.text);
   if (!checked.ok) return refused(checked.reason);
-  if (options.messages === undefined) return { outcome: "not-confirmed", reason: NOT_KEPT };
   if (urgent !== undefined && !liveFaultSchema.safeParse(urgent).success) return refused("Urgent reason must be a single line");
   const request: InboxRequest = { id: requestId, senderKey: JSON.stringify([node, senderRef.value]),
     written: parent === true ? "--parent" : JSON.stringify([agent, machine ?? null]), question, text: checked.text, urgent };
-  const before = answeredBefore(options.messages.store, request);
+  const before = answeredBefore(options.messages?.store, request);
   if (before !== undefined) return urgent === undefined ? before : CONFLICTING_ID;
   const roster = options.feed.getRoster({ completedOnly: true });
   const panes = roster.flatMap((entry, index) => (entry.nodeId === node && entry.message.paneId === senderRef.value ? [index] : []));
@@ -623,6 +626,7 @@ async function run(options: AgentMessageOptions, message: AgentMessageRequestMes
   const sender = from === undefined || another !== undefined ? undefined : stableAgentRef(toGroupable(roster[from]!));
   const posted = inboxAnswer(options, request, sender);
   if (posted !== undefined && posted.reason !== INBOX_UNAVAILABLE) return posted;
+  if (options.messages === undefined) return unavailableMessageStore(urgent);
   if (from === undefined || another !== undefined) return refused("your pane does not hold exactly one agent");
   const agents = readRows(options, roster, options.diagnostics);
   if (!agents[from]!.sessionId || !agents[from]!.agentKind) return refused("you are still starting");
@@ -640,7 +644,7 @@ export function agentMessageDisposition(options: AgentMessageOptions): RouterDis
       answer = await run(options, message, context);
     } catch (error: unknown) {
       options.diagnostics(error);
-      answer = { outcome: "not-confirmed", reason: "the host failed while sending" };
+      answer = message.urgent === undefined ? { outcome: "not-confirmed", reason: "the host failed while sending" } : RECEIPT_UNREAD;
     }
     if (answer.outcome === "refused" && answer.unsearched === undefined) answer = { ...answer, unsearched: unread(options, message.machine) };
     context.send({ type: "agent.message.result", requestId: message.requestId, ...answer } satisfies AgentMessageResultMessage);

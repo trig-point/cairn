@@ -65,7 +65,7 @@ type Outcome = Readonly<{ kind: "skipped" }> | Readonly<{ kind: "written"; reads
 type State = {
   recipient: Recipient; active: boolean; reads: number; blockedOn?: string | undefined; sending: boolean;
   cancel: () => void; schedules: Map<string, Schedule>;
-  promptedAt: number; unread: number; marked: boolean; retryAt: number; problem?: string | undefined;
+  promptedAt: number; unread: number; marked: boolean; urgentRetryAt: number; retryAt: number; problem?: string | undefined;
 };
 
 const ownerKey = (ref: HostInboxOwner["ref"]) => fleetParentRefKey(fleetParentRefFromWire(ref));
@@ -112,7 +112,7 @@ export function directorInboxWake(options: DirectorInboxWakeOptions): Readonly<{
     }
     state ??= {
       recipient, active: true, reads: 0, sending: false, cancel: () => {}, schedules: new Map<string, Schedule>(),
-      promptedAt: -Infinity, unread: 0, marked: false, retryAt: -Infinity,
+      promptedAt: -Infinity, unread: 0, marked: false, urgentRetryAt: -Infinity, retryAt: -Infinity,
     };
     Object.assign(state, { recipient, active: true });
     states.set(key, state);
@@ -145,7 +145,7 @@ export function directorInboxWake(options: DirectorInboxWakeOptions): Readonly<{
     if (recipient.kind === "orchestrator") updateSchedules(entries, state);
     if (entries.length === 0) {
       clearUnread(state);
-      if (recipient.kind === "orchestrator") state.retryAt = -Infinity;
+      if (recipient.kind === "orchestrator") state.retryAt = state.urgentRetryAt = -Infinity;
     }
     return entries;
   }
@@ -221,11 +221,11 @@ export function directorInboxWake(options: DirectorInboxWakeOptions): Readonly<{
       setProblem(entries.filter(entry => state.recipient.kind === "director"
         || Number.isFinite(state.schedules.get(entry.key)?.retryAt)), NOT_READ, state);
     }
-    const urgent = entries.find(entry => needsUrgent(entry))?.urgent;
-    const due = Math.min(sendAt(entries, state), urgent === undefined ? Infinity : state.retryAt);
+    const urgent = entries.find(needsUrgent)?.urgent;
+    const due = Math.min(sendAt(entries, state), urgent === undefined ? Infinity : state.urgentRetryAt);
     if (at >= due) {
       if (idleTarget(state) !== undefined) {
-        void send(state, urgent);
+        void send(state, at >= state.urgentRetryAt ? urgent : undefined);
         return;
       }
       state.blockedOn = state.recipient.target()?.nodeId ?? state.recipient.ref.node;
@@ -268,21 +268,18 @@ export function directorInboxWake(options: DirectorInboxWakeOptions): Readonly<{
       || (candidate.provenAlias !== undefined && ownerKey(candidate.provenAlias) === key));
     if (owner === undefined) return "pending";
     const state = stateOf({ ...orchestrators, ...owner, kind: "orchestrator" });
-    if (state.sending || now() < state.retryAt || idleTarget(state) === undefined) return "pending";
+    if (state.sending || now() < state.urgentRetryAt || idleTarget(state) === undefined) return "pending";
     const urgent = waiting(state)?.find(entry => entry.id === id && needsUrgent(entry))?.urgent;
     return urgent === undefined ? "pending" : await send(state, urgent);
   }
 
-  function promptFor(strict: boolean, urgent: UrgentMessage | undefined): {
-    prompt: string; sender: PromptSender; flags?: { senderLine: { answerNeeded: boolean } }; question?: boolean;
-  } {
-    if (urgent === undefined) return { prompt: strict ? ORCHESTRATOR_WAKE_TEXT : WAKE_TEXT, sender: { kind: "automation" } };
-    return {
-      prompt: `Urgent live fault from ${urgent.senderName} on ${urgent.senderMachine}: ${urgent.urgent.reason}\nRead entry ${urgent.id} with cairn agent inbox read --box ${urgent.box}.\nAcknowledge with cairn agent inbox ack ${urgent.id}`,
-      question: urgent.question, flags: { senderLine: { answerNeeded: urgent.question } },
-      sender: { kind: urgent.senderRole ?? (urgent.box === "lanes" ? "lane" : "orchestrator"),
-        name: urgent.senderName, machine: urgent.senderMachine, relation: urgent.senderRelation },
-    };
+  function promptFor(strict: boolean, urgent?: UrgentMessage) {
+    const sender: PromptSender = urgent ? { kind: urgent.senderRole ?? (urgent.box === "lanes" ? "lane" : "orchestrator"),
+      name: urgent.senderName, machine: urgent.senderMachine, relation: urgent.senderRelation } : { kind: "automation" };
+    const prompt = urgent
+      ? `Urgent live fault from ${urgent.senderName} on ${urgent.senderMachine}: ${urgent.urgent.reason}\nRead entry ${urgent.id} with cairn agent inbox read --box ${urgent.box}.\nAcknowledge with cairn agent inbox ack ${urgent.id}`
+      : strict ? ORCHESTRATOR_WAKE_TEXT : WAKE_TEXT;
+    return { prompt, sender, question: urgent?.question, flags: urgent && { senderLine: { answerNeeded: urgent.question } } };
   }
 
   function dueForWrite(state: State, target: Target, urgent: UrgentMessage | undefined, claimed: boolean): readonly Entry[] {
@@ -291,23 +288,10 @@ export function directorInboxWake(options: DirectorInboxWakeOptions): Readonly<{
     if (entries === undefined || idle?.occurrenceId !== target.occurrenceId || idle.nodeId !== target.nodeId
       || idle.sessionId !== target.sessionId) return [];
     if (urgent !== undefined) {
-      return now() < state.retryAt ? [] : entries.filter(entry => entry.id === urgent.id && entry.readAt === undefined && (claimed || needsUrgent(entry)));
+      return now() < state.urgentRetryAt ? [] : entries.filter(entry => entry.id === urgent.id && entry.readAt === undefined && (claimed || needsUrgent(entry)));
     }
     return now() < sendAt(entries, state) ? []
       : entries.filter(entry => !needsUrgent(entry) && entryDue(entry, state) <= now());
-  }
-
-  function wakeReceipt(answer: Awaited<ReturnType<SessionInputHandler["handleClientMessage"]>> | "expired",
-    delivered: boolean, sent: boolean, notTyped: boolean): "typed" | "unconfirmed" | undefined {
-    if (delivered || (answer !== "expired" && answer.type !== "error")) return "typed";
-    return sent && !notTyped ? "unconfirmed" : undefined;
-  }
-
-  function composerRefusal(state: State, nodeId: string): string | undefined {
-    const { recipient } = state;
-    if (recipient.kind !== "orchestrator") return undefined;
-    if (!recipient.requireIdleComposerFor(nodeId)) return "Connector cannot check the idle composer";
-    return supportedAgentKindFor(idleTarget(state)?.agentKind) === undefined ? "Agent does not support the idle composer check" : undefined;
   }
 
   function claimWake(sessionKey: { nodeId: string; sessionId: string }, ownerId: string, requestId: string) {
@@ -319,16 +303,11 @@ export function directorInboxWake(options: DirectorInboxWakeOptions): Readonly<{
       : options.leases.claim(sessionKey, ownerId, requestId, { takeover: operatorView });
   }
 
-  function markUrgent(recipient: Recipient, urgent: UrgentMessage, action: "attempt" | "typed" | "pending"): boolean {
-    const result = recipient.kind === "orchestrator" ? recipient.inbox.urgentAttempt(urgent.id, action) : undefined;
-    return result?.kind === "updated" && result.changed;
-  }
-
-  function settleAttempt(recipient: Recipient, urgent: UrgentMessage | undefined, delivered: boolean, mayHaveTyped: boolean): void {
-    if (urgent === undefined) return;
-    if (delivered) markUrgent(recipient, urgent, "typed");
-    else if (!mayHaveTyped) markUrgent(recipient, urgent, "pending");
-  }
+  const attemptMarker = (recipient: Recipient, urgent: UrgentMessage | undefined, requestId: string) =>
+    (action: "attempt" | "typed" | "pending") => {
+      const saved = urgent && recipient.kind === "orchestrator" && recipient.inbox.urgentAttempt(urgent.id, action, requestId);
+      return saved && saved.kind === "updated" && saved.changed;
+    };
 
   async function type(state: State, urgent: UrgentMessage | undefined): Promise<Outcome> {
     const target = idleTarget(state);
@@ -336,7 +315,10 @@ export function directorInboxWake(options: DirectorInboxWakeOptions): Readonly<{
     const { nodeId, sessionId, occurrenceId } = target;
     const { recipient } = state;
     const strict = recipient.kind === "orchestrator";
-    const refusal = () => composerRefusal(state, nodeId);
+    const refusal = () => recipient.kind !== "orchestrator" ? undefined
+      : !recipient.requireIdleComposerFor(nodeId) ? "Connector cannot check the idle composer"
+      : supportedAgentKindFor(idleTarget(state)?.agentKind) === undefined ? "Agent does not support the idle composer check"
+      : undefined;
     const unsupported = refusal();
     if (unsupported !== undefined) return { kind: "refused", reason: unsupported };
     const limit = new AbortController();
@@ -370,31 +352,35 @@ export function directorInboxWake(options: DirectorInboxWakeOptions): Readonly<{
       let sent = false;
       let notTyped = false;
       let delivered = false;
+      const mark = attemptMarker(recipient, urgent, requestId);
+      const confirm = () => { delivered = true; if (claimed) mark("typed"); };
+      const refuse = () => { notTyped = true; if (claimed && mark("pending")) request(); };
+      const clearIfUnsent = () => { if (!delivered && !sent) refuse(); };
       // A read before the text went out answers nothing.
       let readsAtWrite = state.reads;
       try {
-        if (urgent !== undefined && !markUrgent(recipient, urgent, "attempt")) return { kind: "refused", reason: "Could not save urgent prompt attempt" };
+        if (urgent !== undefined && !mark("attempt")) return { kind: "refused", reason: "Could not save urgent prompt attempt" };
         claimed = urgent !== undefined;
         const { prompt, sender, flags, question } = promptFor(strict, urgent);
         const answer = await Promise.race([options.input.handleClientMessage(
           { type: "session.prompt", requestId, nodeId, sessionId, occurrenceId, epoch: lease.epoch, prompt,
             expectsReply: question },
-          ownerId, () => { delivered = true; }, () => { delivered = true; }, limit.signal, "automation", undefined,
-          () => { sent = true; readsAtWrite = state.reads; }, () => { notTyped = true; },
+          ownerId, confirm, confirm, limit.signal, "automation", undefined,
+          () => { sent = true; readsAtWrite = state.reads; }, refuse,
           { receiptOnly: true, observeWireSend: true, sender,
             ...flags, current: stillWanted, canDispatch: stillWanted,
             ...(strict ? { requireIdleComposer: true, expectedTerminalId: target.terminalId } : target.agentKind === "claude" ? { idleEmpty: { claudeSessionId: sessionId } } : {}) },
         ), expired]);
-        const promptResult = wakeReceipt(answer, delivered, sent, notTyped);
-        if (promptResult !== undefined) {
-          delivered = promptResult === "typed";
-          return { kind: "written", readsAtWrite, covered, prompt: promptResult };
+        if (delivered || (answer !== "expired" && answer.type !== "error")) {
+          confirm();
+          return { kind: "written", readsAtWrite, covered, prompt: "typed" };
         }
+        if (sent && !notTyped) return { kind: "written", readsAtWrite, covered, prompt: "unconfirmed" };
         if (unneeded) return { kind: "skipped" };
         return answer === "expired" || answer.type !== "error" || closed ? late() : { kind: "refused", reason: answer.message };
       } finally {
         options.leases.release(sessionKey, ownerId, lease.epoch, requestId);
-        settleAttempt(recipient, claimed ? urgent : undefined, delivered, sent && !notTyped);
+        clearIfUnsent();
       }
     } finally {
       stopLimit();
@@ -426,7 +412,7 @@ export function directorInboxWake(options: DirectorInboxWakeOptions): Readonly<{
     const prompt = outcome.kind === "written" ? outcome.prompt : "pending";
     if (closed) return prompt;
     if (outcome.kind === "written" && urgent === undefined) noteWritten(state, outcome);
-    else if (outcome.kind === "refused") state.retryAt = now() + RETRY_MS;
+    else if (outcome.kind === "refused") state[urgent === undefined ? "retryAt" : "urgentRetryAt"] = now() + RETRY_MS;
     if (!state.active) return prompt;
     const entries = waiting(state);
     const affected = urgent === undefined ? entries : entries?.filter(entry => entry.id === urgent.id);

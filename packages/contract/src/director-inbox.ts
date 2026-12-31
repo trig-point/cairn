@@ -48,7 +48,7 @@ export const hostInboxEntrySchema = z.discriminatedUnion("kind", [
   z.object({ ...inboxFields, kind: z.literal("message"), source: z.literal("agent"),
     senderRef: stableRef, senderName: nonEmpty, senderMachine: nonEmpty, senderRole: z.enum(AGENT_ROLES).optional(),
     senderRelation: z.enum(PROMPT_SENDER_RELATIONS).optional(),
-    urgentAttempt: z.object({ at: z.iso.datetime(), status: z.enum(["typed", "unconfirmed"]) }).optional(), question: z.boolean(), urgent: urgentSchema.optional() }),
+    urgentAttempt: z.object({ id: nonEmpty, at: z.iso.datetime(), status: z.enum(["typed", "unconfirmed"]) }).optional(), question: z.boolean(), urgent: urgentSchema.optional() }),
   z.object({ ...inboxFields, kind: z.literal("notice"), source: z.literal("host"),
     subjectLaneRef: stableRef, noticeKind: nonEmpty, completionIdentity: completionSchema }),
 ]);
