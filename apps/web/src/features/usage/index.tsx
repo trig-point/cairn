@@ -1,5 +1,5 @@
 import { useEffect, useSyncExternalStore } from "react";
-import { BALANCER_PAGES, type BalancerMachines, type ModelBalancerId, type ProviderAccountState, type UsageProviderState } from "@cairn/contract";
+import { BALANCER_PAGES, RESET_NEWS_SOURCES, resetNewsText, type BalancerMachines, type ModelBalancerId, type ProviderAccountState, type ResetNewsStatus, type UsageProviderState } from "@cairn/contract";
 
 import { listenForPageWake, type UsageReader, type UsageReading } from "../transport/index.ts";
 
@@ -73,6 +73,22 @@ export function BalancerLink({ balancer, balancers }: {
         <p className="m-0 break-words text-step--1 text-ink-2">For the key, first run there: <code>cairn model-gateway open gemini</code></p>
       ) : null}
     </div>
+  );
+}
+
+/** Announced or unread reset news, or nothing when reset news is absent or has nothing to say. */
+export function ResetNewsNotice({ news }: { news: ResetNewsStatus | undefined }): React.JSX.Element | null {
+  if (news === undefined) return null;
+  if (news.announced.length === 0 && news.si === "read" && news.when === "read") return null;
+  return (
+    <section aria-label="Reset news" className="grid min-w-0 gap-2 rounded border border-border p-4">
+      <p className="m-0 text-step-0 font-semibold">{resetNewsText(news)}</p>
+      <p className="m-0 flex flex-wrap gap-x-4 gap-y-1">
+        {Object.values(RESET_NEWS_SOURCES).map((source) => (
+          <a key={source.url} className="underline" href={source.url} target="_blank" rel="noreferrer">{source.name}</a>
+        ))}
+      </p>
+    </section>
   );
 }
 

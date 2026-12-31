@@ -749,7 +749,9 @@ full SHA. Use that SHA to find the matching versioned release, or the file `cair
   codex-lb for Codex and CLIProxyAPI for Gemini and Muse. See accounts and their use there. Each link
   says which machine it opens on: it works only in a browser on that machine. For CLIProxyAPI's key,
   first run `cairn model-gateway open gemini` there. With no shared account set up, the page reads
-  **No shared accounts in use**.
+  **No shared accounts in use**. When a provider's limit reset is announced, or a reset source was
+  not read, the page says so and links to [SI Resets](https://si-resets.com/) and
+  [WhenAIReset](https://whenaireset.com/).
 - `cairn usage` prints one line for each provider and one line for each account. The provider's line
   says how many accounts can take requests out of those that share the work, the lowest and highest
   week used, and either when the first full account has room again or, with none full, when the
