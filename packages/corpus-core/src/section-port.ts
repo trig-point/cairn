@@ -46,14 +46,16 @@ const unchanged = (before: BigIntStats, after: BigIntStats) => sameIdentity(befo
 async function readScopedFile(root: string, path: string, allowed: boolean) {
 	const abs = join(root, path);
 	const before = await lstat(abs, {bigint: true});
+	if (before.isFile() && before.nlink > 1n) return null;
 	const canonical = await realpath(abs);
 	if (!before.isFile() || relative(root, canonical).split(sep).join("/") !== path) throw notFound();
 	const handle = await open(canonical, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
 	try {
 		const opened = await handle.stat({bigint: true});
-		if (!opened.isFile() || !unchanged(before, opened) || await realpath(abs) !== canonical) throw notFound();
+		if (!opened.isFile() || opened.nlink > 1n || !unchanged(before, opened) || await realpath(abs) !== canonical) throw notFound();
 		const body = allowed ? await handle.readFile() : null;
-		if (!unchanged(opened, await handle.stat({bigint: true}))) throw incomplete();
+		const after = await handle.stat({bigint: true});
+		if (after.nlink > 1n || !unchanged(opened, after)) throw incomplete();
 		return {body, mtimeMs: opened.mtimeMs};
 	} finally {
 		await handle.close();
@@ -80,8 +82,9 @@ export function createFileCorpusSectionPort(options: FileCorpusSectionOptions): 
 					const path = prefix + entry.name;
 					if (entry.isDirectory() && sectionMayContainDocs(scope, path)) await walk(join(dir, entry.name), `${path}/`);
 					if (!entry.isFile() || !/\.md$/iu.test(path) || !sectionAllowsFile(scope, path)) continue;
-					const {body, mtimeMs} = await readScopedFile(root, path, typeof safeMarkdownPath(path) === "string");
-					if (body === null) continue;
+					const file = await readScopedFile(root, path, typeof safeMarkdownPath(path) === "string");
+					if (!file?.body) continue;
+					const {body, mtimeMs} = file;
 					const {text, count} = redactPinnedSecrets(body.toString("utf8"));
 					metadata.set(path, {redactions: count, ...(count === 0 && {sha256: createHash("sha256").update(body).digest("hex")})});
 					docs.push({path, basename: entry.name, h1: extractH1(text), suffix: detectDocSuffix(path), jiraKeys: [], mtimeMs: Number(mtimeMs)});
