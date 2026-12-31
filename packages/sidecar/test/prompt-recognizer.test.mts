@@ -247,6 +247,14 @@ void test("a Gemini footer can declare a task with no visible task rows", () => 
   assert.equal(recognizeEmptyPrompt(declared, "gemini"), true);
 });
 
+void test("a clipped Gemini task declaration still counts as a task strip", () => {
+  const empty = readPromptFixture("agy-1.5.27-empty-plain.txt").trimEnd();
+  assert.equal(answer.geminiTaskStripShowing(empty), false);
+  for (const suffix of [" · 1 ta", " · 1 ta..."]) {
+    assert.equal(answer.geminiTaskStripShowing(empty + suffix), true, suffix);
+  }
+});
+
 void test("a queued Gemini row under an idle footer rules out an empty prompt", () => {
   const empty = readPromptFixture("agy-1.5.27-empty-plain.txt");
   const queued = empty.replace(/^(─+)$/mu, "▸ queued message\n$1");

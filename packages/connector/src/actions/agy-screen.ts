@@ -46,7 +46,7 @@ export const AGENT_MENU_MARKERS = [
 export const QUEUED_MESSAGES_TEXT = "Press up to edit queued messages";
 export const GEMINI_TURN_FOOTER = new RegExp("^(?:esc to cancel|" + QUEUED_MESSAGES_TEXT + ")\\s{2,}\\S", "u");
 const MAX_GEMINI_TASK_ROWS = 8;
-const GEMINI_TASK_ROW = /^● \[\d{2}:\d{2}:\d{2}\] (?=\S)/u;
+const GEMINI_TASK_ROW = /^● \[(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d\] (?=\S)/u;
 const QUEUED_ROW = /^▸\s/u;
 function geminiActivity(rows: readonly string[], upperRuleIndex: number) {
   let hasQueuedRow = false;
@@ -114,9 +114,9 @@ function parseTaskStrip(taskRows: readonly string[], footerText: string, footer:
   const rows = footerClipped || invalid ? [] : taskRows.map(parseTaskRow);
   let status: AgyTaskStrip["status"] = rows.length > 0 ? "passive" : "none";
   if (invalid) status = "invalid";
-  else if (footerClipped || ((hasStripRule || count !== null) && !validTaskFooter) || rows.some(row => row.kind === "unclear")) status = "unclear";
+  else if (footerClipped || ((hasStripRule || count !== null) && !validTaskFooter)) status = "unclear";
   else if (rows.some(row => row.kind === "running")) status = "running";
-  else if ((declaredCount ?? 0) !== rows.length) status = "unclear";
+  else if (rows.some(row => row.kind === "unclear") || (declaredCount ?? 0) !== rows.length) status = "unclear";
   return { rows, declaredCount, footerClipped, hasStripRule, status };
 }
 

@@ -1557,7 +1557,8 @@ function geminiFrame(screen: string | AgyScreen) {
 
 export function geminiTaskStripShowing(screen: string | AgyScreen): boolean {
   const strip = geminiFrame(screen)?.taskStrip;
-  return strip !== undefined && (strip.hasStripRule || strip.rows.length > 0 || (strip.declaredCount ?? 0) > 0);
+  return strip !== undefined && (strip.footerClipped || strip.status !== "none"
+    || strip.hasStripRule || strip.rows.length > 0 || (strip.declaredCount ?? 0) > 0);
 }
 
 function geminiTurnEvidence(frame: NonNullable<ReturnType<typeof geminiFrame>>): boolean {

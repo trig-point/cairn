@@ -263,6 +263,7 @@ async function emptyBox({ deps, request, target, progress }: Run): Promise<boole
   if (screen.kind !== "read") return stopped("screen-unread", screen.reason);
   // A working agy shows its empty box over another footer.
   const gemini = request.kind === "gemini" ? parseAgyScreen(screen.text) : undefined;
+  if (progress.sent && gemini !== undefined && geminiTaskStripShowing(gemini)) return false;
   return recognizeEmptyPrompt(screen.text, request.kind, gemini)
     || (!progress.sent && ((gemini !== undefined && recognizeGeminiWorkingEmptyPrompt(gemini))
       || (request.kind === "muse" && recognizeMuseWorkingEmptyPrompt(screen.text))));
