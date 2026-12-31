@@ -34,7 +34,7 @@ import {
   type PageClassChanges,
 } from "@cairn/contract/tracked-work-page";
 import { findOrchestrator, ROSTER_NOT_CURRENT, type FleetReading } from "./tracked-work-owners.ts";
-import { checkKeel, currentKeelReads, currentKeelSnapshot, hasPlan, isPlanMissing, keelObservation, keelSnapshot, planReads, type KeelCheckInput } from "./tracked-work-keel-notes.ts";
+import { checkKeel, currentKeelReads, currentKeelSnapshot, hasPlan, isPlanMissing, keelObservation, keelSnapshot, membersOutsidePlan, planReads, type KeelCheckInput } from "./tracked-work-keel-notes.ts";
 import { confirmedMembers, deriveAttention, type AssignmentClaim, type Attention } from "./tracked-work-attention.ts";
 import { deriveTrackedWork, isCurrentRead, isOpen, keelLinkUnreadable, keelSourceOf, issueKeyOf, isClosedByArchive, newestConfirmed, refKey, type IssueKey, type ItemEvidence } from "./tracked-work-state.ts";
 import { linearUuid, requestKey } from "./tracked-work-keys.ts";
@@ -1120,10 +1120,7 @@ function keelView(snapshot: ResolvedPlan | null, present: readonly PresentMember
 
 /** Open members whose identifier no keel task names as a ticket, in membership order: the board's "outside the keel" set. */
 function membersOutsideKeel(tasks: readonly ResolvedTask[], present: readonly PresentMember[], namedElsewhere?: () => ReadonlySet<IssueKey> | undefined): PresentMember[] {
-  const mapped = new Set(tasks.flatMap(({ issue }) => issue === null ? [] : [refKey(issue)]));
-  const candidates = present.filter((member) => !mapped.has(refKey(member.issueRef)) && isOpen(member.category));
-  const elsewhere = candidates.length === 0 ? undefined : namedElsewhere?.();
-  return elsewhere === undefined ? candidates : candidates.filter(({ issueRef }) => !elsewhere.has(issueKeyOf(issueRef)));
+  return membersOutsidePlan(tasks, present, namedElsewhere?.());
 }
 
 export type OutsideKeelMember = Readonly<{ issueRef: ExternalRef; key: string; title: string; category: PresentMember["category"] }>;
