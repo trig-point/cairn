@@ -116,7 +116,7 @@ async function stepIsCurrent(request: GatewayStepRequest, nodeId: string, enviro
     && shown !== undefined && yes.digest === movePlanDigest(view.plan) && yes.digest === movePlanDigest(shown.plan);
 }
 
-async function gatewayStepTurn(asked: MoveQuestion, nodeId: string, environment: ConfigEnvironment): Promise<MoveRecordTurn | undefined> {
+async function gatewayStepTurn(asked: MoveQuestion, nodeId: string, environment: ConfigEnvironment, answering: Set<number>): Promise<MoveRecordTurn | undefined> {
   const { question, stepCall } = asked;
   if (stepCall === undefined || asked.save !== null || asked.makeKey || !await stepIsCurrent(stepCall.request, nodeId, environment)) return undefined;
   if ((await readMoveAnswer(environment))?.question === question) return nothingAsked;
@@ -124,15 +124,24 @@ async function gatewayStepTurn(asked: MoveQuestion, nodeId: string, environment:
     const answer = moveAnswerMessageSchema.parse(JSON.parse(wire));
     if (answer.question !== question || (answer.stepResult === undefined && answer.failed === undefined)
       || (answer.stepResult?.status === "ready" && stepCall.action !== "dispatch")) throw new Error("Invalid gateway step answer.");
-    if (!await stepIsCurrent(stepCall.request, nodeId, environment) || !isDeepStrictEqual(await readMoveQuestion(environment), asked)
-      || !stillAdmitted()) throw new Error("The gateway step turn is no longer current.");
-    await saveMoveAnswer({ ...answer, machine: nodeId }, environment);
-    if (answer.stepResult?.status === "ready" && stillAdmitted()) return { attempt: stepCall.request.attempt };
-    return undefined;
+    if (answering.has(question)) throw new Error("The gateway step turn is already being answered.");
+    answering.add(question);
+    try {
+      if (!await stepIsCurrent(stepCall.request, nodeId, environment) || (await readMoveAnswer(environment))?.question === question
+        || !isDeepStrictEqual(await readMoveQuestion(environment), asked) || !stillAdmitted()) {
+        throw new Error("The gateway step turn is no longer current.");
+      }
+      await saveMoveAnswer({ ...answer, machine: nodeId }, environment);
+      if (answer.stepResult?.status === "ready" && isDeepStrictEqual(await readMoveQuestion(environment), asked) && stillAdmitted()) {
+        return { attempt: stepCall.request.attempt };
+      }
+      return undefined;
+    } finally { answering.delete(question); }
   } };
 }
 
 export function createMoveRecordRoute(environment: ConfigEnvironment, localNodeId?: string): MoveRecordRoute {
+  const answering = new Set<number>();
   const ownsMove = async (nodeId: string) => {
     const entries = await readRecordEntries(environment);
     const host = entries.findLast(({ role }) => role === "host");
@@ -182,7 +191,7 @@ export function createMoveRecordRoute(environment: ConfigEnvironment, localNodeI
     const reading = await readProgramRun(ROLE_MOVE_RUN, environment);
     if (reading.kind === "unreadable") throw new Error(`Can't read ${reading.path}: ${reading.cause}`);
     const asked = await readMoveQuestion(environment);
-    if (asked?.machine === nodeId && asked.stepCall !== undefined) return gatewayStepTurn(asked, nodeId, environment);
+    if (asked?.machine === nodeId && asked.stepCall !== undefined) return gatewayStepTurn(asked, nodeId, environment, answering);
     const backed = reading.kind === "run" && reading.run.end === "went-back" && asked?.save?.role === "host"
       && reading.run.id === `host-${String(asked.save.number)}` && asked.save.entries.some(entry =>
         entry.role === "host" && entry.number === asked.save?.number && entry.at === reading.run.recordAt

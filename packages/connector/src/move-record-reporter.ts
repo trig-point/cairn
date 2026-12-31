@@ -89,31 +89,43 @@ function gatewayStepParticipant(environment: ConfigEnvironment, nodeId: string, 
   }
   return {
     async answer({ question, stepCall }: Question): Promise<Answer> {
-      const entries = await readRecordEntries(environment);
-      const denied = (message: string): Answer => ({ question, entries: [...entries], stepResult: { status: "failed", reason: message } });
-      if (stepCall === undefined || run === undefined) return denied("Gateway move steps are unavailable here.");
-      const { request, action } = stepCall;
-      if (!permitsGatewayStep(request, nodeId, entries)) return denied("The local move phase or participant differs.");
-      if (job?.request.runStartedAt === request.runStartedAt && job.request.number === request.number
-        && job.request.recordAt === request.recordAt && job.request.attempt >= request.attempt) {
-        if (!isDeepStrictEqual(job.request, request)) return denied("This gateway step attempt was superseded.");
-        return { question, entries: [...entries], stepResult: job.result };
+      try {
+        const entries = await readRecordEntries(environment);
+        const denied = (message: string): Answer => ({ question, entries: [...entries], stepResult: { status: "failed", reason: message } });
+        if (stepCall === undefined || run === undefined) return denied("Gateway move steps are unavailable here.");
+        const { request, action } = stepCall;
+        if (!permitsGatewayStep(request, nodeId, entries)) return denied("The local move phase or participant differs.");
+        if (job?.request.runStartedAt === request.runStartedAt && job.request.number === request.number
+          && job.request.recordAt === request.recordAt && job.request.attempt >= request.attempt) {
+          if (!isDeepStrictEqual(job.request, request)) return denied("This gateway step attempt was superseded.");
+          return { question, entries: [...entries], stepResult: job.result };
+        }
+        if (action === "poll") return denied("This gateway step attempt is unknown.");
+        if (job?.result.status === "running") return denied("Another gateway step is still running.");
+        return { question, entries: [...entries], stepResult: { status: "ready" } };
+      } catch (error) {
+        return { question, failed: reason(error) };
       }
-      if (action === "poll") return denied("This gateway step attempt is unknown.");
-      if (job?.result.status === "running") return denied("Another gateway step is still running.");
-      return { question, entries: [...entries], stepResult: { status: "ready" } };
     },
     async start(request: GatewayStepRequest): Promise<void> {
       if (run === undefined || !await permitted(request) || job?.result.status === "running") return;
       const current = { request, result: { status: "running" } as GatewayStepResult };
       job = current;
       const signal = AbortSignal.any([lifetime, AbortSignal.timeout(GATEWAY_STEP_LIMIT_MILLISECONDS)]);
-      void Promise.resolve().then(() => run(request, signal)).then(() => {
-        current.result = signal.aborted ? { status: "failed", reason: "The gateway step was stopped." } : { status: "done" };
-      }, (error: unknown) => {
-        const failure = new Error("The participant could not finish the gateway step.", { cause: error });
-        current.result = { status: "failed", reason: failure.message };
-      });
+      const settle = (result: GatewayStepResult) => {
+        if (current.result.status === "running") current.result = result;
+        signal.removeEventListener("abort", stopped);
+      };
+      const stopped = () => settle({ status: "failed", reason: "The gateway step was stopped." });
+      signal.addEventListener("abort", stopped, { once: true });
+      if (signal.aborted) { stopped(); return; }
+      void Promise.resolve().then(() => {
+        signal.throwIfAborted();
+        return run(request, signal);
+      }).then(
+        () => settle({ status: "done" }),
+        (error: unknown) => settle({ status: "failed", reason: reason(error) }),
+      );
     },
   };
 }

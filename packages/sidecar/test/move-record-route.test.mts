@@ -1,13 +1,14 @@
 import assert from "node:assert/strict";
 import "../../../test-support/isolated-home.mts";
 import "../../../test-support/require-isolated-home.mts";
+import { writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, realpath, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
 import type { RetryClock } from "@cairn/contract/connect-retry";
 import { CONNECTOR_PROTOCOL_VERSION, machineSubprotocols, parseSidecarFrame, serializeFrame } from "@cairn/contract/fleet";
-import { MOVE_RECORD_PATH, readHostMove, readMoveAnswer, removeHostMove, removeMoveQuestion, saveMoveQuestion, writeHostMove, type GatewayStepCall, type GatewayStepRequest } from "@cairn/contract/host-move";
+import { MOVE_QUESTION_FILE_NAME, MOVE_RECORD_PATH, movePlanDigest, readHostMove, readMoveAnswer, removeHostMove, removeMoveQuestion, saveMoveQuestion, saveMoveView, saveMoveYes, writeHostMove, type GatewayStepCall, type GatewayStepRequest } from "@cairn/contract/host-move";
 import { readRecordEntries, resolveHostRecordPaths, saveRecordCopy, type HostRecordEntry } from "@cairn/contract/host-record";
 import { MOVE_PROGRAM_REPORT_PARAMETER, openProgramRun, PROGRAM_RUN_SEEN_EVERY_MILLISECONDS, PROGRAM_RUN_SILENT_AFTER_MILLISECONDS,
   readProgramRun, readUpdatesHeldSync, removeProgramRun, resolveProgramRunPath, saveProgramRun } from "@cairn/contract/program-run";
@@ -452,6 +453,11 @@ void test("gateway steps require a current authenticated grant and outlive their
   const stop = new AbortController();
   context.after(() => stop.abort());
   const finish = Promise.withResolvers<void>();
+  const hung = Promise.withResolvers<void>();
+  const deadline = new AbortController();
+  const timeout = AbortSignal.timeout.bind(AbortSignal);
+  context.mock.method(AbortSignal, "timeout", (milliseconds: number) =>
+    milliseconds === 30 * 60_000 ? deadline.signal : timeout(milliseconds));
   const started: GatewayStepRequest[] = [];
   let cut = false;
   const waiters = new Map<string, () => void>();
@@ -500,12 +506,39 @@ void test("gateway steps require a current authenticated grant and outlive their
     const current = await route("old");
     assert.equal(current?.message.question, 31);
     await assert.rejects(current.take(JSON.stringify({ question: 31, ...ready }), () => false), /no longer current/u);
+    const duplicate = await route("old");
+    assert.equal(duplicate?.message.question, 31);
+    const answers = await Promise.allSettled([current, duplicate].map(turn => turn.take(JSON.stringify({ question: 31, ...ready }))));
+    assert.equal(answers.filter(answer => answer.status === "fulfilled").length, 1);
+    assert.equal(answers.filter(answer => answer.status === "rejected").length, 1);
+    const nextQuestion = { question: 37, machine: "old", save: null, stepCall: dispatch };
+    await saveMoveQuestion(nextQuestion, environment);
+    const superseded = await route("old");
+    assert.equal(superseded?.message.question, 37);
+    const questionPath = join(dirname(resolveHostRecordPaths(environment).recordPath), MOVE_QUESTION_FILE_NAME);
+    assert.equal(await superseded.take(JSON.stringify({ question: 37, ...ready }), () => {
+      writeFileSync(questionPath, JSON.stringify({ version: 1, ...nextQuestion, question: 38 }));
+      return true;
+    }), undefined);
     for (const bad of [{ ...request, phase: "started" }, { ...request, receiverKey: "b".repeat(64) }, { ...request, recordAt: journal.run.startedAt }] as const) {
       await saveMoveQuestion({ question: 32, machine: "old", save: null, stepCall: { ...dispatch, request: bad } }, environment);
       assert.equal(await route("old"), undefined);
     }
     await saveMoveQuestion({ question: 33, machine: "new", save: null, stepCall: dispatch }, environment);
     assert.equal(await route("new"), undefined);
+
+    await record([{ ...entry, number: entry.number - 1, outcome: "done", receiverKey: undefined }]);
+    const at = journal.run.startedAt;
+    const plan = { ...PLAN, madeAt: at };
+    const preOpen = { ...request, step: "prepare-source", phase: "pre-open", recordAt: at } as const;
+    await writeHostMove({ plan, seenAt: at }, environment);
+    await saveMoveQuestion({ question: 36, machine: "old", save: null, stepCall: { ...dispatch, request: preOpen } }, environment);
+    assert.equal(await route("old"), undefined);
+    await saveMoveYes({ at, by: entry.by, how: "button", digest: movePlanDigest(plan) }, environment);
+    await saveMoveView({ plan, at, runId: journal.run.id, accepted: true }, environment);
+    assert.equal((await route("old"))?.message.question, 36);
+    await record([entry]);
+    assert.equal(await route("old"), undefined);
 
     await removeMoveQuestion(environment);
     for (const machine of ["old", "new"]) {
@@ -516,7 +549,13 @@ void test("gateway steps require a current authenticated grant and outlive their
           if (signal.aborted) resume();
           else { waiters.set(machine, resume); signal.addEventListener("abort", resume, { once: true }); }
         }) },
-        runGatewayStep: (step, signal) => { assert.equal(signal.aborted, false); started.push(step); return finish.promise; },
+        runGatewayStep: (step, signal) => {
+          assert.equal(signal.aborted, false);
+          started.push(step);
+          if (step.attempt === 2) throw new Error("Image metadata was missing.");
+          if (step.attempt === 3) return hung.promise;
+          return finish.promise;
+        },
       });
       void follower.asked();
     }
@@ -546,7 +585,15 @@ void test("gateway steps require a current authenticated grant and outlive their
     const later = { ...request, attempt: 2 };
     assert.equal((await ask("old", { ...dispatch, request: later })).status, "ready");
     assert.equal((await ask("old", dispatch)).status, "failed");
-    assert.deepEqual(started, [request, unpack, later]);
+    assert.deepEqual(await ask("old", { action: "poll", request: later }), { status: "failed", reason: "Image metadata was missing." });
+    const stuck = { ...request, attempt: 3 };
+    assert.equal((await ask("old", { ...dispatch, request: stuck })).status, "ready");
+    deadline.abort();
+    const poll = { action: "poll", request: stuck } as const;
+    assert.deepEqual(await ask("old", poll), { status: "failed", reason: "The gateway step was stopped." });
+    hung.resolve();
+    assert.deepEqual(await ask("old", poll), { status: "failed", reason: "The gateway step was stopped." });
+    assert.deepEqual(started, [request, unpack, later, stuck]);
     stop.abort();
   });
 });
