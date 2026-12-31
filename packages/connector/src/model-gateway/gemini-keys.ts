@@ -64,6 +64,25 @@ export function installedGeminiManagement(docker: DockerRunner, recordPath: stri
   };
 }
 
+export function installedMuseReader(recordPath: string | (() => string), endpoint: string | undefined) {
+  return async (signal: AbortSignal) => {
+    const install = await checkedInstall(recordPath, MODEL_GATEWAY_CONTAINER_NAMES.gemini, signal);
+    if (!install?.selected) return undefined;
+    const { openCliproxyMuseUsage, openMuseDocker } = await import("@cairn/host-service/cliproxy-muse-usage");
+    const docker = await openMuseDocker(signal, endpoint);
+    if (docker === undefined) return "helper-unavailable" as const;
+    let retain = false;
+    try {
+      const reader = await openCliproxyMuseUsage(docker.run, install.gateway, signal);
+      if (typeof reader === "string") return reader;
+      retain = true;
+      return { ...reader, close: docker.close };
+    } finally {
+      if (!retain) await docker.close();
+    }
+  };
+}
+
 function adapterFor(docker: DockerRunner, remaining: () => number): CliproxyDocker {
   const run = (args: readonly string[], input: string | undefined, signal: AbortSignal | undefined) => {
     signal?.throwIfAborted();

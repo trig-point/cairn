@@ -38,7 +38,7 @@ function utcKey(value: string): string | undefined {
 }
 
 /** A mark ends only when this run is newer, or a different container started at the same instant. */
-function runEnded(mark: Mark, instance: CliproxyInstance): boolean {
+export function runEnded(mark: CliproxyInstance, instance: CliproxyInstance): boolean {
   const markTime = utcKey(mark.startedAt);
   const ourTime = utcKey(instance.startedAt);
   if (markTime === undefined || ourTime === undefined) return false;

@@ -21,7 +21,7 @@ import { BalancerKeyAdmin, type BalancerKeyAdminOptions } from "./balancer-keys.
 import { GatewayClientPorts, type ClientPortsOptions } from "./client-ports.ts";
 import { readPrivateClientKey } from "./client-key.ts";
 import { systemDockerRunner } from "./docker-exec.ts";
-import { installedGeminiKeys, installedGeminiManagement } from "./gemini-keys.ts";
+import { installedGeminiKeys, installedGeminiManagement, installedMuseReader } from "./gemini-keys.ts";
 import { createGatewayEndpoints, type GatewayEndpointsPort } from "../uplink/gateway-endpoints.ts";
 import { createGatewayPaidKeys, createGatewayProviderKeys, type BalancerKeys } from "../uplink/gateway-provider-keys.ts";
 import { createGoogleAccounts, type GoogleAccountsPort } from "../uplink/google-accounts.ts";
@@ -149,7 +149,11 @@ export class ModelGateway {
     if (config.mode === "gateway" && config.gemini !== undefined) {
       this.endpoints = createGatewayEndpoints({ open: installedGeminiManagement(docker, recordPath), onDiagnostic: options.onDiagnostic });
       const keyStore = { open: installedGeminiManagement(docker, recordPath), onDiagnostic: options.onDiagnostic };
-      this.googleAccounts = createGoogleAccounts({ ...keyStore, limits: { path: join(options.stateRoot, "google-limits.json") } });
+      let museUsage: Promise<NonNullable<GoogleAccountsPort["museUsage"]>> | undefined;
+      this.googleAccounts = createGoogleAccounts({ ...keyStore, limits: { path: join(options.stateRoot, "google-limits.json") },
+        museUsage: async signal => (await (museUsage ??= import("../uplink/muse-limits.ts").then(({ createMuseLimits }) =>
+          createMuseLimits(join(options.stateRoot, "muse-limits.json"), installedMuseReader(recordPath, config.dockerHost), options.onDiagnostic))))(signal),
+      });
       this.providerKeys = { gemini: createGatewayProviderKeys(keyStore), codex: createGatewayPaidKeys(keyStore) };
     }
     this.keys = machineGatewayKeys({

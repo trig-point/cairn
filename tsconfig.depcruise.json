@@ -65,6 +65,7 @@
       "@cairn/host-service/cliproxy-management": ["packages/host-service/src/cliproxy-management.ts"],
       "@cairn/host-service/cliproxy-gemini-usage": ["packages/host-service/src/cliproxy-gemini-usage.ts"],
       "@cairn/host-service/cliproxy-google": ["packages/host-service/src/cliproxy-google.ts"],
+      "@cairn/host-service/cliproxy-muse-usage": ["packages/host-service/src/cliproxy-muse-usage.ts"],
       "@cairn/host-service/cliproxy-google-quota": ["packages/host-service/src/cliproxy-google-quota.ts"],
       "@cairn/host-service/cliproxy-gemini-pool": ["packages/host-service/src/cliproxy-gemini-pool.ts"],
       "@cairn/host-service/gemini-key-errors": ["packages/host-service/src/gemini-key-errors.ts"],
