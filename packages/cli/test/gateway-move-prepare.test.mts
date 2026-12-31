@@ -10,7 +10,7 @@ import { PassThrough, Readable } from "node:stream";
 import { buffer } from "node:stream/consumers";
 import { inspect } from "node:util";
 import { test, finishTests } from "./support/shared-test-powershell.mts";
-import { preOpenImageItem } from "@cairn/contract/host-move";
+import { gatewaySourceProbe, preOpenImageItem } from "@cairn/contract/host-move";
 import type { MovePlan } from "@cairn/contract/host-move-view";
 import { MODEL_GATEWAY_IMAGES } from "@cairn/contract/fleet";
 import { resolveInstallLockPath } from "@cairn/contract/install-config";
@@ -19,6 +19,7 @@ import { CLIPROXY_CURL_IMAGE } from "@cairn/host-service/cliproxy-management";
 import { CLIPROXY_MUSE_IMAGE } from "@cairn/host-service/cliproxy-muse-usage";
 import { checkNewMachine, summarizeGatewayMove, type CheckNewMachineInputs, type GatewayMoveClock } from "../src/gateway-move-check.ts";
 import { exportImage, planCustomCodexImage, prepareImages, stagePreOpenCodexImage } from "../src/gateway-move-images.ts";
+import { sourcePrepareFacts } from "../src/gateway-move-prepare.ts";
 import { GATEWAY_CHECK_HELPERS } from "../src/gateway-move-check-helpers.ts";
 import { runRoleMoveCommand } from "../src/role-move-command.ts";
 import { planContainers } from "../src/gateway-move-plan.ts";
@@ -110,6 +111,17 @@ void test("the old machine is read with environment values that only their own m
   const [container] = source.containers;
   assert.deepEqual(container!.environment.entries(), [["OWNER_KEY", SECRET]]);
   assert.doesNotMatch(JSON.stringify(source) + inspect(source, { depth: 9 }), new RegExp(SECRET, "u"));
+  const facts = sourcePrepareFacts(source);
+  assert.equal("step" in facts && facts.step, "prepare-source");
+  assert.doesNotMatch(JSON.stringify(facts), new RegExp(`${SECRET}|OWNER_KEY|--headless|Entrypoint`, "u"));
+  if ("step" in facts && facts.step === "prepare-source") {
+    assert.deepEqual(gatewaySourceProbe(facts), { engineId: "old-engine", containers: [{ kind: "claude",
+      name: "teamclaude", volume: "teamclaude-data", id: ID, imageBytes: 1000, volumeBytes: 4096, ports: [{ hostPort: 3456 }] }] });
+  }
+  assert.deepEqual(sourcePrepareFacts({ ...source, engineId: "" }), { refused: "Invalid gateway prepare fact: engineId." });
+  const brokenRead = await read(`{"Config":{"Env":["OWNER_KEY=${SECRET}"]
+`);
+  assert.doesNotMatch(JSON.stringify(brokenRead.refusals), new RegExp(SECRET, "u"));
   const summary = summarizeGatewayMove(source, { refusals: [], leftovers: [], requiredBytes: 0 });
   assert.deepEqual(summary.containers, [{ name: "teamclaude", kind: "claude", imageBytes: 1000, volumeBytes: 4096, sendsImage: false, environmentNames: ["OWNER_KEY"], createdByCairn: false }]);
 });
@@ -196,6 +208,7 @@ void test("the new machine is checked", async (t) => {
     assert.deepEqual([codes(result), result.leftovers], [[], [{ kind: "container", name: "codex-lb" }, { kind: "volume", name: "codex-lb-data" }]]);
   });
   const refused: readonly (readonly [string, Parameters<typeof check>[0]])[] = [
+    ["source-engine-missing", { inputs: { source: { ...source(2455), engineId: "" } } }],
     ["same-engine", { answers: [[/^info/u, { stdout: "old-engine" }]] }],
     ["docker-unreachable", { answers: [[/^info/u, { exitCode: 1 }]] }],
     ["container-taken", { answers: [[/^container ls/u, { stdout: "running" }], [/^container inspect/u, { stdout: `${ID}|${ID}|created|no` }]] }],

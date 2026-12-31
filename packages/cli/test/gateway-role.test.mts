@@ -11,6 +11,7 @@ import { MODEL_GATEWAY_IMAGES } from "@cairn/contract/fleet";
 import { resolveHostInstallPaths, resolveSetupAnswersPath } from "@cairn/contract/install-config";
 import { ABSENT_DOCKER } from "./support/fake-docker.mts";
 import { fakeContainerId, fakeDocker } from "./support/uninstall-fixture.mts";
+import { prepareGatewayMachine } from "../src/gateway-move-prepare.ts";
 import { gatewayClientPorts } from "../src/fleet-model-gateway.ts";
 import type { InstallRecord } from "../src/install-shared-types.ts";
 import { recordedGateway, removeGateway } from "../src/uninstall-gateway.ts";
@@ -146,6 +147,10 @@ void test("the gateway goes there and back, the old place keeps its volume names
   await writeFile(fixture.paths.recordPath, JSON.stringify(restored));
   assert.deepEqual(await planGatewayRoleChange(back(fixture)), {
     status: "refused", reason: "Finish the pending gateway takeover before moving gateways." });
+  const request = { ...back(fixture).move, step: "prepare-source", phase: "pre-open", attempt: 1,
+    old: NODE, destination: "gateway-node", runStartedAt: back(fixture).move.recordAt } as const;
+  assert.deepEqual(await prepareGatewayMachine(request, environment, "darwin", new AbortController().signal, ABSENT_DOCKER),
+    { refused: "Finish the pending gateway takeover before moving gateways." });
   restored.keptGatewayRestore = { ...restored.keptGatewayRestore, phase: "swept" };
   await writeFile(fixture.paths.recordPath, JSON.stringify(restored));
   const plan = await planned(back(fixture));

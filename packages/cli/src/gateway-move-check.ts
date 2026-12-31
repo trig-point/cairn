@@ -36,8 +36,11 @@ export type GatewayMoveCheck = Readonly<{
   driveFreeBytes?: number;
 }>;
 
+type ProbeContainer = Pick<GatewayMoveContainer, "kind" | "id" | "imageBytes" | "volumeBytes"> &
+  { ports: readonly { hostPort: number }[]; plan: Pick<GatewayMoveContainer["plan"], "name" | "volume"> };
+
 export type CheckNewMachineInputs = Readonly<{
-  source: GatewayMoveSource;
+  source: { engineId: string; containers: readonly ProbeContainer[] };
   environment: NodeJS.ProcessEnv;
   adapter: ModelGatewayDockerAdapter;
   portProblem: PortProblem;
@@ -74,6 +77,10 @@ async function checkInto(inputs: CheckNewMachineInputs, found: Found, helpers: C
     refusals.push(refusal("docker-unreachable", "Docker does not answer on the new machine."));
     return;
   }
+  if (source.engineId === "") {
+    refusals.push(refusal("source-engine-missing", "The old machine did not report its Docker engine ID."));
+    return;
+  }
   if (engine.stdout.trim() === source.engineId) {
     refusals.push(refusal("same-engine", "Both machines use the same Docker engine."));
     return;
@@ -92,7 +99,7 @@ async function checkInto(inputs: CheckNewMachineInputs, found: Found, helpers: C
 
 const gigabytes = (bytes: number) => `${(bytes / 1024 ** 3).toFixed(1)} GB`;
 
-async function checkNames({ adapter, signal }: CheckNewMachineInputs, container: GatewayMoveContainer,
+async function checkNames({ adapter, signal }: CheckNewMachineInputs, container: ProbeContainer,
   refusals: GatewayMoveRefusal[], leftovers: GatewayMoveLeftover[]): Promise<void> {
   const { name, volume } = container.plan;
   const listed = await dockerText(adapter, ["container", "ls", "--all", "--filter", `name=^/${name}$`, "--format", "{{.State}}"], `look for container ${name}`, signal);

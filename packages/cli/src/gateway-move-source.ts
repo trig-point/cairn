@@ -67,24 +67,26 @@ export async function readOldGateway(inputs: ReadOldGatewayInputs): Promise<Gate
   const refusals = recordRefusals(inputs.gateway);
   const containers: GatewayMoveContainer[] = [];
   let engineId = "";
+  let engineFreeBytes: number | undefined;
   try {
     await withGatewayCheckHelpers(inputs.environment, inputs.adapter, refusals, async helpers => {
       engineId = await dockerText(inputs.adapter, ["info", "--format", "{{.ID}}"], "read the engine's ID", inputs.signal);
-      await readGateways(inputs, containers, refusals, helpers);
+      if (engineId === "") throw new Error("Docker returned no engine ID.");
+      engineFreeBytes = await readGateways(inputs, containers, refusals, helpers);
     });
   } catch (error) {
     refusals.push(failedStep("Reading this gateway", error, inputs.signal));
   }
-  return { engineId, containers, refusals };
+  return { engineId, containers, refusals, ...(engineFreeBytes === undefined ? {} : { engineFreeBytes }) };
 }
 
-async function readGateways(inputs: ReadOldGatewayInputs, containers: GatewayMoveContainer[], refusals: GatewayMoveRefusal[], helpers: CheckHelpers): Promise<void> {
+async function readGateways(inputs: ReadOldGatewayInputs, containers: GatewayMoveContainer[], refusals: GatewayMoveRefusal[], helpers: CheckHelpers): Promise<number | undefined> {
   const { adapter, gateway, stateDirectory, override, signal } = inputs;
   const balancers = setUpBalancers(gateway, override, stateDirectory);
   const plan = buildPlan(stateDirectory, override, balancers);
   if (plan === undefined || balancers.length === 0) {
     refusals.push(refusal("nothing-set-up", "No gateway is set up here."));
-    return;
+    return undefined;
   }
   const logDriver = await dockerText(adapter, ["info", "--format", "{{.LoggingDriver}}"], "read the engine's log driver", signal);
   for (const kind of balancers) {
@@ -99,7 +101,9 @@ async function readGateways(inputs: ReadOldGatewayInputs, containers: GatewayMov
   if (first !== undefined) {
     const free = parseFreeBytes(await helperOutput(adapter, ["run", "--rm", "--network", "none", "--entrypoint", "df", first.imageId, "-Pk", "/"], "Docker could not read free disk space.", signal ?? new AbortController().signal, [], helpers));
     if (free < GATEWAY_MOVE_HEADROOM_BYTES) refusals.push(refusal("old-engine-disk", "Not enough free disk in this machine's Docker."));
+    return free;
   }
+  return undefined;
 }
 
 type Inspected = Readonly<{
@@ -123,10 +127,10 @@ async function readContainer(inputs: ReadOldGatewayInputs, plan: ContainerPlan, 
   const found = await adapter.run(["container", "inspect", "--format", "{{json .}}", name], "capture", signal);
   signal?.throwIfAborted();
   if (found.exitCode !== 0) return refusal("gateway-down", `${gatewayName(kind)} has no container ${name}.`);
-  const container = JSON.parse(found.stdout) as Inspected;
+  const container = dockerInspection<Inspected>(found.stdout, name);
   const { Running, Restarting, Paused, Health } = container.State;
   if (!Running || Restarting || Paused || Health?.Status === "unhealthy") return refusal("gateway-down", `${gatewayName(kind)} is not running well. Start it first.`);
-  const image = JSON.parse(await dockerText(adapter, ["image", "inspect", "--format", "{{json .}}", container.Image], `read ${name}'s image`, signal)) as InspectedImage;
+  const image = dockerInspection<InspectedImage>(await dockerText(adapter, ["image", "inspect", "--format", "{{json .}}", container.Image], `read ${name}'s image`, signal), `${name}'s image`);
   const reference = container.Config.Image;
   const pin = findGatewayPin(kind, reference);
   const named = kind === "codex" && inputs.codexGatewayImage === container.Image;
@@ -162,6 +166,11 @@ async function readContainer(inputs: ReadOldGatewayInputs, plan: ContainerPlan, 
     restartPolicy: container.HostConfig.RestartPolicy.Name,
     createdByCairn: resource?.kind === "container" && resource.created && resource.containerId === container.Id,
   };
+}
+
+function dockerInspection<Value>(text: string, name: string): Value {
+  try { return JSON.parse(text) as Value; }
+  catch (error) { throw new Error(`Docker returned a damaged inspection for ${name}.`, { cause: error }); }
 }
 
 const same = (left: unknown, right: unknown) => JSON.stringify(left ?? null) === JSON.stringify(right ?? null);

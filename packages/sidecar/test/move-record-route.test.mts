@@ -440,6 +440,42 @@ void test("the uplink serves a move only to its machines by their credential, an
   );
 });
 
+void test("before the yes only the saved gateway pair can prepare and return current facts", async context => {
+  const { environment, record } = await host(context);
+  await record([{ ...ENTRY, number: ENTRY.number - 1, machine: "old", outcome: "done" }]);
+  const journal = await readProgramRun("role-move", environment);
+  assert.equal(journal.kind, "run");
+  const at = journal.run.startedAt;
+  const request = { step: "prepare-source", phase: "pre-open", attempt: 1, number: ENTRY.number,
+    recordAt: at, runStartedAt: at, old: "old", destination: "new" } as const;
+  const route = createMoveRecordRoute(environment);
+  const ask = async (wanted: GatewayStepRequest, machine = "old") => {
+    await saveMoveQuestion({ question: 42, machine, save: null, stepCall: { action: "poll", request: wanted } }, environment);
+    return route(machine);
+  };
+  assert.equal(await ask(request), undefined);
+  const run = { ...journal.run, gatewayPair: { old: "old", destination: "new" } };
+  await saveProgramRun(run, environment);
+  for (const bad of [{ ...request, destination: "third" }, { ...request, number: request.number + 1 },
+    { ...request, step: "check" } as const]) assert.equal(await ask(bad), undefined);
+  assert.equal(await ask(request, "new"), undefined);
+  const sourceProbe = { engineId: "engine", containers: [{ kind: "codex" as const, name: "codex-lb", volume: "codex-lb-data",
+    id: "b".repeat(64), imageBytes: 1, volumeBytes: 1, ports: [{ hostPort: 2455 }] }] };
+  assert.ok(await ask({ ...request, step: "prepare-destination", sourceProbe }, "new"));
+  const turn = await ask(request);
+  assert.ok(turn);
+  const facts = { ...sourceProbe, step: request.step, engineFreeBytes: 100,
+    containers: sourceProbe.containers.map(container => ({ ...container, ports: [{ hostPort: 2455, containerPort: 2455 }],
+      architecture: "arm64", createdByCairn: false,
+      customImageId: `sha256:${"a".repeat(64)}` })) };
+  const reply = { question: 42, entries: [], stepResult: { status: "done" } };
+  await assert.rejects(turn.take(JSON.stringify({ ...reply, prepareFacts: { attempt: 2, facts } })), /attempt/u);
+  await turn.take(JSON.stringify({ ...reply, prepareFacts: { attempt: 1, facts } }));
+  assert.deepEqual((await readMoveAnswer(environment))?.prepareFacts, { attempt: 1, facts });
+  await saveRoleMoveDecision(run, "go-back", environment);
+  assert.equal(await ask(request), undefined);
+});
+
 void test("gateway steps require a current authenticated grant and outlive their record turns", async (context) => {
   const { environment, record } = await host(context);
   const entry = { ...ENTRY, receiverKey: "a".repeat(64) };
@@ -531,7 +567,7 @@ void test("gateway steps require a current authenticated grant and outlive their
     await record([{ ...entry, number: entry.number - 1, outcome: "done", receiverKey: undefined }]);
     const at = journal.run.startedAt;
     const plan = { ...PLAN, madeAt: at };
-    const preOpen = { ...request, step: "prepare-source", phase: "pre-open", recordAt: at } as const;
+    const preOpen = { ...request, step: "check", phase: "pre-open", recordAt: at } as const;
     await writeHostMove({ plan, seenAt: at }, environment);
     await saveMoveQuestion({ question: 36, machine: "old", save: null, stepCall: { ...dispatch, request: preOpen } }, environment);
     assert.equal(await route("old"), undefined);

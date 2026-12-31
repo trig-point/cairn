@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
 import { dirname, join } from "node:path";
 import { z } from "zod";
-import type { ConfigEnvironment } from "./config.ts";
+import { MODEL_BALANCER_IDS, type ConfigEnvironment } from "./config.ts";
+import { MODEL_GATEWAY_VOLUME_NAMES } from "./fleet/gateway-keys.ts";
 import { writeConfigFileAtomically, type ConfigWriteOperations } from "./config-writer.ts";
 import { machineRoleSchema, recordNumberSchema } from "./fleet/role-number.ts";
 import { customCodexImageIdSchema, movePlanSchema, type MovePlan } from "./host-move-view.ts";
@@ -99,11 +100,45 @@ export const MOVE_SEAL_VERSION = "cairn-move-seal-v1";
 const gatewayStepNames = ["prepare-source", "prepare-destination", "hold-source", "release-source", "remove-source",
   "pack", "unpack", "write-role-files", "restart", "start", "check"] as const;
 const gatewayStepPhaseSchema = z.enum(["pre-open", "open", "started", "done", "went-back"]);
-const gatewayStepRequestSchema = z.strictObject({
+const prepareName = z.string().max(128).regex(/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/u);
+const bytes = z.int().nonnegative();
+const port = z.int().min(1).max(65_535);
+const gatewayProbeShape = {
+  kind: z.enum(MODEL_BALANCER_IDS), name: prepareName, volume: prepareName, id: digestSchema,
+  imageBytes: bytes, volumeBytes: bytes, ports: z.array(z.strictObject({ hostPort: port, containerPort: port })).max(16),
+};
+const plannedVolume = ({ kind, volume }: { kind: keyof typeof MODEL_GATEWAY_VOLUME_NAMES; volume: string }) =>
+  volume === MODEL_GATEWAY_VOLUME_NAMES[kind];
+const engineId = z.string().min(1).max(128).regex(/^[!-~]+$/u);
+const sourceProbeContainerSchema = z.strictObject({ ...gatewayProbeShape,
+  ports: z.array(z.strictObject({ hostPort: port })).max(16),
+}).refine(plannedVolume);
+const sourceProbeSchema = z.strictObject({ engineId, containers: z.array(sourceProbeContainerSchema).min(1).max(MODEL_BALANCER_IDS.length) });
+export const gatewayPrepareFactsSchema = z.discriminatedUnion("step", [
+  z.strictObject({ step: z.literal("prepare-source"), engineId, engineFreeBytes: bytes, containers: z.array(z.strictObject({
+    ...gatewayProbeShape, digest: z.string().max(255).regex(/^[-a-zA-Z0-9./_:]+@sha256:[a-f0-9]{64}$/u).optional(),
+    customImageId: customCodexImageIdSchema.optional(), architecture: prepareName, createdByCairn: z.boolean(),
+  }).refine(plannedVolume).refine(value => value.customImageId === undefined ? value.digest !== undefined : value.kind === "codex" && value.digest === undefined)).min(1).max(MODEL_BALANCER_IDS.length) }),
+  z.strictObject({ step: z.literal("prepare-destination"), engineFreeBytes: bytes, driveFreeBytes: bytes.optional(),
+    leftovers: z.array(z.strictObject({ kind: z.enum(["container", "volume"]), name: prepareName })).max(2 * MODEL_BALANCER_IDS.length) }),
+]);
+export const gatewayPrepareReplySchema = z.union([gatewayPrepareFactsSchema, z.strictObject({ refused: z.string().min(1).max(1_000) })]);
+export type GatewayPrepareFacts = z.infer<typeof gatewayPrepareFactsSchema>;
+export type GatewaySourceProbe = z.infer<typeof sourceProbeSchema>;
+export function gatewaySourceProbe(facts: Extract<GatewayPrepareFacts, { step: "prepare-source" }>): GatewaySourceProbe {
+  return { engineId: facts.engineId, containers: facts.containers.map(({ kind, name, volume, id, imageBytes, volumeBytes, ports }) =>
+    ({ kind, name, volume, id, imageBytes, volumeBytes, ports: ports.map(({ hostPort }) => ({ hostPort })) })) };
+}
+export const GATEWAY_PREPARE_CANCEL = "cancel";
+export const GATEWAY_PREPARE_COMMAND = "gateway-move-prepare";
+export const isGatewayPrepare = (step: string) => step === "prepare-source" || step === "prepare-destination";
+
+export const gatewayStepRequestSchema = z.strictObject({
   step: z.enum(gatewayStepNames), phase: gatewayStepPhaseSchema, attempt: z.int().positive(), number: recordNumberSchema,
   runStartedAt: z.iso.datetime(), recordAt: z.iso.datetime(), old: z.string().min(1), destination: z.string().min(1),
-  receiverKey: keyFingerprintSchema.optional(),
-});
+  receiverKey: keyFingerprintSchema.optional(), sourceProbe: sourceProbeSchema.optional(),
+}).refine(request => (request.sourceProbe !== undefined) === (request.step === "prepare-destination")
+  && (!isGatewayPrepare(request.step) || (request.phase === "pre-open" && request.receiverKey === undefined)));
 const reasonSchema = z.string().min(1).max(1_000);
 export const gatewayStepResultSchema = z.discriminatedUnion("status", [
   z.strictObject({ status: z.enum(["ready", "running", "done"]) }),
@@ -171,7 +206,8 @@ const installingSchema = z.union([z.strictObject({ running: reasonSchema.nullabl
 /** `installing` comes with an answer to a question without `save`. Left out, it means "can't tell" and never "nothing". */
 const answered = { question: questionNumberSchema, entries: entriesSchema.optional(), failed: reasonSchema.optional(), installing: installingSchema.optional(),
   /** Fingerprint of the key the machine made because `makeKey` asked for one. */
-  receiverKey: keyFingerprintSchema.optional(), stepResult: gatewayStepResultSchema.optional() };
+  receiverKey: keyFingerprintSchema.optional(), stepResult: gatewayStepResultSchema.optional(),
+  prepareFacts: z.strictObject({ attempt: z.int().positive(), facts: gatewayPrepareFactsSchema }).optional() };
 /** Asks the new machine for a new key pair, which it keeps in memory only. */
 const makeKey = z.literal(true).optional();
 const isOneAnswer = ({ entries, failed }: { entries?: unknown; failed?: unknown }) => (entries === undefined) !== (failed === undefined);
@@ -182,13 +218,15 @@ export const moveQuestionMessageSchema = z.union([
   z.strictObject({ question: questionNumberSchema, save: saveSchema, entries: entriesSchema.optional(), makeKey, stepCall: gatewayStepCallSchema.optional() }),
 ]);
 /** What the machine sends back: its own entries after the question, or why it has none. */
-export const moveAnswerMessageSchema = z.strictObject(answered).refine(isOneAnswer, "either entries or a failure");
+const factsNeedDone = (answer: { prepareFacts?: unknown; entries?: unknown; stepResult?: { status: string } | undefined }) =>
+  answer.prepareFacts === undefined || (answer.entries !== undefined && answer.stepResult?.status === "done");
+export const moveAnswerMessageSchema = z.strictObject(answered).refine(isOneAnswer, "either entries or a failure").refine(factsNeedDone);
 export type MoveQuestionMessage = z.infer<typeof moveQuestionMessageSchema>;
 
 /** A save keeps the entries the program wants saved: a machine that is told first is ahead of the host's own record. */
 const questionSchema = z.strictObject({ version: z.literal(1), question: questionNumberSchema, machine: z.string().min(1),
   save: saveSchema.unwrap().extend({ entries: entriesSchema }).nullable(), makeKey, stepCall: gatewayStepCallSchema.optional() });
-const answerSchema = z.strictObject({ version: z.literal(1), machine: z.string().min(1), ...answered }).refine(isOneAnswer, "either entries or a failure");
+const answerSchema = z.strictObject({ version: z.literal(1), machine: z.string().min(1), ...answered }).refine(isOneAnswer, "either entries or a failure").refine(factsNeedDone);
 export type MoveQuestion = Omit<z.infer<typeof questionSchema>, "version">;
 export type MoveAnswer = Omit<z.infer<typeof answerSchema>, "version">;
 

@@ -213,6 +213,28 @@ void test("role-move start allocates next number, writes journal, registers 60s 
   assert.match(lines.join("\n"), /Plan ready for host-2\./u);
 });
 
+void test("gateway start saves the recorded machine pair before registering its job", async context => {
+  const { environment, manager, setOnRegister } = await setup(context);
+  const { recordPath } = resolveHostRecordPaths(environment);
+  await mkdir(dirname(recordPath), { recursive: true });
+  await writeFile(recordPath, JSON.stringify({ version: 1, entries: [{ role: "gateways", machine: "gw-old",
+    number: 1, previousMachine: null, at: AT, by: "operator", how: "setup", outcome: "done" }] }), { mode: 0o600 });
+  let pair: unknown;
+  setOnRegister(async spec => {
+    const reading = await readProgramRun(ROLE_MOVE_RUN, environment);
+    assert.equal(reading.kind, "run");
+    pair = reading.run.gatewayPair;
+    assert.ok(spec.arguments.includes("gw-new"));
+    await writeHostMove({ plan: makePlan("gateways", "gw-new"), seenAt: AT }, environment);
+    return { outcome: "registered", name: ROLE_MOVE_SERVICE_NAME, definitionPath: "/tmp/role-move.plist", path: "/usr/bin" };
+  });
+  assert.equal(await runRoleMoveCommand(["start", "--role", "gateways", "--to", "gw-new"], {
+    environment, platform: "darwin", nodeProgram: "/opt/node/bin/node", cliPath: "/opt/cairn/bin.js",
+    manager, steps: dummySteps(environment), print: () => undefined, warn: () => undefined,
+  }), 0);
+  assert.deepEqual(pair, { old: "gw-old", destination: "gw-new" });
+});
+
 void test("role-move start removes the journal if service registration fails or throws", async (context) => {
   for (const mode of ["failed", "throw"] as const) {
     const { environment, warnings, manager, setOnRegister } = await setup(context);

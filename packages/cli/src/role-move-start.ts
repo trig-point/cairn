@@ -276,11 +276,14 @@ export async function startRoleMove(request: RoleMoveStartRequest, context: Role
     }
 
     const number = (entries.findLast(({ role }) => role === request.role)?.number ?? 0) + 1;
+    const old = entries.findLast(entry => entry.role === "gateways" && entry.outcome === "done")?.machine;
+    const gatewayPair = request.role === "gateways" && old !== undefined && old !== request.targetMachine
+      ? { old, destination: request.targetMachine } : undefined;
     const id = roleMoveId({ role: request.role, number });
     const parts = await factory({ role: request.role, targetMachine: request.targetMachine, number }, { environment, report: () => undefined });
     const stepNames = roleMoveSteps(parts).map(({ name }) => name);
     await mkdir(paths.logDirectory, { recursive: true, mode: 0o700 });
-    opened = await openProgramRun({ run: ROLE_MOVE_RUN, id, steps: stepNames }, environment, writeOperations);
+    opened = await openProgramRun({ run: ROLE_MOVE_RUN, id, steps: stepNames, ...(gatewayPair === undefined ? {} : { gatewayPair }) }, environment, writeOperations);
 
     const logPath = platform === "win32" ? win32.join(paths.logDirectory, "role-move.log") : join(paths.logDirectory, "role-move.log");
     const spec = withReleaseLink(roleMoveServiceSpec({

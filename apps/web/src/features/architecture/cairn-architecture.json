@@ -822,7 +822,7 @@
       "name": "Connector uplink",
       "technology": "WebSocket server, own port",
       "description": "The port connectors dial: machine registry, fences, revocation, action replies and fenced app-agent events.",
-      "details": "Carries actions and feed. Scoped corpus search, get and list go only to the canonical host when its connector advertises section reads. Heartbeats prompt record confirmations. Connectors poll when control is down. The old sidecar can restart its move route. The new host confirms retries from its record. Authenticated turns grant, poll and cancel gateway steps. Live records drive gateway announcements. The pipe relays sealed data and approved pre-open Codex images. HPKE Base protects from passive eavesdropping. The host can inject items or swap receiver keys. Sender authentication is deferred.",
+      "details": "Carries actions and feed. Scoped corpus reads go to the canonical host when advertised. Heartbeats prompt record confirmations. Connectors poll when control is down. The old sidecar can restart its move route. The new host confirms retries from its record. Authenticated turns grant, poll and cancel gateway steps. Before yes, only the saved pair checks locally and returns bounded facts. Live records drive announcements. The pipe relays sealed data and approved pre-open Codex images. HPKE Base protects against eavesdropping but the host can swap keys or inject items.",
       "parent": "sidecar",
       "pointers": [
         {
@@ -2121,7 +2121,7 @@
       "from": "connector-uplink",
       "to": "sidecar-uplink",
       "kind": "websocket",
-      "label": "Confirm move records, gateway steps and reconnected restarts",
+      "label": "Confirm move records, prepare facts and gateway steps",
       "pointers": [
         {
           "path": "packages/connector/src/move-record-reporter.ts",
