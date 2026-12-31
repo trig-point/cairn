@@ -47,6 +47,20 @@ export type WindowsKeyCheck = (keyPath: string, environment: NodeJS.ProcessEnv) 
 export type KeyRunner = (argumentsList: readonly string[]) => Promise<Readonly<{ exitCode: number; stdout: string }>>;
 
 export type GatewayClientPorts = Readonly<Partial<Record<ModelBalancerId, number>>>;
+export const keptRetryFields = ["nodeId", "browserOrigin", "uplinkHostname", "reviewResearchHost", "relayHostname", "tunnelName",
+  "tunnelId", "tunnelCredentialsFile", "accessTeamDomain", "accessAudienceTag", "accessOperatorEmail", "corpusRepository",
+  "webhookHostname", "session", "herdr", "cloudflared", "modelGatewayMachine", "allowBypass", "launchDaemon",
+  "sidecarPort", "uplinkPort", "relayPort"] as const;
+
+export function classifyKeptTakeover(digest: string | null | undefined, record: InstallRecord | undefined) {
+  const marker = record?.keptGatewayRestore;
+  if (marker === undefined) return digest == null || record?.modelGateway === undefined ? { kind: "inactive" as const }
+    : { kind: "conflict" as const, reason: "Nothing changed. The saved gateway record does not match the kept folder." };
+  if (marker.digest === digest) return { kind: "in-progress" as const, marker };
+  if (digest == null && marker.phase === "swept") return { kind: "retiring" as const, marker };
+  return { kind: "conflict" as const, reason: digest === null ? "Kept gateway folder is missing. Restore it to keep your sign-ins. Plain cairn uninstall deletes Cairn-created gateway volumes and their sign-ins."
+    : digest === undefined ? "Gateway takeover is pending." : "Nothing changed. The kept folder differs from the recorded takeover." };
+}
 
 export type HostInstallRequest = Readonly<{
   role: "host";
@@ -174,6 +188,7 @@ export interface InstallContext {
   readonly onHostReady?: () => void | Promise<void>;
   readonly modelGatewayRuntime?: ModelGatewayRuntime;
   readonly restoreKeptGateway?: true;
+  readonly keptGatewayDigest?: string | null | undefined;
   readonly sweepKeptKeys?: typeof import("@cairn/connector/gateway-key-removal").removeAllMachineKeys;
   /** Only the CLI entry and the smokes pass the real Docker adapter; tests pass a fake (CAI-3172). */
   readonly docker: ModelGatewayDockerAdapter;
@@ -313,7 +328,7 @@ export type InstallRecord = {
   memberApplication?: MemberInstallApplication;
   admissions?: AdmissionAttempt[];
   modelGateway?: ModelGatewayInstallRecord;
-  keptGatewayRestore?: Readonly<{ digest: string; phase: "pending" | "swept" }>;
+  keptGatewayRestore?: Readonly<{ digest: string; phase: "pending" | "swept"; retry?: Partial<Pick<HostInstallRequest, typeof keptRetryFields[number]>> | undefined }>;
   /** The containers and volumes moved gateways left, one entry for each Docker address. */
   movedGateways?: readonly MovedGateway[];
   /** The host's choice for the whole fleet; absent on a member and on a host installed before the choice existed. */

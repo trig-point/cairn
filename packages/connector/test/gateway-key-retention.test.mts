@@ -1018,6 +1018,15 @@ void test("a take-over removes every machine's key, this one's too, and leaves a
   assert.deepEqual(result.gateways.codex, { state: "cleared", left: ["operator-script"], unnamedLeft: 0,
     removed: [{ name: own, proof: "refused" }, { name: other, proof: "refused" }, { name: rowOnly, proof: "absent" }] });
   assert.deepEqual(fixture.balancers.names(), { claude: ["operator-laptop", mislabelled], codex: ["operator-script"] });
+  await new GatewayKeyRecords(fixture.configuration.keyRecords).replace([]);
+  const current = new BalancerKeyAdmin(fixture.configuration);
+  const issued = await current.issue("laptop");
+  assert.deepEqual(issued, { kind: "ok", value: KEY });
+  assert.equal(await fixture.balancers.probes.claude(3456, KEY, 1_000), true);
+  const listed = await current.reconcile(["gateway", "laptop"], "gateway", 41);
+  assert.ok(listed.kind === "ok" && listed.value.claude?.available && listed.value.claude.keys.some(key => key.fingerprint === fingerprintOf(KEY)));
+  await current.reconcile(["gateway"], "gateway", 42);
+  assert.equal(await fixture.balancers.probes.claude(3456, KEY, 1_000), false);
 });
 
 void test("one take-over call goes on past a single pass's time until every key is proven", options, async context => {

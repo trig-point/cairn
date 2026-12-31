@@ -7,6 +7,7 @@ import { findGatewayPin, MODEL_GATEWAY_CONTAINER_NAMES } from "@cairn/contract/f
 import { ConfigPublicationError, nodeConfigWriteOperations, readConfigFileSnapshot, writeConfigFileAtomically, type ConfigWriteOperations } from "@cairn/contract/config-writer";
 import { gatewayDockerEndpointSchema, MODEL_BALANCER_IDS, type CairnConfigInput, type ModelBalancerId } from "@cairn/contract/config";
 import type { ReceiptEntry } from "@cairn/contract/install-receipt";
+import { resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { createWindowsConfigWriteOperations, inspectNativeFile, isPrivateNativeReading, nativeHandleIdentity, securePrivateDirectory } from "@cairn/host-service";
 import { gatewayMoveSourceFiles } from "./gateway-move-items.ts";
 import { CODEX_LB_VOLUME } from "./codex-lb-logins.ts";
@@ -15,7 +16,8 @@ import { configuredLocalGateway } from "./gateway-docker-endpoint.ts";
 import { dockerAvailable, volumeLabelState } from "./model-gateway-install.ts";
 import { validGatewayResources, type ModelGatewayContainerRecord, type ModelGatewayInstallRecord, type ModelGatewayResourceRecord } from "./model-gateway-record.ts";
 import type { ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
-import type { InstallRecord } from "./install-shared-types.ts";
+import { classifyKeptTakeover, type InstallRecord } from "./install-shared-types.ts";
+import { readInstallRecord } from "./host-install-record.ts";
 import { readOptionalText } from "./optional-text.ts";
 import { entryAt } from "./uninstall-files.ts";
 import { quoted, removalCommand } from "./uninstall-state.ts";
@@ -60,7 +62,7 @@ type KeptFolderIO = Readonly<{
 }>;
 type PublishKeptFolder = (manifest: Omit<KeptManifest, "files">, notes: string) => Promise<void>;
 
-const keptGatewaysFolder = (home: string): string => join(home, KEPT_GATEWAYS_FOLDER);
+export const keptGatewaysFolder = (home: string): string => join(home, KEPT_GATEWAYS_FOLDER);
 
 const refusal = (what: string) => ({ refusal: `Nothing removed. ${what}` }) as const;
 const objectKey = (kind: "container" | "volume" | "image", name: string): string => `${kind} ${name}`;
@@ -462,24 +464,29 @@ function validKeptObjects(manifest: KeptManifest): boolean {
     && (image.id === undefined || validKeptImageId(image.id)) && (image.removable === undefined || typeof image.removable === "boolean"));
 }
 
-export async function readVerifiedKeptGateways(environment: NodeJS.ProcessEnv, platform: NodeJS.Platform, docker: ModelGatewayDockerAdapter) {
-  if (environment.HOME === undefined) return undefined;
-  const folder = keptGatewaysFolder(environment.HOME);
+export async function readVerifiedKeptGateways(environment: NodeJS.ProcessEnv, platform: NodeJS.Platform, docker: ModelGatewayDockerAdapter, takeover = false) {
+  const home = environment.HOME;
+  if (home === undefined) return undefined;
+  const folder = keptGatewaysFolder(home);
   const found = await readKeptFolder(folder, platform);
-  if (found.kind === "absent") return undefined;
+  const problems: string[] = [];
+  const record = takeover ? await readInstallRecord(resolveHostInstallPaths(environment, "").recordPath, problems) : undefined;
+  if (problems.length) return `Nothing changed. ${problems.join("; ")}.`;
+  const state = classifyKeptTakeover(found.kind === "complete" ? found.digest : null, record);
+  if (found.kind === "absent") return state.kind === "conflict" ? state.reason : undefined;
   if (found.kind === "incomplete") return `Nothing changed. ${folder} holds kept model gateways. The copy is incomplete. Run: ${COMMAND} ${KEEP_OPTION}`;
   if (found.kind === "newer") return `Nothing changed. A newer Cairn wrote ${folder}. Update Cairn, then retry.`;
   if (found.kind === "exposed") return `Nothing changed. Make ${folder} private to your account, then retry.`;
   if (found.kind !== "complete" || !validKeptObjects(found.manifest)) return `Nothing changed. ${folder} is damaged. Restore the kept folder, then retry.`;
-  const reading = await inspectKeptGatewayObjects(found.manifest, platform, docker, environment, folder);
-  return reading.kind === "refused" ? `Nothing changed. ${reading.reason}` : { ...found, folder, docker: reading.docker };
+  if (state.kind === "conflict") return state.reason;
+  const reading = await inspectKeptGatewayObjects(found.manifest, platform, docker, environment, folder, undefined, undefined, takeover ? state.kind === "in-progress" && state.marker.phase === "swept" : undefined);
+  return reading.kind === "refused" ? `Nothing changed. ${reading.reason}` : { ...found, folder, docker: reading.docker, resuming: state.kind === "in-progress" };
 }
 
-/** Until an install can take them over, it must not build over kept gateways. */
 export async function keptGatewaysRefusal(environment: NodeJS.ProcessEnv, platform: NodeJS.Platform, docker: ModelGatewayDockerAdapter): Promise<string | undefined> {
   const verified = await readVerifiedKeptGateways(environment, platform, docker);
   return typeof verified === "object"
-    ? `Nothing changed. ${verified.folder} holds kept model gateways. Update Cairn, or delete them: see ${join(verified.folder, REMOVE_NOTES)}.`
+    ? `Nothing changed. ${verified.folder} holds kept model gateways. To take them over, run cairn install on this host. To delete them, see ${join(verified.folder, REMOVE_NOTES)}.`
     : verified;
 }
 

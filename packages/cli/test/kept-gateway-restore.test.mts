@@ -4,23 +4,29 @@ import { link, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
 import { BACKUP_GITHUB_SSH_HOST, type CairnConfigInput } from "@cairn/contract/config";
-import { MODEL_GATEWAY_IMAGES } from "@cairn/contract/fleet";
+import { MODEL_GATEWAY_IMAGES, MODEL_GATEWAY_CONTAINER_NAMES } from "@cairn/contract/fleet";
 import { CLIPROXYAPI_HOST_PORT, resolveHostInstallPaths } from "@cairn/contract/install-config";
+import { readReceipt } from "@cairn/contract/install-receipt";
 import { createWindowsConfigWriteOperations, securePrivateDirectory, withSharedPowerShell } from "@cairn/host-service";
 import { readVerifiedKeptGateways } from "../src/kept-gateways.ts";
-import { planKeptGatewayRestore, restoreKeptGateway } from "../src/kept-gateway-restore.ts";
-import { receiptSite } from "../src/install-receipt-writes.ts";
+import { finishKeptGateway, planKeptGatewayRestore, restoreKeptGateway } from "../src/kept-gateway-restore.ts";
+import { receiptLocation, receiptSite } from "../src/install-receipt-writes.ts";
 import { writeInstallRecord } from "../src/host-install-record.ts";
 import type { InstallRecord } from "../src/install-shared-types.ts";
 import { ABSENT_DOCKER } from "./support/fake-docker.mts";
-import { scratchHome } from "./support/uninstall-fixture.mts";
+import { fakeContainerId, IMAGE_ID, keptFolder, keptHost, put as writeFixture, sandbox as oldInstall, scratchHome, uninstallContext, changeRecord } from "./support/uninstall-fixture.mts";
 import { linkDirectory } from "../../../test-support/symlink.mts";
 import { fixtureInstallPlatform, prepareHostFixture } from "./host-install-fixture.mts";
-import { runHostInstall, runInstall, type HostInstallRequest, type InstallContext } from "./support/isolated-install-commands.mts";
+import { runHostInstall, runInstall, runUninstallCommand, type HostInstallRequest } from "./support/isolated-install-commands.mts";
+import { codexLoginPaths } from "../src/codex-lb-logins.ts";
+import { resolveHostInstallRequest } from "../src/host-install-config.ts";
+import { admissionClock } from "../src/admission-probe.ts";
+import { writeAttachedRecords } from "./support/attached-records.mts";
 import { handoffKeptHolder } from "../src/kept-gateway-inspection.ts";
 import { confirmReplacementHolder, removeKeptWslHolder, verifyKeptWslHolder, verifyWslDockerRoute, type KeptWslRuntime, type KeptWslTask } from "../src/uninstall-wsl-holder.ts";
 
 const domain = ["example", "test"].join(".");
+const relayHostname = `relay.${domain}`;
 const request: HostInstallRequest = { role: "host", nodeId: "host-node", browserOrigin: `https://browser.${domain}`, uplinkHostname: `uplink.${domain}`,
   reviewResearchHost: "research-node", corpusRepository: `git@${BACKUP_GITHUB_SSH_HOST}:tester/corpus.git`, overwrite: false };
 const name = "cliproxyapi", volume = "cliproxyapi-data", id = "a".repeat(64), imageId = `sha256:${"b".repeat(64)}`;
@@ -188,15 +194,18 @@ void test("WSL takeover retry verifies the replacement after the kept task is go
   await assert.rejects(verify(), /cairn-wsl-holder did not start its WSL process in Kept Linux/u);
 });
 
-const sandbox = (body: (fixture: { context: InstallContext; paths: ReturnType<typeof resolveHostInstallPaths> }) => Promise<void>) => scratchHome(async ({ root, environment }) => {
+async function freshHost(root: string, environment: NodeJS.ProcessEnv) {
   const repositoryRoot = join(root, "repo");
-  await mkdir(repositoryRoot, { mode: 0o700 });
-  await writeFile(join(repositoryRoot, ".nvmrc"), "22.23.4\n");
-  const { context } = await prepareHostFixture({ docker: ABSENT_DOCKER, platform: fixtureInstallPlatform, repositoryRoot, runningNodeVersion: "v22.23.4", environment: { ...environment, LOCALAPPDATA: join(root, "local") },
-    host: { servicePrefix: `cairn-sandbox-${randomUUID().slice(0, 8)}.`, modelRelayDigest: () => "a".repeat(64), privatePublication: () => Promise.resolve(),
+  await writeFixture(join(repositoryRoot, ".nvmrc"), "22.23.4\n");
+  const { context } = await prepareHostFixture({ docker: ABSENT_DOCKER, platform: fixtureInstallPlatform, repositoryRoot, runningNodeVersion: "v22.23.4", environment: { ...environment, XDG_STATE_HOME: join(root, "s"), LOCALAPPDATA: join(root, "local") },
+    ...(process.platform === "win32" ? { writeOperations: createWindowsConfigWriteOperations() } : {}),
+    host: { servicePrefix: `cairn-sandbox-${randomUUID().slice(0, 8)}.`, modelRelayDigest: () => "a".repeat(64),
       windowsKeyCheck: () => Promise.resolve(undefined), tunnelStrays: () => Promise.resolve({ outcomes: [], reported: [] }) } });
-  await body({ context, paths: resolveHostInstallPaths(context.environment, request.nodeId) });
-});
+  return { context, paths: resolveHostInstallPaths(context.environment, request.nodeId) };
+}
+const sandbox = (body: (fixture: Awaited<ReturnType<typeof freshHost>>) => Promise<void>) =>
+  scratchHome(async ({ root, environment }) => body(await freshHost(root, environment)));
+const readRecord = async (path: string) => JSON.parse(await readFile(path, "utf8")) as InstallRecord;
 
 await withSharedPowerShell(async () => {
   await test("WSL handoff retry removes only the recorded leftover launcher", { skip: process.platform !== "win32" }, () => scratchHome(async ({ home }) => {
@@ -228,7 +237,7 @@ await withSharedPowerShell(async () => {
     const put = (path: string, text: string) => writeConfigFileAtomically(path, text, { replaceExisting: true }, operations);
     await put(keptKeys, keys);
     await put(keptManifest, JSON.stringify({ ...manifest, files: [{ name: "keys.json", sha256: createHash("sha256").update(keys).digest("hex") }] }));
-    const check = () => readVerifiedKeptGateways(environment, platform, docker);
+    const check = () => readVerifiedKeptGateways({ ...environment, USERPROFILE: join(home, "different-profile") }, platform, docker);
     await writeFile(keptKeys, "damaged");
     const damaged = await check();
     assert.equal(typeof damaged, "string");
@@ -245,12 +254,13 @@ await withSharedPowerShell(async () => {
     const recordPath = join(state, "install.json");
     const phase = async () => (JSON.parse(await readFile(recordPath, "utf8")) as InstallRecord).keptGatewayRestore?.phase;
     const keyPath = join(home, "gateway-keys", "keys.json");
-    const proofPath = join(home, "gateway-keys", `kept-${verified.digest}.json`);
+    const proofPath = join(home, "gateway-keys", `kept-${Buffer.from(verified.digest, "hex").toString("base64url")}.json`);
     const stage = join(home, "gateway-keys", "crashed.tmp");
     const empty = '{"version":1,"keys":[]}';
     let complete = false, sweeps = 0;
     let interruptCommit = false;
-    const restoreFiles = (plan = restore, expected = keys) => restoreKeptGateway(plan, {
+    const restoreFiles = (plan = restore, expected = keys, retry = { allowBypass: true }) => restoreKeptGateway(plan, {
+      retry,
       state, recordPath, record, platform, operations, print: undefined, site: receiptSite(environment, platform, "install-host"),
       persist: () => interruptCommit && record.keptGatewayRestore?.phase === "swept"
         ? Promise.reject(new Error("interrupted swept commit")) : writeInstallRecord(recordPath, record, operations),
@@ -287,7 +297,8 @@ await withSharedPowerShell(async () => {
     assert.deepEqual(JSON.parse(await readFile(keyPath, "utf8")), { version: 1, keys: [] });
     assert.equal(await phase(), "swept");
     await put(proofPath, keys);
-    assert.equal(await restoreFiles(), undefined);
+    assert.equal(await restoreFiles(restore, keys, { allowBypass: false }), undefined);
+    assert.equal((await readRecord(recordPath)).keptGatewayRestore?.retry?.allowBypass, false);
     await assert.rejects(readFile(proofPath), { code: "ENOENT" });
     assert.equal(sweeps, 3);
     assert.equal(await readFile(keptKeys, "utf8"), keys);
@@ -303,28 +314,46 @@ await withSharedPowerShell(async () => {
     await linkDirectory(state, join(redirected, "connector"));
     delete record.keptGatewayRestore;
     await assert.rejects(restoreFiles({ ...restore, connectorState: join(redirected, "connector") }), /unsafe protected directory|reparse|private/i);
+    record.keptGatewayRestore = { digest: verified.digest, phase: "swept" };
+    const releaseLink = { launcherPin: `C:\\fixture\\releases\\cairn-${"a".repeat(40)}`, lastGood: null, intended: null, flips: [] };
+    const site = receiptSite(environment, platform, "install-host");
+    await writeInstallRecord(recordPath, { ...record, releaseLink }, operations);
+    await finishKeptGateway({ ...restore, verified: { ...verified, manifest: { ...verified.manifest, wslHolder: wslHandoffFixture().kept } } },
+      home, site, recordPath, operations, async (_environment, _folder, _holder, beforeInstall) => {
+        const read = async () => (await readReceipt(receiptLocation(site)))?.entries.some(entry => entry.kind === "windows-task" && entry.taskName === "cairn-wsl-holder" && entry.ownership === "created") ?? false;
+        assert.equal(await read(), false);
+        await beforeInstall?.();
+        assert.equal(await read(), true);
+      });
+    const { releaseLink: savedLink, keptGatewayRestore } = await readRecord(recordPath);
+    assert.deepEqual([savedLink, keptGatewayRestore], [releaseLink, undefined]);
   }));
 
-  await test("host install refuses a pending kept restore without activation", () => sandbox(async fixture => {
-    const installed = await runInstall(request, fixture.context);
-    assert.equal(installed.status, "written", installed.status === "refused" ? installed.reason : "");
-    const record = JSON.parse(await readFile(fixture.paths.recordPath, "utf8")) as InstallRecord;
-    record.modelGateway = { publicCaPath: join(fixture.paths.cairnState, "ca.pem"), resources: [{ kind: "volume", name: "teamclaude-data", created: true }] };
-    record.keptGatewayRestore = { digest: "a".repeat(64), phase: "pending" };
-    await writeFile(fixture.paths.recordPath, JSON.stringify(record));
-    const result = await runInstall({ role: "host", nodeId: request.nodeId, overwrite: false }, fixture.context);
-    assert.deepEqual(result, { status: "refused", reason: "Gateway takeover is pending." });
+  await test("host install refuses a pending kept restore without activation", () => oldInstall(async fixture => {
+    const gateway = await keptHost(fixture);
+    await changeRecord(fixture, record => {
+      record.keptGatewayRestore = { digest: id, phase: "pending" };
+    });
+    const uninstall = { ...uninstallContext(fixture), docker: gateway.docker };
+    assert.equal(await runUninstallCommand(["--yes", "--keep-gateways"], uninstall), 1, fixture.output.join("\n"));
+    assert.match(fixture.output.join("\n"), /Finish the pending gateway takeover/u);
+    assert.equal(gateway.volumes.has("teamclaude-data"), true);
+    const refusal = await runInstall(request, fixture.context);
+    assert.equal(await runUninstallCommand(["--yes"], uninstall), 0, fixture.output.join("\n"));
+    assert.equal(gateway.volumes.has("teamclaude-data"), false);
+    assert.match(JSON.stringify(refusal), /Kept gateway folder is missing.*uninstall deletes.*sign-ins/iu);
+    assert.equal((await runInstall(request, fixture.context)).status, "written");
   }));
 
   await test("host install stops before starting services when the kept gateway sweep fails", () => sandbox(async fixture => {
     const { context } = fixture;
-    const credentials = join(context.repositoryRoot, "tunnel.json");
-    await writeFile(credentials, "{}");
+    const tunnelCredentialsFile = join(context.repositoryRoot, "tunnel.json");
+    await writeFixture(tunnelCredentialsFile, "{}");
     const folder = join(fixture.paths.home, ".kept-model-gateways");
     await securePrivateDirectory(folder, { platform: context.platform });
     await writeFile(join(folder, "kept.json"), JSON.stringify(manifest), { mode: 0o600 });
-    const tunnelId = randomUUID();
-    const attempt = () => runHostInstall({ ...request, modelGateway: true, modelGatewayMachine: request.nodeId, modelGatewayKinds: ["gemini"], relayHostname: `relay.${domain}`, tunnelId, tunnelCredentialsFile: credentials },
+    const flags = { relayHostname, tunnelId: randomUUID(), tunnelCredentialsFile };
+    const attempt = () => runHostInstall({ ...request, ...flags, modelGateway: true, modelGatewayMachine: request.nodeId, modelGatewayKinds: ["gemini"] },
       { ...context, docker, restoreKeptGateway: true, sweepKeptKeys: () => Promise.resolve({ complete: false, gateways: {
         claude: { state: "absent" }, codex: { state: "absent" }, gemini: { state: "unconfirmed", reason: "fixture", keys: [] },
       } }) }, "services");
@@ -338,7 +367,7 @@ await withSharedPowerShell(async () => {
     delete saved.keptGatewayRestore;
     await writeFile(fixture.paths.recordPath, JSON.stringify(saved));
     const conflict = await attempt();
-    assert.deepEqual(conflict, { status: "refused", reason: "The saved gateway record does not match the kept folder." });
+    assert.deepEqual(conflict, { status: "refused", reason: "Nothing changed. The saved gateway record does not match the kept folder." });
     saved.keptGatewayRestore = { ...marker, phase: "swept" };
     await writeFile(fixture.paths.recordPath, JSON.stringify(saved));
     assert.equal((await attempt()).status, "written");
@@ -346,5 +375,112 @@ await withSharedPowerShell(async () => {
     running.keptGatewayRestore = marker;
     await writeFile(fixture.paths.recordPath, JSON.stringify(running));
     assert.deepEqual(await attempt(), { status: "refused", reason: "Uninstall the existing connector service before taking over kept gateways." });
+  }));
+
+  await test("fresh install restores sign-in files from uninstall under a new service name", () => oldInstall(async old => {
+    const gateway = await keptHost(old);
+    const accounts = await readFile(gateway.logins.saved, "utf8");
+    const key = `fixture-${randomUUID()}`;
+    const keys = JSON.stringify({ version: 1, keys: [{ nodeId: "old", key, fingerprint: createHash("sha256").update(key).digest("hex") }] });
+    await writeFile(gateway.keys, keys);
+    const keeping = { ...gateway.docker, run: (args: readonly string[]) => gateway.docker.run(args).then(reply => args[3]?.includes("RestartPolicy")
+      ? { ...reply, stdout: reply.stdout.replace(`sha256:${args.at(-1)}`, IMAGE_ID) } : reply) };
+    assert.equal(await runUninstallCommand(["--yes", "--keep-gateways"], { ...uninstallContext(old), docker: keeping }), 0, old.output.join("\n"));
+    const folder = keptFolder(old), manifestPath = join(folder, "kept.json");
+    let replaced = false, checks = 0;
+    const adapter = { ...gateway.docker, run: (args: readonly string[]) => {
+      const name = args.at(-1)!;
+      if (args[0] === "context") { checks++; return docker.run(args); }
+      assert.deepEqual(args.slice(0, 2), ["--host", "unix:///run/docker-fixture"]);
+      assert.ok(args[2] === "info" || args[3] === "inspect", "takeover Docker calls must be read-only");
+      if (args[2] === "volume") return Promise.resolve({ exitCode: 0, stdout: "1" });
+      if (args[2] !== "container") return gateway.docker.run(args.slice(2));
+      const mount = name === MODEL_GATEWAY_CONTAINER_NAMES.codex ? "codex-lb-data" : "teamclaude-data";
+      const id = fakeContainerId(replaced && checks > 1 ? "replacement" : name);
+      return Promise.resolve({ exitCode: 0, stdout: JSON.stringify({ id, imageId: IMAGE_ID, running: !name.endsWith("-login"), mounts: [{ Type: "volume", Name: mount }], label: "1" }) });
+    } };
+    const { context, paths } = await freshHost(old.root, { ...old.context.environment, XDG_CONFIG_HOME: join(old.root, "new-config") });
+    const tunnelCredentialsFile = join(context.repositoryRoot, "tunnel.json");
+    await writeFixture(tunnelCredentialsFile, "{}");
+    const lines: string[] = [];
+    let complete = false;
+    const keptText = await readFile(manifestPath, "utf8");
+    const digest = createHash("sha256").update(keptText).digest("hex"), retired = `${folder}.retiring-${digest}`;
+    const installation = {
+      ...context, docker: adapter, print: line => lines.push(line), sweepKeptKeys: async ({ keyRecords }) => {
+        assert.ok(lines.some(line => line.startsWith("Taking over kept gateways")));
+        assert.equal(await readFile(keyRecords.path, "utf8"), keys);
+        return { complete, gateways: { claude: { state: "absent" }, codex: { state: "absent" }, gemini: { state: "absent" } } };
+      },
+    } satisfies Parameters<typeof runInstall>[1];
+    const flags = { ...request, nodeIdDefaulted: true, allowBypass: true, launchDaemon: false, sidecarPort: 18584, uplinkPort: 18586, relayPort: 18587,
+      modelGatewayMachine: request.nodeId, relayHostname, tunnelId: randomUUID(), tunnelCredentialsFile } as const;
+    const attempt = (overrides: Partial<HostInstallRequest> = {}) => runInstall({ ...flags, ...overrides }, installation);
+    const flagFree = { role: "host", nodeId: "different-default", nodeIdDefaulted: true, overwrite: false } as const;
+    const retry = (docker = adapter) => runInstall(flagFree, { ...installation, docker, repointAgentCorpus: () => Promise.reject(new Error("fixture registration failure")) });
+    const withoutDocker = () => retry({ ...adapter, run: () => assert.fail("Retirement must not run Docker") });
+    assert.match(JSON.stringify(await attempt({ modelGatewayKinds: ["gemini"] })), /Kept gateway kinds are claude, codex/u);
+    replaced = true;
+    checks = 0;
+    assert.match(JSON.stringify(await attempt()), /teamclaude changed container ID/u);
+    replaced = false;
+    await assert.rejects(readFile(paths.configPath), { code: "ENOENT" });
+    assert.match(JSON.stringify(await attempt()), /takeover paused/u);
+    complete = true;
+    const resume = await resolveHostInstallRequest(flagFree, context.environment, digest);
+    assert.ok("request" in resume && resume.request.nodeId === request.nodeId && resume.request.allowBypass === true);
+    const launcher = join(context.environment.LOCALAPPDATA!, "Cairn", "bin", "cairn.cmd");
+    const block = context.platform === "win32" ? launcher : retired;
+    await mkdir(block, { recursive: true, mode: 0o700 });
+    const updated = () => attempt({ allowBypass: false, sidecarPort: 18585 });
+    if (context.platform === "win32") await assert.rejects(updated, /launcher could not be updated/u);
+    else assert.match(JSON.stringify(await updated()), /retirement conflicts/u);
+    await rm(block, { recursive: true });
+    const resumed = JSON.parse(await readFile(paths.configPath, "utf8")) as CairnConfigInput;
+    const interrupted = await readRecord(paths.recordPath);
+    assert.deepEqual([resumed.daemon.nodeId, resumed.connector?.allowBypass, resumed.sidecar.port, resumed.sidecar.fleet?.uplink?.port, resumed.modelRelay?.port, interrupted.keptGatewayRestore?.retry?.launchDaemon], [request.nodeId, false, 18585, 18586, 18587, false]);
+    const marker = interrupted.keptGatewayRestore;
+    assert.deepEqual([marker?.phase, marker?.retry?.allowBypass, marker?.retry?.sidecarPort], ["swept", false, 18585]);
+    delete interrupted.fleetModelGateway;
+    await writeFile(paths.recordPath, JSON.stringify({ ...interrupted, keptGatewayRestore: { ...marker, retry: { allowBypass: true, sidecarPort: 18584 } } }));
+    await writeFile(manifestPath, keptText + "\n");
+    assert.match(JSON.stringify(await retry()), /differs from the recorded takeover/u);
+    await writeFile(manifestPath, keptText);
+    const result = await retry();
+    assert.ok(result.status === "written" && result.claudeRegistrationFailed, JSON.stringify(result));
+    assert.deepEqual(JSON.parse(await readFile(paths.configPath, "utf8")), resumed);
+    assert.equal(await readFile(codexLoginPaths(paths.cairnState).saved, "utf8"), accounts);
+    assert.equal(await readFile(join(paths.cairnState, "connector", "gateway-keys", "keys.json"), "utf8"), '{"version":1,"keys":[]}');
+    assert.deepEqual([...gateway.containers.keys()], ["teamclaude", "teamclaude-login", "codex-lb"]);
+    assert.ok(paths.configPath !== old.paths.configPath && context.host?.servicePrefix !== old.context.host?.servicePrefix);
+    await assert.rejects(readFile(manifestPath), { code: "ENOENT" });
+    assert.equal((await readRecord(paths.recordPath)).keptGatewayRestore, undefined);
+    const retiredFile = join(retired, "remove.txt");
+    await writeFixture(retired, "unexpected file");
+    const herdr = Object.keys(interrupted.services).find(name => name.endsWith(".herdr"))!;
+    await writeFile(paths.recordPath, JSON.stringify({ ...interrupted, fleetModelGateway: "gateway", pendingRestarts: [herdr] }));
+    await writeAttachedRecords(resumed.fleet?.dispatchRosterPath, context.environment, [
+      { name: "worker", agent: "claude", cwd: paths.home, agent_session: { source: "claude", value: randomUUID() } },
+    ]);
+    let ready = false, now = 0;
+    const failed = await runInstall({ ...flagFree, restartHerdr: true }, { ...installation, host: { ...context.host,
+      readiness: () => { ready = true; return Promise.resolve({ ready: true }); },
+      herdrRead: () => ready ? Promise.reject(new Error("fixture restore failure")) : Promise.resolve({ type: "agent_list", agents: [] }),
+      clock: { ...admissionClock, now: () => now, wait: () => { now += 300_001; return Promise.resolve(); } },
+    } });
+    assert.match(JSON.stringify(failed), /retirement path is not a directory/u);
+    assert.equal(failed.herdrResume?.[0]?.name, "worker");
+    await rm(retired);
+    await writeFixture(retiredFile, "partially retired");
+    const markRetiring = () => writeFile(paths.recordPath, JSON.stringify({ ...interrupted, fleetModelGateway: "gateway" }));
+    await markRetiring();
+    assert.equal((await withoutDocker()).status, "written");
+    await assert.rejects(readFile(retiredFile), { code: "ENOENT" });
+    await markRetiring();
+    assert.equal((await withoutDocker()).status, "written");
+    await securePrivateDirectory(folder, { platform: context.platform });
+    assert.match(JSON.stringify(await retry()), /copy is incomplete/u);
+    await writeFile(manifestPath, JSON.stringify(manifest), { mode: 0o600 });
+    assert.match(JSON.stringify(await retry()), /saved gateway record does not match/u);
   }));
 });

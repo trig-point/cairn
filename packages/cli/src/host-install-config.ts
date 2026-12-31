@@ -15,6 +15,7 @@ import { applyHostFleetGateway, gatewayAlreadyApplied, planHostFleetGateway } fr
 import type { HostInstallRequest, ParsedHostInstallRequest, HostInstallContext } from "./install-types.ts";
 import { serviceName } from "@cairn/host-service";
 import { readInstallRecord } from "./host-install-record.ts";
+import { classifyKeptTakeover, type InstallRecord } from "./install-shared-types.ts";
 import { readOptionalText } from "./optional-text.ts";
 import { installHome } from "./install-receipt-writes.ts";
 import { hostReviewHistory } from "./review-history-setting.ts";
@@ -72,10 +73,14 @@ export async function verifyLegacyHostPlan(context: Parameters<typeof preflightL
   } catch (error) { throw new Error(LEGACY_CORPUS_CHANGED, { cause: error }); }
 }
 
-export async function resolveHostInstallRequest(request: ParsedHostInstallRequest, environment: NodeJS.ProcessEnv): Promise<{ request: HostInstallRequest } | { refused: string }> {
+export async function resolveHostInstallRequest(request: ParsedHostInstallRequest, environment: NodeJS.ProcessEnv, resumeDigest?: string | null): Promise<{ request: HostInstallRequest; retiring?: true } | { refused: string }> {
   const { nodeIdDefaulted, ...resolved } = request;
-  if (nodeIdDefaulted !== true) validateHostNodeId(request.nodeId);
   const paths = resolveHostInstallPaths(environment, "");
+  const takeover = await readTakeoverResume(paths.recordPath, resumeDigest);
+  if (takeover?.kind === "conflict") return { refused: takeover.reason };
+  const retiring = takeover?.kind === "retiring";
+  const retirement = retiring ? { retiring: true as const } : {};
+  const retry = retiring || takeover?.kind === "in-progress" ? takeover.marker.retry : undefined;
   const config = await readIdentityFile(paths.configPath);
   if ("refused" in config) return config;
   if (config.text !== undefined) {
@@ -83,16 +88,35 @@ export async function resolveHostInstallRequest(request: ParsedHostInstallReques
     const saved = readExisting(config.text, paths.configPath, nodeIdDefaulted === true ? undefined : request.nodeId, problems, "installer");
     if (problems.length > 0) return { refused: problems.join("; ") };
     if (saved === undefined) return { refused: `invalid config ${paths.configPath}` };
-    return { request: { ...resolved, nodeId: saved.daemon.nodeId } };
+    return { ...retirement, request: { ...savedTakeoverFlags(saved, retry, retiring || takeover?.kind === "in-progress"), ...resolved, nodeId: saved.daemon.nodeId } };
   }
   const record = await readIdentityFile(paths.recordPath);
   if ("refused" in record) return record;
   if (request.local === true && record.text !== undefined && await recordHasTunnelService(paths.recordPath)) {
     return { refused: "Cannot use --local with an existing tunnel service; run cairn uninstall first." };
   }
-  if (nodeIdDefaulted === true && record.text !== undefined) return { refused: `${paths.configPath} is absent with an install record; supply the original --node-id` };
-  validateHostNodeId(resolved.nodeId);
-  return { request: resolved };
+  if (nodeIdDefaulted && record.text !== undefined && retry?.nodeId === undefined) {
+    return { refused: `${paths.configPath} is absent with an install record; supply the original --node-id` };
+  }
+  const nodeId = nodeIdDefaulted ? retry?.nodeId ?? resolved.nodeId : resolved.nodeId;
+  if (retry?.nodeId !== undefined && nodeId !== retry.nodeId) return { refused: "The node ID differs from the recorded gateway takeover." };
+  validateHostNodeId(nodeId);
+  return { ...retirement, request: { ...retry, ...resolved, nodeId } };
+}
+
+function savedTakeoverFlags(saved: CairnConfigInput, retry: NonNullable<InstallRecord["keptGatewayRestore"]>["retry"], resuming: boolean) {
+  if (!resuming) return {};
+  const relayHostname = saved.tunnel.relayHostname ?? retry?.relayHostname;
+  const modelGatewayMachine = saved.modelRelay?.gatewayNodeId ?? retry?.modelGatewayMachine;
+  return { ...(retry?.launchDaemon === undefined ? {} : { launchDaemon: retry.launchDaemon }),
+    ...(relayHostname === undefined || modelGatewayMachine === undefined ? {} : { relayHostname, modelGatewayMachine }) };
+}
+
+async function readTakeoverResume(path: string, resumeDigest: string | null | undefined) {
+  if (resumeDigest === undefined) return undefined;
+  const problems: string[] = [];
+  const record = await readInstallRecord(path, problems);
+  return problems.length ? { kind: "conflict" as const, reason: problems.join("; ") } : classifyKeptTakeover(resumeDigest, record);
 }
 
 async function readIdentityFile(path: string): Promise<{ text: string | undefined } | { refused: string }> {
@@ -366,7 +390,7 @@ export async function planHostConfig(request: HostInstallRequest, context: HostI
   const codexProblems = await setWindowsCodexPath(config, context.platform, context.resolveCli, problems);
   codexProblems.forEach(context.warn ?? context.print ?? console.warn);
   const fleetModelGateway = planAndApplyHostFleetGateway(request, existing, config, paths, problems);
-  const codexUsageAdded = await addCodexUsageSettings(config, existing, request, context, paths.cairnState, problems);
+  const codexUsageAdded = context.restoreKeptGateway === true ? undefined : await addCodexUsageSettings(config, existing, request, context, paths.cairnState, problems);
   addReviewHistory(config, request, context);
   applyWebhookHostname(config, request);
   checkListeningPorts(config, request, problems);

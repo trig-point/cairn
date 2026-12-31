@@ -7,7 +7,8 @@ import { CorpusHomePolicyError, preflightCorpusHome } from "@cairn/contract/corp
 import { inspectAgentEnvironment } from "@cairn/agent-environment";
 import { CONFIG_FILE_MODE } from "@cairn/contract/config-writer";
 import { dockerAvailable } from "./model-gateway-install.ts";
-import { keptGatewaysRefusal } from "./kept-gateways.ts";
+import { readVerifiedKeptGateways } from "./kept-gateways.ts";
+import { keptGatewayChoice } from "./kept-gateway-restore.ts";
 import { emitHelperRun } from "./command-telemetry.ts";
 import { runHostInstall } from "./install-host.ts";
 import type { CheckedHostInstall } from "./install-shared-types.ts";
@@ -48,9 +49,6 @@ async function installPreflight(parsed: ParsedInstallRequest, context: InstallCo
     try { await recheckLegacyCorpus(context.environment, context.host.legacySetup.expected); }
     catch (error) { return refused(error instanceof Error ? error.message : LEGACY_CORPUS_CHANGED); }
   }
-  const kept = await installWait(context, "checking kept gateways", context.host?.clock ?? context.member?.clock ?? admissionClock,
-    () => keptGatewaysRefusal(context.environment, context.platform, context.docker), result => result === undefined);
-  if (kept !== undefined) return refused(kept);
   try { await preflightCorpusHome(context.environment, context.platform); }
   catch (error) {
     if (error instanceof CorpusHomePolicyError) return { status: "refused", reason: error.message };
@@ -64,6 +62,29 @@ function runInstallOperation(parsed: ParsedInstallRequest, context: InstallConte
 async function runInstallOperation(parsed: ParsedInstallRequest, context: InstallContext, stage: "configuration" | "services" | "check"): Promise<InstallOutcome | CheckedHostInstall> {
   const preflight = await installPreflight(parsed, context);
   if (preflight !== undefined) return preflight;
+  const takeover = await prepareKeptInstall(parsed, context);
+  if ("reason" in takeover) return takeover;
+  return installOperation(takeover.request, takeover.context, stage);
+}
+
+async function prepareKeptInstall(parsed: ParsedInstallRequest, context: InstallContext): Promise<{ request: ParsedInstallRequest; context: InstallContext } | Extract<InstallOutcome, { status: "refused" }>> {
+  const kept = await installWait(context, "checking kept gateways", context.host?.clock ?? context.member?.clock ?? admissionClock,
+    () => readVerifiedKeptGateways(context.environment, context.platform, context.docker, true), result => typeof result !== "string");
+  if (typeof kept === "string") return refused(kept);
+  if (kept === undefined) return { request: parsed, context: { ...context, keptGatewayDigest: null } };
+  const selected = parsed.role === "host" ? await resolveHostInstallRequest(parsed, context.environment, kept.resuming ? kept.digest : undefined) : { request: parsed };
+  if ("refused" in selected) return refused(selected.refused);
+  const request = selected.request;
+  const local = request.role === "host" && request.local !== true
+    && (request.modelGatewayMachine ?? (kept.resuming || request.relayHostname !== undefined ? request.nodeId : undefined)) === request.nodeId;
+  const mismatch = keptGatewayChoice(kept, local, request.modelGatewayKinds ?? kept.manifest.kinds, context.print);
+  if (mismatch !== undefined) return { status: "refused", reason: mismatch };
+  if (!local && kept.resuming && request.role === "host") return refused("Nothing changed. Select this host and the kept gateway kinds to resume takeover.");
+  return { request: local && request.relayHostname !== undefined ? { ...request, modelGatewayMachine: request.nodeId, modelGateway: true, modelGatewayKinds: kept.manifest.kinds } : request,
+    context: { ...context, keptGatewayDigest: kept.digest, ...(local ? { restoreKeptGateway: true } : {}) } };
+}
+
+async function installOperation(parsed: ParsedInstallRequest, context: InstallContext, stage: "configuration" | "services" | "check"): Promise<InstallOutcome | CheckedHostInstall> {
   const nodeRefusal = checkNodePin(context);
   if (nodeRefusal !== undefined) {
     return refused(nodeRefusal);
@@ -74,13 +95,14 @@ async function runInstallOperation(parsed: ParsedInstallRequest, context: Instal
     return "refused" in gateway ? refused(gateway.refused) : runHostInstall(gateway.request, gateway.context, stage);
   }
   let request: InstallRequest;
+  let retiring = false;
   if (parsed.role === "host") {
-    const selected = await resolveHostInstallRequest(parsed, context.environment);
+    const selected = await resolveHostInstallRequest(parsed, context.environment, context.keptGatewayDigest === null ? null : undefined);
     if ("refused" in selected) return refused(selected.refused);
-    request = selected.request;
-    validateHostFlags(request);
+    ({ request, retiring = false } = selected);
   } else request = parsed;
-  const gateway = await prepareInstallGateway(request, context);
+  if (request.role === "host") validateHostFlags(request);
+  const gateway = await prepareInstallGateway(request, context, retiring);
   if ("refused" in gateway) return refused(gateway.refused);
   if (stage === "check" && gateway.request.role === "host") return runHostInstall(gateway.request, gateway.context, "check");
   const records = narrowedFoldersRecords(context.environment);
@@ -96,10 +118,14 @@ async function runInstallOperation(parsed: ParsedInstallRequest, context: Instal
   return outcome;
 }
 
-async function prepareInstallGateway<Request extends ParsedInstallRequest>(request: Request, context: InstallContext): Promise<{ request: Request; context: InstallContext } | { refused: string }> {
+async function prepareInstallGateway<Request extends ParsedInstallRequest>(request: Request, context: InstallContext, retiring = false): Promise<{ request: Request; context: InstallContext } | { refused: string }> {
+  if (retiring) return { request, context };
   // The gateway machine runs the balancers, so naming this host as it needs Docker here too.
   if (request.role === "host" && request.modelGatewayMachine !== undefined && request.modelGatewayMachine === request.nodeId) request = { ...request, modelGateway: true };
-  if (request.modelGateway === true) {
+  if (request.modelGateway === true && typeof context.keptGatewayDigest === "string" && context.restoreKeptGateway !== true) {
+    return { refused: "Nothing changed. Take over the kept gateways before installing a gateway on this host." };
+  }
+  if (request.modelGateway === true && typeof context.keptGatewayDigest !== "string") {
     // The record is asked first: with Docker down the person would otherwise not learn which machine runs the gateways.
     const closed = await readGatewayMoveRefusal(context.environment, request.nodeId);
     if (closed !== undefined) return { refused: `${closed} Nothing was written.` };
@@ -137,7 +163,7 @@ function checkNodePin(context: InstallContext): string | undefined {
 }
 
 
-function refused(reason: string): InstallOutcome { return { status: "refused", reason }; }
+function refused(reason: string): Extract<InstallOutcome, { status: "refused" }> { return { status: "refused", reason }; }
 
 async function registerInstalledCorpus(request: InstallRequest, context: InstallContext, written: InstallOutcome, publicationLock: RunLock): Promise<InstallOutcome> {
   if (written.status !== "written") return written;

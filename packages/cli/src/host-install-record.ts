@@ -18,7 +18,7 @@ import { redactCommandText } from "./command-redaction.ts";
 import { windowsHerdrChangedFields } from "./herdr-consent-text.ts";
 
 export type { InstallRecord } from "./install-shared-types.ts";
-import type { HerdrChangeCause, InstallRecord, RecordedService } from "./install-shared-types.ts";
+import { keptRetryFields, type HerdrChangeCause, type InstallRecord, type RecordedService } from "./install-shared-types.ts";
 export type ServiceOperation = "register" | "replace" | "start" | "skip";
 export type ServicePlan = Readonly<{
   spec: ServiceSpec;
@@ -232,9 +232,15 @@ function validGatewayFields(raw: Record<string, unknown>): boolean {
   if (raw.modelGateway !== undefined && !validModelGatewayRecord(raw.modelGateway)) return false;
   const restore = raw.keptGatewayRestore;
   if (restore !== undefined && (raw.modelGateway === undefined || !objectRecord(restore) || typeof restore.digest !== "string"
-    || !validDigest(restore.digest) || (restore.phase !== "pending" && restore.phase !== "swept"))) return false;
+    || !validDigest(restore.digest) || (restore.phase !== "pending" && restore.phase !== "swept")
+    || (restore.retry !== undefined && (!objectRecord(restore.retry) || !Object.entries(restore.retry)
+      .every(([key, value]) => keptRetryFields.some(field => field === key) && validKeptRetryValue(key, value)))))) return false;
   if (raw.movedGateways !== undefined && !validMovedGateways(raw.movedGateways)) return false;
   return raw.fleetModelGateway === undefined || raw.fleetModelGateway === "gateway" || raw.fleetModelGateway === "own-logins";
+}
+function validKeptRetryValue(key: string, value: unknown): boolean {
+  if (key === "allowBypass" || key === "launchDaemon") return typeof value === "boolean";
+  return key.endsWith("Port") ? typeof value === "number" && Number.isInteger(value) && value > 0 && value <= 65535 : typeof value === "string";
 }
 
 function validMovedGateways(value: unknown): boolean {
