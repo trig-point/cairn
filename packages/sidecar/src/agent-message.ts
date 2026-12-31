@@ -47,6 +47,7 @@ const refused = (reason: string): Answer => ({ outcome: "refused", reason });
 const CONFLICTING_ID: Answer = { outcome: "not-confirmed", reason: AGENT_MESSAGE_ID_CONFLICT };
 const URGENT_TARGET = "Urgent messages require a proven orchestrator";
 const INBOX_UNAVAILABLE = "Host inbox unavailable";
+const URGENT_UNREAD: Answer = { outcome: "not-confirmed", reason: "Inbox receipt unavailable. Retry with the same ID" };
 const NOT_KEPT = "the host can't keep messages";
 const UNREADABLE = "the host can't tell now who is under whom; try again";
 const YOURSELF = "you can't send to yourself";
@@ -274,14 +275,14 @@ function inboxAnswer(options: InboxRouting, request: InboxRequest, sender: Agent
   try {
     if (sender !== undefined || request.urgent !== undefined) {
       const result = options.inbox.hostInbox.receipt(inboxRequest(request, sender));
-      if (result.kind === "committed") return { outcome: "delivered" };
-      if (result.kind === "error") return result.code === "conflict" ? CONFLICTING_ID : refused(INBOX_UNAVAILABLE);
+      if (result.kind === "committed") return { outcome: "delivered", urgentPrompt: result.urgentPrompt };
+      if (result.kind === "error") return result.code === "conflict" ? CONFLICTING_ID : request.urgent === undefined ? refused(INBOX_UNAVAILABLE) : URGENT_UNREAD;
     }
     const saved = options.inbox.findMessage(request.id, sender, inboxText(request), request.question, messageIdentity(request));
     if (saved !== undefined) return saved === "same" && request.urgent === undefined ? { outcome: "delivered" } : CONFLICTING_ID;
   } catch (error: unknown) {
     options.diagnostics(error);
-    return refused(INBOX_UNAVAILABLE);
+    return request.urgent === undefined ? refused(INBOX_UNAVAILABLE) : URGENT_UNREAD;
   }
   return undefined;
 }
@@ -303,19 +304,18 @@ async function deliverUrgent(send: Send, message: NewAgentMessage, recipient: Ag
     box, priority: "normal", senderName: sender.name!, senderMachine: sender.node,
     senderRole: sender.role === "director" || sender.role === "orchestrator" ? sender.role : "lane", senderRelation: sender.relation,
   });
-  if (result.kind === "error") return inboxFailure(result);
-  if (result.replayed === true) return { outcome: "delivered" };
+  if (result.kind === "error") return result.code === "unavailable" ? URGENT_UNREAD : inboxFailure(result);
+  if (result.replayed === true) return { outcome: "delivered", urgentPrompt: result.urgentPrompt };
   const { entryId, createdAt } = result.receipt;
-  let urgentPrompt: NonNullable<Answer["urgentPrompt"]> = "pending";
   try {
     options.diagnostics(`Urgent live fault ${createdAt} from ${sender.name} on ${sender.node}: ${urgent.reason}`);
     if (options.inboxAttempts !== undefined) announceStored(options.inboxAttempts, { id: request.id, text: request.text, report: reportOf(send, to, target) });
-    urgentPrompt = await options.tryUrgent?.(recipient, entryId) ?? "pending";
+    await options.tryUrgent?.(recipient, entryId);
   } catch (error: unknown) {
     options.diagnostics(new Error(`Urgent prompt failed for entry ${entryId}`, { cause: error }));
-    urgentPrompt = "unconfirmed";
   }
-  return { outcome: "delivered", urgentPrompt, target: { name: target.name!, machine: target.node }, unsearched };
+  const saved = inboxAnswer(options, request, ref);
+  return { ...(saved?.outcome === "delivered" ? saved : { reason: URGENT_UNREAD.reason }), outcome: "delivered", target: { name: target.name!, machine: target.node }, unsearched };
 }
 
 function recordInbox(send: Send, message: NewAgentMessage, destination: AgentMessageInbox,
@@ -621,7 +621,7 @@ async function run(options: AgentMessageOptions, message: AgentMessageRequestMes
   // The inbox can hold a post even when the message store missed its record.
   const sender = from === undefined || another !== undefined ? undefined : stableAgentRef(toGroupable(roster[from]!));
   const posted = inboxAnswer(options, request, sender);
-  if (posted !== undefined && (posted.reason !== INBOX_UNAVAILABLE || urgent !== undefined)) return posted;
+  if (posted !== undefined && posted.reason !== INBOX_UNAVAILABLE) return posted;
   if (from === undefined || another !== undefined) return refused("your pane does not hold exactly one agent");
   const agents = readRows(options, roster, options.diagnostics);
   if (!agents[from]!.sessionId || !agents[from]!.agentKind) return refused("you are still starting");

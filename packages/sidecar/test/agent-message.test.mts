@@ -693,11 +693,13 @@ void test("urgent messages commit only for authorized orchestrator targets", asy
       assert.partialDeepStrictEqual(entry.entry, { urgent });
       assert.equal(recipient.value, `c-${to}`);
       assert.equal(entryId, entry.entry.id);
+      if (prompt !== "pending") hostInbox.urgentAttempt(entryId, "attempt");
+      if (prompt === "typed") hostInbox.urgentAttempt(entryId, "typed");
       return prompt;
     };
     assert.partialDeepStrictEqual(await send(from, request), { outcome: "delivered", urgentPrompt: prompt });
     bypass.send = () => { assert.fail("A retry must not type again"); };
-    assert.equal((await send(from, request)).outcome, "delivered");
+    assert.partialDeepStrictEqual(await send(from, request), { outcome: "delivered", urgentPrompt: prompt });
     for (const retry of [{ requestId, agent: to, text }, { ...request, urgent: { ...urgent, reason: "Changed" } }]) {
       assert.equal((await send(from, retry)).reason, AGENT_MESSAGE_ID_CONFLICT);
     }
@@ -722,18 +724,28 @@ void test("urgent retries do not prompt again after a replayed send receipt", as
   const { send, prompt, hostInbox, audit } = host(context);
   const request = { requestId: "fault-replay", agent: "a-orch", urgent: { kind: "live-fault", reason: "Service stopped" } } as const;
   let attempts = 0;
-  prompt.send = () => { attempts += 1; return "typed"; };
+  prompt.send = (_ref, entryId) => {
+    attempts += 1;
+    hostInbox.urgentAttempt(entryId, "attempt");
+    hostInbox.urgentAttempt(entryId, "typed");
+    return "typed";
+  };
   assert.equal((await send("lane-a", request)).urgentPrompt, "typed");
   context.mock.method(hostInbox, "receipt", () => ({ kind: "missing" }));
-  assert.equal((await send("lane-a", request)).outcome, "delivered");
+  assert.partialDeepStrictEqual(await send("lane-a", request), { outcome: "delivered", urgentPrompt: "typed" });
   assert.equal(attempts, 1);
   assert.equal(audit.length, 1);
 });
 
 void test("a stored urgent send stays unconfirmed if its sender pane disappears", async context => {
-  const { world, listed, send } = host(context);
+  const { world, listed, prompt, send } = host(context);
   const request = { requestId: "fault-retry", agent: "a-orch", urgent: { kind: "live-fault", reason: "Service stopped" } } as const;
-  assert.equal((await send("lane-a", request)).outcome, "delivered");
-  world.away.add(listed("lane-a").node);
-  assert.equal((await send("lane-a", request)).outcome, "not-confirmed");
+  world.fail = "after";
+  prompt.send = () => { throw new Error("Cannot find recipient"); };
+  assert.partialDeepStrictEqual(await send("lane-a", request), { outcome: "delivered", urgentPrompt: "pending" });
+  for (const obscure of [() => { world.inboxUnreadable = true; }, () => { world.away.add(listed("lane-a").node); }]) {
+    obscure();
+    assert.partialDeepStrictEqual(await send("lane-a", request), { outcome: "not-confirmed", reason: "Inbox receipt unavailable. Retry with the same ID" });
+    world.inboxUnreadable = false;
+  }
 });

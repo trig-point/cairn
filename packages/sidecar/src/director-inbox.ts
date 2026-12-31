@@ -335,7 +335,7 @@ export type HostInboxCursor = Readonly<{ priority: number; store: HostInboxAddre
 export type HostInboxItem = Readonly<{ store: "director"; entry: Entry }> | Readonly<{ store: "orchestrator"; entry: HostInboxEntry }>;
 type InboxPage = Readonly<{ entries: readonly HostInboxItem[]; next?: HostInboxCursor }>;
 type InboxFailure = Readonly<{ kind: "error"; code: "unavailable" | "inbox-full" | "conflict" | "invalid"; detail: string }>;
-type SendResult = Readonly<{ kind: "committed"; receipt: HostInboxReceipt; replayed?: true }> | InboxFailure;
+type SendResult = Readonly<{ kind: "committed"; receipt: HostInboxReceipt; replayed?: true; urgentPrompt?: "pending" | "typed" | "unconfirmed" }> | InboxFailure;
 type ReceiptRequest = Omit<HostInboxSend, "senderRef"> & { senderRef: AgentRoleRef | undefined };
 type NoticeResult = Readonly<{ kind: "stored"; id: string }> | Readonly<{ kind: "replayed" | "withdrawn" }> | InboxFailure;
 type AckResult = Readonly<{ target: HostInboxAddress; kind: "acked" | "not-found" }>;
@@ -491,10 +491,14 @@ function acknowledgeAgentInbox(db: DatabaseSync, owners: DirectorKeys, ids: read
 function receiptFor(db: DatabaseSync, request: ReceiptRequest, text: string | undefined): SendResult | undefined {
   const saved = db.prepare("SELECT sender, request, entry_id, box, created_at FROM inbox_receipts WHERE id = ?").get(request.id);
   if (saved === undefined) return undefined;
-  if (request.senderRef === undefined || text === undefined || saved.request !== requestIdentity(request, text) || !inboxKeys(db, refKey(request.senderRef)).includes(String(saved.sender))) {
+  if (request.senderRef === undefined) return inboxRefusal("unavailable", "Sender pane unavailable");
+  if (text === undefined || saved.request !== requestIdentity(request, text) || !inboxKeys(db, refKey(request.senderRef)).includes(String(saved.sender))) {
     return inboxRefusal("conflict", "Message ID already used");
   }
-  return { kind: "committed", receipt: { id: request.id, entryId: String(saved.entry_id), box: saved.box as HostInboxBox, createdAt: String(saved.created_at) } };
+  const receipt = { id: request.id, entryId: String(saved.entry_id), box: saved.box as HostInboxBox, createdAt: String(saved.created_at) };
+  const row = request.urgent === undefined ? undefined : db.prepare("SELECT * FROM inbox_entries WHERE id = ?").get(receipt.entryId);
+  const entry = row === undefined ? undefined : hostEntryFrom(row);
+  return { kind: "committed", receipt, ...(entry?.kind === "message" && { urgentPrompt: entry.urgentAttempt?.status ?? "pending" }) };
 }
 
 const requestIdentity = ({ written, question, urgent }: Omit<HostInboxSend, "senderRef">, text: string): string =>
@@ -513,7 +517,7 @@ function hasSpace(db: DatabaseSync, keys: string, box: HostInboxBox, record: str
 function storedRecord(entry: HostInboxEntry): string {
   const { recipientRef, text, kind, source } = entry;
   const details = entry.kind === "message"
-    ? { senderRef: entry.senderRef, senderName: entry.senderName, senderMachine: entry.senderMachine, question: entry.question, urgent: entry.urgent, senderRole: entry.senderRole, senderRelation: entry.senderRelation }
+    ? { senderRef: entry.senderRef, senderName: entry.senderName, senderMachine: entry.senderMachine, question: entry.question, urgent: entry.urgent, urgentAttempt: entry.urgentAttempt, senderRole: entry.senderRole, senderRelation: entry.senderRelation }
     : { subjectLaneRef: entry.subjectLaneRef, noticeKind: entry.noticeKind, completionIdentity: entry.completionIdentity };
   return JSON.stringify({ recipientRef, text, kind, source, ...details });
 }
@@ -835,6 +839,16 @@ export function hostInboxStorage(store: () => DatabaseSync, onError: (error: unk
         return { ...item, key };
       }));
     },
+    urgentAttempt: (entryId: string, action: "attempt" | "typed" | "pending") => transaction(db => {
+      const mark = action === "attempt";
+      const update = action === "pending" ? "json_remove(record, '$.urgentAttempt')"
+        : `json_set(record, '$.urgentAttempt', json_object('at', ?2, 'status', '${mark ? "unconfirmed" : "typed"}'))`;
+      const eligible = mark ? "read_at IS NULL AND acked_at IS NULL AND json_extract(record, '$.urgentAttempt') IS NULL"
+        : "json_extract(record, '$.urgentAttempt.status') = 'unconfirmed'";
+      const statement = db.prepare(`UPDATE inbox_entries SET record = ${update} WHERE id = ?1 AND ${eligible}`);
+      const result = action === "pending" ? statement.run(entryId) : statement.run(entryId, now().toISOString());
+      return { kind: "updated" as const, changed: result.changes === 1 };
+    }),
     setWakeProblem: (owner: HostInboxOwner, targets: readonly HostInboxAddress[], problem: string | null) => transaction(db => {
       const keys = keysJson(db, owner), detail = problem?.slice(0, DIRECTOR_INBOX_MAX_WAKE_PROBLEM_CHARS) || null;
       for (const target of targets) {

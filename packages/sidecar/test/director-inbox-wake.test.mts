@@ -661,14 +661,21 @@ void test("acknowledging the last item after a refused wake frees the next Lanes
 const fault = { kind: "live-fault", reason: "Service stopped" } as const;
 
 void test("unread urgent mail wakes a busy orchestrator once when it becomes idle", { timeout }, async context => {
-  const { advance, mail, status, typed, orchestrator } = await fixture(context, true);
+  const { advance, mail, status, typed, orchestrator, host, port } = await fixture(context, true);
   status("idle", "idle", "working");
   const entryId = mail("orchestrators", true, fault);
   await advance(0);
   assert.equal(typed.length, 0);
+  port.send = validator => {
+    const open = host().openEntries({ ref: poster }, "orchestrators");
+    assert.equal(open.kind, "open");
+    assert.partialDeepStrictEqual(open.entries[0]?.entry, { urgentAttempt: { status: "unconfirmed" } });
+    return written(validator);
+  };
   status("idle");
   await advance(0);
   assert.equal(typed.length, 1);
+  port.send = written;
   assert.match(typed[0]!.text, /your-director name=Other .*answer=needed/u);
   assert.ok(typed[0]!.text.includes(`cairn agent inbox ack ${entryId}`));
   orchestrator.cairnRef = true;
@@ -705,8 +712,7 @@ void test("read or acknowledged urgent mail cancels the wake before typing", { t
 });
 
 void test("urgent attempts report one guarded result and keep ordinary mail on schedule", { timeout }, async context => {
-  const { advance, mail, typed, orchestrator, tryUrgent, port, restart, host } = await fixture(context, true);
-  mail("lanes");
+  const { advance, mail, typed, orchestrator, tryUrgent, port, restart, host, readBox, inboxPath } = await fixture(context, true);
   orchestrator.capable = false;
   const entryId = mail("orchestrators", false, fault);
   assert.equal(await tryUrgent(entryId), "pending");
@@ -730,11 +736,30 @@ void test("urgent attempts report one guarded result and keep ordinary mail on s
   assert.equal(uncertainAttempts, 1);
   assert.deepEqual(times(typed), [60_000]);
   port.send = written;
-  await advance(WAKE_INTERVAL_MS - 1);
-  assert.deepEqual(times(typed), [60_000]);
-  await advance(1);
-  assert.equal(typed.at(-1)?.text, "Inbox waiting. Run the shell command cairn agent inbox read.");
   restart();
   await advance(0);
-  assert.ok(typed.some(prompt => prompt.at === 60_000 + WAKE_INTERVAL_MS && prompt.text.includes(entryId)));
+  assert.equal(typed.filter(prompt => prompt.text.includes("cairn agent inbox ack")).length, 1);
+  assert.ok(typed[0]!.text.includes(entryId));
+  const nextFault = mail("orchestrators", false, fault);
+  assert.equal(await tryUrgent(nextFault), "typed");
+  readBox("orchestrators");
+  const beforeNormal = typed.length;
+  mail("lanes");
+  await advance(14_999);
+  assert.equal(typed.length, beforeNormal);
+  await advance(1);
+  assert.equal(typed.length, beforeNormal + 1);
+  assert.match(typed.at(-1)!.text, /Inbox waiting/u);
+  port.send = refusedByConnector;
+  const refused = mail("orchestrators", false, fault);
+  assert.equal(await tryUrgent(refused), "pending");
+  port.send = written;
+  await advance(60_000);
+  assert.ok(typed.at(-1)!.text.includes(refused));
+  const database = new DatabaseSync(inboxPath);
+  try {
+    database.exec("CREATE TRIGGER block_attempt BEFORE UPDATE OF record ON inbox_entries BEGIN SELECT raise(ABORT, 'cannot save attempt'); END");
+    assert.equal(await tryUrgent(mail("orchestrators", false, fault)), "pending");
+    assert.ok(typed.at(-1)!.text.includes(refused));
+  } finally { database.close(); }
 });
