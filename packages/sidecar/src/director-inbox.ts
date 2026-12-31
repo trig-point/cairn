@@ -15,7 +15,7 @@ import { DIRECTOR_INBOX_STAGING_PREFIX } from "@cairn/contract/host-state-list";
 import type { FeedConsumer } from "./feed/index.ts";
 import { checkNamedDirector, type DirectorRefusal } from "./named-director.ts";
 import { isCurrentLane, UNNAMED_CREW, type operatorAskDisposition } from "./operator-asks.ts";
-import { completionHeadline, type QueuedReport, type ReportAttemptSource, type ReportSender } from "./router/report-prompts.ts";
+import { completionHeadline, type HostInboxNoticeKey, type QueuedReport, type ReportAttemptSource, type ReportSender } from "./router/report-prompts.ts";
 import type { RouterDispositionTable, RouterHandlerContext } from "./router/router.ts";
 import type { AgentRoleRef, SenderIdentityStore } from "./sender-identity.ts";
 import { existingDatabaseUri } from "./sqlite-uri.ts";
@@ -328,7 +328,7 @@ export type HostInboxSend = Readonly<{
   id: string; senderRef: AgentRoleRef; written: string; text: string; question: boolean; urgent?: HostInboxUrgent;
 }>;
 export type HostInboxReceipt = Readonly<{ id: string; entryId: string; box: HostInboxBox; createdAt: string }>;
-export type HostInboxNoticeKey = Readonly<{ subjectLaneRef: AgentRoleRef; noticeKind: string; completionIdentity: TurnCompletionIdentity }>;
+export type { HostInboxNoticeKey } from "./router/report-prompts.ts";
 export type HostInboxAddress = Readonly<{ store: "director" | "orchestrator"; id: string }>;
 export type HostInboxCursor = Readonly<{ priority: number; store: HostInboxAddress["store"]; seq: number }>;
 export type HostInboxItem = Readonly<{ store: "director"; entry: Entry }> | Readonly<{ store: "orchestrator"; entry: HostInboxEntry }>;

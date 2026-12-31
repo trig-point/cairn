@@ -1,11 +1,9 @@
 import { createHash, randomUUID } from "node:crypto";
-import type { ErrorMessage, LeaseReleaseMessage, PromptSender, ReportStatusGetMessage, ReportStatusMessage, ServerMessage, SessionPromptMessage } from "@cairn/contract";
+import type { AgentParentLink, ErrorMessage, LeaseReleaseMessage, PromptSender, ReportStatusGetMessage, ReportStatusMessage, ServerMessage, SessionPromptMessage, TurnCompletionIdentity } from "@cairn/contract";
 import { REPORT_QUEUED_CAPABILITY, resolveFleetParentRef } from "@cairn/contract";
 import { laneSenderSuffix, readCompletionReport } from "@cairn/contract/fleet";
 import type { FenceReadinessTimer } from "../connector-uplink/fence-readiness.ts";
 import type { MachineAuthorityRegistry } from "../connector-uplink/machine-authority.ts";
-import type { HostInboxNoticeKey } from "../director-inbox.ts";
-import type { AgentRoleRef } from "../sender-identity.ts";
 import type { FeedConsumer } from "../feed/index.ts";
 import { OCCUPIED_LINE_RETRY_MS, sessionDeliveryRefusal, type SessionInputHandler } from "../input/index.ts";
 import type { LeaseRegistry } from "../lease/index.ts";
@@ -75,8 +73,9 @@ export type NoticeReceipts = Readonly<{
   wanted?: () => boolean;
 }>;
 
+export type HostInboxNoticeKey = Readonly<{ subjectLaneRef: AgentParentLink["ref"]; noticeKind: string; completionIdentity: TurnCompletionIdentity }>;
 export type NoticeDelivery = "direct" | "orchestrators" | HostInboxNoticeKey | Readonly<{ id: string }>;
-type InboxRecipient = Readonly<{ kind: "director" | "orchestrator"; ref: AgentRoleRef }>;
+type InboxRecipient = Readonly<{ kind: "director" | "orchestrator"; ref: AgentParentLink["ref"] }>;
 export type ReportInbox = Readonly<{
   destination: (target: QueuedReport["target"]) => InboxRecipient | "direct" | undefined;
   notice: (target: NoticeTarget, text: string, receipts?: NoticeReceipts, delivery?: NoticeDelivery) => boolean;

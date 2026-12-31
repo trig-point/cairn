@@ -1,8 +1,7 @@
 import { fleetParentRefFromWire, isGroupLeader, resolveFleetParentRef } from "@cairn/contract";
-import type { HostInboxNoticeKey } from "../director-inbox.ts";
 import type { FenceReadinessTimer } from "../connector-uplink/fence-readiness.ts";
 import { agentKey, type AuthoritativeList, type FeedConsumer, type ListedLane, type ListedTurn } from "../feed/index.ts";
-import type { NoticeTarget, QueuedReport, ReportOutcome, ReportPrompts } from "./report-prompts.ts";
+import type { HostInboxNoticeKey, NoticeTarget, QueuedReport, ReportOutcome, ReportPrompts } from "./report-prompts.ts";
 
 type Options = Readonly<{
   feed: Pick<FeedConsumer, "onAuthoritativeList" | "onGeminiRead" | "onRosterComplete" | "getRoster" | "absenceProvenFor" | "subscribe" | "locateOccurrence" | "occurrenceAfterReconnect">;
