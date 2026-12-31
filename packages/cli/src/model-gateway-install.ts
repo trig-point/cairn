@@ -326,11 +326,11 @@ export function createModelGatewayDockerAdapter(platform: NodeJS.Platform, runne
       return runner(backend === "wsl" ? "wsl.exe" : "docker",
         backend === "wsl" ? ["--exec", "docker", ...argumentsList] : argumentsList, outputMode, signal);
     },
-    runWithInput: async (argumentsList, input, signal, output) => {
-      if (platform !== "win32") return inputRunner("docker", argumentsList, input, signal, output);
+    runWithInput: async (argumentsList, input, signal, output, mode) => {
+      if (platform !== "win32" || argumentsList[0] === "--host") return inputRunner("docker", argumentsList, input, signal, output, mode);
       await select();
       if (backend === undefined) throw new Error(unavailableReason);
-      return inputRunner(backend === "wsl" ? "wsl.exe" : "docker", backend === "wsl" ? ["--exec", "docker", ...argumentsList] : argumentsList, input, signal, output);
+      return inputRunner(backend === "wsl" ? "wsl.exe" : "docker", backend === "wsl" ? ["--exec", "docker", ...argumentsList] : argumentsList, input, signal, output, mode);
     },
     stream: async (argumentsList, input, signal) => {
       if (platform === "win32") {
@@ -380,7 +380,7 @@ function endpointDockerAdapter(endpoint: string, runner: DockerProgramRunner, in
       }
       return result;
     },
-    runWithInput: (argumentsList, input, signal, output) => inputRunner("docker", [...host, ...argumentsList], input, signal, output),
+    runWithInput: (argumentsList, input, signal, output, mode) => inputRunner("docker", [...host, ...argumentsList], input, signal, output, mode),
     stream: (argumentsList, input, signal) => Promise.resolve(runDockerStream("docker", [...host, ...argumentsList], dockerEnvironment(), input, signal)),
     runCleanup: (argumentsList, outputMode = "capture", signal) => cleanupRunner("docker", [...host, ...argumentsList], outputMode, signal),
     hostPath: () => Promise.reject(new Error(`The gateway Docker endpoint ${endpoint} cannot mount local paths.`)),
@@ -3131,19 +3131,23 @@ function dockerEnvironment(): NodeJS.ProcessEnv {
  * then stdin closes. A failed or abandoned answer closes stdin empty. Settles once the program and `input` are done.
  */
 export function runDockerProgramWithInput(program: string, argumentsList: readonly string[], input: (signal: AbortSignal) => Promise<string>,
-  signal?: AbortSignal, output?: (chunk: string, stream: "stdout" | "stderr") => void): Promise<DockerCommandResult> {
+  signal?: AbortSignal, output?: (chunk: string, stream: "stdout" | "stderr") => void, mode?: "capture"): Promise<DockerCommandResult> {
   if (signal?.aborted === true) return Promise.resolve({ exitCode: 1, stdout: "" });
   return new Promise((resolve) => {
     let childProcess;
-    try { childProcess = spawn(program, [...argumentsList], { env: dockerEnvironment(), stdio: ["pipe", output === undefined ? "inherit" : "pipe", output === undefined ? "inherit" : "pipe"], windowsHide: true }); }
+    try { childProcess = spawn(program, [...argumentsList], { env: dockerEnvironment(), stdio: ["pipe", output === undefined && mode === undefined ? "inherit" : "pipe", output === undefined && mode === undefined ? "inherit" : "pipe"], windowsHide: true }); }
     catch (error) { resolve({ exitCode: 127, stdout: "", stderr: error instanceof Error ? error.message : String(error) }); return; }
     const child = childProcess;
     const stdin = child.stdin!;
     const ended = new AbortController();
+    const stdout: Buffer[] = [];
     // The program can exit before it reads its answer.
     stdin.on("error", () => undefined);
     const stop = (): void => { child.kill("SIGKILL"); stdin.destroy(); child.stdout?.destroy(); child.stderr?.destroy(); };
-    child.stdout?.on("data", (chunk: Buffer) => output?.(chunk.toString("utf8"), "stdout"));
+    child.stdout?.on("data", (chunk: Buffer) => {
+      if (mode === "capture") stdout.push(chunk);
+      output?.(chunk.toString("utf8"), "stdout");
+    });
     child.stderr?.on("data", (chunk: Buffer) => output?.(chunk.toString("utf8"), "stderr"));
     signal?.addEventListener("abort", stop, { once: true });
     const answered = input(signal === undefined ? ended.signal : AbortSignal.any([signal, ended.signal]))
@@ -3155,7 +3159,8 @@ export function runDockerProgramWithInput(program: string, argumentsList: readon
       signal?.removeEventListener("abort", stop);
       ended.abort();
       void answered.then(() => {
-        resolve(failure !== undefined ? { exitCode: 127, stdout: "", stderr: failure } : { exitCode: signal?.aborted === true ? 1 : code ?? 1, stdout: "" });
+        resolve(failure !== undefined ? { exitCode: 127, stdout: "", stderr: failure }
+          : { exitCode: signal?.aborted === true ? 1 : code ?? 1, stdout: Buffer.concat(stdout).toString("utf8") });
       });
     });
   });

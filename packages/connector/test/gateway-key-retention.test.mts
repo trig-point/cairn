@@ -512,10 +512,10 @@ function recordHelper(helpers: string[], args: readonly string[], input: string 
   if (args[0] === "run" && args[1] === "--rm") helpers.push(args.includes("--entrypoint") ? "volume" : input?.includes('request = "PUT"') ? "PUT" : "GET");
 }
 
-async function geminiFixture(context: TestContext, replace: typeof durableReplaceFile | undefined = scratchReplace, foreign = randomBytes(32).toString("base64url")) {
+async function geminiFixture(context: TestContext, replace: typeof durableReplaceFile | undefined = scratchReplace,
+  foreign = randomBytes(32).toString("base64url"), name = "cairn-probe-gemini") {
   const fixture = await setup(context, replace);
   const record = join(fixture.root, "install-record.json");
-  const name = "cairn-probe-gemini";
   const volume = name + "-data";
   const id = "a".repeat(64);
   const image = "sha256:" + "b".repeat(64);
@@ -1116,13 +1116,14 @@ void test("a running gateway without a port or install record is named and block
 void test("a restored Gemini key gets a real refusal and a hand-made prefix match stays", options, async context => {
   const key = "cairn-gw-" + "c".repeat(48);
   const handmade = key + "-custom";
-  const fixture = await geminiFixture(context, scratchReplace, handmade);
+  const fixture = await geminiFixture(context, scratchReplace, handmade, MODEL_GATEWAY_CONTAINER_NAMES.gemini);
   const fingerprint = fingerprintOf(key);
   fixture.seed({ ...tombstone, fingerprint, confirmed: ["gemini"] });
   fixture.active.add(key);
   fixture.active.add(handmade);
   fixture.state.conflict = false;
-  const result = await removeAllMachineKeys({ ...fixture.settings, ports: {}, limitMilliseconds: 600_000 });
+  const result = await removeAllMachineKeys({ ...fixture.settings, findGemini: () => Promise.resolve(undefined),
+    recordPath: fixture.record, ports: {}, limitMilliseconds: 600_000 });
   assert.equal(result.complete, true);
   assert.deepEqual(result.gateways.gemini, { state: "cleared", left: [], unnamedLeft: 1,
     removed: [{ name: gatewayKeyName(tombstone.nodeId, fingerprint), proof: "refused" }] });
@@ -1196,6 +1197,22 @@ void test("a sweep confirms absence when both container and volume inventories a
   assert.deepEqual(inventories, ["container", "volume"]);
   assert.equal(result.complete, true);
   for (const gateway of Object.values(result.gateways)) assert.deepEqual(gateway, { state: "absent" });
+});
+
+void test("a sweep refuses absence while moving or previous containers remain", options, async context => {
+  const fixture = await setup(context, scratchReplace);
+  const result = await takeOver(fixture, { ports: {}, docker: args => Promise.resolve(args[0] === "volume" ? noContainers
+    : { exitCode: 0, stdout: `${NAMES.claude}-moving\n${NAMES.codex}-previous\n` }) });
+  assert.equal(result.complete, false);
+  assert.equal(result.gateways.claude.state, "unreadable");
+  assert.equal(result.gateways.codex.state, "unreadable");
+  assert.equal(result.gateways.gemini.state, "absent");
+  const checked = await takeOver(fixture, { ports: { claude: 3456 }, docker: async (...args) =>
+    args[0][1] === "ls" ? { exitCode: 0, stdout: `${NAMES.claude}-previous\n` } : await fixture.balancers.docker(...args) });
+  assert.equal(checked.gateways.claude.state, "unreadable");
+  const unreadable = await takeOver(fixture, { ports: { claude: 3456 }, docker: async (...args) =>
+    args[0][1] === "ls" ? { exitCode: 1, stdout: "" } : await fixture.balancers.docker(...args) });
+  assert.equal(unreadable.gateways.claude.state, "unreadable");
 });
 
 void test("a failed volume inventory cannot prove gateway absence", options, async context => {
