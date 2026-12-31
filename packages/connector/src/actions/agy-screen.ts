@@ -104,9 +104,11 @@ function parseTaskStrip(taskRows: readonly string[], footerRows: readonly string
   const declaredCount = count === null ? undefined : Number(count[1]);
   const invalid = !validBorders || (!hasStripRule && taskRows.length > 0) || (!footerClipped && taskRows.some(row => !GEMINI_TASK_ROW.test(row.trim())));
   const rows = footerClipped || invalid ? [] : taskRows.map(parseTaskRow);
-  const status = invalid ? "invalid"
-    : footerClipped || rows.some(row => row.kind === "unclear") ? "unclear" : rows.some(row => row.kind === "running") ? "running"
-    : (declaredCount ?? (hasStripRule ? -1 : 0)) !== rows.length ? "unclear" : rows.length > 0 ? "passive" : "none";
+  let status: AgyTaskStrip["status"] = rows.length > 0 ? "passive" : "none";
+  if (invalid) status = "invalid";
+  else if (footerClipped || rows.some(row => row.kind === "unclear")) status = "unclear";
+  else if (rows.some(row => row.kind === "running")) status = "running";
+  else if ((declaredCount ?? (hasStripRule ? -1 : 0)) !== rows.length) status = "unclear";
   return { rows, declaredCount, footerClipped, hasStripRule, status };
 }
 
@@ -146,7 +148,6 @@ function isGrayColor(mode?: number, red?: number, green?: number, blue?: number)
   return mode === 5 ? red === 8 : mode === 2 && red !== undefined && green !== undefined && blue !== undefined
     && red < 255 && (red === green && green === blue || (red === 154 && green === 160 && blue === 166));
 }
-
 function readDraft(rows: readonly string[], raw: readonly string[], painted: boolean): AgyDraft {
   const hidden = [0, rows.length - 1].map((index, edge) => {
     const match = INDICATORS[edge]!.exec(rows[index]!);
@@ -161,7 +162,6 @@ function readDraft(rows: readonly string[], raw: readonly string[], painted: boo
   return paste === null ? { kind: "plain", rows }
     : { kind: "placeholder", rows, mode: paste[2] === undefined ? "lines" : "chars", count: Number(paste[2] ?? paste[3]), pasteIndex: Number(paste[1]) };
 }
-
 function readActivity(raw: readonly string[], lines: readonly string[], upper: number): AgyActivity {
   const above = lines.slice(0, upper).map(row => row.trim());
   const activity = geminiActivity(above, upper);
