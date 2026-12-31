@@ -106,7 +106,7 @@ const DETAIL_BATCH_SHAPE: BatchShape = { name: "IssueDetails", fields: DETAIL_FI
 const BLOCKER_BATCH_SHAPE: BatchShape = { name: "IssueBlockerPages", fields: `description inverseRelations(first: 20) { ${RELATION_PAGE} }`, variables: "", size: LIGHT_BATCH };
 const PLACEMENT_BATCH_SHAPE: BatchShape = { name: "IssuePlacements", fields: "trashed project { id }", variables: "", size: LIGHT_BATCH };
 const LINK_BATCH_SHAPE: BatchShape = { name: "IssueLinks", fields: LINK_FIELDS, variables: "$first: Int!", size: LIGHT_BATCH };
-const TICKET_BATCH_SHAPE: BatchShape = { name: "IssueTickets", fields: `id identifier url trashed description state { name type } inverseRelations(first: 20) { ${RELATION_PAGE} }`, variables: "", size: LIGHT_BATCH };
+const TICKET_BATCH_SHAPE: BatchShape = { name: "IssueTickets", fields: `id identifier url trashed description state { name type } project { name url } inverseRelations(first: 20) { ${RELATION_PAGE} }`, variables: "", size: LIGHT_BATCH };
 const DESCRIPTION_BATCH_SHAPE: BatchShape = { name: "IssueDescriptions", fields: "description", variables: "", size: DETAIL_BATCH };
 const PROJECT_LINK_BATCH_SHAPE: BatchShape = { name: "ProjectLinks", fields: `externalLinks(first: ${MAX_PAGE_SIZE}) { nodes { label url } }`, variables: "", size: DETAIL_BATCH, entity: "Project" };
 const COMMENT_BATCH_SHAPE: BatchShape = { name: "IssueCommentPages", fields: `comments(first: 50) { ${COMMENT_PAGE} }`, variables: "", size: DETAIL_BATCH };
@@ -194,9 +194,10 @@ const isForbidden = (error: Fields) => fields(error.extensions ?? {}).type === "
 type BatchReply = Fields | typeof MISSING | ReadFailure;
 type BatchReplies = Map<string, BatchReply>;
 
-/** The ticket in a batch reply, with its blockers and description wait. */
+/** The ticket in a batch reply, with its blockers, description wait and Linear project when it has one. */
 function outsideTicket(reply: Fields, issueId: string, blockedBy: readonly OutsideBlocker[]): OutsideTicket {
   const state = fields(reply.state);
+  const project = reply.project == null ? null : fields(reply.project);
   return {
     issueId,
     key: text(reply.identifier),
@@ -205,6 +206,7 @@ function outsideTicket(reply: Fields, issueId: string, blockedBy: readonly Outsi
     category: categoryOf(state.type),
     blockedBy,
     descriptionWait: parseDescriptionWait(descriptionText(reply.description)),
+    ...(project === null ? {} : { projectName: text(project.name), projectUrl: text(project.url) }),
   };
 }
 

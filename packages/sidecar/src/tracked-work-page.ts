@@ -746,12 +746,13 @@ type Selection = Readonly<{
   notInKeel: ExternalRef[];
   resolvedTickets: ReadonlyMap<IssueKey, TicketHolder>;
   keelLink: Pick<ProjectDetail, "keelLinkUnreadable">;
+  blockerLookup: BlockerLookup | undefined;
 }>;
 type Selected = Selection & Readonly<{ derived: Derived; blockerState: BlockerState; readAt: number; keelCheck: readonly KeelNote[]; failedReads: Pick<ProjectDetail, "failedReads">; ready: Pick<ProjectDetail, "readyTickets">; next: Pick<ProjectDetail, "nextStep" | "noNextStep">; namedElsewhere: ReadonlySet<IssueKey> }>;
 
 /** Indexes the link and merge rows once, so each member's delivery is a lookup rather than a scan. */
 function selectProject(item: TrackedItem, evidence: ItemEvidence, resolve: ResolvePlan, freeLanes: FreeLanes | undefined, lanes: Derived["attention"]["assignments"] | null, roundOf: RoundField, names: RepositoryNames, tickets?: KeelTickets,
-  statuses?: Pick<PageInput, "startedPrReads" | "evaluatedAt">, answers = NO_ANSWERS, rows?: RowReads, newest: ReadonlyMap<string, NewestRead> = new Map()): Selection {
+  statuses?: Pick<PageInput, "startedPrReads" | "evaluatedAt">, answers = NO_ANSWERS, rows?: RowReads, newest: ReadonlyMap<string, NewestRead> = new Map(), blockerLookup?: BlockerLookup): Selection {
   const present = confirmedMembers(evidence);
   const links = indexRows(evidence.links);
   const merges = indexRows(evidence.merges);
@@ -779,6 +780,7 @@ function selectProject(item: TrackedItem, evidence: ItemEvidence, resolve: Resol
     keelNotMerged: snapshot === null ? keelNotMerged(item, evidence) : undefined,
     resolvedTickets: placed.tracked, ...keelView(snapshot, judged, freeLanes?.kind === "known" ? freeLanes.count : null, worked, placed, answers, rowVerdicts(item, evidence, snapshot, judged, placed, answers, rows, newest), tickets?.namedElsewhere),
     keelLink: keelLinkUnreadable(item, newestConfirmed(evidence.project)) ? { keelLinkUnreadable: true } : {},
+    blockerLookup,
   };
 }
 
@@ -795,9 +797,10 @@ const lanesKnown = ({ fleetReporting, notReporting = [] }: PageInput): boolean =
 
 function selectedProject(derived: Derived, input: PageInput, tickets: KeelTickets, blockerState: BlockerState): Selected {
   const resolve = planResolver(input.items, input.outsideTickets)(derived.item);
+  const newest = newestReads(railOrder(input.items), derived.item.itemId);
   const selection = selectProject(derived.item, derived.evidence, resolve, input.freeLanes, lanesKnown(input) ? derived.attention.assignments : null,
     reviewRounds(input.reviews, input.evaluatedAt, input.prStatusOf), namesOfReviews(input.reviews), tickets, input, outsideAnswersOf(input, derived.item.projectRef.connectionId),
-    rowReads(input, derived.item.projectRef.connectionId, blockerState), newestReads(railOrder(input.items), derived.item.itemId));
+    rowReads(input, derived.item.projectRef.connectionId, blockerState), newest, blockerLookupOf(input.items, newest, input.outsideTickets, derived.item));
   const { ready, order } = orderInputOf(derived, input, selection, input.readyWaits?.get(derived.item.itemId));
   const readAt = Date.parse(newestConfirmed(derived.evidence.membership)?.readAt ?? "");
   return { ...selection, derived, blockerState, readAt, namedElsewhere: tickets.namedElsewhere, ready, next: nextStepOf(derived, input, selection, order),
@@ -1186,7 +1189,7 @@ function projectDetail(selected: Selected): ProjectDetail {
 function selectedMember(selected: Selected, member: PresentMember, stage: PageMember["stage"]): PageMember {
   const pullRequests = selected.startedPrRows.get(refKey(member.issueRef));
   const earlier = selected.derived.planned.get(refKey(member.issueRef))?.map(({ task, ticket }) => ({ task, ...(ticket === null ? {} : { ticket }) }));
-  const row = { ...pageMember(member, stage, selected.byRef, selected.blockerState, selected.readAt), ...(earlier === undefined ? {} : { earlierTasks: earlier }), ...pullRequests?.length ? { pullRequests } : {} };
+  const row = { ...pageMember(member, stage, selected.byRef, selected.blockerState, selected.readAt, selected.blockerLookup), ...(earlier === undefined ? {} : { earlierTasks: earlier }), ...pullRequests?.length ? { pullRequests } : {} };
   return selected.keel !== null && isOpen(member.category) && selected.namedElsewhere.has(issueKeyOf(member.issueRef))
     ? { ...row, inAnotherKeel: true }
     : row;
@@ -1213,7 +1216,7 @@ function summaryDetail(selected: Selected): SummaryDetail {
       const key = refKey(member.issueRef);
       if (member.category !== "completed" || named.has(key)) return [selectedMember(selected, member, delivery[index]!.stage)];
       if (!retained.has(key)) return [];
-      const link = pageMember(member, delivery[index]!.stage, selected.byRef, selected.blockerState, selected.readAt);
+      const link = pageMember(member, delivery[index]!.stage, selected.byRef, selected.blockerState, selected.readAt, selected.blockerLookup);
       delete link.classChanges;
       return [link];
     }),
@@ -1251,7 +1254,7 @@ type ListRow = Readonly<{ key: string; row: SliceRow; decidedBy: unknown }>;
 type SliceRow = PageMember | Extract<TrackedWorkSlice["result"], { kind: "pull-requests" }>["rows"][number];
 
 /** Completed members outside the keel in membership order, or every issue and PR association ordered by issue, then link. */
-function listRows({ present, delivery, byRef }: Selection, list: TrackedWorkSliceRequest["list"], taskMapping: ProjectDetail["taskMapping"]): ListRow[] {
+function listRows({ present, delivery, byRef, blockerLookup }: Selection, list: TrackedWorkSliceRequest["list"], taskMapping: ProjectDetail["taskMapping"]): ListRow[] {
   const tasks = new Map(taskMapping.map(({ task, issueRef }) => [refKey(issueRef), task]));
   return (present ?? []).flatMap((member, index): ListRow[] => {
     const { stage, pullRequests, generations } = delivery[index]!;
@@ -1259,7 +1262,7 @@ function listRows({ present, delivery, byRef }: Selection, list: TrackedWorkSlic
     if (list === "completed") {
       if (member.category !== "completed" || tasks.has(issueKey)) return [];
       const links = pullRequests.map(({ prRef, merge }, link) => [prRef, generations[link], merge]);
-      return [{ key: issueKey, row: pageMember(member, stage, byRef), decidedBy: [member.completion, links] }];
+      return [{ key: issueKey, row: pageMember(member, stage, byRef, undefined, -Infinity, blockerLookup), decidedBy: [member.completion, links] }];
     }
     return pullRequests.map((pullRequest, link) => ({
       key: JSON.stringify([issueKey, refKey(pullRequest.prRef)]),
@@ -1304,8 +1307,9 @@ export function buildTrackedWorkSlice({ request, evaluatedAt, found, reviews, pr
   const fixed = (result: TrackedWorkSlice["result"]): SliceDraft => ({ available: 0, slice: () => ({ request, readAt, result }) });
   // As on the page, a named director has no items yet.
   if (found === undefined || request.directors.scope === "director") return fixed({ kind: "missing" });
+  const newest = newestReads(railOrder(items), found.item.itemId);
   const selection = selectProject(found.item, found.evidence, planResolver(items.length === 0 ? [found] : items, outsideTickets)(found.item), undefined, null, reviewRounds(reviews, evaluatedAt, prStatusOf), namesOfReviews(reviews),
-    undefined, undefined, undefined, undefined, newestReads(railOrder(items), found.item.itemId));
+    undefined, undefined, undefined, undefined, newest, blockerLookupOf(items, newest, outsideTickets, found.item));
   const rows = listRows(selection, request.list, selection.taskMapping);
   if (revisionOf(selection, rows) !== request.revision) return fixed({ kind: "stale" });
   const binding = (index: number) => digest([found.item.itemId, request.directors, request.list, request.revision, rows[index]!.key]);
@@ -1341,7 +1345,40 @@ function resume(cursor: string, now: number, rows: number, binding: (index: numb
   return binding(index) === bound ? index + 1 : null;
 }
 
-function pageMember(member: PresentMember, stage: PageMember["stage"], byRef: ReadonlyMap<string, PresentMember>, blockerState?: BlockerState, readAt = -Infinity): PageMember {
+/** Where a blocker outside this project lives: a tracked project by item ID, or an untracked Linear project by address. */
+type BlockerPlace = Readonly<{ projectName: string | null; projectItemId?: string; projectUrl?: string; title?: string | null; url?: string | null }>;
+type BlockerLookup = (issueRef: ExternalRef) => BlockerPlace | undefined;
+
+const httpsUrl = (url: string | undefined): string | undefined =>
+  url !== undefined && URL.canParse(url) && new URL(url).protocol === "https:" ? url : undefined;
+
+/**
+ * A blocker's place outside this project: another tracked project's newest read of it, with that project's name;
+ * else the Linear project an outside answer carried for it. Undefined when neither is known.
+ */
+function blockerLookupOf(items: PageInput["items"], newest: ReadonlyMap<string, NewestRead>, outsideOf: PageInput["outsideTickets"], asking: TrackedItem): BlockerLookup {
+  const byItemId = new Map(items.map(({ item, evidence }) => {
+    const project = newestConfirmed(evidence.project);
+    return [item.itemId, { item, name: project?.outcome === "read" ? project.snapshot.name : null }] as const;
+  }));
+  const outsideByConnection = new Map<string, ReadonlyMap<IssueKey, OutsideEntry>>();
+  return (issueRef) => {
+    const held = newest.get(refKey(issueRef));
+    const holder = held === undefined ? undefined : byItemId.get(held.itemId);
+    if (held !== undefined && holder !== undefined && !sameProject(asking, holder.item)) {
+      return { projectName: holder.name, projectItemId: held.itemId, title: held.member.title, url: held.member.url };
+    }
+    if (held !== undefined && holder !== undefined) return undefined;
+    const outside = outsideByConnection.get(issueRef.connectionId)
+      ?? outsideByConnection.set(issueRef.connectionId, entriesByIssue(outsideOf?.(issueRef.connectionId) ?? new Map(), issueRef.connectionId)).get(issueRef.connectionId)!;
+    const ticket = outside.get(issueKeyOf(issueRef))?.answer?.ticket;
+    const projectUrl = httpsUrl(ticket?.projectUrl);
+    if (ticket == null || (ticket.projectName === undefined && projectUrl === undefined)) return undefined;
+    return { projectName: ticket.projectName ?? null, ...(projectUrl === undefined ? {} : { projectUrl }), url: ticket.url };
+  };
+}
+
+function pageMember(member: PresentMember, stage: PageMember["stage"], byRef: ReadonlyMap<string, PresentMember>, blockerState?: BlockerState, readAt = -Infinity, blockerLookup?: BlockerLookup): PageMember {
   return {
     issueRef: member.issueRef,
     identifier: member.identifier,
@@ -1355,7 +1392,13 @@ function pageMember(member: PresentMember, stage: PageMember["stage"], byRef: Re
     blockedBy: member.blockedBy.flatMap((blocker) => {
       const known = byRef.get(refKey(blocker.issueRef));
       const state = blockerState?.(known ?? blocker, readAt) ?? { open: isOpen(blocker.category), identifier: blocker.identifier, category: blocker.category };
-      return state.open ? [{ issueRef: blocker.issueRef, identifier: state.identifier, category: state.category, title: known?.title ?? null, projectName: null, url: known?.url ?? null }] : [];
+      if (!state.open) return [];
+      const row = { issueRef: blocker.issueRef, identifier: state.identifier, category: state.category, title: known?.title ?? null, projectName: null as string | null, url: known?.url ?? null };
+      const place = known === undefined ? blockerLookup?.(blocker.issueRef) : undefined;
+      if (place === undefined) return [row];
+      return [{ ...row, title: place.title ?? null, projectName: place.projectName, url: place.url ?? null,
+        ...(place.projectItemId === undefined ? {} : { projectItemId: place.projectItemId }),
+        ...(place.projectUrl === undefined ? {} : { projectUrl: place.projectUrl }) }];
     }),
     ...classChangesOf(member),
   };

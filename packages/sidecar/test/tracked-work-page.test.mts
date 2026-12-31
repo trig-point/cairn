@@ -167,6 +167,24 @@ void test("CAI-5279: a blocker that is also a member carries that member's title
   ]);
 });
 
+void test("CAI-8033: a blocker in another tracked project names it with its item and link, an untracked one names its Linear project, and an unknown one falls back", () => {
+  const own = { item: item("a"), evidence: evidence([member("A-1", "todo", [blockedByLink("B-1"), blockedByLink("X-9"), blockedByLink("U-1")])]) };
+  const other = { item: item("other"), evidence: { ...evidence([member("B-1", "todo")]),
+    project: [row({ role: "project" }, { name: "Billing", url: "https://linear.app/cai/project/billing" })] } };
+  const outside: OutsideEntries = new Map([["X-9", { failure: null, answer: { readAt: iso(0), ticket: {
+    issueId: "X-9", key: "X-9", url: "https://linear.app/cai/issue/X-9", statusName: "Todo", category: "unstarted",
+    projectName: "Side quest", projectUrl: "https://linear.app/cai/project/side-quest" } } }]]);
+  const body = detail(buildTrackedWorkPage({ ...crossInput([own, other]), outsideTickets: () => outside }));
+  assert.deepEqual(body.members?.[0]?.blockedBy, [
+    { issueRef: ref("B-1"), identifier: "B-1", category: "unstarted", title: "Ticket B-1", projectName: "Billing",
+      url: "https://linear.app/cai/issue/B-1", projectItemId: "other" },
+    { issueRef: ref("X-9"), identifier: "X-9", category: "unstarted", title: null, projectName: "Side quest",
+      url: "https://linear.app/cai/issue/X-9", projectUrl: "https://linear.app/cai/project/side-quest" },
+    { issueRef: ref("U-1"), identifier: "U-1", category: "unstarted", title: null, projectName: null, url: null },
+  ]);
+  assert.equal(encodeTrackedWorkPage(buildTrackedWorkPage({ ...crossInput([own, other]), outsideTickets: () => outside })).ok, true);
+});
+
 void test("CAI-5521: the summary's Completed header counts confirmed completions, keeps the first latest on a tie, and tells unread from none", () => {
   const later = (id: string): Member => {
     const done = member(id, "done");

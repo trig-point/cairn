@@ -8,7 +8,7 @@ import { trackedWorkSamplePage, webV1WorstCasePage } from "@cairn/contract/track
 import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
 import { loadWebSsrModules } from "./support/load-web-ssr-modules.mts";
 
-type SectionProps = { detail: ProjectDetail; notSetUp?: ReadonlySet<TrackedWorkSection>; paging?: unknown };
+type SectionProps = { detail: ProjectDetail; notSetUp?: ReadonlySet<TrackedWorkSection>; paging?: unknown; onOpenProjectTicket?: ((itemId: string, ticket: string) => void) | undefined };
 let sections!: Record<"OtherOpenIssues" | "CompletedIssues" | "BlockedBy" | "PullRequests", ComponentType<SectionProps>>;
 let links!: { AskLink: unknown };
 let mergeWords!: Readonly<Record<string, string>>;
@@ -73,6 +73,23 @@ void test("CAI-5554: Blocked tickets lists every open ticket with an open blocke
   const closed = { ...first, category: "completed", blockedBy: second.blockedBy } as const;
   const unlaned = text(sections.BlockedBy, { detail: { ...tracker, assignments: [], members: [closed, ...(tracker.members ?? []).slice(1)] } });
   assert.match(unlaned, /Blocked tickets 1 CAI-5411 waits for CAI-5126 Other project/u);
+});
+
+void test("CAI-8033: a blocker in another tracked project is a button naming it, an untracked one links to its Linear project, and an unknown one stays plain words", () => {
+  const tracker = selected(trackedWorkSamplePage("tracker"));
+  const [first, second] = tracker.members ?? [];
+  assert.ok(first && second);
+  const [blocker] = second.blockedBy;
+  assert.ok(blocker);
+  const markup = (row: typeof blocker, open?: SectionProps["onOpenProjectTicket"]) => renderToStaticMarkup(createElement(sections.BlockedBy,
+    { detail: { ...tracker, assignments: [], taskMapping: [], members: [{ ...first, category: "unstarted" as const, blockedBy: [row] }] }, onOpenProjectTicket: open }));
+  const trackedRow = { ...blocker, title: "Ticket CAI-5126", projectName: "Billing", projectItemId: "billing" };
+  assert.match(markup(trackedRow, () => undefined), /<button[^>]*title="Open CAI-5126 in Billing"[^>]*>Billing<\/button>/u, "tracked other project opens in place");
+  assert.doesNotMatch(markup(trackedRow), /<button[^>]*>Billing<\/button>/u, "without the opener it is plain words");
+  assert.match(markup({ ...blocker, projectName: "Side quest", projectUrl: "https://localhost/cairn/project/sidequest" }),
+    /<a[^>]*href="https:\/\/localhost\/cairn\/project\/sidequest"[^>]*>Side quest<\/a>/u, "untracked other project links to Linear");
+  assert.match(markup(blocker), /<span class="tw-muted">Other project<\/span>/u, "unknown blocker falls back");
+  assert.doesNotMatch(markup({ ...blocker, title: "Ticket CAI-5126" }), /Other project/u, "a same-project blocker shows no project");
 });
 
 void test("a counted ticket whose task is Not read or Not found says why its wait is not known in that row, and is not listed again", () => {

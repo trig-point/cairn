@@ -329,7 +329,8 @@ const memberSchema = zod.object({
   stage: zod.enum(["not-done", "completed-not-merged", "merged", "done-without-pr", "pending", "unknown"]),
   completedAt: timestamp.nullable(),
   pullRequests: zod.array(memberPullRequestSchema).min(1).max(MAX_MEMBER_PULL_REQUESTS).optional(),
-  /** Open blockers in input order. A blocker in another project may lack its title, project and link. */
+  /** Open blockers in input order. A blocker in another project may lack its title, project and link.
+   * `projectItemId` names the tracked project holding it; `projectUrl` is an untracked Linear project's address. */
   blockedBy: zod.array(zod.object({
     issueRef: externalRefSchema,
     identifier: label(200),
@@ -337,6 +338,8 @@ const memberSchema = zod.object({
     title: label(1000).nullable(),
     projectName: label(500).nullable(),
     url: webLink.nullable(),
+    projectItemId: itemIdSchema.optional(),
+    projectUrl: webLink.optional(),
   }).strict()),
   /** Absent when the issue has no class change and no unreadable reclassification comment. */
   classChanges: classChangesSchema.optional(),
