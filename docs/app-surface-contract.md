@@ -1,0 +1,111 @@
+# External app contract, version 1
+
+Use `/api/app/v1/` from an app server to connect an app to Harborwall.
+The standalone schemas and MIT-licensed examples are in `app-surface-v1/`.
+The `@cairn/contract/app-surface` export provides the same schemas for TypeScript.
+Use contract version `1`. Other versions return `unsupported_contract_version`.
+
+## Connect and authenticate
+
+Send `Authorization: Bearer hwapp_v1_<keyId>_<secret>` and
+`X-Harborwall-App-User-Id: <opaque-id>` with every request. The user ID is a
+non-empty string of at most 256 characters. Keep it in the header, not the URL.
+Keep the key on the app server. Conversations belong to the app and that user ID.
+When using Cloudflare Access, provide `CF-Access-Client-Id` and
+`CF-Access-Client-Secret` for the separate app-only `appAccess` audience.
+For a LAN connection, enable the app-only TLS listener and use its address.
+The listener serves app routes only. Do not expose an operator session to an app.
+`GET /api/app/v1/capabilities` validates the key without starting a model or worker.
+
+## Definitions and limits
+
+An operator imports a C1 app definition containing its ID, name, positive
+`definitionVersion`, Claude model and effort, system prompt, tools, read-only
+corpus grants and limits. Tools include a JSON input schema and may be terminal.
+Each conversation pins its definition version. Send `expectedDefinitionVersion`
+when creating a conversation or turn to detect a mismatch.
+Definitions, capabilities and conversations may carry an opaque `sourceHash`
+for apps to compare with their own definition. Harborwall does not interpret it.
+Capabilities report the definition version, available operations and limits.
+Version 1 does not accept images. The `contextNote` limit is 32,768 UTF-8 bytes.
+The schema's `x-max-utf8-bytes` extension gives the exact byte limit. Consumers
+must enforce it in addition to standard JSON Schema `maxLength` validation.
+
+## Requests
+
+| Method and path | Purpose |
+| --- | --- |
+| `GET /api/app/v1/capabilities` | Read capabilities and limits. |
+| `POST /api/app/v1/conversations` | Create a conversation with optional context and metadata. |
+| `GET /api/app/v1/conversations` | List the user's conversations. |
+| `GET /api/app/v1/conversations/:id` | Read a conversation. |
+| `DELETE /api/app/v1/conversations/:id` | Delete a conversation. |
+| `POST /api/app/v1/conversations/:id/turns` | Submit `clientMessageId`, `text` and optional context. |
+| `GET /api/app/v1/conversations/:id/events` | Poll events or subscribe with SSE. |
+| `POST /api/app/v1/conversations/:id/tool-results/:callId` | Return a tool result. |
+| `POST /api/app/v1/conversations/:id/questions/:questionId/answer` | Answer a question. |
+| `POST /api/app/v1/conversations/:id/turns/:turnId/stop` | Stop the specified turn. |
+| `POST /api/app/v1/corpus/search` | Search granted sections. |
+| `GET /api/app/v1/corpus/doc` | Read a granted document by path. |
+| `GET /api/app/v1/corpus/list` | List granted documents. |
+
+Corpus access is read-only and limited to the app's granted sections. Search
+requires a non-empty query of at most 512 characters. It accepts `pathPrefix`
+and `limit`, and rejects `regex` and other extra fields.
+Search returns `hits` and `searchMode`. Each hit has a path, title, modification
+time, match locations and snippet. Document reads return content and redaction
+count. Lists return `docs` with each path, title and modification time.
+
+## Turns and events
+
+Retry a turn with the same `clientMessageId` and identical request to get the
+original `turnId` without starting it again. Turn idempotency is scoped to app,
+user, conversation, operation and message ID. Events have increasing `eventId` values, which are
+never reused after retention sweeps. Poll with `afterEventId` or reconnect SSE
+with `Last-Event-ID` to receive later events. SSE also sends heartbeats. An
+expired cursor returns `cursor_expired`.
+Reusing a turn's `clientMessageId` with different content returns
+`idempotency_conflict`. Deletion returns the conversation ID and a purge status
+of `purged` or `purge_pending`.
+Conversation records expose `activeTurnId` and `lastTurn`, including its status
+and finish time, so an app can recover the turn state after events expire.
+
+The agent waits for one tool result or question answer at a time. A tool result
+has `ok: true` and `result`, or `ok: false` and `error`. An identical committed
+retry is idempotent. A conflicting result returns `tool_result_conflict` and a
+closed call returns `tool_call_closed`. Set `endTurn: true` to commit the result,
+cancel queued calls and end with `turn_done` reason `tool_ended_turn`, without
+further assistant text. A question answer supplies selected IDs or free text.
+Card payloads belong to the app and pass through as JSON.
+
+## Errors
+
+HTTP errors have the form `{ "error": { "code": "...", "message": "..." } }`.
+Invalid and revoked keys both return HTTP `401 invalid_api_key`. Revocation of an
+active stream or turn emits `key_revoked` as an event instead.
+
+| HTTP status | Error codes |
+| --- | --- |
+| 400 | `validation_failed`, `unsupported_contract_version` |
+| 401 | `invalid_api_key` |
+| 403 | `corpus_not_granted` |
+| 404 | `not_found` |
+| 405 | `method_not_allowed` |
+| 409 | `definition_mismatch`, `turn_in_progress`, `idempotency_conflict`, `tool_result_conflict`, `tool_call_closed`, `question_closed` |
+| 410 | `cursor_expired` |
+| 413 | `payload_too_large` |
+| 429 | `rate_limited` |
+| 503 | `worker_node_offline`, `claude_route_unavailable` |
+
+Stream errors also include `worker_node_offline`, `claude_route_unavailable`,
+`grant_narrowed`, `turn_timeout` and `internal_error`.
+
+## BYOK parity
+
+In TypeScript or Python, expose the same app-facing driver operations and event
+types for `HarborwallAppDriver` and `ByokAppDriver`. The Harborwall adapter sends
+the requests above. The BYOK adapter uses the app's own model provider and
+maps its output to the same text, tool, question, card, completion and error
+events. Implement stop, retry and tool-result handling consistently, and report
+unsupported features through capabilities. Run both adapters against the
+fixtures and enforce the UTF-8 byte extension in either language.
