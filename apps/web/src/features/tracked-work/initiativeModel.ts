@@ -8,7 +8,7 @@ import { needYouText, statusText, type StatusView } from "./railText.ts";
  * unread one above every other state that reads as fine.
  */
 export const INITIATIVE_STATE_ORDER = [
-  "missing", "blocked", "needs-you", "not-read-yet", "in-progress", "not-started", "done", "abandoned",
+  "missing", "blocked", "needs-you", "not-read-yet", "in-progress", "ready-to-deploy", "idle", "not-started", "done", "abandoned",
 ] as const satisfies readonly (ProjectStatus["word"] | "needs-you")[];
 
 const needYou = (status: ProjectStatus): number => ("needYou" in status ? status.needYou ?? 0 : 0);
