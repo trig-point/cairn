@@ -991,21 +991,21 @@ const claim = (ticketKey: string, rowState: AssignmentClaim["rowState"]): Assign
 const openPr = [{ prRef: ref("pr-1", "github"), row: row<"pr-status">({ role: "pr-status" }, { repositoryRef: ref("cairn", "github"), state: "open", draft: false, checks: "none", headOid: "a".repeat(40) }) }];
 const waiting = member("CAI-1", "todo", [blockedBy("CAI-50")]);
 
-void test("a project whose open tickets all wait reads Blocked, and one ticket that can move keeps it In progress", () => {
+void test("a project whose open tickets all wait reads Blocked, and one ticket that can move leaves it unblocked", () => {
   const event = planFor("CAI-3", "a vendor reply");
   // Shaped like the project on the operator's screenshot: three open tickets, no lane, and each waits.
   const three = [waiting, member("CAI-2", "todo", [blockedBy("CAI-1")]), member("CAI-3", "todo")];
   assert.deepEqual(statusOf(three, { plan: event }), { word: "blocked", reason: "Waits for CAI-50" });
   const cases: readonly [string, Parameters<typeof statusOf>, string][] = [
-    ["a free backlog ticket", [[waiting, { ...member("CAI-4", "todo"), category: "backlog" }]], "in-progress"],
-    ["in review", [[waiting, member("CAI-4", "review", [blockedBy("CAI-50")])]], "in-progress"],
+    ["a free backlog ticket", [[waiting, { ...member("CAI-4", "todo"), category: "backlog" }]], "idle"],
+    ["in review behind a blocker", [[waiting, member("CAI-4", "review", [blockedBy("CAI-50")])]], "Waits for CAI-50"],
     ["in review with an ask", [[waiting, member("CAI-4", "review")], { asks: ["CAI-4"] }], "Waiting on you, and on CAI-50"],
     ["an open pull request", [[waiting], { pullRequestsOf: () => openPr }], "in-progress"],
     ["one last read ten minutes ago", [[waiting], { pullRequestsOf: () => openPr, evaluatedAt: T0 + PR_STATUS_MAX_AGE_MS }], "in-progress"],
     ["one read longer ago, on a ticket nobody reads", [[waiting], { pullRequestsOf: () => openPr, evaluatedAt: T0 + PR_STATUS_MAX_AGE_MS + 1 }], "Waits for CAI-50"],
     ["the same on a started ticket", [[member("CAI-1", "doing", [blockedBy("CAI-50")])], { pullRequestsOf: () => openPr, evaluatedAt: T0 + PR_STATUS_MAX_AGE_MS + 1 }], "in-progress"],
     ["an open pull request with an ask", [[waiting], { pullRequestsOf: () => openPr, asks: ["CAI-1"] }], "Waiting on you"],
-    ["a started ticket whose task names an event", [[member("CAI-3", "doing")], { plan: event }], "in-progress"],
+    ["a started ticket whose task names an event", [[member("CAI-3", "doing")], { plan: event }], "idle"],
     ["an unstarted one", [[member("CAI-3", "todo")], { plan: event }], "Waits for: a vendor reply"],
     ["no open ticket", [[]], "done"],
   ];
@@ -1022,10 +1022,29 @@ void test("a lane at work moves its ticket past an ask, and a lane's question ne
     ["an idle lane", [[waiting], { claims: [claim("CAI-1", "idle")] }], { word: "blocked", reason: "Waits for CAI-50" }],
     ["a question to an orchestrator", [[waiting], { claims: [{ ...claim("CAI-1", "needs-you"), orchestrator: boss }] }], { word: "blocked", reason: "Waits for CAI-50", needYou: 1 }],
     ["a question with no orchestrator", [[waiting], { claims: [claim("CAI-1", "needs-you")] }], { word: "blocked", reason: "Waits for CAI-50", needYou: 1 }],
-    ["a question on a free ticket", [[member("CAI-1", "todo")], { claims: [claim("CAI-1", "needs-you")] }], { word: "in-progress", blocked: 0, needYou: 1 }],
+    ["a question on a free ticket", [[member("CAI-1", "todo")], { claims: [claim("CAI-1", "needs-you")] }], { word: "idle", reason: "Ready tickets waiting for a lane", needYou: 1 }],
     ["an ask on a closed ticket", [[waiting], { asks: ["CAI-90"] }], { word: "blocked", reason: "Waits for CAI-50", needYou: 1 }],
   ];
   for (const [name, input, expected] of cases) assert.deepEqual(statusOf(...input), expected, name);
+});
+
+const mergedPr = (pr: string) => [{ prRef: ref(pr, "github"), row: row<"pr-status">({ role: "pr-status" },
+  { repositoryRef: ref("cairn", "github"), state: "merged", draft: false, checks: "none", headOid: "a".repeat(40), mergedAt: iso(0) }) }];
+
+void test("CAI-8032: In Review tickets with merged pull requests and no lane read Ready to deploy, never In progress", () => {
+  // The Director tier repro: three tickets merged and held In Review for a live check, a fourth waiting behind one.
+  const held = [member("CAI-1", "review"), member("CAI-2", "review"), member("CAI-3", "review"), member("CAI-4", "todo", [blockedBy("CAI-1")])];
+  const mergedOf = (issueRef: ExternalRef) => ["CAI-1", "CAI-2", "CAI-3"].includes(issueRef.externalId) ? mergedPr(`pr-${issueRef.externalId}`) : [];
+  assert.deepEqual(statusOf(held, { pullRequestsOf: mergedOf }), { word: "ready-to-deploy" });
+  const withFree = [member("CAI-1", "review"), member("CAI-9", "todo")];
+  assert.deepEqual(statusOf(withFree, { pullRequestsOf: mergedOf }),
+    { word: "idle", reason: "Ready tickets waiting for a lane" }, "a free ticket beside a merged one is buildable, so nothing waits only on a deploy");
+});
+
+void test("CAI-8032: an In Review ticket with no lane, open pull request or merged pull request reads Idle with its reason", () => {
+  assert.deepEqual(statusOf([member("CAI-1", "review")]), { word: "idle", reason: "In review with no lane or open PR" });
+  assert.deepEqual(statusOf([member("CAI-1", "review")], { pullRequestsOf: () => openPr }),
+    { word: "in-progress", blocked: 0, needYou: 0 }, "the same ticket with an open pull request is work in motion");
 });
 
 void test("the Blocked reason names you first, then the ticket at the end of the chain, then the event", () => {
@@ -1058,15 +1077,15 @@ void test("a ticket that waits only for an earlier task of the plan is held, unl
   const rows: readonly PlanRow[] = [["1.1", "CAI-1", [], EVENT], ["1.2", "CAI-2", ["1.1"]]];
   const cases: readonly [string, Parameters<typeof statusOf>, string][] = [
     ["only the plan says so", [[first, second], { plan: planOf(...rows) }], "Waits for: a vendor reply"],
-    ["a ready ticket beside them", [[first, second, free], { plan: planOf(...rows) }], "in-progress"],
-    ["an old read of the plan", [[first, second], oldPlan(planOf(...rows))], "in-progress"],
+    ["a ready ticket beside them", [[first, second, free], { plan: planOf(...rows) }], "idle"],
+    ["an old read of the plan", [[first, second], oldPlan(planOf(...rows))], "idle"],
     ["the first held by a link", [[waiting, second], { plan: planOf(...rows) }], "Waits for CAI-50"],
-    ["the same with an old read of the plan", [[waiting, second], oldPlan(planOf(...rows))], "in-progress"],
-    ["a started ticket behind an open task", [[first, member("CAI-2", "doing")], { plan: planOf(...rows) }], "in-progress"],
-    ["a ready task without a ticket", [[first, second], { plan: planOf(...rows, ["1.3", null]) }], "in-progress"],
+    ["the same with an old read of the plan", [[waiting, second], oldPlan(planOf(...rows))], "idle"],
+    ["a started ticket behind an open task", [[first, member("CAI-2", "doing")], { plan: planOf(...rows) }], "idle"],
+    ["a ready task without a ticket", [[first, second], { plan: planOf(...rows, ["1.3", null]) }], "idle"],
     ["one that waits too", [[first, second], { plan: planOf(...rows, ["1.3", null, ["1.2"]]) }], "Waits for: a vendor reply"],
     ["links alone, with an old plan", [[waiting], oldPlan(planOf(["1.1", "CAI-1"]))], "Waits for CAI-50"],
-    ["a ready task without a ticket in an old plan", [[waiting], oldPlan(planOf(["1.1", "CAI-1"], ["1.2", null]))], "in-progress"],
+    ["a ready task without a ticket in an old plan", [[waiting], oldPlan(planOf(["1.1", "CAI-1"], ["1.2", null]))], "idle"],
   ];
   for (const [name, input, expected] of cases) assert.equal(reasonOf(...input), expected, name);
 });
@@ -1083,9 +1102,9 @@ void test("a chain of links and plan tasks is followed to its end, and an earlie
     ["a task without a ticket that waits for an event", behind(null), "Waits for: a vendor reply"],
     ["through a finished task", [[member("CAI-1", "todo"), member("CAI-90", "done"), second], { plan: planOf(["1.1", "CAI-1", [], EVENT], ["1.2", "CAI-90", ["1.1"]], ["1.3", "CAI-2", ["1.2"]]) }], "Waits for: a vendor reply"],
     ["a ticket another project holds", behind("CAI-70", [projectHolding("owner", [member("CAI-70", "todo")], "later")]), "Waits for CAI-70"],
-    ["one that a newer read elsewhere shows closed", behind("CAI-70", [projectHolding("owner", [member("CAI-70", "todo")], "later"), readAt(1, "done")]), "in-progress"],
-    ["one that another project's old read shows open", [[second], { ...behind("CAI-70", [readAt(-10, "todo")])[1], policyFor: () => ({ ...policy, staleAfterMs: 5 * 60_000 }) }], "in-progress"],
-    ["a ticket nobody has read", behind("CAI-70"), "in-progress"],
+    ["one that a newer read elsewhere shows closed", behind("CAI-70", [projectHolding("owner", [member("CAI-70", "todo")], "later"), readAt(1, "done")]), "idle"],
+    ["one that another project's old read shows open", [[second], { ...behind("CAI-70", [readAt(-10, "todo")])[1], policyFor: () => ({ ...policy, staleAfterMs: 5 * 60_000 }) }], "idle"],
+    ["a ticket nobody has read", behind("CAI-70"), "idle"],
     ["a circle of links and tasks", circle("CAI", "Ship it"), "Waits for CAI-1"],
     ["one whose first is a task without a ticket", circle("WEB", "Ship it"), "Waits for task 1.2 (Ship it)"],
     ["the same with a long title", circle("WEB", "x".repeat(1000)), `Waits for task 1.2 (${"x".repeat(200)})`],
@@ -1102,8 +1121,10 @@ void test("the number of blocked tickets counts each open ticket once, for an op
     return [status.word === "in-progress" ? status.blocked : status.word, rows.filter(({ blockedBy: links, earlierTasks }) => links.length > 0 || earlierTasks !== undefined).map(({ identifier, earlierTasks }) => [identifier, earlierTasks])];
   };
   const { plan: old, ...stale } = oldPlan(plan);
-  assert.deepEqual(held(plan), [3, [["CAI-1", undefined], ["CAI-2", [{ task: "1.1", ticket: "CAI-1" }]], ["CAI-3", [{ task: "1.1", ticket: "CAI-1" }, { task: "1.3" }]]]]);
-  assert.deepEqual(held(old as typeof plan, stale), [2, [["CAI-1", undefined], ["CAI-2", undefined]]], "an old plan counts nothing");
+  // A lane at work on CAI-4 keeps the project In progress, so its blocked count still reads on the status.
+  const working: StatusSetup = { claims: [claim("CAI-4", "working")] };
+  assert.deepEqual(held(plan, working), [3, [["CAI-1", undefined], ["CAI-2", [{ task: "1.1", ticket: "CAI-1" }]], ["CAI-3", [{ task: "1.1", ticket: "CAI-1" }, { task: "1.3" }]]]]);
+  assert.deepEqual(held(old as typeof plan, { ...stale, ...working }), [2, [["CAI-1", undefined], ["CAI-2", undefined]]], "an old plan counts nothing");
 });
 
 void test("a switched-off machine is named in a Blocked status, and a machine that may hide a lane prevents it", () => {
@@ -1142,7 +1163,7 @@ void test("Blocked needs a fresh read of the tickets and of the plan, and no ope
     ["past it", [[waiting], limit(59_999)], "in-progress"],
     ["the latest read failed", [[waiting], { change: failedRows }], "in-progress"],
     ["the latest read was dropped", [[waiting], lost("membership")], "in-progress"],
-    ["the plan's latest read was dropped", [[member("CAI-3", "todo")], { ...event, ...lost("keel") }], "in-progress"],
+    ["the plan's latest read was dropped", [[member("CAI-3", "todo")], { ...event, ...lost("keel") }], "idle"],
     ["a finished ticket's pull request is open", [[waiting], { change: pullRequest("open") }], "in-progress"],
     ["it is closed", [[waiting], { change: pullRequest("closed-unmerged") }], "Waits for CAI-50"],
     ["it is open in an archived repository", [[waiting], { change: archivedPr }], "Waits for CAI-50"],
@@ -1174,12 +1195,12 @@ void test("a blocker outside the project counts as closed once a newer read says
   const answered = (category: WorkflowCategory, minutes: number): StatusSetup => ({ outsideTickets: () => new Map([["CAI-50", { failure: null,
     answer: { readAt: iso(minutes), ticket: { issueId: "CAI-50", key: "CAI-50", url: "https://localhost/issue/CAI-50", statusName: category, category } } }]]) });
   const cases: readonly [string, StatusSetup, string][] = [
-    ["a newer read shows it closed", elsewhere("done", 1), "in-progress"],
+    ["a newer read shows it closed", elsewhere("done", 1), "idle"],
     ["an older read does", elsewhere("done", -1), "Waits for CAI-50"],
     ["a newer read shows it open", elsewhere("todo", 1), "Waits for CAI-50"],
-    ["two projects hold it, the older read first", { others: [holder("todo", 1), holder("done", 2, "second")] }, "in-progress"],
+    ["two projects hold it, the older read first", { others: [holder("todo", 1), holder("done", 2, "second")] }, "idle"],
     ["the same with the older read closed", { others: [holder("done", 1), holder("todo", 2, "second")] }, "Waits for CAI-50"],
-    ["the host's newer read shows it canceled", answered("canceled", 1), "in-progress"],
+    ["the host's newer read shows it canceled", answered("canceled", 1), "idle"],
     ["the host's older read does", answered("canceled", -1), "Waits for CAI-50"],
     ["the host's newer read shows it open", answered("started", 1), "Waits for CAI-50"],
   ];
@@ -1674,7 +1695,7 @@ void test("a newer ticket read's blockedBy updates a blocker's state, and the pa
   const body = detail(built);
   assert.deepEqual(body.members?.find(({ identifier }) => identifier === "CAI-1")?.blockedBy.map(({ identifier, category }) => [identifier, category]), [["OPS-50", "started"]]);
   assert.deepEqual(body.members?.find(({ identifier }) => identifier === "CAI-2")?.blockedBy, []);
-  assert.deepEqual(built.rail[0]?.status, { word: "in-progress", blocked: 1, needYou: 0 });
+  assert.deepEqual(built.rail[0]?.status, { word: "idle", reason: "Ready tickets waiting for a lane", blocked: 1 });
 });
 
 void test("a project's failed reads name another project's plan that was never read, with its change and failure", () => {

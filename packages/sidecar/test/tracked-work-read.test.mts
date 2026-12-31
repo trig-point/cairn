@@ -1135,7 +1135,7 @@ void test("a project that waits reads Blocked once the host has run five minutes
   assert.deepEqual(status(operator), moving, "the machine may still be on its way back");
   clock.at = HOST_START_MS;
   assert.deepEqual(status(operator), { word: "blocked", reason: "Waiting on you, and on CAI-50", needYou: 1, notConnected: ["studio"] });
-  assert.deepEqual(status(laneConnection()), { ...moving, needYou: 0 }, "for a lane, the asked ticket can move");
+  assert.deepEqual(status(laneConnection()), { word: "idle", reason: "Ready tickets waiting for a lane", blocked: 1, notConnected: ["studio"] }, "for a lane, the asked ticket can move, so the project is idle until a lane works");
   writeStartedPrs(store, { connectionId: "linear", externalId: "CAI-1" }, "trig-point/cairn", ["none"]);
   assert.deepEqual(status(operator), moving);
 });

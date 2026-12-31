@@ -69,7 +69,12 @@ export type StatusInput = Readonly<{
 }>;
 type FreshInput = Pick<StatusInput, "item" | "evidence" | "now" | "staleAfterMs" | "lostAttempts">;
 
-/** The project's status for the page, the summary and the command line. Review is a row state, so it reads In progress. */
+/**
+ * The project's status for the page, the summary and the command line. In progress needs work in motion: a lane
+ * working, or a confirmed open pull request. At none, the project is Blocked when every open ticket is held, Ready
+ * to deploy when what remains waits only on merged pull requests, and otherwise Idle with its reason. When the
+ * reads cannot judge lanes or tickets, the word stays In progress rather than claim a quiet project unseen.
+ */
 export function projectStatus(input: StatusInput): ProjectStatus {
   const { result, needYou, blocked, assignments } = input;
   const needs = needYou === 0 ? {} : { needYou };
@@ -84,13 +89,74 @@ export function projectStatus(input: StatusInput): ProjectStatus {
       return assignments.some(({ claim }) => claim.rowState === "working" || claim.rowState === "waiting-on-run")
         ? { word: "in-progress", blocked, needYou } : { word: "not-started", ...needs };
     case "in-progress":
-    case "in-review": {
-      const notConnected = canJudge(input) ? silentMachines(input) : null;
-      const reason = notConnected === null ? null : blockedReason(input);
-      return notConnected === null || reason === null ? { word: "in-progress", blocked, needYou }
-        : { word: "blocked", reason, ...needs, ...(notConnected.length === 0 ? {} : { notConnected }) };
-    }
+    case "in-review":
+      return startedStatus(input, needs, blocked, needYou);
   }
+}
+
+/** The status of a project that has begun, once its reads can judge its lanes and tickets. */
+function startedStatus(input: StatusInput, needs: Readonly<{ needYou?: number }>, blocked: number, needYou: number): ProjectStatus {
+  const notConnected = canJudge(input) ? silentMachines(input) : null;
+  if (notConnected === null) return { word: "in-progress", blocked, needYou };
+  const reason = blockedReason(input);
+  if (reason !== null) return { word: "blocked", reason, ...needs, ...(notConnected.length === 0 ? {} : { notConnected }) };
+  const quiet = quietWork(input);
+  if (quiet.active || quiet.openPr) return { word: "in-progress", blocked, needYou };
+  if (quiet.merged && !quiet.movable) return { word: "ready-to-deploy", ...needs };
+  return { word: "idle", reason: quiet.reason, ...(blocked === 0 ? {} : { blocked }), ...needs,
+    ...(notConnected.length === 0 ? {} : { notConnected }) };
+}
+
+/** The tickets a lane works, waits to run on, or may be working on, by `refKey`. */
+const laneKeys = (assignments: StatusInput["assignments"]): ReadonlySet<string> =>
+  new Set(assignments.filter(({ claim: { rowState } }) => rowState === "working" || rowState === "waiting-on-run" || rowState === "unknown").map(({ issueRef }) => refKey(issueRef)));
+
+/** Whether anything moves, what waits only on a merged pull request, and why a quiet project is idle. */
+type QuietWork = Readonly<{ active: boolean; openPr: boolean; merged: boolean; movable: boolean; reason: string }>;
+
+function quietWork(input: StatusInput): QuietWork {
+  const moving = laneKeys(input.assignments);
+  const { mergedByMember, evidenceOpen } = mergeEvidence(input.evidence);
+  const holdOf = holdReader(input);
+  let merged = false;
+  let memberOpen = false;
+  let movable = input.plan.readyTask;
+  let stalledReview = false;
+  for (const member of (confirmedMembers(input.evidence) ?? []).filter(({ category }) => isOpen(category))) {
+    const work = memberWork(input, member, moving.has(refKey(member.issueRef)), mergedByMember.has(refKey(member.issueRef)), holdOf);
+    merged = merged || work.merged;
+    memberOpen = memberOpen || work.openPr;
+    movable = movable || work.movable;
+    stalledReview = stalledReview || work.stalledReview;
+  }
+  const reason = stalledReview ? "In review with no lane or open PR"
+    : movable ? "Ready tickets waiting for a lane" : "No active lane or open PR";
+  return { active: moving.size > 0, openPr: evidenceOpen || memberOpen, merged, movable, reason };
+}
+
+/** Merged pull requests by the member they were read for, and whether any stored merge read is still open. */
+function mergeEvidence(evidence: ItemEvidence): Readonly<{ mergedByMember: ReadonlySet<string>; evidenceOpen: boolean }> {
+  const mergedByMember = new Set<string>();
+  let evidenceOpen = false;
+  for (const { rows } of evidence.merges) for (const { scope, confirmed } of rows) {
+    if (confirmed?.snapshot?.state === "open" && !isClosedByArchive(confirmed.snapshot)) evidenceOpen = true;
+    if (confirmed?.snapshot?.state === "merged") mergedByMember.add(refKey(scope.memberRef));
+  }
+  return { mergedByMember, evidenceOpen };
+}
+
+type MemberWork = Readonly<{ openPr: boolean; merged: boolean; movable: boolean; stalledReview: boolean }>;
+const NO_WORK: MemberWork = { openPr: false, merged: false, movable: false, stalledReview: false };
+
+/** One open ticket at no lane: its pull request is open, merged and waiting on a deploy, or it can move and waits for a lane. */
+function memberWork(input: StatusInput, member: Member, lane: boolean, mergedRead: boolean, holdOf: (member: Member) => Hold | null): MemberWork {
+  const { now, pullRequestsOf, policy } = input;
+  const statuses = (pullRequestsOf?.(member.issueRef) ?? []).map(({ row }) => confirmedPrStatus(row));
+  const openPr = statuses.some((status) => status?.snapshot.state === "open" && (member.category === "started" || now - Date.parse(status.readAt) <= PR_STATUS_MAX_AGE_MS));
+  if (openPr) return { ...NO_WORK, openPr };
+  if (!lane && (mergedRead || statuses.some((status) => status?.snapshot.state === "merged"))) return { ...NO_WORK, merged: true };
+  if (lane || holdOf(member) !== null) return NO_WORK;
+  return { ...NO_WORK, movable: true, stalledReview: isReviewState(policy, member.teamId, member.workflowStateId, member.workflowStateName) };
 }
 
 function missingReason(step: DerivedResult["decidedAtStep"], evidence: ItemEvidence): string {
@@ -218,8 +284,8 @@ function blockedReason(input: StatusInput): string | null {
 
 /** What holds one open ticket, or null when it can move. A lane's question does neither: its orchestrator may answer it. */
 function holdReader(input: StatusInput): (member: Member) => Hold | null {
-  const { evidence, assignments, asked, now, plan, policy, pullRequestsOf, blockerState } = input;
-  const moving = new Set(assignments.filter(({ claim: { rowState } }) => rowState === "working" || rowState === "waiting-on-run" || rowState === "unknown").map(({ issueRef }) => refKey(issueRef)));
+  const { evidence, assignments, asked, now, plan, pullRequestsOf, blockerState } = input;
+  const moving = laneKeys(assignments);
   const members = new Map((confirmedMembers(evidence) ?? []).map((member) => [refKey(member.issueRef), member]));
   const readAt = Date.parse(newestConfirmed(evidence.membership)!.readAt);
   // Only a started ticket's pull requests are always read, so there an old answer means a failing read, not a forgotten one.
@@ -229,7 +295,7 @@ function holdReader(input: StatusInput): (member: Member) => Hold | null {
     const key = refKey(member.issueRef);
     if (moving.has(key)) return null;
     if (asked.has(key)) return { kind: "ask" };
-    if (isReviewState(policy, member.teamId, member.workflowStateId, member.workflowStateName)) return null;
+    // A review state alone moves nothing: only a lane above or a confirmed open pull request below counts as moving.
     if (pullRequestsOf?.(member.issueRef)?.some(({ row }) => counts(member, confirmedPrStatus(row))) === true) return null;
     const linked = member.blockedBy.flatMap((blocker) => {
       const here = members.get(refKey(blocker.issueRef));
