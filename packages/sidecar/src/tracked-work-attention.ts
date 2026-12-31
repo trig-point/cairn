@@ -44,7 +44,7 @@ export type Attention = Readonly<{
   staleness: Staleness;
   /** Null until a membership read is confirmed, and once a read confirms the project or membership gone. */
   work: Readonly<{ blocked: readonly BlockedMember[]; nextStep: NextStep | null }> | null;
-  /** Every present member's current claims in `ownerOf` order, completed members included. */
+  /** Every open member's current claims in `ownerOf` order. */
   assignments: readonly Assignment[];
   /** Distinct claiming lanes, and the orchestrator holding the most of them. */
   lanes: Readonly<{ inUse: number; orchestrator: AgentRef | null }>;
@@ -124,7 +124,8 @@ function work({ evidence, claims, blockerState }: AttentionInput): Attention["wo
 }
 
 function assignmentsOf({ evidence, claims }: AttentionInput): Assignment[] {
-  return (confirmedMembers(evidence) ?? []).flatMap((member) => claimsOn(member, claims).map((claim) => ({ issueRef: member.issueRef, claim })));
+  return (confirmedMembers(evidence) ?? []).filter((member) => isOpen(member.category))
+    .flatMap((member) => claimsOn(member, claims).map((claim) => ({ issueRef: member.issueRef, claim })));
 }
 
 /** One count per lane even when it claims several tickets; the orchestrator is the one with most lanes, ties by claim order. */

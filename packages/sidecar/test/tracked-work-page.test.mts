@@ -547,6 +547,33 @@ void test("CAI-6069: the page and the summary show a wait on a waiting or in-fli
 const laneOn = (ticketKey: string): AssignmentClaim => ({
   lane: { agentId: "lane-1", name: "lane-1", node: "m1" }, orchestrator: null, connectionId: "linear", ticketKey, live: true, startedAt: iso(0), rowState: "working",
 });
+
+void test("the page keeps open assignments and asks when a lane's other tickets finish", () => {
+  const active = { agentId: "active", name: "active", node: "box" };
+  const finished = { agentId: "finished", name: "finished", node: "box" };
+  const claims = [{ ...laneOn("A-1"), orchestrator: active }, { ...laneOn("A-2"), orchestrator: active },
+    { ...laneOn("A-3"), lane: finished, orchestrator: finished }, { ...laneOn("B-1"), orchestrator: active },
+    { ...laneOn("C-1"), lane: finished, orchestrator: finished }];
+  const read = (state: string, projectId: string) => buildTrackedWorkPage({ request: { ...ALL, project: projectId }, evaluatedAt: T0,
+    items: [{ item: item("first"), evidence: evidence([member("A-1", "todo"), member("A-2", "done"), member("A-3", state)]) },
+      { item: item("second"), evidence: evidence([member("B-1", "doing")]) },
+      { item: item("third"), evidence: evidence([member("C-1", "done")]) }],
+    policyFor: () => policy, neglectWindowMs: new Map(), claims, fleetReporting: true,
+    asks: [{ askId: "ask-1", title: "Question", issueRef: ref("A-2"), createdAt: iso(0) }] });
+  const cases = [
+    ["dropped", "first", ["A-1"], 1, active, ["A-2"]],
+    ["todo", "first", ["A-1", "A-3"], 2, finished, ["A-2"]],
+    ["dropped", "second", ["B-1"], 1, active, []],
+    ["dropped", "third", [], 0, null, []],
+  ] as const;
+  for (const [state, projectId, assignments, count, orchestrator, asks] of cases) {
+    const built = read(state, projectId);
+    const selected = built.rail.find(({ itemId }) => itemId === projectId)!;
+    assert.deepEqual(detail(built).assignments.map(({ issueRef }) => issueRef?.externalId), assignments, projectId);
+    assert.deepEqual([selected.lanes.inUse, selected.orchestrator], [count, orchestrator], projectId);
+    assert.deepEqual(detail(built).asks.map(({ issueRef }) => issueRef.externalId), asks, projectId);
+  }
+});
 const keelTasks = (members: readonly Member[], claims: readonly AssignmentClaim[], lanesKnown = true) => {
   const built = buildTrackedWorkPage({ request: ALL, evaluatedAt: T0, items: [{ item: keeled, evidence: withKeel(members) }], policyFor: () => policy, neglectWindowMs: new Map(), claims, ...(lanesKnown ? { fleetReporting: true } : {}) });
   assert.equal(encodeTrackedWorkPage(built).ok, true);
@@ -1009,6 +1036,16 @@ const planFor = (ticket: string, waitsFor: string) => [row(keelScope, { ...KEEL_
 const claim = (ticketKey: string, rowState: AssignmentClaim["rowState"]): AssignmentClaim => ({ ...laneOn(ticketKey), rowState });
 const openPr = [{ prRef: ref("pr-1", "github"), row: row<"pr-status">({ role: "pr-status" }, { repositoryRef: ref("cairn", "github"), state: "open", draft: false, checks: "none", headOid: "a".repeat(40) }) }];
 const waiting = member("CAI-1", "todo", [blockedBy("CAI-50")]);
+
+void test("a finished ticket's open pull request keeps the project in progress without its lane", () => {
+  const members = [member("A-1", "todo", [blockedBy("A-9")]), member("A-2", "done")];
+  const status = (state: "open" | "merged") => buildTrackedWorkPage({ request: ALL, evaluatedAt: T0,
+    items: [{ item: item("first"), evidence: evidence(members, [["A-2", ["pr-2"]]],
+      [["pr-2", { repositoryRef: ref("repo", "github"), state, ...(state === "merged" ? { deliveredRevision: "revision" } : {}) }]]) }],
+    policyFor: () => policy, neglectWindowMs: new Map(), claims: [laneOn("A-2")], fleet: ON }).rail[0]?.status.word;
+  assert.equal(status("merged"), "blocked");
+  assert.equal(status("open"), "in-progress");
+});
 
 void test("a project whose open tickets all wait reads Blocked, and one ticket that can move leaves it unblocked", () => {
   const event = planFor("CAI-3", "a vendor reply");

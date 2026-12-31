@@ -253,6 +253,21 @@ const claim = (ticketKey: string, agentId: string, options: Partial<AssignmentCl
   lane: lane(agentId), orchestrator: lane(`orch-${agentId}`), connectionId: "linear", ticketKey, live: true, startedAt: iso(0), rowState: "working", ...options,
 });
 
+void test("finished tickets leave assignments and lane leadership until reopened", () => {
+  const claims = [claim("A-1", "shared", { orchestrator: lane("active") }), claim("A-2", "shared", { orchestrator: lane("active") }),
+    claim("A-3", "finished", { orchestrator: lane("finished") }), claim("A-4", "canceled", { orchestrator: lane("finished") })];
+  const read = (state: string) => attention(evidenceFor([member("A-1", "todo"), member("A-2", "done"), member("A-3", state), member("A-4", "dropped")]), 0, { claims });
+  const cases = [
+    ["done", ["A-1"], 1, lane("active")],
+    ["todo", ["A-1", "A-3"], 2, lane("finished")],
+  ] as const;
+  for (const [state, assignments, count, orchestrator] of cases) {
+    const result = read(state);
+    assert.deepEqual(result.assignments.map(({ issueRef }) => issueRef.externalId), assignments, state);
+    assert.deepEqual(result.lanes, { inUse: count, orchestrator }, state);
+  }
+});
+
 void test("CAI-5641: lanes counts each claiming lane once, completed members included, and the orchestrator is the one holding most lanes", () => {
   const members = [member("CAI-1", "todo"), member("CAI-2", "todo"), member("CAI-3", "done")];
   const lanesFor = (claims: readonly AssignmentClaim[]) => attention(evidenceFor(members), 0, { claims }).lanes;
