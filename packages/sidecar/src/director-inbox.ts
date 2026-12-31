@@ -54,7 +54,6 @@ export type DirectorInboxMessage = Readonly<{
   report?: Readonly<{ sender: ReportSender; target: NoticeTarget }> | undefined;
 }>;
 
-export type DirectorInboxEntry = Entry;
 /** What the wake reads and writes of the inbox. A closed inbox has nothing waiting. */
 export type DirectorInboxWaiting = Readonly<{
   onChange(listener: (change: "changed" | "read") => void): () => void;
