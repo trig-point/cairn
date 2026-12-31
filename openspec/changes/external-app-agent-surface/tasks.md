@@ -29,6 +29,12 @@
 - [ ] 6.2 Add key revocation cascade (separate from key rotation), grant-narrowing turn/replay fencing, offline `DELETE` `purge_pending` tombstone replay on `workerNodeId` reconnect, operator purge, and retention sweep. Open the production gate for conversation routes after the cascade, fencing, and offline purge replay are in place (est. ~440 lines incl. tests)
 - [ ] 6.3 Add Harborwall Web `Settings -> External Apps` UI (corpus sections, C1 app definitions & JSON import, copy-once key mint with a warning to paste the key only into trusted server-side app settings, never into browser or client code, and that the plaintext cannot be shown again, key revoke, active conversation inspection/stop/purge) (est. ~480 lines incl. tests)
 
+## 7. Photo Attachments & 24h Idle Session Purge
+
+- [ ] 7.1 Publish additive v1 photo schemas, limits, worker wire and conformance fixtures. Keep photo uploads disabled.
+- [ ] 7.2 Track image budgets per conversation and purge idle conversations pinned to photo-enabled definitions after 24 hours. Replay pending purges when the worker reconnects.
+- [ ] 7.3 Deliver validated photo blocks to the worker and open uploads and capability reporting once idle purge and upgraded workers are in place.
+
 ## Keel
 
 ```json keel
@@ -47,7 +53,10 @@
     { "task": "5.1", "ticket": "CAI-8020", "noPr": null, "dependsOn": ["3.1", "3.2", "4.3"], "complexity": "judgment", "gate": "none" },
     { "task": "6.1", "ticket": "CAI-8021", "noPr": null, "dependsOn": ["4.1", "5.1"], "complexity": "judgment", "gate": "none" },
     { "task": "6.2", "ticket": "CAI-8022", "noPr": null, "dependsOn": ["6.1"], "complexity": "judgment", "gate": "none" },
-    { "task": "6.3", "ticket": "CAI-8023", "noPr": null, "dependsOn": ["4.1", "6.2"], "complexity": "standard", "gate": "none" }
+    { "task": "6.3", "ticket": "CAI-8023", "noPr": null, "dependsOn": ["4.1", "6.2"], "complexity": "standard", "gate": "none" },
+    { "task": "7.1", "ticket": "CAI-8103", "noPr": null, "dependsOn": ["2.1", "6.2"], "complexity": "judgment", "gate": "mutation" },
+    { "task": "7.2", "ticket": "CAI-8104", "noPr": null, "dependsOn": ["7.1"], "complexity": "judgment", "gate": "mutation" },
+    { "task": "7.3", "ticket": "CAI-8105", "noPr": null, "dependsOn": ["7.1", "7.2"], "complexity": "judgment", "gate": "mutation" }
   ]
 }
 ```
