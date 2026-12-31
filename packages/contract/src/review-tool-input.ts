@@ -274,6 +274,7 @@ export type PullRequestAgentRecord = z.output<typeof pullRequestAgentRecord>;
 const setUpReviewers = z.array(z.strictObject({ seatId, state: z.enum(["set-up", "not-set-up", "unknown"]) })).max(100);
 
 export const panelRunInput = z.strictObject({
+  reviewServiceVersion: z.string().regex(/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/u).optional(),
   pullRequestAgent: pullRequestAgentRecord.optional(),
   pullRequest: z.strictObject({ repository: repositoryName, number: z.number().int().positive() }).optional(),
   version: z.literal(1), runId: storedRunId, repository: repositoryName, commit: commitId, tree: commitId,

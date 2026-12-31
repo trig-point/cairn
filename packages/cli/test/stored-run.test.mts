@@ -9,7 +9,7 @@ import { readReviewRunManifest } from "../src/review-panel/run-state.ts";
 import { parseReviewPanelOptions } from "../src/review-panel/options.ts";
 import { runReviewPanelCommand } from "../src/review-panel/command.ts";
 import { draftPanelRun, panelStopCode, savePanelRun } from "../src/review-panel/stored-run.ts";
-import { type HistoryAsk } from "../src/review-request.ts";
+import { type HistoryAsk, type PanelSend } from "../src/review-request.ts";
 import { echoingCodex, gitIn, posix, storedRunFixture } from "./support/review-panel-fixtures.mts";
 
 void test("a run the host cannot be reached for keeps its result, and store sends the saved write whatever changed since", posix, async context => {
@@ -363,4 +363,24 @@ void test("the panel draft and envelope carry the PR review service version", as
     selectedSeatIds: [], expectedSeats: 0,
   });
   assert.equal(envelope.reviewServiceVersion, REVIEW_SERVICE_VERSION);
+});
+
+void test("a host that refuses the service version gets the same run without it and stores it", posix, async context => {
+  const fixture = await storedRunFixture(context);
+  fixture.answers({ kind: "unreached", why: "host down" });
+  assert.equal((await fixture.run("fallback-run")).exitCode, 0);
+  const saved = JSON.parse(readFileSync(join(fixture.unsentRoot, "fallback-run.json"), "utf8")) as { arguments: { reviewServiceVersion?: string } };
+  assert.equal(saved.arguments.reviewServiceVersion, REVIEW_SERVICE_VERSION);
+  const attempts: Record<string, unknown>[] = [];
+  (fixture.execution as { sendPanelRun: PanelSend }).sendPanelRun = (operation) => {
+    const args = operation.arguments as unknown as Record<string, unknown>;
+    attempts.push(args);
+    return Promise.resolve(args.reviewServiceVersion === undefined
+      ? { kind: "stored" } as const : { kind: "refused" as const, why: "Unrecognized key", code: "BAD_INPUT" });
+  };
+  assert.deepEqual(await fixture.store("fallback-run"), { exitCode: 0, output: ["Stored review run fallback-run"] });
+  assert.equal(attempts.length, 2);
+  assert.equal(attempts[0]!.reviewServiceVersion, REVIEW_SERVICE_VERSION);
+  assert.equal(attempts[1]!.reviewServiceVersion, undefined);
+  assert.deepEqual(fixture.unsent(), []);
 });

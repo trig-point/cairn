@@ -162,6 +162,13 @@ function windowMetrics(all: readonly ReportRound[], window: Window, stored: (rou
     if (round.pr !== null) countOnlyHold(seats, round, detail, histories.get(prKey(round)) as ReportRound[]);
   }
   const times = details.flatMap(({ timeMs }) => timeMs === null ? [] : [timeMs]);
+  const versionCounts = new Map<string, number>();
+  for (const round of rounds) {
+    const version = round.serviceVersion ?? "unknown";
+    versionCounts.set(version, (versionCounts.get(version) ?? 0) + 1);
+  }
+  const serviceVersions = [...versionCounts].map(([version, count]) => ({ version, count }))
+    .sort((left, right) => left.version === "unknown" ? 1 : right.version === "unknown" ? -1 : left.version.localeCompare(right.version));
   return {
     from: new Date(window.from).toISOString(),
     to: new Date(window.to).toISOString(),
@@ -174,6 +181,7 @@ function windowMetrics(all: readonly ReportRound[], window: Window, stored: (rou
       notRecorded: rounds.filter((round) => round.result === null).length,
     },
     knownPr: rounds.filter((round) => round.pr !== null).length,
+    serviceVersions,
     pullRequests: pullRequestCounts(rounds, histories),
     seats: seatRows(seats),
     lostRounds: details.filter(lost).length,

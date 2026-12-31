@@ -10,7 +10,6 @@ import { companiesNowOf, countReview, gaveReview, sameReviewer, uncounted, unrec
   type ReviewCount } from "./review-count.ts";
 import type { ReviewRoundInput } from "./round/index.ts";
 import { sentName, type StampedHold } from "./round/payload.ts";
-import { REVIEW_SERVICE_VERSION } from "./version.ts";
 import { changeOneReviewRow } from "./write-round.ts";
 
 const table = "review_panel_run";
@@ -61,7 +60,7 @@ export function runRepositories(database: DatabaseSync, repo: string): string[] 
 }
 
 type Row = { node_id: string; run_id: string; received_at: string; body_json: string; brief_gzip: Uint8Array };
-type Body = Omit<PanelRunRecord, "brief"> & { brief: Omit<PanelRunRecord["brief"], "text">; readonly reviewServiceVersion?: string };
+type Body = Omit<PanelRunRecord, "brief"> & { brief: Omit<PanelRunRecord["brief"], "text"> };
 export type PanelRunWriteResult = { readonly ok: true; readonly status: "recorded" | "already_recorded"; readonly runId: string }
   | { readonly ok: false; readonly code: "RUN_CONFLICT"; readonly problems: string[] };
 
@@ -72,7 +71,8 @@ export function recordPanelRunWithin(database: DatabaseSync, nodeId: string, { b
     database.exec(definition);
     database.exec(`CREATE INDEX ${table}_commit ON ${table} (repository, commit_id)`);
   }
-  const body = JSON.stringify({ ...run, brief: { bytes: brief.bytes, sha256: brief.sha256 }, reviewServiceVersion: REVIEW_SERVICE_VERSION });
+  // The sender's version stands; a run sent without one stays unversioned rather than taking this host's.
+  const body = JSON.stringify({ ...run, brief: { bytes: brief.bytes, sha256: brief.sha256 } });
   const stored = database.prepare(`SELECT body_json, brief_gzip FROM main.${table} WHERE node_id = ? AND run_id = ?`)
     .get(nodeId, run.runId) as Pick<Row, "body_json" | "brief_gzip"> | undefined;
   if (stored !== undefined) {

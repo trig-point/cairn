@@ -9,6 +9,7 @@ import { repoDisplaySpellings, storedRepoCounts } from "./repo-key.ts";
 import { readRepoLinks } from "./repository-links.ts";
 import { isPrNumber, roundVerdicts, type RoundVerdict } from "./round/format.ts";
 import { callerSeat, canonicalReviewSeatId } from "./round/payload.ts";
+import { hasReviewRoundServiceVersionColumn } from "./schema.ts";
 import { commitRunPullRequestsByKey, countHead, countStoredRuns, pullRequestRunKeys } from "./panel-runs.ts";
 
 type Judge = { state: "judged" | "running" | "skipped" | "never asked" } | { state: "failed"; code: string };
@@ -36,6 +37,7 @@ export type ReportRound = {
   started: boolean;
   result: RoundVerdict | null;
   replaces: string | null;
+  serviceVersion: string | null;
   detail?: RoundDetail;
 };
 
@@ -72,7 +74,7 @@ function seatTimes(database: DatabaseSync): Times {
   return times;
 }
 
-type Row = { round_key: string; correlation_id: string; repo: string; target_ref: string; recorded_at: string; pr: unknown; result: unknown; supersedes_round_key: string | null };
+type Row = { round_key: string; correlation_id: string; repo: string; target_ref: string; recorded_at: string; pr: unknown; result: unknown; supersedes_round_key: string | null; review_service_version: string | null };
 type RoundPayloads = Map<string, { payload_json: string; reviewed: number }>;
 const roundPayloadFields = `json_remove(payload_json, '$.census') AS payload_json, EXISTS (SELECT 1 FROM review_seat AS seat WHERE seat.round_key = round.round_key
   AND seat.outcome_status = 'reviewed' AND instr(seat.seat_id, '${callerSeat}') <> 1) AS reviewed`;
@@ -106,6 +108,7 @@ function readRounds(database: DatabaseSync, times: Times, spellings?: readonly s
   const { where, args } = roundScope(scope);
   const prScope = scope !== undefined && "linked" in scope ? scope : undefined;
   const rows = database.prepare(`SELECT round_key, correlation_id, repo, target_ref, recorded_at, supersedes_round_key,
+      ${hasReviewRoundServiceVersionColumn(database) ? "review_service_version" : "NULL AS review_service_version"},
       json_extract(payload_json, '$.pr') AS pr, json_extract(payload_json, '$.roundVerdict') AS result
       ${payloads === undefined ? "" : `, ${roundPayloadFields}`}
       ${prScope === undefined ? "" : `, ${roundHasRun} AS linked`}
@@ -130,6 +133,7 @@ function readRounds(database: DatabaseSync, times: Times, spellings?: readonly s
       started: first !== undefined,
       result: row.result as RoundVerdict | null,
       replaces: row.supersedes_round_key,
+      serviceVersion: row.review_service_version ?? null,
     };
   });
 }

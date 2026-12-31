@@ -253,6 +253,14 @@ export function ensureReviewRoundServiceVersionColumn(database: DatabaseSync): v
   database.exec("ALTER TABLE main.review_round ADD COLUMN review_service_version TEXT");
 }
 
+/** Revision 2 round columns for a store whose writer already added review_service_version. */
+export function historyRoundTableWithServiceVersion(): Table {
+  return {
+    key: historySchema.review_round.key,
+    columns: { ...historySchema.review_round.columns, review_service_version: "nullable text" },
+  };
+}
+
 /** Revision 5 round columns for a store written before review_service_version existed. */
 export function reviewRoundTableWithoutServiceVersion(): Table {
   return {

@@ -25,7 +25,7 @@ export function insertReviewRound(database: DatabaseSync, projection: Projection
     Number(comparison.comparable), comparison.reason, JSON.stringify(round.changedFiles), payloadJson,
     round.disposition ?? null, round.dispositionReason ?? null, round.survivingRequirements ?? null,
     round.warnedFamilyIds === undefined ? null : JSON.stringify([...round.warnedFamilyIds].sort((left, right) => left.localeCompare(right))),
-    round.reviewServiceVersion ?? REVIEW_SERVICE_VERSION,
+    round.reviewServiceVersion === undefined ? REVIEW_SERVICE_VERSION : round.reviewServiceVersion,
   );
 
   const insertEvent = database.prepare(`INSERT INTO review_event

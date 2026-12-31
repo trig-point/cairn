@@ -95,10 +95,7 @@ export function panelStopCode(end: Readonly<{ endedWell: boolean; checkout: "cha
 /** Saves the only copy that is ever sent. A failure is said here and never changes the review's result. */
 export function savePanelRun(draft: Awaited<ReturnType<typeof draftPanelRun>>, { cleanAfter, stopCode }: PanelRunEnd): void {
   try {
-    // The wire schema is strict and has no version field; the store stamps the same version when it records the run.
-    const wire: Omit<typeof draft, "reviewServiceVersion"> = { ...draft };
-    delete (wire as Partial<typeof draft>).reviewServiceVersion;
-    const write: PanelRunWrite = { ...wire, cleanAfter, complete: stopCode === null, stopCode };
+    const write: PanelRunWrite = { ...draft, cleanAfter, complete: stopCode === null, stopCode };
     // An answer is stored whole or not at all: a cut one could read as another verdict.
     if (Buffer.byteLength(JSON.stringify(write)) > PANEL_WRITE_LIMIT) throw new Error("the run is too large for one request");
     const operation = { name: "review_run_record", arguments: write,
@@ -111,7 +108,13 @@ export function savePanelRun(draft: Awaited<ReturnType<typeof draftPanelRun>>, {
 /** Sends one saved run. A confirmed one is removed and a refused one is set aside, so it is not sent again. */
 async function sendSaved(runId: string, send: PanelSend, signal: AbortSignal) {
   const path = join(unsentRunsRoot(), `${runId}.json`);
-  const answer = await send(JSON.parse(readFileSync(path, "utf8")) as ReviewHistoryOperation, signal);
+  const operation = JSON.parse(readFileSync(path, "utf8")) as ReviewHistoryOperation;
+  let answer = await send(operation, signal);
+  // An older host refuses the version field outright; sending the same run without it still stores the run.
+  const { reviewServiceVersion, ...withoutVersion } = operation.arguments as Record<string, unknown>;
+  if (answer.kind === "refused" && answer.code === "BAD_INPUT" && reviewServiceVersion !== undefined) {
+    answer = await send({ ...operation, arguments: withoutVersion } as ReviewHistoryOperation, signal);
+  }
   if (answer.kind === "stored") rmSync(path, { force: true });
   if (answer.kind === "refused") renameSync(path, join(unsentRunsRoot(), `${runId}${REFUSED}`));
   return answer;

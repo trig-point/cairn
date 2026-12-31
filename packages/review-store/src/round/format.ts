@@ -46,7 +46,8 @@ export function findingAssessment(finding: ReviewFinding): FindingAssessment {
 }
 export interface ReviewRoundInput {
   readonly version?: number | undefined;
-  readonly reviewServiceVersion?: string | undefined;
+  /** The producing service version; explicit null means none was recorded, so none is stamped. */
+  readonly reviewServiceVersion?: string | null | undefined;
   readonly correlationId: string;
   readonly repo: string;
   readonly targetRef: string;
