@@ -55,7 +55,7 @@ async function move(home: Awaited<ReturnType<typeof machines>>, names: Machines,
         reach();
         await cutHere(`${machine}: ${String(target.find((one) => one.role === entry.role && one.number === entry.number)?.outcome)}`);
         const before = await real.read();
-        await real.save(target, reference);
+        await saveRecordCopy(target, reference, home(machine));
         for (const { role, number, outcome } of await real.read()) {
           if (before.find((one) => one.role === role && one.number === number)?.outcome === outcome) continue;
           log.push(`${machine}: ${outcome}${role !== entry.role ? ` (${role} ${String(number)})` : number === entry.number ? "" : ` (${String(number)})`}`);
