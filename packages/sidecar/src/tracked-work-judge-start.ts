@@ -9,6 +9,7 @@ import { linearUuid } from "./tracked-work-keys.ts";
 import { readsOutsideTickets, type OutsideTicket, type OutsideTicketReader } from "./tracked-work-outside-tickets.ts";
 import { isOpen } from "./tracked-work-state.ts";
 import type { TrackedWorkStore } from "./tracked-work-store.ts";
+import type { designDecisionCompliance } from "./design-decision-compliance.ts";
 
 /** Counted from the start's acceptance; what is not read by then is "not read". */
 export const START_JUDGE_LIMITS = Object.freeze({ running: 4, waiting: 100, ms: 10_000 });
@@ -27,10 +28,11 @@ export type StartReasons = Readonly<{
   factsAt: number;
   reasons: readonly StartReason[];
   unread: readonly StartUnread[];
+  advisories?: readonly string[];
   /** The ticket's own read did not answer, so keys it had before may be missing. */
   earlierKeysUnknown?: true;
 }>;
-export type ReadStartReasons = (key: string, signal: AbortSignal) => Promise<StartReasons>;
+export type ReadStartReasons = (key: string, signal: AbortSignal, view?: "stops") => Promise<StartReasons>;
 
 type Choice = ReturnType<typeof chooseTicketConnection>;
 type Chosen = Exclude<Choice, { refusal: string }>;
@@ -38,6 +40,7 @@ export type StartReasonsOptions = Readonly<{
   store: () => TrackedWorkStore | undefined;
   choose: (teamKey: string) => Choice;
   github: Pick<GitHubMergeReader, "readPlansNow"> | undefined;
+  decisionStops?: ReturnType<typeof designDecisionCompliance>["stops"] | undefined;
   now?: () => number;
   diagnostics: (message: unknown) => void;
 }>;
@@ -50,6 +53,7 @@ export function stopText(reason: StartReason): string {
     case "blocker": return `Blocked by ${reason.ticket}`;
     case "wait": return `Waits for: ${reason.words}`;
     case "finished": return "The ticket is finished";
+    case "design-decision": return `Against decision ${reason.decisionId}: ${reason.line}`;
   }
 }
 
@@ -61,6 +65,7 @@ export function ticketWaitsText(ticket: string, reasons: readonly StartReason[])
       case "plan-task": return [`waits for ${reason.ticket ?? `task ${reason.task}`} of its plan`];
       case "wait": return [`waits for ${reason.words}`];
       case "finished": return [];
+      case "design-decision": return [stopText(reason)];
     }
   });
   return `${ticket} can't start yet: ${clauses.join("; ")}. The operator can let it start under Stops on Operator asks.`.slice(0, 4000);
@@ -121,7 +126,7 @@ function createSharedPlanRead(github: Pick<GitHubMergeReader, "readPlansNow"> | 
 /** Each fact is read on its own, so one failure never hides a hold that another source shows. */
 export function createStartReasons(options: StartReasonsOptions): ReadStartReasons {
   const readPlanFile = createSharedPlanRead(options.github);
-  return async (key, signal) => {
+  return async (key, signal, view) => {
     const found: Found = { reasons: [], unread: [] };
     const factsAt = (options.now ?? Date.now)();
     const readInto = (into: Found): Read => async <Value>(cause: StartUnread, work: () => Promise<Value> | Value) => {
@@ -152,7 +157,12 @@ export function createStartReasons(options: StartReasonsOptions): ReadStartReaso
     await planning;
     found.reasons.push(...planned.reasons);
     found.unread.push(...planned.unread);
-    return { ...issue, keys, factsAt, status: category, ...found };
+    const decisions = view === "stops" && ticket.issueId !== undefined ? options.decisionStops?.({
+      connectionId: chosen.scope.holder, issueId: ticket.issueId, ...ticket.ticket, description: ticket.description,
+    }) : undefined;
+    if (decisions !== undefined) found.reasons.push(...decisions.reasons);
+    return { ...issue, keys, factsAt, status: category, ...found,
+      ...decisions?.advisories.length ? { advisories: decisions.advisories } : {} };
   };
 }
 

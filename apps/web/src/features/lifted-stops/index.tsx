@@ -26,8 +26,8 @@ function outcomeText({ outcome, refused, workBegan }: WaitingRow): string {
 
 function switchStatusText(state: LiftedStops["startStops"]["state"]): string {
   switch (state) {
-    case "on": return "Starts that have to wait are refused";
-    case "off": return "Starts that have to wait aren't refused";
+    case "on": return "Starts with ordinary stops are refused";
+    case "off": return "Ordinary start stops are off. Design decision stops still apply.";
     case "not-read": return START_STOPS_UNREADABLE_TEXT;
   }
 }
@@ -42,7 +42,7 @@ function Lines({ lines }: Readonly<{ lines: readonly string[] }>): React.JSX.Ele
 }
 
 type LiftFormProps = Readonly<{
-  stops: Pick<TicketStops, "holds" | "unread" | "lifted">;
+  stops: Pick<TicketStops, "holds" | "unread" | "lifted" | "advisories">;
   note: string;
   submit: (why: string, signal: AbortSignal) => Promise<void>;
   done: () => void;
@@ -67,6 +67,7 @@ function LiftForm({ stops, note, submit, done }: LiftFormProps): React.JSX.Eleme
   return <>
     <Lines lines={stops.holds.map((hold) => hold.liftable ? hold.text : `${hold.text} (can't be lifted)`)} />
     <Lines lines={stops.unread} />
+    <Lines lines={stops.advisories ?? []} />
     <Lines lines={stops.lifted.map((each) => `Already lifted by ${each.by}: ${each.reasons.map(({ text }) => text).join(", ")}`)} />
     {nothing && <p className="m-0">Nothing to lift</p>}
     {liftable.length > 0 && <>

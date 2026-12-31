@@ -9,6 +9,7 @@ export type StartReason = Readonly<{ holds: boolean }> & (
   | Readonly<{ kind: "wait"; words: string; where: "plan"; repository: string; change: string; task: string }>
   | Readonly<{ kind: "wait"; words: string; where: "description" }>
   | Readonly<{ kind: "blocker"; connectionId: string; issueId?: string | undefined; ticket: string }>
+  | Readonly<{ kind: "design-decision"; decisionId: string; line: string; evidenceHash: string }>
   | Readonly<{ kind: "finished" }>);
 
 export type MergeReason = MayMergeAnswer["reasons"][number];
@@ -24,7 +25,7 @@ export type StopReason =
   | Readonly<{ kind: "blocker"; connectionId: string; issueId: string }>
   | Readonly<{ kind: "wait"; where: "plan"; repository: string; change: string; task: string; words: string }>
   | Readonly<{ kind: "wait"; where: "description"; words: string }>
-  | Readonly<{ kind: "design-decision"; decisionId: string; line: string }>
+  | Readonly<{ kind: "design-decision"; decisionId: string; line: string; evidenceHash?: string }>
   | Readonly<{ kind: "required-check"; name: string; app: number | null; checkRun: number | null; workflowRun: number | null; answer: RequiredCheckAnswer }>
   | Readonly<{ kind: "review"; reviewState: MergeReviewState | null; reviewed: string | null; openHolds: readonly MergeReviewHold[]; unrecordedRuns: readonly MergeReviewRun[]; findings?: readonly MergeReviewFinding[] }>
   | Readonly<{ kind: "finding"; commit: string; round: string; id: string; critical: boolean | null; touches: readonly string[] | null }>
@@ -41,6 +42,8 @@ export type MergeStopEntry = Readonly<{ reason: StopReason; text: string }>;
 /** Undefined for what nobody can lift: a finished ticket holds nothing, and a blocker known only by its key can't be told apart. */
 export function stopReasonOf(reason: StartReason): StopReason | undefined {
   switch (reason.kind) {
+    case "design-decision":
+      return { kind: reason.kind, decisionId: reason.decisionId, line: reason.line, evidenceHash: reason.evidenceHash };
     case "plan-task":
       return { kind: "plan-task", repository: reason.repository, change: reason.change, task: reason.task, ticket: reason.ticket ?? null };
     case "blocker":
@@ -153,7 +156,8 @@ export function stopReasonKey(reason: StopReason): string {
     case "wait":
       return reason.where === "description" ? JSON.stringify([reason.kind, reason.where, reason.words])
         : JSON.stringify([reason.kind, reason.where, reason.repository, reason.change, reason.task, reason.words]);
-    case "design-decision": return JSON.stringify([reason.kind, reason.decisionId, reason.line.replace(/\s+/g, " ").trim()]);
+    case "design-decision": return JSON.stringify([reason.kind, reason.decisionId, reason.line.replace(/\s+/g, " ").trim(),
+      ...reason.evidenceHash === undefined ? [] : [reason.evidenceHash]]);
     case "required-check":
       return JSON.stringify([reason.kind, reason.name, reason.app, reason.checkRun, reason.workflowRun, reason.answer]);
     case "review": {
@@ -319,6 +323,7 @@ export const ticketStopsSchema = z.strictObject({
   digest: z.string().optional(),
   holds: z.array(shownSchema),
   unread: z.array(z.string()),
+  advisories: z.array(z.string()).optional(),
   lifted: z.array(liftSchema),
 });
 export type TicketStops = z.infer<typeof ticketStopsSchema>;

@@ -87,7 +87,6 @@ const ticketQuery = (extra: string) => `query TicketByKey($id: String!) {
   issue(id: $id) { identifier previousIdentifiers title updatedAt trashed state { name type } project { id slugId name externalLinks(first: ${MAX_PAGE_SIZE}) { nodes { label url } } }${extra} } }`;
 const TICKET_QUERY = ticketQuery("");
 const TICKET_TEXT_QUERY = ticketQuery(" id description");
-/** For the start check only: the ticket lookup asks Linear for no description. */
 const TICKET_START_QUERY = ticketQuery(` id description inverseRelations(first: ${MAY_START_MAX_BLOCKERS}) { ${RELATION_PAGE} }`);
 const ticketQueryFor = (mode: boolean | "text") => mode === true ? TICKET_START_QUERY : mode === "text" ? TICKET_TEXT_QUERY : TICKET_QUERY;
 const ticketTextOf = ({ id, description }: Fields) => ({
@@ -114,6 +113,7 @@ const PLACEMENT_BATCH_SHAPE: BatchShape = { name: "IssuePlacements", fields: "tr
 const LINK_BATCH_SHAPE: BatchShape = { name: "IssueLinks", fields: LINK_FIELDS, variables: "$first: Int!", size: LIGHT_BATCH };
 const TICKET_BATCH_SHAPE: BatchShape = { name: "IssueTickets", fields: `id identifier url updatedAt trashed description state { name type } inverseRelations(first: 20) { ${RELATION_PAGE} }`, variables: "", size: LIGHT_BATCH };
 const DESCRIPTION_BATCH_SHAPE: BatchShape = { name: "IssueDescriptions", fields: "description", variables: "", size: DETAIL_BATCH };
+const DECISION_TICKET_BATCH: BatchShape = { name: "DecisionTicketStates", fields: "trashed state { type }", variables: "", size: LIGHT_BATCH };
 const PROJECT_LINK_BATCH_SHAPE: BatchShape = { name: "ProjectLinks", fields: `externalLinks(first: ${MAX_PAGE_SIZE}) { nodes { label url } }`, variables: "", size: DETAIL_BATCH, entity: "Project" };
 const COMMENT_BATCH_SHAPE: BatchShape = { name: "IssueCommentPages", fields: `comments(first: 50) { ${COMMENT_PAGE} }`, variables: "", size: DETAIL_BATCH };
 
@@ -571,7 +571,7 @@ export class LinearDriver implements TrackerDriver {
         key: text(issue.identifier), title: text(issue.title), status: { name: text(state.name), category: categoryOf(state.type) },
         project: project === null ? null : text(project.name), updatedAt: text(issue.updatedAt),
       }, earlierKeys: issue.previousIdentifiers.map(text), project: project === null ? null : { id: text(project.id), slugId: text(project.slugId), link: keelFieldsOfLinks(project.externalLinks) }, ...withStart === true ? { start: this.#ticketStart(issue) } : {},
-        ...withStart === "text" ? ticketTextOf(issue) : {} };
+        ...withStart ? ticketTextOf(issue) : {} };
     } catch (error) {
       const reason = signal.aborted ? "aborted" : error instanceof ReadFailure ? error.reason : "read-error";
       // The session latches every quota, points and rate-limit refusal.
@@ -594,6 +594,13 @@ export class LinearDriver implements TrackerDriver {
       return { kind: "answered", ticket: outsideTicket(reply, issueId, blockedBy) } as const;
     }, signal, askedAt);
     return { ...read, askedAt };
+  }
+
+  readDecisionTicketStates(keys: readonly string[], signal: AbortSignal) {
+    return this.#readNow(DECISION_TICKET_BATCH, keys, reply => {
+      if (reply instanceof ReadFailure) throw reply;
+      return { kind: "read", state: reply === MISSING || reply.trashed === true ? "not-found" : categoryOf(fields(reply.state).type) } as const;
+    }, signal);
   }
 
   /** Ticket descriptions by issue id, under the same limits as `readTickets`. */
