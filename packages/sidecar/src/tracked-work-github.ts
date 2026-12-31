@@ -61,7 +61,7 @@ export type GitHubMergeReaderOptions = Readonly<{
 }>;
 
 /** `record` is false when the failure says nothing about the file: a deferred credential, the budget, a cooldown or an abort. */
-export type KeelFileRead = Readonly<{ result: RefreshResult<"keel">; record: boolean }>;
+type KeelFileRead = Readonly<{ result: RefreshResult<"keel">; record: boolean }>;
 type KeelAndWorkflowRead = KeelFileRead & Readonly<{ workflow?: RefreshResult<"workflow"> }>;
 
 /** `owner` reads it now; `origin` is the URL owner every read queries by, so GitHub follows a transfer; `tried` are the owners already asked. */
