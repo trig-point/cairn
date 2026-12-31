@@ -62,7 +62,8 @@ void test("DeepSeek reviews at temperature 1, where its thinking does not run in
 
 void test("matches the v10 envelope and sidecar for an unavailable seat", (context) => {
   const fixtureUrl = new URL("../../readiness/test/fixtures/review-envelope-v10.json", import.meta.url);
-  const fixture: unknown = JSON.parse(readFileSync(fixtureUrl, "utf8"));
+  const fixture = JSON.parse(readFileSync(fixtureUrl, "utf8")) as Record<string, unknown>;
+  delete fixture.toolCapability;
   const timing = { startedAt: "2026-08-28T18:00:00.000Z", durationMs: 42, durationSource: "measured", timedOut: false } as const;
   const seats: readonly PanelSeatResult[] = [{
     seat: { id: "codex-exec-review", displayName: "Codex exec review (gpt-5.6-sol)", model: "gpt-5.6-sol", metered: false, transport: "cli" },
@@ -80,7 +81,7 @@ void test("matches the v10 envelope and sidecar for an unavailable seat", (conte
     billing: { detected: "personal", requested: "personal", overridden: true, useGateway: false, chargedPools: ["codex-cap", "dollars"], warnings: [] },
   } as const;
   const envelope = buildPanelEnvelope(seats, input);
-  assert.deepEqual(JSON.parse(JSON.stringify(envelope)), { ...(fixture as object), verdictSeatCount: 1, reviewServiceVersion: REVIEW_SERVICE_VERSION });
+  assert.deepEqual(JSON.parse(JSON.stringify(envelope)), { ...fixture, verdictSeatCount: 1, reviewServiceVersion: REVIEW_SERVICE_VERSION });
 
   const scratch = mkdtempSync(join(tmpdir(), "cairn-review-sidecar-"));
   context.after(() => rmSync(scratch, { recursive: true, force: true }));

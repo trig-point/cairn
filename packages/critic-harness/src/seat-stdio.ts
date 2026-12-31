@@ -8,7 +8,7 @@ import { DRAIN_MS, DRAIN_PROBE_MS, preparationGroupGone, releaseReviewProcess, r
 
 export const MESSAGE_LIMIT = 1_048_576;
 
-export function killToolProcess(child: ChildProcess, env: NodeJS.ProcessEnv, inSeatSession = false): void {
+function killToolProcess(child: ChildProcess, env: NodeJS.ProcessEnv, inSeatSession = false): void {
   if (child.pid === undefined) return;
   try {
     if (process.platform === "win32") {

@@ -232,7 +232,7 @@ async function runAdmittedStep(admission: ReviewAdmission, loaded: LoadedPlan, d
 
 const usage = `usage: cairn review-panel calibrate --plan <json> [--previous <step-id>]
 The approved plan sets node, approval, repo, promptFile, head, base, baseRemote, targetBranch,
-include, toolCapability, billing, panels, soloRuns, timeoutMs, durationMs, spacingMs, recoveryMs,
+include, billing, panels, soloRuns, timeoutMs, durationMs, spacingMs, recoveryMs,
 minLoad, maxLoad, minFreeBytes, maxSwapBytes, and maxMemoryPressure.
 Use increasing panel counts starting at 1. Run each next step with the previous successful step ID.
 Keep background work steady within the approved load band. Set times in milliseconds and memory in bytes.

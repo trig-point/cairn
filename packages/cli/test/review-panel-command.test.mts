@@ -890,7 +890,7 @@ void test("a pool run with a Codex seat never replays a run recorded while that 
   const earlier = (seats: string, login: string[]) => {
     const options = parsed(seats);
     return createHash("sha256").update(JSON.stringify(["review-panel-request-v1", "drydock", options.repo, options.targetBranch,
-      options.baseRemote, options.seats.map(seat => [seat.id, seat.model]), options.timeoutMs, options.toolCapability,
+      options.baseRemote, options.seats.map(seat => [seat.id, seat.model]), options.timeoutMs, "undetermined",
       null, null, null, null, null, null, process.env.CODEX_HOME ?? null, commits.head, commits.base,
       createHash("sha256").update("Focus").digest("hex"), ...login])).digest("hex");
   };
@@ -913,6 +913,13 @@ void test("a request without --leave-out keeps the fingerprint of earlier releas
   // Printed by commit a201c5ee's command, which had no --leave-out.
   const earlier = "1efdbc23ff139962c53b0f55be9afc992b21ad1f048d16d18d1a775d224bcee9";
   assert.equal(fingerprint(), earlier);
+  const options = parseReviewPanelOptions(["--prompt-file", "focus.md", "--request-id", "fingerprint-fixture", "--repo", "/fixture/repo",
+    "--include", "sonnet"]);
+  assert.ok(options !== "help");
+  const legacyDegraded = createHash("sha256").update(JSON.stringify(["review-panel-request-v1", "drydock", options.repo, "main",
+    "origin", options.seats.map(seat => [seat.id, seat.model]), options.timeoutMs, "degraded",
+    null, null, null, null, null, null, null, "a".repeat(40), "b".repeat(40), createHash("sha256").update("Focus").digest("hex")])).digest("hex");
+  assert.equal(fingerprint("--tool-capability", "degraded"), legacyDegraded);
   const both = fingerprint("--leave-out", "b.txt", "--leave-out", "a.txt");
   assert.equal(both, fingerprint("--leave-out", "a.txt", "--leave-out", "b.txt", "--leave-out", "a.txt"));
   assert.equal(new Set([earlier, both, fingerprint("--leave-out", "a.txt")]).size, 3);

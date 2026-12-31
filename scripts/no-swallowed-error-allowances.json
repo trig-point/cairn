@@ -377,7 +377,7 @@
   },
   "packages/cli/src/install-host.ts": {
     "count": 9,
-    "reason": "selectHostGatewayKinds: catch without a binding; releaseProblems: catch without a binding; regularFile: catch without a binding; builtFileInsideRelease: catch without a binding; hostRestoreGuard: catch without a binding; linkRollbackCheck: catch without a binding; checkedHostServicePlans: catch without a binding; publishWindowsHostConfigs: catch without a binding; observedConfigState: catch without a binding."
+    "reason": "selectHostGatewayKinds: catch without a binding; readRelease: catch without a binding; regularFile: catch without a binding; builtFileInsideRelease: catch without a binding; hostRestoreGuard: catch without a binding; linkRollbackCheck: catch without a binding; checkedHostServicePlans: catch without a binding; publishWindowsHostConfigs: catch without a binding; observedConfigState: catch without a binding."
   },
   "packages/cli/src/install-member.ts": {
     "count": 2,
@@ -417,7 +417,7 @@
   },
   "packages/cli/src/lane-set-parent.ts": {
     "count": 1,
-    "reason": "parseRequest: catch without a binding."
+    "reason": "parseLaneSetParentRequest: catch without a binding."
   },
   "packages/cli/src/lane-start.ts": {
     "count": 6,
@@ -425,7 +425,7 @@
   },
   "packages/cli/src/lane-stop.ts": {
     "count": 1,
-    "reason": "parseRequest: catch without a binding."
+    "reason": "parseLaneStopRequest: catch without a binding."
   },
   "packages/cli/src/launcher-source.ts": {
     "count": 1,
@@ -513,7 +513,7 @@
   },
   "packages/cli/src/review-panel/approach.ts": {
     "count": 4,
-    "reason": "prepareApproach: catch without a binding; runReservedApproach: catch without a binding (x3)."
+    "reason": "prepareApproach: catch without a binding; runReservedApproach: catch without a binding; removeView: catch without a binding (x2)."
   },
   "packages/cli/src/review-panel/calibration-host.ts": {
     "count": 1,
@@ -525,7 +525,7 @@
   },
   "packages/cli/src/review-panel/command.ts": {
     "count": 9,
-    "reason": "readRoute: catch without a binding; billingFor: catch without a binding; panelProfile: catch without a binding; pinnedCommits: catch without a binding; resolve: catch without a binding; finishPanelRun: catch without a binding; runReservedPanel: catch without a binding (x2); seatStartedOrFailed: catch without a binding."
+    "reason": "readRoute: catch without a binding; billingFor: catch without a binding; panelProfile: catch without a binding; pinnedCommits: catch without a binding; resolve: catch without a binding; finishPanelRun: catch without a binding; seatStartedOrFailed: catch without a binding; runReservedPanel: catch without a binding (x2)."
   },
   "packages/cli/src/review-panel/default-seat-tools.ts": {
     "count": 2,
@@ -713,7 +713,7 @@
   },
   "packages/cli/src/usage-command.ts": {
     "count": 1,
-    "reason": "usageResult: catch without a binding."
+    "reason": "usageResult: caught error not rethrown, returned or recorded."
   },
   "packages/cli/src/windows-corpus-files.ts": {
     "count": 1,
@@ -913,7 +913,7 @@
   },
   "packages/connector/src/gemini-session-launch.ts": {
     "count": 3,
-    "reason": "readGeminiSessionVersion: caught error not rethrown, returned or recorded; newestGeminiPlannerLaunch: catch without a binding; readBoundedJson: catch without a binding."
+    "reason": "readGeminiSessionVersion: caught error not rethrown, returned or recorded; newestGeminiPlannerRecord: catch without a binding; readBoundedJson: catch without a binding."
   },
   "packages/connector/src/github-lane-entry.ts": {
     "count": 1,
@@ -1562,10 +1562,6 @@
   "packages/critic-harness/src/seat-repo-tools.ts": {
     "count": 1,
     "reason": "grep: catch without a binding."
-  },
-  "packages/critic-harness/src/seat-semantic.ts": {
-    "count": 4,
-    "reason": "semanticSnapshotAvailable: catch without a binding; formatHits: catch without a binding; search: catch without a binding (x2)."
   },
   "packages/critic-harness/src/seat-signed-in.ts": {
     "count": 4,
