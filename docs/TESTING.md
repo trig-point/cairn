@@ -158,6 +158,9 @@ Any one of these paths starts it:
 
 - `.github/workflows/ci.yml`;
 - a file whose name contains `macos`, `darwin` or `launchd`, at any depth under `src/` or `test/` of a package in `packages/` other than `journeys`;
+- any file under `packages/host-service/src/` or `packages/host-service/test/`;
+- `packages/cli/src/install-host.ts`, `host-install-*.ts`, `host-state-snapshot.ts`, `host-gateway-add-check.ts` or `install-release-link.ts` in the same directory;
+- `packages/cli/test/install-host.mts`, `install-host.test.mts`, `install-host-*.mts`, `host-install-*.mts` or `host-state-snapshot.test.mts` in the same directory;
 - any `.plist` file under `packages/`, except under `packages/journeys/`;
 - `packages/critic-harness/test/seat-launcher.test.mts`;
 - `packages/critic-harness/test/judge-subscription-seat.test.mts`;

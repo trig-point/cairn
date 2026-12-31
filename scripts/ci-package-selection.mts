@@ -113,6 +113,10 @@ export function selectPlatforms(paths: string[] | null, touchedNightly: readonly
       || /^packages\/(?:cli|connector|herdr-client|knowledge-model|mcp|movement)\/(?:src|test)\//u.test(path)
       || /^packages\/[^/]+\/(?:src|test)\/(?:.*\/)?[^/]*windows[^/]*$/u.test(path) || [".github/workflows/ci.yml", "scripts/ci-runner.mts", "scripts/run-package-tests.mts", "scripts/test-file-junit.mts", "scripts/test-process-guard.mts", "test-support/home-variables.mts", "test-support/remove-scratch.mts", "scripts/windows-hide-allowances.json", "ci/nightly-only.json", "packages/cli/test/member-legacy-snapshots.test.mts", "packages/corpus-core/eval/judge-seats.test.ts"].includes(path)),
     macos: paths.some((path) => /^packages\/(?!journeys\/)[^/]+\/(?:src|test)\/(?:.*\/)?[^/]*(?:macos|darwin|launchd)[^/]*$/u.test(path)
+      || /^packages\/host-service\/(?:src|test)\//u.test(path)
+      || /^packages\/cli\/src\/(?:install-host|host-install-[^/]+|host-state-snapshot|host-gateway-add-check|install-release-link)\.ts$/u.test(path)
+      || /^packages\/cli\/test\/(?:install-host(?:-[^/]+)?|host-install-[^/]+)\.(?:test\.)?mts$/u.test(path)
+      || path === "packages/cli/test/host-state-snapshot.test.mts"
       || /^packages\/(?!journeys\/)[^/]+\/.*\.plist$/u.test(path) || [".github/workflows/ci.yml", "packages/critic-harness/test/seat-launcher.test.mts", "packages/critic-harness/test/judge-subscription-seat.test.mts", "packages/cli/test/corpus-launch-mux.test.mts"].includes(path)),
   };
 }
