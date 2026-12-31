@@ -1644,6 +1644,8 @@ void withSharedPowerShell(() => Promise.all([
     } } }), /Cannot roll back a changed file/u);
     await writeFile(configPath, pending[0]!);
     const recovering = { ...context, writeOperations: writer() }, expectHostStateFile = join(fixture.root, "snapshot.json");
+    assert.deepEqual(await checkSetupHost({ ...web, accessAudienceTag: "b".repeat(64) },
+      { ...recovering, servicePrefix: fixture.service("") }, new AbortController().signal), { state: "absent" });
     const assertPending = async () => assert.deepEqual([await bytes(), loaded()], [pending, true]);
     const { snapshot } = await readHostStateSnapshot({ paths: fixture.paths, context: { ...context, servicePrefix: fixture.service("") },
       manager: fixture.launchctl.manager, record: JSON.parse(pending[1]!.toString()) as InstallRecord, tunnelCredentialsFile: web.tunnelCredentialsFile });

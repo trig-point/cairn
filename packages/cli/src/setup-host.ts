@@ -63,7 +63,7 @@ type SetupHostStepOptions = {
   restartHerdr?: boolean;
   deferLauncher?: boolean;
   hostInstallArguments: HostCloudflareArguments;
-  repairCloudflare?: (context: SetupContext<SetupAnswers>, handoffs: SetupHandoffs, signal: AbortSignal) => Promise<void>;
+  repairCloudflare?: ((context: SetupContext<SetupAnswers>, handoffs: SetupHandoffs, signal: AbortSignal) => Promise<void>) | undefined;
   /** The install part's host install, which never asks for the Cloudflare values. */
   withoutCloudflare?: true;
   print: (line: string) => void;

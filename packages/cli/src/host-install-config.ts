@@ -283,19 +283,22 @@ export function plannedHostMode(request: HostInstallRequest, existingMode: HostI
   return request.local === true || existingMode === "local" && request.tunnelId === undefined &&
     Object.values(webIdentity(request)).every(value => value === undefined) ? "local" : "web-address";
 }
-function checkUpgradeSettings(request: HostInstallRequest, services: boolean, problems: string[]): boolean {
+type ConfigPlanStage = "check" | "services" | "webhook";
+
+function checkUpgradeSettings(request: HostInstallRequest, stage: ConfigPlanStage, problems: string[]): boolean {
   const browser = URL.parse(request.browserOrigin ?? "");
   if (request.updateHold === true) problems.push("A local host upgrade cannot run with --update-hold.");
   if (request.browserOrigin !== undefined && (browser === null || browser.protocol !== "https:" || /(?:^|\.)localhost\.?$|^(?:127\.(?:\d+\.){2}\d+$|\[)/iu.test(browser.hostname))) problems.push("A local host upgrade requires a public HTTPS browser origin.");
   const gatewayInputs = [request.modelGatewayMachine, request.modelGatewayKinds, request.gatewayClientPorts, request.relayHostname, request.relayPort];
   if (request.modelGateway || request.dropGatewayKinds || request.removeGemini || gatewayInputs.some(value => value !== undefined)) problems.push("Set up model gateways after adding the web address.");
-  const required = { ...webIdentity(request), ...(services ? { tunnelId: request.tunnelId, tunnelCredentialsFile: request.tunnelCredentialsFile } : {}) };
+  const required = stage === "webhook" ? { browserOrigin: request.browserOrigin, uplinkHostname: request.uplinkHostname }
+    : { ...webIdentity(request), ...(stage === "services" ? { tunnelId: request.tunnelId, tunnelCredentialsFile: request.tunnelCredentialsFile } : {}) };
   const missing = Object.keys(required).filter(key => required[key as keyof typeof required] === undefined);
   if (missing.length > 0) problems.push(`A local host upgrade requires complete web address settings; missing ${missing.join(", ")}.`);
   return problems.length === 0;
 }
 
-function planDesiredHostConfig(request: HostInstallRequest, existing: CairnConfigInput | undefined, context: HostInstallContext, paths: HostPaths, session: string | undefined, problems: string[], hasTunnelRecord: boolean, services: boolean): CairnConfigInput | undefined {
+function planDesiredHostConfig(request: HostInstallRequest, existing: CairnConfigInput | undefined, context: HostInstallContext, paths: HostPaths, session: string | undefined, problems: string[], hasTunnelRecord: boolean, stage: ConfigPlanStage): CairnConfigInput | undefined {
   const existingMode: HostInstallMode | undefined = existing === undefined ? undefined : hostInstallMode(existing);
   const mode = plannedHostMode(request, existingMode);
   const webFlags = webAddressFlags(request);
@@ -307,7 +310,7 @@ function planDesiredHostConfig(request: HostInstallRequest, existing: CairnConfi
     problems.push("Cannot use --local on a web-address host; uninstall first.");
     return undefined;
   }
-  if (existingMode === "local" && mode === "web-address" && !checkUpgradeSettings(request, services, problems)) return undefined;
+  if (existingMode === "local" && mode === "web-address" && !checkUpgradeSettings(request, stage, problems)) return undefined;
   if (hasTunnelRecord) {
     const action = request.local === true ? "use --local" : { local: "keep local host mode", "web-address": "upgrade a local host" }[mode];
     problems.push(`Cannot ${action} with an existing tunnel service; run cairn uninstall first.`);
@@ -336,7 +339,7 @@ function planDesiredHostConfig(request: HostInstallRequest, existing: CairnConfi
   }, context, paths, problems);
 }
 
-export async function planHostConfig(request: HostInstallRequest, context: HostInstallContext, paths: HostPaths, problems: string[], services = false): Promise<ConfigPlan | undefined> {
+export async function planHostConfig(request: HostInstallRequest, context: HostInstallContext, paths: HostPaths, problems: string[], stage: ConfigPlanStage = "check"): Promise<ConfigPlan | undefined> {
   if (Object.hasOwn(request, "nodeIdDefaulted")) { problems.push("host install request must resolve nodeIdDefaulted before planning"); return undefined; }
   const { legacy, priorConfigText, priorPublisherText, windowsPrior } = await readPriorHostPlan(request, context, paths);
   const existing = readExisting(priorConfigText, paths.configPath, request.nodeId, problems);
@@ -350,7 +353,7 @@ export async function planHostConfig(request: HostInstallRequest, context: HostI
   catch (error) { problems.push(legacy !== undefined ? LEGACY_CORPUS_CHANGED : error instanceof Error ? error.message : "cannot resolve snapshot roots"); return undefined; }
   validateInheritedValues(request, paths, request.uplinkHostname ?? existing?.tunnel.uplinkHostname, request.corpusRepository ?? publisher?.remoteUrl, problems);
   const hasTunnelRecord = request.local === true || existing?.sidecar.hostMode === "local" ? await recordHasTunnelService(paths.recordPath) : false;
-  const desired = planDesiredHostConfig(request, existing, context, paths, session, problems, hasTunnelRecord, services);
+  const desired = planDesiredHostConfig(request, existing, context, paths, session, problems, hasTunnelRecord, stage);
   if (desired === undefined) return undefined;
   desired.paths.corpusRoot = roots.corpusRoot;
   desired.corpus = { ...desired.corpus, ...request.corpus,

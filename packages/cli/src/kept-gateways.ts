@@ -62,7 +62,7 @@ type KeptFolderIO = Readonly<{
 }>;
 type PublishKeptFolder = (manifest: Omit<KeptManifest, "files">, notes: string) => Promise<void>;
 
-const keptGatewaysFolder = (home: string): string => join(home, KEPT_GATEWAYS_FOLDER);
+export const keptGatewaysFolder = (home: string): string => join(home, KEPT_GATEWAYS_FOLDER);
 
 const refusal = (what: string) => ({ refusal: `Nothing removed. ${what}` }) as const;
 const objectKey = (kind: "container" | "volume" | "image", name: string): string => `${kind} ${name}`;
@@ -470,36 +470,30 @@ export async function readVerifiedKeptGateways(environment: NodeJS.ProcessEnv, p
   const folder = keptGatewaysFolder(home);
   const found = await readKeptFolder(folder, platform);
   if (found.kind === "absent") return undefined;
-  const state = takeover ? await keptInstallState(environment, found) : true;
+  const state = takeover ? await keptInstallState(environment, found) : { phase: undefined };
   if (state === undefined || typeof state === "string") return state;
   if (found.kind === "incomplete") return `Nothing changed. ${folder} holds kept model gateways. The copy is incomplete. Run: ${COMMAND} ${KEEP_OPTION}`;
   if (found.kind === "newer") return `Nothing changed. A newer Cairn wrote ${folder}. Update Cairn, then retry.`;
   if (found.kind === "exposed") return `Nothing changed. Make ${folder} private to your account, then retry.`;
   if (found.kind !== "complete" || !validKeptObjects(found.manifest)) return `Nothing changed. ${folder} is damaged. Restore the kept folder, then retry.`;
-  const reading = await inspectKeptGatewayObjects(found.manifest, platform, docker, environment, folder, undefined, undefined, takeover ? state : undefined);
-  return reading.kind === "refused" ? `Nothing changed. ${reading.reason}` : { ...found, folder, docker: reading.docker };
+  const reading = await inspectKeptGatewayObjects(found.manifest, platform, docker, environment, folder, undefined, undefined, takeover ? state.phase === "swept" : undefined);
+  return reading.kind === "refused" ? `Nothing changed. ${reading.reason}` : { ...found, folder, docker: reading.docker, resuming: state.phase !== undefined };
 }
 
-async function keptInstallState(environment: NodeJS.ProcessEnv, found: KeptFolder): Promise<boolean | string | undefined> {
+async function keptInstallState(environment: NodeJS.ProcessEnv, found: KeptFolder): Promise<{ phase: NonNullable<InstallRecord["keptGatewayRestore"]>["phase"] | undefined } | string | undefined> {
   const problems: string[] = [];
   const record = await readInstallRecord(resolveHostInstallPaths(environment, "").recordPath, problems);
   if (problems.length > 0) return `Nothing changed. ${problems.join("; ")}.`;
   const marker = record.keptGatewayRestore;
-  if (marker?.phase === "swept" && found.kind === "complete" && marker.digest === found.digest) return true;
-  const settled = record.modelGateway !== undefined && marker?.phase !== "pending"
+  if (marker !== undefined) {
+    if (found.kind === "complete" && marker.digest !== found.digest) return "Nothing changed. The kept folder differs from the recorded takeover.";
+    return { phase: marker.phase };
+  }
+  const settled = record.modelGateway !== undefined
     && record.pendingRestarts.length === 0 && Object.keys(record.services).some(name => name.endsWith(".connector"));
   if (settled) return undefined;
-  if (record.modelGateway !== undefined && marker === undefined) return "Nothing changed. The saved gateway record does not match the kept folder.";
-  if (found.kind === "complete" && marker !== undefined && marker.digest !== found.digest) return "Nothing changed. The kept folder differs from the recorded takeover.";
-  return false;
-}
-
-/** Until an install can take them over, it must not build over kept gateways. */
-export async function keptGatewaysRefusal(environment: NodeJS.ProcessEnv, platform: NodeJS.Platform, docker: ModelGatewayDockerAdapter): Promise<string | undefined> {
-  const verified = await readVerifiedKeptGateways(environment, platform, docker);
-  return typeof verified === "object"
-    ? `Nothing changed. ${verified.folder} holds kept model gateways. Update Cairn, or delete them: see ${join(verified.folder, REMOVE_NOTES)}.`
-    : verified;
+  if (record.modelGateway !== undefined) return "Nothing changed. The saved gateway record does not match the kept folder.";
+  return { phase: undefined };
 }
 
 type GatewayEvidence = Readonly<{

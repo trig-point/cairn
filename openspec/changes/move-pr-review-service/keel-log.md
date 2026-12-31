@@ -88,3 +88,5 @@
 - 2026-12-29 | 13.21 | added | operator | Muse Ember 1.1 returns as a voting reviewer in the full review.
 - 2026-12-29 | 18.23 | added | bug | The Windows install-folder test checked a shared path instead of its own folder.
 - 2026-12-29 | 23.1, 23.2, 23.3 | added | operator | The operator wants review, approach and crucible models chosen in Settings.
+- 2026-12-31 | 23.4, 23.5 | added | split | Split 23.1 into three pull requests under the 600-line ceiling after the director cleared the design-check wait.
+- 2026-12-31 | 23.2, 23.3 | dependency | split | Parts 2 and 3 now wait on 23.5 so all three Part 1 pull requests land first.

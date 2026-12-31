@@ -73,17 +73,17 @@ async function prepareKeptInstall(parsed: ParsedInstallRequest, context: Install
   if (typeof kept === "string") return { status: "refused", reason: kept };
   if (context.keptGatewayDigest !== undefined && (kept?.digest ?? null) !== context.keptGatewayDigest) return { status: "refused", reason: "Nothing changed. The kept gateway folder changed. Retry setup." };
   if (kept === undefined) return { request: parsed, context: { ...context, keptGatewayDigest: null } };
-  const node = parsed.role === "host" && parsed.nodeIdDefaulted ? kept.manifest.nodeId ?? parsed.nodeId : parsed.nodeId;
-  const local = node !== undefined && parsed.role === "host" && parsed.local !== true
-    && (parsed.modelGatewayMachine ?? (parsed.relayHostname === undefined ? undefined : node)) === node;
-  const mismatch = keptGatewayChoice(kept, local, parsed.modelGatewayKinds ?? kept.manifest.kinds, context.keptGatewayDigest === undefined ? context.print : undefined);
+  const selected = parsed.role === "host" ? await resolveHostInstallRequest(parsed, context.environment) : { request: parsed };
+  if ("refused" in selected) return refused(selected.refused);
+  const request = selected.request;
+  const local = request.role === "host" && request.local !== true
+    && (request.modelGatewayMachine ?? (kept.resuming || request.relayHostname !== undefined ? request.nodeId : undefined)) === request.nodeId;
+  const mismatch = keptGatewayChoice(kept, local, request.modelGatewayKinds ?? kept.manifest.kinds, context.keptGatewayDigest === undefined ? context.print : undefined);
   if (mismatch !== undefined) return { status: "refused", reason: mismatch };
-  if (local && parsed.role === "host") {
-    const request = { ...parsed, nodeId: node, modelGatewayMachine: node, modelGateway: true, modelGatewayKinds: kept.manifest.kinds };
-    if (kept.manifest.nodeId !== undefined) delete request.nodeIdDefaulted;
-    return { request, context: { ...context, keptGatewayDigest: kept.digest, restoreKeptGateway: true } };
-  }
-  return { request: parsed, context };
+  if (!local && (request.modelGateway === true || (kept.resuming && request.role === "host"))) return refused("Nothing changed. Select this host and the kept gateway kinds to resume takeover.");
+  return { request: local && request.relayHostname !== undefined
+    ? { ...request, modelGatewayMachine: request.nodeId, modelGateway: true, modelGatewayKinds: kept.manifest.kinds } : request,
+    context: { ...context, keptGatewayDigest: kept.digest, ...(local ? { restoreKeptGateway: true } : {}) } };
 }
 
 async function installOperation(parsed: ParsedInstallRequest, context: InstallContext, stage: "configuration" | "services" | "check"): Promise<InstallOutcome | CheckedHostInstall> {
@@ -122,6 +122,9 @@ async function installOperation(parsed: ParsedInstallRequest, context: InstallCo
 async function prepareInstallGateway<Request extends ParsedInstallRequest>(request: Request, context: InstallContext): Promise<{ request: Request; context: InstallContext } | { refused: string }> {
   // The gateway machine runs the balancers, so naming this host as it needs Docker here too.
   if (request.role === "host" && request.modelGatewayMachine !== undefined && request.modelGatewayMachine === request.nodeId) request = { ...request, modelGateway: true };
+  if (request.modelGateway === true && typeof context.keptGatewayDigest === "string" && context.restoreKeptGateway !== true) {
+    return { refused: "Nothing changed. Take over the kept gateways before installing a gateway on this host." };
+  }
   if (request.modelGateway === true && typeof context.keptGatewayDigest !== "string") {
     // The record is asked first: with Docker down the person would otherwise not learn which machine runs the gateways.
     const closed = await readGatewayMoveRefusal(context.environment, request.nodeId);
@@ -160,7 +163,7 @@ function checkNodePin(context: InstallContext): string | undefined {
 }
 
 
-function refused(reason: string): InstallOutcome { return { status: "refused", reason }; }
+function refused(reason: string): Extract<InstallOutcome, { status: "refused" }> { return { status: "refused", reason }; }
 
 async function registerInstalledCorpus(request: InstallRequest, context: InstallContext, written: InstallOutcome, publicationLock: RunLock): Promise<InstallOutcome> {
   if (written.status !== "written") return written;

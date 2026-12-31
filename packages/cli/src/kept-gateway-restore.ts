@@ -1,4 +1,4 @@
-import { rm } from "node:fs/promises";
+import { rename, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { CairnConfigInput, ModelBalancerId } from "@cairn/contract/config";
 import { MODEL_GATEWAY_CONTAINER_NAMES, MODEL_GATEWAY_VOLUME_NAMES } from "@cairn/contract/fleet";
@@ -9,7 +9,7 @@ import { powershellPrivacy } from "@cairn/connector";
 import { removeAllMachineKeys, type RemoveAllMachineKeysOptions } from "@cairn/connector/gateway-key-removal";
 import { gatewayMoveFiles } from "./gateway-move-items.ts";
 import { codexLoginPaths } from "./codex-lb-logins.ts";
-import { KEPT_FILES, readVerifiedKeptGateways } from "./kept-gateways.ts";
+import { KEPT_FILES, keptGatewaysFolder, readVerifiedKeptGateways } from "./kept-gateways.ts";
 import { recordInstallWrite, type ReceiptSite } from "./install-receipt-writes.ts";
 import type { InstallRecord } from "./install-shared-types.ts";
 import { teamClaudeCaPath } from "./model-gateway-install.ts";
@@ -18,6 +18,7 @@ import { LOCAL_TOOL_HANG_CEILING_MS } from "./outside-command-limits.ts";
 import { qualifyProtectedDirectory, readProtectedText } from "./admission-files.ts";
 import { handoffKeptHolder } from "./kept-gateway-inspection.ts";
 import { WSL_HOLDER_TASK } from "./setup-readiness-runtime.ts";
+import { entryAt } from "./uninstall-files.ts";
 
 type Verified = Exclude<Awaited<ReturnType<typeof readVerifiedKeptGateways>>, string | undefined>;
 type Restore = Readonly<{ verified: Verified; gateway: NonNullable<InstallRecord["modelGateway"]>; dockerHost: string | undefined; connectorState: string }>;
@@ -39,14 +40,22 @@ export function keptGatewayChoice(kept: Verified, localGateway: boolean, kinds: 
   return undefined;
 }
 
-export async function finishKeptGateway(restore: Restore, environment: NodeJS.ProcessEnv, record: InstallRecord, site: ReceiptSite): Promise<void> {
-  if (record.keptGatewayRestore?.phase !== "swept") throw new Error("Gateway takeover is pending.");
-  const { manifest, folder } = restore.verified;
-  if (manifest.wslHolder !== undefined) {
-    await handoffKeptHolder(environment, folder, manifest.wslHolder);
-    await recordInstallWrite(site, { kind: "windows-task", taskName: WSL_HOLDER_TASK }, "created");
-  }
-  await rm(folder, { recursive: true });
+export async function finishKeptGateway(restore: Restore | undefined, home: string, environment: NodeJS.ProcessEnv, record: InstallRecord, site: ReceiptSite,
+  handoff = handoffKeptHolder): Promise<void> {
+  const marker = record.keptGatewayRestore;
+  if (marker?.phase !== "swept") throw new Error("Gateway takeover is pending.");
+  const folder = keptGatewaysFolder(home);
+  const retired = `${folder}.retiring-${marker.digest}`;
+  const prior = await entryAt(retired);
+  if (restore !== undefined) {
+    if (prior !== undefined || restore.verified.folder !== folder || restore.verified.digest !== marker.digest) throw new Error("Kept gateway retirement conflicts with the saved takeover.");
+    const holder = restore.verified.manifest.wslHolder;
+    if (holder !== undefined) await handoff(environment, folder, holder,
+      () => recordInstallWrite(site, { kind: "windows-task", taskName: WSL_HOLDER_TASK }, "created"));
+    await rename(folder, retired);
+  } else if (prior === undefined) return;
+  else if (!prior.isDirectory()) throw new Error("The kept gateway retirement path is not a directory.");
+  await rm(retired, { recursive: true, force: true });
 }
 
 export function planKeptGatewayRestore(verified: Verified, config: CairnConfigInput, state: string, record: InstallRecord): Restore | string {

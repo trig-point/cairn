@@ -41,6 +41,8 @@ export const REVIEW_RESERVATION_LOCK_PREFIX = "review-";
 export const REVIEW_CALIBRATION_RESULTS_DIRECTORY = "calibration-results";
 export const REVIEW_CALIBRATION_RECOVERY_PREFIX = "recovery-";
 export const REVIEW_NO_CHECKOUT_DIRECTORY = "no-checkout";
+export const GATEWAY_ROLE_SAVED_FILE = "gateway-role-change.json";
+export const GATEWAY_MOVE_STATE_FILE = "gateway-move-state.json";
 export const APPROACH_RUN_STAGING_PREFIX = ".approach-run-";
 
 /** Where a path of the list is under its root. */
@@ -269,7 +271,7 @@ export const HOST_STATE_LEFT_ALONE: readonly Readonly<{ root: PlaceRoot; path: s
   ...leftAlone("Logs only grow.", { state: ["logs"], config: ["logs"], notify: ["notifications.log*"], launcher: ["logs"] }),
   ...leftAlone("The gateways keep their own sign-ins.", { state: ["model-gateway"], config: ["codex-lb-*.json"] }),
   ...leftAlone("A program goes on or goes back from it after a break.", { state: ["program-runs"] }),
-  ...leftAlone("Only a gateway move writes it, to undo itself.", { state: ["gateway-role-change.json"] }),
+  ...leftAlone("Only a gateway move writes it, to undo itself.", { state: [`${GATEWAY_ROLE_SAVED_FILE}*`, `${GATEWAY_MOVE_STATE_FILE}*`] }),
   ...leftAlone("A followed move, finished at the next start.", { connector: ["fleet-gateway-change.json"] }),
   ...leftAlone("Review runs go on during an update.", {
     state: ["review-runs", "review-unsent", REVIEW_NO_CHECKOUT_DIRECTORY, `${APPROACH_RUN_STAGING_PREFIX}*`],

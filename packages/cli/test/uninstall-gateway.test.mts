@@ -1013,9 +1013,11 @@ void test("install checks kept container identity even when Cairn did not create
   endpoint = "unix:///run/docker-fixture";
   await writeFile(file, JSON.stringify({ ...fixture, containers: [...fixture.containers, codex],
     volumes: [...fixture.volumes, { name: codex.volume, created: false }] }));
-  assert.match(await check(), /holds kept model gateways/u);
+  assert.match(await check(), /cannot confirm the Node version/u);
+  assert.ok(calls.some(args => args[0] === "container" && args.at(-1) === codex.name));
   await writeFile(file, JSON.stringify({ ...fixture, containers: [keptReading, { ...keptReading, name: "teamclaude-login", id: helper.id }] }));
-  assert.match(await check(), /holds kept model gateways/u);
+  assert.match(await check(), /cannot confirm the Node version/u);
+  assert.ok(calls.some(args => args[0] === "container" && args.at(-1) === "teamclaude-login"));
   helper.id = "e".repeat(64);
   assert.match(await check(), /teamclaude-login changed container ID/u);
   await writeFile(file, JSON.stringify(fixture));

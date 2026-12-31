@@ -53,9 +53,9 @@ async function setupPlan(context: TestContext, docker: ModelGatewayDockerAdapter
     cloudflare: { domain: DOMAIN, browserHostname: `browser.${DOMAIN}`, uplinkHostname: `uplink.${DOMAIN}`, ...(gatewayClaudePort === undefined ? {} : { relayHostname: `relay.${DOMAIN}` }),
       ...(webhookHostname === undefined ? {} : { webhookHostname }), allowedEmail: `tester@${DOMAIN}` } });
   const request = (webhookHostname?: string, installOnly = false, gatewayClaudePort?: number) => setupHostRequest(answers(webhookHostname, gatewayClaudePort), installOnly ? undefined : ["--tunnel-id", "00000000-0000-4000-8000-000000000001", "--tunnel-credentials-file", credentials, "--access-team-domain", `team.${DOMAIN}`, "--access-audience-tag", "a".repeat(64)]);
-  const planRequest = async (installRequest: HostInstallRequest, services = false) => {
+  const planRequest = async (installRequest: HostInstallRequest, services: boolean | "webhook" = false) => {
     const problems: string[] = [];
-    const planned = await planHostConfig(installRequest, installContext, paths, problems, services);
+    const planned = await planHostConfig(installRequest, installContext, paths, problems, services === "webhook" ? services : services ? "services" : "check");
     return { planned, problems };
   };
   const plan = (webhookHostname?: string, installOnly = false, gatewayClaudePort?: number) => planRequest(request(webhookHostname, installOnly, gatewayClaudePort));
@@ -490,6 +490,16 @@ void test("a host mode changes only from local with complete web settings", asyn
     assert.equal(toLocal.planned, undefined);
     assert.deepEqual(toLocal.problems, ["Cannot use --local on a web-address host; uninstall first."]);
   }
+});
+
+void test("a local upgrade can plan webhook ingress before Access and tunnel credentials exist", async context => {
+  const { planRequest, request, save } = await setupPlan(context);
+  await save((await planRequest({ role: "host", nodeId: "fixture", local: true, overwrite: false })).planned!);
+  const route = { ...request(WEBHOOK_HOSTNAME, true), webhookHostname: WEBHOOK_HOSTNAME };
+  const { planned, problems } = await planRequest(route, "webhook");
+  assert.deepEqual([planned?.webhookRoute, problems], [{ route: { hostname: WEBHOOK_HOSTNAME, port: DEFAULT_INSTALL_WEBHOOK_PORT } }, []]);
+  assert.match((await planRequest(route)).problems.join("\n"), /missing accessTeamDomain, accessAudienceTag, accessOperatorEmail/u);
+  assert.match((await planRequest(route, true)).problems.join("\n"), /tunnelId, tunnelCredentialsFile/u);
 });
 
 void test("explicit web-address hostMode and absent hostMode are the same host on a rerun", async (context) => {
