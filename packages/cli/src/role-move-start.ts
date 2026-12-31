@@ -1,11 +1,12 @@
 import { mkdir, readFile, rm } from "node:fs/promises";
 import { join, win32 } from "node:path";
-import type { ConfigEnvironment } from "@cairn/contract/config";
+import { NEEDS_WEB_ADDRESS, SETUP_CONNECT_COMMAND } from "@cairn/contract";
+import { ConfigResolutionError, loadConfig, type ConfigEnvironment } from "@cairn/contract/config";
 import type { ConfigWriteOperations } from "@cairn/contract/config-writer";
 import { systemRetryClock, type RetryClock } from "@cairn/contract/connect-retry";
 import { readHostMove } from "@cairn/contract/host-move";
 import { readRecordEntries, type MoveReference } from "@cairn/contract/host-record";
-import { resolveHostInstallPaths } from "@cairn/contract/install-config";
+import { hostInstallMode, resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { openProgramRun, readProgramRun, removeProgramRun, ROLE_MOVE_RUN, saveProgramRun, type ProgramRun } from "@cairn/contract/program-run";
 import {
   DEFAULT_ROLE_MOVE_STEPS, describeLockRefusal, isRoleMoveServiceDefinition, protectInstallLock,
@@ -20,6 +21,17 @@ import type { Output } from "./tracked-work-rollback.ts";
 
 const FIRST_PLAN_WAIT_MILLISECONDS = 30_000;
 const FIRST_PLAN_POLL_MILLISECONDS = 250;
+
+export async function refuseLocalRoleMove(environment: ConfigEnvironment, warn: Output["warn"]): Promise<boolean> {
+  try {
+    if (hostInstallMode(await loadConfig({ environment })) !== "local") return false;
+  } catch (error) {
+    if (error instanceof ConfigResolutionError && error.failure === "missing") return false;
+    throw error;
+  }
+  warn(`${NEEDS_WEB_ADDRESS}. Run ${SETUP_CONNECT_COMMAND} first.`);
+  return true;
+}
 
 type RoleMoveStartRequest = Readonly<{
   role: MoveReference["role"];

@@ -5,6 +5,7 @@ import {
   LINEAR_ACCESS_SECTION_ID, LINEAR_CONNECTION_NAME_MAX, LINEAR_CONNECTIONS_PATH, LINEAR_KEY_MAX, LINEAR_WORKSPACE_MAX, linearConnectionsResponseSchema,
   type LinearConnectionChange, type LinearConnectionRow, type LinearConnectionsResponse, type LinearWebhookState,
 } from "@cairn/contract";
+import { NeedsWebAddress } from "../../../shared/components/NeedsWebAddress.tsx";
 import { formatEastern } from "../../../shared/easternTime.ts";
 import { Button } from "../../../shared/ui/button.tsx";
 import {
@@ -41,14 +42,12 @@ function connectionState(row: LinearConnectionRow): string {
 }
 
 /** Whether Linear sends updates for this connection, with Set up while there is no webhook or its status is unknown. */
-export function LinearUpdates({ row, locked, onSetUp, needsWebAddress = false }: Readonly<{ row: LinearConnectionRow; locked: boolean; onSetUp: (() => void) | undefined; needsWebAddress?: boolean }>): React.JSX.Element | null {
+export function LinearUpdates({ row, locked, onSetUp }: Readonly<{ row: LinearConnectionRow; locked: boolean; onSetUp: (() => void) | undefined }>): React.JSX.Element | null {
   if (row.webhook === null) return null;
   return (
     <>
       <p className="m-0 text-step--1 text-ink-2">{webhookText[row.webhook]}</p>
-      {onSetUp === undefined || row.webhook === "on" || row.webhook === "paused" ? null : needsWebAddress ? (
-        <p className="m-0 text-step--1 text-ink-2">Needs a web address</p>
-      ) : (
+      {onSetUp === undefined || row.webhook === "on" || row.webhook === "paused" ? null : (
         <Button type="button" variant="outline" className="mt-2" disabled={locked} aria-label={`Set up Linear updates for ${row.name}`} onClick={onSetUp}>Set up</Button>
       )}
     </>
@@ -63,10 +62,14 @@ async function readConnections(response: Response): Promise<LinearConnectionsRes
 
 export function LinearAccessSection(): React.JSX.Element {
   const auth = useOptionalAuth();
-  return isPersonContext(auth) ? <LinearAccessEditor /> : <CredentialSignIn id={LINEAR_ACCESS_SECTION_ID} title="Linear access" notice={personNeeded(auth)} />;
+  const local = auth?.hostMode === "local";
+  const webNotice = local ? <NeedsWebAddress feature="Linear notices" /> : null;
+  return isPersonContext(auth) ? <LinearAccessEditor webNotice={webNotice} /> : (
+    <CredentialSignIn id={LINEAR_ACCESS_SECTION_ID} title="Linear access" notice={personNeeded(auth)}>{webNotice}</CredentialSignIn>
+  );
 }
 
-function LinearAccessEditor(): React.JSX.Element {
+function LinearAccessEditor({ webNotice }: { readonly webNotice: React.JSX.Element | null }): React.JSX.Element {
   const queryKey = linearAccessKeys.connections();
   const queryClient = useQueryClient();
   const access = useQuery({
@@ -138,6 +141,7 @@ function LinearAccessEditor(): React.JSX.Element {
     <CredentialSection id={LINEAR_ACCESS_SECTION_ID} title="Linear access" add={writable ? {
       label: "Add workspace", disabled: locked, onClick: () => { setEditor({}); setRemoving(undefined); },
     } : undefined}>
+      {webNotice}
       {access.isPending ? <p className="m-0 text-ink-2">Loading Linear access</p> : null}
       {rows !== undefined && view?.writable === false ? <p className="m-0 text-ink-2">Read-only on this host</p> : null}
       {rows?.length === 0 && editor === undefined ? <p className="m-0 text-ink-2">No Linear workspaces</p> : null}
@@ -149,7 +153,7 @@ function LinearAccessEditor(): React.JSX.Element {
               <p className="m-0 text-step--1 text-ink-2">{row.workspace ?? "Workspace not set"}</p>
               <p className="m-0 text-step--1 text-ink-2">{connectionState(row)}</p>
               {row.source === "config" ? <p className="m-0 text-step--1 text-ink-2">Set in host config</p> : null}
-              <LinearUpdates row={row} locked={locked} needsWebAddress={window.location.protocol !== "https:"} onSetUp={writable ? () => { void save({ operation: "webhook", name: row.name }); } : undefined} />
+              <LinearUpdates row={row} locked={locked} onSetUp={writable && webNotice === null ? () => { void save({ operation: "webhook", name: row.name }); } : undefined} />
             </div>
             {row.source === "config" || !writable ? null : (
               <RowActions

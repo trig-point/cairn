@@ -1,10 +1,12 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { basename } from "node:path";
+import { NEEDS_WEB_ADDRESS } from "@cairn/contract";
 import type { ConfigEnvironment } from "@cairn/contract/config";
 import { retryConnect } from "@cairn/contract/connect-retry";
 import { isMoveReplaced, movePlanDigest, MOVE_PLAN_VALID_MILLISECONDS, MOVE_PROGRAM_SILENT_AFTER_MILLISECONDS, readHostMove, readMoveYes, readSavedMoveView, saveMoveYes } from "@cairn/contract/host-move";
 import { HOST_MOVE_SWITCH_STEP, MOVE_DETAILS_UNREADABLE, MOVE_JOURNAL_UNREADABLE, MOVE_LINE_MAX_LENGTH, MOVE_PLAN_UNREADABLE, MOVE_REQUEST_TIMEOUT_MILLISECONDS, MOVE_STOP_API_PATH, MOVE_VIEW_API_PATH, MOVE_YES_API_PATH, moveStopSchema, moveYesSchema, type MovePlan, type MoveProgress, type MoveView, type MoveYesRefusal } from "@cairn/contract/host-move-view";
 import { readRecordEntries, UnreadableHostFile, type HostRecordEntry } from "@cairn/contract/host-record";
+import type { HostInstallMode } from "@cairn/contract/install-config";
 import { programRunSeenAt, readProgramRun, readRoleMoveDecision, ROLE_MOVE_RUN, roleMoveStarted, saveRoleMoveDecision, type ProgramRun, type ProgramRunReading } from "@cairn/contract/program-run";
 import { describeLockRefusal, protectInstallLock, resolveRoleMoveLockPath, tryTakeRunLock } from "@cairn/host-service";
 import { isLiveOperator, type AccessAssertionVerifier, type VerifiedOperatorAccess } from "./access/index.ts";
@@ -13,6 +15,7 @@ import { readSettingsJson, replySettings, savesFromPage } from "./settings-http.
 export type HostMoveRoute = (request: IncomingMessage, response: ServerResponse, verifier: AccessAssertionVerifier | undefined) => boolean;
 
 type HostMoveOptions = Readonly<{
+  hostMode: HostInstallMode;
   /** The public address of the web app; beside it only the host's own page gives a yes. */
   origin: string | undefined;
   environment: ConfigEnvironment;
@@ -200,7 +203,7 @@ function describeFailure(error: unknown): string {
 }
 
 /** Only a signed-in operator can agree to a move or ask it to go back. */
-export function createHostMoveRoute({ origin, environment, now = Date.now, onDiagnostic }: HostMoveOptions): HostMoveRoute {
+export function createHostMoveRoute({ hostMode, origin, environment, now = Date.now, onDiagnostic }: HostMoveOptions): HostMoveRoute {
   let yesQueue = Promise.resolve();
   async function giveYes(request: IncomingMessage, response: ServerResponse, operatorAccess: VerifiedOperatorAccess): Promise<void> {
     const yes = moveYesSchema.safeParse(await readSettingsJson(request));
@@ -264,6 +267,7 @@ export function createHostMoveRoute({ origin, environment, now = Date.now, onDia
     }
     if (request.url === MOVE_VIEW_API_PATH && request.method === "GET") return replySettings(response, 200, await readMoveView(environment, now, onDiagnostic));
     if (request.url === MOVE_YES_API_PATH && request.method === "POST" && await savesFromPage(request, origin === undefined ? [] : [origin], verifier)) {
+      if (hostMode === "local") return replySettings(response, 403, { error: NEEDS_WEB_ADDRESS });
       return queueYes(request, response, operatorAccess);
     }
     if (request.url === MOVE_STOP_API_PATH && request.method === "POST" && await savesFromPage(request, origin === undefined ? [] : [origin], verifier)) {

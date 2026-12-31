@@ -1,3 +1,6 @@
+import { z } from "zod";
+import { HOST_INSTALL_MODES } from "./config-values.ts";
+
 /** Signing a browser in on a host without Cloudflare Access. */
 export const LOCAL_SIGN_IN_COMMAND = "cairn open";
 export const LOCAL_SIGN_IN_UNAVAILABLE = "Sign-in is unavailable";
@@ -26,7 +29,12 @@ export const LOCAL_SIGN_IN_ENDED_ERROR = "Signed out";
 export const LOCAL_SIGN_IN_USE_PATH = "/cairn/sign-in/use";
 
 /** What every host answers at LOCAL_SIGN_IN_PATH: how it signs people in, and whether a sign-in shows that this request comes from the person. The passphrase never does: other programs hold it too. */
-export type SignInReading = Readonly<{ mode: "access" | "local" | "passphrase"; person: boolean }>;
+export const signInReadingSchema = z.object({
+  mode: z.enum(["access", "local", "passphrase"]),
+  person: z.boolean(),
+  hostMode: z.enum(HOST_INSTALL_MODES).optional(),
+});
+export type SignInReading = Readonly<z.infer<typeof signInReadingSchema>>;
 
 /** Its own header, never Authorization, so a sign-in and the passphrase cannot be mistaken for each other. */
 export const LOCAL_SIGN_IN_HEADER = "x-cairn-sign-in";

@@ -45,6 +45,7 @@ import {
 import { STUCK_STARTS_SECTION_ID } from "@cairn/contract";
 import { MachineFeedsStrip, NeedsYouStrip } from "../../shared/index.ts";
 import type { MachineFeed } from "../../shared/fleet/model.ts";
+import { NeedsWebAddress } from "../../shared/components/NeedsWebAddress.tsx";
 import { formatTransportNotice } from "../../shared/fleet/transport.js";
 import { isPersonContext, loginRedirectTarget, personNeeded, useOptionalAuth } from "../auth.js";
 import { UnauthenticatedState } from "../components/RouteStates.tsx";
@@ -188,6 +189,7 @@ export function SettingsPageContent({
   models,
   versionFooter,
 }: SettingsPageContentProps): React.JSX.Element {
+  const auth = useOptionalAuth();
   return (
     <div className="min-h-full bg-bg px-5 py-8 text-ink sm:px-8 sm:py-12">
       <div className="mx-auto grid w-full max-w-4xl grid-cols-[minmax(0,1fr)] gap-8">
@@ -309,6 +311,12 @@ export function SettingsPageContent({
         {githubAccess}
         {githubApps}
         {linearAccess}
+        {auth?.hostMode === "local" ? (
+          <section className="grid gap-3 border border-border-strong p-5 sm:p-7" aria-labelledby="phone-heading">
+            <h2 id="phone-heading" className="m-0 text-step-1 font-semibold">Phone</h2>
+            <NeedsWebAddress />
+          </section>
+        ) : null}
         {fleetSettings === undefined ? null : <FleetSettingsSection view={fleetSettings} />}
         {stuckStarts}
         {versionFooter}
@@ -337,7 +345,7 @@ export function SettingsPage(): React.JSX.Element {
     <SettingsPageContent
       publishApproval={publishApproval}
       waitingDocuments={<WaitingDocuments />}
-      fleetSettings={fleetSettings}
+      fleetSettings={fleetSettings ?? (auth?.hostMode === "local" ? fleetSettingsView(feeds) : undefined)}
       stuckStarts={<StuckStarts machines={feeds} atAddress={location.hash === STUCK_STARTS_SECTION_ID} />}
       githubAccess={<GitHubAccessSection />}
       githubApps={<GitHubAppsSection />}

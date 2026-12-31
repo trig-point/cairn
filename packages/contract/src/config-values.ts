@@ -14,6 +14,9 @@ export const CAIRN_SOURCE_REPOSITORY = "trig-point/cairn";
 export const INSTALL_REPOSITORY = "trig-point/cairn-install-ops";
 /** The names Cairn's commands are typed with. */
 export const CAIRN_PROGRAMS: readonly string[] = ["cairn"];
+export const HOST_INSTALL_MODES = ["local", "web-address"] as const;
+export const NEEDS_WEB_ADDRESS = "Needs a web address";
+export const SETUP_CONNECT_COMMAND = "cairn setup connect";
 const PROFILE_MODE_FLAGS = ["--host", "--lane", "--member", "--codex"];
 
 /**

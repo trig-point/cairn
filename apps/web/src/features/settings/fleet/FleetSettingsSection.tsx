@@ -1,5 +1,7 @@
 import { createContext, useContext, useRef, useState } from "react";
 
+import { useOptionalAuth } from "../../../app/auth.ts";
+import { NeedsWebAddress } from "../../../shared/components/NeedsWebAddress.tsx";
 import { PinnedMarker } from "../../../shared/components/PinnedMarker.tsx";
 import { DriftMarker } from "../../../shared/components/DriftMarker.tsx";
 import { UpdateCairn } from "../../../shared/components/UpdateCairn.tsx";
@@ -431,6 +433,7 @@ export function FleetSettingsSection({
   view,
   initialScope = null,
 }: FleetSettingsSectionProps): React.JSX.Element {
+  const auth = useOptionalAuth();
   const saveName = useContext(MachineNameSaveContext);
   const [scope, setScope] = useState<string | null>(initialScope);
   const selectedMachine = view.machines.find((machine) => machine.machine === scope) ?? null;
@@ -453,6 +456,7 @@ export function FleetSettingsSection({
         <h2 className="m-0 text-step-1 font-semibold" id="fleet-settings-heading">Fleet settings</h2>
         {sourceLabel === null ? null : <StateLabel text={sourceLabel} />}
       </div>
+      {auth?.hostMode === "local" ? <NeedsWebAddress feature="Second computer" /> : null}
       <div
         aria-label="Scope"
         className="grid grid-cols-[repeat(auto-fill,minmax(min(11rem,100%),1fr))] gap-3"

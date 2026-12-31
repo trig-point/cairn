@@ -4,13 +4,15 @@ import "../../../test-support/require-isolated-home.mts";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, win32 } from "node:path";
+import { dirname, join, win32 } from "node:path";
 import test, { type TestContext } from "node:test";
+import { resolveConfigFilePath } from "@cairn/contract/config";
 import { nodeConfigWriteOperations } from "@cairn/contract/config-writer";
 import type { RetryClock } from "@cairn/contract/connect-retry";
 import { HOST_MOVE_FILE_NAME, writeHostMove } from "@cairn/contract/host-move";
 import type { MovePlan } from "@cairn/contract/host-move-view";
 import { recordFirstHost, resolveHostRecordPaths } from "@cairn/contract/host-record";
+import { buildHostInstallConfig } from "@cairn/contract/install-config";
 import { openProgramRun, readProgramRun, resolveProgramRunPath, ROLE_MOVE_RUN, saveProgramRun } from "@cairn/contract/program-run";
 import {
   createLaunchdServiceManager, createWindowsTaskServiceManager, launcherArgumentsLine, localRecordCopy,
@@ -133,6 +135,24 @@ void test("role-move start refuses in one sentence and writes nothing when the r
   assert.equal(registeredSpecs.length, 0);
   assert.equal(existsSync(resolveProgramRunPath(ROLE_MOVE_RUN, environment)), false);
   assert.equal(existsSync(resolveRoleMoveLockPath(environment)), false);
+});
+
+void test("role-move start refuses both roles on local hosts before writing or registering", async (context) => {
+  const { environment, root, warnings, registeredSpecs, manager } = await setup(context);
+  const path = resolveConfigFilePath(environment);
+  await mkdir(dirname(path), { recursive: true });
+  await writeFile(path, JSON.stringify(buildHostInstallConfig({ hostMode: "local", nodeId: "old",
+    reviewResearchHostNodeId: "old", environment, repositoryRoot: root, nodeProgram: process.execPath, connectorLabel: "test-connector" })), { mode: 0o600 });
+  for (const role of ["host", "gateways"]) {
+    assert.equal(await runRoleMoveCommand(["start", "--role", role, "--to", "new"], {
+      environment, platform: "darwin", nodeProgram: "/opt/node/bin/node", cliPath: "/opt/cairn/bin.js",
+      manager, steps: dummySteps(environment), waitTimeoutMilliseconds: 0,
+      print: () => undefined, warn: (line) => { warnings.push(line); },
+    }), 1, role);
+    assert.equal(warnings.at(-1), "Needs a web address. Run cairn setup connect first.", role);
+    assert.equal(existsSync(resolveProgramRunPath(ROLE_MOVE_RUN, environment)), false, role);
+    assert.equal(registeredSpecs.length, 0, role);
+  }
 });
 
 void test("role-move start allocates next number, writes journal, registers 60s service and waits for first plan", async (context) => {

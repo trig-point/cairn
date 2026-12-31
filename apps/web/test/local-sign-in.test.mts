@@ -5,7 +5,10 @@ import { extname, join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { PERSON_CHECK_FIRST_KEY_SAVED, PERSON_CHECK_RECOVERY_SAVED, LANE_TEMPLATES_PATH, LOCAL_SIGN_IN_END_OTHER_PATH, LOCAL_SIGN_IN_END_PATH, LOCAL_SIGN_IN_LIST_CAPABILITY, LOCAL_SIGN_IN_LIST_PATH, PROTOCOL_VERSION_MAX, PROTOCOL_VERSION_MIN, type LocalSignInRow, LOCAL_SIGN_IN_HEADER, LOCAL_SIGN_IN_PATH, LOCAL_SIGN_IN_REPAIR, LOCAL_SIGN_IN_SUBPROTOCOL_PREFIX, LOCAL_SIGN_IN_USE_PATH, SIDECAR_HEALTHZ_PATH } from "@cairn/contract";
+import { GITHUB_ACCESS_PATH, GITHUB_ACCESS_REVISION_HEADER, LANE_MODEL_SETTINGS_PATH, LANE_MODEL_SETTINGS_UNSET,
+  LINEAR_CONNECTIONS_PATH, type LinearConnectionsResponse, type SignInReading } from "@cairn/contract";
 import { chromium, type Page, type Route, type WebSocketRoute } from "playwright";
+import { webConfig } from "../src/app/config.ts";
 import { signOut } from "../src/app/signOut.ts";
 import { signedInAs, startSignIn } from "../src/app/startSignIn.ts";
 import { USE_REPORT_INTERVAL_MS, endLocalSignIn, readHostSignIn, readLocalSignIn, redeemSignInCode, reportSignInUse, retryPendingSignOuts, signedFetch, takeSignInCode } from "../src/features/transport/localSignIn.ts";
@@ -349,7 +352,9 @@ function managePlayedSignIns(route: Route, at: string, list: LocalSignInRow[] | 
 }
 
 /** The built page in one browser, with a played host that signs browsers in itself. */
-async function browserAtHost(context: TestContext, options: { list?: LocalSignInRow[]; replacement?: string; endStatus?: number } = {}) {
+async function browserAtHost(context: TestContext, options: {
+  list?: LocalSignInRow[]; replacement?: string; endStatus?: number; hostMode?: SignInReading["hostMode"];
+} = {}) {
   const browser = await chromium.launch();
   const opened: { session?: Awaited<ReturnType<typeof browser.newContext>> } = {};
   context.after(async () => {
@@ -363,7 +368,7 @@ async function browserAtHost(context: TestContext, options: { list?: LocalSignIn
   let live = false;
   let silent = false;
   let versionHeld = false;
-  let mode: "local" | "access" | "unreadable" = "local";
+  let mode: SignInReading["mode"] | "unreadable" = "local";
   let heldReading: { seen: () => void; release: Promise<void> } | undefined;
   const requests: { path: string; signIn: string | undefined; authorization: string | undefined }[] = [];
   const sockets: string[][] = [];
@@ -392,7 +397,7 @@ async function browserAtHost(context: TestContext, options: { list?: LocalSignIn
       return route.fulfill({ status: 401, json: { error: "Signed out" } });
     }
     if (mode === "unreadable") return route.fulfill({ status: 503, json: { error: LOCAL_SIGN_IN_REPAIR } });
-    return route.fulfill({ json: { mode, person: mode === "local" && signIn !== undefined } });
+    return route.fulfill({ json: { mode, person: mode === "local" && signIn !== undefined, hostMode: options.hostMode } });
   }
   function endPlayedSignIn(route: Route): Promise<void> {
     if (mode === "unreadable") return route.fulfill({ status: 503, json: { error: LOCAL_SIGN_IN_REPAIR } });
@@ -451,6 +456,85 @@ const REFUSED_SOCKET = { content: `window.WebSocket = class {
 const signedOut = (tab: Page) => tab.getByRole("alert").getByText("Signed out. Run cairn open.");
 const menu = (tab: Page) => tab.getByRole("button", { name: "Menu" });
 const recoveryPage = (tab: Page) => tab.getByRole("heading", { name: /Sign in to/u });
+const webAddressNotice = (tab: Page) => tab.getByText("Needs a web address", { exact: true });
+
+void test("local settings show web address requirements and keep model and credential setup usable", { timeout: WEB_TEST_HANG_CEILING_MS }, async context => {
+  const host = await browserAtHost(context, { hostMode: "local", list: [] });
+  const tab = await host.tab();
+  let linear: LinearConnectionsResponse = { rows: [], writable: true };
+  await tab.route(`**${LINEAR_CONNECTIONS_PATH}`, route => route.fulfill({ json: linear }));
+  await tab.route(`**${GITHUB_ACCESS_PATH}`, route => route.fulfill({ headers: { [GITHUB_ACCESS_REVISION_HEADER]: "first" }, json: { rows: [] } }));
+  await tab.route(`**${LANE_MODEL_SETTINGS_PATH}`, route => route.fulfill({ json: {
+    status: "not-set", revision: LANE_MODEL_SETTINGS_UNSET, readAt: "2026-12-31T12:00:00.000Z",
+  } }));
+  await tab.goto(`${ORIGIN}/signin#code=one-time`);
+  await menu(tab).waitFor();
+  await tab.goto(`${ORIGIN}/settings`);
+  await tab.getByRole("heading", { name: "Settings", exact: true }).waitFor();
+  for (const name of ["Phone", "Fleet settings", "Providers", "Linear access", "GitHub access"]) {
+    const section = tab.getByRole("region", { name, exact: true });
+    assert.ok(await section.getByText("Needs a web address", { exact: true }).isVisible(), name);
+    assert.ok(await section.getByText("cairn setup connect", { exact: true }).isVisible(), name);
+    assert.match((await section.getByRole("link", { name: "Add a web address" }).getAttribute("href")) ?? "",
+      /docs\/wiki\/install\/day-two\.md#add-a-web-address$/u, name);
+  }
+  const providers = tab.getByRole("region", { name: "Providers", exact: true });
+  assert.equal(await providers.getByText("Claude", { exact: true }).count(), 0);
+  assert.equal(await providers.getByText("Gemini accounts", { exact: true }).count(), 0);
+  const model = tab.getByRole("region", { name: "Models", exact: true }).getByRole("checkbox", { name: "Codex", exact: true });
+  await model.waitFor();
+  assert.ok(await model.isEnabled());
+  await tab.getByText("No Linear workspaces").waitFor();
+  await tab.getByRole("button", { name: "Add workspace" }).click();
+  assert.ok(await tab.getByLabel("API key", { exact: true }).isEditable());
+  await tab.getByRole("button", { name: "Add organization" }).click();
+  assert.ok(await tab.getByLabel("Fine-grained token").isEditable());
+
+  linear = { rows: [{ name: "work", source: "config", workspace: "work", checkedAt: null, webhook: null }], writable: false };
+  await tab.reload();
+  const section = tab.getByRole("region", { name: "Linear access" });
+  await section.getByText("Read-only on this host").waitFor();
+  assert.ok(await section.getByText("Needs a web address").isVisible());
+  assert.equal(await section.getByRole("button", { name: "Add workspace" }).count(), 0);
+  for (const [path, heading] of [["/fleet/health", "Fleet Health"], ["/usage", "Usage"]] as const) {
+    await tab.goto(ORIGIN + path);
+    await tab.getByRole("heading", { name: heading, exact: true }).waitFor();
+    assert.ok(await webAddressNotice(tab).isVisible(), heading);
+  }
+});
+
+void test("web address notices stay hidden without a confirmed local install", { timeout: WEB_TEST_HANG_CEILING_MS }, async context => {
+  for (const { mode, hostMode } of [
+    { mode: "access", hostMode: "web-address" },
+    { mode: "local", hostMode: "web-address" },
+    { mode: "local", hostMode: undefined },
+    { mode: "passphrase", hostMode: undefined },
+    { mode: "unreadable", hostMode: undefined },
+  ] as const) {
+    const host = await browserAtHost(context, { hostMode, list: [] });
+    host.setMode(mode);
+    const tab = await host.tab();
+    if (mode === "passphrase" || mode === "access") {
+      await tab.addInitScript(key => sessionStorage.setItem(key, "fixture"), webConfig.authTokenStorageKey);
+    }
+    if (mode === "local") {
+      await tab.goto(`${ORIGIN}/signin#code=one-time`);
+      await menu(tab).waitFor();
+    }
+    if (mode === "unreadable") {
+      await tab.goto(`${ORIGIN}/settings`);
+      await recoveryPage(tab).waitFor();
+      assert.equal(await webAddressNotice(tab).count(), 0, mode);
+    } else {
+      for (const [path, heading] of [["/settings", "Settings"], ["/fleet/health", "Fleet Health"], ["/usage", "Usage"]] as const) {
+        await tab.goto(ORIGIN + path);
+        await tab.getByRole("heading", { name: heading, exact: true }).waitFor();
+        assert.equal(await webAddressNotice(tab).count(), 0, `${mode} ${path}`);
+      }
+    }
+    await tab.close();
+  }
+});
 
 async function advanceUntil(tab: Page, observed: () => boolean | Promise<boolean>, failure: string): Promise<void> {
   const stepMs = 1_000;
