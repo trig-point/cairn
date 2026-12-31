@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { GEMINI_HELIUM_MODEL } from "@cairn/contract";
-import { formatReviewSeatDisplayName, reviewPanelRoster } from "../src/review-admission/profile.ts";
+import { formatReviewSeatDisplayName, reviewPanelProfile, reviewPanelRoster } from "../src/review-admission/profile.ts";
 import { neonReviewEffort } from "../src/seat-neon.ts";
 
 void test("formatReviewSeatDisplayName derives CLI, direct, gateway, conventions and agy labels from model and effort", () => {
@@ -49,4 +49,17 @@ void test("every roster seat displayName carries its exact model and effort and 
   assert.equal(byId.get("gemini-4-neon"), "gemini-4-neon (xhigh)");
   assert.equal(byId.get("neon-agy"), `gemini-4-neon (${neonReviewEffort}, agy)`);
   assert.notEqual(byId.get("gemini-4-neon"), byId.get("neon-agy"));
+});
+
+void test("reviewPanelProfile keeps the same key when only a seat label changes", context => {
+  const seat = reviewPanelRoster.find(seat => seat.id === "neon-agy");
+  assert.ok(seat);
+  const input = { seatIds: [seat.id] };
+  const original = reviewPanelProfile(input);
+  const displayName = seat.displayName;
+
+  context.after(() => { Object.defineProperty(seat, "displayName", { value: displayName }); });
+  Object.defineProperty(seat, "displayName", { value: "Renamed Gemini seat" });
+
+  assert.equal(reviewPanelProfile(input).key, original.key);
 });

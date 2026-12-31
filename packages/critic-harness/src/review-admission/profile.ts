@@ -54,6 +54,11 @@ function api(id: string, callerId: string, route: {
     pool: route.kind === "gateway" ? "gateway-budget" : "dollars" };
 }
 
+function neon(id: string, model: string, extra: Pick<SeatIdentity, "whenAlone"> = {}): ReviewPanelSeat {
+  const displayName = formatReviewSeatDisplayName({ model, effort: neonReviewEffort, qualifier: "agy" });
+  return { id, callerId: id, displayName, model, kind: "neon", transport: "cli", pool: null, metered: false, ...extra };
+}
+
 export const reviewPanelRoster: readonly ReviewPanelSeat[] = [
   cli("codex-gpt-6.2-sol", "codex", "codex-cap"),
   // Where another company is set up it is named only, outside the majority.
@@ -80,12 +85,8 @@ export const reviewPanelRoster: readonly ReviewPanelSeat[] = [
   api("qwen3.8-gw", "qwen3.8",
     { kind: "gateway", provider: "qwen", model: "qwen3.8-2.4t-a95b", effort: "default" }),
   cli("conventions", "conventions", "claude-cap"),
-  { id: "neon-agy", callerId: "neon-agy",
-    displayName: formatReviewSeatDisplayName({ model: "gemini-4-neon", effort: neonReviewEffort, qualifier: "agy" }),
-    model: "gemini-4-neon", kind: "neon", transport: "cli", pool: null, metered: false },
-  { id: "hydrogen-agy", callerId: "hydrogen-agy",
-    displayName: formatReviewSeatDisplayName({ model: GEMINI_HELIUM_MODEL, effort: neonReviewEffort, qualifier: "agy" }),
-    model: GEMINI_HELIUM_MODEL, kind: "neon", transport: "cli", pool: null, metered: false, whenAlone: true },
+  neon("neon-agy", "gemini-4-neon"),
+  neon("hydrogen-agy", GEMINI_HELIUM_MODEL, { whenAlone: true }),
 ];
 
 /** Seats that run only when a caller names them; adding an ID here takes it out of the full panel. */
@@ -147,7 +148,12 @@ export function reviewPanelProfile(input: ReviewProfileInput) {
   const muse = seats.some(seat => seat.kind === "muse") ? launcher("muse") : undefined;
   const museContributorMode = input.museContributorMode === true;
   const workloadVersion = "review-panel-v1";
-  const roster = [seats, input.billing ?? "work", gateway, direct, codex, sonnet, conventions,
+  // Keep saved calibrations when only a seat label changes.
+  const workloadSeats = seats.map(({ displayName, ...workload }) => {
+    void displayName;
+    return workload;
+  });
+  const roster = [workloadSeats, input.billing ?? "work", gateway, direct, codex, sonnet, conventions,
     ...(muse ? [{ ...muse, contributorMode: museContributorMode }] : []),
     ...(input.claudeLogin ? [{ claudeLogin: input.claudeLogin }] : []),
     ...(input.codexLogin ? [{ codexLogin: input.codexLogin }] : [])];
