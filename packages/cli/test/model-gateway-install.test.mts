@@ -6468,7 +6468,7 @@ void test("the files of WSL are saved through wsl.exe, and only when Docker runs
 
 void test("Docker cleanup selects the Windows backend on its first call", async () => {
   const calls: string[] = [];
-  const discovery = Promise.withResolvers<DockerCommandResult>();
+  const discovery = Promise.withResolvers<DockerCommandResult>(), args = ["container", "inspect", "fixture"];
   let available = false;
   const adapter = createModelGatewayDockerAdapter("win32", program =>
     available ? Promise.resolve({ exitCode: program === "docker" ? 1 : 0, stdout: "27.0" }) : discovery.promise, undefined, undefined,
@@ -6476,15 +6476,14 @@ void test("Docker cleanup selects the Windows backend on its first call", async 
     calls.push([program, ...args].join(" "));
     return Promise.resolve({ exitCode: 0, stdout: "" });
   });
-  const args = ["container", "inspect", "fixture"];
-  const first = adapter.runCleanup!(args), stop = new AbortController();
+  const initiating = new AbortController(), stop = new AbortController();
+  const first = adapter.runCleanup!(args, "capture", initiating.signal);
   const cancelled = assert.rejects(adapter.runCleanup!(args, "capture", stop.signal), { name: "AbortError" });
-  stop.abort();
+  stop.abort(); initiating.abort();
   discovery.resolve({ exitCode: 1, stdout: "" });
   assert.equal((await Promise.all([first, cancelled]))[0].exitCode, 1);
   available = true;
-  assert.equal((await adapter.runCleanup!(args)).exitCode, 0);
-  assert.deepEqual(calls, ["wsl.exe --exec docker container inspect fixture"]);
+  assert.deepEqual([(await adapter.runCleanup!(args)).exitCode, calls], [0, ["wsl.exe --exec docker container inspect fixture"]]);
 });
 const PAGE_ON = { "allow-remote": true, "disable-control-panel": false, "disable-auto-update-panel": true };
 const PAGE_OFF = { "allow-remote": false, "disable-control-panel": true, "disable-auto-update-panel": false };

@@ -300,7 +300,8 @@ export function createModelGatewayDockerAdapter(platform: NodeJS.Platform, runne
         ?? `Docker is missing or unreachable. Native Docker: ${dockerProbeFailure(chosen.native)}. WSL Docker: ${dockerProbeFailure(chosen.wsl)}.`;
     }
     return chosen.result;
-  })().finally(() => { if (backend === undefined) selection = undefined; });
+  })().then(result => { if (backend === undefined && checkSignal?.aborted) selection = undefined; return result; },
+    (error: unknown) => { selection = undefined; throw error; });
   const select = async (signal?: AbortSignal): Promise<DockerCommandResult> => {
     signal?.throwIfAborted();
     const pending = selection;
