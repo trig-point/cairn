@@ -6793,7 +6793,7 @@ void test("rollback waits for a signalled gateway even while its port answers", 
   const first = await stopGatewaysForMove(run(), unsaved);
   const release = { ...run(), context: { ...gateway.context, probe: () => Promise.resolve(true) } };
   const before = gateway.clock.now();
-  assert.deepEqual((await releaseGateways(release, first.held)).problems, []);
+  assert.deepEqual((await releaseGateways(release, first.held)).problems, ["teamclaude is still closing."]);
   assert.ok(gateway.clock.now() > before, "rollback waited for Docker to close");
   assert.equal(claude.name, "teamclaude");
   assert.equal(claude.restart, "always");

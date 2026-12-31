@@ -576,7 +576,11 @@ void test("a stop during the last write is not answered as done", async (t) => {
   } } as unknown as Readable;
   await assert.rejects(unpack(input, { signal: stopped.signal }), /Unpacking was stopped/u);
   assert.deepEqual([left(), await arrived()], [[], []]);
-  await assert.rejects(unpack(stream(whole), { save: state => state.complete ? Promise.reject(new Error("final save")) : Promise.resolve() }), /final save/u);
+  let complete = false;
+  await assert.rejects(unpack(stream(whole), { save: state => { complete = state.complete === true; return complete ? Promise.reject(new Error("final save")) : Promise.resolve(); } }), /final save/u);
+  assert.equal(complete, false);
+  const finalStop = new AbortController();
+  await assert.rejects(unpack(stream(whole), { signal: finalStop.signal, save: state => { if (state.complete) finalStop.abort(); return Promise.resolve(); } }), /Unpacking was stopped/u);
   assert.deepEqual([left(), await arrived()], [[], []]);
 });
 

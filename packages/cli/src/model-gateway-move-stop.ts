@@ -138,11 +138,12 @@ export async function releaseGateways(run: StopRun, held: readonly HeldGateway[]
   });
   const released = found.flatMap(({ entry }) => failed.has(entry.id) || disappeared.has(entry.id) ? [] : [entry]);
   const checked = await readPresent(run, released);
+  const stillClosing = checked.found.filter(({ entry, state }) => isUp(state) && closing.some(server => server.state.id === entry.id && !ended.includes(server)));
   const servers: Server[] = checked.found.flatMap((read) => {
     const { server, wasDown } = read.entry;
-    return server !== undefined && wasDown === undefined ? [{ ...server, state: read.state }] : [];
+    return server !== undefined && wasDown === undefined && !stillClosing.includes(read) ? [{ ...server, state: read.state }] : [];
   });
-  const result = { gone: [...gone, ...found.filter(({ entry }) => disappeared.has(entry.id)).map(({ entry }) => entry.name), ...checked.gone], problems: [...failed.values()] };
+  const result = { gone: [...gone, ...found.filter(({ entry }) => disappeared.has(entry.id)).map(({ entry }) => entry.name), ...checked.gone], problems: [...failed.values(), ...stillClosing.map(({ state }) => `${state.name} is still closing.`)] };
   if (servers.length === 0) return result;
   const closed = await waitForClosing(run, servers.filter((server) => isUp(server.state)), undefined, disappeared);
   const present = servers.filter(({ state }) => !disappeared.has(state.id));

@@ -4,7 +4,7 @@ import { once } from "node:events";
 import { chmod, lstat, mkdir, readFile, rm } from "node:fs/promises";
 import { dirname } from "node:path";
 import { PassThrough, type Readable } from "node:stream";
-import { ConfigPublicationError, writeConfigFileAtomically } from "@cairn/contract/config-writer";
+import { writeConfigFileAtomically } from "@cairn/contract/config-writer";
 import { GOOGLE_LIMITS_ASK_AGAIN_MS, museCooldownUntilSchema, museLimitsFileSchema } from "@cairn/contract/fleet";
 import { createWindowsConfigWriteOperations, securePrivateDirectory } from "@cairn/host-service";
 import { removeThrowaway, type GatewayMoveRefusal } from "./gateway-move-cleanup.ts";
@@ -282,6 +282,7 @@ export async function unpackGateway(inputs: UnpackGatewayInputs): Promise<Readon
     }
     await inputs.save(made);
     const stays: GatewayMoveRefusal[] = [];
+    let finalizing = false;
     try {
       for (const target of volumes) {
         progress(`Unpacking ${target.volume}`);
@@ -289,10 +290,12 @@ export async function unpackGateway(inputs: UnpackGatewayInputs): Promise<Readon
       }
       for await (const file of restoredFiles()) await unpackFile(inputs, read, file);
       signal.throwIfAborted();
+      finalizing = true;
       await inputs.save({ volumes: made.volumes, files: made.files, complete: true });
+      signal.throwIfAborted();
     } catch (failure) {
       const error = signal.aborted ? new PackProblem("Unpacking was stopped.") : failure;
-      if (failure instanceof ConfigPublicationError && failure.outcome === "unconfirmed") await inputs.save(made);
+      if (finalizing) await inputs.save(made);
       stays.push(...await removeUnpacked(adapter, made));
       if (stays.length === 0) throw error;
       // A helper's own failure names what stays already.

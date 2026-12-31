@@ -223,6 +223,7 @@ async function stop(run: StopRun, agreed: boolean): Promise<number> {
     if (up.length === 0) return finish(run, [], servers, { ended: [], closing: [] });
     if (!await staysDown(run.context)) print(`If this is interrupted, run: ${START}`);
     const signalled = await closingFromMove(run, up);
+    if (run.signals.count > 0) throw new MoveProblem("Interrupted.");
     run.failed.line = STOP_UNKNOWN;
     const stopped = await stopAll(run, up, signalled);
     if (looping.length > 0) print(`Kept restarting, not checked: ${names(looping)}.`);
