@@ -609,6 +609,8 @@ void test("section reads require a capable canonical leg and relay only the save
     assert.equal(legacy.received.some((frame) => frame.type.startsWith("corpus.section.") || frame.type === "connector.corpus.serve"), false);
     const host = dialLeg(memory, CANONICAL, { corpusSectionRead: true, onFrame: answerSection });
     becomeControl(host);
+    const invalid = { ...request, arguments: { ...request.arguments, regex: true } };
+    assert.deepEqual(await sidecar.server.readCorpusSection(MEMBER.nodeId, scope, invalid), refused);
     assert.deepEqual(await sidecar.server.readCorpusSection(MEMBER.nodeId, undefined, request), refused);
     assert.deepEqual(await sidecar.server.readCorpusSection(MEMBER.nodeId, { ...scope, allowedPrefixes: [] }, request), refused);
     assert.deepEqual(await call(), ANSWERED);

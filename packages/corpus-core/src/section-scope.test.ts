@@ -54,6 +54,12 @@ it("enforces reserved roots, case-folded segment boundaries, and rule precedence
 	expect(isPathInSectionScope(protectedOnly, `${blocked[0]}/sample.md`)).toBe(false);
 	expect(isPathInSectionScope(protectedOnly, `${allowedPrefix}/PROTECTED/sample.md`)).toBe(false);
 	expect(isPathInSectionScope(protectedOnly, `${allowedPrefix}/protected./sample.md`)).toBe(false);
+	const sigmaPrefix = `${allowedPrefix}/οσ`;
+	const finalSigmaPath = `${allowedPrefix}/ος/sample.md`;
+	for (const sigmaScope of [normalizeSectionScope(definition, [sigmaPrefix], canonicalNodeId),
+		normalizeSectionScope({...definition, excludedPrefixes: [sigmaPrefix]}, [], canonicalNodeId)]) {
+		expect(isPathInSectionScope(sigmaScope, finalSigmaPath)).toBe(false);
+	}
 	const exact = normalizeSectionScope({...definition, allowedPrefixes: [], includedPaths: ["café/coat.md"]}, [], canonicalNodeId);
 	expect(isPathInSectionScope(exact, "cafe\u0301/coat.md")).toBe(true);
 	expect(isPathInSectionScope(exact, "café/wrap.md")).toBe(false);

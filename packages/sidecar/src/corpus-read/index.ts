@@ -1,6 +1,6 @@
 import { corpusHostSilentMessage, corpusHostUnreachableMessage, corpusReadLimitMessage, corpusWrongHostMessage } from "@cairn/contract";
 import { randomUUID } from "node:crypto";
-import { CORPUS_MEMBER_READ_DEADLINE_MS, KNOWLEDGE_READ_UPGRADE_REQUIRED, MAX_CORPUS_REQUESTS_PER_MACHINE, parseSidecarFrame } from "@cairn/contract/fleet";
+import { CORPUS_MEMBER_READ_DEADLINE_MS, KNOWLEDGE_READ_UPGRADE_REQUIRED, MAX_CORPUS_REQUESTS_PER_MACHINE, UplinkWireError, parseSidecarFrame } from "@cairn/contract/fleet";
 import type {
   ConnectorCorpusReadFrame,
   ConnectorCorpusServeFrame,
@@ -103,7 +103,13 @@ export class CorpusReadRouter {
     if (canonical?.corpusSectionRead !== true) return sectionNotFound;
     const args: Record<string, unknown> = { ...request.arguments };
     delete args.scope;
-    const frame = parseSidecarFrame(JSON.stringify({ type: request.type, requestId: randomUUID(), scope: savedSection, arguments: args }));
+    let frame: SidecarToConnectorFrame;
+    try {
+      frame = parseSidecarFrame(JSON.stringify({ type: request.type, requestId: randomUUID(), scope: savedSection, arguments: args }));
+    } catch (error) {
+      if (error instanceof UplinkWireError || error instanceof TypeError) return sectionNotFound;
+      throw error;
+    }
     if ((frame.type !== "corpus.section.search" && frame.type !== "corpus.section.get" && frame.type !== "corpus.section.list") ||
       frame.scope === null) return sectionNotFound;
     return this.#readLimit(memberNodeId) ?? this.#send(memberNodeId, canonical, frame);

@@ -85,6 +85,8 @@ void test("host section reads require configured protection and only return gran
   const protectedPrefixes = ["notes/private"];
   const read = (frame: Parameters<typeof CorpusReader.callSection>[1]) => CorpusReader.callSection({ ...options, protectedPrefixes }, frame);
   assert.deepEqual(await read({ ...get, scope: null }), missing);
+  const getWithFilter = { ...get, arguments: { ...get.arguments, pathPrefix: "other" } };
+  assert.deepEqual(await read(getWithFilter), missing);
   assert.deepEqual(await read({ ...get, scope: { ...scope, allowedPrefixes: ["../notes"] } }), missing);
   assert.deepEqual(await read({ ...get, scope: { ...scope, canonicalNodeId: "member" } }), missing);
   assert.deepEqual(await CorpusReader.callSection({ ...options, nodeId: "member", protectedPrefixes }, get), missing);
@@ -115,6 +117,20 @@ void test("host section reads require configured protection and only return gran
     await connector.stop();
     await closePeer(peer);
   }
+});
+
+void test("host section scans refuse excess calls until active reads settle", async (context) => {
+  const root = await mkdtemp(join(tmpdir(), "cairn-section-limit-"));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(join(root, "notes"));
+  const options = { canonicalNodeId: "host", nodeId: "host", corpusRoot: root, protectedPrefixes: ["private"] };
+  const frame = { type: "corpus.section.list", requestId: "scan", scope: { canonicalNodeId: "host", allowedPrefixes: ["notes"] }, arguments: {} } as const;
+  const read = () => CorpusReader.callSection(options, frame);
+  const pending = [read(), read(), read()];
+  const results = await Promise.all(pending);
+  assert.deepEqual(results.map((result) => result.outcome === "refused" ? result.refusal : result.outcome),
+    ["answered", "answered", "read-limit-reached"]);
+  assert.equal((await read()).outcome, "answered");
 });
 
 void test("one initialized reader serves ten calls, settles an exit, replaces it and awaits reaping", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async () => {

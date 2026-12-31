@@ -1123,6 +1123,10 @@ void test("protected corpus prefixes are optional and keep the corpus config str
   for (const corpus of [{ protectedPrefixes: [""] }, { protectedPrefixes: [5] }, { protectedPrefixes: [], unknown: true }]) {
     assert.equal(configSchema.safeParse({ ...input, corpus }).success, false);
   }
+  for (const prefix of ["/private", "notes\\private", "./private", "notes/../private", "notes//private",
+    "notes./private", "notes /private", "private ", "private/", "notes/\u0001private"]) {
+    assert.equal(configSchema.safeParse({ ...input, corpus: { protectedPrefixes: [prefix] } }).success, false, prefix);
+  }
 });
 
 function withHerdrSession(
