@@ -40,7 +40,7 @@ import {
   type ConfigPlan, type HostPaths,
 } from "./host-install-config.ts";
 import { inspectHostCredential, publishHostCredential } from "./host-install-materials.ts";
-import { hostCutoverPath, hostCutoverPending, retireLocalHostSignIns, rollbackHostCutover, saveHostCutover } from "./host-install-cutover.ts";
+import { hostCutoverPath, hostCutoverPending, prepareHostConfigBackup, retireLocalHostSignIns, rollbackHostCutover } from "./host-install-cutover.ts";
 import { createWindowsConfigWriteOperations, secureWindowsPrivateDirectories, WindowsPrivatePublicationError } from "./windows-private-publication.ts";
 import {
   applyServicePlan, digest, HERDR_ADDITION_KEPT, HostServiceFailure, isHerdrService, markApplicationPending, planService, readInstallRecord, savedServiceOwnsDefinitions, serviceOperationLabel, ServiceReplacementBlocked, verifyPlannedAntigravity, waitForServiceRestart, writeInstallRecord,
@@ -258,7 +258,8 @@ async function installWithLock(request: HostInstallRequest, context: HostInstall
   if (lock.kind !== "held") return { status: "refused", reason: lock.kind === "busy" ? "install-running" : `cannot take install lock ${paths.lockPath}` };
   const attempt: HostInstallAttempt = { resumeIssues: [] };
   const tunnelTarget = hostServiceTarget({ platform: context.platform, servicePrefix: context.servicePrefix }, "tunnel");
-  const rollbackCutover = () => rollbackHostCutover(paths, context.writeOperations, manager, tunnelTarget);
+  const rollbackCutover = () => rollbackHostCutover(paths, context.writeOperations, manager, tunnelTarget)
+    .then(() => undefined, (error: unknown) => cutoverRollbackRefusal(paths, error));
   try {
     const moving = await unlessUnsafe(context, request.nodeId, () => installMoveRefusal(context.environment, lock.lock, paths.lockPath));
     if (moving !== undefined) return { status: "refused", reason: moving };
@@ -267,10 +268,8 @@ async function installWithLock(request: HostInstallRequest, context: HostInstall
     if (legacyRefusal !== undefined) return legacyRefusal;
     await requireNoMemberHandoff(context.environment);
     await chmod(paths.lockPath, 0o600);
-    if (await hostCutoverPending(paths)) {
-      try { await rollbackCutover(); }
-      catch (error) { return cutoverRollbackRefusal(paths, error); }
-    }
+    const rollbackRefusal = await rollbackCutover();
+    if (rollbackRefusal !== undefined) return rollbackRefusal;
     const verified = await verifyExpectedHostStateSnapshot(request.expectHostStateFile, {
       paths,
       context: { environment: context.environment, platform: context.platform, repositoryRoot: context.repositoryRoot, servicePrefix: context.servicePrefix, checkStagedRelease: context.checkStagedRelease },
@@ -287,24 +286,18 @@ async function installWithLock(request: HostInstallRequest, context: HostInstall
       if (preview.refusal?.reasonCode !== undefined) return preview.refusal;
     }
     const completion = lockedFront.kind === "completion" ? await completeHostAdmission(lockedFront, context, paths, manager) : undefined;
-    const outcome = completion ?? await installUnderLock(request, context, paths, programs, manager, ownerships, stage, attempt, inspectionsForInstall(lockedFront.kind, suppliedInspections));
-    if (outcome.status !== "written") {
-      try { await rollbackCutover(); }
-      catch (error) { return cutoverRollbackRefusal(paths, error); }
-    }
+    const outcome = completion ?? await installUnderLock(request, context, paths, programs, manager, ownerships, stage, attempt, inspectionsForInstall(lockedFront.kind, suppliedInspections)).then(
+      async applied => applied.status === "written" ? applied : await rollbackCutover() ?? applied,
+      async (error: unknown) => await rollbackCutover() ?? Promise.reject(error));
     if (stage === "services" && context.platform === "win32" && outcome.status === "written" && !context.deferLauncher) {
       await installWait({ progress: context.progress, phases: context.phases }, "Updating the Cairn launcher", admissionClock,
         () => refreshWindowsHostLauncher(context.environment, context.repositoryRoot));
       await recordLauncherPin(context, { path: paths.recordPath, install: attempt.install });
     }
-    const finished = stage === "services" && finish ? await finish(outcome, lock.lock) : outcome;
+    const finished = stage === "services" ? await (finish?.(outcome, lock.lock) ?? outcome) : outcome;
     printKeptHerdrAddition(finished, attempt, context);
     return withHerdrResume(finished, attempt.resumeIssues);
   } catch (error) {
-    if (attempt.install !== undefined) {
-      try { await rollbackCutover(); }
-      catch (rollbackError) { return cutoverRollbackRefusal(paths, new Error("Host install and rollback failed", { cause: { error, rollbackError } })); }
-    }
     const handled = lockedInstallCatch(error, attempt, context);
     if (handled !== undefined) return handled;
     throw error;
@@ -749,9 +742,9 @@ async function installUnderLock(request: HostInstallRequest, supplied: HostInsta
     };
     // Before the config: once Gemini is chosen there, no earlier order may delete it.
     if (request.modelGatewayKinds?.includes("gemini") === true && cancelGeminiRemoval(record)) await writeInstallRecord(paths.recordPath, record, context.writeOperations);
-    if (configPlan.localToWeb) await saveHostCutover(paths, context.writeOperations, configPlan, text, currentTunnel.text, record);
+    const backupTarget = await prepareHostConfigBackup(paths, context.writeOperations, configPlan, text, currentTunnel.text, record, backupPath);
     configWritten = true;
-    const backup = await saveHostConfigs(paths, text, configPlan, context, configPlan.localToWeb ? undefined : backupPath, () => {
+    const backup = await saveHostConfigs(paths, text, configPlan, context, backupTarget, () => {
       saveRestartMarks();
       return writeInstallRecord(paths.recordPath, record, context.writeOperations);
     }, nextStep => { step = nextStep; });
@@ -773,7 +766,7 @@ async function installUnderLock(request: HostInstallRequest, supplied: HostInsta
     step = "service registration";
     const held = plans.some(startsHerdr) ? await restoreHerdr?.prepare(false, true) : undefined;
     if (held !== undefined) {
-      if (configPlan.localToWeb) await linked.failed();
+      await failCutoverRelease(configPlan, linked);
       return { status: "refused", reason: held };
     }
     // Herdr reads its setting only when it starts, so this is the last step before services are applied.
@@ -802,8 +795,7 @@ async function installUnderLock(request: HostInstallRequest, supplied: HostInsta
     attempt.additionKeptBack = plans.some((plan) => plan.keptBack === true);
     if (readiness.status === "written") {
       watch.finished();
-      await completeVerifiedUpgrade(backupPath, configPlan.localToWeb ? await readOptionalText(backupPath) : backup,
-        configPlan.localToWeb ? hostCutoverPath(paths) : undefined);
+      await completeVerifiedUpgrade(backupPath, backup, paths, configPlan.localToWeb);
       await retireLocalHostSignIns(config, paths, context.writeOperations, context.warn ?? context.print ?? console.warn);
       await context.onHostReady?.();
       step = "retired corpus sync cleanup";
@@ -1048,9 +1040,13 @@ async function retainPreUpgradeConfig(path: string | undefined, prior: string | 
   return { text: prior, created: true };
 }
 
-async function completeVerifiedUpgrade(path: string, backup: string | undefined, checkpoint: string | undefined): Promise<void> {
-  if (backup !== undefined) await unlink(path);
-  if (checkpoint !== undefined) await unlink(checkpoint);
+async function failCutoverRelease(plan: ConfigPlan, linked: LinkedInstall): Promise<void> {
+  if (plan.localToWeb) await linked.failed();
+}
+
+async function completeVerifiedUpgrade(path: string, backup: string | undefined, paths: HostPaths, cutover: boolean): Promise<void> {
+  if ((cutover ? await readOptionalText(path) : backup) !== undefined) await unlink(path);
+  if (cutover) await unlink(hostCutoverPath(paths));
 }
 
 /** The earliest start among the processes in every recorded task's job; one unreadable job or start makes it unknown. */

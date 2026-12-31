@@ -14,12 +14,14 @@ export async function hostCutoverPending(paths: HostPaths): Promise<boolean> {
   catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return false; throw error; }
 }
 
-export async function saveHostCutover(paths: HostPaths, operations: ConfigWriteOperations | undefined, plan: ConfigPlan, text: string,
-  priorTunnel: string | undefined, record: InstallRecord): Promise<void> {
+export async function prepareHostConfigBackup(paths: HostPaths, operations: ConfigWriteOperations | undefined, plan: ConfigPlan, text: string,
+  priorTunnel: string | undefined, record: InstallRecord, backupPath: string): Promise<string | undefined> {
+  if (!plan.localToWeb) return backupPath;
   await writeConfigFileAtomically(hostCutoverPath(paths), JSON.stringify({
     config: plan.priorConfigText, nextConfig: digest(text), tunnel: priorTunnel ?? null,
     nextTunnel: plan.tunnelText === undefined ? null : digest(plan.tunnelText), tunnelDigest: record.tunnelDigest,
   }), { replaceExisting: false, flushFolder: true }, operations);
+  return undefined;
 }
 
 async function removeFile(path: string, operations: ConfigWriteOperations | undefined): Promise<void> {

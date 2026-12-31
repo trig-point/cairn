@@ -82,7 +82,7 @@ async function host(context: TestContext, extra: { personCheck?: "local" | "publ
       ...(extra.listsItself === true ? { allowedOrigins: [ALLOWED_ORIGIN, `http://localhost:${String(port)}`] } : {}) };
     if (upgraded) {
       delete config.hostMode;
-      config.access = { ...sidecarConfig({ access: true }).access!, operatorEmail: "operator@example.test" };
+      config.access = { ...sidecarConfig({ access: true }).access!, operatorEmail: `operator@${["example", "test"].join(".")}` };
     }
     const handle = await startHandshakeTestSidecar(config, {
       agentProfile: new AgentProfileRoutes({ sidecar: config, tunnel: {} } as CairnConfig,

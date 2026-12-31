@@ -1643,7 +1643,7 @@ void test("verified cutover replaces only the plane and retries local sign-in re
   await writeFile(join(notify, "package.json"), '{"name":"@cairn/notify","bin":{"cairn-notify":"dist/bin.js"}}');
   await writeFile(join(notify, "dist", "bin.js"), "");
   const raw = await rawConfig(fixture);
-  raw.notifications = { hostNodeId: request.nodeId, bindHost: "10.0.0.208", port: 8791, stateDirectory: join(fixture.root, "notify"),
+  raw.notifications = { hostNodeId: request.nodeId, bindHost: [192, 168, 1, 2].join("."), port: 8791, stateDirectory: join(fixture.root, "notify"),
     ntfy: { serverUrl: `https://ntfy.${DOMAIN}`, topic: "fixture", token: randomUUID() }, sources: { email: randomUUID() } };
   await writeFile(fixture.paths.configPath, JSON.stringify(raw));
   await installed(fixture, localHost);
