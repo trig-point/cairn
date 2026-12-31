@@ -2,7 +2,7 @@ import { comparedQuote, countsTowardPrSize, DESIGN_DECISION_MAX_WORDS_CHARS, git
 import { GITHUB_COMPARE_FILE_LIMIT } from "@cairn/contract/review-history-tools";
 import { approachBriefLimit } from "@cairn/critic-harness";
 import { holdsKey } from "@cairn/corpus-core/secret-shapes";
-import { decisionHash, decisionText, frameDecisionInput, ground, waitFor, type designDecisionCompliance } from "./design-decision-compliance.ts";
+import { decisionHash, decisionText, frameDecisionInput, ground, waitFor, type Vote, type designDecisionCompliance } from "./design-decision-compliance.ts";
 import type { Finding, PullReading, designDecisionReadings } from "./design-decision-readings-store.ts";
 import type { CheckedDesignDecision, readDesignDecisionsInForce } from "./design-decision-store.ts";
 import type { MergeReason, MergeStopSubject } from "@cairn/contract/lifted-stops";
@@ -70,6 +70,21 @@ function prepare(files: unknown, title: string, body: string, decisions: readonl
   return { prompt, excluded, lines };
 }
 
+function checkVotes(decisionId: string, replies: Vote[][], input: { lines: ReturnType<typeof frameDecisionInput>["lines"]; excluded: string[] }): Finding | undefined {
+  const [first, second] = replies.map(reply => reply.find(vote => vote.decisionId === decisionId)!);
+  const lines = [first!, second!].filter(vote => vote.verdict === "against").map(vote => ground(input.lines, vote.quote, true));
+  if (!lines.every(line => line !== undefined)) return undefined;
+  if (lines.length === 2) {
+    const [left, right] = lines;
+    const canonical = left!.normalized <= right!.normalized ? left! : right!;
+    return { kind: "against", decisionId, line: canonical.raw.slice(0, DESIGN_DECISION_MAX_WORDS_CHARS),
+      normalizedLine: decisionHash(canonical.normalized) };
+  }
+  const verdict = first!.verdict;
+  return { decisionId, kind: verdict === "against" || verdict !== second!.verdict || (verdict === "follows" && input.excluded.length > 0)
+    ? "not-sure" : verdict };
+}
+
 function project(reading: PullReading, current: readonly Decision[], head: string, base: string, textHash: string): DesignDecisionReading {
   if (reading.kind === "not-read") return unreadDecision(reading.cause);
   const reasons: DesignDecisionReading["reasons"][number][] = [], advisories: string[] = [];
@@ -105,6 +120,22 @@ export function pullDesignDecisionReader(options: {
     return { decisions, hash: decisionHash([promptVersion, decisions.map(({ id, revision, textHash, decision }) =>
       [id, revision, textHash, decision.check.result])]) };
   };
+  const eligible = (reading: PullReading, authors: readonly string[]) => reading.kind === "not-read" || options.models(authors, reading.models) !== undefined;
+  const canWarm = (key: string) => warming < concurrent - 1 && (backoff.get(key) ?? 0) <= Date.now();
+  function launch(key: string, warm: boolean | undefined, run: () => Promise<DesignDecisionReading>, waiting: DesignDecisionReading) {
+    if (flights.size >= concurrent) return undefined;
+    if (warm) {
+      warming++;
+      backoff.set(key, Date.now() + retryMs);
+      if (backoff.size > retainedLimit) backoff.delete(backoff.keys().next().value!);
+    }
+    const pending = run().catch(error => {
+      options.diagnostics(error instanceof SyntaxError ? new Error("Invalid model JSON") : error);
+      return { ...waiting, reasons: [...waiting.reasons.filter(reason => reason.kind === "design-decision"), ...unreadDecision(verdictFailure).reasons] };
+    }).finally(() => { flights.delete(key); if (warm) warming--; });
+    flights.set(key, pending);
+    return pending;
+  }
   const read: PullDesignDecisionReader = async ({ subject, baseTip, pullText, titleBodyDigest, mode, signal, warm }) => {
     if (signal.aborted || shutdown.signal.aborted) return unreadDecision("Design decision read was cancelled");
     const current = snapshot();
@@ -124,65 +155,40 @@ export function pullDesignDecisionReader(options: {
     if (snapshot()?.hash !== current.hash) return unreadDecision("Design decisions changed during the read");
     const partial = retained.get(key);
     const cached = options.cache.getPull(key, ids) ?? (partial?.incomplete === false ? partial.reading : undefined);
-    if (cached && (cached.kind === "not-read" || options.models(authors, cached.models))) return show(cached);
+    if (cached && eligible(cached, authors)) return show(cached);
     const absent = unreadDecision("Design decisions have not been read for this pull request");
-    const waiting = partial?.reading.kind === "read" && options.models(authors, partial.reading.models)
+    const waiting = partial && eligible(partial.reading, authors)
       ? { ...show(partial.reading), reasons: [...show(partial.reading).reasons, ...absent.reasons] } : { ...absent, decisionsHash: current.hash };
-    let pending = flights.get(flightKey);
-    if (pending === undefined && (mode === "live" || (warm && warming < concurrent - 1 && (backoff.get(flightKey) ?? 0) <= Date.now()))) {
-      if (flights.size >= concurrent) return unreadDecision("Design decision readers are busy");
-      if (warm) warming++;
-      const run = async (): Promise<DesignDecisionReading> => {
-        const input = prepare(compared.files, pullText.title, pullText.body, current.decisions);
-        if ("cause" in input) {
-          const reading = { kind: "not-read", cause: input.cause } as const;
-          if (!input.transient) options.cache.putPull(key, reading);
-          return show(reading);
-        }
-        const seats = options.models(authors);
-        if (!seats) return unreadDecision("Two independent models were not available");
-        const deadline = Date.now() + DESIGN_MERGE_WAIT_MS, stopped = AbortSignal.any([shutdown.signal, AbortSignal.timeout(DESIGN_MERGE_WAIT_MS)]);
-        const replies = await seats.read(instructions, input.prompt, ids, deadline, stopped);
-        if (stopped.aborted || snapshot()?.hash !== current.hash || !options.models(options.authors(subject), seats.models))
-          return unreadDecision("Design decisions or model eligibility changed during the read");
-        const findings: Finding[] = [];
-        let incomplete = false;
-        for (const decisionId of ids) {
-          const [first, second] = replies.map(reply => reply.find(vote => vote.decisionId === decisionId)!);
-          const lines = [first!, second!].filter(vote => vote.verdict === "against").map(vote => ground(input.lines, vote.quote, true));
-          if (!lines.every(line => line !== undefined)) { incomplete = true; continue; }
-          if (lines.length === 2) {
-            const [left, right] = lines;
-            const canonical = left!.normalized <= right!.normalized ? left! : right!;
-            findings.push({ kind: "against", decisionId, line: canonical.raw.slice(0, DESIGN_DECISION_MAX_WORDS_CHARS),
-              normalizedLine: decisionHash(canonical.normalized) });
-          } else {
-            const verdict = first!.verdict;
-            findings.push({ decisionId, kind: verdict === "against" || verdict !== second!.verdict || (verdict === "follows" && input.excluded.length > 0)
-              ? "not-sure" : verdict });
-          }
-        }
-        const reading: PullReading = { kind: "read", models: seats.models, findings, excluded: input.excluded };
-        const answer = show(reading);
-        if (!incomplete && options.cache.putPull(key, reading)) retained.delete(key);
-        else if (answer.reasons.some(({ kind }) => kind === "design-decision")) {
-          retained.set(key, { reading, incomplete });
-          if (retained.size > retainedLimit) retained.delete(retained.keys().next().value!);
-        }
-        if (!incomplete) return answer;
-        const { reasons } = unreadDecision(verdictFailure);
-        return { ...answer, reasons: [...answer.reasons, ...reasons] };
-      };
-      pending = run().catch(error => {
-        options.diagnostics(error instanceof SyntaxError ? new Error("Invalid model JSON") : error);
-        return { ...waiting, reasons: [...waiting.reasons.filter(reason => reason.kind === "design-decision"), ...unreadDecision(verdictFailure).reasons] };
-      }).finally(() => { flights.delete(flightKey); if (warm) warming--; });
-      flights.set(flightKey, pending);
-      if (warm) {
-        backoff.set(flightKey, Date.now() + retryMs);
-        if (backoff.size > retainedLimit) backoff.delete(backoff.keys().next().value!);
+    const run = async (): Promise<DesignDecisionReading> => {
+      const input = prepare(compared.files, pullText.title, pullText.body, current.decisions);
+      if ("cause" in input) {
+        const reading = { kind: "not-read", cause: input.cause } as const;
+        if (!input.transient) options.cache.putPull(key, reading);
+        return show(reading);
       }
-    }
+      const seats = options.models(authors);
+      if (!seats) return unreadDecision("Two independent models were not available");
+      const deadline = Date.now() + DESIGN_MERGE_WAIT_MS, stopped = AbortSignal.any([shutdown.signal, AbortSignal.timeout(DESIGN_MERGE_WAIT_MS)]);
+      const replies = await seats.read(instructions, input.prompt, ids, deadline, stopped);
+      if (stopped.aborted || snapshot()?.hash !== current.hash || !options.models(options.authors(subject), seats.models))
+        return unreadDecision("Design decisions or model eligibility changed during the read");
+      const findings = ids.flatMap(id => {
+        const finding = checkVotes(id, replies, input);
+        return finding === undefined ? [] : [finding];
+      });
+      const incomplete = findings.length !== ids.length;
+      const reading: PullReading = { kind: "read", models: seats.models, findings, excluded: input.excluded };
+      const answer = show(reading);
+      if (!incomplete && options.cache.putPull(key, reading)) retained.delete(key);
+      else if (answer.reasons.some(({ kind }) => kind === "design-decision")) {
+        retained.set(key, { reading, incomplete });
+        if (retained.size > retainedLimit) retained.delete(retained.keys().next().value!);
+      }
+      if (!incomplete) return answer;
+      const { reasons } = unreadDecision(verdictFailure);
+      return { ...answer, reasons: [...answer.reasons, ...reasons] };
+    };
+    const pending = flights.get(flightKey) ?? (mode === "live" || (warm && canWarm(flightKey)) ? launch(flightKey, warm, run, waiting) : undefined);
     return mode === "cached" || pending === undefined ? waiting : await waitFor(signal, pending) ?? unreadDecision("Design decision reading timed out");
   };
   return { read, decisionsHash: () => snapshot()?.hash ?? "unreadable", stop: () => {

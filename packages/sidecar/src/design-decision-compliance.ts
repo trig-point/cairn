@@ -57,7 +57,7 @@ export function frameDecisionInput(content: string, label: "TICKET" | "PULL REQU
 const frame = (title: string, description: string | null | undefined) => frameDecisionInput([title, description ?? ""].join("\n"), "TICKET");
 export const decisionText = ({ entry: { id, words, chose, proposal, covers }, replacement }: CheckedDesignDecision) =>
   comparedQuote(words) !== "" ? { decisionId: id, words, covers, chose, proposal } : { decisionId: id, replacement, covers, advisory: replacement === undefined };
-type Vote = Readonly<{ decisionId: string; verdict: "follows" | "irrelevant" | "against"; quote?: unknown }>;
+export type Vote = Readonly<{ decisionId: string; verdict: "follows" | "irrelevant" | "against"; quote?: unknown }>;
 function votes(answer: string, ids: readonly string[]): Vote[] {
   const rows: unknown = JSON.parse(answer);
   if (!Array.isArray(rows) || rows.length !== ids.length) throw new Error("Incomplete model reply");

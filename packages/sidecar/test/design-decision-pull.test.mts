@@ -27,7 +27,7 @@ function fixture(context: TestContext) {
   const cache = designDecisionReadings(join(folder, "host"), error => { throw error; });
   const state = { calls: [] as string[], files: [file("muse.ts", opposite), file("note.ts", injection)] as unknown[],
     mergeBase: base as string | undefined, seats: [openai, anthropic], authors: [] as string[], decisions: [decision] as CheckedDesignDecision[] | undefined,
-    onCache: () => undefined as void, vote: (_model: string): unknown => ({ verdict: "against", quote: opposite }) };
+    onCache: () => undefined as void, vote: (() => ({ verdict: "against", quote: opposite })) as (model: string) => unknown };
   const decisions = () => state.decisions === undefined ? { kind: "unreadable" as const } : { kind: "read" as const, decisions: state.decisions };
   const compliance = designDecisionCompliance({ decisions, cache, diagnostics: () => undefined,
     inventory: () => ({ seats: state.seats, multipleCompanies: true, login: { kind: "own" } }),

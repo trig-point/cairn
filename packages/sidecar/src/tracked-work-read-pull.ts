@@ -107,6 +107,11 @@ const HEAD_QUERY = `query ReadinessHead($owner: String!, $name: String!, $number
   repository(owner: $owner, name: $name) { nameWithOwner pullRequest(number: $number) { headRefOid baseRefName baseRefOid state } }
 }`;
 
+async function readDecisionText(pull: ReturnType<typeof record>) {
+  const titleBodyDigest = await pullTitleBodyDigest(pull?.title, pull?.body);
+  return titleBodyDigest === undefined ? {} : { titleBodyDigest, pullText: { title: pull!.title as string, body: (pull!.body as string | null) ?? "" } };
+}
+
 async function head(github: Pick<GitHub, "query">, owner: string, name: string, number: number, merge: boolean, decision: boolean): Promise<Fact<HeadReading>> {
   const query = (merge ? HEAD_QUERY.replace("nameWithOwner", mergeRepositoryFields).replace("baseRefOid state", "baseRefOid state mergeable isInMergeQueue") : HEAD_QUERY)
     .replace("baseRefOid", decision ? "baseRefOid title body" : "baseRefOid");
@@ -125,10 +130,8 @@ async function head(github: Pick<GitHub, "query">, owner: string, name: string, 
   }
   const identity = merge ? mergeRepository(repository, `${owner}/${name}`) : undefined;
   if (merge && typeof identity?.accountId !== "number") return notRead("GitHub repository identity could not be read");
-  const titleBodyDigest = decision ? await pullTitleBodyDigest(pull?.title, pull?.body) : undefined;
-  const pullText = titleBodyDigest && typeof pull?.title === "string" ? { title: pull.title, body: typeof pull.body === "string" ? pull.body : "" } : undefined;
-  return read({ owner, name, number, head: commit, base: branch, ...(baseTip && { baseTip }), ...(state && { state }),
-    ...(titleBodyDigest && { titleBodyDigest }), ...(pullText && { pullText }),
+  const decisionText = decision ? await readDecisionText(pull) : {};
+  return read({ owner, name, number, head: commit, base: branch, ...(baseTip && { baseTip }), ...(state && { state }), ...decisionText,
     ...(identity && { repository: identity, mergeable: String(pull?.mergeable), inQueue: pull?.isInMergeQueue === true }) }, reply.readAt.toISOString());
 }
 
@@ -494,12 +497,12 @@ export function createReadPullNow(options: Options): ReadPullNow {
       const warm = background !== undefined && judge(verified, lifts).answer.answer === "may-merge" && verified.value.state === "OPEN";
       const cached = merge === undefined ? await readDecision(subject, verified.value, "cached", signal, warm) : undefined;
       const evaluated = judge(verified, lifts, cached?.reasons);
-      const { reasons: _decisionReasons, decisionsHash, ...details } = cached ?? { reasons: [] };
+      const decisionsHash = cached?.decisionsHash;
       const reading = {
         kind: "reading", repository: present, ...verifiedFields(verified.value, last.value.state ?? address.state),
         commit: address.head, branch: address.base, headReadAt: first.readAt, verifiedAt: verified.readAt,
         required, checks: currentChecks, review: displayReview(currentReview), ticket: ticketFact,
-        mayMerge: { ...evaluated.answer, ...(decisionsHash !== undefined && { decisionsHash }), ...details }, rawReasons: evaluated.rawReasons,
+        mayMerge: { ...evaluated.answer, ...(decisionsHash !== undefined && { decisionsHash }) }, rawReasons: evaluated.rawReasons,
       } as const;
       if (merge !== undefined) return finishMerge(merge, reading, verified, first, required, ownApp, subject, verify, currentReview.kind === "read", judge);
       options.onReading?.(repository, address.number, reading);
