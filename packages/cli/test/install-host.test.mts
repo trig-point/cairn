@@ -7,7 +7,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { cp, link, mkdir, readFile, realpath, rename, rm, writeFile, chmod, stat, symlink, unlink } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import test from "node:test";
 import { WebSocketServer } from "ws";
 import { LOCAL_SIGN_IN_FILE_NAME, PERSON_CHECK_FILE_NAME, PERSON_CHECK_LATCH_FILE_NAME, PERSON_CHECK_RECOVERY_FILE_NAME, PROTOCOL_VERSION_MAX, PROTOCOL_VERSION_MIN, SPAWN_ACTION_CAPABILITIES } from "@cairn/contract";
@@ -1402,7 +1402,7 @@ void test("host argument parsing carries every explicit option and leaves stored
   assert.deepEqual(parseInstallArguments(["install", "--role", "host"], "host-node"), { ...rerun, nodeIdDefaulted: true });
 });
 
-void test("CAI-3088: an install registers and replaces services only while it holds the shared install lock", async () => {
+async function checkInstallLock() {
   await sandbox(async (fixture) => {
     const host = fixture.context.host;
     assert.ok(host?.manager !== undefined);
@@ -1424,7 +1424,7 @@ void test("CAI-3088: an install registers and replaces services only while it ho
     assert.ok(states.length > 0, "the install changed no service");
     assert.deepEqual([...new Set(states)], ["busy"]);
   });
-});
+}
 
 void test("a macOS host whose only agent is agy installs, and its record stays readable", launchdOnly, async () => sandbox(async fixture => {
   const tools = join(fixture.root, "agy tools");
@@ -1599,44 +1599,31 @@ const localHost = { ...rerun, local: true } as const;
 const webHost = async (fixture: Fixture) => ({ ...request, ...await tunnel(fixture), reviewResearchHost: request.nodeId, accessTeamDomain: `team.${DOMAIN}`,
   accessAudienceTag: "a".repeat(64), accessOperatorEmail: `operator@${DOMAIN}` });
 
-void test("a failed or interrupted local cutover rolls back config and the new tunnel", async () => sandbox(async fixture => {
-  const writer = () => process.platform === "win32" ? createWindowsConfigWriteOperations() : { ...nodeConfigWriteOperations,
-    removeFile: (path: string) => [fixture.paths.tunnelConfigPath, hostCutoverPath(fixture.paths)].includes(path)
-      ? Promise.reject(new Error("Path was written by a different process")) : nodeConfigWriteOperations.removeFile(path),
-  };
-  const context = { ...fixture.context, host: { ...fixture.context.host, deferLauncher: true },
-    writeOperations: writer() };
+const checkCutoverRollback = () => sandbox(async fixture => {
+  const writer = () => process.platform === "win32" ? createWindowsConfigWriteOperations() : nodeConfigWriteOperations;
+  const context = { ...fixture.context, host: { ...fixture.context.host, deferLauncher: true }, writeOperations: writer(),
+    progress: { isTerminal: false, write: (line: string) => fixture.output.push(line) } };
   await installed({ ...fixture, context }, localHost);
-  const web = await webHost(fixture);
   const { configPath, recordPath, tunnelConfigPath } = fixture.paths;
-  const before = await readFile(configPath);
-  const signInPath = join(fixture.paths.cairnState, LOCAL_SIGN_IN_FILE_NAME);
-  const recoveryPath = join(fixture.paths.cairnState, PERSON_CHECK_RECOVERY_FILE_NAME);
-  for (const path of [signInPath, recoveryPath]) await writeFile(path, "local state", { mode: 0o600 });
-  const staged = await runHostInstall(web, context, "configuration");
-  assert.equal(staged.status, "written", staged.status === "refused" ? staged.reason : "");
-  assert.equal(hostInstallMode(await rawConfig(fixture)), "web-address");
-  for (const path of [hostCutoverPath(fixture.paths), tunnelConfigPath]) assert.ok((await stat(path)).isFile());
-  if (process.platform !== "win32") await link(hostCutoverPath(fixture.paths), `${hostCutoverPath(fixture.paths)}.${process.pid}.${randomUUID()}.tmp`);
+  const web = await webHost(fixture), before = await readFile(configPath);
+  const checkpoint = hostCutoverPath(fixture.paths), tunnelName = fixture.service("tunnel");
+  const signIns = [LOCAL_SIGN_IN_FILE_NAME, PERSON_CHECK_RECOVERY_FILE_NAME].map(name => join(fixture.paths.cairnState, name));
+  for (const path of signIns) await writer().writeNewFile(path, "local state");
+  assert.equal((await runHostInstall(web, context, "configuration")).status, "refused");
+  assert.deepEqual(await readFile(configPath), before);
+  await assert.rejects(stat(checkpoint), { code: "ENOENT" });
   const assertRolledBack = async () => {
     assert.deepEqual(await readFile(configPath), before);
-    await assert.rejects(stat(tunnelConfigPath), { code: "ENOENT" });
-    await assert.rejects(stat(hostCutoverPath(fixture.paths)), { code: "ENOENT" });
-    assert.equal(fixture.launchctl.loaded.has(fixture.service("tunnel")), false);
+    for (const path of [tunnelConfigPath, checkpoint]) await assert.rejects(stat(path), { code: "ENOENT" });
     const record = JSON.parse(await readFile(recordPath, "utf8")) as InstallRecord;
-    assert.equal(record.services[fixture.service("tunnel")], undefined);
-    assert.equal(record.tunnelDigest, null);
-    assert.equal(await readFile(signInPath, "utf8"), "local state");
+    assert.deepEqual([fixture.launchctl.loaded.has(tunnelName), record.services[tunnelName], record.tunnelDigest], [false, undefined, null]);
+    for (const path of signIns) assert.equal(await readFile(path, "utf8"), "local state");
   };
-  await installed({ ...fixture, context: { ...context, writeOperations: writer() } }, localHost);
-  await assertRolledBack();
-  const running = new Map<string, string>();
   const starts: string[] = [];
-  fixture.launchctl.control.afterBootstrap = async name => { const mode = hostInstallMode(await rawConfig(fixture)); running.set(name, mode); starts.push(`${name}:${mode}`); };
+  fixture.launchctl.control.afterBootstrap = async name => { starts.push(`${name}:${hostInstallMode(await rawConfig(fixture))}`); };
   let recorded = Buffer.alloc(0), published = Buffer.alloc(0);
-  const failed = await runInstall(web, { ...context, host: { ...context.host, readiness: async ({ config }) => {
-    if (hostInstallMode(config) === "local") return { ready: true };
-    assert.ok(fixture.launchctl.loaded.has(fixture.service("tunnel")));
+  const failed = await runInstall(web, { ...context, host: { ...context.host, readiness: async () => {
+    assert.ok(fixture.launchctl.loaded.has(tunnelName));
     published = await readFile(configPath);
     recorded = await readFile(recordPath);
     await writeFile(configPath, Buffer.concat([published, Buffer.from("\n")]));
@@ -1647,64 +1634,80 @@ void test("a failed or interrupted local cutover rolls back config and the new t
   assert.deepEqual(await readFile(recordPath), recorded);
   assert.ok(fixture.launchctl.loaded.has(fixture.service("tunnel")));
   await writeFile(configPath, published);
-  assert.equal((await runInstall(web, { ...context, host: { ...context.host, readiness: ({ config }) =>
-    Promise.resolve(hostInstallMode(config) === "local" ? { ready: true } : { ready: false, reason: "Web readiness refused" }) } })).status, "refused");
+  const bytes = () => Promise.all([configPath, recordPath, checkpoint, tunnelConfigPath].map(path => readFile(path)));
+  const pending = await bytes(), recovering = { ...context, writeOperations: writer() };
+  const checkPending = async (input = web) => {
+    assert.equal((await runInstall(input, recovering)).status, "refused");
+    assert.deepEqual([await bytes(), fixture.launchctl.loaded.has(tunnelName)], [pending, true]);
+  };
+  await checkPending({ ...web, expectHostStateFile: join(fixture.root, "missing.json") });
+  if (fixture.scheduler === undefined) {
+    await chmod(dirname(configPath), 0o755);
+    try { await checkPending(); } finally { await chmod(dirname(configPath), 0o700); }
+    await link(checkpoint, `${checkpoint}.${process.pid}.${randomUUID()}.tmp`);
+  } else fixture.scheduler.disabled.add(tunnelName);
+  await installed({ ...fixture, context: recovering }, localHost);
+  assert.ok(fixture.output.some(line => line.includes("restoring local host services")));
   await assertRolledBack();
-  assert.deepEqual(["sidecar", "connector"].map(name => running.get(fixture.service(name))), ["local", "local"]);
+  for (const service of ["sidecar", "connector"].map(fixture.service)) assert.equal(starts.findLast(entry => entry.startsWith(service + ":")), service + ":local");
   fixture.launchctl.bootstrapOnceFailures.add(fixture.service("connector"));
   starts.length = 0;
   assert.equal((await runInstall(web, context)).status, "refused");
   assert.equal(starts.find(entry => entry.startsWith(fixture.service("connector") + ":")), fixture.service("connector") + ":local");
   await installed({ ...fixture, context }, web);
-  for (const path of [signInPath, recoveryPath]) await assert.rejects(stat(path), { code: "ENOENT" });
-}));
+  for (const path of signIns) await assert.rejects(stat(path), { code: "ENOENT" });
+});
+void withSharedPowerShell(() => Promise.all([
+  test("CAI-3088: an install registers and replaces services only while it holds the shared install lock", checkInstallLock),
+  test("a failed or interrupted local cutover rolls back config and the new tunnel", checkCutoverRollback),
+]));
 
-void test("verified cutover replaces only the plane and retries local sign-in retirement", launchdOnly, async () => sandbox(async fixture => {
-  await installed(fixture, localHost);
-  const notify = join(fixture.context.repositoryRoot, "packages", "notify");
-  await mkdir(join(notify, "dist"), { recursive: true });
-  await writeFile(join(notify, "package.json"), '{"name":"@cairn/notify","bin":{"cairn-notify":"dist/bin.js"}}');
-  await writeFile(join(notify, "dist", "bin.js"), "");
-  const raw = await rawConfig(fixture);
-  raw.notifications = { hostNodeId: request.nodeId, bindHost: [192, 168, 1, 2].join("."), port: 8791, stateDirectory: join(fixture.root, "notify"),
-    ntfy: { serverUrl: `https://ntfy.${DOMAIN}`, topic: "fixture", token: randomUUID() }, sources: { email: randomUUID() } };
-  await writeFile(fixture.paths.configPath, JSON.stringify(raw));
-  await installed(fixture, localHost);
-  const web = await webHost(fixture);
-  const context = { ...fixture.context, servicePrefix: fixture.service("") };
-  const check = async (retireSignIns = false) => checkSetupHost(web, context, new AbortController().signal, retireSignIns);
-  assert.deepEqual(await checkSetupHost(web, { ...context, host: { ...context.host, resolveCli: command =>
-    command === "cloudflared" ? assert.fail("looked up cloudflared before recognizing the mode change") : fixtureCliResolver(command),
-  } }, new AbortController().signal), { state: "absent" });
-  const statePath = (name: string) => join(fixture.paths.cairnState, name);
-  const retired = [LOCAL_SIGN_IN_FILE_NAME, PERSON_CHECK_RECOVERY_FILE_NAME];
-  const kept = [PERSON_CHECK_FILE_NAME, PERSON_CHECK_LATCH_FILE_NAME];
-  for (const name of [...retired, ...kept]) await writeFile(statePath(name), "local state", { mode: 0o600 });
-  const credential = await readFile(fixture.paths.credentialPath);
-  const { manager } = fixture.launchctl;
-  const operations: string[] = [];
-  await unlink(statePath(LOCAL_SIGN_IN_FILE_NAME));
-  await mkdir(statePath(LOCAL_SIGN_IN_FILE_NAME));
-  const installedContext = { ...context, host: { ...context.host, manager: { ...manager,
-    register: (...args: Parameters<ServiceManager["register"]>) => { operations.push(`register ${serviceName(args[0].target)}`); return manager.register(...args); },
-    replace: (...args: Parameters<ServiceManager["replace"]>) => { operations.push(`replace ${serviceName(args[0].target)}`); return manager.replace(...args); },
-    start: (...args: Parameters<ServiceManager["start"]>) => { operations.push(`start ${serviceName(args[0])}`); return manager.start(...args); },
-    remove: (...args: Parameters<ServiceManager["remove"]>) => { operations.push(`remove ${serviceName(args[0])}`); return manager.remove(...args); },
-  } } };
-  await installed({ ...fixture, context: installedContext }, web);
-  assert.deepEqual(operations.sort(), [`register ${fixture.service("tunnel")}`, `replace ${fixture.service("connector")}`, `replace ${fixture.service("sidecar")}`]);
-  const record = JSON.parse(await readFile(fixture.paths.recordPath, "utf8")) as InstallRecord;
-  assert.ok(record.services[fixture.service("notify")]?.appliedDigest);
-  await assert.rejects(stat(hostCutoverPath(fixture.paths)), { code: "ENOENT" });
-  assert.ok(fixture.warnings.some(line => line.startsWith(`Could not remove ${LOCAL_SIGN_IN_FILE_NAME}`)));
-  await rm(statePath(LOCAL_SIGN_IN_FILE_NAME), { recursive: true });
-  await writeFile(statePath(LOCAL_SIGN_IN_FILE_NAME), "local state");
-  await assert.rejects(stat(statePath(PERSON_CHECK_RECOVERY_FILE_NAME)), { code: "ENOENT" });
-  assert.deepEqual(await check(true), { state: "done-and-ours" });
-  for (const name of retired) await assert.rejects(stat(statePath(name)), { code: "ENOENT" });
-  for (const name of kept) assert.equal(await readFile(statePath(name), "utf8"), "local state");
-  assert.deepEqual(await readFile(fixture.paths.credentialPath), credential);
-}));
+void test("verified cutover replaces only the plane and retries local sign-in retirement", launchdOnly, async () => {
+  for (const failNotify of [false, true]) await sandbox(async fixture => {
+    await installed(fixture, localHost);
+    const notify = join(fixture.context.repositoryRoot, "packages", "notify"), bin = join(notify, "dist", "bin.js");
+    await mkdir(dirname(bin), { recursive: true });
+    await writeFile(join(notify, "package.json"), '{"name":"@cairn/notify","bin":{"cairn-notify":"dist/bin.js"}}');
+    await writeFile(bin, "");
+    const raw = await rawConfig(fixture);
+    raw.notifications = { hostNodeId: request.nodeId, bindHost: [192, 168, 1, 2].join("."), port: 8791, stateDirectory: join(fixture.root, "notify"),
+      ntfy: { serverUrl: `https://ntfy.${DOMAIN}`, topic: "fixture", token: randomUUID() }, sources: { email: randomUUID() } };
+    await writeFile(fixture.paths.configPath, JSON.stringify(raw));
+    await installed(fixture, localHost);
+    const web = await webHost(fixture), context = { ...fixture.context, servicePrefix: fixture.service("") };
+    const check = (input = context, retire = false) => checkSetupHost(web, input, new AbortController().signal, retire);
+    assert.deepEqual(await check({ ...context, host: { ...context.host, resolveCli: command =>
+      command === "cloudflared" ? assert.fail("looked up cloudflared before recognizing the mode change") : fixtureCliResolver(command),
+    } }), { state: "absent" });
+    const statePath = (name: string) => join(fixture.paths.cairnState, name);
+    const blocked = statePath(LOCAL_SIGN_IN_FILE_NAME), kept = [PERSON_CHECK_FILE_NAME, PERSON_CHECK_LATCH_FILE_NAME];
+    for (const name of [PERSON_CHECK_RECOVERY_FILE_NAME, ...kept]) await writeFile(statePath(name), "local state", { mode: 0o600 });
+    await symlink(statePath(PERSON_CHECK_FILE_NAME), blocked);
+    const credential = await readFile(fixture.paths.credentialPath);
+    if (failNotify) {
+      await writeFile(bin, "new notify");
+      fixture.launchctl.bootstrapOnceFailures.add(fixture.service("notify"));
+    }
+    fixture.launchctl.calls.length = 0;
+    await installed(fixture, web);
+    const jobs = (verb: string) => fixture.launchctl.calls.filter(call => call[1] === verb).map(call => basename(call.at(-1)!, ".plist")).sort();
+    if (!failNotify) assert.deepEqual([jobs("bootstrap"), jobs("bootout")],
+      [["connector", "sidecar", "tunnel"].map(fixture.service), ["connector", "sidecar"].map(fixture.service)]);
+    const record = JSON.parse(await readFile(fixture.paths.recordPath, "utf8")) as InstallRecord;
+    assert.ok(record.services[fixture.service("notify")]?.appliedDigest);
+    assert.equal(record.notificationRetry?.operation, failNotify ? "application" : undefined);
+    assert.equal(hostInstallMode(await rawConfig(fixture)), "web-address");
+    for (const path of [hostCutoverPath(fixture.paths), statePath(PERSON_CHECK_RECOVERY_FILE_NAME)]) await assert.rejects(stat(path), { code: "ENOENT" });
+    assert.ok(fixture.warnings.some(line => line.startsWith(`Could not remove ${LOCAL_SIGN_IN_FILE_NAME}`)));
+    assert.equal(await readFile(blocked, "utf8"), "local state");
+    await unlink(blocked);
+    await writeFile(blocked, "local state", { mode: 0o600 });
+    assert.deepEqual(await check(context, true), { state: "done-and-ours" });
+    await assert.rejects(stat(blocked), { code: "ENOENT" });
+    for (const name of kept) assert.equal(await readFile(statePath(name), "utf8"), "local state");
+    assert.deepEqual(await readFile(fixture.paths.credentialPath), credential);
+  });
+});
 
 void test("a web-address host install writes no hostMode and keeps its full service list", launchdOnly, async () => sandbox(async (fixture) => {
   const credentials = join(fixture.root, "tunnel-creds.json");

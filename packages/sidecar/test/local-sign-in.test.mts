@@ -599,10 +599,8 @@ void test("Access rejects credentials from the local browser and accepts the mac
   assert.equal((await local.check(signIn)).status, 200);
   await closeTestSidecar(local.handle);
   const upgraded = await local.start(0, {}, true);
-  const base = `http://127.0.0.1:${upgraded.address.port}`;
-  const call = (path: string, init?: RequestInit) => fetch(base + path, init);
-  const health = await (await call(SIDECAR_HEALTHZ_PATH)).json() as { accessVerification: string };
-  assert.equal(health.accessVerification, "on");
+  const call = (path: string, init?: RequestInit) => fetch(`http://127.0.0.1:${upgraded.address.port}${path}`, init);
+  assert.equal((await (await call(SIDECAR_HEALTHZ_PATH)).json() as { accessVerification: string }).accessVerification, "on");
   assert.equal((await call(LINEAR_TEAM_KEYS_PATH, { headers: { [LOCAL_SIGN_IN_HEADER]: signIn } })).status, 403);
   assert.match(await rawUpgrade(upgraded, { headers: [`Origin: ${ALLOWED_ORIGIN}`,
     `Sec-WebSocket-Protocol: ${SIDECAR_AUTH_SUBPROTOCOL}, ${LOCAL_SIGN_IN_SUBPROTOCOL_PREFIX}${signIn}`] }), /^HTTP\/1\.1 403/u);
@@ -611,9 +609,8 @@ void test("Access rejects credentials from the local browser and accepts the mac
   assert.equal((await post(LOCAL_SIGN_IN_PATH, { code })).status, 404);
   assert.equal((await post(PERSON_CHECK_PATH, {}, { authorization: `Bearer ${VALID_TOKEN}` })).status, 403);
   const machine = { nodeId: "host", secret: randomUUID() };
-  const uplink = await startUplink((close) => context.after(close), {
-    bindHost: upgraded.address.host, port: 0, verifier: new StaticMachineRegistry([machine]), helloTimeoutMs: TEST_HANG_CEILING_MILLISECONDS,
-  });
+  const uplink = await startUplink(close => context.after(close), { bindHost: upgraded.address.host, port: 0,
+    verifier: new StaticMachineRegistry([machine]), helloTimeoutMs: TEST_HANG_CEILING_MILLISECONDS });
   assert.equal(await dialOutcome(uplink.address().port, machineSubprotocols(machine.secret)), "opened");
 });
 

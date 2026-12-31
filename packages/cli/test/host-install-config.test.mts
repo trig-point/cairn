@@ -463,21 +463,17 @@ void test("a host mode changes only from local with complete web settings", asyn
     for (const missing of ["browserOrigin", "uplinkHostname", "accessTeamDomain", "accessAudienceTag", "accessOperatorEmail", "tunnelId", "tunnelCredentialsFile"] as const) {
       const partial = { ...request(), overwrite };
       delete partial[missing];
-      assert.deepEqual(await planRequest(partial, true), {
-        planned: undefined, problems: [`A local host upgrade requires complete web address settings; missing ${missing}.`],
-      });
+      assert.deepEqual(await planRequest(partial, true), { planned: undefined, problems: [`A local host upgrade requires complete web address settings; missing ${missing}.`] });
     }
   }
-  for (const extra of [{ cloudflared: "/test/cloudflared" }, { tunnelName: "custom" }]) {
-    assert.match((await planRequest({ ...plain, ...extra })).problems[0]!, /on a local host; uninstall first/u);
-  }
+  for (const extra of [{ cloudflared: "/test/cloudflared" }, { tunnelName: "custom" }]) assert.match((await planRequest({ ...plain, ...extra })).problems[0]!, /on a local host; uninstall first/u);
   const complete = { ...request() };
   delete complete.tunnelName;
   const upgrade = await planRequest(complete, true);
   assert.match((await planRequest({ ...complete, updateHold: true }, true)).problems[0]!, /cannot run with --update-hold/u);
-  for (const browserOrigin of [`http://localhost:${DEFAULT_INSTALL_SIDECAR_PORT}`, "https://[::1]"]) {
+  assert.match((await planRequest({ ...complete, modelGatewayKinds: ["claude"] }, true)).problems[0]!, /Set up model gateways after/u);
+  for (const browserOrigin of [`http://localhost:${DEFAULT_INSTALL_SIDECAR_PORT}`, "https://[::1]", "bad origin"])
     assert.match((await planRequest({ ...complete, browserOrigin }, true)).problems[0]!, /public HTTPS/u);
-  }
   assert.deepEqual(upgrade.problems, []);
   assert.equal(upgrade.planned!.config.tunnel.name, DEFAULT_INSTALL_TUNNEL_NAME);
   assert.equal(upgrade.planned!.config.sidecar.hostMode, undefined);

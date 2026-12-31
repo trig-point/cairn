@@ -258,20 +258,14 @@ async function installWithLock(request: HostInstallRequest, context: HostInstall
   const lock = await tryTakeRunLock(paths.lockPath, `cairn install --role host ${stage}`);
   if (lock.kind !== "held") return { status: "refused", reason: lock.kind === "busy" ? "install-running" : `cannot take install lock ${paths.lockPath}` };
   const attempt: HostInstallAttempt = { resumeIssues: [] };
-  const tunnelTarget = hostServiceTarget({ platform: context.platform, servicePrefix: context.servicePrefix }, "tunnel");
-  const rollbackCutover = () => rollbackHostCutover(paths, context.writeOperations, manager, tunnelTarget,
-    (config, text, record) => restartLocalPlane(config, text, record, paths, context, programs.herdr, manager))
+  const rollbackCutover = () => rollbackHostCutover(paths, context.writeOperations, manager,
+    hostServiceTarget({ platform: context.platform, servicePrefix: context.servicePrefix }, "tunnel"), (config, text, record) =>
+    installWait({ progress: context.progress, phases: context.phases, elapsed: true }, "restoring local host services", context.clock ?? admissionClock,
+      () => restartLocalPlane(config, text, record, paths, context, programs.herdr, manager)))
     .then(() => undefined, (error: unknown) => cutoverRollbackRefusal(paths, error));
   try {
     const moving = await unlessUnsafe(context, request.nodeId, () => installMoveRefusal(context.environment, lock.lock, paths.lockPath));
     if (moving !== undefined) return { status: "refused", reason: moving };
-    await sweepWindowsHostStages(paths, context);
-    const legacyRefusal = await legacyHostInstallRefusal(context);
-    if (legacyRefusal !== undefined) return legacyRefusal;
-    await requireNoMemberHandoff(context.environment);
-    await chmod(paths.lockPath, 0o600);
-    const rollbackRefusal = await recoverCutoverAtStart(paths, context.environment, context.platform, request.nodeId, rollbackCutover);
-    if (rollbackRefusal !== undefined) return rollbackRefusal;
     const verified = await verifyExpectedHostStateSnapshot(request.expectHostStateFile, {
       paths,
       context: { environment: context.environment, platform: context.platform, repositoryRoot: context.repositoryRoot, servicePrefix: context.servicePrefix, checkStagedRelease: context.checkStagedRelease },
@@ -280,6 +274,12 @@ async function installWithLock(request: HostInstallRequest, context: HostInstall
     });
     if (verified !== undefined && "refusal" in verified) return verified.refusal;
     const suppliedInspections = verified?.inspections;
+    const legacyRefusal = await legacyHostInstallRefusal(context);
+    if (legacyRefusal !== undefined) return legacyRefusal;
+    await requireNoMemberHandoff(context.environment);
+    await chmod(paths.lockPath, 0o600);
+    const rollbackRefusal = await recoverCutoverAtStart(paths, context, request, () => sweepWindowsHostStages(paths, context), rollbackCutover);
+    if (rollbackRefusal !== undefined) return rollbackRefusal;
     const lockedFront = await installWait({ progress: context.progress, phases: context.phases, signal: context.signal, print: line => context.print?.(line) },
       "checking admission records", context.clock ?? admissionClock, () => timedHostAdmission(context, paths, manager, "locked"), result => result.kind !== "refused");
     if (lockedFront.kind === "refused") return { status: "refused", reason: lockedFront.reason };
@@ -458,9 +458,9 @@ async function hostGatewayRefusal(environment: ConfigEnvironment, request: HostI
 }
 
 /** An unsafe state folder makes the record unreadable too; planning then reports its mode and the fix, and refuses. */
-async function hasUnsafeFolder(environment: ConfigEnvironment, platform: NodeJS.Platform, nodeId: string): Promise<boolean> {
+async function hasUnsafeFolder(environment: ConfigEnvironment, platform: NodeJS.Platform, nodeId: string, includeConfig = false): Promise<boolean> {
   const unsafeFolders: string[] = [];
-  if (platform !== "win32") await checkSecretDirectories(resolveHostInstallPaths(environment, nodeId), unsafeFolders);
+  if (platform !== "win32") await checkSecretDirectories(resolveHostInstallPaths(environment, nodeId), unsafeFolders, includeConfig);
   return unsafeFolders.length > 0;
 }
 
@@ -685,6 +685,7 @@ async function planHostApplication(request: HostInstallRequest, supplied: HostIn
   const materials = await installWait(context, "checking keys", context.clock ?? admissionClock, () => checkedHostMaterials(paths, request.nodeId, context, problems), () => problems.length === 0);
   const record = await readInstallRecord(paths.recordPath, problems, recordSnapshot);
   if (configPlan === undefined) return { refusal: refusedProblems(problems, stage) };
+  if (configPlan.localToWeb && stage === "configuration") return { refusal: { status: "refused" as const, reason: "Run host install to add a web address and start its services together." } };
   const linked = new LinkedInstall(problems.length === 0 ? definitionRoot(context).link : undefined, record,
     () => writeInstallRecord(paths.recordPath, record, context.writeOperations), { clock: context.clock, print: context.print, progress: context.progress, phases: context.phases, updateHold: request.updateHold === true });
   const linkRefusal = await linked.reconcile(true);
@@ -803,7 +804,7 @@ async function installUnderLock(request: HostInstallRequest, supplied: HostInsta
     if (readiness.status === "written") {
       watch.finished();
       await completeVerifiedUpgrade(backupPath, backup, paths, configPlan.localToWeb);
-      await retireLocalHostSignIns(config, paths, context.warn ?? context.print ?? console.warn);
+      await retireLocalHostSignIns(config, paths, context.warn ?? context.print ?? console.warn, context.writeOperations);
       await context.onHostReady?.();
       step = "retired corpus sync cleanup";
       await retireHostCorpusSync(record, paths, context, manager, config);
@@ -824,7 +825,7 @@ async function installUnderLock(request: HostInstallRequest, supplied: HostInsta
 }
 
 function cutoverRollbackRefusal(paths: HostPaths, error: unknown): InstallRefusal {
-  const detail = error instanceof HostCutoverError ? error.message : error instanceof Error ? error.name : "Unknown error";
+  const detail = error instanceof HostCutoverError ? error.message : hostInstallFailureCause(error).replace(/^[:;] /u, "");
   return { status: "refused", reason: `Host upgrade rollback could not finish. ${detail} Rerun install to recover from ${hostCutoverPath(paths)}.` };
 }
 
@@ -1093,10 +1094,11 @@ function hostRestoreGuard(config: CairnConfig, paths: HostPaths, context: HostIn
   return (plan: ServicePlan): Parameters<ServiceManager["replace"]>[3] => {
     const target = plan.spec.target;
     const component = serviceName(target).split(".").at(-1);
-    if (!configPlan.localToWeb && component !== "relay" && component !== "sidecar") return undefined;
+    const cutover = configPlan.localToWeb && isCutoverService(serviceName(target));
+    if (!cutover && component !== "relay" && component !== "sidecar") return undefined;
     return async (previous) => {
       try {
-        if (configPlan.localToWeb) await restoreCutoverConfig(paths.configPath, configPlan.priorConfigText!, text, context.writeOperations);
+        if (cutover) await restoreCutoverConfig(paths.configPath, configPlan.priorConfigText!, text, context.writeOperations);
         if (component !== "relay" && component !== "sidecar") return undefined;
         const version = await fleetStoreVersion(config, context.environment, context.platform);
         if (version === undefined) return ROLLBACK_INPUTS_UNVERIFIED;
@@ -1312,11 +1314,14 @@ async function saveVerifiedHostRecord(paths: HostPaths, plan: ConfigPlan, tunnel
   await writeInstallRecord(paths.recordPath, record, context.writeOperations);
 }
 
-async function recoverCutoverAtStart(paths: HostPaths, environment: ConfigEnvironment, platform: NodeJS.Platform, nodeId: string,
-  recover: () => Promise<InstallRefusal | undefined>): Promise<InstallRefusal | undefined> {
-  if (!await hostCutoverPending(paths)) return undefined;
-  if (await hasUnsafeFolder(environment, platform, nodeId)) return cutoverRollbackRefusal(paths, new HostCutoverError("Make the host configuration directory private."));
-  await sweepPosixHostStages(paths, `${paths.configPath}.pre-upgrade`, platform);
+async function recoverCutoverAtStart(paths: HostPaths, context: HostInstallContext, request: HostInstallRequest,
+  sweepWindowsStages: () => Promise<void>, recover: () => Promise<InstallRefusal | undefined>): Promise<InstallRefusal | undefined> {
+  const pending = await hostCutoverPending(paths);
+  if (pending && request.expectHostStateFile !== undefined) return { status: "refused", reason: "Finish the pending web address upgrade before using --expect-host-state." };
+  await sweepWindowsStages();
+  if (!pending) return undefined;
+  if (await hasUnsafeFolder(context.environment, context.platform, request.nodeId, true)) return cutoverRollbackRefusal(paths, new HostCutoverError("Make the host configuration directory private."));
+  await sweepPosixHostStages(paths, `${paths.configPath}.pre-upgrade`, context.platform);
   return recover();
 }
 

@@ -290,7 +290,9 @@ export function plannedHostMode(request: HostInstallRequest, existingMode: HostI
 function checkUpgradeSettings(request: HostInstallRequest, services: boolean, problems: string[]): boolean {
   const browser = URL.parse(request.browserOrigin ?? "");
   if (request.updateHold === true) problems.push("A local host upgrade cannot run with --update-hold.");
-  if (browser !== null && (browser.protocol !== "https:" || /(?:^|\.)localhost\.?$|^(?:127\.(?:\d+\.){2}\d+$|\[)/iu.test(browser.hostname))) problems.push("A local host upgrade requires a public HTTPS browser origin.");
+  if (request.browserOrigin !== undefined && (browser === null || browser.protocol !== "https:" || /(?:^|\.)localhost\.?$|^(?:127\.(?:\d+\.){2}\d+$|\[)/iu.test(browser.hostname))) problems.push("A local host upgrade requires a public HTTPS browser origin.");
+  const gatewayInputs = [request.modelGatewayMachine, request.modelGatewayKinds, request.gatewayClientPorts, request.relayHostname, request.relayPort];
+  if (request.modelGateway || request.dropGatewayKinds || request.removeGemini || gatewayInputs.some(value => value !== undefined)) problems.push("Set up model gateways after adding the web address.");
   const required = { ...webIdentity(request), ...(services ? { tunnelId: request.tunnelId, tunnelCredentialsFile: request.tunnelCredentialsFile } : {}) };
   const missing = Object.keys(required).filter(key => required[key as keyof typeof required] === undefined);
   if (missing.length > 0) problems.push(`A local host upgrade requires complete web address settings; missing ${missing.join(", ")}.`);
@@ -648,11 +650,12 @@ function applyWebhookHostname(config: CairnConfigInput, request: HostInstallRequ
   config.sidecar.webhooks ??= { port: DEFAULT_INSTALL_WEBHOOK_PORT };
 }
 
-export async function checkSecretDirectories(paths: HostPaths, problems: string[]): Promise<void> {
-  for (const path of [paths.cairnState, dirname(paths.credentialPath), dirname(paths.keyPath)]) {
+export async function checkSecretDirectories(paths: HostPaths, problems: string[], includeConfig = false): Promise<void> {
+  for (const path of [paths.cairnState, dirname(paths.credentialPath), dirname(paths.keyPath), ...(includeConfig ? [dirname(paths.configPath)] : [])]) {
     try {
       const stats = await lstat(path);
       if (!stats.isDirectory()) problems.push(`${path}: secret path must be a real directory`);
+      else if (includeConfig && stats.uid !== process.getuid?.()) problems.push(`${path}: secret directory has a different owner`);
       else if ((stats.mode & 0o077) !== 0) {
         const mode = (stats.mode & 0o7777).toString(8).padStart(4, "0");
         const quotedPath = `'${path.replaceAll("'", "'\\''")}'`;

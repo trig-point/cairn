@@ -12,6 +12,7 @@ import { readProtectedText } from "./admission-files.ts";
 import { admissionClock, preflightAdmission, type AdmissionClock } from "./admission-probe.ts";
 import { readOptionalText, plannedHostMode, planHostConfig, validateHostFlags, verifyLegacyHostPlan, type HostPaths } from "./host-install-config.ts";
 import { hostCutoverPending, retireLocalHostSignIns } from "./host-install-cutover.ts";
+import { hostWriteOperations } from "./install-host.ts";
 import { tryTakeRunLock } from "./backup/run-lock.ts";
 import { readInstallRecord, planService, digest } from "./host-install-record.ts";
 import { antigravityRecordMatches } from "./install-antigravity.ts";
@@ -137,13 +138,12 @@ async function checkInstalledHost(request: HostInstallRequest, context: HostInst
   await verifyLegacyHostPlan({ ...context, ...context.host }, plan);
     const record = await readInstallRecord(paths.recordPath, problems);
     if (problems.length > 0 || record.member !== undefined) return conflict("Host install record is invalid.");
-    const installedMode = hostInstallMode(parsed.data);
-    if (installedMode !== hostInstallMode(plan.config) || await hostCutoverPending(paths)) return { state: "absent" };
+    if (hostInstallMode(parsed.data) !== hostInstallMode(plan.config) || await hostCutoverPending(paths)) return { state: "absent" };
     const resolver = context.host?.resolveCli ?? (context.platform === "win32" ? createWindowsAgentCliResolver() : resolveAgentCliInLoginShell);
     const recorded = await checkedHerdr(request, context, manager);
     if (recorded?.state === "broken") return conflict(recorded.reason);
     const herdrLookup = recorded === undefined ? await resolver("herdr") : { found: false as const };
-    const requiresCloudflared = expectedHostCompletion(plannedHostMode(request, installedMode)).requiresCloudflared;
+    const requiresCloudflared = expectedHostCompletion(plannedHostMode(request, hostInstallMode(parsed.data))).requiresCloudflared;
     const tunnelLookup = requiresCloudflared && request.cloudflared === undefined ? await resolver("cloudflared") : { found: false as const };
     const herdr = checkedHerdrProgram(request, context, recorded, herdrLookup);
     const cloudflared = checkedCloudflaredProgram(request, context, tunnelLookup, requiresCloudflared);
@@ -163,25 +163,18 @@ async function checkInstalledHost(request: HostInstallRequest, context: HostInst
       || plan.priorPublisherText === undefined || !isDeepStrictEqual(JSON.parse(plan.priorPublisherText), JSON.parse(plan.publisherText))) return { state: "absent" };
     const gateway = await checkGatewayContainers(request, context, paths.cairnState, record, signal);
     const result = gateway ?? await checkReadiness(request, context, paths, parsed.data, record, manager, services, signal);
-    if (retireSignIns && result.state === "done-and-ours" && installedMode === "web-address" && parsed.data.sidecar.access?.operatorEmail !== undefined) {
-      await retrySignInRetirement(paths, configText, parsed.data, context.warn ?? context.print ?? console.warn);
-    }
+    if (retireSignIns && result.state === "done-and-ours" && parsed.data.sidecar.access?.operatorEmail !== undefined)
+      await retrySignInRetirement(paths, configText, parsed.data, context.warn ?? context.print ?? console.warn, hostWriteOperations({ platform: context.platform }));
     return result;
 }
 
-async function retrySignInRetirement(paths: HostPaths, configText: string, config: CairnConfig,
-  warn: (line: string) => void): Promise<void> {
+async function retrySignInRetirement(paths: HostPaths, configText: string, config: CairnConfig, warn: (line: string) => void, operations: HostInstallContext["writeOperations"]): Promise<void> {
+  const lock = await tryTakeRunLock(paths.lockPath, "retire local sign-ins");
+  if (lock.kind !== "held") return;
   try {
-    const lock = await tryTakeRunLock(paths.lockPath, "retire local sign-ins");
-    if (lock.kind !== "held") return;
-    try {
-      if (!await hostCutoverPending(paths) && await readOptionalText(paths.configPath) === configText) {
-        await retireLocalHostSignIns(config, paths, warn);
-      }
-    } finally { lock.lock.release(); }
-  } catch (error) {
-    warn(`Could not retire local sign-ins (${error instanceof Error ? error.name : "unknown error"}).`);
-  }
+    if (!await hostCutoverPending(paths) && await readOptionalText(paths.configPath) === configText) await retireLocalHostSignIns(config, paths, warn, operations);
+  } catch (error) { warn(`Could not retire local sign-ins (${error instanceof Error ? error.name : "unknown error"}).`); }
+  finally { lock.lock.release(); }
 }
 
 async function checkReadiness(request: HostInstallRequest, context: HostInstallContext, paths: HostPaths, config: CairnConfig, record: InstallRecord, manager: ServiceManager,
