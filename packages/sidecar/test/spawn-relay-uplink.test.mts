@@ -103,14 +103,11 @@ void test("start-only rejects nonlocal requests without closing the control leg"
         rig.socket.on("message", collect);
         for (const [payload] of calls) rig.socket.send(JSON.stringify({ ...payload, requestId: "held" }));
         const barrier = Promise.withResolvers<void>();
-        const acknowledge = (bytes: WebSocket.RawData) => {
-          if (parseSidecarFrame(decodeSocketText(bytes)).type === "connector.heartbeat.ack") barrier.resolve();
-        };
+        const acknowledge = (bytes: WebSocket.RawData) => { if (parseSidecarFrame(decodeSocketText(bytes)).type === "connector.heartbeat.ack") barrier.resolve(); };
         rig.socket.on("message", acknowledge);
         rig.socket.send(JSON.stringify({ type: "connector.heartbeat", nonce: "held", sentAtMilliseconds: 0 }));
         await barrier.promise;
-        rig.socket.off("message", acknowledge);
-        rig.socket.off("message", collect);
+        rig.socket.off("message", acknowledge).off("message", collect);
         assert.partialDeepStrictEqual(replies.slice(0, -1), calls.map(([, result]) => ({ result })));
         const profile = await rig.request("profile", { type: "connector.agent-profile.request", request: { operation: "desired" } });
         assert.partialDeepStrictEqual(profile, { type: "connector.agent-profile.reply", result: { outcome: "refused", reason: "unavailable" } });

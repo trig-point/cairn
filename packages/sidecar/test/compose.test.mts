@@ -625,19 +625,20 @@ void test("the held sidecar serves only direct update probes until open", { time
   insertUpdate(asks, { nodeId: "member", runId: "run", terminalId: "pane", wantedBuild: "b".repeat(40), state: "exited", close: "done" });
   const outputs = openAskOutputs(`${statePath}.operator-ask-output`, asks);
   saveOutput(outputs, "settled", "run", "output");
+  saveOutput(outputs, "locked", "run", "output");
+  outputs.exec("CREATE TRIGGER block_output BEFORE DELETE ON outputs WHEN old.ask_id = 'locked' BEGIN SELECT RAISE(ABORT, 'output locked'); END");
   asks.close();
   const pinned = new DatabaseSync(`${statePath}.pinned-sizes.sqlite`);
   pinned.exec("CREATE TABLE pinned_sizes (node_id TEXT, cairn_agent_id TEXT, seen_ms INTEGER); INSERT INTO pinned_sizes VALUES ('member', 'agent', 0)");
   const actions = context.mock.method(GitHubActionsActivity.prototype, "refresh", () => Promise.resolve());
   const updateHold: HostUpdateHold = { kind: "hold" as const, digest: "a".repeat(64), journalPath: join(root, "journal.json"),
     pointerPath: join(root, "pointer.json"), decisionPath, reread: () => Promise.resolve(updateHold) };
+  const diagnostics: unknown[] = [];
   const sidecar = await composeSidecar({ ...base, sidecar: { ...base.sidecar,
     fleet: { statePath, machines: [], uplink: { bindHost: "127.0.0.1", port: 0 } },
     githubActions: { repository: "example/project", token: new SecretValue("fixture"), runnerToNode: {} },
   } }, {
-    revocationStore,
-    releaseBuild: "b".repeat(40),
-    updateHold,
+    revocationStore, onDiagnostic: error => diagnostics.push(error), releaseBuild: "b".repeat(40), updateHold,
   });
   try {
     const url = `http://127.0.0.1:${sidecar.address.port}`;
@@ -663,12 +664,12 @@ void test("the held sidecar serves only direct update probes until open", { time
     await writeFile(decisionPath, JSON.stringify({ word: "open" }));
     await sidecar.opened;
     assert.equal(readOutput(outputs, "settled"), undefined);
+    assert.ok(diagnostics.some(error => String(error).includes("output locked")));
     assert.equal(actions.mock.callCount(), 1);
     assert.ok(!("updateHold" in await (await fetch(`${url}/healthz`)).json()));
   } finally {
     await sidecar.close();
-    pinned.close();
-    outputs.close();
+    pinned.close(); outputs.close();
     await rm(root, { recursive: true, force: true });
   }
 });

@@ -775,8 +775,7 @@ class StartupAdmissionGate implements MachineCredentialVerifier {
       return { kind: "unavailable" };
     }
     const admission = this.registry.resolve(secret);
-    return this.heldNode === undefined || (admission.kind === "admitted" && admission.nodeId === this.heldNode)
-      ? admission : { kind: "unavailable" };
+    return this.heldNode === undefined || (admission.kind === "admitted" && admission.nodeId === this.heldNode) ? admission : { kind: "unavailable" };
   }
 
   public resolveHash(secretHash: string): MachineAdmission {
@@ -1267,11 +1266,8 @@ async function composeStartedSidecar(
   const whileHeld = (read: (held: HostUpdateHold) => void | Promise<void>) => hold === undefined ? undefined : read(hold);
   void whileHeld(held => { if ("unreadableReason" in held) diagnostics(held.unreadableReason); });
   const updateHeld = () => hold !== undefined;
-  const holdStopping = new AbortController();
-  const deferred: Array<() => void | Promise<void>> = [];
-  const afterOpen = (start: () => void | Promise<void>) => {
-    return updateHeld() ? void deferred.push(start) : start();
-  };
+  const holdStopping = new AbortController(), deferred: Array<() => void | Promise<void>> = [];
+  const afterOpen = (start: () => void | Promise<void>) => updateHeld() ? void deferred.push(start) : start();
   const defer = (start: () => void) => { void afterOpen(start); };
   const startAfterOpen = <Result>(start: () => Result) => {
     let result: Result | undefined;
@@ -1450,9 +1446,7 @@ async function composeStartedSidecar(
   const provenBuilds = composeProvenBuilds(options, statePath, restateHost, diagnostics);
   // Built before the uplink so no hello goes unheard; its dispatch reads the authority only once a leg is ready.
   let publishGatewayStatus: Awaited<ReturnType<typeof composeGatewayCleanupStatus>>["onPass"];
-  await afterOpen(async () => {
-    publishGatewayStatus = (await composeGatewayCleanupStatus(statePath, config.modelRelay?.gatewayNodeId, sidecarIncarnation, fleetStateReadable, diagnostics)).onPass;
-  });
+  await afterOpen(async () => { publishGatewayStatus = (await composeGatewayCleanupStatus(statePath, config.modelRelay?.gatewayNodeId, sidecarIncarnation, fleetStateReadable, diagnostics)).onPass; });
   const gatewayKeys = composeGatewayKeys({
     pause: gatewayPause,
     onPass: async pass => { await publishGatewayStatus?.(pass); },
@@ -2359,7 +2353,7 @@ async function composeStartedSidecar(
       repositoryNames: () => storedRepositoryNames(trackedStore.current?.()) },
     terminalOperator.checkFolder,
     { ready: () => sentImages?.waitUntilReady() ?? Promise.resolve(), afterOpen: defer });
-  void whileHeld(() => { asks.openOutputs(); });
+  void whileHeld(() => { try { asks.openOutputs(); } catch (error) { diagnostics(error); } });
   const faultReports = { asks, admission: currentReviewAdmission, nameOf: (nodeId: string) => machineNameFor(nodeId) ?? nodeId, onError: diagnostics };
   void afterOpen(() => { roleFaultAlerts.current = startRoleFaultAlerts({ nodeId: hostNodeId, number: options.hostNumber, since: options.hostSince }, faultReports); });
   gatewayRefusalAlerts.current = new GatewayRefusalAlerts({ ...faultReports, closedBy: judgeByHostRecord(statePath, options.stateEnvironment ?? process.env, () => machineReports.written()), announced: () => {
@@ -2820,7 +2814,7 @@ async function composeStartedSidecar(
       resolveIdentity: (presentedResumeToken) => controller.resolveIdentity(presentedResumeToken),
       ...(options.accessKeySet === undefined ? {} : { accessKeySet: options.accessKeySet }),
       build: options.releaseBuild,
-      readUpdateHold: () => hold === undefined ? undefined : "unreadableReason" in hold ? hold : {},
+      afterOpen: defer, readUpdateHold: () => hold === undefined ? undefined : "unreadableReason" in hold ? hold : {},
       readReady: () => laneRoute.serve !== undefined && !shuttingDown,
     });
   } catch (error: unknown) {
@@ -2866,11 +2860,9 @@ async function composeStartedSidecar(
   const recoverLaunches = composeLaunchRecovery(reservations, consumer, machineRegistry, launchGeneration, checkStartPane, () => acceptingUsage);
   const recoverLaneReservations = () => { void recoverReservations().then(recoverLaunches).catch(diagnostics); };
   // The port is this process's now, so no other host is still running a press it is about to end.
-  void afterOpen(() => {
-    compactPresses.settleAfterRestart();
+  void afterOpen(() => { compactPresses.settleAfterRestart();
     reservations?.refreshRecoveryOnInventory(recoverLaneReservations);
-    recoverLaneReservations();
-  });
+    recoverLaneReservations(); });
   const loadTimer = startAfterOpen(() => setInterval(() => {
     recoverLaneReservations();
     updates.checkMove();
@@ -2918,13 +2910,8 @@ async function composeStartedSidecar(
   });
   const stopResetNews = startAfterOpen(() => startResetNews(resetNews, options.resetNewsIO?.schedule));
   const opened = hold === undefined ? Promise.resolve() : pollUpdateHoldOpen(hold, holdStopping.signal, undefined, diagnostics).then(async () => {
-    for (const start of deferred) {
-      if (holdStopping.signal.aborted) return;
-      await start();
-    }
-    if (!shuttingDown) {
-      hold = undefined;
-      admissionGate.heldNode = undefined;
+    for (const start of deferred) { if (holdStopping.signal.aborted) return; await start(); }
+    if (!shuttingDown) { hold = undefined; admissionGate.heldNode = undefined;
       updates.keepAdmitted();
       if (fleetStateReadable) admissionGate.openAfterReconciliation();
       uplink?.reconnectAfterUpdate(hostNodeId);
@@ -2937,8 +2924,7 @@ async function composeStartedSidecar(
     connectorUplink: uplink,
     bulkMoves,
     pendingJoins,
-    opened,
-    updateHeld,
+    opened, updateHeld,
     reloadFleet: (next, digest) => updateHeld()
       ? Promise.resolve({ kind: "refused", cause: "unavailable", reason: "The host is still starting" }) : reloadFleet(next, digest),
     invalidateLaneAdmissionConfig,
@@ -2948,8 +2934,7 @@ async function composeStartedSidecar(
       closePromise ??= (async () => {
         // Readiness drops first, so a deploy check sees 503 for the whole drain.
         shuttingDown = true;
-        holdStopping.abort();
-        await opened.catch(diagnostics);
+        holdStopping.abort(); await opened.catch(diagnostics);
         // A lookup may outlast shutdown, so its waiters are released before the server closes.
         trackedWork.stopLookups();
         openPullsLoop?.stop();

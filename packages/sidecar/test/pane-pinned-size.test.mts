@@ -146,7 +146,11 @@ void test("the setting outlives the host and a new session, follows only its Cai
   state(restarted, PHONE, { cairnAgentId: undefined, cairnAgentIdStatus: "unproven" });
   assert.equal(restarted.sizeFor(NODE, PANE, PHONE), PHONE);
 
+  let prune = () => assert.fail("Prune was not scheduled");
+  const held = store({ afterOpen: start => { prune = start; } });
   advance(PINNED_SIZE_KEEP_MS + 1);
+  prune();
+  assert.equal(held.state(NODE, "cairn-one"), "off");
   assert.equal(store().state(NODE, "cairn-one"), "off");
 });
 

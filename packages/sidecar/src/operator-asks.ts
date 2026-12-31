@@ -427,7 +427,7 @@ export function operatorAskDisposition(path: string, browserOrigin: string | Ask
     }
   });
   let outputs: DatabaseSync | undefined;
-  const outputStore = () => outputs ??= openAskOutputs(outputPath, store(), afterOpen);
+  const outputStore = () => outputs ??= openAskOutputs(outputPath, store(), afterOpen, error => delivery?.onError(error instanceof Error ? error : new Error("Ask output cleanup failed", { cause: error })));
 
   const pendingReviews = new Set<string>();
   function flushReviewReceipts(): void {

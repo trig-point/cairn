@@ -75,8 +75,11 @@ export class PinnedSizes {
     this.#options = options;
     this.#database = this.#open();
     (options.afterOpen ?? (start => start()))(() => {
-      try { this.#database?.prepare("DELETE FROM pinned_sizes WHERE seen_ms < ?").run(this.#now() - PINNED_SIZE_KEEP_MS); }
-      catch (error) { this.close(); this.#pinned.clear(); options.onDiagnostic(`pinned sizes are unavailable: ${String(error)}`); }
+      const cutoff = this.#now() - PINNED_SIZE_KEEP_MS;
+      try {
+        this.#database?.prepare("DELETE FROM pinned_sizes WHERE seen_ms < ?").run(cutoff);
+        for (const [key, seen] of this.#pinned) if (seen < cutoff) this.#pinned.delete(key);
+      } catch (error) { this.close(); this.#pinned.clear(); options.onDiagnostic(`pinned sizes are unavailable: ${String(error)}`); }
     });
   }
 

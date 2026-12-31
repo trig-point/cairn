@@ -175,6 +175,7 @@ export type StartSidecarOptions = Readonly<{
   build?: string | undefined;
   /** Whether lanes are served; /healthz answers 503 while this is false. Absent means always. */
   readReady?: () => boolean;
+  afterOpen?: ((start: () => void) => void) | undefined;
   readUpdateHold?: () => { unreadableReason?: string } | undefined;
 }>;
 
@@ -198,7 +199,7 @@ export async function startSidecar(
   const local: { host?: ReturnType<typeof localhostListeners> | undefined } = {};
   const localHost = validatedConfig.hostMode === "local";
   const localSignIns = await localSignInsWithoutAccess(accessConfigured, options.localSignIns,
-    { authToken: configuredToken, requirePersonAtSignIn: localHost,
+    { authToken: configuredToken, requirePersonAtSignIn: localHost, afterOpen: options.afterOpen,
       withoutAuthenticator: validatedConfig.localPersonCheckWithoutAuthenticator,
       origin: () => local.host?.origin(), address: () => local.host?.address, claim: () => local.host?.claim() ?? Promise.resolve("The host is still starting") });
   const accessVerifier = cloudflareVerifier ?? localSignIns?.verifier;
@@ -576,7 +577,7 @@ function answeredSignInReading(request: IncomingMessage, response: ServerRespons
 function localSignInsWithoutAccess(
   accessConfigured: boolean,
   options: LocalSignInOptions | undefined,
-  host: Pick<Parameters<typeof openLocalSignIns>[0], "authToken" | "origin" | "address" | "claim" | "requirePersonAtSignIn" | "withoutAuthenticator">,
+  host: Pick<Parameters<typeof openLocalSignIns>[0], "authToken" | "origin" | "address" | "claim" | "requirePersonAtSignIn" | "withoutAuthenticator" | "afterOpen">,
 ): Promise<LocalSignIns | undefined> {
   if (accessConfigured || options === undefined) return Promise.resolve(undefined);
   return openLocalSignIns({ ...options, ...host });

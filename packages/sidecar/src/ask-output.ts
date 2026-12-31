@@ -4,7 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import { UPDATE_OUTPUTS_SCHEMA } from "./machine-update-store.ts";
 
 /** Output can hold secrets, so it has a file of its own that no backup copies. */
-export function openAskOutputs(path: string, asks: DatabaseSync, afterOpen: (start: () => void) => void = start => start()): DatabaseSync {
+export function openAskOutputs(path: string, asks: DatabaseSync, afterOpen: (start: () => void) => void = start => start(), onError: (error: unknown) => void = console.error): DatabaseSync {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   closeSync(openSync(path, "a", 0o600));
   const db = new DatabaseSync(path);
@@ -13,11 +13,11 @@ export function openAskOutputs(path: string, asks: DatabaseSync, afterOpen: (sta
     db.exec("PRAGMA secure_delete = ON; CREATE TABLE IF NOT EXISTS outputs (ask_id TEXT PRIMARY KEY, run_id TEXT NOT NULL, output TEXT NOT NULL);"
       + UPDATE_OUTPUTS_SCHEMA);
     // A stop between the two files can leave the output of an ask that was settled.
-    afterOpen(() => {
-      for (const row of db.prepare("SELECT ask_id AS askId FROM outputs").all()) {
-        if (!askIsOpen(asks, String(row.askId))) removeOutput(db, String(row.askId));
+    afterOpen(() => { try {
+      for (const { ask_id: askId } of db.prepare("SELECT ask_id FROM outputs").all()) {
+        try { if (!askIsOpen(asks, String(askId))) removeOutput(db, String(askId)); } catch (error) { onError(error); }
       }
-    });
+    } catch (error) { onError(error); } });
     return db;
   } catch (error) {
     db.close();
