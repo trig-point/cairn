@@ -755,8 +755,8 @@ async function readHostKeptRestore(context: HostInstallContext, config: ConfigPl
   return planKeptGatewayRestore(kept, config, paths.cairnState, record);
 }
 
-function keptGatewayCleanup(restore: Parameters<typeof finishKeptGateway>[0] | undefined, context: HostInstallContext, finish: (restore: Parameters<typeof finishKeptGateway>[0]) => Promise<void>) {
-  if (restore !== undefined && context.keptGatewayDigest !== undefined) return () => finish(restore);
+function prepareKeptGatewayCleanup(attempt: HostInstallAttempt, restore: Parameters<typeof finishKeptGateway>[0] | undefined, context: HostInstallContext, finish: (restore: Parameters<typeof finishKeptGateway>[0]) => Promise<void>): void {
+  if (restore !== undefined && context.keptGatewayDigest !== undefined) attempt.finishKept = () => finish(restore);
 }
 
 async function installUnderLock(request: HostInstallRequest, supplied: HostInstallContext, paths: HostPaths, programs: HostPrograms, manager: ServiceManager,
@@ -854,7 +854,7 @@ async function installUnderLock(request: HostInstallRequest, supplied: HostInsta
       await context.onHostReady?.();
       step = "retired corpus sync cleanup";
       await retireHostCorpusSync(record, paths, context, manager, config);
-      attempt.finishKept = keptGatewayCleanup(keptRestore, context, restore => finishKeptGateway(restore, context.environment, record, site));
+      prepareKeptGatewayCleanup(attempt, keptRestore, context, restore => finishKeptGateway(restore, context.environment, record, site));
     }
     if (request.modelGateway === true) step = "model gateway";
     return keptRestore === undefined ? await installGatewayAfterHostReadiness(request, context, readiness, paths, record, config) : readiness;
