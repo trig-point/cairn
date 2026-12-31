@@ -317,8 +317,9 @@ export const reviewModelSettingsRefusalSchema = z.strictObject({
 });
 export const reviewModelSettingsAnswerSchema = z.discriminatedUnion("status", [
   fresh, unset, reviewModelSettingsRefusalSchema,
+  z.strictObject({ status: z.literal("no-cairn"), revision: z.literal(REVIEW_MODEL_SETTINGS_UNSET), readAt: z.iso.datetime() }),
   z.strictObject({ status: z.literal("saved-copy"), copy: z.union([fresh.omit({ notOffered: true }), unset]) }),
-  z.strictObject({ status: z.literal("unreadable"), error: z.string(), revision: revision.optional() }),
+  z.strictObject({ status: z.literal("unreadable"), error: z.string(), revision: revision.nullable().optional(), readAt: z.iso.datetime().optional() }),
 ]);
 const writableSettings = reviewModelSettingsSchema.superRefine((settings, context) => {
   for (const list of ["full", "cheap", "fast"] as const) settings[list].forEach((entry, index) => {

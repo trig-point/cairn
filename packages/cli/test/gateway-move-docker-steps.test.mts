@@ -12,7 +12,7 @@ import { resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { tryTakeRunLock } from "@cairn/host-service";
 import { gatewayMoveDockerSteps } from "../src/gateway-move-docker-steps.ts";
 import { planContainers } from "../src/gateway-move-plan.ts";
-import { PrivateEnvironment, type GatewayMoveSource } from "../src/gateway-move-source.ts";
+import { PrivateEnvironment, type GatewayMoveSource } from "../src/gateway-move-source-types.ts";
 import { readGatewayMoveState, saveGatewayMoveState } from "../src/gateway-move-state.ts";
 import { writeInstallRecord } from "../src/host-install-record.ts";
 import type { InstallRecord } from "../src/install-shared-types.ts";

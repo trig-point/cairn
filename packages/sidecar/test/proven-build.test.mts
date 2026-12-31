@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
@@ -30,7 +30,7 @@ function world(context: TestContext) {
   const requests: { url: string; headers: Record<string, string> }[] = [];
   const diagnostics: string[] = [];
   const file = (name: string, digest: string, uploader = "github-actions[bot]") =>
-    ({ id: 1, name, digest: `sha256:${digest}`, state: "uploaded", created_at: "2026-12-27T00:00:00Z", uploader: { login: uploader } });
+    ({ id: 1, name, digest: `sha256:${digest}`, state: "uploaded", created_at: "2026-12-27T00:00:00Z", uploader: { login: uploader }, size: name.length });
   const assets = () => state.builds.flatMap(build => {
     const { commit, count, uploader, digest, text = proofText(build), lost } = build;
     const files = [`cairn-${commit}${EXTENSION}`, `cairn-${commit}${EXTENSION}.sha256`].map(name => file(name, ARCHIVE))
@@ -114,6 +114,25 @@ void test("an unchanged list is not read again and a proof is downloaded once", 
   await reader.check();
   assert.equal(reader.newest()?.commit, NEWER);
   assert.equal(requests.filter(({ url }) => url.endsWith(".proof.json")).length, 1);
+});
+
+void test("a legacy saved proof gets its archive size on the next check even when the release is unchanged", async context => {
+  const { root, state, open, requests } = world(context);
+  const build = { commit: NEWER, count: HOST_COUNT + 1 };
+  state.builds = [build];
+  const path = join(root, "proven.json");
+  const text = proofText(build);
+  const proof = JSON.parse(text) as object;
+  const digest = `sha256:${createHash("sha256").update(text).digest("hex")}`;
+  writeFileSync(path, JSON.stringify({ etag: state.etag, proofs: [{ proof, digest }] }));
+  const reader = open(path);
+  assert.equal(reader.newest()?.commit, NEWER);
+  await reader.check();
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0]?.headers["if-none-match"], undefined);
+  assert.deepEqual(JSON.parse(readFileSync(path, "utf8")), {
+    etag: state.etag, proofs: [{ proof, digest, archiveSize: `cairn-${NEWER}${EXTENSION}`.length }],
+  });
 });
 
 void test("of two newer proofs the higher count is offered", async (context) => {

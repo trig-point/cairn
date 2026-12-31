@@ -5,12 +5,13 @@ import { isDeepStrictEqual } from "node:util";
 import { lookup } from "node:dns/promises";
 import { setTimeout as sleep } from "node:timers/promises";
 import { configSchema, type CairnConfig } from "@cairn/contract/config";
+import { parseCorpusConfig, shortHostname } from "@cairn/corpus-core/corpus-write-guard";
 import { expectedHostCompletion, HOST_INSTALL_SERVICE_PREFIX, hostInstallMode, resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { createWindowsTaskServiceManager, resolveAgentCliInLoginShell, createWindowsAgentCliResolver, measureNativeFileReads, serviceName, type NativeFileMeasurements, type ServiceManager } from "@cairn/host-service";
 import { createCairnLaunchdManager } from "./install-launchd.ts";
 import { readProtectedText } from "./admission-files.ts";
 import { admissionClock, preflightAdmission, type AdmissionClock } from "./admission-probe.ts";
-import { readOptionalText, plannedHostMode, planHostConfig, validateHostFlags, verifyLegacyHostPlan, type HostPaths } from "./host-install-config.ts";
+import { readOptionalText, plannedHostMode, planHostConfig, validateHostFlags, verifyCommittedHostConfigs, verifyLegacyHostPlan, type HostPaths } from "./host-install-config.ts";
 import { hostCutoverPending, retireLocalHostSignIns } from "./host-install-cutover.ts";
 import { hostWriteOperations } from "./install-host.ts";
 import { tryTakeRunLock } from "./backup/run-lock.ts";
@@ -36,12 +37,13 @@ import { LEGACY_CORPUS_CHANGED, recheckLegacyCorpus, type LegacySetup } from "./
 import { windowsHostLauncherCurrent } from "./windows-host-launcher.ts";
 import { windowsUserEnvironment } from "./windows-user-environment.ts";
 import type { WebhookRouteDecision } from "./webhook-route-plan.ts";
+import { classifyKeptTakeover } from "./install-shared-types.ts";
 
 const unknown = (): SetupCheck => ({ state: "unknown", reason: "Cannot verify the host install." });
 const conflict = (reason = "Host install settings or services differ."): SetupCheck => ({ state: "conflicting", reason });
 const legacyConflict = (error: unknown): boolean => error instanceof Error && error.message === LEGACY_CORPUS_CHANGED;
 
-async function checkEmptyHost(request: HostInstallRequest, context: HostInstallContext, paths: HostPaths, manager: ServiceManager): Promise<SetupCheck> {
+async function checkEmptyHost(request: HostInstallRequest, context: HostInstallContext, paths: HostPaths, manager: ServiceManager, resuming: boolean): Promise<SetupCheck> {
   const names = ["sidecar", "herdr", "connector", "tunnel", ...(request.modelGatewayMachine === undefined ? [] : ["relay"])];
   for (const name of names) {
     const target = context.platform === "win32" ? { kind: "windows-task" as const, taskName: `${context.servicePrefix}${name}`.toLowerCase() } : { kind: "launchd" as const, label: `${context.servicePrefix}${name}` };
@@ -49,6 +51,7 @@ async function checkEmptyHost(request: HostInstallRequest, context: HostInstallC
     if (state.status === "unreadable") return unknown();
     if (state.status !== "absent") return conflict("Host services exist without an owned configuration.");
   }
+  if (resuming) return { state: "absent" };
   if (await readOptionalText(paths.recordPath) !== undefined || await readOptionalText(paths.publisherConfigPath) !== undefined) return conflict("Host records exist without an owned configuration.");
   return { state: "absent" };
 }
@@ -68,7 +71,7 @@ async function checkHostServices(manager: ServiceManager, services: Awaited<Retu
   return { state: absent || !antigravityRecordMatches(record, services) ? "absent" : "done-and-ours" };
 }
 
-export async function checkSetupHost(request: HostInstallRequest, context: HostInstallContext, signal: AbortSignal, retireSignIns = false): Promise<SetupCheck> {
+export async function checkSetupHost(request: HostInstallRequest, context: HostInstallContext, signal: AbortSignal, retireSignIns = false, resuming = false): Promise<SetupCheck> {
   try {
     signal.throwIfAborted();
     if (context.host?.legacySetup !== undefined) await recheckLegacyCorpus(context.environment, context.host.legacySetup.expected);
@@ -86,7 +89,7 @@ export async function checkSetupHost(request: HostInstallRequest, context: HostI
     const manager = context.host?.manager ?? (context.platform === "win32"
       ? createWindowsTaskServiceManager({ launcherDirectory: join(paths.cairnState, "launchers"), ...(context.host?.runTool === undefined ? {} : { runTool: context.host.runTool }) })
       : createCairnLaunchdManager(context.host?.runTool === undefined ? {} : { runTool: context.host.runTool }, context.servicePrefix));
-    if (configText === undefined) return await checkEmptyHost(request, context, paths, manager);
+    if (configText === undefined) return await checkEmptyHost(request, context, paths, manager, resuming);
     const parsed = configSchema.safeParse(JSON.parse(configText));
     if (!parsed.success) return conflict();
     return await checkInstalledHost(request, context, paths, configText, parsed.data, manager, signal, retireSignIns);
@@ -193,10 +196,22 @@ export async function checkSetupHostConfig(request: HostInstallRequest, context:
     const problems: string[] = [];
     const record = await readInstallRecord(paths.recordPath, problems);
     if (problems.length > 0) return conflict("Host install record is invalid.");
+    const takeover = classifyKeptTakeover(context.keptGatewayDigest, record);
+    const resuming = context.keptGatewayDigest !== undefined && (takeover.kind === "in-progress" || takeover.kind === "retiring");
     if (record.admissions?.some(attempt => attempt.blocking)) return { state: "absent" };
-    const installed = await checkSetupHost(request, context, signal);
-    if (installed.state !== "absent") return installed;
     const text = await readProtectedText(paths.configPath, { platform: context.platform });
+    if (resuming && takeover.marker.phase === "swept" && text !== undefined) {
+      const config = configSchema.safeParse(JSON.parse(text)).data;
+      if (config?.daemon.nodeId !== request.nodeId) return conflict();
+      const publisherText = await readProtectedText(paths.publisherConfigPath, { platform: context.platform });
+      if (publisherText === undefined) return { state: "absent" };
+      const publisher = parseCorpusConfig(publisherText);
+      if (publisher === null || publisher.remoteUrl !== undefined || publisher.canonical.host !== shortHostname()) return { state: "absent" };
+      await verifyCommittedHostConfigs(paths, text, publisherText);
+      return { state: "done-and-ours" };
+    }
+    const installed = await checkSetupHost(request, context, signal, false, resuming);
+    if (installed.state !== "absent") return installed;
     if (text === undefined) return installed;
     const plan = await planHostConfig(request, { ...context, ...context.host }, paths, problems);
     signal.throwIfAborted();
@@ -208,6 +223,7 @@ export async function checkSetupHostConfig(request: HostInstallRequest, context:
 }
 
 type HostSetupContext = SetupDockerContext & Readonly<{
+  keptGatewayDigest?: string | null | undefined;
   deferLauncher?: boolean;
   herdrResume?: HerdrResumeIssue[];
 }>;
@@ -304,12 +320,14 @@ export async function planSetupWebhookRoute(context: SetupDockerContext, request
 
 export function createSetupHostRuntime(context: HostSetupContext, print: (line: string) => void, operations: {
   install?: typeof runInstall; gatewayCheck?: typeof checkSetupGateway; keyCheck?: typeof checkLocalGatewayKey;
-  hostCheck?: typeof checkSetupHost; clock?: AdmissionClock;
+  hostCheck?: typeof checkSetupHost; clock?: AdmissionClock; prepare?: typeof prepareHostInstallConfig;
 } = {}, legacySetup?: LegacySetup): SetupHostRuntime {
   const printInstall = (line: string): void => {
     if (!line.includes(ADD_ACCOUNTS_WITH) && !line.startsWith(ADD_GEMINI_KEY_WITH) && !line.startsWith("Sidecar passphrase:") && !line.startsWith("stdout is not a terminal; the sidecar passphrase")) print(line);
   };
   const installContext = setupInstallContext(context, printInstall, legacySetup);
+  let keptGatewayDigest = context.keptGatewayDigest;
+  let completedTakeover: HostInstallRequest | undefined;
   const commandOptions = (signal: AbortSignal): Pick<HostInstallContext, "host" | "hostAdmission"> => {
     const toolContext = { ...context, signal, architecture: process.arch };
     const runTool = createSetupCommandRunner(toolContext);
@@ -323,13 +341,21 @@ export function createSetupHostRuntime(context: HostSetupContext, print: (line: 
   const command = setupCommandName(context.platform, context.deferLauncher);
   const install: SetupHostRuntime["install"] = async (request, ready, signal, phases) => {
       signal.throwIfAborted();
-      const outcome = await (operations.install ?? runInstall)(request, { ...installContext, ...commandOptions(signal), onHostReady: ready, userEnvironment: windowsUserEnvironment, ...(phases === undefined ? {} : { phases }),
+      const outcome = await (operations.install ?? runInstall)(request, { ...installContext, keptGatewayDigest, ...commandOptions(signal), onHostReady: ready, userEnvironment: windowsUserEnvironment, ...(phases === undefined ? {} : { phases }),
         ...(isLocal(request) ? localGatewayInstall(setupGatewayTools(context, signal)) : {}) });
       herdrResumeLines(outcome.herdrResume).forEach(printInstall);
       signal.throwIfAborted();
       if (outcome.status !== "written") throw setupInstallFailure(outcome, command);
+      if (keptGatewayDigest !== undefined) completedTakeover = request;
+      keptGatewayDigest = undefined;
   };
-  const readGateway = (request: HostInstallRequest, signal: AbortSignal) => installWait({ ...installContext, signal }, "checking gateway readiness", admissionClock, () => (operations.gatewayCheck ?? checkSetupGateway)(context, request, signal));
+  const readGateway = async (request: HostInstallRequest, signal: AbortSignal): Promise<SetupCheck> => {
+    if (keptGatewayDigest !== undefined) return { state: "absent" };
+    const reading = await installWait({ ...installContext, signal }, "checking gateway readiness", admissionClock,
+      () => (operations.gatewayCheck ?? checkSetupGateway)(context, request, signal));
+    return reading.state === "absent" && isDeepStrictEqual(request, completedTakeover)
+      ? conflict("The taken-over gateway is not ready. Check its container and retry setup.") : reading;
+  };
   const local = (request: HostInstallRequest) => localSetupGateway({ command, wait: installContext, clock: operations.clock ?? admissionClock,
     read: (signal) => readGateway(request, signal), readKey: (signal) => (operations.keyCheck ?? checkLocalGatewayKey)(context, signal) });
   const gateway: NonNullable<SetupHostRuntime["gateway"]> = {
@@ -338,12 +364,13 @@ export function createSetupHostRuntime(context: HostSetupContext, print: (line: 
   };
   return {
     gateway,
-    check: (request, signal, phases) => checkInstalledLauncher(installWait({ ...installContext, signal }, "checking host installation", admissionClock,
+    check: (request, signal, phases) => isDeepStrictEqual(request, completedTakeover) ? Promise.resolve({ state: "done-and-ours" })
+      : keptGatewayDigest !== undefined ? Promise.resolve({ state: "absent" }) : checkInstalledLauncher(installWait({ ...installContext, signal }, "checking host installation", admissionClock,
       () => (operations.hostCheck ?? checkSetupHost)(request, { ...installContext, ...commandOptions(signal), ...(phases === undefined ? {} : { phases }) }, signal, true)), context, request.nodeId),
-    checkConfig: (request, signal) => installWait({ ...installContext, signal }, "checking host configuration", admissionClock, () => checkSetupHostConfig(request, { ...installContext, ...commandOptions(signal) }, signal)),
+    checkConfig: (request, signal) => installWait({ ...installContext, signal }, "checking host configuration", admissionClock, () => checkSetupHostConfig(request, { ...installContext, keptGatewayDigest, ...commandOptions(signal) }, signal)),
     prepare: async (request, signal, phases) => {
       signal.throwIfAborted();
-      const outcome = await prepareHostInstallConfig(request, { ...installContext, ...commandOptions(signal), ...(phases === undefined ? {} : { phases }),
+      const outcome = await (operations.prepare ?? prepareHostInstallConfig)(request, { ...installContext, keptGatewayDigest, ...commandOptions(signal), ...(phases === undefined ? {} : { phases }),
         ...(isLocal(request) ? localGatewayInstall(setupGatewayTools(context, signal)) : {}) });
       signal.throwIfAborted();
       if (outcome.status !== "written") throw setupInstallFailure(outcome, setupCommandName(context.platform, context.deferLauncher));

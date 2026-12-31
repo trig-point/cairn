@@ -2,7 +2,25 @@
 import { buildProofCommit, parseBuildProof, type BuildProof } from "./build-proof.ts";
 import { archiveName, bootstrapName } from "./config-values.ts";
 
-export type ReleaseFile = Readonly<{ id: number; name: string; state: string; digest: string | null; created_at: string; uploader: { login: string } | null }>;
+export type ReleaseFile = Readonly<{ id: number; name: string; state: string; digest: string | null; created_at: string; uploader: { login: string } | null; size?: number }>;
+
+export function releaseFiles(release: unknown): ReleaseFile[] {
+  const files = (release as { assets?: unknown } | null)?.assets;
+  if (!Array.isArray(files) || !files.every(file => typeof (file as ReleaseFile | null)?.id === "number" && typeof (file as ReleaseFile).name === "string")) {
+    throw new Error("GitHub's answer has no file list");
+  }
+  return files as ReleaseFile[];
+}
+
+export const releaseAssetSize = (value: unknown): number | undefined =>
+  typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : undefined;
+
+/** The count orders main's builds and belongs only to the stamped commit. */
+export function commitCountOf(capabilities: string, build: string): number | null {
+  const stamp = JSON.parse(capabilities) as { build?: unknown; commitCount?: unknown } | null;
+  const count = stamp?.commitCount;
+  return stamp?.build === build && typeof count === "number" && Number.isSafeInteger(count) && count > 0 ? count : null;
+}
 
 /** A build's files in upload order: each checksum follows its archive, so a checksum never names a file that is not there. */
 export function buildFileNames(commit: string): string[] {

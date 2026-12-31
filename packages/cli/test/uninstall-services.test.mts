@@ -7,7 +7,7 @@ import { LEGACY_SNAPSHOT_PRODUCER_LABEL, resolveSnapshotProducerPaths, SNAPSHOT_
 import { runUninstallCommand } from "./support/isolated-install-commands.mts";
 import type { InstallRecord } from "../src/install-shared-types.ts";
 import { fixtureNodeProgram, treeBytes, deadSocket, liveSocket, SOCKET_FIXTURE_PARENT } from "./host-install-fixture.mts";
-import { launcherArgumentsLine, ROLE_MOVE_SERVICE_NAME, roleMoveServiceSpec, roleMoveServiceTarget, serviceName, type ServiceTarget } from "@cairn/host-service";
+import { GATEWAY_RESTART_SERVICE_NAME, GATEWAY_RESTART_WORKER, launcherArgumentsLine, ROLE_MOVE_SERVICE_NAME, roleMoveServiceSpec, roleMoveServiceTarget, serviceName, type ServiceTarget } from "@cairn/host-service";
 import { openProgramRun, resolveProgramRunPath, ROLE_MOVE_RUN } from "@cairn/contract/program-run";
 import { markSnapshotKey } from "../src/snapshot-key-marker.ts";
 import * as uninstallServices from "../src/uninstall-services.ts";
@@ -580,6 +580,17 @@ void test("CAI-7385: uninstall removes an owned cairn.role-move service and its 
     await put(launcherPath, definitions[1]!.text);
     windows.tasks.set(ROLE_MOVE_SERVICE_NAME, definitions);
     windows.running.add(ROLE_MOVE_SERVICE_NAME);
+    const restartLauncher = join(fixture.paths.cairnState, "launchers", `${GATEWAY_RESTART_SERVICE_NAME}.ps1`);
+    const restartDefinitions = [
+      { path: `windows-task:\\${GATEWAY_RESTART_SERVICE_NAME}`, text: definitions[0]!.text.replace(
+        Buffer.from(`-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "${launcherPath}"`).toString("base64"),
+        Buffer.from(`-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "${restartLauncher}"`).toString("base64")) },
+      { path: restartLauncher, text: definitions[1]!.text.replace(launcherArgumentsLine(winArgs),
+        launcherArgumentsLine([winArgs[0]!, "role-move", GATEWAY_RESTART_WORKER, "interrupted"])) },
+    ];
+    await put(restartLauncher, restartDefinitions[1]!.text);
+    windows.tasks.set(GATEWAY_RESTART_SERVICE_NAME, restartDefinitions);
+    windows.running.add(GATEWAY_RESTART_SERVICE_NAME);
     await openProgramRun({ run: ROLE_MOVE_RUN, id: "gateways-3", steps: ["open"] }, fixture.context.environment);
     const winJournalPath = resolveProgramRunPath(ROLE_MOVE_RUN, fixture.context.environment);
     let winJournalPresentWhenStopped: boolean | undefined;
@@ -599,6 +610,8 @@ void test("CAI-7385: uninstall removes an owned cairn.role-move service and its 
     assert.equal(await runUninstallCommand(["--yes"], winWrappedContext), 0, fixture.output.join("\n"));
     assert.equal(winJournalPresentWhenStopped, true, "journal must still be on disk when Windows uninstall stops the move task");
     assert.equal(windows.tasks.has(ROLE_MOVE_SERVICE_NAME), false);
+    assert.equal(windows.tasks.has(GATEWAY_RESTART_SERVICE_NAME), false);
+    await assert.rejects(lstat(restartLauncher), { code: "ENOENT" });
     await assert.rejects(lstat(launcherPath), { code: "ENOENT" });
     await assert.rejects(lstat(winJournalPath), { code: "ENOENT" });
   });

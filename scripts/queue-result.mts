@@ -12,9 +12,10 @@ const mergifyActor = "mergify[bot]";
 const resultName = "ci-result";
 type RequestCheck = (url: string, options: RequestInit) => Promise<Response>;
 type BundleMember = { number: number; head: string };
-type BundleCheck = { id: number; member: BundleMember };
+type StatusState = "pending" | "success" | "failure";
+type CommitStatus = { context: string; state: StatusState; description: string; target_url: string };
 type CheckEndpoint = { repositoryApi: string; token: string; runUrl: string; runAttempt: string | undefined };
-type CheckRun = { id: number; name: string; head_sha: string; status: string; conclusion?: string | null; app?: { id: number }; output?: { summary?: string | null } | null };
+type CheckRun = { id: number; name: string; head_sha: string; status: string; conclusion?: string | null; app?: { id: number } };
 type PollOptions = { now?: () => number; wait?: (milliseconds: number) => Promise<void>; progress?: (message: string) => void };
 const guardrailsDeadlineMs = 90_000;
 const checkRequestTimeoutMs = 5_000;
@@ -45,7 +46,7 @@ function bundleMembers(history: string, head: string, base: string): BundleMembe
 function checkApi(endpoint: CheckEndpoint, request: RequestCheck,
   { now = () => performance.now(), progress = message => process.stdout.write(`${message}\n`) }: PollOptions,
 ) {
-  return async (method: "GET" | "POST" | "PATCH", path: string, expected: number, payload?: object, step?: string): Promise<unknown> => {
+  return async (method: "GET" | "POST", path: string, expected: number, payload?: object, step?: string): Promise<unknown> => {
     const started = now();
     const timer = step === undefined ? undefined : setTimeout(() => progress(`${step} (${Math.round((now() - started) / 1000)}s elapsed)`), 2_000);
     try {
@@ -56,7 +57,7 @@ function checkApi(endpoint: CheckEndpoint, request: RequestCheck,
         redirect: "error",
         signal: AbortSignal.timeout(checkRequestTimeoutMs),
       });
-      if (response.status !== expected) throw new Error(`GitHub check request ${method} failed (HTTP ${response.status})`);
+      if (response.status !== expected) throw new Error(`GitHub request ${method} failed (HTTP ${response.status})`);
       return await response.json() as unknown;
     } finally {
       clearTimeout(timer);
@@ -93,26 +94,14 @@ async function awaitGuardrails(api: ReturnType<typeof checkApi>, head: string, {
   throw new Error("Timed out waiting for Guardrails on the bundle");
 }
 
-async function retryCheck<Answer>(operation: () => Promise<Answer>, recover?: (error: unknown) => Promise<void>): Promise<Answer> {
+async function retryCheck<Answer>(operation: () => Promise<Answer>): Promise<Answer> {
   try { return await operation(); }
   catch (first) {
-    await recover?.(first);
     try { return await operation(); }
     catch (second) {
-      await recover?.(second);
-      throw new AggregateError([first, second], `GitHub check request failed twice: ${String(second)}`, { cause: second });
+      throw new AggregateError([first, second], `GitHub request failed twice: ${String(second)}`, { cause: second });
     }
   }
-}
-
-function checkReceipt(value: unknown, member: BundleMember, summary: string, status: string, conclusion?: string): number {
-  const receipt = value as CheckRun | null;
-  if (!receipt || !Number.isSafeInteger(receipt.id) || receipt.id <= 0 || receipt.name !== resultName || receipt.head_sha !== member.head ||
-    receipt.app?.id !== githubActionsApp || receipt.output?.summary !== summary || receipt.status !== status ||
-    (conclusion === undefined ? receipt.conclusion != null : receipt.conclusion !== conclusion)) {
-    throw new Error(`GitHub did not confirm the Actions ci-result on the tested head for PR #${member.number}`);
-  }
-  return receipt.id;
 }
 
 export async function publishBundleChecks(history: string, head: string, base: string, endpoint: CheckEndpoint,
@@ -125,53 +114,38 @@ export async function publishBundleChecks(history: string, head: string, base: s
   const members = bundleMembers(history, head, base);
   const api = checkApi(endpoint, request, poll);
   await awaitGuardrails(api, head, poll);
-  const created: BundleCheck[] = [];
-  let unresolvedCreate: BundleMember | undefined;
-  const summaryFor = (member: BundleMember) =>
-    `Tested PR #${member.number} at ${member.head} in bundle ${head}.\n\n[Workflow run](${endpoint.runUrl}), attempt ${runAttempt}`;
-  const complete = ({ id, member }: BundleCheck, conclusion: "success" | "failure") => retryCheck(async () => {
-    const receipt = await api("PATCH", `/check-runs/${id}`, 200, { status: "completed", conclusion }, `Updating ${resultName} for PR #${member.number}`);
-    if (checkReceipt(receipt, member, summaryFor(member), "completed", conclusion) !== id) throw new Error(`GitHub returned a different check for PR #${member.number}`);
-  });
-  const rollbackChecks = async (checks: BundleCheck[]) => {
-    const results = await Promise.allSettled(checks.map(check => complete(check, "failure")));
-    return results.flatMap((result, index) => result.status === "rejected" ? [{ member: checks[index]!.member, error: result.reason as unknown }] : []);
-  };
-  const recoverCreate = async (member: BundleMember, createError: unknown) => {
-    try {
-      const checks = await actionsChecks(api, member.head, resultName, "Looking up " + resultName + " for PR #" + member.number);
-      const summary = summaryFor(member);
-      const owned = checks.filter(check => check.output?.summary === summary && !(check.status === "completed" && check.conclusion === "failure"));
-      const failures = await rollbackChecks(owned.map(({ id }) => ({ id, member })));
-      if (failures.length) throw new AggregateError(failures.map(failure => failure.error), "Could not close unconfirmed check runs");
-    } catch (error) {
-      unresolvedCreate = member;
-      throw new AggregateError([createError, error], `Could not recover an unconfirmed check create: ${String(error)}`, { cause: error });
+  const attempted: BundleMember[] = [];
+  const postStatus = async (member: BundleMember, state: StatusState) => {
+    const payload: CommitStatus = {
+      state, context: resultName, target_url: endpoint.runUrl,
+      description: `PR #${member.number} in bundle ${head.slice(0, 12)}, attempt ${runAttempt}`,
+    };
+    const step = state === "failure" ? "Rolling back" : `Posting ${state}`;
+    const receipt = await api("POST", `/statuses/${member.head}`, 201, payload, `${step} ${resultName} for PR #${member.number}`) as
+      (CommitStatus & { id: number }) | null;
+    if (!receipt || !Number.isSafeInteger(receipt.id) || receipt.id <= 0 || receipt.context !== payload.context ||
+      receipt.state !== state || receipt.description !== payload.description || receipt.target_url !== payload.target_url) {
+      throw new Error(`GitHub did not confirm ${state} ${resultName} for PR #${member.number} at ${member.head}`);
     }
   };
   try {
     for (const member of members) {
-      const summary = summaryFor(member);
-      const id = await retryCheck(async () => checkReceipt(await api("POST", "/check-runs", 201, {
-        name: resultName, head_sha: member.head, status: "in_progress",
-        output: { title: "Merge queue CI", summary },
-      }, `Creating ${resultName} for PR #${member.number}`), member, summary, "in_progress"), error => recoverCreate(member, error));
-      created.push({ id, member });
+      attempted.push(member);
+      await retryCheck(() => postStatus(member, "pending"));
     }
-    for (const check of created) {
-      await complete(check, "success");
-      process.stdout.write(`Posted ci-result for PR #${check.member.number} at ${check.member.head}\n`);
-    }
+    for (const member of members) await retryCheck(() => postStatus(member, "success"));
   } catch (error) {
-    const failures = await rollbackChecks(created);
-    const uncertain = failures.map(failure => failure.member);
-    if (unresolvedCreate) uncertain.push(unresolvedCreate);
-    if (uncertain.length) {
-      const affected = uncertain.map(member => `PR #${member.number} at ${member.head}`).join(", ");
-      throw new AggregateError([error, ...failures.map(failure => failure.error)], `Bundle checks may still be green for ${affected}: ${String(error)}`, { cause: error });
+    const results = await Promise.allSettled(attempted.map(member => retryCheck(() => postStatus(member, "failure"))));
+    const failures = results.flatMap((result, index) =>
+      result.status === "rejected" ? [{ member: attempted[index]!, error: result.reason as unknown }] : []);
+    if (failures.length) {
+      const affected = failures.map(({ member }) => `PR #${member.number} at ${member.head}`).join(", ");
+      throw new AggregateError([error, ...failures.map(failure => failure.error)],
+        `Could not confirm ci-result rollback for ${affected}: ${String(error)}`, { cause: error });
     }
     throw error;
   }
+  for (const member of members) process.stdout.write(`Posted ci-result for PR #${member.number} at ${member.head}\n`);
   return members;
 }
 
@@ -179,10 +153,10 @@ async function main(): Promise<void> {
   const { GITHUB_SHA, GITHUB_ACTOR, GITHUB_REPOSITORY, GITHUB_API_URL, GITHUB_SERVER_URL, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT, CI_QUEUE_BASE, CI_ACTIONS_TOKEN } = process.env;
   const event = ciEvent();
   if (!isQueuePush(event) || GITHUB_ACTOR !== mergifyActor || GITHUB_REPOSITORY !== CAIRN_SOURCE_REPOSITORY) {
-    throw new Error("Only a Mergify queue push in the Cairn repository can publish bundle checks");
+    throw new Error("Only a Mergify queue push in the Cairn repository can publish bundle statuses");
   }
   if (!GITHUB_SHA || !shaPattern.test(GITHUB_SHA) || !GITHUB_API_URL || !GITHUB_SERVER_URL || !GITHUB_RUN_ID || !CI_ACTIONS_TOKEN) {
-    throw new Error("Missing GitHub Actions context for bundle checks");
+    throw new Error("Missing GitHub Actions context for bundle statuses");
   }
   const git = (...args: string[]) => execFileSync("git", ["--no-replace-objects", ...args], { encoding: "utf8", windowsHide: true });
   const root = process.cwd();

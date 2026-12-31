@@ -11,7 +11,7 @@ import { openProgramRun, readProgramRun, removeProgramRun, ROLE_MOVE_RUN, savePr
 import {
   DEFAULT_ROLE_MOVE_STEPS, describeLockRefusal, isRoleMoveServiceDefinition, protectInstallLock,
   recordedProgramArguments, resolveRoleMoveLockPath, ROLE_MOVE_SERVICE_NAME, ROLE_MOVE_START_COMMAND,
-  roleMoveId, roleMoveServiceSpec, roleMoveServiceTarget, roleMoveSteps, serviceName, tryTakeRunLock,
+  roleMoveId, roleMoveServiceAction, roleMoveServiceSpec, roleMoveServiceTarget, roleMoveSteps, serviceName, tryTakeRunLock,
   type RoleMoveStepRegistry, type ServiceManager, type ServiceResult, type ServiceTarget,
 } from "@cairn/host-service";
 import type { AdmissionClock } from "./admission-probe.ts";
@@ -99,7 +99,7 @@ async function clearWindowsMoveLeftovers(
     try {
       const text = await readFile(launcherPath, "utf8");
       const args = recordedProgramArguments([{ path: launcherPath, text }], "windows-task");
-      if (args === undefined || args.length < 3 || args[1] !== "role-move" || args[2] !== "run") {
+      if (args === undefined || args.length < 3 || args[1] !== "role-move" || args[2] !== roleMoveServiceAction(serviceName(target))) {
         return { ok: false, message: `a leftover launcher at ${launcherPath} is not Cairn's move program.` };
       }
     } catch (error) {
@@ -126,7 +126,7 @@ export async function removeOwnedMoveJob(
   const inspected = await manager.inspect(target);
   if (inspected.status === "absent") return clearWindowsMoveLeftovers(target, windowsLaunchersDirectory, true);
   if (inspected.status === "unreadable") return { ok: false, message: `can't check the move service: ${inspected.message}` };
-  if (!isRoleMoveServiceDefinition(inspected.definitions, target.kind)) {
+  if (!isRoleMoveServiceDefinition(inspected.definitions, target.kind, serviceName(target))) {
     return { ok: false, message: `a service named ${serviceName(target)} is already registered, and it is not Cairn's move program.` };
   }
   if (ifRegistered !== undefined && inspected.loaded) return { ok: false, message: ifRegistered };

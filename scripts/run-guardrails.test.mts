@@ -368,7 +368,7 @@ function queueLayoutFixture() {
     steps: verdict("--routed").map(step => ({ ...step, env: { ...step.env, CI_ACTIONS_TOKEN: token } })) };
   jobs["platform-result"] = { if: `\${{ !cancelled() && ${onlyReady} }}`, name: dispatchJobName("platform-result"), needs: platforms, steps: verdict("--platforms --routed") };
   jobs["queue-result"] = { if: "${{ !cancelled() && github.event_name == 'push' }}", name: `\${{ ${queuePush} && 'queue-result' || 'queue-result-off-queue' }}`,
-    needs: [...ci, "windows", "macos", "ci-result"], "timeout-minutes": 5, permissions: { contents: "read", checks: "write" },
+    needs: [...ci, "windows", "macos", "ci-result"], "timeout-minutes": 5, permissions: { contents: "read", checks: "read", statuses: "write" },
     steps: [
       { uses: "actions/checkout@v4", with: { path: "bundle", "fetch-depth": 0, "persist-credentials": false } },
       { uses: "actions/checkout@v4", with: { ref: "refs/heads/main", path: ".queue-main", "persist-credentials": false } },
@@ -402,14 +402,25 @@ void test("the queue CI guard requires both triggers and permits one cancellable
   assert.throws(() => check(guardrails.replace(`, '${mergeQueueGlob}'`, "")), /Guardrails must start/u);
   const mergify = readFileSync(".mergify.yml", "utf8").replace("max_parallel_checks: 1", "max_parallel_checks: 2");
   assert.throws(() => check(guardrails, mergify), /one bundle at a time/u);
-  const publisher = workflow.jobs["queue-result"] as { steps: { if?: string; run?: string }[]; permissions: { checks: string } };
+  const publisher = workflow.jobs["queue-result"] as {
+    env?: Record<string, string>;
+    steps: { env?: Record<string, string>; if?: string; run?: string }[];
+    permissions: { statuses?: string };
+  };
+  for (const location of [publisher, ...publisher.steps]) {
+    const previousEnv = location.env;
+    location.env = { ...previousEnv, NODE_OPTIONS: "--require ./unexpected.cjs" };
+    assert.throws(() => check(), /queue-result must use only its expected environment/u);
+    if (previousEnv === undefined) delete location.env;
+    else location.env = previousEnv;
+  }
   const last = publisher.steps.at(-1)!;
   last.if = "always()";
   assert.throws(() => check(), /only after its verdict/u);
   delete last.if;
-  publisher.permissions.checks = "read";
+  delete publisher.permissions.statuses;
   assert.throws(() => check(), /Only queue-result can write/u);
-  publisher.permissions.checks = "write";
+  publisher.permissions.statuses = "write";
   const setup = publisher.steps[2]!;
   publisher.steps[2] = { ...setup, run: "echo unexpected" };
   assert.throws(() => check(), /use the publisher from main/u);
@@ -431,13 +442,20 @@ void test("the queue CI guard requires both triggers and permits one cancellable
   assert.throws(() => check(), /Mergify queue branch/u);
 });
 
-void test("queue-result accepts either publisher permission set", () => {
+void test("queue-result rejects the transitional check-write permissions", () => {
   const { workflow, guardrails, targets } = queueLayoutFixture();
   const publisher = workflow.jobs["queue-result"] as { permissions: Record<string, string> };
   const check = () => checkCiLayout(stringify(workflow), guardrails, JSON.stringify(targets));
   assert.doesNotThrow(check);
-  publisher.permissions = { contents: "read", checks: "read", statuses: "write" };
-  assert.doesNotThrow(check);
+  publisher.permissions = { contents: "read", checks: "write" };
+  assert.throws(check, /Only queue-result can write/u);
+});
+
+void test("queue-result rejects an extra permission scope", () => {
+  const { workflow, guardrails, targets } = queueLayoutFixture();
+  const publisher = workflow.jobs["queue-result"] as { permissions: Record<string, string> };
+  publisher.permissions.issues = "read";
+  assert.throws(() => checkCiLayout(stringify(workflow), guardrails, JSON.stringify(targets)), /Only queue-result can write/u);
 });
 
 void test("queue-result rejects both write permissions together", () => {
@@ -459,6 +477,16 @@ void test("CI layout rejects status writes outside queue-result", () => {
   const checks = workflow.jobs.checks as { permissions?: Record<string, string> };
   checks.permissions = { statuses: "write" };
   assert.throws(() => checkCiLayout(stringify(workflow), guardrails, JSON.stringify(targets)), /Only queue-result can write/u);
+});
+
+void test("CI layout rejects check writes and write-all outside queue-result", () => {
+  const { workflow, guardrails, targets } = queueLayoutFixture();
+  const route = workflow.jobs.route as { permissions?: Record<string, string> | string };
+  route.permissions = { checks: "write" };
+  const check = () => checkCiLayout(stringify(workflow), guardrails, JSON.stringify(targets));
+  assert.throws(check, /Only queue-result can write/u);
+  route.permissions = "write-all";
+  assert.throws(check, /route runs code of the pull request/u);
 });
 
 void test("CI layout allows only the bounded new result and quick test timing entries", () => {

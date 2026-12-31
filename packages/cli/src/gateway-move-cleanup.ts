@@ -1,3 +1,4 @@
+import { PackProblem } from "./gateway-move-stream.ts";
 import { admissionClock, type AdmissionClock } from "./admission-probe.ts";
 import { LOCAL_TOOL_HANG_CEILING_MS } from "./outside-command-limits.ts";
 import type { ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
@@ -7,7 +8,7 @@ export const refusal = (code: string, message: string): GatewayMoveRefusal => ({
 
 /** What an entry function answers for a failed Docker call; a stop by the operator reads as a stop. */
 export function failedStep(what: string, error: unknown, signal: AbortSignal | undefined): GatewayMoveRefusal {
-  if (signal?.aborted) return refusal("stopped", `${what} was stopped.`);
+  if (signal?.aborted) return refusal("stopped", `${what} was stopped.${error instanceof PackProblem ? ` ${error.message}` : ""}`);
   return refusal("docker-failed", `${what} failed: ${error instanceof Error ? error.message : String(error)}`);
 }
 
