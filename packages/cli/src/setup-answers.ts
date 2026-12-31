@@ -69,11 +69,24 @@ export function followInstalledGateways(answers: SetupAnswers, installed: Instal
   return parseSetupAnswers({ ...answers, gatewayKinds, ...(ownLogins ? { destination: { ...answers.destination, modelGatewayMachine: installed.machine },
     cloudflare: { ...answers.cloudflare, relayHostname: installed.relayHostname } } : {}) });
 }
-export function requireInstalledHostMode(config: CairnConfig, answers: SetupAnswers): void {
-  requireSetup(answers.role !== "host" || config.sidecar.fleet === undefined || hostInstallMode(config) === (answers.hostMode ?? "web-address"),
-    "Host mode cannot change after installation.");
+type InstalledAnswersOptions = Readonly<{ allowLocalUpgrade?: boolean }>;
+
+function isLocalUpgrade(config: CairnConfig, answers: SetupAnswers, options?: InstalledAnswersOptions): boolean {
+  return options?.allowLocalUpgrade === true && answers.role === "host" && answers.hostMode !== "local" && hostInstallMode(config) === "local";
 }
-async function installedAnswers(answers: SetupAnswers, environment: ConfigEnvironment, previous: SetupAnswers | undefined): Promise<CairnConfig | undefined> {
+
+export function requireInstalledHostMode(config: CairnConfig, answers: SetupAnswers, options?: InstalledAnswersOptions): void {
+  if (answers.role !== "host" || config.sidecar.fleet === undefined || hostInstallMode(config) === (answers.hostMode ?? "web-address")) return;
+  if (isLocalUpgrade(config, answers, options)) {
+    requireSetup(answers.gatewayKinds.length === 0 && answers.destination.modelGatewayMachine === null
+      && answers.gatewayClientPorts === undefined && answers.cloudflare?.relayHostname === undefined,
+      "Set up model gateways after adding the web address.");
+    parseSetupAnswers(answers);
+    return;
+  }
+  throw new SetupInputError("Host mode cannot change after installation.");
+}
+export async function installedAnswers(answers: SetupAnswers, environment: ConfigEnvironment, previous: SetupAnswers | undefined, options?: InstalledAnswersOptions): Promise<CairnConfig | undefined> {
   let raw: unknown;
   let text: string;
   const configPath = resolveConfigFilePath(environment);
@@ -87,7 +100,7 @@ async function installedAnswers(answers: SetupAnswers, environment: ConfigEnviro
   requireSetup(config.success, "Cannot validate installed config.");
   requireSetup(config.data.daemon.nodeId === answers.nodeId, "Node ID cannot change after installation.");
   requireSetup((config.data.sidecar.fleet !== undefined) === (answers.role === "host"), "Machine role cannot change after installation.");
-  requireInstalledHostMode(config.data, answers);
+  requireInstalledHostMode(config.data, answers, options);
   if (answers.corpus !== undefined) {
     for (const key of ["authoringRoot", "databasePath"] as const) {
       requireSetup(config.data.corpus[key] === undefined || config.data.corpus[key] === answers.corpus[key], "Corpus paths cannot change after installation.");
@@ -110,7 +123,9 @@ async function installedAnswers(answers: SetupAnswers, environment: ConfigEnviro
     }
   } else {
     requireSetup(config.data.fleet.reviewResearchHostNodeId === answers.destination.reviewResearchHost, "Review host cannot change after installation.");
-    requireSetup(config.data.tunnel.uplinkHostname === answers.cloudflare?.uplinkHostname && config.data.tunnel.browserHostname === answers.cloudflare?.browserHostname, "Hostnames cannot change after installation.");
+    requireSetup(isLocalUpgrade(config.data, answers, options) || (
+      config.data.tunnel.uplinkHostname === answers.cloudflare?.uplinkHostname && config.data.tunnel.browserHostname === answers.cloudflare?.browserHostname
+    ), "Hostnames cannot change after installation.");
     if (config.data.tunnel.relayHostname !== undefined) requireSetup(config.data.tunnel.relayHostname === answers.cloudflare?.relayHostname, "Relay hostname cannot change after installation.");
     requireWebhookRoute(config.data.tunnel.webhookHostname, answers);
   }
