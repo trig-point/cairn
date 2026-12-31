@@ -1264,6 +1264,14 @@ function startResetNews(news: ResetNews, schedule: NonNullable<ComposeSidecarOpt
   };
 }
 
+export function wireDeliveryFeed(authority: Pick<MachineAuthorityRegistry, "onDelivery">,
+  consumer: Pick<FeedConsumer, "deliveryStarted" | "deliverySettled">): void {
+  authority.onDelivery((event) => {
+    if (event.kind === "started") consumer.deliveryStarted(event.nodeId, event.paneId, event.requestId);
+    else consumer.deliverySettled(event.nodeId, event.paneId, event.requestId);
+  });
+}
+
 async function composeStartedSidecar(
   config: CairnConfig,
   options: ComposeSidecarOptions,
@@ -1758,6 +1766,7 @@ async function composeStartedSidecar(
   });
   const seenAgents = reservations?.openSeenAgents(diagnostics, options.seenAgentsClock);
   uplink?.useFeedConsumer(consumer);
+  wireDeliveryFeed(machineAuthority, consumer);
   composedConsumer.current = consumer;
   void afterOpen(() => {
     if (updateHeld()) consumer.useTurnCheckpoint(turnCheckpoint);
@@ -2798,12 +2807,22 @@ async function composeStartedSidecar(
     appStore = undefined;
     throw error;
   });
+  let appAgent: Promise<ReturnType<typeof createAppAgentRelay>> | undefined;
+  async function openAppAgentRelay() {
+    if (uplink === undefined || shuttingDown) return undefined;
+    return appAgent ??= loadStore()
+      .then(store => createAppAgentRelay(store, uplink, config.corpus.canonicalNodeId, config.input.deliveryTimeoutMilliseconds, diagnostics))
+      .catch(error => { appAgent = undefined; throw error; });
+  }
   const closeAppStore = () => appStore?.then(store => store.close(), (error: unknown) => diagnostics(error instanceof Error ? error.name : typeof error));
   try {
     sidecar = await startSidecar(config.sidecar, {
       appSurface: mountAppSurface({
         loadStore, canonicalNodeId: config.corpus.canonicalNodeId, report: diagnostics,
         readCorpusSection: uplink?.readCorpusSection.bind(uplink),
+        ...(uplink === undefined ? {} : { conversations: { openRelay: openAppAgentRelay, workerNodeId: hostNodeId,
+          checkWorker: nodeId => { uplink.appAgentRoute(nodeId, "app-agent.turn.start", config.input.deliveryTimeoutMilliseconds); },
+          stopping: holdStopping.signal } }),
       }),
       localSignIns: {
         path: join(cairnStateDirectory, LOCAL_SIGN_IN_FILE_NAME),
@@ -2974,16 +2993,10 @@ async function composeStartedSidecar(
   }, error => { if (!holdStopping.signal.aborted) throw error; });
   void opened.catch(diagnostics);
   let closePromise: Promise<void> | undefined;
-  let appAgent: Promise<ReturnType<typeof createAppAgentRelay>> | undefined;
   return {
     address: sidecar.address,
     appAddress: sidecar.appAddress,
-    async openAppAgentRelay() {
-      if (uplink === undefined || shuttingDown) return undefined;
-      return appAgent ??= loadStore()
-        .then(store => createAppAgentRelay(store, uplink, config.corpus.canonicalNodeId, config.input.deliveryTimeoutMilliseconds, diagnostics))
-        .catch(error => { appAgent = undefined; throw error; });
-    },
+    openAppAgentRelay,
     connectorUplink: uplink,
     bulkMoves,
     pendingJoins,
@@ -3298,6 +3311,7 @@ function composedInputPort(options: Readonly<{
     guardedStopFor: (nodeId) => options.uplink?.guardedStopFor(nodeId) === true,
     clearLineFor: (nodeId) => options.uplink?.clearLineFor(nodeId) === true,
     strictInputLineFor: (nodeId) => options.uplink?.strictInputLineFor(nodeId) === true,
+    requireIdleComposerFor: (nodeId) => options.uplink?.requireIdleComposerFor(nodeId) === true,
     sessionCommandsFor: (nodeId) => options.uplink?.sessionCommandsFor(nodeId) === true,
     isConnectedFor: (nodeId) => options.uplink?.hasControlLeg(nodeId) ?? false,
     transitAllowanceFor: (nodeId) => options.uplink?.actionDispatcher.transitAllowanceFor(nodeId),

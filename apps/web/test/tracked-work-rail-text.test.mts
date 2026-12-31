@@ -98,6 +98,15 @@ void test("a Blocked project shows its reason, its need-you count and the machin
   assert.deepEqual(shown({ word: "blocked", reason: "Waiting on you", needYou: 1, notConnected: ["laptop", "studio"] }), ["Blocked", "Waiting on you · 1 needs you · laptop, studio not connected"]);
 });
 
+void test("CAI-8032: an idle project shows its reason and counts, and a ready one shows Ready to deploy", () => {
+  const shown = (status: Parameters<typeof statusText>[0]) => { const { word, tone, detail } = statusText(status); return [word, tone, detail]; };
+  assert.deepEqual(shown({ word: "idle", reason: "In review with no lane or open PR" }), ["Idle", "tone-caution", "In review with no lane or open PR"]);
+  assert.deepEqual(shown({ word: "idle", reason: "Ready tickets waiting for a lane", blocked: 2, needYou: 1, notConnected: ["studio"] }),
+    ["Idle", "tone-caution", "Ready tickets waiting for a lane · 2 blocked · 1 needs you · studio not connected"]);
+  assert.deepEqual(shown({ word: "ready-to-deploy" }), ["Ready to deploy", "tone-ok", null]);
+  assert.deepEqual(shown({ word: "ready-to-deploy", needYou: 2 }), ["Ready to deploy", "tone-ok", "2 need you"]);
+});
+
 void test("the page shows one line for each connection Linear has paused, and none otherwise", () => {
   const lines = (connections: readonly string[] | undefined) => [...renderToStaticMarkup(createElement(LinearPausedLines, { connections: connections === undefined ? undefined : [...connections] }))
     .matchAll(/<li[^>]*>(.*?)<\/li>/gu)].map(([, body]) => body!.replace(/<[^>]*>/gu, ""));
@@ -244,6 +253,8 @@ const blocked: Status = { word: "blocked", reason: "CAI-2 waits for CAI-1" };
 const missing: Status = { word: "missing", reason: "Project not found" };
 const unread: Status = { word: "not-read-yet" };
 const unstarted: Status = { word: "not-started" };
+const idleProject: Status = { word: "idle", reason: "Ready tickets waiting for a lane" };
+const readyToDeploy: Status = { word: "ready-to-deploy" };
 const finished: Status = { word: "done" };
 const abandoned: Status = { word: "abandoned" };
 
@@ -258,7 +269,7 @@ function initiativePage(statuses: readonly Status[], change: (entry: RailEntry, 
 }
 
 void test("CAI-7359: an initiative's state is its projects' most urgent one, by one written order", () => {
-  assert.deepEqual(INITIATIVE_STATE_ORDER, ["missing", "blocked", "needs-you", "not-read-yet", "in-progress", "not-started", "done", "abandoned"]);
+  assert.deepEqual(INITIATIVE_STATE_ORDER, ["missing", "blocked", "needs-you", "not-read-yet", "in-progress", "ready-to-deploy", "idle", "not-started", "done", "abandoned"]);
   const rows: readonly [readonly Status[], string, string | null][] = [
     [[blocked, missing, running()], "Missing", null],
     [[running(2), blocked], "Blocked", null],
@@ -267,6 +278,8 @@ void test("CAI-7359: an initiative's state is its projects' most urgent one, by 
     [[unread, { word: "not-started", needYou: 1 }], "Needs you", "1 not read yet"],
     [[running(), unread, finished], "Not read yet", null],
     [[unstarted, running()], "In progress", null],
+    [[readyToDeploy, idleProject], "Ready to deploy", null],
+    [[idleProject, unstarted], "Idle", null],
     [[finished, finished, unstarted], "In progress", null],
     [[unstarted, abandoned], "Not started", null],
     [[finished, abandoned], "Done", null],

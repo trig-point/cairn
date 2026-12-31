@@ -59,9 +59,11 @@ export async function askAddedGatewayAnswers(prompt: SetupPrompt, print: (line: 
   return parseSetupAnswers({ ...saved, gatewayKinds: selection.gatewayKinds, destination: { ...saved.destination, modelGatewayMachine: selection.modelGatewayMachine },
     cloudflare: { ...names, relayHostname } });
 }
-function selectionDefaults(previous: SetupAnswers | undefined) {
+function selectionDefaults(previous: SetupAnswers | undefined): SetupSelection | undefined {
   if (previous === undefined) return undefined;
-  return { ...previous, modelGatewayMachine: previous.destination.modelGatewayMachine,
+  const { role, nodeId, agents, hostMode, gatewayKinds, destination } = previous;
+  return { role, nodeId, agents, gatewayKinds, modelGatewayMachine: destination.modelGatewayMachine,
+    ...(hostMode !== undefined || previous.cloudflare !== undefined ? { hostMode: hostMode ?? "web-address" } : {}),
     ...(previous.role === "member" ? { join: encodeSetupJoin(previous.destination) } : {}) };
 }
 export async function askSetupQuestions(prompt: SetupPrompt, print: (line: string) => void, defaultNodeId: string, signal: AbortSignal, joined?: SetupDestination, previous?: SetupAnswers, initial?: SetupSelection, cloudflare?: SetupCloudflareQuestions, skipScheduledReviews = false, installed?: InstalledGateways, kept: InstalledValues = {}, readAbsent?: AbsentAgentsReader): Promise<SetupAnswers> {
@@ -111,7 +113,7 @@ export async function askSetupQuestions(prompt: SetupPrompt, print: (line: strin
   const relay = modelGatewayMachine === null ? {} : { relayHostname: await hostname("Gateway relay hostname?", installed?.relayHostname ?? savedNames?.relayHostname, "relay", "cairn-relay") };
   const allowedEmail = await askUntil("Allowed sign-in email?", saved?.cloudflare?.allowedEmail ?? "",
     (answer) => isOperatorEmail(answer) ? { value: answer } : { problem: "That is not an email address." });
-  return parseSetupAnswers({ version: 1, role: "host", nodeId, agents, gatewayKinds,
+  return parseSetupAnswers({ version: 1, role: "host", hostMode: "web-address", nodeId, agents, gatewayKinds,
     ...savedClientPorts(saved, nodeId, modelGatewayMachine),
     ...(saved?.corpus === undefined ? {} : { corpus: saved.corpus }),
     destination: { hostNodeId: nodeId, browserOrigin: `https://${browserHostname}`, uplinkUrl: `wss://${uplinkHostname}/connector`, reviewResearchHost, modelGatewayMachine },

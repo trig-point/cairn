@@ -48,7 +48,8 @@ async function installPreflight(parsed: ParsedInstallRequest, context: InstallCo
     try { await recheckLegacyCorpus(context.environment, context.host.legacySetup.expected); }
     catch (error) { return refused(error instanceof Error ? error.message : LEGACY_CORPUS_CHANGED); }
   }
-  const kept = await keptGatewaysRefusal(context.environment);
+  const kept = await installWait(context, "checking kept gateways", context.host?.clock ?? context.member?.clock ?? admissionClock,
+    () => keptGatewaysRefusal(context.environment, context.platform, context.docker), result => result === undefined);
   if (kept !== undefined) return refused(kept);
   try { await preflightCorpusHome(context.environment, context.platform); }
   catch (error) {

@@ -811,7 +811,7 @@ export class FeedLeaseRouterController {
     const subscription = this.feedConsumer.subscribe(({ message, nodeId }) => {
       if (view === undefined) context.send({ ...message, nodeId });
       else view.deliver(nodeId, message);
-    });
+    }, { browserDisplay: !isAutomationConnection(context) && context.setupHostCurrent === undefined });
     subscriptions.set(message.requestId, () => {
       view?.close();
       subscription();

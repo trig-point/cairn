@@ -8,10 +8,13 @@ import type { CorpusReadResult } from "@cairn/contract/fleet";
 import type { CorpusSectionReadRequest, CorpusSectionReadScope } from "../corpus-read/index.ts";
 import { readSettingsJson, replySettings, savesCredentialsFromPage, verifySettingsOperator } from "../settings-http.ts";
 import { carriesSecret, createAppAuth, mintAppKey } from "./auth.ts";
+import { createConversationHandler, type ConversationOptions } from "./conversations-http.ts";
 import type { openAppSurfaceStore } from "./store.ts";
-import { APP_PATH, APP_SETTINGS_PATH, appError, appReply, type AppRequestTarget, type MountAppSurface } from "./request.ts";
+import { APP_PATH, APP_SETTINGS_PATH, appError, appReply, isConversationPath, type AppRequestTarget, type MountAppSurface } from "./request.ts";
 const versionPath = `${APP_PATH}/v${VERSION}`, capabilitiesPath = `${versionPath}/capabilities`;
 export type AppSurfaceOptions = {
+  mountConversationRoutes?: boolean;
+  conversations?: ConversationOptions;
   loadStore: () => Store | Promise<Store>;
   report?: ((message: string) => void) | undefined;
   canonicalNodeId?: string | undefined;
@@ -21,16 +24,15 @@ export type AppSurfaceOptions = {
 type Store = Awaited<ReturnType<typeof openAppSurfaceStore>>;
 const oversized = Symbol("oversized app body");
 const defaultRateLimits = { failures: { max: 30, milliseconds: 60_000 }, requests: { max: 120, milliseconds: 60_000 } };
-const conversationRoutesMounted = false;
 const routes = new Map([["capabilities", "GET"], ["corpus/search", "POST"], ["corpus/doc", "GET"], ["corpus/list", "GET"]]
   .map(([route, method]) => [`${versionPath}/${route}`, method]));
 function readAppDefinition(store: Store, appId: string) {
   const row = store.getDefinition(appId);
   return row && schemas.appDefinition.parse(JSON.parse(row.definitionJson));
 }
-async function admitsAppAccess(access: AccessAssertionVerifier | undefined, headers: IncomingMessage["headers"]) {
+async function readAppAccessExpiry(access: AccessAssertionVerifier | undefined, headers: IncomingMessage["headers"]) {
   const identity = await access?.verify(headers);
-  return identity?.kind === "anonymous" && (identity.serviceExpiresAt ?? 0) > Date.now();
+  return identity?.kind === "anonymous" ? identity.serviceExpiresAt : undefined;
 }
 type AppTransport = "access" | "tls";
 function appPeer(request: IncomingMessage, transport: AppTransport) {
@@ -38,26 +40,38 @@ function appPeer(request: IncomingMessage, transport: AppTransport) {
     ...(transport === "access" ? { verifiedAppAccess: { connectingIp: request.headers["cf-connecting-ip"] } } : {}) };
 }
 function createAppSurfaceHandler(options: AppSurfaceOptions, access: AccessAssertionVerifier | undefined) {
+  const conversationRoutesMounted = options.mountConversationRoutes ?? false;
+  const conversations = createConversationHandler(options.conversations, options.report);
   let auth: ReturnType<typeof createAppAuth> | undefined;
   const handler = (transport: AppTransport) => (request: IncomingMessage, response: ServerResponse, target: AppRequestTarget) => {
     void serve(request, response, target, transport).catch((error: unknown) => {
       options.report?.(`App request failed (${error instanceof Error ? error.name : "unknown"})`);
-      if (!response.destroyed && !response.headersSent) appError(response, "internal_error");
+      if (response.destroyed) return;
+      if (response.headersSent) response.destroy();
+      else appError(response, "internal_error");
     });
   };
   async function serve(request: IncomingMessage, response: ServerResponse, { path, query }: AppRequestTarget, transport: AppTransport) {
+    const conversation = isConversationPath(path);
+    if (conversation && !conversationRoutesMounted) return appError(response, "not_found");
     if (request.method === "OPTIONS") return appError(response, "method_not_allowed");
-    if (transport === "access" && !await admitsAppAccess(access, request.headers)) return appError(response, "not_found");
+    const accessExpiresAt = transport === "access" ? await readAppAccessExpiry(access, request.headers) : undefined;
+    if (transport === "access" && (accessExpiresAt === undefined || accessExpiresAt <= Date.now())) return appError(response, "not_found");
     if (unsupportedVersion(path, request.headers["x-harborwall-contract-version"])) return appError(response, "unsupported_contract_version");
     const method = routes.get(path);
-    if (method === undefined) return appError(response, "not_found");
-    if (request.method !== method) return appError(response, "method_not_allowed");
+    if (!conversation && method === undefined) return appError(response, "not_found");
+    if (!conversation && request.method !== method) return appError(response, "method_not_allowed");
     const store = await options.loadStore();
     auth ??= createAppAuth(store, options.rateLimits ?? defaultRateLimits);
     const credential = auth.verify(request.headers.authorization, appPeer(request, transport), new Date());
     if (!credential.ok) return appError(response, credential.code);
     const definition = readAppDefinition(store, credential.appId);
     if (definition === null) return appError(response, "invalid_api_key");
+    if (conversation) return conversations(request, response, { path, query }, store, definition, credential.keyId, accessExpiresAt);
+    return serveCorpus(request, response, path, query, method, store, definition, credential.keyId);
+  }
+  async function serveCorpus(request: IncomingMessage, response: ServerResponse, path: string, query: string, method: string | undefined,
+    store: Store, definition: NonNullable<ReturnType<typeof readAppDefinition>>, keyId: string) {
     const { appId, limits, corpusGrants } = definition;
     const maxBodyBytes = Math.min(limits.maxBodyBytes, APP_SETTINGS_SCHEMAS.maxBodyBytes);
     if (path === capabilitiesPath) {
@@ -80,7 +94,7 @@ function createAppSurfaceHandler(options: AppSurfaceOptions, access: AccessAsser
     const snapshot = sections();
     if (snapshot.length === 0) return appError(response, "not_found");
     const result = await readSections(snapshot, canonicalNodeId, read, scope => readCorpusSection(appId, scope, read));
-    if (store.getKey(credential.keyId)?.revokedAt !== null) return appError(response, "invalid_api_key");
+    if (store.getKey(keyId)?.revokedAt !== null) return appError(response, "invalid_api_key");
     if (JSON.stringify(readAppDefinition(store, appId)) !== JSON.stringify(definition) ||
         JSON.stringify(sections()) !== JSON.stringify(snapshot)) return appError(response, "not_found");
     return typeof result === "string" ? appError(response, result) : appReply(response, 200, result);

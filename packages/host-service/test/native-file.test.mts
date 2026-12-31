@@ -20,7 +20,7 @@ import { secureWindowsDirectories } from "../src/windows-private-publication.ts"
 import { profileScratchParent } from "../../../test-support/fixture-privacy.mts";
 import childProcess from "node:child_process";
 import { syncBuiltinESMExports } from "node:module";
-import { nativeFilePeer, readAnswer, toolRun } from "@cairn/host-service/native-file/testing";
+import { nativeFilePeer, readAnswer, toolRun } from "../src/native-file.testing.ts";
 
 void test("a Windows replacement failure retains the native step, exit and basenames", async (context) => {
   const root = await mkdtemp(join(tmpdir(), "cairn-native-replace-failure-"));

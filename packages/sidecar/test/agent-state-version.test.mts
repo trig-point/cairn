@@ -115,6 +115,19 @@ void test("a browser receives the unknown state on replay and on update", async 
         ["waiting", undefined],
         ["unknown", "screen-unreadable"],
       ]);
+
+      const automation = new FrameSocket();
+      router.onConnection({ socket: automation as unknown as WebSocket, version: PROTOCOL_VERSION_MAX, peerCapabilities: [], ownerId: "automation", automationExpiresAt: 999 });
+      automation.deliver({ type: "agent.feed.subscribe", requestId: "automation-feed" });
+      await flushDispatch();
+      harness.consumer.deliveryStarted("machine-a", "pane-a", "automation-check");
+      harness.source.emit(agentList([rawAgent("a", { agent_status: "idle", state_change_seq: 4 })]));
+      await clock.flush();
+      assert.equal(current.agentStates("terminal-a").at(-1)?.state, "running", "the browser sees working while a delivery types");
+      assert.equal(automation.agentStates("terminal-a").at(-1)?.state, "unknown", "an automation socket still sees unknown during the delivery");
+      harness.consumer.deliverySettled("machine-a", "pane-a", "automation-check");
+      await clock.flush();
+      automation.close();
     } finally {
       current.close();
       router.close();

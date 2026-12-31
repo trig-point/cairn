@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
-import { readAnswer, toolRun } from "@cairn/host-service/native-file/testing";
+import { readAnswer, toolRun } from "../src/native-file.testing.ts";
 import { inspectNativeFile, WINDOWS_NATIVE_FILE_API, type NativeAccessEntry, type NativeFileReading } from "../src/native-file.ts";
 import {
   childControlRefusal, inheritsForeignWriteAccess, planPrivateDirectory, protectedAccessEntries, protectPrivateDirectory, PrivateDirectoryRefusal,
