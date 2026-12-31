@@ -6,6 +6,7 @@ import {
   USAGE_REQUEST_DEADLINE_MS,
   usageSnapshotSchema,
   type BalancerMachines,
+  type ResetNewsStatus,
   type UsageGetMessage,
   type UsageProviderState,
   type UsageSnapshot,
@@ -16,7 +17,7 @@ import { createClientRequestId } from "./hello.ts";
 type Providers = UsageSnapshot["providers"];
 export type UsageReading =
   | { readonly kind: "loading" | "disconnected" | "unavailable" | "denied" }
-  | { readonly kind: "ready"; readonly providers: Providers; readonly balancers?: BalancerMachines };
+  | { readonly kind: "ready"; readonly providers: Providers; readonly balancers?: BalancerMachines; readonly resetNews?: ResetNewsStatus };
 
 export interface UsageReader {
   read: () => UsageReading;
@@ -67,7 +68,7 @@ export function createUsageReader(send: (text: string) => boolean, now = () => D
     if (reading.kind !== "ready" || cutoff === undefined || now() < cutoff) return;
     const { claude, codex } = reading.providers;
     clearFreshness();
-    publish(ready({ claude: expireProvider(claude), codex: expireProvider(codex) }, reading.balancers));
+    publish(ready({ claude: expireProvider(claude), codex: expireProvider(codex) }, reading.balancers, reading.resetNews));
   }
 
   function scheduleFreshness(deadline: number): void {
@@ -128,8 +129,8 @@ export function createUsageReader(send: (text: string) => boolean, now = () => D
   }
 
   /** A reply without the field leaves no key behind. */
-  const ready = (providers: Providers, balancers: BalancerMachines | undefined): UsageReading =>
-    ({ kind: "ready", providers, ...(balancers === undefined ? {} : { balancers }) });
+  const ready = (providers: Providers, balancers: BalancerMachines | undefined, resetNews: ResetNewsStatus | undefined): UsageReading =>
+    ({ kind: "ready", providers, ...(balancers === undefined ? {} : { balancers }), ...(resetNews === undefined ? {} : { resetNews }) });
 
   function accept(snapshot: UsageSnapshot, balancers: BalancerMachines | undefined, startedAt: number): void {
     const { providers, nextFreshnessInMs } = snapshot;
@@ -137,13 +138,13 @@ export function createUsageReader(send: (text: string) => boolean, now = () => D
     if (deadline !== undefined && now() >= deadline) {
       expire();
       if (reading.kind !== "ready") {
-        publish(ready({ claude: expireProvider(providers.claude), codex: expireProvider(providers.codex) }, balancers));
+        publish(ready({ claude: expireProvider(providers.claude), codex: expireProvider(providers.codex) }, balancers, snapshot.resetNews));
       }
       return;
     }
     clearFreshness();
     cutoff = deadline;
-    publish(ready(providers, balancers));
+    publish(ready(providers, balancers, snapshot.resetNews));
     if (deadline !== undefined) scheduleFreshness(deadline);
   }
 

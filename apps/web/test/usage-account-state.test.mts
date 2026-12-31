@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test, { before } from "node:test";
-import { BALANCER_PAGES, PERSON_CHECK_PATH, PERSON_CHECK_REFUSED, PROVIDER_KEYS_REASON_TEXT, SAVE_PROVIDER_KEY, type BalancerMachines, type ProviderAccountsResult } from "@cairn/contract";
+import { BALANCER_PAGES, PERSON_CHECK_PATH, PERSON_CHECK_REFUSED, PROVIDER_KEYS_REASON_TEXT, SAVE_PROVIDER_KEY, type BalancerMachines, type ProviderAccountsResult, type ResetNewsStatus } from "@cairn/contract";
 import { CAIRN_SOURCE_REPOSITORY, GITHUB_WEB_ORIGIN } from "@cairn/contract/config-values";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { chromium, type Page } from "playwright";
+import { chromium, type Browser, type Page } from "playwright";
 import { closeDashboardPage, openDashboardPage } from "./support/fleet-dashboard-page.mts";
 import { sharedWebTestServerUrl } from "./support/shared-web-test-server.mts";
 import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
@@ -1158,6 +1158,78 @@ void test("the Usage page links each installed balancer on its machine, and says
       ["not read yet", { kind: "loading" }, ["Loading usage"], []],
     ] as const) {
       assert.deepEqual(await shown(usage), { text, links }, label);
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
+async function shownUsagePage(browser: Browser, usage: UsageReading) {
+  const page = await openDashboardPage(browser, { width: 390, height: 844 }, { route: "/usage", usage });
+  try {
+    await page.getByRole("heading", { name: "Usage", level: 1 }).waitFor();
+    return {
+      text: await page.locator("main h2, main a, main p").allInnerTexts(),
+      links: await page.locator("main a").evaluateAll((found) => found.map((link) =>
+        [link.getAttribute("href"), link.getAttribute("target"), link.getAttribute("rel"), link.textContent?.trim()])),
+    };
+  } finally {
+    await closeDashboardPage(page);
+  }
+}
+
+const usagePageBalancerLinks = [
+  [BALANCER_PAGES.claude.url, "_blank", "noreferrer", "Open TeamClaude"],
+  [BALANCER_PAGES.codex.url, "_blank", "noreferrer", "Open codex-lb"],
+  [BALANCER_PAGES.gemini.url, "_blank", "noreferrer", "Open CLIProxyAPI"],
+];
+const usagePageResetLinks = [
+  ["https://si-resets.com/", "_blank", "noreferrer", "SI Resets"],
+  ["https://whenaireset.com/", "_blank", "noreferrer", "WhenAIReset"],
+];
+const usagePageReady = (resetNews?: ResetNewsStatus): UsageReading => ({
+  kind: "ready",
+  providers: { claude: { status: "unconfigured" }, codex: { status: "unconfigured" } },
+  balancers: { claude: { machine: "gateway-box" }, codex: { machine: "gateway-box" }, gemini: { machine: "gateway-box" } },
+  ...(resetNews === undefined ? {} : { resetNews }),
+});
+
+void test("the Usage page shows an announced reset beside the balancer links", async () => {
+  const browser = await chromium.launch();
+  try {
+    const cases: Array<readonly [string, ResetNewsStatus, string]> = [
+      ["one provider", { si: "read", when: "read", announced: ["codex"] }, "Codex reset announced"],
+      ["two providers", { si: "read", when: "read", announced: ["codex", "gemini"] }, "Codex, Gemini reset announced"],
+    ];
+    for (const [label, resetNews, headline] of cases) {
+      const shown = await shownUsagePage(browser, usagePageReady(resetNews));
+      assert.ok(shown.text.includes(headline), label);
+      assert.deepEqual(shown.links, [...usagePageResetLinks, ...usagePageBalancerLinks], label);
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
+void test("the Usage page shows unread reset news, and nothing extra when it is quiet or absent", async () => {
+  const browser = await chromium.launch();
+  try {
+    const cases: Array<readonly [string, ResetNewsStatus | undefined, string | undefined]> = [
+      ["absent", undefined, undefined],
+      ["quiet", { si: "read", when: "read", announced: [] }, undefined],
+      ["both unread", { si: "unread", when: "unread", announced: [] }, "Reset news not read"],
+      ["SI Resets unread", { si: "unread", when: "read", announced: ["codex"] }, "Codex reset announced · SI Resets not read"],
+      ["WhenAIReset unread", { si: "read", when: "unread", announced: [] }, "Reset news read · WhenAIReset not read"],
+    ];
+    for (const [label, resetNews, headline] of cases) {
+      const shown = await shownUsagePage(browser, usagePageReady(resetNews));
+      if (headline === undefined) {
+        assert.equal(shown.text.some((line) => line.includes("Reset news") || line.includes("reset announced")), false, label);
+        assert.deepEqual(shown.links, usagePageBalancerLinks, label);
+      } else {
+        assert.ok(shown.text.includes(headline), label);
+        assert.deepEqual(shown.links, [...usagePageResetLinks, ...usagePageBalancerLinks], label);
+      }
     }
   } finally {
     await browser.close();
