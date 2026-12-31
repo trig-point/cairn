@@ -179,8 +179,8 @@ void test("first save accepts an unchanged disabled default whose model is unava
 void test("saved retired reviewer settings remain readable and undo restores them", async context => {
   const path = await settingsPath(context);
   const old = defaultReviewModelSettings();
-  old.full = old.full.filter(row => row.provider !== "gemini" || row.model !== "gemini-4-neon");
-  old.full.push({ provider: "gemini", model: "gemini-4-neon", effort: "xhigh", on: true });
+  old.fast.push({ provider: "gemini", model: "gemini-4-neon", effort: "xhigh", on: true });
+  old.cheap = old.cheap.map(row => row.provider === "gemini" ? { ...row, model: "gemini-4-neon", effort: "xhigh", on: true } : row);
   const savedAt = "2026-12-28T00:00:00.000Z";
   await writeFile(path, JSON.stringify({ document: old, savedBy: "Operator", savedAt,
     saveId: "a1a1a1a1-a1a1-41a1-81a1-a1a1a1a1a1a1", previous: { document: old, savedBy: "Operator", savedAt } }));
@@ -196,7 +196,15 @@ void test("saved retired reviewer settings remain readable and undo restores the
   assert.equal(reset.status, "not-set");
   const undo = (await store.write({ revision: reset.revision, undo: true }, author)).body;
   assert.equal(undo.status, "fresh");
-  assert.deepEqual(undo.document, old);
-  assert.equal((await store.read()).status, "fresh");
+  const disable = (row: typeof old.full[number]) => row.provider === "gemini" && row.model === "gemini-4-neon" && row.effort === "xhigh"
+    ? { ...row, on: false } : row;
+  const restored = { ...old, full: old.full.map(disable), cheap: old.cheap.map(disable), fast: old.fast.map(disable) };
+  assert.deepEqual(undo.document, restored);
+  const reread = await store.read();
+  assert.equal(reread.status, "fresh");
+  assert.deepEqual(reread.document, restored);
+  assert.equal(reviewModelSettingsAnswerSchema.safeParse(reread).success, true);
+  assert.equal(reviewModelSettingsAnswerSchema.safeParse({ ...reread, document: { ...restored, cheap: [] } }).success, false);
+  assert.partialDeepStrictEqual((await store.write({ revision: undo.revision, document: restored }, author)).body, { status: "refused", code: "floor" });
   assert.equal((await store.write({ revision: undo.revision, document: defaultReviewModelSettings() }, author)).body.status, "fresh");
 });

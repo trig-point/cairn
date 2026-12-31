@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { REVIEW_GATEWAY_MODEL_IDS } from "@cairn/connector/yo-adapter";
 import {
-  defaultReviewModelSettings, GEMINI_HELIUM_MODELS, REVIEW_MODEL_SETTINGS_UNSET, reviewModelSettingsFileSchema,
+  defaultReviewModelSettings, disableRetiredReviewRows, GEMINI_HELIUM_MODELS, REVIEW_MODEL_SETTINGS_UNSET, reviewModelSettingsFileSchema,
   reviewModelSettingsRefusalSchema, reviewModelSettingsSaveSchema, reviewModelSettingsUndoSchema,
   type LaunchModels, type ReviewModelSettings, type ReviewModelSettingsAnswer,
 } from "@cairn/contract";
@@ -118,7 +118,7 @@ export function createReviewModelSettings(
       const restoring = "undo" in change;
       const previousDocument = saved?.previous?.document;
       if (restoring && previousDocument === undefined) return reject(reviewRefusal("validation", "There are no previous review model settings"));
-      const document = restoring ? previousDocument ?? null : change.document;
+      const document = restoring ? previousDocument == null ? null : disableRetiredReviewRows(previousDocument) : change.document;
       const offers = document === null ? undefined : await availability();
       const savedBy = author();
       if (savedBy === undefined) return reject(denied());
