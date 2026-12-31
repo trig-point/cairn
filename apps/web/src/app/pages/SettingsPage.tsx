@@ -22,6 +22,7 @@ import {
 import { GitHubAccessSection } from "../../features/settings/github-access/GitHubAccessSection.tsx";
 import { GitHubAppsSection } from "../../features/settings/github-apps/GitHubAppsSection.tsx";
 import { LinearAccessSection } from "../../features/settings/linear-access/LinearAccessSection.tsx";
+import { ExternalAppsSection } from "../../features/settings/app-surface/ExternalAppsSection.tsx";
 import { FleetSettingsSection } from "../../features/settings/fleet/FleetSettingsSection.tsx";
 import { LaneModelSettingsSection } from "../../features/settings/models/LaneModelSettingsSection.tsx";
 import { ProviderSettingsSection } from "../../features/settings/providers/ProviderSettingsSection.tsx";
@@ -160,6 +161,7 @@ export interface SettingsPageContentProps {
   readonly githubAccess?: React.JSX.Element | undefined;
   readonly githubApps?: React.JSX.Element | undefined;
   readonly linearAccess?: React.JSX.Element | undefined;
+  readonly externalApps?: React.JSX.Element | undefined;
   readonly startStops?: React.JSX.Element | undefined;
   readonly stuckStarts?: React.JSX.Element | undefined;
   readonly providers?: React.JSX.Element | undefined;
@@ -183,6 +185,7 @@ export function SettingsPageContent({
   githubAccess,
   githubApps,
   linearAccess,
+  externalApps,
   startStops,
   stuckStarts,
   providers,
@@ -311,6 +314,7 @@ export function SettingsPageContent({
         {githubAccess}
         {githubApps}
         {linearAccess}
+        {externalApps}
         {auth?.hostMode === "local" ? (
           <section className="grid gap-3 border border-border-strong p-5 sm:p-7" aria-labelledby="phone-heading">
             <h2 id="phone-heading" className="m-0 text-step-1 font-semibold">Phone</h2>
@@ -350,6 +354,7 @@ export function SettingsPage(): React.JSX.Element {
       githubAccess={<GitHubAccessSection />}
       githubApps={<GitHubAppsSection />}
       linearAccess={<LinearAccessSection />}
+      externalApps={<ExternalAppsSection />}
       startStops={auth === null ? undefined : <StartStopsSection />}
       providers={<ProviderSettingsSection operator={operator} signInNeeded={operator ? undefined : personNeeded(auth)} usage={usage} fleetLive={fleetQuery.data?.transport.state === "live"} />}
       models={auth === null ? undefined : <LaneModelSettingsSection accessToken={accessToken} feeds={feeds} />}
