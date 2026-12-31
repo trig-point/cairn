@@ -174,6 +174,7 @@ export interface InstallContext {
   readonly onHostReady?: () => void | Promise<void>;
   readonly modelGatewayRuntime?: ModelGatewayRuntime;
   readonly restoreKeptGateway?: true;
+  readonly sweepKeptKeys?: typeof import("@cairn/connector/gateway-key-removal").removeAllMachineKeys;
   /** Only the CLI entry and the smokes pass the real Docker adapter; tests pass a fake (CAI-3172). */
   readonly docker: ModelGatewayDockerAdapter;
   /** Reads the saved Claude corpus registration and runs `cairn mcp`; a test injects both. */

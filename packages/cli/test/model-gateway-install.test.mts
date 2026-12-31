@@ -1182,8 +1182,12 @@ void test("CAI-4034 the login runner writes one answer line to stdin, closes it,
     + " process.stdin.on('end', () => { process.exitCode = input === 'code#state\\n' ? 3 : input === '' ? 4 : 5; });";
   assert.equal((await runDockerProgramWithInput(process.execPath, ["-e", exitOnInput], () => Promise.resolve("code#state"))).exitCode, 3);
   assert.equal((await runDockerProgramWithInput(process.execPath, ["-e", exitOnInput], () => Promise.reject(new Error("no code")))).exitCode, 4);
-  const result = await runDockerProgramWithInput(process.execPath, ["-e", "process.stdout.write('clé'); process.stdin.resume();"],
-    () => Promise.resolve("code#state"), undefined, undefined, "capture");
+  const docker = createLoggedDockerAdapter({ platform: "darwin", architecture: "arm64", environment: {}, signal: new AbortController().signal },
+    { run: () => assert.fail("unexpected Docker call"), withInput: (_program, args, input, signal, output, mode) => {
+      assert.equal(mode, "capture");
+      return runDockerProgramWithInput(process.execPath, args, input, signal, output, mode);
+    } });
+  const result = await docker.runWithInput!(["-e", "process.stdout.write('clé'); process.stdin.resume();"], () => Promise.resolve("code#state"), undefined, undefined, "capture");
   assert.deepEqual(result, { exitCode: 0, stdout: "clé" });
 });
 

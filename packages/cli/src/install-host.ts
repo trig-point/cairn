@@ -825,6 +825,7 @@ async function restoreBeforeHostServices(restore: Exclude<Awaited<ReturnType<typ
   return installWait(context, "restoring kept gateways", context.clock ?? admissionClock, () => restoreKeptGateway(restore, {
     state: paths.cairnState, recordPath: paths.recordPath, record, site, platform: context.platform,
     operations: context.writeOperations, print: context.print, signal: context.signal,
+    ...(context.sweepKeptKeys === undefined ? {} : { sweep: context.sweepKeptKeys }),
     sweepStages: targets => context.platform === "win32" ? sweepWindowsHostStages(paths, context, targets) : sweepWriterTemps(targets),
     persist: () => writeInstallRecord(paths.recordPath, record, context.writeOperations, true),
   }), result => result === undefined);

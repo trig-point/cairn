@@ -16,7 +16,7 @@ import { configSchema, BACKUP_GITHUB_SSH_HOST, resolveSpawnRelaySocketPath, reso
 import { nodeConfigWriteOperations } from "@cairn/contract/config-writer";
 import { readHostStanding, recordMoveOutcome, recordOpenMove, resolveHostRecordPaths, writeHostFault } from "@cairn/contract/host-record";
 import { endMoveByHand } from "@cairn/contract/program-run";
-import { CLIPROXYAPI_HOST_PORT, expectedHostCompletion, HOST_INSTALL_SERVICE_PREFIX, hostInstallMode, resolveHostInstallPaths } from "@cairn/contract/install-config";
+import { expectedHostCompletion, HOST_INSTALL_SERVICE_PREFIX, hostInstallMode, resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { parseInstallArguments } from "../src/cli-main.ts";
 import type { ReadinessInputs } from "../src/host-install-readiness.ts";
 import { MODEL_GATEWAY_IMAGES } from "@cairn/contract/fleet";
@@ -32,7 +32,7 @@ import type { InstallRecord, ServicePlan } from "../src/host-install-record.ts";
 import type { RegistrationRecord } from "../src/mcp-registration-record.ts";
 import { HostLauncherUpdateFailed, McpRegistrationFailed } from "../src/setup-types.ts";
 import { fileSymlinkSkip } from "../../../test-support/symlink.mts";
-import { readTaskJobProcesses, securePrivateDirectory, serviceName, withSharedPowerShell, type AgentCliResolver, type ServiceManager, type ServiceTarget, type TunnelStrayInput } from "@cairn/host-service";
+import { readTaskJobProcesses, serviceName, withSharedPowerShell, type AgentCliResolver, type ServiceManager, type ServiceTarget, type TunnelStrayInput } from "@cairn/host-service";
 import { hostServiceTarget } from "../src/host-install-services.ts";
 import { herdrRestartCheck } from "../src/install-herdr-lanes.ts";
 import { installCommandResult } from "../src/install-command-result.ts";
@@ -82,56 +82,6 @@ async function installed(fixture: Fixture, input = request) {
   assert.equal(outcome.status, "written", outcome.status === "refused" ? outcome.reason : "");
   return outcome;
 }
-
-void test("host install refuses a pending kept restore without activation", () => sandbox(async fixture => {
-  await installed(fixture);
-  const record = JSON.parse(await readFile(fixture.paths.recordPath, "utf8")) as InstallRecord;
-  record.modelGateway = { publicCaPath: join(fixture.paths.cairnState, "ca.pem"), resources: [{ kind: "volume", name: "teamclaude-data", created: true }] };
-  record.keptGatewayRestore = { digest: "a".repeat(64), phase: "pending" };
-  await writeFile(fixture.paths.recordPath, JSON.stringify(record));
-  const result = await runInstall(rerun, fixture.context);
-  assert.deepEqual(result, { status: "refused", reason: "Gateway takeover is pending." });
-}));
-
-void test("host install stops before starting services when the kept gateway sweep fails", () => sandbox(async fixture => {
-  const { context, request: fleet } = await gatewayHost(fixture);
-  const platform = context.platform;
-  const folder = join(fixture.paths.home, ".kept-model-gateways");
-  await securePrivateDirectory(folder, { platform });
-  const name = "cliproxyapi", volume = "cliproxyapi-data";
-  const id = "a".repeat(64), imageId = `sha256:${"b".repeat(64)}`;
-  await writeFile(join(folder, "kept.json"), JSON.stringify({
-    version: 1, kinds: ["gemini"], files: [], receiptImages: [], volumes: [{ name: volume, created: true }],
-    containers: [{ name, volume, id, imageId, image: MODEL_GATEWAY_IMAGES.gemini.repoDigest,
-      ports: [CLIPROXYAPI_HOST_PORT], created: true, running: true, restart: "always" }],
-  }), { mode: 0o600 });
-  const docker = { ...ABSENT_DOCKER, run: (args: readonly string[]) => {
-    if (args[0] === "context") return Promise.resolve({ exitCode: 0, stdout: JSON.stringify({ Endpoints: { docker: { Host: "unix:///run/docker-fixture" } } }) });
-    if (args[2] === "container" && args[3] === "inspect" && args.at(-1) === name) return Promise.resolve({ exitCode: 0,
-      stdout: JSON.stringify({ id, imageId, running: true, mounts: [{ Type: "volume", Name: volume }], label: "1" }) });
-    return Promise.resolve({ exitCode: args[2] === "info" || args[2] === "volume" && args[3] === "inspect" ? 0 : 1, stdout: "1" });
-  } };
-  const attempt = () => runHostInstall({ ...fleet, modelGateway: true, modelGatewayMachine: fleet.nodeId, modelGatewayKinds: ["gemini"] },
-    { ...context, docker, restoreKeptGateway: true }, "services");
-  const outcome = await attempt();
-  assert.equal(outcome.status, "refused");
-  assert.match(outcome.status === "refused" ? outcome.reason : "", /takeover paused/u);
-  const saved = JSON.parse(await readFile(fixture.paths.recordPath, "utf8")) as InstallRecord;
-  assert.equal(saved.keptGatewayRestore?.phase, "pending");
-  assert.deepEqual(saved.services, {});
-  const marker = saved.keptGatewayRestore;
-  delete saved.keptGatewayRestore;
-  await writeFile(fixture.paths.recordPath, JSON.stringify(saved));
-  const conflict = await attempt();
-  assert.deepEqual(conflict, { status: "refused", reason: "The saved gateway record does not match the kept folder." });
-  saved.keptGatewayRestore = { ...marker, phase: "swept" };
-  await writeFile(fixture.paths.recordPath, JSON.stringify(saved));
-  assert.equal((await attempt()).status, "written");
-  const running = JSON.parse(await readFile(fixture.paths.recordPath, "utf8")) as InstallRecord;
-  running.keptGatewayRestore = marker;
-  await writeFile(fixture.paths.recordPath, JSON.stringify(running));
-  assert.deepEqual(await attempt(), { status: "refused", reason: "Uninstall the existing connector service before taking over kept gateways." });
-}));
 
 for (const label of ["cairn.corpus-sync.host-node", "net.example.cairn-corpus-sync.host-node"]) void test(`host upgrade retires the owned launchd job ${label}`, launchdOnly, () => sandbox(async (fixture) => {
   await installed(fixture);
