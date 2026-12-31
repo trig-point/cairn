@@ -18,6 +18,7 @@ import { parseWindowsTaskName, serviceName, type HostCleanup, type ServiceDefini
 import { type UninstallContext } from "../../src/uninstall-plan.ts";
 import { keyMaterial, type GithubCall } from "../../src/uninstall-legacy-corpus.ts";
 import type { ModelGatewayDockerAdapter } from "../../src/model-gateway-runtime.ts";
+import { CODEX_LB_IMAGE, TEAMCLAUDE_IMAGE } from "../../src/model-gateway-install.ts";
 import { type GitGlobalConfig } from "../../src/uninstall-bootstrap.ts";
 import { publishHostMaterials, runKeyTool } from "../../src/host-install-materials.ts";
 import { ALLOWED_TO_REMAIN, AUDIT_WRITES, FOLDER_FIELDS, KNOWN_LEFTOVERS, LAUNCHER_WRITES, PLATFORM_WRITES, RESOLVED_PATHS, SHARED_WRITES, resolvedPaths } from "./install-footprint.mts";
@@ -353,4 +354,23 @@ export function decodeCompactPlist(text: string): unknown {
     return container;
   };
   return value();
+}
+
+export async function gatewayHost(fixture: Fixture) {
+  const record = JSON.parse(await readFile(fixture.paths.recordPath, "utf8")) as InstallRecord;
+  const publicCaPath = join(fixture.paths.cairnState, "model-gateway", "teamclaude-ca.pem");
+  await put(publicCaPath, "public CA\n");
+  record.modelGateway = {
+    resources: [
+      { kind: "container", name: "teamclaude", image: TEAMCLAUDE_IMAGE, volume: "teamclaude-data", ports: [3456], created: true },
+      { kind: "container", name: "teamclaude-login", image: TEAMCLAUDE_IMAGE, volume: "teamclaude-data", ports: [], created: true },
+      { kind: "volume", name: "teamclaude-data", created: true },
+      { kind: "container", name: "codex-lb", image: CODEX_LB_IMAGE, volume: "codex-lb-data", ports: [2455, 1455], created: true },
+      { kind: "volume", name: "codex-lb-data", created: true },
+    ],
+    publicCaPath,
+  };
+  await writeFile(fixture.paths.recordPath, JSON.stringify(record));
+  const containers = new Map([["teamclaude", TEAMCLAUDE_IMAGE], ["teamclaude-login", TEAMCLAUDE_IMAGE], ["codex-lb", CODEX_LB_IMAGE]]);
+  return { publicCaPath, containers, volumes: new Set(["teamclaude-data", "codex-lb-data"]), images: new Set([TEAMCLAUDE_IMAGE, CODEX_LB_IMAGE]) };
 }
