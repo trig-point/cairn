@@ -94,9 +94,9 @@ function unlistedNow({ fleetStatePath, roots }: HostStatePaths): SavedSet["unlis
 }
 
 /** The files on the list that exist now, without what a restore left beside them. */
-export function hostStateFiles({ fleetStatePath, roots }: HostStatePaths): StateFile[] {
+export function hostStateFiles({ fleetStatePath, roots }: HostStatePaths, entries = HOST_STATE): StateFile[] {
   const named = (name: string): boolean => !FOLDER_LOCK.test(name) && !LEFT_BESIDE.test(name);
-  return HOST_STATE.flatMap((entry) => [entry.path, ...entry.also ?? []].flatMap((place): StateFile[] => {
+  return entries.flatMap((entry) => [entry.path, ...entry.also ?? []].flatMap((place): StateFile[] => {
     const root = entry.root === "fleet" ? fleetStatePath : roots[entry.root];
     if (root === undefined) return [];
     const path = normalize(hostStatePath(entry.root, root, place));

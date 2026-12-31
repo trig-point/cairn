@@ -6,9 +6,7 @@ import { listenForWindowsStop, withSharedPowerShell, type WindowsStopListener } 
 import { fileURLToPath } from "node:url";
 import { loadConfig, readBootstrapUrl, readCommitCount, readReleaseBuild, readSidecarRuntimeDigest, readSidecarRuntimeDigestParallel, resolveLaneTemplatesPath, resolveFleetStatePath } from "@cairn/contract/config";
 import type { FleetReloadOutcome } from "./connector-uplink/registry-reload.ts";
-import { ExactReloadConfigError, captureRegistryReloadReporter, createRequestedReload, readExactReloadConfig, reportRegistryReload, type RequestedReloadResult } from "./connector-uplink/registry-reload-report.ts";
-import { startRegistryReloadTrigger } from "./connector-uplink/registry-reload-trigger.ts";
-import { NotHostError, requireHostStart } from "./host-start.ts";
+import type { RequestedReloadResult } from "./connector-uplink/registry-reload-report.ts";
 import { startHostMoveRecovery, waitForHostMoveRecovery } from "./move-record-route.ts";
 import { armShutdownDeadline } from "./shutdown.ts";
 
@@ -46,6 +44,9 @@ async function readRuntimeDigest(releaseRoot: string): Promise<string | undefine
 }
 
 async function main(): Promise<void> {
+  const { ExactReloadConfigError, captureRegistryReloadReporter, createRequestedReload, readExactReloadConfig, reportRegistryReload } = await import("./connector-uplink/registry-reload-report.ts");
+  const { startRegistryReloadTrigger } = await import("./connector-uplink/registry-reload-trigger.ts");
+  const { NotHostError, requireHostStart } = await import("./host-start.ts");
   let announceStopped!: () => void;
   const stopped = new Promise<void>((resolve) => { announceStopped = resolve; });
   let closePromise: Promise<void> | undefined;
@@ -213,7 +214,11 @@ async function main(): Promise<void> {
   await closePromise;
 }
 
-void withSharedPowerShell(main).catch((error: unknown) => {
+const starting = process.argv[2] === "--rehearsal"
+  ? import("./rehearsal.ts").then(({ rehearse }) => rehearse(process.env.CAIRN_REHEARSAL_ROOT, Number(process.argv[3])))
+  : withSharedPowerShell(main);
+
+void starting.catch((error: unknown) => {
   // Failed composition can leave handles open; exit after the shared helper closes so supervision restarts us.
   process.stderr.write(`${error instanceof Error ? `${error.name}: ${error.message}` : String(error)}\n`, () => {
     process.exit(1);
