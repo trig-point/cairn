@@ -42,7 +42,7 @@ type Docker = (args: string[], input: string, signal: AbortSignal) => Promise<{ 
 type Install = Parameters<typeof inspectInstalledGemini>[0];
 function helper(selector: string, network: string, deadline: number) {
   return `
-import { constants, openSync, readSync, fstatSync, closeSync, readdirSync, readlinkSync } from "node:fs";
+import { constants, openSync, readSync, fstatSync, closeSync, readdirSync, readlinkSync, lstatSync } from "node:fs";
 import { request } from "node:https";
 import { createHash } from "node:crypto";
 const emit = value => process.stdout.write(JSON.stringify(value));
@@ -51,37 +51,37 @@ const flags = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
 const fingerprint = value => createHash("sha256").update(value).digest("hex");
 try {
   const dir = openSync(${JSON.stringify(CLIPROXY_AUTH_DIR)}, flags | constants.O_DIRECTORY);
-  const entries = readdirSync("/proc/self/fd/" + dir);
+  const folder = "/proc/self/fd/" + dir, entries = readdirSync(folder);
+  const identity = (name, stat) => fingerprint([name, stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join("\\0"));
   if (entries.length > 256) throw new Error();
   let credential;
   for (const name of entries) {
-    if (!/^[A-Za-z0-9._-]+$/.test(name) || name === "." || name === "..") throw new Error();
-    const fd = openSync("/proc/self/fd/" + dir + "/" + name, flags);
-    const info = fstatSync(fd, { bigint: true });
-    const identity = stat => fingerprint([name, stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join("\\0"));
-    const bytes = Buffer.alloc(131073);
+    if (!name.endsWith(".json")) continue;
+    if (!/^[A-Za-z0-9._@+-]+$/.test(name)) throw new Error();
+    const fd = openSync(folder + "/" + name, flags);
+    const info = fstatSync(fd, { bigint: true }), bytes = Buffer.alloc(131073);
     let size = 0;
     try {
       if (!info.isFile()) throw new Error();
-      if (!name.endsWith(".json")) continue;
       for (let count; size < bytes.length && (count = readSync(fd, bytes, size, bytes.length - size, null));) size += count;
-      if (identity(info) !== identity(fstatSync(fd, { bigint: true }))) throw new Error();
+      if (identity(name, info) !== identity(name, fstatSync(fd, { bigint: true }))) throw new Error();
     } finally { closeSync(fd); }
     if (size === bytes.length) throw new Error();
     const auth = JSON.parse(bytes.subarray(0, size).toString("utf8"));
     if (auth.type !== "meta" || auth.disabled === true) continue;
     if (credential || auth.auth_kind !== "oauth" || typeof auth.dca_token !== "string" || !/^dca:[^\\s]+$/.test(auth.dca_token)) throw new Error();
-    credential = { token: auth.dca_token, id: identity(info) };
+    credential = { name, token: auth.dca_token, id: identity(name, info) };
   }
-  closeSync(dir);
   const selector = ${JSON.stringify(selector)};
   if (!selector) emit(credential ? credential.id : "no-account");
   else if (credential?.id !== selector || readlinkSync("/proc/self/ns/net") !== ${JSON.stringify(network)} || Date.now() >= ${deadline}) emit("failed");
   else {
-    const payload = await new Promise((resolve, reject) => {
+    const { name, token } = credential, selected = lstatSync(folder + "/" + name, { bigint: true, throwIfNoEntry: false });
+    if (!selected?.isFile() || identity(name, selected) !== selector) emit("failed");
+    else emit(await new Promise((resolve, reject) => {
       const send = request("https://api.meta.ai/muse-code/key", {
         method: "POST", agent: false, headers: { Accept: "application/json", "Content-Type": "application/json",
-          "Content-Length": 2, "x-api-version": "1.0.0", Authorization: "Bearer " + credential.token },
+          "Content-Length": 2, "x-api-version": "1.0.0", Authorization: "Bearer " + token },
       }, async response => {
         try {
           if ([401, 403, 429].includes(response.statusCode)) { resolve("refused"); response.destroy(); return; }
@@ -97,9 +97,9 @@ try {
       });
       send.on("error", reject);
       send.end("{}");
-    });
-    emit(payload);
+    }));
   }
+  closeSync(dir);
 } catch { process.exitCode = 1; }
 finally { clearTimeout(timer); }`;
 }
@@ -114,8 +114,7 @@ export async function openCliproxyMuseUsage(docker: Docker, record: Install, sig
   if (!await verify()) throw new CliproxyReadError("Muse gateway run changed.", "container-identity-mismatch");
   const image = await docker(["image", "inspect", "--format", "{{.Id}}", IMAGE], "", signal);
   if (image.exitCode !== 0 || !/^sha256:[a-f0-9]{64}$/u.test(image.stdout.trim())) return "helper-unavailable" as const;
-  const ns = await docker(["exec", target.id, "readlink", "/proc/self/ns/net"], "", signal);
-  const network = ns.stdout.trim();
+  const ns = await docker(["exec", target.id, "readlink", "/proc/self/ns/net"], "", signal), network = ns.stdout.trim();
   if (ns.exitCode !== 0 || !NAMESPACE.test(network) || !await verify()) return "failed" as const;
   async function run(selector: string, deadline: number) {
     const name = `cairn-muse-usage-${randomUUID()}`;
@@ -126,14 +125,13 @@ export async function openCliproxyMuseUsage(docker: Docker, record: Install, sig
         "--mount", `type=volume,src=${target.volume},dst=/data,volume-nocopy,readonly`,
         "--entrypoint", "/usr/bin/env", IMAGE, "-i", "/usr/local/bin/node", "--input-type=module", "-"],
       helper(selector, network, deadline), AbortSignal.any([signal, AbortSignal.timeout(Math.max(1, deadline - Date.now()))]));
-      if (result.exitCode === 0 && Buffer.byteLength(result.stdout) <= OUTPUT_BYTES) return JSON.parse(result.stdout) as unknown;
+      return result.exitCode === 0 && Buffer.byteLength(result.stdout) <= OUTPUT_BYTES ? JSON.parse(result.stdout) as unknown : undefined;
     } catch (error) {
       if (!(error instanceof Error)) throw error;
       return undefined;
     } finally {
       await docker(["rm", "-f", name], "", AbortSignal.timeout(4000)).catch((error: unknown) => ({ error }));
     }
-    return undefined;
   }
   const account = await run("", Date.now() + 5000);
   if (account === "no-account") return account;

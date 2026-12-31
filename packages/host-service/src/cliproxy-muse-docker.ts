@@ -1,8 +1,7 @@
 import { spawn } from "node:child_process";
-import { mkdtemp, rmdir } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-
 const CLEARED = ["DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH", "DOCKER_CONFIG", "WSLENV"];
 type Reply = { exitCode: number; stdout: string };
 type Run = (program: string, args: string[], input: string, signal: AbortSignal, env: NodeJS.ProcessEnv) => Promise<Reply>;
@@ -26,10 +25,9 @@ function runDocker(program: string, args: string[], input: string, signal: Abort
     }
   });
 }
-
 const local = (endpoint: string) => /^unix:\/\/\/[\w./ -]+$/u.test(endpoint) || /^npipe:\/\/\/\/\.\/pipe\/[\w.-]+$/iu.test(endpoint);
+const contextInspect = ["docker", "context", "inspect", "--format", '{{.Endpoints.docker.Host}}'] as const;
 const text = (reply: Reply) => reply.exitCode === 0 ? reply.stdout.trim() : "";
-
 export async function openMuseDocker(signal: AbortSignal, configured: string | undefined, platform = process.platform,
   environment = process.env, launch: Run = runDocker) {
   const values = Object.fromEntries(Object.entries(environment).map(([key, value]) => [key.toUpperCase(), value]));
@@ -39,7 +37,7 @@ export async function openMuseDocker(signal: AbortSignal, configured: string | u
   const context = values.DOCKER_CONTEXT;
   let endpoint = values.DOCKER_HOST ?? "";
   if (context !== undefined || endpoint === "") {
-    endpoint = text(await invoke("docker", ["context", "inspect", "--format", '{{.Endpoints.docker.Host}}',
+    endpoint = text(await invoke("docker", [...contextInspect.slice(1),
       ...(context === undefined ? [] : ["--", context])], "", signal, { ...env, DOCKER_CONFIG: values.DOCKER_CONFIG }));
     if ((endpoint === "" && (platform !== "win32" || context !== undefined || values.DOCKER_HOST !== undefined)) ||
         (endpoint !== "" && !local(endpoint))) return undefined;
@@ -47,20 +45,22 @@ export async function openMuseDocker(signal: AbortSignal, configured: string | u
   if (endpoint !== "") {
     const config = await mkdtemp(join(tmpdir(), "cairn-muse-docker-"));
     const run = (args: string[], input: string, bound: AbortSignal) => invoke("docker", ["--host", endpoint, ...args], input, bound, { ...env, DOCKER_CONFIG: config });
-    const close = () => rmdir(config);
+    const close = () => rm(config, { recursive: true, force: true });
     if (platform !== "win32" || text(await run(["info", "--format", "{{.ServerVersion}}"], "", signal)) !== "") return { run, close };
     await close();
   }
   if (platform !== "win32" || context !== undefined || values.DOCKER_HOST !== undefined) return undefined;
   const distro = text(await invoke("wsl.exe", ["--exec", "printenv", "WSL_DISTRO_NAME"]));
   if (!/^[A-Za-z0-9_. -]+$/u.test(distro) || distro.startsWith("-")) return undefined;
+  const socket = text(await invoke("wsl.exe", ["-d", distro, "--exec", ...contextInspect]));
+  if (!socket.startsWith("unix:///") || !local(socket)) return undefined;
   const wsl = (args: string[], input = "", bound = signal) => invoke("wsl.exe", ["-d", distro, "--exec", "env",
     ...CLEARED.flatMap(key => ["-u", key]), ...args], input, bound);
   const config = text(await wsl(["mktemp", "-d", "/tmp/cairn-muse-docker.XXXXXXXX"]));
   if (!/^\/tmp\/cairn-muse-docker\.[A-Za-z0-9]{8}$/u.test(config)) return undefined;
   return {
     run: (args: string[], input: string, bound: AbortSignal) =>
-      wsl(["docker", "--config", config, "--host", "unix:///var/run/docker.sock", ...args], input, bound),
-    close: () => wsl(["rmdir", config], "", AbortSignal.timeout(4000)),
+      wsl(["docker", "--config", config, "--host", socket, ...args], input, bound),
+    close: () => wsl(["rm", "-rf", "--", config], "", AbortSignal.timeout(4000)),
   };
 }

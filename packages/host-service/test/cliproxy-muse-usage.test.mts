@@ -3,7 +3,6 @@ import { readdir } from "node:fs/promises";
 import { test } from "node:test";
 import { MODEL_GATEWAY_IMAGES } from "@cairn/contract/fleet";
 import { openCliproxyMuseUsage, openMuseDocker, parseMuseUsage } from "../src/cliproxy-muse-usage.ts";
-
 void test("Muse parses each window independently without inventing zero or accepting invalid resets", () => {
   const response = (window: unknown, weekly: unknown) => parseMuseUsage({ subs_usage: { window, weekly } });
   assert.deepEqual(response({ used_percent: -0, resets_at: " 1798491370 ", window_duration_mins: " 300 " },
@@ -16,7 +15,6 @@ void test("Muse parses each window independently without inventing zero or accep
     { fiveHour: "not-reported", weekly: { percentUsed: 8, resetAt: null } });
   assert.equal(parseMuseUsage({ is_subs_active: false }), "subscription-inactive");
 });
-
 const containerId = "a".repeat(64);
 const imageId = "sha256:" + "b".repeat(64);
 const instance = "2026-12-28T18:00:00.000000001Z";
@@ -24,7 +22,6 @@ const volume = "cliproxy-data";
 const record = { resources: [{ kind: "container" as const, name: "cliproxyapi", image: MODEL_GATEWAY_IMAGES.gemini.repoDigest,
   volume, containerId, created: true }] };
 const signal = () => new AbortController().signal;
-
 function fakeDocker() {
   const calls: { args: string[]; bound: AbortSignal; input: string }[] = [];
   let startedAt = instance;
@@ -41,7 +38,6 @@ function fakeDocker() {
   };
   return { run, calls, restart() { startedAt = "2026-12-28T18:00:00.000000002Z"; } };
 }
-
 void test("Muse refuses a restarted container before launching the networked helper", async () => {
   const docker = fakeDocker();
   const reader = await openCliproxyMuseUsage(docker.run, record, signal());
@@ -51,7 +47,6 @@ void test("Muse refuses a restarted container before launching the networked hel
   assert.equal(await reader.probe(Date.now() + reader.probeMs), "failed");
   assert.equal(docker.calls.filter(({ args }) => args[0] === "run").length, 1);
 });
-
 void test("Muse cleans up lost Docker delivery with a fresh signal and treats the POST result as unknown", async () => {
   const world = fakeDocker();
   const caller = new AbortController();
@@ -69,7 +64,6 @@ void test("Muse cleans up lost Docker delivery with a fresh signal and treats th
   assert.deepEqual(cleanup?.args, ["rm", "-f", launch.args[launch.args.indexOf("--name") + 1]]);
   assert.equal(cleanup?.bound.aborted, false);
 });
-
 void test("Muse rejects remote Docker and pins a local endpoint with a clean configuration", async () => {
   const events: { args: string[]; env: NodeJS.ProcessEnv }[] = [];
   const launch: NonNullable<Parameters<typeof openMuseDocker>[4]> = (_program, args, _stdin, _signal, env) => {
@@ -79,6 +73,9 @@ void test("Muse rejects remote Docker and pins a local endpoint with a clean con
   assert.equal(await openMuseDocker(signal(), "ssh://remote", "darwin", {}, launch), undefined);
   assert.equal(await openMuseDocker(signal(), undefined, "darwin", { DOCKER_CONTEXT: "remote" }, launch), undefined);
   assert.equal(events.length, 1);
+  const wsl: typeof launch = (program, args) => Promise.resolve(program === "docker" ? { exitCode: 1, stdout: "" }
+    : { exitCode: 0, stdout: args.includes("printenv") ? "Ubuntu" : args.includes("mktemp") ? "/tmp/cairn-muse-docker.ABCDEFGH" : "ssh://remote" });
+  assert.equal(await openMuseDocker(signal(), undefined, "win32", {}, wsl), undefined, "WSL remote context");
   const endpoint = "unix:///var/run/docker.sock";
   const docker = await openMuseDocker(signal(), undefined, "darwin",
     { DOCKER_HOST: endpoint, DOCKER_CONFIG: "/old", DOCKER_TLS_VERIFY: "1", DOCKER_CERT_PATH: "/old", WSLENV: "TOKEN/u" }, launch);
@@ -92,28 +89,30 @@ void test("Muse rejects remote Docker and pins a local endpoint with a clean con
     assert.deepEqual(await readdir(event.env.DOCKER_CONFIG!), []);
   } finally { await docker.close(); }
 });
-
 void test("Muse helper emits only validated windows and discards refusal and redirect bodies", async () => {
   const world = fakeDocker();
   const auth = Buffer.from(JSON.stringify({ type: "meta", auth_kind: "oauth", dca_token: "dca:fixture-secret" }));
   const vendor = Buffer.from(JSON.stringify({ api_key: "fixture-minted-key", subs_usage: { window: { used_percent: 5 } } }));
   const { createHash } = await import("node:crypto");
   const { runInNewContext } = await import("node:vm");
-  let status = 200;
-  let posts = 0;
+  let status = 200, posts = 0, replace = false;
   let bodyReads = 0;
   const run: Parameters<typeof openCliproxyMuseUsage>[0] = async (args, input, bound) => {
     if (args[0] !== "run") return world.run(args, input, bound);
     let stdout = "";
     const process = { stdout: { write: (chunk: string) => { stdout += chunk; } }, exitCode: 0 };
     const stat = { isFile: () => true, dev: 1n, ino: 2n, size: BigInt(auth.length), mtimeNs: 3n, ctimeNs: 4n };
+    const google = Buffer.from('{"type":"antigravity"}');
     const source = input.replace(/^import .+;$/gmu, "");
     await runInNewContext(`(async () => {${source}})()`, {
       process, createHash, Buffer, setTimeout: () => 1, clearTimeout: () => undefined,
       constants: { O_RDONLY: 0, O_NOFOLLOW: 1, O_NONBLOCK: 2, O_DIRECTORY: 4 },
-      openSync: () => 6, fstatSync: () => stat, closeSync: () => undefined, readdirSync: () => ["meta-fixture.json"],
+      openSync: (path: string) => path.endsWith("/logs") ? 7 : path.endsWith("@example.com.json") ? 8 : 6,
+      fstatSync: (fd: number) => ({ ...stat, isFile: () => fd !== 7 }),
+      lstatSync: () => ({ ...stat, ino: replace ? 9n : stat.ino }), closeSync: () => undefined,
+      readdirSync: () => ["logs", "meta-fixture.json", "antigravity-user+test@example.com.json"],
       readlinkSync: () => "net:[4242]",
-      readSync: (_fd: number, bytes: Buffer, offset: number) => offset === 0 ? auth.copy(bytes) : 0,
+      readSync: (fd: number, bytes: Buffer, offset: number) => offset === 0 ? (fd === 8 ? google : auth).copy(bytes) : 0,
       request: (url: string, options: { method: string; headers: Record<string, string> }, reply: (response: unknown) => Promise<void>) => ({
         on: () => undefined,
         end: (body: string) => {
@@ -138,6 +137,8 @@ void test("Muse helper emits only validated windows and discards refusal and red
     status = refusal;
     assert.equal(await reader.probe(Date.now() + reader.probeMs), refusal === 302 ? "failed" : "refused");
   }
+  replace = true;
+  assert.equal(await reader.probe(Date.now() + reader.probeMs), "failed");
   assert.equal(posts, 5);
   assert.equal(bodyReads, 1);
 });
