@@ -1047,6 +1047,52 @@ void test("CAI-8032: an In Review ticket with no lane, open pull request or merg
     { word: "in-progress", blocked: 0, needYou: 0 }, "the same ticket with an open pull request is work in motion");
 });
 
+void test("CAI-8032: a merged In Review ticket beside independent blocked work reads Blocked, never Ready to deploy", () => {
+  const mergedOf = (issueRef: ExternalRef) => issueRef.externalId === "CAI-1" ? mergedPr("pr-CAI-1") : [];
+  // The Director tier repro: the merged ticket is in review, the next ticket waits behind it, directly or through another ticket.
+  assert.deepEqual(statusOf([member("CAI-1", "review"), member("CAI-2", "todo", [blockedBy("CAI-1")])], { pullRequestsOf: mergedOf }), { word: "ready-to-deploy" });
+  assert.deepEqual(statusOf([member("CAI-1", "review"), member("CAI-2", "todo", [blockedBy("CAI-1")]), member("CAI-3", "todo", [blockedBy("CAI-2")])], { pullRequestsOf: mergedOf }), { word: "ready-to-deploy" });
+  assert.deepEqual(statusOf([member("CAI-1", "review"), member("CAI-2", "todo", [blockedBy("CAI-50")])],
+    { pullRequestsOf: mergedOf, fleet: silent("offline") }), { word: "blocked", reason: "Waits for CAI-50", notConnected: ["studio"] },
+  "an unrelated blocker keeps the project Blocked and names the disconnected machine");
+  assert.deepEqual(statusOf([member("CAI-1", "review"), member("CAI-2", "todo")], { pullRequestsOf: mergedOf, asks: ["CAI-2"] }),
+    { word: "blocked", reason: "Waiting on you", needYou: 1 }, "an open ask beside the merged ticket is not a deploy wait");
+});
+
+void test("CAI-8032: an In Progress ticket with a merged pull request and no lane reads Idle, never Ready to deploy", () => {
+  assert.deepEqual(statusOf([member("CAI-1", "doing")], { pullRequestsOf: () => mergedPr("pr-CAI-1") }),
+    { word: "idle", reason: "Ready tickets waiting for a lane" });
+});
+
+void test("CAI-8032: an In Review ticket whose pull request reads failed or were never read stays In progress at no lane", () => {
+  const inReview = [member("CAI-1", "review")];
+  const moving = { word: "in-progress", blocked: 0, needYou: 0 } as const;
+  assert.deepEqual(statusOf(inReview, { pullRequestsOf: () => [], pullRequestReadOf: () => ({ latest: "failed", confirmed: null }) }), moving);
+  assert.deepEqual(statusOf(inReview, { pullRequestsOf: () => [], pullRequestReadOf: () => ({ latest: "unread", confirmed: null }) }), moving);
+  assert.deepEqual(statusOf(inReview, { pullRequestsOf: () => [],
+    pullRequestReadOf: () => ({ latest: "read", confirmed: { readAt: iso(0), pullRequests: [{ prRef: ref("pr-1", "github"), row: { outcome: "unread" } }] } }) }), moving);
+  const mergedRow = failed(row<"pr-status">({ role: "pr-status" },
+    { repositoryRef: ref("cairn", "github"), state: "merged", draft: false, checks: "none", headOid: "a".repeat(40), mergedAt: iso(0) }), "github: 502");
+  assert.deepEqual(statusOf(inReview, { pullRequestsOf: () => [], pullRequestReadOf: () => ({ latest: "read", confirmed: { readAt: iso(0), pullRequests: [{ prRef: ref("pr-1", "github"), row: mergedRow }] } }) }), moving);
+  assert.deepEqual(statusOf(inReview, { pullRequestsOf: () => mergedPr("pr-CAI-1"),
+    pullRequestReadOf: () => ({ latest: "read", confirmed: { readAt: iso(0), pullRequests: mergedPr("pr-CAI-1") } }) }), { word: "ready-to-deploy" },
+  "the same ticket with its pull requests read reads Ready to deploy");
+});
+
+void test("CAI-8032: a ticket waiting on its description reads Blocked, unless it has started", () => {
+  const described = { ...member("CAI-1", "todo"), descriptionWait: "a vendor reply" };
+  assert.deepEqual(statusOf([described]), { word: "blocked", reason: "Waits for: a vendor reply" });
+  assert.deepEqual(statusOf([{ ...described, category: "started" as const, workflowStateId: "doing", workflowStateName: "doing" }]),
+    { word: "idle", reason: "Ready tickets waiting for a lane" });
+  assert.deepEqual(statusOf([described], { plan: planFor("CAI-1", "a plan event") }), { word: "blocked", reason: "Waits for: a plan event" });
+});
+
+void test("CAI-8032: a project that has not begun reads In progress with an unknown lane or a confirmed open pull request", () => {
+  const notBegun = { change: (rows: ItemEvidence): ItemEvidence => ({ ...rows, ...evidence([waiting]) }), asks: ["CAI-1"] };
+  assert.deepEqual(statusOf([], { ...notBegun, claims: [claim("CAI-1", "unknown")] }), { word: "in-progress", blocked: 1, needYou: 1 });
+  assert.deepEqual(statusOf([], { ...notBegun, pullRequestsOf: () => openPr }), { word: "in-progress", blocked: 1, needYou: 1 });
+});
+
 void test("the Blocked reason names you first, then the ticket at the end of the chain, then the event", () => {
   const event = planFor("CAI-3", "a vendor reply");
   const asked = member("CAI-4", "todo");

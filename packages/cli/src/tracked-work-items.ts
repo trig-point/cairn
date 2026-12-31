@@ -76,12 +76,37 @@ const printable = escapeUnprintable;
 function statusText(status: ProjectStatus): string {
   const word = status.word.replaceAll("-", " ");
   const line = "reason" in status ? `${word}: ${printable(status.reason)}` : word;
-  if (status.word === "in-progress") return status.blocked > 0 || status.needYou > 0 ? `${line} (${status.blocked} blocked, ${status.needYou} need you)` : line;
-  if (status.word !== "blocked" && status.word !== "not-started") return line;
-  const { needYou = 0 } = status;
-  const machines = status.word === "blocked" ? status.notConnected ?? [] : [];
-  const notes = [...(needYou > 0 ? [`${needYou} need you`] : []), ...(machines.length > 0 ? [`${machines.map(printable).join(", ")} not connected`] : [])];
-  return notes.length === 0 ? line : `${line} (${notes.join(", ")})`;
+  const notesOf = (needYou: number, machines: readonly string[]): string =>
+    [...(needYou > 0 ? [`${needYou} need you`] : []), ...(machines.length > 0 ? [`${machines.map(printable).join(", ")} not connected`] : [])]
+      .join(", ");
+  switch (status.word) {
+    case "idle": {
+      const notes = [
+        ...(status.blocked === undefined || status.blocked === 0 ? [] : [`${status.blocked} blocked`]),
+        notesOf(status.needYou ?? 0, status.notConnected ?? []),
+      ].filter((note) => note !== "").join(", ");
+      return notes === "" ? line : `${line} (${notes})`;
+    }
+    case "ready-to-deploy": {
+      const notes = notesOf(status.needYou ?? 0, []);
+      return notes === "" ? line : `${line} (${notes})`;
+    }
+    case "blocked": {
+      const notes = notesOf(status.needYou ?? 0, status.notConnected ?? []);
+      return notes === "" ? line : `${line} (${notes})`;
+    }
+    case "not-started": {
+      const notes = notesOf(status.needYou ?? 0, []);
+      return notes === "" ? line : `${line} (${notes})`;
+    }
+    case "in-progress":
+      return status.blocked > 0 || status.needYou > 0 ? `${line} (${status.blocked} blocked, ${status.needYou} need you)` : line;
+    case "abandoned":
+    case "not-read-yet":
+    case "missing":
+    case "done":
+      return line;
+  }
 }
 
 function sourceText(source: SourceStatus): string {

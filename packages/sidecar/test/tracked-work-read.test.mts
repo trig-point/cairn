@@ -1140,6 +1140,19 @@ void test("a project that waits reads Blocked once the host has run five minutes
   assert.deepEqual(status(operator), moving);
 });
 
+void test("CAI-8032: a started ticket whose pull requests were never read stays In progress at no lane, until the read lands", (t) => {
+  const clock = { at: HOST_START_MS, cost: 0, reads: 0 };
+  const fleet: FleetReading = { roster: [], stamping: new Set([DEFAULT_NODE]), notReporting: new Map() };
+  const { register, call, store } = harness(t, { ...SEEDED, clock, fleet: () => fleet });
+  const registered = register(registration());
+  assert.ok(registered.type === "tracked-work.registered");
+  seed(store, [{ id: "CAI-1", title: "In review", open: true, started: true, minute: 1 }], new Map(), new Map(), { readAt: "2026-12-06T09:59:30.000Z" });
+  const status = () => summaryOf(call("tracked-work.summary.get", JSON.stringify({ directors: { scope: "all" }, project: registered.itemId }))).rail[0]?.status;
+  assert.deepEqual(status(), { word: "in-progress", blocked: 0, needYou: 0 }, "no pull request read was stored, so no quiet project is claimed");
+  writeStartedPrs(store, { connectionId: "linear", externalId: "CAI-1" }, "trig-point/cairn", []);
+  assert.deepEqual(status(), { word: "idle", reason: "Ready tickets waiting for a lane" }, "the read landed and found no pull request");
+});
+
 /** The page, summary and completed-slice reads of one project, with the slice at the summary's revision. */
 function projectReads(call: ReturnType<typeof harness>["call"], project: string) {
   const request = { directors: { scope: "all" }, project } as const;

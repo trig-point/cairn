@@ -710,6 +710,7 @@ export function createTrackedWorkDispositions(
       readyWaits: access!.readyWaits === undefined || lanesNeverSetUp(reading) ? undefined
         : new Map(items.map(({ item }) => [item.itemId, access!.readyWaits!.answer(item, access!.policyFor(item.projectRef.connectionId).staleAfterMs, evidenceOf, outsideTickets)])),
       pullRequestsOf: (issueRef: ExternalRef) => ticketPrReads(store, issueRef).confirmed?.pullRequests,
+      pullRequestReadOf: (issueRef: ExternalRef) => ticketPrReads(store, issueRef),
       ...storedPullReads(store, access!.readyTickets?.() ?? new Set()),
       reviewTokens: store.readObservation(REVIEW_TOKENS_SUBJECT, { role: "review-tokens" }),
       buildTokens: store.readObservation(BUILD_TOKENS_SUBJECT, { role: "build-tokens" }),
