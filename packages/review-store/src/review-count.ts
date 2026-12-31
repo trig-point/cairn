@@ -118,21 +118,26 @@ function voters(seats: readonly Seat[], standing: readonly Seat[], declined: rea
 }
 type Voter = ReturnType<typeof voters>[number];
 const missingSetup = "a report of what is set up from the 30 days before";
+type SetupAnswer = { machine: string; reviewer: string; company: ReviewCompany | null; whenAlone: boolean; setUp: boolean };
+function setupAnswers(report: CountSetUp): Map<string, SetupAnswer> {
+  const answers = new Map<string, SetupAnswer>();
+  for (const { seatId, state } of report.reviewers) {
+    const known = knownSeat(seatId);
+    if (!known || known.aside || state === "unknown" || (report.enabledOnly !== true && optInReviewSeatIds.has(seatId))) continue;
+    const reviewer = seatId === GEMINI_HYDROGEN_SEAT ? GEMINI_HELIUM_MODEL : known.name;
+    answers.set(reviewer, { machine: report.machine, reviewer, company: known.company, whenAlone: known.whenAlone,
+      setUp: state === "set-up" || answers.get(reviewer)?.setUp === true });
+  }
+  return answers;
+}
 function newestAnswers(reports: readonly CountSetUp[]) {
   const recent = [...reports]
     .sort((left, right) => Date.parse(left.at) - Date.parse(right.at) || Date.parse(left.receivedAt) - Date.parse(right.receivedAt));
-  const newest = new Map<string, { machine: string; reviewer: string; company: ReviewCompany | null; whenAlone: boolean; setUp: boolean }>();
+  const newest = new Map<string, SetupAnswer>();
   const configured = new Map<string, CountSetUp>();
   const uncertain = new Set<string>();
   for (const report of recent) {
-    const answers = new Map<string, { machine: string; reviewer: string; company: ReviewCompany | null; whenAlone: boolean; setUp: boolean }>();
-    for (const { seatId, state } of report.reviewers) {
-      const known = knownSeat(seatId);
-      if (!known || known.aside || state === "unknown" || (report.enabledOnly !== true && optInReviewSeatIds.has(seatId))) continue;
-      const reviewer = seatId === GEMINI_HYDROGEN_SEAT ? GEMINI_HELIUM_MODEL : known.name;
-      answers.set(reviewer, { machine: report.machine, reviewer, company: known.company, whenAlone: known.whenAlone,
-        setUp: state === "set-up" || answers.get(reviewer)?.setUp === true });
-    }
+    const answers = setupAnswers(report);
     const onlyUnknown = report.reviewers.length > 0 && report.reviewers.every(({ state }) => state === "unknown");
     if (report.enabledOnly === true && !onlyUnknown) {
       for (const [key, answer] of newest) if (answer.machine === report.machine) newest.delete(key);

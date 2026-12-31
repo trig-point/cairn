@@ -173,6 +173,10 @@ export function parseReviewSeatId(id: string, family?: ReviewListFamily): Parsed
     return modelPattern.test(model) && `reviewer.${provider}.${encodeModel(model)}` === id && seatIdPattern.test(id)
       ? reviewerName(modelReviewerName(provider, model)) : undefined;
   }
+  return parsePinnedSeat(id, family) ?? parseDerivedSeat(id, family);
+}
+
+function parsePinnedSeat(id: string, family?: ReviewListFamily): ParsedReviewSeat | undefined {
   for (const [rosterFamily, roster] of [["review", reviewSeats], ["approach", approachSeats]] as const) {
     if ((family !== undefined && family !== rosterFamily)) continue;
     const pin = roster.find(seat => seat.id === id);
@@ -184,7 +188,7 @@ export function parseReviewSeatId(id: string, family?: ReviewListFamily): Parsed
         whenAlone: identity.whenAlone, pool: identity.pool };
     }
   }
-  return parseDerivedSeat(id, family);
+  return undefined;
 }
 
 function parseDerivedSeat(id: string, family?: ReviewListFamily): ParsedReviewSeat | undefined {
