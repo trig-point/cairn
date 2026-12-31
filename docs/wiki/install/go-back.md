@@ -61,7 +61,8 @@ Run the three health checks again.
   `& $node "$runner\host-deploy-runner.mts" close-journal $digest stayed` (if `close-journal` says
   the journal is already ended, that is fine; there is nothing left to end).
 - **The receipt says the update broke off before it stopped Cairn: do not go back.** The old build
-  is still installed.
+  is still installed. This also applies when the receipt gives a reason preparation could not repeat,
+  such as a missing or mismatched go file, a reached repeat limit, or a runner that did not pick up.
 - The host cannot be reached: going back does not help. Check that the machine is on and online and
   that its SSH service answers.
 - Only the public address fails: going back does not help. Look at the tunnel task and Cloudflare.

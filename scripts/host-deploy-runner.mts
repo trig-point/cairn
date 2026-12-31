@@ -643,6 +643,7 @@ export async function placeRelease(releases: string, sha: string, digest: string
     if (!existing) renameSync(unpacked, releaseDir);
     else asides.push(swapRelease(unpacked, releaseDir, digest, replacement.rename ?? renameSync));
   } catch (error) {
+    if (error instanceof UpdateChildBusy) throw error;
     const problem = remove(scratch);
     if (problem !== undefined && error instanceof Error) error.message = `${error.message}; ${problem}`;
     throw error;
@@ -1255,18 +1256,20 @@ export async function waitForOldHost(go: Go, initial: Record<string, unknown>,
   if (typeof initial.bootIdentity !== "string" || initial.bootIdentity === "") throw new Refused("Windows boot identity is unavailable");
   const until = liveNow(io) + left(START_TASKS_MS);
   const remaining = (ceiling: number) => Math.min(left(ceiling), until - liveNow(io));
-  let facts = initial;
+  let facts = initial, readError: unknown;
   while (remaining(LOOPBACK_READ_MS) > 0) {
     if (isRecord(facts.tasks) && facts.tasks["cairn.herdr"] === "Running") {
-      const current = await io.loopbackRead(configPath, remaining(LOOPBACK_READ_MS) / 2);
+      const current = await io.loopbackRead(configPath, Math.floor(remaining(LOOPBACK_READ_MS) / 2));
       if (remaining(LOOPBACK_READ_MS) > 0 && current.served === go.rollback.sha && current.health === "ok" &&
           current.held !== true && matchesAccessVerification(go.accessVerification, current.accessVerification)) return facts;
     }
     if (remaining(SERVED_RETRY_MS) <= 0) break;
     await io.pause(remaining(SERVED_RETRY_MS));
-    if (remaining(FACTS_READ_MS) > 0) facts = await readFacts(remaining(FACTS_READ_MS));
+    if (remaining(FACTS_READ_MS) <= 0) break;
+    try { facts = await readFacts(remaining(FACTS_READ_MS)); }
+    catch (error) { readError = error; facts = {}; }
   }
-  throw new Refused("Herdr and the old release did not become ready after Windows restarted");
+  throw new Refused("Herdr and the old release did not become ready after Windows restarted", { cause: readError });
 }
 
 const archiveCopy = (paths: Paths, digest: string): string => join(paths.owned, `${digest}.tar.gz`);
@@ -1308,8 +1311,16 @@ export async function unpack(run: Run, { archiveBytes, managedHerdr }: Pick<Chec
   const entries = names?.code === 0 && verbose?.code === 0 ? archiveProblems(names.stdout, verbose.stdout, go.target.sha) : ["archive listing failed"];
   if (entries.length > 0) throw new Refused(entries.slice(0, 5).join("; "));
   // A dry run never moves or replaces an existing release folder; it checks the new tree where it was unpacked.
-  const { releaseDir, warning, staging } = await placeRelease(releases, go.target.sha, digest,
-    async (into) => (await io.runChild(tar, ["-xf", copy, "-C", into], left(TAR_EXTRACT_MS))).code === 0, removeUnpacked,
+  const extract = async (into: string) => {
+    const args = ["-xf", copy, "-C", into], budget = left(TAR_EXTRACT_MS);
+    if (!run.recoverable || io !== WINDOWS_IO) return (await io.runChild(tar, args, budget)).code === 0;
+    try { return (await runUpdateChild(run, WINDOWS_IO, tar, args, budget, {})).code === 0; }
+    catch (error) {
+      if (await waitForUpdateChild(run.paths, digest, WINDOWS_IO)) throw new UpdateChildBusy("The unpack child is still running", { cause: error });
+      throw error;
+    }
+  };
+  const { releaseDir, warning, staging } = await placeRelease(releases, go.target.sha, digest, extract, removeUnpacked,
     { inUse: (folder) => releaseInUse(folder, { releases, rollbackSha: go.rollback.sha, recordPath }), stageOnly: go.mode === "dry", freshScratch: run.preparationReplay !== undefined });
   if (warning !== undefined) receipt.unpackWarning = warning;
   try {
@@ -2779,7 +2790,8 @@ function applyStepToJournal(journal: RunJournal, name: string, at: string, field
 
 const TIMED_PHASES = ["preparation", "forward", "check", "judge"] as const;
 type TimedPhase = (typeof TIMED_PHASES)[number];
-type PreparationReplay = { journal: RunJournal; facts: Record<string, unknown>; bytes: Buffer };
+const PREPARATION_REPLAY_LIMIT = 2;
+type PreparationReplay = { journal: RunJournal; facts: Record<string, unknown>; bytes: Buffer; attempts: number };
 const preparationWakePath = (paths: Paths, digest: string): string => join(runDir(paths, digest), "preparation-wake");
 
 type UpdateJournalHandle = {
@@ -2823,7 +2835,10 @@ async function openUpdateJournal(paths: Paths, digest: string, started: number, 
     facts.phaseUsedMs = Object.fromEntries(TIMED_PHASES.map((phase) => [phase, used(phase)]));
     replaceFile(fPath, `${JSON.stringify(facts, null, 2)}\n`);
   };
-  if (replay !== undefined) journal = { ...journal, steps: journal.steps.map((entry) => ({ ...entry, state: "waiting", at: null, reason: null })) };
+  if (replay !== undefined) {
+    facts.preparationAttempts = replay.attempts + 1;
+    journal = { ...journal, steps: journal.steps.map((entry) => ({ ...entry, state: "waiting", at: null, reason: null })) };
+  }
   writeFacts();
   await saveRunJournal(jPath, journal);
   if (replay !== undefined) rmSync(preparationWakePath(paths, digest), { force: true });
@@ -3300,23 +3315,47 @@ async function reopenPreparation(paths: Paths, digest: string, replay: Preparati
 
 function readPreparationReplay(paths: Paths, digest: string, journal: RunJournal, facts: Record<string, unknown> | undefined, enabled: boolean): PreparationReplay | undefined {
   if (!enabled || journal.direction !== "forward" || facts?.digest !== digest || facts.phaseUsedMs === undefined) return undefined;
+  const attempts = facts.preparationAttempts === undefined ? 0 : facts.preparationAttempts;
+  if (typeof attempts !== "number" || !Number.isSafeInteger(attempts) || attempts < 0) throw new Refused("The preparation repeat count cannot be verified");
+  if (attempts >= PREPARATION_REPLAY_LIMIT) throw new Refused("The preparation repeat limit was reached");
   const retired = join(paths.root, `go-${digest}.json`);
-  const bytes = readFileSync(existsSync(retired) ? retired : paths.go);
+  const saved = existsSync(retired) ? retired : paths.go;
+  if (!existsSync(saved)) throw new Refused("The saved go file is missing");
+  const bytes = readFileSync(saved);
   if (sha256(bytes) !== digest) throw new Refused("The saved go file belongs to another update");
-  return { journal, facts, bytes };
+  return { journal, facts, bytes, attempts };
 }
 
-const canReplayPreparation = (held: boolean, continuation: unknown): boolean => !held && continuation !== undefined;
 function sweepInterruptedRehearsal(paths: Paths, receipt: Record<string, unknown>): void {
   try { sweepRehearsals(paths); } catch (error) { receipt.rehearsalCleanupProblem = message(error); }
 }
 
 function preparationRefusal(paths: Paths, receipt: Record<string, unknown>, failure?: { cause: unknown }) {
   sweepInterruptedRehearsal(paths, receipt);
-  return { outcome: "REFUSED" as const, reason: failure === undefined ? "The update broke off before it stopped Cairn" : message(failure.cause) };
+  return { outcome: "REFUSED" as const, reason: ["The update broke off before it stopped Cairn", ...(failure === undefined ? [] : [message(failure.cause)])].join(": ") };
 }
 
+function sweepInterruptedUnpacks(releases: string | undefined, digest: string): void {
+  if (releases === undefined || !existsSync(releases)) return;
+  for (const entry of readdirSync(releases, { withFileTypes: true })) {
+    if (!entry.isDirectory() || !(entry.name === `.u-${digest.slice(0, 12)}` || /^\.u-[a-zA-Z0-9]{6}$/u.test(entry.name))) continue;
+    const problem = removeUnpacked(join(releases, entry.name));
+    if (problem !== undefined) throw new Refused(problem);
+  }
+}
 
+function recoverPreparation(paths: Paths, digest: string, journal: RunJournal, facts: Record<string, unknown> | undefined,
+  receipt: Record<string, unknown>, options: { enabled: boolean; held: boolean; releases: string | undefined; native: boolean; failure: { cause: unknown } | undefined }) {
+  try {
+    if (!options.held && facts?.phaseUsedMs !== undefined) {
+      const releases = options.releases ?? (options.native ? releasesFolder(process.env.LOCALAPPDATA) : undefined);
+      sweepInterruptedUnpacks(releases, digest);
+    }
+    const replay = readPreparationReplay(paths, digest, journal, facts, options.enabled && !options.held);
+    if (replay !== undefined) { sweepRehearsals(paths); return replay; }
+  } catch (error) { return preparationRefusal(paths, receipt, { cause: error }); }
+  return preparationRefusal(paths, receipt, options.failure);
+}
 
 const manualRecoveryPath = (paths: Pick<Paths, "owned">, digest: string): string => join(runDir(paths, digest), "manual-recovery");
 const manualRecoveryCommand = (paths: Paths, digest: string, held: boolean, stayed = false) => `& "${process.execPath}" "${paths.runner}" ${held ? `close-journal ${digest} ${stayed ? "stayed" : "went-back"}` : `end ${digest}`}`;
@@ -3562,6 +3601,7 @@ export async function recoverUpdate(paths: Paths, digest: string, io: DeployIo =
     return finish(settled.outcome, settled.reason);
   }
   if (journal === undefined) throw new Error("The update journal cannot be verified");
+  const replayOptions = { enabled: continuePreparation !== undefined, held, failure, releases: fileIo.releasePaths?.releases, native: io === WINDOWS_IO };
   const recover = async (): Promise<{ outcome: ReceiptOutcome; reason: string } | PreparationReplay | undefined> => {
     const facts = readOptionalJson(runFactsPath(paths, digest));
     const go = facts?.digest === digest && parseGo(Buffer.from(JSON.stringify(facts.go)), Date.parse(journal.startedAt));
@@ -3574,8 +3614,7 @@ export async function recoverUpdate(paths: Paths, digest: string, io: DeployIo =
     const action = interruptedUpdateAction({ ended: false, word: word?.word, childAlive, usable: validIntent, switched, stopped });
     if (action === "wait") return undefined;
     if (action === "fail") throw new Error("The update journal or switch intent cannot be verified");
-    if (action === "refuse") return readPreparationReplay(paths, digest, journal, facts, canReplayPreparation(held, continuePreparation))
-      ?? preparationRefusal(paths, receipt, failure);
+    if (action === "refuse") return recoverPreparation(paths, digest, journal, facts, receipt, replayOptions);
     sweepInterruptedRehearsal(paths, receipt);
     const configPath = win32.join(paths.profile, ".config", "cairn", "config.json");
     const stopList = readJson(stoppedFile(paths, digest));
