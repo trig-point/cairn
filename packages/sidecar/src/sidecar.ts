@@ -76,6 +76,7 @@ import { openLocalSignIns, type LocalSignIn, type LocalSignInOptions, type Local
 import { personCheckEnabled, requirePersonForCaller, servePersonCheck, webPersonCaller, type PersonWriteCheck } from "./person-check-http.ts";
 import { createSentImageHandler, type SentImageRoute } from "./sent-image-route.ts";
 import { SIDECAR_CLOSE_HANDSHAKE_MS } from "./shutdown.ts";
+import { isConversationPath } from "./app-surface/conversations-http.ts";
 import { APP_PATH, APP_SETTINGS_PATH, appError, appHeaders, parseRequestTarget, type MountAppSurface } from "./app-surface/request.ts";
 import { APP_KEY_PREFIX } from "@cairn/contract/app-surface";
 
@@ -323,8 +324,8 @@ export async function startSidecar(
     const { path } = target;
     const hold = options.readUpdateHold?.();
     if (path === APP_PATH || path.startsWith(`${APP_PATH}/`)) {
-      if (appSurface !== undefined && hold === undefined) return appSurface.app(request, response, target);
-      return appError(response, request.method === "OPTIONS" ? "method_not_allowed" : "not_found");
+      if (appSurface !== undefined && (hold === undefined || request.method === "OPTIONS")) return appSurface.app(request, response, target);
+      return appError(response, request.method === "OPTIONS" && !isConversationPath(path) ? "method_not_allowed" : "not_found");
     }
     if (hold !== undefined) return serveHeld(hold);
     function serveHeld(hold: { unreadableReason?: string }) {

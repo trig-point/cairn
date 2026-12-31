@@ -100,6 +100,7 @@ export async function openAppSurfaceStore(statePath: string) {
   }
 }
 function storeOperations(db: DatabaseSync) {
+  let turnsRecovered = false;
   const getConversation = (...owner: Owner) => (db.prepare(`SELECT * FROM conversations WHERE ${owned}`).get(...owner) as Conversation | undefined) ?? null;
   function purge(chat: Conversation, reason: PurgeReason, at: string) {
     db.prepare(`UPDATE conversations SET deletedAt = ?, updatedAt = ?, activeTurnId = NULL, lastTurnJson = NULL, metadataJson = NULL, contextNote = NULL
@@ -156,10 +157,12 @@ function storeOperations(db: DatabaseSync) {
         WHERE conversations.appId = ? AND appUserId = ? AND conversationId = ? AND deletedAt IS NOT NULL AND completedAt IS NULL`).get(...owner)?.workerNodeId as string | undefined;
     },
     recoverTurns(at: string): void {
+      if (turnsRecovered) return;
       const orphaned = db.prepare("SELECT appId, appUserId, conversationId, activeTurnId AS turnId FROM conversations WHERE activeTurnId IS NOT NULL").all() as
         { appId: string; appUserId: string; conversationId: string; turnId: string }[];
       for (const { appId, appUserId, conversationId, turnId } of orphaned) this.appendEvent([appId, appUserId, conversationId],
         JSON.stringify({ type: "turn_done", turnId, reason: "failed" }), at, undefined, { turnId, status: "failed" });
+      turnsRecovered = true;
     },
     listConversations: (appId: string, appUserId: string) => db.prepare(
       "SELECT * FROM conversations WHERE appId = ? AND appUserId = ? AND deletedAt IS NULL ORDER BY createdAt, conversationId").all(appId, appUserId) as Conversation[],

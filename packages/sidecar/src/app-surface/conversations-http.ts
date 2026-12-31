@@ -15,9 +15,8 @@ type Chat = NonNullable<ReturnType<Store["getConversation"]>>;
 type ErrorCode = keyof typeof APP_SURFACE_HTTP_ERRORS;
 type Command = Parameters<Relay["dispatch"]>[1];
 type Reply = { status: number; body: object } | ErrorCode;
-function errorCode(error: unknown) {
-  return error instanceof Error && "code" in error && typeof error.code === "string" ? error.code : undefined;
-}
+const errorCode = (error: unknown) =>
+  error instanceof Error && "code" in error && typeof error.code === "string" ? error.code : undefined;
 const [startTurnAction, toolResultAction, answerAction, stopAction] = APP_AGENT_ACTIONS;
 const defaultQuotas = { workers: 8, hourlyTurns: 60, dailyTurns: 240, streamsPerApp: 4, streams: 32 };
 export type ConversationOptions = {
@@ -40,13 +39,16 @@ function view(chat: Chat) {
     metadata: metadataJson === null ? undefined : JSON.parse(metadataJson) as unknown, activeTurnId,
     lastTurn: lastTurnJson === null ? null : JSON.parse(lastTurnJson) as unknown, createdAt, updatedAt });
 }
-function fitsContext(note: string | undefined, definition: Definition) {
-  return note === undefined || Buffer.byteLength(note) <= definition.limits.maxContextNoteBytes;
-}
+const fitsContext = (note: string | undefined, definition: Definition) =>
+  note === undefined || Buffer.byteLength(note) <= definition.limits.maxContextNoteBytes;
 const success = (body: object, status = 200): Reply => ({ status, body });
+function hashPayload(value: object) {
+  const json = JSON.stringify(value, (_key, entry: unknown) => entry !== null && typeof entry === "object" && !Array.isArray(entry)
+    ? Object.fromEntries(Object.keys(entry).sort().map(key => [key, (entry as Record<string, unknown>)[key]])) : entry);
+  return createHash("sha256").update(json).digest("hex");
+}
 function scheduleHeartbeat(run: () => void) {
-  const timer = setInterval(run, heartbeatMilliseconds).unref();
-  return () => clearInterval(timer);
+  const timer = setInterval(run, heartbeatMilliseconds).unref(); return () => clearInterval(timer);
 }
 function readEvents(store: Store, owner: Owner, cursor: number) {
   const page = store.readEvents(owner, cursor);
@@ -70,24 +72,21 @@ export function createConversationHandler(options: ConversationOptions | undefin
       return "code" in result ? refusal(result.code) : result;
     } catch (error) {
       const code = errorCode(error);
-      if (code !== undefined) return refusal(code);
-      throw error;
+      if (code === undefined) throw error;
+      return refusal(code);
     }
   }
   function checkNode({ checkWorker }: ConversationOptions, nodeId: string) {
-    try { checkWorker(nodeId); }
+    try { checkWorker(nodeId); return undefined; }
     catch (error) { const code = errorCode(error); if (code === undefined) throw error; return refusal(code); }
-    return undefined;
   }
   function submitTurn(settings: ConversationOptions, store: Store, relay: Relay, owner: Owner, chat: Chat, definition: Definition, input: ReturnType<typeof schemas.createTurnRequest.parse>) {
     const { clientMessageId, text, contextNote = chat.contextNote ?? undefined, expectedDefinitionVersion } = input;
     const requestHash = createHash("sha256").update(JSON.stringify(input)).digest("hex"), operation = "turn";
-    const conversationId = owner[2], turnId = randomUUID();
-    const payload = { conversationId, turnId, text, contextNote, questions: true }, reply = { conversationId, turnId, idempotent: false };
+    const conversationId = owner[2], turnId = randomUUID(), reply = { conversationId, turnId, idempotent: false };
     const at = now(), window = Math.floor(at.getTime() / hourMilliseconds);
     if (window > hour) { hours.clear(); hour = window; }
-    const used = hours.get(owner[0]) ?? 0;
-    let denied: ErrorCode | undefined;
+    const used = hours.get(owner[0]) ?? 0; let denied: ErrorCode | undefined;
     const claim = store.recordIdempotency(owner, operation, clientMessageId, requestHash, () => {
       const [appTurns, allTurns] = store.activeTurnCounts(owner[0]);
       if (expectedDefinitionVersion !== undefined && expectedDefinitionVersion !== chat.definitionVersion) denied = "definition_mismatch";
@@ -102,21 +101,21 @@ export function createConversationHandler(options: ConversationOptions | undefin
       }
       return denied === undefined ? JSON.stringify(reply) : null;
     });
-    if (denied !== undefined) return denied;
-    if (claim === null) return "not_found";
+    if (claim === null) return denied ?? "not_found";
     if (claim.kind === "conflict") return "idempotency_conflict";
     if (claim.kind === "replay") {
-      const original = schemas.createTurnResponse.parse(JSON.parse(claim.responseJson));
-      const inflight = pending.get(original.turnId);
+      const original = schemas.createTurnResponse.parse(JSON.parse(claim.responseJson)), inflight = pending.get(original.turnId);
       return inflight === undefined ? success({ ...original, idempotent: true })
         : inflight.then(result => typeof result === "string" ? result : success({ ...original, idempotent: true }));
     }
     hours.set(owner[0], used + 1);
     const result = (async (): Promise<Reply> => {
-      const accepted = await dispatch(relay, owner, { action: startTurnAction, payload });
-      if (typeof accepted !== "string") return success(reply, 202);
-      if (store.getConversation(...owner)?.lastTurnJson === chat.lastTurnJson) store.forgetIdempotency(owner, operation, clientMessageId, requestHash);
-      return accepted;
+      let accepted = false;
+      try {
+        const result = await dispatch(relay, owner, { action: startTurnAction, payload: { conversationId, turnId, text, contextNote, questions: true } });
+        if (typeof result === "string") return result;
+        accepted = true; return success(reply, 202);
+      } finally { if (!accepted) store.forgetIdempotency(owner, operation, clientMessageId, requestHash); }
     })().finally(() => { pending.delete(turnId); });
     pending.set(turnId, result); return result;
   }
@@ -127,12 +126,11 @@ export function createConversationHandler(options: ConversationOptions | undefin
     if (settings.stopping.aborted || response.destroyed || Date.now() >= accessExpiresAt) return "worker_node_offline";
     streams.set(appId, used + 1); streamCount++;
     let blocked = false;
-    const finish = () => { if (blocked) response.destroy(); else response.end(); };
+    const finish = () => blocked ? response.destroy() : response.end();
     const write = (frame: string) => {
       if (blocked || response.writableEnded || response.destroyed) return false;
       if (carriesSecret(frame)) { response.destroy(); return false; }
-      blocked = !response.write(frame);
-      return true;
+      blocked = !response.write(frame); return true;
     };
     const deliver = (events: typeof initial) => {
       for (const event of events) {
@@ -146,127 +144,113 @@ export function createConversationHandler(options: ConversationOptions | undefin
       if (Date.now() >= accessExpiresAt) { finish(); return; }
       try {
         const page = readEvents(store, owner, cursor);
-        if (typeof page === "string") finish();
-        else deliver(page);
+        if (typeof page === "string") finish(); else deliver(page);
       } catch (error) {
-        response.destroy();
-        report?.(`App event stream failed (${error instanceof Error ? error.name : "unknown"})`);
+        response.destroy(); report?.(`App event stream failed (${error instanceof Error ? error.name : "unknown"})`);
       }
     };
     response.on("drain", () => { blocked = false; flush(); });
     const unsubscribe = relay.subscribe(envelope => { if (envelope.conversationId === owner[2] && envelope.eventId > cursor) flush(); });
-    const cancelHeartbeat = (settings.scheduleHeartbeat ?? scheduleHeartbeat)(() => {
-      if (Date.now() >= accessExpiresAt) finish();
-      else write(": heartbeat\n\n");
-    });
+    const cancelHeartbeat = (settings.scheduleHeartbeat ?? scheduleHeartbeat)(() => Date.now() >= accessExpiresAt ? finish() : write(": heartbeat\n\n"));
     response.once("close", () => {
       cancelHeartbeat(); unsubscribe(); settings.stopping.removeEventListener("abort", finish);
       const count = streams.get(appId) ?? 1;
-      if (count === 1) streams.delete(appId);
-      else streams.set(appId, count - 1);
+      if (count === 1) streams.delete(appId); else streams.set(appId, count - 1);
       streamCount--;
     });
-    settings.stopping.addEventListener("abort", finish, { once: true }); deliver(initial);
-    return undefined;
+    settings.stopping.addEventListener("abort", finish, { once: true }); deliver(initial); return undefined;
   }
   return async (request: IncomingMessage, response: ServerResponse, target: AppRequestTarget, store: Store, definition: Definition,
     keyId: string, accessExpiresAt: number) => {
-    const appUserId = appUserIdHeader(request.headers["x-harborwall-app-user-id"]);
-    const reply = appUserId === null ? "validation_failed" : await route(appUserId);
+    const appUserId = appUserIdHeader(request.headers["x-harborwall-app-user-id"]), reply = appUserId === null ? "validation_failed" : await route(appUserId);
     if (response.destroyed || reply === undefined) return;
-    if (typeof reply === "string") return appError(response, reply);
-    appReply(response, reply.status, reply.body);
+    if (typeof reply === "string") appError(response, reply); else appReply(response, reply.status, reply.body);
     async function route(appUserId: string): Promise<Reply | undefined> {
       if (options === undefined || options.stopping.aborted) return "worker_node_offline";
-      const { path, query } = target, { method } = request, match = routes.exec(path.slice(base.length));
+      store.recoverTurns(now().toISOString());
+      const { path, query } = target, { method } = request;
       if (path === base) return collection(options, appUserId);
-      const [, conversationId, child, callId, questionId, stopId] = match ?? [];
+      const [, conversationId, child, callId, questionId, stopId] = routes.exec(path.slice(base.length)) ?? [];
       if (conversationId === undefined) return "not_found";
       const owner: Owner = [definition.appId, appUserId, conversationId];
-      const chat = store.getConversation(...owner);
-      if (chat === null) return "not_found";
+      const chat = store.getConversation(...owner); if (chat === null) return "not_found";
       if (child === "events") return eventsRoute(options, owner);
       if (query !== "") return "validation_failed";
       if (path === `${base}/${conversationId}`) return method === "GET" ? success(view(chat)) : "method_not_allowed";
       if (method !== "POST") return "method_not_allowed";
       return mutate(options, owner, chat);
       async function mutate(options: ConversationOptions, owner: Owner, chat: Chat): Promise<Reply> {
-        const callbackTurn = linkedTurn();
-        if (callbackTurn === undefined) return "not_found";
-        const pinned = store.getDefinition(chat.appId, chat.definitionVersion, chat.grantVersion);
-        if (pinned === null) return "definition_mismatch";
+        const questionTurn = questionId === undefined ? undefined : store.eventTurnId(owner, "question", questionId);
+        if (questionId !== undefined && questionTurn === undefined) return "not_found";
+        if (stopId !== undefined && stopId !== chat.activeTurnId && stopId !== view(chat).lastTurn?.turnId) return "not_found";
+        const pinned = store.getDefinition(chat.appId, chat.definitionVersion, chat.grantVersion); if (pinned === null) return "definition_mismatch";
         const pinnedDefinition = schemas.appDefinition.parse(JSON.parse(pinned.definitionJson)), body = await readBody(pinnedDefinition);
         if (typeof body === "string") return body;
-        const relay = await options.openRelay();
-        const current = store.getConversation(...owner);
-        if (current === null || Date.now() >= accessExpiresAt) return "not_found";
-        if (relay === undefined) return "worker_node_offline";
+        if (callId !== undefined) return submitToolResult(options, owner, callId, body.value);
+        const context = await relayContext(options, owner); if (typeof context === "string") return context;
+        const { relay, current } = context;
         if (child === "turns") {
           const parsed = schemas.createTurnRequest.safeParse(body.value);
           return parsed.success ? submitTurn(options, store, relay, owner, current, pinnedDefinition, parsed.data) : "validation_failed";
         }
-        const command = callbackCommand(body.value);
-        if (typeof command === "string") return command;
-        const result = await dispatch(relay, owner, command);
-        return typeof result === "string" ? result : success(command.action === stopAction ? { stopped: true } : result);
-        function linkedTurn() {
-          if (callId !== undefined) return store.eventTurnId(owner, "tool_call", callId);
-          if (questionId !== undefined) return store.eventTurnId(owner, "question", questionId);
-          if (stopId === undefined) return null;
-          return stopId === chat.activeTurnId || stopId === view(chat).lastTurn?.turnId ? stopId : undefined;
+        if (questionId !== undefined && questionTurn !== undefined) {
+          const parsed = schemas.questionAnswerRequest.safeParse(body.value); if (!parsed.success) return "validation_failed";
+          const result = await dispatch(relay, owner, { action: answerAction, payload: { conversationId: owner[2], turnId: questionTurn, questionId, response: parsed.data } });
+          return typeof result === "string" ? result : success(result);
         }
-        function callbackCommand(value: unknown): Command | ErrorCode {
-          if (callId !== undefined && typeof callbackTurn === "string") {
-            const parsed = schemas.toolResultRequest.safeParse(value);
-            if (!parsed.success) return "validation_failed";
-            return { action: toolResultAction, payload: { conversationId: owner[2], turnId: callbackTurn, callId, response: parsed.data } };
-          }
-          if (questionId !== undefined && typeof callbackTurn === "string") {
-            const parsed = schemas.questionAnswerRequest.safeParse(value);
-            if (!parsed.success) return "validation_failed";
-            return { action: answerAction, payload: { conversationId: owner[2], turnId: callbackTurn, questionId, response: parsed.data } };
-          }
-          if (stopId !== undefined) return { action: stopAction, payload: { conversationId: owner[2], turnId: stopId } };
-          return "not_found";
-        }
+        if (stopId === undefined) return "not_found";
+        const result = await dispatch(relay, owner, { action: stopAction, payload: { conversationId: owner[2], turnId: stopId } });
+        return typeof result === "string" ? result : success({ stopped: true });
       }
+    }
+    async function relayContext(options: ConversationOptions, owner: Owner): Promise<{ relay: Relay; current: Chat } | ErrorCode> {
+      const relay = await options.openRelay(), current = store.getConversation(...owner);
+      if (current === null || Date.now() >= accessExpiresAt) return "not_found";
+      return relay === undefined ? "worker_node_offline" : { relay, current };
+    }
+    async function submitToolResult(options: ConversationOptions, owner: Owner, callId: string, body: unknown): Promise<Reply> {
+      const turnId = store.eventTurnId(owner, "tool_call", callId), parsed = schemas.toolResultRequest.safeParse(body);
+      if (!parsed.success) return turnId === undefined ? "not_found" : "validation_failed";
+      const key = [owner, "tool_result", callId, hashPayload(parsed.data)] as const, saved = store.recordIdempotency(...key, () => null);
+      if (saved?.kind === "conflict") return "tool_result_conflict";
+      if (saved?.kind === "replay") return success(schemas.toolResultResponse.parse(JSON.parse(saved.responseJson)));
+      if (turnId === undefined) return "not_found";
+      const context = await relayContext(options, owner); if (typeof context === "string") return context;
+      const result = await dispatch(context.relay, owner, { action: toolResultAction, payload: { conversationId: owner[2], turnId, callId, response: parsed.data } });
+      if (typeof result === "string") return result;
+      const replay = { accepted: true, idempotent: true, endedTurn: "endedTurn" in result && result.endedTurn === true };
+      const committed = store.recordIdempotency(...key, () => JSON.stringify(replay));
+      return committed === null ? "not_found" : committed.kind === "conflict" ? "tool_result_conflict" : success(result);
     }
     async function collection(options: ConversationOptions, appUserId: string): Promise<Reply> {
       const { appId } = definition, { method } = request, { query } = target;
       if (query !== "") return "validation_failed";
       if (method === "GET") return success({ conversations: store.listConversations(appId, appUserId).map(view) });
       if (method !== "POST") return "method_not_allowed";
-      const body = await readBody(definition);
-      if (typeof body === "string") return body;
+      const body = await readBody(definition); if (typeof body === "string") return body;
       const parsed = schemas.createConversationRequest.safeParse(body.value);
       if (!parsed.success || !fitsContext(parsed.data.contextNote, definition)) return "validation_failed";
       const row = store.getDefinition(appId);
       if (row === null || row.definitionVersion !== definition.definitionVersion ||
           (parsed.data.expectedDefinitionVersion !== undefined && parsed.data.expectedDefinitionVersion !== row.definitionVersion)) return "definition_mismatch";
-      const { workerNodeId } = options;
-      const unavailable = checkNode(options, workerNodeId);
+      const { workerNodeId } = options, unavailable = checkNode(options, workerNodeId);
       if (unavailable !== undefined) return unavailable;
       const conversationId = randomUUID(), at = now().toISOString(), { sourceHash } = definition, { contextNote, metadata } = parsed.data;
       const chat = { appId, appUserId, conversationId, workerNodeId, definitionVersion: row.definitionVersion, grantVersion: row.grantVersion,
         sourceHash: sourceHash ?? null, metadataJson: metadata === undefined ? null : JSON.stringify(metadata), contextNote: contextNote ?? null, createdAt: at, updatedAt: at };
-      if (!store.addConversation(chat)) return "definition_mismatch";
-      return success(view({ ...chat, activeTurnId: null, lastTurnJson: null, deletedAt: null }), 201);
+      return store.addConversation(chat) ? success(view({ ...chat, activeTurnId: null, lastTurnJson: null, deletedAt: null }), 201) : "definition_mismatch";
     }
     async function eventsRoute(options: ConversationOptions, owner: Owner): Promise<Reply | undefined> {
-      const { method } = request, { query } = target;
-      if (method !== "GET") return "method_not_allowed";
-      const params = new URLSearchParams(query), after = params.get("afterEventId"), streamFlag = params.get("stream");
+      if (request.method !== "GET") return "method_not_allowed";
+      const params = new URLSearchParams(target.query), after = params.get("afterEventId"), streamFlag = params.get("stream");
       if (params.size !== Number(after !== null) + Number(streamFlag !== null) || (streamFlag !== null && streamFlag !== "1")) return "validation_failed";
       const cursorText = request.headers["last-event-id"] ?? after ?? "0";
       const parsed = schemas.eventsRequest.safeParse({ afterEventId: typeof cursorText === "string" && /^\d+$/u.test(cursorText) ? Number(cursorText) : NaN });
       if (!parsed.success) return "validation_failed";
-      const cursor = parsed.data.afterEventId ?? 0;
       const sse = streamFlag === "1" || request.headers.accept?.split(",").some(value => value.split(";")[0]?.trim() === "text/event-stream");
-      const relay = sse ? await options.openRelay() : undefined;
-      const page = readEvents(store, owner, cursor);
-      if (typeof page === "string") return page;
-      return sse ? (relay === undefined ? "worker_node_offline" : stream(response, store, relay, owner, cursor, page, accessExpiresAt, options))
-        : success({ events: page });
+      const relay = sse ? await options.openRelay() : undefined, cursor = parsed.data.afterEventId ?? 0, page = readEvents(store, owner, cursor);
+      if (typeof page === "string" || !sse) return typeof page === "string" ? page : success({ events: page });
+      return relay === undefined ? "worker_node_offline" : stream(response, store, relay, owner, cursor, page, accessExpiresAt, options);
     }
     async function readBody(pinned: Definition): Promise<{ value: unknown } | ErrorCode> {
       const value = await readSettingsJson(request, Math.min(pinned.limits.maxBodyBytes, APP_SETTINGS_SCHEMAS.maxBodyBytes), oversized);
