@@ -3022,7 +3022,7 @@ async function composeStartedSidecar(
     sessionTickets.record(readLanes(), Date.now());
     starts.drain();
   }, loadInterval).unref());
-  void afterOpen(() => sweepAndReplayAppPurges(true));
+  void afterOpen(() => { void sweepAndReplayAppPurges(true); });
   const stopActionsPoll = startAfterOpen(() => actionsActivity.start());
   void afterOpen(() => {
     provenBuilds?.start();

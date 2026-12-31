@@ -52,6 +52,7 @@ async function fixture(context: TestContext, appTurns = definition.limits.maxCon
   uplink.useAuthority(authority); authority.bindDispatcher(uplink.actionDispatcher as unknown as AuthorityDispatcherPort);
   let relay: ReturnType<typeof createAppAgentRelay> | undefined, refuseStart = false, pendingPurgeReplies = 0, peakPurgeReplies = 0;
   let disconnectOnStart = false;
+  let holdFence: ((acknowledge: () => void) => void) | undefined;
   const refusal = { purge: false, stop: false };
   const openRelay = () => Promise.resolve(relay ??= createAppAgentRelay(store, uplink, undefined, TEST_HANG_CEILING_MILLISECONDS, error => reports.push(String(error))));
   let replay: Promise<void> | undefined, replayAfterReconnect = false;
@@ -72,7 +73,8 @@ async function fixture(context: TestContext, appTurns = definition.limits.maxCon
     const send = (body: object) => socket.send(JSON.stringify(body));
     socket.onMessage(text => {
       const frame = parseSidecarFrame(text);
-      if (frame.type === "connector.fence") send({ type: "connector.fence.ack", fence: frame.fence, legId: "worker-leg", daemonGeneration: 1 });
+      if (frame.type === "connector.fence") return replyToFence(() =>
+        send({ type: "connector.fence.ack", fence: frame.fence, legId: "worker-leg", daemonGeneration: 1 }));
       if (frame.type !== "connector.action.request") return;
       const reply = (result: AppAgentResult) => send({ type: "connector.action.reply", requestId: frame.requestId, action: frame.action, outcome: "ok", result });
       if (frame.action === "app-agent.turn.start") return startReply(frame.payload, socket, reply);
@@ -96,6 +98,18 @@ async function fixture(context: TestContext, appTurns = definition.limits.maxCon
     });
     send({ type: "connector.hello", protocolVersion: CONNECTOR_PROTOCOL_VERSION, forkCommit: "8504e5cf", daemonProtocolVersion: 20, ...(appAgent ? { appAgent: true } : {}) });
     send({ type: "connector.feed.status", status: "feed-available" });
+  };
+  const replyToFence = (acknowledge: () => void) => holdFence === undefined ? acknowledge() : holdFence(acknowledge);
+  const connectWithoutFenceAck = async () => {
+    const fence = Promise.withResolvers<() => void>();
+    holdFence = fence.resolve;
+    connect(true);
+    const acknowledge = await fence.promise;
+    return async () => {
+      const acknowledged = Promise.withResolvers<void>();
+      const unsubscribe = authority.onFenceAcknowledged(nodeId => { if (nodeId === worker.nodeId) acknowledged.resolve(); });
+      try { holdFence = undefined; acknowledge(); await acknowledged.promise; } finally { unsubscribe(); }
+    };
   };
   const startReply = (payload: typeof startPayloads[number], socket: typeof peer, reply: (result: AppAgentResult) => void) => {
     startPayloads.push(payload);
@@ -134,7 +148,7 @@ async function fixture(context: TestContext, appTurns = definition.limits.maxCon
         ...(raw === undefined ? { ...(body === undefined ? {} : { body: JSON.stringify(body) }) } : { body: raw, duplex: "half" }),
       });
   };
-  return { start, connect, openRelay, get store() { return store; }, refuseStart: (refuse: boolean) => { refuseStart = refuse; },
+  return { start, connect, connectWithoutFenceAck, openRelay, get store() { return store; }, refuseStart: (refuse: boolean) => { refuseStart = refuse; },
     databasePath: fleet + APP_SURFACE_SQLITE_SUFFIX, disconnectOnStart: () => { disconnectOnStart = true; },
     reopenStore: async (beforeOpen?: (path: string) => void) => {
       relay = undefined; store.close(); beforeOpen?.(fleet + APP_SURFACE_SQLITE_SUFFIX); store = await openAppSurfaceStore(fleet);
@@ -275,7 +289,7 @@ await withSharedPowerShell(async () => {
     assert.equal(world.startPayloads.length, 0);
   });
 
-  await test("photo upload slots return after success, refusal and disconnect", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async context => {
+  await test("large photo upload slots spare small turns and return after success, refusal and disconnect", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async context => {
     const world = await fixture(context); world.connect(true);
     enablePhotos(world, { maxBytes: 3, maxCount: 1, mediaTypes: ["image/jpeg"] });
     const call = await world.start(undefined, undefined, false, false, true), chat = await createChat(call), turns = chat + "/turns";
@@ -302,7 +316,14 @@ await withSharedPowerShell(async () => {
       return { closed: closed.promise, reply, abort, finish: (tail: string) => { stream.enqueue(encoder.encode(tail)); stream.close(); } };
     }
     const first = await hold("first"), second = await hold("second");
-    await expectError(await call(turns, body), 429, "rate_limited");
+    const textTurns = await createChat(call) + "/turns", photoTurns = await createChat(call) + "/turns";
+    for (const [path, payload] of [[textTurns, request], [photoTurns, body]] as const) {
+      const reply = await call(path, payload);
+      assert.equal(reply.status, 202);
+      const { turnId } = schemas.createTurnResponse.parse(await reply.json());
+      world.emit({ type: "turn_done", turnId, reason: "completed" });
+    }
+    await expectError(await call(turns, { ...body, text: "x".repeat(APP_SETTINGS_SCHEMAS.maxBodyBytes) }), 429, "rate_limited");
     first.finish(JSON.stringify(body).slice(1));
     assert.equal((await first.reply).status, 202);
     const refused = await hold("refused");
@@ -312,9 +333,28 @@ await withSharedPowerShell(async () => {
     disconnected.abort.abort();
     await rejected;
     await disconnected.closed;
-    assert.equal((await call(turns, body)).status, 200);
+    const recovered = await hold("recovered");
+    recovered.finish(JSON.stringify(body).slice(1));
+    assert.equal((await recovered.reply).status, 200);
     second.finish("}");
     await expectError(await second.reply, 400, "validation_failed");
+  });
+
+  await test("an unacknowledged fence refunds photo usage and allows the same request after acknowledgment", async context => {
+    const world = await fixture(context), acknowledge = await world.connectWithoutFenceAck();
+    enablePhotos(world, { maxBytes: 3, maxCount: 1, mediaTypes: ["image/jpeg"], maxImagesPerConversation: 1 });
+    const call = await world.start(undefined, undefined, false, false, true), chat = await createChat(call);
+    const body = { ...request, images: [jpeg] }, turns = chat + "/turns", db = new DatabaseSync(world.databasePath);
+    try {
+      await expectError(await call(turns, body), 503, "claude_route_unavailable");
+      const usage = db.prepare("SELECT imageCount, encodedBytes FROM conversation_image_usage WHERE conversationId = ?").get(chatId(chat));
+      assert.equal(usage?.imageCount ?? 0, 0);
+      assert.equal(usage?.encodedBytes ?? 0, 0);
+      assert.equal(world.startPayloads.length, 0);
+      await acknowledge();
+      assert.equal((await call(turns, body)).status, 202);
+      assert.equal(world.startPayloads.length, 1);
+    } finally { db.close(); }
   });
 
   await test("image usage survives uncertain delivery and clears on purge, with failed admission refunded", async context => {

@@ -110,7 +110,7 @@ export function createAppAgentRelay(store: Store, uplink: ConnectorUplinkServer,
     callbackFence([, , conversationId]: Owner) {
       const active = turns.get(conversationId); return () => fenced(active) || fenced(turns.get(conversationId));
     },
-    async dispatch(owner: Owner, command: Command, keyId?: string, onSending?: () => void) {
+    async dispatch(owner: Owner, command: Command, keyId?: string, onSent?: () => void) {
       if (revoked(keyId)) throw appAgentRefusal(401, "invalid_api_key");
       const chat = store.getConversation(...owner), nodeId = chat?.workerNodeId ?? (command.action === "app-agent.purge" ? store.purgeNode(owner) : undefined);
       if (nodeId === undefined || command.payload.conversationId !== owner[2]) throw appAgentRefusal(404, "not_found");
@@ -130,8 +130,7 @@ export function createAppAgentRelay(store: Store, uplink: ConnectorUplinkServer,
         grants: definition.corpusGrants.map(grant => grant.sectionId), redact: createStreamSecretRedactor() };
       turns.set(owner[2], active);
       try {
-        onSending?.();
-        const result = await route.send({ action: command.action, payload: { ...command.payload, definition, workerGeneration: active.generation } });
+        const result = await route.send({ action: command.action, payload: { ...command.payload, definition, workerGeneration: active.generation } }, onSent);
         if ("code" in result && turns.get(owner[2]) === active) finish(active);
         return result;
       } catch (error) { if (turns.get(owner[2]) === active) finish(active); throw error; }

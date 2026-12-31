@@ -63,12 +63,15 @@ request body cap. The combined UTF-8 byte length of `text`, `contextNote`, and
 is smaller. Exceeding either body limit or the decoded per-image byte limit
 returns `413 payload_too_large`. Invalid base64, an incorrect signature,
 an unlisted media type, excess images, and a full conversation image budget
-return `400 validation_failed`. When upload slots are busy, new uploads
-return `429 rate_limited`.
+return `400 validation_failed`. When upload slots are busy, a turn with a body
+above the ordinary limit or without a `Content-Length` returns `429 rate_limited`.
+Small turns with a `Content-Length` can proceed.
 
 Conversations pinned to photo-enabled definitions expire after more than
 24 hours of inactivity while no turn is active. An accepted turn can be
 retried with the same `clientMessageId` and payload to recover its turn ID.
+If delivery is uncertain, the photos stay counted. Retrying the turn counts
+its photos again.
 
 Send `createTurnRequest.images` as a nonempty array of objects with `mediaType`
 and `data`. Omit the field for a text-only turn. Use canonical, unwrapped

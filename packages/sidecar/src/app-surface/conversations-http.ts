@@ -99,9 +99,9 @@ export function createConversationHandler(options: ConversationOptions | undefin
     if (code === "connector_upgrade_required") { report?.(code); return "worker_node_offline"; }
     return Object.hasOwn(APP_SURFACE_HTTP_ERRORS, code) ? code as ErrorCode : "internal_error";
   }
-  async function dispatch(relay: Relay, owner: Owner, command: Command, keyId?: string, onSending?: () => void) {
+  async function dispatch(relay: Relay, owner: Owner, command: Command, keyId?: string, onSent?: () => void) {
     try {
-      const result = await relay.dispatch(owner, command, keyId, onSending);
+      const result = await relay.dispatch(owner, command, keyId, onSent);
       return "code" in result ? refusal(result.code) : result;
     } catch (error) {
       const code = errorCode(error);
@@ -151,15 +151,15 @@ export function createConversationHandler(options: ConversationOptions | undefin
     }
     hours.set(owner[0], used + 1);
     const result = (async (): Promise<Reply> => {
-      let accepted = false, sending = false;
+      let accepted = false, sent = false;
       try {
         const result = await dispatch(relay, owner, { action: startTurnAction, payload: { conversationId, turnId, text, contextNote, questions: true,
-          ...(images === undefined ? {} : { images }) } }, keyId, () => { sending = true; });
+          ...(images === undefined ? {} : { images }) } }, keyId, () => { sent = true; });
         if (store.getKey(keyId)?.revokedAt !== null) return "invalid_api_key";
         if (store.getConversation(...owner) === null) return "not_found";
         if (typeof result === "string") return result;
         accepted = true; return success(reply, 202);
-      } finally { if (!accepted) store.forgetIdempotency(owner, operation, clientMessageId, requestHash, sending ? undefined : usage); }
+      } finally { if (!accepted) store.forgetIdempotency(owner, operation, clientMessageId, requestHash, sent ? undefined : usage); }
     })().finally(() => { pending.delete(turnId); });
     pending.set(turnId, result); return result;
   }
@@ -326,8 +326,10 @@ export function createConversationHandler(options: ConversationOptions | undefin
       return relay === undefined ? "worker_node_offline" : stream(response, store, relay, owner, cursor, page, accessExpired, options, keyId);
     }
     async function readBody(pinned: Definition, imageLimits?: ImageLimits): Promise<{ value: unknown } | ErrorCode> {
-      if (imageLimits !== undefined && uploads >= maxConcurrentPhotoUploads) return "rate_limited";
-      const value = imageLimits === undefined ? await readSettingsJson(request, bodyLimit(pinned), oversized) : await readPhotoBody(imageLimits);
+      const ordinaryLimit = bodyLimit(pinned), contentLength = request.headers["content-length"];
+      const largeUpload = imageLimits !== undefined && (contentLength === undefined || Number(contentLength) > ordinaryLimit);
+      if (largeUpload && uploads >= maxConcurrentPhotoUploads) return "rate_limited";
+      const value = largeUpload ? await readPhotoBody(imageLimits) : await readSettingsJson(request, ordinaryLimit, oversized);
       if (value === oversized) return "payload_too_large";
       if (accessExpired()) return "not_found";
       const key = store.getKey(keyId);
