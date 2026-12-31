@@ -661,7 +661,7 @@ void test("an offline parent needs a saved orchestrator role and a bound referen
 });
 
 void test("direct inbox retries check the whole request and unreadable inboxes refuse", async (context) => {
-  const { world, send, store } = host(context);
+  const { world, listed, send, store, hostInbox } = host(context);
   const message = { requestId: "inbox-retry", agent: "b-orch" };
   world.fail = "after";
   context.mock.method(store, "posted", () => { throw new Error("legacy receipt write failed"); });
@@ -671,6 +671,12 @@ void test("direct inbox retries check the whole request and unreadable inboxes r
     ["a-orch", { requestId: message.requestId, parent: true }]] as const) {
     assert.equal((await send(from, retry)).reason, AGENT_MESSAGE_ID_CONFLICT);
   }
+  world.away.add(listed("a-orch").node);
+  assert.partialDeepStrictEqual(await send("a-orch", message), { outcome: "not-confirmed", reason: "Inbox receipt unavailable. Retry with the same ID" });
+  const page = hostInbox.openEntries({ ref: { kind: "cairn", node: listed("b-orch").node, value: "c-b-orch" } }, "orchestrators");
+  assert.equal(page.kind, "open");
+  assert.equal(page.entries.length, 1);
+  world.away.clear();
   world.inboxUnreadable = true;
   assert.match((await send("a-orch", { agent: "b-orch" })).reason ?? "", /inbox/i);
   assert.equal(world.sent.length, 0);

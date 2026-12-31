@@ -334,7 +334,7 @@ export type HostInboxAddress = Readonly<{ store: "director" | "orchestrator"; id
 export type HostInboxCursor = Readonly<{ priority: number; store: HostInboxAddress["store"]; seq: number }>;
 export type HostInboxItem = Readonly<{ store: "director"; entry: Entry }> | Readonly<{ store: "orchestrator"; entry: HostInboxEntry }>;
 type InboxPage = Readonly<{ entries: readonly HostInboxItem[]; next?: HostInboxCursor }>;
-type InboxFailure = Readonly<{ kind: "error"; code: "unavailable" | "inbox-full" | "conflict" | "invalid"; detail: string }>;
+type InboxFailure = Readonly<{ kind: "error"; code: "unavailable" | "inbox-full" | "conflict" | "invalid" | "sender-unavailable"; detail: string }>;
 type SendResult = Readonly<{ kind: "committed"; receipt: HostInboxReceipt; replayed?: true; urgentPrompt?: "pending" | "typed" | "unconfirmed" }> | InboxFailure;
 type ReceiptRequest = Omit<HostInboxSend, "senderRef"> & { senderRef: AgentRoleRef | undefined };
 type NoticeResult = Readonly<{ kind: "stored"; id: string }> | Readonly<{ kind: "replayed" | "withdrawn" }> | InboxFailure;
@@ -491,7 +491,7 @@ function acknowledgeAgentInbox(db: DatabaseSync, owners: DirectorKeys, ids: read
 function receiptFor(db: DatabaseSync, request: ReceiptRequest, text: string | undefined): SendResult | undefined {
   const saved = db.prepare("SELECT sender, request, entry_id, box, created_at FROM inbox_receipts WHERE id = ?").get(request.id);
   if (saved === undefined) return undefined;
-  if (request.senderRef === undefined) return inboxRefusal("unavailable", "Sender pane unavailable");
+  if (request.senderRef === undefined) return inboxRefusal("sender-unavailable", "Sender pane unavailable");
   if (text === undefined || saved.request !== requestIdentity(request, text) || !inboxKeys(db, refKey(request.senderRef)).includes(String(saved.sender))) {
     return inboxRefusal("conflict", "Message ID already used");
   }
