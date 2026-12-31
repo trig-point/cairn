@@ -8104,6 +8104,7 @@ void test("Rule A refuses captured permission screens, blocked status, failed re
       };
       client.enqueue("agent.get", { result: { agent } });
       if (scenario.kind === "agy" && scenario.status === undefined) {
+        client.enqueue("pane.send_text", { result: { type: "ok" } });
         client.enqueue("pane.process_info", { result: { process_info: {
           foreground_process_group_id: 1,
           foreground_processes: [{ pid: 1, cwd: geminiHome, argv: ["agy.exe"] }],
@@ -8526,6 +8527,7 @@ void test("delivery enforces agy pane settings, accepts only agy for Gemini, and
       } } });
       geminiDraftClient.enqueue("agent.get", { result: { agent: agyAgent } });
       geminiDraftClient.enqueue("pane.read", { result: { read: { text: ansiFixture("agy-1.6.4-twoline-ansi") } } });
+      geminiDraftClient.enqueue("pane.send_text", { result: { type: "ok" } });
       const geminiDraftWorld = actionWorld(geminiDraftClient, { platform: "win32", geminiHome: defaultGeminiHome });
       geminiDraftWorld.executor.receive(actionRequest("agent.prompt", {
         paneId: "pane-a", text: "new", delivery: "now", inputLineCheck: true,
@@ -8535,6 +8537,7 @@ void test("delivery enforces agy pane settings, accepts only agy for Gemini, and
         code: "prompt-draft-present",
         inputLine: { rows: ["first line draft", "second line draft"] },
       });
+      assert.equal(geminiDraftClient.calls.some(call => call.method === "pane.send_text" && call.written), false);
     } finally {
       rmSync(defaultGeminiHome, { recursive: true, force: true });
     }
@@ -9176,6 +9179,50 @@ const deliveryFailures = [
     agentReads: 4, screenReads: 3, errorKind: "transport" },
 ] as const;
 
+function geminiPasteFixture(context: TestContext, initialSession: string | undefined) {
+  const home = mkdtempSync(join(tmpdir(), "cairn-gemini-paste-guard-"));
+  context.after(() => rmSync(home, { recursive: true, force: true }));
+  const client = new FakeDaemonClient();
+  const clock = new FakeClock();
+  const world = actionWorld(client, { clock, platform: "darwin", geminiHome: home, timer: (callback, delayMs) => {
+    const cancel = clock.timer(callback, delayMs);
+    if (delayMs <= 400) setImmediate(() => { clock.advance(delayMs); clock.runDueTimers(); });
+    return cancel;
+  } });
+  const agent = { agent: "agy", agent_status: "working", pane_id: "pane-a", terminal_id: "term-a" };
+  client.enqueue("agent.get", { result: { agent: { ...agent, agent_session: { agent: "agy", value: initialSession } } } });
+  for (let read = 0; read < 4; read += 1) {
+    client.enqueue("agent.get", { result: { agent: { ...agent, agent_session: { agent: "agy", value: "session-a" } } } });
+  }
+  client.enqueue("pane.process_info", { result: { process_info: { foreground_process_group_id: 101,
+    foreground_processes: [{ pid: 101, cwd: home, argv: ["agy"] }] } } });
+  return { client, submit: async (text: string) => {
+    world.executor.receive(actionRequest("agent.prompt", { paneId: "pane-a", text, delivery: "queue" }, "gemini-paste-guard"), world.link);
+    await flushActionWork(100);
+    return refusalReason(world.link);
+  } };
+}
+
+void test("Gemini refuses a draft typed before paste admission", async context => {
+  const { client, submit } = geminiPasteFixture(context, "session-a");
+  const read = { text: agyScreen([""], false) };
+  client.enqueue("pane.read", { result: { read } });
+  client.enqueue("pane.send_text", { result: { type: "ok" }, beforeAdmission: () => { read.text = agyScreen(["operator draft"], false); } });
+  assert.deepEqual(await submit("new prompt"), { code: "prompt-draft-present", inputLine: { rows: ["operator draft"] } });
+  assert.equal(client.calls.some(call => call.method === "pane.send_text" && call.written), false);
+});
+
+void test("Gemini refuses scrolled delivery when the initial session is missing", async context => {
+  const { client, submit } = geminiPasteFixture(context, undefined);
+  const suffix = ["visible first draft row ".repeat(3).trim(), "visible second draft row ".repeat(3).trim()];
+  const empty = agyScreen([""], false);
+  const scrolled = agyScreen(["\u2191 1 more line", ...suffix], false);
+  for (const text of [empty, scrolled, scrolled, empty]) client.enqueue("pane.read", { result: { read: { text } } });
+  for (const method of ["pane.send_text", "pane.send_keys"]) client.enqueue(method, { result: { type: "ok" } });
+  assert.equal((await submit(["hidden prefix", ...suffix].join("\n")) as { code?: string } | undefined)?.code, "not-found");
+  assert.equal(client.calls.some(call => (call.method === "pane.send_text" || call.method === "pane.send_keys") && call.written), false);
+});
+
 function scriptGeminiDeliveryScreens(client: FakeDaemonClient, mode: typeof deliveryFailures[number]["mode"] | "success",
   outcome: "held" | "confirmed", screens: Readonly<{ empty: string; scrolled: string; scrolledUp: string }>, errorSentinel: string): void {
   const enqueue = (screen: string) => client.enqueue("pane.read", { result: { read: { text: screen } } });
@@ -9271,6 +9318,7 @@ for (const scenario of [
     assert.equal((successfulResult(world.link) as { submission?: string }).submission, outcome);
     assert.deepEqual(client.calls.filter(call => call.method === "pane.send_keys" && call.written).map(call => call.params.keys),
       "outcome" in scenario ? [["enter"]] : []);
+    if ("outcome" in scenario) assert.equal(client.calls.find(call => call.method === "pane.send_keys")?.deadlineAt(), budgetMs - 250);
     if ("reason" in scenario) assertGeminiDeliveryHold(scenario, client, diagnosticCalls, clock);
     const detail = inspect(diagnosticCalls, { depth: null });
     for (const sentinel of [promptSentinel, screenSentinel, errorSentinel]) assert.ok(!detail.includes(sentinel));

@@ -2481,6 +2481,10 @@ export class ActionExecutor {
 
   private pause(delayMs: number, signal: AbortSignal): Promise<void> {
     return new Promise((resolve) => {
+      if (signal.aborted) {
+        resolve();
+        return;
+      }
       const cancelTimer = this.timer(() => {
         signal.removeEventListener("abort", onAbort);
         resolve();
@@ -4005,29 +4009,33 @@ export class ActionExecutor {
     entry: PendingAction,
     paneId: string,
     text: string,
-    delivery: PromptDeliveryTarget,
+    target: PromptDeliveryTarget,
     imagePrompt?: ClaudeImagePrompt,
   ): Promise<Readonly<{ agent: unknown; submission: PromptSubmission }>> {
-    if (delivery.kind === "gemini") {
-      // A scrolled suffix is evidence only after an empty composer on this occupant, immediately before paste.
-      const startedAt = this.clock();
-      const deadline = Deadline.at(Math.min(startedAt + INPUT_LINE_CHECK_MS,
-        entry.deadline.atMs - PROMPT_SUBMIT_REPLY_RESERVE_MS), this.clock);
-      await this.readDeliveryScreenBeforeTyping(entry, paneId, startedAt, deadline, delivery);
-    } else if (imagePrompt === undefined) {
-      await this.checkInputLine(entry, paneId);
-    }
-    await this.requestDaemon(entry, "pane.send_text", { pane_id: paneId, text: wrapBracketedPaste(text) }, "ok", undefined, this.promptWriteHooks(entry, paneId, true));
+    const hooks = this.promptWriteHooks(entry, paneId, true);
+    const replyCutoffMs = entry.deadline.atMs - PROMPT_SUBMIT_REPLY_RESERVE_MS;
+    let delivery = target;
+    if (target.kind !== "gemini" && imagePrompt === undefined) await this.checkInputLine(entry, paneId);
+    await this.requestDaemon(entry, "pane.send_text", { pane_id: paneId, text: wrapBracketedPaste(text) }, "ok", undefined,
+      target.kind === "gemini" ? { beforeWrite: async () => {
+        await hooks?.beforeWrite();
+        // A scrolled suffix is evidence only after an empty composer on this occupant, immediately before paste.
+        const startedAt = this.clock();
+        const deadline = Deadline.at(Math.min(startedAt + INPUT_LINE_CHECK_MS, replyCutoffMs), this.clock);
+        const { agent } = await this.readDeliveryScreenBeforeTyping(entry, paneId, startedAt, deadline, target);
+        delivery = { ...target, initialAgent: agent };
+      } } : hooks);
     const draftState = await this.waitForDeliveryDraftBeforeKey(entry, paneId, delivery, text, imagePrompt);
     if (draftState === "abort") {
       return { agent: undefined, submission: "held" };
     }
     const keyParams = { pane_id: paneId, keys: [...(draftState === "rest" ? ["enter"] : delivery.spec.keys)] };
+    const keyDeadline = delivery.kind === "gemini" ? Deadline.at(replyCutoffMs, this.clock) : undefined;
     try {
-      await this.requestDaemon(entry, "pane.send_keys", keyParams, "ok", undefined, {
+      await this.requestDaemon(entry, "pane.send_keys", keyParams, "ok", keyDeadline, {
         beforeWrite: async () => {
           const startedAt = this.clock();
-          const waitLimitMs = Math.max(0, Math.min(INPUT_LINE_CHECK_MS, entry.deadline.atMs - startedAt - PROMPT_SUBMIT_REPLY_RESERVE_MS));
+          const waitLimitMs = Math.max(0, Math.min(INPUT_LINE_CHECK_MS, replyCutoffMs - startedAt));
           const deadline = Deadline.at(startedAt + waitLimitMs, this.clock);
           const check = await this.verifyDeliveryDraftReady(entry, paneId, delivery, text, imagePrompt, deadline, true);
           if ("reason" in check) {
@@ -4128,12 +4136,12 @@ export class ActionExecutor {
       return await this.readStrictInputLineBeforeTyping(entry, paneId, deadline);
     }
     if (entry.request.action === "agent.prompt" && entry.request.payload.delivery !== undefined) {
-      return await this.readDeliveryScreenBeforeTyping(entry, paneId, startedAt, deadline);
+      return (await this.readDeliveryScreenBeforeTyping(entry, paneId, startedAt, deadline)).screen;
     }
     // agy shows a question with Yes selected, so a guarded prompt to it is read as strictly as a delivery.
     const guarded = entry.request.action === "agent.prompt" && entry.request.payload.composerGuard === true;
     // Once the guard has read agy, a later read that fails must not let the text go in unread.
-    if (guarded && entry.guardedGemini === true) return await this.readDeliveryScreenBeforeTyping(entry, paneId, startedAt, deadline);
+    if (guarded && entry.guardedGemini === true) return (await this.readDeliveryScreenBeforeTyping(entry, paneId, startedAt, deadline)).screen;
     let agy = false;
     let screen: string | undefined;
     let line: InputLineReading = { state: "unclear" };
@@ -4141,7 +4149,7 @@ export class ActionExecutor {
     try {
       const agent = await this.paneAgent(entry, paneId, { readOnly: true }, deadline);
       agy = guarded && deliveryKindOfAgent(agent) === "gemini";
-      if (agy) return await this.readDeliveryScreenBeforeTyping(entry, paneId, startedAt, deadline);
+      if (agy) return (await this.readDeliveryScreenBeforeTyping(entry, paneId, startedAt, deadline)).screen;
       if (deadline.expired() || classifyPaneAgent(agent) !== "claude") return undefined;
       for (;;) {
         screen = await this.visibleScreen(entry, paneId, { readOnly: true }, deadline, "ansi");
@@ -4174,13 +4182,17 @@ export class ActionExecutor {
   }
 
   private async readDeliveryScreenBeforeTyping(entry: PendingAction, paneId: string, startedAt: number, deadline: Deadline,
-    delivery?: PromptDeliveryTarget): Promise<string> {
+    delivery?: PromptDeliveryTarget): Promise<Readonly<{ screen: string; agent: unknown }>> {
+    let agent: unknown;
     let screen: string | undefined;
     let lineKind: PromptDeliveryAgentKind | undefined;
     let reading: { state: "empty" | "blocked" | "unclear" } | { state: "draft"; rows: readonly string[] } = { state: "unclear" };
     let outcome: string = "failed";
     try {
-      const agent = await this.paneAgent(entry, paneId, { readOnly: true }, deadline);
+      if (delivery !== undefined && deadline.expired()) {
+        throw new ActionRefusalError("prompt-pane-unread", "the pane could not be read before typing");
+      }
+      agent = await this.paneAgent(entry, paneId, { readOnly: true }, deadline);
       if (deadline.expired()) throw new ActionRefusalError("prompt-pane-unread", "the pane could not be read before typing");
       if (delivery !== undefined && !sameDeliveryOccupant(delivery.initialAgent, agent)) {
         throw new ActionRefusalError("not-found", "Agent session changed");
@@ -4214,7 +4226,7 @@ export class ActionExecutor {
     if (reading.state !== "empty" || screen === undefined || (delivery !== undefined && deadline.expired())) {
       throw new ActionRefusalError("prompt-composer-unconfirmed", "no ready input line was recognised");
     }
-    return screen;
+    return { screen, agent };
   }
 
   private logInputLineCheck(requestId: string, outcome: string, elapsedMs: number): void {
@@ -11690,11 +11702,13 @@ function sameDeliveryOccupant(expected: unknown, current: unknown): boolean {
   const first = asOptionalRecord(expected);
   const second = asOptionalRecord(current);
   if (first === undefined || second === undefined) return false;
-  if (deliveryKindOfAgent(first) !== deliveryKindOfAgent(second)) return false;
+  const kind = deliveryKindOfAgent(first);
+  if (kind !== deliveryKindOfAgent(second)) return false;
   if (first.pane_id !== undefined && second.pane_id !== first.pane_id) return false;
   if (first.terminal_id !== undefined && second.terminal_id !== first.terminal_id) return false;
   const firstSession = asOptionalRecord(first.agent_session)?.value;
   const secondSession = asOptionalRecord(second.agent_session)?.value;
+  if (kind === "gemini") return typeof firstSession === "string" && firstSession.trim() !== "" && secondSession === firstSession;
   return firstSession === undefined || secondSession === firstSession;
 }
 
