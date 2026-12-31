@@ -356,6 +356,21 @@ async function runBackup(argumentList: readonly string[]): Promise<number> {
 }
 
 async function reviewPanel(args: string[]): Promise<number> {
+  if (args[0] === "model-settings") {
+    const started = process.hrtime.bigint();
+    let exitCode = EXIT_USAGE;
+    try {
+      if (args.length > 2 || (args[1] !== undefined && args[1] !== "--json")) {
+        process.stderr.write("usage: cairn review-panel model-settings [--json]\n");
+        return exitCode;
+      }
+      const { readReviewModelSettings } = await import("@cairn/connector");
+      const answer = await readReviewModelSettings(process.env, line => process.stderr.write(`${line}\n`));
+      process.stdout.write(`${JSON.stringify(answer, null, args[1] === "--json" ? 0 : 2)}\n`);
+      exitCode = answer.status === "unreadable" || answer.status === "refused" ? 1 : 0;
+      return exitCode;
+    } finally { await emitCommandRun("review-panel-model-settings", started, exitCode, process.env); }
+  }
   if (args[0] === "ship") {
     const { runShipReviewCommand } = await import("./review-panel/ship-review.ts");
     return runShipReviewCommand(args.slice(1));

@@ -245,7 +245,7 @@
       "name": "cairn CLI",
       "technology": "Node.js command",
       "description": "Setup, install, lane start, lane copies, review panel and the other commands people and agents run.",
-      "details": "Setup defaults to this computer on a fresh install and confirms saved answers on update. After interactive local setup finishes, it uses cairn open to request a one-time sign-in code and open the browser. A fresh interactive local setup can also print a five-minute permit for enrolling the first device key. The CLI manages services, fleet membership, lanes, tracked work, PRs, reviews, agents, moves, corpus and backups.",
+      "details": "Setup defaults to this computer on a fresh install and confirms saved answers on update. After interactive local setup finishes, it uses cairn open to request a one-time sign-in code and open the browser. A fresh interactive local setup can also print a five-minute permit for enrolling the first device key. The CLI manages services, fleet membership, lanes, tracked work, PRs, reviews, agents, moves, corpus and backups. It reads review model settings from the host or a saved local copy.",
       "parent": "cairn",
       "libraries": [
         "@cairn/agent-environment",
@@ -271,7 +271,7 @@
       "name": "Cairn MCP server",
       "technology": "Node.js, MCP over stdio",
       "description": "Gives agents a start text, guides, corpus reads and writes, knowledge records, and director and orchestrator tools.",
-      "details": "Setup registers it; Codex lanes get it from the connector. Corpus reads go via connector except conventions and local reads. Writes get a secret scan and may need approval. Agents read guides and lane model settings, save decisions, find PR owners and submit workflows off Mac hosts. Non-lanes get Tracked Work, usage, role, crew and gateway changes, repo renames and CLI repairs. Directors save lane settings. Agents read review model settings and the named director can save, reset or undo them. director_agent_stop checks the local pane and closes crew agents over /lane.",
+      "details": "Setup registers it; Codex lanes get it from the connector. Corpus reads go via connector except conventions and local reads. Writes get a secret scan and may need approval. Agents read guides and lane settings, save decisions, find PR owners and submit workflows off Mac hosts. Non-lanes get Tracked Work, usage, role, crew and gateway changes, repo renames and CLI repairs. Directors save lane settings. Agents read review settings from the host or a local copy, and the named director can save, reset or undo them. director_agent_stop checks the local pane and closes crew agents over /lane.",
       "parent": "cairn",
       "libraries": [
         "@cairn/connector",
@@ -586,15 +586,19 @@
     {
       "id": "cairn-config",
       "kind": "store",
-      "name": "Cairn config",
-      "technology": "JSON file per machine",
-      "description": "Ports, paths, machine credentials and features; every Cairn process loads it.",
-      "details": "Cairn config is one JSON file per machine, at cairn/config.json under the user's config directory, written with owner-only permissions. It sets ports and allowed origins, the tunnel hostnames, the corpus folder, Linear connections, notification settings, model relay settings and the machine's fleet details. Linear keys and webhook secrets stay in files that the config points to. Every Cairn process loads and validates it with the same schema, and install writes it.",
+      "name": "Cairn config and model settings copies",
+      "technology": "JSON and SQLite files per machine",
+      "description": "Ports, paths, machine credentials, features and saved model settings.",
+      "details": "Cairn config is one JSON file per machine, at cairn/config.json under the user's config directory, written with owner-only permissions. It sets ports, origins, hostnames, the corpus folder, Linear connections, notification and model relay settings, and fleet details. Linear keys and webhook secrets stay in files that the config points to. Each machine keeps copies of lane and review model settings in its state folder, with a lock for writes. The shared reader uses them when the host does not answer.",
       "parent": "cairn",
       "pointers": [
         {
           "path": "packages/contract/src/config.ts",
           "symbol": "export async function loadConfig("
+        },
+        {
+          "path": "packages/connector/src/model-settings-reader.ts",
+          "symbol": "async function saveCopy("
         }
       ]
     },
@@ -1182,6 +1186,45 @@
         {
           "path": "apps/web/src/features/person-check/ConfirmPerson.tsx",
           "symbol": "function ConfirmPerson("
+        }
+      ]
+    },
+    {
+      "id": "cli-model-settings-host",
+      "from": "cli",
+      "to": "sidecar-uplink",
+      "kind": "websocket",
+      "label": "Reads review model settings from the host",
+      "pointers": [
+        {
+          "path": "packages/connector/src/model-settings-reader.ts",
+          "symbol": "type: \"review-model-settings.request\""
+        }
+      ]
+    },
+    {
+      "id": "cli-model-settings-copies",
+      "from": "cli",
+      "to": "cairn-config",
+      "kind": "file",
+      "label": "Saves and reads review model settings",
+      "pointers": [
+        {
+          "path": "packages/connector/src/model-settings-reader.ts",
+          "symbol": "async function saveCopy("
+        }
+      ]
+    },
+    {
+      "id": "mcp-model-settings-copies",
+      "from": "mcp-server",
+      "to": "cairn-config",
+      "kind": "file",
+      "label": "Saves and reads lane and review model settings",
+      "pointers": [
+        {
+          "path": "packages/connector/src/model-settings-reader.ts",
+          "symbol": "async function saveCopy("
         }
       ]
     },
@@ -2641,7 +2684,7 @@
           "symbol": "registrar.registerTool(\"review_model_settings_write\""
         },
         {
-          "path": "packages/connector/src/review-model-settings.ts",
+          "path": "packages/connector/src/model-settings-reader.ts",
           "symbol": "type: \"review-model-settings.request\""
         },
         {

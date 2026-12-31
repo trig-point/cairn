@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
+import {createHash} from "node:crypto";
 import {tmpdir} from "node:os";
-import {rm, writeFile} from "node:fs/promises";
-import {join} from "node:path";
+import {mkdir, rm, writeFile} from "node:fs/promises";
+import {dirname, join} from "node:path";
 import {test, type TestContext} from "node:test";
 import {fileURLToPath} from "node:url";
 
 import {startLocalReviewHistoryListener} from "@cairn/connector/local-review-history";
-import {agentInboxRequestSchema, AGENT_MESSAGE_ID_CONFLICT, AGENT_MESSAGE_MAX_BYTES, CORPUS_READER_MCP_CLIENT_NAME, DEFAULT_LANE_MODEL_SETTINGS, defaultReviewModelSettings, REVIEW_MODEL_SETTINGS_UNSET, type ReviewModelSettingsAnswer, PROVIDER_ENDPOINTS_DEADLINE_MILLISECONDS, PULL_REQUEST_GITHUB_LIMIT_TEXT, PULL_REQUEST_POINTS_BUDGET_TEXT, PULL_REQUEST_READ_CHANGED, PULL_REQUEST_READ_NOTICE, PULL_REQUEST_REVIEW_NO_TARGET_BRANCH, pullRequestConnectReason, pullRequestReadPayload, USAGE_LIMITS_WAIT_MS, USAGE_REQUEST_DEADLINE_MS} from "@cairn/contract";
+import {agentInboxRequestSchema, AGENT_MESSAGE_ID_CONFLICT, AGENT_MESSAGE_MAX_BYTES, CORPUS_READER_MCP_CLIENT_NAME, DEFAULT_LANE_MODEL_SETTINGS, defaultReviewModelSettings, LANE_MODEL_SETTINGS_CACHE_PREFIX, REVIEW_MODEL_SETTINGS_CACHE_PREFIX, REVIEW_MODEL_SETTINGS_UNSET, type ReviewModelSettingsAnswer, PROVIDER_ENDPOINTS_DEADLINE_MILLISECONDS, PULL_REQUEST_GITHUB_LIMIT_TEXT, PULL_REQUEST_POINTS_BUDGET_TEXT, PULL_REQUEST_READ_CHANGED, PULL_REQUEST_READ_NOTICE, PULL_REQUEST_REVIEW_NO_TARGET_BRANCH, pullRequestConnectReason, pullRequestReadPayload, USAGE_LIMITS_WAIT_MS, USAGE_REQUEST_DEADLINE_MS} from "@cairn/contract";
+import {resolveFleetStatePath} from "@cairn/contract/config";
 import {CONNECT_RETRY_BUDGET_MILLISECONDS} from "@cairn/contract/connect-retry";
 import {LANE_UPLINK_PATH, machineSubprotocols, PROVIDER_USAGE_VERSION, type UsageSnapshot} from "@cairn/contract/fleet";
 import {buildMemberInstallConfig} from "@cairn/contract/install-config";
@@ -23,6 +25,7 @@ import {makePrivateFixtureDirectory, setFixturePrivacy} from "../../../test-supp
 import {askHost, PANE_SIZE_STATES, registerDirectorTools} from "../src/director-tools.ts";
 import {createToolRegistrar} from "../src/tool-registrar.ts";
 import {readLaneModelSettings} from "../src/lane-model-settings.ts";
+import {readReviewModelSettings} from "@cairn/connector";
 import {configHome, fakeSidecar, LOOPBACK_HOST, SIDECAR_AUTH_TOKEN} from "./support.mts";
 import {bundlePath} from "../scripts/smoke-support.mts";
 
@@ -227,6 +230,20 @@ void test("lane model settings read uses machine admission before a pane exists 
 	}
 });
 
+void test("lane settings find the saved copy written before the cache name changed", async context => {
+	const copy = {status: "not-set", revision: "unset", readAt: "2026-12-28T20:00:00.000Z"} as const;
+	const sidecar = await host(context, (_frame, socket) => { socket.close(1000, "host stopped"); return undefined; });
+	const stateHome = await makePrivateFixtureDirectory("lane-legacy-copy-");
+	context.after(() => rm(stateHome, {recursive: true, force: true}));
+	const {options} = await machine(context, sidecar.port, {XDG_STATE_HOME: stateHome});
+	const url = `ws://${LOOPBACK_HOST}:${String(sidecar.port)}${LANE_UPLINK_PATH}`;
+	const hash = createHash("sha256").update(JSON.stringify([url, "member"])).digest("hex");
+	const directory = dirname(resolveFleetStatePath(undefined, options.environment));
+	await mkdir(directory, {recursive: true});
+	await writeFile(join(directory, `${LANE_MODEL_SETTINGS_CACHE_PREFIX}${hash}.json`), JSON.stringify({status: "saved-copy", copy}));
+	assert.deepEqual(await readLaneModelSettings(options.environment, () => undefined, options.clock), {status: "saved-copy", copy});
+});
+
 void test("the built settings command returns JSON and exits before building the tool server", async context => {
 	const answer = {status: "not-set", revision: "unset", readAt: "2026-12-28T20:00:00.000Z"};
 	let response: object = answer;
@@ -262,6 +279,144 @@ const REVIEW_SETTINGS_READ = {name: "review_model_settings_read", arguments: {}}
 const reviewSettingsWrite = (input: Record<string, unknown>) => ({name: "review_model_settings_write", arguments: input});
 const reviewSettingsReply = (answer: ReviewModelSettingsAnswer | string) => ({
 	type: "review-model-settings.result", answer: typeof answer === "string" ? answer : JSON.stringify(answer),
+});
+
+void test("review model settings CLI and MCP use saved readings only when the host does not answer", async context => {
+	const readAt = "2026-12-31T16:00:00.000Z";
+	const fresh = {status: "fresh", document: defaultReviewModelSettings(), revision: "a".repeat(64), readAt,
+		savedAt: readAt, savedBy: "Director", previous: null, notOffered: []} as const;
+	const reset = {status: "not-set", revision: "b".repeat(64), readAt: "2026-12-31T16:01:00.000Z", previous: null} as const;
+	let answer: ReviewModelSettingsAnswer = fresh;
+	let behavior: "answer" | "close" | "refuse" | "malformed" = "answer";
+	const sidecar = await host(context, (_frame, socket) => {
+		if (behavior === "close") { socket.close(1000, "host stopped"); return undefined; }
+		if (behavior === "refuse") return {type: "error", code: "unauthorized", message: "Refused"};
+		if (behavior === "malformed") return reviewSettingsReply("{invalid");
+		return reviewSettingsReply(answer);
+	});
+	const stateHome = await makePrivateFixtureDirectory("review-settings-");
+	context.after(() => rm(stateHome, {recursive: true, force: true}));
+	const {call, options} = await machine(context, sidecar.port, {XDG_STATE_HOME: stateHome, HOME: stateHome, USERPROFILE: stateHome});
+	const cli = () => runWindowsServiceTool(process.execPath, [fileURLToPath(new URL("../../cli/dist/bin.js", import.meta.url)), "review-panel", "model-settings", "--json"], options.environment);
+	const check = async (expected: object, exitCode = 0) => {
+		const command = await cli();
+		assert.equal(command.exitCode, exitCode, command.stderr);
+		assert.deepEqual(JSON.parse(command.stdout), expected);
+		assert.match(command.stderr, /revision: .*read at:/u);
+		const tool = await call(REVIEW_SETTINGS_READ);
+		assert.equal(tool.isError, exitCode !== 0);
+		assert.deepEqual(JSON.parse(tool.text), expected);
+	};
+	await check(fresh);
+	behavior = "close";
+	const {notOffered: _notOffered, ...copy} = fresh;
+	await check({status: "saved-copy", copy});
+	behavior = "refuse";
+	const refused = await cli();
+	assert.equal(refused.exitCode, 1);
+	assert.equal(JSON.parse(refused.stdout).status, "unreadable");
+	assert.equal((await call(REVIEW_SETTINGS_READ)).isError, true);
+	behavior = "malformed";
+	const malformed = await cli();
+	assert.equal(malformed.exitCode, 1);
+	assert.equal(JSON.parse(malformed.stdout).status, "unreadable");
+	assert.equal((await call(REVIEW_SETTINGS_READ)).isError, true);
+	behavior = "answer";
+	answer = reset;
+	await check(reset);
+	behavior = "close";
+	await check({status: "saved-copy", copy: reset});
+});
+
+void test("review settings distinguish absent config from a missing machine credential", async context => {
+	const home = await configHome();
+	context.after(() => rm(home.XDG_CONFIG_HOME, {recursive: true, force: true}));
+	const environment = {...home, HOME: home.XDG_CONFIG_HOME, XDG_STATE_HOME: home.XDG_CONFIG_HOME};
+	assert.equal((await readReviewModelSettings(environment, () => undefined)).status, "no-cairn");
+	await mkdir(join(home.XDG_CONFIG_HOME, "cairn"), {recursive: true});
+	await writeFile(home.configPath, JSON.stringify({connector: {uplink: {}}}));
+	assert.equal((await readReviewModelSettings(environment, () => undefined)).status, "no-cairn");
+	const sidecar = await host(context, () => reviewSettingsReply("{}"));
+	const member = await machine(context, sidecar.port, {XDG_STATE_HOME: home.XDG_CONFIG_HOME});
+	await rm(member.credentialPath);
+	assert.equal((await readReviewModelSettings(member.options.environment, () => undefined)).status, "unreadable");
+	assert.equal((await member.call(REVIEW_SETTINGS_READ)).isError, true);
+	await rm(member.configPath);
+	const command = await runWindowsServiceTool(process.execPath, [fileURLToPath(new URL("../../cli/dist/bin.js", import.meta.url)), "review-panel", "model-settings", "--json"], member.options.environment);
+	assert.equal(command.exitCode, 0);
+	assert.equal(JSON.parse(command.stdout).status, "no-cairn");
+	assert.match(command.stderr, /source: no-cairn, revision: unset, read at:/u);
+	assert.equal(JSON.parse((await member.call(REVIEW_SETTINGS_READ)).text).status, "no-cairn");
+});
+
+void test("a failed review settings cache write is reported without changing the live answer", async context => {
+	const answer = {status: "not-set", revision: "unset", readAt: "2026-12-31T16:00:00.000Z", previous: null} as const;
+	const sidecar = await host(context, () => reviewSettingsReply(answer));
+	const stateHome = await makePrivateFixtureDirectory("review-cache-failure-");
+	context.after(() => rm(stateHome, {recursive: true, force: true}));
+	const blocked = join(stateHome, "file");
+	await writeFile(blocked, "not a directory");
+	const {call, options} = await machine(context, sidecar.port, {XDG_STATE_HOME: blocked});
+	const lines: string[] = [];
+	assert.deepEqual(await readReviewModelSettings(options.environment, line => lines.push(line), options.clock), answer);
+	assert.ok(lines.some(line => line.includes("Could not cache model settings")));
+	const command = await runWindowsServiceTool(process.execPath, [fileURLToPath(new URL("../../cli/dist/bin.js", import.meta.url)), "review-panel", "model-settings", "--json"], options.environment);
+	assert.equal(command.exitCode, 0);
+	assert.deepEqual(JSON.parse(command.stdout), answer);
+	assert.match(command.stderr, /Could not cache model settings/u);
+	assert.deepEqual(JSON.parse((await call(REVIEW_SETTINGS_READ)).text), answer);
+});
+
+void test("a live review reading replaces a malformed saved copy", async context => {
+	const answer = {status: "not-set", revision: "unset", readAt: "2026-12-31T16:00:00.000Z", previous: null} as const;
+	let closing = false;
+	const sidecar = await host(context, (_frame, socket) => {
+		if (closing) { socket.close(1000, "host stopped"); return undefined; }
+		return reviewSettingsReply(answer);
+	});
+	const stateHome = await makePrivateFixtureDirectory("review-malformed-copy-");
+	context.after(() => rm(stateHome, {recursive: true, force: true}));
+	const {options} = await machine(context, sidecar.port, {XDG_STATE_HOME: stateHome});
+	const url = `ws://${LOOPBACK_HOST}:${String(sidecar.port)}${LANE_UPLINK_PATH}`;
+	const hash = createHash("sha256").update(JSON.stringify(url)).digest("hex");
+	const directory = dirname(resolveFleetStatePath(undefined, options.environment));
+	await mkdir(directory, {recursive: true});
+	await writeFile(join(directory, `${REVIEW_MODEL_SETTINGS_CACHE_PREFIX}${hash}.json`), "{invalid");
+	assert.deepEqual(await readReviewModelSettings(options.environment, () => undefined, options.clock), answer);
+	closing = true;
+	assert.deepEqual(await readReviewModelSettings(options.environment, () => undefined, options.clock), {status: "saved-copy", copy: answer});
+});
+
+void test("a delayed older review reading cannot replace a newer saved reading", async context => {
+	const readAt = "2026-12-31T16:00:00.000Z";
+	const older = {status: "not-set", revision: "a".repeat(64), readAt, previous: null} as const;
+	const newer = {...older, revision: "b".repeat(64)};
+	let release: (() => void) | undefined;
+	let arrived: (() => void) | undefined;
+	const firstArrived = new Promise<void>(resolve => { arrived = resolve; });
+	let calls = 0;
+	let closing = false;
+	const sidecar = await host(context, (frame, socket) => {
+		if (closing) { socket.close(1000, "host stopped"); return undefined; }
+		calls += 1;
+		if (calls === 1) {
+			release = () => socket.send(JSON.stringify({...reviewSettingsReply(older), requestId: frame.requestId}));
+			arrived?.();
+			return undefined;
+		}
+		return reviewSettingsReply(newer);
+	});
+	const stateHome = await makePrivateFixtureDirectory("review-order-");
+	context.after(() => rm(stateHome, {recursive: true, force: true}));
+	const {options} = await machine(context, sidecar.port, {XDG_STATE_HOME: stateHome});
+	const first = readReviewModelSettings(options.environment, () => undefined, options.clock);
+	await firstArrived;
+	assert.deepEqual(await readReviewModelSettings(options.environment, () => undefined, options.clock), newer);
+	assert.ok(release);
+	release();
+	assert.deepEqual(await first, older);
+	closing = true;
+	assert.deepEqual(await readReviewModelSettings(options.environment, () => undefined, options.clock), {status: "saved-copy", copy: newer});
 });
 
 void test("review model settings read, save, undo and reset work through the shared MCP server", async context => {
