@@ -1583,6 +1583,22 @@
       "arguments": "launch",
       "reason": "createCodexAppServer: a parameter reaches codexAppServerFromConfig"
     },
+    "packages/connector/src/app-agent/tool-bridge-ipc.ts#listenBridge": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "listenBridge: a parameter reaches startWindowsPrivatePipe"
+    },
+    "packages/connector/src/app-agent/tool-bridge.ts#startToolBridge": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "startToolBridge: a parameter reaches listenBridge"
+    },
     "packages/connector/src/bin.ts#buildConnector": {
       "value": [
         ""
@@ -3826,6 +3842,14 @@
     "packages/connector/src/agent-session-clients.ts": {
       "count": 1,
       "reason": "codexAppServerFromConfig in createCodexAppServer"
+    },
+    "packages/connector/src/app-agent/tool-bridge-ipc.ts": {
+      "count": 2,
+      "reason": "createWindowsConfigWriteOperations in listenBridge; startWindowsPrivatePipe in listenBridge"
+    },
+    "packages/connector/src/app-agent/tool-bridge.ts": {
+      "count": 1,
+      "reason": "listenBridge in startToolBridge"
     },
     "packages/connector/src/bin.ts": {
       "count": 62,

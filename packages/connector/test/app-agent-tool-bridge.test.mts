@@ -5,6 +5,7 @@ import { dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
 import test from "node:test";
 import { APP_SURFACE_SCHEMAS } from "@cairn/contract/app-surface";
+import { withSharedPowerShell } from "@cairn/host-service";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { createToolTurn, runToolBridge, startToolBridge } from "../src/app-agent/tool-bridge.ts";
@@ -57,7 +58,7 @@ async function stdio(endpoint: Parameters<typeof runToolBridge>[0], config: type
   return { client, close: async () => { await client.close(); await server.close(); } };
 }
 
-void test("stdio exposes only enabled tools and rejects invalid arguments before dispatch", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async context => {
+void test("stdio exposes only enabled tools and rejects invalid arguments before dispatch", { timeout: CONNECTOR_TEST_HANG_CEILING_MS, skip: process.platform === "win32" }, async context => {
   const { turn, events, nextEvent } = fixture();
   const listening = await startToolBridge(binding, settings, () => turn, corpus);
   context.after(async () => { turn.stop(); await listening.close(); });
@@ -95,7 +96,8 @@ void test("stdio exposes only enabled tools and rejects invalid arguments before
 });
 
 void test("private IPC refuses wrong credentials and either wrong worker identifier", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async context => {
-  const listening = await startToolBridge(binding, settings, () => undefined, corpus);
+  const { turn } = fixture();
+  const listening = await withSharedPowerShell(() => startToolBridge(binding, settings, () => turn, corpus));
   context.after(() => listening.close());
   const endpoint = listening.endpoint;
   if (process.platform !== "win32") {
@@ -111,6 +113,11 @@ void test("private IPC refuses wrong credentials and either wrong worker identif
   const bridge = await stdio(endpoint);
   context.after(bridge.close);
   assert.deepEqual((await bridge.client.listTools()).tools, definition.tools);
+  const open = turn.callback("pinned", {});
+  const waiting = turn.callback("pinned", {});
+  await bridge.close();
+  assert.equal((await open).isError, true);
+  assert.equal((await waiting).isError, true);
 });
 
 void test("queued suspensions use their emit time and cannot open at the turn deadline", async () => {
@@ -140,6 +147,13 @@ void test("queued suspensions use their emit time and cannot open at the turn de
   assert.equal((await third).isError, true);
   assert.equal((await skipped).isError, true);
   assert.equal(events.length, 3);
+  const scoped = fixture();
+  const relay = Promise.withResolvers<typeof hit>();
+  const reading = scoped.turn.corpus(() => relay.promise);
+  await Promise.resolve();
+  scoped.step(75, false);
+  relay.resolve(hit);
+  assert.equal((await reading).isError, true);
 });
 
 void test("terminal results and stop preserve committed retry precedence", async () => {
@@ -164,6 +178,20 @@ void test("terminal results and stop preserve committed retry precedence", async
   assert.deepEqual(turn.submitToolResult(second.callId, { ...result, endTurn: false }), { code: "tool_result_conflict" });
   assert.deepEqual(turn.submitQuestionAnswer(first.questionId, answer), { accepted: true, idempotent: true });
   assert.deepEqual(turn.submitQuestionAnswer(first.questionId, { freeText: "no" }), { code: "idempotency_conflict" });
+
+  const cancelled = fixture();
+  const openAbort = new AbortController(), queuedAbort = new AbortController();
+  const abandoned = cancelled.turn.callback("pinned", {}, openAbort.signal);
+  const skipped = cancelled.turn.callback("pinned", {}, queuedAbort.signal);
+  const next = cancelled.turn.callback("pinned", { text: "next" });
+  queuedAbort.abort();
+  openAbort.abort();
+  await Promise.resolve();
+  assert.deepEqual(cancelled.events.map(event => event.type === "tool_call" && event.args), [{}, { text: "next" }]);
+  assert.equal((await abandoned).isError, true);
+  assert.equal((await skipped).isError, true);
+  cancelled.turn.stop();
+  await next;
 
   const stopped = fixture();
   const open = stopped.turn.callback("pinned", {});

@@ -23,22 +23,25 @@ function domain({ conversationId, workerGeneration }: WorkerBinding) {
 }
 
 export async function listenBridge(binding: WorkerBinding, server: Server, disconnected: () => void) {
-  const directory = await mkdtemp(join(tmpdir(), "cairn-app-"));
+  const prefix = join(tmpdir(), "cairn-app-");
+  const directory = process.platform === "win32" ? prefix + randomUUID() : await mkdtemp(prefix);
   const address = process.platform === "win32" ? `\\\\.\\pipe\\cairn-app-${randomUUID()}` : join(directory, "ipc");
   const tokenFile = join(directory, "token");
   const token = randomBytes(32);
   const sockets = new Set<Socket>();
   let bound = false;
+  let ownsDirectory = process.platform !== "win32";
   let closeListener: (() => Promise<void>) | undefined;
   let closing: Promise<void> | undefined;
   const close = () => closing ??= (async () => {
     for (const socket of sockets) socket.destroy();
     try { await closeListener?.(); }
-    finally { await rm(directory, { recursive: true, force: true }); }
+    finally { if (ownsDirectory) await rm(directory, { recursive: true, force: true }); }
   })();
   const accept = (socket: Socket) => {
     sockets.add(socket);
     socket.on("error", () => socket.destroy());
+    socket.once("end", () => socket.destroy());
     socket.once("close", () => sockets.delete(socket));
     void (async () => {
       await authenticateLocalClient(socket, token, undefined, domain(binding));
@@ -56,15 +59,16 @@ export async function listenBridge(binding: WorkerBinding, server: Server, disco
   try {
     const text = token.toString("hex");
     if (process.platform === "win32") {
-      const files = createWindowsConfigWriteOperations(undefined, {}, true);
+      const files = createWindowsConfigWriteOperations();
       await files.createPrivateDirectory(directory);
+      ownsDirectory = true;
       await files.writeNewFile(tokenFile, text);
       closeListener = (await startWindowsPrivatePipe(address, accept, disconnected)).close;
     } else {
       await chmod(directory, 0o700);
       await writeFile(tokenFile, text, { mode: 0o600, flag: "wx" });
       await prepareOwnerOnlySocket(address, "app-tool-bridge");
-      const listener = createServer(accept);
+      const listener = createServer({ allowHalfOpen: true }, accept);
       await listenOwnerOnly(listener, address);
       closeListener = () => closeServer(listener);
     }

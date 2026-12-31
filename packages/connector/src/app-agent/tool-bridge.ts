@@ -28,7 +28,7 @@ export interface CorpusToolPort {
 
 type Settings = { definition: Definition; questions: boolean };
 type Clock = { now(): number; at(deadline: number, fire: () => void): () => void };
-type Job = { run: (finish: Finish, reject: Reject) => void; resolve: Finish; reject: Reject };
+type Job = { run: (finish: Finish, reject: Reject) => void; resolve: Finish; reject: Reject; detach(): void };
 type Reject = (error: unknown) => void;
 type Finish = (result: CallToolResult) => void;
 type TurnOptions = {
@@ -64,9 +64,8 @@ export function createToolTurn(options: TurnOptions) {
     lifetime.abort();
     open?.clear();
     open = undefined;
-    active?.resolve(result);
-    active = undefined;
-    for (const job of queue.splice(0)) job.resolve(closed());
+    if (active !== undefined) { active.detach(); active.resolve(result); active = undefined; }
+    for (const job of queue.splice(0)) { job.detach(); job.resolve(closed()); }
   }
   function drain() {
     if (clock.now() >= turnDeadlineAt) stop();
@@ -74,21 +73,30 @@ export function createToolTurn(options: TurnOptions) {
     const job = queue.shift();
     if (job === undefined) return;
     active = job;
-    const settle = () => {
-      if (active !== job) return false;
-      open?.clear();
-      open = undefined;
-      active = undefined;
-      queueMicrotask(drain);
-      return true;
-    };
-    job.run(result => { if (settle()) job.resolve(result); }, error => { if (settle()) job.reject(error); });
+    job.run(result => { if (settle(job)) job.resolve(result); }, error => { if (settle(job)) job.reject(error); });
   }
-  function enqueue(run: Job["run"]): Promise<CallToolResult> {
-    if (lifetime.signal.aborted) return Promise.resolve(closed());
-    return new Promise((resolve, reject) => { queue.push({ run, resolve, reject }); drain(); });
+  function settle(job: Job) {
+    if (active !== job) return false;
+    job.detach();
+    open?.clear();
+    open = active = undefined;
+    queueMicrotask(drain);
+    return true;
   }
-  function suspend(timeout: number, build: (id: string, expiresAt: string) => Suspension) {
+  function enqueue(run: Job["run"], signal?: AbortSignal): Promise<CallToolResult> {
+    if (lifetime.signal.aborted || signal?.aborted) return Promise.resolve(closed());
+    return new Promise((resolve, reject) => {
+      const cancel = () => {
+        if (!settle(job)) queue.splice(queue.indexOf(job), 1);
+        resolve(closed());
+      };
+      const job = { run, resolve, reject, detach: () => signal?.removeEventListener("abort", cancel) };
+      signal?.addEventListener("abort", cancel, { once: true });
+      queue.push(job);
+      drain();
+    });
+  }
+  function suspend(timeout: number, build: (id: string, expiresAt: string) => Suspension, signal?: AbortSignal) {
     return enqueue((finish, reject) => {
       const id = randomUUID();
       const deadline = Math.min(clock.now() + timeout, turnDeadlineAt);
@@ -96,7 +104,7 @@ export function createToolTurn(options: TurnOptions) {
       open = { id, event, deadline, finish, clear: clock.at(deadline, () => finish(failure("Suspension expired"))) };
       try { options.emit(event); }
       catch (error) { reject(new Error("Could not emit suspension", { cause: error })); }
-    });
+    }, signal);
   }
   function current(id: string) {
     if (clock.now() >= turnDeadlineAt) stop();
@@ -107,14 +115,15 @@ export function createToolTurn(options: TurnOptions) {
   }
   return {
     stop: () => stop(),
-    callback: (name: string, args: Callback["args"]) => suspend(options.toolTimeoutMs,
-      (callId, expiresAt) => ({ type: "tool_call", turnId, callId, expiresAt, name, args })),
-    question: (args: Pick<Question, "prompt" | "mode" | "options" | "allowFreeText">) => suspend(options.questionTimeoutMs,
-      (questionId, expiresAt) => ({ ...args, type: "question", turnId, questionId, expiresAt })),
-    corpus: (run: (signal: AbortSignal) => Promise<unknown>) => enqueue((finish, reject) => {
-      void Promise.resolve().then(() => { lifetime.signal.throwIfAborted(); return run(lifetime.signal); })
-        .then(value => finish(success(value))).catch(reject);
-    }),
+    callback: (name: string, args: Callback["args"], signal?: AbortSignal) => suspend(options.toolTimeoutMs,
+      (callId, expiresAt) => ({ type: "tool_call", turnId, callId, expiresAt, name, args }), signal),
+    question: (args: Pick<Question, "prompt" | "mode" | "options" | "allowFreeText">, signal?: AbortSignal) => suspend(options.questionTimeoutMs,
+      (questionId, expiresAt) => ({ ...args, type: "question", turnId, questionId, expiresAt }), signal),
+    corpus: (run: (signal: AbortSignal) => Promise<unknown>, signal?: AbortSignal) => enqueue((finish, reject) => {
+      const pending = signal === undefined ? lifetime.signal : AbortSignal.any([lifetime.signal, signal]);
+      void Promise.resolve().then(() => { pending.throwIfAborted(); return run(pending); })
+        .then(value => { if (clock.now() >= turnDeadlineAt) stop(); else finish(success(value)); }).catch(reject);
+    }, signal),
     submitToolResult(callId: string, input: ToolResult) {
       const payload = schemas.toolResultRequest.parse(input);
       const previous = results.get(callId);
@@ -190,15 +199,15 @@ function bridgeServer(settings: Settings, invoke: (call: Call, signal: AbortSign
 type Turn = ReturnType<typeof createToolTurn>;
 
 export async function startToolBridge(binding: WorkerBinding, settings: Settings, getTurn: () => Turn | undefined, corpus: CorpusToolPort) {
-  const server = bridgeServer(settings, async ({ name, arguments: args }) => {
+  const server = bridgeServer(settings, async ({ name, arguments: args }, requestSignal) => {
     const turn = getTurn();
     if (turn === undefined) return closed();
     switch (name) {
-      case "ask_user": return turn.question(askSchema.parse(args));
-      case "corpus_search": return turn.corpus(signal => corpus.search(schemas.corpusSearchRequest.parse(args), signal));
-      case "corpus_get": return turn.corpus(signal => corpus.get(schemas.corpusDocRequest.parse(args), signal));
-      case "corpus_list": return turn.corpus(signal => corpus.list(schemas.corpusListRequest.parse(args), signal));
-      default: return turn.callback(name, args as Callback["args"]);
+      case "ask_user": return turn.question(askSchema.parse(args), requestSignal);
+      case "corpus_search": return turn.corpus(signal => corpus.search(schemas.corpusSearchRequest.parse(args), signal), requestSignal);
+      case "corpus_get": return turn.corpus(signal => corpus.get(schemas.corpusDocRequest.parse(args), signal), requestSignal);
+      case "corpus_list": return turn.corpus(signal => corpus.list(schemas.corpusListRequest.parse(args), signal), requestSignal);
+      default: return turn.callback(name, args as Callback["args"], requestSignal);
     }
   });
   return listenBridge(binding, server, () => getTurn()?.stop());
@@ -217,18 +226,24 @@ export async function runToolBridge(endpoint: BridgeEndpoint, settings: Settings
 }
 
 if (import.meta.main) {
+  let stage = "read config";
   try {
     const path = process.argv[2];
     if (path === undefined) throw new Error("Bridge config path required");
     const { endpoint, definition, questions } = JSON.parse(await readFile(path, "utf8")) as Settings & { endpoint: BridgeEndpoint };
-    const bridge = await runToolBridge(endpoint, { definition: schemas.appDefinition.parse(definition), questions: questions === true });
-    process.stdin.once("end", () => { void bridge.close().catch(reportBridgeFailure); });
+    const pinned = schemas.appDefinition.parse(definition);
+    stage = "connect IPC or start MCP";
+    const bridge = await runToolBridge(endpoint, { definition: pinned, questions: questions === true });
+    process.stdin.once("end", () => { void bridge.close().catch(error => reportBridgeFailure(error, "close bridge")); });
   } catch (error) {
-    reportBridgeFailure(error);
+    reportBridgeFailure(error, stage);
   }
 }
 
-function reportBridgeFailure(error: unknown) {
-  process.stderr.write(new Error("App tool bridge failed\n", { cause: error }).message);
+function reportBridgeFailure(error: unknown, stage: string) {
+  const code = error instanceof Error && "code" in error ? error.code : undefined;
+  const summary = code === "ENOENT" ? "file or endpoint missing" : code === "EACCES" ? "access denied"
+    : code === "ECONNREFUSED" ? "connection refused" : error instanceof SyntaxError ? "malformed JSON" : "request failed";
+  process.stderr.write(`App tool bridge failed to ${stage}: ${summary}\n`);
   process.exitCode = 1;
 }
