@@ -2,7 +2,9 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
+import { DIRECTOR_RESET_NOTICE_SENDER } from "@cairn/contract";
 import { parseRevocationDocument } from "@cairn/contract/fleet-revocation";
+import { mergeRestoredInboxNotices, openInbox, PENDING_RESET_NOTICE_SQL, purgeExpiredInboxRows, type InboxNoticeSnapshot } from "@cairn/sidecar";
 
 type Json = Record<string, unknown>;
 const SIDES = ["main", "saved"] as const;
@@ -45,6 +47,34 @@ function leaveOutOfAsks(database: DatabaseSync): void {
   }
 }
 
+function leaveOutOfInbox(database: DatabaseSync): void {
+  const now = new Date();
+  purgeExpiredInboxRows(database, now);
+  purgeExpiredInboxRows(database, now, "saved");
+  for (const side of SIDES) {
+    // Pending host notices are automatic. An acknowledgement is an agent write and stays in the comparison.
+    database.exec(`DELETE FROM ${side}.inbox_entries WHERE json_extract(record, '$.source') = 'host' AND acked_at IS NULL`);
+    database.prepare(`DELETE FROM ${side}.entries WHERE ${PENDING_RESET_NOTICE_SQL}`).run(DIRECTOR_RESET_NOTICE_SENDER);
+    database.exec(`WITH RECURSIVE owners(key) AS MATERIALIZED (
+      SELECT director FROM ${side}.entries UNION SELECT director FROM ${side}.snapshots
+      UNION SELECT recipient FROM ${side}.inbox_entries UNION SELECT sender FROM ${side}.inbox_receipts
+      UNION SELECT alias FROM ${side}.aliases JOIN owners ON director = key
+      UNION SELECT director FROM ${side}.aliases JOIN owners ON alias = key
+    ) DELETE FROM ${side}.aliases WHERE director NOT IN (SELECT key FROM owners) AND alias NOT IN (SELECT key FROM owners)`);
+  }
+}
+
+/** Install the saved mail and carry the live notice state across the restore. */
+export function prepareRestoredInbox(stagedPath: string, live: InboxNoticeSnapshot | undefined): void {
+  const staged = openInbox(stagedPath);
+  try {
+    staged.exec("BEGIN IMMEDIATE");
+    if (live !== undefined) mergeRestoredInboxNotices(staged, live);
+    purgeExpiredInboxRows(staged, new Date());
+    staged.exec("COMMIT");
+  } finally { staged.close(); }
+}
+
 /** The generation of each machine at the save. A set of `cairn tracked-work backup` holds no registry. */
 function savedGenerations(folder: string): string {
   const path = join(folder, "fleet-registry");
@@ -84,8 +114,9 @@ const PROJECTS_OF_INITIATIVES = `
  * Takes out of two scratch copies, `main` (live) and `saved`, the rows and fields that the host writes by itself and that no
  * column name tells apart. What is left was entered by a person or an agent, and any difference in it stops the restore.
  */
-export const LEAVE_OUT: Readonly<Record<"operator-asks" | "lane-attempts" | "tracked-work", (copies: DatabaseSync, savedFolder: string) => void>> = {
+export const LEAVE_OUT: Readonly<Record<"operator-asks" | "director-inbox" | "lane-attempts" | "tracked-work", (copies: DatabaseSync, savedFolder: string) => void>> = {
   "operator-asks": leaveOutOfAsks,
+  "director-inbox": leaveOutOfInbox,
   "lane-attempts": leaveOutOfLaunches,
   "tracked-work": (copies) => { copies.exec(PROJECTS_OF_INITIATIVES); },
 };

@@ -48,7 +48,7 @@ async function fixture(context: TestContext) {
     db.prepare("DELETE FROM design_decision_checks WHERE id = ?").run(saved.decision.entry.id);
   };
   const results = () => {
-    const read = readDesignDecisionsInForce(() => db, () => undefined);
+    const read = readDesignDecisionsInForce(() => db, () => undefined, "written");
     return read.kind === "read" ? read.decisions.map(({ check }) => [check.result, check.how ?? check.reason]) : read.kind;
   };
   return { db, options, errors, send, answered, message, ask, entry, results, rolesPath };

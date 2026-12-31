@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
+import { existsSync } from "node:fs";
 import fs from "node:fs/promises";
 import { mkdir, mkdtemp, readFile, realpath, rm, utimes, writeFile } from "node:fs/promises";
 import { createServer, IncomingMessage } from "node:http";
@@ -3200,7 +3201,8 @@ async function resetNewsWorld(context: TestContext, provider: "codex" | "gemini"
   } finally { asks.close(); }
   const notices = () => {
     const path = `${statePath}.director-inbox.sqlite`;
-    const database = new DatabaseSync(path);
+    if (!existsSync(path)) return [];
+    const database = new DatabaseSync(path, { readOnly: true });
     try {
       const table = database.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'entries'").get();
       return table === undefined ? [] : database.prepare("SELECT json_extract(record, '$.body.text') AS text FROM entries ORDER BY sequence").all()

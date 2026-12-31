@@ -17,14 +17,22 @@ import type {Corpus} from "./corpus.ts";
 
 export {type Bm25Index, scoreBm25, tokenize} from "@cairn/core";
 
-const indexCache = new WeakMap<Corpus["bodies"], Bm25Index>();
+export type SearchCorpus = Corpus & {scopeFingerprint?: string};
+export function indexEntries<Value>(cache: WeakMap<Corpus["bodies"], Map<string, Value>>, bodies: Corpus["bodies"]): Map<string, Value> {
+	let entries = cache.get(bodies);
+	if (!entries) cache.set(bodies, entries = new Map<string, Value>());
+	return entries;
+}
+const indexCache = new WeakMap<Corpus["bodies"], Map<string, Bm25Index>>();
 
 /** Reuse the index across lease wrappers of the same parsed view. */
-export function getBm25Index(corpus: Corpus): Bm25Index {
-	let idx = indexCache.get(corpus.bodies);
+export function getBm25Index(corpus: SearchCorpus): Bm25Index {
+	const entries = indexEntries(indexCache, corpus.bodies);
+	const key = corpus.scopeFingerprint ?? "global";
+	let idx = entries.get(key);
 	if (!idx) {
 		idx = buildBm25Index(corpus.docs, (doc) => corpus.bodies.get(`${corpus.root}/${doc.path}`) ?? "");
-		indexCache.set(corpus.bodies, idx);
+		entries.set(key, idx);
 	}
 	return idx;
 }

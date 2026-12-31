@@ -55,13 +55,16 @@ import { createRulingWorkClosed, operatorRulingDisposition } from "./operator-ru
 import { ResetNews, type ResetAccountSample } from "./reset-news.ts";
 import { directorInboxDisposition } from "./director-inbox.ts";
 import { designDecisionDisposition } from "./design-decisions.ts";
+import { designDecisionCompliance } from "./design-decision-compliance.ts";
+import { designDecisionReadings } from "./design-decision-readings-store.ts";
+import { readDesignDecisionsInForce } from "./design-decision-store.ts";
 import { receiptCheckDisposition } from "./receipt-check.ts";
 import { createWorkflowChangeLookUp } from "./workflow-change-view.ts";
 import { composeWorkflowChanges } from "./workflow-press-compose.ts";
 import { workflowChangeDisposition } from "./workflow-changes.ts";
 import { PullRequestAgents } from "./pull-request-agents.ts";
 import { createOpenPullRequestFind, pullRequestFindDisposition } from "./pull-request-head.ts";
-import { PULL_REQUEST_AGENTS_SUFFIX, RESET_NEWS_SUFFIX } from "@cairn/contract/host-state-list";
+import { DIRECTOR_INBOX_SUFFIX, PULL_REQUEST_AGENTS_SUFFIX, RESET_NEWS_SUFFIX } from "@cairn/contract/host-state-list";
 import { directorStartupAsksDisposition } from "./director-startup-asks.ts";
 import { GatewayRefusalAlerts, judgeByHostRecord } from "./gateway-refusal-alerts.ts";
 import { startRoleFaultAlerts, type RoleFaultAlerts } from "./role-fault-alerts.ts";
@@ -2381,7 +2384,7 @@ async function composeStartedSidecar(
   void afterOpen(() => { askRuns.resume(); updates.resume(); });
   const receiptChecks = { database: asks.openDatabase, identities: senderIdentity, onError: (error: unknown) => diagnostics(error) };
   const inbox = directorInboxDisposition({
-    path: `${statePath}.director-inbox.sqlite`,
+    path: statePath + DIRECTOR_INBOX_SUFFIX,
     hosted: configuredUplink !== undefined, feed: consumer,
     identities: senderIdentity, asks, crewFor: nodeId => inboxFleetMachines?.find(row => row.nodeId === nodeId)?.crew,
     attempts: inboxAttempts, onError: error => diagnostics(error),
@@ -2473,7 +2476,11 @@ async function composeStartedSidecar(
   const buildTokens = buildTokenSourcesFor(uplink, machineAuthority, sessionTickets);
   const waitingPullRequests = new WaitingPullRequests();
   const boardAgents: { current?: PullRequestAgents | undefined } = {};
-  const trackedWork = await startTrackedWork({ afterOpen: defer, catchUpOnStart: updateHeld(), lifts: liftedStops, onPullReading: (repository, number, reading) => waitingPullRequests.record(repository, number, reading), readReviewHistory, buildTokens, onKeelSource: recordKeelSource, onReviewsStored: () => repositoryMaps?.refile(), config, statePath, diagnostics, github, quota: linearQuota, linearVault, linearWebhookVault: linearWebhooksVault(vaultDirectory),
+  const decisionCompliance = designDecisionCompliance({
+    decisions: () => readDesignDecisionsInForce(asks.openDatabase, diagnostics),
+    cache: designDecisionReadings(statePath, diagnostics), diagnostics, drain: work => drainWithin(work, options.drainTimer),
+  });
+  const trackedWork = await startTrackedWork({ afterOpen: defer, catchUpOnStart: updateHeld(), decisionCompliance, lifts: liftedStops, onPullReading: (repository, number, reading) => waitingPullRequests.record(repository, number, reading), readReviewHistory, buildTokens, onKeelSource: recordKeelSource, onReviewsStored: () => repositoryMaps?.refile(), config, statePath, diagnostics, github, quota: linearQuota, linearVault, linearWebhookVault: linearWebhooksVault(vaultDirectory),
     board: { fleet: readBoardLanes, sessions: sessionTickets, starts: reservations, agents: () => boardAgents.current?.reader(), questions: () => {
       const database = asks.openDatabase();
       // A host without an uplink keeps no asks store, so no question can be open there.
@@ -2827,13 +2834,13 @@ async function composeStartedSidecar(
     updates.close();
     await transportReports.close();
     stopDirectorRoleGuide();
-    asks.close();
     senderIdentity.close();
     terminalRecord.close();
     // A map read under way needs the names in Tracked work's store.
     openPullsLoop?.stop();
     await repositoryMaps?.stop();
     await trackedWork.stop();
+    asks.close();
     await uplink?.close();
     router.close();
     controller.close();
@@ -2937,6 +2944,7 @@ async function composeStartedSidecar(
         holdStopping.abort(); await opened.catch(diagnostics);
         // A lookup may outlast shutdown, so its waiters are released before the server closes.
         trackedWork.stopLookups();
+        const decisionReadingsStopped = decisionCompliance.stop();
         openPullsLoop?.stop();
         lookupsStopping.abort();
         laneAutoClose?.close();
@@ -2969,6 +2977,7 @@ async function composeStartedSidecar(
         updates.close();
         await transportReports.close();
         stopDirectorRoleGuide();
+        await decisionReadingsStopped;
         asks.close();
         senderIdentity.close();
         terminalRecord.close();

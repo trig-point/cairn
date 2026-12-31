@@ -39,7 +39,13 @@ const gitFolders = process.platform === "darwin" ? [gitIn(tmpdir(), ["--exec-pat
 
 export function requestSandbox(context: TestContext) {
   const scratch = realpathSync(mkdtempSync(join(tmpdir(), "cairn-review-request-")));
-  const prior = { state: process.env.XDG_STATE_HOME, billing: process.env.CRITIC_BILLING, path: process.env.PATH, config: process.env.XDG_CONFIG_HOME, home: process.env.HOME, codex: process.env.CODEX_HOME };
+  const clearedNames = [
+    "CRITIC_BILLING", "CODEX_HOME", "YO_PROXY_URL", "YO_PROXY_SECRET",
+    "CAIRN_REVIEW_GATEWAY_BASE_URL", "CAIRN_REVIEW_GATEWAY_HEADER_FILE",
+    "CAIRN_REVIEW_GOOGLE_BASE_URL", "CAIRN_REVIEW_GOOGLE_HEADER_FILE",
+  ] as const;
+  const priorCleared = clearedNames.map(name => [name, process.env[name]] as const);
+  const prior = { state: process.env.XDG_STATE_HOME, path: process.env.PATH, config: process.env.XDG_CONFIG_HOME, home: process.env.HOME };
   process.env.XDG_STATE_HOME = scratch;
   process.env.XDG_CONFIG_HOME = scratch;
   // A Claude seat with no sign-in on record is not set up, so the stand-ins get one, not this machine's.
@@ -47,12 +53,10 @@ export function requestSandbox(context: TestContext) {
   mkdirSync(join(process.env.HOME, ".claude"), { recursive: true });
   writeFileSync(join(process.env.HOME, ".claude", ".credentials.json"), "{}", { mode: 0o600 });
   process.env.PATH = [dirname(process.execPath), ...gitFolders, "/usr/bin", "/bin"].join(delimiter);
-  delete process.env.CRITIC_BILLING;
-  delete process.env.CODEX_HOME;
+  for (const name of clearedNames) delete process.env[name];
   context.after(() => {
-    if (prior.codex !== undefined) process.env.CODEX_HOME = prior.codex;
+    for (const [name, value] of priorCleared) if (value === undefined) delete process.env[name]; else process.env[name] = value;
     if (prior.state === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = prior.state;
-    if (prior.billing !== undefined) process.env.CRITIC_BILLING = prior.billing;
     if (prior.config === undefined) delete process.env.XDG_CONFIG_HOME; else process.env.XDG_CONFIG_HOME = prior.config;
     if (prior.path === undefined) delete process.env.PATH; else process.env.PATH = prior.path;
     if (prior.home === undefined) delete process.env.HOME; else process.env.HOME = prior.home;

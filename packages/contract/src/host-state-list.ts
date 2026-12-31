@@ -21,7 +21,10 @@ type PlaceRoot = HostStateRoot | "home";
 export type HostStateRoots = Readonly<Partial<Record<PlaceRoot, string>>>;
 
 /** Appended to the host's state path. */
+export const DESIGN_DECISION_READINGS_SUFFIX = ".design-decision-readings.sqlite";
 export const RESET_NEWS_SUFFIX = ".reset-news.sqlite";
+export const DIRECTOR_INBOX_SUFFIX = ".director-inbox.sqlite";
+export const DIRECTOR_INBOX_STAGING_PREFIX = ".director-inbox-";
 export const PULL_REQUEST_AGENTS_SUFFIX = ".pull-request-agents.sqlite";
 export const MERGE_READINESS_ANSWERS_TABLE = "merge_readiness_answers";
 export const REVIEW_ADMISSION_DIRECTORY = "review-admission";
@@ -80,7 +83,7 @@ export const HOST_STATE: readonly HostStateEntry[] = [
   { name: "operator-asks", root: "fleet", path: ".operator-asks", kind: "sqlite", after: "refuses" },
   { name: "operator-rulings", root: "fleet", path: ".operator-rulings", kind: "sqlite", after: "refuses" },
   { name: "reset-news", root: "fleet", path: RESET_NEWS_SUFFIX, kind: "sqlite", after: "kept" },
-  { name: "director-inbox", root: "fleet", path: ".director-inbox.sqlite", kind: "sqlite", after: "refuses" },
+  { name: "director-inbox", root: "fleet", path: DIRECTOR_INBOX_SUFFIX, kind: "sqlite", after: "refuses" },
   // The agent still has the text and can hand it in again, and a hand-in must not stop a way back.
   { name: "workflow-changes", root: "fleet", path: ".workflow-changes.sqlite", kind: "sqlite", after: "stays" },
   { name: "pull-request-agents", root: "fleet", path: PULL_REQUEST_AGENTS_SUFFIX, kind: "sqlite", after: "stays" },
@@ -235,6 +238,7 @@ const leftAlone = (why: string, places: Readonly<Partial<Record<PlaceRoot, reado
 
 /** What a way back leaves alone, with everything under it, and why. A save names every path that is on neither list. */
 export const HOST_STATE_LEFT_ALONE: readonly Readonly<{ root: PlaceRoot; path: string; why: string; matchFile?: (name: string) => boolean }>[] = [
+  ...leftAlone("Disposable ticket readings.", { fleet: ["", "-wal", "-shm", "-journal"].map(side => DESIGN_DECISION_READINGS_SUFFIX + side) }),
   ...leftAlone("Records that a person-check key has been active on this host.", { state: [PERSON_CHECK_LATCH_FILE_NAME] }),
   { root: "state", path: `${PERSON_CHECK_WEB_LATCH_PREFIX}*`, why: "Records when a web key takes effect.", matchFile: isPersonCheckWebLatchFile },
   ...leftAlone("A key recovery permit tied to a live sign-in code.", { state: [PERSON_CHECK_RECOVERY_FILE_NAME, `${PERSON_CHECK_RECOVERY_LOCK_FILE_NAME}*`] }),
@@ -271,6 +275,7 @@ export const HOST_STATE_LEFT_ALONE: readonly Readonly<{ root: PlaceRoot; path: s
   }),
   // atomic-sessions is owned by packages/host-service/src/windows-atomic-directory.ts.
   ...leftAlone("Running Windows atomic sessions, for setup and reviews.", { launcher: ["atomic-sessions"] }),
+  ...leftAlone("Temporary inbox initialization files.", { state: [`${DIRECTOR_INBOX_STAGING_PREFIX}*`] }),
   ...leftAlone("Commands that agents still run.", { state: ["run-and-notify"] }),
   ...leftAlone("Uninstall reads it, and it only grows.", { state: ["narrowed-folders"] }),
   ...leftAlone("Agents' own commands write it.", { state: ["ask-receipts"], connector: ["lane-starts.sqlite*"] }),
