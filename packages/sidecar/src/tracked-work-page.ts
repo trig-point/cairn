@@ -756,6 +756,7 @@ type Selection = Readonly<{
   startedNoAccess: readonly string[];
   byRef: ReadonlyMap<string, PresentMember>;
   keel: PageKeel | null;
+  workflow: ReturnType<typeof postMergeForProject>;
   keelNotMerged: ProjectDetail["keelNotMerged"];
   taskMapping: ProjectDetail["taskMapping"];
   notInKeel: ExternalRef[];
@@ -779,7 +780,7 @@ function workflowFailureText(failure: string): string {
   }
 }
 
-function postMergeForProject(item: TrackedItem, evidence: ItemEvidence): ProjectDetail["workflow"] {
+function postMergeForProject(item: TrackedItem, evidence: ItemEvidence): Readonly<{ detail: NonNullable<ProjectDetail["workflow"]>; declared: readonly string[] }> | undefined {
   const repository = keelSourceOf(item, newestConfirmed(evidence.project))?.repository;
   const workflow = repository === undefined ? evidence.workflow?.[0] : evidence.workflow?.find((row) => row.scope.repository?.toLowerCase() === repository.toLowerCase());
   if (workflow === undefined || (workflow.latest.outcome !== "failed" && workflow.confirmed?.outcome !== "read")) return undefined;
@@ -791,7 +792,7 @@ function postMergeForProject(item: TrackedItem, evidence: ItemEvidence): Project
   const problems = [workflow.latest.failure === null ? null : workflowFailureText(workflow.latest.failure),
     declared.length > 0 && (teams?.confirmed?.outcome !== "read" || teams.latest.outcome === "failed") ? `${REPOSITORY_WORKFLOW_PATH}: team statuses not read` : null,
     ...missing.map((name) => `${REPOSITORY_WORKFLOW_PATH}: no status ${JSON.stringify(name)} in the team`)].filter((problem): problem is string => problem !== null);
-  return { statuses, problems };
+  return { detail: { statuses, problems }, declared };
 }
 
 /** Indexes the link and merge rows once, so each member's delivery is a lookup rather than a scan. */
@@ -816,11 +817,12 @@ function selectProject(item: TrackedItem, evidence: ItemEvidence, resolve: Resol
     return owner !== undefined && "latest" in row && row.latest.failure === GITHUB_NO_ACCESS ? [owner] : [];
   }));
   const worked = lanes === null ? null : new Set(lanes.map(({ issueRef }) => refKey(issueRef)));
+  const workflow = postMergeForProject(item, evidence);
   return {
-    item, present, delivery, startedNoAccess, names, byRef: new Map((present ?? []).map((member) => [refKey(member.issueRef), member])),
+    item, present, delivery, startedNoAccess, names, workflow, byRef: new Map((present ?? []).map((member) => [refKey(member.issueRef), member])),
     startedPrRows: new Map(started.map(({ issueRef, rows }) => [refKey(issueRef), rows.slice(0, MAX_MEMBER_PULL_REQUESTS)])),
     keelNotMerged: snapshot === null ? keelNotMerged(item, evidence) : undefined,
-    resolvedTickets: placed.tracked, ...keelView(snapshot, judged, freeLanes?.kind === "known" ? freeLanes.count : null, worked, placed, answers, rowVerdicts(item, evidence, snapshot, judged, placed, answers, rows, newest), tickets?.namedElsewhere, blockerLookup, statuses, blockerState, newest, postMergeForProject(item, evidence)?.statuses ?? []),
+    resolvedTickets: placed.tracked, ...keelView(snapshot, judged, freeLanes?.kind === "known" ? freeLanes.count : null, worked, placed, answers, rowVerdicts(item, evidence, snapshot, judged, placed, answers, rows, newest), tickets?.namedElsewhere, blockerLookup, statuses, blockerState, newest, workflow?.declared ?? []),
     keelLink: keelLinkUnreadable(item, newestConfirmed(evidence.project)) ? { keelLinkUnreadable: true } : {},
     blockerLookup,
   };
@@ -1213,7 +1215,7 @@ function sharedDetail(selected: Selected) {
       ({ issueRef, task: null, lane: claim.lane, ...(claim.orchestrator === null ? {} : { orchestrator: claim.orchestrator }), rowState: claim.rowState, since: null })),
     ...selected.next,
     keel: selected.keel,
-    ...(postMergeForProject(item, derived.evidence) === undefined ? {} : { workflow: postMergeForProject(item, derived.evidence) }),
+    ...(selected.workflow === undefined ? {} : { workflow: selected.workflow.detail }),
     ...selected.ready,
     ...selected.keelNotMerged === undefined ? {} : { keelNotMerged: selected.keelNotMerged },
     notInKeel: selected.notInKeel,

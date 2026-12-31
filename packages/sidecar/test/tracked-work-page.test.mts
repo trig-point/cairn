@@ -653,11 +653,20 @@ void test("CAI-6173: a started task with no live lane and no open PR warns", () 
     [["1.1", "done", undefined], ["1.3", "not-read", undefined], ["1.4", "not-read", undefined]]);
 });
 
+const warningPrStatus = (state: "unread" | "other" | "failed" | "merged" | "closed" | "open") => {
+  const confirmed = state === "unread" ? { outcome: "unread" as const }
+    : row<"pr-status">({ role: "pr-status" }, { repositoryRef: ref("example/project", "github"), state: state === "other" || state === "failed" ? "merged" : state,
+      draft: false, checks: "none", headOid: "a".repeat(40) });
+  return state === "failed" && "latest" in confirmed ? { ...confirmed, latest: { ...confirmed.latest, outcome: "failed" as const, failure: "unavailable" } } : confirmed;
+};
+
 void test("a declared post-merge status needs a confirmed merged pull request to avoid the warning", () => {
   const cases = [
     ["declared and merged", "Waiting", "merged", true, false],
     ["declared and merged through reader", "Waiting", "merged", true, false],
     ["confirmed merge followed by failure", "Waiting", "failed", true, false],
+    ["merge-only status and merged", "Waiting", "merged", true, false],
+    ["merge-only status without merge", "Waiting", "closed", true, true],
     ["coding and merged", "Working", "merged", true, true],
     ["review and merged", "Reviewing", "merged", true, true],
     ["declared and closed", "Waiting", "closed", true, true],
@@ -671,12 +680,9 @@ void test("a declared post-merge status needs a confirmed merged pull request to
     const task = { ...KEEL_SNAPSHOT.tasks[1]!, ticket: "TEST-2", dependsOn: [], noPr: null };
     const keel = [row(keelScope, { ...KEEL_SNAPSHOT, tasks: [task] })];
     const workflow = configured ? [row({ role: "workflow", repository: KEEL_SOURCE.repository },
-      { version: 1, postMerge: { statuses: ["Waiting"], onMerge: "Waiting" } })] : [];
+      { version: 1, postMerge: { ...name.startsWith("merge-only") ? {} : { statuses: ["Waiting"] }, onMerge: "Waiting" } })] : [];
     const prRef = ref("example/project#1", "github");
-    const confirmed = state === "unread" ? { outcome: "unread" as const }
-      : row<"pr-status">({ role: "pr-status" }, { repositoryRef: ref("example/project", "github"), state: state === "other" || state === "failed" ? "merged" : state,
-        draft: false, checks: "none", headOid: "a".repeat(40) });
-    const prStatus = state === "failed" && "latest" in confirmed ? { ...confirmed, latest: { ...confirmed.latest, outcome: "failed" as const, failure: "unavailable" } } : confirmed;
+    const prStatus = warningPrStatus(state);
     const issueRef = state === "other" ? ref("TEST-3") : own.issueRef;
     const reads = [{ prRef, row: prStatus }];
     const startedPrReads = new Map(name === "declared and merged through reader" ? [] : [[refKey(issueRef), reads]]);
