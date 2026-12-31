@@ -46,6 +46,21 @@ export function initiatives(page: TrackedWorkPage): readonly Initiative[] {
   return [...found.values(), ...empty];
 }
 
+export interface DoneSplit {
+  /** Still under way, in rail order. */
+  readonly active: readonly RailEntry[];
+  /** Finished, in rail order. */
+  readonly done: readonly RailEntry[];
+}
+
+/** One initiative's projects for the rail foot: its Done ones apart, each side in rail order. */
+export function partitionDoneProjects(projects: readonly RailEntry[]): DoneSplit {
+  const active: RailEntry[] = [];
+  const done: RailEntry[] = [];
+  for (const entry of projects) (entry.status.word === "done" ? done : active).push(entry);
+  return { active, done };
+}
+
 export const needsAttention = ({ status }: RailEntry): boolean =>
   status.word === "missing" || status.word === "blocked" || needYou(status) > 0;
 

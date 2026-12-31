@@ -4,7 +4,7 @@ import { readyWaitsLines, type RailEntry, type TrackedWorkPage } from "@cairn/co
 import { formatEastern } from "../../shared/easternTime.ts";
 import { GroupBox, GroupHeader, GroupLanes } from "../fleet/index.ts";
 import { RemoveProject } from "./RemoveProject.tsx";
-import { initiativeName, initiativeReading, initiatives, type Initiative } from "./initiativeModel.ts";
+import { initiativeName, initiativeReading, initiatives, partitionDoneProjects, type Initiative } from "./initiativeModel.ts";
 import { lanesText, orchestratorText, projectName, sectionsNotSetUp, statusText, workspaceName, type StatusView } from "./railText.ts";
 import "../../shared/components/statusDot.css";
 import "./TrackedWork.css";
@@ -109,6 +109,38 @@ function InitiativeGroup({ initiative, selected, holdsSelection, onSelect, child
   );
 }
 
+interface DoneGroupProps {
+  readonly initiativeId: string;
+  readonly count: number;
+  /** The selected project when it is one of this group's Done ones, else null. */
+  readonly selectedDoneId: string | null;
+  readonly children: React.ReactNode;
+}
+
+/** An initiative's Done projects at its foot, folded until opened or until one of them is selected. */
+function DoneGroup({ initiativeId, count, selectedDoneId, children }: DoneGroupProps): React.JSX.Element {
+  // A manual fold holds while the selection stays put; a new Done selection opens the group again.
+  const [manual, setManual] = useState<Readonly<{ selectedDoneId: string | null; open: boolean }> | null>(null);
+  const open = manual !== null && manual.selectedDoneId === selectedDoneId ? manual.open : selectedDoneId !== null;
+  const contentId = `tracked-work-done-${initiativeId.replace(/[^A-Za-z0-9_-]/gu, "-")}`;
+  return (
+    <div data-done-group={initiativeId}>
+      <button
+        type="button"
+        className="tracked-work-rail__done-toggle"
+        aria-expanded={open}
+        aria-controls={contentId}
+        data-done-toggle={initiativeId}
+        onClick={() => setManual({ selectedDoneId, open: !open })}
+      >
+        <span aria-hidden="true" className="fleet-rail__group-disclosure">{open ? "⌄" : "›"}</span>
+        {`Done (${count})`}
+      </button>
+      {open ? <div id={contentId}>{children}</div> : null}
+    </div>
+  );
+}
+
 export interface ProjectRailProps {
   readonly page: TrackedWorkPage;
   readonly selectedId: string | null;
@@ -146,17 +178,26 @@ export function ProjectRail({ page, selectedId, onSelect, onRemove, selectedInit
       {onRemove === undefined || entry.initiative !== undefined ? null : <RemoveProject name={projectName(entry)} onRemove={() => onRemove(entry.itemId)} />}
     </div>
   );
-  const group = (initiative: Initiative) => (
-    <InitiativeGroup
-      key={initiative.id}
-      initiative={initiative}
-      selected={initiative.id === selectedInitiativeId}
-      holdsSelection={initiative.projects.some((entry) => entry.itemId === selectedId)}
-      onSelect={onSelectInitiative === undefined ? undefined : () => onSelectInitiative(initiative.id)}
-    >
-      {initiative.projects.map((entry) => row(entry, initiative.projects[0]!.tier))}
-    </InitiativeGroup>
-  );
+  const group = (initiative: Initiative) => {
+    const { active, done } = partitionDoneProjects(initiative.projects);
+    const selectedDoneId = done.find((entry) => entry.itemId === selectedId)?.itemId ?? null;
+    return (
+      <InitiativeGroup
+        key={initiative.id}
+        initiative={initiative}
+        selected={initiative.id === selectedInitiativeId}
+        holdsSelection={initiative.projects.some((entry) => entry.itemId === selectedId)}
+        onSelect={onSelectInitiative === undefined ? undefined : () => onSelectInitiative(initiative.id)}
+      >
+        {active.map((entry) => row(entry, initiative.projects[0]!.tier))}
+        {done.length === 0 ? null : (
+          <DoneGroup initiativeId={initiative.id} count={done.length} selectedDoneId={selectedDoneId}>
+            {done.map((entry) => row(entry, initiative.projects[0]!.tier))}
+          </DoneGroup>
+        )}
+      </InitiativeGroup>
+    );
+  };
   /** What stands in a tier: its own projects, and each initiative whose first project is one of the tier's. */
   const inTier = (entry: RailEntry, tier: string) => {
     if (entry.initiative === undefined) return row(entry, tier);

@@ -3,19 +3,37 @@ import test, { before } from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { LINEAR_WEB_ORIGIN } from "@cairn/contract";
+import { chromium } from "playwright";
 import type { BoardList, RailEntry, TrackedWorkPage } from "@cairn/contract/tracked-work-page";
 import { trackedWorkSamplePage } from "@cairn/contract/tracked-work-page/testing";
 import { failedReadText } from "@cairn/contract/tracked-work-page";
 
 import type { TrackedWorkPageView as TrackedWorkPageViewComponent } from "../src/app/pages/TrackedWorkPage.tsx";
 import { boardStopsText } from "../src/features/tracked-work/boardList.ts";
-import { INITIATIVE_STATE_ORDER, initiativeReading, initiatives, readyNote } from "../src/features/tracked-work/initiativeModel.ts";
+import { INITIATIVE_STATE_ORDER, initiativeReading, initiatives, partitionDoneProjects, readyNote } from "../src/features/tracked-work/initiativeModel.ts";
 import type { InitiativeSummary as InitiativeSummaryComponent } from "../src/features/tracked-work/InitiativeSummary.tsx";
 import { noteText, notReportingText, ORCHESTRATOR_STATE_TEXT, orchestratorText, SAVE_TEXT, statusText } from "../src/features/tracked-work/railText.ts";
 import type { ProjectRail as ProjectRailComponent } from "../src/features/tracked-work/ProjectRail.tsx";
 import type { LinearPausedLines as LinearPausedLinesComponent, NumberLines as NumberLinesComponent } from "../src/features/tracked-work/NotReportingLines.tsx";
 import { loadWebSsrModules } from "./support/load-web-ssr-modules.mts";
+import { sharedWebTestServerUrl } from "./support/shared-web-test-server.mts";
 import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
+
+interface DoneRailHarnessModules {
+  readonly createElement: (type: unknown, props?: unknown, ...children: unknown[]) => unknown;
+  readonly createRoot: (container: HTMLElement) => { render: (children: unknown) => void };
+}
+
+interface DoneRailWindowState {
+  readonly selected: string[];
+  readonly renderDoneRail: (selectedId: string | null) => void;
+}
+
+declare global {
+  interface Window {
+    doneRail: DoneRailWindowState;
+  }
+}
 
 let ProjectRail!: typeof ProjectRailComponent;
 let InitiativeSummary!: typeof InitiativeSummaryComponent;
@@ -284,6 +302,81 @@ void test("CAI-7359: an initiative with no projects or no name yet has its head 
   assert.match(markup, /data-initiative="empty".*?Empty one.*?No projects on the board.*?data-initiative="new".*?Not read yet/u);
   assert.ok(markup.indexOf('data-initiative="empty"') > markup.lastIndexOf("data-project="));
   assert.doesNotMatch(markup, /aria-label="(?:collapse|expand) (?:Empty one|Initiative)"/u);
+});
+
+void test("CAI-8035: an initiative's Done projects sit below its others in one collapsed group with their count", () => {
+  const markup = rail(initiativePage([running(), finished, running(), finished]));
+  assert.match(markup, /<button[^>]*aria-expanded="false"[^>]*data-done-toggle="web"/u);
+  assert.match(markup, /Done \(2\)/u);
+  assert.deepEqual([...markup.matchAll(/data-project="([^"]*)"/gu)].map(([, itemId]) => itemId), ["item-0", "item-2"]);
+  assert.ok(markup.indexOf('data-project="item-2"') < markup.indexOf('data-done-toggle="web"'), "active projects stand above the Done group");
+});
+
+void test("CAI-8035: splitting an initiative's projects keeps each side in rail order", () => {
+  const split = partitionDoneProjects(initiativePage([finished, running(), finished, unstarted]).rail);
+  assert.deepEqual([split.active.map(({ itemId }) => itemId), split.done.map(({ itemId }) => itemId)], [["item-1", "item-3"], ["item-0", "item-2"]]);
+  assert.deepEqual(partitionDoneProjects([]), { active: [], done: [] });
+  assert.deepEqual(partitionDoneProjects(initiativePage([finished]).rail).active, []);
+});
+
+void test("CAI-8035: an initiative with no Done projects has no Done group", () => {
+  const markup = rail(initiativePage([running(), unstarted]));
+  assert.doesNotMatch(markup, /data-done-(?:group|toggle)/u);
+  assert.doesNotMatch(markup, /Done \(\d+\)/u);
+});
+
+void test("CAI-8035: a selected Done project opens its initiative's Done group", () => {
+  const markup = rail(initiativePage([running(), finished, running(), finished]), "item-3");
+  assert.match(markup, /<button[^>]*aria-expanded="true"[^>]*data-done-toggle="web"/u);
+  assert.deepEqual([...markup.matchAll(/data-project="([^"]*)"/gu)].map(([, itemId]) => itemId), ["item-0", "item-2", "item-1", "item-3"]);
+  assert.match(markup, /<button[^>]*aria-current="true"[^>]*data-project="item-3"/u);
+});
+
+void test("CAI-8035: expanding the Done group shows its projects and selecting one reports it, and a manual fold holds until the selection moves", async () => {
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage();
+    page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
+    await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
+    await page.goto(`${sharedWebTestServerUrl()}/`, { waitUntil: "load" });
+    await page.evaluate(async ({ origin, railPage }) => {
+      const harnessModule = await import(`${origin}/sign-out-shell-browser-harness.js`) as unknown as DoneRailHarnessModules;
+      const railModule = await import(`${origin}/src/features/tracked-work/ProjectRail.tsx`) as { ProjectRail: never };
+      const { createElement, createRoot } = harnessModule;
+      const container = document.createElement("div");
+      document.body.append(container);
+      const root = createRoot(container);
+      const selected: string[] = [];
+      const renderDoneRail = (selectedId: string | null): void => {
+        root.render(createElement(railModule.ProjectRail, { page: railPage, selectedId, onSelect: (itemId: string) => { selected.push(itemId); } }));
+      };
+      window.doneRail = { selected, renderDoneRail };
+      renderDoneRail(null);
+    }, { origin: sharedWebTestServerUrl(), railPage: initiativePage([running(), finished, running(), finished]) });
+    const toggle = page.getByRole("button", { name: "Done (2)" });
+    await toggle.waitFor();
+    assert.equal(await toggle.getAttribute("aria-expanded"), "false");
+    assert.deepEqual(await page.locator("[data-project]").evaluateAll((buttons) => buttons.map((button) => button.getAttribute("data-project"))), ["item-0", "item-2"]);
+    await toggle.click();
+    await page.locator('[data-project="item-1"]').waitFor();
+    assert.equal(await toggle.getAttribute("aria-expanded"), "true");
+    assert.deepEqual(await page.locator("[data-project]").evaluateAll((buttons) => buttons.map((button) => button.getAttribute("data-project"))), ["item-0", "item-2", "item-1", "item-3"]);
+    await page.locator('[data-project="item-3"]').click();
+    await page.waitForFunction(() => window.doneRail.selected.length === 1);
+    assert.deepEqual(await page.evaluate(() => window.doneRail.selected), ["item-3"]);
+    await page.evaluate(() => { window.doneRail.renderDoneRail("item-1"); });
+    await toggle.click();
+    await page.waitForFunction(() => document.querySelector('[data-done-toggle="web"]')?.getAttribute("aria-expanded") === "false");
+    assert.equal(await page.locator('[data-project="item-1"]').count(), 0);
+    await page.evaluate(() => { window.doneRail.renderDoneRail("item-0"); });
+    assert.equal(await toggle.getAttribute("aria-expanded"), "false");
+    await page.evaluate(() => { window.doneRail.renderDoneRail("item-3"); });
+    await page.waitForFunction(() => document.querySelector('[data-done-toggle="web"]')?.getAttribute("aria-expanded") === "true");
+    assert.equal(await toggle.getAttribute("aria-expanded"), "true");
+    assert.equal(await page.locator('[data-project="item-3"]').count(), 1);
+  } finally {
+    await browser.close();
+  }
 });
 
 const summary = (page: TrackedWorkPage, initiativeId: string) =>
