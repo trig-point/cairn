@@ -454,7 +454,7 @@ function stagedRun(context: Parameters<typeof scratch>[0], mode: "dry" | "run", 
   writeFileSync(join(existing, "stale"), "the release this host deployed before");
   writeFileSync(join(neighbour, ".nvmrc"), process.version.slice(1));
   const checkUsage = options.checkOutput?.usage ?? "  cairn install --role host [--check] [--write-host-state <absolute path>]";
-  const help = "usage:\n  cairn install --role host [--restart-herdr] [--expect-host-state <absolute path>]\n  cairn host-state save <new absolute folder>\n  cairn host-state restore <saved folder>\n" + canaryHelp;
+  const help = "usage:\n  cairn install --role host [--restart-herdr] [--update-hold] [--expect-host-state <absolute path>]\n  cairn host-state save <new absolute folder>\n  cairn host-state restore <saved folder> [--from-update-hold]\n" + canaryHelp;
   const checks: string[] = [];
   const calls: string[] = [];
   const refusalLine = "herdr-change-needs-herdr-track (definition-changed): cairn: Herdr would restart (definition changed: live Task/Settings/Priority)";
@@ -829,9 +829,7 @@ const expectedCanaryFailures = {
   "agent.start:claude-signed-out": "external", "agent.start:codex-signed-out": "external",
   "agent.start:claude-cli-missing": "external", "agent.start:codex-cli-missing": "external", "agent.start:gemini-cli-missing": "external",
   "agent.start:muse-cli-missing": "external", "agent.start:codex-path-not-set": "external", "agent.start:agent-cli-resolved-to-script": "external",
-  "agent.start:agent-presence-unavailable": "external", "agent.start:codex-version-mismatch": "external", "agent.start:claude-home-folder": "external",
-  "agent.start:gateway-unreachable": "external", "agent.start:gateway_unreachable": "external", "agent.start:not-connected": "external",
-  "workspace.create:not-connected": "external", "pane.readiness:not-connected": "external",
+  "agent.start:codex-version-mismatch": "external", "agent.start:claude-home-folder": "external",
   "validation:agent-name-taken": "cleanup", "agent.start:agent-name-taken": "cleanup", "agent.start:name-taken": "cleanup",
   "relay:machine-not-connected": "retry", "validation:machine-not-connected": "retry",
   "workspace.create:stale-fence": "retry", "agent.start:stale-fence": "retry",
@@ -851,12 +849,147 @@ void test("an undispatched not-connected refusal leaves the canary uncertain", (
   assert.equal(runner.classifyCanaryFailure({ stage: "agent.start", code: "not-connected", dispatch: "not dispatched", closed: true }), "uncertain");
 });
 
+void test("the six removed canary codes fall through to uncertain and signed-out stays external", () => {
+  for (const key of ["agent.start:gateway-unreachable", "agent.start:gateway_unreachable", "agent.start:agent-presence-unavailable",
+    "agent.start:not-connected", "workspace.create:not-connected", "pane.readiness:not-connected"]) {
+    const [stage, code] = key.split(":") as [string, string];
+    assert.equal(runner.classifyCanaryFailure({ stage, code, dispatch: "request=fixture", closed: true }), "uncertain", key);
+  }
+  assert.equal(runner.classifyCanaryFailure({ stage: "agent.start", code: "claude-signed-out", dispatch: "request=fixture", closed: true }), "external");
+  assert.equal(runner.holdCapabilityProblem({ stdout: "--update-hold --from-update-hold" }), undefined);
+  assert.match(runner.holdCapabilityProblem({ stdout: "--from-update-hold" }) ?? "", /--update-hold/u);
+  assert.match(runner.holdCapabilityProblem({ stdout: "--update-hold" }) ?? "", /update hold/u);
+});
+
+void test("the hold pointer publishes its four fields and only its own digest clears it", (context) => {
+  const { paths } = harness(context, trackGo("cairn"));
+  const go = parseGo(encode({ ...goFields(), mode: "run" }), issued);
+  const digest = "e".repeat(64);
+  runner.publishHold(paths, digest, go);
+  assert.deepEqual(JSON.parse(readFileSync(runner.holdPath(paths), "utf8")), { digest, journalPath: runner.runJournalPath(paths, digest), targetSha: target, nodeId: "host-a" });
+  runner.clearHold(paths, "f".repeat(64));
+  assert.equal(existsSync(runner.holdPath(paths)), true);
+  runner.clearHold(paths, digest);
+  assert.equal(existsSync(runner.holdPath(paths)), false);
+});
+
+void test("post-open activation starts cairn.notify only on full health and a failure warns instead of throwing", async (context) => {
+  const { paths } = harness(context, trackGo("cairn"));
+  const go = parseGo(encode({ ...goFields(), mode: "run" }), issued);
+  const digest = "e".repeat(64);
+  runner.publishHold(paths, digest, go);
+  const starts: string[] = [];
+  let held = false, fails = false;
+  const io = {
+    powershell: (_script: string, env: Record<string, string>) => { starts.push(env.CAIRN_RUNNER_START ?? ""); return fails ? Promise.reject(new Error("no such task")) : Promise.resolve({}); },
+    loopbackRead: () => Promise.resolve({ served: target, health: "ok", held }),
+    pause: () => Promise.resolve(), now: () => 0,
+  } as unknown as DeployIo;
+  const receipt: Record<string, unknown> = {};
+  await runner.activateAfterOpen(paths, digest, io, receipt);
+  assert.deepEqual(starts, ["cairn.notify"]);
+  assert.equal(receipt.notifyActivated, true);
+  held = true;
+  const heldReceipt: Record<string, unknown> = {};
+  await runner.activateAfterOpen(paths, digest, io, heldReceipt);
+  assert.deepEqual(starts, ["cairn.notify"], "a held sidecar starts nothing");
+  assert.match(String(heldReceipt.notifyActivationWarning), /not fully healthy/u);
+  held = false; fails = true; starts.length = 0;
+  const failedReceipt: Record<string, unknown> = {};
+  await runner.activateAfterOpen(paths, digest, io, failedReceipt);
+  assert.deepEqual(starts, ["cairn.notify", "cairn.notify", "cairn.notify"]);
+  assert.match(String(failedReceipt.notifyActivationWarning), /did not start/u);
+  assert.equal(runner.isHeldHealth({ health: "ok", held: true }), true);
+  assert.equal(runner.isFullHealth({ health: "ok", held: true }), false);
+  assert.equal(runner.isFullHealth({ health: "ok", held: false }), true);
+});
+
+void test("a held update starts phase one without cairn.notify and publishes the hold pointer", async (context) => {
+  const goFile = { ...trackGo("cairn"), expectedTasks: [...goFields().expectedTasks, "cairn.notify"] };
+  const { paths, steps, releaseDir } = harness(context, goFile);
+  const fake = fakeIo({ code: 0 }, { notStarted: "cairn.notify" });
+  const read = fake.io.loopbackRead;
+  fake.io.loopbackRead = async (configPath) => ({ ...await read(configPath), held: true });
+  const run = { go: parseGo(readFileSync(paths.go), Date.now()), paths, digest: goDigestOf(paths), receipt: {} as Record<string, unknown>,
+    left: (ceiling: number) => ceiling, step: () => undefined, recoverable: true };
+  await deploy(run, await steps.preflight(run), "bin.js", releaseDir, fake.io);
+  assert.equal(fake.started()?.env.CAIRN_RUNNER_START?.includes("cairn.notify"), false);
+  assert.equal(fake.started()?.env.CAIRN_RUNNER_START?.includes("cairn.sidecar"), true);
+  const installArgs = fake.children.find((args) => args[1] === "install");
+  assert.ok(installArgs?.includes("--update-hold"), JSON.stringify(fake.children));
+  assert.deepEqual(JSON.parse(readFileSync(runner.holdPath(paths), "utf8")),
+    { digest: run.digest, journalPath: runner.runJournalPath(paths, run.digest), targetSha: target, nodeId: "host-a" });
+});
+
+void test("a go-back rollback restores from the update hold after candidate tasks stop", async (context) => {
+  const { paths, steps, releaseDir } = harness(context, { ...trackGo("cairn"),
+    issuedAt: new Date(0).toISOString(), notAfter: new Date(5 * 60_000).toISOString() });
+  const fake = fakeIo({ code: 1 });
+  fake.io.releasePaths = { releases: join(paths.root, "stage"), recordPath: join(paths.root, "state", "install-record.json") };
+  wire(steps, releaseDir, fake.io);
+  const savedReal = steps.saveStores;
+  steps.saveStores = async (run, checked, bin, dir) => {
+    const saved = await savedReal(run, checked, bin, dir);
+    if (saved !== undefined) {
+      mkdirSync(join(releaseDir, "packages", "cli", "dist"), { recursive: true });
+      writeFileSync(join(releaseDir, "SOURCE_SHA.txt"), target);
+      writeFileSync(join(releaseDir, "packages", "cli", "dist", "bin.js"), "");
+      mkdirSync(saved.folder, { recursive: true });
+      writeFileSync(join(saved.folder, "set.json"), "{}");
+    }
+    return saved;
+  };
+  const unpackReal = steps.unpack;
+  steps.unpack = async (run, checked) => {
+    const placed = await unpackReal(run, checked);
+    run.updateFacts?.({ releaseDir: placed.releaseDir, bin: join(placed.releaseDir, "packages", "cli", "dist", "bin.js") });
+    return placed;
+  };
+  assert.equal(await runner.scheduledUpdate(paths, false, fake.io, steps), 1);
+  const restore = fake.children.find((args) => args[2] === "restore");
+  assert.ok(restore?.includes("--from-update-hold"), JSON.stringify(fake.children));
+  const decision = JSON.parse(readFileSync(join(runner.runDir(paths, goDigestOf(paths)), "decision.json"), "utf8")) as { word: string };
+  assert.equal(decision.word, "go back");
+  assert.equal(receiptOf(paths).outcome, "ROLLED-BACK");
+  assert.equal(existsSync(runner.holdPath(paths)), false);
+});
+
+void test("settle writes the open decision even when post-open activation cannot confirm health", async (context) => {
+  const { paths, steps } = harness(context, trackGo("cairn"));
+  const digest = goDigestOf(paths);
+  runner.publishHold(paths, digest, parseGo(readFileSync(paths.go), Date.now()));
+  assert.equal(await runGo(paths, steps), 0);
+  const decision = JSON.parse(readFileSync(join(runner.runDir(paths, digest), "decision.json"), "utf8")) as { word: string; outcome: string };
+  assert.deepEqual([decision.word, decision.outcome], ["open", "DONE"]);
+  assert.equal(existsSync(runner.holdPath(paths)), false);
+  assert.match(String((receiptOf(paths) as { notifyActivationWarning?: unknown }).notifyActivationWarning), /unreadable/u);
+});
+
+void test("ROLLBACK-UNSAFE leaves the journal open and the hold pointer in place until manual close", async (context) => {
+  const { paths, steps, releaseDir } = harness(context, trackGo("cairn"));
+  const fake = fakeIo({ code: 0 }, { child: (args) => args[2] === "restore"
+    ? { code: 2, stdout: "", timedOut: false, stderr: "cairn: putting the host's state back\nRestore blocked by changes.\nNothing was changed.\ncairn: putting the host's state back: done\n" } : undefined });
+  fake.io.releasePaths = { releases: currentNames(paths, releaseDir), recordPath: join(paths.root, "install-record.json") };
+  wire(steps, releaseDir, fake.io);
+  steps.canary = () => Promise.reject(new Error("canary failed"));
+  const digest = goDigestOf(paths);
+  runner.publishHold(paths, digest, parseGo(readFileSync(paths.go), Date.now()));
+  assert.equal(await runGo(paths, steps), 1);
+  assert.equal(receiptOf(paths).outcome, "ROLLBACK-UNSAFE", receiptOf(paths).reason);
+  assert.equal((JSON.parse(readFileSync(runner.runJournalPath(paths, digest), "utf8")) as { end: unknown }).end, null);
+  assert.equal(existsSync(runner.holdPath(paths)), true);
+  await runner.closeRunJournal(paths, digest, "stayed", "manual release", pastJournalDeadLimit());
+  assert.equal((JSON.parse(readFileSync(runner.runJournalPath(paths, digest), "utf8")) as { end: unknown }).end, "stayed");
+  assert.equal(existsSync(runner.holdPath(paths)), false);
+});
+
 type CanaryCase = { stage: string; code?: string; outcome: string; dispatch?: string; closed?: boolean; timedOut?: boolean;
-  leaked?: boolean; cleanupUnreadable?: boolean; retry?: boolean; exhaust?: boolean; rollback?: "failed" | "unavailable" | "succeeded" };
+  leaked?: boolean; cleanupUnreadable?: boolean; retry?: boolean; exhaust?: boolean; herdrDrift?: boolean; rollback?: "failed" | "unavailable" | "succeeded" };
 
 void test("the runner canary orders the checks, and every failure but an outside fault goes back", async (context) => {
   const cases: CanaryCase[] = [
     { stage: "agent.start", code: "claude-signed-out", outcome: "EXTERNAL-OUTAGE" },
+    { stage: "agent.start", code: "claude-signed-out", outcome: "ROLLED-BACK", herdrDrift: true },
     { stage: "relay", code: "relay-unconfirmed", outcome: "ROLLED-BACK" },
     { stage: "agent.start", code: "unlisted", outcome: "ROLLED-BACK" },
     { stage: "agent.start", code: "agent-name-taken", outcome: "ROLLED-BACK" },
@@ -879,6 +1012,7 @@ void test("the runner canary orders the checks, and every failure but an outside
     const workingDirectory = win32.join(paths.root, ".cairn-lane-canary");
     writeFileSync(configPath, JSON.stringify({ connector: { paths: { spawnRoot: paths.root } } }));
     let cleanups = 0;
+    let plainReads = 0;
     let rollbacks = 0;
     let elapsed = 100;
     const requests = new Set<string>();
@@ -887,7 +1021,7 @@ void test("the runner canary orders the checks, and every failure but an outside
     steps.preflight = async run => ({ ...await preflight(run), configPath,
       readReviewHistory: () => Promise.resolve({ code: 0, stdout: '{"content":[{"type":"text","text":"[]"}]}', timedOut: false }),
       readHerdr: (_budget, includePanes) => {
-        if (includePanes !== true) return Promise.resolve(herdrSnapshot());
+        if (includePanes !== true) return Promise.resolve(herdrSnapshot(fixture.herdrDrift && ++plainReads > 1 ? { pid: 9999 } : {}));
         cleanups += 1;
         if (fixture.cleanupUnreadable) return Promise.reject(new Error("Herdr is unreadable"));
         const panes = fixture.leaked ? [{ pane: "w01:p2", terminalId: "canary" }] : [];
@@ -1173,7 +1307,7 @@ function fakeIo(install: { code: number; stderr?: string } = { code: 0 }, option
       children.push([bin, "host-state", "check-restore", backup]);
       return Promise.resolve(options.restoreAdmission ?? { code: 0, stdout: `${HOST_STATE_RESTORE_READY}\n`, timedOut: false });
     },
-    loopbackRead: () => Promise.resolve({ served: options.served ?? installed, health: installed === options.unhealthy ? "unhealthy" : "ok" }),
+    loopbackRead: () => Promise.resolve({ served: options.served ?? installed, health: installed === options.unhealthy ? "unhealthy" : "ok", held: false }),
     pause: (ms) => { clock += ms; return Promise.resolve(); },
     now: () => clock,
   };
@@ -1522,7 +1656,7 @@ void test("a release that answers late after its start counts as served, one tha
       const served = await read(configPath);
       if (!fake.events.includes("host-state restore")) return served;
       reads += 1;
-      return reads > lateReads ? served : { served: undefined, health: undefined };
+      return reads > lateReads ? served : { served: undefined, health: undefined, held: false };
     };
     wire(steps, releaseDir, fake.io);
     assert.equal(await runGo(paths, steps), 1);
@@ -1539,7 +1673,7 @@ void test("a task that ends while the new build is awaited fails the update", as
     let reads = 0;
     fake.io.loopbackRead = async (configPath) => {
       reads += 1;
-      return reads > 3 ? read(configPath) : { served: undefined, health: undefined };
+      return reads > 3 ? read(configPath) : { served: undefined, health: undefined, held: false };
     };
     wire(steps, releaseDir, fake.io);
     steps.rollBack = () => Promise.resolve();
@@ -1596,7 +1730,7 @@ void test("the way back also stops a service that only the update started, and w
   wire(steps, releaseDir, fake.io);
   await runGo(paths, steps);
   assert.deepEqual([receiptOf(paths).outcome, receiptOf(paths).reason], ["ROLLED-BACK", "the canary failed"]);
-  assert.deepEqual([receiptOf(paths).served, fake.events.at(-1)], [{ served: rollback, health: "ok" }, `start ${cairnOnly}`]);
+  assert.deepEqual([receiptOf(paths).served, fake.events.at(-1)], [{ served: rollback, health: "ok", held: false }, `start ${cairnOnly}`]);
 });
 
 void test("a way back that is refused starts everything again that it stopped, also a service that only the update started", async (context) => {
@@ -1896,7 +2030,7 @@ void test("a restore that a restart of Windows cut off goes on at sign-in, with 
     assert.deepEqual(after.events, [`stop ${cairnOnly}`, "host-state restore", `start ${allTasks}`], step);
     const receipt = receiptOf(paths);
     assert.deepEqual([receipt.outcome, receipt.restored?.at(-1)], ["ROLLED-BACK", "Cairn was started again."], step);
-    assert.deepEqual([Object.values(receipt.tasks ?? {}).join(), receipt.served], [goFields().expectedTasks.map(() => "Running").join(), { served: rollback, health: "ok" }], "as they are after the way back");
+    assert.deepEqual([Object.values(receipt.tasks ?? {}).join(), receipt.served], [goFields().expectedTasks.map(() => "Running").join(), { served: rollback, health: "ok", held: false }], "as they are after the way back");
     assert.equal(receipt.earlier?.outcome, receiptStays ? "FAILED" : undefined, "the first run's result stays readable");
     assert.deepEqual([(await resume()).events, (await resume()).scripts], [[], []], "nothing is left to do at the next sign-in");
   }
@@ -2465,7 +2599,7 @@ void test("the update program waits for a first answer as long as the installer 
 
 void test("a first answer may be slow, and one that is no use is refused with what happened and its times", async (context) => {
   const version = { code: 0, stdout: `cairn ${target}\n`, seconds: 40 };
-  const help = { code: 0, stdout: `usage:\n  cairn install --role host [--restart-herdr] [--check] [--write-host-state <absolute path>] [--expect-host-state <absolute path>]\n  cairn host-state save <new absolute folder>\n  cairn host-state restore <saved folder>\n${canaryHelp}`, seconds: 100 };
+  const help = { code: 0, stdout: `usage:\n  cairn install --role host [--restart-herdr] [--update-hold] [--check] [--write-host-state <absolute path>] [--expect-host-state <absolute path>]\n  cairn host-state save <new absolute folder>\n  cairn host-state restore <saved folder> [--from-update-hold]\n${canaryHelp}`, seconds: 100 };
   const crash = { code: 1, stdout: "", stderr: "file.js:1\n\nError: Cannot find module 'x'\n", seconds: 40 };
   const all = ["target --version", "target --help"], late = "no answer within the 300 s for all first answers", crashed = "exited 1: Error: Cannot find module 'x'";
   const cases: [string, Partial<Record<string, typeof crash | typeof version>>, string | undefined, string[]][] = [
@@ -2512,10 +2646,10 @@ void test("a first answer may be slow, and one that is no use is refused with wh
 });
 
 void test("unpack refuses a target without the consent flag or the store backup commands and removes what it unpacked", async (context) => {
-  const stores = "  cairn host-state save <new absolute folder>\n  cairn host-state restore <saved folder>\n" + canaryHelp;
+  const stores = "  cairn host-state save <new absolute folder>\n  cairn host-state restore <saved folder> [--from-update-hold]\n" + canaryHelp;
   const checkWithState = "[--check] [--write-host-state <absolute path>]";
   for (const [name, mode, help, refused] of [
-    ["the flags in --help (run)", "run", `usage:\n  cairn install --role host [--restart-herdr] ${checkWithState}\n${stores}`, undefined],
+    ["the flags in --help (run)", "run", `usage:\n  cairn install --role host [--restart-herdr] [--update-hold] ${checkWithState}\n${stores}`, undefined],
     ["no --write-host-state in --help (run)", "run", `usage:\n  cairn install --role host [--restart-herdr] [--check]\n${stores}`, "target installer does not take --write-host-state"],
     ["no --write-host-state in --help (dry)", "dry", `usage:\n  cairn install --role host [--restart-herdr] [--check]\n${stores}`, undefined],
     ["no flag in --help", "run", `usage:\n  cairn install --role host\n${stores}`, "target installer does not take --restart-herdr"],
@@ -3698,7 +3832,7 @@ void test("retry after a sidecar health failure does not stop Herdr a second tim
   writeFileSync(join(backup, "restore-done.json"), JSON.stringify({ step: "files", completedLines: [HERDR_WENT_BACK] }));
   const fake = fakeIo({ code: 0 }, { unhealthy: rollback });
   await assert.rejects(rollBack(run, checked, "bin.js", releaseDir, backup, fake.io), /served stamp or health is wrong/u);
-  fake.io.loopbackRead = () => Promise.resolve({ served: rollback, health: "ok" });
+  fake.io.loopbackRead = () => Promise.resolve({ served: rollback, health: "ok", held: false });
   await rollBack({ ...run, receipt: {} }, checked, "bin.js", releaseDir, backup, fake.io);
   assert.equal(fake.events.filter((event) => event === "stop cairn.herdr").length, 1);
 });
