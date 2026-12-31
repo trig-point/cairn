@@ -13,7 +13,7 @@ import { resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { quoted } from "../src/uninstall-state.ts";
 import { receiptPath, recordReceipt } from "@cairn/contract/install-receipt";
 import { ConfigPublicationError, nodeConfigWriteOperations } from "@cairn/contract/config-writer";
-import { createWindowsConfigWriteOperations, runScript, securePrivateDirectory } from "@cairn/host-service";
+import { createWindowsConfigWriteOperations, inspectNativeFile, isPrivateNativeReading, runScript, runWindowsServiceTool, securePrivateDirectory } from "@cairn/host-service";
 import { absentCorpusSyncServiceManager } from "./support/corpus-sync-service-manager.mts";
 import { NO_LAUNCHD_JOBS } from "./support/fake-launchd.mts";
 import { runInstallCommand, runUninstallCommand } from "./support/isolated-install-commands.mts";
@@ -27,18 +27,27 @@ import type { ModelGatewayDockerAdapter } from "../src/model-gateway-runtime.ts"
 import { finishTests, test } from "./support/shared-test-powershell.mts";
 import { type Fixture, sandbox as hostSandbox, scratchHome, uninstallContext, uninstall, put, entryAt, fakeContainerId, fakeDocker, domain } from "./support/uninstall-fixture.mts";
 
-const sandboxParent = await darwinPrivateTempDirectory(join(await realpath(tmpdir()), "cairn-gateway-"));
+let sandboxParent: Promise<string> | undefined;
+function sharedSandboxParent(): Promise<string> {
+  sandboxParent ??= realpath(tmpdir()).then((parent) => darwinPrivateTempDirectory(join(parent, "cairn-gateway-")));
+  return sandboxParent;
+}
 async function createSandboxRoot(prefix: string): Promise<string> {
   const path = await mkdtemp(prefix);
   if (process.platform === "win32") await chmod(path, 0o700);
   return path;
 }
-const sandbox = (body: (fixture: Fixture) => Promise<void>, parent?: string) => parent === undefined && process.platform === "win32"
-  ? hostSandbox(body, sandboxParent, createSandboxRoot) : hostSandbox(body, parent);
+const sandbox = async (body: (fixture: Fixture) => Promise<void>, parent?: string) => parent === undefined && process.platform === "win32"
+  ? hostSandbox(body, await sharedSandboxParent(), createSandboxRoot) : hostSandbox(body, parent);
 
 void test("gateway sandbox roots are private", async () => {
-  const root = await createSandboxRoot(join(sandboxParent, "privacy-"));
-  try { await assertPrivateFixture(root, "directory"); }
+  const root = await createSandboxRoot(join(await sharedSandboxParent(), "privacy-"));
+  try {
+    if (process.platform === "win32") {
+      const reading = await inspectNativeFile(root, "directory", { runTool: runWindowsServiceTool });
+      assert.ok(isPrivateNativeReading(reading, root));
+    } else await assertPrivateFixture(root, "directory");
+  }
   finally { await rm(root, { recursive: true, force: true }); }
 });
 
@@ -1229,4 +1238,4 @@ void test("on Windows, the kept folder is written and read back with the real ca
 }));
 
 try { await finishTests(); }
-finally { await rm(sandboxParent, { recursive: true, force: true }); }
+finally { if (sandboxParent !== undefined) await rm(await sandboxParent, { recursive: true, force: true }); }
