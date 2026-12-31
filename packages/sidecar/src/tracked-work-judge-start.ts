@@ -31,7 +31,7 @@ export type StartReasons = Readonly<{
   /** The ticket's own read did not answer, so keys it had before may be missing. */
   earlierKeysUnknown?: true;
 }>;
-export type ReadStartReasons = (key: string, signal: AbortSignal, view?: "stops") => Promise<StartReasons>;
+export type ReadStartReasons = (key: string, signal: AbortSignal, view?: "stops" | "lift") => Promise<StartReasons>;
 
 type Choice = ReturnType<typeof chooseTicketConnection>;
 type Chosen = Exclude<Choice, { refusal: string }>;
@@ -41,6 +41,7 @@ export type StartReasonsOptions = Readonly<{
   github: Pick<GitHubMergeReader, "readPlansNow"> | undefined;
   decisionStops?: ((ticket: Readonly<{ connectionId: string; issueId: string; title: string; updatedAt: string; description: string | null | undefined }>) =>
     { reasons: StartReason[]; advisories: string[] }) | undefined;
+  cachedDecisionAdvice?: ((key: string) => string[]) | undefined;
   now?: () => number;
   diagnostics: (message: unknown) => void;
 }>;
@@ -139,8 +140,9 @@ export function createStartReasons(options: StartReasonsOptions): ReadStartReaso
       }
     };
     const read = readInto(found);
+    const cached = () => view === "stops" ? { advisories: options.cachedDecisionAdvice?.(key) ?? [] } : {};
     const chosen = options.choose(key.slice(0, key.lastIndexOf("-")));
-    if ("refusal" in chosen) return { keys: [key], factsAt, reasons: [], unread: [{ kind: "connection", why: chosen.refusal }] };
+    if ("refusal" in chosen) return { keys: [key], factsAt, reasons: [], unread: [{ kind: "connection", why: chosen.refusal }], ...cached() };
     const reading = readOwn(chosen, key, found, read, signal);
     const ticket = await read({ kind: "ticket" }, () => chosen.reader.readTicket(key, signal, true));
     // The plan needs only the ticket's own read, so a slow read of the blockers never costs it.
@@ -149,15 +151,20 @@ export function createStartReasons(options: StartReasonsOptions): ReadStartReaso
       ? readPlan(options, readPlanFile, chosen, ticket, [...new Set([key, ticket.ticket.key, ...ticket.earlierKeys])], planned, readInto(planned), signal) : undefined;
     const own = await reading;
     const keys = [...new Set([key, ...own ? [own.key] : [], ...ticket?.kind === "read" ? [ticket.ticket.key, ...ticket.earlierKeys] : []])];
-    const issue = own === undefined || own === null ? {} : { issue: { connectionId: chosen.scope.holder, issueId: own.issueId } };
-    if (ticket?.kind !== "read") return withoutTicket(ticket, own, { ...issue, keys, factsAt }, found);
+    const directId = view !== undefined && ticket?.kind === "read" ? ticket.issueId : undefined;
+    const conflict = directId !== undefined && own !== undefined && own?.issueId !== directId;
+    const issueId = conflict ? undefined : own?.issueId ?? directId;
+    const issue = issueId === undefined ? {} : { issue: { connectionId: chosen.scope.holder, issueId } };
+    if (conflict) found.unread.push({ kind: "ticket" });
+    if (ticket?.kind !== "read") return { ...withoutTicket(ticket, own, { ...issue, keys, factsAt }, found),
+      ...(ticket?.kind !== "not-found" && (own == null || isOpen(own.category)) ? cached() : {}) };
     const { category } = ticket.ticket.status;
     if (!isOpen(category)) return finished(issue, keys, factsAt, category);
     ownStart(ticket, chosen.scope.holder, own === undefined, found);
     await planning;
     found.reasons.push(...planned.reasons);
     found.unread.push(...planned.unread);
-    const decisions = view === "stops" && ticket.issueId !== undefined ? options.decisionStops?.({
+    const decisions = view !== undefined && !conflict && ticket.issueId !== undefined ? options.decisionStops?.({
       connectionId: chosen.scope.holder, issueId: ticket.issueId, ...ticket.ticket, description: ticket.description,
     }) : undefined;
     if (decisions !== undefined) found.reasons.push(...decisions.reasons);

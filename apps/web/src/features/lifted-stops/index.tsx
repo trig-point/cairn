@@ -27,7 +27,7 @@ function outcomeText({ outcome, refused, workBegan }: WaitingRow): string {
 function switchStatusText(state: LiftedStops["startStops"]["state"]): string {
   switch (state) {
     case "on": return "Starts with ordinary stops are refused";
-    case "off": return "Ordinary start stops are off. Design decision stops still apply.";
+    case "off": return "Ordinary start stops are off.";
     case "not-read": return START_STOPS_UNREADABLE_TEXT;
   }
 }

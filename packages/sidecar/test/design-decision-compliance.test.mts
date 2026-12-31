@@ -90,6 +90,8 @@ void test("Stops projects cached advice and binds a lift to its text and blockin
   await read();
   const [original] = reader.stops(ticket).reasons;
   assert.ok(original?.kind === "design-decision");
+  assert.deepEqual(reader.cachedAdvice(ticket), [`Cached conflict with decision: ${line}`]);
+  assert.deepEqual(reader.cachedAdvice({ ...ticket, updatedAt: "stale" }), []);
   const edited = { ...ticket, title: "Change the Muse endpoint" };
   assert.deepEqual(reader.stops(edited).reasons, []);
   await reader.read(edited, signal);

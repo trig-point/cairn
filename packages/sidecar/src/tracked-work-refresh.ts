@@ -2074,6 +2074,23 @@ export async function startTrackedWork(options: Readonly<{
     }) : undefined) });
   });
   const choose = (teamKey: string) => chooseTicketConnection(snapshot.registry.connections(), settled, teamKeys, teamKey);
+  const cachedDecisionAdvice = (key: string): string[] => {
+    if (!open || store === undefined || options.decisionCompliance === undefined) return [];
+    const tickets = new Map<string, { connectionId: string; issueId: string; updatedAt: string }>();
+    const add = (connectionId: string, issueId: string, updatedAt: string) => {
+      const id = refKey({ connectionId, externalId: issueId });
+      if (!tickets.has(id) || updatedAt > tickets.get(id)!.updatedAt) tickets.set(id, { connectionId, issueId, updatedAt });
+    };
+    for (const { projectRef } of store.listItems()) for (const member of presentMembers(store.readObservation(projectRef, { role: "membership" }))) {
+      if (isOpen(member.category) && (member.identifier === key || member.previousIdentifiers?.includes(key)))
+        add(member.issueRef.connectionId, member.issueRef.externalId, member.sourceChangedAt);
+    }
+    for (const [connectionId] of snapshot.registry.connections()) {
+      const ticket = store.outsideTickets(connectionId).get(key)?.answer?.ticket;
+      if (ticket?.updatedAt !== undefined && isOpen(ticket.category)) add(connectionId, ticket.issueId, ticket.updatedAt);
+    }
+    return tickets.size === 1 ? options.decisionCompliance.cachedAdvice([...tickets.values()][0]!) : [];
+  };
   return {
     linear,
     lookUpTicket: createTicketLookUp({ reads: ticketReads, diagnostics, shutdown: refresher?.shutdownSignal, stopping: lookups.signal, choose }),
@@ -2107,7 +2124,7 @@ export async function startTrackedWork(options: Readonly<{
       readyWaits: waits,
       ...refresher === undefined ? {} : { readyTickets: () => refresher.readyTickets(), mayStart: createMayStart({ store: () => (open ? store : undefined), choose, github: merges, reads: mayStarts, schedule, diagnostics, lifts: options.lifts,
         shutdown: AbortSignal.any([refresher.shutdownSignal, lookups.signal]) }),
-        startReasons: createStartReasons({ store: () => (open ? store : undefined), choose, github: merges, diagnostics, decisionStops: options.decisionCompliance?.stops }),
+        startReasons: createStartReasons({ store: () => (open ? store : undefined), choose, github: merges, diagnostics, cachedDecisionAdvice, decisionStops: options.decisionCompliance?.stops }),
         startPulls: linkedPullsBefore(() => (open ? store : undefined), (connectionId) => {
           const driver = snapshot.registry.driverFor(connectionId);
           return "readLinks" in driver ? driver : undefined;

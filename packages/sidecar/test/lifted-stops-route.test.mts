@@ -68,7 +68,7 @@ async function host(context: TestContext, world: World) {
   const waitingPulls = new WaitingPullRequests(clock);
   const reanswers: string[] = [];
   const reanswerDone: Promise<void>[] = [];
-  const read = async (ticket: string, _signal: AbortSignal, view?: "stops"): Promise<StartReasons> => {
+  const read = async (ticket: string, _signal: AbortSignal, view?: "stops" | "lift"): Promise<StartReasons> => {
     const reasons = world.reasons[ticket] ?? [];
     await world.whileReading?.();
     return { issue: { connectionId: "work", issueId: `uuid-${ticket}` }, keys: [ticket], factsAt: 0, reasons, unread: world.unread === undefined ? [] : [{ kind: world.unread }],

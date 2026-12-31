@@ -101,7 +101,7 @@ void test("Stops shows an alert when lifted stops cannot be read instead of an e
 void test("Stops names the switch state above the list in each of its three states", () => {
   const cases: readonly (readonly [StartStopsSwitch["state"], RegExp, boolean])[] = [
     ["on", /Starts with ordinary stops are refused/u, false],
-    ["off", /Ordinary start stops are off\. Design decision stops still apply\./u, false],
+    ["off", /Ordinary start stops are off\./u, false],
     ["not-read", /The switch can(?:&#x27;|')t be read, so starts aren(?:&#x27;|')t refused/u, true],
   ];
   for (const [state, text, alert] of cases) {

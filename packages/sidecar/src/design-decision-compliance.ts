@@ -6,7 +6,7 @@ import type { StartReason } from "@cairn/contract/lifted-stops";
 import { repairModels } from "@cairn/contract/review-panel";
 import { approachBriefLimit, type SeatProcessGate } from "@cairn/critic-harness";
 import { holdsKey } from "@cairn/corpus-core/secret-shapes";
-import type { Finding, designDecisionReadings } from "./design-decision-readings-store.ts";
+import type { CachedReading, Finding, designDecisionReadings } from "./design-decision-readings-store.ts";
 import type { readDesignDecisionsInForce, CheckedDesignDecision } from "./design-decision-store.ts";
 const versions = { prompt: 1, reader: 1 };
 const flightMs = 120_000;
@@ -118,7 +118,21 @@ export function designDecisionCompliance(options: Readonly<{
     const cached = current === undefined || ticket.description === undefined ? undefined
       : cachedReading(ticket, textHash, frame(ticket.title, ticket.description), current, inventory(), []);
     if (current === undefined || cached === undefined) return { reasons, advisories: ["Design decisions not read"] };
-    const findings = live(cached.findings, current);
+    return project(cached, current);
+  }
+  function cachedAdvice(ticket: TicketRef): string[] {
+    const current = snapshot();
+    if (current === undefined || current.decisions.length === 0) return [];
+    const cached = cache.get(ticketKey(ticket), current.decisions.map(({ entry }) => entry.id));
+    if (cached?.decisionsHash !== current.decisionsHash || cached.updatedAt !== ticket.updatedAt ||
+      !eligible(cached.models, inventory(), [])) return [];
+    const { reasons, advisories } = project(cached, current);
+    return [...advisories, ...reasons.flatMap(reason => reason.kind === "design-decision"
+      ? [`Cached conflict with ${reason.decisionId}: ${reason.line}`] : [])];
+  }
+  function project({ findings: cached, textHash }: CachedReading, current: Snapshot) {
+    const reasons: StartReason[] = [], advisories: string[] = [];
+    const findings = live(cached, current);
     const evidenceHash = hash([textHash, findings.flatMap(finding => finding.kind === "against" && finding.holds
       ? [JSON.stringify([finding.decisionId, finding.normalizedLine])] : []).sort()]);
     for (const finding of findings) {
@@ -236,7 +250,7 @@ export function designDecisionCompliance(options: Readonly<{
     } catch (error) { diagnostics(error); }
     finally { warming = false; }
   }
-  return { read, stops, preRead, stop() {
+  return { read, stops, cachedAdvice, preRead, stop() {
     shutdown.abort(); return stopping ??= drain(Promise.allSettled(flights.values()));
   } };
 }

@@ -11,7 +11,7 @@ import { isOpen } from "./tracked-work-state.ts";
 type States = Map<string, WorkflowCategory | "not-found">;
 type Choose = (team: string) => ReturnType<typeof chooseTicketConnection>;
 type ReadStates = Pick<LinearDriver, "readDecisionTicketStates">;
-const schema = "CREATE TABLE IF NOT EXISTS notices (decision_id TEXT PRIMARY KEY, tickets_hash TEXT NOT NULL) STRICT";
+const schema = "CREATE TABLE IF NOT EXISTS notices (decision_id TEXT NOT NULL, tickets_hash TEXT NOT NULL, outcome TEXT NOT NULL CHECK (outcome IN ('written', 'possibly-written')), PRIMARY KEY (decision_id, tickets_hash)) STRICT";
 const ticketsHash = (keys: readonly string[]) => createHash("sha256").update(JSON.stringify([...new Set(keys)].sort())).digest("hex");
 
 async function readStates(keys: readonly string[], choose: Choose, signal: AbortSignal): Promise<States> {
@@ -48,29 +48,36 @@ export function designDecisionNotices({ statePath, decisions, director, reports,
   reports: Pick<ReportPrompts, "submitNotice">;
   diagnostics: (error: unknown) => void;
 }>) {
-  const pending = new Map<string, { hash: string }>();
+  const pending = new Map<string, { id: string }>();
+  const receipts = new Map<string, { id: string; hash: string; outcome: Exclude<ReportOutcome, "not-written"> }>();
   let wanted = new Map<string, string>(), reading = false;
   function withStore<Value>(run: (db: ReturnType<typeof openWalStore>) => Value): Value {
     const db = openWalStore(statePath + DESIGN_DECISION_NOTICES_SUFFIX, "design decision notices", schema);
     try { return run(db); } finally { db.close(); }
   }
+  function save(db: ReturnType<typeof openWalStore>) {
+    for (const [key, { id, hash, outcome }] of receipts) {
+      db.prepare("INSERT OR REPLACE INTO notices VALUES (?, ?, ?)").run(id, hash, outcome);
+      receipts.delete(key);
+    }
+  }
   function send(id: string, hash: string, signal: AbortSignal) {
-    const target = director();
-    if (target === undefined || pending.has(id)) return;
-    const attempt = { hash };
-    pending.set(id, attempt);
+    const key = JSON.stringify([id, hash]), attempt = { id };
     function finish(outcome: ReportOutcome) {
-      if (pending.get(id) !== attempt || outcome === "possibly-written") return;
-      try {
-        if (outcome === "written") withStore(db => db.prepare("INSERT OR REPLACE INTO notices VALUES (?, ?)").run(id, attempt.hash));
-        pending.delete(id);
-      } catch (error) { diagnostics(error); }
+      if (pending.get(key) !== attempt) return;
+      pending.delete(key);
+      if (outcome === "not-written") return;
+      receipts.set(key, { id, hash, outcome });
+      try { withStore(save); } catch (error) { diagnostics(error); }
     }
     try {
+      const target = director();
+      if (target === undefined || pending.has(key) || receipts.has(key)) return;
+      pending.set(key, attempt);
       reports.submitNotice(target, `Automated notice: nobody builds this design decision (${JSON.stringify(id)}).`, {
         wanted: () => {
           try {
-            if (signal.aborted || pending.get(id) !== attempt || wanted.get(id) !== hash) return false;
+            if (signal.aborted || pending.get(key) !== attempt || wanted.get(id) !== hash) return false;
             const current = decisions(), pane = director();
             return pane?.nodeId === target.nodeId && pane.sessionId === target.sessionId && pane.occurrenceId === target.occurrenceId &&
               current.kind === "read" && current.decisions.some(({ entry }) => entry.id === id && ticketsHash(entry.tickets) === hash);
@@ -79,7 +86,7 @@ export function designDecisionNotices({ statePath, decisions, director, reports,
         written: () => finish("written"),
         settled: finish,
       });
-    } catch (error) { pending.delete(id); diagnostics(error); }
+    } catch (error) { if (pending.get(key) === attempt) pending.delete(key); diagnostics(error); }
   }
 
   return async (choose: Choose, signal: AbortSignal) => {
@@ -89,13 +96,18 @@ export function designDecisionNotices({ statePath, decisions, director, reports,
       const first = decisions();
       if (first.kind !== "read") { wanted.clear(); return; }
       const keys = first.decisions.flatMap(({ entry }) => entry.tickets);
-      if (keys.length === 0) { wanted.clear(); return; }
       const states = await readStates(keys, choose, signal);
       if (signal.aborted) return;
       const current = decisions(), next = new Map<string, string>();
       if (current.kind !== "read") { wanted.clear(); return; }
       const compared = new Map(first.decisions.map(({ entry }) => [entry.id, ticketsHash(entry.tickets)]));
       withStore(db => {
+        const active = new Set(current.decisions.map(({ entry }) => entry.id));
+        db.prepare("DELETE FROM notices WHERE decision_id NOT IN (SELECT value FROM json_each(?))")
+          .run(JSON.stringify([...active]));
+        for (const [key, receipt] of receipts) if (!active.has(receipt.id)) receipts.delete(key);
+        for (const [key, attempt] of pending) if (!active.has(attempt.id)) pending.delete(key);
+        save(db);
         for (const { entry: { id, tickets } } of current.decisions) {
           if (tickets.length === 0) continue;
           const hash = ticketsHash(tickets);
@@ -103,9 +115,9 @@ export function designDecisionNotices({ statePath, decisions, director, reports,
           const answers = tickets.map(key => states.get(key));
           if (answers.some(state => state !== undefined && state !== "not-found" && isOpen(state))) {
             db.prepare("DELETE FROM notices WHERE decision_id = ?").run(id);
-            pending.delete(id);
+            for (const [key, attempt] of pending) if (attempt.id === id) pending.delete(key);
           } else if (answers.every(state => state === "canceled" || state === "not-found") &&
-            db.prepare("SELECT 1 FROM notices WHERE decision_id = ?").get(id) === undefined) next.set(id, hash);
+            db.prepare("SELECT 1 FROM notices WHERE decision_id = ? AND tickets_hash = ?").get(id, hash) === undefined) next.set(id, hash);
         }
       });
       wanted = next;

@@ -255,10 +255,10 @@ export function createLiftedStopsRoute(options: Options): LiftedStopsRoute {
   const { store, origin } = options;
   const now = options.now ?? Date.now;
 
-  async function readTicket(ticket: string): Promise<{ facts: StartReasons; subject: StartStopSubject | undefined }> {
+  async function readTicket(ticket: string, view: "stops" | "lift"): Promise<{ facts: StartReasons; subject: StartStopSubject | undefined }> {
     const read = options.reasons();
     if (read === undefined) throw new Error("tracked work is not up");
-    const facts = await read(ticket, (options.deadline ?? (() => AbortSignal.timeout(START_JUDGE_LIMITS.ms)))(), "stops");
+    const facts = await read(ticket, (options.deadline ?? (() => AbortSignal.timeout(START_JUDGE_LIMITS.ms)))(), view);
     return { facts, subject: facts.issue === undefined ? undefined : { kind: "start", ...facts.issue } };
   }
 
@@ -335,7 +335,7 @@ export function createLiftedStopsRoute(options: Options): LiftedStopsRoute {
     if (ticket === undefined) return replySettings(response, 400, { error: "Give a reason of 1 to 1000 characters" });
     const { subject: shown, digest, why } = sent;
     return guard(LIFT_STOP, sent, async live => {
-      const read = await readTicket(ticket);
+      const read = await readTicket(ticket, "lift");
       const { view, left, canLift } = judge(ticket, read);
       const { subject } = read;
       const changed = () => replySettings(response, 409, { refused: "changed", view });
@@ -439,7 +439,7 @@ export function createLiftedStopsRoute(options: Options): LiftedStopsRoute {
         replySettings(response, 400, { error: "Give a ticket key" });
         return Promise.resolve();
       }
-      return readTicket(ticket).then((read) => replySettings(response, 200, judge(ticket, read).view));
+      return readTicket(ticket, "stops").then((read) => replySettings(response, 200, judge(ticket, read).view));
     }
     if (url.path === LIFT_PULL_REQUEST_API_PATH) return readPullRequestStops(url.query, response);
     return undefined;
