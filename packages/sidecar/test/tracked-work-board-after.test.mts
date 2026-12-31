@@ -7,8 +7,8 @@ import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
 import { REVIEW_TOKENS_SUBJECT, REVIEWS_SUBJECT } from "@cairn/contract/tracked-work";
 import { BOARD_AFTER_MAX_BYTES, BOARD_AFTER_MAX_STEPS, boardListLines, decodeBoardListTolerant } from "@cairn/contract/tracked-work-page";
-import { dispatchReviewHistoryTool, openReviewHistory, openReviewRoundWriter, type ReviewToolStore } from "@cairn/review-store";
-import { readReviewTokens } from "../src/host-review-reads.ts";
+import { createReviewHistory, dispatchReviewHistoryTool, openReviewHistory, openReviewRoundWriter, provisionReviewReceipts, type ReviewToolStore } from "@cairn/review-store";
+import { readReviewTokens, readReviews } from "../src/host-review-reads.ts";
 import { boardReviewsToRead } from "../src/tracked-work-board-after.ts";
 import type { BoardFinding, BoardPass } from "../src/tracked-work-board-record.ts";
 import { createTrackedWorkDispositions, type TrackedWorkAccess } from "../src/tracked-work-read.ts";
@@ -371,4 +371,51 @@ void test("what happened after a step names a renamed repository by its present 
   const lines = linesAt(20).join("\n");
   assert.match(lines, /Clear to merge \(new\/engine#7, commit/u);
   assert.doesNotMatch(lines, /o\/r#/u);
+});
+
+void test("CAI-8028: split review halves collapse into logical board timeline rounds without duplicate last-round entries", async (context) => {
+  const { run, on, pass, step, status, linesAt } = board(context);
+  const folder = mkdtempSync(join(tmpdir(), "board-split-rounds-"));
+  const options = { databasePath: join(folder, "reviews.sqlite"), environment: {} };
+  createReviewHistory(options.databasePath);
+  provisionReviewReceipts(options);
+  const writer = openReviewRoundWriter(options);
+  context.after(() => { writer.close(); rmSync(folder, { recursive: true, force: true }); });
+  let op = 0;
+  const invoke = (operation: Parameters<typeof dispatchReviewHistoryTool>[0], recordedAt?: string) => {
+    const history = openReviewHistory(options);
+    try {
+      return dispatchReviewHistoryTool(operation, { ...history, write: (req) => writer.writeWithReceipt({ callerNodeId: "box", operationId: `op-${++op}` }, req) }, recordedAt);
+    } finally { history.close(); }
+  };
+  for (const [runId, commit, leftOut, minute] of [["r1a", HEAD, "src/b.ts", 16], ["r1b", HEAD, "src/a.ts", 18], ["r2a", NEXT, "src/b.ts", 22], ["r2b", NEXT, "src/a.ts", 24]] as const) {
+    const atIso = time(minute);
+    assert.equal(invoke({ name: "review_run_record", operationId: `run-${runId}`, arguments: {
+      version: 1, runId, repository: "o/r", commit, tree: "c".repeat(40), targetBranch: "main", targetCommit: "d".repeat(40), mergeBase: "d".repeat(40),
+      changedFiles: ["src/a.ts", "src/b.ts"], filesNotInPatch: [leftOut], cleanBefore: true, cleanAfter: true, complete: true, stopCode: null,
+      pullRequest: { repository: "o/r", number: 7 }, brief: { text: "Review", bytes: 6, sha256: "e".repeat(64) },
+      seats: [
+        { seatId: "codex-gpt-6.2-sol", askedModel: "gpt-6.2-sol", cannotRunHere: false, votes: true, status: "reviewed", verdict: "SHIP", text: "VERDICT: SHIP", startedAt: atIso, durationMs: 1, durationSource: "measured", timedOut: false },
+        { seatId: "sonnet", askedModel: "sonnet", cannotRunHere: false, votes: true, status: "reviewed", verdict: "SHIP", text: "VERDICT: SHIP", startedAt: atIso, durationMs: 1, durationSource: "measured", timedOut: false },
+      ],
+      setUp: [{ seatId: "codex-gpt-6.2-sol", state: "set-up" }, { seatId: "sonnet", state: "set-up" }],
+    } }, atIso).outcome, "tool-result");
+    assert.equal(invoke({ name: "review_findings_record", operationId: `f-${runId}`, arguments: { runId, pr: 7, findings: [] } }, atIso).outcome, "tool-result");
+  }
+  pass(0);
+  pass(5, { answers: [step(5, "CAI-1", "start-review-round")] });
+  pass(20, { answers: [step(20, "CAI-1", "clear-to-merge")] });
+  on(30, () => run.links("CAI-1", 7));
+  status(30, 7, "merged", { mergedAt: time(28) });
+  const readHost = (operation: Parameters<typeof dispatchReviewHistoryTool>[0]) => Promise.resolve(invoke(operation));
+  run.commit(REVIEWS_SUBJECT, { role: "reviews" }, await readReviews(readHost, { pullRequests: [{ repository: "o/r", number: 7, head: NEXT }], tickets: ["CAI-1"] }, () => new Date(run.now)));
+  run.commit(REVIEW_TOKENS_SUBJECT, { role: "review-tokens" }, await readReviewTokens(readHost, { pullRequests: [{ repository: "o/r", number: 7 }], since: time(0) }, null, new AbortController().signal, () => new Date(run.now)));
+  run.see(fleetOf());
+  assert.deepEqual(linesAt(60), [
+    "  CAI-1  Clear to merge, first seen 12:20, until now",
+    "    12:22  Review round started: o/r#7 round 2, SHIP, commit bbbbbbbbb",
+    "    12:28  Merged: o/r#7, head aaaaaaaaa",
+    "  CAI-1  Start a review round, first seen 12:05, until 12:20",
+    "    12:16  Review round started: o/r#7 round 1, commit aaaaaaaaa",
+  ]);
 });

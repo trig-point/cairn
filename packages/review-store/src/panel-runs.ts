@@ -115,16 +115,35 @@ export function readStoredRun(database: DatabaseSync, machine: string, runId: st
   return row && { ...JSON.parse(row.body_json) as Body, machine };
 }
 
-export function readStoredRuns(database: DatabaseSync, keys: readonly Readonly<{ machine: string; runId: string }>[]): Map<string, StoredRun> {
-  const found = new Map<string, StoredRun>();
+export type StoredRunSlice = Readonly<{
+  machine: string;
+  runId: string;
+  commit: string;
+  changedFiles: readonly string[];
+  filesNotInPatch: readonly string[];
+  targetBranch: string;
+  mergeBase: string;
+}>;
+
+export function readStoredRunSlices(database: DatabaseSync, keys: readonly Readonly<{ machine: string; runId: string }>[]): Map<string, StoredRunSlice> {
+  const found = new Map<string, StoredRunSlice>();
   if (keys.length === 0 || !tableExists(database)) return found;
-  const serialized = [...new Set(keys.map(({ machine, runId }) => JSON.stringify([machine, runId])))];
-  const rows = database.prepare(`SELECT node_id, run_id, CASE WHEN json_valid(body_json) THEN body_json ELSE NULL END AS body_json
-    FROM main.${table} WHERE json_array(node_id, run_id) IN (SELECT value FROM json_each(?))`)
-    .all(JSON.stringify(serialized)) as { node_id: string; run_id: string; body_json: string | null }[];
-  for (const row of rows) {
-    if (row.body_json === null) continue;
-    found.set(JSON.stringify([row.node_id, row.run_id]), { ...JSON.parse(row.body_json) as Body, machine: row.node_id });
+  const lookup = database.prepare(`SELECT commit_id,
+      CASE WHEN json_valid(body_json) AND json_type(body_json, '$.changedFiles') = 'array' THEN json_extract(body_json, '$.changedFiles') ELSE NULL END AS changed_files_json,
+      CASE WHEN json_valid(body_json) AND json_type(body_json, '$.filesNotInPatch') = 'array' THEN json_extract(body_json, '$.filesNotInPatch') ELSE NULL END AS files_not_in_patch_json,
+      CASE WHEN json_valid(body_json) AND json_type(body_json, '$.targetBranch') = 'text' THEN json_extract(body_json, '$.targetBranch') ELSE NULL END AS target_branch,
+      CASE WHEN json_valid(body_json) AND json_type(body_json, '$.mergeBase') = 'text' THEN json_extract(body_json, '$.mergeBase') ELSE NULL END AS merge_base
+    FROM main.${table} WHERE node_id = ? AND run_id = ?`);
+  for (const { machine, runId } of keys) {
+    const mapKey = JSON.stringify([machine, runId]);
+    if (found.has(mapKey)) continue;
+    const row = lookup.get(machine, runId) as { commit_id: string; changed_files_json: string | null; files_not_in_patch_json: string | null; target_branch: string | null; merge_base: string | null } | undefined;
+    if (row === undefined || row.changed_files_json === null || row.files_not_in_patch_json === null || row.target_branch === null || row.merge_base === null) continue;
+    found.set(mapKey, {
+      machine, runId, commit: row.commit_id, targetBranch: row.target_branch, mergeBase: row.merge_base,
+      changedFiles: JSON.parse(row.changed_files_json) as readonly string[],
+      filesNotInPatch: JSON.parse(row.files_not_in_patch_json) as readonly string[],
+    });
   }
   return found;
 }
