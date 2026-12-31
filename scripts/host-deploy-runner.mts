@@ -473,19 +473,14 @@ export function consentProblem(help: { code: number | null; stdout: string }): s
   return help.code === 0 && help.stdout.includes("--restart-herdr") ? undefined : "target installer does not take --restart-herdr";
 }
 
-function holdCapabilityProblem(help: { stdout: string }, run: Run): string | undefined {
-  if (!run.recoverable || run.go.mode === "dry") return;
-  const missing = ["--update-hold", "--from-update-hold"].filter((flag) => !help.stdout.includes(flag));
-  return missing.length > 0 ? `target does not take ${missing.join(" and ")}` : undefined;
-}
-
 const installCheckListed = (help: { stdout: string }): boolean =>
   help.stdout.split(/\r?\n/u).some(line => /^\s*cairn install --role host\b/u.test(line) && /(?:\s|\[)--check(?:\s|\]|$)/u.test(line));
 
 const writeHostStateListed = (help: { stdout: string }): boolean =>
   help.stdout.split(/\r?\n/u).some(line => /^\s*cairn install --role host\b/u.test(line) && /(?:\s|\[)--write-host-state(?:\s|\]|=|$)/u.test(line));
 
-function installCheckProblem(help: { stdout: string }, mode: Go["mode"]): string | undefined {
+function installCheckProblem(help: { stdout: string }, mode: Go["mode"], recoverable = false): string | undefined {
+  if (recoverable && mode === "run" && !["--update-hold", "--from-update-hold"].every((flag) => help.stdout.includes(flag))) return "target needs both update hold flags";
   if (!installCheckListed(help)) return "target installer does not take --check";
   if (mode === "run" && !writeHostStateListed(help)) return "target installer does not take --write-host-state";
   return undefined;
@@ -1257,7 +1252,7 @@ export async function unpack(run: Run, { archiveBytes, managedHerdr }: Pick<Chec
     const reported = version.stdout.trim();
     if (reported !== `cairn ${go.target.sha}`) throw new Refused(`target --version: reports ${reported.slice(0, 80) || "nothing"}, not the target sha`);
     const { reply: help, problem: helpless } = await ask("target --help", bin, "--help", releaseDir);
-    const problem = helpless ?? consentProblem(help) ?? storeCommandProblem(help, run.recoverable) ?? installCheckProblem(help, go.mode) ?? holdCapabilityProblem(help, run);
+    const problem = helpless ?? consentProblem(help) ?? storeCommandProblem(help, run.recoverable) ?? installCheckProblem(help, go.mode, run.recoverable);
     if (problem !== undefined) throw new Refused(problem);
     const { keepRunning, hostStateFile } = await checkTargetInstall(run, managedHerdr, bin, releaseDir, io);
     run.updateFacts?.({ releaseDir, bin, ...(warning === undefined ? {} : { warning }) });
@@ -2152,6 +2147,40 @@ export const runJournalPath = (paths: Pick<Paths, "owned">, digest: string): str
 export const runFactsPath = (paths: Pick<Paths, "owned">, digest: string): string => join(runDir(paths, digest), "facts.json");
 export const runResultPath = (paths: Pick<Paths, "owned">, digest: string): string => join(runDir(paths, digest), "result.json");
 const runLockPath = (paths: Pick<Paths, "owned">): string => join(paths.owned, "run.lock");
+const decisionPath = (paths: Pick<Paths, "owned">, digest: string): string => join(runDir(paths, digest), "decision.json");
+type OpenOutcome = "DONE" | "RESUME-UNCONFIRMED" | "EXTERNAL-OUTAGE";
+type UpdateDecision = { word: "open"; outcome: OpenOutcome; reason?: string; receipt?: Record<string, unknown> }
+  | { word: "go back"; reason: string; restartOld?: true };
+
+function readDecision(paths: Pick<Paths, "owned">, digest: string): UpdateDecision | undefined {
+  const path = decisionPath(paths, digest);
+  if (!existsSync(path)) return undefined;
+  const { word, outcome, reason, receipt, restartOld } = readJson(path) ?? {};
+  if (word === "go back" && typeof reason === "string") return { word, reason, ...(restartOld === true ? { restartOld } : {}) };
+  if (word === "open" && (outcome === "DONE" || outcome === "RESUME-UNCONFIRMED" || outcome === "EXTERNAL-OUTAGE") &&
+      (reason === undefined || typeof reason === "string")) return { word, outcome, ...(reason === undefined ? {} : { reason }), ...(isRecord(receipt) ? { receipt } : {}) };
+  throw new SyntaxError("The update decision is damaged");
+}
+const opensHost = (outcome: unknown): outcome is OpenOutcome => outcome === "DONE" || outcome === "RESUME-UNCONFIRMED" || outcome === "EXTERNAL-OUTAGE";
+function decideUpdate(paths: Pick<Paths, "owned">, digest: string, decision: UpdateDecision, manual = false): void {
+  const path = decisionPath(paths, digest), body = JSON.stringify(decision);
+  if (manual) {
+    try { if (readDecision(paths, digest)?.word !== "open") replaceFile(path, body); } catch (error) {
+      if (!(error instanceof SyntaxError)) throw error;
+      console.error(`Replacing a damaged decision: ${message(error)}`);
+      replaceFile(path, body);
+    }
+  } else writeOnce(path, body);
+  const recorded = readDecision(paths, digest);
+  if (recorded?.word !== decision.word || (!manual && "outcome" in recorded && "outcome" in decision && recorded.outcome !== decision.outcome)) throw new Error("The update decision conflicts with this transition");
+}
+function requireOutcomeDecision(paths: Pick<Paths, "owned">, digest: string, outcome: ReceiptOutcome, reason: string | undefined, receipt: Record<string, unknown>, held = true): void {
+  if (!held) return;
+  if (outcome === "ROLLBACK-UNSAFE") {
+    if (readDecision(paths, digest)?.word === "open") throw new Error("The held update already opened");
+  } else decideUpdate(paths, digest, opensHost(outcome) ? { word: "open", outcome, ...(reason === undefined ? {} : { reason }), receipt } : { word: "go back", reason: reason ?? outcome });
+}
+
 export const HOLD_FILE = "host-update-hold.json";
 export const NOTIFY_TASK = "cairn.notify";
 export const holdPath = (paths: Pick<Paths, "profile">, io: Pick<DeployIo, "releasePaths"> = {}): string => join(dirname(releasePaths(io, paths).recordPath), HOLD_FILE);
@@ -2166,12 +2195,10 @@ function readOptionalJson(path: string): Record<string, unknown> | undefined {
     throw error;
   }
 }
-
 function isHeldRun(paths: Pick<Paths, "owned" | "profile">, digest: string, io: Pick<DeployIo, "releasePaths">): boolean {
   const facts = runFactsPath(paths, digest);
   return (statSync(facts, { throwIfNoEntry: false })?.isFile() === true && readJson(facts).held === true) || readOptionalJson(holdPath(paths, io))?.digest === digest;
 }
-
 function releaseHold(paths: Pick<Paths, "owned" | "profile">, digest: string, io: Pick<DeployIo, "releasePaths">, receipt: Record<string, unknown>): void {
   try {
     const pointer = holdPath(paths, io), factsPath = runFactsPath(paths, digest);
@@ -2183,34 +2210,30 @@ function releaseHold(paths: Pick<Paths, "owned" | "profile">, digest: string, io
   } catch (error) { receipt.holdClearProblem = message(error); }
 }
 const notifyHint = `run cairn install --role host --overwrite to activate ${NOTIFY_TASK}`;
-function activationInputs(paths: Paths, digest: string) {
-  const { bin, releaseDir, managedHerdr, go, checkStartedAt, tasks } = readJson(runFactsPath(paths, digest));
-  const target = isRecord(go) && isRecord(go.target) ? go.target.sha : undefined;
-  return { args: hostInstallArguments(text(bin, /./u, "activation bin"), text(managedHerdr, /./u, "activation Herdr"), []),
-    target: text(target, SHA, "activation SHA"), releaseDir: text(releaseDir, /./u, "activation release"), checkStartedAt,
-    expected: tasks ?? (isRecord(go) ? go.expectedTasks : undefined) };
-}
 async function activateAfterOpen(paths: Paths, digest: string, io: DeployIo, receipt: Record<string, unknown>): Promise<void> {
   if (receipt.notifyActivated === true || receipt.notifyActivationWarning !== undefined || !isHeldRun(paths, digest, { releasePaths: io.releasePaths })) return;
-  if (readDecision(paths, digest)?.word !== "open") throw new Error("The held update has no open decision");
   try {
-    const { args, releaseDir, target, checkStartedAt, expected } = activationInputs(paths, digest);
+    const { bin, releaseDir, managedHerdr, go, checkStartedAt, tasks } = readJson(runFactsPath(paths, digest));
+    const target = text((go as Partial<Go> | undefined)?.target?.sha, SHA, "activation SHA");
+    const args = hostInstallArguments(text(bin, /./u, "activation bin"), text(managedHerdr, /./u, "activation Herdr"), []);
     const now = io.now(), checkEnd = typeof checkStartedAt === "string" ? Date.parse(checkStartedAt) + CHECK_RUN_MS : now;
     const deadline = checkEnd > now ? Math.max(checkEnd, now + START_TASKS_MS) : now + CHECK_RUN_MS;
-    const left = (limit: number) => Math.min(limit, deadline - io.now());
     const checked = { configPath: win32.join(paths.profile, ".config", "cairn", "config.json") };
-    const health = await startAndCheck(io, { expectedTasks: [] }, checked, [], target, left(START_TASKS_MS));
-    if (health.problem !== undefined) throw new Error(health.problem);
+    const { problem: healthProblem } = await startAndCheck(io, { expectedTasks: [] }, checked, [], target, timeBefore(io, deadline, START_TASKS_MS));
+    if (healthProblem) throw new Error(healthProblem);
     const services = readOptionalJson(releasePaths({ releasePaths: io.releasePaths }, paths).recordPath)?.services;
-    const notify = isRecord(services) ? services[NOTIFY_TASK] : undefined;
-    const verify = (Array.isArray(expected) && expected.includes(NOTIFY_TASK)) || (isRecord(notify) && (Array.isArray(notify.pending) || Array.isArray(notify.recorded)));
-    await installAfterOpen(paths, digest, io, args, releaseDir, deadline);
-    if (verify) {
+    const notify = (services as Record<string, unknown> | undefined)?.[NOTIFY_TASK];
+    await installAfterOpen(paths, digest, io, args, text(releaseDir, /./u, "activation release"), deadline);
+    const expected = tasks ?? (go as Partial<Go> | undefined)?.expectedTasks;
+    if ((Array.isArray(expected) && expected.includes(NOTIFY_TASK)) || (isRecord(notify) && (Array.isArray(notify.pending) || Array.isArray(notify.recorded)))) {
       const { problem } = await startAndCheck(io, { expectedTasks: [NOTIFY_TASK] }, checked, [], target, timeBefore(io, deadline, TASKS_RUNNING_MS));
-      if (problem !== undefined) throw new Error(problem);
+      if (problem) throw new Error(problem);
     }
     receipt.notifyActivated = true;
-  } catch (error) { receipt.notifyActivationWarning = `${message(error)}. To finish, ${notifyHint}.`; }
+  } catch (error) {
+    if (error instanceof UpdateChildBusy) throw error;
+    console.warn(receipt.notifyActivationWarning = `${message(error)}. To finish, ${notifyHint}.`);
+  }
 }
 async function installAfterOpen(paths: Paths, digest: string, io: DeployIo, args: string[], cwd: string, deadline: number): Promise<void> {
   const options = { cwd, env: cairnEnv(paths) };
@@ -2224,44 +2247,6 @@ async function installAfterOpen(paths: Paths, digest: string, io: DeployIo, args
   }
   throw new Error(failure);
 }
-const decisionPath = (paths: Pick<Paths, "owned">, digest: string): string => join(runDir(paths, digest), "decision.json");
-type OpenOutcome = "DONE" | "RESUME-UNCONFIRMED" | "EXTERNAL-OUTAGE";
-type UpdateDecision = { word: "open"; outcome: OpenOutcome; reason?: string; receipt?: Record<string, unknown> }
-  | { word: "go back"; reason: string; restartOld?: true };
-
-const opensHost = (outcome: unknown): outcome is OpenOutcome => outcome === "DONE" || outcome === "RESUME-UNCONFIRMED" || outcome === "EXTERNAL-OUTAGE";
-
-function readDecision(paths: Pick<Paths, "owned">, digest: string): UpdateDecision | undefined {
-  const decision = readOptionalJson(decisionPath(paths, digest));
-  if (decision === undefined) return undefined;
-  const { word, outcome, reason, receipt, restartOld } = decision ?? {};
-  if ((word === "go back" && typeof reason === "string" && (restartOld === undefined || restartOld === true)) ||
-      (word === "open" && opensHost(outcome) && (reason === undefined || typeof reason === "string") && (receipt === undefined || isRecord(receipt)))) return decision as UpdateDecision;
-  throw new SyntaxError("The update decision is damaged");
-}
-
-function decideUpdate(paths: Pick<Paths, "owned">, digest: string, decision: UpdateDecision, manual = false): void {
-  const path = decisionPath(paths, digest), body = JSON.stringify(decision);
-  if (manual) {
-    try { if (readDecision(paths, digest)?.word !== "open") replaceFile(path, body); } catch (error) {
-      if (!(error instanceof SyntaxError)) throw error;
-      console.error(`Replacing a damaged decision: ${message(error)}`);
-      replaceFile(path, body);
-    }
-  } else writeOnce(path, body);
-  const recorded = readDecision(paths, digest);
-  if (recorded?.word !== decision.word || (!manual && "outcome" in recorded && "outcome" in decision && recorded.outcome !== decision.outcome))
-    throw new Error("The update decision conflicts with this transition");
-}
-
-function requireOutcomeDecision(paths: Pick<Paths, "owned">, digest: string, outcome: ReceiptOutcome, reason: string | undefined, receipt: Record<string, unknown>): void {
-  if (outcome === "ROLLBACK-UNSAFE") {
-    if (readDecision(paths, digest)?.word === "open") throw new Error("The held update already opened");
-    return;
-  }
-  decideUpdate(paths, digest, opensHost(outcome) ? { word: "open", outcome, ...(reason === undefined ? {} : { reason }), receipt } : { word: "go back", reason: reason ?? outcome });
-}
-
 export function interruptedUpdateAction(evidence: {
   ended: boolean; word: UpdateDecision["word"] | undefined; childAlive: boolean; usable: boolean; switched: boolean; stopped: boolean;
 }): "settle" | "wait" | "fail" | "restore" | "start-old" | "refuse" {
@@ -2337,24 +2322,23 @@ async function closeRunJournalUnlocked(
     throw new Error(`No journal found for ${digest}`);
   }
   const held = isHeldRun(paths, digest, io);
-  const manual = options.allowReplaceFailed && (end === "stayed" || end === "went-back");
+  const manual = options.allowReplaceFailed && MANUAL_JOURNAL_ENDS.includes(end as ManualJournalEnd);
   const warning = held && manual && end === "stayed" ? `. If you use notifications, ${notifyHint}.` : "";
   reason += warning;
   const saveClosed = async (journal: RunJournal): Promise<void> => {
     const open = end === "completed" || end === "stayed";
     if (held && manual) decideUpdate(paths, digest, open ? { word: "open", outcome: "DONE", reason } : { word: "go back", reason }, true);
     else if (held && readDecision(paths, digest)?.word !== (open ? "open" : "go back")) throw new Error("The held update has no matching decision");
+    if (manual && end === "stayed") rmSync(join(paths.owned, `${digest}.stores`, RESTORE_PLAN_FILE), { force: true });
     await saveRunJournal(path, journal);
     const receipt = options.receipt ?? {};
     if (held) releaseHold(paths, digest, io, receipt);
     if (manual) writeOnce(manualRecoveryPath(paths, digest), new Date().toISOString());
-    if (manual && (warning || receipt.holdClearProblem !== undefined)) {
-      const fields = { ...receipt, notifyActivationWarning: warning.slice(2) || undefined };
-      const resultFile = runResultPath(paths, digest), receiptFile = join(paths.receipts.run, `${digest}.json`);
-      const prior = readOptionalJson(receiptFile);
-      replaceFile(resultFile, JSON.stringify({ ...(readOptionalJson(resultFile) ?? prior), digest, ...fields }));
-      if (prior !== undefined) replaceFile(receiptFile, JSON.stringify({ ...prior, ...fields }));
-    }
+    if (!manual || (!warning && receipt.holdClearProblem === undefined)) return;
+    const result = runResultPath(paths, digest), file = join(paths.receipts.run, `${digest}.json`), prior = readOptionalJson(file);
+    const saved = readOptionalJson(result) ?? prior, body = JSON.stringify({ ...saved, mode: "run", reason, digest, ...receipt, outcome: saved?.outcome ?? (open ? "DONE" : "ROLLED-BACK"), notifyActivationWarning: warning.slice(2) || undefined });
+    replaceFile(result, body);
+    if (prior) replaceFile(file, body);
   };
   if (reading.kind === "unreadable") {
     const kept = join(runDir(paths, digest), `journal.damaged.${new Date().toISOString().replaceAll(":", "-")}.json`);
@@ -2495,7 +2479,7 @@ type UpdateJournalHandle = {
   setPastStop: (value: boolean) => void;
   recordProblem: (file: string, error: unknown) => void;
   flush: (throwPrepError?: boolean) => Promise<void>;
-  finish: (outcome: ReceiptOutcome, reason: string | undefined) => Promise<boolean>;
+  finish: (outcome: ReceiptOutcome, reason: string | undefined, held: boolean) => Promise<boolean>;
   stopHeartbeat: () => void;
 };
 
@@ -2564,10 +2548,10 @@ async function openUpdateJournal(paths: Paths, digest: string, started: number, 
         throw new Refused(`cannot write update journal (${prepError.file}): ${message(prepError.error)}`, { cause: prepError.error });
       }
     },
-    finish: async (outcome, reason) => {
+    finish: async (outcome, reason, held) => {
       clearInterval(heartbeat);
       await pending;
-      if (outcome === "ROLLBACK-UNSAFE") return false;
+      if (held && outcome === "ROLLBACK-UNSAFE") return false;
       const end = OUTCOME_JOURNAL_ENDS[outcome];
       const now = new Date().toISOString();
       const steps = journal.steps.map((entry) => {
@@ -2673,10 +2657,6 @@ function appendStepLine(path: string, line: string): void {
   } finally { closeSync(file); }
 }
 
-function markFailed(receipt: Record<string, unknown>, reason: string | undefined): void {
-  receipt.watchdogHerdr = "Unverified after FAILED (CAI-6258)";
-  if (receipt.rollBackSkipped === undefined && receipt.rollbackFailure === undefined) receipt.rollBackSkipped = reason ?? "Rollback did not start";
-}
 /** Appends each step to the steps log and writes the one receipt, in the folders where the go file's mode is polled. */
 function receiptWriter(paths: Paths, digest: string, mode: "dry" | "run" | undefined, receipt: Record<string, unknown>,
   journal?: () => UpdateJournalHandle | undefined, io: Pick<DeployIo, "releasePaths"> = {}) {
@@ -2688,10 +2668,15 @@ function receiptWriter(paths: Paths, digest: string, mode: "dry" | "run" | undef
     journal?.()?.step(name, fields);
   };
   const finish = async (outcome: ReceiptOutcome, reason?: string, over = false): Promise<number> => {
-    const unsafe = outcome === "ROLLBACK-UNSAFE", held = mode === "run" && isHeldRun(paths, digest, io);
-    if (held) requireOutcomeDecision(paths, digest, outcome, reason, receipt);
-    if (unsafe) receipt.manualRecovery = manualRecoveryCommand(paths, digest, true);
-    if (outcome === "FAILED") markFailed(receipt, reason);
+    const held = mode === "run" && isHeldRun(paths, digest, io);
+    requireOutcomeDecision(paths, digest, outcome, reason, receipt, held);
+    if (outcome === "ROLLBACK-UNSAFE") receipt.manualRecovery = manualRecoveryCommand(paths, digest, held, (receipt.rollbackRestart as { healthy?: boolean } | undefined)?.healthy === true);
+    if (outcome === "FAILED") {
+      receipt.watchdogHerdr = "Unverified after FAILED (CAI-6258)";
+      if (receipt.rollBackSkipped === undefined && receipt.rollbackFailure === undefined) {
+        receipt.rollBackSkipped = reason ?? "Rollback did not start";
+      }
+    }
     // Its removal takes the words off a page that stayed connected. The next sidecar ignores a file left behind.
     clearUpdateNotice(receipt, true);
     const snapshot = hostStateSnapshotFile(paths, digest);
@@ -2703,13 +2688,13 @@ function receiptWriter(paths: Paths, digest: string, mode: "dry" | "run" | undef
     const active = journal?.();
     if (active !== undefined) {
       const resultFile = runResultPath(paths, digest);
-      if (unsafe) await active.flush(false);
+      await active.flush(false);
       try { replaceFile(resultFile, makeBody()); } catch (error) { active.recordProblem(resultFile, error); }
-      if (await active.finish(outcome, reason) && held) releaseHold(paths, digest, io, receipt);
+      if (await active.finish(outcome, activationReason(reason, receipt), held) && held) releaseHold(paths, digest, io, receipt);
     }
     const body = makeBody();
     for (const folder of folders) (over ? replaceFile : writeOnce)(join(folder, `${digest}.json`), body);
-    if (active !== undefined && !over && !unsafe && (!held || !isHeldRun(paths, digest, io))) retireOrRecord(paths, digest, folders, active, makeBody);
+    if (active && !over && (!held || !isHeldRun(paths, digest, io))) retireOrRecord(paths, digest, folders, active, makeBody);
     return EXIT_CODES[outcome];
   };
   return { step, finish };
@@ -2727,8 +2712,8 @@ async function claimRun(paths: Paths, bytes: Buffer, digest: string, started: nu
       const saved = readFileSync(resultFile, "utf8");
       const parsed = JSON.parse(saved) as { outcome?: unknown; reason?: unknown };
       const outcome: ReceiptOutcome = typeof parsed.outcome === "string" && Object.hasOwn(EXIT_CODES, parsed.outcome) ? parsed.outcome as ReceiptOutcome : "FAILED";
-      if (outcome !== "ROLLBACK-UNSAFE") await closeRunJournalUnlocked(paths, digest, OUTCOME_JOURNAL_ENDS[outcome], typeof parsed.reason === "string" ? parsed.reason : outcome, { ignoreMissing: true, replaceEnded: true, receipt: parsed }, { releasePaths: io.releasePaths });
-      writeOnce(receiptFile, JSON.stringify(parsed));
+      writeOnce(receiptFile, JSON.stringify({ ...parsed, outcome }));
+      if (outcome !== "ROLLBACK-UNSAFE" && !existsSync(manualRecoveryPath(paths, digest))) await closeRunJournalUnlocked(paths, digest, OUTCOME_JOURNAL_ENDS[outcome], typeof parsed.reason === "string" ? parsed.reason : outcome, { ignoreMissing: true, replaceEnded: true, receipt: parsed }, { releasePaths: io.releasePaths });
       if (outcome !== "ROLLBACK-UNSAFE") retireGoFile(paths, digest);
       return { exit: EXIT_CODES[outcome] };
     }
@@ -2849,10 +2834,10 @@ export async function runGo(paths: Paths, steps: Steps = WINDOWS_STEPS, clock: C
       activeJournal?.stopHeartbeat();
       return recoverUpdate(paths, digest, runIo, { cause: error });
     }
-    const outage = canaryHoldOutcome(error);
-    const drift = outage === undefined ? undefined : await verifyHerdr?.().catch(message);
-    if (outage !== undefined && drift === undefined) return settle(outage, message(error));
-    const parts = [message(error), drift ?? "", !crossed && unpacked !== undefined ? removeUnpacked(unpacked) ?? "" : ""];
+    const outage = canaryHoldOutcome(error), parts = [message(error)];
+    try { if (outage !== undefined) return settle(outage, parts.concat(await verifyHerdr?.() ?? []).join("; ")); }
+    catch (drift) { parts.push(message(drift)); }
+    if (!crossed && unpacked !== undefined) parts.push(removeUnpacked(unpacked) ?? "");
     parts.push(...await driftAfterFailure(receipt, crossed && track === "cairn" ? before : undefined, readHerdr));
     const activeHold = isHeldRun(paths, digest, fileIo);
     const refused = await finishUnchangedInstallRefusal(error, recoverRefusal, parts, finish, activeHold);
@@ -2938,7 +2923,8 @@ export async function runGo(paths: Paths, steps: Steps = WINDOWS_STEPS, clock: C
 
 
 const manualRecoveryPath = (paths: Pick<Paths, "owned">, digest: string): string => join(runDir(paths, digest), "manual-recovery");
-const manualRecoveryCommand = (paths: Paths, digest: string, held: boolean) => `& "${process.execPath}" "${paths.runner}" ${held ? `close-journal ${digest} went-back` : `end ${digest}`}`;
+const manualRecoveryCommand = (paths: Paths, digest: string, held: boolean, stayed = false) => `& "${process.execPath}" "${paths.runner}" ${held ? `close-journal ${digest} ${stayed ? "stayed" : "went-back"}` : `end ${digest}`}`;
+const activationReason = <Reason extends string | undefined>(reason: Reason, receipt: Record<string, unknown>) => typeof receipt.notifyActivationWarning === "string" ? [reason, receipt.notifyActivationWarning].filter(Boolean).join(" ") : reason;
 const switchIntentPath = (paths: Paths, digest: string): string => join(runDir(paths, digest), "switch-intent.json");
 const rollbackClockPath = (paths: Paths, digest: string): string => join(runDir(paths, digest), "rollback-time.json");
 const pendingRestore = (paths: Paths): string | undefined =>
@@ -3123,22 +3109,15 @@ function savedRestore(paths: Paths, digest: string, target: string, facts: Recor
   return { bin, releaseDir, backup };
 }
 
-async function interruptedRestoreInputs(paths: Paths, digest: string, journal: RunJournal, stopList: Record<string, unknown>, tasks: string[],
-  io: DeployIo, receipt: Record<string, unknown>) {
-  const facts = readJson(runFactsPath(paths, digest));
-  if (facts.digest !== digest) throw new Error("The update facts do not match the journal");
-  const go = parseGo(Buffer.from(JSON.stringify(facts.go)), Date.parse(journal.startedAt));
-  if (go.rollback.sha !== stopList.rollback || go.target.sha !== stopList.target) throw new Error("The update releases do not match the stop list");
-  Object.assign(receipt, { track: go.track, target: go.target, rollback: { sha: go.rollback.sha, stage: go.rollback.stage } });
+async function interruptedRestoreInputs(paths: Paths, digest: string, go: Go, facts: Record<string, unknown>, io: DeployIo) {
   const { bin, releaseDir, backup } = savedRestore(paths, digest, go.target.sha, facts, { releasePaths: io.releasePaths });
-  go.expectedTasks = tasks;
   const plan = join(backup, RESTORE_PLAN_FILE);
   if (existsSync(plan)) {
     const current = await readTwice({}, () => io.powershell(RESUME_FACTS_SCRIPT, { CAIRN_RUNNER_TASK: TASK_NAME }, FACTS_READ_MS));
-    const byHand = repairedByHand(plan, releasePaths(io, paths).recordPath, current.tasks as Record<string, string>, tasks);
+    const byHand = repairedByHand(plan, releasePaths(io, paths).recordPath, current.tasks as Record<string, string>, go.expectedTasks);
     if (byHand !== undefined) throw new RollbackUnsafe(byHand);
   }
-  return { go, bin, releaseDir, backup, facts };
+  return { bin, releaseDir, backup };
 }
 
 function interruptedResult(word: UpdateDecision | undefined, saved: Record<string, unknown> | undefined): {
@@ -3152,8 +3131,8 @@ function interruptedResult(word: UpdateDecision | undefined, saved: Record<strin
 }
 
 export async function recoverUpdate(paths: Paths, digest: string, io: DeployIo = WINDOWS_IO, failure?: { cause: unknown }): Promise<number> {
-  const receiptFile = join(paths.receipts.run, `${digest}.json`);
-  const prior = statSync(receiptFile, { throwIfNoEntry: false })?.isFile() ? readJson(receiptFile) : undefined;
+  const file = join(paths.receipts.run, `${digest}.json`);
+  const prior = statSync(file, { throwIfNoEntry: false })?.isFile() ? readJson(file) : undefined;
   if (prior?.outcome === "ROLLBACK-UNSAFE") return 0;
   const reading = await readRunJournal(runJournalPath(paths, digest));
   const journal = reading.kind === "run" ? reading.run : undefined;
@@ -3165,14 +3144,14 @@ export async function recoverUpdate(paths: Paths, digest: string, io: DeployIo =
   const step = (name: string) => { writer.step(name); resumed?.step(name); };
   const finish = async (outcome: ReceiptOutcome, reason: string) => {
     await resumed?.stop();
-    if (held) requireOutcomeDecision(paths, digest, outcome, reason, receipt);
+    requireOutcomeDecision(paths, digest, outcome, reason, receipt, held);
     if (opensHost(outcome)) await activateAfterOpen(paths, digest, io, receipt);
     try { replaceFile(runResultPath(paths, digest), JSON.stringify({ ...receipt, outcome, reason })); } catch (error) {
       if (outcome !== "ROLLBACK-UNSAFE") throw error;
       receipt.resultWriteProblem = message(error);
     }
-    if (outcome !== "ROLLBACK-UNSAFE") {
-      await closeRunJournalUnlocked(paths, digest, OUTCOME_JOURNAL_ENDS[outcome], reason, { replaceEnded: true, receipt }, fileIo);
+    if (!held || outcome !== "ROLLBACK-UNSAFE") {
+      await closeRunJournalUnlocked(paths, digest, OUTCOME_JOURNAL_ENDS[outcome], activationReason(reason, receipt), { replaceEnded: true, receipt }, fileIo);
       retireGoFile(paths, digest);
     }
     return writer.finish(outcome, reason, true);
@@ -3186,6 +3165,9 @@ export async function recoverUpdate(paths: Paths, digest: string, io: DeployIo =
   }
   if (journal === undefined) throw new Error("The update journal cannot be verified");
   const recover = async (): Promise<{ outcome: ReceiptOutcome; reason: string } | undefined> => {
+    const facts = readOptionalJson(runFactsPath(paths, digest));
+    const go = facts?.digest === digest && parseGo(Buffer.from(JSON.stringify(facts.go)), Date.parse(journal.startedAt));
+    if (go) Object.assign(receipt, { track: go.track, target: go.target, rollback: { sha: go.rollback.sha, stage: go.rollback.stage } });
     const stopped = journalHasStopped(journal, paths, digest);
     const intent = switchIntentPath(paths, digest);
     const switched = existsSync(intent) || journal.steps.some((entry) => entry.name === "install" && entry.state !== "waiting");
@@ -3206,7 +3188,8 @@ export async function recoverUpdate(paths: Paths, digest: string, io: DeployIo =
       if (started.problem !== undefined) throw new Error(started.problem);
       return { outcome: "REFUSED", reason: "The interrupted update restarted the old version" };
     }
-    const { go, bin, releaseDir, backup, facts } = await interruptedRestoreInputs(paths, digest, journal, stopList, tasks, io, receipt);
+    if (!go || !facts || go.rollback.sha !== stopList.rollback || go.target.sha !== stopList.target) throw new Error("The update releases do not match the stop list");
+    const { bin, releaseDir, backup } = await interruptedRestoreInputs(paths, digest, Object.assign(go, { expectedTasks: tasks }), facts, io);
     const phase = programRunProgress(journal).step?.replaceAll("-", " ") ?? "installation";
     const reason = word?.reason ?? (failure === undefined ? `the update broke off during ${phase}` : message(failure.cause));
     receipt.reason = reason;
