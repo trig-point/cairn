@@ -430,6 +430,7 @@ export class FeedLeaseRouterController {
       "tracked-work.lifted-stops.get": { kind: "unsupported" },
       "director.gateway.request": { kind: "unsupported" },
       "lane-model-settings.request": { kind: "unsupported" },
+      "review-model-settings.request": { kind: "unsupported" },
       "gateway.pause.request": { kind: "unsupported" },
       "gateway.move.agents.request": { kind: "unsupported" },
       "director.role.request": { kind: "unsupported" },

@@ -2223,6 +2223,24 @@ export type LaneModelSettingsResultMessage = {
   answer: string;
 };
 
+export type ReviewModelSettingsRequestMessage = {
+  type: "review-model-settings.request";
+  requestId: string;
+  operation: ({
+    op: "read";
+  } | {
+    op: "write";
+    paneId: string;
+    change: string;
+  });
+};
+
+export type ReviewModelSettingsResultMessage = {
+  type: "review-model-settings.result";
+  requestId: string;
+  answer: string;
+};
+
 export type DirectorGatewayRequestMessage = {
   type: "director.gateway.request";
   requestId: string;
@@ -4837,6 +4855,7 @@ export type ClientMessage =
   | TrackedWorkLiftedStopsGetMessage
   | DirectorStartupAsksRequestMessage
   | LaneModelSettingsRequestMessage
+  | ReviewModelSettingsRequestMessage
   | DirectorGatewayRequestMessage
   | GatewayPauseRequestMessage
   | GatewayMoveAgentsRequestMessage
@@ -4933,6 +4952,7 @@ export type ServerMessage =
   | TrackedWorkLiftedStopsResultMessage
   | DirectorStartupAsksResultMessage
   | LaneModelSettingsResultMessage
+  | ReviewModelSettingsResultMessage
   | DirectorGatewayResultMessage
   | GatewayPauseResultMessage
   | GatewayMoveAgentsResultMessage

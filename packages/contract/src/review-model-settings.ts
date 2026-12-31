@@ -202,10 +202,10 @@ const fresh = saved.extend({
   document: reviewModelSettingsSchema, previous, status: z.literal("fresh"), revision: savedRevision, readAt: z.iso.datetime(),
   notOffered: z.array(row.omit({ on: true })),
 });
-const unset = z.strictObject({ status: z.literal("not-set"), revision, readAt: z.iso.datetime(), previous });
+const unset = z.strictObject({ status: z.literal("not-set"), revision, readAt: z.iso.datetime(), previous, savedBy: saved.shape.savedBy.optional(), savedAt: saved.shape.savedAt.optional() });
 export const reviewModelSettingsRefusalSchema = z.strictObject({
   status: z.literal("refused"), code: z.enum(["validation", "floor", "revision-conflict", "denied", "unconfirmed"]), error: z.string(),
-  list: lists.optional(), field: floorField.optional(), required: z.number().int().nonnegative().optional(),
+  list: lists.optional(), field: z.union([floorField, z.enum(["model", "effort", "on", "provider"])]).optional(), required: z.number().int().nonnegative().optional(),
   actual: z.number().int().nonnegative().optional(),
   issues: z.array(z.strictObject({ path: z.array(z.union([z.string(), z.number()])), message: z.string() })).optional(),
 });
@@ -214,7 +214,10 @@ export const reviewModelSettingsAnswerSchema = z.discriminatedUnion("status", [
   z.strictObject({ status: z.literal("saved-copy"), copy: z.union([fresh.omit({ notOffered: true }), unset]) }),
   z.strictObject({ status: z.literal("unreadable"), error: z.string(), revision: revision.optional() }),
 ]);
-export const reviewModelSettingsWriteSchema = z.strictObject({ revision, document: reviewModelSettingsSchema.nullable() });
+export const reviewModelSettingsWriteSchema = z.union([
+  z.strictObject({ revision, document: reviewModelSettingsSchema.nullable() }),
+  z.strictObject({ revision, undo: z.literal(true) }),
+]);
 export type ReviewModelSettings = z.infer<typeof reviewModelSettingsSchema>;
 export type ReviewModelSettingsAnswer = z.infer<typeof reviewModelSettingsAnswerSchema>;
 export type ReviewModelSettingsWrite = z.infer<typeof reviewModelSettingsWriteSchema>;

@@ -7,6 +7,7 @@ import type { Server, ServerResponse } from "node:http";
 import { connect, type AddressInfo, type Socket } from "node:net";
 import { after, test } from "node:test";
 
+import { readReviewGatewayModels } from "../src/yo-adapter/model-list.ts";
 import { REVIEW_MODEL_IDS } from "../src/yo-adapter/request-body-policy.ts";
 import { HANG_CEILING_MS, SteppedClock } from "./fixtures/yo-adapter/test-support.mts";
 import { createRequestPolicyServer, REQUEST_LIMITS, type ReviewUpstream } from "../src/yo-adapter/request-policy.ts";
@@ -140,6 +141,15 @@ void test("a valid models request and a valid completion each reach yo once, the
   assert.equal(statusOf(completion), 200);
   assert.deepEqual(upstream.calls, { models: 1, complete: 1 });
   assert.deepEqual(upstream.payloads, [GOOD_BODY]);
+});
+
+void test("review settings read the authenticated filtered model catalogue", { timeout: HANG_CEILING_MS }, async () => {
+  const { port, upstream } = await start();
+  upstream.listing = { data: [...REVIEW_MODEL_IDS, "glm-5.3", "upstream-only"].map(id => ({ id })) };
+  assert.deepEqual(await readReviewGatewayModels(port, TOKEN), [...REVIEW_MODEL_IDS, "glm-5.3"]);
+  upstream.listing = { data: [{ id: "glm-5.3" }] };
+  assert.equal(await readReviewGatewayModels(port, TOKEN), undefined);
+  assert.equal(upstream.calls.models, 2);
 });
 
 void test("a listing missing MiniMax keeps the gateway ready for other seats and the judge", { timeout: HANG_CEILING_MS }, async () => {
