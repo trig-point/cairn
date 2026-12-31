@@ -283,8 +283,8 @@ const reviewSettingsReply = (answer: ReviewModelSettingsAnswer | string) => ({
 
 void test("review model settings CLI and MCP use saved readings only when the host does not answer", async context => {
 	const readAt = "2026-12-31T16:00:00.000Z";
-	const fresh = {status: "fresh", document: defaultReviewModelSettings(), revision: "a".repeat(64), readAt,
-		savedAt: readAt, savedBy: "Director", previous: null, notOffered: []} as const;
+	const fresh = {status: "fresh" as const, document: defaultReviewModelSettings(), revision: "a".repeat(64), readAt,
+		savedAt: readAt, savedBy: "Director", previous: null, notOffered: []} satisfies ReviewModelSettingsAnswer;
 	const reset = {status: "not-set", revision: "b".repeat(64), readAt: "2026-12-31T16:01:00.000Z", previous: null} as const;
 	let answer: ReviewModelSettingsAnswer = fresh;
 	let behavior: "answer" | "close" | "refuse" | "malformed" = "answer";

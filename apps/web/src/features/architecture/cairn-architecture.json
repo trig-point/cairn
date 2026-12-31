@@ -586,9 +586,9 @@
     {
       "id": "cairn-config",
       "kind": "store",
-      "name": "Cairn config and model settings copies",
+      "name": "Cairn config",
       "technology": "JSON and SQLite files per machine",
-      "description": "Ports, paths, machine credentials, features and saved model settings.",
+      "description": "Config and saved model settings on each machine.",
       "details": "Cairn config is one JSON file per machine, at cairn/config.json under the user's config directory, written with owner-only permissions. It sets ports, origins, hostnames, the corpus folder, Linear connections, notification and model relay settings, and fleet details. Linear keys and webhook secrets stay in files that the config points to. Each machine keeps copies of lane and review model settings in its state folder, with a lock for writes. The shared reader uses them when the host does not answer.",
       "parent": "cairn",
       "pointers": [
