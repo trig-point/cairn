@@ -127,11 +127,6 @@ function entries(list: unknown, source: RequiredCheckSource, appOf: (check: Fiel
   return found.every((check): check is Found => typeof check.name === "string" && (check.app === null || typeof check.app === "number")) ? found : null;
 }
 
-const ruleTypes = new Set(`CREATION UPDATE DELETION REQUIRED_LINEAR_HISTORY MERGE_QUEUE REQUIRED_REVIEW_THREAD_RESOLUTION REQUIRED_DEPLOYMENTS REQUIRED_SIGNATURES
-  PULL_REQUEST REQUIRED_STATUS_CHECKS REQUIRED_WORKFLOW_STATUS_CHECKS NON_FAST_FORWARD AUTHORIZATION TAG MERGE_QUEUE_LOCKED_REF LOCK_BRANCH
-  MAX_REF_UPDATES COMMIT_MESSAGE_PATTERN COMMIT_AUTHOR_EMAIL_PATTERN COMMITTER_EMAIL_PATTERN BRANCH_NAME_PATTERN TAG_NAME_PATTERN WORKFLOWS WORKFLOW_UPDATES
-  CODE_SCANNING CODE_QUALITY CODE_COVERAGE COPILOT_CODE_REVIEW LICENSE_COMPLIANCE_SCANNING FILE_PATH_RESTRICTION MAX_FILE_PATH_LENGTH FILE_EXTENSION_RESTRICTION
-  MAX_FILE_SIZE SECRET_SCANNING`.split(/\s+/u));
 function fromRules(ref: Fields): Part {
   const rules = object(ref.rules);
   const nodes = rules?.nodes;
@@ -140,7 +135,7 @@ function fromRules(ref: Fields): Part {
   for (const entry of nodes) {
     const rule = object(entry);
     const enforcement = object(rule?.repositoryRuleset)?.enforcement;
-    if (rule === undefined || !ruleTypes.has(String(rule.type)) || !["ACTIVE", "DISABLED", "EVALUATE"].includes(String(enforcement))) return { failure: "malformed-response:rules" };
+    if (typeof rule?.type !== "string" || rule.type.length === 0 || (enforcement !== "ACTIVE" && enforcement !== "DISABLED" && enforcement !== "EVALUATE")) return { failure: "malformed-response:rules" };
     // A required workflow also holds back a merge and names no check, so such a branch is never "nothing required".
     if (rule.type !== "REQUIRED_STATUS_CHECKS" && rule.type !== "WORKFLOWS") continue;
     if (enforcement !== "ACTIVE") continue;

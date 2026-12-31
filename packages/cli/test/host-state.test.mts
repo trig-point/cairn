@@ -11,11 +11,11 @@ import { hostname, tmpdir } from "node:os";
 import { basename, dirname, join, normalize } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, test, type TestContext } from "node:test";
-import { CONNECTOR_UPLINK_PATH, LOCAL_SIGN_IN_CODE_PATH, LOCAL_SIGN_IN_PATH, LOCAL_SIGN_IN_SUBPROTOCOL_PREFIX, PERSON_CHECK_LATCH_FILE_NAME, PERSON_CHECK_WAIT_MS, PERSON_CHECK_WEB_LATCH_PREFIX, PROTOCOL_VERSION_MAX, SIDECAR_AUTH_SUBPROTOCOL, type AskOperation } from "@cairn/contract";
+import { CONNECTOR_UPLINK_PATH, DIRECTOR_RESET_NOTICE_SENDER, fleetParentRefFromWire, fleetParentRefKey, LOCAL_SIGN_IN_CODE_PATH, LOCAL_SIGN_IN_PATH, LOCAL_SIGN_IN_SUBPROTOCOL_PREFIX, MESSAGE_KEPT_MS, PERSON_CHECK_LATCH_FILE_NAME, PERSON_CHECK_WAIT_MS, PERSON_CHECK_WEB_LATCH_PREFIX, PROTOCOL_VERSION_MAX, SIDECAR_AUTH_SUBPROTOCOL, type AskOperation } from "@cairn/contract";
 import { CONNECTOR_PROTOCOL_VERSION, LANE_UPLINK_PATH, machineSubprotocols, type RawAgentSnapshot } from "@cairn/contract/fleet";
 import { configSchema } from "@cairn/contract/config";
 import { serializeConfig } from "@cairn/contract/config-writer";
-import { HOST_STATE, HOST_STATE_LEFT_ALONE, hostStatePath, MERGE_READINESS_ANSWERS_TABLE, unlistedHostState } from "@cairn/contract/host-state-list";
+import { DIRECTOR_INBOX_STAGING_PREFIX, HOST_STATE, HOST_STATE_LEFT_ALONE, hostStatePath, MERGE_READINESS_ANSWERS_TABLE, unlistedHostState } from "@cairn/contract/host-state-list";
 import { takeReservationLock } from "@cairn/critic-harness";
 import { buildHostInstallConfig, buildInstallConfig, resolveInstallLockPath } from "@cairn/contract/install-config";
 import { HOST_STATE_RESTORE_READY, HOST_STATE_RESTORE_WAIT_EXIT_CODE } from "@cairn/contract/config-values";
@@ -23,10 +23,10 @@ import { recordOpenMove, resolveHostRecordPaths } from "@cairn/contract/host-rec
 import { readRunningInstall, tryTakeRunLock } from "@cairn/host-service";
 import { machineSecretHash } from "@cairn/contract/fleet-revocation";
 import { putTaskXml, readTaskXml, runScript, withSharedPowerShell } from "@cairn/host-service";
-import { composeSidecar, nodeRevocationStateFilesystem, openAsks, openPersonCheckStore, openInbox, openOperatorRulings, reconcileAskImages, runClientHello, TrackedWorkStore, trackedWorkStorePath, upgradeLaneAttempts } from "@cairn/sidecar";
+import { composeSidecar, hostInboxStorage, nodeRevocationStateFilesystem, openAsks, openInbox, openOperatorRulings, openPersonCheckStore, reconcileAskImages, runClientHello, TrackedWorkStore, trackedWorkStorePath, upgradeLaneAttempts } from "@cairn/sidecar";
 import { WebSocket } from "ws";
 import { registeredAgents, runHostStateCommand } from "../src/host-state-command.ts";
-import { HERDR_WENT_BACK, hostStateFiles, restoreHostState, saveHostState, type HostStatePaths, type HostSystem } from "../src/host-state.ts";
+import { HERDR_WENT_BACK, hostStateFiles, RESTORE_INTERRUPTED_CHANGED_EXIT_CODE, restoreHostState, saveHostState, type HostStatePaths, type HostSystem } from "../src/host-state.ts";
 import { BACKUP_TEST_HANG_CEILING_MILLISECONDS } from "./support/backup-hang-ceiling.mts";
 
 const query = (path: string, sql: string) => {
@@ -145,6 +145,256 @@ function host(context: TestContext) {
 // Each case has its own folder, so they overlap; one PowerShell session serves them all.
 void test("host state", { concurrency: 5 }, (suite) => withSharedPowerShell(async () => {
 const cases: Promise<void>[] = [];
+cases.push(suite.test("an inbox backup restores without bringing expired mail or closed notices back", async context => {
+  const { live, lines, folder, host: saved } = host(context);
+  const path = live("director-inbox");
+  const ref = { kind: "cairn", node: "host-a", value: randomUUID() } as const;
+  const writer = { ...ref, value: randomUUID() };
+  const old = () => new Date(Date.now() - MESSAGE_KEPT_MS - 24 * 60 * 60_000);
+  const owner = { ref };
+  const notice = { subjectLaneRef: writer, noticeKind: "turn", completionIdentity: { generation: 1, sequence: 1 }, text: "Turn ended" };
+  let database = openInbox(path);
+  const inbox = hostInboxStorage(() => database, error => assert.fail(String(error)), old);
+  const sent = inbox.send(owner, { id: randomUUID(), senderRef: writer, written: "--parent", text: "Already read", question: false },
+    { box: "lanes", priority: "normal", senderName: "writer", senderMachine: ref.node });
+  assert.equal(sent.kind, "committed");
+  const waiting = inbox.upsertNotice(owner, notice);
+  assert.equal(waiting.kind, "stored");
+  const handled = inbox.upsertNotice(owner, { ...notice, noticeKind: "other-turn" });
+  assert.equal(handled.kind, "stored");
+  inbox.ack(owner, [{ store: "orchestrator", id: sent.receipt.entryId }, { store: "orchestrator", id: handled.id }]);
+  database.close();
+  assert.equal(await saveHostState(saved, folder), 0);
+  database = openInbox(path);
+  inbox.ack(owner, [{ store: "orchestrator", id: waiting.id }]);
+  const current = hostInboxStorage(() => database, error => assert.fail(String(error)));
+  assert.equal(current.purge().kind, "purged");
+  database.close();
+  assert.equal(await restoreHostState(saved, folder), 0, lines.join("\n"));
+  assert.deepEqual(query(path, "SELECT id FROM inbox_entries"), []);
+  assert.deepEqual(query(path, "SELECT id FROM inbox_receipts"), []);
+  database = openInbox(path);
+  try { assert.equal(current.upsertNotice(owner, notice).kind, "replayed"); }
+  finally { database.close(); }
+}));
+
+cases.push(suite.test("a restore resumes after it installed an inbox prepared by retention", async context => {
+  const { root, live, lines, folder, variables, host: saved } = host(context);
+  const path = live("director-inbox");
+  const ref = { kind: "cairn", node: "host-a", value: randomUUID() } as const;
+  const writer = { ...ref, value: randomUUID() };
+  const old = () => new Date(Date.now() - MESSAGE_KEPT_MS - 24 * 60 * 60_000);
+  const owner = { ref };
+  const finishNotice = (sequence: number) => {
+    const database = openInbox(path);
+    try {
+      const inbox = hostInboxStorage(() => database, error => assert.fail(String(error)), old);
+      const notice = inbox.upsertNotice(owner, { subjectLaneRef: writer, noticeKind: "turn", completionIdentity: { generation: 1, sequence }, text: "Expired" });
+      assert.equal(notice.kind, "stored");
+      inbox.ack(owner, [{ store: "orchestrator", id: notice.id }]);
+    } finally { database.close(); }
+  };
+  finishNotice(1);
+  assert.equal(await saveHostState(saved, folder), 0);
+  finishNotice(2);
+  const before = createHash("sha256").update(readFileSync(path)).digest("hex");
+  const backupHash = createHash("sha256").update(readFileSync(join(folder, "director-inbox"))).digest("hex");
+  variables.set("HERDR_SOCKET_PATH", "new");
+  const system = { ...saved.system, variable: (...args: Parameters<HostSystem["variable"]>) => {
+    if (args[1].action !== "read") throw new Error("Restore stopped at settings");
+    return saved.system.variable(...args);
+  } };
+  assert.equal(await restoreHostState({ ...saved, system }, folder), 1);
+  assert.ok(lines.some(line => line.includes("Restore stopped at settings")));
+  const prepared = readFileSync(path);
+  const installed = createHash("sha256").update(prepared).digest("hex");
+  assert.notEqual(installed, before);
+  assert.notEqual(installed, backupHash);
+  run(path, "INSERT INTO host_notices VALUES ('arrived during interruption')");
+  assert.equal(await restoreHostState(saved, folder), RESTORE_INTERRUPTED_CHANGED_EXIT_CODE);
+  assert.ok(lines.some(line => line.includes("Changed since this restore stopped") && line.includes(path)));
+  writeFileSync(path, prepared);
+  assert.equal(await restoreHostState(saved, folder), 0, lines.join("\n"));
+  assert.deepEqual(query(path, "SELECT id FROM inbox_entries"), []);
+  assert.deepEqual(query(path, "SELECT sequence FROM inbox_notices"), [{ sequence: 2 }]);
+  assert.equal(variables.get("HERDR_SOCKET_PATH"), "old");
+  assert.deepEqual(leftovers(root), []);
+}));
+
+cases.push(suite.test("guarded restore carries the completion of a notice posted and purged after the save", async context => {
+  const { live, lines, folder, host: saved } = host(context);
+  const path = live("director-inbox");
+  rmSync(path);
+  const versionZero = new DatabaseSync(path);
+  try { versionZero.exec(readFileSync(new URL("../../sidecar/test/stores/director-inbox-v0.sql", import.meta.url), "utf8")); }
+  finally { versionZero.close(); }
+  assert.equal(await saveHostState(saved, folder), 0);
+  const ref = { kind: "cairn", node: "host-a", value: randomUUID() } as const;
+  const owner = { ref };
+  const sessionOwner = { ref: { kind: "session", node: ref.node, value: randomUUID() } } as const;
+  const notice = { subjectLaneRef: { ...ref, value: randomUUID() }, noticeKind: "turn", completionIdentity: { generation: 1, sequence: 1 }, text: "New turn" };
+  let at = new Date(Date.now() - MESSAGE_KEPT_MS - 24 * 60 * 60_000);
+  let database = openInbox(path);
+  const inbox = hostInboxStorage(() => database, error => assert.fail(String(error)), () => at);
+  try {
+    const posted = inbox.upsertNotice(sessionOwner, notice);
+    assert.equal(posted.kind, "stored");
+    assert.equal(inbox.bindAlias({ ...owner, provenAlias: sessionOwner.ref }).kind, "bound");
+    inbox.ack(owner, [{ store: "orchestrator", id: posted.id }]);
+    at = new Date();
+    assert.equal(inbox.purge().kind, "purged");
+    assert.deepEqual(database.prepare("SELECT id FROM inbox_entries").all(), []);
+  } finally { database.close(); }
+  assert.equal(await restoreHostState(saved, folder), 0, lines.join("\n"));
+  database = openInbox(path);
+  try {
+    assert.equal(inbox.upsertNotice(owner, notice).kind, "replayed");
+    assert.equal(inbox.upsertNotice(sessionOwner, notice).kind, "replayed");
+    assert.equal(inbox.upsertNotice(owner, { ...notice, completionIdentity: { generation: 1, sequence: 2 } }).kind, "stored");
+  } finally { database.close(); }
+}));
+
+cases.push(suite.test("guarded restore keeps new and replacement notices that are still pending", async context => {
+  const { live, lines, folder, host: saved } = host(context);
+  const path = live("director-inbox");
+  const ref = { kind: "cairn", node: "host-a", value: randomUUID() } as const;
+  const sessionRef = { kind: "session", node: ref.node, value: randomUUID() } as const;
+  const owner = { ref }, sessionOwner = { ref: sessionRef };
+  const turn = { subjectLaneRef: { ...ref, value: randomUUID() }, noticeKind: "turn", completionIdentity: { generation: 1, sequence: 1 }, text: "First turn" };
+  let at = new Date("2026-12-30T10:00:00.000Z");
+  let database = openInbox(path);
+  const inbox = hostInboxStorage(() => database, error => assert.fail(String(error)), () => at);
+  const first = inbox.upsertNotice(owner, turn);
+  assert.equal(first.kind, "stored");
+  database.close();
+  assert.equal(await saveHostState(saved, folder), 0);
+  database = openInbox(path);
+  at = new Date("2026-12-30T10:01:00.000Z");
+  const replacement = { ...turn, text: "Replacement turn", completionIdentity: { generation: 1, sequence: 2 } };
+  const afterSave = { ...turn, noticeKind: "follow-up", text: "Arrived after the save" };
+  const updated = inbox.upsertNotice(owner, replacement);
+  const fresh = inbox.upsertNotice(sessionOwner, afterSave);
+  assert.equal(updated.kind, "stored");
+  assert.equal(fresh.kind, "stored");
+  assert.equal(inbox.bindAlias({ ...owner, provenAlias: sessionRef }).kind, "bound");
+  assert.equal(inbox.read(owner, "lanes").kind, "page");
+  assert.equal(inbox.setWakeProblem(owner, [{ store: "orchestrator", id: fresh.id }], "Wake pending").kind, "saved");
+  const pending = inbox.openEntries(owner, "lanes");
+  assert.equal(pending.kind, "open");
+  database.close();
+  assert.equal(await restoreHostState(saved, folder), 0, lines.join("\n"));
+  database = openInbox(path);
+  try {
+    const open = inbox.openEntries(owner, "lanes");
+    assert.equal(open.kind, "open");
+    const fields = (entries: typeof open.entries) => entries.map(item => ({
+      ...item.entry,
+      ...item.store === "orchestrator" ? { seq: undefined } : {},
+    }));
+    assert.deepEqual(open.entries.map(item => item.entry.id), [updated.id, fresh.id]);
+    assert.deepEqual(fields(open.entries), fields(pending.entries));
+    assert.equal(inbox.upsertNotice(owner, replacement).kind, "replayed");
+    assert.equal(inbox.upsertNotice(owner, afterSave).kind, "replayed");
+  } finally { database.close(); }
+}));
+
+cases.push(suite.test("replace-changed restores a page-damaged inbox and keeps its bytes beside the replacement", async context => {
+  const { live, lines, folder, host: saved } = host(context);
+  const path = live("director-inbox");
+  assert.equal(await saveHostState(saved, folder), 0);
+  const [table] = query(path, "SELECT rootpage FROM sqlite_schema WHERE name = 'inbox_notices'");
+  const [pragma] = query(path, "PRAGMA page_size");
+  const page = Number(pragma?.page_size), offset = (Number(table?.rootpage) - 1) * page;
+  assert.ok(page > 0 && offset > 0);
+  const damaged = readFileSync(path).fill(255, offset, offset + page);
+  assert.ok(damaged.length >= offset + page);
+  writeFileSync(path, damaged);
+  run(path, "PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE; COMMIT;");
+  assert.throws(() => query(path, "SELECT * FROM inbox_notices"), /malformed/u);
+  assert.equal(await restoreHostState(saved, folder, true), 0, lines.join("\n"));
+  assert.ok(lines.some(line => line.includes("Could not carry over live inbox notices and completion marks")));
+  assert.deepEqual(readFileSync(`${path}.changed-1`), damaged);
+  assert.deepEqual(query(path, "PRAGMA quick_check"), [{ quick_check: "ok" }]);
+}));
+
+cases.push(suite.test("guarded restore keeps the bytes of an inbox with an invalid pending notice", async context => {
+  const { live, lines, folder, host: saved } = host(context);
+  const path = live("director-inbox");
+  assert.equal(await saveHostState(saved, folder), 0);
+  const ref = { kind: "cairn", node: "host-a", value: randomUUID() } as const;
+  const db = openInbox(path);
+  try {
+    const inbox = hostInboxStorage(() => db, error => assert.fail(String(error)));
+    assert.equal(inbox.upsertNotice({ ref }, { subjectLaneRef: { ...ref, value: randomUUID() }, noticeKind: "turn",
+      completionIdentity: { generation: 1, sequence: 1 }, text: "A turn finished" }).kind, "stored");
+    db.exec("UPDATE inbox_entries SET posted_at = 'invalid timestamp'");
+  } finally { db.close(); }
+  const damaged = readFileSync(path);
+  assert.deepEqual(query(path, "PRAGMA quick_check"), [{ quick_check: "ok" }]);
+  assert.equal(await restoreHostState(saved, folder), 0, lines.join("\n"));
+  assert.ok(lines.some(line => line.includes("Could not carry over live inbox notices and completion marks")));
+  assert.deepEqual(readFileSync(`${path}.changed-1`), damaged);
+  assert.deepEqual(query(path, "SELECT * FROM inbox_entries"), []);
+}));
+
+cases.push(suite.test("guarded restore keeps unread reset notices and their confirmation links", async context => {
+  const { live, lines, folder, host: saved } = host(context);
+  const path = live("director-inbox");
+  const director = { kind: "cairn", node: "host-a", value: randomUUID() } as const;
+  const owner = fleetParentRefKey(fleetParentRefFromWire(director));
+  const postReset = (key: string, text: string) => {
+    const id = randomUUID(), database = openInbox(path);
+    try {
+      database.prepare("INSERT INTO entries (id, director, ask_key, record) VALUES (?, ?, ?, ?)").run(id, owner, randomUUID(),
+        JSON.stringify({ id, director, sender: { ...director, value: DIRECTOR_RESET_NOTICE_SENDER }, postedAt: new Date().toISOString(),
+          body: { kind: "message", text, from: { name: "Cairn", machine: director.node } }, acknowledgedAt: null, askId: null }));
+      database.prepare("INSERT INTO host_notices VALUES (?)").run(key);
+      database.prepare("INSERT INTO reset_notice_entries VALUES (?, ?, 0)").run(key, id);
+    } finally { database.close(); }
+    return id;
+  };
+  const first = postReset("first-reset", "Reset reported");
+  assert.equal(await saveHostState(saved, folder), 0);
+  run(path, "UPDATE entries SET record = json_set(record, '$.body.text', 'Reset confirmed'); UPDATE reset_notice_entries SET confirmed = 1");
+  const second = postReset("second-reset", "Reset reported after save");
+  assert.equal(await restoreHostState(saved, folder), 0, lines.join("\n"));
+  assert.deepEqual(query(path, `SELECT id, json_extract(record, '$.body.text') AS text FROM entries WHERE unread = 1 ORDER BY sequence`),
+    [{ id: first, text: "Reset confirmed" }, { id: second, text: "Reset reported after save" }]);
+  assert.deepEqual(query(path, "SELECT key, entry_id, confirmed FROM reset_notice_entries ORDER BY key"),
+    [{ key: "first-reset", entry_id: first, confirmed: 1 }, { key: "second-reset", entry_id: second, confirmed: 0 }]);
+  assert.deepEqual(query(path, "SELECT key FROM host_notices ORDER BY key"), [{ key: "first-reset" }, { key: "second-reset" }]);
+}));
+
+cases.push(suite.test("restore prefers the newer inbox moved aside during an earlier attempt", async context => {
+  const { live, lines, folder, variables, host: saved } = host(context);
+  const path = live("director-inbox");
+  const ref = { kind: "cairn", node: "host-a", value: randomUUID() } as const;
+  const owner = { ref };
+  const turn = { subjectLaneRef: { ...ref, value: randomUUID() }, noticeKind: "turn", completionIdentity: { generation: 1, sequence: 1 }, text: "Turn ended" };
+  const post = (inboxPath: string, sequence: number): void => {
+    const db = openInbox(inboxPath);
+    try {
+      const inbox = hostInboxStorage(() => db, error => assert.fail(String(error)));
+      assert.equal(inbox.upsertNotice(owner, { ...turn, completionIdentity: { generation: 1, sequence } }).kind, "stored");
+    } finally { db.close(); }
+  };
+  post(path, 1);
+  assert.equal(await saveHostState(saved, folder), 0);
+  post(path, 2);
+  run(path, "INSERT INTO entries (id, director, ask_key, record) VALUES ('accepted', 'director', 'ask', '{}')");
+  variables.set("HERDR_SOCKET_PATH", "new");
+  const system = { ...saved.system, variable: (...args: Parameters<HostSystem["variable"]>) => {
+    if (args[1].action !== "read") throw new Error("Restore stopped at settings");
+    return saved.system.variable(...args);
+  } };
+  assert.equal(await restoreHostState({ ...saved, system }, folder, true), 1);
+  assert.equal(existsSync(`${path}.changed-1`), true);
+  renameSync(path, `${path}.original`);
+  post(`${path}.original`, 3);
+  assert.equal(await restoreHostState(saved, folder), 0, lines.join("\n"));
+  assert.deepEqual(query(path, "SELECT sequence FROM inbox_notices"), [{ sequence: 3 }]);
+}));
+
 cases.push(suite.test("undoing an update keeps the live open pull list and its additive readiness answers", async (context) => {
   const { live, lines, folder, host: saved, link } = host(context);
   const readiness = live("readiness");
@@ -1356,7 +1606,7 @@ cases.push(suite.test("a key file comes back byte for byte, and a key folder's l
 cases.push(suite.test("a path on neither list is named, and one that stays alone is not", async (context) => {
   const { root, lines, folder, host: saved } = host(context);
   const unknown = ["state/new-store.sqlite", "state/fleet-revocation.json.new-store", "connector/new-folder/file", "launcher/tools/newtool/file"];
-  for (const path of [...unknown, "state/host-move-view.json", "state/host-move-view.json.123.0b9d0f6e-2f0c-4a56-9a52-0d6a5b0c7e11.tmp", "state/install-record.json.1.id.tmp", "state/install-record.json.original", "config/config.json.restore", "config/config.json.changed-1", "state/fleet-revocation.json.terminals.sqlite.changed-2-wal", "state/fleet-revocation.json.operator-asks.changed-1.sent-images/ask-answers/file", "launcher/tools/launcher.json.original", "state/agent-usage.json", "state/review-runs/run/file", "state/setup-cloudflare/node/credentials.json", "connector/claude-agent-profiles/node/file", "launcher/tools/releases/cairn-new/file"]) {
+  for (const path of [...unknown, `state/${DIRECTOR_INBOX_STAGING_PREFIX}test/inbox.sqlite`, "state/host-move-view.json", "state/host-move-view.json.123.0b9d0f6e-2f0c-4a56-9a52-0d6a5b0c7e11.tmp", "state/install-record.json.1.id.tmp", "state/install-record.json.original", "config/config.json.restore", "config/config.json.changed-1", "state/fleet-revocation.json.terminals.sqlite.changed-2-wal", "state/fleet-revocation.json.operator-asks.changed-1.sent-images/ask-answers/file", "launcher/tools/launcher.json.original", "state/agent-usage.json", "state/review-runs/run/file", "state/setup-cloudflare/node/credentials.json", "connector/claude-agent-profiles/node/file", "launcher/tools/releases/cairn-new/file"]) {
     mkdirSync(dirname(join(root, path)), { recursive: true });
     writeFileSync(join(root, path), "12345");
   }

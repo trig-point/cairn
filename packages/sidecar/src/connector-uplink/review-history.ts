@@ -49,7 +49,10 @@ export class ReviewHistoryRouter {
   private readonly dataHostNodeId: string | undefined;
   private readonly currentLeg: (nodeId: string) => ReviewHistoryControlLeg | undefined;
 
-  constructor(dataHostNodeId: string | undefined, currentLeg: (nodeId: string) => ReviewHistoryControlLeg | undefined) {
+  private readonly updateHeld: (() => boolean) | undefined;
+
+  constructor(dataHostNodeId: string | undefined, currentLeg: (nodeId: string) => ReviewHistoryControlLeg | undefined, updateHeld?: () => boolean) {
+    this.updateHeld = updateHeld;
     this.dataHostNodeId = dataHostNodeId;
     this.currentLeg = currentLeg;
   }
@@ -82,6 +85,10 @@ export class ReviewHistoryRouter {
     if (!Number.isSafeInteger(sequence) || String(sequence) !== frame.requestId || sequence <= state.lastRequest) return;
     state.lastRequest = sequence;
     const reply = { requestId: frame.requestId, name: frame.operation.name, operationId: reviewHistoryOperationId(frame.operation) };
+    if (this.updateHeld?.() && (frame.operation.name !== "review_query" || this.dataHostNodeId !== leg.nodeId)) {
+      void this.reply(leg, reply, reviewHistoryDeliveryFailure(false));
+      return;
+    }
     if (state.pending !== undefined || this.pending.size + this.sendingReplies >= MAX_REVIEW_HISTORY_IN_FLIGHT) {
       void this.reply(leg, reply, reviewHistoryDeliveryFailure(false));
       return;
@@ -104,6 +111,7 @@ export class ReviewHistoryRouter {
 
   /** The host's own reads, on the data host connection with a connector request's reply checks and time limit. */
   readForHost(hostNodeId: string, operation: HostReviewOperation, signal?: AbortSignal): Promise<HostReviewResult> {
+    if (this.updateHeld?.()) return Promise.resolve(reviewHistoryDeliveryFailure(false));
     const dataHost = this.dataHostNodeId;
     const host = dataHost === undefined ? undefined : this.currentLeg(dataHost);
     if (dataHost === undefined || host === undefined || signal?.aborted) return Promise.resolve(reviewHistoryDeliveryFailure(false));

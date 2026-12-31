@@ -185,13 +185,12 @@ function listLiftedStops(
   let mergeStops: LiftedStops["mergeStops"];
   let liftsState: LiftedStops["liftsState"] = "read";
   try {
-    mergeStops = store.listMergeStops();
     lifts = store.list().reverse();
   } catch (error: unknown) {
-    mergeStops = undefined;
     liftsState = "not-read";
     onError(error);
   }
+  try { mergeStops = store.listMergeStops(); } catch (error) { onError(error); }
   const started = liftsState === "read" ? starts.liftsStarted(lifts) : undefined;
   return {
     starts: waiting.state,

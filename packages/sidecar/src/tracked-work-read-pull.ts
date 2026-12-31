@@ -58,7 +58,7 @@ type Options = Readonly<{
   diagnostics: (error: unknown) => void;
   now?: () => Date;
   omitLinear?: boolean;
-  merge?: Readonly<{ app: (owner: string) => Promise<number | null>; switchEnabled: (repositoryId: number) => boolean;
+  merge?: Readonly<{ app: (owner: string, accountId: unknown) => Promise<number | null>; switchEnabled: (repositoryId: number) => boolean;
     kept: (subject: MergeStopSubject) => MergeCheck["keptAnswer"]; designDecision: (subject: MergeStopSubject) => MergeCheck["designDecision"] }>;
 }>;
 
@@ -119,7 +119,7 @@ async function head(github: Pick<GitHub, "query">, owner: string, name: string, 
     return notRead("GitHub did not identify the pull request and its head");
   }
   const identity = merge ? mergeRepository(repository, `${owner}/${name}`) : undefined;
-  if (merge && identity === undefined) return notRead("GitHub repository identity could not be read");
+  if (merge && typeof identity?.accountId !== "number") return notRead("GitHub repository identity could not be read");
   return read({ owner, name, number, head: commit, base: branch, ...(baseTip && { baseTip }), ...(state && { state }),
     ...(identity && { repository: identity, mergeable: String(pull?.mergeable), inQueue: pull?.isInMergeQueue === true }) }, reply.readAt.toISOString());
 }
@@ -375,7 +375,7 @@ export function createReadPullNow(options: Options): ReadPullNow {
         const answer = background?.required.value ?? await readRequiredBranch(github, present, number, address.base);
         return "failure" in answer ? notRead(answer.failure) : read(answer.checks, background?.required.readAt ?? now().toISOString());
       });
-      const app = merge === undefined ? undefined : await within(async () => read(await merge.app(owner), now().toISOString()));
+      const app = merge === undefined ? undefined : await within(async () => read(await merge.app(owner, address.repository?.accountId), now().toISOString()));
       if (app?.kind === "not-read") return notRead("GitHub App ID could not be read");
       const ownApp = app?.value ?? background?.ownApp ?? null;
       const checks = merge !== undefined && required.kind === "read" && required.value.length === 0
@@ -384,17 +384,17 @@ export function createReadPullNow(options: Options): ReadPullNow {
       const [reviewFact, ticketFact, sizeFact] = await Promise.all([readingReview, readingTicket, readingSize]);
       return { kind: "facts" as const, first, required, ownApp, checks, reviewFact, ticketFact, sizeFact, pullFacts };
     };
-    const finishMerge = async (merge: NonNullable<Options["merge"]>, result: Extract<FreshPullReading, { kind: "reading" }>,
+    const finishMerge = async (merge: NonNullable<Options["merge"]>, result: (judged: ReturnType<typeof evaluateMayMerge>) => Extract<FreshPullReading, { kind: "reading" }>,
       previous: VerifiedHead, first: VerifiedHead, required: Fact<Checks>, ownApp: number | null, subject: MergeStopSubject,
-      verify: () => Promise<Fact<HeadReading>>, liftsRead: boolean, reviewRead: boolean, judge: (head: VerifiedHead) => ReturnType<typeof evaluateMayMerge>): Promise<FreshPullReading> => {
+      verify: () => Promise<Fact<HeadReading>>, reviewRead: boolean, judge: (head: VerifiedHead, lifts: ReturnType<LiftedStopStore["list"]>) => ReturnType<typeof evaluateMayMerge>): Promise<FreshPullReading> => {
       const identity = previous.value.repository;
-      if (identity === undefined || required.kind !== "read" || !liftsRead || (options.reviews !== undefined && !reviewRead)) return notRead("Merge evidence could not be read");
+      if (identity === undefined || required.kind !== "read" || (options.reviews !== undefined && !reviewRead)) return notRead("Merge evidence could not be read");
       const final = await within(async () => {
         const source = githubReader.freshSource(owner, signal, share);
         const rules = await readRequiredBranch(source, present, number, subject.targetBranch);
         if ("failure" in rules || !isDeepStrictEqual(required.value, rules.checks)) return notRead("Target branch rules changed or could not be read");
         const plan = await mergePlan(source, identity, rules.checks);
-        return await merge.app(owner) === ownApp ? read(plan, now().toISOString()) : notRead("GitHub App changed while reading readiness");
+        return await merge.app(owner, identity.accountId) === ownApp ? read(plan, now().toISOString()) : notRead("GitHub App changed while reading readiness");
       }, signal);
       if (final.kind === "not-read") return final;
       const verified = verifyReread(previous, await verify());
@@ -404,9 +404,11 @@ export function createReadPullNow(options: Options): ReadPullNow {
       const enforcement = mergeEnforcement(final.value, required.value, ownApp, runMetered(() => merge.switchEnabled(identity.repositoryId)));
       const designDecision = merge.designDecision(subject);
       const refusal = designDecision === "none" ? enforcement.diagnostic : `Design decision: ${designDecision}`;
-      const judged = judge(verified);
+      const lifts = runMetered(() => options.lifts?.list(subject));
+      if (lifts === undefined) return notRead("Lifted stops could not be read");
+      const judged = judge(verified, lifts);
       const mayMerge = refusal === undefined ? judged.answer : readinessWait(refusal, judged.answer.factsAt);
-      return { ...result, mergeCheck: { kind: "reading", repository: identity.repository, repositoryId: identity.repositoryId, pr: number,
+      return { ...result(judged), mergeCheck: { kind: "reading", repository: identity.repository, repositoryId: identity.repositoryId, pr: number,
         state: "OPEN", headSha: verified.value.head, targetBranch: subject.targetBranch, ...enforcement, designDecision,
         mayMerge, rawReasons: [...judged.rawReasons], keptAnswer: runMetered(() => merge.kept(subject)) } };
     };
@@ -435,23 +437,22 @@ export function createReadPullNow(options: Options): ReadPullNow {
       const { currentReview, currentSize, currentChecks, verified } = verification.reuseReview
         ? { currentReview: reviewFact, currentSize: sizeFact, currentChecks: checks, verified: last } : await reread();
       if (verified.kind !== "read") return verified;
-      const lifts = merge === undefined ? readSubjectLifts(options.lifts, subject, options.diagnostics) : runMetered(() => options.lifts?.list(subject));
-      const judge = (head: VerifiedHead) => evaluateMayMerge({
+      const judge = (head: VerifiedHead, lifts = readSubjectLifts(options.lifts, subject, options.diagnostics)) => evaluateMayMerge({
         headReadAt: first.readAt, required, checks: merge === undefined ? currentChecks : finalCheckFacts(head, currentChecks), review: currentReview, ownCheckAppId: ownApp,
-        ...(lifts && { lifts }), prSize: currentSize.kind === "read" ? currentSize.value : currentSize,
+        lifts, prSize: currentSize.kind === "read" ? currentSize.value : currentSize,
       });
-      const evaluated = judge(verified);
-      const result: FreshPullReading = {
+      const result = (evaluated: ReturnType<typeof evaluateMayMerge>) => ({
         kind: "reading", repository: present, ...verifiedFields(verified.value, last.value.state ?? address.state),
         commit: address.head, branch: address.base, headReadAt: first.readAt, verifiedAt: verified.readAt,
         required, checks: currentChecks, review: displayReview(currentReview), ticket: ticketFact,
         mayMerge: evaluated.answer, rawReasons: evaluated.rawReasons,
-      };
+      } as const);
       if (merge !== undefined) {
-        return finishMerge(merge, result, verified, first, required, ownApp, subject, verify, lifts !== undefined, currentReview.kind === "read", judge);
+        return finishMerge(merge, result, verified, first, required, ownApp, subject, verify, currentReview.kind === "read", judge);
       }
-      options.onReading?.(repository, address.number, result);
-      return result;
+      const reading = result(judge(verified));
+      options.onReading?.(repository, address.number, reading);
+      return reading;
     };
     try {
       const facts = await initial();

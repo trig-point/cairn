@@ -2,10 +2,40 @@ import { GATEWAYS_MOVING } from "@cairn/contract/fleet";
 import { lstatSync, readFileSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
-import { askGatewaysMoving, openReviewClaudeRoute, openReviewCodexRoute, openReviewGeminiKey, openReviewGeminiRoute } from "@cairn/connector";
-import { createCredentialDirectory, credentialOwnerRoot, optInReviewSeatIds, pausedSeatIds, reviewPanelRoster, writeOwnerCredential, type ClaudeGatewayRoute, type CodexGatewayRoute,
-  type GeminiGatewayRoute, type ReviewPanelSeat, type ReviewSetUpVariable, type SeatProviderRoute } from "@cairn/critic-harness";
+import { approachLauncher, launchApproachSeat, createCredentialDirectory, credentialOwnerRoot, optInReviewSeatIds, pausedSeatIds, reviewPanelRoster, writeOwnerCredential,
+  type ApproachAnswer, type ClaudeGatewayRoute, type CodexGatewayRoute, type GeminiGatewayRoute, type ReviewPanelSeat, type ReviewSetUpVariable,
+  type SeatProviderRoute, type SeatTask } from "@cairn/critic-harness";
 import { ConfigResolutionError, loadConfigSync, type CairnConfig } from "@cairn/contract/config";
+import { askGatewaysMoving } from "./gateway-move.ts";
+import { openReviewClaudeRoute, openReviewCodexRoute, openReviewGeminiKey, openReviewGeminiRoute } from "./model-gateway/launch-route.ts";
+
+export { repairSeats } from "@cairn/critic-harness";
+
+type ReviewSeatRun = Pick<Parameters<typeof launchApproachSeat>[0],
+  "seat" | "cwd" | "prompt" | "signal" | "view" | "deadline" | "processGate" | "preparationGate" | "unverifiedDrain"> & {
+    login: SeatLogin;
+    round: SeatTask;
+    excluded: readonly string[];
+    onSettled?: () => void;
+  };
+
+export async function runReviewSeat({ login, onSettled, ...input }: ReviewSeatRun): Promise<ApproachAnswer> {
+  const { seat, cwd, excluded, signal } = input;
+  if (seat.kind === "muse" || seat.kind === "gateway") {
+    onSettled?.();
+    return { exitCode: 3, reason: `Unsupported review seat: ${seat.kind}` };
+  }
+  const logins = openSeatLogins(login, [seat], signal);
+  try {
+    const signIn = await logins.for(seat);
+    if (signIn.refusal !== undefined) return { exitCode: 3, reason: signIn.refusal };
+    const launcher = await approachLauncher(seat, cwd, excluded);
+    return await launchApproachSeat({ ...input, ...signIn, launcher });
+  } finally {
+    try { onSettled?.(); }
+    finally { await logins.release(); }
+  }
+}
 
 /** Which login this machine's config picks for the panel's Claude and Codex seats, and the Gemini seat's gateway. */
 export type SeatLogin =

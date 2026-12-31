@@ -42,7 +42,7 @@ export type AuthorityHolder = Readonly<{
   epoch: number;
 }>;
 
-export type AuthorityCaller = LeaseCaller;
+export type AuthorityCaller = LeaseCaller & Readonly<{ startOnly?: true }>;
 
 export type AuthorityRaiseReason =
   | "lease-granted"
@@ -225,6 +225,7 @@ export type MachineAuthorityRegistryOptions = Readonly<{
    * acknowledgements; it refuses every dispatch by name rather than appearing to send one.
    */
   dispatcher?: AuthorityDispatcherPort;
+  updateHeldOn?: () => string | undefined;
   managedStartRefusal?: (nodeId: string, start: ManagedStart) => UplinkRefusalCode | undefined;
   /**
    * Sends one frame on the machine's current control leg, reporting whether the transport took it.
@@ -387,7 +388,10 @@ export class MachineAuthorityRegistry {
   private readonly fenceAcknowledgedListeners = new Set<(nodeId: string) => void>();
   private readonly controlAdmittedListeners = new Set<(nodeId: string) => void>();
 
+  private readonly updateHeldOn: MachineAuthorityRegistryOptions["updateHeldOn"];
+
   public constructor(options: MachineAuthorityRegistryOptions) {
+    this.updateHeldOn = options.updateHeldOn;
     this.dispatcher = options.dispatcher;
     this.managedStartRefusal = options.managedStartRefusal;
     this.sendOnControlLeg = options.sendOnControlLeg;
@@ -632,6 +636,13 @@ export class MachineAuthorityRegistry {
     this.paneWriteAllowed = check;
   }
 
+  private heldDispatchRefusal(nodeId: string, caller: AuthorityCaller, action: UplinkActionName) {
+    const heldNode = this.updateHeldOn?.();
+    if (heldNode === undefined || (nodeId === heldNode && caller.startOnly === true
+      && ["workspace.create", "pane.readiness", "agent.start", "pane.close", "pane.occupancy"].includes(action))) return undefined;
+    return { reason: "busy", diagnostic: "sidecar is still starting" } as const;
+  }
+
   /**
    * Authorizes and enqueues in one synchronous turn: nothing may be awaited between the check and
    * the dispatcher's send, or a fence raise could slip between them and the write would go out
@@ -670,7 +681,7 @@ export class MachineAuthorityRegistry {
     const switchEnd = action === "agent.switch" && (payload as { step?: string }).step === "end";
     const scope = switchEnd || options.operatorGrant !== undefined && OPERATOR_GRANT_ACTIONS.has(action) ? "operator" : rule.scope;
     const mutation = isActionMutation(action, payload) || options.mutation;
-    const refusal = this.refuseDispatch(
+    const refusal = this.heldDispatchRefusal(nodeId, caller, action) ?? this.refuseDispatch(
       nodeId,
       state,
       caller,

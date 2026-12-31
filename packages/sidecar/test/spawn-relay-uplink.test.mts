@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import test from "node:test";
 import WebSocket from "ws";
-import { CONNECTOR_PROTOCOL_VERSION, machineSubprotocols, parseSidecarFrame, type RawFeedEvent } from "@cairn/contract/fleet";
+import { CONNECTOR_PROTOCOL_VERSION, decodeSocketText, machineSubprotocols, parseSidecarFrame, type RawFeedEvent } from "@cairn/contract/fleet";
 import { ConnectorUplinkServer } from "../src/connector-uplink/server.ts";
 import { StaticMachineRegistry } from "../src/connector-uplink/registry.ts";
 import { TEST_HANG_CEILING_MILLISECONDS } from "./helpers.mts";
@@ -45,13 +45,13 @@ void test("real uplink binds identity, rejects duplicates and aborts relays on s
   } finally { socket.terminate(); await server.close(); }
 });
 
-async function relayRig(protocolVersion = CONNECTOR_PROTOCOL_VERSION, directorRole?: true, localNodeId?: string) {
+async function relayRig(protocolVersion = CONNECTOR_PROTOCOL_VERSION, directorRole?: true, localNodeId?: string, updateHeld = false) {
   const diagnostics: string[] = [];
   const server = await ConnectorUplinkServer.start({
     bindHost: "127.0.0.1", port: 0, verifier: new StaticMachineRegistry([credential]),
     helloTimeoutMs: 10_000, closeDeadlineMs: 100,
     onDiagnostic: message => diagnostics.push(message),
-    localNodeId,
+    localNodeId, updateHeld: () => updateHeld,
   });
   const socket = new WebSocket(`ws://127.0.0.1:${server.address().port}/connector`, [...machineSubprotocols(credential.secret)]);
   await once(socket, "open");
@@ -86,12 +86,32 @@ void test("start-only rejects nonlocal requests without closing the control leg"
   const { firstPrompt, ...ordinary } = request;
   void firstPrompt;
   for (const localNode of [undefined, "different-host", credential.nodeId]) {
-    const rig = await relayRig(CONNECTOR_PROTOCOL_VERSION, undefined, localNode);
+    const rig = await relayRig(CONNECTOR_PROTOCOL_VERSION, undefined, localNode, localNode === credential.nodeId);
     const result = { relay: 1, outcome: "start-only", ok: true, closed: true, stage: "complete", dispatch: "request=start", paneId: "pane", occurrenceId: "new" } as const;
     let relayed = 0;
     rig.server.useSpawnRelay({ relay: () => { relayed += 1; return Promise.resolve(result); } });
     try {
       await rig.control();
+      if (localNode === credential.nodeId) {
+        const calls = [
+          [{ type: "connector.corpus.read", canonicalNodeId: credential.nodeId, tool: "aidb_search", arguments: { query: "notes" } }, { outcome: "refused", refusal: "host-corpus-restarting" }],
+          [{ type: "connector.corpus.write", canonicalNodeId: credential.nodeId, operationId: "caller:write", payload: { kind: "write", relativePath: "notes.md", content: "notes" } }, { outcome: "error", code: "machine-not-connected" }],
+          [{ type: "connector.revoke.self" }, { kind: "refused", reason: "lock-unavailable" }],
+        ] as const;
+        const replies: unknown[] = [];
+        const collect = (bytes: WebSocket.RawData) => { replies.push(parseSidecarFrame(decodeSocketText(bytes))); };
+        rig.socket.on("message", collect);
+        for (const [payload] of calls) rig.socket.send(JSON.stringify({ ...payload, requestId: "held" }));
+        const barrier = Promise.withResolvers<void>();
+        const acknowledge = (bytes: WebSocket.RawData) => { if (parseSidecarFrame(decodeSocketText(bytes)).type === "connector.heartbeat.ack") barrier.resolve(); };
+        rig.socket.on("message", acknowledge);
+        rig.socket.send(JSON.stringify({ type: "connector.heartbeat", nonce: "held", sentAtMilliseconds: 0 }));
+        await barrier.promise;
+        rig.socket.off("message", acknowledge).off("message", collect);
+        assert.partialDeepStrictEqual(replies.slice(0, -1), calls.map(([, result]) => ({ result })));
+        const profile = await rig.request("profile", { type: "connector.agent-profile.request", request: { operation: "desired" } });
+        assert.partialDeepStrictEqual(profile, { type: "connector.agent-profile.reply", result: { outcome: "refused", reason: "unavailable" } });
+      }
       const start = { ...ordinary, startOnly: true, nodeId: credential.nodeId };
       const denied = await rig.request("foreign", { ...start, nodeId: "target" });
       assert.partialDeepStrictEqual(denied, { type: "connector.agent.spawn.reply", result: { outcome: "start-only", code: "start-only-local-control-required" } });

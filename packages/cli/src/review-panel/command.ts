@@ -23,7 +23,7 @@ import { countCompleteReviews, noReviewerVerdict, recordedReviewCount, buildPane
 import { activateReviewAdmission } from "./activate.ts";
 import { defaultSeatTools } from "./default-seat-tools.ts";
 import { readSharedRules } from "./shared-rules.ts";
-import { reviewersSetUp, openSeatLogins, readReviewConfig, readSeatLogin, reviewPanelSlots, seatNotSetUp, companyIsAlone, usesClaude, usesCodex, usesGemini, usesLogin, type ReviewConfig, type SeatLogin, type SeatLoginRoute } from "./seat-login.ts";
+import { reviewersSetUp, openSeatLogins, readReviewConfig, readSeatLogin, reviewPanelSlots, seatNotSetUp, companyIsAlone, usesClaude, usesCodex, usesGemini, usesLogin, type ReviewConfig, type SeatLogin, type SeatLoginRoute } from "@cairn/connector/review-seat-login";
 import { APPROACH_USAGE, parseApproachOptions, prepareApproach, readApproachBrief, runReservedApproach, readApproachRun,
   type ApproachOptions } from "./approach.ts";
 import { sampleCalibrationHost } from "./calibration-host.ts";
@@ -800,6 +800,10 @@ async function preparePanelRequest(options: StartOptions, prompt: string, admiss
     ? await planAutomatic(options, admission, autoFingerprint, { billing, routes, config, execution, signal }) : undefined;
   if (plan?.result) return { result: plan.result };
   if (plan?.refusal) return replayOrRefuse(admission, options, autoFingerprint, signal, plan.refusal);
+  if (plan?.round !== undefined) {
+    const missing = missingCredentialHandoff(plan.round.seats, routes, readSeatLogin(plan.round.seats, config), { auto: true });
+    if (missing !== undefined) return replayOrRefuse(admission, options, autoFingerprint, signal, missing);
+  }
   const start = await prepareStart(plan?.round ?? options, prompt, billing, routes, execution, config, setUpAt, plan?.auto);
   if (execution.profile && execution.profile !== start.key) throw new Error("Calibration roster or routing changed");
   if (execution.calibration !== undefined) return { start, fingerprint: "" };
@@ -1189,7 +1193,58 @@ async function printCompanies(runId: string, reached: boolean, { sendPanelRun, r
   if (line !== undefined) process.stderr.write(`cairn review-panel: ${line}\n`);
 }
 
+function headerFileState(route: SeatProviderRoute | undefined): { present: boolean; error?: unknown } {
+  if (route === undefined) return { present: false };
+  try { return { present: statSync(route.credentialHeaderFile, { throwIfNoEntry: false })?.isFile() === true }; }
+  catch (error: unknown) { return { present: false, error }; }
+}
+
+export function missingCredentialHandoff(
+  seats: readonly Seat[],
+  routes: ApiRoutes,
+  login: SeatLogin,
+  options: { auto?: boolean; platform?: NodeJS.Platform; env?: NodeJS.ProcessEnv } = {},
+): string | undefined {
+  const env = options.env ?? process.env;
+  const platform = options.platform ?? process.platform;
+  const missing = seats.filter((seat): seat is Extract<Seat, { kind: "gateway" | "direct" }> =>
+    (seat.kind === "gateway" || seat.kind === "direct") && !headerFileState(routes[seat.kind]).present
+    && seatNotSetUp(seat, login, undefined, env) === undefined);
+  if (missing.length === 0) return undefined;
+  const kinds = [...new Set(missing.map(seat => seat.kind))];
+  const ids = missing.map(seat => seat.id).join(", ");
+  const excludeHint = options.auto
+    ? "or drop --panel auto to select CLI-only seats with --include / --exclude"
+    : "or exclude API seats with --include / --exclude";
+  const configNote = login.kind === "unreadable" ? `${login.reason}. ` : "";
+  const ownerFailed = kinds.every(kind =>
+    env[kind === "gateway" ? "CAIRN_REVIEW_GATEWAY_BASE_URL" : "CAIRN_REVIEW_GOOGLE_BASE_URL"] === "");
+  if (ownerFailed) {
+    const secrets = [
+      ...(kinds.includes("gateway") ? ["yo llm proxy secret / YO_PROXY_SECRET"] : []),
+      ...(kinds.includes("direct") ? ["GEMINI_API_KEY"] : []),
+    ].join(" and ");
+    return `${configNote}Selected API seat(s) lack credential handoff (${kinds.join(", ")}: ${ids}): `
+      + `cairn-review-credential-owner could not prepare the route (check ${secrets}), ${excludeHint}.`;
+  }
+  const owner = platform === "win32" ? "cairn-review-credential-owner.cmd" : "cairn-review-credential-owner";
+  const consumer = platform === "win32" ? "<absolute-path-to-cairn.mjs> review-panel ..." : "cairn review-panel ...";
+  const flags = [
+    ...(kinds.includes("gateway") ? ["--gateway"] : []),
+    ...(kinds.includes("direct") ? ["--google <approved-google-base-url>"] : []),
+  ].join(" ");
+  return `${configNote}Selected API seat(s) lack credential handoff (${kinds.join(", ")}: ${ids}). `
+    + `Launch through ${owner} ${flags} -- ${consumer}, ${excludeHint}.`;
+}
+
 async function runPullRequestPanel(options: PanelOptions, output: (text: string) => void, execution: ReviewExecution): Promise<number> {
+  if (options.panel !== "auto") {
+    const missing = missingCredentialHandoff(options.seats, providerRoutes(), readSeatLogin(options.seats, readReviewConfig()));
+    if (missing !== undefined) {
+      removeEndedSeatScratch(reviewSeatScratchRoot());
+      return refuseStart(missing, execution);
+    }
+  }
   const exitCode = await runPanel(options, options.promptFile === undefined ? STANDARD_REVIEW_BRIEF : readPrompt(options.promptFile), output, execution);
   // Only after the result is out, this command's or its caller's.
   if (execution.artifactRoot === undefined) {

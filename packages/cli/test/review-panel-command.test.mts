@@ -16,9 +16,9 @@ import { classifyCompletedReview, optInReviewSeatIds, pausedSeatIds, provisionRe
 import { activateReviewAdmission, verifyReviewAdmissionCutover } from "../src/review-panel/activate.ts";
 import { parseApproachOptions } from "../src/review-panel/approach.ts";
 import { superviseReviewCalibration } from "../src/review-panel/calibration-supervisor.ts";
-import { calibrationPanelIdentity, joinAloneSeats, launchSeat, panelSeatGate, requestFingerprint, runCalibrationPanel, runReviewPanelCommand } from "../src/review-panel/command.ts";
+import { calibrationPanelIdentity, joinAloneSeats, launchSeat, missingCredentialHandoff, panelSeatGate, requestFingerprint, runCalibrationPanel, runReviewPanelCommand } from "../src/review-panel/command.ts";
 import { parseReviewPanelOptions } from "../src/review-panel/options.ts";
-import { seatNotSetUp } from "../src/review-panel/seat-login.ts";
+import { seatNotSetUp } from "@cairn/connector/review-seat-login";
 import { runShipReviewCommand } from "../src/review-panel/ship-review.ts";
 import { STANDARD_REVIEW_BRIEF } from "../src/review-panel/standard-brief.ts";
 import { roundExitWords, roundStop, roundStopReason, seatExit, stoppedSeatOutcome } from "../src/review-panel/round-stop.ts";
@@ -435,9 +435,13 @@ void test("writes a complete failed census under private run and sidecar parents
     if (priorBilling === undefined) delete process.env.CRITIC_BILLING; else process.env.CRITIC_BILLING = priorBilling;
   });
   // Both reviewers are set up, so the missing checkout is what each of them reports.
-  const setUp = ["MUSE_AUTH_PATH", "CAIRN_REVIEW_GATEWAY_BASE_URL"].map(name => [name, process.env[name]] as const);
+  const setUp = ["MUSE_AUTH_PATH", "CAIRN_REVIEW_GATEWAY_BASE_URL", "CAIRN_REVIEW_GATEWAY_HEADER_FILE"]
+    .map(name => [name, process.env[name]] as const);
+  const gatewayHeader = join(scratch, "gateway.header");
+  writeFileSync(gatewayHeader, "Authorization: Bearer fixture-only\n", { mode: 0o600 });
   process.env.MUSE_AUTH_PATH = join(scratch, "muse-auth");
-  process.env.CAIRN_REVIEW_GATEWAY_BASE_URL = "";
+  process.env.CAIRN_REVIEW_GATEWAY_BASE_URL = "http://127.0.0.1:9/v1";
+  process.env.CAIRN_REVIEW_GATEWAY_HEADER_FILE = gatewayHeader;
   context.after(() => { for (const [name, value] of setUp) if (value === undefined) delete process.env[name]; else process.env[name] = value; });
   const directory = await admissionFixture(context);
   const execution = { openAdmission: () => ReviewAdmission.open(directory, fixtureHost()) };
@@ -831,7 +835,7 @@ void test("the config's slot setting reaches admission, and an unreadable config
     if (content === undefined) rmSync(file, { force: true }); else writeFileSync(file, content);
     stderr.length = 0;
     const admission = await ReviewAdmission.open(directory, fixtureHost());
-    await runReviewPanelCommand(args(id), () => {}, { openAdmission: () => Promise.resolve(admission) });
+    await runReviewPanelCommand([...args(id).slice(0, -1), "codex-gpt-6.2-sol"], () => {}, { openAdmission: () => Promise.resolve(admission) });
     return [admission.panelSlots, stderr.filter(line => line.includes("one review panel runs at a time")).length];
   };
   assert.deepEqual(await read("slots-set", JSON.stringify(config)), [3, 0]);
@@ -2118,4 +2122,182 @@ emit("run.terminal.completed", { terminal: "completed", reason: null, text: "Che
     unreadableStored.setUp!.filter(entry => entry.seatId === "musewonder-1.0" || entry.seatId === "muse-ember-1.1"),
     [{ seatId: "musewonder-1.0", state: "unknown" }, { seatId: "muse-ember-1.1", state: "unknown" }],
   );
+});
+
+void test("refuses configured API seats before admission when credential handoff is missing, while allowing CLI-only rounds", async context => {
+  const scratch = realpathSync(mkdtempSync(join(tmpdir(), "cairn-review-handoff-")));
+  const envNames = [
+    "XDG_CONFIG_HOME", "XDG_STATE_HOME", "USERPROFILE", "CRITIC_BILLING", "YO_PROXY_URL", "YO_PROXY_SECRET",
+    "CAIRN_REVIEW_GATEWAY_BASE_URL", "CAIRN_REVIEW_GATEWAY_HEADER_FILE",
+    "CAIRN_REVIEW_GOOGLE_BASE_URL", "CAIRN_REVIEW_GOOGLE_HEADER_FILE",
+  ] as const;
+  const prior = envNames.map(name => [name, process.env[name]] as const);
+  context.after(() => {
+    for (const [name, value] of prior) if (value === undefined) delete process.env[name]; else process.env[name] = value;
+    rmSync(scratch, { recursive: true, force: true });
+  });
+  for (const name of envNames) delete process.env[name];
+  process.env.XDG_CONFIG_HOME = scratch;
+  process.env.XDG_STATE_HOME = scratch;
+  process.env.USERPROFILE = scratch;
+  const config = buildMemberInstallConfig({ nodeId: "review-fixture", uplinkUrl: "wss://127.0.0.1/connector",
+    environment: { HOME: scratch }, repositoryRoot: scratch, nodeProgram: process.execPath, connectorLabel: "cairn.connector" });
+  config.connector!.yoAdapter = { role: "provider", relayUrl: "wss://127.0.0.1", adapterPort: 8123 };
+  const configPath = join(scratch, "cairn", "config.json");
+  mkdirSync(dirname(configPath), { recursive: true });
+  writeFileSync(configPath, JSON.stringify(config));
+  const prompt = join(scratch, "focus.md");
+  writeFileSync(prompt, "Check the committed change.");
+  const artifactRoot = join(scratch, "runs");
+  mkdirSync(artifactRoot);
+  const stderr: string[] = [];
+  context.mock.method(process.stderr, "write", (chunk: string | Uint8Array) => { stderr.push(String(chunk)); return true; });
+  const openAdmission = context.mock.fn(() => Promise.reject(new Error("Admission fixture reached")));
+  const baseArgs = (id: string, ...extra: string[]) => ["--prompt-file", prompt, "--request-id", id, "--repo", scratch, ...extra];
+
+  // Explicit gateway seat without credential handoff env vars exits 2 before openAdmission.
+  const explicitRefusals: string[] = [];
+  assert.equal(await runReviewPanelCommand(baseArgs("handoff-glm", "--include", "glm-5.3"), () => assert.fail("Unexpected stdout"),
+    { openAdmission, artifactRoot, onRefusal: line => explicitRefusals.push(line) }), 2);
+  assert.equal(openAdmission.mock.callCount(), 0);
+  assert.deepEqual(readdirSync(artifactRoot), []);
+  assert.match(stderr.join(""), /cairn-review-credential-owner(?:\.cmd)? --gateway -- /u);
+  assert.match(stderr.join(""), /glm-gw/u);
+  assert.match(stderr.join(""), /--include \/ --exclude/u);
+  assert.equal(explicitRefusals.length, 1);
+
+  // Non-existent header file path is refused before admission.
+  process.env.CAIRN_REVIEW_GATEWAY_BASE_URL = "http://127.0.0.1:4142/v1";
+  process.env.CAIRN_REVIEW_GATEWAY_HEADER_FILE = join(scratch, "does-not-exist.header");
+  stderr.length = 0;
+  assert.equal(await runReviewPanelCommand(baseArgs("handoff-missing-file", "--include", "glm-5.3"), () => assert.fail("Unexpected stdout"),
+    { openAdmission, artifactRoot }), 2);
+  assert.equal(openAdmission.mock.callCount(), 0);
+  assert.deepEqual(readdirSync(artifactRoot), []);
+  delete process.env.CAIRN_REVIEW_GATEWAY_HEADER_FILE;
+
+  // Owner-failed empty-string marker explains that the owner could not prepare the route.
+  process.env.CAIRN_REVIEW_GATEWAY_BASE_URL = "";
+  stderr.length = 0;
+  assert.equal(await runReviewPanelCommand(baseArgs("handoff-owner-failed", "--include", "glm-5.3"), () => assert.fail("Unexpected stdout"),
+    { openAdmission, artifactRoot }), 2);
+  assert.equal(openAdmission.mock.callCount(), 0);
+  assert.match(stderr.join(""), /cairn-review-credential-owner could not prepare the route \(check yo llm proxy secret \/ YO_PROXY_SECRET\)/u);
+  assert.doesNotMatch(stderr.join(""), /Launch through/u);
+  delete process.env.CAIRN_REVIEW_GATEWAY_BASE_URL;
+
+  // Default seats on macOS/Linux include gateway seats and also exit 2 before openAdmission.
+  if (process.platform !== "win32") {
+    stderr.length = 0;
+    assert.equal(await runReviewPanelCommand(baseArgs("handoff-default"), () => assert.fail("Unexpected stdout"),
+      { openAdmission, artifactRoot }), 2);
+    assert.equal(openAdmission.mock.callCount(), 0);
+    assert.deepEqual(readdirSync(artifactRoot), []);
+    assert.match(stderr.join(""), /cairn-review-credential-owner --gateway -- cairn review-panel \.\.\./u);
+    assert.match(stderr.join(""), /glm-gw/u);
+  }
+
+  // Unreadable config with a selected gateway seat is also refused before admission, naming the broken config.
+  writeFileSync(configPath, "{");
+  stderr.length = 0;
+  assert.equal(await runReviewPanelCommand(baseArgs("handoff-unreadable", "--include", "glm-5.3"), () => assert.fail("Unexpected stdout"),
+    { openAdmission, artifactRoot }), 2);
+  assert.equal(openAdmission.mock.callCount(), 0);
+  assert.match(stderr.join(""), /The Cairn config could not be read/u);
+  assert.match(stderr.join(""), /glm-gw/u);
+
+  // Direct helper checks: direct API seat, Windows consumer form, and genuinely unconfigured machine.
+  const directSeat = reviewPanelRoster.find(seat => seat.kind === "direct")!;
+  const gatewaySeat = reviewPanelRoster.find(seat => seat.id === "glm-gw")!;
+  const directReason = missingCredentialHandoff([directSeat], { gateway: undefined, direct: undefined }, { kind: "own" },
+    { platform: "darwin", env: { CAIRN_REVIEW_GOOGLE_BASE_URL: "http://127.0.0.1:4142/v1beta" } });
+  assert.match(directReason ?? "", /cairn-review-credential-owner --google <approved-google-base-url> -- cairn review-panel \.\.\./u);
+  assert.match(directReason ?? "", /gemini-4-neon/u);
+  const windowsReason = missingCredentialHandoff([gatewaySeat], { gateway: undefined, direct: undefined },
+    { kind: "own", reviewGateway: true }, { platform: "win32", env: {} });
+  assert.match(windowsReason ?? "", /cairn-review-credential-owner\.cmd --gateway -- <absolute-path-to-cairn\.mjs> review-panel \.\.\./u);
+  assert.equal(missingCredentialHandoff([gatewaySeat], { gateway: undefined, direct: undefined }, { kind: "own" }, { env: {} }), undefined);
+
+  // Genuinely unconfigured machine (no yoAdapter, no gateway env) preserves notSetUp and reaches openAdmission.
+  rmSync(configPath, { force: true });
+  stderr.length = 0;
+  assert.equal(await runReviewPanelCommand(baseArgs("handoff-unconfigured", "--include", "glm-5.3"), () => assert.fail("Unexpected stdout"),
+    { openAdmission, artifactRoot }), 2);
+  assert.equal(openAdmission.mock.callCount(), 1);
+  assert.deepEqual(stderr, ["cairn review-panel: Admission fixture reached\n"]);
+
+  // CLI-only selection on a gateway-configured machine proceeds to openAdmission normally.
+  writeFileSync(configPath, JSON.stringify(config));
+  stderr.length = 0;
+  assert.equal(await runReviewPanelCommand(baseArgs("handoff-cli-only", "--include", "codex-gpt-6.2-sol"), () => assert.fail("Unexpected stdout"),
+    { openAdmission, artifactRoot }), 2);
+  assert.equal(openAdmission.mock.callCount(), 2);
+  assert.deepEqual(stderr, ["cairn review-panel: Admission fixture reached\n"]);
+  assert.deepEqual(readdirSync(artifactRoot), []);
+});
+
+void test("--panel auto without credential handoff allows none, quick, and replay, and refuses full before granting a slot", posix, async context => {
+  const fixture = await storedRunFixture(context);
+  const envNames = ["YO_PROXY_URL", "YO_PROXY_SECRET", "CAIRN_REVIEW_GATEWAY_BASE_URL", "CAIRN_REVIEW_GATEWAY_HEADER_FILE"] as const;
+  const prior = envNames.map(name => [name, process.env[name]] as const);
+  context.after(() => {
+    for (const [name, value] of prior) if (value === undefined) delete process.env[name]; else process.env[name] = value;
+  });
+  for (const name of envNames) delete process.env[name];
+  const { repo, base } = fixture;
+  gitIn(repo, ["config", "remote.origin.url", `git@${BACKUP_GITHUB_SSH_HOST}:Owner/Repo.git`]);
+  gitIn(repo, ["update-ref", "refs/remotes/origin/main", base]);
+  const bin = process.env.PATH!.split(delimiter)[0]!;
+  writeFileSync(join(bin, "claude"), poolClaude.replace("at run time.", "at run time.\\nVERDICT: SHIP"), { mode: 0o700 });
+  const config = buildMemberInstallConfig({ nodeId: "review-fixture", uplinkUrl: "wss://127.0.0.1/connector",
+    environment: { HOME: process.env.HOME! }, repositoryRoot: repo, nodeProgram: process.execPath, connectorLabel: "cairn.connector" });
+  config.connector!.yoAdapter = { role: "provider", relayUrl: "wss://127.0.0.1", adapterPort: 8123 };
+  mkdirSync(join(process.env.XDG_CONFIG_HOME!, "cairn"), { recursive: true });
+  writeFileSync(join(process.env.XDG_CONFIG_HOME!, "cairn", "config.json"), JSON.stringify(config));
+  let riskReply: object = { state: "answered", picksPanel: true, level: "none", reasons: ["harmless-text"], mergeBase: base,
+    quickSeats: ["codex-gpt-6.2-sol", "sonnet", "conventions"], scoreVersion: 1, rulesVersion: 2, pr: 7 };
+  let granted = 0;
+  const runAuto = async (id: string) => {
+    const output: string[] = [];
+    fixture.errors.length = 0;
+    const exitCode = await runReviewPanelCommand(["--prompt-file", fixture.prompt, "--request-id", id, "--repo", repo, "--panel", "auto"],
+      line => output.push(line), {
+        ...fixture.execution,
+        askWhoWorks: () => Promise.resolve(repoAnswer("worker")),
+        askRisk: () => Promise.resolve(riskReply),
+        openAdmission: async () => {
+          const admission = await fixture.execution.openAdmission();
+          const grant = admission.grant.bind(admission);
+          admission.grant = (...args) => { granted += 1; return grant(...args); };
+          return admission;
+        },
+      });
+    return { exitCode, output, stderr: fixture.errors.join("") };
+  };
+
+  // panel: "none" succeeds without credential handoff and replays under the same request ID.
+  const none = await runAuto("auto-handoff-none");
+  assert.equal(none.exitCode, 0, none.stderr);
+  assert.equal((JSON.parse(none.output[0]!) as { panelStatus: string }).panelStatus, "not-needed");
+  const replayed = await runAuto("auto-handoff-none");
+  assert.deepEqual([replayed.exitCode, replayed.output], [0, none.output]);
+
+  // panel: "quick" (CLI-only) succeeds without credential handoff.
+  riskReply = { ...riskReply, level: "quick", reasons: ["production-file"] };
+  const quick = await runAuto("auto-handoff-quick");
+  assert.equal(quick.exitCode, 0, quick.stderr);
+  assert.equal((JSON.parse(quick.output[0]!) as PanelEnvelope).panelStatus, "passed");
+
+  // panel: "full" refuses before granting an admission slot or creating a run directory, and does not suggest combining --panel auto with --include.
+  const sentBefore = fixture.sent.length;
+  const grantedBefore = granted;
+  riskReply = { ...riskReply, level: "full", reasons: ["auth-place"] };
+  const full = await runAuto("auto-handoff-full");
+  assert.equal(full.exitCode, 2);
+  assert.deepEqual(full.output, []);
+  assert.equal(granted, grantedBefore);
+  assert.equal(existsSync(join(resolveReviewRunsRoot(), "auto-handoff-full")), false);
+  assert.equal(fixture.sent.length, sentBefore);
+  assert.match(full.stderr, /cairn-review-credential-owner --gateway -- cairn review-panel \.\.\./u);
+  assert.match(full.stderr, /drop --panel auto to select CLI-only seats with --include \/ --exclude/u);
 });

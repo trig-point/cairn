@@ -72,7 +72,7 @@ async function host(context: TestContext, extra: { personCheck?: "local" | "publ
     history: () => Promise.resolve({ head, revisions: [] }),
     publish: () => Promise.resolve(head),
   } : { readProposal: () => Promise.resolve({}) };
-  const start = async (port = extra.port ?? 0) => {
+  const start = async (port = extra.port ?? 0, hold: Pick<StartSidecarOptions, "readUpdateHold" | "afterOpen"> = {}) => {
     const config = { ...sidecarConfig({ ...(extra.passphrase === false ? {} : { authToken: VALID_TOKEN }), ...(extra.bindHost === undefined ? {} : { bindHost: extra.bindHost }), ...(extra.access === true ? { access: true } : {}) }), port,
       ...(extra.personCheck === "local" || extra.personCheck === "missing" ? { hostMode: "local" as const } : {}),
       ...(extra.withoutAuthenticator === true ? { localPersonCheckWithoutAuthenticator: true } : {}),
@@ -82,7 +82,7 @@ async function host(context: TestContext, extra: { personCheck?: "local" | "publ
         profile as never, () => Promise.resolve("isolated")),
       onConnection: connection => { connections.push(connection); },
       readTeamKeys: () => ({ teams: [], unread: false }),
-      ...extra.providers,
+      ...extra.providers, ...hold,
       laneTemplatesPath: join(directory, "lane-templates.json"),
       saveRepositoryLayout: () => Promise.resolve("saved"),
       linearTickets: {} as never,
@@ -406,7 +406,7 @@ void test("ending a listed sign-in again retries an unsaved end and then succeed
 });
 
 void test("accepting a sign-in updates last use without extending its idle deadline", async context => {
-  const world = await host(context);
+  const world = await host(context, { storage: true });
   const [operator, target] = [await world.signIn(), await world.signIn()];
   const began = world.clock.now;
   world.advance(LOCAL_SIGN_IN_USE_SAVE_MS);
@@ -417,8 +417,17 @@ void test("accepting a sign-in updates last use without extending its idle deadl
   });
   const list = await response.json() as LocalSignInList;
   assert.equal(list.signIns.find(row => row.ownerId === page.hello.ownerId)?.usedAt, world.clock.now);
+  const before = await readFile(world.path, "utf8");
   world.advance(began + LOCAL_SIGN_IN_IDLE_MS - world.clock.now);
   assert.equal(await withTestDeadline(page.closed, "idle sign-in ends on its original deadline"), 1008);
+  await closeTestSidecar(world.handle);
+  await writeFile(world.path, before, { mode: 0o600 });
+  const pending: (() => void)[] = [], writes = world.held.entered;
+  await world.start(0, { readUpdateHold: () => ({}), afterOpen: start => pending.push(start) });
+  world.advance(0);
+  assert.deepEqual([await readFile(world.path, "utf8"), world.held.entered], [before, writes]);
+  pending.forEach(start => start()); world.advance(0);
+  await waitForTestCondition(() => world.writes.at(-1) !== undefined && world.writes.at(-1) !== before && world.held.entered > writes, "expired sign-ins are saved after open");
 });
 
 void test("a sign-in ends after 30 days without use, and only the page's report is use", async context => {

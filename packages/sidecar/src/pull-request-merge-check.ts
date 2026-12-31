@@ -4,12 +4,12 @@ import type { BranchChecks } from "./tracked-work-store.ts";
 type Source = ReturnType<GitHubMergeReader["freshSource"]>;
 type Checks = Extract<BranchChecks, { checks: unknown }>["checks"];
 const MERGE_RULE_DIAGNOSTIC = `Require "${READINESS_CHECK_NAMES[0]}" in an active ruleset pinned to the Cairn GitHub App.`;
-export const mergeRepositoryFields = "nameWithOwner databaseId isPrivate";
+export const mergeRepositoryFields = "nameWithOwner databaseId isPrivate owner { ... on User { databaseId } ... on Organization { databaseId } }";
 export function mergeRepository(value: unknown, expected: string) {
-  const { nameWithOwner, databaseId, isPrivate } = record(value) ?? {};
+  const { nameWithOwner, databaseId, isPrivate, owner } = record(value) ?? {};
   if (typeof nameWithOwner !== "string" || nameWithOwner.toLowerCase() !== expected ||
       typeof databaseId !== "number" || !Number.isSafeInteger(databaseId) || databaseId < 1 || typeof isPrivate !== "boolean") return undefined;
-  return { repository: nameWithOwner, repositoryId: databaseId, isPrivate };
+  return { repository: nameWithOwner.toLowerCase(), repositoryId: databaseId, isPrivate, accountId: record(owner)?.databaseId };
 }
 export async function mergePlan(source: Source, repository: NonNullable<ReturnType<typeof mergeRepository>>, checks: Checks): Promise<"supported" | "limited" | "not-read"> {
   if (!repository.isPrivate || checks.length > 0) return "supported";
@@ -29,7 +29,6 @@ export async function mergeSwitchTarget(github: GitHubMergeReader, repository: s
   const plan = await mergePlan(source, target, []);
   return plan === "limited" ? target : { error: plan === "supported" ? MERGE_RULE_DIAGNOSTIC : "GitHub plan could not be read" };
 }
-
 type Reading = Extract<MergeCheckAnswer, { kind: "reading" }>;
 export function mergeEnforcement(plan: Awaited<ReturnType<typeof mergePlan>>, checks: Checks, ownApp: number | null, enabled: boolean):
   Pick<Reading, "stops" | "enforcementSource" | "diagnostic"> {

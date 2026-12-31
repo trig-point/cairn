@@ -25,7 +25,7 @@ type AuthorityWorld = Readonly<{
   input(caller: AuthorityCaller): AuthorityOutcome<"pane.input">;
 }>;
 
-function authorityWorld(): AuthorityWorld {
+function authorityWorld(updateHeldOn?: () => string | undefined): AuthorityWorld {
   const dispatchedActions: UplinkActionName[] = [];
   let unresolved: ReturnType<AuthorityDispatcherPort["unresolvedMutations"]> = [];
   const dispatcher: AuthorityDispatcherPort = {
@@ -44,7 +44,7 @@ function authorityWorld(): AuthorityWorld {
     resolveMutations: (_nodeId, fence) => { unresolved = unresolved.filter(entry => entry.fence >= fence); },
     unresolvedMutations: () => unresolved,
   };
-  const authority = new MachineAuthorityRegistry({ dispatcher, sendOnControlLeg: () => true });
+  const authority = new MachineAuthorityRegistry({ dispatcher, ...(updateHeldOn === undefined ? {} : { updateHeldOn }), sendOnControlLeg: () => true });
   const leases = new LeaseRegistry({
     ttlMs: 60_000,
     schedule: () => () => undefined,
@@ -148,7 +148,7 @@ void test("real lease transfers cover free, same-owner and superseded destinatio
 });
 
 void test("spawn actions ignore two session holders", () => {
-  const world = authorityWorld();
+  const world = authorityWorld(() => NODE_ID);
   claim(world, SESSION_A, "owner-a", "spawn-holder-a");
   claim(world, SESSION_B, "owner-b", "spawn-holder-b");
   world.acknowledge();
@@ -157,21 +157,24 @@ void test("spawn actions ignore two session holders", () => {
     ownerId: "creator",
     epoch: 0,
   };
+  assert.deepEqual(world.input(spawnCaller), { kind: "refused", reason: "busy", diagnostic: "sidecar is still starting" });
   const create = world.authority.dispatch(
     NODE_ID,
-    spawnCaller,
+    { ...spawnCaller, startOnly: true },
     "workspace.create",
     { workingDirectory: "/repo", label: "marker" },
     { deadline: Deadline.after(1_000, monotonicNowMs), mutation: true },
   );
   const start = world.authority.dispatch(
     NODE_ID,
-    spawnCaller,
+    { ...spawnCaller, startOnly: true },
     "agent.start",
     { paneId: "pane-1", name: "agent", kind: "codex", args: [] },
     { deadline: Deadline.after(1_000, monotonicNowMs), mutation: true },
   );
   assert.equal(create.kind, "dispatched");
   assert.equal(start.kind, "dispatched");
-  assert.deepEqual(world.dispatchedActions.slice(-2), ["workspace.create", "agent.start"]);
+  world.authority.dispatch(NODE_ID, { ...spawnCaller, startOnly: true }, "pane.occupancy", { paneId: "pane-1" },
+    { deadline: Deadline.after(1_000, monotonicNowMs), mutation: false });
+  assert.deepEqual(world.dispatchedActions.slice(-3), ["workspace.create", "agent.start", "pane.occupancy"]);
 });
