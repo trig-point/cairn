@@ -118,19 +118,22 @@ const EXTENDED_COLOR_CODES = [38, 48, 58];
 
 function mutedIndicator(raw: string, arrow: string): boolean {
   const painted = styledCharacters(raw)?.find(({ character }) => character === arrow);
-  if (painted?.dim === true) return true;
+  return painted?.dim === true || hasGrayForeground(raw.slice(0, raw.indexOf(arrow)));
+}
+
+function hasGrayForeground(prefix: string): boolean {
   let gray = false;
-  for (const sequence of raw.slice(0, raw.indexOf(arrow)).matchAll(SGR)) {
+  for (const sequence of prefix.matchAll(SGR)) {
     const codes = sequence[1]!.split(";").map(Number);
     for (let index = 0; index < codes.length; index += 1) {
       const code = codes[index]!;
-      if (EXTENDED_COLOR_CODES.includes(code)) {
-        const [mode, red, green, blue] = codes.slice(index + 1);
-        if (code === 38) gray = isGrayColor(mode, red, green, blue);
-        index += mode === 5 ? 2 : mode === 2 ? 4 : 1;
-      } else if (resetsForeground(code)) {
-        gray = code === 90;
+      if (!EXTENDED_COLOR_CODES.includes(code)) {
+        if (resetsForeground(code)) gray = code === 90;
+        continue;
       }
+      const [mode, red, green, blue] = codes.slice(index + 1);
+      if (code === 38) gray = isGrayColor(mode, red, green, blue);
+      index += mode === 5 ? 2 : mode === 2 ? 4 : 1;
     }
   }
   return gray;
@@ -174,11 +177,12 @@ function isComposerContent(rows: readonly string[]): boolean {
     && rows.slice(1).every(row => row.trim() === "" || row.startsWith("  "));
 }
 
-export function parseAgyScreen(screen: string): AgyScreen {
-  const raw = screen.split(/\r?\n/u);
-  const lines = raw.map(row => stripVTControlCharacters(row));
+function hasMenu(rows: readonly string[]): boolean {
+  return rows.some(row => AGENT_MENU_MARKERS.some(marker => marker.test(row)));
+}
+
+function findAgyBox(lines: readonly string[]) {
   const rules = lines.flatMap((row, index) => RULE_PATTERN.test(row) ? [index] : []);
-  const blocked = (rows: readonly string[]) => rows.some(row => AGENT_MENU_MARKERS.some(marker => marker.test(row)));
   for (const lowerIndex of [rules.length - 1, rules.length - 2]) {
     const upper = rules[lowerIndex - 1];
     const lower = rules[lowerIndex];
@@ -189,29 +193,41 @@ export function parseAgyScreen(screen: string): AgyScreen {
     const stripRule = rules[lowerIndex + 1];
     const footerRows = lines.slice((stripRule ?? lower) + 1).filter(row => row.trim() !== "");
     const footer = classifyAgyFooter(footerRows);
-    if (footer.kind !== "slash-menu" && (blocked(lines.slice(lower + 1)) || footerRows.some(row => /^\s*[›❯>]/u.test(row)))) break;
-    if (footer.kind !== "slash-menu" && footerRows.length > (stripRule === undefined ? 3 : 2)) break;
-    const styled = raw.slice(upper + 1, lower).map(styledCharacters);
+    if (footer.kind !== "slash-menu" && (hasMenu(lines.slice(lower + 1)) || footerRows.some(row => /^\s*[›❯>]/u.test(row))
+      || footerRows.length > (stripRule === undefined ? 3 : 2))) return undefined;
+    const taskRows = lines.slice(lower + 1, stripRule ?? lower + 1).filter(row => row.trim() !== "");
+    if (taskRows.length > MAX_GEMINI_TASK_ROWS || taskRows.some(row => !/^\s*●(?:\s|$)/u.test(row))) return undefined;
+    return { upper, lower, stripRule, content, taskRows, footerRows, footer };
+  }
+  return undefined;
+}
+
+export function parseAgyScreen(screen: string): AgyScreen {
+  const raw = screen.split(/\r?\n/u);
+  const lines = raw.map(row => stripVTControlCharacters(row));
+  const candidate = findAgyBox(lines);
+  if (candidate !== undefined) {
+    const { upper, lower, stripRule, content, taskRows, footerRows, footer } = candidate;
+    const rawContent = raw.slice(upper + 1, lower);
+    const styled = rawContent.map(styledCharacters);
     if (styled.includes(undefined) || styledCharacters(raw[upper]!) === undefined
       || raw.slice(lower).some(row => styledCharacters(row) === undefined)) {
       return { kind: "unclear", reason: "malformed-ansi" };
     }
-    const taskRows = lines.slice(lower + 1, stripRule ?? lower + 1).filter(row => row.trim() !== "");
     if (stripRule !== undefined && taskRows.length === 0) return { kind: "unclear", reason: "empty-task-strip" };
-    if (taskRows.length > MAX_GEMINI_TASK_ROWS || taskRows.some(row => !/^\s*●(?:\s|$)/u.test(row))) break;
     const borderWidth = lines[lower]!.trimEnd().length;
     const bordersEqual = lines[upper]!.trimEnd().length === borderWidth;
     const taskStrip = parseTaskStrip(taskRows, footerRows, stripRule !== undefined,
       bordersEqual && (stripRule === undefined || lines[stripRule]!.trimEnd().length === borderWidth));
     const box = { borderWidth, bordersEqual, footer, activity: readActivity(raw, lines, upper), taskStrip };
     const rows = content.map((row, index) => (index === 0 ? row.replace(/^ ?>[ \u00a0]?/u, "") : row.replace(/^ {2}/u, "")).trimEnd());
-    const draft = readDraft(rows, raw.slice(upper + 1, lower), screen.includes(ANSI));
+    const draft = readDraft(rows, rawContent, screen.includes(ANSI));
     const typed = styled.some((row, index) => row!.filter(({ character }) => character.trim() !== "")
       .slice(index === 0 ? 1 : 0).some(({ dim }) => !dim));
     return typed || draft.kind !== "plain" ? { kind: "draft", draft, ...box } : { kind: "empty", ...box };
   }
   const tail = lines.slice(-MAX_ACTIVE_LINES_WITHOUT_COMPOSER);
-  if (blocked(tail)) return { kind: "blocked", reason: "menu-or-approval" };
+  if (hasMenu(tail)) return { kind: "blocked", reason: "menu-or-approval" };
   if (raw.slice(-MAX_ACTIVE_LINES_WITHOUT_COMPOSER).some(row => styledCharacters(row) === undefined)) {
     return { kind: "unclear", reason: "malformed-ansi" };
   }
