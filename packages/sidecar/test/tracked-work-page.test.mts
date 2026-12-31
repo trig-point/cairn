@@ -569,6 +569,37 @@ void test("CAI-6173: a started task with no live lane and no open PR warns", () 
     [["1.1", "done", undefined], ["1.3", "not-read", undefined], ["1.4", "not-read", undefined]]);
 });
 
+void test("a started task counts work on its open blockers", async (context) => {
+  const subject = (blockers: string[] = []) => member("TEST-2", "doing", blockers.map(blockedByLink));
+  const blocker = (state: string, blockers: string[] = []) => member("TEST-3", state, blockers.map(blockedByLink));
+  const cases: readonly [string, Member[], string[], boolean, "OPS" | "SPIKE" | null, boolean][] = [
+    ["own lane", [subject()], ["TEST-2"], false, null, false],
+    ["blocking ticket with a lane", [subject(["TEST-3"]), blocker("doing")], ["TEST-3"], false, null, false],
+    ["blocking ticket with an open pull request", [subject(["TEST-3"]), blocker("doing")], [], true, null, false],
+    ["blocker two steps away", [subject(["TEST-3"]), blocker("todo", ["TEST-4"]), member("TEST-4", "doing")], ["TEST-4"], false, null, false],
+    ["circle of blockers without work", [subject(["TEST-3"]), blocker("todo", ["TEST-2"])], [], false, null, true],
+    ["blocker without work", [subject(["TEST-3"]), blocker("todo")], [], false, null, true],
+    ["finished blocker with a lane", [subject(["TEST-3"]), blocker("done")], ["TEST-3"], false, null, true],
+    ["canceled blocker with a lane", [subject(["TEST-3"]), blocker("dropped")], ["TEST-3"], false, null, true],
+    ["OPS task", [subject()], [], false, "OPS", false],
+    ["SPIKE task", [subject()], [], false, "SPIKE", false],
+    ["ordinary task without work", [subject()], [], false, null, true],
+  ];
+  for (const [name, members, laneTickets, hasPr, noPr, warns] of cases) {
+    await context.test(name, () => {
+      const task = { ...KEEL_SNAPSHOT.tasks[1]!, ticket: "TEST-2", dependsOn: [], noPr };
+      const keel = [row(keelScope, { ...KEEL_SNAPSHOT, tasks: [task] })];
+      const prRef = ref("example/project#1", "github");
+      const status = row<"pr-status">({ role: "pr-status" }, { repositoryRef: ref("example/project", "github"), state: "open", draft: false, checks: "none", headOid: "a".repeat(40) });
+      const startedPrReads = hasPr ? new Map([[refKey(ref("TEST-3")), [{ prRef, row: status }]]]) : new Map();
+      const built = buildTrackedWorkPage({ request: ALL, evaluatedAt: T0, items: [{ item: keeled, evidence: withKeel(members, keel) }],
+        policyFor: () => policy, neglectWindowMs: new Map(), claims: laneTickets.map(laneOn), fleetReporting: true, startedPrReads });
+      const shown = detail(built).keel?.tasks.find((entry) => entry.task === "1.2");
+      assert.deepEqual([shown?.state, shown?.warning], ["in-flight", warns ? { reason: "no-lane-or-pr" } : undefined]);
+    });
+  }
+});
+
 void test("open PRs rank ahead of closed PRs at the started member's row cap", () => {
   const active = member("CAI-1", "doing");
   const repositoryRef = ref("trig-point/cairn", "github");

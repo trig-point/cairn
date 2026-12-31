@@ -1039,6 +1039,17 @@ function keelView(snapshot: ResolvedPlan | null, present: readonly PresentMember
   if (snapshot === null) return { keel: null, taskMapping: [], notInKeel: [] };
   const { plan, planned, states, gaps } = planTaskStates(snapshot, present, placed, answers.categories, answers.unread);
   const byIdentifier = new Map((present ?? []).map((member) => [member.identifier.toUpperCase(), member]));
+  const byRef = new Map((present ?? []).map((member) => [refKey(member.issueRef), member]));
+  const hasWork = (member: PresentMember, claims: ReadonlySet<string>): boolean => {
+    const pending = new Set([refKey(member.issueRef)]);
+    for (const key of pending) {
+      const current = byRef.get(key);
+      if (current === undefined || !isOpen(current.category)) continue;
+      if (claims.has(key)) return true;
+      for (const blocker of current.blockedBy) pending.add(refKey(blocker.issueRef));
+    }
+    return false;
+  };
   const taskMapping = snapshot.tasks.flatMap(({ task, key }) => {
     const member = key === null ? undefined : byIdentifier.get(key);
     return member === undefined ? [] : [{ task, issueRef: member.issueRef }];
@@ -1058,11 +1069,11 @@ function keelView(snapshot: ResolvedPlan | null, present: readonly PresentMember
   }));
   const state = ({ task }: ResolvedTask) => shown.get(task)!;
   // Linear can show a ticket as started when nothing is working on it, or when its prerequisite is still open; the task stays in flight with a warning.
-  const warning = ({ dependsOn, key }: ResolvedTask): Pick<PageKeel["tasks"][number], "warning"> => {
+  const warning = ({ dependsOn, key, noPr }: ResolvedTask): Pick<PageKeel["tasks"][number], "warning"> => {
     const open = dependsOn.filter((dependency) => planned.get(dependency)?.state === "open");
     if (open.length > 0) return { warning: { reason: "open-prerequisite", tasks: open } };
     const member = key === null ? undefined : byIdentifier.get(key);
-    return member === undefined || worked === null || worked.has(refKey(member.issueRef)) ? {} : { warning: { reason: "no-lane-or-pr" } };
+    return member === undefined || worked === null || noPr !== null || hasWork(member, worked) ? {} : { warning: { reason: "no-lane-or-pr" } };
   };
   const ticketOf = (task: ResolvedTask): Pick<PageKeel["tasks"][number], "ticket"> => {
     const { name: identifier } = task;
