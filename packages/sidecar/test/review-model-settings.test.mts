@@ -168,3 +168,10 @@ void test("invalid review settings return pinned-model and numeric floor refusal
   assert.partialDeepStrictEqual(await write({ ...defaults, fast: "invalid" }), { code: "validation", issues: [{ path: ["fast"] }] });
   assert.equal((await store.read()).status, "not-set");
 });
+void test("first save accepts an unchanged disabled default whose model is unavailable", async context => {
+  const store = createReviewModelSettings(await settingsPath(context), () => [{ muse: ["muse-ember-1.1"] }],
+    () => Promise.resolve(undefined), assert.fail);
+  const document = defaultReviewModelSettings();
+  const result = await store.write({ revision: "unset", document }, () => "Operator");
+  assert.partialDeepStrictEqual(result.body, { status: "fresh", document });
+});
