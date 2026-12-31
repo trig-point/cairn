@@ -161,12 +161,7 @@ export type AuthorityOutcome<TAction extends UplinkActionName> =
 
 export type PaneSizeVerdict = "allowed" | "no-lease" | "stale-owner";
 
-/**
- * One message delivery into a pane moving through the dispatcher. `started` fires once the
- * frame is on the wire, so the typing it carries is under way; `settled` fires when that
- * request's settlement lands, whatever its outcome. A request refused before it was sent
- * fires neither, so observers see exactly the deliveries that can reach a pane.
- */
+/** A typed delivery on the wire (`started`) or settled (`settled`); a pre-send refusal fires neither. */
 export type DeliveryEvent = Readonly<{
   kind: "started" | "settled";
   nodeId: string;
@@ -340,15 +335,11 @@ const ACTION_AUTHORITY = {
 // the operator set to keep one size. Only sidecar code passes it.
 const OPERATOR_GRANT_ACTIONS: ReadonlySet<UplinkActionName> = new Set(["pane.input", "pane.resize"]);
 
-/** The actions that type or paste a message into a pane; every other action leaves its screen alone. */
 const DELIVERY_ACTIONS: ReadonlySet<UplinkActionName> = new Set(["agent.prompt", "pane.input", "pane.keys"]);
 
 function deliveryPaneIdOf(action: UplinkActionName, payload: unknown): string | undefined {
-  if (!DELIVERY_ACTIONS.has(action)) {
-    return undefined;
-  }
   const paneId = (payload as Readonly<{ paneId?: unknown }>).paneId;
-  return typeof paneId === "string" && paneId.length > 0 ? paneId : undefined;
+  return DELIVERY_ACTIONS.has(action) && typeof paneId === "string" && paneId.length > 0 ? paneId : undefined;
 }
 
 export const ACTION_AUTHORITY_TABLE: Readonly<
@@ -537,11 +528,7 @@ export class MachineAuthorityRegistry {
     return () => this.controlAdmittedListeners.delete(listener);
   }
 
-  /**
-   * Called when a pane delivery starts typing and when it settles, on host and remote machines
-   * alike: every such write reaches its pane through this registry, so one observation covers
-   * every path that can type into a pane.
-   */
+  /** Every pane delivery passes through here, on host and remote machines alike. */
   public onDelivery(listener: (event: DeliveryEvent) => void): () => void {
     this.deliveryListeners.add(listener);
     return () => this.deliveryListeners.delete(listener);
@@ -559,9 +546,7 @@ export class MachineAuthorityRegistry {
 
   private settleDelivery(requestId: string): void {
     const started = this.deliveryRequests.get(requestId);
-    if (started === undefined) {
-      return;
-    }
+    if (started === undefined) return;
     this.deliveryRequests.delete(requestId);
     this.notifyDelivery({ ...started, kind: "settled" });
   }
@@ -786,8 +771,6 @@ export class MachineAuthorityRegistry {
       ...(options.onLateOk === undefined ? {} : { onLateOk: options.onLateOk }),
       ...(options.onSent === undefined && deliveryPaneId === undefined ? {} : {
         onSent: (requestId: string) => {
-          // The caller's own sent hook runs first: if it throws, nothing is recorded, so the
-          // settlement can never arrive for a delivery nobody started counting.
           options.onSent?.(requestId);
           if (deliveryPaneId !== undefined) {
             const started: DeliveryEvent = { kind: "started", nodeId, paneId: deliveryPaneId, action, requestId };

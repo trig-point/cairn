@@ -1259,17 +1259,11 @@ function startResetNews(news: ResetNews, schedule: NonNullable<ComposeSidecarOpt
   };
 }
 
-/** Every typed delivery passes through the authority, host and remote alike: the feed learns of each by request id where it is dispatched. */
-export function wireDeliveryFeed(
-  authority: Pick<MachineAuthorityRegistry, "onDelivery">,
-  consumer: Pick<FeedConsumer, "deliveryStarted" | "deliverySettled">,
-): void {
+export function wireDeliveryFeed(authority: Pick<MachineAuthorityRegistry, "onDelivery">,
+  consumer: Pick<FeedConsumer, "deliveryStarted" | "deliverySettled">): void {
   authority.onDelivery((event) => {
-    if (event.kind === "started") {
-      consumer.deliveryStarted(event.nodeId, event.paneId, event.requestId);
-    } else {
-      consumer.deliverySettled(event.nodeId, event.paneId, event.requestId);
-    }
+    if (event.kind === "started") consumer.deliveryStarted(event.nodeId, event.paneId, event.requestId);
+    else consumer.deliverySettled(event.nodeId, event.paneId, event.requestId);
   });
 }
 

@@ -3,12 +3,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { Deadline, monotonicNowMs } from "@cairn/herdr-client";
 import type { AgentStateMessage } from "@cairn/contract";
-import {
-  MachineAuthorityRegistry,
-  type AuthorityDispatcherPort,
-  type DispatchedSettlement,
-  type LeaseTransition,
-} from "../src/connector-uplink/machine-authority.ts";
+import { MachineAuthorityRegistry, type AuthorityDispatcherPort, type DispatchedSettlement, type LeaseTransition } from "../src/connector-uplink/machine-authority.ts";
 import { wireDeliveryFeed } from "../src/compose.ts";
 import {
   QUESTION_DISCOVERY_SCHEDULE_MS,
@@ -922,13 +917,9 @@ void test("a question is re-asked with a new id after the agent worked in betwee
   });
 });
 
-/** The frames a browser feed subscription receives, whose delivery masking internal readers never see. */
 function browserFeed(harness: ReturnType<typeof createQuestionHarness>) {
   const messages: ReturnType<typeof createQuestionHarness>["messages"] = [];
-  const subscription = harness.consumer.handleClientMessage(
-    { type: "agent.feed.subscribe", requestId: "browser-display" },
-    (message) => { messages.push(message); },
-  );
+  const subscription = harness.consumer.handleClientMessage({ type: "agent.feed.subscribe", requestId: "browser-display" }, (message) => { messages.push(message); });
   return { messages, stop: (): void => { subscription?.(); } };
 }
 
@@ -965,11 +956,7 @@ void test("an in-flight delivery shows a resting pane working to the browser whi
         await clock.flush();
         assert.equal(lastAgentState(browser.messages, AGENT_ID)?.state, "unknown", fixture.agent);
         assert.equal(lastAgentState(browser.messages, AGENT_ID)?.unknownReason, fixture.agent === "muse" ? "screen-unreadable" : "prompt-unrecognized", fixture.agent);
-      } finally {
-        browser.stop();
-        stopScreen();
-        harness.close();
-      }
+      } finally { browser.stop(); stopScreen(); harness.close(); }
     });
   }
 });
@@ -1004,10 +991,7 @@ void test("a screen read issued during a delivery and finished after it settles 
       for (const frame of browser.messages.slice(framesAtStart)) {
         assert.notEqual(frame.message.type === "agent.state" ? frame.message.state : undefined, "unknown");
       }
-    } finally {
-      browser.stop();
-      harness.close();
-    }
+    } finally { browser.stop(); harness.close(); }
   });
 });
 
@@ -1054,10 +1038,7 @@ void test("overlapping deliveries hold the browser pane working until the last s
       harness.source.emit(snapshot);
       await clock.flush();
       assert.equal(lastAgentState(browser.messages, AGENT_ID)?.state, "unknown", "a settled pane does not stay wedged working");
-    } finally {
-      browser.stop();
-      harness.close();
-    }
+    } finally { browser.stop(); harness.close(); }
   });
 });
 
@@ -1081,10 +1062,7 @@ void test("an in-flight delivery does not suppress a proven question", async () 
       harness.consumer.deliverySettled("machine-a", PANE_ID, "question-start");
       await clock.flush();
       assert.equal(lastAgentState(browser.messages, AGENT_ID)?.state, "question");
-    } finally {
-      browser.stop();
-      harness.close();
-    }
+    } finally { browser.stop(); harness.close(); }
   });
 });
 
@@ -1165,9 +1143,67 @@ void test("authority delivery events drive the feed for a prompt on host and rem
         "started machine-b pane-b request-2",
         "settled machine-b pane-b request-2",
       ]);
-    } finally {
-      browser.stop();
-      harness.close();
-    }
+    } finally { browser.stop(); harness.close(); }
+  });
+});
+
+void test("a settled delivery unmasks at once: no working flash on a failed read, no delay from a discovery tick, and an away pane unmasks on settle", async () => {
+  await withFakeClock(async (clock) => {
+    const reader = new ScriptedPaneReader(); reader.manual = true;
+    const harness = createQuestionHarness({ reader });
+    const browser = browserFeed(harness);
+    try {
+      harness.source.open(1);
+      harness.reader.screens.set(PANE_ID, PLAIN_SHELL_SCREEN);
+      harness.source.emit(agentList([waitingAgent("idle")]));
+      await clock.flush();
+      reader.settleOldest();
+      await clock.flush();
+      assert.equal(lastAgentState(browser.messages, AGENT_ID)?.state, "unknown");
+      harness.consumer.deliveryStarted("machine-a", PANE_ID, "fail-start");
+      assert.equal(lastAgentState(browser.messages, AGENT_ID)?.state, "running");
+      harness.consumer.deliverySettled("machine-a", PANE_ID, "fail-start");
+      const framesAtSettle = browser.messages.length;
+      reader.failOldest();
+      await clock.flush();
+      assert.equal(lastAgentState(browser.messages, AGENT_ID)?.state, "unknown");
+      assert.equal(browser.messages.slice(framesAtSettle).some((frame) => frame.message.type === "agent.state" && frame.message.state === "running"), false, "no spurious working frame after the settle");
+      harness.consumer.deliveryStarted("machine-a", PANE_ID, "tick-start");
+      await clock.advance(QUESTION_TRACKING_INTERVAL_MS);
+      assert.equal(reader.pendingCount, 0, "a discovery tick during delivery issues no read");
+      harness.consumer.deliverySettled("machine-a", PANE_ID, "tick-start");
+      assert.equal(reader.pendingCount, 1, "the settle issues the deciding read");
+      reader.settleOldest();
+      await clock.flush();
+      assert.equal(lastAgentState(browser.messages, AGENT_ID)?.state, "unknown", "the first post-settle read unmasks");
+      harness.consumer.deliveryStarted("machine-a", PANE_ID, "away-start");
+      assert.equal(lastAgentState(browser.messages, AGENT_ID)?.state, "running");
+      harness.source.emit({ event: "agent.list", agents: [], open_switches: [{ id: "switch", state: "waiting", permissionMode: "bypass", pane_id: PANE_ID, terminal_id: AGENT_ID, session_id: "session-a" }] });
+      harness.consumer.deliverySettled("machine-a", PANE_ID, "away-start");
+      assert.equal(lastAgentState(browser.messages, AGENT_ID)?.state, "unknown", "an away pane unmasks when its delivery settles");
+      assert.equal(lastAgentState(harness.messages, AGENT_ID)?.state, "unknown");
+    } finally { browser.stop(); harness.close(); }
+  });
+});
+
+void test("a post-settle read that first recognizes a startup screen unmasks the browser at once", async () => {
+  await withFakeClock(async (clock) => {
+    const reader = new ScriptedPaneReader(); reader.manual = true;
+    const harness = createQuestionHarness({ reader, isKnownStartupScreen: (text) => text.includes("startup-marker") });
+    const browser = browserFeed(harness);
+    try {
+      harness.source.open(1);
+      harness.source.emit(agentList([waitingAgent("idle", { cairn_agent_id: "0d64dda8-17ab-4b62-85d7-726fb7ad7261", cairn_agent_id_status: "bound" })]));
+      await clock.flush();
+      reader.settleOldest(PLAIN_SHELL_SCREEN);
+      await clock.flush();
+      assert.equal(lastAgentState(browser.messages, AGENT_ID)?.state, "unknown");
+      harness.consumer.deliveryStarted("machine-a", PANE_ID, "startup-start");
+      assert.equal(lastAgentState(browser.messages, AGENT_ID)?.state, "running");
+      harness.consumer.deliverySettled("machine-a", PANE_ID, "startup-start");
+      reader.settleOldest("startup-marker screen");
+      await clock.flush();
+      assert.equal(lastAgentState(browser.messages, AGENT_ID)?.state, "unknown");
+    } finally { browser.stop(); harness.close(); }
   });
 });
