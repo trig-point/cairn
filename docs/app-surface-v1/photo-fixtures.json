@@ -8,7 +8,7 @@
       {"contractVersion":"1","appId":"app","definitionVersion":2,"sourceHash":"release-b","capabilities":{"agent":true,"images":true,"questions":true,"toolCallbacks":true,"stop":true,"resume":true,"corpus":true},"limits":{"maxBodyBytes":262144,"maxContextNoteBytes":32768,"maxToolCalls":4,"turnTimeoutMs":5000,"questionTimeoutMs":2000,"images":{"maxCount":4,"maxBytes":1048576,"mediaTypes":["image/jpeg","image/png"],"maxTurnBodyBytes":5856096,"maxImagesPerConversation":20,"maxEncodedImageBytesPerConversation":27962080}}}
     ],
     "createTurnRequest": [
-      {"clientMessageId":"message","text":"Hello","images":[{"mediaType":"image/png","data":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jI1sAAAAASUVORK5CYII="},{"mediaType":"image/jpeg","data":"/9j/"}]}
+      {"clientMessageId":"message","text":"Hello","images":[{"mediaType":"image/png","data":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jI1sAAAAASUVORK5CYII="},{"mediaType":"image/jpeg","data":"/9j/2wBDAAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQH/wAALCAABAAEBAREA/8QAJgABAAAAAAAAAAAAAAAAAAAAABABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQAAPwA//9k="}]}
     ]
   },
   "invalid": {

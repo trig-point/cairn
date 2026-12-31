@@ -54,7 +54,6 @@ and `mediaTypes` to a nonempty list of distinct `image/jpeg` and `image/png` val
 `maxImagesPerConversation` defaults to 20 and can be set lower. When
 `capabilities.images` is true, `limits.images` reports these four resolved
 settings, `maxTurnBodyBytes` and `maxEncodedImageBytesPerConversation`.
-The turn budget includes base64 and JSON framing and is capped at 8 MiB.
 The conversation budget counts base64 characters and equals the resolved
 image count times the maximum encoded length per image.
 
@@ -64,6 +63,8 @@ standard base64 with required padding. The JSON Schema checks the base64
 pattern and signature prefixes. JPEG starts with `/9j/` and PNG typically
 starts with `iVBORw0KGgo`. Runtime validation checks decoded byte length
 and reads the signature bytes to verify the declared media type.
+Consumers must enforce the `x-max-decoded-bytes` limit in addition to standard
+JSON Schema validation.
 
 ## Requests
 
