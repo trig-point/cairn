@@ -65,7 +65,9 @@ function seed(store: Awaited<ReturnType<typeof openAppSurfaceStore>>, appId: str
 }
 await withSharedPowerShell(async () => {
   await test("app transport separates credentials and refuses noncanonical and unmounted paths", async context => {
-    const world = await fixture(context), handle = await world.start(), call = http(handle.address.port);
+    const world = await fixture(context), handle = await world.start({
+      appSurface: mountAppSurface({ loadStore: () => world.store, mountConversationRoutes: false }),
+    }), call = http(handle.address.port);
     const key = seed(world.store, "app");
     assert.equal((await call("/assets-missing")).status, 200);
     for (const path of ["/api/app/unknown", "/api/app/v1/conversations", "/API/App/v1/capabilities", "/api%2fapp/v1/capabilities", settings + "/Apps/"]) {
@@ -167,7 +169,7 @@ await withSharedPowerShell(async () => {
     const app = http(handle.address.port, { ...world.appHeaders, ...bearer(key) });
     const read = APP_SURFACE_SCHEMAS.capabilities.parse(await (await app(capabilities)).json());
     assert.equal(read.limits.maxBodyBytes, APP_SETTINGS_SCHEMAS.maxBodyBytes);
-    assert.deepEqual(read.capabilities, { agent: false, questions: false, toolCallbacks: false, stop: false, resume: false, images: false, corpus: true });
+    assert.deepEqual(read.capabilities, { agent: true, questions: true, toolCallbacks: true, stop: true, resume: true, images: false, corpus: true });
     assert.equal((await app(corpus + "/search", "POST", { query: "note", scope: { allowedPrefixes: ["private"] } },
       { "content-type": "application/json; charset=utf-8" })).status, 200);
     assert.deepEqual(await (await app(corpus + "/list?limit=1")).json(), { docs: [doc] });
