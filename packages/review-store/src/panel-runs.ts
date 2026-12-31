@@ -123,6 +123,7 @@ export type StoredRunSlice = Readonly<{
   filesNotInPatch: readonly string[];
   targetBranch: string;
   mergeBase: string;
+  seats?: readonly Readonly<{ status: string }>[];
 }>;
 
 export function readStoredRunSlices(database: DatabaseSync, keys: readonly Readonly<{ machine: string; runId: string }>[]): Map<string, StoredRunSlice> {
@@ -132,13 +133,16 @@ export function readStoredRunSlices(database: DatabaseSync, keys: readonly Reado
       CASE WHEN json_valid(body_json) AND json_type(body_json, '$.changedFiles') = 'array' THEN json_extract(body_json, '$.changedFiles') ELSE NULL END AS changed_files_json,
       CASE WHEN json_valid(body_json) AND json_type(body_json, '$.filesNotInPatch') = 'array' THEN json_extract(body_json, '$.filesNotInPatch') ELSE NULL END AS files_not_in_patch_json,
       CASE WHEN json_valid(body_json) AND json_type(body_json, '$.targetBranch') = 'text' THEN json_extract(body_json, '$.targetBranch') ELSE NULL END AS target_branch,
-      CASE WHEN json_valid(body_json) AND json_type(body_json, '$.mergeBase') = 'text' THEN json_extract(body_json, '$.mergeBase') ELSE NULL END AS merge_base
+      CASE WHEN json_valid(body_json) AND json_type(body_json, '$.mergeBase') = 'text' THEN json_extract(body_json, '$.mergeBase') ELSE NULL END AS merge_base,
+      CASE WHEN json_valid(body_json) AND json_type(body_json, '$.seats') = 'array'
+        AND EXISTS (SELECT 1 FROM json_each(body_json, '$.seats') AS s WHERE json_extract(s.value, '$.status') IN ('reviewed', 'under_delivered'))
+        THEN 1 ELSE 0 END AS has_answer
     FROM main.${table} WHERE node_id = ? AND run_id = ?`);
   for (const { machine, runId } of keys) {
     const mapKey = JSON.stringify([machine, runId]);
     if (found.has(mapKey)) continue;
-    const row = lookup.get(machine, runId) as { commit_id: string; changed_files_json: string | null; files_not_in_patch_json: string | null; target_branch: string | null; merge_base: string | null } | undefined;
-    if (row === undefined || row.changed_files_json === null || row.files_not_in_patch_json === null || row.target_branch === null || row.merge_base === null) continue;
+    const row = lookup.get(machine, runId) as { commit_id: string; changed_files_json: string | null; files_not_in_patch_json: string | null; target_branch: string | null; merge_base: string | null; has_answer: number } | undefined;
+    if (row === undefined || row.has_answer !== 1 || row.changed_files_json === null || row.files_not_in_patch_json === null || row.target_branch === null || row.merge_base === null) continue;
     found.set(mapKey, {
       machine, runId, commit: row.commit_id, targetBranch: row.target_branch, mergeBase: row.merge_base,
       changedFiles: JSON.parse(row.changed_files_json) as readonly string[],

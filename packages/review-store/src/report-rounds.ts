@@ -10,7 +10,7 @@ import { readRepoLinks } from "./repository-links.ts";
 import { isPrNumber, roundVerdicts, type RoundVerdict } from "./round/format.ts";
 import { callerSeat, canonicalReviewSeatId } from "./round/payload.ts";
 import { commitRunPullRequestsByKey, countHead, countStoredRuns, pullRequestRunKeys, readStoredRunSlices, type StoredRunSlice } from "./panel-runs.ts";
-import { needsReader } from "./review-count.ts";
+import { gaveAnswer, needsReader } from "./review-count.ts";
 
 type Judge = { state: "judged" | "running" | "skipped" | "never asked" } | { state: "failed"; code: string };
 
@@ -281,9 +281,8 @@ function openFindings(findings: FindingMarks, checked: boolean): Pick<ReviewRoun
 }
 
 function readRawFindings(database: DatabaseSync, rounds: readonly ReportRound[]) {
-  const judged = new Set(rounds.filter(({ result }) => result !== null).map(({ key }) => key));
   const keys = [...new Set(rounds.map(({ key }) => key))];
-  if (keys.length === 0) return new Map<string, { findings: FindingMarks; checked: boolean }>();
+  if (keys.length === 0) return new Map<string, { findings: FindingMarks; recorded: boolean }>();
   const rows = database.prepare(`SELECT round_key, payload_json -> '$.findings' AS findings, EXISTS (SELECT 1 FROM review_seat seat
       WHERE seat.round_key = round.round_key AND seat.outcome_status = 'reviewed'
         AND instr(seat.seat_id, '${callerSeat}') <> 1) AS reviewed
@@ -292,7 +291,7 @@ function readRawFindings(database: DatabaseSync, rounds: readonly ReportRound[])
     // Only an absent list reads as not recorded; a list that cannot be read fails, without its text.
     const findings = storedFindingMarks.safeParse(row.findings === null ? [] : JSON.parse(row.findings));
     if (!findings.success) throw new Error("Review round contains invalid findings");
-    return [row.round_key, { findings: findings.data, checked: row.findings !== null && row.reviewed === 1 && judged.has(row.round_key) }];
+    return [row.round_key, { findings: findings.data, recorded: row.findings !== null && row.reviewed === 1 }];
   }));
 }
 
@@ -408,11 +407,12 @@ export function queryReviewTokens(database: DatabaseSync, { pullRequests, since 
         ...pullRequestTokens((own ?? []).flatMap(({ key }) => runs.get(key)!)),
         recorded: logical.groups.map(({ commit, members }) => {
           const started = members.filter((member) => member.started);
+          // max recordedAt so a split finished after merge never counts as reviewed at merge time.
           return {
             recordedAt: new Date(Math.max(...members.map((member) => instant(member.recordedAt)))).toISOString(),
             ...started.length > 0 ? { startedAt: new Date(Math.min(...started.map((member) => member.at))).toISOString() } : {},
             commit,
-            judged: members.every((member) => member.result !== null),
+            judged: groupResult(members) !== "not-recorded",
           };
         }),
       };
@@ -422,44 +422,28 @@ export function queryReviewTokens(database: DatabaseSync, { pullRequests, since 
 }
 
 const FULL_SHA = /^[0-9a-f]{40}$/u;
-type ReviewedSlice = Readonly<{
-  files: ReadonlySet<string>;
-  universeKey: string;
-  requiredFiles: ReadonlySet<string>;
-  targetBranch: string;
-  mergeBase: string;
-}>;
+type ReviewedSlice = Readonly<{ files: ReadonlySet<string>; universeKey: string; requiredFiles: ReadonlySet<string>; targetBranch: string; mergeBase: string }>;
 type LogicalGroup<T> = { number: number; commit: string; members: T[]; slice: ReviewedSlice | null; files: Set<string> | null };
 
-function nonEmptyStrings(value: unknown): readonly string[] | null {
-  if (!Array.isArray(value)) return null;
-  return value.every((entry): entry is string => typeof entry === "string" && entry.length > 0) ? value : null;
-}
+const nonEmptyStrings = (value: unknown): readonly string[] | null =>
+  Array.isArray(value) && value.every((entry): entry is string => typeof entry === "string" && entry.length > 0) ? value : null;
 
 function runReviewedSlice(run: Omit<StoredRunSlice, "machine" | "runId">): ReviewedSlice | null {
-  if (!FULL_SHA.test(run.commit)) return null;
+  if (!FULL_SHA.test(run.commit) || (run.seats !== undefined && !run.seats.some(gaveAnswer))) return null;
   if (typeof run.targetBranch !== "string" || run.targetBranch.length === 0 || typeof run.mergeBase !== "string" || run.mergeBase.length === 0) return null;
-  const changed = nonEmptyStrings(run.changedFiles);
-  const leftOut = nonEmptyStrings(run.filesNotInPatch);
+  const changed = nonEmptyStrings(run.changedFiles), leftOut = nonEmptyStrings(run.filesNotInPatch);
   if (changed === null || changed.length === 0 || leftOut === null) return null;
-  const universe = [...new Set(changed)].sort();
-  const excluded = new Set(leftOut);
+  const universe = [...new Set(changed)].sort(), excluded = new Set(leftOut);
   const files = new Set(universe.filter((path) => !excluded.has(path)));
   if (files.size === 0) return null;
-  return {
-    files,
-    universeKey: JSON.stringify(universe),
-    requiredFiles: new Set(universe.filter(needsReader)),
-    targetBranch: run.targetBranch,
-    mergeBase: run.mergeBase,
-  };
+  return { files, universeKey: JSON.stringify(universe), requiredFiles: new Set(universe.filter(needsReader)), targetBranch: run.targetBranch, mergeBase: run.mergeBase };
 }
 
 function runRefKey(ref: unknown): { machine: string; runId: string; key: string } | null {
   if (typeof ref !== "object" || ref === null) return null;
   const { machine, runId } = ref as { machine?: unknown; runId?: unknown };
-  if (typeof machine !== "string" || machine.length === 0 || typeof runId !== "string" || runId.length === 0) return null;
-  return { machine, runId, key: JSON.stringify([machine, runId]) };
+  return typeof machine === "string" && machine.length > 0 && typeof runId === "string" && runId.length > 0
+    ? { machine, runId, key: JSON.stringify([machine, runId]) } : null;
 }
 
 function runsReviewedSlice(refs: readonly unknown[], commit: string, storedByKey: ReadonlyMap<string, StoredRunSlice>): ReviewedSlice | null {
@@ -469,17 +453,13 @@ function runsReviewedSlice(refs: readonly unknown[], commit: string, storedByKey
   let meta: Omit<ReviewedSlice, "files"> | undefined;
   for (const ref of refs) {
     const parsed = runRefKey(ref);
-    if (parsed === null) return null;
-    const stored = storedByKey.get(parsed.key);
-    if (stored === undefined || stored.commit !== commit) return null;
-    const slice = runReviewedSlice(stored);
+    const stored = parsed === null ? undefined : storedByKey.get(parsed.key);
+    const slice = stored === undefined || stored.commit !== commit ? null : runReviewedSlice(stored);
     if (slice === null) return null;
     if (first) {
       first = false;
       meta = { universeKey: slice.universeKey, requiredFiles: slice.requiredFiles, targetBranch: slice.targetBranch, mergeBase: slice.mergeBase };
-    } else if (meta!.targetBranch !== slice.targetBranch || meta!.mergeBase !== slice.mergeBase || meta!.universeKey !== slice.universeKey) {
-      return null;
-    }
+    } else if (meta!.targetBranch !== slice.targetBranch || meta!.mergeBase !== slice.mergeBase || meta!.universeKey !== slice.universeKey) return null;
     for (const file of slice.files) files.add(file);
   }
   return files.size === 0 || meta === undefined ? null : { files, ...meta };
@@ -531,11 +511,27 @@ function isDisjointExtension(commit: string, base: ReviewedSlice, union: Readonl
 const coversRequired = (required: ReadonlySet<string>, covered: ReadonlySet<string>) =>
   [...required].every((path) => covered.has(path));
 
+function collectDisjointRun<T extends Pick<ReportRound, "key" | "commit">>(
+  rounds: readonly T[], start: number, commit: string, slice: ReviewedSlice, slices: ReadonlyMap<string, ReviewedSlice | null>,
+) {
+  const members: T[] = [rounds[start]!];
+  const union = new Set(slice.files);
+  let nextIndex = start + 1;
+  while (nextIndex < rounds.length) {
+    const candidate = rounds[nextIndex]!;
+    const candidateSlice = slices.get(candidate.key) ?? null;
+    if (!isDisjointExtension(commit, slice, union, commitOf(candidate.commit), candidateSlice)) break;
+    members.push(candidate);
+    for (const file of candidateSlice!.files) union.add(file);
+    nextIndex += 1;
+  }
+  return { members, union, nextIndex };
+}
+
 function assignLogicalRounds<T extends Pick<ReportRound, "key" | "commit">>(
   rounds: readonly T[],
   slices: ReadonlyMap<string, ReviewedSlice | null>,
-): { count: number; numbers: Map<string, number>; groups: LogicalGroup<T>[] } {
-  const numbers = new Map<string, number>();
+): { count: number; groups: LogicalGroup<T>[] } {
   const groups: LogicalGroup<T>[] = [];
   let index = 0;
   while (index < rounds.length) {
@@ -543,61 +539,65 @@ function assignLogicalRounds<T extends Pick<ReportRound, "key" | "commit">>(
     const commit = commitOf(first.commit);
     const slice = slices.get(first.key) ?? null;
     if (slice === null || !FULL_SHA.test(commit)) {
-      const number = groups.length + 1;
-      groups.push({ number, commit, members: [first], slice: null, files: null });
-      numbers.set(first.key, number);
+      groups.push({ number: groups.length + 1, commit, members: [first], slice: null, files: null });
       index += 1;
       continue;
     }
-    const members: T[] = [first];
-    const union = new Set(slice.files);
-    let nextIndex = index + 1;
-    while (nextIndex < rounds.length) {
-      const candidate = rounds[nextIndex]!;
-      const candidateSlice = slices.get(candidate.key) ?? null;
-      if (!isDisjointExtension(commit, slice, union, commitOf(candidate.commit), candidateSlice)) break;
-      members.push(candidate);
-      for (const file of candidateSlice!.files) union.add(file);
-      nextIndex += 1;
-    }
+    const { members, union, nextIndex } = collectDisjointRun(rounds, index, commit, slice, slices);
     if (members.length === 1 || coversRequired(slice.requiredFiles, union)) {
-      const number = groups.length + 1;
-      groups.push({ number, commit, members, slice, files: union });
-      for (const member of members) numbers.set(member.key, number);
+      groups.push({ number: groups.length + 1, commit, members, slice, files: union });
     } else {
       for (const member of members) {
-        const number = groups.length + 1;
-        groups.push({ number, commit, members: [member], slice: null, files: null });
-        numbers.set(member.key, number);
+        const memberSlice = slices.get(member.key) ?? null;
+        groups.push({ number: groups.length + 1, commit, members: [member], slice: memberSlice, files: memberSlice === null ? null : new Set(memberSlice.files) });
       }
     }
     index = nextIndex;
   }
-  return { count: groups.length, numbers, groups };
+  return { count: groups.length, groups };
 }
 
-function unjudgedCollapsesInto<T>(
-  lastGroup: LogicalGroup<T> | undefined,
+function collapsedUnjudgedNumber<T>(
+  groups: readonly LogicalGroup<T>[],
   commit: string,
   unjudgedRuns: readonly StoredRunSlice[],
-): boolean {
-  if (lastGroup === undefined || lastGroup.slice === null || lastGroup.files === null || unjudgedRuns.length === 0) return false;
-  const union = new Set(lastGroup.files);
+): number | undefined {
+  if (unjudgedRuns.length === 0 || !FULL_SHA.test(commit)) return undefined;
+  const end = groups.findLastIndex((group) => group.commit === commit);
+  if (end < 0) return undefined;
+  const tail = groups[end]!;
+  if (tail.slice === null || tail.files === null) return undefined;
+  const union = new Set(tail.files);
+  let start = end;
+  while (start > 0 && tail.members.length === 1) {
+    const prev = groups[start - 1]!;
+    if (prev.members.length !== 1 || !isDisjointExtension(commit, tail.slice, union, prev.commit, prev.slice)) break;
+    for (const file of prev.slice!.files) union.add(file);
+    start -= 1;
+  }
   for (const run of unjudgedRuns) {
     const slice = runReviewedSlice(run);
-    if (!isDisjointExtension(lastGroup.commit, lastGroup.slice, union, run.commit, slice) || run.commit !== commit) return false;
+    if (!isDisjointExtension(commit, tail.slice, union, run.commit, slice)) return undefined;
     for (const file of slice!.files) union.add(file);
   }
-  return coversRequired(lastGroup.slice.requiredFiles, union);
+  return coversRequired(tail.slice.requiredFiles, union) ? groups[start]!.number : undefined;
 }
 
-function groupResult(members: readonly ReportRound[]): ReviewRound["result"] {
+function groupResult(members: readonly Pick<ReportRound, "result" | "recordedAt">[]): ReviewRound["result"] {
   if (members.some((member) => member.result === "HOLD")) return "HOLD";
-  if (members.some((member) => member.result === null)) return "not-recorded";
-  return "SHIP";
+  let latest = members[0];
+  let latestAt = latest === undefined ? -Infinity : instant(latest.recordedAt);
+  for (const member of members.slice(1)) {
+    const at = instant(member.recordedAt);
+    if (at >= latestAt) {
+      latest = member;
+      latestAt = at;
+    }
+  }
+  return latest?.result ?? "not-recorded";
 }
 
-function groupAtIso(members: readonly ReportRound[]): string {
+function groupAtIso(members: readonly Pick<ReportRound, "at" | "recordedAt">[]): string {
   if (members.length === 1) return new Date(members[0]!.at).toISOString();
   return new Date(Math.max(...members.map((member) => Math.max(member.at, instant(member.recordedAt))))).toISOString();
 }
@@ -613,24 +613,26 @@ export function queryLastRounds(database: DatabaseSync, pullRequests: ReviewsInp
     const logical = assignLogicalRounds(own ?? [], slices);
     const lastGroup = logical.groups.at(-1);
     const exactGroup = group.head === undefined ? undefined : logical.groups.findLast((candidate) => candidate.commit === group.head);
-    return { repository, number, count: logical.count, lastGroup, exactGroup, group };
+    return { repository, number, count: logical.count, groups: logical.groups, lastGroup, exactGroup, group };
   });
   const rawFindings = readRawFindings(database, asked.flatMap(({ lastGroup, exactGroup }) => [
     ...(lastGroup?.members ?? []), ...(exactGroup?.members ?? []),
   ]));
-  return asked.map(({ repository, number, count, lastGroup, exactGroup, group }) => {
+  return asked.map(({ repository, number, count, groups, lastGroup, exactGroup, group }) => {
     const typed = (logicalGroup: LogicalGroup<ReportRound> | undefined): ReviewRound | null => {
       if (logicalGroup === undefined) return null;
       const { members } = logicalGroup;
+      const result = groupResult(members);
+      const entries = members.map((member) => rawFindings.get(member.key));
       const findings = openFindings(
-        members.flatMap((member) => rawFindings.get(member.key)!.findings),
-        members.every((member) => rawFindings.get(member.key)!.checked),
+        entries.flatMap((entry) => entry?.findings ?? []),
+        result !== "not-recorded" && entries.every((entry) => entry?.recorded === true),
       );
-      return { number: logicalGroup.number, result: groupResult(members), commit: logicalGroup.commit, at: groupAtIso(members), ...findings };
+      return { number: logicalGroup.number, result, commit: logicalGroup.commit, at: groupAtIso(members), ...findings };
     };
     const latest = typed(lastGroup);
     return { repository, number, round: group.head === undefined ? latest
-      : countedRound(database, { ...group, head: group.head }, latest, typed(exactGroup), count, lastGroup, required) };
+      : countedRound(database, { ...group, head: group.head }, latest, typed(exactGroup), count, groups, required) };
   });
 }
 
@@ -639,7 +641,7 @@ export function queryLastRounds(database: DatabaseSync, pullRequests: ReviewsInp
  * Without a stored run, use the recorded round of that commit if present, or fall back to the last reviewed commit.
  */
 function countedRound(database: DatabaseSync, asked: Parameters<typeof countHead>[1], last: ReviewRound | null, exact: ReviewRound | null, rounds: number,
-  lastGroup: LogicalGroup<ReportRound> | undefined, required: readonly ReviewCompany[]): ReviewRound | null {
+  groups: readonly LogicalGroup<ReportRound>[], required: readonly ReviewCompany[]): ReviewRound | null {
   let commit = asked.head;
   let counted = countHead(database, asked, required);
   if (!counted.stored) {
@@ -652,9 +654,9 @@ function countedRound(database: DatabaseSync, asked: Parameters<typeof countHead
   const { at } = counted;
   const readAt = at ?? (commit === asked.head ? exact?.at : undefined);
   if (readAt === undefined) return last;
-  const unjudgedStartsNew = counted.unjudged && !unjudgedCollapsesInto(lastGroup, commit, counted.unjudgedRuns);
-  return countedReviewRound(counted, commit, readAt, rounds, commit === asked.head ? exact?.number ?? rounds : last?.number ?? rounds,
-    asked.targetBranch !== undefined, unjudgedStartsNew);
+  const collapsedNumber = counted.unjudged ? collapsedUnjudgedNumber(groups, commit, counted.unjudgedRuns) : undefined;
+  const baseNumber = collapsedNumber ?? (commit === asked.head ? exact?.number ?? rounds : last?.number ?? rounds);
+  return countedReviewRound(counted, commit, readAt, rounds, baseNumber, asked.targetBranch !== undefined, counted.unjudged && collapsedNumber === undefined);
 }
 
 function countedReviewRound({ count, unjudged, rounds: counted }: ReturnType<typeof countStoredRuns>, commit: string, at: string, rounds: number, number: number,
@@ -680,14 +682,14 @@ export function mergeDisplayRound(rounds: readonly PullRequestRound[], head: str
   const lastGroup = logical.groups.at(-1);
   const exactGroup = logical.groups.findLast((candidate) => candidate.commit === head);
   if (counted.at !== undefined) {
-    const unjudgedStartsNew = counted.unjudged && !unjudgedCollapsesInto(lastGroup, head, counted.unjudgedRuns);
-    return countedReviewRound(counted, head, counted.at, logical.count, exactGroup?.number ?? logical.count, true, unjudgedStartsNew);
+    const collapsedNumber = counted.unjudged ? collapsedUnjudgedNumber(logical.groups, head, counted.unjudgedRuns) : undefined;
+    return countedReviewRound(counted, head, counted.at, logical.count, collapsedNumber ?? exactGroup?.number ?? logical.count,
+      true, counted.unjudged && collapsedNumber === undefined);
   }
   const chosen = exactGroup ?? lastGroup;
-  const round = chosen?.members.at(-1);
-  if (chosen === undefined || round === undefined) return null;
-  const { findings } = round.payload;
-  return { number: chosen.number, result: round.result ?? "not-recorded", commit: round.commit,
-    at: new Date(round.at).toISOString(),
-    ...openFindings(storedFindingMarks.parse(findings ?? []), findings !== undefined && round.reviewed && round.result !== null) };
+  if (chosen === undefined || chosen.members.length === 0) return null;
+  const result = groupResult(chosen.members);
+  const allFindings = chosen.members.flatMap((member) => storedFindingMarks.parse(member.payload.findings ?? []));
+  const checked = result !== "not-recorded" && chosen.members.every((member) => member.payload.findings !== undefined && member.reviewed);
+  return { number: chosen.number, result, commit: chosen.commit, at: groupAtIso(chosen.members), ...openFindings(allFindings, checked) };
 }

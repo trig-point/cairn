@@ -9,7 +9,7 @@ import { test, type TestContext } from "node:test";
 import WebSocket from "ws";
 import { APPROVE_REVIEW_ROUND, DECLINE_REVIEW_ROUND, OPERATOR_ANSWERS_PATH, OPERATOR_ASKS_PATH, operatorAskRequestSchema, type ServerMessage, type ReviewRoundWrite, PROTOCOL_VERSION_MIN as version, PROTOCOL_VERSION_MAX, fleetRailGroupsSnapshotSchema, parseServerMessage,
   DIRECTOR_PANE_STATE_PROTOCOL_VERSION_MIN, SIDECAR_AUTH_SUBPROTOCOL, SIDECAR_TOKEN_SUBPROTOCOL_PREFIX, type AskOperation, type AskResult, type FleetRailGroupsRequestMessage } from "@cairn/contract";
-import { decodeSocketText, machineSubprotocols, type ReviewHistoryOperation } from "@cairn/contract/fleet";
+import { decodeSocketText, machineSubprotocols, type ReviewHistoryServeOperation } from "@cairn/contract/fleet";
 import { createReviewHistory, dispatchReviewHistoryTool, openReviewHistory, openReviewRoundWriter, provisionReviewReceipts } from "@cairn/review-store";
 import { ConnectorUplinkServer } from "../src/connector-uplink/server.ts";
 import type { UplinkActionSettlement } from "../src/connector-uplink/action-dispatcher.ts";
@@ -1996,7 +1996,7 @@ void test("CAI-8028: host review checkpoint collapses disjoint split halves on t
   const writer = openReviewRoundWriter(options);
   context.after(async () => { writer.close(); await rm(directory, { recursive: true, force: true }); });
   let opSeq = 0;
-  const invokeStore = (operation: ReviewHistoryOperation, recordedAt?: string) => {
+  const invokeStore = (operation: ReviewHistoryServeOperation, recordedAt?: string) => {
     const reader = openReviewHistory(options);
     try {
       const operationId = "operationId" in operation && typeof operation.operationId === "string" ? operation.operationId : `op-${++opSeq}`;
@@ -2056,12 +2056,11 @@ void test("CAI-8028: host review checkpoint collapses disjoint split halves on t
     baseTime + 65_000, new AbortController().signal, false, () => undefined), "saved");
   assert.equal(calls.length, 1);
 
-  // Overlapping slice on sha3 advances to round 5; new headSha (sha4) with an unjudged disjoint split half stays at round 6.
+  // Overlapping slice on sha3 advances to round 5; new headSha (sha4) advances to round 6.
   recordSplit("r3-overlap", "3".repeat(40), ["src/b.ts"], 70_000, 71_000);
   assert.deepEqual(await reviewRoundTarget(port, member, { ...scope, round: 4 }), { error: "Review round or checkpoint changed" });
   assert.deepEqual(await reviewRoundTarget(port, member, { ...scope, round: 5 }), expected(5, 70_000));
   recordSplit("r4a", "4".repeat(40), ["src/b.ts"], 80_000, 81_000);
-  recordSplit("r4b-unjudged", "4".repeat(40), ["src/a.ts"], 85_000, 86_000, false);
   assert.deepEqual(await reviewRoundTarget(port, member, { ...scope, round: 6 }), expected(6, 80_000));
 });
 

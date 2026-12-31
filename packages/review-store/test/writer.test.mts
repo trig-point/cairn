@@ -3682,13 +3682,12 @@ void test("queryLastRounds collapses strictly disjoint split runs on the same he
   }).pullRequests as unknown as { round: (ReviewRound & { at: string }) | null }[])[0]!.round!;
   const recordSplit = (
     pr: number, runId: string, commit: string, changedFiles: readonly string[], filesNotInPatch: readonly string[], startedAt: string,
-    opts: { recordFindings?: boolean; targetBranch?: string; mergeBase?: string; verdict?: "SHIP" | "HOLD"; findings?: object[] } = {},
+    opts: { recordFindings?: boolean; targetBranch?: string; mergeBase?: string; verdict?: "SHIP" | "HOLD"; findings?: object[]; unavailable?: boolean } = {},
   ) => {
     const verdict = opts.verdict ?? "SHIP";
-    const seats = [
-      panelSeat(sol, `VERDICT: ${verdict}`, { startedAt }),
-      panelSeat("sonnet", `VERDICT: ${verdict}`, { askedModel: "sonnet", startedAt }),
-    ];
+    const seats = opts.unavailable
+      ? [panelSeat(sol, "", { status: "unavailable", verdict: null, startedAt })]
+      : [panelSeat(sol, `VERDICT: ${verdict}`, { startedAt }), panelSeat("sonnet", `VERDICT: ${verdict}`, { askedModel: "sonnet", startedAt })];
     assert.equal(call("review_run_record", panelRun({
       runId, commit, changedFiles: [...changedFiles], filesNotInPatch: [...filesNotInPatch],
       ...(opts.targetBranch !== undefined && { targetBranch: opts.targetBranch }),
@@ -3696,78 +3695,87 @@ void test("queryLastRounds collapses strictly disjoint split runs on the same he
       pullRequest: { repository: repo, number: pr }, seats, setUp: [{ seatId: sol, state: "set-up" }, { seatId: "sonnet", state: "set-up" }],
     })).status, "recorded");
     if (opts.recordFindings ?? true) {
-      assert.equal(call("review_findings_record", { runId, pr, findings: opts.findings ?? [] }).status, "recorded");
+      return call("review_findings_record", { runId, pr, findings: opts.findings ?? [] }) as Recorded;
     }
+    return undefined;
   };
+  const storedVerdict = (roundKey: string) =>
+    (sql.prepare("SELECT json_extract(payload_json, '$.roundVerdict') AS v FROM review_round WHERE round_key = ?").get(roundKey) as { v: string | null }).v;
 
-  // 1. Disjoint A+B on same headSha collapses to 1 (unjudged, recorded, and in mergeDisplayRound); generated file pnpm-lock.yaml does not block completeness.
+  // 1. Sequential A-then-B split (A stored with roundVerdict: null, B with SHIP) collapses to 1 with SHIP, worst: none, and judged: true in queryReviewTokens; pnpm-lock.yaml does not block completeness.
   const sha1 = "a".repeat(40);
-  recordSplit(101, "pr101-r1a", sha1, ["src/a.ts", "src/b.ts", "pnpm-lock.yaml"], ["src/b.ts", "pnpm-lock.yaml"], "2026-12-28T10:00:00.000Z");
+  const r1a = recordSplit(101, "pr101-r1a", sha1, ["src/a.ts", "src/b.ts", "pnpm-lock.yaml"], ["src/b.ts", "pnpm-lock.yaml"], "2026-12-28T10:00:00.000Z")!;
+  assert.equal(storedVerdict(r1a.roundKey!), null, "half A alone has null roundVerdict before B exists");
   recordSplit(101, "pr101-r1b", sha1, ["src/a.ts", "src/b.ts", "pnpm-lock.yaml"], ["src/a.ts", "pnpm-lock.yaml"], "2026-12-28T10:05:00.000Z", { recordFindings: false });
   assert.equal(lastRound(101, sha1).number, 1, "disjoint unjudged split B stays in logical round 1");
-  assert.equal(call("review_findings_record", { runId: "pr101-r1b", pr: 101, findings: [] }).status, "recorded");
-  assert.equal(lastRound(101).number, 1);
-  assert.equal(lastRound(101, sha1).number, 1);
+  const r1b = call("review_findings_record", { runId: "pr101-r1b", pr: 101, findings: [] }) as Recorded;
+  assert.equal(storedVerdict(r1b.roundKey!), "SHIP");
+  const seqHeadless = lastRound(101);
+  assert.deepEqual([seqHeadless.number, seqHeadless.result, seqHeadless.worst, seqHeadless.touches], [1, "SHIP", "none", []]);
+  const tokens = (call("host_reviews", { pullRequests: [], tickets: [], tokens: { pullRequests: [{ repository: repo, number: 101 }], since: "2026-12-01T00:00:00.000Z" } }) as unknown as { tokens: { pullRequests: { rounds: number; recorded: { judged: boolean }[] }[] } }).tokens.pullRequests[0]!;
+  assert.deepEqual([tokens.rounds, tokens.recorded.map((entry) => entry.judged)], [1, [true]]);
   const merged = call("host_merge_reviews", { pullRequests: [{ repository: repo, number: 101, head: sha1, targetBranch: "main", mergeBase: "c".repeat(40), baseTip: "c".repeat(40) }] }) as unknown as { round: ReviewRound }[];
   assert.equal(merged[0]!.round.number, 1, "mergeDisplayRound agrees on logical round count");
 
-  // 2. Incomplete split {a}+{b} of {a,b,c} fails closed as 2 rounds until {c} lands, then 3-way {a}+{b}+{c} collapses to 1.
-  const sha3Way = "b".repeat(40);
-  const threeFiles = ["src/a.ts", "src/b.ts", "src/c.ts"];
+  // 2. 3-way split: incomplete {a}+{b} fails closed as 2, pending unjudged {c} stays 1 (not 3), and recorded {a}+{b}+{c} collapses to 1.
+  const sha3Way = "b".repeat(40), threeFiles = ["src/a.ts", "src/b.ts", "src/c.ts"];
   recordSplit(102, "pr102-a", sha3Way, threeFiles, ["src/b.ts", "src/c.ts"], "2026-12-28T10:00:00.000Z");
   recordSplit(102, "pr102-b", sha3Way, threeFiles, ["src/a.ts", "src/c.ts"], "2026-12-28T10:05:00.000Z", { recordFindings: false });
   assert.equal(lastRound(102, sha3Way).number, 2, "incomplete unjudged 2-of-3 split fails closed as 2");
   assert.equal(call("review_findings_record", { runId: "pr102-b", pr: 102, findings: [] }).status, "recorded");
   assert.equal(lastRound(102).number, 2, "incomplete recorded 2-of-3 split fails closed as 2");
-  recordSplit(102, "pr102-c", sha3Way, threeFiles, ["src/a.ts", "src/b.ts"], "2026-12-28T10:10:00.000Z");
+  recordSplit(102, "pr102-c", sha3Way, threeFiles, ["src/a.ts", "src/b.ts"], "2026-12-28T10:10:00.000Z", { recordFindings: false });
+  assert.equal(lastRound(102, sha3Way).number, 1, "pending unjudged 3rd slice completes logical round 1 instead of bumping to 3");
+  assert.equal(call("review_findings_record", { runId: "pr102-c", pr: 102, findings: [] }).status, "recorded");
   assert.equal(lastRound(102).number, 1, "complete 3-way disjoint split collapses to 1");
 
-  // 3. Overlapping slice, mismatched changedFiles universe, different targetBranch/mergeBase, and different commits all fail closed as 2 rounds.
-  const shaOverlap = "c".repeat(40);
-  recordSplit(103, "pr103-a", shaOverlap, threeFiles, ["src/c.ts"], "2026-12-28T10:00:00.000Z");
-  recordSplit(103, "pr103-b", shaOverlap, threeFiles, ["src/a.ts"], "2026-12-28T10:05:00.000Z");
-  assert.equal(lastRound(103).number, 2, "overlapping slices count as 2");
-
-  recordSplit(104, "pr104-a", "d".repeat(40), ["src/a.ts", "src/b.ts"], ["src/b.ts"], "2026-12-28T10:00:00.000Z");
-  recordSplit(104, "pr104-b", "d".repeat(40), ["src/b.ts", "src/c.ts"], ["src/c.ts"], "2026-12-28T10:05:00.000Z");
-  assert.equal(lastRound(104).number, 2, "mismatched changedFiles universes fail closed");
-
-  recordSplit(105, "pr105-a", "e".repeat(40), ["src/a.ts", "src/b.ts"], ["src/b.ts"], "2026-12-28T10:00:00.000Z", { targetBranch: "main" });
-  recordSplit(105, "pr105-b", "e".repeat(40), ["src/a.ts", "src/b.ts"], ["src/a.ts"], "2026-12-28T10:05:00.000Z", { targetBranch: "release" });
-  assert.equal(lastRound(105).number, 2, "different targetBranch fails closed");
-
-  recordSplit(106, "pr106-a", "f".repeat(40), ["src/a.ts", "src/b.ts"], ["src/b.ts"], "2026-12-28T10:00:00.000Z", { mergeBase: "1".repeat(40) });
-  recordSplit(106, "pr106-b", "f".repeat(40), ["src/a.ts", "src/b.ts"], ["src/a.ts"], "2026-12-28T10:05:00.000Z", { mergeBase: "2".repeat(40) });
-  assert.equal(lastRound(106).number, 2, "different mergeBase fails closed");
-
-  recordSplit(107, "pr107-a", "1".repeat(40), ["src/a.ts", "src/b.ts"], ["src/b.ts"], "2026-12-28T10:00:00.000Z");
-  recordSplit(107, "pr107-b", "2".repeat(40), ["src/a.ts", "src/b.ts"], ["src/a.ts"], "2026-12-28T10:05:00.000Z");
-  assert.equal(lastRound(107).number, 2, "disjoint files on different commits never collapse");
-
-  // 4. Direct review_record rounds (no stored runs), non-40-hex commit refs, and missing filesNotInPatch metadata all fail closed as 2 rounds.
+  // 3. Overlap, mismatched universe, targetBranch, mergeBase, different commits, all-failed half, direct rounds, missing filesNotInPatch, malformed $.runs, and non-SHA refs all fail closed as 2.
+  for (const [pr, runA, runB] of [
+    [103, ["c".repeat(40), threeFiles, ["src/c.ts"], {}], ["c".repeat(40), threeFiles, ["src/a.ts"], {}]],
+    [104, ["d".repeat(40), ["src/a.ts", "src/b.ts"], ["src/b.ts"], {}], ["d".repeat(40), ["src/b.ts", "src/c.ts"], ["src/c.ts"], {}]],
+    [105, ["e".repeat(40), ["src/a.ts", "src/b.ts"], ["src/b.ts"], { targetBranch: "main" }], ["e".repeat(40), ["src/a.ts", "src/b.ts"], ["src/a.ts"], { targetBranch: "release" }]],
+    [106, ["f".repeat(40), ["src/a.ts", "src/b.ts"], ["src/b.ts"], { mergeBase: "1".repeat(40) }], ["f".repeat(40), ["src/a.ts", "src/b.ts"], ["src/a.ts"], { mergeBase: "2".repeat(40) }]],
+    [107, ["1".repeat(40), ["src/a.ts", "src/b.ts"], ["src/b.ts"], {}], ["2".repeat(40), ["src/a.ts", "src/b.ts"], ["src/a.ts"], {}]],
+    [112, ["3".repeat(40), ["src/a.ts", "src/b.ts"], ["src/b.ts"], {}], ["3".repeat(40), ["src/a.ts", "src/b.ts"], ["src/a.ts"], { unavailable: true }]],
+  ] as const) {
+    recordSplit(pr, `pr${pr}-a`, runA[0], runA[1], runA[2], "2026-12-28T10:00:00.000Z", runA[3]);
+    recordSplit(pr, `pr${pr}-b`, runB[0], runB[1], runB[2], "2026-12-28T10:05:00.000Z", runB[3]);
+    assert.equal(lastRound(pr).number, 2, `pr ${pr} must fail closed as 2 rounds`);
+  }
   assert.equal(call("review_record", { ...prRound("pr-108-a", 108), repo, targetRef: "a".repeat(40), changedFiles: ["src/a.ts"] }).status, "recorded");
   assert.equal(call("review_record", { ...prRound("pr-108-b", 108), repo, targetRef: "a".repeat(40), changedFiles: ["src/b.ts"] }).status, "recorded");
   assert.equal(lastRound(108).number, 2, "direct review_record rounds without stored runs never collapse");
 
-  recordSplit(109, "pr109-a", "4".repeat(40), ["src/a.ts", "src/b.ts"], ["src/b.ts"], "2026-12-28T10:00:00.000Z");
+  const r109a = recordSplit(109, "pr109-a", "4".repeat(40), ["src/a.ts", "src/b.ts"], ["src/b.ts"], "2026-12-28T10:00:00.000Z")!;
   recordSplit(109, "pr109-b", "4".repeat(40), ["src/a.ts", "src/b.ts"], ["src/a.ts"], "2026-12-28T10:05:00.000Z");
   assert.equal(lastRound(109).number, 1);
   sql.prepare("UPDATE review_panel_run SET body_json = json_remove(body_json, '$.filesNotInPatch') WHERE run_id = ?").run("pr109-a");
   assert.equal(lastRound(109).number, 2, "missing filesNotInPatch fails closed");
-  sql.prepare("UPDATE review_round SET target_ref = 'my-branch' WHERE json_extract(payload_json, '$.pr') = 109").run();
-  assert.equal(lastRound(109).number, 2, "non-40-hex commit ref fails closed");
+  sql.prepare("UPDATE review_round SET payload_json = json_set(payload_json, '$.runs', 'not-an-array') WHERE round_key = ?").run(r109a.roundKey!);
+  assert.equal(lastRound(109).number, 2, "malformed string $.runs fails closed without throwing");
 
-  // 5. Headless queryLastRounds aggregates HOLD, worst, and touches across all members of a collapsed split group.
+  recordSplit(113, "pr113-a", "0".repeat(40), ["src/a.ts", "src/b.ts"], ["src/b.ts"], "2026-12-28T10:00:00.000Z");
+  recordSplit(113, "pr113-b", "0".repeat(40), ["src/a.ts", "src/b.ts"], ["src/a.ts"], "2026-12-28T10:05:00.000Z");
+  assert.equal(lastRound(113).number, 1);
+  sql.prepare("UPDATE review_panel_run SET commit_id = 'my-branch' WHERE run_id IN ('pr113-a', 'pr113-b')").run();
+  sql.prepare("UPDATE review_round SET target_ref = 'my-branch' WHERE json_extract(payload_json, '$.pr') = 113").run();
+  assert.equal(lastRound(113).number, 2, "isolated non-40-hex commit ref fails closed");
+
+  // 4. Headless queryLastRounds AND mergeDisplayRound fallback aggregate HOLD, worst, and touches across A(HOLD) + B(SHIP).
   const shaHold = "5".repeat(40);
-  recordSplit(110, "pr110-a", shaHold, ["src/a.ts", "src/b.ts"], ["src/b.ts"], "2026-12-28T10:00:00.000Z", {
+  const r110a = recordSplit(110, "pr110-a", shaHold, ["src/a.ts", "src/b.ts"], ["src/b.ts"], "2026-12-28T10:00:00.000Z", {
     verdict: "HOLD",
     findings: [{ severity: "high", summary: "Auth bypass", locations: ["src/a.ts:1"], foundBy: "sonnet", corroboratedBy: [], assessment: "accepted", critical: false, touches: ["security"] }],
-  });
-  recordSplit(110, "pr110-b", shaHold, ["src/a.ts", "src/b.ts"], ["src/a.ts"], "2026-12-28T10:05:00.000Z", { verdict: "SHIP", findings: [] });
+  })!;
+  const r110b = recordSplit(110, "pr110-b", shaHold, ["src/a.ts", "src/b.ts"], ["src/a.ts"], "2026-12-28T10:05:00.000Z", { verdict: "SHIP", findings: [] })!;
+  sql.prepare("UPDATE review_round SET payload_json = json_set(payload_json, '$.roundVerdict', 'SHIP') WHERE round_key = ?").run(r110b.roundKey!);
+  assert.deepEqual([storedVerdict(r110a.roundKey!), storedVerdict(r110b.roundKey!)], ["HOLD", "SHIP"]);
   const agg = lastRound(110);
   assert.deepEqual([agg.number, agg.result, agg.worst, agg.touches], [1, "HOLD", "high", ["security"]]);
+  const fallback = call("host_merge_reviews", { pullRequests: [{ repository: repo, number: 110, head: "9".repeat(40), targetBranch: "main", mergeBase: "c".repeat(40), baseTip: "c".repeat(40) }] }) as unknown as { round: ReviewRound }[];
+  assert.deepEqual([fallback[0]!.round.number, fallback[0]!.round.result, fallback[0]!.round.worst, fallback[0]!.round.touches], [1, "HOLD", "high", ["security"]]);
 
-  // 6. Split R1/R2/R3 across 3 commits count as 3 logical rounds (not 6).
+  // 5. Split R1/R2/R3 across 3 commits count as 3 logical rounds (not 6).
   for (const [index, char] of (["6", "7", "8"] as const).entries()) {
     const commit = char.repeat(40);
     recordSplit(111, `pr111-r${index + 1}a`, commit, ["src/a.ts", "src/b.ts"], ["src/b.ts"], `2026-12-28T11:${String(index * 10).padStart(2, "0")}:00.000Z`);

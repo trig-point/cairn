@@ -384,20 +384,17 @@ void test("CAI-8028: split review halves collapse into logical board timeline ro
   let op = 0;
   const invoke = (operation: Parameters<typeof dispatchReviewHistoryTool>[0], recordedAt?: string) => {
     const history = openReviewHistory(options);
-    try {
-      return dispatchReviewHistoryTool(operation, { ...history, write: (req) => writer.writeWithReceipt({ callerNodeId: "box", operationId: `op-${++op}` }, req) }, recordedAt);
-    } finally { history.close(); }
+    try { return dispatchReviewHistoryTool(operation, { ...history, write: (req) => writer.writeWithReceipt({ callerNodeId: "box", operationId: `op-${++op}` }, req) }, recordedAt); }
+    finally { history.close(); }
   };
   for (const [runId, commit, leftOut, minute] of [["r1a", HEAD, "src/b.ts", 16], ["r1b", HEAD, "src/a.ts", 18], ["r2a", NEXT, "src/b.ts", 22], ["r2b", NEXT, "src/a.ts", 24]] as const) {
     const atIso = time(minute);
+    const seat = (seatId: string, askedModel: string) => ({ seatId, askedModel, cannotRunHere: false, votes: true, status: "reviewed", verdict: "SHIP", text: "VERDICT: SHIP", startedAt: atIso, durationMs: 1, durationSource: "measured", timedOut: false });
     assert.equal(invoke({ name: "review_run_record", operationId: `run-${runId}`, arguments: {
       version: 1, runId, repository: "o/r", commit, tree: "c".repeat(40), targetBranch: "main", targetCommit: "d".repeat(40), mergeBase: "d".repeat(40),
       changedFiles: ["src/a.ts", "src/b.ts"], filesNotInPatch: [leftOut], cleanBefore: true, cleanAfter: true, complete: true, stopCode: null,
       pullRequest: { repository: "o/r", number: 7 }, brief: { text: "Review", bytes: 6, sha256: "e".repeat(64) },
-      seats: [
-        { seatId: "codex-gpt-6.2-sol", askedModel: "gpt-6.2-sol", cannotRunHere: false, votes: true, status: "reviewed", verdict: "SHIP", text: "VERDICT: SHIP", startedAt: atIso, durationMs: 1, durationSource: "measured", timedOut: false },
-        { seatId: "sonnet", askedModel: "sonnet", cannotRunHere: false, votes: true, status: "reviewed", verdict: "SHIP", text: "VERDICT: SHIP", startedAt: atIso, durationMs: 1, durationSource: "measured", timedOut: false },
-      ],
+      seats: [seat("codex-gpt-6.2-sol", "gpt-6.2-sol"), seat("sonnet", "sonnet")],
       setUp: [{ seatId: "codex-gpt-6.2-sol", state: "set-up" }, { seatId: "sonnet", state: "set-up" }],
     } }, atIso).outcome, "tool-result");
     assert.equal(invoke({ name: "review_findings_record", operationId: `f-${runId}`, arguments: { runId, pr: 7, findings: [] } }, atIso).outcome, "tool-result");
