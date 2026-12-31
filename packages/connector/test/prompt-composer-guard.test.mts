@@ -907,6 +907,88 @@ const CODEX_DRAFT_SCREEN = [RULE, "\u001b[1m›\u001b[0m half a codex draft", RU
 const promptFixture = (name: string) => readFileSync(new URL(`../../sidecar/test/fixtures/prompt/${name}.txt`, import.meta.url), "utf8");
 const CODEX_WORKING_SCREEN = promptFixture("codex-0.174.0-working-ansi");
 const CODEX_QUESTION_SCREEN = promptFixture("codex-0.162.1-queued-question-collapsed-ansi");
+const IDLE_COMPOSER_SCREENS = [
+  { kind: "claude", empty: IDLE_SCREEN, working: fixture("turn-running-ansi"), draft: fixture("idle-draft-ansi"),
+    queued: [RULE, "❯\u00a0\u001b[2mPress up to edit queued messages\u001b[22m", RULE].join("\n"), menu: QUESTION_SCREEN },
+  { kind: "codex", empty: CODEX_EMPTY_SCREEN, working: CODEX_WORKING_SCREEN, draft: CODEX_DRAFT_SCREEN,
+    queued: ["• Queued follow-up inputs", "  ◦ queued notice", "", CODEX_EMPTY_SCREEN].join("\n"), menu: CODEX_QUESTION_SCREEN },
+  { kind: "agy", empty: promptFixture("agy-1.5.27-empty-plain"), working: promptFixture("agy-1.5.27-working-plain"),
+    draft: promptFixture("agy-1.5.27-typed-plain"), queued: promptFixture("agy-queued-turn-plain"),
+    menu: promptFixture("agy-1.5.27-approval-plain") },
+  { kind: "muse", empty: promptFixture("muse-1.4.25-empty-plain"), working: promptFixture("muse-1.4.25-working-plain"),
+    draft: promptFixture("muse-1.5.5-windows-draft-ansi"), menu: promptFixture("muse-1.4.25-approval-plain") },
+] as const;
+const IDLE_WAKE = { extra: { requireIdleComposer: true }, expectedAgent: { sessionId: SESSION_ID, terminalId: "term_fixture" } };
+const PROMPT_WRITES = new Set(["agent.prompt", "pane.send_text", "pane.send_keys"]);
+
+void test("an idle-composer wake reads the pane at write time for each supported agent", hang, async () => {
+  for (const { kind, empty } of [...IDLE_COMPOSER_SCREENS,
+    { kind: "agy", empty: promptFixture("agy-task-strip-plain") },
+    { kind: "muse", empty: promptFixture("muse-1.5.5-ask-me-plain") },
+  ]) {
+    for (const status of ["idle", "done"]) {
+      const daemon = new GuardDaemon(kind, NO_COMPOSER_SCREEN);
+      daemon.status = status;
+      daemon.atPromptConnect = () => { daemon.screen = empty; };
+      const reply = await sendPrompt(daemon, false, IDLE_WAKE);
+      assert.equal(reply.outcome, "ok", kind);
+      const methods = daemon.methods();
+      assert.ok(methods.indexOf("pane.read") >= 0 && methods.indexOf("pane.read") < methods.indexOf("agent.prompt"), kind);
+      assert.deepEqual(methods.filter(method => PROMPT_WRITES.has(method)), ["agent.prompt"], kind);
+    }
+  }
+});
+
+void test("an idle-composer wake writes nothing when the agent or composer is unsafe", hang, async () => {
+  const failures: string[] = [];
+  for (const { kind, empty, working, draft, menu, ...screens } of IDLE_COMPOSER_SCREENS) {
+    const cases = [
+      ["working status", empty, "working"], ["blocked status", empty, "blocked"], ["queued status", empty, "queued"],
+      ["unknown status", empty, undefined], ["working screen", working, "idle"], ["draft", draft, "idle"], ["menu", menu, "idle"],
+      ["unclear", NO_COMPOSER_SCREEN, "idle"], ["unreadable", new Error("pane read failed"), "idle"],
+      ...("queued" in screens ? [["queued screen", screens.queued, "idle"] as const] : []),
+      ...(kind === "agy" ? [
+        ["turn ending", promptFixture("agy-turn-ending-plain"), "idle"] as const,
+        ["running background task", promptFixture("agy-background-command-derived-plain"), "idle"] as const,
+        ["unclear background task", promptFixture("agy-background-clipped-derived-plain"), "idle"] as const,
+      ] : []),
+    ] as const;
+    for (const [label, screen, status] of cases) {
+      const daemon = new GuardDaemon(kind, screen);
+      daemon.status = status;
+      const reply = await sendPrompt(daemon, false, IDLE_WAKE);
+      if (reply.outcome !== "refused" || daemon.methods().some(method => PROMPT_WRITES.has(method))) failures.push(`${kind}: ${label}`);
+    }
+  }
+  assert.deepEqual(failures, []);
+});
+
+void test("an idle-composer wake refuses a changed or unsupported occupant without writing", hang, async () => {
+  const failures: string[] = [];
+  for (const { kind, empty } of IDLE_COMPOSER_SCREENS) {
+    const identity = { agent: kind, pane_id: PANE_ID, terminal_id: "term_fixture", agent_status: "idle", agent_session: { value: SESSION_ID } };
+    for (const [label, replacement, code] of [
+      ["session", { ...identity, agent_session: { value: "another-session" } }, "not-found"],
+      ["terminal", { ...identity, terminal_id: "another-terminal" }, "not-found"],
+      ["missing", undefined, "not-found"],
+      ["unsupported", { ...identity, agent: "other" }, "unsupported-action"],
+      ["session after screen read", { ...identity, agent_session: { value: "another-session" } }, "not-found"],
+    ] as const) {
+      const daemon = new GuardDaemon(kind, empty);
+      daemon.status = "idle";
+      const replace = () => { daemon.agentRecordSet = true; daemon.agentRecord = replacement; };
+      if (label === "session after screen read") {
+        daemon.afterAgentGet = () => { if (daemon.methods().includes("pane.read")) replace(); };
+      } else {
+        daemon.atPromptConnect = replace;
+      }
+      const reply = await sendPrompt(daemon, false, IDLE_WAKE);
+      if (refusalCode(reply) !== code || daemon.methods().some(method => PROMPT_WRITES.has(method))) failures.push(`${kind}: ${label}`);
+    }
+  }
+  assert.deepEqual(failures, []);
+});
+
 const FAILED = { id: "turn-1", at: "2026-12-28T08:00:00.000Z", error: { code: "server_error", curable: true, message: "500" } };
 
 async function retry(kind: string, screen: string, status: string, turn: typeof FAILED | { id: string; at: string } | null = FAILED,

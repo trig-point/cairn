@@ -1283,6 +1283,8 @@ export type PromptInputActionPayload = Readonly<{
   /** The operator's own message: nothing is typed into a Claude pane whose input line holds text. */
   inputLineCheck?: true;
   requireEmptyInputLine?: true;
+  /** Type a plain prompt only after checking the current agent and its idle, empty composer. */
+  requireIdleComposer?: true;
   /** Type only over an empty composer of this idle Claude session; only a connector offering agent.command.proof does. */
   requireIdleEmpty?: Readonly<{
     claudeSessionId: string;
@@ -2178,6 +2180,7 @@ export type ConnectorHelloFrame = Readonly<{
   /** Present when pane.keys reads a Claude input line and clears it on request. */
   clearLine?: true;
   strictInputLine?: true;
+  requireIdleComposer?: true;
   /** Present when this connector reads Muse conversations; absent refuses a Muse bypass start. */
   museRead?: true;
   museSwitch?: true;
@@ -2670,6 +2673,13 @@ function asRecord(value: unknown, context: string): Record<string, unknown> {
 
 function offeredFlag<TKey extends string>(record: Record<string, unknown>, key: TKey): Partial<Record<TKey, true>> {
   return (record[key] === true ? { [key]: true } : {}) as Partial<Record<TKey, true>>;
+}
+
+function idleComposerFlag(record: Record<string, unknown>): { requireIdleComposer?: true } {
+  if (record.requireIdleComposer !== undefined && record.requireIdleComposer !== true) {
+    throw new UplinkWireError("Uplink requireIdleComposer must be true when present");
+  }
+  return offeredFlag(record, "requireIdleComposer");
 }
 
 function requiredString(record: Record<string, unknown>, key: string): string {
@@ -3542,6 +3552,11 @@ function parseCompactRequirement(value: unknown): Readonly<{ confirmed?: Readonl
 
 function parsePromptInputPayload(value: unknown): PromptInputActionPayload {
   const payload = asRecord(value, "Uplink agent.prompt payload");
+  const idleComposer = idleComposerFlag(payload);
+  if (idleComposer.requireIdleComposer === true && (payload.delivery !== undefined || payload.attachments !== undefined
+    || payload.requireIdleEmpty !== undefined || payload.requireFailedTurn !== undefined || payload.firstClaudeBrief !== undefined)) {
+    throw new UplinkWireError("Uplink agent.prompt requireIdleComposer requires a plain prompt");
+  }
   if (payload.composerGuard !== undefined && payload.composerGuard !== true) {
     throw new UplinkWireError("Uplink agent.prompt composerGuard must be true when present");
   }
@@ -3573,6 +3588,7 @@ function parsePromptInputPayload(value: unknown): PromptInputActionPayload {
     ...(delivery === undefined ? {} : { delivery }),
     ...offeredFlag(payload, "inputLineCheck"),
     ...offeredFlag(payload, "requireEmptyInputLine"),
+    ...idleComposer,
     ...(first === undefined ? {} : { firstClaudeBrief: first }),
     ...(expected === undefined ? {} : { expectedAgent: expected }),
   };
@@ -6272,6 +6288,7 @@ function parseHelloFrame(
     ...frame,
     ...machineNameHelloFields(record),
     ...promptHelloFlags(record),
+    ...idleComposerFlag(record),
     ...paneCloseHelloFields(record),
     ...(build === undefined ? {} : { build }),
     ...reportedOs(record.os),

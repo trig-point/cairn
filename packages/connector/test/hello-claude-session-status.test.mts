@@ -142,3 +142,18 @@ void test("a connector with a Muse reader advertises it without action capabilit
     harness.stop();
   }
 });
+
+void test("only a prompt-capable connector advertises the idle-composer guard", () => {
+  const capable = connectorWith(undefined);
+  const reader = new LivePermissionModeReader({ codex: undefined, readClaude: () => Promise.resolve({}),
+    onDiagnostic: () => undefined });
+  const readOnly = connectorWith(undefined, reader);
+  try {
+    assert.ok(helloOf(capable.sent).capabilities?.includes("agent.prompt"));
+    assert.equal(helloOf(capable.sent).requireIdleComposer, true);
+    assert.equal(helloOf(readOnly.sent).requireIdleComposer, undefined);
+  } finally {
+    capable.stop();
+    readOnly.stop();
+  }
+});

@@ -2540,7 +2540,7 @@ export class FleetConnector {
       ...launchModels,
       ...launchStatus,
       ...(capabilities.some((action) => action === "pane.keys") ? { guardedStop: true as const, clearLine: true as const } : {}),
-      ...this.strictInputLineHello(capabilities),
+      ...this.promptGuardHello(capabilities),
       ...attachments,
       ...gatewayKey,
       ...gatewayCa,
@@ -2667,8 +2667,8 @@ export class FleetConnector {
     return this.options.daemonClient === undefined || this.options.commandProof === undefined ? {} : { agentCommandProof: true, sessionCommands: true };
   }
 
-  private strictInputLineHello(capabilities: readonly UplinkActionName[]): Readonly<{ strictInputLine?: true }> {
-    return capabilities.some(action => action === "agent.prompt") ? { strictInputLine: true } : {};
+  private promptGuardHello(capabilities: readonly UplinkActionName[]): Pick<ConnectorHelloFrame, "strictInputLine" | "requireIdleComposer"> {
+    return capabilities.some(action => action === "agent.prompt") ? { strictInputLine: true, requireIdleComposer: true } : {};
   }
 
   private ticketHello(): Readonly<{ agentTicketSet?: true }> {
