@@ -2,18 +2,20 @@
 import { isolatedHome } from "../test-support/isolated-home.mts";
 import "../test-support/require-isolated-home.mts";
 import { assertWindowsUpdateChildRelay } from "./test-support/windows-update-child-relay.mts";
+import { rehearsesStore } from "../packages/sidecar/src/rehearsal.ts";
+import { rehearsalFixture } from "./test-support/rehearsal-child.mts";
 import assert from "node:assert/strict";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, utimesSync, watch, writeFileSync, lstatSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve, sep, win32 } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { Worker } from "node:worker_threads";
 import { upgradeOwnsDefinitions, writeInstallRecord } from "../packages/cli/src/host-install-record.ts";
 import { installCommandResult } from "../packages/cli/src/install-command-result.ts";
 import { HERDR_WENT_BACK } from "../packages/cli/src/host-state.ts";
-import { HOST_INSTALL_SERVICE_PREFIX } from "../packages/contract/src/install-config.ts";
+import { buildHostInstallConfig, HOST_INSTALL_SERVICE_PREFIX } from "../packages/contract/src/install-config.ts";
 import { HOST_STATE_CHANGED_EXIT_CODE, HOST_STATE_RESTORE_READY, HOST_STATE_RESTORE_WAIT_EXIT_CODE } from "../packages/contract/src/config-values.ts";
 import { HOST_CHECK_PLAN_PREFIX, hostKeepRunningAllowed, HOST_STATE_CHANGED_CODE, HOST_STATE_UNVERIFIED_CODE } from "../packages/cli/src/host-state-snapshot.ts";
 import { HOST_INSTALL_CHECK_USAGE } from "../packages/cli/src/install.ts";
@@ -26,12 +28,12 @@ import * as runner from "./host-deploy-runner.mts";
 import {
   agentLister, agentProblems, archiveProblems, consentProblem, deploy, rollBack, saveStores, herdrDrift, herdrIdentity, herdrReader, installRefusal, keepTail, unpack, windowsArguments, type ChildResult, type DeployIo, type PowerShell, type RunChild,
   EXIT_CODES, freshReleaseFolder, herdrFromLauncher, installRecordFile, placeRelease, releaseInUse, releasesFolder, rollbackRelease, trackPlan, hostProblems, MANAGED_HERDR_DIRECTORY, parseAgents, parseGo, PRODUCT_TASK_PREFIXES,
-  readLiveJudges, Refused, reviewDatabase, runGo, sha256, TASK_NAME, verifiedArchive, writeOnce, type HerdrSnapshot, type HostFacts, type Paths, type Steps,
+  probeRehearsal, readLiveJudges, readRehearsalStores, Refused, rehearseRelease, reviewDatabase, runGo, sha256, TASK_NAME, verifiedArchive, writeOnce, type HerdrSnapshot, type HostFacts, type Paths, type Steps,
 } from "./host-deploy-runner.mts";
 
 import { programRunProgress, type RunJournal } from "./run-journal.mts";
 import { readTestTimeout } from "./run-package-tests.mts";
-import { UPDATE_NOTICE_FILE_NAME } from "../packages/contract/src/host-state-list.ts";
+import { HOST_STATE, UPDATE_NOTICE_FILE_NAME } from "../packages/contract/src/host-state-list.ts";
 const target = "1642a099d9e88e71de51f4706b321219d13b27b2";
 const rollback = "a226ca4ad0000000000000000000000000000000";
 const issued = Date.parse("2026-12-09T04:00:00.000Z");
@@ -655,6 +657,7 @@ function harness(context: Parameters<typeof scratch>[0], go: unknown, overrides:
     preflight: (run) => Promise.resolve({ managedHerdr: "herdr", configPath: "", archiveBytes: Buffer.alloc(0), readAgents: () => Promise.resolve([]),
       readHerdr: () => Promise.resolve(run.go.track === "herdr" ? resumeSnapshot(false) : herdrSnapshot()), pauseForResume: () => Promise.resolve() }),
     unpack: () => { mkdirSync(releaseDir, { recursive: true }); return Promise.resolve({ releaseDir, bin: "bin.js" }); },
+    rehearse: () => Promise.resolve(),
     saveStores: () => Promise.resolve({ folder: join(root, "private", "stores") }),
     deploy: () => Promise.resolve(),
     canary: () => Promise.resolve(),
@@ -664,6 +667,103 @@ function harness(context: Parameters<typeof scratch>[0], go: unknown, overrides:
   };
   return { paths, steps, releaseDir, neighbour };
 }
+
+void test("rehearsal refusals leave host tasks running and remove snapshots", async context => {
+  const cases = ["success", "herdr", "dry", "backup", "disk", "crash", "deadline", "stamp", "traversal", "duplicate", "reserve", "cleanup"] as const;
+  for (const scenario of cases) {
+    const { paths, steps } = harness(context, { ...goAt(scenario === "dry" ? "dry" : "run"), track: scenario === "herdr" ? "herdr" : "cairn" });
+    const live = join(paths.root, "live.sqlite"), stale = join(paths.owned, "rehearsal-old");
+    if (scenario !== "dry") mkdirSync(stale);
+    if (scenario === "backup") writeFileSync(live, "invalid SQLite");
+    else {
+      const database = new DatabaseSync(live);
+      database.exec("PRAGMA journal_mode=WAL; CREATE TABLE fixture (value TEXT); INSERT INTO fixture VALUES (zeroblob(300000))");
+      database.close();
+    }
+    const stores = ["tracked-work", "operator-asks"].map(name => ({ entry: { name }, live, saved: name }));
+    if (scenario === "traversal") stores[0]!.saved = join("..", "..", "escape");
+    if (scenario === "duplicate") stores.push(stores[0]!);
+    let elapsed = scenario === "reserve", entered = false, probed = false, stopped = false, diskReads = 0;
+    steps.rehearse = (run, configPath, release) => {
+      entered = true;
+      return rehearseRelease({ ...run, left: ceiling => elapsed ? runner.SWITCH_MS + runner.CANARY_ROLLBACK_RESERVE_MS : run.left(ceiling) }, { configPath }, release, {
+        stores: (_release, _configPath, home, timeout) => {
+          assert.equal(home.profile, paths.profile);
+          assert.ok(timeout <= runner.RUN_DEADLINE_MS - runner.SWITCH_MS - runner.CANARY_ROLLBACK_RESERVE_MS);
+          return Promise.resolve(stores);
+        },
+        freeBytes: () => {
+          if (scenario === "success" && ++diskReads === 3) {
+            const writer = new DatabaseSync(live);
+            try { writer.exec("INSERT INTO fixture VALUES (zeroblob(1000000))"); } finally { writer.close(); }
+          }
+          return scenario === "disk" ? 0 : Number.MAX_SAFE_INTEGER;
+        },
+        remove: path => { rmSync(path, { recursive: true }); if (scenario === "cleanup") throw new Error("cleanup blocked"); },
+        probe: () => {
+          probed = true;
+          if (scenario === "crash" || scenario === "cleanup") return Promise.reject(new Error("rehearsal child exited"));
+          if (scenario === "stamp") return Promise.reject(new Refused("rehearsal served the wrong SHA"));
+          elapsed = scenario === "deadline";
+          return Promise.resolve();
+        },
+      });
+    };
+    const save = steps.saveStores;
+    steps.saveStores = (...args) => { stopped = true; assert.equal(existsSync(stale), false); return save(...args); };
+    const ok = scenario === "success" || scenario === "herdr" || scenario === "dry";
+    assert.equal(await runGo(paths, steps), ok ? 0 : EXIT_CODES.REFUSED, scenario);
+    assert.equal(existsSync(join(paths.owned, "escape")), false);
+    assert.equal(entered, scenario !== "dry", scenario);
+    assert.equal(probed, !["dry", "backup", "disk", "traversal", "duplicate", "reserve"].includes(scenario), scenario);
+    if (scenario === "cleanup") assert.match(receiptsIn(paths.receipts.run)[0]?.reason ?? "", /child exited.*cleanup failed/u);
+    assert.equal(stopped, ok && scenario !== "dry", scenario);
+    assert.equal(readdirSync(paths.owned).some(name => name.startsWith("rehearsal-")), false, scenario);
+  }
+});
+
+void test("rehearsal store discovery leaves ask output and live config out of the snapshot", async context => {
+  const root = scratch(context), statePath = join(root, "fleet"), configPath = join(root, "config.json");
+  const config = buildHostInstallConfig({
+    nodeId: "host-a", browserOrigin: "https://127.0.0.1", uplinkHostname: "localhost", tunnelName: "test",
+    reviewResearchHostNodeId: "host-a", environment: { HOME: root }, repositoryRoot: root, nodeProgram: process.execPath, connectorLabel: "test",
+  });
+  writeFileSync(configPath, JSON.stringify({ ...config, sidecar: { ...config.sidecar, fleet: { ...config.sidecar?.fleet, statePath } } }));
+  for (const suffix of [".tracked-work", ".operator-asks", ".operator-ask-output", ".gateway-keys.json"]) {
+    writeFileSync(statePath + suffix, "fixture");
+  }
+  assert.deepEqual(HOST_STATE.filter(entry => rehearsesStore(entry.name)).map(entry => entry.name),
+    HOST_STATE.filter(entry => entry.kind === "sqlite" && !entry.keys && entry.name !== "ask-output").map(entry => entry.name));
+  const release = fileURLToPath(new URL("../", import.meta.url));
+  const child = await readRehearsalStores(release, configPath, { profile: root }, readTestTimeout(undefined, "hangCeilingMs"));
+  assert.deepEqual(child.map(store => store.saved), ["tracked-work", "operator-asks"]);
+});
+
+void test("the rehearsal probe rejects a crashing child, the wrong build, and a child that never reports ready",
+  { timeout: readTestTimeout(undefined, "hangCeilingMs") }, async context => {
+    const release = scratch(context), home = join(release, "home"), dist = join(release, "packages", "sidecar", "dist");
+    mkdirSync(home);
+    mkdirSync(dist, { recursive: true });
+    const bin = join(dist, "bin.js");
+    const ceiling = readTestTimeout(undefined, "hangCeilingMs");
+    const moduleUrl = new URL("./test-support/rehearsal-child.mts", import.meta.url);
+    const fixture = (mode: Parameters<typeof rehearsalFixture>[0], value = "") => {
+      const name = rehearsalFixture.name;
+      writeFileSync(bin, `import { ${name} } from ${JSON.stringify(moduleUrl.href)}; ${name}(${JSON.stringify(mode)}, ${JSON.stringify(value)});`);
+    };
+    fixture("crash");
+    await assert.rejects(probeRehearsal(release, home, target, ceiling), /child exited \(4\)/u);
+    fixture("stamp", rollback);
+    await assert.rejects(probeRehearsal(release, home, target, ceiling), /wrong SHA/u);
+    const marker = join(home, "started"), abort = new AbortController();
+    const watcher = watch(home, () => { if (existsSync(marker)) abort.abort(); });
+    try {
+      fixture("hang", marker);
+      await assert.rejects(probeRehearsal(release, home, target, ceiling,
+        AbortSignal.any([abort.signal, AbortSignal.timeout(ceiling)])), /deadline exceeded/u);
+      assert.equal(readFileSync(marker, "utf8"), "started");
+    } finally { watcher.close(); }
+  });
 
 void test("review database preflight accepts judge writes on the designated data host", () => {
   const databasePath = "C:/fixture/review.sqlite";
