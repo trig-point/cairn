@@ -1,5 +1,9 @@
 import type { historySchema, revision5Schema } from "./schema.ts";
 
+export type AidbReviewPublication =
+  | Readonly<{ status: "published"; path: string; sha256: string; publishedAt: string }>
+  | Readonly<{ status: "failed"; error: string; attemptedAt: string }>;
+
 export type ReviewRecordResult =
   | { readonly ok: true; readonly status: "recorded" | "already_recorded"; readonly roundKey: string;
       readonly eventCount: number; readonly supersedesRoundKey?: string }
@@ -40,6 +44,9 @@ export type RoundKey = HistoryKey<"review_round">[0];
 export type HistoryKeyPrefix<Table extends HistoryTable> = Prefix<HistoryKey<Table>>;
 
 export interface HistoryRound {
+  readonly runId?: string;
+  readonly reviewServiceVersion?: string;
+  readonly aidbReview?: AidbReviewPublication;
   readonly round: HistoryRow<"review_round">;
   readonly events: readonly HistoryRow<"review_event">[];
   readonly seats: readonly HistoryRow<"review_seat">[];

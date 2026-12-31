@@ -1545,7 +1545,7 @@
         "endProcesses"
       ],
       "arguments": "launch",
-      "reason": "ActionExecutor: hands out a PowerShell value; a parameter reaches a PowerShell launch"
+      "reason": "ActionExecutor: hands out a PowerShell value; a parameter reaches an expression the rule cannot follow"
     },
     "packages/connector/src/actions/launch-flags.ts#codexMcpRegistrationReader": {
       "value": [
@@ -1582,6 +1582,14 @@
       "result": [],
       "arguments": "launch",
       "reason": "createCodexAppServer: a parameter reaches codexAppServerFromConfig"
+    },
+    "packages/connector/src/app-agent/relay.ts#createAppAgentRelay": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "createAppAgentRelay: a parameter reaches createAppAgentSupervisor"
     },
     "packages/connector/src/app-agent/supervisor.ts#createAppAgentSupervisor": {
       "value": [
@@ -3861,6 +3869,10 @@
       "count": 1,
       "reason": "codexAppServerFromConfig in createCodexAppServer"
     },
+    "packages/connector/src/app-agent/relay.ts": {
+      "count": 1,
+      "reason": "createAppAgentSupervisor in execute"
+    },
     "packages/connector/src/app-agent/supervisor.ts": {
       "count": 8,
       "reason": "openReviewClaudeRoute in run; prepare in startTurn; privateDirectory in run (2); run in prepare; securePrivateDirectory in privateDirectory; startToolBridge in run; startTurn in createAppAgentSupervisor"
@@ -3874,8 +3886,8 @@
       "reason": "listenBridge in startToolBridge"
     },
     "packages/connector/src/bin.ts": {
-      "count": 62,
-      "reason": "AgentCliPresenceProbe in buildConnector; agentSignedOut in probeAgentSignedOut; buildConnector in closeOperationStore; buildConnector in runConnector (2); canonicalApprovalOptions in buildConnector; canonicalPublicationReporter in buildConnector; claudeSessionStatusReaderFor in buildConnector; closeOperationStore in operationStoreClose; codexCatalogRunner in buildConnector; codexMcpRegistrationReader in corpusMcpFlags; createCodexAppServer in buildConnector; createCodexAppServer in runConnector; createCodexAppServer in startCodexThreadServer; createCodexLbAccounts in providerAccountOptions (2); createCodexLbUsageReader in buildConnector; createCorpusApprovalWriter in canonicalApprovalOptions; createWindowsAgentCliResolver in providedPathCopies; createWindowsAgentCliResolver in serviceWindowsHarness; createWindowsAgentCliResolver in windowsAgyResolver (2); FleetConnector in buildConnector (3); FleetConnector in closeOperationStore; installGitHubLaneCommands in buildConnector; LaunchModelProbe in buildConnector; manageCodexProfile in verifySpawnProfile; museSkillsRunner in buildConnector; nodeLockProvider in buildConnector (2); nodeLockProvider in runConnector; nodeLockProvider in startConnector; openReviewClaudeRoute in buildConnector; openReviewCodexRoute in buildConnector; openTeamClaudeUsage in buildConnector; powershellPrivacy in buildConnector; prepareConnectorLocalListeners in runConnector; prepareMemberClaudeResume in buildConnector; prepareMemberClaudeResume in launch; providerAccountOptions in buildConnector; PublicationJobReader in buildConnector; readAgentSignIn in buildConnector; readAgentVersion in readServiceVersion; readAgentVersion in readVersion; readServiceVersion in buildConnector; readWindowsProcessStartedAtMs in windows; readWindowsProcessTable in readWindowsMuseTable; reconcileCodexHookRuntime in reconcileCodexHook; recordConnectorProcess in buildConnector; restartConnector in runCli; runConnector in runCli; runConnector in startConnector; scheduledGitFetch in runCli; securePrivateDirectory in createPrivateDirectory; serviceWindowsHarness in buildConnector; startLocalReviewHistoryListener in runConnector; stopUnsupervisedConnector in nodeLockProvider; systemCollectorDependencies in canonicalPublicationReporter; windowsAgyResolver in buildConnector; withSharedPowerShell in module scope"
+      "count": 63,
+      "reason": "AgentCliPresenceProbe in buildConnector; agentSignedOut in probeAgentSignedOut; buildConnector in closeOperationStore; buildConnector in runConnector (2); canonicalApprovalOptions in buildConnector; canonicalPublicationReporter in buildConnector; claudeSessionStatusReaderFor in buildConnector; closeOperationStore in operationStoreClose; codexCatalogRunner in buildConnector; codexMcpRegistrationReader in corpusMcpFlags; createAppAgentRelay in buildConnector; createCodexAppServer in buildConnector; createCodexAppServer in runConnector; createCodexAppServer in startCodexThreadServer; createCodexLbAccounts in providerAccountOptions (2); createCodexLbUsageReader in buildConnector; createCorpusApprovalWriter in canonicalApprovalOptions; createWindowsAgentCliResolver in providedPathCopies; createWindowsAgentCliResolver in serviceWindowsHarness; createWindowsAgentCliResolver in windowsAgyResolver (2); FleetConnector in buildConnector (3); FleetConnector in closeOperationStore; installGitHubLaneCommands in buildConnector; LaunchModelProbe in buildConnector; manageCodexProfile in verifySpawnProfile; museSkillsRunner in buildConnector; nodeLockProvider in buildConnector (2); nodeLockProvider in runConnector; nodeLockProvider in startConnector; openReviewClaudeRoute in buildConnector; openReviewCodexRoute in buildConnector; openTeamClaudeUsage in buildConnector; powershellPrivacy in buildConnector; prepareConnectorLocalListeners in runConnector; prepareMemberClaudeResume in buildConnector; prepareMemberClaudeResume in launch; providerAccountOptions in buildConnector; PublicationJobReader in buildConnector; readAgentSignIn in buildConnector; readAgentVersion in buildConnector; readAgentVersion in readServiceVersion; readServiceVersion in buildConnector; readWindowsProcessStartedAtMs in windows; readWindowsProcessTable in readWindowsMuseTable; reconcileCodexHookRuntime in reconcileCodexHook; recordConnectorProcess in buildConnector; restartConnector in runCli; runConnector in runCli; runConnector in startConnector; scheduledGitFetch in runCli; securePrivateDirectory in createPrivateDirectory; serviceWindowsHarness in buildConnector; startLocalReviewHistoryListener in runConnector; stopUnsupervisedConnector in nodeLockProvider; systemCollectorDependencies in canonicalPublicationReporter; windowsAgyResolver in buildConnector; withSharedPowerShell in module scope"
     },
     "packages/connector/src/claude-profile-launch.ts": {
       "count": 2,
@@ -4139,7 +4151,7 @@
     },
     "packages/sidecar/src/compose.ts": {
       "count": 25,
-      "reason": "claudeSessionStatusReaderFor in localClaudeSessionStatusReader; composedCorpusApproval in composeStartedSidecar; composeGatewayCleanupStatus in composeStartedSidecar; composeProfile in composeStartedSidecar; composeStartedSidecar in composeSidecar; createCorpusApprovalWriter in composedCorpusApproval; createLocalMetadataFeedSource in composeStartedSidecar; createSelfRevokeHandler in composeStartedSidecar; designDecisionCompliance in composeStartedSidecar (2); hostProfileSeparation in composeProfile; localClaudeSessionStatusReader in composeStartedSidecar; museProcessReader in createLocalMetadataFeedSource; openAppSurfaceStore in composeStartedSidecar; profileStoreSeparation in hostProfileSeparation; readWindowsProcessStartedAtMs in readStartedAtMs; readWindowsProcessTable in readWindowsMuseTable; reloadFleet in composeStartedSidecar; reloadFleet in reloadFleet; secureFleetGatewayCaDirectory in composeStartedSidecar; startTrackedWork in composeStartedSidecar; updateCommands in composeStartedSidecar (3); verifyReloadConfigDigest in reloadFleet"
+      "reason": "claudeSessionStatusReaderFor in localClaudeSessionStatusReader; composedCorpusApproval in composeStartedSidecar; composeGatewayCleanupStatus in composeStartedSidecar; composeProfile in composeStartedSidecar; composeStartedSidecar in composeSidecar; createCorpusApprovalWriter in composedCorpusApproval; createLocalMetadataFeedSource in composeStartedSidecar; createSelfRevokeHandler in composeStartedSidecar; designDecisionCompliance in composeStartedSidecar (2); hostProfileSeparation in composeProfile; localClaudeSessionStatusReader in composeStartedSidecar; museProcessReader in createLocalMetadataFeedSource; openAppSurfaceStore in loadStore; profileStoreSeparation in hostProfileSeparation; readWindowsProcessStartedAtMs in readStartedAtMs; readWindowsProcessTable in readWindowsMuseTable; reloadFleet in composeStartedSidecar; reloadFleet in reloadFleet; secureFleetGatewayCaDirectory in composeStartedSidecar; startTrackedWork in composeStartedSidecar; updateCommands in composeStartedSidecar (3); verifyReloadConfigDigest in reloadFleet"
     },
     "packages/sidecar/src/connector-uplink/registry-reload-report.ts": {
       "count": 23,

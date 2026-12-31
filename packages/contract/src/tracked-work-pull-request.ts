@@ -25,6 +25,7 @@ export const PULL_REQUEST_REPOSITORY_NOT_CONNECTED = "Repository is not connecte
 export const PULL_REQUEST_POINTS_BUDGET_TEXT = "GitHub's hourly share for single reads is used up. Try again later.";
 export const PULL_REQUEST_GITHUB_LIMIT_TEXT = "GitHub's limit is reached. Try again later.";
 export const PULL_REQUEST_READ_DEADLINE_MS = MAY_START_DEADLINE_MS;
+export const PULL_REQUEST_MERGE_CHECK_DEADLINE_MS = 75_000;
 const PULL_REQUEST_READ_RETRY_MS = 4_000;
 const PULL_REQUEST_NUMBER = /^[1-9][0-9]{0,9}$/u;
 

@@ -29,7 +29,7 @@ export type AgyActivity =
 
 export type AgyBlockedReason = "menu-or-approval";
 export type AgyUnclearReason = "no-composer" | "malformed-ansi" | "empty-task-strip";
-type AgyComposer = { borderWidth: number; bordersEqual: boolean; footer: AgyFooter; activity: AgyActivity; taskStrip: AgyTaskStrip };
+type AgyComposer = { borderWidth: number; bordersEqual: boolean; composerRows: number; footer: AgyFooter; activity: AgyActivity; taskStrip: AgyTaskStrip };
 export type AgyScreen =
   | { kind: "blocked"; reason: AgyBlockedReason }
   | ({ kind: "empty" } & AgyComposer)
@@ -228,7 +228,7 @@ export function parseAgyScreen(screen: string): AgyScreen {
     const bordersEqual = lines[upper]!.trimEnd().length === borderWidth;
     const taskStrip = parseTaskStrip(taskRows, footerRows.at(-1)?.trim() ?? "", footer, stripRule !== undefined,
       bordersEqual && (stripRule === undefined || lines[stripRule]!.trimEnd().length === borderWidth));
-    const box = { borderWidth, bordersEqual, footer, activity: readActivity(raw, lines, upper), taskStrip };
+    const box = { borderWidth, bordersEqual, composerRows: content.length, footer, activity: readActivity(raw, lines, upper), taskStrip };
     const rows = content.map((row, index) => (index === 0 ? row.replace(/^ ?>[ \u00a0]?/u, "") : row.replace(/^ {2}/u, "")).trimEnd());
     const draft = readDraft(rows, rawContent, raw.slice(upper, lower + 1).some(row => row.includes(ANSI)));
     const typed = styled.some((row, index) => row!.filter(({ character }) => character.trim() !== "")

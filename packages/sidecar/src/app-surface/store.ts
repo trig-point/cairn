@@ -149,6 +149,16 @@ function storeOperations(db: DatabaseSync) {
     revokeKey: (appId: string, keyId: string, at: string) =>
       db.prepare("UPDATE app_keys SET revokedAt = ? WHERE appId = ? AND keyId = ? AND revokedAt IS NULL").run(at, appId, keyId).changes !== 0,
     getConversation,
+    purgeNode(owner: Owner) {
+      return db.prepare(`SELECT workerNodeId FROM conversations JOIN purge_tombstones USING (conversationId, appId, workerNodeId)
+        WHERE conversations.appId = ? AND appUserId = ? AND conversationId = ? AND deletedAt IS NOT NULL AND completedAt IS NULL`).get(...owner)?.workerNodeId as string | undefined;
+    },
+    recoverTurns(at: string): void {
+      const orphaned = db.prepare("SELECT appId, appUserId, conversationId, activeTurnId AS turnId FROM conversations WHERE activeTurnId IS NOT NULL").all() as
+        { appId: string; appUserId: string; conversationId: string; turnId: string }[];
+      for (const { appId, appUserId, conversationId, turnId } of orphaned) this.appendEvent([appId, appUserId, conversationId],
+        JSON.stringify({ type: "turn_done", turnId, reason: "failed" }), at, undefined, { turnId, status: "failed" });
+    },
     listConversations: (appId: string, appUserId: string) => db.prepare(
       "SELECT * FROM conversations WHERE appId = ? AND appUserId = ? AND deletedAt IS NULL ORDER BY createdAt, conversationId").all(appId, appUserId) as Conversation[],
     addConversation(chat: Omit<Conversation, "deletedAt" | "lastTurnJson" | "activeTurnId">) {
@@ -183,10 +193,14 @@ function storeOperations(db: DatabaseSync) {
     completePurge: (appId: string, workerNodeId: string, conversationId: string, at: string) => db.prepare(
       "UPDATE purge_tombstones SET completedAt = ? WHERE appId = ? AND workerNodeId = ? AND conversationId = ? AND completedAt IS NULL"
     ).run(at, appId, workerNodeId, conversationId).changes !== 0,
-    appendEvent(owner: Owner, eventJson: string, createdAt: string, extraSecrets?: readonly string[]) {
+    appendEvent(owner: Owner, eventJson: string, createdAt: string, extraSecrets?: readonly string[],
+      terminal?: { turnId: string; status: "completed" | "tool_ended_turn" | "stopped" | "failed" }) {
       return inTransaction(db, () => {
         if (getConversation(...owner) === null) return null;
         const canonical = checkedJson(eventJson, extraSecrets, "event");
+        if (terminal !== undefined && db.prepare(`UPDATE conversations SET activeTurnId = NULL, lastTurnJson = ?, updatedAt = ?
+          WHERE ${owned} AND activeTurnId = ?`).run(JSON.stringify({ ...terminal, finishedAt: createdAt }),
+          createdAt, ...owner, terminal.turnId).changes === 0) return null;
         const conversationId = owner[2];
         const sequence = db.prepare(`INSERT INTO event_sequences VALUES (?, 1) ON CONFLICT (conversationId)
           DO UPDATE SET lastEventId = lastEventId + 1 RETURNING lastEventId`).get(conversationId) as { lastEventId: number };

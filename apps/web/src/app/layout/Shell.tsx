@@ -49,7 +49,7 @@ export interface ShellProps {
   phoneFullScreen?: boolean;
   /** The page has no rail at any width, so its centre takes the full width on desktop too. */
   railless?: boolean;
-  /** A page opened from the menu shows Back to the agents view at the left of the app bar. */
+  /** On a menu-opened page the app bar shows Back to the agents view, after the menu button. */
   backToAgents?: boolean;
 }
 
@@ -208,7 +208,8 @@ function AppBarMenu({ hasRouter, corpusSearch, menuItems, onSignOut }: AppBarMen
       </DropdownMenu.Trigger>
       <DropdownMenu.Portal>
         <DropdownMenu.Content
-          align="end"
+          align="start"
+          collisionPadding={8}
           className="cairn-app-bar__menu"
           sideOffset={4}
           onCloseAutoFocus={(event) => {
@@ -331,12 +332,18 @@ interface ShellHeaderProps {
   readonly menuItems: readonly ShellMenuItem[];
 }
 
-/** The app bar in every range: the product's name, the page's counts, and the menu. */
+/** The app bar in every range: the menu, the product's name, and the page's counts. */
 function ShellHeader({ homeLink, backToAgents, corpusSearch, hasRouter, headerContent, menuItems }: ShellHeaderProps): React.JSX.Element {
   const auth = useOptionalAuth();
   const showSignOut = canSignOut(auth);
   return (
     <header className="cairn-app-bar">
+      <AppBarMenu
+        corpusSearch={corpusSearch}
+        hasRouter={hasRouter}
+        menuItems={menuItems}
+        onSignOut={showSignOut && auth !== null ? () => signOut(auth) : null}
+      />
       {backToAgents ? <BackToAgents hasRouter={hasRouter} walk="back-to-agents" /> : null}
       {!homeLink
         ? <span className={HOME_CLASS_NAME}>{PRODUCT_NAME}</span>
@@ -344,12 +351,6 @@ function ShellHeader({ homeLink, backToAgents, corpusSearch, hasRouter, headerCo
           ? <Link aria-label={`${PRODUCT_NAME} home`} className={HOME_CLASS_NAME} to="/">{PRODUCT_NAME}</Link>
           : <a aria-label={`${PRODUCT_NAME} home`} className={HOME_CLASS_NAME} href="/">{PRODUCT_NAME}</a>}
       <div className="cairn-app-bar__content">{headerContent}</div>
-      <AppBarMenu
-        corpusSearch={corpusSearch}
-        hasRouter={hasRouter}
-        menuItems={menuItems}
-        onSignOut={showSignOut && auth !== null ? () => signOut(auth) : null}
-      />
     </header>
   );
 }

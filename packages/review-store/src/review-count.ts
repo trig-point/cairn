@@ -323,4 +323,5 @@ export function countReview(input: CountInput): ReviewCount {
 }
 
 /** Whether this seat ID and that one are the same reviewer. */
+export const reviewSeatCompany = (id: string) => bySeat.get(id)?.company;
 export const sameReviewer = (left: string, right: string) => reviewerOf(left) !== undefined && reviewerOf(left) === reviewerOf(right);

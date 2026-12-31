@@ -389,6 +389,7 @@ type OpenPullsLoopOptions = Readonly<{
     installed: (signal: AbortSignal) => Promise<{ repositories: ReadonlyMap<string, number>; incomplete: boolean }>;
     present: (name: string) => string;
     readPull: ReadPullNow;
+    decisionsHash?: () => string;
   }>;
   ownApp?: number | null;
   intervalMs?: number;
@@ -436,7 +437,8 @@ function retryAnswer({ reasons }: MayMergeAnswer, review: MergeReview): boolean 
   if (review.headCount.result === "not-read" || review.repair.result === "not-read") return true;
   const unknown = ({ kind, check }: MayMergeAnswer["reasons"][number]) =>
     kind === "mergeable-unknown" || check?.reason === "mergeable-unknown";
-  return reasons.some((reason) => reason.kind === "checks-not-read" || reason.kind === "pr-size-not-read" || (reason.check?.answer === "not-read" && !unknown(reason)))
+  return reasons.some((reason) => reason.kind === "checks-not-read" || reason.kind === "pr-size-not-read"
+    || reason.kind === "design-decision-not-read" || (reason.check?.answer === "not-read" && !unknown(reason)))
     || (reasons.length > 0 && reasons.every(unknown));
 }
 
@@ -528,6 +530,7 @@ export class ReadinessOpenPullsLoop {
 
   async #pollReadiness(readiness: NonNullable<OpenPullsLoopOptions["readiness"]>): Promise<void> {
     this.#inputs = [];
+    if (readiness.decisionsHash !== undefined && this.#options.store.observeDecisions(readiness.decisionsHash()) !== "saved") return;
     const signal = this.#stopping.signal;
     const reviews = readiness.reviews;
     const readCoverage = reviews === undefined ? undefined : readReviewedRepositories(reviews, signal).then((names) => { this.#reviewed = names; });

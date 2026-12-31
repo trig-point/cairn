@@ -134,7 +134,8 @@ const UNREAD: Readonly<Record<StartUnreadKind, string>> = {
 };
 
 function isUnreadMergeReason(reason: MergeReason): boolean {
-  if (reason.kind === "required-checks-not-read" || reason.kind === "checks-not-read" || reason.kind === "pr-size-not-read" || reason.kind === "readiness") return true;
+  if (reason.kind === "required-checks-not-read" || reason.kind === "checks-not-read" || reason.kind === "pr-size-not-read"
+    || reason.kind === "readiness" || reason.kind === "design-decision-not-read") return true;
   if (reason.kind === "required-check" && reason.check?.answer === "not-read") return true;
   if (reason.kind === "repair-check" && reason.repair?.result === "not-read") return true;
   return reason.kind === "review"
@@ -371,7 +372,10 @@ export function createLiftedStopsRoute(options: Options): LiftedStopsRoute {
       const changed = () => replySettings(response, 409, { refused: "changed", view });
       if (!sameMergeSubject(subject, repository, shown)) return changed();
       // A second click shows the digest of a lift in force; anything else that differs has changed.
-      const again = store.list(subject).find((each) => each.takenBack === undefined && digestOf(subject, each.reasons.map(({ reason }) => reason)) === sent.digest);
+      const current = new Set(rawReasons.flatMap(mergeStopReasonsOf).map(({ reason }) => stopReasonKey(reason)));
+      const again = store.list(subject).find((each) => each.takenBack === undefined
+        && each.reasons.every(({ reason }) => current.has(stopReasonKey(reason)))
+        && digestOf(subject, each.reasons.map(({ reason }) => reason)) === sent.digest);
       if (again === undefined && (!canLift || view.digest !== sent.digest)) return changed();
       if (!live()) return replySettings(response, 403, personWriteRefusal);
       const stored = again ?? store.liftMerge({ subject, why: sent.why, by: access.email, entries });

@@ -33,7 +33,7 @@ type Reject = (error: unknown) => void;
 type Finish = (result: CallToolResult) => void;
 type TurnOptions = {
   turnId: string; turnDeadlineAt: number; toolTimeoutMs: number; questionTimeoutMs: number;
-  emit(event: Suspension): void; clock?: Clock;
+  emit(event: Suspension): void; clock?: Clock; maxToolCalls?: number;
 };
 const closed = () => failure("Turn closed");
 const failure = (text: string): CallToolResult => ({ isError: true, content: [{ type: "text", text }] });
@@ -83,8 +83,10 @@ export function createToolTurn(options: TurnOptions) {
     queueMicrotask(drain);
     return true;
   }
+  let toolCalls = 0;
   function enqueue(run: Job["run"], signal?: AbortSignal): Promise<CallToolResult> {
     if (lifetime.signal.aborted || signal?.aborted) return Promise.resolve(closed());
+    if (options.maxToolCalls !== undefined && toolCalls++ >= options.maxToolCalls) return Promise.resolve(failure("Turn tool limit reached"));
     return new Promise((resolve, reject) => {
       const cancel = () => {
         if (!settle(job)) queue.splice(queue.indexOf(job), 1);

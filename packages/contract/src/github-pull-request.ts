@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { DESIGN_DECISION_MAX_WORDS_CHARS } from "./design-decision.ts";
 import { normalizeRepositoryKey } from "./repository-key.ts";
 
 export const GITHUB_PULL_REQUEST_PATH = "/api/github/pull-request";
@@ -69,8 +70,22 @@ export async function requestGitHubPullRequest({ repository, number, accessToken
   if (!response.ok) throw new Error(`GitHub pull request lookup failed (${response.status})`);
   return githubPullRequestResponseSchema.parse(await response.json());
 }
+export async function pullTitleBodyDigest(title: unknown, body: unknown): Promise<string | undefined> {
+  if (typeof title !== "string" || (typeof body !== "string" && body !== null)) return undefined;
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify([title, body ?? ""])));
+  return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
+}
+const decisionText = z.string().max(DESIGN_DECISION_MAX_WORDS_CHARS);
 const mergeCheckReasonSchema = z.looseObject({ kind: z.string().min(1), missing: z.string().min(1),
-  owner: z.enum(["pull-request-agent", "orchestrator", "github-ci"]) });
+  owner: z.enum(["pull-request-agent", "orchestrator", "github-ci"]),
+  decisionId: z.string().min(1).optional(), decisionDate: z.string().min(1).optional(), decisionWords: decisionText.optional(),
+  line: decisionText.min(1).optional(), chose: decisionText.optional(), proposal: decisionText.optional(),
+  evidenceHash: z.string().min(1).optional(), cause: decisionText.min(1).optional(),
+}).refine((reason) => {
+  if (reason.kind === "design-decision-not-read") return reason.cause !== undefined;
+  return reason.kind !== "design-decision" || [reason.decisionId, reason.decisionDate, reason.decisionWords, reason.line, reason.evidenceHash]
+    .every((part) => part !== undefined);
+}, "Missing design decision evidence");
 export const mergeCheckJudgmentSchema = z.looseObject({ answer: z.enum(["may-merge", "waits"]), ruleVersion: z.int().positive(), factsAt: z.iso.datetime(),
   reasons: z.array(mergeCheckReasonSchema) });
 export const mergeCheckAnswerSchema = z.discriminatedUnion("kind", [
@@ -80,6 +95,8 @@ export const mergeCheckAnswerSchema = z.discriminatedUnion("kind", [
     state: z.literal("OPEN"), headSha: githubMergeShaSchema, targetBranch: z.string().min(1),
     stops: z.enum(["on", "off", "not-read"]), enforcementSource: z.enum(["github-rule", "cairn-switch", "off", "not-read"]),
     diagnostic: z.string().min(1).optional(), designDecision: z.enum(["none", "blocking", "not-read"]),
+    designDecisionExcludedFiles: z.array(z.string().min(1)).optional(), designDecisionAdvisories: z.array(z.string().min(1)).optional(),
+    baseTip: githubMergeShaSchema.optional(), titleBodyDigest: z.string().regex(/^[a-f0-9]{64}$/u).optional(),
     mayMerge: mergeCheckJudgmentSchema, rawReasons: z.array(mergeCheckReasonSchema), keptAnswer: mergeCheckJudgmentSchema.optional(),
   }),
 ]);

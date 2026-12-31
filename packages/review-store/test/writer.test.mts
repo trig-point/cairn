@@ -3961,3 +3961,51 @@ void test("mixed-version split runs on the same head still count as one logical 
   const round = (call("host_reviews", { pullRequests: [{ repository: repo, number: 401, head }], tickets: [] }).pullRequests as unknown as { round: { number: number } | null }[])[0]!.round!;
   assert.equal(round.number, 1);
 });
+
+void test("review documents are deterministic and hash their exact UTF-8 bytes", (context) => {
+  const { open, read } = fixture(context);
+  const writer = open();
+  const original = { ...input, repo: "example/repo", pr: 12, findings: [{
+    id: "proof-finding", summary: "Résumé proof", assessment: "false_positive", severity: "low",
+    foundBy: input.census[0]!.seatId, corroboratedBy: [], locations: [], reason: "Already verified by the caller",
+  }] } as const;
+  const recorded = writer.recordRound(original, timestamp);
+  assert.ok(recorded.ok, JSON.stringify(recorded));
+  const document = read().readAidbReviewDocument(recorded.roundKey);
+  assert.ok(document);
+  assert.deepEqual(read().readAidbReviewDocument(recorded.roundKey), document);
+  assert.match(document.path, /^_global\/example\/repo\/pr-reviews\/[a-f0-9]{64}-pr-review\.md$/u);
+  assert.equal(document.sha256, createHash("sha256").update(Buffer.from(document.markdown)).digest("hex"));
+  assert.match(document.markdown, /kind: pr-review[\s\S]+https:\/\/github.com\/example\/repo\/pull\/12[\s\S]+Résumé proof[\s\S]+Already verified by the caller/u);
+});
+
+void test("AIDB receipts survive a revision-two database reopen and can be replaced", (context) => {
+  const { open, read, sql } = fixture(context);
+  sql.exec(`CREATE TABLE review_aidb_publication (
+    round_key TEXT PRIMARY KEY REFERENCES review_round(round_key) ON DELETE CASCADE,
+    receipt_json TEXT NOT NULL CHECK (json_valid(receipt_json))
+  ) STRICT`);
+  const writer = open();
+  const recorded = writer.recordRound(input, timestamp);
+  assert.ok(recorded.ok);
+  const { roundKey } = recorded;
+  const failed = { status: "failed", error: "Corpus unavailable", attemptedAt: timestamp } as const;
+  const published = { status: "published", path: "_global/example/repo/pr-reviews/proof-pr-review.md",
+    sha256: "a".repeat(64), publishedAt: timestamp } as const;
+  assert.equal(read().readRound(roundKey)?.aidbReview, undefined);
+  assert.equal(writer.queueAidbPublication(roundKey), true);
+  assert.deepEqual(read().pendingAidbPublications(), [roundKey]);
+  assert.equal(read().readRound(roundKey)?.aidbReview, undefined);
+  writer.recordAidbPublication(roundKey, failed);
+  writer.close();
+  assert.deepEqual(read().readRound(roundKey)?.aidbReview, failed);
+  const reopened = open();
+  assert.equal(reopened.queueAidbPublication(roundKey), true);
+  reopened.recordAidbPublication(roundKey, published);
+  assert.equal(reopened.queueAidbPublication(roundKey), false);
+  reopened.close();
+  assert.deepEqual(read().readRound(roundKey)?.aidbReview, published);
+  const rows = read().queryRounds({ roundKey }, timestamp);
+  assert.ok(!("status" in rows));
+  assert.deepEqual(rows[0]?.aidbReview, published);
+});

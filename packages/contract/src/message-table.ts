@@ -1,7 +1,7 @@
 import { AGENT_SWITCH_REASONS, AGENT_SWITCH_STATES } from "./agent-switch.ts";
 import { PERSON_CHECK_PROOF_MAX } from "./person-check.ts";
 import { ASK_ID_PATTERN, ASK_TEXT_MAX_CHARS } from "./ask-id.ts";
-import { DESIGN_DECISION_CHECKS, DESIGN_DECISION_TICKET_STATES, RECEIPT_UNREAD_REASONS, RECEIPT_WORDS_FOUND } from "./design-decision.ts";
+import { DESIGN_DECISION_CHECKS, DESIGN_DECISION_MAX_WORDS_CHARS, DESIGN_DECISION_TICKET_STATES, RECEIPT_UNREAD_REASONS, RECEIPT_WORDS_FOUND } from "./design-decision.ts";
 import { AGENT_ROLES } from "./agent-role.ts";
 import { AGENT_CONFIG_REASON_MAX } from "./fleet/harness.ts";
 import { TRANSPORT_DROP_CLOSE_CODES, TRANSPORT_DROP_CLOSE_REASONS } from "./protocol.ts";
@@ -284,6 +284,7 @@ export function usageRequestId(value: unknown): string | undefined {
 const nodeIdField = { kind: "string", minLength: 1 } as const;
 const nonEmptyStringField = { kind: "string", minLength: 1 } as const;
 const optionalTextField = { ...nonEmptyStringField, optional: true } as const;
+const decisionMergeText = { ...optionalTextField, pattern: `^[\\s\\S]{0,${DESIGN_DECISION_MAX_WORDS_CHARS}}$` } as const;
 const mergeRunFields = { machine: nonEmptyStringField, runId: nonEmptyStringField, commit: nonEmptyStringField } as const;
 const mergeFindingFields = {
   commit: nonEmptyStringField, round: nonEmptyStringField, id: nonEmptyStringField, summary: nonEmptyStringField,
@@ -314,10 +315,18 @@ const pullMayMergeField = {
       achieved: { ...achievedReviewField, optional: true },
       creditedBasis: optionalTextField,
     } },
-    reasons: { kind: "array", items: { kind: "object", fields: {
-      kind: { kind: "enum", values: ["conflict", "mergeable-unknown", "required-checks-not-read", "checks-not-read", "in-merge-queue", "required-check", "review", "serious-findings", "repair-check", "review-size", "pr-size", "pr-size-not-read", "readiness"] },
+    reasons: { kind: "array", items: { kind: "object", refinements: [
+      ...["decisionId", "line", "evidenceHash", "decisionWords", "decisionDate"].map((field) => ({
+        kind: "field-nullability", field, when: { field: "kind", operator: "equals", value: "design-decision" }, requirement: "non-null",
+      } as const)),
+      { kind: "field-nullability", field: "cause", when: { field: "kind", operator: "equals", value: "design-decision-not-read" }, requirement: "non-null" },
+    ], fields: {
+      kind: { kind: "enum", values: ["conflict", "mergeable-unknown", "required-checks-not-read", "checks-not-read", "in-merge-queue", "required-check", "review", "serious-findings", "repair-check", "review-size", "pr-size", "pr-size-not-read", "readiness", "design-decision", "design-decision-not-read"] },
       missing: nonEmptyStringField,
       owner: { kind: "enum", values: ["pull-request-agent", "orchestrator", "github-ci"] },
+      decisionId: optionalTextField, line: decisionMergeText, evidenceHash: optionalTextField,
+      decisionWords: { kind: "string", optional: true, pattern: decisionMergeText.pattern },
+      decisionDate: optionalTextField, chose: decisionMergeText, proposal: decisionMergeText, cause: decisionMergeText,
       check: { ...pullJudgedCheck, optional: true },
       reviewState: { kind: "enum", values: ["held", "findings-not-recorded", "not-recorded", "no-result", "not-read"], optional: true },
       reviewed: optionalTextField,
