@@ -183,6 +183,7 @@ export function dailyReviewLine(options: DailyReviewLineOptions): Readonly<{ che
       line.done = true;
       save(line.mark);
     };
+    // The daily review line is addressed only to the designated director.
     options.reports.submitNotice(target, line.text, {
       written,
       settled: (outcome) => {

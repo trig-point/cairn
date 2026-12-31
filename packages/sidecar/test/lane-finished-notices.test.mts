@@ -5,11 +5,12 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { herdrSessionSourceFor } from "@cairn/contract";
+import { hostInboxStorage, openInbox } from "../src/director-inbox.ts";
 import { FeedConsumer, QUESTION_DISCOVERY_SCHEDULE_MS, type ListedTurn, type RawAgentSnapshot } from "../src/feed/index.ts";
 import { TurnCheckpointStore } from "../src/feed/turn-checkpoint.ts";
 import { TURN_CHECKPOINT_MAX_AGE_MS, TurnCompletions } from "../src/feed/turn-completions.ts";
 import { LaneFinishedNotices, PARENT_WAIT_MS, SHELL_HOLD_MS } from "../src/router/lane-finished-notices.ts";
-import { ReportAttemptSource, type NoticeReceipts, type ReportAttemptListener, type ReportOutcome } from "../src/router/report-prompts.ts";
+import { ReportAttemptSource, type NoticeDelivery, type NoticeReceipts, type ReportAttemptListener, type ReportOutcome } from "../src/router/report-prompts.ts";
 import { agentList, paneClosed, rawAgent, readPromptFixture, RecordingQuestionObserver, ScriptedFeedSource, ScriptedPaneReader, withFakeClock } from "./feed-question-harness.mts";
 import { SteppedClock } from "./spawn-stages-harness.mts";
 
@@ -36,10 +37,10 @@ type Step = Partial<Pick<RawAgentSnapshot, "agent_status" | "completion_seq" | "
 type Checkpoint = Readonly<{ path: string; wall: { ms: number }; logs: string[] }>;
 
 /** A real FeedConsumer over scripted daemon lists, a stepped clock, and a report queue that records notices. */
-function world({ parentListed = true, parentRole = "orchestrator", settleNotices = true, checkpoint, subscribed = true, reopens = true, messageSources, messageWaiting, readApiErrorTurn, reader }:
+function world({ parentListed = true, parentRole = "orchestrator", settleNotices = true, checkpoint, subscribed = true, reopens = true, messageSources, messageWaiting, readApiErrorTurn, reader, storeNotice }:
   { parentListed?: boolean; parentRole?: "orchestrator" | "director"; settleNotices?: boolean; checkpoint?: Checkpoint; subscribed?: boolean; reopens?: boolean;
     messageSources?: readonly ReportAttemptSource[]; messageWaiting?: () => boolean;
-    readApiErrorTurn?: () => "pending" | "stopped" | "fine"; reader?: ScriptedPaneReader } = {}) {
+    readApiErrorTurn?: () => "pending" | "stopped" | "fine"; reader?: ScriptedPaneReader; storeNotice?: (text: string, delivery: NoticeDelivery | undefined) => void } = {}) {
   const laneSource = new ScriptedFeedSource(LANE_NODE);
   const parentSource = new ScriptedFeedSource(PARENT_NODE);
   let listAt = START;
@@ -55,7 +56,8 @@ function world({ parentListed = true, parentRole = "orchestrator", settleNotices
     feed: consumer, now: () => new Date(Date.parse(START) + clock.nowMs), timer: clock.timer, messageSources, messageWaiting, readApiErrorTurn,
     reports: {
       onReportAttempts: (listener) => { attempts = listener; return () => { attempts = undefined; }; },
-      submitNotice: (target, text, receipts) => {
+      submitNotice: (target, text, receipts, delivery) => {
+        storeNotice?.(text, delivery);
         assert.match(target.sessionId, /^session-orch/u);
         sent.push({ text, to: target.sessionId, receipts });
         // A message after each notice keeps the lane owed, so a finish counted twice still shows.
@@ -1132,6 +1134,23 @@ void test("a returning lane's lower counter sorts after its last completion", ()
   }
 });
 
+void test("turn notices replace the pending row across restart and a lower completion sequence", context => {
+  const checkpoint = checkpointAt(context), owner = { ref: { kind: "session", node: PARENT_NODE, value: JSON.stringify(["claude", "session-orch"]) } } as const;
+  const binding = { cairn_agent_id: "8fd90661-cb05-4b40-9bd2-79b9741e4890", cairn_agent_id_status: "bound" } as const;
+  for (const [generation, sequence] of [[0, 500], [1, 2]] as const) {
+    const db = openInbox(join(checkpoint.path, "..", "inbox")), inbox = hostInboxStorage(() => db, assert.fail);
+    const live = world({ checkpoint, storeNotice: (text, delivery) => {
+      assert.ok(typeof delivery === "object" && "noticeKind" in delivery);
+      assert.equal(inbox.upsertNotice(owner, { ...delivery, text }).kind, "stored");
+    } });
+    try {
+      const before: RawAgentSnapshot[] = generation ? [{ ...turn(0), agent_status: "idle" }, { ...busy, completion_seq: 0 }] : [turn(499)];
+      for (const row of [...before, turn(sequence)]) live.list(row, binding);
+      assert.partialDeepStrictEqual(inbox.openEntries(owner, "lanes"), { kind: "open", entries: [{ entry: {
+        subjectLaneRef: { kind: "cairn", node: LANE_NODE, value: binding.cairn_agent_id }, completionIdentity: { generation, sequence } } }] });
+    } finally { live.close(); db.close(); }
+  }
+});
 void test("a downward completion counter advances the generation even before the next finish", () => {
   const live = world();
   try {

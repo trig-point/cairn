@@ -1086,6 +1086,7 @@ export function createRoleGuideNotifier(options: Readonly<{
     }
     pending.add(occurrenceKey);
     let delivered = false;
+    // A role guide goes to the pane whose role changed.
     options.reports.submitNotice(
       { nodeId: resolved.nodeId, sessionId, occurrenceId: resolved.message.occurrenceId },
       text,
@@ -1122,6 +1123,7 @@ export function createRoleGuideNotifier(options: Readonly<{
           options.diagnostics(`Role guide notice for ${targetRole} (${agentLabel} on ${resolved.nodeId}) did not arrive: ${detail}.`);
         },
       },
+      "direct",
     );
   };
   const onRoleChanged: RoleGuideNotifier["onRoleChanged"] = (event) => {

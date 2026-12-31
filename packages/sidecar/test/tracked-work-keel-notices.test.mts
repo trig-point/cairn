@@ -154,8 +154,8 @@ function harness(store: TrackedWorkStore, initial: Partial<FleetReading> = {}, w
   const waits = new ReadyWaits({ hasTeam: () => true, store, fleet: () => state.fleet, now: () => state.clock });
   const notices = new KeelNotices({
     store,
-    reports: { submitNotice: (target, text, receipts) => {
-      sent.push({ target, text, receipts: receipts! });
+    reports: { submitNotice: (target, text, receipts, delivery) => {
+      assert.equal(delivery, "orchestrators"); sent.push({ target, text, receipts: receipts! });
       if (writesAtOnce) { receipts!.written(); receipts!.settled("written"); }
     } },
     fleet: () => { counts.fleet += 1; return state.fleet; },
