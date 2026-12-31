@@ -9,7 +9,6 @@ const HEX = /^[a-f0-9]{64}$/u;
 const NAMESPACE = /^net:\[\d+\]$/u;
 const PROBE_MS = 12_000;
 const OUTPUT_BYTES = 4096;
-
 export function parseMuseUsage(payload: unknown) {
   const record = (value: unknown) => typeof value === "object" && value !== null && !Array.isArray(value)
     ? value as Record<string, unknown> : undefined;
@@ -30,7 +29,6 @@ export function parseMuseUsage(payload: unknown) {
     const rounded = Math.round(percent);
     return { percentUsed: rounded === 0 ? 0 : rounded, resetAt: hasReset ? new Date(seconds * 1000).toISOString() : null };
   }
-
   const body = record(payload);
   if (body === undefined || (body.subs_usage != null && record(body.subs_usage) === undefined) ||
       (body.is_subs_active !== undefined && typeof body.is_subs_active !== "boolean")) return "failed" as const;
@@ -38,12 +36,10 @@ export function parseMuseUsage(payload: unknown) {
   const usage = record(body.subs_usage);
   return { fiveHour: window(usage?.window, true), weekly: window(usage?.weekly, false) };
 }
-
 type Reading = ReturnType<typeof museReadingSchema.parse>;
 type MuseProbe = Reading | "refused" | "failed" | "lost" | "subscription-inactive";
 type Docker = (args: string[], input: string, signal: AbortSignal) => Promise<{ exitCode: number; stdout: string }>;
 type Install = Parameters<typeof inspectInstalledGemini>[0];
-
 function helper(selector: string, network: string, deadline: number) {
   return `
 import { constants, openSync, readSync, fstatSync, closeSync, readdirSync, readlinkSync } from "node:fs";
@@ -107,7 +103,6 @@ try {
 } catch { process.exitCode = 1; }
 finally { clearTimeout(timer); }`;
 }
-
 export async function openCliproxyMuseUsage(docker: Docker, record: Install, signal: AbortSignal) {
   assertCliproxyDebugSafe();
   const adapter = { run: (args: readonly string[], _mode?: "capture", bound = signal) => docker([...args], "", bound) };
@@ -122,7 +117,6 @@ export async function openCliproxyMuseUsage(docker: Docker, record: Install, sig
   const ns = await docker(["exec", target.id, "readlink", "/proc/self/ns/net"], "", signal);
   const network = ns.stdout.trim();
   if (ns.exitCode !== 0 || !NAMESPACE.test(network) || !await verify()) return "failed" as const;
-
   async function run(selector: string, deadline: number) {
     const name = `cairn-muse-usage-${randomUUID()}`;
     try {
@@ -137,12 +131,10 @@ export async function openCliproxyMuseUsage(docker: Docker, record: Install, sig
       if (!(error instanceof Error)) throw error;
       return undefined;
     } finally {
-      try { await docker(["rm", "-f", name], "", AbortSignal.timeout(4000)); }
-      catch (error) { if (!(error instanceof Error)) throw error; }
+      await docker(["rm", "-f", name], "", AbortSignal.timeout(4000)).catch((error: unknown) => ({ error }));
     }
     return undefined;
   }
-
   const account = await run("", Date.now() + 5000);
   if (account === "no-account") return account;
   if (typeof account !== "string" || !HEX.test(account)) return "failed" as const;
