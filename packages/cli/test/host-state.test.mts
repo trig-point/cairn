@@ -1,4 +1,4 @@
-import { MERGE_STOPS_SWITCH_TABLE } from "@cairn/contract/lifted-stops";
+import { MERGE_STOPS_SWITCH_TABLE, liftSchema } from "@cairn/contract/lifted-stops";
 import "../../../test-support/isolated-home.mts";
 import "../../../test-support/require-isolated-home.mts";
 import assert from "node:assert/strict";
@@ -433,18 +433,22 @@ cases.push(suite.test("update undo and re-upgrade preserve readable design refus
   assert.equal(await saveHostState(saved, folder), 0, lines.join("\n"));
   link.release = "cairn-new";
   run(starts, `INSERT INTO readiness_starts VALUES ('start', '[{"kind":"wait","where":"description","words":"Use the proxy conflicts with use the direct API","decisionId":"muse","line":"use the direct API","evidenceHash":"proof"}]')`);
-  run(stops, `INSERT INTO lifts VALUES ('lift', 'ticket', '{"reasons":[{"reason":{"kind":"design-decision","decisionId":"muse","line":"use the direct API","evidenceHash":"proof"},"text":"Use the proxy"}]}')`);
+  const lift = { id: "lift", subject: { kind: "start", connectionId: "work", issueId: "muse" }, ticket: "CAI-7618",
+    by: "operator", why: "Approved", at: "2026-12-30T00:00:00Z",
+    reasons: [{ reason: { kind: "design-decision", decisionId: "muse", line: "use the direct API", evidenceHash: "proof" }, text: "Use the proxy" }] };
+  run(stops, `INSERT INTO lifts VALUES ('lift', 'ticket', '${JSON.stringify(lift)}')`);
   assert.equal(await restoreHostState(saved, folder), 0, lines.join("\n"));
   assert.equal(link.release, "cairn-8a8d58b");
   assert.deepEqual(query(starts, "PRAGMA user_version"), [{ user_version: 1 }]);
   assert.deepEqual(query(starts, `SELECT json_extract(reasons, '$[0].kind') AS kind, json_extract(reasons, '$[0].words') AS words FROM readiness_starts`),
     [{ kind: "wait", words: "Use the proxy conflicts with use the direct API" }]);
+  assert.deepEqual(query(stops, "SELECT json_extract(record, '$.reasons[0].text') AS text FROM lifts"), [{ text: "Use the proxy" }]);
   assert.equal(await saveHostState(saved, folder + "-again"), 0, lines.join("\n"));
   run(stops, `UPDATE lifts SET record = json_set(record, '$.takenBack', json('{"by":"operator","at":"2026-12-31T00:00:00Z"}'))`);
   link.release = "cairn-new";
   assert.deepEqual(query(starts, "SELECT json_extract(reasons, '$[0].decisionId') AS decision FROM readiness_starts"), [{ decision: "muse" }]);
-  assert.deepEqual(query(stops, "SELECT json_extract(record, '$.reasons[0].reason.evidenceHash') AS proof, json_extract(record, '$.takenBack.by') AS by FROM lifts"),
-    [{ proof: "proof", by: "operator" }]);
+  const [row] = query(stops, "SELECT record FROM lifts");
+  assert.deepEqual(liftSchema.parse(JSON.parse(String(row?.record))), { ...lift, takenBack: { by: "operator", at: "2026-12-31T00:00:00Z" } });
 }));
 cases.push(suite.test("a saved set holds every file on the list, and the tasks, variables and release link", async (context) => {
   const { live, lines, folder, host: saved } = host(context);

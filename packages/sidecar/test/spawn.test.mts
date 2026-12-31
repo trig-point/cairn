@@ -1692,7 +1692,12 @@ async function startStopWorld(context: test.TestContext, options: { pool?: LaneR
     schedule: (delayMs, callback) => clock.timer(callback, delayMs), now: clock.clock, diagnostics: () => undefined,
   }));
   const route = { label: "Own login", revision: "a".repeat(64) };
-  const port = new FakeSpawnPort();
+  const copies: string[] = [];
+  const laneCopy: NonNullable<DaemonSpawnPort["laneCopy"]> = nodeId => {
+    copies.push(nodeId);
+    return Promise.resolve("unoffered");
+  };
+  const port = Object.assign(new FakeSpawnPort(), { laneCopy });
   const handler = new SpawnHandler({
     starts, startStops: lifts, resumeFor: () => true, ...options.design, ...(options.pool === undefined ? {} : { reservations: options.pool }),
     accountRefusalFor: () => undefined, machines: { isConnected: () => true }, port,
@@ -1701,7 +1706,7 @@ async function startStopWorld(context: test.TestContext, options: { pool?: LaneR
     startTimeoutMs: 5_000, readinessTimeoutMs: 1_000, daemonCallTimeoutMs: 1_000, clock: clock.clock, timer: clock.timer,
     onDiagnostic: (message) => diagnostics.push(message),
   });
-  return { startsPath, liftsPath, diagnostics, clock, lifts, starts, port, handler };
+  return { startsPath, liftsPath, diagnostics, clock, lifts, starts, port, handler, copies };
 }
 
 void test("start switch off never waits, and on refuses each hold reason on web and managed starts with ticket-waits and frees slot", async (context) => {
@@ -1912,7 +1917,7 @@ void test("the day-one decision stops all four spawn paths even when start recor
   });
   context.after(async () => { await models.stop(); });
   let latest: StartReason | undefined;
-  const { handler, port, startsPath, starts, lifts } = await startStopWorld(context, { pool, read: emptyJudgment, design: {
+  const { handler, port, startsPath, starts, lifts, copies } = await startStopWorld(context, { pool, read: emptyJudgment, design: {
     resumeTicket: () => ({ kind: "ticket", key: "CAI-7632", from: "session" }),
     readDecisionStart: async (key, signal) => {
       requested.push(key);
@@ -1949,7 +1954,7 @@ void test("the day-one decision stops all four spawn paths even when start recor
     assert.deepEqual(notices, requested);
     assert.equal(votes.length, requested.length * 2);
     assert.equal(new Set(votes).size, 2);
-    assert.deepEqual(port.calls, []);
+    assert.deepEqual([port.calls, copies], [[], []]);
     pool.checkCapacity("machine-a", 2);
   } finally { lock.close(); }
   starts.drain();
@@ -1963,6 +1968,7 @@ void test("the day-one decision stops all four spawn paths even when start recor
   const lift = lifts.lift({ subject: { kind: "start", ...designIssue }, ticket: "CAI-7618", why: "Operator approved", by: "operator", reasons: [latest] });
   assert.ok(lift);
   assert.equal((await send("lifted", "CAI-7618")).type, "agent.spawned");
+  assert.deepEqual(copies, ["machine-a"]);
   lifts.takeBack(lift.id, "operator");
   assert.partialDeepStrictEqual(await send("taken-back", "CAI-7618"), { code: "ticket-waits" });
 });
