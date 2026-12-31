@@ -22,6 +22,8 @@ export type HostStateRoots = Readonly<Partial<Record<PlaceRoot, string>>>;
 
 /** Appended to the host's state path. */
 export const DESIGN_DECISION_READINGS_SUFFIX = ".design-decision-readings.sqlite";
+export const APP_SURFACE_SQLITE_SUFFIX = ".app-surface.sqlite";
+export const APP_AGENT_CHATS_DIRECTORY = "app-agent-chats";
 export const RESET_NEWS_SUFFIX = ".reset-news.sqlite";
 export const DIRECTOR_INBOX_SUFFIX = ".director-inbox.sqlite";
 export const DIRECTOR_INBOX_STAGING_PREFIX = ".director-inbox-";
@@ -82,6 +84,7 @@ export const HOST_STATE: readonly HostStateEntry[] = [
   { name: "tracked-work", root: "fleet", path: ".tracked-work", kind: "sqlite", after: "refuses" },
   { name: "operator-asks", root: "fleet", path: ".operator-asks", kind: "sqlite", after: "refuses" },
   { name: "operator-rulings", root: "fleet", path: ".operator-rulings", kind: "sqlite", after: "refuses" },
+  { name: "app-surface", root: "fleet", path: APP_SURFACE_SQLITE_SUFFIX, kind: "sqlite", after: "kept" },
   { name: "reset-news", root: "fleet", path: RESET_NEWS_SUFFIX, kind: "sqlite", after: "kept" },
   { name: "director-inbox", root: "fleet", path: DIRECTOR_INBOX_SUFFIX, kind: "sqlite", after: "refuses" },
   // The agent still has the text and can hand it in again, and a hand-in must not stop a way back.
@@ -238,6 +241,7 @@ const leftAlone = (why: string, places: Readonly<Partial<Record<PlaceRoot, reado
 
 /** What a way back leaves alone, with everything under it, and why. A save names every path that is on neither list. */
 export const HOST_STATE_LEFT_ALONE: readonly Readonly<{ root: PlaceRoot; path: string; why: string; matchFile?: (name: string) => boolean }>[] = [
+  ...leftAlone("Per-chat Claude settings and session data.", { connector: [APP_AGENT_CHATS_DIRECTORY] }),
   ...leftAlone("Disposable ticket readings.", { fleet: ["", "-wal", "-shm", "-journal"].map(side => DESIGN_DECISION_READINGS_SUFFIX + side) }),
   ...leftAlone("Records that a person-check key has been active on this host.", { state: [PERSON_CHECK_LATCH_FILE_NAME] }),
   { root: "state", path: `${PERSON_CHECK_WEB_LATCH_PREFIX}*`, why: "Records when a web key takes effect.", matchFile: isPersonCheckWebLatchFile },

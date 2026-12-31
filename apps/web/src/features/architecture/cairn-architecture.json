@@ -465,6 +465,21 @@
       ]
     },
     {
+      "id": "app-surface-store",
+      "kind": "store",
+      "name": "App surface state",
+      "technology": "SQLite on the host",
+      "description": "Stores app definitions, key digests, and conversations for the sidecar.",
+      "details": "Keeps corpus sections, key revocation records, conversation events, pending worker purges, request hashes and daily turn counts. Host rollback keeps the live database.",
+      "parent": "cairn",
+      "pointers": [
+        {
+          "path": "packages/sidecar/src/app-surface/store.ts",
+          "symbol": "export async function openAppSurfaceStore("
+        }
+      ]
+    },
+    {
       "id": "fleet-state",
       "kind": "store",
       "name": "Fleet state",
@@ -3168,7 +3183,8 @@
         {
           "name": "Stored state",
           "boxes": [
-            "fleet-state"
+            "fleet-state",
+            "app-surface-store"
           ]
         },
         {
