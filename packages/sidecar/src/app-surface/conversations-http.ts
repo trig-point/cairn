@@ -118,10 +118,10 @@ export function createConversationHandler(options: ConversationOptions | undefin
     pending.set(turnId, result); return result;
   }
   function stream(response: ServerResponse, store: Store, relay: Relay, owner: Owner, cursor: number, initial: Exclude<ReturnType<typeof readEvents>, string>,
-    accessExpiresAt: number, settings: ConversationOptions): Reply | undefined {
+    accessExpired: () => boolean, settings: ConversationOptions): Reply | undefined {
     const appId = owner[0], used = streams.get(appId) ?? 0;
     if (used >= quotas.streamsPerApp || streamCount >= quotas.streams) return "rate_limited";
-    if (settings.stopping.aborted || response.destroyed || Date.now() >= accessExpiresAt) return "worker_node_offline";
+    if (settings.stopping.aborted || response.destroyed || accessExpired()) return "worker_node_offline";
     streams.set(appId, used + 1); streamCount++;
     let blocked = false;
     const finish = () => blocked ? response.destroy() : response.end();
@@ -139,7 +139,7 @@ export function createConversationHandler(options: ConversationOptions | undefin
     response.writeHead(200, { ...appHeaders, "content-type": "text/event-stream" }).flushHeaders();
     const flush = () => {
       if (blocked || response.destroyed || response.writableEnded) return;
-      if (Date.now() >= accessExpiresAt) { finish(); return; }
+      if (accessExpired()) { finish(); return; }
       try {
         const page = readEvents(store, owner, cursor);
         if (typeof page === "string") finish(); else deliver(page);
@@ -149,7 +149,7 @@ export function createConversationHandler(options: ConversationOptions | undefin
     };
     response.on("drain", () => { blocked = false; flush(); });
     const unsubscribe = relay.subscribe(envelope => { if (envelope.conversationId === owner[2] && envelope.eventId > cursor) flush(); });
-    const cancelHeartbeat = (settings.scheduleHeartbeat ?? scheduleHeartbeat)(() => Date.now() >= accessExpiresAt ? finish() : write(": heartbeat\n\n"));
+    const cancelHeartbeat = (settings.scheduleHeartbeat ?? scheduleHeartbeat)(() => accessExpired() ? finish() : write(": heartbeat\n\n"));
     response.once("close", () => {
       cancelHeartbeat(); unsubscribe(); settings.stopping.removeEventListener("abort", finish);
       const count = streams.get(appId) ?? 1;
@@ -159,7 +159,8 @@ export function createConversationHandler(options: ConversationOptions | undefin
     settings.stopping.addEventListener("abort", finish, { once: true }); deliver(initial); return undefined;
   }
   return async (request: IncomingMessage, response: ServerResponse, target: AppRequestTarget, store: Store, definition: Definition,
-    keyId: string, accessExpiresAt: number) => {
+    keyId: string, accessExpiresAt: number | undefined) => {
+    const accessExpired = () => accessExpiresAt !== undefined && Date.now() >= accessExpiresAt;
     const appUserId = appUserIdHeader(request.headers["x-harborwall-app-user-id"]), reply = appUserId === null ? "validation_failed" : await route(appUserId);
     if (response.destroyed || reply === undefined) return;
     if (typeof reply === "string") appError(response, reply); else appReply(response, reply.status, reply.body);
@@ -203,7 +204,7 @@ export function createConversationHandler(options: ConversationOptions | undefin
     }
     async function relayContext(options: ConversationOptions, owner: Owner): Promise<{ relay: Relay; current: Chat } | ErrorCode> {
       const relay = await options.openRelay(), current = store.getConversation(...owner);
-      if (current === null || Date.now() >= accessExpiresAt) return "not_found";
+      if (current === null || accessExpired()) return "not_found";
       return relay === undefined ? "worker_node_offline" : { relay, current };
     }
     async function submitToolResult(options: ConversationOptions, owner: Owner, callId: string, body: unknown): Promise<Reply> {
@@ -248,12 +249,12 @@ export function createConversationHandler(options: ConversationOptions | undefin
       const sse = streamFlag === "1" || request.headers.accept?.split(",").some(value => value.split(";")[0]?.trim() === "text/event-stream");
       const relay = sse ? await options.openRelay() : undefined, cursor = parsed.data.afterEventId ?? 0, page = readEvents(store, owner, cursor);
       if (typeof page === "string" || !sse) return typeof page === "string" ? page : success({ events: page });
-      return relay === undefined ? "worker_node_offline" : stream(response, store, relay, owner, cursor, page, accessExpiresAt, options);
+      return relay === undefined ? "worker_node_offline" : stream(response, store, relay, owner, cursor, page, accessExpired, options);
     }
     async function readBody(pinned: Definition): Promise<{ value: unknown } | ErrorCode> {
       const value = await readSettingsJson(request, Math.min(pinned.limits.maxBodyBytes, APP_SETTINGS_SCHEMAS.maxBodyBytes), oversized);
       if (value === oversized) return "payload_too_large";
-      if (Date.now() >= accessExpiresAt) return "not_found";
+      if (accessExpired()) return "not_found";
       const key = store.getKey(keyId);
       if (key?.revokedAt !== null || (key.expiresAt !== null && Date.parse(key.expiresAt) <= Date.now())) return "invalid_api_key";
       if (response.destroyed || options?.stopping.aborted) return "worker_node_offline";

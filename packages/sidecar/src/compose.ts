@@ -2809,7 +2809,10 @@ async function composeStartedSidecar(
   const githubAccess = createGitHubAccessRoutes(config, githubVault, uplink, admittedGeneration);
   let sidecar: SidecarHandle;
   let appStore: ReturnType<typeof openAppSurfaceStore> | undefined;
-  const loadStore = () => appStore ??= openAppSurfaceStore(statePath);
+  const loadStore = () => appStore ??= openAppSurfaceStore(statePath).catch((error: unknown) => {
+    appStore = undefined;
+    throw error;
+  });
   let appAgent: Promise<ReturnType<typeof createAppAgentRelay>> | undefined;
   async function openAppAgentRelay() {
     if (uplink === undefined || shuttingDown) return undefined;
@@ -2998,6 +3001,7 @@ async function composeStartedSidecar(
   let closePromise: Promise<void> | undefined;
   return {
     address: sidecar.address,
+    appAddress: sidecar.appAddress,
     openAppAgentRelay,
     connectorUplink: uplink,
     bulkMoves,
