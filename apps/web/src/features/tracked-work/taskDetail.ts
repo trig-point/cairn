@@ -117,7 +117,7 @@ function keelTaskDetail(detail: ProjectDetail, taskNumber: string, lanesSetUp: b
     waitsFor: task.waitsFor ?? null,
     afterUnread: task.afterUnread === undefined ? null : MAP_STYLE.afterUnread(task.afterUnread),
     complexity: task.complexity,
-    lane: lane === null || (elsewhere?.where === "tracked" && (elsewhere.category === "completed" || elsewhere.category === "canceled"))
+    lane: lane === null || task.state === "done"
       ? null : readyText(detail, task.task, issueRef) ?? (elsewhere?.where === "tracked" ? `See ${ownerName(elsewhere)}` : lane),
     rows: rowsOpening(detail, { kind: "task", task: task.task }),
     prerequisites: task.dependsOn,
