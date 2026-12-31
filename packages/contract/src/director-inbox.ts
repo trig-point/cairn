@@ -26,7 +26,7 @@ const urgentSchema = z.object({ kind: nonEmpty, reason: nonEmpty });
 export const liveFaultSchema = z.strictObject({
   kind: z.literal("live-fault"),
   reason: z.string().max(DIRECTOR_INBOX_MAX_WAKE_PROBLEM_CHARS)
-    .regex(/^(?=.*\S)[^\u0000-\u001f\u007f-\u009f\u2028\u2029]+(?![\s\S])/u),
+    .regex(/^(?=.*\S)[^\p{Cc}\u2028\u2029]+(?![\s\S])/u),
 });
 export type LiveFault = z.infer<typeof liveFaultSchema>;
 const completionSchema = z.object({ generation: z.int().nonnegative(), sequence: z.int().nonnegative() });

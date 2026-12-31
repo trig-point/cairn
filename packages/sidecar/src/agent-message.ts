@@ -287,6 +287,10 @@ function inboxAnswer(options: InboxRouting, request: InboxRequest, sender: Agent
 async function deliverUrgent(send: Send, message: NewAgentMessage, recipient: AgentRoleRef, urgent: NonNullable<InboxRequest["urgent"]>, to: number | undefined): Promise<Answer> {
   const { options, request, unsearched } = send;
   const target = message.target as MessageAgent;
+  if (target.byParent && to !== undefined) {
+    const may = mayWriteTo(options, send.agents, send.from, to);
+    if (may !== "yes") return refused(may === "wait" ? UNREADABLE : may.refused);
+  }
   const sender = message.sender as MessageAgent;
   const ref = refOf(sender);
   if (ref === undefined) return refused("the host can't identify the sender");
@@ -528,10 +532,6 @@ async function toParent(send: Send): Promise<Answer> {
   const parent = agents[to]!;
   const { hidden } = parent;
   if (hidden !== false) return refused(hidden ? "your parent can't be reached" : CANT_CHECK);
-  if (send.request.urgent !== undefined) {
-    const may = mayWriteTo(options, agents, from, to);
-    if (may !== "yes") return refused(may === "wait" ? UNREADABLE : may.refused);
-  }
   if (!parent.sessionId) return refused(`${nameOf(parent)} is still starting`);
   return await deliver(send, { node: parent.nodeId, agentKind: parent.agentKind!, sessionId: parent.sessionId, name: nameOf(parent), byParent: true,
     ...(parent.cairnAgentIdStatus === "bound" && parent.cairnAgentId ? { cairnAgentId: parent.cairnAgentId } : {}) }, to);
