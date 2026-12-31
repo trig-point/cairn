@@ -36,7 +36,7 @@ const facts = (candidate = target): GateFacts => ({
   target: candidate, track: "herdr", checkConclusions: ["success"], compareStatus: "ahead", processes: ["/bin/zsh -l"], agents: [idle], skewMs: 1200,
   runnerSha256: "d".repeat(64), repoRunnerSha256: "d".repeat(64), runnerState: "Ready", runnerLimit: `PT${String(Math.floor(RUN_TASK_MINUTES / 60))}H${String(RUN_TASK_MINUTES % 60)}M`, resumeState: "Ready", served: live, watchdog, launcher: direct,
   runnerAction: { execute: "C:\\Windows\\System32\\conhost.exe", arguments: '--headless "D:\\op\\.local\\node-v22\\node.exe" "D:\\op\\.local\\cairn-deploy-runner\\host-deploy-runner.mts"' },
-  windows: successfulWindows, archiveSha256: digest,
+  windows: successfulWindows, archiveSha256: digest, accessVerification: "on",
   spawnEvidence: { kind: "receipt", path: join("spawn-evidence", candidate + ".json"), receipt: { ...spawnReceipt, sha: candidate, installedBuildSha: candidate } },
 });
 
@@ -77,6 +77,41 @@ void test("spawn evidence must identify the deployed archive and a completed nat
   assert.deepEqual(rows.map(([, change]) => gateProblems({
     ...clean, spawnEvidence: { kind: "receipt", path: "receipt.json", receipt: { ...spawnReceipt, ...change } },
   })), rows.map(([problem]) => [`no Windows spawn evidence on ${target}: ${problem}`]));
+});
+
+void test("sender gates refuse a changed sign-in mode in explicit and older live records", () => {
+  const issuedAt = Date.parse("2026-12-09T05:00:00.000Z");
+  for (const accessVerification of ["on", undefined] as const) {
+    const earlier = { ...watchdog, deploy: { ...watchdog.deploy!, accessVerification } };
+    const problems = gateProblems({ ...facts(), watchdog: earlier, accessVerification: "local" });
+    assert.match(problems.join("\n"), /current release did not pass the sign-in check/u);
+    for (const mode of ["dry", "run"] as const) {
+      const go = buildGo({ mode, track: "cairn", nodeId: "host-a", now: issuedAt, target, targetStage: "cairn-stage-a226ca4a-ci-20261209", digest,
+        watchdog: earlier, rollbackArchiveSha256: "4".repeat(64), agents: [], tasks: { "cairn.herdr": "Running" }, runnerSha256: "d".repeat(64), accessVerification: "local" });
+      assert.equal(preflight(mode, problems, go, issuedAt).refuse, true);
+    }
+  }
+});
+
+void test("restoring a watchdog record preserves its explicit or default web sign-in mode", (context) => {
+  const folder = mkdtempSync(join(tmpdir(), "host-deploy-sign-in-"));
+  context.after(() => rmSync(folder, { recursive: true, force: true }));
+  const statePath = join(folder, "watchdog.json");
+  for (const accessVerification of ["on", undefined] as const) {
+    const originalState = Buffer.from(JSON.stringify({ ...watchdog, deploy: { ...watchdog.deploy!, accessVerification } }));
+    hostDeploy.applyWatchdogPlan({ watchdog: "restore", exitCode: 2 },
+      { statePath, originalState, outcome: "REFUSED", target, digest, folder, accessVerification: "local" }, () => assert.fail("restore wrote a live record"));
+    assert.equal(readFileSync(statePath, "utf8"), originalState.toString("utf8"), accessVerification ?? "default on");
+  }
+});
+
+void test("sender permits a repair when the old release is unhealthy and its sign-in mode still matches", () => {
+  for (const accessVerification of ["on", "local"] as const) {
+    const earlier = { ...watchdog, deploy: { ...watchdog.deploy!, accessVerification } };
+    const unhealthy = { ...facts(), watchdog: earlier, health: "unavailable", accessVerification };
+    assert.deepEqual(gateProblems(unhealthy), []);
+    assert.match(gateProblems({ ...unhealthy, accessVerification: "off" }).join("\n"), /current release did not pass the sign-in check/u);
+  }
 });
 
 void test("the spawn evidence reader reports absent and malformed receipts at the candidate path", () => {
@@ -1164,12 +1199,14 @@ void test("settleUpdate and applySettlement cover every prior-update and unwind 
   // All encoded host commands stay under cmd.exe's 8,191-character limit and name -TaskPath and -TaskName explicitly.
   const encodedLen = (script: string): number =>
     `powershell.exe -NoLogo -NoProfile -NonInteractive -EncodedCommand ${Buffer.from(hostScriptWithHeader(script), "utf16le").toString("base64")}`.length;
+  const longestStage = (sha: string) => `cairn-stage-${sha.slice(0, 8)}-${"a".repeat(32)}`;
   for (const [label, script] of [
     ["adoptionScript", adoptionScript(runDigest)],
     ["retireScript", retireScript(runDigest)],
     ["pollScript", pollScript(runDigest)],
     ["factsScript(cairn)", factsScript("cairn", goObj.target.stage, target, beforeState.deploy!)],
     ["factsScript(herdr)", factsScript("herdr", goObj.target.stage, target, beforeState.deploy!)],
+    ["factsScript(herdr) with the longest stages", factsScript("herdr", longestStage(target), target, { ...beforeState.deploy!, stage: longestStage(live) })],
   ] as const) {
     assert.ok(encodedLen(script) < CMD_LIMIT, `${label} is ${String(encodedLen(script))} chars, must stay under ${String(CMD_LIMIT)}`);
     assert.ok(script.includes("-TaskPath '\\' -TaskName 'Cairn-deploy-runner'"), `${label} must name -TaskPath and -TaskName for runner task`);

@@ -215,6 +215,20 @@ void test("an address that fails or skips sign-in has its own words", async (con
   }
 });
 
+void test("a sign-in mismatch keeps an ongoing public address incident open", async (context) => {
+  const { machine, world, cycle } = await setup(context, live);
+  machine.accessFile = "/access";
+  world.address = { status: 502, open: false };
+  await cycle();
+  world.host = { served: release, health: "ok", signIn: "local" };
+  await cycle();
+  const outbox = JSON.parse(await readFile(alertsPath(machine.folder), "utf8")) as { open: string[] };
+  world.host = { served: release, health: "ok", signIn: "on" };
+  await cycle();
+  assert.deepEqual({ open: outbox.open.sort(), addressAlerts: world.sent.filter((sent) => sent.includes("HTTP 502")).length },
+    { open: ["address", "sign-in-off"], addressAlerts: 1 });
+});
+
 void test("an update running inside its window is quiet, and one past it is not", async (context) => {
   const { world, cycle } = await setup(context, installing);
   world.host = { health: "unanswered", claimed: true, taskState: "Running", receipt: null };

@@ -974,6 +974,35 @@ void test("an undispatched not-connected refusal leaves the canary uncertain", (
 });
 
 const decisionFile = (paths: Paths, digest: string) => join(runner.runDir(paths, digest), "decision.json");
+void test("recovery leaves an open decision unsettled while sign-in differs from the saved mode", async (context) => {
+  for (const [before, after, attempted, saved, held] of [
+    ["on", "local", false, false, true], ["on", "off", true, false, true], ["local", "on", false, true, true],
+    ["local", "on", false, true, false],
+  ] as const) {
+    const go = { ...trackGo("cairn"), accessVerification: before };
+    const { paths } = harness(context, go), digest = goDigestOf(paths);
+    const fake = fakeIo();
+    const journal = runner.runJournalPath(paths, digest), result = runner.runResultPath(paths, digest);
+    Object.assign(fake.io, { releasePaths: { releases: paths.root, recordPath: join(paths.root, "install-record.json") },
+      loopbackRead: () => Promise.resolve({ served: target, health: "ok", accessVerification: after }) });
+    writeJournal(paths, digest, "canary");
+    writeFileSync(runner.runFactsPath(paths, digest), JSON.stringify({ held, go, bin: "bin.js", releaseDir: paths.root, managedHerdr: "herdr" }));
+    writeFileSync(decisionFile(paths, digest), JSON.stringify({ word: "open", outcome: "DONE",
+      ...(attempted ? { receipt: { notifyActivationWarning: "earlier warning" } } : {}) }));
+    if (saved) writeFileSync(result, JSON.stringify({ outcome: "DONE", notifyActivated: true }));
+    const replay = saved ? runGo(paths, undefined, undefined, { io: fake.io }) : runner.recoverUpdate(paths, digest, fake.io);
+    await assert.rejects(replay, /sign-in/u, `${before} to ${after}`);
+    if (held) await assert.rejects(runner.closeRunJournal(paths, digest, "stayed", "Keep the candidate", pastJournalDeadLimit(), fake.io), /sign-in/u);
+    assert.equal((JSON.parse(readFileSync(journal, "utf8")) as RunJournal).end, null);
+    assert.equal(existsSync(result), saved);
+    assert.equal(existsSync(join(paths.receipts.run, `${digest}.json`)), false);
+    assert.equal(existsSync(paths.go), true);
+    fake.io.loopbackRead = () => Promise.resolve({ served: target, health: "ok", accessVerification: before });
+    assert.equal(await runner.recoverUpdate(paths, digest, fake.io), 0);
+    assert.equal(receiptOf(paths).outcome, "DONE");
+  }
+});
+
 void test("recovered open runs activate within a fresh budget and verify configured notify", async (context) => {
   for (const state of ["Running", "Gone", "already attempted", "busy"]) {
     const { paths } = harness(context, trackGo("cairn")), digest = goDigestOf(paths);

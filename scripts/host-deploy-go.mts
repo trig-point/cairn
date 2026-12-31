@@ -73,7 +73,7 @@ export type GateFacts = {
   target: string; track: Track; checkConclusions: string[]; compareStatus: string; processes: string[]; agents: Agent[];
   skewMs: number; runnerSha256: string | null; repoRunnerSha256: string; runnerAction: { execute: string; arguments: string };
   runnerState: string; runnerLimit: string; resumeState: string; served: string | undefined; watchdog: WatchdogState; launcher: string;
-  windows: WindowsReading; spawnEvidence: SpawnEvidenceReading; archiveSha256: string;
+  windows: WindowsReading; spawnEvidence: SpawnEvidenceReading; archiveSha256: string; accessVerification: unknown;
   recoveryRegistered?: boolean;
 };
 
@@ -159,6 +159,8 @@ function limitMinutes(limit: string): number {
   return (Number(days) * 24 + Number(hours)) * 60 + Number(minutes);
 }
 
+const SIGN_IN_PROBLEM = "the current release did not pass the sign-in check";
+
 /** Every reason not to go. An empty list replaces the operator's agent question and "start the cutover now?". */
 export function gateProblems(facts: GateFacts): string[] {
   const problems: string[] = [];
@@ -182,6 +184,7 @@ export function gateProblems(facts: GateFacts): string[] {
   problems.push(...recoveryRegistrationProblems(facts));
   if (deploy?.mode !== "live" || facts.watchdog.expected !== deploy.release) problems.push("watchdog record is not a live deploy");
   else if (facts.served !== deploy.release) problems.push(`served build is ${facts.served ?? "unreadable"}, not the watchdog's live release`);
+  if (!matchesAccessVerification(deploy?.accessVerification, facts.accessVerification)) problems.push(SIGN_IN_PROBLEM);
   if (deploy?.release === facts.target) problems.push("target is already the live release");
   try { herdrFromLauncher(facts.launcher); } catch (error) { if (error instanceof Refused) problems.push(error.message); else throw error; }
   return problems;
@@ -607,12 +610,12 @@ function goProblems(go: Go, now: number): string[] {
 
 /**
  * A go file the runner would refuse stops a dry go too, since the runner could not even read it; any other M5
- * problem stops only a run, so a dry go still exercises the runner's preflight.
+ * problem except a sign-in mismatch stops only a run, so a dry go still exercises the runner's preflight.
  */
 export function preflight(mode: Go["mode"], gate: string[], go: Go, now: number): { refuse: boolean; problems: string[] } {
   const refusals = goProblems(go, now);
   const problems = [...gate, ...refusals];
-  return { refuse: refusals.length > 0 || (mode === "run" && problems.length > 0), problems };
+  return { refuse: refusals.length > 0 || gate.includes(SIGN_IN_PROBLEM) || (mode === "run" && problems.length > 0), problems };
 }
 
 type CheckRun = { conclusion: unknown; started_at: unknown };
@@ -755,7 +758,7 @@ $port=$config.sidecar.port
 $origin='http://127.0.0.1:'+$port
 try { $served="$(Invoke-RestMethod -TimeoutSec 5 "$origin/source-sha.txt")".Trim() } catch { $served='unreadable: '+$_ }`;
 
-const READ_DEPLOY_HEALTH = String.raw`try { $health=Invoke-RestMethod -TimeoutSec 5 "$origin/healthz" } catch { $health=@{status='unreadable: '+$_} }`;
+const DEPLOY_HEALTH_REQUEST = 'Invoke-RestMethod -TimeoutSec 5 "$origin/healthz"';
 
 /** The agent list is read only on the herdr track, the one track whose runner gates agents. */
 export function factsScript(track: Track, targetStage: string, target: string, rollback: WatchdogDeploy): string {
@@ -772,11 +775,11 @@ $tasks=@{}; Get-ScheduledTask -TaskPath '\' -TaskName 'cairn.*' | ForEach-Object
 $launcher=[string](Get-Content -LiteralPath ((Get-ScheduledTask -TaskPath '\' -TaskName 'cairn.herdr').Actions[0].Arguments.Trim('"')) -Raw)
 ${agents}
 ${SERVED_BUILD}
-${READ_DEPLOY_HEALTH}
+try {$health=${DEPLOY_HEALTH_REQUEST}} catch {$health=$_.ErrorDetails.Message|ConvertFrom-Json}
 function Hash($path){ if(Test-Path -LiteralPath $path -PathType Leaf){ "$((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash)".ToLower() } else { $null } }
 $staged=Hash ${literal(`${STAGE_ROOT_WIN}\\${targetStage}\\cairn-${target}.tar.gz`)}
 $rollback=Hash ${literal(`${STAGE_ROOT_WIN}\\${basename(rollback.stage)}\\cairn-${rollback.release}.tar.gz`)}
-Emit ([pscustomobject]@{utc=[DateTime]::UtcNow.ToString('o');runnerSha256=Hash (Join-Path $root 'host-deploy-runner.mts');journalSha256=Hash (Join-Path $root ${literal(RUN_JOURNAL_FILENAME)});execute=$runner.Actions[0].Execute;arguments=$runner.Actions[0].Arguments;runnerState=$runner.State.ToString();runnerLimit=[string]$runner.Settings.ExecutionTimeLimit;resumeState=[string]$resume.State;recoveryRegistered=$registered;jobSha256=Hash (Join-Path $root ${literal(RUN_JOB_FILENAME)});tasks=$tasks;agents=$agents;launcher=$launcher;served=$served;health=$health.status;accessVerification=$health.accessVerification;staged=$staged;rollback=$rollback})`;
+Emit ([pscustomobject]@{utc=[DateTime]::UtcNow.ToString('o');runnerSha256=Hash (Join-Path $root 'host-deploy-runner.mts');journalSha256=Hash (Join-Path $root ${literal(RUN_JOURNAL_FILENAME)});execute=$runner.Actions[0].Execute;arguments=$runner.Actions[0].Arguments;runnerState=$runner.State.ToString();runnerLimit=[string]$runner.Settings.ExecutionTimeLimit;resumeState=[string]$resume.State;recoveryRegistered=$registered;jobSha256=Hash (Join-Path $root ${literal(RUN_JOB_FILENAME)});tasks=$tasks;agents=$agents;launcher=$launcher;served=$served;accessVerification=$health.accessVerification;staged=$staged;rollback=$rollback})`;
 }
 
 /** One file for the host: `remote` is its sftp path and `final` the PowerShell expression for the same path. */
@@ -825,7 +828,7 @@ ${hostReading(digest)}`;
 }
 
 /** Health as the runner reads it, and the restores that began and did not end. A read that fails is no answer. */
-const ADOPTION_READS = String.raw`${READ_DEPLOY_HEALTH}
+const ADOPTION_READS = String.raw`try { $health=${DEPLOY_HEALTH_REQUEST} } catch { $health=@{status='unreadable: '+$_} }
 $p="$root\private"; $ur=@(Get-ChildItem -LiteralPath $p -Directory -EA Stop | Where-Object { @(Get-ChildItem -LiteralPath $_.FullName -Filter 'restore-plan.json' -EA Stop).Count }).Count`;
 
 export const adoptionScript = (digest: string): string => `${RUNNER_ROOT}\n${SERVED_BUILD}\n${ADOPTION_READS}\n${hostReading(digest, ";served=$served;health=$health.status;accessVerification=$health.accessVerification;unfinishedRestores=$ur")}`;
@@ -995,7 +998,7 @@ function stage(alias: string, asset: Asset, target: string, targetStage: string)
 function beforeWithAccessVerification(bytes: Buffer, accessVerification: Go["accessVerification"]): Buffer {
   if (accessVerification === undefined) return bytes;
   const before = JSON.parse(bytes.toString("utf8")) as WatchdogState;
-  if (before.deploy === null || before.deploy.accessVerification === accessVerification) return bytes;
+  if (before.deploy === null || before.deploy.accessVerification !== undefined || !matchesAccessVerification(undefined, accessVerification)) return bytes;
   return Buffer.from(`${JSON.stringify({ ...before, deploy: { ...before.deploy, accessVerification } }, null, 2)}\n`);
 }
 
@@ -1383,27 +1386,23 @@ async function main(): Promise<number> {
     () => hostJson(alias, "host-deploy-facts", script));
   const repoRunnerSha256 = runnerBundleHash();
   const agents = track === "herdr" ? parseAgents(String(facts.agents)) : [];
+  const { accessVerification } = facts;
   const gateFacts: GateFacts = {
     target, track, skewMs, agents, launcher: String(facts.launcher), served: typeof facts.served === "string" ? facts.served : undefined, watchdog, runnerState: String(facts.runnerState), runnerLimit: String(facts.runnerLimit), resumeState: String(facts.resumeState),
     checkConclusions: latestConclusion(JSON.parse(gh(`repos/${REPOSITORY}/commits/${target}/check-runs?check_name=${REQUIRED_CHECK}`)) as { check_runs: CheckRun[] }),
     compareStatus: String((JSON.parse(gh(`repos/${REPOSITORY}/compare/${target}...main`)) as { status: unknown }).status),
     processes: run("/bin/ps", ["-axo", "command="]).split("\n"),
     runnerSha256: combineRunnerHashes(facts.runnerSha256, facts.journalSha256, facts.jobSha256), recoveryRegistered: facts.recoveryRegistered === true, repoRunnerSha256, runnerAction: { execute: String(facts.execute), arguments: String(facts.arguments) },
-    windows, spawnEvidence, archiveSha256: asset.digest,
+    windows, spawnEvidence, archiveSha256: asset.digest, accessVerification,
   };
   const problems = [...gateProblems(gateFacts), ...watchdogProblems(machinePath, statePath, Date.now())];
   if (typeof facts.rollback !== "string") throw new Error("the rollback archive is missing on the host");
   const rollbackArchiveSha256 = facts.rollback;
   const toStage = stagePlan({ name: archiveName(target), sha256: asset.digest, host: facts.staged }, mode);
   problems.push(...toStage.problems);
-  const { accessVerification } = facts;
-  const gates = { ...readings, served: facts.served, staged: facts.staged, health: facts.health, accessVerification };
-  if (facts.health !== "ok" || !isDeployAccessVerification(accessVerification)) {
-    problems.push("the current release did not pass the sign-in check");
-    writeGates({ ...gates, problems });
-    return refuse(problems);
-  }
-  const makeGo = (now: number): Go => buildGo({ mode, track, nodeId, now, target, targetStage, digest: asset.digest, watchdog, rollbackArchiveSha256, agents, tasks: facts.tasks as Record<string, string>, runnerSha256: repoRunnerSha256, accessVerification });
+  const gates = { ...readings, served: facts.served, staged: facts.staged, accessVerification };
+  const makeGo = (now: number): Go => buildGo({ mode, track, nodeId, now, target, targetStage, digest: asset.digest, watchdog, rollbackArchiveSha256, agents,
+    tasks: facts.tasks as Record<string, string>, runnerSha256: repoRunnerSha256, accessVerification: isDeployAccessVerification(accessVerification) ? accessVerification : undefined });
   const checkedAt = Date.now();
   const checked = preflight(mode, problems, makeGo(checkedAt), checkedAt);
   writeGates({ ...gates, problems: checked.problems });
@@ -1418,11 +1417,12 @@ async function main(): Promise<number> {
     if (late.length > 0) return refuse(late);
   }
   // Built after staging, so its 10-minute window is not spent on the download; preflight already parsed one.
-  const goBytes = Buffer.from(`${JSON.stringify(makeGo(Date.now()), null, 2)}\n`);
+  const go = makeGo(Date.now());
+  const goBytes = Buffer.from(`${JSON.stringify(go, null, 2)}\n`);
   const digest = sha256(goBytes);
   writeFileSync(join(folder, "go.json"), goBytes, { flag: "wx", mode: 0o600 });
-  const record = (deployMode: "installing" | "live", at: number): string => watchdogRecord(deployMode, target, targetStage, live, at, digest, deployMode === "installing" ? folder : undefined, accessVerification);
-  const deployInfo: WatchdogDeploy = { release: target, previous: live.release, stage: `${STAGE_ROOT_POSIX}/${targetStage}`, previousStage: live.stage, mode: "installing", goDigest: digest, senderFolder: folder, accessVerification };
+  const record = (deployMode: "installing" | "live", at: number): string => watchdogRecord(deployMode, target, targetStage, live, at, digest, deployMode === "installing" ? folder : undefined, go.accessVerification);
+  const deployInfo: WatchdogDeploy = { release: target, previous: live.release, stage: `${STAGE_ROOT_POSIX}/${targetStage}`, previousStage: live.stage, mode: "installing", goDigest: digest, senderFolder: folder, accessVerification: go.accessVerification };
   const senderInfo: SenderFolderReading = { ok: true, folder, beforeBytes: watchdogBytes, before: watchdog };
   const finish = async (step: Step, reading: Reading, outcome: string | undefined, receipt: unknown, retired: Retired): Promise<number> => {
     const decision = settleUpdate({

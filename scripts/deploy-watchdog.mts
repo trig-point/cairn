@@ -186,7 +186,7 @@ async function judgeCairn(machine: Machine, host: HostReading, accepted: string[
   if (up && !signInMatches) {
     found.push({ key: "sign-in-off", what: host.signIn === "off" ? "Cairn's sign-in check is off" : "Cairn's sign-in mode does not match the deploy", release });
   }
-  return [...found, ...await judgeAddress(machine, up && signInMatches, release, deps)];
+  return [...found, ...await judgeAddress(machine, up, release, deps)];
 }
 
 const DISK_KEY = "disk:";
