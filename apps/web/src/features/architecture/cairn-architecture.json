@@ -615,7 +615,7 @@
       "name": "Web server",
       "technology": "node:http, ws, node:https",
       "description": "Serves web, health, settings, repositories, /ws and app routes. An optional HTTPS port serves only /api/app/v1/*.",
-      "details": "HTTP and /ws share a port and require loopback without Access. /healthz reports version, build and readiness (503 if unready or Access lacks an operator email). HTML has a CSP. /ws checks Access and hello. Local sign-in uses WebAuthn. App routes need dedicated Access and a scoped bearer key. The optional app-only HTTPS port needs only the scoped key. Corpus reads use the host connector. Apps run conversations on worker connectors. Operators can list, stop and purge them. The sidecar retries pending purges on the owning connector and sweeps events older than 24 hours.",
+      "details": "HTTP and /ws share a port, loopback-only without Access. /healthz shows version, build and readiness (503 if unready or Access lacks an operator email). HTML has a CSP. /ws checks Access and hello. WebAuthn verifies new browser sign-ins on single-computer local installs. The operator authorizes starts. App routes on the main port need dedicated Access and a scoped bearer key. The optional app-only HTTPS port needs only the scoped key. Corpus reads use the host connector. Operators list, stop and purge worker conversations. The sidecar replays pending purges and sweeps events after 24 hours.",
       "parent": "sidecar",
       "pointers": [
         {
