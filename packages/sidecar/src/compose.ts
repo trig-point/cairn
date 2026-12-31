@@ -2485,7 +2485,7 @@ async function composeStartedSidecar(
     decisions,
     cache: designDecisionReadings(statePath, diagnostics), diagnostics, drain: work => drainWithin(work, options.drainTimer),
   });
-  const trackedWork = await startTrackedWork({ decisionCompliance, decisionNotices: designDecisionNotices({ statePath, decisions, director: directorPane, reports: reportPrompts, diagnostics }),
+  const trackedWork = await startTrackedWork({ afterOpen: defer, catchUpOnStart: updateHeld(), decisionCompliance, decisionNotices: designDecisionNotices({ statePath, decisions, director: directorPane, reports: reportPrompts, diagnostics }),
     lifts: liftedStops, onPullReading: (repository, number, reading) => waitingPullRequests.record(repository, number, reading), readReviewHistory, buildTokens, onKeelSource: recordKeelSource, onReviewsStored: () => repositoryMaps?.refile(), config, statePath, diagnostics, github, quota: linearQuota, linearVault, linearWebhookVault: linearWebhooksVault(vaultDirectory),
     board: { fleet: readBoardLanes, sessions: sessionTickets, starts: reservations, agents: () => boardAgents.current?.reader(), questions: () => {
       const database = asks.openDatabase();

@@ -9,7 +9,8 @@ import { test, type TestContext } from "node:test";
 import WebSocket from "ws";
 import { APPROVE_REVIEW_ROUND, DECLINE_REVIEW_ROUND, OPERATOR_ANSWERS_PATH, OPERATOR_ASKS_PATH, operatorAskRequestSchema, type ServerMessage, type ReviewRoundWrite, PROTOCOL_VERSION_MIN as version, PROTOCOL_VERSION_MAX, fleetRailGroupsSnapshotSchema, parseServerMessage,
   DIRECTOR_PANE_STATE_PROTOCOL_VERSION_MIN, SIDECAR_AUTH_SUBPROTOCOL, SIDECAR_TOKEN_SUBPROTOCOL_PREFIX, type AskOperation, type AskResult, type FleetRailGroupsRequestMessage } from "@cairn/contract";
-import { decodeSocketText, machineSubprotocols } from "@cairn/contract/fleet";
+import { decodeSocketText, machineSubprotocols, type ReviewHistoryServeOperation } from "@cairn/contract/fleet";
+import { createReviewHistory, dispatchReviewHistoryTool, openReviewHistory, openReviewRoundWriter, provisionReviewReceipts } from "@cairn/review-store";
 import { ConnectorUplinkServer } from "../src/connector-uplink/server.ts";
 import type { UplinkActionSettlement } from "../src/connector-uplink/action-dispatcher.ts";
 import { machineSecretHash, RevocableMachineRegistry } from "../src/connector-uplink/registry.ts";
@@ -1985,6 +1986,82 @@ void test("CAI-7973: pre-upgrade pending ask without reviewHostCounters uses loc
     await reviewRoundTarget(rotatingPort, { nodeId: "member", owner: "owner" }, { repository: scope.repository, pr: scope.pr, round: 5 }),
     { error: "Original review credential could not be verified" },
   );
+});
+
+void test("CAI-8028: host review checkpoint collapses disjoint split halves on the same headSha and advances on overlap, new headSha, or in-progress split", { timeout: ceiling }, async context => {
+  const directory = await mkdtemp(join(tmpdir(), "review-asks-split-"));
+  const options = { databasePath: join(directory, "review.sqlite"), environment: {} };
+  createReviewHistory(options.databasePath);
+  provisionReviewReceipts(options);
+  const writer = openReviewRoundWriter(options);
+  context.after(async () => { writer.close(); await rm(directory, { recursive: true, force: true }); });
+  let opSeq = 0;
+  const invokeStore = (operation: ReviewHistoryServeOperation, recordedAt?: string) => {
+    const reader = openReviewHistory(options);
+    try {
+      const operationId = "operationId" in operation && typeof operation.operationId === "string" ? operation.operationId : `op-${++opSeq}`;
+      return dispatchReviewHistoryTool(operation, { ...reader, write: request => writer.writeWithReceipt({ callerNodeId: "member-a", operationId }, request) }, recordedAt);
+    } finally { reader.close(); }
+  };
+  const scope = { repository: "example/repo", pr: 88 };
+  const baseTime = Date.now() - 300_000;
+  const isoAt = (offsetMs: number) => new Date(baseTime + offsetMs).toISOString();
+  const briefSha = createHash("sha256").update("Review split slice").digest("hex");
+  const recordSplit = (runId: string, commit: string, filesNotInPatch: readonly string[], startedOffsetMs: number, recordedOffsetMs = startedOffsetMs + 1_000, recordFindings = true) => {
+    const startedAt = isoAt(startedOffsetMs), recordedAt = isoAt(recordedOffsetMs);
+    const seat = (seatId: string, askedModel: string) => ({ seatId, askedModel, cannotRunHere: false, votes: true, status: "reviewed", verdict: "SHIP", text: "VERDICT: SHIP", startedAt, durationMs: 1_000, durationSource: "measured", timedOut: false });
+    const runReply = invokeStore({ name: "review_run_record", operationId: `run-${runId}`, arguments: {
+      version: 1, runId, repository: scope.repository, commit, tree: "a".repeat(40), targetBranch: "main", targetCommit: "0".repeat(40), mergeBase: "0".repeat(40),
+      changedFiles: ["src/a.ts", "src/b.ts"], filesNotInPatch: [...filesNotInPatch], cleanBefore: true, cleanAfter: true, complete: true, stopCode: null,
+      pullRequest: { repository: scope.repository, number: scope.pr }, brief: { text: "Review split slice", bytes: 18, sha256: briefSha },
+      seats: [seat("codex-gpt-6.2-sol", "gpt-6.2-sol"), seat("sonnet", "sonnet")],
+      setUp: [{ seatId: "codex-gpt-6.2-sol", state: "set-up" }, { seatId: "sonnet", state: "set-up" }],
+    } }, recordedAt);
+    assert.equal(runReply.outcome === "tool-result" && runReply.result.isError === undefined, true);
+    if (!recordFindings) return;
+    const findingsReply = invokeStore({ name: "review_findings_record", operationId: `findings-${runId}`, arguments: { runId, pr: scope.pr, findings: [] } }, recordedAt);
+    assert.equal(findingsReply.outcome === "tool-result" && findingsReply.result.isError === undefined, true);
+  };
+
+  const digest = "b".repeat(64);
+  const member = { nodeId: "member-a", owner: "member-owner" };
+  const { authority, calls } = recordingAuthority({ outcome: "ok", result: { state: "saved" } });
+  const port = memberReviewRoundPort(authority, () => ({ owner: "member-owner", generation: 1 }),
+    (nodeId, _caller, request) => Promise.resolve({ nodeId, round: 1, checkpoint: 0, destinationDigest: digest, scope: { repository: request.repository, pr: request.pr } }),
+    ceiling, error => assert.fail(String(error)), { readHostReview: op => Promise.resolve(invokeStore(op)) });
+  const expected = (round: number, offsetMs: number) => ({
+    reviewRound: { ...scope, round, checkpoint: baseTime + offsetMs }, destinationDigest: digest, reviewMachine: "member-a", reviewOwner: "member-owner", hostCounters: true,
+  });
+
+  // Split R1A+R1B on sha1 and R2A+R2B on sha2 count as 2 logical rounds (next round is 3, NOT 5).
+  recordSplit("r1a", "1".repeat(40), ["src/b.ts"], 10_000, 11_000);
+  recordSplit("r1b", "1".repeat(40), ["src/a.ts"], 20_000, 21_000);
+  recordSplit("r2a", "2".repeat(40), ["src/b.ts"], 30_000, 31_000);
+  recordSplit("r2b", "2".repeat(40), ["src/a.ts"], 40_000, 41_000);
+  assert.deepEqual(await reviewRoundTarget(port, member, { ...scope, round: 3 }), expected(3, 41_000));
+
+  // Out-of-order recording on sha3: later-started R3B records first (+56s); earlier-started R3A records later (+60s).
+  // Checkpoint advances to +60s and invalidates a stale R4 ask pinned to R3B (+55s).
+  recordSplit("r3b", "3".repeat(40), ["src/a.ts"], 55_000, 56_000);
+  assert.deepEqual(await reviewRoundTarget(port, member, { ...scope, round: 4 }), expected(4, 55_000));
+  recordSplit("r3a", "3".repeat(40), ["src/b.ts"], 50_000, 60_000);
+  const reviewMember = { ...member, destinationDigest: digest, hostCounters: true };
+  assert.equal(await sendReviewReceipt(port, reviewMember, { id: "ask-stale-mid-split", reviewRound: { ...scope, round: 4, checkpoint: baseTime + 55_000 } },
+    baseTime + 65_000, new AbortController().signal, false, () => assert.fail("Unexpected write for stale mid-split checkpoint")), "unavailable");
+  assert.equal(calls.length, 0);
+
+  // After R3A completes, R3A+R3B still counts as 3 logical rounds (next round is 4, checkpoint at +60s), and approval saves.
+  assert.deepEqual(await reviewRoundTarget(port, member, { ...scope, round: 4 }), expected(4, 60_000));
+  assert.equal(await sendReviewReceipt(port, reviewMember, { id: "ask-r4", reviewRound: { ...scope, round: 4, checkpoint: baseTime + 60_000 } },
+    baseTime + 65_000, new AbortController().signal, false, () => undefined), "saved");
+  assert.equal(calls.length, 1);
+
+  // Overlapping slice on sha3 advances to round 5; new headSha (sha4) advances to round 6.
+  recordSplit("r3-overlap", "3".repeat(40), ["src/b.ts"], 70_000, 71_000);
+  assert.deepEqual(await reviewRoundTarget(port, member, { ...scope, round: 4 }), { error: "Review round or checkpoint changed" });
+  assert.deepEqual(await reviewRoundTarget(port, member, { ...scope, round: 5 }), expected(5, 70_000));
+  recordSplit("r4a", "4".repeat(40), ["src/b.ts"], 80_000, 81_000);
+  assert.deepEqual(await reviewRoundTarget(port, member, { ...scope, round: 6 }), expected(6, 80_000));
 });
 
 void test("CAI-5714: a ticketed post keeps untagged hashes, never hashes like a pane, and lists only while open", async context => {

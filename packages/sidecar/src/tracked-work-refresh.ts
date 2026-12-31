@@ -20,7 +20,7 @@ import { createMayStart } from "./tracked-work-may-start.ts";
 import { readsTickets, chooseTicketConnection, createTicketLookUp, ticketsUnavailable, type LookUpTicket, type TicketRead } from "./linear-ticket-lookup.ts";
 import { TrackerDriverRegistry, TrackerReadRefusal, type LinkReads, type MembershipBaseline, type MembershipRead, type ReadCost, type TrackerDriver } from "./tracked-work-drivers.ts";
 import { FollowUpLedger, MEMBERSHIP_RETRYABLE, retryable } from "./tracked-work-follow-ups.ts";
-import type { AccessDecision, GitHubMergeReader, MergeReads } from "./tracked-work-github.ts";
+import { RATE_LIMITED_SENT, type AccessDecision, type GitHubMergeReader, type MergeReads } from "./tracked-work-github.ts";
 import { linearVaultRowsSchema, type LinearTeamKeysResponse, type LinearVaultRows, type MayStartAnswer } from "@cairn/contract";
 import { readCredentialVault, type CredentialVault } from "./credential-vault.ts";
 import { keyFileSource, reconcileLinearConnections, SETTINGS_REFRESH_INTERVAL_SECONDS } from "./tracked-work-linear-connections.ts";
@@ -71,6 +71,7 @@ export type TrackedWorkRefresherOptions = Readonly<{
   awaitingConnections?: boolean;
   /** Asked on every poll and refresh while connections are awaited, so a vault that did not answer is asked again. */
   discover?: () => void;
+  catchUpOnStart?: boolean | undefined;
   /** Called with each evaluated item after its follow-ups are planned. */
   notices?: KeelNotices | undefined;
   /** Called with each evaluated item too, and with every item after a pull request read or a lane change. */
@@ -105,6 +106,15 @@ type StatusAnswer = Awaited<ReturnType<MergePhase["readPrStatuses"]>>["reads"] e
 type StatusRead = Readonly<{ tickAt: number; found?: ReadonlySet<string> }>;
 /** A GitHub refusal that says nothing about the PR is written to its scopes, but never counts as an attempt on it. */
 const RECORDED_REFUSALS: ReadonlySet<string> = new Set(["request-budget", "points-budget", "rate-limited"]);
+const CATCH_UP_RETRY: ReadonlySet<string> = new Set([...RECORDED_REFUSALS, RATE_LIMITED_SENT, "points-window-unknown", "unreachable", "read-error", "no-outcome", "aborted", "access-unchecked", "access-unreadable", "http-408", "http-429", "http-500", "http-502", "http-503", "http-504"]);
+type CatchUp = { retry: boolean; merges: Set<string>; statuses: Set<string> };
+type CatchUpRead = Readonly<{ result: RefreshResult<"merge"> | RefreshResult<"pr-status"> }>;
+const retryCatchUp = (read: CatchUpRead | undefined) => read === undefined || read.result.outcome === "failed" && CATCH_UP_RETRY.has(read.result.failure);
+function markCatchUp(pending: CatchUp | undefined, role: "merges" | "statuses", key: string, read: CatchUpRead | undefined, stored = true): void {
+  if (pending === undefined) return;
+  if (!stored || retryCatchUp(read)) pending.retry = true;
+  else pending[role].add(key);
+}
 // An item on a connection no longer configured is never read again, so its last reads are never called stale.
 const unconfigured: ConnectionPolicy = { derive: { refreshIntervalMs: { project: Infinity, membership: Infinity }, reviewStates: new Map() }, staleAfterMs: null };
 
@@ -129,6 +139,15 @@ const ownerOf = (prRef: ExternalRef, names: RepositoryNames): string | undefined
   const match = PULL_REQUEST_REF.exec(prRef.externalId);
   return match === null ? undefined : names.present(`${match[1]!}/${match[2]!}`).split("/")[0]!.toLowerCase();
 };
+
+function markCatchUpAccess(pending: CatchUp | undefined, groups: readonly MergeGroup[], refused: ReadonlyMap<string, AccessDecision>, names: RepositoryNames): void {
+  if (pending === undefined) return;
+  for (const group of groups) {
+    const decision = refused.get(ownerOf(group.prRef, names) ?? "");
+    if (decision?.kind === "deferred") pending.retry = true;
+    else if (decision?.kind === "refused") pending.merges.add(refKey(group.prRef));
+  }
+}
 
 function statusSlotAt(scheduledAt: number, observedAt: number): number {
   return scheduledAt + Math.floor(Math.max(0, observedAt - scheduledAt) / PR_STATUS_INTERVAL_MS) * PR_STATUS_INTERVAL_MS;
@@ -171,6 +190,9 @@ export class TrackedWorkRefresher {
   readonly #pending = new Set<string>();
   /** Connections held by a Settings replace or remove while their old driver's reads end. */
   readonly #held = new Set<string>();
+  readonly #catchUpItems = new Set<string>();
+  readonly #catchUpProgress = new Map<string, CatchUp>();
+  readonly #catchUpOnStart: boolean;
   readonly #discover: () => void;
   readonly #decisionCompliance: TrackedWorkRefresherOptions["decisionCompliance"];
   readonly #decisionNotices: TrackedWorkRefresherOptions["decisionNotices"];
@@ -236,6 +258,7 @@ export class TrackedWorkRefresher {
     this.#diagnostics = options.diagnostics ?? (() => {});
     this.#merges = options.merges;
     this.#awaiting = options.awaitingConnections === true;
+    this.#catchUpOnStart = options.catchUpOnStart === true;
     this.#discover = options.discover ?? (() => {});
     this.#notices = options.notices;
     this.#waits = options.waits;
@@ -252,6 +275,7 @@ export class TrackedWorkRefresher {
   }
 
   start(): Promise<void> {
+    if (this.#catchUpOnStart) for (const item of this.#store.listItems()) this.#catchUpItems.add(item.itemId);
     const connections = this.#registry.connections();
     for (const [connectionId, driver] of connections) this.#arm(connectionId, driver.refreshIntervalMs);
     this.#armSweep();
@@ -332,8 +356,6 @@ export class TrackedWorkRefresher {
       this.#disarm(connectionId);
       this.#arm(connectionId, driver.refreshIntervalMs);
     }
-    this.#sweepCancel?.();
-    this.#sweepCancel = undefined;
     this.#armSweep();
     this.#armStatus();
     for (const connectionId of new Set([...added.map(([connectionId]) => connectionId), ...replaced])) void this.#queuePass(connectionId);
@@ -466,6 +488,8 @@ export class TrackedWorkRefresher {
 
   /** Aborts the item's read before the next send or write, and the shared status read when no active item is left. */
   cancelItem(itemId: string): void {
+    this.#catchUpItems.delete(itemId);
+    this.#catchUpProgress.delete(itemId);
     this.#cancels.get(itemId)?.abort();
     this.#armStatus();
   }
@@ -487,6 +511,7 @@ export class TrackedWorkRefresher {
 
   #arm(connectionId: string, intervalMs: number): void {
     if (this.#shutdown.signal.aborted) return;
+    this.#timers.get(connectionId)?.();
     this.#pollDue.set(connectionId, this.#now().getTime() + intervalMs);
     this.#timers.set(connectionId, this.#schedule(intervalMs, () => this.#poll(connectionId)));
   }
@@ -496,7 +521,6 @@ export class TrackedWorkRefresher {
     if (this.#awaiting) this.#discover();
     const driver = this.#driverOf(connectionId);
     if (driver === undefined) return;
-    this.#timers.get(connectionId)?.();
     this.#arm(connectionId, driver.refreshIntervalMs);
     if (!this.#passing.has(connectionId) && !this.#pending.has(connectionId)) void this.#queuePass(connectionId, false);
   }
@@ -518,7 +542,9 @@ export class TrackedWorkRefresher {
     try {
       // Without a tracked initiative the pass starts its first read in the same tick.
       const ours = (initiative: StoredInitiative) => connectionIds.includes(initiative.ref.connectionId);
-      if (this.#store.listInitiatives().some(ours)) await this.#syncInitiatives(ours);
+      if (this.#store.listInitiatives().some(ours)) {
+        await this.#syncInitiatives(ours);
+      }
       for (const item of items()) {
         if (this.#shutdown.signal.aborted) return;
         if (fresh) await this.#inFlight.get(item.itemId)?.done;
@@ -562,6 +588,7 @@ export class TrackedWorkRefresher {
         continue;
       }
       for (const itemId of synced.removed) this.cancelItem(itemId);
+      if (this.#catchUpOnStart) for (const itemId of synced.added) this.#catchUpItems.add(itemId);
       added.push(...synced.added);
     }
     return added;
@@ -608,6 +635,7 @@ export class TrackedWorkRefresher {
   }
 
   #armSweep(): void {
+    this.#sweepCancel?.();
     const intervals = this.#registry.connections().map(([, driver]) => driver.refreshIntervalMs);
     if (this.#shutdown.signal.aborted || intervals.length === 0) return;
     this.#sweepCancel = this.#schedule(Math.min(...intervals) / SWEEP_TICKS_PER_INTERVAL, () => {
@@ -882,26 +910,36 @@ export class TrackedWorkRefresher {
     this.#ledger.poll(item.itemId);
     this.#suppressed.delete(item.itemId);
     const ref = item.projectRef;
+    const catchUp = this.#catchUpItems.has(item.itemId);
     const signalled = this.#pendingSignals().find(({ projectRef }) => refKey(projectRef) === refKey(ref));
-    const membership = await this.#readMembership(item, signal);
-    if (membership !== undefined) {
-      const { driver, stored } = membership;
-      if (stored) this.#healthy.add(ref.connectionId);
-      const spent = driver !== undefined && stored ? addCost(membership.cost, await this.#readLinks(ref, driver, item.itemId, signal)) : membership.cost;
-      this.#log(ref, membership.outcome, spent);
-      // A connection that is gone sends nothing, not even to GitHub.
-      if (driver !== undefined) await this.#readKeel(item, signal);
-      if (driver !== undefined && stored) {
-        await this.#readMerges(ref, driver.refreshIntervalMs, item.itemId, signal);
-        if (this.#merges !== undefined) {
-          await this.#readOpenLinks(item, driver, signal);
-          await this.#readClosedStatuses(item, signal, passAt);
-        }
-      }
-    }
+    const membership = await this.#readMembership(item, signal, undefined, catchUp ? new Set(this.#completedMembers(ref).keys()) : undefined);
+    const complete = membership !== undefined && await this.#readItemDetails(item, membership, signal, passAt, catchUp);
+    if (catchUp && membership?.accepted === true && complete && !signal.aborted) { this.#catchUpItems.delete(item.itemId); this.#catchUpProgress.delete(item.itemId); }
     this.#asked.delete(refKey(ref));
     if (signalled !== undefined && !signal.aborted && membership?.accepted === true && this.#coversNamed(ref, new Set(signalled.forcedIssueIds), passAt)) this.#settleSignal(signalled, true);
     this.#evaluate(item.itemId);
+  }
+
+  async #readItemDetails(item: TrackedItem, membership: Readonly<{ driver: TrackerDriver | undefined; stored: boolean; cost: ReadCost; outcome: string }>,
+    signal: AbortSignal, passAt: number, catchUp: boolean): Promise<boolean> {
+    const { projectRef: ref, itemId } = item;
+    const { driver, stored } = membership;
+    if (stored) this.#healthy.add(ref.connectionId);
+    const spent = driver !== undefined && stored ? addCost(membership.cost, await this.#readLinks(ref, driver, itemId, signal,
+      catchUp ? { ids: new Set(this.#completedMembers(ref).keys()), refusal: undefined } : undefined)) : membership.cost;
+    this.#log(ref, membership.outcome, spent);
+    if (driver === undefined) return false;
+    await this.#readKeel(item, signal);
+    if (!stored) return membership.outcome === "absent";
+    const pending = this.#catchUpProgress.get(itemId) ?? { retry: false, merges: new Set<string>(), statuses: new Set<string>() };
+    pending.retry = false;
+    if (catchUp) this.#catchUpProgress.set(itemId, pending);
+    const due = catchUp ? new Set([...this.#mergeGroups(ref)].filter(([key, group]) => !pending.merges.has(key) && !this.#finalMerge(group)).map(([key]) => key)) : undefined;
+    await this.#readMerges(ref, driver.refreshIntervalMs, itemId, signal, due, catchUp ? pending : undefined);
+    if (this.#merges === undefined) return true;
+    await this.#readOpenLinks(item, driver, signal, catchUp, catchUp ? new Set(this.#ticketsToRead(ref).map((issue) => issue.externalId)) : undefined);
+    await this.#readClosedStatuses(item, signal, passAt, catchUp, pending);
+    return !pending.retry;
   }
 
   /**
@@ -1081,12 +1119,13 @@ export class TrackedWorkRefresher {
    * Records refusals, then reads each PR once, open ones first, with a ticket per scope taken before the send so a reply lands only there.
    * A follow-up reads only the PRs it names, without the rank, and sends nothing to an owner whose points window is unknown.
    */
-  async #readMerges(projectRef: ExternalRef, intervalMs: number, itemId: string, signal: AbortSignal, only?: ReadonlySet<string>): Promise<void> {
+  async #readMerges(projectRef: ExternalRef, intervalMs: number, itemId: string, signal: AbortSignal, only?: ReadonlySet<string>, catchUp?: CatchUp): Promise<void> {
     const reader = this.#merges;
     if (reader === undefined || signal.aborted) return;
     const groups = [...this.#mergeGroups(projectRef).values()].filter((group) => only === undefined || only.has(refKey(group.prRef)));
     const names = storedRepositoryNames(this.#store);
     const refused = await this.#recordRefusals(reader, groups, itemId, signal, names);
+    markCatchUpAccess(catchUp, groups, refused, names);
     if (signal.aborted) return;
     const ordered = groups.filter((group) => (refused.get(ownerOf(group.prRef, names) ?? "")?.kind ?? "allowed") === "allowed").flatMap((group) => {
       const rank = only === undefined ? this.#mergeRank(group, intervalMs) : 0;
@@ -1101,9 +1140,11 @@ export class TrackedWorkRefresher {
       const tickets = begun.flatMap((entry) => (entry.kind === "begun" ? [entry.ticket] : []));
       if (tickets.length === begun.length) bound.push({ group, tickets });
     }
+    if (catchUp !== undefined && bound.length < ordered.length) catchUp.retry = true;
     if (bound.length === 0) return;
-    const { reads } = await reader.readMerges(bound.map(({ group }) => group.prRef), signal, only !== undefined);
-    await this.#recordMerges(bound, reads, signal, itemId);
+    const { reads } = await reader.readMerges(bound.map(({ group }) => group.prRef), signal, only !== undefined && catchUp === undefined);
+    for (const { group } of bound) markCatchUp(catchUp, "merges", refKey(group.prRef), reads.get(refKey(group.prRef)));
+    await this.#recordMerges(bound, reads, signal, itemId, catchUp);
     this.#diagnostics(`Tracked work: read ${[...reads.values()].filter((read) => read.sent).length} linked PRs of ${projectRef.connectionId}/${projectRef.externalId}.`);
   }
 
@@ -1111,7 +1152,7 @@ export class TrackedWorkRefresher {
    * Writes each sent PR's reply to every scope ticket it was asked under; only a real send writes retry state. A PR left unsent
    * for budget or cooldown is recorded as failed without counting as an attempt; any other unsent PR writes nothing.
    */
-  async #recordMerges(bound: readonly Readonly<{ group: MergeGroup; tickets: readonly RefreshTicket<"merge">[] }>[], reads: MergeReads["reads"], signal: AbortSignal, itemId: string): Promise<void> {
+  async #recordMerges(bound: readonly Readonly<{ group: MergeGroup; tickets: readonly RefreshTicket<"merge">[] }>[], reads: MergeReads["reads"], signal: AbortSignal, itemId: string, catchUp?: CatchUp): Promise<void> {
     for (const [index, { group, tickets }] of bound.entries()) {
       if (index > 0 && index % MERGE_WRITE_BATCH === 0) await yieldToEventLoop();
       if (signal.aborted) return;
@@ -1124,7 +1165,7 @@ export class TrackedWorkRefresher {
       }
       if (read.result.outcome === "failed") this.#mergeFailures.set(key, (this.#mergeFailures.get(key) ?? 0) + 1);
       else this.#mergeFailures.delete(key);
-      for (const ticket of tickets) this.#commit(ticket, read.result);
+      for (const ticket of tickets) if (this.#commit(ticket, read.result) === "dropped" && catchUp !== undefined) { catchUp.retry = true; catchUp.merges.delete(key); }
     }
   }
 
@@ -1182,6 +1223,13 @@ export class TrackedWorkRefresher {
       }
     }
     return groups;
+  }
+
+  #finalMerge(group: MergeGroup): boolean {
+    return group.scopes.every((scope) => {
+      const row = this.#store.readObservation(group.prRef, scope);
+      return "confirmed" in row && row.confirmed?.outcome === "read" && isFinalMergeSnapshot(row.confirmed.snapshot);
+    });
   }
 
   /**
@@ -1717,21 +1765,26 @@ export class TrackedWorkRefresher {
   }
 
   /** A pass asks again about its closed pull requests, since one can be reopened, and about the open ones that no tick reads. */
-  async #readClosedStatuses(item: TrackedItem, signal: AbortSignal, passAt: number): Promise<void> {
+  async #readClosedStatuses(item: TrackedItem, signal: AbortSignal, passAt: number, catchUp = false, pending?: CatchUp): Promise<void> {
     if (this.#merges === undefined || signal.aborted) return;
     const startedAt = this.#now().toISOString();
     const linked = this.#linkedPrs([item]);
     const closed = [...linked].filter(([, { ref }]) => confirmedPrStatus(this.#store.readObservation(ref, { role: "pr-status" }))?.snapshot.state === "closed");
-    const due = [...closed, ...this.#leftOpenPrs(item, linked)].filter(([key]) => !this.#statusTicks.get(key)?.failures || this.#statusDue(key, passAt));
+    const completed = catchUp ? [...this.#mergeGroups(item.projectRef)].filter(([, group]) => !this.#finalMerge(group)).map(([key, group]) => [key, { ref: group.prRef }] as const) : [];
+    const due = [...new Map([...closed, ...this.#leftOpenPrs(item, linked), ...(catchUp ? linked : []), ...completed])]
+      .filter(([key, { ref }]) => !(catchUp && pending?.statuses.has(key)) && confirmedPrStatus(this.#store.readObservation(ref, { role: "pr-status" }))?.snapshot.state !== "merged"
+        && (catchUp || !this.#statusTicks.get(key)?.failures || this.#statusDue(key, passAt)));
     if (due.length === 0) return;
     const { reads } = await this.#merges.readPrStatuses(due.map(([, { ref }]) => ref), signal);
     if (signal.aborted) return;
+    const progress = catchUp ? pending : undefined;
     for (const [key, { ref }] of due) {
       const read = reads.get(key);
-      if (read === undefined) continue;
+      if (read === undefined) { markCatchUp(progress, "statuses", key, read); continue; }
       // A reopened pull request joins the grid, so the next tick reads it.
       const reopened = read.result.outcome === "read" && read.result.snapshot.state === "open";
-      this.#storeStatus(ref, read, { startedAt, itemId: item.itemId, tickAt: reopened ? this.#latestTick() : passAt });
+      const stored = this.#storeStatus(ref, read, { startedAt, itemId: item.itemId, tickAt: reopened ? this.#latestTick() : passAt });
+      markCatchUp(progress, "statuses", key, read, stored);
     }
   }
 
@@ -1781,17 +1834,19 @@ export class TrackedWorkRefresher {
   }
 
   /** Stores a sent answer, or an owner's first refusal. Only a stored answer that was sent advances the pull request's tick. */
-  #storeStatus(ref: ExternalRef, { result, sent }: StatusAnswer, at: Readonly<{ startedAt: string; itemId: string; tickAt: number; confirmAt?: number }>): void {
+  #storeStatus(ref: ExternalRef, { result, sent }: StatusAnswer, at: Readonly<{ startedAt: string; itemId: string; tickAt: number; confirmAt?: number }>): boolean {
     const row = this.#store.readObservation(ref, { role: "pr-status" });
-    if (!sent && (result.outcome !== "failed" || result.failure !== GITHUB_NO_ACCESS || ("latest" in row && row.latest.failure === GITHUB_NO_ACCESS))) return;
+    if (!sent && (result.outcome !== "failed" || result.failure !== GITHUB_NO_ACCESS || ("latest" in row && row.latest.failure === GITHUB_NO_ACCESS))) return true;
     if (result.outcome === "failed") this.#diagnostics(`Tracked work: PR status ${ref.externalId}: ${result.failure}.`);
     const begun = this.#begin(ref, { role: "pr-status" }, at.startedAt, at.itemId);
-    if (begun.kind !== "begun") return;
+    if (begun.kind !== "begun") return false;
     const stored = this.#commit(begun.ticket, confirmFailure(result, row, at.confirmAt));
-    if (!sent || (stored !== "accepted" && stored !== "snapshot-rejected")) return;
+    if (stored === "dropped") return false;
+    if (!sent || (stored !== "accepted" && stored !== "snapshot-rejected")) return true;
     const key = refKey(ref);
     const failures = result.outcome === "failed" ? Math.min(PR_STATUS_MAX_FAILURES, (this.#statusTicks.get(key)?.failures ?? 0) + 1) : 0;
     this.#statusTicks.set(key, { scheduledAt: at.tickAt, failures });
+    return true;
   }
 
   /** What the store did with the result; a busy store answers `dropped`, and a schema-rejected snapshot lands as failed and answers `snapshot-rejected`. */
@@ -1850,6 +1905,8 @@ const LINEAR_WORKSPACE_URL = /^https:\/\/linear\.app\/([^/]+)\//u;
  * `stop` hides the store from the routes, stops webhooks and the refresher, then closes the store and drops the hold.
  */
 export async function startTrackedWork(options: Readonly<{
+  afterOpen?: (start: () => void) => void;
+  catchUpOnStart?: boolean;
   decisionCompliance?: TrackedWorkRefresherOptions["decisionCompliance"];
   decisionNotices?: TrackedWorkRefresherOptions["decisionNotices"];
   lifts?: Pick<LiftedStopStore, "list"> | undefined;
@@ -1880,7 +1937,12 @@ export async function startTrackedWork(options: Readonly<{
   const { quota, linearVault: vault, diagnostics } = options;
   const configured = options.config.sidecar.linear?.connections;
   // Configured webhooks still report why they stay off.
-  if (configured === undefined && vault === undefined) return { stop: startWebhooks({ ...options, tracked: () => undefined }), access: undefined, linear: undefined, teamKeys: () => ({ teams: [], incomplete: null }), lookUpTicket: ticketsUnavailable, stopLookups: () => {}, lacksTeam: () => Promise.resolve(false) };
+  if (configured === undefined && vault === undefined) {
+    let stopped = false;
+    let stopWebhooks: (() => Promise<void>) | undefined;
+    (options.afterOpen ?? (start => start()))(() => { if (!stopped) stopWebhooks = startWebhooks({ ...options, tracked: () => undefined }); });
+    return { stop: async () => { stopped = true; await stopWebhooks?.(); }, access: undefined, linear: undefined, teamKeys: () => ({ teams: [], incomplete: null }), lookUpTicket: ticketsUnavailable, stopLookups: () => {}, lacksTeam: () => Promise.resolve(false) };
+  }
   const connections = configured ?? {};
   const tuning = options.fetchRequest === undefined ? {} : { fetchRequest: options.fetchRequest };
   const build = (rows: LinearVaultRows | undefined) => reconcileLinearConnections({ config: connections, settings: vault === undefined || rows === undefined ? undefined : { vault, rows }, quota, tuning });
@@ -1959,11 +2021,8 @@ export async function startTrackedWork(options: Readonly<{
     onLoaded: () => { for (const [connectionId] of snapshot.registry.connections()) refresher?.readWebhook(connectionId); },
   }, snapshot);
   const refresher = store === undefined ? undefined : new TrackedWorkRefresher({ store, decisionCompliance: options.decisionCompliance, decisionNotices: options.decisionNotices, registry: snapshot.registry, policies: snapshot.policies, quota, diagnostics,
-    schedule, awaitingConnections: !settled, discover, ...(merges === undefined ? {} : { merges }), notices, waits, teamKeys, webhooks, ticketReads, onKeelSource: options.onKeelSource, onReviewsStored: options.onReviewsStored, readReviewHistory: options.readReviewHistory, buildTokens: options.buildTokens, board: boardPassesFor(store, options.board, teamKeys, diagnostics) });
-  const stopLaneLists = options.keelNotices?.onLaneList?.(() => refresher?.lanesListed());
-  void refresher?.start();
-  discover();
-  webhooks?.load();
+    schedule, awaitingConnections: !settled, discover, catchUpOnStart: options.catchUpOnStart, ...(merges === undefined ? {} : { merges }), notices, waits, teamKeys, webhooks, ticketReads, onKeelSource: options.onKeelSource, onReviewsStored: options.onReviewsStored, readReviewHistory: options.readReviewHistory, buildTokens: options.buildTokens, board: boardPassesFor(store, options.board, teamKeys, diagnostics) });
+  let stopLaneLists: (() => void) | undefined;
   const linear: LinearConnectionsControl = {
     configured: connections,
     webhooks,
@@ -2002,10 +2061,18 @@ export async function startTrackedWork(options: Readonly<{
     },
   };
   // Until the vault answers, a Settings name is not known yet: the listener binds and its deliveries get 503.
-  const stopWebhooks = startWebhooks({ ...options, stored: webhooks === undefined ? undefined : { signers: () => webhooks.signers(), loading: () => webhooks.loading || !settled, observe: (headers, status) => webhooks.observe(headers, status) }, onPending: (signals) => refresher?.readSignals(signals), connected: (name) => Object.hasOwn(connections, name) || (settled ? snapshot.policies.has(name) : undefined), tracked: () => (open && store !== undefined ? store.listItems().map((item) => {
+  let stopWebhooks: (() => Promise<void>) | undefined;
+  (options.afterOpen ?? (start => start()))(() => {
+    if (!open) return;
+    stopLaneLists = options.keelNotices?.onLaneList?.(() => refresher?.lanesListed());
+    void refresher?.start();
+    discover();
+    webhooks?.load();
+    stopWebhooks = startWebhooks({ ...options, stored: webhooks === undefined ? undefined : { signers: () => webhooks.signers(), loading: () => webhooks.loading || !settled, observe: (headers, status) => webhooks.observe(headers, status) }, onPending: (signals) => refresher?.readSignals(signals), connected: (name) => Object.hasOwn(connections, name) || (settled ? snapshot.policies.has(name) : undefined), tracked: () => (open && store !== undefined ? store.listItems().map((item) => {
     const observation = store.readObservation(item.projectRef, { role: "membership" });
     return { item, members: "confirmed" in observation && observation.confirmed?.outcome === "read" ? observation.confirmed.snapshot.members : [] };
-  }) : undefined) });
+    }) : undefined) });
+  });
   const choose = (teamKey: string) => chooseTicketConnection(snapshot.registry.connections(), settled, teamKeys, teamKey);
   return {
     linear,
@@ -2055,7 +2122,7 @@ export async function startTrackedWork(options: Readonly<{
         const cancel = schedule(VAULT_STOP_WAIT_MS, settle);
         void Promise.all([discovering, webhooks?.stop()]).then(() => { cancel(); settle(); });
       });
-      try { await stopWebhooks().catch(diagnostics); await vaultSettled; notices?.stop(); await refresher?.stop(); }
+      try { await stopWebhooks?.().catch(diagnostics); await vaultSettled; notices?.stop(); await refresher?.stop(); }
       finally { store?.close(); hold?.release(); }
     },
   };
