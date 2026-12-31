@@ -55,7 +55,7 @@ async function setupPlan(context: TestContext, docker: ModelGatewayDockerAdapter
   const request = (webhookHostname?: string, installOnly = false, gatewayClaudePort?: number) => setupHostRequest(answers(webhookHostname, gatewayClaudePort), installOnly ? undefined : ["--tunnel-id", "00000000-0000-4000-8000-000000000001", "--tunnel-credentials-file", credentials, "--access-team-domain", `team.${DOMAIN}`, "--access-audience-tag", "a".repeat(64)]);
   const planRequest = async (installRequest: HostInstallRequest, services = false) => {
     const problems: string[] = [];
-    const planned = await planHostConfig(installRequest, installContext, paths, problems, services);
+    const planned = await planHostConfig(installRequest, installContext, paths, problems, services ? "services" : "check");
     return { planned, problems };
   };
   const plan = (webhookHostname?: string, installOnly = false, gatewayClaudePort?: number) => planRequest(request(webhookHostname, installOnly, gatewayClaudePort));

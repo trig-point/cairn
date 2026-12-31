@@ -90,7 +90,7 @@ await test("local setup refuses web options before touching parts", options, asy
   await writeLocalConfig(direct);
   const runDirect = (args: string[]) => runSetupCommand(args, { docker: ABSENT_DOCKER, environment: direct.environment, platform: process.platform,
     windowsTokenRunner: standardUser, repositoryRoot: direct.root, print: line => direct.lines.push(line) });
-  for (const args of [["connect"], ["--print-join"], ["--add-gateway"], ["--cloudflare-token-file", "unused"]]) {
+  for (const args of [["--print-join"], ["--add-gateway"], ["--cloudflare-token-file", "unused"]]) {
     for (const [setup, run] of [[saved, saved.run], [direct, runDirect]] as const) {
       const before = await setup.tree();
       assert.equal(await run(args), 1, setup.lines.join("\n"));
@@ -98,6 +98,10 @@ await test("local setup refuses web options before touching parts", options, asy
       assert.deepEqual(await setup.tree(), before);
     }
   }
+  await writeLocalConfig(saved);
+  assert.equal(await saved.run(["connect"], undefined, undefined, { isTTY: false }), 3);
+  assert.match(saved.lines.at(-1)!, /Answer the setup questions in a terminal/u);
+  assert.deepEqual(await saved.parts(), { install: finished });
 }));
 
 await test("recording a finished part stops the step on a refused or unconfirmed write", options, async context => withWindowsFixturePowerShell(async () => {
