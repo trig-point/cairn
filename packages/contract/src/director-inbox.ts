@@ -1,4 +1,6 @@
 import { z } from "zod";
+import { AGENT_ROLES } from "./agent-role.ts";
+import { PROMPT_SENDER_RELATIONS } from "./prompt-sender.ts";
 import { validateDirectorReport, validateDirectorStatus, type DirectorReport, type DirectorStatus } from "./director-report.ts";
 export type { DirectorReport, DirectorStatus } from "./director-report.ts";
 
@@ -23,6 +25,12 @@ const boxSchema = z.enum(HOST_INBOX_BOXES);
 const prioritySchema = z.enum(["director", "normal"]);
 const stableRef = z.object({ kind: z.enum(["cairn", "session"]), node: nonEmpty, value: nonEmpty });
 const urgentSchema = z.object({ kind: nonEmpty, reason: nonEmpty });
+export const liveFaultSchema = z.strictObject({
+  kind: z.literal("live-fault"),
+  reason: z.string().max(DIRECTOR_INBOX_MAX_WAKE_PROBLEM_CHARS)
+    .regex(/^(?=.*\S)[^\p{Cc}\p{Cf}\u2028\u2029]+(?![\s\S])/u),
+});
+export type LiveFault = z.infer<typeof liveFaultSchema>;
 const completionSchema = z.object({ generation: z.int().nonnegative(), sequence: z.int().nonnegative() });
 export type HostInboxBox = z.infer<typeof boxSchema>;
 export type HostInboxPriority = z.infer<typeof prioritySchema>;
@@ -38,7 +46,9 @@ const inboxFields = {
 
 export const hostInboxEntrySchema = z.discriminatedUnion("kind", [
   z.object({ ...inboxFields, kind: z.literal("message"), source: z.literal("agent"),
-    senderRef: stableRef, senderName: nonEmpty, senderMachine: nonEmpty, question: z.boolean(), urgent: urgentSchema.optional() }),
+    senderRef: stableRef, senderName: nonEmpty, senderMachine: nonEmpty, senderRole: z.enum(AGENT_ROLES).optional(),
+    senderRelation: z.enum(PROMPT_SENDER_RELATIONS).optional(),
+    urgentAttempt: z.object({ id: nonEmpty, at: z.iso.datetime(), status: z.enum(["typed", "unconfirmed"]) }).optional(), question: z.boolean(), urgent: urgentSchema.optional() }),
   z.object({ ...inboxFields, kind: z.literal("notice"), source: z.literal("host"),
     subjectLaneRef: stableRef, noticeKind: nonEmpty, completionIdentity: completionSchema }),
 ]);

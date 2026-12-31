@@ -868,8 +868,8 @@ void test("inbox commits entry and full send receipt together and retries keep t
   const target = hostTarget(storedId(accepted));
   assert.deepEqual(inbox.ack(owner, [target]), { kind: "acks", results: [{ target, kind: "acked" }] });
   reopen();
-  assert.deepEqual(inbox.receipt({ ...message, text: "First\nSecond" }), accepted);
-  assert.deepEqual(inbox.send({ ref: sender }, message, { ...laneMail, box: "orchestrators" }), accepted);
+  assert.deepEqual(inbox.receipt({ ...message, text: "First\nSecond" }), { ...accepted, urgentPrompt: "pending" });
+  assert.deepEqual(inbox.send({ ref: sender }, message, { ...laneMail, box: "orchestrators" }), { ...accepted, replayed: true, urgentPrompt: "pending" });
   database().prepare("UPDATE inbox_entries SET id = ? WHERE id = ?").run(randomUUID(), target.id);
   assert.deepEqual(inbox.receipt(message), accepted);
   for (const changes of [{ text: "Edited" }, { text: "" }, { written: "by-name" }, { question: true }, { senderRef: director },
