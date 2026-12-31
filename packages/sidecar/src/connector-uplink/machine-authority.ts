@@ -162,6 +162,19 @@ export type AuthorityOutcome<TAction extends UplinkActionName> =
 export type PaneSizeVerdict = "allowed" | "no-lease" | "stale-owner";
 
 /**
+ * One message delivery into a pane moving through the dispatcher. `started` fires once the
+ * frame is on the wire, so the typing it carries is under way; `settled` fires when that
+ * request's settlement lands, whatever its outcome. A request refused before it was sent
+ * fires neither, so observers see exactly the deliveries that can reach a pane.
+ */
+export type DeliveryEvent = Readonly<{
+  kind: "started" | "settled";
+  nodeId: string;
+  paneId: string;
+  action: UplinkActionName;
+}>;
+
+/**
  * Who may size a pane, decided over every key its lease can sit on: nobody holding allows anyone,
  * the one holder allows only its own owner and epoch, and two different holders allow nobody.
  */
@@ -326,6 +339,17 @@ const ACTION_AUTHORITY = {
 // the operator set to keep one size. Only sidecar code passes it.
 const OPERATOR_GRANT_ACTIONS: ReadonlySet<UplinkActionName> = new Set(["pane.input", "pane.resize"]);
 
+/** The actions that type or paste a message into a pane; every other action leaves its screen alone. */
+const DELIVERY_ACTIONS: ReadonlySet<UplinkActionName> = new Set(["agent.prompt", "pane.input", "pane.keys"]);
+
+function deliveryPaneIdOf(action: UplinkActionName, payload: unknown): string | undefined {
+  if (!DELIVERY_ACTIONS.has(action)) {
+    return undefined;
+  }
+  const paneId = (payload as Readonly<{ paneId?: unknown }>).paneId;
+  return typeof paneId === "string" && paneId.length > 0 ? paneId : undefined;
+}
+
 export const ACTION_AUTHORITY_TABLE: Readonly<
   Record<
     UplinkActionName,
@@ -387,6 +411,8 @@ export class MachineAuthorityRegistry {
   private readonly machines = new Map<string, MachineState>();
   private readonly fenceAcknowledgedListeners = new Set<(nodeId: string) => void>();
   private readonly controlAdmittedListeners = new Set<(nodeId: string) => void>();
+  private readonly deliveryListeners = new Set<(event: DeliveryEvent) => void>();
+  private readonly deliveryRequests = new Map<string, DeliveryEvent>();
 
   private readonly updateHeldOn: MachineAuthorityRegistryOptions["updateHeldOn"];
 
@@ -508,6 +534,35 @@ export class MachineAuthorityRegistry {
   public onControlAdmitted(listener: (nodeId: string) => void): () => void {
     this.controlAdmittedListeners.add(listener);
     return () => this.controlAdmittedListeners.delete(listener);
+  }
+
+  /**
+   * Called when a pane delivery starts typing and when it settles, on host and remote machines
+   * alike: every such write reaches its pane through this registry, so one observation covers
+   * every path that can type into a pane.
+   */
+  public onDelivery(listener: (event: DeliveryEvent) => void): () => void {
+    this.deliveryListeners.add(listener);
+    return () => this.deliveryListeners.delete(listener);
+  }
+
+  private notifyDelivery(event: DeliveryEvent): void {
+    for (const listener of [...this.deliveryListeners]) {
+      try {
+        listener(event);
+      } catch (error: unknown) {
+        this.onDiagnostic(`delivery observer failed for ${event.action} into ${event.paneId} on ${event.nodeId}`, error);
+      }
+    }
+  }
+
+  private settleDelivery(requestId: string): void {
+    const started = this.deliveryRequests.get(requestId);
+    if (started === undefined) {
+      return;
+    }
+    this.deliveryRequests.delete(requestId);
+    this.notifyDelivery({ ...started, kind: "settled" });
   }
 
   /** Mutations may go out only while the fence is acknowledged on the current leg. */
@@ -711,6 +766,7 @@ export class MachineAuthorityRegistry {
     const closeEvidence = action === "pane.close"
       ? state.evidenceByPane.get((payload as Readonly<{ paneId: string }>).paneId)
       : undefined;
+    const deliveryPaneId = deliveryPaneIdOf(action, payload);
     const settlementPromise = dispatcher.dispatch(nodeId, action, payload, {
       deadline: options.deadline,
       fence,
@@ -727,12 +783,22 @@ export class MachineAuthorityRegistry {
         return sendCheck.beforeSend === undefined ? budgetRefusal() : sendCheck.beforeSend(budgetRefusal);
       },
       ...(options.onLateOk === undefined ? {} : { onLateOk: options.onLateOk }),
-      ...(options.onSent === undefined ? {} : { onSent: options.onSent }),
+      ...(options.onSent === undefined && deliveryPaneId === undefined ? {} : {
+        onSent: (requestId: string) => {
+          if (deliveryPaneId !== undefined) {
+            const started: DeliveryEvent = { kind: "started", nodeId, paneId: deliveryPaneId, action };
+            this.deliveryRequests.set(requestId, started);
+            this.notifyDelivery(started);
+          }
+          options.onSent?.(requestId);
+        },
+      }),
       ...(options.correlationId === undefined ? {} : { correlationId: options.correlationId }),
     });
     return {
       kind: "dispatched",
       settled: settlementPromise.then((settlement) => {
+        this.settleDelivery(settlement.requestId);
         const provenance = this.bindEvidence(
           nodeId,
           rule.evidence,

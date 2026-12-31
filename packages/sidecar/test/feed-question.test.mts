@@ -1,7 +1,14 @@
 import { strict as assert } from "node:assert";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
+import { Deadline, monotonicNowMs } from "@cairn/herdr-client";
 import type { AgentStateMessage } from "@cairn/contract";
+import {
+  MachineAuthorityRegistry,
+  type AuthorityDispatcherPort,
+  type DispatchedSettlement,
+  type LeaseTransition,
+} from "../src/connector-uplink/machine-authority.ts";
 import {
   QUESTION_DISCOVERY_SCHEDULE_MS,
   QUESTION_TRACKING_INTERVAL_MS,
@@ -908,6 +915,255 @@ void test("a question is re-asked with a new id after the agent worked in betwee
       const secondQuestionId = lastAgentState(harness.messages, AGENT_ID)?.questionId;
       assert.notEqual(secondQuestionId, null);
       assert.notEqual(secondQuestionId, firstQuestionId);
+    } finally {
+      harness.close();
+    }
+  });
+});
+
+void test("an in-flight delivery keeps an unrecognized pane working instead of input unknown, for every agent kind", async () => {
+  const cases = [
+    { agent: "claude", status: "idle" },
+    { agent: "codex", status: "idle" },
+    { agent: "gemini", status: "done" },
+    { agent: "muse", status: "done" },
+  ] as const;
+  for (const fixture of cases) {
+    await withFakeClock(async (clock) => {
+      const harness = createQuestionHarness();
+      try {
+        harness.source.open(1);
+        harness.reader.screens.set(PANE_ID, PLAIN_SHELL_SCREEN);
+        const snapshot = agentList([waitingAgent(fixture.status, { agent: fixture.agent })]);
+        harness.source.emit(snapshot);
+        await clock.flush();
+        assert.equal(lastAgentState(harness.messages, AGENT_ID)?.state, "unknown", fixture.agent);
+        assert.equal(lastAgentState(harness.messages, AGENT_ID)?.unknownReason, "prompt-unrecognized", fixture.agent);
+
+        harness.consumer.deliveryStarted("machine-a", PANE_ID);
+        assert.equal(lastAgentState(harness.messages, AGENT_ID)?.state, "running", fixture.agent);
+        assert.equal(lastAgentState(harness.messages, AGENT_ID)?.unknownReason, undefined, fixture.agent);
+        harness.source.emit(snapshot);
+        await clock.flush();
+        assert.equal(lastAgentState(harness.messages, AGENT_ID)?.state, "running", fixture.agent);
+
+        harness.consumer.deliverySettled("machine-a", PANE_ID);
+        assert.equal(lastAgentState(harness.messages, AGENT_ID)?.state, "running", fixture.agent);
+        await clock.flush();
+        assert.equal(lastAgentState(harness.messages, AGENT_ID)?.state, "unknown", fixture.agent);
+        assert.equal(lastAgentState(harness.messages, AGENT_ID)?.unknownReason, "prompt-unrecognized", fixture.agent);
+      } finally {
+        harness.close();
+      }
+    });
+  }
+});
+
+void test("a failed screen read during a delivery shows running until the delivery settles", async () => {
+  await withFakeClock(async (clock) => {
+    const harness = createQuestionHarness();
+    try {
+      harness.source.open(1);
+      harness.reader.unreadablePanes.add(PANE_ID);
+      harness.source.emit(agentList([waitingAgent("idle")]));
+      await clock.flush();
+      assert.equal(lastAgentState(harness.messages, AGENT_ID)?.unknownReason, "screen-unreadable");
+
+      harness.consumer.deliveryStarted("machine-a", PANE_ID);
+      assert.equal(lastAgentState(harness.messages, AGENT_ID)?.state, "running");
+      harness.consumer.deliverySettled("machine-a", PANE_ID);
+      await clock.flush();
+      assert.equal(lastAgentState(harness.messages, AGENT_ID)?.state, "unknown");
+      assert.equal(lastAgentState(harness.messages, AGENT_ID)?.unknownReason, "screen-unreadable");
+    } finally {
+      harness.close();
+    }
+  });
+});
+
+void test("a screen read issued during a delivery and finished after it settles never flashes input unknown", async () => {
+  await withFakeClock(async (clock) => {
+    const reader = new ScriptedPaneReader();
+    reader.manual = true;
+    const harness = createQuestionHarness({ reader });
+    try {
+      harness.source.open(1);
+      harness.source.emit(agentList([waitingAgent("idle")]));
+      await clock.flush();
+      assert.equal(reader.pendingCount, 1);
+
+      harness.consumer.deliveryStarted("machine-a", PANE_ID);
+      assert.equal(lastAgentState(harness.messages, AGENT_ID)?.state, "running");
+      const framesAtStart = harness.stateFrames().length;
+
+      reader.settleOldest(PLAIN_SHELL_SCREEN);
+      await clock.flush();
+      assert.equal(lastAgentState(harness.messages, AGENT_ID)?.state, "running");
+      assert.equal(harness.observer.mutationCount, 0, "a mid-delivery screen touches no tracker");
+
+      harness.consumer.deliverySettled("machine-a", PANE_ID);
+      assert.equal(reader.pendingCount, 1, "the settle schedules a fresh read");
+      harness.source.emit(agentList([waitingAgent("idle")]));
+      await clock.flush();
+      assert.equal(lastAgentState(harness.messages, AGENT_ID)?.state, "running");
+
+      reader.screens.set(PANE_ID, CLAUDE_EMPTY_PROMPT_SCREEN);
+      reader.settleOldest();
+      await clock.flush();
+      assert.equal(lastAgentState(harness.messages, AGENT_ID)?.state, "waiting");
+      for (const frame of harness.stateFrames().slice(framesAtStart)) {
+        assert.notEqual(frame.message.type === "agent.state" ? frame.message.state : undefined, "unknown");
+      }
+    } finally {
+      harness.close();
+    }
+  });
+});
+
+void test("overlapping deliveries hold a pane working until the last settles, and neither a stray settle nor a disconnect wedges it", async () => {
+  await withFakeClock(async (clock) => {
+    const harness = createQuestionHarness();
+    try {
+      harness.source.open(1);
+      harness.reader.screens.set(PANE_ID, PLAIN_SHELL_SCREEN);
+      const snapshot = agentList([waitingAgent("idle")]);
+      harness.source.emit(snapshot);
+      await clock.flush();
+      assert.equal(lastAgentState(harness.messages, AGENT_ID)?.state, "unknown");
+
+      harness.consumer.deliveryStarted("machine-a", PANE_ID);
+      harness.consumer.deliveryStarted("machine-a", PANE_ID);
+      harness.consumer.deliverySettled("machine-a", PANE_ID);
+      harness.source.emit(snapshot);
+      await clock.flush();
+      assert.equal(lastAgentState(harness.messages, AGENT_ID)?.state, "running", "one delivery still typing");
+
+      harness.consumer.deliverySettled("machine-a", PANE_ID);
+      await clock.flush();
+      assert.equal(lastAgentState(harness.messages, AGENT_ID)?.state, "unknown", "the fresh read decides after the last settle");
+      harness.consumer.deliverySettled("machine-a", PANE_ID);
+      harness.source.emit(snapshot);
+      await clock.flush();
+      assert.equal(lastAgentState(harness.messages, AGENT_ID)?.state, "unknown", "a stray settle changes nothing");
+
+      harness.consumer.deliveryStarted("machine-a", PANE_ID);
+      assert.equal(lastAgentState(harness.messages, AGENT_ID)?.state, "running");
+      harness.source.close("feed lost");
+      harness.consumer.deliverySettled("machine-a", PANE_ID);
+      harness.source.open(2);
+      harness.source.emit(snapshot);
+      await clock.flush();
+      assert.equal(lastAgentState(harness.messages, AGENT_ID)?.state, "unknown", "a reconnected pane is not held working");
+    } finally {
+      harness.close();
+    }
+  });
+});
+
+void test("an in-flight delivery does not suppress a proven question", async () => {
+  await withFakeClock(async (clock) => {
+    const harness = createQuestionHarness();
+    try {
+      harness.source.open(1);
+      harness.reader.screens.set(PANE_ID, CLAUDE_APPROVAL_SCREEN);
+      harness.source.emit(agentList([waitingAgent("blocked")]));
+      await clock.flush();
+      const questionId = lastAgentState(harness.messages, AGENT_ID)?.questionId;
+      assert.equal(lastAgentState(harness.messages, AGENT_ID)?.state, "question");
+
+      harness.consumer.deliveryStarted("machine-a", PANE_ID);
+      assert.equal(lastAgentState(harness.messages, AGENT_ID)?.state, "question");
+      assert.equal(lastAgentState(harness.messages, AGENT_ID)?.questionId, questionId);
+      harness.source.emit(agentList([waitingAgent("blocked")]));
+      await clock.flush();
+      assert.equal(lastAgentState(harness.messages, AGENT_ID)?.questionId, questionId);
+
+      harness.consumer.deliverySettled("machine-a", PANE_ID);
+      await clock.flush();
+      assert.equal(lastAgentState(harness.messages, AGENT_ID)?.state, "question");
+    } finally {
+      harness.close();
+    }
+  });
+});
+
+void test("authority delivery events drive the feed for a prompt on host and remote machines, and a pre-send refusal fires none", async () => {
+  await withFakeClock(async (clock) => {
+    const remoteSource = new ScriptedFeedSource("machine-b");
+    const harness = createQuestionHarness({ extraSources: [remoteSource] });
+    const settlements: Array<(settlement: DispatchedSettlement<"agent.prompt">) => void> = [];
+    let requestNumber = 0;
+    const dispatcher = {
+      dispatch: (_nodeId: string, _action: string, _payload: unknown, options: { onSent?: (requestId: string) => void }) => {
+        requestNumber += 1;
+        options.onSent?.(`request-${requestNumber}`);
+        return new Promise<DispatchedSettlement<"agent.prompt">>((resolve) => {
+          settlements.push(resolve);
+        });
+      },
+      resolveMutations: () => undefined,
+      unresolvedMutations: () => [],
+    } as unknown as AuthorityDispatcherPort;
+    const authority = new MachineAuthorityRegistry({ dispatcher, sendOnControlLeg: () => true });
+    const events: string[] = [];
+    authority.onDelivery((event) => {
+      events.push(`${event.kind} ${event.nodeId} ${event.paneId}`);
+      if (event.kind === "started") harness.consumer.deliveryStarted(event.nodeId, event.paneId);
+      else harness.consumer.deliverySettled(event.nodeId, event.paneId);
+    });
+    let leaseListener: ((event: LeaseTransition) => void) | undefined;
+    authority.observeLeases({ onLeaseEvent: (listener) => { leaseListener = listener; return () => undefined; } });
+    const admit = (nodeId: string, sessionId: string): void => {
+      const leg = {};
+      const fence = authority.controlAdmitted(nodeId, leg);
+      authority.fenceAcknowledged(nodeId, leg, { type: "connector.fence.ack", fence, legId: `leg-${nodeId}`, daemonGeneration: 1 });
+      leaseListener?.({ key: { nodeId, sessionId }, kind: "granted", ownerId: "owner", epoch: 1 });
+    };
+    const prompt = (nodeId: string, sessionId: string, paneId: string) => authority.dispatch(
+      nodeId,
+      { sessionKey: { nodeId, sessionId }, ownerId: "owner", epoch: 1 },
+      "agent.prompt",
+      { paneId, text: "hello" },
+      { deadline: Deadline.after(60_000, monotonicNowMs), mutation: true },
+    );
+    try {
+      harness.source.open(1);
+      remoteSource.open(1);
+      harness.reader.screens.set(PANE_ID, PLAIN_SHELL_SCREEN);
+      harness.reader.screens.set("pane-b", PLAIN_SHELL_SCREEN);
+      harness.source.emit(agentList([waitingAgent("idle")]));
+      remoteSource.emit(agentList([rawAgent("b", { agent_status: "idle" })]));
+      await clock.flush();
+      assert.equal(lastAgentState(harness.messages, AGENT_ID)?.state, "unknown");
+      assert.equal(lastAgentState(harness.messages, "terminal-b")?.state, "unknown");
+
+      const refused = prompt("machine-c", "session-c", PANE_ID);
+      assert.equal(refused.kind, "refused");
+      assert.deepEqual(events, [], "a refusal before anything was sent fires no delivery event");
+
+      admit("machine-a", "session-a");
+      admit("machine-b", "session-b");
+      const hostPrompt = prompt("machine-a", "session-a", PANE_ID);
+      if (hostPrompt.kind !== "dispatched") throw new Error("host prompt was not dispatched");
+      assert.equal(lastAgentState(harness.messages, AGENT_ID)?.state, "running", "host delivery shows working while typing");
+      settlements[0]?.({ requestId: "request-1", action: "agent.prompt", outcome: "ok", cause: "reply", result: { accepted: true } });
+      await hostPrompt.settled;
+      await clock.flush();
+      assert.equal(lastAgentState(harness.messages, AGENT_ID)?.state, "unknown", "the fresh read decides after the host delivery settles");
+
+      const remotePrompt = prompt("machine-b", "session-b", "pane-b");
+      if (remotePrompt.kind !== "dispatched") throw new Error("remote prompt was not dispatched");
+      assert.equal(lastAgentState(harness.messages, "terminal-b")?.state, "running", "remote delivery shows working while typing");
+      settlements[1]?.({ requestId: "request-2", action: "agent.prompt", outcome: "refused", cause: "reply", reason: { code: "refused" } });
+      await remotePrompt.settled;
+      await clock.flush();
+      assert.equal(lastAgentState(harness.messages, "terminal-b")?.state, "unknown", "a refused remote delivery settles clean");
+      assert.deepEqual(events, [
+        "started machine-a pane-a",
+        "settled machine-a pane-a",
+        "started machine-b pane-b",
+        "settled machine-b pane-b",
+      ]);
     } finally {
       harness.close();
     }

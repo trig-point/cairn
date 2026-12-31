@@ -1753,6 +1753,15 @@ async function composeStartedSidecar(
   });
   const seenAgents = reservations?.openSeenAgents(diagnostics, options.seenAgentsClock);
   uplink?.useFeedConsumer(consumer);
+  // Every typed delivery reaches its pane through the authority, on this machine and on
+  // remote ones alike, so the feed learns about each one where it is dispatched.
+  machineAuthority.onDelivery((event) => {
+    if (event.kind === "started") {
+      consumer.deliveryStarted(event.nodeId, event.paneId);
+    } else {
+      consumer.deliverySettled(event.nodeId, event.paneId);
+    }
+  });
   composedConsumer.current = consumer;
   void afterOpen(() => {
     if (updateHeld()) consumer.useTurnCheckpoint(turnCheckpoint);

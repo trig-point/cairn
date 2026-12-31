@@ -290,6 +290,19 @@ type PaneQuestionState = {
   finishReadOutcome: ScreenReadOutcome["kind"] | undefined;
 };
 
+/**
+ * Cairn's own deliveries into one pane. While the count is above zero the connector is typing
+ * into the pane, so a screen read can only catch it mid-message. The generation advances when
+ * the first delivery starts and when the last settles, which fences every read issued outside
+ * the current stretch; `awaitingRead` keeps the pane shown as working from the last settle
+ * until the fresh read it schedules has landed.
+ */
+type PaneDeliveryState = {
+  count: number;
+  generation: number;
+  awaitingRead: boolean;
+};
+
 const NOT_OBSERVED: ScreenReadOutcome = { kind: "not-observed" };
 const READ_FAILED: ScreenReadOutcome = { kind: "read-failed" };
 const EMPTY_PROMPT: ScreenReadOutcome = { kind: "empty-prompt" };
@@ -320,6 +333,7 @@ type QuestionReadTag = Readonly<{
   occurrenceId: string;
   statusSequence: number;
   issueGeneration: number;
+  deliveryGeneration: number;
 }>;
 
 export type MachineVersionMismatch = NonNullable<ContractAgentFeedStatusMessage["versionMismatch"]>;
@@ -368,6 +382,7 @@ type MachineState = {
   // next list confirms whether the omitted occupant departed.
   replacement: ReplacementReconciliation | undefined;
   questionPanes: Map<string, PaneQuestionState>;
+  deliveries: Map<string, PaneDeliveryState>;
   // Pane-scoped rather than record-scoped: a read outstanding over a torn-down observation still
   // occupies the daemon, so a rebuilt pane must wait for it rather than open a second one.
   questionReadsInFlight: Set<string>;
@@ -460,6 +475,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
       agents: new Map(),
       replacement: undefined,
       questionPanes: new Map(),
+      deliveries: new Map(),
       questionReadsInFlight: new Set(),
       unsubscribe: null,
       heartbeatTimer: null,
@@ -1443,6 +1459,9 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     }
     this.stopHeartbeatTimer(machine);
     this.discardQuestionPanes(machine);
+    // A lost feed takes the pane with it: a delivery still counted here would hold the
+    // reconnected pane working for a message nobody is typing any more.
+    machine.deliveries.clear();
     const nextUnavailable = unavailable ?? (machine.everOpened ? "offline" : "never-connected");
     const nextReason = reason || "feed unavailable";
     const shouldPublish = !machine.statusAnnounced
@@ -1917,6 +1936,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     const { message, screenMessage } = mapAgentStateFrame(
       snapshot, occurrenceId, readOutcome, hasWorked, replaces, mappingContext,
       previousReading, receivedAt, this.knownStartupScreen(machine, snapshot.pane_id),
+      this.deliverySuppressesUnknown(machine, snapshot.pane_id),
     );
     const publishesState = message !== undefined
       && !sameAgentState(previousRecord?.message, message);
@@ -2131,6 +2151,10 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     state.readMode = undefined;
     state.readOutcome = NOT_READ;
     state.hadBadIdleRead = false;
+    const delivery = this.deliveryOf(machine, state.paneId);
+    if (delivery !== undefined) {
+      delivery.awaitingRead = false;
+    }
     this.cancelQuestionTimer(state);
     state.mode = "idle";
     // A non-waiting observation closes the waiting run, so the next question is a new occurrence.
@@ -2190,6 +2214,10 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     }
     this.cancelQuestionTimer(state);
     state.readAgain = false;
+    const delivery = this.deliveryOf(machine, paneId);
+    if (delivery !== undefined) {
+      delivery.awaitingRead = false;
+    }
     machine.questionPanes.delete(paneId);
     if (state.waiting) {
       this.questionState?.observer.loseContinuity(machine.source.nodeId, paneId);
@@ -2253,6 +2281,12 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
       state.readAgain = true;
       return;
     }
+    // A read taken while Cairn is typing into the pane can only catch the message half
+    // written. The settle that ends the delivery issues the read that decides the pane.
+    if ((this.deliveryOf(machine, state.paneId)?.count ?? 0) > 0) {
+      state.readAgain = true;
+      return;
+    }
     if (state.agentKind === "gemini") state.lastReadAtMs = Date.parse(this.now());
     state.issueGeneration += 1;
     const tag: QuestionReadTag = {
@@ -2261,6 +2295,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
       occurrenceId: state.occurrenceId,
       statusSequence: state.statusSequence,
       issueGeneration: state.issueGeneration,
+      deliveryGeneration: this.deliveryOf(machine, state.paneId)?.generation ?? 0,
     };
     state.inFlightGeneration = tag.issueGeneration;
     machine.questionReadsInFlight.add(state.paneId);
@@ -2294,22 +2329,38 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     // result decides nothing; the rebuilt observation still gets its own read below.
     if (state.inFlightGeneration === tag.issueGeneration) {
       state.inFlightGeneration = undefined;
-      if (this.questionReadStillCurrent(machine, state, tag)) {
-        const gemini = paneText !== undefined && state.agentKind === "gemini" && state.readMode === "recognizer"
-          ? parseAgyScreen(paneText) : undefined;
-        const outcome = paneText === undefined ? READ_FAILED : readPromptOutcome(paneText, state.agentKind, state.readMode, gemini);
-        if (paneText === undefined) {
-          this.handleFailedQuestionRead(machine, state);
-        } else {
-          this.handleReadQuestionScreen(machine, state, paneText, outcome, gemini);
-        }
-        this.publishGeminiRead(machine, state, tag, outcome === "unclear" ? PROMPT_UNRECOGNIZED : outcome);
-      }
+      this.applyCompletedQuestionRead(machine, state, tag, paneText);
     }
     if (state.readAgain) {
       state.readAgain = false;
       this.issueQuestionRead(machine, state);
     }
+  }
+
+  private applyCompletedQuestionRead(
+    machine: MachineState,
+    state: PaneQuestionState,
+    tag: QuestionReadTag,
+    paneText: string | undefined,
+  ): void {
+    // A read from before or during a delivery saw the pane mid-message, so it decides
+    // nothing: the settle's fresh read is the one that shapes what Fleet shows.
+    if (this.questionReadDeliveredWhileReading(machine, tag) || !this.questionReadStillCurrent(machine, state, tag)) {
+      return;
+    }
+    const delivery = this.deliveryOf(machine, tag.paneId);
+    if (delivery !== undefined && delivery.count === 0) {
+      delivery.awaitingRead = false;
+    }
+    const gemini = paneText !== undefined && state.agentKind === "gemini" && state.readMode === "recognizer"
+      ? parseAgyScreen(paneText) : undefined;
+    const outcome = paneText === undefined ? READ_FAILED : readPromptOutcome(paneText, state.agentKind, state.readMode, gemini);
+    if (paneText === undefined) {
+      this.handleFailedQuestionRead(machine, state);
+    } else {
+      this.handleReadQuestionScreen(machine, state, paneText, outcome, gemini);
+    }
+    this.publishGeminiRead(machine, state, tag, outcome === "unclear" ? PROMPT_UNRECOGNIZED : outcome);
   }
 
   private publishGeminiRead(machine: MachineState, state: PaneQuestionState, tag: QuestionReadTag, outcome: ScreenReadOutcome): void {
@@ -2318,6 +2369,13 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     if (record === undefined || record.occurrenceId !== state.occurrenceId) return;
     state.finishReadOutcome = outcome.kind;
     for (const listener of this.geminiReadListeners.values()) listener(machine.source.nodeId, record.snapshot.terminal_id, state.occurrenceId, outcome.kind);
+  }
+
+  /** Whether a delivery started or settled after this read was issued, or is still typing. */
+  private questionReadDeliveredWhileReading(machine: MachineState, tag: QuestionReadTag): boolean {
+    const delivery = this.deliveryOf(machine, tag.paneId);
+    return delivery !== undefined
+      && (delivery.count > 0 || delivery.generation !== tag.deliveryGeneration);
   }
 
   private questionReadStillCurrent(
@@ -2412,6 +2470,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     const { message, screenMessage } = mapAgentStateFrame(
       record.snapshot, record.occurrenceId, this.currentReadOutcome(state), record.hasWorked,
       record.replaces, mappingContext, record, refreshedAt, this.knownStartupScreen(machine, state.paneId),
+      this.deliverySuppressesUnknown(machine, state.paneId),
     );
     if (message === undefined) {
       return;
@@ -2427,6 +2486,76 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
       publishedSeat: publishesState ? frameSeat(machine, message) : record.publishedSeat,
     });
     this.publishReading(machine.source.nodeId, message, screenMessage, record, publishesState);
+  }
+
+  /**
+   * One of Cairn's deliveries into this pane has gone on the wire and the connector is typing
+   * into it. Reads issued from here on are fenced by the new generation, and the pane shows as
+   * working rather than as whatever a mid-message screen would suggest, unless a question is
+   * already proven.
+   */
+  public deliveryStarted(nodeId: string, paneId: string): void {
+    if (this.closed) {
+      return;
+    }
+    const machine = this.machines.get(nodeId);
+    if (machine === undefined) {
+      return;
+    }
+    let record = machine.deliveries.get(paneId);
+    if (record === undefined) {
+      record = { count: 0, generation: 0, awaitingRead: false };
+      machine.deliveries.set(paneId, record);
+    }
+    if (record.count === 0) {
+      record.generation += 1;
+      record.awaitingRead = false;
+    }
+    record.count += 1;
+    const state = machine.questionPanes.get(paneId);
+    if (state !== undefined) {
+      this.refreshQuestionFrame(machine, state);
+    }
+  }
+
+  /**
+   * One delivery into this pane has settled, whatever its outcome. Overlapping deliveries keep
+   * the pane working until the last settles; that settle fences every read issued while typing
+   * was under way and schedules a fresh read, so the pane moves on what the screen shows after
+   * delivery rather than on a snapshot taken during it.
+   */
+  public deliverySettled(nodeId: string, paneId: string): void {
+    if (this.closed) {
+      return;
+    }
+    const machine = this.machines.get(nodeId);
+    const record = machine?.deliveries.get(paneId);
+    if (machine === undefined || record === undefined || record.count === 0) {
+      return;
+    }
+    record.count -= 1;
+    if (record.count > 0) {
+      return;
+    }
+    record.generation += 1;
+    const state = machine.questionPanes.get(paneId);
+    record.awaitingRead = state?.waiting === true;
+    if (state !== undefined) {
+      this.refreshQuestionFrame(machine, state);
+    }
+    if (state?.waiting === true) {
+      this.issueQuestionRead(machine, state);
+    }
+  }
+
+  private deliveryOf(machine: MachineState, paneId: string): PaneDeliveryState | undefined {
+    return machine.deliveries.get(paneId);
+  }
+
+  /** Whether an unknown reading for this pane must be shown as working while a delivery owns it. */
+  private deliverySuppressesUnknown(machine: MachineState, paneId: string): boolean {
+    const record = machine.deliveries.get(paneId);
+    return record !== undefined && (record.count > 0 || record.awaitingRead);
   }
 
   private notifyRawObservers(machine: MachineState, observation: RawRecordObservation): void {
@@ -2936,15 +3065,30 @@ function mapAgentStateFrame(
   previous: Pick<InternalAgentRecord, "message" | "screenMessage"> | undefined,
   observedAt: string,
   knownStartupScreen: boolean,
+  suppressUnknown: boolean,
 ): Pick<InternalAgentRecord, "message" | "screenMessage"> {
   const candidate = withReplacedLaunch(withWorkedMark(
     mapRawAgentSnapshot(snapshot, occurrenceId, readOutcome, undefined, observedAt, mappingContext), hasWorked,
   ), replaces);
   if (candidate === undefined) return { message: undefined, screenMessage: undefined };
   const waiting = knownStartupScreen ? undefined : waitingFromHerdr(candidate, snapshot, mappingContext);
-  const message = dateAgentState(waiting ?? candidate, previous?.message, observedAt);
-  const screenMessage = waiting === undefined ? undefined : dateAgentState(candidate, previous?.screenMessage ?? previous?.message, observedAt);
+  const shown = (frame: AgentStateMessage): AgentStateMessage => suppressUnknown && frame.state === "unknown"
+    ? workingWhileDelivering(frame)
+    : frame;
+  const message = dateAgentState(shown(waiting ?? candidate), previous?.message, observedAt);
+  const screenMessage = waiting === undefined ? undefined : dateAgentState(shown(candidate), previous?.screenMessage ?? previous?.message, observedAt);
   return { message, screenMessage };
+}
+
+/**
+ * While Cairn itself is typing into a pane, an unrecognized screen is the message being
+ * written, not an agent nobody can read. A proven question never reaches here as unknown,
+ * so it keeps its state untouched.
+ */
+function workingWhileDelivering(message: AgentStateMessage): AgentStateMessage {
+  const rest: AgentStateMessage = { ...message };
+  delete rest.unknownReason;
+  return { ...rest, state: "running" };
 }
 
 function dateAgentState(message: AgentStateMessage, previous: AgentStateMessage | undefined, observedAt: string): AgentStateMessage {
