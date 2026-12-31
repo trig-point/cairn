@@ -162,6 +162,7 @@ function plainRows(screen: string): readonly string[] | undefined {
 }
 
 
+/** The look before agy is ended: its box and any running turn, from one reading. Without a box it is never ready. */
 export function readGeminiSwitchScreen(screen: string): "ready" | "busy" | "draft" | "question" | "unclear" {
   return geminiSwitchReading(parseAgyScreen(screen));
 }
@@ -177,6 +178,10 @@ function geminiSwitchReading(screen: AgyScreen): ReturnType<typeof readGeminiSwi
 
 export type ModelSwitchRefusal = "working" | "question" | "draft" | "background-task" | "queued" | "screen-unread";
 
+/**
+ * Why an agy agent is not quiet enough to be ended for another model, from its listed status and its screen
+ * (with ANSI). The agent's machine alone asks this; a permission switch keeps its own rule.
+ */
 export function modelSwitchRefusal(status: unknown, screen: string): ModelSwitchRefusal | undefined {
   if (status === "blocked") return "question";
   const parsed = parseAgyScreen(screen);
@@ -185,7 +190,8 @@ export function modelSwitchRefusal(status: unknown, screen: string): ModelSwitch
   if (parsed.kind === "empty" && parsed.activity.status === "clear" && parsed.activity.hasQueuedRow) return "queued";
   if (status !== "idle" && status !== "done" || reading === "busy") return "working";
   if (reading !== "ready" || parsed.kind !== "empty" || parsed.activity.status !== "clear") return "screen-unread";
-  return parsed.activity.hasTaskRow || parsed.taskStrip.status !== "none" ? "background-task" : undefined;
+  if (parsed.activity.hasTaskRow || parsed.taskStrip.hasStripRule || (parsed.taskStrip.declaredCount ?? 0) > 0) return "background-task";
+  return parsed.taskStrip.status === "none" ? undefined : "screen-unread";
 }
 
 export type IdleEmptyReading = ComposerReading | "draft" | "queued" | "busy";

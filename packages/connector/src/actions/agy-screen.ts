@@ -78,9 +78,9 @@ export function classifyAgyFooter(rows: readonly string[]): AgyFooter {
   return { kind: /^Gemini\s+\S.*\s·\s\S/u.test(footer) ? "model-only" : "other" };
 }
 
-const CLIP = /…|(?<![./])\.{3}/u;
-const DURATION = /^(?:\d+[dhms]\s+)*\d+[dhms] timer$/u;
-const DURATION_PREFIX = /^(?:\d+[dhms]\s+)*(?:\d+[dhms]?(?:\s+(?:t(?:i(?:m(?:e(?:r)?)?)?)?)?)?)?$/u;
+const CLIP = /…|(?<![./])\.{3}(?=\s|$)/u;
+const DURATION = /^(?:\d+[dhms]\s*)*\d+[dhms] timer$/u;
+const DURATION_PREFIX = /^(?:\d+[dhms]\s*)*(?:\d+[dhms]?(?:\s+(?:t|ti|tim|time|timer)?)?)?$/u;
 
 function parseTaskRow(row: string): AgyTaskRow {
   const content = row.trim().replace(GEMINI_TASK_ROW, "");
@@ -100,13 +100,14 @@ function parseTaskRow(row: string): AgyTaskRow {
 }
 
 function parseTaskStrip(taskRows: readonly string[], footerRows: readonly string[], hasStripRule: boolean, validBorders: boolean): AgyTaskStrip {
-  const footerClipped = footerRows.some(row => /(?:…|(?<![./])\.{3})$/u.test(row.trimEnd()));
-  const count = /(?:^| · )(\d+) task\(s\)(?: · |$)/u.exec(footerRows.at(-1) ?? "");
+  const footer = footerRows.at(-1)?.trim() ?? "";
+  const count = /(?:^| · )(\d+) task(?:s|\(s\))?(?: · |$)/u.exec(footer);
+  const footerClipped = /(?:…|(?<![./])\.{3}| · \d+ ta(?:s)?)$/u.test(footer);
   const declaredCount = count === null ? undefined : Number(count[1]);
   const invalid = !validBorders || (!footerClipped && taskRows.some(row => !GEMINI_TASK_ROW.test(row.trim())));
   const rows = footerClipped || invalid ? [] : taskRows.map(parseTaskRow);
   const status = invalid ? "invalid"
-    : footerClipped || (declaredCount !== undefined && declaredCount !== rows.length) || rows.some(row => row.kind === "unclear") ? "unclear"
+    : footerClipped || (declaredCount ?? (hasStripRule ? -1 : 0)) !== rows.length || rows.some(row => row.kind === "unclear") ? "unclear"
     : rows.some(row => row.kind === "running") ? "running" : rows.length > 0 ? "passive" : "none";
   return { rows, declaredCount, footerClipped, hasStripRule, status };
 }
@@ -144,7 +145,8 @@ function resetsForeground(code: number): boolean {
 }
 
 function isGrayColor(mode?: number, red?: number, green?: number, blue?: number): boolean {
-  return mode === 5 ? red === 8 : mode === 2 && blue !== undefined && red === green && green === blue;
+  return mode === 5 ? red === 8 : mode === 2 && red !== undefined && green !== undefined && blue !== undefined
+    && red < 255 && (red === green && green === blue || (red === 154 && green === 160 && blue === 166));
 }
 
 function readDraft(rows: readonly string[], raw: readonly string[], painted: boolean): AgyDraft {
@@ -163,13 +165,13 @@ function readDraft(rows: readonly string[], raw: readonly string[], painted: boo
 }
 
 function readActivity(raw: readonly string[], lines: readonly string[], upper: number): AgyActivity {
-  const blockStart = raw.slice(0, upper).findLastIndex((row, index) =>
-    row.replace(SGR, "").trim() === "" || RULE_PATTERN.test(lines[index]!)) + 1;
-  const block = lines.slice(blockStart, upper).map(row => row.trim());
-  const start = Math.max(0, block.findLastIndex(row => !QUEUED_ROW.test(row)));
-  const active = block.slice(start);
-  return raw.slice(blockStart + start, upper).some(row => styledCharacters(row) === undefined)
-    ? { status: "unclear" } : { status: "clear", ...geminiActivity(active, active.length) };
+  const above = lines.slice(0, upper).map(row => row.trim());
+  const activity = geminiActivity(above, upper);
+  const nearest = above.findLastIndex(row => row !== "" && !QUEUED_ROW.test(row));
+  const blank = raw.slice(0, upper).findLastIndex(row => row.replace(SGR, "").trim() === "");
+  const start = Object.values(activity).some(Boolean) ? Math.max(0, nearest) : Math.max(blank + 1, nearest);
+  return raw.slice(start, upper).some(row => styledCharacters(row) === undefined)
+    ? { status: "unclear" } : { status: "clear", ...activity };
 }
 
 function isComposerContent(rows: readonly string[]): boolean {
@@ -221,17 +223,17 @@ export function parseAgyScreen(screen: string): AgyScreen {
       bordersEqual && (stripRule === undefined || lines[stripRule]!.trimEnd().length === borderWidth));
     const box = { borderWidth, bordersEqual, footer, activity: readActivity(raw, lines, upper), taskStrip };
     const rows = content.map((row, index) => (index === 0 ? row.replace(/^ ?>[ \u00a0]?/u, "") : row.replace(/^ {2}/u, "")).trimEnd());
-    const draft = readDraft(rows, rawContent, screen.includes(ANSI));
+    const draft = readDraft(rows, rawContent, raw.slice(upper, lower + 1).some(row => row.includes(ANSI)));
     const typed = styled.some((row, index) => row!.filter(({ character }) => character.trim() !== "")
       .slice(index === 0 ? 1 : 0).some(({ dim }) => !dim));
     return typed || draft.kind !== "plain" ? { kind: "draft", draft, ...box } : { kind: "empty", ...box };
   }
   const tail = lines.slice(-MAX_ACTIVE_LINES_WITHOUT_COMPOSER);
-  if (hasMenu(tail)) return { kind: "blocked", reason: "menu-or-approval" };
-  if (raw.slice(-MAX_ACTIVE_LINES_WITHOUT_COMPOSER).some(row => styledCharacters(row) === undefined)) {
+  const firstMenu = tail.findIndex(row => hasMenu([row]));
+  if (raw.slice(-tail.length).slice(Math.max(0, firstMenu)).some(row => styledCharacters(row) === undefined)) {
     return { kind: "unclear", reason: "malformed-ansi" };
   }
-  return { kind: "unclear", reason: "no-composer" };
+  return firstMenu >= 0 ? { kind: "blocked", reason: "menu-or-approval" } : { kind: "unclear", reason: "no-composer" };
 }
 
 export type AgyDraftMismatchReason =
@@ -241,14 +243,39 @@ export type AgyDraftMatch =
   | { matched: true; strategy: "full" | "placeholder" | "scrolled-suffix" }
   | { matched: false; reason: AgyDraftMismatchReason };
 
-function fitsHiddenPrefix(safe: string, compactPrefix: string, hiddenAbove: number, boxWidth: number): boolean {
+function wrappedRows(row: string, width: number): number {
+  let rows = 1;
+  let used = 0;
+  for (const word of row.match(/\s*\S+/gu) ?? []) {
+    const cells = (value: string) => [...value.replace(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Emoji_Presentation}]/gu, "xx")].length;
+    if (used > 0 && used + cells(word) > width) {
+      rows += 1;
+      used = cells(word.trimStart());
+    } else used += cells(word);
+    const extra = Math.max(0, Math.ceil(used / width) - 1);
+    rows += extra;
+    used -= extra * width;
+  }
+  return rows;
+}
+function fitsHiddenPrefix(safe: string, compactPrefix: string, draft: Extract<AgyDraft, { kind: "scrolled" }>, boxWidth: number): boolean {
   const width = boxWidth - 2;
   const start = [...safe.matchAll(/\S/gu)][[...compactPrefix].length]?.index;
   if (start === undefined || width <= 0) return false;
+  const visibleEnds = new Set<number>();
+  let visibleEnd = 0;
+  for (const row of draft.visibleRows) visibleEnds.add(visibleEnd += row.replace(/\s+/gu, "").length);
+  let logicalEnd = 0;
+  for (const row of safe.slice(start).split("\n").slice(0, -1)) {
+    logicalEnd += row.replace(/\s+/gu, "").length;
+    if (!visibleEnds.has(logicalEnd)) return false;
+  }
   const prefix = safe.slice(0, start).replace(/[^\S\n]*$/u, "").replace(/\n$/u, "").split("\n");
-  const wrapped = prefix.reduce((total, row) => total + Math.max(1, Math.ceil([...row].length / width)), 0);
-  // Word wrapping can use one extra row where a word falls across the estimated boundary.
-  return hiddenAbove >= prefix.length && hiddenAbove <= wrapped + 1;
+  const visibleBlanks = draft.visibleRows.findIndex(row => row.trim() !== "");
+  for (let offset = 0; offset < visibleBlanks && prefix.at(-1)?.trim() === ""; offset += 1) prefix.pop();
+  const wrapped = prefix.reduce((total, row) => total + wrappedRows(row, width), 0);
+  const minimum = prefix.reduce((total, row) => total + Math.max(1, Math.ceil([...row].length / width)), 0);
+  return draft.hiddenAbove >= minimum && draft.hiddenAbove <= wrapped;
 }
 
 export function matchAgyDraft(draft: AgyDraft, expectedPrompt: string,
@@ -256,10 +283,7 @@ export function matchAgyDraft(draft: AgyDraft, expectedPrompt: string,
   const safe = stripControlsForPaste(expectedPrompt);
   const compactExpected = safe.replace(/\s+/gu, "");
   const safeRows = safe.split("\n");
-  const literalEdges = draft.kind !== "scrolled" || (
-    (draft.hiddenAbove === 0 || safeRows[0] === draft.rows[0]) &&
-    (draft.hiddenBelow === 0 || safeRows.at(-1) === draft.rows.at(-1)));
-  if (compactExpected !== "" && literalEdges && draft.rows.join("").replace(/\s+/gu, "") === compactExpected) {
+  if (compactExpected !== "" && draft.kind !== "scrolled" && draft.rows.join("").replace(/\s+/gu, "") === compactExpected) {
     return { matched: true, strategy: "full" };
   }
   if (draft.kind === "plain" || compactExpected === "") return { matched: false, reason: "text-mismatch" };
@@ -278,7 +302,7 @@ export function matchAgyDraft(draft: AgyDraft, expectedPrompt: string,
   const leadingBlanks = (safe.match(/^(?:[^\S\n]*\n)*/u)?.[0].match(/\n/gu) ?? []).length;
   if (draft.visibleRows.length < 2 || visible.length < 96 || !compactExpected.endsWith(visible)
     || (missing === 0 && leadingBlanks < draft.hiddenAbove)) return { matched: false, reason: "scrolled-suffix-mismatch" };
-  if (options.boxWidth !== undefined && !fitsHiddenPrefix(safe, compactExpected.slice(0, missing), draft.hiddenAbove, options.boxWidth)) {
+  if (options.boxWidth !== undefined && !fitsHiddenPrefix(safe, compactExpected.slice(0, missing), draft, options.boxWidth)) {
     return { matched: false, reason: "scrolled-count-mismatch" };
   }
   return { matched: true, strategy: "scrolled-suffix" };

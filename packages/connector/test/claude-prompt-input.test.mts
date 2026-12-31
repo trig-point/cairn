@@ -440,8 +440,11 @@ void test("agy matches only an opted-in bottom draft suffix and public readers k
     match(box(2, "short", last), `Hidden one\nHidden two\nshort\n${last}`),
     match(scrolled, `${first}\n${last}`),
     match(box(20, first, last), prompt),
+    match(scrolled, ["One hidden row", first, last].join("\n")),
+    match(scrolled, rows.join("\n")),
+    match(box(2, first + last.slice(0, 4), last.slice(4)), prompt),
     match(box(2, first + last), prompt),
-  ], Array<string>(5).fill("unclear"));
+  ], Array<string>(8).fill("unclear"));
   assert.equal(match(agyBox(["> ↑ 3 more lines", `  ${AGY_RULE}`]), `↑ 3 more lines\n${AGY_RULE}`), "held");
 });
 
@@ -450,6 +453,7 @@ void test("agy tolerates malformed ANSI in history and refuses it in active regi
   const empty = agyBox([">"]);
   assert.equal(readGeminiSwitchScreen(`${truncated}\n\n${empty}`), "ready");
   assert.equal(readGeminiSwitchScreen(`${truncated}\n⣾ Generating...\n${empty}`), "busy");
+  assert.equal(readGeminiSwitchScreen(`⣾ Generating...\n\n${empty}`), "busy");
   assert.equal(readGeminiSwitchScreen(`${truncated}\n${empty}`), "unclear");
   assert.equal(readDeliveryScreen("gemini", agyBox([`> draft${truncated}`])).state, "unclear");
   assert.equal(readDeliveryScreen("gemini", agyBox([">"], AGY_FOOTER + truncated)).state, "unclear");
