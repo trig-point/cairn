@@ -69,6 +69,38 @@ void test("absent and degenerate quotes are not clear, and disagreement is cache
   state.vote = model => ({ verdict: "against", quote: model === anthropic.model ? line : secondLine });
   assert.deepEqual([(await read()).findings?.[0]?.kind, (await read()).findings?.[0]?.kind, calls.length], ["not-sure", "not-sure", 2]);
 });
+void test("Stops projects cached advice and binds a lift to its text and blocking findings", async () => {
+  const { state, reader, read, calls } = fixture();
+  assert.deepEqual(reader.stops(ticket), { reasons: [], advisories: ["Design decisions not read"] });
+  assert.equal(calls.length, 0);
+  const checks = [
+    { expected: "Conflict unclear", vote: () => ({ verdict: "against", quote: "absent" }) },
+    { expected: "Models disagree", vote: (model: string) => ({ verdict: "against", quote: model === anthropic.model ? line : secondLine }) },
+    { expected: "Decision receipt unconfirmed", vote: () => ({ verdict: "against", quote: line }) },
+  ];
+  for (const { expected, vote } of checks) {
+    const sample = fixture();
+    sample.state.vote = vote;
+    if (expected === "Decision receipt unconfirmed") sample.state.rows = [{ ...decision, check: { result: "unreadable" } }];
+    await sample.read();
+    const before = sample.calls.length;
+    assert.deepEqual(sample.reader.stops(ticket), { reasons: [], advisories: [`decision: ${expected}`] });
+    assert.equal(sample.calls.length, before);
+  }
+  await read();
+  const [original] = reader.stops(ticket).reasons;
+  assert.ok(original?.kind === "design-decision");
+  assert.deepEqual(reader.cachedAdvice(ticket), [`Cached conflict with decision: ${line}`]);
+  assert.deepEqual(reader.cachedAdvice({ ...ticket, updatedAt: "stale" }), []);
+  const edited = { ...ticket, title: "Change the Muse endpoint" };
+  assert.deepEqual(reader.stops(edited).reasons, []);
+  await reader.read(edited, signal);
+  const [current] = reader.stops(edited).reasons;
+  assert.ok(current?.kind === "design-decision");
+  assert.notEqual(current.evidenceHash, original.evidenceHash);
+  state.rows = [{ ...decision, check: { result: "unreadable" } }];
+  assert.deepEqual(reader.stops(edited).reasons, []);
+});
 void test("unread snapshots, unread text, invalid verdicts and model failures leave no cached success", async () => {
   const { state, reader, read, calls, records } = fixture();
   state.unreadable = true; assert.equal((await read()).kind, "not-read"); state.unreadable = false;

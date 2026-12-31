@@ -88,6 +88,7 @@ function StartStopsBody({
         <span>Refuse them</span>
       </label>
       <p className="m-0 break-words text-step--1 text-ink-2">{switchHistoryText(startStops)}</p>
+      <p className="m-0 text-step--1 text-ink-2">This switch controls ordinary start stops.</p>
       {errors}
     </>
   );

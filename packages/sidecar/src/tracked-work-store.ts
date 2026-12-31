@@ -543,6 +543,9 @@ export class TrackedWorkStore {
   public outsideTickets(connectionId: string): OutsideEntries {
     return oneAnswerPerIssue(this.outsideTicketsAsStored(connectionId));
   }
+  public outsideTicketConnections(): string[] {
+    return this.#database.prepare("SELECT connection_id FROM outside_tickets").all().map(row => text(row.connection_id));
+  }
 
   /** Only for asking Linear and storing its answers. Whoever judges or names a ticket takes `outsideTickets`. */
   public outsideTicketsAsStored(connectionId: string): OutsideEntries {

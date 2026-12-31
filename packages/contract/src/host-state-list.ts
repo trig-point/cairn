@@ -22,6 +22,7 @@ export type HostStateRoots = Readonly<Partial<Record<PlaceRoot, string>>>;
 
 /** Appended to the host's state path. */
 export const DESIGN_DECISION_READINGS_SUFFIX = ".design-decision-readings.sqlite";
+export const DESIGN_DECISION_NOTICES_SUFFIX = ".design-decision-notices.sqlite";
 export const RESET_NEWS_SUFFIX = ".reset-news.sqlite";
 export const DIRECTOR_INBOX_SUFFIX = ".director-inbox.sqlite";
 export const DIRECTOR_INBOX_STAGING_PREFIX = ".director-inbox-";
@@ -83,6 +84,7 @@ export const HOST_STATE: readonly HostStateEntry[] = [
   { name: "operator-asks", root: "fleet", path: ".operator-asks", kind: "sqlite", after: "refuses" },
   { name: "operator-rulings", root: "fleet", path: ".operator-rulings", kind: "sqlite", after: "refuses" },
   { name: "reset-news", root: "fleet", path: RESET_NEWS_SUFFIX, kind: "sqlite", after: "kept" },
+  { name: "design-decision-notices", root: "fleet", path: DESIGN_DECISION_NOTICES_SUFFIX, kind: "sqlite", after: "kept" },
   { name: "director-inbox", root: "fleet", path: DIRECTOR_INBOX_SUFFIX, kind: "sqlite", after: "refuses" },
   // The agent still has the text and can hand it in again, and a hand-in must not stop a way back.
   { name: "workflow-changes", root: "fleet", path: ".workflow-changes.sqlite", kind: "sqlite", after: "stays" },

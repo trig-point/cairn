@@ -39,20 +39,22 @@ type World = {
   blockers?: readonly (readonly [string, WorkflowCategory])[];
   firstBlockers?: readonly string[];
   noIssue?: true;
+  directId?: string;
   plan?: readonly Readonly<{ task: string; ticket: string | null; waitsFor?: string }>[] | "broken";
   /** Blocker pages fail, or Linear does not find the ticket. */
-  fails?: "blockers" | "not-found" | "ticket" | "earlier" | "plan-slow";
+  fails?: "blockers" | "not-found" | "ticket" | "earlier" | "plan-slow" | "tracker";
   resumeSessionId?: string;
 };
 
 function reasonsOf(world: World): ReadStartReasons {
   const reader = {
-    readTicket: () => Promise.resolve(world.fails === "ticket" ? { kind: "failed" as const } : world.fails === "not-found" ? { kind: "not-found" as const } : {
-      kind: "read" as const, ticket: { key: world.key ?? "CAI-1", title: "t", status: { name: "s", category: world.status ?? "unstarted" } },
+    readTicket: () => Promise.resolve(world.fails === "ticket" || world.fails === "tracker" ? { kind: "failed" as const } : world.fails === "not-found" ? { kind: "not-found" as const } : {
+      kind: "read" as const, ...(world.directId === undefined ? {} : { issueId: world.directId }),
+      ticket: { key: world.key ?? "CAI-1", title: "t", updatedAt: "version", status: { name: "s", category: world.status ?? "unstarted" } },
       earlierKeys: world.earlierKeys ?? [], project: { id: "p", slugId: "p", name: "p", link: { keelSource: { repository: "acme/app", changeId: "change" } } },
       start: { descriptionWait: world.wait ?? null, blockers: world.firstBlockers ?? [] } }),
     readTickets: (keys: readonly string[]) => world.fails === "earlier" && keys.includes("OLD-1") ? Promise.reject(new Error("Linear")) : Promise.resolve({ cost: {}, reads: new Map(keys.map((key) => [key,
-      world.fails === "blockers" && key === "CAI-1" ? { kind: "failed" as const, reason: "read-error" } : { kind: "answered" as const,
+      (world.fails === "blockers" || world.fails === "tracker") && key === "CAI-1" ? { kind: "failed" as const, reason: "read-error" } : { kind: "answered" as const,
         ticket: world.noIssue && key === "CAI-1" ? null : { issueId: `uuid-${key}`, key, url: "", statusName: "s", category: world.status ?? "unstarted" as const, descriptionWait: world.wait ?? null,
           blockedBy: (world.blockers ?? []).map(([identifier, category]) => ({ issueId: `uuid-${identifier}`, identifier, category })) } }])) }),
   };
@@ -64,9 +66,20 @@ function reasonsOf(world: World): ReadStartReasons {
     github: { readPlansNow: () => Promise.resolve([() => world.plan === "broken"
       ? { outcome: "failed", failure: "read-error" } : { outcome: "read", snapshot: { tasks } }]) } as unknown as NonNullable<StartReasonsOptions["github"]>,
     now: () => 5_000,
+    cachedDecisionAdvice: () => ["Cached decision advice"],
     diagnostics: () => undefined,
   });
 }
+
+void test("Stops keeps cached advice on a tracker failure and requires a consistent live lift subject", async () => {
+  const signal = new AbortController().signal;
+  const unavailable = reasonsOf({ fails: "tracker" });
+  assert.deepEqual((await unavailable("CAI-1", signal, "stops")).advisories, ["Cached decision advice"]);
+  assert.equal((await unavailable("CAI-1", signal, "lift")).advisories, undefined);
+  const direct = await reasonsOf({ fails: "blockers", directId: "uuid-CAI-1" })("CAI-1", signal, "lift");
+  assert.deepEqual(direct.issue, { connectionId: "work", issueId: "uuid-CAI-1" });
+  assert.equal((await reasonsOf({ directId: "other" })("CAI-1", signal, "lift")).issue, undefined);
+});
 
 type JudgeEarlier = Partial<Omit<EarlierWork, "attempts" | "sessions">> & {
   attempts?: Partial<EarlierWork["attempts"]>;

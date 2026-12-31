@@ -1,8 +1,8 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { LIFT_STOP, SWITCH_MERGE_STOPS, SWITCH_START_STOPS, githubPullRequestRequestSchema, pullRequestReasonText, type TrackedWorkLiftedStopsResultMessage } from "@cairn/contract";
+import { LIFT_STOP, TAKE_BACK_LIFT, SWITCH_MERGE_STOPS, SWITCH_START_STOPS, githubPullRequestRequestSchema, pullRequestReasonText, type TrackedWorkLiftedStopsResultMessage } from "@cairn/contract";
 import {
   LIFTED_STOPS_API_PATH, LIFT_PULL_REQUEST_API_PATH, LIFT_STOP_API_PATH, LIFT_TICKET_API_PATH, MERGE_STOPS_SWITCH_API_PATH, START_STOPS_SWITCH_API_PATH, TAKE_BACK_LIFT_API_PATH,
-  liftRequestSchema, mergeStopsSwitchRequestSchema, mergeReasonsLeft, mergeStopReasonsOf, reasonsLeft, startStopsSwitchRequestSchema, stopReasonOf, takeBackRequestSchema,
+  liftRequestSchema, mergeStopsSwitchRequestSchema, mergeReasonsLeft, mergeStopReasonsOf, reasonsLeft, startStopsSwitchRequestSchema, stopReasonKey, stopReasonOf, takeBackRequestSchema,
   type Lift, type LiftedStops, type MergeReason, type MergeStopEntry, type MergeStopSubject, type PullRequestStops, type StartReason, type StartStopSubject, type TicketStops,
 } from "@cairn/contract/lifted-stops";
 import { normalizeTicketKey } from "@cairn/contract/tracked-work";
@@ -14,6 +14,7 @@ import { digestOf, stopDigest, type LiftedStopStore } from "./lifted-stops.ts";
 import type { RouterDispositionTable, RouterHandlerContext } from "./router/router.ts";
 import type { LiftedStopsRoute } from "./sidecar.ts";
 import { checkPersonRequest, personCheckCompleted, personWriteRefusal } from "./person-check-http.ts";
+import { directLoopbackRequest } from "./lane-count-http.ts";
 import { readSettingsJson, replySettings, savesCredentialsFromPage } from "./settings-http.ts";
 import { START_JUDGE_LIMITS, stopText, type ReadStartReasons, type StartReasons, type StartUnreadKind } from "./tracked-work-judge-start.ts";
 import type { FreshPullReading, ReadPullNow } from "./tracked-work-read-pull.ts";
@@ -254,10 +255,10 @@ export function createLiftedStopsRoute(options: Options): LiftedStopsRoute {
   const { store, origin } = options;
   const now = options.now ?? Date.now;
 
-  async function readTicket(ticket: string): Promise<{ facts: StartReasons; subject: StartStopSubject | undefined }> {
+  async function readTicket(ticket: string, view: "stops" | "lift"): Promise<{ facts: StartReasons; subject: StartStopSubject | undefined }> {
     const read = options.reasons();
     if (read === undefined) throw new Error("tracked work is not up");
-    const facts = await read(ticket, (options.deadline ?? (() => AbortSignal.timeout(START_JUDGE_LIMITS.ms)))());
+    const facts = await read(ticket, (options.deadline ?? (() => AbortSignal.timeout(START_JUDGE_LIMITS.ms)))(), view);
     return { facts, subject: facts.issue === undefined ? undefined : { kind: "start", ...facts.issue } };
   }
 
@@ -270,6 +271,7 @@ export function createLiftedStopsRoute(options: Options): LiftedStopsRoute {
       ticket, ...subject === undefined ? {} : { subject, digest: stopDigest(subject, left) },
       holds: left.map((reason) => ({ text: stopText(reason), liftable: liftable(reason) })),
       unread: facts.unread.map(({ kind }) => UNREAD[kind]),
+      ...(facts.advisories === undefined ? {} : { advisories: [...facts.advisories] }),
       lifted: [...new Set(lifted.map(({ lift }) => lift))],
     };
     return { view, left, canLift: left.some(liftable) };
@@ -333,13 +335,17 @@ export function createLiftedStopsRoute(options: Options): LiftedStopsRoute {
     if (ticket === undefined) return replySettings(response, 400, { error: "Give a reason of 1 to 1000 characters" });
     const { subject: shown, digest, why } = sent;
     return guard(LIFT_STOP, sent, async live => {
-      const read = await readTicket(ticket);
+      const read = await readTicket(ticket, "lift");
       const { view, left, canLift } = judge(ticket, read);
       const { subject } = read;
       const changed = () => replySettings(response, 409, { refused: "changed", view });
       if (subject === undefined || subject.issueId !== shown.issueId || subject.connectionId !== shown.connectionId) return changed();
       // A second click shows the digest of a lift in force; anything else that differs has changed.
-      const again = store.list(subject).find((each) => each.takenBack === undefined && digestOf(subject, each.reasons.map(({ reason }) => reason)) === digest);
+      const currentDecisions = new Set(read.facts.reasons.filter(reason => reason.kind === "design-decision" && reason.holds)
+        .map(reason => stopReasonKey(stopReasonOf(reason)!)));
+      const again = store.list(subject).find((each) => each.takenBack === undefined
+        && each.reasons.every(({ reason }) => reason.kind !== "design-decision" || currentDecisions.has(stopReasonKey(reason)))
+        && digestOf(subject, each.reasons.map(({ reason }) => reason)) === digest);
       if (again === undefined && (!canLift || view.digest !== digest)) return changed();
       if (!live()) return replySettings(response, 403, personWriteRefusal);
       const stored = again ?? store.lift({ subject, ticket, why, by: access.email, reasons: left });
@@ -388,7 +394,8 @@ export function createLiftedStopsRoute(options: Options): LiftedStopsRoute {
   async function takeBack(request: IncomingMessage, response: ServerResponse, access: VerifiedOperatorAccess, guard: Guard): Promise<void> {
     const sent = takeBackRequestSchema.safeParse(await readSettingsJson(request));
     if (!sent.success) return replySettings(response, 400, { error: "Name the lift" });
-    return guard(LIFT_STOP, sent.data, () => {
+    return guard(TAKE_BACK_LIFT, sent.data, live => {
+      if (!live()) return replySettings(response, 403, personWriteRefusal);
       const outcome = store.takeBackWithStatus(sent.data.id, access.email);
       if (outcome === undefined) return replySettings(response, 404, { error: "No such lift" });
       if (outcome.changed && outcome.lift.subject.kind === "merge") {
@@ -404,7 +411,8 @@ export function createLiftedStopsRoute(options: Options): LiftedStopsRoute {
   async function switchStartStops(request: IncomingMessage, response: ServerResponse, access: VerifiedOperatorAccess, guard: Guard): Promise<void> {
     const sent = startStopsSwitchRequestSchema.safeParse(await readSettingsJson(request));
     if (!sent.success) return replySettings(response, 400, { error: "Say whether start stops are on or off" });
-    return guard(SWITCH_START_STOPS, sent.data, () => {
+    return guard(SWITCH_START_STOPS, sent.data, live => {
+      if (!live()) return replySettings(response, 403, personWriteRefusal);
       const startStops = store.setStartStops(sent.data.enabled, access.email);
       replySettings(response, 200, { startStops });
     });
@@ -431,7 +439,7 @@ export function createLiftedStopsRoute(options: Options): LiftedStopsRoute {
         replySettings(response, 400, { error: "Give a ticket key" });
         return Promise.resolve();
       }
-      return readTicket(ticket).then((read) => replySettings(response, 200, judge(ticket, read).view));
+      return readTicket(ticket, "stops").then((read) => replySettings(response, 200, judge(ticket, read).view));
     }
     if (url.path === LIFT_PULL_REQUEST_API_PATH) return readPullRequestStops(url.query, response);
     return undefined;
@@ -472,11 +480,14 @@ export function createLiftedStopsRoute(options: Options): LiftedStopsRoute {
       if (handled !== undefined) return handled;
     }
     if (url.path === MERGE_STOPS_SWITCH_API_PATH) return switchMergeStops(request, response, verifier);
-    // A computer without a web address can't lift or switch start stops.
-    if (request.method === "POST" && verifier?.localSignIn !== true && origin !== undefined && request.headers.origin === origin) {
+    const local = verifier?.localSignIn === true;
+    const writeOrigin = local ? verifier.ownOrigin?.() : origin;
+    if (request.method === "POST" && writeOrigin !== undefined && request.headers.origin === writeOrigin
+      && (!local || (verifier.localPersonCheck === true && directLoopbackRequest(request, { originCheckedSeparately: true })))) {
       const guard: Guard = async (action, fields, save) => {
         if (!isLiveOperator({ operatorAccess: access })) return replySettings(response, 403, { error: "Operator sign-in required" });
-        const checked = await checkPersonRequest(request, verifier, action, fields, live => Promise.resolve(save(live)), [origin]);
+        const checked = await checkPersonRequest(request, verifier, action, fields,
+          live => Promise.resolve(save(() => live() && isLiveOperator({ operatorAccess: access }))), [writeOrigin]);
         if (!personCheckCompleted(checked)) replySettings(response, 403, personWriteRefusal);
       };
       const posted = handlePost(url.path, request, response, access, guard);
