@@ -172,19 +172,21 @@ async function heldSidecar(context: TestContext, inputs: ReadinessInputs, health
   return { port: (server.address() as { port: number }).port, seen };
 }
 
-for (const accessVerification of ["on", "local"] as const) void test(`held readiness accepts updateHold with accessVerification ${accessVerification} and never asks for the page`, readinessOptions, async (context) => {
+async function heldAccepted(context: TestContext, accessVerification: "on" | "local"): Promise<void> {
   await readinessFixture(async (inputs) => {
     const { port, seen } = await heldSidecar(context, inputs, () => ({ status: "ok", updateHold: true, accessVerification }));
     const config = { ...inputs.config, sidecar: { ...inputs.config.sidecar, bindHost: "127.0.0.1", port } };
     assert.deepEqual(await checkHostReadiness({ ...inputs, config, services: [], updateHold: true }), { ready: true });
     assert.deepEqual([...new Set(seen)].sort(), ["/healthz", "/source-sha.txt"]);
   });
-});
+}
 
-for (const [name, health, problem] of [
-  ["without updateHold", { status: "ok", accessVerification: "on" }, /lacks updateHold: true/u],
-  ["with accessVerification off", { status: "ok", updateHold: true, accessVerification: "off" }, /accessVerification is off/u],
-] as const) void test(`held readiness refuses a sidecar ${name}`, readinessOptions, async (context) => {
+void test("held readiness accepts updateHold with accessVerification on and never asks for the page", readinessOptions,
+  (context) => heldAccepted(context, "on"));
+void test("held readiness accepts updateHold with accessVerification local and never asks for the page", readinessOptions,
+  (context) => heldAccepted(context, "local"));
+
+async function heldRefused(context: TestContext, health: Readonly<Record<string, string>>, problem: RegExp): Promise<void> {
   await readinessFixture(async (inputs) => {
     const { port, seen } = await heldSidecar(context, inputs, () => health);
     const config = { ...inputs.config, sidecar: { ...inputs.config.sidecar, bindHost: "127.0.0.1", port } };
@@ -199,4 +201,9 @@ for (const [name, health, problem] of [
     if (!result.ready) assert.match(result.reason, problem);
     assert.ok(!seen.includes("/"), seen.join(","));
   });
-});
+}
+
+void test("held readiness refuses a sidecar without updateHold", readinessOptions,
+  (context) => heldRefused(context, { status: "ok", accessVerification: "on" }, /lacks updateHold: true/u));
+void test("held readiness refuses a sidecar with accessVerification off", readinessOptions,
+  (context) => heldRefused(context, { status: "ok", updateHold: true, accessVerification: "off" }, /accessVerification is off/u));

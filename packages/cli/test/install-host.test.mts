@@ -1435,10 +1435,7 @@ void test("a held host install checks only the held sidecar and leaves notify re
   }
 }, SOCKET_FIXTURE_PARENT));
 
-for (const [name, health, problem] of [
-  ["lacks updateHold", { status: "ok", accessVerification: "on" }, /lacks updateHold: true/u],
-  ["has accessVerification off", { status: "ok", updateHold: true, accessVerification: "off" }, /accessVerification is off/u],
-] as const) void test(`a held host install refuses when the sidecar healthz ${name}`, spawnReadinessOptions, ({ signal }) => sandbox(async (fixture) => {
+async function heldInstallRefused(fixture: Fixture, health: Readonly<Record<string, string>>, problem: RegExp, signal: AbortSignal): Promise<void> {
   await installed(fixture);
   await writeFile(join(fixture.context.repositoryRoot, "apps", "web", "dist", "source-sha.txt"), `${heldSha}\n`);
   const seen: string[] = [], subscriptions = { count: 0 };
@@ -1456,7 +1453,12 @@ for (const [name, health, problem] of [
     if (outcome.status === "refused") assert.match(outcome.reason, problem);
     assert.deepEqual([seen.includes("/")], [false], seen.join(","));
   } finally { await closeHeldSidecar(server, sockets); }
-}, SOCKET_FIXTURE_PARENT));
+}
+
+void test("a held host install refuses when the sidecar healthz lacks updateHold", spawnReadinessOptions, ({ signal }) =>
+  sandbox((fixture) => heldInstallRefused(fixture, { status: "ok", accessVerification: "on" }, /lacks updateHold: true/u, signal), SOCKET_FIXTURE_PARENT));
+void test("a held host install refuses when the sidecar healthz has accessVerification off", spawnReadinessOptions, ({ signal }) =>
+  sandbox((fixture) => heldInstallRefused(fixture, { status: "ok", updateHold: true, accessVerification: "off" }, /accessVerification is off/u, signal), SOCKET_FIXTURE_PARENT));
 
 for (const failure of ["config-commit", "registration", "readiness"] as const) void test(`post-mint ${failure} failure refuses without leaking a secret`, async () => {
   await sandbox(async (fixture) => {
