@@ -1,4 +1,6 @@
 import { corpusToolsReportSchema, type CorpusToolsReport } from "../corpus-mcp-tools.ts";
+import { z } from "zod";
+import { APP_SURFACE_SCHEMAS } from "../app-surface.ts";
 import { MODEL_SWITCH_NOTICES, type ModelSwitchNotice } from "../agent-model-switch.ts";
 import {
   PROMPT_DELIVERY_WAYS,
@@ -1088,6 +1090,7 @@ export const MAX_CORPUS_REQUESTS_PER_MACHINE = 32;
 export const MAX_CORPUS_READ_REPLY_BYTES = 1_048_576;
 
 const CORPUS_READ_REFUSAL_REASONS = [
+  "NOT_FOUND",
   "reply-too-large",
   "not-canonical-host",
   "host-corpus-restarting",
@@ -1157,6 +1160,39 @@ export type ConnectorCorpusServeFrame = Readonly<{
   tool: CorpusWireReadToolName;
   arguments: Readonly<Record<string, unknown>>;
 }>;
+
+const corpusSectionScopeSchema = z.strictObject({
+  canonicalNodeId: z.string().min(1),
+  allowedPrefixes: z.array(z.string().min(1)).readonly(),
+  includedPaths: z.array(z.string().min(1)).readonly().optional(),
+  excludedPrefixes: z.array(z.string().min(1)).readonly().optional(),
+}).refine((scope) => scope.allowedPrefixes.length + (scope.includedPaths?.length ?? 0) > 0);
+
+type CorpusSectionReadScope = Readonly<z.infer<typeof corpusSectionScopeSchema>>;
+function parseCorpusSectionReadScope(scope: unknown): CorpusSectionReadScope | null {
+  const parsed = corpusSectionScopeSchema.safeParse(scope);
+  return parsed.success ? parsed.data : null;
+}
+
+const corpusSectionRequestSchema = z.discriminatedUnion("type", [
+  z.strictObject({ type: z.literal("corpus.section.search"),
+    arguments: APP_SURFACE_SCHEMAS.corpusSearchRequest.refine(({ query }) => query.trim().length > 0) }),
+  z.strictObject({ type: z.literal("corpus.section.get"), arguments: APP_SURFACE_SCHEMAS.corpusDocRequest }),
+  z.strictObject({ type: z.literal("corpus.section.list"), arguments: APP_SURFACE_SCHEMAS.corpusListRequest }),
+]);
+
+type CorpusSectionReadRequest = z.infer<typeof corpusSectionRequestSchema>;
+type ConnectorCorpusSectionFrame = CorpusSectionReadRequest & Readonly<{
+  requestId: string;
+  scope: CorpusSectionReadScope | null;
+}>;
+
+function parseCorpusSectionFrame(record: Record<string, unknown>): ConnectorCorpusSectionFrame {
+  const { requestId, scope, ...request } = record;
+  const parsed = corpusSectionRequestSchema.safeParse(request);
+  if (!parsed.success) throw new UplinkWireError("Invalid corpus section request");
+  return { ...parsed.data, requestId: requiredString({ requestId }, "requestId"), scope: parseCorpusSectionReadScope(scope) };
+}
 
 export type ConnectorCorpusServeReplyFrame = Readonly<{
   type: "connector.corpus.serve.reply";
@@ -2129,6 +2165,7 @@ export type UplinkGeometry = Readonly<{
 }>;
 
 export type ConnectorHelloFrame = Readonly<{
+  corpusSectionRead?: true;
   knowledgeRecord?: true;
   knowledgeRead?: true;
   knowledgeTopicList?: true;
@@ -2484,6 +2521,7 @@ export type SidecarToConnectorFrame =
   | ConnectorCorpusWriteReplyFrame
   | ConnectorCorpusReadReplyFrame
   | ConnectorCorpusServeFrame
+  | ConnectorCorpusSectionFrame
   | ConnectorRevokeSelfReplyFrame
   | GitHubTokenReplyFrame
   | MergedPullRequestsReplyFrame
@@ -6159,8 +6197,9 @@ function managedPlacementFlags(record: Record<string, unknown>): Pick<ConnectorH
   };
 }
 
-function corpusHelloFlags(record: Record<string, unknown>): Pick<ConnectorHelloFrame, "knowledgeRecord" | "knowledgeRead" | "knowledgeTopicList" | "knowledgeNameTopic" | "knowledgeQuiz" | "googleSignIn" | "directWriteReceipts" | "corpusPublishApprovalAccess" | "reviewRoundWrite" | "reviewRoundCheckpoint" | "reviewRoundReceiptLookup"> {
+function corpusHelloFlags(record: Record<string, unknown>): Pick<ConnectorHelloFrame, "corpusSectionRead" | "knowledgeRecord" | "knowledgeRead" | "knowledgeTopicList" | "knowledgeNameTopic" | "knowledgeQuiz" | "googleSignIn" | "directWriteReceipts" | "corpusPublishApprovalAccess" | "reviewRoundWrite" | "reviewRoundCheckpoint" | "reviewRoundReceiptLookup"> {
   return {
+    ...(record.corpusSectionRead === true ? { corpusSectionRead: true as const } : {}),
     ...(record.reviewRoundCheckpoint === REVIEW_ROUND_CHECKPOINT_VERSION ? { reviewRoundCheckpoint: REVIEW_ROUND_CHECKPOINT_VERSION } : {}),
     ...(record.reviewRoundReceiptLookup === REVIEW_ROUND_RECEIPT_LOOKUP_VERSION ? { reviewRoundReceiptLookup: REVIEW_ROUND_RECEIPT_LOOKUP_VERSION } : {}),
     ...(record.reviewRoundWrite === true ? { reviewRoundWrite: true as const } : {}),
@@ -6692,6 +6731,10 @@ export function parseSidecarFrame(text: string, options: ParseSidecarFrameOption
       return oversizeReadRefusal(frameType, requiredString(record, "requestId"), text) ?? parseCorpusReadReply(record);
     case "connector.corpus.serve":
       return parseCorpusServeFrame(record);
+    case "corpus.section.search":
+    case "corpus.section.get":
+    case "corpus.section.list":
+      return parseCorpusSectionFrame(record);
     case "connector.revoke.self.reply":
       return parseRevokeSelfReply(record);
     case "connector.github-token.reply": {

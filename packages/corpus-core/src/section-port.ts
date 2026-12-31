@@ -102,7 +102,7 @@ export function createFileCorpusSectionPort(options: FileCorpusSectionOptions): 
 	return {
 		async search(request) {
 			if (!request || typeof request !== "object" || "regex" in request || typeof request.query !== "string" || !request.query.trim()
-				|| request.query.length > MAX_QUERY_LENGTH
+				|| Array.from(request.query).length > MAX_QUERY_LENGTH
 				|| (request.limit !== undefined && (!Number.isSafeInteger(request.limit) || request.limit < 1))) {
 				throw new CorpusSectionValidationError();
 			}
