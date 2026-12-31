@@ -524,12 +524,13 @@ void test("web address notices stay hidden without a confirmed local install", {
     if (mode === "unreadable") {
       await tab.goto(`${ORIGIN}/settings`);
       await recoveryPage(tab).waitFor();
-      assert.equal(await webAddressNotice(tab).count(), 0, mode);
+      if (await webAddressNotice(tab).count() !== 0) throw new Error("The sign-in recovery page showed a web address notice");
     } else {
       for (const [path, heading] of [["/settings", "Settings"], ["/fleet/health", "Fleet Health"], ["/usage", "Usage"]] as const) {
         await tab.goto(ORIGIN + path);
         await tab.getByRole("heading", { name: heading, exact: true }).waitFor();
-        assert.equal(await webAddressNotice(tab).count(), 0, `${mode} ${path}`);
+        const notices = await webAddressNotice(tab).count();
+        if (notices !== 0) throw new Error(`Found ${String(notices)} web address notices for ${mode} at ${path}`);
       }
     }
     await tab.close();
