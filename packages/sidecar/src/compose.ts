@@ -2260,9 +2260,9 @@ async function composeStartedSidecar(
     // Built at each call: the terminal protection is composed further down.
     hidden: (nodeId: string, paneId: string, agentId: string) => hiddenPanes(terminalRecord, paneProtection)(nodeId, paneId, agentId) };
   const messageRouting = { ...messageFleet, inbox, diagnostics, inboxAttempts };
-  const noticesInbox = reportInbox(messageRouting);
+  const noticesInbox = reportInbox({ ...messageRouting, hosted: configuredUplink !== undefined });
   const reportPrompts: ReportPrompts = new ReportPrompts({ authority: machineAuthority, feed: consumer, leases, input: inputHandler,
-    ...(configuredUplink === undefined ? {} : { inbox: noticesInbox }),
+    inbox: noticesInbox,
     holdsOperatorView: (ownerId: string): boolean => controller.ownsBrowserView(ownerId),
     resolveSender: resolvePromptSender,
     closedLaneCommand: message => reservations?.closedLaneCommand(message),
@@ -3014,7 +3014,7 @@ async function composeStartedSidecar(
     log: line => diagnostics(line),
     notices: {
       reports: reportPrompts, asks, machineName: machineNameFor,
-      inbox: configuredUplink === undefined ? undefined : {
+      inbox: {
         accepts: target => {
           const owner = noticesInbox.destination(target);
           return owner !== undefined && owner !== "direct";

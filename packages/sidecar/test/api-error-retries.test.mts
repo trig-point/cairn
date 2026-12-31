@@ -74,7 +74,8 @@ async function fixture(context: TestContext, { enabled = true, saved, parent = t
   const owner = { ref: { kind: "session", node: parentNode, value: JSON.stringify(["claude", "session-orch"]) } } as const;
   const roles = new SenderIdentityStore({ path: join(directory, "roles.sqlite") });
   roles.setRole(owner.ref, "orchestrator");
-  const inbox = directorInboxDisposition({ hosted: true, path: join(directory, "inbox.sqlite"), feed, identities: roles,
+  const inboxPath = join(directory, "inbox.sqlite");
+  const inbox = directorInboxDisposition({ hosted: true, path: inboxPath, feed, identities: roles,
     asks, crewFor: () => undefined, onError: assert.fail });
   const inboxRoutes = reportInbox({ feed, director: asks.readDirectorDesignation, savedRole: ref => roles.roleForRef(ref),
     hidden: () => false, machines: () => [node, parentNode], inbox, diagnostics: assert.fail });

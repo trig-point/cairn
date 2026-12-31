@@ -331,9 +331,10 @@ function liveDestination(options: InboxRouting, agents: Row[], to: number): Agen
 }
 
 /** Resolve automated notices with the same director-first role check as agent messages. */
-export function reportInbox(options: InboxRouting): ReportInbox {
+export function reportInbox(options: InboxRouting & { hosted?: boolean }): ReportInbox {
   const { feed, inbox, diagnostics } = options;
   const destination = ({ nodeId, sessionId, occurrenceId }: QueuedReport["target"]) => {
+    if (options.hosted === false) return "direct";
     const roster = feed.getRoster({ completedOnly: true });
     const matches = roster.flatMap((row, index) => row.nodeId === nodeId && row.message.sessionId === sessionId
       && (occurrenceId === undefined || row.message.occurrenceId === occurrenceId) ? [index] : []);
@@ -397,27 +398,31 @@ function settleInboxNotice(options: InboxRouting, owner: AgentMessageInbox | und
   receipts?.settled(stored ? "written" : "not-written");
 }
 
+function routeHeldNotice(options: InboxRouting, target: MessageAgent, request: { id: string; text: string }): HeldRoute {
+  const sender = hostSender(target.node);
+  if (target.inbox !== undefined) {
+    const seen = options.inbox.hostInbox.hasHostNotice(request.id);
+    if (seen.kind === "error") return "unreadable";
+    if (seen.found || options.inbox.findMessage(request.id, sender, request.text, false) === "same") return "posted";
+  }
+  const destination = heldDestination(options, target);
+  if (destination === undefined || destination === "direct") return destination ?? "wait";
+  return () => postHostNotice(options.inbox, destination, sender, request.id, request.text).kind === "error" ? "wait" : "posted";
+}
+
 export function routeHeldMessage(options: InboxRouting, message: SavedAgentMessage): HeldRoute {
   if (message.text === undefined) return "wait";
   const target = message.target as MessageAgent;
   const request = { ...message, text: message.text };
-  if (!message.notice && target.inbox !== undefined) {
+  if (message.notice) return routeHeldNotice(options, target, request);
+  if (target.inbox !== undefined) {
     const known = inboxAnswer(options, request, refOf(message.sender as MessageAgent));
     if (known?.outcome === "delivered") return "posted";
     if (known?.reason === INBOX_UNAVAILABLE) return "unreadable";
     if (known !== undefined) return { refused: AGENT_MESSAGE_ID_CONFLICT };
   }
   const destination = heldDestination(options, target);
-  if (message.notice) {
-    const sender = hostSender(target.node);
-    if (target.inbox !== undefined) {
-      const seen = options.inbox.hostInbox.hasHostNotice(request.id);
-      if (seen.kind === "error") return "unreadable";
-      if (seen.found || options.inbox.findMessage(request.id, sender, request.text, false) === "same") return "posted";
-    }
-    if (destination === undefined || destination === "direct") return destination ?? "wait";
-    return () => postHostNotice(options.inbox, destination, sender, request.id, request.text).kind === "error" ? "wait" : "posted";
-  }
+
   if (destination === undefined || destination === "direct") return destination ?? "wait";
   return () => {
     const answer = postInbox(options, request, message.sender as MessageAgent, destination);

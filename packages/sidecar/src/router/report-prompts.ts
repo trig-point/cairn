@@ -229,29 +229,11 @@ export class ReportPrompts {
     const deadline = receivedAt + REPORT_HOLD_MS;
     if (deadline <= now) { turnedAway(refusal(message.requestId, "no-lease", "Report wait expired"), sendId); return false; }
     const target = { nodeId: message.nodeId, sessionId: message.sessionId, occurrenceId: this.occurrenceFor(message) };
-    const inbox = this.options.inbox;
-    if (!notice && inbox !== undefined && target.occurrenceId !== undefined) {
-      const owner = inbox.destination(target);
-      if (owner === undefined) {
-        turnedAway(refusal(message.requestId, "delivery-unconfirmed", "Report target role unavailable"), sendId);
-        return false;
-      }
-      if (owner !== "direct") {
-        if (this.records.size >= MAX_REPORT_STATUSES) {
-          turnedAway(refusal(message.requestId, "input-overloaded", "Report queue full"), sendId);
-          return false;
-        }
-        const failure = inbox.report(owner, { id: `report:${lookupKey}`, text, sendId, sender: this.senderOf(context.laneNodeId, text),
-          senderNodeId: context.laneNodeId, target }, this.attempts);
-        if (failure !== undefined) { turnedAway(refusal(message.requestId, "delivery-unconfirmed", failure), sendId); return false; }
-        const record: ReportRecord = { id, scope, lookupKey, status: "written", expiresAt: now + REPORT_STATUS_RETENTION_MS, sendId };
-        this.records.set(id, record);
-        this.latestBySendId.set(lookupKey, record);
-        context.send({ type: "prompt.delivered", requestId: message.requestId, sessionId: message.sessionId, epoch: message.epoch });
-        context.send({ type: "prompt.pending", requestId: message.requestId, sessionId: message.sessionId, epoch: message.epoch,
-          waitedMs: 0, deliveryNote: "Stored in host inbox" });
-        return true;
-      }
+    const record: ReportRecord = { id, scope, lookupKey, status: "queued", expiresAt: Infinity, sendId };
+    const stored = this.storeReport(message, context, target, record, text, now);
+    if (stored !== undefined) {
+      if (stored !== true) turnedAway(stored, sendId);
+      return stored === true;
     }
     // Not every sender repeats a refused notice, so a notice waits for the link; a lane can retry its own report.
     if (!notice && this.options.authority.controlReadiness(message.nodeId).leg === undefined) {
@@ -269,7 +251,6 @@ export class ReportPrompts {
       turnedAway(refusal(message.requestId, "input-overloaded", "Report queue full"), sendId);
       return false;
     }
-    const record: ReportRecord = { id, scope, lookupKey, status: "queued", expiresAt: Infinity, sendId };
     const attempt: ReportAttempt = {
       message, context, record, bytes, deadline, signal: new AbortController(), epochs: new Set(),
       sender: notice ? undefined : this.senderOf(context.laneNodeId, text), notice: receipts,
@@ -291,6 +272,28 @@ export class ReportPrompts {
         target: { nodeId: message.nodeId, sessionId: message.sessionId, occurrenceId: targetOccurrence }, completionHeadline: headline }));
     }
     this.wake();
+    return true;
+  }
+
+  private storeReport(message: SessionPromptMessage, context: ReportLane, target: QueuedReport["target"],
+    record: ReportRecord, text: string, now: number): true | ErrorMessage | undefined {
+    const inbox = this.options.inbox;
+    if (context.laneNodeId === NOTICE_SENDER || inbox === undefined || target.occurrenceId === undefined) return undefined;
+    const owner = inbox.destination(target);
+    const { requestId, sessionId, epoch } = message;
+    if (owner === "direct") return undefined;
+    if (owner === undefined) return refusal(requestId, "delivery-unconfirmed", "Report target role unavailable");
+    if (this.records.size >= MAX_REPORT_STATUSES) return refusal(requestId, "input-overloaded", "Report queue full");
+    const { id, lookupKey, sendId } = record;
+    const failure = inbox.report(owner, { id: `report:${lookupKey}`, text, sendId, sender: this.senderOf(context.laneNodeId, text),
+      senderNodeId: context.laneNodeId, target }, this.attempts);
+    if (failure !== undefined) return refusal(requestId, "delivery-unconfirmed", failure);
+    record.status = "written";
+    record.expiresAt = now + REPORT_STATUS_RETENTION_MS;
+    this.records.set(id, record);
+    this.latestBySendId.set(lookupKey, record);
+    context.send({ type: "prompt.delivered", requestId, sessionId, epoch });
+    context.send({ type: "prompt.pending", requestId, sessionId, epoch, waitedMs: 0, deliveryNote: "Stored in host inbox" });
     return true;
   }
 
