@@ -673,7 +673,9 @@ void test("the held sidecar serves only direct update probes until open", { time
     assert.equal(readOutput(outputs, "settled"), undefined);
     assert.ok(diagnostics.some(error => String(error).includes("output locked")));
     assert.equal(actions.mock.callCount(), 1);
-    await withTestDeadline((async () => { while (!diagnostics.some(error => String(error).includes("Tracked work: read linear-work/project-1"))) await new Promise<void>(resolve => setImmediate(resolve)); })(), "Waiting for tracked work after open");
+    const stopping = new AbortController();
+    try { await withTestDeadline((async () => { while (!stopping.signal.aborted && !diagnostics.some(error => String(error).includes("Tracked work: read linear-work/project-1"))) await new Promise<void>(resolve => setImmediate(resolve)); })(), "Waiting for tracked work after open"); }
+    finally { stopping.abort(); }
     assert.ok(!("updateHold" in await (await fetch(`${url}/healthz`)).json()));
   } finally {
     await sidecar.close();

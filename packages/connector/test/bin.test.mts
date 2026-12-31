@@ -12,7 +12,8 @@ import { createServer, type Server } from "node:http";
 import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { copyFile, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { createServer as createUnixServer, type Server as UnixServer, type Socket } from "node:net";
-import { homedir, tmpdir } from "node:os";
+import os, { homedir, tmpdir } from "node:os";
+import { syncBuiltinESMExports } from "node:module";
 import { basename, dirname, join, resolve } from "node:path";
 import { writeHostFault } from "@cairn/contract/host-record";
 import test, { type TestContext } from "node:test";
@@ -95,7 +96,14 @@ void test("connector host hold reads the decision without deleting the pointer",
   await writeFile(hostUpdateDecisionPath(journalPath), JSON.stringify({ word: "open" }));
   assert.equal(await read(), false);
   assert.equal(existsSync(pointerPath), true);
-  assert.equal(typeof await connectorHostUpdateHeld("host", build, {}, () => {}), "boolean");
+  await writeFile(pointerPath, "{");
+  const diagnostics: unknown[] = [];
+  assert.equal(await connectorHostUpdateHeld("host", build, environment, error => diagnostics.push(error)), true);
+  assert.ok(diagnostics.some(error => String(error).includes("Cannot read the host update pointer")));
+  context.mock.method(os, "homedir", () => root);
+  syncBuiltinESMExports();
+  try { assert.equal(await connectorHostUpdateHeld("host", build, {}, () => {}), false); }
+  finally { context.mock.restoreAll(); syncBuiltinESMExports(); }
 });
 // Windows ends a process signalled with SIGTERM without running its handler, with exit code 1.
 const STOPPED_BY_SIGTERM = process.platform === "win32" ? { code: 1, signal: null } : { code: 0, signal: null };

@@ -300,6 +300,8 @@ void test("one startup gate turns webhooks on only for a valid block on a free p
 });
 
 const WEBHOOK_LISTEN_EVENT = "tracing:net.server.listen:asyncStart";
+const waitForWebhookOpen = (queued: Promise<() => void>, starting: Promise<unknown>): Promise<() => void> =>
+  Promise.race([queued, starting.then(() => { throw new Error("Webhook started before open"); })]);
 
 async function startWithWebhookListener(
   optionsForPort: (port: number) => Parameters<typeof startTrackedWork>[0],
@@ -456,7 +458,7 @@ void test("a signed delivery over loopback is answered, then its project is read
   let opened = false;
   const database = readFileSync(`${statePath}.webhooks`);
   const restarting = startWithWebhookListener((port) => ({ ...optionsForPort(port), catchUpOnStart: true, afterOpen: (start) => opened ? start() : queued.resolve(start) }));
-  const open = await queued.promise;
+  const open = await waitForWebhookOpen(queued.promise, restarting);
   assert.deepEqual(readFileSync(`${statePath}.webhooks`), database);
   assert.deepEqual(messages, []);
   opened = true;
@@ -475,8 +477,6 @@ void test("held tracked work starts no polling or webhook database before open",
   let reads = 0;
   let blocker: Server | undefined;
   const occupied = Promise.withResolvers<void>();
-  const retried = Promise.withResolvers<boolean>();
-  let retryStart: (() => void) | undefined;
   let heldPort = false;
   let attempts = 0;
   const starting = startWithWebhookListener((port) => {
@@ -489,18 +489,12 @@ void test("held tracked work starts no polling or webhook database before open",
     return {
     config: { sidecar: { port: 18788, webhooks: { port } }, modelRelay: { port: 18790 }, daemon: { nodeId: "host-node" } } as unknown as CairnConfig,
     statePath, diagnostics: () => {}, quota: new LinearQuota(() => new Date()), catchUpOnStart: true,
-    afterOpen: (start) => {
-      if (!opened) { queued.resolve(start); return; }
-      let called = false;
-      retryStart = () => { called = true; start(); };
-      retryStart();
-      retried.resolve(called);
-    },
+    afterOpen: (start) => opened ? start() : queued.resolve(start),
     linearVault: { label: "Linear", read: () => { reads++; return Promise.resolve(undefined); }, takeWriteLock: () => Promise.resolve(undefined), write: async () => {} },
     linearWebhookVault: { label: "Webhooks", read: () => Promise.resolve(undefined), takeWriteLock: () => Promise.resolve(undefined), write: async () => {} },
     };
   });
-  const open = await queued.promise;
+  const open = await waitForWebhookOpen(queued.promise, starting);
   try {
     await occupied.promise;
     heldPort = true;
@@ -510,13 +504,16 @@ void test("held tracked work starts no polling or webhook database before open",
     opened = true;
     open();
     try {
-      const retryRan = heldPort ? await retried.promise : true;
-      if (!retryRan) retryStart?.();
       const { started } = await starting;
-      try { if (heldPort) { assert.equal(retryRan, true); assert.equal(reads, 2); assert.equal(attempts, 2); assert.equal(existsSync(`${statePath}.webhooks`), true); } }
+      try { if (heldPort) { assert.equal(reads, 2); assert.equal(attempts, 2); assert.equal(existsSync(`${statePath}.webhooks`), true); } }
       finally { await started.stop(); }
     } finally { if (blocker?.listening) await new Promise<void>((resolve, reject) => blocker?.close(error => error ? reject(error) : resolve())); }
   }
+});
+
+void test("a held webhook startup reports a startup failure", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
+  const starting = startWithWebhookListener(() => { throw new Error("startup failed"); });
+  await assert.rejects(waitForWebhookOpen(Promise.withResolvers<() => void>().promise, starting), /startup failed/u);
 });
 
 void test("beside an unreadable secret file, stored webhooks answer 503 until their vault is read, then follow connections added and removed while the host runs, and no secret is printed", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {

@@ -276,7 +276,7 @@ export async function connectorHostUpdateHeld(nodeId: string, releaseBuild: stri
   diagnostics: (error: unknown) => void): Promise<boolean> {
   const hold = await readHostUpdateHold(dirname(resolveFleetStatePath(undefined, withSystemHome(environment))), releaseBuild, nodeId, diagnostics, false);
   if (hold.kind === "none") return false;
-  if (!("decisionPath" in hold)) return true;
+  if (!("decisionPath" in hold)) { diagnostics(hold.unreadableReason); return true; }
   try {
     const decision: unknown = JSON.parse(await readFile(hold.decisionPath, "utf8"));
     return typeof decision !== "object" || decision === null || !("word" in decision) || decision.word !== "open";
@@ -1407,11 +1407,12 @@ async function runConnector(
           signal: localStarting.signal, log: writeDiagnostic });
       }
       if (config.reviewHistory?.dataHostNodeId !== undefined) {
+        const releaseBuild = readReleaseBuild(dirname(fileURLToPath(import.meta.url)), writeDiagnostic);
         await connector.startLocalReviewHistory((expected, signal) => startLocalReviewHistoryListener({
           stateRoot: listenerConfig.paths.stateRoot, credentialPath: listenerConfig.uplink.credentialPath,
         }, expected, operation => connector.callReviewHistory(operation), {
           signal, historyBusy: () => connector.reviewHistoryBusy,
-          updateHeld: () => connectorHostUpdateHeld(credential.nodeId, readReleaseBuild(dirname(fileURLToPath(import.meta.url)), writeDiagnostic),
+          updateHeld: () => connectorHostUpdateHeld(credential.nodeId, releaseBuild,
             process.env, error => writeDiagnostic("Host update hold", error)),
           judge: (request, waiter) => connector.callLocalReviewJudge(request, waiter),
         }), localStarting.signal);

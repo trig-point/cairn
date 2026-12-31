@@ -1757,10 +1757,89 @@ void test("post-open catch-up includes projects discovered by an initiative", as
 
 void test("starting after a connection is reconciled keeps one polling timer", async () => {
   const run = mergeSetup();
+  run.link("finished", [cairnPr(11)]);
   run.refresher.reconcile(new TrackerDriverRegistry(new Map()), new Map());
   run.refresher.reconcile(new TrackerDriverRegistry(new Map([["linear-work", run.driver]])), NO_POLICIES);
+  await run.refresher.idle();
+  assert.deepEqual([run.linksAsked, run.pending], [[], []]);
   await run.refresher.start();
+  assert.deepEqual(run.linksAsked, [["finished"]]);
   assert.equal(run.pending.filter((timer) => timer.delayMs === 15 * MINUTE).length, 1);
+  await run.refresher.stop();
+  assert.equal(run.pending.length, 0);
+});
+
+void test("terminal GitHub refusal settles catch-up without repeating links", async () => {
+  const github = statusGithub();
+  const run = mergeSetup({ catchUpOnStart: true, status: github.status });
+  run.link("finished", [cairnPr(1)]);
+  run.owners.set("trig-point", { kind: "no-access", reason: "denied" });
+  await run.refresher.start();
+  const reads = run.linksAsked.length;
+  await run.poll(1);
+  assert.deepEqual([run.linksAsked.length, run.calls.length, github.sent.length], [reads, 0, 0]);
+  await run.refresher.stop();
+  const temporary = statusGithub((_asked, sends) => sends === 1 ? new Response("offline", { status: 500 }) : new Map());
+  const retry = mergeSetup({ catchUpOnStart: true, status: temporary.status });
+  retry.link("active", [cairnPr(2)], X, "started");
+  await retry.refresher.start();
+  await retry.poll(1);
+  assert.equal(temporary.sent.length, 2);
+  await retry.refresher.stop();
+});
+
+void test("an absent project settles catch-up", async () => {
+  const run = mergeSetup({ catchUpOnStart: true, status: statusGithub().status });
+  run.link("active", [cairnPr(1)], X, "started");
+  await run.poll(0);
+  const original = run.driver.readMembership;
+  const absent = { outcome: "absent", readAt: NOW.toISOString(), sourceChangedAt: null } as const;
+  Object.assign(run.driver, { readMembership: () => Promise.resolve({ project: absent, membership: absent, cost: NO_COST }) });
+  await run.refresher.start();
+  Object.assign(run.driver, { readMembership: original });
+  const reads = run.linksAsked.length;
+  await run.poll(1);
+  assert.equal(run.linksAsked.length, reads);
+  await run.refresher.stop();
+});
+
+void test("a read already running cannot clear catch-up added at startup", async () => {
+  const run = mergeSetup({ catchUpOnStart: true });
+  run.link("finished", [cairnPr(1)]);
+  await run.poll(0);
+  const release = Promise.withResolvers<void>();
+  run.membership.wait = release.promise;
+  const reading = run.poll(1), starting = run.refresher.start();
+  release.resolve();
+  await Promise.all([reading, starting]);
+  const reads = run.linksAsked.length;
+  await run.poll(2);
+  assert.equal(run.linksAsked.length, reads + 1);
+  await run.refresher.stop();
+});
+
+void test("catch-up advances past PRs already read when the request budget is one", async () => {
+  const run = mergeSetup({ catchUpOnStart: true, intervalMs: 30_000, caps: { aliasesPerCall: 1 }, status: statusGithub().status });
+  run.link("finished", [cairnPr(1), cairnPr(2)]);
+  await run.refresher.start();
+  await run.poll(1);
+  assert.deepEqual(run.calls.flatMap((call) => call.numbers).filter(Number.isFinite), [1, 2]);
+  await run.refresher.stop();
+});
+
+void test("catch-up retries a status dropped by a busy store", async () => {
+  let sends = 0;
+  const run = mergeSetup({ busy: true, catchUpOnStart: true, status: () => {
+    sends++;
+    if (sends === 1) run.holder!.exec("BEGIN IMMEDIATE");
+    return Promise.resolve(statusReply("SUCCESS"));
+  } });
+  run.link("active", [cairnPr(1)], X, "started");
+  await run.refresher.start();
+  run.holder!.exec("ROLLBACK");
+  await run.poll(1);
+  assert.equal(sends, 2);
+  assert.equal(stored(statusRow(run, cairnPr(1))).confirmed?.outcome, "read");
   await run.refresher.stop();
 });
 
