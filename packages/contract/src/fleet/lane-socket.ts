@@ -58,7 +58,6 @@ export const LANE_MESSAGE_TYPES: ReadonlySet<ClientMessageType> = new Set<Client
   // A change is the named director's only; the list holds no key and names no pane.
   "director.gateway.request",
   "lane-model-settings.request",
-  "review-model-settings.request",
   // The gateway move program's question: a state and fixed words.
   "gateway.pause.request",
   // The gateway move's lists: who is busy, and who a person has to look at afterwards.

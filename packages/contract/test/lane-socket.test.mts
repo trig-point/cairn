@@ -42,7 +42,6 @@ void test("a lane may send orchestration messages, parent and ticket changes, pr
     "receipt-check.request",
     "report.status.get",
     "repository.rename.request",
-    "review-model-settings.request",
     "session.prompt",
     "tracked-work.director.request",
     "tracked-work.lifted-stops.get",

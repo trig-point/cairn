@@ -99,7 +99,6 @@ const fleetWideClientMessageTypes: ReadonlySet<string> = new Set([
   "tracked-work.lifted-stops.result",
   "director.gateway.request", // The gateway machine is set in config.
   "lane-model-settings.request",
-  "review-model-settings.request",
   "gateway.pause.request", // One answer for the whole fleet.
   "gateway.move.agents.request", // The lists cover every machine.
   "director.role.request", // The target machine is inside the operation.
@@ -1216,16 +1215,4 @@ void test("every refused switch step has its fixed words", () => {
     modelsUnread: "Model list unread",
     modelNotPassed: "The start would not pass the model",
   });
-});
-
-void test("the generated review settings wire carries a read, reset and structured refusal", () => {
-  const request = { type: "review-model-settings.request", requestId: "settings-request" };
-  const read = { ...request, operation: { op: "read" } };
-  const write = { ...request, operation: { op: "write", paneId: "director", change: JSON.stringify({ revision: "unset", document: null }) } };
-  const refusal = { status: "refused", code: "floor", list: "full", field: "models", required: 5, actual: 4, error: "Too few models" };
-  const result = { type: "review-model-settings.result", requestId: request.requestId, answer: JSON.stringify(refusal) };
-  assert.deepEqual(parseClientMessage(read), read);
-  assert.deepEqual(parseClientMessage(write), write);
-  assert.deepEqual(parseServerMessage(result), result);
-  assert.throws(() => parseClientMessage({ ...write, operation: { op: "write", change: write.operation.change } }), ZodError);
 });

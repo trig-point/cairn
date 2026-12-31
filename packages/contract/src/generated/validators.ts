@@ -88,8 +88,6 @@ import type {
   DirectorStartupAsksResultMessage,
   LaneModelSettingsRequestMessage,
   LaneModelSettingsResultMessage,
-  ReviewModelSettingsRequestMessage,
-  ReviewModelSettingsResultMessage,
   DirectorGatewayRequestMessage,
   DirectorGatewayResultMessage,
   GatewayPauseRequestMessage,
@@ -2457,22 +2455,6 @@ export const laneModelSettingsRequestSchema = zod.object({
 }).strict();
 export const laneModelSettingsResultSchema = zod.object({
   "type": zod.literal("lane-model-settings.result"),
-  "requestId": zod.string().regex(new RegExp("^[A-Za-z0-9._-]{1,64}$", "u")),
-  "answer": zod.string(),
-}).strict();
-export const reviewModelSettingsRequestSchema = zod.object({
-  "type": zod.literal("review-model-settings.request"),
-  "requestId": zod.string().regex(new RegExp("^[A-Za-z0-9._-]{1,64}$", "u")),
-  "operation": zod.discriminatedUnion("op", [zod.object({
-    "op": zod.literal("read"),
-  }).strict(), zod.object({
-    "op": zod.literal("write"),
-    "paneId": zod.string().min(1),
-    "change": zod.string(),
-  }).strict()]),
-}).strict();
-export const reviewModelSettingsResultSchema = zod.object({
-  "type": zod.literal("review-model-settings.result"),
   "requestId": zod.string().regex(new RegExp("^[A-Za-z0-9._-]{1,64}$", "u")),
   "answer": zod.string(),
 }).strict();
@@ -5448,8 +5430,6 @@ export const wireMessageSchemas = {
   "director.startup-asks.result": directorStartupAsksResultSchema,
   "lane-model-settings.request": laneModelSettingsRequestSchema,
   "lane-model-settings.result": laneModelSettingsResultSchema,
-  "review-model-settings.request": reviewModelSettingsRequestSchema,
-  "review-model-settings.result": reviewModelSettingsResultSchema,
   "director.gateway.request": directorGatewayRequestSchema,
   "director.gateway.result": directorGatewayResultSchema,
   "gateway.pause.request": gatewayPauseRequestSchema,
@@ -5622,7 +5602,6 @@ export const clientMessageSchema: zod.ZodType<ClientMessage> = zod.discriminated
   trackedWorkLiftedStopsGetSchema,
   directorStartupAsksRequestSchema,
   laneModelSettingsRequestSchema,
-  reviewModelSettingsRequestSchema,
   directorGatewayRequestSchema,
   gatewayPauseRequestSchema,
   gatewayMoveAgentsRequestSchema,
@@ -5720,7 +5699,6 @@ export const serverMessageSchema: zod.ZodType<ServerMessage> = zod.discriminated
   trackedWorkLiftedStopsResultSchema,
   directorStartupAsksResultSchema,
   laneModelSettingsResultSchema,
-  reviewModelSettingsResultSchema,
   directorGatewayResultSchema,
   gatewayPauseResultSchema,
   gatewayMoveAgentsResultSchema,
@@ -5833,7 +5811,6 @@ export const wireMessageSchema: zod.ZodType<WireMessage> = zod.discriminatedUnio
   trackedWorkLiftedStopsGetSchema,
   directorStartupAsksRequestSchema,
   laneModelSettingsRequestSchema,
-  reviewModelSettingsRequestSchema,
   directorGatewayRequestSchema,
   gatewayPauseRequestSchema,
   gatewayMoveAgentsRequestSchema,
@@ -5929,7 +5906,6 @@ export const wireMessageSchema: zod.ZodType<WireMessage> = zod.discriminatedUnio
   trackedWorkLiftedStopsResultSchema,
   directorStartupAsksResultSchema,
   laneModelSettingsResultSchema,
-  reviewModelSettingsResultSchema,
   directorGatewayResultSchema,
   gatewayPauseResultSchema,
   gatewayMoveAgentsResultSchema,
@@ -6161,10 +6137,6 @@ type LaneModelSettingsRequestMessageConformance = AssertMutuallyAssignable<LaneM
 void (true satisfies LaneModelSettingsRequestMessageConformance);
 type LaneModelSettingsResultMessageConformance = AssertMutuallyAssignable<LaneModelSettingsResultMessage, zod.infer<typeof laneModelSettingsResultSchema>>;
 void (true satisfies LaneModelSettingsResultMessageConformance);
-type ReviewModelSettingsRequestMessageConformance = AssertMutuallyAssignable<ReviewModelSettingsRequestMessage, zod.infer<typeof reviewModelSettingsRequestSchema>>;
-void (true satisfies ReviewModelSettingsRequestMessageConformance);
-type ReviewModelSettingsResultMessageConformance = AssertMutuallyAssignable<ReviewModelSettingsResultMessage, zod.infer<typeof reviewModelSettingsResultSchema>>;
-void (true satisfies ReviewModelSettingsResultMessageConformance);
 type DirectorGatewayRequestMessageConformance = AssertMutuallyAssignable<DirectorGatewayRequestMessage, zod.infer<typeof directorGatewayRequestSchema>>;
 void (true satisfies DirectorGatewayRequestMessageConformance);
 type DirectorGatewayResultMessageConformance = AssertMutuallyAssignable<DirectorGatewayResultMessage, zod.infer<typeof directorGatewayResultSchema>>;
