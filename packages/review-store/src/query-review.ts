@@ -1,4 +1,4 @@
-import { aidbReviewFields } from "./aidb-pr-review.ts";
+import { aidbReviewFields } from "./aidb-review-publication.ts";
 import type { DatabaseSync, SQLInputValue } from "node:sqlite";
 import { AmbiguousRepoError, resolveRepoSpellings, storedRepoCounts } from "./repo-key.ts";
 import { readRepoLinks } from "./repository-links.ts";

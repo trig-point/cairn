@@ -1,4 +1,5 @@
-import { aidbReviewFields, renderAidbPrReview } from "./aidb-pr-review.ts";
+import { renderAidbPrReview } from "./aidb-pr-review.ts";
+import { aidbReviewFields } from "./aidb-review-publication.ts";
 import { judgeClaimEvidence, judgeGrantMatchesRound, readJudgeClaimReceipt, readSubscriptionTerminal } from "./write-judge.ts";
 import { statSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";

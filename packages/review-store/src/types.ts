@@ -1,5 +1,8 @@
-import type { AidbReviewPublication } from "./aidb-pr-review.ts";
 import type { historySchema, revision5Schema } from "./schema.ts";
+
+export type AidbReviewPublication =
+  | Readonly<{ status: "published"; path: string; sha256: string; publishedAt: string }>
+  | Readonly<{ status: "failed"; error: string; attemptedAt: string }>;
 
 export type ReviewRecordResult =
   | { readonly ok: true; readonly status: "recorded" | "already_recorded"; readonly roundKey: string;

@@ -22,4 +22,4 @@ export type {
   LegacyHistory, LegacyReconciliation, LegacyReconciliationCounts, LiveScorecard, LiveSeatScorecard, ReconciledScorecard,
   ReconciledSeatScorecard, ReviewScorecard, ScorecardFilters, ScorecardFindingCounts, ScorecardRound, ScorecardRoundSeat,
   SeatOverlap, SeatOverlapIdentityBasis, SeatOverlapPair } from "./scorecard-types.ts";
-export type { AidbReviewPublication } from "./aidb-pr-review.ts";
+export type { AidbReviewPublication } from "./types.ts";

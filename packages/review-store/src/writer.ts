@@ -1,4 +1,4 @@
-import { recordAidbPublication, type AidbReviewPublication } from "./aidb-pr-review.ts";
+import { recordAidbPublication } from "./aidb-review-publication.ts";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 import { recordApproachWithin } from "./approach-checks.ts";
@@ -21,7 +21,7 @@ import { roundKey, unstamped, unstampedPayload, type StampedHold } from "./round
 import { recordRunFindingsWithin, runFindingsAnswer } from "./run-findings.ts";
 import { isISO8601DateTime } from "@cairn/contract/review-panel";
 import { judgeWriteRequest } from "@cairn/contract/judge-history";
-import type { ReviewRecordResult } from "./types.ts";
+import type { AidbReviewPublication, ReviewRecordResult } from "./types.ts";
 import { dispositionProblems, normalizeDispositionInput, recordDispositionWithin } from "./write-disposition.ts";
 import type { ClusterDispositionInput, ClusterDispositionResult } from "./write-disposition.ts";
 import { invalidLegacyReactivation, reactivateLegacyWithin, validLegacyBatchId } from "./write-legacy.ts";
