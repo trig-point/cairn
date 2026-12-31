@@ -73,12 +73,13 @@ export async function verifyLegacyHostPlan(context: Parameters<typeof preflightL
   } catch (error) { throw new Error(LEGACY_CORPUS_CHANGED, { cause: error }); }
 }
 
-export async function resolveHostInstallRequest(request: ParsedHostInstallRequest, environment: NodeJS.ProcessEnv, resumeDigest?: string | null): Promise<{ request: HostInstallRequest; retiring: boolean } | { refused: string }> {
+export async function resolveHostInstallRequest(request: ParsedHostInstallRequest, environment: NodeJS.ProcessEnv, resumeDigest?: string | null): Promise<{ request: HostInstallRequest; retiring?: true } | { refused: string }> {
   const { nodeIdDefaulted, ...resolved } = request;
   const paths = resolveHostInstallPaths(environment, "");
   const takeover = await readTakeoverResume(paths.recordPath, resumeDigest);
   if (takeover?.kind === "conflict") return { refused: takeover.reason };
   const retiring = takeover?.kind === "retiring";
+  const retirement = retiring ? { retiring: true as const } : {};
   const retry = retiring || takeover?.kind === "in-progress" ? takeover.marker.retry : undefined;
   const config = await readIdentityFile(paths.configPath);
   if ("refused" in config) return config;
@@ -87,7 +88,7 @@ export async function resolveHostInstallRequest(request: ParsedHostInstallReques
     const saved = readExisting(config.text, paths.configPath, nodeIdDefaulted === true ? undefined : request.nodeId, problems, "installer");
     if (problems.length > 0) return { refused: problems.join("; ") };
     if (saved === undefined) return { refused: `invalid config ${paths.configPath}` };
-    return { retiring, request: { ...savedTakeoverFlags(saved, retry, retiring || takeover?.kind === "in-progress"), ...resolved, nodeId: saved.daemon.nodeId } };
+    return { ...retirement, request: { ...savedTakeoverFlags(saved, retry, retiring || takeover?.kind === "in-progress"), ...resolved, nodeId: saved.daemon.nodeId } };
   }
   const record = await readIdentityFile(paths.recordPath);
   if ("refused" in record) return record;
@@ -100,7 +101,7 @@ export async function resolveHostInstallRequest(request: ParsedHostInstallReques
   const nodeId = nodeIdDefaulted ? retry?.nodeId ?? resolved.nodeId : resolved.nodeId;
   if (retry?.nodeId !== undefined && nodeId !== retry.nodeId) return { refused: "The node ID differs from the recorded gateway takeover." };
   validateHostNodeId(nodeId);
-  return { retiring, request: { ...retry, ...resolved, nodeId } };
+  return { ...retirement, request: { ...retry, ...resolved, nodeId } };
 }
 
 function savedTakeoverFlags(saved: CairnConfigInput, retry: NonNullable<InstallRecord["keptGatewayRestore"]>["retry"], resuming: boolean) {

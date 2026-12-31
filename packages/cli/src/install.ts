@@ -99,7 +99,7 @@ async function installOperation(parsed: ParsedInstallRequest, context: InstallCo
   if (parsed.role === "host") {
     const selected = await resolveHostInstallRequest(parsed, context.environment, context.keptGatewayDigest === null ? null : undefined);
     if ("refused" in selected) return refused(selected.refused);
-    ({ request, retiring } = selected);
+    ({ request, retiring = false } = selected);
   } else request = parsed;
   if (request.role === "host") validateHostFlags(request);
   const gateway = await prepareInstallGateway(request, context, retiring);
