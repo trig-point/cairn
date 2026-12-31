@@ -1264,6 +1264,14 @@ function startResetNews(news: ResetNews, schedule: NonNullable<ComposeSidecarOpt
   };
 }
 
+export function wireDeliveryFeed(authority: Pick<MachineAuthorityRegistry, "onDelivery">,
+  consumer: Pick<FeedConsumer, "deliveryStarted" | "deliverySettled">): void {
+  authority.onDelivery((event) => {
+    if (event.kind === "started") consumer.deliveryStarted(event.nodeId, event.paneId, event.requestId);
+    else consumer.deliverySettled(event.nodeId, event.paneId, event.requestId);
+  });
+}
+
 async function composeStartedSidecar(
   config: CairnConfig,
   options: ComposeSidecarOptions,
@@ -1758,6 +1766,7 @@ async function composeStartedSidecar(
   });
   const seenAgents = reservations?.openSeenAgents(diagnostics, options.seenAgentsClock);
   uplink?.useFeedConsumer(consumer);
+  wireDeliveryFeed(machineAuthority, consumer);
   composedConsumer.current = consumer;
   void afterOpen(() => {
     if (updateHeld()) consumer.useTurnCheckpoint(turnCheckpoint);
