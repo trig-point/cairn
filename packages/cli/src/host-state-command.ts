@@ -31,10 +31,7 @@ export const HOST_STATE_USAGE = [
 type Context = Output & Readonly<{ environment: NodeJS.ProcessEnv; platform: NodeJS.Platform; repositoryRoot: string; progress?: InstallProgress }>;
 
 export async function runHostStateCommand(args: readonly string[], context: Context): Promise<number> {
-  return args[0] === "rehearsal-stores" ? printRehearsalStores(args, context) : saveOrRestore(args, context);
-}
-
-async function saveOrRestore(args: readonly string[], context: Context): Promise<number> {
+  if (args[0] === "rehearsal-stores") return printRehearsalStores(args, context);
   const started = process.hrtime.bigint();
   let exitCode = 1;
   let restoreLock: RunLock | undefined;
@@ -42,7 +39,6 @@ async function saveOrRestore(args: readonly string[], context: Context): Promise
     const [action, folder, ...option] = args;
     const replaceChanged = action === "restore" && option.includes("--replace-changed");
     const fromUpdateHold = action === "restore" && option.includes("--from-update-hold");
-    const forUpdate = action === "save" && option.length === 1 && option[0] === "--for-update";
     const checkRestore = action === "check-restore" && context.platform === "win32";
     if (folder === undefined || !hostStateOptions(action, option) || !hostStateAction(action, checkRestore)) {
       context.warn(hostStateUsage(context.platform));
@@ -74,7 +70,7 @@ async function saveOrRestore(args: readonly string[], context: Context): Promise
       return exitCode = await installWait(context, "putting the host's state back", admissionClock, () => restoreHostState({ ...host, machine }, folder, replaceChanged, fromUpdateHold));
     }
     const config = await loadConfig({ environment: context.environment });
-    const saving = { ...host, machine: { nodeId: config.daemon.nodeId, computer }, paths: hostStatePaths(config, context), forUpdate };
+    const saving = { ...host, machine: { nodeId: config.daemon.nodeId, computer }, paths: hostStatePaths(config, context), forUpdate: option[0] === "--for-update" };
     return exitCode = await installWait(context, "saving the host's state", admissionClock, () => saveHostState(saving, folder));
   } catch (error) {
     context.warn(error instanceof Error ? error.message : String(error));
