@@ -9,6 +9,9 @@ import { privateTempDirectory } from "./private-directory.mts";
 const simulatedModes = new Map<string, number>();
 const windowsBackingDirectories = new Set<string>();
 const strictBackingDirectories = new Set<string>();
+const backingSpellings = new Map<string, { spellings: string[]; strict: boolean }[]>();
+const backingReferences = new Map<string, number>();
+const strictReferences = new Map<string, number>();
 type FixtureOptions = Readonly<{ requireDeclaredMode?: boolean }>;
 const original = { mkdir: filesystem.mkdir, lstat: filesystem.lstat, writeFile: filesystem.writeFile, chmod: filesystem.chmod, open: filesystem.open };
 const originalSync = { mkdir: synchronousFilesystem.mkdirSync, lstat: synchronousFilesystem.lstatSync };
@@ -16,7 +19,7 @@ const originalPosix = { dirname: posix.dirname.bind(posix), join: posix.join.bin
 const identity = (metadata: Stats | BigIntStats) => `${String(metadata.dev)}:${String(metadata.ino)}`;
 const numericMode = (mode: Mode) => typeof mode === "string" ? Number.parseInt(mode, 8) : mode;
 
-function simulatedMetadata<Metadata extends Stats | BigIntStats>(path: Parameters<typeof original.lstat>[0], metadata: Metadata, nativeIdentity: BigIntStats): Metadata {
+function simulatedMetadata<Metadata extends Stats | BigIntStats>(path: Parameters<typeof original.lstat>[0], metadata: Metadata, nativeIdentity: Stats | BigIntStats): Metadata {
   if (typeof path !== "string" || !isBackingPath(path)) return metadata;
   const mode = simulatedModes.get(identity(nativeIdentity));
   if (mode === undefined) {
@@ -70,7 +73,8 @@ if (process.platform === "win32") {
       const [path] = argumentsList;
       const metadata = await original.lstat(...argumentsList);
       if (typeof path !== "string" || !isBackingPath(path)) return metadata;
-      const nativeIdentity = typeof metadata.ino === "bigint" ? metadata as BigIntStats : await original.lstat(path, { bigint: true });
+      const exactIdentity = typeof metadata.ino === "bigint" || (Number.isSafeInteger(metadata.ino) && Number.isSafeInteger(metadata.dev));
+      const nativeIdentity = exactIdentity ? metadata : await original.lstat(path, { bigint: true });
       return simulatedMetadata(path, metadata, nativeIdentity);
     }),
     mock.method(filesystem, "open", async (...argumentsList: Parameters<typeof original.open>) => {
@@ -133,13 +137,42 @@ export async function darwinPrivateTempDirectory(prefix: string, options: Fixtur
 export async function registerDarwinFixtureDirectory(path: string, options: FixtureOptions = {}): Promise<void> {
   if (process.platform === "win32") {
     // A short (8.3) or \\?\ temp spelling differs from the real path that tests later use.
-    for (const spelling of new Set([path, await filesystem.realpath(path)])) {
-      const normalized = win32.resolve(spelling).toLowerCase();
+    const spellings = [...new Set([path, await filesystem.realpath(path)].map(spelling => win32.resolve(spelling).toLowerCase()))];
+    const key = win32.resolve(path).toLowerCase();
+    const registrations = backingSpellings.get(key) ?? [];
+    registrations.push({ spellings, strict: options.requireDeclaredMode === true });
+    backingSpellings.set(key, registrations);
+    for (const normalized of spellings) {
       windowsBackingDirectories.add(normalized);
-      if (options.requireDeclaredMode === true) strictBackingDirectories.add(normalized);
+      backingReferences.set(normalized, (backingReferences.get(normalized) ?? 0) + 1);
+      if (options.requireDeclaredMode === true) {
+        strictBackingDirectories.add(normalized);
+        strictReferences.set(normalized, (strictReferences.get(normalized) ?? 0) + 1);
+      }
     }
     await rememberMode(path, 0o700);
   }
+}
+
+export function unregisterDarwinFixtureDirectory(path: string): void {
+  if (process.platform !== "win32") return;
+  const key = win32.resolve(path).toLowerCase();
+  const registrations = backingSpellings.get(key);
+  const registration = registrations?.pop();
+  if (registration === undefined) throw new Error(`Darwin fixture directory was not registered: ${path}`);
+  for (const spelling of registration.spellings) {
+    releaseReference(backingReferences, windowsBackingDirectories, spelling);
+    if (registration.strict) releaseReference(strictReferences, strictBackingDirectories, spelling);
+  }
+  if (registrations?.length === 0) backingSpellings.delete(key);
+}
+
+function releaseReference(references: Map<string, number>, directories: Set<string>, spelling: string): void {
+  const count = references.get(spelling);
+  if (count === undefined) throw new Error(`Darwin fixture reference is missing: ${spelling}`);
+  const remaining = count - 1;
+  if (remaining > 0) references.set(spelling, remaining);
+  else { references.delete(spelling); directories.delete(spelling); }
 }
 
 export const darwinSigningFiles = {
