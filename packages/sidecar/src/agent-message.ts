@@ -11,7 +11,7 @@ import type { FeedConsumer } from "./feed/index.ts";
 import { isCurrentLane, type DirectorDesignation } from "./operator-asks.ts";
 import { NOTICE_SENDER, type NoticeDelivery, type ReportAttemptSource, type ReportInbox } from "./router/report-prompts.ts";
 import type { RouterDispositionTable, RouterHandlerContext } from "./router/router.ts";
-import { toGroupable, type AgentRoleRef } from "./sender-identity.ts";
+import { toGroupable, type AgentRoleRef, type SenderIdentityStore } from "./sender-identity.ts";
 import type { TerminalProtection, TerminalRecord } from "./terminal-record.ts";
 
 type WireRef = ReturnType<typeof fleetParentRefToWire>;
@@ -373,6 +373,32 @@ function liveDestination(options: InboxRouting, agents: Row[], to: number): Agen
   if (kind === "unknown") return undefined;
   const ref = kind === "director" ? options.director()?.ref : stableAgentRef(agents[to]);
   return ref && { kind, ref };
+}
+
+export function orchestratorWakeRecipients(options: InboxRouting, identities: Pick<SenderIdentityStore, "alternateRef">) {
+  const readRoster = () => {
+    const roster = options.feed.getRoster({ completedOnly: true });
+    return { roster, agents: readRows(options, roster, options.diagnostics) };
+  };
+  const { roster, agents } = readRoster();
+  return agents.flatMap((agent, index) => {
+    const destination = liveDestination(options, agents, index);
+    if (typeof destination !== "object" || destination.kind !== "orchestrator") return [];
+    const { ref } = destination;
+    const reference = fleetParentRefFromWire(ref);
+    if (resolveFleetParentRef(agents, reference) !== agent) return [];
+    const provenAlias = identities.alternateRef(ref, roster);
+    return [{ ref, ...(provenAlias === undefined ? {} : { provenAlias }), target: () => {
+      const current = readRoster();
+      const live = resolveFleetParentRef(current.agents, reference);
+      if (live === undefined) return undefined;
+      const at = current.agents.indexOf(live);
+      const delivery = liveDestination(options, current.agents, at);
+      if (typeof delivery !== "object" || delivery.kind !== "orchestrator" || !sameRef(delivery.ref, ref)) return undefined;
+      const { nodeId, message: { sessionId, occurrenceId } } = current.roster[at]!;
+      return sessionId ? { nodeId, sessionId, occurrenceId } : undefined;
+    } }];
+  });
 }
 
 export function reportInbox(options: InboxRouting & { inbox: Pick<ReturnType<typeof directorInboxDisposition>, "holds"> }): ReportInbox {

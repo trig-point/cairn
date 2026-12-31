@@ -239,7 +239,7 @@ import {
 import { PaneRecentReader } from "./pane-recent/index.ts";
 import { SessionListReader } from "./session-list/index.ts";
 import { agentCommandDisposition } from "./agent-command.ts";
-import { agentMessageDisposition, hiddenPanes, mayStillType, reportInbox, routeHeldMessage } from "./agent-message.ts";
+import { agentMessageDisposition, hiddenPanes, mayStillType, orchestratorWakeRecipients, reportInbox, routeHeldMessage } from "./agent-message.ts";
 import { agentCompactDisposition, CompactPresses } from "./compact-press.ts";
 import { agentRestartsDisposition } from "./agent-restarts.ts";
 import { laneCopiesDisposition } from "./lane-copies-read.ts";
@@ -3028,6 +3028,12 @@ async function composeStartedSidecar(
   }));
   const inboxWake = startAfterOpen(() => directorInboxWake({
     inbox, asks, feed: consumer,
+    ...(configuredUplink === undefined ? {} : { orchestrators: {
+      inbox: inbox.hostInbox,
+      recipients: () => orchestratorWakeRecipients(messageRouting, senderIdentity),
+      onChange: listener => inbox.onHostInboxChange(listener),
+      requireIdleComposerFor: nodeId => uplink?.requireIdleComposerFor(nodeId) === true,
+    } }),
     director: () => directorNoticeTarget(consumer, readDesignatedDirector()),
     authority: machineAuthority, leases, input: inputHandler,
     isConnected: nodeId => uplink?.hasControlLeg(nodeId) === true,

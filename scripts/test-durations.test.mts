@@ -20,7 +20,7 @@ void test("output without completed test files exits nonzero without publishing 
   assert.equal(await durationsCommand(() => Promise.resolve(source), () => { written = true; }, (error) => { message = error; }), 1);
   assert.equal(written, false);
   assert.match(message, /No completed test files/u);
-  for (const name of ["build-test-cli", "build-test-sidecar", "build-test-rest"]) {
+  for (const name of ["build-test-cli", "build-test-sidecar", "build-test-sidecar (test, 1)", "build-test-rest"]) {
     const omitted = input(name);
     const job = omitted.runs[0]!.attempts[0]!.jobs.find((entry) => entry.name === name)!;
     job.steps = [];
@@ -106,10 +106,12 @@ function withoutMarkers(name: string): DurationInput {
   return source;
 }
 const measurementOf = (source: DurationInput, name: string) => buildDurations(source).durations.provenance.coverage.find((entry) => entry.job === name)!.measurement;
-void test("the typecheck leg of build-test-cli needs no test file markers", () => {
-  const name = "build-test-cli (typecheck)";
-  assert.equal(measurementOf(withoutMarkers(name), name), "not-a-test-job");
-});
+for (const job of ["build-test-cli", "build-test-sidecar"]) {
+  void test(`the typecheck leg of ${job} needs no test file markers`, () => {
+    const name = `${job} (typecheck)`;
+    assert.equal(measurementOf(withoutMarkers(name), name), "not-a-test-job");
+  });
+}
 
 void test("the typecheck leg of build-test-rest needs no test file markers", async () => {
   const name = "build-test-rest (typecheck)";

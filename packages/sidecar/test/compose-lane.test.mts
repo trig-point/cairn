@@ -100,7 +100,7 @@ function frameOf(data: RawData): Record<string, unknown> {
   return JSON.parse(decodeSocketText(data)) as Record<string, unknown>;
 }
 
-function agentList(status: string, extra?: readonly RawAgentSnapshot[], interactiveReady?: boolean): string {
+function agentList(status: string, extra?: readonly RawAgentSnapshot[], interactiveReady?: boolean, cairnId?: string): string {
   return serializeFrame({
     type: "connector.feed",
     event: {
@@ -112,6 +112,7 @@ function agentList(status: string, extra?: readonly RawAgentSnapshot[], interact
         pane_id: PANE_ID, workspace_id: "lane-target-workspace",
         ...(interactiveReady === undefined ? {} : { interactive_ready: interactiveReady }),
         ...(extra === undefined ? {} : { role: "orchestrator" }),
+        ...(cairnId === undefined ? {} : { cairn_agent_id: cairnId, cairn_agent_id_status: "bound" }),
       }, ...extra ?? []],
     },
   });
@@ -208,6 +209,7 @@ async function startWorld(context: TestContext, profile?: { separation?: () => P
     killTiming?: Partial<CairnConfig["kill"]>;
     minimumActionBudgetMs?: number;
     boundPrompt?: true;
+    requireIdleComposer?: true;
     trackedItem?: true;
     terminals?: true;
     release?: Pick<NonNullable<Parameters<typeof composeSidecar>[1]>, "releaseBuild" | "bootstrapUrl">;
@@ -360,6 +362,7 @@ async function startWorld(context: TestContext, profile?: { separation?: () => P
         ...(report?.terminalPane ? ["transcript.read"] : []),
         ...(report?.reviewCheckpoint ? ["review-round.checkpoint"] : []), ...(report?.resolvesFolders ? ["directory.resolve"] : []), ...(report?.parentSet ? ["agent.parent.set"] : [])],
       ...(report?.boundPrompt === true ? { boundPrompt: true } : {}),
+      ...(report?.requireIdleComposer === true ? { requireIdleComposer: true } : {}),
       ...(report?.museUsage?.() === true ? { museUsage: true } : {}),
       ...(report?.terminals === true ? { terminals: true } : {}),
       ...(profile?.movedFromGateway === undefined ? {} : { machineName: "gateway-box" }),
@@ -1636,6 +1639,76 @@ void test("the composed host stores a lane message in its orchestrator inbox wit
     assert.partialDeepStrictEqual(db.prepare(`SELECT box, json_extract(record, '$.senderName') AS sender,
       json_extract(record, '$.text') AS text FROM inbox_entries`).all(), [{ box: "lanes", sender: "completing-lane", text: "hello" }]);
   } finally { db.close(); }
+});
+
+async function orchestratorWakeWorld(context: TestContext, requireIdleComposer?: true) {
+  const now = Date.now();
+  context.mock.timers.enable({ apis: ["Date"], now });
+  const rig = await autoCloseWorld(context, { ...(requireIdleComposer === true ? { requireIdleComposer, boundPrompt: true } : {}),
+    reportParentRole: "orchestrator" });
+  const send = async (requestId: string) => {
+    rig.lane.socket.send(JSON.stringify({ type: "agent.message.request", requestId, parent: true, question: false,
+      text: requestId, senderRef: { kind: "pane", value: completingLane.pane_id } }));
+    await waitFor(() => replyTo(rig.lane.messages, requestId, "agent.message.result") !== undefined, "the host answers");
+    assert.partialDeepStrictEqual(replyTo(rig.lane.messages, requestId, "agent.message.result"), { outcome: "delivered" });
+  };
+  const entries = () => {
+    const db = new DatabaseSync(rig.world.config.sidecar.fleet!.statePath + DIRECTOR_INBOX_SUFFIX, { readOnly: true });
+    try {
+      return db.prepare("SELECT box, json_extract(record, '$.text') AS text, read_at, wake_problem FROM inbox_entries ORDER BY seq").all();
+    } finally { db.close(); }
+  };
+  let stepped = now;
+  const advance = (milliseconds: number) => {
+    stepped += milliseconds;
+    context.mock.timers.setTime(stepped);
+    rig.advance(milliseconds);
+  };
+  const prompts = () => rig.world.actionRequests.filter(request => request.action === "agent.prompt");
+  return { ...rig, send, entries, advance, prompts };
+}
+
+void test("the composed host wakes an orchestrator after gathering lane mail and starts a fresh gather after read", async (context) => {
+  const rig = await orchestratorWakeWorld(context, true);
+  await rig.send("first lane message");
+  assert.partialDeepStrictEqual(rig.entries(), [{ box: "lanes", text: "first lane message", read_at: null }]);
+  assert.ok(rig.timer.timeoutDelays().includes(15_000), "lane mail schedules a 15-second wake");
+  const cairnId = randomUUID();
+  rig.world.control.send(agentList("idle", [completingLane], undefined, cairnId));
+  await waitFor(() => rig.lane.messages.some(message => message.type === "agent.state" && message.cairnAgentId === cairnId),
+    "the orchestrator gains a bound identity while its session-addressed mail waits");
+  rig.advance(14_999);
+  assert.deepEqual(rig.prompts(), []);
+  rig.advance(1);
+  await waitFor(() => rig.timer.timeoutDelays().includes(900_000) || rig.entries()[0]?.wake_problem !== null,
+    "the first wake settles and arms its unread retry");
+  assert.equal(rig.entries()[0]?.wake_problem, null);
+  assert.equal(rig.prompts().length, 1);
+  const firstPrompt = rig.prompts()[0]?.payload;
+  assert.partialDeepStrictEqual(firstPrompt, { paneId: PANE_ID, requireIdleComposer: true, expectedAgent: { sessionId: SESSION_ID } });
+  assert.equal(firstPrompt?.text.split("\n").at(-1), "Inbox waiting. Run the shell command cairn agent inbox read.");
+
+  rig.lane.socket.send(JSON.stringify({ type: "agent.inbox.request", requestId: "read", paneId: PANE_ID, operation: { action: "read" } }));
+  await waitFor(() => replyTo(rig.lane.messages, "read", "agent.inbox.result") !== undefined, "the inbox read answers");
+  assert.partialDeepStrictEqual(replyTo(rig.lane.messages, "read", "agent.inbox.result"), { result: { kind: "entries" } });
+  assert.ok(rig.entries()[0]?.read_at);
+  assert.equal(rig.timer.timeoutDelays().includes(900_000), false, "reading cancels the unread retry");
+  await rig.send("second lane message");
+  assert.ok(rig.timer.timeoutDelays().includes(15_000), "later lane mail gets a fresh gather");
+  rig.advance(15_000);
+  await waitFor(() => rig.prompts().length === 2 || rig.entries()[1]?.wake_problem !== null, "the second wake reaches the connector");
+  assert.equal(rig.entries()[1]?.wake_problem, null);
+  assert.equal(rig.prompts().length, 2);
+});
+
+void test("the composed host records an orchestrator wake problem for a connector without the idle composer capability", async (context) => {
+  const rig = await orchestratorWakeWorld(context);
+  await rig.send("lane message for older connector");
+  assert.ok(rig.timer.timeoutDelays().includes(15_000), "lane mail schedules a 15-second wake");
+  rig.advance(15_000);
+  await waitFor(() => rig.entries()[0]?.wake_problem !== null, "the host records the wake problem");
+  assert.equal(rig.entries()[0]?.wake_problem, "Connector cannot check the idle composer");
+  assert.deepEqual(rig.prompts(), []);
 });
 
 /** Sends to the parent once the host knows the sender, and gives back the answer. */
