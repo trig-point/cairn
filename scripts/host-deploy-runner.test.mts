@@ -739,6 +739,26 @@ void test("rehearsal store discovery leaves ask output and live config out of th
   assert.deepEqual(child.map(store => store.saved), ["tracked-work", "operator-asks"]);
 });
 
+void test("rehearsal store discovery reports the exit code and bounded error tail", async context => {
+  const release = scratch(context), bin = join(release, "packages", "cli", "dist");
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(join(bin, "bin.js"), `process.stderr.write("discard-me" + "x".repeat(10000) + "store failed"); process.exitCode = 7;`);
+  await assert.rejects(readRehearsalStores(release, "config", { profile: release }, readTestTimeout(undefined, "hangCeilingMs")), (error: Error) => {
+    assert.match(error.message, /7/u);
+    assert.match(error.message, /store failed/u);
+    assert.doesNotMatch(error.message, /discard-me/u);
+    assert.ok(error.message.length < 10000);
+    return true;
+  });
+});
+
+void test("rehearsal store discovery reports the signal that killed the child", { skip: process.platform === "win32" }, async context => {
+  const release = scratch(context), bin = join(release, "packages", "cli", "dist");
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(join(bin, "bin.js"), `process.kill(process.pid, "SIGTERM");`);
+  await assert.rejects(readRehearsalStores(release, "config", { profile: release }, readTestTimeout(undefined, "hangCeilingMs")), /SIGTERM/u);
+});
+
 function markerReady(marker: string): boolean {
   try {
     return readFileSync(marker, "utf8") === rehearsalStarted;

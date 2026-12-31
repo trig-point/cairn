@@ -2146,10 +2146,15 @@ function sweepRehearsals({ owned }: Paths): void {
 }
 
 export async function readRehearsalStores(release: string, configPath: string, paths: Pick<Paths, "profile">, timeout: number): Promise<RehearsalSource[]> {
+  const ERROR_TAIL_LENGTH = 4096;
   const args = [join(release, "packages", "cli", "dist", "bin.js"), "host-state", "rehearsal-stores", configPath];
   return new Promise((resolve, reject) => {
-    execFile(process.execPath, args, { cwd: release, env: cairnEnv(paths, { join }), timeout, killSignal: "SIGKILL", windowsHide: true }, (error, stdout) => {
-      if (error) reject(new Refused("target could not list rehearsal stores", { cause: error }));
+    execFile(process.execPath, args, { cwd: release, env: cairnEnv(paths, { join }), timeout, killSignal: "SIGKILL", windowsHide: true }, (error, stdout, stderr) => {
+      if (error) {
+        const status = error.signal ? `signal ${error.signal}` : `exit code ${String(error.code ?? "unknown")}`;
+        const tail = stderr.slice(-ERROR_TAIL_LENGTH).trim();
+        reject(new Refused(`target could not list rehearsal stores (${status})${tail ? `: ${tail}` : ""}`, { cause: error }));
+      }
       else try { resolve(JSON.parse(stdout) as RehearsalSource[]); } catch (cause) { reject(new Refused("invalid rehearsal store list", { cause })); }
     });
   });
