@@ -2,11 +2,13 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { createHash } from "node:crypto";
 import { CHANGE_GITHUB_APP, END_DESIGN_DECISION, LIFT_STOP, TAKE_BACK_LIFT, SWITCH_MERGE_STOPS, SWITCH_START_STOPS, PERSON_CHECK_PROOF_HEADER, PERSON_CHECK_UNCHANGED, PERSON_CHECK_PATH, PERSON_CHECK_PROOF_MAX, PERSON_CHECK_REPAIR, LOCAL_SIGN_IN_COMMAND, PERSON_CHECK_RECOVERY_FLAG, SAVE_PROVIDER_KEY, SWITCH_CORPUS_APPROVAL, personCheckContent } from "@cairn/contract";
 import { isLiveOperator, type AccessAssertionVerifier, type VerifiedOperatorAccess } from "./access/index.ts";
+import { CHANGE_APP_DEFINITION, CHANGE_APP_SECTION, IMPORT_APP_DEFINITION, MINT_APP_KEY, REVOKE_APP_KEY } from "@cairn/contract";
 import { readSettingsJson, replySettings, savesFromPage, verifySettingsOperator } from "./settings-http.ts";
 import { directLoopbackRequest } from "./lane-count-http.ts";
 import type { LocalCaller, PersonCheckProof, PersonChecks } from "./person-check.ts";
 
 const actions = new Set([SAVE_PROVIDER_KEY, SWITCH_CORPUS_APPROVAL, LIFT_STOP, TAKE_BACK_LIFT, SWITCH_MERGE_STOPS, SWITCH_START_STOPS, CHANGE_GITHUB_APP, END_DESIGN_DECISION]);
+for (const action of [CHANGE_APP_SECTION, CHANGE_APP_DEFINITION, IMPORT_APP_DEFINITION, MINT_APP_KEY, REVOKE_APP_KEY]) actions.add(action);
 export const personWriteRefusal = { error: PERSON_CHECK_UNCHANGED };
 export function checkPersonRequest(request: IncomingMessage, verifier: AccessAssertionVerifier | undefined, action: string,
   fields: object, write: Parameters<PersonWriteCheck>[3], allowedOrigins?: readonly string[]) {

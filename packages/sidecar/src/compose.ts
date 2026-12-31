@@ -1,4 +1,6 @@
 import { pollUpdateHoldOpen, type HostUpdateHold } from "@cairn/contract/host-state-list";
+import { openAppSurfaceStore } from "./app-surface/store.ts";
+import { mountAppSurface } from "./app-surface/http.ts";
 import { createCorpusApprovalWriter } from "@cairn/connector/corpus-approval";
 import type { CorpusToolsReport } from "@cairn/contract";
 import type { AgentPaidModelReadActionPayload, AgentPaidModelReadResult } from "@cairn/contract/fleet";
@@ -2787,8 +2789,14 @@ async function composeStartedSidecar(
 
   const githubAccess = createGitHubAccessRoutes(config, githubVault, uplink, admittedGeneration);
   let sidecar: SidecarHandle;
+  let appStore: ReturnType<typeof openAppSurfaceStore> | undefined;
+  const closeAppStore = () => appStore?.then(store => store.close(), (error: unknown) => diagnostics(error instanceof Error ? error.name : typeof error));
   try {
     sidecar = await startSidecar(config.sidecar, {
+      appSurface: mountAppSurface({
+        loadStore: () => appStore ??= openAppSurfaceStore(statePath), canonicalNodeId: config.corpus.canonicalNodeId, report: diagnostics,
+        readCorpusSection: uplink?.readCorpusSection.bind(uplink),
+      }),
       localSignIns: {
         path: join(cairnStateDirectory, LOCAL_SIGN_IN_FILE_NAME),
         personCheckPath: join(cairnStateDirectory, PERSON_CHECK_FILE_NAME), onDiagnostic: diagnostics,
@@ -2852,6 +2860,7 @@ async function composeStartedSidecar(
       readReady: () => laneRoute.serve !== undefined && !shuttingDown,
     });
   } catch (error: unknown) {
+    await closeAppStore();
     agentMessages?.close();
     inbox.close();
     workflowChanges.close();
@@ -3012,6 +3021,7 @@ async function composeStartedSidecar(
         await provenBuilds?.stop();
         stopActionsPoll()?.();
         await sidecar.close().finally(async () => {
+          await closeAppStore();
           // A map read under way needs the names in Tracked work's store.
           await repositoryMaps?.stop();
           await trackedWork.stop();
