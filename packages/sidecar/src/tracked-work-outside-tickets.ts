@@ -19,6 +19,9 @@ export type OutsideTicket = Readonly<{
   blockedBy?: readonly OutsideBlocker[];
   /** Absent on entries stored before description waits were read; null means read with none. */
   descriptionWait?: string | null;
+  /** The untracked Linear project holding this ticket, when the read carried it and the ticket has one. */
+  projectName?: string;
+  projectUrl?: string;
 }>;
 /** `ticket` is null when Linear has no ticket with this key, or has it only in the trash. */
 type OutsideAnswer = Readonly<{ readAt: string; ticket: OutsideTicket | null }>;
@@ -141,12 +144,14 @@ export function decodeOutsideEntries(json: string): OutsideEntries {
 
 function decodeAnswer({ readAt, ticket }: Record<string, unknown>): OutsideAnswer {
   if (ticket === null) return { readAt: time(readAt), ticket };
-  const { issueId, key, url, statusName, category, blockedBy, descriptionWait, updatedAt } = record(ticket);
+  const { issueId, key, url, statusName, category, blockedBy, descriptionWait, updatedAt, projectName, projectUrl } = record(ticket);
   return { readAt: time(readAt), ticket: {
     issueId: text(issueId), key: text(key), url: text(url), statusName: text(statusName), category: workflowCategorySchema.parse(category),
     ...(updatedAt === undefined ? {} : { updatedAt: time(updatedAt) }),
     ...(blockedBy === undefined ? {} : { blockedBy: decodeBlockers(blockedBy) }),
     ...(descriptionWait === undefined ? {} : { descriptionWait: descriptionWait === null ? null : text(descriptionWait) }),
+    ...(projectName === undefined ? {} : { projectName: text(projectName) }),
+    ...(projectUrl === undefined ? {} : { projectUrl: text(projectUrl) }),
   } };
 }
 

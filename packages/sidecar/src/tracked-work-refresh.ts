@@ -1343,12 +1343,12 @@ export class TrackedWorkRefresher {
     }
     const next = withOutsideReads(stored, named, reads, startedAt, askedAt);
     if (encodeOutsideEntries(next) !== encodeOutsideEntries(stored) && this.#store.saveOutsideTickets(connectionId, next).kind === "busy") {
-      this.#diagnostics(`Tracked work: the plan tickets of ${connectionId} outside every tracked project were not stored: the store was busy.`);
+      this.#diagnostics(`Tracked work: the plan and blocker tickets of ${connectionId} outside every tracked project were not stored: the store was busy.`);
     }
     if (due.length === 0) return;
     const failures = [...reads.values()].flatMap((read) => read.kind === "failed" ? [read.reason] : []);
     const refused = failures.filter((reason) => OPEN_LINKS_REFUSALS.has(reason)).length;
-    this.#diagnostics(`Tracked work: asked ${connectionId} for ${due.length} plan tickets outside every tracked project: ${due.length - failures.length} answered, ${refused} refused, ${failures.length - refused} failed, ${describeCost(cost)}.`);
+    this.#diagnostics(`Tracked work: asked ${connectionId} for ${due.length} plan and blocker tickets outside every tracked project: ${due.length - failures.length} answered, ${refused} refused, ${failures.length - refused} failed, ${describeCost(cost)}.`);
   }
 
   /** A removed connection's answers go with it, also when it was removed while the host was down. */

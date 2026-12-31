@@ -83,6 +83,19 @@ void test("CAI-6187: keel tickets are optional and every location has a strict p
   }
 });
 
+void test("CAI-8033: a blockedBy row may name its other project tracked or in Linear, and legacy rows stay valid", () => {
+  const full = detailOf(sample);
+  const [member] = full.members ?? [];
+  assert.ok(member);
+  const parse = (blockedBy: readonly object[]) => projectDetailSchema.safeParse({ ...full, members: [{ ...member, blockedBy }] });
+  const base = { issueRef: linear("CAI-9"), identifier: "CAI-9", category: "unstarted", title: null, projectName: null, url: null } as const;
+  assert.ok(parse([base]).success, "legacy row without the new fields");
+  assert.ok(parse([{ ...base, projectName: "Billing", projectItemId: "billing" }]).success, "tracked other project");
+  assert.ok(parse([{ ...base, projectName: "Side quest", projectUrl: "https://linear.app/cairn/project/side-quest" }]).success, "untracked Linear project");
+  assert.equal(parse([{ ...base, projectUrl: "file:///project" }]).success, false, "a project address must be https");
+  assert.equal(parse([{ ...base, itemId: "billing" }]).success, false, "unknown keys stay refused");
+});
+
 void test("CAI-6187: fifty retained completions and a tracked ticket on every worst-case task fit the summary and frame caps", () => {
   const full = detailOf(webV1WorstCasePage);
   const keel = full.keel!;

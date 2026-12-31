@@ -167,6 +167,47 @@ void test("CAI-5279: a blocker that is also a member carries that member's title
   ]);
 });
 
+void test("CAI-8033: a blocker in another tracked project names it with its item and link, an untracked one names its Linear project, and an unknown one falls back", () => {
+  const own = { item: item("a"), evidence: evidence([member("A-1", "todo", [blockedByLink("B-1"), blockedByLink("X-9"), blockedByLink("U-1")])]) };
+  const other = { item: item("other"), evidence: { ...evidence([member("B-1", "todo")]),
+    project: [row({ role: "project" }, { name: "Billing", url: "https://linear.app/cai/project/billing" })] } };
+  const outside: OutsideEntries = new Map([["X-9", { failure: null, answer: { readAt: iso(0), ticket: {
+    issueId: "X-9", key: "X-9", url: "https://linear.app/cai/issue/X-9", statusName: "Todo", category: "unstarted",
+    projectName: "Side quest", projectUrl: "https://linear.app/cai/project/side-quest" } } }]]);
+  const body = detail(buildTrackedWorkPage({ ...crossInput([own, other]), outsideTickets: () => outside }));
+  assert.deepEqual(body.members?.[0]?.blockedBy, [
+    { issueRef: ref("B-1"), identifier: "B-1", category: "unstarted", title: "Ticket B-1", projectName: "Billing",
+      url: "https://linear.app/cai/issue/B-1", projectItemId: "other" },
+    { issueRef: ref("X-9"), identifier: "X-9", category: "unstarted", title: null, projectName: "Side quest",
+      url: "https://linear.app/cai/issue/X-9", projectUrl: "https://linear.app/cai/project/side-quest" },
+    { issueRef: ref("U-1"), identifier: "U-1", category: "unstarted", title: null, projectName: null, url: null },
+  ]);
+  assert.equal(encodeTrackedWorkPage(buildTrackedWorkPage({ ...crossInput([own, other]), outsideTickets: () => outside })).ok, true);
+});
+
+void test("CAI-8033 polish: an unsafe blocker or project address is omitted, never encoded onto the page", () => {
+  const own = { item: item("a"), evidence: evidence([member("A-1", "todo", [blockedByLink("B-1"), blockedByLink("X-9"), blockedByLink("Y-9"), blockedByLink("U-1")])]) };
+  const other = { item: item("other"), evidence: { ...evidence([{ ...member("B-1", "todo"), url: "http://linear.app/cai/issue/B-1" }]),
+    project: [row({ role: "project" }, { name: "Billing", url: "https://linear.app/cai/project/billing" })] } };
+  const ticket = (key: string, url: string, projectName: string, projectUrl: string) => ({ failure: null, answer: { readAt: iso(0), ticket: {
+    issueId: key, key, url, statusName: "Todo", category: "unstarted" as const, projectName, projectUrl } } });
+  const outside: OutsideEntries = new Map([
+    ["X-9", ticket("X-9", "javascript:alert(1)", "Side quest", "javascript:alert(2)")],
+    ["Y-9", ticket("Y-9", "http://linear.app/cai/issue/Y-9", "Http project", "http://linear.app/cai/project/http")],
+    ["U-1", ticket("U-1", "not a url", "Broken", "https://linear.app/cai/project/broken")],
+  ]);
+  const built = buildTrackedWorkPage({ ...crossInput([own, other]), outsideTickets: () => outside });
+  assert.deepEqual(detail(built).members?.[0]?.blockedBy, [
+    { issueRef: ref("B-1"), identifier: "B-1", category: "unstarted", title: "Ticket B-1", projectName: "Billing", url: null, projectItemId: "other" },
+    { issueRef: ref("X-9"), identifier: "X-9", category: "unstarted", title: null, projectName: "Side quest", url: null },
+    { issueRef: ref("Y-9"), identifier: "Y-9", category: "unstarted", title: null, projectName: "Http project", url: null },
+    { issueRef: ref("U-1"), identifier: "U-1", category: "unstarted", title: null, projectName: "Broken", url: null, projectUrl: "https://linear.app/cai/project/broken" },
+  ]);
+  assert.equal(encodeTrackedWorkPage(built).ok, true, "unsafe addresses do not break the whole page");
+  const safe: OutsideEntries = new Map([["X-9", ticket("X-9", "https://linear.app/cai/issue/X-9", "Side quest", "https://linear.app/cai/project/side-quest")]]);
+  assert.deepEqual(decodeOutsideEntries(encodeOutsideEntries(safe)), safe, "a stored project name and address round-trip");
+});
+
 void test("CAI-5521: the summary's Completed header counts confirmed completions, keeps the first latest on a tie, and tells unread from none", () => {
   const later = (id: string): Member => {
     const done = member(id, "done");
