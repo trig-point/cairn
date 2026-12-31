@@ -104,7 +104,7 @@ Each task is one Linear ticket in the project "Readiness ledger" and lands in on
 
 ## 12. Inconclusive state, sealed verification packets, and universal adapters
 
-- [ ] 12.6a CAI-8064: canonical `verification-payload/v1` in `@cairn/readiness` (extending `cairn.readiness.evidence/v1`) and append-only `.verification-packets.sqlite` host store (`HOST_STATE` `after: "kept"`, `UPDATE`/`DELETE` abort triggers, logical idempotency, read-path tamper verification)
+- [ ] 12.6a CAI-8064: canonical v1 verification payload in `@cairn/readiness` (extending the v1 readiness evidence envelope) and append-only verification-packets SQLite host store (`HOST_STATE` `after: "kept"`, `UPDATE`/`DELETE` abort triggers, logical idempotency, read-path tamper verification)
 - [ ] 12.6b CAI-8065: carry credited `(machine, runId)`, coverage, carried-forward review subject, and optional `CAI-8052` `aidbReview` digest through `mergeReviewsReply` and wire live host packet producers for `review_round`, `test_step`, `risk_check`, `repair_check`, and `design_decision_check` ahead of v5 cutover
 - [ ] 12.1a CAI-8066: preserve full GitHub check conclusions, widen `MayMergeAnswer` to 3-state (`inconclusive`) with mandatory `VerdictScope` and `PacketSummary[]`, bump `evaluateMayMerge()` to v5 with pre-lift proof-gap classification and `due()`/`keptAnswer` invalidation, and keep CLI/web/GitHub (`CAI-7523` -> `failure`) fail-closed
 - [ ] 12.1 CAI-8006: SHA-pinned three-dot `weakening-diff.ts` detector, distinct verified `ACKNOWLEDGE_INCONCLUSIVE` operator person check (barring storage/tamper bypass and retaining `scope.notProven`), and rich CLI/web scope and inconclusive rendering
