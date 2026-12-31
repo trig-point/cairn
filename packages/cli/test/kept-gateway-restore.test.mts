@@ -412,9 +412,21 @@ await withSharedPowerShell(async () => {
     } };
     assert.equal(await runSetupCommand(["--answers", file], { ...options, steps, docker: changing }), 1, lines.join("\n"));
     assert.match(lines.join("\n"), /kept gateway folder changed/iu);
+    await writeFile(manifestPath, text);
+    const digest = createHash("sha256").update(text).digest("hex");
+    await writeInstallRecord(paths.recordPath, { version: 1, services: {}, pendingRestarts: [], tunnelDigest: null,
+      modelGateway: { publicCaPath: join(paths.cairnState, "gateway-ca.pem"), resources: [{ kind: "volume", name: volume, created: true }] },
+      keptGatewayRestore: { digest, phase: "pending" } }, context.writeOperations);
+    const withoutGateway = { ...selection, gatewayKinds: [], destination: { ...selection.destination, modelGatewayMachine: null },
+      cloudflare: { domain, browserHostname: selection.cloudflare.browserHostname, uplinkHostname: selection.cloudflare.uplinkHostname, allowedEmail: selection.cloudflare.allowedEmail } };
+    await writeFile(file, JSON.stringify({ confirmed: true, answers: withoutGateway }));
+    lines.length = 0;
+    assert.equal(await runSetupCommand(["--answers", file], { ...options, steps }), 1, lines.join("\n"));
+    assert.ok(lines.includes("Nothing changed. Select this host and the kept gateway kinds to resume takeover."), lines.join("\n"));
+    assert.ok(!lines.some(line => line.startsWith("Leaving ")));
   }));
 
-  await test("fresh install restores sign-in files from uninstall under a new service name", () => oldInstall(async old => {
+  await test("fresh install restores sign-in files from uninstall under a new service name", cases => oldInstall(async old => {
     const gateway = await keptHost(old);
     const accounts = await readFile(gateway.logins.saved, "utf8");
     const key = `fixture-${randomUUID()}`;
@@ -486,6 +498,22 @@ await withSharedPowerShell(async () => {
     const answers = { role: "host", hostMode: "local", version: 1, nodeId: request.nodeId, agents: ["codex"], gatewayKinds: [],
       destination: { hostNodeId: request.nodeId, reviewResearchHost: request.nodeId, modelGatewayMachine: null } } satisfies SetupAnswers;
     const { signal } = new AbortController();
+    const setupContext = { ...context, answers, keptGatewayDigest: digest };
+    await cases.test("swept config still needs its publisher config", async () => {
+      const publisher = await readFile(paths.publisherConfigPath, "utf8");
+      await rm(paths.publisherConfigPath);
+      try {
+        assert.deepEqual(await checkSetupHostConfig(request, setupContext, signal), { state: "absent" });
+        await writeFixture(paths.publisherConfigPath, "{}");
+        assert.deepEqual(await checkSetupHostConfig(request, setupContext, signal), { state: "absent" });
+      }
+      finally { await writeFixture(paths.publisherConfigPath, publisher); }
+      assert.deepEqual(await checkSetupHostConfig(request, setupContext, signal), { state: "done-and-ours" });
+    });
+    await cases.test("install compares the kept digest supplied by setup", async () => {
+      const changed = await runInstall(flagFree, { ...installation, keptGatewayDigest: null });
+      assert.match(JSON.stringify(changed), /kept gateway folder changed/iu);
+    });
     const registration = createSetupHostRuntime({ ...context, answers, keptGatewayDigest: digest }, () => undefined, {
       install: async (selected, options) => {
         assert.ok(selected.role === "host");
@@ -498,6 +526,24 @@ await withSharedPowerShell(async () => {
       },
     });
     await registration.install({ role: "host", nodeId: request.nodeId, overwrite: false }, () => undefined, signal);
+    const localRequest = { ...request, modelGatewayMachine: request.nodeId };
+    const unhealthy = createSetupHostRuntime({ ...setupContext }, () => undefined, {
+      install: () => Promise.resolve({ status: "written", role: "host", nodeId: request.nodeId, configPath: paths.configPath }),
+      hostCheck: () => Promise.resolve({ state: "absent" }),
+      gatewayCheck: () => Promise.resolve({ state: "absent" }),
+      keyCheck: () => Promise.resolve({ accepted: true }),
+    });
+    await unhealthy.install(localRequest, () => undefined, signal);
+    assert.ok(unhealthy.gateway);
+    const postTakeoverGateway = unhealthy.gateway;
+    await cases.test("a completed takeover does not qualify another request", async () => {
+      const otherRequest = { ...localRequest, overwrite: true };
+      assert.deepEqual(await unhealthy.check(otherRequest, signal), { state: "absent" });
+      assert.deepEqual(await postTakeoverGateway.check(otherRequest, signal), { state: "absent" });
+    });
+    await cases.test("an accepted key cannot finish setup with an unhealthy gateway", async () => {
+      await assert.rejects(postTakeoverGateway.finish(localRequest, () => assert.fail("Do not reinstall a taken-over gateway"), signal), /gateway is not ready/iu);
+    });
     assert.deepEqual(JSON.parse(await readFile(paths.configPath, "utf8")), resumed);
     assert.equal(await readFile(codexLoginPaths(paths.cairnState).saved, "utf8"), accounts);
     assert.equal(await readFile(join(paths.cairnState, "connector", "gateway-keys", "keys.json"), "utf8"), '{"version":1,"keys":[]}');
@@ -526,7 +572,7 @@ await withSharedPowerShell(async () => {
     for (const state of ["staged", "deleted"]) {
       await markRetiring();
       const runtime = createSetupHostRuntime({ ...context, answers, keptGatewayDigest: null }, () => undefined,
-        { install: withoutDocker, hostCheck: () => Promise.resolve({ state: "done-and-ours" }), gatewayCheck: () => assert.fail("Retirement must not run Docker") });
+        { install: withoutDocker, hostCheck: () => Promise.resolve({ state: "done-and-ours" }) });
       assert.deepEqual(await runtime.check(request, signal), { state: "absent" }, state);
       await runtime.install(request, () => undefined, signal);
       assert.deepEqual(await runtime.check(request, signal), { state: "done-and-ours" });

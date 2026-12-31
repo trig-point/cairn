@@ -27,7 +27,7 @@ import { BOOTSTRAP_DEFER_LAUNCHER, BOOTSTRAP_LAUNCHER_CAPABILITY, CONFIRM_SAVED_
 import { ConfigFileExistsError, writeConfigFileAtomically } from "@cairn/contract/config-writer";
 import { missingPrerequisite, readSetupParts, setupInvocationSteps, SETUP_PARTS, type PartStamp, type PartStep, type RunnablePart, type SetupPart } from "./setup-parts.ts";
 import { readVerifiedKeptGateways } from "./kept-gateways.ts";
-import { keptGatewayChoice } from "./kept-gateway-restore.ts";
+import { keptGatewayChoice, RESUME_KEPT_GATEWAYS } from "./kept-gateway-restore.ts";
 import { hostInstallMode, resolveHostInstallPaths, resolveMemberInstallPaths, resolveSetupAnswersPath, resolveSetupLockPath } from "@cairn/contract/install-config";
 import { inspectMemberMaterials } from "./member-install-materials.ts";
 import { takePrivateRunLock, protectInstallLock, describeLockRefusal, withWindowsScriptSignal } from "@cairn/host-service";
@@ -280,7 +280,9 @@ function gatewayLossLines(kinds: readonly ModelBalancerId[], installed: readonly
 function printSetupConfirmationSummary(answers: SetupAnswers, previous: SetupAnswers | undefined, machineName: string | undefined, options: SetupCommandOptions, installed: InstalledGateways | undefined): void {
   for (const line of setupSummary(answers, machineName, options.skipScheduledReviews !== true)) options.print(line);
   for (const line of gatewayLossLines(answers.gatewayKinds, installed?.kinds ?? [])) options.print(line);
-  const problem = options.kept && keptGatewayChoice(options.kept, takesKeptGateways(answers), answers.gatewayKinds, options.print);
+  const local = takesKeptGateways(answers);
+  requireSetup(!options.kept?.resuming || local, RESUME_KEPT_GATEWAYS);
+  const problem = options.kept && keptGatewayChoice(options.kept, local, answers.gatewayKinds, options.print);
   requireSetup(problem === undefined, problem ?? "");
   if (installed === undefined && previous?.role === "host" && answers.role === "host" && previous.destination.modelGatewayMachine === null && answers.destination.modelGatewayMachine !== null) options.print("Adding a gateway can't be undone.");
 }
@@ -395,7 +397,7 @@ function defaultSetupSteps(invocation: RunnablePart | undefined, answers: SetupA
     ...(takesKeptGateways(answers) && options.kept !== undefined ? { keptGatewayDigest: options.kept.digest } : retiring ? { keptGatewayDigest: null } : {}),
     deferLauncher: options.bootstrap === true, ...(invocation === "install" ? { withoutCloudflare: true as const } : {}), ...(setupTiming === undefined ? {} : { timing: setupTiming }),
     ...(options.restartHerdr === true ? { restartHerdr: true } : {}) };
-  if (answers.role === "host") return [probe, ...tools, ...setupGatewayReadinessSteps().filter(step => !retiring || step.id === "readiness-openssh").map(readinessPart), ...cloudflareSteps.map(tag("connect")),
+  if (answers.role === "host") return [probe, ...tools, ...setupGatewayReadinessSteps().map(readinessPart), ...cloudflareSteps.map(tag("connect")),
     tag("install")(setupReviewHistoryStep(options.print)), tag("install")(setupHostConfigStep(host)), ...setupHostCorpusSteps(options.print, legacySetup).map(tag("install")), tag("install")(setupReviewStep(options.print)), ...setupHostSteps(host).map(hostPart).filter(({ part }) => answers.hostMode !== "local" || (part !== "connect" && part !== "connect-only")),
     ...setupMcpSteps().map(tag("agents"))];
   // A member has no connect part; its Cloudflare steps never apply.
@@ -654,7 +656,10 @@ async function previewKeptGateways({ environment, platform, docker, print }: Set
     () => readVerifiedKeptGateways(environment, platform, docker, true, () => { retiring = true; }), result => typeof result !== "string");
   if (typeof kept === "string") throw new SetupInputError(kept);
   if (kept !== undefined) {
-    if (display === "leave") keptGatewayChoice(kept, false, [], print);
+    if (display === "leave") {
+      requireSetup(!kept.resuming, RESUME_KEPT_GATEWAYS);
+      keptGatewayChoice(kept, false, [], print);
+    }
     if (display === "preview") print(`Kept gateways: ${kept.manifest.kinds.join(", ")} in ${kept.folder}.`);
   }
   return { ...(kept === undefined ? {} : { kept }), ...(retiring === undefined ? {} : { retiring }) };
@@ -895,12 +900,13 @@ async function runSetupInvocation(part: RunnablePart | undefined, values: SetupV
     requireSetup(values["print-admit-line"] !== true || answers.role === "member", "--print-admit-line requires a member.");
     if (!confirmed) { options.print("setup-confirmation: Confirm these answers before continuing."); return 3; }
     requireSetupPartAnswers(part, values, previous, answers);
+    requireSetup(options.retiring !== true || answers.role === "host" && part !== "agents", "Run cairn setup install to finish retiring the kept gateways.");
     await preflightLegacyCorpus(options, legacySetup);
     await validateSetupHost(answers, previous, options.environment, upgrade);
     await requireOpenGateway(answers, options.environment);
     const retiring = options.retiring === true;
     if ((options.steps ?? options.partSteps) === undefined) await withOutsideCommands(options,
-      () => checkSetupPrerequisites(answers, options.platform, options.environment, signal, undefined, legacySetup, retiring),
+      () => checkSetupPrerequisites(answers, options.platform, options.environment, signal, undefined, legacySetup),
       { path: join(tmpdir(), `cairn-prerequisites-${randomUUID()}.jsonl`), recordReceipt: false, report: options.print });
     const plannedWebhookRoute: PlannedWebhookRoute = (context) => planSetupWebhookRoute({ ...context, docker: options.docker }, setupWebhookRouteRequest(context.answers), legacySetup);
     const flow = answers.hostMode === "local" ? undefined : cloudflareSetupFlow({ answers, environment: options.environment, platform: options.platform, readiness: cloudflare, beforeWrite, plannedWebhookRoute, verifyLive: upgrade?.verifyLive === true, ...(setupTiming === undefined ? {} : { timing: setupTiming }) });

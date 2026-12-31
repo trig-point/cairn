@@ -75,6 +75,50 @@ const OFFLINE = { docker: ABSENT_DOCKER, recordSetUp: () => Promise.resolve({ st
   resolveAgentCli: (command: string) => Promise.resolve({ found: false as const, command, absent: true as const, detail: "fixture CLI absent" }) };
 const standardUser = () => Promise.resolve({ exitCode: 0, stdout: "False", stderr: "" });
 const elevatedUser = () => Promise.resolve({ exitCode: 0, stdout: "True", stderr: "" });
+const recorded = JSON.parse(await readFile(new URL("./fixtures/setup-cloudflare/resources.json", import.meta.url), "utf8")) as {
+  testInputs: { uplinkUrl: string; corpusRepository: string };
+  zone: { name: string }; dns: { name: string }; policy: { include: { email: { email: string } }[] };
+};
+
+await test("setup refuses orphaned retirement and keeps readiness for a local gateway on retry", async context => {
+  const home = await darwinPrivateTempDirectory(join(tmpdir(), "setup-retirement-"));
+  context.after(() => { afterSteps = undefined; documents.clear(); return rm(home, { recursive: true, force: true }); });
+  const digest = "a".repeat(64);
+  const retired = join(home, `.kept-model-gateways.retiring-${digest}`);
+  const environment = { ...madeUpEnvironment(home), HOME: home,
+    CAIRN_CHECKED_PREREQUISITES: JSON.stringify({ agents: ["codex"], gateway: true }) };
+  const base = hostAnswers();
+  const answers: SetupAnswers = { ...base, gatewayKinds: ["claude"], destination: { ...base.destination, modelGatewayMachine: base.nodeId },
+    cloudflare: { ...base.cloudflare!, relayHostname: `relay.${recorded.zone.name}` } };
+  const file = join(home, "answers.json"), lines: string[] = [];
+  documents.set(file, { answers, confirmed: true });
+  const options = { ...OFFLINE, environment, platform: "darwin" as const, repositoryRoot: home, print: (line: string) => lines.push(line) };
+  await mkdir(retired, { mode: 0o700 });
+  const run = () => runSetupCommand(["install", "--answers", file], options);
+  await context.test("setup names an orphaned backup and leaves it on disk", async () => {
+    assert.equal(await run(), 1, lines.join("\n"));
+    assert.ok(lines.some(line => line.includes(retired) && line.includes("sign-ins")), lines.join("\n"));
+    await access(retired);
+  });
+  await rm(retired, { recursive: true });
+  const paths = resolveHostInstallPaths(environment, answers.nodeId);
+  await mkdir(dirname(paths.recordPath), { recursive: true, mode: 0o700 });
+  await writeFile(paths.recordPath, JSON.stringify({ version: 1, services: {}, pendingRestarts: [], tunnelDigest: null,
+    modelGateway: { publicCaPath: join(paths.cairnState, "gateway-ca.pem"), resources: [{ kind: "volume", name: "teamclaude-data", created: true }] },
+    keptGatewayRestore: { phase: "swept", digest } }), { mode: 0o600 });
+  afterSteps = async (steps, setupContext) => {
+    const check = steps.find(step => step.id === "host-install");
+    assert.ok(check);
+    await context.test("setup hands the retirement digest to host install", async () => {
+      assert.equal((await check.check(setupContext, new AbortController().signal)).state, "absent");
+    });
+    await context.test("retirement keeps Docker readiness when this host runs the gateway", () => {
+      assert.ok(observed.includes("readiness-docker"), observed.join(", "));
+    });
+  };
+  lines.length = 0;
+  assert.equal(await run(), 0, lines.join("\n"));
+});
 
 await test("setup refuses a malformed kept manifest before asking or writing", async context => {
   const home = await darwinPrivateTempDirectory(join(tmpdir(), "setup-kept-"));
@@ -98,11 +142,6 @@ await test("setup refuses a malformed kept manifest before asking or writing", a
   await assert.rejects(access(resolveSetupLockPath(environment)), { code: "ENOENT" });
   assert.equal(await readFile(join(folder, "kept.json"), "utf8"), manifest);
 });
-const recorded = JSON.parse(await readFile(new URL("./fixtures/setup-cloudflare/resources.json", import.meta.url), "utf8")) as {
-  testInputs: { uplinkUrl: string; corpusRepository: string };
-  zone: { name: string }; dns: { name: string }; policy: { include: { email: { email: string } }[] };
-};
-
 await test("an elevated Windows setup refuses before a tool on Path is started", async context => {
   const root = await realpath(await darwinPrivateTempDirectory(join(tmpdir(), "setup-elevated-")));
   context.after(() => { afterSteps = undefined; return rm(root, { recursive: true, force: true }); });

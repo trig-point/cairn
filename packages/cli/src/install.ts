@@ -8,7 +8,7 @@ import { inspectAgentEnvironment } from "@cairn/agent-environment";
 import { CONFIG_FILE_MODE } from "@cairn/contract/config-writer";
 import { dockerAvailable } from "./model-gateway-install.ts";
 import { readVerifiedKeptGateways } from "./kept-gateways.ts";
-import { keptGatewayChoice } from "./kept-gateway-restore.ts";
+import { keptGatewayChoice, RESUME_KEPT_GATEWAYS } from "./kept-gateway-restore.ts";
 import { emitHelperRun } from "./command-telemetry.ts";
 import { runHostInstall } from "./install-host.ts";
 import type { CheckedHostInstall } from "./install-shared-types.ts";
@@ -78,9 +78,9 @@ async function prepareKeptInstall(parsed: ParsedInstallRequest, context: Install
   const request = selected.request;
   const local = request.role === "host" && request.local !== true
     && (request.modelGatewayMachine ?? (kept.resuming || request.relayHostname !== undefined ? request.nodeId : undefined)) === request.nodeId;
+  if (!local && kept.resuming && request.role === "host") return refused(RESUME_KEPT_GATEWAYS);
   const mismatch = keptGatewayChoice(kept, local, request.modelGatewayKinds ?? kept.manifest.kinds, context.keptGatewayDigest === undefined ? context.print : undefined);
   if (mismatch !== undefined) return { status: "refused", reason: mismatch };
-  if (!local && kept.resuming && request.role === "host") return refused("Nothing changed. Select this host and the kept gateway kinds to resume takeover.");
   return { request: local && request.relayHostname !== undefined ? { ...request, modelGatewayMachine: request.nodeId, modelGateway: true, modelGatewayKinds: kept.manifest.kinds } : request,
     context: { ...context, keptGatewayDigest: kept.digest, ...(local ? { restoreKeptGateway: true } : {}) } };
 }

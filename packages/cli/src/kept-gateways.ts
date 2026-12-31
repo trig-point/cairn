@@ -1,8 +1,8 @@
 /** The model gateways an uninstall leaves running: what stays, and the folder that records it for a later install. */
 import { createHash } from "node:crypto";
 import { constants, type BigIntStats } from "node:fs";
-import { chmod, lstat, mkdir, open, readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { chmod, lstat, mkdir, open, readFile, readdir, rm } from "node:fs/promises";
+import { basename, join } from "node:path";
 import { findGatewayPin, MODEL_GATEWAY_CONTAINER_NAMES } from "@cairn/contract/fleet";
 import { ConfigPublicationError, nodeConfigWriteOperations, readConfigFileSnapshot, writeConfigFileAtomically, type ConfigWriteOperations } from "@cairn/contract/config-writer";
 import { gatewayDockerEndpointSchema, MODEL_BALANCER_IDS, type CairnConfigInput, type ModelBalancerId } from "@cairn/contract/config";
@@ -63,6 +63,28 @@ type KeptFolderIO = Readonly<{
 type PublishKeptFolder = (manifest: Omit<KeptManifest, "files">, notes: string) => Promise<void>;
 
 export const keptGatewaysFolder = (home: string): string => join(home, KEPT_GATEWAYS_FOLDER);
+export const keptRetirementPath = (home: string, digest: string): string => `${keptGatewaysFolder(home)}.retiring-${digest}`;
+
+export async function orphanedKeptRetirement(home: string, record: InstallRecord | undefined): Promise<string | undefined> {
+  if (await keptEntry(home) === undefined) return undefined;
+  const state = classifyKeptTakeover(null, record);
+  const matching = state.kind === "retiring" ? basename(keptRetirementPath(home, state.marker.digest)) : undefined;
+  const orphan = (await readdir(home)).find(name => name.startsWith(`${KEPT_GATEWAYS_FOLDER}.retiring-`) && name !== matching);
+  if (orphan !== undefined) return `${join(home, orphan)} may hold sign-ins. Delete it by hand before retrying.`;
+  return undefined;
+}
+
+export async function removeKeptRetirement(path: string, platform: NodeJS.Platform): Promise<void> {
+  try {
+    const entry = await keptEntry(path);
+    if (entry === undefined) return;
+    if (!entry.isDirectory()) throw new Error("The kept gateway retirement path is not a directory.");
+    if (!await isPrivate(path, platform, "directory", entry)) throw new Error("The kept gateway retirement directory is not private.");
+    await rm(path, { recursive: true, force: true });
+  } catch (cause) {
+    throw new Error(`Could not retire ${path}: ${cause instanceof Error ? cause.message : "removal unconfirmed"}`, { cause });
+  }
+}
 
 const refusal = (what: string) => ({ refusal: `Nothing removed. ${what}` }) as const;
 const objectKey = (kind: "container" | "volume" | "image", name: string): string => `${kind} ${name}`;
@@ -472,6 +494,10 @@ export async function readVerifiedKeptGateways(environment: NodeJS.ProcessEnv, p
   const problems: string[] = [];
   const record = takeover ? await readInstallRecord(resolveHostInstallPaths(environment, "").recordPath, problems) : undefined;
   if (problems.length) return `Nothing changed. ${problems.join("; ")}.`;
+  if (onRetiring !== undefined) {
+    const orphan = await orphanedKeptRetirement(home, record);
+    if (orphan !== undefined) return `Nothing changed. ${orphan}`;
+  }
   const state = classifyKeptTakeover(found.kind === "complete" ? found.digest : null, record);
   if (state.kind === "retiring") onRetiring?.();
   if (found.kind === "absent") return state.kind === "conflict" ? state.reason : undefined;
@@ -482,13 +508,6 @@ export async function readVerifiedKeptGateways(environment: NodeJS.ProcessEnv, p
   if (state.kind === "conflict") return state.reason;
   const reading = await inspectKeptGatewayObjects(found.manifest, platform, docker, environment, folder, undefined, undefined, takeover ? state.kind === "in-progress" && state.marker.phase === "swept" : undefined);
   return reading.kind === "refused" ? `Nothing changed. ${reading.reason}` : { ...found, folder, docker: reading.docker, resuming: state.kind === "in-progress" };
-}
-
-export async function keptGatewaysRefusal(environment: NodeJS.ProcessEnv, platform: NodeJS.Platform, docker: ModelGatewayDockerAdapter): Promise<string | undefined> {
-  const verified = await readVerifiedKeptGateways(environment, platform, docker);
-  return typeof verified === "object"
-    ? `Nothing changed. ${verified.folder} holds kept model gateways. To take them over, run cairn install on this host. To delete them, see ${join(verified.folder, REMOVE_NOTES)}.`
-    : verified;
 }
 
 type GatewayEvidence = Readonly<{

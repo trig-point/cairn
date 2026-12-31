@@ -5,7 +5,7 @@ import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ABSENT_DOCKER } from "./support/fake-docker.mts";
-import { keptGatewaysRefusal } from "../src/kept-gateways.ts";
+import { readVerifiedKeptGateways } from "../src/kept-gateways.ts";
 import { quoted } from "../src/uninstall-state.ts";
 import { receiptPath, recordReceipt } from "@cairn/contract/install-receipt";
 import { MODEL_GATEWAY_IMAGES } from "@cairn/contract/fleet";
@@ -141,21 +141,52 @@ void test("a Docker that is gone for good stops the uninstall until its record e
   assert.equal(await entryAt(fixture.paths.recordPath), undefined);
 }));
 
-void test("an install and a second machine setup refuse while gateways are kept", async () => scratchHome(async ({ home, environment }) => {
-  const refusal = () => keptGatewaysRefusal(environment, "darwin", ABSENT_DOCKER);
-  assert.equal(await refusal(), undefined);
-  await mkdir(join(home, ".kept-model-gateways"), { mode: 0o700 });
-  assert.match((await refusal())!, /^Nothing changed\. .* holds kept model gateways\. The copy is incomplete\. Run: cairn uninstall --keep-gateways$/u);
-  await put(join(home, ".kept-model-gateways", "kept.json"), "{}");
-  assert.match((await refusal())!, /is damaged\. Restore the kept folder, then retry\.$/u);
+void test("uninstall settles a marked retirement before removing the record", async context => sandbox(async fixture => {
+  const gateway = await keptHost(fixture);
+  const run = () => uninstall(fixture, { docker: gateway.docker });
+  const digest = "a".repeat(64);
+  const retired = `${keptFolder(fixture)}.retiring-${digest}`;
+  const signIns = join(retired, "keys.json");
+  await put(signIns, "fixture sign-ins");
+  await changeRecord(fixture, record => { record.keptGatewayRestore = { digest, phase: "swept" }; });
+  const remove = filesystem.rm;
+  let fail = true, attempts = 0;
+  const removal = context.mock.method(filesystem, "rm", async (...args: Parameters<typeof remove>) => {
+    if (args[0] === retired) {
+      attempts++;
+      assert.ok(await entryAt(fixture.paths.recordPath));
+      if (fail) throw new Error("fixture deletion denied");
+    }
+    return remove(...args);
+  });
+  syncBuiltinESMExports();
+  try {
+    fixture.output.length = 0;
+    assert.equal(await run(), 1, fixture.output.join("\n"));
+    assert.ok(fixture.output.some(line => line.includes(retired)), fixture.output.join("\n"));
+    assert.ok(!fixture.output.includes("Cairn uninstall completed."));
+    assert.ok(await entryAt(fixture.paths.recordPath));
+    fail = false;
+    assert.equal(await run(), 0, fixture.output.join("\n"));
+    assert.equal(attempts, 2);
+    assert.equal(await entryAt(retired), undefined);
+    assert.equal(await entryAt(fixture.paths.recordPath), undefined);
+    await put(signIns, "fixture sign-ins");
+    fixture.output.length = 0;
+    assert.equal(await run(), 1, fixture.output.join("\n"));
+    assert.ok(fixture.output.some(line => line.includes(retired) && line.includes("sign-ins")), fixture.output.join("\n"));
+    assert.equal(await readFile(signIns, "utf8"), "fixture sign-ins");
+  } finally { removal.mock.restore(); syncBuiltinESMExports(); }
 }));
 
 void test("kept folder checks refuse exposed directories and a swapped manifest", async context => scratchHome(async ({ home, environment }) => {
   const folder = join(home, ".kept-model-gateways");
+  const check = () => readVerifiedKeptGateways(environment, "darwin", ABSENT_DOCKER);
+  assert.equal(await check(), undefined);
   await mkdir(folder, { mode: 0o755 });
-  const check = () => keptGatewaysRefusal(environment, "darwin", ABSENT_DOCKER);
-  if (process.platform !== "win32") assert.match((await check())!, /Make .* private to your account/u);
+  if (process.platform !== "win32") assert.match(String(await check()), /Make .* private to your account/u);
   await chmod(folder, 0o700);
+  assert.match(String(await check()), /The copy is incomplete\. Run: cairn uninstall --keep-gateways$/u);
   const path = join(folder, "kept.json");
   await put(path, "{}");
   const open = filesystem.open;
@@ -167,11 +198,11 @@ void test("kept folder checks refuse exposed directories and a swapped manifest"
     return open(...args);
   });
   syncBuiltinESMExports();
-  try { assert.match((await check())!, /is damaged/u); }
+  try { assert.match(String(await check()), /is damaged/u); }
   finally { swap.mock.restore(); syncBuiltinESMExports(); }
   await rm(path);
   await mkdir(path, { mode: 0o700 });
-  assert.match((await check())!, /is damaged/u);
+  assert.match(String(await check()), /is damaged/u);
 }));
 
 void test("with no record, removing the state paths the message names gets the uninstall past the stop", async () => sandbox(async (fixture) => {

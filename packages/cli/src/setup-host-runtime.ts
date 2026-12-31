@@ -5,12 +5,13 @@ import { isDeepStrictEqual } from "node:util";
 import { lookup } from "node:dns/promises";
 import { setTimeout as sleep } from "node:timers/promises";
 import { configSchema, type CairnConfig } from "@cairn/contract/config";
+import { parseCorpusConfig, shortHostname } from "@cairn/corpus-core/corpus-write-guard";
 import { expectedHostCompletion, HOST_INSTALL_SERVICE_PREFIX, hostInstallMode, resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { createWindowsTaskServiceManager, resolveAgentCliInLoginShell, createWindowsAgentCliResolver, measureNativeFileReads, serviceName, type NativeFileMeasurements, type ServiceManager } from "@cairn/host-service";
 import { createCairnLaunchdManager } from "./install-launchd.ts";
 import { readProtectedText } from "./admission-files.ts";
 import { admissionClock, preflightAdmission, type AdmissionClock } from "./admission-probe.ts";
-import { readOptionalText, plannedHostMode, planHostConfig, validateHostFlags, verifyLegacyHostPlan, type HostPaths } from "./host-install-config.ts";
+import { readOptionalText, plannedHostMode, planHostConfig, validateHostFlags, verifyCommittedHostConfigs, verifyLegacyHostPlan, type HostPaths } from "./host-install-config.ts";
 import { hostCutoverPending, retireLocalHostSignIns } from "./host-install-cutover.ts";
 import { hostWriteOperations } from "./install-host.ts";
 import { tryTakeRunLock } from "./backup/run-lock.ts";
@@ -200,7 +201,14 @@ export async function checkSetupHostConfig(request: HostInstallRequest, context:
     if (record.admissions?.some(attempt => attempt.blocking)) return { state: "absent" };
     const text = await readProtectedText(paths.configPath, { platform: context.platform });
     if (resuming && takeover.marker.phase === "swept" && text !== undefined) {
-      return configSchema.safeParse(JSON.parse(text)).data?.daemon.nodeId === request.nodeId ? { state: "done-and-ours" } : conflict();
+      const config = configSchema.safeParse(JSON.parse(text)).data;
+      if (config?.daemon.nodeId !== request.nodeId) return conflict();
+      const publisherText = await readProtectedText(paths.publisherConfigPath, { platform: context.platform });
+      if (publisherText === undefined) return { state: "absent" };
+      const publisher = parseCorpusConfig(publisherText);
+      if (publisher === null || publisher.remoteUrl !== undefined || publisher.canonical.host !== shortHostname()) return { state: "absent" };
+      await verifyCommittedHostConfigs(paths, text, publisherText);
+      return { state: "done-and-ours" };
     }
     const installed = await checkSetupHost(request, context, signal, false, resuming);
     if (installed.state !== "absent") return installed;
@@ -341,8 +349,13 @@ export function createSetupHostRuntime(context: HostSetupContext, print: (line: 
       if (keptGatewayDigest !== undefined) completedTakeover = request;
       keptGatewayDigest = undefined;
   };
-  const readGateway = (request: HostInstallRequest, signal: AbortSignal): Promise<SetupCheck> => completedTakeover !== undefined ? Promise.resolve({ state: "done-and-ours" })
-    : keptGatewayDigest !== undefined ? Promise.resolve({ state: "absent" }) : installWait({ ...installContext, signal }, "checking gateway readiness", admissionClock, () => (operations.gatewayCheck ?? checkSetupGateway)(context, request, signal));
+  const readGateway = async (request: HostInstallRequest, signal: AbortSignal): Promise<SetupCheck> => {
+    if (keptGatewayDigest !== undefined) return { state: "absent" };
+    const reading = await installWait({ ...installContext, signal }, "checking gateway readiness", admissionClock,
+      () => (operations.gatewayCheck ?? checkSetupGateway)(context, request, signal));
+    return reading.state === "absent" && isDeepStrictEqual(request, completedTakeover)
+      ? conflict("The taken-over gateway is not ready. Check its container and retry setup.") : reading;
+  };
   const local = (request: HostInstallRequest) => localSetupGateway({ command, wait: installContext, clock: operations.clock ?? admissionClock,
     read: (signal) => readGateway(request, signal), readKey: (signal) => (operations.keyCheck ?? checkLocalGatewayKey)(context, signal) });
   const gateway: NonNullable<SetupHostRuntime["gateway"]> = {
