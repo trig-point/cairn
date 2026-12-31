@@ -410,6 +410,21 @@ void test("tracked-work show prints one line for each owner without access", SOC
   assert.deepEqual(shown.out.filter(line => line.startsWith("No access")), ["No access to acme on GitHub", "No access to example-org on GitHub"], shown.err.join("\n"));
 });
 
+void test("tracked-work show prints a failed plan read", { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS }, async context => {
+  const page = trackedWorkSamplePage("tracker");
+  if (page.selection.kind !== "project") return assert.fail("no sample project");
+  const failedReads = [{ read: "keel" as const, subject: "example-plan", failure: "keel-rejected:duplicate-ticket" }];
+  const encoded = encodeTrackedWorkSummary({ ...page, selection: { kind: "project", detail: { ...page.selection.detail, failedReads, notes: [], keelNotes: { notInKeel: 0 },
+    completed: { count: 0, list: { rows: 0, revision: "A".repeat(22) }, latest: null }, pullRequests: { distinct: 0, list: { rows: 0, revision: "B".repeat(22) } } } } });
+  if (!encoded.ok) return assert.fail(encoded.detail);
+  const secret = randomBytes(32).toString("base64url");
+  const plane = await startFakePlane({ statuses: [], protocols: machineSubprotocols(secret), path: "/lane", capabilities: [TRACKED_WORK_SLICES_CAPABILITY],
+    trackedWorkReplies: (message: ClientMessage) => [{ type: "tracked-work.summary.snapshot", requestId: message.requestId, summary: encoded.value }] });
+  context.after(plane.close);
+  const shown = await (await member(context, plane.endpoint.url, secret))("show", page.rail[0]!.itemId);
+  assert.ok(shown.out.includes("Keel example-plan not read: keel-rejected:duplicate-ticket"), shown.err.join("\n"));
+});
+
 /** `show` ends with its second read; a fake host that only has a summary makes that line say it was not read. */
 const itemLines = (out: readonly string[]) => out.filter(line => !line.startsWith("Next steps and stops:"));
 

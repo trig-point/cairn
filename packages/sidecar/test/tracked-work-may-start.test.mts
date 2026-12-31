@@ -297,6 +297,21 @@ void test("a ticket without a row is judged only when its project is on the boar
   for (const [name, world, expected] of rows) assert.deepEqual(await setup(context, world).ask("CAI-2"), expected, name);
 });
 
+const brokenOtherPlan: Rows = [{ task: "1.1", ticket: "CAI-7" }, { task: "1.2", ticket: "CAI-7" }];
+const otherPlanFailure = notRead("Plan of other, acme/app openspec/changes/other-plan/tasks.md: keel-rejected:duplicate-ticket");
+const unplannedTicket = { "CAI-2": "unstarted" };
+const unplannedWithBrokenOther = { "board-plan": [], "other-plan": brokenOtherPlan };
+const brokenPlanCases: readonly (readonly [string, World, unknown])[] = [
+  ["a malformed other plan last read without the ticket", { tickets: unplannedTicket, plans: unplannedWithBrokenOther, storedOther: ["CAI-7"] }, { kind: "ready" }],
+  ["an unreadable other link last read without the ticket", { tickets: unplannedTicket, plans: { "board-plan": [] }, otherLinks: "refused", storedOther: ["CAI-7"] }, { kind: "ready" }],
+  ["a malformed other plan last read with the ticket", { tickets: unplannedTicket, plans: unplannedWithBrokenOther, storedOther: ["CAI-2"] }, otherPlanFailure],
+  ["a malformed other plan never read", { tickets: unplannedTicket, plans: unplannedWithBrokenOther }, otherPlanFailure],
+  ["an open blocker beside a previously read malformed other plan", { tickets: unplannedTicket, plans: unplannedWithBrokenOther, storedOther: ["CAI-7"], holds: { "CAI-2": blocked } }, waitsForBlocker],
+];
+for (const [name, world, expected] of brokenPlanCases) {
+  void test(name, async (context) => assert.deepEqual(await setup(context, world).ask("CAI-2"), expected));
+}
+
 void test("a ready answer needs every plan that names the ticket, and doubts an unread one only if it named it before", async (context) => {
   const own: Rows = [{ task: "1.1", ticket: "CAI-2" }];
   const open = { "CAI-2": "unstarted", "CAI-7": "unstarted" };

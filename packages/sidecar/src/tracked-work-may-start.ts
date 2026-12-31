@@ -7,7 +7,7 @@ import type { LeaseScheduler } from "./lease/index.ts";
 import type { chooseTicketConnection, KeelLink, ProjectLinkReads, TicketProject, TicketRead } from "./linear-ticket-lookup.ts";
 import type { KeptReads } from "./operator-lookup.ts";
 import { keelFilePath, type GitHubMergeReader } from "./tracked-work-github.ts";
-import { keelSnapshot } from "./tracked-work-keel-notes.ts";
+import { planNames } from "./tracked-work-plan-reading.ts";
 import { linearUuid } from "./tracked-work-keys.ts";
 import { readsOutsideTickets, type OutsideTicketReader } from "./tracked-work-outside-tickets.ts";
 import { createStartReasons, stopText, ticketWaitsText, type StartReasonsOptions } from "./tracked-work-judge-start.ts";
@@ -199,18 +199,18 @@ async function answerFromPlans({ store, github }: MayStartOptions, key: string, 
   const placed = await placeOthers(others, own, reader, signal);
   const { found, unread } = await readPlans(placed.filter(isPlaced), first.found);
   // The board keeps a deleted project's last plan, so it casts doubt like an unread one, but only on a ticket it named.
-  const deleted = meter(() => placed.filter(({ plan, item }) => plan === "deleted" && item !== undefined && namedBefore(store(), item, keys)))
+  const deleted = meter(() => placed.filter(({ plan, item }) => plan === "deleted" && item !== undefined && namedBefore(store(), item, keys) === "named"))
     .map(({ project, item }) => ({ reason: `Plan of ${project}: the project is deleted in Linear`, item }));
   const unreadPlans = [...first.unread, ...unread, ...deleted];
   const unplaced = placed.filter(({ plan }) => plan === "unknown")
     .map(({ project, item }) => ({ reason: `Plan of ${project}: its Keel link is not read or names no plan`, item }));
   if (found !== undefined) {
     // As on the board, an unread plan can hide a hold only when its last good read named the ticket.
-    const hiding = found.kind === "ready" ? meter(() => [...unreadPlans, ...unplaced].find(({ item }) => item !== undefined && namedBefore(store(), item, keys))) : undefined;
+    const hiding = found.kind === "ready" ? meter(() => [...unreadPlans, ...unplaced].find(({ item }) => item !== undefined && namedBefore(store(), item, keys) === "named")) : undefined;
     return hiding === undefined ? found : mayStartNotRead(hiding.reason);
   }
-  // The reason names the plan to repair: while it is unread, no ticket on this connection can be told it is in no plan.
-  const [repair] = [...unreadPlans, ...unplaced];
+  // An unread plan casts doubt when it is the ticket's own, or when its last accepted read cannot rule the ticket out.
+  const repair = first.unread[0] ?? meter(() => [...unread, ...deleted, ...unplaced].find(({ item }) => item === undefined || namedBefore(store(), item, keys) !== "not-named"));
   if (repair !== undefined) return mayStartNotRead(repair.reason);
   return noPlanAnswer(key, own, read.project, judgedAlone);
 }
@@ -257,10 +257,11 @@ async function judgePlans(plans: readonly PlacedPlan[], github: Pick<GitHubMerge
   return { found, unread };
 }
 
-/** Whether the last good read of the plan at the project's current address named the ticket. */
-function namedBefore(store: TrackedWorkStore | undefined, item: TrackedItem, keys: ReadonlySet<string>): boolean {
-  const stored = store && keelSnapshot(item, { project: store.listObservations("project", item.projectRef), keel: store.listObservations("keel", item.projectRef) });
-  return stored?.tasks.some(({ ticket }) => ticket !== null && keys.has(ticket)) ?? false;
+function namedBefore(store: TrackedWorkStore | undefined, item: TrackedItem, keys: ReadonlySet<string>): "named" | "not-named" | "unread" {
+  if (store === undefined) return "unread";
+  const { snapshot, unread } = planNames(item, { project: store.listObservations("project", item.projectRef), keel: store.listObservations("keel", item.projectRef) });
+  if (snapshot === null) return unread === null ? "not-named" : "unread";
+  return snapshot.tasks.some(({ ticket }) => ticket !== null && keys.has(ticket)) ? "named" : "not-named";
 }
 
 const planFailure = (project: string, source: KeelSource, plan: RefreshResult<"keel">): string =>
