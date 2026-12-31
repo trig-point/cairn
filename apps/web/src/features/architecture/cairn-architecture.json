@@ -951,7 +951,7 @@
       "name": "Uplink",
       "technology": "ws client",
       "description": "Dials the sidecar, keeps the link alive and carries app-agent controls, events and corpus requests.",
-      "details": "Pings keep the WebSocket live. Heartbeats carry load, gateway health, agent tools and move state. Settings manages codex-lb and TeamClaude accounts, CLIProxyAPI endpoints, Gemini and paid keys, and Google sign-in. The uplink reads usage counts and asks for Google limits on demand. The gateway also has an isolated Muse limit reader awaiting a host caller. Unfinished limit requests stop further reads until the container restarts or the provider's local limits file is removed.",
+      "details": "Pings keep the WebSocket live. Heartbeats carry load, gateway health, agent tools and move state. Settings manages codex-lb and TeamClaude accounts, CLIProxyAPI endpoints, Gemini and paid keys, and Google sign-in. The uplink reads usage counts and asks for Google limits on demand. The CLI and agents can also ask the gateway for Muse limits. Unfinished limit requests stop further reads until the container restarts or the provider's local limits file is removed.",
       "parent": "connector",
       "pointers": [
         {

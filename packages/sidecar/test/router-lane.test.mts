@@ -8,6 +8,7 @@ import test from "node:test";
 import { MAX_USAGE_REPLY_BYTES, USAGE_REQUEST_DEADLINE_MS, wireMessageTable, type ClientMessage, type ServerMessage } from "@cairn/contract";
 import WebSocket from "ws";
 import { LANE_MESSAGE_TYPES, MAX_USAGE_SNAPSHOT_BYTES, type UsageSnapshot } from "@cairn/contract/fleet";
+import { createMuseUsage } from "../src/connector-uplink/muse-usage.ts";
 import { createGeminiUsage } from "../src/connector-uplink/gemini-usage.ts";
 import { MessageRouter, type RouterDispositionTable, type RouterHandlerContext } from "../src/router/index.ts";
 import type { SidecarConnection } from "../src/sidecar.ts";
@@ -182,6 +183,47 @@ void test("usage.get limits is refused from browsers, omitted without the flag e
   assert.deepEqual(tightLane.sentFrames.at(-1), {
     type: "error", requestId: usageGet.requestId, code: "reply-over-cap", message: "Usage reply too large",
   });
+});
+
+void test("Muse demand stays off browser and count reads and settles a rejected connector operation separately", async () => {
+  const sent: unknown[] = [];
+  let gateway = "gateway";
+  const measuredAt = usage.evaluatedAt;
+  const muse = { status: "available", measuredAt, fiveHour: { percentUsed: 0, resetAt: null }, weekly: "not-reported" } as const;
+  const readMuseUsage = createMuseUsage(() => gateway, (nodeId, request, budgetMs) => {
+    sent.push([nodeId, request, budgetMs]);
+    if (nodeId === "destination") return Promise.resolve({ status: "muse-usage", muse });
+    return Promise.reject(new Error("old connector"));
+  }, () => ({ wallMs: Date.parse(measuredAt), monotonicMs: 0 }));
+  const router = new MessageRouter({ dispositions: recordingTable([]), nodeIdDefault: "host",
+    readUsageSnapshot: () => usage, readMuseUsage });
+  const browser = connect(router, undefined, { operatorAccess: TEST_OPERATOR_ACCESS });
+  const lane = connect(router, LANE_NODE_ID, { laneCredentialCurrent: () => true, revoked: new AbortController().signal });
+  const limits = { ...usageGet, limits: true };
+  sendUsage(browser, limits);
+  sendUsage(lane);
+  assert.deepEqual(sent, []);
+  const read = () => {
+    sendUsage(lane, limits);
+    const reply = lane.sentFrames.at(-1);
+    assert.equal(reply?.type, "usage.snapshot");
+    return JSON.parse(reply.snapshot) as UsageSnapshot;
+  };
+  assert.deepEqual(read().muse, { status: "unavailable", reason: "reading", limitsReading: true });
+  await flushDispatch();
+  assert.deepEqual(read(), { ...usage, muse: { status: "unavailable", reason: "failed" } });
+  assert.deepEqual(sent, [["gateway", { balancer: "gemini", op: "muse-usage", limits: true }, 18_000]]);
+  gateway = "destination";
+  assert.equal(read().muse?.status, "unavailable");
+  await flushDispatch();
+  assert.deepEqual(read().muse, { ...muse, stale: { fiveHour: false, weekly: false } });
+  const limited = new MessageRouter({ dispositions: recordingTable([]), nodeIdDefault: "host",
+    readUsageSnapshot: () => usage, readMuseUsage, maxUsageSnapshotBytes: Buffer.byteLength(JSON.stringify(usage)) });
+  const tightLane = connect(limited, LANE_NODE_ID, { laneCredentialCurrent: () => true, revoked: new AbortController().signal });
+  sendUsage(tightLane, limits);
+  const reply = tightLane.sentFrames.at(-1);
+  assert.equal(reply?.type, "usage.snapshot");
+  assert.deepEqual(JSON.parse(reply.snapshot), usage);
 });
 
 void test("the balancers' machines travel beside the snapshot, and a failed read leaves the snapshot as it is", () => {

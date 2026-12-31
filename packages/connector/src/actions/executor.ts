@@ -2229,6 +2229,14 @@ export class ActionExecutor {
     if (request.op === "list") return await port.list(signal);
     if (request.op === "usage") return await accounts.gemini!.usage(signal, request.limits, request.resetAccountIds);
     if (await this.gatewaysMoving?.()) return { status: "unavailable", reason: "moving" };
+    if (request.op === "muse-usage") {
+      const reading = await accounts.gemini?.museUsage?.(signal);
+      if (reading === undefined || reading === "not-installed") return { status: "muse-usage", muse: { status: "not-installed" } };
+      const muse = typeof reading === "object" && reading.measuredAt !== null
+        ? { status: "available" as const, ...reading, measuredAt: reading.measuredAt }
+        : { status: "unavailable" as const, reason: typeof reading === "object" || reading === "reading" ? "failed" as const : reading };
+      return { status: "muse-usage", muse };
+    }
     // The contract lets each of these name only the balancer that has it.
     if (request.op === "rename" || request.op === "remove") return await accounts[request.balancer]!.write(request, signal);
     if (request.op === "sign-in-status") return await accounts.codex!.signIn(request, signal);

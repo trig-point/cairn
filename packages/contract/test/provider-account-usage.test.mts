@@ -147,6 +147,9 @@ void test("the largest possible usage snapshot with Gemini windows fits both sna
   const full = {
     version: 2 as const, evaluatedAt: observedAt, nextFreshnessInMs: 180_000,
     providers: { claude: maxClaude, codex: maxCodex },
+    muse: { status: "available" as const, measuredAt: observedAt,
+      fiveHour: { percentUsed: 100, resetAt: observedAt }, weekly: { percentUsed: 100, resetAt: observedAt },
+      stale: { fiveHour: false, weekly: false } },
     gemini: {
       status: "available" as const,
       accounts: { status: "read" as const, rows: Array.from({ length: MAX_GEMINI_USAGE_ROWS }, () => maxGeminiAccount), readAt: observedAt, stale: false },
@@ -156,8 +159,8 @@ void test("the largest possible usage snapshot with Gemini windows fits both sna
   };
   const encoded = encodeUsageSnapshot(full);
   assert.ok(encoded !== undefined, "largest possible snapshot must fit MAX_USAGE_SNAPSHOT_BYTES");
-  assert.ok(2 * MAX_PROVIDER_USAGE_BYTES + Buffer.byteLength(JSON.stringify(full.gemini)) < MAX_USAGE_SNAPSHOT_BYTES,
-    "snapshot cap must cover two full provider budgets plus the largest Gemini payload");
+  assert.ok(2 * MAX_PROVIDER_USAGE_BYTES + Buffer.byteLength(JSON.stringify({ gemini: full.gemini, muse: full.muse })) < MAX_USAGE_SNAPSHOT_BYTES,
+    "snapshot cap must cover two full provider budgets plus the largest Gemini and Muse payloads");
   assert.deepEqual(decodeUsageSnapshot(encoded), full);
   const longest = { machine: "x".repeat(64) };
   const frame = JSON.stringify({
