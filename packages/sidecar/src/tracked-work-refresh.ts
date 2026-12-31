@@ -2,6 +2,7 @@ import type { designDecisionCompliance } from "./design-decision-compliance.ts";
 import type { designDecisionNotices } from "./design-decision-notices.ts";
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import type { CairnConfig } from "@cairn/contract/config";
+import { hostInstallMode } from "@cairn/contract/install-config";
 import { describeLockRefusal, tryTakeRunLock } from "@cairn/host-service";
 import { isDeepStrictEqual } from "node:util";
 import { BUILD_TOKENS_SUBJECT, isFinalMergeSnapshot, REVIEWS_SUBJECT, REVIEW_TOKENS_SUBJECT, type CompletionObservation, type EvidenceRole, type RepositoryLink, type ExternalRef, type KeelSource, type Observation, type RefreshRequest, type RefreshResult, type RefreshScope, type ScopeFor, type StoredSnapshot, type TrackedItem } from "@cairn/contract/tracked-work";
@@ -23,7 +24,7 @@ import { FollowUpLedger, MEMBERSHIP_RETRYABLE, retryable } from "./tracked-work-
 import { RATE_LIMITED_SENT, type AccessDecision, type GitHubMergeReader, type MergeReads } from "./tracked-work-github.ts";
 import { linearVaultRowsSchema, type LinearTeamKeysResponse, type LinearVaultRows, type MayStartAnswer } from "@cairn/contract";
 import { readCredentialVault, type CredentialVault } from "./credential-vault.ts";
-import { keyFileSource, reconcileLinearConnections, SETTINGS_REFRESH_INTERVAL_SECONDS } from "./tracked-work-linear-connections.ts";
+import { keyFileSource, LOCAL_SETTINGS_REFRESH_INTERVAL_SECONDS, reconcileLinearConnections, SETTINGS_REFRESH_INTERVAL_SECONDS } from "./tracked-work-linear-connections.ts";
 import { leavesContentUnquestioned, SIGNAL_REQUEST_PACE_MS, type LinearQuota } from "./tracked-work-linear-quota.ts";
 import { drainMirrors, stageItemMirror } from "./tracked-work-mirror.ts";
 import { BOARD_PASS_INTERVAL_MS, BUILD_TOKENS_INTERVAL_MS, dueOnTick, OPEN_LINKS_INTERVAL_MS, PR_STATUS_INTERVAL_MS, PR_STATUS_MAX_AGE_MS, PR_STATUS_MAX_BACKOFF_MS, PR_STATUS_MAX_FAILURES, READY_LINKS_INTERVAL_MS, REQUIRED_CHECKS_INTERVAL_MS, REVIEWS_INTERVAL_MS, SWEEP_TICKS_PER_INTERVAL, LIGHT_BATCH } from "./tracked-work-limits.ts";
@@ -1946,7 +1947,12 @@ export async function startTrackedWork(options: Readonly<{
   }
   const connections = configured ?? {};
   const tuning = options.fetchRequest === undefined ? {} : { fetchRequest: options.fetchRequest };
-  const build = (rows: LinearVaultRows | undefined) => reconcileLinearConnections({ config: connections, settings: vault === undefined || rows === undefined ? undefined : { vault, rows }, quota, tuning });
+  const localHost = hostInstallMode(options.config) === "local";
+  const settingsRefreshIntervalSeconds = localHost ? LOCAL_SETTINGS_REFRESH_INTERVAL_SECONDS : SETTINGS_REFRESH_INTERVAL_SECONDS;
+  const build = (rows: LinearVaultRows | undefined) => reconcileLinearConnections({
+    config: connections, settings: vault === undefined || rows === undefined ? undefined : { vault, rows },
+    settingsRefreshIntervalSeconds, quota, tuning,
+  });
   let snapshot = build(undefined).snapshot;
   const path = trackedWorkStorePath(options.statePath);
   const attempt = await tryTakeRunLock(trackedWorkHoldPath(path));
@@ -1964,10 +1970,12 @@ export async function startTrackedWork(options: Readonly<{
   const schedule = options.schedule ?? scheduleUnref;
   const intervalMs = () => {
     const intervals = snapshot.registry.connections().map(([, driver]) => driver.refreshIntervalMs);
-    return intervals.length === 0 ? SETTINGS_REFRESH_INTERVAL_SECONDS * 1000 : Math.min(...intervals);
+    return intervals.length === 0 ? settingsRefreshIntervalSeconds * 1000 : Math.min(...intervals);
   };
-  // Its sends per read follow the current shortest interval, or the hourly Settings interval with no connection.
-  options.github?.followRefreshInterval(intervalMs);
+  const githubBudgetFloorMs = localHost
+    ? Math.min(SETTINGS_REFRESH_INTERVAL_SECONDS, ...Object.values(connections).map(({ refreshIntervalSeconds }) => refreshIntervalSeconds)) * 1000
+    : 0;
+  options.github?.followRefreshInterval(intervalMs, githubBudgetFloorMs);
   const merges = store === undefined ? undefined : options.github;
   let open = true;
   let settled = vault === undefined;

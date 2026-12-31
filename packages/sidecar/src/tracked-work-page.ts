@@ -385,11 +385,12 @@ function pageFrame(input: PageInput): Readonly<{ frame: Omit<TrackedWorkPage, "s
   const numbers = input.directorWait === undefined ? stored : { ...stored, directorWait: input.directorWait };
   const waiting = SECTIONS_NOT_SET_UP.filter((section) => !fleetSections.includes(section) && (section !== "merge" || !mergeSetUp) && (section !== "keel" || !keelSetUp)
     && (section !== "asks" || input.asks === undefined) && (section !== "reviewRounds" || !reviewsRead(input.reviews)));
+  const sources = deriveSourceStatuses(sourceEvidence(inScope, input.policyFor, input.lostAttempts), { now: evaluatedAt, staleAfterMs: { project: null, membership: null, links: null, merge: null, keel: null } }, [...statusReads.values()]);
   return {
     frame: {
       request,
       readAt: new Date(evaluatedAt).toISOString(),
-      sources: deriveSourceStatuses(sourceEvidence(inScope, input.policyFor, input.lostAttempts), { now: evaluatedAt, staleAfterMs: { project: null, membership: null, links: null, merge: null, keel: null } }, [...statusReads.values()]),
+      sources: input.mergeReader === false ? { ...sources, github: { ...sources.github, lastReadAt: null } } : sources,
       tiers,
       rail: inScope.map((entry) => ({ ...railEntry(entry, input.fleet), ...readyWaitsCount(input.readyWaits?.get(entry.item.itemId)) })),
       selection: { kind: request.project === null ? "none" : "missing" },
@@ -1518,8 +1519,11 @@ function sourceEvidence(derived: readonly Derived[], policyFor: PageInput["polic
     items: derived.map(({ item, evidence }) => {
       const { staleAfterMs } = policyFor(item.projectRef.connectionId);
       const keel = keelObservation(item, evidence);
+      const membership = exact(item.projectRef, evidence.membership);
+      const failure = "latest" in membership ? membership.latest.failure : null;
       return {
-        project: exact(item.projectRef, evidence.project), membership: exact(item.projectRef, evidence.membership),
+        project: exact(item.projectRef, evidence.project), membership,
+        linearCredentialsMissing: failure === "credential-unreadable" || failure === "connection-unknown" || failure === "http-401",
         staleAfterMs: { project: staleAfterMs, membership: staleAfterMs, links: staleAfterMs === null ? null : LINK_SWEEP_MS + staleAfterMs, keel: staleAfterMs },
         ...keel === undefined ? {} : { keel: "latest" in keel ? counted(item.projectRef, keel) : keel },
       };

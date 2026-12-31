@@ -14,6 +14,7 @@ type ConfigConnections = NonNullable<CairnConfig["sidecar"]["linear"]>["connecti
 /** The GitHub connection a Settings connection's PR links name; config connections name their own. */
 const SETTINGS_PULL_REQUEST_CONNECTION_ID = "github";
 export const SETTINGS_REFRESH_INTERVAL_SECONDS = 3600;
+export const LOCAL_SETTINGS_REFRESH_INTERVAL_SECONDS = 300;
 /** Settings connections have no review states; one that needs them stays in config. */
 const SETTINGS_REVIEW_STATES: Readonly<Record<string, string[]>> = {};
 
@@ -53,8 +54,8 @@ export function vaultKeySource(vault: CredentialVault, name: string): LinearKeyS
   };
 }
 
-function settingsConnection(workspace: string): LinearDriverConnection {
-  return { reviewStates: SETTINGS_REVIEW_STATES, refreshIntervalSeconds: SETTINGS_REFRESH_INTERVAL_SECONDS, pullRequestConnectionId: SETTINGS_PULL_REQUEST_CONNECTION_ID, workspace };
+function settingsConnection(workspace: string, refreshIntervalSeconds: number): LinearDriverConnection {
+  return { reviewStates: SETTINGS_REVIEW_STATES, refreshIntervalSeconds, pullRequestConnectionId: SETTINGS_PULL_REQUEST_CONNECTION_ID, workspace };
 }
 
 /** A read is stale once its accepted age passes its schedule: the poll interval and one sweep tick for the project and membership, plus the link sweep for links. */
@@ -71,6 +72,7 @@ export function connectionPolicy(connection: Pick<LinearDriverConnection, "refre
 export function reconcileLinearConnections(input: Readonly<{
   config: ConfigConnections;
   settings: Readonly<{ vault: CredentialVault; rows: LinearVaultRows }> | undefined;
+  settingsRefreshIntervalSeconds?: number;
   quota: LinearQuota;
   tuning?: DriverTuning;
 }>): Readonly<{ snapshot: LinearSnapshot; diagnostics: readonly string[] }> {
@@ -88,7 +90,7 @@ export function reconcileLinearConnections(input: Readonly<{
       if (Object.hasOwn(input.config, row.name) || configWorkspaces.has(row.workspace)) {
         diagnostics.push(`Linear connection ${row.name} from Settings is also in the host config, which is used instead.`);
       } else {
-        entries.push([row.name, settingsConnection(row.workspace), vaultKeySource(settings.vault, row.name)]);
+        entries.push([row.name, settingsConnection(row.workspace, input.settingsRefreshIntervalSeconds ?? SETTINGS_REFRESH_INTERVAL_SECONDS), vaultKeySource(settings.vault, row.name)]);
         organizations.set(row.name, row.organizationId);
       }
     }
