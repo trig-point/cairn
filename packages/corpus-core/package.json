@@ -29,7 +29,7 @@
       "import": "./dist/redact.js"
     },
     "./read": {
-      "types": "./dist/read.d.ts",
+      "types": "./dist/read-public.d.ts",
       "import": "./dist/read.js"
     },
     "./read-path": {
@@ -37,7 +37,7 @@
       "import": "./dist/read-path.js"
     },
     "./section-scope": {
-      "types": "./dist/section-scope.d.ts",
+      "types": "./dist/section-port.d.ts",
       "import": "./dist/section-scope.js"
     },
     "./snapshot/current-pointer": {

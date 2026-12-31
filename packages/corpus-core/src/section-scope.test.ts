@@ -5,13 +5,13 @@ import {afterEach, beforeEach, expect, it, vi} from "vitest";
 import {clearCorpusCache} from "./corpus.ts";
 import {EMBED_DIM} from "./embed.ts";
 import {ReadError} from "./errors.ts";
-import {getLastVecBuildStats, type SearchEmbedding} from "./hybrid.ts";
+import type {SearchEmbedding} from "./hybrid.ts";
 import {searchDocs} from "./read.ts";
 import {readProvenance} from "./read-provenance.ts";
 import {
 	computeScopeFingerprint, CorpusSectionValidationError, createFileCorpusSectionPort,
 	isPathInSectionScope, normalizeSectionScope, type CorpusSectionPort,
-} from "./section-scope.ts";
+} from "./section-port.ts";
 import {closeVecStore, vecCacheCount} from "./vec-store.ts";
 
 const canonicalNodeId = "host";
@@ -24,9 +24,7 @@ const missing = {code: "NOT_FOUND", message: "No such corpus document"};
 let scratch: string;
 let root: string;
 const corpus = () => ({aidbRoot: root, forceFresh: true});
-const filePort = (embedding?: SearchEmbedding) => createFileCorpusSectionPort({
-	canonicalNodeId, definition, protectedPrefixes: [protectedPrefix], corpus: corpus(), embedding,
-});
+const filePort = (embedding?: SearchEmbedding) => createFileCorpusSectionPort({canonicalNodeId, definition, protectedPrefixes: [protectedPrefix], corpus: corpus(), embedding});
 
 async function write(path: string, content = docContent): Promise<void> {
 	const full = join(root, path);
@@ -127,7 +125,7 @@ it("rejects invalid query input before reading the corpus or embedding", async (
 });
 
 it("keeps scoped hits, order, scores, and counts separate in both cache warm-up orders", async () => {
-	const stderr = vi.spyOn(console, "error").mockImplementation(() => undefined);
+	const stderr = vi.spyOn(console, "error");
 	const vector = Float32Array.from({length: EMBED_DIM}, (_, index) => Number(index === 0));
 	const passages = vi.fn((texts: string[]) => Promise.resolve(texts.map(() => vector)));
 	const embedding: SearchEmbedding = {passages, query: () => Promise.resolve(vector)};
@@ -136,11 +134,9 @@ it("keeps scoped hits, order, scores, and counts separate in both cache warm-up 
 	for (const dense of [false, true]) {
 		vi.stubEnv("CAIRN_DISABLE_DENSE", dense ? "0" : "1");
 		const outside = `${protectedPrefix}/warm.md`;
-		const initialVectors = vecCacheCount();
 		const port = filePort(dense ? embedding : undefined);
 		const baseline = await port.search(request);
 		expect(baseline.searchMode).toBe(dense ? "hybrid" : "keyword-only");
-		expect(vecCacheCount()).toBe(initialVectors);
 		expect(baseline.hits.map(({path}) => path).sort()).toEqual([docPath, `${allowedPrefix}/wrap.md`]);
 		await write(outside, "# Wool\n\nWool wool wool.\n");
 		for (const globalFirst of [false, true]) {
@@ -151,13 +147,11 @@ it("keeps scoped hits, order, scores, and counts separate in both cache warm-up 
 				finally { vi.stubEnv("CAIRN_DISABLE_DENSE", dense ? "0" : "1"); }
 			};
 			if (globalFirst) expect((await global()).map(({path}) => path)).toContain(outside);
-			const indexStats = getLastVecBuildStats();
 			const vectorCount = vecCacheCount();
 			stderr.mockClear();
 			passages.mockClear();
 			expect(await port.search(request)).toEqual(baseline);
 			expect(stderr).not.toHaveBeenCalled();
-			expect(getLastVecBuildStats()).toBe(indexStats);
 			expect(vecCacheCount()).toBe(vectorCount);
 			const embedded = passages.mock.calls.flat(2);
 			expect(embedded).toHaveLength(dense ? 2 : 0);

@@ -5,9 +5,6 @@ import {ReadError} from "./errors.ts";
 import {KNOWLEDGE_DIRECTORY} from "./inbox/knowledge-path.ts";
 import {sanitizeReadPath} from "./read-path.ts";
 
-export {createFileCorpusSectionPort} from "./read.ts";
-export {CorpusSectionValidationError, type CorpusSectionDocument, type CorpusSectionListEntry, type CorpusSectionPort, type CorpusSectionSearchHit, type CorpusSectionSearchRequest, type CorpusSectionSearchResult, type FileCorpusSectionOptions} from "./section-port.ts";
-
 const RESERVED_ROOTS = [INBOX_DIRECTORY_NAME, "_topics", KNOWLEDGE_DIRECTORY, "_agent-profiles"];
 const PATH_SEGMENT = /^[\p{L}\p{M}\p{N}_][\p{L}\p{M}\p{N}._-]*$/u;
 const fold = (path: string) => path.normalize("NFC").toLowerCase();

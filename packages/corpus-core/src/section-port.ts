@@ -1,11 +1,11 @@
 import {constants, type BigIntStats} from "node:fs";
 import {lstat, open, readdir, realpath} from "node:fs/promises";
-import {basename, join, relative, sep} from "node:path";
+import {join, relative, sep} from "node:path";
 import {detectDocSuffix, extractH1} from "@cairn/core";
 import type {Corpus, CorpusOptions} from "./corpus.ts";
 import {ReadError} from "./errors.ts";
 import type {SearchEmbedding} from "./hybrid.ts";
-import type {GetDocResult, SearchHit} from "./read.ts";
+import {searchSectionCorpus, type GetDocResult, type SearchHit} from "./read.ts";
 import {redactPinnedSecrets} from "./redact.ts";
 import {
 	isPathInSectionScope, normalizeSectionScope, safeMarkdownPath, sectionAllowsFile, sectionMayContainDocs,
@@ -14,10 +14,7 @@ import {
 
 const MAX_QUERY_LENGTH = 512;
 
-export interface CorpusSectionSearchRequest {
-	readonly query: string;
-	readonly limit?: number;
-}
+export type CorpusSectionSearchRequest = Readonly<{query: string; limit?: number}>;
 export type CorpusSectionSearchHit = SearchHit & {score: number};
 export type CorpusSectionSearchResult = {hits: CorpusSectionSearchHit[]; searchMode: "hybrid" | "keyword-only"};
 export type CorpusSectionDocument = Pick<GetDocResult, "path" | "content" | "h1" | "suffix" | "mtimeMs" | "redactions">;
@@ -43,11 +40,9 @@ export class CorpusSectionValidationError extends Error {
 }
 
 const notFound = () => new ReadError("NOT_FOUND", "No such corpus document");
-function incomplete(cause?: unknown): ReadError {
-	return Object.defineProperty(new ReadError("CORPUS_INCOMPLETE", "Corpus section coverage is incomplete"), "cause", {value: cause});
-}
-const sameIdentity = (before: Pick<BigIntStats, "dev" | "ino">, after: BigIntStats) =>
-	before.dev === after.dev && before.ino === after.ino;
+const incomplete = (cause?: unknown) => Object.defineProperty(
+	new ReadError("CORPUS_INCOMPLETE", "Corpus section coverage is incomplete"), "cause", {value: cause});
+const sameIdentity = (before: Pick<BigIntStats, "dev" | "ino">, after: BigIntStats) => before.dev === after.dev && before.ino === after.ino;
 const unchanged = (before: BigIntStats, after: BigIntStats) => sameIdentity(before, after)
 	&& before.ctimeNs === after.ctimeNs && before.mtimeNs === after.mtimeNs;
 
@@ -69,9 +64,7 @@ async function readScopedFile(root: string, path: string, allowed: (path: string
 	}
 }
 
-type RankSection = (corpus: Corpus, request: CorpusSectionSearchRequest, embed?: SearchEmbedding) => Promise<CorpusSectionSearchResult>;
-
-export function bindFileCorpusSectionPort(options: FileCorpusSectionOptions, rank: RankSection): CorpusSectionPort {
+export function createFileCorpusSectionPort(options: FileCorpusSectionOptions): CorpusSectionPort {
 	const scope = normalizeSectionScope(options.definition, options.protectedPrefixes, options.canonicalNodeId);
 	const {aidbRoot, rootIdentity} = options.corpus;
 	const embedding = options.embedding;
@@ -94,7 +87,7 @@ export function bindFileCorpusSectionPort(options: FileCorpusSectionOptions, ran
 					const {body, mtimeMs} = await readScopedFile(root, path, (resolved) => sectionAllowsFile(scope, resolved));
 					if (!allowed(path)) continue;
 					const h1 = extractH1(redactPinnedSecrets(body).text);
-					docs.push({path, basename: basename(path), h1, suffix: detectDocSuffix(path), jiraKeys: [], mtimeMs: Number(mtimeMs)});
+					docs.push({path, basename: entry.name, h1, suffix: detectDocSuffix(path), jiraKeys: [], mtimeMs: Number(mtimeMs)});
 					bodies.set(`${root}/${path}`, body);
 				}
 				if (!unchanged(before, await lstat(dir, {bigint: true})) || await realpath(dir) !== dir) throw incomplete();
@@ -107,7 +100,6 @@ export function bindFileCorpusSectionPort(options: FileCorpusSectionOptions, ran
 			throw incomplete(error);
 		}
 	}
-
 	return {
 		async search(request) {
 			if (!request || typeof request !== "object" || "regex" in request || typeof request.query !== "string" || !request.query.trim()
@@ -115,7 +107,7 @@ export function bindFileCorpusSectionPort(options: FileCorpusSectionOptions, ran
 				|| (request.limit !== undefined && (!Number.isSafeInteger(request.limit) || request.limit < 1))) {
 				throw new CorpusSectionValidationError();
 			}
-			return rank(await load(), request, embedding);
+			return searchSectionCorpus(await load(), request.query, request.limit, embedding);
 		},
 		async get(path) {
 			const clean = safeMarkdownPath(path);
@@ -125,11 +117,12 @@ export function bindFileCorpusSectionPort(options: FileCorpusSectionOptions, ran
 			const body = doc && corpus.bodies.get(`${corpus.root}/${doc.path}`);
 			if (!doc || body === undefined) throw notFound();
 			const {text: content, count: redactions} = redactPinnedSecrets(body);
-			const {h1, suffix, mtimeMs} = doc;
-			return {path: doc.path, h1, suffix, mtimeMs, content, redactions};
+			return {path: doc.path, h1: doc.h1, suffix: doc.suffix, mtimeMs: doc.mtimeMs, content, redactions};
 		},
 		async list() {
 			return (await load()).docs.map(({path, h1, suffix, mtimeMs}) => ({path, h1, suffix, mtimeMs}));
 		},
 	};
 }
+
+export {computeScopeFingerprint, isPathInSectionScope, normalizeSectionScope, type CorpusSectionScope, type CorpusSectionDefinition} from "./section-scope.ts";

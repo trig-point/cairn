@@ -22,4 +22,4 @@ export type {SuggestBridgesResult} from "./read.ts";
 export {computeScopeFingerprint, CorpusSectionValidationError, createFileCorpusSectionPort, isPathInSectionScope,
 	normalizeSectionScope, type CorpusSectionDefinition, type CorpusSectionDocument, type CorpusSectionListEntry,
 	type CorpusSectionPort, type CorpusSectionScope, type CorpusSectionSearchHit, type CorpusSectionSearchRequest,
-	type CorpusSectionSearchResult, type FileCorpusSectionOptions} from "./section-scope.ts";
+	type CorpusSectionSearchResult, type FileCorpusSectionOptions} from "./section-port.ts";

@@ -67,7 +67,6 @@ import {
 	type BridgeHit,
 } from "./bridges.ts";
 import {EMBED_DIM, EMBED_MODEL_ID, denseEnabled, denseUnavailableReason, type DenseUnavailableReason} from "./embed.ts";
-import {bindFileCorpusSectionPort, type CorpusSectionPort, type FileCorpusSectionOptions} from "./section-port.ts";
 import {vecCacheCount} from "./vec-store.ts";
 
 const MAX_SNIPPET_CHARS = 240;
@@ -384,13 +383,11 @@ function searchLimit(limit: number | undefined): number {
 	return Math.max(1, Math.min(limit ?? DEFAULT_SEARCH_LIMIT, MAX_SEARCH_LIMIT));
 }
 
-export function createFileCorpusSectionPort(options: FileCorpusSectionOptions): CorpusSectionPort {
-	return bindFileCorpusSectionPort(options, async (corpus, {query, limit}, embedding) => {
-		const hits = embedding === undefined
-			? {hits: searchBm25(corpus, {query}, searchLimit(limit), "section"), searchMode: "keyword-only" as const}
-			: await searchHybrid(corpus, {query}, searchLimit(limit), "section", embedding);
-		return {hits: hits.hits, searchMode: hits.searchMode};
-	});
+export async function searchSectionCorpus(corpus: Corpus, query: string, limit?: number, embedding?: SearchEmbedding) {
+	const hits = embedding === undefined
+		? {hits: searchBm25(corpus, {query}, searchLimit(limit), "section"), searchMode: "keyword-only" as const}
+		: await searchHybrid(corpus, {query}, searchLimit(limit), "section", embedding);
+	return {hits: hits.hits, searchMode: hits.searchMode};
 }
 
 export async function searchDocs(req: SearchRequest): Promise<SearchDocsResult> {
