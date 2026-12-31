@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { createServer, request } from "node:http";
+import { createServer, request, type IncomingHttpHeaders } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -14,7 +14,7 @@ import { CONNECTOR_TEST_HANG_CEILING_MILLISECONDS } from "./support/await-with-d
 
 const bounded = { timeout: CONNECTOR_TEST_HANG_CEILING_MILLISECONDS };
 
-type Seen = Readonly<{ method: string; url: string; authorization: string | undefined; keys: unknown[]; body: string }>;
+type Seen = Readonly<{ method: string; url: string; authorization: string | undefined; keys: unknown[]; body: string; headers: IncomingHttpHeaders }>;
 
 const TRUNCATED = "truncated";
 
@@ -25,7 +25,7 @@ async function fixture(context: TestContext, models?: string) {
     incoming.on("data", chunk => { body += String(chunk); });
     incoming.on("end", () => {
       seen.push({ method: incoming.method!, url: incoming.url!, authorization: incoming.headers.authorization,
-        keys: [incoming.headers["x-api-key"], incoming.headers["x-goog-api-key"]], body });
+        keys: [incoming.headers["x-api-key"], incoming.headers["x-goog-api-key"]], body, headers: incoming.headers });
       // A list that stops short of its own length, then loses the connection.
       if (models === TRUNCATED) return void response.writeHead(200, { "content-length": "100" }).write('{"data":[', () => response.destroy());
       response.writeHead(200, { "content-type": "text/event-stream" });
@@ -53,6 +53,33 @@ async function fixture(context: TestContext, models?: string) {
 }
 
 const POSTS = ["/paid/work/v1/responses", "/paid/work/v1/responses/compact"];
+
+void test("the paid Codex port forwards only allowed request headers", bounded, async context => {
+  const { seen, send } = await fixture(context);
+  const allowed = { "content-type": "application/json", accept: "text/event-stream", "openai-beta": "responses=experimental",
+    "chatgpt-account-id": "account", originator: "codex_cli_rs", session_id: "session", "user-agent": "codex",
+    "x-openai-client-user-agent": "client", "x-codex-turn-metadata": "metadata", version: "1",
+    "session-id": "session", "thread-id": "thread", "x-client-request-id": "request", "x-codex-turn-state": "state",
+    "x-codex-window-id": "window", "x-codex-parent-thread-id": "parent", "x-codex-installation-id": "installation",
+    "x-codex-routing-hint": "hint", "x-codex-exclude": "exclude", "x-codex-beta-features": "beta",
+    "x-openai-subagent": "review", "x-openai-memgen-request": "true" };
+  const body = '{ "model": "paid-work/gpt-5.5" }';
+  assert.equal((await send("POST", POSTS[0]!, body, { ...allowed, authorization: "Bearer spoofed", "x-api-key": "secret",
+    cookie: "secret", "x-injected": "value", "x-forwarded-for": "injected", connection: "keep-alive" })).status, 200);
+  const headers = seen[0]!.headers;
+  for (const [name, value] of Object.entries(allowed)) assert.equal(headers[name], value, name);
+  for (const name of ["x-api-key", "cookie", "x-injected", "x-forwarded-for"]) assert.equal(headers[name], undefined, name);
+  assert.equal(headers.authorization, "Bearer machine-key");
+  assert.equal(headers.connection, "close");
+  assert.equal(headers["content-length"], String(Buffer.byteLength(JSON.stringify(JSON.parse(body)))));
+});
+
+void test("the paid Codex port drops allowed headers named by connection", bounded, async context => {
+  const { seen, send } = await fixture(context);
+  assert.equal((await send("POST", POSTS[0]!, '{"model":"paid-work/gpt-5.5"}',
+    { connection: "keep-alive, OrIgInAtOr", originator: "codex_cli_rs" })).status, 200);
+  assert.equal(seen[0]!.headers.originator, undefined);
+});
 
 void test("the paid Codex port passes this key's models with the machine's key in place of the lane's", bounded, async context => {
   const { seen, send } = await fixture(context);
