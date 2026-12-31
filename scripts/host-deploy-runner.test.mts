@@ -910,14 +910,14 @@ void test("ROLLBACK-UNSAFE leaves the journal open and the hold pointer in place
     assert.equal(receiptOf(paths).outcome, "ROLLBACK-UNSAFE");
     assert.equal(fake.children.find((args) => args[2] === "restore")?.includes("--from-update-hold"), scenario === "empty stop" ? undefined : true);
     const journal = runner.runJournalPath(paths, digest);
-    assert.equal(JSON.parse(readFileSync(journal, "utf8")).end, null);
+    assert.equal((JSON.parse(readFileSync(journal, "utf8")) as RunJournal).end, null);
     assert.ok(existsSync(paths.go) && existsSync(runner.holdPath(paths, fake.io)));
     await assert.rejects(runner.endUpdate(paths, digest, undefined, "", fake.io), /explicit/u);
     if (scenario === "failed restart") writeFileSync(decisionFile(paths, digest), "{");
     const closed = scenario === "failed restart"
       ? await runner.endUpdate(paths, digest, "stayed", "manual release", fake.io)
       : await runner.closeRunJournal(paths, digest, "stayed", "manual release", pastJournalDeadLimit(), fake.io);
-    assert.equal(JSON.parse(readFileSync(decisionFile(paths, digest), "utf8")).word, "open");
+    assert.deepEqual((JSON.parse(readFileSync(decisionFile(paths, digest), "utf8")) as { word: string }).word, "open");
     for (const warning of [closed, ...[journal, runner.runResultPath(paths, digest), join(paths.receipts.run, `${digest}.json`)].map((file) => readFileSync(file, "utf8"))])
       assert.match(warning, /cairn install --role host --overwrite/u);
   }

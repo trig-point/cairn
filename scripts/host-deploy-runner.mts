@@ -1758,7 +1758,7 @@ async function restoreForRollback(run: WayBack, checked: Pick<Checked, "configPa
   const finished = finishedRestoreLines(backup);
   if (finished !== undefined) return finished;
   const held = digest !== undefined && isHeldRun(paths, digest, { releasePaths: io.releasePaths });
-  const fromHold = held && requireStoppedHold(paths, digest!, stopped);
+  const fromHold = held && requireStoppedHold(paths, digest, stopped);
   try {
     return await hostState(io, paths, bin, releaseDir, ["restore", backup, ...(fromHold ? ["--from-update-hold"] : [])], budget(HOST_STATE_MS), recoverable ? digest : undefined);
   } catch (error) {
