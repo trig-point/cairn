@@ -18,30 +18,29 @@ export function createMuseLimits(path: string, open: Open, onDiagnostic: (messag
       return "failed";
     }
   }
+  function cached(old: State, run: State["run"], account: string) {
+    if (old.status !== "settled" && !runEnded(old.run, run)) {
+      if (old.status === "refused") return "refused" as const;
+      onDiagnostic("Muse limits stopped after an unfinished request. Restart CLIProxyAPI or remove muse-limits.json.");
+      return "stopped" as const;
+    }
+    if (now() < old.until) return old.account === account && old.reading && old.measuredAt
+      ? { ...old.reading, measuredAt: old.measuredAt } : "not-asked" as const;
+  }
   async function read(opened: Extract<Reader, object>) {
     const { target, account, probeMs } = opened;
     const run = { containerId: target.id, startedAt: target.startedAt };
     const old = load();
     if (old === "failed") return "failed" as const;
     if (old !== "absent") {
-      if (!runEnded(old.run, run)) {
-        if (old.status === "refused") return "refused" as const;
-        if (old.status === "pending") {
-          onDiagnostic("Muse limits stopped after an unfinished request. Restart CLIProxyAPI or remove muse-limits.json.");
-          return "stopped" as const;
-        }
-      }
-      if (now() < old.until) return old.account === account && old.reading && old.measuredAt
-        ? { ...old.reading, measuredAt: old.measuredAt } : "not-asked" as const;
+      const held = cached(old, run, account);
+      if (held !== undefined) return held;
     }
     const deadline = now() + probeMs;
     const claim: State = { version: 1, until: deadline + GOOGLE_LIMITS_ASK_AGAIN_MS, run, status: "pending", account, reading: null, measuredAt: null };
     if (!save(claim)) return "failed" as const;
-    const answer = await opened.probe(deadline).catch((error: unknown) => {
-      if (!(error instanceof Error)) throw error;
-      return "lost" as const;
-    });
-    if (answer === "lost") return "stopped" as const;
+    const answer = await opened.probe(deadline).catch((error: unknown) => ({ error }));
+    if (answer === "lost" || (typeof answer === "object" && "error" in answer)) return "stopped" as const;
     if (JSON.stringify(load()) !== JSON.stringify(claim)) return "stopped" as const;
     const reading = typeof answer === "object" ? answer : null;
     const measuredAt = reading === null ? null : new Date(now()).toISOString();
