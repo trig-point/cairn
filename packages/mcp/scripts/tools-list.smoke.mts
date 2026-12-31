@@ -173,7 +173,8 @@ try {
 			const fieldType = field === "operator_confirmed" ? "boolean"
 				: name === "knowledge_read" || name === "knowledge_record" && field === "context" ? "object"
 				: (name === "review_risk_wrong" || name === "pull_request_agent") && field === "number" || name === "review_repair" && field === "pr" ? "integer"
-				: name === "review_repair" && field === "authors" || name === "review_findings_record" && field === "findings" ? "array" : "string";
+				: name === "review_repair" && field === "authors" || name === "review_findings_record" && field === "findings"
+					|| name === "agent_inbox_ack" && field === "ids" ? "array" : "string";
 			if (name === "knowledge_record" && field === "subject") {
 				const subject = schema.properties?.subject;
 				assert.ok(subject && "oneOf" in subject && Array.isArray(subject.oneOf), "knowledge_record.subject distinguishes topics and terms");
