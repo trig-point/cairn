@@ -2,10 +2,13 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
 import { MAY_START_LIMIT_MS, mergeCheckAnswerSchema, READINESS_CHECK_NAMES, type MergeCheckAnswer } from "@cairn/contract";
 import { LINEAR_GRAPHQL_ENDPOINT } from "@cairn/contract/config";
+import { VERIFICATION_PACKETS_SUFFIX } from "@cairn/contract/host-state-list";
 import { mergeStopReasonsOf, type MergeReason } from "@cairn/contract/lifted-stops";
+import type { MergeReview } from "@cairn/contract/review-history-tools";
 import { REVIEWS_SUBJECT, type ExternalRef, type RefreshScope, type ScopeFor } from "@cairn/contract/tracked-work";
 import type { HostReviewRead } from "../src/host-review-reads.ts";
 import { WaitingPullRequests } from "../src/lifted-stops-route.ts";
@@ -18,6 +21,7 @@ import { KeptReads } from "../src/operator-lookup.ts";
 import { membersToRead } from "../src/tracked-work-pr-status.ts";
 import { allowsRepository, createTrackedWorkDispositions, type TrackedWorkAccess } from "../src/tracked-work-read.ts";
 import { createReadPullNow, type FreshPullReading, type PullDesignDecisionReader } from "../src/tracked-work-read-pull.ts";
+import { VerificationPacketsStore } from "../src/verification-packets-store.ts";
 import { openFastStore } from "./support/tracked-work-fast-store.mts";
 
 const REPO = "trig-point/cairn";
@@ -69,6 +73,9 @@ function fixture(context: TestContext, options: { reviewCommit?: string; changed
   holdBoard?: boolean; retargeted?: boolean; rulesDown?: boolean; reviewBusy?: boolean; linkCount?: number; lateTicket?: boolean; hangRules?: boolean; holdVerification?: boolean; holdAccess?: boolean; mergeable?: readonly string[];
   omitLinear?: boolean; nothingRequired?: boolean; inQueue?: boolean; headCommit?: string; targetBranch?: string; pullNumber?: number;
   baseTips?: readonly [string, string, string?];
+  verificationPackets?: Parameters<typeof createReadPullNow>[0]["verificationPackets"];
+  packetDiagnostics?: (error: unknown) => void;
+  conclusion?: "CANCELLED" | "TIMED_OUT" | "STALE" | "ACTION_REQUIRED";
   size?: SizeFixture;
   conflictAfterVerification?: boolean;
   closedOnFinalRead?: boolean; titleChangedOnFinalRead?: boolean; finalReadAt?: number;
@@ -116,6 +123,10 @@ function fixture(context: TestContext, options: { reviewCommit?: string; changed
     if (options.reviewDown) return { outcome: "unavailable", reason: "data-host-unavailable" };
     const round = { number: 1, result: "SHIP", commit: options.reviewCommit ?? currentHead, at: STORED_AT, worst: "none", touches: [] };
     return { outcome: "tool-result", result: { content: [{ type: "text", text: JSON.stringify([{ ...scoped, round,
+      ...(options.verificationPackets !== undefined && { risk: { state: "answered", level: "quick", reasons: [] },
+        proof: { reviewed: round.commit, mergeBase: "c".repeat(40), version: 5, runs: [{ machine: "m5", runId: "r-1" }],
+          files: [{ path: "src/a.ts", readers: ["codex", "sonnet"] }], excludedPaths: [], reviewServiceVersion: "0.1.0",
+          aidbReview: { status: "published", path: "_global/review.md", sha256: "e".repeat(64), publishedAt: STORED_AT } } }),
       headCount: { result: "passed", size: "full", missing: [], openHolds: [], unrecordedRuns: [], reviewers: [] }, repair: { result: "not-needed" },
       basis: { reviewed: currentHead }, findings: [], declinedHolds: [], newerRuns: [] }]) }] } };
   };
@@ -191,7 +202,8 @@ function fixture(context: TestContext, options: { reviewCommit?: string; changed
         const list = options.mergeable ?? ["MERGEABLE"];
         const state = options.conflictAfterVerification && heads > 1 ? "CONFLICTING" : list[Math.min(mergeableReads++, list.length - 1)]!;
         const contexts = { totalCount: 1, pageInfo: { hasNextPage: false },
-          nodes: [{ __typename: "StatusContext", context: REQUIRED.name, state: "SUCCESS" }] };
+          nodes: options.conclusion === undefined ? [{ __typename: "StatusContext", context: REQUIRED.name, state: "SUCCESS" }]
+            : [{ __typename: "CheckRun", name: REQUIRED.name, databaseId: 47, status: "COMPLETED", conclusion: options.conclusion }] };
         repository = { pullRequest: { headRefOid: currentHead, baseRefName: currentBranch, mergeable: state, isMergeQueueEnabled: options.inQueue ?? false, isInMergeQueue: options.inQueue ?? false,
           potentialMergeCommit: null }, object: { oid: currentHead, statusCheckRollup: { contexts } } };
       }
@@ -199,7 +211,7 @@ function fixture(context: TestContext, options: { reviewCommit?: string; changed
         resetAt: new Date(LIVE_TIME + 3_600_000).toISOString() } } });
     } });
   const reader = createReadPullNow({ github, reviews: review, store: () => options.merge === undefined ? store : undefined, now,
-    designDecision: options.designDecision,
+    designDecision: options.designDecision, verificationPackets: options.verificationPackets,
     ...(options.merge === undefined ? {} : { merge: options.merge }),
     ...(options.lifts === undefined ? {} : { lifts: options.lifts }),
     ...(options.onReading === undefined ? {} : { onReading: options.onReading }),
@@ -233,7 +245,7 @@ function fixture(context: TestContext, options: { reviewCommit?: string; changed
         if (options.lateTicket) await releaseTicket.promise;
         return { kind: "read", ticket: TICKET, earlierKeys: [], project: null };
       } } }),
-    shutdown: new AbortController().signal, diagnostics: assert.ifError,
+    shutdown: new AbortController().signal, diagnostics: options.packetDiagnostics ?? assert.ifError,
   });
   return { read: (requestedRepository = REPO) => reader(requestedRepository, pullNumber), reader, deadlines, github, enteredBoard, releaseBoard, store, verified, reviewedBaseTips,
     advance, rulesEntered, ticketEntered, releaseTicket, releaseVerification, put, issues, accessEntered, releaseAccess, mergeableWaitEntered, secondMergeableWaitEntered };
@@ -674,6 +686,8 @@ void test("merge-check verifies live rules, plan capability, design decisions an
   let decisionsHash = "initial";
   const waiting = new WaitingPullRequests();
   const modes: string[] = [];
+  const packets = new VerificationPacketsStore(join(folder, "state"), () => new Date(LIVE_TIME + 10_000).toISOString());
+  context.after(() => packets.close());
   const subject = { kind: "merge", repository: REPO, number: 1, targetBranch: "main", commit: HEAD } as const;
   const scope: { known: boolean; afterAccess?: () => void } = { known: true };
   const readMerge = async (overrides: Parameters<typeof fixture>[1] = {}, headSha = HEAD, lane?: AbortController | "access" | "loopback") => {
@@ -762,7 +776,10 @@ void test("merge-check verifies live rules, plan capability, design decisions an
   assert.equal((await readMerge({ plan: "free" }) as typeof paid).designDecision, "not-read");
   modes.length = 0;
   const ordinaryStop = { size: { files: [{ filename: "src/a.ts", additions: 601, deletions: 0 }] } };
-  assert.equal((await readMerge({ plan: "free", ...ordinaryStop }) as typeof paid).designDecision, "not-read");
+  const skipped = await readMerge({ plan: "free", ...ordinaryStop, verificationPackets: () => packets }) as typeof paid;
+  assert.equal(skipped.designDecision, "not-read");
+  assert.equal(skipped.verification?.kind, "recorded");
+  assert.equal(skipped.verification.packets.find(({ stepKind }) => stepKind === "design_decision_check")?.outcome, "inconclusive");
   assert.deepEqual(modes, []);
   assert.equal((await readMerge({ plan: "paid", ...ordinaryStop }) as typeof paid).designDecision, "not-read");
   assert.deepEqual(modes, ["live"]);
@@ -792,6 +809,84 @@ void test("merge-check verifies live rules, plan capability, design decisions an
   assert.equal((await readMerge({ nothingRequired: false, missingCheck: true }) as typeof paid).mayMerge.answer, "waits");
   assert.equal((await readMerge({ lifts: new LiftedStopStore(folder) })).kind, "not-read");
   cache.close(); assert.equal((await readMerge()).kind, "not-read");
+});
+
+void test("Pinned host packets survive restart and distinguish incomplete evidence from unavailable storage", async (context) => {
+  const folder = await mkdtemp(join(tmpdir(), "cairn-producers-"));
+  const path = join(folder, "state");
+  const subject = { repository: REPO, pullNumber: 1, headSha: HEAD, baseTip: "c".repeat(40), targetBranch: "main" };
+  let clock = new Date(LIVE_TIME + 5_000).toISOString();
+  let store = new VerificationPacketsStore(path, () => clock);
+  context.after(async () => { store.close(); await rm(folder, { recursive: true, force: true }); });
+  const pull = async (overrides: Parameters<typeof fixture>[1] = {}, available = true) => {
+    const world = fixture(context, { omitLinear: true, verificationPackets: () => available ? store : undefined,
+      designDecision: ({ mode }) => { assert.equal(mode, "cached"); return { reasons: [], decisionsHash: "cached-set", verificationHash: "d".repeat(64) }; },
+      ...overrides });
+    const answer = await world.reader(REPO, 1);
+    assert.equal(answer.kind, "reading");
+    return answer.verification;
+  };
+  const verdict = await pull();
+  assert.equal(verdict?.kind, "recorded");
+  assert.deepEqual(verdict.packets.map(({ stepKind, outcome }) => [stepKind, outcome]), [
+    ["review_round", "pass"], ["test_step", "pass"], ["risk_check", "pass"], ["repair_check", "pass"], ["design_decision_check", "pass"],
+  ]);
+  store.close();
+  clock = new Date(LIVE_TIME + 10_000).toISOString();
+  store = new VerificationPacketsStore(path, () => clock);
+  assert.deepEqual(await pull(), verdict);
+  const read = (step: typeof verdict.packets[number]["stepKind"]) => {
+    const summary = verdict.packets.find(({ stepKind }) => stepKind === step)!;
+    const packet = store.readForSubject(subject, [summary.packetDigest])[0];
+    assert.ok(packet?.accepted);
+    return packet.payload;
+  };
+  assert.deepEqual(read("review_round").hostFacts, { kind: "review_round", reviewed: HEAD, mergeBase: subject.baseTip,
+    countVersion: 5, result: "passed", runs: [{ machine: "m5", runId: "r-1" }], files: [{ path: "src/a.ts", readers: ["codex", "sonnet"] }] });
+  assert.deepEqual(read("review_round").evidenceDigests, [{ label: "aidb-review", digest: `sha256:${"e".repeat(64)}` }]);
+  assert.equal(store.readForSubject(subject, verdict.packets.map(({ packetDigest }) => packetDigest)).filter(packet => packet.accepted).length, 5);
+  for (const conclusion of ["CANCELLED", "TIMED_OUT", "STALE", "ACTION_REQUIRED"] as const) {
+    const outcome = await pull({ conclusion, reviewCommit: OTHER, designDecision: () => ({ reasons: [], decisionsHash: "cached-set",
+      designDecisionExcludedFiles: ["src/ignored.ts"] }) });
+    assert.equal(outcome?.kind, "recorded");
+    assert.deepEqual(outcome.packets.map(({ outcome: value }) => value), ["inconclusive", "inconclusive", "pass", "inconclusive", "inconclusive"]);
+    const checked = store.readForSubject(subject, [outcome.packets[1]!.packetDigest])[0];
+    assert.ok(checked?.accepted);
+    const facts = checked.payload.hostFacts;
+    assert.ok(facts?.kind === "test_step");
+    assert.deepEqual(facts.checks[0]?.runs, [{ id: 47, conclusion }]);
+  }
+  assert.deepEqual(await pull({}, false), { kind: "storage-unreadable" });
+  const writer = new DatabaseSync(path + VERIFICATION_PACKETS_SUFFIX);
+  try {
+    writer.exec("BEGIN IMMEDIATE");
+    assert.deepEqual(await pull({ packetDiagnostics: error => assert.match(String(error), /database is locked/u) }), { kind: "storage-unreadable" });
+  } finally { writer.close(); }
+  assert.equal(await pull().then(result => result?.kind), "recorded");
+  const world = fixture(context, { omitLinear: true, reviewDown: true, verificationPackets: () => store });
+  const original = read("review_round").hostFacts;
+  assert.ok(original?.kind === "review_round");
+  const { mergeBase, countVersion: version, runs, files } = original;
+  const reviewed = OTHER;
+  const receipt: Extract<MergeReview["repair"], { result: "pass" | "fail" }>["receipt"] = {
+    repository: REPO, pr: 1, head: HEAD, targetBranch: "main", headDiff: { mergeBase, files: ["src/a.ts"] },
+    basisMergeBase: mergeBase, reviewed, reviewDigest: "review", authors: ["person"], moved: [], askedModel: "codex",
+    text: "REPAIR: PASS", result: "pass", findings: [], machine: "m5", receivedAt: STORED_AT };
+  const value: MergeReview = { repository: REPO, number: 1, targetBranch: "main", head: HEAD, baseTip: subject.baseTip, mergeBase, round: null,
+    basis: { reviewed, reviewDigest: receipt.reviewDigest, size: "quick" }, basisProof: { reviewed, mergeBase, version, runs, files, excludedPaths: [] },
+    headCount: { result: "not-recorded", missing: [], openHolds: [], unrecordedRuns: [], reviewers: [] },
+    risk: { state: "answered", level: "quick", reasons: [] },
+    repair: { result: "pass", receipt }, findings: [], newerRuns: [], declinedHolds: [] };
+  const reused = await world.reader(REPO, 1, undefined, { review: { value, readAt: STORED_AT },
+    required: { value: { checks: [REQUIRED] }, readAt: STORED_AT }, prSize: { kind: "read", lines: 1, limit: 600 },
+    ownApp: null, signal: new AbortController().signal });
+  assert.equal(reused.kind, "reading");
+  assert.deepEqual(world.reviewedBaseTips, []);
+  assert.equal(reused.verification?.kind, "recorded");
+  assert.deepEqual(reused.verification.packets.map(({ outcome }) => outcome), ["pass", "pass", "pass", "pass", "inconclusive"]);
+  const carried = store.readForSubject(subject, [reused.verification.packets[0]!.packetDigest])[0];
+  assert.ok(carried?.accepted);
+  assert.deepEqual(carried.payload.hostFacts, { ...original, reviewed });
 });
 
 void test("Pull request size uses changed lines and the verified base configuration", async (context) => {

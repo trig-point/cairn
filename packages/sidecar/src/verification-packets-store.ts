@@ -88,7 +88,7 @@ export class VerificationPacketsStore {
     }
   }
 
-  append(payload: VerificationPayload, identities: Identities, observedAt: string): Reading {
+  append(payload: VerificationPayload, identities: Identities, observedAt: string, renewStale = false): Reading {
     return this.#transaction(() => {
       checkSchema(this.#database);
       const now = this.#now();
@@ -102,7 +102,8 @@ export class VerificationPacketsStore {
           ? readRow(existing, packet.payload.subject, existing.recorded_at) : kept;
         if (!verified.accepted) return verified;
         if (IDENTITY_ROLES.some(role => role !== "invocationId" && verified.statement.identities[role] !== identities[role])) return rejected(malformed(verified.packetDigest, "field-type", "Verification packet producer identities differ"));
-        if (verified.statement.identities.invocationId === packet.statement.identities.invocationId) return kept;
+        if (verified.statement.identities.invocationId === packet.statement.identities.invocationId &&
+          (kept.accepted || !renewStale || kept.nonEvidence.state !== "stale")) return kept;
       }
       const checked = verifyVerificationPacket(packet.wireBytes, packet.payloadBytes, { subject: packet.payload.subject, now, identities, expectedPacketDigest: packet.packetDigest });
       if (!checked.accepted) return checked;

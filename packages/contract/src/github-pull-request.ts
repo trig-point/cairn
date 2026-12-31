@@ -88,6 +88,14 @@ const mergeCheckReasonSchema = z.looseObject({ kind: z.string().min(1), missing:
 }, "Missing design decision evidence");
 export const mergeCheckJudgmentSchema = z.looseObject({ answer: z.enum(["may-merge", "waits"]), ruleVersion: z.int().positive(), factsAt: z.iso.datetime(),
   reasons: z.array(mergeCheckReasonSchema) });
+export const pullVerificationSchema = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("recorded"), packets: z.array(z.strictObject({
+    stepKind: z.enum(["review_round", "test_step", "risk_check", "repair_check", "design_decision_check"]),
+    packetDigest: z.string().regex(/^sha256:[0-9a-f]{64}$/u), outcome: z.enum(["pass", "fail", "inconclusive"]),
+  })).length(5).readonly() }),
+  z.strictObject({ kind: z.enum(["storage-unreadable", "evidence-unavailable"]) }),
+]);
+export type PullVerification = z.infer<typeof pullVerificationSchema>;
 export const mergeCheckAnswerSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("repository-not-connected") }), z.strictObject({ kind: z.literal("not-read"), reason: z.string().min(1) }),
   z.strictObject({
@@ -98,6 +106,7 @@ export const mergeCheckAnswerSchema = z.discriminatedUnion("kind", [
     designDecisionExcludedFiles: z.array(z.string().min(1)).optional(), designDecisionAdvisories: z.array(z.string().min(1)).optional(),
     baseTip: githubMergeShaSchema.optional(), titleBodyDigest: z.string().regex(/^[a-f0-9]{64}$/u).optional(),
     mayMerge: mergeCheckJudgmentSchema, rawReasons: z.array(mergeCheckReasonSchema), keptAnswer: mergeCheckJudgmentSchema.optional(),
+    verification: pullVerificationSchema.exactOptional(),
   }),
 ]);
 export type MergeCheckAnswer = z.infer<typeof mergeCheckAnswerSchema>;

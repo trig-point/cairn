@@ -452,6 +452,16 @@ const mergeRepair = z.discriminatedUnion("result", [
   z.object({ result: z.literal("not-read"), cause: text }),
   z.object({ result: z.literal("not-checked"), cause: text, receipt: mergeReceipt.optional() }),
 ]);
+const reviewFiles = z.array(z.strictObject({ path: text, readers: z.array(text).readonly() })).readonly();
+const reviewProof = z.strictObject({
+  reviewed: commitId, mergeBase: commitId, version: count,
+  runs: z.array(runRef).readonly(), files: reviewFiles, excludedPaths: z.array(text).readonly(),
+  reviewServiceVersion: text.exactOptional(),
+  aidbReview: z.discriminatedUnion("status", [
+    z.strictObject({ status: z.literal("published"), path: text, sha256: z.string().regex(/^[0-9a-f]{64}$/u), publishedAt: dateTime }),
+    z.strictObject({ status: z.literal("failed"), error: text, attemptedAt: dateTime }),
+  ]).exactOptional(),
+});
 export const mergeReviewsReply = z.array(mergePull.extend({
   round: sourceSnapshotSchemas.reviews.shape.pullRequests.element.shape.round,
   headCount: z.object({
@@ -461,6 +471,8 @@ export const mergeReviewsReply = z.array(mergePull.extend({
     openHolds: z.array(runRef.extend({ reviewer: text })), unrecordedRuns: z.array(runRef),
     reviewers: z.array(z.object({ reviewer: text, effective: z.enum(["SHIP", "HOLD", "declined"]), reasons: z.array(z.string()) })),
   }),
+  proof: reviewProof.exactOptional(),
+  basisProof: reviewProof.exactOptional(),
   repair: mergeRepair,
   basis: z.object({ reviewed: commitId, reviewDigest: text.optional(), size: z.enum(["quick", "full"]).exactOptional(),
     usableCount: count.exactOptional(), fullMissing: z.array(text).exactOptional() }).nullable(),

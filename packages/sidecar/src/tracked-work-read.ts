@@ -460,6 +460,7 @@ function wirePullReading(reading: FreshPullReading): PullRequestReadAnswer {
     review: wirePullReview(reading.review),
     ticket: wirePullTicket(reading.ticket),
     mayMerge: reading.mayMerge,
+    ...(reading.verification === undefined ? {} : { verification: reading.verification }),
   });
 }
 

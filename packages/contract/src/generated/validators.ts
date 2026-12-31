@@ -7,6 +7,7 @@ import {
 } from "../director-inbox.ts";
 import {
   mergeCheckAnswerSchema,
+  pullVerificationSchema,
 } from "../github-pull-request.ts";
 import {
   boardSettingChangeRequestSchema,
@@ -2358,6 +2359,7 @@ export const trackedWorkPullRequestResultSchema = zod.object({
         "recordedBy": zod.string().min(1).optional(),
       }).strip()),
     }).strip(),
+    "verification": pullVerificationSchema.optional(),
   }).strict(), zod.object({
     "kind": zod.literal("changed"),
     "firstCommit": zod.string().min(1),

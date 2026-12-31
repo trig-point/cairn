@@ -10,6 +10,7 @@ import { mergeDisplayRound, payloadRunKeys, readCommitRounds, readPullRequestRou
 import { GOOGLE_REPAIR_AUTHOR_MODELS, type ReviewCount } from "./review-count.ts";
 import type { StampedHold } from "./round/payload.ts";
 import { changeOneReviewRow } from "./write-round.ts";
+import { aidbReviewFields } from "./aidb-review-publication.ts";
 
 const table = "review_repair_receipt";
 const definition = `CREATE TABLE ${table} (
@@ -360,6 +361,18 @@ function basisCoverage(count: ReviewCount | undefined, files: readonly string[] 
   return { size, ...(usableCount !== undefined && { usableCount }), ...(size === "quick" && { fullMissing: [...fullMissing ?? []] }) };
 }
 
+function proofOf(database: DatabaseSync, count: ReviewCount, rounds: readonly PullRequestRound[]): MergeReview["proof"] {
+  const { commit, mergeBase, version, files, excludedPaths, creditedRuns } = count;
+  if (commit === undefined || mergeBase === undefined || excludedPaths === undefined || creditedRuns === undefined) return undefined;
+  const credited = new Set(creditedRuns.map(runKey));
+  const round = rounds.filter(({ commit: head, payload }) => head === commit && payloadRunKeys(payload).some((key) => credited.has(key)))
+    .sort((left, right) => right.at - left.at).at(0);
+  const { reviewServiceVersion, aidbReview } = round === undefined ? {} : aidbReviewFields(database,
+    { round_key: round.key, review_service_version: round.serviceVersion }, round.payload);
+  return { reviewed: commit, mergeBase, version, files, excludedPaths, runs: creditedRuns,
+    ...(reviewServiceVersion !== undefined && { reviewServiceVersion }), ...(aidbReview !== undefined && { aidbReview }) };
+}
+
 function mergeReview(database: DatabaseSync, asked: MergeReviewsInput["pullRequests"][number], stored: RepositoryReview,
   required: readonly ReviewCompany[], receipts: RepairReceipt[], failure: string | undefined, at?: string): MergeReview {
   const { repository, head, number, targetBranch } = asked;
@@ -379,7 +392,11 @@ function mergeReview(database: DatabaseSync, asked: MergeReviewsInput["pullReque
     ...reading.own.filter((round) => round.commit === head)].map((round) => [round.key, round])).values()];
   const repair = repairForMerge(basis, receipt, failure, asked);
   const basisCount = repair.result === "pass" ? reading.count(repair.receipt.reviewed).count : undefined;
+  const proof = at === undefined ? proofOf(database, headReading.count, rounds) : undefined;
+  const basisProof = at === undefined && basisCount !== undefined && repair.result === "pass" && repair.receipt.reviewed !== head
+    ? proofOf(database, basisCount, rounds) : undefined;
   return { ...asked,
+    ...(proof !== undefined && { proof }), ...(basisProof !== undefined && { basisProof }),
     round: mergeDisplayRound(reading.ownBranch, head, headReading, stored.runs),
     headCount: { ...headReading.count, missing: [...headReading.count.missing], openHolds: [...headReading.count.openHolds],
       ...(headReading.count.fullMissing !== undefined && { fullMissing: [...headReading.count.fullMissing] }),

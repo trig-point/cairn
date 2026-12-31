@@ -705,6 +705,7 @@ export class ReadinessOpenPullsLoop {
       const matching = result.kind === "reading" && result.commit === head && result.branch === base && result.baseTip === baseTip;
       const answer = matching ? result.mayMerge : readinessWait(result.kind === "not-read" ? pullRequestReasonText(result.reason) : "Pull request changed", changedAt);
       const retry = !matching || result.required.kind === "not-read" || result.checks.kind === "not-read"
+        || result.verification?.kind === "storage-unreadable"
         || retryAnswer(answer, facts.review.value);
       store.saveAnswer(repository, number, generation, answer, retry, this.#now(), { baseTip });
     }
