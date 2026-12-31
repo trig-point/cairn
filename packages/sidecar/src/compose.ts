@@ -2466,7 +2466,7 @@ async function composeStartedSidecar(
         );
         if (outcome.kind === "refused") return { status: "unavailable", reason: "unreachable" };
         const { settlement } = await outcome.settled;
-        if (settlement.cause === "reply" && settlement.outcome !== "unknown") ended = true;
+        if (settlement.cause === "reply" && settlement.outcome === "ok") ended = true;
         if (settlement.outcome === "ok") return settlement.result;
         diagnostics(`muse usage: action ${settlement.outcome} (${settlement.cause})`);
         return { status: "muse-usage", muse: { status: "unavailable", reason: "failed" } };
