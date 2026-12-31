@@ -44,17 +44,21 @@ function view(chat: Chat) {
 const fitsContext = (note: string | undefined, definition: Definition) =>
   note === undefined || Buffer.byteLength(note) <= definition.limits.maxContextNoteBytes;
 const bodyLimit = (pinned: Definition) => Math.min(pinned.limits.maxBodyBytes, APP_SETTINGS_SCHEMAS.maxBodyBytes);
+function checkImage(image: unknown, imageLimits: ImageLimits): ErrorCode | undefined {
+  if (image === null || typeof image !== "object" || !("data" in image) || !("mediaType" in image)) return "validation_failed";
+  const { data, mediaType } = image;
+  if (typeof data !== "string" || !imageLimits.mediaTypes.some(type => type === mediaType)) return "validation_failed";
+  const bytes = decodedBase64Length(data);
+  if (bytes === undefined) return "validation_failed";
+  if (bytes > imageLimits.maxBytes) return "payload_too_large";
+  return undefined;
+}
 function parseTurn(body: unknown, maxBodyBytes: number, imageLimits?: ImageLimits): Turn | ErrorCode {
   if (imageLimits !== undefined && body !== null && typeof body === "object" && "images" in body && Array.isArray(body.images)) {
     if (body.images.length > imageLimits.maxCount) return "validation_failed";
     for (const image of body.images as unknown[]) {
-      if (image === null || typeof image !== "object" || !("data" in image) || typeof image.data !== "string" ||
-          !("mediaType" in image)) return "validation_failed";
-      const { data, mediaType } = image;
-      if (!imageLimits.mediaTypes.some(type => type === mediaType)) return "validation_failed";
-      const bytes = decodedBase64Length(data);
-      if (bytes === undefined) return "validation_failed";
-      if (bytes > imageLimits.maxBytes) return "payload_too_large";
+      const refusal = checkImage(image, imageLimits);
+      if (refusal !== undefined) return refusal;
     }
   }
   const parsed = schemas.createTurnRequest.safeParse(body);
@@ -87,8 +91,10 @@ export function createConversationHandler(options: ConversationOptions | undefin
   const quotas = { ...defaultQuotas, ...options?.quotas }, now = options?.now ?? (() => new Date());
   const streams = new Map<string, number>(), hours = new Map<string, number>(), pending = new Map<string, Promise<Reply>>();
   let streamCount = 0, hour = -1, uploads = 0;
-  const turnImageSettings = (definition: Definition, child: string | undefined) =>
-    photoUploads && child === "turns" ? definition.images : undefined;
+  function turnImageLimits(definition: Definition, child: string | undefined) {
+    if (!photoUploads || child !== "turns" || definition.images === undefined) return undefined;
+    return resolveImageLimits(definition.images, bodyLimit(definition));
+  }
   function refusal(code: string): ErrorCode {
     if (code === "connector_upgrade_required") { report?.(code); return "worker_node_offline"; }
     return Object.hasOwn(APP_SURFACE_HTTP_ERRORS, code) ? code as ErrorCode : "internal_error";
@@ -238,20 +244,13 @@ export function createConversationHandler(options: ConversationOptions | undefin
         if (stopId !== undefined && stopId !== chat.activeTurnId && stopId !== view(chat).lastTurn?.turnId) return "not_found";
         const pinned = store.getDefinition(chat.appId, chat.definitionVersion, chat.grantVersion); if (pinned === null) return "definition_mismatch";
         const pinnedDefinition = schemas.appDefinition.parse(JSON.parse(pinned.definitionJson));
-        const imageSettings = turnImageSettings(pinnedDefinition, child);
-        const imageLimits = imageSettings === undefined ? undefined : resolveImageLimits(imageSettings, bodyLimit(pinnedDefinition));
+        const imageLimits = turnImageLimits(pinnedDefinition, child);
         const body = await readBody(pinnedDefinition, imageLimits);
         if (typeof body === "string") return body;
         if (callId !== undefined) return submitToolResult(options, owner, callId, body.value);
-        const photoTurn = imageLimits === undefined ? undefined : parseTurn(body.value, bodyLimit(pinnedDefinition), imageLimits);
-        if (typeof photoTurn === "string") return photoTurn;
+        if (child === "turns") return turnRoute(options, owner, pinnedDefinition, body.value, imageLimits);
         const context = await relayContext(options, owner); if (typeof context === "string") return context;
-        const { relay, current } = context;
-        if (child === "turns") {
-          const input = photoTurn ?? parseTurn(body.value, bodyLimit(pinnedDefinition));
-          if (typeof input === "string") return input;
-          return submitTurn(options, store, relay, owner, current, pinnedDefinition, input, keyId, imageLimits);
-        }
+        const { relay } = context;
         if (questionId !== undefined && questionTurn !== undefined) {
           const parsed = schemas.questionAnswerRequest.safeParse(body.value); if (!parsed.success) return "validation_failed";
           const result = await dispatch(relay, owner, { action: answerAction, payload: { conversationId: owner[2], turnId: questionTurn, questionId, response: parsed.data } }, keyId);
@@ -261,6 +260,15 @@ export function createConversationHandler(options: ConversationOptions | undefin
         const result = await dispatch(relay, owner, { action: stopAction, payload: { conversationId: owner[2], turnId: stopId } }, keyId);
         return typeof result === "string" ? result : success({ stopped: true });
       }
+    }
+    async function turnRoute(options: ConversationOptions, owner: Owner, pinned: Definition, body: unknown, imageLimits?: ImageLimits): Promise<Reply> {
+      const maxBodyBytes = bodyLimit(pinned), photoTurn = imageLimits === undefined ? undefined : parseTurn(body, maxBodyBytes, imageLimits);
+      if (typeof photoTurn === "string") return photoTurn;
+      const context = await relayContext(options, owner);
+      if (typeof context === "string") return context;
+      const input = photoTurn ?? parseTurn(body, maxBodyBytes);
+      if (typeof input === "string") return input;
+      return submitTurn(options, store, context.relay, owner, context.current, pinned, input, keyId, imageLimits);
     }
     async function relayContext(options: ConversationOptions, owner: Owner): Promise<{ relay: Relay; current: Chat } | ErrorCode> {
       const relay = await options.openRelay(), current = store.getConversation(...owner);

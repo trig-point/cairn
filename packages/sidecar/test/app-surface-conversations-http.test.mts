@@ -73,11 +73,9 @@ async function fixture(context: TestContext, appTurns = definition.limits.maxCon
       const frame = parseSidecarFrame(text);
       if (frame.type === "connector.fence") send({ type: "connector.fence.ack", fence: frame.fence, legId: "worker-leg", daemonGeneration: 1 });
       if (frame.type !== "connector.action.request") return;
+      const reply = (result: AppAgentResult) => send({ type: "connector.action.reply", requestId: frame.requestId, action: frame.action, outcome: "ok", result });
+      if (frame.action === "app-agent.turn.start") return startReply(frame.payload, socket, reply);
       let result: AppAgentResult = { accepted: true };
-      if (frame.action === "app-agent.turn.start") {
-        startPayloads.push(frame.payload); if (refuseStart) result = { code: "claude_route_unavailable" };
-        if (disconnectOnStart) { socket.close(1000, "fixture disconnected before reply"); return; }
-      }
       if (frame.action === "app-agent.tool.result") {
         const { callId, response, turnId } = frame.payload, prior = accepted.get(callId);
         if (callId === "closed" || turnId !== startPayloads.findLast(start => start.conversationId === frame.payload.conversationId)?.turnId)
@@ -89,7 +87,6 @@ async function fixture(context: TestContext, appTurns = definition.limits.maxCon
         }
       }
       if (frame.action === "app-agent.question.answer") result = schemas.questionAnswerResponse.parse(valid.questionAnswerResponse?.[0]);
-      const reply = (result: AppAgentResult) => send({ type: "connector.action.reply", requestId: frame.requestId, action: frame.action, outcome: "ok", result });
       if (frame.action === "app-agent.stop" && frame.payload.turnId) return reply(stopReply(frame.payload.turnId));
       if (frame.action !== "app-agent.purge") return reply(result);
       purges.push(frame.payload.conversationId);
@@ -98,6 +95,11 @@ async function fixture(context: TestContext, appTurns = definition.limits.maxCon
     });
     send({ type: "connector.hello", protocolVersion: CONNECTOR_PROTOCOL_VERSION, forkCommit: "8504e5cf", daemonProtocolVersion: 20, ...(appAgent ? { appAgent: true } : {}) });
     send({ type: "connector.feed.status", status: "feed-available" });
+  };
+  const startReply = (payload: typeof startPayloads[number], socket: typeof peer, reply: (result: AppAgentResult) => void) => {
+    startPayloads.push(payload);
+    if (disconnectOnStart) { socket.close(1000, "fixture disconnected before reply"); return; }
+    reply(refuseStart ? { code: "claude_route_unavailable" } : { accepted: true });
   };
   const stopReply = (turnId: string): AppAgentResult => {
     stops.push(turnId);
