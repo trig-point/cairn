@@ -29,7 +29,8 @@ export type StopReason =
   | Readonly<{ kind: "review"; reviewState: MergeReviewState | null; reviewed: string | null; openHolds: readonly MergeReviewHold[]; unrecordedRuns: readonly MergeReviewRun[]; findings?: readonly MergeReviewFinding[] }>
   | Readonly<{ kind: "finding"; commit: string; round: string; id: string; critical: boolean | null; touches: readonly string[] | null }>
   | Readonly<{ kind: "repair-check"; pr: number; head: string; targetBranch: string; reviewDigest: string | null; result: MergeRepairResult; cause: string | null }>
-  | Readonly<{ kind: "review-size" } & NonNullable<MergeReason["shortfall"]>>;
+  | Readonly<{ kind: "review-size" } & NonNullable<MergeReason["shortfall"]>>
+  | Readonly<{ kind: "pr-size" } & NonNullable<MergeReason["prSize"]>>;
 
 export type StartStopSubject = Readonly<{ kind: "start"; connectionId: string; issueId: string }>;
 export type MergeStopSubject = Readonly<{ kind: "merge"; repository: string; number: number; targetBranch: string; commit: string }>;
@@ -124,11 +125,13 @@ export function mergeStopReasonsOf(reason: MergeReason): readonly MergeStopEntry
     case "serious-findings": return findingStopEntries(reason);
     case "repair-check": return repairStopEntry(reason);
     case "review-size": return reason.shortfall === undefined ? [] : [{ reason: { kind: "review-size", ...reason.shortfall }, text: reason.missing }];
+    case "pr-size": return reason.prSize === undefined ? [] : [{ reason: { kind: "pr-size", ...reason.prSize }, text: reason.missing }];
     case "conflict":
     case "mergeable-unknown":
     case "in-merge-queue":
     case "required-checks-not-read":
     case "checks-not-read":
+    case "pr-size-not-read":
     case "readiness":
       return [];
   }
@@ -169,6 +172,7 @@ export function stopReasonKey(reason: StopReason): string {
     case "review-size":
       return JSON.stringify([reason.kind, reason.repository.toLowerCase(), reason.pr, reason.head, reason.targetBranch,
         reason.mergeBase, reason.required, reason.achieved, [...new Set(reason.deficits)].sort()]);
+    case "pr-size": return JSON.stringify([reason.kind, reason.lines, reason.limit]);
   }
 }
 
@@ -288,13 +292,16 @@ const mergeSubjectSchema = z.strictObject({
   commit: z.string().regex(/^[0-9a-f]{40}$/iu),
 });
 const subjectSchema = z.discriminatedUnion("kind", [startSubjectSchema, mergeSubjectSchema]);
+const prSizeStopSchema = z.strictObject({ kind: z.literal("pr-size"), lines: z.int().nonnegative(), limit: z.int().positive() });
+const stopReasonSchema = z.custom<StopReason>((value) =>
+  typeof value === "object" && value !== null && (!("kind" in value) || value.kind !== "pr-size" || prSizeStopSchema.safeParse(value).success));
 
 const liftFields = {
   id: z.string(),
   subject: subjectSchema,
   /** The ticket's key when a start lift was given; omitted for merge lifts. */
   ticket: z.string().optional(),
-  reasons: z.array(z.strictObject({ reason: z.custom<StopReason>((value) => typeof value === "object" && value !== null), text: z.string() })),
+  reasons: z.array(z.strictObject({ reason: stopReasonSchema, text: z.string() })),
   why: z.string(),
   by: z.string(),
   at: z.iso.datetime(),

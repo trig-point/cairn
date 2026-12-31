@@ -1667,7 +1667,7 @@ export type TrackedWorkPullRequestResultMessage = {
           creditedBasis?: string | undefined;
         } | undefined;
         reasons: Array<{
-          kind: "conflict" | "mergeable-unknown" | "required-checks-not-read" | "checks-not-read" | "in-merge-queue" | "required-check" | "review" | "serious-findings" | "repair-check" | "review-size" | "readiness";
+          kind: "conflict" | "mergeable-unknown" | "required-checks-not-read" | "checks-not-read" | "in-merge-queue" | "required-check" | "review" | "serious-findings" | "repair-check" | "review-size" | "pr-size" | "pr-size-not-read" | "readiness";
           missing: string;
           owner: "pull-request-agent" | "orchestrator" | "github-ci";
           check?: {
@@ -1689,6 +1689,10 @@ export type TrackedWorkPullRequestResultMessage = {
             required: "none" | "quick" | "full";
             achieved: "neither" | "quick" | "full" | null;
             deficits: Array<string>;
+          } | undefined;
+          prSize?: {
+            lines: number;
+            limit: number;
           } | undefined;
           findings?: Array<{
             commit: string;
@@ -1951,7 +1955,7 @@ export type TrackedWorkPullRequestResultMessage = {
         creditedBasis?: string | undefined;
       } | undefined;
       reasons: Array<{
-        kind: "conflict" | "mergeable-unknown" | "required-checks-not-read" | "checks-not-read" | "in-merge-queue" | "required-check" | "review" | "serious-findings" | "repair-check" | "review-size" | "readiness";
+        kind: "conflict" | "mergeable-unknown" | "required-checks-not-read" | "checks-not-read" | "in-merge-queue" | "required-check" | "review" | "serious-findings" | "repair-check" | "review-size" | "pr-size" | "pr-size-not-read" | "readiness";
         missing: string;
         owner: "pull-request-agent" | "orchestrator" | "github-ci";
         check?: {
@@ -1973,6 +1977,10 @@ export type TrackedWorkPullRequestResultMessage = {
           required: "none" | "quick" | "full";
           achieved: "neither" | "quick" | "full" | null;
           deficits: Array<string>;
+        } | undefined;
+        prSize?: {
+          lines: number;
+          limit: number;
         } | undefined;
         findings?: Array<{
           commit: string;

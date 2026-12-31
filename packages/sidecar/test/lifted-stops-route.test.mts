@@ -445,6 +445,30 @@ void test("pull request stops lift without Linear, refuse stale reasons, unlifta
   assert.equal((await machine.lookPull("trig-point/cairn", 7)).holds.length, 1);
 });
 
+void test("Only the operator can lift a PR size stop for its exact commit and counts", async (context) => {
+  const size: MergeReason = {
+    kind: "pr-size", missing: "Pull request has 601 changed lines, exceeding the 600-line ceiling",
+    owner: "pull-request-agent", prSize: { lines: 601, limit: 600 },
+  };
+  const pull: PullWorld = { commit: "a".repeat(40), branch: "main", reasons: [size] };
+  const machine = await host(context, { reasons: {}, noLinear: true, pulls: { "trig-point/cairn#7": pull } });
+  const look = () => machine.lookPull("trig-point/cairn", 7);
+  const view = await look();
+  assert.deepEqual(view.holds, [{ text: size.missing, liftable: true }]);
+  const request = { subject: view.subject, digest: view.digest, why: "Approved exception" };
+  assert.equal((await machine.send(LIFT_STOP_API_PATH, request, { authorization: "Bearer lane-token", "cf-access-jwt-assertion": await signIn() })).status, 403);
+  assert.equal((await machine.send(LIFT_STOP_API_PATH, request)).status, 200);
+  assert.deepEqual((await look()).holds, []);
+  assert.deepEqual((await machine.readViaMcp()).lifts[0]?.reasons[0]?.reason, { kind: "pr-size", lines: 601, limit: 600 });
+  for (const prSize of [{ lines: 602, limit: 600 }, { lines: 601, limit: 500 }]) {
+    pull.reasons = [{ ...size, prSize }];
+    assert.equal((await look()).holds.length, 1);
+  }
+  pull.reasons = [size];
+  pull.commit = "b".repeat(40);
+  assert.equal((await look()).holds.length, 1);
+});
+
 void test("pull request stops treat unread checks and repairs as unread, canonicalize renamed repos, return 503 on unread, and keep waiting list fresh without blocking writes", async (context) => {
   const head = "c".repeat(40);
   const check101: MergeReason = {
@@ -469,12 +493,14 @@ void test("pull request stops treat unread checks and repairs as unread, canonic
       "trig-point/cairn#10": aliasPull,
       "trig-point/cairn#11": unreadCheckPull,
       "trig-point/cairn#12": unreadRepairPull,
+      "trig-point/cairn#13": { commit: head, branch: "main",
+        reasons: [{ kind: "pr-size-not-read", missing: "Could not verify pull request size", owner: "orchestrator" }] },
     },
   };
   const machine = await host(context, world);
 
   // Unread required check and unread repair check land in unread (never holds) and cannot be lifted.
-  for (const [number, text] of [[11, "ci-result could not be read (http-403)"], [12, "Could not read the repair check (offline)"]] as const) {
+  for (const [number, text] of [[11, "ci-result could not be read (http-403)"], [12, "Could not read the repair check (offline)"], [13, "Could not verify pull request size"]] as const) {
     const view = await machine.lookPull("trig-point/cairn", number);
     assert.deepEqual(view.holds, []);
     assert.deepEqual(view.unread, [text]);

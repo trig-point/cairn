@@ -1,4 +1,5 @@
-import { MAY_START_LIMIT_MS, type LinearTicket, type MayMergeAnswer, type ReadinessChecks } from "@cairn/contract";
+import { countsTowardPrSize, DEFAULT_MAX_PR_LINES, MAY_START_LIMIT_MS, READINESS_CONFIG_PATH, readinessConfigSchema,
+  type LinearTicket, type MayMergeAnswer, type ReadinessChecks } from "@cairn/contract";
 import type { MergeReason, MergeStopSubject } from "@cairn/contract/lifted-stops";
 import type { ExternalRef, ScopeFor, SourceSnapshot } from "@cairn/contract/tracked-work";
 import { GITHUB_COMPARE_FILE_LIMIT, type MergeReview } from "@cairn/contract/review-history-tools";
@@ -7,7 +8,7 @@ import type { LeaseScheduler } from "./lease/index.ts";
 import type { LiftedStopStore } from "./lifted-stops.ts";
 import type { chooseTicketConnection, TicketRead } from "./linear-ticket-lookup.ts";
 import { readReadinessChecks, type CommitAddress } from "./readiness-checks-reader.ts";
-import { evaluateMayMerge } from "./may-merge.ts";
+import { evaluateMayMerge, type PrSizeReading } from "./may-merge.ts";
 import { filedAddress, presentAddress, storedRepositoryNames } from "./repository-names.ts";
 import type { KeptReads } from "./operator-lookup.ts";
 import { record, REVISION, type GitHubMergeReader } from "./tracked-work-github.ts";
@@ -34,6 +35,7 @@ export type FreshPullReading = NotRead
 
 type BackgroundRead = Readonly<{
   review: { value: MergeReview; readAt: string };
+  prSize: PrSizeReading;
   required: { value: BranchChecks; readAt: string };
   ownApp: number | null;
   signal: AbortSignal;
@@ -86,7 +88,8 @@ function compareVerifiedHead(first: VerifiedHead, last: VerifiedHead, background
   }
   return {
     kind: "verified" as const,
-    reuseReview: baseTip === current.baseTip && (background === undefined || background.review.value.baseTip === current.baseTip),
+    reuseReview: baseTip === current.baseTip && (background === undefined ||
+      (background.review.value.baseTip === current.baseTip && background.review.value.head === head && background.review.value.targetBranch === base)),
   };
 }
 const HEAD_QUERY = `query ReadinessHead($owner: String!, $name: String!, $number: Int!) {
@@ -111,7 +114,27 @@ async function head(github: Pick<GitHub, "query">, owner: string, name: string, 
   return read({ owner, name, number, head: commit, base: branch, ...(baseTip && { baseTip }), ...(state === undefined ? {} : { state }) }, reply.readAt.toISOString());
 }
 
-type PullDiff = Readonly<{ mergeBase: string; headFiles?: string[] }>;
+type LineCount = { kind: "read"; value: number } | NotRead;
+type PullDiff = Readonly<{ mergeBase: string; headFiles?: string[]; lines: LineCount }>;
+const lineCount = (value: number): LineCount => ({ kind: "read", value });
+const validLineCount = (value: unknown): value is number =>
+  typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+
+function changedLines(files: unknown): LineCount {
+  if (!Array.isArray(files)) return notRead("GitHub did not return comparison files");
+  if (files.length >= GITHUB_COMPARE_FILE_LIMIT) return notRead("GitHub may have truncated the comparison files");
+  let lines = 0;
+  for (const row of files as unknown[]) {
+    const file = record(row);
+    if (typeof file?.filename !== "string" || !file.filename) return notRead("GitHub returned an invalid comparison file");
+    const previous = file.previous_filename;
+    if (file.status === "renamed" && (typeof previous !== "string" || !previous)) return notRead("GitHub did not name a renamed file");
+    if (!countsTowardPrSize(file.filename) && !(file.status === "renamed" && typeof previous === "string" && countsTowardPrSize(previous))) continue;
+    if (!validLineCount(file.additions) || !validLineCount(file.deletions)) return notRead("GitHub returned invalid line counts");
+    lines += file.additions + file.deletions;
+  }
+  return validLineCount(lines) ? lineCount(lines) : notRead("GitHub returned an invalid line total");
+}
 export async function pullDiff(github: Pick<GitHub, "rest">, repository: string, head: string, baseTip: string | undefined): Promise<PullDiff | undefined> {
   if (baseTip === undefined || !REVISION.test(baseTip) || !REVISION.test(head)) return undefined;
   const answer = await github.rest(`/repos/${repository}/compare/${baseTip}...${head}`);
@@ -126,14 +149,35 @@ export async function pullDiff(github: Pick<GitHub, "rest">, repository: string,
     if (file.status !== "renamed") return [file.filename];
     return typeof file.previous_filename === "string" && file.previous_filename ? [file.filename, file.previous_filename] : [null];
   });
-  return { mergeBase: base, ...(files?.every((file) => file !== null) && { headFiles: [...new Set(files)].sort() }) };
+  return { mergeBase: base, lines: changedLines(body?.files), ...(files?.every((file) => file !== null) && { headFiles: [...new Set(files)].sort() }) };
 }
 
-async function review(options: Options, github: GitHub, repository: string, address: HeadReading, now: () => Date, signal: AbortSignal) {
+export async function readPrLineLimit(github: Pick<GitHub, "rest">, repository: string, baseTip: string): Promise<LineCount> {
+  const answer = await github.rest(`/repos/${repository}/contents/${READINESS_CONFIG_PATH}?ref=${baseTip}`);
+  if ("failure" in answer) return answer.failure === "http-404" ? lineCount(DEFAULT_MAX_PR_LINES)
+    : notRead(`Could not read ${READINESS_CONFIG_PATH}: ${answer.failure}`);
+  const file = record(answer.body);
+  if (file?.type !== "file" || file.encoding !== "base64" || typeof file.content !== "string") return notRead(`Could not read ${READINESS_CONFIG_PATH} as a file`);
+  try {
+    const parsed = readinessConfigSchema.safeParse(JSON.parse(Buffer.from(file.content, "base64").toString("utf8")));
+    if (parsed.success) return lineCount(parsed.data.maxPrLines);
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+  }
+  return notRead(`Invalid ${READINESS_CONFIG_PATH}`);
+}
+
+export function prSizeReading(diff: PullDiff | undefined, limit: LineCount | undefined): PrSizeReading {
+  if (diff === undefined) return notRead("Could not verify the GitHub comparison");
+  if (diff.lines.kind === "not-read") return diff.lines;
+  if (limit === undefined) return notRead(`Could not read ${READINESS_CONFIG_PATH}`);
+  return limit.kind === "not-read" ? limit : { kind: "read", lines: diff.lines.value, limit: limit.value };
+}
+
+async function review(options: Options, diff: PullDiff | undefined, repository: string, address: HeadReading, now: () => Date, signal: AbortSignal) {
   if (options.reviews === undefined) return notRead("Review store is not configured");
-  const diff = await pullDiff(github, repository, address.head, address.baseTip);
   const result = await readMergeReview(options.reviews, { repository, number: address.number, head: address.head, targetBranch: address.base,
-    ...(address.baseTip && { baseTip: address.baseTip }), ...diff }, signal);
+    ...(address.baseTip && { baseTip: address.baseTip }), ...(diff && { mergeBase: diff.mergeBase }), ...(diff?.headFiles && { headFiles: diff.headFiles }) }, signal);
   return "reason" in result ? notRead(result.reason) : read(result.value, now().toISOString());
 }
 
@@ -269,8 +313,20 @@ export function createReadPullNow(options: Options): ReadPullNow {
       const first = await within(() => head(github, owner, name, number));
       if (first.kind === "not-read") return first;
       const address = first.value;
-      const readingReview = background === undefined ? within(() => review(options, github, present, address, now, sourceSignal))
-        : Promise.resolve(read(background.review.value, background.review.readAt));
+      const pullFacts = (source: GitHub, target: HeadReading, phase: AbortSignal) => {
+        const diff = pullDiff(source, present, target.head, target.baseTip);
+        return [
+          within(async () => review(options, await diff, present, target, now, phase), phase),
+          within(async () => {
+            const compared = await diff;
+            const limit = compared?.lines.kind === "read" && target.baseTip !== undefined
+              ? await readPrLineLimit(source, present, target.baseTip) : undefined;
+            return read(prSizeReading(compared, limit), now().toISOString());
+          }, phase),
+        ] as const;
+      };
+      const [readingReview, readingSize] = background === undefined ? pullFacts(github, address, sourceSignal)
+        : [Promise.resolve(read(background.review.value, background.review.readAt)), Promise.resolve(read(background.prSize, first.readAt))];
       const readingTicket = (async (): Promise<Fact<Ticket>> => {
         if (background !== undefined || options.omitLinear === true) return notRead("Linear lookup omitted");
         const store = options.store();
@@ -302,7 +358,7 @@ export function createReadPullNow(options: Options): ReadPullNow {
       });
       const ownApp = background?.ownApp ?? null;
       const checks = await within(() => pullChecks(github, options, address, required, ownApp, sourceSignal, now));
-      const [reviewFact, ticketFact] = await Promise.all([readingReview, readingTicket]);
+      const [reviewFact, ticketFact, sizeFact] = await Promise.all([readingReview, readingTicket, readingSize]);
       cancelSources();
       const verify = () => within(() => head({ query: (call) => githubReader.verifyPullHead(owner, call, signal, share) }, owner, name, number), signal);
       const last = await verify();
@@ -315,17 +371,18 @@ export function createReadPullNow(options: Options): ReadPullNow {
       const lifts = readSubjectLifts(options.lifts, subject, options.diagnostics);
       const reread = async () => {
         const current = githubReader.freshSource(owner, signal, share);
-        const [currentReview, currentChecks] = await Promise.all([
-          within(() => review(options, current, present, last.value, now, signal), signal),
+        const [currentReview, currentSize, currentChecks] = await Promise.all([
+          ...pullFacts(current, last.value, signal),
           within(() => pullChecks(current, options, last.value, required, ownApp, signal, now), signal),
         ]);
-        return { currentReview, currentChecks, verified: verifyReread(last, await verify()) };
+        return { currentReview, currentSize, currentChecks, verified: verifyReread(last, await verify()) };
       };
-      const { currentReview, currentChecks, verified } = verification.reuseReview
-        ? { currentReview: reviewFact, currentChecks: checks, verified: last } : await reread();
+      const { currentReview, currentSize, currentChecks, verified } = verification.reuseReview
+        ? { currentReview: reviewFact, currentSize: sizeFact, currentChecks: checks, verified: last } : await reread();
       if (verified.kind !== "read") return verified;
       const evaluated = evaluateMayMerge({
         headReadAt: first.readAt, required, checks: currentChecks, review: currentReview, ownCheckAppId: ownApp, lifts,
+        prSize: currentSize.kind === "read" ? currentSize.value : currentSize,
       });
       const result: FreshPullReading = {
         kind: "reading", repository: present, ...verifiedFields(verified.value, last.value.state ?? address.state),

@@ -1819,7 +1819,7 @@ export const trackedWorkPullRequestResultSchema = zod.object({
           "creditedBasis": zod.string().min(1).optional(),
         }).strip().optional(),
         "reasons": zod.array(zod.object({
-          "kind": zod.enum(["conflict", "mergeable-unknown", "required-checks-not-read", "checks-not-read", "in-merge-queue", "required-check", "review", "serious-findings", "repair-check", "review-size", "readiness"]),
+          "kind": zod.enum(["conflict", "mergeable-unknown", "required-checks-not-read", "checks-not-read", "in-merge-queue", "required-check", "review", "serious-findings", "repair-check", "review-size", "pr-size", "pr-size-not-read", "readiness"]),
           "missing": zod.string().min(1),
           "owner": zod.enum(["pull-request-agent", "orchestrator", "github-ci"]),
           "check": zod.object({
@@ -1841,6 +1841,10 @@ export const trackedWorkPullRequestResultSchema = zod.object({
             "required": zod.enum(["none", "quick", "full"]),
             "achieved": zod.enum(["neither", "quick", "full"]).nullable(),
             "deficits": zod.array(zod.string().min(1)),
+          }).strip().optional(),
+          "prSize": zod.object({
+            "lines": zod.number().int().min(0),
+            "limit": zod.number().int().min(1),
           }).strip().optional(),
           "findings": zod.array(zod.object({
             "commit": zod.string().min(1),
@@ -2103,7 +2107,7 @@ export const trackedWorkPullRequestResultSchema = zod.object({
         "creditedBasis": zod.string().min(1).optional(),
       }).strip().optional(),
       "reasons": zod.array(zod.object({
-        "kind": zod.enum(["conflict", "mergeable-unknown", "required-checks-not-read", "checks-not-read", "in-merge-queue", "required-check", "review", "serious-findings", "repair-check", "review-size", "readiness"]),
+        "kind": zod.enum(["conflict", "mergeable-unknown", "required-checks-not-read", "checks-not-read", "in-merge-queue", "required-check", "review", "serious-findings", "repair-check", "review-size", "pr-size", "pr-size-not-read", "readiness"]),
         "missing": zod.string().min(1),
         "owner": zod.enum(["pull-request-agent", "orchestrator", "github-ci"]),
         "check": zod.object({
@@ -2125,6 +2129,10 @@ export const trackedWorkPullRequestResultSchema = zod.object({
           "required": zod.enum(["none", "quick", "full"]),
           "achieved": zod.enum(["neither", "quick", "full"]).nullable(),
           "deficits": zod.array(zod.string().min(1)),
+        }).strip().optional(),
+        "prSize": zod.object({
+          "lines": zod.number().int().min(0),
+          "limit": zod.number().int().min(1),
         }).strip().optional(),
         "findings": zod.array(zod.object({
           "commit": zod.string().min(1),

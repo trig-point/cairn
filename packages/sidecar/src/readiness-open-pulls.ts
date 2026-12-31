@@ -6,7 +6,7 @@ import { MAX_REVIEW_HISTORY_FRAME_BYTES } from "@cairn/contract/fleet";
 import { MAX_REVIEWS_PULL_REQUESTS, type MergeReview, type MergeReviewsInput } from "@cairn/contract/review-history-tools";
 import { readMergeReviews, readReviewedRepositories, type HostReviewRead } from "./host-review-reads.ts";
 import type { LeaseCancel, LeaseScheduler } from "./lease/index.ts";
-import { readinessWait } from "./may-merge.ts";
+import { readinessWait, type PrSizeReading } from "./may-merge.ts";
 import { addContexts, CONTEXTS } from "./readiness-checks-reader.ts";
 import type { CommitCheckRun, CommitStatus } from "./readiness-checks.ts";
 import type {
@@ -19,7 +19,7 @@ import type {
 } from "./readiness-open-pulls-store.ts";
 import { record, REVISION, type GitHubMergeReader } from "./tracked-work-github.ts";
 import { PR_STATUS_INTERVAL_MS, REQUIRED_CHECKS_INTERVAL_MS } from "./tracked-work-limits.ts";
-import { BACKGROUND_PULL_DISPLACED, pullDiff, type ReadPullNow } from "./tracked-work-read-pull.ts";
+import { BACKGROUND_PULL_DISPLACED, prSizeReading, pullDiff, readPrLineLimit, type ReadPullNow } from "./tracked-work-read-pull.ts";
 import { readRequiredBranch } from "./tracked-work-required-checks.ts";
 import type { BranchChecks } from "./tracked-work-store.ts";
 
@@ -398,10 +398,11 @@ type OpenPullsLoopOptions = Readonly<{
 }>;
 
 type BranchReading = { value: BranchChecks; readAt: string };
-type PullInput = { pull: StoredOpenPull; review: { value: MergeReview; readAt: string }; required: BranchReading; ownApp: number | null };
+type PullInput = { pull: StoredOpenPull; review: { value: MergeReview; readAt: string }; prSize: PrSizeReading; required: BranchReading; ownApp: number | null };
 type PullDiff = NonNullable<Awaited<ReturnType<typeof pullDiff>>>;
 type ReviewRequest = { pull: StoredOpenPull; request: MergeReviewsInput["pullRequests"][number] };
 const diffKey = ({ repository, number, head, base, baseTip }: StoredOpenPull) => JSON.stringify([repository, number, head, base, baseTip]);
+const configKey = ({ repository, baseTip }: StoredOpenPull) => JSON.stringify([repository, baseTip]);
 const reviewFingerprint = (review: MergeReview) =>
   createHash("sha256").update(JSON.stringify({ ...review, baseTip: undefined, headFiles: undefined })).digest("hex");
 
@@ -412,9 +413,8 @@ function* reviewBatches(pulls: readonly StoredOpenPull[], diffs: ReadonlyMap<str
   for (const pull of pulls) {
     const { repository, number, head, base, baseTip } = pull;
     const diff = diffs.get(diffKey(pull));
-    if (baseTip !== undefined && diff === undefined) continue;
     const address = { repository, number, head, targetBranch: base, ...(baseTip && { baseTip }) };
-    let request = { ...address, ...diff };
+    let request = { ...address, ...(diff && { mergeBase: diff.mergeBase }), ...(diff?.headFiles && { headFiles: diff.headFiles }) };
     let size = Buffer.byteLength(JSON.stringify(request));
     if (size + envelopeBytes > MAX_REVIEWS_REQUEST_BYTES) {
       request = { ...address, ...(diff && { mergeBase: diff.mergeBase }) };
@@ -436,7 +436,7 @@ function retryAnswer({ reasons }: MayMergeAnswer, review: MergeReview): boolean 
   if (review.headCount.result === "not-read" || review.repair.result === "not-read") return true;
   const unknown = ({ kind, check }: MayMergeAnswer["reasons"][number]) =>
     kind === "mergeable-unknown" || check?.reason === "mergeable-unknown";
-  return reasons.some((reason) => reason.kind === "checks-not-read" || (reason.check?.answer === "not-read" && !unknown(reason)))
+  return reasons.some((reason) => reason.kind === "checks-not-read" || reason.kind === "pr-size-not-read" || (reason.check?.answer === "not-read" && !unknown(reason)))
     || (reasons.length > 0 && reasons.every(unknown));
 }
 
@@ -460,6 +460,7 @@ export class ReadinessOpenPullsLoop {
   readonly #rules = new Map<string, BranchReading>();
   #inputs: PullInput[] = [];
   readonly #diffs = new Map<string, PullDiff>();
+  readonly #limits = new Map<string, ReturnType<typeof readPrLineLimit>>();
   #compareOffset = 0;
 
   public constructor(options: OpenPullsLoopOptions) {
@@ -593,7 +594,12 @@ export class ReadinessOpenPullsLoop {
     for (const key of this.#diffs.keys()) {
       if (!active.has(key)) this.#diffs.delete(key);
     }
-    const candidates = pulls.filter((pull) => pull.baseTip !== undefined && !this.#diffs.has(diffKey(pull)));
+    const activeConfigs = new Set(pulls.map(configKey));
+    for (const [key, reading] of this.#limits) {
+      if (!activeConfigs.has(key) || (await reading).kind === "not-read") this.#limits.delete(key);
+    }
+    const candidates = pulls.filter((pull) => pull.baseTip !== undefined
+      && (!this.#diffs.has(diffKey(pull)) || !this.#limits.has(configKey(pull))));
     if (candidates.length === 0) return;
     const offset = this.#compareOffset % candidates.length;
     const ordered = [...candidates.slice(offset), ...candidates.slice(0, offset)];
@@ -604,9 +610,19 @@ export class ReadinessOpenPullsLoop {
       this.#compareOffset = offset + start + batch.length;
       const results = await Promise.allSettled(batch.map(async (pull) => {
         const source = github.freshSource(pull.repository.split("/")[0]!, compareSignal, "readiness-background");
-        const diff = await pullDiff(source, pull.repository, pull.head, pull.baseTip);
+        const key = diffKey(pull);
+        const diff = this.#diffs.get(key) ?? await pullDiff(source, pull.repository, pull.head, pull.baseTip);
         if (diff === undefined) throw new Error(`No verified diff for ${pull.repository}#${pull.number}`);
-        if (!compareSignal.aborted) this.#diffs.set(diffKey(pull), diff);
+        if (compareSignal.aborted) return;
+        this.#diffs.set(key, diff);
+        const config = configKey(pull);
+        if (pull.baseTip !== undefined && !this.#limits.has(config)) {
+          this.#limits.set(config, readPrLineLimit(source, pull.repository, pull.baseTip).catch((error: unknown) => {
+            this.#options.onDiagnostic?.("Readiness configuration could not be read", error);
+            return { kind: "not-read", reason: "Repository readiness configuration could not be read" };
+          }));
+        }
+        await this.#limits.get(config);
       }));
       for (const result of results) {
         if (result.status === "rejected") this.#options.onDiagnostic?.("Pull request comparison failed", result.reason);
@@ -615,14 +631,17 @@ export class ReadinessOpenPullsLoop {
   }
 
   async #readReviews(read: HostReviewRead, pulls: readonly StoredOpenPull[], signal: AbortSignal) {
-    const inputs: Pick<PullInput, "pull" | "review">[] = [];
+    const inputs: Pick<PullInput, "pull" | "review" | "prSize">[] = [];
     for (const chunk of reviewBatches(pulls, this.#diffs)) {
       if (signal.aborted) break;
       try {
         const answer = await readMergeReviews(read, chunk.map(({ request }) => request), signal);
         if ("reason" in answer) throw new Error(answer.reason);
         const readAt = new Date(this.#now()).toISOString();
-        inputs.push(...chunk.map(({ pull }, index) => ({ pull, review: { value: answer.value[index]!, readAt } })));
+        for (const [index, { pull }] of chunk.entries()) {
+          const prSize = prSizeReading(this.#diffs.get(diffKey(pull)), await this.#limits.get(configKey(pull)));
+          inputs.push({ pull, prSize, review: { value: answer.value[index]!, readAt } });
+        }
       } catch (error) {
         if (!signal.aborted) this.#options.onDiagnostic?.(`Merge readiness reviews for ${chunk[0]!.pull.repository} could not be read`, error);
       }
@@ -630,7 +649,7 @@ export class ReadinessOpenPullsLoop {
     return inputs;
   }
 
-  async #prepareInputs(github: Pick<GitHubMergeReader, "freshSource">, repo: string, inputs: Pick<PullInput, "pull" | "review">[]): Promise<PullInput[]> {
+  async #prepareInputs(github: Pick<GitHubMergeReader, "freshSource">, repo: string, inputs: Pick<PullInput, "pull" | "review" | "prSize">[]): Promise<PullInput[]> {
     if (this.#stopping.signal.aborted || inputs.length === 0) return [];
     const store = this.#options.store;
     const fingerprints = inputs.map(({ pull, review }) =>
