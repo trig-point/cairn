@@ -13,7 +13,7 @@ import test, { type TestContext } from "node:test";
 import { approachRequirements, approachVerdict, ReviewAdmission } from "@cairn/critic-harness";
 import { parseApproachOptions, prepareApproach, readApproachRun } from "../src/review-panel/approach.ts";
 import { calibrationPanelIdentity, runReviewPanelCommand } from "../src/review-panel/command.ts";
-import { openSeatLogins } from "../src/review-panel/seat-login.ts";
+import { openSeatLogins } from "@cairn/connector/review-seat-login";
 import { readReviewRunManifest, resolveReviewRunsRoot } from "../src/review-panel/run-state.ts";
 import { admissionFixture, fixtureHost, gitIn, posix, requestSandbox } from "./support/review-panel-fixtures.mts";
 import { writeFixtureLoginShell } from "../../../test-support/agent-cli.mts";

@@ -10,7 +10,7 @@ import { parseReviewPanelOptions, requiredPromptFile, reviewHeadOption } from ".
 import { noReviewerVerdict, type PanelEnvelope } from "./panel-envelope.ts";
 import { adaptReviewEnvelope } from "./review-adapter.ts";
 import { readReviewRunManifest, resolveReviewRunsRoot } from "./run-state.ts";
-import { readReviewConfig } from "./seat-login.ts";
+import { readReviewConfig } from "@cairn/connector/review-seat-login";
 
 const usage = [
   "cairn review-panel ship run --expected-head <sha> --request-id <id> --prompt-file <path> [review-panel options]",

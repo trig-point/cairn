@@ -724,14 +724,6 @@
       "arguments": "launch",
       "reason": "readRiskAnswer: a parameter reaches askHost"
     },
-    "packages/cli/src/review-panel/seat-login.ts#openSeatLogins": {
-      "value": [
-        ""
-      ],
-      "result": [],
-      "arguments": "launch",
-      "reason": "openSeatLogins: a parameter reaches unlessMoving"
-    },
     "packages/cli/src/review-panel/ship-review.ts#runShipReviewCommand": {
       "value": [
         ""
@@ -1990,6 +1982,22 @@
       "result": [],
       "arguments": "launch",
       "reason": "stopUnsupervisedConnector: a parameter reaches a PowerShell launch"
+    },
+    "packages/connector/src/review-seat-login.ts#openSeatLogins": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "openSeatLogins: a parameter reaches unlessMoving"
+    },
+    "packages/connector/src/review-seat-login.ts#runReviewSeat": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "runReviewSeat: a parameter reaches openSeatLogins"
     },
     "packages/connector/src/shell-prompt.ts#shellPrompt": {
       "value": [
@@ -3552,15 +3560,11 @@
     },
     "packages/cli/src/review-panel/repair.ts": {
       "count": 5,
-      "reason": "askSeat in checkRepair; checkRepair in run; openSeatLogins in askSeat; runPanel in runRepair; runRepair in runReviewRepairCommand"
+      "reason": "askSeat in checkRepair; checkRepair in run; runPanel in runRepair; runRepair in runReviewRepairCommand; runReviewSeat in askSeat"
     },
     "packages/cli/src/review-panel/risk-question.ts": {
       "count": 5,
       "reason": "askHost in askRiskQuestion (2); askHost in readRiskAnswer (2); requestLocalReviewHistory in askHost"
-    },
-    "packages/cli/src/review-panel/seat-login.ts": {
-      "count": 10,
-      "reason": "askGatewaysMoving in unlessMoving; openGeminiSeatRoute in openSeatLogins; openReviewClaudeRoute in openSeatLogins; openReviewCodexRoute in openSeatLogins; openReviewGeminiKey in openGeminiSeatRoute; openReviewGeminiRoute in openSeatLogins; unlessMoving in openSeatLogins (4)"
     },
     "packages/cli/src/review-panel/ship-review.ts": {
       "count": 4,
@@ -3925,6 +3929,10 @@
     "packages/connector/src/restart.ts": {
       "count": 29,
       "reason": "a PowerShell string in readProcessIdentity (2); connectorRestartInvocation in presentSupervisorInvocation (2); connectorRestartInvocation in restartConnector (5); isRecordedProcessAlive in waitForReplacementConnector; isRecordedProcessAlive in waitForSystemdReplacement; isSupervisorAvailable in presentSupervisorInvocation; readProcessIdentity in isRecordedProcessAlive; readProcessIdentity in recordConnectorProcess (2); readProcessIdentity in stopUnsupervisedConnector (2); runCommand in readProcessIdentity (3); stopTaskJob in restartConnector; systemPowerShell in connectorRestartInvocation; systemPowerShell in isSupervisorAvailable (3); systemPowerShell in readProcessIdentity; systemPowerShell in runCommand; waitForReplacementConnector in restartConnector; waitForSystemdReplacement in restartConnector"
+    },
+    "packages/connector/src/review-seat-login.ts": {
+      "count": 11,
+      "reason": "askGatewaysMoving in unlessMoving; openGeminiSeatRoute in openSeatLogins; openReviewClaudeRoute in openSeatLogins; openReviewCodexRoute in openSeatLogins; openReviewGeminiKey in openGeminiSeatRoute; openReviewGeminiRoute in openSeatLogins; openSeatLogins in runReviewSeat; unlessMoving in openSeatLogins (4)"
     },
     "packages/connector/src/shell-prompt.ts": {
       "count": 4,

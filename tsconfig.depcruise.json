@@ -81,6 +81,7 @@
       "@cairn/connector/windows-publish-privacy": ["packages/connector/src/corpus/windows-publish-privacy.ts"],
       "@cairn/connector/paid-conversations": ["packages/connector/src/paid-conversations.ts"],
       "@cairn/connector/dispatch-roster": ["packages/connector/src/dispatch-roster.ts"],
+      "@cairn/connector/review-seat-login": ["packages/connector/src/review-seat-login.ts"],
       "@cairn/connector/spawn-relay-client": ["packages/connector/src/spawn-relay-client.ts"],
       "@cairn/contract/browser-validation": ["packages/contract/src/browser-validation.ts"],
       "@cairn/contract/operator-ruling": ["packages/contract/src/operator-ruling.ts"],
