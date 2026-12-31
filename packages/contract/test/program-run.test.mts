@@ -4,7 +4,7 @@ import "../../../test-support/require-isolated-home.mts";
 import { mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import fs from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { JOURNAL_REPLACE_DELAYS_MS, readRunJournal, saveRunJournal, setJournalDirection, writeRunJournalAtomically } from "../src/run-journal.ts";
@@ -17,6 +17,10 @@ import { archiveDamagedProgramRun, followEndedMove, openProgramRun, PROGRAM_RUN_
 
 const START = "2027-01-15T18:30:00.000Z";
 const LATER = "2027-01-15T18:31:00.000Z";
+
+void test("the role move journal resolves without an inherited HOME", () => {
+  assert.equal(resolveProgramRunPath(ROLE_MOVE_RUN, {}), resolveProgramRunPath(ROLE_MOVE_RUN, { HOME: homedir() }));
+});
 
 void test("archiving a damaged journal that disappeared leaves no empty archive", async (context) => {
   const root = await realpath(await mkdtemp(join(tmpdir(), "cairn-program-run-")));
