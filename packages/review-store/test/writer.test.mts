@@ -4139,3 +4139,16 @@ void test("the parser keeps a second reviewer optional when its effort changes",
   assert.equal(result.size, "full");
   assert.ok(!result.fullMissing?.some((reason) => reason.includes("opus")));
 });
+
+void test("an added reviewer with an unknown company still casts its vote", () => {
+  const added = "review.gateway.high.unlisted-model-4";
+  const at = "2026-12-28T00:00:00.000Z";
+  const setup = [{ ...reported(at, sol, "sonnet", added), enabledOnly: true as const }];
+  const result = counted([countRun("r1", [[sol, "SHIP"], ["sonnet", "SHIP"], [added, "HOLD"]])], { setUp: setup });
+  assert.equal(result.result, "passed");
+  assert.deepEqual(result.own, { ship: 2, hold: 1 });
+  assert.equal(result.reviewers.find((reviewer) => reviewer.reviewer === added)?.company, null);
+  const uncertain = [{ ...reported(at, sol, added), enabledOnly: true as const }];
+  assert.equal(companiesNowOf(uncertain).state, "unknown");
+  assert.equal(counted([countRun("r2", [[sol, "SHIP"], [added, "SHIP"]])], { setUp: uncertain }).result, "no-result");
+});

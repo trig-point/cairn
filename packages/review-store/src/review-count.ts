@@ -16,8 +16,8 @@ export const GOOGLE_REPAIR_AUTHOR_MODELS = [GEMINI_HYDROGEN_MODEL, GEMINI_HELIUM
 
 function knownSeat(id: string) {
   const parsed = parseReviewSeatId(id);
-  if (parsed === undefined || parsed.company === undefined) return undefined;
-  return { name: parsed.name, company: parsed.company, aside: parsed.kind === "conventions",
+  if (parsed === undefined) return undefined;
+  return { name: parsed.name, company: parsed.company ?? null, aside: parsed.kind === "conventions",
     whenAlone: parsed.kind !== "conventions" && parsed.whenAlone,
     key: parsed.kind === "reviewer" && parsed.name === id && id.startsWith(`${parsed.family}.`)
       ? JSON.stringify([parsed.provider, parsed.model]) : parsed.name,
@@ -58,7 +58,7 @@ export type ReviewCount = Readonly<{
   fullMissing?: readonly string[];
   own: Readonly<Tally>;
   counted: Readonly<Tally>;
-  reviewers: readonly Readonly<{ reviewer: string; company: ReviewCompany; models: readonly string[]; own: Word; effective: Effective;
+  reviewers: readonly Readonly<{ reviewer: string; company: ReviewCompany | null; models: readonly string[]; own: Word; effective: Effective;
     reasons: readonly string[]; runs: readonly CountKey[] }>[];
   openHolds: readonly Readonly<CountKey & { reviewer: string }>[];
   /** The commit's runs with a review that no recorded round names. */
@@ -80,7 +80,7 @@ export const needsReader = (path: string) => !harmlessPath(path, generalRiskEntr
 const keyOf = ({ machine, runId }: CountKey) => JSON.stringify([machine, runId]);
 const optInReviewers = new Set([...optInReviewSeatIds].flatMap((id) => reviewerOf(id) ?? []));
 
-type Seat = CountKey & { key: string; reviewer: string; recordedReviewer: string; company: ReviewCompany; aside: boolean; model: string; word: Word; votes: boolean; read: ReadonlySet<string> };
+type Seat = CountKey & { key: string; reviewer: string; recordedReviewer: string; company: ReviewCompany | null; aside: boolean; model: string; word: Word; votes: boolean; read: ReadonlySet<string> };
 
 /** Every verdict that counts. A dirty folder takes the verdict from the seats that read it. */
 function verdicts(runs: readonly CountRun[]): Seat[] {
@@ -123,10 +123,10 @@ function newestAnswers(reports: readonly CountSetUp[]) {
   const recent = [...reports]
     .sort((left, right) => Date.parse(left.at) - Date.parse(right.at) || Date.parse(left.receivedAt) - Date.parse(right.receivedAt));
   const latest = new Map(recent.map((report) => [report.machine, report]));
-  const newest = new Map<string, { key: string; reviewer: string; company: ReviewCompany; whenAlone: boolean; setUp: boolean }>();
+  const newest = new Map<string, { key: string; reviewer: string; company: ReviewCompany | null; whenAlone: boolean; setUp: boolean }>();
   for (const report of latest.values()) {
     // One reviewer can be reached in more than one way, and any way that is set up will do.
-    const answers = new Map<string, { key: string; reviewer: string; company: ReviewCompany; whenAlone: boolean; setUp: boolean }>();
+    const answers = new Map<string, { key: string; reviewer: string; company: ReviewCompany | null; whenAlone: boolean; setUp: boolean }>();
     for (const { seatId, state } of report.reviewers) {
       const known = knownSeat(seatId);
       if (!known || known.aside || state === "unknown" || (report.enabledOnly !== true && optInReviewSeatIds.has(seatId))) continue;
@@ -136,11 +136,12 @@ function newestAnswers(reports: readonly CountSetUp[]) {
     for (const [name, answer] of answers) newest.set(JSON.stringify([report.machine, name]), answer);
   }
   const eligible = [...newest.values()].filter((answer) => answer.setUp);
-  const companies = new Set(eligible.map(({ company }) => company));
+  const companies = new Set(eligible.flatMap(({ company }) => company === null ? [] : [company]));
+  const unknownCompany = eligible.some(({ company }) => company === null);
   const configured = [...latest.values()].filter((report) => report.enabledOnly === true);
   const enabled = configured.length === 0 ? undefined : new Set(configured.flatMap(({ reviewers }) =>
     reviewers.flatMap(({ seatId }) => knownSeat(seatId)?.key ?? [])));
-  return { reported: newest.size > 0, companies, latest: [...latest.values()],
+  return { reported: newest.size > 0, companies, unknownCompany, latest: [...latest.values()],
     enabled,
     reviewers: new Map(eligible.filter(({ whenAlone }) => companies.size === 1 || !whenAlone).map(({ key, reviewer }) => [key, reviewer])) };
 }
@@ -162,8 +163,9 @@ export function offeredCompanies(roster: readonly ReviewPanelSeat[] = reviewPane
 
 /** What is set up now, from reports the caller already limited to the last 30 days. */
 export function companiesNowOf(reports: readonly CountSetUp[], offered?: readonly ReviewCompany[]): CompaniesNow {
-  const { reported, companies, latest } = newestAnswers(reports);
+  const { reported, companies, unknownCompany, latest } = newestAnswers(reports);
   if (!reported) return { state: "unknown" };
+  if (unknownCompany && companies.size < 2) return { state: "unknown" };
   // A computer that could not tell for any reviewer may be the one with the second company.
   const told = new Set(latest.filter((report) => report.reviewers.some(({ seatId, state }) => state !== "unknown" && knownSeat(seatId) !== undefined
     && (report.enabledOnly === true || !optInReviewSeatIds.has(seatId))))
@@ -185,7 +187,7 @@ const modelsFor = (voters: readonly Voter[], path: string | undefined) => new Se
 function judgeFile(readers: readonly Voter[], against: readonly Voter[], companyMinimum: number,
   required: readonly ReviewCompany[], path: string | undefined, reported: boolean) {
   const full = readers.filter((voter) => !voter.aside);
-  const read = new Set(full.map((voter) => voter.company));
+  const read = new Set(full.flatMap((voter) => voter.company === null ? [] : [voter.company]));
   const missing = [
     ...(full.length < 2 || modelsFor(full, path).size < 2 ? ["two reviewers with two different models"] : []),
     ...(read.size < companyMinimum ? [companyDeficit(companyMinimum, reported)] : []),
@@ -200,7 +202,7 @@ const companyDeficit = (minimum: number, reported: boolean) => reported ? minimu
 function fullDeficits(readers: readonly Voter[], setup: ReturnType<typeof companiesSetUp>, required: readonly ReviewCompany[], path: string | undefined): string[] {
   const eligible = readers.filter(({ aside, reviewer, key }) => !aside &&
     (setup.reviewers.size === 0 ? setup.enabled?.has(key) ?? !optInReviewers.has(reviewer) : setup.reviewers.has(key)));
-  const companies = new Set(eligible.map(({ company }) => company));
+  const companies = new Set(eligible.flatMap(({ company }) => company === null ? [] : [company]));
   const small = setup.reviewers.size > 0 && setup.companies.size < 3;
   return [
     ...(small ? [...setup.reviewers].filter(([key]) => !eligible.some((voter) => voter.key === key)).map(([, name]) => `a verdict from ${name}`)
@@ -213,18 +215,20 @@ function fullDeficits(readers: readonly Voter[], setup: ReturnType<typeof compan
 
 function coverage(input: CountInput, seats: readonly Seat[], voted: readonly Voter[]) {
   const setup = companiesSetUp(input);
-  const companies = new Set([...setup.companies, ...input.required, ...seats.filter((seat) => seat.votes && !seat.aside).map(({ company }) => company)]);
+  const unknownCompany = setup.unknownCompany || seats.some((seat) => seat.votes && !seat.aside && seat.company === null);
+  const companies = new Set([...setup.companies, ...input.required, ...seats.filter((seat) => seat.votes && !seat.aside)
+    .flatMap(({ company }) => company === null ? [] : [company])]);
   const paths = [...new Set(input.runs.flatMap((run) => run.changedFiles))].filter(needsReader).sort();
   const files = paths.map((path) => ({ path, readers: voted.filter((voter) => voter.read.has(path)) }));
   // Text-only and generated changes still need a quorum when a panel is required.
   const subjects = files.length ? files : [{ path: undefined, readers: voted.filter((voter) => voter.inGroup) }];
   const idle = voted.filter((voter) => !subjects.some(({ readers }) => readers.includes(voter)));
-  const minimum = setup.reviewers.size === 0 || companies.size >= 2 ? 2 : 1;
+  const minimum = setup.reviewers.size === 0 || unknownCompany || companies.size >= 2 ? 2 : 1;
   const judged = subjects.map(({ readers, path }) => judgeFile(readers, idle, minimum, input.required, path, setup.reported));
   const deficits = subjects.flatMap(({ path, readers }) => fullDeficits(readers, setup, input.required, path).map((reason) => `${path ?? "whole change"}: ${reason}`));
   const size = judged.some(({ missing }) => missing.length > 0) ? "neither" as const : deficits.length > 0 ? "quick" as const : "full" as const;
   const fullMissing = [...deficits, ...(setup.reviewers.size === 0 ? [missingSetup] : [])];
-  return { files, judged, size, fullMissing, ...(setup.reported && { oneCompany: companies.size <= 1 }) };
+  return { files, judged, size, fullMissing, ...(setup.reported && (!unknownCompany || companies.size >= 2) && { oneCompany: companies.size <= 1 }) };
 }
 
 /** Whether a reviewer said something that a recorded round has to judge. */
@@ -300,5 +304,5 @@ export function countReview(input: CountInput): ReviewCount {
 }
 
 /** Whether this seat ID and that one are the same reviewer. */
-export const reviewSeatCompany = (id: string) => knownSeat(id)?.company;
+export const reviewSeatCompany = (id: string) => knownSeat(id)?.company ?? undefined;
 export const sameReviewer = (left: string, right: string) => knownSeat(left) !== undefined && knownSeat(left)?.key === knownSeat(right)?.key;
