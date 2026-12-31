@@ -23,8 +23,10 @@ void test("director notices batch linked tickets and rearm only after confirmed 
   const calls: string[][] = [], sent: { text: string; receipts: NoticeReceipts }[] = [], errors: unknown[] = [];
   const driver = new LinearDriver({ connectionId: "linear", connection: { reviewStates: {}, pullRequestConnectionId: "github", refreshIntervalSeconds: 900 },
     keySource: () => Promise.resolve({ kind: "key", key: "fixture" }), quota: new LinearQuota(() => new Date()),
-    fetchRequest: async (_input, init) => {
-      const { query, variables } = JSON.parse(String(init?.body)) as { query: string; variables: Record<string, string> };
+    fetchRequest: (_input, init) => {
+      const body = init?.body;
+      if (typeof body !== "string") assert.fail("Expected a JSON request body");
+      const { query, variables } = JSON.parse(body) as { query: string; variables: Record<string, string> };
       assert.match(query, /query DecisionTicketStates\(/u);
       const keys = Object.values(variables), problems: object[] = [];
       calls.push(keys);
@@ -34,7 +36,7 @@ void test("director notices batch linked tickets and rearm only after confirmed 
         const current = key === "CAI-1" ? state : "canceled";
         return [alias, current === "unread" ? null : { trashed: false, state: { type: current === "done" ? "completed" : current === "open" ? "started" : current } }];
       }));
-      return Response.json({ data, ...(problems.length ? { errors: problems } : {}) });
+      return Promise.resolve(Response.json({ data, ...(problems.length ? { errors: problems } : {}) }));
     },
   });
   const make = () => designDecisionNotices({

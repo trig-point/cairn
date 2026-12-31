@@ -9,7 +9,6 @@ import { linearUuid } from "./tracked-work-keys.ts";
 import { readsOutsideTickets, type OutsideTicket, type OutsideTicketReader } from "./tracked-work-outside-tickets.ts";
 import { isOpen } from "./tracked-work-state.ts";
 import type { TrackedWorkStore } from "./tracked-work-store.ts";
-import type { designDecisionCompliance } from "./design-decision-compliance.ts";
 
 /** Counted from the start's acceptance; what is not read by then is "not read". */
 export const START_JUDGE_LIMITS = Object.freeze({ running: 4, waiting: 100, ms: 10_000 });
@@ -40,7 +39,8 @@ export type StartReasonsOptions = Readonly<{
   store: () => TrackedWorkStore | undefined;
   choose: (teamKey: string) => Choice;
   github: Pick<GitHubMergeReader, "readPlansNow"> | undefined;
-  decisionStops?: ReturnType<typeof designDecisionCompliance>["stops"] | undefined;
+  decisionStops?: ((ticket: Readonly<{ connectionId: string; issueId: string; title: string; updatedAt: string; description: string | null | undefined }>) =>
+    { reasons: StartReason[]; advisories: string[] }) | undefined;
   now?: () => number;
   diagnostics: (message: unknown) => void;
 }>;
