@@ -739,17 +739,40 @@ void test("rehearsal store discovery leaves ask output and live config out of th
   assert.deepEqual(child.map(store => store.saved), ["tracked-work", "operator-asks"]);
 });
 
-void test("rehearsal store discovery reports the exit code and bounded error tail", async context => {
+void test("rehearsal store discovery reports the exit code and bounded error tail", { timeout: readTestTimeout(undefined, "hangCeilingMs") }, async context => {
   const release = scratch(context), bin = join(release, "packages", "cli", "dist");
   mkdirSync(bin, { recursive: true });
   writeFileSync(join(bin, "bin.js"), `process.stderr.write("discard-me" + "x".repeat(10000) + "store failed"); process.exitCode = 7;`);
   await assert.rejects(readRehearsalStores(release, "config", { profile: release }, readTestTimeout(undefined, "hangCeilingMs")), (error: Error) => {
-    assert.match(error.message, /7/u);
+    assert.match(error.message, /exit code 7/u);
     assert.match(error.message, /store failed/u);
     assert.doesNotMatch(error.message, /discard-me/u);
-    assert.ok(error.message.length < 10000);
+    assert.ok(error.message.length <= 4200);
     return true;
   });
+  writeFileSync(join(bin, "bin.js"), "process.stdin.resume();");
+  const worker = new Worker(`
+    const { parentPort, workerData } = require("node:worker_threads");
+    const timers = require("node:timers"), realTimer = timers.setTimeout;
+    let advance;
+    timers.setTimeout = (callback, delay, ...args) => {
+      if (delay !== workerData.deadline) return realTimer(callback, delay, ...args);
+      advance = () => callback(...args);
+      return { unref() {} };
+    };
+    import(workerData.runner).then(async ({ readRehearsalStores }) => {
+      const result = readRehearsalStores(workerData.release, "config", { profile: workerData.release }, workerData.deadline);
+      if (!advance) throw new Error("Child timeout was not scheduled");
+      advance();
+      try { await result; parentPort.postMessage("unexpected success"); }
+      catch (error) { parentPort.postMessage(error.message); }
+    }).catch(error => { throw error; });
+  `, { eval: true, workerData: { runner: new URL("./host-deploy-runner.mts", import.meta.url).href, release, deadline: 123456 } });
+  context.after(() => worker.terminate());
+  const message = await new Promise<string>((resolve, reject) => {
+    worker.once("message", resolve).once("error", reject).once("exit", code => reject(new Error(`Worker exited ${String(code)} before reporting`)));
+  });
+  assert.match(message, /timed out.*SIGKILL/u);
 });
 
 void test("rehearsal store discovery reports the signal that killed the child", { skip: process.platform === "win32" }, async context => {
