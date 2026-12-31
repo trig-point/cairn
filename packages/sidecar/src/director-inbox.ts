@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { closeSync, fchmodSync, lstatSync, linkSync, mkdirSync, mkdtempSync, openSync, renameSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DatabaseSync, type SQLOutputValue } from "node:sqlite";
@@ -7,7 +7,7 @@ import {
   DIRECTOR_INBOX_MAX_UNREAD_BYTES, DIRECTOR_INBOX_MAX_UNREAD_ENTRIES, DIRECTOR_INBOX_MAX_WAKE_PROBLEM_CHARS,
   DIRECTOR_MESSAGE_MAX_BYTES, DIRECTOR_RESET_NOTICE_SENDER, directorInboxResultSchema, fleetParentRefFromWire, fleetParentRefKey, resolveFleetParentRef, validateDirectorReport,
   AGENT_MESSAGE_MAX_BYTES, checkAgentMessageText, HOST_INBOX_LIMITS, hostInboxEntrySchema, inboxJsonBytes, MESSAGE_KEPT_MS,
-  type DirectorInboxRequestMessage, type DirectorInboxResultMessage, type DirectorMessage, type DirectorReport,
+  type AgentInboxRequestMessage, type AgentInboxResultMessage, type DirectorInboxRequestMessage, type DirectorInboxResultMessage, type DirectorMessage, type DirectorReport,
   type HostInboxBox, type HostInboxEntry, type HostInboxPriority, type HostInboxUrgent, type TurnCompletionIdentity,
 } from "@cairn/contract";
 import { readCompletionReport } from "@cairn/contract/fleet";
@@ -20,6 +20,7 @@ import type { RouterDispositionTable, RouterHandlerContext } from "./router/rout
 import type { AgentRoleRef, SenderIdentityStore } from "./sender-identity.ts";
 import { existingDatabaseUri } from "./sqlite-uri.ts";
 
+type AgentInboxResult = AgentInboxResultMessage["result"];
 type Operation = DirectorInboxRequestMessage["operation"];
 type Result = DirectorInboxResultMessage["result"];
 type Refusal = Extract<Result, { kind: "error" }>;
@@ -356,13 +357,20 @@ function inboxRows(db: DatabaseSync, keys: string, box: HostInboxBox, openOnly: 
     .all(keys, box, after?.priority ?? null, after?.store ?? null, after?.seq ?? null, openOnly ? -1 : HOST_INBOX_LIMITS.pageEntries + 1);
 }
 
+function hostEntryFrom(row: SqlRow): HostInboxEntry {
+  return hostInboxEntrySchema.parse({ ...JSON.parse(String(row.record)) as object, id: row.id, seq: row.seq, box: row.box,
+    priority: row.priority === 0 ? "director" : "normal", postedAt: row.posted_at, readAt: row.read_at,
+    ackedAt: row.acked_at, wakeProblem: row.wake_problem });
+}
+
 function itemFrom(row: SqlRow): HostInboxItem {
-  const record: unknown = JSON.parse(String(row.record));
   return row.origin === "director"
-    ? { store: "director", entry: entrySchema.parse(record) }
-    : { store: "orchestrator", entry: hostInboxEntrySchema.parse({ ...(record as object), id: row.id, seq: row.seq, box: row.box,
-      priority: row.priority === 0 ? "director" : "normal", postedAt: row.posted_at, readAt: row.read_at,
-      ackedAt: row.acked_at, wakeProblem: row.wake_problem }) };
+    ? { store: "director", entry: entrySchema.parse(JSON.parse(String(row.record))) }
+    : { store: "orchestrator", entry: hostEntryFrom(row) };
+}
+
+function stampHostRead(db: DatabaseSync, id: string, at: string): void {
+  db.prepare("UPDATE inbox_entries SET read_at = ?, wake_problem = NULL WHERE id = ?").run(at, id);
 }
 
 function readInboxPage(db: DatabaseSync, keys: string, box: HostInboxBox, at: string, after?: HostInboxCursor): InboxPage {
@@ -376,7 +384,7 @@ function readInboxPage(db: DatabaseSync, keys: string, box: HostInboxBox, at: st
     if (entries.length > 0 && inboxJsonBytes([...entries, stamped]) > HOST_INBOX_LIMITS.pageBytes) break;
     entries.push(stamped);
     if (item.store === "director") stampLegacyRead(db, item.entry.id, at);
-    else db.prepare("UPDATE inbox_entries SET read_at = ?, wake_problem = NULL WHERE id = ?").run(at, item.entry.id);
+    else stampHostRead(db, item.entry.id, at);
   }
   const last = rows[entries.length - 1];
   return entries.length < rows.length && last !== undefined
@@ -393,6 +401,53 @@ function acknowledgeInbox(db: DatabaseSync, keys: string, target: HostInboxAddre
   if (changed.changes === 0) return { target, kind: "not-found" };
   if (target.store === "orchestrator") db.prepare("UPDATE inbox_notices SET entry_id = NULL WHERE entry_id = ?").run(target.id);
   return { target, kind: "acked" };
+}
+
+type AgentInboxRead = Extract<AgentInboxRequestMessage["operation"], { action: "read" }>;
+
+function readAgentInbox(db: DatabaseSync, keys: DirectorKeys, { box, cursor }: AgentInboxRead,
+  at: string, cursorKey: Buffer): AgentInboxResult {
+  const owner = keys.find(cairnKey) ?? keys[0];
+  const sign = (position: string) => createHmac("sha256", cursorKey)
+    .update(JSON.stringify([owner, box ?? "all", position])).digest("base64url");
+  const [, point, mac] = cursor?.match(/^(\d+\.[0-2]\.\d+)\.([\w-]+)$/u) ?? [];
+  const expected = point === undefined ? undefined : Buffer.from(sign(point));
+  const supplied = mac === undefined ? undefined : Buffer.from(mac);
+  if (cursor !== undefined && (supplied === undefined || expected === undefined ||
+    supplied.length !== expected.length || !timingSafeEqual(supplied, expected))) {
+    return { kind: "error", code: "invalid", detail: "Invalid inbox cursor" };
+  }
+  const [watermark, rank = "-1", seq = "0"] = point?.split(".") ?? [];
+  const snapshot = watermark === undefined
+    ? Number(db.prepare("SELECT seq FROM sqlite_sequence WHERE name = 'inbox_entries'").get()?.seq ?? 0)
+    : Number(watermark);
+  const rows = db.prepare(`WITH waiting AS (
+    SELECT *, CASE WHEN box = 'orchestrators' THEN priority ELSE ${String(normalPriority + 1)} END AS rank
+    FROM inbox_entries WHERE recipient IN ${forKeys} AND acked_at IS NULL AND seq <= ? AND (? IS NULL OR box = ?)
+  ) SELECT * FROM waiting WHERE (rank, seq) > (?, ?) ORDER BY rank, seq LIMIT ?`)
+    .all(JSON.stringify(keys), snapshot, box ?? null, box ?? null, Number(rank), Number(seq), HOST_INBOX_LIMITS.pageEntries + 1);
+  const entries: HostInboxEntry[] = [];
+  for (const row of rows.slice(0, HOST_INBOX_LIMITS.pageEntries)) {
+    const entry = hostEntryFrom({ ...row, read_at: at, wake_problem: null });
+    if (entries.length > 0 && inboxJsonBytes([...entries, entry]) > HOST_INBOX_LIMITS.pageBytes) break;
+    entries.push(entry);
+    stampHostRead(db, entry.id, at);
+  }
+  const last = rows[entries.length - 1];
+  if (entries.length === rows.length || last === undefined) return { kind: "entries", entries, hasMore: false };
+  const next = [snapshot, last.rank, last.seq].join(".");
+  return { kind: "entries", entries, hasMore: true, nextCursor: `${next}.${sign(next)}` };
+}
+
+function acknowledgeAgentInbox(db: DatabaseSync, owners: DirectorKeys, ids: readonly string[], at: string): AgentInboxResult {
+  const keys = JSON.stringify(owners);
+  const find = db.prepare(`SELECT acked_at FROM inbox_entries WHERE id = ? AND recipient IN ${forKeys}`);
+  return { kind: "acked", results: ids.map(id => {
+    const entry = find.get(id, keys);
+    if (entry === undefined) return { id, status: "not-found" };
+    if (entry.acked_at !== null) return { id, status: "already-acked" };
+    return { id, status: acknowledgeInbox(db, keys, { store: "orchestrator", id }, at).kind };
+  }) };
 }
 
 function receiptFor(db: DatabaseSync, request: HostInboxSend, text: string | undefined): SendResult | undefined {
@@ -865,11 +920,13 @@ export function directorInboxDisposition(options: Options): Handler & DirectorIn
   postResetNotice(key: string, node: string, text: string, confirmation?: boolean): boolean;
   findMessage(id: string, sender: AgentRoleRef | undefined, text: string, question: boolean): "same" | "differs" | undefined;
   hostInbox: ReturnType<typeof hostInboxStorage>;
+  agentInbox: RouterDispositionTable["agent.inbox.request"] & { kind: "handler" };
   close(): void;
 } {
   let db: DatabaseSync | undefined;
   let closed = !options.hosted;
   const now = options.now ?? (() => new Date());
+  const cursorKey = randomBytes(32);
   let lastPurge = -Infinity;
   const store = () => {
     if (closed) throw new Error("The host inbox is closed");
@@ -938,9 +995,37 @@ export function directorInboxDisposition(options: Options): Handler & DirectorIn
     return inTransaction(database, () => updateEntry(database, operation, keys, { node, owner, paneId }, options, now));
   }
 
+  function dispatchAgentInbox({ paneId, operation }: AgentInboxRequestMessage, context: RouterHandlerContext): AgentInboxResult {
+    const node = context.laneNodeId;
+    if (node === undefined || !isCurrentLane(context)) return { kind: "error", code: "unauthenticated" };
+    const roster = options.feed.getRoster({ completedOnly: true });
+    const caller = options.identities.resolvePaneIdentity(node, paneId, roster);
+    if (caller === undefined) return { kind: "error", code: "not-found" };
+    const database = store();
+    return inTransaction(database, () => {
+      const keys = directorKeys(database, caller.ref, options.identities.alternateRef(caller.ref, roster), options.onError);
+      const at = now().toISOString();
+      return operation.action === "read" ? readAgentInbox(database, keys, operation, at, cursorKey)
+        : acknowledgeAgentInbox(database, keys, operation.ids, at);
+    });
+  }
+
   return {
     kind: "handler",
     hostInbox: hostInboxStorage(store, error => { options.onError(error); }, now),
+    agentInbox: {
+      kind: "handler",
+      handle(message, context) {
+        let result: AgentInboxResult;
+        try {
+          result = dispatchAgentInbox(message, context);
+        } catch (error) {
+          options.onError(error);
+          result = { kind: "error", code: "unavailable" };
+        }
+        context.send({ type: "agent.inbox.result", requestId: message.requestId, result });
+      },
+    },
     handle({ requestId, operation, paneId }, context) {
       let result: Result;
       try {

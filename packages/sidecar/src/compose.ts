@@ -2534,7 +2534,7 @@ async function composeStartedSidecar(
   const laneModelSettings = composeLaneModelSettings(options.laneTemplatesPath, uplink, diagnostics);
   const router = new MessageRouter({
     dispositions: {
-      ...controller.createDispositionTable(inbox),
+      ...controller.createDispositionTable(inbox, inbox.agentInbox),
       "workflow-change.request": workflowChanges,
       "pull-request-agent.request": pullRequestAgents.disposition,
       "pull-request-agent.find": pullRequestFindDisposition({ agents: pullRequestAgents, find: createOpenPullRequestFind(githubLookups),
