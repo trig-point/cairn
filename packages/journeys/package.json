@@ -20,7 +20,7 @@
     "typecheck:direct": "tsc --project tsconfig.json --noEmit"
   },
   "dependencies": {
-    "@actions/artifact": "2.3.2",
+    "@actions/artifact": "6.3.1",
     "@cairn/cli": "workspace:*",
     "@cairn/connector": "workspace:*",
     "@cairn/contract": "workspace:*",
