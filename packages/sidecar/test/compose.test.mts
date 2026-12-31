@@ -630,7 +630,7 @@ void test("the held sidecar serves only direct update probes until open", { time
   pinned.exec("CREATE TABLE pinned_sizes (node_id TEXT, cairn_agent_id TEXT, seen_ms INTEGER); INSERT INTO pinned_sizes VALUES ('member', 'agent', 0)");
   const actions = context.mock.method(GitHubActionsActivity.prototype, "refresh", () => Promise.resolve());
   const updateHold: HostUpdateHold = { kind: "hold" as const, digest: "a".repeat(64), journalPath: join(root, "journal.json"),
-    pointerPath: join(root, "pointer.json"), decisionPath, reread: async () => updateHold };
+    pointerPath: join(root, "pointer.json"), decisionPath, reread: () => Promise.resolve(updateHold) };
   const sidecar = await composeSidecar({ ...base, sidecar: { ...base.sidecar,
     fleet: { statePath, machines: [], uplink: { bindHost: "127.0.0.1", port: 0 } },
     githubActions: { repository: "example/project", token: new SecretValue("fixture"), runnerToNode: {} },
