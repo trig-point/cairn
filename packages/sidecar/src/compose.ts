@@ -2804,12 +2804,22 @@ async function composeStartedSidecar(
   let sidecar: SidecarHandle;
   let appStore: ReturnType<typeof openAppSurfaceStore> | undefined;
   const loadStore = () => appStore ??= openAppSurfaceStore(statePath);
+  let appAgent: Promise<ReturnType<typeof createAppAgentRelay>> | undefined;
+  async function openAppAgentRelay() {
+    if (uplink === undefined || shuttingDown) return undefined;
+    return appAgent ??= loadStore()
+      .then(store => createAppAgentRelay(store, uplink, config.corpus.canonicalNodeId, config.input.deliveryTimeoutMilliseconds, diagnostics))
+      .catch(error => { appAgent = undefined; throw error; });
+  }
   const closeAppStore = () => appStore?.then(store => store.close(), (error: unknown) => diagnostics(error instanceof Error ? error.name : typeof error));
   try {
     sidecar = await startSidecar(config.sidecar, {
       appSurface: mountAppSurface({
         loadStore, canonicalNodeId: config.corpus.canonicalNodeId, report: diagnostics,
         readCorpusSection: uplink?.readCorpusSection.bind(uplink),
+        ...(uplink === undefined ? {} : { conversations: { openRelay: openAppAgentRelay, workerNodeId: hostNodeId,
+          checkWorker: nodeId => { uplink.appAgentRoute(nodeId, "app-agent.turn.start", config.input.deliveryTimeoutMilliseconds); },
+          stopping: holdStopping.signal } }),
       }),
       localSignIns: {
         path: join(cairnStateDirectory, LOCAL_SIGN_IN_FILE_NAME),
@@ -2980,15 +2990,9 @@ async function composeStartedSidecar(
   }, error => { if (!holdStopping.signal.aborted) throw error; });
   void opened.catch(diagnostics);
   let closePromise: Promise<void> | undefined;
-  let appAgent: Promise<ReturnType<typeof createAppAgentRelay>> | undefined;
   return {
     address: sidecar.address,
-    async openAppAgentRelay() {
-      if (uplink === undefined || shuttingDown) return undefined;
-      return appAgent ??= loadStore()
-        .then(store => createAppAgentRelay(store, uplink, config.corpus.canonicalNodeId, config.input.deliveryTimeoutMilliseconds, diagnostics))
-        .catch(error => { appAgent = undefined; throw error; });
-    },
+    openAppAgentRelay,
     connectorUplink: uplink,
     bulkMoves,
     pendingJoins,

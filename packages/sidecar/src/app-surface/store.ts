@@ -20,7 +20,7 @@ CREATE TABLE app_keys (
 CREATE TABLE conversations (
   conversationId TEXT PRIMARY KEY, appId TEXT NOT NULL, appUserId TEXT NOT NULL, definitionVersion INTEGER NOT NULL,
   grantVersion INTEGER NOT NULL, workerNodeId TEXT NOT NULL, sourceHash TEXT, metadataJson TEXT, activeTurnId TEXT,
-  lastTurnJson TEXT, createdAt TEXT NOT NULL, updatedAt TEXT NOT NULL, deletedAt TEXT) STRICT;
+  lastTurnJson TEXT, createdAt TEXT NOT NULL, updatedAt TEXT NOT NULL, deletedAt TEXT, contextNote TEXT) STRICT;
 CREATE INDEX conversations_owner ON conversations (appId, appUserId, deletedAt);
 CREATE TABLE event_sequences (conversationId TEXT PRIMARY KEY REFERENCES conversations, lastEventId INTEGER NOT NULL) STRICT;
 CREATE TABLE conversation_events (conversationId TEXT NOT NULL REFERENCES conversations, eventId INTEGER NOT NULL, eventJson TEXT NOT NULL,
@@ -34,14 +34,14 @@ CREATE TABLE idempotency_keys (
     CHECK (length(requestSha256) = 64 AND requestSha256 NOT GLOB '*[^0-9a-f]*'),
   responseJson TEXT NOT NULL, PRIMARY KEY (appId, appUserId, conversationId, operation, key)) STRICT;
 CREATE TABLE app_daily_usage (appId TEXT NOT NULL, utcDay TEXT NOT NULL, turnCount INTEGER NOT NULL CHECK (turnCount > 0), PRIMARY KEY (appId, utcDay)) STRICT;
-PRAGMA user_version = 2;`;
+PRAGMA user_version = 3;`;
 type Definition = { appId: string; definitionVersion: number; grantVersion: number; definitionJson: string; createdAt: string; updatedAt: string };
 type Section = { sectionId: string; name: string; allowedPrefixesJson: string; includedPathsJson: string;
   excludedPrefixesJson: string; createdAt: string; updatedAt: string };
 type Owner = [appId: string, appUserId: string, conversationId: string];
 type Conversation = { conversationId: string; appId: string; appUserId: string; definitionVersion: number; grantVersion: number;
   workerNodeId: string; sourceHash: string | null; metadataJson: string | null; activeTurnId: string | null;
-  lastTurnJson: string | null; createdAt: string; updatedAt: string; deletedAt: string | null };
+  lastTurnJson: string | null; createdAt: string; updatedAt: string; deletedAt: string | null; contextNote: string | null };
 type PurgeReason = "deleted" | "expired" | "grant_narrowed" | "app_deleted";
 type Tombstone = { conversationId: string; appId: string; workerNodeId: string; reason: PurgeReason; createdAt: string };
 type EventRow = { eventId: number; eventJson: string; createdAt: string };
@@ -81,8 +81,10 @@ export async function openAppSurfaceStore(statePath: string) {
     inTransaction(db, () => {
       const version = db.prepare("PRAGMA user_version").get()?.user_version;
       if (version === 0) db.exec(schema);
-      else if (version === 1) db.exec("ALTER TABLE app_definitions ADD COLUMN deletedAt TEXT; PRAGMA user_version = 2");
-      else if (version !== 2) throw new Error("Unsupported app surface database version");
+      else if (version === 1 || version === 2) {
+        if (version === 1) db.exec("ALTER TABLE app_definitions ADD COLUMN deletedAt TEXT");
+        db.exec("ALTER TABLE conversations ADD COLUMN contextNote TEXT; PRAGMA user_version = 3");
+      } else if (version !== 3) throw new Error("Unsupported app surface database version");
       const tables = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map(row => row.name));
       if ([...schema.matchAll(/^CREATE TABLE (\w+)/gmu)].some(match => !tables.has(match[1]))) throw new Error("App surface database is missing tables");
     });
@@ -98,9 +100,10 @@ export async function openAppSurfaceStore(statePath: string) {
   }
 }
 function storeOperations(db: DatabaseSync) {
+  let turnsRecovered = false;
   const getConversation = (...owner: Owner) => (db.prepare(`SELECT * FROM conversations WHERE ${owned}`).get(...owner) as Conversation | undefined) ?? null;
   function purge(chat: Conversation, reason: PurgeReason, at: string) {
-    db.prepare(`UPDATE conversations SET deletedAt = ?, updatedAt = ?, activeTurnId = NULL, lastTurnJson = NULL, metadataJson = NULL
+    db.prepare(`UPDATE conversations SET deletedAt = ?, updatedAt = ?, activeTurnId = NULL, lastTurnJson = NULL, metadataJson = NULL, contextNote = NULL
       WHERE ${owned}`).run(at, at, chat.appId, chat.appUserId, chat.conversationId);
     db.prepare("INSERT INTO purge_tombstones VALUES (?, ?, ?, ?, ?, NULL)").run(chat.conversationId, chat.appId, chat.workerNodeId, reason, at);
     db.prepare("DELETE FROM idempotency_keys WHERE appId = ? AND appUserId = ? AND conversationId = ?").run(chat.appId, chat.appUserId, chat.conversationId);
@@ -154,19 +157,31 @@ function storeOperations(db: DatabaseSync) {
         WHERE conversations.appId = ? AND appUserId = ? AND conversationId = ? AND deletedAt IS NOT NULL AND completedAt IS NULL`).get(...owner)?.workerNodeId as string | undefined;
     },
     recoverTurns(at: string): void {
+      if (turnsRecovered) return;
       const orphaned = db.prepare("SELECT appId, appUserId, conversationId, activeTurnId AS turnId FROM conversations WHERE activeTurnId IS NOT NULL").all() as
         { appId: string; appUserId: string; conversationId: string; turnId: string }[];
       for (const { appId, appUserId, conversationId, turnId } of orphaned) this.appendEvent([appId, appUserId, conversationId],
         JSON.stringify({ type: "turn_done", turnId, reason: "failed" }), at, undefined, { turnId, status: "failed" });
+      turnsRecovered = true;
     },
     listConversations: (appId: string, appUserId: string) => db.prepare(
       "SELECT * FROM conversations WHERE appId = ? AND appUserId = ? AND deletedAt IS NULL ORDER BY createdAt, conversationId").all(appId, appUserId) as Conversation[],
-    addConversation(chat: Omit<Conversation, "deletedAt" | "lastTurnJson" | "activeTurnId">) {
-      return db.prepare(`INSERT INTO conversations SELECT ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, NULL
+    addConversation(chat: Omit<Conversation, "deletedAt" | "lastTurnJson" | "activeTurnId" | "contextNote"> & { contextNote?: string | null }) {
+      return db.prepare(`INSERT INTO conversations SELECT ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, NULL, ?
         WHERE (?, ?) = (SELECT definitionVersion, grantVersion FROM app_definitions WHERE appId = ? AND deletedAt IS NULL
           ORDER BY definitionVersion DESC, grantVersion DESC LIMIT 1)`).run(chat.conversationId, chat.appId, chat.appUserId, chat.definitionVersion,
-        chat.grantVersion, chat.workerNodeId, chat.sourceHash, chat.metadataJson, chat.createdAt, chat.updatedAt,
+        chat.grantVersion, chat.workerNodeId, chat.sourceHash, chat.metadataJson, chat.createdAt, chat.updatedAt, chat.contextNote ?? null,
         chat.definitionVersion, chat.grantVersion, chat.appId).changes !== 0;
+    },
+    activeTurnCounts(appId: string) {
+      const row = db.prepare(`SELECT count(CASE WHEN appId = ? THEN 1 END) AS app, count(*) AS total
+        FROM conversations WHERE deletedAt IS NULL AND activeTurnId IS NOT NULL`).get(appId);
+      return [Number(row?.app), Number(row?.total)] as const;
+    },
+    eventTurnId(owner: Owner, type: "tool_call" | "question", id: string) {
+      return db.prepare(`SELECT json_extract(eventJson, '$.turnId') AS turnId FROM conversation_events
+        WHERE conversationId = (SELECT conversationId FROM conversations WHERE ${owned}) AND json_extract(eventJson, '$.type') = ?
+        AND json_extract(eventJson, ?) = ? ORDER BY eventId DESC LIMIT 1`).get(...owner, type, type === "tool_call" ? "$.callId" : "$.questionId", id)?.turnId as string | undefined;
     },
     updateTurn(owner: Owner, expected: string | null, active: string | null, lastTurnJson: string | null, at: string) {
       return db.prepare(`UPDATE conversations SET activeTurnId = ?, lastTurnJson = ?, updatedAt = ?
@@ -221,17 +236,23 @@ function storeOperations(db: DatabaseSync) {
       return { kind: "events" as const, events: rows.flatMap(({ eventId, eventJson, createdAt }) => eventId === null ? [] : [{ eventId, eventJson, createdAt } as EventRow]) };
     },
     sweepEvents: (before: string) => db.prepare("DELETE FROM conversation_events WHERE createdAt < ?").run(before).changes,
-    recordIdempotency(owner: Owner, operation: string, key: string, requestSha256: string, respond: () => string, extraSecrets?: readonly string[]) {
+    recordIdempotency(owner: Owner, operation: string, key: string, requestSha256: string, respond: () => string | null, extraSecrets?: readonly string[]) {
       return inTransaction(db, () => {
         if (getConversation(...owner) === null) return null;
         const previous = db.prepare(`SELECT requestSha256, responseJson FROM idempotency_keys
           WHERE appId = ? AND appUserId = ? AND conversationId = ? AND operation = ? AND key = ?`).get(...owner, operation, key);
         if (previous !== undefined) return previous.requestSha256 === requestSha256
           ? { kind: "replay" as const, responseJson: checkedJson(previous.responseJson as string, extraSecrets) } : { kind: "conflict" as const };
-        const responseJson = checkedJson(respond(), extraSecrets);
+        const response = respond();
+      if (response === null) return null;
+      const responseJson = checkedJson(response, extraSecrets);
         db.prepare("INSERT INTO idempotency_keys VALUES (?, ?, ?, ?, ?, ?, ?)").run(...owner, operation, key, requestSha256, responseJson);
         return { kind: "recorded" as const, responseJson };
       });
+    },
+    forgetIdempotency(owner: Owner, operation: string, key: string, hash: string) {
+      db.prepare(`DELETE FROM idempotency_keys WHERE appId = ? AND appUserId = ? AND conversationId = ?
+        AND operation = ? AND key = ? AND requestSha256 = ?`).run(...owner, operation, key, hash);
     },
     countTurn(appId: string, limit: number, now: Date): DailyTurnCount {
       if (!Number.isSafeInteger(limit) || limit <= 0) return { kind: "limit" };
