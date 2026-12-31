@@ -16,7 +16,7 @@ import { configuredLocalGateway } from "./gateway-docker-endpoint.ts";
 import { dockerAvailable, volumeLabelState } from "./model-gateway-install.ts";
 import { validGatewayResources, type ModelGatewayContainerRecord, type ModelGatewayInstallRecord, type ModelGatewayResourceRecord } from "./model-gateway-record.ts";
 import type { ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
-import type { InstallRecord } from "./install-shared-types.ts";
+import { classifyKeptTakeover, type InstallRecord } from "./install-shared-types.ts";
 import { readInstallRecord } from "./host-install-record.ts";
 import { readOptionalText } from "./optional-text.ts";
 import { entryAt } from "./uninstall-files.ts";
@@ -470,27 +470,17 @@ export async function readVerifiedKeptGateways(environment: NodeJS.ProcessEnv, p
   const folder = keptGatewaysFolder(home);
   const found = await readKeptFolder(folder, platform);
   if (found.kind === "absent") return undefined;
-  const state = takeover ? await keptInstallState(environment, found) : { phase: undefined };
-  if (state === undefined || typeof state === "string") return state;
   if (found.kind === "incomplete") return `Nothing changed. ${folder} holds kept model gateways. The copy is incomplete. Run: ${COMMAND} ${KEEP_OPTION}`;
   if (found.kind === "newer") return `Nothing changed. A newer Cairn wrote ${folder}. Update Cairn, then retry.`;
   if (found.kind === "exposed") return `Nothing changed. Make ${folder} private to your account, then retry.`;
   if (found.kind !== "complete" || !validKeptObjects(found.manifest)) return `Nothing changed. ${folder} is damaged. Restore the kept folder, then retry.`;
-  const reading = await inspectKeptGatewayObjects(found.manifest, platform, docker, environment, folder, undefined, undefined, takeover ? state.phase === "swept" : undefined);
-  return reading.kind === "refused" ? `Nothing changed. ${reading.reason}` : { ...found, folder, docker: reading.docker, resuming: state.phase !== undefined };
-}
-
-async function keptInstallState(environment: NodeJS.ProcessEnv, found: KeptFolder): Promise<{ phase: NonNullable<InstallRecord["keptGatewayRestore"]>["phase"] | undefined } | string | undefined> {
   const problems: string[] = [];
-  const record = await readInstallRecord(resolveHostInstallPaths(environment, "").recordPath, problems);
-  if (problems.length > 0) return `Nothing changed. ${problems.join("; ")}.`;
-  const marker = record.keptGatewayRestore;
-  if (marker !== undefined) {
-    if (found.kind === "complete" && marker.digest !== found.digest) return "Nothing changed. The kept folder differs from the recorded takeover.";
-    return { phase: marker.phase };
-  }
-  if (found.kind === "complete" && record.modelGateway !== undefined) return "Nothing changed. The saved gateway record does not match the kept folder.";
-  return { phase: undefined };
+  const record = takeover ? await readInstallRecord(resolveHostInstallPaths(environment, "").recordPath, problems) : undefined;
+  if (problems.length) return `Nothing changed. ${problems.join("; ")}.`;
+  const state = classifyKeptTakeover(found.digest, record);
+  if (state.kind === "conflict") return state.reason;
+  const reading = await inspectKeptGatewayObjects(found.manifest, platform, docker, environment, folder, undefined, undefined, takeover ? state.kind === "in-progress" && state.marker.phase === "swept" : undefined);
+  return reading.kind === "refused" ? `Nothing changed. ${reading.reason}` : { ...found, folder, docker: reading.docker, resuming: state.kind === "in-progress" };
 }
 
 type GatewayEvidence = Readonly<{

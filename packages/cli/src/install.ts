@@ -70,8 +70,8 @@ async function runInstallOperation(parsed: ParsedInstallRequest, context: Instal
 async function prepareKeptInstall(parsed: ParsedInstallRequest, context: InstallContext): Promise<{ request: ParsedInstallRequest; context: InstallContext } | Extract<InstallOutcome, { status: "refused" }>> {
   const kept = await installWait(context, "checking kept gateways", context.host?.clock ?? context.member?.clock ?? admissionClock,
     () => readVerifiedKeptGateways(context.environment, context.platform, context.docker, true), result => typeof result !== "string");
-  if (typeof kept === "string") return { status: "refused", reason: kept };
-  if (context.keptGatewayDigest !== undefined && (kept?.digest ?? null) !== context.keptGatewayDigest) return { status: "refused", reason: "Nothing changed. The kept gateway folder changed. Retry setup." };
+  if (typeof kept === "string") return refused(kept);
+  if (context.keptGatewayDigest !== undefined && (kept?.digest ?? null) !== context.keptGatewayDigest) return refused("Nothing changed. The kept gateway folder changed. Retry setup.");
   if (kept === undefined) return { request: parsed, context: { ...context, keptGatewayDigest: null } };
   const selected = parsed.role === "host" ? await resolveHostInstallRequest(parsed, context.environment, kept.resuming ? kept.digest : undefined) : { request: parsed };
   if ("refused" in selected) return refused(selected.refused);
@@ -80,9 +80,8 @@ async function prepareKeptInstall(parsed: ParsedInstallRequest, context: Install
     && (request.modelGatewayMachine ?? (kept.resuming || request.relayHostname !== undefined ? request.nodeId : undefined)) === request.nodeId;
   const mismatch = keptGatewayChoice(kept, local, request.modelGatewayKinds ?? kept.manifest.kinds, context.keptGatewayDigest === undefined ? context.print : undefined);
   if (mismatch !== undefined) return { status: "refused", reason: mismatch };
-  if (!local && (request.modelGateway === true || (kept.resuming && request.role === "host"))) return refused("Nothing changed. Select this host and the kept gateway kinds to resume takeover.");
-  return { request: local && request.relayHostname !== undefined
-    ? { ...request, modelGatewayMachine: request.nodeId, modelGateway: true, modelGatewayKinds: kept.manifest.kinds } : request,
+  if (!local && kept.resuming && request.role === "host") return refused("Nothing changed. Select this host and the kept gateway kinds to resume takeover.");
+  return { request: local && request.relayHostname !== undefined ? { ...request, modelGatewayMachine: request.nodeId, modelGateway: true, modelGatewayKinds: kept.manifest.kinds } : request,
     context: { ...context, keptGatewayDigest: kept.digest, ...(local ? { restoreKeptGateway: true } : {}) } };
 }
 

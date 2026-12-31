@@ -15,6 +15,7 @@ import { applyHostFleetGateway, gatewayAlreadyApplied, planHostFleetGateway } fr
 import type { HostInstallRequest, ParsedHostInstallRequest, HostInstallContext } from "./install-types.ts";
 import { serviceName } from "@cairn/host-service";
 import { readInstallRecord } from "./host-install-record.ts";
+import { isMatchingKeptTakeoverResume } from "./install-shared-types.ts";
 import { readOptionalText } from "./optional-text.ts";
 import { installHome } from "./install-receipt-writes.ts";
 import { hostReviewHistory } from "./review-history-setting.ts";
@@ -74,8 +75,8 @@ export async function verifyLegacyHostPlan(context: Parameters<typeof preflightL
 
 export async function resolveHostInstallRequest(request: ParsedHostInstallRequest, environment: NodeJS.ProcessEnv, resumeDigest?: string): Promise<{ request: HostInstallRequest } | { refused: string }> {
   const { nodeIdDefaulted, ...resolved } = request;
-  if (nodeIdDefaulted !== true) validateHostNodeId(request.nodeId);
   const paths = resolveHostInstallPaths(environment, "");
+  const retry = await readKeptRetry(paths, resumeDigest);
   const config = await readIdentityFile(paths.configPath);
   if ("refused" in config) return config;
   if (config.text !== undefined) {
@@ -84,28 +85,31 @@ export async function resolveHostInstallRequest(request: ParsedHostInstallReques
     if (problems.length > 0) return { refused: problems.join("; ") };
     if (saved === undefined) return { refused: `invalid config ${paths.configPath}` };
     const relay = resumeDigest !== undefined && saved.modelRelay?.gatewayNodeId === saved.daemon.nodeId ? saved.tunnel.relayHostname : undefined;
-    return { request: { ...(relay === undefined ? {} : { relayHostname: relay, modelGatewayMachine: saved.daemon.nodeId }), ...resolved, nodeId: saved.daemon.nodeId } };
+    return { request: { ...retry, ...savedGatewayChoice(relay, saved.daemon.nodeId), ...resolved, nodeId: saved.daemon.nodeId } };
   }
   const record = await readIdentityFile(paths.recordPath);
   if ("refused" in record) return record;
   if (request.local === true && record.text !== undefined && await recordHasTunnelService(paths.recordPath)) {
     return { refused: "Cannot use --local with an existing tunnel service; run cairn uninstall first." };
   }
-  if (record.text !== undefined) return resolveHostWithoutConfig(resolved, nodeIdDefaulted, paths, resumeDigest);
-  validateHostNodeId(resolved.nodeId);
-  return { request: resolved };
+  if (nodeIdDefaulted && record.text !== undefined && retry?.nodeId === undefined) {
+    return { refused: `${paths.configPath} is absent with an install record; supply the original --node-id` };
+  }
+  const nodeId = nodeIdDefaulted ? retry?.nodeId ?? resolved.nodeId : resolved.nodeId;
+  if (retry?.nodeId !== undefined && nodeId !== retry.nodeId) return { refused: "The node ID differs from the recorded gateway takeover." };
+  validateHostNodeId(nodeId);
+  return { request: { ...retry, ...resolved, nodeId } };
 }
 
-async function resolveHostWithoutConfig(request: HostInstallRequest, defaulted: true | undefined, paths: HostPaths, resumeDigest: string | undefined) {
+const savedGatewayChoice = (relayHostname: string | undefined, nodeId: string) =>
+  relayHostname === undefined ? {} : { relayHostname, modelGatewayMachine: nodeId };
+
+async function readKeptRetry(paths: HostPaths, resumeDigest: string | undefined) {
+  if (resumeDigest === undefined) return undefined;
   const problems: string[] = [];
-  const marker = resumeDigest === undefined ? undefined : (await readInstallRecord(paths.recordPath, problems)).keptGatewayRestore;
-  if (marker !== undefined && problems.length === 0 && marker.digest === resumeDigest && marker.retry?.nodeId !== undefined) {
-    validateHostNodeId(marker.retry.nodeId);
-    if (!defaulted && request.nodeId !== marker.retry.nodeId) return { refused: "The node ID differs from the recorded gateway takeover." };
-    return { request: { ...marker.retry, ...request, nodeId: marker.retry.nodeId } };
-  }
-  if (defaulted) return { refused: `${paths.configPath} is absent with an install record; supply the original --node-id` };
-  return { request };
+  const record = await readInstallRecord(paths.recordPath, problems);
+  if (!problems.length && isMatchingKeptTakeoverResume(resumeDigest, record)) return record.keptGatewayRestore?.retry;
+  return undefined;
 }
 
 async function readIdentityFile(path: string): Promise<{ text: string | undefined } | { refused: string }> {

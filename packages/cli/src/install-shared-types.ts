@@ -49,7 +49,20 @@ export type KeyRunner = (argumentsList: readonly string[]) => Promise<Readonly<{
 export type GatewayClientPorts = Readonly<Partial<Record<ModelBalancerId, number>>>;
 export const keptRetryFields = ["nodeId", "browserOrigin", "uplinkHostname", "reviewResearchHost", "relayHostname", "tunnelName",
   "tunnelId", "tunnelCredentialsFile", "accessTeamDomain", "accessAudienceTag", "accessOperatorEmail", "corpusRepository",
-  "webhookHostname", "session", "herdr", "cloudflared"] as const;
+  "webhookHostname", "session", "herdr", "cloudflared", "modelGatewayMachine", "allowBypass", "launchDaemon",
+  "sidecarPort", "uplinkPort", "relayPort"] as const;
+
+export function classifyKeptTakeover(digest: string | null | undefined, record: InstallRecord | undefined) {
+  const marker = record?.keptGatewayRestore;
+  if (digest == null) return marker === undefined ? { kind: "none" as const }
+    : marker.phase === "swept" ? { kind: "retiring" as const, marker } : { kind: "conflict" as const, reason: "Gateway takeover is pending." };
+  if (marker !== undefined) return marker.digest === digest ? { kind: "in-progress" as const, marker }
+    : { kind: "conflict" as const, reason: "Nothing changed. The kept folder differs from the recorded takeover." };
+  if (record?.modelGateway !== undefined) return { kind: "conflict" as const, reason: "Nothing changed. The saved gateway record does not match the kept folder." };
+  return { kind: "awaiting-takeover" as const };
+}
+
+export const isMatchingKeptTakeoverResume = (digest: string | null | undefined, record: InstallRecord) => classifyKeptTakeover(digest, record).kind === "in-progress";
 
 export type HostInstallRequest = Readonly<{
   role: "host";

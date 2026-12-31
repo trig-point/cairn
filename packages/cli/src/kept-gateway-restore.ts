@@ -11,7 +11,7 @@ import { gatewayMoveFiles } from "./gateway-move-items.ts";
 import { codexLoginPaths } from "./codex-lb-logins.ts";
 import { KEPT_FILES, keptGatewaysFolder, readVerifiedKeptGateways } from "./kept-gateways.ts";
 import { recordInstallWrite, type ReceiptSite } from "./install-receipt-writes.ts";
-import type { InstallRecord } from "./install-shared-types.ts";
+import { classifyKeptTakeover, type InstallRecord } from "./install-shared-types.ts";
 import { teamClaudeCaPath } from "./model-gateway-install.ts";
 import { validModelGatewayRecord } from "./model-gateway-record.ts";
 import { LOCAL_TOOL_HANG_CEILING_MS } from "./outside-command-limits.ts";
@@ -19,6 +19,7 @@ import { qualifyProtectedDirectory, readProtectedText } from "./admission-files.
 import { handoffKeptHolder } from "./kept-gateway-inspection.ts";
 import { WSL_HOLDER_TASK } from "./setup-readiness-runtime.ts";
 import { entryAt } from "./uninstall-files.ts";
+import { readInstallRecord, writeInstallRecord } from "./host-install-record.ts";
 
 type Verified = Exclude<Awaited<ReturnType<typeof readVerifiedKeptGateways>>, string | undefined>;
 type Restore = Readonly<{ verified: Verified; gateway: NonNullable<InstallRecord["modelGateway"]>; dockerHost: string | undefined; connectorState: string }>;
@@ -41,11 +42,11 @@ export function keptGatewayChoice(kept: Verified, localGateway: boolean, kinds: 
 }
 
 export async function finishKeptGateway(restore: Restore | undefined, home: string, environment: NodeJS.ProcessEnv, record: InstallRecord, site: ReceiptSite,
-  handoff = handoffKeptHolder): Promise<void> {
+  publication: { path: string; operations: ConfigWriteOperations | undefined }, handoff = handoffKeptHolder): Promise<void> {
   const marker = record.keptGatewayRestore;
   if (marker?.phase !== "swept") throw new Error("Gateway takeover is pending.");
   const folder = keptGatewaysFolder(home);
-  const retired = keptRetirementPath(home, marker.digest);
+  const retired = `${folder}.retiring-${marker.digest}`;
   const prior = await entryAt(retired);
   if (restore !== undefined) {
     if (prior !== undefined || restore.verified.folder !== folder || restore.verified.digest !== marker.digest) throw new Error("Kept gateway retirement conflicts with the saved takeover.");
@@ -55,9 +56,12 @@ export async function finishKeptGateway(restore: Restore | undefined, home: stri
     await rename(folder, retired);
   } else if (prior !== undefined && !prior.isDirectory()) throw new Error("The kept gateway retirement path is not a directory.");
   await rm(retired, { recursive: true, force: true });
+  const problems: string[] = [];
+  const current = await readInstallRecord(publication.path, problems);
+  if (problems.length || current.keptGatewayRestore?.digest !== marker.digest || classifyKeptTakeover(null, current).kind !== "retiring") throw new Error("The saved takeover changed during retirement.");
+  delete current.keptGatewayRestore;
+  await writeInstallRecord(publication.path, current, publication.operations, true);
 }
-
-export const keptRetirementPath = (home: string, digest: string) => `${keptGatewaysFolder(home)}.retiring-${digest}`;
 
 export function planKeptGatewayRestore(verified: Verified, config: CairnConfigInput, state: string, record: InstallRecord): Restore | string {
   const { manifest, digest } = verified;
@@ -67,9 +71,7 @@ export function planKeptGatewayRestore(verified: Verified, config: CairnConfigIn
   if (connector === undefined || block?.mode !== "gateway" || selected?.length !== manifest.kinds.length
     || !manifest.kinds.every(kind => selected.includes(kind))) return "Select this host and the kept gateway kinds.";
   if (config.modelRelay?.gatewayNodeId !== config.daemon.nodeId) return "Select this host to run the kept gateways.";
-  if (record.keptGatewayRestore === undefined ? record.modelGateway !== undefined : record.keptGatewayRestore.digest !== digest) {
-    return "The saved gateway record does not match the kept folder.";
-  }
+  if (classifyKeptTakeover(digest, record).kind === "conflict") return "The saved gateway record does not match the kept folder.";
   const gateway: Restore["gateway"] = {
     balancers: manifest.kinds,
     publicCaPath: teamClaudeCaPath(state),

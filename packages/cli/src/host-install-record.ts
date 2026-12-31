@@ -234,9 +234,13 @@ function validGatewayFields(raw: Record<string, unknown>): boolean {
   if (restore !== undefined && (raw.modelGateway === undefined || !objectRecord(restore) || typeof restore.digest !== "string"
     || !validDigest(restore.digest) || (restore.phase !== "pending" && restore.phase !== "swept")
     || (restore.retry !== undefined && (!objectRecord(restore.retry) || !Object.entries(restore.retry)
-      .every(([key, value]) => keptRetryFields.some(field => field === key) && typeof value === "string"))))) return false;
+      .every(([key, value]) => keptRetryFields.some(field => field === key) && validKeptRetryValue(key, value)))))) return false;
   if (raw.movedGateways !== undefined && !validMovedGateways(raw.movedGateways)) return false;
   return raw.fleetModelGateway === undefined || raw.fleetModelGateway === "gateway" || raw.fleetModelGateway === "own-logins";
+}
+function validKeptRetryValue(key: string, value: unknown): boolean {
+  if (key === "allowBypass" || key === "launchDaemon") return typeof value === "boolean";
+  return key.endsWith("Port") ? typeof value === "number" && Number.isInteger(value) && value > 0 && value <= 65535 : typeof value === "string";
 }
 
 function validMovedGateways(value: unknown): boolean {

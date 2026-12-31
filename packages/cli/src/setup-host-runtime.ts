@@ -36,8 +36,7 @@ import { LEGACY_CORPUS_CHANGED, recheckLegacyCorpus, type LegacySetup } from "./
 import { windowsHostLauncherCurrent } from "./windows-host-launcher.ts";
 import { windowsUserEnvironment } from "./windows-user-environment.ts";
 import type { WebhookRouteDecision } from "./webhook-route-plan.ts";
-import { keptRetirementPath } from "./kept-gateway-restore.ts";
-import { entryAt } from "./uninstall-files.ts";
+import { classifyKeptTakeover, isMatchingKeptTakeoverResume } from "./install-shared-types.ts";
 
 const unknown = (): SetupCheck => ({ state: "unknown", reason: "Cannot verify the host install." });
 const conflict = (reason = "Host install settings or services differ."): SetupCheck => ({ state: "conflicting", reason });
@@ -51,20 +50,18 @@ async function checkEmptyHost(request: HostInstallRequest, context: HostInstallC
     if (state.status === "unreadable") return unknown();
     if (state.status !== "absent") return conflict("Host services exist without an owned configuration.");
   }
-  if (await readOptionalText(paths.recordPath) !== undefined) {
-    const problems: string[] = [];
-    const record = await readInstallRecord(paths.recordPath, problems);
-    if (typeof context.keptGatewayDigest !== "string" || problems.length > 0 || record.keptGatewayRestore?.digest !== context.keptGatewayDigest
-      || Object.keys(record.services).length !== 0) return conflict("Host records exist without an owned configuration.");
-  } else if (await readOptionalText(paths.publisherConfigPath) !== undefined) return conflict("Host records exist without an owned configuration.");
+  const problems: string[] = [];
+  const record = await readInstallRecord(paths.recordPath, problems);
+  if (!problems.length && isMatchingKeptTakeoverResume(context.keptGatewayDigest, record)) return { state: "absent" };
+  if (await readOptionalText(paths.recordPath) !== undefined || await readOptionalText(paths.publisherConfigPath) !== undefined) return conflict("Host records exist without an owned configuration.");
   return { state: "absent" };
 }
 
-async function retirementPending(context: HostInstallContext, request: HostInstallRequest): Promise<boolean> {
-  const paths = resolveHostInstallPaths(context.environment, request.nodeId);
+async function retirementPending(context: HostInstallContext): Promise<boolean> {
+  if (context.environment.HOME === undefined && context.environment.USERPROFILE === undefined) return false;
   const problems: string[] = [];
-  const marker = (await readInstallRecord(paths.recordPath, problems)).keptGatewayRestore;
-  return problems.length === 0 && marker?.phase === "swept" && await entryAt(keptRetirementPath(paths.home, marker.digest)) !== undefined;
+  const record = await readInstallRecord(resolveHostInstallPaths(context.environment, "").recordPath, problems);
+  return !problems.length && classifyKeptTakeover(context.keptGatewayDigest, record).kind === "retiring";
 }
 
 async function checkHostServices(manager: ServiceManager, services: Awaited<ReturnType<typeof requiredHostServices>>, record: InstallRecord, signal: AbortSignal, restartHerdr: boolean): Promise<SetupCheck> {
@@ -356,7 +353,7 @@ export function createSetupHostRuntime(context: HostSetupContext, print: (line: 
   };
   return {
     gateway,
-    check: async (request, signal, phases) => keptGatewayDigest !== undefined || await retirementPending(installContext, request) ? { state: "absent" } : checkInstalledLauncher(installWait({ ...installContext, signal }, "checking host installation", admissionClock,
+    check: async (request, signal, phases) => keptGatewayDigest !== undefined || await retirementPending(installContext) ? { state: "absent" } : checkInstalledLauncher(installWait({ ...installContext, signal }, "checking host installation", admissionClock,
       () => (operations.hostCheck ?? checkSetupHost)(request, { ...installContext, ...commandOptions(signal), ...(phases === undefined ? {} : { phases }) }, signal, true)), context, request.nodeId),
     checkConfig: (request, signal) => installWait({ ...installContext, signal }, "checking host configuration", admissionClock, () => checkSetupHostConfig(request, { ...installContext, keptGatewayDigest, ...commandOptions(signal) }, signal)),
     prepare: async (request, signal, phases) => {

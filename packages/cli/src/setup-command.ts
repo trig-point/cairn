@@ -241,28 +241,24 @@ async function selectAnswers(values: SetupValues, previous: SetupAnswers | undef
     const answers = await askGatewayOnly(previous, options, prompt, signal, cloudflare, installed);
     return answers === undefined ? undefined : { answers, confirmed: false };
   }
-  const defaultNodeId = setupDefaultNode(options);
-  installed ??= keptSetupDefaults(options.kept, defaultNodeId);
+  const { nodeId: defaultNodeId, installed: selectedGateways } = keptSetupDefaults(options, installed);
   const readAbsent = absentAgentsReader(options, signal);
   const kept = await readInstalledValues(options.environment);
   const hostMode = kept.hostMode ?? (options.kept && "web-address");
   if (unfinished) {
     if (previous !== undefined) options.print(NEWER_SELECTION);
     const pending = await readSavedSetupSelection(options.environment, options.print, "pending");
-    if (pending !== undefined) initial = await askSetupSelection(prompt, defaultNodeId, signal, undefined, keepInstalledGateways(pending, installed),
-      undefined, options.print, options.readJoin ?? readJoinDestination, installed, readAbsent, hostMode);
+    if (pending !== undefined) initial = await askSetupSelection(prompt, defaultNodeId, signal, undefined, keepInstalledGateways(pending, selectedGateways),
+      undefined, options.print, options.readJoin ?? readJoinDestination, selectedGateways, readAbsent, hostMode);
   }
-  return { answers: initial === undefined && previous !== undefined && !unfinished ? followInstalledGateways(previous, installed, false, options.print)
-    : await askSetupQuestions(prompt, options.print, defaultNodeId, signal, joined, previous, initial, cloudflare, options.skipScheduledReviews === true, installed, { ...(previous === undefined ? kept : {}), hostMode }, readAbsent), confirmed: false };
+  return { answers: initial === undefined && previous !== undefined && !unfinished ? followInstalledGateways(previous, selectedGateways, false, options.print)
+    : await askSetupQuestions(prompt, options.print, defaultNodeId, signal, joined, previous, initial, cloudflare, options.skipScheduledReviews === true, selectedGateways, { ...(previous === undefined ? kept : {}), hostMode }, readAbsent), confirmed: false };
 }
-function setupDefaultNode(options: SetupCommandOptions): string {
-  return options.nodeId ?? options.kept?.manifest.nodeId ?? hostname().split(".")[0]!;
-}
-function connectLocalHost(options: SetupCommandOptions, previous: SetupAnswers | undefined): previous is Extract<SetupAnswers, { hostMode: "local" }> {
-  return options.hostOnly === true && previous?.hostMode === "local";
-}
-function keptSetupDefaults(kept: SetupCommandOptions["kept"], nodeId: string): InstalledGateways | undefined {
-  return kept === undefined ? undefined : { machine: nodeId, kinds: [...kept.manifest.kinds], relayHostname: undefined, kept: true };
+const connectLocalHost = (options: SetupCommandOptions, previous: SetupAnswers | undefined): previous is Extract<SetupAnswers, { hostMode: "local" }> =>
+  options.hostOnly === true && previous?.hostMode === "local";
+function keptSetupDefaults({ kept, nodeId: supplied }: SetupCommandOptions, installed: InstalledGateways | undefined) {
+  const nodeId = supplied ?? kept?.manifest.nodeId ?? hostname().split(".")[0]!;
+  return { nodeId, installed: installed ?? (kept && { machine: nodeId, kinds: [...kept.manifest.kinds], relayHostname: undefined, kept: true as const }) };
 }
 function absentAgentsReader(options: SetupCommandOptions, signal: AbortSignal): AbsentAgentsReader {
   const { environment, platform } = options;

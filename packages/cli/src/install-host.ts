@@ -60,7 +60,7 @@ import { admissionFrontDoor, completeAdmission, hostAdmissionOptions, withAdmiss
 import { inspectOwnedSidecar, ServiceProcessStarting, type TaskProcessReader } from "./admission-service.ts";
 import { checkWindowsHerdrPrincipal, checkWindowsInstallerToken } from "./windows-host-principal.ts";
 import type { InstallContext, InstallOutcome } from "./install-types.ts";
-import { keptRetryFields, type CheckedHostInstall, type HerdrResumeIssue } from "./install-shared-types.ts";
+import { classifyKeptTakeover, keptRetryFields, type CheckedHostInstall, type HerdrResumeIssue } from "./install-shared-types.ts";
 import { checkAddedGatewayResources } from "./host-gateway-add-check.ts";
 import { chooseGatewayKinds } from "./gateway-kind-selection.ts";
 import { readFleetModelGatewayMode } from "@cairn/sidecar/registry-install";
@@ -94,7 +94,7 @@ export function hostServiceManager(context: HostInstallContext, paths: HostPaths
 type WriteStage = "configuration" | "services";
 type PlanStage = WriteStage | "check";
 type InstallRefusal = Extract<InstallOutcome, { status: "refused" }>;
-type HostInstallAttempt = { install?: LinkedInstall; resumeIssues: HerdrResumeIssue[]; additionKeptBack?: boolean; finishKept?: () => Promise<void> };
+type HostInstallAttempt = { install?: LinkedInstall; resumeIssues: HerdrResumeIssue[]; additionKeptBack?: boolean; finishKept?: (() => Promise<void>) | undefined };
 type FinishInstall = (outcome: InstallOutcome, lock: RunLock) => Promise<InstallOutcome>;
 
 export function runHostInstall(parsed: "finalize-launcher", supplied: InstallContext): Promise<void>;
@@ -316,15 +316,16 @@ async function installWithLock(request: HostInstallRequest, context: HostInstall
 
 async function finishLockedHost(context: HostInstallContext, paths: HostPaths, attempt: HostInstallAttempt, outcome: InstallOutcome,
   finish?: () => Promise<InstallOutcome>): Promise<InstallOutcome> {
-  if (context.platform === "win32" && outcome.status === "written" && !context.deferLauncher) {
+  const finished = finish === undefined ? outcome : await finish();
+  if (finished.status !== "written") return finished;
+  if (attempt.finishKept !== undefined) {
+    try { await installWait(context, "finishing gateway takeover", context.clock ?? admissionClock, attempt.finishKept); }
+    catch (error) { return { status: "refused", reason: `Gateway takeover paused while retiring the kept backup. ${error instanceof Error ? error.message : "Removal unconfirmed."} Retry install.` }; }
+  }
+  if (context.platform === "win32" && !context.deferLauncher) {
     await installWait({ progress: context.progress, phases: context.phases }, "Updating the Cairn launcher", admissionClock,
       () => refreshWindowsHostLauncher(context.environment, context.repositoryRoot));
     await recordLauncherPin(context, { path: paths.recordPath, install: attempt.install });
-  }
-  const finished = finish === undefined ? outcome : await finish();
-  if (finished.status === "written" && attempt.finishKept !== undefined) {
-    try { await installWait(context, "finishing gateway takeover", context.clock ?? admissionClock, attempt.finishKept); }
-    catch (error) { return { status: "refused", reason: `Gateway takeover paused while retiring the kept backup. ${error instanceof Error ? error.message : "Removal unconfirmed."} Retry install.` }; }
   }
   return finished;
 }
@@ -749,16 +750,12 @@ async function readKeptForInstall(context: HostInstallContext) {
 }
 
 async function readHostKeptRestore(context: HostInstallContext, config: ConfigPlan["config"], paths: HostPaths, record: InstallRecord, locked?: VerifiedKept) {
-  if (context.restoreKeptGateway !== true) return record.keptGatewayRestore?.phase === "pending" ? "Gateway takeover is pending." : undefined;
-  const kept = locked ?? await readKeptForInstall(context);
-  if (kept === undefined) return record.keptGatewayRestore?.phase === "pending" ? "Kept gateway folder is missing." : undefined;
+  const kept = context.restoreKeptGateway === true ? locked ?? await readKeptForInstall(context) : locked;
   if (typeof kept === "string") return kept;
-  return planKeptGatewayRestore(kept, config, paths.cairnState, record);
-}
-
-function prepareKeptGatewayCleanup(attempt: HostInstallAttempt, restore: Parameters<typeof finishKeptGateway>[0], context: HostInstallContext,
-  record: InstallRecord, finish: (restore: Parameters<typeof finishKeptGateway>[0]) => Promise<void>): void {
-  if (context.keptGatewayDigest !== undefined && (restore !== undefined || record.keptGatewayRestore?.phase === "swept")) attempt.finishKept = () => finish(restore);
+  const state = classifyKeptTakeover(kept?.digest, record);
+  if (state.kind === "conflict") return state.reason;
+  if (state.kind === "in-progress" && context.restoreKeptGateway !== true) return "Gateway takeover is pending.";
+  return kept === undefined || context.restoreKeptGateway !== true ? undefined : planKeptGatewayRestore(kept, config, paths.cairnState, record);
 }
 
 async function installUnderLock(request: HostInstallRequest, supplied: HostInstallContext, paths: HostPaths, programs: HostPrograms, manager: ServiceManager,
@@ -856,14 +853,11 @@ async function installUnderLock(request: HostInstallRequest, supplied: HostInsta
       await context.onHostReady?.();
       step = "retired corpus sync cleanup";
       await retireHostCorpusSync(record, paths, context, manager, config);
-      prepareKeptGatewayCleanup(attempt, keptRestore, context, record, async restore => {
-        await finishKeptGateway(restore, paths.home, context.environment, record, site);
-        delete record.keptGatewayRestore;
-        await writeInstallRecord(paths.recordPath, record, context.writeOperations, true);
-      });
+      attempt.finishKept = keptCleanup(keptRestore !== undefined, context, record, () => finishKeptGateway(keptRestore, paths.home,
+        context.environment, record, site, { path: paths.recordPath, operations: supplied.writeOperations }));
     }
     if (request.modelGateway === true) step = "model gateway";
-    return keptRestore === undefined ? await installGatewayAfterHostReadiness(request, context, readiness, paths, record, config) : readiness;
+    return attempt.finishKept === undefined && keptRestore === undefined ? await installGatewayAfterHostReadiness(request, context, readiness, paths, record, config) : readiness;
   } catch (error) {
     await linked.failed();
     attempt.resumeIssues.push(...await restoreHerdr?.interrupted() ?? []);
@@ -876,6 +870,9 @@ async function installUnderLock(request: HostInstallRequest, supplied: HostInsta
     await connectorRun?.settle();
   }
 }
+
+const keptCleanup = (restored: boolean, { keptGatewayDigest }: HostInstallContext, record: InstallRecord, finish: () => Promise<void>) =>
+  keptGatewayDigest !== undefined && (restored || classifyKeptTakeover(keptGatewayDigest, record).kind === "retiring") ? finish : undefined;
 
 function cutoverRollbackRefusal(paths: HostPaths, error: unknown): InstallRefusal {
   const detail = error instanceof HostCutoverError ? error.message : hostInstallFailureCause(error).replace(/^[:;] /u, "");
