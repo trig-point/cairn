@@ -469,7 +469,7 @@
       "name": "Fleet state",
       "technology": "Files and SQLite on the host",
       "description": "Fleet and work records, inboxes, terminals, chat and answer images, repositories, and rulings with their check results.",
-      "details": "Host identity and stops, move journals and host-move-view.json, registry and revocations, tracked work, lanes and roster agents, asks and output, design decisions and cached readings, open PRs and readiness answers, lifted stops, rulings and receipt checks, director inbox, reset news, agent messages and senders, workflow changes and presses, Compact presses, API error retries, sessions, turns and terminals, repos and maps, builds and reports, chat and answer images, Mac Keychain vaults, and host device keys, history, latch and recovery permit. host-state-list.ts lists these files and folders.",
+      "details": "Host identity, stops, move journals, host-move-view.json, registry, revocations, tracked work, lanes, roster, asks and output, decisions and cached readings, PRs, readiness answers, lifted stops, rulings and receipt checks. The host inbox holds director entries, two boxes per orchestrator, send receipts and turn notices. Stores reset news, agent messages and senders, workflow changes and presses, Compact presses, API error retries, sessions, turns, terminals, repos, maps, builds, reports, chat and answer images, Mac Keychain vaults, and host device keys, history, latch and recovery permit.",
       "parent": "cairn",
       "pointers": [
         {

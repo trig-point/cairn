@@ -1712,6 +1712,10 @@ export class SpawnHandler {
     message: AgentSpawnMessage,
     requester: SpawnRequester,
   ): Promise<string | Readonly<{ reason: string; detail?: string }>> {
+    if (requester.startOnly !== undefined && requester.recheckWorkspace !== undefined) {
+      try { await requester.recheckWorkspace(); return message.workingDirectory; }
+      catch (error) { return { reason: "invalid", detail: describeFailure(error) }; }
+    }
     if (this.#directoryResolver === undefined) {
       return { reason: "invalid", detail: "Missing paths.spawnRoot" };
     }

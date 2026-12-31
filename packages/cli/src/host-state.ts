@@ -8,7 +8,7 @@ import { parseRevocationDocument, RevocationStateError } from "@cairn/contract/f
 import { HOST_STATE, hostStatePath, LEFT_BY_A_RESTORE, unlistedHostState, type HostStateEntry, type HostStateRoot } from "@cairn/contract/host-state-list";
 import { createWindowsConfigWriteOperations, securePrivateDirectory } from "@cairn/host-service";
 import { REVIEW_HISTORY_CHANGED_FROM } from "@cairn/review-store";
-import { existingDatabaseUri, nodeRevocationStateFilesystem, personCheckLatchNameForScope } from "@cairn/sidecar";
+import { existingDatabaseUri, nodeRevocationStateFilesystem, personCheckLatchNameForScope, readInboxNoticeSnapshot, type InboxNoticeSnapshot } from "@cairn/sidecar";
 import { parse as parseToml } from "smol-toml";
 import { LANE_CANARY_NAME } from "@cairn/connector";
 import { isHerdrService } from "./host-install-record.ts";
@@ -16,6 +16,7 @@ import { sessionTable } from "./member-herdr-restore.ts";
 import { ORIGINAL_SUFFIX, removeLeftover, RESTORE_CHANGED_EXIT_CODE, SIDE_SUFFIXES, stagedPath, storeChanges, storeSchema, whileSidecarStopped, type Output, type Renamer } from "./tracked-work-rollback.ts";
 import { retiredTaskMayBeAbsent } from "./uninstall-legacy-corpus.ts";
 import { HERDR_CONFIG_VARIABLE, HERDR_SOCKET_VARIABLE, type UserEnvironment } from "./windows-user-environment.ts";
+import { prepareRestoredInbox } from "./host-writes.ts";
 
 type Unread = Readonly<{ agent: string; reason: string }>;
 /** The parts of a host's state that are not files. */
@@ -375,6 +376,11 @@ function stripPendingPersonKey(target: string): StrippedPersonKeys | undefined {
   return { text: stripped, latches };
 }
 
+function copyStagedFile(file: StateFile, folder: string, target: string): void {
+  copyFileSync(join(folder, file.saved), target);
+  if (file.entry.kind === "sqlite" || file.entry.keys === true) chmodSync(target, CONFIG_FILE_MODE);
+}
+
 async function stage({ entry, live, saved }: StateFile, folder: string): Promise<StrippedPersonKeys | undefined> {
   const target = stagedPath({ livePath: live });
   mkdirSync(dirname(live), { recursive: true, mode: 0o700 });
@@ -384,8 +390,7 @@ async function stage({ entry, live, saved }: StateFile, folder: string): Promise
     await createWindowsConfigWriteOperations().writeNewFile(target, "");
     writeFileSync(target, readFileSync(join(folder, saved)), { flush: true });
   } else {
-    copyFileSync(join(folder, saved), target);
-    if (entry.kind === "sqlite" || entry.keys === true) chmodSync(target, CONFIG_FILE_MODE);
+    copyStagedFile({ entry, live, saved }, folder, target);
   }
   if (entry.path === PERSON_CHECK_FILE_NAME) return stripPendingPersonKey(target);
   return undefined;
@@ -415,6 +420,8 @@ type Plan = Readonly<Record<"back" | "extra" | "inPlace", readonly Omit<StateFil
   /** The release and the digests of all that goes back, as the restore found them. */
   from: string | null;
   found: Readonly<Record<string, readonly (string | null)[]>>;
+  /** The staged inbox can differ from the backup after retention and notice reconciliation. */
+  preparedInbox?: Readonly<{ live: string; sha256: string; damagedOriginal?: string }>;
   /** The tasks and variables that go back. */
   settings: readonly string[];
   lines: readonly string[];
@@ -589,14 +596,15 @@ const savedDigest = (set: SavedSet, live: string, folder: string): string | unde
 };
 
 /** The files that are neither as the stopped restore found them nor as it puts them back: somebody else was here since. */
-function changedSinceStop(set: SavedSet, { back, extra, found }: Pick<Plan, "back" | "extra" | "found">, folder: string): string[] {
+function changedSinceStop(set: SavedSet, { back, extra, found, preparedInbox }: Pick<Plan, "back" | "extra" | "found" | "preparedInbox">, folder: string): string[] {
   const moves = new Map(planned([...back, ...extra]).map(({ live, entry }) => [live, entry]));
   return Object.entries(found).filter(([live, before]) => {
     if (moves.get(live)?.restoreMissingOnly === true) return false;
     // Only a file that this restore moves can be missing because of the stop.
     if (!moves.has(live) && before[0] !== null && !existsSync(live)) return true;
     const saved = savedDigest(set, live, folder);
-    return digests(live).some((now, part) => now !== null && now !== before[part] && !(part === 0 && now === saved));
+    const prepared = preparedInbox?.live === live ? preparedInbox.sha256 : undefined;
+    return digests(live).some((now, part) => now !== null && now !== before[part] && !(part === 0 && (now === saved || now === prepared)));
   }).map(([live]) => live);
 }
 
@@ -691,7 +699,10 @@ async function planOver(set: SavedSet, folder: string, host: Host, stopped: Plan
   lines.push(...[...since].filter((live) => !moved.has(live)).map((live) => `${live} came after the save. It stays.`));
   const fresh = (files: readonly StateFile[]): StateFile[] => files.filter(({ live }) => !before.has(live) && !named.has(live));
   lines.push(...movedLines({ back: fresh(all.back), extra: fresh(all.extra), inPlace: fresh(all.inPlace) }, now.settings.filter((name) => !earlier.settings.includes(name))), ...now.notes);
-  return { ...planFor(set, host.system, all, now.tasks, both(earlier.settings, now.settings), lines), kept: Object.fromEntries(kept), step: "begun" };
+  const preparedInbox = earlier.preparedInbox;
+  return { ...planFor(set, host.system, all, now.tasks, both(earlier.settings, now.settings), lines),
+    ...(preparedInbox !== undefined && !changed.has(preparedInbox.live) ? { preparedInbox } : {}),
+    kept: Object.fromEntries(kept), step: "begun" };
 }
 
 /** Names every program of Cairn's tasks that still runs and could write what goes back. Agents live in Herdr's. */
@@ -781,23 +792,99 @@ function missingOnlyLines(plan: Plan, kept: readonly StateFile[]): readonly stri
   return [...lines, ...kept.map(({ live }) => `Kept existing ${live}.`)];
 }
 
+type PriorInbox = Readonly<{ kind: "missing" }>
+  | Readonly<{ kind: "read"; notices: InboxNoticeSnapshot }>
+  | Readonly<{ kind: "damaged"; source: string; detail: string }>;
+
+async function readPriorInbox(inbox: StateFile, kept: string | undefined): Promise<PriorInbox> {
+  const source = [inbox.live, inbox.live + ORIGINAL_SUFFIX, kept].find(path => path !== undefined && existsSync(path));
+  if (source === undefined) return { kind: "missing" };
+  try {
+    const notices = await withLiveStore({ ...inbox, live: source }, ALONE, readInboxNoticeSnapshot);
+    return { kind: "read", notices };
+  } catch (error) {
+    if (error instanceof StoreBusyError) throw error;
+    const detail = error instanceof Error ? error.message : String(error);
+    return { kind: "damaged", source, detail };
+  }
+}
+
+function matchesPreparedInbox(path: string, expected: string | undefined): boolean {
+  return expected !== undefined && existsSync(path) && sha256(path) === expected
+    && SIDE_SUFFIXES.every(side => !existsSync(path + side));
+}
+
+function installedPreparedInbox(live: string, expected: string | undefined): boolean {
+  return matchesPreparedInbox(live, expected) && !existsSync(stagedPath({ livePath: live }));
+}
+
+async function prepareInboxPlan(inbox: StateFile, plan: Plan, folder: string): Promise<Plan> {
+  const target = stagedPath({ livePath: inbox.live });
+  mkdirSync(dirname(inbox.live), { recursive: true, mode: 0o700 });
+  for (const side of SIDE_SUFFIXES) rmSync(target + side, { force: true });
+  rmSync(target, { force: true });
+  copyStagedFile(inbox, folder, target);
+  const live = inbox.live;
+  const prior = await readPriorInbox(inbox, plan.kept?.[live]);
+  prepareRestoredInbox(target, prior.kind === "read" ? prior.notices : undefined);
+  const preparedInbox = { live, sha256: sha256(target) };
+  if (prior.kind !== "damaged") return { ...plan, preparedInbox };
+  const { source, detail } = prior;
+  const lines = [...plan.lines, `Could not carry over live inbox notices and completion marks from ${source} (${detail}).`];
+  if (source === plan.kept?.[live]) return { ...plan, lines, preparedInbox };
+  const existing = plan.kept?.[live];
+  const own = existing !== undefined && ["", ...SIDE_SUFFIXES].every(side => !existsSync(existing + side))
+    ? existing : nextKeptPath(live);
+  if (own !== existing) lines.push(`${source} is kept as ${own}`);
+  return source === live ? { ...plan, lines, preparedInbox, kept: { ...plan.kept, [live]: own } }
+    : { ...plan, lines, preparedInbox: { ...preparedInbox, damagedOriginal: own } };
+}
+
+function inboxAlreadyPrepared(live: string, plan: Plan): boolean {
+  if (plan.preparedInbox?.live !== live) return false;
+  const { sha256: expected } = plan.preparedInbox;
+  return matchesPreparedInbox(stagedPath({ livePath: live }), expected) || installedPreparedInbox(live, expected);
+}
+
+async function restoreInPlace(files: readonly StateFile[], folder: string, kept: Plan["kept"]): Promise<void> {
+  for (const file of files) {
+    const { live, saved } = file, own = kept?.[live];
+    if (own !== undefined) await copyBeside(file, own);
+    // The same file, whose identity its users have pinned.
+    const source = new DatabaseSync(join(folder, saved), { readOnly: true });
+    try { await backup(source, live); } finally { source.close(); }
+  }
+}
+
+async function keepDamagedOriginal(prepared: Plan["preparedInbox"], renamer: Renamer): Promise<void> {
+  if (prepared?.damagedOriginal === undefined) return;
+  const { live, damagedOriginal: own } = prepared;
+  for (const side of ["", ...SIDE_SUFFIXES]) {
+    const original = live + side + ORIGINAL_SUFFIX;
+    if (existsSync(original) && !existsSync(own + side)) await renamer.renameTemporaryDocument(original, own + side);
+  }
+}
+
 function putMissingState(file: StateFile, output: Output, stripped: StrippedPersonKeys | undefined): boolean {
   const restored = putMissingFile(file.live, output);
   if (stripped !== undefined) removeStrippedLatches(file.live, stripped, restored);
   return restored;
 }
 
-async function putBack(set: SavedSet, plan: Plan, folder: string, { system, output, renamer = nodeRevocationStateFilesystem }: Host): Promise<readonly string[]> {
+async function putBack(set: SavedSet, plan: Plan, folder: string, { system, output, renamer = nodeRevocationStateFilesystem }: Host): Promise<Plan> {
   const back = planned(plan.back).filter((file) => !isCommand(file)), extra = planned(plan.extra).filter((file) => !isCommand(file));
   picturesSince(set, plan.kept ?? {}).forEach(linkOrCopy);
   const stripped = new Map<string, StrippedPersonKeys>();
-  for (const file of back) {
+  for (const file of back.filter(each => each.entry.name !== "director-inbox")) {
     const personKeys = await stage(file, folder);
     if (personKeys !== undefined) stripped.set(file.live, personKeys);
   }
+  const prepared = plan.preparedInbox;
+  await keepDamagedOriginal(prepared, renamer);
   const kept: StateFile[] = [];
   // Aside first, because a program that runs can be moved but not replaced. Nothing is undone after a stop: the next run goes on.
   for (const file of [...back, ...extra]) {
+    if (file.live === prepared?.live && installedPreparedInbox(file.live, prepared.sha256)) continue;
     if (file.entry.restoreMissingOnly === true) {
       if (back.includes(file) && !putMissingState(file, output, stripped.get(file.live))) kept.push(file);
       continue;
@@ -805,16 +892,10 @@ async function putBack(set: SavedSet, plan: Plan, folder: string, { system, outp
     await moveAside(file.live, plan.kept?.[file.live], renamer);
     if (back.includes(file)) await renamer.renameTemporaryDocument(stagedPath({ livePath: file.live }), file.live);
   }
-  for (const file of planned(plan.inPlace)) {
-    const { live, saved } = file, own = plan.kept?.[live];
-    if (own !== undefined) await copyBeside(file, own);
-    // The same file, whose identity its users have pinned.
-    const source = new DatabaseSync(join(folder, saved), { readOnly: true });
-    try { await backup(source, live); } finally { source.close(); }
-  }
+  await restoreInPlace(planned(plan.inPlace), folder, plan.kept);
   if (system !== undefined) await putSettingsBack(set, system);
   for (const { live } of [...back, ...extra]) for (const side of ["", ...SIDE_SUFFIXES]) removeLeftover(`${live}${side}${ORIGINAL_SUFFIX}`, output);
-  return kept.length > 0 ? missingOnlyLines(plan, kept) : plan.lines;
+  return { ...plan, lines: kept.length > 0 ? missingOnlyLines(plan, kept) : plan.lines };
 }
 
 /** Last, and `cairn.mjs` last of all: the old release's command may not know this restore. Each is replaced in one step, so `cairn` always starts. */
@@ -941,9 +1022,12 @@ export async function restoreHostState(host: Host, folder: string, replaceChange
       tasks = "may be off";
       await system?.putTasks({}, plan.tasks.gone, plan.tasks.off);
       tasks = "are off";
-      await savePlan(folder, { ...plan, step: "begun" });
-      const lines = await putBack(set, plan, folder, host);
-      return finish(await savePlan(folder, { ...plan, lines, step: "files" }), set);
+      const inbox = planned(plan.back).find(file => file.entry.name === "director-inbox" && !inboxAlreadyPrepared(file.live, plan));
+      const prepared = inbox === undefined ? plan : await prepareInboxPlan(inbox, plan, folder);
+      const begun = { ...prepared, step: "begun" } as const;
+      await savePlan(folder, begun);
+      const restored = await putBack(set, begun, folder, host);
+      return finish(await savePlan(folder, { ...restored, step: "files" }), set);
     });
   };
   let code = 1;
