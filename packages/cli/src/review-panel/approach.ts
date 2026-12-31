@@ -13,7 +13,7 @@ import { approachTickets, type ApproachRecord } from "@cairn/contract/review-his
 import { APPROACH_WORDS } from "@cairn/contract/tracked-work";
 import { requestIdOption } from "./options.ts";
 import { roundStopReason, timedOut } from "./round-stop.ts";
-import { openSeatLogins, usesClaude, usesCodex, type SeatLogin, type SeatLogins } from "./seat-login.ts";
+import { openSeatLogins, usesClaude, usesCodex, type SeatLogin, type SeatLogins } from "@cairn/connector/review-seat-login";
 import { atomicWriteReviewText, ensureReviewRunDirectory, finishReviewRunManifest,
   parseReviewRunManifest, writeReviewRunManifest, type ReviewRunManifest } from "./run-state.ts";
 import { preparationGateFor, seatGateFor } from "./windows-gate.ts";

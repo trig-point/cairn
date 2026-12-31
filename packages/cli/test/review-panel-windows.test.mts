@@ -19,7 +19,7 @@ import { activateReviewAdmission } from "../src/review-panel/activate.ts";
 import { runCalibrationCommand } from "../src/review-panel/calibration.ts";
 import { launchSeat, panelPreparationGate, panelSeatGate, runCalibrationPanel, runReviewPanelCommand, type ReviewExecution } from "../src/review-panel/command.ts";
 import { parseReviewPanelOptions } from "../src/review-panel/options.ts";
-import { openSeatLogins, readSeatLogin } from "../src/review-panel/seat-login.ts";
+import { openSeatLogins, readSeatLogin } from "@cairn/connector/review-seat-login";
 import { roundStopReason, seatReceipt, sharedStep, stoppedSeatOutcome } from "../src/review-panel/round-stop.ts";
 import { preparationGateFor } from "../src/review-panel/windows-gate.ts";
 import { gitIn } from "./support/backup-sandbox.mts";

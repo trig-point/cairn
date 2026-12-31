@@ -8,10 +8,47 @@ import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import test from "node:test";
 import { ReviewAdmission } from "@cairn/critic-harness";
 import { calibrationPanelIdentity, runReviewPanelCommand } from "../src/review-panel/command.ts";
-import { openSeatLogins, readSeatLogin, seatNotSetUp, type SeatLogin } from "../src/review-panel/seat-login.ts";
+import { openSeatLogins, readSeatLogin, repairSeats, runReviewSeat, seatNotSetUp, type SeatLogin } from "@cairn/connector/review-seat-login";
 import { type PanelEnvelope } from "../src/review-panel/panel-envelope.ts";
-import { fixtureHost, modelHost, posix, requestSandbox } from "./support/review-panel-fixtures.mts";
+import { preparationGateFor } from "../src/review-panel/windows-gate.ts";
+import { echoingCodex, fixtureHost, modelHost, posix, requestSandbox } from "./support/review-panel-fixtures.mts";
 import { poolFixture, refusedConnection, geminiGateway } from "./support/review-panel-fixtures.mts";
+
+void test("The shared text-only seat passes the task and uses the Windows preparation gate", posix, async context => {
+  const { scratch } = requestSandbox(context);
+  const cwd = join(scratch, "caller");
+  const bin = join(scratch, "bin");
+  const codexHome = join(scratch, "codex-home");
+  for (const directory of [cwd, bin, codexHome]) mkdirSync(directory);
+  writeFileSync(join(bin, "codex"), echoingCodex, { mode: 0o700 });
+  writeFileSync(join(codexHome, "auth.json"), "fixture", { mode: 0o600 });
+  process.env.PATH = [bin, process.env.PATH].join(delimiter);
+  process.env.CODEX_HOME = codexHome;
+  context.after(() => {
+    if (process.env.CODEX_HOME === codexHome) delete process.env.CODEX_HOME;
+  });
+  const seat = repairSeats.find(candidate => candidate.kind === "codex");
+  assert.ok(seat);
+  const preparations: (number | undefined)[] = [];
+  const deadline = Number.MAX_SAFE_INTEGER;
+  const unverifiedDrain = (words?: string) => assert.fail(words ?? "Seat exit unverified");
+  const preparationGate = preparationGateFor((start, role) => {
+    assert.equal(role, "preparation");
+    return Promise.resolve(start(pid => preparations.push(pid)));
+  }, { deadline, unverifiedDrain });
+  let settled = false;
+  const answer = await runReviewSeat({
+    seat, login: { kind: "own" }, cwd, excluded: [], view: undefined, prompt: "Check the quoted evidence.",
+    round: { role: () => "Answer in one line.", ask: "Answer in one line.", followUp: "Finish.", closing: text => text.match(/VERDICT: SHIP$/u)?.[0] },
+    signal: context.signal, processGate: start => Promise.resolve(start(() => {})), preparationGate, deadline, unverifiedDrain,
+    onSettled: () => { settled = true; },
+  });
+  assert.equal(answer.exitCode, 0, answer.reason);
+  assert.equal(answer.repoAccess, undefined);
+  assert.equal(answer.text, "Check the quoted evidence.\n\nAnswer in one line.\nVERDICT: SHIP");
+  assert.ok(preparations.some(pid => pid !== undefined), "CLI qualification must start through the supplied preparation gate");
+  assert.equal(settled, true);
+});
 
 void test("Claude seats take the login the config picks, and the pool listener closes however the round ends", posix, async context => {
   const { scratch, prompt, directory, repo, bin, key, config, configure, state } = await poolFixture(context);

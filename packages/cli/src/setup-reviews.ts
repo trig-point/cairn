@@ -9,7 +9,7 @@ import { readOptionalText } from "./optional-text.ts";
 import { withOutsideCommandStepFallback } from "./outside-command.ts";
 import { REVIEWER_REPORT_MILLISECONDS } from "./outside-command-limits.ts";
 import { activateReviewAdmission, activationInputs } from "./review-panel/activate.ts";
-import { readReviewConfig, reviewersSetUp } from "./review-panel/seat-login.ts";
+import { readReviewConfig, reviewersSetUp } from "@cairn/connector/review-seat-login";
 import { companiesLine, recordSetUp, type SetUpRecord } from "./review-request.ts";
 import { hostReviewHistoryPath, reviewHistoryProblem } from "./review-history-setting.ts";
 import type { SetupAnswers } from "./setup-answer-schema.ts";
