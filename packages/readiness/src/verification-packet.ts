@@ -11,7 +11,9 @@ export const VERIFICATION_PAYLOAD_TYPE = "cairn.readiness.verification-payload/v
 const MAX_BYTES = 64 * 1024;
 const MAX_ARRAY = 256;
 const MAX_DEPTH = 6;
-const safeText = (value: string) => !value.includes("\0") && !holdsKey(value) && !/(?:^|\s)[A-Za-z_][A-Za-z_0-9]*=\S/u.test(value);
+const safeText = (value: string) => !value.includes("\0") && !holdsKey(value) && !/(?:^|[^A-Za-z_0-9])[A-Za-z_][A-Za-z_0-9]*=\S/u.test(value);
+const repoRelative = (path: string) =>
+  !/^(?:[/\\]|[A-Za-z]:)/u.test(path) && !path.includes("\0") && !path.split(/[/\\]/u).includes("..");
 const INCONCLUSIVE_REASONS = [
   "timeout", "skipped-required", "zero-selected-tests", "missing-tool", "stale-cache", "inference-only", "unverified-receipt",
   "evidence-missing", "truncated-input", "non-evidence", "scope-mismatch", "weakening-detected", "storage-unreadable",
@@ -115,7 +117,7 @@ function canonical(value: unknown): string {
   return parts.join("");
 }
 
-export function serializeVerificationPayload(payload: VerificationPayload): Uint8Array {
+function serializeVerificationPayload(payload: VerificationPayload): Uint8Array {
   const bytes = encodeUtf8(canonical(payload));
   parseVerificationPayload(bytes);
   return bytes;
@@ -134,8 +136,8 @@ function parseVerificationPayload(bytes: Uint8Array): VerificationPayload {
     !isDigestRef(harnessDigest) || !evidenceDigests.every(evidence => isDigestRef(evidence.digest)) ||
     (acknowledgedEvidenceDigest !== undefined &&
       (parsed.stepKind !== "operator_acknowledgement" || !isDigestRef(acknowledgedEvidenceDigest))) ||
-    (replay.kind === "command" && (/^(?:[/\\]|[A-Za-z]:)/u.test(replay.cwd) ||
-      replay.cwd.split(/[/\\]/u).includes("..") || !replay.envKeys.every(key => /^[A-Za-z_][A-Za-z_0-9]*$/u.test(key))))) {
+    !parsed.scope.excludedPaths.every(repoRelative) ||
+    (replay.kind === "command" && (!repoRelative(replay.cwd) || !replay.envKeys.every(key => /^[A-Za-z_][A-Za-z_0-9]*$/u.test(key))))) {
     throw new TypeError("Invalid verification payload fields");
   }
   return parsed;

@@ -8,6 +8,12 @@ import { HOST_STATE, VERIFICATION_PACKETS_SUFFIX } from "@cairn/contract/host-st
 import { digestRef, mintVerificationPacket, type VerificationPayload } from "@cairn/readiness";
 import { VerificationPacketsStore } from "../src/verification-packets-store.ts";
 
+const REPLACE_ROWID = `INSERT OR REPLACE INTO verification_packets
+  (rowid, packet_digest, step_kind, step_key, repository, pull_number, head_sha, base_tip,
+   provenance_tier, payload_digest, statement_wire_bytes, canonical_payload_bytes, minted_at, recorded_at)
+  SELECT rowid, 'different', step_kind, step_key, repository, pull_number, head_sha, base_tip,
+   provenance_tier, payload_digest, statement_wire_bytes, canonical_payload_bytes, minted_at, recorded_at
+  FROM verification_packets`;
 const first = "2026-01-01T00:00:00.000Z";
 const identities = { producerKind: "host", producerId: "readiness", invocationId: "run-1" };
 const payload = {
@@ -43,6 +49,9 @@ void test("returns the original packet on retry and preserves it across reopen",
       assert.equal(database.prepare("SELECT provenance_tier FROM verification_packets").get()?.provenance_tier, "host-observed");
       assert.throws(() => database.exec("UPDATE verification_packets SET provenance_tier = 'forge-attested'"), /append-only/u);
       assert.throws(() => database.exec("DELETE FROM verification_packets"), /append-only/u);
+      database.exec("PRAGMA recursive_triggers = OFF");
+      assert.throws(() => database.exec("INSERT OR REPLACE INTO verification_packets SELECT * FROM verification_packets"), /append-only/u);
+      assert.throws(() => database.exec(REPLACE_ROWID), /append-only/u);
     } finally { database.close(); }
   } finally { store.close(); }
   const reopened = new VerificationPacketsStore(state, () => clock);
@@ -57,7 +66,7 @@ void test("fails closed on missing guards, corrupt files and missing packets", c
   try {
     const [missing] = store.readForSubject(payload.subject, [payload.harnessDigest]);
     assert.equal(missing?.accepted === false && missing.nonEvidence.state, "missing");
-    database.exec("DROP TRIGGER verification_packets_no_delete");
+    database.exec("DROP TRIGGER verification_packets_no_insert");
     const [broken] = store.readForSubject(payload.subject);
     assert.equal(broken?.accepted === false && broken.nonEvidence.failureClass, "storage-unreadable");
     assert.throws(() => new VerificationPacketsStore(state), /append-only triggers changed/u);
@@ -86,4 +95,40 @@ void test("rechecks payload bytes and rejects an intact packet from another head
     const rejected = store.readForSubject(payload.subject, [firstPacket.packetDigest, other.packetDigest]);
     assert.deepEqual(rejected.map(row => row.accepted ? "accepted" : row.nonEvidence.failureClass), ["payload-digest-mismatch", "field-type"]);
   } finally { database.close(); store.close(); }
+});
+
+void test("requires the same validated identities on acknowledgement retry", context => {
+  const store = new VerificationPacketsStore(fixture(context).state, () => first);
+  try {
+    const ack = { ...payload, stepKind: "operator_acknowledgement" } as const;
+    const operator = { ...identities, operatorId: "operator-one" };
+    const original = store.append(ack, operator, first);
+    assert.ok(original.accepted);
+    assert.throws(() => store.append(ack, identities, first), /requires a non-empty operatorId/u);
+    assert.equal(store.append(ack, { ...operator, operatorId: "operator-two" }, first).accepted, false);
+    assert.deepEqual(store.append(ack, operator, first), original);
+  } finally { store.close(); }
+});
+
+void test("selects the refreshed packet and retains stale evidence by digest", context => {
+  let clock = first;
+  const store = new VerificationPacketsStore(fixture(context).state, () => clock);
+  try {
+    const original = store.append(payload, identities, first);
+    assert.ok(original.accepted);
+    clock = "2026-01-09T00:00:00.000Z";
+    assert.equal(store.append(payload, identities, first).accepted, false);
+    const fresh = store.append(payload, { ...identities, invocationId: "run-2" }, clock);
+    assert.ok(fresh.accepted);
+    assert.equal(fresh.payloadDigest, original.payloadDigest);
+    assert.notEqual(fresh.packetDigest, original.packetDigest);
+    assert.deepEqual(store.readForSubject(payload.subject), [fresh]);
+    const [stale, current] = store.readForSubject(payload.subject, [original.packetDigest, fresh.packetDigest]);
+    assert.equal(stale?.accepted === false && stale.nonEvidence.state, "stale");
+    assert.deepEqual(current, fresh);
+    const changed = store.append({ ...payload, outcome: "fail" }, identities, clock);
+    assert.ok(changed.accepted);
+    assert.deepEqual(store.append(payload, { ...identities, invocationId: "run-2" }, clock), fresh);
+    assert.deepEqual(store.readForSubject(payload.subject), [changed]);
+  } finally { store.close(); }
 });

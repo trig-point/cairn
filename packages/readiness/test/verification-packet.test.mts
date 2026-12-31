@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  digestRef, mintPacket, mintVerificationPacket, serializeVerificationPayload, verifyVerificationPacket,
+  digestRef, mintPacket, mintVerificationPacket, verifyVerificationPacket,
   type VerificationPayload,
 } from "../src/index.ts";
 
@@ -20,7 +20,7 @@ const expected = { subject: payload.subject, now: "2026-01-12T00:00:00.000Z", id
 void test("orders keys at every depth and round-trips a review after eleven days", () => {
   const packet = mintVerificationPacket(payload, input);
   const reordered = { ...payload, scope: { ...payload.scope, tools: [{ version: "2", name: "git" }] } };
-  assert.deepEqual(packet.payloadBytes, serializeVerificationPayload(reordered));
+  assert.deepEqual(packet.payloadBytes, mintVerificationPacket(reordered, input).payloadBytes);
   assert.match(Buffer.from(packet.payloadBytes).toString(), /"tools":\[\{"name":"git","version":"2"\}\]/u);
   const result = verifyVerificationPacket(packet.wireBytes, packet.payloadBytes, expected);
   assert.ok(result.accepted);
@@ -38,7 +38,10 @@ void test("refuses invalid input and noncanonical wire payloads", () => {
     { ...payload, replay: { ...payload.replay, cwd: "src/../repo" } },
     { ...payload, replay: { ...payload.replay, cwd: "C:repo" } },
     { ...payload, replay: { ...payload.replay, argv: ["env", "TEST_MODE=enabled"] } },
-  ]) assert.throws(() => serializeVerificationPayload(invalid as VerificationPayload), TypeError);
+    ...["--env=TEST_MODE=enabled", "--set=FOO=bar"].map(flag => ({ ...payload, replay: { ...payload.replay, argv: [flag] } })),
+    ...["/tmp/test", "C:repo", "src/../repo", "src/\0repo"].map(path => ({ ...payload, scope: { ...payload.scope, excludedPaths: [path] } })),
+  ]) assert.throws(() => mintVerificationPacket(invalid as VerificationPayload, input), TypeError);
+  assert.doesNotThrow(() => mintVerificationPacket({ ...payload, scope: { ...payload.scope, excludedPaths: ["src/**"] } }, input));
   const duplicate = Buffer.from(Buffer.from(minted.payloadBytes).toString().replace('"ruleVersion":1', '"ruleVersion":1,"ruleVersion":1'));
   const { wireBytes } = mintPacket({ ...minted.statement, payloadDigest: digestRef(duplicate) });
   assert.equal(verifyVerificationPacket(wireBytes, duplicate, expected).accepted, false);

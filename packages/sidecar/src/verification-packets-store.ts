@@ -3,7 +3,7 @@ import { dirname } from "node:path";
 import { DatabaseSync, type SQLOutputValue } from "node:sqlite";
 import { VERIFICATION_PACKETS_SUFFIX } from "@cairn/contract/host-state-list";
 import {
-  absent, digestRef, isDigestRef, malformed, mintVerificationPacket, serializeVerificationPayload, verifyVerificationPacket,
+  absent, isDigestRef, malformed, mintVerificationPacket, verifyVerificationPacket,
   type NonEvidence, type VerificationPayload, type VerificationSubject,
 } from "@cairn/readiness";
 
@@ -14,16 +14,19 @@ const TABLE = `CREATE TABLE verification_packets (
   repository TEXT NOT NULL, pull_number INTEGER NOT NULL, head_sha TEXT NOT NULL, base_tip TEXT NOT NULL,
   provenance_tier TEXT NOT NULL CHECK (provenance_tier IN ('${HOST_PROVENANCE}', 'forge-attested', 'isolated-runner', 'agent-submitted')),
   payload_digest TEXT NOT NULL, statement_wire_bytes BLOB NOT NULL, canonical_payload_bytes BLOB NOT NULL,
-  minted_at TEXT NOT NULL, recorded_at TEXT NOT NULL,
-  UNIQUE(repository, pull_number, head_sha, base_tip, step_kind, step_key, payload_digest)
+  minted_at TEXT NOT NULL, recorded_at TEXT NOT NULL
 ) STRICT`;
-const guards = ["UPDATE", "DELETE"].map(action => ({
+const insertConflict = "WHEN EXISTS (SELECT 1 FROM verification_packets WHERE packet_digest = NEW.packet_digest OR rowid = NEW.rowid)";
+const guards = ["UPDATE", "DELETE", "INSERT"].map(action => ({
   name: `verification_packets_no_${action.toLowerCase()}`,
   sql: `CREATE TRIGGER verification_packets_no_${action.toLowerCase()} BEFORE ${action} ON verification_packets
+  ${action === "INSERT" ? insertConflict : ""}
   BEGIN SELECT RAISE(ABORT, 'verification_packets is append-only'); END`,
 }));
-const SELECT_SUBJECT = `SELECT * FROM verification_packets
+const FROM_SUBJECT = `FROM verification_packets
   WHERE repository = ? AND pull_number = ? AND head_sha = ? AND base_tip = ?`;
+
+const MOST_RECENT = "ORDER BY recorded_at DESC, rowid DESC";
 
 type Row = Record<string, SQLOutputValue>;
 type Reading = ReturnType<typeof verifyVerificationPacket>;
@@ -45,13 +48,13 @@ function checkSchema(database: DatabaseSync): void {
   }
 }
 
-function readRow(row: Row, subject: VerificationSubject, now: string): Reading {
+function readRow(row: Row, subject: VerificationSubject, now: string, identities?: Identities): Reading {
   const ref = String(row.packet_digest);
   const invalid = () => rejected(malformed(ref, "field-type", "Verification packet row metadata is invalid"));
   if (!isDigestRef(ref) || !(row.statement_wire_bytes instanceof Uint8Array) ||
     !(row.canonical_payload_bytes instanceof Uint8Array) || row.provenance_tier !== HOST_PROVENANCE) return invalid();
   const result = verifyVerificationPacket(row.statement_wire_bytes, row.canonical_payload_bytes,
-    { subject, now, expectedPacketDigest: ref });
+    { subject, now, expectedPacketDigest: ref, ...(identities === undefined ? {} : { identities }) });
   if (!result.accepted) return result;
   if (result.payloadDigest !== row.payload_digest || result.payload.stepKind !== row.step_kind ||
     result.payload.stepKey !== row.step_key || result.statement.mintedAt !== row.minted_at ||
@@ -70,7 +73,7 @@ export class VerificationPacketsStore {
     closeSync(openSync(path, "a", 0o600));
     const database = this.#database = new DatabaseSync(path);
     try {
-      database.exec(`PRAGMA busy_timeout = ${BUSY_MS}; PRAGMA recursive_triggers = ON; PRAGMA journal_mode = WAL`);
+      database.exec(`PRAGMA busy_timeout = ${BUSY_MS}; PRAGMA recursive_triggers = ON; PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL`);
       this.#transaction(() => {
         const version = database.prepare("PRAGMA user_version").get()?.user_version;
         if (version === 0 && database.prepare("SELECT name FROM sqlite_master LIMIT 1").get() === undefined) {
@@ -90,11 +93,14 @@ export class VerificationPacketsStore {
     return this.#transaction(() => {
       checkSchema(this.#database);
       const now = this.#now();
-      const payloadDigest = digestRef(serializeVerificationPayload(payload));
-      const key = [...subjectKey(payload.subject), payload.stepKind, payload.stepKey, payloadDigest] as const;
-      const existing = this.#database.prepare(`${SELECT_SUBJECT} AND step_kind = ? AND step_key = ? AND payload_digest = ?`).get(...key);
-      if (existing !== undefined) return readRow(existing, payload.subject, now);
       const packet = mintVerificationPacket(payload, { identities, observedAt, mintedAt: now });
+      const step = [...subjectKey(packet.payload.subject), packet.payload.stepKind, packet.payload.stepKey] as const;
+      const existing = this.#database.prepare(`SELECT * ${FROM_SUBJECT} AND step_kind = ? AND step_key = ? AND payload_digest = ? ${MOST_RECENT} LIMIT 1`)
+        .get(...step, packet.payloadDigest);
+      if (existing !== undefined) {
+        const kept = readRow(existing, packet.payload.subject, now, identities);
+        if (kept.accepted || kept.nonEvidence.state !== "stale") return kept;
+      }
       const checked = verifyVerificationPacket(packet.wireBytes, packet.payloadBytes,
         { subject: packet.payload.subject, now, identities, expectedPacketDigest: packet.packetDigest });
       if (!checked.accepted) return checked;
@@ -102,7 +108,7 @@ export class VerificationPacketsStore {
         (repository, pull_number, head_sha, base_tip, step_kind, step_key, payload_digest, packet_digest,
          provenance_tier, statement_wire_bytes, canonical_payload_bytes, minted_at, recorded_at)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-        .run(...key, packet.packetDigest, HOST_PROVENANCE, packet.wireBytes, packet.payloadBytes, now, now);
+        .run(...step, packet.payloadDigest, packet.packetDigest, HOST_PROVENANCE, packet.wireBytes, packet.payloadBytes, now, now);
       return checked;
     });
   }
@@ -112,8 +118,12 @@ export class VerificationPacketsStore {
       return this.#transaction(() => {
         checkSchema(this.#database);
         const now = this.#now();
-        const rows = this.#database.prepare(`${SELECT_SUBJECT} ORDER BY recorded_at, packet_digest`).all(...subjectKey(subject));
-        if (expectedDigests === undefined) return rows.map(row => readRow(row, subject, now));
+        if (expectedDigests === undefined) {
+          return this.#database.prepare(`SELECT * FROM (SELECT *,
+            row_number() OVER (PARTITION BY step_kind, step_key ${MOST_RECENT}) AS position ${FROM_SUBJECT})
+            WHERE position = 1 ORDER BY step_kind, step_key`).all(...subjectKey(subject)).map(row => readRow(row, subject, now));
+        }
+        const rows = this.#database.prepare(`SELECT * ${FROM_SUBJECT}`).all(...subjectKey(subject));
         const byDigest = new Map(rows.map(row => [row.packet_digest, row]));
         return expectedDigests.map(ref => {
           const row = byDigest.get(ref);
