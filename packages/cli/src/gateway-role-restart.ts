@@ -1,4 +1,4 @@
-import { resolveConfigFilePath, configSchema, type CairnConfig, type CairnConfigInput } from "@cairn/contract/config";
+import { resolveConfigFilePath, configSchema, withSystemHome, type CairnConfig, type CairnConfigInput } from "@cairn/contract/config";
 import type { ConfigWriteOperations } from "@cairn/contract/config-writer";
 import { resolveHostInstallPaths, HOST_INSTALL_SERVICE_PREFIX } from "@cairn/contract/install-config";
 import { createWindowsAgentCliResolver, resolveAgentCliInLoginShell, serviceName, type ServiceManager, type ServiceSpec } from "@cairn/host-service";
@@ -30,8 +30,8 @@ export type GatewayRoleRestart = Readonly<{ status: "running"; services: readonl
  * Restarts this machine's sidecar, relay and connector from the files now on disk, through the install's own service
  * plan and readiness checks. It serves after writing the new files and after putting the old back.
  */
-export async function restartGatewayRoleServices(context: InstallContext): Promise<GatewayRoleRestart> {
-  try { return await restartServices(context); }
+export async function restartGatewayRoleServices(supplied: InstallContext): Promise<GatewayRoleRestart> {
+  try { return await restartServices({ ...supplied, environment: withSystemHome(supplied.environment) }); }
   catch (error) { return { status: "refused", reason: error instanceof Error ? error.message : String(error) }; }
 }
 

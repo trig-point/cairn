@@ -8,6 +8,7 @@ import test, { type TestContext } from "node:test";
 import { createMoveReceiver, type MoveTransferOptions } from "@cairn/host-service/move-transfer";
 import { GOOGLE_LIMITS_ASK_AGAIN_MS, MUSE_LIMITS_FILE, museLimitsFileSchema } from "@cairn/contract/fleet";
 import { codexLoginPaths } from "../src/codex-lb-logins.ts";
+import { planContainers, stageGatewayContainers } from "../src/gateway-move-plan.ts";
 import { gatewayMoveFiles } from "../src/gateway-move-items.ts";
 import { packGateway, sha256, type PackGatewayInputs } from "../src/gateway-move-pack.ts";
 import { PrivateEnvironment, type GatewayMoveContainer, type GatewayMoveSource } from "../src/gateway-move-source.ts";
@@ -43,8 +44,17 @@ function volumeCommand(volumes: Volumes, state: State, line: string, name: strin
 function engine(contents: Readonly<Record<string, string>> = {}) {
   const volumes = new Map(Object.entries(contents).map(([name, content]) => [name, { content, label: "" }]));
   const state: State = freshState();
+  const helpers = new Map<string, string>();
   const asked: string[] = [];
   const volumeOf = (args: readonly string[]) => /src=([^,]+),/u.exec(args.join(" "))?.[1] ?? "";
+  const helperId = (name: string) => sha256(Buffer.from(name));
+  const inspectHelper = (name: string) => helpers.has(name) ? answer(`${helpers.get(name)}|${helperId(name)}|running|no`) : answer("", 1, "no such container");
+  const removeHelper = (id: string) => {
+    if (state.helperStays) return answer("", 1, "Cannot connect to the Docker daemon");
+    const name = [...helpers.keys()].find(key => helperId(key) === id);
+    if (name !== undefined && helpers.delete(name)) state.loading -= 1;
+    return answer();
+  };
   const adapter: ModelGatewayDockerAdapter = {
     // eslint-disable-next-line @typescript-eslint/require-await -- the fake answers at once, as the real call does later
     run: async (args) => {
@@ -52,6 +62,7 @@ function engine(contents: Readonly<Record<string, string>> = {}) {
       asked.push(line);
       if (args[0] === "container" && args[1] === "inspect") {
         const format = args[3]!, id = args[4]!;
+        if (format.includes("cairn.move")) return inspectHelper(id);
         return answer(format.includes("StartedAt") ? `0|${state.startedAt}` : `${id}|/held|no|${state.status}|0|false|`);
       }
       if (line.includes("quick_check")) {
@@ -60,7 +71,7 @@ function engine(contents: Readonly<Record<string, string>> = {}) {
         return answer("", named.some((store) => state.damaged.includes(store)) ? 1 : 0);
       }
       if (line.startsWith("volume ")) return volumeCommand(volumes, state, line, last);
-      if (args[0] === "rm" && state.helperStays) return answer("", 1, "Cannot connect to the Docker daemon");
+      if (args[0] === "rm") return removeHelper(last);
       if (line.includes("--entrypoint sh")) return answer(`${state.listedExtra}regular file|600|0:0|./data\n${volumes.get(volumeOf(args))!.content.split("~")[0]}  ./data\n`);
       if (line.includes("chainShortfall")) return answer(state.certificate);
       if (line.includes("alembic_version")) return answer(STORE);
@@ -76,6 +87,8 @@ function engine(contents: Readonly<Record<string, string>> = {}) {
         setImmediate(() => output.destroy(new Error("Docker exited with code 2: tar: made-up-account.json: Cannot open")));
         return { output, result: Promise.resolve({ exitCode: 2, stdout: "" }) };
       }
+      const helper = args[args.indexOf("--name") + 1]!;
+      if (input !== undefined && args.includes("--name")) helpers.set(helper, args.find(arg => arg.startsWith("cairn.move="))?.split("=")[1] ?? "");
       if (input !== undefined && state.tarFails === "load") {
         input.resume();
         output.end();
@@ -87,12 +100,12 @@ function engine(contents: Readonly<Record<string, string>> = {}) {
       }
       state.loading += 1;
       state.started();
-      const result = buffer(input).then((content) => { volume.content = String(content); state.loading -= 1; output.end(); return done; });
+      const result = buffer(input).then((content) => { volume.content = String(content); state.loading -= 1; helpers.delete(helper); output.end(); return done; });
       return { output, result };
     },
     hostPath: (path) => Promise.resolve(path),
   };
-  return { adapter, volumes, state, asked };
+  return { adapter, volumes, state, asked, helpers };
 }
 
 const container = (kind: "claude" | "codex"): GatewayMoveContainer => ({
@@ -164,7 +177,7 @@ void test("a packed gateway arrives whole, its private files readable by their o
     assert.equal(await readFile(file.path, "utf8"), `made-up ${file.name}`);
     if (process.platform !== "win32") assert.equal((await stat(file.path)).mode & 0o777, 0o600);
   }
-  assert.equal(saved.length, 1);
+  assert.deepEqual([saved.at(0)?.complete, saved.at(-2)?.complete, saved.at(-1)?.complete], [undefined, undefined, true]);
   await assert.rejects(stat(join(next.connectorStateRoot, MUSE_LIMITS_FILE)), { code: "ENOENT" });
 });
 
@@ -192,7 +205,13 @@ void test("Gemini move seeds its Muse cooldown and journals it for retry and rol
   await put(original, JSON.stringify({ version: 1, until: future, status: "refused",
     run: { containerId: gemini.id, startedAt: STARTED }, account: OLD_ID.claude, reading: null, measuredAt: null }));
   const second = await unpack(await packGemini(), { source: geminiSource });
-  await unpack(await packGemini(), { source: geminiSource, leftovers: second.made });
+  const run = to.adapter.run;
+  Object.assign(to.adapter, { run: (args: readonly string[]) => args[0] === "volume" && args[1] === "rm" ? Promise.resolve(answer("", 1)) : run(args) });
+  await assert.rejects(unpack(await packGemini(), { source: geminiSource, leftovers: second.made }), /could not be removed/u);
+  const pending = JSON.parse(JSON.stringify(saved.at(-1))) as UnpackedGateway;
+  await assert.rejects(stageGatewayContainers(to.adapter, planContainers(geminiSource), pending, [], () => Promise.resolve()), /incomplete/u);
+  Object.assign(to.adapter, { run });
+  await unpack(await packGemini(), { source: geminiSource, leftovers: pending });
   assert.deepEqual(museLimitsFileSchema.parse(JSON.parse(await readFile(path, "utf8"))), { version: 1, status: "moved", until: future });
   assert.ok(from.volumes.has(gemini.plan.volume));
 });
@@ -340,10 +359,70 @@ void test("what an unpack saved takes it away again, and nothing it did not make
   const { to, pack, unpack, saved, left, arrived } = await machines(t);
   await unpack(await pack());
   to.volumes.set("claude-volume", { content: "theirs", label: "" });
-  assert.deepEqual(await removeUnpacked(to.adapter, saved[0]!), []);
+  assert.deepEqual(await removeUnpacked(to.adapter, saved.find(state => state.volumes.length > 0)!), []);
   assert.deepEqual([left(), await arrived()], [["claude-volume"], []]);
 });
 
+void test("unpack retry removes the saved extraction helper before the volume", async (t) => {
+  const { to, pack, unpack, saved } = await machines(t);
+  await unpack(await pack());
+  const journal = saved.find(state => state.volumes.length > 0)!;
+  const volume = journal.volumes[0]!;
+  assert.ok(volume.helper);
+  to.helpers.set(volume.helper, volume.containerId);
+  to.state.loading = 1;
+  await unpack(await pack(), { leftovers: journal });
+  assert.equal(to.helpers.has(volume.helper), false);
+});
+void test("a stopped container created before its ID was saved is found by its ownership label", async () => {
+  const { adapter } = engine();
+  const plans = planContainers(source).slice(0, 1);
+  const unpacked = { complete: true, volumes: [{ name: "claude-volume", containerId: OLD_ID.claude }], files: [] } as const;
+  let saved: Awaited<ReturnType<typeof stageGatewayContainers>> = [];
+  let label: string | undefined;
+  let creates = 0;
+  const id = "b".repeat(64);
+  const docker = { ...adapter, run: (args: readonly string[], _mode?: string, signal?: AbortSignal) => {
+    if (args.includes("inspect")) assert.ok(signal, "ownership inspection must be bounded");
+    if (args[0] === "volume") return Promise.resolve(answer(OLD_ID.claude));
+    if (args[0] === "create") {
+      creates += 1;
+      label = args.find(arg => arg.startsWith("cairn.move="))?.split("=")[1];
+      assert.ok(saved[0]?.sourceId);
+      return Promise.reject(new Error("lost Docker reply"));
+    }
+    return Promise.resolve(label === undefined ? answer("", 1, "no such container") : answer(`${label}|${id}|created|no`));
+  } };
+  const save = (entries: typeof saved) => { saved = entries; return Promise.resolve(); };
+  await assert.rejects(stageGatewayContainers(docker, plans, { ...unpacked, complete: undefined }, saved, save), /incomplete/u);
+  await assert.rejects(stageGatewayContainers(docker, plans, unpacked, saved, save), /lost Docker reply/u);
+  assert.equal(saved[0]?.createdId, undefined);
+  await stageGatewayContainers(docker, plans, unpacked, saved, save);
+  assert.deepEqual([creates, saved[0]?.createdId], [1, id]);
+});
+void test("unpack journals named helpers before Docker and refuses a volume made by another owner", async (t) => {
+  const { to, pack, unpack, saved } = await machines(t);
+  const run = to.adapter.run;
+  let helpers = 0;
+  Object.assign(to.adapter, { run: (args: readonly string[]) => {
+    if (args[0] === "run") {
+      assert.ok(saved.at(-1)?.probe);
+      const { name, sourceId } = saved.at(-1)!.probe!;
+      assert.equal(args[args.indexOf("--name") + 1], name);
+      assert.ok(args.includes(`cairn.move=${sourceId}`));
+      helpers += 1;
+    }
+    if (args[0] === "volume" && args[1] === "create" && args.at(-1) === "codex-volume") {
+      to.volumes.set("codex-volume", { content: "theirs", label: "" });
+      return Promise.resolve(answer());
+    }
+    return run(args);
+  } });
+  await assert.rejects(unpack(await pack()), /not owned by this move/u);
+  assert.ok(helpers > 1);
+  assert.equal(to.volumes.get("codex-volume")?.content, "theirs");
+  assert.equal(saved.some(state => state.complete), false);
+});
 void test("another codex-lb version or store revision is refused before anything is made", async (t) => {
   const { to, pack, unpack, left } = await machines(t);
   const whole = await bytes(pack());
@@ -371,7 +450,7 @@ void test("a volume that cannot be read is named as one that stays", async (t) =
   const { to, pack, unpack, saved, left } = await machines(t);
   await unpack(await pack());
   to.state.unread = "codex-volume";
-  assert.deepEqual((await removeUnpacked(to.adapter, saved[0]!)).map((refusal) => refusal.message), ["Could not read volume codex-volume."]);
+  assert.deepEqual((await removeUnpacked(to.adapter, saved.find(state => state.volumes.length > 0)!)).map((refusal) => refusal.message), ["Could not read volume codex-volume."]);
   assert.deepEqual([left(), await removeUnpacked(to.adapter, { volumes: [{ name: "absent", containerId: OLD_ID.claude }], files: [] })], [["codex-volume"], []]);
 });
 
@@ -425,8 +504,8 @@ void test("a file is removed or replaced only while it holds what the move wrote
   await unpack(stream(whole));
   const file = gatewayMoveFiles(next)[0]!.path;
   await writeFile(file, "the connector's own keys");
-  assert.deepEqual((await removeUnpacked(to.adapter, saved[0]!)).map((refusal) => refusal.message), [`Not removed, changed since: ${file}.`]);
-  await assert.rejects(unpack(stream(whole), { leftovers: saved[0]! }), /keys\.json is already there/u);
+  assert.deepEqual((await removeUnpacked(to.adapter, saved.find(state => state.volumes.length > 0)!)).map((refusal) => refusal.message), [`Not removed, changed since: ${file}.`]);
+  await assert.rejects(unpack(stream(whole), { leftovers: saved.find(state => state.volumes.length > 0)! }), /keys\.json is already there/u);
   assert.equal(await readFile(file, "utf8"), "the connector's own keys");
 });
 
@@ -457,7 +536,7 @@ void test("a loading program that fails is removed, and named when it stays", as
   to.state.tarFails = "load";
   to.state.helperStays = true;
   await assert.rejects(unpack(await pack()), /Volume claude-volume did not arrive.*Could not remove container cairn-move-load-/u);
-  assert.equal(to.asked.filter((line) => line.startsWith("rm --force cairn-move-load-")).length, 2);
+  assert.equal(to.asked.filter((line) => /^rm --force [0-9a-f]{64}$/u.test(line)).length, 2);
 });
 
 void test("a stop removes the volumes although ordinary Docker calls are stopped", async (t) => {
@@ -491,6 +570,12 @@ void test("a stop during the last write is not answered as done", async (t) => {
     yield whole.subarray(whole.length - 69);
   } } as unknown as Readable;
   await assert.rejects(unpack(input, { signal: stopped.signal }), /Unpacking was stopped/u);
+  assert.deepEqual([left(), await arrived()], [[], []]);
+  let complete = false;
+  await assert.rejects(unpack(stream(whole), { save: state => { complete = state.complete === true; return complete ? Promise.reject(new Error("final save")) : Promise.resolve(); } }), /final save/u);
+  assert.equal(complete, false);
+  const finalStop = new AbortController();
+  await assert.rejects(unpack(stream(whole), { signal: finalStop.signal, save: state => { if (state.complete) finalStop.abort(); return Promise.resolve(); } }), /Unpacking was stopped/u);
   assert.deepEqual([left(), await arrived()], [[], []]);
 });
 

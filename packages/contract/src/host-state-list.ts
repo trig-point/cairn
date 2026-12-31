@@ -8,6 +8,7 @@ import { GITHUB_APPS_VAULT_DIRECTORY, GITHUB_WORKFLOW_PUSH_VAULT_DIRECTORY } fro
 import { LOCAL_SIGN_IN_FILE_NAME } from "./local-sign-in.ts";
 import { HOST_MOVE_VIEW_FILE_NAME } from "./host-move.ts";
 import { PERSON_CHECK_FILE_NAME, PERSON_CHECK_LATCH_FILE_NAME, PERSON_CHECK_WEB_LATCH_PREFIX, isPersonCheckWebLatchFile, PERSON_CHECK_RECOVERY_FILE_NAME, PERSON_CHECK_RECOVERY_LOCK_FILE_NAME } from "./person-check.ts";
+import { REVIEW_MODEL_SETTINGS_CACHE_PREFIX, REVIEW_MODEL_SETTINGS_FILE_NAME } from "./review-model-settings.ts";
 import { LANE_MODEL_SETTINGS_CACHE_PREFIX, LANE_MODEL_SETTINGS_FILE_NAME } from "./lane-model-settings.ts";
 import { SETUP_PROBE_DIRECTORY } from "./protocol.ts";
 import { CONFIG_FILE_NAME, HOST_CUTOVER_SUFFIX } from "./config.ts";
@@ -129,6 +130,7 @@ export const HOST_STATE: readonly HostStateEntry[] = [
   { name: "install-admission", root: "state", path: "install-admission", kind: "folder", after: admission },
   { name: "lane-templates", root: "config", path: "lane-templates.json", kind: "file", after: "stays" },
   { name: "lane-model-settings", root: "config", path: LANE_MODEL_SETTINGS_FILE_NAME, kind: "file", after: "stays" },
+  { name: "review-model-settings", root: "config", path: REVIEW_MODEL_SETTINGS_FILE_NAME, kind: "file", after: "stays" },
   { name: "machine-name", root: "config", path: "machine-name.json", kind: "file", after: "stays" },
   { name: "dispatch-roster", root: "roster", path: "", kind: "file", after: "stays" },
   { name: "model-settings", root: "models", path: "", also: [".installed.json"], kind: "file", after: "stays" },
@@ -298,7 +300,7 @@ export const HOST_STATE_LEFT_ALONE: readonly Readonly<{ root: PlaceRoot; path: s
   ...leftAlone("Herdr's own, except its config.", { herdr: ["*"] }),
   ...leftAlone("A host update runs only on Windows.", { state: ["services"], home: ["Library/LaunchAgents", ".codex/hooks.json", `.codex/${CODEX_PROFILE_FOLDER_NAME}`] }),
   ...leftAlone("Another program's, or a cache that fills again.", { home: [".cm/*", `.cache/${CONFIG_DIRECTORY_NAME}`, SETUP_PROBE_DIRECTORY, ".gemini/*"],
-    state: [`${LANE_MODEL_SETTINGS_CACHE_PREFIX}*.json`] }),
+    state: [`${LANE_MODEL_SETTINGS_CACHE_PREFIX}*.json`, `${REVIEW_MODEL_SETTINGS_CACHE_PREFIX}*.json`] }),
   ...leftAlone("A lock.", {
     state: ["install-lock*", "notification-lock.db*"],
     account: [
