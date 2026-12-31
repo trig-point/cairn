@@ -2878,11 +2878,11 @@ async function composeStartedSidecar(
   const stopAppPurgeReplay = machineAuthority.onFenceAcknowledged(replayAppPurges);
   const sweepAppEvents = async (startup = false) => {
     if (shuttingDown) return;
-    const store = await (startup && appStore === undefined && existsSync(statePath + APP_SURFACE_SQLITE_SUFFIX) ? loadStore() : appStore);
+    const store = await (uplink !== undefined && startup && appStore === undefined && existsSync(statePath + APP_SURFACE_SQLITE_SUFFIX) ? loadStore() : appStore);
     if (store === undefined || shuttingDown) return;
     const now = new Date();
     store.sweepExpiredEvents(now);
-    if (store.sweepIdleImageConversations(now) > 0) (await openAppAgentRelay())?.fence();
+    if (uplink !== undefined && store.sweepIdleImageConversations(now) > 0) (await openAppAgentRelay())?.fence();
   };
   const sweepAndReplayAppPurges = (startup = false) => sweepAppEvents(startup).catch(diagnostics).then(() => replayAppPurges());
   const closeAppStore = () => appStore?.then(store => store.close(), (error: unknown) => diagnostics(error instanceof Error ? error.name : typeof error));
