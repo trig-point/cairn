@@ -6,11 +6,12 @@ import { LANE_MODEL_SETTINGS_CACHE_PREFIX, laneModelSettingsAnswerSchema, REVIEW
 import { resolveConfigFilePath, resolveFleetStatePath } from "@cairn/contract/config";
 import { writeConfigFileAtomically } from "@cairn/contract/config-writer";
 import { ASK_COMMAND_DEADLINE_MILLISECONDS, connectCauseRetryable, type RetryClock } from "@cairn/contract/connect-retry";
-import { loadLanePlaneEndpoint, openPlaneConnectionWithRetry, PlaneConnectionError, sendAndWait } from "@cairn/host-service/plane-client";
+import { loadLanePlaneEndpoint, openPlaneConnectionWithRetry, PlaneConnectionError, sendAndWait, type PlaneEndpoint, type PlaneRetryOptions } from "@cairn/host-service/plane-client";
 import { acquireRosterKernelLock } from "./dispatch-roster-kernel-lock.ts";
 
 type Answer = LaneModelSettingsAnswer | ReviewModelSettingsAnswer;
 type SettingsKind = "lane" | "review";
+const unreadable = (error: string): Answer => ({ status: "unreadable", error });
 
 export function hostDidNotAnswer(error: unknown, signal: AbortSignal): boolean {
   if (error instanceof PlaneConnectionError) {
@@ -54,25 +55,47 @@ async function saveCopy(path: string, kind: SettingsKind, answer: Answer, starte
   } finally { await lock.release(); }
 }
 
+async function noCairn(environment: NodeJS.ProcessEnv): Promise<boolean> {
+  try {
+    const config: unknown = JSON.parse(await readFile(resolveConfigFilePath(environment), "utf8"));
+    if (typeof config !== "object" || config === null || Array.isArray(config)) throw new Error("Invalid Cairn config");
+    const connector = (config as { connector?: { uplink?: { url?: unknown } } }).connector;
+    return connector?.uplink?.url === undefined;
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return true;
+    throw error;
+  }
+}
+
+async function readHost(kind: SettingsKind, endpoint: PlaneEndpoint, signal: AbortSignal, options: PlaneRetryOptions, log: (line: string) => void): Promise<Answer> {
+  const connection = await openPlaneConnectionWithRetry(endpoint, signal, options);
+  try {
+    const request: ClientMessage = kind === "lane"
+      ? { type: "lane-model-settings.request", requestId: randomUUID(), operation: { op: "read" } }
+      : { type: "review-model-settings.request", requestId: randomUUID(), operation: { op: "read" } };
+    const reply = await sendAndWait(connection, request, signal);
+    if ((kind === "lane" && reply.type === "lane-model-settings.result") || (kind === "review" && reply.type === "review-model-settings.result")) {
+      try {
+        const answer = parse(kind, JSON.parse(reply.answer));
+        return answer.status === "refused" ? unreadable(answer.error) : answer;
+      } catch (error) {
+        log(`Model settings reply invalid (${error instanceof Error ? error.name : typeof error})`);
+        return unreadable(error instanceof SyntaxError ? "Invalid model settings JSON" : "Invalid model settings answer");
+      }
+    }
+    if (reply.type === "error") log(`Model settings host error: ${reply.code}`);
+    return unreadable("Host refused model settings request");
+  } finally { connection.close("terminate"); }
+}
+
 export async function readModelSettings(kind: "lane", environment: NodeJS.ProcessEnv, report?: (line: string) => void, clock?: RetryClock): Promise<LaneModelSettingsAnswer>;
 export async function readModelSettings(kind: "review", environment: NodeJS.ProcessEnv, report?: (line: string) => void, clock?: RetryClock): Promise<ReviewModelSettingsAnswer>;
 export async function readModelSettings(kind: SettingsKind, environment: NodeJS.ProcessEnv, report?: (line: string) => void, clock?: RetryClock): Promise<Answer> {
   const started = process.hrtime.bigint();
   const signal = AbortSignal.timeout(ASK_COMMAND_DEADLINE_MILLISECONDS);
   const log = report ?? console.error;
-  const unreadable = (error: string): Answer => ({ status: "unreadable", error });
   try {
-    if (kind === "review") {
-      try {
-        const config: unknown = JSON.parse(await readFile(resolveConfigFilePath(environment), "utf8"));
-        if (typeof config !== "object" || config === null || Array.isArray(config)) throw new Error("Invalid Cairn config");
-        const connector = (config as { connector?: { uplink?: { url?: unknown } } }).connector;
-        if (connector?.uplink?.url === undefined) return { status: "no-cairn", revision: "unset", readAt: new Date().toISOString() };
-      } catch (error) {
-        if (error instanceof Error && "code" in error && error.code === "ENOENT") return { status: "no-cairn", revision: "unset", readAt: new Date().toISOString() };
-        throw error;
-      }
-    }
+    if (kind === "review" && await noCairn(environment)) return { status: "no-cairn", revision: "unset", readAt: new Date().toISOString() };
     const endpoint = await loadLanePlaneEndpoint(environment, signal, 256 * 1024);
     const root = dirname(resolveFleetStatePath(undefined, { ...environment, HOME: environment.HOME || homedir() }));
     const prefix = kind === "lane" ? LANE_MODEL_SETTINGS_CACHE_PREFIX : REVIEW_MODEL_SETTINGS_CACHE_PREFIX;
@@ -81,32 +104,16 @@ export async function readModelSettings(kind: SettingsKind, environment: NodeJS.
     const legacy = join(root, `${prefix}${hash([endpoint.url, endpoint.nodeId])}.json`);
     let answer: Answer;
     try {
-      const connection = await openPlaneConnectionWithRetry(endpoint, signal, {
+      answer = await readHost(kind, endpoint, signal, {
         ...(report === undefined ? {} : { report }), ...(clock === undefined ? {} : { clock }),
-      });
-      try {
-        const request: ClientMessage = kind === "lane"
-          ? { type: "lane-model-settings.request", requestId: randomUUID(), operation: { op: "read" } }
-          : { type: "review-model-settings.request", requestId: randomUUID(), operation: { op: "read" } };
-        const reply = await sendAndWait(connection, request, signal);
-        if ((kind === "lane" && reply.type === "lane-model-settings.result") || (kind === "review" && reply.type === "review-model-settings.result")) {
-          try { answer = parse(kind, JSON.parse(reply.answer)); }
-          catch (error) {
-            log(`Model settings reply invalid (${error instanceof Error ? error.name : typeof error})`);
-            answer = unreadable(error instanceof SyntaxError ? "Invalid model settings JSON" : "Invalid model settings answer");
-          }
-          if (answer.status === "refused") answer = unreadable(answer.error);
-        } else {
-          if (reply.type === "error") log(`Model settings host error: ${reply.code}`);
-          answer = unreadable("Host refused model settings request");
-        }
-      } finally { connection.close("terminate"); }
+      }, log);
     } catch (error) {
       log(`Model settings host read ended (${error instanceof Error ? error.name : typeof error})`);
       if (!hostDidNotAnswer(error, signal)) return unreadable("Could not get model settings from host");
       try { return (await readCopy(path, kind)).answer; }
       catch (copyError) {
         if (kind === "lane" && copyError instanceof Error && "code" in copyError && copyError.code === "ENOENT") return (await readCopy(legacy, kind)).answer;
+        log(`Saved model settings could not be read (${copyError instanceof Error ? copyError.name : typeof copyError})`);
         return unreadable("Host did not answer and the saved copy is invalid");
       }
     }

@@ -309,7 +309,8 @@ void test("review model settings CLI and MCP use saved readings only when the ho
 	};
 	await check(fresh);
 	behavior = "close";
-	const {notOffered: _notOffered, ...copy} = fresh;
+	const copy = {status: fresh.status, document: fresh.document, revision: fresh.revision, readAt: fresh.readAt,
+		savedAt: fresh.savedAt, savedBy: fresh.savedBy, previous: fresh.previous};
 	await check({status: "saved-copy", copy});
 	behavior = "refuse";
 	const refused = await cli();
