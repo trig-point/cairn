@@ -25,6 +25,7 @@ import { WORKFLOW_CHANGE_HAND_BACK_API_PATH, WORKFLOW_CHANGE_PRESS_API_PATH } fr
 import { CONNECTOR_PROTOCOL_VERSION, FLEET_REFUSAL_HEADER, FLEET_REFUSAL_UNAVAILABLE, machineSubprotocols, parseSidecarFrame, serializeFrame } from "@cairn/contract/fleet";
 import { tryTakeRunLock } from "@cairn/host-service";
 import { trackedWorkHoldPath, trackedWorkStorePath } from "../src/tracked-work-store.ts";
+import { TrackedWorkRefresher } from "../src/tracked-work-refresh.ts";
 import { openUplinkSocket, upgradeRefusal } from "./connector-uplink-harness.mts";
 import { configSchema, SecretValue, type CairnConfig } from "@cairn/contract/config";
 import {
@@ -631,6 +632,7 @@ void test("the held sidecar serves only direct update probes until open", { time
   const pinned = new DatabaseSync(`${statePath}.pinned-sizes.sqlite`);
   pinned.exec("CREATE TABLE pinned_sizes (node_id TEXT, cairn_agent_id TEXT, seen_ms INTEGER); INSERT INTO pinned_sizes VALUES ('member', 'agent', 0)");
   const actions = context.mock.method(GitHubActionsActivity.prototype, "refresh", () => Promise.resolve());
+  const trackedWork = context.mock.method(TrackedWorkRefresher.prototype, "start");
   const updateHold: HostUpdateHold = { kind: "hold" as const, digest: "a".repeat(64), journalPath: join(root, "journal.json"),
     pointerPath: join(root, "pointer.json"), decisionPath, reread: () => Promise.resolve(updateHold) };
   const diagnostics: unknown[] = [];
@@ -658,6 +660,7 @@ void test("the held sidecar serves only direct update probes until open", { time
     const starts = new DatabaseSync(`${statePath}.readiness-starts.sqlite`, { readOnly: true });
     try { assert.equal(starts.prepare("SELECT started_ms FROM host_runs").get(), undefined); } finally { starts.close(); }
     assert.equal(actions.mock.callCount(), 0);
+    assert.equal(trackedWork.mock.callCount(), 0);
     assert.match(await rawUpgrade(sidecar), /^HTTP\/1\.1 503/u);
     assert.match(await rawUpgrade({ ...sidecar, address: { host: "127.0.0.1", port: uplinkPort } }, { path: "/connector",
       headers: ["CF-Connecting-IP: 127.0.0.1", `Sec-WebSocket-Protocol: ${machineSubprotocols(secret).join(", ")}`] }), /^HTTP\/1\.1 503/u);
@@ -666,6 +669,7 @@ void test("the held sidecar serves only direct update probes until open", { time
     assert.equal(readOutput(outputs, "settled"), undefined);
     assert.ok(diagnostics.some(error => String(error).includes("output locked")));
     assert.equal(actions.mock.callCount(), 1);
+    assert.equal(trackedWork.mock.callCount(), 1);
     assert.ok(!("updateHold" in await (await fetch(`${url}/healthz`)).json()));
   } finally {
     await sidecar.close();

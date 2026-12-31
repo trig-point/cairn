@@ -5,6 +5,7 @@ import type { AccessVerifierOptions } from "@cairn/host-service/access-assertion
 import { isLoopbackBind, SETUP_AGENT_KINDS, type SetupAgentKind } from "@cairn/contract";
 import { prepareConnectorLocalListeners, startConnectorGitHubRelay } from "./local-listeners.ts";
 import { readGatewaysMovingSync, readGatewayWritesPaused, readRunningMoveSync } from "@cairn/contract/host-record";
+import { readHostUpdateHold } from "@cairn/contract/host-state-list";
 import { createLaneCopies } from "./lane-copies/setup.ts";
 import { GITHUB_CLI_NOT_FOUND, GITHUB_LANE_GIT_NOT_FOUND, installGitHubLaneCommands } from "./github-lane-environment.ts";
 import { scheduledGitFetch } from "./github-scheduled-fetch.ts";
@@ -51,6 +52,7 @@ import {
   loadConfig,
   readMachineName,
   readReleaseBuild,
+  resolveFleetStatePath,
   resolveConfigFilePath,
   resolveCorpusSyncPaths,
   resolveDispatchRosterPath,
@@ -1393,6 +1395,8 @@ async function runConnector(
           stateRoot: listenerConfig.paths.stateRoot, credentialPath: listenerConfig.uplink.credentialPath,
         }, expected, operation => connector.callReviewHistory(operation), {
           signal, historyBusy: () => connector.reviewHistoryBusy,
+          updateHeld: async () => (await readHostUpdateHold(dirname(resolveFleetStatePath(undefined)),
+            readReleaseBuild(dirname(fileURLToPath(import.meta.url)), writeDiagnostic), credential.nodeId, error => writeDiagnostic("Host update hold", error))).kind === "hold",
           judge: (request, waiter) => connector.callLocalReviewJudge(request, waiter),
         }), localStarting.signal);
       }

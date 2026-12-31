@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHmac, randomUUID } from "node:crypto";
 import { channel } from "node:diagnostics_channel";
 import { once } from "node:events";
-import { chmodSync, existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, request, Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -452,11 +452,41 @@ void test("a signed delivery over loopback is answered, then its project is read
   assert.deepEqual(waiting(), ["project-a"]);
   offline = false;
   messages.length = 0;
-  const restarted = await startWithWebhookListener(optionsForPort);
+  const queued = Promise.withResolvers<() => void>();
+  const database = readFileSync(`${statePath}.webhooks`);
+  const restarting = startWithWebhookListener((port) => ({ ...optionsForPort(port), catchUpOnStart: true, afterOpen: (start) => queued.resolve(start) }));
+  const open = await queued.promise;
+  assert.deepEqual(readFileSync(`${statePath}.webhooks`), database);
+  assert.deepEqual(messages, []);
+  open();
+  const restarted = await restarting;
   try {
     await logged(/project-a: read,/u);
     while (waiting().length > 0) await new Promise<void>((resolve) => setImmediate(resolve));
   } finally { await restarted.started.stop(); }
+});
+
+void test("held tracked work starts no polling or webhook database before open", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
+  const statePath = join(directory, "held-tracked-work");
+  const queued = Promise.withResolvers<() => void>();
+  let reads = 0;
+  const starting = startWithWebhookListener((port) => ({
+    config: { sidecar: { port: 18788, webhooks: { port } }, modelRelay: { port: 18790 }, daemon: { nodeId: "host-node" } } as unknown as CairnConfig,
+    statePath, diagnostics: () => {}, quota: new LinearQuota(() => new Date()), catchUpOnStart: true,
+    afterOpen: (start) => queued.resolve(start),
+    linearVault: { label: "Linear", read: () => { reads++; return Promise.resolve(undefined); }, takeWriteLock: () => Promise.resolve(undefined), write: async () => {} },
+    linearWebhookVault: { label: "Webhooks", read: () => Promise.resolve(undefined), takeWriteLock: () => Promise.resolve(undefined), write: async () => {} },
+  }));
+  const open = await queued.promise;
+  try {
+    assert.equal(reads, 0);
+    assert.equal(existsSync(`${statePath}.webhooks`), false);
+  } finally {
+    open();
+    const { started } = await starting;
+    try { assert.equal(reads, 1); assert.equal(existsSync(`${statePath}.webhooks`), true); }
+    finally { await started.stop(); }
+  }
 });
 
 void test("beside an unreadable secret file, stored webhooks answer 503 until their vault is read, then follow connections added and removed while the host runs, and no secret is printed", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {

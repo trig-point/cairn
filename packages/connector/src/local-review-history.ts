@@ -209,10 +209,10 @@ function fleetReply(result: ReviewHistoryResult, operationId: string | undefined
 
 export async function startLocalReviewHistoryListener(paths: LocalPaths, expected: MachineCredential,
   call: (operation: ReviewHistoryOperation) => Promise<ReviewHistoryResult>,
-  options: Readonly<{ signal?: AbortSignal; chmodSocket?: Parameters<typeof listenOwnerOnly>[2]; historyBusy?: () => boolean;
+  options: Readonly<{ signal?: AbortSignal; chmodSocket?: Parameters<typeof listenOwnerOnly>[2]; historyBusy?: () => boolean; updateHeld?: () => Promise<boolean>;
     judge?: (request: LocalReviewJudgeRequest, waiter: AbortSignal) => Promise<LocalReviewJudgeReply | Extract<LocalReviewJudgeRoundResult, { kind: "delivery-unconfirmed" }> | undefined> }> = {},
 ): Promise<{ close(): Promise<void> }> {
-  const { signal, chmodSocket, historyBusy, judge } = options;
+  const { signal, chmodSocket, historyBusy, judge, updateHeld } = options;
   signal?.throwIfAborted();
   const path = localReviewSocketPath(paths.stateRoot);
   const credential = await waitForLocalIO(signal, () => loadIdentity(paths));
@@ -240,7 +240,8 @@ export async function startLocalReviewHistoryListener(paths: LocalPaths, expecte
     const operation = parseLocalReviewHistoryOperation(text);
     const judgeRequest = operation === undefined ? parseLocalReviewJudgeRequest(text) : undefined;
     let reply: Buffer;
-    if (judgeRequest !== undefined && judge !== undefined) {
+    if ((judgeRequest !== undefined || operation !== undefined && operation.name !== "review_query") && await updateHeld?.()) reply = Buffer.from([replyBusy]);
+    else if (judgeRequest !== undefined && judge !== undefined) {
       const waiter = new AbortController();
       const disconnected = () => waiter.abort();
       socket.once("close", disconnected).on("data", () => socket.destroy());

@@ -592,7 +592,7 @@ const present = ({ id, completedAt, category, classLabels }: Linked) => ({ ...cl
   blockedBy: [] as never[], descriptionWait: null, sourceChangedAt: completedAt, completedAt: category === "completed" ? completedAt : null }) as const;
 
 /** Completed members with their PRs behind a stub driver, a GitHub transport that answers from `states`, and a clock the test steps. */
-function mergeSetup(options: { fleet?: () => FleetReading; path?: string; intervalMs?: number; caps?: Partial<MergeReadCaps>; keelSource?: KeelSource; linkedKeel?: KeelSource; onSend?: (store: TrackedWorkStore) => void; onAccess?: (store: TrackedWorkStore) => void; busy?: boolean; onKeelSource?: (repository: string) => void; status?: typeof fetch; required?: typeof fetch; readyOwners?: string[]; teams?: readonly string[]; readReviewHistory?: HostReviewRead; buildTokens?: BuildTokenSources } = {}) {
+function mergeSetup(options: { catchUpOnStart?: boolean; fleet?: () => FleetReading; path?: string; intervalMs?: number; caps?: Partial<MergeReadCaps>; keelSource?: KeelSource; linkedKeel?: KeelSource; onSend?: (store: TrackedWorkStore) => void; onAccess?: (store: TrackedWorkStore) => void; busy?: boolean; onKeelSource?: (repository: string) => void; status?: typeof fetch; required?: typeof fetch; readyOwners?: string[]; teams?: readonly string[]; readReviewHistory?: HostReviewRead; buildTokens?: BuildTokenSources } = {}) {
   const intervalMs = options.intervalMs ?? 15 * MINUTE;
   const busy = options.busy === true ? busyStoreSetup(storePath(), BUSY_READ, OPENED) : undefined;
   const store = busy?.store ?? openStore(options.path);
@@ -670,7 +670,7 @@ function mergeSetup(options: { fleet?: () => FleetReading; path?: string; interv
   });
   const derive = { refreshIntervalMs: { project: intervalMs, membership: intervalMs }, reviewStates: new Map() };
   const stepped = steppedSchedule(() => clock.getTime());
-  const refresher = new TrackedWorkRefresher({ store, policies: new Map([["linear-work", { derive, staleAfterMs: null }]]), registry: new TrackerDriverRegistry(new Map([["linear-work", driver]])), now: () => clock, schedule: stepped.schedule, merges: reader, ...options.fleet === undefined ? {} : { waits: new ReadyWaits({ hasTeam: () => true, store, fleet: options.fleet, now: () => clock.getTime() }) }, onKeelSource: options.onKeelSource, readReviewHistory: options.readReviewHistory, buildTokens: options.buildTokens, diagnostics: (message) => diagnostics.push(message), ...options.status === undefined ? {} : { quota }, ...options.teams === undefined ? {} : { teamKeys: new LinearTeamKeys(() => {}) } });
+  const refresher = new TrackedWorkRefresher({ store, catchUpOnStart: options.catchUpOnStart, policies: new Map([["linear-work", { derive, staleAfterMs: null }]]), registry: new TrackerDriverRegistry(new Map([["linear-work", driver]])), now: () => clock, schedule: stepped.schedule, merges: reader, ...options.fleet === undefined ? {} : { waits: new ReadyWaits({ hasTeam: () => true, store, fleet: options.fleet, now: () => clock.getTime() }) }, onKeelSource: options.onKeelSource, readReviewHistory: options.readReviewHistory, buildTokens: options.buildTokens, diagnostics: (message) => diagnostics.push(message), ...options.status === undefined ? {} : { quota }, ...options.teams === undefined ? {} : { teamKeys: new LinearTeamKeys(() => {}) } });
   const pass = (minutes: number) => {
     clock = new Date(NOW.getTime() + minutes * MINUTE);
     return refresher.passConnection("linear-work");
@@ -1657,6 +1657,62 @@ void test("after a restart the first passes ask nothing about open pull requests
     assert.deepEqual(github.sent, [[cairnPr(1), cairnPr(2)]], start);
     await run.refresher.stop();
   }
+});
+
+void test("a post-open pass catches up stored links and pull requests without webhooks", async () => {
+  const states = new Map<string, "CLOSED">();
+  const github = statusGithub(() => states);
+  const run = mergeSetup({ catchUpOnStart: true, status: github.status });
+  run.link("active", [cairnPr(1)], X, "started");
+  run.link("finished", [cairnPr(2)]);
+  await run.poll(0);
+  const prior = run.store.beginRefresh({ connectionId: "github-work", externalId: cairnPr(1) }, { role: "pr-status" }, NOW.toISOString());
+  assert.equal(prior.kind, "begun");
+  if (prior.kind !== "begun") return;
+  run.store.commitRefresh(prior.ticket, { outcome: "read", readAt: NOW.toISOString(), sourceChangedAt: null,
+    snapshot: { repositoryRef: { connectionId: "github-work", externalId: "trig-point/cairn" }, state: "open", draft: false, checks: "passed", headOid: "a".repeat(40) } });
+  const earlierLinks = run.linksAsked.length;
+  states.set(cairnPr(1), "CLOSED");
+  run.members[0]!.prs.push(cairnPr(3));
+  run.members[1]!.prs.push(cairnPr(4));
+  await run.refresher.start();
+  await run.refresher.idle();
+  assert.deepEqual(run.linksAsked.slice(earlierLinks).flat().sort(), ["active", "finished"]);
+  assert.deepEqual(github.sent.flat().sort(), [cairnPr(1), cairnPr(2), cairnPr(3), cairnPr(4)]);
+  assert.equal(stored(statusRow(run, cairnPr(1))).confirmed?.snapshot?.state, "closed");
+  assert.ok(run.calls.some((call) => call.numbers.includes(4)), "the completed ticket's new PR is read");
+  await run.refresher.stop();
+});
+
+void test("post-open catch-up waits for a connection discovered by reconcile", async () => {
+  const run = mergeSetup({ catchUpOnStart: true });
+  run.link("finished", [cairnPr(1)]);
+  await run.poll(0);
+  run.refresher.reconcile(new TrackerDriverRegistry(new Map()), new Map());
+  const earlierLinks = run.linksAsked.length;
+  run.members[0]!.prs.push(cairnPr(2));
+  await run.refresher.start();
+  run.refresher.reconcile(new TrackerDriverRegistry(new Map([["linear-work", run.driver]])), NO_POLICIES);
+  await run.refresher.idle();
+  assert.deepEqual(run.linksAsked.slice(earlierLinks), [["finished"]]);
+  assert.ok(run.calls.some((call) => call.numbers.includes(2)));
+  await run.refresher.stop();
+});
+
+void test("post-open status reads ask for a closed linked PR only once", async () => {
+  const github = statusGithub(() => new Map([[cairnPr(1), "CLOSED"]]));
+  const run = mergeSetup({ catchUpOnStart: true, status: github.status });
+  run.link("active", [cairnPr(1)], X, "started");
+  await run.poll(0);
+  const ref = { connectionId: "github-work", externalId: cairnPr(1) };
+  const begun = run.store.beginRefresh(ref, { role: "pr-status" }, NOW.toISOString());
+  assert.equal(begun.kind, "begun");
+  if (begun.kind !== "begun") return;
+  run.store.commitRefresh(begun.ticket, { outcome: "read", readAt: NOW.toISOString(), sourceChangedAt: null,
+    snapshot: { repositoryRef: { connectionId: "github-work", externalId: "trig-point/cairn" }, state: "closed", draft: false, checks: "passed", headOid: "a".repeat(40) } });
+  await run.refresher.start();
+  assert.deepEqual(github.sent, [[cairnPr(1)]]);
+  await run.refresher.stop();
 });
 
 void test("draft and head changes reset failure confirmation and closed PRs wait for a membership pass", async () => {
