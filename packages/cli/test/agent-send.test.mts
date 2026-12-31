@@ -5,7 +5,8 @@ import { join } from "node:path";
 import { Readable } from "node:stream";
 import test, { type TestContext } from "node:test";
 
-import { AGENT_MESSAGE_ID_CONFLICT, checkAgentMessageText, type AgentMessageResultMessage, type ClientMessage } from "@cairn/contract";
+import { AGENT_MESSAGE_ID_CONFLICT, DIRECTOR_INBOX_MAX_WAKE_PROBLEM_CHARS, checkAgentMessageText,
+  type AgentMessageResultMessage, type ClientMessage } from "@cairn/contract";
 
 import { AGENT_SEND_USAGE, runAgentSendCommand } from "../src/agent-send.ts";
 import { fakePlane, HERE } from "./fake-lane-plane.mts";
@@ -119,6 +120,7 @@ void test("agent send requires a live fault kind and a valid reason before sendi
   }
   const help = await send(context, ["--help"]);
   assert.equal(help.printed[0]?.match(/\[--urgent live-fault --reason <one line>\]/gu)?.length, 2);
+  assert.ok(help.printed[0]?.includes(`${DIRECTOR_INBOX_MAX_WAKE_PROBLEM_CHARS} characters`));
 });
 
 void test("agent send forwards urgency by name or to the parent and prints the prompt state", async context => {
@@ -133,6 +135,10 @@ void test("agent send forwards urgency by name or to the parent and prints the p
     assert.partialDeepStrictEqual(result.sent[0], { ...recipient, urgent: { kind: "live-fault", reason } });
     assert.equal(result.last, `Saved in the inbox for ${"parent" in recipient ? "your parent" : "lane"}. Urgent prompt ${urgentPrompt}.`);
   }
+  const unknown = await send(context, [...BY_NAME, "--urgent", "live-fault", "--reason", reason],
+    { reason: "Inbox receipt unavailable. Retry with the same ID" });
+  assert.equal(unknown.code, 0);
+  assert.equal(unknown.last, "Saved in the inbox for lane. Urgent prompt state unknown: Inbox receipt unavailable. Retry with the same ID.");
 });
 
 void test("the printed repeat command parses in POSIX shells and PowerShell", async context => {
@@ -140,17 +146,32 @@ void test("the printed repeat command parses in POSIX shells and PowerShell", as
   const machine = "-test node";
   const id = "test's id";
   const reason = "-service's \"live\" $endpoint is down";
+  for (const suffix of ["'", '"', "%", "&", "|", "<", ">", "^", "\u2018", "\u2019", "\u201a", "\u201b", "\\", ""]) {
+    const urgent = { kind: "live-fault", reason: "Live service is down" + suffix };
+    for (const [outcome, exit] of [["pending", 3], ["not-confirmed", 4]] as const) {
+      const result = await send(context, [...BY_NAME, "--urgent", urgent.kind, "--reason", urgent.reason], { outcome }, { platform: "win32" });
+      assert.equal(result.code, exit);
+      assert.deepEqual(result.sent[0]?.urgent, urgent);
+      if (suffix === "") {
+        assert.ok(result.last.includes("cairn agent send ") && result.last.includes("'--reason=Live service is down'"));
+      } else {
+        assert.ok(result.last.endsWith("Repeat with the same file, reason and --id id-1."), suffix);
+        assert.doesNotMatch(result.last, /cairn agent send/u);
+      }
+    }
+  }
   for (const [platform, apostrophe] of [["linux", "'\\''"], ["win32", "''"]] as const) {
+    const shellReason = platform === "win32" ? "-service $endpoint is down" : reason;
     for (const outcome of ["pending", "not-confirmed"] as const) {
       const result = await send(context, [`--id=${id}`, `--machine=${machine}`, "--file", "FILE",
-        "--urgent", "live-fault", `--reason=${reason}`, "--", agent], { outcome }, { platform, fileName: "agent's message" });
+        "--urgent", "live-fault", `--reason=${shellReason}`, "--", agent], { outcome }, { platform, fileName: "agent's message" });
       assert.ok(result.last.includes("cairn agent send "));
       const printed = result.last.slice(result.last.indexOf("cairn agent send ") + "cairn agent send ".length);
       const words = printed.match(platform === "win32" ? /'(?:''|[^'])*'|[^ '\s]+/gu : /'(?:[^']|'\\'')*'|[^ '\s]+/gu);
       assert.ok(words);
       const args = words.map(word => word.startsWith("'") ? word.slice(1, -1).replaceAll(apostrophe, "'") : word);
       assert.deepEqual(args, [`--file=${result.file}`, `--machine=${machine}`, `--id=${id}`,
-        "--urgent=live-fault", `--reason=${reason}`, "--", agent], platform);
+        "--urgent=live-fault", `--reason=${shellReason}`, "--", agent], platform);
       const repeated = await send(context, args);
       assert.equal(repeated.code, 0);
       assert.deepEqual(repeated.sent, result.sent);

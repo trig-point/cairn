@@ -55,6 +55,7 @@ export type AgentMessageAnswer = Readonly<{
 type AgentMessageTarget = Readonly<{
   agent?: string | undefined;
   machine?: string | undefined;
+  urgent?: LiveFault | undefined;
 }>;
 
 type AgentMessageFollowUp = Readonly<{
@@ -76,7 +77,10 @@ export function formatAgentMessageAnswer(
   const unsearched = missed.length === 0 || answer.reason?.includes("not searched:") ? "" : `; not searched: ${missed.join(", ")}`;
   const why = answer.reason === undefined ? "" : `: ${answer.reason}`;
   if (answer.outcome === "delivered") {
-    if (answer.urgentPrompt === undefined) return `delivered to ${who}${unsearched}`;
+    if (answer.urgentPrompt === undefined) {
+      if (askedTarget.urgent === undefined) return `delivered to ${who}${unsearched}`;
+      return `Saved in the inbox for ${who}${unsearched}. Urgent prompt state unknown${why}.`;
+    }
     return `Saved in the inbox for ${who}${unsearched}. Urgent prompt ${answer.urgentPrompt}.`;
   }
   if (answer.outcome === "refused") return `refused, nothing typed to ${who}${why}${unsearched}`;

@@ -1650,6 +1650,8 @@ void test("agent_send answers delivered, pending, refused and not confirmed with
 			"Saved in the inbox for your parent. Urgent prompt pending.", false],
 		[{parent: true, urgent: LIVE_FAULT, text: "hello"}, {outcome: "delivered", urgentPrompt: "unconfirmed"},
 			"Saved in the inbox for your parent. Urgent prompt unconfirmed.", false],
+		[{parent: true, urgent: LIVE_FAULT, text: "hello"}, {outcome: "delivered", reason: "Inbox receipt unavailable. Retry with the same ID"},
+			"Saved in the inbox for your parent. Urgent prompt state unknown: Inbox receipt unavailable. Retry with the same ID.", false],
 		[{agent: "lane-one", text: "hello", id: "id-pending"}, {outcome: "pending", target: SEND_TARGET, unsearched: ["beta"]},
 			"pending for lane-one on alpha; not searched: beta. The host has it and delivers it; don't send it again. To check where it stands, call agent_send with the same text, options and id.", false],
 		[{agent: "lane-one", text: "hello"}, {outcome: "refused", reason: "lane-one was not found; not searched: beta", unsearched: ["beta"]},

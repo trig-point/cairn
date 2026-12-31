@@ -490,7 +490,7 @@ async function sendAgentMessage(options: SessionToolOptions, input: AgentSendToo
 		const text = `[pane-proof-needed] Put the message text in a file first, then run \`${command}\`.`;
 		return input.id === undefined ? {...line(text), isError: true as const} : withId(text, true);
 	}
-	const target = {agent: toParent ? undefined : agent, machine};
+	const target = {agent: toParent ? undefined : agent, machine, urgent: input.urgent};
 	const format = (answered: AgentMessageAnswer) => withId(
 		formatAgentMessageAnswer(answered, target, AGENT_SEND_FOLLOW_UP),
 		answered.outcome === "refused" || answered.outcome === "not-confirmed",

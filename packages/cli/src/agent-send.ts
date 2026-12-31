@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { parseArgs } from "node:util";
-import { AGENT_COMMAND_REQUEST_MILLISECONDS, checkAgentMessageText, formatAgentMessageAnswer, formatAgentSendCommand, liveFaultSchema,
+import { AGENT_COMMAND_REQUEST_MILLISECONDS, DIRECTOR_INBOX_MAX_WAKE_PROBLEM_CHARS,
+  checkAgentMessageText, formatAgentMessageAnswer, formatAgentSendCommand, liveFaultSchema,
   type AgentMessageAnswer, type AgentMessageRequestMessage, type AgentMessageResultMessage, type LiveFault } from "@cairn/contract";
 import { quotePowerShell } from "@cairn/host-service";
 import { CALLER_PANE_REFUSALS, callerPane, createPaneCheck, type PaneCheck } from "@cairn/host-service/plane-client";
@@ -14,6 +15,7 @@ const URGENT_USAGE = `[${URGENT_FLAGS} <one line>]`;
 export const AGENT_SEND_USAGE = `  cairn agent send <agent> --file <path | -> [--machine <node>] [--question] [--id <uuid>] ${URGENT_USAGE}\n`
   + `  cairn agent send --parent --file <path | -> [--question] [--id <uuid>] ${URGENT_USAGE}\n`
   + "  Sends a message to another agent and says whether it arrived.\n"
+  + `  Urgent reason: up to ${DIRECTOR_INBOX_MAX_WAKE_PROBLEM_CHARS} characters.\n`
   + "  Exit: 0 delivered, 1 refused and nothing typed, 2 usage, 3 pending: do not send it again, 4 not confirmed: repeat only with the same --id.";
 
 const PENDING = 3;
@@ -65,6 +67,10 @@ async function requestAgentMessage(request: AgentSendRequest, runtime: AgentSend
 }
 
 function line(answer: AgentSendAnswer, request: Omit<AgentSendRequest, "text">, file: string, platform: NodeJS.Platform): string {
+  if (platform === "win32" && request.urgent !== undefined && /['"%&|<>^\u2018\u2019\u201A\u201B]|\\$/u.test(request.urgent.reason)) {
+    const repeat = `Repeat with the same file, reason and --id ${request.id}.`;
+    return formatAgentMessageAnswer(answer, request, { pending: repeat, notConfirmed: repeat });
+  }
   const again = formatAgentSendCommand(request, file, platform === "win32" ? quotePowerShell : undefined);
   const repeat = file === "-" ? `With the same text on stdin: ${again}` : again;
   return formatAgentMessageAnswer(answer, request, {
@@ -87,7 +93,9 @@ export function parseAgentSendCommand(args: readonly string[]): Command {
   const command = { agent, machine: values.machine, question: values.question === true, file: values.file, id: values.id };
   if (values.urgent === undefined && values.reason === undefined) return command;
   const urgent = liveFaultSchema.safeParse({ kind: values.urgent, reason: values.reason });
-  if (!urgent.success) throw new Error(`Use ${URGENT_FLAGS} with a valid one-line reason`, { cause: urgent.error });
+  if (!urgent.success) {
+    throw new Error(`Use ${URGENT_FLAGS} with a valid one-line reason up to ${DIRECTOR_INBOX_MAX_WAKE_PROBLEM_CHARS} characters`, { cause: urgent.error });
+  }
   return { ...command, urgent: urgent.data };
 }
 

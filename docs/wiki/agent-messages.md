@@ -52,14 +52,14 @@ and means the message was typed in Codex, Gemini and Muse.
 ## Urgent live faults
 
 Use urgency only when something live is broken now. Send it to an orchestrator whose role Cairn can
-verify. Give a nonblank reason on one line without control characters. If it starts with a dash, use
+verify. Give a nonblank reason of up to 200 characters on one line without control characters. If it starts with a dash, use
 `--reason="..."`. The message goes to the recipient's inbox, where `cairn agent inbox read` marks it as
 urgent and shows the reason.
 
 | Urgent prompt | What happened | What to do |
 |---|---|---|
 | typed | Cairn typed the prompt. | Nothing. |
-| pending | Cairn will type the prompt when the agent can take it. | Wait. |
+| pending | Cairn will type the prompt when the agent can take it, unless the agent reads the message first. | Wait. |
 | unconfirmed | The prompt may have been typed. Cairn leaves the message in the inbox. | Leave it there. |
 
 All three prompt states accompany a delivered message. If the send itself comes back pending or not
