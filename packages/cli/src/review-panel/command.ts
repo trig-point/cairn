@@ -1189,7 +1189,28 @@ async function printCompanies(runId: string, reached: boolean, { sendPanelRun, r
   if (line !== undefined) process.stderr.write(`cairn review-panel: ${line}\n`);
 }
 
+function apiSeatConfigured(seat: Extract<Seat, { kind: "gateway" | "direct" }>, login: SeatLogin): boolean {
+  return seatNotSetUp(seat, login.kind === "unreadable" ? { kind: "own" } : login) === undefined;
+}
+
+function missingCredentialHandoff(seats: readonly Seat[], routes: ApiRoutes, login: SeatLogin): string | undefined {
+  const missing = seats.filter((seat): seat is Extract<Seat, { kind: "gateway" | "direct" }> =>
+    (seat.kind === "gateway" || seat.kind === "direct") && routes[seat.kind] === undefined && apiSeatConfigured(seat, login));
+  if (missing.length === 0) return undefined;
+  const kinds = [...new Set(missing.map(seat => seat.kind))];
+  const ids = missing.map(seat => seat.id).join(", ");
+  const owner = process.platform === "win32" ? "cairn-review-credential-owner.cmd" : "cairn-review-credential-owner";
+  const flags = [
+    ...(kinds.includes("gateway") ? ["--gateway"] : []),
+    ...(kinds.includes("direct") ? ["--google <approved-google-base-url>"] : []),
+  ].join(" ");
+  return `Selected API seat(s) lack credential handoff (${kinds.join(", ")}: ${ids}). `
+    + `Launch through ${owner} ${flags} -- cairn review-panel ..., or exclude API seats with --include / --exclude.`;
+}
+
 async function runPullRequestPanel(options: PanelOptions, output: (text: string) => void, execution: ReviewExecution): Promise<number> {
+  const missing = missingCredentialHandoff(options.seats, providerRoutes(), readSeatLogin(options.seats, readReviewConfig()));
+  if (missing !== undefined) return refuseStart(missing, execution);
   const exitCode = await runPanel(options, options.promptFile === undefined ? STANDARD_REVIEW_BRIEF : readPrompt(options.promptFile), output, execution);
   // Only after the result is out, this command's or its caller's.
   if (execution.artifactRoot === undefined) {

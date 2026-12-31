@@ -283,11 +283,15 @@ void test("a panel with no verdict exits 2 and replays its failed result without
 void test("one verdict from three seats still exits 0 with a failed panel", posix, async context => {
   const fixture = await storedRunFixture(context);
   const gateway = process.env.CAIRN_REVIEW_GATEWAY_BASE_URL;
+  const header = process.env.CAIRN_REVIEW_GATEWAY_HEADER_FILE;
   context.after(() => {
     if (gateway === undefined) delete process.env.CAIRN_REVIEW_GATEWAY_BASE_URL;
     else process.env.CAIRN_REVIEW_GATEWAY_BASE_URL = gateway;
+    if (header === undefined) delete process.env.CAIRN_REVIEW_GATEWAY_HEADER_FILE;
+    else process.env.CAIRN_REVIEW_GATEWAY_HEADER_FILE = header;
   });
   process.env.CAIRN_REVIEW_GATEWAY_BASE_URL = "http://127.0.0.1:1/v1";
+  process.env.CAIRN_REVIEW_GATEWAY_HEADER_FILE = join(fixture.repo, "..", "absent.header");
   const result = await fixture.run("one-verdict", "--include", "qwen3.8,glm-5.3");
   assert.equal(result.output.length, 1, fixture.errors.join(""));
   const envelope = JSON.parse(result.output[0]!) as PanelEnvelope;
