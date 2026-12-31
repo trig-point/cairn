@@ -45,7 +45,7 @@ export async function finishKeptGateway(restore: Restore | undefined, home: stri
   const marker = record.keptGatewayRestore;
   if (marker?.phase !== "swept") throw new Error("Gateway takeover is pending.");
   const folder = keptGatewaysFolder(home);
-  const retired = `${folder}.retiring-${marker.digest}`;
+  const retired = keptRetirementPath(home, marker.digest);
   const prior = await entryAt(retired);
   if (restore !== undefined) {
     if (prior !== undefined || restore.verified.folder !== folder || restore.verified.digest !== marker.digest) throw new Error("Kept gateway retirement conflicts with the saved takeover.");
@@ -53,10 +53,11 @@ export async function finishKeptGateway(restore: Restore | undefined, home: stri
     if (holder !== undefined) await handoff(environment, folder, holder,
       () => recordInstallWrite(site, { kind: "windows-task", taskName: WSL_HOLDER_TASK }, "created"));
     await rename(folder, retired);
-  } else if (prior === undefined) return;
-  else if (!prior.isDirectory()) throw new Error("The kept gateway retirement path is not a directory.");
+  } else if (prior !== undefined && !prior.isDirectory()) throw new Error("The kept gateway retirement path is not a directory.");
   await rm(retired, { recursive: true, force: true });
 }
+
+export const keptRetirementPath = (home: string, digest: string) => `${keptGatewaysFolder(home)}.retiring-${digest}`;
 
 export function planKeptGatewayRestore(verified: Verified, config: CairnConfigInput, state: string, record: InstallRecord): Restore | string {
   const { manifest, digest } = verified;
@@ -99,6 +100,7 @@ type RestoreInputs = Readonly<{
   operations: ConfigWriteOperations | undefined; persist: () => Promise<void>; print: ((line: string) => void) | undefined;
   signal?: AbortSignal | undefined; sweepStages?: (paths: readonly string[]) => Promise<void>;
   sweep?: typeof removeAllMachineKeys;
+  retry?: NonNullable<InstallRecord["keptGatewayRestore"]>["retry"];
 }>;
 
 export async function restoreKeptGateway(restore: Restore, inputs: RestoreInputs): Promise<string | undefined> {
@@ -123,7 +125,7 @@ export async function restoreKeptGateway(restore: Restore, inputs: RestoreInputs
   if (record.keptGatewayRestore === undefined && evidence.text !== undefined) return "Gateway takeover paused. The key sweep file already exists.";
   if (!includesSavedKeys(evidence.text, keyBackup)) return "Gateway takeover paused. The key sweep file is missing saved keys.";
   record.modelGateway = gateway;
-  record.keptGatewayRestore = { digest, phase: "pending" };
+  record.keptGatewayRestore = { digest, phase: "pending", retry: record.keptGatewayRestore?.retry ?? inputs.retry };
   await persist();
   const problem = await publishKeptFiles(restore, inputs, destinations);
   if (problem !== undefined) return problem;
@@ -141,7 +143,7 @@ export async function restoreKeptGateway(restore: Restore, inputs: RestoreInputs
   if (![undefined, keyBackup, emptyKeys].includes(latest.text)) return "Gateway takeover paused. The connector key record changed.";
   await writeConfigFileAtomically(keyPath, emptyKeys,
     { replaceExisting: true, baseline: latest.baseline, flushFolder: true }, operations);
-  record.keptGatewayRestore = { digest, phase: "swept" };
+  record.keptGatewayRestore = { ...record.keptGatewayRestore, phase: "swept" };
   await persist();
   await rm(proofPath, { force: true });
   return undefined;

@@ -72,7 +72,7 @@ export async function verifyLegacyHostPlan(context: Parameters<typeof preflightL
   } catch (error) { throw new Error(LEGACY_CORPUS_CHANGED, { cause: error }); }
 }
 
-export async function resolveHostInstallRequest(request: ParsedHostInstallRequest, environment: NodeJS.ProcessEnv): Promise<{ request: HostInstallRequest } | { refused: string }> {
+export async function resolveHostInstallRequest(request: ParsedHostInstallRequest, environment: NodeJS.ProcessEnv, resumeDigest?: string): Promise<{ request: HostInstallRequest } | { refused: string }> {
   const { nodeIdDefaulted, ...resolved } = request;
   if (nodeIdDefaulted !== true) validateHostNodeId(request.nodeId);
   const paths = resolveHostInstallPaths(environment, "");
@@ -83,16 +83,29 @@ export async function resolveHostInstallRequest(request: ParsedHostInstallReques
     const saved = readExisting(config.text, paths.configPath, nodeIdDefaulted === true ? undefined : request.nodeId, problems, "installer");
     if (problems.length > 0) return { refused: problems.join("; ") };
     if (saved === undefined) return { refused: `invalid config ${paths.configPath}` };
-    return { request: { ...resolved, nodeId: saved.daemon.nodeId } };
+    const relay = resumeDigest !== undefined && saved.modelRelay?.gatewayNodeId === saved.daemon.nodeId ? saved.tunnel.relayHostname : undefined;
+    return { request: { ...(relay === undefined ? {} : { relayHostname: relay, modelGatewayMachine: saved.daemon.nodeId }), ...resolved, nodeId: saved.daemon.nodeId } };
   }
   const record = await readIdentityFile(paths.recordPath);
   if ("refused" in record) return record;
   if (request.local === true && record.text !== undefined && await recordHasTunnelService(paths.recordPath)) {
     return { refused: "Cannot use --local with an existing tunnel service; run cairn uninstall first." };
   }
-  if (nodeIdDefaulted === true && record.text !== undefined) return { refused: `${paths.configPath} is absent with an install record; supply the original --node-id` };
+  if (record.text !== undefined) return resolveHostWithoutConfig(resolved, nodeIdDefaulted, paths, resumeDigest);
   validateHostNodeId(resolved.nodeId);
   return { request: resolved };
+}
+
+async function resolveHostWithoutConfig(request: HostInstallRequest, defaulted: true | undefined, paths: HostPaths, resumeDigest: string | undefined) {
+  const problems: string[] = [];
+  const marker = resumeDigest === undefined ? undefined : (await readInstallRecord(paths.recordPath, problems)).keptGatewayRestore;
+  if (marker !== undefined && problems.length === 0 && marker.digest === resumeDigest && marker.retry?.nodeId !== undefined) {
+    validateHostNodeId(marker.retry.nodeId);
+    if (!defaulted && request.nodeId !== marker.retry.nodeId) return { refused: "The node ID differs from the recorded gateway takeover." };
+    return { request: { ...marker.retry, ...request, nodeId: marker.retry.nodeId } };
+  }
+  if (defaulted) return { refused: `${paths.configPath} is absent with an install record; supply the original --node-id` };
+  return { request };
 }
 
 async function readIdentityFile(path: string): Promise<{ text: string | undefined } | { refused: string }> {
@@ -366,7 +379,7 @@ export async function planHostConfig(request: HostInstallRequest, context: HostI
   const codexProblems = await setWindowsCodexPath(config, context.platform, context.resolveCli, problems);
   codexProblems.forEach(context.warn ?? context.print ?? console.warn);
   const fleetModelGateway = planAndApplyHostFleetGateway(request, existing, config, paths, problems);
-  const codexUsageAdded = typeof context.keptGatewayDigest === "string" ? undefined : await addCodexUsageSettings(config, existing, request, context, paths.cairnState, problems);
+  const codexUsageAdded = context.restoreKeptGateway === true ? undefined : await addCodexUsageSettings(config, existing, request, context, paths.cairnState, problems);
   addReviewHistory(config, request, context);
   applyWebhookHostname(config, request);
   checkListeningPorts(config, request, problems);

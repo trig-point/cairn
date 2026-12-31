@@ -489,10 +489,7 @@ async function keptInstallState(environment: NodeJS.ProcessEnv, found: KeptFolde
     if (found.kind === "complete" && marker.digest !== found.digest) return "Nothing changed. The kept folder differs from the recorded takeover.";
     return { phase: marker.phase };
   }
-  const settled = record.modelGateway !== undefined
-    && record.pendingRestarts.length === 0 && Object.keys(record.services).some(name => name.endsWith(".connector"));
-  if (settled) return undefined;
-  if (record.modelGateway !== undefined) return "Nothing changed. The saved gateway record does not match the kept folder.";
+  if (found.kind === "complete" && record.modelGateway !== undefined) return "Nothing changed. The saved gateway record does not match the kept folder.";
   return { phase: undefined };
 }
 

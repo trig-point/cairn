@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { link, mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { BACKUP_GITHUB_SSH_HOST, type CairnConfigInput } from "@cairn/contract/config";
 import { MODEL_GATEWAY_IMAGES, MODEL_GATEWAY_CONTAINER_NAMES } from "@cairn/contract/fleet";
@@ -355,7 +355,10 @@ await withSharedPowerShell(async () => {
     const marker = saved.keptGatewayRestore;
     const setupContext = { ...context, servicePrefix: context.host!.servicePrefix!, keptGatewayDigest: marker.digest };
     const setupRequest = { ...request, modelGatewayMachine: request.nodeId, relayHostname: `relay.${domain}` };
+    await mkdir(dirname(fixture.paths.publisherConfigPath), { recursive: true, mode: 0o700 });
+    await writeFile(fixture.paths.publisherConfigPath, "{}");
     assert.deepEqual(await checkSetupHostConfig(setupRequest, setupContext, new AbortController().signal), { state: "absent" });
+    await rm(fixture.paths.publisherConfigPath);
     delete saved.keptGatewayRestore;
     await writeFile(fixture.paths.recordPath, JSON.stringify(saved));
     const conflict = await attempt();
@@ -443,15 +446,18 @@ await withSharedPowerShell(async () => {
     let complete = false;
     const keptText = await readFile(join(folder, "kept.json"), "utf8");
     const retired = `${folder}.retiring-${createHash("sha256").update(keptText).digest("hex")}`;
-    const attempt = (modelGatewayKinds?: HostInstallRequest["modelGatewayKinds"]) => runInstall({ ...request, ...(complete ? {} : { nodeIdDefaulted: true as const }),
-      modelGatewayMachine: request.nodeId, ...(modelGatewayKinds === undefined ? {} : { modelGatewayKinds }),
-      relayHostname: `relay.${domain}`, tunnelId: randomUUID(), tunnelCredentialsFile: credentials }, {
+    const installation = {
       ...context, docker: adapter, print: line => lines.push(line), sweepKeptKeys: async ({ keyRecords }) => {
         assert.ok(lines.some(line => line.startsWith("Taking over kept gateways")));
         assert.equal(await readFile(keyRecords.path, "utf8"), keys);
         return { complete, gateways: { claude: { state: "absent" }, codex: { state: "absent" }, gemini: { state: "absent" } } };
       },
-    });
+    } satisfies Parameters<typeof runInstall>[1];
+    const attempt = (modelGatewayKinds?: HostInstallRequest["modelGatewayKinds"]) => runInstall({ ...request, nodeIdDefaulted: true,
+      modelGatewayMachine: request.nodeId, ...(modelGatewayKinds === undefined ? {} : { modelGatewayKinds }),
+      relayHostname: `relay.${domain}`, tunnelId: randomUUID(), tunnelCredentialsFile: credentials }, installation);
+    const retry = () => runInstall({ role: "host", nodeId: request.nodeId, nodeIdDefaulted: true, overwrite: false },
+      { ...installation, repointAgentCorpus: () => Promise.reject(new Error("fixture registration failure")) });
     assert.deepEqual(await attempt(["gemini"]), { status: "refused", reason: "Nothing changed. Kept gateway kinds are claude, codex. Select those kinds to take them over." });
     replaced = true;
     checks = 0;
@@ -462,23 +468,37 @@ await withSharedPowerShell(async () => {
     assert.ok(await readFile(join(folder, "kept.json"), "utf8"));
     complete = true;
     await mkdir(retired, { mode: 0o700 });
-    assert.match(JSON.stringify(await attempt()), /retirement conflicts/u);
+    await assert.rejects(readFile(paths.configPath), { code: "ENOENT" });
+    assert.match(JSON.stringify(await retry()), /retirement conflicts/u);
     await rm(retired, { recursive: true });
-    const retry = () => runInstall({ role: "host", nodeId: request.nodeId, nodeIdDefaulted: true, overwrite: false }, { ...context, docker: adapter });
+    const interrupted = JSON.parse(await readFile(paths.recordPath, "utf8")) as InstallRecord;
+    delete interrupted.fleetModelGateway;
+    await writeFile(paths.recordPath, JSON.stringify(interrupted));
     await writeFile(join(folder, "kept.json"), keptText + "\n");
     assert.match(JSON.stringify(await retry()), /differs from the recorded takeover/u);
     await writeFile(join(folder, "kept.json"), keptText);
     const result = await retry();
     assert.equal(result.status, "written", result.status === "refused" ? result.reason : "");
+    assert.equal(result.claudeRegistrationFailed, true);
     assert.equal(await readFile(codexLoginPaths(paths.cairnState).saved, "utf8"), accounts);
     assert.equal(await readFile(join(paths.cairnState, "connector", "gateway-keys", "keys.json"), "utf8"), '{"version":1,"keys":[]}');
     assert.deepEqual([...gateway.containers.keys()], ["teamclaude", "teamclaude-login", "codex-lb"]);
     assert.notEqual(paths.configPath, old.paths.configPath);
     assert.notEqual(context.host?.servicePrefix, old.context.host?.servicePrefix);
     await assert.rejects(readFile(join(folder, "kept.json")), { code: "ENOENT" });
+    assert.equal((JSON.parse(await readFile(paths.recordPath, "utf8")) as InstallRecord).keptGatewayRestore, undefined);
     await mkdir(retired, { mode: 0o700 });
     await writeFile(join(retired, "remove.txt"), "partially retired");
+    await writeFile(paths.recordPath, JSON.stringify({ ...interrupted, fleetModelGateway: "gateway" }));
+    const runtime = createSetupHostRuntime({ ...context, answers: { role: "host", hostMode: "local", version: 1, nodeId: request.nodeId,
+      agents: ["codex"], gatewayKinds: [], destination: { hostNodeId: request.nodeId, reviewResearchHost: request.nodeId, modelGatewayMachine: null } } },
+    () => undefined, { hostCheck: () => assert.fail("Setup skipped the unfinished retirement") });
+    assert.deepEqual(await runtime.check(request, new AbortController().signal), { state: "absent" });
     assert.equal((await retry()).status, "written");
     await assert.rejects(readFile(join(retired, "remove.txt")), { code: "ENOENT" });
+    await securePrivateDirectory(folder, { platform: context.platform });
+    assert.match(JSON.stringify(await retry()), /copy is incomplete/u);
+    await writeFile(join(folder, "kept.json"), JSON.stringify({ ...JSON.parse(keptText) as object, files: [] }), { mode: 0o600 });
+    assert.match(JSON.stringify(await retry()), /saved gateway record does not match/u);
   }));
 });

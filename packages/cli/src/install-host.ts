@@ -60,7 +60,7 @@ import { admissionFrontDoor, completeAdmission, hostAdmissionOptions, withAdmiss
 import { inspectOwnedSidecar, ServiceProcessStarting, type TaskProcessReader } from "./admission-service.ts";
 import { checkWindowsHerdrPrincipal, checkWindowsInstallerToken } from "./windows-host-principal.ts";
 import type { InstallContext, InstallOutcome } from "./install-types.ts";
-import type { CheckedHostInstall, HerdrResumeIssue } from "./install-shared-types.ts";
+import { keptRetryFields, type CheckedHostInstall, type HerdrResumeIssue } from "./install-shared-types.ts";
 import { checkAddedGatewayResources } from "./host-gateway-add-check.ts";
 import { chooseGatewayKinds } from "./gateway-kind-selection.ts";
 import { readFleetModelGatewayMode } from "@cairn/sidecar/registry-install";
@@ -322,7 +322,7 @@ async function finishLockedHost(context: HostInstallContext, paths: HostPaths, a
     await recordLauncherPin(context, { path: paths.recordPath, install: attempt.install });
   }
   const finished = finish === undefined ? outcome : await finish();
-  if (finished.status === "written" && !finished.claudeRegistrationFailed && attempt.finishKept !== undefined) {
+  if (finished.status === "written" && attempt.finishKept !== undefined) {
     try { await installWait(context, "finishing gateway takeover", context.clock ?? admissionClock, attempt.finishKept); }
     catch (error) { return { status: "refused", reason: `Gateway takeover paused while retiring the kept backup. ${error instanceof Error ? error.message : "Removal unconfirmed."} Retry install.` }; }
   }
@@ -783,7 +783,7 @@ async function installUnderLock(request: HostInstallRequest, supplied: HostInsta
   const outage = hostOutage(context.environment, context.recordOutage);
   try {
     step = "kept gateway restoration";
-    const problem = await restoreBeforeHostServices(keptRestore, context, paths, record, site, inspections);
+    const problem = await restoreBeforeHostServices(keptRestore, context, paths, record, site, inspections, request);
     if (problem !== undefined) return { status: "refused", reason: problem };
     step = "secret material publication";
     await sweepPosixHostStages(paths, backupPath, context.platform);
@@ -856,7 +856,11 @@ async function installUnderLock(request: HostInstallRequest, supplied: HostInsta
       await context.onHostReady?.();
       step = "retired corpus sync cleanup";
       await retireHostCorpusSync(record, paths, context, manager, config);
-      prepareKeptGatewayCleanup(attempt, keptRestore, context, record, restore => finishKeptGateway(restore, paths.home, context.environment, record, site));
+      prepareKeptGatewayCleanup(attempt, keptRestore, context, record, async restore => {
+        await finishKeptGateway(restore, paths.home, context.environment, record, site);
+        delete record.keptGatewayRestore;
+        await writeInstallRecord(paths.recordPath, record, context.writeOperations, true);
+      });
     }
     if (request.modelGateway === true) step = "model gateway";
     return keptRestore === undefined ? await installGatewayAfterHostReadiness(request, context, readiness, paths, record, config) : readiness;
@@ -892,7 +896,7 @@ async function restartLocalPlane(config: CairnConfig, text: string, record: Inst
 }
 
 async function restoreBeforeHostServices(restore: Exclude<Awaited<ReturnType<typeof readHostKeptRestore>>, string>, context: HostInstallContext,
-  paths: HostPaths, record: InstallRecord, site: ReturnType<typeof receiptSite>, inspections: ReadonlyMap<string, ServiceInspection>): Promise<string | undefined> {
+  paths: HostPaths, record: InstallRecord, site: ReturnType<typeof receiptSite>, inspections: ReadonlyMap<string, ServiceInspection>, request: HostInstallRequest): Promise<string | undefined> {
   if (restore === undefined) return undefined;
   const connector = inspections.get(serviceName(hostServiceTarget(context, "connector")));
   if (record.keptGatewayRestore?.phase !== "swept" && connector?.status !== "absent") {
@@ -901,6 +905,7 @@ async function restoreBeforeHostServices(restore: Exclude<Awaited<ReturnType<typ
   }
   return installWait(context, "restoring kept gateways", context.clock ?? admissionClock, () => restoreKeptGateway(restore, {
     state: paths.cairnState, recordPath: paths.recordPath, record, site, platform: context.platform,
+    retry: Object.fromEntries(keptRetryFields.map(field => [field, request[field]])),
     operations: context.writeOperations, print: context.print, signal: context.signal,
     ...(context.sweepKeptKeys === undefined ? {} : { sweep: context.sweepKeptKeys }),
     sweepStages: targets => context.platform === "win32" ? sweepWindowsHostStages(paths, context, targets) : sweepWriterTemps(targets),

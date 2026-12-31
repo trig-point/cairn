@@ -47,6 +47,9 @@ export type WindowsKeyCheck = (keyPath: string, environment: NodeJS.ProcessEnv) 
 export type KeyRunner = (argumentsList: readonly string[]) => Promise<Readonly<{ exitCode: number; stdout: string }>>;
 
 export type GatewayClientPorts = Readonly<Partial<Record<ModelBalancerId, number>>>;
+export const keptRetryFields = ["nodeId", "browserOrigin", "uplinkHostname", "reviewResearchHost", "relayHostname", "tunnelName",
+  "tunnelId", "tunnelCredentialsFile", "accessTeamDomain", "accessAudienceTag", "accessOperatorEmail", "corpusRepository",
+  "webhookHostname", "session", "herdr", "cloudflared"] as const;
 
 export type HostInstallRequest = Readonly<{
   role: "host";
@@ -314,7 +317,7 @@ export type InstallRecord = {
   memberApplication?: MemberInstallApplication;
   admissions?: AdmissionAttempt[];
   modelGateway?: ModelGatewayInstallRecord;
-  keptGatewayRestore?: Readonly<{ digest: string; phase: "pending" | "swept" }>;
+  keptGatewayRestore?: Readonly<{ digest: string; phase: "pending" | "swept"; retry?: Partial<Pick<HostInstallRequest, typeof keptRetryFields[number]>> | undefined }>;
   /** The containers and volumes moved gateways left, one entry for each Docker address. */
   movedGateways?: readonly MovedGateway[];
   /** The host's choice for the whole fleet; absent on a member and on a host installed before the choice existed. */

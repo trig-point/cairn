@@ -73,7 +73,7 @@ async function prepareKeptInstall(parsed: ParsedInstallRequest, context: Install
   if (typeof kept === "string") return { status: "refused", reason: kept };
   if (context.keptGatewayDigest !== undefined && (kept?.digest ?? null) !== context.keptGatewayDigest) return { status: "refused", reason: "Nothing changed. The kept gateway folder changed. Retry setup." };
   if (kept === undefined) return { request: parsed, context: { ...context, keptGatewayDigest: null } };
-  const selected = parsed.role === "host" ? await resolveHostInstallRequest(parsed, context.environment) : { request: parsed };
+  const selected = parsed.role === "host" ? await resolveHostInstallRequest(parsed, context.environment, kept.resuming ? kept.digest : undefined) : { request: parsed };
   if ("refused" in selected) return refused(selected.refused);
   const request = selected.request;
   const local = request.role === "host" && request.local !== true
