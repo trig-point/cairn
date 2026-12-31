@@ -128,16 +128,18 @@ function assignmentsOf({ evidence, claims }: AttentionInput, openOnly = true): A
     .flatMap((member) => claimsOn(member, claims).map((claim) => ({ issueRef: member.issueRef, claim })));
 }
 
-/** Count open lanes; choose their leading orchestrator, or use finished lanes when no open lane claims the project. */
+/** Count open lanes; use finished lanes for the orchestrator when no open lane has one. */
 function lanesOf(assignments: readonly Assignment[], input: AttentionInput): Attention["lanes"] {
   const lanes = new Map<string, AssignmentClaim>();
-  const candidates = assignments.length === 0 ? assignmentsOf(input, false) : assignments;
+  const inUse = new Set(assignments.map(({ claim }) => laneKey(claim.lane))).size;
+  const candidates = assignments.some(({ claim }) => claim.orchestrator !== null) ? assignments
+    : assignmentsOf(input, false).filter(({ claim }) => claim.orchestrator !== null);
   for (const { claim } of candidates) if (!lanes.has(laneKey(claim.lane))) lanes.set(laneKey(claim.lane), claim);
   const held = new Map<string, number>();
   for (const { orchestrator } of lanes.values()) if (orchestrator !== null) held.set(laneKey(orchestrator), (held.get(laneKey(orchestrator)) ?? 0) + 1);
   const [leading] = [...lanes.values()].filter((claim) => claim.orchestrator !== null)
     .sort((left, right) => held.get(laneKey(right.orchestrator!))! - held.get(laneKey(left.orchestrator!))! || compareClaims(left, right));
-  return { inUse: assignments.length === 0 ? 0 : lanes.size, orchestrator: leading?.orchestrator ?? null };
+  return { inUse, orchestrator: leading?.orchestrator ?? null };
 }
 
 /** A claim must name the member's full identifier on its connection, so a bare number never matches. */

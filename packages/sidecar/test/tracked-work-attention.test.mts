@@ -269,6 +269,10 @@ void test("open lanes lead while finished tickets leave assignments and reopened
   const finished = attention(evidenceFor([member("A-2", "done"), member("A-3", "done"), member("A-4", "dropped")]), 0, { claims });
   assert.deepEqual(finished.lanes, { inUse: 0, orchestrator: lane("finished") }, "finished lanes choose the crew when no open lane exists");
   assert.deepEqual(finished.assignments, []);
+  const noOpenOrchestrator = attention(evidenceFor([member("A-1", "todo"), member("A-3", "done")]), 0, {
+    claims: [claim("A-1", "unowned", { orchestrator: null }), claim("A-3", "finished", { orchestrator: lane("finished") })],
+  });
+  assert.deepEqual(noOpenOrchestrator.lanes, { inUse: 1, orchestrator: lane("finished") }, "a lane without a crew does not hide the finished lane's crew");
 });
 
 void test("lanes count each open ticket's claiming lane once and choose the orchestrator holding most lanes", () => {
