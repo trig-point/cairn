@@ -82,7 +82,10 @@ async function fixture(context: TestContext, beforeOpen?: (path: string) => void
   const gateway = { answer: (request: ProviderEndpointsRequest): Promise<ProviderEndpointsResult> =>
     Promise.resolve(request.op === "list" ? { status: "available", endpoints: [] } : { status: "done" }) };
   const router = new MessageRouter({ nodeIdDefault: host, dispositions: {
-    ...controller.createDispositionTable({ kind: "handler", handle: (message, caller) => inbox.handle(message, caller) }),
+    ...controller.createDispositionTable(
+      { kind: "handler", handle: (message, caller) => inbox.handle(message, caller) },
+      { kind: "handler", handle: (message, caller) => inbox.agentInbox.handle(message, caller) },
+    ),
     "operator.ask.request": asks,
     "director.startup-asks.request": directorStartupAsksDisposition({
       checkDirector: (caller, paneId) => checkNamedDirector(caller, paneId, { feed, identities: roles, asks }),
@@ -1341,4 +1344,81 @@ void test("notice state survives sends, acknowledgements, purge, alias binds and
     ];
     exerciseInboxRestore(path, [...setup, ...steps]);
   }), { seed: 7956, numRuns: 40 });
+});
+
+void test("agent inbox keeps aliased backlog with its demoted owner and scopes batch acknowledgements", { timeout }, async context => {
+  const { laneRequest, hostInbox, roles, memberFeed, advance } = await fixture(context);
+  const wire = async (node: string, paneId: string, operation: object) => {
+    const reply = await laneRequest(node, { type: "agent.inbox.request", paneId, operation });
+    assert.equal(reply.type, "agent.inbox.result", JSON.stringify(reply));
+    return reply.result;
+  };
+  const historical = storedId(hostInbox().send(owner, sendRequest(), laneMail));
+  const foreign = storedId(hostInbox().send({ ref: sender }, sendRequest(), laneMail));
+  const ack = (ids: string[]) => ({ action: "ack", ids });
+  assert.deepEqual(await wire(host, "pane-missing", { action: "read" }), { kind: "error", code: "not-found" });
+  assert.deepEqual(await wire(host, "pane-director", { action: "read" }), { kind: "entries", entries: [], hasMore: false });
+  assert.deepEqual(await wire(host, "pane-director", ack([historical])),
+    { kind: "acked", results: [{ id: historical, status: "not-found" }] });
+
+  const cairnId = randomUUID();
+  roles.setRole(director, "lane");
+  memberFeed.emit(agentList([rawAgent("director", { cairn_agent_id: cairnId, cairn_agent_id_status: "bound" })]));
+  const read = await wire(member, "pane-director", { action: "read" });
+  assert.equal(read.kind, "entries");
+  assert.deepEqual(read.entries.map(entry => entry.id), [historical]);
+
+  memberFeed.emit(agentList([rawAgent("director", { cairn_agent_id: cairnId, cairn_agent_id_status: "bound",
+    agent_session: { source: "herdr:claude", agent: "claude", kind: "id", value: "replacement" } })]));
+  const missing = randomUUID();
+  const batch = await wire(member, "pane-director", ack([historical, historical, missing, foreign]));
+  assert.deepEqual(batch, { kind: "acked", results: [
+    { id: historical, status: "acked" }, { id: historical, status: "already-acked" },
+    { id: missing, status: "not-found" }, { id: foreign, status: "not-found" },
+  ] });
+  advance(MESSAGE_KEPT_MS + 1);
+  assert.equal(hostInbox().purge().kind, "purged");
+  assert.deepEqual(await wire(member, "pane-director", ack([historical])),
+    { kind: "acked", results: [{ id: historical, status: "not-found" }] });
+});
+
+void test("agent inbox pages order both boxes and bind cursors to an owner and snapshot", { timeout }, async context => {
+  const { laneRequest, hostInbox, inboxPath } = await fixture(context);
+  const send = (box: "lanes" | "orchestrators", priority: "normal" | "director" = "normal", text?: string) =>
+    storedId(hostInbox().send(owner, sendRequest(text), { ...laneMail, box, priority }));
+  const lane = send("lanes");
+  const peer = send("orchestrators");
+  const laneLater = send("lanes");
+  const peerLater = send("orchestrators");
+  const large = send("orchestrators", "director", "x".repeat(HOST_INBOX_LIMITS.pageBytes + 1));
+  const wire = async (fields: object, node = member, paneId = "pane-director") => {
+    const reply = await laneRequest(node, { type: "agent.inbox.request", paneId, operation: { action: "read", ...fields } });
+    assert.equal(reply.type, "agent.inbox.result", JSON.stringify(reply));
+    return reply.result;
+  };
+  const first = await wire({});
+  assert.equal(first.kind, "entries");
+  assert.deepEqual(first.entries.map(entry => entry.id), [large]);
+  assert.equal(first.hasMore, true);
+  assert.ok(first.nextCursor);
+  const database = new DatabaseSync(inboxPath, { readOnly: true });
+  context.after(() => database.close());
+  assert.deepEqual(database.prepare("SELECT read_at FROM inbox_entries ORDER BY seq").all().map(row => row.read_at), [null, null, null, null, now]);
+
+  const cursor = first.nextCursor;
+  const invalid = { kind: "error", code: "invalid", detail: "Invalid inbox cursor" };
+  assert.deepEqual(await wire({ cursor, box: "lanes" }), invalid);
+  assert.deepEqual(await wire({ cursor }, host, "pane-orch"), invalid);
+  assert.deepEqual(await wire({ cursor: "malformed" }), invalid);
+  assert.deepEqual(await wire({ cursor: cursor.replace(/^\d+/, "99") }), invalid);
+  send("orchestrators");
+  send("lanes");
+  const next = await wire({ cursor });
+  assert.equal(next.kind, "entries");
+  assert.deepEqual(next.entries.map(entry => entry.id), [peer, peerLater, lane, laneLater]);
+  assert.equal(next.hasMore, false);
+  assert.equal(next.nextCursor, undefined);
+  const filtered = await wire({ box: "orchestrators" });
+  assert.equal(filtered.kind, "entries");
+  assert.deepEqual(filtered.entries.map(entry => entry.id), [large]);
 });
