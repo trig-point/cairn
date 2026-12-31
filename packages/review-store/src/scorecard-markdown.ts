@@ -337,6 +337,7 @@ interface ReconciledRows {
 }
 
 function rowKey(label: string): string {
+  if ((label.startsWith("review.") || label.startsWith("approach.")) && parseReviewSeatId(label)?.kind === "reviewer") return label;
   return rowKeyOverrides.find(({ pattern }) => pattern.test(label))?.seatId ?? canonicalLegacySeat(label, "9999-12-31");
 }
 
@@ -346,7 +347,7 @@ function ledgerLabel(seat: string): string | undefined {
   const baseName = BOT_SEAT_ID_PATTERN.exec(seat)?.groups?.baseName;
   if (baseName !== undefined) return ledgerSeatLabels.get(baseName);
   const parsed = parseReviewSeatId(seat);
-  return parsed?.kind === "reviewer" ? ledgerSeatLabels.get(parsed.name) ?? parsed.name : undefined;
+  return parsed?.kind === "reviewer" && (seat.startsWith("review.") || seat.startsWith("approach.")) ? seat : undefined;
 }
 
 function groupLedgerSeats(scorecard: RunningTotalsReconciliationInput["scorecard"]): Map<string, LedgerSeatGroup> {

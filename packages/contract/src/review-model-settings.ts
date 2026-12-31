@@ -80,9 +80,10 @@ const seatIdPattern = /^[a-z0-9][a-z0-9._-]{0,63}$/u;
 const modelPattern = /^[a-z0-9][a-z0-9._:/-]*$/u;
 const effortPattern = /^[a-z]+$/u;
 
+const encodeModel = (model: string) => model.replaceAll("_", "_u_").replaceAll("/", "_s_").replaceAll(":", "_c_");
+const decodeModel = (model: string) => model.replace(/_(u|s|c)_/gu, (_match, code: string) => ({ u: "_", s: "/", c: ":" })[code]!);
 function derivedSeatId(family: ReviewListFamily, provider: ReviewModelProvider, model: string, effort: string): string {
-  // The first three dots delimit fixed fields. Escape underscores before escaping punctuation in the model.
-  return `${family}.${provider}.${effort}.${model.replaceAll("_", "_u_").replaceAll("/", "_s_").replaceAll(":", "_c_")}`;
+  return `${family}.${provider}.${effort}.${encodeModel(model)}`;
 }
 
 function resolveSeatIdentity(family: ReviewListFamily, provider: ReviewModelProvider, model: string, effort: string) {
@@ -139,26 +140,41 @@ export type ParsedReviewSeat = Readonly<{
   kind: "reviewer"; family: ReviewListFamily; provider: ReviewModelProvider; model: string; effort: string;
   company: ReviewCompany | undefined; name: string; readsFolder: boolean; whenAlone: boolean; pool: ReviewPool | null;
 }> | Readonly<{ kind: "legacy"; provider: ReviewModelProvider | null; model: null; effort: null; company: ReviewCompany;
-  name: string; readsFolder: boolean; whenAlone: boolean }> | Readonly<{ kind: "legacy-model"; provider: ReviewModelProvider; model: string;
-  effort: null; company: ReviewCompany; name: string; readsFolder: boolean; whenAlone: boolean }>
+  name: string; readsFolder: boolean; whenAlone: boolean }> | Readonly<{ kind: "name"; provider: null; company: undefined; name: string; readsFolder: false; whenAlone: false }>
   | Readonly<{ kind: "conventions"; provider: "claude"; company: "anthropic"; name: "conventions" }>;
 
-function legacyReviewSeat(id: string): Extract<ParsedReviewSeat, { kind: "legacy" | "legacy-model" }> | undefined {
+const reviewerName = (name: string) => ({ kind: "name", provider: null, company: undefined, name, readsFolder: false, whenAlone: false }) as const;
+
+function legacyReviewSeat(id: string): Extract<ParsedReviewSeat, { kind: "legacy" | "name" }> | undefined {
   const legacy = legacyReviewers.find((entry) => entry.name === id || (entry.commit?.includes(id) ?? false) || (entry.folder?.includes(id) ?? false));
   if (legacy === undefined) return undefined;
-  const model = GEMINI_HELIUM_MODELS.some((variant) => variant === id) ? GEMINI_HELIUM_MODEL
-    : /^(?:codex-)?((?:gpt|gemini|glm|deepseek|kimi|minimax|ember|ergo|grok|mimo)-[^ ]*\d[^ ]*)$/u.exec(id)?.[1]?.replace(/-gw$/u, "") ?? null;
-  const common = { effort: null, company: legacy.company, name: legacy.name,
-    readsFolder: legacy.folder?.includes(id) === true, whenAlone: legacy.whenAlone === true } as const;
-  return model === null ? { ...common, kind: "legacy", provider: legacy.provider, model }
-    : { ...common, kind: "legacy-model", provider: legacy.provider ?? "gateway", model };
+  if (!(legacy.commit?.includes(id) ?? false) && !(legacy.folder?.includes(id) ?? false)) return reviewerName(legacy.name);
+  return { kind: "legacy", provider: legacy.provider, model: null, effort: null, company: legacy.company,
+    name: legacy.name, readsFolder: legacy.folder?.includes(id) === true, whenAlone: legacy.whenAlone === true };
+}
+
+function modelReviewerName(provider: ReviewModelProvider, model: string): string {
+  const pin = [...reviewSeats, ...approachSeats].find((entry) => entry.provider === provider && entry.model === model);
+  if (pin === undefined) return `reviewer.${provider}.${encodeModel(model)}`;
+  if (provider === "gemini" && model === GEMINI_HELIUM_MODEL) return GEMINI_HELIUM_MODEL;
+  return reviewerNames.get(pin.id) ?? pin.id;
 }
 
 export function parseReviewSeatId(id: string, family?: ReviewListFamily): ParsedReviewSeat | undefined {
   if (id === "conventions") return family === "approach" ? undefined : { kind: "conventions", provider: "claude", company: "anthropic", name: "conventions" };
   const legacy = family === "approach" ? undefined : legacyReviewSeat(id);
+  const reviewPin = family !== "approach" && reviewSeats.some((seat) => seat.id === id);
+  if (legacy !== undefined && (legacy.kind !== "name" || !reviewPin)) return legacy;
+  const namedPin = family === "approach" || reviewPin ? undefined : [...reviewerNames].find(([pinId, name]) => name === id && pinId !== id);
+  if (namedPin !== undefined) return reviewerName(id);
+  const named = /^reviewer\.(codex|claude|gemini|muse|gateway)\.(.+)$/u.exec(id);
+  if (named !== null) {
+    const provider = named[1] as ReviewModelProvider, model = decodeModel(named[2]!);
+    return modelPattern.test(model) && `reviewer.${provider}.${encodeModel(model)}` === id && seatIdPattern.test(id)
+      ? reviewerName(modelReviewerName(provider, model)) : undefined;
+  }
   for (const [rosterFamily, roster] of [["review", reviewSeats], ["approach", approachSeats]] as const) {
-    if ((family !== undefined && family !== rosterFamily) || (family === undefined && rosterFamily === "approach" && legacy !== undefined)) continue;
+    if ((family !== undefined && family !== rosterFamily)) continue;
     const pin = roster.find(seat => seat.id === id);
     if (pin !== undefined) {
       const identity = resolveSeatIdentity(rosterFamily, pin.provider, pin.model, pin.effort);
@@ -168,9 +184,6 @@ export function parseReviewSeatId(id: string, family?: ReviewListFamily): Parsed
         whenAlone: identity.whenAlone, pool: identity.pool };
     }
   }
-  if (legacy !== undefined) return legacy;
-  const namedPin = [...reviewerNames].find(([, name]) => name === id);
-  if (namedPin !== undefined && family !== "approach") return parseReviewSeatId(namedPin[0], family);
   return parseDerivedSeat(id, family);
 }
 
@@ -182,13 +195,11 @@ function parseDerivedSeat(id: string, family?: ReviewListFamily): ParsedReviewSe
   const rawProvider = match[2] as ReviewModelProvider;
   const effort = match[3]!;
   const encoded = match[4]!;
-  const model = encoded.replace(/_(u|s|c)_/gu, (_, code: string) => ({ u: "_", s: "/", c: ":" })[code]!);
+  const model = decodeModel(encoded);
   const identity = resolveSeatIdentity(rawFamily, rawProvider, model, effort);
   if (identity?.id !== id) return undefined;
-  const roster = rawFamily === "review" ? reviewSeats : approachSeats;
-  const sameModel = roster.find(seat => seat.provider === rawProvider && seat.model === model);
   return { kind: "reviewer", family: rawFamily, provider: rawProvider, model, effort, company: identity.company,
-    name: sameModel === undefined ? id : sameModel.provider === "gemini" && sameModel.model === GEMINI_HELIUM_MODEL ? GEMINI_HELIUM_MODEL : reviewerNames.get(sameModel.id) ?? sameModel.id,
+    name: modelReviewerName(rawProvider, model),
     readsFolder: identity.readsFolder, whenAlone: identity.whenAlone, pool: identity.pool };
 }
 

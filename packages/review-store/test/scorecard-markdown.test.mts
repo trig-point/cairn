@@ -197,3 +197,16 @@ void test("running totals add a reviewer from Settings", () => {
     scorecard: { rounds: [], seats: [{ ...rowOracle.baseSeat, seat: approach, reviewedRounds: 2, hits: 2 }] } });
   assert.equal(approachTotals.diff.find(row => row.row === approach)?.change, "added");
 });
+
+void test("Settings reviewers keep their own totals beside older model rows", () => {
+  const seats = ["review.codex.max.gpt-6.2-sol", "review.gateway.max.glm-5.4"];
+  const oldRows = ["Codex (gpt-5.6-sol, since 2026-07-11)", "GLM-5.3 (gateway)"];
+  const previousDocument = ["## Running totals", ...oldRows.map(label => `| **${label}** | 9 | 9 | 0 | 0 | 0 | 0 | |`)].join("\n");
+  const scorecard = { rounds: [], seats: seats.map(seat => ({ ...rowOracle.baseSeat, seat, reviewedRounds: 2, hits: 2 })) };
+  const first = reconcileRunningTotalsRows({ targetPath: rowOracle.targetPath, retired: [], previousDocument, scorecard });
+  for (const seat of seats) assert.equal(first.diff.find(row => row.row === seat)?.change, "added", seat);
+  for (const label of oldRows) assert.equal(first.totals[label]?.hits, 9, label);
+  const nextDocument = ["## Running totals", ...first.diff.map(row => row.after)].join("\n");
+  const second = reconcileRunningTotalsRows({ targetPath: rowOracle.targetPath, retired: [], previousDocument: nextDocument, scorecard });
+  for (const seat of seats) assert.equal(second.diff.find(row => row.row === seat)?.change, "unchanged", seat);
+});

@@ -147,6 +147,13 @@ void test("reviewer IDs round-trip their parts and keep a pinned model name acro
   assert.deepEqual([derived.provider, derived.model, derived.effort, derived.name], ["claude", "claude-sonnet-5-6", "max", "sonnet"]);
   assert.equal(parse("review.claude.high.claude-sonnet-5-6"), undefined);
   assert.equal(parse("review.gateway.high.ember_x_bad"), undefined);
+  const added = reviewSeatIdentity("review", "gateway", "vendor/model_1", "high");
+  const otherEffort = reviewSeatIdentity("review", "gateway", "vendor/model_1", "max");
+  const addedName = parse(added.id)?.name;
+  assert.equal(addedName, "reviewer.gateway.vendor_s_model_u_1");
+  assert.equal(parse(otherEffort.id)?.name, addedName);
+  assert.equal(parse(addedName!)?.name, addedName);
+  assert.equal(parse("reviewer.gateway.vendor_x_model"), undefined);
   const encoded = reviewSeatIdentity("review", "gateway", "vendor/ember_1:2", "max");
   const decoded = parse(encoded.id);
   assert.equal(decoded?.kind, "reviewer");
@@ -209,8 +216,16 @@ void test("historical reviewer IDs retain their names, companies and reading rol
     [["mimo-v2.6-pro-rl"], "mimo", "xiaomi", true],
   ];
   const named = contract.parseReviewSeatId("glm-5.3", "review");
-  assert.equal(named?.kind, "legacy-model");
-  if (named?.kind === "legacy-model") assert.deepEqual([named.provider, named.model, named.effort], ["gateway", "glm-5.3", null]);
+  assert.equal(named?.kind, "legacy");
+  if (named?.kind === "legacy") assert.deepEqual([named.model, named.effort], [null, null]);
+  for (const [id, name, company, readsFolder] of [
+    ["claude-fable", "claude-fable", "anthropic", false], ["gemini-neon", "gemini-neon", "google", true],
+    ["muse-ember", "muse-ember", "meta", false], ["qwen3.8", "qwen3.8", "alibaba", true],
+  ] as const) {
+    const parsed = contract.parseReviewSeatId(id, "approach");
+    assert.ok(parsed && parsed.kind !== "conventions", id);
+    assert.deepEqual([parsed.name, parsed.company, parsed.readsFolder], [name, company, readsFolder], id);
+  }
   for (const [ids, name, company, readsFolder] of expected) for (const id of ids) {
     const parsed = contract.parseReviewSeatId(id, "review");
     assert.ok(parsed, id);
