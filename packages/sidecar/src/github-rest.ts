@@ -3,7 +3,7 @@ import { GITHUB_API_ORIGIN } from "@cairn/contract/config";
 import { githubLimitEnd, namesRateLimit, readGitHubBody, SECONDARY_LIMIT_MINIMUM_MS } from "./tracked-work-limits.ts";
 
 /** What a fine-grained key is given or refused one at a time. */
-export type GitHubRestResource = "actions" | "branches";
+export type GitHubRestResource = "actions" | "branches" | "contents";
 export type GitHubRestReply = Readonly<{ body: unknown }> | Readonly<{ failure: string; error?: unknown }>;
 
 export class GitHubRest {

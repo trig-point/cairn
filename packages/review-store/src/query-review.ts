@@ -54,8 +54,9 @@ function prMatch(round: Round, pr: number): "recorded-pr" | "pr-literal" | "slug
   return roundKeyPrNumbers(round.round_key).includes(pr) ? "round-key" : null;
 }
 
-export function activeReviewRoundClause(alias: "round" | "rr"): string {
-  return `NOT EXISTS (SELECT 1 FROM review_round successor WHERE successor.supersedes_round_key = ${alias}.round_key)`;
+export function activeReviewRoundClause(alias: "round" | "rr", at?: string): string {
+  const cutoff = at === undefined ? "" : "AND julianday(successor.recorded_at) <= julianday(:cutoff)";
+  return `NOT EXISTS (SELECT 1 FROM review_round successor WHERE successor.supersedes_round_key = ${alias}.round_key ${cutoff})`;
 }
 
 function roundCandidates(database: DatabaseSync, filters: RoundFilters, seats: readonly string[]) {

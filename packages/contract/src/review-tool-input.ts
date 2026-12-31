@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { githubRepositoryNameSchema } from "./github-pull-request.ts";
 import { APPROACH_WORDS, noPanelHeadSchema, normalizeTicketKey, REVIEW_COUNT_RESULTS, REVIEW_TOUCHES, sourceSnapshotSchemas } from "./tracked-work.ts";
-import { currentEnvelopeVersion, extractMachineVerdict, isISO8601DateTime, museRefusalStatuses, panelSeatVerdict } from "./review-panel.ts";
+import { currentEnvelopeVersion, extractMachineVerdict, isISO8601DateTime, museRefusalStatuses, panelSeatVerdict, REVIEW_COMPANY_NAMES, type ReviewCompany } from "./review-panel.ts";
 
 export const dispositionActions = ["campaign", "elimination", "education_or_lint", "dismiss"] as const;
 export const dispositionSeverities = ["concurrency", "authorization", "data-loss", "cross-module"] as const;
@@ -116,6 +116,7 @@ export const riskReadInput = z.strictObject({
   // A "." or ".." part would walk the address GitHub is asked at.
   base: text.refine((base) => !base.split("/").some((part) => part === "." || part === ".."), "base is a branch name").optional(),
   baseCommit: z.string().regex(/^[0-9a-f]{40}$/iu).optional(),
+  mergeBase: z.string().regex(/^[0-9a-f]{40}$/iu).optional(),
 });
 export type RiskReadInput = z.output<typeof riskReadInput>;
 
@@ -132,6 +133,22 @@ export const riskReadReply = z.object({
   quickSeats: z.array(text).min(1).optional(), scoreVersion: count.optional(), rulesVersion: count.optional(),
 });
 export type RiskReadReply = z.output<typeof riskReadReply>;
+
+/** Required review size for a risk answer on the change being judged. */
+export function requiredReviewLevel(
+  answer: Pick<RiskReadReply, "level" | "reasons"> | undefined,
+  unverified?: string,
+): Readonly<{ required: "none" | "quick" | "full"; reason: string }> {
+  if (unverified !== undefined) return { required: "full", reason: unverified };
+  if (answer?.level === "full") return { required: "full", reason: "the risk level is full" };
+  if (answer?.level === "quick") return { required: "quick", reason: "the risk level is quick" };
+  if (answer?.level === "none") {
+    if (answer.reasons?.includes("harmless-text")) return { required: "none", reason: "only text changed" };
+    if (answer.reasons?.includes("very-low-score")) return { required: "quick", reason: "the risk level is none, and code still gets the quick panel" };
+    return { required: "full", reason: "the host gave no recognized reason to skip review" };
+  }
+  return { required: "full", reason: "the host could not decide" };
+}
 
 /** The operator's word that a risk decision was wrong, or taking it back. */
 export const riskWrongInput = z.strictObject({
@@ -280,7 +297,7 @@ export const panelRunRecorded = z.strictObject({ ok: z.literal(true), status: z.
 
 /** Asks the host to store that a commit needs no panel. The level and its reasons come from the host's own answer, never from here. */
 export const noPanelInput = z.strictObject({ runId: storedRunId, repository: repositoryName, commit: commitId, targetBranch: text,
-  mergeBase: commitId, scoreVersion: count, rulesVersion: count });
+  mergeBase: commitId, scoreVersion: count, rulesVersion: count, pr: z.number().int().positive().exactOptional() });
 export type NoPanelRecord = z.output<typeof noPanelInput>;
 
 /** Whether reviewers of only one company are set up now. `unknown`: no computer has reported. */
@@ -344,6 +361,7 @@ export type RepairMoveGround = (typeof repairMoveGrounds)[number];
 const repairQuestion = {
   repository: z.string().toLowerCase().pipe(repositoryName), pr: z.number().int().positive(), head: z.string().toLowerCase().pipe(commitId),
   targetBranch: trimmedText,
+  headDiff: z.strictObject({ mergeBase: commitId, files: z.array(z.string().min(1)) }).exactOptional(),
   /** Every model that wrote part of the repair by its full name, or "person". */
   authors: z.array(trimmedText).min(1).max(20),
   /** Findings intentionally left out of the repair, each with the ticket tracking it and ground when required. */
@@ -362,7 +380,7 @@ export const repairToolInput = z.strictObject({
 });
 export type RepairToolInput = z.output<typeof repairToolInput>;
 export const repairRecordInput = z.strictObject({
-  ...repairQuestion, reviewed: commitId, reviewDigest: text, askedModel: text, observedModel: text.optional(),
+  ...repairQuestion, reviewed: commitId, reviewDigest: text, basisMergeBase: commitId.exactOptional(), askedModel: text, observedModel: text.optional(),
   text: z.string().min(1).max(256 * 1024),
 });
 export type RepairRecord = z.output<typeof repairRecordInput>;
@@ -392,6 +410,7 @@ export function repairClosing(answer: string) {
 
 export const MAX_REVIEWS_PULL_REQUESTS = 1_000;
 export const MAX_REVIEWS_TICKETS = 1_000;
+export const GITHUB_COMPARE_FILE_LIMIT = 300;
 const reviewedPullRequest = z.strictObject({ repository: trimmedText, number: z.number().int().positive() });
 /** The host's own read. The sizes of `pullRequests` and `tickets` are checked where they are answered, so a list that is too long gets a named reason. */
 export const reviewsInput = z.strictObject({
@@ -404,9 +423,16 @@ export const reviewsInput = z.strictObject({
 });
 export type ReviewsInput = z.infer<typeof reviewsInput>;
 
-const mergePull = reviewedPullRequest.extend({ head: commitId, targetBranch: trimmedText });
+const mergePull = reviewedPullRequest.extend({ head: commitId, targetBranch: trimmedText, mergeBase: commitId.exactOptional(),
+  baseTip: commitId.exactOptional(), headFiles: z.array(z.string().min(1)).exactOptional() });
 export const mergeReviewsInput = z.strictObject({ pullRequests: z.array(mergePull).max(MAX_REVIEWS_PULL_REQUESTS) });
 export type MergeReviewsInput = z.infer<typeof mergeReviewsInput>;
+const replayCompanies = z.custom<ReviewCompany>((name) => typeof name === "string" && Object.hasOwn(REVIEW_COMPANY_NAMES, name));
+const replayMerges = z.array(mergePull.extend({ mergedAt: z.iso.datetime() })).length(50);
+export const readinessReplayManifest = z.union([
+  z.strictObject({ merges: replayMerges, requiredCompanies: z.array(replayCompanies).optional() }),
+  replayMerges.transform((merges) => ({ merges, requiredCompanies: undefined })),
+]);
 
 const findingRef = z.object({ commit: text, round: text, id: text });
 const mergeFinding = findingRef.extend({
@@ -429,14 +455,18 @@ export const mergeReviewsReply = z.array(mergePull.extend({
   round: sourceSnapshotSchemas.reviews.shape.pullRequests.element.shape.round,
   headCount: z.object({
     result: z.enum(REVIEW_COUNT_RESULTS), missing: z.array(z.string()),
+    size: z.enum(["neither", "quick", "full"]).exactOptional(), fullMissing: z.array(text).readonly().exactOptional(),
+    usableCount: count.exactOptional(),
     openHolds: z.array(runRef.extend({ reviewer: text })), unrecordedRuns: z.array(runRef),
     reviewers: z.array(z.object({ reviewer: text, effective: z.enum(["SHIP", "HOLD", "declined"]), reasons: z.array(z.string()) })),
   }),
   repair: mergeRepair,
-  basis: z.object({ reviewed: commitId, reviewDigest: text.optional() }).nullable(),
+  basis: z.object({ reviewed: commitId, reviewDigest: text.optional(), size: z.enum(["quick", "full"]).exactOptional(),
+    usableCount: count.exactOptional(), fullMissing: z.array(text).exactOptional() }).nullable(),
   newerRuns: z.array(runRef.extend({ commit: commitId, at: dateTime })),
   findings: z.array(mergeFinding),
   declinedHolds: z.array(declinedHold),
+  risk: z.object({ state: riskReadReply.shape.state, level: riskLevel.optional(), reasons: z.array(text) }).exactOptional(),
 }));
 export type MergeReview = z.infer<typeof mergeReviewsReply>[number];
 

@@ -26,6 +26,22 @@ export interface RepairDifference {
   readonly older: readonly OlderCommitDifference[];
 }
 
+export async function readRepairHead(openGit: () => Git, repo: string, remote: string, pr: number, targetBranch: string, head: string) {
+  const target = `refs/remotes/${remote}/${targetBranch}`;
+  const pull = `refs/cairn/repair/${pr}`;
+  const run = (...args: string[]) => runFile(openGit().command ?? "git", ["-C", repo, ...args],
+    { env: { ...process.env, GIT_TERMINAL_PROMPT: "0" }, timeout: FETCH_LIMIT_MILLISECONDS, maxBuffer: FILE_LIST_BYTES, windowsHide: true });
+  const fetch = (...refs: string[]) => run("fetch", "--quiet", "--no-tags", "--no-write-fetch-head", remote, ...refs);
+  await fetch(`+refs/heads/${targetBranch}:${target}`, `+refs/pull/${pr}/head:${pull}`);
+  const git = openGit();
+  const fetched = await git("rev-parse", "--verify", `${pull}^{commit}`);
+  if (fetched !== head) throw new Error(`the pull request's head is ${fetched}, not ${head}`);
+  const mergeBase = await singleMergeBase(git, target, head);
+  if (mergeBase === head) throw new Error(`${head} is already in ${targetBranch}`);
+  const files = (await run("diff", "--name-only", "-z", "--no-renames", mergeBase, head, "--")).stdout.split("\0").filter(Boolean).sort();
+  return { mergeBase, files, fetch, run };
+}
+
 /** A command that ended with 1, which git uses for an answer; anything else stays an error. */
 function answeredOne(error: unknown): { stdout: string } | undefined {
   const { status, stdout } = error as { status?: unknown; stdout?: unknown };
@@ -93,18 +109,10 @@ async function readOlderDifference(openGit: () => Git, fetch: (...refs: string[]
 
 /** What the author changed since the review, excluding the target branch's own work. */
 export async function readRepairDifference(openGit: () => Git, repo: string, remote: string, pr: number, head: string,
-  { reviewed, mergeBase, targetBranch, findings }: RepairReady): Promise<RepairDifference> {
-  const target = `refs/remotes/${remote}/${targetBranch}`;
-  const pull = `refs/cairn/repair/${pr}`;
-  const run = (...args: string[]) => runFile(openGit().command ?? "git", ["-C", repo, ...args],
-    { env: { ...process.env, GIT_TERMINAL_PROMPT: "0" }, timeout: FETCH_LIMIT_MILLISECONDS, maxBuffer: FILE_LIST_BYTES, windowsHide: true });
-  const fetch = (...refs: string[]) => run("fetch", "--quiet", "--no-tags", "--no-write-fetch-head", remote, ...refs);
-  await fetch(`+refs/heads/${targetBranch}:${target}`, `+refs/pull/${pr}/head:${pull}`);
+  { reviewed, mergeBase, targetBranch, findings }: RepairReady, pinned?: Pick<Awaited<ReturnType<typeof readRepairHead>>, "files" | "mergeBase">): Promise<RepairDifference> {
+  const { mergeBase: base, files, run, fetch } = await readRepairHead(openGit, repo, remote, pr, targetBranch, head);
+  if (pinned && (base !== pinned.mergeBase || JSON.stringify(files) !== JSON.stringify(pinned.files))) throw new Error("The head diff changed after starting the repair check");
   const git = openGit();
-  const fetched = await git("rev-parse", "--verify", `${pull}^{commit}`);
-  if (fetched !== head) throw new Error(`the pull request's head is ${fetched}, not ${head}`);
-  const base = await singleMergeBase(git, target, head);
-  if (base === head) throw new Error(`${head} is already in ${targetBranch}`);
   const present = new Set((await run("ls-tree", "-r", "-z", "--name-only", "--full-tree", head)).stdout.split("\0"));
   if (reviewed === head) {
     return { ownReview: true, text: "", files: [], present, unseen: [], conflicted: [], older: [] };

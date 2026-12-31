@@ -1659,8 +1659,15 @@ export type TrackedWorkPullRequestResultMessage = {
         factsAt: string;
         watchingOnly: true;
         note: string;
+        reviewNeed?: {
+          status: "answered" | "calculating" | "could-not-decide";
+          required: "none" | "quick" | "full";
+          reasons: Array<string>;
+          achieved?: "neither" | "quick" | "full" | undefined;
+          creditedBasis?: string | undefined;
+        } | undefined;
         reasons: Array<{
-          kind: "conflict" | "mergeable-unknown" | "required-checks-not-read" | "checks-not-read" | "in-merge-queue" | "required-check" | "review" | "serious-findings" | "repair-check" | "readiness";
+          kind: "conflict" | "mergeable-unknown" | "required-checks-not-read" | "checks-not-read" | "in-merge-queue" | "required-check" | "review" | "serious-findings" | "repair-check" | "review-size" | "readiness";
           missing: string;
           owner: "pull-request-agent" | "orchestrator" | "github-ci";
           check?: {
@@ -1673,6 +1680,16 @@ export type TrackedWorkPullRequestResultMessage = {
           } | undefined;
           reviewState?: "held" | "findings-not-recorded" | "not-recorded" | "no-result" | "not-read" | undefined;
           reviewed?: string | undefined;
+          shortfall?: {
+            repository: string;
+            pr: number;
+            head: string;
+            targetBranch: string;
+            mergeBase: string;
+            required: "none" | "quick" | "full";
+            achieved: "neither" | "quick" | "full" | null;
+            deficits: Array<string>;
+          } | undefined;
           findings?: Array<{
             commit: string;
             round: string;
@@ -1926,8 +1943,15 @@ export type TrackedWorkPullRequestResultMessage = {
       factsAt: string;
       watchingOnly: true;
       note: string;
+      reviewNeed?: {
+        status: "answered" | "calculating" | "could-not-decide";
+        required: "none" | "quick" | "full";
+        reasons: Array<string>;
+        achieved?: "neither" | "quick" | "full" | undefined;
+        creditedBasis?: string | undefined;
+      } | undefined;
       reasons: Array<{
-        kind: "conflict" | "mergeable-unknown" | "required-checks-not-read" | "checks-not-read" | "in-merge-queue" | "required-check" | "review" | "serious-findings" | "repair-check" | "readiness";
+        kind: "conflict" | "mergeable-unknown" | "required-checks-not-read" | "checks-not-read" | "in-merge-queue" | "required-check" | "review" | "serious-findings" | "repair-check" | "review-size" | "readiness";
         missing: string;
         owner: "pull-request-agent" | "orchestrator" | "github-ci";
         check?: {
@@ -1940,6 +1964,16 @@ export type TrackedWorkPullRequestResultMessage = {
         } | undefined;
         reviewState?: "held" | "findings-not-recorded" | "not-recorded" | "no-result" | "not-read" | undefined;
         reviewed?: string | undefined;
+        shortfall?: {
+          repository: string;
+          pr: number;
+          head: string;
+          targetBranch: string;
+          mergeBase: string;
+          required: "none" | "quick" | "full";
+          achieved: "neither" | "quick" | "full" | null;
+          deficits: Array<string>;
+        } | undefined;
         findings?: Array<{
           commit: string;
           round: string;

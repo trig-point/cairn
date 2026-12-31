@@ -49,6 +49,9 @@ function trackedStore(context: TestContext, linkCount: number) {
 function fixture(context: TestContext, options: { reviewCommit?: string; changed?: boolean; missingCheck?: boolean; reviewDown?: boolean; hangReview?: boolean;
   holdBoard?: boolean; retargeted?: boolean; rulesDown?: boolean; reviewBusy?: boolean; linkCount?: number; lateTicket?: boolean; hangRules?: boolean; holdVerification?: boolean; holdAccess?: boolean; mergeable?: readonly string[];
   omitLinear?: boolean; nothingRequired?: boolean; inQueue?: boolean; headCommit?: string; targetBranch?: string; pullNumber?: number;
+  baseTips?: readonly [string, string, string?];
+  conflictAfterVerification?: boolean;
+  closedOnFinalRead?: boolean;
   lifts?: LiftedStopStore; onReading?: (repository: string, number: number, reading: FreshPullReading) => void } = {}) {
   const { store, put, issues } = trackedStore(context, options.linkCount ?? 1);
   const deadlines = new Map<() => void, number>();
@@ -78,15 +81,20 @@ function fixture(context: TestContext, options: { reviewCommit?: string; changed
   const currentHead = options.headCommit ?? HEAD;
   const currentBranch = options.targetBranch ?? "main";
   const pullNumber = options.pullNumber ?? 1;
+  const baseTips = options.baseTips ?? (options.hangRules ? [] : ["c".repeat(40), "c".repeat(40)]);
   const address = { repository: REPO, number: pullNumber, head: currentHead, targetBranch: currentBranch };
+  const reviewedBaseTips: string[] = [];
   const review: HostReviewRead = async (operation) => {
-    assert.deepEqual(operation, { name: "host_merge_reviews", arguments: { pullRequests: [address] } });
+    const baseTip = baseTips[heads > 1 ? 1 : 0];
+    if (baseTip !== undefined) reviewedBaseTips.push(baseTip);
+    const scoped = baseTip === undefined ? address : { ...address, baseTip, mergeBase: "c".repeat(40), headFiles: ["src/a.ts"] };
+    assert.deepEqual(operation, { name: "host_merge_reviews", arguments: { pullRequests: [scoped] } });
     if (options.hangReview) return new Promise(() => undefined);
     if (options.reviewBusy) return { outcome: "busy" };
     if (options.reviewDown) return { outcome: "unavailable", reason: "data-host-unavailable" };
     const round = { number: 1, result: "SHIP", commit: options.reviewCommit ?? currentHead, at: STORED_AT, worst: "none", touches: [] };
-    return { outcome: "tool-result", result: { content: [{ type: "text", text: JSON.stringify([{ ...address, round,
-      headCount: { result: "passed", missing: [], openHolds: [], unrecordedRuns: [], reviewers: [] }, repair: { result: "not-needed" },
+    return { outcome: "tool-result", result: { content: [{ type: "text", text: JSON.stringify([{ ...scoped, round,
+      headCount: { result: "passed", size: "full", missing: [], openHolds: [], unrecordedRuns: [], reviewers: [] }, repair: { result: "not-needed" },
       basis: { reviewed: currentHead }, findings: [], declinedHolds: [], newerRuns: [] }]) }] } };
   };
   const answerHead = async () => {
@@ -96,8 +104,8 @@ function fixture(context: TestContext, options: { reviewCommit?: string; changed
       verified.resolve();
       if (options.holdVerification) await releaseVerification.promise;
     }
-    return { nameWithOwner: REPO, pullRequest: { headRefOid: options.changed && final ? OTHER : currentHead,
-      baseRefName: options.retargeted && final ? "next" : currentBranch } };
+    return { nameWithOwner: REPO, pullRequest: { state: options.closedOnFinalRead && heads > 2 ? "CLOSED" : "OPEN", headRefOid: options.changed && final ? OTHER : currentHead,
+      baseRefName: options.retargeted && final ? "next" : currentBranch, baseRefOid: heads > 2 ? baseTips[2] ?? baseTips[1] : baseTips[final ? 1 : 0] } };
   };
   const answerRules = async (signal: AbortSignal | null | undefined) => {
     rulesEntered.resolve();
@@ -125,6 +133,8 @@ function fixture(context: TestContext, options: { reviewCommit?: string; changed
       const address = typeof url === "string" ? url : url instanceof URL ? url.href : url.url;
       if (address.includes("/branches/")) return Response.json({ protection: { enabled: false } });
       if (address.includes("/actions/runs")) return Response.json({ total_count: 0, workflow_runs: [] });
+      if (address.includes("/compare/")) return Response.json({ base_commit: { sha: address.split("/compare/")[1]?.split("...")[0] },
+        merge_base_commit: { sha: "c".repeat(40) }, files: [{ filename: "src/a.ts", status: "modified" }] });
       const { query, variables } = JSON.parse(typeof init?.body === "string" ? init.body : "{}") as { query: string; variables: Record<string, unknown> };
       if (query === "board" && options.holdBoard) {
         enteredBoard.resolve();
@@ -137,13 +147,13 @@ function fixture(context: TestContext, options: { reviewCommit?: string; changed
         return answerRules(init?.signal);
       } else if (query.includes("ReadinessMergeable")) {
         const list = options.mergeable ?? ["MERGEABLE"];
-        const state = list[Math.min(mergeableReads++, list.length - 1)]!;
+        const state = options.conflictAfterVerification && heads > 1 ? "CONFLICTING" : list[Math.min(mergeableReads++, list.length - 1)]!;
         repository = { pullRequest: { headRefOid: currentHead, baseRefName: currentBranch, mergeable: state } };
       } else {
         assert.match(query, /object\(expression: \$head\)/u);
         assert.equal(variables.head, currentHead);
         const list = options.mergeable ?? ["MERGEABLE"];
-        const state = list[Math.min(mergeableReads++, list.length - 1)]!;
+        const state = options.conflictAfterVerification && heads > 1 ? "CONFLICTING" : list[Math.min(mergeableReads++, list.length - 1)]!;
         const contexts = { totalCount: 1, pageInfo: { hasNextPage: false },
           nodes: [{ __typename: "StatusContext", context: REQUIRED.name, state: "SUCCESS" }] };
         repository = { pullRequest: { headRefOid: currentHead, baseRefName: currentBranch, mergeable: state, isMergeQueueEnabled: options.inQueue ?? false, isInMergeQueue: options.inQueue ?? false,
@@ -187,7 +197,7 @@ function fixture(context: TestContext, options: { reviewCommit?: string; changed
       } } }),
     shutdown: new AbortController().signal, diagnostics: assert.ifError,
   });
-  return { read: (requestedRepository = REPO) => reader(requestedRepository, pullNumber), reader, deadlines, github, enteredBoard, releaseBoard, store, verified,
+  return { read: (requestedRepository = REPO) => reader(requestedRepository, pullNumber), reader, deadlines, github, enteredBoard, releaseBoard, store, verified, reviewedBaseTips,
     advance, rulesEntered, ticketEntered, releaseTicket, releaseVerification, put, issues, accessEntered, releaseAccess, mergeableWaitEntered, secondMergeableWaitEntered };
 }
 
@@ -207,6 +217,27 @@ void test("two asked reads displace the background read without an interactive b
   assert.deepEqual(await background, { kind: "not-read", reason: "Displaced by an interactive read" });
   world.releaseAccess.resolve();
   assert.deepEqual((await Promise.all([first, second])).map(({ kind }) => kind), ["reading", "reading"]);
+});
+
+void test("a target advance rereads conflict checks and rejects a second move", async (context) => {
+  const baseTips = ["d".repeat(40), "e".repeat(40), "f".repeat(40)] as const;
+  const conflict = await fixture(context, { baseTips: [baseTips[0], baseTips[1]], conflictAfterVerification: true, closedOnFinalRead: true, omitLinear: true }).read();
+  assert.equal(conflict.kind, "reading");
+  assert.equal(conflict.state, "CLOSED");
+  assert.deepEqual(conflict.mayMerge.reasons.map(({ kind }) => kind), ["conflict"]);
+  const movedAgain = await fixture(context, { baseTips, omitLinear: true }).read();
+  assert.deepEqual(movedAgain, { kind: "not-read", reason: "The target moved while rereading the checks" });
+});
+
+void test("advancing the target tip keeps a fresh pull read when the merge base stays the same", async (context) => {
+  const baseTips = ["d".repeat(40), "e".repeat(40)] as const;
+  const world = fixture(context, { baseTips, omitLinear: true });
+  const answer = await world.read();
+  assert.equal(answer.kind, "reading");
+  assert.equal(answer.baseTip, baseTips[1]);
+  assert.deepEqual(world.reviewedBaseTips, [...baseTips]);
+  assert.equal(answer.review.kind, "read");
+  assert.equal(answer.mayMerge.answer, "may-merge");
 });
 
 void test("an interactive read finishes while the background branch lookup is held", async (context) => {

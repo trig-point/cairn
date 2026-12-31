@@ -146,7 +146,8 @@ export interface ReviewToolReads {
   queryReport(date: string, now: string): ReturnType<typeof queryReviewReport>;
   queryPanelRuns(asked: PanelRunRead): ReturnType<typeof queryPanelRuns> & { repair?: RepairAnswer };
   startRepair(asked: RepairStart): RepairAnswer | RepairReady;
-  queryMergeReviews(asked: MergeReviewsInput): MergeReview[];
+  queryMergeReviews(asked: MergeReviewsInput, attach?: (review: MergeReview,
+    readRisk: (key: RiskAnswerKey) => StoredRiskAnswer | undefined) => MergeReview): MergeReview[];
   reviewedRepositories(): string[];
   queryLastReviews(input: ReviewsInput): SourceSnapshot<"reviews"> & { tokens?: SourceSnapshot<"review-tokens"> };
 }
@@ -286,7 +287,9 @@ export function openReviewHistory(options: JudgeHistoryOptions = {}): ReviewHist
       queryPanelRuns: (asked) => readWithin(opened, () => ({ ...queryPanelRuns(opened, asked, options.requiredCompanies),
         ...("commit" in asked && { repair: readRepair(opened, asked, options.requiredCompanies) }) })),
       startRepair: (asked) => readWithin(opened, () => startRepair(opened, asked, options.requiredCompanies)),
-      queryMergeReviews: (asked) => readWithin(opened, () => readMergeReviews(opened, asked, options.requiredCompanies)),
+      queryMergeReviews: (asked, attach) => readWithin(opened, () =>
+        readMergeReviews(opened, asked, options.requiredCompanies).map((review) =>
+          attach === undefined ? review : attach(review, (key) => readRiskAnswerWithin(opened, key)))),
       reviewedRepositories: () => readWithin(opened, () => reviewedRepositories(opened)),
       queryLastReviews: ({ pullRequests, tickets, tokens }) => readWithin(opened, () => {
         const readNoPanel = noPanelReader(opened, pullRequests);
