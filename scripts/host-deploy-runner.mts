@@ -2157,7 +2157,7 @@ function rehearsalHttp(port: number, path: string, signal: AbortSignal): Promise
   });
 }
 
-/** A separate process owns all target migrations and serves only the rehearsed page and stamp. */
+/** The child runs the target's sidecar migrations and serves the candidate page and stamp. */
 export async function probeRehearsal(release: string, scratch: string, sha: string, milliseconds: number,
   timeout = AbortSignal.timeout(milliseconds)): Promise<void> {
   timeout.throwIfAborted();
