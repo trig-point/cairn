@@ -8,6 +8,11 @@ describe("scanForSecrets", () => {
 		);
 	});
 
+	it("flags a short Harborwall app API key", () => {
+		expect(scanForSecrets(["hwapp", "v1", "abc"].join("_")).map((hit) => hit.kind)).toEqual(["Harborwall app API key"]);
+		expect(scanForSecrets(["hwapp", "v1", ""].join("_"))).toEqual([]);
+	});
+
 	it("flags a GitHub PAT", () => {
 		const hits = scanForSecrets("token = gh" + "p_" + "a".repeat(36));
 		expect(hits.some((h) => h.kind.includes("GitHub"))).toBe(true);
