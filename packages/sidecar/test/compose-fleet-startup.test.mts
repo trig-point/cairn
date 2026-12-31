@@ -326,16 +326,12 @@ void test("host startup verifies the inbox before any message arrives", async ()
       daemonSocketUrl: world.daemonSocketUrl, withConnector: false, withFleetUplink: true });
     const path = world.statePath + DIRECTOR_INBOX_SUFFIX;
     const composed = await composeSidecar(world, config);
-    try {
-      assert.equal((await readFile(path)).subarray(0, 15).toString(), "SQLite format 3");
-    } finally { await composed.close(); }
-
-    const corrupt = "not a database";
-    await writeFile(path, corrupt);
+    try { assert.equal((await readFile(path)).subarray(0, 15).toString(), "SQLite format 3"); } finally { await composed.close(); }
+    await writeFile(path, "not a database");
     const restarted = await composeSidecar(world, config, { onDiagnostic: error => world.diagnostics.push(error) });
     try {
       assert.ok(world.diagnostics.some(error => /not a database/u.test(String(error))));
-      assert.equal(await readFile(path, "utf8"), corrupt);
+      assert.equal(await readFile(path, "utf8"), "not a database");
     } finally { await restarted.close(); }
   });
 });

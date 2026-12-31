@@ -2,8 +2,8 @@ import { AGENT_MESSAGE_ID_CONFLICT, checkAgentMessageText, fleetParentRefFromWir
   stableAgentRef, type AgentMessageRequestMessage, type AgentMessageResultMessage, type AgentRole, type PromptSender } from "@cairn/contract";
 
 import { listedAgents, mayBeAgent, messageRole, parentChain, parentWalk, roleOf, sameAgent, type ListedAgent } from "./agent-chain.ts";
-import { agentMessageTargetKey, type AgentMessageDelivery, type MayWrite, type MessageAgent } from "./agent-message-delivery.ts";
-import type { AgentMessageInbox, AgentMessageRequest, AgentMessageStore, NewAgentMessage, SavedAgentMessage } from "./agent-message-store.ts";
+import { agentMessageTargetKey, type AgentMessageDelivery, type HeldRoute, type MayWrite, type MessageAgent } from "./agent-message-delivery.ts";
+import type { AgentMessageRequest, AgentMessageStore, NewAgentMessage, SavedAgentMessage } from "./agent-message-store.ts";
 import { announceStored, DIRECTOR_MESSAGE_QUESTION_PREFIX, type directorInboxDisposition, type HostInboxSend } from "./director-inbox.ts";
 import type { FeedConsumer } from "./feed/index.ts";
 import { isCurrentLane, type DirectorDesignation } from "./operator-asks.ts";
@@ -21,7 +21,7 @@ type Fleet = Readonly<{
   director: () => DirectorDesignation | null;
   /** A role somebody saved. The role on a listed row may be only what the agent's name says. */
   savedRole: (ref: AgentRoleRef) => AgentRole | undefined;
-  savedOrchestrators?: () => readonly AgentRoleRef[];
+  savedCairnRefs?: () => readonly AgentRoleRef[];
   /** A plain terminal and what runs in it are the operator's: an agent never reaches one. Undefined while the host can't tell. */
   hidden: (nodeId: string, paneId: string, agentId: string) => boolean | undefined;
   machines: () => readonly string[];
@@ -41,6 +41,7 @@ type AgentMessageOptions = Fleet & Readonly<{
 
 const refused = (reason: string): Answer => ({ outcome: "refused", reason });
 const CONFLICTING_ID: Answer = { outcome: "not-confirmed", reason: AGENT_MESSAGE_ID_CONFLICT };
+const INBOX_UNAVAILABLE = "Host inbox unavailable";
 const NOT_KEPT = "the host can't keep messages";
 const UNREADABLE = "the host can't tell now who is under whom; try again";
 const YOURSELF = "you can't send to yourself";
@@ -128,13 +129,13 @@ function mayWriteTo(fleet: Fleet, agents: readonly Row[], from: number, to: numb
   const up = parentWalk(agents, from);
   const down = parentWalk(agents, to);
   if (up.end === "circle" || down.end === "circle") return { refused: CIRCLE };
-  const senderRoleUnread = agents[from]!.roleUnread === true;
-  if (senderRoleUnread) return up.chain.includes(to) && agents[to]!.roleUnread !== true && isOrchestrator(agents, to) ? "yes" : "wait";
+  const targetRole = liveRole(fleet, agents, to);
+  if (agents[from]!.roleUnread) return up.chain.includes(to) && (targetRole === "orchestrator" || targetRole === "director") ? "yes" : "wait";
   if (!orchestrator && up.chain.includes(to)) return "yes";
   if (orchestrator) {
     if (down.chain.includes(from)) return "yes";
-    if (agents[to]!.roleUnread === true) return "wait";
-    if (liveRole(fleet, agents, to) !== "lane") return "yes";
+    if (targetRole === "unknown") return "wait";
+    if (targetRole !== "lane") return "yes";
   }
   const why = uncertainPermission(agents, from, to, orchestrator, up, down);
   if (why !== undefined) return why;
@@ -214,20 +215,19 @@ function directorRelation(fleet: Fleet, agents: readonly ListedAgent[], from: nu
 function senderOf({ options, agents, from }: Send, to: number | undefined, byParent = false): MessageAgent {
   const agent = agents[from]!;
   const related = byParent || (to !== undefined && (parentChain(agents, from).includes(to) || parentChain(agents, to).includes(from)));
-  const proven = liveRole(options, agents, from);
-  const role = proven === "unknown" ? "lane" : proven;
-  return { node: agent.nodeId, agentKind: agent.agentKind!, sessionId: agent.sessionId!, name: nameOf(agent), role,
+  const role = liveRole(options, agents, from);
+  return { node: agent.nodeId, agentKind: agent.agentKind!, sessionId: agent.sessionId!, name: nameOf(agent), role: role === "unknown" ? "lane" : role,
     relation: role === "director" && !byParent ? directorRelation(options, agents, from, to) : related ? "your" : "other",
     ...(agent.cairnAgentIdStatus === "bound" && agent.cairnAgentId ? { cairnAgentId: agent.cairnAgentId } : {}),
     ...(agent.parentRef === undefined ? {} : { parentRef: fleetParentRefToWire(agent.parentRef) }) };
 }
 
 async function deliver(send: Send, target: MessageAgent, to: number | undefined): Promise<Answer> {
-  const { options, request, unsearched } = send;
-  const sender = senderOf(send, to, target.byParent);
-  const message: NewAgentMessage = { ...request, targetKey: agentMessageTargetKey(target), target, sender };
-  const posted = routeInbox(send, message, to);
-  if (posted !== undefined) return posted;
+  const { options, request, unsearched, agents } = send;
+  const message: NewAgentMessage = { ...request, targetKey: agentMessageTargetKey(target), target, sender: senderOf(send, to, target.byParent) };
+  const destination = to === undefined ? offlineDestination(options, target) : liveDestination(options, agents, to);
+  if (destination && destination !== "direct") return destination.kind === "director"
+    ? postToDirector(send, options.director()!, to ?? -1) : recordInbox(send, message, destination, to);
   let outcome: Awaited<ReturnType<AgentMessageDelivery["submit"]>>;
   try {
     outcome = await options.messages!.delivery.submit(message);
@@ -265,64 +265,50 @@ function inboxAnswer(options: InboxRouting, request: AgentMessageRequest, sender
     if (sender !== undefined) {
       const result = options.inbox.hostInbox.receipt(inboxRequest(request, sender));
       if (result.kind === "committed") return { outcome: "delivered" };
-      if (result.kind === "error" && result.code === "conflict") return CONFLICTING_ID;
+      if (result.kind === "error") return result.code === "conflict" ? CONFLICTING_ID : refused(INBOX_UNAVAILABLE);
     }
     const saved = options.inbox.findMessage(request.id, sender, inboxText(request), request.question, messageIdentity(request));
     if (saved !== undefined) return saved === "same" ? { outcome: "delivered" } : CONFLICTING_ID;
   } catch (error: unknown) {
     options.diagnostics(error);
+    return refused(INBOX_UNAVAILABLE);
   }
   return undefined;
 }
 
-function routeInbox(send: Send, message: NewAgentMessage, to: number | undefined): Answer | undefined {
-  const { options, request, unsearched, agents } = send;
-  const director = options.director();
-  const role = to === undefined ? "unknown" : liveRole(options, agents, to);
-  if (director !== null && role === "director") return postToDirector(send, director, to!);
+function recordInbox(send: Send, message: NewAgentMessage, destination: AgentMessageInbox,
+  to: number | undefined): Answer {
+  const { options, unsearched, request } = send;
   const target = message.target as MessageAgent;
-  const recipient = to === undefined ? offlineRecipient(options, target)
-    : role === "orchestrator" ? stableAgentRef(agents[to]!) : undefined;
-  if (recipient === undefined) return undefined;
-  const answer = postToOrchestrator(options, request, message.sender as MessageAgent, recipient);
+  const report = reportOf(send, to, target);
+  const answer = postInbox(options, request, message.sender as MessageAgent, destination, report);
   if (answer.outcome !== "delivered") return answer;
   try { options.messages!.store.posted(message); } catch (error) { options.diagnostics(error); }
-  const report = reportOf(send, to);
-  if (options.inboxAttempts !== undefined && report !== undefined) {
+  if (destination.kind === "orchestrator" && options.inboxAttempts !== undefined) {
     announceStored(options.inboxAttempts, { id: request.id, text: request.text, report });
   }
   return { ...answer, target: { name: target.name!, machine: target.node }, unsearched };
 }
 
-type InboxRouting = Omit<AgentMessageOptions, "messages" | "inboxAttempts">;
+type AgentMessageInbox = Readonly<{ kind: "director" | "orchestrator"; ref: AgentRoleRef }>;
+type InboxRouting = Omit<AgentMessageOptions, "messages">;
 
 const refOf = (agent: MessageAgent): AgentRoleRef | undefined =>
   stableAgentRef({ ...agent, nodeId: agent.node, cairnAgentIdStatus: "bound" });
 
-function offlineRecipient(options: InboxRouting, target: MessageAgent): AgentRoleRef | undefined {
+function offlineDestination(options: InboxRouting, target: MessageAgent): AgentMessageInbox | undefined {
   const ref = refOf(target);
   if (ref === undefined || target.byParent !== true) return undefined;
+  const director = options.director()?.ref;
+  if (director !== undefined && sameRef(director, ref)) return { kind: "director", ref: director };
   try {
-    const role = options.savedRole(ref);
-    if (ref.kind === "cairn") return role === "orchestrator" ? ref : undefined;
-    const found = options.inbox.hostInbox.boundRecipient(ref, options.savedOrchestrators?.() ?? [], role === "orchestrator");
-    return found.kind === "recipient" ? found.ref : undefined;
-  } catch (error) {
-    options.diagnostics(error);
-    return undefined;
-  }
-}
-
-function postToOrchestrator(options: InboxRouting, request: AgentMessageRequest, sender: MessageAgent, recipient: AgentRoleRef): Answer {
-  const ref = refOf(sender);
-  if (ref === undefined) return refused("the host can't identify the sender");
-  const result = options.inbox.hostInbox.send({ ref: recipient }, inboxRequest(request, ref), {
-    box: sender.role === "lane" ? "lanes" : "orchestrators", priority: "normal",
-    senderName: sender.name!, senderMachine: sender.node,
-  });
-  if (result.kind === "committed") return { outcome: "delivered" };
-  return result.code === "conflict" ? CONFLICTING_ID
-    : refused(result.code === "unavailable" ? "Host inbox unavailable" : result.detail);
+    const alias = director && options.inbox.hostInbox.holds(director, ref);
+    if (director && alias?.kind === "ownership" && alias.same) return { kind: "director", ref: director };
+    const bound = ref.kind === "session" ? options.inbox.hostInbox.boundRecipient(ref, options.savedCairnRefs?.() ?? []) : undefined;
+    const owner = bound === undefined ? ref : bound.kind === "recipient" ? bound.ref : undefined;
+    if (owner !== undefined && (options.savedRole(owner) ?? options.savedRole(ref)) === "orchestrator") return { kind: "orchestrator", ref: owner };
+  } catch (error) { options.diagnostics(error); }
+  return undefined;
 }
 
 function heldDestination(options: InboxRouting, target: MessageAgent): AgentMessageInbox | "direct" | undefined {
@@ -330,71 +316,67 @@ function heldDestination(options: InboxRouting, target: MessageAgent): AgentMess
   const agents = readRows(options, roster, options.diagnostics);
   const [to, another] = agents.flatMap((row, index) => sameAgent(target, row) ? [index] : []);
   if (another !== undefined) return undefined;
-  if (to === undefined) {
-    if (agents.some(agent => mayBeAgent(target, agent))) return undefined;
-    const ref = offlineRecipient(options, target);
-    return ref === undefined ? undefined : { kind: "orchestrator", ref };
-  }
-  const row = agents[to]!;
-  if (row.hidden !== false || mayBeDirector(options, agents, to)) return undefined;
-  const role = liveRole(options, agents, to);
-  if (role === "lane") return "direct";
-  if (role === "director") return { kind: "director", ref: options.director()!.ref };
-  const ref = role === "orchestrator" ? stableAgentRef(row) : undefined;
-  return ref === undefined ? undefined : { kind: "orchestrator", ref };
+  if (to === undefined) return agents.some(agent => mayBeAgent(target, agent)) ? undefined : offlineDestination(options, target);
+  if (agents[to]!.hidden !== false || mayBeDirector(options, agents, to)) return undefined;
+  return liveDestination(options, agents, to);
 }
 
-/** A waiting row only reaches the pane after the current roster proves an ordinary lane. */
-export function routeHeldMessage(options: InboxRouting, message: SavedAgentMessage,
-  pin: (destination: AgentMessageInbox) => boolean): "direct" | "wait" | "posted" {
+function liveDestination(options: InboxRouting, agents: Row[], to: number): AgentMessageInbox | "direct" | undefined {
+  const kind = liveRole(options, agents, to);
+  if (kind === "lane") return "direct";
+  if (kind === "unknown") return undefined;
+  const ref = kind === "director" ? options.director()?.ref : stableAgentRef(agents[to]!);
+  return ref && { kind, ref };
+}
+
+export function routeHeldMessage(options: InboxRouting, message: SavedAgentMessage): HeldRoute {
   if (message.notice) return "direct";
   if (message.text === undefined) return "wait";
   const target = message.target as MessageAgent;
-  const destination = target.inbox ?? heldDestination(options, target);
-  if (destination === undefined || destination === "direct") return destination ?? "wait";
-  if (target.inbox === undefined && !pin(destination)) return "wait";
   const request = { ...message, text: message.text };
-  const sender = message.sender as MessageAgent;
-  const posted = destination.kind === "orchestrator" ? postToOrchestrator(options, request, sender, destination.ref)
-    : inboxAnswer(options, request, refOf(sender)) ?? postDirectorMessage(options, request, sender, destination.ref);
-  if (posted.outcome === "delivered") return "posted";
-  options.diagnostics(new Error(posted.reason));
-  return "wait";
-}
-
-function reportOf({ options, roster, agents, from }: Send, to: number | undefined) {
-  const listed = to === undefined ? undefined : roster[to];
-  if (liveRole(options, agents, from) !== "lane" || listed === undefined || listed.message.sessionId === null) return undefined;
-  return {
-    sender: { nodeId: roster[from]!.nodeId, sessionId: agents[from]!.sessionId!, occurrenceId: roster[from]!.message.occurrenceId },
-    target: { nodeId: listed.nodeId, sessionId: listed.message.sessionId, occurrenceId: listed.message.occurrenceId },
+  if (target.inbox !== undefined) {
+    const known = inboxAnswer(options, request, refOf(message.sender as MessageAgent));
+    if (known?.outcome === "delivered") return "posted";
+    if (known?.reason === INBOX_UNAVAILABLE) return "wait";
+    if (known !== undefined) return { refused: AGENT_MESSAGE_ID_CONFLICT };
+  }
+  const destination = heldDestination(options, target);
+  if (destination === undefined || destination === "direct") return destination ?? "wait";
+  return () => {
+    const answer = postInbox(options, request, message.sender as MessageAgent, destination);
+    if (answer.outcome === "delivered") return "posted";
+    return answer.reason === INBOX_UNAVAILABLE ? "wait" : { refused: answer.reason ?? AGENT_MESSAGE_ID_CONFLICT };
   };
 }
 
-function postDirectorMessage(options: InboxRouting, request: AgentMessageRequest, sender: MessageAgent, director: AgentRoleRef,
+function reportOf({ options, roster, agents, from }: Send, to: number | undefined, fallback: Pick<MessageAgent, "node" | "sessionId">) {
+  if (liveRole(options, agents, from) !== "lane") return undefined;
+  const row = to === undefined ? undefined : roster[to];
+  return {
+    sender: { nodeId: roster[from]!.nodeId, sessionId: agents[from]!.sessionId!, occurrenceId: roster[from]!.message.occurrenceId },
+    target: { nodeId: row?.nodeId ?? fallback.node, sessionId: row?.message.sessionId ?? fallback.sessionId, occurrenceId: row?.message.occurrenceId },
+  };
+}
+
+function postInbox(options: InboxRouting, request: AgentMessageRequest, sender: MessageAgent, destination: AgentMessageInbox,
   report?: ReturnType<typeof reportOf>): Answer {
   const ref = refOf(sender);
   if (ref === undefined) return refused("the host can't identify the sender");
-  const result = options.inbox.postMessage({ id: request.id, sender: ref, name: sender.name!, machine: sender.node, director,
-    text: inboxText(request), question: request.question, identity: messageIdentity(request), report });
-  return result.kind === "error" ? result.code === "conflict" ? CONFLICTING_ID : refused(result.detail ?? "Director inbox unavailable")
-    : { outcome: "delivered" };
+  const result = destination.kind === "orchestrator"
+    ? options.inbox.hostInbox.send({ ref: destination.ref }, inboxRequest(request, ref), {
+      box: sender.role === "lane" ? "lanes" : "orchestrators", priority: "normal", senderName: sender.name!, senderMachine: sender.node,
+    })
+    : options.inbox.postMessage({ id: request.id, sender: ref, name: sender.name!, machine: sender.node,
+      text: inboxText(request), question: request.question, identity: messageIdentity(request), report });
+  if (result.kind !== "error") return { outcome: "delivered" };
+  if (result.code === "conflict") return CONFLICTING_ID;
+  return refused(result.code === "unavailable" ? INBOX_UNAVAILABLE : result.detail ?? "Inbox refused the message");
 }
 
 function postToDirector(send: Send, director: DirectorDesignation, to: number): Answer {
-  const { options, request, agents, unsearched } = send;
-  const name = to < 0 ? director.label ?? "the director" : nameOf(agents[to]!);
-  const answer = postDirectorMessage(options, request, senderOf(send, to < 0 ? undefined : to), director.ref, reportOf(send, to));
-  if (answer.outcome !== "delivered") return answer;
-  const target = { name, machine: director.ref.node };
-  try {
-    options.messages!.store.posted({ ...request, targetKey: `director:${director.ref.node}`, sender: senderOf(send, undefined),
-      target: { node: target.machine, name } });
-  } catch (error: unknown) {
-    // It is in the inbox, which takes the same ID only once.
-    options.diagnostics(error);
-  }
-  return { outcome: "delivered", target, unsearched };
+  const target = { node: director.ref.node, name: send.agents[to] ? nameOf(send.agents[to]) : director.label ?? "the director", sessionId: "" };
+  return recordInbox(send, { ...send.request, target, targetKey: `director:${target.node}`, sender: senderOf(send, undefined) },
+    { kind: "director", ref: director.ref }, to);
 }
 
 async function toParent(send: Send): Promise<Answer> {
@@ -410,7 +392,7 @@ async function toParent(send: Send): Promise<Answer> {
   const director = options.director();
   // The link names the director's own ID, and a listed row that may be it hasn't settled.
   if (to < 0 && director !== null && sameRef(wire, director.ref) && agents.some((agent, at) => agent.hidden !== true && mayBeDirector(options, agents, at))) return refused(UNREADABLE);
-  if (director !== null && (to < 0 ? sameRef(wire, director.ref) : liveRole(options, agents, to) === "director")) return postToDirector(send, director, to);
+  if (director !== null && (to < 0 ? sameRef(wire, director.ref) : to === directorAt(options, agents))) return postToDirector(send, director, to);
   if (to < 0) {
     const parent = unlistedParent(wire);
     return parent === undefined ? refused(withUnread("your parent isn't listed", send.unsearched)) : await deliver(send, parent, undefined);
@@ -484,7 +466,7 @@ async function run(options: AgentMessageOptions, message: AgentMessageRequestMes
   // The inbox can hold a post even when the message store missed its record.
   const sender = from === undefined || another !== undefined ? undefined : stableAgentRef(toGroupable(roster[from]!));
   const posted = inboxAnswer(options, request, sender);
-  if (posted !== undefined) return posted;
+  if (posted !== undefined && posted.reason !== INBOX_UNAVAILABLE) return posted;
   if (from === undefined || another !== undefined) return refused("your pane does not hold exactly one agent");
   const agents = readRows(options, roster, options.diagnostics);
   if (!agents[from]!.sessionId || !agents[from]!.agentKind) return refused("you are still starting");

@@ -15,7 +15,7 @@ import { DIRECTOR_INBOX_STAGING_PREFIX } from "@cairn/contract/host-state-list";
 import type { FeedConsumer } from "./feed/index.ts";
 import { checkNamedDirector, type DirectorRefusal } from "./named-director.ts";
 import { isCurrentLane, UNNAMED_CREW, type operatorAskDisposition } from "./operator-asks.ts";
-import { completionHeadline, type NoticeTarget, type ReportAttemptSource, type ReportSender } from "./router/report-prompts.ts";
+import { completionHeadline, type QueuedReport, type ReportAttemptSource, type ReportSender } from "./router/report-prompts.ts";
 import type { RouterDispositionTable, RouterHandlerContext } from "./router/router.ts";
 import type { AgentRoleRef, SenderIdentityStore } from "./sender-identity.ts";
 import { existingDatabaseUri } from "./sqlite-uri.ts";
@@ -48,14 +48,13 @@ type MessageIdentity = Readonly<{ senderKey: string; written: string }>;
 export type DirectorInboxMessage = Readonly<{
   id: string;
   sender: AgentRoleRef;
-  director?: AgentRoleRef;
   name: string;
   machine: string;
   text: string;
   question?: boolean | undefined;
   identity?: MessageIdentity | undefined;
   /** The proven sending lane and the parent it has now, when the sender is a lane. */
-  report?: Readonly<{ sender: ReportSender; target: NoticeTarget }> | undefined;
+  report?: Readonly<{ sender: ReportSender; target: QueuedReport["target"] }> | undefined;
 }>;
 
 /** What the wake reads and writes of the inbox. A closed inbox has nothing waiting. */
@@ -413,7 +412,7 @@ function acknowledgeInbox(db: DatabaseSync, keys: string, target: HostInboxAddre
 
 function agentInboxEntry(row: SqlRow, at: string): HostInboxEntry {
   if (row.origin !== "director") return hostEntryFrom({ ...row, read_at: at, wake_problem: null });
-  const saved = JSON.parse(String(row.record)) as { messageQuestion?: unknown; messageIdentity?: unknown };
+  const saved = JSON.parse(String(row.record)) as { messageQuestion?: unknown };
   const { id, director, sender, body, postedAt, askId } = entrySchema.parse(saved);
   const text = body.kind === "message" ? body.text : [
     `${body.ticket} ${body.kind}`, askBody(body),
@@ -794,10 +793,10 @@ export function hostInboxStorage(store: () => DatabaseSync, onError: (error: unk
       }
       return { kind: "bound" } as const;
     }),
-    boundRecipient: (ref: AgentRoleRef, saved: readonly AgentRoleRef[], roleSaved: boolean) => run(db => {
+    boundRecipient: (ref: AgentRoleRef, saved: readonly AgentRoleRef[]) => run(db => {
       const keys = inboxKeys(db, refKey(ref), onError);
       const owner = saved.find(candidate => candidate.kind === "cairn" && keys.includes(refKey(candidate)));
-      return { kind: "recipient" as const, ref: owner ?? (roleSaved && keys.some(cairnKey) ? ref : undefined) };
+      return { kind: "recipient" as const, ref: owner ?? (keys.some(cairnKey) ? ref : undefined) };
     }),
     holds: (recipient: AgentRoleRef, candidate: AgentRoleRef) => run(db => ({
       kind: "ownership" as const, same: inboxKeys(db, refKey(recipient), onError).includes(refKey(candidate)),
@@ -895,9 +894,9 @@ function storeEntry(db: DatabaseSync, id: string, body: Entry["body"], sender: A
   const existing = db.prepare("SELECT record FROM entries WHERE id = ?").get(id);
   if (existing !== undefined) {
     const saved = JSON.parse(String(existing.record)) as { messageIdentity?: unknown; messageQuestion?: unknown };
+    if (identity !== undefined && (saved.messageQuestion !== question || !isDeepStrictEqual(saved.messageIdentity, identity))) return refuse("conflict", "Entry ID already used");
     const entry = entrySchema.parse(saved);
-    return (identity === undefined || (directorKeys.includes(refKey(entry.director))
-      && saved.messageQuestion === question && isDeepStrictEqual(saved.messageIdentity, identity))) && refKey(entry.sender) === refKey(sender) && isDeepStrictEqual(entry.body, body)
+    return refKey(entry.sender) === refKey(sender) && isDeepStrictEqual(entry.body, body)
       ? entryResult(entry) : refuse("conflict", "Entry ID already used");
   }
   const checked = check();
@@ -929,7 +928,7 @@ function updateEntry(db: DatabaseSync, operation: Extract<Operation, { action: "
   const row = db.prepare(`SELECT record, ask_key, crew FROM entries WHERE id = ? AND ${inKeys}`)
     .get(operation.id, JSON.stringify(directorKeys));
   if (row === undefined) return refuse("not-found", "Entry not found");
-  const saved = JSON.parse(String(row.record)) as { messageQuestion?: unknown; messageIdentity?: unknown };
+  const saved = JSON.parse(String(row.record)) as { messageQuestion?: unknown };
   const entry = entrySchema.parse(saved);
   if (operation.action === "escalate" && entry.body.kind === "message") return refuse("invalid", "A message cannot become a question");
   if (operation.action === "ack") {
@@ -947,7 +946,7 @@ function updateEntry(db: DatabaseSync, operation: Extract<Operation, { action: "
     if (entry.askId === askId) return entryResult(entry);
     entry.askId = askId;
   }
-  db.prepare("UPDATE entries SET record = ? WHERE id = ?").run(JSON.stringify({ ...entry, messageQuestion: saved.messageQuestion }), entry.id);
+  db.prepare("UPDATE entries SET record = ? WHERE id = ?").run(JSON.stringify({ ...saved, ...entry }), entry.id);
   return entryResult(entry);
 }
 
@@ -958,7 +957,7 @@ export function announceStored(attempts: ReportAttemptSource, { id, text, report
   attempts.announce(listener => listener.queued({ attemptId, sendId: id.slice(0, 8), senderNodeId: report.sender.nodeId,
     sender: report.sender, target: report.target, completionHeadline: headline }));
   const { occurrenceId } = report.target;
-  attempts.announce(listener => listener.written?.(attemptId, occurrenceId));
+  if (occurrenceId !== undefined) attempts.announce(listener => listener.written?.(attemptId, occurrenceId));
   attempts.announce(listener => listener.settled(attemptId, "written", false));
 }
 
@@ -998,7 +997,7 @@ export function directorInboxDisposition(options: Options): Handler & DirectorIn
   const announced = new Set<string>();
 
   /** Whether the target is the director whose inbox holds the entry. */
-  const holds = ({ director }: Entry, { nodeId, sessionId, occurrenceId }: NoticeTarget) => {
+  const holds = ({ director }: Entry, { nodeId, sessionId, occurrenceId }: QueuedReport["target"]) => {
     const rows = options.feed.getRoster({ completedOnly: true })
       .filter(row => row.nodeId === nodeId && row.message.occurrenceId === occurrenceId && row.message.sessionId === sessionId)
       .map(row => ({ ...row.message, nodeId: row.nodeId }));
@@ -1065,10 +1064,7 @@ export function directorInboxDisposition(options: Options): Handler & DirectorIn
 
   return {
     kind: "handler",
-    open() {
-      if (closed) return;
-      try { store(); } catch (error) { options.onError(error); }
-    },
+    open() { if (!closed) try { store(); } catch (error) { options.onError(error); } },
     hostInbox: hostInboxStorage(store, error => { options.onError(error); }, now),
     agentInbox: {
       kind: "handler",
@@ -1179,7 +1175,6 @@ export function directorInboxDisposition(options: Options): Handler & DirectorIn
         const director = options.asks.readDirectorDesignation()?.ref;
         if (closed) return refuse("unavailable", "Director inbox unavailable");
         if (director === undefined) return directorRefusals["no-director-named"];
-        if (message.director !== undefined && refKey(director) !== refKey(message.director)) return refuse("unavailable", "Director designation changed");
         if (Buffer.byteLength(message.text) > DIRECTOR_MESSAGE_MAX_BYTES) {
           return refuse("invalid", `A message holds at most ${String(DIRECTOR_MESSAGE_MAX_BYTES)} bytes. For a longer one use cairn director post`);
         }
@@ -1196,7 +1191,7 @@ export function directorInboxDisposition(options: Options): Handler & DirectorIn
       for (const listener of listeners) listener("changed");
       // A repeat announces again: the host may have stopped between storing and answering.
       if (options.attempts !== undefined && message.report !== undefined && !announced.has(message.id)
-        && holds(result.entry, message.report.target)) {
+        && (message.report.target.occurrenceId === undefined || holds(result.entry, message.report.target))) {
         announced.add(message.id);
         announceStored(options.attempts, message);
       }
@@ -1213,7 +1208,7 @@ export function directorInboxDisposition(options: Options): Handler & DirectorIn
       const sameQuestion = saved.messageQuestion === undefined
         ? !question && !entry.body.text.startsWith(DIRECTOR_MESSAGE_QUESTION_PREFIX)
         : saved.messageQuestion === question;
-      return sameQuestion && entry.body.text === text && (identity === undefined || isDeepStrictEqual(saved.messageIdentity, identity))
+      return sameQuestion && entry.body.text === text && (identity === undefined || (saved.messageIdentity === undefined ? identity.written === "--parent" : isDeepStrictEqual(saved.messageIdentity, identity)))
         ? "same" : "differs";
     },
     close() { closed = true; db?.close(); db = undefined; },

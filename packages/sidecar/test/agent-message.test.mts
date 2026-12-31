@@ -34,7 +34,7 @@ function host(context: TestContext) {
   const store = new AgentMessageStore(join(folder, "messages.sqlite"));
   const database = openInbox(join(folder, "director-inbox.sqlite"));
   context.after(() => { database.close(); store.close(); rmSync(folder, { recursive: true, force: true }); });
-  const world = { agents: fleetAgents(), away: new Set<string>(), sent: [] as NewAgentMessage[], posted: [] as DirectorInboxMessage[], hidden: new Set<string>(), recordUnreadable: false, hiddenUnread: new Set<string>(), roleUnread: new Set<string>(), director: true, inbox: new Set<string>(), inboxUnreadable: false, rosterUnread: new Set<string>(), unproven: new Set<string>(), fail: undefined as "before" | "after" | undefined };
+  const world = { sessionRole: undefined as "orchestrator" | undefined, agents: fleetAgents(), away: new Set<string>(), sent: [] as NewAgentMessage[], posted: [] as DirectorInboxMessage[], hidden: new Set<string>(), recordUnreadable: false, hiddenUnread: new Set<string>(), roleUnread: new Set<string>(), director: true, inbox: new Set<string>(), inboxUnreadable: false, rosterUnread: new Set<string>(), unproven: new Set<string>(), fail: undefined as "before" | "after" | undefined };
   const listed = (name: string) => world.agents.find((agent) => agent.name === name)!;
   const roster = () => world.agents.filter((agent) => !world.away.has(agent.node)).map((agent) => ({ nodeId: agent.node, message: {
     agentId: agent.name, name: agent.name, ...(agent.lost ? { restoredName: agent.name } : agent.unnamed ? {} : { agentName: agent.name }), paneId: `pane-${agent.name}`, occurrenceId: `o-${agent.name}`,
@@ -44,18 +44,18 @@ function host(context: TestContext) {
       : { cairnAgentId: `c-${agent.name}`, cairnAgentIdStatus: agent.unsettled ? "unproven" : "bound" }), ...(agent.lost || agent.unnamed ? {} : { role: agent.role ?? roleForAgentName(agent.name) }),
     ...(agent.unreadable ? { parentLinksUnavailable: true } : {}),
     ...(agent.parent === undefined ? {} : { parentRef: agent.sessionLink
-      ? { kind: "session", node: "jetragon", value: JSON.stringify(["claude", `s-${agent.parent}`]) }
+      ? { kind: "session", node: listed(agent.parent).node, value: JSON.stringify(["claude", `s-${agent.parent}`]) }
       : { kind: "cairn", node: world.agents.find((other) => other.name === agent.parent)?.node ?? "m5", value: `c-${agent.parent}` } }),
   } }) as never);
   const fleet = { feed: { getRoster: roster, absenceProvenFor: (node: string) => !world.away.has(node) && !world.unproven.has(node),
     parentRosterUnread: (_node: string, agent: string) => world.rosterUnread.has(agent) },
     director: () => (world.director ? { ref: { kind: "cairn" as const, node: "m5", value: "c-boss" }, label: "boss" } : null),
     machines: () => MACHINES,
-    savedOrchestrators: () => world.agents.filter(agent => agent.role === "orchestrator")
+    savedCairnRefs: () => world.agents.filter(agent => agent.role !== undefined)
       .map(agent => ({ kind: "cairn" as const, node: agent.node, value: `c-${agent.name}` })),
     savedRole: (ref: { value: string }) => {
       if (world.roleUnread.has(ref.value)) throw new Error("role unavailable");
-      return world.agents.find((agent) => `c-${agent.name}` === ref.value)?.role;
+      return ref.value === '["claude","s-a-orch"]' ? world.sessionRole : world.agents.find((agent) => `c-${agent.name}` === ref.value)?.role;
     },
     hidden: (_node: string, pane: string) => (world.recordUnreadable || world.hiddenUnread.has(pane) ? undefined : world.hidden.has(pane)) };
   const hostInbox = hostInboxStorage(() => {
@@ -613,21 +613,19 @@ void test("an unread sender role can write upward only to an orchestrator", asyn
 
 void test("agent messages use the proven recipient and sender roles for inbox routing", async (context) => {
   const { world, listed, send, hostInbox } = host(context);
-  listed("boss").role = "orchestrator";
+  listed("boss").role = "lane";
   const text = "From director. To orchestrators box.";
   for (const [from, to, box] of [
     ["lane-a", "a-orch", "lanes"], ["a-orch", "b-orch", "orchestrators"],
     ["boss", "b-orch", "orchestrators"], ["helper", "lead", "lanes"],
   ] as const) {
-    const sent = await send(from, { agent: to, text, question: true });
-    assert.equal(sent.outcome, "delivered");
+    assert.equal((await send(from, { agent: to, text, question: true })).outcome, "delivered");
     const page = hostInbox.openEntries({ ref: { kind: "cairn", node: listed(to).node, value: `c-${to}` } }, box);
     assert.equal(page.kind, "open");
     assert.partialDeepStrictEqual(page.entries.find(item => item.entry.kind === "message" && item.entry.senderName === from)?.entry,
       { text, box, senderName: from, question: true });
   }
-  assert.equal((await send("a-orch", { agent: "boss", text })).outcome, "delivered");
-  assert.equal((await send("a-orch", { parent: true, text })).outcome, "delivered");
+  for (const address of [{ agent: "boss" }, { parent: true }]) assert.equal((await send("a-orch", { ...address, text })).outcome, "delivered");
   assert.equal(world.posted.length, 2);
   assert.equal((await send("a-orch", { agent: "lane-a", text })).outcome, "pending");
   assert.deepEqual(world.sent.map(row => row.text), [text]);
@@ -635,17 +633,29 @@ void test("agent messages use the proven recipient and sender roles for inbox ro
 
 void test("an offline parent needs a saved orchestrator role and a bound reference", async (context) => {
   const { world, listed, send, hostInbox } = host(context);
+  const sendParent = async () => (await send("lane-a", { parent: true })).outcome;
   world.away.add("jetragon");
-  assert.equal((await send("lane-a", { parent: true })).outcome, "pending");
+  assert.equal(await sendParent(), "pending");
   listed("a-orch").role = "orchestrator";
   listed("lane-a").sessionLink = true;
-  assert.equal((await send("lane-a", { parent: true })).outcome, "pending");
-  const ref = { kind: "cairn", node: "jetragon", value: "c-a-orch" } as const;
-  assert.equal(hostInbox.bindAlias({ ref, provenAlias: { kind: "session", node: "jetragon", value: '["claude","s-a-orch"]' } }).kind, "bound");
-  assert.equal((await send("lane-a", { parent: true })).outcome, "delivered");
+  assert.equal(await sendParent(), "pending");
+  const bind = (node: string, name: string) => hostInbox.bindAlias({ ref: { kind: "cairn", node, value: `c-${name}` },
+    provenAlias: { kind: "session", node, value: JSON.stringify(["claude", `s-${name}`]) } });
+  assert.equal(bind("jetragon", "a-orch").kind, "bound");
+  assert.equal(await sendParent(), "delivered");
   listed("lane-a").sessionLink = false;
-  assert.equal((await send("lane-a", { parent: true })).outcome, "delivered");
-  assert.equal(world.sent.length, 2);
+  assert.equal(await sendParent(), "delivered");
+  listed("lane-a").sessionLink = true;
+  listed("a-orch").role = "lane";
+  world.sessionRole = "orchestrator";
+  assert.equal(await sendParent(), "pending");
+  assert.equal(world.sent.length, 3);
+  Object.assign(listed("lane-a"), { parent: "boss", sessionLink: true });
+  listed("boss").role = "lane";
+  world.away.add("m5");
+  assert.equal(bind("m5", "boss").kind, "bound");
+  assert.equal(await sendParent(), "delivered");
+  assert.equal(world.posted.length, 1);
 });
 
 void test("direct inbox retries check the whole request and unreadable inboxes refuse", async (context) => {
