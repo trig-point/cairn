@@ -1,13 +1,13 @@
 import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
-import { BUILT_IN_LAUNCH_MODELS } from "@cairn/contract";
+import { BUILT_IN_LAUNCH_MODELS, companyOf, plainName } from "@cairn/contract";
 import { repairModels, type ReviewCompany } from "@cairn/contract/review-panel";
 import { isOpenAndSerious, repairClosing, storedRepairFindings, type MergeReview, type MergeReviewsInput, type PanelRunRead, type RepairAnswer, type RepairFinding, type RepairFindingRef,
   type RepairMoveGround, type RepairReady, type RepairReceipt, type RepairRecord, type RepairStart } from "@cairn/contract/review-history-tools";
 import { exactTableExists } from "./judge-owner.ts";
 import { commitRunPullRequests, countHead, countedRoundPayload, countStoredRuns, readRepositoryRuns, runRepositories, runTargetBranches, unrecordedPullRequestRuns } from "./panel-runs.ts";
 import { mergeDisplayRound, payloadRunKeys, readCommitRounds, readPullRequestRounds, readRepositoryRounds, type PullRequestRound } from "./report-rounds.ts";
-import { GOOGLE_REPAIR_AUTHOR_MODELS, modelName, type ReviewCount } from "./review-count.ts";
+import { GOOGLE_REPAIR_AUTHOR_MODELS, type ReviewCount } from "./review-count.ts";
 import type { StampedHold } from "./round/payload.ts";
 import { changeOneReviewRow } from "./write-round.ts";
 
@@ -32,13 +32,6 @@ const archiveExists = (database: DatabaseSync) => exactTableExists(database, arc
 export type RepairWriteResult = { readonly ok: true; readonly status: "recorded" | "already_recorded"; readonly result: "pass" | "fail"; readonly receipt: RepairReceipt }
   | { readonly ok: false; readonly code: "REPAIR_REFUSED"; readonly problems: string[] };
 
-const COMPANY_NAMES: readonly (readonly [RegExp, ReviewCompany])[] = [
-  [/^(?:gpt|codex)-/u, "openai"], [/^claude-/u, "anthropic"], [/^gemini-/u, "google"], [/^glm-/u, "zhipu"], [/^deepseek-/u, "deepseek"],
-  [/^kimi-/u, "moonshot"], [/^minimax-/u, "minimax"], [/^ember-/u, "ember"], [/^qwen/u, "alibaba"], [/^muse-/u, "meta"], [/^grok-/u, "xai"], [/^mimo-/u, "xiaomi"],
-];
-/** Also without the key a gateway puts before the name and the speed after it. */
-const plainName = (model: string) => modelName(model.trim().replace(/^.*\//u, "").replace(/-(?:fast|priority|flex)$/iu, ""));
-const companyOf = (name: string) => COMPANY_NAMES.find(([pattern]) => pattern.test(name))?.[1];
 const knownNames = [...new Set([...repairModels.map(({ model }) => model), ...Object.values(BUILT_IN_LAUNCH_MODELS).flat(), ...GOOGLE_REPAIR_AUTHOR_MODELS])].sort();
 
 /** Which models wrote the repair, or why a name cannot be used. */

@@ -3,7 +3,7 @@ import { normalize } from "node:path";
 import test from "node:test";
 
 import { WINDOWS_PNPM_SHIM_FOLDER_NAME, resolveBackupRoleDirectory, resolveConfigFilePath, resolveFleetStatePath, resolveHerdrSigningStateDirectory, resolveNotificationLockPath, resolveTaskLedgerPath } from "../src/config.ts";
-import { HOST_STATE_LEFT_ALONE } from "../src/host-state-list.ts";
+import { HOST_STATE_LEFT_ALONE, HOST_STATE } from "../src/host-state-list.ts";
 import { resolveHostInstallPaths } from "../src/install-config.ts";
 import { bootstrapRoot } from "../src/install-receipt.ts";
 
@@ -69,8 +69,9 @@ void test("the bootstrap folder on each system, with and without LOCALAPPDATA", 
 });
 
 void test("what a way back leaves alone keeps its Cairn folder paths", () => {
+  assert.equal(HOST_STATE.find(entry => entry.path === "review-model-settings.json" && entry.root === "config")?.after, "stays");
   const paths = HOST_STATE_LEFT_ALONE.map(({ root, path }) => `${root}:${path}`);
-  for (const expected of ["state:.cairn-corpus-*", "home:.codex/.cairn-profile", "home:.cache/cairn", "home:.cairn/setup-check", "config:config.json.local-cutover.*.tmp"]) {
+  for (const expected of ["state:.cairn-corpus-*", "home:.codex/.cairn-profile", "home:.cache/cairn", "home:.cairn/setup-check", "config:config.json.local-cutover.*.tmp", "state:review-model-settings-*.json"]) {
     assert.ok(paths.includes(expected), expected);
   }
 });

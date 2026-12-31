@@ -1,0 +1,239 @@
+import { z } from "zod";
+import { agentKindAcceptsEffort, GEMINI_HELIUM_MODEL, GEMINI_HELIUM_MODELS, GEMINI_MODEL_EFFORT_SUFFIX, geminiEffortsInModelName } from "./agent-effort.ts";
+import { SUPPORTED_AGENT_KINDS } from "./agent-kinds.ts";
+import { glmReviewModelId, museEmberReviewSeatId, museReviewSeatId, type ReviewCompany, type ReviewPool } from "./review-panel.ts";
+
+export const REVIEW_MODEL_SETTINGS_PATH = "/api/reviews/model-settings";
+export const REVIEW_MODEL_SETTINGS_FILE_NAME = "review-model-settings.json";
+export const REVIEW_MODEL_SETTINGS_CACHE_PREFIX = "review-model-settings-";
+export const REVIEW_MODEL_SETTINGS_UNSET = "unset";
+
+const COMPANY_NAMES: readonly (readonly [RegExp, ReviewCompany])[] = [
+  [/^(?:gpt|codex)-/u, "openai"], [/^claude-/u, "anthropic"], [/^gemini-/u, "google"], [/^glm-/u, "zhipu"],
+  [/^deepseek-/u, "deepseek"], [/^kimi-/u, "moonshot"], [/^minimax-/u, "minimax"], [/^(?:ember|ergo)-/u, "ember"],
+  [/^qwen/u, "alibaba"], [/^muse-/u, "meta"], [/^grok-/u, "xai"], [/^mimo-/u, "xiaomi"],
+];
+
+export function modelName(model: string): string {
+  const mark = /(?:-contributor|-(?:low|medium|high|xhigh|max)|-\d{4}-\d{2}-\d{2}|-\d{8}|-\d{4}|\[[^\]]*\])$/u;
+  let name = model.toLowerCase();
+  if (GEMINI_HELIUM_MODELS.some(variant => variant === name)) return GEMINI_HELIUM_MODEL;
+  while (mark.test(name)) name = name.replace(mark, "");
+  return GEMINI_HELIUM_MODELS.some(variant => variant === name) ? GEMINI_HELIUM_MODEL : name;
+}
+
+export const plainName = (model: string) => modelName(model.trim().replace(/^.*\//u, "").replace(/-(?:fast|priority|flex)$/iu, ""));
+export const companyOf = (model: string) => COMPANY_NAMES.find(([pattern]) => pattern.test(plainName(model)))?.[1];
+
+const providerSchema = z.enum([...SUPPORTED_AGENT_KINDS, "gateway"]);
+export type ReviewModelProvider = z.infer<typeof providerSchema>;
+export type ReviewListFamily = "review" | "approach";
+
+type SeatPin = {
+  provider: ReviewModelProvider;
+  model: string;
+  effort: string;
+  id: string;
+  callerName?: string;
+  off?: true;
+  whenAlone?: true;
+  pool?: ReviewPool;
+};
+
+const reviewSeats: readonly SeatPin[] = [
+  { provider: "codex", model: "gpt-6.2-sol", effort: "xhigh", id: "codex-gpt-6.2-sol" },
+  { provider: "codex", model: "gpt-6.1-terra", effort: "xhigh", id: "codex-gpt-6.1-terra", whenAlone: true },
+  { provider: "gemini", model: "gemini-4-neon", effort: "xhigh", id: "gemini-4-neon", pool: "dollars", off: true },
+  { provider: "gateway", model: glmReviewModelId, effort: "high", id: "glm-gw", callerName: "glm-5.3" },
+  { provider: "claude", model: "claude-sonnet-5-6", effort: "high", id: "sonnet" },
+  { provider: "claude", model: "claude-opus-5-6", effort: "high", id: "opus", whenAlone: true },
+  { provider: "muse", model: "muse-wonder-1.0", effort: "high", id: museReviewSeatId, off: true },
+  { provider: "muse", model: museEmberReviewSeatId, effort: "max", id: museEmberReviewSeatId, off: true },
+  { provider: "gateway", model: "deepseek-v4.1-flash-1214", effort: "high", id: "deepseek-v4.1-flash-1214-gw", callerName: "deepseek-v4.1-flash-1214" },
+  { provider: "gateway", model: "kimi-k3.1-pro", effort: "high", id: "kimi-k3.1-pro-gw", callerName: "kimi-k3.1-pro" },
+  { provider: "gateway", model: "minimax-m3.1-flash", effort: "high", id: "minimax-m3.1-flash-gw", callerName: "minimax-m3.1-flash", off: true },
+  { provider: "gateway", model: "ember-1", effort: "high", id: "ember1-gw", callerName: "ember1", off: true },
+  { provider: "gateway", model: "qwen3.8-2.4t-a95b", effort: "default", id: "qwen3.8-gw", callerName: "qwen3.8" },
+  { provider: "gemini", model: "gemini-4-neon", effort: "medium", id: "neon-agy" },
+  { provider: "gemini", model: GEMINI_HELIUM_MODEL, effort: "medium", id: "hydrogen-agy", whenAlone: true },
+];
+
+const approachSeats: readonly SeatPin[] = [
+  { provider: "codex", model: "gpt-6.2-sol", effort: "max", id: "codex" },
+  { provider: "claude", model: "claude-opus-5-6", effort: "high", id: "claude-opus" },
+  { provider: "claude", model: "claude-opus-5-6", effort: "xhigh", id: "claude-fable", off: true },
+  { provider: "gemini", model: "gemini-4-neon", effort: "xhigh", id: "gemini-neon", pool: "dollars" },
+  { provider: "muse", model: museEmberReviewSeatId, effort: "max", id: "muse-ember" },
+  { provider: "gateway", model: "qwen3.8-2.4t-a95b", effort: "default", id: "qwen3.8" },
+];
+
+const providerCompanies: Readonly<Record<Exclude<ReviewModelProvider, "gateway">, ReviewCompany>> = {
+  codex: "openai", claude: "anthropic", gemini: "google", muse: "meta",
+};
+const providerPools = {
+  codex: "codex-cap", claude: "claude-cap", muse: "muse-cap", gateway: "gateway-budget", gemini: null,
+} satisfies Record<ReviewModelProvider, ReviewPool | null>;
+const warmCompanies: ReadonlySet<ReviewCompany> = new Set(["deepseek", "moonshot", "minimax", "ember"]);
+const seatIdPattern = /^[a-z0-9][a-z0-9._-]{0,63}$/u;
+const modelPattern = /^[a-z0-9][a-z0-9._:/-]*$/u;
+const effortPattern = /^[a-z]+$/u;
+
+function derivedSeatId(family: ReviewListFamily, provider: ReviewModelProvider, model: string, effort: string): string {
+  // The first three dots delimit fixed fields. Escape underscores before escaping punctuation in the model.
+  return `${family}.${provider}.${effort}.${model.replaceAll("_", "_u_").replaceAll("/", "_s_").replaceAll(":", "_c_")}`;
+}
+
+function resolveSeatIdentity(family: ReviewListFamily, provider: ReviewModelProvider, model: string, effort: string) {
+  const roster = family === "review" ? reviewSeats : approachSeats;
+  const matchesModel = (seat: SeatPin) => seat.provider === provider && seat.model === model;
+  const pin = roster.find(seat => matchesModel(seat) && seat.effort === effort);
+  const id = pin?.id ?? derivedSeatId(family, provider, model, effort);
+  if (!modelPattern.test(model) || !effortPattern.test(effort) || !seatIdPattern.test(id)) {
+    return undefined;
+  }
+  const company = provider === "gateway" ? companyOf(model) : providerCompanies[provider];
+  const pool = pin?.pool ?? providerPools[provider];
+  return {
+    id, callerName: pin?.callerName ?? id, company, pool, isMuse: provider === "muse",
+    readsFolder: provider === "gateway" || (provider === "gemini" && pool === "dollars"),
+    whenAlone: roster.some(seat => matchesModel(seat) && seat.whenAlone),
+    temperature: provider === "gateway" && company !== undefined && warmCompanies.has(company) ? 1 : undefined,
+  };
+}
+
+export function reviewSeatIdentity(family: ReviewListFamily, provider: ReviewModelProvider, model: string, effort: string) {
+  const identity = resolveSeatIdentity(family, provider, model, effort);
+  if (identity === undefined) throw new RangeError("Review model and effort must fit a 64-character seat ID");
+  return identity;
+}
+
+export const reviewConventionsIdentity = Object.freeze({
+  id: "conventions", callerName: "conventions", pool: providerPools.claude, voting: false,
+  company: providerCompanies.claude, readsFolder: false, isMuse: false, temperature: undefined,
+});
+
+const model = z.string().regex(modelPattern);
+const effort = z.string().regex(effortPattern);
+const choice = z.strictObject({ model, effort });
+const row = choice.extend({ provider: providerSchema, on: z.boolean() });
+type ReviewModelRow = z.infer<typeof row>;
+const lists = z.enum(["full", "cheap", "fast", "approach", "crucible"]);
+type ReviewList = z.infer<typeof lists>;
+const floors: Readonly<Record<ReviewList, readonly [models: number, companies: number]>> = {
+  full: [5, 3], cheap: [3, 2], fast: [2, 2], approach: [3, 2], crucible: [3, 2],
+};
+const floorField = z.enum(["models", "companies", "outside-gateway", "outside-gateway-companies", "outside-gateway-codex-or-claude"]);
+// Keep in sync with critic-harness core/options.ts, which validates gateway launcher arguments.
+const gatewayEfforts = new Set(["default", "none", "minimal", "low", "medium", "high", "xhigh", "max"]);
+
+function validateChoice(provider: ReviewModelProvider, selected: z.infer<typeof choice>, context: z.RefinementCtx, path: (string | number)[]) {
+  const invalid = (field: string, message: string) => context.addIssue({ code: "custom", path: [...path, field], message });
+  if (provider === "claude" &&
+    (!selected.model.startsWith("claude-") || !/-\d+(?:[.-]|$)/u.test(selected.model) || selected.model.endsWith("-latest"))) {
+    invalid("model", "Choose a pinned Claude model");
+  }
+  if (provider === "gemini" && GEMINI_MODEL_EFFORT_SUFFIX.test(selected.model)) {
+    invalid("model", "Put Gemini effort in the effort field");
+  }
+  const modelEfforts = provider === "gemini" ? geminiEffortsInModelName(selected.model) : undefined;
+  const allowed = provider === "gateway" ? gatewayEfforts.has(selected.effort)
+    : modelEfforts?.some(level => level === selected.effort) ?? (selected.effort !== "minimal" && agentKindAcceptsEffort(provider, selected.effort));
+  if (!allowed) invalid("effort", "Unknown effort for this model");
+}
+
+function validateList(list: ReviewList, rows: ReviewModelRow[], context: z.RefinementCtx) {
+  const family = list === "approach" || list === "crucible" ? "approach" : "review";
+  const pairs = new Set<string>();
+  const voters = new Map<string, { model: string; provider: ReviewModelProvider; company: ReviewCompany | undefined }>();
+  const enabled = new Set<string>();
+  for (const [index, entry] of rows.entries()) {
+    const { provider, model, effort, on } = entry;
+    const path = [list, index];
+    validateChoice(provider, entry, context, path);
+    const pair = JSON.stringify([provider, model, effort]);
+    const key = JSON.stringify([provider, model]);
+    if (pairs.has(pair) || (on && enabled.has(key))) {
+      context.addIssue({ code: "custom", path, message: "Duplicate review model" });
+    }
+    pairs.add(pair);
+    if (on) enabled.add(key);
+    const identity = resolveSeatIdentity(family, provider, model, effort);
+    if (identity === undefined) {
+      context.addIssue({ code: "custom", path: [...path, "model"], message: "Review model and effort must fit a 64-character seat ID" });
+      continue;
+    }
+    if (on && !identity.whenAlone) voters.set(key, { model: plainName(model), provider, company: identity.company });
+  }
+
+  const count = (field: z.infer<typeof floorField>, required: number, actual: number) => {
+    if (actual < required) context.addIssue({
+      code: "custom", path: [list], message: `${list} needs ${required} ${field} (has ${actual})`,
+      params: { list, field, required, actual },
+    });
+  };
+  const companies = (seats: Iterable<{ company: ReviewCompany | undefined }>) =>
+    new Set(Array.from(seats, seat => seat.company).filter(company => company !== undefined)).size;
+  const [minModels, minCompanies] = floors[list];
+  count("models", minModels, new Set(Array.from(voters.values(), ({ model }) => model)).size);
+  count("companies", minCompanies, companies(voters.values()));
+  if (list === "approach" || list === "full") {
+    const outsideGateway = [...voters.values()].filter(({ provider }) => provider !== "gateway" && provider !== "muse");
+    count("outside-gateway", 2, outsideGateway.length);
+    count("outside-gateway-companies", 2, companies(outsideGateway));
+    if (list === "approach") count("outside-gateway-codex-or-claude", 1,
+      outsideGateway.filter(({ provider }) => provider === "codex" || provider === "claude").length);
+  }
+}
+
+const rows = z.array(row);
+export const reviewModelSettingsSchema = z.strictObject({
+  full: rows, cheap: rows, fast: rows, approach: rows, crucible: rows, conventions: choice,
+}).superRefine((settings, context) => {
+  validateChoice("claude", settings.conventions, context, ["conventions"]);
+  for (const list of lists.options) validateList(list, settings[list], context);
+});
+
+const savedRevision = z.string().regex(/^[a-f0-9]{64}$/u);
+const revision = z.union([z.literal(REVIEW_MODEL_SETTINGS_UNSET), savedRevision]);
+const saved = z.strictObject({ document: reviewModelSettingsSchema.nullable(), savedBy: z.string(), savedAt: z.iso.datetime() });
+const previous = saved.nullable();
+export const reviewModelSettingsFileSchema = saved.extend({ saveId: z.uuid(), previous });
+const fresh = saved.extend({
+  document: reviewModelSettingsSchema, previous, status: z.literal("fresh"), revision: savedRevision, readAt: z.iso.datetime(),
+  notOffered: z.array(row.omit({ on: true })),
+});
+const unset = z.strictObject({ status: z.literal("not-set"), revision, readAt: z.iso.datetime(), previous });
+export const reviewModelSettingsRefusalSchema = z.strictObject({
+  status: z.literal("refused"), code: z.enum(["validation", "floor", "revision-conflict", "denied", "unconfirmed"]), error: z.string(),
+  list: lists.optional(), field: floorField.optional(), required: z.number().int().nonnegative().optional(),
+  actual: z.number().int().nonnegative().optional(),
+  issues: z.array(z.strictObject({ path: z.array(z.union([z.string(), z.number()])), message: z.string() })).optional(),
+});
+export const reviewModelSettingsAnswerSchema = z.discriminatedUnion("status", [
+  fresh, unset, reviewModelSettingsRefusalSchema,
+  z.strictObject({ status: z.literal("saved-copy"), copy: z.union([fresh.omit({ notOffered: true }), unset]) }),
+  z.strictObject({ status: z.literal("unreadable"), error: z.string(), revision: revision.optional() }),
+]);
+export const reviewModelSettingsWriteSchema = z.strictObject({ revision, document: reviewModelSettingsSchema.nullable() });
+export type ReviewModelSettings = z.infer<typeof reviewModelSettingsSchema>;
+export type ReviewModelSettingsAnswer = z.infer<typeof reviewModelSettingsAnswerSchema>;
+export type ReviewModelSettingsWrite = z.infer<typeof reviewModelSettingsWriteSchema>;
+
+const rowFromSeat = ({ provider, model, effort, off }: SeatPin): ReviewModelRow => ({ provider, model, effort, on: !off });
+
+export function defaultReviewModelSettings(): ReviewModelSettings {
+  return {
+    full: reviewSeats.map(rowFromSeat),
+    cheap: reviewSeats.filter(({ id }) => ["codex-gpt-6.2-sol", "sonnet", "neon-agy"].includes(id)).map(rowFromSeat),
+    fast: reviewSeats.filter(({ id }) => ["codex-gpt-6.2-sol", "sonnet"].includes(id)).map(rowFromSeat),
+    approach: approachSeats.map(rowFromSeat),
+    crucible: [
+      { provider: "codex", model: "gpt-6.3-astra", effort: "max", on: true },
+      { provider: "gemini", model: "gemini-4-neon", effort: "high", on: true },
+      { provider: "gateway", model: glmReviewModelId, effort: "default", on: true },
+      { provider: "claude", model: "claude-opus-5-6", effort: "xhigh", on: true },
+      { provider: "muse", model: museEmberReviewSeatId, effort: "max", on: true },
+    ],
+    conventions: { model: "claude-sonnet-5-6", effort: "high" },
+  };
+}
