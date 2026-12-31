@@ -138,11 +138,10 @@ export class PullRequestAgents {
 
   authorFamilies(pull: Pull): string[] {
     if (this.#closed) return [];
-    const kept = keptUnder(pull, this.#names()), entry = this.#entry(kept);
-    if (!entry) return [];
-    const saved = this.#store().prepare("SELECT family FROM pull_request_author_families WHERE repository = ? AND number = ?")
-      .all(oneCase(kept.repository), kept.number).map(row => String(row.family));
-    return [...new Set([...saved, ...authorFamilies(entry, listed(entry, this.#options.fleet().roster)?.message)])];
+    const names = this.#names(), kept = keptUnder(pull, names), entry = this.#entry(kept);
+    const saved = this.#store().prepare("SELECT family FROM pull_request_author_families WHERE repository IN (SELECT value FROM json_each(?)) AND number = ?")
+      .all(JSON.stringify((names.linkOf(pull.repository)?.names ?? [kept.repository]).map(oneCase)), kept.number).map(row => String(row.family));
+    return [...new Set([...saved, ...entry ? authorFamilies(entry, listed(entry, this.#options.fleet().roster)?.message) : []])];
   }
 
   readonly disposition: RouterDispositionTable["pull-request-agent.request"] = {
@@ -424,9 +423,9 @@ export class PullRequestAgents {
     });
   }
 
-  #delete({ repository, number }: Pull): void {
+  #delete({ repository, number }: Pull, keepAuthors = false): void {
     const db = this.#store();
-    db.prepare("DELETE FROM pull_request_author_families WHERE repository = ? AND number = ?").run(oneCase(repository), number);
+    if (!keepAuthors) db.prepare("DELETE FROM pull_request_author_families WHERE repository = ? AND number = ?").run(oneCase(repository), number);
     db.prepare("DELETE FROM pull_request_agents WHERE repository = ? AND number = ?").run(oneCase(repository), number);
   }
 
@@ -454,7 +453,7 @@ export class PullRequestAgents {
   /** A kept answer from before the agent was named says nothing about that naming. */
   #forgetIfNewer(pull: Pull, entry: Entry, github: GitHubPullRequestResponse): void {
     if (github.outcome !== "read" || !isOver(github) || Date.parse(github.readAt) <= Date.parse(entry.since)) return;
-    inTransaction(this.#store(), () => this.#delete(pull));
+    inTransaction(this.#store(), () => this.#delete(pull, github.pullRequest.state === "closed"));
   }
 }
 

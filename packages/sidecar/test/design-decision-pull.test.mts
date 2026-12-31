@@ -19,8 +19,6 @@ const decision: CheckedDesignDecision = { entry: { id: "proxy", node: "host", wo
 const file = (filename: string, line: string) => ({ filename, changes: 1, patch: `@@ -0,0 +1 @@\n${line}` });
 const openai = repairSeats.find(seat => seat.kind === "codex")!, anthropic = repairSeats.find(seat => seat.kind === "claude")!;
 const google = repairSeats.find(seat => seat.kind === "neon" || seat.kind === "gemini")!;
-const noSignal = new AbortController().signal;
-
 function fixture(context: TestContext) {
   const folder = mkdtempSync(join(tmpdir(), "pull-decisions-"));
   const cache = designDecisionReadings(join(folder, "host"), error => { throw error; });
@@ -33,8 +31,7 @@ function fixture(context: TestContext) {
     run: async ({ seat, prompt }) => {
       state.calls.push(seat.model);
       assert.match(prompt, /<<<PULL REQUEST [\da-f-]+/u);
-      const vote = await state.vote(seat.model);
-      return { exitCode: 0, observedModel: seat.model, text: JSON.stringify([{ decisionId: "proxy", ...vote as object }]) };
+      return { exitCode: 0, observedModel: seat.model, text: JSON.stringify([{ decisionId: "proxy", ...await state.vote(seat.model) as object }]) };
     },
   });
   const options: Parameters<typeof pullDesignDecisionReader>[0] = { decisions, cache: { ...cache, getPull: (key, ids) => { state.onCache(); return cache.getPull(key, ids); } }, compliance,
@@ -45,22 +42,21 @@ function fixture(context: TestContext) {
   const reader = pullDesignDecisionReader(options);
   context.after(async () => { await reader.stop(); await compliance.stop(); rmSync(folder, { recursive: true, force: true }); });
   const input = async (body = "Plan only. No ticket.", commit = head, baseTip = tip) => ({
-    subject: { kind: "merge", repository: "trig-point/cairn", number: 42, targetBranch: "main", commit } as const,
-    mode: "live" as const, baseTip, titleBodyDigest: (await pullTitleBodyDigest("Muse", body))!,
-    pullText: { title: "Muse", body }, signal: noSignal,
+    subject: { kind: "merge", repository: "trig-point/cairn", number: 42, targetBranch: "main", commit } as const, mode: "live" as const,
+    baseTip, titleBodyDigest: (await pullTitleBodyDigest("Muse", body))!,
+    pullText: { title: "Muse", body }, signal: new AbortController().signal,
   });
   const read = async (change: Partial<Parameters<PullDesignDecisionReader>[0]> = {}) => reader.read({ ...await input(), ...change });
   return { state, input, read };
 }
-
 void test("pull readings bind conflict evidence to text and comparison without binding it to the models", async context => {
   const { state, read, input } = fixture(context);
   state.vote = model => ({ verdict: "against", quote: model === anthropic.model ? "Muse" : opposite });
-  const first = (await read()).reasons[0]!;
+  const initial = await read(), first = initial.reasons[0]!;
   assert.equal(first.kind, "design-decision");
   assert.equal((await read({ baseTip: next, mode: "cached" })).reasons[0]?.evidenceHash, first.evidenceHash);
   assert.equal(state.calls.length, 2);
-  state.authors = ["openai"];
+  state.authors = ["openai"]; assert.equal(initial.stillEligible?.(), false);
   state.seats.push(google);
   const second = (await read()).reasons[0]!;
   assert.deepEqual(state.calls.slice(2), [anthropic.model, google.model]);
@@ -73,26 +69,21 @@ void test("pull readings bind conflict evidence to text and comparison without b
   state.decisions = [{ ...decision, check: { result: "not-checked" } }];
   assert.match((await read()).designDecisionAdvisories?.[0] ?? "", /receipt unconfirmed/u);
 });
-
 void test("cached warming shares model work with live callers and never waits on their votes", async context => {
   const { state, read } = fixture(context);
   const started = Promise.withResolvers<void>(), vote = Promise.withResolvers<unknown>(), stopped = new AbortController();
   state.vote = () => { if (state.calls.length === 2) started.resolve(); return vote.promise; };
   assert.equal((await read({ mode: "cached", warm: true })).reasons[0]?.kind, "design-decision-not-read");
   await started.promise;
-  const joined = Promise.withResolvers<void>();
-  let lookups = 0;
+  const joined = Promise.withResolvers<void>(); let lookups = 0;
   state.onCache = () => { if (++lookups === 2) joined.resolve(); };
-  const caller = read({ signal: stopped.signal });
-  const peer = read();
-  await joined.promise;
-  stopped.abort();
+  const caller = read({ signal: stopped.signal }), peer = read();
+  await joined.promise; stopped.abort();
   assert.equal((await caller).reasons[0]?.kind, "design-decision-not-read");
   vote.resolve({ verdict: "against", quote: opposite });
   assert.equal((await peer).reasons[0]?.kind, "design-decision");
   assert.equal(state.calls.length, 2);
 });
-
 void test("pull readings separate dissent, missing votes, unsafe prompts and incomplete comparisons", async context => {
   const { state, read, input } = fixture(context);
   state.vote = model => model === openai.model ? { verdict: "follows" } : { verdict: "against", quote: opposite };
@@ -105,35 +96,37 @@ void test("pull readings separate dissent, missing votes, unsafe prompts and inc
   assert.equal((await read(await input("Invalid verdict probe"))).reasons[0]?.kind, "design-decision-not-read");
   state.seats = [openai];
   assert.match((await read(await input("Only one seat"))).reasons[0]?.cause ?? "", /Two independent/u);
-  state.seats.push(anthropic);
-  state.decisions = [{ ...decision, entry: { ...decision.entry, words: ["-----BEGIN", "PRIVATE KEY-----"].join(" ") } }];
+  state.seats.push(anthropic); state.vote = () => ({ verdict: "follows" });
   const count = state.calls.length;
-  assert.match((await read()).reasons[0]?.cause ?? "", /contains a key/u);
+  for (const words of [["-----BEGIN", "PRIVATE KEY-----"].join(" "), `password="${"R".repeat(20)}"`]) {
+    state.decisions = [{ ...decision, entry: { ...decision.entry, words } }];
+    assert.match((await read()).reasons[0]?.cause ?? "", /contains a key/u);
+  }
   state.decisions = [decision];
   for (const [body, files] of [["Missing patch", [{ filename: "source.ts", changes: 1 }]], ["Too many files",
     Array.from({ length: GITHUB_COMPARE_FILE_LIMIT }, (_, index) => ({ filename: `file-${index}`, changes: 0 }))]] as const) {
     state.files = [...files];
     assert.equal((await read(await input(body))).reasons[0]?.kind, "design-decision-not-read");
   }
-  state.mergeBase = undefined;
-  assert.equal((await read()).reasons[0]?.kind, "design-decision-not-read");
-  state.decisions = [];
-  assert.deepEqual((await read()).reasons, []);
-  state.decisions = undefined;
-  assert.equal((await read()).reasons[0]?.kind, "design-decision-not-read");
-  assert.equal(state.calls.length, count);
+  const recovered = await input("Malformed row"); state.files = [{}]; assert.equal((await read(recovered)).reasons[0]?.kind, "design-decision-not-read");
+  state.files = []; assert.deepEqual((await read(recovered)).reasons, []);
+  state.mergeBase = undefined; assert.equal((await read()).reasons[0]?.kind, "design-decision-not-read");
+  state.decisions = []; assert.deepEqual((await read()).reasons, []);
+  state.decisions = undefined; assert.equal((await read()).reasons[0]?.kind, "design-decision-not-read");
+  assert.equal(state.calls.length, count + 2);
 });
-
 void test("large comparisons omit only generated paths and cap follows", async context => {
   const { state, read, input } = fixture(context);
   const large = file("pnpm-lock.yaml", `+${"x".repeat(approachBriefLimit)}`);
   state.files.push(large, { filename: "images.png", changes: 0 });
   const stopped = await read();
   assert.deepEqual([stopped.designDecisionExcludedFiles, stopped.reasons[0]?.kind], [[large.filename], "design-decision"]);
-  state.vote = () => ({ verdict: "follows" });
-  const limited = await read(await input("Follows probe"));
-  assert.deepEqual([limited.reasons, limited.designDecisionExcludedFiles], [[], [large.filename]]);
-  assert.match(limited.designDecisionAdvisories?.[0] ?? "", /inconclusive/u);
+  for (const verdict of ["follows", "irrelevant"]) {
+    state.vote = () => ({ verdict });
+    const limited = await read(await input(verdict));
+    assert.deepEqual([limited.reasons, limited.designDecisionExcludedFiles], [[], [large.filename]]);
+    assert.match(limited.designDecisionAdvisories?.[0] ?? "", /inconclusive/u);
+  }
   state.files = [{ ...large, previous_filename: "src/muse.ts", status: "renamed" }];
   assert.match((await read(await input("Rename probe"))).reasons[0]?.cause ?? "", /too large/u);
 });

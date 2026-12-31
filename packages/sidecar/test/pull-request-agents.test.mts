@@ -142,7 +142,7 @@ void test("gh names the opener before the links are read again, also a lane with
 });
 
 void test("pull request authors survive a handover and host restart", async context => {
-  const { world, ask, name, restart, authors } = host(context);
+  const { world, ask, name, restart, authors, read } = host(context);
   const first = agent("first"), next = agent("next", { role: "orchestrator" });
   world.roster = [first];
   assert.equal((await ask(40, { action: "opened" }, "first")).kind, "named");
@@ -150,6 +150,8 @@ void test("pull request authors survive a handover and host restart", async cont
   assert.equal(await name(40, undefined, "next"), "named");
   restart();
   assert.deepEqual(authors().sort(), ["anthropic", "openai"]);
+  world.github = open("closed"); assert.deepEqual(await read(40), ["not-open"]);
+  world.github = open(); assert.deepEqual(authors().sort(), ["anthropic", "openai"]);
 });
 
 void test("a late report from gh never undoes a handover", async (context) => {

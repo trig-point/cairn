@@ -47,7 +47,7 @@ import { FleetDefaultsSource } from "./fleet-defaults.ts";
 import { configuredPageOrigin, configuredPublicBrowserOrigin, resolveFleetDefaultsSourcePath } from "@cairn/contract/config";
 import { hostInstallMode, installLockDiagnosticPaths } from "@cairn/contract/install-config";
 import { SERVER_LOCK_COMMAND } from "@cairn/host-service";
-import { readMoveRefusal, type AnnouncedRole } from "@cairn/contract/host-record";
+import { readMoveRefusal } from "@cairn/contract/host-record";
 import { randomUUID } from "node:crypto";
 import { rm } from "node:fs/promises";
 import { dirname, join } from "node:path";

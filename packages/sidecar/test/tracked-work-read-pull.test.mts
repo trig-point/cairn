@@ -678,7 +678,7 @@ void test("merge-check verifies live rules, plan capability, design decisions an
   const scope: { known: boolean; afterAccess?: () => void } = { known: true };
   const readMerge = async (overrides: Parameters<typeof fixture>[1] = {}, headSha = HEAD, lane?: AbortController | "access" | "loopback") => {
     const world = fixture(context, { omitLinear: true, lifts, nothingRequired: true,
-      designDecision: ({ mode }) => { modes.push(mode); return { reasons }; },
+      designDecision: ({ mode }) => { modes.push(mode); return { reasons, decisionsHash }; },
       onReading: (repository, number, reading) => waiting.record(repository, number, reading),
       merge: { app: () => Promise.resolve(17), switchEnabled: (id) => lifts.mergeStops(id),
         kept: (target) => cache.keptAnswer(target), decisionsHash: () => decisionsHash }, ...overrides });
@@ -776,6 +776,13 @@ void test("merge-check verifies live rules, plan capability, design decisions an
   scope.afterAccess = () => { decisionsHash = "updated"; };
   assert.equal((await readMerge() as typeof paid).designDecision, "not-read");
   delete scope.afterAccess;
+  const initialHash = decisionsHash;
+  let authorAttributed = false;
+  const changed = await readMerge({ designDecision: () => ({ reasons: [], decisionsHash, stillEligible: () => !authorAttributed }),
+    beforeFinal: () => { authorAttributed = true; } }) as typeof paid;
+  const reverted = await readMerge({ designDecision: () => ({ reasons: [], decisionsHash: decisionsHash = "intermediate" }),
+    beforeFinal: () => { decisionsHash = initialHash; } }) as typeof paid;
+  assert.deepEqual([changed.designDecision, reverted.designDecision], ["not-read", "not-read"]);
   const held = await readMerge({ nothingRequired: false, missingCheck: true }) as typeof paid;
   const lift = lifts.liftMerge({ subject, why: "verified", by: "operator",
     entries: held.rawReasons.flatMap((reason) => mergeStopReasonsOf(reason as Parameters<typeof mergeStopReasonsOf>[0])) });

@@ -440,18 +440,20 @@ export function createReadPullNow(options: Options): ReadPullNow {
         const enforcement = mergeEnforcement(final.value, required.value, ownApp, enabled());
         const lifts = readLifts();
         if (lifts === undefined) return notRead("Lifted stops could not be read");
-        const latest = decision !== undefined && decisionsHash !== runMetered(() => merge.decisionsHash?.())
-          ? unreadDecision("Design decisions changed during the merge check")
-          : decision ?? unreadDecision("Design decisions were skipped because merge stops were holding");
-        const { reasons, decisionsHash: judgedHash = decisionsHash, ...details } = latest;
+        const currentHash = runMetered(() => merge.decisionsHash?.());
+        const latest = decision === undefined ? unreadDecision("Design decisions were skipped because merge stops were holding")
+          : decisionsHash !== currentHash || (decision.decisionsHash !== currentHash && (decision.decisionsHash !== undefined || decision.reasons[0]?.kind !== "design-decision-not-read"))
+            ? unreadDecision("Design decisions changed during the merge check")
+            : decision.stillEligible?.() === false ? unreadDecision("Model eligibility changed during the merge check") : decision;
+        const { reasons, designDecisionAdvisories, designDecisionExcludedFiles } = latest;
         const judged = judge(verified, lifts, reasons);
         const answer = enforcement.diagnostic === undefined || reasons.length > 0 ? judged.answer : readinessWait(enforcement.diagnostic, judged.answer.factsAt);
-        const mayMerge = { ...answer, ...(judgedHash !== undefined && { decisionsHash: judgedHash }) };
+        const mayMerge = { ...answer, ...(currentHash !== undefined && { decisionsHash: currentHash }) };
         const { baseTip, titleBodyDigest } = verified.value;
         const displayed = enforcement.stops === "off" && judged.designDecision === "none" && baseTip && titleBodyDigest
           ? { ...mayMerge, answer: "may-merge" as const } : mayMerge;
         const reply: MergeCheck = { kind: "reading", repository: identity.repository, repositoryId: identity.repositoryId, pr: number,
-          state: "OPEN", headSha: verified.value.head, targetBranch: subject.targetBranch, ...enforcement, ...details,
+          state: "OPEN", headSha: verified.value.head, targetBranch: subject.targetBranch, ...enforcement, designDecisionAdvisories, designDecisionExcludedFiles,
           baseTip, titleBodyDigest, designDecision: judged.designDecision,
           mayMerge,
           rawReasons: judged.rawReasons, keptAnswer: runMetered(() => merge.kept(subject)) };
