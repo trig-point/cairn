@@ -91,6 +91,8 @@
 - 2026-12-30 | 9.7 | added | split | Split two-model compliance reader, readings cache, background pre-read, and benchmark out of 9.2 (CAI-7646).
 - 2026-12-30 | 9.8 | added | split | Split local operator lift proof for Stops and nobody-builds notices out of 9.2 (CAI-7646) so lifts land before day-one refusal.
 - 2026-12-30 | 9.2 | dependency | split | Day-one start refusal waits on local lifts and notices in 9.8 (CAI-7999).
+- 2026-12-30 | 12.1 | added | operator | Operator design decisions add a first-class inconclusive ledger state, explicit scope and assumptions records, and sealed verification packets (CAI-8006).
+- 2026-12-30 | 12.2 | added | operator | Operator design decision keeps Readiness Ledger checks, verification packets, and workflow adapters strictly language-agnostic across stacks (CAI-8008).
 
 Requirement, 2026-12-28, task 3.5 (CAI-7669): a named wait also stands at the start of a ticket's description, and a repair is one on a held ticket in work.
 Requirement, 2026-12-29, task 3.6 (CAI-7887): earlier work also counts when a resumed conversation worked on the ticket before in any open status, and unreadable or unresolvable lifts on a held ticket read not-read.
