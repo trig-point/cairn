@@ -454,6 +454,8 @@ On Windows, both checklists add a step that a Mac does not print, to keep the in
 
 ## Review panel picked by risk
 
+Run `cairn review-panel model-settings` to see the review model settings and where they came from. Add `--json` for compact JSON. If the host cannot answer, the command shows the last saved copy and its read time. An unreadable setting exits with an error.
+
 `cairn review-panel --panel auto` lets the risk level of a commit pick its panel: none, the quick one
 or the full one. It does so only where the review data host's config has `riskPicksPanel` set to
 `true` under `reviewHistory`. Without it, `--panel auto` runs the full panel. No command and no page

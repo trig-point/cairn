@@ -15,7 +15,7 @@ import { DIRECTOR_INBOX_SUFFIX, RESET_NEWS_SUFFIX } from "@cairn/contract/host-s
 import { Readable } from "node:stream";
 import test, { after, type TestContext } from "node:test";
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from "jose";
-import { APPROVE_REVIEW_ROUND, DEFAULT_LANE_MODEL_SETTINGS, defaultReviewModelSettings, REVIEW_MODEL_SETTINGS_UNSET, reviewModelSettingsAnswerSchema, REPORT_QUEUED_CAPABILITY, TRACKED_WORK_SLICES_CAPABILITY, LEASE_RENEW_CAPABILITY, JOIN_ANSWER_CAPABILITY, JOIN_REQUESTS_CAPABILITY, laneModelSettingsAnswerSchema, machineUpdateOutcome, PROTOCOL_VERSION_MAX, PROTOCOL_VERSION_MIN, SIDECAR_AUTH_SUBPROTOCOL, SIDECAR_HEALTHZ_PATH, SIDECAR_TOKEN_SUBPROTOCOL_PREFIX, type ClientMessage, type ServerMessage, UPDATE_RUNNING_CLOSE } from "@cairn/contract";
+import { APPROVE_REVIEW_ROUND, DEFAULT_LANE_MODEL_SETTINGS, defaultReviewModelSettings, REVIEW_MODEL_SETTINGS_UNSET, reviewModelSettingsAnswerSchema, REPORT_QUEUED_CAPABILITY, TRACKED_WORK_SLICES_CAPABILITY, LEASE_RENEW_CAPABILITY, JOIN_ANSWER_CAPABILITY, JOIN_REQUESTS_CAPABILITY, laneModelSettingsAnswerSchema, machineUpdateOutcome, PROTOCOL_VERSION_MAX, PROTOCOL_VERSION_MIN, SIDECAR_AUTH_SUBPROTOCOL, SIDECAR_HEALTHZ_PATH, SIDECAR_TOKEN_SUBPROTOCOL_PREFIX, type ClientMessage, type LiveFault, type ServerMessage, UPDATE_RUNNING_CLOSE } from "@cairn/contract";
 import { CONNECTOR_CLOSE_REVOKED_CODE, CONNECTOR_PROTOCOL_VERSION, CONNECTOR_PROTOCOL_VERSION_MIN, PROVIDER_USAGE_VERSION, PROVIDER_USAGE_FRAME, decodeSocketText, decodeUsageSnapshot, LANE_MESSAGE_TYPES, LANE_PROFILE_SUBPROTOCOL, machineSubprotocols, serializeFrame, type ConnectorActionReplyFrame, type ConnectorActionRequestFrame, type HarnessReport, type RawAgentSnapshot } from "@cairn/contract/fleet";
 import { configSchema, resolveConfigFilePath, resolveFleetStatePath, SecretValue, type CairnConfig } from "@cairn/contract/config";
 import { roleGuideLine } from "@cairn/contract/guides";
@@ -1646,11 +1646,13 @@ async function orchestratorWakeWorld(context: TestContext, requireIdleComposer?:
   context.mock.timers.enable({ apis: ["Date"], now });
   const rig = await autoCloseWorld(context, { ...(requireIdleComposer === true ? { requireIdleComposer, boundPrompt: true } : {}),
     reportParentRole: "orchestrator" });
-  const send = async (requestId: string) => {
-    rig.lane.socket.send(JSON.stringify({ type: "agent.message.request", requestId, parent: true, question: false,
+  const send = async (requestId: string, urgent?: LiveFault) => {
+    rig.lane.socket.send(JSON.stringify({ type: "agent.message.request", requestId, parent: true, question: false, urgent,
       text: requestId, senderRef: { kind: "pane", value: completingLane.pane_id } }));
     await waitFor(() => replyTo(rig.lane.messages, requestId, "agent.message.result") !== undefined, "the host answers");
-    assert.partialDeepStrictEqual(replyTo(rig.lane.messages, requestId, "agent.message.result"), { outcome: "delivered" });
+    const result = replyTo(rig.lane.messages, requestId, "agent.message.result");
+    assert.partialDeepStrictEqual(result, { outcome: "delivered" });
+    return result;
   };
   const entries = () => {
     const db = new DatabaseSync(rig.world.config.sidecar.fleet!.statePath + DIRECTOR_INBOX_SUFFIX, { readOnly: true });
@@ -1699,6 +1701,21 @@ void test("the composed host wakes an orchestrator after gathering lane mail and
   await waitFor(() => rig.prompts().length === 2 || rig.entries()[1]?.wake_problem !== null, "the second wake reaches the connector");
   assert.equal(rig.entries()[1]?.wake_problem, null);
   assert.equal(rig.prompts().length, 2);
+});
+
+void test("the composed host returns the immediate guarded urgent prompt receipt", async context => {
+  const rig = await orchestratorWakeWorld(context, true);
+  const urgent = { kind: "live-fault", reason: "Service stopped" } as const;
+  const result = await rig.send("live fault", urgent);
+  assert.partialDeepStrictEqual(result, { urgentPrompt: "typed" });
+  assert.equal(rig.prompts().length, 1);
+  const prompt = rig.prompts()[0]!.payload;
+  assert.partialDeepStrictEqual(prompt, { requireIdleComposer: true });
+  assert.match(prompt.text, /cairn-sender: your-lane name=completing-lane/u);
+  assert.match(prompt.text, /cairn agent inbox ack [a-f0-9-]+/u);
+  assert.equal(rig.entries().length, 1);
+  await rig.send("live fault", urgent);
+  assert.equal(rig.prompts().length, 1);
 });
 
 void test("the composed host records an orchestrator wake problem for a connector without the idle composer capability", async (context) => {

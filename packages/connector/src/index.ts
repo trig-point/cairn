@@ -311,4 +311,4 @@ export { laneCopiesPath, readLaneCopyRemoval } from "./lane-copies/store.ts";
 
 export { hasMuseProofReader, museBack } from "./muse-sessions.ts";
 export { CLAUDE_FINAL, CODEX_FINAL } from "./last-turn.ts";
-export { requestReviewModelSettings } from "./review-model-settings.ts";
+export { readModelSettings, readReviewModelSettings } from "./model-settings-reader.ts";
