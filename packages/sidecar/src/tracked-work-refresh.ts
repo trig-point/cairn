@@ -2146,6 +2146,7 @@ export async function startTrackedWork(options: Readonly<{
       readyWaits: waits,
       readDecisionStart,
       ...refresher === undefined ? {} : { readyTickets: () => refresher.readyTickets(), mayStart: createMayStart({ store: () => (open ? store : undefined), choose, github: merges, reads: mayStarts, schedule, diagnostics, lifts: options.lifts,
+        hasTeam: (connectionId, prefix) => teamKeys.holds(connectionId, prefix), staleAfterMs: (connectionId) => (snapshot.policies.get(connectionId) ?? unconfigured).staleAfterMs,
         decisionStops: options.decisionCompliance?.stops, shutdown: AbortSignal.any([refresher.shutdownSignal, lookups.signal]) }),
         startReasons: createStartReasons({ store: () => (open ? store : undefined), choose, github: merges, diagnostics, cachedDecisionAdvice, decisionStops: options.decisionCompliance?.stops }),
         startPulls: linkedPullsBefore(() => (open ? store : undefined), (connectionId) => {
