@@ -140,6 +140,14 @@ function storeOperations(db: DatabaseSync) {
     revokeKey: (appId: string, keyId: string, at: string) =>
       db.prepare("UPDATE app_keys SET revokedAt = ? WHERE appId = ? AND keyId = ? AND revokedAt IS NULL").run(at, appId, keyId).changes !== 0,
     getConversation,
+    purgeNode(owner: Owner) {
+      return db.prepare(`SELECT workerNodeId FROM conversations JOIN purge_tombstones USING (conversationId, appId, workerNodeId)
+        WHERE conversations.appId = ? AND appUserId = ? AND conversationId = ? AND deletedAt IS NOT NULL AND completedAt IS NULL`).get(...owner)?.workerNodeId as string | undefined;
+    },
+    recoverTurns(at: string) {
+      db.prepare(`UPDATE conversations SET lastTurnJson = json_object('turnId', activeTurnId, 'status', 'failed', 'finishedAt', ?),
+        activeTurnId = NULL, updatedAt = ? WHERE activeTurnId IS NOT NULL`).run(at, at);
+    },
     listConversations: (appId: string, appUserId: string) => db.prepare(
       "SELECT * FROM conversations WHERE appId = ? AND appUserId = ? AND deletedAt IS NULL ORDER BY createdAt, conversationId").all(appId, appUserId) as Conversation[],
     addConversation(chat: Omit<Conversation, "deletedAt" | "lastTurnJson" | "activeTurnId">) {

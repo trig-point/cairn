@@ -200,16 +200,15 @@ function bridgeServer(settings: Settings, invoke: (call: Call, signal: AbortSign
 
 type Turn = ReturnType<typeof createToolTurn>;
 
-export async function startToolBridge(binding: WorkerBinding, settings: Settings, getTurn: () => Turn | undefined, corpus: CorpusToolPort | (() => CorpusToolPort)) {
+export async function startToolBridge(binding: WorkerBinding, settings: Settings, getTurn: () => Turn | undefined, corpus: CorpusToolPort) {
   const server = bridgeServer(settings, async ({ name, arguments: args }, requestSignal) => {
     const turn = getTurn();
     if (turn === undefined) return closed();
-    const port = () => typeof corpus === "function" ? corpus() : corpus;
     switch (name) {
       case "ask_user": return turn.question(askSchema.parse(args), requestSignal);
-      case "corpus_search": return turn.corpus(signal => port().search(schemas.corpusSearchRequest.parse(args), signal), requestSignal);
-      case "corpus_get": return turn.corpus(signal => port().get(schemas.corpusDocRequest.parse(args), signal), requestSignal);
-      case "corpus_list": return turn.corpus(signal => port().list(schemas.corpusListRequest.parse(args), signal), requestSignal);
+      case "corpus_search": return turn.corpus(signal => corpus.search(schemas.corpusSearchRequest.parse(args), signal), requestSignal);
+      case "corpus_get": return turn.corpus(signal => corpus.get(schemas.corpusDocRequest.parse(args), signal), requestSignal);
+      case "corpus_list": return turn.corpus(signal => corpus.list(schemas.corpusListRequest.parse(args), signal), requestSignal);
       default: return turn.callback(name, args as Callback["args"], requestSignal);
     }
   });

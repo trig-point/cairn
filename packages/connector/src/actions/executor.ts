@@ -1,4 +1,4 @@
-import { APP_AGENT_ACTIONS, type AppAgentResult } from "@cairn/contract/fleet";
+import { APP_AGENT_ACTIONS, type AppAgentRequest, type AppAgentResult } from "@cairn/contract/fleet";
 import type { createAppAgentRelay } from "../app-agent/relay.ts";
 import { inspectAgentEnvironment } from "@cairn/agent-environment";
 import { GATEWAYS_MOVING } from "@cairn/contract/fleet";
@@ -1152,11 +1152,8 @@ const DAEMON_NO_EFFECT_REFUSALS: Readonly<
   "gateway.key.issue": new Map(),
   "gateway.key.store": new Map(),
   "gateway.keys.reconcile": new Map(),
-  "app-agent.turn.start": new Map(),
-  "app-agent.tool.result": new Map(),
-  "app-agent.question.answer": new Map(),
-  "app-agent.stop": new Map(),
-  "app-agent.purge": new Map(),
+  "app-agent.turn.start": new Map(), "app-agent.tool.result": new Map(), "app-agent.question.answer": new Map(),
+  "app-agent.stop": new Map(), "app-agent.purge": new Map(),
   // It reads codex-lb over loopback; nothing reaches the daemon.
   "balancer.accounts": new Map(),
   "balancer.gatewayEndpoints": new Map(),
@@ -1167,6 +1164,8 @@ const DAEMON_NO_EFFECT_REFUSALS: Readonly<
   "terminal.run": new Map([["pane_not_found", "not-found"]]),
   "terminal.run.read": new Map([["pane_not_found", "not-found"]]),
 };
+const isAppAgentAction = (request: ConnectorActionRequestFrame): request is ConnectorActionRequestFrame & AppAgentRequest =>
+  APP_AGENT_ACTIONS.some(action => action === request.action);
 const PANE_FOLDER_MILLISECONDS = 2_000;
 const INBOX_ACTIONS: ReadonlySet<UplinkActionName> = new Set(["corpus.inbox", "corpus.promote", "corpus.discard"]);
 const TRANSCRIPT_ACTIONS: ReadonlySet<UplinkActionName> = new Set(["transcript.read", "transcript.item.read"]);
@@ -1498,8 +1497,7 @@ export class ActionExecutor {
     this.appAgent = options.appAgent;
     this.supportedActions = new Set(
       (options.supportedActions ?? UPLINK_ACTION_NAMES).filter((actionName) =>
-        (this.appAgent !== undefined || !APP_AGENT_ACTIONS.some(action => action === actionName))
-        && (actionName !== "review-round.checkpoint" || this.reviewRoundCheckpoint !== undefined)
+        (this.appAgent !== undefined || !APP_AGENT_ACTIONS.some(action => action === actionName)) && (actionName !== "review-round.checkpoint" || this.reviewRoundCheckpoint !== undefined)
         && (actionName !== "review-round.write" || (this.reviewRoundWrite !== undefined && (options.platform ?? process.platform) !== "win32"))
         && (!["agent.start.attempt", "bulk-move.hold"].includes(actionName) || this.startAttempts !== undefined)
         && (!["lane.copy", "lane.copies"].includes(actionName) || this.laneCopies !== undefined)
@@ -2027,6 +2025,7 @@ export class ActionExecutor {
   }
 
   private async execute(entry: PendingAction): Promise<ActionResult> {
+    if (isAppAgentAction(entry.request)) return this.executeAppAgent(entry.request, entry);
     switch (entry.request.action) {
       case "bulk-move.hold":
         return await this.executeBulkMoveHold(entry, entry.request.payload.operationId);
@@ -2139,12 +2138,6 @@ export class ActionExecutor {
         const { claudeSessionId, from, pressId } = entry.request.payload;
         return await this.compactState(entry, claudeSessionId, from, pressId);
       }
-      case "app-agent.turn.start":
-      case "app-agent.tool.result":
-      case "app-agent.question.answer":
-      case "app-agent.stop":
-      case "app-agent.purge":
-        return await this.executeAppAgent(entry.request, entry);
       case "gateway.key.issue":
       case "gateway.key.store":
       case "gateway.keys.reconcile":
@@ -2163,11 +2156,13 @@ export class ActionExecutor {
     throw new ActionRefusalError("unsupported-action", "Action is not supported");
   }
 
-  private executeAppAgent(request: Parameters<NonNullable<ActionExecutorOptions["appAgent"]>["execute"]>[0], entry: PendingAction) {
+  private executeAppAgent(request: AppAgentRequest, entry: PendingAction) {
     if (this.appAgent === undefined) throw new ActionRefusalError("unsupported-action", "App agents unavailable");
-    this.assertRunnable(entry);
-    entry.sent = true;
-    return this.appAgent.execute(request, entry.link, entry.abort.signal);
+    return this.appAgent.execute(request, entry.link, entry.abort.signal, () => {
+      const admission = this.admit(entry);
+      if (admission.kind !== "ok") throw new ActionRefusalError(refusalCodeForAdmission(admission.kind), "App agent action refused");
+      entry.sent = true;
+    });
   }
 
   private async executeProviderKeys(stores: BalancerKeys, request: ProviderKeysRequest, entry: PendingAction): Promise<ActionResult> {

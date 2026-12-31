@@ -1085,7 +1085,8 @@ export class FleetConnector {
     for (const stop of [() => this.dispatchRoster?.stop(), () => this.laneTickets?.close(),
       () => this.options.slashCommands?.stop(), () => this.options.environmentProbe?.stop(), () => this.options.stopLaunchModels?.(),
       () => this.options.fleetSettings?.stop(), () => this.options.corpusPublication?.stop()]) budget.attempt(stop);
-    const corpusReaderStop = Promise.resolve().then(() => this.options.corpusReader?.stop());
+    const corpusReaderStop = Promise.all([Promise.resolve().then(() => this.options.corpusReader?.stop()),
+      Promise.resolve().then(() => this.options.appAgent?.stop())]).then(() => undefined);
     void corpusReaderStop.catch(() => undefined);
     if (this.reconnectTimer !== undefined) {
       budget.attempt(() => this.reconnectDelayTimer.clearTimeout(this.reconnectTimer));
@@ -1104,7 +1105,6 @@ export class FleetConnector {
     budget.attempt(() => this.fence.controlLinkChanged());
     budget.attempt(() => this.restartSweep?.stop());
     budget.attempt(() => this.actionExecutor?.stop());
-    void this.options.appAgent?.stop()?.catch(error => this.onDiagnostic("App worker shutdown failed", error));
     budget.attempt(() => { if (control !== undefined) this.corpusRelay?.linkGone(control); });
     budget.attempt(() => { if (control !== undefined) this.profileLinkGone(control); });
     budget.attempt(() => this.selfRevoke.stop());
@@ -2003,7 +2003,7 @@ export class FleetConnector {
     socket.onClose((close) => {
       usage?.close();
       link.noteClosed();
-      if (this.controlLink === link) this.options.appAgent?.uplinkLost();
+      this.options.appAgent?.uplinkLost(link);
       this.localReviewJudge.linkGone(link);
       this.corpusRelay?.linkGone(link);
       this.profileLinkGone(link);
@@ -2463,27 +2463,23 @@ export class FleetConnector {
     return this.options.corpusTools === undefined ? {} : { corpusTools: this.options.corpusTools() };
   }
 
-  private corpusHelloFields(): { corpusTools?: CorpusToolsReport; corpusSectionRead?: true } {
+  private corpusHelloFields(): { corpusTools?: CorpusToolsReport; corpusSectionRead?: true; appAgent?: true } {
     return {
       ...this.corpusToolsField(),
+      ...(this.options.appAgent !== undefined && this.options.daemonClient !== undefined ? { appAgent: true } : {}),
       ...(this.options.readCorpusSection === undefined ? {} : { corpusSectionRead: true }),
     };
   }
 
-  private appAgentHello(): { appAgent?: true } {
-    return this.options.appAgent !== undefined && this.options.daemonClient !== undefined ? { appAgent: true } : {};
-  }
-
   private applyGatewayMove(moving: Extract<SidecarToConnectorFrame, { type: "connector.hello.ack" }>["gatewaysMoving"]) {
     this.options.gatewayMove?.hostMove(moving === true);
-    if (moving) void this.options.appAgent?.stop()?.catch(error => this.onDiagnostic("App worker stop failed", error));
+    if (moving === true) void this.options.appAgent?.stop()?.catch(error => this.onDiagnostic("App worker stop failed", error));
   }
 
   private helloFrame(control = false): ConnectorToSidecarFrame {
     const frame = {
       type: "connector.hello",
       ...(control ? { ...this.options.machineName?.(), ...this.slashCommandField(), ...this.reviewHistory.judgeHelloField(), ...this.memberLaunchField(), ...this.corpusHelloFields(),
-        ...this.appAgentHello(),
         managedPlacement: 1 as const, knowledgeRecord: true as const, knowledgeRead: true as const, knowledgeTopicList: true as const, knowledgeQuiz: true as const, knowledgeNameTopic: true as const, directWriteReceipts: true as const, boundPrompt: true as const, directorRole: true as const } : {}),
       ...this.advertisedGeminiHello(control),
       ...this.googleSignInHello(control),
@@ -3079,7 +3075,9 @@ export class FleetConnector {
       this.usageHeartbeat?.close();
       this.signInPair?.reset();
     }
-    if (this.receiptAdmittedLink === link && previous !== link) this.options.reviewCapacity?.admit?.(nodeId);
+    if (this.receiptAdmittedLink === link && previous !== link) {
+      this.options.appAgent?.uplinkRestored(); this.options.reviewCapacity?.admit?.(nodeId);
+    }
     this.judgeHistoryAckLink = judgeHistory === true ? this.receiptAdmittedLink : undefined;
   }
 

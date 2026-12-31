@@ -103,12 +103,14 @@ function output(events: Event[]) {
 await withSharedPowerShell(async () => {
   await test("an expired uplink lease stops the active worker and releases its route", ceiling, async context => {
     const { supervisor, input, step, released } = await fixture(context, "warm", { uplinkLossLeaseMs: 10 });
-    const running = await supervisor.startTurn({ ...input, text: "hang" });
-    supervisor.uplinkLost(); step(9); assert.equal(released(), 0);
-    supervisor.uplinkRestored(); step(10); assert.equal(released(), 0);
-    supervisor.uplinkLost(); step(20);
-    assert.equal(released(), 1);
-    assert.equal(await running.completed, "failed");
+    const hang = () => supervisor.startTurn({ ...input, text: "hang" });
+    const retire = () => supervisor.uplinkLost([input.conversationId]);
+    const first = await hang(); retire(); step(9); assert.equal(released(), 0);
+    supervisor.uplinkRestored(); assert.equal(released(), 1); assert.equal(await first.completed, "failed");
+    const second = await hang(); step(10); assert.equal(released(), 1);
+    retire(); step(20); assert.equal(released(), 2); assert.equal(await second.completed, "failed");
+    const third = await hang(); retire(); step(30);
+    assert.equal(released(), 3); assert.equal(await third.completed, "failed");
   });
   await test("restricted worker bridges only pinned tools and ends after the matching tool result", ceiling, async context => {
     const { supervisor, input, events, released } = await fixture(context, "callback"), call = Promise.withResolvers<Extract<Event, { type: "tool_call" }>>();
@@ -169,11 +171,15 @@ await withSharedPowerShell(async () => {
       const first = output(events.splice(0)); assert.equal(first.resumed, false);
       assert.equal(await (await supervisor.startTurn(input)).completed, "completed");
       assert.equal(output(events.splice(0)).pid, first.pid); step(definition.limits.idleStopMs);
+      assert.equal(await (await supervisor.startTurn({ ...input, questions: true })).completed, "completed");
+      const changed = output(events.splice(0)); assert.match(changed.allowed, /ask_user/u);
+      assert.equal(await (await supervisor.startTurn(input)).completed, "completed");
+      assert.doesNotMatch(output(events.splice(0)).allowed, /ask_user/u); step(2 * definition.limits.idleStopMs);
       await assert.rejects(supervisor.startTurn({ ...input, definition: { ...definition, definitionVersion: 2 } }), { code: "definition_mismatch" });
       assert.equal(await (await supervisor.startTurn(input)).completed, "completed");
       const resumed = output(events); assert.equal(resumed.resumed, true); assert.equal(resumed.session, first.session); assert.equal(resumed.cwd, first.cwd);
       assert.notEqual(resumed.pid, first.pid);
-      await supervisor.onHostMove(); assert.equal(opened(), 2); assert.equal(released(), 2);
+      await supervisor.onHostMove(); assert.equal(opened(), 4); assert.equal(released(), 4);
     } finally { await supervisor.purge(input.conversationId); }
   });
   await test("spawn refusal and worker crash release routes without leaking stderr or errors", ceiling, async context => {

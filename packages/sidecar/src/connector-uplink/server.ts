@@ -952,11 +952,8 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     this.mergedPullRequests = read;
   }
   private corpusRelay: CorpusRelayPort | undefined;
-  private appAgent?: {
-    event(leg: object, frame: AppAgentEvent): void;
-    corpus(leg: object, frame: AppAgentCorpus): Promise<CorpusReadResult>;
-    disconnected(leg: object): void;
-  };
+  private appAgent?: { event(leg: object, frame: AppAgentEvent): void;
+    corpus(leg: object, frame: AppAgentCorpus): Promise<CorpusReadResult>; disconnected(leg: object): void };
   private corpusReads: CorpusReadRouter | undefined;
   private readonly agentProfiles: FleetAgentProfiles | undefined;
   private readonly profileAuthorizationStore: AgentProfileAuthorizationStore | undefined;
@@ -1067,7 +1064,6 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
   }
 
   public useAppAgentRelay(relay: NonNullable<ConnectorUplinkServer["appAgent"]>) { this.appAgent = relay; }
-
   public appAgentRoute(nodeId: string, action: AppAgentRequest["action"], budgetMs: number) {
     const leg = this.connections.get(nodeId)?.leg;
     if (leg === undefined || leg.closed) throw appAgentRefusal(503, "worker_node_offline");
@@ -2420,15 +2416,10 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
 
   private receiveAppAgent(leg: AdmittedLeg, frame: Extract<ConnectorToSidecarFrame, { type: "connector.app-agent.event" | "connector.app-agent.corpus" }>) {
     if (leg.closed || this.connections.get(leg.nodeId)?.leg !== leg || this.appAgent === undefined) return;
-    try {
-      if (frame.type === "connector.app-agent.event") this.appAgent.event(leg, frame);
-      else void this.appAgent.corpus(leg, frame)
-        .catch(error => { this.onDiagnostic("App agent corpus read failed", error); return sectionNotFound; })
-        .then(result => { if (!leg.closed) this.sendOn(leg, { type: "connector.corpus.read.reply", requestId: frame.requestId, result }); });
-    } catch (error) {
-      this.onDiagnostic("App agent event failed", error);
-      this.closeLeg(leg, CLOSE_PROTOCOL_VIOLATION, "app agent event refused");
-    }
+    if (frame.type === "connector.app-agent.event") this.appAgent.event(leg, frame);
+    else void this.appAgent.corpus(leg, frame)
+      .catch(error => { this.onDiagnostic("App agent corpus read failed", error); return sectionNotFound; })
+      .then(result => { if (!leg.closed) this.sendOn(leg, { type: "connector.corpus.read.reply", requestId: frame.requestId, result }); });
   }
 
   private handleCorpusFrame(leg: AdmittedLeg, frame: ConnectorToSidecarFrame): boolean {

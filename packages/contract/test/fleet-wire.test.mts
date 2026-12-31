@@ -2900,10 +2900,10 @@ void test("a lane copy request and its answers cross the wire, and a bad one is 
   }
   assert.throws(() => parseConnectorFrame(JSON.stringify({ ...reply, result: { kind: "copy", root: "/r" } })), UplinkWireError);
 });
-void test("app agent events require a matching turn and positive worker generation", () => {
+void test("app agent event frames require a positive worker generation and preserve both turn IDs", () => {
   const frame = { type: "connector.app-agent.event", nodeId: "worker", conversationId: "chat", workerGeneration: 1, turnId: "turn",
     event: { type: "turn_done", turnId: "turn", reason: "completed" } };
   assert.deepEqual(parseConnectorFrame(JSON.stringify(frame)), frame);
-  assert.throws(() => parseConnectorFrame(JSON.stringify({ ...frame, turnId: "another" })));
+  assert.deepEqual(parseConnectorFrame(JSON.stringify({ ...frame, turnId: "another" })), { ...frame, turnId: "another" });
   assert.throws(() => parseConnectorFrame(JSON.stringify({ ...frame, workerGeneration: 0 })));
 });

@@ -103,6 +103,7 @@ const GATEWAY_KEY_ACTIONS: readonly string[] = ["gateway.key.issue", "gateway.ke
 const FILE_READ_ACTIONS: readonly string[] = ["file.read"];
 // Offered only by a connector with a model gateway, which these connectors are not (CAI-7029).
 const NOT_OFFERED_HERE: readonly string[] = [
+  "app-agent.turn.start", "app-agent.tool.result", "app-agent.question.answer", "app-agent.stop", "app-agent.purge",
   "agent.switch",
   "agent.paid-model.read",
   "balancer.accounts",
@@ -837,6 +838,21 @@ function githubTokenReconnectFixture(options: Partial<FleetConnectorOptions> = {
   admit(first);
   return { connector, first, next, admit, redial: () => { redial(); next.open(); }, reconnect: () => { redial(); next.open(); admit(next); } };
 }
+
+void test("app agent control rejects stale fences and only stops for a confirmed move", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async context => {
+  let stopped = 0, restored = 0, executed = false;
+  const { connector, first, reconnect } = githubTokenReconnectFixture({ daemonClient: { request: () => Promise.resolve({ type: "ok" }) },
+    appAgent: { execute(_request, _link, _signal, admit) { admit?.(); executed = true; return Promise.resolve({ accepted: true }); },
+      uplinkLost() {}, uplinkRestored() { restored++; }, stop() { stopped++; return Promise.resolve([]); }, readReply: () => false } });
+  context.after(() => connector.stop());
+  first.receive(serializeFrame({ type: "connector.hello.ack", protocolVersion: CONNECTOR_PROTOCOL_VERSION, nodeId: CREDENTIAL.nodeId, gatewaysMoving: "move-unknown", fence: 1 }));
+  assert.equal(stopped, 0);
+  first.receive(serializeFrame({ type: "connector.action.request", action: "app-agent.stop", requestId: "app-fixture", nodeId: CREDENTIAL.nodeId,
+    fence: 0, daemonGeneration: 0, budgetMs: 5_000, payload: { conversationId: "chat" } }));
+  assert.ok(await waitUntil(() => first.sent.some(text => parseConnectorFrame(text).type === "connector.action.reply"), CONNECTOR_TEST_HANG_CEILING_MS));
+  assert.equal(executed, false); assert.match(first.sent.find(text => parseConnectorFrame(text).type === "connector.action.reply") ?? "", /"code":"stale-fence"/u);
+  first.remoteClose("disconnected", 1001); reconnect(); assert.equal(restored, 2);
+});
 
 function githubTokenRequestOn(socket: FakeSocket) {
   const requests = socket.sent.map((frame) => parseConnectorFrame(frame)).filter(frame => frame.type === "connector.github-token.request");
