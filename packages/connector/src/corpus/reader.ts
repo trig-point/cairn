@@ -1,5 +1,8 @@
 import { CORPUS_WIRE_READ_TOOL_NAMES, SUGGEST_TOPICS_INTERNAL_READ, typedCorpusDocumentSchema, wantsTypedCorpusRead, type CorpusHelperReading, type CorpusWireReadToolName, corpusReaderRestartingMessage, corpusReaderSilentMessage, notCorpusHostMessage } from "@cairn/contract";
-import { CORPUS_READER_WAIT_MS, type CorpusReadResult } from "@cairn/contract/fleet";
+import { CORPUS_READER_WAIT_MS, type CorpusReadResult, type SidecarToConnectorFrame } from "@cairn/contract/fleet";
+import { createFileCorpusSectionPort, normalizeSectionScope, type CorpusSectionDefinition } from "@cairn/corpus-core";
+import { ReadError } from "@cairn/corpus-core/errors";
+import { isAbsolute } from "node:path";
 import type { UplinkTimer } from "../uplink/socket.ts";
 import type { PublisherCommand } from "./mcp-stdio.ts";
 import { createCorpusReaderSession, type CorpusReaderSession } from "./reader-transport.ts";
@@ -41,6 +44,29 @@ export interface CorpusReaderPort {
   current(): CorpusHelperReading;
   call(tool: CorpusWireReadToolName, arguments_: Readonly<Record<string, unknown>>, signal?: AbortSignal): Promise<CorpusReaderReply>;
 }
+
+type CorpusSectionFrame = Extract<SidecarToConnectorFrame, { type: `corpus.section.${string}` }>;
+type SectionReaderOptions = Pick<CorpusReaderOptions, "canonicalNodeId" | "nodeId" | "onDiagnostic"> & Readonly<{
+  corpusRoot: string | undefined;
+  protectedPrefixes: readonly string[] | undefined;
+}>;
+export const corpusSectionNotFound = {
+  outcome: "refused", refusal: "NOT_FOUND", message: "No such corpus document",
+} as const satisfies CorpusReadResult;
+
+const under = (path: string, prefix: string): boolean => path === prefix || path.startsWith(`${prefix}/`);
+
+function narrowScope(scope: CorpusSectionDefinition, pathPrefix: string | undefined): CorpusSectionDefinition {
+  const prefix = pathPrefix?.normalize("NFC").replace(/^\.\/|\/+$/gu, "");
+  if (!prefix) return scope;
+  return {
+    ...scope,
+    allowedPrefixes: scope.allowedPrefixes.flatMap((allowed) => under(allowed, prefix) ? [allowed] : under(prefix, allowed) ? [prefix] : []),
+    includedPaths: scope.includedPaths?.filter((path) => under(path, prefix)) ?? [],
+  };
+}
+
+const sectionAnswer = (value: object): CorpusReadResult => ({ outcome: "answered", isError: false, text: JSON.stringify(value) });
 
 type Generation = { session: CorpusReaderSession; ready: boolean; pending: Set<() => void>; asking: boolean };
 /** The one wording for a reading process that cannot answer. */
@@ -89,6 +115,44 @@ export class CorpusReader implements CorpusReaderPort {
     this.#exits = this.#recentExits(this.#now());
     return { state: this.#reapingFailure !== undefined || this.#unended > 0 || this.#exits.length >= CORPUS_READER_FAILING_EXITS ? "failing"
       : this.#generation?.ready === true ? "ready" : "restarting", exitsInWindow: this.#exits.length };
+  }
+
+  public static async callSection(options: SectionReaderOptions, frame: CorpusSectionFrame): Promise<CorpusReadResult> {
+    const { corpusRoot, protectedPrefixes, canonicalNodeId, nodeId } = options;
+    if (nodeId !== canonicalNodeId || !protectedPrefixes?.length || !corpusRoot || !isAbsolute(corpusRoot)) return corpusSectionNotFound;
+    if (frame.scope == null) return corpusSectionNotFound;
+    const scope = normalizeSectionScope({
+      ...frame.scope, includedPaths: frame.scope.includedPaths ?? [], excludedPrefixes: frame.scope.excludedPrefixes ?? [],
+    }, protectedPrefixes, nodeId);
+    if (scope.kind === "denied") return corpusSectionNotFound;
+    const request = frame.arguments;
+    const definition = "pathPrefix" in request ? narrowScope(scope, request.pathPrefix) : scope;
+    if (normalizeSectionScope(definition, protectedPrefixes, nodeId).kind === "denied") {
+      if (frame.type === "corpus.section.search") return sectionAnswer({ hits: [], searchMode: "keyword-only" });
+      return sectionAnswer({ docs: [] });
+    }
+    const port = createFileCorpusSectionPort({ canonicalNodeId: nodeId, definition, protectedPrefixes, corpus: { aidbRoot: corpusRoot } });
+    try {
+      switch (frame.type) {
+        case "corpus.section.get": {
+          const { path, h1, mtimeMs, content, redactions, sha256 } = await port.get(frame.arguments.path);
+          return sectionAnswer({ path, h1, mtimeMs, content, redactions, sha256 });
+        }
+        case "corpus.section.list": {
+          const docs = (await port.list()).slice(0, frame.arguments.limit).map(({ path, h1, mtimeMs }) => ({ path, h1, mtimeMs }));
+          return sectionAnswer({ docs });
+        }
+        case "corpus.section.search": {
+          const { query, limit } = frame.arguments;
+          const { hits, searchMode } = await port.search({ query, ...(limit === undefined ? {} : { limit }) });
+          return sectionAnswer({ searchMode, hits: hits.map(({ path, h1, mtimeMs, matchedIn, snippet }) => ({ path, h1, mtimeMs, matchedIn, snippet })) });
+        }
+      }
+    } catch (error) {
+      if (error instanceof ReadError && error.code === "NOT_FOUND") return corpusSectionNotFound;
+      options.onDiagnostic?.("corpus section read failed", error);
+      return { outcome: "refused", refusal: "host-corpus-restarting", message: "Corpus section read failed" };
+    }
   }
 
   public async call(tool: CorpusWireReadToolName, arguments_: Readonly<Record<string, unknown>>, signal?: AbortSignal): Promise<CorpusReaderReply> {

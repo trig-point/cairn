@@ -954,6 +954,7 @@ export const configSchemaForHome = (home?: string) => zod
     corpus: zod
       .object({
         authoringRoot: zod.string().trim().min(1).optional(),
+        protectedPrefixes: zod.array(zod.string().trim().min(1)).optional(),
         databasePath: zod.string().trim().min(1).optional(),
         freshnessWindowMilliseconds: timerDelayMillisecondsSchema.default(
           DEFAULT_CORPUS_FRESHNESS_WINDOW_MILLISECONDS,

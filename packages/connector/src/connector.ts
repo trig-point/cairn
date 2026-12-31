@@ -93,7 +93,7 @@ import {
   type ResizeSocketFactory,
 } from "./daemon/resize.ts";
 import type { CorpusPublisherPort } from "./corpus/publisher.ts";
-import { corpusReaderRestarting, type CorpusReaderPort } from "./corpus/reader.ts";
+import { type CorpusReader, corpusReaderRestarting, corpusSectionNotFound, type CorpusReaderPort } from "./corpus/reader.ts";
 import type { RoutedWriteResults } from "./corpus/operation-records.ts";
 import type { CorpusApprovalPort } from "./corpus/publish-approval.ts";
 import type { CorpusInboxPort } from "./corpus/inbox-port.ts";
@@ -357,6 +357,7 @@ export type FleetConnectorOptions = Readonly<{
   reviewRoundCheckpoint?: ActionExecutorOptions["reviewRoundCheckpoint"];
   reviewRoundWrite?: ActionExecutorOptions["reviewRoundWrite"];
   corpusReader?: CorpusReaderPort;
+  readCorpusSection?: (frame: Parameters<typeof CorpusReader.callSection>[1]) => Promise<CorpusReadResult>;
   reviewHistory?: ReviewHistoryRoute | undefined;
   subscriptionJudge?: import("./subscription-judge.ts").SubscriptionScorer;
   /** Says whether an earlier judge's reservation has ended, with or without a judge on this machine. */
@@ -2463,6 +2464,7 @@ export class FleetConnector {
       ...(control ? { ...this.options.machineName?.(), ...this.slashCommandField(), ...this.reviewHistory.judgeHelloField(), ...this.memberLaunchField(), ...this.corpusToolsField(),
         managedPlacement: 1 as const, knowledgeRecord: true as const, knowledgeRead: true as const, knowledgeTopicList: true as const, knowledgeQuiz: true as const, knowledgeNameTopic: true as const, directWriteReceipts: true as const, boundPrompt: true as const, directorRole: true as const } : {}),
       ...this.advertisedGeminiHello(control),
+      ...(control && this.options.readCorpusSection !== undefined ? { corpusSectionRead: true as const } : {}),
       ...this.googleSignInHello(control),
       protocolVersion: CONNECTOR_PROTOCOL_VERSION,
       forkCommit: this.options.daemon.forkCommit,
@@ -3203,6 +3205,9 @@ export class FleetConnector {
         this.corpusRelay?.readReplyReceived(frame, originatingLink);
         return;
       case "connector.corpus.serve":
+      case "corpus.section.search":
+      case "corpus.section.get":
+      case "corpus.section.list":
         this.serveCorpusRead(frame, originatingLink);
         return;
     }
@@ -3243,12 +3248,15 @@ export class FleetConnector {
   }
 
   /** The reply goes back on the link that asked; the sidecar settles only a reply from that leg. */
-  private serveCorpusRead(frame: ConnectorCorpusServeFrame, link: OwnedSocket): void {
+  private serveCorpusRead(frame: ConnectorCorpusServeFrame | Parameters<typeof CorpusReader.callSection>[1], link: OwnedSocket): void {
     if (this.controlLink !== link) {
       this.onDiagnostic(`ignoring corpus read ${frame.requestId} from a retired control link`);
       return;
     }
-    void this.readFromLocalReader(frame.requestId, frame.tool, frame.arguments, false).then((result) => {
+    const read = frame.type === "connector.corpus.serve"
+      ? this.readFromLocalReader(frame.requestId, frame.tool, frame.arguments, false)
+      : this.options.readCorpusSection?.(frame) ?? Promise.resolve(corpusSectionNotFound);
+    void read.then((result) => {
       if (!link.sendChecked(serializeFrame({ type: "connector.corpus.serve.reply", requestId: frame.requestId, result }))) {
         this.onDiagnostic(`corpus read ${frame.requestId}: its link closed before the reply`);
       }

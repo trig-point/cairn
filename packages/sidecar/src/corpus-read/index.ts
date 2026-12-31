@@ -1,12 +1,20 @@
 import { corpusHostSilentMessage, corpusHostUnreachableMessage, corpusReadLimitMessage, corpusWrongHostMessage } from "@cairn/contract";
 import { randomUUID } from "node:crypto";
-import { CORPUS_MEMBER_READ_DEADLINE_MS, KNOWLEDGE_READ_UPGRADE_REQUIRED, MAX_CORPUS_REQUESTS_PER_MACHINE } from "@cairn/contract/fleet";
+import { CORPUS_MEMBER_READ_DEADLINE_MS, KNOWLEDGE_READ_UPGRADE_REQUIRED, MAX_CORPUS_REQUESTS_PER_MACHINE, parseSidecarFrame } from "@cairn/contract/fleet";
 import type {
   ConnectorCorpusReadFrame,
   ConnectorCorpusServeFrame,
   ConnectorCorpusServeReplyFrame,
   CorpusReadResult,
+  SidecarToConnectorFrame,
 } from "@cairn/contract/fleet";
+
+type SectionFrame = Extract<SidecarToConnectorFrame, { type: `corpus.section.${string}` }>;
+type SectionRequest<TFrame = SectionFrame> = TFrame extends SectionFrame ? Pick<TFrame, "type" | "arguments"> : never;
+export type CorpusSectionReadRequest = SectionRequest;
+export type CorpusSectionReadScope = NonNullable<SectionFrame["scope"]>;
+type HostLookup = (canonicalNodeId: string) => CorpusReadHost | undefined;
+export const sectionNotFound = { outcome: "refused", refusal: "NOT_FOUND", message: "No such corpus document" } as const satisfies CorpusReadResult;
 
 type CorpusReadTimer = Readonly<{
   setTimeout(callback: () => void, delayMs: number): unknown;
@@ -14,7 +22,10 @@ type CorpusReadTimer = Readonly<{
 }>;
 
 /** The canonical host's current control leg: the identity its reply must arrive on, and its sender. */
-export type CorpusReadHost = Readonly<{ leg: object; readsKnowledge?: boolean; listsKnowledgeTopics?: boolean; send(frame: ConnectorCorpusServeFrame): boolean }>;
+export type CorpusReadHost = Readonly<{
+  leg: object; readsKnowledge?: boolean; listsKnowledgeTopics?: boolean; corpusSectionRead?: boolean;
+  send(frame: ConnectorCorpusServeFrame | SectionFrame): boolean;
+}>;
 
 type CorpusReadRouterOptions = Readonly<{
   canonicalNodeId: string;
@@ -55,7 +66,7 @@ export class CorpusReadRouter {
   }
 
   /** `hostFor` answers undefined while the canonical machine has no control leg that can serve reads. */
-  public relay(memberNodeId: string, frame: ConnectorCorpusReadFrame, hostFor: (canonicalNodeId: string) => CorpusReadHost | undefined,
+  public relay(memberNodeId: string, frame: ConnectorCorpusReadFrame, hostFor: HostLookup,
     memberListsKnowledgeTopics = false): Promise<CorpusReadResult> {
     if (frame.canonicalNodeId !== this.#canonicalNodeId) {
       return Promise.resolve({
@@ -64,10 +75,8 @@ export class CorpusReadRouter {
         message: corpusWrongHostMessage(this.#canonicalNodeId, frame.canonicalNodeId),
       });
     }
-    const open = this.#inFlight.get(memberNodeId) ?? 0;
-    if (open >= this.#maxReadsPerMachine) {
-      return Promise.resolve({ outcome: "refused", refusal: "read-limit-reached", message: corpusReadLimitMessage(memberNodeId) });
-    }
+    const limited = this.#readLimit(memberNodeId);
+    if (limited !== undefined) return Promise.resolve(limited);
     const canonical = hostFor(this.#canonicalNodeId);
     // Connection loss is distinct from the connected host's reader restarting.
     if (canonical === undefined) return Promise.resolve(this.#unreachable("no-connector"));
@@ -84,7 +93,32 @@ export class CorpusReadRouter {
           message: `Upgrade ${component} to list topics. Nothing was sent.` });
       }
     }
-    const requestId = randomUUID();
+    return this.#send(memberNodeId, canonical, { type: "connector.corpus.serve", requestId: randomUUID(), tool: frame.tool, arguments: frame.arguments });
+  }
+
+  public async relaySection(memberNodeId: string, savedSection: CorpusSectionReadScope | undefined, request: CorpusSectionReadRequest,
+    hostFor: HostLookup): Promise<CorpusReadResult> {
+    if (!this.#canonicalNodeId || savedSection?.canonicalNodeId !== this.#canonicalNodeId) return sectionNotFound;
+    const canonical = hostFor(this.#canonicalNodeId);
+    if (canonical?.corpusSectionRead !== true) return sectionNotFound;
+    const args: Record<string, unknown> = { ...request.arguments };
+    delete args.scope;
+    const frame = parseSidecarFrame(JSON.stringify({ type: request.type, requestId: randomUUID(), scope: savedSection, arguments: args }));
+    if ((frame.type !== "corpus.section.search" && frame.type !== "corpus.section.get" && frame.type !== "corpus.section.list") ||
+      frame.scope === null) return sectionNotFound;
+    return this.#readLimit(memberNodeId) ?? this.#send(memberNodeId, canonical, frame);
+  }
+
+  #readLimit(memberNodeId: string): CorpusReadResult | undefined {
+    if ((this.#inFlight.get(memberNodeId) ?? 0) >= this.#maxReadsPerMachine) {
+      return { outcome: "refused", refusal: "read-limit-reached", message: corpusReadLimitMessage(memberNodeId) };
+    }
+    return undefined;
+  }
+
+  #send(memberNodeId: string, canonical: CorpusReadHost, frame: ConnectorCorpusServeFrame | SectionFrame): Promise<CorpusReadResult> {
+    const open = this.#inFlight.get(memberNodeId) ?? 0;
+    const { requestId } = frame;
     this.#inFlight.set(memberNodeId, open + 1);
     return new Promise((resolve) => {
       const deadline = this.#timer.setTimeout(() => this.#settle(requestId, restarting(corpusHostSilentMessage(this.#canonicalNodeId))), this.#deadlineMs);
@@ -93,7 +127,7 @@ export class CorpusReadRouter {
         memberNodeId,
         settle: (result) => { this.#timer.clearTimeout(deadline); resolve(result); },
       });
-      if (!canonical.send({ type: "connector.corpus.serve", requestId, tool: frame.tool, arguments: frame.arguments })) {
+      if (!canonical.send(frame)) {
         this.#settle(requestId, this.#unreachable("connection-lost"));
       }
     });

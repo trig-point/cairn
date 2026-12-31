@@ -907,6 +907,10 @@ export async function buildConnector(
     providerUsage: { sources: getLocalProviderUsage(config), readers: heldUsageReaders(
       { claude: openTeamClaudeUsage, codex: createCodexLbUsageReader({ resetAccountKeyPath: join(connectorConfig.paths.stateRoot, "codex-limits.account-key"), onDiagnostic }) }, () => modelGateway?.held() !== undefined) },
     ...(corpusReader === undefined ? {} : { corpusReader }),
+    ...(config.corpus.canonicalNodeId === credential.nodeId ? { readCorpusSection: (frame) => CorpusReader.callSection({
+      nodeId: credential.nodeId, canonicalNodeId: config.corpus.canonicalNodeId,
+      corpusRoot: config.corpus.authoringRoot, protectedPrefixes: config.corpus.protectedPrefixes, onDiagnostic,
+    }, frame) } : {}),
     ...(corpusInbox === undefined ? {} : { corpusInbox }),
     ...await canonicalApprovalOptions(config, corpusInbox !== undefined, credential.nodeId, environment, corpusApprovalAccessKeySet, onDiagnostic),
     ...(publicationJob === undefined ? {} : {
