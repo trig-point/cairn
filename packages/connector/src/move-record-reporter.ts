@@ -1,4 +1,3 @@
-import { createHash, generateKeyPairSync, type KeyObject } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { MAX_CLIENT_FRAME_BYTES } from "@cairn/contract";
 import type { ConfigEnvironment } from "@cairn/contract/config";
@@ -9,9 +8,11 @@ import { followRecord, readRecordEntries, readRunningMove, saveRecordCopy } from
 import { followEndedMove } from "@cairn/contract/program-run";
 import { describeLockRefusal, exchangeMoveRecord, protectInstallLock, readRunningInstall, resolveRoleMoveLockPath, tryTakeRunLock, withMoveRecordSave } from "@cairn/host-service";
 
+import { createMoveReceiver } from "@cairn/host-service/move-transfer";
+
 type Question = Extract<MoveQuestionMessage, { question: number }>;
 type Answer = Omit<MoveAnswer, "machine">;
-type ReceiverKey = Readonly<{ question: number; fingerprint: string; privateKey: KeyObject; publicKey: KeyObject }>;
+type ReceiverAttempt = Readonly<{ question: number; key: ReturnType<typeof createMoveReceiver> }>;
 
 export async function followMoveEnd(move: EndedMove, environment: ConfigEnvironment, localNodeId: string): Promise<boolean> {
   const path = resolveRoleMoveLockPath(environment);
@@ -24,21 +25,19 @@ export async function followMoveEnd(move: EndedMove, environment: ConfigEnvironm
   } finally { attempt.lock.release(); }
 }
 
-function makeReceiverKey(question: number): ReceiverKey {
-  const pair = generateKeyPairSync("x25519");
-  const fingerprint = createHash("sha256").update(pair.publicKey.export({ format: "der", type: "spki" })).digest("hex");
-  return { question, fingerprint, ...pair };
-}
-
 function reason(error: unknown): string {
   return ((error instanceof Error ? error.message || error.name : String(error)) || "The error had no details.").slice(0, 1_000);
 }
 
 /** Owns one connector's record confirmations and its receiving key for the current attempt. */
 export function createMoveRecordReporter(environment: ConfigEnvironment) {
-  let receiver: ReceiverKey | undefined;
+  let receiver: ReceiverAttempt | undefined;
   return {
-    receiverKey: (fingerprint: string) => receiver?.fingerprint === fingerprint ? receiver : undefined,
+    async receiverKey(fingerprint: string) {
+      const attempt = receiver;
+      const key = await attempt?.key;
+      return receiver === attempt && key?.fingerprint === fingerprint ? key : undefined;
+    },
     async answer({ question, save, entries: wanted, makeKey }: Question): Promise<Answer> {
       try {
         if (save !== null) {
@@ -58,13 +57,21 @@ export function createMoveRecordReporter(environment: ConfigEnvironment) {
             });
           } finally { attempt.lock.release(); }
         }
-        const entries = await readRecordEntries(environment);
-        const installing = await readRunningInstall(environment).then(
-          running => ({ running: running ?? null }),
-          (error: unknown) => ({ failed: reason(error) }),
-        );
-        if (makeKey && receiver?.question !== question) receiver = makeReceiverKey(question);
-        return { question, entries: [...entries], installing, ...(makeKey && receiver !== undefined ? { receiverKey: receiver.fingerprint } : {}) };
+        if (makeKey && receiver?.question !== question) receiver = { question, key: createMoveReceiver() };
+        const attempt = makeKey ? receiver : undefined;
+        const [entries, installing, key] = await Promise.all([
+          readRecordEntries(environment),
+          readRunningInstall(environment).then(
+            running => ({ running: running ?? null }),
+            (error: unknown) => ({ failed: reason(error) }),
+          ),
+          attempt?.key.catch((error: unknown) => {
+            if (receiver === attempt) receiver = undefined;
+            throw error;
+          }),
+        ]);
+        if (attempt !== undefined && receiver !== attempt) throw new Error("The move receiver attempt was replaced.");
+        return { question, entries: [...entries], installing, ...(key === undefined ? {} : { receiverKey: key.fingerprint }) };
       } catch (error) {
         return { question, failed: reason(error) };
       }

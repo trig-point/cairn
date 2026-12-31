@@ -1,5 +1,6 @@
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import {
+  preOpenImageItem, preOpenImagePipeKey, preOpenImageTransferSchema, type PreOpenImageTransfer,
   MOVE_SEAL_CHECKPOINT_BYTES, MOVE_SEAL_CHUNK_BYTES, MOVE_SEAL_CHUNK_HEADER_BYTES, MOVE_SEAL_KEY_BYTES, MOVE_SEAL_VERSION,
 } from "@cairn/contract/host-move";
 import { keyFingerprintSchema, type HostRecordEntry } from "@cairn/contract/host-record";
@@ -11,9 +12,15 @@ export const moveTransferError = (message: string, cause: unknown) => new Error(
 export const damagedMove = (cause?: unknown) => moveTransferError("The move data is damaged or out of order.", cause);
 export const moveFingerprint = (publicKey: Buffer): string => createHash("sha256").update(publicKey).digest("hex");
 
-export type MoveSealRecord = Pick<HostRecordEntry, "role" | "number" | "outcome" | "receiverKey">;
+export type MoveSealRecord = Pick<HostRecordEntry, "role" | "number" | "outcome" | "receiverKey"> | PreOpenImageTransfer;
 
 export function moveSealInfo(record: MoveSealRecord, names: readonly string[]) {
+  if (record.outcome === "pre-open") {
+    const image = preOpenImageTransferSchema.parse(record);
+    if (names.length !== 1 || names[0] !== preOpenImageItem(image)) throw new Error("Only the approved image may be sent before the move opens.");
+    const { role, number, receiverKey, planDigest, imageId } = image;
+    return { fingerprint: receiverKey, pipeKey: preOpenImagePipeKey(image), info: Buffer.from(JSON.stringify([MOVE_SEAL_VERSION, role, number, receiverKey, names, planDigest, imageId])) };
+  }
   const { role, number, outcome, receiverKey } = record;
   if (outcome !== "open" || receiverKey === undefined || !keyFingerprintSchema.safeParse(receiverKey).success) {
     throw new Error("The open move has no receiver fingerprint.");
@@ -22,7 +29,7 @@ export function moveSealInfo(record: MoveSealRecord, names: readonly string[]) {
     throw new Error("Give the move unique item names.");
   }
   // The fingerprint identifies the attempt. A restarted receiver makes a new one.
-  return { fingerprint: receiverKey, info: Buffer.from(JSON.stringify([MOVE_SEAL_VERSION, role, number, receiverKey, names])) };
+  return { fingerprint: receiverKey, pipeKey: receiverKey, info: Buffer.from(JSON.stringify([MOVE_SEAL_VERSION, role, number, receiverKey, names])) };
 }
 
 type Context = Awaited<ReturnType<typeof suite.createRecipientContext>>;
