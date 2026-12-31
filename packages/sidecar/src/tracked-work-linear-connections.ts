@@ -14,7 +14,7 @@ type ConfigConnections = NonNullable<CairnConfig["sidecar"]["linear"]>["connecti
 /** The GitHub connection a Settings connection's PR links name; config connections name their own. */
 const SETTINGS_PULL_REQUEST_CONNECTION_ID = "github";
 export const SETTINGS_REFRESH_INTERVAL_SECONDS = 3600;
-export const LOCAL_SETTINGS_REFRESH_INTERVAL_SECONDS = 300;
+const LOCAL_SETTINGS_REFRESH_INTERVAL_SECONDS = 300;
 /** Settings connections have no review states; one that needs them stays in config. */
 const SETTINGS_REVIEW_STATES: Readonly<Record<string, string[]>> = {};
 

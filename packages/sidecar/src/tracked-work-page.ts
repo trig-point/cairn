@@ -1502,6 +1502,12 @@ function pullRequestUrl(externalId: string): string | null {
   return match === null ? null : `https://${GITHUB_HOST}/${match[1]!}/${match[2]!}/pull/${match[3]!}`;
 }
 
+function lacksLinearCredentials(read: Observation<"project" | "membership">): boolean {
+  if (!("latest" in read) || read.latest.outcome !== "failed") return false;
+  const { failure } = read.latest;
+  return failure === "credential-unreadable" || failure === "connection-unknown" || failure === "http-401";
+}
+
 /**
  * Each item's exact rows, read against its connection's schedule: a link read may wait a sweep longer than the others.
  * A stored row whose newer read was lost to a busy store counts as a failed attempt, on a copy the detail never reads.
@@ -1519,11 +1525,11 @@ function sourceEvidence(derived: readonly Derived[], policyFor: PageInput["polic
     items: derived.map(({ item, evidence }) => {
       const { staleAfterMs } = policyFor(item.projectRef.connectionId);
       const keel = keelObservation(item, evidence);
+      const project = exact(item.projectRef, evidence.project);
       const membership = exact(item.projectRef, evidence.membership);
-      const failure = "latest" in membership ? membership.latest.failure : null;
       return {
-        project: exact(item.projectRef, evidence.project), membership,
-        linearCredentialsMissing: failure === "credential-unreadable" || failure === "connection-unknown" || failure === "http-401",
+        project, membership,
+        linearCredentialsMissing: lacksLinearCredentials(project) || lacksLinearCredentials(membership),
         staleAfterMs: { project: staleAfterMs, membership: staleAfterMs, links: staleAfterMs === null ? null : LINK_SWEEP_MS + staleAfterMs, keel: staleAfterMs },
         ...keel === undefined ? {} : { keel: "latest" in keel ? counted(item.projectRef, keel) : keel },
       };

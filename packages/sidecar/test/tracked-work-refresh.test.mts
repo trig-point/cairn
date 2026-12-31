@@ -2215,7 +2215,7 @@ function lostReadSetup() {
   return { store, holder, reader, refresh: () => refresher.refreshItem(itemId) };
 }
 const CONNECTED = { state: "connected", oldestConfirmedAt: NOW.toISOString(), lastReadAt: NOW.toISOString(), failedOrUnread: 0 } as const;
-const LOST = { state: "partial", oldestConfirmedAt: NOW.toISOString(), lastReadAt: null, failedOrUnread: 2 } as const;
+const LOST = { ...CONNECTED, state: "partial", failedOrUnread: 2 } as const;
 
 void test("CAI-5691: Linear reads lost to a busy begin count as failed attempts on the page, after the lock too, until a read is accepted", async () => {
   const { store, holder, refresh } = lostReadSetup();
@@ -2270,7 +2270,7 @@ void test("CAI-5691: an open PR's merge read lost at commit counts as a failed G
   await poll(60);
   holder?.exec("ROLLBACK");
   const later = new Date(NOW.getTime() + 60 * MINUTE);
-  assert.deepEqual(routeSources(store, later), { linear: { ...CONNECTED, oldestConfirmedAt: later.toISOString(), lastReadAt: later.toISOString() }, github: { state: "partial", oldestConfirmedAt: NOW.toISOString(), lastReadAt: null, failedOrUnread: 1 } });
+  assert.deepEqual(routeSources(store, later), { linear: { ...CONNECTED, oldestConfirmedAt: later.toISOString(), lastReadAt: later.toISOString() }, github: { ...CONNECTED, state: "partial", failedOrUnread: 1 } });
 });
 
 const linearSources = (store: TrackedWorkStore, itemId: string, evaluatedAt: Date) => buildTrackedWorkPage({
@@ -2300,13 +2300,15 @@ void test("a membership read the shared quota refuses records a failed attempt t
   clock = new Date(NOW.getTime() + 120_000);
   await refresher.refreshItem(itemId);
   assert.equal(stored(membershipOf(store)).latest.outcome, "read");
+  const confirmedAt = clock.toISOString();
+  clock = new Date(clock.getTime() + MINUTE);
   quota.coolDown(120);
   const sent = calls.length;
   await refresher.refreshItem(itemId);
   const refused = stored(membershipOf(store));
   assert.deepEqual([refused.latest.outcome, refused.latest.failure, calls.length - sent], ["failed", "rate-limited", 0]);
   assert.deepEqual([memberIds(refused.lastGood?.snapshot), memberIds(refused.confirmed?.snapshot ?? undefined)], [["a", "b"], ["a", "b"]]);
-  assert.deepEqual(linearSources(store, itemId, clock), { state: "partial", oldestConfirmedAt: clock.toISOString(), lastReadAt: null, failedOrUnread: 2 });
+  assert.deepEqual(linearSources(store, itemId, clock), { state: "partial", oldestConfirmedAt: confirmedAt, lastReadAt: confirmedAt, failedOrUnread: 2 });
 });
 
 void test("a shared Linear budget refusal leaves the last-read time unchanged as coverage goes stale", async () => {
@@ -2314,7 +2316,7 @@ void test("a shared Linear budget refusal leaves the last-read time unchanged as
   const itemId = register(store);
   let clock = NOW;
   const quota = new LinearQuota(() => clock);
-  const { refresher, calls } = linearRefresher(store, completedSource([done("a", X)]), undefined, () => clock, quota);
+  const { refresher, calls } = linearRefresher(store, completedSource([]), undefined, () => clock, quota);
   await refresher.refreshItem(itemId);
   const before = linearSources(store, itemId, clock);
   assert.equal(before.lastReadAt, NOW.toISOString());
@@ -2326,9 +2328,9 @@ void test("a shared Linear budget refusal leaves the last-read time unchanged as
   const sent = calls.length;
   await refresher.refreshItem(itemId);
   assert.equal(calls.length, sent);
+  assert.equal(stored(store.readObservation(projectRef(), { role: "project" })).latest.failure, "hourly-request-budget");
   assert.equal(stored(membershipOf(store)).latest.failure, "hourly-request-budget");
-  const after = linearSources(store, itemId, clock);
-  assert.deepEqual([after.state, after.failedOrUnread, after.lastReadAt], ["stale", 2, before.lastReadAt]);
+  assert.deepEqual(linearSources(store, itemId, clock), { ...before, state: "stale", failedOrUnread: 2 });
 });
 
 void test("a link sweep the shared quota refuses records a failed attempt the page counts, and keeps the last good links", async () => {

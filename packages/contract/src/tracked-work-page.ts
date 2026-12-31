@@ -25,7 +25,6 @@ import {
   type EvidenceRole,
   type ExternalRef,
   type Observation,
-  type ObservationAttempt,
   type PullRequestReview,
   type RefreshScope,
   type ScopeFor,
@@ -206,7 +205,7 @@ const lastReadAtSchema = timestamp.nullable().optional();
  * reads that are not final (a PR read as merged or closed unmerged is never read again); `failedOrUnread` counts
  * current reads whose latest attempt failed or never ran. A source with failures is stale when any such read is past
  * its limit. A confirmed absence is a confirmation, never a failure. A read refused for access is not counted at all.
- * `lastReadAt` is the newest confirmation among reads whose latest attempt succeeded or confirmed absence.
+ * `lastReadAt` is the newest confirmation from an available source. A failed retry leaves its confirmation in place.
  */
 export const sourceStatusSchema = zod.discriminatedUnion("state", [
   zod.object({ state: zod.literal("connected"), oldestConfirmedAt: timestamp, failedOrUnread: zod.literal(0), lastReadAt: lastReadAtSchema }).strict(),
@@ -1254,9 +1253,9 @@ function isFailedRead({ role, observation }: CurrentRead): boolean {
   return role !== "keel" || observation.latest.failure !== KEEL_NOT_FOUND || observation.lastGood !== null;
 }
 
-function latestReadAt(latest: ObservationAttempt, credentialsMissing: boolean, previous: string | null): string | null {
-  if (credentialsMissing || (latest.outcome !== "read" && latest.outcome !== "absent")) return previous;
-  return previous === null || Date.parse(latest.readAt) > Date.parse(previous) ? latest.readAt : previous;
+function latestReadAt(confirmedAt: string, credentialsMissing: boolean, previous: string | null): string | null {
+  if (credentialsMissing) return previous;
+  return previous === null || Date.parse(confirmedAt) > Date.parse(previous) ? confirmedAt : previous;
 }
 
 function statusOf(reads: readonly CurrentRead[], freshness: SourceFreshness, prStatuses: readonly Observation<"pr-status">[]): SourceStatus {
@@ -1287,7 +1286,7 @@ function statusOf(reads: readonly CurrentRead[], freshness: SourceFreshness, prS
     }
     const confirmedAt = observation.confirmed?.readAt;
     if (confirmedAt === undefined) continue;
-    lastReadAt = latestReadAt(observation.latest, credentialsMissing, lastReadAt);
+    lastReadAt = latestReadAt(confirmedAt, credentialsMissing, lastReadAt);
     oldestConfirmedAt = older(confirmedAt, oldestConfirmedAt);
     if (final) continue;
     oldestAgingAt = older(confirmedAt, oldestAgingAt);

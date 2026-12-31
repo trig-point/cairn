@@ -725,11 +725,11 @@ void test("CAI-5426: a project with no keel source, or no accepted keel read, sh
 
 void test("CAI-5426: a failed keel attempt keeps the last accepted keel and counts as a failed GitHub read, and an accepted one leaves Not set up", () => {
   const accepted = row(keelScope, KEEL_SNAPSHOT);
-  const failedLater = { ...accepted, latest: { ...accepted.latest, sequence: accepted.latest.sequence + 1, outcome: "failed", failure: "keel-truncated" } } as StoredObservation<"keel">;
+  const failedLater = { ...accepted, latest: { ...accepted.latest, sequence: accepted.latest.sequence + 1, readAt: iso(1), outcome: "failed", failure: "keel-truncated" } } as StoredObservation<"keel">;
   const members = [member("CAI-1", "done")];
   const built = page([{ item: keeled, evidence: withKeel(members, [failedLater]) }]);
   assert.equal(detail(built).keel?.tasks.length, KEEL_SNAPSHOT.tasks.length);
-  assert.deepEqual(built.sources.github, { state: "partial", oldestConfirmedAt: iso(0), lastReadAt: null, failedOrUnread: 1 });
+  assert.deepEqual(built.sources.github, { state: "partial", oldestConfirmedAt: iso(0), lastReadAt: iso(0), failedOrUnread: 1 });
   assert.equal(built.notSetUp?.includes("keel"), false);
   assert.equal(page([{ item: keeled, evidence: withKeel(members, [accepted]) }]).sources.github.state, "connected");
 });
@@ -738,15 +738,17 @@ void test("missing credentials suppress last-read times even with stored coverag
   const rows = { ...evidence([member("CAI-1", "done")], [["CAI-1", []]]), keel: [row(keelScope, KEEL_SNAPSHOT)] };
   const unavailable = <Role extends "project" | "membership">(stored: StoredObservation<Role>): StoredObservation<Role> =>
     ({ ...stored, latest: { ...stored.latest, outcome: "failed", failure: "credential-unreadable", readAt: iso(1), sequence: 2 } });
-  const withoutLinear = { ...rows, project: rows.project.map(unavailable), membership: rows.membership.map(unavailable) };
   const input = { request: ALL, evaluatedAt: T0, policyFor: () => policy, neglectWindowMs: new Map(), claims: [] };
   const available = buildTrackedWorkPage({ ...input, items: [{ item: keeled, evidence: rows }], mergeReader: true }).sources;
-  const missing = buildTrackedWorkPage({ ...input, items: [{ item: keeled, evidence: withoutLinear }], mergeReader: false }).sources;
   assert.deepEqual([available.linear.lastReadAt, available.github.lastReadAt], [iso(0), iso(0)]);
-  assert.deepEqual(missing, {
-    linear: { state: "partial", oldestConfirmedAt: iso(0), lastReadAt: null, failedOrUnread: 2 },
-    github: { state: "connected", oldestConfirmedAt: iso(0), lastReadAt: null, failedOrUnread: 0 },
-  });
+  for (const role of ["project", "membership"] as const) {
+    const withoutLinear = { ...rows, [role]: rows[role].map(unavailable) };
+    const missing = buildTrackedWorkPage({ ...input, items: [{ item: keeled, evidence: withoutLinear }], mergeReader: false }).sources;
+    assert.deepEqual(missing, {
+      linear: { state: "partial", oldestConfirmedAt: iso(0), lastReadAt: null, failedOrUnread: 1 },
+      github: { state: "connected", oldestConfirmedAt: iso(0), lastReadAt: null, failedOrUnread: 0 },
+    }, role);
+  }
 });
 
 void test("CAI-5735: a keel read that found no tasks.md names its change on the page and the summary, leaves GitHub connected, and no other failure does", () => {

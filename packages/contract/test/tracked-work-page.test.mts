@@ -435,14 +435,14 @@ void test("the last read is the newest current confirmation, including absence",
   assert.ok(item);
   const absence = { ...attempt(at(52), 2), outcome: "absent", snapshot: null } as const;
   const newer = readRow(mergeScope("CAI-1"), { repositoryRef: repository, state: "open" }, at(56));
-  const sources = statuses({ ...base,
-    items: [{ ...item, project: readRow({ role: "project" }, project, at(10)) }],
-    merges: [old, { ...absent, observation: { ...absent.observation, latest: { ...absence, failure: null }, confirmed: absence } },
-      { ...failed, observation: failedLater(newer, at(57)) }, { ...refused, observation: refusedLater(newer) }],
-  });
+  const merges = [old, { ...absent, observation: { ...absent.observation, latest: { ...absence, failure: null }, confirmed: absence } },
+    { ...refused, observation: refusedLater(newer) }];
+  const input = { ...base, items: [{ ...item, project: readRow({ role: "project" }, project, at(10)) }], merges };
+  assert.equal(statuses(input).github.lastReadAt, at(52));
+  const sources = statuses({ ...input, merges: [...merges, { ...failed, observation: failedLater(newer, at(57)) }] });
   assert.deepEqual(sources, {
     linear: { state: "stale", oldestConfirmedAt: at(10), lastReadAt: at(45), failedOrUnread: 0 },
-    github: { state: "partial", oldestConfirmedAt: at(50), lastReadAt: at(52), failedOrUnread: 1 },
+    github: { state: "partial", oldestConfirmedAt: at(50), lastReadAt: at(56), failedOrUnread: 1 },
   });
 });
 
