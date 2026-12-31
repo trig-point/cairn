@@ -655,8 +655,7 @@ void test("adopt-held requires the pinned receipt and served build and leaves pu
   const receipt = { digest: goDigest, mode: "run", outcome, target: { sha: target, stage: targetStage },
     rollback: { sha: live, stage: "cairn-stage-1642a099-20261208" } };
   const reading = { served: target, health: "ok", unfinishedRestores: 0, claimed: true, taskState: "Ready", receipt };
-  const journal = makeJournal({ id: goDigest, direction: "back" });
-  assert.throws(() => adoptHeld(statePath, held, goDigest, () => ({ ...reading, journal })), /close-journal [a-f0-9]{64} stayed/u);
+  assert.throws(() => adoptHeld(statePath, held, goDigest, () => ({ ...reading, journal: makeJournal({ id: goDigest, direction: "back" }) })), /close-journal [a-f0-9]{64} stayed/u);
   assert.throws(() => hostDeploy.adoptHeld(statePath, held, digest, () => assert.fail("unexpected host read")), /held deployment/u);
   const back = { ...reading, served: live, receipt: { ...receipt, outcome: "ROLLED-BACK", earlier: { outcome } } };
   const byHand = { ...reading, served: live };
