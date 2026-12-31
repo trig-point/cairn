@@ -470,12 +470,15 @@ void test("gateway checks recover saved helpers and refuse unreadable or foreign
   const environment = process.env;
   const path = resolveProgramRunPath(GATEWAY_CHECK_HELPERS, environment);
   const writes = process.platform === "win32" ? createWindowsConfigWriteOperations() : undefined;
-  for (const [probe, throughEnd, state] of [
+  const rows = [
     ["du", false, "owned"], ["df", false, "owned"], ["port", false, "owned"],
     ["du", true, "owned"], ["df", true, "owned"], ["port", true, "owned"],
     ["port", false, "foreign"], ["df", true, "unreadable"], ["du", true, "damaged"], ["df", true, "engine-changed"],
     ["image", false, "owned"], ["image", true, "owned"], ["image", true, "remove-failed"], ["image", true, "still-present"], ["both", true, "inspect-rejected"],
-  ] as const) {
+  ] as const;
+  for (const row of rows) await recover(row);
+
+  async function recover([probe, throughEnd, state]: typeof rows[number]): Promise<void> {
     const name = `leftover-${probe}`;
     const image = probe === "image" || probe === "both";
     const helper = probe !== "image";
@@ -521,15 +524,7 @@ void test("gateway checks recover saved helpers and refuse unreadable or foreign
       assert.notEqual((await readProgramRun(ROLE_MOVE_RUN, environment)).kind, "run");
       assert.ok(warnings.some(line => line.includes(path) && line.includes(name) && line.includes("run cairn role-move end again")));
       assert.ok(progress.some(line => line.includes("removing gateway check helpers")));
-      const held = await tryTakeRunLock(resolveInstallLockPath(environment), "checking gateway move");
-      assert.equal(held.kind, "held");
-      try {
-        assert.equal(await end(), 1);
-        assert.match(warnings.at(-1) ?? "", /checking gateway move is running/u);
-        const checked = await checkNewMachine({ environment, source: source(2455), adapter: fake.adapter, platform: "linux",
-          portProblem: () => Promise.resolve(undefined) });
-        assert.match(checked.refusals[0]!.message, /checking gateway move is running/u);
-      } finally { held.lock.release(); }
+      await checkBusy(end, fake.adapter, warnings);
       dockerUnreadable = false;
       assert.equal(await end(), 0);
       await assert.rejects(readFile(path), { code: "ENOENT" });
@@ -537,6 +532,17 @@ void test("gateway checks recover saved helpers and refuse unreadable or foreign
     if (state === "engine-changed") {
       assert.ok(warnings.some(line => line.includes(path) && line.includes("Switch back") && line.includes("delete")));
     }
+  }
+  async function checkBusy(end: () => Promise<number>, adapter: ModelGatewayDockerAdapter, warnings: string[]): Promise<void> {
+    const held = await tryTakeRunLock(resolveInstallLockPath(environment), "checking gateway move");
+    assert.equal(held.kind, "held");
+    try {
+      assert.equal(await end(), 1);
+      assert.match(warnings.at(-1) ?? "", /checking gateway move is running/u);
+      const checked = await checkNewMachine({ environment, source: source(2455), adapter, platform: "linux",
+        portProblem: () => Promise.resolve(undefined) });
+      assert.match(checked.refusals[0]!.message, /checking gateway move is running/u);
+    } finally { held.lock.release(); }
   }
 });
 

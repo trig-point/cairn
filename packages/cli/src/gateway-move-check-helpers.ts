@@ -111,9 +111,9 @@ export async function withGatewayCheckHelpers<Result>(environment: NodeJS.Proces
         return false;
       }
     };
-    let firstError: { error: unknown } | undefined;
+    let result: Result;
     try {
-      return await work({
+      result = await work({
         sourceId, removeContainer,
         async save(name) {
           if (!await removeContainer()) throw new Error("The previous gateway check helper could not be removed.");
@@ -122,18 +122,17 @@ export async function withGatewayCheckHelpers<Result>(environment: NodeJS.Proces
         savePull: () => save({ image: CLIPROXY_CURL_IMAGE }),
       });
     } catch (error) {
-      firstError = { error };
+      await clean().catch((cleanup: unknown) => {
+        throw withStays(error instanceof Error ? error.message : String(error),
+          [refusal("cleanup-failed", cleanup instanceof Error ? cleanup.message : String(cleanup))], error);
+      });
       throw error;
-    } finally {
-      if (saved !== undefined && !cleanupFailed) {
-        try { await removeSaved(path, adapter, saved); }
-        catch (error) {
-          const detail = error instanceof Error ? error.message : String(error);
-          const original = firstError?.error;
-          if (firstError === undefined) throw withStays(detail, [], error);
-          throw withStays(original instanceof Error ? original.message : String(original), [refusal("cleanup-failed", detail)], original);
-        }
-      }
+    }
+    await clean().catch((error: unknown) => { throw withStays(error instanceof Error ? error.message : String(error), [], error); });
+    return result;
+
+    async function clean(): Promise<void> {
+      if (saved !== undefined && !cleanupFailed) await removeSaved(path, adapter, saved);
     }
   } finally { held.lock.release(); }
 }
