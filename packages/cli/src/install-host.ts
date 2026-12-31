@@ -159,7 +159,7 @@ async function planOrInstallHost(request: HostInstallRequest, context: HostInsta
   request = selected.request;
   const savedRefusal = await savedHostValuesRefusal(request, paths, context.writeOperations);
   if (savedRefusal !== undefined) return savedRefusal;
-  const resourceProblem = typeof context.keptGatewayDigest === "string" ? undefined : await checkAddedGatewayResources(request, context, paths);
+  const resourceProblem = await checkAddedGatewayResources(request, context, paths);
   if (resourceProblem !== undefined) return { status: "refused", reason: `${resourceProblem} Nothing was written.` };
   if (stage === "check") {
     if (await hostCutoverPending(paths)) return { status: "refused", reason: "Finish the pending web address upgrade first." };
@@ -755,6 +755,10 @@ async function readHostKeptRestore(context: HostInstallContext, config: ConfigPl
   return planKeptGatewayRestore(kept, config, paths.cairnState, record);
 }
 
+function keptGatewayCleanup(restore: Parameters<typeof finishKeptGateway>[0] | undefined, context: HostInstallContext, finish: (restore: Parameters<typeof finishKeptGateway>[0]) => Promise<void>) {
+  if (restore !== undefined && context.keptGatewayDigest !== undefined) return () => finish(restore);
+}
+
 async function installUnderLock(request: HostInstallRequest, supplied: HostInstallContext, paths: HostPaths, programs: HostPrograms, manager: ServiceManager,
   folders: readonly (readonly [string, Ownership])[], stage: WriteStage, attempt: HostInstallAttempt, suppliedInspections?: ReadonlyMap<string, ServiceInspection>, kept?: VerifiedKept): Promise<InstallOutcome> {
   const planned = await planHostApplication(request, supplied, paths, programs, manager, stage, suppliedInspections, kept);
@@ -850,7 +854,7 @@ async function installUnderLock(request: HostInstallRequest, supplied: HostInsta
       await context.onHostReady?.();
       step = "retired corpus sync cleanup";
       await retireHostCorpusSync(record, paths, context, manager, config);
-      if (keptRestore !== undefined && context.keptGatewayDigest !== undefined) attempt.finishKept = () => finishKeptGateway(keptRestore, context.environment, record, site);
+      attempt.finishKept = keptGatewayCleanup(keptRestore, context, restore => finishKeptGateway(restore, context.environment, record, site));
     }
     if (request.modelGateway === true) step = "model gateway";
     return keptRestore === undefined ? await installGatewayAfterHostReadiness(request, context, readiness, paths, record, config) : readiness;
