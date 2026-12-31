@@ -66,7 +66,7 @@ function stageSample(job: ActionJob, stage: Stage) {
 type FileGroup = { file: string; job: string; samples: (FileObservation & { run_id: number; run_attempt: number; job_id: number })[] };
 type JobSample = { run_id: number; run_attempt: number; job_id: number; stages: Record<Stage, ReturnType<typeof stageSample>> };
 type Coverage = { run_id: number; run_attempt: number; job_id: number; job: string; conclusion: string | null; log: string; measurement: string; completed_files: number; formats: string[] };
-const TYPECHECK_LEGS = new Set(["build-test-cli", "build-test-rest"].map((job) => `${job} (${REST_PARTS[1]})`));
+const TYPECHECK_LEGS = new Set(["build-test-cli", "build-test-sidecar", "build-test-rest"].map((job) => `${job} (${REST_PARTS[1]})`));
 function measurementOutcome(job: ActionJob, text: string | undefined, completedFiles: number): string {
   if (job.conclusion === "skipped") return "skipped";
   if (job.status !== "completed") return "unmeasured";
