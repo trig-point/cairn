@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { WebSocketServer } from "ws";
-import { PERSON_CHECK_FILE_NAME, PROTOCOL_VERSION_MAX, PROTOCOL_VERSION_MIN, SPAWN_ACTION_CAPABILITIES } from "@cairn/contract";
+import { LOCAL_SIGN_IN_FILE_NAME, PERSON_CHECK_FILE_NAME, PERSON_CHECK_LATCH_FILE_NAME, PERSON_CHECK_RECOVERY_FILE_NAME, PROTOCOL_VERSION_MAX, PROTOCOL_VERSION_MIN, SPAWN_ACTION_CAPABILITIES } from "@cairn/contract";
 import { deriveLaneStartKey, loadSpawnRelayKey, startSpawnRelayListener } from "@cairn/connector";
 import { configSchema, BACKUP_GITHUB_SSH_HOST, resolveSpawnRelaySocketPath, resolveTaskLedgerPath } from "@cairn/contract/config";
 import { nodeConfigWriteOperations } from "@cairn/contract/config-writer";
@@ -32,7 +32,7 @@ import type { InstallRecord, ServicePlan } from "../src/host-install-record.ts";
 import type { RegistrationRecord } from "../src/mcp-registration-record.ts";
 import { HostLauncherUpdateFailed, McpRegistrationFailed } from "../src/setup-types.ts";
 import { fileSymlinkSkip } from "../../../test-support/symlink.mts";
-import { readTaskJobProcesses, serviceName, withSharedPowerShell, type AgentCliResolver, type ServiceManager, type ServiceTarget, type TunnelStrayInput } from "@cairn/host-service";
+import { createWindowsConfigWriteOperations, readTaskJobProcesses, serviceName, withSharedPowerShell, type AgentCliResolver, type ServiceManager, type ServiceTarget, type TunnelStrayInput } from "@cairn/host-service";
 import { hostServiceTarget } from "../src/host-install-services.ts";
 import { herdrRestartCheck } from "../src/install-herdr-lanes.ts";
 import { installCommandResult } from "../src/install-command-result.ts";
@@ -42,6 +42,7 @@ import { withLauncherLock } from "../src/launcher-source.ts";
 import { receiptPath } from "@cairn/contract/install-receipt";
 import { agentDesk } from "./member-install-fixture.mts";
 import { checkSetupHost } from "../src/setup-host-runtime.ts";
+import { hostCutoverPath } from "../src/host-install-cutover.ts";
 import type { ConfigEnvironment } from "@cairn/contract/config";
 import { writeAttachedRecords } from "./support/attached-records.mts";
 import { HerdrRestoreGate } from "@cairn/connector";
@@ -1298,7 +1299,7 @@ const spawnReadinessOptions = { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS }
 
 function installWithSpawnReadiness(signal: AbortSignal, listenForSpawn: boolean) {
   return sandbox(async (fixture) => {
-    const server = createServer((_request, response) => response.end("<html>test</html>"));
+    const server = createServer((incoming, response) => response.end(incoming.url === "/" ? "<html>test</html>" : '{"accessVerification":"on"}'));
     const sockets = new WebSocketServer({ server });
     let relay: Awaited<ReturnType<typeof startSpawnRelayListener>> | undefined;
     const sidecarError = Promise.withResolvers<never>();
@@ -1594,6 +1595,95 @@ void test("first install without --local or domain still requires cloudflared", 
   assert.match(outcome.reason, /cannot resolve cloudflared; CLI status is present only, never logged in\. Use --local/u);
 }));
 
+const localHost = { ...rerun, local: true } as const;
+const webHost = async (fixture: Fixture) => ({ ...request, ...await tunnel(fixture), reviewResearchHost: request.nodeId, accessTeamDomain: `team.${DOMAIN}`,
+  accessAudienceTag: "a".repeat(64), accessOperatorEmail: `operator@${DOMAIN}` });
+
+void test("a failed or interrupted local cutover rolls back config and the new tunnel", async () => sandbox(async fixture => {
+  const context = { ...fixture.context, host: { ...fixture.context.host, deferLauncher: true },
+    ...(process.platform === "win32" ? { writeOperations: createWindowsConfigWriteOperations() } : {}) };
+  await installed({ ...fixture, context }, localHost);
+  const web = await webHost(fixture);
+  const { configPath, recordPath, tunnelConfigPath } = fixture.paths;
+  const before = await readFile(configPath);
+  const signInPath = join(fixture.paths.cairnState, LOCAL_SIGN_IN_FILE_NAME);
+  await writeFile(signInPath, "local state", { mode: 0o600 });
+  const staged = await runHostInstall(web, context, "configuration");
+  assert.equal(staged.status, "written", staged.status === "refused" ? staged.reason : "");
+  assert.equal(hostInstallMode(await rawConfig(fixture)), "web-address");
+  assert.ok((await stat(hostCutoverPath(fixture.paths))).isFile());
+  assert.ok((await stat(tunnelConfigPath)).isFile());
+  assert.equal(await readFile(signInPath, "utf8"), "local state");
+  const assertRolledBack = async () => {
+    assert.deepEqual(await readFile(configPath), before);
+    await assert.rejects(stat(tunnelConfigPath), { code: "ENOENT" });
+    await assert.rejects(stat(hostCutoverPath(fixture.paths)), { code: "ENOENT" });
+    assert.equal(fixture.launchctl.loaded.has(fixture.service("tunnel")), false);
+    const record = JSON.parse(await readFile(recordPath, "utf8")) as InstallRecord;
+    assert.equal(record.services[fixture.service("tunnel")], undefined);
+    assert.equal(record.pendingRestarts.includes(fixture.service("tunnel")), false);
+    assert.equal(record.tunnelDigest, null);
+    assert.equal(await readFile(signInPath, "utf8"), "local state");
+  };
+  await installed({ ...fixture, context }, localHost);
+  await assertRolledBack();
+  const failed = await runInstall(web, { ...context, host: { ...context.host, readiness: () => {
+    assert.ok(fixture.launchctl.loaded.has(fixture.service("tunnel")));
+    return Promise.resolve({ ready: false, reason: "Web readiness refused" });
+  } } });
+  assert.deepEqual(failed, { status: "refused", reason: "Web readiness refused" });
+  await assertRolledBack();
+  await installed({ ...fixture, context }, localHost);
+}));
+
+void test("verified cutover replaces only the plane and retries local sign-in retirement", launchdOnly, async () => sandbox(async fixture => {
+  await installed(fixture, localHost);
+  const notify = join(fixture.context.repositoryRoot, "packages", "notify");
+  await mkdir(join(notify, "dist"), { recursive: true });
+  await writeFile(join(notify, "package.json"), '{"name":"@cairn/notify","bin":{"cairn-notify":"dist/bin.js"}}');
+  await writeFile(join(notify, "dist", "bin.js"), "");
+  const raw = await rawConfig(fixture);
+  raw.notifications = { hostNodeId: request.nodeId, bindHost: "10.0.0.208", port: 8791, stateDirectory: join(fixture.root, "notify"),
+    ntfy: { serverUrl: `https://ntfy.${DOMAIN}`, topic: "fixture", token: randomUUID() }, sources: { email: randomUUID() } };
+  await writeFile(fixture.paths.configPath, JSON.stringify(raw));
+  await installed(fixture, localHost);
+  const web = await webHost(fixture);
+  const context = { ...fixture.context, servicePrefix: fixture.service("") };
+  const check = async (retireSignIns = false) => checkSetupHost(web, context, new AbortController().signal, retireSignIns);
+  assert.deepEqual(await checkSetupHost(web, { ...context, host: { ...context.host, resolveCli: command =>
+    command === "cloudflared" ? assert.fail("looked up cloudflared before recognizing the mode change") : fixtureCliResolver(command),
+  } }, new AbortController().signal), { state: "absent" });
+  const statePath = (name: string) => join(fixture.paths.cairnState, name);
+  const retired = [LOCAL_SIGN_IN_FILE_NAME, PERSON_CHECK_RECOVERY_FILE_NAME];
+  const kept = [PERSON_CHECK_FILE_NAME, PERSON_CHECK_LATCH_FILE_NAME];
+  for (const name of [...retired, ...kept]) await writeFile(statePath(name), "local state", { mode: 0o600 });
+  const credential = await readFile(fixture.paths.credentialPath);
+  const { manager } = fixture.launchctl;
+  const operations: string[] = [];
+  const installedContext = { ...context, host: { ...context.host, manager: { ...manager,
+    register: (...args: Parameters<ServiceManager["register"]>) => { operations.push(`register ${serviceName(args[0].target)}`); return manager.register(...args); },
+    replace: (...args: Parameters<ServiceManager["replace"]>) => { operations.push(`replace ${serviceName(args[0].target)}`); return manager.replace(...args); },
+    start: (...args: Parameters<ServiceManager["start"]>) => { operations.push(`start ${serviceName(args[0])}`); return manager.start(...args); },
+    remove: (...args: Parameters<ServiceManager["remove"]>) => { operations.push(`remove ${serviceName(args[0])}`); return manager.remove(...args); },
+  } }, writeOperations: { ...nodeConfigWriteOperations, removeFile: async (path: string) => {
+    if (path === statePath(LOCAL_SIGN_IN_FILE_NAME)) throw new Error("File is held");
+    await nodeConfigWriteOperations.removeFile(path);
+  } } };
+  await installed({ ...fixture, context: installedContext }, web);
+  assert.deepEqual(operations.sort(), [`register ${fixture.service("tunnel")}`, `replace ${fixture.service("connector")}`, `replace ${fixture.service("sidecar")}`]);
+  const record = JSON.parse(await readFile(fixture.paths.recordPath, "utf8")) as InstallRecord;
+  assert.ok(record.services[fixture.service("notify")]?.appliedDigest);
+  assert.equal(hostInstallMode(await rawConfig(fixture)), "web-address");
+  await assert.rejects(stat(hostCutoverPath(fixture.paths)), { code: "ENOENT" });
+  assert.ok(fixture.warnings.some(line => line.startsWith(`Could not remove ${LOCAL_SIGN_IN_FILE_NAME}`)));
+  assert.ok((await stat(statePath(LOCAL_SIGN_IN_FILE_NAME))).isFile());
+  await assert.rejects(stat(statePath(PERSON_CHECK_RECOVERY_FILE_NAME)), { code: "ENOENT" });
+  assert.deepEqual(await check(true), { state: "done-and-ours" });
+  for (const name of retired) await assert.rejects(stat(statePath(name)), { code: "ENOENT" });
+  for (const name of kept) assert.equal(await readFile(statePath(name), "utf8"), "local state");
+  assert.deepEqual(await readFile(fixture.paths.credentialPath), credential);
+}));
+
 void test("a web-address host install writes no hostMode and keeps its full service list", launchdOnly, async () => sandbox(async (fixture) => {
   const credentials = join(fixture.root, "tunnel-creds.json");
   await writeFile(credentials, "{}\n", { mode: 0o600 });
@@ -1663,7 +1753,7 @@ void test("checkSetupHost for --local flags an existing tunnel service when conf
   assert.deepEqual(checked, { state: "conflicting", reason: "Host services exist without an owned configuration." });
 }));
 
-void test("checkSetupHost returns unknown if a web-address tunnel plan lacks cloudflared", launchdOnly, async () => sandbox(async (fixture) => {
+void test("checkSetupHost requests installation if the planned host mode differs from the inspected config", launchdOnly, async () => sandbox(async (fixture) => {
   const credentials = join(fixture.root, "tunnel-creds.json");
   await writeFile(credentials, "{}\n", { mode: 0o600 });
   await installed(fixture, { ...request, tunnelId: randomUUID(), tunnelCredentialsFile: credentials });
@@ -1697,5 +1787,5 @@ void test("checkSetupHost returns unknown if a web-address tunnel plan lacks clo
     },
     new AbortController().signal,
   );
-  assert.deepEqual(checked, { state: "unknown", reason: "Cannot verify the host install." });
+  assert.deepEqual(checked, { state: "absent" });
 }));

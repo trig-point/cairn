@@ -96,7 +96,8 @@ for (const kind of ["missing", "unreadable"] as const) void test(`a${kind === "u
 
 void test("host readiness announces the sidecar answering over HTTP before its later checks", readinessOptions, async (context) => {
   await readinessFixture(async (inputs) => {
-    const server = createServer((request, response) => { response.end(request.url === "/" ? "index" : ""); });
+    const server = createServer((request, response) => { response.end(request.url === "/" ? "index" : JSON.stringify({ accessVerification: verification })); });
+    let verification = "local";
     server.listen(0, "127.0.0.1");
     await once(server, "listening");
     context.after(() => new Promise<void>((resolve) => { server.closeAllConnections(); server.close(() => resolve()); }));
@@ -110,7 +111,9 @@ void test("host readiness announces the sidecar answering over HTTP before its l
     let upgraded = false;
     server.on("upgrade", (_request, socket) => { upgraded = true; socket.destroy(); stop(); });
     const upgradedAtAnnouncement: boolean[] = [];
-    const result = await checkHostReadiness({ ...inputs, config, clock, onHttpReady: () => { upgradedAtAnnouncement.push(upgraded); stop(); } });
+    const result = await checkHostReadiness({ ...inputs, config, clock, services: [],
+      waitForRetry: () => { verification = "on"; return Promise.resolve(); },
+      onHttpReady: () => { assert.equal(verification, "on"); upgradedAtAnnouncement.push(upgraded); stop(); } });
     assert.deepEqual(upgradedAtAnnouncement, [false]);
     assert.equal(result.ready, false);
   });
@@ -118,13 +121,14 @@ void test("host readiness announces the sidecar answering over HTTP before its l
 
 void test("a held health body must name the hold and real access verification", () => {
   const held = (overrides: object) => ({ status: "ok", updateHold: true, accessVerification: "on", ...overrides });
-  assert.equal(heldHealthProblem(held({})), undefined);
-  assert.equal(heldHealthProblem(held({ accessVerification: "local" })), undefined);
-  assert.match(heldHealthProblem(held({ updateHold: false })) ?? "", /not held/u);
-  assert.match(heldHealthProblem({ status: "ok", accessVerification: "on" }) ?? "", /not held/u);
-  assert.match(heldHealthProblem(held({ accessVerification: "off" })) ?? "", /access verification/u);
-  assert.match(heldHealthProblem(held({ status: "unavailable" })) ?? "", /not ready/u);
-  assert.match(heldHealthProblem(null) ?? "", /not held/u);
+  assert.equal(heldHealthProblem(held({}), "on"), undefined);
+  assert.equal(heldHealthProblem(held({ accessVerification: "local" }), "local"), undefined);
+  assert.match(heldHealthProblem(held({ accessVerification: "local" }), "on") ?? "", /access verification/u);
+  assert.match(heldHealthProblem(held({ updateHold: false }), "on") ?? "", /not held/u);
+  assert.match(heldHealthProblem({ status: "ok", accessVerification: "on" }, "on") ?? "", /not held/u);
+  assert.match(heldHealthProblem(held({ accessVerification: "off" }), "on") ?? "", /access verification/u);
+  assert.match(heldHealthProblem(held({ status: "unavailable" }), "on") ?? "", /not ready/u);
+  assert.match(heldHealthProblem(null, "on") ?? "", /not held/u);
 });
 
 void test("held host readiness verifies health and source revision without the web build or feed", readinessOptions, async (context) => {
@@ -133,7 +137,7 @@ void test("held host readiness verifies health and source revision without the w
     let upgraded = false;
     const server = createServer((request, response) => {
       paths.push(request.url ?? "");
-      if (request.url === "/healthz") return void response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ status: "ok", updateHold: true, accessVerification: "local" }));
+      if (request.url === "/healthz") return void response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ status: "ok", updateHold: true, accessVerification: "on" }));
       if (request.url === "/source-sha.txt") return void response.end("held-release\n");
       return void response.writeHead(503).end("still starting");
     });
@@ -190,7 +194,7 @@ void test("held readiness names a source revision mismatch", readinessOptions, a
   await readinessFixture(async (inputs) => {
     const server = createServer((request, response) => request.url === "/source-sha.txt"
       ? response.end("other-release\n")
-      : response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ status: "ok", updateHold: true, accessVerification: "local" })));
+      : response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ status: "ok", updateHold: true, accessVerification: "on" })));
     context.after(() => new Promise<void>((resolve) => { server.closeAllConnections(); server.close(() => resolve()); }));
     server.listen(0, "127.0.0.1");
     await once(server, "listening");
@@ -211,7 +215,7 @@ void test("held readiness names a source revision mismatch", readinessOptions, a
 
 void test("host readiness uses the numeric IPv6 authority and passphrase for its feed", readinessOptions, async (context) => {
   await readinessFixture(async (inputs) => {
-    const server = createServer((request, response) => response.end(request.url === "/" ? "index" : ""));
+    const server = createServer((request, response) => response.end(request.url === "/" ? "index" : '{"accessVerification":"on"}'));
     context.after(() => new Promise<void>((resolve) => { server.closeAllConnections(); server.close(() => resolve()); }));
     server.listen(0, "::1");
     await once(server, "listening");

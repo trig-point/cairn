@@ -22,6 +22,7 @@ import {
   PERSON_CHECK_PROOF_HEADER, SWITCH_MERGE_STOPS, UPDATE_NOTICE_CAPABILITY, PERSON_CHECK_CHALLENGE_MS, PERSON_CHECK_FILE_NAME, PERSON_CHECK_PATH, SAVE_PROVIDER_KEY, PERSON_CHECK_RECOVERY_FLAG, PERSON_CHECK_REPAIR,
 } from "@cairn/contract";
 import { SecretValue, type CairnConfig } from "@cairn/contract/config";
+import { machineSubprotocols } from "@cairn/contract/fleet";
 import { MOVE_STOP_API_PATH, MOVE_YES_API_PATH } from "@cairn/contract/host-move-view";
 import { WORKFLOW_CHANGE_HAND_BACK_API_PATH, WORKFLOW_CHANGE_PRESS_API_PATH, WORKFLOW_CHANGE_VIEW_API_PATH } from "@cairn/contract/workflow-change-view";
 import { AgentProfileRoutes } from "../src/agent-profile.ts";
@@ -29,6 +30,8 @@ import { credentialSubprotocol } from "../src/auth.ts";
 import { FeedConsumer } from "../src/feed/index.ts";
 import { CorpusApprovalHandler } from "../src/corpus-approval/index.ts";
 import { MachineAuthorityRegistry } from "../src/connector-uplink/machine-authority.ts";
+import { StaticMachineRegistry } from "../src/connector-uplink/registry.ts";
+import { dialOutcome, startUplink } from "./connector-uplink-harness.mts";
 import { runClientHello } from "../src/handshake/hello.ts";
 import { createHostMoveRoute } from "../src/host-move.ts";
 import { LeaseRegistry } from "../src/lease/index.ts";
@@ -72,17 +75,21 @@ async function host(context: TestContext, extra: { personCheck?: "local" | "publ
     history: () => Promise.resolve({ head, revisions: [] }),
     publish: () => Promise.resolve(head),
   } : { readProposal: () => Promise.resolve({}) };
-  const start = async (port = extra.port ?? 0, hold: Pick<StartSidecarOptions, "readUpdateHold" | "afterOpen"> = {}) => {
+  const start = async (port = extra.port ?? 0, hold: Pick<StartSidecarOptions, "readUpdateHold" | "afterOpen"> = {}, upgraded = false) => {
     const config = { ...sidecarConfig({ ...(extra.passphrase === false ? {} : { authToken: VALID_TOKEN }), ...(extra.bindHost === undefined ? {} : { bindHost: extra.bindHost }), ...(extra.access === true ? { access: true } : {}) }), port,
       ...(extra.personCheck === "local" || extra.personCheck === "missing" ? { hostMode: "local" as const } : {}),
       ...(extra.withoutAuthenticator === true ? { localPersonCheckWithoutAuthenticator: true } : {}),
       ...(extra.listsItself === true ? { allowedOrigins: [ALLOWED_ORIGIN, `http://localhost:${String(port)}`] } : {}) };
+    if (upgraded) {
+      delete config.hostMode;
+      config.access = { ...sidecarConfig({ access: true }).access!, operatorEmail: "operator@example.test" };
+    }
     const handle = await startHandshakeTestSidecar(config, {
       agentProfile: new AgentProfileRoutes({ sidecar: config, tunnel: {} } as CairnConfig,
         profile as never, () => Promise.resolve("isolated")),
       onConnection: connection => { connections.push(connection); },
       readTeamKeys: () => ({ teams: [], unread: false }),
-      ...extra.providers, ...hold,
+      ...extra.providers, ...hold, ...(upgraded ? { personWebOrigin: ALLOWED_ORIGIN } : {}),
       laneTemplatesPath: join(directory, "lane-templates.json"),
       saveRepositoryLayout: () => Promise.resolve("saved"),
       linearTickets: {} as never,
@@ -582,6 +589,32 @@ void test("with Cloudflare Access there is no local sign-in", async context => {
   const throughProxy = await world.call(SIDECAR_HEALTHZ_PATH, { headers: { "x-forwarded-proto": "https", "sec-fetch-site": "cross-site" } });
   assert.equal(throughProxy.status, ordinary.status);
   assert.equal((await throughProxy.json() as { accessVerification: string }).accessVerification, health.accessVerification);
+});
+
+void test("Access rejects credentials from the local browser and accepts the machine on its uplink", async context => {
+  const local = await host(context, { personCheck: "local" });
+  const signIn = await local.signIn();
+  const { code } = (await local.mint()).body;
+  assert.ok(code);
+  assert.equal((await local.check(signIn)).status, 200);
+  await closeTestSidecar(local.handle);
+  const upgraded = await local.start(0, {}, true);
+  const base = `http://127.0.0.1:${upgraded.address.port}`;
+  const call = (path: string, init?: RequestInit) => fetch(base + path, init);
+  const health = await (await call(SIDECAR_HEALTHZ_PATH)).json() as { accessVerification: string };
+  assert.equal(health.accessVerification, "on");
+  assert.equal((await call(LINEAR_TEAM_KEYS_PATH, { headers: { [LOCAL_SIGN_IN_HEADER]: signIn } })).status, 403);
+  assert.match(await rawUpgrade(upgraded, { headers: [`Origin: ${ALLOWED_ORIGIN}`,
+    `Sec-WebSocket-Protocol: ${SIDECAR_AUTH_SUBPROTOCOL}, ${LOCAL_SIGN_IN_SUBPROTOCOL_PREFIX}${signIn}`] }), /^HTTP\/1\.1 403/u);
+  const post = (path: string, body: object, headers?: Record<string, string>) => call(path, { method: "POST",
+    headers: { origin: ALLOWED_ORIGIN, "content-type": "application/json", ...headers }, body: JSON.stringify(body) });
+  assert.equal((await post(LOCAL_SIGN_IN_PATH, { code })).status, 404);
+  assert.equal((await post(PERSON_CHECK_PATH, {}, { authorization: `Bearer ${VALID_TOKEN}` })).status, 403);
+  const machine = { nodeId: "host", secret: randomUUID() };
+  const uplink = await startUplink((close) => context.after(close), {
+    bindHost: upgraded.address.host, port: 0, verifier: new StaticMachineRegistry([machine]), helloTimeoutMs: TEST_HANG_CEILING_MILLISECONDS,
+  });
+  assert.equal(await dialOutcome(uplink.address().port, machineSubprotocols(machine.secret)), "opened");
 });
 
 void test("a settings route takes a sign-in and refuses passphrases or a missing credential", async context => {
