@@ -88,6 +88,22 @@ async function readHost(kind: SettingsKind, endpoint: PlaneEndpoint, signal: Abo
   } finally { connection.close("terminate"); }
 }
 
+async function savedAnswer(path: string, legacy: string, kind: SettingsKind, log: (line: string) => void): Promise<Answer> {
+  try { return (await readCopy(path, kind)).answer; }
+  catch (error) {
+    if (kind === "lane" && error instanceof Error && "code" in error && error.code === "ENOENT") return (await readCopy(legacy, kind)).answer;
+    log(`Saved model settings could not be read (${error instanceof Error ? error.name : typeof error})`);
+    return unreadable("Host did not answer and the saved copy is invalid");
+  }
+}
+
+async function saveAnswer(path: string, kind: SettingsKind, answer: Answer, started: bigint, log: (line: string) => void): Promise<void> {
+  try {
+    const saved = await saveCopy(path, kind, answer, started);
+    if (kind === "review" && saved) log("Review model settings saved on this machine");
+  } catch (error) { log(`Could not cache model settings (${error instanceof Error ? error.name : typeof error})`); }
+}
+
 export async function readModelSettings(kind: "lane", environment: NodeJS.ProcessEnv, report?: (line: string) => void, clock?: RetryClock): Promise<LaneModelSettingsAnswer>;
 export async function readModelSettings(kind: "review", environment: NodeJS.ProcessEnv, report?: (line: string) => void, clock?: RetryClock): Promise<ReviewModelSettingsAnswer>;
 export async function readModelSettings(kind: SettingsKind, environment: NodeJS.ProcessEnv, report?: (line: string) => void, clock?: RetryClock): Promise<Answer> {
@@ -110,18 +126,9 @@ export async function readModelSettings(kind: SettingsKind, environment: NodeJS.
     } catch (error) {
       log(`Model settings host read ended (${error instanceof Error ? error.name : typeof error})`);
       if (!hostDidNotAnswer(error, signal)) return unreadable("Could not get model settings from host");
-      try { return (await readCopy(path, kind)).answer; }
-      catch (copyError) {
-        if (kind === "lane" && copyError instanceof Error && "code" in copyError && copyError.code === "ENOENT") return (await readCopy(legacy, kind)).answer;
-        log(`Saved model settings could not be read (${copyError instanceof Error ? copyError.name : typeof copyError})`);
-        return unreadable("Host did not answer and the saved copy is invalid");
-      }
+      return await savedAnswer(path, legacy, kind, log);
     }
-    try {
-      const saved = await saveCopy(path, kind, answer, started);
-      if (kind === "review" && saved) log("Review model settings saved on this machine");
-    }
-    catch (error) { log(`Could not cache model settings (${error instanceof Error ? error.name : typeof error})`); }
+    await saveAnswer(path, kind, answer, started, log);
     return answer;
   } catch (error) {
     log(`Model settings could not be read (${error instanceof Error ? error.name : typeof error})`);
