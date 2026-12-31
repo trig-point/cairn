@@ -17,7 +17,8 @@ import { runClientHello } from "../src/handshake/hello.ts";
 import { configuredPublicBrowserOrigin } from "@cairn/contract/config";
 import { askOwner, openAsks, openTicketAsks, operatorAskDisposition, ticketAskStates, type AskDelivery } from "../src/operator-asks.ts";
 import { repositoryNames } from "../src/repository-names.ts";
-import { memberReviewRoundPort, sendReviewReceipt } from "../src/operator-review-round.ts";
+import { memberReviewRoundPort, reviewRoundTarget, selectReviewMembers, sendReviewReceipt } from "../src/operator-review-round.ts";
+import type { HostReviewRead } from "../src/host-review-reads.ts";
 import { createRailGroupsDisposition } from "../src/rail-groups.ts";
 import { askAnswerDelivery } from "../src/operator-ask-delivery.ts";
 import { FeedConsumer } from "../src/feed/index.ts";
@@ -1212,6 +1213,27 @@ void test("review asks pin a checkpoint and only option approval queues one dura
   const markers: unknown[] = [];
   let inspected = Promise.withResolvers<void>();
   const { authority } = recordingAuthority({ outcome: "ok", result: { state: "saved" } });
+  const hostReviews: HostReviewRead = (operation) => {
+    assert.equal(operation.name, "host_reviews");
+    return Promise.resolve({
+      outcome: "tool-result",
+      result: {
+        content: [{
+          type: "text",
+          text: JSON.stringify({
+            pullRequests: operation.arguments.pullRequests.map(({ repository, number }) => ({
+              repository,
+              number,
+              round: (number === scope.pr || number === 19) && [scope.repository, "example/renamed"].includes(repository.toLowerCase())
+                ? { number: scope.round - 1, result: "HOLD", commit: "a".repeat(40), at: new Date(scope.checkpoint).toISOString(), worst: "medium", touches: [] }
+                : null,
+            })),
+            tickets: [],
+          }),
+        }],
+      },
+    });
+  };
   const memberQuery = memberReviewRoundPort(authority, () => ({ owner: "owner", generation: 1 }), (nodeId, caller, request) => {
     assert.equal(caller.sessionKey.nodeId, nodeId);
     assert.equal(caller.ownerId, "owner");
@@ -1219,7 +1241,7 @@ void test("review asks pin a checkpoint and only option approval queues one dura
       inspected.resolve();
       if (memberOnline) return Promise.resolve({ ...target, ...scope, scope, receiptState: "saved" });
     }
-    if (nodeId === "second-member") return Promise.resolve({ ...target, nodeId, scope: request, round: scope.round, checkpoint: scope.checkpoint + 1 });
+    if (nodeId === "second-member") return Promise.resolve({ ...target, nodeId, scope: request, round: 1, checkpoint: 0 });
     if (!memberOnline || nodeId !== target.nodeId) return Promise.resolve({ refused: "not-review-member", detail: "No review member" });
     if (request.pr === 18 || request.repository === "example/other") {
       return Promise.resolve({ ...target, round: scope.round, checkpoint: scope.checkpoint, scope });
@@ -1227,15 +1249,16 @@ void test("review asks pin a checkpoint and only option approval queues one dura
     return Promise.resolve({ ...target, scope: request, ...((request.pr === scope.pr || request.pr === 19) && [scope.repository, "example/renamed"].includes(request.repository)
       ? { checkpoint: scope.checkpoint, round: scope.round }
       : { checkpoint: 0, round: 1 }) });
-  }, ceiling, () => undefined);
+  }, ceiling, () => undefined, { readHostReview: hostReviews });
   const open = () => operatorAskDisposition(path, "https://127.0.0.1", true, undefined, {
     ...memberQuery,
-    checkpoint(member, request) {
+    checkpoint(member, request, options) {
       checkpointOwners.push(member.owner);
-      return memberQuery.checkpoint(member, request);
+      return memberQuery.checkpoint(member, request, options);
     },
     write: async (member, payload) => {
-      const { owner, ...destination } = member;
+      const { owner, hostCounters: _hostCounters, ...destination } = member;
+      void _hostCounters;
       assert.deepEqual(destination, target);
       receiptOwners.push(owner);
       const observer = new DatabaseSync(path, { readOnly: true });
@@ -1302,7 +1325,7 @@ void test("review asks pin a checkpoint and only option approval queues one dura
   assert.deepEqual(receipt, { destination: target.destinationDigest,
     receipt: { ...scope, version: 1, askId: approved.id, answeredAt: Date.parse(approved.updatedAt) } });
   assert.equal(accepted(await answer(compete!, APPROVE_REVIEW_ROUND, APPROVE_REVIEW_ROUND)).reviewReceipt, "already-approved");
-  const secondMember = accepted(await post({ ...scope, checkpoint: scope.checkpoint + 1 }, "second-member"));
+  const secondMember = accepted(await post(scope, "second-member"));
   assert.equal(accepted(await answer(secondMember, APPROVE_REVIEW_ROUND, APPROVE_REVIEW_ROUND)).reviewReceipt, "already-approved");
   // The same round asked under the repository's other name is the approved one, and keeps the name the member gave.
   const otherName = accepted(await answer(accepted(await post({ ...scope, repository: "example/renamed" })), APPROVE_REVIEW_ROUND, APPROVE_REVIEW_ROUND));
@@ -1426,6 +1449,542 @@ void test("a review claim distinguishes credential removal from unavailable evid
   assert.deepEqual({ rotationDuringLookup, replacement, removed, registryUnavailable, lookups },
     { rotationDuringLookup: "pending", replacement: "pending", removed: "unavailable", registryUnavailable: "pending", lookups: 1 });
   assert.ok(reasons.length >= 2);
+});
+
+void test("CAI-7973: review-round checkpoint reads global round count from host review store even when local machine has 0 runs", async () => {
+  const { authority, calls } = recordingAuthority({ outcome: "ok", result: { state: "saved" } });
+  const digest = "b".repeat(64);
+  const hostCheckpoint = Date.now() - 120_000;
+  const scope = { repository: "example/repo", pr: 42 };
+  const readHostReview: HostReviewRead = (operation) => {
+    assert.equal(operation.name, "host_reviews");
+    return Promise.resolve({
+      outcome: "tool-result",
+      result: {
+        content: [{
+          type: "text",
+          text: JSON.stringify({
+            pullRequests: [{
+              repository: scope.repository,
+              number: scope.pr,
+              round: { number: 3, result: "HOLD", commit: "c".repeat(40), at: new Date(hostCheckpoint).toISOString(), worst: "high", touches: ["security"] },
+            }],
+            tickets: [],
+          }),
+        }],
+      },
+    });
+  };
+  // Posting machine has 0 local runs (gate reports round 1, checkpoint 0), while host store has 3 prior rounds.
+  const port = memberReviewRoundPort(
+    authority,
+    () => ({ owner: "member-owner", generation: 1 }),
+    (nodeId, _caller, request) => Promise.resolve({ nodeId, round: 1, checkpoint: 0, destinationDigest: digest, scope: { repository: request.repository, pr: request.pr } }),
+    ceiling,
+    error => assert.fail(String(error)),
+    { readHostReview },
+  );
+  const verified = await reviewRoundTarget(port, { nodeId: "member-a", owner: "member-owner" }, { ...scope, round: 4 });
+  assert.deepEqual(verified, {
+    reviewRound: { ...scope, round: 4, checkpoint: hostCheckpoint },
+    destinationDigest: digest,
+    reviewMachine: "member-a",
+    reviewOwner: "member-owner",
+    hostCounters: true,
+  });
+  assert.deepEqual(
+    await reviewRoundTarget(port, { nodeId: "member-a", owner: "member-owner" }, { ...scope, round: 2 }),
+    { error: "Review round or checkpoint changed" },
+  );
+  const outcome = await sendReviewReceipt(
+    port,
+    { nodeId: "member-a", owner: "member-owner", destinationDigest: digest },
+    { id: "ask-global-round", reviewRound: { ...scope, round: 4, checkpoint: hostCheckpoint } },
+    hostCheckpoint + 5_000,
+    new AbortController().signal,
+    false,
+    () => undefined,
+  );
+  assert.equal(outcome, "saved");
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0]?.[0], "member-a");
+});
+
+void test("CAI-7973: win32 director post resolves host store checkpoint and delivers approval receipt to review runner", { timeout: ceiling }, async context => {
+  const directory = await mkdtemp(join(tmpdir(), "review-asks-director-"));
+  const path = join(directory, "asks.sqlite");
+  const hostCheckpoint = Date.now() - 90_000;
+  const runnerDigest = "d".repeat(64);
+  const scope = { repository: "example/repo", pr: 55, round: 4 };
+  const admissions = new Map<string, { owner: string; generation: number }>([
+    ["win-director", { owner: "director-owner", generation: 1 }],
+    ["headless-host", { owner: "headless-owner", generation: 1 }],
+    ["review-runner", { owner: "runner-owner", generation: 2 }],
+  ]);
+  const readHostReview: HostReviewRead = () => Promise.resolve({
+    outcome: "tool-result",
+    result: {
+      content: [{
+        type: "text",
+        text: JSON.stringify({
+          pullRequests: [{
+            repository: scope.repository,
+            number: scope.pr,
+            round: { number: 3, result: "HOLD", commit: "e".repeat(40), at: new Date(hostCheckpoint).toISOString(), worst: "medium", touches: [] },
+          }],
+          tickets: [],
+        }),
+      }],
+    },
+  });
+  let candidatesAvailable = true;
+  const writeDispatches: Array<{ nodeId: string; owner: string; payload: ReviewRoundWrite }> = [];
+  const { authority } = recordingAuthority({ outcome: "ok", result: { state: "saved" } });
+  const basePort = memberReviewRoundPort(
+    authority,
+    nodeId => admissions.get(nodeId) ?? null,
+    (nodeId, _caller, request) => {
+      if (nodeId === "headless-host") return Promise.resolve({ refused: "gate-missing", detail: "Review round gate is not installed" });
+      if (nodeId === "review-runner") {
+        return Promise.resolve({
+          nodeId,
+          round: 1,
+          checkpoint: 0,
+          destinationDigest: runnerDigest,
+          scope: { repository: request.repository, pr: request.pr },
+        });
+      }
+      return Promise.resolve({ refused: "not-supported", detail: "Windows review member unsupported" });
+    },
+    ceiling,
+    error => assert.fail(String(error)),
+    {
+      readHostReview,
+      reviewMembers: posting => posting.nodeId === "review-runner"
+        ? [posting]
+        : candidatesAvailable
+          ? [{ nodeId: "headless-host", owner: "headless-owner" }, { nodeId: "review-runner", owner: "runner-owner" }]
+          : [],
+    },
+  );
+  const receiptDelivered = Promise.withResolvers<void>();
+  const asks = operatorAskDisposition(path, "https://127.0.0.1", true, undefined, {
+    ...basePort,
+    async write(member, payload) {
+      writeDispatches.push({ nodeId: member.nodeId, owner: member.owner, payload });
+      const result = await basePort.write(member, payload);
+      receiptDelivered.resolve();
+      return result;
+    },
+  });
+  context.after(async () => { asks.close(); await rm(directory, { recursive: true, force: true }); });
+  const send = async (operation: AskOperation, nodeId = "win-director", laneOwner = "director-owner") => {
+    const reply = Promise.withResolvers<ServerMessage>();
+    const lane = { laneNodeId: nodeId, laneAskOwner: laneOwner, revoked: new AbortController().signal, laneCredentialCurrent: () => true };
+    const caller: RouterHandlerContext = {
+      ownerId: laneOwner, nodeIdDefault: "host", version: PROTOCOL_VERSION_MAX, peerCapabilities: [],
+      ...(operation.action === "answer" ? { operatorAccess: TEST_OPERATOR_ACCESS } : lane),
+      send: reply.resolve, sendWithCompletion: message => Promise.resolve(reply.resolve(message)), terminate: () => assert.fail("Unexpected termination"),
+    };
+    await asks.handle({ type: "operator.ask.request", requestId: randomUUID(), operation }, caller);
+    return parseServerMessage(JSON.parse(JSON.stringify(await reply.promise)));
+  };
+  const postReply = await send({
+    action: "post", id: randomUUID(), crew: "director", title: "Approve round 4", body: "Need round 4",
+    options: [], reviewRound: scope, reviewAnswers: ["No", "Different root cause", "Verified head"],
+  });
+  assert.ok(postReply.type === "operator.ask.result" && postReply.result.kind === "detail");
+  const posted = postReply.result.ask;
+  assert.equal(posted.machine, "win-director");
+  assert.deepEqual(posted.reviewRound, { ...scope, checkpoint: hostCheckpoint });
+
+  // Rebinding the posting director's credential must not overwrite the review runner's owner.
+  const reboundReply = await send({ action: "get", id: posted.id }, "win-director", "director-owner-rotated");
+  assert.ok(reboundReply.type === "operator.ask.result" && reboundReply.result.kind === "detail");
+
+  const answerReply = await send({
+    action: "answer", id: posted.id, updatedAt: posted.updatedAt, answer: APPROVE_REVIEW_ROUND, option: APPROVE_REVIEW_ROUND,
+  });
+  assert.ok(answerReply.type === "operator.ask.result" && answerReply.result.kind === "detail");
+  await receiptDelivered.promise;
+  await waitForTestCondition(() => {
+    const row = asks.openDatabase()?.prepare("SELECT json_extract(record, '$.reviewReceipt') AS state FROM asks WHERE id = ?").get(posted.id);
+    return row?.state === "saved";
+  }, "review receipt saved");
+  assert.equal(writeDispatches.length, 1);
+  assert.equal(writeDispatches[0]?.nodeId, "review-runner");
+  assert.equal(writeDispatches[0]?.owner, "runner-owner");
+  assert.equal(writeDispatches[0]?.payload.destination, runnerDigest);
+  assert.deepEqual(writeDispatches[0]?.payload.receipt, {
+    version: 1, repository: scope.repository, pr: scope.pr, round: 4, checkpoint: hostCheckpoint,
+    askId: posted.id, answeredAt: Date.parse(answerReply.result.ask.updatedAt),
+  });
+
+  // Fail closed when no review member is available for a win32 director post.
+  candidatesAvailable = false;
+  const noMemberReply = await send({
+    action: "post", id: randomUUID(), crew: "director", title: "Approve round 4", body: "No runner",
+    options: [], reviewRound: scope, reviewAnswers: ["No", "Different root cause", "Verified head"],
+  });
+  assert.equal(noMemberReply.type, "error");
+  assert.equal(noMemberReply.message, "Review member unavailable");
+});
+
+void test("CAI-7973: review-round checkpoint and receipt fail closed on unreadable store, stale checkpoint, and tampered scope or digest", async () => {
+  const { authority, calls } = recordingAuthority({ outcome: "ok", result: { state: "saved" } });
+  const digest = "f".repeat(64);
+  const scope = { repository: "example/repo", pr: 77 };
+  const checkpoint = Date.now() - 60_000;
+  let hostStoreMode: "ok" | "unavailable" | "wrong-pr" | "advanced" = "ok";
+  let memberMode: "ok" | "bad-scope" | "bad-digest" | "bad-node" = "ok";
+  let admission: { owner: string; generation: number } | null = { owner: "owner", generation: 1 };
+  const readHostReview: HostReviewRead = () => {
+    if (hostStoreMode === "unavailable") return Promise.resolve({ outcome: "unavailable", reason: "data-host-unavailable" });
+    if (hostStoreMode === "wrong-pr") {
+      return Promise.resolve({
+        outcome: "tool-result",
+        result: { content: [{ type: "text", text: JSON.stringify({ pullRequests: [{ repository: "example/other", number: 99, round: null }], tickets: [] }) }] },
+      });
+    }
+    const priorRounds = hostStoreMode === "advanced" ? 4 : 3;
+    const at = new Date(hostStoreMode === "advanced" ? checkpoint + 10_000 : checkpoint).toISOString();
+    return Promise.resolve({
+      outcome: "tool-result",
+      result: {
+        content: [{
+          type: "text",
+          text: JSON.stringify({
+            pullRequests: [{ repository: scope.repository, number: scope.pr, round: { number: priorRounds, result: "HOLD", commit: "1".repeat(40), at, worst: "low", touches: [] } }],
+            tickets: [],
+          }),
+        }],
+      },
+    });
+  };
+  const makePort = (store: HostReviewRead | undefined) => memberReviewRoundPort(
+    authority,
+    () => admission,
+    (nodeId, _caller, request) => Promise.resolve({
+      nodeId: memberMode === "bad-node" ? "other-node" : nodeId,
+      round: 1,
+      checkpoint: 0,
+      destinationDigest: memberMode === "bad-digest" ? "not-a-digest" : digest,
+      scope: memberMode === "bad-scope" ? { repository: "example/other", pr: request.pr } : { repository: request.repository, pr: request.pr },
+    }),
+    ceiling,
+    () => undefined,
+    { readHostReview: store },
+  );
+
+  // Without a configured host review store, checkpoint falls back to the member's own counters.
+  assert.deepEqual(
+    await reviewRoundTarget(makePort(undefined), { nodeId: "member", owner: "owner" }, { ...scope, round: 1, checkpoint: 0 }),
+    { reviewRound: { ...scope, round: 1, checkpoint: 0 }, destinationDigest: digest, reviewMachine: "member", reviewOwner: "owner", hostCounters: false },
+  );
+
+  const port = makePort(readHostReview);
+  hostStoreMode = "unavailable";
+  assert.deepEqual(
+    await reviewRoundTarget(port, { nodeId: "member", owner: "owner" }, { ...scope, round: 4 }),
+    { error: "Review store unavailable" },
+  );
+  hostStoreMode = "wrong-pr";
+  assert.deepEqual(
+    await reviewRoundTarget(port, { nodeId: "member", owner: "owner" }, { ...scope, round: 4 }),
+    { error: "Review store did not identify this pull request" },
+  );
+  hostStoreMode = "ok";
+  for (const mode of ["bad-scope", "bad-digest", "bad-node"] as const) {
+    memberMode = mode;
+    assert.deepEqual(
+      await reviewRoundTarget(port, { nodeId: "member", owner: "owner" }, { ...scope, round: 4 }),
+      { error: "Review member scope changed" },
+      mode,
+    );
+  }
+  memberMode = "ok";
+
+  // Receipt verification fails closed when host store is temporarily unavailable (stays pending, 0 writes)
+  // or when the host store advanced to a newer round (becomes unavailable, 0 writes)
+  // or when the review member credential was removed (becomes unavailable, 0 writes).
+  const ask = { id: "ask-fail-closed", reviewRound: { ...scope, round: 4, checkpoint } };
+  const member = { nodeId: "member", owner: "owner", destinationDigest: digest };
+  hostStoreMode = "unavailable";
+  assert.equal(await sendReviewReceipt(port, member, ask, checkpoint + 5_000, new AbortController().signal, false, () => assert.fail("Unexpected write")), "pending");
+  hostStoreMode = "advanced";
+  assert.equal(await sendReviewReceipt(port, member, ask, checkpoint + 5_000, new AbortController().signal, false, () => assert.fail("Unexpected write")), "unavailable");
+  hostStoreMode = "ok";
+  admission = null;
+  assert.equal(await sendReviewReceipt(port, member, ask, checkpoint + 5_000, new AbortController().signal, false, () => assert.fail("Unexpected write")), "unavailable");
+  assert.equal(calls.length, 0);
+});
+
+void test("CAI-7973: selectReviewMembers keeps fenced or disconnected posters pinned and falls back only for connected non-review posters", () => {
+  const reviewCaps = ["review-round.checkpoint", "review-round.write"] as const;
+  const checkpointOnlyCaps = ["review-round.checkpoint"] as const;
+  const winCaps = ["terminal.run"] as const;
+  const admitted = [
+    { nodeId: "win-director", owner: "win-owner" },
+    { nodeId: "mac-b", owner: "b-owner" },
+    { nodeId: "mac-a", owner: "a-owner" },
+    { nodeId: "checkpoint-only-mac", owner: "ckpt-owner" },
+    { nodeId: "data-host", owner: "data-owner" },
+    { nodeId: "offline-mac", owner: "offline-owner" },
+  ];
+  const connected = new Map<string, readonly string[]>([
+    ["win-director", winCaps],
+    ["mac-b", reviewCaps],
+    ["mac-a", reviewCaps],
+    ["checkpoint-only-mac", checkpointOnlyCaps],
+    ["data-host", reviewCaps],
+  ]);
+  const fleet = {
+    hasConnection: (nodeId: string) => connected.has(nodeId),
+    offeredCapabilitiesFor: (nodeId: string) => connected.get(nodeId) ?? [],
+    admittedMembers: () => admitted,
+    hostStoreConfigured: true,
+    preferredNodeId: "data-host",
+  };
+
+  // A connected review-capable poster (even while fenced, where actionCapabilitiesFor would strip review-round.write)
+  // stays pinned to itself based on offeredCapabilitiesFor.
+  assert.deepEqual(
+    selectReviewMembers({ nodeId: "mac-a", owner: "a-owner" }, fleet),
+    [{ nodeId: "mac-a", owner: "a-owner" }],
+  );
+
+  // A macOS/Linux poster that advertises checkpoint while write is temporarily withheld on reconnect stays pinned.
+  assert.deepEqual(
+    selectReviewMembers({ nodeId: "checkpoint-only-mac", owner: "ckpt-owner" }, fleet),
+    [{ nodeId: "checkpoint-only-mac", owner: "ckpt-owner" }],
+  );
+
+  // A briefly disconnected poster (no live connector leg) stays pinned to itself rather than redirecting.
+  assert.deepEqual(
+    selectReviewMembers({ nodeId: "offline-mac", owner: "offline-owner" }, fleet),
+    [{ nodeId: "offline-mac", owner: "offline-owner" }],
+  );
+
+  // A connected non-review poster (e.g. win32 director) falls back only to connected admitted members offering
+  // BOTH checkpoint and write (excluding checkpoint-only-mac), preferring preferredNodeId and sorting the rest by nodeId.
+  assert.deepEqual(
+    selectReviewMembers({ nodeId: "win-director", owner: "win-owner" }, fleet),
+    [
+      { nodeId: "data-host", owner: "data-owner" },
+      { nodeId: "mac-a", owner: "a-owner" },
+      { nodeId: "mac-b", owner: "b-owner" },
+    ],
+  );
+
+  // Unavailable admission gate or unconfigured host store returns no cross-machine fallback candidates.
+  assert.deepEqual(
+    selectReviewMembers({ nodeId: "win-director", owner: "win-owner" }, { ...fleet, admittedMembers: () => undefined }),
+    [],
+  );
+  assert.deepEqual(
+    selectReviewMembers({ nodeId: "win-director", owner: "win-owner" }, { ...fleet, hostStoreConfigured: false }),
+    [],
+  );
+  assert.deepEqual(
+    selectReviewMembers({ nodeId: "mac-a", owner: "a-owner" }, { ...fleet, hostStoreConfigured: false }),
+    [{ nodeId: "mac-a", owner: "a-owner" }],
+  );
+});
+
+void test("CAI-7973: receipt reconciliation confirms saved after pending write when host-store counters differ from local counters", { timeout: ceiling }, async context => {
+  const directory = await mkdtemp(join(tmpdir(), "review-asks-reconcile-"));
+  const path = join(directory, "asks.sqlite");
+  const hostCheckpoint = Date.now() - 80_000;
+  const digest = "c".repeat(64);
+  const scope = { repository: "example/repo", pr: 61, round: 4 };
+  let priorRounds = 3;
+  let latestAt = hostCheckpoint;
+  const readHostReview: HostReviewRead = () => Promise.resolve({
+    outcome: "tool-result",
+    result: {
+      content: [{
+        type: "text",
+        text: JSON.stringify({
+          pullRequests: [{
+            repository: scope.repository,
+            number: scope.pr,
+            round: { number: priorRounds, result: "HOLD", commit: "2".repeat(40), at: new Date(latestAt).toISOString(), worst: "medium", touches: [] },
+          }],
+          tickets: [],
+        }),
+      }],
+    },
+  });
+  let writes = 0;
+  let lookups = 0;
+  const { authority } = recordingAuthority({ outcome: "unknown", cause: "leg-closed" });
+  const makePort = () => {
+    const base = memberReviewRoundPort(
+      authority,
+      () => ({ owner: "owner", generation: 1 }),
+      (nodeId, _caller, request) => {
+        if (request.receipt !== undefined) {
+          lookups++;
+          // Real review-round-checkpoint.ts echoes request.receipt's counters and destinationDigest on receipt lookup.
+          return Promise.resolve({
+            nodeId,
+            round: request.receipt.round,
+            checkpoint: request.receipt.checkpoint,
+            destinationDigest: request.receipt.destinationDigest,
+            scope: { repository: request.repository, pr: request.pr },
+            receiptState: "saved" as const,
+          });
+        }
+        // Local member has 0 local runs (round 1, checkpoint 0), differing from host store (round 4).
+        return Promise.resolve({
+          nodeId,
+          round: 1,
+          checkpoint: 0,
+          destinationDigest: digest,
+          scope: { repository: request.repository, pr: request.pr },
+        });
+      },
+      ceiling,
+      error => assert.fail(String(error)),
+      { readHostReview },
+    );
+    return {
+      ...base,
+      write: (member: Parameters<typeof base.write>[0], payload: Parameters<typeof base.write>[1]) => {
+        writes++;
+        return base.write(member, payload);
+      },
+    };
+  };
+  let asks = operatorAskDisposition(path, "https://127.0.0.1", true, undefined, makePort());
+  context.after(async () => { asks.close(); await rm(directory, { recursive: true, force: true }); });
+  const send = async (operation: AskOperation) => {
+    const reply = Promise.withResolvers<ServerMessage>();
+    const lane = { laneNodeId: "member", laneAskOwner: "owner", revoked: new AbortController().signal, laneCredentialCurrent: () => true };
+    const caller: RouterHandlerContext = {
+      ownerId: "owner", nodeIdDefault: "host", version: PROTOCOL_VERSION_MAX, peerCapabilities: [],
+      ...(operation.action === "answer" || operation.action === "get" ? { operatorAccess: TEST_OPERATOR_ACCESS } : lane),
+      send: reply.resolve, sendWithCompletion: message => Promise.resolve(reply.resolve(message)), terminate: () => assert.fail("Unexpected termination"),
+    };
+    await asks.handle({ type: "operator.ask.request", requestId: randomUUID(), operation }, caller);
+    return parseServerMessage(JSON.parse(JSON.stringify(await reply.promise)));
+  };
+  const postReply = await send({
+    action: "post", id: randomUUID(), crew: "review", title: "Round 4", body: "Need round 4",
+    options: [], reviewRound: scope, reviewAnswers: ["No", "Different cause", "Checked head"],
+  });
+  assert.ok(postReply.type === "operator.ask.result" && postReply.result.kind === "detail");
+  assert.equal("reviewHostCounters" in postReply.result.ask, false);
+  const posted = postReply.result.ask;
+  const answerReply = await send({
+    action: "answer", id: posted.id, updatedAt: posted.updatedAt, answer: APPROVE_REVIEW_ROUND, option: APPROVE_REVIEW_ROUND,
+  });
+  assert.ok(answerReply.type === "operator.ask.result" && answerReply.result.kind === "detail");
+  await waitForTestCondition(() => writes === 1, "initial pending review write");
+  assert.equal(asks.openDatabase()?.prepare("SELECT json_extract(record, '$.reviewReceipt') AS state FROM asks WHERE id = ?").get(posted.id)?.state, "pending");
+  asks.close();
+
+  // Even after the approved round N is recorded in the host store (advancing it to N+1),
+  // receipt reconciliation must still confirm saved without wedging.
+  priorRounds = 4;
+  latestAt = hostCheckpoint + 10_000;
+  asks = operatorAskDisposition(path, "https://127.0.0.1", true, undefined, makePort());
+  await waitForTestCondition(() => {
+    const row = asks.openDatabase()?.prepare("SELECT json_extract(record, '$.reviewReceipt') AS state FROM asks WHERE id = ?").get(posted.id);
+    return row?.state === "saved";
+  }, "reconciled review receipt saved");
+  assert.equal(writes, 1);
+  assert.equal(lookups, 1);
+});
+
+void test("CAI-7973: pre-upgrade pending ask without reviewHostCounters uses local counters and rotation during host-store read fails closed", { timeout: ceiling }, async context => {
+  const directory = await mkdtemp(join(tmpdir(), "review-asks-legacy-"));
+  const path = join(directory, "asks.sqlite");
+  const localCheckpoint = Date.now() - 120_000;
+  const hostCheckpoint = Date.now() - 60_000;
+  const digest = "e".repeat(64);
+  const scope = { repository: "example/repo", pr: 62, round: 2, checkpoint: localCheckpoint };
+  const askId = randomUUID();
+  const createdAt = new Date(localCheckpoint + 1_000).toISOString();
+  const answeredAt = localCheckpoint + 5_000;
+  const updatedAt = new Date(answeredAt).toISOString();
+
+  // Seed a pre-upgrade pending ask row (no reviewHostCounters field) whose pinned counters came from local gate.
+  const db = openAsks(path);
+  db.prepare("INSERT INTO asks VALUES (?, 1, ?)").run(askId, JSON.stringify({
+    id: askId, machine: "member", owner: "owner", postHash: "0".repeat(64), crew: "review",
+    title: "Legacy review round", body: "Pre-upgrade pending approval",
+    options: [APPROVE_REVIEW_ROUND, DECLINE_REVIEW_ROUND],
+    reviewRound: scope, reviewAnswers: ["No", "Different cause", "Checked head"],
+    reviewDestination: digest, reviewReceipt: "pending", reviewWriteStarted: false, reviewAnsweredAt: answeredAt,
+    status: "answered", createdAt, updatedAt, answer: APPROVE_REVIEW_ROUND, answeredOption: APPROVE_REVIEW_ROUND, answeredAt: updatedAt,
+  }));
+  db.close();
+
+  // Host review store reports a different round/checkpoint (round 5), while local gate matches the legacy ask (round 2).
+  let hostStoreCalls = 0;
+  const readHostReview: HostReviewRead = () => {
+    hostStoreCalls++;
+    return Promise.resolve({
+      outcome: "tool-result",
+      result: {
+        content: [{
+          type: "text",
+          text: JSON.stringify({
+            pullRequests: [{
+              repository: scope.repository,
+              number: scope.pr,
+              round: { number: 4, result: "HOLD", commit: "3".repeat(40), at: new Date(hostCheckpoint).toISOString(), worst: "low", touches: [] },
+            }],
+            tickets: [],
+          }),
+        }],
+      },
+    });
+  };
+  const { authority, calls } = recordingAuthority({ outcome: "ok", result: { state: "saved" } });
+  const port = memberReviewRoundPort(
+    authority,
+    () => ({ owner: "owner", generation: 1 }),
+    (nodeId, _caller, request) => Promise.resolve({
+      nodeId, round: scope.round, checkpoint: scope.checkpoint, destinationDigest: digest,
+      scope: { repository: request.repository, pr: request.pr },
+    }),
+    ceiling,
+    error => assert.fail(String(error)),
+    { readHostReview },
+  );
+  const asks = operatorAskDisposition(path, "https://127.0.0.1", true, undefined, port);
+  context.after(async () => { asks.close(); await rm(directory, { recursive: true, force: true }); });
+  await waitForTestCondition(() => {
+    const row = asks.openDatabase()?.prepare("SELECT json_extract(record, '$.reviewReceipt') AS state FROM asks WHERE id = ?").get(askId);
+    return row?.state === "saved";
+  }, "legacy pending review receipt saved");
+  assert.equal(hostStoreCalls, 0);
+  assert.equal(calls.length, 1);
+
+  // Credential rotation during the async host-store read must fail closed.
+  let admission = { owner: "owner", generation: 1 };
+  const rotatingPort = memberReviewRoundPort(
+    authority,
+    () => admission,
+    (nodeId, _caller, request) => Promise.resolve({
+      nodeId, round: 1, checkpoint: 0, destinationDigest: digest,
+      scope: { repository: request.repository, pr: request.pr },
+    }),
+    ceiling,
+    error => assert.fail(String(error)),
+    {
+      readHostReview: () => {
+        admission = { owner: "rotated-owner", generation: 2 };
+        return readHostReview({ name: "host_reviews", arguments: { pullRequests: [{ repository: scope.repository, number: scope.pr }], tickets: [] } });
+      },
+    },
+  );
+  assert.deepEqual(
+    await reviewRoundTarget(rotatingPort, { nodeId: "member", owner: "owner" }, { repository: scope.repository, pr: scope.pr, round: 5 }),
+    { error: "Original review credential could not be verified" },
+  );
 });
 
 void test("CAI-5714: a ticketed post keeps untagged hashes, never hashes like a pane, and lists only while open", async context => {
