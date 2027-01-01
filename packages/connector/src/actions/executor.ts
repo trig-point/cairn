@@ -10602,8 +10602,8 @@ export class ActionExecutor {
     const local = this.localResumes.get(entry.request.requestId)?.target;
     if ((method === "agent.start" || method === "pane.send_input") && local?.unasked === true) {
       const stored = this.identities?.peek?.();
-      if (stored?.kind === "unreadable" || (stored?.kind === "ok" && sessionRecords(stored.records, local)
-        .some(record => holdsHarnessRestart(record, local.switchId === record.switch?.id ? record.switch : undefined)))) return "source-held";
+      if (stored?.kind === "ok" && sessionRecords(stored.records, local)
+        .some(record => holdsHarnessRestart(record, local.switchId === record.switch?.id ? record.switch : undefined))) return "source-held";
     }
     return !MANAGED_LAUNCH_READS.has(method) && this.conflictsWithManagedLaunch(entry, params) ? "busy" : undefined;
   }
