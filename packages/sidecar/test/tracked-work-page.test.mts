@@ -156,6 +156,7 @@ void test("a chosen repository without a workflow names the repository", () => {
   for (const read of [absent, failed(absent, "no-access"), failed(absent, "workflow-invalid")]) {
     const shown = detail(page([{ item: own, evidence: { ...evidence([]), workflow: [read] } }])).workflow;
     assert.deepEqual(shown?.source, chosen);
+    assert.equal(shown?.problems.some((problem) => problem.kind === "read" && problem.absent === true), read === absent);
     assert.ok(shown?.problems.some((problem) => problem.text.includes("example/chosen")));
   }
 });

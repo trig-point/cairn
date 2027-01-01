@@ -503,11 +503,19 @@ void test("the source footer updates each last-read time independently of covera
 });
 
 void test("workflowSourceText names the source of post-merge statuses in short words", async () => {
-  const [{ workflowSourceText }] = await loadWebSsrModules(["/src/features/tracked-work/WorkflowSetting.tsx"]) as [{ workflowSourceText: typeof import("../src/features/tracked-work/WorkflowSetting.tsx").workflowSourceText }];
-  assert.equal(workflowSourceText(undefined), "None");
+  const [{ workflowSourceText, draftValue }] = await loadWebSsrModules(["/src/features/tracked-work/WorkflowSetting.tsx"]) as [typeof import("../src/features/tracked-work/WorkflowSetting.tsx")];
+  assert.equal(workflowSourceText(undefined), "Not read");
   assert.equal(workflowSourceText({ statuses: [], problems: [] }), "None");
+  assert.equal(workflowSourceText({ statuses: [], problems: [{ kind: "read", text: "failed" }] }), "Not read");
+  assert.equal(workflowSourceText({ statuses: [], problems: [{ kind: "access", text: "denied", owner: "example" }] }), "Not read");
   assert.equal(workflowSourceText({ statuses: ["Done"], problems: [] }), "Project repository");
-  assert.equal(workflowSourceText({ statuses: ["Done"], problems: [], source: { kind: "repository", repository: "example/other" } }), "example/other");
-  assert.equal(workflowSourceText({ statuses: [], problems: [], source: { kind: "repository", repository: "example/other" } }), "example/other (none)");
+  const repo = { kind: "repository", repository: "example/other" } as const;
+  assert.equal(workflowSourceText({ statuses: ["Done"], problems: [], source: repo }), "example/other");
+  assert.equal(workflowSourceText({ statuses: [], problems: [{ kind: "read", text: "not found", absent: true }], source: repo }), "example/other (none)");
+  assert.equal(workflowSourceText({ statuses: [], problems: [{ kind: "read", text: "failed" }], source: repo }), "example/other (not read)");
+  assert.equal(workflowSourceText({ statuses: [], problems: [{ kind: "access", text: "denied", owner: "example" }], source: repo }), "example/other (not read)");
   assert.equal(workflowSourceText({ statuses: ["Done"], problems: [], source: { kind: "statuses", postMerge: { onMerge: "Done" } } }), "Project list");
+  assert.deepEqual(draftValue({ mode: "repository", repository: " example/other ", onMerge: "", statuses: "", onDeploy: "", onVerify: "" }), repo);
+  assert.deepEqual(draftValue({ mode: "statuses", repository: "", onMerge: " Merged ", statuses: " Wait , Next ", onDeploy: "   ", onVerify: " Done " }),
+    { kind: "statuses", postMerge: { statuses: ["Wait", "Next"], onMerge: "Merged", onVerify: "Done" } });
 });

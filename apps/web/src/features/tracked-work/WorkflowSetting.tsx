@@ -9,12 +9,18 @@ export interface WorkflowSettingChoice {
   readonly onSet: (itemId: string, value: WorkflowOverride | null) => Promise<WorkflowSave>;
 }
 
+const unreadProblem = (workflow: ProjectDetail["workflow"]) =>
+  workflow?.problems.some((problem) => problem.kind === "access" || (problem.kind === "read" && problem.absent !== true)) ?? false;
+
 /** Short label saying where a project's post-merge statuses come from. */
 export function workflowSourceText(workflow: ProjectDetail["workflow"]): string {
   const source = workflow?.source;
-  if (source?.kind === "repository") return (workflow?.statuses.length ?? 0) === 0 ? `${source.repository} (none)` : source.repository;
+  const empty = (workflow?.statuses.length ?? 0) === 0;
+  if (source?.kind === "repository") return empty ? `${source.repository} (${unreadProblem(workflow) ? "not read" : "none"})` : source.repository;
   if (source?.kind === "statuses") return "Project list";
-  return (workflow?.statuses.length ?? 0) === 0 ? "None" : "Project repository";
+  if (workflow === undefined) return "Not read";
+  if (empty) return unreadProblem(workflow) ? "Not read" : "None";
+  return "Project repository";
 }
 
 type Mode = "repository" | "statuses";
@@ -29,11 +35,13 @@ const draftFrom = (source: WorkflowOverride | undefined): Draft => source?.kind 
   ? { mode: "statuses", repository: "", onMerge: source.postMerge.onMerge, statuses: source.postMerge.statuses?.join(", ") ?? "", onDeploy: source.postMerge.onDeploy ?? "", onVerify: source.postMerge.onVerify ?? "" }
   : { mode: "repository", repository: source?.repository ?? "", onMerge: "", statuses: "", onDeploy: "", onVerify: "" };
 
-function draftValue(draft: Draft): WorkflowOverride {
-  if (draft.mode === "repository") return { kind: "repository", repository: draft.repository };
+export function draftValue(draft: Draft): WorkflowOverride {
+  if (draft.mode === "repository") return { kind: "repository", repository: draft.repository.trim() };
   const list = draft.statuses.split(",").map((part) => part.trim()).filter((part) => part !== "");
-  return { kind: "statuses", postMerge: { ...(list.length === 0 ? {} : { statuses: list }), onMerge: draft.onMerge,
-    ...(draft.onDeploy === "" ? {} : { onDeploy: draft.onDeploy }), ...(draft.onVerify === "" ? {} : { onVerify: draft.onVerify }) } };
+  const onDeploy = draft.onDeploy.trim();
+  const onVerify = draft.onVerify.trim();
+  return { kind: "statuses", postMerge: { ...(list.length === 0 ? {} : { statuses: list }), onMerge: draft.onMerge.trim(),
+    ...(onDeploy === "" ? {} : { onDeploy }), ...(onVerify === "" ? {} : { onVerify }) } };
 }
 
 const isKnownPath = (path: string | null) => path !== null && (KNOWN_FIELDS.has(path) || path.startsWith("postMerge.statuses."));

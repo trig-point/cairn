@@ -2076,11 +2076,10 @@ void test("the page workflow message sets each kind, clears, refuses invalid val
   assert.deepEqual(refreshed, [itemId, itemId, itemId]);
   const badRepo = set(JSON.stringify({ kind: "repository", repository: "bad" }));
   assert.equal(badRepo.type, "error");
-  assert.deepEqual([badRepo.code, badRepo.fieldPath], ["validation-failed", "repository"]);
-  assert.ok(badRepo.message.length > 0);
+  assert.deepEqual([badRepo.code, badRepo.fieldPath, badRepo.message], ["validation-failed", "repository", "Use owner/name"]);
   const badStatus = set(JSON.stringify({ kind: "statuses", postMerge: { onMerge: "" } }));
   assert.equal(badStatus.type, "error");
-  assert.deepEqual([badStatus.code, badStatus.fieldPath], ["validation-failed", "postMerge.onMerge"]);
+  assert.deepEqual([badStatus.code, badStatus.fieldPath, badStatus.message], ["validation-failed", "postMerge.onMerge", "Enter a status"]);
   for (const [who, connection] of Object.entries({ lane: laneConnection(), automation })) {
     assert.equal(code(set(JSON.stringify(repo), connection)), "unauthorized", who);
   }

@@ -478,7 +478,7 @@ export const projectDetailSchema = zod.object({
   /** Null when the project has no keel the host could read. */
   keel: keelSchema.nullable(),
   workflow: zod.object({ statuses: zod.array(label(200)), problems: zod.array(zod.discriminatedUnion("kind", [
-    zod.object({ kind: zod.literal("read"), text: label(1000) }).strict(),
+    zod.object({ kind: zod.literal("read"), text: label(1000), absent: zod.literal(true).optional() }).strict(),
     zod.object({ kind: zod.literal("status"), text: label(1000) }).strict(),
     zod.object({ kind: zod.literal("access"), text: label(1000), owner: label(200) }).strict(),
   ])), source: workflowOverrideSchema.optional() }).strict().optional(),

@@ -801,7 +801,7 @@ function projectWorkflowDetail(item: TrackedItem, evidence: ItemEvidence, { repo
   const source = !own ? REPOSITORY_WORKFLOW_PATH : "Project post-merge setting";
   const problems: NonNullable<ProjectDetail["workflow"]>["problems"] = [
     ...(chosen && workflow === undefined ? [{ kind: "read" as const, text: `${prefix}${REPOSITORY_WORKFLOW_PATH} not read` }] : []),
-    ...(chosen && workflow?.latest.outcome === "absent" ? [{ kind: "read" as const, text: `${prefix}${REPOSITORY_WORKFLOW_PATH} not found` }] : []),
+    ...(chosen && workflow?.latest.outcome === "absent" ? [{ kind: "read" as const, text: `${prefix}${REPOSITORY_WORKFLOW_PATH} not found`, absent: true as const }] : []),
     ...(failure === null ? [] : failure === GITHUB_NO_ACCESS && owner !== undefined
       ? [{ kind: "access" as const, text: prefix + workflowFailureText(failure), owner }] : [{ kind: "read" as const, text: prefix + workflowFailureText(failure) }]),
     ...(declared.length > 0 && (teams?.confirmed?.outcome !== "read" || teams.latest.outcome === "failed") ? [{ kind: "read" as const, text: `${source}: team statuses not read` }] : []),

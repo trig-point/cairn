@@ -52,15 +52,22 @@ export const KEEL_CHANGES_PATH = "openspec/changes";
  * The OpenSpec change that holds a project's keel: a GitHub repository and one change directory name, never a path.
  * `ref` is the branch (it may hold slashes) or commit a Keel link names; none reads the default branch.
  */
+const REPOSITORY_PATTERN = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/(?!\.+$)[A-Za-z0-9._-]{1,100}$/u;
+const workflowStatus = zod.string().trim().min(1, "Enter a status").max(200, "Use 200 characters or fewer").regex(SINGLE_LINE, "Use one line");
 export const keelSourceSchema = zod.object({
-  repository: zod.string().regex(/^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/(?!\.+$)[A-Za-z0-9._-]{1,100}$/u),
+  repository: zod.string().regex(REPOSITORY_PATTERN),
   changeId: zod.string().max(100).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/u),
   ref: zod.string().max(200).regex(/^(?!.*\.\.)[A-Za-z0-9][A-Za-z0-9._-]*(?:\/[A-Za-z0-9][A-Za-z0-9._-]*)*$/u).optional(),
 }).strict();
 export type KeelSource = zod.output<typeof keelSourceSchema>;
 export const workflowOverrideSchema = zod.discriminatedUnion("kind", [
-  zod.object({ kind: zod.literal("statuses"), postMerge: repositoryWorkflowSchema.shape.postMerge.unwrap() }).strict(),
-  zod.object({ kind: zod.literal("repository"), repository: keelSourceSchema.shape.repository }).strict(),
+  zod.object({ kind: zod.literal("statuses"), postMerge: zod.object({
+    statuses: zod.array(workflowStatus).optional(),
+    onMerge: workflowStatus,
+    onDeploy: workflowStatus.optional(),
+    onVerify: workflowStatus.optional(),
+  }).strict() }).strict(),
+  zod.object({ kind: zod.literal("repository"), repository: zod.string().regex(REPOSITORY_PATTERN, "Use owner/name") }).strict(),
 ]);
 export type WorkflowOverride = zod.output<typeof workflowOverrideSchema>;
 export const workflowSettingRecordSchema = zod.object({ current: workflowOverrideSchema.nullable(), previous: workflowOverrideSchema.nullable() }).strict();
