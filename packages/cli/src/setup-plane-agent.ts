@@ -295,6 +295,10 @@ async function lateSpawnedTarget(plane: PlaneConnection, requestId: string | und
 
 type CleanupResult = { kind: "gone" | "not-needed" } | { kind: "unconfirmed"; error?: unknown };
 
+function recordDeparture(evidence: ServerMessage[], message: ServerMessage): void {
+  if (!evidence.includes(message)) evidence.push(message);
+}
+
 function cleanupFailure(result: CleanupResult, prior: unknown): unknown {
   return result.kind === "unconfirmed" && result.error instanceof SetupCheckFailure && result.error.code === "machine-not-connected"
     ? result.error : prior;
@@ -315,12 +319,49 @@ async function cleanupFailedCheck(plane: PlaneConnection | undefined, target: Ta
     note("No kill attempted: spawned identity is unavailable.");
     return { kind: "unconfirmed" };
   }
+  const ended = (message: ServerMessage): boolean => {
+    if (message.type !== "agent.gone") return false;
+    return message.reason === "pane-closed" && sameTarget(message, currentTarget(plane, target));
+  };
+  const departure = () => plane.history().find(ended);
+  const alreadyGone = departure();
+  if (alreadyGone !== undefined) {
+    recordDeparture(evidence, alreadyGone);
+    return { kind: "gone" };
+  }
+  const stop = new AbortController();
+  const cleanupSignal = AbortSignal.any([signal(), stop.signal]);
+  const killing = killAndObserve(plane, target, kill, cleanupSignal, () => undefined, evidence, note, wait)
+    .then(() => ({ kind: "killed" as const }), (error: unknown) => ({ kind: "failed" as const, error }));
+  const watching = plane.waitFor(message => ended(message) ? message : undefined, cleanupSignal)
+    .then(message => ({ kind: "reported" as const, message }),
+    (error: unknown) => ({ kind: "watch-failed" as const, error }));
   try {
-    await killAndObserve(plane, target, kill, signal(), () => undefined, evidence, note, wait);
+    const first = await Promise.race([watching, killing]);
+    let outcome = first.kind === "watch-failed" ? await killing : first;
+    if (outcome.kind === "reported") {
+      if (kill.request === undefined) {
+        stop.abort();
+        await killing;
+        recordDeparture(evidence, outcome.message);
+        return { kind: "gone" };
+      }
+      outcome = await killing;
+    }
+    if (outcome.kind === "failed") throw outcome.error;
     return { kind: "gone" };
   } catch (error) {
+    const gone = departure();
+    if (gone !== undefined) {
+      stop.abort();
+      await killing;
+      recordDeparture(evidence, gone);
+      return { kind: "gone" };
+    }
     note(error instanceof Error ? error.message : "Cleanup unconfirmed.");
     return { kind: "unconfirmed", error };
+  } finally {
+    stop.abort();
   }
 }
 
@@ -452,7 +493,7 @@ async function waitForBriefInput(plane: PlaneConnection, target: Target, fromInd
       if (message.type === "agent.gone") throw new Error("Agent exited before replying.");
       if (message.type !== "agent.state") return undefined;
       if (message.sessionId !== target.sessionId) throw new Error("Agent session changed after its brief.");
-      return message.state !== "running" && message.state !== "unknown" ? message : undefined;
+      return message.state !== "running" && message.state !== "unknown" && message.state !== "blocked" && message.state !== "question" ? message : undefined;
     }, signal, fromIndex);
     const history = plane.history();
     // Recheck the batch so an older waiting reading cannot hide a later running or unknown one.

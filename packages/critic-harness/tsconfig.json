@@ -1,5 +1,11 @@
 {
   "extends": "../../tsconfig.json",
+  "compilerOptions": {
+    "baseUrl": ".",
+    "paths": {
+      "@cairn/contract/fleet": ["../contract/src/fleet.ts"]
+    }
+  },
   "include": ["src/**/*.ts", "src/**/*.mts", "test/**/*.mts"],
   "exclude": ["dist"]
 }

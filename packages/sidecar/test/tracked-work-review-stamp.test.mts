@@ -251,6 +251,20 @@ void test("a lane's row says whether its ticket is finished, and says nothing of
   assert.deepEqual(agents.finished(), { done: undefined, dropped: undefined, open: undefined, outside: undefined });
 });
 
+void test("a review stamp uses the skipped holder's own stale limit", (context) => {
+  const run = tracked(context);
+  const holder = { connectionId: "linear", externalId: "holder" };
+  const registered = run.store.register({ projectRef: holder, words: "holder", tier: "now", doneCheck: { kind: "merged-prs" } });
+  assert.equal(registered.kind, "registered");
+  if (registered.kind !== "registered") return;
+  run.read(holder, [{ ...member("FAKE-19", "completed"), completedAt: at(NOW) }], NOW, NOW);
+  const agents = lanes(context, { builder: "FAKE-19" });
+  const later = NOW + 70 * 60_000;
+  context.after(startReviewStamps({ staleAfterMs: (_connectionId, itemId) => itemId === registered.itemId ? 120 * 60_000 : 60 * 60_000,
+    store: () => run.store, ready: () => NONE, feed: agents.consumer, now: () => later, onError: assert.ifError, timer: () => () => undefined }));
+  assert.equal(agents.finished().builder, true);
+});
+
 /** The stamps over a store, with a clock the test moves and one pass per `next`. */
 function finishedStamps(context: TestContext, store: () => TrackedWorkStore) {
   const agents = lanes(context, { builder: "CAI-41" });

@@ -6,6 +6,9 @@
     "noEmit": false,
     "noEmitOnError": true,
     "outDir": "dist",
+    "paths": {
+      "@cairn/contract/fleet": ["../contract/dist/fleet.d.ts"]
+    },
     "rootDir": "src",
     "sourceMap": true
   },

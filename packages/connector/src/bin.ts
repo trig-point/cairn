@@ -1387,7 +1387,7 @@ async function runConnector(
       }
       return exit === GATEWAY_RESTART_BUSY_EXIT ? "busy" : exit === GATEWAY_RESTART_QUEUED_EXIT ? "queued" : "settled";
     },
-    async runGatewayStep(request, signal, receiverKey) {
+    async runGatewayStep(request, signal, receiverKey, cleanup) {
       const cli = fileURLToPath(new URL("../../cli/dist/bin.js", import.meta.url));
       if (isGatewayPrepare(request.step)) {
         return runGatewayPrepareChild(cli, request, signal);
@@ -1398,7 +1398,7 @@ async function runConnector(
         const heartbeat = setInterval(progress, 5_000);
         try {
           return await runGatewayTransferChild({ cli, request, signal, environment: process.env,
-            privateRoot: listenerConfig.paths.stateRoot, nodeId: credential.nodeId, receiverKey });
+            privateRoot: listenerConfig.paths.stateRoot, nodeId: credential.nodeId, receiverKey, ...(cleanup === undefined ? {} : { cleanup }) });
         } finally { clearInterval(heartbeat); }
       }
       if (request.step !== "restart") throw new Error("This gateway move step is unavailable.");

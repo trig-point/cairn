@@ -2,7 +2,7 @@ import type { Readable } from "node:stream";
 import { open, type FileHandle } from "node:fs/promises";
 import { join } from "node:path";
 import { CONNECT_RETRY_BUDGET_MILLISECONDS, retryConnect, systemRetryClock, type RetryClock } from "@cairn/contract/connect-retry";
-import { GATEWAY_PACK_ITEM, MOVE_SEAL_CHECKPOINT_BYTES, MOVE_SEAL_CHUNK_BYTES, MOVE_SEAL_FRAME_BYTES, MOVE_SEAL_KEY_BYTES } from "@cairn/contract/host-move";
+import { GATEWAY_PACK_ITEM, preOpenImageItem, MOVE_SEAL_CHECKPOINT_BYTES, MOVE_SEAL_CHUNK_BYTES, MOVE_SEAL_FRAME_BYTES, MOVE_SEAL_KEY_BYTES } from "@cairn/contract/host-move";
 import { MovePipeCut, type DialMovePipe, type MovePipeEnd } from "./move-pipe-client.ts";
 import { damagedMove, makeMoveReceiver, moveFingerprint, moveSealInfo, moveTransferError, openMoveSender, type ClearChunk, type MoveSealRecord } from "./move-seal.ts";
 import { openMoveStaging, stageMoveItem, type MoveReceivedItem } from "./move-stage.ts";
@@ -281,7 +281,7 @@ export async function receiveGatewayMove<Result>(
   privateRoot: string,
   use: (input: Readable) => Promise<Result>,
 ): Promise<Result> {
-  return receiver.receive(options, [GATEWAY_PACK_ITEM], privateRoot, async ([item]) => {
+  return receiver.receive(options, [options.record.outcome === "pre-open" ? preOpenImageItem(options.record) : GATEWAY_PACK_ITEM], privateRoot, async ([item]) => {
     const input = item!.open();
     try { return await use(input); } finally {
       input.destroy();

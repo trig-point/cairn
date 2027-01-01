@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { GEMINI_HELIUM_MODEL, isRetiredPaidGeminiReview, parseReviewSeatId, reviewConventionsIdentity, reviewSeatIdentity, type ReviewModelSettings } from "@cairn/contract";
+import { GEMINI_HELIUM_MODEL, defaultReviewModelSettings, isRetiredPaidGeminiReview, parseReviewSeatId, reviewConventionsIdentity, reviewSeatIdentity, type ReviewModelSettings } from "@cairn/contract";
 import { deepseekReviewModelId, emberReviewModelId, gatewayAnswerTokenLimit, geminiReviewAnswerTokenLimit, glmReviewModelId, kimiReviewModelId, minimaxReviewModelId,
   museEmberReviewSeatId, museReviewSeatId, qwenReviewModelId, type ReviewCompany, type ReviewPool } from "@cairn/contract/review-panel";
 import { credentialEndpoint } from "../seat-credential.ts";
@@ -114,7 +114,7 @@ export type ResolvedReviewRow = Readonly<{
 function resolvedRow(seat: ReviewPanelSeat, selection: ResolvedReviewRow["selection"], modelNames = false): ResolvedReviewRow {
   const parsed = parseReviewSeatId(seat.id, "review");
   const names = [seat.id, seat.callerId, ...(modelNames ? [seat.model] : [])];
-  return { seat, selection, company: parsed?.company, provider: parsed?.provider ?? null,
+  return { seat, selection, company: seat.unavailableReason === undefined ? parsed?.company : undefined, provider: parsed?.provider ?? null,
     effort: seat.kind === "neon" ? neonReviewEffort : seat.effort, names };
 }
 
@@ -124,7 +124,7 @@ export const fallbackReviewRoster = reviewPanelRoster.map(seat => resolvedRow(se
 
 const gatewayProviders: Partial<Record<ReviewCompany, string>> = {
   zhipu: "glm", deepseek: "deepseek", moonshot: "kimi", minimax: "minimax", ember: "ember1", alibaba: "qwen",
-  xai: "grok", xiaomi: "mimo", openai: "codex", anthropic: "claude", google: "gemini", meta: "muse",
+  xai: "grok", xiaomi: "mimo", openai: "codex", anthropic: "claude", meta: "muse",
 };
 
 export function resolveReviewRoster(rows: ReviewModelSettings["full"], conventions: ReviewModelSettings["conventions"]): readonly ResolvedReviewRow[] {
@@ -159,6 +159,12 @@ export function resolveReviewRoster(rows: ReviewModelSettings["full"], conventio
   const { id, callerName, pool } = reviewConventionsIdentity;
   return [...resolved, resolvedRow(cli(id, "conventions", pool, { ...conventions, callerId: callerName }), "default")];
 }
+
+export const enabledReviewSeats = (roster: readonly ResolvedReviewRow[]) =>
+  roster.flatMap(({ seat, selection }) => selection === "default" || selection === "alone" ? [seat] : []);
+
+const defaults = defaultReviewModelSettings();
+export const defaultReviewFastSeatIds = enabledReviewSeats(resolveReviewRoster(defaults.fast, defaults.conventions)).map(seat => seat.id);
 
 // These are the displayName strings from origin/main before PR #1672 introduced formatReviewSeatDisplayName in 2d1b7b37. They are used only to read calibrations saved before the upgrade and are never displayed.
 const LEGACY_CALIBRATION_DISPLAY_NAMES: Readonly<Partial<Record<string, string>>> = {
