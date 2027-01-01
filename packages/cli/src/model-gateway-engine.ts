@@ -1,11 +1,6 @@
 import type { InstallRecord } from "./install-shared-types.ts";
 import { DOCKER_ENGINE_ID_ARGS, validGatewayEngineId, type ModelGatewayInstallRecord } from "./model-gateway-record.ts";
-import type { ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
-
-export type GatewayEngineReading =
-  | Readonly<{ kind: "remote" }>
-  | Readonly<{ kind: "unavailable"; cause?: unknown }>
-  | Readonly<{ kind: "local"; id: string; proven: boolean }>;
+import type { GatewayEngineReading, ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
 
 type Run = ModelGatewayDockerAdapter["run"];
 

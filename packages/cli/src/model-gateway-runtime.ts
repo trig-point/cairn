@@ -1,6 +1,5 @@
 import type { Readable } from "node:stream";
 import type { ModelGatewayInstallRecord } from "./model-gateway-record.ts";
-import type { GatewayEngineReading } from "./model-gateway-engine.ts";
 import type { DashboardBrowser } from "./dashboard-browser.ts";
 
 /** Resolves only when this machine's running connector refuses management on a relay stream. */
@@ -15,6 +14,11 @@ export type DockerProgramRunner = (program: string, argumentsList: readonly stri
 
 /** `result` settles after `output` is complete; on a failure `output` errors instead of ending. */
 export type DockerStream = Readonly<{ output: Readable; result: Promise<DockerCommandResult> }>;
+
+export type GatewayEngineReading =
+  | Readonly<{ kind: "remote" }>
+  | Readonly<{ kind: "unavailable"; cause?: unknown }>
+  | Readonly<{ kind: "local"; id: string; proven: boolean }>;
 
 export type ModelGatewayDockerAdapter = Readonly<{
   commandPrefix?: string;
