@@ -156,7 +156,7 @@ export const gatewayTransferReplySchema = z.union([z.strictObject({ step: gatewa
   z.strictObject({ refused: z.string().min(1).max(1_000), errorClass: gatewayTransferErrorClassSchema.optional() })]);
 export const GATEWAY_PACK_ITEM = "gateway-pack";
 export const GATEWAY_TRANSFER_PROGRESS = "gateway-transfer-progress";
-export const GATEWAY_TRANSFER_FAILED = "Gateway transfer failed. Retry the step or go back.";
+export const GATEWAY_TRANSFER_FAILED = "Gateway transfer failed. Start a new move after going back.";
 export const GATEWAY_TRANSFER_STOPPED = "The gateway transfer was stopped.";
 
 export const gatewayStepRequestSchema = z.strictObject({

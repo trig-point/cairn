@@ -8,14 +8,17 @@ import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
 import type { RetryClock } from "@cairn/contract/connect-retry";
 import { resolveConfigFilePath } from "@cairn/contract/config";
+import { nodeConfigWriteOperations } from "@cairn/contract/config-writer";
 import { decodeSocketText, machineSubprotocols, MODEL_GATEWAY_VOLUME_NAMES } from "@cairn/contract/fleet";
-import { MOVE_ANSWER_WITHIN_MILLISECONDS, MOVE_RECORD_PATH, hostGatewayStepsPath, readHostGatewaySteps, readMoveAnswer, readMoveQuestion, saveMoveAnswer, type GatewayStepCall, type MoveAnswer, type MoveQuestion } from "@cairn/contract/host-move";
+import { MOVE_ANSWER_WITHIN_MILLISECONDS, MOVE_RECORD_PATH, hostGatewayStepsPath, readHostGatewaySteps, readMoveAnswer, readMoveQuestion, saveHostGatewaySteps, saveMoveAnswer, type GatewayStepCall, type MoveAnswer, type MoveQuestion } from "@cairn/contract/host-move";
 import { MOVE_END_REASON_MAX_LENGTH, saveRecordCopy, type HostRecordEntry } from "@cairn/contract/host-record";
-import { buildMemberInstallConfig } from "@cairn/contract/install-config";
-import { MOVE_PROGRAM_REPORT_PARAMETER, openProgramRun, type ProgramRun } from "@cairn/contract/program-run";
+import { buildMemberInstallConfig, resolveInstallLockPath } from "@cairn/contract/install-config";
+import { MOVE_PROGRAM_REPORT_PARAMETER, openProgramRun, readProgramRun, type ProgramRun } from "@cairn/contract/program-run";
 import { WebSocketServer } from "ws";
 import { MachineNotReached, localRecordCopy, roleMoveSteps } from "../src/move-record.ts";
-import { askGatewayStep, askReceiverKey, deliverHostMoveEnd, exchangeMoveRecord, remoteRecordCopy, sendMoveProgramReport } from "../src/move-record-remote.ts";
+import { askGatewayStep, askGatewayStepPair, askReceiverKey, deliverHostMoveEnd, exchangeMoveRecord, gatewayStepPairDone, remoteRecordCopy, sendMoveProgramReport } from "../src/move-record-remote.ts";
+import { continueProgramRun } from "../src/program-run.ts";
+import { tryTakeRunLock } from "../src/run-lock.ts";
 import { HOST_SERVICE_TEST_HANG_CEILING_MS } from "./support/hang-ceiling.mts";
 
 const ENTRY = { role: "gateways", number: 7, machine: "new", previousMachine: "old", at: "2027-01-15T18:30:00.000Z", by: "operator", how: "button", outcome: "open" } as const satisfies HostRecordEntry;
@@ -196,6 +199,150 @@ void test("an unreadable attempt record blocks dispatch", async context => {
   await writeFile(path, "{");
   await assert.rejects(remote.ask("dispatch"), /Waiting for restart on new.*gateway-step-attempts\.json/u);
   assert.deepEqual(remote.calls, []);
+});
+
+const PAIR = { phase: RESTART.phase, number: ENTRY.number, recordAt: ENTRY.at, runStartedAt: ENTRY.at,
+  old: RESTART.old, destination: RESTART.destination, receiverKey: "c".repeat(64) };
+const IMAGE_PAIR = { phase: "pre-open", number: PAIR.number, recordAt: PAIR.recordAt, runStartedAt: PAIR.runStartedAt,
+  old: PAIR.old, destination: PAIR.destination,
+  image: { imageId: `sha256:${"a".repeat(64)}`, planDigest: "b".repeat(64), receiverKey: "d".repeat(64) } } as const;
+const UNKNOWN = { status: "failed", reason: "This gateway step attempt is unknown." } as const;
+
+void test("gateway pair saves both numbered requests and resumes the saved key receiver first", async context => {
+  const fixture = await program(context, async question => {
+    if (question.stepCall?.request.step !== "restart") {
+      const saved = (await readHostGatewaySteps(fixture.environment))?.steps.filter(step => step.request.step !== "restart");
+      assert.deepEqual(saved?.map(({ request }) => [request.step, request.attempt, request.receiverKey]),
+        [["unpack", 2, PAIR.receiverKey], ["pack", 1, PAIR.receiverKey]]);
+      assert.equal(await gatewayStepPairDone(PAIR, fixture.environment), false);
+      await assert.rejects(askGatewayStep("new", { action: "dispatch", request: RESTART }, fixture.environment, { clock: fixture.clock }),
+        /another question is active/u);
+    }
+    return { ...answer(question, [ENTRY]), stepResult: DONE };
+  });
+  const { environment, clock, asked } = fixture;
+  await askGatewayStep("new", { action: "dispatch", request: RESTART }, environment, { clock });
+  for (const invalid of [{ ...PAIR, receiverKey: undefined }, { ...PAIR, old: PAIR.destination }]) {
+    await assert.rejects(askGatewayStepPair(invalid, "dispatch", environment, { clock }), /pair cannot start/u);
+  }
+  const stop = new AbortController();
+  const reason = new Error("Go back");
+  let writes = 0;
+  const operations = { ...nodeConfigWriteOperations, commitReplacing: async (...args: Parameters<typeof nodeConfigWriteOperations.commitReplacing>) => {
+    writes += 1;
+    await nodeConfigWriteOperations.commitReplacing(...args);
+  } };
+  await assert.rejects(askGatewayStepPair(PAIR, "dispatch", environment, { clock, operations, signal: stop.signal, report: () => stop.abort(reason) }),
+    error => error === reason);
+  assert.equal(writes, 1);
+  assert.equal(asked.length, 1);
+  await askGatewayStepPair({ ...PAIR, receiverKey: "d".repeat(64) }, "dispatch", environment, { clock });
+  assert.deepEqual(asked.slice(1).map(({ machine }) => machine), ["new", "old"]);
+  assert.equal(await gatewayStepPairDone(PAIR, environment), true);
+  assert.equal(await gatewayStepPairDone({ ...PAIR, runStartedAt: "2027-01-16T00:00:00Z" }, environment), false);
+  const saved = (await readHostGatewaySteps(environment))!.steps;
+  await saveHostGatewaySteps(saved.map(step => step.request.step === "unpack" ? { ...step, action: "cancel" } : step), environment);
+  assert.equal(await gatewayStepPairDone(PAIR, environment), false);
+});
+
+void test("gateway pair counts misses separately and leaves an unreachable attempt open for undo", async context => {
+  const { environment, clock, asked } = await program(context, question => question.stepCall?.action === "cancel"
+    ? { ...answer(question, [ENTRY]), stepResult: DONE } : undefined);
+  await assert.rejects(askGatewayStepPair(PAIR, "dispatch", environment, { clock }), error =>
+    error instanceof MachineNotReached && /unpack on new.*pack on old.*no answer/u.test(error.message));
+  assert.deepEqual(asked.map(({ machine }) => machine), ["new", "old", "new"]);
+  const saved = (await readHostGatewaySteps(environment))?.steps;
+  assert.deepEqual(saved?.map(step => step.finished), [undefined, undefined]);
+  const dispatches = asked.map(({ stepCall }) => stepCall);
+  await askGatewayStepPair(PAIR, "cancel", environment, { clock });
+  assert.deepEqual(asked.slice(3).map(({ stepCall }) => stepCall), [dispatches[1], dispatches[0]].map(call => ({ ...call, action: "cancel" })));
+});
+
+void test("a saved gateway failure keeps its reason and never starts its partner on resume", async context => {
+  const { environment, clock, asked } = await program(context, question => ({ ...answer(question, [ENTRY]), stepResult: FAILED }));
+  for (const resume of [false, true]) {
+    await assert.rejects(askGatewayStepPair(PAIR, "dispatch", environment, { clock }), /unpack on new.*The restart failed/u);
+    assert.equal(asked.length, 1, resume ? "resume made no question" : "first failure ended the pair");
+  }
+});
+
+for (const destination of ["silent", "still cleaning"] as const) void test(`gateway pair undo bounds a ${destination} destination and still requires the old side`, async context => {
+  let reachable = false;
+  let destinationStarted: number | undefined;
+  const { environment, clock, asked } = await program(context, (question, elapsed) => {
+    if (question.machine === "old") return reachable ? { ...answer(question, [ENTRY]), stepResult: UNKNOWN } : undefined;
+    if (question.stepCall?.action === "cancel") destinationStarted ??= elapsed;
+    if (destinationStarted !== undefined && elapsed > destinationStarted + 2 * MOVE_ANSWER_WITHIN_MILLISECONDS) {
+      return { ...answer(question, [ENTRY]), stepResult: DONE };
+    }
+    return destination === "silent" ? undefined : { ...answer(question, [ENTRY]), stepResult: { status: "running" } };
+  });
+  await askGatewayStepPair(PAIR, "cancel", environment, { clock });
+  assert.equal(await readHostGatewaySteps(environment), undefined);
+  assert.deepEqual(asked, []);
+  await assert.rejects(askGatewayStepPair(PAIR, "dispatch", environment, { clock }), MachineNotReached);
+  asked.length = 0;
+  const lines: string[] = [];
+  await assert.rejects(askGatewayStepPair(PAIR, "cancel", environment, { clock, report: line => lines.push(line) }), /Cancelling pack on old/u);
+  assert.equal(asked[0]?.machine, "old");
+  assert.ok(asked.some(question => question.machine === "new"));
+  assert.ok(lines.some(line => line.startsWith("new: ")));
+  assert.equal(clock.now(), destinationStarted! - 1_000 + 2 * MOVE_ANSWER_WITHIN_MILLISECONDS);
+  const saved = (await readHostGatewaySteps(environment))?.steps;
+  assert.equal(saved?.find(step => step.machine === "old")?.finished, undefined);
+  assert.equal(saved?.find(step => step.machine === "new")?.finished?.result.status, "failed");
+  reachable = true;
+  await askGatewayStepPair(PAIR, "cancel", environment, { clock });
+  assert.deepEqual((await readHostGatewaySteps(environment))?.steps.find(step => step.machine === "old")?.finished?.result, UNKNOWN);
+});
+
+void test("rollback after open uses the saved image trial and waits for the old install lock after an unknown cancel", async context => {
+  let unpackTurns = 0;
+  let release: (() => void) | undefined;
+  const fixture = await program(context, async question => {
+    const call = question.stepCall!;
+    if (call.request.phase === "pre-open") {
+      assert.equal(call.action, "dispatch");
+      return { ...answer(question, []), stepResult: DONE };
+    }
+    if (call.action === "cancel") return { ...answer(question, [ENTRY]), stepResult: UNKNOWN };
+    if (call.request.step === "unpack") return { ...answer(question, [ENTRY]), stepResult: unpackTurns++ === 0 ? { status: "running" } : FAILED };
+    const lock = await tryTakeRunLock(resolveInstallLockPath({ HOME: join(fixture.environment.HOME, "old") }), "cairn pack");
+    assert.equal(lock.kind, "held");
+    release = () => lock.lock.release();
+    return { ...answer(question, [ENTRY]), stepResult: { status: "running" } };
+  });
+  context.after(() => release?.());
+  const { environment, clock } = fixture;
+  const host = localRecordCopy("host", environment);
+  const old = localRecordCopy("old", { HOME: join(environment.HOME, "old") });
+  const destination = localRecordCopy("new", { HOME: join(environment.HOME, "new") });
+  let running = false;
+  const pairStep = (pair: typeof PAIR | typeof IMAGE_PAIR) => ({
+    name: pair.phase === "pre-open" ? "image-pair" : "gateway-pair",
+    isDone: () => gatewayStepPairDone(pair, environment),
+    run: () => askGatewayStepPair(pair, "dispatch", environment, { clock }),
+    undo: () => askGatewayStepPair(pair, "cancel", environment, { clock }),
+  });
+  const steps = roleMoveSteps({
+    copies: { host, old, new: destination }, reference: ENTRY, entry: () => Promise.resolve(ENTRY),
+    prepare: [pairStep(IMAGE_PAIR)], move: [pairStep(PAIR)], start: [],
+    isOldRunning: () => Promise.resolve(running), isOldGivenUp: () => Promise.resolve(false),
+    startOldAgain: () => { running = true; return Promise.resolve(); }, forgetPlan: () => Promise.resolve(), report: () => undefined,
+  });
+  const run = "role-move";
+  await openProgramRun({ run, id: "gateways-7", steps: steps.map(({ name }) => name) }, environment);
+  const resume = () => continueProgramRun({ run, environment, steps });
+  assert.equal(await resume(), "again");
+  assert.equal(running, false);
+  release?.();
+  release = undefined;
+  assert.equal(await resume(), "went-back");
+  assert.equal(running, true);
+  const journal = await readProgramRun(run, environment);
+  assert.equal(journal.kind, "run");
+  assert.match(journal.run.reason ?? "", /unpack on new.*The restart failed/u);
+  assert.equal((await host.read()).at(-1)?.outcome, "went-back");
 });
 
 void test("another machine's entries are the ones it answers after the question, and both files are then gone", async (context) => {

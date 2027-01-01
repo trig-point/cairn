@@ -22,19 +22,19 @@ export class MovePipeCut extends Error {
 }
 
 export function gatewayTransferRefusal(error: unknown): { refused: string; errorClass?: string } {
-  if (error instanceof MovePipeCut) return { refused: "The move connection was cut. Reconnect both machines and retry." };
+  if (error instanceof MovePipeCut) return { refused: "The move connection was cut. Reconnect both machines before starting a new move." };
   if (error instanceof MovePipeRefused) return { refused: "The host refused the move connection. Check that the move is still open." };
   const cause = error instanceof Error ? error.cause : undefined;
   const code = (value: unknown) => value instanceof Error && "code" in value ? value.code : undefined;
   switch (code(error) ?? code(cause)) {
     case "GATEWAY_BUSY": return { refused: "Another command holds the gateway install lock. Wait for it to finish." };
     case "GATEWAY_DOCKER": return { refused: "Docker does not answer on this machine." };
-    case "ENOSPC": return { refused: "There is not enough space for the gateway transfer. Free space and retry." };
-    case "GATEWAY_HOLD": return { refused: "The saved source stop is missing or a gateway has run again. Confirm the stop before retrying." };
+    case "ENOSPC": return { refused: "There is not enough space for the gateway transfer. Free space before starting a new move." };
+    case "GATEWAY_HOLD": return { refused: "The saved source stop is missing or a gateway has run again. Check the source before starting a new move." };
     case "GATEWAY_TRIAL_MISMATCH": return { refused: "A different gateway check is saved. Run cairn role-move end to clean up." };
-    case "GATEWAY_LEFTOVER": return { refused: "A gateway helper may remain. Retry the step or go back to clean up." };
-    case "MOVE_RECEIVER": return { refused: "The current move receiver is unavailable. Request a new receiving key." };
-    case "MOVE_DAMAGED": return { refused: "The gateway transfer data is damaged or incomplete. Retry the step." };
+    case "GATEWAY_LEFTOVER": return { refused: "A gateway helper may remain. Clean up before starting a new move." };
+    case "MOVE_RECEIVER": return { refused: "The current move receiver is unavailable. Start a new move after going back." };
+    case "MOVE_DAMAGED": return { refused: "The gateway transfer data is damaged or incomplete. Start a new move after going back." };
     default: return { refused: GATEWAY_TRANSFER_FAILED,
       errorClass: gatewayTransferErrorClassSchema.safeParse(error instanceof Error ? error.constructor.name : undefined).data ?? "UnknownError" };
   }

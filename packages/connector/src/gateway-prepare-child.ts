@@ -68,7 +68,7 @@ export function runGatewayPrepareChild(cli: string, request: GatewayStepRequest,
     });
     function finish(code: number | null) {
       if (forced) {
-        const detail = transfer ? "Gateway transfer did not stop in time. Retry the step or go back."
+        const detail = transfer ? "Gateway transfer did not stop in time. Start a new move after going back."
           : "Gateway prepare did not stop in time. A check helper may remain. Retry the check or run cairn role-move end.";
         reject(new GatewayPrepareRefusal(detail, { cause: failure }));
         return;

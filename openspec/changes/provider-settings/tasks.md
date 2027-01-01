@@ -435,7 +435,7 @@ A paid key is used only when somebody asks for it and is never a silent fallback
 - [x] 10.22 A hand-built Codex image crosses to the new machine after the yes and is tried there, before the move opens (CAI-8152)
 
 - [ ] 10.23 The connector keeps using the WSL distribution that holds the gateways, also after the default one changes (CAI-8090)
-- [ ] 10.24 The host of a gateway move runs pack and unpack as one pair, and repeats, cancels and resumes both (CAI-8253)
+- [ ] 10.24 The host runs pack with unpack and send-image with try-image as pairs, cancels and resumes both, and uses a new move after failure (CAI-8253)
 - [ ] 10.25 A gateway move accepts a hand-built Codex image once its trial has passed, and packs and unpacks exactly that image (CAI-8256)
 
 - [ ] 10.26 A gateway move that was given up can be cleaned up, and no new one opens before that (CAI-8196)
