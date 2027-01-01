@@ -9,7 +9,7 @@ import test, { type TestContext } from "node:test";
 import type { RetryClock } from "@cairn/contract/connect-retry";
 import { resolveConfigFilePath } from "@cairn/contract/config";
 import { decodeSocketText, machineSubprotocols, MODEL_GATEWAY_VOLUME_NAMES } from "@cairn/contract/fleet";
-import { MOVE_RECORD_PATH, hostGatewayStepsPath, readHostGatewaySteps, readMoveAnswer, readMoveQuestion, saveMoveAnswer, type GatewayStepCall, type MoveAnswer, type MoveQuestion } from "@cairn/contract/host-move";
+import { MOVE_ANSWER_WITHIN_MILLISECONDS, MOVE_RECORD_PATH, hostGatewayStepsPath, readHostGatewaySteps, readMoveAnswer, readMoveQuestion, saveMoveAnswer, type GatewayStepCall, type MoveAnswer, type MoveQuestion } from "@cairn/contract/host-move";
 import { MOVE_END_REASON_MAX_LENGTH, saveRecordCopy, type HostRecordEntry } from "@cairn/contract/host-record";
 import { buildMemberInstallConfig } from "@cairn/contract/install-config";
 import { MOVE_PROGRAM_REPORT_PARAMETER, openProgramRun, type ProgramRun } from "@cairn/contract/program-run";
@@ -21,16 +21,18 @@ import { HOST_SERVICE_TEST_HANG_CEILING_MS } from "./support/hang-ceiling.mts";
 const ENTRY = { role: "gateways", number: 7, machine: "new", previousMachine: "old", at: "2027-01-15T18:30:00.000Z", by: "operator", how: "button", outcome: "open" } as const satisfies HostRecordEntry;
 
 /** The program's side, with a machine that does `turn` each time the program waits for it. */
-async function program(context: TestContext, turn: (question: MoveQuestion) => MoveAnswer | undefined | Promise<MoveAnswer | undefined>) {
+async function program(context: TestContext, turn: (question: MoveQuestion, elapsed: number) => MoveAnswer | undefined | Promise<MoveAnswer | undefined>) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "cairn-move-remote-")));
   context.after(() => rm(root, { recursive: true, force: true }));
   const environment = { HOME: root };
   const asked: MoveQuestion[] = [];
-  const clock: RetryClock = { now: () => 0, wait: async () => {
+  let elapsed = 0;
+  const clock: RetryClock = { now: () => elapsed, wait: async (milliseconds) => {
+    elapsed += milliseconds;
     const question = await readMoveQuestion(environment);
     if (question === undefined) return;
     if (asked.at(-1)?.question !== question.question) asked.push(question);
-    const answer = await turn(question);
+    const answer = await turn(question, elapsed);
     if (answer !== undefined) await saveMoveAnswer(answer, environment);
   } };
   return { environment, asked, clock, copy: remoteRecordCopy("new", environment, clock) };
@@ -170,6 +172,14 @@ void test("an answer to an earlier question leaves a machine that is now silent 
   const { copy } = await program(context, (question) => first ??= answer(question, [ENTRY]));
   await copy.read();
   await assert.rejects(copy.read(), MachineNotReached);
+});
+
+void test("an answer written during the last wait still counts", async context => {
+  const { copy, clock, asked } = await program(context, (question, elapsed) =>
+    elapsed === MOVE_ANSWER_WITHIN_MILLISECONDS ? answer(question, [ENTRY]) : undefined);
+  await assert.doesNotReject(async () => assert.deepEqual(await copy.read(), [ENTRY]));
+  assert.equal(clock.now(), MOVE_ANSWER_WITHIN_MILLISECONDS);
+  assert.equal(asked.length, 1);
 });
 
 void test("another machine's answer doesn't count for the machine that was asked", async (context) => {

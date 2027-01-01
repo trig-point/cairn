@@ -88,17 +88,18 @@ async function askMachine(asked: Omit<MoveQuestion, "question">, environment: Co
   const question = randomInt(1, 2 ** 47);
   await saveMoveQuestion({ question, ...asked }, environment);
   try {
-    for (let waited = 0; waited < MOVE_ANSWER_WITHIN_MILLISECONDS; waited += LOOK_FOR_ANSWER_MILLISECONDS) {
+    for (let waited = 0;; waited += LOOK_FOR_ANSWER_MILLISECONDS) {
       signal.throwIfAborted();
       const answer = await readMoveAnswer(environment);
       if (answer?.question === question && answer.machine === asked.machine) {
         if (answer.entries === undefined) throw new Error(answer.failed);
         return { ...answer, entries: answer.entries };
       }
-      await clock.wait(LOOK_FOR_ANSWER_MILLISECONDS, signal);
+      if (waited >= MOVE_ANSWER_WITHIN_MILLISECONDS) {
+        throw new MachineNotReached(`no answer in ${String(MOVE_ANSWER_WITHIN_MILLISECONDS / 1_000)} seconds`);
+      }
+      await clock.wait(Math.min(LOOK_FOR_ANSWER_MILLISECONDS, MOVE_ANSWER_WITHIN_MILLISECONDS - waited), signal);
     }
-    signal.throwIfAborted();
-    throw new MachineNotReached(`no answer in ${String(MOVE_ANSWER_WITHIN_MILLISECONDS / 1_000)} seconds`);
   } finally {
     await removeMoveQuestion(environment);
     await removeMoveAnswer(environment);
