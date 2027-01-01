@@ -8334,8 +8334,8 @@ void test("delivery re-verifies agent after staging images and holds without key
 void test("an image answer stays held on screen and never confirms a replacement agent", async (context) => {
   const empty = ansiFixture("codex-0.179.0-empty-ansi");
   const rule = "─".repeat(60);
-  const imagePath = "C:\\Users\\Example User\\prompt-images\\answer.png";
-  const draft = [rule, " › See this.", "", "  Attached image: C:\\Users\\Example User\\",
+  const imagePath = "C:\\Fixture\\Example User\\prompt-images\\answer.png";
+  const draft = [rule, " › See this.", "", "  Attached image: C:\\Fixture\\Example User\\",
     "  prompt-images\\answer.png", rule].join("\n");
   const agent = { agent: "codex", agent_status: "working",
     agent_session: { agent: "codex", value: "session-a" }, terminal_id: "term-a", pane_id: "pane-a" };

@@ -3824,6 +3824,15 @@ export class ActionExecutor {
     return (await this.verifyDeliveryTargetForAgent(entry, payload.paneId, agent, way, false, false, true)).target;
   }
 
+  private async preparedPromptTarget(entry: PendingAction, payload: PromptInputActionPayload, agent: unknown,
+    geminiSettingChecked: boolean): Promise<PromptDeliveryTarget | undefined> {
+    const hasImages = payload.attachments !== undefined;
+    if (payload.delivery !== undefined) {
+      return (await this.verifyDeliveryTargetForAgent(entry, payload.paneId, agent, payload.delivery, hasImages, geminiSettingChecked)).target;
+    }
+    return hasImages && payload.verifySubmission === true ? await this.pathImageDeliveryTarget(entry, payload, agent) : undefined;
+  }
+
   private async executePromptOccupant(
     entry: PendingAction,
     payload: PromptInputActionPayload,
@@ -3872,9 +3881,9 @@ export class ActionExecutor {
       const agent = payload.expectedAgent !== undefined || hasImages || payload.delivery !== undefined
         ? await this.executePromptOccupant(entry, payload, hasImages)
         : undefined;
-      deliveryTarget = payload.delivery === undefined
-        ? verifyImages ? await this.pathImageDeliveryTarget(entry, payload, agent) : undefined
-        : (await this.verifyDeliveryTargetForAgent(entry, payload.paneId, agent, payload.delivery, hasImages, preImageDelivery?.geminiSettingChecked ?? false)).target;
+      if (payload.delivery !== undefined || verifyImages) {
+        deliveryTarget = await this.preparedPromptTarget(entry, payload, agent, preImageDelivery?.geminiSettingChecked ?? false);
+      }
       const occupant = promptImageOccupant(payload, agent);
       const claudeImages = hasImages && classifyPaneAgent(agent) === "claude";
       guard = payload.requireIdleEmpty !== undefined || (payload.composerGuard === true && !claudeImages)
@@ -3895,9 +3904,6 @@ export class ActionExecutor {
     }
     if (guard.firstBriefTarget !== undefined && deliveryTarget === undefined) {
       await this.submitHeldFirstBrief(entry, guard.firstBriefTarget, payload.text, prompted.agent);
-    }
-    if (verifyImages && deliveryTarget === undefined) {
-      return { ...images!.result, submission: "unconfirmed", ...markField(guard.transcriptMark) };
     }
     return await this.finalizeExecutePrompt(entry, payload, images?.result, prompted, verifyText, textBaseline, guard.transcriptMark);
   }
@@ -3938,7 +3944,7 @@ export class ActionExecutor {
     }
     return verifyText
       ? { ...await this.textPromptResult(entry, payload.text, prompted.agent, textBaseline), ...mark }
-      : { ...base, ...mark };
+      : { ...base, ...mark, ...(imagesResult !== undefined && payload.verifySubmission === true ? { submission: "unconfirmed" } : {}) };
   }
 
   private promptWriteHooks(entry: PendingAction, paneId: string, skipEmptyBoxCheck = false) {

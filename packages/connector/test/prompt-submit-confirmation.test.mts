@@ -446,7 +446,7 @@ void test("another input cannot press Enter between the two image pastes", hang,
 });
 
 void test("idle and working agents receive image answers with their available submission proof", hang, async () => {
-  const path = "C:\\Users\\Example User\\.local\\state\\cairn\\prompt-images\\answer.png";
+  const path = "C:\\Fixture\\Example User\\.local\\state\\cairn\\prompt-images\\answer.png";
   const text = "See the picture.\nThen continue.";
   const scenarios = ["codex", "agy", "muse", "claude"].flatMap(kind => ["idle", "working"].map(status => ({ kind, status })));
   for (const { kind, status } of scenarios) {
@@ -455,7 +455,7 @@ void test("idle and working agents receive image answers with their available su
     const empty = kind === "codex" ? fixture("codex-0.179.0-empty-ansi") : fixture("agy-1.6.4-empty-ansi");
     const marker = kind === "codex" ? "›" : ">";
     const draft = [RULE, ` ${marker} See the picture.`, "  Then continue.", "",
-      "  Attached image: C:\\Users\\Example User\\.local\\state\\cairn\\", "  prompt-images\\answer.png", RULE].join("\n");
+      "  Attached image: C:\\Fixture\\Example User\\.local\\state\\cairn\\", "  prompt-images\\answer.png", RULE].join("\n");
     const screens = claude ? [BEFORE_SCREEN, SUBMITTED_SCREEN] : [empty, draft, draft, empty];
     const daemon = new ScriptedDaemon(kind, screens, [SESSION_ID], status);
     const world = promptWorld(daemon, {
