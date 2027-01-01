@@ -11,6 +11,7 @@ import { ConfigResolutionError, loadConfig, resolveDispatchRosterPath, resolveSp
 import { SPAWN_PERSON_GATE_REASONS, isAgentRole, isLaneTicketKey, parseSpawnRelayRequest, type AgentProfileIdentity, type MachineCredential, type SpawnRelayRequest, type SpawnRelayReply } from "@cairn/contract/fleet";
 import { LOCAL_RESUME_BUDGET_MS, loadSpawnRelayKey, parseLocalResume, requestLocalResume, requestSpawnRelay, readVerifiedAgentProfile, readWritableDispatchRoster, roleForAgentName, type WritableDispatchRoster } from "@cairn/connector";
 import { SYSTEM_TOOL_CLOCK, type ToolClock } from "./herdr-signing/mac-tools.ts";
+import { SetupCheckFailure } from "./setup-check-fault.ts";
 import { emitCommandRun } from "./command-telemetry.ts";
 import { agentKindAcceptsEffort, isGroupLeader, ONE_SHOT_NEEDS_PARENT, oneShotRefusal, orchestratorStartRefusal, supportedAgentKindFor, UNRECORDED_LAUNCH_VALUE, type AgentSpawnedMessage, type AgentStateMessage, type ServerMessage } from "@cairn/contract";
 import { describeConnectCause, CONNECT_RETRY_BUDGET_MILLISECONDS, retryConnect } from "@cairn/contract/connect-retry";
@@ -61,6 +62,7 @@ type LaneStartArguments = Omit<Exclude<Extract<SpawnRelayRequest, { nodeId: stri
   & { nodeId?: string; briefPath: string; ticket?: string; managed?: true; standalone?: true };
 const execute = promisify(execFile);
 const PERSON_GATES: ReadonlySet<string> = new Set(SPAWN_PERSON_GATE_REASONS);
+const STARTUP_SCREEN_POLL_MILLISECONDS = 2_000;
 
 type SetupTarget = Pick<AgentSpawnedMessage, "nodeId" | "agentId" | "occurrenceId" | "paneId" | "sessionId">;
 
@@ -87,31 +89,107 @@ export async function startSetupPlaneAgent(plane: PlaneConnection,
     throw new Error(`spawn not started on ${input.machine}: ${describeSetupReply(message)}`);
   }, signal);
   if (spawned.nodeId !== input.machine || spawned.name !== input.name) throw new Error("Started agent identity is unconfirmed.");
-  await submitBrief(plane, input, spawned, "Reply with READY. Do not use tools.", signal, promptStallClock, inputWaitSignal);
+  const watch = watchSetupStartup(plane, input, spawned.paneId, signal, promptStallClock);
+  try {
+    await submitBrief(plane, input, spawned, "Reply with READY. Do not use tools.",
+      AbortSignal.any([signal, watch.signal]), promptStallClock, inputWaitSignal, watch.stop);
+  } catch (error: unknown) {
+    if (watch.signal.aborted) throw watch.signal.reason;
+    throw error;
+  } finally { watch.stop(); }
+}
+
+function setupQuestion(code: (typeof SPAWN_PERSON_GATE_REASONS)[number]): string {
+  switch (code) {
+    case "claude-auto-default": return "asks about auto mode";
+    case "hooks-review": return "asks to review hooks";
+    case "folder-trust": return "asks to trust its folder";
+    case "custom-api-key": return "asks about an API key";
+    case "codex-sign-in":
+    case "claude-login": return "asks you to sign in";
+    case "claude-theme-selection": return "asks for a theme";
+    case "claude-onboarding": return "shows its first-run screen";
+    case "claude-welcome": return "shows its welcome screen";
+  }
+}
+
+function watchSetupStartup(plane: PlaneConnection, input: { machine: string; kind: SetupFinalAgent }, paneId: string,
+  signal: AbortSignal, clock: ToolClock): { signal: AbortSignal; stop: () => void } {
+  const gate = new AbortController();
+  const stopped = new AbortController();
+  const active = AbortSignal.any([signal, stopped.signal, gate.signal]);
+  let timer: unknown;
+  let previous: string | undefined;
+  let sequence = 0;
+  const schedule = (): void => { if (!active.aborted) timer = clock.set(() => { void read(); }, STARTUP_SCREEN_POLL_MILLISECONDS); };
+  const read = async (): Promise<unknown> => {
+    timer = undefined;
+    if (active.aborted) return undefined;
+    const requestId = `setup-startup-screen-${String(sequence++)}`;
+    const timeout = new AbortController();
+    const deadline = clock.set(() => timeout.abort(), STARTUP_SCREEN_POLL_MILLISECONDS * 2);
+    try {
+      const code = await readSetupStartupScreen(plane, input.machine, paneId, requestId, AbortSignal.any([active, timeout.signal]));
+      const person = SPAWN_PERSON_GATE_REASONS.find(reason => reason === code);
+      if (person !== undefined && person === previous && !active.aborted) {
+        gate.abort(new SetupCheckFailure("outside", person,
+          `${input.kind} on ${input.machine} ${setupQuestion(person)}. Start ${input.kind} there once and answer, then run cairn setup check`));
+      }
+      previous = person;
+    } catch (error: unknown) {
+      previous = undefined;
+      return error;
+    } finally {
+      clock.clear(deadline);
+      schedule();
+    }
+    return undefined;
+  };
+  schedule();
+  return { signal: gate.signal, stop: () => { stopped.abort(); if (timer !== undefined) clock.clear(timer); } };
+}
+
+function readSetupStartupScreen(plane: PlaneConnection, machine: string, paneId: string, requestId: string,
+  signal: AbortSignal): Promise<string | undefined> {
+  const fromIndex = plane.history().length;
+  const answer = plane.waitFor(message => {
+    if (!("requestId" in message) || message.requestId !== requestId) return undefined;
+    if (message.type !== "pane.recent") return null;
+    const found = message.nodeId === machine && message.paneId === paneId
+      ? startupClassifiers.find(classifier => classifier.matches(message.text))?.code : undefined;
+    message.text = "";
+    return found ?? null;
+  }, signal, fromIndex);
+  // A late reply can arrive after the check stops waiting, and still enters the connection history.
+  void plane.waitFor(message => {
+    if (!("requestId" in message) || message.requestId !== requestId) return undefined;
+    if (message.type === "pane.recent") message.text = "";
+    return true;
+  }, new AbortController().signal, fromIndex).catch((error: unknown) => error);
+  plane.send({ type: "pane.recent.read", requestId, nodeId: machine, paneId });
+  return answer.then(code => code ?? undefined);
 }
 
 async function refuseStartupScreen(
   plane: PlaneConnection,
-  command: { machine: string; name: string },
+  command: { machine: string; name: string; kind: SetupFinalAgent },
   paneId: string,
   signal: AbortSignal,
   inputWaitSignal: () => AbortSignal,
 ): Promise<void> {
-  const requestId = "lane-start-screen";
-  const fromIndex = plane.history().length;
   const wait = inputWaitSignal();
-  plane.send({ type: "pane.recent.read", requestId, nodeId: command.machine, paneId });
-  let reply: ServerMessage;
+  const read = (requestId: string): Promise<string | undefined> => readSetupStartupScreen(
+    plane, command.machine, paneId, requestId, AbortSignal.any([signal, wait]));
   try {
-    reply = await plane.waitFor((message) => setupReplyTo(message, requestId), AbortSignal.any([signal, wait]), fromIndex);
+    const first = await read("lane-start-screen");
+    const person = SPAWN_PERSON_GATE_REASONS.find(reason => reason === first);
+    if (person !== undefined && await read("lane-start-screen-confirm") === person) {
+      throw new SetupCheckFailure("outside", person,
+        `${command.kind} on ${command.machine} ${setupQuestion(person)}. Start ${command.kind} there once and answer, then run cairn setup check`);
+    }
   } catch (error: unknown) {
     if (!signal.aborted && wait.aborted) return;
     throw error;
-  }
-  if (reply.type !== "pane.recent") return;
-  const reasonCode = startupClassifiers.find((classifier) => classifier.matches(reply.text))?.code;
-  if (reasonCode !== undefined && PERSON_GATES.has(reasonCode)) {
-    throw new Error(`started on ${command.machine}, brief not sent: ${command.name} waits for ${reasonCode} on its screen`);
   }
 }
 
@@ -147,6 +225,7 @@ async function submitBrief(
   signal: AbortSignal,
   promptStallClock: ToolClock,
   inputWaitSignal = (): AbortSignal => AbortSignal.timeout(INPUT_READING_WAIT_MILLISECONDS),
+  onAccepted: () => void = () => undefined,
 ): Promise<string> {
   const { occurrenceId } = spawned;
   const stall = new AbortController();
@@ -218,6 +297,7 @@ async function submitBrief(
       }
     }
     const { startedBy, sentAt: promptSentAt } = sent;
+    onAccepted();
     if (startedBy !== "working") {
       // "text" means the brief's text appeared in the pane, which an unsubmitted input box also shows.
       await plane.waitFor((message) => message.type === "agent.state" && message.occurrenceId === occurrenceId
