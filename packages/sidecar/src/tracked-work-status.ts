@@ -8,7 +8,7 @@ import { entriesByIssue, type OutsideEntries } from "./tracked-work-outside-tick
 import type { FleetReading } from "./tracked-work-owners.ts";
 import { confirmedPrStatus, type StartedPrReads, type TicketPrReads } from "./tracked-work-pr-status.ts";
 import type { ResolvedPlan, ResolvedTask } from "./tracked-work-plan-reading.ts";
-import { isClosedByArchive, isOpen, isReviewState, newestConfirmed, issueKeyOf, refKey, type IssueKey, type ItemEvidence } from "./tracked-work-state.ts";
+import { isClosedByArchive, isOpen, isReviewState, newestConfirmed, issueKeyOf, refKey, resolvePostMerge, waitsAfterMerge, type IssueKey, type ItemEvidence } from "./tracked-work-state.ts";
 import { outsideBlockerSnapshots, type BlockerSnapshot, type BlockerState } from "./tracked-work-readiness.ts";
 import type { LostAttempt } from "./tracked-work-store.ts";
 
@@ -102,7 +102,11 @@ function startedStatus(input: StatusInput, needs: Readonly<{ needYou?: number }>
   const nodes = new Map(input.plan.tasks);
   const members = new Map((confirmedMembers(input.evidence) ?? []).map((member) => [refKey(member.issueRef), member]));
   const readAt = Date.parse(newestConfirmed(input.evidence.membership)!.readAt);
-  for (const [key, member] of members) if (isOpen(member.category)) nodes.set(key, memberNode(input, member, key, mergedByMember.has(key), members, readAt));
+  const { waiting } = resolvePostMerge(input.item, input.evidence);
+  for (const [key, member] of members) {
+    if (isOpen(member.category)) nodes.set(key, memberNode(input, member, key, mergedByMember.has(key), members, readAt));
+    else if (waitsAfterMerge(member, waiting)) nodes.set(key, { kind: "deploy" });
+  }
   const work = [...nodes.values()];
   if (work.some(({ kind }) => kind === "active" || kind === "pr-uncertain")) return inProgress;
 

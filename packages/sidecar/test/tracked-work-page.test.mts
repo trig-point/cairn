@@ -735,6 +735,57 @@ void test("completed tickets in a declared status are not marked post-merge", ()
   assert.equal(detail(built).members?.[0]?.postMergeStatus, undefined);
 });
 
+void test("completed waiting tickets stay open on the page and release their dependents", () => {
+  const waiting = (id: string, workflowStateName: string) => {
+    const done = member(id, "done");
+    return { ...done, workflowStateName, completedAt: iso(-1), completion: { ...done.completion!, sourceChangedAt: iso(-1) } };
+  };
+  const planned = waiting("TEST-1", "Queued for rollout");
+  const loose = waiting("TEST-2", "Checking rollout");
+  const final = { ...member("TEST-3", "done"), workflowStateName: "Shipped" };
+  const next = member("TEST-4", "todo", [blockedByLink("TEST-1"), blockedByLink("TEST-2")]);
+  const tasks = [
+    { ...KEEL_SNAPSHOT.tasks[0]!, ticket: planned.identifier, checked: false, dependsOn: [] },
+    { ...KEEL_SNAPSHOT.tasks[1]!, ticket: next.identifier, checked: false, dependsOn: ["1.1"] },
+  ];
+  const prior = row({ role: "workflow", repository: KEEL_SOURCE.repository }, { version: 1,
+    postMerge: { onMerge: planned.workflowStateName, onDeploy: loose.workflowStateName, onVerify: final.workflowStateName } });
+  const workflow = [{ ...prior, latest: { ...prior.latest, outcome: "failed" as const, failure: "workflow-invalid" } }];
+  const found = { item: keeled, evidence: { ...withKeel([planned, loose, final, next], [row(keelScope, { ...KEEL_SNAPSHOT, tasks })]), workflow } };
+  const input: PageInput = { request: ALL, evaluatedAt: T0, items: [found], policyFor: () => policy, neglectWindowMs: new Map(), claims: [] };
+  const summary = pickedSummary(input);
+  assert.deepEqual(summary.members?.filter((entry) => entry.postMergeStatus !== undefined).map(({ identifier, category, postMergeStatus }) =>
+    [identifier, category, postMergeStatus]), [[planned.identifier, "completed", planned.workflowStateName], [loose.identifier, "completed", loose.workflowStateName]]);
+  assert.deepEqual(summary.keel?.tasks.map(({ state }) => state), ["in-flight", "ready"]);
+  assert.deepEqual(summary.taskMapping, [{ task: "1.1", issueRef: planned.issueRef }, { task: "1.2", issueRef: next.issueRef }]);
+  assert.deepEqual(summary.members?.find(({ identifier }) => identifier === next.identifier)?.blockedBy, []);
+  assert.ok(summary.workflow?.problems.some(({ text }) => text.includes("invalid settings or version")));
+  assert.equal(summary.completed?.count, 1);
+  assert.equal(summary.completed?.list.rows, 1);
+  assert.equal(summary.completed?.latest?.identifier, final.identifier);
+  const request = { directors: ALL.directors, project: keeled.itemId, list: "completed" as const, revision: summary.completed.list.revision };
+  const { result } = buildTrackedWorkSlice({ request, evaluatedAt: T0, found }).slice(50);
+  assert.equal(result.kind, "completed");
+  assert.deepEqual(result.rows.map(({ identifier }) => identifier), [final.identifier]);
+
+  const withoutFile = { ...found, evidence: { ...found.evidence, workflow: [row(prior.scope, "absent")] } };
+  const sameName = { ...found, evidence: { ...found.evidence, workflow: [row(prior.scope, { version: 1, postMerge: { onMerge: "Closed out" } })] } };
+  const repeatedFinal = { ...found, evidence: { ...found.evidence, workflow: [row(prior.scope, { version: 1,
+    postMerge: { onMerge: planned.workflowStateName, onDeploy: planned.workflowStateName } })] } };
+  for (const unchanged of [withoutFile, sameName, repeatedFinal]) {
+    const other = pickedSummary({ ...input, items: [unchanged] });
+    assert.equal(other.completed?.count, 3);
+    assert.equal(other.keel?.tasks[0]?.state, "done");
+    assert.ok(other.members?.every(({ postMergeStatus }) => postMergeStatus === undefined));
+  }
+
+  const owner = { item: item("other"), evidence: { ...evidence([planned, loose]), workflow } };
+  const referring = { ...found, evidence: { ...found.evidence, membership: evidence([{ ...next, blockedBy: [] }]).membership, workflow: [] } };
+  const elsewhere = pickedSummary({ ...input, items: [referring, owner] });
+  assert.deepEqual(elsewhere.keel?.tasks.map(({ state }) => state), ["in-flight", "ready"]);
+  assert.equal(elsewhere.completed?.count, 0);
+});
+
 void test("a started task counts work on its open blockers", async (context) => {
   const subject = (blockers: string[] = []) => member("TEST-2", "doing", blockers.map(blockedByLink));
   const blocker = (state: string, blockers: string[] = []) => member("TEST-3", state, blockers.map(blockedByLink));
@@ -1302,6 +1353,20 @@ const mergedPr = (pr: string) => [{ prRef: ref(pr, "github"), row: row<"pr-statu
   { repositoryRef: ref("cairn", "github"), state: "merged", draft: false, checks: "none", headOid: "a".repeat(40), mergedAt: iso(0) }) }];
 const mergedFor = (...tickets: string[]) => ({ externalId }: ExternalRef) => tickets.includes(externalId) ? mergedPr(`pr-${externalId}`) : [];
 const firstMerged = { pullRequestsOf: mergedFor("CAI-1") };
+
+void test("completed waiting tickets make a delivered project ready to deploy", () => {
+  const nextStage = { ...member("TEST-1", "done"), workflowStateName: "Queued for rollout" };
+  const workflow = [row({ role: "workflow", repository: KEEL_SOURCE.repository }, { version: 1,
+    postMerge: { onMerge: nextStage.workflowStateName, onDeploy: "Shipped" } })];
+  const pr = "example/project#1";
+  const delivery = evidence([nextStage], [[nextStage.identifier, [pr]]], [[pr, {
+    repositoryRef: ref("example/project", "github"), state: "merged", deliveredRevision: "r1",
+  }]]);
+  const change = (reads: ItemEvidence) => ({ ...reads, workflow, links: [...reads.links, ...delivery.links], merges: [...reads.merges, ...delivery.merges] });
+  assert.deepEqual(statusOf([nextStage], { change }), { word: "ready-to-deploy" });
+  const open = member("TEST-2", "doing");
+  assert.deepEqual(statusOf([nextStage, open], { change, claims: [claim(open.identifier, "working")] }), { word: "in-progress", blocked: 0, needYou: 0 });
+});
 
 void test("CAI-8032: In Review tickets with merged pull requests and no lane read Ready to deploy, never In progress", () => {
   const held = [member("CAI-1", "review"), member("CAI-2", "review"), member("CAI-3", "review"), member("CAI-4", "todo", [blockedBy("CAI-1")])];

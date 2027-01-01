@@ -4,6 +4,8 @@ import { createElement, type ComponentType } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { ProjectDetail, TrackedWorkPage, TrackedWorkSection } from "@cairn/contract/tracked-work-page";
 import { trackedWorkSamplePage, webV1WorstCasePage } from "@cairn/contract/tracked-work-page/testing";
+import { issuesByLane } from "../src/features/tracked-work/issues/issuesModel.ts";
+import { latestCompletion, outsideKeel as outsideKeelModel } from "../src/features/tracked-work/issuesBottomModel.ts";
 
 import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
 import { loadWebSsrModules } from "./support/load-web-ssr-modules.mts";
@@ -37,6 +39,22 @@ function selected(page: TrackedWorkPage): ProjectDetail {
 
 const text = (component: ComponentType<SectionProps>, props: SectionProps) =>
   renderToStaticMarkup(createElement(component, props)).replace(/<[^>]+>/gu, " ").replace(/\s+/gu, " ");
+
+void test("a completed waiting row is grouped by status and excluded from completed history", () => {
+  const base = selected(trackedWorkSamplePage("tracker"));
+  const sample = base.members![0]!;
+  const ticket = (identifier: string, completedAt: string) => ({
+    ...sample, issueRef: { connectionId: "linear", externalId: identifier }, identifier, category: "completed" as const, completedAt, blockedBy: [],
+  });
+  const shipped = { ...ticket("TEST-1", "2026-12-05T22:00:00Z"), workflowStateName: "Shipped" };
+  const waiting = { ...ticket("TEST-2", "2026-12-05T23:00:00Z"), workflowStateName: "In rollout", postMergeStatus: "In rollout" };
+  const detail = { ...base, members: [shipped, waiting], assignments: [], taskMapping: [],
+    workflow: { statuses: [waiting.workflowStateName, shipped.workflowStateName], problems: [] } };
+  assert.deepEqual(issuesByLane(detail, null).map(({ postMergeStatus, rows }) => [postMergeStatus, rows.map(({ key }) => key)]),
+    [[waiting.workflowStateName, [waiting.identifier]]]);
+  assert.deepEqual(outsideKeelModel(detail).completed.map(({ identifier }) => identifier), [shipped.identifier]);
+  assert.equal(latestCompletion(detail.members)?.identifier, shipped.identifier);
+});
 
 void test("CAI-5413: the open and completed summaries count keel tasks and name the latest completion in Eastern time", () => {
   const worst = selected(webV1WorstCasePage);

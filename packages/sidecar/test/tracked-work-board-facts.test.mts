@@ -3,7 +3,7 @@ import test, { type TestContext } from "node:test";
 import { pullRequestReview, REVIEWS_SUBJECT, type ApproachCheck, type ExternalRef, type WorkflowCategory } from "@cairn/contract/tracked-work";
 import { reviewRoundText } from "@cairn/contract/tracked-work-page";
 import { loadBoardFacts, type BoardSources } from "../src/tracked-work-board-facts.ts";
-import { boardStep, type BoardInput } from "../src/tracked-work-board-step.ts";
+import { boardStep, isStopGone, type BoardInput } from "../src/tracked-work-board-step.ts";
 import { loadItemEvidence } from "../src/tracked-work-read.ts";
 import { fleetReader } from "../src/tracked-work-owners.ts";
 import { withRequirementReads, type DescriptionReads } from "../src/tracked-work-ticket-requirements.ts";
@@ -355,6 +355,33 @@ void test("a ticket read before one of its pull requests merged is unknown until
   run.now += MINUTE;
   run.poll();
   assert.equal(nameOf(run.facts()), "started-without-work", "someone opened it again");
+});
+
+void test("a started ticket in a declared status clears its no-work stop after a merge", (context) => {
+  const ticket = "TEST-1";
+  const statusName = "Queued for rollout";
+  const run = host(context, { [ticket]: "started" }, [ticket]);
+  const membership = run.store.readObservation(PROJECT, { role: "membership" });
+  assert.ok("confirmed" in membership && membership.confirmed?.outcome === "read");
+  const [member] = membership.confirmed.snapshot.members;
+  assert.ok(member?.presence === "present");
+  const { completion, retainedHistory, ...source } = member;
+  assert.deepEqual([completion, retainedHistory], [null, undefined]);
+  run.commit(PROJECT, { role: "membership" }, { snapshot: { members: [{ ...source, workflowStateName: statusName }] } });
+  run.commit(PROJECT, { role: "workflow", repository: KEEL_SOURCE.repository }, { snapshot: { version: 1, postMerge: { onMerge: statusName } } });
+  run.links(ticket);
+  const before = boardStep(run.facts(ticket), SETTINGS);
+  assert.equal(before.kind, "stop");
+  assert.equal(before.type, "started-without-work");
+
+  run.links(ticket, 7);
+  run.status(7, "merged", at(START - MINUTE));
+  assert.equal(nameOf(run.facts(ticket)), "nothing-to-do");
+  assert.equal(isStopGone(before.cause, run.facts(ticket), SETTINGS), true);
+
+  run.commit(PROJECT, { role: "workflow", repository: KEEL_SOURCE.repository }, { snapshot: { version: 1, postMerge: { onMerge: "Shipped" } } });
+  assert.equal(nameOf(run.facts(ticket)), "started-without-work");
+  assert.equal(isStopGone(before.cause, run.facts(ticket), SETTINGS), false);
 });
 
 void test("a read from before a lane's last work on the ticket is unknown until the next one", async (context) => {

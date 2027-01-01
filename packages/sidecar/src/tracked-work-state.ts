@@ -1,4 +1,5 @@
 import {
+  postMergeStatusNames,
   scopeKey,
   type ConfirmedResult,
   type DerivePolicy,
@@ -47,6 +48,20 @@ export type ItemEvidence = Readonly<{
   workflow?: readonly StoredObservation<"workflow">[];
   workflowTeams?: readonly StoredObservation<"workflow-teams">[];
 }>;
+
+export function resolvePostMerge(item: TrackedItem, evidence: Pick<ItemEvidence, "project" | "workflow">) {
+  const repository = keelSourceOf(item, newestConfirmed(evidence.project))?.repository;
+  const latest = repository === undefined ? evidence.workflow?.[0] : evidence.workflow?.find((row) => row.scope.repository?.toLowerCase() === repository.toLowerCase());
+  const ambiguous = latest?.latest.failure === "workflow-multiple-repositories";
+  const workflow = ambiguous ? evidence.workflow?.find((row) => row.confirmed?.outcome === "read") : latest;
+  const postMerge = workflow?.confirmed?.snapshot?.postMerge;
+  const declared = postMerge === undefined ? [] : postMergeStatusNames(postMerge);
+  const final = postMerge?.onVerify ?? postMerge?.onDeploy ?? postMerge?.onMerge;
+  return { workflow, postMerge, declared, waiting: declared.filter((name) => name !== final), failure: (ambiguous ? latest : workflow)?.latest.failure ?? null };
+}
+
+export const waitsAfterMerge = (member: Pick<Member, "category" | "workflowStateName">, waiting: readonly string[]): boolean =>
+  member.category === "completed" && waiting.includes(member.workflowStateName);
 
 /** `evaluatedAt` is epoch milliseconds from the caller; the reducer reads no clock. */
 export type DeriveInput = Readonly<{
@@ -99,7 +114,13 @@ export function deriveTrackedWork(input: DeriveInput): DerivedResult {
     const members = membership.confirmed?.snapshot?.members ?? [];
     if (members.some((member) => member.presence === "absent")) return { state: "missing", step: 2 };
     const present = members.filter((member): member is Member => member.presence === "present");
-    return decideLinear(present) ?? decideDelivery(present.filter((member) => member.category === "completed"));
+    const linear = decideLinear(present);
+    if (linear !== null) return linear;
+    const completed = present.filter((member) => member.category === "completed");
+    const delivery = decideDelivery(completed);
+    if (delivery.state !== "done") return delivery;
+    const { waiting } = resolvePostMerge(item, evidence);
+    return completed.some((member) => waitsAfterMerge(member, waiting)) ? { ...delivery, state: "in-progress" } : delivery;
   }
 
   /** Step 3: Linear states. Null continues with completed members only. */

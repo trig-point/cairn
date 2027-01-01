@@ -103,7 +103,7 @@ export type BoardInput = Readonly<{
   /** The issue's reference, which stays when the ticket gets a new key. */
   issue: string;
   key: string;
-  ticket: Read<Readonly<{ category: WorkflowCategory; classLabels: readonly TicketClass[] | null; blockedBy: OpenBlockers; descriptionWait: DescriptionWait }>>;
+  ticket: Read<Readonly<{ category: WorkflowCategory; classLabels: readonly TicketClass[] | null; blockedBy: OpenBlockers; descriptionWait: DescriptionWait; postMerge?: true }>>;
   /** Every plan task that names the ticket; null when no plan does and its project has none. */
   plan: Read<readonly PlanTask[] | null>;
   /** "sending" is a start on its way, "held" one that nobody confirmed. */
@@ -190,7 +190,7 @@ export function boardStep(input: BoardInput, settings: BoardSettings): BoardAnsw
     if ((lane !== undefined || started) && pullRequests.doubt !== null) return pullRequestsUnread();
     if (pullRequests.closed !== null && pullRequests.doubt === null) return pullRequestClosed(pullRequests.closed);
     if (lane !== undefined) return stop("lane-without-pull-request", {}, { lane: laneRef(lane) });
-    if (started) return stop("started-without-work", {}, { machines: lanes.silent });
+    if (started) return ticket.value.postMerge === true ? step("nothing-to-do") : stop("started-without-work", {}, { machines: lanes.silent });
     return notStarted(ticket.value, plan.value);
   }
 
@@ -456,7 +456,7 @@ const STOP_IS_GONE: Readonly<Record<Exclude<StopType, "same-stop-again">, Line>>
   "lane-blocked": { isGone: lanesAreNot("question", "blocked") },
   // A lane without a pull request gives this stop also on a ticket that is not started.
   "lane-without-pull-request": { isGone: either(hasPullRequest, (input) => !isStarted(input) && hasNoLane(input)), outlivesTicket: true },
-  "started-without-work": { isGone: either(hasPullRequest, (input) => !isStarted(input)) },
+  "started-without-work": { isGone: either(hasPullRequest, (input) => !isStarted(input), ({ ticket }) => "value" in ticket && ticket.value.postMerge === true) },
   // So does a closed pull request, so the ticket's state says nothing here.
   "pull-request-closed": { isGone: hasPullRequest },
   "no-lane": { isGone: ofPullRequest(() => false, (workers) => workers?.state === "worker" || workers?.state === "orchestrator") },

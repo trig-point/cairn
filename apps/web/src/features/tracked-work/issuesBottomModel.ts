@@ -55,7 +55,7 @@ export function outsideKeel(detail: ProjectDetail): { openUnassigned: readonly P
   return {
     openUnassigned: unassigned.filter((member) => detail.keel === null ? member.inAnotherKeel !== true : member.keelDrift === true),
     otherUnassigned: detail.keel === null ? [] : unassigned.filter((member) => member.keelDrift !== true),
-    completed: outside.filter((member) => member.category === "completed"),
+    completed: outside.filter((member) => member.category === "completed" && member.postMergeStatus === undefined),
   };
 }
 
@@ -90,7 +90,7 @@ export function stagesByTask(detail: ProjectDetail): ReadonlyMap<string, PageMem
 export function latestCompletion(members: readonly PageMember[]): PageMember | null {
   let latest: PageMember | null = null;
   for (const member of members) {
-    if (member.category !== "completed" || member.completedAt === null) continue;
+    if (member.category !== "completed" || member.postMergeStatus !== undefined || member.completedAt === null) continue;
     if (latest?.completedAt == null || Date.parse(member.completedAt) > Date.parse(latest.completedAt)) latest = member;
   }
   return latest;
