@@ -51,11 +51,12 @@ const cut = (cause?: string) => new PackProblem("The packed data is cut off or d
 export function frameReader(input: Readable) {
   const chunks = input[Symbol.asyncIterator]() as AsyncIterator<Buffer>;
   let held: Buffer = Buffer.alloc(0);
+  const nextChunk = () => chunks.next().catch((error: Error) => { throw cut(error.name); });
   const take = async (length: number): Promise<Buffer> => {
     const parts = [held];
     let size = held.length;
     while (size < length) {
-      const next = await chunks.next().catch((error: Error) => { throw cut(error.name); });
+      const next = await nextChunk();
       if (next.done) throw cut();
       parts.push(next.value);
       size += next.value.length;
@@ -71,7 +72,7 @@ export function frameReader(input: Readable) {
     return { kind, bytes: await take(length) };
   };
   return Object.assign(read, { async finish() {
-    if (held.length !== 0 || !(await chunks.next()).done) throw cut();
+    if (held.length !== 0 || !(await nextChunk()).done) throw cut();
   } });
 }
 

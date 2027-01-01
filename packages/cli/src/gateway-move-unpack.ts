@@ -70,7 +70,8 @@ function destinationSource(manifest: ReturnType<typeof gatewayPackedManifestSche
   return { containers: manifest.volumes.map(({ kind, name }, index) => {
     const plan = { claude: layout.teamClaude, codex: layout.codexLb, gemini: layout.cliproxy }[kind];
     const { pin, id, ports: bindings, environment, command, entrypoint, stopTimeout } = launch[index]!;
-    if (name !== plan.volume || findGatewayPin(kind, pin)?.repoDigest !== pin ||
+    if (findGatewayPin(kind, pin)?.repoDigest !== pin) throw new PackProblem(`The ${kind} gateway does not use an approved image pin.`);
+    if (name !== plan.volume ||
         new Map(environment).size !== environment.length || bindings.length !== plan.ports.length ||
         !plan.ports.every(port => bindings.some(other => other.containerPort === port.containerPort))) throw invalid();
     for (const { hostPort } of bindings) {
@@ -113,7 +114,9 @@ async function clearTargets(inputs: UnpackGatewayInputs, volumes: readonly Targe
     oldFiles.push(path);
   }
   await clearHelpers(adapter, { ...leftovers, probe: undefined });
-  for (const path of oldFiles) await rm(path);
+  for (const path of oldFiles) await rm(path).catch((cause: unknown) => {
+    throw new PackProblem(`Could not remove ${basename(path)}.`, { cause });
+  });
   for (const volume of oldVolumes) {
     if ((await adapter.run(["volume", "rm", volume], "capture")).exitCode !== 0) throw new PackProblem(`Volume ${volume} could not be removed.`);
   }
@@ -207,6 +210,7 @@ async function unpackVolume(inputs: UnpackGatewayInputs, read: ReadFrame, { kind
   const list = await listVolume(adapter, image, volume, signal, stays, journal);
   if (JSON.stringify(list.files) !== JSON.stringify(end.files)) throw damaged(`A file in volume ${volume}`);
   await checkStores(adapter, kind, image, volume, signal, stays, journal);
+  await helperOutput(adapter, [...helperArguments(image, volume, "sync", false), "-f", "/v"], `Volume ${volume} could not be flushed.`, signal, stays, journal);
 }
 
 type CooldownFile = MadeFile & Readonly<{ content: string; replacedSum: string | undefined }>;
@@ -218,6 +222,13 @@ async function unpackFile(inputs: UnpackGatewayInputs, read: ReadFrame, file: Un
   if ("name" in file) await readItem(read, inputs.signal, file.name, (bytes) => { parts.push(bytes); });
   const bytes = "content" in file ? Buffer.from(file.content) : Buffer.concat(parts);
   if (sha256(bytes) !== sum) throw damaged(basename(path));
+  await writeUnpackedFile(inputs, file, bytes).catch((cause: unknown) => {
+    throw new PackProblem(`Could not write ${basename(path)}.`, { cause });
+  });
+}
+
+async function writeUnpackedFile(inputs: UnpackGatewayInputs, file: UnpackFile, bytes: Buffer): Promise<void> {
+  const { path, sha256: sum } = file;
   const windows = inputs.platform === "win32";
   // On Windows this makes the folder itself: one that `mkdir` made would inherit rights, and then be refused.
   if (windows) await (inputs.securePrivateDirectory ?? securePrivateDirectory)(dirname(path));
@@ -264,9 +275,6 @@ async function readManifest(inputs: UnpackGatewayInputs, read: ReadFrame) {
   const manifestSha256 = sha256(listed.bytes);
   if (inputs.leftovers?.complete && inputs.leftovers.manifestSha256 !== undefined && inputs.leftovers.manifestSha256 !== manifestSha256) {
     throw new PackProblem("The old gateway's settings changed since unpacking. Go back to continue.");
-  }
-  if (manifest.values.codexGatewayImage !== undefined && inputs.source === undefined) {
-    throw new PackProblem("Unpacking requires an approved gateway image pin.");
   }
   const source = inputs.source ?? destinationSource(manifest, inputs.stateDirectory);
   const volumes = targets({ ...inputs, source });
@@ -325,7 +333,12 @@ export async function unpackGateway(inputs: UnpackGatewayInputs, stage?: StagePa
     const { manifest, source, volumes, places, files, sourceDeadline, manifestSha256 } = parsed;
     const cooldownPath = volumes.some(volume => volume.kind === "gemini") ? museLimitsPath(inputs) : undefined;
     const plans = planContainers(source, inputs.images);
-    if (stage !== undefined && inputs.leftovers?.complete === true) return await resumeStaging(inputs, read, parsed, inputs.leftovers, plans, stage);
+    if (stage !== undefined && inputs.leftovers?.complete === true) {
+      return await resumeStaging(inputs, read, parsed, inputs.leftovers, plans, stage).catch((error: unknown) => {
+        if (!signal.aborted) throw error;
+        throw new PackProblem("Unpacking was stopped.", { cause: error });
+      });
+    }
     let made: UnpackedGateway = { ...inputs.leftovers ?? { volumes: [], files: [] },
       ...(stage === undefined ? {} : { manifestSha256 }), complete: undefined };
     if (inputs.leftovers?.complete) await inputs.save(made);
@@ -381,7 +394,7 @@ export async function unpackGateway(inputs: UnpackGatewayInputs, stage?: StagePa
       if (stays.length === 0) throw error;
       // A helper's own failure names what stays already.
       const named = (error as Error).message;
-      throw withStays(named, stays.filter((stay) => !named.includes(stay.message)));
+      throw withStays(named, stays.filter((stay) => !named.includes(stay.message)), error);
     }
     const complete = { ...made, complete: true } as const;
     await stage?.(plans, complete);

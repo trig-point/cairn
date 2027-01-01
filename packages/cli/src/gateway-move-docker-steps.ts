@@ -9,7 +9,7 @@ import { journalMatchesMove, roleMoveStarted, type ProgramRun } from "@cairn/con
 import { admissionClock } from "./admission-probe.ts";
 import type { GatewayMoveRefusal } from "./gateway-move-cleanup.ts";
 import { confirmGatewayPackStop, packGateway, type PackGatewayInputs } from "./gateway-move-pack.ts";
-import { gatewayMoveOwnership, removeOwnedContainer, stageGatewayContainers, type GatewayMovePlannedContainer } from "./gateway-move-plan.ts";
+import { gatewayMoveOwnership, removeOwnedContainer, stageGatewayContainers } from "./gateway-move-plan.ts";
 import { readHeldGatewayLaunch } from "./gateway-move-source.ts";
 import { clearGatewayMoveState, readGatewayMoveState, saveGatewayMoveState } from "./gateway-move-state.ts";
 import { removeUnpacked, type unpackGateway, type UnpackGatewayInputs } from "./gateway-move-unpack.ts";
@@ -133,7 +133,7 @@ export function gatewayMoveDockerSteps({ entry, environment: supplied, dockerHos
       let pumping: Promise<void> | undefined;
       try {
         const packed = await packGateway({ ...inputs, signal, run, volumeAdapter: run.context.adapter, held, containers, stateDirectory,
-          claudeCaPath: run.gateway.publicCaPath, confirmOpen, includeLaunch: true, progress: line => opened.progress.write(line),
+          claudeCaPath: run.gateway.publicCaPath, confirmOpen, includeLaunch: true, progress: line => opened.progress.write(`${line}\n`),
           journal: () => ({ sourceId, save: async name => {
             await clean(true);
             packHelper ??= { name, sourceId };
@@ -169,8 +169,8 @@ export function gatewayMoveDockerSteps({ entry, environment: supplied, dockerHos
     releaseSourceUnderRestartLocks: async () => {
       await requirePhase("old", "went-back");
       const saved = await read();
-      if (saved?.packHelper !== undefined) await clearPackHelper(adapter(), saved);
-      if (saved?.held === undefined) return clearGatewayMoveState(site);
+      if (saved?.packHelper !== undefined) await clearPackHelper(adapter(), saved, true);
+      if (saved?.held === undefined) return finishSourceRelease();
       const paths = resolveHostInstallPaths(environment, entry.previousMachine!);
       const problems: string[] = [];
       const record = await readInstallRecord(paths.recordPath, problems);
@@ -179,7 +179,12 @@ export function gatewayMoveDockerSteps({ entry, environment: supplied, dockerHos
         progress: context.progress ?? bindInstallProgress() }), saved.held);
       for (const name of released.gone) context.print(`${name} is gone.`);
       if (released.problems.length > 0) throw new Error(released.problems.join(" "));
-      await clearGatewayMoveState(site);
+      await finishSourceRelease();
+
+      async function finishSourceRelease() {
+        if (saved?.packHelper !== undefined) await clearPackHelper(adapter(), saved, true);
+        await clearGatewayMoveState(site);
+      }
     },
     removeSource: (alsoRemove?: readonly string[]) => lock(async (opened) => {
       await requireSourceCommitted();
@@ -194,15 +199,8 @@ export function gatewayMoveDockerSteps({ entry, environment: supplied, dockerHos
       const { present } = await readStillStopped(runFor(opened.record, opened, true), held, "Source removal is unverified.");
       return present.some(({ entry: item }) => item.created) ? undefined : { kind: "removed", entry: committed };
     }),
-    unpack: <Result>(inputs: Omit<UnpackGatewayInputs, "adapter" | "save" | "leftovers">, unpackGateway: (input: UnpackGatewayInputs) => Promise<Result>) => lock(async () => {
-      await requirePhase("new", "open");
-      const saved = await read();
-      if (saved?.containers !== undefined) throw new Error("The destination containers are already staged.");
-      return unpackGateway({ ...inputs, adapter: adapter(), ...(saved?.unpacked === undefined ? {} : { leftovers: saved.unpacked }),
-        save: unpacked => saveGatewayMoveState(site, { ...saved, unpacked }) });
-    }),
     unpackStopped: (inputs: Omit<UnpackGatewayInputs, "adapter" | "save" | "leftovers" | "source" | "images" | "stateDirectory">,
-      apply: typeof unpackGateway) => lock(async ({ paths, clock }) => {
+      apply: typeof unpackGateway) => lock(async ({ paths, clock, progress }) => {
       await requirePhase("new", "open");
       const docker = adapter();
       let saved = await read();
@@ -212,21 +210,14 @@ export function gatewayMoveDockerSteps({ entry, environment: supplied, dockerHos
         await saveGatewayMoveState(site, next);
         saved = { ...next, ...move, version: 1 };
       };
-      await apply({ ...inputs, stateDirectory: paths.cairnState, adapter: docker, images: new Map(),
+      const { values } = await installWait({ progress, heartbeat: true }, "unpacking and staging gateways", clock, () => apply({ ...inputs, stateDirectory: paths.cairnState, adapter: docker, images: new Map(),
         ...(saved?.unpacked === undefined ? {} : { leftovers: saved.unpacked }), save: unpacked => persist({ unpacked }) },
       async (plans, unpacked) => {
         await requirePhase("new", "open");
         await stageGatewayContainers(limited(docker, clock), plans, unpacked, saved?.containers ?? [], containers => persist({ containers }), inputs.signal);
         inputs.signal.throwIfAborted();
-      });
-    }),
-    stage: (plans: readonly GatewayMovePlannedContainer[]) => lock(async ({ clock, progress }) => {
-      await requirePhase("new", "open");
-      const saved = await read();
-      if (saved?.unpacked?.complete !== true) throw new Error("The durable destination unpack is incomplete.");
-      const { unpacked } = saved;
-      return installWait({ progress, heartbeat: true }, "staging gateway containers", clock, () =>
-        stageGatewayContainers(limited(adapter(), clock), plans, unpacked, saved.containers ?? [], containers => saveGatewayMoveState(site, { ...saved, containers })));
+      }));
+      return values;
     }),
     undoDestination: () => lock(async ({ clock, progress }) => {
       await requirePhase("new", "open", "went-back");

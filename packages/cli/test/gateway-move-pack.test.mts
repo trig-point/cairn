@@ -172,13 +172,17 @@ void test("sealed settings unpack and stage under one lock after a late helper a
   const settings = { ...container("codex"), plan, transfer: { pull: pin }, ports: plan.ports,
     environment: new PrivateEnvironment(new Map([["OWNER_KEY", secret]])), command: [secret], stopTimeout: 25 };
   from.volumes.set(plan.volume, { content: "codex payload", label: "" });
-  const archive = (volume = plan.volume) => bytes(pack({ includeLaunch: true, containers: [{ ...settings, plan: { ...plan, volume } }],
+  const connector = { codexGatewayImage: settings.imageId } as PackGatewayInputs["connector"];
+  const archive = (volume = plan.volume, image = pin) => bytes(pack({ includeLaunch: true, connector,
+    containers: [{ ...settings, transfer: { pull: image }, plan: { ...plan, volume } }],
     held: [{ ...held[1]!, volume }] }));
   const logs: string[] = [];
-  let failCreate = true, created = false, cancel: AbortController | undefined;
+  let failCreate = true, failFlush = false, created = false, cancel: AbortController | undefined;
   const adapter: ModelGatewayDockerAdapter = { ...to.adapter, run: async (args, mode, signal) => {
     if (args[0] === "volume" && args[1] === "create" && failCreate) throw new Error("First volume interrupted.");
     if (args[0] === "volume" && args[1] === "create") cancel?.abort();
+    if (args.includes("sync") && failFlush) return answer("", 1);
+    if (args[0] === "volume" && args[1] === "create") await assert.rejects(steps.undoDestination(), /busy/u);
     if (args[0] === "container" && args[1] === "inspect" && args.at(-1) === plan.name) {
       return created ? answer(`${settings.id}|${OLD_ID.claude}|created|no`) : answer("", 1, "No such container");
     }
@@ -198,6 +202,7 @@ void test("sealed settings unpack and stage under one lock after a late helper a
   const unpack = (data: Buffer) => steps.unpackStopped({ input: stream(data), connectorStateRoot: paths.cairnState, platform: "linux", signal: cancel?.signal ?? SIGNAL }, unpackGateway);
   from.volumes.set("outside-plan", { content: "bad", label: "" });
   await assert.rejects(unpack(await archive("outside-plan")), /do not fit the destination/u);
+  await assert.rejects(unpack(await archive(plan.volume, "unapproved@sha256:" + OLD_ID.codex)), /codex gateway.*approved image pin/u);
   assert.equal(to.volumes.size, 0);
   let packed = await archive();
   await assert.rejects(unpack(packed), /First volume interrupted/u);
@@ -212,6 +217,10 @@ void test("sealed settings unpack and stage under one lock after a late helper a
   assert.equal(created, false);
   assert.equal(to.volumes.size, 0);
   cancel = undefined;
+  failFlush = true;
+  await assert.rejects(unpack(packed), /could not be flushed/u);
+  assert.equal((await readGatewayMoveState(site))?.unpacked?.complete, undefined);
+  failFlush = false;
   const keyFile = gatewayMoveFiles(old).find(file => file.name === "keys")!.path;
   await context.test("a refreshed manifest retries an incomplete unpack but refuses a completed one", async () => {
     await put(keyFile, "refreshed keys");
@@ -223,7 +232,7 @@ void test("sealed settings unpack and stage under one lock after a late helper a
     await assert.rejects(unpack(await archive()), /settings changed since unpacking. Go back/u);
   });
   const result = await unpack(packed);
-  assert.equal(result, undefined);
+  assert.deepEqual(result, { codexReader: false, codexGatewayImage: settings.imageId });
   assert.equal(created, true);
   assert.equal(to.helpers.has(helper), false);
   assert.equal((await readGatewayMoveState(site))?.unpacked?.volumes[0]?.helper, helper);
@@ -231,7 +240,22 @@ void test("sealed settings unpack and stage under one lock after a late helper a
   assert.equal(JSON.stringify([logs, result, await readGatewayMoveState(site), plans]).includes(secret), false);
   assert.equal(inspect(plans).includes(secret), false);
   await assert.rejects(unpack(packed.subarray(0, -20)), /cut off or damaged/u);
+  await assert.rejects(unpack(Buffer.concat([packed, Buffer.from("trailing")])), /cut off or damaged/u);
   await unpack(packed);
+  cancel = new AbortController();
+  const stopResume = cancel;
+  const input = Readable.from((function* () {
+    yield packed.subarray(0, -20);
+    stopResume.abort();
+  })());
+  const resuming = steps.unpackStopped({ input, connectorStateRoot: paths.cairnState, platform: "linux", signal: cancel.signal }, unpackGateway);
+  await assert.rejects(resuming, /Unpacking was stopped/u);
+  const broken = Readable.from((function* () {
+    yield packed;
+    throw new Error("private trailing stream error");
+  })());
+  await assert.rejects(steps.unpackStopped({ input: broken, connectorStateRoot: paths.cairnState, platform: "linux", signal: SIGNAL }, unpackGateway),
+    { message: "The packed data is cut off or damaged." });
 });
 
 void test("the gateway move adapters carry a packed gateway through the sealed pipe", async (context) => {
@@ -675,6 +699,16 @@ void test("on Windows the private folder is left for the securing call to make",
   const made: boolean[] = [];
   const folder = dirname(gatewayMoveFiles(next)[0]!.path);
   const secure = async () => { made.push(await stat(folder).then(() => true, () => false)); throw new Error("secured"); };
-  await assert.rejects(unpack(await pack(), { platform: "win32", securePrivateDirectory: secure }), /secured/u);
+  await assert.rejects(unpack(await pack(), { platform: "win32", securePrivateDirectory: secure }), (error: unknown) =>
+    error instanceof Error && error.message === "Could not write keys.json." && error.cause instanceof Error && error.cause.message === "secured");
   assert.deepEqual(made, [false]);
+});
+
+void test("a failed sign-in file write reports only its basename", async context => {
+  const { next, pack, unpack } = await machines(context);
+  const path = gatewayMoveFiles(next).find(file => file.name === "keys")!.path;
+  await assert.rejects(unpack(await pack(), { save: async ({ volumes }) => {
+    if (volumes.length > 0) await mkdir(path, { recursive: true });
+  } }), (error: unknown) => error instanceof Error && error.message.startsWith("Could not write keys.json.")
+    && !error.message.includes(path) && error.cause instanceof Error);
 });
