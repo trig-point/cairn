@@ -4,18 +4,20 @@ import type { AgentLaunchRecord } from "../feed/launch-records.ts";
 
 export type LaunchTarget = Readonly<{ nodeId: string; generation: number; management: boolean }>;
 export type LaunchKey = Readonly<{ id: string; nodeId: string; generation: number }>;
+export type LaunchOccupant = Readonly<{ paneId: string; terminalId: string; cairnAgentId: string }>;
 type Phase = "pending" | "uncertain" | "live" | "ended";
 type LaunchRow = LaunchKey & Readonly<{
   name: string; kind: string; phase: Phase; management: number; held: number;
-  paneId: string | null; terminalId: string | null; armed: number;
+  paneId: string | null; terminalId: string | null; armed: number; cairnAgentId: string | null;
+  record: string;
 }>;
 
 export class LaunchSlotOccupied extends Error {
-  public constructor() { super("Machine already has a launch"); }
+  public constructor(reason = "Machine already has a launch") { super(reason); }
 }
 
 const SELECT_LAUNCH = `SELECT id, node_id AS nodeId, generation, name, kind, phase, management, held,
-  pane_id AS paneId, terminal_id AS terminalId, armed FROM launches`;
+  pane_id AS paneId, terminal_id AS terminalId, armed, agent_identity AS cairnAgentId, launch AS record FROM launches`;
 
 export class Launches {
   readonly #database: DatabaseSync;
@@ -50,14 +52,23 @@ export class Launches {
     }
   }
 
-  public requireSlot(target: LaunchTarget): void {
-    if (target.management && this.#database.prepare("SELECT 1 FROM launches WHERE node_id = ? AND held = 1 LIMIT 1")
-      .get(target.nodeId) !== undefined) throw new LaunchSlotOccupied();
+  public requireSlot(target: LaunchTarget, source?: LaunchOccupant): void {
+    if (source !== undefined && this.#database.prepare(`SELECT 1 FROM launches WHERE node_id = ? AND phase <> 'ended'
+      AND json_extract(launch, '$.waitingStart.source.cairnAgentId') = ? LIMIT 1`).get(target.nodeId, source.cairnAgentId)) {
+      throw new LaunchSlotOccupied(target.management ? undefined : "Source already has a waiting start");
+    }
+    if (!target.management) return;
+    const held = this.held(target.nodeId);
+    if (held.length === 0) return;
+    if (held.length === 1 && source !== undefined && held.some(launch => launch.phase === "live"
+      && launch.generation === target.generation && launch.paneId === source.paneId
+      && launch.terminalId === source.terminalId && launch.cairnAgentId === source.cairnAgentId)) return;
+    throw new LaunchSlotOccupied();
   }
 
-  public insert(id: string, target: LaunchTarget, record: AgentLaunchRecord): LaunchKey {
+  public insert(id: string, target: LaunchTarget, record: AgentLaunchRecord, source?: LaunchOccupant): LaunchKey {
     if (!this.#database.isTransaction) throw new Error("Launch insert requires a transaction");
-    this.requireSlot(target);
+    this.requireSlot(target, source);
     const { nodeId, generation, management } = target;
     this.#database.prepare(`INSERT INTO launches (id, node_id, generation, name, kind, launch, management, held, phase)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending')`).run(id, nodeId, generation, record.agentName, record.harness,
@@ -67,8 +78,10 @@ export class Launches {
 
   /** A resume learns its model and effort only from the start's reply. */
   public describe(nodeId: string, paneId: string, record: AgentLaunchRecord): void {
-    this.#database.prepare("UPDATE launches SET launch = ? WHERE node_id = ? AND pane_id = ? AND name = ? AND phase <> 'ended'")
-      .run(JSON.stringify(record), nodeId, paneId, record.agentName);
+    this.#database.prepare(`UPDATE launches SET launch = CASE
+      WHEN json_type(launch, '$.waitingStart') = 'object' THEN json_set(?, '$.waitingStart', json_extract(launch, '$.waitingStart'))
+      ELSE ? END WHERE node_id = ? AND pane_id = ? AND name = ? AND phase <> 'ended'`)
+      .run(JSON.stringify(record), JSON.stringify(record), nodeId, paneId, record.agentName);
   }
 
   public forgetModel(nodeId: string, paneId: string): void {
@@ -82,6 +95,24 @@ export class Launches {
 
   public held(nodeId: string): LaunchRow[] {
     return this.#database.prepare(`${SELECT_LAUNCH} WHERE node_id = ? AND held = 1`).all(nodeId) as LaunchRow[];
+  }
+
+  public recoverable(nodeId: string): LaunchRow[] {
+    return this.#database.prepare(`${SELECT_LAUNCH} WHERE node_id = ? AND pane_id IS NOT NULL
+      AND ((held = 1 AND phase IN ('live', 'ended'))
+        OR (phase IN ('live', 'uncertain') AND json_type(launch, '$.waitingStart') = 'object'))`)
+      .all(nodeId) as LaunchRow[];
+  }
+
+  public recordWaitingRefusal({ id, nodeId, generation }: LaunchKey, reason: string): void {
+    this.#database.prepare(`UPDATE launches SET launch = json_set(launch, '$.waitingStart.refusal', ?)
+      WHERE id = ? AND node_id = ? AND generation = ? AND phase <> 'ended'`).run(reason, id, nodeId, generation);
+  }
+
+  public endReplacement(target: LaunchTarget, { paneId, terminalId, cairnAgentId }: LaunchOccupant): boolean {
+    return this.#database.prepare(`UPDATE launches SET phase = 'ended', held = 0 WHERE node_id = ? AND generation = ?
+      AND pane_id = ? AND terminal_id = ? AND agent_identity = ? AND phase <> 'pending' AND json_type(launch, '$.waitingStart') = 'object'`)
+      .run(target.nodeId, target.generation, paneId, terminalId, cairnAgentId).changes === 1;
   }
 
   public bind({ id, nodeId, generation }: LaunchKey, paneId: string, terminalId: string): boolean {

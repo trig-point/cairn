@@ -4,6 +4,8 @@ import { createElement, type ComponentType } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { ProjectDetail, TrackedWorkPage, TrackedWorkSection } from "@cairn/contract/tracked-work-page";
 import { trackedWorkSamplePage, webV1WorstCasePage } from "@cairn/contract/tracked-work-page/testing";
+import { issuesByLane } from "../src/features/tracked-work/issues/issuesModel.ts";
+import { latestCompletion, outsideKeel as outsideKeelModel } from "../src/features/tracked-work/issuesBottomModel.ts";
 
 import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
 import { loadWebSsrModules } from "./support/load-web-ssr-modules.mts";
@@ -37,6 +39,24 @@ function selected(page: TrackedWorkPage): ProjectDetail {
 
 const text = (component: ComponentType<SectionProps>, props: SectionProps) =>
   renderToStaticMarkup(createElement(component, props)).replace(/<[^>]+>/gu, " ").replace(/\s+/gu, " ");
+
+void test("a completed waiting row is grouped by status and excluded from completed history", () => {
+  const base = selected(trackedWorkSamplePage("tracker"));
+  const sample = base.members![0]!;
+  const ticket = (identifier: string, completedAt: string) => ({
+    ...sample, issueRef: { connectionId: "linear", externalId: identifier }, identifier, category: "completed" as const, completedAt, blockedBy: [],
+  });
+  const shipped = { ...ticket("TEST-1", "2026-12-05T22:00:00Z"), workflowStateName: "Shipped" };
+  const waiting = { ...ticket("TEST-2", "2026-12-05T23:00:00Z"), workflowStateName: "In rollout", postMergeStatus: "In rollout" };
+  const detail = { ...base, members: [shipped, waiting], assignments: [], taskMapping: [],
+    workflow: { statuses: [waiting.workflowStateName, shipped.workflowStateName], problems: [] } };
+  assert.deepEqual(issuesByLane(detail, null).map(({ postMergeStatus, rows }) => [postMergeStatus, rows.map(({ key }) => key)]),
+    [[waiting.workflowStateName, [waiting.identifier]]]);
+  assert.deepEqual(outsideKeelModel(detail).completed.map(({ identifier }) => identifier), [shipped.identifier]);
+  assert.equal(latestCompletion(detail.members)?.identifier, shipped.identifier);
+  const asks = [{ askId: "ask-test", title: "Check rollout", createdAt: waiting.completedAt, issueRef: waiting.issueRef }];
+  assert.equal(issuesByLane({ ...detail, asks }, null)[0]?.rows[0]?.rowState, "needs-you");
+});
 
 void test("CAI-5413: the open and completed summaries count keel tasks and name the latest completion in Eastern time", () => {
   const worst = selected(webV1WorstCasePage);
@@ -205,6 +225,27 @@ void test("waiting tasks name and link open prerequisites by ticket key", () => 
 
 void test("CAI-5413: a waiting task lists only its unfinished prerequisites", () => {
   assert.match(text(sections.BlockedBy, { detail: selected(webV1WorstCasePage) }), / 15\.10 live acceptance of every 15\.x task .*? waits for Task 15\.9 /u);
+});
+
+void test("Blocked by omits an in-flight prerequisite that released its dependents", () => {
+  const detail = selected(webV1WorstCasePage);
+  const [base] = detail.keel!.tasks;
+  const tasks = [
+    { ...base!, task: "1.1", state: "in-flight" as const, releasesDependents: true as const, ticket: { where: "external" as const, identifier: "TEST-1" } },
+    { ...base!, task: "1.2", state: "ready" as const, ticket: { where: "external" as const, identifier: "TEST-2" } },
+    { ...base!, task: "1.3", state: "waiting" as const, dependsOn: ["1.1", "1.2"], waitsFor: "rollout window", ticket: null },
+  ];
+  const shown = text(sections.BlockedBy, { detail: { ...detail, keel: { ...detail.keel!, tasks } } });
+  assert.match(shown, /waits for TEST-2 · Task 1\.2 Waits for: rollout window/u);
+  assert.doesNotMatch(shown, /TEST-1 · Task 1\.1/u);
+});
+
+void test("Blocked tickets includes a rollout ticket with an open blocker", () => {
+  const detail = selected(webV1WorstCasePage);
+  const sample = detail.members!.find(({ blockedBy }) => blockedBy.length > 0)!;
+  const waiting = { ...sample, identifier: "TEST-1", category: "completed" as const, postMergeStatus: "Queued for rollout" };
+  const shown = text(sections.BlockedBy, { detail: { ...detail, members: [waiting], assignments: [], asks: [], taskMapping: [], keel: null } });
+  assert.match(shown, /Blocked tickets 1 TEST-1 waits for/u);
 });
 
 void test("CAI-6069: a waiting row shows its open prerequisites, its event, both, or no tail when neither is known", () => {

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import * as contract from "../src/index.ts";
-import { REVIEW_COMPANIES } from "../src/review-panel.ts";
+import { REVIEW_COMPANIES, REVIEW_COMPANY_NAMES } from "../src/review-panel.ts";
 
 const { companyOf, defaultReviewModelSettings, reviewModelSettingsSchema, reviewModelSettingsAnswerSchema,
   reviewModelSettingsFileSchema, reviewModelSettingsWriteSchema, reviewSeatIdentity } = contract;
@@ -86,7 +86,7 @@ void test("gateway models have stable companies and new row IDs retain provider,
   assert.equal(typeof companyOf, "function");
   const cases: readonly (readonly [model: string, company: string])[] = [
     ["gpt-6.2-sol", "openai"], ["claude-sonnet-5-6", "anthropic"], ["gemini-4-neon", "google"],
-    ["muse-ember-1.1", "meta"], ["grok-4.7", "xai"], ["mimo-v2.6-pro-rl", "xiaomi"],
+    ["muse-ember-1.1", "meta"], ["grok", "xai"], ["grok-4.7", "xai"], ["mimo-v2.6-pro-rl", "xiaomi"],
     ["ember-1", "ember"], ["ergo-1.0", "ember"], ["qwen3.8-2.4t-a95b", "alibaba"],
     ["deepseek-v4.1-flash-1017", "deepseek"], ["deepseek-v4.1-flash-1214", "deepseek"],
     ["glm-5.3", "zhipu"], ["glm-5.4", "zhipu"], ["kimi-k3.1-pro", "moonshot"], ["minimax-m3.1-flash", "minimax"],
@@ -111,8 +111,15 @@ void test("gateway models have stable companies and new row IDs retain provider,
   ] satisfies { provider: contract.ReviewModelProvider; company: string; pool: string | null }[];
   for (const { provider, company, pool } of providers) {
     const metadata = reviewSeatIdentity("review", provider, "glm-5.3", "high");
-    assert.deepEqual([metadata.company, metadata.pool, metadata.readsFolder, metadata.isMuse], [company, pool, provider === "gateway", provider === "muse"]);
+    assert.deepEqual([metadata.company, metadata.pool, metadata.readsFolder, metadata.isMuse], [company, pool, provider === "gateway" || provider === "gemini", provider === "muse"]);
   }
+});
+
+void test("a Gemini reviewer added in Settings reads files from the checkout", () => {
+  const seat = reviewSeatIdentity("review", "gemini", "gemini-5-neon", "high");
+  assert.equal(seat.readsFolder, true);
+  assert.equal((contract.parseReviewSeatId(seat.id) as { readsFolder?: boolean })?.readsFolder, true);
+  assert.equal((contract.parseReviewSeatId("neon-agy") as { readsFolder?: boolean })?.readsFolder, false);
 });
 
 void test("review settings reads carry previous edits and preserve typed write refusals", () => {
@@ -276,5 +283,37 @@ void test("historical reviewer IDs retain their names, companies and reading rol
     const parsed = contract.parseReviewSeatId(id, "review");
     assert.ok(parsed, id);
     assert.deepEqual([parsed.name, parsed.company, parsed.kind === "conventions" ? false : parsed.readsFolder], [name, company, readsFolder], id);
+  }
+});
+
+void test("Claude's Fable alias identifies Anthropic with or without its context suffix", () => {
+  assert.equal(companyOf("fable"), "anthropic");
+  assert.equal(companyOf("fable[1m]"), "anthropic");
+});
+
+void test("Grok 5 has fixed versioned identities independent of a model ID", () => {
+  for (const [family, id] of [
+    ["review", "review.grok-5.v1"], ["approach", "approach.grok-5.v1"],
+  ] as const) {
+    const identity = reviewSeatIdentity(family, "grok-5");
+    assert.deepEqual([identity.id, identity.name, identity.company, identity.scoreKey, identity.label, identity.optionalWithoutVerdict],
+      [id, "grok-5", "xai", "review.grok-5.v1", "Grok 5", true]);
+    assert.deepEqual(contract.parseReviewSeatId(id, family), identity);
+    assert.equal(contract.parseReviewSeatId(id, family === "review" ? "approach" : "review"), undefined);
+  }
+  assert.equal(contract.parseReviewSeatId("review.grok-5.v2"), undefined);
+  assert.equal(contract.parseReviewSeatId("grok-5")?.name, "grok-5");
+});
+
+void test("the gateway route accepts only known review companies", () => {
+  const yoCompanies = ["openai", "anthropic", "google", "zhipu", "deepseek", "moonshot",
+    "minimax", "ember", "alibaba", "meta", "xiaomi"];
+  assert.deepEqual(["xai", ...yoCompanies].sort(), Object.keys(REVIEW_COMPANY_NAMES).sort());
+  assert.equal(contract.reviewGatewayRoute("xai"), "model-gateway");
+  for (const company of yoCompanies) {
+    assert.equal(contract.reviewGatewayRoute(company), "yo", company);
+  }
+  for (const company of ["", "unknown", "constructor"]) {
+    assert.throws(() => contract.reviewGatewayRoute(company), RangeError);
   }
 });

@@ -1,3 +1,4 @@
+import { PRODUCT_NAME } from "@cairn/contract/config-values";
 import { CORPUS_BOOTSTRAP_COMMAND } from "@cairn/contract";
 
 /*
@@ -15,7 +16,7 @@ export function NoCorpusConfigured(): React.JSX.Element {
         No corpus is configured
       </h1>
       <p className="max-w-prose text-sm text-muted-foreground">
-        This Cairn deployment names no corpus, so there are no documents to browse. The fleet and
+        This {PRODUCT_NAME} deployment names no corpus, so there are no documents to browse. The fleet and
         its agents run as usual.
       </p>
       <p className="max-w-prose text-sm text-muted-foreground">

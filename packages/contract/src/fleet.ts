@@ -128,6 +128,8 @@ export {
   MCP_LIST_REFUSAL_CAUSES,
   LANE_COPY_REFUSALS,
   isStartRefusalCause,
+  startRefusalDisplay,
+  START_REFUSAL_DISPLAY,
   paidConversationCause,
   paidModelCause,
   geminiModelUnlistedCause,
@@ -308,6 +310,10 @@ export {
   type PromptSubmission,
   type UplinkActionName,
   type BulkMoveHoldResult,
+  HARNESS_END_REFUSALS,
+  harnessEndTargetSchema,
+  harnessChildSchema,
+  type HarnessEndTarget,
   type UplinkEpochReason,
   type UplinkGeometry,
   type UplinkRefusalCode,
@@ -422,8 +428,9 @@ export {
   type KnowledgeNameReceipt, type KnowledgeNameTopicInput,
   knowledgeRecordReceiptSchema, knowledgeRecordRefusalSchema, type KnowledgeRecordInput, type KnowledgeRecordReceipt,
 } from "./knowledge-record.ts";
-export { AGENT_SWITCH_REFUSALS } from "./agent-switch.ts";
-export type { AgentSwitch, AgentSwitchActionPayload, AgentSwitchActionResult, AgentSwitchReason, ModelPair, SwitchLaunch } from "./agent-switch.ts";
+export { AGENT_SWITCH_REFUSALS, isWaitingStartName } from "./agent-switch.ts";
+export type { AgentSwitch, AgentSwitchActionPayload, AgentSwitchActionResult, AgentSwitchReason, HarnessSwitchSource,
+  ModelPair, SwitchLaunch } from "./agent-switch.ts";
 export { managedRouteSchema } from "./fleet/spawn-relay.ts";
 export {
   PROMPT_DELIVERY_DEADLINE_MILLISECONDS,

@@ -1,3 +1,4 @@
+import { PRODUCT_NAME } from "@cairn/contract/config-values";
 import type { AgentRestartsResultMessage } from "@cairn/contract";
 import type { UplinkActionName } from "@cairn/contract/fleet";
 import { Deadline, monotonicNowMs, type MonotonicClock } from "@cairn/herdr-client";
@@ -38,7 +39,7 @@ type SwitchAct = Readonly<{ step: "start" | "cancel"; switchId: string }>;
 type StepAnswer = Readonly<{ refused?: string; unconfirmed?: true }>;
 
 async function actOnSwitch(options: AgentRestartsOptions, nodeId: string, act: SwitchAct): Promise<StepAnswer> {
-  if (!options.capabilitiesFor(nodeId).includes("agent.switch")) return { refused: "its Cairn saves no switch" };
+  if (!options.capabilitiesFor(nodeId).includes("agent.switch")) return { refused: `its ${PRODUCT_NAME} saves no switch` };
   const outcome = options.authority.dispatch(nodeId, restartsCaller(nodeId), "agent.switch", act,
     { deadline: Deadline.after(options.callDeadlineMs, options.clock ?? monotonicNowMs), mutation: true });
   if (outcome.kind === "refused") return { refused: refusalWords(outcome.reason) };

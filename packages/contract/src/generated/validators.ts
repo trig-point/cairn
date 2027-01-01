@@ -7,6 +7,9 @@ import {
   liveFaultSchema,
 } from "../director-inbox.ts";
 import {
+  pullRequestAuthorshipSchema,
+} from "../pull-request-authorship.ts";
+import {
   mergeCheckAnswerSchema,
   pullVerificationSchema,
 } from "../github-pull-request.ts";
@@ -42,6 +45,8 @@ import type {
   RepositoryRenameResultMessage,
   DirectorInboxRequestMessage,
   DirectorInboxResultMessage,
+  FleetAgentsRequestMessage,
+  FleetAgentsResultMessage,
   AgentInboxRequestMessage,
   AgentInboxResultMessage,
   WorkflowChangeRequestMessage,
@@ -164,6 +169,7 @@ import type {
   AgentRenameMessage,
   AgentRestartMessage,
   AgentModelRestartMessage,
+  AgentSpeedRestartMessage,
   AgentForgetMessage,
   AgentQuestionAnswerMessage,
   ErrorMessage,
@@ -224,6 +230,7 @@ import type {
   AgentRenameResultMessage,
   AgentRestartResultMessage,
   AgentModelRestartResultMessage,
+  AgentSpeedRestartResultMessage,
   ClientMessage,
   ClientMessageType,
   ServerMessage,
@@ -634,6 +641,51 @@ export const directorInboxResultSchema = zod.object({
     "detail": zod.string().min(1).optional(),
   }).strict()]),
 }).strip();
+export const fleetAgentsRequestSchema = zod.object({
+  "type": zod.literal("fleet-agents-request"),
+  "requestId": zod.string().min(1),
+  "paneId": zod.string().min(1),
+}).strict();
+export const fleetAgentsResultSchema = zod.object({
+  "type": zod.literal("fleet-agents-result"),
+  "requestId": zod.string().min(1),
+  "result": zod.discriminatedUnion("kind", [zod.object({
+    "kind": zod.literal("fleet"),
+    "agents": zod.array(zod.discriminatedUnion("detail", [zod.object({
+      "detail": zod.literal("full"),
+      "machine": zod.string().min(1),
+      "name": zod.string().min(1),
+      "role": zod.enum(["director", "orchestrator", "lane", "unknown"]),
+      "parent": zod.discriminatedUnion("kind", [zod.object({
+        "kind": zod.literal("named"),
+        "name": zod.string().min(1),
+      }).strict(), zod.object({
+        "kind": zod.literal("none"),
+      }).strict(), zod.object({
+        "kind": zod.literal("unknown"),
+      }).strict()]),
+      "state": zod.enum(["working", "background", "idle", "in PR", "waiting for batch", "waiting on run", "question", "blocked", "starting", "running", "checking the screen", "input unknown, screen not read", "input unknown", "activity unknown"]).nullable(),
+      "stateSeconds": zod.number().int().min(0).nullable(),
+      "ticket": zod.string().min(1).nullable(),
+      "unread": zod.number().int().min(0).nullable(),
+      "model": zod.string().min(1).nullable(),
+      "provider": zod.string().min(1).nullable(),
+    }).strict(), zod.object({
+      "detail": zod.literal("summary"),
+      "machine": zod.string().min(1),
+      "name": zod.string().min(1),
+      "state": zod.enum(["working", "background", "idle", "in PR", "waiting for batch", "waiting on run", "question", "blocked", "starting", "running", "checking the screen", "input unknown, screen not read", "input unknown", "activity unknown"]).nullable(),
+      "laneCount": zod.number().int().min(0).nullable(),
+      "laneMachines": zod.array(zod.string().min(1)).nullable(),
+    }).strict()])),
+    "disconnected": zod.array(zod.string().min(1)).nullable(),
+    "unknownMachines": zod.array(zod.string().min(1)).nullable(),
+    "unplaced": zod.number().int().min(0).nullable(),
+  }).strict(), zod.object({
+    "kind": zod.literal("error"),
+    "detail": zod.string().min(1),
+  }).strict()]),
+}).strip();
 export const agentInboxRequestSchema = zod.object({
   "type": zod.literal("agent.inbox.request"),
   "requestId": zod.string().min(1),
@@ -961,6 +1013,7 @@ export const pullRequestAgentResultSchema = zod.object({
       "node": zod.string().min(1),
       "ticket": zod.string().min(1).optional(),
     }).strip()),
+    "authorship": pullRequestAuthorshipSchema.optional(),
     "reason": zod.string().optional(),
   }).strict(), zod.object({
     "kind": zod.literal("named"),
@@ -3489,6 +3542,15 @@ export const agentModelRestartSchema = zod.object({
   "model": zod.string().regex(new RegExp("^[A-Za-z0-9][A-Za-z0-9._-]*$", "u")),
   "effort": zod.enum(["low", "medium", "high", "xhigh", "max", "ultra", "minimal"]).nullable(),
 }).strip();
+export const agentSpeedRestartSchema = zod.object({
+  "type": zod.literal("agent.speed.restart"),
+  "requestId": zod.string().min(1),
+  "nodeId": zod.string().min(1),
+  "agentId": zod.string().min(1),
+  "occurrenceId": zod.string().min(1),
+  "epoch": zod.number().int().min(1),
+  "codexSpeed": zod.enum(["default", "priority"]),
+}).strip();
 export const agentForgetSchema = zod.object({
   "type": zod.literal("agent.forget"),
   "requestId": zod.string().min(1),
@@ -4126,7 +4188,9 @@ export const agentStateSchema = zod.object({
       }).strip().optional(),
     }).strip().optional(),
     "forRole": zod.literal(true).optional(),
+    "codexSpeed": zod.enum(["default", "priority"]).optional(),
   }).strip().optional(),
+  "codexSpeed": zod.enum(["default", "priority"]).optional(),
   "away": zod.boolean().optional(),
   "slashCommands": zod.array(zod.object({
     "name": zod.string().regex(new RegExp("^/[A-Za-z0-9_.:-]{1,128}$", "u")),
@@ -4161,6 +4225,7 @@ export const agentStateSchema = zod.object({
   "questionNeedsOpen": zod.boolean().optional(),
   "occurrenceId": zod.string().min(1),
   "reviewPullRequest": zod.number().int().min(1).optional(),
+  "reviewQueueWaiting": zod.literal(true).optional(),
   "ticketFinished": zod.boolean().optional(),
   "oneShot": zod.boolean().optional(),
   "changedAt": zod.string().min(1).optional(),
@@ -4563,6 +4628,7 @@ export const agentRestartsResultSchema = zod.object({
           }).strip().optional(),
         }).strip().optional(),
         "forRole": zod.literal(true).optional(),
+        "codexSpeed": zod.enum(["default", "priority"]).optional(),
       }).strip().optional(),
     }).strip()).optional(),
   }).strip()),
@@ -5404,6 +5470,17 @@ export const agentModelRestartResultSchema = zod.object({
   "sessionId": zod.string().min(1).optional(),
   "switchId": zod.string().min(1).optional(),
 }).strip();
+export const agentSpeedRestartResultSchema = zod.object({
+  "type": zod.literal("agent.speed.restart.result"),
+  "requestId": zod.string().min(1),
+  "nodeId": zod.string().min(1),
+  "agentId": zod.string().min(1),
+  "occurrenceId": zod.string().min(1),
+  "codexSpeed": zod.enum(["default", "priority"]),
+  "outcome": zod.enum(["switching", "unsent-text", "same-mode", "no-conversation", "conversation-unreadable", "conversation-saved-twice", "bypass-not-allowed", "unsupported", "no-name", "not-read-yet", "profile-pinned", "home-folder", "in-progress", "wrap-up-timeout"]),
+  "sessionId": zod.string().min(1).optional(),
+  "switchId": zod.string().min(1).optional(),
+}).strip();
 
 export const wireMessageSchemas = {
   "local-sign-ins-changed": localSignInsChangedSchema,
@@ -5433,6 +5510,8 @@ export const wireMessageSchemas = {
   "repository.rename.result": repositoryRenameResultSchema,
   "director.inbox.request": directorInboxRequestSchema,
   "director.inbox.result": directorInboxResultSchema,
+  "fleet-agents-request": fleetAgentsRequestSchema,
+  "fleet-agents-result": fleetAgentsResultSchema,
   "agent.inbox.request": agentInboxRequestSchema,
   "agent.inbox.result": agentInboxResultSchema,
   "workflow-change.request": workflowChangeRequestSchema,
@@ -5555,6 +5634,7 @@ export const wireMessageSchemas = {
   "agent.rename": agentRenameSchema,
   "agent.restart": agentRestartSchema,
   "agent.model.restart": agentModelRestartSchema,
+  "agent.speed.restart": agentSpeedRestartSchema,
   "agent.forget": agentForgetSchema,
   "agent.question.answer": agentQuestionAnswerSchema,
   "error": errorSchema,
@@ -5615,6 +5695,7 @@ export const wireMessageSchemas = {
   "agent.rename.result": agentRenameResultSchema,
   "agent.restart.result": agentRestartResultSchema,
   "agent.model.restart.result": agentModelRestartResultSchema,
+  "agent.speed.restart.result": agentSpeedRestartResultSchema,
 } as const;
 
 export const clientMessageSchema: zod.ZodType<ClientMessage> = zod.discriminatedUnion("type", [
@@ -5631,6 +5712,7 @@ export const clientMessageSchema: zod.ZodType<ClientMessage> = zod.discriminated
   directorCrewRequestSchema,
   repositoryRenameRequestSchema,
   directorInboxRequestSchema,
+  fleetAgentsRequestSchema,
   agentInboxRequestSchema,
   workflowChangeRequestSchema,
   designDecisionRequestSchema,
@@ -5717,6 +5799,7 @@ export const clientMessageSchema: zod.ZodType<ClientMessage> = zod.discriminated
   agentRenameSchema,
   agentRestartSchema,
   agentModelRestartSchema,
+  agentSpeedRestartSchema,
   agentForgetSchema,
   agentQuestionAnswerSchema,
 ]) as zod.ZodType<ClientMessage>;
@@ -5735,6 +5818,7 @@ export const serverMessageSchema: zod.ZodType<ServerMessage> = zod.discriminated
   directorCrewResultSchema,
   repositoryRenameResultSchema,
   directorInboxResultSchema,
+  fleetAgentsResultSchema,
   agentInboxResultSchema,
   workflowChangeResultSchema,
   receiptCheckResultSchema,
@@ -5829,6 +5913,7 @@ export const serverMessageSchema: zod.ZodType<ServerMessage> = zod.discriminated
   agentRenameResultSchema,
   agentRestartResultSchema,
   agentModelRestartResultSchema,
+  agentSpeedRestartResultSchema,
 ]) as zod.ZodType<ServerMessage>;
 export const wireMessageSchema: zod.ZodType<WireMessage> = zod.discriminatedUnion("type", [
   fleetHealthGetSchema,
@@ -5844,6 +5929,7 @@ export const wireMessageSchema: zod.ZodType<WireMessage> = zod.discriminatedUnio
   directorCrewRequestSchema,
   repositoryRenameRequestSchema,
   directorInboxRequestSchema,
+  fleetAgentsRequestSchema,
   agentInboxRequestSchema,
   workflowChangeRequestSchema,
   designDecisionRequestSchema,
@@ -5930,6 +6016,7 @@ export const wireMessageSchema: zod.ZodType<WireMessage> = zod.discriminatedUnio
   agentRenameSchema,
   agentRestartSchema,
   agentModelRestartSchema,
+  agentSpeedRestartSchema,
   agentForgetSchema,
   agentQuestionAnswerSchema,
   localSignInsChangedSchema,
@@ -5946,6 +6033,7 @@ export const wireMessageSchema: zod.ZodType<WireMessage> = zod.discriminatedUnio
   directorCrewResultSchema,
   repositoryRenameResultSchema,
   directorInboxResultSchema,
+  fleetAgentsResultSchema,
   agentInboxResultSchema,
   workflowChangeResultSchema,
   receiptCheckResultSchema,
@@ -6040,6 +6128,7 @@ export const wireMessageSchema: zod.ZodType<WireMessage> = zod.discriminatedUnio
   agentRenameResultSchema,
   agentRestartResultSchema,
   agentModelRestartResultSchema,
+  agentSpeedRestartResultSchema,
 ]) as zod.ZodType<WireMessage>;
 
 type AssertMutuallyAssignable<DeclaredType, InferredType> =
@@ -6103,6 +6192,10 @@ type DirectorInboxRequestMessageConformance = AssertMutuallyAssignable<DirectorI
 void (true satisfies DirectorInboxRequestMessageConformance);
 type DirectorInboxResultMessageConformance = AssertMutuallyAssignable<DirectorInboxResultMessage, zod.infer<typeof directorInboxResultSchema>>;
 void (true satisfies DirectorInboxResultMessageConformance);
+type FleetAgentsRequestMessageConformance = AssertMutuallyAssignable<FleetAgentsRequestMessage, zod.infer<typeof fleetAgentsRequestSchema>>;
+void (true satisfies FleetAgentsRequestMessageConformance);
+type FleetAgentsResultMessageConformance = AssertMutuallyAssignable<FleetAgentsResultMessage, zod.infer<typeof fleetAgentsResultSchema>>;
+void (true satisfies FleetAgentsResultMessageConformance);
 type AgentInboxRequestMessageConformance = AssertMutuallyAssignable<AgentInboxRequestMessage, zod.infer<typeof agentInboxRequestSchema>>;
 void (true satisfies AgentInboxRequestMessageConformance);
 type AgentInboxResultMessageConformance = AssertMutuallyAssignable<AgentInboxResultMessage, zod.infer<typeof agentInboxResultSchema>>;
@@ -6347,6 +6440,8 @@ type AgentRestartMessageConformance = AssertMutuallyAssignable<AgentRestartMessa
 void (true satisfies AgentRestartMessageConformance);
 type AgentModelRestartMessageConformance = AssertMutuallyAssignable<AgentModelRestartMessage, zod.infer<typeof agentModelRestartSchema>>;
 void (true satisfies AgentModelRestartMessageConformance);
+type AgentSpeedRestartMessageConformance = AssertMutuallyAssignable<AgentSpeedRestartMessage, zod.infer<typeof agentSpeedRestartSchema>>;
+void (true satisfies AgentSpeedRestartMessageConformance);
 type AgentForgetMessageConformance = AssertMutuallyAssignable<AgentForgetMessage, zod.infer<typeof agentForgetSchema>>;
 void (true satisfies AgentForgetMessageConformance);
 type AgentQuestionAnswerMessageConformance = AssertMutuallyAssignable<AgentQuestionAnswerMessage, zod.infer<typeof agentQuestionAnswerSchema>>;
@@ -6467,6 +6562,8 @@ type AgentRestartResultMessageConformance = AssertMutuallyAssignable<AgentRestar
 void (true satisfies AgentRestartResultMessageConformance);
 type AgentModelRestartResultMessageConformance = AssertMutuallyAssignable<AgentModelRestartResultMessage, zod.infer<typeof agentModelRestartResultSchema>>;
 void (true satisfies AgentModelRestartResultMessageConformance);
+type AgentSpeedRestartResultMessageConformance = AssertMutuallyAssignable<AgentSpeedRestartResultMessage, zod.infer<typeof agentSpeedRestartResultSchema>>;
+void (true satisfies AgentSpeedRestartResultMessageConformance);
 
 type WireMessageSchemaMapKeyConformance = AssertMutuallyAssignable<WireMessageType, keyof typeof wireMessageSchemas>;
 void (true satisfies WireMessageSchemaMapKeyConformance);

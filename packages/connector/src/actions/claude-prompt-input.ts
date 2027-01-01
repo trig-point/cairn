@@ -2,7 +2,7 @@ import { stripVTControlCharacters } from "node:util";
 import {
   ATTACHMENT_LINE_PREFIX,
   codexPasteMarker,
-  dimSuggestionGlyph,
+  claudeSuggestionGlyph,
   stripControlsForPaste,
   styledCharacters,
   type PromptDeliveryAgentKind,
@@ -69,7 +69,7 @@ export function promptBaseline(screen: string): PromptBaseline {
   const composerEmpty = composer !== undefined
     && composerReading === "ready"
     && composer.contentLines.length === 1
-    && (content === "" || dimSuggestionGlyph(raw[composer.topRuleIndex + 1] ?? "", "❯") !== undefined);
+    && (content === "" || claudeSuggestionGlyph(raw[composer.topRuleIndex + 1] ?? "") !== undefined);
   return { composerEmpty, composerReading, composerHasImages: imageNumbersIn(withoutWhitespace(content)).length > 0,
     imagePasting: composer !== undefined && pastingBelow(lines, composer),
     imageNumbers: new Set(imageNumbersIn(withoutWhitespace(lines.join("")))) };
@@ -219,7 +219,7 @@ function claudeEmptyBoxState(
   if (QUEUED_MESSAGES.test(content)) return "queued";
   // A draft of nothing but line breaks trims to empty, so the box must also be one line high.
   const empty = composer.contentLines.length === 1
-    && (content === "" || dimSuggestionGlyph(rawLines[composer.topRuleIndex + 1] ?? "", "❯") !== undefined);
+    && (content === "" || claudeSuggestionGlyph(rawLines[composer.topRuleIndex + 1] ?? "") !== undefined);
   return empty ? "ready" : "draft";
 }
 
@@ -228,23 +228,25 @@ export type InputLineReading =
   | Readonly<{ state: "text"; rows: readonly string[] }>;
 
 /**
- * Whether Claude's input box holds typed text: a visible character that is not dim, in any row of the box.
- * Suggestions and the queued hint are dim. Running turns and open lists do not change it. Needs ANSI.
+ * Whether Claude's input box holds typed text. Running turns and open lists do not change it. Needs ANSI.
  */
 export function readInputLine(screen: string): InputLineReading {
-  const styled = screenLines(screen).map((line) => styledCharacters(line));
+  const raw = screenLines(screen);
+  const styled = raw.map((line) => styledCharacters(line));
   if (styled.includes(undefined)) return { state: "unclear" };
   const lines = styled.map((characters) => characters!.map(({ character }) => character).join("").trimEnd());
   const composer = composerOf(lines);
   if (composer === undefined) return { state: "unclear" };
-  return readComposerContent(composer, styled);
+  return readComposerContent(composer, styled, raw);
 }
 
 function readComposerContent(
   composer: Composer,
   styled: readonly (ReturnType<typeof styledCharacters>)[],
+  raw: readonly string[],
 ): InputLineReading {
-  const typed = composer.contentLines.some((_, offset) => styled[composer.topRuleIndex + 1 + offset]!
+  const typed = composer.contentLines.some((_, offset) => !(offset === 0 && claudeSuggestionGlyph(raw[composer.topRuleIndex + 1] ?? "") !== undefined)
+    && styled[composer.topRuleIndex + 1 + offset]!
     .filter(({ character }) => character.trim() !== "")
     // The first row starts with the box's marker.
     .slice(offset === 0 ? 1 : 0)
@@ -406,7 +408,7 @@ export function promptStandsInLine(
   screen: string,
   promptText: string,
   imagePrompt?: ClaudeImagePrompt,
-  options?: { allowScrolledSuffix?: boolean; pathImage?: boolean },
+  options?: { allowScrolledSuffix?: boolean; pathImage?: boolean; allowCodexPartialPaste?: boolean },
 ): PromptLineState {
   if (kind === "gemini") {
     const agy = parseAgyScreen(screen);
@@ -416,16 +418,16 @@ export function promptStandsInLine(
   const reading = readDeliveryScreen(kind, screen);
   if (reading.state === "empty") return "empty";
   if (reading.state !== "draft") return "unclear";
-  const held = comparePromptDraft(kind, reading.rows, promptText, imagePrompt, options?.pathImage === true);
+  const held = comparePromptDraft(kind, reading.rows, promptText, imagePrompt, options?.pathImage === true, options?.allowCodexPartialPaste);
   return held ? "held" : "unclear";
 }
 
 function comparePromptDraft(kind: "claude" | "codex", rows: readonly string[], promptText: string,
-  imagePrompt: ClaudeImagePrompt | undefined, pathImage: boolean): boolean {
+  imagePrompt: ClaudeImagePrompt | undefined, pathImage: boolean, allowCodexPartialPaste?: boolean): boolean {
   if (kind === "claude" && imagePrompt !== undefined) return claudeImageDraftHeld(rows, promptText, imagePrompt);
   const safe = stripControlsForPaste(promptText);
   if (kind === "codex" && pathImage) {
-    return matchesWrappedPrompt(rows, safe) || rows.join("").trim() === codexPasteMarker(safe);
+    return matchesWrappedPrompt(rows, safe) || codexPasteMatches(rows, safe, allowCodexPartialPaste, true);
   }
   const compactExpected = withoutWhitespace(safe);
   if (compactExpected.length === 0) return false;
@@ -433,7 +435,22 @@ function comparePromptDraft(kind: "claude" | "codex", rows: readonly string[], p
   const actualWords = normalizePromptWords(joined);
   const expectedWords = normalizePromptWords(safe);
   if (actualWords === expectedWords || withoutWhitespace(joined) === compactExpected) return true;
-  return kind === "codex" ? actualWords === codexPasteMarker(safe) : matchesClaudePaste(joined.trim(), safe);
+  return kind === "codex" ? codexPasteMatches(rows, safe, allowCodexPartialPaste) : matchesClaudePaste(joined.trim(), safe);
+}
+
+function codexPasteMatches(rows: readonly string[], expected: string, allowPartial?: boolean, pathImage = false): boolean {
+  const visible = pathImage ? rows.join("").trim() : normalizePromptWords(rows.join("\n"));
+  if (visible === codexPasteMarker(expected)) return true;
+  if (allowPartial !== true) return false;
+  const partial = /^\[Pasted Content (\d+) chars\]/u.exec(rows[0] ?? "");
+  if (partial === null) return false;
+  const characters = [...expected];
+  const count = Number(partial[1]);
+  const suffix = characters.slice(count).join("");
+  if (count <= 0 || count >= characters.length || suffix.trim() === "") return false;
+  const visibleSuffix = [rows[0]!.slice(partial[0].length), ...rows.slice(1)];
+  return pathImage ? matchesWrappedPrompt(visibleSuffix, suffix)
+    : withoutWhitespace(visibleSuffix.join("\n")) === withoutWhitespace(suffix);
 }
 
 function matchesClaudePaste(trimmed: string, safe: string): boolean {

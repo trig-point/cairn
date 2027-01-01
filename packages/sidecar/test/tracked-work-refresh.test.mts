@@ -23,7 +23,7 @@ import { GitHubMergeReader, type MergeReadCaps } from "../src/tracked-work-githu
 import { LinearDriver } from "../src/tracked-work-linear.ts";
 import { storedRepositoryNames } from "../src/repository-names.ts";
 import { readReviewTokens } from "../src/host-review-reads.ts";
-import { REVIEW_TOKENS_BATCH, SWEEP_TICKS_PER_INTERVAL } from "../src/tracked-work-limits.ts";
+import { DIRECTOR_SWEEP_INTERVAL_MS, REVIEW_TOKENS_BATCH, SWEEP_TICKS_PER_INTERVAL } from "../src/tracked-work-limits.ts";
 import { connectionPolicy, keyFileSource, reconcileLinearConnections } from "../src/tracked-work-linear-connections.ts";
 import { HOURLY_REQUEST_BUDGET, LinearQuota, POINTS_BUDGET } from "../src/tracked-work-linear-quota.ts";
 import { decodeTrackedWorkSummary, encodeTrackedWorkPage } from "@cairn/contract/tracked-work-page";
@@ -87,6 +87,40 @@ function steppedSchedule(now = () => 0) {
     return () => void pending.splice(0, pending.length, ...pending.filter((other) => other !== entry));
   } };
 }
+
+void test("the director sweep waits for a pass before rearming and stopping", async () => {
+  const store = openStore();
+  const clock = steppedSchedule();
+  let release!: () => void;
+  let releaseSecond!: () => void;
+  let calls = 0;
+  const pass = new Promise<void>((resolve) => { release = resolve; });
+  const secondPass = new Promise<void>((resolve) => { releaseSecond = resolve; });
+  const refresher = new TrackedWorkRefresher({ store, policies: NO_POLICIES, registry: new TrackerDriverRegistry(new Map()), schedule: clock.schedule,
+    directorSweep: { run: () => { calls += 1; return calls === 1 ? pass : secondPass; } } });
+  await refresher.start();
+  const timer = clock.pending.find(({ delayMs }) => delayMs === DIRECTOR_SWEEP_INTERVAL_MS)!;
+  assert.ok(timer);
+  clock.pending.splice(clock.pending.indexOf(timer), 1);
+  timer.callback();
+  assert.equal(calls, 1);
+  assert.equal(clock.pending.filter(({ delayMs }) => delayMs === DIRECTOR_SWEEP_INTERVAL_MS).length, 0);
+  release();
+  await pass;
+  const next = clock.pending.find(({ delayMs }) => delayMs === DIRECTOR_SWEEP_INTERVAL_MS)!;
+  assert.ok(next);
+  clock.pending.splice(clock.pending.indexOf(next), 1);
+  next.callback();
+  assert.equal(calls, 2);
+  let stopped = false;
+  const stopping = refresher.stop().then(() => { stopped = true; });
+  await Promise.resolve();
+  assert.equal(stopped, false);
+  releaseSecond();
+  await stopping;
+  assert.equal(stopped, true);
+  assert.equal(clock.pending.filter(({ delayMs }) => delayMs === DIRECTOR_SWEEP_INTERVAL_MS).length, 0);
+});
 
 function linearRefresher(store: TrackedWorkStore, source: Source | (() => Source), schedule = steppedSchedule().schedule, now = () => NOW, quota?: LinearQuota) {
   const current = typeof source === "function" ? source : () => source;
@@ -2512,6 +2546,31 @@ void test("a project without a plan uses its known repository and reports multip
   const { selection } = run.page();
   assert.deepEqual(selection.kind === "project" ? selection.detail.workflow?.problems : null, [{ kind: "read", text: ".cairn/workflow.json: pull requests in several repositories" }, { kind: "read", text: ".cairn/workflow.json: team statuses not read" }]);
   assert.deepEqual(selection.kind === "project" ? selection.detail.workflow?.statuses : null, ["Waiting", "Done"]);
+});
+
+void test("losing the only pull request keeps the last readable repository workflow", async () => {
+  const run = mergeSetup();
+  run.workflow.text = '{"version":1,"postMerge":{"onMerge":"Queued for rollout","onDeploy":"Shipped"}}';
+  run.link("one", ["sample/first#1"]);
+  await run.poll(0);
+  run.members[0]!.prs = [];
+  run.members[0]!.completedAt = new Date(NOW.getTime() + MINUTE).toISOString();
+  await run.poll(15);
+  const { selection } = run.page();
+  assert.equal(selection.kind, "project");
+  assert.deepEqual(selection.detail.workflow?.statuses, ["Queued for rollout", "Shipped"]);
+  assert.ok(!run.store.listObservations("workflow", projectRef()).some(({ latest }) => latest.failure === "workflow-multiple-repositories"));
+
+  const chosen = { kind: "repository", repository: "sample/first" } as const;
+  assert.equal(run.store.setWorkflowOverride(run.itemId, chosen).kind, "saved");
+  await run.poll(30);
+  assert.equal(run.store.setWorkflowOverride(run.itemId, null).kind, "saved");
+  assert.deepEqual(run.store.workflowSetting(run.itemId), { current: null, previous: chosen });
+  await run.poll(45);
+  const cleared = run.page().selection;
+  assert.equal(cleared.kind, "project");
+  assert.equal(cleared.detail.workflow, undefined);
+  assert.equal(stored(run.store.readObservation(projectRef(), { role: "workflow", repository: chosen.repository })).confirmed?.outcome, "read");
 });
 
 void test("a moved plan link uses the workflow of the new repository", async () => {

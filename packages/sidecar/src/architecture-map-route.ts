@@ -1,3 +1,4 @@
+import { PRODUCT_NAME } from "@cairn/contract/config-values";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import {
   normalizeRepositoryKey, REPOSITORY_LAYOUT_PATH, REPOSITORY_MAP_PATH, REPOSITORY_ONBOARDING_PATH, REPOSITORY_ONBOARDING_RELEASE_PATH,
@@ -108,7 +109,7 @@ async function serveSave(
 const START_ANSWERS: Readonly<Record<Exclude<OnboardingStartAnswer, "started">, readonly [status: number, error: string]>> = {
   "signed-out": [403, SIGNED_OUT],
   "repository-unlisted": [404, "Unknown repository"],
-  "ships-with-cairn": [409, "This map ships with Cairn"],
+  "ships-with-cairn": [409, `This map ships with ${PRODUCT_NAME}`],
   "map-accepted": [409, "This repository already has a map"],
   "pull-request-open": [409, "A map pull request is already open"],
   "onboarding-started": [409, "Onboarding already started"],

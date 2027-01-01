@@ -250,14 +250,17 @@ export async function readWindowsProcessStartedAtMs(pid: number, timeoutMs: numb
 }
 
 export type WindowsProcessEnding = Readonly<{ ended: readonly number[]; failures: readonly string[]; late?: true }>;
-export type WindowsSwitchEnd = Readonly<{ deadlineAtMs: number; connectorPid: number }>;
+type WindowsSwitchEnd = Readonly<{ deadlineAtMs: number; connectorPid: number }>;
+export type WindowsEndOptions = WindowsSwitchEnd | Readonly<{ drain: true }>;
 
 /**
  * Ends each process whose start time, read through the handle that ends it, still matches; a pid
  * another process has taken is left running. A process that has already exited is a failure here.
  */
-export async function endWindowsProcesses(targets: readonly WindowsProcessIdentity[], options?: WindowsSwitchEnd, runTool?: ToolRunner): Promise<WindowsProcessEnding> {
-  const outcome = await runScript(runTool, END_OPERATION, endScript(targets, options));
+export async function endWindowsProcesses(targets: readonly WindowsProcessIdentity[], options?: WindowsEndOptions, runTool?: ToolRunner): Promise<WindowsProcessEnding> {
+  const script = endScript(targets, options !== undefined && "deadlineAtMs" in options ? options : undefined);
+  const outcome = await runScript(runTool, END_OPERATION, script, undefined, [], undefined, false,
+    options !== undefined && "drain" in options ? options : undefined);
   if ("failure" in outcome) {
     throw new Error(`${outcome.failure.step}: ${outcome.failure.message}`);
   }

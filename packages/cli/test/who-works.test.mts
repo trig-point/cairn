@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { PullRequestAgentResultMessage } from "@cairn/contract";
 import { GITHUB_WEB_ORIGIN } from "@cairn/contract/config-values";
+import { pullRequestAgentRecord } from "@cairn/contract/review-history-tools";
 import { parseLaneStartArguments } from "../src/lane-start.ts";
 import { unknownWorkerLine, whoWorks, type WhoWorksAsk } from "../src/review-panel/who-works.ts";
 
@@ -48,4 +49,28 @@ void test("whatever keeps the answer away starts the round and says why", async 
   assert.deepEqual(await record(() => Promise.resolve(answer("not-known", { agents, reason: "links are old" }))), ["not-known", "builder", "CAI-1", "links are old"]);
   assert.equal(unknownWorkerLine({ commit: "c", askedAt: "t", state: "not-known", reason: "links are old", agent: "builder" }),
     "Review panel: who works on the pull request is not known: links are old (lane builder)");
+});
+
+void test("round records keep unknown authorship and read older records without it", async () => {
+  const old = { commit: "commit", askedAt: "time", state: "worker", agent: "builder" };
+  assert.deepEqual(pullRequestAgentRecord.parse(JSON.parse(JSON.stringify(old))), old);
+  for (const [reply, reason] of [
+    [answer("worker", { authorship: { kind: "not-known", reason: "Unrecognized model" } }), "Unrecognized model"],
+    [{ kind: "error", code: "unavailable", detail: "Host unavailable" } as const, "Host unavailable"],
+  ] as const) {
+    const found = await asked(() => Promise.resolve(reply));
+    assert.equal(found.kind, "start");
+    assert.deepEqual(pullRequestAgentRecord.parse(JSON.parse(JSON.stringify(found.record))).authorship, { kind: "not-known", reason });
+  }
+});
+
+void test("missing authorship and blank host failures each record an unknown reason", async () => {
+  for (const [ask, reason] of [
+    [() => Promise.resolve(answer("worker")), "The host did not report author companies"],
+    [() => Promise.reject(new Error(" ")), "the host was not asked"],
+  ] as const) {
+    const found = await asked(ask);
+    assert.equal(found.kind, "start");
+    assert.deepEqual(found.record.authorship, { kind: "not-known", reason });
+  }
 });

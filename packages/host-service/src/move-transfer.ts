@@ -1,7 +1,8 @@
+import type { Readable } from "node:stream";
 import { open, type FileHandle } from "node:fs/promises";
 import { join } from "node:path";
 import { CONNECT_RETRY_BUDGET_MILLISECONDS, retryConnect, systemRetryClock, type RetryClock } from "@cairn/contract/connect-retry";
-import { MOVE_SEAL_CHECKPOINT_BYTES, MOVE_SEAL_CHUNK_BYTES, MOVE_SEAL_FRAME_BYTES, MOVE_SEAL_KEY_BYTES } from "@cairn/contract/host-move";
+import { GATEWAY_PACK_ITEM, MOVE_SEAL_CHECKPOINT_BYTES, MOVE_SEAL_CHUNK_BYTES, MOVE_SEAL_FRAME_BYTES, MOVE_SEAL_KEY_BYTES } from "@cairn/contract/host-move";
 import { MovePipeCut, type DialMovePipe, type MovePipeEnd } from "./move-pipe-client.ts";
 import { damagedMove, makeMoveReceiver, moveFingerprint, moveSealInfo, moveTransferError, openMoveSender, type ClearChunk, type MoveSealRecord } from "./move-seal.ts";
 import { openMoveStaging, stageMoveItem, type MoveReceivedItem } from "./move-stage.ts";
@@ -271,4 +272,20 @@ export async function createMoveReceiver() {
       }
     },
   };
+}
+
+/** Opens the packed gateway only after the receiver has verified it. */
+export async function receiveGatewayMove<Result>(
+  options: MoveTransferOptions,
+  receiver: Awaited<ReturnType<typeof createMoveReceiver>>,
+  privateRoot: string,
+  use: (input: Readable) => Promise<Result>,
+): Promise<Result> {
+  return receiver.receive(options, [GATEWAY_PACK_ITEM], privateRoot, async ([item]) => {
+    const input = item!.open();
+    try { return await use(input); } finally {
+      input.destroy();
+      if (!input.closed) await new Promise<void>(resolve => { input.once("close", resolve); });
+    }
+  });
 }

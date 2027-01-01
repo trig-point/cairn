@@ -61,6 +61,10 @@ export class FakeClock {
     return this.timers.size;
   }
 
+  public now(): string {
+    return new Date(this.currentTimeMs).toISOString();
+  }
+
   public schedule(callback: () => void, delayMs: number): number {
     const handleId = this.nextHandleId;
     this.nextHandleId += 1;

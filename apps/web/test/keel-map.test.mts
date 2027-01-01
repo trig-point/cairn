@@ -80,6 +80,13 @@ void test("a task whose direct dependencies are finished still says which open t
   assert.deepEqual(mapKeel(input, { kind: "folded" }).nodes.find((node) => node.id === "fold:beta:3")?.description?.split("\n").slice(0, 2), ["2.2 Step 2.2", "  Waits for: 1.1"]);
 });
 
+void test("the map follows dependencies through a task waiting for rollout", () => {
+  const input = { ...mapFixture, tasks: mapFixture.tasks.map((task) => task.task === "2.1" ? { ...task, state: "in-flight" as const, releasesDependents: true as const, dependsOn: ["1.1"] }
+    : task.task === "2.2" ? { ...task, dependsOn: ["2.1"] } : task.task === "1.1" ? { ...task, state: "ready" as const } : task) };
+  assert.deepEqual(mapKeel(input, { kind: "folded" }).nodes.find((node) => node.id === "fold:beta:3")?.description?.split("\n").slice(0, 2),
+    ["2.2 Step 2.2", "  Waits for: 1.1"]);
+});
+
 void test("one unread prerequisite is named once, also while this project's tickets are not read and it has no key on the map", () => {
   const input = { ...mapFixture, tasks: mapFixture.tasks.map((task) => (task.task === "2.1" ? { ...task, ticket: null, state: "not-read" as const }
     : task.task === "2.2" ? { ...task, dependsOn: ["2.1"], afterUnread: [{ ticket: "CAI-9", state: "not-read" as const }] } : task)) };
