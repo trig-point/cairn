@@ -8,7 +8,10 @@ import test from "node:test";
 import { configSchema } from "@cairn/contract/config";
 import { nodeConfigWriteOperations } from "@cairn/contract/config-writer";
 import { MODEL_GATEWAY_IMAGES } from "@cairn/contract/fleet";
+import { recordMoveOutcome, recordOpenMove, resolveHostRecordPaths } from "@cairn/contract/host-record";
 import { resolveHostInstallPaths, resolveSetupAnswersPath } from "@cairn/contract/install-config";
+import { openProgramRun, ROLE_MOVE_RUN, saveProgramRun } from "@cairn/contract/program-run";
+import { tryTakeRunLock } from "@cairn/host-service";
 import { ABSENT_DOCKER } from "./support/fake-docker.mts";
 import { fakeContainerId, fakeDocker } from "./support/uninstall-fixture.mts";
 import { prepareGatewayMachine } from "../src/gateway-move-prepare.ts";
@@ -16,7 +19,8 @@ import { gatewayClientPorts } from "../src/fleet-model-gateway.ts";
 import type { InstallRecord } from "../src/install-shared-types.ts";
 import { recordedGateway, removeGateway } from "../src/uninstall-gateway.ts";
 import { prepareHostFixture } from "./host-install-fixture.mts";
-import { applyGatewayRoleFiles, forgetGatewayRoleChange, planGatewayRoleChange, RoleRefusal, undoGatewayRoleFiles, type GatewayRolePlan, type GatewayRoleRequest, type NewGatewayMachine } from "../src/gateway-role-files.ts";
+import { applyGatewayRoleFiles, confirmGatewayRoleRollback, forgetGatewayRoleChange, planGatewayRoleChange, RoleRefusal, undoGatewayRoleFiles, type GatewayRolePlan, type GatewayRoleRequest, type NewGatewayMachine } from "../src/gateway-role-files.ts";
+import { gatewayMoveRoleStep } from "../src/gateway-move-role-step.ts";
 import { fleetModeRecordPath } from "@cairn/sidecar/registry-install";
 import { resolveMemberContext } from "../src/install-member.ts";
 import { planMemberServices } from "../src/member-install-services.ts";
@@ -26,7 +30,7 @@ import { agentDesk, memberFixture, memberRequest, SteppedAdmissionClock } from "
 
 const skip = { skip: process.platform === "win32" ? "the member fixture's launchd files are read as bytes" : false };
 const CA = await readFile(new URL("./fixtures/gateway-ca.pem", import.meta.url), "utf8");
-const RELAY_URL = `wss://relay.${["example", "test"].join(".")}`;
+const RELAY_URL = "wss://127.0.0.1";
 const ID = (digit: string) => digit.repeat(64);
 const NODE = memberRequest.nodeId!;
 
@@ -77,6 +81,163 @@ async function planned(request: GatewayRoleRequest): Promise<GatewayRolePlan> {
 const bytes = (plan: GatewayRolePlan) => Promise.all(plan.files.map(async (file) => [file.path, await readFile(file.path, "utf8").catch((error: NodeJS.ErrnoException) => error.code)]));
 const json = async (path: string) => JSON.parse(await readFile(path, "utf8")) as unknown;
 
+async function openRoleMove(request: GatewayRoleRequest) {
+  const entry = await recordOpenMove({ role: "gateways", machine: request.move.to, previousMachine: request.move.from,
+    by: "operator", how: "terminal" }, request.environment);
+  return { entry, request: { ...request, move: { ...request.move, number: entry.number, recordAt: entry.at } } };
+}
+
+void test("the local role step resumes after saving the plan and between files", skip, () => clientMember(async (fixture) => {
+  const { request } = await openRoleMove(toNewGateway(fixture));
+  await saveAnswers(request.environment, answersOn(NODE, "gateway-node"));
+  const plan = await planned(request);
+  const original = await bytes(plan);
+  let stopAt = plan.files[0]!.path;
+  const operations = { ...nodeConfigWriteOperations, commitReplacing: async (temporary: string, path: string) => {
+    if (path === stopAt) throw new Error("interrupted");
+    await nodeConfigWriteOperations.commitReplacing(temporary, path);
+  } };
+  const restart = () => restartGatewayRoleServices(fixture.context);
+  assert.equal((await gatewayMoveRoleStep({ ...request, operations, restart }).apply()).status, "refused");
+  assert.deepEqual(await bytes(plan), original);
+  assert.deepEqual(await json(plan.savedPath), plan);
+  stopAt = plan.files[1]!.path;
+  assert.equal((await gatewayMoveRoleStep({ ...request, operations, restart }).apply()).status, "refused");
+  const mixed = await bytes(plan);
+  assert.equal(mixed[0]![1], plan.files[0]!.after);
+  assert.deepEqual(mixed.slice(1), original.slice(1));
+  const { newGateway: supplied, ...retry } = request;
+  assert.ok(supplied);
+  assert.equal((await gatewayMoveRoleStep({ ...retry, restart }).apply()).status, "written");
+  assert.deepEqual(await bytes(plan), plan.files.map((file) => [file.path, file.after ?? "ENOENT"]));
+}));
+
+void test("the local role step refuses foreign file bytes in either direction and keeps the plan", skip, () => clientMember(async (fixture) => {
+  const { request, entry } = await openRoleMove(toNewGateway(fixture));
+  const plan = await planned(request);
+  const step = gatewayMoveRoleStep({ ...request, restart: () => restartGatewayRoleServices(fixture.context) });
+  assert.equal((await step.apply()).status, "written");
+  const path = fixture.paths.configPath;
+  const applied = await readFile(path, "utf8");
+  const foreign = "invalid JSON with private file content";
+  await writeFile(path, foreign);
+  const refusal = { status: "refused", reason: `${path} changed after the check.` };
+  assert.deepEqual(await step.apply(), refusal);
+  await recordMoveOutcome(entry, "went-back", request.environment);
+  assert.deepEqual(await step.undo(), refusal);
+  assert.equal(await readFile(path, "utf8"), foreign);
+  assert.deepEqual(await json(plan.savedPath), plan);
+  await writeFile(path, applied);
+  assert.equal((await step.undo()).status, "restored");
+}));
+
+void test("the local role step preserves restart fields and refuses unrelated install record changes", skip, () => clientMember(async (fixture) => {
+  const { request, entry } = await openRoleMove(toNewGateway(fixture));
+  const plan = await planned(request);
+  const path = fixture.paths.recordPath;
+  const initial = await json(path) as InstallRecord;
+  const restart = async () => {
+    const restored = await json(path) as InstallRecord;
+    assert.deepEqual(restored.modelGateway, initial.modelGateway);
+    assert.deepEqual(restored.services, forward.services);
+    return restartGatewayRoleServices(fixture.context);
+  };
+  const step = gatewayMoveRoleStep({ ...request, restart });
+  assert.equal((await step.apply()).status, "written");
+  assert.equal((await restartGatewayRoleServices(fixture.context)).status, "running");
+  const forward = await json(path) as InstallRecord;
+  assert.notDeepEqual(forward.services, initial.services);
+  assert.equal((await step.apply()).status, "written");
+  assert.deepEqual(await json(path), forward);
+  await recordMoveOutcome(entry, "went-back", request.environment);
+  await writeFile(path, JSON.stringify({ ...forward, tunnelDigest: ID("d") }));
+  assert.deepEqual(await step.undo(), { status: "refused", reason: `${path} changed after the check.` });
+  assert.deepEqual(await json(plan.savedPath), plan);
+  await writeFile(path, JSON.stringify(forward));
+  assert.equal((await step.undo()).status, "restored");
+  assert.deepEqual(await json(path), initial);
+}));
+
+void test("the local role step retries a pending rollback restart and keeps a confirmed restart through cleanup", skip, () => clientMember(async (fixture) => {
+  const { request, entry } = await openRoleMove(toNewGateway(fixture));
+  const plan = await planned(request);
+  const before = await bytes(plan);
+  let interruption: "restored" | "restarted" | "none" = "restored";
+  let restarts = 0;
+  const operations = { ...nodeConfigWriteOperations, flushFolder: async (folder: string) => {
+    if (interruption === "restarted" && folder === dirname(resolveHostRecordPaths(request.environment).recordPath)
+      && existsSync(plan.savedPath) && (await json(plan.savedPath) as GatewayRolePlan).rollback === "restarted") throw new Error("interrupted after restart");
+    await nodeConfigWriteOperations.flushFolder!(folder);
+  } };
+  const step = gatewayMoveRoleStep({ ...request, operations, restart: async () => {
+    assert.deepEqual(await bytes(plan), before);
+    assert.equal((await json(plan.savedPath) as GatewayRolePlan).rollback, "restart-pending");
+    if (interruption === "restored") throw new Error("interrupted after restore");
+    restarts += 1;
+    return restartGatewayRoleServices(fixture.context);
+  } });
+  assert.equal((await step.apply()).status, "written");
+  await recordMoveOutcome(entry, "went-back", request.environment);
+  assert.equal((await step.undo()).status, "refused");
+  assert.equal((await json(plan.savedPath) as GatewayRolePlan).rollback, "restart-pending");
+  assert.equal((await step.forget()).status, "refused");
+  interruption = "restarted";
+  assert.equal((await step.undo()).status, "refused");
+  assert.equal((await json(plan.savedPath) as GatewayRolePlan).rollback, "restarted");
+  interruption = "none";
+  assert.equal((await step.undo()).status, "restored");
+  assert.equal((await step.undo()).status, "nothing-saved");
+  assert.equal(restarts, 1);
+  assert.deepEqual(await bytes(plan), before);
+}));
+
+void test("the local role step checks the install lock, move identity and phase before changing files", skip, () => clientMember(async (fixture) => {
+  const { request, entry } = await openRoleMove(toNewGateway(fixture));
+  const plan = await planned(request);
+  const restart = () => restartGatewayRoleServices(fixture.context);
+  const step = gatewayMoveRoleStep({ ...request, restart });
+  const lock = await tryTakeRunLock(resolveHostInstallPaths(request.environment, NODE).lockPath, "fixture install");
+  assert.equal(lock.kind, "held");
+  try {
+    for (const perform of [step.apply, step.undo, step.forget]) {
+      assert.deepEqual(await perform(), { status: "refused", reason: "Model gateway is busy." });
+    }
+  } finally { lock.lock.release(); }
+  assert.equal((await step.undo()).status, "refused");
+  assert.equal((await step.forget()).status, "refused");
+  const different = { ...request, move: { ...request.move, recordAt: toNewGateway(fixture).move.recordAt } };
+  assert.equal((await gatewayMoveRoleStep({ ...different, restart }).apply()).status, "refused");
+  await assert.rejects(readFile(plan.savedPath), { code: "ENOENT" });
+  assert.equal((await step.apply()).status, "written");
+  await recordMoveOutcome(entry, "started", request.environment);
+  for (const perform of [step.apply, step.undo, step.forget]) assert.equal((await perform()).status, "refused");
+  await recordMoveOutcome(entry, "done", request.environment);
+  assert.equal((await step.forget()).status, "forgotten");
+  await assert.rejects(readFile(plan.savedPath), { code: "ENOENT" });
+}));
+
+void test("an open move going back refuses a different saved plan and waits for went-back before cleanup", skip, () => clientMember(async (fixture) => {
+  const { request, entry } = await openRoleMove(toNewGateway(fixture));
+  const { environment } = request;
+  const plan = await planned(request);
+  const step = gatewayMoveRoleStep({ ...request, restart: () => restartGatewayRoleServices(fixture.context) });
+  const other = { ...plan, move: { ...plan.move, number: plan.move.number + 1 } };
+  await writeFile(plan.savedPath, JSON.stringify(other), { mode: 0o600 });
+  assert.deepEqual(await step.apply(), { status: "refused", reason: "Another gateway change is saved here; undo first." });
+  assert.deepEqual(await json(plan.savedPath), other);
+  await rm(plan.savedPath);
+  assert.equal((await step.apply()).status, "written");
+  const journal = await openProgramRun({ run: ROLE_MOVE_RUN, id: `gateways-${entry.number}`, steps: ["open"] }, environment);
+  await saveProgramRun({ ...journal, recordAt: entry.at, direction: "back", reason: "Going back." }, environment);
+  assert.equal((await step.apply()).status, "refused");
+  assert.equal((await step.undo()).status, "restored");
+  assert.equal((await json(plan.savedPath) as GatewayRolePlan).rollback, "restarted");
+  assert.equal((await step.forget()).status, "refused");
+  await recordMoveOutcome(entry, "went-back", environment);
+  assert.equal((await step.forget()).status, "forgotten");
+  await assert.rejects(readFile(plan.savedPath), { code: "ENOENT" });
+}));
+
 void test("a client member becomes the gateway machine, its service plan then changes nothing, and undo gives the old bytes", skip, () => clientMember(async (fixture) => {
   const request = toNewGateway(fixture);
   const unfinished = join(configSchema.parse(await json(fixture.paths.configPath)).connector!.paths.stateRoot, "fleet-gateway-change.json");
@@ -101,10 +262,12 @@ void test("a client member becomes the gateway machine, its service plan then ch
   assert.deepEqual(later.map((service) => service.operation), ["skip"]);
   assert.equal((await undoGatewayRoleFiles(fixture.context.environment, plan.move, "darwin")).status, "restored");
   const calls = fixture.launchctl.calls.length;
-  await restartGatewayRoleServices(fixture.context);
-  // The restored record names the old digest, so only a forced restart reaches the supervisor.
+  assert.equal((await restartGatewayRoleServices(fixture.context)).status, "running");
+  // Rollback still has to restart the connector after its old config returns.
   assert.ok(fixture.launchctl.calls.slice(calls).some((call) => call[1] === "bootstrap"));
   assert.deepEqual(await bytes(plan), before);
+  await confirmGatewayRoleRollback(request.environment, plan.move);
+  await forgetGatewayRoleChange(request.environment, plan.move, "went-back");
   assert.equal((await undoGatewayRoleFiles(fixture.context.environment, plan.move, "darwin")).status, "nothing-saved");
   assert.deepEqual(await bytes(plan), before);
 }));
@@ -128,6 +291,7 @@ void test("an undo after a break at any single file gives the old bytes, a remov
     await writeFile(plan.savedPath, JSON.stringify(plan), { mode: 0o600 });
     await undoGatewayRoleFiles(fixture.context.environment, plan.move, "darwin");
     assert.deepEqual(await bytes(plan), before, `break after ${written} files`);
+    await rm(plan.savedPath);
   }
 }));
 
@@ -138,7 +302,7 @@ void test("the gateway goes there and back, the old place keeps its volume names
   await applyGatewayRoleFiles(await planned(toNewGateway(fixture)), "darwin", fixture.context.environment);
   await restartGatewayRoleServices(fixture.context);
   assert.deepEqual(await json(answersPath), answersOn(NODE, NODE));
-  await forgetGatewayRoleChange(environment, toNewGateway(fixture).move);
+  await forgetGatewayRoleChange(environment, toNewGateway(fixture).move, "done");
   // The old machine keeps a port it had saved for itself.
   // Answers an earlier setup left, from before this machine took the gateway.
   await saveAnswers(environment, answersOn(NODE, "gateway-node", { gatewayClientPorts: { codex: 21000 } }));
@@ -158,8 +322,9 @@ void test("the gateway goes there and back, the old place keeps its volume names
   await writeFile(answersPath, answersText);
   restored.keptGatewayRestore = { ...restored.keptGatewayRestore, phase: "swept" };
   await writeFile(fixture.paths.recordPath, JSON.stringify(restored));
-  const plan = await planned(back(fixture));
-  await applyGatewayRoleFiles(plan, "darwin", fixture.context.environment);
+  const local = await openRoleMove(back(fixture));
+  const plan = await planned(local.request);
+  assert.equal((await gatewayMoveRoleStep({ ...local.request, restart: () => restartGatewayRoleServices(fixture.context) }).apply()).status, "written");
   await restartGatewayRoleServices(fixture.context);
   const record = await json(fixture.paths.recordPath) as InstallRecord;
   assert.equal(record.modelGateway, undefined);
@@ -172,6 +337,8 @@ void test("the gateway goes there and back, the old place keeps its volume names
   assert.equal(fleetMode.gatewayNodeId, "gateway-node");
   assert.deepEqual(record.movedGateways, [{ resources: newGateway.resources, dockerHost: newGateway.dockerHost }]);
   assert.equal(await readFile(`${dirname(plan.savedPath)}/model-gateway/teamclaude-ca.pem`, "utf8").then(() => "kept"), "kept");
+  await recordMoveOutcome(local.entry, "started", environment);
+  await recordMoveOutcome(local.entry, "done", environment);
   const files = await bytes(plan);
   const calls = fixture.launchctl.calls.length;
   const rerun = await runMemberInstall(memberRequest, fixture.context);
@@ -242,13 +409,15 @@ void test("role file edits wait for a durable backup and retries use its move id
     if (folder === dirname(plan.savedPath) && !existsSync(plan.savedPath)) return Promise.reject(new Error("deletion flush failed"));
     return nodeConfigWriteOperations.flushFolder!(folder);
   } };
-  await assert.rejects(undoGatewayRoleFiles(request.environment, plan.move, "darwin", deletionFlush), /may not survive/u);
+  await undoGatewayRoleFiles(request.environment, plan.move, "darwin", deletionFlush);
   assert.deepEqual(await bytes(plan), before);
-  await assert.rejects(undoGatewayRoleFiles(request.environment, plan.move, "darwin", deletionFlush), /may not survive/u);
+  await confirmGatewayRoleRollback(request.environment, plan.move);
+  await assert.rejects(forgetGatewayRoleChange(request.environment, plan.move, "went-back", deletionFlush), /may not survive/u);
+  await assert.rejects(forgetGatewayRoleChange(request.environment, plan.move, "went-back", deletionFlush), /may not survive/u);
   await applyGatewayRoleFiles(plan, "darwin", fixture.context.environment);
-  await assert.rejects(forgetGatewayRoleChange(request.environment, plan.move, deletionFlush), /may not survive/u);
-  await assert.rejects(forgetGatewayRoleChange(request.environment, plan.move, deletionFlush), /may not survive/u);
-  await forgetGatewayRoleChange(request.environment, plan.move);
+  await assert.rejects(forgetGatewayRoleChange(request.environment, plan.move, "done", deletionFlush), /may not survive/u);
+  await assert.rejects(forgetGatewayRoleChange(request.environment, plan.move, "done", deletionFlush), /may not survive/u);
+  await forgetGatewayRoleChange(request.environment, plan.move, "done");
 }));
 
 void test("a new try after an undo writes the plan it was handed, and another plan is refused until then", skip, () => clientMember(async (fixture) => {
@@ -265,6 +434,8 @@ void test("a new try after an undo writes the plan it was handed, and another pl
   await assert.rejects(undoGatewayRoleFiles(environment, first.move, "darwin"));
   await chmod(stateRoot, 0o700);
   assert.equal((await undoGatewayRoleFiles(environment, first.move, "darwin")).status, "restored");
+  await confirmGatewayRoleRollback(environment, first.move);
+  await forgetGatewayRoleChange(environment, first.move, "went-back");
   await writeFile(fixture.paths.configPath, `${await readFile(fixture.paths.configPath, "utf8")}\n`);
   const changed = await readFile(fixture.paths.configPath, "utf8");
   assert.equal((await applyGatewayRoleFiles(await planned(retry), "darwin", fixture.context.environment)).status, "written");
@@ -276,7 +447,7 @@ void test("a new try after an undo writes the plan it was handed, and another pl
 
 void test("an old machine with unfinished gateway work is refused with what to finish first", skip, () => clientMember(async (fixture) => {
   await applyGatewayRoleFiles(await planned(toNewGateway(fixture)), "darwin", fixture.context.environment);
-  await forgetGatewayRoleChange(fixture.context.environment, toNewGateway(fixture).move);
+  await forgetGatewayRoleChange(fixture.context.environment, toNewGateway(fixture).move, "done");
   const saved = await readFile(fixture.paths.recordPath, "utf8");
   const cases: [string, object, RegExp][] = [
     ["sign-in", { unfinished: ["codex"] }, /sign-in.*cairn model-gateway login/u],
@@ -310,11 +481,11 @@ const ownCodex = (created: boolean) => [container("teamclaude", CLAUDE_IMAGE, "t
 async function arrive(fixture: Fixture, resources: NewGatewayMachine["resources"], dockerHost = newGateway.dockerHost!) {
   const request = { ...toNewGateway(fixture), newGateway: { ...newGateway, resources, dockerHost } };
   assert.equal((await applyGatewayRoleFiles(await planned(request), "darwin", fixture.context.environment)).status, "written");
-  await forgetGatewayRoleChange(fixture.context.environment, toNewGateway(fixture).move);
+  await forgetGatewayRoleChange(fixture.context.environment, toNewGateway(fixture).move, "done");
 }
 async function leave(fixture: Fixture) {
   assert.equal((await applyGatewayRoleFiles(await planned(back(fixture)), "darwin", fixture.context.environment)).status, "written");
-  await forgetGatewayRoleChange(fixture.context.environment, back(fixture).move);
+  await forgetGatewayRoleChange(fixture.context.environment, back(fixture).move, "done");
 }
 const kept = async (fixture: Fixture) => (await json(fixture.paths.recordPath) as InstallRecord).movedGateways;
 
@@ -417,12 +588,12 @@ void test("an undo whose last removal fails says so and can be run again", skip,
   const plan = await planned(toNewGateway(fixture));
   const before = await bytes(plan);
   await applyGatewayRoleFiles(plan, "darwin", fixture.context.environment);
-  // Every file is already back, so the only write left is the removal of the saved bytes.
-  for (const file of plan.files) if (file.before === null) await rm(file.path); else await writeFile(file.path, file.before);
+  await undoGatewayRoleFiles(environment, plan.move, "darwin");
+  await confirmGatewayRoleRollback(environment, plan.move);
   await chmod(dirname(plan.savedPath), 0o500);
-  await assert.rejects(undoGatewayRoleFiles(environment, plan.move, "darwin"));
+  await assert.rejects(forgetGatewayRoleChange(environment, plan.move, "went-back"));
   await chmod(dirname(plan.savedPath), 0o700);
-  assert.equal((await undoGatewayRoleFiles(environment, plan.move, "darwin")).status, "restored");
+  await forgetGatewayRoleChange(environment, plan.move, "went-back");
   assert.deepEqual(await bytes(plan), before);
   assert.equal((await undoGatewayRoleFiles(environment, plan.move, "darwin")).status, "nothing-saved");
 }));
@@ -515,7 +686,7 @@ void test("a host names the new gateway machine, takes it over and hands it back
     }
 }));
 
-void test("a host that is neither side moves its relay, its answers, its certificate line and an explicit usage machine", skip, () => gatewayHost(async ({ environment, paths }) => {
+void test("a host that is neither side moves its relay, its answers, its certificate line and an explicit usage machine", skip, () => gatewayHost(async ({ context, environment, paths }) => {
   const config = await json(paths.configPath) as { sidecar: { providerUsage?: object } };
   config.sidecar.providerUsage = { codex: { mode: "explicit", nodeId: "gateway-node" } };
   await writeFile(paths.configPath, JSON.stringify(config));
@@ -526,13 +697,15 @@ void test("a host that is neither side moves its relay, its answers, its certifi
   await saveAnswers(environment, { version: 1, role: "host", nodeId: "host-node", agents: ["claude"], gatewayKinds: ["claude", "codex"],
     destination: { hostNodeId: "host-node", uplinkUrl: `wss://uplink.${domain}/connector`, reviewResearchHost: "research-node", modelGatewayMachine: "gateway-node" },
     cloudflare: { domain, browserHostname: `browser.${domain}`, uplinkHostname: `uplink.${domain}`, relayHostname: `relay.${domain}`, allowedEmail: `someone@${domain}` } });
-  const plan = await planned({ move: move("gateway-node", "third-node"), environment, platform: "darwin" });
-  assert.equal((await applyGatewayRoleFiles(plan, "darwin", environment)).status, "written");
+  const { entry, request } = await openRoleMove({ move: move("gateway-node", "third-node"), environment, platform: "darwin" });
+  const step = gatewayMoveRoleStep({ ...request, restart: () => restartGatewayRoleServices(context) });
+  assert.equal((await step.apply()).status, "written");
   const after = await json(paths.configPath) as { modelRelay: { gatewayNodeId: string }; sidecar: { providerUsage: object } };
   assert.equal(after.modelRelay.gatewayNodeId, "third-node");
   assert.deepEqual(after.sidecar.providerUsage, { codex: { mode: "explicit", nodeId: "third-node" } });
   assert.match(await readFile(caPath, "utf8"), /^# cairn-gateway-node: third-node\n/u);
-  await undoGatewayRoleFiles(environment, plan.move, "darwin");
+  await recordMoveOutcome(entry, "went-back", environment);
+  assert.equal((await step.undo()).status, "restored");
   await rm(caPath);
   const bare = await planGatewayRoleChange({ move: move("gateway-node", "third-node"), environment, platform: "darwin" });
   assert.match(bare.status === "refused" ? bare.reason : bare.status, /certificate/u);
