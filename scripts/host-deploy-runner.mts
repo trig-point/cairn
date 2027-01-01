@@ -16,7 +16,7 @@ import { get } from "node:http";
 import { dirname, isAbsolute, join, sep, win32 } from "node:path";
 import { backup as sqliteBackup, DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { RUN_JOB_TYPE } from "./windows-run-job-type.mts";
 import {
   isRunJournal, JOURNAL_REPLACE_DELAYS_MS, programRunProgress, readRunJournal, RUN_JOURNAL_FILENAME, saveRunJournal, showJournalAlive, writeRunJournalAtomically,
@@ -703,10 +703,15 @@ export function runnerJournalSource(): string {
 }
 
 export function runnerFiles(): { name: string; source: string }[] {
+  const startRoot = process.env.CAIRN_DEPLOY_START_ROOT;
+  const start = fileURLToPath(new URL("./host-deploy-start.mts", import.meta.url));
+  const pointer = fileURLToPath(new URL("./host-deploy-pointer.mts", import.meta.url));
   return [
     { name: RUN_JOURNAL_FILENAME, source: runnerJournalSource() },
     { name: RUN_JOB_FILENAME, source: runnerJobSource() },
     { name: RUNNER_FILENAME, source: fileURLToPath(import.meta.url) },
+    { name: "host-deploy-start.mts", source: existsSync(start) || startRoot === undefined ? start : join(startRoot, RUNNER_FILENAME) },
+    { name: "host-deploy-pointer.mts", source: existsSync(pointer) || startRoot === undefined ? pointer : join(startRoot, "host-deploy-pointer.mts") },
   ];
 }
 
@@ -2778,7 +2783,16 @@ export async function withRunLock<Result>(paths: Pick<Paths, "owned">, action: (
     catch (again) { throw new AggregateError([error, again], "Could not open the update lock", { cause: again }); }
   }
   if (held === undefined) return undefined;
-  try { return await action(); }
+  try {
+    const startRoot = process.env.CAIRN_DEPLOY_START_ROOT;
+    if (startRoot !== undefined) {
+      const pointer = await import(pathToFileURL(join(startRoot, "host-deploy-pointer.mts")).href) as typeof import("./host-deploy-pointer.mts");
+      if (realpathSync(pointer.readCurrentRunner(startRoot).runner) !== realpathSync(fileURLToPath(import.meta.url))) {
+        throw new Refused("The registered runner changed before the update started");
+      }
+    }
+    return await action();
+  }
   finally { held.release(); }
 }
 
@@ -4508,7 +4522,6 @@ export async function registerDeployTasks(read: (apply: boolean) => Promise<Reco
  * receipt is the result. */
 async function register(paths: Paths): Promise<void> {
   if (process.execPath.toLowerCase().startsWith(STAGE_ROOT.toLowerCase())) throw new Error("register with a Node outside the stage root");
-  const journal = join(paths.root, RUN_JOURNAL_FILENAME);
   const tasks = await registerDeployTasks((apply) => powershell(REGISTER_SCRIPT, {
     CAIRN_RUNNER_NODE: process.execPath, CAIRN_RUNNER_CONHOST: CONHOST, CAIRN_RUNNER_FILE: paths.runner, CAIRN_RUNNER_ROOT: paths.root,
     CAIRN_RUNNER_TASK: TASK_NAME, CAIRN_RUNNER_RESUME: RESUME_TASK_NAME, CAIRN_RUNNER_MINUTES: String(RUN_TASK_MINUTES),
@@ -4516,13 +4529,18 @@ async function register(paths: Paths): Promise<void> {
     CAIRN_RUNNER_INTERVAL_MS: String(RECOVERY_INTERVAL_MS),
   }, 60_000), async () => {
     mkdirSync(paths.owned, { recursive: true });
-    for (const { name, source } of runnerFiles()) {
-      const destination = join(paths.root, name);
-      if (win32.resolve(source) !== win32.resolve(destination)) copyFileSync(source, destination);
-    }
+    const pointerSource = runnerFiles().find(({ name }) => name === "host-deploy-pointer.mts");
+    if (pointerSource === undefined) throw new Error("Runner pointer reader is missing");
+    const { installRunner } = await import(pathToFileURL(pointerSource.source).href) as typeof import("./host-deploy-pointer.mts");
+    await installRunner(paths.root, runnerFiles(), runnerBundleHash(), process.execPath, async (runner, expected) => {
+      const result = await runChild(process.execPath, [runner, "self-test", expected], 60_000);
+      if (result.code !== 0 || result.timedOut || result.stdout !== `${runnerSelfTestLine(expected)}\n`) {
+        throw new Error(`Runner self-test failed: ${result.stderr ?? "no confirmation"}`);
+      }
+    });
     await makePrivate(paths.owned);
   });
-  console.log(JSON.stringify({ tasks, runnerSha256: runnerBundleHash(paths.runner, journal), conhostSha256: sha256(readFileSync(CONHOST)), files: readdirSync(paths.root) }));
+  console.log(JSON.stringify({ tasks, runnerSha256: runnerBundleHash(), conhostSha256: sha256(readFileSync(CONHOST)), files: readdirSync(paths.root) }));
 }
 
 /** register() installs the runner outside the checkout, so it repeats scripts/main-module.mts inline instead of importing it. */
