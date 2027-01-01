@@ -425,7 +425,7 @@
       "name": "Role move programs",
       "technology": "Node.js, 60-second OS service",
       "description": "Runs a host or gateway move from its journal outside the plane and removes its own job at the end.",
-      "details": "launchd or Task Scheduler runs the program under a SQLite lock. Rollback uses a decision lock. The runner reports to the new host and removes its job after confirmation. The receiver stages sealed items privately. The host saves remote attempts and results in program-runs/gateway-step-attempts.json so interrupted steps resume. A fixed-name job restarts services under the install lock and saves its result. An admitted replacement connector confirms success. End and uninstall clear abandoned jobs. Move end removes Docker helpers listed in program-runs/gateway-check-helpers.json. Local gateway cleanup restores role files and restarts services under the install lock after the move ends.",
+      "details": "launchd or Task Scheduler runs the program under a SQLite lock. Rollback uses a decision lock. The runner reports to the new host and removes its job after confirmation. The receiver stages sealed items privately. The host saves remote attempts and results in program-runs/gateway-step-attempts.json so interrupted steps resume. A fixed-name job restarts services under the install lock; an admitted new connector confirms success. End and uninstall clear abandoned jobs. Move end removes Docker helpers listed in program-runs/gateway-check-helpers.json. Local cleanup then restores the role files.",
       "parent": "cairn",
       "libraries": [
         "@cairn/contract",
