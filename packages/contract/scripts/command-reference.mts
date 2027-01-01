@@ -25,6 +25,7 @@ export function renderCommandReference(commands: ReadonlyMap<string, CommandRefe
   }
   return ["<!-- Generated from packages/contract/src/command-help.ts with pnpm --filter @cairn/contract generate. -->",
     "# Commands", "", "Find Cairn commands and who can use them.", "", "## Commands", "",
+    "A command can refuse for other reasons and will say why.", "",
     "| Command | What it does | Who can use it | Machine |", "| --- | --- | --- | --- |", ...table,
     "", "## Used by Cairn itself", "", ...internal, ""].join("\n");
 }

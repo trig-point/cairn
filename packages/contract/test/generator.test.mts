@@ -26,24 +26,30 @@ void test("the command reference check accepts the generated page and rejects a 
     ["Agent hooks attempt to pass a status report to the local relay.", "Reports that moving the host or gateways is unavailable."]);
   const restrictions = [
     ["lane resume", "Muse sessions can resume only on macOS."],
-    ["lane pull-request", "A lane names only itself and needs a ticket unless it opened the pull request. An orchestrator names itself or its own lanes. A director names any agent."],
-    ["lane stop", "An orchestrator stops its lanes. The named director stops agents in its crews and is required to stop an orchestrator. No agent can stop itself or a director."],
-    ["agent send", "A lane writes up its chain. An orchestrator writes to its agents and other orchestrators. The named director writes to any other agent."],
-    ["director post", "The agent needs a saved role and, if assigned to a crew, must share the director's crew."],
-    ["director status", "Saving needs a saved role and, if assigned to a crew, the director's crew. Only the named director reads statuses."],
+    ["lane pull-request", "A lane names only itself, needs a ticket unless it opened the pull request, and cannot replace a running worker lane. An orchestrator names itself or its lanes; a director names any agent."],
+    ["lane stop", "An orchestrator stops its lanes; the named director stops agents under it or in its crews, including orchestrators. Nobody can stop themselves or a director."],
+    ["agent send", "A lane writes up its chain; an orchestrator writes to its agents, other orchestrators or the director. The named director writes to any other agent; repeat an ID from the same pane and machine."],
+    ["director post", "The agent needs a saved role; its machine's crew, if set, must match the crew of the director's machine."],
+    ["director status", "Saving needs a saved role; the agent's machine crew, if set, must match the crew of the director's machine. Only the named director reads statuses."],
     ...["director read", "director ack", "director escalate", "director crew remove"]
       .map(name => [name, "Only the named director can use this command."]),
     ...["director role set", "director role clear"].map(name => [name, "Only the named director can use this command. The director cannot change its own role or one set by you."]),
-    ["director crew add", "Only the named director can use this command. It adds an orchestrator it started with a listed repository. An assigned crew must match the director's."],
-    ...["agent inbox read", "agent inbox ack"].map(name => [name, "An agent can use only its own inbox."]),
+    ["director crew add", "Only the named director can add an orchestrator it started. If the orchestrator's machine has a crew, it must match the crew of the director's machine."],
+    ...["agent inbox read", "agent inbox ack"].map(name => [name, "An agent can use only its own inbox from its machine."]),
     ["workflow-change send", "The caller must be in a registered agent pane."],
-    ...["workflow-change list", "workflow-change withdraw"].map(name => [name, "The caller must be in a registered agent pane and can use only its own changes."]),
+    ["workflow-change list", "A registered agent can see only its own changes on the machine that submitted them."],
+    ["workflow-change withdraw", "A registered agent can withdraw only its own changes from the machine that submitted them."],
     ...["decision add", "decision build", "decision pivot"].map(name => [name, "The caller must be in a registered agent pane."]),
     ["profile --member resume-claude", "A session with a pinned profile requires macOS."],
     ["revoke", "Only the host can revoke another machine."],
     ["review-panel ship", "A review runs only on a machine with review admission."],
+    ["review-panel record", "For a run stored on another machine, use --machine."],
     ...["install", "setup", "setup install"].map(name => [name, "A new member needs approval on the host."]),
     ["machine rename", "--node works only on the host."],
+    ["ask post", "Reuse an ID only from the machine that posted it."],
+    ["ask get", "Use the posting machine, or any machine if the ask was posted on the host."],
+    ...["ask update", "ask withdraw", "answer get"].map(name => [name, "Use the machine that posted it."]),
+    ["answer post", "Reuse an ID only from the machine that posted it."],
   ];
   assert.deepEqual(restrictions.map(([name]) => [name, CAIRN_COMMANDS.get(name!)?.[4]]),
     restrictions.map(([name, text]) => [name, { kind: "restriction", text }]));
@@ -60,7 +66,8 @@ void test("the command reference check accepts the generated page and rejects a 
     ["any", ["profile --member resume-claude", "role-move start"]],
     ["gateway machine", ["model-gateway open", "model-gateway close", "model-gateway endpoint add"]],
     ["machine with the gateway record, including gateways on other Docker hosts", ["model-gateway stop"]],
-    ["machine that runs the move", ["role-move status", "role-move go-back", "role-move end-wait", "role-move end"]],
+    ["machine that runs the move", ["role-move go-back", "role-move end-wait"]],
+    ["machine with the move's record", ["role-move status", "role-move end"]],
     ["machine named in the backup job", ["backup run"]],
     ["machine with the waiting review", ["review-panel store"]],
   ] as const;
@@ -72,6 +79,9 @@ void test("the command reference check accepts the generated page and rejects a 
       assert.ok(row?.endsWith(`| ${machine === "host" ? "host only" : machine} |`), name);
     }
   }
+  assert.ok(generated.includes("A command can refuse for other reasons and will say why."));
+  const agentMessages = readFileSync(new URL("../../../docs/wiki/agent-messages.md", import.meta.url), "utf8");
+  assert.ok(agentMessages.includes("An orchestrator writes to the agents below it, other orchestrators and the director."));
 });
 
 void test("the committed command reference matches the generated page", () => {

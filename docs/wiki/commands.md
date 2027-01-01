@@ -5,6 +5,8 @@ Find Cairn commands and who can use them.
 
 ## Commands
 
+A command can refuse for other reasons and will say why.
+
 | Command | What it does | Who can use it | Machine |
 | --- | --- | --- | --- |
 | `cairn lane start` | Starts an agent on one of your machines with a written brief. | anyone on this machine. Only the named director can use --orchestrator. | any |
@@ -17,25 +19,25 @@ Find Cairn commands and who can use them.
 | `cairn lane canary` | Tests that a Claude or Codex agent can start and close on this machine. | anyone on this machine | any |
 | `cairn lane set-parent` | Puts a running agent under another parent agent, or clears its parent. | anyone on this machine | any |
 | `cairn lane set-ticket` | Changes which ticket a running lane shows on in Tracked work. | you, director, orchestrator. A lane's orchestrator can change its ticket. | any |
-| `cairn lane stop` | Closes a lane's pane and reports whether any of its processes are still running. | you, director, orchestrator. An orchestrator stops its lanes. The named director stops agents in its crews and is required to stop an orchestrator. No agent can stop itself or a director. | any |
+| `cairn lane stop` | Closes a lane's pane and reports whether any of its processes are still running. | you, director, orchestrator. An orchestrator stops its lanes; the named director stops agents under it or in its crews, including orchestrators. Nobody can stop themselves or a director. | any |
 | `cairn lane not-back` | Lists the agents a Herdr restart did not bring back, and why. | anyone on this machine | any |
 | `cairn lane not-back dismiss` | Drops an agent from the not-back list, so Cairn won't bring it back. | anyone on this machine | any |
-| `cairn lane pull-request` | Shows or records which agent works on a pull request. | anyone on this machine. A lane names only itself and needs a ticket unless it opened the pull request. An orchestrator names itself or its own lanes. A director names any agent. | any |
+| `cairn lane pull-request` | Shows or records which agent works on a pull request. | anyone on this machine. A lane names only itself, needs a ticket unless it opened the pull request, and cannot replace a running worker lane. An orchestrator names itself or its lanes; a director names any agent. | any |
 | `cairn lane parent` | Prints, as one JSON line, which agent the agent in a pane is under now. | anyone on this machine | any |
 | `cairn lane direct start` | Starts an agent on this machine without the host, for use during an outage. | anyone on this machine | any |
 | `cairn lane direct register` | Registers an agent already running in a Herdr pane so Cairn can follow it. | anyone on this machine | any |
 | `cairn agent command` | Sends a running agent the command that reconnects its tools, and reports the outcome. | director, orchestrator. An orchestrator commands its agents. The named director commands directed crews. | any |
-| `cairn agent inbox read` | Reads a page of your agent inbox. | director, orchestrator, lane. An agent can use only its own inbox. | any |
-| `cairn agent inbox ack` | Acknowledges inbox entries by ID. | director, orchestrator, lane. An agent can use only its own inbox. | any |
-| `cairn agent send` | Sends a message to another agent and reports its delivery status. | director, orchestrator, lane. A lane writes up its chain. An orchestrator writes to its agents and other orchestrators. The named director writes to any other agent. | any |
-| `cairn director post` | An orchestrator or director posts a decision, blocker, or result to the director's inbox. | director, orchestrator. The agent needs a saved role and, if assigned to a crew, must share the director's crew. | any |
+| `cairn agent inbox read` | Reads a page of your agent inbox. | director, orchestrator, lane. An agent can use only its own inbox from its machine. | any |
+| `cairn agent inbox ack` | Acknowledges inbox entries by ID. | director, orchestrator, lane. An agent can use only its own inbox from its machine. | any |
+| `cairn agent send` | Sends a message to another agent and reports its delivery status. | director, orchestrator, lane. A lane writes up its chain; an orchestrator writes to its agents, other orchestrators or the director. The named director writes to any other agent; repeat an ID from the same pane and machine. | any |
+| `cairn director post` | An orchestrator or director posts a decision, blocker, or result to the director's inbox. | director, orchestrator. The agent needs a saved role; its machine's crew, if set, must match the crew of the director's machine. | any |
 | `cairn director read` | Shows the unread entries in the director's inbox. | director. Only the named director can use this command. | any |
 | `cairn director ack` | Marks one director inbox entry as acknowledged. | director. Only the named director can use this command. | any |
 | `cairn director escalate` | Turns a director inbox entry into an ask for the operator. | director. Only the named director can use this command. | any |
-| `cairn director status` | An orchestrator or director saves a status, and the named director reads saved statuses. | director, orchestrator. Saving needs a saved role and, if assigned to a crew, the director's crew. Only the named director reads statuses. | any |
+| `cairn director status` | An orchestrator or director saves a status, and the named director reads saved statuses. | director, orchestrator. Saving needs a saved role; the agent's machine crew, if set, must match the crew of the director's machine. Only the named director reads statuses. | any |
 | `cairn director role set` | Gives an agent the Orchestrator role, when run by the named director. | director. Only the named director can use this command. The director cannot change its own role or one set by you. | any |
 | `cairn director role clear` | Takes back an Orchestrator role that the director gave an agent. | director. Only the named director can use this command. The director cannot change its own role or one set by you. | any |
-| `cairn director crew add` | Adds a crew the director started to the crews it directs. | director. Only the named director can use this command. It adds an orchestrator it started with a listed repository. An assigned crew must match the director's. | any |
+| `cairn director crew add` | Adds a crew the director started to the crews it directs. | director. Only the named director can add an orchestrator it started. If the orchestrator's machine has a crew, it must match the crew of the director's machine. | any |
 | `cairn director crew remove` | Removes a crew that the director had added to the crews it directs. | director. Only the named director can use this command. | any |
 | `cairn ruling list` | Lists operator rulings as JSON, optionally including ended ones. | anyone on this machine | any |
 | `cairn ruling add` | Records a new operator ruling from a JSON payload on stdin. | anyone on this machine | any |
@@ -43,20 +45,20 @@ Find Cairn commands and who can use them.
 | `cairn ruling retire` | Retires a standing operator ruling, recording the words that retired it. | anyone on this machine | any |
 | `cairn ruling scope` | Changes which crews an active operator ruling applies to. | anyone on this machine | any |
 | `cairn ruling import` | Imports existing operator ruling entries into the host's store, skipping identical ones. | anyone on this machine | any |
-| `cairn ask post` | Posts a question for the operator to answer in the browser, and prints its link. | anyone on this machine | any |
-| `cairn ask get` | Shows an ask's status and answer, or how the answer was delivered. | anyone on this machine | any |
-| `cairn ask update` | Replaces the body text of an ask. | anyone on this machine | any |
-| `cairn ask withdraw` | Withdraws an ask. | anyone on this machine | any |
+| `cairn ask post` | Posts a question for the operator to answer in the browser, and prints its link. | anyone on this machine. Reuse an ID only from the machine that posted it. | any |
+| `cairn ask get` | Shows an ask's status and answer, or how the answer was delivered. | anyone on this machine. Use the posting machine, or any machine if the ask was posted on the host. | any |
+| `cairn ask update` | Replaces the body text of an ask. | anyone on this machine. Use the machine that posted it. | any |
+| `cairn ask withdraw` | Withdraws an ask. | anyone on this machine. Use the machine that posted it. | any |
 | `cairn ask receipt` | Shows this machine's own record of asks sent for a pane, without asking the host. | anyone on this machine | any |
-| `cairn answer post` | Posts a finished answer to a question on the Operator answers page, and prints its link. | anyone on this machine | any |
-| `cairn answer get` | Shows a posted answer, its question and when it was read. | anyone on this machine | any |
+| `cairn answer post` | Posts a finished answer to a question on the Operator answers page, and prints its link. | anyone on this machine. Reuse an ID only from the machine that posted it. | any |
+| `cairn answer get` | Shows a posted answer, its question and when it was read. | anyone on this machine. Use the machine that posted it. | any |
 | `cairn guide` | Prints a guide written for agents, or lists the guides. | anyone on this machine | any |
 | `cairn usage` | Shows how much of each AI account is used, with a summary for each provider. | anyone on this machine | any |
 | `cairn repository renamed` | Records a GitHub repository rename so its reviews stay in one history. | anyone on this machine | any |
 | `cairn repository forget` | Removes one former name from a repository's recorded renames. | anyone on this machine | any |
 | `cairn workflow-change send` | Hands changed GitHub workflow files on a pushed branch to Cairn, sending nothing to GitHub. | director, orchestrator, lane. The caller must be in a registered agent pane. | any |
-| `cairn workflow-change list` | Lists this agent's waiting workflow changes. | director, orchestrator, lane. The caller must be in a registered agent pane and can use only its own changes. | any |
-| `cairn workflow-change withdraw` | Withdraws a waiting workflow change and drops the file contents you handed in. | director, orchestrator, lane. The caller must be in a registered agent pane and can use only its own changes. | any |
+| `cairn workflow-change list` | Lists this agent's waiting workflow changes. | director, orchestrator, lane. A registered agent can see only its own changes on the machine that submitted them. | any |
+| `cairn workflow-change withdraw` | Withdraws a waiting workflow change and drops the file contents you handed in. | director, orchestrator, lane. A registered agent can withdraw only its own changes from the machine that submitted them. | any |
 | `cairn decision add` | Records a design decision in the operator's own words, which agents cannot change or remove. | director, orchestrator, lane. The caller must be in a registered agent pane. | any |
 | `cairn decision build` | Links the tickets that build a recorded design decision. | director, orchestrator, lane. The caller must be in a registered agent pane. | any |
 | `cairn decision list` | Lists the recorded design decisions. | anyone on this machine | any |
@@ -101,10 +103,10 @@ Find Cairn commands and who can use them.
 | `cairn host-state save` | Saves a copy of everything on the host that an update can change into a new folder. | anyone on this machine | host only |
 | `cairn host-state check-restore` | Checks the install lock and role move state to see whether a Windows host-state restore can begin. | anyone on this machine | Windows host |
 | `cairn host-state restore` | Puts a saved host state back and leaves Cairn's tasks stopped for you to start. | anyone on this machine | host only |
-| `cairn role-move status` | Shows an unfinished move of the host or gateway role, and what it needs. | anyone on this machine | machine that runs the move |
+| `cairn role-move status` | Shows an unfinished move of the host or gateway role, and what it needs. | anyone on this machine | machine with the move's record |
 | `cairn role-move go-back` | Reverses a role move before the host records it as started. | anyone on this machine | machine that runs the move |
 | `cairn role-move end-wait` | Uses the move reference from status to finish when the old machine is gone. | anyone on this machine | machine that runs the move |
-| `cairn role-move end` | Clears stopped moves and keeps damaged journals. Copy the id@recordAt reference from status for --recover-open or --new-lost. Use --new-lost only if the destination is lost for good. | anyone on this machine | machine that runs the move |
+| `cairn role-move end` | Clears stopped moves and keeps damaged journals. Copy the id@recordAt reference from status for --recover-open or --new-lost. Use --new-lost only if the destination is lost for good. | anyone on this machine | machine with the move's record |
 | `cairn role-move start` | Reports that moving the host or gateways is unavailable. | anyone on this machine | any |
 | `cairn paths` | Prints this computer's Cairn folders, commands and services as JSON. | anyone on this machine | any |
 | `cairn bot-round-sweep` | Records review bot findings from pull requests merged since a given date into review history. | anyone on this machine | any |
@@ -132,7 +134,7 @@ Find Cairn commands and who can use them.
 | `cairn review-panel calibrate` | Measures how many review panels a machine can run at once. | anyone on this machine | macOS or Linux machine named in the calibration plan |
 | `cairn review-panel model-settings` | Shows review model settings and their source. | anyone on this machine | any |
 | `cairn review-panel ship` | Runs a review of an exact commit and checks its evidence, or reads that round's stored records. | anyone on this machine. A review runs only on a machine with review admission. | any |
-| `cairn review-panel record` | Records what you decided about findings from a stored review run. | anyone on this machine | any |
+| `cairn review-panel record` | Records what you decided about findings from a stored review run. | anyone on this machine. For a run stored on another machine, use --machine. | any |
 | `cairn review-panel store` | Sends a finished review run still waiting on this machine to the review store. | anyone on this machine | machine with the waiting review |
 | `cairn review-panel activate` | Turns on review admission on this machine, a one-time step before panels can run. | anyone on this machine | macOS, Linux or Windows |
 | `cairn tracked-work register` | Only says to register projects with the Track form on the Tracked work page. | anyone on this machine | any |
