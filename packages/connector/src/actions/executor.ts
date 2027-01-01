@@ -490,7 +490,7 @@ export type ActionExecutorOptions = Readonly<{
   environment?: NodeJS.ProcessEnv;
   /** Panes whose terminal was read for typing, valued by daemon generation and terminal; the owner drops ended panes. */
   checkedTerminals?: Map<string, string>;
-  panesWithImageDrafts?: Set<string>;
+  panesWithImageDrafts?: Map<string, PromptDeliveryAgentKind>;
   clock?: MonotonicClock;
   /** Stamps the resize log lines; the monotonic clock above has no calendar meaning. */
   wallClock?: () => Date;
@@ -1555,7 +1555,7 @@ export class ActionExecutor {
     this.platform = options.platform ?? process.platform;
     this.environment = options.environment ?? process.env;
     this.checkedTerminals = options.checkedTerminals ?? new Map<string, string>();
-    this.panesWithImageDrafts = options.panesWithImageDrafts ?? new Set<string>();
+    this.panesWithImageDrafts = options.panesWithImageDrafts ?? new Map<string, PromptDeliveryAgentKind>();
     this.clock = options.clock ?? monotonicNowMs;
     this.wallClock = options.wallClock ?? (() => new Date());
     const resolution = START_TIME_RESOLUTION_MS.posix;
@@ -2042,7 +2042,7 @@ export class ActionExecutor {
   }
 
   private readonly imagePromptPanes = new Map<string, PendingAction>();
-  private readonly panesWithImageDrafts: Set<string>;
+  private readonly panesWithImageDrafts: Map<string, PromptDeliveryAgentKind>;
 
   private async executeKeys(entry: PendingAction, payload: Extract<ConnectorActionRequestFrame, { action: "pane.keys" }>["payload"]): Promise<ActionResult> {
     if (payload.stopSessionId !== undefined) {
@@ -3802,16 +3802,17 @@ export class ActionExecutor {
     if (asOptionalRecord(agent)?.agent_status === "blocked") {
       throw new ActionRefusalError("daemon-refused", "the agent is waiting for interactive input");
     }
-    if (isAgentAtRest(agent) && pathImage !== true) {
+    const atRest = isAgentAtRest(agent);
+    if (atRest && pathImage !== true) {
       return { geminiSettingChecked };
     }
     let checked = geminiSettingChecked;
-    if (kind === "gemini" && !checked) {
+    if (kind === "gemini" && !atRest && !checked) {
       const setting = await this.readGeminiQueueSetting(entry, paneId);
       if (!setting.ok) throw new ActionRefusalError("prompt-delivery-setting-changed", setting.reason);
       checked = true;
     }
-    return { target: { kind: kind!, spec: resolved.spec, initialAgent: agent, ...(pathImage ? { pathImage } : {}) },
+    return { target: { kind: kind!, spec: resolved.spec, initialAgent: agent, ...(pathImage ? { pathImage, geminiSettingChecked: checked } : {}) },
       geminiSettingChecked: checked };
   }
 
@@ -3915,7 +3916,8 @@ export class ActionExecutor {
     const cwd = typeof target?.cwd === "string" ? target.cwd : undefined;
     const rewritten = deliveryKindOfAgent(target) === "codex"
       ? codexSkillPrompt(text, this.codexSkills?.(cwd) ?? [], "send") : text;
-    const delivered = imagePaths === undefined ? rewritten : attachmentPromptText(rewritten, imagePaths);
+    const caption = deliveryTarget?.pathImage === true ? rewritten.replaceAll("\t", "    ") : rewritten;
+    const delivered = imagePaths === undefined ? caption : attachmentPromptText(caption, imagePaths);
     return this.writePromptDelivery(entry, paneId, delivered, deliveryTarget);
   }
 
@@ -3949,7 +3951,8 @@ export class ActionExecutor {
 
   private promptWriteHooks(entry: PendingAction, paneId: string, skipEmptyBoxCheck = false) {
     const checkGemini = this.unroutedGemini?.tracks(paneId) === true;
-    const checkImages = this.panesWithImageDrafts.has(paneId) && this.imagePromptPanes.get(paneId) !== entry;
+    const imageDraftKind = this.panesWithImageDrafts.get(paneId);
+    const checkImages = imageDraftKind !== undefined && (imageDraftKind !== "claude" || this.imagePromptPanes.get(paneId) !== entry);
     const prompt = entry.request.action === "agent.prompt" ? entry.request.payload : undefined;
     const checkIdle = prompt?.requireIdleComposer === true;
     const hasDelivery = prompt?.delivery !== undefined;
@@ -3959,8 +3962,7 @@ export class ActionExecutor {
       // Ahead of the held image draft, so text that stands there is shown with its rows.
       if (checkLine) await this.checkInputLine(entry, paneId);
       if (checkGemini) await this.requireRoutedGemini(entry, paneId, undefined, true);
-      if (checkImages && classifyPaneAgent(await this.paneAgent(entry, paneId, { readOnly: true })) === "other") this.panesWithImageDrafts.delete(paneId);
-      if (checkImages && this.panesWithImageDrafts.has(paneId)) this.refuseHeldImageDraft(paneId, await this.promptBaselineOf(entry, paneId));
+      if (checkImages) await this.checkHeldImageDraft(entry, paneId);
       if (checkIdle) await this.checkIdleComposerBeforeWrite(entry, paneId, prompt.expectedAgent);
     } } : undefined;
   }
@@ -4032,6 +4034,9 @@ export class ActionExecutor {
         if (beforeScreen !== undefined) return { kind: "abort", reason: beforeScreen };
         if (!sameDeliveryOccupant(delivery.initialAgent, agent)) return { kind: "abort", reason: "occupant-changed" };
         if (asOptionalRecord(agent)?.agent_status === "blocked") return { kind: "abort", reason: "agent-blocked" };
+        if (needsGeminiQueueCheck(delivery, agent) && !(await this.readGeminiQueueSetting(entry, paneId, deadline)).ok) {
+          return { kind: "abort", reason: "queue-setting-changed" };
+        }
       }
       screen = await this.visibleScreen(entry, paneId, { readOnly: true }, deadline, "ansi");
     } catch (error: unknown) {
@@ -4114,7 +4119,7 @@ export class ActionExecutor {
           { allowScrolledSuffix: delivery.kind === "gemini", pathImage: delivery.pathImage === true });
         readsCompleted += 1;
         if (lastState === "empty") {
-          if (imagePrompt !== undefined) this.panesWithImageDrafts.delete(paneId);
+          if (imagePrompt !== undefined || delivery.pathImage === true) this.panesWithImageDrafts.delete(paneId);
           return { agent: latestAgent, submission: "confirmed" };
         }
       } catch (error: unknown) {
@@ -4141,14 +4146,17 @@ export class ActionExecutor {
     let delivery = target;
     if (!checkBeforePaste && imagePrompt === undefined) await this.checkInputLine(entry, paneId);
     await this.requestDaemon(entry, "pane.send_text", { pane_id: paneId, text: wrapBracketedPaste(text) }, "ok", undefined,
-      checkBeforePaste ? { beforeWrite: async () => {
-        await hooks?.beforeWrite();
-        // A draft can prove this paste only if the same agent had an empty composer before it.
-        const startedAt = this.clock();
-        const deadline = Deadline.at(Math.min(startedAt + INPUT_LINE_CHECK_MS, replyCutoffMs), this.clock);
-        const { agent } = await this.readDeliveryScreenBeforeTyping(entry, paneId, startedAt, deadline, target);
-        delivery = { ...target, initialAgent: agent };
-      } } : hooks);
+      checkBeforePaste ? {
+        ...(target.pathImage === true ? { onWritten: () => this.panesWithImageDrafts.set(paneId, target.kind) } : {}),
+        beforeWrite: async () => {
+          await hooks?.beforeWrite();
+          // A draft can prove this paste only if the same agent had an empty composer before it.
+          const startedAt = this.clock();
+          const deadline = Deadline.at(Math.min(startedAt + INPUT_LINE_CHECK_MS, replyCutoffMs), this.clock);
+          const { agent } = await this.readDeliveryScreenBeforeTyping(entry, paneId, startedAt, deadline, target);
+          delivery = { ...target, initialAgent: agent };
+        },
+      } : hooks);
     const draftState = await this.waitForDeliveryDraftBeforeKey(entry, paneId, delivery, text, imagePrompt);
     if (draftState === "abort") {
       return { agent: undefined, submission: "held" };
@@ -4224,10 +4232,11 @@ export class ActionExecutor {
   private async readGeminiQueueSetting(
     entry: PendingAction,
     paneId: string,
+    deadline?: Deadline,
   ): Promise<Readonly<{ ok: true }> | Readonly<{ ok: false; reason: string }>> {
     let processInfo: unknown;
     try {
-      processInfo = (await this.requestDaemon(entry, "pane.process_info", { pane_id: paneId }, "pane_process_info", undefined, { readOnly: true })).process_info;
+      processInfo = (await this.requestDaemon(entry, "pane.process_info", { pane_id: paneId }, "pane_process_info", deadline, { readOnly: true })).process_info;
     } catch (error: unknown) {
       this.onDiagnostic("Could not read Gemini pane process info", safeErrorName(error));
       return { ok: false, reason: "Gemini Queued Messages setting could not be read" };
@@ -4357,9 +4366,26 @@ export class ActionExecutor {
     this.onDiagnostic(`${this.wallClock().toISOString()} agent.prompt input-line request=${loggableId(requestId)} outcome=${outcome} elapsedMs=${String(Math.max(0, Math.round(elapsedMs)))}`);
   }
 
-  private refuseHeldImageDraft(paneId: string, baseline: PromptBaseline | undefined): void {
+  private async checkHeldImageDraft(entry: PendingAction, paneId: string): Promise<void> {
+    const heldKind = this.panesWithImageDrafts.get(paneId);
+    if (heldKind === undefined) return;
+    const agent = await this.paneAgent(entry, paneId, { readOnly: true });
+    const currentKind = deliveryKindOfAgent(agent);
+    if (currentKind !== heldKind && classifyPaneAgent(agent) !== "unverified") {
+      this.panesWithImageDrafts.delete(paneId);
+      return;
+    }
+    if (heldKind === "claude") {
+      this.refuseHeldImageDraft(paneId, await this.promptBaselineOf(entry, paneId));
+      return;
+    }
+    const screen = await this.visibleScreen(entry, paneId, { readOnly: true }, undefined, "ansi");
+    this.refuseHeldImageDraft(paneId, readDeliveryScreen(heldKind, screen).state === "empty" ? "empty" : undefined);
+  }
+
+  private refuseHeldImageDraft(paneId: string, baseline: PromptBaseline | "empty" | undefined): void {
     if (!this.panesWithImageDrafts.has(paneId)) return;
-    if (baseline?.composerReading !== "ready" || baseline.composerHasImages || baseline.imagePasting) {
+    if (baseline !== "empty" && (baseline?.composerReading !== "ready" || baseline.composerHasImages || baseline.imagePasting)) {
       throw new ActionRefusalError("prompt-image-draft-held", "Images are still in the input line");
     }
     this.panesWithImageDrafts.delete(paneId);
@@ -4418,7 +4444,7 @@ export class ActionExecutor {
       for (const path of paths) {
         const deadline = Deadline.after(CLAUDE_IMAGE_STAGE_MS, this.clock).earliest(stageCutoff);
         await this.requestDaemon(entry, "pane.send_text", { pane_id: paneId, text: `\u001b[200~${path}\u001b[201~` }, "ok", deadline,
-          { onWritten: () => { waitingForMarker = true; this.panesWithImageDrafts.add(paneId); } });
+          { onWritten: () => { waitingForMarker = true; this.panesWithImageDrafts.set(paneId, "claude"); } });
         numbers = await this.waitForClaudeImageDraft(entry, paneId, baseline, numbers, deadline);
         waitingForMarker = false;
       }
@@ -11767,13 +11793,19 @@ function requireText(record: Record<string, unknown>, key: string, context: stri
 type ClaudeOccupant = Readonly<{ paneId: string; sessionId: string; terminalId?: string }>;
 class DeliveryKeyHoldError extends Error {}
 
-type PromptDeliveryTarget = Readonly<{ kind: PromptDeliveryAgentKind; spec: PromptDeliverySpec; initialAgent: unknown; pathImage?: true }>;
+type PromptDeliveryTarget = Readonly<{ kind: PromptDeliveryAgentKind; spec: PromptDeliverySpec; initialAgent: unknown;
+  pathImage?: true; geminiSettingChecked?: boolean }>;
+
+function needsGeminiQueueCheck(delivery: PromptDeliveryTarget, agent: unknown): boolean {
+  return delivery.kind === "gemini" && delivery.pathImage === true && delivery.geminiSettingChecked !== true
+    && asOptionalRecord(agent)?.agent_status === "working";
+}
 
 type DeliveryDraftStopReason = "aborted" | "deadline-exceeded";
 type DeliveryDraftHold = Readonly<{
   kind: "wait" | "abort";
   reason: DeliveryDraftStopReason | AgyDraftMismatchReason | AgyUnclearReason
-    | "occupant-changed" | "agent-blocked" | "screen-blocked" | "screen-empty" | "screen-unclear" | "herdr-error";
+    | "occupant-changed" | "agent-blocked" | "screen-blocked" | "screen-empty" | "screen-unclear" | "herdr-error" | "queue-setting-changed";
   counts?: Readonly<{ visibleRowCount: number; hiddenAbove: number; hiddenBelow: number }>;
   herdrKind?: HerdrDaemonClientErrorKind | undefined;
 }>;

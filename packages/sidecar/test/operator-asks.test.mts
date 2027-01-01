@@ -877,6 +877,22 @@ void test("an operator ask link leads to a durable crew answer and withdrawn ask
     } finally { submitPrompt = recordWrite; }
   });
 
+  await context.test("an unreadable input line refuses a non-Claude image answer in plain words", async () => {
+    for (const kind of ["codex", "agy"]) {
+      const agent = rawAgent("poster");
+      source.emit(agentList([rawAgent("poster", { agent: kind,
+        agent_session: { ...agent.agent_session!, agent: kind, source: `herdr:${kind}` } })]));
+      imageConnector({ outcome: "refused", reason: { code: "prompt-composer-unconfirmed" } });
+      try {
+        const operation = await imageAnswer();
+        await detail(operator, operation);
+        await sends.at(-1);
+        const { ask } = await detail(operator, { action: "get", id: operation.id });
+        assert.deepEqual([ask.delivery, ask.deliveryReason], ["not-delivered", "no ready composer was recognised"], kind);
+      } finally { submitPrompt = recordWrite; source.emit(agentList([rawAgent("poster"), rawAgent("other")])); }
+    }
+  });
+
   await context.test("a missing saved image prevents the whole retry", async () => {
     imageConnector({ outcome: "refused", reason: { code: "prompt-pane-unread" } });
     try {

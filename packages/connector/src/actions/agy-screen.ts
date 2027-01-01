@@ -251,7 +251,7 @@ export type AgyDraftMatch =
   | { matched: true; strategy: "full" | "placeholder" | "scrolled-suffix" }
   | { matched: false; reason: AgyDraftMismatchReason };
 
-/** Match logical lines while allowing the terminal to trim a space at a soft wrap. */
+/** A soft wrap can trim the spaces between words. */
 export function matchesWrappedPrompt(rows: readonly string[], safe: string): boolean {
   let nextRow = 0;
   for (const line of safe.split("\n")) {
@@ -261,7 +261,7 @@ export function matchesWrappedPrompt(rows: readonly string[], safe: string): boo
       if (row === undefined || !remaining.startsWith(row) || (row === "" && remaining !== "")) return false;
       remaining = remaining.slice(row.length);
       if (remaining === "") break;
-      if (remaining.startsWith(" ") && !rows[nextRow]?.startsWith(" ")) remaining = remaining.slice(1);
+      if (!rows[nextRow]?.startsWith(" ")) remaining = remaining.trimStart();
     }
   }
   return nextRow === rows.length;
