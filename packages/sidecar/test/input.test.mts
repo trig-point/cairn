@@ -614,8 +614,12 @@ void test("an automated prompt cannot send to a reconnected pane before its idle
   const registry = createRegistry();
   const port = new FakePort();
   const epoch = claimLease(registry, "owner-a");
-  const handler = createHandlerWithRegistry(registry, consumer, port, new FakeObserver(), {
+  const inputClock = createFakeMonotonicClock();
+  const handler = createHandlerWithRegistry(registry, consumer, port, {
+    readRecent: () => Promise.resolve([...port.promptCalls.map((call) => call.prompt), CLAUDE_EMPTY_PROMPT_SCREEN].join("\n")),
+  }, {
     occurrenceLocator: consumer,
+    now: inputClock.now, timer: inputClock.timer,
     inputUnconfirmedForAgent: (nodeId, agentId) => consumer.inputUnconfirmedForAgent(nodeId, agentId),
   });
   const snapshot = agentList([rawAgent("a", { agent_status: "idle" })]);
@@ -630,8 +634,8 @@ void test("an automated prompt cannot send to a reconnected pane before its idle
     source.emit(snapshot);
     const occurrenceId = consumer.locateSession(LEASE_KEY.nodeId, LEASE_KEY.sessionId)?.occurrenceId;
     assert.ok(occurrenceId);
-    const response = await handler.handleClientMessage(createPromptMessage({ epoch, occurrenceId }), "owner-a",
-      undefined, undefined, undefined, "automation");
+    const response = await inputClock.run(handler.handleClientMessage(createPromptMessage({ epoch, occurrenceId }), "owner-a",
+      undefined, undefined, undefined, "automation"));
     assertErrorResponse(response, "operator-session-required");
     assert.deepEqual(port.promptCalls, []);
   } finally { close(); }

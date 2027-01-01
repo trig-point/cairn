@@ -1956,14 +1956,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
       && previousRecord.snapshot.name === snapshot.name;
     const hasWorked = (sameOccupant && previousRecord.hasWorked)
       || snapshot.agent_status === WORKED_STATUS;
-    const reconnect = machine.reconnectIdle.get(agentId);
-    machine.reconnectIdle.delete(agentId);
-    const reconnectIdle = reconnect !== undefined && incomingSessionId === reconnect.sessionId
-      && snapshot.pane_id === reconnect.paneId && snapshot.agent === reconnect.snapshot.agent
-      && snapshot.name === reconnect.snapshot.name && snapshot.cairn_agent_id === reconnect.snapshot.cairn_agent_id
-      && snapshot.agent_session?.source === reconnect.snapshot.agent_session?.source
-      && snapshot.agent_session?.agent === reconnect.snapshot.agent_session?.agent
-      ? reconnect : undefined;
+    const reconnectIdle = takeReconnectIdle(machine, agentId, snapshot, incomingSessionId);
     const readOutcome = this.updateQuestionState(machine, agentId, snapshot, occurrenceId, previousRecord, reconnectIdle !== undefined);
     const idleRead = machine.questionPanes.get(snapshot.pane_id)?.idleRead;
     const previousReading = startsLaunch ? undefined : previousRecord ?? reconnectIdle;
@@ -2098,8 +2091,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     const retained = machine.questionPanes.get(paneId);
     if (
       retained !== undefined
-      && (retained.agentId !== agentId || retained.occurrenceId !== occurrenceId
-        || previousRecord?.snapshot.agent !== snapshot.agent || previousRecord?.snapshot.name !== snapshot.name)
+      && !sameQuestionOccupant(retained, agentId, occurrenceId, previousRecord?.snapshot, snapshot)
     ) {
       // A different launch on this pane inherits nothing: its predecessor's id is never re-emitted.
       this.discardQuestionPane(machine, paneId);
@@ -2138,11 +2130,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
       return NOT_READ;
     }
     if (!state.waiting) {
-      state.waiting = true;
-      state.readMode = readMode;
-      state.readOutcome = reconnectIdle && snapshot.agent_status !== "blocked" ? EMPTY_PROMPT : NOT_READ;
-      state.idleRead = state.readOutcome === EMPTY_PROMPT ? { kind: "confirming", outcome: NOT_READ } : undefined;
-      this.beginQuestionDiscovery(machine, state);
+      this.beginQuestionDiscovery(machine, state, readMode, reconnectIdle);
     } else if (repaintedWhileWaiting || statusChangedWhileWaiting) {
       if (sessionlessCodex) state.readOutcome = NOT_READ;
       this.issueQuestionRead(machine, state);
@@ -2261,8 +2249,12 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     }
   }
 
-  private beginQuestionDiscovery(machine: MachineState, state: PaneQuestionState): void {
+  private beginQuestionDiscovery(machine: MachineState, state: PaneQuestionState, readMode: ScreenReadMode, reconnectIdle: boolean): void {
     this.cancelQuestionTimer(state);
+    state.waiting = true;
+    state.readMode = readMode;
+    state.readOutcome = reconnectIdle && state.status !== "blocked" ? EMPTY_PROMPT : NOT_READ;
+    state.idleRead = state.readOutcome === EMPTY_PROMPT ? { kind: "confirming", outcome: NOT_READ } : undefined;
     state.mode = "discovery";
     state.scheduleIndex = 0;
     this.runQuestionDiscoveryStep(machine, state);
@@ -3051,6 +3043,23 @@ function listedTargets(machine: MachineState): readonly RosterTarget[] {
     occurrenceId: record.occurrenceId,
     sessionId: record.sessionId,
   }));
+}
+
+function takeReconnectIdle(machine: MachineState, agentId: string, snapshot: RawAgentSnapshot, sessionId: string | undefined): InternalAgentRecord | undefined {
+  const reconnect = machine.reconnectIdle.get(agentId);
+  machine.reconnectIdle.delete(agentId);
+  return reconnect !== undefined && sessionId === reconnect.sessionId && snapshot.pane_id === reconnect.paneId
+    && samePaneAgent(reconnect.snapshot, snapshot) && snapshot.agent_session?.source === reconnect.snapshot.agent_session?.source
+    && snapshot.agent_session?.agent === reconnect.snapshot.agent_session?.agent ? reconnect : undefined;
+}
+
+function sameQuestionOccupant(state: PaneQuestionState, agentId: string, occurrenceId: string, previous: RawAgentSnapshot | undefined, snapshot: RawAgentSnapshot): boolean {
+  return state.agentId === agentId && state.occurrenceId === occurrenceId && samePaneAgent(previous, snapshot);
+}
+
+function samePaneAgent(previous: RawAgentSnapshot | undefined, snapshot: RawAgentSnapshot): boolean {
+  return previous !== undefined && previous.agent === snapshot.agent && previous.name === snapshot.name
+    && previous.cairn_agent_id === snapshot.cairn_agent_id;
 }
 
 /** Away for its switch is decided here only: the switch is open and no listed row in its terminal has its conversation. */
