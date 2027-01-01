@@ -49,7 +49,7 @@ async function fixture(context: TestContext, imageLimit?: number, realDelivery =
   const world = { tickets: new Map<string, LinearTicketResponse>(), teams: ["CAI"], gate: Promise.resolve(), unreadable: false, lookups: [] as string[],
     silent: false, newTeams: [] as string[], afterTeamRead: new Map<string, LinearTicketResponse>(), asked: Promise.withResolvers<void>(),
     timeUp: undefined as (() => void) | undefined, clockMs: undefined as number | undefined,
-    projects: new Map<string, string>() };
+    projects: new Map<string, { id: string; slugId: string }>(), trackedUnavailable: false };
   const identities = new SenderIdentityStore({ path: join(directory, "roles.sqlite"), readDesignatedDirector: () => null, nowMs: () => world.clockMs ?? Date.now() });
   // Web-page words the host never confirmed: the receipt is known and could not be read, so any words are taken.
   identities.recordDelivery({ deliveryId: MUSE.message!, nodeId: host, sessionId: "session", sender: { kind: "operator", via: "web" } });
@@ -86,7 +86,7 @@ async function fixture(context: TestContext, imageLimit?: number, realDelivery =
       return database();
     },
     postQuestion: (...args) => asks.postDecisionAsk(...args),
-    trackedStore: () => tracked,
+    trackedStore: () => world.trackedUnavailable ? undefined : tracked,
     feed, identities, lacksTeam: (team) => {
       for (const [key, answer] of world.afterTeamRead) world.tickets.set(key, answer);
       return Promise.resolve(world.teams.length > 0 && ![...world.teams, ...world.newTeams].includes(team));
@@ -103,7 +103,7 @@ async function fixture(context: TestContext, imageLimit?: number, realDelivery =
       await (world.silent ? new Promise<never>(() => undefined) : world.gate);
       return (onProject) => {
         const project = world.projects.get(key);
-        if (project !== undefined) onProject?.({ id: project, slugId: project, link: {} }, "linear-test");
+        if (project !== undefined) onProject?.({ ...project, link: {} }, "linear-test");
         return world.tickets.get(key) ?? refused("failed");
       };
     },
@@ -154,9 +154,10 @@ async function fixture(context: TestContext, imageLimit?: number, realDelivery =
 }
 
 const ticketStates = (entry: Entry) => entry.tickets.map(({ key, state }) => `${key} ${state}`);
+const ID_MATCH_PROJECT = "00000000-0000-4000-8000-000000000001";
 
 function seedWorkflowCases(tracked: TrackedWorkStore, at: string): void {
-  for (const project of ["configured", "no-file", "unreadable", "no-repository", "failed-after-read", "known-unread"]) {
+  for (const project of ["configured", "no-file", "unreadable", "no-repository", "failed-after-read", "known-unread", ID_MATCH_PROJECT]) {
     const projectRef = { connectionId: "linear-test", externalId: project };
     const registered = tracked.register({ projectRef, words: project, tier: "tier-1", doneCheck: { kind: "merged-prs" } });
     if (registered.kind !== "registered") assert.fail(`register: ${registered.kind}`);
@@ -167,7 +168,7 @@ function seedWorkflowCases(tracked: TrackedWorkStore, at: string): void {
     }
     const refresh = tracked.beginRefresh(projectRef, { role: "workflow", repository: "example/project" }, at, registered.itemId);
     if (refresh.kind !== "begun") assert.fail(`refresh: ${refresh.kind}`);
-    const result = project === "configured" || project === "failed-after-read"
+    const result = project === "configured" || project === "failed-after-read" || project === ID_MATCH_PROJECT
       ? { outcome: "read" as const, readAt: at, sourceChangedAt: null, snapshot: { version: 1 as const, postMerge: { onMerge: "Awaiting launch", onDeploy: "Released" } } }
       : project === "no-file" ? { outcome: "absent" as const, readAt: at, sourceChangedAt: null }
         : { outcome: "failed" as const, readAt: at, failure: "workflow-unreadable" };
@@ -193,16 +194,21 @@ void test("completed tickets follow their project's post-merge setting", { timeo
     { key: "TEST-7", project: "failed-after-read", status: "Awaiting launch", expected: "open" },
     { key: "TEST-8", project: "failed-after-read", status: "Released", expected: "done" },
     { key: "TEST-9", project: "known-unread", status: "Awaiting launch", expected: "done" },
+    { key: "TEST-10", project: ID_MATCH_PROJECT, status: "Awaiting launch", expected: "open" },
+    { key: "TEST-11", project: "configured", status: "Released", expected: "unread" },
   ] as const;
   seedWorkflowCases(tracked, at);
   for (const entry of cases) {
-    world.projects.set(entry.key, entry.project);
+    world.projects.set(entry.key, entry.project === ID_MATCH_PROJECT
+      ? { id: entry.project, slugId: "different-slug" } : { id: "00000000-0000-4000-8000-000000000002", slugId: entry.project });
     const answer = read("completed");
     if (answer.outcome !== "read") assert.fail("ticket was not read");
     world.tickets.set(entry.key, { ...answer, ticket: { ...answer.ticket, key: entry.key, status: { category: "completed", name: entry.status } } });
   }
   await add({ tickets: cases.map(({ key }) => key) });
-  assert.deepEqual(ticketStates((await listed())[0]!), cases.map(({ key, expected }) => `${key} ${expected}`));
+  assert.deepEqual(ticketStates((await listed())[0]!).slice(0, -1), cases.slice(0, -1).map(({ key, expected }) => `${key} ${expected}`));
+  world.trackedUnavailable = true;
+  assert.equal(ticketStates((await listed())[0]!).at(-1), `${cases.at(-1)!.key} ${cases.at(-1)!.expected}`);
 });
 
 void test("an agent's entry is kept with its writer and every kind of receipt, its check, and nobody is asked", { timeout }, async (context) => {
