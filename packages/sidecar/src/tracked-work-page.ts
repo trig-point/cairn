@@ -36,7 +36,7 @@ import {
 import { findOrchestrator, ROSTER_NOT_CURRENT, type FleetReading } from "./tracked-work-owners.ts";
 import { checkKeel, currentKeelReads, currentKeelSnapshot, hasPlan, isPlanMissing, keelObservation, keelSnapshot, membersOutsidePlan, planReads, type KeelCheckInput } from "./tracked-work-keel-notes.ts";
 import { confirmedMembers, deriveAttention, type AssignmentClaim, type Attention } from "./tracked-work-attention.ts";
-import { deriveTrackedWork, isCurrentRead, isOpen, keelLinkUnreadable, keelSourceOf, issueKeyOf, isClosedByArchive, newestConfirmed, refKey, type IssueKey, type ItemEvidence } from "./tracked-work-state.ts";
+import { deriveTrackedWork, isCurrentRead, isOpen, keelLinkUnreadable, keelSourceOf, issueKeyOf, isClosedByArchive, newestConfirmed, refKey, workflowRepository, type IssueKey, type ItemEvidence } from "./tracked-work-state.ts";
 import { linearUuid, requestKey } from "./tracked-work-keys.ts";
 import { PR_STATUS_MAX_AGE_MS, READY_LINKS_INTERVAL_MS } from "./tracked-work-limits.ts";
 import { entriesByIssue, outsideCategories, outsideMemberOf, tooOld, type OutsideEntries, type OutsideEntry } from "./tracked-work-outside-tickets.ts";
@@ -782,25 +782,31 @@ function workflowFailureText(failure: string): string {
   }
 }
 
+const projectPostMerge = (item: TrackedItem) => item.workflowOverride?.kind === "statuses" ? item.workflowOverride.postMerge : undefined;
+
 function postMergeForProject(item: TrackedItem, evidence: ItemEvidence): Readonly<{ detail: NonNullable<ProjectDetail["workflow"]>; declared: readonly string[] }> | undefined {
-  const repository = keelSourceOf(item, newestConfirmed(evidence.project))?.repository;
-  const latest = repository === undefined ? evidence.workflow?.[0] : evidence.workflow?.find((row) => row.scope.repository?.toLowerCase() === repository.toLowerCase());
+  const repository = workflowRepository(item, newestConfirmed(evidence.project), evidence.workflowRepository);
+  const latest = repository == null ? evidence.workflow?.[0] : evidence.workflow?.find((row) => row.scope.repository?.toLowerCase() === repository.toLowerCase());
   const ambiguous = latest?.latest.failure === "workflow-multiple-repositories";
   const workflow = ambiguous ? evidence.workflow?.find((row) => row.confirmed?.outcome === "read") : latest;
-  if (ambiguous && workflow === undefined) return undefined;
-  if (workflow === undefined || (workflow.latest.outcome !== "failed" && workflow.confirmed?.outcome !== "read")) return undefined;
-  const postMerge = workflow.confirmed?.snapshot?.postMerge;
+  const own = projectPostMerge(item);
+  const chosen = item.workflowOverride?.kind === "repository";
+  if (own === undefined && (workflow === undefined || (!chosen && workflow.latest.outcome !== "failed" && workflow.confirmed?.outcome !== "read"))) return undefined;
+  const postMerge = own ?? workflow?.confirmed?.snapshot?.postMerge;
   const statuses = postMerge?.statuses ?? [];
   const declared = postMerge === undefined ? [] : postMergeStatusNames(postMerge);
   const teams = evidence.workflowTeams?.[0];
   const missing = teams?.confirmed?.snapshot === undefined ? [] : declared.filter((name) => !teams.confirmed!.snapshot!.teams.some((team) => team.states.includes(name)));
-  const failure = ambiguous ? latest.latest.failure : workflow.latest.failure;
-  const owner = workflow.scope.repository?.split("/")[0]?.toLowerCase();
+  const failure = own === undefined ? (ambiguous ? latest : workflow)?.latest.failure : null;
+  const owner = workflow?.scope.repository?.split("/")[0]?.toLowerCase();
+  const prefix = chosen ? `${repository}: ` : "";
+  const source = own === undefined ? REPOSITORY_WORKFLOW_PATH : "Project post-merge setting";
   const problems: NonNullable<ProjectDetail["workflow"]>["problems"] = [
-    ...(failure === null ? [] : failure === GITHUB_NO_ACCESS && owner !== undefined
-      ? [{ kind: "access" as const, text: workflowFailureText(failure), owner }] : [{ kind: "read" as const, text: workflowFailureText(failure) }]),
-    ...(declared.length > 0 && (teams?.confirmed?.outcome !== "read" || teams.latest.outcome === "failed") ? [{ kind: "read" as const, text: `${REPOSITORY_WORKFLOW_PATH}: team statuses not read` }] : []),
-    ...missing.map((name) => ({ kind: "status" as const, text: `${REPOSITORY_WORKFLOW_PATH}: no status ${JSON.stringify(name)} in ${teams!.confirmed!.snapshot!.teams.length > 1 ? "any team" : "the team"}` }))];
+    ...(chosen && workflow?.latest.outcome === "absent" ? [{ kind: "read" as const, text: `${prefix}${REPOSITORY_WORKFLOW_PATH} not found` }] : []),
+    ...(failure == null ? [] : failure === GITHUB_NO_ACCESS && owner !== undefined
+      ? [{ kind: "access" as const, text: prefix + workflowFailureText(failure), owner }] : [{ kind: "read" as const, text: prefix + workflowFailureText(failure) }]),
+    ...(declared.length > 0 && (teams?.confirmed?.outcome !== "read" || teams.latest.outcome === "failed") ? [{ kind: "read" as const, text: `${source}: team statuses not read` }] : []),
+    ...missing.map((name) => ({ kind: "status" as const, text: `${source}: no status ${JSON.stringify(name)} in ${teams!.confirmed!.snapshot!.teams.length > 1 ? "any team" : "the team"}` }))];
   return { detail: { statuses, problems }, declared };
 }
 

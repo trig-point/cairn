@@ -867,10 +867,63 @@ void test("a store at any earlier version moves to the latest in one open, keepi
     const store = openStore(path);
     assert.equal(userVersion(path), MIGRATIONS.length + 1, `from version ${version}`);
     assert.deepEqual(store.listItems().map((item) => [item.itemId, item.keelSource, item.initiative]), [["item-1", null, undefined], ["item-2", null, undefined]]);
+    assert.deepEqual(store.listItems().map((item) => item.workflowOverride), [undefined, undefined]);
+    assert.deepEqual(store.setWorkflowOverride("item-1", null), { kind: "saved", current: null, previous: null });
     assert.equal(store.stageMirror("item-1", mirrorTuple, "State: in progress").kind, "staged");
     assert.equal(store.registerInitiative({ initiativeRef: ref("a1b2c3d4e5f6"), tier: "now" }).kind, "registered", `from version ${version}`);
     store.close();
   }
+});
+
+void test("workflow overrides reject invalid values and are removed with the project", (context) => {
+  const store = openStore(scratch(context));
+  const id = itemId(store.register(registration("project-1")));
+  const own = { kind: "statuses", postMerge: { statuses: ["Waiting"], onMerge: "Done" } };
+  assert.equal(store.setWorkflowOverride(id, own).kind, "saved");
+  for (const bad of [{ kind: "statuses", postMerge: { onMerge: "" } }, { kind: "statuses", postMerge: { onMerge: "Done", extra: true } },
+    { kind: "statuses", postMerge: { onMerge: "Done" }, repository: "example/repo" }, { kind: "repository", repository: "bad" }]) {
+    assert.equal(store.setWorkflowOverride(id, bad).kind, "invalid");
+    assert.deepEqual(store.item(id)?.workflowOverride, own);
+  }
+  store.remove(id);
+  assert.equal(store.item(itemId(store.register(registration("project-1"))))?.workflowOverride, undefined);
+  store.close();
+});
+
+void test("the prior workflow setting survives reopening", (context) => {
+  const path = scratch(context);
+  const store = openStore(path);
+  const id = itemId(store.register(registration("project-1")));
+  const value = { kind: "repository", repository: "example/repo" } as const;
+  store.setWorkflowOverride(id, value);
+  store.setWorkflowOverride(id, null);
+  store.close();
+  const reopened = openStore(path);
+  assert.deepEqual(reopened.workflowSetting(id), { current: null, previous: value });
+  reopened.close();
+});
+
+void test("initiative sync keeps a project with a workflow override", (context) => {
+  const store = openStore(scratch(context));
+  const initiativeId = addInitiative(store);
+  const added = sync(store, initiativeId, "aaaaaaaaaaaa");
+  const id = added.kind === "synced" ? added.added[0]! : assert.fail(added.kind);
+  assert.equal(store.setWorkflowOverride(id, { kind: "repository", repository: "example/repo" }).kind, "saved");
+  sync(store, initiativeId);
+  assert.deepEqual(store.item(id)?.workflowOverride, { kind: "repository", repository: "example/repo" });
+  store.close();
+});
+
+void test("clearing an override does not keep an initiative project", (context) => {
+  const store = openStore(scratch(context));
+  const initiativeId = addInitiative(store);
+  const added = sync(store, initiativeId, "aaaaaaaaaaaa");
+  const id = added.kind === "synced" ? added.added[0]! : assert.fail(added.kind);
+  store.setWorkflowOverride(id, { kind: "repository", repository: "example/repo" });
+  store.setWorkflowOverride(id, null);
+  sync(store, initiativeId);
+  assert.equal(store.item(id), undefined);
+  store.close();
 });
 
 void test("a mirror version moves only when its tuple changes, and a checkpoint lands only at the version and step its caller read", (context) => {

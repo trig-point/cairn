@@ -40,10 +40,10 @@ import { ReadyWaits } from "./tracked-work-ready-waits.ts";
 import { loadItemEvidence, storedPullReads, type TrackedWorkAccess } from "./tracked-work-read.ts";
 import { askBuildSessions, buildSessionsOf, type BuildTokenSources } from "./tracked-work-build-tokens.ts";
 import { reviewTokensDue, type MergedWindow } from "./tracked-work-review-tokens.ts";
-import { confirmFailure, confirmedPrStatus, membersToRead, OPEN_LINKS_REFUSALS, openLinksFor, presentMembers, startedMembers } from "./tracked-work-pr-status.ts";
+import { confirmFailure, confirmedPrStatus, membersToRead, OPEN_LINKS_REFUSALS, openLinksFor, presentMembers, startedMembers, workflowRepositories } from "./tracked-work-pr-status.ts";
 import { joinLinks } from "./repository-join.ts";
 import { storedRepositoryNames, type RepositoryNames } from "./repository-names.ts";
-import { isClosedByArchive, deriveTrackedWork, isOpen, keelSourceOf, refKey, requestKey } from "./tracked-work-state.ts";
+import { isClosedByArchive, deriveTrackedWork, isOpen, keelSourceOf, refKey, requestKey, workflowRepository } from "./tracked-work-state.ts";
 import { TrackedWorkStore, trackedWorkHoldPath, trackedWorkStorePath, type BeginResult, type CommitOptions, type CommitResult, type RefreshTicket, type StoredInitiative } from "./tracked-work-store.ts";
 import { startWebhooks } from "./webhooks.ts";
 import { LinearWebhookRegistry, readsWebhooks } from "./linear-webhook-registry.ts";
@@ -1123,16 +1123,12 @@ export class TrackedWorkRefresher {
   async #readWorkflowWithoutPlan(item: TrackedItem, signal: AbortSignal): Promise<void> {
     const reader = this.#merges;
     const project = this.#store.readObservation(item.projectRef, { role: "project" });
-    if (reader === undefined || signal.aborted || !("confirmed" in project) || project.confirmed?.outcome !== "read" || keelSourceOf(item, project.confirmed)) return;
-    const started = startedMembers(this.#store.readObservation(item.projectRef, { role: "membership" }));
-    const pulls = [...started.flatMap((issue) => openLinksFor(this.#store, issue).map(({ prRef }) => prRef)),
-      ...[...this.#mergeGroups(item.projectRef).values()].map(({ prRef }) => prRef)];
-    const names = storedRepositoryNames(this.#store);
-    const repositories = [...new Set(pulls.flatMap(({ externalId }) => {
-      const match = PULL_REQUEST_REF.exec(externalId);
-      return match === null ? [] : [names.first(`${match[1]!}/${match[2]!}`.toLowerCase()).toLowerCase()];
-    }))];
-    const repository = repositories.length === 1 ? repositories[0]! : null;
+    if (reader === undefined || signal.aborted || !("confirmed" in project) || project.confirmed?.outcome !== "read") return;
+    const plan = keelSourceOf(item, project.confirmed);
+    const selected = workflowRepository(item, project.confirmed);
+    if (plan && selected?.toLowerCase() === plan.repository.toLowerCase()) return;
+    const repositories = workflowRepositories(this.#store, item.projectRef);
+    const repository = workflowRepository(item, project.confirmed, repositories.length === 1 ? repositories[0]! : null) ?? null;
     const begun = this.#begin(item.projectRef, { role: "workflow", repository }, this.#now().toISOString(), item.itemId);
     if (begun.kind !== "begun") return;
     if (repository === null) {
@@ -1147,12 +1143,13 @@ export class TrackedWorkRefresher {
 
   async #readWorkflowTeams(item: TrackedItem, driver: TrackerDriver, signal: AbortSignal): Promise<ReadCost> {
     const project = this.#store.readObservation(item.projectRef, { role: "project" });
-    const repository = keelSourceOf(item, "confirmed" in project ? project.confirmed : null)?.repository;
+    const repositories = workflowRepositories(this.#store, item.projectRef);
+    const repository = workflowRepository(item, "confirmed" in project ? project.confirmed : null, repositories.length === 1 ? repositories[0]! : null);
     const reads = this.#store.listObservations("workflow", item.projectRef);
-    const latest = repository === undefined ? reads[0] : reads.find((row) => row.scope.repository?.toLowerCase() === repository.toLowerCase());
+    const latest = repository == null ? reads[0] : reads.find((row) => row.scope.repository?.toLowerCase() === repository.toLowerCase());
     const workflow = latest?.latest.failure === "workflow-multiple-repositories" ? reads.find((row) => row.confirmed?.outcome === "read") : latest;
     const noCost = { requests: 0, points: 0 };
-    if (workflow?.confirmed?.outcome !== "read" || workflow.confirmed.snapshot.postMerge === undefined || signal.aborted) return noCost;
+    if ((item.workflowOverride?.kind !== "statuses" && (workflow?.confirmed?.outcome !== "read" || workflow.confirmed.snapshot.postMerge === undefined)) || signal.aborted) return noCost;
     const begun = this.#begin(item.projectRef, { role: "workflow-teams" }, this.#now().toISOString(), item.itemId);
     if (begun.kind !== "begun") return noCost;
     const { result, cost } = driver.readWorkflowTeams === undefined ? { result: { outcome: "failed" as const, failure: "workflow-teams-unavailable", readAt: this.#now().toISOString() }, cost: noCost }

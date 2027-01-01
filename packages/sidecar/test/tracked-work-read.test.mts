@@ -86,7 +86,7 @@ function harness(t: test.TestContext, options: { busyTimeoutMs?: number; connect
   // Each store pass reads the evaluation time once, so stepping the clock there stands for the pass's cost.
   const now = clock === undefined ? () => evaluatedAt : () => { clock.at += clock.cost; clock.reads += 1; return evaluatedAt; };
   const routes = createTrackedWorkDispositions(access, { now, ...(clock === undefined ? {} : { monotonicNow: () => clock.at }), diagnostics: (message) => diagnostics.push(message), ...(options.fleet === undefined ? {} : { fleet: options.fleet }), ...(options.asks === undefined ? {} : { asks: options.asks }), ...(options.freeLanes === undefined ? {} : { freeLanes: options.freeLanes }), ...(options.onKeelSource === undefined ? {} : { onKeelSource: options.onKeelSource }), onOrchestratorNamed: options.onOrchestratorNamed, ...(options.checkDirector === undefined ? {} : { checkDirector: options.checkDirector }), directorWait: options.directorWait });
-  type Route = "tracked-work.page.get" | "tracked-work.summary.get" | "tracked-work.slice.get" | "tracked-work.register" | "tracked-work.remove" | "tracked-work.orchestrator.set" | "tracked-work.director.request" | "tracked-work.board-setting.request";
+  type Route = "tracked-work.page.get" | "tracked-work.summary.get" | "tracked-work.slice.get" | "tracked-work.register" | "tracked-work.remove" | "tracked-work.orchestrator.set" | "tracked-work.director.request" | "tracked-work.board-setting.request" | "tracked-work.workflow-setting.request";
   const call = (type: Route, body: string, connection: object = operator, requestId = "r1"): Reply => {
     const sent: Reply[] = [];
     const context = { ...connection, send: (message: Reply) => sent.push(message) } as unknown as RouterHandlerContext;
@@ -97,7 +97,7 @@ function harness(t: test.TestContext, options: { busyTimeoutMs?: number; connect
       : type === "tracked-work.remove" ? { type, requestId, version: "1", itemId: body } as const
       : type === "tracked-work.orchestrator.set" ? { type, requestId, version: "1", ...JSON.parse(body) as { itemId: string; name: string | null } } as const
       : type === "tracked-work.director.request" ? { type, requestId, paneId: "pane-1", operation: JSON.parse(body) as object } as const
-      : type === "tracked-work.board-setting.request" ? { type, requestId, ...JSON.parse(body) as object } as const
+      : type === "tracked-work.board-setting.request" || type === "tracked-work.workflow-setting.request" ? { type, requestId, ...JSON.parse(body) as object } as const
       : { type, requestId, version: "1", request: body } as const;
     void (route.handle as (message: unknown, context: RouterHandlerContext) => void)(message, context);
     assert.equal(sent.length, 1);
@@ -1814,6 +1814,24 @@ void test("refused director writes are logged by operation, code and machine, up
   clock.at = REFUSAL_LOG_WINDOW_MS;
   direct({ action: "add", url: "secret-argument" });
   assert.deepEqual(diagnostics.slice(REFUSAL_LOG_LIMIT + 1), [line]);
+});
+
+void test("the director and host command read and change a project's workflow setting", (context) => {
+  const { direct, call, store } = harness(context, { checkDirector: () => namedDirector });
+  const added = store.register(JSON.parse(registration()));
+  assert.equal(added.kind, "registered");
+  const itemId = added.itemId;
+  const value = { kind: "repository", repository: "example/repo" } as const;
+  const command = (body: object, current: () => boolean = () => true) => call("tracked-work.workflow-setting.request", JSON.stringify({ itemId, ...body }), { setupHostCurrent: current });
+  assert.deepEqual(direct({ action: "workflow-setting", itemId, value }), { kind: "workflow-setting", current: value, previous: null });
+  assert.partialDeepStrictEqual(command({}), { current: value, previous: null });
+  assert.partialDeepStrictEqual(command({ value: null }), { current: null, previous: value });
+  assert.deepEqual(direct({ action: "workflow-setting", itemId }), { kind: "workflow-setting", current: null, previous: value });
+  assert.equal(code(command({ value }, () => false)), "unauthorized");
+  let checks = 0;
+  assert.equal(store.setWorkflowOverride(itemId, value, () => ++checks === 1).kind, "saved");
+  assert.equal(code(command({ value: null }, () => ++checks === 2)), "unauthorized");
+  assert.deepEqual(store.item(itemId)?.workflowOverride, value);
 });
 
 void test("the board setting changes for the director and for a command on the host, each named, and counts at the next read", (context) => {

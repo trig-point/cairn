@@ -2511,6 +2511,37 @@ void test("a moved plan link uses the workflow of the new repository", async () 
   assert.deepEqual(selection.kind === "project" ? selection.detail.workflow?.statuses : null, ["Second"]);
 });
 
+void test("a chosen repository supplies the file and team check when the plan is elsewhere", async () => {
+  const run = mergeSetup({ keelSource: KEEL_SOURCE });
+  const response = keelReply(blob()) as { data: { repository: Record<string, unknown> } };
+  Object.assign(response.data.repository, { defaultRevision: { oid: "a".repeat(40) }, workflow: blob('{"version":1,"postMerge":{"statuses":["Plan"],"onMerge":"Plan"}}') });
+  run.keel.reply = () => Response.json(response);
+  run.workflow.text = '{"version":1,"postMerge":{"statuses":["Chosen"],"onMerge":"Done"}}';
+  assert.equal(run.store.setWorkflowOverride(run.itemId, { kind: "repository", repository: "sample/chosen" }).kind, "saved");
+  Object.assign(run.driver, { readWorkflowTeams: () => Promise.resolve({ result: { outcome: "read", snapshot: { teams: [{ id: "team", name: "Team", states: ["Chosen", "Done"] }] },
+    readAt: NOW.toISOString(), sourceChangedAt: null }, cost: { requests: 1, points: 1 } }) });
+  await run.poll(0);
+  assert.deepEqual(run.workflow.asked, ["sample/chosen"]);
+  const selection = run.page().selection;
+  assert.deepEqual(selection.kind === "project" ? selection.detail.workflow : null, { statuses: ["Chosen"], problems: [] });
+  assert.equal(run.store.setWorkflowOverride(run.itemId, null).kind, "saved");
+  const restored = run.page().selection;
+  assert.deepEqual(restored.kind === "project" ? restored.detail.workflow?.statuses : null, ["Plan"]);
+});
+
+void test("clearing a repository choice restores a previously read pull request repository", async () => {
+  const run = mergeSetup();
+  run.link("one", ["sample/default#1"]);
+  run.workflow.text = '{"version":1,"postMerge":{"statuses":["Default"],"onMerge":"Done"}}';
+  await run.poll(0);
+  assert.equal(run.store.setWorkflowOverride(run.itemId, { kind: "repository", repository: "sample/chosen" }).kind, "saved");
+  run.workflow.text = '{"version":1,"postMerge":{"statuses":["Chosen"],"onMerge":"Done"}}';
+  await run.poll(15);
+  assert.equal(run.store.setWorkflowOverride(run.itemId, null).kind, "saved");
+  const selection = run.page().selection;
+  assert.deepEqual(selection.kind === "project" ? selection.detail.workflow?.statuses : null, ["Default"]);
+});
+
 /** A plan whose first task names a ticket no tracked project holds, and whose second waits for it. */
 const OUTSIDE_PLAN = [{ task: "1.1", ticket: "PER-1" }, { task: "1.2", ticket: "CAI-1", dependsOn: ["1.1"] }];
 

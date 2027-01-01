@@ -4,6 +4,8 @@ The tracked work page shows each ticket's **row state**, the chip at the end of 
 
 Web files named without a folder are under `apps/web/src/features/tracked-work/` (`issues/` for `RowStateChip.tsx`, `IssuesView.tsx` and `issuesModel.ts`).
 
+A project can set its own post-merge statuses or choose a repository and use its workflow file. Clear the setting to use the default repository workflow again.
+
 ## Read this first
 
 - Nine row states can appear today: **Needs you** (from a lane asking a question, or an open ask that names the ticket), **Working**, **Waiting on run**, **Idle** and **Unknown** (from a lane, `rowStateOf` in `packages/sidecar/src/tracked-work-owners.ts`), **Blocked** (from Linear blockers, `issuesModel.ts`), **CI failed** and **In CI** (from the checks of the ticket's ready pull requests, `ciPullRequest`, `issuesModel.ts`) and **In review** (from Linear's In Review status, `isInReview`, `issuesModel.ts`). The web alone sets CI failed and In CI; the host never sends them as a row state. In review comes only from Linear's status. Its chip links nowhere. The last review round of each open pull request shows on its own line under the row, and does not change the row state.

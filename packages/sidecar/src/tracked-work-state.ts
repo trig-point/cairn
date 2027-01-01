@@ -25,6 +25,10 @@ export function keelSourceOf(item: TrackedItem, project: ConfirmedResult<"projec
   return item.keelSource ?? (project?.outcome === "read" ? project.snapshot.keelSource ?? null : null);
 }
 
+export function workflowRepository(item: TrackedItem, project: ConfirmedResult<"project"> | null, fallback?: string | null): string | null | undefined {
+  return item.workflowOverride?.kind === "repository" ? item.workflowOverride.repository : keelSourceOf(item, project)?.repository ?? fallback;
+}
+
 /** The Keel link does not name a change and no stored source overrides it. */
 export function keelLinkUnreadable(item: TrackedItem, project: ConfirmedResult<"project"> | null): boolean {
   return item.keelSource == null && project?.outcome === "read" && project.snapshot.keelLinkUnreadable === true;
@@ -45,6 +49,7 @@ export type ItemEvidence = Readonly<{
   /** The item's keel reads, every scope; none when it has no keel source or none was read. */
   keel?: readonly StoredObservation<"keel">[];
   workflow?: readonly StoredObservation<"workflow">[];
+  workflowRepository?: string | null;
   workflowTeams?: readonly StoredObservation<"workflow-teams">[];
 }>;
 
