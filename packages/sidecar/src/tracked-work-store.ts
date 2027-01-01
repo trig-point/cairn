@@ -306,7 +306,7 @@ type ObservationRows = Readonly<{
 }>;
 
 type TicketMoveKey = Readonly<{ issue: ExternalRef; trigger: "merge"; pullRequest: ExternalRef }>;
-export const HISTORY_WAIT_INTERVALS = 2;
+const HISTORY_WAIT_INTERVALS = 2;
 export type TicketMoveState =
   | Readonly<{ kind: "pending"; since: number; failure: string | null }>
   | Readonly<{ kind: "sent" | "accepted"; targetId: string; since: number; sourceAt: number; failure: string | null }>
