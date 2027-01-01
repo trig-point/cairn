@@ -21,8 +21,7 @@ const SUBSTITUTED_MODEL_PATTERN = /\busing\s+["']([^"']+)["']\s+instead\b/iu;
 const LAUNCH_BANNER_PATTERN = /\bAntigravity CLI\b/u;
 const PROMPT_ROW_PATTERN = /^\s*[>❯]/u;
 
-/** With `sinceMs`, an answer read as older than that names nothing: an earlier process gave it. */
-export type GeminiSessionLaunchTarget = Readonly<{ sessionId: string; sinceMs?: number }>;
+export type GeminiSessionLaunchTarget = Readonly<{ sessionId: string }>;
 
 export type GeminiSettingsTarget = Readonly<{
   cwd: string | undefined;
@@ -222,8 +221,6 @@ export async function readGeminiSessionLaunch(
   const lines = await sessionTail(target, options);
   const record = newestGeminiPlannerRecord(lines);
   const created = record?.created_at;
-  const older = target.sinceMs !== undefined && typeof created === "string" && Date.parse(created) < target.sinceMs;
-  if (older) return {};
   const answerAtMs = options.includeAnswerTime === true && typeof created === "string" ? Date.parse(created) : Number.NaN;
   return { ...parseGeminiModelAndEffort(record?.model), ...(Number.isNaN(answerAtMs) ? {} : { answerAtMs }) };
 }

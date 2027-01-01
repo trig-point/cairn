@@ -6033,11 +6033,6 @@ export class ActionExecutor {
     if (!listed.includes(named) && (effort === null || !listed.includes(`${model}-${effort}`))) throw switchRefusal("modelNotServed");
   }
 
-  private async requireStartGatewayModel(asksGateway: boolean, flags: readonly string[], local: LocalResume | undefined): Promise<void> {
-    if (local?.returningModel === true) return;
-    await this.requireInstalledGatewayModel(requireGatewayModel(asksGateway, flags));
-  }
-
   private async requireInstalledGatewayModel(model: string | undefined): Promise<void> {
     if (model === undefined) return;
     const listed = await this.geminiModels?.().catch((error: unknown) => {
@@ -7277,7 +7272,7 @@ export class ActionExecutor {
     request = entry.request = await this.withSavedLaunch(entry, request, resume, { newResumePane, local, pinned });
     const launchFlags = buildLaunchFlags(request.payload);
     if (!launchFlags.accepted) throw new ActionRefusalError("invalid-payload", launchFlags.reason);
-    await this.requireStartGatewayModel(asksGateway, launchFlags.flags, local);
+    await this.requireInstalledGatewayModel(requireGatewayModel(asksGateway, launchFlags.flags));
     await this.placeRole(entry, request.payload, resume);
     const github = await this.githubLaneDecision(entry, request.payload.workingDirectory, resume);
     requireSameRepository(request.payload.expectedRepository, github);

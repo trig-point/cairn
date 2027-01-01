@@ -3034,7 +3034,6 @@ export const agentRestartsRequestSchema = zod.object({
   "dismiss": zod.string().min(1).optional(),
   "switchId": zod.string().min(1).optional(),
   "switchStep": zod.enum(["start", "cancel"]).optional(),
-  "next": zod.enum(["to", "from"]).optional(),
 }).strict();
 export const agentSessionsListSchema = zod.object({
   "type": zod.literal("agent.sessions.list"),
@@ -4183,7 +4182,6 @@ export const agentStateSchema = zod.object({
         "model": zod.string().regex(new RegExp("^[A-Za-z0-9][A-Za-z0-9._-]*$", "u")),
         "effort": zod.enum(["low", "medium", "high", "xhigh", "max", "ultra", "minimal"]).nullable(),
       }).strip().optional(),
-      "next": zod.enum(["to", "from"]).optional(),
     }).strip().optional(),
     "forRole": zod.literal(true).optional(),
     "codexSpeed": zod.enum(["default", "priority"]).optional(),
@@ -4624,7 +4622,6 @@ export const agentRestartsResultSchema = zod.object({
             "model": zod.string().regex(new RegExp("^[A-Za-z0-9][A-Za-z0-9._-]*$", "u")),
             "effort": zod.enum(["low", "medium", "high", "xhigh", "max", "ultra", "minimal"]).nullable(),
           }).strip().optional(),
-          "next": zod.enum(["to", "from"]).optional(),
         }).strip().optional(),
         "forRole": zod.literal(true).optional(),
         "codexSpeed": zod.enum(["default", "priority"]).optional(),

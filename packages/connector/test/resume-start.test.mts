@@ -4616,17 +4616,3 @@ void test("the daemon admission guard holds an automatic resume and leaves a man
     assert.equal(harness.daemon.starts.length, mode === "held" ? 0 : 1, harness.diagnostics.join("\n"));
   }
 });
-
-void test("returning to a previous Gemini model skips the gateway model list", async (context) => {
-  const harness = await world(context, { trustWorkspace: true });
-  harness.daemon.cwd = harness.directory;
-  const routes = harness.executor as unknown as Record<"checkStartRoute" | "asksGeminiGateway", () => unknown>;
-  context.mock.method(routes, "checkStartRoute", () => Promise.resolve({ accepted: true, flags: [],
-    managedRoute: { label: "Gemini gateway", revision: "fixture" } }));
-  context.mock.method(routes, "asksGeminiGateway", () => true);
-  const target = { ...restoreTarget(harness.directory), kind: "gemini", sessionId: SESSION, switchId: "switch-1",
-    launch: { model: "gemini-previous", effort: null }, unasked: true, stillFree: () => Promise.resolve(true) } as const;
-  await assert.rejects(harness.resume(target, 0), /Gemini is not served by the gateway/u);
-  await harness.resume({ ...target, returningModel: true }, 0);
-  assert.ok(harness.daemon.starts[0]?.args.includes("gemini-previous"));
-});

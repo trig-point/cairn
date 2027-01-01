@@ -155,22 +155,3 @@ void test("Codex speed survives the switch wire while old permission switches st
     open_switches: [{ ...shown, pane_id: "w1:p1", terminal_id: "term-1", session_id: "session-1" }] });
   assert.equal(list.event === "agent.list" && list.open_switches?.[0]?.codexSpeed, "priority");
 });
-
-void test("the old model selection and late model reason survive the host and connector wire", () => {
-  const action = { step: "start", switchId: "switch-1", next: "from" };
-  const parsed = parseSidecarFrame(JSON.stringify({ type: "connector.action.request", requestId: "start-1", nodeId: request.nodeId,
-    fence: 1, daemonGeneration: 1, budgetMs: 1_000, action: "agent.switch", payload: action }));
-  assert.deepEqual(parsed.type === "connector.action.request" && parsed.payload, action);
-  const saved = { id: "switch-1", permissionMode: "default", state: "closed", reason: "other-model",
-    launch: { to: { model: "gemini-new", effort: null }, from: { model: "gemini-old", effort: null }, next: "from" } };
-  const result = { state: "listed", since: "2026-12-23T12:00:00.000Z",
-    entries: [{ cairnAgentId: "agent-1", kind: "gemini", reason: "switch open", working: false, switch: saved }] };
-  const reply = parseConnectorFrame(JSON.stringify({ type: "connector.action.reply", requestId: "list-1", action: "agent.restarts",
-    outcome: "ok", result }));
-  assert.deepEqual(reply.type === "connector.action.reply" && reply.outcome === "ok" && reply.result, result);
-  const listed = { type: "agent.restarts.result", requestId: "list-1", machines: [{ nodeId: request.nodeId, ...result }] };
-  assert.deepEqual(parseServerMessage(listed), listed);
-  assert.throws(() => parseRawFeedEvent({ event: "agent.list", agents: [], open_switches: [{
-    ...saved, launch: { to: saved.launch.to, next: "from" }, pane_id: "pane", terminal_id: "term", session_id: "session",
-  }] }), /no previous model/u);
-});
