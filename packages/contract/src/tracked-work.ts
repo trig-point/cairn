@@ -18,7 +18,7 @@ export const repositoryWorkflowSchema = zod.object({
     onVerify: label(200).optional(),
   }).strict().optional(),
 });
-export type RepositoryWorkflow = zod.output<typeof repositoryWorkflowSchema>;
+type RepositoryWorkflow = zod.output<typeof repositoryWorkflowSchema>;
 export const postMergeStatusNames = (postMerge: NonNullable<RepositoryWorkflow["postMerge"]>): string[] =>
   [...new Set([...postMerge.statuses ?? [], postMerge.onMerge, ...postMerge.onDeploy === undefined ? [] : [postMerge.onDeploy],
     ...postMerge.onVerify === undefined ? [] : [postMerge.onVerify]])];
@@ -58,6 +58,12 @@ export const keelSourceSchema = zod.object({
   ref: zod.string().max(200).regex(/^(?!.*\.\.)[A-Za-z0-9][A-Za-z0-9._-]*(?:\/[A-Za-z0-9][A-Za-z0-9._-]*)*$/u).optional(),
 }).strict();
 export type KeelSource = zod.output<typeof keelSourceSchema>;
+export const workflowOverrideSchema = zod.discriminatedUnion("kind", [
+  zod.object({ kind: zod.literal("statuses"), postMerge: repositoryWorkflowSchema.shape.postMerge.unwrap() }).strict(),
+  zod.object({ kind: zod.literal("repository"), repository: keelSourceSchema.shape.repository }).strict(),
+]);
+export type WorkflowOverride = zod.output<typeof workflowOverrideSchema>;
+export const workflowSettingRecordSchema = zod.object({ current: workflowOverrideSchema.nullable(), previous: workflowOverrideSchema.nullable() }).strict();
 
 /** The longest task number, task title, task text and section title the page carries, so the keel snapshot and the page agree. */
 export const KEEL_TASK_NUMBER_MAX = 32;
@@ -154,6 +160,7 @@ export type TrackedInitiative = Readonly<{ initiativeId: string; name: string }>
  */
 export type TrackedItem = Readonly<Omit<Registration, "keelSource"> & {
   keelSource: KeelSource | null;
+  workflowOverride?: WorkflowOverride | null;
   canonicalProjectId: string | null;
   /** Absent for a project tracked on its own. */
   initiative?: TrackedInitiative;
@@ -349,9 +356,13 @@ export const prStatusFields = zod.object({
   draft: zod.boolean(),
   checks: zod.enum(["pending", "failed", "passed", "none", "unknown"]),
 }).strict();
+const QUEUE_STEPS = ["waiting", "testing", "blocked", "failed", "outside", "merged"] as const;
+export type QueueStep = (typeof QUEUE_STEPS)[number];
+export const WAITING_FOR_BATCH_WORD = "waiting for batch";
 const prStatusSnapshotSchema = prStatusFields.extend({
   repositoryRef: externalRefSchema,
   headOid: commitId,
+  queueStep: zod.enum(QUEUE_STEPS).optional(),
   baseBranch: zod.string().min(1).optional(),
   /** Why `checks` was decided without the commit's workflow runs. */
   checksUnread: label(200).optional(),
@@ -399,16 +410,18 @@ const storedReviewRoundSchema = reviewRoundSchema.extend({
 });
 /** The word an approach check's seat ends with. */
 export const APPROACH_WORDS = ["APPROVE", "APPROVE WITH REQUIREMENTS", "REVISE", "REJECT"] as const;
+export const approachNoWordSchema = zod.enum(["unavailable", "no-verdict", "time-limit", "not-run", "left-out-for-author"]);
 /** A ticket's last approach check. `approved` counts the asked seats that approved, with requirements or without. */
 const approachCheckSchema = zod.object({
   runId: zod.string().min(1),
   result: zod.enum(["approved", "approved-with-requirements", "not-approved"]),
   approved: nonNegative,
-  asked: sequence,
+  asked: nonNegative,
   at: timestamp,
   modelSettings: reviewSettingsUsedSchema.optional(),
   reviewers: zod.array(zod.object({ seatId: zod.string().min(1), askedModel: zod.string().min(1).optional(),
     askedEffort: zod.string().min(1).optional(), observedModel: zod.string().min(1).optional() }).strict()).optional(),
+  missing: zod.array(zod.strictObject({ seatId: zod.string().min(1), noWord: approachNoWordSchema })).optional(),
   /** The seats that approved with requirements; absent when none did, and on reads stored before counts were kept. */
   requirements: zod.array(zod.object({ seatId: zod.string().min(1), count: zod.union([sequence, zod.enum(["not-numbered", "not-recorded"])]) }).strict()).optional(),
 }).strict();

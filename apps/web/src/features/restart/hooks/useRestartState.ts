@@ -1,4 +1,4 @@
-import type { AgentPermissionMode, AgentRole } from "@cairn/contract";
+import type { AgentPermissionMode, AgentRole, CodexSpeed } from "@cairn/contract";
 import { RESTART_STOP_WAIT_MS, RESTART_WRAP_UP_WAIT_MS } from "@cairn/contract/config-values";
 import {
   createContext,
@@ -27,7 +27,7 @@ import { beginSwitch,
 export interface RestartTransportContextValue {
   readonly store: RestartStateStore;
   /** False when the frame could not be sent; the store already records why. */
-  readonly sendRestart: (target: RestartTarget, epoch: number, permissionMode: AgentPermissionMode, forRole?: true) => boolean;
+  readonly sendRestart: (target: RestartTarget, epoch: number, permissionMode: AgentPermissionMode, forRole?: true, codexSpeed?: CodexSpeed) => boolean;
   /** False while the page is not connected. */
   readonly restartAvailable: () => boolean;
 }
@@ -61,6 +61,7 @@ function advanceSwitch(
         step.epoch,
         record.permissionMode,
         record.forRole === undefined ? undefined : true,
+        record.codexSpeed,
       );
       return;
     case "claim":
@@ -146,6 +147,7 @@ export interface AgentRestartControl {
   readonly detail: string | undefined;
   readonly busy: boolean;
   readonly submit: (permissionMode: AgentPermissionMode, forRole?: AgentRole) => void;
+  readonly submitSpeed: (speed: CodexSpeed) => void;
   readonly reset: () => void;
 }
 
@@ -169,6 +171,7 @@ export function useAgentRestart(subject: RestartSubject | undefined): AgentResta
   const startedRole = subject?.startedRole;
   const bypass = subject?.bypass ?? false;
   const livePermissionMode = subject?.livePermissionMode;
+  const codexSpeed = subject?.codexSpeed;
   const target = useMemo((): RestartTarget | undefined => (
     machine === undefined || agentId === undefined || occurrenceId === undefined
       ? undefined
@@ -188,9 +191,9 @@ export function useAgentRestart(subject: RestartSubject | undefined): AgentResta
     if (machine === undefined || agentId === undefined || record === undefined || (record.status !== "switching" && !awaitsRow(record))) {
       return;
     }
-    const key = store.settleSwitch({ nodeId: machine, agentId }, { sessionId, agentSwitch, away, bypass, startedRole, livePermissionMode });
+    const key = store.settleSwitch({ nodeId: machine, agentId }, { sessionId, agentSwitch, away, bypass, startedRole, livePermissionMode, codexSpeed });
     if (key !== undefined) claimAfterSwitch(leaseTransport, key);
-  }, [agentId, agentSwitch, away, bypass, leaseTransport, livePermissionMode, machine, record, sessionId, startedRole, store]);
+  }, [agentId, agentSwitch, away, bypass, codexSpeed, leaseTransport, livePermissionMode, machine, record, sessionId, startedRole, store]);
 
   const submit = useCallback((permissionMode: AgentPermissionMode, forRole?: AgentRole): void => {
     if (subject === undefined || target === undefined || leaseKey === undefined) {
@@ -210,12 +213,19 @@ export function useAgentRestart(subject: RestartSubject | undefined): AgentResta
     }
   }, [record, store, target]);
 
+  const submitSpeed = (speed: CodexSpeed): void => {
+    if (codexSpeed === undefined || target === undefined || leaseKey === undefined || speed === codexSpeed) return;
+    if (store.begin(target, bypass ? "bypass" : "default", agentKind, agentName, leaseKey, undefined, speed)
+      && !restartTransport.restartAvailable()) store.fail(target, "not-connected");
+  };
+
   return {
     record,
     notice: restartNotice(record),
     detail: restartDetail(record),
     busy: restartInFlight(record) || holdsForSwitch(record),
     submit,
+    submitSpeed,
     reset,
   };
 }

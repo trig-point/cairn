@@ -151,7 +151,7 @@ void test("the page takes from the host how it signs people in, and only the hos
   assert.deepEqual(await start(false, [SIGN_IN], json({ error: "Signed out" }, 401), json({ mode: "local", person: false })),
     { auth: { signInMode: "local", signInNotice: "Signed out. Run cairn open." }, said: ["Checking sign-in..."], kept: undefined });
   assert.deepEqual(await start(false, [SIGN_IN], gone, edge, json({ error: "not valid" }, 503), local),
-    { auth: { signInMode: "local-unavailable", signInNotice: "The host can't read its sign-ins" }, said: ["Checking sign-in...", "No answer from the host. Check that Cairn is running.", "No answer from the host. Check that Cairn is running."], kept: SIGN_IN });
+    { auth: { signInMode: "local-unavailable", signInNotice: "The host can't read its sign-ins" }, said: ["Checking sign-in...", "No answer from the host. Check that Harborwall is running.", "No answer from the host. Check that Harborwall is running."], kept: SIGN_IN });
   // With a domain: as before when the host says so, and also while it says nothing.
   assert.deepEqual((await start(true, [], json({ mode: "access", person: true }))).auth, { signInMode: "access", accessSession: true });
   assert.deepEqual(await start(true, [], gone), { auth: { accessSession: true }, said: ["Checking sign-in..."], kept: undefined });

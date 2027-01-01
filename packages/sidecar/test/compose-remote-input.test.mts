@@ -24,6 +24,7 @@ import type { Deadline } from "@cairn/herdr-client";
 import WebSocket, { type RawData } from "ws";
 import { apiErrorNoticeParent, composeSidecar, subscribePromptReconnect } from "../src/compose.ts";
 import { FeedConsumer } from "../src/feed/consumer.ts";
+import { crewNoticeTargets } from "../src/crew-notice.ts";
 import { ScriptedFeedSource, agentList, rawAgent } from "./feed-question-harness.mts";
 import {
   MachineAuthorityRegistry,
@@ -64,7 +65,8 @@ void test("the composed stop-notice route holds unread managers and resolves the
     const route = (sessionId: string) => {
       const row = feed.getRoster({ completedOnly: true }).find(frame => frame.message.sessionId === sessionId);
       assert.ok(row);
-      return apiErrorNoticeParent(feed, { ...row.message, nodeId: row.nodeId }, () => designation);
+      return apiErrorNoticeParent(feed, { ...row.message, nodeId: row.nodeId }, () => designation,
+        subject => crewNoticeTargets(feed, subject, () => designation, () => ["agent-orch"], undefined, assert.fail));
     };
     assert.deepEqual(route("session-lane"), { kind: "wait" });
     assert.deepEqual(route("session-orch"), { kind: "wait" });
@@ -546,7 +548,7 @@ void test("a prompt that requires an idle empty composer is sent only to a conne
     const submitted = remote.submitPrompt(REMOTE_NODE_ID, REMOTE_PANE_ID, "/mcp reconnect cairn-corpus", admission, undefined, undefined,
       { requireIdleEmpty: { claudeSessionId: "claude-session", onMark: (mark) => marks.push(mark) } });
     if (offered) await submitted;
-    else await assert.rejects(submitted, /update Cairn on that machine/u);
+    else await assert.rejects(submitted, /update Harborwall on that machine/u);
     assert.deepEqual(sent, offered ? [{ paneId: REMOTE_PANE_ID, text: "/mcp reconnect cairn-corpus", requireIdleEmpty: { claudeSessionId: "claude-session" } }] : []);
     assert.deepEqual(marks, offered ? [9] : []);
   }
@@ -820,4 +822,50 @@ void test("submitPrompt formats delivery composer-unconfirmed and setting-change
         failure.nothingTyped === true && failure.message.includes(expectedSubstring),
     );
   }
+});
+
+void test("stopped orchestrator notices follow director crew assignments", () => {
+  const source = new ScriptedFeedSource("node-crew"), manager = new ScriptedFeedSource("node-director");
+  const feed = new FeedConsumer([source, manager], { heartbeatSilenceMs: TEST_HANG_CEILING_MILLISECONDS });
+  const crew = rawAgent("crew", { name: "crew-one", role: "orchestrator", agent_status: "idle" });
+  const director = rawAgent("director", { name: "director", role: "director", agent_status: "idle" });
+  const designation = { ref: { kind: "session" as const, node: manager.nodeId, value: JSON.stringify(["claude", "session-director"]) },
+    label: "director", updatedAt: new Date(0).toISOString() };
+  try {
+    source.open(1); manager.open(1); manager.emit(agentList([director]));
+    const scenarios = [
+      { name: "directed on another machine", crews: ["crew-one"], kind: "found" },
+      { name: "same crew name on another machine", crews: ["crew-one"], kind: "found", duplicateMachine: true },
+      { name: "foreign opens an operator question", crews: [], kind: "none" },
+      { name: "orchestrator roster missing", crews: [], kind: "wait", missingRoster: true },
+      { name: "unknown crew", crews: [], kind: "found", unknown: true, missing: true },
+      { name: "duplicate crew", crews: ["crew-one"], kind: "found", duplicate: true },
+      { name: "unreadable list waits", crews: ["crew-one"], kind: "wait", unread: true },
+    ] as const;
+    function verifyScenario(scenario: typeof scenarios[number]) {
+      source.emit(agentList([crew, ...("duplicate" in scenario ? [rawAgent("duplicate", { name: "crew-one", role: "orchestrator" })] : [])]));
+      manager.emit(agentList([director, ...("duplicateMachine" in scenario ? [rawAgent("remote-crew", { name: "crew-one", role: "orchestrator" })] : [])]));
+      const row = feed.getRoster({ completedOnly: true }).find(entry => entry.message.sessionId === "session-crew");
+      assert.ok(row);
+      if ("missingRoster" in scenario) source.close("test feed lost");
+      const errors: unknown[] = [];
+      const answer = apiErrorNoticeParent(feed, { ...row.message, nodeId: row.nodeId, ...("missing" in scenario ? { agentId: "missing" } : {}) }, () => designation,
+        subject => crewNoticeTargets(feed, subject, () => designation, () => {
+          if ("unread" in scenario) throw new Error("Crew list unreadable");
+          return scenario.crews;
+        }, undefined, error => errors.push(error)));
+      assert.equal(answer.kind, scenario.kind, scenario.name);
+      if (answer.kind === "found") {
+        assert.equal(answer.target.sessionId, "session-director", scenario.name);
+        assert.equal(answer.unknownCrew === true, "unknown" in scenario, scenario.name);
+      }
+      if ("unread" in scenario) assert.ok(errors.length > 0, scenario.name);
+      if ("missingRoster" in scenario) {
+        source.open(2); source.emit(agentList([crew]));
+        assert.deepEqual(apiErrorNoticeParent(feed, { ...row.message, nodeId: row.nodeId }, () => designation,
+          subject => crewNoticeTargets(feed, subject, () => designation, () => scenario.crews, undefined, error => errors.push(error))), { kind: "none" });
+      }
+    }
+    for (const scenario of scenarios) verifyScenario(scenario);
+  } finally { feed.close(); }
 });

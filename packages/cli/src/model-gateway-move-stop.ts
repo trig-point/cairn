@@ -177,9 +177,11 @@ export async function readStillStopped(run: StopRun, held: readonly HeldGateway[
     const state = await readState(run.adapter, entry.id, true);
     if (state === "gone") { gone.push(entry.name); continue; }
     if (state === undefined) throw new MoveProblem(`${entry.name} could not be checked.`);
-    if (entry.startedAt === undefined) throw new MoveProblem(`The stop was not finished. ${consequence}`);
-    if (isUp(state) || (await readContainerRun(run, entry.id)).startedAt !== entry.startedAt) throw new MoveProblem(`${state.name} has run since the stop. ${consequence}`);
-    if (state.restart !== "no") throw new MoveProblem(`${state.name} no longer has restart disabled. ${consequence}`);
+    if (entry.startedAt === undefined) throw Object.assign(new MoveProblem(`The stop was not finished. ${consequence}`), { code: "GATEWAY_HOLD" });
+    if (isUp(state) || (await readContainerRun(run, entry.id)).startedAt !== entry.startedAt) {
+      throw Object.assign(new MoveProblem(`${state.name} has run since the stop. ${consequence}`), { code: "GATEWAY_HOLD" });
+    }
+    if (state.restart !== "no") throw Object.assign(new MoveProblem(`${state.name} no longer has restart disabled. ${consequence}`), { code: "GATEWAY_HOLD" });
     present.push({ entry, state });
   }
   return { present, gone };

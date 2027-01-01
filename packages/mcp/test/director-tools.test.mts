@@ -69,9 +69,10 @@ const DIRECTOR_TOOLS = [
 	"tracked_work_ready_read",
 	"tracked_work_set_orchestrator",
 	"tracked_work_starts_read",
+	"tracked_work_workflow_setting",
 ];
 /** Listed for every agent. */
-const EVERY_AGENT_TOOLS = ["agent_inbox_ack", "agent_inbox_read", "agent_send", "design_decision", "receipt_check", "workflow_change", "pull_request_agent", "review_findings_record", "lane_model_settings_read", "review_model_settings_read"];
+const EVERY_AGENT_TOOLS = ["agent_inbox_ack", "agent_inbox_read", "agent_send", "fleet_agents_read", "design_decision", "receipt_check", "workflow_change", "pull_request_agent", "review_findings_record", "lane_model_settings_read", "review_model_settings_read"];
 const FIRST_SETTING = {sequence: 0, listed: [], limit: 1, operatorFromRound: 4, unreadable: [], setAt: null, setBy: null};
 const SETTING = {...FIRST_SETTING, sequence: 1, listed: ["item-1"], projects: ["item-1"], skipped: [], setAt: "2026-12-25T10:00:00.000Z", setBy: {kind: "host-command"}, previous: FIRST_SETTING};
 const USAGE = {name: "account_usage_read", arguments: {}};
@@ -536,6 +537,7 @@ void test("each call sends the pane ID and the contract's operation over the lan
 		[setTo(null), {action: "set-orchestrator", itemId: "item-1", name: null}, {kind: "orchestrator-cleared", itemId: "item-1"}, "Orchestrator cleared."],
 		[{name: "tracked_work_board_setting_read", arguments: {}}, {action: "board-setting"}, {kind: "board-setting", setting: SETTING}, JSON.stringify(SETTING)],
 		[{name: "tracked_work_board_setting_change", arguments: {projects: ["item-1"], limit: 2, operatorFromRound: 3}}, {action: "set-board-setting", projects: ["item-1"], limit: 2, operatorFromRound: 3}, {kind: "board-setting", setting: SETTING}, JSON.stringify(SETTING)],
+		[{name: "tracked_work_workflow_setting", arguments: {itemId: "item-1", value: {kind: "repository", repository: "example/repo"}}}, {action: "workflow-setting", itemId: "item-1", value: {kind: "repository", repository: "example/repo"}}, {kind: "workflow-setting", current: {kind: "repository", repository: "example/repo"}, previous: null}, JSON.stringify({current: {kind: "repository", repository: "example/repo"}, previous: null})],
 	] as const) {
 		const sidecar = await host(context, () => result(reply));
 		const {call} = await machine(context, sidecar.port);
@@ -577,11 +579,15 @@ void test("a lost reply says that a change may have been made only after a chang
 	context.mock.method(console, "error", () => undefined);
 	const read = {name: "tracked_work_board_setting_read", arguments: {}};
 	const changing = {name: "tracked_work_board_setting_change", arguments: {limit: 2}};
+	const workflowRead = {name: "tracked_work_workflow_setting", arguments: {itemId: "item-1"}};
+	const workflowChange = {name: "tracked_work_workflow_setting", arguments: {itemId: "item-1", value: null}};
 	for (const [reply, options] of [[{type: "error", code: "internal", message: "detail"}, {}], [{}, {closeOnRequest: 1011}]] as const) {
 		const sidecar = await host(context, () => reply, options);
 		const {call} = await machine(context, sidecar.port);
 		assert.deepEqual(await call(read), {text: "[no-answer] The host did not answer the request.", isError: true});
 		assert.match((await call(changing)).text, /^\[unconfirmed\].*may have been made/u);
+		assert.deepEqual(await call(workflowRead), {text: "[no-answer] The host did not answer the request.", isError: true});
+		assert.match((await call(workflowChange)).text, /^\[unconfirmed\].*may have been made/u);
 	}
 	const sidecar = await host(context, () => result({kind: "board-setting", setting: SETTING}));
 	const {call} = await machine(context, sidecar.port);
@@ -1195,14 +1201,16 @@ void test("only a session started as a lane hides the tools that do not name lan
 		const environment = {CAIRN_AGENT_KIND: kind};
 		const registrar = createToolRegistrar(server, environment);
 		const answer = () => ({content: []});
-		registrar.registerTool("lane_probe", {roles: ["orchestrator", "lane"], title: "Probe", description: "Probes."}, answer);
+		registrar.registerTool("guide_read", {roles: ["orchestrator", "lane"], title: "Probe", description: "Probes."}, answer);
 		registerDirectorTools(registrar, {environment});
 		// Compiled, never called.
 		void [
 			// @ts-expect-error A tool must name its roles.
-			() => { registrar.registerTool("no_roles", {title: "Probe", description: "Probes."}, answer); },
+			() => { registrar.registerTool("guide_read", {title: "Probe", description: "Probes."}, answer); },
 			// @ts-expect-error The list of roles is not empty.
-			() => { registrar.registerTool("empty_roles", {roles: [], title: "Probe", description: "Probes."}, answer); },
+			() => { registrar.registerTool("guide_read", {roles: [], title: "Probe", description: "Probes."}, answer); },
+			// @ts-expect-error Every registered tool needs an access entry.
+			() => { registrar.registerTool("unknown_tool", {roles: ["lane"], title: "Probe", description: "Probes."}, answer); },
 		];
 		const client = new Client({name: "an-agent", version: "1"});
 		const [near, far] = InMemoryTransport.createLinkedPair();
@@ -1213,7 +1221,7 @@ void test("only a session started as a lane hides the tools that do not name lan
 		const listed = tools.map(tool => tool.name);
 		const directorOnlyVisible = kind === "director" || kind === "" || kind === undefined;
 		const director = kind === "lane" ? [] : DIRECTOR_TOOLS.filter(name => directorOnlyVisible || !["director_agent_stop", "review_model_settings_write"].includes(name));
-		assert.deepEqual(listed.sort(), ["lane_probe", ...EVERY_AGENT_TOOLS, ...director].sort(), String(kind));
+		assert.deepEqual(listed.sort(), ["guide_read", ...EVERY_AGENT_TOOLS, ...director].sort(), String(kind));
 		assert.equal(tools.find(tool => tool.name === "director_agent_stop")?.annotations?.destructiveHint, directorOnlyVisible ? true : undefined);
 		assert.equal(registrar.describe().split(". Hidden: ")[1]?.includes("director_agent_stop"), !directorOnlyVisible, String(kind));
 		if (kind === "director") assert.match(tools.find(tool => tool.name === PULL_READ.name)?.description ?? "", /Omit number to read the repository's kept openPullRequests/u);
@@ -1916,6 +1924,17 @@ void test("canceling director_agent_stop after sending closes the connection wit
 	await closed;
 	assert.equal(sidecar.connections.length, 1);
 	assert.equal(sidecar.connections[0].frames.filter(frame => frame.type === "agent.kill").length, 1);
+});
+
+void test("fleet agents tool returns the host's answer", async context => {
+	const result = {kind: "fleet", agents: [], disconnected: ["node-a"], unknownMachines: [], unplaced: 1};
+	const sidecar = await host(context, frame => frame.type === "fleet-agents-request"
+		? {type: "fleet-agents-result", requestId: frame.requestId, result} : undefined);
+	const {call} = await machine(context, sidecar.port);
+	const answer = await call({name: "fleet_agents_read", arguments: {}});
+	assert.equal(answer.isError, false, answer.text);
+	assert.deepEqual(JSON.parse(answer.text), result);
+	assert.equal(sidecar.connections[0].frames.filter(frame => frame.type === "fleet-agents-request").length, 1);
 });
 
 void test("agent inbox tools use the caller pane over /lane and return page and per-ID results", async context => {

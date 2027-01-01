@@ -18,6 +18,7 @@ import {
   completeAgentSwitch,
   saveAgentSwitch,
   updateAgentSwitch,
+  updateHarnessEnd,
   type SavedSwitch,
   type AgentIdentityRecord,
   type IdentityDecision,
@@ -126,6 +127,7 @@ async function rig(context: TestContext, records: readonly AgentIdentityRecord[]
     mode: undefined as ((startedAt: number) => Promise<string | undefined>) | undefined,
     settings: "none" as "named" | "warns" | "none" | "unread",
     codexMode: "default" as string | undefined,
+    codexSpeed: undefined as ((sinceMs: number) => import("@cairn/contract").CodexSpeed | undefined) | undefined,
     museMode: undefined as ((sinceMs: number) => Promise<string | undefined>) | undefined,
   };
   const cache = new AgentIdentityCache(path, () => undefined);
@@ -179,6 +181,7 @@ async function rig(context: TestContext, records: readonly AgentIdentityRecord[]
       // As a new Claude: nothing recorded before its first prompt, and no settings file asks for bypass.
       readMode: (_sessionId, startedAt) => state.mode?.(startedAt) ?? Promise.resolve(undefined),
       readCodexMode: () => Promise.resolve(state.codexMode),
+      readCodexSpeed: (_sessionId, sinceMs) => Promise.resolve(state.codexSpeed?.(sinceMs)),
       readMuseMode: (_sessionId, sinceMs) => state.museMode?.(sinceMs) ?? Promise.resolve(undefined),
       settingsBypass: () => Promise.resolve(state.settings),
     },
@@ -2637,9 +2640,10 @@ const codexInPane = { shell_pid: 10, foreground_process_group_id: 20,
 const codexLine = `codex resume ${sessionOf(1)}`;
 
 /** A Codex switch whose start has gone out; `running` puts its process where the sweep looks. */
-async function codexStarted(context: TestContext, mode: "bypass" | "default" = "default") {
+async function codexStarted(context: TestContext, mode: "bypass" | "default" = "default", speed?: "priority") {
   const lines: string[] = [];
-  const made = await switchRig(context, goneSwitch({ permissionMode: mode, forRole: true, agentRole: "orchestrator" }),
+  const made = await switchRig(context, goneSwitch({ permissionMode: mode, agentRole: "orchestrator",
+    ...(speed === undefined ? { forRole: true } : { codexSpeed: speed }) }),
     { commandLines: () => Promise.resolve(lines) }, [savedCodex()]);
   await made.list([shellPane()]);
   const running = () => {
@@ -2668,6 +2672,20 @@ void test("a Codex that came back in another mode closes its switch", async (con
   made.running();
   await made.listed();
   assert.deepEqual(await made.standing(), ["closed", "other-mode", undefined]);
+});
+
+void test("a Codex speed switch waits for the replacement's tier and closes on a different tier", async (context) => {
+  for (const speed of ["priority", "default"] as const) {
+    const made = await codexStarted(context, "default", "priority");
+    assert.equal(made.state.started[0]?.codexSpeed, "priority");
+    made.running();
+    await made.listed();
+    assert.equal((await made.stored()).switch?.state, "starting");
+    made.state.codexSpeed = sinceMs => { assert.equal(sinceMs, 500); return speed; };
+    await made.listed();
+    if (speed === "priority") assert.equal((await made.stored()).switch, undefined);
+    else assert.deepEqual(await made.standing(), ["closed", "start-refused", "Codex started at another speed"]);
+  }
 });
 
 void test("a Codex start that fails and leaves the shell in front is never done, and ends stopped", async (context) => {
@@ -2869,4 +2887,59 @@ void test("a rapid Muse resume can commit before the second list confirms the ol
   made.state.museMode = sinceMs => Promise.resolve(resumedAt < sinceMs ? undefined : "bypass");
   await made.list([shellPane()], [{ ...agent(1), agent: "muse", agent_session: tuple }]);
   assert.equal((await made.stored()).switch, undefined);
+});
+
+function heldHarnessEnd(source: AgentIdentityRecord, process = { pid: 11, startedAtMs: 100 }) {
+  return { id: "41d2919e-c45a-4c47-be18-7cc2271313bb", phase: "pending", markedAtMs: 1, children: null,
+    target: { paneId: "w1:p1", terminalId: source.lastBoundTerminalId!, sessionId: source.tuple.value, process } } as const;
+}
+
+void test("ordinary restore skips a held occurrence and starts its later replacement", async context => {
+  const source = record(1);
+  const hold = heldHarnessEnd(source);
+  const made = await rig(context, [{ ...source, harnessEnd: hold }, record(2)]);
+  await made.list([pane(1), pane(2)]);
+  assert.deepEqual(made.state.started.map(target => target.sessionId), [sessionOf(2)]);
+  assert.equal(made.state.takes, 1);
+  made.rewrite([{ cairnAgentId: source.cairnAgentId, attached: { cwd: FOLDER,
+    harnessEndRead: { id: hold.id, process: { ...hold.target.process, startedAtMs: 200 } } } }]);
+  await made.list([pane(1), pane(2)]);
+  assert.deepEqual(made.state.started.map(target => target.sessionId), [sessionOf(2), sessionOf(1)]);
+});
+
+void test("restore rechecks a harness hold under the attempt write", async context => {
+  const source = record(1);
+  const held = heldHarnessEnd(source);
+  let install: () => Promise<void> = () => assert.fail("store unavailable");
+  const made = await rig(context, [source], { processInfo: async () => { await install(); return SHELL; } });
+  install = async () => { await updateHarnessEnd(made.path, source.cairnAgentId, () => held); };
+  await made.list([pane(1)]);
+  assert.equal(await made.tried(1), undefined);
+  assert.deepEqual(made.state.started, []);
+});
+
+void test("an already stored permission switch cannot restart a held occurrence", async context => {
+  const source = record(1, { lastBoundTerminalId: "new-1", switch: goneSwitch() });
+  const made = await rig(context, [{ ...source, harnessEnd: heldHarnessEnd(source) }], { gate: undefined });
+  await made.list([shellPane()]);
+  assert.equal(made.state.started.length, 0);
+  await updateHarnessEnd(made.path, source.cairnAgentId, () => null);
+  await made.list([shellPane()]);
+  assert.deepEqual(made.state.started.map(target => target.sessionId), [sessionOf(1)]);
+});
+
+void test("the binder keeps an unread occurrence held and records a proved replacement", async context => {
+  const original = record(1);
+  const hold = heldHarnessEnd(original);
+  const source = { ...original, harnessEnd: hold };
+  const made = await rig(context, [source]);
+  const shown = { ...agent(1, "old-1"), cwd: FOLDER };
+  const view = { panes: [pane(1, { terminalId: "old-1" })], run: undefined, counts: { since: new Map() }, nowMs: 2 };
+  const stamped = (readAtMs: number) => stampFeedEvent({ event: "agent.list", agents: [shown] }, { kind: "ok", records: [source] },
+    "default", () => ({ listedSession: source.tuple.value, readAtMs, process: { pid: 11, startedAtMs: 200 } }), view);
+  assert.equal(stamped(1).attachments.length, 0);
+  await rewriteIdentityHints(made.path, stamped(2).changes);
+  const stored = await readAgentIdentities(made.path);
+  assert.ok(stored.kind === "ok");
+  assert.deepEqual(stored.records[0]?.attached?.harnessEndRead, { id: hold.id, process: { pid: 11, startedAtMs: 200 } });
 });

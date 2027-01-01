@@ -93,6 +93,7 @@ const fleetWideClientMessageTypes: ReadonlySet<string> = new Set([
   "agent.spawn.managed",
   "usage.get",
   "fleet.health.get",
+  "fleet-agents-request",
   "operator.ask.request",
   "operator.ask.run",
   "operator.ask.output",
@@ -137,6 +138,7 @@ const fleetWideClientMessageTypes: ReadonlySet<string> = new Set([
   "tracked-work.orchestrator.set",
   "tracked-work.director.request",
   "tracked-work.board-setting.request",
+  "tracked-work.workflow-setting.request",
   "glossary.define",
 ]);
 
@@ -1130,8 +1132,8 @@ void test("the current machines decoder accepts an omitted or boolean webAddress
   assert.throws(() => parseServerMessage({ ...reply, result: { ...reply.result, webAddress: true } }), ZodError);
 });
 
-void test("the board setting's actions come last in the director's union, and its change is strict but leaves bad values to the host", () => {
-  assert.deepEqual(trackedWorkDirectorRequestSchema.shape.operation.options.map(({ shape }) => shape.action.value), ["add", "set-orchestrator", "directed-crews", "paid-agents", "machines", "move-status", "board-setting", "set-board-setting"]);
+void test("the director's union includes the setting actions, and the board change is strict but leaves bad values to the host", () => {
+  assert.deepEqual(trackedWorkDirectorRequestSchema.shape.operation.options.map(({ shape }) => shape.action.value), ["add", "set-orchestrator", "directed-crews", "paid-agents", "machines", "move-status", "board-setting", "set-board-setting", "workflow-setting"]);
   const request = { type: "tracked-work.board-setting.request", requestId: "r" };
   for (const accepted of [request, { ...request, change: { limit: 99 } }, { ...request, change: { projects: ["item-1", "item-1"] } }]) assert.deepEqual(parseClientMessage(accepted), accepted);
   for (const refused of [{ ...request, by: "operator" }, { ...request, change: { limit: 1, projcts: [] } }, { ...request, change: { limit: 1.5 } }, { ...request, change: { projects: "item-1" } }]) assert.throws(() => parseClientMessage(refused), JSON.stringify(refused));
@@ -1222,6 +1224,9 @@ void test("every refused switch step has its fixed words", () => {
     queued: "A message is queued",
     sameMode: "Already runs that permission mode",
     sameModel: "Already runs that model",
+    sameSpeed: "Already runs at that speed",
+    otherSpeed: "Codex started at another speed",
+    speedUnread: "Codex speed unread",
     modelNotServed: "That model is not served here",
     modelsUnread: "Model list unread",
     modelNotPassed: "The start would not pass the model",

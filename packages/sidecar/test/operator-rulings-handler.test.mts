@@ -252,6 +252,7 @@ type SeedMember = Readonly<{
   id: string;
   identifier: string;
   category: "started" | "completed" | "canceled";
+  statusName?: string;
   pr?: Readonly<{ id: string; state: "open" | "merged" }>;
 }>;
 
@@ -283,7 +284,7 @@ function commitMembership(store: TrackedWorkStore, slugId: string, itemId: strin
   store.commitRefresh(membershipTicket.ticket, {
     outcome: "read", readAt, sourceChangedAt: readAt,
     snapshot: {
-      members: members.map(({ id, identifier, category }) => ({
+      members: members.map(({ id, identifier, category, statusName }) => ({
         issueRef: { connectionId: "linear-main", externalId: id },
         presence: "present" as const,
         identifier,
@@ -291,7 +292,7 @@ function commitMembership(store: TrackedWorkStore, slugId: string, itemId: strin
         url: `https://localhost/issue/${identifier}`,
         teamId: "team-1",
         workflowStateId: `state-${category}`,
-        workflowStateName: category,
+        workflowStateName: statusName ?? category,
         category,
         priorityRank: null,
         transitions: [],
@@ -410,6 +411,29 @@ void test("handler work-closed check clears a work-bound ruling only when Linear
     const cleared = resultOf(await send({ action: "clear", id, setAt: at, clearedAt: later, clearedReason: "closed" }), "entry");
     assert.equal(cleared.changed, true, id);
   }
+});
+
+void test("a rollout wait keeps rulings open for the project and for stored, outside and live tickets", { timeout: ceiling }, async context => {
+  const tracked = openTracked(context);
+  const slug = "sample-project";
+  const connectionId = "linear-main";
+  const waiting = "Queued for rollout";
+  const itemId = seedTrackedProject(tracked, slug, [{ id: "stored", identifier: "TEST-1", category: "completed", statusName: waiting }]);
+  const projectRef = { connectionId, externalId: slug };
+  const workflow = tracked.beginRefresh(projectRef, { role: "workflow", repository: "sample/project" }, at, itemId);
+  assert.equal(workflow.kind, "begun");
+  assert.equal(tracked.commitRefresh(workflow.ticket, { outcome: "read", readAt: at, sourceChangedAt: null,
+    snapshot: { version: 1, postMerge: { onMerge: waiting, onDeploy: "Shipped" } } }).kind, "accepted");
+  tracked.saveOutsideTickets(connectionId, new Map([["TEST-2", { failure: null, answer: { readAt: at,
+    ticket: { issueId: "outside", key: "TEST-2", category: "completed", statusName: waiting,
+      url: "https://localhost/issue/TEST-2", projectUrl: "https://localhost/project/sample-project" } } }]]));
+  const lookup: LookUpTicket = (key) => key === "TEST-3" ? Promise.resolve((onProject) => {
+    onProject?.({ id: slug, slugId: slug, link: {} }, connectionId);
+    return { outcome: "read", readAt: later, ticket: { key, title: key, status: { category: "completed", name: waiting }, project: slug, updatedAt: later } };
+  }) : ticketsUnavailable(key);
+  const check = createRulingWorkClosed({ lookUpTicket: lookup, trackedStore: () => tracked, connections: () => [{ connectionId }], onError: assert.fail });
+  const closed = await Promise.all([slug, "TEST-1", "TEST-2", "TEST-3"].map(async (key) => (await check([key]))()));
+  assert.deepEqual(closed, [false, false, false, false]);
 });
 
 void test("abandoned tracked project refuses receiptless clear", { timeout: ceiling }, async context => {

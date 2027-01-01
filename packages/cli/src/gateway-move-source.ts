@@ -136,6 +136,7 @@ type InspectedImage = Readonly<{ Size: number; Architecture: string; RepoDigests
 async function readContainer(inputs: ReadOldGatewayInputs, plan: ContainerPlan, kind: ModelBalancerId, logDriver: string, helpers: CheckHelpers): Promise<GatewayMoveContainer | GatewayMoveRefusal> {
   const launch = await readLaunch(inputs, plan, kind, logDriver);
   if ("code" in launch) return launch;
+  if ("stream" in launch.transfer) return refusal("custom-image", `${plan.name} runs a custom image that cannot move yet.`, { container: plan.name });
   const { adapter, signal } = inputs;
   const measured = await helperOutput(adapter, ["run", "--rm", "--network", "none", "--user", "0", "--entrypoint", "du",
     "--volume", `${plan.volume}:/measure:ro`, launch.imageId, "-sk", "/measure"], `Docker could not measure volume ${plan.volume}.`, signal ?? new AbortController().signal, [], helpers);
@@ -148,7 +149,10 @@ type GatewayLaunch = Omit<GatewayMoveContainer, "volumeBytes">;
 /** The saved hold identifies the source even after Docker has renamed its containers. */
 export async function readHeldGatewayLaunch(inputs: LaunchInputs & Pick<ReadOldGatewayInputs, "stateDirectory">,
   held: readonly HeldGateway[]): Promise<readonly GatewayLaunch[]> {
-  const logDriver = await dockerText(inputs.adapter, ["info", "--format", "{{.LoggingDriver}}"], "read the engine's log driver", inputs.signal);
+  const logDriver = await dockerText(inputs.adapter, ["info", "--format", "{{.LoggingDriver}}"], "read the engine's log driver", inputs.signal).catch((error: unknown) => {
+    if (inputs.signal?.aborted) throw error;
+    throw new GatewayDockerUnreachable("Docker does not answer on this machine.", { cause: error });
+  });
   const kinds = setUpBalancers(inputs.gateway, undefined, inputs.stateDirectory);
   const plan = buildPlan(inputs.stateDirectory, undefined, kinds);
   if (plan === undefined || kinds.length === 0) throw new Error("The saved stop has no valid gateway plan.");
@@ -181,8 +185,9 @@ async function readLaunch(inputs: LaunchInputs, plan: ContainerPlan, kind: Model
   const image = dockerInspection<InspectedImage>(await dockerText(adapter, ["image", "inspect", "--format", "{{json .}}", container.Image], `read ${name}'s image`, signal), `${name}'s image`);
   const reference = container.Config.Image;
   const pin = findGatewayPin(kind, reference);
-  const named = kind === "codex" && inputs.codexGatewayImage === container.Image;
-  if (!named && (pin === undefined || !(image.RepoDigests ?? []).includes(pin.repoDigest))) {
+  const digest = image.RepoDigests?.find(candidate => candidate === pin?.repoDigest);
+  const named = digest === undefined && kind === "codex" && inputs.codexGatewayImage === container.Image;
+  if (!named && digest === undefined) {
     return refusal("image-unknown", `${name} runs an image that Cairn does not know.`, { gateway: kind, container: name });
   }
   const resource = gateway.resources.find((entry) => entry.kind === "container" && entry.name === name);
@@ -200,7 +205,7 @@ async function readLaunch(inputs: LaunchInputs, plan: ContainerPlan, kind: Model
   const ownEntrypoint = entrypoint !== null && !same(entrypoint, image.Config.Entrypoint);
   return {
     kind, plan, id: container.Id, image: named ? container.Image : reference, imageId: container.Image, architecture: image.Architecture,
-    transfer: named ? { stream: true } : { pull: pin!.repoDigest },
+    transfer: named ? { stream: true } : { pull: digest! },
     imageBytes: image.Size,
     environment: new PrivateEnvironment(new Map(environment)),
     // Docker drops the image's command beside another entrypoint, so the command goes along then.

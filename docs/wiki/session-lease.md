@@ -36,8 +36,8 @@ chat before sending it again.
 A page you have left keeps the agent for at most a minute, or longer while that agent is restarting.
 If `cairn lane stop` reads `Open or restarting in Cairn Web. Retry a minute after that ends.`, do that.
 
-From its own pane, the named director can close a crew lane or orchestrator with
-`director_agent_stop`. Give the agent's exact name and add `machine` if the name is on several
+From its own pane, the named director can close an agent under it, started by it, or in its crews
+with `director_agent_stop`. Give the agent's exact name and add `machine` if the name is on several
 machines. Set `withLanesLeft` to skip the fleet-wide running-lanes check when stopping an
 orchestrator you direct. Cairn still needs to read every fleet machine's agent list and the
 orchestrator's own parent chain. If the agent leads a crew by name alone, run

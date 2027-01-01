@@ -101,6 +101,10 @@ void test("a ticket opened without a keel task shows Unkeeled, its title and lin
     entry.issueRef.externalId === mappedRef.externalId ? { ...entry, category: "completed" as const } : entry) };
   const taskView = taskDetail(finishedTask, { kind: "task", task: "9.8" }) ?? assert.fail("no finished task");
   assert.equal(taskView.lane, null);
+  const waiting = { ...finishedTask, assignments: [{ issueRef: mappedRef, task: "9.8", lane: { agentId: "test-agent", name: "rollout", node: "box" },
+    rowState: "idle" as const, since: null }], members: finishedTask.members.map((entry) => entry.issueRef.externalId === mappedRef.externalId
+    ? { ...entry, postMergeStatus: "Queued for rollout" } : entry) };
+  assert.equal(taskDetail(waiting, { kind: "task", task: "9.8" })?.lane, "rollout · Idle");
   assert.doesNotMatch(renderToStaticMarkup(createElement(TaskDetailBody, { view: taskView })), /<dt[^>]*>Lane<\/dt>/u);
 });
 

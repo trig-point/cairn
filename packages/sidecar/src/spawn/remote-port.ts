@@ -1,3 +1,4 @@
+import { PRODUCT_NAME } from "@cairn/contract/config-values";
 import { herdrAgentKindFor, herdrSessionSourceFor, supportedAgentKindFor, PAID_KEY_PREFIX, type LaunchRoute } from "@cairn/contract";
 import { idleComposerReading } from "@cairn/connector";
 import { EXPECTED_REPOSITORY_REFUSALS, SIGN_IN_START_REFUSALS, maxPaneReadLines, supportsWaitingStart,
@@ -5,7 +6,7 @@ import { EXPECTED_REPOSITORY_REFUSALS, SIGN_IN_START_REFUSALS, maxPaneReadLines,
 import { occurrenceLeaseKey } from "../lease/index.ts";
 import type { LaneCopyActionPayload, WorkspaceCreateActionResult } from "@cairn/contract/fleet";
 import type { LaneCopyAnswer } from "./own-copy.ts";
-import { LANE_COPY_REFUSALS, MUSE_UNCHECKED_REFUSALS, AGENT_SWITCH_REFUSALS, GATEWAYS_MOVING, ANY_TEAM_LANE_TICKET_PROTOCOL_VERSION, supportsExpectedRepository, codexVersionRefusalLine, geminiModelMismatchLine, GEMINI_GATEWAY_REFUSALS, MUSE_GATEWAY_REFUSALS, isMayBeOpenCause, isGeminiModelUnlistedCause, MCP_LIST_REFUSAL_CAUSES, sameManagedRoute, type ManagedRoute } from "@cairn/contract/fleet";
+import { startRefusalDisplay, LANE_COPY_REFUSALS, MUSE_UNCHECKED_REFUSALS, AGENT_SWITCH_REFUSALS, GATEWAYS_MOVING, ANY_TEAM_LANE_TICKET_PROTOCOL_VERSION, supportsExpectedRepository, codexVersionRefusalLine, geminiModelMismatchLine, GEMINI_GATEWAY_REFUSALS, MUSE_GATEWAY_REFUSALS, isMayBeOpenCause, isGeminiModelUnlistedCause, MCP_LIST_REFUSAL_CAUSES, sameManagedRoute, type ManagedRoute } from "@cairn/contract/fleet";
 import { ReservationRefused, rowMatchesReadySettlement, type LaneReservations, type RecoveredAttempt } from "./reservations.ts";
 import type { LaunchKey, LaunchOccupant, LaunchTarget } from "./launches.ts";
 import { startupClassifiers } from "../spawn-relay.ts";
@@ -1465,7 +1466,9 @@ function throwCanaryCreateRefusal(requester: SpawnRequester, settlement: Dispatc
 function geminiGatewayCause(reason: unknown): string | undefined {
   const cause = typeof reason === "object" && reason !== null && "cause" in reason ? reason.cause : undefined;
   if (typeof cause === "string" && (isMayBeOpenCause(cause) || isGeminiModelUnlistedCause(cause))) return cause;
-  return [...Object.values(GEMINI_GATEWAY_REFUSALS), ...Object.values(MUSE_GATEWAY_REFUSALS)].find(candidate => candidate === cause);
+  const match = [...Object.values(GEMINI_GATEWAY_REFUSALS), ...Object.values(MUSE_GATEWAY_REFUSALS)]
+    .find(candidate => candidate === cause || startRefusalDisplay(candidate) === cause);
+  return match === undefined ? undefined : startRefusalDisplay(match);
 }
 
 function failureCodeField(settlement: Readonly<{ cause: string }> & object): { code: string } {
@@ -1551,7 +1554,7 @@ function laneTicketField(requester: SpawnRequester, nodeId: string, version: num
   if (ticket === undefined) return {};
   if (ticket.startsWith("CAI-")) return version === 0 ? {} : { ticket };
   if (version < ANY_TEAM_LANE_TICKET_PROTOCOL_VERSION) {
-    throw new SpawnAdapterFailure(`Upgrade Cairn on ${nodeId} to start a lane for ${ticket}`, { dispatch: "not dispatched" });
+    throw new SpawnAdapterFailure(`Upgrade ${PRODUCT_NAME} on ${nodeId} to start a lane for ${ticket}`, { dispatch: "not dispatched" });
   }
   return { ticket };
 }
@@ -1577,26 +1580,28 @@ export async function checkWaitingLaunchPane(authority: MachineAuthorityRegistry
   };
   const terminal = await readTerminal();
   if (terminal === undefined) return "unknown";
-  if (terminal.movedTo !== undefined) return "live";
-  if (terminal.state !== "live") return "missing";
+  const currentPaneId = terminal.movedTo?.paneId ?? pane.paneId;
+  if (terminal.movedTo === undefined && terminal.state === "gone") return "missing";
 
   // An empty shell can still have a start waiting at the daemon.
   authority.flushUnresolvedMutations(nodeId, "launch-recovery");
-  const empty = await withCurrentFenceReadiness<boolean | Promise<boolean>>({
-    authority, nodeId, deadline, timer, onTimedOut: () => false, onWaitRejected: () => false,
+  const occupancy = await withCurrentFenceReadiness<PaneOccupancy["status"] | Promise<PaneOccupancy["status"]>>({
+    authority, nodeId, deadline, timer, onTimedOut: () => "unknown", onWaitRejected: () => "unknown",
     runReady: async () => {
       const { acknowledgedFence } = authority.controlReadiness(nodeId);
-      if (acknowledgedFence === undefined || !authority.ownsMutation(nodeId, leg, acknowledgedFence, daemonGeneration)) return false;
-      const read = authority.dispatch(nodeId, caller, "pane.occupancy", { paneId: pane.paneId }, { deadline, mutation: false });
-      if (read.kind === "refused") return false;
+      if (acknowledgedFence === undefined || !authority.ownsMutation(nodeId, leg, acknowledgedFence, daemonGeneration)) return "unknown";
+      const read = authority.dispatch(nodeId, caller, "pane.occupancy", { paneId: currentPaneId }, { deadline, mutation: false });
+      if (read.kind === "refused") return "unknown";
       const { settlement } = await read.settled;
-      return settlement.outcome === "ok" && settlement.result.status === "empty"
-        && authority.ownsMutation(nodeId, leg, acknowledgedFence, daemonGeneration);
+      return settlement.outcome === "ok" && authority.ownsMutation(nodeId, leg, acknowledgedFence, daemonGeneration)
+        ? settlement.result.status : "unknown";
     },
   });
-  if (!empty) return "unknown";
+  if (occupancy === "occupied") return "live";
+  if (occupancy !== "empty") return "unknown";
   const after = await readTerminal();
-  return after === undefined ? "unknown" : after.movedTo === undefined ? "missing" : "live";
+  return after === undefined || (after.movedTo?.paneId ?? pane.paneId) !== currentPaneId
+    || (terminal.state === "replaced" && terminal.movedTo === undefined && after.state === "live") ? "unknown" : "missing";
 }
 
 // A member below 61 would drop the field and start in whatever the folder holds.
@@ -1604,9 +1609,9 @@ function expectedRepositoryField(requester: SpawnRequester, nodeId: string, vers
   const { expectedRepository } = requester;
   if (expectedRepository === undefined) return {};
   // A dropped connection leaves no version, which says nothing about the machine's Cairn.
-  if (version === undefined) throw new SpawnAdapterFailure(`Cairn's version on ${nodeId} is not known`, { dispatch: "not dispatched" });
+  if (version === undefined) throw new SpawnAdapterFailure(`${PRODUCT_NAME}'s version on ${nodeId} is not known`, { dispatch: "not dispatched" });
   if (!supportsExpectedRepository(version)) {
-    throw new SpawnAdapterFailure(`Upgrade Cairn on ${nodeId} to start a lane for ${expectedRepository}`, { code: UPGRADE_NEEDED, dispatch: "not dispatched" });
+    throw new SpawnAdapterFailure(`Upgrade ${PRODUCT_NAME} on ${nodeId} to start a lane for ${expectedRepository}`, { code: UPGRADE_NEEDED, dispatch: "not dispatched" });
   }
   return { expectedRepository };
 }
@@ -1650,9 +1655,11 @@ function settlementReason(settlement: Readonly<{
   cause: string;
   reason?: unknown;
 }>): string {
-  return settlement.reason === undefined
-    ? settlement.cause
-    : `${settlement.cause}: ${JSON.stringify(settlement.reason)}`;
+  if (settlement.reason === undefined) return settlement.cause;
+  const reason = settlement.reason;
+  const display = typeof reason === "object" && reason !== null && "cause" in reason && typeof reason.cause === "string"
+    ? { ...reason, cause: startRefusalDisplay(reason.cause) } : reason;
+  return `${settlement.cause}: ${JSON.stringify(display)}`;
 }
 
 // These refusals occur before the launch write. Pane cleanup still checks occupancy.

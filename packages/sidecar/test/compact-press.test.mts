@@ -10,6 +10,7 @@ import { handoffConfirmationLine } from "@cairn/contract/fleet";
 import { agentCompactDisposition, CompactPresses, ENDED_SHOWN_MILLISECONDS, type CompactPressOptions } from "../src/compact-press.ts";
 import type { RouterHandlerContext } from "../src/router/router.ts";
 import { SenderIdentityStore } from "../src/sender-identity.ts";
+import { agentList, CLAUDE_EMPTY_PROMPT_SCREEN, createQuestionHarness, rawAgent, withFakeClock } from "./feed-question-harness.mts";
 
 const TARGET = { nodeId: "laptop", sessionId: "session-a" };
 const SENDER = { kind: "operator", via: "web" } as const;
@@ -17,6 +18,7 @@ const SENDER = { kind: "operator", via: "web" } as const;
 type World = {
   agent: Record<string, unknown> | undefined;
   terminalId: string;
+  secondPane?: true;
   /** What the next handoff and compaction reads answer; the last answer repeats. */
   handoff: (string | (() => string))[];
   compaction: (string | (() => string))[];
@@ -47,7 +49,7 @@ async function storePath(context: test.TestContext): Promise<string> {
   return path;
 }
 
-function host(context: test.TestContext, path: string, world: Partial<World> = {}) {
+function host(context: test.TestContext, path: string, world: Partial<World> = {}, liveFeed?: Pick<CompactPressOptions["feed"], "getRoster" | "rosterTargets">) {
   const state: World = { agent: idleAgent(), terminalId: "terminal-1", handoff: ["confirmed"], compaction: ["compacted"],
     refuse: () => undefined, onSend: () => undefined, ...world };
   const identities = new SenderIdentityStore({ path, readDesignatedDirector: () => undefined });
@@ -61,8 +63,15 @@ function host(context: test.TestContext, path: string, world: Partial<World> = {
   const ended = new Promise<void>((resolve) => { finish = resolve; });
   const presses = new CompactPresses({
     feed: {
-      getRoster: () => state.agent === undefined ? [] : [{ nodeId: TARGET.nodeId, message: state.agent }],
-      rosterTargets: () => [{ occurrenceId: state.agent?.occurrenceId, terminalId: state.terminalId }],
+      getRoster: () => state.agent === undefined ? [] : [
+        { nodeId: TARGET.nodeId, message: state.agent },
+        ...(state.secondPane ? [{ nodeId: TARGET.nodeId, message: { ...state.agent, occurrenceId: "occurrence-2" } }] : []),
+      ],
+      rosterTargets: () => [
+        { occurrenceId: state.agent?.occurrenceId, terminalId: state.terminalId },
+        ...(state.secondPane ? [{ occurrenceId: "occurrence-2", terminalId: "terminal-2" }] : []),
+      ],
+      ...(liveFeed === undefined ? {} : { getRoster: () => liveFeed.getRoster({ completedOnly: true }), rosterTargets: liveFeed.rosterTargets.bind(liveFeed) }),
       restateCompactPress: () => { if (presses.view(TARGET.nodeId, TARGET.sessionId)?.step === "ended") finish(); },
     },
     identities,
@@ -218,6 +227,49 @@ void test("an agent that is working, asking or running background work gets noth
   }
 });
 
+void test("Compact refuses while a confirmed idle pane is being reread", async (context) => {
+  const path = await storePath(context);
+  await withFakeClock(async clock => {
+    const { source, consumer, reader, close } = createQuestionHarness({ nodeId: TARGET.nodeId });
+    const press = host(context, path, {}, consumer);
+    const snapshot = rawAgent("a", { agent_status: "idle", state_change_seq: 1 });
+    try {
+      source.open(1);
+      reader.screens.set("pane-a", CLAUDE_EMPTY_PROMPT_SCREEN);
+      source.emit(agentList([snapshot]));
+      await clock.flush();
+      reader.unreadablePanes.add("pane-a");
+      source.emit(agentList([{ ...snapshot, state_change_seq: 2 }]));
+      await clock.flush();
+      assert.equal(press.presses.start("press-1", TARGET, SENDER, true), "Agent is busy");
+      assert.deepEqual(press.commands(), []);
+    } finally { close(); }
+  });
+});
+
+void test("Compact rechecks input after both writes have waited their turn", async (context) => {
+  const recorded = [];
+  for (const step of ["question", "compact"] as const) {
+    const agent = idleAgent();
+    const press = host(context, await storePath(context), { agent, beforeClaim: prompt => {
+      if ((prompt === "/compact" ? "compact" : "question") === step) agent.state = "unknown";
+    } });
+    press.presses.start("press-1", TARGET, SENDER);
+    await press.ended;
+    recorded.push([step, press.commands(), press.view()?.reason]);
+  }
+  assert.deepEqual(recorded, [["question", [], "send-refused"], ["compact", ["question"], "send-refused"]]);
+});
+
+void test("Compact refuses a session open in two panes", async (context) => {
+  const press = host(context, await storePath(context), { secondPane: true });
+  for (const anyway of [false, true]) {
+    assert.equal(press.presses.start("press-shared", TARGET, SENDER, anyway), "Session is open in two panes");
+    assert.deepEqual(press.commands(), []);
+    assert.equal(press.view(), undefined);
+  }
+});
+
 void test("a second press cancels before /compact is sent and is too late after", async (context) => {
   await context.test("before", async (nested) => {
     const press = host(nested, await storePath(nested), { onSend: (text) => { if (text === "/compact") press.presses.cancel(TARGET); } });
@@ -362,8 +414,8 @@ void test("handoff timeout reports the last proof and logs failed reads once", a
     ["pending", "unknown", "Conversation unreadable"],
   ] as const) {
     const agent = idleAgent();
-    const press = host(context, await storePath(context), { agent, handoff: [reading], ...(proofFailure === undefined ? {} : { proofFailure }),
-      onSend: () => { agent.state = "running"; } });
+    const press = host(context, await storePath(context), { agent, handoff: [() => { agent.state = "running"; return reading; }],
+      ...(proofFailure === undefined ? {} : { proofFailure }) });
     press.presses.start("press-1", TARGET, SENDER);
     await press.ended;
     assert.equal(press.now(), 900_000);
@@ -382,8 +434,8 @@ void test("handoff timeout reports the last proof and logs failed reads once", a
 
 void test("compaction times out after ten minutes while the agent works", async (context) => {
   const agent = idleAgent();
-  const press = host(context, await storePath(context), { agent, compaction: ["pending"],
-    onSend: () => { agent.state = "running"; } });
+  const press = host(context, await storePath(context), { agent,
+    compaction: [() => { agent.state = "running"; return "pending"; }] });
   press.presses.start("press-1", TARGET, SENDER, true);
   await press.ended;
   assert.equal(press.now(), 600_000);

@@ -555,7 +555,7 @@ void test("a receipt replay names the endpoints in its preview and before it rem
   const context: ReplayContext = { environment: { HOME: home }, platform: "darwin", print: (line) => printed.push(line), launchd: undefined, docker: geminiDocker,
     git: undefined, userPath: undefined, github: undefined, removeAgentClis: false, ask: undefined };
   const plan = await planReplay(loaded, base, context);
-  const line = "Endpoints and their keys are deleted too: local.";
+  const line = "Any Grok account is deleted too. Endpoints and their keys are deleted too: local.";
   assert.ok(previewReplay(plan, false).includes(line), previewReplay(plan, false).join("\n"));
   await applyReplay(plan, base, context);
   const warned = printed.indexOf(line);

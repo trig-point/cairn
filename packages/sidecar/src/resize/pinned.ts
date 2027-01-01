@@ -1,3 +1,4 @@
+import { PRODUCT_NAME } from "@cairn/contract/config-values";
 import { live } from "../terminal-operator.ts";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
@@ -379,7 +380,7 @@ export function directorPaneSizeDisposition(options: DirectorOptions): RouterDis
       if (target === undefined) return refuse("no such agent");
       // The setting is kept under this ID, so without it another agent could be given the setting later.
       const { cairnAgentId } = target;
-      if (target.cairnAgentIdStatus !== "bound" || !cairnAgentId) return refuse("the agent has no confirmed Cairn ID");
+      if (target.cairnAgentIdStatus !== "bound" || !cairnAgentId) return refuse(`the agent has no confirmed ${PRODUCT_NAME} ID`);
       if (action !== "read") {
         options.pinned.set(nodeId, cairnAgentId, action === "keep");
         if (action === "release") options.sizeChanged(nodeId, target.paneId);

@@ -9,11 +9,11 @@ import test, { type TestContext } from "node:test";
 import { resolveConfigFilePath } from "@cairn/contract/config";
 import type { RetryClock } from "@cairn/contract/connect-retry";
 import { CONNECTOR_PROTOCOL_VERSION, machineSubprotocols, parseSidecarFrame, serializeFrame } from "@cairn/contract/fleet";
-import { MOVE_QUESTION_FILE_NAME, MOVE_RECORD_PATH, movePlanDigest, readHostMove, readMoveAnswer, removeHostMove, removeMoveQuestion, saveMoveQuestion, saveMoveView, saveMoveYes, writeHostMove, type GatewayStepCall, type GatewayStepRequest } from "@cairn/contract/host-move";
+import { MOVE_QUESTION_FILE_NAME, MOVE_RECORD_PATH, movePlanDigest, readHostMove, readMoveAnswer, removeHostMove, removeMoveAnswer, removeMoveQuestion, saveMoveQuestion, saveMoveView, saveMoveYes, writeHostMove, type GatewayStepCall, type GatewayStepRequest } from "@cairn/contract/host-move";
 import { readRecordEntries, resolveHostRecordPaths, saveRecordCopy, type HostRecordEntry } from "@cairn/contract/host-record";
 import { MOVE_PROGRAM_REPORT_PARAMETER, openProgramRun, PROGRAM_RUN_SEEN_EVERY_MILLISECONDS, PROGRAM_RUN_SILENT_AFTER_MILLISECONDS,
   readProgramRun, readUpdatesHeldSync, removeProgramRun, resolveProgramRunPath, saveProgramRun, saveRoleMoveDecision } from "@cairn/contract/program-run";
-import { askGatewayStep, continueRoleMove, exchangeMoveRecord, localRecordCopy, remoteRecordCopy, resolveRoleMoveLockPath, roleMoveSteps, tryTakeRunLock, type RoleMoveParts } from "@cairn/host-service";
+import { continueRoleMove, exchangeMoveRecord, localRecordCopy, remoteRecordCopy, resolveRoleMoveLockPath, roleMoveSteps, tryTakeRunLock, type RoleMoveParts } from "@cairn/host-service";
 import { followMoveRecords } from "@cairn/connector";
 import WebSocket from "ws";
 import { machineSecretHash, RevocableMachineRegistry, StaticMachineRegistry } from "../src/connector-uplink/registry.ts";
@@ -495,10 +495,22 @@ void test("gateway steps require a current authenticated grant and outlive their
   await record([entry]);
   const journal = await readProgramRun("role-move", environment);
   assert.equal(journal.kind, "run");
-  await saveProgramRun({ ...journal.run, recordAt: entry.at }, environment);
+  const held = { ...journal.run, recordAt: entry.at,
+    steps: [{ name: "hold-source", state: "finished" as const, at: entry.at, reason: null }] };
+  await saveProgramRun(held, environment);
   const request = { phase: "open", attempt: 1, number: entry.number, recordAt: entry.at, runStartedAt: journal.run.startedAt,
     old: "old", destination: "new", receiverKey: entry.receiverKey, step: "pack" } as const satisfies GatewayStepRequest;
   const route = createMoveRecordRoute(environment);
+  await context.test("pack and unpack require a finished source hold", async () => {
+    for (const [step, machine] of [["pack", "old"], ["unpack", "new"]] as const) {
+      await saveMoveQuestion({ question: 29, machine, save: null, stepCall: { action: "dispatch", request: { ...request, step } } }, environment);
+      await saveProgramRun({ ...held, steps: [{ name: "hold-source", state: "begun", at: entry.at, reason: null }] }, environment);
+      assert.equal(await route(machine), undefined, step);
+      await saveProgramRun(held, environment);
+      assert.equal((await route(machine))?.message.question, 29, step);
+    }
+    await removeMoveQuestion(environment);
+  });
   const stop = new AbortController();
   context.after(() => stop.abort());
   const finish = Promise.withResolvers<void>();
@@ -534,14 +546,23 @@ void test("gateway steps require a current authenticated grant and outlive their
       waiters.delete(machine);
       resume();
     };
-    const ask = (machine: string, call: GatewayStepCall) => askGatewayStep(machine, call, environment, {
-      now: () => 0,
-      async wait() {
-        const prior = waiters.get(machine);
+    let lastQuestion = 39;
+    const ask = async (machine: string, stepCall: GatewayStepCall) => {
+      const question = ++lastQuestion;
+      await saveMoveQuestion({ question, machine, save: null, stepCall }, environment);
+      try {
         await tick(machine);
-        await waitForUplinkCondition(() => waiters.has(machine) && waiters.get(machine) !== prior, "the participant's next turn");
-      },
-    });
+        await waitForUplinkCondition(() => waiters.has(machine), "the participant's next turn");
+        const answer = await readMoveAnswer(environment);
+        assert.equal(answer?.question, question);
+        assert.equal(answer.machine, machine);
+        assert.ok(answer.stepResult, answer.failed);
+        return answer.stepResult;
+      } finally {
+        await removeMoveQuestion(environment);
+        await removeMoveAnswer(environment);
+      }
+    };
     const dispatch = { action: "dispatch", request } as const;
     await saveMoveQuestion({ question: 30, machine: "old", save: null, stepCall: dispatch }, environment);
     const dial = (machine: string) => exchangeMoveRecord(url + MOVE_RECORD_PATH, machineSubprotocols(credential(machine).secret),
@@ -636,7 +657,7 @@ void test("gateway steps require a current authenticated grant and outlive their
     const later = { ...request, attempt: 2 };
     assert.equal((await ask("old", { ...dispatch, request: later })).status, "ready");
     assert.equal((await ask("old", dispatch)).status, "failed");
-    assert.deepEqual(await ask("old", { action: "poll", request: later }), { status: "failed", reason: "Image metadata was missing." });
+    assert.deepEqual(await ask("old", { action: "poll", request: later }), { status: "failed", reason: "Gateway transfer failed. Retry the step or go back." });
     const stuck = { ...request, attempt: 3 };
     assert.equal((await ask("old", { ...dispatch, request: stuck })).status, "ready");
     deadline.abort();

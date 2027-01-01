@@ -1,9 +1,10 @@
 import type { DatabaseSync } from "node:sqlite";
+import { GEMINI_HELIUM_MODEL } from "@cairn/contract";
 import { storedFindingMarks, type FindingMarks, type ReviewsInput } from "@cairn/contract/review-history-tools";
 import type { ReviewCompany } from "@cairn/contract/review-panel";
 import { COUNTED_ROUND_RESULTS, REVIEW_MISSING_LIMITS, REVIEW_TOUCHES, type ReviewRound, type SourceSnapshot } from "@cairn/contract/tracked-work";
 import { judgeLeaseAge, type hostJudgeClock } from "./judge-owner.ts";
-import { judgeRun, pullRequestTokens, seatRun, type JudgeSpend, type TokenRun } from "./report-tokens.ts";
+import { judgeRun, pullRequestTokens, seatRun, unrecordedTokenModel, type JudgeSpend, type TokenRun } from "./report-tokens.ts";
 import { activeReviewRoundClause, judgeClaimAge, labelPrNumbers, selectRepo } from "./query-review.ts";
 import { repoDisplaySpellings, storedRepoCounts } from "./repo-key.ts";
 import { readRepoLinks } from "./repository-links.ts";
@@ -11,7 +12,7 @@ import { isPrNumber, roundVerdicts, type RoundVerdict } from "./round/format.ts"
 import { callerSeat, canonicalReviewSeatId } from "./round/payload.ts";
 import { hasReviewRoundServiceVersionColumn } from "./schema.ts";
 import { commitRunPullRequestsByKey, countHead, countStoredRuns, pullRequestRunKeys, readStoredRunSlices, type StoredRunSlice } from "./panel-runs.ts";
-import { gaveAnswer, needsReader } from "./review-count.ts";
+import { gaveReview, heliumReviewer, needsReader } from "./review-count.ts";
 
 type Judge = { state: "judged" | "running" | "skipped" | "never asked" } | { state: "failed"; code: string };
 
@@ -142,7 +143,7 @@ function readRounds(database: DatabaseSync, times: Times, spellings?: readonly s
 type StoredPayload = {
   selectedSeatIds?: string[];
   neonVotes?: boolean;
-  census?: { seatId: string; outcome: Record<string, unknown>; voteWeight?: number }[];
+  census?: { seatId: string; askedModel?: string; outcome: Record<string, unknown>; voteWeight?: number }[];
   findings?: { foundBy: string; corroboratedBy?: string[]; assessment?: string }[];
 };
 
@@ -179,19 +180,38 @@ const renewedSeat = "glm-gw";
 
 /** The seat's name in the report. A failed answer names its model only in the reason, and some name none. */
 function reportName(seat: string, census: StoredPayload["census"]): string {
+  const entry = census?.find((candidate) => canonicalReviewSeatId(candidate.seatId) === seat);
+  const { observedModel, reason } = entry?.outcome ?? {};
+  const helium = heliumReviewer(seat, observedModel ?? entry?.askedModel);
+  if (helium !== undefined) return helium;
   if (seat !== renewedSeat) return seat;
-  const { observedModel, reason } = census?.find((entry) => canonicalReviewSeatId(entry.seatId) === seat)?.outcome ?? {};
   const named = typeof observedModel === "string" ? observedModel : /\bmodel (\S*glm-[\w.-]*\w)/iu.exec(String(reason))?.[1];
   return `${seat} (${named ?? "model not recorded"})`;
 }
 
+const votePriority = ({ reviewed, votes, vote }: ReportSeat): number =>
+  !reviewed ? 0 : !votes ? 1 : vote === "HOLD" ? 4 : vote === "SHIP" ? 3 : 2;
+
 function detail(payload: StoredPayload, judge: Judge, timeMs: number | null, judges: readonly Run[]): RoundDetail {
   const selected = selectedSeats(payload);
   const named = (seat: string) => reportName(seat, payload.census);
+  const seats = new Map<string, ReportSeat>();
+  for (const entry of payload.census ?? []) {
+    const id = canonicalReviewSeatId(entry.seatId);
+    const name = named(id);
+    const result = reportSeat(id, entry, payload.neonVotes === true);
+    const previous = seats.get(name);
+    if (name !== GEMINI_HELIUM_MODEL || previous === undefined || votePriority(result) > votePriority(previous)) seats.set(name, result);
+  }
   return {
-    selected: selected.map(named),
-    runs: tokenRuns(payload, selected, judges).map((run) => ({ ...run, seat: named(run.seat) })),
-    seats: new Map((payload.census ?? []).map((entry) => [named(canonicalReviewSeatId(entry.seatId)), reportSeat(canonicalReviewSeatId(entry.seatId), entry, payload.neonVotes === true)])),
+    selected: [...new Set(selected.map(named))],
+    runs: tokenRuns(payload, selected, judges).map((run) => {
+      const seat = named(run.seat);
+      return seat === GEMINI_HELIUM_MODEL
+        ? { ...run, seat, seatId: seat, model: run.model === unrecordedTokenModel ? run.model : seat }
+        : { ...run, seat };
+    }),
+    seats,
     findings: (payload.findings ?? []).map((finding) => ({
       seats: new Set([finding.foundBy, ...finding.corroboratedBy ?? []].map((seat) => named(canonicalReviewSeatId(seat)))),
       assessment: finding.assessment ?? "unadjudicated",
@@ -434,7 +454,7 @@ const nonEmptyStrings = (value: unknown): readonly string[] | null =>
   Array.isArray(value) && value.every((entry): entry is string => typeof entry === "string" && entry.length > 0) ? value : null;
 
 function runReviewedSlice(run: Omit<StoredRunSlice, "machine" | "runId">): ReviewedSlice | null {
-  if (!FULL_SHA.test(run.commit) || (run.seats !== undefined && !run.seats.some(gaveAnswer))) return null;
+  if (!FULL_SHA.test(run.commit) || (run.seats !== undefined && !gaveReview({ seats: run.seats }))) return null;
   if (typeof run.targetBranch !== "string" || run.targetBranch.length === 0 || typeof run.mergeBase !== "string" || run.mergeBase.length === 0) return null;
   const changed = nonEmptyStrings(run.changedFiles), leftOut = nonEmptyStrings(run.filesNotInPatch);
   if (changed === null || changed.length === 0 || leftOut === null) return null;

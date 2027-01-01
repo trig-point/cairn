@@ -39,9 +39,11 @@ function docker(answers: readonly (readonly [RegExp, Answer | (() => Answer | Pr
   const asked: string[] = [];
   const signals: (AbortSignal | undefined)[] = [];
   const received: string[] = [];
+  const hidden: string[] = [];
   let helperId: string | undefined;
   const adapter: ModelGatewayDockerAdapter = {
-    run: async (argumentsList) => {
+    run: async (argumentsList, _mode, _signal, privacy) => {
+      if (privacy !== undefined) hidden.push(...privacy.output.map(index => argumentsList[index]!));
       const line = argumentsList.join(" ");
       asked.push(line);
       const found = answers.find(([pattern]) => pattern.test(line))?.[1];
@@ -74,7 +76,7 @@ function docker(answers: readonly (readonly [RegExp, Answer | (() => Answer | Pr
     },
     hostPath: (path) => Promise.resolve(path),
   };
-  return { adapter, asked, signals, received };
+  return { adapter, asked, signals, received, hidden };
 }
 
 const df = (free: number): Answer => ({ stdout: `Filesystem 1024-blocks Used Available Capacity Mounted\noverlay 100 1 ${free} 1% /` });
@@ -106,6 +108,19 @@ async function read(container = oldContainer(), changes: Partial<ReadOldGatewayI
 }
 const codes = (result: Readonly<{ refusals: readonly Readonly<{ code: string }>[] }>) => result.refusals.map((entry) => entry.code);
 
+void test("source prepare names a running custom Codex container without stopping it", async () => {
+  const plan = buildPlan(absolute("/made-up"), undefined, ["codex"])!.codexLb;
+  const fake = docker([[/^info .*ID/u, { stdout: "old-engine" }], [/LoggingDriver/u, { stdout: "json-file" }],
+    [/^container inspect/u, { stdout: JSON.stringify({ Id: ID, Image: IMAGE, State: { Running: true }, NetworkSettings: { Networks: {} },
+      Config: { Image: IMAGE, Hostname: ID.slice(0, 12) }, HostConfig: { RestartPolicy: { Name: "always" }, NetworkMode: "bridge", LogConfig: { Type: "json-file" },
+        PortBindings: Object.fromEntries(plan.ports.map(({ hostPort, containerPort }) => [`${containerPort}/tcp`, [{ HostIp: "127.0.0.1", HostPort: String(hostPort) }]])) },
+      Mounts: [{ Type: "volume", Name: plan.volume, Destination: plan.mountPath, RW: true }] }) }],
+    [/^image inspect/u, { stdout: '{"Size":1,"Architecture":"arm64","RepoDigests":[],"Config":{}}' }],
+    [/^volume inspect/u, { stdout: "local 0" }], [/--entrypoint du/u, { stdout: "4\t/measure" }], [/--entrypoint df/u, df(PLENTY)]]);
+  const source = await read(undefined, { adapter: fake.adapter, codexGatewayImage: IMAGE, gateway: { ...record, balancers: ["codex"] } });
+  assert.ok(!fake.asked.some(line => /^container (?:stop|kill|rename|update)\b/u.test(line)));
+  assert.match(gatewayProbeRefusal(source.refusals).refused, /custom image.*Container: codex-lb\./u);
+});
 void test("held launch reads follow the set-up gateways and preserve their launch settings", async context => {
   const stateDirectory = absolute("/made-up");
   const { teamClaude, codexLb, cliproxy } = buildPlan(stateDirectory, undefined, ["claude", "codex", "gemini"])!;
@@ -217,6 +232,28 @@ void test("an already cancelled CLI prepare disconnects without a request", asyn
   context.after(() => { assert.ok(disconnected); });
   assert.equal(disconnected, true);
   await served;
+});
+
+void test("CLI transfer replies keep private error text local", async context => {
+  const at = "2026-12-31T10:00:00.000Z";
+  const request = { step: "pack", phase: "open", attempt: 1, number: 1, old: "old", destination: "new",
+    runStartedAt: at, recordAt: at, receiverKey: "a".repeat(64) };
+  for (const [title, cancelled] of [["a transfer error stays private", false], ["a cancelled transfer reports its leftover helper", true]] as const) {
+    await context.test(title, async () => {
+      const stop = new AbortController(), replies: unknown[] = [];
+      const error = cancelled ? Object.assign(new Error(SECRET), { code: "GATEWAY_LEFTOVER" }) : new TypeError(SECRET);
+      await serveGatewayPrepare(Promise.resolve(request), stop.signal, {
+        connected: true, disconnect: () => undefined, send: value => { replies.push(value); return true; },
+      }, () => {
+        if (cancelled) stop.abort();
+        return Promise.reject(error);
+      });
+      assert.equal(JSON.stringify(replies).includes(SECRET), false);
+      assert.deepEqual(replies, [cancelled
+        ? { refused: "A gateway helper may remain. Retry the step or go back to clean up." }
+        : { refused: "Gateway transfer failed. Retry the step or go back.", errorClass: "TypeError" }]);
+    });
+  }
 });
 
 void test("the old machine refuses by name", async (t) => {
@@ -379,7 +416,7 @@ void test("images reach the new machine", async (t) => {
   const prepare = async (from: GatewayMoveSource, answers: Parameters<typeof docker>[0]) => {
     const fake = docker(answers);
     const result = await prepareImages({ source: from, adapter: fake.adapter, readImage: async (imageId) => (await exportImage(fake.adapter, imageId)).output, clock: steppedClock() });
-    return { ...result, asked: fake.asked, received: fake.received };
+    return { ...result, asked: fake.asked, received: fake.received, hidden: fake.hidden };
   };
   const loaded: Parameters<typeof docker>[0][number] = [/^image inspect/u, { stdout: HAND_BUILT }];
   await t.test("a pin is pulled by digest and tagged", async () => {
@@ -474,7 +511,9 @@ void test("images reach the new machine", async (t) => {
     }
   });
   await t.test("a hand-built image is sent and started without a network", async () => {
-    const result = await prepare(source(2455), [loaded, [/^container inspect/u, { stdout: "true" }], [/^exec/u, { stdout: "  0: 00000000:0997 00000000:0000 0A" }]]);
+    const result = await prepare(source(2455, { environment: new PrivateEnvironment(new Map([["OWNER", SECRET]])), entrypoint: "private-entrypoint", command: ["private-command"] }),
+      [loaded, [/^container inspect/u, { stdout: "true" }], [/^exec/u, { stdout: "  0: 00000000:0997 00000000:0000 0A" }]]);
+    assert.deepEqual(result.hidden, [`OWNER=${SECRET}`, "private-entrypoint", "private-command"]);
     assert.deepEqual([codes(result), [...result.images]], [[], [[IMAGE, HAND_BUILT]]]);
     assert.ok(result.asked.some((line) => /^run --detach .*--network none --log-driver none /u.test(line)));
     assert.deepEqual(result.received, ["tar"]);

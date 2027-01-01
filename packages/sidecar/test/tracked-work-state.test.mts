@@ -19,7 +19,7 @@ import {
   type TrackedState,
   type WorkflowCategory,
 } from "@cairn/contract/tracked-work";
-import { deriveTrackedWork, type ItemEvidence } from "../src/tracked-work-state.ts";
+import { decideMergeMove, deriveTrackedWork, type ItemEvidence } from "../src/tracked-work-state.ts";
 import { TrackedWorkStore, type RefreshTicket, type StoredObservation } from "../src/tracked-work-store.ts";
 
 const HOUR = 3_600_000;
@@ -29,6 +29,42 @@ const ref = (externalId: string, connectionId = "linear"): ExternalRef => ({ con
 const prRef = (id: string): ExternalRef => ref(id, "github");
 const projectRef = ref("project");
 const repoA = ref("repo-a", "github");
+
+const githubActor = { type: "integration", subType: "github" };
+const mergeState = { id: "landed", category: "completed" } as const;
+const mergeTarget = "waiting-for-release";
+const githubChange = { toStateId: mergeState.id, at: T0, sourceActor: githubActor };
+
+for (const [scenario, history, state, expected, expired, sentAt] of [
+  ["GitHub set the current completed status at merge", [githubChange], mergeState, "write"],
+  ["a newer unrelated history row does not hide the GitHub status change", [{ ...githubChange, at: T0 + 1, toStateId: null }, githubChange], mergeState, "write"],
+  ["the ticket is already in the target", [{ ...githubChange, toStateId: mergeTarget }], { ...mergeState, id: mergeTarget }, "pending"],
+  ["the target change came after the send", [{ ...githubChange, toStateId: mergeTarget }], { ...mergeState, id: mergeTarget }, "target", false, T0 - 1],
+  ["the target change came before the send", [{ ...githubChange, toStateId: mergeTarget }], { ...mergeState, id: mergeTarget }, "pending", false, T0 + 1],
+  ["the target was set before the merge", [{ ...githubChange, toStateId: mergeTarget, at: T0 - 1 }], { ...mergeState, id: mergeTarget }, "pending"],
+  ["a person set the same completed status after GitHub", [githubChange, { ...githubChange, at: T0 + 1, sourceActor: null }], mergeState, "left"],
+  ["an API caller set the completed status", [{ ...githubChange, sourceActor: { type: "oauthClient", subType: null } }], mergeState, "left"],
+  ["the history has no status changes", [{ ...githubChange, toStateId: null }], mergeState, "pending"],
+  ["GitHub changed the status before the merge", [{ ...githubChange, at: T0 - 1 }], mergeState, "pending"],
+  ["GitHub changed the status before the merge and the wait expired", [{ ...githubChange, at: T0 - 1 }], mergeState, "left", true],
+  ["the newest status change does not match the current state", [githubChange], { ...mergeState, id: "other" }, "pending"],
+  ["GitHub set a status outside the completed category", [githubChange], { ...mergeState, category: "started" }, "left"],
+  ["two newest status changes share a timestamp", [githubChange, { ...githubChange, sourceActor: null }], mergeState, "pending"],
+] as const) {
+  void test(`a merge move decides when ${scenario}`, () => {
+    const decision = decideMergeMove(state, history, T0, mergeTarget, expired, sentAt);
+    assert.equal(typeof decision === "object" ? decision.kind : decision, expected);
+  });
+}
+
+void test("only unclear history becomes unknown when the merge wait ends", () => {
+  const earlier = { ...githubChange, at: T0 - 1, sourceActor: null };
+  assert.equal(decideMergeMove(mergeState, [earlier], T0, mergeTarget, true), "left");
+  assert.equal(decideMergeMove({ ...mergeState, id: mergeTarget }, [{ ...earlier, toStateId: mergeTarget }], T0, mergeTarget, true), "target");
+  assert.equal(decideMergeMove(mergeState, [], T0, mergeTarget, true), "cannot-tell");
+  assert.equal(decideMergeMove(mergeState, [githubChange, { ...githubChange, sourceActor: null }], T0, mergeTarget, true), "cannot-tell");
+});
+
 const policy: DerivePolicy = {
   refreshIntervalMs: { project: HOUR, membership: HOUR },
   reviewStates: new Map([["team", new Set(["review"])]]),
@@ -148,6 +184,23 @@ function assertCases(cases: readonly Case[]): void {
 
 // Each expiry test reads its own role at 0 and the other required reads at 1, so only that role can be past its interval.
 const done: Scenario = { links: { A: ["P1"] }, merges: { P1: merged("r1") }, readAt: 1 };
+
+void test("a completed waiting status only overrides a Done delivery decision", () => {
+  const pending = member("A", "completed", { stateId: "Queued for rollout" });
+  const workflow = [row({ role: "workflow", repository: "example/project" }, { version: 1,
+    postMerge: { onMerge: pending.workflowStateName, onDeploy: "Shipped" } })];
+  const reads = (scenario: Scenario) => ({ ...evidence({ ...scenario, membership: [pending] }), workflow });
+  const links = { A: ["P1"] };
+  assertCases([
+    ["unread links", reads({}), "in-review at 4", ["links A unread"]],
+    ["no linked PRs", reads({ links: { A: [] } }), "in-progress at 4", []],
+    ["unread merge", reads({ links }), "in-review at 5", ["merge P1 unread"]],
+    ["missing PR", reads({ links, merges: { P1: "absent" } }), "missing at 5", []],
+    ["open PR", reads({ links, merges: { P1: unmerged("open") } }), "in-review at 5", []],
+    ["confirmed merge", reads(done), "in-progress at 5", []],
+    ["same ticket without the workflow", evidence({ ...done, membership: [pending] }), "done at 5", []],
+  ]);
+});
 
 void test("project reads and absences ask for a new read one millisecond past their interval and keep the state", () => {
   const absent: Scenario = { project: "absent", membership: "none", projectAt: 0, readAt: 1 };

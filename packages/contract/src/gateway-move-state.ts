@@ -6,6 +6,20 @@ import { recordNumberSchema } from "./fleet/role-number.ts";
 const name = z.string().min(1);
 const checksum = z.string().regex(/^[0-9a-f]{64}$/u);
 const dockerId = checksum;
+const shortText = z.string().max(8192).refine(text => !text.includes("\0"));
+const port = z.int().min(1).max(65535);
+export const gatewayPackedManifestSchema = z.strictObject({
+  volumes: z.array(z.strictObject({ name: name.max(128), kind: z.enum(MODEL_BALANCER_IDS) })).min(1).max(MODEL_BALANCER_IDS.length),
+  files: z.array(z.strictObject({ name: z.enum(["keys", "codexLogins", "codexOperator", "codexGuest"]), sha256: checksum })).max(4),
+  values: z.strictObject({ claudeCa: z.string().max(65536).optional(), codexGatewayImage: name.max(512).optional(),
+    codexReader: z.boolean(), museCooldownUntil: z.number().optional() }),
+  codex: z.strictObject({ version: name.max(256), revisions: z.array(name.max(256)).max(128) }).optional(),
+  launch: z.array(z.strictObject({ id: dockerId, pin: name.max(512),
+    ports: z.array(z.strictObject({ hostPort: port, containerPort: port })).max(48),
+    environment: z.array(z.tuple([z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/u).max(256), shortText])).max(128),
+    command: z.array(shortText).max(128).optional(), entrypoint: shortText.optional(), stopTimeout: z.int().nonnegative().optional(),
+  })).min(1).max(MODEL_BALANCER_IDS.length).optional(),
+});
 
 const gatewayMoveIdentitySchema = z.strictObject({ number: recordNumberSchema, recordAt: z.iso.datetime() });
 const stateIdentity = gatewayMoveIdentitySchema.extend({ role: z.literal("gateways"), dockerHost: gatewayDockerEndpointSchema.nullable() });
@@ -19,6 +33,7 @@ const heldGateway = z.strictObject({
 });
 const unpackedGateway = z.strictObject({
   complete: z.literal(true).optional(),
+  manifestSha256: checksum.optional(),
   probe: z.strictObject({ name, sourceId: dockerId }).optional(),
   volumes: z.array(z.strictObject({ name, containerId: dockerId, helper: name.optional() })).readonly(),
   files: z.array(z.strictObject({
@@ -42,6 +57,7 @@ export type GatewayRoleMove = Readonly<z.infer<typeof roleMoveSchema>>;
 export const gatewayRolePlanSchema = z.strictObject({
   move: roleMoveSchema,
   savedPath: z.string().refine(isAbsolute),
+  rollback: z.enum(["restart-pending", "restarted"]).optional(),
   files: z.array(z.strictObject({
     path: z.string().refine(isAbsolute), before: z.string().nullable(), after: z.string().nullable(), mode: z.int().min(0).max(0o777),
   })).readonly(),

@@ -1,3 +1,4 @@
+import { PRODUCT_NAME } from "@cairn/contract/config-values";
 import {
   errorSchema,
   type AgentSessionsListedMessage,
@@ -56,7 +57,7 @@ function responseForRefusal(request: AgentSessionsListMessage, reason: unknown):
   switch (code) {
     case "unsupported":
     case "unsupported-action":
-      return errorResponse(request, "not-implemented", "Update Cairn on this machine to see past conversations");
+      return errorResponse(request, "not-implemented", `Update ${PRODUCT_NAME} on this machine to see past conversations`);
     case "reader-unavailable":
       return errorResponse(request, "internal", `${storeName(request)} conversations could not be read on this machine`);
     case "path-outside-root":
