@@ -7864,7 +7864,7 @@ const ansiFixture = (name: string): string => readFileSync(new URL(`fixtures/cla
 const sidecarPromptFixture = (name: string): string => readFileSync(new URL(`../../sidecar/test/fixtures/prompt/${name}.txt`, import.meta.url), "utf8");
 const UNCLEAR_SCREEN = "mid-redraw, no box";
 const lineCases: readonly Readonly<{
-  title: string; screens: readonly string[]; rows?: readonly string[]; reads?: number; kind?: string; lateMs?: number; failed?: true; unmarked?: true;
+  title: string; screens: readonly string[]; rows?: readonly string[]; reads?: number; kind?: string; lateMs?: number; failed?: true; unmarked?: true; clearable?: false;
 }>[] = [
   { title: "a marked prompt is refused over one row of text", screens: [boxScreen(["half a draft"])], rows: ["half a draft"] },
   { title: "a marked prompt is refused over wrapped text", screens: [ansiFixture("input-line-wrapped-ansi")], rows: [
@@ -7880,8 +7880,14 @@ const lineCases: readonly Readonly<{
   { title: "a marked prompt is typed after a late unclear read", screens: [UNCLEAR_SCREEN], lateMs: 800 },
   { title: "a marked prompt is typed when the read fails", screens: [], failed: true },
   { title: "a marked prompt to another kind is typed unread", screens: [], kind: "pi", reads: 0 },
-  { title: "a plain marked prompt without delivery leaves Codex unchecked", screens: [], kind: "codex", reads: 0 },
-  { title: "a plain marked prompt without delivery leaves Gemini unchecked", screens: [], kind: "agy", reads: 0 },
+  { title: "a plain marked Codex prompt sends over an empty box", kind: "codex", screens: [ansiFixture("codex-0.179.0-empty-ansi")] },
+  { title: "a plain marked Codex prompt refuses a draft", kind: "codex", screens: [ansiFixture("codex-0.179.0-twoline-ansi")], rows: ["first line draft", "second line draft"], clearable: false },
+  { title: "a plain marked Codex prompt sends after an unclear read", kind: "codex", screens: [UNCLEAR_SCREEN], lateMs: 800 },
+  { title: "a plain marked Codex prompt sends when the read fails", kind: "codex", screens: [], failed: true },
+  { title: "a plain marked Gemini prompt sends over an empty box", kind: "agy", screens: [ansiFixture("agy-1.6.4-empty-ansi")] },
+  { title: "a plain marked Gemini prompt refuses a draft", kind: "agy", screens: [ansiFixture("agy-1.6.4-twoline-ansi")], rows: ["first line draft", "second line draft"] },
+  { title: "a plain marked Gemini prompt sends after an unclear read", kind: "agy", screens: [UNCLEAR_SCREEN], lateMs: 800 },
+  { title: "a plain marked Gemini prompt sends when the read fails", kind: "agy", screens: [], failed: true },
   { title: "an unmarked prompt is typed unread", screens: [], unmarked: true, reads: 0 },
 ];
 
@@ -7916,10 +7922,10 @@ for (const lineCase of lineCases) {
     assert.equal(client.calls.filter((call) => call.method === "pane.read").length,
       lineCase.reads ?? Math.max(1, lineCase.screens.length));
     if (lineCase.rows !== undefined) {
-      assert.deepEqual(refusalReason(world.link), { code: "prompt-draft-present", inputLine: { rows: lineCase.rows } });
+      assert.deepEqual(refusalReason(world.link), { code: "prompt-draft-present", inputLine: { rows: lineCase.rows, ...(lineCase.clearable === false ? { clearable: false } : {}) } });
     } else assert.equal(replies(world.link)[0]?.outcome, "ok");
     const checks = diagnostics.filter((line) => line.includes("input-line request="));
-    assert.equal(checks.length, lineCase.unmarked === true || kind === "pi" || kind === "codex" || kind === "agy" ? 0 : 1);
+    assert.equal(checks.length, lineCase.unmarked === true || kind === "pi" ? 0 : 1);
     assert.doesNotMatch(checks.join(), /draft|left over|Pasted/u);
   });
 }

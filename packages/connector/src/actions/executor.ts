@@ -4337,7 +4337,7 @@ export class ActionExecutor {
 
   /**
    * With `delivery`, reads strictly until ready and empty (refuses blocked, draft, unclear, or unreadable).
-   * Without `delivery`, preserves plain Claude `inputLineCheck`: unclear or failed reads let the message go.
+   * Without `delivery`, unclear or failed reads let the message go.
    */
   private checkInputLine(entry: PendingAction, paneId: string): Promise<string | undefined> {
     entry.inputLineCheck ??= this.readInputLineBeforeTyping(entry, paneId);
@@ -4361,15 +4361,17 @@ export class ActionExecutor {
     let screen: string | undefined;
     let line: InputLineReading = { state: "unclear" };
     let outcome: string = "failed";
+    let lineKind: PromptDeliveryAgentKind | undefined;
     try {
       const agent = await this.paneAgent(entry, paneId, { readOnly: true }, deadline);
       agy = guarded && deliveryKindOfAgent(agent) === "gemini";
       if (agy) return (await this.readDeliveryScreenBeforeTyping(entry, paneId, startedAt, deadline)).screen;
-      if (deadline.expired() || classifyPaneAgent(agent) !== "claude") return undefined;
+      lineKind = classifyPaneAgent(agent) === "claude" ? "claude" : deliveryKindOfAgent(agent);
+      if (deadline.expired() || lineKind === undefined) return undefined;
       for (;;) {
         screen = await this.visibleScreen(entry, paneId, { readOnly: true }, deadline, "ansi");
         entry.composerReads += 1;
-        line = readInputLine(screen);
+        line = readAgentInputLine(lineKind, screen);
         if (line.state !== "unclear" || deadline.remainingMs() <= COMPOSER_REREAD_INTERVAL_MS) break;
         await this.pause(COMPOSER_REREAD_INTERVAL_MS, entry.abort.signal);
       }
@@ -4381,7 +4383,7 @@ export class ActionExecutor {
     this.logInputLineCheck(entry.request.requestId, outcome, this.clock() - startedAt);
     if (line.state !== "text") return screen;
     entry.composerReading = "draft";
-    throw new InputLineRefusalError(line.rows, true);
+    throw new InputLineRefusalError(line.rows, lineKind !== "codex");
   }
 
   private async readStrictInputLineBeforeTyping(entry: PendingAction, paneId: string, deadline: Deadline): Promise<string> {
