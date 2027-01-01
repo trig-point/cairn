@@ -794,7 +794,7 @@ function postMergeForProject(item: TrackedItem, evidence: ItemEvidence): Readonl
   const declared = postMerge === undefined ? [] : postMergeStatusNames(postMerge);
   const teams = evidence.workflowTeams?.[0];
   const missing = teams?.confirmed?.snapshot === undefined ? [] : declared.filter((name) => !teams.confirmed!.snapshot!.teams.some((team) => team.states.includes(name)));
-  const failure = ambiguous ? latest!.latest.failure : workflow.latest.failure;
+  const failure = ambiguous ? latest.latest.failure : workflow.latest.failure;
   const owner = workflow.scope.repository?.split("/")[0]?.toLowerCase();
   const problems: NonNullable<ProjectDetail["workflow"]>["problems"] = [
     ...(failure === null ? [] : failure === GITHUB_NO_ACCESS && owner !== undefined

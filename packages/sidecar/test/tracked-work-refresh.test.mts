@@ -2471,7 +2471,7 @@ void test("a merge-only workflow checks its transition against project teams", a
   } });
   await run.poll(0);
   assert.equal(reads, 1);
-  assert.ok(run.diagnostics.some((line) => line.includes("1 requests, 1 points")));
+  assert.ok(run.diagnostics.some((line) => String(line).includes("1 requests, 1 points")));
   const { selection } = run.page();
   assert.deepEqual(selection.kind === "project" ? selection.detail.workflow?.problems : null, [{ kind: "status", text: '.cairn/workflow.json: no status "Done" in the team' }]);
 });
