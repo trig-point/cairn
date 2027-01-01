@@ -15,7 +15,7 @@ import { RemoteInputPort } from "../src/input/remote-port.ts";
 import { occupiedLineReason } from "../src/input/occupied-line.ts";
 import { LeaseRegistry, occurrenceLeaseKey, type LeaseScheduler } from "../src/lease/index.ts";
 import { REPORT_HOLD_MS, ReportPrompts } from "../src/router/report-prompts.ts";
-import { readPromptFixture } from "./feed-question-harness.mts";
+import { agentList, createQuestionHarness, rawAgent, readPromptFixture, withFakeClock } from "./feed-question-harness.mts";
 import { TEST_HANG_CEILING_MILLISECONDS } from "./helpers.mts";
 import { drainMicrotasks, SteppedClock } from "./spawn-stages-harness.mts";
 
@@ -61,7 +61,7 @@ function remotePort(settlement: Settlement, capabilities: readonly UplinkActionN
 }
 
 /** The target's real terminal: what it shows now, and what Herdr says of it. */
-type Pane = { screen: string; kind: SupportedAgentKind | undefined; status: string; name?: string; sessionId?: null; clock: SteppedClock; unconfirmed?: boolean;
+type Pane = { screen: string; kind: SupportedAgentKind | undefined; status: string; name?: string; sessionId?: null; clock: SteppedClock; unconfirmed?: boolean | (() => boolean);
   read?: () => Promise<string>; recent?: string; unreadable?: boolean; offFeed?: boolean; offline?: boolean; reconnected?: () => void };
 
 /**
@@ -81,7 +81,7 @@ function handlerOver(remote: RemoteInputPort, inputState?: AgentStateMessage["st
     locator: { locate: () => pane?.offFeed ? undefined : ({ paneId: PANE_ID, ...(pane === undefined ? {} : { occurrenceId: "occurrence-a" }) }) },
     occurrenceLocator: { locateOccurrence: () => pane?.offFeed ? undefined : ({ paneId: PANE_ID, agentId: "agent-a", sessionId: SESSION_ID,
       ...(pane === undefined ? {} : { agentKind: pane.kind, agentStatus: pane.status, name: pane.name, ...(pane.sessionId === null ? { sessionId: null } : {}) }) }) },
-    inputUnconfirmedForAgent: () => pane?.unconfirmed === true,
+    inputUnconfirmedForAgent: () => typeof pane?.unconfirmed === "function" ? pane.unconfirmed() : pane?.unconfirmed === true,
     ...(pane === undefined ? {} : { readScreen: () => pane.read?.() ?? (pane.unreadable ? Promise.reject(new Error("read failed")) : Promise.resolve(pane.screen)), occupiedLineReason,
       isConnectedFor: () => pane.offline !== true, onReconnect: (_nodeId: string, listener: () => void) => { pane.reconnected = listener; return () => undefined; } }),
     port: {
@@ -169,16 +169,17 @@ function noticeReportPath(screen = "", questionOpen = false, online = true, getR
   let feedChanged: () => void = () => undefined;
   let admitted: () => void = () => undefined;
   let gone = false;
+  const input = handlerOver(remote, "running", screen, () => { reads += 1; }, { leases, questionOpen }, undefined, pane);
   const reports = new ReportPrompts({
     authority: { controlReadiness: () => online ? { leg: {}, acknowledgedFence: 1 } : {},
       holderOf: () => leases.heldLeases()[0], onFenceAcknowledged: () => () => undefined, onControlAdmitted: (listener: () => void) => { admitted = listener; return () => undefined; } } as never,
     feed: { locateSession: () => gone || pane?.offFeed ? undefined : noticeTarget, locateOccurrence: () => gone || pane?.offFeed ? undefined : { ...noticeTarget, paneId: PANE_ID, agentKind: pane?.kind },
       rosterGenerationFor: () => pane?.offFeed ? undefined : 1, onRosterComplete: () => () => undefined, getRoster,
       subscribe: (listener: () => void) => { feedChanged = listener; return () => undefined; } } as never,
-    ...(inbox && { inbox }), holdsOperatorView: owner => owner === "web", leases, input: handlerOver(remote, "running", screen, () => { reads += 1; }, { leases, questionOpen }, undefined, pane),
+    ...(inbox && { inbox }), holdsOperatorView: owner => owner === "web", leases, input,
     diagnostics: (line) => logs.push(String(line)), now: clock.clock, timer: clock.timer,
   });
-  return { reports, payloads, leases, logs, clock, reads: () => reads,
+  return { reports, input, payloads, leases, logs, clock, reads: () => reads,
     connect: ({ targetGone = false } = {}) => { online = true; gone = targetGone; admitted(); },
     feedChanged: () => feedChanged(), wake: () => { feedChanged(); clock.advance(REPORT_HOLD_MS); } };
 }
@@ -497,18 +498,28 @@ void test("a report over an occupied line waits without the lease and is typed o
 
 void test("reports and notices refused during idle confirmation are retried once the read settles", hang, async () => {
   const held = [];
-  for (const delivery of ["report", "notice"] as const) {
+  for (const delivery of ["report", "notice", "expires"] as const) {
     const pane = { ...restingPane("claude", CLAUDE_EMPTY), unconfirmed: true };
     const { reports, payloads, leases, clock } = noticeReportPath("", false, true, () => [], pane);
     const outcomes: string[] = [];
+    const replies: ServerMessage[] = [];
     reports.onReportAttempts({ queued: () => undefined, settled: (_id, outcome) => outcomes.push(outcome) });
     if (delivery === "notice") reports.submitNotice(noticeTarget, noticeText, { settled: outcome => outcomes.push(outcome) });
-    else reports.submit(reportMessage, senderContext);
+    else reports.submit(reportMessage, { ...senderContext, send: reply => { replies.push(reply); } });
     await drainMicrotasks();
-    held.push({ delivery, pane, payloads, outcomes, leases, clock, before: [payloads.length, outcomes.length, leases.heldLeases().length] });
+    held.push({ delivery, pane, payloads, outcomes, leases, clock, replies, before: [payloads.length, outcomes.length, leases.heldLeases().length] });
   }
-  assert.deepEqual(held.map(({ delivery, before }) => [delivery, ...before]), [["report", 0, 0, 0], ["notice", 0, 0, 0]]);
-  for (const { delivery, pane, payloads, outcomes, leases, clock } of held) {
+  assert.deepEqual(held.map(({ delivery, before }) => [delivery, ...before]), [["report", 0, 0, 0], ["notice", 0, 0, 0], ["expires", 0, 0, 0]]);
+  for (const { delivery, pane, payloads, outcomes, leases, clock, replies } of held) {
+    if (delivery === "expires") {
+      clock.advance(REPORT_HOLD_MS - 1);
+      await drainMicrotasks();
+      assert.deepEqual([payloads, outcomes], [[], []]);
+      clock.advance(1);
+      assert.partialDeepStrictEqual(replies.at(-1), { type: "error", code: "operator-session-required", message: "Agent input is being checked" });
+      assert.deepEqual([payloads, outcomes], [[], ["not-written"]]);
+      continue;
+    }
     pane.unconfirmed = false;
     clock.advance(OCCUPIED_LINE_RETRY_MS);
     await drainMicrotasks();
@@ -517,6 +528,58 @@ void test("reports and notices refused during idle confirmation are retried once
     assert.deepEqual(leases.heldLeases(), [], delivery);
   }
 });
+
+void test("a working turn permits prompts and reports even when its last idle read failed", hang, () => withFakeClock(async clock => {
+  const { source, reader, consumer, close } = createQuestionHarness({ nodeId: NODE_ID, now: () => clock.now() });
+  const pane = { ...restingPane("claude", CLAUDE_EMPTY), unconfirmed: () => consumer.inputUnconfirmedForAgent(NODE_ID, "terminal-a") };
+  const { reports, input, payloads, leases, clock: reportClock } = noticeReportPath("", false, true, () => [], pane);
+  const replies: ServerMessage[] = [];
+  const context = { ...senderContext, send: (reply: ServerMessage) => { replies.push(reply); } };
+  const emit = (status: "idle" | "working", sequence: number) => {
+    pane.status = status;
+    source.emit(agentList([rawAgent("a", { agent_status: status, state_change_seq: sequence })]));
+  };
+  const send = async (requestId: string) => {
+    const claim = leases.claim(noticeTarget, OWNER_ID, requestId);
+    assert.equal(claim.type, "lease.granted");
+    try {
+      return await input.handleClientMessage({ ...promptMessage(noticeTarget.occurrenceId), requestId, epoch: claim.epoch }, OWNER_ID,
+        undefined, undefined, undefined, "automation", undefined, undefined, undefined, { receiptOnly: true });
+    } finally { leases.release(noticeTarget, OWNER_ID, claim.epoch, requestId); }
+  };
+  try {
+    reader.screens.set(PANE_ID, CLAUDE_EMPTY);
+    source.open(1);
+    emit("idle", 1);
+    await clock.flush();
+    reader.manual = true;
+    emit("idle", 2);
+    reader.failOldest();
+    await clock.flush();
+    assert.equal(pane.unconfirmed(), true);
+    emit("working", 3);
+    reports.submit(reportMessage, context);
+    await drainMicrotasks();
+    const workingPrompt = await send("working-prompt");
+    assert.deepEqual([workingPrompt.type, payloads.length], ["prompt.delivered", 2]);
+    source.close("link interrupted");
+    source.open(2);
+    emit("working", 3);
+    assert.equal((await send("reconnected-working-prompt")).type, "prompt.delivered");
+    emit("idle", 4);
+    assert.partialDeepStrictEqual(await send("idle-prompt"), { type: "error", code: "operator-session-required" });
+    reports.submit({ ...reportMessage, requestId: "idle-report", prompt: reportMessage.prompt.replace("12345678", "12345679") }, context);
+    await drainMicrotasks();
+    assert.equal(payloads.length, 3);
+    reader.settleOldest();
+    await clock.flush();
+    assert.equal((await send("confirmed-prompt")).type, "prompt.delivered");
+    reportClock.advance(OCCUPIED_LINE_RETRY_MS);
+    await drainMicrotasks();
+    assert.equal(payloads.length, 5);
+    assert.ok(replies.some(reply => reply.type === "prompt.delivered" && reply.requestId === "idle-report"));
+  } finally { close(); }
+}));
 
 void test("a held report ends as not sent only after 30 minutes, and its sender can still cancel it", hang, async () => {
   for (const end of ["expired", "canceled"] as const) {
