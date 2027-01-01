@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { AGENT_MESSAGE_ID_CONFLICT, FLEET_AGENTS_MAX_BYTES, UNRECORDED_LAUNCH_VALUE, checkAgentMessageText, fleetParentRefFromWire, fleetParentRefKey, fleetParentRefToWire, resolveFleetParentRef, resolveRelativeAgentSender,
   liveFaultSchema, stableAgentRef, type AgentMessageRequestMessage, type AgentMessageResultMessage, type AgentRole, type AgentStateMessage, type FleetAgentsResultMessage, type PromptSender } from "@cairn/contract";
+import { WAITING_FOR_BATCH_WORD } from "@cairn/contract/tracked-work";
 
 import { listedAgents, mayBeAgent, messageRole, parentChain, parentWalk, roleOf, sameAgent, type ListedAgent } from "./agent-chain.ts";
 import { agentMessageTargetKey, type AgentMessageDelivery, type HeldRoute, type MayWrite, type MessageAgent } from "./agent-message-delivery.ts";
@@ -134,7 +135,7 @@ function fleetAgentState(message: AgentStateMessage, role: AgentRole | "unknown"
     case "running": return message.background ? "background" : "working";
     case "waiting":
       if (message.activeRun) return "waiting on run";
-      if (message.reviewPullRequest && role === "lane") return "in PR";
+      if (message.reviewPullRequest && role === "lane") return message.reviewQueueWaiting ? WAITING_FOR_BATCH_WORD : "in PR";
       return "idle";
     case "starting":
       if (message.hasWorked) return "running";
@@ -581,7 +582,7 @@ export function reportInbox(options: InboxRouting & { inbox: Pick<ReturnType<typ
 }
 const inboxId = (scope: string, id: string): string => roleFaultAskId([scope, id]).replace(/^(?<first>........-....-).(?<middle>...-)./u, "$<first>5$<middle>8");
 const hostSender = (node: string): AgentRoleRef => ({ kind: "cairn", node, value: NOTICE_SENDER });
-function postHostNotice(inbox: InboxRouting["inbox"], owner: AgentMessageInbox, sender: AgentRoleRef, id: string, text: string, delivery?: NoticeDelivery) {
+export function postHostNotice(inbox: InboxRouting["inbox"], owner: AgentMessageInbox, sender: AgentRoleRef, id: string, text: string, delivery?: NoticeDelivery) {
   if (owner.kind === "director") return inbox.postMessage({ id, sender, name: "Cairn", machine: sender.node, text, hostNotice: true });
   if (typeof delivery === "object" && "noticeKind" in delivery) return inbox.hostInbox.upsertNotice({ ref: owner.ref }, { ...delivery, text });
   return inbox.hostInbox.appendNotice({ ref: owner.ref }, { id, box: delivery === "orchestrators" ? delivery : "lanes", subject: sender, text });

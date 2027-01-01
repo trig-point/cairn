@@ -23,7 +23,7 @@ import { GitHubMergeReader, type MergeReadCaps } from "../src/tracked-work-githu
 import { LinearDriver } from "../src/tracked-work-linear.ts";
 import { storedRepositoryNames } from "../src/repository-names.ts";
 import { readReviewTokens } from "../src/host-review-reads.ts";
-import { REVIEW_TOKENS_BATCH, SWEEP_TICKS_PER_INTERVAL } from "../src/tracked-work-limits.ts";
+import { DIRECTOR_SWEEP_INTERVAL_MS, REVIEW_TOKENS_BATCH, SWEEP_TICKS_PER_INTERVAL } from "../src/tracked-work-limits.ts";
 import { connectionPolicy, keyFileSource, reconcileLinearConnections } from "../src/tracked-work-linear-connections.ts";
 import { HOURLY_REQUEST_BUDGET, LinearQuota, POINTS_BUDGET } from "../src/tracked-work-linear-quota.ts";
 import { decodeTrackedWorkSummary, encodeTrackedWorkPage, failedReadText } from "@cairn/contract/tracked-work-page";
@@ -87,6 +87,40 @@ function steppedSchedule(now = () => 0) {
     return () => void pending.splice(0, pending.length, ...pending.filter((other) => other !== entry));
   } };
 }
+
+void test("the director sweep waits for a pass before rearming and stopping", async () => {
+  const store = openStore();
+  const clock = steppedSchedule();
+  let release!: () => void;
+  let releaseSecond!: () => void;
+  let calls = 0;
+  const pass = new Promise<void>((resolve) => { release = resolve; });
+  const secondPass = new Promise<void>((resolve) => { releaseSecond = resolve; });
+  const refresher = new TrackedWorkRefresher({ store, policies: NO_POLICIES, registry: new TrackerDriverRegistry(new Map()), schedule: clock.schedule,
+    directorSweep: { run: () => { calls += 1; return calls === 1 ? pass : secondPass; } } });
+  await refresher.start();
+  const timer = clock.pending.find(({ delayMs }) => delayMs === DIRECTOR_SWEEP_INTERVAL_MS)!;
+  assert.ok(timer);
+  clock.pending.splice(clock.pending.indexOf(timer), 1);
+  timer.callback();
+  assert.equal(calls, 1);
+  assert.equal(clock.pending.filter(({ delayMs }) => delayMs === DIRECTOR_SWEEP_INTERVAL_MS).length, 0);
+  release();
+  await pass;
+  const next = clock.pending.find(({ delayMs }) => delayMs === DIRECTOR_SWEEP_INTERVAL_MS)!;
+  assert.ok(next);
+  clock.pending.splice(clock.pending.indexOf(next), 1);
+  next.callback();
+  assert.equal(calls, 2);
+  let stopped = false;
+  const stopping = refresher.stop().then(() => { stopped = true; });
+  await Promise.resolve();
+  assert.equal(stopped, false);
+  releaseSecond();
+  await stopping;
+  assert.equal(stopped, true);
+  assert.equal(clock.pending.filter(({ delayMs }) => delayMs === DIRECTOR_SWEEP_INTERVAL_MS).length, 0);
+});
 
 function linearRefresher(store: TrackedWorkStore, source: Source | (() => Source), schedule = steppedSchedule().schedule, now = () => NOW, quota?: LinearQuota) {
   const current = typeof source === "function" ? source : () => source;

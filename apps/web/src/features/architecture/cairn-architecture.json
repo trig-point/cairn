@@ -167,7 +167,7 @@
       "name": "Sidecar",
       "technology": "Node.js, HTTP and WebSocket server",
       "description": "Serves the page, routes actions, holds leases and stores lane settings. It saves corpus approval without Access.",
-      "details": "The designated host serves the web build, /healthz, browser WebSockets and connector uplinks. During a host switch the old sidecar can answer the move record route alone. The host checks browser origin and Access or a token, tracks machines and revocations, routes spawns and input, owns the typing lease and relays the corpus. It reads Linear, GitHub, local Herdr and agent-config. For Run or Update, the connector opens a terminal and closes it when the command finishes. It persists redacted app-agent events before delivery. It schedules director wakes and supports guarded orchestrator wakes.",
+      "details": "The designated host serves the web build, /healthz, browser WebSockets and connector uplinks. In a host switch the old sidecar can answer the move record route alone. The host checks browser origin and Access or a token, tracks machines and revocations, routes spawns and input, owns the typing lease and relays the corpus. It reads Linear, GitHub, local Herdr and agent-config. For Run or Update, the connector opens a terminal and closes it after the command. It persists redacted app-agent events before delivery, schedules director wakes and hourly checks and supports guarded orchestrator wakes.",
       "parent": "cairn",
       "libraries": [
         "@cairn/connector",
@@ -410,7 +410,7 @@
       "name": "Host update runner",
       "technology": "Node.js, Task Scheduler",
       "description": "Updates the Windows host and rolls back on failure.",
-      "details": "Windows sign-in and minute tasks use a start file to check the runner in a hash-named version folder. Under a SQLite lock, it journals progress and live time outside releases and stores. It retries interrupted steps when the remaining work fits and rolls back if canary cleanup is unconfirmed. The saved target CLI checks restore admission before services stop. The minute task stays enabled while an update or sign-in restore waits to retry. Before stopping the host, it makes online SQLite backups and rehearses the candidate sidecar against them in isolation.",
+      "details": "Windows sign-in and minute tasks launch through a start file that validates the runner in its hash-named folder. The runner journals progress and live time under a SQLite lock, replays steps that fit, and rolls back if canary cleanup is unconfirmed. Rollback verifies the boot before reusing a Herdr baseline and waits for Herdr after a verified reboot. The saved target CLI checks restore admission before services stop. The minute task stays enabled while recovery waits. Before stopping the host, the runner makes online SQLite backups and rehearses the candidate sidecar in isolation.",
       "parent": "cairn",
       "pointers": [
         {
@@ -486,7 +486,7 @@
       "name": "Fleet state",
       "technology": "Files and SQLite on the host",
       "description": "Fleet and work records, inboxes, terminals, images, repos, rulings, app state and review-model-settings.json.",
-      "details": "Identity, stops, move journals, host-move-view.json, registry, revocations, tracked work, lanes, roster, asks, decisions, notices, PRs, cached readings and candidates, readiness answers, lifts, rulings and receipt checks. Inboxes keep director entries, two boxes per orchestrator, receipts, turn notices, faults and prompt attempts. Stores reset news, agent messages and senders, workflow changes and presses, Compact presses, API retries, sessions, turns, terminals, repos, maps, builds, reports, chat and answer images, Mac Keychain vaults, device keys, history, latch and recovery permit.",
+      "details": "Identity, stops, move journals, host-move-view.json, registry, revocations, tracked work, director checks, lanes, roster, asks, decisions, notices, cached readings, candidates, PRs, readiness answers, lifts, rulings, receipt checks. Inboxes: director entries, two boxes per orchestrator, send receipts, turn notices, live fault reasons, prompt attempts. Reset news, agent messages, senders, workflow changes, presses, Compact presses, API retries, sessions, turns, terminals, repos, maps, builds, reports, chat, answer images, Mac Keychain vaults, device keys, history, latch, recovery permit.",
       "parent": "cairn",
       "pointers": [
         {
@@ -1860,7 +1860,7 @@
       "from": "sidecar-tracked-work",
       "to": "github",
       "kind": "http",
-      "label": "Reads PRs, checks, plans and repository workflows",
+      "label": "Reads PRs, checks, queue, plans and repository workflows",
       "pointers": [
         {
           "path": "packages/sidecar/src/tracked-work-github.ts",
@@ -2082,7 +2082,7 @@
       "from": "sidecar-tracked-work",
       "to": "sidecar-feed",
       "kind": "call",
-      "label": "Says which lanes are in review or finished",
+      "label": "Reports lane PRs, batch waits and finished tickets",
       "pointers": [
         {
           "path": "packages/sidecar/src/tracked-work-review-stamp.ts",

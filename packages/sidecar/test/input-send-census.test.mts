@@ -132,8 +132,8 @@ const EXPECTED_SITES: Readonly<Record<string, SiteRole>> = {
   // pre-key occupant/menu/held-draft verification inside beforeWrite right before opening herdr.
   "packages/connector/src/actions/executor.ts :: writeAgentPromptWithKeys :: this.requestDaemon :: pane.send_text":
     "mid-turn prompt paste into the checked empty, unblocked input line of a proven delivery agent",
-  "packages/connector/src/actions/executor.ts :: writeAgentPromptWithKeys :: this.requestDaemon :: pane.send_keys":
-    "mid-turn delivery key into an unblocked agent whose input line holds only the pasted prompt right before sending",
+  "packages/connector/src/actions/executor.ts :: sendDeliveryKeys :: this.requestDaemon :: pane.send_keys":
+    "one guarded delivery key call after checking the agent, menu, and pasted draft, with Right then Enter for Windows Codex when submitting with Enter",
   "packages/connector/src/actions/executor.ts :: writeAgentPrompt :: this.requestDaemon :: agent.prompt":
     "connector to daemon write",
   "packages/connector/src/actions/executor.ts :: executeSessionCommand :: this.requestDaemon :: agent.prompt":

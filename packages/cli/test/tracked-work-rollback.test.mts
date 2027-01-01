@@ -74,6 +74,7 @@ void test("a ticket move recorded after backup does not block an unchanged-only 
   const restored = await run("restore", folder, "--if-unchanged");
   assert.equal(restored.code, 0, restored.lines.join("\n"));
   assert.equal(withDatabase(storePath, (database) => database.prepare("SELECT count(*) AS moves FROM ticket_moves").get()?.moves), 0);
+  assert.equal(withDatabase(storePath, (database) => database.prepare("SELECT count(*) AS workflows FROM ticket_move_workflows").get()?.workflows), 0);
 });
 
 void test("CAI-5651: a rollback puts the version 1 store and the asks back so the previous release opens them", async (context) => {
@@ -86,9 +87,9 @@ void test("CAI-5651: a rollback puts the version 1 store and the asks back so th
   withDatabase(asksPath, (database) => insertAsk(database, "ask-2"));
   // The previous release accepts only a version 1 store.
   const previousReleaseOpens = () => withDatabase(storePath, (database) => assert.equal(database.prepare("PRAGMA user_version").get()?.user_version, 1));
-  assert.throws(previousReleaseOpens, /21 !== 1/u);
+  assert.throws(previousReleaseOpens, /22 !== 1/u);
   assert.deepEqual(await run("restore", folder), { code: 0, lines: [
-    `Restored tracked-work: version 21 replaced by version 1, sha256 ${hashes[0]}`,
+    `Restored tracked-work: version 22 replaced by version 1, sha256 ${hashes[0]}`,
     `Restored operator-asks: version 0 replaced by version 0, sha256 ${hashes[1]}`,
   ] });
   previousReleaseOpens();

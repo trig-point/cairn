@@ -266,6 +266,8 @@ void test("a lane ends the wait, and a new time starts only when its machine and
 
 void test("a running lane that names no ticket gives no doubt: the wait of a ready ticket beside it starts and is reported", (context) => {
   waiting(context, fleetOf([UNTICKETED]));
+  const unknown = { ...UNTICKETED, message: { ...UNTICKETED.message, ticket: { status: "unknown" as const } } };
+  waiting(context, fleetOf([unknown]));
 });
 
 void test("no wait starts while the lane that last covered the ticket is still listed without its ticket", (context) => {
@@ -291,6 +293,15 @@ void test("an open pull request ends the wait, and a new time starts once it is 
   run.pullRequest("merged");
   run.pass();
   assert.deepEqual(run.answer(run.itemId).waits, [["id-CAI-1", at(NOW + 5 * MINUTE)]]);
+  run.later(60);
+  const ticket = LANE.message.ticket;
+  assert.equal(ticket?.status, "known");
+  if (ticket?.status !== "known") assert.fail("Expected a ticket");
+  run.membership("board", { [ticket.key]: "unstarted" });
+  run.keel("board", [{ ticket: ticket.key }]);
+  run.links(ticket.key, [PR]);
+  run.pass();
+  assert.deepEqual(run.answer(run.itemId).waits, [[issue(ticket.key).externalId, at(NOW + 5 * MINUTE)]]);
 });
 
 void test("each reason the lanes or the pull requests cannot be judged is named, and none of them moves the time", async (context) => {

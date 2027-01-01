@@ -776,7 +776,9 @@ ones included, are lost: GitHub cannot give old lists again.
 
 A release that lets a tracked project choose its post-merge workflow moves the store to version 20, and an older release refuses it. Take the backup above before upgrading, and restore it to roll back. Tracked work changes made after the backup are lost.
 
-A release that moves tickets after merge uses store version 21. After rolling back and updating again, tickets merged in between stay in Done.
+A release that adds hourly director work checks moves the store to version 21, and an older release refuses it; take the backup above before upgrading and restore it to roll back, losing tracked work changes made after the backup.
+
+A release that moves tickets after merge uses store version 22. After rolling back and updating again, tickets merged in between stay in Done.
 
 A release that shows a ticket's class changes adds them to each tracked project's stored members on its first
 read of that project, with no store migration. An older release then fails every project's page and summary with
@@ -825,6 +827,10 @@ A release that leaves an archived repository's pull requests out of open work ma
 A release that shows “No review needed” stores the base branch (`baseBranch`) and the review decision (`noPanel`) on
 tracked-work rows that releases parse strictly. An older release shows `Could not read tracked work` until you upgrade
 again or restore the backup taken before the upgrade. Upgrading again keeps all stored data.
+
+A release that shows lanes waiting for a merge batch stores `queueStep` on pull request status rows. An older release
+refuses those rows and shows `Could not read tracked work` until you upgrade again or restore the backup taken before
+the upgrade. Upgrading again keeps all stored data.
 
 ## Uninstall details
 
