@@ -127,6 +127,7 @@ const providerStateSchema = zod.discriminatedUnion("status", [
 export const RESET_NEWS_SOURCES = {
   si: { name: "SI Resets", url: "https://si-resets.com/" },
   when: { name: "WhenAIReset", url: "https://whenaireset.com/" },
+  posts: { name: "SocialData", url: "https://socialdata.tools/" },
 };
 export const RESET_PROVIDER_NAMES: Record<ResetProvider, string> = {
   claude: "Claude", codex: "Codex", gemini: "Gemini", musecode: "Muse Code",
@@ -136,17 +137,20 @@ export type ResetProvider = zod.infer<typeof resetProviderSchema>;
 const resetNewsSchema = zod.strictObject({
   si: zod.enum(["read", "unread"]),
   when: zod.enum(["read", "unread"]),
+  posts: zod.enum(["read", "incomplete", "unread", "unpaid", "refused"]).optional(),
   announced: zod.array(resetProviderSchema).max(resetProviderSchema.options.length),
 });
 export type ResetNewsStatus = zod.infer<typeof resetNewsSchema>;
 
 export function resetNewsText(news: ResetNewsStatus): string {
-  if (news.si === "unread" && news.when !== "read") return "Reset news not read";
-  const headline = news.announced.length === 0 ? "Reset news read"
-    : `${news.announced.map(provider => RESET_PROVIDER_NAMES[provider]).join(", ")} reset announced`;
-  if (news.si === "unread") return `${headline} · SI Resets not read`;
-  if (news.when === "unread") return `${headline} · WhenAIReset not read`;
-  return headline;
+  const anyRead = news.si === "read" || news.when === "read" || news.posts === "read" || news.posts === "incomplete";
+  const parts = [news.announced.length > 0
+    ? `${news.announced.map(provider => RESET_PROVIDER_NAMES[provider]).join(", ")} reset announced`
+    : anyRead ? "Reset news read" : "Reset news not read"];
+  if (anyRead && news.si === "unread") parts.push("SI Resets not read");
+  if (anyRead && news.when === "unread") parts.push("WhenAIReset not read");
+  if (news.posts !== undefined && news.posts !== "read") parts.push(`SocialData ${news.posts}`);
+  return parts.join(" · ");
 }
 
 const usageSnapshotSchema = zod.strictObject({

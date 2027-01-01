@@ -1183,7 +1183,7 @@ const usagePageBalancerLinks = [
   [BALANCER_PAGES.codex.url, "_blank", "noreferrer", "Open codex-lb"],
   [BALANCER_PAGES.gemini.url, "_blank", "noreferrer", "Open CLIProxyAPI"],
 ];
-const usagePageResetLinks = Object.values(RESET_NEWS_SOURCES).map((source) => [source.url, "_blank", "noreferrer", source.name]);
+const usagePageResetLinks = [RESET_NEWS_SOURCES.si, RESET_NEWS_SOURCES.when].map((source) => [source.url, "_blank", "noreferrer", source.name]);
 const usagePageReady = (resetNews?: ResetNewsStatus): UsageReading => ({
   kind: "ready",
   providers: { claude: { status: "unconfigured" }, codex: { status: "unconfigured" } },
@@ -1215,6 +1215,8 @@ void test("the Usage page shows unread reset news, and nothing extra when it is 
       ["absent", undefined, undefined],
       ["quiet", { si: "read", when: "read", announced: [] }, undefined],
       ["both unread", { si: "unread", when: "unread", announced: [] }, "Reset news not read"],
+      ["posts unpaid", { si: "read", when: "read", posts: "unpaid", announced: [] }, "Reset news read · SocialData unpaid"],
+      ["only posts read", { si: "unread", when: "unread", posts: "read", announced: [] }, "Reset news read · SI Resets not read · WhenAIReset not read"],
       ["SI Resets unread", { si: "unread", when: "read", announced: ["codex"] }, "Codex reset announced · SI Resets not read"],
       ["WhenAIReset unread", { si: "read", when: "unread", announced: [] }, "Reset news read · WhenAIReset not read"],
     ];
@@ -1225,7 +1227,9 @@ void test("the Usage page shows unread reset news, and nothing extra when it is 
         assert.deepEqual(shown.links, usagePageBalancerLinks, label);
       } else {
         assert.ok(shown.text.includes(headline), label);
-        assert.deepEqual(shown.links, [...usagePageResetLinks, ...usagePageBalancerLinks], label);
+        const posts = RESET_NEWS_SOURCES.posts;
+        const postLinks = resetNews?.posts === undefined ? [] : [[posts.url, "_blank", "noreferrer", posts.name]];
+        assert.deepEqual(shown.links, [...usagePageResetLinks, ...postLinks, ...usagePageBalancerLinks], label);
       }
     }
   } finally {

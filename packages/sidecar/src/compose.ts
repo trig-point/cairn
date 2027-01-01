@@ -2494,6 +2494,7 @@ async function composeStartedSidecar(
     ...options.resetNewsIO,
     path: `${statePath}${RESET_NEWS_SUFFIX}`,
     enabled: () => configuredUplink !== undefined && config.sidecar.resetNews !== false,
+    resetPosts: config.sidecar.resetPosts,
     accounts: async () => {
       const gemini = await readGeminiUsage.readAccountPresence();
       const { claude, codex } = providerUsage.read().providers;

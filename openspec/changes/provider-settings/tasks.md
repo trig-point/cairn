@@ -530,7 +530,7 @@ A paid key is used only when somebody asks for it and is never a silent fallback
 
 - [x] 12.24 Cairn's reset news checks a reported reset against the install's own Codex and Gemini accounts, and covers Muse when a Muse account exists (CAI-7943)
 
-- [ ] 12.25 The reset news reads the Codex lead's own posts, so an announced reset arrives first-hand (CAI-8166)
+- [x] 12.25 Reset news reads posts from the Codex and Antigravity leads (CAI-8166)
 
 ## 13. Uninstall and fresh install keep the gateways and their sign-ins
 

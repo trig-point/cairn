@@ -1,9 +1,9 @@
-import { open } from "node:fs/promises";
 import type { IncomingHttpHeaders } from "node:http";
 import { webhookSettingsSchema, type CairnConfig } from "@cairn/contract/config";
 import { hostListenerPorts } from "@cairn/contract/install-config";
-import { inspectNativeFile, isPrivateNativeReading, nativeHandleIdentity } from "@cairn/host-service";
+import { inspectNativeFile } from "@cairn/host-service";
 import { LINEAR_WEBHOOK_PATH, linearWebhookRoute, type TrackedProject, type WebhookSigner } from "./linear-webhook.ts";
+import { readPrivateSecret } from "./private-secret.ts";
 import { startWebhookListener } from "./webhook-listener.ts";
 import { WebhookStore } from "./webhook-store.ts";
 
@@ -119,22 +119,3 @@ export function startWebhooks(options: Readonly<{
 }
 
 /** The secret, read through the handle the private-file check inspected; a refusal never carries the file's contents. */
-async function readPrivateSecret(path: string, inspect: typeof inspectNativeFile, platform: NodeJS.Platform): Promise<string | { refused: string }> {
-  const unverified = { refused: `the secret file ${path} could not be verified as private to this user` };
-  let handle: Awaited<ReturnType<typeof open>>;
-  try { handle = await open(path, "r"); }
-  catch { return unverified; }
-  try {
-    const stats = await handle.stat({ bigint: true });
-    const identity = platform === "win32" ? nativeHandleIdentity(stats) : { volume: stats.dev.toString(), fileId: stats.ino.toString() };
-    // The native check allows group and other read on POSIX; a signing secret must not be readable by anyone else.
-    if (platform !== "win32" && (stats.mode & 0o077n) !== 0n) return { refused: `the secret file ${path} is open to other users` };
-    if (!isPrivateNativeReading(await inspect(path, "file"), path, identity)) return unverified;
-    const secret = (await handle.readFile("utf8")).trim();
-    return secret === "" || /\s/u.test(secret) ? { refused: `the secret file ${path} is empty or holds more than one line` } : secret;
-  } catch {
-    return unverified;
-  } finally {
-    await handle.close();
-  }
-}
