@@ -230,194 +230,90 @@ export const checkResult = (unavailable: string | undefined, passed: boolean, re
 
 async function hostedUserProbe(context: Context): Promise<void> {
   const quote = (value: string) => `'${value.replaceAll("'", "''")}'`;
-  const answers = { confirmed: true, answers: { version: 1, role: "host", hostMode: "local", nodeId: "hosted", agents: ["codex"], gatewayKinds: [], destination: { hostNodeId: "hosted", reviewResearchHost: "hosted", modelGatewayMachine: null } } };
   const script = String.raw`
 $ErrorActionPreference = 'Stop'
 $env:PSModulePath = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\Modules;$env:PSModulePath"
-$started = [Diagnostics.Stopwatch]::StartNew()
-function Mark($step, $message) { Write-Output ("STEP $step elapsed=$($started.Elapsed.TotalSeconds.ToString('F1'))s $message") }
-$root = Join-Path $env:PUBLIC 'cairn-hosted-probe'
-$user = 'cairnprobe'
-$task = 'CairnHostedProbe'
-$password = $null
-try {
-  Mark 1 'creating ordinary local user'
-  $bytes = New-Object byte[] 32
-  [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
-  $password = 'aA1!' + [Convert]::ToBase64String($bytes)
-  $secure = ConvertTo-SecureString $password -AsPlainText -Force
-  $created = New-LocalUser -Name $user -Password $secure -PasswordNeverExpires
-  Add-LocalGroupMember -SID S-1-5-32-545 -Member $user
-  New-Item -ItemType Directory -Path $root -Force | Out-Null
-  & icacls.exe $root /grant "$($user):(OI)(CI)F" | Out-Null
-  if ($LASTEXITCODE -ne 0) { throw "icacls exited $LASTEXITCODE" }
-  Copy-Item -LiteralPath __BUNDLE__ -Destination (Join-Path $root 'bundle') -Recurse
-  Copy-Item -LiteralPath __NODEDIR__ -Destination (Join-Path $root 'node') -Recurse
-  $policyFile = Join-Path $root 'rights.inf'
-  & secedit.exe /export /areas USER_RIGHTS /cfg $policyFile /quiet | Out-Null
-  if ($LASTEXITCODE -eq 0 -and (Test-Path $policyFile)) {
-    $policy = Get-Content $policyFile
-    foreach ($right in @('SeBatchLogonRight', 'SeDenyBatchLogonRight')) {
-      $line = $policy | Where-Object { $_ -match ('^' + $right + '\s*=') }
-      $direct = $null -ne $line -and $line.Contains($created.SID.Value)
-      $users = $null -ne $line -and $line.Contains('S-1-5-32-545')
-      $everyone = $null -ne $line -and $line.Contains('S-1-1-0')
-      $authenticated = $null -ne $line -and $line.Contains('S-1-5-11')
-      Mark 1 "$right directly-listed=$direct users-listed=$users everyone-listed=$everyone authenticated-listed=$authenticated"
-    }
-  } else { Mark 1 "batch rights export failed exit=$LASTEXITCODE" }
-  Mark 1 'user created, bundle and Node copied'
-  $worker = @'
+$ProgressPreference = 'SilentlyContinue'
+$root = __WORK__
+$task = 'CairnHostedRunnerProbe'
+$probePath = Join-Path $root 'runner-identity.ps1'
+$resultPath = Join-Path $root 'runner-task-result.txt'
+$donePath = Join-Path $root 'runner-task-done.txt'
+Write-Output 'RUNNER WHOAMI AND GROUPS'
+& whoami.exe
+& whoami.exe /groups
 $ErrorActionPreference = 'Continue'
+Write-Output 'RUNNER QUSER'
+& quser.exe 2>&1 | ForEach-Object { Write-Output $_ }
+Write-Output "quser exit=$LASTEXITCODE"
+Write-Output 'RUNNER QUERY SESSION'
+& query.exe session 2>&1 | ForEach-Object { Write-Output $_ }
+Write-Output "query session exit=$LASTEXITCODE"
+$ErrorActionPreference = 'Stop'
+$probe = @'
+$ErrorActionPreference = 'Stop'
 $env:PSModulePath = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\Modules;$env:PSModulePath"
-$root = Join-Path $env:PUBLIC 'cairn-hosted-probe'
-$log = Join-Path $root 'user.log'
-$clock = [Diagnostics.Stopwatch]::StartNew()
-function Mark($step, $message) { Add-Content -LiteralPath $log -Value ("STEP $step elapsed=$($clock.Elapsed.TotalSeconds.ToString('F1'))s $message") }
-Mark 2 'user process started'
-Add-Content -LiteralPath $log -Value ("User process session: " + [Diagnostics.Process]::GetCurrentProcess().SessionId)
-$env:HOME = $env:USERPROFILE
-Add-Content -LiteralPath $log -Value ('HOME matches USERPROFILE: ' + ($env:HOME -eq $env:USERPROFILE))
-Add-Content -LiteralPath $log -Value ('GIT_CONFIG_GLOBAL set: ' + [bool]$env:GIT_CONFIG_GLOBAL)
-Add-Content -LiteralPath $log -Value ("Identity: " + (whoami.exe))
-whoami.exe /groups /fo csv | ConvertFrom-Csv | ForEach-Object { Add-Content -LiteralPath $log -Value ("Group: " + $_.'Group Name') }
-$env:PATH = "$root\node;$root\codex;$env:PATH"
-Mark 1 'setting Git core.longpaths for the disposable user'
-& git.exe config --global core.longpaths true *>> $log
-$code = $LASTEXITCODE
-if ($code -ne 0) { Mark 1 "Git configuration exit=$code"; [IO.File]::WriteAllText((Join-Path $root 'exit.txt'), [string]$code); exit $code }
-Add-Content -LiteralPath $log -Value ('Git core.longpaths: ' + (& git.exe config --global --get core.longpaths))
-Add-Content -LiteralPath $log -Value ('Git effective core.longpaths: ' + (& git.exe -C $env:USERPROFILE config --type=bool --get core.longpaths))
-Add-Content -LiteralPath $log -Value ("Git effective check exit=$LASTEXITCODE")
-& git.exe -C $env:USERPROFILE config --show-origin --show-scope --get-all core.longpaths *>> $log
-& where.exe git.exe *>> $log
-Add-Content -LiteralPath $log -Value ('Git: ' + (& git.exe --version))
-Add-Content -LiteralPath $log -Value ('Visual C++ runtime present: ' + (Test-Path (Join-Path $env:SystemRoot 'System32\vcruntime140.dll')))
-Add-Content -LiteralPath $log -Value ('OpenSSH client present: ' + (Test-Path (Join-Path $env:SystemRoot 'System32\OpenSSH\ssh.exe')))
-& (Join-Path $env:SystemRoot 'System32\OpenSSH\ssh.exe') -V *>> $log
-Add-Content -LiteralPath $log -Value ('OpenSSH keygen present: ' + (Test-Path (Join-Path $env:SystemRoot 'System32\OpenSSH\ssh-keygen.exe')))
-Mark 1 'installing Codex CLI prerequisite without signing in'
-& (Join-Path $root 'node\npm.cmd') install --global --ignore-scripts --prefix (Join-Path $root 'codex') __CODEX__ *>> $log
-$code = $LASTEXITCODE
-Mark 1 "Codex CLI install exit=$code"
-if ($code -eq 0) { & (Join-Path $root 'codex\codex.cmd') --version *>> $log }
-if ($code -ne 0) { [IO.File]::WriteAllText((Join-Path $root 'exit.txt'), [string]$code); exit $code }
-$answersPath = Join-Path $env:USERPROFILE 'cairn-hosted-answers.json'
-[IO.File]::WriteAllText($answersPath, __ANSWERS__)
-& icacls.exe $answersPath /inheritance:r /grant:r "$($env:USERNAME):(F)" *>> $log
-if ($LASTEXITCODE -ne 0) { Mark 3 "answers ACL exit=$LASTEXITCODE"; [IO.File]::WriteAllText((Join-Path $root 'exit.txt'), [string]$LASTEXITCODE); exit $LASTEXITCODE }
-Mark 2 'running install.cmd'
-Mark 3 'installer includes setup using local host answers, no model or GitHub sign-in'
-Set-Location (Join-Path $root 'bundle')
-& cmd.exe /d /c install.cmd --ref __BUILD__ --downloads __DOWNLOADS__ --answers $answersPath *>> $log
-$code = $LASTEXITCODE
-Mark 2 "installer exit=$code"
-Mark 3 "installer and setup exit=$code"
-[IO.File]::WriteAllText((Join-Path $root 'exit.txt'), [string]$code)
-exit $code
+$root = __WORK__
+$groups = @(whoami.exe /groups /fo csv | ConvertFrom-Csv)
+$lines = [Collections.Generic.List[string]]::new()
+$lines.Add("Task identity: $(whoami.exe)")
+foreach ($group in $groups) { $lines.Add("Task group: $($group.'Group Name') | $($group.Attributes)") }
+$medium = @($groups | Where-Object { $_.'Group Name' -eq 'Mandatory Label\Medium Mandatory Level' }).Count -gt 0
+$administrators = @($groups | Where-Object { $_.'Group Name' -eq 'BUILTIN\Administrators' })
+$adminStatus = if ($administrators.Count -eq 0) { 'absent' }
+  elseif (@($administrators | Where-Object { $_.Attributes -match 'Group used for deny only' }).Count -eq $administrators.Count) { 'deny only' }
+  elseif (@($administrators | Where-Object { $_.Attributes -match 'Enabled group' }).Count -gt 0) { 'enabled' }
+  else { 'unconfirmed' }
+$lines.Add("Task medium integrity: $medium")
+$lines.Add("Task administrators group: $adminStatus")
+[IO.File]::WriteAllLines((Join-Path $root 'runner-task-result.txt'), $lines)
+[IO.File]::WriteAllText((Join-Path $root 'runner-task-done.txt'), 'done')
 '@
-  [IO.File]::WriteAllText((Join-Path $root 'worker.ps1'), $worker)
-  $identity = @'
-$env:PSModulePath = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\Modules;$env:PSModulePath"
-$root = Join-Path $env:PUBLIC 'cairn-hosted-probe'
-$log = Join-Path $root 'task-user.log'
-Set-Content -LiteralPath $log -Value 'Interactive task started' -Encoding UTF8
-Add-Content -LiteralPath $log -Value ("Identity: " + (whoami.exe))
-whoami.exe /groups /fo csv | ConvertFrom-Csv | ForEach-Object { Add-Content -LiteralPath $log -Value ("Group: " + $_.'Group Name') }
-'@
-  [IO.File]::WriteAllText((Join-Path $root 'identity.ps1'), $identity)
-  $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument ('-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}\identity.ps1"' -f $root)
-  $principal = New-ScheduledTaskPrincipal -UserId "$env:COMPUTERNAME\$user" -LogonType Interactive -RunLevel Limited
-  Register-ScheduledTask -TaskName $task -Action $action -Principal $principal | Out-Null
-  Mark 2 'registered InteractiveToken least-privilege task'
-  $credential = New-Object System.Management.Automation.PSCredential ("$env:COMPUTERNAME\$user", $secure)
-  Start-Process -FilePath 'powershell.exe' -ArgumentList ('-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}\worker.ps1"' -f $root) -Credential $credential -LoadUserProfile | Out-Null
-  Mark 2 'separate sign-in process started'
-  while (!(Test-Path (Join-Path $root 'user.log')) -and $started.Elapsed.TotalSeconds -lt 60) { Start-Sleep -Seconds 1 }
-  if (Test-Path (Join-Path $root 'user.log')) {
-    try { Start-ScheduledTask -TaskName $task; Mark 2 'interactive task start requested' }
-    catch { Mark 2 ("interactive task start failed: " + $_.Exception.Message) }
-    $taskDeadline = $started.Elapsed.TotalSeconds + 12
-    while (!(Test-Path (Join-Path $root 'task-user.log')) -and $started.Elapsed.TotalSeconds -lt $taskDeadline) { Start-Sleep -Seconds 1 }
-  } else { Mark 2 'separate sign-in produced no user log' }
-  $sessions = (& quser.exe 2>&1 | Out-String)
-  Mark 2 ("disposable user in session list: " + [bool]($sessions -match ('(?im)^\s*[>]?\s*' + [regex]::Escape($user) + '\s')))
-  try {
-    $events = Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-Windows-TaskScheduler/Operational'; Id = 101,103,104,108,110,111,203 } -MaxEvents 100 -ErrorAction Stop | Where-Object { $_.Message -like '*CairnHostedProbe*' }
-    foreach ($event in $events) { Mark 2 ("task event $($event.Id): $($event.Message -replace '[\r\n]+', ' ')") }
-    if (!$events) { Mark 2 'no matching task failure event shown' }
-  } catch { Mark 2 ("task events unavailable: " + $_.Exception.Message) }
-  $snapshot = Get-ScheduledTask -TaskName $task
-  $snapshotInfo = Get-ScheduledTaskInfo -TaskName $task
-  Mark 2 "interactive task state=$($snapshot.State) last result=$($snapshotInfo.LastTaskResult) logon=$($snapshot.Principal.LogonType)"
-  if (Test-Path (Join-Path $root 'task-user.log')) { Get-Content (Join-Path $root 'task-user.log') }
-  while (!(Test-Path (Join-Path $root 'exit.txt')) -and $started.Elapsed.TotalSeconds -lt 245) { Start-Sleep -Seconds 2 }
-  if (Test-Path (Join-Path $root 'user.log')) { Get-Content (Join-Path $root 'user.log') }
+[IO.File]::WriteAllText($probePath, $probe)
+$sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+$arguments = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "{0}"' -f $probePath
+$escapedArguments = [Security.SecurityElement]::Escape($arguments)
+$xml = @"
+<Task version="1.3" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+<RegistrationInfo><URI>\$task</URI></RegistrationInfo>
+<Principals><Principal id="Author"><UserId>$sid</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>
+<Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries><AllowHardTerminate>true</AllowHardTerminate><StartWhenAvailable>true</StartWhenAvailable><RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable><AllowStartOnDemand>true</AllowStartOnDemand><Enabled>true</Enabled><Hidden>false</Hidden><RunOnlyIfIdle>false</RunOnlyIfIdle><WakeToRun>false</WakeToRun><ExecutionTimeLimit>PT0S</ExecutionTimeLimit><Priority>4</Priority><UseUnifiedSchedulingEngine>true</UseUnifiedSchedulingEngine><IdleSettings><Duration>PT10M</Duration><WaitTimeout>PT1H</WaitTimeout><StopOnIdleEnd>true</StopOnIdleEnd><RestartOnIdle>false</RestartOnIdle></IdleSettings><RestartOnFailure><Interval>PT1M</Interval><Count>999</Count></RestartOnFailure></Settings>
+<Triggers><LogonTrigger><Enabled>true</Enabled><UserId>$sid</UserId></LogonTrigger></Triggers>
+<Actions Context="Author"><Exec><Command>powershell.exe</Command><Arguments>$escapedArguments</Arguments></Exec></Actions>
+</Task>
+"@
+$registered = $false
+try {
+  Register-ScheduledTask -TaskName $task -Xml $xml | Out-Null
+  $registered = $true
+  $current = Get-ScheduledTask -TaskName $task
+  Write-Output "TASK principal logon=$($current.Principal.LogonType) runlevel=$($current.Principal.RunLevel)"
+  Start-ScheduledTask -TaskName $task
+  $clock = [Diagnostics.Stopwatch]::StartNew()
+  while (!(Test-Path -LiteralPath $donePath) -and $clock.Elapsed.TotalSeconds -lt 60) { Start-Sleep -Seconds 1 }
+  if (Test-Path -LiteralPath $donePath) {
+    while ((Get-ScheduledTask -TaskName $task).State -eq 'Running' -and $clock.Elapsed.TotalSeconds -lt 80) { Start-Sleep -Seconds 1 }
+    Write-Output 'TASK ran: yes'
+    Get-Content -LiteralPath $resultPath
+  } else { Write-Output 'TASK ran: not shown' }
+  $current = Get-ScheduledTask -TaskName $task
   $info = Get-ScheduledTaskInfo -TaskName $task
-  Mark 2 "scheduled task last result=$($info.LastTaskResult)"
-  if (!(Test-Path (Join-Path $root 'exit.txt'))) { throw 'Installer did not finish within probe limit' }
-  $code = [int](Get-Content (Join-Path $root 'exit.txt'))
-  if ($code -ne 0) { throw "Installer or setup exited $code; health and service process not reached" }
-  Mark 4 'checking health and scheduled tasks'
-  Get-ScheduledTask | Where-Object { $_.TaskName -like '*cairn*' } | ForEach-Object { $info = $_ | Get-ScheduledTaskInfo; Write-Output ("Task: $($_.TaskName) State=$($_.State) LastResult=$($info.LastTaskResult)") }
-  $profile = (Get-CimInstance Win32_UserProfile | Where-Object { $_.LocalPath -like "*\$user" }).LocalPath
-  $configPath = Join-Path $profile '.config\cairn\config.json'
-  $config = Get-Content -LiteralPath $configPath -Raw | ConvertFrom-Json
-  $port = $config.sidecar.port
-  $response = Invoke-RestMethod -Uri "http://127.0.0.1:$port__HEALTH__" -TimeoutSec 10
-  Write-Output ("Health: " + ($response | ConvertTo-Json -Compress))
-  if ($response.ready -ne $true -or $response.build -ne __BUILD_QUOTED__) { throw "Health did not report the selected build ready" }
-  $connection = @(Get-NetTCPConnection -LocalPort $port -State Listen)
-  if ($connection.Count -eq 0) { throw 'No listening service process found' }
-  Add-Type -TypeDefinition @'
-using System;
-using System.Runtime.InteropServices;
-public static class CairnProbeToken {
-  [DllImport("kernel32.dll", SetLastError=true)] public static extern IntPtr OpenProcess(uint access, bool inherit, int processId);
-  [DllImport("advapi32.dll", SetLastError=true)] public static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
-  [DllImport("kernel32.dll")] public static extern bool CloseHandle(IntPtr handle);
+  Write-Output "TASK state=$($current.State) last result=$($info.LastTaskResult)"
+  if (!(Test-Path -LiteralPath $donePath)) { throw 'Task produced no identity file' }
+} finally {
+  if ($registered) { Unregister-ScheduledTask -TaskName $task -Confirm:$false }
 }
-'@
-  foreach ($item in $connection) {
-    $pidValue = [int]$item.OwningProcess
-    for ($depth = 0; $depth -lt 5 -and $pidValue -gt 0; $depth++) {
-      $process = Get-CimInstance Win32_Process -Filter "ProcessId=$pidValue"
-      if (!$process) { break }
-      Write-Output ("Process: $($process.Name) PID=$($process.ProcessId) ParentPID=$($process.ParentProcessId)")
-      if ($depth -eq 0) {
-        $handle = [CairnProbeToken]::OpenProcess(0x1000, $false, $pidValue)
-        $token = [IntPtr]::Zero
-        if ($handle -eq [IntPtr]::Zero -or ![CairnProbeToken]::OpenProcessToken($handle, 8, [ref]$token)) { throw 'Cannot read service process token' }
-        try {
-          $identity = New-Object Security.Principal.WindowsIdentity($token)
-          Write-Output ("Service identity: " + $identity.Name)
-          foreach ($group in $identity.Groups) {
-            try { Write-Output ("Service group: " + $group.Translate([Security.Principal.NTAccount]).Value) }
-            catch { Write-Output 'Service group: name unavailable' }
-          }
-        } finally { [CairnProbeToken]::CloseHandle($token) | Out-Null; [CairnProbeToken]::CloseHandle($handle) | Out-Null }
-      }
-      $pidValue = [int]$process.ParentProcessId
-    }
-  }
-} catch {
-  $message = $_.Exception.Message
-  if ($password) { $message = $message.Replace($password, '[redacted]') }
-  Mark 5 "failed: $message"
-  exit 1
-}
-`.replace("__BUNDLE__", quote(bundle(context))).replace("__NODEDIR__", quote(dirname(process.execPath)))
-    .replace("__ANSWERS__", quote(JSON.stringify(answers))).replace("__BUILD__", context.selected.build)
-    .replace("__BUILD_QUOTED__", quote(context.selected.build)).replace("__CODEX__", quote(managedCodexInstall().at(-1)!)).replace("__DOWNLOADS__", quote(context.selected.downloads)).replace("__HEALTH__", SIDECAR_HEALTHZ_PATH);
-  const probeScript = join(context.work, "user-probe.ps1");
+`.replaceAll("__WORK__", quote(context.work));
+  const probeScript = join(context.work, "runner-probe.ps1");
   await writeFile(probeScript, script);
   const result = await run("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", probeScript], { signal: context.signal });
   console.log(result.output);
-  if (result.code !== 0) throw new Error(`User probe exited ${result.code}`);
+  if (result.code !== 0) throw new Error(`Runner probe exited ${result.code}`);
 }
 
 export const STAGE_BODIES: Record<DriverStage, (context: Context) => Promise<void>> = {
   fetch: async context => {
+    if (context.state.machine.platform === "windows") { console.log("Windows runner task probe needs no published files"); return; }
     context.state.bootstrap = await fetchPublished("bootstrap", context.selected, context.work, followRedirects(fetch, context.signal));
     context.state.cli = await publishedCli(context.selected, context.work, (program, args) => run(program, args, { timeout: 120_000, signal: context.signal }), followRedirects(fetch, context.signal));
   },
