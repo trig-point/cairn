@@ -15,6 +15,7 @@ import { RemoteInputPort } from "../src/input/remote-port.ts";
 import { occupiedLineReason } from "../src/input/occupied-line.ts";
 import { LeaseRegistry, occurrenceLeaseKey, type LeaseScheduler } from "../src/lease/index.ts";
 import { REPORT_HOLD_MS, ReportPrompts } from "../src/router/report-prompts.ts";
+import { sendDecisionStartNotice } from "../src/crew-notice.ts";
 import { agentList, createQuestionHarness, rawAgent, readPromptFixture, withFakeClock } from "./feed-question-harness.mts";
 import { TEST_HANG_CEILING_MILLISECONDS } from "./helpers.mts";
 import { drainMicrotasks, SteppedClock } from "./spawn-stages-harness.mts";
@@ -593,6 +594,19 @@ void test("held reports and notices follow two reconnects and send once in pane 
       assert.equal(payloads.length, 3, label);
     }
   }
+  for (const scenario of ["reconnect", "lifted"] as const) {
+    const pane = { ...restingPane("claude", CLAUDE_EMPTY), unconfirmed: true };
+    const { reports, payloads, clock, reconnect } = noticeReportPath("", false, true, () => [], pane);
+    let occurrenceId = noticeTarget.occurrenceId, conflict = true;
+    const recipients = () => ({ crew: { ...noticeTarget, occurrenceId }, directed: false, unknown: false, unread: false });
+    sendDecisionStartNotice({ kind: "standalone" }, undefined, "FOX-1", true, () => conflict, recipients, reports, assert.fail);
+    await drainMicrotasks();
+    if (scenario === "reconnect") { occurrenceId = "occurrence-b"; reconnect(occurrenceId); }
+    else conflict = false;
+    pane.unconfirmed = false; clock.advance(OCCUPIED_LINE_RETRY_MS); await drainMicrotasks();
+    assert.deepEqual(payloads, scenario === "reconnect" ? [{ paneId: PANE_ID, text: "FOX-1 started before a conflict with an operator decision was confirmed. Bring the proposed change to the operator." }] : [], scenario);
+  }
+
 });
 
 void test("a report in delivery takes its new occurrence when it must retry after reconnect", hang, async () => {

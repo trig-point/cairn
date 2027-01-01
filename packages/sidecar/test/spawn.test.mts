@@ -2058,10 +2058,15 @@ void test("decision start notices follow the starting crew and its tracked proje
   const designation = { ref: { kind: "session" as const, node: manager.nodeId, value: JSON.stringify(["claude", "session-director"]) },
     label: "director", updatedAt: at };
   try {
-    source.open(1); manager.open(1); away.open(1); away.emit(agentList([]));
+    source.open(1); manager.open(1);
     manager.emit(agentList([director]));
-    let awayGeneration = 1;
+    let awayGeneration = 0;
     const scenarios = [
+      { name: "project lanes on a never-connected machine", subject: "web-hidden", directed: false, late: false, expected: [], waiting: true, neverConnected: true },
+      { name: "project lanes on an offline machine", subject: "web-hidden", directed: false, late: false, expected: [], waiting: true, offlineLane: true },
+      { name: "closed foreign starter", subject: "closed", directed: false, late: true, expected: [], foreignOffline: true },
+      { name: "tracked project fleet read throws", subject: "web-fleet-fails", directed: false, late: true, expected: [], waiting: true },
+      { name: "foreign project lanes with another machine offline", subject: "web-lanes", directed: false, late: false, expected: ["session-crew"], thirdAway: true },
       { name: "web unnamed project follows foreign lanes", subject: "web-lanes", directed: false, late: false, expected: ["session-crew"] },
       { name: "web unnamed project waits for lane list", subject: "web-stale", directed: false, late: false, expected: [], waiting: true },
       { name: "untracked web start with unread fleet", subject: "web-no-fleet", directed: false, late: false, expected: ["session-director"], unknown: true },
@@ -2097,12 +2102,12 @@ void test("decision start notices follow the starting crew and its tracked proje
     function finishScenario(scenario: typeof scenarios[number], errors: readonly unknown[]) {
       if ("unread" in scenario || "unreadDirector" in scenario) assert.ok(errors.length > 0, scenario.name);
       if ("noReceiver" in scenario) assert.ok(errors.some(error => String(error).includes("not sent")), scenario.name);
-      if ("foreignOffline" in scenario) assert.ok(errors.some(error => /not sent.*foreign/u.test(String(error))), scenario.name);
+      if ("foreignOffline" in scenario) assert.ok(errors.some(error => /not sent.*foreign/u.test(String(error)) && String(error).includes(scenario.subject === "closed" ? "crew-one" : "missing-crew")), scenario.name);
       if ("missingStore" in scenario || "missingRoster" in scenario) assert.ok(errors.some(error => String(error).includes("not sent")), scenario.name);
       if ("waiting" in scenario) assert.ok(errors.some(error => String(error).includes("not sent")), scenario.name);
       if ("missingRoster" in scenario) source.open(2);
-      if ("thirdAway" in scenario) { away.open(++awayGeneration); away.emit(agentList([])); }
-      if ("missingCrew" in scenario) assert.ok(errors.some(error => /not sent.*crew/u.test(String(error))), scenario.name);
+      if ("thirdAway" in scenario || "neverConnected" in scenario || "offlineLane" in scenario) { away.open(++awayGeneration); away.emit(agentList([])); }
+      if ("missingCrew" in scenario) assert.ok(errors.some(error => /not sent.*crew/u.test(String(error)) && String(error).includes(scenario.subject === "web-missing" ? "missing-crew" : "crew-one")), scenario.name);
     }
     function sourceForScenario(scenario: typeof scenarios[number]) {
       if (scenario.subject === "director") return { via: "command" as const, machine: manager.nodeId, agent: "director" };
@@ -2114,10 +2119,12 @@ void test("decision start notices follow the starting crew and its tracked proje
     }
     function verifyScenario(scenario: typeof scenarios[number]) {
       const missing = scenario.subject === "web-missing" || scenario.subject === "gone";
-      assert.equal(store.setOrchestratorName(itemId, scenario.subject === "web-unnamed" || scenario.subject === "web-lanes" || scenario.subject === "web-stale" || scenario.subject === "web-unread" || scenario.subject === "lost" ? null : missing ? "missing-crew" : "crew-one").kind, "saved");
-      source.emit(agentList([...(scenario.subject === "closed" ? [] : [scenario.subject === "sessionless" ? { ...crew, agent_session: null } : crew, scenario.subject === "web-lanes" ? { ...lane, lane_ticket: "FOX-1" } : lane]), ...(scenario.subject === "duplicate" ? [rawAgent("duplicate", { name: "crew-one", role: "orchestrator" })] : [])]));
+      assert.equal(store.setOrchestratorName(itemId, scenario.subject === "web-hidden" || scenario.subject === "web-fleet-fails" || scenario.subject === "web-unnamed" || scenario.subject === "web-lanes" || scenario.subject === "web-stale" || scenario.subject === "web-unread" || scenario.subject === "lost" ? null : missing ? "missing-crew" : "crew-one").kind, "saved");
+      source.emit(agentList([...(scenario.subject === "closed" || scenario.subject === "web-hidden" ? [] : [scenario.subject === "sessionless" ? { ...crew, agent_session: null } : crew, scenario.subject === "web-lanes" ? { ...lane, lane_ticket: "FOX-1" } : lane]), ...(scenario.subject === "duplicate" ? [rawAgent("duplicate", { name: "crew-one", role: "orchestrator" })] : [])]));
       manager.emit(agentList("noReceiver" in scenario ? [] : [director]));
       const unreadProject = scenario.subject === "web-unread" ? store.register({ projectRef: { connectionId: "tracker", externalId: "unread" }, words: "Other project", tier: "now", doneCheck: { kind: "merged-prs" } }) : undefined;
+      if ("offlineLane" in scenario) { away.open(++awayGeneration); away.emit(agentList([crew, { ...lane, lane_ticket: "FOX-1" }])); away.close("test feed lost"); }
+      if ("neverConnected" in scenario || "offlineLane" in scenario) assert.equal(readers.fleet().notReporting.get(away.nodeId)?.reason, "neverConnected" in scenario ? "never-connected" : "offline");
       if (scenario.subject === "web-stale") source.open(2);
       if ("missingRoster" in scenario) source.close("test feed lost");
       if ("thirdAway" in scenario) away.close("test feed lost");
@@ -2128,12 +2135,12 @@ void test("decision start notices follow the starting crew and its tracked proje
       }, () => {
         if ("unread" in scenario) throw new Error("Crew list unreadable");
         return scenario.directed ? [missing ? "missing-crew" : "crew-one"] : [];
-      }, "missingStore" in scenario ? undefined : store, error => errors.push(error), scenario.subject === "web-no-fleet" ? { ...readers, fleet: () => { throw new Error("Fleet unreadable"); } } : readers);
+      }, "missingStore" in scenario ? undefined : store, error => errors.push(error), (scenario.subject === "web-no-fleet" || scenario.subject === "web-fleet-fails") ? { ...readers, fleet: () => { throw new Error("Fleet unreadable"); } } : readers);
       const row = scenario.subject === "lane" ? lane : crew;
       const parent = scenario.subject === "lane" || scenario.subject === "crew" || scenario.subject === "duplicate" || scenario.subject === "closed" || scenario.subject === "sessionless"
         ? { kind: "grouped" as const, parentName: "crew-one", parentNode: source.nodeId, parentAgentId: row.terminal_id }
         : { kind: "standalone" as const };
-      const key = scenario.subject === "web" || scenario.subject === "web-unnamed" || scenario.subject === "web-lanes" || scenario.subject === "web-stale" || scenario.subject === "web-unread" || scenario.subject === "lost" || missing ? "FOX-1" : "FOX-2";
+      const key = scenario.subject === "web" || scenario.subject === "web-hidden" || scenario.subject === "web-fleet-fails" || scenario.subject === "web-unnamed" || scenario.subject === "web-lanes" || scenario.subject === "web-stale" || scenario.subject === "web-unread" || scenario.subject === "lost" || missing ? "FOX-1" : "FOX-2";
       sendDecisionStartNotice(parent, sourceForScenario(scenario), key, scenario.late, undefined, recipients,
         { submitNotice: (target, text, receipts) => { assert.equal(receipts?.wanted?.(), true); writes.push({ sessionId: target.sessionId, text }); } },
         error => errors.push(error));

@@ -51,7 +51,7 @@ function projectCrew(store: TrackedWorkStore, tickets: readonly string[], crews:
       const fleet = reading ??= readers.fleet(), claims = () => claimsFromRoster(fleet.roster, fleet.stamping, issueOf);
       const result = projectCrewOf({ item, evidence, evaluatedAt: Date.now(), policy: readers.policyFor(item.projectRef.connectionId) }, neglectWindows(), fleet, claims);
       if (result.kind === "unknown") { uncertain = true; continue; }
-      if (result.kind === "none") continue;
+      if (result.kind === "none") { uncertain ||= fleet.notReporting.size > 0; continue; }
       return { kind: "found", name: result.name, target: result.kind === "running" ? result.target : undefined,
         directed: directedProject(store, item, evidence, result.name, crews, {}) };
     }
@@ -121,8 +121,8 @@ function finishCrewNotice({ agents, roster, agentIndex, project, subject, missin
 }
 
 function logUnsentStart(key: string, targets: CrewNoticeResult, diagnostics: (error: unknown) => void): void {
-  if (targets.crew === undefined && targets.director === undefined) diagnostics(`Decision start notice for ${key} not sent: ${targets.unread ? "crew information unreadable" : !targets.unknown && !targets.directed ? "foreign crew unavailable" : "no receiver available"}`);
-  else if (targets.missingCrew !== undefined && targets.director !== undefined) diagnostics(`Decision start notice for ${key} not sent to crew: receiver unavailable`);
+  if (targets.crew === undefined && targets.director === undefined) diagnostics(`Decision start notice for ${key} not sent${targets.missingCrew === undefined ? "" : ` to crew ${JSON.stringify(targets.missingCrew)}`}: ${targets.unread ? "crew information unreadable" : !targets.unknown && !targets.directed ? "foreign crew unavailable" : "no receiver available"}`);
+  else if (targets.missingCrew !== undefined && targets.director !== undefined) diagnostics(`Decision start notice for ${key} not sent to crew ${JSON.stringify(targets.missingCrew)}: receiver unavailable`);
   else if (targets.directed && targets.director === undefined) diagnostics(`Decision start notice for ${key} not sent to director: receiver unavailable`);
 }
 
@@ -141,8 +141,7 @@ export function sendDecisionStartNotice(parent: Exclude<SpawnParentResolution, {
       wanted: () => {
         try {
           const current = recipients(subject)[audience];
-          return (wanted?.() ?? true) && current?.nodeId === target.nodeId && current.sessionId === target.sessionId
-            && current.occurrenceId === target.occurrenceId;
+          return (wanted?.() ?? true) && current?.nodeId === target.nodeId && current.sessionId === target.sessionId;
         } catch (error) { diagnostics(error); return false; }
       }, written: () => undefined, settled: () => undefined,
     });
