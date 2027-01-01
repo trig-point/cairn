@@ -88,9 +88,9 @@ export function gatewayMoveDockerSteps({ entry, environment: supplied, dockerHos
     const { name, sourceId } = saved.packHelper;
     const stays: GatewayMoveRefusal[] = [];
     await removeOwnedContainer(docker, name, sourceId, stays, true);
-    if (stays.length > 0) throw new Error(stays.map(({ message }) => message).join(" "));
+    if (stays.length > 0) throw Object.assign(new Error(stays.map(({ message }) => message).join(" ")), { code: "GATEWAY_LEFTOVER" });
     if ((await gatewayMoveOwnership(docker, "container", name, sourceId)).kind !== "missing") {
-      throw new Error(`Could not confirm removal of container ${name}.`);
+      throw Object.assign(new Error(`Could not confirm removal of container ${name}.`), { code: "GATEWAY_LEFTOVER" });
     }
     if (!keep) await saveGatewayMoveState(site, { ...saved, packHelper: undefined });
   }
@@ -117,7 +117,7 @@ export function gatewayMoveDockerSteps({ entry, environment: supplied, dockerHos
     packSource: <Result>(inputs: PackSourceInputs, consume: (stream: Readable) => Promise<Result>) => lock(async (opened) => {
       await requireTransferPhase("old");
       const saved = await read();
-      if (saved?.held === undefined || saved.held.length === 0) throw new Error("The durable source hold is missing.");
+      if (saved?.held === undefined || saved.held.length === 0) throw Object.assign(new Error("The durable source hold is missing."), { code: "GATEWAY_HOLD" });
       const { held } = saved;
       const run = runFor(opened.record, opened);
       let packHelper = saved.packHelper;
@@ -160,7 +160,7 @@ export function gatewayMoveDockerSteps({ entry, environment: supplied, dockerHos
         await clean(true).catch((cleanup: unknown) => {
           const first = error instanceof Error ? error.message : String(error);
           const leftover = cleanup instanceof Error ? cleanup.message : String(cleanup);
-          throw new Error(`${first} ${leftover}`, { cause: error });
+          throw Object.assign(new Error(`${first} ${leftover}`, { cause: error }), { code: "GATEWAY_LEFTOVER" });
         });
         throw error;
       }

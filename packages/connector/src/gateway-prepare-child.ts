@@ -73,10 +73,11 @@ export function runGatewayPrepareChild(cli: string, request: GatewayStepRequest,
       }
       const parsed = gatewayPrepareReplySchema.safeParse(reply);
       const moved = transfer ? gatewayTransferReplySchema.safeParse(reply) : undefined;
-      if (parsed.success && "refused" in parsed.data) reject(new GatewayPrepareRefusal(parsed.data.refused));
+      if (moved?.success && "refused" in moved.data) reject(new GatewayPrepareRefusal(moved.data.refused, { cause: moved.data.errorClass }));
+      else if (!transfer && parsed.success && "refused" in parsed.data) reject(new GatewayPrepareRefusal(parsed.data.refused));
       else if (signal.aborted) reject(new GatewayPrepareRefusal(transfer ? GATEWAY_TRANSFER_STOPPED : "The gateway prepare was stopped."));
       else if (transfer) {
-        if (code === 0 && failure === undefined && moved?.data?.step === request.step) resolve();
+        if (code === 0 && failure === undefined && moved?.success && "step" in moved.data && moved.data.step === request.step) resolve();
         else reject(new Error("The gateway transfer process did not finish.", { cause: failure }));
       }
       else if (code !== 0 || failure !== undefined || !parsed.success) {
@@ -100,7 +101,7 @@ export async function runGatewayTransferChild({ cli, request, signal, environmen
   if (request.step !== "unpack" || record?.outcome !== "open" || request.receiverKey === undefined
     || !permitsGatewayStep(request, nodeId, entries)) throw new Error("Gateway unpack requires the open move record.");
   const receiver = await receiverKey(request.receiverKey);
-  if (receiver === undefined) throw new Error("Gateway unpack requires the current receiver.");
+  if (receiver === undefined) throw Object.assign(new Error("Gateway unpack requires the current receiver."), { code: "MOVE_RECEIVER" });
   progress();
   await receiver.receive({ record, dial: dialMovePipe(environment), signal }, [GATEWAY_PACK_ITEM], privateRoot, async ([item]) => {
     const input = item!.open();

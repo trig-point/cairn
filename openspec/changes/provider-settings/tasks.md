@@ -428,7 +428,7 @@ A paid key is used only when somebody asks for it and is never a silent fallback
 
 - [ ] 10.19 The gateway move's host repeats a restart step or its cancel until the other machine answers done or failed (CAI-8160)
 
-- [ ] 10.20 Unpacking a gateway move makes the new machine's gateways stopped from the sealed settings, under one lock, and a repeat finds what a kill left (CAI-8180)
+- [x] 10.20 Unpacking a gateway move makes the new machine's gateways stopped from the sealed settings, under one lock, and a repeat finds what a kill left (CAI-8180)
 
 - [x] 10.21 A gateway move packs the gateways on the old machine and unpacks them on the new one, with the containers still stopped (CAI-8151)
 

@@ -284,10 +284,33 @@ void test("gateway transfer failures keep private values out of answers and diag
   const secret = "OWNER_KEY=transfer-fixture-only";
   const stop = new AbortController();
   context.after(() => stop.abort());
-  const steps = gatewayStepParticipant(environment, "old", stop.signal, () => Promise.reject(new Error(secret)),
+  const { MovePipeCut, MovePipeRefused } = await import("@cairn/host-service/move-pipe-client");
+  const coded = (code: string) => Object.assign(new Error(secret), { code });
+  const cases = [
+    ["busy lock", coded("GATEWAY_BUSY"), "Another command holds the gateway install lock."],
+    ["Docker unreachable", coded("GATEWAY_DOCKER"), "Docker does not answer"],
+    ["full disk", new Error(secret, { cause: coded("ENOSPC") }), "There is not enough space"],
+    ["cut pipe", new MovePipeCut(secret), "The move connection was cut"],
+    ["refused pipe", new MovePipeRefused(secret), "The host refused the move connection"],
+    ["incomplete stop", coded("GATEWAY_HOLD"), "The saved source stop is missing"],
+    ["leftover helper", coded("GATEWAY_LEFTOVER"), "A gateway helper may remain"],
+    ["missing receiver", coded("MOVE_RECEIVER"), "The current move receiver is unavailable"],
+    ["damaged data", coded("MOVE_DAMAGED"), "The gateway transfer data is damaged"],
+    ["unknown error", new TypeError(secret), "Gateway transfer failed. Retry the step or go back."],
+  ] as const;
+  let failure: Error = new Error(secret);
+  const steps = gatewayStepParticipant(environment, "old", stop.signal, () => Promise.reject(failure),
     undefined, () => true, undefined, undefined, line => diagnostics.push(line));
-  await steps.start({ action: "dispatch", request });
-  const answer = await steps.answer({ question: 2, save: null, stepCall: { action: "poll", request } });
-  assert.deepEqual(answer.stepResult, { status: "failed", reason: "Gateway transfer failed. Retry the step or go back." });
-  assert.equal(JSON.stringify({ answer, diagnostics }).includes(secret), false);
+  for (const [index, [label, error, prefix]] of cases.entries()) await context.test(label, async () => {
+    failure = error;
+    const attempt = { ...request, attempt: index + 1 };
+    await steps.start({ action: "dispatch", request: attempt });
+    const poll = { question: 2, save: null, stepCall: { action: "poll", request: attempt } } as const;
+    const answer = await steps.answer(poll);
+    assert.ok(answer.stepResult?.status === "failed" && answer.stepResult.reason.startsWith(prefix), answer.stepResult?.status);
+    await steps.answer(poll);
+    assert.equal(diagnostics.length, index + 1);
+    assert.equal(diagnostics.at(-1), `pack: ${answer.stepResult.reason}${error instanceof TypeError ? " (TypeError)" : ""}`);
+    assert.equal(JSON.stringify({ answer, diagnostics }).includes(secret), false);
+  });
 });

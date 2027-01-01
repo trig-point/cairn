@@ -1,5 +1,6 @@
 import { loadConfig, withSystemHome } from "@cairn/contract/config";
-import { GATEWAY_TRANSFER_FAILED, GATEWAY_TRANSFER_PROGRESS, GATEWAY_TRANSFER_STOPPED, gatewayPrepareFactsSchema, gatewayPrepareRefusalDetailsSchema, gatewayStepRequestSchema, isGatewayTransfer, type GatewayStepRequest } from "@cairn/contract/host-move";
+import { GATEWAY_TRANSFER_PROGRESS, GATEWAY_TRANSFER_STOPPED, gatewayPrepareFactsSchema, gatewayPrepareRefusalDetailsSchema, gatewayStepRequestSchema, isGatewayTransfer, type GatewayStepRequest } from "@cairn/contract/host-move";
+import { gatewayTransferRefusal } from "@cairn/host-service/move-pipe-client";
 import { GATEWAY_PREPARE_COMMAND } from "@cairn/contract/protocol";
 import { DEFAULT_GATEWAY_CLIENT_PORTS, resolveHostInstallPaths, resolveSetupAnswersPath } from "@cairn/contract/install-config";
 import { gatewayClientPorts } from "./fleet-model-gateway.ts";
@@ -161,7 +162,6 @@ async function transfer(request: GatewayStepRequest, environment: NodeJS.Process
     return await transferGatewayMachine(request, environment, signal, progress);
   } catch (error) {
     // Transfer errors can quote private archive bytes or local paths.
-    const failure = new Error(signal.aborted ? GATEWAY_TRANSFER_STOPPED : GATEWAY_TRANSFER_FAILED, { cause: error });
-    return { refused: failure.message };
+    return signal.aborted ? { refused: GATEWAY_TRANSFER_STOPPED } : gatewayTransferRefusal(error);
   }
 }

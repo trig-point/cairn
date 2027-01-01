@@ -148,7 +148,9 @@ export function gatewaySourceProbe(facts: Extract<GatewayPrepareFacts, { step: "
 export const isGatewayPrepare = (step: string) => step === "prepare-source" || step === "prepare-destination";
 const gatewayTransferStepSchema = z.enum(["pack", "unpack"]);
 export const isGatewayTransfer = (step: string): step is z.infer<typeof gatewayTransferStepSchema> => gatewayTransferStepSchema.safeParse(step).success;
-export const gatewayTransferReplySchema = z.strictObject({ step: gatewayTransferStepSchema });
+export const gatewayTransferErrorClassSchema = z.string().regex(/^[A-Za-z][A-Za-z0-9_]{0,47}$/u);
+export const gatewayTransferReplySchema = z.union([z.strictObject({ step: gatewayTransferStepSchema }),
+  z.strictObject({ refused: z.string().min(1).max(1_000), errorClass: gatewayTransferErrorClassSchema.optional() })]);
 export const GATEWAY_PACK_ITEM = "gateway-pack";
 export const GATEWAY_TRANSFER_PROGRESS = "gateway-transfer-progress";
 export const GATEWAY_TRANSFER_FAILED = "Gateway transfer failed. Retry the step or go back.";

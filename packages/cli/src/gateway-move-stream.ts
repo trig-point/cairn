@@ -44,7 +44,7 @@ export function* dataFrames(bytes: Buffer): Generator<Buffer> {
 }
 
 export class PackProblem extends Error {}
-const cut = (cause?: string) => new PackProblem("The packed data is cut off or damaged.", { cause });
+const cut = (cause?: string) => Object.assign(new PackProblem("The packed data is cut off or damaged.", { cause }), { code: "MOVE_DAMAGED" });
 
 /** Reads one frame at a time, so no more than a frame is held. */
 export function frameReader(input: Readable) {

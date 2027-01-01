@@ -10,8 +10,8 @@ export type GatewayMoveRefusal = Readonly<{ code: string; message: string; detai
 export const refusal = (code: string, message: string, details?: RefusalDetails): GatewayMoveRefusal =>
   ({ code, message, ...(details === undefined ? {} : { details }) });
 
-export class GatewayCheckBusy extends Error {}
-export class GatewayDockerUnreachable extends Error {}
+export class GatewayCheckBusy extends Error { readonly code = "GATEWAY_BUSY"; }
+export class GatewayDockerUnreachable extends Error { readonly code = "GATEWAY_DOCKER"; }
 
 /** What an entry function answers for a failed Docker call; a stop by the operator reads as a stop. */
 export function failedStep(what: string, error: unknown, signal: AbortSignal | undefined): GatewayMoveRefusal {

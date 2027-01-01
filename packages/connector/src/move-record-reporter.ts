@@ -5,12 +5,13 @@ import type { ConfigEnvironment } from "@cairn/contract/config";
 import { confirmConfigFileSurvives } from "@cairn/contract/config-writer";
 import { CONNECT_RETRY_BUDGET_MILLISECONDS, systemRetryClock, type RetryClock } from "@cairn/contract/connect-retry";
 import { machineSubprotocols, type EndedMove, type MachineCredential } from "@cairn/contract/fleet";
-import { GATEWAY_STEP_LIMIT_MILLISECONDS, GATEWAY_TRANSFER_FAILED, gatewayRestartPath, readGatewayRestart, gatewayStepGrantSchema, isGatewayPrepare, isGatewayTransfer, permitsGatewayStep, type GatewayPrepareFacts, type GatewayStepCall, type GatewayRestartState, type GatewayStepRequest, type GatewayStepResult, MOVE_ANSWER_WITHIN_MILLISECONDS, MOVE_RECORD_PATH, moveQuestionMessageSchema, type MoveAnswer, type MoveQuestionMessage } from "@cairn/contract/host-move";
+import { GATEWAY_STEP_LIMIT_MILLISECONDS, gatewayTransferErrorClassSchema, gatewayRestartPath, readGatewayRestart, gatewayStepGrantSchema, isGatewayPrepare, isGatewayTransfer, permitsGatewayStep, type GatewayPrepareFacts, type GatewayStepCall, type GatewayRestartState, type GatewayStepRequest, type GatewayStepResult, MOVE_ANSWER_WITHIN_MILLISECONDS, MOVE_RECORD_PATH, moveQuestionMessageSchema, type MoveAnswer, type MoveQuestionMessage } from "@cairn/contract/host-move";
 import { followRecord, readRecordEntries, readRunningMove, saveRecordCopy } from "@cairn/contract/host-record";
 import { followEndedMove } from "@cairn/contract/program-run";
 import { createWindowsConfigWriteOperations, describeLockRefusal, exchangeMoveRecord, protectInstallLock, readRunningInstall, resolveRoleMoveLockPath, tryTakeRunLock, withMoveRecordSave } from "@cairn/host-service";
 
 import { createMoveReceiver } from "@cairn/host-service/move-transfer";
+import { gatewayTransferRefusal } from "@cairn/host-service/move-pipe-client";
 
 type Question = Extract<MoveQuestionMessage, { question: number }>;
 type Answer = Omit<MoveAnswer, "machine">;
@@ -96,18 +97,21 @@ async function confirmGatewayRestart(environment: ConfigEnvironment, replaced: b
 export function gatewayStepParticipant(environment: ConfigEnvironment, nodeId: string, lifetime: AbortSignal, run: GatewayStepHandler | undefined, connector: string | undefined, controlConnected: () => boolean, reconcile?: ReconcileRestart, clock = systemRetryClock, log?: (message: string) => void) {
   type Job = { request: GatewayStepRequest; result: GatewayStepResult; facts?: GatewayPrepareFacts; stop: AbortController };
   let job: Job | undefined;
-  let lastPrepareFailure: { request: GatewayStepRequest; detail: string } | undefined;
+  let lastFailure: { request: GatewayStepRequest; detail: string } | undefined;
   function answerError(request: GatewayStepRequest | undefined, error: unknown): string {
-    if (request !== undefined && isGatewayTransfer(request.step)) {
-      return error instanceof GatewayPrepareRefusal ? reason(error) : GATEWAY_TRANSFER_FAILED;
-    }
-    if (request === undefined || !isGatewayPrepare(request.step)) return reason(error);
-    const detail = error instanceof Error && error.cause !== undefined ? `${reason(error)} Cause: ${reason(error.cause)}` : reason(error);
-    if (lastPrepareFailure?.detail !== detail || !isDeepStrictEqual(lastPrepareFailure.request, request)) {
-      lastPrepareFailure = { request, detail };
+    if (request === undefined) return reason(error);
+    const transfer = isGatewayTransfer(request.step);
+    if (!transfer && !isGatewayPrepare(request.step)) return reason(error);
+    const refusal = transfer && !(error instanceof GatewayPrepareRefusal) ? gatewayTransferRefusal(error) : undefined;
+    const reply = refusal?.refused ?? (error instanceof GatewayPrepareRefusal ? reason(error) : "The gateway prepare failed. Check the connector log on that machine.");
+    const errorClass = refusal?.errorClass ?? (error instanceof GatewayPrepareRefusal ? gatewayTransferErrorClassSchema.safeParse(error.cause).data : undefined);
+    const detail = transfer ? `${request.step}: ${reply}${errorClass === undefined ? "" : ` (${errorClass})`}`
+      : error instanceof Error && error.cause !== undefined ? `${reason(error)} Cause: ${reason(error.cause)}` : reason(error);
+    if (lastFailure?.detail !== detail || !isDeepStrictEqual(lastFailure.request, request)) {
+      lastFailure = { request, detail };
       log?.(detail);
     }
-    return error instanceof GatewayPrepareRefusal ? reason(error) : "The gateway prepare failed. Check the connector log on that machine.";
+    return reply;
   }
   async function permitted(request: GatewayStepRequest): Promise<boolean> {
     return !lifetime.aborted && permitsGatewayStep(request, nodeId, await readRecordEntries(environment));

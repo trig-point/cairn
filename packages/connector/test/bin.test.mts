@@ -173,7 +173,7 @@ void test("gateway transfer uses only stdin for private data and waits for cance
       let bytes = "";
       process.stdin.setEncoding("utf8").on("data", part => { bytes += part; });
       process.stdin.once("end", () => process.send(bytes === ${JSON.stringify(secret)}
-        ? { step: "unpack" } : { refused: "The gateway data was cut off." }, () => process.disconnect()));
+        ? { step: "unpack" } : { refused: "The gateway data was cut off.", errorClass: "SyntaxError" }, () => process.disconnect()));
     });
   `);
   const signal = new AbortController().signal;
@@ -182,7 +182,7 @@ void test("gateway transfer uses only stdin for private data and waits for cance
   });
   await context.test("cut data cannot produce a successful unpack reply", async () => {
     await assert.rejects(runGatewayPrepareChild(cli, { ...request, step: "unpack" }, signal, undefined, { input: Readable.from([secret.slice(0, -1)]) }),
-      /data was cut off/u);
+      { message: /data was cut off/u, cause: "SyntaxError" });
   });
   await writeFile(cli, `
     process.once("message", request => {
