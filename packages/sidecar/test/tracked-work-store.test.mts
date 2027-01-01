@@ -10,8 +10,10 @@ import { BOARD_RECORD_KEEP_MS, type BoardEnd, type BoardFinding, type BoardPass,
 import type { BoardAnswer } from "../src/tracked-work-board-step.ts";
 import type { ListedProject } from "../src/tracked-work-drivers.ts";
 import { buildTrackedWorkPage } from "../src/tracked-work-page.ts";
+import { BoardPasses } from "../src/tracked-work-board-pass.ts";
 import { loadItemEvidence } from "../src/tracked-work-read.ts";
 import { MIGRATIONS, MIRROR_COLUMNS, TrackedWorkStore, type RefreshTicket, type StoredObservation, type TrackedWorkDatabase, type TrackedWorkStoreOptions } from "../src/tracked-work-store.ts";
+import { fleetOf, host } from "./support/tracked-work-board-host.mts";
 
 const ref = (externalId: string, connectionId = "linear-work"): ExternalRef => ({ connectionId, externalId });
 const at = (minute: number): string => `2026-12-05T10:${String(minute).padStart(2, "0")}:00.000Z`;
@@ -48,10 +50,106 @@ function openStore(path: string, options: TrackedWorkStoreOptions = {}): Tracked
   return opened.store;
 }
 
+void test("the first onMerge observation stays until cleared", (context) => {
+  let activeStore: TrackedWorkStore | undefined;
+  const path = scratch(context, () => activeStore?.close());
+  const projectRef = ref("project");
+  const store = activeStore = openStore(path);
+  assert.equal(store.moveWorkflowSince(projectRef), null);
+  store.recordMoveWorkflow(projectRef, at(5));
+  store.recordMoveWorkflow(projectRef, at(6));
+  store.close();
+  activeStore = undefined;
+  const reopened = activeStore = openStore(path);
+  assert.equal(reopened.moveWorkflowSince(projectRef), at(5));
+  reopened.recordMoveWorkflow(projectRef, null);
+  assert.equal(reopened.moveWorkflowSince(projectRef), null);
+  reopened.recordMoveWorkflow(projectRef, at(7));
+  assert.equal(reopened.moveWorkflowSince(projectRef), at(7));
+  const now = Date.parse(at(8));
+  assert.equal(reopened.saveTicketMove({ issue: ref("issue"), trigger: "merge", pullRequest: pr7, projectId: projectRef.externalId,
+    ticketKey: "EXAMPLE-1", mergedAt: at(6), revision: "1234567", state: { kind: "pending", since: now, failure: null } }), true);
+  assert.equal(reopened.hasPendingTicketMoves(projectRef, now, 1000), false);
+});
+
+void test("ticket moves retain sent and settled outcomes after restart and project removal", (context) => {
+  let activeStore: TrackedWorkStore | undefined;
+  const path = scratch(context, () => activeStore?.close());
+  const store = activeStore = openStore(path);
+  const id = itemId(store.register(registration("project")));
+  const move = {
+    issue: ref("issue"), trigger: "merge", pullRequest: pr7, projectId: "project", ticketKey: "EXAMPLE-1",
+    mergedAt: at(10), revision: "1234567", state: { kind: "sent", targetId: "waiting", since: Date.parse(at(12)), sourceAt: Date.parse(at(11)), failure: null },
+  } as const;
+  assert.equal(store.ticketMoveState(move), undefined);
+  assert.equal(store.saveTicketMove(move), true);
+  store.close();
+  activeStore = undefined;
+  const reopened = activeStore = openStore(path);
+  assert.deepEqual(reopened.ticketMoveState(move), move.state);
+  const settled = { kind: "settled", outcome: "target", targetId: move.state.targetId } as const;
+  assert.equal(reopened.saveTicketMove({ ...move, state: settled }), true);
+  reopened.remove(id);
+  assert.equal(reopened.saveTicketMove({ ...move, projectId: "new-project" }), false);
+  assert.deepEqual(reopened.projectTicketMoves(ref("project")), [{ ...move, state: settled }]);
+  assert.equal(reopened.saveTicketMove({ ...move, pullRequest: ref("8", "github") }), true);
+});
+
+void test("ticket move writes leave both tables unchanged while the database is busy", (context) => {
+  let activeStore: TrackedWorkStore | undefined;
+  let activeHolder: DatabaseSync | undefined;
+  const path = scratch(context, () => {
+    try { activeHolder?.close(); } finally { activeStore?.close(); }
+  });
+  const store = activeStore = openStore(path, { busyTimeoutMs: 0 });
+  const holder = activeHolder = new DatabaseSync(path);
+  const projectRef = ref("project");
+  const move = { issue: ref("issue"), trigger: "merge", pullRequest: pr7, projectId: projectRef.externalId, ticketKey: "EXAMPLE-1",
+    mergedAt: at(10), revision: "1234567", state: { kind: "pending", since: Date.parse(at(10)), failure: null } } as const;
+  assert.equal(store.recordMoveWorkflow(projectRef, at(5)), true);
+  holder.exec("BEGIN IMMEDIATE");
+  try {
+    assert.equal(store.recordMoveWorkflow(projectRef, null), false);
+    assert.equal(store.recordMoveWorkflow(ref("other-project"), at(5)), false);
+    assert.equal(store.saveTicketMove(move), false);
+    assert.equal(store.moveWorkflowSince(projectRef), at(5));
+    assert.equal(store.ticketMoveState(move), undefined);
+  } finally {
+    holder.exec("ROLLBACK");
+  }
+  assert.equal(store.saveTicketMove(move), true);
+});
+
 function begin<Scope extends RefreshScope>(store: TrackedWorkStore, subject: ExternalRef, scope: Scope, minute = 1): RefreshTicket<Scope["role"]> {
   const begun = store.beginRefresh(subject, scope, at(minute));
   assert.equal(begun.kind, "begun");
   return begun.ticket;
+}
+
+function countedObservations(context: TestContext) {
+  let database: DatabaseSync;
+  const counts = { keys: 0, rows: 0 };
+  const path = scratch(context, () => store.close());
+  const store = openStore(path, { databaseFactory: (file) => {
+    database = new DatabaseSync(file);
+    const prepare = database.prepare.bind(database);
+    database.prepare = (sql) => {
+      const statement = prepare(sql);
+      if (sql.startsWith("SELECT connection_id, external_id, scope_key, sequence FROM observations")) {
+        const all = statement.all.bind(statement);
+        statement.all = (...parameters: SQLInputValue[]) => { counts.keys += 1; return all(...parameters); };
+      }
+      if (sql.startsWith("SELECT * FROM observations WHERE role = ?")) {
+        const get = statement.get.bind(statement);
+        const all = statement.all.bind(statement);
+        statement.get = (...parameters: SQLInputValue[]) => { counts.rows += 1; return get(...parameters); };
+        statement.all = (...parameters: SQLInputValue[]) => { counts.rows += 1; return all(...parameters); };
+      }
+      return statement;
+    };
+    return database;
+  } });
+  return { store, database: database!, counts };
 }
 
 function itemId(result: ReturnType<TrackedWorkStore["register"]>): string {
@@ -216,7 +314,7 @@ void test("an observation read takes a role once, keeps scope order and reuses t
     const prepare = database.prepare.bind(database);
     database.prepare = (sql) => {
       const statement = prepare(sql);
-      if (!sql.includes("FROM observations WHERE role = ? ORDER BY")) return statement;
+      if (!sql.startsWith("SELECT * FROM observations WHERE role = ? ORDER BY")) return statement;
       prepared += 1;
       const all = statement.all.bind(statement);
       statement.all = (...parameters: SQLInputValue[]) => {
@@ -238,7 +336,377 @@ void test("an observation read takes a role once, keeps scope order and reuses t
   const grouped = () => store.withObservationRows(() => [store.listObservations("links", subject), store.listObservations("links", other), store.readObservation(subject, older)]);
   assert.deepEqual(grouped(), expected);
   assert.deepEqual(grouped(), expected);
-  assert.deepEqual({ roles, prepared }, { roles: ["links", "links"], prepared: 1 });
+  assert.deepEqual({ roles, prepared }, { roles: ["links"], prepared: 1 });
+});
+
+void test("successive project reads reuse unchanged observation rows", (context) => {
+  let reads = 0;
+  const path = scratch(context, () => store.close());
+  const store = openStore(path, { databaseFactory: (databasePath) => {
+    const database = new DatabaseSync(databasePath);
+    const prepare = database.prepare.bind(database);
+    database.prepare = (sql) => {
+      const statement = prepare(sql);
+      if (sql.startsWith("SELECT * FROM observations WHERE role = ? ORDER BY")) {
+        const all = statement.all.bind(statement);
+        statement.all = (...parameters: SQLInputValue[]) => { reads += 1; return all(...parameters); };
+      }
+      return statement;
+    };
+    return database;
+  } });
+  const subjects = [ref("PROJ-1"), ref("PROJ-2"), ref("PROJ-3")];
+  const scope = { role: "project" } as const;
+  for (const subject of subjects) assert.equal(store.commitRefresh(begin(store, subject, scope), read(project)).kind, "accepted");
+  for (const subject of subjects) assert.equal(store.withObservationRows(() => stored(store.readObservation(subject, scope))).lastGood?.snapshot.name, project.name);
+  assert.equal(store.withObservationRows(() => stored(store.readObservation(subjects[0]!, scope))).lastGood?.snapshot.name, project.name);
+  assert.equal(reads, 1);
+});
+
+void test("unchanged grouped reads skip observation rows and keys", (context) => {
+  const { store, counts } = countedObservations(context);
+  const subject = ref("PROJ-1");
+  const scope = { role: "project" } as const;
+  assert.equal(store.commitRefresh(begin(store, subject, scope), read(project)).kind, "accepted");
+  const grouped = () => stored(store.withObservationRows(() => store.readObservation(subject, scope))).lastGood?.snapshot.name;
+  assert.equal(grouped(), project.name);
+  counts.keys = 0;
+  counts.rows = 0;
+  assert.equal(grouped(), project.name);
+  assert.equal(grouped(), project.name);
+  assert.deepEqual(counts, { keys: 0, rows: 0 });
+});
+
+void test("an unrelated local write checks observation keys", (context) => {
+  const { store, counts } = countedObservations(context);
+  const subject = ref("PROJ-1");
+  const scope = { role: "project" } as const;
+  assert.equal(store.commitRefresh(begin(store, subject, scope), read(project)).kind, "accepted");
+  const grouped = () => stored(store.withObservationRows(() => store.readObservation(subject, scope))).lastGood?.snapshot.name;
+  assert.equal(grouped(), project.name);
+  assert.equal(store.register(registration("PROJ-2")).kind, "registered");
+  counts.keys = 0;
+  counts.rows = 0;
+  assert.equal(grouped(), project.name);
+  assert.deepEqual(counts, { keys: 1, rows: 0 });
+});
+
+void test("a local observation commit refreshes the next group", (context) => {
+  const { store, counts } = countedObservations(context);
+  const subject = ref("PROJ-1");
+  const scope = { role: "project" } as const;
+  assert.equal(store.commitRefresh(begin(store, subject, scope), read(project)).kind, "accepted");
+  const grouped = () => stored(store.withObservationRows(() => store.readObservation(subject, scope))).lastGood?.snapshot.name;
+  assert.equal(grouped(), project.name);
+  assert.equal(store.commitRefresh(begin(store, subject, scope), read({ ...project, name: "Changed" })).kind, "accepted");
+  counts.keys = 0;
+  counts.rows = 0;
+  assert.equal(grouped(), "Changed");
+  assert.deepEqual(counts, { keys: 1, rows: 1 });
+});
+
+void test("a rolled back local write checks keys and retains committed rows", (context) => {
+  const { store, database, counts } = countedObservations(context);
+  const subject = ref("PROJ-1");
+  const scope = { role: "project" } as const;
+  assert.equal(store.commitRefresh(begin(store, subject, scope), read(project)).kind, "accepted");
+  const grouped = () => stored(store.withObservationRows(() => store.readObservation(subject, scope))).lastGood?.snapshot.name;
+  assert.equal(grouped(), project.name);
+  database.exec("BEGIN");
+  database.prepare("UPDATE observations SET good_snapshot = ?, sequence = sequence + 1").run(JSON.stringify({ ...project, name: "Uncommitted" }));
+  assert.equal(grouped(), "Uncommitted");
+  database.exec("ROLLBACK");
+  counts.keys = 0;
+  counts.rows = 0;
+  assert.equal(grouped(), project.name);
+  assert.deepEqual(counts, { keys: 1, rows: 0 });
+});
+
+void test("a direct observation read selects only its subject", (context) => {
+  const queries: string[] = [];
+  const path = scratch(context, () => store.close());
+  const store = openStore(path, { databaseFactory: (file) => {
+    const database = new DatabaseSync(file);
+    const prepare = database.prepare.bind(database);
+    database.prepare = (sql) => {
+      const statement = prepare(sql);
+      if (sql.startsWith("SELECT * FROM observations WHERE role = ?")) {
+        const get = statement.get.bind(statement);
+        const all = statement.all.bind(statement);
+        statement.get = (...parameters: SQLInputValue[]) => { queries.push("get"); return get(...parameters); };
+        statement.all = (...parameters: SQLInputValue[]) => { queries.push("all"); return all(...parameters); };
+      }
+      return statement;
+    };
+    return database;
+  } });
+  const subject = ref("PROJ-1");
+  const scope = { role: "project" } as const;
+  assert.equal(store.commitRefresh(begin(store, subject, scope), read(project)).kind, "accepted");
+  queries.length = 0;
+  assert.equal(stored(store.readObservation(subject, scope)).lastGood?.snapshot.name, project.name);
+  assert.deepEqual(queries, ["get"]);
+});
+
+void test("a board pass reuses observations across listed projects", async (context) => {
+  let membershipReads = 0;
+  const visited = new Set<string>();
+  const path = scratch(context, () => store.close());
+  const store = openStore(path, { databaseFactory: (databasePath) => {
+    const database = new DatabaseSync(databasePath);
+    const prepare = database.prepare.bind(database);
+    database.prepare = (sql) => {
+      const statement = prepare(sql);
+      if (sql.startsWith("SELECT * FROM observations WHERE role = ? ORDER BY")) {
+        const all = statement.all.bind(statement);
+        statement.all = (...parameters: SQLInputValue[]) => { if (parameters[0] === "membership") membershipReads += 1; return all(...parameters); };
+      }
+      return statement;
+    };
+    return database;
+  } });
+  const fixture = host(context);
+  const ids = ["PROJ-1", "PROJ-2", "PROJ-3"].map((name) => {
+    const connectionId = `linear-${name}`;
+    const subject = ref(name, connectionId);
+    const id = itemId(store.register(registration(name, connectionId)));
+    assert.equal(store.commitRefresh(begin(store, subject, { role: "membership" }), read({ members: [] })).kind, "accepted");
+    return id;
+  });
+  assert.equal(store.changeBoardSetting({ projects: ids, limit: ids.length }, { kind: "host-command" }).kind, "saved");
+  const errors: string[] = [];
+  const passes = new BoardPasses({ store, sessions: fixture.sessions, starts: fixture.pool, fleet: () => fleetOf(), questions: () => [], hasTeam: () => true, diagnostics: (message) => errors.push(String(message)) });
+  await passes.pass((connectionId) => { visited.add(connectionId); return 60_000; }, new AbortController().signal);
+  assert.deepEqual(errors, []);
+  assert.equal(membershipReads, 1);
+  assert.deepEqual([...visited].sort(), ["linear-PROJ-1", "linear-PROJ-2", "linear-PROJ-3"]);
+});
+
+void test("a grouped read reloads only locally changed rows", (context) => {
+  const reads: string[] = [];
+  const path = scratch(context, () => store.close());
+  const store = openStore(path, { databaseFactory: (file) => {
+    const database = new DatabaseSync(file);
+    const prepare = database.prepare.bind(database);
+    database.prepare = (sql) => {
+      const statement = prepare(sql);
+      if (sql.startsWith("SELECT * FROM observations WHERE role = ? AND")) {
+        const get = statement.get.bind(statement);
+        statement.get = (...parameters: SQLInputValue[]) => {
+          const externalId = parameters[2];
+          assert.ok(typeof externalId === "string");
+          reads.push(externalId);
+          return get(...parameters);
+        };
+      }
+      if (sql.startsWith("SELECT * FROM observations WHERE role = ? ORDER BY")) {
+        const all = statement.all.bind(statement);
+        statement.all = (...parameters: SQLInputValue[]) => { reads.push("role"); return all(...parameters); };
+      }
+      return statement;
+    };
+    return database;
+  } });
+  const scope = { role: "project" } as const;
+  const subjects = [ref("PROJ-1"), ref("PROJ-2")];
+  for (const subject of subjects) assert.equal(store.commitRefresh(begin(store, subject, scope), read(project)).kind, "accepted");
+  const grouped = () => store.withObservationRows(() => subjects.map((subject) => stored(store.readObservation(subject, scope)).lastGood?.snapshot.name));
+  assert.deepEqual(grouped(), [project.name, project.name]);
+  assert.equal(store.commitRefresh(begin(store, subjects[0]!, scope), read({ ...project, name: "Changed" })).kind, "accepted");
+  reads.length = 0;
+  assert.deepEqual(grouped(), ["Changed", project.name]);
+  assert.deepEqual(reads, [subjects[0]!.externalId]);
+});
+
+void test("a lower sequence on another key is still loaded", (context) => {
+  const path = scratch(context, () => store.close());
+  const store = openStore(path);
+  const scope = { role: "project" } as const;
+  const first = ref("PROJ-1");
+  const second = ref("PROJ-2");
+  const earlier = begin(store, first, scope);
+  const later = begin(store, second, scope);
+  assert.equal(store.commitRefresh(later, read(project)).kind, "accepted");
+  const grouped = () => store.withObservationRows(() => store.readObservation(first, scope));
+  assert.deepEqual(grouped(), { outcome: "unread" });
+  assert.equal(store.commitRefresh(earlier, read(project)).kind, "accepted");
+  assert.equal(stored(grouped()).lastGood?.snapshot.name, project.name);
+});
+
+void test("external deletion and insertion appear in the next grouped read", (context) => {
+  const path = scratch(context, () => { external.close(); store.close(); });
+  const store = openStore(path);
+  const external = new DatabaseSync(path);
+  const subject = ref("PROJ-1");
+  const scope = { role: "project" } as const;
+  assert.equal(store.commitRefresh(begin(store, subject, scope), read(project)).kind, "accepted");
+  external.exec("CREATE TEMP TABLE saved AS SELECT * FROM observations");
+  const grouped = () => store.withObservationRows(() => store.readObservation(subject, scope));
+  assert.equal(stored(grouped()).lastGood?.snapshot.name, project.name);
+  external.exec("DELETE FROM observations");
+  assert.deepEqual(grouped(), { outcome: "unread" });
+  external.exec("INSERT INTO observations SELECT * FROM saved");
+  assert.equal(stored(grouped()).lastGood?.snapshot.name, project.name);
+});
+
+void test("an external insertion appears after an empty grouped read", (context) => {
+  const path = scratch(context, () => { external.close(); store.close(); });
+  const store = openStore(path);
+  const external = new DatabaseSync(path);
+  const subject = ref("PROJ-1");
+  const scope = { role: "project" } as const;
+  const id = itemId(store.register(registration(subject.externalId)));
+  assert.equal(store.commitRefresh(begin(store, subject, scope), read(project)).kind, "accepted");
+  external.exec("CREATE TEMP TABLE saved AS SELECT * FROM observations");
+  assert.equal(store.remove(id).kind, "removed");
+  const grouped = () => store.withObservationRows(() => store.readObservation(subject, scope));
+  assert.deepEqual(grouped(), { outcome: "unread" });
+  external.exec("INSERT INTO observations SELECT * FROM saved");
+  assert.equal(stored(grouped()).lastGood?.snapshot.name, project.name);
+});
+
+void test("a removed observation cannot reuse a replayed ticket's cached row", async (context) => {
+  const check = <Scope extends RefreshScope>(subtest: TestContext, scope: Scope) => {
+    const path = scratch(subtest, () => store.close());
+    const store = openStore(path);
+    const subject = ref("PROJ-1");
+    const id = itemId(store.register(registration(subject.externalId)));
+    const ticket = begin(store, subject, scope);
+    assert.equal(store.commitRefresh(ticket, absent).kind, "accepted");
+    const grouped = () => stored(store.withObservationRows(() => store.readObservation(subject, scope))).latest.outcome;
+    assert.equal(grouped(), "absent");
+    assert.equal(store.remove(id).kind, "removed");
+    assert.equal(store.commitRefresh(ticket, failed).kind, "accepted");
+    assert.equal(grouped(), "failed");
+  };
+  await context.test("project", (subtest) => check(subtest, { role: "project" }));
+  await context.test("membership", (subtest) => check(subtest, { role: "membership" }));
+  await context.test("keel", (subtest) => check(subtest, { role: "keel", ...KEEL_SOURCE }));
+  await context.test("workflow", (subtest) => check(subtest, { role: "workflow", repository: null }));
+  await context.test("workflow-teams", (subtest) => check(subtest, { role: "workflow-teams" }));
+});
+
+void test("clearing merge observations evicts a replayed ticket's cached row", (context) => {
+  const path = scratch(context, () => store.close());
+  const store = openStore(path);
+  const scope = { role: "merge", memberRef: ref("ISSUE-1"), completion: completion(1), linkGeneration: 1 } as const;
+  const ticket = begin(store, pr7, scope);
+  assert.equal(store.commitRefresh(ticket, read(open)).kind, "accepted");
+  const grouped = () => stored(store.withObservationRows(() => store.readObservation(pr7, scope))).lastGood?.snapshot.state;
+  assert.equal(grouped(), "open");
+  assert.equal(store.clearMergeObservations().kind, "cleared");
+  assert.equal(store.commitRefresh(ticket, read(merged)).kind, "accepted");
+  assert.equal(grouped(), "merged");
+});
+
+void test("dropping repository observations evicts a replayed ticket's cached row", (context) => {
+  const path = scratch(context, () => store.close());
+  const store = openStore(path);
+  const subject = ref("trig-point/cairn#7", "github");
+  const scope = { role: "pr-status" } as const;
+  const ticket = begin(store, subject, scope);
+  const snapshot = { repositoryRef: ref("trig-point/cairn", "github"), state: "open", draft: true, checks: "pending", headOid: "a".repeat(40) } as const;
+  assert.equal(store.commitRefresh(ticket, read(snapshot)).kind, "accepted");
+  const grouped = () => stored(store.withObservationRows(() => store.readObservation(subject, scope))).lastGood?.snapshot.draft;
+  assert.equal(grouped(), true);
+  assert.equal(store.dropFiledUnder(new Set(["trig-point/cairn"])).kind, "dropped");
+  assert.equal(store.commitRefresh(ticket, read({ ...snapshot, draft: false })).kind, "accepted");
+  assert.equal(grouped(), false);
+});
+
+void test("rolled back observation writes do not enter the shared cache", (context) => {
+  let local: DatabaseSync;
+  const path = scratch(context, () => store.close());
+  const store = openStore(path, { databaseFactory: (file) => local = new DatabaseSync(file) });
+  const subject = ref("PROJ-1");
+  const scope = { role: "project" } as const;
+  assert.equal(store.commitRefresh(begin(store, subject, scope), read(project)).kind, "accepted");
+  const grouped = () => stored(store.withObservationRows(() => store.readObservation(subject, scope))).lastGood?.snapshot.name;
+  const version = () => local!.prepare("PRAGMA data_version").get()!.data_version;
+  assert.equal(grouped(), project.name);
+  const before = version();
+  local!.exec("BEGIN");
+  local!.prepare("UPDATE observations SET good_snapshot = ? WHERE external_id = ?").run(JSON.stringify({ ...project, name: "Uncommitted" }), subject.externalId);
+  assert.equal(version(), before);
+  assert.equal(grouped(), "Uncommitted");
+  local!.exec("ROLLBACK");
+  assert.equal(version(), before);
+  assert.equal(grouped(), project.name);
+});
+
+void test("one grouped read keeps its observations after a local write", (context) => {
+  const path = scratch(context, () => store.close());
+  const store = openStore(path);
+  const subject = ref("PROJ-1");
+  const scope = { role: "project" } as const;
+  const write = (name: string) => assert.equal(store.commitRefresh(begin(store, subject, scope), read({ ...project, name })).kind, "accepted");
+  const current = () => stored(store.readObservation(subject, scope)).lastGood?.snapshot.name;
+  write("First");
+  store.withObservationRows(() => { assert.equal(current(), "First"); write("Second"); assert.equal(current(), "First"); });
+  assert.equal(store.withObservationRows(current), "Second");
+});
+
+void test("a failed grouped read rolls back so a later write works", (context) => {
+  let fail = false;
+  const path = scratch(context, () => store.close());
+  const store = openStore(path, { databaseFactory: (file) => {
+    const database = new DatabaseSync(file);
+    const prepare = database.prepare.bind(database);
+    database.prepare = (sql) => {
+      const statement = prepare(sql);
+      if (sql.startsWith("SELECT * FROM observations WHERE role = ? ORDER BY")) {
+        const all = statement.all.bind(statement);
+        statement.all = (...parameters: SQLInputValue[]) => {
+          if (fail) { fail = false; throw new Error("observation read failed"); }
+          return all(...parameters);
+        };
+      }
+      return statement;
+    };
+    return database;
+  } });
+  const subject = ref("PROJ-1");
+  const scope = { role: "project" } as const;
+  assert.equal(store.commitRefresh(begin(store, subject, scope), read(project)).kind, "accepted");
+  fail = true;
+  assert.throws(() => store.withObservationRows(() => store.readObservation(subject, scope)), /observation read failed/u);
+  assert.equal(store.register(registration("PROJ-2")).kind, "registered");
+  assert.equal(stored(store.withObservationRows(() => store.readObservation(subject, scope))).lastGood?.snapshot.name, project.name);
+});
+
+void test("an external commit during a grouped read appears on the next read", (context) => {
+  let armed = false;
+  const path = scratch(context, () => { external.close(); store.close(); });
+  const store = openStore(path, { databaseFactory: (file) => {
+    const database = new DatabaseSync(file);
+    const prepare = database.prepare.bind(database);
+    database.prepare = (sql) => {
+      const statement = prepare(sql);
+      if (sql === "PRAGMA data_version") {
+        const get = statement.get.bind(statement);
+        statement.get = (...parameters: SQLInputValue[]) => {
+          const version = get(...parameters);
+          if (armed) {
+            armed = false;
+            external.prepare("UPDATE observations SET good_snapshot = ?").run(JSON.stringify({ ...project, name: "External" }));
+          }
+          return version;
+        };
+      }
+      return statement;
+    };
+    return database;
+  } });
+  const external = new DatabaseSync(path);
+  external.exec("PRAGMA journal_mode = WAL");
+  const subject = ref("PROJ-1");
+  const scope = { role: "project" } as const;
+  assert.equal(store.commitRefresh(begin(store, subject, scope), read(project)).kind, "accepted");
+  const grouped = () => stored(store.withObservationRows(() => store.readObservation(subject, scope))).lastGood?.snapshot.name;
+  armed = true;
+  assert.equal(grouped(), project.name);
+  assert.equal(armed, false);
+  assert.equal(grouped(), "External");
 });
 
 void test("an unchanged observation reuses a deeply frozen parsed row", (context) => {

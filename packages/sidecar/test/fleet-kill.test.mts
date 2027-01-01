@@ -5,6 +5,7 @@ import {
   type UplinkActionName,
 } from "@cairn/contract/fleet";
 import {
+  FEED_LOST_BEFORE_KILL_WRITE,
   SessionKillHandler,
   type KillCloseRequest,
 } from "../src/kill/index.ts";
@@ -311,12 +312,15 @@ void test("a generation-ignoring remote port closes a pane id reused after daemo
     const handler = createHandler(harness);
     harness.daemon.restart();
 
-    const response = await handler.handleClientMessage(target.message, `${KILL_HARNESS_OWNER_ID}-reuse`, stalledSender);
+    let cause: string | undefined;
+    const response = await handler.handleClientMessage(target.message, `${KILL_HARNESS_OWNER_ID}-reuse`, stalledSender,
+      { connection: {}, send: () => undefined, onUnconfirmed: value => { cause = value; } });
 
     if (response.type !== "error") {
       assert.fail(`expected a target refusal, got ${response.type}`);
     }
     assert.equal(response.code, "target-not-found");
+    assert.equal(cause, FEED_LOST_BEFORE_KILL_WRITE);
     assert.deepEqual(harness.daemon.closeWrites(), []);
   } finally {
     await harness.stop();

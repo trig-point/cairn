@@ -1,9 +1,10 @@
-import { managedRouteSchema, parseAgentSwitch, UplinkWireError, type AgentSwitch, type AgentSwitchReason, type ManagedRoute } from "@cairn/contract/fleet";
+import { harnessChildSchema, harnessEndTargetSchema, managedRouteSchema, type HarnessEndTarget, parseAgentSwitch, UplinkWireError, type AgentSwitch, type AgentSwitchReason, type ManagedRoute } from "@cairn/contract/fleet";
+import { isDeepStrictEqual } from "node:util";
 import { mkdir, readFile } from "node:fs/promises";
 import { readFileSync, renameSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 
-import { agentKindAcceptsEffort, isAgentEffortLevel, isAgentRole, isResumeSessionId, isSafeLaneSkillName, paidKeyName, supportedAgentKindFor, type AgentEffortLevel, type AgentRole } from "@cairn/contract";
+import { agentKindAcceptsEffort, isAgentEffortLevel, isAgentRole, isCodexSpeed, isResumeSessionId, isSafeLaneSkillName, paidKeyName, supportedAgentKindFor, type AgentEffortLevel, type AgentRole, type CodexSpeed } from "@cairn/contract";
 import { retryWindowsFileReplace, type ReplacingCommitOptions } from "@cairn/contract/config-writer";
 import { CAIRN_AGENT_ID_PATTERN } from "@cairn/contract/fleet";
 
@@ -26,6 +27,7 @@ export type ProviderTuple = Readonly<{
 
 export type SavedLaunchSettings = Readonly<{
   model?: string;
+  codexSpeed?: CodexSpeed;
   effort?: AgentEffortLevel;
   /** The person chose `/effort auto`: no effort flag, and no older or fallback effort comes back. */
   effortAuto?: boolean;
@@ -39,7 +41,7 @@ export type SavedLaunchSettings = Readonly<{
 }>;
 
 /** What the person changed inside a session. An absent value means no change; "auto" means no effort flag. */
-export type SessionSettings = Readonly<{ model?: string; effort?: AgentEffortLevel | "auto" }>;
+export type SessionSettings = Readonly<{ model?: string; effort?: AgentEffortLevel | "auto"; codexSpeed?: CodexSpeed }>;
 
 /**
  * One Cairn agent ID and the provider conversation it names. Herdr listings update its display hints.
@@ -76,7 +78,51 @@ export type AgentIdentityRecord = Readonly<{
   attached?: AttachedMark;
   /** The one open permission switch, or a closed one until it is dismissed. */
   switch?: SavedSwitch;
+  harnessEnd?: SavedHarnessEnd;
 }>;
+
+export type SavedHarnessEnd = Readonly<{
+  target: HarnessEndTarget;
+  id: string;
+  markedAtMs: number;
+  phase: "prepared" | "pending" | "settled" | "ended";
+  children: readonly (ProcessIdentity & { kind: string })[] | null;
+}>;
+
+function parseHarnessEnd(value: unknown): SavedHarnessEnd | undefined {
+  if (!isRecord(value) || !isText(value.id) || !isTime(value.markedAtMs)) return undefined;
+  const { phase } = value;
+  const target = harnessEndTargetSchema.safeParse(value.target);
+  const children = harnessChildSchema.array().nullable().safeParse(value.children);
+  return target.success && children.success && (phase === "prepared" || phase === "pending" || phase === "settled" || phase === "ended")
+    ? { target: target.data, id: value.id, markedAtMs: value.markedAtMs, phase, children: children.data } : undefined;
+}
+
+export function holdsHarnessRestart(record: AgentIdentityRecord, saved?: SavedSwitch): boolean {
+  const target = record.harnessEnd?.target;
+  if (target === undefined) return false;
+  if (saved !== undefined) return saved.sessionId === target.sessionId && isDeepStrictEqual(saved.process, target.process);
+  const reading = record.attached?.harnessEndRead;
+  return providerTupleValue(record.tuple) === target.sessionId && record.lastBoundTerminalId === target.terminalId
+    && (reading === undefined || reading.id !== record.harnessEnd?.id || isDeepStrictEqual(reading.process, target.process));
+}
+
+export async function updateHarnessEnd(path: string, id: string,
+  change: (record: AgentIdentityRecord) => SavedHarnessEnd | null | undefined): Promise<boolean> {
+  let updated = false;
+  await mutateAgentIdentities(path, records => {
+    const record = records.get(id);
+    if (record === undefined) return false;
+    const next = change({ ...record, cairnAgentId: id });
+    if (next === undefined) return false;
+    if (next === null && record.harnessEnd?.phase === "ended" && holdsHarnessRestart({ ...record, cairnAgentId: id })) {
+      records.set(id, unmarkedRecord(without(record, "harnessEnd")));
+    } else records.set(id, next === null ? without(record, "harnessEnd") : { ...record, harnessEnd: next });
+    updated = true;
+    return true;
+  });
+  return updated;
+}
 
 /** Where the agent is: it follows the list while the checked process lives there, and then stays. */
 type SwitchHome = Readonly<{ paneId: string; terminalId: string; cwd: string; agentFolder?: string }>;
@@ -111,6 +157,7 @@ export type SavedSwitch = AgentSwitch & Readonly<{
 
 type AttachedMark = Readonly<{
   cwd: string;
+  harnessEndRead?: Readonly<{ id: string; process: ProcessIdentity }>;
   /** Mid-turn as of the last complete list. */
   working?: boolean;
   /** Its terminal listed another session that the record did not follow. */
@@ -558,7 +605,10 @@ function saveTarget(records: ReadonlyMap<string, StoredRecord>, candidate: Agent
   if (owners.length > 1) return { kind: "session-held-twice" };
   const [owner] = owners;
   if (owner === undefined) return hadRecord ? { kind: "conversation-changed" } : [candidate.cairnAgentId, storedOf(candidate)];
-  return owner[1].switch !== undefined && owner[1].switch.state !== "closed" ? { kind: "another-open" } : owner;
+  const end = owner[1].harnessEnd;
+  return (owner[1].switch !== undefined && owner[1].switch.state !== "closed")
+    || (end !== undefined && end.phase !== "ended" && end.target.sessionId === candidate.switch.sessionId)
+    || holdsHarnessRestart({ ...owner[1], cairnAgentId: owner[0] }, candidate.switch) ? { kind: "another-open" } : owner;
 }
 
 /** Not yet over: a stopped one still holds its pane and conversation until a person decides. */
@@ -623,11 +673,12 @@ function switchLeftBehind(record: StoredRecord): Pick<StoredRecord, "switch"> {
 }
 
 /** What a row may show: nothing the machine needs for itself. */
-export function shownSwitch({ id, permissionMode, state: saved, goneAtMs, reason, detail, launch, forRole }: SavedSwitch): AgentSwitch {
+export function shownSwitch({ id, permissionMode, state: saved, goneAtMs, reason, detail, launch, forRole, codexSpeed }: SavedSwitch): AgentSwitch {
   // A row offers Cancel while it says "waiting", which ends with the process.
   const state = saved === "waiting" && goneAtMs !== undefined ? "starting" : saved;
   return { id, permissionMode, state, ...(reason === undefined ? {} : { reason }), ...(detail === undefined ? {} : { detail }),
-    ...(launch === undefined ? {} : { launch }), ...(forRole === undefined ? {} : { forRole }) };
+    ...(launch === undefined ? {} : { launch }), ...(forRole === undefined ? {} : { forRole }),
+    ...(codexSpeed === undefined ? {} : { codexSpeed }) };
 }
 
 /** Changes one switch under the store's lock; an undefined result leaves it as it is. */
@@ -664,7 +715,7 @@ export async function completeAgentSwitch(path: string, switchId: string, launch
   await mutateAgentIdentities(path, (records) => {
     const found = [...records].find(([, record]) => record.switch?.id === switchId);
     if (found?.[1].switch === undefined) return false;
-    const { permissionMode, launch } = found[1].switch;
+    const { permissionMode, launch, codexSpeed } = found[1].switch;
     const record = without(found[1], "switch", "permissionMode", "defaultModeSession");
     // Only Claude takes its default mode by name, so only its record says that it was chosen.
     const named = record.agentKind === "claude" ? defaultChoice(found[1], found[1].switch) : {};
@@ -673,7 +724,8 @@ export async function completeAgentSwitch(path: string, switchId: string, launch
     const { paneId: launchPaneId, terminalId: launchTerminalId, process: launchProcess } = launched;
     // A record that has moved on keeps its own conversation's mode.
     records.set(found[0], found[1].tuple.value !== found[1].switch.sessionId ? without(found[1], "switch")
-      : { ...record, launchSettings: { ...switchedSettings(record.launchSettings, launch), permissionMode }, ...chosen, launchPaneId, launchTerminalId, launchProcess });
+      : { ...record, launchSettings: { ...switchedSettings(record.launchSettings, launch), permissionMode,
+        ...(codexSpeed === undefined ? {} : { codexSpeed }) }, ...chosen, launchPaneId, launchTerminalId, launchProcess });
     return true;
   });
 }
@@ -859,7 +911,8 @@ function carriedSettings(saved: SavedLaunchSettings | undefined, sameLaunch: boo
 
 export function parseSavedLaunchSettings(value: unknown, kind: string): SavedLaunchSettings | undefined {
   if (!isRecord(value) || (value.permissionMode !== "default" && value.permissionMode !== "bypass")) return undefined;
-  const { model, effort, paidKey } = value;
+  const { model, effort, paidKey, codexSpeed } = value;
+  if (codexSpeed !== undefined && (kind !== "codex" || !isCodexSpeed(codexSpeed))) return undefined;
   if (model !== undefined && !isText(model)) return undefined;
   if (paidKey !== undefined && !paidKeyName.safeParse(paidKey).success) return undefined;
   if (effort !== undefined && (typeof effort !== "string" || (!isAgentEffortLevel(effort) || !agentKindAcceptsEffort(kind, effort)))) return undefined;
@@ -868,6 +921,7 @@ export function parseSavedLaunchSettings(value: unknown, kind: string): SavedLau
   return {
     permissionMode: value.permissionMode,
     ...(model === undefined ? {} : { model }),
+    ...(codexSpeed === undefined ? {} : { codexSpeed }),
     ...(effort === undefined ? {} : { effort }),
     ...(value.effortAuto === true && effort === undefined ? { effortAuto: true } : {}),
     ...(paidKey === undefined ? {} : { paidKey: paidKey as string }),
@@ -924,6 +978,8 @@ function parseStoredRecord(cairnAgentId: string, value: unknown): AgentIdentityR
   if (value.launchProcess !== undefined && launchProcess === undefined) {
     return undefined;
   }
+  const harnessEnd = parseHarnessEnd(value.harnessEnd);
+  if (value.harnessEnd !== undefined && harnessEnd === undefined) return undefined;
   const saved = storedSwitch(value.switch);
   if (saved === undefined) return undefined;
   return {
@@ -940,6 +996,7 @@ function parseStoredRecord(cairnAgentId: string, value: unknown): AgentIdentityR
     ...(value.githubRepoVerified === true ? { githubRepoVerified: true as const } : {}),
     ...hiddenSkillsField,
     ...storedAttached(value),
+    ...(harnessEnd === undefined ? {} : { harnessEnd }),
     ...saved,
   };
 }
@@ -1025,8 +1082,11 @@ function storedLaunchedAt({ launchedAtMs }: Record<string, unknown>): Pick<Agent
 function storedAttached(value: Record<string, unknown>): Pick<AgentIdentityRecord, "attached"> {
   const { attached } = value;
   if (!isRecord(attached) || !isText(attached.cwd)) return {};
+  const reading = isRecord(attached.harnessEndRead) ? attached.harnessEndRead : undefined;
+  const process = parseProcessIdentity(reading?.process);
   return { attached: {
     cwd: attached.cwd,
+    ...(process === undefined || !isText(reading?.id) ? {} : { harnessEndRead: { id: reading.id, process } }),
     ...(typeof attached.working === "boolean" ? { working: attached.working } : {}),
     ...(attached.otherSession === true ? { otherSession: true as const } : {}),
     ...(isText(attached.tried) ? { tried: attached.tried } : {}),

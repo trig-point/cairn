@@ -172,6 +172,10 @@ function orchestratorOf(agents: readonly Candidate[], lane: Candidate): AgentRef
   return usable(ref) ? ref : null;
 }
 
+export function orchestratorIdle(message: AgentStateMessage, status: NonNullable<ReturnType<FeedConsumer["locateOccurrence"]>>["agentStatus"]): boolean {
+  return (status === "idle" || status === "done") && message.background !== true && rowStateOf(message) === "idle";
+}
+
 /** A lane asking a question needs the operator, even when it asks its orchestrator; blocked and starting stay unknown. */
 function rowStateOf({ state, activeRun }: AgentStateMessage): RowState {
   if (waitingOnRun(state === "waiting", activeRun) !== undefined) return "waiting-on-run";

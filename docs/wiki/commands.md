@@ -1,7 +1,7 @@
-<!-- Generated from packages/contract/src/command-help.ts with pnpm --filter @cairn/contract generate. -->
+<!-- Generated from packages/contract/src/command-help.ts and tool-help.ts with pnpm --filter @cairn/contract generate. -->
 # Commands
 
-Find Cairn commands and who can use them.
+Find Cairn commands and MCP tools and who can use them.
 
 ## Commands
 
@@ -19,7 +19,7 @@ A command can refuse for other reasons and will say why.
 | `cairn lane canary` | Tests that a Claude or Codex agent can start and close on this machine. | anyone on this machine | any |
 | `cairn lane set-parent` | Puts a running agent under another parent agent, or clears its parent. | anyone on this machine | any |
 | `cairn lane set-ticket` | Changes which ticket a running lane shows on in Tracked work. | you, director, orchestrator. A lane's orchestrator can change its ticket. | any |
-| `cairn lane stop` | Closes a lane's pane and reports whether any of its processes are still running. | you, director, orchestrator. An orchestrator stops its lanes; the named director stops agents under it or in its crews, including orchestrators. Nobody can stop themselves or a director. | any |
+| `cairn lane stop` | Closes a lane's pane and reports whether any of its processes are still running. | you, director, orchestrator. An orchestrator stops its lanes; the named director stops agents under it, agents it started, or agents in its crews. Nobody can stop themselves or a director. | any |
 | `cairn lane not-back` | Lists the agents a Herdr restart did not bring back, and why. | anyone on this machine | any |
 | `cairn lane not-back dismiss` | Drops an agent from the not-back list, so Cairn won't bring it back. | anyone on this machine | any |
 | `cairn lane pull-request` | Shows or records which agent works on a pull request. | anyone on this machine. A lane names only itself, needs a ticket unless it opened the pull request, and cannot replace a running worker lane. An orchestrator names itself or its lanes; a director names any agent. | any |
@@ -27,6 +27,7 @@ A command can refuse for other reasons and will say why.
 | `cairn lane direct start` | Starts an agent on this machine without the host, for use during an outage. | anyone on this machine | any |
 | `cairn lane direct register` | Registers an agent already running in a Herdr pane so Cairn can follow it. | anyone on this machine | any |
 | `cairn agent command` | Sends a running agent the command that reconnects its tools, and reports the outcome. | director, orchestrator. An orchestrator commands its agents. The named director commands directed crews. | any |
+| `cairn agent list` | Lists the agents visible to your role across your machines. | director, orchestrator, lane. The named director sees the fleet, an orchestrator sees its lanes and other orchestrators as summaries, and a lane sees itself. | any |
 | `cairn agent inbox read` | Reads a page of your agent inbox. | director, orchestrator, lane. An agent can use only its own inbox from its machine. | any |
 | `cairn agent inbox ack` | Acknowledges inbox entries by ID. | director, orchestrator, lane. An agent can use only its own inbox from its machine. | any |
 | `cairn agent send` | Sends a message to another agent and reports its delivery status. | director, orchestrator, lane. A lane writes up its chain; an orchestrator writes to its agents, other orchestrators or the director. The named director writes to any other agent; repeat an ID from the same pane and machine. | any |
@@ -35,9 +36,9 @@ A command can refuse for other reasons and will say why.
 | `cairn director ack` | Marks one director inbox entry as acknowledged. | director. Only the named director can use this command. | any |
 | `cairn director escalate` | Turns a director inbox entry into an ask for the operator. | director. Only the named director can use this command. | any |
 | `cairn director status` | An orchestrator or director saves a status, and the named director reads saved statuses. | director, orchestrator. Saving needs a saved role; the agent's machine crew, if set, must match the crew of the director's machine. Only the named director reads statuses. | any |
-| `cairn director role set` | Gives an agent the Orchestrator role, when run by the named director. | director. Only the named director can use this command. The director cannot change its own role or one set by you. | any |
-| `cairn director role clear` | Takes back an Orchestrator role that the director gave an agent. | director. Only the named director can use this command. The director cannot change its own role or one set by you. | any |
-| `cairn director crew add` | Adds a crew the director started to the crews it directs. | director. Only the named director can add an orchestrator it started. If the orchestrator's machine has a crew, it must match the crew of the director's machine. | any |
+| `cairn director role set` | Gives an agent the Orchestrator role, when run by the named director. | director. Only the named director can give or take back this role. The director cannot change its own role or one set by you. | any |
+| `cairn director role clear` | Takes back an Orchestrator role that the director gave an agent. | director. Only the named director can give or take back this role. The director cannot change its own role or one set by you. | any |
+| `cairn director crew add` | Adds a crew the director started to the crews it directs. | director. Only the named director can add an orchestrator it started in a listed repository. If the orchestrator's machine has a crew, it must match the crew of the director's machine. | any |
 | `cairn director crew remove` | Removes a crew that the director had added to the crews it directs. | director. Only the named director can use this command. | any |
 | `cairn ruling list` | Lists operator rulings as JSON, optionally including ended ones. | anyone on this machine | any |
 | `cairn ruling add` | Records a new operator ruling from a JSON payload on stdin. | anyone on this machine | any |
@@ -128,6 +129,7 @@ A command can refuse for other reasons and will say why.
 | `cairn model-gateway endpoint off` | Turns an endpoint off without removing it. | anyone on this machine | gateway machine |
 | `cairn model-gateway endpoint remove` | Removes an endpoint and its saved API key from the gateway. | anyone on this machine | gateway machine |
 | `cairn model-gateway endpoint list` | Lists the gateway's endpoints with their state, address and models. | anyone on this machine | gateway machine |
+| `cairn model-gateway grok claim` | Claims an existing Grok sign-in under paid-grok. | anyone on this machine | gateway machine |
 | `cairn review-request` | Sends one review-history request, read from standard input as JSON, and prints the answer. | anyone on this machine | any |
 | `cairn review-report` | Prints one day's review report as Markdown, yesterday's by default. | anyone on this machine | any |
 | `cairn review-panel` | Has a panel of AI reviewers review a local checkout and prints their results. | anyone on this machine | machine with review admission |
@@ -161,6 +163,81 @@ A command can refuse for other reasons and will say why.
 | `cairn open` | Opens Cairn in your browser, or shows the address to open. | anyone on this machine | host only |
 | `cairn lane copies` | Lists the lanes' own copies of the code on your machines. | anyone on this machine | any |
 
+## MCP tools
+
+The "Who can use it" column describes who can call each tool. Some sessions list fewer tools.
+
+| Tool | What it does | Who can use it | Listed for | Machine |
+| --- | --- | --- | --- | --- |
+| `account_usage_read` | Read every account's usage | anyone on this machine. This machine needs a current Cairn connection. | orchestrator, director, no role, other role | any |
+| `agent_command` | Run an approved command in another agent's session | director, orchestrator. An orchestrator commands its agents. The named director commands directed crews. | orchestrator, director, no role, other role | any except the Mac host's shared server |
+| `agent_inbox_ack` | Acknowledge inbox entries | any agent on your machines. An agent can use only its own inbox from its machine. | orchestrator, lane, director, no role, other role | any except the Mac host's shared server |
+| `agent_inbox_read` | Read your inbox | any agent on your machines. An agent can use only its own inbox from its machine. | orchestrator, lane, director, no role, other role | any except the Mac host's shared server |
+| `agent_send` | Send a message to another agent | any agent on your machines. A lane writes up its chain; an orchestrator writes to its agents, other orchestrators or the director. The named director writes to any other agent; repeat an ID from the same pane and machine. | orchestrator, lane, director, no role, other role | any except the Mac host's shared server |
+| `agents_not_back_dismiss` | Dismiss an agent that did not come back | anyone on this machine. This machine needs a current Cairn connection. | orchestrator, director, no role, other role | any |
+| `agents_not_back_read` | Read the agents that did not come back | anyone on this machine. This machine needs a current Cairn connection. | orchestrator, director, no role, other role | any |
+| `aidb_backlinks` | AIDB document backlinks | anyone on this machine. The configured corpus must be readable. | orchestrator, lane, director, no role, other role | any |
+| `aidb_conventions` | AIDB document conventions | anyone on this machine. | orchestrator, lane, director, no role, other role | any |
+| `aidb_disposition_lookup` | Look up a logbook disposition | anyone on this machine. The configured corpus must be readable. | orchestrator, lane, director, no role, other role | any |
+| `aidb_find_duplicates` | Find near-duplicate / overlapping AIDB docs | anyone on this machine. The configured corpus must be readable. | orchestrator, lane, director, no role, other role | any |
+| `aidb_get` | Get an AIDB document | anyone on this machine. The configured corpus must be readable. | orchestrator, lane, director, no role, other role | any |
+| `aidb_graph` | AIDB doc↔ticket↔topic graph | anyone on this machine. The configured corpus must be readable. | orchestrator, lane, director, no role, other role | any |
+| `aidb_propose_topic` | Propose a new AIDB topic | anyone on this machine. Writes go to the configured corpus host. | orchestrator, lane, director, no role, other role | any |
+| `aidb_recurrence` | Query the recurrence corpus | anyone on this machine. The configured corpus must be readable. | orchestrator, lane, director, no role, other role | any |
+| `aidb_search` | Search the AIDB corpus | anyone on this machine. The configured corpus must be readable. | orchestrator, lane, director, no role, other role | any |
+| `aidb_suggest_bridges` | Suggest cross-domain bridges between AIDB docs | anyone on this machine. The configured corpus must be readable. | orchestrator, lane, director, no role, other role | any |
+| `aidb_suggest_labels` | Suggest tags / topics for an AIDB doc (gap-finder) | anyone on this machine. The configured corpus must be readable. | orchestrator, lane, director, no role, other role | any |
+| `aidb_topics` | List AIDB topics | anyone on this machine. The configured corpus must be readable. | orchestrator, lane, director, no role, other role | any |
+| `aidb_update` | Update an existing AIDB document | anyone on this machine. Writes go to the configured corpus host. | orchestrator, lane, director, no role, other role | any |
+| `aidb_write` | Write a new AIDB document | anyone on this machine. Writes go to the configured corpus host. | orchestrator, lane, director, no role, other role | any |
+| `cockpit_handoff` | Hand the current session off to the Cairn cockpit | anyone on this machine. | orchestrator, lane, director, no role, other role | any |
+| `create_handoff` | Publish a handoff directly to the live AIDB tree | anyone on this machine. Writes go to the configured corpus host. | orchestrator, lane, director, no role, other role | any |
+| `design_decision` | Record the operator's design decision | anyone on this machine. The caller must be in a registered agent pane. This applies to writes. | orchestrator, lane, director, no role, other role | any (only reads on the Mac host's shared server) |
+| `directed_crews_read` | Read the directed crews | director. Only the named director can use this tool. | orchestrator, director, no role, other role | any |
+| `director_agent_stop` | Stop an agent | director. Only the named director can use this tool. It stops agents under it, agents it started and agents in its crews. It cannot stop itself or a director. | director, no role | any except the Mac host's shared server |
+| `director_crew_set` | Add a crew to the ones you direct, or take it off | director. Only the named director can add an orchestrator it started in a listed repository. If the orchestrator's machine has a crew, it must match the crew of the director's machine. It can remove only a crew it added. | orchestrator, director, no role, other role | any except the Mac host's shared server |
+| `director_pane_size` | Keep an agent's terminal at one size | director. Only the named director can use this tool. | orchestrator, director, no role, other role | any except the Mac host's shared server |
+| `director_role_set` | Give an agent the role Orchestrator, or take it back | director. Only the named director can give or take back this role. The director cannot change its own role or one set by you. | orchestrator, director, no role, other role | any except the Mac host's shared server |
+| `fleet_agents_read` | List fleet agents | any agent on your machines. A lane sees itself; an orchestrator sees its lanes, directors, and summaries of other orchestrators; the named director sees all visible agents. | orchestrator, lane, director, no role, other role | any except the Mac host's shared server |
+| `gateway_endpoint_change` | Rename a gateway endpoint or turn it on or off | director. Only the named director can use this tool. | orchestrator, director, no role, other role | any |
+| `gateway_endpoints_read` | Read the gateway's endpoints | anyone on this machine. This machine needs a current Cairn connection. | orchestrator, director, no role, other role | any |
+| `gateway_keys_read` | Read which gateway balancers cannot manage keys | anyone on this machine. This machine needs a current Cairn connection. | orchestrator, director, no role, other role | any |
+| `guide_read` | Read a Cairn guide | anyone on this machine. | orchestrator, lane, director, no role, other role | any |
+| `index_status` | AIDB search index status | anyone on this machine. The configured corpus must be readable. | orchestrator, lane, director, no role, other role | any |
+| `knowledge_name_topic` | Record a topic's confirmed name | anyone on this machine. The operator must confirm the name and any new topic; writes go to the configured corpus host. | orchestrator, lane, director, no role, other role | any |
+| `knowledge_read` | Read what the knowledge log says about a subject | anyone on this machine. The configured corpus must be readable. | orchestrator, lane, director, no role, other role | any |
+| `knowledge_record` | Record a confirmed knowledge statement | anyone on this machine. Writes go to the configured corpus host. | orchestrator, lane, director, no role, other role | any |
+| `lane_copies_read` | Read the lanes' own copies of the code | anyone on this machine. This machine needs a current Cairn connection. | orchestrator, director, no role, other role | any |
+| `lane_model_settings_read` | Read fleet lane model settings | anyone on this machine. The host requires a current machine sign-in. | orchestrator, lane, director, no role, other role | any |
+| `lane_model_settings_write` | Save fleet lane model settings | director. Only the named director can use this tool. | orchestrator, director, no role, other role | any except the Mac host's shared server |
+| `lifted_stops` | Read the lifted stops | director, orchestrator. The director must be the named director. | orchestrator, director, no role, other role | any |
+| `machines_read` | Read the fleet's machines | director. Only the named director can use this tool. | orchestrator, director, no role, other role | any |
+| `paid_agents_read` | Read the agents on a paid key | director. Only the named director can use this tool. | orchestrator, director, no role, other role | any |
+| `pull_request_agent` | Who works on a pull request | anyone on this machine. A lane names only itself, needs a known ticket, and cannot replace a running worker lane. An orchestrator names itself or its lanes; a director names any agent. | orchestrator, lane, director, no role, other role | any (only reads on the Mac host's shared server) |
+| `receipt_check` | Check the operator's words | anyone on this machine. This machine needs a current Cairn connection. | orchestrator, lane, director, no role, other role | any |
+| `repository_forget` | Take a former name out of a repository's history | anyone on this machine. The host needs a review store. | orchestrator, director, no role, other role | any |
+| `repository_renamed` | Record that a repository was renamed on GitHub | anyone on this machine. The host needs a review store and must confirm the rename on GitHub. | orchestrator, director, no role, other role | any |
+| `review_findings_record` | Record what you decided about a review's findings | anyone on this machine. This machine needs an admitted review store connection. | orchestrator, lane, director, no role, other role | any |
+| `review_model_settings_read` | Read fleet review model settings | anyone on this machine. The host requires a current machine sign-in. | orchestrator, lane, director, no role, other role | any |
+| `review_model_settings_write` | Save fleet review model settings | director. Only the named director can use this tool. | director, no role | any |
+| `review_repair` | Check a repair after a review | anyone on this machine. | orchestrator, director, no role, other role | machine with review admission |
+| `review_report_read` | Read the daily review report | anyone on this machine. This machine needs an admitted review store connection. | orchestrator, director, no role, other role | any |
+| `review_risk_read` | Read how much review a commit needs | anyone on this machine. This machine needs an admitted review store connection. | orchestrator, director, no role, other role | any |
+| `review_risk_wrong` | Store that a risk decision was wrong | anyone on this machine. This machine needs an admitted review store connection. | orchestrator, director, no role, other role | any |
+| `review_run_read` | Read stored pull request review runs | anyone on this machine. This machine needs an admitted review store connection. | orchestrator, director, no role, other role | any |
+| `role_move_read` | Read a move | director. Only the named director can use this tool. | orchestrator, director, no role, other role | any |
+| `startup_asks_read` | Read the open start-up, stopped-host and gateway asks | director. Only the named director can use this tool. | orchestrator, director, no role, other role | any |
+| `tracked_work_add_project` | Add a project or initiative to the Tracked work board | director. Only the named director can use this tool. The Linear workspace must be connected. | orchestrator, director, no role, other role | any |
+| `tracked_work_board_setting_change` | Change which projects the board works out next steps for | director. Only the named director can use this tool. | orchestrator, director, no role, other role | any |
+| `tracked_work_board_setting_read` | Read which projects the board works out next steps for | director. Only the named director can use this tool. | orchestrator, director, no role, other role | any |
+| `tracked_work_may_start` | Read whether a lane may start on a ticket | anyone on this machine. This machine needs a current Cairn connection. | orchestrator, director, no role, other role | any |
+| `tracked_work_pull_request_read` | Read pull request readiness | anyone on this machine. The repository must be connected to Cairn. | orchestrator, director, no role, other role | any |
+| `tracked_work_ready_read` | Read the ready tickets that nobody works on | anyone on this machine. This machine needs a current Cairn connection. | orchestrator, director, no role, other role | any |
+| `tracked_work_set_orchestrator` | Set a tracked project's orchestrator | director. Only the named director can use this tool. | orchestrator, director, no role, other role | any except the Mac host's shared server |
+| `tracked_work_starts_read` | Read the recorded agent starts | anyone on this machine. This machine needs a current Cairn connection. | orchestrator, director, no role, other role | any |
+| `tracked_work_workflow_setting` | Read or change a project's post-merge setting | director. Only the named director can use this tool. Requires a tracked project item ID. | orchestrator, director, no role, other role | any |
+| `workflow_change` | Hand in a workflow change | any agent on your machines. The caller must be in a registered agent pane. A registered agent can see only its own changes on the machine that submitted them. A registered agent can withdraw only its own changes from the machine that submitted them. | orchestrator, lane, director, no role, other role | any except the Mac host's shared server |
+
 ## Used by Cairn itself
 
 - `cairn agent report`: Agent hooks attempt to pass a status report to the local relay.
@@ -168,3 +245,4 @@ A command can refuse for other reasons and will say why.
 - `cairn backup worker`: Copies and pushes one backup; Cairn runs it, not you.
 - `cairn role-move run`: Runs one scheduled step of an open host or gateway move; Cairn runs it, not you.
 - `cairn codex-gateway-check`: Checks that the local Codex gateway answers, for Codex to use as its sign-in command.
+- `aidb_suggest_topics_for_content`: Suggest topics for staged content. Cairn's corpus reader on the host.

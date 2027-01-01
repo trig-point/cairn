@@ -316,6 +316,7 @@ const ACTION_AUTHORITY = {
   // The saved switch is the machine's own record, so an open lane's lease must not refuse it.
   // End also checks the live operator grant.
   "agent.switch": { mutation: true, scope: "spawn", evidence: "none" },
+  "agent.harness.end": { mutation: true, scope: "operator", evidence: "none" },
   // Reads a session's transcript for a permission switch; nothing reaches the daemon or a pane.
   "agent.settings.read": { mutation: false, scope: "read", evidence: "none" },
   "agent.paid-model.read": { mutation: false, scope: "read", evidence: "none" },

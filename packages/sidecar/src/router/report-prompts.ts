@@ -70,7 +70,7 @@ export type NoticeReceipts = Readonly<{
   respectDraft?: boolean;
   beforeDispatch?: (inboxId?: string) => void;
   /** Checked right before the text is typed; false ends the notice as not-written. */
-  wanted?: () => boolean;
+  wanted?: () => boolean | "wait";
 }>;
 
 export type HostInboxNoticeKey = Readonly<{ subjectLaneRef: AgentParentLink["ref"]; noticeKind: string; completionIdentity: TurnCompletionIdentity }>;
@@ -98,7 +98,7 @@ function clearWait(attempt: ReportAttempt): void {
   attempt.wait = { kind: "ready" };
 }
 type ReportAttempt = {
-  readonly message: SessionPromptMessage;
+  message: SessionPromptMessage;
   draftCheck?: "pending" | "empty";
   readonly context: RouterHandlerContext;
   readonly sender: ReportSender | undefined;
@@ -119,11 +119,12 @@ type ReportAttempt = {
   withdrawn?: boolean;
   finished?: boolean;
   writtenAt?: number;
+  awaitingInputConfirmation?: true;
 };
 
 type Options = Readonly<{
   authority: Pick<MachineAuthorityRegistry, "controlReadiness" | "holderOf" | "onFenceAcknowledged" | "onControlAdmitted">;
-  feed: Pick<FeedConsumer, "getRoster" | "locateSession" | "locateOccurrence" | "rosterGenerationFor" | "onRosterComplete" | "subscribe">;
+  feed: Pick<FeedConsumer, "getRoster" | "locateSession" | "locateOccurrence" | "occurrenceAfterReconnect" | "rosterGenerationFor" | "onRosterComplete" | "subscribe">;
   leases: Pick<LeaseRegistry, "claim" | "release" | "onLeaseEvent">;
   input: Pick<SessionInputHandler, "handleClientMessage" | "occupiedLine">;
   diagnostics: RouterDiagnostics;
@@ -191,7 +192,10 @@ export class ReportPrompts {
       const timer = setTimeout(callback, delay).unref();
       return () => clearTimeout(timer);
     });
-    this.unsubscribe = [options.leases.onLeaseEvent(() => this.wake()), options.feed.onRosterComplete(() => this.wake()), options.feed.subscribe(() => this.wake()),
+    this.unsubscribe = [options.leases.onLeaseEvent(() => this.wake()), options.feed.onRosterComplete(nodeId => {
+      this.followQueuedReports(nodeId);
+      this.wake();
+    }), options.feed.subscribe(() => this.wake()),
       options.authority.onFenceAcknowledged(() => this.wake()), options.authority.onControlAdmitted(() => this.wake())];
   }
 
@@ -414,10 +418,23 @@ export class ReportPrompts {
         const firstReport = attempts.find(({ context }) => context.laneNodeId !== NOTICE_SENDER);
         for (const attempt of active ? [active] : attempts) {
           if (attempt.wait.kind === "ready" && (attempt === active || attempt === firstReport || attempt.context.laneNodeId === NOTICE_SENDER)) this.advance(key, attempt);
-          if (attempt.epoch !== undefined) break;
+          if (attempt.epoch !== undefined || (attempt.awaitingInputConfirmation && !attempt.finished)) break;
         }
       }
     });
+  }
+
+  private followQueuedReports(nodeId: string): void {
+    for (const queue of this.queues.values()) {
+      for (const attempt of queue) {
+        const { message } = attempt;
+        if (message.nodeId !== nodeId || message.occurrenceId === undefined) continue;
+        const occurrenceId = this.options.feed.occurrenceAfterReconnect(nodeId, message.occurrenceId);
+        if (occurrenceId !== undefined && this.options.feed.locateOccurrence(nodeId, occurrenceId)?.sessionId === message.sessionId) {
+          attempt.message = { ...message, occurrenceId };
+        }
+      }
+    }
   }
 
   private advance(key: string, attempt: ReportAttempt): void {
@@ -463,7 +480,9 @@ export class ReportPrompts {
 
   private noticeReadyToClaim(key: string, attempt: ReportAttempt): boolean {
     const { requestId } = attempt.message;
-    if (attempt.notice?.wanted?.() === false) {
+    const wanted = attempt.notice?.wanted?.();
+    if (wanted === "wait") { this.defer(attempt); return false; }
+    if (wanted === false) {
       attempt.withdrawn = true;
       this.complete(key, attempt, refusal(requestId, "not-found", "Notice no longer wanted"));
       return false;
@@ -501,9 +520,14 @@ export class ReportPrompts {
 
   private deliver(key: string, attempt: ReportAttempt, epoch: number, occurrenceId: string): void {
     attempt.started = true;
+    delete attempt.awaitingInputConfirmation;
     const message = { ...attempt.message, requestId: attempt.record.id, epoch, occurrenceId };
+    let retry: "route" | "line" | "notice" | undefined;
     const wanted = () => {
-      if (attempt.record.status !== "queued" || attempt.notice?.wanted?.() !== false) return true;
+      if (attempt.record.status !== "queued") return true;
+      const result = attempt.notice?.wanted?.();
+      if (result === "wait") { retry = "notice"; return false; }
+      if (result !== false) return true;
       attempt.withdrawn = true;
       return false;
     };
@@ -535,7 +559,6 @@ export class ReportPrompts {
     // An agent of unknown kind has no screen that would ever read as empty, so its report is refused at once.
     const canHold = attempt.context.laneNodeId !== NOTICE_SENDER
       && this.options.feed.locateOccurrence(message.nodeId, occurrenceId)?.agentKind !== undefined;
-    let retry: "route" | "line" | undefined;
     const canDispatch = () => {
       if (attempt.delivery === "direct" || !this.options.inbox || this.options.inbox().destination(message) === "direct") return true;
       retry = "route";
@@ -556,7 +579,11 @@ export class ReportPrompts {
         notice: attempt.context.laneNodeId === NOTICE_SENDER && attempt.notice?.respectDraft !== true,
         respectDraft: attempt.notice?.respectDraft,
         ...(attempt.notice?.beforeDispatch === undefined ? {} : { beforeDispatch: attempt.notice.beforeDispatch }),
-        onLineOccupied: () => { if (canHold) retry = "line"; }, ...(sender === undefined ? {} : { sender }) },
+        onLineOccupied: () => { if (canHold) retry = "line"; }, onInputUnconfirmed: () => {
+          attempt.awaitingInputConfirmation = true;
+          retry = "line";
+        },
+        ...(sender === undefined ? {} : { sender }) },
     ).then((response) => {
       if (retry && this.retryUnwritten(attempt, response, retry)) return;
       this.complete(key, attempt, response);
@@ -567,7 +594,7 @@ export class ReportPrompts {
     }).catch(this.options.diagnostics);
   }
 
-  private retryUnwritten(attempt: ReportAttempt, response: ServerMessage, retry: "route" | "line"): boolean {
+  private retryUnwritten(attempt: ReportAttempt, response: ServerMessage, retry: "route" | "line" | "notice"): boolean {
     if (attempt.finished || attempt.writtenAt !== undefined || attempt.record.status === "possibly-written" || response.type !== "error") return false;
     const { epoch, record } = attempt;
     attempt.epoch = undefined;
@@ -579,6 +606,7 @@ export class ReportPrompts {
       this.tellQueued(attempt);
     }
     if (retry === "line") this.defer(attempt, response);
+    else if (retry === "notice") this.defer(attempt);
     const { nodeId, sessionId } = attempt.message;
     if (epoch !== undefined) this.options.leases.release({ nodeId, sessionId }, record.id, epoch, record.id);
     this.wake();

@@ -20,6 +20,13 @@ import { LiftedStopStore } from "../src/lifted-stops.ts";
 import { ReadinessStartStore } from "../src/readiness-start-store.ts";
 import { createStartJudge, type EarlierWork, type StartReasons } from "../src/tracked-work-judge-start.ts";
 import { spawnHarness, steppedTimers } from "./fleet-spawn-harness.mts";
+import { crewNoticeTargets, sendDecisionStartNotice } from "../src/crew-notice.ts";
+import { readFleet } from "../src/tracked-work-owners.ts";
+import { FeedConsumer } from "../src/feed/consumer.ts";
+import { ScriptedFeedSource, agentList, rawAgent } from "./feed-question-harness.mts";
+import { openFastStore } from "./support/tracked-work-fast-store.mts";
+import { TEST_HANG_CEILING_MILLISECONDS } from "./helpers.mts";
+import { LINEAR_GRAPHQL_ENDPOINT } from "@cairn/contract/config";
 import {
   NOT_DISPATCHED,
   START_STOP_WAIT_MS,
@@ -1251,7 +1258,7 @@ function bypassHandler(port: FakeSpawnPort, bypass: "allowed" | "not-allowed" | 
 void test("a bypass spawn on a machine that does not allow it is refused before any pane exists", async () => {
   for (const [bypass, message] of [
     ["not-allowed", "Bypass is not allowed on machine-a."],
-    [undefined, "Update Cairn on machine-a to use bypass."],
+    [undefined, "Update Harborwall on machine-a to use bypass."],
   ] as const) {
     const port = new FakeSpawnPort();
     const response = await bypassHandler(port, bypass).handleClientMessage({ ...SPAWN_MESSAGE, permissionMode: "bypass" });
@@ -1442,8 +1449,8 @@ void test("automatic Muse bypass placement reports missing marks and picks a mac
   try {
     const refused = await handler.handleManagedMessage(message, requester);
     assert.partialDeepStrictEqual(refused, { status: "reusable",
-      message: "No eligible machine. machine-a: Muse can't run in bypass on machine-a yet: Cairn can't show its Bypass mark there.; "
-        + "machine-b: Muse can't run in bypass on machine-b yet: Cairn can't show its Bypass mark there." });
+      message: "No eligible machine. machine-a: Muse can't run in bypass on machine-a yet: Harborwall can't show its Bypass mark there.; "
+        + "machine-b: Muse can't run in bypass on machine-b yet: Harborwall can't show its Bypass mark there." });
     supportedNode = "machine-b";
     assert.partialDeepStrictEqual(await handler.handleManagedMessage(message, requester),
       { status: "confirm", offer: { nodeId: supportedNode } });
@@ -2017,4 +2024,166 @@ void test("long decision refusals keep both ways forward", async context => {
   assert.deepEqual([(refusal.message + " (not dispatched)").length < 4000, refusal.message.match(/conflicts with "Direct/gu)?.length],
     [true, reasons.length]);
   assert.match(refusal.message, /Change the ticket or bring the proposed change to the operator\.$/u);
+});
+
+void test("decision start notices follow the starting crew and its tracked project", () => {
+  const source = new ScriptedFeedSource("node-crew"), manager = new ScriptedFeedSource("node-director"), away = new ScriptedFeedSource("node-away");
+  const feed = new FeedConsumer([source, manager, away], { heartbeatSilenceMs: TEST_HANG_CEILING_MILLISECONDS });
+  const readers = { fleet: () => readFleet(feed, () => undefined), policyFor: () => ({ derive: { refreshIntervalMs: { project: Infinity, membership: Infinity }, reviewStates: new Map<string, never>() }, staleAfterMs: null }) };
+  const opened = openFastStore(":memory:");
+  assert.equal(opened.kind, "opened");
+  if (opened.kind !== "opened") return;
+  const store = opened.store;
+  const projectRef = { connectionId: "tracker", externalId: "project" };
+  const registered = store.register({ projectRef, words: "Build the project", tier: "now", doneCheck: { kind: "merged-prs" } });
+  assert.equal(registered.kind, "registered");
+  if (registered.kind !== "registered") return;
+  const itemId = registered.itemId;
+  assert.equal(store.setOrchestratorName(itemId, "crew-one").kind, "saved");
+  const at = new Date(0).toISOString();
+  for (const [scope, snapshot] of [
+    [{ role: "project" }, { name: "Project", url: new URL("/project", LINEAR_GRAPHQL_ENDPOINT).href }],
+    [{ role: "membership" }, { members: [{ issueRef: { connectionId: "tracker", externalId: "issue" }, presence: "present", identifier: "FOX-1",
+      title: "Ticket", url: new URL("/issue", LINEAR_GRAPHQL_ENDPOINT).href, teamId: "team", workflowStateId: "todo", workflowStateName: "Todo", category: "unstarted",
+      priorityRank: 2, transitions: [], blockedBy: [], descriptionWait: null, sourceChangedAt: at, completedAt: null }] }],
+  ] as const) {
+    const begun = store.beginRefresh(projectRef, scope, at);
+    assert.equal(begun.kind, "begun");
+    if (begun.kind !== "begun") throw new Error("Refresh did not start");
+    assert.equal(store.commitRefresh(begun.ticket, { readAt: at, sourceChangedAt: null, outcome: "read", snapshot } as never).kind, "accepted");
+  }
+  const director = rawAgent("director", { name: "director", role: "director", agent_status: "idle" });
+  const crew = rawAgent("crew", { name: "crew-one", role: "orchestrator", agent_status: "idle" });
+  const lane = rawAgent("lane", { name: "worker", role: "lane", parent_agent_id: crew.terminal_id });
+  const designation = { ref: { kind: "session" as const, node: manager.nodeId, value: JSON.stringify(["claude", "session-director"]) },
+    label: "director", updatedAt: at };
+  try {
+    source.open(1); manager.open(1);
+    manager.emit(agentList([director]));
+    let awayGeneration = 0;
+    const scenarios = [
+      { name: "project lanes on a never-connected machine", subject: "web-hidden", directed: false, late: false, expected: [], waiting: true, neverConnected: true },
+      { name: "project lanes on an offline machine", subject: "web-hidden", directed: false, late: false, expected: [], waiting: true, offlineLane: true },
+      { name: "project lane with unread parent links", subject: "web-unread-parent", directed: false, late: false, expected: [], waiting: true },
+      { name: "closed foreign starter", subject: "closed", directed: false, late: true, expected: [], foreignOffline: true },
+      { name: "tracked project fleet read throws", subject: "web-fleet-fails", directed: false, late: true, expected: [], waiting: true },
+      { name: "foreign project lanes with another machine offline", subject: "web-lanes", directed: false, late: false, expected: ["session-crew"], thirdAway: true },
+      { name: "web unnamed project follows foreign lanes", subject: "web-lanes", directed: false, late: false, expected: ["session-crew"] },
+      { name: "web unnamed project waits for lane list", subject: "web-stale", directed: false, late: false, expected: [], waiting: true },
+      { name: "untracked web start with unread fleet", subject: "web-no-fleet", directed: false, late: false, expected: ["session-director"], unknown: true },
+      { name: "web found project beside unread project", subject: "web-unread", directed: false, late: false, expected: ["session-director"], unknown: true },
+      { name: "closed starter remains a known crew", subject: "closed", directed: true, late: true, expected: ["session-director"], missingCrew: true },
+      { name: "crew without a session is logged", subject: "sessionless", directed: true, late: true, expected: ["session-director"], missingCrew: true },
+      { name: "directed lane, refused", subject: "lane", directed: true, late: false, expected: ["session-crew", "session-director"] },
+      { name: "foreign lane, late", subject: "lane", directed: false, late: true, expected: ["session-crew"] },
+      { name: "directed orchestrator", subject: "crew", directed: true, late: true, expected: ["session-crew", "session-director"] },
+      { name: "foreign orchestrator", subject: "crew", directed: false, late: false, expected: ["session-crew"] },
+      { name: "web project directed", subject: "web", directed: true, late: false, expected: ["session-crew", "session-director"] },
+      { name: "web project foreign", subject: "web", directed: false, late: true, expected: ["session-crew"] },
+      { name: "web foreign project with another machine away", subject: "web", directed: false, late: false, expected: ["session-crew"], thirdAway: true },
+      { name: "web directed project with another machine away", subject: "web", directed: true, late: false, expected: ["session-crew", "session-director"], thirdAway: true },
+      { name: "web directed offline crew with another machine away", subject: "web-missing", directed: true, late: false, expected: ["session-director"], thirdAway: true, missingCrew: true },
+      { name: "web without project and another machine away", subject: "web-untracked", directed: false, late: false, expected: ["session-director"], thirdAway: true, unknown: true },
+      { name: "named source absent with another machine away", subject: "gone-untracked", directed: false, late: false, expected: ["session-director"], thirdAway: true, unknown: true },
+      { name: "unscoped name with another machine away", subject: "unscoped", directed: false, late: false, expected: [], thirdAway: true, waiting: true },
+      { name: "web project with unreadable list", subject: "web", directed: true, late: false, expected: ["session-crew"], unread: true },
+      { name: "web project with offline foreign crew", subject: "web-missing", directed: false, late: false, expected: [], foreignOffline: true },
+      { name: "web project with unlisted crew", subject: "web-missing", directed: true, late: false, expected: ["session-director"] },
+      { name: "gone agent with offline foreign crew", subject: "gone", directed: false, late: true, expected: [], foreignOffline: true },
+      { name: "web project has no crew", subject: "web-unnamed", directed: true, late: false, expected: ["session-director"], unknown: true },
+      { name: "project store unreadable", subject: "web", directed: true, late: false, expected: [], missingStore: true },
+      { name: "source roster unreadable", subject: "lost", directed: true, late: false, expected: [], missingRoster: true },
+      { name: "director starts", subject: "director", directed: false, late: false, expected: ["session-director"] },
+      { name: "unknown crew", subject: "unknown", directed: false, late: false, expected: ["session-director"], unknown: true },
+      { name: "unreadable list", subject: "crew", directed: false, late: false, expected: ["session-crew"], unread: true },
+      { name: "unreadable director", subject: "crew", directed: true, late: false, expected: ["session-crew"], unreadDirector: true },
+      { name: "crew identified by agent ID", subject: "duplicate", directed: true, late: false, expected: ["session-crew", "session-director"] },
+      { name: "no receiver", subject: "unknown", directed: false, late: false, expected: [], noReceiver: true },
+    ] as const;
+    function finishScenario(scenario: typeof scenarios[number], errors: readonly unknown[]) {
+      if ("unread" in scenario || "unreadDirector" in scenario) assert.ok(errors.length > 0, scenario.name);
+      if ("noReceiver" in scenario) assert.ok(errors.some(error => String(error).includes("not sent")), scenario.name);
+      if ("foreignOffline" in scenario) assert.ok(errors.some(error => /not sent.*foreign/u.test(String(error)) && String(error).includes(scenario.subject === "closed" ? "crew-one" : "missing-crew")), scenario.name);
+      if ("missingStore" in scenario || "missingRoster" in scenario) assert.ok(errors.some(error => String(error).includes("not sent")), scenario.name);
+      if ("waiting" in scenario) assert.ok(errors.some(error => String(error).includes("not sent")), scenario.name);
+      if ("missingRoster" in scenario) source.open(2);
+      if ("thirdAway" in scenario || "neverConnected" in scenario || "offlineLane" in scenario) { away.open(++awayGeneration); away.emit(agentList([])); }
+      if ("missingCrew" in scenario) assert.ok(errors.some(error => /not sent.*crew/u.test(String(error)) && String(error).includes(scenario.subject === "web-missing" ? "missing-crew" : "crew-one")), scenario.name);
+    }
+    function sourceForScenario(scenario: typeof scenarios[number]) {
+      if (scenario.subject === "director") return { via: "command" as const, machine: manager.nodeId, agent: "director" };
+      if (scenario.subject === "unknown" || scenario.subject === "gone" || scenario.subject === "lost")
+        return { via: "command" as const, machine: source.nodeId, agent: "missing" };
+      if (scenario.subject === "gone-untracked") return { via: "command" as const, machine: source.nodeId, agent: "missing" };
+      if (scenario.subject === "unscoped") return { via: "command" as const, agent: "missing" };
+      return undefined;
+    }
+    function rowsForScenario(scenario: typeof scenarios[number]) {
+      if (scenario.subject === "closed" || scenario.subject === "web-hidden") return [];
+      return [scenario.subject === "sessionless" ? { ...crew, agent_session: null } : crew,
+        scenario.subject === "web-unread-parent" ? { ...lane, lane_ticket: "FOX-1", parent_agent_id: null, dispatch_roster_unavailable: true } : scenario.subject === "web-lanes" ? { ...lane, lane_ticket: "FOX-1" } : lane,
+        ...(scenario.subject === "duplicate" ? [rawAgent("duplicate", { name: "crew-one", role: "orchestrator" })] : [])];
+    }
+    function prepareScenario(scenario: typeof scenarios[number]) {
+      const missing = scenario.subject === "web-missing" || scenario.subject === "gone";
+      const unnamed = ["web-unread-parent", "web-hidden", "web-fleet-fails", "web-unnamed", "web-lanes", "web-stale", "web-unread", "lost"].includes(scenario.subject);
+      assert.equal(store.setOrchestratorName(itemId, unnamed ? null : missing ? "missing-crew" : "crew-one").kind, "saved");
+      source.emit(agentList(rowsForScenario(scenario)));
+      manager.emit(agentList("noReceiver" in scenario ? [] : [director]));
+      const unreadProject = scenario.subject === "web-unread" ? store.register({ projectRef: { connectionId: "tracker", externalId: "unread" }, words: "Other project", tier: "now", doneCheck: { kind: "merged-prs" } }) : undefined;
+      if (scenario.subject === "web-unread-parent") { away.open(++awayGeneration); away.emit(agentList([])); assert.equal(feed.parentRosterUnread(source.nodeId, lane.terminal_id), true); assert.equal(readers.fleet().notReporting.size, 0); }
+      if ("offlineLane" in scenario) { away.open(++awayGeneration); away.emit(agentList([crew, { ...lane, lane_ticket: "FOX-1" }])); away.close("test feed lost"); }
+      if ("neverConnected" in scenario || "offlineLane" in scenario) assert.equal(readers.fleet().notReporting.get(away.nodeId)?.reason, "neverConnected" in scenario ? "never-connected" : "offline");
+      if (scenario.subject === "web-stale") source.open(2);
+      if ("missingRoster" in scenario) source.close("test feed lost");
+      if ("thirdAway" in scenario) away.close("test feed lost");
+      return { missing, unreadProject };
+    }
+    function verifyScenario(scenario: typeof scenarios[number]) {
+      const { missing, unreadProject } = prepareScenario(scenario);
+      const writes: { sessionId: string; text: string }[] = [], errors: unknown[] = [];
+      const recipients = (subject: Parameters<typeof crewNoticeTargets>[1]) => crewNoticeTargets(feed, subject, () => {
+        if ("unreadDirector" in scenario) throw new Error("Director unreadable");
+        return designation;
+      }, () => {
+        if ("unread" in scenario) throw new Error("Crew list unreadable");
+        return scenario.directed ? [missing ? "missing-crew" : "crew-one"] : [];
+      }, "missingStore" in scenario ? undefined : store, error => errors.push(error), (scenario.subject === "web-no-fleet" || scenario.subject === "web-fleet-fails") ? { ...readers, fleet: () => { throw new Error("Fleet unreadable"); } } : readers);
+      const row = scenario.subject === "lane" ? lane : crew;
+      const parent = scenario.subject === "lane" || scenario.subject === "crew" || scenario.subject === "duplicate" || scenario.subject === "closed" || scenario.subject === "sessionless"
+        ? { kind: "grouped" as const, parentName: "crew-one", parentNode: source.nodeId, parentAgentId: row.terminal_id }
+        : { kind: "standalone" as const };
+      const key = scenario.subject === "web-unread-parent" || scenario.subject === "web" || scenario.subject === "web-hidden" || scenario.subject === "web-fleet-fails" || scenario.subject === "web-unnamed" || scenario.subject === "web-lanes" || scenario.subject === "web-stale" || scenario.subject === "web-unread" || scenario.subject === "lost" || missing ? "FOX-1" : "FOX-2";
+      sendDecisionStartNotice(parent, sourceForScenario(scenario), key, scenario.late, undefined, recipients,
+        { submitNotice: (target, text, receipts) => { assert.equal(receipts?.wanted?.(), "unread" in scenario || "unreadDirector" in scenario ? "wait" : true); writes.push({ sessionId: target.sessionId, text }); } },
+        error => errors.push(error));
+      assert.deepEqual(writes.map(write => write.sessionId), scenario.expected, scenario.name);
+      assert.equal(writes.some(write => write.text.includes("No crew could be determined")), "unknown" in scenario, scenario.name);
+      finishScenario(scenario, errors);
+      if (unreadProject?.kind === "registered") assert.equal(store.updateInputs(unreadProject.itemId, store.item(unreadProject.itemId)!.version, { abandoned: true }).kind, "updated");
+      if (scenario.subject === "web-stale") source.open(3);
+    }
+    for (const scenario of scenarios) verifyScenario(scenario);
+    source.emit(agentList([crew, lane])); manager.emit(agentList([director]));
+    assert.equal(store.setOrchestratorName(itemId, "crew-one").kind, "saved");
+    const attempts: { sessionId: string; wanted: () => boolean | "wait" }[] = [], failures: unknown[] = [];
+    let failRead = false;
+    const recipients = (subject: Parameters<typeof crewNoticeTargets>[1]) => {
+      if (failRead) throw new Error("Store unreadable");
+      return crewNoticeTargets(feed, subject, () => designation, () => ["crew-one"], store, error => failures.push(error), readers);
+    };
+    sendDecisionStartNotice({ kind: "grouped", parentName: "crew-one", parentNode: source.nodeId, parentAgentId: crew.terminal_id }, undefined,
+      "FOX-1", false, undefined, recipients, { submitNotice: (target, _text, receipts) => {
+        assert.ok(receipts?.wanted); attempts.push({ sessionId: target.sessionId, wanted: receipts.wanted });
+      } }, error => failures.push(error));
+    assert.deepEqual(attempts.map(attempt => attempt.sessionId), ["session-crew", "session-director"]);
+    assert.equal(attempts[0]!.wanted(), true);
+    source.emit(agentList([rawAgent("replacement", { name: "crew-one", role: "orchestrator" })]));
+    assert.equal(attempts[0]!.wanted(), false);
+    manager.emit(agentList([rawAgent("new-director", { name: "director", role: "director" })]));
+    assert.equal(attempts[1]!.wanted(), false);
+    failRead = true;
+    assert.equal(attempts[0]!.wanted(), "wait");
+    assert.ok(failures.some(error => String(error).includes("Store unreadable")));
+  } finally { feed.close(); store.close(); }
 });

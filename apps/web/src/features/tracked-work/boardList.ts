@@ -1,3 +1,4 @@
+import { PRODUCT_NAME } from "@cairn/contract/config-values";
 import { focusManager, queryOptions, useQuery } from "@tanstack/react-query";
 import { useSyncExternalStore } from "react";
 import {
@@ -165,7 +166,7 @@ export interface BoardTabView {
 
 /** A step's empty list, with what it was looked for in. */
 const nothingSeenText = (unread: number, { damaged, failed }: Basis): string => `${BOARD_NOTHING_SEEN_WORDS} (${[
-  unread === 0 ? "in what Cairn stored" : `${unread} ${unread === 1 ? "source" : "sources"} not read`,
+  unread === 0 ? `in what ${PRODUCT_NAME} stored` : `${unread} ${unread === 1 ? "source" : "sources"} not read`,
   ...(damaged === 0 ? [] : [`${damaged} cannot be read`]),
   ...(failed ? ["last read failed"] : []),
 ].join(", ")})`;

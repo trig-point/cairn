@@ -167,7 +167,7 @@ void test("a retry after a closed pull request starts while the first lane's pan
 
 void test("a machine whose Cairn is too old says to upgrade it, and one whose version is not known does not", options, async context => {
   const { seen, machine, start, row, settled } = await world(context);
-  for (const [protocol, failure] of [[60, { code: "upgrade-needed", message: `Upgrade Cairn on ${MACHINE}` }],
+  for (const [protocol, failure] of [[60, { code: "upgrade-needed", message: `Upgrade Harborwall on ${MACHINE}` }],
     [undefined, { code: "start-failed", message: "The lane did not start" }]] as const) {
     seen.protocol = protocol;
     assert.equal(await start(), "started");

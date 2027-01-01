@@ -183,7 +183,7 @@ void test("only the named director reads or changes the setting, and only of an 
   state(pinned, PHONE);
 
   assert.equal(await send("pane-new", "keep", "one"), "only the director named on the Operator asks page can do this");
-  assert.equal(await send("pane-maple", "keep", "new"), "the agent has no confirmed Cairn ID");
+  assert.equal(await send("pane-maple", "keep", "new"), "the agent has no confirmed Harborwall ID");
   assert.equal(await send("pane-maple", "read", "one"), "off");
   assert.equal(await send("pane-maple", "keep", "one"), "setting");
   assert.deepEqual(released, []);

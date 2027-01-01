@@ -6,6 +6,7 @@ import { DatabaseSync } from "node:sqlite";
 import { SOURCE_REVISION_URL_PATH } from "@cairn/contract/config-values";
 import { migrateAppSurface } from "./app-surface/store.ts";
 import { AgentMessageStore } from "./agent-message-store.ts";
+import { openDesignDecisionProofs } from "./design-decision-candidate-store.ts";
 import { openInbox } from "./director-inbox.ts";
 import { TurnCheckpointStore } from "./feed/turn-checkpoint.ts";
 import { openAsks } from "./operator-asks.ts";
@@ -28,6 +29,7 @@ const migrations = new Map<string, (path: string) => void>([
   ["readiness", path => openReadinessOpenPullsDatabase(path).close()],
   ["sender-identity", path => openSenderIdentityDatabase(path).close()],
   ["director-inbox", path => openInbox(path).close()],
+  ["design-decision-proofs", path => openDesignDecisionProofs(path).close()],
   ["agent-messages", path => new AgentMessageStore(path).close()],
   ["lane-attempts", upgradeLaneAttempts],
   ["webhooks", path => WebhookStore.open(path).close()],

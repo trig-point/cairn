@@ -127,7 +127,7 @@ and the gateway member repeats `--model-gateway`.
 | `--cloudflared <absolute path>` | host | Use a different cloudflared binary. Only needed with a web address. |
 | `--restart-herdr` | both | Allow an install that would restart herdr, which ends its panes. Without the flag, an install that would restart herdr refuses with `Herdr would restart (<cause>), which ends its panes.` |
 | `--take-over-herdr` | member | macOS only, also on `cairn setup`. A member whose herdr Cairn does not manage gets a herdr job that Cairn manages, and the old launch job is disabled, keeping its plist. It restarts herdr, which ends its panes, then resumes the agents. Run it from a terminal outside that herdr. With `cairn install`, add `--check` to print the plan and change nothing. |
-| `--overwrite` | both | Allow a rerun to change a saved choice, such as moving the gateway or dropping one of its kinds. On the gateway machine, together with a `--model-gateway-kinds` list without `gemini`, it deletes Gemini's Google keys, Google account, paid OpenAI keys and endpoints; alone it never does. Adding a gateway to a host that has none doesn't need it. |
+| `--overwrite` | both | Allow a rerun to change a saved choice, such as moving the gateway or dropping one of its kinds. On the gateway machine, together with a `--model-gateway-kinds` list without `gemini`, it deletes Gemini's Google keys, Google account, Grok account, paid OpenAI keys and endpoints; alone it never does. Adding a gateway to a host that has none doesn't need it. |
 
 A member refuses host flags with `host options cannot be given to a member; a member runs no
 tunnel`. A host refuses `--uplink-url`, `--print-admit-line`,
@@ -326,14 +326,14 @@ paste the key. The page opens only on the gateway machine. Five wrong keys lock 
 Cairn needs request logging and quota switching left off, and usage statistics left on. To turn the page off, run
 `cairn model-gateway close gemini`.
 
-To stop using it, leave it out at setup's question. Its container, keys and Google account stay on the
+To stop using it, leave it out at setup's question. Its container, keys, Google account and Grok account stay on the
 gateway machine, so naming it again brings it back.
 
 To delete it, rerun the host install with `--overwrite` and a `--model-gateway-kinds` list
 without `gemini`. If a member runs the gateway, then rerun its install with `--model-gateway`, `--overwrite` and
 the same list. `--overwrite` alone never deletes it.
 
-Deleting `gemini` removes its container, its volume, your Google keys, your Google account, your paid
+Deleting `gemini` removes its container, its volume, your Google keys, your Google account, your Grok account, your paid
 OpenAI keys, your endpoints with their keys and Gemini access for every machine. If this stops partway, run the install again to finish it. If it stopped before the gateway step, nothing was deleted and you need both flags again. If you choose Gemini again instead, what is left of it stays. If it names
 something to remove by hand, remove that first, then run the same install again.
 
@@ -390,8 +390,8 @@ cairn model-gateway endpoint list
 ```
 
 Call an endpoint's model as `name/model` on the gateway's API. The model `auto` gets an error:
-it reaches no endpoint and no paid key. A new or renamed endpoint may not be named `auto` or start
-with `paid-`. Every machine's gateway key reaches every endpoint.
+it reaches no endpoint and no paid key. A new or renamed endpoint may not be named `auto` or `grok` or start
+with `paid-`. The Grok account uses `paid-grok/<model>`. Every machine's gateway key reaches every endpoint.
 Other machines reach the gateway's API at `/v1/chat/completions`, `/v1/responses` and `/v1/models`. `/v1/messages` is refused. `--model` replaces the whole model list, and a new base URL
 asks for the key again. Settings, Providers lists the endpoints and renames, turns off, turns on
 and removes them; adding one and setting a key stay with the commands above. The base URL must work from inside the gateway's container, where
@@ -776,6 +776,10 @@ ones included, are lost: GitHub cannot give old lists again.
 
 A release that lets a tracked project choose its post-merge workflow moves the store to version 20, and an older release refuses it. Take the backup above before upgrading, and restore it to roll back. Tracked work changes made after the backup are lost.
 
+A release that adds hourly director work checks moves the store to version 21, and an older release refuses it; take the backup above before upgrading and restore it to roll back, losing tracked work changes made after the backup.
+
+A release that adds storage for ticket moves after merge moves the store to version 22, and an older release refuses it. Take the backup above before upgrading and restore it to roll back. Tracked work changes made after the backup are lost.
+
 A release that shows a ticket's class changes adds them to each tracked project's stored members on its first
 read of that project, with no store migration. An older release then fails every project's page and summary with
 `Could not read tracked work` until you restore the backup taken before the upgrade.
@@ -823,6 +827,10 @@ A release that leaves an archived repository's pull requests out of open work ma
 A release that shows “No review needed” stores the base branch (`baseBranch`) and the review decision (`noPanel`) on
 tracked-work rows that releases parse strictly. An older release shows `Could not read tracked work` until you upgrade
 again or restore the backup taken before the upgrade. Upgrading again keeps all stored data.
+
+A release that shows lanes waiting for a merge batch stores `queueStep` on pull request status rows. An older release
+refuses those rows and shows `Could not read tracked work` until you upgrade again or restore the backup taken before
+the upgrade. Upgrading again keeps all stored data.
 
 ## Uninstall details
 

@@ -4,16 +4,17 @@ import type { ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
 
 export const GEMINI_VOLUME = MODEL_GATEWAY_VOLUME_NAMES.gemini;
 
-/** What a removal says about the endpoints and paid keys that go with the Gemini volume; neither, no line. */
-export function endpointLine(names: CliproxyVolumeNames | Error): string | undefined {
-  if (names instanceof Error) return "Any endpoints and paid OpenAI keys are deleted too.";
+/** The credentials and endpoints deleted along with the Gemini volume. */
+export function endpointLine(names: CliproxyVolumeNames | Error): string {
+  if (names instanceof Error) return "Any Grok account, endpoints and paid OpenAI keys are deleted too.";
   const line = (list: readonly string[] | Error, unread: string, read: string) => list instanceof Error ? [unread]
     : list.length === 0 ? [] : [`${read}: ${list.join(", ")}.`];
   const lines = [
+    "Any Grok account is deleted too.",
     ...line(names.endpoints, "Any endpoints and their keys are deleted too.", "Endpoints and their keys are deleted too"),
     ...line(names.paidKeys, "Any paid OpenAI keys are deleted too.", "Paid OpenAI keys are deleted too"),
   ];
-  return lines.length === 0 ? undefined : lines.join(" ");
+  return lines.join(" ");
 }
 
 /** Mounting a missing volume would create it, so uninstall lists it first. */

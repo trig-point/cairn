@@ -9,7 +9,7 @@ import {
   credentialEndpoint, credentialTempLocation, openCredentialHeader, privateCredentialDirectory, SeatRouteUnavailable, verifyPrivateAccess,
   type CredentialKind,
 } from "./seat-credential.ts";
-import { LISTENER_CLOSED_EXIT, LISTENER_NOT_SENT_EXIT, LISTENER_UNCONFIRMED_EXIT, OWNER_CEILING_MS } from "./seat-listener-owner.ts";
+import { listenerFailureMessage, LISTENER_CLOSED_EXIT, LISTENER_NOT_SENT_EXIT, OWNER_CEILING_MS } from "./seat-listener-owner.ts";
 import { windowsDirectory } from "./windows-directory.ts";
 import { apiStageBudgetMs } from "./review-time-limits.ts";
 import { WINDOWS_OWNER_CEILING_MS } from "./seat-listener-owner-windows.ts";
@@ -41,8 +41,12 @@ function brokenCurlConnection(code: number | null, chunks: readonly Buffer[]): b
 
 /** The request's job lost its receipt, so this transport sends nothing more. */
 export class SeatReceiptLost extends SeatRouteUnavailable { constructor() { super("Seat route could not be reached"); } }
-/** No process of this account was seen holding the gateway's accepted connection, so the bearer was never written. */
+/** The listener owner could not be confirmed, so the bearer was never written. */
 export class SeatListenerUnconfirmed extends SeatRequestNotSent {}
+function listenerRefusal(code: number | null): SeatListenerUnconfirmed | undefined {
+  const message = listenerFailureMessage(code);
+  return message === undefined ? undefined : new SeatListenerUnconfirmed(message);
+}
 export class SeatGatewayRejected extends SeatRouteUnavailable {
   readonly status = 401;
   readonly code: string | undefined;
@@ -249,7 +253,8 @@ function windowsLaunch(endpoint: string, protocol: string, cwd: string, header: 
 function checkGuardedRequestExit(guarded: boolean, job: { code: number | null; started: boolean; drained: boolean; failure: unknown; lost?: unknown },
   signal: AbortSignal, answered: AbortSignal, oversized: boolean, chunks: readonly Buffer[]): void {
   if (!guarded || !job.started || !job.drained || signal.aborted) return;
-  if (job.code === LISTENER_UNCONFIRMED_EXIT) throw new SeatListenerUnconfirmed("Seat route listener could not be confirmed");
+  const listener = listenerRefusal(job.code);
+  if (listener) throw listener;
   if (job.code === LISTENER_NOT_SENT_EXIT) throw new SeatRequestNotSent("Seat route could not be reached");
   if (answered.aborted || oversized || job.failure !== undefined || job.lost !== undefined) return;
   if (job.code === LISTENER_CLOSED_EXIT) throw new SeatConnectionClosedBeforeSend("Seat route could not be reached");
@@ -404,8 +409,9 @@ function sendSeatRequest(
         clearTimeout(idleTimer);
         clearTimeout(drainTimer);
         requestSignal.removeEventListener("abort", waitForClose);
-        if (guarded && code === LISTENER_UNCONFIRMED_EXIT && !requestSignal.aborted) {
-          return reject(new SeatListenerUnconfirmed("Seat route listener could not be confirmed"));
+        const listener = guarded && !requestSignal.aborted ? listenerRefusal(code) : undefined;
+        if (listener) {
+          return reject(listener);
         }
         if (guarded && code === LISTENER_CLOSED_EXIT && !requestSignal.aborted) {
           return reject(new SeatConnectionClosedBeforeSend("Seat route could not be reached"));

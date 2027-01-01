@@ -1,3 +1,5 @@
+import { PRODUCT_NAME } from "./config-values.ts";
+
 export const PERSON_CHECK_FILE_NAME = "local-person-check.json";
 export const PERSON_CHECK_LATCH_FILE_NAME = "local-person-check.active";
 export const PERSON_CHECK_WEB_LATCH_PREFIX = `${PERSON_CHECK_LATCH_FILE_NAME}.`;
@@ -28,7 +30,7 @@ export const REVOKE_APP_KEY = "revoke-app-key";
 export const STOP_APP_CONVERSATION = "stop-app-conversation";
 export const PURGE_APP_CONVERSATIONS = "purge-app-conversations";
 export const PERSON_CHECK_WEB_KEY_MISSING = "No device key is active for this web address.";
-export const PERSON_CHECK_NO_AUTHENTICATOR = "This computer has no device key, so Cairn uses your sign-in alone.";
+export const PERSON_CHECK_NO_AUTHENTICATOR = `This computer has no device key, so ${PRODUCT_NAME} uses your sign-in alone.`;
 export const PERSON_CHECK_FIRST_KEY_SAVED = "Device key saved. Run cairn open to sign in.";
 export const PERSON_CHECK_REFUSED = "person-check-refused";
 export const PERSON_CHECK_KEY_SAVED_SAVE_CANCELLED = "Device key saved. Change cancelled.";

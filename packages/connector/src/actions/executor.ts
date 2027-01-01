@@ -5,7 +5,8 @@ import { GATEWAYS_MOVING } from "@cairn/contract/fleet";
 import type { LivePermissionModeReader } from "../live-permission-mode.ts";
 import { constants as fsConstants } from "node:fs";
 import { transportDebugEnabled } from "@cairn/host-service";
-import { paidModel, modelSwitchTarget, CLAUDE_MCP_START_TIMEOUT_MILLISECONDS, GEMINI_HELIUM_MODEL, MAX_WAITING_SENDS, type CancelOutcome, type InputLineRows } from "@cairn/contract";
+import { accountWriteGuard } from "../uplink/google-accounts.ts";
+import { paidModel, modelSwitchTarget, CLAUDE_MCP_START_TIMEOUT_MILLISECONDS, GEMINI_HELIUM_MODEL, MAX_WAITING_SENDS, type CancelOutcome, type CodexSpeed, type InputLineRows } from "@cairn/contract";
 import { LEFT_TERMINAL_RESET_LINE, shellPrompt, TERMINAL_NOT_RESET } from "../shell-prompt.ts";
 import type { WaitingQueue } from "../transcript/waiting.ts";
 import {
@@ -41,7 +42,7 @@ import type { AgentProcessReader, ProcessReadBounds } from "../agent-process-rea
 import { PROFILE_BINDING_LIMIT, type AttemptReceipt, type FallbackStartWrite, type LaunchProofTarget, type ProfileLaunchSource, type ReadyProof, type StartAttempts } from "./start-attempts.ts";
 import { prepareWindowsLaneEnvironment } from "../windows-lane-environment.ts";
 import { GITHUB_GIT_RELAY_UNAVAILABLE, GitHubWorktreeRefusal, agentStartEnvironment, githubLaneGitOverride, githubLaneLaunchSetup, githubLaneProof, githubWithoutRepository, readGitRelayRoute, posixAgentStartEnvironment, prepareWindowsGitHubShell, probeGitHubWorktree, requireExpectedRepository, skipGitHubLaneSetup, type AgentStartEnvironment, type FinishGitHubWorktree, type GitHubWorktree } from "../github-lane-environment.ts";
-import { endWindowsProcesses, readWindowsProcessStatuses, readWindowsProcessTable, type WindowsSwitchEnd, type WindowsProcessEnding, type WindowsProcessIdentity, type WindowsStatusRead } from "../windows-process-end.ts";
+import { endWindowsProcesses, readWindowsProcessStatuses, readWindowsProcessTable, type WindowsEndOptions, type WindowsProcessEnding, type WindowsProcessIdentity, type WindowsStatusRead } from "../windows-process-end.ts";
 import { ParentLinksWriteError } from "../agent-parent-links.ts";
 import { readClaudeProfileSession, refuseClaudeProfileResume, type ClaudeInvocation } from "../claude-profile-launch.ts";
 import { PaidStartRefusal, paidStartAccount, recordedPaidKey, recordPaidSession, type LaunchAccount } from "../paid-conversations.ts";
@@ -57,7 +58,7 @@ import type { SettingsBypass } from "../claude-settings-launch.ts";
 import { claudeModeArgument, type KeptClaudeMode } from "../claude-mode.ts";
 import { agentProcessId, flagValues, foregroundProcessSummary, geminiProcessPermissionMode, harnessArgv, harnessCwd, programName, settingsFilePath } from "../launch-readback.ts";
 import { modelRefusalWords, runAgentSwitch, settleAgentSwitches, type MissingCancel, type SwitchEndWrites } from "../agent-switch-action.ts";
-import type { CancelSwitchOutcome, SavedSwitch, SaveSwitchChecks, SaveSwitchOutcome, SwitchedLaunch } from "../agent-identities.ts";
+import type { CancelSwitchOutcome, SavedHarnessEnd, SavedSwitch, SaveSwitchChecks, SaveSwitchOutcome, SwitchedLaunch } from "../agent-identities.ts";
 import type { AgentSwitchActionPayload, AgentSwitchActionResult } from "@cairn/contract/fleet";
 import { markedProcess, nativeLaunchTarget, prepareManagedLauncher, READY_SETTLE_MS, readyRow, retireLauncherAfterExit, shellArguments,
   type LaunchMarker, type PreparedManagedLauncher,
@@ -214,7 +215,7 @@ import type {
   SavedLaunchSettings,
   SessionSettings,
 } from "../agent-identities.ts";
-import { providerTupleValue, switchOpen } from "../agent-identities.ts";
+import { holdsHarnessRestart, providerTupleValue, switchOpen } from "../agent-identities.ts";
 import { CodexThreadError, type OpenCodexThread } from "../codex-thread.ts";
 import type { MuseLaunch } from "../muse-launch-env.ts";
 import { isMuseSentence } from "../muse-restart.ts";
@@ -270,7 +271,7 @@ import type { BalancerAccounts } from "../uplink/claude-accounts.ts";
 import type { ProviderAccountsRequest } from "@cairn/contract";
 import type { ProviderAccountsResult } from "@cairn/contract";
 import type { ProviderEndpointsRequest, ProviderEndpointsResult, ProviderKeysRequest, ProviderKeysResult } from "@cairn/contract";
-import { otherProvidersKey } from "@cairn/contract";
+import { GROK_ACCOUNT_NAME, otherProvidersKey } from "@cairn/contract";
 import type { GatewayEndpointsPort } from "../uplink/gateway-endpoints.ts";
 import type { BalancerKeys } from "../uplink/gateway-provider-keys.ts";
 import type { GatewayKeyIssueActionResult, GatewayKeyStoreActionResult, GatewayKeysReconcileActionResult } from "@cairn/contract/fleet";
@@ -519,7 +520,7 @@ export type ActionExecutorOptions = Readonly<{
   /** Windows only: every agy but the connector's own, to see whether one may hold a switched conversation. */
   agyProcesses?: () => Promise<readonly ProcessLine[] | undefined>;
   switchGeminiRoute?: (() => ManagedRoute | undefined) | undefined;
-  switchRoute?: (() => Readonly<{ managed: ManagedRoutes["claude"]; current: LaunchRoutes["claude"] }>) | undefined;
+  switchRoute?: ((kind: "claude" | "codex") => Readonly<{ managed: ManagedRoutes["claude" | "codex"]; current: LaunchRoutes["claude" | "codex"] }>) | undefined;
   readSwitchProcessEnvironment?: typeof readProcessEnvironment;
   switchGatewayReady?: ((waitMs: number) => Promise<boolean>) | undefined;
   /** agy's own model list, read in the last ten minutes; a connector without it switches no model on agy's login. */
@@ -535,7 +536,7 @@ export type ActionExecutorOptions = Readonly<{
   /** The kill report's reads count here, never against maxOutstandingActions. */
   maxObservationActions?: number;
   /** Ends pane processes on Windows after a close, by pid and start time; replaced in tests. */
-  endProcesses?: (targets: readonly WindowsProcessIdentity[], options?: WindowsSwitchEnd) => Promise<WindowsProcessEnding>;
+  endProcesses?: (targets: readonly WindowsProcessIdentity[], options?: WindowsEndOptions) => Promise<WindowsProcessEnding>;
   /** Replaces the real check, for tests. */
   processAlive?: (pid: number) => boolean;
   /**
@@ -594,6 +595,7 @@ export type ActionExecutorOptions = Readonly<{
   /** The mode a Claude session runs in now, from its own file. */
   claudePermissionMode?: (sessionId: string, processStartedAt?: number) => Promise<NonNullable<RawAgentSnapshot["live_permission_mode"]> | undefined>;
   codexPermissionMode?: (sessionId: string) => Promise<NonNullable<RawAgentSnapshot["live_permission_mode"]> | undefined>;
+  codexSpeed?: LivePermissionModeReader["codexSpeed"];
   claudeSettingsBypass?: (argv: readonly string[], cwd: string) => Promise<SettingsBypass>;
   commandProof?: CommandProofReader | undefined;
   /** Reads a session's last ended turn for a retry's check; without it a `requireFailedTurn` prompt is refused. */
@@ -630,6 +632,7 @@ export type AgentIdentityPort = Readonly<{
   forget(cairnAgentId: string, expectedLaunchId?: string): Promise<boolean>;
   /** Absent, agent.switch is not served. */
   saveSwitch?: (candidate: AgentIdentityRecord & Readonly<{ switch: SavedSwitch }>, checks?: SaveSwitchChecks) => Promise<SaveSwitchOutcome>;
+  updateHarnessEnd?: (id: string, change: (record: AgentIdentityRecord) => SavedHarnessEnd | null | undefined) => Promise<boolean>;
   cancelSwitch?: (switchId: string, assertWanted?: () => void, unmark?: boolean, keepClosed?: boolean) => Promise<CancelSwitchOutcome>;
   peek?: () => AgentIdentityStoreRead;
   updateSwitch?: (switchId: string, change: (saved: SavedSwitch) => SavedSwitch | undefined) => Promise<void>;
@@ -706,6 +709,7 @@ type PendingAction = {
   paidKey?: string;
   /** A resume whose session chose `/effort auto`, saved with the launch. */
   effortAuto?: boolean | undefined;
+  codexSpeed?: CodexSpeed;
   startFailureDetail?: string;
   startInternalFailure?: string;
   /** What a guarded agent.prompt saw before typing; undefined until the guard reads. */
@@ -1183,6 +1187,7 @@ const DAEMON_NO_EFFECT_REFUSALS: Readonly<
   // The restart list reads the connector's marks and its last agent list.
   "agent.restarts": new Map(),
   "agent.switch": new Map(),
+  "agent.harness.end": new Map(),
   // It reads a session's transcript and the saved launch.
   "agent.settings.read": new Map(),
   // It reads the balancer's model list through the paid port.
@@ -1424,6 +1429,7 @@ export class ActionExecutor {
   private readonly gatewaysMoving: ActionExecutorOptions["gatewaysMoving"];
   private readonly gatewaysClosed: ActionExecutorOptions["gatewaysClosed"];
   private readonly providerAccounts: BalancerAccounts | undefined;
+  private readonly grokWrite = accountWriteGuard();
   private readonly providerEndpoints: GatewayEndpointsPort | undefined;
   private readonly providerKeys: BalancerKeys | undefined;
   private readonly controlBufferedBytes: ActionControlBufferedBytes | undefined;
@@ -1439,6 +1445,7 @@ export class ActionExecutor {
   private readonly defaultModel: NonNullable<ActionExecutorOptions["defaultModel"]>;
   private readonly claudePermissionMode: ActionExecutorOptions["claudePermissionMode"];
   private readonly codexPermissionMode: ActionExecutorOptions["codexPermissionMode"];
+  private readonly codexSpeed: ActionExecutorOptions["codexSpeed"];
   private readonly claudeSettingsBypass: ActionExecutorOptions["claudeSettingsBypass"];
   private readonly commandProof: ActionExecutorOptions["commandProof"];
   private readonly codexSkills: ActionExecutorOptions["codexSkills"];
@@ -1539,7 +1546,8 @@ export class ActionExecutor {
     this.appAgent = options.appAgent;
     this.supportedActions = new Set(
       (options.supportedActions ?? UPLINK_ACTION_NAMES).filter((actionName) =>
-        (this.appAgent !== undefined || !APP_AGENT_ACTIONS.some(action => action === actionName)) && (actionName !== "review-round.checkpoint" || this.reviewRoundCheckpoint !== undefined)
+        actionName !== "agent.harness.end"
+        && (this.appAgent !== undefined || !APP_AGENT_ACTIONS.some(action => action === actionName)) && (actionName !== "review-round.checkpoint" || this.reviewRoundCheckpoint !== undefined)
         && (actionName !== "review-round.write" || (this.reviewRoundWrite !== undefined && (options.platform ?? process.platform) !== "win32"))
         && (!["agent.start.attempt", "bulk-move.hold"].includes(actionName) || this.startAttempts !== undefined)
         && (!["lane.copy", "lane.copies"].includes(actionName) || this.laneCopies !== undefined)
@@ -1583,6 +1591,7 @@ export class ActionExecutor {
     this.defaultModel = options.defaultModel ?? (() => Promise.resolve(undefined));
     this.claudePermissionMode = options.claudePermissionMode;
     this.codexPermissionMode = options.codexPermissionMode;
+    this.codexSpeed = options.codexSpeed;
     this.claudeSettingsBypass = options.claudeSettingsBypass;
     this.commandProof = options.commandProof;
     this.codexSkills = options.codexSkills;
@@ -1628,7 +1637,7 @@ export class ActionExecutor {
         && actionName !== "agent.rename" && actionName !== "agent.parent.set" && actionName !== "agent.ticket.set" && actionName !== "agent.start.attempt"
         && actionName !== "bulk-move.hold" && actionName !== "review-round.write" && actionName !== "review-round.checkpoint"
         && actionName !== "corpus.approval.read" && actionName !== "corpus.approval.save" && actionName !== "agent.restarts" && actionName !== "agent.command.proof" && actionName !== "agent.compact.proof" && actionName !== "agent.settings.read"
-        && actionName !== "agent.sessions.tokens"
+        && actionName !== "agent.sessions.tokens" && actionName !== "agent.harness.end"
         && (!["directory.list", "directory.resolve"].includes(actionName) || hasConfiguredRoot)
         && (actionName !== "agent.sessions.list" || this.servesSessionLists())
         && (actionName !== "corpus.write" || this.corpusPublisher !== undefined)
@@ -2043,6 +2052,7 @@ export class ActionExecutor {
 
   private readonly imagePromptPanes = new Map<string, PendingAction>();
   private readonly panesWithImageDrafts: Map<string, PromptDeliveryAgentKind>;
+  private readonly windowsCodexDrafts = new Map<string, { readonly agent: unknown }>();
 
   private async executeKeys(entry: PendingAction, payload: Extract<ConnectorActionRequestFrame, { action: "pane.keys" }>["payload"]): Promise<ActionResult> {
     if (payload.stopSessionId !== undefined) {
@@ -2215,6 +2225,7 @@ export class ActionExecutor {
     if (request.op === "list") return await store.list(signal);
     if (await this.gatewaysMoving?.()) return { status: "unavailable", reason: "moving" };
     if (request.op === "remove") return await stores[request.balancer]!.remove!(request.name, signal);
+    if ("name" in request && request.name === GROK_ACCOUNT_NAME) return { status: "unavailable", reason: "name-taken" };
     const wrong = otherProvidersKey(request.balancer, request.key);
     if (wrong !== undefined) return { status: "unavailable", reason: wrong };
     return await store.add(request.key, signal, "name" in request ? request.name : undefined);
@@ -2224,6 +2235,10 @@ export class ActionExecutor {
     accounts: BalancerAccounts, request: ProviderAccountsRequest, entry: PendingAction,
   ): Promise<ActionResult> {
     const signal = AbortSignal.any([entry.abort.signal, AbortSignal.timeout(Math.max(1, Math.floor(entry.deadline.remainingMs())))]);
+    if (request.op === "claim-grok" || "account" in request) {
+      const run = () => this.executeGrokAccounts(accounts.grok, request, signal);
+      return request.op === "list" ? await run() : await this.grokWrite(run);
+    }
     const port = accounts[request.balancer];
     if (port === undefined) return { status: "unavailable", reason: "not-in-gateway" };
     if (this.gatewaysClosed?.() === true) return { status: "unavailable", reason: "container-stopped" };
@@ -2243,6 +2258,26 @@ export class ActionExecutor {
     if (request.op === "sign-in-status") return await accounts.codex!.signIn(request, signal);
     if (request.op === "sign-in-code") return await accounts[request.balancer]!.signIn(request, signal);
     return await accounts[request.balancer]!.signIn(request, signal);
+  }
+
+  private async executeGrokAccounts(
+    grok: BalancerAccounts["grok"],
+    request: Extract<ProviderAccountsRequest, { op: "claim-grok" } | { account: string }>,
+    signal: AbortSignal,
+  ): Promise<ProviderAccountsResult> {
+    if (grok === undefined) return { status: "unavailable", reason: "not-in-gateway" };
+    if (this.gatewaysClosed?.() === true) return { status: "unavailable", reason: "container-stopped" };
+    if (request.op !== "list" && await this.gatewaysMoving?.()) return { status: "unavailable", reason: "moving" };
+    try {
+      const store = await grok.open(signal);
+      if (store === undefined) return { status: "unavailable", reason: "not-in-gateway" };
+      if (request.op === "list") return await store.list(signal);
+      return request.op === "remove" ? await store.remove(request.handle, signal) : await store.claim(signal);
+    } catch (error) {
+      const { cliproxyReadFailure } = await import("@cairn/host-service/cliproxy-management");
+      const reason = cliproxyReadFailure(error);
+      return { status: "unavailable", reason: reason === "container-stopped" ? reason : "read-failed" };
+    }
   }
 
   private async executeBalancerEndpoints(
@@ -2737,6 +2772,7 @@ export class ActionExecutor {
       this.codexLaunches.delete(paneId);
       this.checkedTerminals.delete(paneId);
       this.panesWithImageDrafts.delete(paneId);
+      this.windowsCodexDrafts.delete(paneId);
       this.resumePanes.delete(paneId);
       this.unstartedPanes.delete(paneId);
     }
@@ -3778,11 +3814,14 @@ export class ActionExecutor {
   private async resolvePromptDeliveryTarget(
     entry: PendingAction,
     payload: PromptInputActionPayload,
-  ): Promise<Readonly<{ target?: PromptDeliveryTarget; geminiSettingChecked: boolean }>> {
+  ): Promise<Readonly<{ initialAgent: unknown; geminiSettingChecked: boolean }>> {
     const occupant = payload.expectedAgent !== undefined
       ? await this.verifyPromptTarget(entry, payload.paneId, payload.expectedAgent)
       : asOptionalRecord(await this.paneAgent(entry, payload.paneId, { readOnly: true }));
-    return await this.verifyDeliveryTargetForAgent(entry, payload.paneId, occupant, payload.delivery!, payload.attachments !== undefined, false);
+    const { geminiSettingChecked } = await this.verifyDeliveryTargetForAgent(
+      entry, payload.paneId, occupant, payload.delivery!, payload.attachments !== undefined, false,
+    );
+    return { initialAgent: occupant, geminiSettingChecked };
   }
 
   private async verifyDeliveryTargetForAgent(
@@ -3826,10 +3865,17 @@ export class ActionExecutor {
   }
 
   private async preparedPromptTarget(entry: PendingAction, payload: PromptInputActionPayload, agent: unknown,
-    geminiSettingChecked: boolean): Promise<PromptDeliveryTarget | undefined> {
+    preImageDelivery: Awaited<ReturnType<ActionExecutor["resolvePromptDeliveryTarget"]>> | undefined): Promise<PromptDeliveryTarget | undefined> {
     const hasImages = payload.attachments !== undefined;
+    if (this.platform === "win32" && preImageDelivery !== undefined
+      && (deliveryKindOfAgent(agent) === "codex" || deliveryKindOfAgent(preImageDelivery.initialAgent) === "codex")
+      && !sameDeliveryOccupant(preImageDelivery.initialAgent, agent)) {
+      throw new ActionRefusalError("not-found", "Agent session changed");
+    }
     if (payload.delivery !== undefined) {
-      return (await this.verifyDeliveryTargetForAgent(entry, payload.paneId, agent, payload.delivery, hasImages, geminiSettingChecked)).target;
+      return (await this.verifyDeliveryTargetForAgent(
+        entry, payload.paneId, agent, payload.delivery, hasImages, preImageDelivery?.geminiSettingChecked ?? false,
+      )).target;
     }
     return hasImages && payload.verifySubmission === true ? await this.pathImageDeliveryTarget(entry, payload, agent) : undefined;
   }
@@ -3883,7 +3929,7 @@ export class ActionExecutor {
         ? await this.executePromptOccupant(entry, payload, hasImages)
         : undefined;
       if (payload.delivery !== undefined || verifyImages) {
-        deliveryTarget = await this.preparedPromptTarget(entry, payload, agent, preImageDelivery?.geminiSettingChecked ?? false);
+        deliveryTarget = await this.preparedPromptTarget(entry, payload, agent, preImageDelivery);
       }
       const occupant = promptImageOccupant(payload, agent);
       const claudeImages = hasImages && classifyPaneAgent(agent) === "claude";
@@ -3958,13 +4004,28 @@ export class ActionExecutor {
     const hasDelivery = prompt?.delivery !== undefined;
     const checkLine = !skipEmptyBoxCheck
       && (hasDelivery || prompt?.inputLineCheck === true || prompt?.requireEmptyInputLine === true);
-    return checkGemini || checkImages || checkLine || checkIdle ? { writeWithConnect: checkIdle, beforeWrite: async () => {
+    const checkHeldCodex = !hasDelivery && this.windowsCodexDrafts.has(paneId);
+    return checkGemini || checkImages || checkLine || checkIdle || checkHeldCodex ? { writeWithConnect: checkIdle, beforeWrite: async () => {
+      if (checkHeldCodex) await this.checkHeldWindowsCodexDraft(entry, paneId);
       // Ahead of the held image draft, so text that stands there is shown with its rows.
       if (checkLine) await this.checkInputLine(entry, paneId);
       if (checkGemini) await this.requireRoutedGemini(entry, paneId, undefined, true);
       if (checkImages) await this.checkHeldImageDraft(entry, paneId);
       if (checkIdle) await this.checkIdleComposerBeforeWrite(entry, paneId, prompt.expectedAgent);
     } } : undefined;
+  }
+
+  private async checkHeldWindowsCodexDraft(entry: PendingAction, paneId: string): Promise<void> {
+    const held = this.windowsCodexDrafts.get(paneId);
+    if (held === undefined) return;
+    const startedAt = this.clock();
+    const deadline = Deadline.at(Math.min(startedAt + INPUT_LINE_CHECK_MS, entry.deadline.atMs - PROMPT_SUBMIT_REPLY_RESERVE_MS), this.clock);
+    try {
+      await this.readDeliveryScreenBeforeTyping(entry, paneId, startedAt, deadline, { initialAgent: held.agent });
+    } catch (error: unknown) {
+      if (!(error instanceof ActionRefusalError && error.code === "not-found")) throw error;
+    }
+    if (this.windowsCodexDrafts.get(paneId) === held) this.windowsCodexDrafts.delete(paneId);
   }
 
   private async checkIdleComposerBeforeWrite(entry: PendingAction, paneId: string, expected: PromptInputActionPayload["expectedAgent"]): Promise<void> {
@@ -4042,7 +4103,7 @@ export class ActionExecutor {
     }
     const afterScreen = stopped();
     if (afterScreen !== undefined) return { kind: "abort", reason: afterScreen };
-    const hold = deliveryDraftHold(delivery, screen, text, imagePrompt);
+    const hold = deliveryDraftHold(delivery, screen, text, imagePrompt, this.platform === "win32");
     return hold ?? { kind: isAgentAtRest(agent) ? "rest" : "ready" };
   }
 
@@ -4123,7 +4184,8 @@ export class ActionExecutor {
         }
         const screen = await this.visibleScreen(entry, paneId, { readOnly: true }, deadline, "ansi");
         lastState = promptStandsInLine(delivery.kind, screen, text, imagePrompt,
-          { allowScrolledSuffix: delivery.kind === "gemini", pathImage: delivery.pathImage === true });
+          { allowScrolledSuffix: delivery.kind === "gemini", pathImage: delivery.pathImage === true,
+            allowCodexPartialPaste: this.platform === "win32" });
         readsCompleted += 1;
         if (lastState === "empty") {
           if (imagePrompt !== undefined || delivery.pathImage === true) this.panesWithImageDrafts.delete(paneId);
@@ -4148,27 +4210,44 @@ export class ActionExecutor {
     imagePrompt?: ClaudeImagePrompt,
   ): Promise<Readonly<{ agent: unknown; submission: PromptSubmission }>> {
     const hooks = this.promptWriteHooks(entry, paneId, true);
-    const replyCutoffMs = entry.deadline.atMs - PROMPT_SUBMIT_REPLY_RESERVE_MS;
-    const checkBeforePaste = target.kind === "gemini" || target.pathImage === true;
+    const windowsCodex = target.kind === "codex" && this.platform === "win32";
+    const trackedDraft = { agent: target.initialAgent };
+    const checkBeforePaste = target.kind === "gemini" || target.pathImage === true || (windowsCodex
+      && entry.request.action === "agent.prompt" && entry.request.payload.attachments !== undefined);
+    const onWritten = () => {
+      if (target.pathImage === true) this.panesWithImageDrafts.set(paneId, target.kind);
+      if (windowsCodex) this.windowsCodexDrafts.set(paneId, trackedDraft);
+    };
     let delivery = target;
     if (!checkBeforePaste && imagePrompt === undefined) await this.checkInputLine(entry, paneId);
     await this.requestDaemon(entry, "pane.send_text", { pane_id: paneId, text: wrapBracketedPaste(text) }, "ok", undefined,
       checkBeforePaste ? {
-        ...(target.pathImage === true ? { onWritten: () => this.panesWithImageDrafts.set(paneId, target.kind) } : {}),
+        onWritten,
         beforeWrite: async () => {
           await hooks?.beforeWrite();
           // A draft can prove this paste only if the same agent had an empty composer before it.
           const startedAt = this.clock();
+          const replyCutoffMs = entry.deadline.atMs - PROMPT_SUBMIT_REPLY_RESERVE_MS;
           const deadline = Deadline.at(Math.min(startedAt + INPUT_LINE_CHECK_MS, replyCutoffMs), this.clock);
           const { agent } = await this.readDeliveryScreenBeforeTyping(entry, paneId, startedAt, deadline, target);
           delivery = { ...target, initialAgent: agent };
         },
-      } : hooks);
+      } : windowsCodex ? { ...hooks, onWritten } : hooks);
     const draftState = await this.waitForDeliveryDraftBeforeKey(entry, paneId, delivery, text, imagePrompt);
     if (draftState === "abort") {
       return { agent: undefined, submission: "held" };
     }
-    const keyParams = { pane_id: paneId, keys: [...(draftState === "rest" ? ["enter"] : delivery.spec.keys)] };
+    const result = await this.sendDeliveryKeys(entry, paneId, delivery, text, imagePrompt, windowsCodex);
+    if (result.submission === "confirmed" && this.windowsCodexDrafts.get(paneId) === trackedDraft) {
+      this.windowsCodexDrafts.delete(paneId);
+    }
+    return result;
+  }
+
+  private async sendDeliveryKeys(entry: PendingAction, paneId: string, delivery: PromptDeliveryTarget, text: string,
+    imagePrompt: ClaudeImagePrompt | undefined, windowsCodex: boolean): Promise<Readonly<{ agent: unknown; submission: PromptSubmission }>> {
+    const replyCutoffMs = entry.deadline.atMs - PROMPT_SUBMIT_REPLY_RESERVE_MS;
+    const keyParams = { pane_id: paneId, keys: [...delivery.spec.keys] };
     const keyDeadline = delivery.kind === "gemini" ? Deadline.at(replyCutoffMs, this.clock) : undefined;
     try {
       await this.requestDaemon(entry, "pane.send_keys", keyParams, "ok", keyDeadline, {
@@ -4181,7 +4260,10 @@ export class ActionExecutor {
             this.logDeliveryDraftHold("before-write", check, startedAt, waitLimitMs, 1);
             throw new DeliveryKeyHoldError();
           }
-          keyParams.keys = check.kind === "rest" ? ["enter"] : [...delivery.spec.keys];
+          const enter = check.kind === "rest" || delivery.spec.submit === "enter";
+          // Right flushes Codex's Windows paste burst before Enter can join it.
+          keyParams.keys = windowsCodex && enter ? ["right", "enter"]
+            : check.kind === "rest" ? ["enter"] : [...delivery.spec.keys];
         },
       });
     } catch (error: unknown) {
@@ -4262,7 +4344,7 @@ export class ActionExecutor {
 
   /**
    * With `delivery`, reads strictly until ready and empty (refuses blocked, draft, unclear, or unreadable).
-   * Without `delivery`, preserves plain Claude `inputLineCheck`: unclear or failed reads let the message go.
+   * Without `delivery`, unclear or failed reads let the message go.
    */
   private checkInputLine(entry: PendingAction, paneId: string): Promise<string | undefined> {
     entry.inputLineCheck ??= this.readInputLineBeforeTyping(entry, paneId);
@@ -4286,15 +4368,17 @@ export class ActionExecutor {
     let screen: string | undefined;
     let line: InputLineReading = { state: "unclear" };
     let outcome: string = "failed";
+    let lineKind: PromptDeliveryAgentKind | undefined;
     try {
       const agent = await this.paneAgent(entry, paneId, { readOnly: true }, deadline);
       agy = guarded && deliveryKindOfAgent(agent) === "gemini";
       if (agy) return (await this.readDeliveryScreenBeforeTyping(entry, paneId, startedAt, deadline)).screen;
-      if (deadline.expired() || classifyPaneAgent(agent) !== "claude") return undefined;
+      lineKind = classifyPaneAgent(agent) === "unverified" ? undefined : deliveryKindOfAgent(agent);
+      if (deadline.expired() || lineKind === undefined) return undefined;
       for (;;) {
         screen = await this.visibleScreen(entry, paneId, { readOnly: true }, deadline, "ansi");
         entry.composerReads += 1;
-        line = readInputLine(screen);
+        line = readAgentInputLine(lineKind, screen);
         if (line.state !== "unclear" || deadline.remainingMs() <= COMPOSER_REREAD_INTERVAL_MS) break;
         await this.pause(COMPOSER_REREAD_INTERVAL_MS, entry.abort.signal);
       }
@@ -4306,7 +4390,7 @@ export class ActionExecutor {
     this.logInputLineCheck(entry.request.requestId, outcome, this.clock() - startedAt);
     if (line.state !== "text") return screen;
     entry.composerReading = "draft";
-    throw new InputLineRefusalError(line.rows, true);
+    throw new InputLineRefusalError(line.rows, lineKind !== "codex");
   }
 
   private async readStrictInputLineBeforeTyping(entry: PendingAction, paneId: string, deadline: Deadline): Promise<string> {
@@ -4322,7 +4406,7 @@ export class ActionExecutor {
   }
 
   private async readDeliveryScreenBeforeTyping(entry: PendingAction, paneId: string, startedAt: number, deadline: Deadline,
-    delivery?: PromptDeliveryTarget): Promise<Readonly<{ screen: string; agent: unknown }>> {
+    delivery?: Pick<PromptDeliveryTarget, "initialAgent">): Promise<Readonly<{ screen: string; agent: unknown }>> {
     let agent: unknown;
     let screen: string | undefined;
     let lineKind: PromptDeliveryAgentKind | undefined;
@@ -5886,6 +5970,10 @@ export class ActionExecutor {
       allowBypass: this.allowBypass,
       readMode: async (sessionId, startedAt) => await this.claudePermissionMode?.(sessionId, startedAt),
       readCodexMode: async (sessionId) => await this.codexPermissionMode?.(sessionId),
+      codexSpeed: {
+        read: (sessionId, startedAtMs) => this.readSwitchSpeed(sessionId, startedAtMs),
+        refusal: (paneId, status) => this.codexSpeedRefusal(entry, paneId, status),
+      },
       ...(this.servesMuseSwitch()
         ? { muse: { mode: (sessionId: string) => this.committedMuseSwitchMode(sessionId) } } : {}),
       geminiRoute: (paneId, sessionId) => this.geminiSwitchRoute(paneId, sessionId),
@@ -5905,6 +5993,24 @@ export class ActionExecutor {
     } catch (error: unknown) {
       this.onDiagnostic("Switch check failed: input", safeErrorName(error));
       return "screen-unread";
+    }
+  }
+
+  private async readSwitchSpeed(sessionId: string, sinceMs: number): Promise<CodexSpeed | undefined> {
+    if (this.ownSignIn?.() !== true) return undefined;
+    return await this.switchCheck("speedUnread", async () => await this.codexSpeed?.(sessionId, sinceMs));
+  }
+
+  private async codexSpeedRefusal(entry: PendingAction, paneId: string, status: unknown): Promise<keyof typeof SWITCH_WORDS | undefined> {
+    if (status === "blocked") return "question";
+    if (status !== "idle" && status !== "done") return "busy";
+    const screen = await this.readSwitchScreen(entry, paneId, undefined, "ansi");
+    const reading = screen === undefined ? "unconfirmed" : idleCodexComposerReading(screen);
+    switch (reading) {
+      case "ready": return undefined;
+      case "menu": return "question";
+      case "draft": case "queued": case "busy": return reading;
+      default: return "input";
     }
   }
 
@@ -6041,7 +6147,7 @@ export class ActionExecutor {
     if (conversation !== "held") throw switchRefusal(conversation === "profile-unverified" ? "profile"
       : conversation === "saved-twice" ? "twice" : conversation === "unreadable" ? "conversationUnreadable" : "conversationUnavailable");
     const account = this.switchPaidAccount(saved);
-    const route = await this.switchCheck("signIn", () => Promise.resolve(this.switchRoute?.()));
+    const route = await this.switchCheck("signIn", () => Promise.resolve(this.switchRoute?.("claude")));
     if (route?.current?.route === "unusable") throw switchRefusal("signIn");
     if (expectedRoute === undefined ? route?.current?.route === "configured" : !sameWayIn(route?.managed, expectedRoute)) {
       throw switchRefusal("routeChanged");
@@ -6059,6 +6165,10 @@ export class ActionExecutor {
   private async checkCodexSwitch(entry: PendingAction, saved: SavedSwitch, cwd: string, name: string,
     owner: AgentIdentityRecord): Promise<void> {
     const { sessionId, permissionMode, home: { paneId } } = saved;
+    if (saved.codexSpeed !== undefined) {
+      if (this.ownSignIn?.() !== true) throw switchRefusal("routeChanged");
+      requireSavedOwnLogin("codex", true, this.switchRoute);
+    }
     const resume = { kind: "codex" as const, sessionId };
     const held = await this.switchCheck("conversationUnreadable", () => this.checkResume(entry,
       { ...resume, workingDirectory: cwd, gatewayRoute: undefined }));
@@ -6077,8 +6187,10 @@ export class ActionExecutor {
     const route = await this.codexSwitchLaunchRoute(entry, account, payload);
     try {
       const args = await this.codexSwitchLaunchArgs(entry, payload, account, route, owner);
+      if (saved.codexSpeed !== undefined && route.managedRoute !== undefined) throw switchRefusal("routeChanged");
       await this.requirePaidModel(entry, account, payload, true);
-      await this.checkCodexSwitchHooks(entry, saved, cwd, args);
+      const speed = resumedCodexSpeed(saved.codexSpeed, owner.launchSettings, changed, sinceMs);
+      await this.checkCodexSwitchHooks(entry, saved, cwd, [...args, ...codexSpeedFlags(speed)]);
     } finally {
       route.release?.();
     }
@@ -6593,6 +6705,14 @@ export class ActionExecutor {
         asOptionalRecord(current)?.terminal_id === terminalId ? "same" : "other"}`);
     }
     const status = asOptionalRecord(current)?.agent_status;
+    if (saved.codexSpeed !== undefined) {
+      const speed = await this.readSwitchSpeed(sessionId, saved.process.startedAtMs);
+      if (speed === undefined) throw switchRefusal("speedUnread");
+      if (speed === saved.codexSpeed) throw switchRefusal("sameSpeed");
+      const refused = await this.codexSpeedRefusal(entry, paneId, status);
+      if (refused !== undefined) throw switchRefusal(refused);
+      return this.wallClock().getTime();
+    }
     if (saved.launch !== undefined) {
       const refusal = await this.readModelSwitchRefusal(entry, paneId, status);
       if (refusal !== undefined) throw new ActionRefusalError("busy", modelRefusalWords(refusal), modelRefusalWords(refusal));
@@ -6614,7 +6734,7 @@ export class ActionExecutor {
     return this.wallClock().getTime();
   }
 
-  private endCapturedProcesses(targets: readonly WindowsProcessIdentity[], options?: WindowsSwitchEnd): Promise<WindowsProcessEnding> {
+  private endCapturedProcesses(targets: readonly WindowsProcessIdentity[], options?: WindowsEndOptions): Promise<WindowsProcessEnding> {
     return this.endProcesses(targets, options);
   }
 
@@ -7143,7 +7263,7 @@ export class ActionExecutor {
       this.onDiagnostic(`agent.start ${request.payload.name} refused: ${corpusMcpFlags.reason}`);
       throw new ActionRefusalError(corpusMcpFlags.code ?? "invalid-payload", corpusMcpFlags.reason, corpusMcpFlags.startCause);
     }
-    requireSavedOwnLogin(local, this.switchRoute);
+    requireSavedOwnLogin(kind, local?.ownLogin, this.switchRoute);
     const held = this.takeClaudeResume(entry, request, account);
     const pinned = held === undefined ? await this.checkCodexLaunch(entry, request) : undefined;
     const resume = held === undefined ? await this.resumeTarget(entry, pinned?.launch.resumeFlags !== undefined, early, unstartedPane)
@@ -7186,7 +7306,7 @@ export class ActionExecutor {
       await this.requirePaidModel(entry, account, request.payload);
       request = await this.withStartAttempt(entry, request, gemini);
       releaseProfile = pinned?.claim();
-      const result = await this.launchWithIdentity(entry, launch, started.route, [...started.launchFlags, ...permissionFlags,
+      const result = await this.launchWithIdentity(entry, launch, started.route, [...started.launchFlags, ...codexSpeedFlags(entry.codexSpeed), ...permissionFlags,
         ...settingsFlags.flags], [...corpusMcpFlags.flags, ...setupCheckToolFlags(kind, request.payload.name, resume !== undefined)], resume, github, pinned, hiddenSkillPlan);
       mayHaveStarted = true;
       return result;
@@ -7650,6 +7770,10 @@ export class ActionExecutor {
     // A pinned session's flags are compared in full, so nothing may change them.
     const changed = start.pinned?.launch.resumeFlags === undefined
       ? await this.sessionChange(entry, resume, launchedAtMs) : {};
+    if (resume.kind === "codex" && start.pinned?.launch.resumeFlags === undefined) {
+      const speed = resumedCodexSpeed(start.local?.codexSpeed, saved, changed, launchedAtMs);
+      if (speed !== undefined) entry.codexSpeed = speed;
+    }
     const { effortAuto, ...launched } = resumedModelAndEffort(resume.kind, request.payload, saved,
       { ...changed, newer: launchedAtMs !== undefined });
     entry.effortAuto = effortAuto;
@@ -9923,6 +10047,7 @@ export class ActionExecutor {
       bypass: request.payload.permissionMode === "bypass",
       ...(local?.priorLaunch === undefined ? {} : { priorLaunch: local.priorLaunch }),
       resumeSettings: { ...resumeSettingsOf(recordedPayload(request.payload, local), entry.startRole), ...this.startedRole(entry, request.payload), ...(entry.effortAuto === true ? { effortAuto: true } : {}),
+        ...(entry.codexSpeed === undefined ? {} : { codexSpeed: entry.codexSpeed }),
         ...(entry.paidKey === undefined ? {} : { paidKey: entry.paidKey }) },
       ...(hiddenSkills === undefined ? {} : { hiddenSkills }),
       ...(preserveSavedHiddenSkills === undefined ? {} : { preserveSavedHiddenSkills }),
@@ -10473,6 +10598,16 @@ export class ActionExecutor {
     return imagePrompt !== undefined && imagePrompt !== entry;
   }
 
+  private daemonWriteConflict(entry: PendingAction, method: string, params: Readonly<Record<string, unknown>>): "busy" | "source-held" | undefined {
+    const local = this.localResumes.get(entry.request.requestId)?.target;
+    if ((method === "agent.start" || method === "pane.send_input") && local?.unasked === true) {
+      const stored = this.identities?.peek?.();
+      if (stored?.kind === "ok" && sessionRecords(stored.records, local)
+        .some(record => holdsHarnessRestart(record, local.switchId === record.switch?.id ? record.switch : undefined))) return "source-held";
+    }
+    return !MANAGED_LAUNCH_READS.has(method) && this.conflictsWithManagedLaunch(entry, params) ? "busy" : undefined;
+  }
+
   private async requestDaemon(
     entry: PendingAction,
     method: string,
@@ -10508,10 +10643,8 @@ export class ActionExecutor {
           const pane = params.pane_id ?? params.target;
           if (hooks?.readOnly !== true && this.conflictsWithImagePrompt(entry, method, pane)) return { kind: "busy" };
           try {
-            if (!MANAGED_LAUNCH_READS.has(method)
-              && this.conflictsWithManagedLaunch(entry, params)) {
-              return { kind: "busy" };
-            }
+            const conflict = this.daemonWriteConflict(entry, method, params);
+            if (conflict !== undefined) return { kind: conflict };
             // A plain terminal runs no agent, so neither the relay nor a bulk move holds it.
             const startsAgentPane = method === "workspace.create" && entry.request.action !== "terminal.open";
             if (startsAgentPane && this.startAttempts !== undefined && this.startAttempts.sourceHold() !== null) {
@@ -11575,6 +11708,15 @@ function readCodexSwitchScreen(screen: string): string {
   return state === "blocked" ? "question" : state;
 }
 
+function codexSpeedFlags(speed: CodexSpeed | undefined): readonly string[] {
+  return speed === undefined ? [] : ["-c", `service_tier=${speed === "priority" ? "fast" : speed}`];
+}
+
+function resumedCodexSpeed(selected: CodexSpeed | undefined, saved: SavedLaunchSettings | undefined,
+  changed: SessionSettings, launchedAtMs: number | undefined): CodexSpeed | undefined {
+  return selected ?? (launchedAtMs === undefined ? undefined : changed.codexSpeed) ?? saved?.codexSpeed ?? changed.codexSpeed;
+}
+
 function lookRefusal(look: string): keyof typeof SWITCH_WORDS {
   if (look === "busy" || look === "question") return look;
   return look === "draft" || look === "queued" ? "draft" : "input";
@@ -11585,8 +11727,9 @@ function switchRefusal(words: keyof typeof SWITCH_WORDS): ActionRefusalError {
 }
 
 // Only for such a switch does a missing route mean the machine's own login, never a route configured since its save.
-function requireSavedOwnLogin(local: LocalResume | undefined, switchRoute: ActionExecutorOptions["switchRoute"]): void {
-  if (local?.ownLogin === true && switchRoute?.().current?.route === "configured") throw switchRefusal("routeChanged");
+function requireSavedOwnLogin(kind: string, ownLogin: true | undefined, switchRoute: ActionExecutorOptions["switchRoute"]): void {
+  if (ownLogin === true && (kind === "claude" || kind === "codex")
+    && switchRoute?.(kind).current?.route === "configured") throw switchRefusal("routeChanged");
 }
 
 // A paid key always runs through the gateway, whatever the switch was saved on.
@@ -11824,11 +11967,11 @@ function deliveryDraftStopReason(entry: PendingAction, deadline: Deadline): Deli
 }
 
 function deliveryDraftHold(delivery: PromptDeliveryTarget, screen: string, text: string,
-  imagePrompt: ClaudeImagePrompt | undefined): DeliveryDraftHold | undefined {
+  imagePrompt: ClaudeImagePrompt | undefined, allowCodexPartialPaste: boolean): DeliveryDraftHold | undefined {
   const { kind, pathImage } = delivery;
   if (kind !== "gemini") {
     if (readDeliveryScreen(kind, screen).state === "blocked") return { kind: "abort", reason: "screen-blocked" };
-    return promptStandsInLine(kind, screen, text, imagePrompt, { pathImage: pathImage === true }) === "held"
+    return promptStandsInLine(kind, screen, text, imagePrompt, { pathImage: pathImage === true, allowCodexPartialPaste }) === "held"
       ? undefined : { kind: "wait", reason: "screen-unclear" };
   }
   const agy = parseAgyScreen(screen);

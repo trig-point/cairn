@@ -1,6 +1,6 @@
 import { earlierTasks } from "@cairn/contract/keel";
 import { isTriggerWaitsFor, KEEL_NOT_FOUND, scopeKey, type KeelNote, type Observation, type StoredSnapshot, type TrackedItem } from "@cairn/contract/tracked-work";
-import { isOpen, keelLinkUnreadable, keelSourceOf, newestConfirmed, issueKeyOf, refKey, type IssueKey, type ItemEvidence, type ResolvedTask, type ResolvePlan } from "./tracked-work-state.ts";
+import { isOpen, keelLinkUnreadable, keelSourceOf, newestConfirmed, issueKeyOf, refKey, waitsAfterMerge, type IssueKey, type ItemEvidence, type ResolvedTask, type ResolvePlan } from "./tracked-work-state.ts";
 import type { BlockerState } from "./tracked-work-readiness.ts";
 
 type KeelEvidence = Pick<ItemEvidence, "project" | "keel">;
@@ -31,6 +31,7 @@ export const KEEL_BEHIND_MEMBERSHIP_MS = 15 * 60_000;
 
 export type KeelCheckInput = Readonly<{
   keel: Observation<"keel">;
+  waiting?: readonly string[];
   membership: Observation<"membership">;
   /** Epoch milliseconds the page is evaluated at. */
   now: number;
@@ -161,7 +162,7 @@ function compare(tasks: readonly ResolvedTask[], present: readonly Present[], in
     const held = task.issue === null ? undefined : resolved?.get(issueKeyOf(task.issue));
     if (member === undefined) return held === undefined ? [{ code: "keel-ticket-not-member", task: task.task, ticket: task.name }]
       : [...waitNotes(task, held.member, held.membership), ...dependencyNotes(task.task, held.member, held.membership)];
-    const stateNote: KeelNote[] = stateDisagrees(task, member) ? [{ code: "task-state-disagrees", task: task.task, issueRef: member.issueRef, checked: task.checked }] : [];
+    const stateNote: KeelNote[] = stateDisagrees(task, member, input.waiting ?? []) ? [{ code: "task-state-disagrees", task: task.task, issueRef: member.issueRef, checked: task.checked }] : [];
     return [...stateNote, ...waitNotes(task, member, input.membership), ...dependencyNotes(task.task, member, input.membership)];
   });
   const unkeeled = membersOutsidePlan(tasks, present, () => namedElsewhere).filter(({ category }) => category !== "triage");
@@ -169,7 +170,8 @@ function compare(tasks: readonly ResolvedTask[], present: readonly Present[], in
 }
 
 /** A ticked task agrees only with a Done ticket and an open task only with an open one; a canceled ticket never agrees. */
-function stateDisagrees(task: ResolvedTask, member: Present): boolean {
+function stateDisagrees(task: ResolvedTask, member: Present, waiting: readonly string[]): boolean {
+  if (waitsAfterMerge(member, waiting)) return false;
   return member.category === "canceled" || task.checked !== (member.category === "completed");
 }
 
