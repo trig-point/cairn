@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
-import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
+import { buildMemberInstallConfig } from "@cairn/contract/install-config";
+import { panelSetUpInput } from "@cairn/contract/review-history-tools";
+import { startLocalReviewHistoryListener } from "@cairn/connector";
 import { installedAdmissionDirectory, provisionReviewAdmission, ReviewAdmission } from "@cairn/critic-harness";
 import { darwinPrivateTempDirectory } from "../../../test-support/darwin-file-fixtures.mts";
 import { madeUpEnvironment } from "../../../test-support/made-up-environment.mts";
@@ -120,4 +123,39 @@ void test("setup includes elapsed time when reviewer progress is redirected", as
   await oneCompanyAtSetupEnd({ environment: madeUpEnvironment(home), platform: "darwin" }, new AbortController().signal,
     () => Promise.resolve({ state: "several" }), { isTerminal: false, write: line => { waits.push(line); } });
   assert.equal(waits[0], "cairn: checking reviewers (0s)\n");
+});
+
+void test("setup sends the enabled built-in reviewers to the review host", { skip: process.platform === "win32" }, async context => {
+  const home = await realpath(await darwinPrivateTempDirectory(join(tmpdir(), "sr-")));
+  context.after(() => rm(home, { recursive: true, force: true }));
+  const environment = madeUpEnvironment(home);
+  const credential = { nodeId: "setup-fixture", secret: "synthetic-setup-review-secret" };
+  const paths = { stateRoot: home, credentialPath: join(home, "fixture-credential.json") };
+  const config = buildMemberInstallConfig({ nodeId: credential.nodeId, uplinkUrl: "wss://127.0.0.1/connector",
+    environment, repositoryRoot: home, nodeProgram: process.execPath, connectorLabel: "cairn.connector" });
+  assert.ok(config.connector);
+  config.connector.paths!.stateRoot = paths.stateRoot;
+  config.connector.uplink!.credentialPath = paths.credentialPath;
+  config.reviewHistory = { dataHostNodeId: "host" };
+  await mkdir(join(environment.XDG_CONFIG_HOME, "cairn"), { recursive: true, mode: 0o700 });
+  await writeFile(join(environment.XDG_CONFIG_HOME, "cairn", "config.json"), JSON.stringify(config), { mode: 0o600 });
+  await writeFile(paths.credentialPath, JSON.stringify(credential), { mode: 0o600 });
+  const received: unknown[] = [];
+  const listener = await startLocalReviewHistoryListener(paths, credential, operation => {
+    received.push(operation);
+    return Promise.resolve({ outcome: "tool-result", result: { content: [{ type: "text", text: '{"companies":{"state":"several"}}' }] } });
+  });
+  try {
+    await oneCompanyAtSetupEnd({ environment, platform: process.platform }, new AbortController().signal);
+    assert.equal(received.length, 1);
+    const operation = received[0] as { name: string; operationId: string; arguments: unknown };
+    assert.equal(operation.name, "review_set_up_record");
+    const row = panelSetUpInput.parse(operation.arguments);
+    assert.equal(operation.operationId, row.runId);
+    assert.equal(row.enabledOnly, true);
+    assert.deepEqual(row.setUp.map(({ seatId }) => seatId), [
+      "codex-gpt-6.2-sol", "codex-gpt-6.1-terra", "glm-gw", "sonnet", "opus", "deepseek-v4.1-flash-1214-gw",
+      "kimi-k3.1-pro-gw", "qwen3.8-gw", "conventions", "neon-agy", "hydrogen-agy",
+    ]);
+  } finally { await listener.close(); }
 });

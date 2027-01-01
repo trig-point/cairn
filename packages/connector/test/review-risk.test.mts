@@ -617,7 +617,7 @@ void test("no panel is stored only with the switch on, and only for the text cha
   legacyDB.exec("UPDATE review_risk_answer SET base = ''");
   assert.equal(await store(legacy), "recorded");
   const said = await text.ask({ commit: commit("a") });
-  assert.deepEqual([said.picksPanel, said.level, said.mergeBase, said.quickSeats, said.pr], [true, "none", mergeBase, [...RISK_RULES.quickSeats], 1]);
+  assert.deepEqual([said.picksPanel, said.level, said.mergeBase, said.quickSeats, said.pr], [true, "none", mergeBase, ["codex-gpt-6.2-sol", "sonnet", "conventions"], 1]);
   for (const other of [{ commit: commit("b") }, { rulesVersion: RISK_RULES.version + 1 }]) assert.match(await store(text, other), /^PANEL_NEEDED: no answer is stored/u);
   assert.match(await store(text, { mergeBase: commit("d") }), /^PANEL_NEEDED: the answer was read against another merge base/u);
   const writer = text.opened(openReviewRoundWriter({ databasePath: text.databasePath, environment: {} }));

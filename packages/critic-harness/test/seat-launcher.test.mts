@@ -2959,12 +2959,18 @@ void test("review credentials use the required store and Windows reports contain
   assert.ok(store);
   const reading = { policy: "allowed" as const,
     ...reviewCliQualification("codex", "codex-cli 0.169.1", "Logged in using ChatGPT") };
-  recordReviewCredentials(directory, "codex-gpt-6.2-sol", {
-    reading, launcher, digest: reviewLauncherFingerprint(launcher), at: 100, store,
-  });
-  const codex = (platform: typeof process.platform, now = 101, codexHome = required, notBefore = 0) =>
-    readReviewCredentials(directory, platform, now, { home: directory, codexHome, codex: launcher, notBefore })
-      .find(row => row.seat === "codex-gpt-6.2-sol");
+  const pinned = "codex-gpt-6.2-sol";
+  const derived = "review.codex.high.gpt-6.2-sol";
+  for (const seat of [pinned, derived]) {
+    recordReviewCredentials(directory, seat, { reading, launcher, digest: reviewLauncherFingerprint(launcher), at: 100, store });
+  }
+  const credentials = (platform: typeof process.platform, now = 101, codexHome = required, notBefore = 0) =>
+    readReviewCredentials(directory, platform, now, { home: directory, codexHome, codex: launcher, notBefore });
+  const codex = (...args: Parameters<typeof credentials>) => credentials(...args).find(row => row.seat === pinned);
+  assert.equal(credentials(process.platform).find(row => row.seat === derived)?.login, "signed-in");
+  assert.equal(credentials(process.platform, 101, fallback).find(row => row.seat === derived)?.login, "unknown");
+  assert.equal(credentials("win32").some(row => row.seat === derived), false);
+  assert.equal(codex("win32")?.login, "unknown");
   assert.equal(codex(process.platform)?.login, "signed-in");
   assert.equal(codex(process.platform, 101, fallback)?.login, "unknown");
   assert.equal(codex(process.platform, 101, required, 101)?.login, "unknown");

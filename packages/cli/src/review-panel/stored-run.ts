@@ -1,4 +1,6 @@
 import { createHash } from "node:crypto";
+import { REVIEW_MODEL_SETTINGS_UNSET } from "@cairn/contract";
+import { defaultReviewFastSeatIds } from "@cairn/critic-harness";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { MAX_REVIEW_HISTORY_FRAME_BYTES, type ReviewHistoryOperation } from "@cairn/contract/fleet";
@@ -77,7 +79,9 @@ export async function draftPanelRun(git: Git, facts: PanelRunFacts) {
     seats: facts.seats.map(storedSeat),
     ...(facts.pullRequest && { pullRequest: { repository: facts.pullRequest.repository ?? repository, number: facts.pullRequest.number } }),
     ...facts.pullRequestAgent && { pullRequestAgent: facts.pullRequestAgent },
-    setUp: facts.setUp, setUpAt: facts.setUpAt,
+    setUp: facts.setUp, setUpAt: facts.setUpAt, enabledOnly: true as const,
+    fastSeatIds: defaultReviewFastSeatIds,
+    modelSettings: { source: "default" as const, revision: REVIEW_MODEL_SETTINGS_UNSET, readAt: facts.setUpAt },
     ...(facts.panelChoice && { panelChoice: facts.panelChoice }),
   };
 }

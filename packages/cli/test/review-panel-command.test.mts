@@ -1,3 +1,4 @@
+import { REVIEW_MODEL_SETTINGS_UNSET } from "@cairn/contract";
 import { BACKUP_GITHUB_SSH_HOST } from "@cairn/contract/config";
 import assert from "node:assert/strict";
 import { glmReviewModelId } from "@cairn/contract/review-panel";
@@ -1893,9 +1894,11 @@ void test("a pull request panel stores each answer for the exact commit without 
   const qwen = defaultRun.arguments.seats.find(seat => seat.seatId === "qwen3.8-gw");
   assert.ok(qwen);
   assert.equal(qwen.askedEffort, "default");
-  // Every non-opt-in reviewer it knows is named, chosen or not; unselected opt-in seats stay out.
   assert.deepEqual(write.setUp!.map(entry => entry.seatId),
-    reviewPanelRoster.filter(seat => !optInReviewSeatIds.has(seat.id)).map(seat => seat.id));
+    reviewPanelRoster.filter(seat => !optInReviewSeatIds.has(seat.id) && !pausedSeatIds.includes(seat.id)).map(seat => seat.id));
+  assert.equal(write.enabledOnly, true);
+  assert.deepEqual(write.fastSeatIds, ["codex-gpt-6.2-sol", "sonnet", "conventions"]);
+  assert.deepEqual(write.modelSettings, { source: "default", revision: REVIEW_MODEL_SETTINGS_UNSET, readAt: write.setUpAt });
   assert.deepEqual(write.setUp!.filter(entry => ["codex-gpt-6.2-sol", "neon-agy"].includes(entry.seatId)).map(entry => entry.state), ["set-up", "not-set-up"]);
   assert.deepEqual(fixture.unsent(), []);
   // With Claude gone, Codex is alone here, so Terra joins the default choice and its stored seat has a vote.
@@ -2244,7 +2247,7 @@ void test("Muse Ember is not set up when absent or signed out, while a used-up l
     const storedSeat = stored.seats.find(entry => entry.seatId === seatId)!;
     assert.deepEqual([storedSeat.cannotRunHere, storedSeat.votes, storedSeat.status], [true, false, "signed_out"], seatId);
     assert.deepEqual(stored.setUp!.filter(entry => entry.seatId === "musewonder-1.0" || entry.seatId === "muse-ember-1.1"),
-      [{ seatId, state: "not-set-up" }], seatId);
+      [], seatId);
   }
 
   installStandInMuse(bin, `console.error("usage limit reached"); process.exit(1);`);
@@ -2259,7 +2262,7 @@ void test("Muse Ember is not set up when absent or signed out, while a used-up l
   assert.deepEqual([storedQuotaSeat.cannotRunHere, storedQuotaSeat.votes, storedQuotaSeat.status], [false, true, "quota_exhausted"]);
 });
 
-void test("unselected opt-in Muse seats do not block alone-company joining or enter default setUp, and signed_out updates only that seat", posix, async context => {
+void test("unselected opt-in Muse seats do not block alone-company joining or enter default setUp, and signed_out affects only that vote", posix, async context => {
   const fixture = await storedRunFixture(context);
   const home = process.env.HOME!;
   const museDir = join(process.env.XDG_CONFIG_HOME!, "muse");
@@ -2299,7 +2302,7 @@ void test("unselected opt-in Muse seats do not block alone-company joining or en
   const defaultStored = fixture.sent.find(({ arguments: run }) => run.runId === "default-omits-opt-in")!.arguments;
   assert.deepEqual(defaultStored.setUp!.filter(entry => ["musewonder-1.0", "muse-ember-1.1", "ember1-gw", "minimax-m3.1-flash-gw"].includes(entry.seatId)), []);
 
-  // Mixed two-Muse run: only the seat that returned signed_out flips to not-set-up.
+  // Only the seat that returned signed_out loses its vote.
   const bin = process.env.PATH!.split(delimiter)[0]!;
   installStandInMuse(bin, `
 if (model === "muse-wonder-1.0") { console.error("missing meta credentials: run muse login"); process.exit(1); }
@@ -2312,12 +2315,12 @@ emit("run.terminal.completed", { terminal: "completed", reason: null, text: "Che
   const mixed = await fixture.run("mixed-two-muse", "--include", "musewonder-1.0,muse-ember-1.1");
   assert.equal(mixed.exitCode, 0, fixture.errors.join(""));
   const mixedStored = fixture.sent.find(({ arguments: run }) => run.runId === "mixed-two-muse")!.arguments;
-  assert.deepEqual(
-    mixedStored.setUp!.filter(entry => entry.seatId === "musewonder-1.0" || entry.seatId === "muse-ember-1.1"),
-    [{ seatId: "musewonder-1.0", state: "not-set-up" }, { seatId: "muse-ember-1.1", state: "set-up" }],
-  );
+  const museIds = ["musewonder-1.0", "muse-ember-1.1"];
+  assert.deepEqual(mixedStored.setUp!.filter(entry => museIds.includes(entry.seatId)), []);
+  assert.deepEqual(mixedStored.seats.filter(entry => museIds.includes(entry.seatId))
+    .map(entry => [entry.seatId, entry.status, entry.votes]),
+    [["musewonder-1.0", "signed_out", false], ["muse-ember-1.1", "reviewed", true]]);
 
-  // Unreadable config yields unknown setup state, which signed_out must not overwrite to not-set-up.
   const badConfig = join(process.env.XDG_CONFIG_HOME!, "cairn", "config.json");
   mkdirSync(dirname(badConfig), { recursive: true });
   writeFileSync(badConfig, "{not valid json");
@@ -2325,10 +2328,8 @@ emit("run.terminal.completed", { terminal: "completed", reason: null, text: "Che
   const unreadable = await fixture.run("unreadable-muse-out", "--include", "musewonder-1.0,muse-ember-1.1");
   assert.equal(unreadable.exitCode, 0, fixture.errors.join(""));
   const unreadableStored = fixture.sent.find(({ arguments: run }) => run.runId === "unreadable-muse-out")!.arguments;
-  assert.deepEqual(
-    unreadableStored.setUp!.filter(entry => entry.seatId === "musewonder-1.0" || entry.seatId === "muse-ember-1.1"),
-    [{ seatId: "musewonder-1.0", state: "unknown" }, { seatId: "muse-ember-1.1", state: "unknown" }],
-  );
+  assert.ok(unreadableStored.setUp!.length > 0);
+  assert.ok(unreadableStored.setUp!.every(entry => entry.state === "unknown"));
 });
 
 void test("refuses configured API seats before admission when credential handoff is missing, while allowing CLI-only rounds", async context => {
