@@ -10,7 +10,7 @@ import { nodeConfigWriteOperations } from "@cairn/contract/config-writer";
 import { MODEL_GATEWAY_IMAGES } from "@cairn/contract/fleet";
 import { recordMoveOutcome, recordOpenMove } from "@cairn/contract/host-record";
 import { resolveHostInstallPaths, resolveSetupAnswersPath } from "@cairn/contract/install-config";
-import { openProgramRun, ROLE_MOVE_RUN, saveProgramRun } from "@cairn/contract/program-run";
+import { openProgramRun, removeProgramRun, ROLE_MOVE_RUN, saveProgramRun } from "@cairn/contract/program-run";
 import { tryTakeRunLock } from "@cairn/host-service";
 import { ABSENT_DOCKER } from "./support/fake-docker.mts";
 import { fakeContainerId, fakeDocker } from "./support/uninstall-fixture.mts";
@@ -19,8 +19,10 @@ import { gatewayClientPorts } from "../src/fleet-model-gateway.ts";
 import type { InstallRecord } from "../src/install-shared-types.ts";
 import { recordedGateway, removeGateway } from "../src/uninstall-gateway.ts";
 import { prepareHostFixture } from "./host-install-fixture.mts";
-import { applyGatewayRoleFiles, confirmGatewayRoleRollback, forgetGatewayRoleChange, planGatewayRoleChange, RoleRefusal, undoGatewayRoleFiles, type GatewayRolePlan, type GatewayRoleRequest, type NewGatewayMachine } from "../src/gateway-role-files.ts";
+import * as roleFiles from "../src/gateway-role-files.ts";
+import { planGatewayRoleChange, RoleRefusal, type GatewayRolePlan, type GatewayRoleRequest, type NewGatewayMachine } from "../src/gateway-role-files.ts";
 import { gatewayMoveRoleStep } from "../src/gateway-move-role-step.ts";
+import { memberHandoffPath } from "../src/member-handoff-guard.ts";
 import { fleetModeRecordPath } from "@cairn/sidecar/registry-install";
 import { resolveMemberContext } from "../src/install-member.ts";
 import { planMemberServices } from "../src/member-install-services.ts";
@@ -33,6 +35,15 @@ const CA = await readFile(new URL("./fixtures/gateway-ca.pem", import.meta.url),
 const RELAY_URL = "wss://127.0.0.1";
 const ID = (digit: string) => digit.repeat(64);
 const NODE = memberRequest.nodeId!;
+
+type Move = GatewayRoleRequest["move"];
+const applyGatewayRoleFiles = (plan: GatewayRolePlan, platform: NodeJS.Platform, env: NodeJS.ProcessEnv, writes = nodeConfigWriteOperations) =>
+  roleFiles.applyGatewayRoleFiles(plan, platform, env, writes);
+const undoGatewayRoleFiles = (env: NodeJS.ProcessEnv, move: Move, platform: NodeJS.Platform, writes = nodeConfigWriteOperations) =>
+  roleFiles.undoGatewayRoleFiles(env, move, platform, writes);
+const confirmGatewayRoleRollback = (env: NodeJS.ProcessEnv, move: Move) => roleFiles.confirmGatewayRoleRollback(env, move, nodeConfigWriteOperations);
+const forgetGatewayRoleChange = (env: NodeJS.ProcessEnv, move: Move, outcome: "done" | "went-back", writes = nodeConfigWriteOperations) =>
+  roleFiles.forgetGatewayRoleChange(env, move, outcome, writes);
 
 type Fixture = Awaited<ReturnType<typeof memberFixture>>;
 
@@ -213,7 +224,13 @@ void test("the local role step checks the install lock, move identity and phase 
   await recordMoveOutcome(entry, "started", request.environment);
   for (const perform of [step.apply, step.undo, step.confirmRestart, step.forget]) assert.equal((await perform()).status, "refused");
   await recordMoveOutcome(entry, "done", request.environment);
+  const stateRoot = configSchema.parse(await json(fixture.paths.configPath)).connector!.paths.stateRoot;
+  const fleetMode = fleetModeRecordPath(stateRoot);
+  const followed = { ...await json(fleetMode) as object, recorded: [{ role: entry.role, machine: entry.machine, number: entry.number }] };
+  await writeFile(fleetMode, JSON.stringify(followed));
+  await openRoleMove(back(fixture));
   assert.equal((await step.forget()).status, "forgotten");
+  assert.deepEqual(await json(fleetMode), followed);
   await assert.rejects(readFile(plan.savedPath), { code: "ENOENT" });
 }));
 
@@ -239,6 +256,48 @@ void test("an open move going back refuses a different saved plan and waits for 
   await recordMoveOutcome(entry, "went-back", environment);
   assert.equal((await step.forget()).status, "forgotten");
   await assert.rejects(readFile(plan.savedPath), { code: "ENOENT" });
+}));
+
+void test("terminal backup cleanup leaves newer gateway files alone", skip, () => clientMember(async (fixture) => {
+  const { request, entry } = await openRoleMove(toNewGateway(fixture));
+  const plan = await planned(request);
+  const step = gatewayMoveRoleStep({ ...request, operations: nodeConfigWriteOperations });
+  assert.equal((await step.apply()).status, "written");
+  await recordMoveOutcome(entry, "went-back", request.environment);
+  const newer = await openRoleMove(back(fixture));
+  const current = await bytes(plan);
+  assert.equal(newer.entry.outcome, "open");
+  assert.deepEqual(await step.undo(), { status: "refused", reason: "A newer gateway move owns the role files and the earlier rollback never started." });
+  await writeFile(plan.savedPath, JSON.stringify({ ...plan, rollback: "restart-pending" }));
+  const pending = { status: "refused", reason: "A newer gateway move owns the role files and the earlier rollback restart was never confirmed." };
+  assert.deepEqual(await step.confirmRestart(), pending);
+  assert.deepEqual(await step.forget(), pending);
+  await writeFile(plan.savedPath, JSON.stringify({ ...plan, rollback: "restarted" }));
+  assert.equal((await step.forget()).status, "forgotten");
+  assert.deepEqual(await bytes(plan), current);
+}));
+
+void test("rollback confirmation survives connector cleanup after the files return", skip, () => clientMember(async (fixture) => {
+  const { request, entry } = await openRoleMove(toNewGateway(fixture));
+  const stateRoot = configSchema.parse(await json(fixture.paths.configPath)).connector!.paths.stateRoot;
+  const leftover = join(stateRoot, "fleet-gateway-change.json");
+  await writeFile(leftover, "{}");
+  const step = gatewayMoveRoleStep({ ...request, operations: nodeConfigWriteOperations });
+  assert.equal((await step.apply()).status, "written");
+  await openProgramRun({ run: ROLE_MOVE_RUN, id: `gateways-${entry.number}`, steps: ["open"] }, request.environment);
+  await recordMoveOutcome(entry, "went-back", request.environment);
+  await removeProgramRun(ROLE_MOVE_RUN, request.environment);
+  assert.equal((await step.undo()).status, "restart-pending");
+  await rm(leftover);
+  assert.deepEqual([await step.undo(), await step.confirmRestart()], [{ status: "restart-pending" }, { status: "restarted" }]);
+  assert.equal(existsSync(leftover), false);
+}));
+
+void test("the local role step reports how to clear a pending handoff", skip, () => clientMember(async (fixture) => {
+  const { request } = await openRoleMove(toNewGateway(fixture));
+  await writeFile(memberHandoffPath(request.environment), "{}");
+  const step = gatewayMoveRoleStep({ ...request, operations: nodeConfigWriteOperations });
+  assert.deepEqual(await step.apply(), { status: "refused", reason: "Recover the connector handoff first." });
 }));
 
 void test("a client member becomes the gateway machine, its service plan then changes nothing, and undo gives the old bytes", skip, () => clientMember(async (fixture) => {
