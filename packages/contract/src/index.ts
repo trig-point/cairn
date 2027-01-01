@@ -214,7 +214,7 @@ export { directorAgentStopToolInputSchema, directorCrewToolInputSchema, director
 export { occurrenceLeaseKey, occurrenceIdFromLeaseKey, OCCURRENCE_LEASE_KEY_PREFIX, type LeaseKey } from "./occurrence-lease-key.ts";
 export { PINNED_PANE_SIZE, PINNED_SIZE_STATES, type PinnedSizeState } from "./pane-geometry.ts";
 export { CANCEL_CALL_DEADLINE_MILLISECONDS, MAX_INPUT_LINE_JSON_BYTES, MAX_INPUT_LINE_ROWS, fitsInputLine, inputLineRows, type InputLineRows } from "./input-line.ts";
-export { dimSuggestionGlyph, styledCharacters, type StyledCharacter } from "./terminal-paint.ts";
+export { claudeSuggestionGlyph, dimSuggestionGlyph, styledCharacters, type StyledCharacter } from "./terminal-paint.ts";
 export { projectAgentReportBrowserMessage } from "./agent-report-browser.ts";
 export { AGENT_REPORT_MODEL_PATTERN } from "./agent-report-values.ts";
 export { CORPUS_PATH, corpusDocumentHref } from "./corpus-link.ts";
