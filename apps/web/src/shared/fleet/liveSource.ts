@@ -1,4 +1,4 @@
-import type { AgentSpawnedMessage, FleetJoinResultMessage, ServerMessage, UpdateNoticeMessage } from "@cairn/contract";
+import type { AgentSpawnedMessage, AgentStateMessage, FleetJoinResultMessage, ServerMessage, UpdateNoticeMessage } from "@cairn/contract";
 import { JOIN_ANSWER_CAPABILITY } from "@cairn/contract";
 
 import type { AgentRow, DepartedAgent, FleetPicture, FleetSnapshot, MachineFeed, FleetJoinRequestsState } from "./model.js";
@@ -476,7 +476,7 @@ export class LiveFleetSource implements FleetSource {
     }
   }
 
-  private recordReplayAgent(message: Extract<ServerMessage, { type: "agent.state" }>): void {
+  private recordReplayAgent(message: AgentStateMessage): void {
     const machine = message.nodeId;
     if (machine === undefined) return;
     if (!this.carriedLaunches.has(machine) && (this.browserReplay.has(machine) || !this.currentSnapshot.feeds.some((feed) => feed.machine === machine))) {
