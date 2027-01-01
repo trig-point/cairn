@@ -1032,8 +1032,11 @@ function preparationFailure(checkoutRead: boolean, baseRead: boolean, checkoutEr
 }
 
 // A signed-out refusal still marks the seat not set up when an old config folder let it start; a used-up limit keeps its vote.
-const seatIsNotSetUp = (seat: Seat, notSetUp: ReadonlyMap<string, string | undefined>, outcome: SeatOutcome): boolean =>
-  notSetUp.get(seat.id) !== undefined || (seat.kind === "muse" && outcome.status === "signed_out");
+function seatIsNotSetUp(seat: Seat, notSetUp: ReadonlyMap<string, string | undefined>, outcome: SeatOutcome,
+  login: SeatLoginRoute, gatewayModels: ReadonlySet<string> | undefined): boolean {
+  return login.cannotRunHere === true || (gatewayModels !== undefined && !gatewayModels.has(seat.model))
+    || notSetUp.get(seat.id) !== undefined || (seat.kind === "muse" && outcome.status === "signed_out");
+}
 
 async function runReservedPanel(options: PanelOptions, prompt: string,
   admission: ReviewAdmission, runId: string, abort: AbortController, routes: ApiRoutes,
@@ -1126,12 +1129,12 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
       const seatStart = performance.now();
       let result: PanelLaunchResult;
       let unverified = false;
-      let cannotRunHere = false;
+      let gatewayModels: ReadonlySet<string> | undefined;
+      let seatLogin: SeatLoginRoute = {};
       try {
-        const gatewayModels = seat.kind === "gateway" ? await listing : undefined;
+        gatewayModels = seat.kind === "gateway" ? await listing : undefined;
         const absent = notSetUp.get(seat.id);
-        const seatLogin = absent === undefined ? await logins.for(seat) : {};
-        cannotRunHere = seatLogin.cannotRunHere === true || (gatewayModels !== undefined && !gatewayModels.has(seat.model));
+        seatLogin = absent === undefined ? await logins.for(seat) : {};
         const remaining = Math.floor(options.timeoutMs - (performance.now() - started));
         result = absent !== undefined ? { timedOut: false, outcome: { status: "unavailable", reason: absent } }
           : context === null
@@ -1153,7 +1156,7 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
         result = { timedOut: false, outcome: { status: "harness_error", reason: "Seat could not complete" } };
       } finally { seatStartedOrFailed(seat.id); }
       const { discarded, ...launched } = { ...result, outcome: exit.stopped(result.outcome, signal) };
-      const absent = cannotRunHere || seatIsNotSetUp(seat, notSetUp, launched.outcome);
+      const absent = seatIsNotSetUp(seat, notSetUp, launched.outcome, seatLogin, gatewayModels);
       const outcome: LaunchedSeat = { seat: absent ? { ...seat, voteWeight: 0 as const } : seat, ...(absent && { notSetUp: true as const }), route: recordedSeatRoute(seat, routes, login), startedAt, durationMs: Math.round(performance.now() - seatStart),
         durationSource: "measured", ...launched, timedOut: result.timedOut || (budget.aborted && result.outcome.status !== "reviewed") };
       try { writeSeatSidecar(sidecarDir, outcome); }
