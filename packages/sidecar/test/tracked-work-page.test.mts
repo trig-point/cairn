@@ -75,12 +75,12 @@ void test("project workflow preserves status order and checks every project team
   const reads = { ...evidence([]), workflow: [row({ role: "workflow", repository: "example/project" }, workflow)],
     workflowTeams: [row({ role: "workflow-teams" }, { teams: [{ id: "team-one", name: "One", states: ["Awaiting deploy"] },
       { id: "team-two", name: "Two", states: ["Awaiting proof", "Done"] }] })] };
-  assert.deepEqual(detail(page([{ item: item("one"), evidence: reads }])).workflow, { statuses: workflow.postMerge.statuses, problems: [] });
+  assert.deepEqual(detail(page([{ item: item("one"), evidence: reads }])).workflow, { statuses: ["Awaiting deploy", "Awaiting proof", "Done"], problems: [] });
   const manyTeams = { ...reads, workflowTeams: [row({ role: "workflow-teams" }, { teams: [{ id: "team-one", name: "One", states: [] }, { id: "team-two", name: "Two", states: [] }] })] };
   assert.ok(detail(page([{ item: item("one"), evidence: manyTeams }])).workflow?.problems.every((problem) => problem.text.includes("in any team")));
   const missing = { ...reads, workflowTeams: [row({ role: "workflow-teams" }, { teams: [{ id: "team-one", name: "One", states: ["Awaiting deploy", "Done"] }] })] };
   assert.deepEqual(detail(page([{ item: item("one"), evidence: missing }])).workflow,
-    { statuses: workflow.postMerge.statuses, problems: [{ kind: "status", text: '.cairn/workflow.json: no status "Awaiting proof" in the team' }] });
+    { statuses: ["Awaiting deploy", "Awaiting proof", "Done"], problems: [{ kind: "status", text: '.cairn/workflow.json: no status "Awaiting proof" in the team' }] });
 });
 
 void test("workflow checks each transition status across all project teams", () => {
@@ -89,6 +89,8 @@ void test("workflow checks each transition status across all project teams", () 
     workflowTeams: [row({ role: "workflow-teams" }, { teams: [{ id: "one", name: "One", states: ["Waiting", "Merged"] },
       { id: "two", name: "Two", states: ["Deployed", "Done"] }] })] };
   assert.deepEqual(detail(page([{ item: item("one"), evidence: reads }])).workflow?.problems, []);
+  const transitionsOnly = { ...reads, workflow: [row({ role: "workflow", repository: "example/project" }, { version: 1, postMerge: { onMerge: "Merged", onDeploy: "Deployed", onVerify: "Done" } })] };
+  assert.deepEqual(detail(page([{ item: item("one"), evidence: transitionsOnly }])).workflow?.statuses, ["Merged", "Deployed", "Done"]);
   const missing = { ...reads, workflowTeams: [row({ role: "workflow-teams" }, { teams: [{ id: "one", name: "One", states: ["Waiting"] }] })] };
   assert.deepEqual(detail(page([{ item: item("one"), evidence: missing }])).workflow?.problems,
     ["Merged", "Deployed", "Done"].map((name) => ({ kind: "status", text: `.cairn/workflow.json: no status "${name}" in the team` })));
@@ -102,7 +104,7 @@ void test("a failed workflow read reports its problem while retaining the confir
   const prior = row({ role: "workflow", repository: "example/project" }, workflow);
   const failed = { ...prior, latest: { ...prior.latest, outcome: "failed" as const, failure: "workflow-invalid" } };
   const reads = { ...evidence([]), workflow: [failed], workflowTeams: [row({ role: "workflow-teams" }, { teams: [{ id: "team", name: "Team", states: ["Awaiting deploy", "Done"] }] })] };
-  assert.deepEqual(detail(page([{ item: item("one"), evidence: reads }])).workflow, { statuses: ["Awaiting deploy"], problems: [{ kind: "read", text: ".cairn/workflow.json not read: invalid settings or version" }] });
+  assert.deepEqual(detail(page([{ item: item("one"), evidence: reads }])).workflow, { statuses: ["Awaiting deploy", "Done"], problems: [{ kind: "read", text: ".cairn/workflow.json not read: invalid settings or version" }] });
   assert.equal(detail(page([{ item: item("one"), evidence: { ...reads, workflow: [row({ role: "workflow", repository: "example/project" }, "absent")] } }])).workflow, undefined);
 });
 
@@ -111,7 +113,7 @@ void test("multiple repositories preserve a confirmed workflow without inventing
   const prior = row({ role: "workflow", repository: "example/project" }, { version: 1, postMerge: { statuses: ["Waiting"], onMerge: "Done" } });
   const workflowOf = (workflow: ItemEvidence["workflow"]) => detail(page([{ item: item("one"), evidence: { ...evidence([]), workflow } }])).workflow;
   assert.equal(workflowOf([ambiguity]), undefined);
-  assert.deepEqual(workflowOf([ambiguity, prior])?.statuses, ["Waiting"]);
+  assert.deepEqual(workflowOf([ambiguity, prior])?.statuses, ["Waiting", "Done"]);
   assert.ok(workflowOf([ambiguity, prior])?.problems.some((problem) => problem.kind === "read" && problem.text.includes("several repositories")));
 });
 
@@ -706,7 +708,18 @@ void test("a declared post-merge status needs a confirmed merged pull request to
       policyFor: () => policy, neglectWindowMs: new Map(), claims: [], fleetReporting: true, startedPrReads, pullRequestsOf });
     const shown = detail(built).keel?.tasks.find((entry) => entry.task === "1.2");
     assert.deepEqual([shown?.state, shown?.warning], ["in-flight", warns ? { reason: "no-lane-or-pr" } : undefined], name);
+    const expectedStatus = configured && statusName === "Waiting" && (state === "merged" || state === "failed") ? "Waiting" : undefined;
+    assert.equal(detail(built).members?.[0]?.postMergeStatus, expectedStatus, name);
   }
+});
+
+void test("completed tickets in a declared status are not marked post-merge", () => {
+  const done = { ...member("TEST-7", "done"), workflowStateName: "Done" };
+  const workflow = [row({ role: "workflow", repository: "example/project" }, { version: 1, postMerge: { onMerge: "Done" } })];
+  const reads = [{ prRef: ref("example/project#1", "github"), row: warningPrStatus("merged") }];
+  const built = buildTrackedWorkPage({ request: ALL, evaluatedAt: T0, items: [{ item: item("one"), evidence: { ...evidence([done]), workflow } }],
+    policyFor: () => policy, neglectWindowMs: new Map(), claims: [], startedPrReads: new Map([[refKey(done.issueRef), reads]]) });
+  assert.equal(detail(built).members?.[0]?.postMergeStatus, undefined);
 });
 
 void test("a started task counts work on its open blockers", async (context) => {

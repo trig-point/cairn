@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "postMerge": {
+    "statuses": ["Pending deploy", "Verifying"],
+    "onMerge": "Pending deploy",
+    "onDeploy": "Done",
+    "onVerify": "Done"
+  }
+}

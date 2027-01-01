@@ -47,6 +47,33 @@ const chip = (rowHtml: string) => /<span class="tracked-issues__state">(?:<a[^>]
 const lanes = (html: string) => [...html.matchAll(/<section aria-label="([^"]+)" class="group-box tracked-issues__lane">/gu)].map((match) => match[1]);
 const rowKeys = (html: string) => [...html.matchAll(/data-row="([^"]+)"/gu)].map((match) => match[1]);
 
+void test("unclaimed merged tickets follow declared status order and keep their chips", () => {
+  const base = selected(webV1WorstCasePage);
+  const sample = base.members!.find((member) => member.category === "started")!;
+  const ticket = (identifier: string, postMergeStatus?: string) => ({ ...sample, issueRef: { connectionId: "linear", externalId: identifier }, identifier,
+    workflowStateName: postMergeStatus ?? "Working", blockedBy: [], ...(postMergeStatus === undefined ? {} : { postMergeStatus }) });
+  const merged = ticket("TEST-1", "Verifying");
+  const waiting = ticket("TEST-2", "Pending deploy");
+  const coding = ticket("TEST-3");
+  const claimed = ticket("TEST-4", "Verifying");
+  const assignment = { ...base.assignments[0]!, issueRef: claimed.issueRef };
+  const detail = { ...base, members: [merged, coding, waiting, claimed], assignments: [assignment], asks: [], taskMapping: [],
+    workflow: { statuses: ["Pending deploy", "Verifying", "Done"], problems: [] } };
+  const html = render(detail);
+  assert.deepEqual(lanes(html), [assignment.lane.name, "No lane", "Pending deploy", "Verifying"]);
+  assert.deepEqual(rowKeys(html), ["TEST-4", "TEST-3", "TEST-2", "TEST-1"]);
+  const pending = { ...waiting, pullRequests: [{ prRef: { connectionId: "github", externalId: "example/project#1" }, name: "example/project#1", url: "https://github.com/example/project/pull/1", state: "open" as const, draft: false, checks: "pending" as const }] };
+  assert.match(row(render({ ...detail, members: [pending], assignments: [] }), "TEST-2"), /In CI/u);
+  const failed = { ...pending, pullRequests: pending.pullRequests.map((pull) => ({ ...pull, checks: "failed" as const })) };
+  assert.match(row(render({ ...detail, members: [failed], assignments: [] }), "TEST-2"), /CI failed/u);
+  const blocked = { ...waiting, blockedBy: [base.members!.find((member) => member.blockedBy.length > 0)!.blockedBy[0]!] };
+  assert.match(row(render({ ...detail, members: [blocked], assignments: [] }), "TEST-2"), /Blocked/u);
+  const ask = { ...base.asks[0]!, issueRef: waiting.issueRef };
+  assert.match(row(render({ ...detail, members: [blocked], assignments: [], asks: [ask] }), "TEST-2"), /Needs you/u);
+  const withoutWorkflow = render({ ...detail, workflow: undefined, members: [coding], assignments: [] });
+  assert.deepEqual(lanes(withoutWorkflow), ["No lane"]);
+});
+
 void test("an unmapped ticket shows Unkeeled only when the host flags drift", () => {
   const base = selected(webV1WorstCasePage);
   const original = base.members!.find((member) => member.keelDrift) ?? assert.fail("the sample has drift");

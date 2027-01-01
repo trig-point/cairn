@@ -414,7 +414,8 @@ void test("tracked-work show prints a failed plan read", { timeout: BACKUP_TEST_
   const page = trackedWorkSamplePage("tracker");
   if (page.selection.kind !== "project") return assert.fail("no sample project");
   const failedReads = [{ read: "keel" as const, subject: "example-plan", failure: "keel-rejected:duplicate-ticket" }];
-  const encoded = encodeTrackedWorkSummary({ ...page, selection: { kind: "project", detail: { ...page.selection.detail, failedReads, notes: [], keelNotes: { notInKeel: 0 },
+  const workflow = { statuses: [], problems: [{ kind: "status" as const, text: "Missing status" }, { kind: "read" as const, text: "Workflow not read" }, { kind: "access" as const, owner: "example", text: "Duplicate access" }] };
+  const encoded = encodeTrackedWorkSummary({ ...page, selection: { kind: "project", detail: { ...page.selection.detail, failedReads, workflow, noAccess: ["example"], notes: [], keelNotes: { notInKeel: 0 },
     completed: { count: 0, list: { rows: 0, revision: "A".repeat(22) }, latest: null }, pullRequests: { distinct: 0, list: { rows: 0, revision: "B".repeat(22) } } } } });
   if (!encoded.ok) return assert.fail(encoded.detail);
   const secret = randomBytes(32).toString("base64url");
@@ -423,6 +424,9 @@ void test("tracked-work show prints a failed plan read", { timeout: BACKUP_TEST_
   context.after(plane.close);
   const shown = await (await member(context, plane.endpoint.url, secret))("show", page.rail[0]!.itemId);
   assert.ok(shown.out.includes("Keel example-plan not read: keel-rejected:duplicate-ticket"), shown.err.join("\n"));
+  assert.ok(shown.out.includes("Missing status"));
+  assert.ok(shown.out.includes("Workflow not read"));
+  assert.ok(!shown.out.includes("Duplicate access"));
 });
 
 /** `show` ends with its second read; a fake host that only has a summary makes that line say it was not read. */
