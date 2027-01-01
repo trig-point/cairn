@@ -9,42 +9,24 @@ const asRecord = (value: unknown): Record<string, unknown> | undefined =>
 /** Host GitHub App permission required for commit and compare reads; GitHub may add metadata: read. */
 export const DELIVERY_APP_PERMISSIONS = { contents: "read" } as const;
 
-const DIFF_BYTE_LIMIT = 512 * 1024;
-const COMMIT_BYTE_LIMIT = 2 * 1024 * 1024;
+const DIFF_BYTE_LIMIT = 512 * 1024, COMMIT_BYTE_LIMIT = 2 * 1024 * 1024, SUBMODULE_MODE = "160000";
 const MEDIA = { json: "application/vnd.github+json", diff: "application/vnd.github.diff" } as const;
-const SUBMODULE_MODE = "160000";
 const HUNK_HEADER = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(?: |$)/u;
-
 type Hunk = Readonly<{ oldStart: number; oldCount: number; newStart: number; newCount: number; lines: readonly string[] }>;
 type FileChangeKind = "modified" | "added" | "deleted" | "renamed" | "copied";
-type DiffSection = Readonly<{
-  oldPath: string; newPath: string; kind: FileChangeKind;
-  oldMode: string | undefined; newMode: string | undefined; binary: boolean; hunks: readonly Hunk[];
-}>;
+type DiffSection = Readonly<{ oldPath: string; newPath: string; kind: FileChangeKind; oldMode: string | undefined; newMode: string | undefined; binary: boolean; hunks: readonly Hunk[] }>;
 type AtomicEdit = Readonly<{ oldStart: number; delCount: number; addCount: number }>;
 type CommitMeta = Readonly<{ status: "ok"; parent: string }> | Readonly<{ status: "mismatch" | "unread" }>;
-type HeaderFields = {
-  oldMode?: string; newMode?: string; indexMode?: string; sawIndex: boolean;
-  isNew: boolean; isDeleted: boolean; binary: boolean;
-  renameFrom?: string; renameTo?: string; copyFrom?: string; copyTo?: string;
-  minusPath?: string; plusPath?: string;
-};
+type HeaderFields = { oldMode?: string; newMode?: string; indexMode?: string; sawIndex: boolean; isNew: boolean; isDeleted: boolean; binary: boolean; renameFrom?: string; renameTo?: string; copyFrom?: string; copyTo?: string; minusPath?: string; plusPath?: string };
 
 async function readBoundedText(response: Response, limit: number): Promise<string | undefined> {
   const declared = response.headers.get("content-length");
   if (declared !== null) {
     const length = Number(declared);
-    if (!Number.isSafeInteger(length) || length < 0 || length > limit) {
-      await response.body?.cancel();
-      return undefined;
-    }
+    if (!Number.isSafeInteger(length) || length < 0 || length > limit) { await response.body?.cancel(); return undefined; }
   }
-  if (response.body === null) {
-    const text = await response.text();
-    return Buffer.byteLength(text) <= limit ? text : undefined;
-  }
-  const reader = response.body.getReader();
-  const chunks: Uint8Array[] = [];
+  if (response.body === null) { const text = await response.text(); return Buffer.byteLength(text) <= limit ? text : undefined; }
+  const reader = response.body.getReader(), chunks: Uint8Array[] = [];
   let total = 0;
   try {
     for (;;) {
@@ -54,9 +36,7 @@ async function readBoundedText(response: Response, limit: number): Promise<strin
       if (total > limit) { await reader.cancel(); return undefined; }
       chunks.push(value);
     }
-  } finally {
-    reader.releaseLock();
-  }
+  } finally { reader.releaseLock(); }
   return new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks, total));
 }
 
@@ -145,21 +125,32 @@ function hasValidHeaderPaths(fields: HeaderFields, oldPath: string, newPath: str
   return validMinus && validPlus;
 }
 
-function validateHeaderFields(fields: HeaderFields, oldPath: string, newPath: string): Readonly<{ kind: FileChangeKind; oldMode: string | undefined; newMode: string | undefined }> | undefined {
-  const hasRename = fields.renameFrom !== undefined || fields.renameTo !== undefined;
-  const hasCopy = fields.copyFrom !== undefined || fields.copyTo !== undefined;
-  const pairedTransfers = (fields.renameFrom !== undefined) === (fields.renameTo !== undefined) && (fields.copyFrom !== undefined) === (fields.copyTo !== undefined);
-  if (!pairedTransfers || (fields.isNew && fields.isDeleted) || (hasRename && hasCopy)) return undefined;
-  if ((fields.isNew || fields.isDeleted) && (hasRename || hasCopy)) return undefined;
-  if (!hasValidHeaderPaths(fields, oldPath, newPath)) return undefined;
+function resolveHeaderKind(fields: HeaderFields): FileChangeKind | undefined {
+  const renamed = fields.renameFrom !== undefined || fields.renameTo !== undefined;
+  const copied = fields.copyFrom !== undefined || fields.copyTo !== undefined;
+  if ((fields.renameFrom !== undefined) !== (fields.renameTo !== undefined)) return undefined;
+  if ((fields.copyFrom !== undefined) !== (fields.copyTo !== undefined)) return undefined;
+  const flags = [fields.isNew, fields.isDeleted, renamed, copied].filter(Boolean).length;
+  if (flags > 1) return undefined;
+  if (fields.isNew) return "added";
+  if (fields.isDeleted) return "deleted";
+  if (renamed) return "renamed";
+  return copied ? "copied" : "modified";
+}
+
+function resolveHeaderModes(fields: HeaderFields): readonly [string | undefined, string | undefined] | undefined {
   if ((fields.isNew && fields.oldMode !== undefined) || (fields.isDeleted && fields.newMode !== undefined)) return undefined;
   if (!fields.isNew && !fields.isDeleted && (fields.oldMode !== undefined) !== (fields.newMode !== undefined)) return undefined;
   if (fields.indexMode !== undefined && (fields.oldMode !== undefined || fields.newMode !== undefined)) return undefined;
   const oldMode = fields.isNew ? undefined : (fields.oldMode ?? fields.indexMode);
   const newMode = fields.isDeleted ? undefined : (fields.newMode ?? fields.indexMode);
-  if (oldMode === SUBMODULE_MODE || newMode === SUBMODULE_MODE) return undefined;
-  const kind: FileChangeKind = fields.isNew ? "added" : fields.isDeleted ? "deleted" : hasRename ? "renamed" : hasCopy ? "copied" : "modified";
-  return { kind, oldMode, newMode };
+  return oldMode === SUBMODULE_MODE || newMode === SUBMODULE_MODE ? undefined : [oldMode, newMode];
+}
+
+function validateHeaderFields(fields: HeaderFields, oldPath: string, newPath: string): Readonly<{ kind: FileChangeKind; oldMode: string | undefined; newMode: string | undefined }> | undefined {
+  const kind = hasValidHeaderPaths(fields, oldPath, newPath) ? resolveHeaderKind(fields) : undefined;
+  const modes = kind === undefined ? undefined : resolveHeaderModes(fields);
+  return kind === undefined || modes === undefined ? undefined : { kind, oldMode: modes[0], newMode: modes[1] };
 }
 
 function parseSectionHeader(lines: readonly string[], startIndex: number, endIndex: number) {
@@ -246,18 +237,23 @@ function extractAtomicEdits(hunks: readonly Hunk[]): readonly AtomicEdit[] {
   return edits;
 }
 
+function editShiftForHunk(edit: AtomicEdit, rangeStart: number, rangeEnd: number, zeroContext: boolean): number | undefined {
+  if (edit.delCount === 0) {
+    if (edit.oldStart < rangeStart) return edit.addCount;
+    return edit.oldStart <= (zeroContext ? rangeStart : rangeEnd + 1) ? undefined : 0;
+  }
+  const editEnd = edit.oldStart + edit.delCount - 1;
+  if (editEnd < (zeroContext ? rangeStart - 1 : rangeStart)) return edit.addCount - edit.delCount;
+  return edit.oldStart <= (zeroContext ? rangeStart : rangeEnd) ? undefined : 0;
+}
+
 function mapHunk(hunk: Hunk, edits: readonly AtomicEdit[]): Hunk | undefined {
   let shift = 0;
   const [rangeStart, rangeEnd] = hunkBounds(hunk), zeroContext = hunk.oldCount === 0;
   for (const edit of edits) {
-    if (edit.delCount === 0) {
-      if (edit.oldStart < rangeStart) shift += edit.addCount;
-      else if (edit.oldStart <= (zeroContext ? rangeStart : rangeEnd + 1)) return undefined;
-    } else {
-      const editEnd = edit.oldStart + edit.delCount - 1;
-      if (editEnd < (zeroContext ? rangeStart - 1 : rangeStart)) shift += edit.addCount - edit.delCount;
-      else if (edit.oldStart <= (zeroContext ? rangeStart : rangeEnd)) return undefined;
-    }
+    const delta = editShiftForHunk(edit, rangeStart, rangeEnd, zeroContext);
+    if (delta === undefined) return undefined;
+    shift += delta;
   }
   return { ...hunk, oldStart: hunk.oldStart + shift, newStart: hunk.newStart + shift };
 }
@@ -329,10 +325,7 @@ async function readCommitMeta(commit: Response, pull: { head: string; merge: str
 
 async function fetchDiffs(
   get: (path: string, accept: string) => Promise<Response>,
-  base: string,
-  parent: string,
-  pull: { head: string; merge: string },
-  files: number,
+  base: string, parent: string, pull: { head: string; merge: string }, files: number,
 ): Promise<Readonly<{ reviewed: readonly DiffSection[]; between: readonly DiffSection[]; delivered: readonly DiffSection[] }> | undefined> {
   const responses = await Promise.all([
     get(`compare/${base}...${pull.head}`, MEDIA.diff),
