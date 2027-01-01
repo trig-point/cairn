@@ -1,6 +1,6 @@
 import { parseLinearTarget } from "@cairn/contract";
 import type { ExternalRef } from "@cairn/contract/tracked-work";
-import { failedReadText, type NamedOrchestrator, type NotReportingReason, type PageActor, type ProjectDetail, type ProjectStatus, type RailEntry, type SummaryDetail, type TrackedWorkPage, type TrackedWorkSection } from "@cairn/contract/tracked-work-page";
+import { failedReadText, workflowProblemLines, type NamedOrchestrator, type NotReportingReason, type PageActor, type ProjectDetail, type ProjectStatus, type RailEntry, type SummaryDetail, type TrackedWorkPage, type TrackedWorkSection } from "@cairn/contract/tracked-work-page";
 import { formatEasternDate } from "../../shared/easternTime.ts";
 import { refKey } from "./issuesBottomModel.ts";
 import type { TrackedWorkRegisterOutcome } from "../transport/index.ts";
@@ -175,7 +175,7 @@ export function projectNoteLines(detail: ProjectDetail, summary: SummaryDetail |
   const failed = detail.failedReads ?? [];
   const listed = (note: ProjectNote) => note.code === "keel-check-unavailable" && note.reason === "failed" && failed.some(({ read }) => read === note.read);
   const noAccess = (detail.noAccess ?? []).map((owner) => `No access to ${owner} on GitHub`);
-  const problems = (summary ?? detail).workflow?.problems ?? [];
-  return { noAccess, failedReads: [...failed.map(failedReadText), ...problems.filter((problem) => problem.kind !== "status" && (problem.kind !== "access" || !detail.noAccess?.includes(problem.owner))).map((problem) => problem.text)],
-    notes: [...(summary?.notes ?? detail.notes).filter((note) => !listed(note)).map((note) => noteText(note, name)), ...problems.filter((problem) => problem.kind === "status").map((problem) => problem.text)] };
+  const problems = workflowProblemLines((summary ?? detail).workflow, detail.noAccess);
+  return { noAccess, failedReads: [...failed.map(failedReadText), ...problems.failedReads],
+    notes: [...(summary?.notes ?? detail.notes).filter((note) => !listed(note)).map((note) => noteText(note, name)), ...problems.notes] };
 }
