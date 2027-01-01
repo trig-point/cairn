@@ -513,7 +513,8 @@ async function sendHostSetting(context: ItemsContext, request: ClientMessage, re
 /** Over the host's own connection, which no lane has. */
 async function boardSetting(context: ItemsContext, asked: BoardSettingChange | "read"): Promise<number> {
   const setting = await waiting(context, asked === "read" ? "Reading the board setting" : "Saving the board setting", async () => {
-    const reply = await sendHostSetting(context, { type: "tracked-work.board-setting.request", requestId: randomUUID(), ...(asked === "read" ? {} : { change: asked }) }, asked === "read");
+    const request: ClientMessage = { type: "tracked-work.board-setting.request", requestId: randomUUID(), ...(asked === "read" ? {} : { change: asked }) };
+    const reply = await sendHostSetting(context, request, asked === "read");
     if (reply.type !== "tracked-work.board-setting.result") throw new Error("The host sent an unexpected reply");
     if (reply.setting.sequence === null) throw new Error("The host could not read the board setting");
     return reply.setting;
@@ -532,7 +533,8 @@ async function workflowSetting(context: ItemsContext, itemId: string, raw: strin
     value = parsed.data;
   }
   const result = await waiting(context, "Reading or saving the workflow setting", async () => {
-    const reply = await sendHostSetting(context, { type: "tracked-work.workflow-setting.request", requestId: randomUUID(), itemId, ...(value === undefined ? {} : { value }) }, value === undefined);
+    const request: ClientMessage = { type: "tracked-work.workflow-setting.request", requestId: randomUUID(), itemId, ...(value === undefined ? {} : { value }) };
+    const reply = await sendHostSetting(context, request, value === undefined);
     if (reply.type !== "tracked-work.workflow-setting.result") throw new Error("The host sent an unexpected reply");
     return { current: reply.current, previous: reply.previous };
   });
