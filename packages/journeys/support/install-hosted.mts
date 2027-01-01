@@ -409,7 +409,9 @@ public static class CairnProbeToken {
 `.replace("__BUNDLE__", quote(bundle(context))).replace("__NODEDIR__", quote(dirname(process.execPath)))
     .replace("__ANSWERS__", quote(JSON.stringify(answers))).replace("__BUILD__", context.selected.build)
     .replace("__BUILD_QUOTED__", quote(context.selected.build)).replace("__CODEX__", quote(managedCodexInstall().at(-1)!)).replace("__DOWNLOADS__", quote(context.selected.downloads)).replace("__HEALTH__", SIDECAR_HEALTHZ_PATH);
-  const result = await run("powershell.exe", ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")], { signal: context.signal });
+  const probeScript = join(context.work, "user-probe.ps1");
+  await writeFile(probeScript, script);
+  const result = await run("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", probeScript], { signal: context.signal });
   console.log(result.output);
   if (result.code !== 0) throw new Error(`User probe exited ${result.code}`);
 }
