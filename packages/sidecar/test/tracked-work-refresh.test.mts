@@ -2525,6 +2525,18 @@ void test("losing the only pull request keeps the last readable repository workf
   const { selection } = run.page();
   assert.equal(selection.kind, "project");
   assert.deepEqual(selection.detail.workflow?.statuses, ["Queued for rollout", "Shipped"]);
+  assert.ok(!run.store.listObservations("workflow", projectRef()).some(({ latest }) => latest.failure === "workflow-multiple-repositories"));
+
+  const chosen = { kind: "repository", repository: "sample/first" } as const;
+  assert.equal(run.store.setWorkflowOverride(run.itemId, chosen).kind, "saved");
+  await run.poll(30);
+  assert.equal(run.store.setWorkflowOverride(run.itemId, null).kind, "saved");
+  assert.deepEqual(run.store.workflowSetting(run.itemId), { current: null, previous: chosen });
+  await run.poll(45);
+  const cleared = run.page().selection;
+  assert.equal(cleared.kind, "project");
+  assert.equal(cleared.detail.workflow, undefined);
+  assert.equal(stored(run.store.readObservation(projectRef(), { role: "workflow", repository: chosen.repository })).confirmed?.outcome, "read");
 });
 
 void test("a moved plan link uses the workflow of the new repository", async () => {

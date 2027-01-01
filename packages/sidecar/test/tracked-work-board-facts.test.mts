@@ -378,6 +378,7 @@ void test("a started ticket in a declared status clears its no-work stop after a
   run.status(7, "merged", at(START - MINUTE));
   assert.equal(nameOf(run.facts(ticket)), "nothing-to-do");
   assert.equal(isStopGone(before.cause, run.facts(ticket), SETTINGS), true);
+  assert.equal(nameOf(run.facts(ticket, { fleet: fleetOf([laneOn("box", ticket, "waiting")]) })), "nothing-to-do", "idle lane after merge");
 
   run.commit(PROJECT, { role: "workflow", repository: KEEL_SOURCE.repository }, { snapshot: { version: 1, postMerge: { onMerge: "Shipped" } } });
   assert.equal(nameOf(run.facts(ticket)), "started-without-work");
@@ -397,6 +398,17 @@ void test("the board leaves a merged waiting ticket's idle lane in place", (cont
   run.see(fleetOf([laneOn("box", ticket, "waiting")]));
   run.commit(PROJECT, scope, { snapshot: { version: 1, postMerge: { onMerge: "completed" } } });
   assert.equal(nameOf(run.facts(ticket)), "clean-up");
+  run.commit(PROJECT, scope, { snapshot: { version: 1, postMerge: { onMerge: "completed", onDeploy: "Shipped" } } });
+  const unmerged = "TEST-2";
+  run.now += MINUTE;
+  run.poll(PROJECT, { [unmerged]: "completed" }, []);
+  const current = run.store.readObservation(PROJECT, { role: "membership" });
+  assert.ok("confirmed" in current && current.confirmed?.outcome === "read");
+  const [member] = current.confirmed.snapshot.members;
+  assert.ok(member?.presence === "present" && member.completion !== null);
+  run.commit(member.issueRef, { role: "links", completion: member.completion }, { snapshot: { links: [] } });
+  run.see(fleetOf([laneOn("box", unmerged, "waiting")]));
+  assert.equal(nameOf(run.facts(unmerged)), "finished-without-merge");
 });
 
 void test("a read from before a lane's last work on the ticket is unknown until the next one", async (context) => {

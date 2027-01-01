@@ -36,7 +36,7 @@ import {
 import { findOrchestrator, ROSTER_NOT_CURRENT, type FleetReading } from "./tracked-work-owners.ts";
 import { checkKeel, currentKeelReads, currentKeelSnapshot, hasPlan, isPlanMissing, keelObservation, keelSnapshot, membersOutsidePlan, planReads, type KeelCheckInput } from "./tracked-work-keel-notes.ts";
 import { confirmedMembers, deriveAttention, type AssignmentClaim, type Attention } from "./tracked-work-attention.ts";
-import { deriveTrackedWork, isCurrentRead, isOpen, keelLinkUnreadable, keelSourceOf, issueKeyOf, isClosedByArchive, newestConfirmed, refKey, resolvePostMerge, waitsAfterMerge, type IssueKey, type ItemEvidence } from "./tracked-work-state.ts";
+import { confirmedPostMerge, deriveTrackedWork, isCurrentRead, isOpen, keelLinkUnreadable, keelSourceOf, issueKeyOf, isClosedByArchive, newestConfirmed, refKey, resolvePostMerge, waitsAfterMerge, type IssueKey, type ItemEvidence } from "./tracked-work-state.ts";
 import { linearUuid, requestKey } from "./tracked-work-keys.ts";
 import { PR_STATUS_MAX_AGE_MS, READY_LINKS_INTERVAL_MS } from "./tracked-work-limits.ts";
 import { entriesByIssue, outsideCategories, outsideMemberOf, tooOld, type OutsideEntries, type OutsideEntry } from "./tracked-work-outside-tickets.ts";
@@ -134,7 +134,7 @@ export type PageAsk = Readonly<{ askId: string; title: string; issueRef: Externa
 /** `asks` are the project's own, oldest first. */
 type Derived = Readonly<{ item: TrackedItem; evidence: ItemEvidence; result: DerivedResult; attention: Attention; asks: readonly PageAsk[]; status: RailEntry["status"]; planned: PlanHolds["tickets"] }>;
 type PresentMember = Extract<StoredSnapshot<"membership">["members"][number], { presence: "present" }>;
-type KeelEvidence = Pick<ItemEvidence, "project" | "membership" | "keel" | "workflow" | "workflowRepositories">;
+type KeelEvidence = Pick<ItemEvidence, "project" | "membership" | "keel" | "workflow" | "workflowRepositories" | "clearedWorkflowRepository">;
 type KeelItem = Readonly<{ item: TrackedItem; evidence: KeelEvidence }>;
 type TicketHolder = Readonly<{ item: TrackedItem; projectName: string | null; member: PresentMember; membership: Observation<"membership">; waiting: readonly string[] }>;
 /** Who holds a ticket: this project, another tracked project, or none. */
@@ -720,8 +720,8 @@ function reviewRounds(reviews: Observation<"reviews"> = { outcome: "unread" }, n
 }
 type StartedPrRow = NonNullable<PageMember["pullRequests"]>[number];
 
-function isPostMerge(member: PresentMember, reads: ReturnType<typeof startedPrReadsFor>, statuses: readonly string[]): boolean {
-  return member.category === "started" && statuses.includes(member.workflowStateName) && reads.some(({ row }) => confirmedPrStatus(row)?.snapshot.state === "merged");
+function isPostMerge(member: PresentMember, reads: ReturnType<typeof startedPrReadsFor>, workflow: Pick<ReturnType<typeof resolvePostMerge>, "declared" | "waiting">): boolean {
+  return confirmedPostMerge(member, workflow, reads.some(({ row }) => confirmedPrStatus(row)?.snapshot.state === "merged"));
 }
 
 function startedPrReadsFor(member: PresentMember, reads: StartedPrReads | undefined) {
@@ -835,7 +835,7 @@ function selectProject(item: TrackedItem, evidence: ItemEvidence, resolve: Resol
     rows.flatMap(({ confirmed }) => confirmed?.outcome === "read" ? confirmed.snapshot.links.map(({ prRef }) => prRef) : []))];
   const workflowRepositories = evidence.workflowRepositories ?? repositoriesOfPulls(pulls, names);
   const workflow = resolvePostMerge(item, { ...evidence, workflowRepositories });
-  const postMergeMembers = new Set(started.filter(({ member, reads }) => isPostMerge(member, reads, workflow.declared))
+  const postMergeMembers = new Set(started.filter(({ member, reads }) => isPostMerge(member, reads, workflow))
     .map(({ issueRef }) => refKey(issueRef)));
   for (const member of present ?? []) if (waitsAfterMerge(member, workflow.waiting)) postMergeMembers.add(refKey(member.issueRef));
   return {
@@ -1132,7 +1132,7 @@ function keelView(snapshot: ResolvedPlan | null, present: readonly PresentMember
     if (open.length > 0) return { warning: { reason: "open-prerequisite", tasks: open } };
     const member = key === null ? undefined : byIdentifier.get(key);
     const reads = member === undefined ? undefined : statuses?.pullRequestsOf?.(member.issueRef) ?? statuses?.startedPrReads?.get(refKey(member.issueRef));
-    const merged = member !== undefined && isPostMerge(member, reads ?? [], workflow.declared);
+    const merged = member !== undefined && isPostMerge(member, reads ?? [], workflow);
     return member === undefined || worked === null || noPr !== null || merged || hasWork(member, worked) ? {} : { warning: { reason: "no-lane-or-pr" } };
   };
   const ticketOf = (task: ResolvedTask): Pick<PageKeel["tasks"][number], "ticket"> => {

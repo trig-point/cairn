@@ -15,7 +15,7 @@ import { confirmedPrStatus, ticketPrReads } from "./tracked-work-pr-status.ts";
 import { descriptionWaitOf, openBlockers, outsideBlockerSnapshots } from "./tracked-work-readiness.ts";
 import { NOT_STARTED, countedFor, newestReads, planDoubt, planNaming, ticketNaming, type HasTeam, type PlanDoubt } from "./tracked-work-plan-reading.ts";
 import { boardOf, laneDoubt, lanesOn, laneNames, machinesOff, pullRequestsOf, readinessOf } from "./tracked-work-ready-waits.ts";
-import { isCurrentRead, isOpen, keelLinkUnreadable, newestConfirmed, refKey, resolvePostMerge, waitsAfterMerge, type ItemEvidence } from "./tracked-work-state.ts";
+import { confirmedPostMerge, isCurrentRead, isOpen, keelLinkUnreadable, newestConfirmed, refKey, resolvePostMerge, waitsAfterMerge, type ItemEvidence } from "./tracked-work-state.ts";
 import { blockerStateReader } from "./tracked-work-status.ts";
 import type { TrackedWorkStore } from "./tracked-work-store.ts";
 import { requirementsOfTickets, ticketsWithRequirements } from "./tracked-work-ticket-requirements.ts";
@@ -158,7 +158,7 @@ export function loadBoardFacts(item: TrackedItem, sources: BoardSources): BoardF
     const { pullRequests, delivery, mergedMs } = work.get(ref)!;
     const machines = (wanted: boolean) => [...off].filter(([node]) => open.has(node) === wanted).map(([, machine]) => machine).sort();
     return {
-      now, issue: ref, key, ticket: ticketOf(ticket, mergedMs), plan: plansOf(ticket), unconfirmed: startsOf(ticket),
+      now, issue: ref, key, ticket: ticketOf(ticket, mergedMs, "value" in delivery && delivery.value.merged !== null), plan: plansOf(ticket), unconfirmed: startsOf(ticket),
       lanes: { seen: seen.map(({ nodeId: node, message: { name, state, activeRun } }) => ({ node, name, state, onRun: waitingOnRun(state === "waiting", activeRun) !== undefined })),
         doubt, lastSeenOn: machines(true), silent: machines(false) },
       questions: questions === undefined ? { doubt: "not-read" } : { value: questions.filter((question) => ticketsNamed.isNameOf(issueRef, question.ticket)).map(({ id }) => id), readAt: null },
@@ -219,7 +219,7 @@ export function loadBoardFacts(item: TrackedItem, sources: BoardSources): BoardF
   }
 
   /** A merge often moves its ticket, so an open ticket last read before it is unknown. */
-  function ticketOf({ keys, found }: Ticket, mergedMs: number): BoardInput["ticket"] {
+  function ticketOf({ keys, found }: Ticket, mergedMs: number, completedMerge: boolean): BoardInput["ticket"] {
     const beforeMerge = (category: WorkflowCategory, readAt: string) => isOpen(category) && Date.parse(readAt) <= mergedMs;
     if (found === undefined) {
       // Whichever of the issue's names Linear was asked by.
@@ -236,14 +236,13 @@ export function loadBoardFacts(item: TrackedItem, sources: BoardSources): BoardF
       return { value: { category, classLabels: null, blockedBy, descriptionWait: descriptionWaitOf(outsideTicket.descriptionWait) }, readAt: answer.readAt };
     }
     if (!current.has(found.entry.item.itemId)) return { doubt: "not-current" };
-    const { category, classLabels = null, blockedBy, descriptionWait, workflowStateName } = found.member;
+    const { category, classLabels = null, blockedBy, descriptionWait } = found.member;
     const { startedAt: beganAt, readAt } = newestConfirmed(found.entry.evidence.membership)!;
     // A project's tickets are read page by page, so this one may have been read when that began.
     if (beforeMerge(category, beganAt)) return { doubt: "older-than-merge" };
     const readMs = Date.parse(readAt);
     const open = openBlockers(blockedBy, projectMembers.get(found.entry)!, blockerState, readMs);
-    const { declared, waiting } = workflows.get(found.entry)!;
-    const postMerge = waitsAfterMerge(found.member, waiting) || (category === "started" && Number.isFinite(mergedMs) && declared.includes(workflowStateName));
+    const postMerge = confirmedPostMerge(found.member, workflows.get(found.entry)!, completedMerge || Number.isFinite(mergedMs));
     return { value: { category, classLabels, blockedBy: open, descriptionWait: descriptionWaitOf(descriptionWait), ...(postMerge ? { postMerge: true } : {}) }, readAt };
   }
 

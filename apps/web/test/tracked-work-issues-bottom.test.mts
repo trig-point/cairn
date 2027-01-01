@@ -240,6 +240,14 @@ void test("Blocked by omits an in-flight prerequisite that released its dependen
   assert.doesNotMatch(shown, /TEST-1 · Task 1\.1/u);
 });
 
+void test("Blocked tickets includes a rollout ticket with an open blocker", () => {
+  const detail = selected(webV1WorstCasePage);
+  const sample = detail.members!.find(({ blockedBy }) => blockedBy.length > 0)!;
+  const waiting = { ...sample, identifier: "TEST-1", category: "completed" as const, postMergeStatus: "Queued for rollout" };
+  const shown = text(sections.BlockedBy, { detail: { ...detail, members: [waiting], assignments: [], asks: [], taskMapping: [], keel: null } });
+  assert.match(shown, /Blocked tickets 1 TEST-1 waits for/u);
+});
+
 void test("CAI-6069: a waiting row shows its open prerequisites, its event, both, or no tail when neither is known", () => {
   const worst = selected(webV1WorstCasePage);
   const [base] = worst.keel?.tasks ?? [];

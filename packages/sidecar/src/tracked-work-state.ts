@@ -34,7 +34,7 @@ function workflowRead(rows: readonly StoredObservation<"workflow">[], repository
   const latest = rows.find((row) => repository === undefined ? row.scope.repository !== null || row.latest.outcome !== "absent"
     : repository === null ? row.scope.repository === null : row.scope.repository?.toLowerCase() === repository.toLowerCase());
   const workflow = latest?.latest.failure === "workflow-multiple-repositories" ? rows.find((row) => row.confirmed?.outcome === "read"
-    && (repositories.length === 0 || row.scope.repository === null || repositories.includes(row.scope.repository.toLowerCase()))) : latest;
+    && ((repository === undefined && repositories.length === 0) || row.scope.repository === null || repositories.includes(row.scope.repository.toLowerCase()))) : latest;
   return { latest, workflow };
 }
 
@@ -59,12 +59,13 @@ export type ItemEvidence = Readonly<{
   keel?: readonly StoredObservation<"keel">[];
   workflow?: readonly StoredObservation<"workflow">[];
   workflowRepositories?: readonly string[];
+  clearedWorkflowRepository?: boolean;
   workflowTeams?: readonly StoredObservation<"workflow-teams">[];
 }>;
 
-export function resolvePostMerge(item: TrackedItem, evidence: Pick<ItemEvidence, "project" | "workflow" | "workflowRepositories">) {
+export function resolvePostMerge(item: TrackedItem, evidence: Pick<ItemEvidence, "project" | "workflow" | "workflowRepositories" | "clearedWorkflowRepository">) {
   const repositories = evidence.workflowRepositories ?? [];
-  const inferred = repositories.length === 0 ? undefined : repositories.length === 1 ? repositories[0] : null;
+  const inferred = repositories.length === 0 && evidence.clearedWorkflowRepository !== true ? undefined : repositories.length === 1 ? repositories[0] : null;
   const repository = workflowRepository(item, newestConfirmed(evidence.project), inferred);
   const { latest, workflow } = workflowRead(evidence.workflow ?? [], repository, repositories);
   const own = item.workflowOverride?.kind === "statuses" ? item.workflowOverride.postMerge : undefined;
@@ -77,6 +78,12 @@ export function resolvePostMerge(item: TrackedItem, evidence: Pick<ItemEvidence,
 
 export const waitsAfterMerge = (member: Pick<Member, "category" | "workflowStateName">, waiting: readonly string[]): boolean =>
   member.category === "completed" && waiting.includes(member.workflowStateName);
+
+export function confirmedPostMerge(
+  member: Pick<Member, "category" | "workflowStateName">, workflow: Pick<ReturnType<typeof resolvePostMerge>, "declared" | "waiting">, merged: boolean,
+): boolean {
+  return merged && (waitsAfterMerge(member, workflow.waiting) || (member.category === "started" && workflow.declared.includes(member.workflowStateName)));
+}
 
 /** `evaluatedAt` is epoch milliseconds from the caller; the reducer reads no clock. */
 export type DeriveInput = Readonly<{

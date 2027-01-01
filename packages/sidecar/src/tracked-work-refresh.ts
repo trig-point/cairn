@@ -1146,6 +1146,7 @@ export class TrackedWorkRefresher {
       project: this.#store.listObservations("project", item.projectRef),
       workflow: this.#store.listObservations("workflow", item.projectRef),
       workflowRepositories: workflowRepositories(this.#store, item.projectRef),
+      clearedWorkflowRepository: this.#store.clearedWorkflowRepository(item),
     });
     const noCost = { requests: 0, points: 0 };
     if (postMerge === undefined || signal.aborted) return noCost;

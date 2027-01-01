@@ -122,6 +122,7 @@ export function loadItemEvidence(store: TrackedWorkStore, item: TrackedItem): It
     merges: [...prScopes.values()].map(({ subject, scopes }) => ({ subject, rows: store.listObservations("merge", subject).filter((row) => scopes.has(scopeKey(row.scope))) })),
     keel: store.listObservations("keel", item.projectRef),
     workflow,
+    ...(store.clearedWorkflowRepository(item) ? { clearedWorkflowRepository: true } : {}),
     ...(workflow.length > 0 ? { workflowRepositories: workflowRepositories(store, item.projectRef) } : {}),
     workflowTeams: store.listObservations("workflow-teams", item.projectRef),
   };

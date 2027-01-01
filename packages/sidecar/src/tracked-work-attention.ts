@@ -105,13 +105,14 @@ export function confirmedMembers(evidence: Pick<DeriveInput["evidence"], "projec
 }
 
 /** `nextStep` is the priority rule, which only a project without a plan shows. */
-function work({ evidence, claims, blockerState }: AttentionInput): Attention["work"] {
+function work({ item, evidence, claims, blockerState }: AttentionInput): Attention["work"] {
   const members = confirmedMembers(evidence);
   if (members === null) return null;
   const readAt = Date.parse(newestConfirmed(evidence.membership)?.readAt ?? "");
   const byRef = new Map(members.map((member) => [refKey(member.issueRef), member]));
   const open = members.filter((member) => isOpen(member.category));
-  const blocked = [...open].sort(byIdentifier).flatMap((member): BlockedMember[] => {
+  const { waiting } = resolvePostMerge(item, evidence);
+  const blocked = members.filter((member) => isOpen(member.category) || waitsAfterMerge(member, waiting)).sort(byIdentifier).flatMap((member): BlockedMember[] => {
     const blockers = member.blockedBy.flatMap((blocker) => {
       if (blockerState === undefined) return isOpen(blocker.category) ? [blocker] : [];
       const state = blockerState(byRef.get(refKey(blocker.issueRef)) ?? blocker, readAt);

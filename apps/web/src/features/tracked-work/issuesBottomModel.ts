@@ -105,5 +105,6 @@ export function ticketNames(detail: ProjectDetail): (ref: ExternalRef) => { task
 
 /** Open tickets with an open blocker or an open earlier task, in member order; the project's blocked count counts these. */
 export function blockedMembers(members: readonly PageMember[]): PageMember[] {
-  return members.filter((member) => member.category !== "completed" && member.category !== "canceled" && (member.blockedBy.length > 0 || member.earlierTasks !== undefined));
+  return members.filter((member) => (member.category !== "completed" || member.postMergeStatus !== undefined) && member.category !== "canceled"
+    && (member.blockedBy.length > 0 || member.earlierTasks !== undefined));
 }

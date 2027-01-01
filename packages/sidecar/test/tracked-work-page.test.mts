@@ -1460,6 +1460,17 @@ void test("waiting for rollout needs a merge and an idle ticket before the proje
 
 });
 
+void test("an unmerged rollout ticket keeps the project in progress behind a merged blocker", () => {
+  const blocker = member("TEST-2", "review");
+  const ticket = { ...member("TEST-1", "done", [blockedBy(blocker.identifier)]), workflowStateName: "Queued for rollout" };
+  const workflow = [row({ role: "workflow", repository: KEEL_SOURCE.repository }, { version: 1,
+    postMerge: { onMerge: ticket.workflowStateName, onDeploy: "Shipped" } })];
+  const change = (reads: ItemEvidence) => ({ ...reads, workflow, links: [...reads.links, ...evidence([ticket], [[ticket.identifier, []]]).links] });
+  const setup = { change, pullRequestsOf: mergedFor(blocker.identifier) };
+  assert.equal(statusOf([ticket, blocker], setup).word, "in-progress");
+  assert.deepEqual(statusOf([ticket, blocker], { ...setup, claims: [claim(ticket.identifier, "working")] }), { word: "in-progress", blocked: 1, needYou: 0 });
+});
+
 void test("CAI-8032: In Review tickets with merged pull requests and no lane read Ready to deploy, never In progress", () => {
   const held = [member("CAI-1", "review"), member("CAI-2", "review"), member("CAI-3", "review"), member("CAI-4", "todo", [blockedBy("CAI-1")])];
   assert.deepEqual(statusOf(held, { pullRequestsOf: mergedFor("CAI-1", "CAI-2", "CAI-3") }), { word: "ready-to-deploy" });
