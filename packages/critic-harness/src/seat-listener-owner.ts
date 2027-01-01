@@ -83,9 +83,13 @@ export function procAcceptedRow(table: string, connection: Connection, report?: 
   const remotes = procAddresses(connection.host, connection.localPort);
   const rows = table.split("\n").map(row => row.trim().split(/\s+/u))
     .filter(columns => locals.includes(columns[1] ?? "") && remotes.includes(columns[2] ?? "") && columns[3] === "01");
-  if (rows.length > 1) { report?.("ambiguous socket rows"); return undefined; }
   const [row] = rows;
-  if (row === undefined || row[9] === "0") return null;
+  if (row === undefined) return null;
+  if (rows.some(candidate => candidate[7] !== row[7] || candidate[9] !== row[9])) {
+    report?.("ambiguous socket rows");
+    return undefined;
+  }
+  if (row[9] === "0") return null;
   const [uid, inode] = [row[7] ?? "", row[9] ?? ""];
   if (/^\d+$/u.test(uid) && /^\d+$/u.test(inode) && Number.isSafeInteger(Number(uid))) return { uid: Number(uid), inode };
   report?.("malformed socket row");

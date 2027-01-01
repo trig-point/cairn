@@ -50,12 +50,24 @@ void test("reads the accepted row from /proc/net and waits for accept", () => {
     [[row("0100007F:C350", "0100007F:102D", 1000), accepted], { uid: 1001, inode: "9" }],
     [[row("0100007F:102D", "0100007F:C350", 1000, 0)], null],
     [[row("0100007F:102D", "0100007F:C350", 1001, 9, "0A")], null],
-    [[accepted, accepted], undefined],
+    [[accepted, accepted], { uid: 1001, inode: "9" }],
+    [[accepted, row("0100007F:102D", "0100007F:C350", 1001, 10)], undefined],
     [[row("0100007F:102D", "0100007F:C350", 1001, Number.NaN)], undefined],
     [[row(`${mapped}:102D`, `${mapped}:C350`, 1002)], { uid: 1002, inode: "9" }],
   ] as const) assert.deepEqual(procAcceptedRow(["sl local_address", ...table].join("\n"), connection), found);
   const loopback6 = "00000000000000000000000001000000";
   assert.deepEqual(procAcceptedRow(row(`${loopback6}:102D`, `${loopback6}:C350`, 7), { ...connection, host: "::1" }), { uid: 7, inode: "9" });
+});
+
+void test("confirms a listener when the same socket row appears twice", async () => {
+  const row = "0: 0100007F:102D 0100007F:C350 01 0:0 00:0 0 501 0 9";
+  const readOwners = (text: string) => () => {
+    const found = procAcceptedRow(`${text}\n${text}`, connection);
+    return Promise.resolve(found === undefined ? undefined : found === null ? [] : procOwners(found, 501, () => [501]));
+  };
+  assert.equal(await confirmAcceptedOwner(connection, 501, () => true, OWNER_CEILING_MS, readOwners(row), () => 0), true);
+  assert.equal(await confirmAcceptedOwner(connection, 501, () => true, OWNER_CEILING_MS,
+    readOwners(row.replace("501 0 9", "502 0 9")), () => 0), false);
 });
 
 void test("decides Linux owners from the accepted row and the visible holders", () => {
@@ -172,7 +184,8 @@ void test("reports a synchronous owner-reader failure without exposing its error
 
 void test("reports ambiguous and malformed Linux socket rows", () => {
   const row = "0: 0100007F:102D 0100007F:C350 01 0:0 00:0 0 1000 0 9";
-  for (const [table, expected] of [[`${row}\n${row}`, "ambiguous socket rows"],
+  for (const [table, expected] of [[`${row}\n${row.replace("1000 0 9", "1000 0 10")}`, "ambiguous socket rows"],
+    [`${row}\n${row.replace("1000 0 9", "1001 0 9")}`, "ambiguous socket rows"],
     [row.replace("1000 0 9", "bad 0 9"), "malformed socket row"]] as const) {
     let reason: string | undefined;
     assert.equal(procAcceptedRow(table, connection, value => { reason = value; }), undefined);
