@@ -3789,6 +3789,7 @@ export type AgentStateMessage = {
   questionNeedsOpen?: boolean | undefined;
   occurrenceId: string;
   reviewPullRequest?: number | undefined;
+  reviewQueueWaiting?: true | undefined;
   ticketFinished?: boolean | undefined;
   oneShot?: boolean | undefined;
   changedAt?: string | undefined;

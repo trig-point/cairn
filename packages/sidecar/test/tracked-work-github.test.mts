@@ -48,7 +48,7 @@ function answer(call: Call, change: (body: Reply) => Reply = (body) => body, lim
   return change({ data, ...errors.length === 0 ? {} : { errors } });
 }
 
-function setup(options: { access?: (owner: string) => OwnerAccess; respond?: (call: Call, count: number) => Response | Promise<Response>; caps?: Partial<MergeReadCaps>; sendsPerRead?: number; readyOwners?: readonly string[] } = {}) {
+function setup(options: { access?: (owner: string) => OwnerAccess; respond?: (call: Call, count: number) => Response | Promise<Response>; caps?: Partial<MergeReadCaps>; sendsPerRead?: number; readyOwners?: readonly string[]; diagnostics?: (message: string) => void } = {}) {
   const calls: Call[] = [];
   const clock = { now: START };
   const lookups = { access: 0, owners: 0 };
@@ -60,6 +60,7 @@ function setup(options: { access?: (owner: string) => OwnerAccess; respond?: (ca
     now: () => new Date(clock.now),
     refreshIntervalMs: (options.sendsPerRead ?? 10) * REQUEST_TIMEOUT_MS,
     caps: options.caps,
+    diagnostics: options.diagnostics,
     fetchRequest: async (input, init) => {
       const body = JSON.parse(typeof init?.body === "string" ? init.body : "{}") as { query: string; variables: Fields };
       const call = { url: input instanceof URL ? input.href : typeof input === "string" ? input : input.url, authorization: new Headers(init?.headers).get("authorization"), signal: init?.signal, ...body };
@@ -71,6 +72,65 @@ function setup(options: { access?: (owner: string) => OwnerAccess; respond?: (ca
   const read = async (refs: readonly ExternalRef[]) => (await reader.readMerges(refs, new AbortController().signal));
   return { reader, calls, clock, read, lookups, concurrent: () => concurrent };
 }
+
+void test("the PR status read keeps only known queue steps from the current head", async () => {
+  const oid = "a".repeat(40);
+  const cases = [
+    ["Waiting for a checks slot", "IN_PROGRESS", oid, "waiting"],
+    ["Running merge queue checks", "IN_PROGRESS", oid, "testing"],
+    ["Waiting for the failed checks of #42", "IN_PROGRESS", oid, "blocked"],
+    ["Checks aborted", "IN_PROGRESS", oid, "failed"],
+    ["Waiting for queue conditions to match", "COMPLETED", oid, "outside"],
+    ["Merge queue is ready", "COMPLETED", oid, "outside"],
+    ["Merged via merge queue", "COMPLETED", oid, "merged"],
+    ["Waiting for a checks slot", "IN_PROGRESS", "b".repeat(40), undefined],
+    ["Waiting for a checks slot", "COMPLETED", oid, undefined],
+    ["In merge queue", "IN_PROGRESS", oid, undefined],
+    [null, "IN_PROGRESS", oid, undefined],
+  ] as const;
+  for (const [title, status, head, expected] of cases) {
+    const diagnostics: string[] = [];
+    const { reader, calls, clock } = setup({ diagnostics: (message) => diagnostics.push(message), respond: (call) => Response.json(answer(call, (body) => {
+      const context = { __typename: "CheckRun", databaseId: 45, name: "Mergify Merge Queue", title, status, conclusion: "NEUTRAL", checkSuite: { app: { databaseId: 10562 }, workflowRun: null } };
+      Object.assign(pull(body), { state: "OPEN", isDraft: false, headRefOid: oid, commits: { nodes: [{ commit: { oid: head,
+        statusCheckRollup: { state: "PENDING", contexts: { totalCount: 1, nodes: [context] } } } }] } });
+      return body;
+    })) });
+    const result = (await reader.readPrStatuses([cairn(2710)], new AbortController().signal)).reads.get(refKey(cairn(2710)))!.result;
+    assert.equal(result.outcome === "read" ? result.snapshot.queueStep : result.outcome, expected, String(title));
+    assert.match(calls[0]!.query, /\btitle\b/u);
+    assert.match(calls[0]!.query, /mergeQueueEntry \{ state \}/u);
+    assert.equal(diagnostics.length, title === "In merge queue" ? 1 : 0);
+    if (title === "In merge queue") {
+      clock.now += GITHUB_HOUR_MS;
+      await reader.readPrStatuses([cairn(2710)], new AbortController().signal);
+      assert.equal(diagnostics.length, 1);
+    }
+  }
+});
+
+void test("GitHub queue states and unread checks never imply a batch wait", async () => {
+  const oid = "a".repeat(40);
+  const cases = [["AWAITING_CHECKS", "testing"], ["UNMERGEABLE", "failed"], ["QUEUED", undefined],
+    ["LOCKED", undefined], ["MERGEABLE", undefined], [null, undefined]] as const;
+  for (const [state, expected] of cases) {
+    const { reader } = setup({ respond: (call) => Response.json(answer(call, (body) => {
+      Object.assign(pull(body), { state: "OPEN", isDraft: false, headRefOid: oid, mergeQueueEntry: state === null ? null : { state },
+        commits: { nodes: [{ commit: { oid, statusCheckRollup: { state: "SUCCESS", contexts: { totalCount: 0, nodes: [] } } } }] } });
+      return body;
+    })) });
+    const result = (await reader.readPrStatuses([cairn(2710)], new AbortController().signal)).reads.get(refKey(cairn(2710)))!.result;
+    assert.equal(result.outcome === "read" ? result.snapshot.queueStep : result.outcome, expected, String(state));
+  }
+  const { reader } = setup({ respond: (call) => Response.json(answer(call, (body) => {
+    Object.assign(pull(body), { state: "OPEN", isDraft: false, headRefOid: oid, mergeQueueEntry: { state: "QUEUED" },
+      commits: { nodes: [{ commit: { oid, statusCheckRollup: null } }] } });
+    body.errors = [{ type: "FORBIDDEN", message: "No access to checks", path: ["pr0", "pullRequest", "commits", "nodes", "0", "commit", "statusCheckRollup"] }];
+    return body;
+  })) });
+  const unread = (await reader.readPrStatuses([cairn(2710)], new AbortController().signal)).reads.get(refKey(cairn(2710)))!.result;
+  assert.equal(unread.outcome === "read" ? unread.snapshot.queueStep : unread.outcome, undefined);
+});
 
 const outcomeOf = (reads: Awaited<ReturnType<ReturnType<typeof setup>["read"]>>, target: ExternalRef) => {
   const { terminal, result } = reads.reads.get(refKey(target))!;

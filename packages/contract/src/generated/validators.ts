@@ -4138,6 +4138,7 @@ export const agentStateSchema = zod.object({
   "questionNeedsOpen": zod.boolean().optional(),
   "occurrenceId": zod.string().min(1),
   "reviewPullRequest": zod.number().int().min(1).optional(),
+  "reviewQueueWaiting": zod.literal(true).optional(),
   "ticketFinished": zod.boolean().optional(),
   "oneShot": zod.boolean().optional(),
   "changedAt": zod.string().min(1).optional(),

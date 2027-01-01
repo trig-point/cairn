@@ -352,6 +352,7 @@ export const prStatusFields = zod.object({
 const prStatusSnapshotSchema = prStatusFields.extend({
   repositoryRef: externalRefSchema,
   headOid: commitId,
+  queueStep: zod.enum(["waiting", "testing", "blocked", "failed", "outside", "merged"]).optional(),
   baseBranch: zod.string().min(1).optional(),
   /** Why `checks` was decided without the commit's workflow runs. */
   checksUnread: label(200).optional(),

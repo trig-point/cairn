@@ -215,6 +215,7 @@ export function mapAgentStateMessage(
     ...inputReadyField(message.inputReady),
     ...hasWorkedField(message.hasWorked),
     ...reviewPullRequestField(message.reviewPullRequest),
+    ...(message.reviewQueueWaiting === true ? { reviewQueueWaiting: true } : {}),
     ...oneShotField(message.oneShot),
     questionId: message.questionId,
     ...questionFields(message),

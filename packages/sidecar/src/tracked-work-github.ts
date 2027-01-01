@@ -4,6 +4,7 @@ import { readKeel as parseKeel } from "@cairn/contract/keel";
 import { isFinalMergeSnapshot, KEEL_CHANGES_PATH, KEEL_NOT_FOUND, KEEL_REF_NOT_FOUND, REPOSITORY_WORKFLOW_PATH, repositoryWorkflowSchema, sourceSnapshotSchemas, type ExternalRef, type KeelSource, type RefreshResult } from "@cairn/contract/tracked-work";
 import type { OwnerAccess } from "./github-access.ts";
 import { CHECK_ROLLUP_FIELDS, headChecksOf } from "./github-check-runs.ts";
+import { addContexts, isQueueCheck, queueStateOf } from "./readiness-checks-reader.ts";
 import { GitHubRest, type GitHubRestReply, type GitHubRestResource } from "./github-rest.ts";
 import { runsTime, WorkflowRunReads, type RunsTime } from "./github-workflow-runs.ts";
 import { LOOKUP_POINTS_SHARE, MAP_POINTS_SHARE, namesRateLimit, readGitHubBody, PR_STATUS_INTERVAL_MS, READINESS_BACKGROUND_POINTS_PERCENT, READINESS_POINTS_PERCENT, REQUEST_TIMEOUT_MS, SECONDARY_LIMIT_MINIMUM_MS, SendGate, STATUS_POINTS_SHARE, type GatedRead } from "./tracked-work-limits.ts";
@@ -58,6 +59,7 @@ export type GitHubMergeReaderOptions = Readonly<{
   fetchRequest?: typeof fetch;
   now?: () => Date;
   caps?: Partial<MergeReadCaps>;
+  diagnostics?: (message: string) => void;
 }>;
 
 /** `record` is false when the failure says nothing about the file: a deferred credential, the budget, a cooldown or an abort. */
@@ -103,6 +105,8 @@ export class GitHubMergeReader {
   readonly #fetch: typeof fetch;
   readonly #now: () => Date;
   readonly #caps: MergeReadCaps;
+  readonly #unknownQueueTitles = new Set<string>();
+  readonly #diagnostics: (message: string) => void;
   #requestBudgetIntervalMs: () => number;
   readonly #gates = new Map<string, SendGate>();
   readonly #deniedGeneration = new Map<string, string>();
@@ -129,6 +133,7 @@ export class GitHubMergeReader {
     this.#rest = new GitHubRest(this.#fetch, this.#now);
     this.#workflowRuns = new WorkflowRunReads(this.#rest, this.#now);
     this.#caps = { ...MERGE_READ_CAPS, ...options.caps };
+    this.#diagnostics = options.diagnostics ?? (() => undefined);
     const first = options.refreshIntervalMs;
     this.#requestBudgetIntervalMs = () => first;
     if (!Number.isFinite(first) || first <= 0) throw new RangeError("The poll interval must be a positive number");
@@ -170,7 +175,11 @@ export class GitHubMergeReader {
   }
 
   readPrStatuses(refs: readonly ExternalRef[], signal: AbortSignal): Promise<PrReads<"pr-status">> {
-    return this.#readPrs({ role: "pr-status", parse: interpretStatus, terminal: (result) => result.outcome === "read" && result.snapshot.state === "merged" }, refs, signal, false);
+    return this.#readPrs({ role: "pr-status", parse: (pull, repository, errors, readAt) => interpretStatus(pull, repository, errors, readAt, (title) => {
+      if (this.#unknownQueueTitles.has(title)) return;
+      this.#unknownQueueTitles.add(title);
+      this.#diagnostics(`Unknown merge queue check title: ${title}`);
+    }), terminal: (result) => result.outcome === "read" && result.snapshot.state === "merged" }, refs, signal, false);
   }
 
   #readPrs<Role extends PrRole>(query: PrQuery<Role>, refs: readonly ExternalRef[], signal: AbortSignal, knownWindowOnly: boolean): Promise<PrReads<Role>> {
@@ -711,7 +720,7 @@ function queryFor(count: number, role: PrRole): string {
   const parameters = ["$owner: String!", ...indexes.flatMap((index) => [`$name${index}: String!`, `$number${index}: Int!`])];
   const status = role === "pr-status";
   const fields = status
-    ? `createdAt mergedAt isDraft headRefOid baseRefName commits(last: 1) { nodes { commit { oid statusCheckRollup { ${CHECK_ROLLUP_FIELDS} } } } }`
+    ? `createdAt mergedAt isDraft headRefOid baseRefName mergeQueueEntry { state } commits(last: 1) { nodes { commit { oid statusCheckRollup { ${CHECK_ROLLUP_FIELDS} } } } }`
     : "title createdAt merged mergedAt closedAt mergeCommit { oid } headRefOid";
   const aliases = indexes.map((index) => `pr${index}: repository(owner: $owner, name: $name${index}) {
       nameWithOwner databaseId isArchived
@@ -812,18 +821,30 @@ function interpretMerge(pull: Fields, repositoryRef: ExternalRef, errors: readon
   return parsed.success ? { outcome: "read", snapshot: parsed.data, readAt: readAt.toISOString(), sourceChangedAt: state.changedAt } : failed("malformed-response", readAt);
 }
 
-function interpretStatus(pull: Fields, repositoryRef: ExternalRef, errors: readonly Fields[], readAt: Date): RefreshResult<"pr-status"> {
+function interpretStatus(pull: Fields, repositoryRef: ExternalRef, errors: readonly Fields[], readAt: Date, unknownTitle: (title: string) => void): RefreshResult<"pr-status"> {
   const rollupError = (error: Fields) => Array.isArray(error.path) && error.path[1] === "pullRequest" &&
     error.path[2] === "commits" && error.path[6] === "statusCheckRollup";
-  if (errors.some((error) => !rollupError(error))) return failed(errors.some(isForbidden) ? "forbidden" : "read-error", readAt);
+  const queueError = (error: Fields) => Array.isArray(error.path) && error.path[1] === "pullRequest" && error.path[2] === "mergeQueueEntry";
+  if (errors.some((error) => !rollupError(error) && !queueError(error))) return failed(errors.some(isForbidden) ? "forbidden" : "read-error", readAt);
   const nodes = record(pull.commits)?.nodes;
   const head = Array.isArray(nodes) && nodes.length === 1 ? record(record(nodes[0])?.commit) : undefined;
   if (pull.state === "OPEN" && head === undefined) return failed("malformed-response", readAt);
   const rollup = head?.statusCheckRollup;
   const read = head?.oid === pull.headRefOid ? headChecksOf(rollup, errors) : undefined;
+  const contexts = record(record(rollup)?.contexts);
+  const checkNodes = contexts?.nodes;
+  const runs: Parameters<typeof addContexts>[1] = [];
+  const complete = read !== undefined && !errors.some(rollupError) && Array.isArray(checkNodes) && contexts?.totalCount === checkNodes.length;
+  const queueNodes = complete ? checkNodes.filter((node: unknown) => {
+    const item = record(node);
+    return item?.__typename === "CheckRun" && isQueueCheck(item.name, record(record(item.checkSuite)?.app)?.databaseId);
+  }) : [];
+  const valid = addContexts(queueNodes, runs, []);
+  const step = complete && valid ? queueStateOf(errors.some(queueError) ? {} : pull, runs, unknownTitle).step : undefined;
   const checks = read === undefined ? "unknown" : read.state === "running" ? "pending" : read.state;
   const state = typeof pull.state === "string" && ["OPEN", "CLOSED", "MERGED"].includes(pull.state) ? pull.state.toLowerCase() : null;
   const parsed = sourceSnapshotSchemas["pr-status"].safeParse({ repositoryRef, state, draft: pull.isDraft, headOid: pull.headRefOid, checks, ...pull.archived === true ? { archived: true } : {},
+    ...(step === undefined ? {} : { queueStep: step }),
     ...typeof pull.baseRefName === "string" && pull.baseRefName.length > 0 ? { baseBranch: pull.baseRefName } : {},
     ...read !== undefined && "runsUnread" in read ? { checksUnread: `workflow runs ${read.runsUnread}` } : {},
     ...timeField("openedAt", pull.createdAt), ...timeField("mergedAt", pull.mergedAt) });

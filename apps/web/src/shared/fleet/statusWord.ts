@@ -24,6 +24,7 @@ export type StatusWordRow = Pick<
   | "agentKind"
   | "activeRun"
   | "reviewPullRequest"
+  | "reviewQueueWaiting"
 >;
 
 const unknownWord: StatusWord = { word: "unknown", tone: "needs-human", title: "state unknown" };
@@ -82,7 +83,7 @@ function waitingWord(row: StatusWordRow): StatusWord {
   const busy = notAtRestWord(row);
   if (busy !== undefined) return busy;
   if (isInReview(row)) {
-    return { word: "in PR", tone: "ink-2", title: `pull request #${String(row.reviewPullRequest)}` };
+    return { word: row.reviewQueueWaiting === true ? "waiting for batch" : "in PR", tone: "ink-2", title: `pull request #${String(row.reviewPullRequest)}` };
   }
   return { word: "idle", tone: "ink-2", title: "idle" };
 }

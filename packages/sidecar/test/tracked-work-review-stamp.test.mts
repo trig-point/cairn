@@ -8,6 +8,7 @@ import type { ExternalRef, RefreshScope } from "@cairn/contract/tracked-work";
 import { FeedConsumer, type RawAgentSnapshot } from "../src/feed/index.ts";
 import { ScriptedFeedSource } from "./kill-harness.mts";
 import { startReviewStamps } from "../src/tracked-work-review-stamp.ts";
+import { PR_STATUS_MAX_AGE_MS } from "../src/tracked-work-limits.ts";
 import { TrackedWorkStore } from "../src/tracked-work-store.ts";
 
 const LINEAR = new URL(LINEAR_GRAPHQL_ENDPOINT).origin;
@@ -56,8 +57,8 @@ function tracked(context: TestContext) {
   assert.equal(store.register({ projectRef: PROJECT, words: "board", tier: "now", doneCheck: { kind: "merged-prs" } }).kind, "registered");
   commit(PROJECT, { role: "membership" }, { outcome: "read", snapshot: { members: [member("CAI-1")] } });
   commit(ISSUE, { role: "open-links" }, { outcome: "read", snapshot: { links: [{ prRef: PR }] } });
-  const pullRequest = (state: "open" | "closed" | "merged", { draft = false, readAt = NOW } = {}) => commit(PR, { role: "pr-status" },
-    { outcome: "read", snapshot: { repositoryRef: { connectionId: "github", externalId: "trig-point/cairn" }, state, draft, checks: "passed", headOid: "a".repeat(40) } }, readAt);
+  const pullRequest = (state: "open" | "closed" | "merged", { draft = false, readAt = NOW, queueStep = undefined as "waiting" | "testing" | undefined } = {}) => commit(PR, { role: "pr-status" },
+    { outcome: "read", snapshot: { repositoryRef: { connectionId: "github", externalId: "trig-point/cairn" }, state, draft, checks: "passed", headOid: "a".repeat(40), ...(queueStep === undefined ? {} : { queueStep }) } }, readAt);
   const members = (project: ExternalRef, keys: readonly string[], category = "started") => {
     commit(project, { role: "membership" }, { outcome: "read", snapshot: { members: keys.map((key) => member(key, category)) } });
   };
@@ -66,7 +67,8 @@ function tracked(context: TestContext) {
   const read = (project: ExternalRef, list: readonly object[], startedAt: number, readAt: number) =>
     commit(project, { role: "membership" }, { outcome: "read", snapshot: { members: list } }, readAt, startedAt);
   const failedRead = (readAt: number) => commit(PROJECT, { role: "membership" }, { outcome: "failed", failure: "Source timed out" }, readAt);
-  return { read, failedRead, store, pullRequest, members, unstarted, commitMembers, path: join(directory, "tracked-work.sqlite") };
+  const failedPull = () => commit(PR, { role: "pr-status" }, { outcome: "failed", failure: "Source timed out" });
+  return { read, failedRead, failedPull, store, pullRequest, members, unstarted, commitMembers, path: join(directory, "tracked-work.sqlite") };
 }
 
 void test("only an open pull request with a recent status read names a ticket in review", async (context) => {
@@ -86,6 +88,39 @@ void test("only an open pull request with a recent status read names a ticket in
     arrange(run);
     assert.deepEqual(stamps(() => run.store, ready, NOW + age).last(), expected);
   });
+});
+
+void test("a fresh waiting queue step reaches the lane and clears when it changes", (context) => {
+  const run = tracked(context);
+  const source = new ScriptedFeedSource("node");
+  const consumer = new FeedConsumer([source], { heartbeatSilenceMs: 60_000 });
+  context.after(() => consumer.close());
+  const seen: (true | undefined)[] = [];
+  consumer.subscribe(({ message }) => { if (message.type === "agent.state" && message.name === "builder") seen.push(message.reviewQueueWaiting); });
+  source.open();
+  source.list([{ terminal_id: "terminal-builder", agent_status: "idle", agent: "claude", name: "builder",
+    agent_session: { source: "herdr:claude", agent: "claude", kind: "id", value: "session-builder" }, pane_id: "pane-builder", workspace_id: "workspace", role: "lane", lane_ticket: ISSUE.externalId.slice(3) }]);
+  let tick: (() => void) | undefined;
+  let now = NOW;
+  run.pullRequest("open", { queueStep: "waiting" });
+  startReviewStamps({ staleAfterMs, store: () => run.store, ready: () => NONE, feed: consumer, now: () => now, onError: assert.ifError,
+    timer: (callback) => { tick = callback; return () => undefined; } });
+  assert.equal(consumer.getRoster()[0]!.message.reviewQueueWaiting, true);
+  run.pullRequest("open", { queueStep: "testing" });
+  tick!();
+  assert.equal(consumer.getRoster()[0]!.message.reviewQueueWaiting, undefined);
+  run.pullRequest("open", { queueStep: "waiting" });
+  tick!();
+  run.failedPull();
+  tick!();
+  assert.equal(consumer.getRoster()[0]!.message.reviewQueueWaiting, undefined);
+  assert.deepEqual(seen.slice(-2), [true, undefined]);
+  run.pullRequest("open", { queueStep: "waiting" });
+  tick!();
+  assert.equal(consumer.getRoster()[0]!.message.reviewQueueWaiting, true);
+  now += PR_STATUS_MAX_AGE_MS + 1;
+  tick!();
+  assert.equal(consumer.getRoster()[0]!.message.reviewQueueWaiting, undefined);
 });
 
 void test("a project's membership is parsed again only after a new read of it, or from another store", (context) => {

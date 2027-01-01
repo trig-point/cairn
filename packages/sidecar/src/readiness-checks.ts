@@ -8,7 +8,7 @@ export type WorkflowRunRef = Readonly<{ id: number; attempt: number; workflow: n
  * A check run of the head commit; `run` only for one that a workflow made. `superseded`: GitHub no longer lists it
  * among the latest jobs of its run.
  */
-export type CommitCheckRun = Readonly<{ id: number; name: string; app: number | null; answer: RequiredCheckAnswer; conclusion?: CheckConclusion; run?: WorkflowRunRef; superseded?: boolean }>;
+export type CommitCheckRun = Readonly<{ id: number; name: string; app: number | null; answer: RequiredCheckAnswer; title?: string | null; conclusion?: CheckConclusion; run?: WorkflowRunRef; superseded?: boolean }>;
 export type CommitStatus = Readonly<{ name: string; answer: RequiredCheckAnswer }>;
 
 export type CommitFacts = Readonly<{

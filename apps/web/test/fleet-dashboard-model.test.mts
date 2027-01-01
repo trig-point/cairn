@@ -203,6 +203,12 @@ void test("a card in review leaves out its age, and keeps it once the lane works
   assert.deepEqual([time({ assignment: "waiting" }), time({ assignment: "working" })], ["", "4m"]);
 });
 
+void test("a card waiting for a merge batch leaves out its age", () => {
+  const row = agent("lane", { reviewPullRequest: 42, reviewQueueWaiting: true, quietSeconds: 240, assignment: "waiting" });
+  const status = cardStatus({ row, needsYou: null });
+  assert.deepEqual([status.word, status.time], ["waiting for batch", ""]);
+});
+
 void test("a card's hover text names the last answer when its values come from it", () => {
   const row = agent("lane", { model: "claude-opus-5-5", effort: "low", harness: "claude", launchSource: "requested",
     modelSource: "live", effortSource: "live" });

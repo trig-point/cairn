@@ -276,3 +276,9 @@ void test("a lane at rest with an open pull request reads in PR, and any busier 
     ["in PR", "working", "blocked", "idle", "unknown"],
   );
 });
+
+void test("a resting lane waiting for a merge batch keeps its pull request number", () => {
+  const lane: StatusWordRow = { feed: "live", liveness: "idle", assignment: "waiting", reviewPullRequest: 42, reviewQueueWaiting: true };
+  assert.deepEqual(statusWord(lane), { word: "waiting for batch", tone: "ink-2", title: "pull request #42" });
+  assert.equal(statusWord({ feed: "live", liveness: "idle", assignment: "waiting", reviewQueueWaiting: true }).word, "idle");
+});

@@ -10,7 +10,7 @@ export type CheckConclusion = keyof typeof CHECK_VERDICTS;
 
 /** The fields both pull request readers select on a commit's `statusCheckRollup`. */
 export const CHECK_ROLLUP_FIELDS = `state contexts(first: 100) { totalCount checkRunCountsByState { state count } statusContextCountsByState { state count } nodes { __typename
-  ... on CheckRun { name status conclusion checkSuite { app { slug } workflowRun { databaseId runAttempt event workflow { id } } } }
+  ... on CheckRun { databaseId name title status conclusion checkSuite { app { slug databaseId } workflowRun { databaseId runAttempt event workflow { id } } } }
   ... on StatusContext { context state } } }`;
 
 export type HeadChecks =
