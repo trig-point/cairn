@@ -77,7 +77,7 @@ void test("startup reason codes survive both codecs and reject private or malfor
     const frame = { type: "connector.agent.spawn.reply", requestId: "request", result: reply };
     assert.deepEqual(parseSidecarFrame(JSON.stringify(frame)), frame);
   }
-  assert.ok(SPAWN_PERSON_GATE_REASONS.some(reason => reason === ("claude-auto-default" as string)));
+  assert.ok(SPAWN_PERSON_GATE_REASONS.includes("claude-auto-default"));
   for (const reasonCode of ["PRIVATE-PANE-TEXT", "", null, {}, 1]) {
     const reply = { ...facts, reasonCode };
     assert.throws(() => parseSpawnRelayReply(JSON.stringify(reply)), /spawn-relay-invalid-fields/u);

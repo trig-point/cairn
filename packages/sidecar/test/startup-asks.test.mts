@@ -147,7 +147,7 @@ void test("an agent still stuck after 120 seconds raises one ask that names the 
 });
 
 void test("the auto default question raises an ask without quoting its screen", async context => {
-  const screen = `${SECRET}\nMake auto mode your default permission mode${String.fromCharCode(63)}\n❯ Yes, set auto mode as my default permission mode`;
+  const screen = `${SECRET}\nMake auto mode your default permission mode?\n❯ Yes, set auto mode as my default permission mode`;
   const live = await world(context, { screen, feedScreen: screen });
   live.list(asking());
   await live.pass(0);

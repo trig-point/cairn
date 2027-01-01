@@ -1165,7 +1165,7 @@ void test("a rejected prompt with no write reports started without delivery", { 
   assert.deepEqual([leases.heldLeases(), listeners.size], [[], 0]);
 });
 
-const AUTO_DEFAULT_SCREEN = `Make auto mode your default permission mode${String.fromCharCode(63)}\n❯ Yes, set auto mode as my default permission mode`;
+const AUTO_DEFAULT_SCREEN = `Make auto mode your default permission mode?\n❯ Yes, set auto mode as my default permission mode`;
 
 void test("readiness timeout reports only public startup reasons from one pane read", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
   for (const [screen, reasonCode] of [
