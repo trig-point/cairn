@@ -611,14 +611,7 @@ export class LaunchReadback {
       }
       const occupant = occupantKey(snapshot, agentKind);
       const key = switchKey === undefined ? occupant : JSON.stringify([occupant, switchKey]);
-      const confirmed = this.#confirmedGemini.get(snapshot.terminal_id);
-      if (confirmed !== undefined && (saved === undefined || saved.id !== confirmed.switchId || saved.state === "closed")) {
-        this.#confirmedGemini.delete(snapshot.terminal_id);
-        if (saved === undefined && confirmed.key === key) {
-          this.#processStarts.set(snapshot.terminal_id, confirmed.birth);
-          this.#cache.set(key, confirmed.entry);
-        }
-      }
+      this.#installConfirmedGemini(snapshot.terminal_id, key, saved);
       this.#forgetChangedGeminiProcess(snapshot, agentKind, key, processReading);
       liveKeys.add(key);
       const entry = this.#cache.get(key);
@@ -658,6 +651,15 @@ export class LaunchReadback {
       }
     }
     return { ...event, agents };
+  }
+
+  #installConfirmedGemini(terminalId: string, key: string, saved: RawAgentSnapshot["agent_switch"]): void {
+    const confirmed = this.#confirmedGemini.get(terminalId);
+    if (confirmed === undefined || (saved?.id === confirmed.switchId && saved.state !== "closed")) return;
+    this.#confirmedGemini.delete(terminalId);
+    if (saved !== undefined || confirmed.key !== key) return;
+    this.#processStarts.set(terminalId, confirmed.birth);
+    this.#cache.set(key, confirmed.entry);
   }
 
   #forgetChangedGeminiProcess(snapshot: RawAgentSnapshot, kind: SupportedAgentKind, key: string, processReading?: ProcessReadings): void {
