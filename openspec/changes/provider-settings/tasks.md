@@ -442,7 +442,7 @@ A paid key is used only when somebody asks for it and is never a silent fallback
 
 - [x] 10.27 A gateway move keeps the containers' own arguments out of the command log (CAI-8208)
 
-- [ ] 10.28 No new gateway move opens while a machine still has a saved role plan (CAI-8267)
+- [x] 10.28 No new gateway move opens while a machine still has a saved role plan (CAI-8267)
 
 ## 11. The gateways stay up through updates, restarts and failures
 
