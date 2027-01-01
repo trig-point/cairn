@@ -2278,6 +2278,7 @@ async function composeStartedSidecar(
   const inboxAttempts = new ReportAttemptSource(diagnostics);
   const inbox: ReturnType<typeof directorInboxDisposition> = directorInboxDisposition({
     path: statePath + DIRECTOR_INBOX_SUFFIX,
+    inboxPredecessors: successors.inboxPredecessors,
     hosted: configuredUplink !== undefined, feed: consumer,
     identities: senderIdentity, asks: { readDirectorDesignation: () => asks.readDirectorDesignation(),
       postInboxAsk: (...args) => asks.postInboxAsk(...args) }, crewFor: nodeId => inboxFleetMachines?.find(row => row.nodeId === nodeId)?.crew,
@@ -2285,6 +2286,7 @@ async function composeStartedSidecar(
   });
   void afterOpen(() => { inbox.open(); });
   const messageFleet = { feed: consumer, director: () => asks.readDirectorDesignation(), machines: () => [config.daemon.nodeId, ...machineRegistry.snapshot.admitted.map(member => member.nodeId)],
+    successor: successors.successor,
     savedCairnRefs: () => senderIdentity.listRoles().map(row => row.ref),
     savedRole: (ref: AgentRoleRef) => senderIdentity.roleForRef(ref, { explicitOnly: true }),
     // Built at each call: the terminal protection is composed further down.
@@ -2294,6 +2296,7 @@ async function composeStartedSidecar(
   const noticesInbox = reportInbox(messageRouting);
   const agentMessageMachines = messageFleet.machines;
   const agentMessages = openAgentMessages(`${statePath}.agent-messages.sqlite`, {
+    successor: successors.successor,
     routeHeld: message => routeHeldMessage(messageRouting, message),
     mayWrite: (message, target) => mayStillType(messageFleet, message, target),
     feed: consumer, leases, input: inputHandler, holderOf: (nodeId, sessionId) => machineAuthority.holderOf(nodeId, sessionId),
@@ -3095,6 +3098,7 @@ async function composeStartedSidecar(
   }));
   defer(() => { wake.current = directorInboxWake({
     inbox, asks, feed: consumer,
+    predecessors: successors.predecessors,
     ...(configuredUplink === undefined ? {} : { orchestrators: {
       inbox: inbox.hostInbox,
       recipients: () => orchestratorWakeRecipients(messageRouting, senderIdentity),
