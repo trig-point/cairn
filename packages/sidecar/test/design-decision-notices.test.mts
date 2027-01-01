@@ -16,6 +16,8 @@ import { crewNoticeTargets } from "../src/crew-notice.ts";
 import { FeedConsumer } from "../src/feed/consumer.ts";
 import { ScriptedFeedSource, agentList, rawAgent } from "./feed-question-harness.mts";
 import { TEST_HANG_CEILING_MILLISECONDS } from "./helpers.mts";
+import { openFastStore } from "./support/tracked-work-fast-store.mts";
+import { LINEAR_GRAPHQL_ENDPOINT } from "@cairn/contract/config";
 
 void test("director notices batch linked tickets and rearm only after confirmed open work", async context => {
   const folder = mkdtempSync(join(tmpdir(), "design-notices-"));
@@ -113,23 +115,68 @@ void test("unbuilt decisions reach the writer's crew and only its director", asy
   const director = rawAgent("director", { name: "director", role: "director", agent_status: "idle" });
   const designation = { ref: { kind: "session" as const, node: manager.nodeId, value: JSON.stringify(["claude", "session-director"]) },
     label: "director", updatedAt: new Date(0).toISOString() };
-  const reader = { readDecisionTicketStates: () => Promise.resolve({ reads: new Map([["FOX-1", { kind: "read", state: "canceled" }]]) }) };
+  const opened = openFastStore(":memory:");
+  assert.equal(opened.kind, "opened");
+  if (opened.kind !== "opened") return;
+  const store = opened.store, projectRef = { connectionId: "tracker", externalId: "project" }, at = new Date(0).toISOString();
+  const registered = store.register({ projectRef, words: "Build the project", tier: "now", doneCheck: { kind: "merged-prs" } });
+  assert.equal(registered.kind, "registered");
+  if (registered.kind !== "registered") return;
+  assert.equal(store.setOrchestratorName(registered.itemId, "crew-one").kind, "saved");
+  for (const [scope, snapshot] of [
+    [{ role: "project" }, { name: "Project", url: new URL("/project", LINEAR_GRAPHQL_ENDPOINT).href }],
+    [{ role: "membership" }, { members: [{ issueRef: { connectionId: "tracker", externalId: "issue" }, presence: "present", identifier: "FOX-1",
+      title: "Ticket", url: new URL("/issue", LINEAR_GRAPHQL_ENDPOINT).href, teamId: "team", workflowStateId: "todo", workflowStateName: "Todo", category: "unstarted",
+      priorityRank: 2, transitions: [], blockedBy: [], descriptionWait: null, sourceChangedAt: at, completedAt: null }] }],
+  ] as const) {
+    const begun = store.beginRefresh(projectRef, scope, at);
+    if (begun.kind !== "begun") throw new Error("Refresh did not start");
+    assert.equal(store.commitRefresh(begun.ticket, { readAt: at, sourceChangedAt: null, outcome: "read", snapshot } as never).kind, "accepted");
+  }
+  const emptyProject = { connectionId: "tracker", externalId: "empty-project" };
+  const otherRegistered = store.register({ projectRef: emptyProject, words: "Build another project", tier: "now", doneCheck: { kind: "merged-prs" } });
+  assert.equal(otherRegistered.kind, "registered");
+  if (otherRegistered.kind !== "registered") return;
+  for (const [scope, snapshot] of [
+    [{ role: "project" }, { name: "Other project", url: new URL("/other", LINEAR_GRAPHQL_ENDPOINT).href }],
+    [{ role: "membership" }, { members: [{ issueRef: { connectionId: "tracker", externalId: "other-issue" }, presence: "present", identifier: "FOX-2",
+      title: "Ticket", url: new URL("/other-issue", LINEAR_GRAPHQL_ENDPOINT).href, teamId: "team", workflowStateId: "todo", workflowStateName: "Todo", category: "unstarted",
+      priorityRank: 2, transitions: [], blockedBy: [], descriptionWait: null, sourceChangedAt: at, completedAt: null }] }],
+  ] as const) {
+    const begun = store.beginRefresh(emptyProject, scope, at);
+    if (begun.kind !== "begun") throw new Error("Refresh did not start");
+    assert.equal(store.commitRefresh(begun.ticket, { readAt: at, sourceChangedAt: null, outcome: "read", snapshot } as never).kind, "accepted");
+  }
+  const reader = { readDecisionTicketStates: (keys: readonly string[]) => Promise.resolve({ reads: new Map(keys.map(key => [key, { kind: "read", state: "canceled" }])) }) };
   try {
     source.open(1); manager.open(1); manager.emit(agentList([director]));
     for (const scenario of [
       { name: "directed", crews: ["crew-one"], expected: ["session-crew", "session-director"] },
       { name: "foreign", crews: [], expected: ["session-crew"] },
+      { name: "gone writer, foreign project", crews: [], expected: ["session-crew"], gone: true },
+      { name: "gone writer, directed project", crews: ["crew-one"], expected: ["session-crew", "session-director"], gone: true },
+      { name: "gone writer, directed offline crew", crews: ["crew-one"], expected: ["session-director"], gone: true, offline: true },
+      { name: "gone writer, foreign offline crew", crews: [], expected: [], gone: true, offline: true },
+      { name: "gone writer, first tracked ticket", crews: ["crew-one"], expected: ["session-crew", "session-director"], gone: true, earlier: true },
+      { name: "gone writer, first crew is foreign", crews: ["crew-one"], expected: ["session-other"], gone: true, earlier: true, twoCrews: true },
+      { name: "gone writer, first crew is directed", crews: ["crew-one"], expected: ["session-crew", "session-director"], gone: true, twoCrews: true },
+      { name: "gone writer, unreadable crews", crews: ["crew-one"], expected: ["session-crew"], gone: true, unread: true },
+      { name: "gone writer, project without crew", crews: ["crew-one"], expected: ["session-director"], gone: true, unnamed: true, unknown: true },
       { name: "unknown writer", crews: [], expected: ["session-director"], unknown: true },
       { name: "duplicate crew", crews: ["crew-one"], expected: ["session-director"], duplicate: true, unknown: true },
       { name: "unreadable crews", crews: ["crew-one"], expected: ["session-crew"], unread: true },
     ] as const) {
-      source.emit(agentList([crew, lane, ...("duplicate" in scenario ? [rawAgent("duplicate", { name: "crew-one", role: "orchestrator" })] : [])]));
-      const entry: CheckedDesignDecision = { entry: { id: scenario.name, tickets: ["FOX-1"], words: "Words", covers: "work", proof: "test", node: source.nodeId,
-        writtenBy: "unknown" in scenario && !("duplicate" in scenario) ? "missing" : "writer", receipt: { kind: "none", reason: "test", conversation: "test" }, writtenAt: "date", saidAt: "date" }, check: { result: "found" } };
+      source.emit(agentList("offline" in scenario ? [] : [crew, ...("gone" in scenario ? [] : [lane]), ...("twoCrews" in scenario ? [rawAgent("other", { name: "crew-two", role: "orchestrator" })] : []), ...("duplicate" in scenario ? [rawAgent("duplicate", { name: "crew-one", role: "orchestrator" })] : [])]));
+      assert.equal(store.setOrchestratorName(registered.itemId, "unnamed" in scenario ? null : "crew-one").kind, "saved");
+      assert.equal(store.setOrchestratorName(otherRegistered.itemId, "twoCrews" in scenario ? "crew-two" : null).kind, "saved");
+      const tickets = "earlier" in scenario ? ["FOX-2", "FOX-1"] : "twoCrews" in scenario ? ["FOX-1", "FOX-2"] : "unknown" in scenario && !("duplicate" in scenario) && !("unnamed" in scenario) ? ["FOX-2"] : ["FOX-1"];
+      const entry: CheckedDesignDecision = { entry: { id: scenario.name, tickets, words: "Words", covers: "work", proof: "test", node: source.nodeId,
+        writtenBy: "gone" in scenario || ("unknown" in scenario && !("duplicate" in scenario)) ? "missing" : "writer", receipt: { kind: "none", reason: "test", conversation: "test" }, writtenAt: "date", saidAt: "date" }, check: { result: "found" } };
+      let current = entry;
       let unread = "unread" in scenario;
       const sent: { sessionId: string; text: string; receipts: NoticeReceipts }[] = [], errors: unknown[] = [];
-      const notices = designDecisionNotices({ statePath: join(folder, scenario.name), decisions: () => ({ kind: "read", decisions: [entry] }),
-        recipients: subject => crewNoticeTargets(feed, subject, () => designation, () => { if (unread) throw new Error("Crew list unreadable"); return scenario.crews; }, undefined, error => errors.push(error)),
+      const notices = designDecisionNotices({ statePath: join(folder, scenario.name), decisions: () => ({ kind: "read", decisions: [current] }),
+        recipients: subject => crewNoticeTargets(feed, subject, () => designation, () => { if (unread) throw new Error("Crew list unreadable"); return scenario.crews; }, store, error => errors.push(error)),
         reports: { submitNotice: (target, text, receipts) => { assert.ok(receipts); sent.push({ sessionId: target.sessionId, text, receipts }); } }, diagnostics: error => errors.push(error) });
       const poll = () => notices(() => ({ reader } as never), new AbortController().signal);
       await poll();
@@ -144,6 +191,12 @@ void test("unbuilt decisions reach the writer's crew and only its director", asy
       }
       await poll();
       assert.equal(sent.length, scenario.expected.length + ("unread" in scenario ? 1 : 0), scenario.name);
+      if ("offline" in scenario && scenario.crews.length === 0) {
+        assert.equal(errors.filter(error => /not sent.*foreign/u.test(String(error))).length, 1);
+        current = { ...entry, entry: { ...entry.entry, tickets: ["FOX-1", "FOX-2"] } };
+        await poll(); await poll();
+        assert.equal(errors.filter(error => /not sent.*foreign/u.test(String(error))).length, 2);
+      }
     }
-  } finally { feed.close(); }
+  } finally { feed.close(); store.close(); }
 });

@@ -51,6 +51,7 @@ export function designDecisionNotices({ statePath, decisions, recipients, report
 }>) {
   const pending = new Map<string, { id: string }>();
   const receipts = new Map<string, { id: string; hash: string; outcome: ReportOutcome }>();
+  const logged = new Map<string, string>();
   let wanted = new Map<string, string>(), reading = false;
   function withStore<Value>(run: (db: ReturnType<typeof openWalStore>) => Value): Value {
     const db = openWalStore(statePath + DESIGN_DECISION_NOTICES_SUFFIX, "design decision notices", schema);
@@ -67,6 +68,7 @@ export function designDecisionNotices({ statePath, decisions, recipients, report
     db.prepare("DELETE FROM notices WHERE decision_id NOT IN (SELECT value FROM json_each(?))").run(JSON.stringify([...active]));
     for (const [key, receipt] of receipts) if (!active.has(receipt.id)) receipts.delete(key);
     for (const [key, attempt] of pending) if (!active.has(attempt.id)) pending.delete(key);
+    for (const id of logged.keys()) if (!active.has(id)) logged.delete(id);
   }
   function send(id: string, hash: string, subject: CrewNoticeSubject, audience: "crew" | "director", target: NoticeTarget,
     unknown: boolean, signal: AbortSignal) {
@@ -91,7 +93,7 @@ export function designDecisionNotices({ statePath, decisions, recipients, report
             if (current.kind !== "read") return false;
             const entry = current.decisions.find(decision => decision.entry.id === id)?.entry;
             if (entry === undefined || ticketsHash(entry.tickets) !== hash) return false;
-            const pane = recipients({ node: entry.node, name: entry.writtenBy })[audience];
+            const pane = recipients({ node: entry.node, name: entry.writtenBy, tickets: entry.tickets })[audience];
             return pane?.nodeId === target.nodeId && pane.sessionId === target.sessionId && pane.occurrenceId === target.occurrenceId &&
               entry.node === subject.node && entry.writtenBy === subject.name;
           } catch (error) { diagnostics(error); return false; }
@@ -132,12 +134,16 @@ export function designDecisionNotices({ statePath, decisions, recipients, report
       for (const [id, hash] of next) {
         try {
           const entry = current.decisions.find(decision => decision.entry.id === id)!.entry;
-          const subject = { node: entry.node, name: entry.writtenBy };
+          const subject = { node: entry.node, name: entry.writtenBy, tickets: entry.tickets };
           const targets = recipients(subject);
           if (targets.crew !== undefined) send(id, hash, subject, "crew", targets.crew, false, signal);
           if (targets.director !== undefined && (targets.crew?.nodeId !== targets.director.nodeId || targets.crew.sessionId !== targets.director.sessionId))
             send(id, hash, subject, "director", targets.director, targets.unknown, signal);
-          if (targets.crew === undefined && targets.director === undefined) diagnostics(`Design decision ${id}: notice not sent, no receiver available`);
+          if (targets.crew === undefined && targets.director === undefined && logged.get(id) !== hash) {
+            const why = targets.unread ? "crew information unreadable" : targets.unknown ? "no receiver available"
+              : targets.directed ? "director unavailable" : "foreign crew unavailable";
+            logged.set(id, hash); diagnostics(`Design decision ${id}: notice not sent, ${why}`);
+          }
         } catch (error) { diagnostics(error); }
       }
     } catch (error) { wanted.clear(); diagnostics(error); }
