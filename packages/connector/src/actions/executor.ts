@@ -6031,7 +6031,7 @@ export class ActionExecutor {
     const { sessionId, permissionMode, home: { paneId } } = saved;
     if (saved.codexSpeed !== undefined) {
       if (this.ownSignIn?.() !== true) throw switchRefusal("routeChanged");
-      requireSavedOwnLogin("codex", this.switchRoute);
+      requireSavedOwnLogin("codex", true, this.switchRoute);
     }
     const resume = { kind: "codex" as const, sessionId };
     const held = await this.switchCheck("conversationUnreadable", () => this.checkResume(entry,
@@ -7127,7 +7127,7 @@ export class ActionExecutor {
       this.onDiagnostic(`agent.start ${request.payload.name} refused: ${corpusMcpFlags.reason}`);
       throw new ActionRefusalError(corpusMcpFlags.code ?? "invalid-payload", corpusMcpFlags.reason, corpusMcpFlags.startCause);
     }
-    if (local?.ownLogin === true && (kind === "claude" || kind === "codex")) requireSavedOwnLogin(kind, this.switchRoute);
+    requireSavedOwnLogin(kind, local?.ownLogin, this.switchRoute);
     const held = this.takeClaudeResume(entry, request, account);
     const pinned = held === undefined ? await this.checkCodexLaunch(entry, request) : undefined;
     const resume = held === undefined ? await this.resumeTarget(entry, pinned?.launch.resumeFlags !== undefined, early, unstartedPane)
@@ -11583,8 +11583,9 @@ function switchRefusal(words: keyof typeof SWITCH_WORDS): ActionRefusalError {
 }
 
 // Only for such a switch does a missing route mean the machine's own login, never a route configured since its save.
-function requireSavedOwnLogin(kind: "claude" | "codex", switchRoute: ActionExecutorOptions["switchRoute"]): void {
-  if (switchRoute?.(kind).current?.route === "configured") throw switchRefusal("routeChanged");
+function requireSavedOwnLogin(kind: string, ownLogin: true | undefined, switchRoute: ActionExecutorOptions["switchRoute"]): void {
+  if (ownLogin === true && (kind === "claude" || kind === "codex")
+    && switchRoute?.(kind).current?.route === "configured") throw switchRefusal("routeChanged");
 }
 
 // A paid key always runs through the gateway, whatever the switch was saved on.
