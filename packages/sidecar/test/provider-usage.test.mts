@@ -1072,6 +1072,7 @@ void test("SocialData claims the hour once and waits an hour after a short 429",
   const count = requests.length;
   await first.poll();
   assert.equal(requests.length, count);
+  assert.equal(first.read()?.posts, undefined);
 });
 
 void test("SocialData omits absent settings and rechecks a refused key with an old due row", async context => {
@@ -1094,6 +1095,9 @@ void test("SocialData omits absent settings and rechecks a refused key with an o
   await refused.poll();
   assert.equal(errors.filter(error => error.includes("key refused")).length, 2);
   assert.equal(requests.length, 1);
+  state.now += 300_000;
+  await refused.poll();
+  assert.equal(errors.filter(error => error.includes("key refused")).length, 2);
   repair();
   state.now += 300_000;
   await refused.poll();
@@ -1133,13 +1137,20 @@ void test("SocialData bounds pages and validates rows before filtering reset tex
   for (const [mode, expected, count] of [
     ["limit", "incomplete", 5], ["repeat", "incomplete", 2], ["duplicates", "read", 3],
     ["bad", "unread", 1], ["empty", "read", 2], ["filtered", "read", 1],
+    ["second failure", "incomplete", 2], ["401", "refused", 1], ["403", "refused", 1],
   ] as const) {
     const { state, requests, notices, openNews } = await resetPostsFixture(context);
+    const news = openNews();
+    await news.poll();
+    state.now += postsHour;
+    requests.length = 0;
     const id = idAt(state.now - 100);
     state.posts = () => {
       const page = requests.length;
       if (mode === "bad") return postPage([{ id_str: id }], "next");
-      if (mode === "empty" && page === 2) return postPage([]);
+      if (mode === "empty" && page === 2) return postPage([], "unused-next");
+      if (mode === "second failure" && page === 2) return new Response(null, { status: 503 });
+      if (mode === "401" || mode === "403") return new Response("private response", { status: Number(mode) });
       if (mode === "duplicates" && page === 3) return postPage([postRow(idAt(state.now - 101))]);
       if (mode === "filtered") return postPage([
         {}, { ...postRow(id), retweeted_status: {} }, { ...postRow(id, "New policy"), id_str: idAt(state.now - 101),
@@ -1148,11 +1159,16 @@ void test("SocialData bounds pages and validates rows before filtering reset tex
       return postPage([postRow(mode === "duplicates" ? id : idAt(state.now - page), "No news")],
         mode === "repeat" ? "same" : `page-${page}`);
     };
-    const news = openNews();
     await news.poll();
     assert.equal(news.read()?.posts, expected, mode);
     assert.equal(requests.length, count, mode);
     assert.equal(notices.size, mode === "duplicates" ? 1 : 0, mode);
+    if (mode === "repeat" || mode === "second failure") {
+      state.now += postsHour;
+      state.posts = () => postPage([]);
+      await news.poll();
+      assert.equal(requests.at(-1)?.searchParams.get("query"), requests[0]?.searchParams.get("query"), mode);
+    }
   }
 });
 
