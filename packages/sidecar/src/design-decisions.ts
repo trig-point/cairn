@@ -13,11 +13,15 @@ import {
 } from "./design-decision-store.ts";
 import type { FeedConsumer } from "./feed/index.ts";
 import type { LeaseScheduler } from "./lease/index.ts";
-import type { LookUpTicket } from "./linear-ticket-lookup.ts";
+import type { LookUpTicket, TicketProject } from "./linear-ticket-lookup.ts";
 import { isCurrentLane, UNNAMED_CREW } from "./operator-asks.ts";
+import { matchesTrackedProject } from "./operator-rulings-handler.ts";
 import { briefSource, checkReceipt, receiptToldAt, recheckReceipts, withSource, type ReceiptCheckOptions } from "./receipt-check.ts";
 import type { RouterDispositionTable, RouterHandlerContext } from "./router/router.ts";
 import { displayNameOf, holdsKey, type SenderIdentityStore } from "./sender-identity.ts";
+import { loadItemEvidence } from "./tracked-work-read.ts";
+import { resolvePostMerge, waitsAfterMerge } from "./tracked-work-state.ts";
+import type { TrackedWorkStore } from "./tracked-work-store.ts";
 
 type Result = DesignDecisionResultMessage["result"];
 type Refusal = Extract<Result, { kind: "error" }>;
@@ -27,6 +31,7 @@ type Options = Readonly<{
   feed: Pick<FeedConsumer, "getRoster">;
   identities: SenderIdentityStore;
   lookUp: LookUpTicket;
+  trackedStore: () => TrackedWorkStore | undefined;
   /** Whether no connected workspace has the team, after reading the teams again. */
   lacksTeam: (teamKey: string) => Promise<boolean>;
   /** Saves the question and what `tie` writes beside it, or neither. */
@@ -121,10 +126,20 @@ export function designDecisionDisposition(options: Options): Handler {
 
   async function ticket(key: string, timeIsUp: () => boolean, again = false): Promise<Ticket> {
     try {
-      const answer = (await options.lookUp(key))();
+      let project: TicketProject | null | undefined;
+      let connectionId: string | undefined;
+      const answer = (await options.lookUp(key))((found, connection) => { project = found; connectionId = connection; });
       if (answer.outcome === "read") {
-        const { category } = answer.ticket.status;
-        return { state: category === "completed" ? "done" : category === "canceled" ? "canceled" : "open" };
+        const { category, name: workflowStateName } = answer.ticket.status;
+        if (category !== "completed") return { state: category === "canceled" ? "canceled" : "open" };
+        if (project == null || connectionId === undefined) return { state: "done" };
+        const store = options.trackedStore();
+        if (store === undefined) return { state: "unread" };
+        const matchedProject = project;
+        const items = store.listItems().filter((item) => item.projectRef.connectionId === connectionId
+          && (matchesTrackedProject(store, item, matchedProject.id) || matchesTrackedProject(store, item, matchedProject.slugId)));
+        const workflows = items.map((item) => resolvePostMerge(item, loadItemEvidence(store, item)));
+        return { state: workflows.some((setting) => waitsAfterMerge({ category, workflowStateName }, setting.waiting)) ? "open" : "done" };
       }
       if (answer.reason === "not-found") return { state: "not-found", refusal: `Linear has no ticket ${key}` };
       if (answer.reason !== "not-connected") return { state: "unread" };
