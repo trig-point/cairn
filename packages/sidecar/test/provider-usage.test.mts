@@ -983,11 +983,11 @@ async function resetPostsFixture(context: TestContext, start = Date.parse(observ
   const openNews = (...settings: [unknown?, string?]) => {
     const news = new ResetNews({
       path: settings[1] ?? path, resetPosts: settings.length === 0 ? { keyPath } : settings[0], now: () => state.now, enabled: () => true,
-      ...(realKey ? {} : { readSecret: async (file: string) => existsSync(file) ? key : { refused: "missing fixture file" } }),
+      ...(realKey ? {} : { readSecret: (file: string) => Promise.resolve(existsSync(file) ? key : { refused: "missing fixture file" }) }),
       accounts: () => ({ presence: { codex: true, gemini: true }, codexWeeks: [], samples: {
         codex: [{ id: "account", used: state.used, measuredAt: state.now, refreshAt: state.now + 8 * postsHour }],
       } }),
-      fetch: async (url, init) => {
+      fetch: (url, init) => {
         if (url.hostname === "api.socialdata.tools") {
           requests.push(url);
           assert.equal(url.pathname, "/twitter/search");
@@ -996,18 +996,18 @@ async function resetPostsFixture(context: TestContext, start = Date.parse(observ
           assert.equal(new Headers(init?.headers).get("Authorization"), `Bearer ${key}`);
           assert.equal(init.redirect, "error");
           assert.ok(!url.href.includes(key));
-          return state.posts();
+          return Promise.resolve(state.posts());
         }
-        if (url.hostname === "si-resets.com") return Response.json({ data: [{
+        if (url.hostname === "si-resets.com") return Promise.resolve(Response.json({ data: [{
           id: "codex", scheduled_reset: null, latest_reset: null, active_watch: state.watch === null ? null : {
             tweet_id: state.watch, tweet_url: `https://x.com/thsottiaux/status/${state.watch}`,
             observed_at: new Date(state.now).toISOString(), reset_type: "full",
           },
-        }] });
-        return Response.json({ providers: { openai: { latest_event: state.landed === null ? null : {
+        }] }));
+        return Promise.resolve(Response.json({ providers: { openai: { latest_event: state.landed === null ? null : {
           provider: "openai", type: "regular", occurred_at: new Date(state.now - postsHour).toISOString(),
           source_url: `https://x.com/thsottiaux/status/${state.landed}`,
-        } } } });
+        } } } }));
       },
       post: (id, text) => { if (state.allow) notices.set(id, text); return state.allow; },
       onError: error => errors.push(String(error)),
