@@ -232,12 +232,23 @@ void test("a session that is not proved to be in its pane is refused by name, an
 
 void test("a timed-out parent lookup is retried before posting", { timeout }, async context => {
   const party = { kind: "session", node: "member-orch", value: "session" } as const;
+  const clock = new SteppedClock();
+  let elapsed = 0;
+  const advance = (milliseconds: number) => {
+    let remaining = milliseconds;
+    while (remaining > 0) {
+      const step = Math.min(1_000, remaining);
+      elapsed += step;
+      clock.advance(step);
+      remaining -= step;
+    }
+  };
   const host = await plane(context, ({ requestId, operation }) => {
     if (operation.action !== "post") return [];
+    advance(2_000);
     const entry = { id: operation.id, body: operation.body, sender: party, director: party, postedAt: timestamp, acknowledgedAt: null, askId: null };
     return [{ type: "director.inbox.result", requestId, result: { kind: "entry", entry } }];
   });
-  const clock = new SteppedClock();
   const limits: number[] = [];
   let release!: (answer: { pids: Set<number> }) => void;
   const lateParents = new Promise<{ pids: Set<number> }>(resolve => { release = resolve; });
@@ -248,11 +259,15 @@ void test("a timed-out parent lookup is retried before posting", { timeout }, as
   const secondAnswer = new Promise<void>(resolve => { answerObserved = resolve; });
   const { environment } = await member(context, "member-orch", host.endpoint.url, undefined, () => {
     answers += 1;
-    if (answers === 1) { clock.advance(5_000); release({ pids: new Set([process.pid]) }); }
-    if (answers === 2) { clock.advance(4_999); releaseSecond({ pids: new Set([process.pid]) }); answerObserved(); }
+    if (answers === 1) { advance(5_000); release({ pids: new Set([process.pid]) }); }
+    if (answers === 2) { advance(4_999); releaseSecond({ pids: new Set([process.pid]) }); answerObserved(); }
   });
   const path = await jsonFile(environment, body);
   let reads = 0;
+  const schedule = (callback: () => void, milliseconds: number) => {
+    const handle = clock.set(callback, milliseconds);
+    return () => { clock.clear(handle); };
+  };
   context.mock.method(AbortSignal, "timeout", (milliseconds: number) => {
     limits.push(milliseconds);
     const controller = new AbortController();
@@ -268,15 +283,19 @@ void test("a timed-out parent lookup is retried before posting", { timeout }, as
       return controller.signal;
     },
     paneRead: () => { reads += 1; return reads === 1 ? lateParents : secondParents; },
+    progressClock: { now: () => elapsed, schedule },
     print: () => Promise.resolve(), warn: line => { stderr += `${line}\n`; },
   });
+  assert.equal(reads, 2);
   await secondAnswer;
   context.mock.restoreAll();
   assert.equal(code, 0, stderr);
   assert.deepEqual(limits, [5_000, 5_000]);
-  assert.equal(reads, 2);
   assert.equal(answers, 2);
   assert.equal(host.received.filter(message => message.type === directorInboxRequestSchema.shape.type.value).length, 1);
+  assert.match(stderr, /checking the pane \(2s\)/u);
+  assert.match(stderr, /checking the pane \(4s\)/u);
+  assert.match(stderr, /waiting for the host \(2s\)/u);
 });
 
 void test("the director deadline stops retries without sending a post", { timeout }, async context => {
@@ -325,10 +344,10 @@ void test("the director deadline stops retries without sending a post", { timeou
       print: line => { stdout += line; return Promise.resolve(); },
       warn: line => { stderr += `${line}\n`; },
     });
+    assert.equal(reads, 2, scenario);
     await secondAnswer;
     context.mock.restoreAll();
     assert.equal(code, 2, scenario);
-    assert.equal(reads, 2, scenario);
     assert.equal(answers, 2, scenario);
     assert.deepEqual(limits, [paneMilliseconds, paneMilliseconds], scenario);
     assert.equal(deadline, commandMilliseconds, scenario);
