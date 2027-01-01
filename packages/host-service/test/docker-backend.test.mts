@@ -39,7 +39,8 @@ void test("findGatewayDockerBackend selects native before WSL by recorded contai
   const asked: string[] = [];
   assert.deepEqual(await findGatewayDockerBackend((program, args) => { asked.push(`${program} ${args.join(" ")}`); return Promise.resolve({ exitCode: 0, stdout: `${id}\n` }); }, ids), { kind: "found", backend: "native" });
   assert.deepEqual(asked, ["docker container ls --all --no-trunc --format {{.ID}}"]);
-  assert.deepEqual(await findGatewayDockerBackend((program) => Promise.resolve({ exitCode: 0, stdout: program === "docker" ? "\nother\n" : `other\n${id}\n` }), ids), { kind: "found", backend: "wsl" });
+  assert.deepEqual(await findGatewayDockerBackend((program) => Promise.resolve({ exitCode: 0, stdout: program === "docker" ? "\nother\n" : `other\n${id}\n` }), ids),
+    { kind: "found", backend: "wsl", native: { status: "absent", result: { exitCode: 0, stdout: "\nother\n" } } });
   const bothAbsent = await findGatewayDockerBackend(() => Promise.resolve({ exitCode: 0, stdout: "\n" }), ids);
   assert.deepEqual(bothAbsent, { kind: "not-found", native: { status: "absent", result: { exitCode: 0, stdout: "\n" } }, wsl: { status: "absent", result: { exitCode: 0, stdout: "\n" } } });
   const wslTimedOut = await findGatewayDockerBackend((program) => Promise.resolve({ exitCode: program === "docker" ? 0 : 124, stdout: "" }), ids);

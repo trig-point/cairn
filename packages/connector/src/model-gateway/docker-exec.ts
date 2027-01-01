@@ -14,11 +14,8 @@ export type DockerRun = Readonly<{ exitCode: number; stdout: string }>;
 export type DockerRunner = (argumentsList: readonly string[], input: string | undefined, timeoutMilliseconds: number, signal?: AbortSignal) => Promise<DockerRun>;
 
 export type SystemDockerRunnerOptions = Readonly<{
-  recordPath?: string | (() => string);
-  readContainerIds?: () => Promise<ReadonlySet<string>>;
-  onDiagnostic?: (message: string) => void;
-  now?: () => number;
-  cacheMilliseconds?: number;
+  recordPath?: string | (() => string); readContainerIds?: () => Promise<ReadonlySet<string>>;
+  onDiagnostic?: (message: string) => void; now?: () => number; cacheMilliseconds?: number;
 }>;
 
 const MAX_STDOUT_BYTES = 256 * 1024;
@@ -28,13 +25,8 @@ export const GATEWAY_DOCKER_MATCH_CACHE_MILLISECONDS = 30_000;
 export const ANOTHER_DOCKER_DIAGNOSTIC = "model gateway: another Docker answered without any recorded gateway container";
 const UNREADABLE_RECORD_DIAGNOSTIC = "model gateway: gateway install record could not be read; refusing to select Docker";
 
-type RecordReading =
-  | Readonly<{ kind: "ids"; ids: ReadonlySet<string> }>
-  | Readonly<{ kind: "unreadable"; cause: unknown }>;
-
-type DiscoveryOutcome =
-  | Readonly<{ kind: "backend"; backend: GatewayDockerBackend }>
-  | Readonly<{ kind: "failed"; exitCode: number }>;
+type RecordReading = Readonly<{ kind: "ids"; ids: ReadonlySet<string> }> | Readonly<{ kind: "unreadable"; cause: unknown }>;
+type DiscoveryOutcome = Readonly<{ kind: "backend"; backend: GatewayDockerBackend; absentOther?: GatewayDockerBackend }> | Readonly<{ kind: "failed"; exitCode: number }>;
 
 async function readInstallRecordContainerIds(recordPath: string | (() => string)): Promise<RecordReading> {
   try {
@@ -112,35 +104,31 @@ export function systemDockerRunner(platform: NodeJS.Platform = process.platform,
   let reportedDiagnostic: string | undefined;
   let probeDeadline: number | undefined;
   let discovery: Promise<DiscoveryOutcome> | undefined;
-  const reportOnce = (message: string) => {
-    if (reportedDiagnostic === message) return;
-    reportedDiagnostic = message;
-    options?.onDiagnostic?.(message);
-  };
-  const remember = (backend: GatewayDockerBackend) => {
-    reportedDiagnostic = undefined;
-    remembered = cacheMilliseconds > 0 ? { backend, expiresAt: now() + cacheMilliseconds } : undefined;
-  };
+  const reportOnce = (message: string) => { if (reportedDiagnostic !== message) { reportedDiagnostic = message; options?.onDiagnostic?.(message); } };
+  const remember = (backend: GatewayDockerBackend) => { reportedDiagnostic = undefined; remembered = cacheMilliseconds > 0 ? { backend, expiresAt: now() + cacheMilliseconds } : undefined; };
   const runCommand = (backend: GatewayDockerBackend, argumentsList: readonly string[], input: string | undefined, deadline: number, signal?: AbortSignal) => {
     const remaining = deadline - now();
     if (remaining <= 0) return Promise.resolve({ exitCode: DOCKER_KILLED_EXIT, stdout: "" });
-    return execute(backend === "wsl" ? "wsl.exe" : "docker",
-      backend === "wsl" ? ["--exec", "docker", ...argumentsList] : argumentsList, input, remaining, signal);
+    return execute(backend === "wsl" ? "wsl.exe" : "docker", backend === "wsl" ? ["--exec", "docker", ...argumentsList] : argumentsList, input, remaining, signal);
+  };
+  const selectRecorded = async (probe: (program: string, argumentsList: readonly string[]) => Promise<DockerRun>, ids: ReadonlySet<string>): Promise<DiscoveryOutcome> => {
+    const found = await findGatewayDockerBackend(probe, ids);
+    if (found.kind === "found") {
+      remember(found.backend);
+      return { kind: "backend", backend: found.backend, ...(found.backend === "wsl" && found.native.status === "absent" ? { absentOther: "native" as const } : {}) };
+    }
+    remembered = undefined;
+    if (found.native.result.exitCode === DOCKER_KILLED_EXIT || found.wsl.result.exitCode === DOCKER_KILLED_EXIT || (probeDeadline ?? now()) - now() <= 0) {
+      return { kind: "failed", exitCode: DOCKER_KILLED_EXIT };
+    }
+    if (found.native.status === "absent" && found.wsl.status === "absent") reportOnce(ANOTHER_DOCKER_DIAGNOSTIC);
+    return { kind: "failed", exitCode: DOCKER_MISSING_EXIT };
   };
   const selectBackend = async (probe: (program: string, argumentsList: readonly string[]) => Promise<DockerRun>): Promise<DiscoveryOutcome> => {
     if (hasRecord) {
       const reading = await readIds();
       if (reading.kind === "unreadable") { remembered = undefined; reportOnce(UNREADABLE_RECORD_DIAGNOSTIC); return { kind: "failed", exitCode: DOCKER_MISSING_EXIT }; }
-      if (reading.ids.size > 0) {
-        const found = await findGatewayDockerBackend(probe, reading.ids);
-        if (found.kind === "found") { remember(found.backend); return { kind: "backend", backend: found.backend }; }
-        remembered = undefined;
-        if (found.native.result.exitCode === DOCKER_KILLED_EXIT || found.wsl.result.exitCode === DOCKER_KILLED_EXIT || (probeDeadline ?? now()) - now() <= 0) {
-          return { kind: "failed", exitCode: DOCKER_KILLED_EXIT };
-        }
-        if (found.native.status === "absent" && found.wsl.status === "absent") reportOnce(ANOTHER_DOCKER_DIAGNOSTIC);
-        return { kind: "failed", exitCode: DOCKER_MISSING_EXIT };
-      }
+      if (reading.ids.size > 0) return await selectRecorded(probe, reading.ids);
     }
     const chosen = await createDockerBackendSelector(probe)();
     if (chosen.backend === undefined) {
@@ -178,7 +166,9 @@ export function systemDockerRunner(platform: NodeJS.Platform = process.platform,
     if (result.exitCode === DOCKER_KILLED_EXIT || signal?.aborted) return result;
     const refreshed = await awaitDiscovery(deadline, signal);
     if (refreshed.kind === "failed") return { exitCode: refreshed.exitCode, stdout: "" };
-    return refreshed.backend === cached ? result : await runCommand(refreshed.backend, argumentsList, input, deadline, signal);
+    // Only repeat on another Docker once the previous one is proven not to hold any recorded container.
+    return refreshed.backend !== cached && refreshed.absentOther === cached
+      ? await runCommand(refreshed.backend, argumentsList, input, deadline, signal) : result;
   };
   return async (argumentsList, input, timeoutMilliseconds, signal) => {
     if (platform !== "win32") return execute("docker", argumentsList, input, timeoutMilliseconds, signal);

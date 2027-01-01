@@ -2,7 +2,10 @@ export type DockerProbeResult = Readonly<{ exitCode: number; stdout: string; std
 export type GatewayDockerBackend = "native" | "wsl";
 export type DockerBackendSelection = Readonly<{ backend: GatewayDockerBackend | undefined; result: DockerProbeResult; native: DockerProbeResult; wsl?: DockerProbeResult }>;
 export type GatewayDockerProbe = Readonly<{ status: "absent" | "unavailable"; result: DockerProbeResult }>;
-export type GatewayDockerSearch = Readonly<{ kind: "found"; backend: GatewayDockerBackend }> | Readonly<{ kind: "not-found"; native: GatewayDockerProbe; wsl: GatewayDockerProbe }>;
+export type GatewayDockerSearch =
+  | Readonly<{ kind: "found"; backend: "native" }>
+  | Readonly<{ kind: "found"; backend: "wsl"; native: GatewayDockerProbe }>
+  | Readonly<{ kind: "not-found"; native: GatewayDockerProbe; wsl: GatewayDockerProbe }>;
 
 const CONTAINER_LIST_ARGS = ["container", "ls", "--all", "--no-trunc", "--format", "{{.ID}}"] as const;
 
@@ -23,7 +26,7 @@ export async function findGatewayDockerBackend(
   const native = await inspect("docker", CONTAINER_LIST_ARGS);
   if (native === "found") return { kind: "found", backend: "native" };
   const wsl = await inspect("wsl.exe", ["--exec", "docker", ...CONTAINER_LIST_ARGS]);
-  return wsl === "found" ? { kind: "found", backend: "wsl" } : { kind: "not-found", native, wsl };
+  return wsl === "found" ? { kind: "found", backend: "wsl", native } : { kind: "not-found", native, wsl };
 }
 
 export function createDockerBackendSelector(
