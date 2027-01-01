@@ -167,3 +167,5 @@
 - 2026-12-31 | 16.1, 16.2 | added | operator | The operator asked for Grok 5 lanes and a current Grok setup.
 - 2027-01-01 | 10.24 | added | split | Runs pack and unpack together under the host's existing move record.
 - 2027-01-01 | 10.13 | dependency | split | Waits for the paired transfer in 10.24.
+- 2027-01-01 | 10.25 | added | split | Binds gateway moves to a successful custom image trial.
+- 2027-01-01 | 10.13 | dependency | split | Waits for the custom image move in 10.25.

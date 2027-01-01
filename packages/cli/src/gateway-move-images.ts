@@ -1,8 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { Readable } from "node:stream";
-import { preOpenImageItem, type PreOpenImageTransfer } from "@cairn/contract/host-move";
 import type { MovePlan } from "@cairn/contract/host-move-view";
-import type { createMoveReceiver, MoveTransferOptions } from "@cairn/host-service/move-transfer";
 import { CLIPROXY_CURL_IMAGE } from "@cairn/host-service/cliproxy-management";
 import { finishMuseImageStages, stageMuseHelperImage } from "./cliproxy-install.ts";
 import { CAIRN_CREATED_LABEL } from "./model-gateway-record.ts";
@@ -11,7 +9,11 @@ import { moveClock, type GatewayMoveClock } from "./gateway-move-check.ts";
 import { dockerText } from "./gateway-move-source.ts";
 import type { GatewayMoveContainer, GatewayMoveSource } from "./gateway-move-source-types.ts";
 import type { DockerStream, ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
-import { dockerArgumentPrivacy } from "./gateway-move-plan.ts";
+import { gatewayMoveOwnership, moveLabel } from "./gateway-move-plan.ts";
+import { withGatewayCheckHelpers } from "./gateway-move-check-helpers.ts";
+import { CODEX_LB_CONTAINER_PORT } from "./codex-lb-logins.ts";
+import { resolveHostInstallPaths } from "@cairn/contract/install-config";
+import { buildPlan } from "./model-gateway-install.ts";
 
 const TRIAL_CEILING_MILLISECONDS = 60_000;
 /** An image names its processor as `amd64`, `docker info` as `x86_64`. */
@@ -64,24 +66,19 @@ export function planCustomCodexImage(plan: MovePlan, source: GatewayMoveSource):
   return { ...plan, customCodexImage: custom.imageId };
 }
 
-export function stagePreOpenCodexImage(
-  options: MoveTransferOptions & { record: PreOpenImageTransfer; maxStagingBytes: number },
-  receiver: Awaited<ReturnType<typeof createMoveReceiver>>,
-  privateRoot: string,
-  inputs: Omit<PrepareImagesInputs, "readImage" | "approvedImageId" | "signal">,
-): Promise<PreparedImages> {
-  const { imageId } = options.record;
-  const container = inputs.source.containers.find(item => item.kind === "codex" && item.imageId === imageId && "stream" in item.transfer);
-  if (container === undefined) return Promise.reject(new Error("The approved custom Codex image is missing from the move source."));
-  return receiver.receive(options, [preOpenImageItem(options.record)], privateRoot, async ([item]) => {
-    const input = item!.open();
-    try {
-      return await prepareImages({ ...inputs, source: { ...inputs.source, containers: [container] },
-        approvedImageId: imageId, signal: options.signal, readImage: () => Promise.resolve(input) });
-    } finally {
-      input.destroy();
-      if (!input.closed) await new Promise<void>(resolve => { input.once("close", resolve); });
-    }
+export async function stagePreOpenCodexImage(environment: NodeJS.ProcessEnv, adapter: ModelGatewayDockerAdapter,
+  imageId: string, input: Readable, signal: AbortSignal, clock = moveClock) {
+  return withGatewayCheckHelpers(environment, adapter, [], async helpers => {
+    const name = `cairn-move-try-${randomUUID()}`;
+    const wasPresent = (await listed(adapter, signal)).has(imageId);
+    await helpers.saveTrial(name, { imageId, wasPresent });
+    await importImage(adapter, input, signal, [], imageId);
+    const architecture = await dockerText(adapter, ["image", "inspect", "--format", "{{.Architecture}}", imageId], "read the image architecture", signal);
+    const problem = await tryImage({ adapter, signal, clock }, { name, port: CODEX_LB_CONTAINER_PORT, mountPath: buildPlan(resolveHostInstallPaths(environment, "").cairnState, undefined, ["codex"])!.codexLb.mountPath, architecture },
+      imageId, [], helpers.sourceId);
+    signal.throwIfAborted();
+    if (problem === undefined) helpers.keepTrialImage();
+    return problem === undefined ? undefined : "The hand-built codex-lb image does not run on the destination.";
   });
 }
 
@@ -164,7 +161,8 @@ async function sendImage(inputs: PrepareImagesInputs, container: GatewayMoveCont
     sent = await inputs.readImage(imageId, signal);
     const id = await importImage(adapter, sent, signal, loaded, inputs.approvedImageId);
     progress(`Starting ${plan.name}'s image once`);
-    const problem = await tryImage(inputs, container, id, refusals);
+    const problem = await tryImage(inputs, { name: `${inputs.namePrefix ?? "cairn-move"}-try-${randomUUID()}`, architecture: container.architecture,
+      mountPath: plan.mountPath, port: container.ports.find(port => port.hostPort === plan.ports[0]?.hostPort)!.containerPort }, id, refusals);
     if (problem === undefined) {
       images.set(imageId, id);
       kept = true;
@@ -182,24 +180,27 @@ async function sendImage(inputs: PrepareImagesInputs, container: GatewayMoveCont
 }
 
 /** Starts the image on a throwaway volume without a network and waits until its server listens. */
-async function tryImage({ adapter, signal, namePrefix = "cairn-move", clock = moveClock }: PrepareImagesInputs, container: GatewayMoveContainer,
-  image: string, refusals: GatewayMoveRefusal[]): Promise<GatewayMoveRefusal | undefined> {
-  const name = `${namePrefix}-try-${randomUUID()}`;
-  const { plan } = container;
-  const listening = `:${container.ports.find((port) => port.hostPort === plan.ports[0]?.hostPort)!.containerPort.toString(16).toUpperCase().padStart(4, "0")} `;
+async function tryImage({ adapter, signal, clock = moveClock }: Pick<PrepareImagesInputs, "adapter" | "signal" | "clock">,
+  { name, architecture, port, mountPath }: { name: string; architecture: string; port: number; mountPath: string },
+  image: string, refusals: GatewayMoveRefusal[], owner?: string): Promise<GatewayMoveRefusal | undefined> {
+  const listening = `:${port.toString(16).toUpperCase().padStart(4, "0")} `;
   const cannot = async (): Promise<GatewayMoveRefusal> => {
     signal?.throwIfAborted();
     const machine = await machineArchitecture(adapter, signal);
-    return builtFor(container.architecture) === machine ? refusal("image-cannot-run", `${plan.name}'s image did not start on the new machine.`)
-      : cannotRun(plan.name, container.architecture, machine);
+    return builtFor(architecture) === machine ? refusal("image-cannot-run", "The codex-lb image did not start on the new machine.")
+      : cannotRun("codex-lb", architecture, machine);
   };
+  const label = owner === undefined ? CAIRN_CREATED_LABEL : moveLabel(owner);
   try {
-    await dockerText(adapter, ["volume", "create", "--label", CAIRN_CREATED_LABEL, name], "make a throwaway volume", signal);
-    const args = ["run", "--detach", "--name", name, "--label", CAIRN_CREATED_LABEL, "--network", "none", "--log-driver", "none",
-      ...container.environment.entries().flatMap(([key, value]) => ["--env", `${key}=${value}`]),
-      "--volume", `${name}:${plan.mountPath}`, ...(container.entrypoint === undefined ? [] : ["--entrypoint", container.entrypoint]),
-      image, ...(container.command ?? [])];
-    const started = await adapter.run(args, "capture", signal, dockerArgumentPrivacy(args, args.length - (container.command?.length ?? 0) - 1, plan.environment));
+    if (owner !== undefined && builtFor(architecture) !== await machineArchitecture(adapter, signal)) return await cannot();
+    signal?.throwIfAborted();
+    await dockerText(adapter, ["volume", "create", "--label", label, name], "make a throwaway volume", signal);
+    if (owner !== undefined && (await gatewayMoveOwnership(adapter, "volume", name, owner)).kind !== "ours") {
+      throw new Error("The Codex trial volume is not owned by this trial.");
+    }
+    const args = ["run", "--detach", "--name", name, "--label", label, "--network", "none", "--log-driver", "none",
+      "--volume", `${name}:${mountPath}`, image];
+    const started = await adapter.run(args, "capture", signal);
     if (started.exitCode !== 0) return await cannot();
     const end = clock.now() + TRIAL_CEILING_MILLISECONDS;
     do {
@@ -212,7 +213,9 @@ async function tryImage({ adapter, signal, namePrefix = "cairn-move", clock = mo
     } while (clock.now() < end);
     return await cannot();
   } finally {
-    await removeThrowaway(adapter, ["rm", "--force", name], `container ${name}`, refusals);
-    await removeThrowaway(adapter, ["volume", "rm", name], `volume ${name}`, refusals);
+    if (owner === undefined) {
+      await removeThrowaway(adapter, ["rm", "--force", name], `container ${name}`, refusals);
+      await removeThrowaway(adapter, ["volume", "rm", name], `volume ${name}`, refusals);
+    }
   }
 }
