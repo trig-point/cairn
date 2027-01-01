@@ -240,7 +240,7 @@ import {
 import { PaneRecentReader } from "./pane-recent/index.ts";
 import { SessionListReader } from "./session-list/index.ts";
 import { agentCommandDisposition } from "./agent-command.ts";
-import { agentMessageDisposition, hiddenPanes, mayStillType, orchestratorWakeRecipients, reportInbox, routeHeldMessage } from "./agent-message.ts";
+import { agentMessageDisposition, fleetAgentsDisposition, hiddenPanes, mayStillType, orchestratorWakeRecipients, reportInbox, routeHeldMessage } from "./agent-message.ts";
 import { agentCompactDisposition, CompactPresses } from "./compact-press.ts";
 import { agentRestartsDisposition } from "./agent-restarts.ts";
 import { laneCopiesDisposition } from "./lane-copies-read.ts";
@@ -2552,7 +2552,7 @@ async function composeStartedSidecar(
   const waitingPullRequests = new WaitingPullRequests();
   const boardAgents: { current?: PullRequestAgents | undefined } = {};
   const decisions = () => readDesignDecisionsInForce(asks.openDatabase, diagnostics);
-  const decisionCache = designDecisionReadings(statePath, diagnostics);
+  const decisionCache = designDecisionReadings(statePath, diagnostics, () => hold !== undefined || shuttingDown);
   const directorPane = () => directorNoticeTarget(consumer, readDesignatedDirector());
   const decisionCompliance = designDecisionCompliance({
     decisions,
@@ -2631,6 +2631,7 @@ async function composeStartedSidecar(
   const router = new MessageRouter({
     dispositions: {
       ...controller.createDispositionTable(inbox, inbox.agentInbox),
+      "fleet-agents-request": fleetAgentsDisposition({ ...messageFleet, identities: senderIdentity, inbox: inbox.hostInbox, diagnostics }),
       "workflow-change.request": workflowChanges,
       "pull-request-agent.request": pullRequestAgents.disposition,
       "pull-request-agent.find": pullRequestFindDisposition({ agents: pullRequestAgents, find: createOpenPullRequestFind(githubLookups),

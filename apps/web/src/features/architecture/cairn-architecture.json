@@ -315,7 +315,7 @@
       "name": "Model gateway",
       "technology": "Docker: teamclaude, codex-lb, optional cliproxyapi",
       "description": "Optional shared Claude Code and Codex accounts, and Gemini and Muse via cliproxyapi, on one machine.",
-      "details": "TeamClaude and codex-lb serve shared accounts. CLIProxyAPI serves Gemini and Muse, forwards endpoints, holds paid OpenAI keys and serves its management page. Setup pins images, supports custom codex-lb images, creates logins, tracks removals and stages the Muse usage helper. New pins leave containers running. Host install keeps sign-ins and sweeps old keys before starting services. During moves, commands refuse changes and stop reads saved Docker signals. Packs carry the validated Muse cooldown. Unpacking waits at least 30 minutes before probing. Members use the relay.",
+      "details": "TeamClaude and codex-lb serve shared accounts. CLIProxyAPI serves Gemini and Muse, forwards endpoints, holds paid OpenAI keys and serves its management page. One Grok sign-in can be claimed under paid-grok. Setup pins images, supports custom codex-lb images, creates logins, tracks removals and stages the Muse usage helper. Install preserves sign-ins, and new pins leave containers running. During moves, commands refuse changes and stop reads saved Docker signals. Packs carry the validated Muse cooldown. Unpacking waits at least 30 minutes before probing. Members use the relay.",
       "parent": "cairn",
       "libraries": [],
       "pointers": [
@@ -410,7 +410,7 @@
       "name": "Host update runner",
       "technology": "Node.js, Task Scheduler",
       "description": "Updates the Windows host and rolls back on failure.",
-      "details": "Windows sign-in and minute tasks wake the runner. Under a SQLite lock it journals progress and live time outside the releases and stores. It retries interrupted steps that fit and rolls back if canary cleanup is unconfirmed. Rollback checks the Windows boot before reusing a Herdr baseline and waits for Herdr after a verified reboot. The saved target CLI checks restore admission before services stop. The minute task stays enabled while recovery waits to retry. Before stopping the host, the runner makes online SQLite backups and rehearses the candidate sidecar against them in isolation.",
+      "details": "Windows sign-in and minute tasks launch through a start file that validates the runner in its hash-named folder. The runner journals progress and live time under a SQLite lock, replays steps that fit, and rolls back if canary cleanup is unconfirmed. Rollback verifies the boot before reusing a Herdr baseline and waits for Herdr after a verified reboot. The saved target CLI checks restore admission before services stop. The minute task stays enabled while recovery waits. Before stopping the host, the runner makes online SQLite backups and rehearses the candidate sidecar in isolation.",
       "parent": "cairn",
       "pointers": [
         {
@@ -486,7 +486,7 @@
       "name": "Fleet state",
       "technology": "Files and SQLite on the host",
       "description": "Fleet and work records, inboxes, terminals, images, repos, rulings, app state and review-model-settings.json.",
-      "details": "Host identity, stops, move journals, host-move-view.json, registry, revocations, tracked work, lanes, roster, asks, decisions and notices, readings, PRs, readiness answers, lifts, rulings and receipt checks. Host inboxes keep director entries, two boxes per orchestrator, send receipts, turn notices, live fault reasons and prompt attempts. Stores reset news, agent messages and senders, workflow changes and presses, Compact presses, API retries, sessions, turns, terminals, repos, maps, builds, reports, chat and answer images, Mac Keychain vaults, device keys, history, latch and recovery permit.",
+      "details": "Identity, stops, move journals, host-move-view.json, registry, revocations, tracked work, lanes, roster, asks, decisions, notices, PRs, cached readings and candidates, readiness answers, lifts, rulings and receipt checks. Inboxes keep director entries, two boxes per orchestrator, receipts, turn notices, faults and prompt attempts. Stores reset news, agent messages and senders, workflow changes and presses, Compact presses, API retries, sessions, turns, terminals, repos, maps, builds, reports, chat and answer images, Mac Keychain vaults, device keys, history, latch and recovery permit.",
       "parent": "cairn",
       "pointers": [
         {
@@ -504,6 +504,10 @@
         {
           "path": "packages/sidecar/src/design-decision-store.ts",
           "symbol": "CREATE TABLE IF NOT EXISTS design_decisions "
+        },
+        {
+          "path": "packages/sidecar/src/design-decision-candidate-store.ts",
+          "symbol": "export function designDecisionCandidates("
         },
         {
           "path": "packages/sidecar/src/person-check-store.ts",
@@ -704,7 +708,7 @@
       "name": "Message router",
       "technology": "TypeScript",
       "description": "Sends each browser message to the module that handles it.",
-      "details": "After hello, the router validates and dispatches frames in order and limits lane sockets to allowed messages. For agent stops it checks saved roles in sender identity and reads the director designation and crew list from Operator asks. Machine usage requests can ask for Gemini and Muse limits. The host ages each reading and omits Muse if adding it would exceed the snapshot cap. The router sends subscription updates and host update notices, and records transport drops once per outage for OTLP export.",
+      "details": "After hello, the router validates and dispatches frames in order and limits lane sockets to allowed messages. For agent stops it checks saved roles in sender identity and reads the director designation and crew list from Operator asks. Machine usage requests can ask for Gemini and Muse limits. The host ages each reading and omits Muse if adding it would exceed the snapshot cap. The router sends subscription updates and host update notices, and records transport drops once per outage for OTLP export. It routes fleet_agents_read, inbox reads of urgent reasons, and urgent sends.",
       "parent": "sidecar",
       "pointers": [
         {
@@ -2525,7 +2529,7 @@
       "from": "connector-gateway",
       "to": "model-gateway",
       "kind": "http",
-      "label": "Sends on allowed Claude, Gemini and Muse streams, and Codex",
+      "label": "Routes shared model requests and named Grok requests",
       "pointers": [
         {
           "path": "packages/connector/src/model-gateway/gateway-pool.ts",
@@ -2712,7 +2716,7 @@
       "from": "mcp-server",
       "to": "sidecar-uplink",
       "kind": "websocket",
-      "label": "Work, PRs, inbox, urgent sends, actions and review settings",
+      "label": "Work, PRs, inbox, agents, sends, actions and review settings",
       "pointers": [
         {
           "path": "packages/mcp/src/director-tools.ts",
@@ -2721,6 +2725,10 @@
         {
           "path": "packages/mcp/src/director-tools.ts",
           "symbol": "registrar.registerTool(\"agent_inbox_read\""
+        },
+        {
+          "path": "packages/mcp/src/director-tools.ts",
+          "symbol": "registrar.registerTool(\"fleet_agents_read\""
         },
         {
           "path": "packages/mcp/src/director-tools.ts",
@@ -2915,11 +2923,15 @@
       "from": "cli",
       "to": "sidecar-uplink",
       "kind": "websocket",
-      "label": "cairn agent inbox: read urgent reasons and ack entries",
+      "label": "cairn agent list and inbox: read agents, ack entries",
       "pointers": [
         {
           "path": "packages/cli/src/agent-inbox.ts",
           "symbol": "type: \"agent.inbox.request\""
+        },
+        {
+          "path": "packages/cli/src/agent-inbox.ts",
+          "symbol": "type: \"fleet-agents-request\""
         },
         {
           "path": "packages/cli/src/agent-inbox.ts",

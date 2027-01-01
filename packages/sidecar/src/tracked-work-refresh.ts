@@ -43,7 +43,7 @@ import { reviewTokensDue, type MergedWindow } from "./tracked-work-review-tokens
 import { confirmFailure, confirmedPrStatus, membersToRead, OPEN_LINKS_REFUSALS, openLinksFor, presentMembers, startedMembers, workflowRepositories } from "./tracked-work-pr-status.ts";
 import { joinLinks } from "./repository-join.ts";
 import { storedRepositoryNames, type RepositoryNames } from "./repository-names.ts";
-import { isClosedByArchive, deriveTrackedWork, isOpen, keelSourceOf, refKey, requestKey, workflowRead, workflowRepository } from "./tracked-work-state.ts";
+import { isClosedByArchive, deriveTrackedWork, isOpen, keelSourceOf, refKey, requestKey, resolvePostMerge, workflowRepository } from "./tracked-work-state.ts";
 import { TrackedWorkStore, trackedWorkHoldPath, trackedWorkStorePath, type BeginResult, type CommitOptions, type CommitResult, type RefreshTicket, type StoredInitiative } from "./tracked-work-store.ts";
 import { startWebhooks } from "./webhooks.ts";
 import { LinearWebhookRegistry, readsWebhooks } from "./linear-webhook-registry.ts";
@@ -1130,12 +1130,11 @@ export class TrackedWorkRefresher {
     if (plan && selected?.toLowerCase() === plan.repository.toLowerCase()) return;
     const repositories = workflowRepositories(this.#store, item.projectRef);
     const repository = workflowRepository(item, project.confirmed, repositories.length === 1 ? repositories[0]! : null) ?? null;
+    if (repository === null && repositories.length === 0) return;
     const begun = this.#begin(item.projectRef, { role: "workflow", repository }, this.#now().toISOString(), item.itemId);
     if (begun.kind !== "begun") return;
     if (repository === null) {
-      const readAt = this.#now().toISOString();
-      this.#commit(begun.ticket, repositories.length === 0 ? { outcome: "absent", readAt, sourceChangedAt: null }
-        : { outcome: "failed", failure: "workflow-multiple-repositories", readAt });
+      this.#commit(begun.ticket, { outcome: "failed", failure: "workflow-multiple-repositories", readAt: this.#now().toISOString() });
       return;
     }
     const { result, record } = await reader.readRepositoryWorkflow(repository, signal);
@@ -1143,13 +1142,14 @@ export class TrackedWorkRefresher {
   }
 
   async #readWorkflowTeams(item: TrackedItem, driver: TrackerDriver, signal: AbortSignal): Promise<ReadCost> {
-    const project = this.#store.readObservation(item.projectRef, { role: "project" });
-    const repositories = workflowRepositories(this.#store, item.projectRef);
-    const repository = workflowRepository(item, "confirmed" in project ? project.confirmed : null, repositories.length === 1 ? repositories[0]! : null);
-    const reads = this.#store.listObservations("workflow", item.projectRef);
-    const { workflow } = workflowRead(reads, repository, repositories);
+    const { postMerge } = resolvePostMerge(item, {
+      project: this.#store.listObservations("project", item.projectRef),
+      workflow: this.#store.listObservations("workflow", item.projectRef),
+      workflowRepositories: workflowRepositories(this.#store, item.projectRef),
+      clearedWorkflowRepository: this.#store.clearedWorkflowRepository(item),
+    });
     const noCost = { requests: 0, points: 0 };
-    if ((item.workflowOverride?.kind !== "statuses" && (workflow?.confirmed?.outcome !== "read" || workflow.confirmed.snapshot.postMerge === undefined)) || signal.aborted) return noCost;
+    if (postMerge === undefined || signal.aborted) return noCost;
     const begun = this.#begin(item.projectRef, { role: "workflow-teams" }, this.#now().toISOString(), item.itemId);
     if (begun.kind !== "begun") return noCost;
     const { result, cost } = driver.readWorkflowTeams === undefined ? { result: { outcome: "failed" as const, failure: "workflow-teams-unavailable", readAt: this.#now().toISOString() }, cost: noCost }

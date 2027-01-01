@@ -99,6 +99,8 @@
 - 2026-12-31 | 9.9 | added | split | Split merge-time design-decision contract, unified pull-reader/may-merge seam, operator lifts, and CLI refusal UX out of 9.4 (CAI-7648) per R2 approach check and the 600-line PR ceiling (CAI-8056).
 - 2026-12-31 | 9.4 | dependency | split | Live PR compliance reader and activation wait on the contract, seam, lifts, and CLI UX in 9.9 (CAI-8056).
 - 2026-12-31 | 9.10 | added | split | Split durable host-verified merged-commit follows proof store and DesignDecisionView built status out of 9.4 (CAI-7648) per R2 approach check and the 600-line PR ceiling (CAI-8057).
+- 2026-12-31 | 9.11 | added | split | Keep eligible pre-merge decision readings and PR authors after 9.4 (CAI-7648). The approved split (daebc241, ffaeb81d) makes 9.10 (CAI-8057) wait on 9.11 (CAI-8184).
+- 2026-12-31 | 9.10 | dependency | split | Verify merges only after 9.11 (CAI-8184) keeps the original eligible readings.
 - 2026-12-31 | 5.4 | dependency | split | Required check activation waits on durable built-proof status in 9.10 (CAI-8057).
 - 2026-12-31 | 12.6a | added | split | Split canonical verification-payload/v1 and append-only host packet store out of 12.1 (CAI-8006) per R2 approach check and the 600-line ceiling (CAI-8064).
 - 2026-12-31 | 12.6b | added | split | Split complete host packet producers ahead of v5 merge-authority cutover per codex R2 approach check, ordered after 9.4 v4 (CAI-8065).

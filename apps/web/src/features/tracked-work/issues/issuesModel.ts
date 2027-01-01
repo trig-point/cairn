@@ -129,7 +129,7 @@ function openRequest(keel: KeelCell, issueRef: ExternalRef | null): TaskOpenRequ
  * the same rule to claimed rows.
  */
 export function askOn(asks: ProjectDetail["asks"], member: PageMember | null): ProjectDetail["asks"][number] | undefined {
-  if (member === null || member.category === "completed" || member.category === "canceled") return undefined;
+  if (member === null || (member.category === "completed" && member.postMergeStatus === undefined) || member.category === "canceled") return undefined;
   const key = refKey(member.issueRef);
   return asks.find((ask) => ask.issueRef !== null && refKey(ask.issueRef) === key);
 }
@@ -220,7 +220,7 @@ export function issuesByLane(detail: ProjectDetail, fleetAgents: readonly FleetA
   }
   const claimed = new Set(joined.assignments.flatMap((assignment) => (assignment.issueRef === null ? [] : [refKey(assignment.issueRef)])));
   const loose = [...(joined.members?.values() ?? [])]
-    .filter((member) => member.category === "started" && !claimed.has(refKey(member.issueRef)))
+    .filter((member) => (member.category === "started" || member.postMergeStatus !== undefined) && !claimed.has(refKey(member.issueRef)))
     .map((member): IssueRow => {
       const keel = keelCell(joined, null, member.issueRef);
       const rowState = askOn(joined.asks, member) !== undefined ? "needs-you" : member.blockedBy.length > 0 ? "blocked" : ticketState(member);

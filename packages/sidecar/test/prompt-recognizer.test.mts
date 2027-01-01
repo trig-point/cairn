@@ -407,6 +407,11 @@ void test("a command menu that would run another command or does not end the scr
 
 void test("any right-aligned notice may stand under the Claude mode footer, and nothing else may", () => {
   const rows = readPromptFixture("claude-2.1.355-mac-compact-next-idle-ansi.txt").trimEnd().split("\n");
+  const highlighted = rows.join("\n").replace("❯\u00a0\n", "❯\u00a0\u001b[0m\u001b[7mS\u001b[0m\u001b[2mend a message to try again\u001b[0m\n");
+  assert.notEqual(highlighted, rows.join("\n"));
+  assert.equal(recognizeEmptyPrompt(highlighted, "claude"), true);
+  const typedCompletion = rows.join("\n").replace("❯\u00a0\n", "❯\u00a0S\u001b[2mend a message\u001b[0m\n");
+  assert.equal(recognizeEmptyPrompt(typedCompletion, "claude"), false);
   const under = (...below: string[]): string => [...rows.slice(0, -1), ...below].join("\n");
   const right = (notice: string, indent = 26): string => `${" ".repeat(indent)}${notice}`;
   // The first is written from a report of the screen, not captured.

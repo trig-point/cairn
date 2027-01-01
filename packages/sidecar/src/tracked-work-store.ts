@@ -746,6 +746,10 @@ export class TrackedWorkStore {
     });
   }
 
+  public clearedWorkflowRepository(item: TrackedItem): boolean {
+    return item.workflowOverride === null && this.workflowSetting(item.itemId)?.previous?.kind === "repository";
+  }
+
   public workflowSetting(itemId: string): Readonly<{ current: WorkflowOverride | null; previous: WorkflowOverride | null }> | undefined {
     const row = this.#database.prepare("SELECT workflow_override FROM tracked_items WHERE item_id = ?").get(itemId);
     if (row === undefined) return undefined;
