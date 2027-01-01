@@ -288,6 +288,26 @@ void test("GLM 5.3 and 5.4 are counted apart under their one seat ID, a failure 
   assert.match(markdown, /\| glm-gw \(glm-5\.4\) \| glm-5\.4 \| gateway budget \|.* 1 of 1 assessed \|/u);
 });
 
+void test("the daily seat and token tables group Helium reviews across efforts", (context) => {
+  const { add, report } = store(context);
+  const start = noon("2026-12-22");
+  for (const [id, model] of [["hydrogen-agy", "gemini-helium-medium"], ["review.gemini.high.gemini-helium", "gemini-helium-high"],
+    ["hydrogen-agy", "gemini-4-hydrogen"]] as const) {
+    add({ seats: [{ id, model, start, vote: "SHIP", usage: spent("gateway-budget", 10, 0, 5) }],
+      findings: [{ foundBy: id, assessment: "accepted" }] });
+  }
+  add({ seats: [
+    { id: "hydrogen-agy", model: "gemini-helium-medium", start, vote: "HOLD" },
+    { id: "review.gemini.high.gemini-helium", start, status: "no_output" },
+  ] });
+  const { day, markdown } = report();
+  assert.deepEqual(day.seats.map(({ seat, selected, withoutReview, votes, findings }) =>
+    [seat, selected, withoutReview, votes.ship, votes.hold, findings.accepted]),
+    [["gemini-helium", 3, 0, 2, 1, 2], ["hydrogen-agy", 1, 0, 1, 0, 1]]);
+  assert.match(markdown, /\| gemini-helium \|[^\n]+2 of 2 assessed \|/u);
+  assert.doesNotMatch(markdown, /review\.gemini\.high\.gemini-helium/u);
+});
+
 void test("a GLM run without a model name makes the tokens of each GLM row a lower bound", (context) => {
   const { add, report } = store(context);
   const start = noon("2026-12-22");

@@ -387,7 +387,7 @@ void test("daily risk uses the fast reviewers saved with the round", (context) =
 });
 
 void test("daily risk matches a Helium fast reviewer across efforts", (context) => {
-  const { round, answer, looks } = store(context);
+  const { round, answer, looks, risk } = store(context);
   const pinned = "hydrogen-agy";
   const derived = "review.gemini.high.gemini-helium";
   answer(1, "quick");
@@ -395,7 +395,15 @@ void test("daily risk matches a Helium fast reviewer across efforts", (context) 
   assert.deepEqual(looks(), ["right, a quick reader found it"]);
   answer(2, "quick");
   round({ pr: 2, seats: [pinned, derived, gateway], fastSeatIds: [derived], askedModels: { [pinned]: "gemini-4-hydrogen" }, found: [{ by: pinned }] });
-  assert.deepEqual(looks(), ["right, a quick reader found it", "too little"]);
+  answer(3, "quick");
+  round({ pr: 3, seats: [derived, gateway], fastSeatIds: [pinned], found: [{ by: gateway }] });
+  answer(4, "quick");
+  round({ pr: 4, seats: [gateway], fastSeatIds: [pinned], silent: [derived], found: [{ by: gateway }] });
+  assert.deepEqual(looks(), ["right, a quick reader found it", "too little", "too little", "can't tell, a quick reviewer gave no review"]);
+  answer(5, "quick");
+  round({ pr: 5, seats: [pinned, derived], fastSeatIds: [pinned], askedModels: { [pinned]: "gemini-helium" }, found: [{ by: pinned, also: [derived] }] });
+  const [paired] = risk().day.find(change => change.pr === 5)?.rounds ?? [];
+  assert.deepEqual([paired?.selected, paired?.reviewed, paired?.serious[0]?.by], [1, ["gemini-helium"], ["gemini-helium"]]);
 });
 
 void test("a malformed saved fast list is refused", (context) => {

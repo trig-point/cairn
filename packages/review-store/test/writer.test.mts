@@ -2289,14 +2289,18 @@ void test("opt-in Muse setup reports do not raise the two-company bar for later 
   assert.equal(codexOnly.oneCompany, true);
 });
 
-void test("a derived Muse ID counts as set up only in an enabled setup report", () => {
+void test("derived IDs from opt-in companies count as set up only in an enabled setup report", () => {
   const setup = {
     machine: "one", at: timestamp, receivedAt: timestamp,
-    reviewers: [{ seatId: sol, state: "set-up" as const }, { seatId: "review.muse.max.muse-wonder-1.0", state: "set-up" as const }],
+    reviewers: ["review.muse.max.muse-wonder-2.0", "review.gateway.high.ember-2", "review.gateway.high.minimax-m4"].map(seatId =>
+      ({ seatId, state: "set-up" as const })),
   };
-  assert.equal(companiesNowOf([setup]).state, "one");
-  assert.equal(companiesNowOf([setup, { ...setup, machine: "two", reviewers: setup.reviewers.slice(1) }]).state, "unknown");
-  assert.equal(companiesNowOf([{ ...setup, enabledOnly: true }]).state, "several");
+  for (const reviewer of setup.reviewers) {
+    const withCodex = { ...setup, reviewers: [{ seatId: sol, state: "set-up" as const }, reviewer] };
+    assert.equal(companiesNowOf([withCodex]).state, "one", reviewer.seatId);
+    assert.equal(companiesNowOf([withCodex, { ...setup, machine: "two", reviewers: [reviewer] }]).state, "unknown", reviewer.seatId);
+    assert.equal(companiesNowOf([{ ...withCodex, enabledOnly: true }]).state, "several", reviewer.seatId);
+  }
 });
 
 void test("a stored decline still applies when the derived seat becomes pinned", (context) => {
@@ -4058,7 +4062,7 @@ void test("an effort change keeps one vote and its open HOLD", () => {
   assert.deepEqual(old.own, { ship: 0, hold: 1 });
   for (const [first, second] of [["grok-4.6", "grok-4.7"], ["glm-5.3", "glm-5.4"]] as const)
     assert.equal(sameReviewer(first, second), true);
-  assert.equal(sameReviewer("grok-4.7", "review.gateway.high.grok-4.7"), false);
+  assert.equal(sameReviewer("grok-4.7", "review.gateway.high.grok-4.7"), true);
 });
 
 void test("a Muse reviewer added in Settings can record a typed refusal", (context) => {

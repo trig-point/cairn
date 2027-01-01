@@ -1,9 +1,9 @@
 import type { DatabaseSync } from "node:sqlite";
-import { GEMINI_HELIUM_MODEL, modelName } from "@cairn/contract";
+import { GEMINI_HELIUM_MODEL } from "@cairn/contract";
 import { readChangeRounds, type ReportRound } from "../report-rounds.ts";
 import type { Window } from "../report-window.ts";
 import { canonicalReviewSeatId } from "../round/payload.ts";
-import { isHeliumReview, sameReviewer } from "../review-count.ts";
+import { heliumReviewer, sameReviewer } from "../review-count.ts";
 import { botRound, readChangeNumbers, readRiskAnswers, readWrongCalls, repositorySpelling, type Spell, type StoredRiskAnswer } from "./answers.ts";
 import { RISK_RULES } from "./decide.ts";
 
@@ -42,22 +42,22 @@ const named = (finding: StoredFinding) => [finding.foundBy, ...finding.corrobora
 const commitIn = (target: string) => /(?<![0-9a-f])[0-9a-f]{40}(?![0-9a-f])/iu.exec(target)?.[0].toLowerCase();
 
 function round(stored: ReportRound, payload: Payload): Round {
-  const census = JSON.parse(payload.census) as StoredSeat[];
-  const helium = census.find(({ seatId, model }) => typeof model === "string" && isHeliumReview(seatId, modelName(model)));
-  const name = (id: string) => helium?.seatId === id ? GEMINI_HELIUM_MODEL : id;
-  const seats = census.map((entry) => ({ id: name(canonicalReviewSeatId(entry.seatId)), status: entry.status }));
+  const census = (JSON.parse(payload.census) as StoredSeat[]).map(entry => ({ ...entry, seatId: canonicalReviewSeatId(entry.seatId) }));
+  const models = new Map(census.map(({ seatId, model }) => [seatId, model]));
+  const name = (id: string) => heliumReviewer(id, models.get(id)) ?? id;
   // A finding only a bot or the caller named is no panel finding, in any round.
   const held = (JSON.parse(payload.findings ?? "[]") as StoredFinding[])
     .filter((finding) => finding.assessment !== "false_positive" && finding.assessment !== "hallucination")
     .map((finding) => ({ finding, by: named(finding) })).filter(({ by }) => by.length > 0);
   const selected = JSON.parse(payload.selected ?? "null") as string[] | null;
+  const reviewers = (ids: readonly string[]) => [...new Set(ids.map(name))].filter((id) => !bot.test(id));
   return {
     at: stored.at, commit: commitIn(stored.commit), label: stored.label, found: held.length,
-    ...(payload.fast === null ? {} : { fastSeatIds: (JSON.parse(payload.fast) as string[]).map(name) }),
-    reviewed: seats.filter((seat) => seat.status === "reviewed" && !bot.test(seat.id)).map((seat) => seat.id),
-    selected: (selected?.map(canonicalReviewSeatId) ?? seats.map((seat) => seat.id)).filter((id) => !bot.test(id)).length,
+    ...(payload.fast === null ? {} : { fastSeatIds: (JSON.parse(payload.fast) as string[]).map(id => heliumReviewer(id, GEMINI_HELIUM_MODEL) ?? id) }),
+    reviewed: reviewers(census.filter((seat) => seat.status === "reviewed").map((seat) => seat.seatId)),
+    selected: reviewers(selected?.map(canonicalReviewSeatId) ?? census.map((seat) => seat.seatId)).length,
     serious: held.filter(({ finding }) => finding.severity === "high" || finding.critical === true)
-      .map(({ finding, by }) => ({ text: String(finding.summary).replaceAll(/\s+/gu, " ").slice(0, 200), accepted: finding.assessment === "accepted", by: by.map(name) })),
+      .map(({ finding, by }) => ({ text: String(finding.summary).replaceAll(/\s+/gu, " ").slice(0, 200), accepted: finding.assessment === "accepted", by: reviewers(by) })),
   };
 }
 

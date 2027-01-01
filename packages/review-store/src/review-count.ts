@@ -13,7 +13,13 @@ const REVIEW_COUNT_VERSION = 7;
 const GEMINI_HYDROGEN_MODEL = "gemini-4-hydrogen";
 const GEMINI_HYDROGEN_SEAT = "hydrogen-agy";
 export const GOOGLE_REPAIR_AUTHOR_MODELS = [GEMINI_HYDROGEN_MODEL, GEMINI_HELIUM_MODEL];
-export const isHeliumReview = (id: string, model: string) => id === GEMINI_HYDROGEN_SEAT && model === GEMINI_HELIUM_MODEL;
+export function heliumReviewer(id: string, recordedModel?: unknown): typeof GEMINI_HELIUM_MODEL | undefined {
+  if (id === GEMINI_HYDROGEN_SEAT) {
+    return typeof recordedModel === "string" && modelName(recordedModel) === GEMINI_HELIUM_MODEL ? GEMINI_HELIUM_MODEL : undefined;
+  }
+  const parsed = parseReviewSeatId(id, "review");
+  return parsed?.name === GEMINI_HELIUM_MODEL ? GEMINI_HELIUM_MODEL : undefined;
+}
 
 function reviewerOf(id: string): string | undefined {
   const parsed = parseReviewSeatId(id);
@@ -24,7 +30,7 @@ function reviewerOf(id: string): string | undefined {
 function knownSeat(id: string) {
   const parsed = parseReviewSeatId(id);
   if (parsed === undefined || parsed.kind === "name" || (parsed.kind === "reviewer" && parsed.family === "approach")) return undefined;
-  return { name: parsed.name, provider: parsed.provider, company: parsed.company ?? null, aside: parsed.kind === "conventions",
+  return { name: parsed.name, company: parsed.company ?? null, aside: parsed.kind === "conventions",
     whenAlone: parsed.kind !== "conventions" && parsed.whenAlone, readsFolder: parsed.kind !== "conventions" && parsed.readsFolder };
 }
 
@@ -82,7 +88,8 @@ export function uncounted(result: "not-recorded" | "not-read", missing: string):
 export const needsReader = (path: string) => !harmlessPath(path, generalRiskEntries, new Set()) && !PRODUCED.test(path);
 const keyOf = ({ machine, runId }: CountKey) => JSON.stringify([machine, runId]);
 const optInReviewers = new Set([...optInReviewSeatIds].flatMap((id) => reviewerOf(id) ?? []));
-const optInSetup = (seat: NonNullable<ReturnType<typeof knownSeat>>) => seat.provider === "muse" || optInReviewers.has(seat.name);
+const optInCompanies = new Set([...optInReviewSeatIds].flatMap((id) => knownSeat(id)?.company ?? []));
+const optInSetup = ({ company }: NonNullable<ReturnType<typeof knownSeat>>) => company !== null && optInCompanies.has(company);
 
 type Seat = CountKey & { reviewer: string; recordedReviewer: string; company: ReviewCompany | null; aside: boolean; model: string; word: Word; votes: boolean; read: ReadonlySet<string> };
 
@@ -95,7 +102,7 @@ function verdicts(runs: readonly CountRun[]): Seat[] {
       const known = knownSeat(seat.seatId);
       if (!known || seat.verdict === null || (known.readsFolder && !(run.cleanBefore && run.cleanAfter))) return [];
       const model = modelName(seat.observedModel ?? seat.askedModel);
-      const reviewer = isHeliumReview(seat.seatId, model) ? GEMINI_HELIUM_MODEL : known.name;
+      const reviewer = heliumReviewer(seat.seatId, model) ?? known.name;
       return [{ machine: run.machine, runId: run.runId, reviewer, recordedReviewer: known.name, company: known.company, aside: known.aside === true,
         model, word: seat.verdict, votes: seat.votes, read }];
     });
@@ -127,13 +134,13 @@ function votingSetupSeats(report: CountSetUp) {
     return known !== undefined && !known.aside && (report.enabledOnly === true || !optInSetup(known));
   });
 }
-const setupReviewer = (id: string) => id === GEMINI_HYDROGEN_SEAT ? GEMINI_HELIUM_MODEL : reviewerOf(id);
+const setupReviewer = (id: string) => heliumReviewer(id, GEMINI_HELIUM_MODEL) ?? reviewerOf(id);
 function setupAnswers(report: CountSetUp): Map<string, SetupAnswer> {
   const answers = new Map<string, SetupAnswer>();
   for (const { seatId, state } of votingSetupSeats(report)) {
     const known = knownSeat(seatId);
     if (!known || state === "unknown") continue;
-    const reviewer = seatId === GEMINI_HYDROGEN_SEAT ? GEMINI_HELIUM_MODEL : known.name;
+    const reviewer = heliumReviewer(seatId, GEMINI_HELIUM_MODEL) ?? known.name;
     answers.set(reviewer, { machine: report.machine, reviewer, company: known.company, whenAlone: known.whenAlone,
       setUp: state === "set-up" || answers.get(reviewer)?.setUp === true });
   }
