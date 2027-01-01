@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { confirmAcceptedOwner, listenerFailureExit, listenerFailureReason, lsofAcceptedOwners, OWNER_CEILING_MS, parseOwnerCeilingMs, procAcceptedRow, procHolders, procOwners } from "../src/seat-listener-owner.ts";
+import { acceptedOwnersOnce, confirmAcceptedOwner, listenerFailureExit, listenerFailureReason, lsofAcceptedOwners, OWNER_CEILING_MS, parseOwnerCeilingMs, procAcceptedRow, procHolders, procOwners } from "../src/seat-listener-owner.ts";
 import * as listenerOwner from "../src/seat-listener-owner.ts";
 import { netstatAcceptedPid, tasklistUser, windowsOwnerReader } from "../src/seat-listener-owner-windows.ts";
 
@@ -158,20 +158,22 @@ void test("refuses when the socket closes while waiting for a holder", async () 
 });
 
 void test("reports why listener ownership was refused", async () => {
-  for (const [reading, open, expected] of [
-    [() => Promise.resolve([502]), () => true, "wrong owner"],
-    [() => Promise.resolve(undefined), () => true, "owner reading unavailable"],
-    [() => Promise.reject(new Error("private detail")), () => true, "owner reading failed"],
-    [() => Promise.resolve([501]), () => false, "connection closed"],
-    [() => Promise.resolve([]), () => true, "owner not visible before deadline"],
+  let clock = 0;
+  for (const [reading, open, expected, late] of [
+    [() => Promise.resolve([502]), () => true, "wrong owner", false],
+    [() => Promise.resolve(undefined), () => true, "owner reading unavailable", false],
+    [() => Promise.reject(new Error("private detail")), () => true, "owner reading failed", false],
+    [() => Promise.resolve([501]), () => false, "connection closed", false],
+    [() => Promise.resolve([]), () => true, "owner not visible before deadline", false],
+    [() => { clock = OWNER_CEILING_MS + 1; return Promise.resolve([501]); }, () => true, "owner not visible before deadline", true],
   ] as const) {
-    let clock = 0;
+    clock = 0;
     let reason: string | undefined;
     const confirmed = await confirmAcceptedOwner(connection, 501, open, OWNER_CEILING_MS, reading,
       () => clock, () => { clock = OWNER_CEILING_MS; return Promise.resolve(); }, value => { reason = value; });
     assert.equal(confirmed, false);
     assert.equal(reason, expected);
-    if (expected === "owner not visible before deadline") assert.equal(clock, OWNER_CEILING_MS);
+    if (expected === "owner not visible before deadline") assert.equal(clock, OWNER_CEILING_MS + (late ? 1 : 0));
   }
 });
 
@@ -183,26 +185,27 @@ void test("reports a synchronous owner-reader failure without exposing its error
   assert.equal(reason, "owner reading failed");
 });
 
-void test("reports ambiguous and malformed Linux socket rows", () => {
-  const row = "0: 0100007F:102D 0100007F:C350 01 0:0 00:0 0 1000 0 9";
-  for (const [table, expected] of [[`${row}\n${row.replace("1000 0 9", "1000 0 10")}`, "ambiguous socket rows"],
-    [`${row}\n${row.replace("1000 0 9", "1001 0 9")}`, "ambiguous socket rows"],
-    [row.replace("1000 0 9", "bad 0 9"), "malformed socket row"]] as const) {
-    let reason: string | undefined;
-    assert.equal(procAcceptedRow(table, connection, value => { reason = value; }), undefined);
-    assert.equal(reason, expected);
-  }
-});
-
-void test("reports an unreadable Linux socket holder", { skip: process.platform === "win32" }, context => {
+void test("reports Linux reader failures through listener confirmation", { skip: process.platform === "win32" }, async context => {
   const root = mkdtempSync(join(tmpdir(), "cairn-proc-reason-"));
   context.after(() => rmSync(root, { recursive: true, force: true }));
   mkdirSync(join(root, "20", "fd"), { recursive: true });
   symlinkSync("socket:[9]", join(root, "20", "fd", "1"));
   writeFileSync(join(root, "20", "status"), "Name:\tno-uid\n");
-  let reason: string | undefined;
-  assert.equal(procHolders("9", 10, root, value => { reason = value; }), undefined);
-  assert.equal(reason, "socket holder unreadable");
+  const row = "0: 0100007F:102D 0100007F:C350 01 0:0 00:0 0 1000 0 9";
+  for (const [table, expected] of [
+    [`${row}\n${row.replace("1000 0 9", "1000 0 10")}`, "ambiguous socket rows"],
+    [`${row}\n${row.replace("1000 0 9", "1001 0 9")}`, "ambiguous socket rows"],
+    [row.replace("1000 0 9", "bad 0 9"), "malformed socket row"],
+    [row, "socket holder unreadable"],
+  ] as const) {
+    let reason: string | undefined;
+    const reading = (target: typeof connection, account: number, remaining: number, report: (value: listenerOwner.ListenerFailureReason) => void) =>
+      acceptedOwnersOnce(target, account, remaining, report, { table, root, self: 10 });
+    const confirmed = await confirmAcceptedOwner(connection, 1000, () => true, OWNER_CEILING_MS, reading,
+      () => 0, () => Promise.resolve(), value => { reason = value; });
+    assert.equal(confirmed, false);
+    assert.equal(reason, expected);
+  }
 });
 
 void test("listener failure exit codes preserve each fixed reason", () => {
@@ -218,7 +221,7 @@ void test("listener failure exit codes preserve each fixed reason", () => {
     assert.equal(listenerFailureReason(code), reason);
     assert.equal(listenerOwner.listenerFailureMessage(code), `Seat route listener could not be confirmed: ${reason}`);
   }
-  assert.equal(listenerOwner.listenerFailureMessage(120), "Seat route listener could not be confirmed");
+  assert.equal(listenerOwner.listenerFailureMessage(120), undefined);
   assert.equal(listenerOwner.listenerFailureMessage(125), undefined);
   assert.equal(listenerFailureReason(120), undefined);
   assert.equal(listenerFailureReason(125), undefined);

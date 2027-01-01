@@ -1650,7 +1650,7 @@ void test("a stop reason repeats Cairn's own error text and no other", () => {
 
 void test("a stop reason retains only known listener failure reasons", () => {
   const prefix = "Seat route listener could not be confirmed";
-  assert.equal(roundStop("Launch refused", { error: new Error(prefix) }).message, `Launch refused: ${prefix}`);
+  assert.equal(roundStop("Launch refused", { error: new Error(prefix) }).message, "Launch refused");
   for (const detail of ["owner reading unavailable", "owner reading failed", "wrong owner", "owner not visible before deadline",
     "ambiguous socket rows", "malformed socket row", "socket holder unreadable", "account unavailable",
     "invalid owner deadline", "invalid connection"]) {

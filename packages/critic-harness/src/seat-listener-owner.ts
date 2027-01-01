@@ -4,7 +4,6 @@ import { isIPv4 } from "node:net";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
-export const LISTENER_UNCONFIRMED_EXIT = 120;
 /** The guard sent nothing for a reason other than the owner check, such as an unreachable gateway. */
 export const LISTENER_NOT_SENT_EXIT = 121;
 export const LISTENER_CLOSED_EXIT = 122;
@@ -12,8 +11,8 @@ export const OWNER_CEILING_MS = 10_000;
 const POLL_MS = 25;
 const MAX_LSOF_BYTES = 64 * 1024;
 
-export const LISTENER_UNCONFIRMED_MESSAGE = "Seat route listener could not be confirmed";
-export const LISTENER_FAILURE_REASONS = [
+const LISTENER_UNCONFIRMED_MESSAGE = "Seat route listener could not be confirmed";
+const LISTENER_FAILURE_REASONS = [
   "owner reading unavailable", "owner reading failed", "wrong owner", "owner not visible before deadline",
   "ambiguous socket rows", "malformed socket row",
   "socket holder unreadable", "account unavailable", "invalid owner deadline", "invalid connection",
@@ -32,7 +31,6 @@ export function listenerFailureReason(code: number | null): ListenerFailureReaso
 }
 
 export function listenerFailureMessage(code: number | null): string | undefined {
-  if (code === LISTENER_UNCONFIRMED_EXIT) return LISTENER_UNCONFIRMED_MESSAGE;
   return code === null ? undefined : LISTENER_FAILURE_MESSAGES[code - FIRST_LISTENER_REASON_EXIT];
 }
 
@@ -84,6 +82,7 @@ export interface AcceptedRow {
 /**
  * The /proc/net row for the accepted end of `connection`: null until the listener accepts it (inode 0,
  * with a uid of 0 or the listener's, depending on the kernel), undefined when the rows are ambiguous or malformed.
+ * One inode names one socket, though the table can list it twice as other sockets come and go.
  */
 export function procAcceptedRow(table: string, connection: Connection, report?: (reason: ListenerFailureReason) => void): AcceptedRow | null | undefined {
   const locals = procAddresses(connection.host, connection.port);
@@ -141,6 +140,13 @@ export function procOwners(row: AcceptedRow, account: number, holders: () => rea
   return visible === undefined ? undefined : visible.length > 0 ? [row.uid, ...visible] : [];
 }
 
+function procAcceptedOwners(table: string, connection: Connection, account: number, root: string | undefined, self: number,
+  report?: (reason: ListenerFailureReason) => void): number[] | undefined {
+  const row = procAcceptedRow(table, connection, report);
+  if (!row) return row === null ? [] : undefined;
+  return procOwners(row, account, () => procHolders(row.inode, self, root, report));
+}
+
 function procTables(connection: Connection): string {
   return ["/proc/net/tcp", "/proc/net/tcp6"].map(path => {
     try { return readFileSync(path, "utf8"); }
@@ -170,12 +176,10 @@ function lsofOutput(connection: Connection, timeoutMs: number): Promise<string |
 }
 
 /** Uids holding the accepted end of `connection`, other than this process: empty while none is visible yet. */
-async function acceptedOwnersOnce(connection: Connection, account: number, remainingMs: number,
-  report: (reason: ListenerFailureReason) => void): Promise<number[] | undefined> {
-  if (process.platform === "linux") {
-    const row = procAcceptedRow(procTables(connection), connection, report);
-    if (!row) return row === null ? [] : undefined;
-    return procOwners(row, account, () => procHolders(row.inode, process.pid, undefined, report));
+export async function acceptedOwnersOnce(connection: Connection, account: number, remainingMs: number,
+  report: (reason: ListenerFailureReason) => void, linux?: { table: string; root: string; self: number }): Promise<number[] | undefined> {
+  if (process.platform === "linux" || linux !== undefined) {
+    return procAcceptedOwners(linux?.table ?? procTables(connection), connection, account, linux?.root, linux?.self ?? process.pid, report);
   }
   if (process.platform !== "darwin") return undefined;
   const output = await lsofOutput(connection, remainingMs);
@@ -189,15 +193,15 @@ async function acceptedOwnersOnce(connection: Connection, account: number, remai
  */
 export async function confirmAcceptedOwner<Owner = number>(
   connection: Connection, account: Owner, stillOpen: () => boolean, ownerCeilingMs: number,
-  readOwners?: (connection: Connection, account: Owner, remainingMs: number) => Promise<Owner[] | undefined>,
+  readOwners?: (connection: Connection, account: Owner, remainingMs: number, report: (reason: ListenerFailureReason) => void) => Promise<Owner[] | undefined>,
   now = () => performance.now(), pause = () => delay(POLL_MS), report?: (reason: ListenerFailureReason) => void,
 ): Promise<boolean> {
   const deadline = now() + ownerCeilingMs;
   for (;;) {
     let issue: { reason: ListenerFailureReason; cause?: unknown } = { reason: "owner reading unavailable" };
-    const read = readOwners ?? ((target: Connection, user: Owner, remaining: number) =>
-      acceptedOwnersOnce(target, user as number, remaining, reason => { issue = { reason }; }) as unknown as Promise<Owner[] | undefined>);
-    const owners = await Promise.resolve().then(() => read(connection, account, Math.max(1, Math.ceil(deadline - now())))).catch((cause: unknown) => {
+    const read = readOwners ?? (acceptedOwnersOnce as unknown as NonNullable<typeof readOwners>);
+    const owners = await Promise.resolve().then(() => read(connection, account, Math.max(1, Math.ceil(deadline - now())),
+      reason => { issue = { reason }; })).catch((cause: unknown) => {
       issue = { reason: "owner reading failed", cause };
       return undefined;
     });

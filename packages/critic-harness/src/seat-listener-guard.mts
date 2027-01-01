@@ -4,7 +4,7 @@ import { connect, createServer, type Socket } from "node:net";
 import { dirname, join } from "node:path";
 import { finished } from "node:stream/promises";
 import { confirmAcceptedOwner, listenerFailureExit, listenerFailureReason, LISTENER_CLOSED_EXIT, LISTENER_NOT_SENT_EXIT,
-  LISTENER_UNCONFIRMED_EXIT, parseOwnerCeilingMs, type ListenerFailureReason } from "./seat-listener-owner.ts";
+  parseOwnerCeilingMs, type ListenerFailureReason } from "./seat-listener-owner.ts";
 
 const CONNECT_MS = 10_000;
 
@@ -100,7 +100,7 @@ async function main(arguments_: string[]): Promise<number> {
       server.close();
       active?.destroy();
       upstream.destroy();
-      resolve(code === null || code === LISTENER_UNCONFIRMED_EXIT || code === LISTENER_NOT_SENT_EXIT || code === LISTENER_CLOSED_EXIT ||
+      resolve(code === null || code === LISTENER_NOT_SENT_EXIT || code === LISTENER_CLOSED_EXIT ||
         listenerFailureReason(code) !== undefined ? 1 : code);
     });
   });
