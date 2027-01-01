@@ -638,14 +638,6 @@ A paid key is used only when somebody asks for it and is never a silent fallback
 
 - [ ] 16.5 Settings signs in the Grok account, shows its state and removes it (CAI-8201)
 
-- [ ] 16.6 The start form offers Grok models on the Grok account (CAI-8202)
-
-  Waits for the operator's word after the first days of Grok in the reviews.
-
-- [ ] 16.7 A Codex agent runs on the Grok account with Grok's own limits, and keeps its account at resume and restart (CAI-8198)
-
-  Waits for the operator's word after the first days of Grok in the reviews.
-
 ## Tasks that left the plan
 
 Their numbers are not used again.
@@ -788,6 +780,8 @@ Their numbers are not used again.
     { "task": "10.21", "ticket": "CAI-8151", "noPr": null, "dependsOn": ["10.20"], "complexity": "judgment", "gate": "none" },
     { "task": "10.22", "ticket": "CAI-8152", "noPr": null, "dependsOn": ["10.21"], "complexity": "judgment", "gate": "none" },
     { "task": "10.23", "ticket": "CAI-8090", "noPr": null, "dependsOn": ["13.4"], "complexity": "judgment", "gate": "none" },
+    { "task": "10.24", "ticket": "CAI-8196", "noPr": null, "dependsOn": ["10.18"], "complexity": "judgment", "gate": "none" },
+    { "task": "10.25", "ticket": "CAI-8208", "noPr": null, "dependsOn": ["10.20"], "complexity": "judgment", "gate": "none" },
     { "task": "11.1", "ticket": "CAI-5323", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "11.2", "ticket": "CAI-6744", "noPr": null, "dependsOn": ["4.39"], "complexity": "judgment", "gate": "none" },
     { "task": "11.3", "ticket": "CAI-6807", "noPr": null, "dependsOn": ["11.2"], "complexity": "judgment", "gate": "none" },
@@ -796,6 +790,9 @@ Their numbers are not used again.
     { "task": "11.6", "ticket": "CAI-7173", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "11.9", "ticket": "CAI-5815", "noPr": null, "dependsOn": ["10.16"], "complexity": "judgment", "gate": "none" },
     { "task": "11.13", "ticket": "CAI-7720", "noPr": "OPS", "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "11.14", "ticket": "CAI-8243", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "11.15", "ticket": "CAI-8233", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "11.16", "ticket": "CAI-8234", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "12.1", "ticket": "CAI-5976", "noPr": null, "dependsOn": ["4.8"], "complexity": "judgment", "gate": "none" },
     { "task": "12.2", "ticket": "CAI-4530", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "12.3", "ticket": "CAI-4531", "noPr": "OPS", "dependsOn": ["12.2"], "complexity": "judgment", "gate": "none" },
@@ -817,6 +814,8 @@ Their numbers are not used again.
     { "task": "12.23", "ticket": "CAI-7938", "noPr": null, "dependsOn": ["12.22"], "complexity": "standard", "gate": "none" },
     { "task": "12.24", "ticket": "CAI-7943", "noPr": null, "dependsOn": ["12.22"], "complexity": "standard", "gate": "none" },
     { "task": "12.25", "ticket": "CAI-8166", "noPr": null, "dependsOn": ["12.22"], "complexity": "judgment", "gate": "none" },
+    { "task": "12.26", "ticket": "CAI-8236", "noPr": null, "dependsOn": ["12.25"], "complexity": "judgment", "gate": "none" },
+    { "task": "12.27", "ticket": "CAI-8244", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "13.1", "ticket": "CAI-6596", "noPr": null, "dependsOn": ["4.8", "4.9"], "complexity": "judgment", "gate": "none" },
     { "task": "13.2", "ticket": "CAI-6555", "noPr": null, "dependsOn": ["4.8", "4.9", "13.1"], "complexity": "judgment", "gate": "none" },
     { "task": "13.3", "ticket": "CAI-7537", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
@@ -839,7 +838,10 @@ Their numbers are not used again.
     { "task": "15.10", "ticket": "CAI-6929", "noPr": null, "dependsOn": ["15.6", "15.8"], "complexity": "judgment", "gate": "none" },
     { "task": "15.11", "ticket": "CAI-7139", "noPr": null, "dependsOn": ["15.10"], "complexity": "standard", "gate": "none" },
     { "task": "16.1", "ticket": "CAI-8181", "noPr": "SPIKE", "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "16.2", "ticket": "CAI-8177", "noPr": null, "dependsOn": ["16.1"], "complexity": "judgment", "gate": "none" }
+    { "task": "16.2", "ticket": "CAI-8177", "noPr": null, "dependsOn": ["16.1"], "complexity": "judgment", "gate": "none" },
+    { "task": "16.3", "ticket": "CAI-8220", "noPr": "OPS", "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "16.4", "ticket": "CAI-8225", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "16.5", "ticket": "CAI-8201", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" }
   ]
 }
 ```
