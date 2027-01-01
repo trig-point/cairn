@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { askMayStart, askPullRequestRead, MAY_START_DEADLINE_MS, MAY_START_UNREACHABLE, normalizePullRequestAnswer, parsePullRequestRef, PULL_REQUEST_READ_CHANGED, PULL_REQUEST_READ_DEADLINE_MS, PULL_REQUEST_READ_NOTICE, PULL_REQUEST_REVIEW_NO_TARGET_BRANCH, pullRequestConnectReason, pullRequestNotRead, pullRequestReadPayload, TRACKED_WORK_SLICES_CAPABILITY, type ClientMessage, type MayStartAnswer, type PullRequestReadAnswer, type ServerMessage, type TrackedWorkBoardSettingRequestMessage, type TrackedWorkBoardSettingResultMessage } from "@cairn/contract";
 import { normalizeTicketKey, workflowOverrideSchema } from "@cairn/contract/tracked-work";
 import {
-  BOARD_OVER_LIMIT_WORDS, BOARD_RECORD_LIMITS_TEXT, boardListLines, boardNumberLines, decodeBoardListTolerant, decodeReadinessStartsTolerant, decodeReviewTokensListTolerant, type ReadinessStart, decodeTrackedWorkSummaryTolerant, encodeTrackedWorkPageRequest, encodeTrackedWorkSliceRequest, failedReadText, filterDirectedProjects, workflowProblemLines, KEEL_NOT_READ_WORDS, nextStepText, noNextStepText, NUMBERS_WINDOW_DAYS, readyTicketText, readyWaitsLines, reviewTokenRowText, TRACKED_WORK_SLICE_FRAME_MAX_BYTES, TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES,
+  BOARD_OVER_LIMIT_WORDS, BOARD_RECORD_LIMITS_TEXT, boardListLines, boardNumberLines, decodeBoardListTolerant, decodeReadinessStartsTolerant, decodeReviewTokensListTolerant, DIRECTED_CREWS_READ_TIMEOUT_MS, type ReadinessStart, decodeTrackedWorkSummaryTolerant, encodeTrackedWorkPageRequest, encodeTrackedWorkSliceRequest, failedReadText, filterDirectedProjects, unfilteredDirectorRefusalSchema, workflowProblemLines, KEEL_NOT_READ_WORDS, nextStepText, noNextStepText, NUMBERS_WINDOW_DAYS, readyTicketText, readyWaitsLines, reviewTokenRowText, TRACKED_WORK_SLICE_FRAME_MAX_BYTES, TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES,
   type BoardList, type NamedOrchestrator, type PageCodecResult, type ProjectStatus, type RailEntry, type SourceStatus, type SummaryDetail, type TrackedWorkSummary,
 } from "@cairn/contract/tracked-work-page";
 import { admissionClock } from "./admission-probe.ts";
@@ -183,12 +183,12 @@ async function directedCrews(context: ItemsContext): Promise<{kind: "unknown" | 
   if ("refusal" in caller) return {kind: "unknown"};
   try {
     if (await (context.checkPane ?? createPaneCheck(context.environment))(caller.paneId) !== undefined) return {kind: "unknown"};
-    const signal = AbortSignal.timeout(REQUEST_DEADLINE_MS);
+    const signal = AbortSignal.timeout(DIRECTED_CREWS_READ_TIMEOUT_MS);
     const plane = await openPlaneConnection(await loadEndpoint(context.environment, signal, TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES), signal);
     try {
       const reply = await sendAndWait(plane, {type: "tracked-work.director.request", requestId: randomUUID(), paneId: caller.paneId, operation: {action: "directed-crews"}}, signal);
       if (reply.type === "tracked-work.director.result" && reply.result.kind === "directed-crews") return {kind: "director", crews: reply.result.crews};
-      if (reply.type === "tracked-work.director.result" && reply.result.kind === "error" && (reply.result.code === "not-the-director" || reply.result.code === "no-director-named")) return {kind: "all"};
+      if (reply.type === "tracked-work.director.result" && reply.result.kind === "error" && unfilteredDirectorRefusalSchema.safeParse(reply.result.code).success) return {kind: "all"};
       return {kind: "unknown"};
     } finally { plane.close("terminate"); }
   } catch (error) {

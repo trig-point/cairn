@@ -5,7 +5,7 @@
 import {execFile} from "node:child_process";
 import {randomUUID} from "node:crypto";
 import {normalizeTicketKey} from "@cairn/contract/tracked-work";
-import {filterDirectedProjects, trackedWorkReadyAllSchema} from "@cairn/contract/tracked-work-page";
+import {DIRECTED_CREWS_READ_TIMEOUT_MS, filterDirectedProjects, trackedWorkReadyAllSchema, unfilteredDirectorRefusalSchema} from "@cairn/contract/tracked-work-page";
 import {isAbsolute} from "node:path";
 import {fileURLToPath} from "node:url";
 import {promisify} from "node:util";
@@ -742,6 +742,23 @@ async function causesOf({rail}: TrackedWorkSummary, {connection, signal}: Link, 
 
 type ReadyScope = {kind: "all" | "unknown"} | {kind: "director"; crews: string[]};
 
+async function directedCrewsScope(options: SessionToolOptions, link: Link): Promise<ReadyScope> {
+	const caller = callerPane(options.environment);
+	if ("refusal" in caller) return {kind: "unknown"};
+	try {
+		const refused = isSharedToolServer(options.environment) ? undefined : await options.checkPane(caller.paneId);
+		if (refused !== undefined) return {kind: "unknown"};
+		const signal = AbortSignal.any([link.signal, (options.timeoutSignal ?? AbortSignal.timeout)(DIRECTED_CREWS_READ_TIMEOUT_MS)]);
+		const reply = await sendAndWait(link.connection, {type: "tracked-work.director.request", requestId: randomUUID(), paneId: caller.paneId, operation: {action: "directed-crews"}}, signal);
+		if (reply.type === "tracked-work.director.result" && reply.result.kind === "directed-crews") return {kind: "director", crews: reply.result.crews};
+		if (reply.type === "tracked-work.director.result" && reply.result.kind === "error" && unfilteredDirectorRefusalSchema.safeParse(reply.result.code).success) return {kind: "all"};
+		return {kind: "unknown"};
+	} catch (error) {
+		console.error("[cairn-mcp] directed crews not read:", error instanceof Error ? error.name : typeof error);
+		return {kind: "unknown"};
+	}
+}
+
 async function allProjectsAnswer(board: TrackedWorkSummary, link: Link, scope: ReadyScope) {
 	const filtered = scope.kind === "director" ? filterDirectedProjects(board.rail, scope.crews) : undefined;
 	const rail = filtered?.projects ?? board.rail;
@@ -782,18 +799,11 @@ async function readReady(options: SessionToolOptions, name: string | undefined, 
 		boardRequest(null), async (reply, link) => {
 			const board = boardOf(reply);
 			if (typeof board === "string") return failure(board);
-			let scope: ReadyScope = {kind: "all"};
-			if (name === undefined && all !== true && options.environment.HERDR_PANE_ID?.trim()) {
-				const answer = await askAsSession(paneId => ({type: "tracked-work.director.request", requestId: randomUUID(), paneId, operation: {action: "directed-crews"}}), response => {
-					if (response.type === "tracked-work.director.result" && response.result.kind === "directed-crews") return line(JSON.stringify(response.result.crews));
-					if (response.type === "tracked-work.director.result" && response.result.kind === "error" && (response.result.code === "not-the-director" || response.result.code === "no-director-named")) return line("not-the-director");
-					return failure("no-answer");
-				}, "no-answer", {undoable: true}, options);
-				const value = answer.content[0]?.text;
-				if ("isError" in answer || value === undefined) scope = {kind: "unknown"};
-				else if (value !== "not-the-director") scope = {kind: "director", crews: JSON.parse(value) as string[]};
-			}
-			return readyAnswer(reply, link, name, scope);
+			const shouldCheck = name === undefined && all !== true && options.environment.HERDR_PANE_ID?.trim();
+			const scope: ReadyScope = shouldCheck ? await directedCrewsScope(options, link) : {kind: "all"};
+			const readLink = shouldCheck && link.signal.aborted
+				? {...link, signal: (options.timeoutSignal ?? AbortSignal.timeout)(REPLY_MILLISECONDS)} : link;
+			return readyAnswer(reply, readLink, name, scope);
 		});
 }
 

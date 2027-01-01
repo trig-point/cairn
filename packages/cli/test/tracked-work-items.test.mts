@@ -157,10 +157,41 @@ void test("tracked-work list scopes a director and shows full or unreadable list
     const answer = await read();
     assert.deepEqual([answer.items.length, answer.notice, answer.omitted], [5, undefined, undefined]);
   });
+  await context.test("a pane without an agent leaves the command list unchanged", async () => {
+    crews = {kind: "error", code: "pane-not-found"};
+    const answer = await read();
+    assert.deepEqual([answer.items.length, answer.notice, answer.omitted], [5, undefined, undefined]);
+  });
   await context.test("an empty director list prints the omitted counts", async () => {
     crews = {kind: "directed-crews", crews: []};
     assert.deepEqual(await readLines(), ["No projects for your crews.", "Omitted: 2 unassigned, 3 assigned to others."]);
   });
+});
+
+void test("a stalled crew request returns the command list with a notice", SOCKET, async context => {
+  const timers: {milliseconds: number; controller: AbortController}[] = [];
+  context.mock.method(AbortSignal, "timeout", (milliseconds: number) => {
+    const controller = new AbortController();
+    timers.push({milliseconds, controller});
+    return controller.signal;
+  });
+  const secret = randomBytes(32).toString("base64url");
+  const summary = encodeTrackedWorkSummary({...trackedWorkSamplePage(null), selection: {kind: "none"}});
+  if (!summary.ok) assert.fail(summary.detail);
+  const plane = await startFakePlane({statuses: [], protocols: machineSubprotocols(secret), path: "/lane", capabilities: [TRACKED_WORK_SLICES_CAPABILITY],
+    trackedWorkReplies: (message: ClientMessage) => {
+      if (message.type === "tracked-work.director.request") { timers.at(-1)?.controller.abort(); return []; }
+      return [{type: "tracked-work.summary.snapshot", requestId: message.requestId, version: "1", summary: summary.value}];
+    }});
+  context.after(plane.close);
+  const {environment} = await member(context, plane.endpoint.url, secret);
+  const output: string[] = [];
+  const code = await runTrackedWorkItems(["list", "--json"], {environment: {...environment, HERDR_PANE_ID: "w1:p1"}, progress: undefined,
+    checkPane: () => Promise.resolve(undefined), print: line => output.push(line), warn: line => assert.fail(line)});
+  assert.equal(code, 0);
+  const answer = JSON.parse(output[0]!) as {items: RailEntry[]; notice?: string};
+  assert.deepEqual([answer.items.length, answer.notice], [5, "List is not filtered."]);
+  assert.ok(timers.at(-1)!.milliseconds < timers[0]!.milliseconds, "the crew request has a shorter deadline than the board");
 });
 
 void test("tracked-work list help describes other callers", () => {

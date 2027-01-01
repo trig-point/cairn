@@ -279,6 +279,8 @@ export const railEntrySchema = zod.object({
 export type RailEntry = zod.output<typeof railEntrySchema>;
 
 export const trackedWorkReadyAllSchema = zod.boolean();
+export const DIRECTED_CREWS_READ_TIMEOUT_MS = 2_000;
+export const unfilteredDirectorRefusalSchema = zod.enum(["not-the-director", "no-director-named", "pane-not-found"]);
 
 export function filterDirectedProjects(rail: readonly RailEntry[], crews: readonly string[]) {
   const names = new Set(crews);

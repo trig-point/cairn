@@ -2017,12 +2017,14 @@ void test("ordinary directed crew refusals do not log, while other refusals do",
   assert.deepEqual(direct({action: "directed-crews"}), {kind: "error", code: "not-the-director"});
   refusal = {refused: "no-director-named"};
   assert.deepEqual(direct({action: "directed-crews"}), {kind: "error", code: "no-director-named"});
-  assert.deepEqual(diagnostics, []);
   refusal = {refused: "pane-not-found"};
   assert.deepEqual(direct({action: "directed-crews"}), {kind: "error", code: "pane-not-found"});
+  assert.deepEqual(diagnostics, []);
+  refusal = {refused: "not-signed-in-as-lane"};
+  assert.deepEqual(direct({action: "directed-crews"}), {kind: "error", code: "not-signed-in-as-lane"});
   refusal = {refused: "not-the-director"};
   direct({action: "add", url: "sample"});
-  assert.deepEqual(diagnostics, ["Tracked work director directed-crews refused: pane-not-found, machine member-a", "Tracked work director add refused: not-the-director, machine member-a"]);
+  assert.deepEqual(diagnostics, ["Tracked work director directed-crews refused: not-signed-in-as-lane, machine member-a", "Tracked work director add refused: not-the-director, machine member-a"]);
 });
 
 void test("the director and host command read and change a project's workflow setting", (context) => {
