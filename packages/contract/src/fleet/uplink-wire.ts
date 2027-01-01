@@ -11,7 +11,7 @@ import {
 } from "./prompt-delivery.ts";
 import { fitsInputLine, type InputLineRows } from "../input-line.ts";
 import { CANCEL_OUTCOMES, type CancelOutcome } from "../message-table.ts";
-import { AGENT_SWITCH_REFUSALS } from "../agent-switch.ts";
+import { AGENT_SWITCH_REFUSALS, isWaitingHarness, isWaitingStartName } from "../agent-switch.ts";
 import { AGENT_EFFORT_LEVELS } from "../agent-effort.ts";
 import { paidKeyName } from "../provider-keys.ts";
 import { providerAccountsRequestSchema, providerAccountsResultSchema, type ProviderAccountsRequest, type ProviderAccountsResult } from "../provider-accounts.ts";
@@ -193,7 +193,9 @@ export const ANY_TEAM_LANE_TICKET_PROTOCOL_VERSION = 59;
 // Version 60 added a review seat relay, since removed.
 // Version 61 lets agent.start name the repository its folder must hold.
 const EXPECTED_REPOSITORY_PROTOCOL_VERSION = 61;
-export const CONNECTOR_PROTOCOL_VERSION = EXPECTED_REPOSITORY_PROTOCOL_VERSION;
+// Version 62 adds a managed start that reads workspace trust without accepting it.
+const WAITING_START_PROTOCOL_VERSION = 62;
+export const CONNECTOR_PROTOCOL_VERSION = WAITING_START_PROTOCOL_VERSION;
 export function supportsExpectedRepository(version: number): boolean { return version >= EXPECTED_REPOSITORY_PROTOCOL_VERSION; }
 export const CONNECTOR_PROTOCOL_VERSION_MIN = 58;
 /**
@@ -347,8 +349,8 @@ const harnessEndResultSchema = z.discriminatedUnion("kind", [
     survivorCensus: z.enum(["complete", "incomplete"]) }),
 ]);
 export type HarnessEndTarget = Readonly<z.infer<typeof harnessEndTargetSchema>>;
-type HarnessEndPayload = Readonly<z.infer<typeof harnessEndPayloadSchema>>;
-type HarnessEndResult = z.infer<typeof harnessEndResultSchema>;
+export type HarnessEndPayload = Readonly<z.infer<typeof harnessEndPayloadSchema>>;
+export type HarnessEndResult = z.infer<typeof harnessEndResultSchema>;
 
 function parseHarnessEnd<Value>(schema: z.ZodType<Value>, value: unknown): Value {
   const parsed = schema.safeParse(value);
@@ -868,6 +870,7 @@ export type WorkspaceCreateActionPayload = Readonly<{
 
 export type AgentStartActionPayload = Readonly<{
   paneId: string;
+  waitingStart?: Readonly<{ terminalId: string }>;
   profileHandoff?: Readonly<{ marker: string; receipt: string }>;
   expectedRoute?: ManagedRoute;
   /** `owner/name` the working directory's checkout must hold. */
@@ -3485,7 +3488,9 @@ function parseAgentStartPayload(value: unknown): AgentStartActionPayload {
   const expectedRoute = payload.expectedRoute === undefined ? undefined : managedRouteSchema.parse(payload.expectedRoute);
   if (expectedRoute !== undefined && attempt === undefined) throw new UplinkWireError("Expected route requires a managed attempt");
   const kind = requiredString(payload, "kind");
+  const name = requiredString(payload, "name");
   return {
+    ...parseWaitingStart(payload, name, kind),
     ...(handoff === undefined ? {} : { profileHandoff: { marker: requiredString(handoff, "marker"), receipt: requiredStartAttemptId(handoff, "receipt") } }),
     ...(attempt === undefined ? {} : { attempt: {
       id: requiredStartAttemptId(attempt, "id"), terminalId: requiredString(attempt, "terminalId"),
@@ -3493,7 +3498,7 @@ function parseAgentStartPayload(value: unknown): AgentStartActionPayload {
     ...(expectedRoute === undefined ? {} : { expectedRoute }),
     ...(payload.expectedRepository === undefined ? {} : { expectedRepository: requiredRepositoryKey(payload) }),
     paneId: requiredString(payload, "paneId"),
-    name: requiredString(payload, "name"),
+    name,
     kind,
     args: requiredStringArray(payload, "args"),
     ...(payload.workingDirectory === undefined
@@ -3515,6 +3520,18 @@ function parseAgentStartPayload(value: unknown): AgentStartActionPayload {
     ...(payload.agentRole === undefined ? {} : { agentRole: nullableAgentRole(payload) }),
     ...(payload.parentAgentId === undefined ? {} : { parentAgentId: nullableParentAgentId(payload) }),
   };
+}
+
+function parseWaitingStart(payload: Record<string, unknown>, name: string, kind: string): Pick<AgentStartActionPayload, "waitingStart"> {
+  if (payload.waitingStart === undefined) return {};
+  const waiting = asRecord(payload.waitingStart, "Waiting start");
+  if (!isWaitingHarness(kind) || !isWaitingStartName(name) || payload.cairnAgentId === undefined || payload.workingDirectory === undefined
+    || payload.expectedRepository === undefined
+    || payload.resumeSessionId !== undefined || payload.profileHandoff !== undefined || payload.attempt !== undefined
+    || payload.parentName !== undefined || payload.parentNode !== undefined || payload.agentRole != null
+    || payload.parentAgentId != null || payload.paidKey !== undefined || payload.ticket !== undefined
+    || requiredStringArray(payload, "args").length !== 0) throw new UplinkWireError("Invalid waiting start");
+  return { waitingStart: { terminalId: requiredString(waiting, "terminalId") } };
 }
 
 function parseResume(payload: Readonly<Record<string, unknown>>): Pick<AgentStartActionPayload, "resumeSessionId" | "resumeRoles"> {

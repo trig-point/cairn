@@ -203,7 +203,7 @@ export class RestartSweep {
     // An open switch has its row from itself, whatever became of its agent or its pane.
     const rows = records.flatMap((record): AgentNotBack[] => {
       const saved = record.switch;
-      if (saved === undefined || saved.state === "closed" || entries.some((entry) => entry.cairnAgentId === record.cairnAgentId)) return [];
+      if (saved === undefined || (saved.state === "closed" && saved.reason !== "other-model") || entries.some((entry) => entry.cairnAgentId === record.cairnAgentId)) return [];
       const pane = this.switchHome(record, saved, lists)?.pane;
       return [{ cairnAgentId: record.cairnAgentId, ...(record.lastName === undefined ? {} : { name: record.lastName }), kind: record.agentKind,
         ...(pane === undefined ? {} : { paneId: pane.paneId }), reason: SWITCH_OPEN_REASON, working: false, switch: shownSwitch(saved) }];
@@ -903,7 +903,10 @@ export class RestartSweep {
     await this.options.idle();
     const store = await this.options.read();
     const record = store.kind === "ok" ? store.records.find((candidate) => candidate.cairnAgentId === cairnAgentId) : undefined;
-    return record?.attached !== undefined && record.attached.tried === tried && (tried === undefined || !holdsHarnessRestart(record));
+    if (record?.attached === undefined || record.attached.tried !== tried) return false;
+    if (tried === undefined || !holdsHarnessRestart(record)) return true;
+    await this.markTried(cairnAgentId, undefined, tried);
+    return false;
   }
 }
 

@@ -108,7 +108,7 @@ void test("a browser receives the unknown state on replay and on update", async 
       harness.source.emit(agentList([rawAgent("a", { agent_status: "idle" })]));
       await clock.flush();
 
-      router.onConnection({ socket: current as unknown as WebSocket, version: PROTOCOL_VERSION_MAX, peerCapabilities: [], ownerId: "current" });
+      router.onConnection({ socket: current as unknown as WebSocket, version: PROTOCOL_VERSION_MAX, peerCapabilities: [], ownerId: "current", browserSocket: true });
       current.deliver({ type: "agent.feed.subscribe", requestId: "current-feed" });
       await flushDispatch();
 

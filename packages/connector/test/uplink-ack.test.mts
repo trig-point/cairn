@@ -434,7 +434,7 @@ void test("the list of copies gets each pane's folders and whether an agent is i
   }
 });
 
-void test("the connector refuses staged harness end before reaching the daemon", async () => {
+void test("the connector refuses harness end without its dependencies before reaching the daemon", async () => {
   const socket = fakeSocket();
   const connector = connectorOn(socket, [], undefined, { request: () => assert.fail("staged close reached the daemon") });
   try {

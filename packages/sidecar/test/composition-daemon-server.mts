@@ -18,6 +18,7 @@ export class CompositionFeedServer {
   private agentStartBusyCount: number;
   private paneText: string;
   private readonly startWorkingOnPrompt: boolean;
+  private readonly harnessPid: number;
   private readonly harnessArgv: readonly string[] | undefined;
   private sockets = new Set<Socket>();
   private eventSockets = new Set<Socket>();
@@ -35,6 +36,7 @@ export class CompositionFeedServer {
       agentStartBusyCount?: number;
       /** The argv of the harness in every pane; absent answers with a bare shell. */
       harnessArgv?: readonly string[];
+      harnessPid?: number;
       startAgent?: (agent: Record<string, unknown>) => Record<string, unknown>;
       replyToStart?: (send: () => void, drop: () => void) => void;
     }> = {},
@@ -47,6 +49,7 @@ export class CompositionFeedServer {
     this.paneText = options.paneText ?? "composition pane";
     this.startWorkingOnPrompt = options.startWorkingOnPrompt ?? false;
     this.harnessArgv = options.harnessArgv;
+    this.harnessPid = options.harnessPid ?? 4242;
     this.server = createServer((socket) => {
       this.sockets.add(socket);
       socket.on("error", () => undefined);
@@ -267,9 +270,9 @@ export class CompositionFeedServer {
         process_info: {
           pane_id: request.params?.pane_id,
           shell_pid: 4242,
-          foreground_process_group_id: 4242,
+          foreground_process_group_id: this.harnessPid,
           // An unset argv drops out of the JSON reply.
-          foreground_processes: [{ pid: 4242, name: shellName, argv0: shellName, argv: this.harnessArgv }],
+          foreground_processes: [{ pid: this.harnessPid, name: shellName, argv0: shellName, argv: this.harnessArgv }],
         },
       };
     }

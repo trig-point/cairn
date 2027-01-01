@@ -5,7 +5,7 @@ import type { ConfigEnvironment } from "@cairn/contract/config";
 import { confirmConfigFileSurvives } from "@cairn/contract/config-writer";
 import { CONNECT_RETRY_BUDGET_MILLISECONDS, systemRetryClock, type RetryClock } from "@cairn/contract/connect-retry";
 import { machineSubprotocols, type EndedMove, type MachineCredential } from "@cairn/contract/fleet";
-import { GATEWAY_STEP_LIMIT_MILLISECONDS, gatewayTransferErrorClassSchema, gatewayRestartPath, readGatewayRestart, gatewayStepGrantSchema, isGatewayPrepare, isGatewayTransfer, permitsGatewayStep, type GatewayPrepareFacts, type GatewayStepCall, type GatewayRestartState, type GatewayStepRequest, type GatewayStepResult, MOVE_ANSWER_WITHIN_MILLISECONDS, MOVE_RECORD_PATH, moveQuestionMessageSchema, type MoveAnswer, type MoveQuestionMessage } from "@cairn/contract/host-move";
+import { GATEWAY_NO_CUSTOM_IMAGE, GATEWAY_STEP_LIMIT_MILLISECONDS, gatewayTransferErrorClassSchema, gatewayRestartPath, readGatewayRestart, gatewayStepGrantSchema, isGatewayPrepare, isGatewayTransfer, permitsGatewayStep, type GatewayPrepareFacts, type GatewayStepCall, type GatewayRestartState, type GatewayStepRequest, type GatewayStepResult, MOVE_ANSWER_WITHIN_MILLISECONDS, MOVE_RECORD_PATH, moveQuestionMessageSchema, type MoveAnswer, type MoveQuestionMessage } from "@cairn/contract/host-move";
 import { followRecord, readRecordEntries, readRunningMove, saveRecordCopy } from "@cairn/contract/host-record";
 import { followEndedMove } from "@cairn/contract/program-run";
 import { createWindowsConfigWriteOperations, describeLockRefusal, exchangeMoveRecord, protectInstallLock, readRunningInstall, resolveRoleMoveLockPath, tryTakeRunLock, withMoveRecordSave } from "@cairn/host-service";
@@ -84,7 +84,7 @@ export function createMoveRecordReporter(environment: ConfigEnvironment) {
 
 type ReconcileRestart = (attempt: GatewayRestartState["attempt"],
   action: "inspect" | "cancel") => Promise<"busy" | "queued" | "settled">;
-type GatewayStepHandler = (request: GatewayStepRequest, signal: AbortSignal) => Promise<void | "detached" | GatewayPrepareFacts>;
+type GatewayStepHandler = (request: GatewayStepRequest, signal: AbortSignal, cleanup?: boolean) => Promise<void | "detached" | typeof GATEWAY_NO_CUSTOM_IMAGE | GatewayPrepareFacts>;
 
 async function confirmGatewayRestart(environment: ConfigEnvironment, replaced: boolean, controlConnected: () => boolean, expiresAt: number): Promise<GatewayStepResult> {
   if (!replaced || !controlConnected()) return Date.now() < expiresAt ? { status: "running" }
@@ -95,7 +95,7 @@ async function confirmGatewayRestart(environment: ConfigEnvironment, replaced: b
 }
 
 export function gatewayStepParticipant(environment: ConfigEnvironment, nodeId: string, lifetime: AbortSignal, run: GatewayStepHandler | undefined, connector: string | undefined, controlConnected: () => boolean, reconcile?: ReconcileRestart, clock = systemRetryClock, log?: (message: string) => void) {
-  type Job = { request: GatewayStepRequest; result: GatewayStepResult; facts?: GatewayPrepareFacts; stop: AbortController };
+  type Job = { request: GatewayStepRequest; result: GatewayStepResult; facts?: GatewayPrepareFacts; stop: AbortController; cleanup?: boolean };
   let job: Job | undefined;
   let lastFailure: { request: GatewayStepRequest; detail: string } | undefined;
   function answerError(request: GatewayStepRequest | undefined, error: unknown): string {
@@ -152,8 +152,10 @@ export function gatewayStepParticipant(environment: ConfigEnvironment, nodeId: s
     return undefined;
   }
   function localAnswer({ request, action }: GatewayStepCall, admitted: boolean): GatewayStepResult {
+    if (admitted && action === "cancel" && request.step === "try-image" && request.image !== undefined
+      && job?.result.status !== "running" && !(job?.cleanup && isDeepStrictEqual(job.request, request))) return { status: "ready" };
     if (action === "cancel" && job !== undefined && isDeepStrictEqual(job.request, request)) {
-      return job.result.status === "running" && !job.stop.signal.aborted ? { status: "ready" } : job.result;
+      return job.result.status === "running" && !job.stop.signal.aborted && !job.cleanup ? { status: "ready" } : job.result;
     }
     if (!admitted) return { status: "failed", reason: "The local move phase or participant differs." };
     if (job?.request.runStartedAt === request.runStartedAt && job.request.number === request.number
@@ -182,26 +184,27 @@ export function gatewayStepParticipant(environment: ConfigEnvironment, nodeId: s
       }
     },
     async start({ action, request }: GatewayStepCall): Promise<void> {
-      if (action === "cancel") {
+      const cleanup = action === "cancel" && request.step === "try-image" && request.image !== undefined && job?.result.status !== "running";
+      if (action === "cancel" && !cleanup) {
         if (job !== undefined && isDeepStrictEqual(job.request, request)) job.stop.abort();
         const saved = reconcile === undefined || request.step !== "restart" ? undefined : await readGatewayRestart(environment);
         if (saved?.result.status === "running" && isDeepStrictEqual(saved.attempt.request, request)) await reconcile?.(saved.attempt, "cancel");
         return;
       }
       if (run === undefined || !await permitted(request) || job?.result.status === "running") return;
-      const current: Job = { request, stop: new AbortController(), result: { status: "running" } };
+      const current: Job = { request, stop: new AbortController(), result: { status: "running" }, cleanup };
       job = current;
       const signal = AbortSignal.any([lifetime, current.stop.signal, AbortSignal.timeout(GATEWAY_STEP_LIMIT_MILLISECONDS)]);
       const stopped = { status: "failed", reason: "The gateway step was stopped." } as const;
       void Promise.resolve().then(() => {
         signal.throwIfAborted();
-        return run(request, signal);
+        return run(request, signal, cleanup);
       }).then(
         (result) => {
           if (result === "detached") { if (job === current) job = undefined; }
           else {
-            if (result !== undefined && !signal.aborted) current.facts = result;
-            current.result = signal.aborted ? stopped : { status: "done" };
+            if (typeof result === "object" && !signal.aborted) current.facts = result;
+            current.result = signal.aborted ? stopped : { status: "done", ...(result === GATEWAY_NO_CUSTOM_IMAGE ? { note: result } : {}) };
           }
         },
         (error: unknown) => {
@@ -218,7 +221,7 @@ export function gatewayStepParticipant(environment: ConfigEnvironment, nodeId: s
 export function followMoveRecords(options: {
   environment: ConfigEnvironment; uplinkUrl: string; credential: MachineCredential; signal: AbortSignal;
   log: (message: string) => void; controlConnected: () => boolean; clock?: RetryClock;
-  runGatewayStep?: (request: GatewayStepRequest, signal: AbortSignal, receiverKey: ReturnType<typeof createMoveRecordReporter>["receiverKey"]) => ReturnType<GatewayStepHandler>;
+  runGatewayStep?: (request: GatewayStepRequest, signal: AbortSignal, receiverKey: ReturnType<typeof createMoveRecordReporter>["receiverKey"], cleanup?: boolean) => ReturnType<GatewayStepHandler>;
   restartConnector?: string; reconcileRestart?: ReconcileRestart;
 }) {
   const { environment, uplinkUrl, credential, signal, log, controlConnected, clock = systemRetryClock } = options;
@@ -227,7 +230,7 @@ export function followMoveRecords(options: {
   const reporter = createMoveRecordReporter(environment);
   const run = options.runGatewayStep;
   const steps = gatewayStepParticipant(environment, credential.nodeId, signal,
-    run === undefined ? undefined : (request, stop) => run(request, stop, fingerprint => reporter.receiverKey(fingerprint)),
+    run === undefined ? undefined : (request, stop, cleanup) => run(request, stop, fingerprint => reporter.receiverKey(fingerprint), cleanup),
     options.restartConnector, controlConnected, options.reconcileRestart, clock, log);
   const isParticipant = async () => {
     const move = await readRunningMove(environment);

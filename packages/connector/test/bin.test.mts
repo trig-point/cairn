@@ -204,37 +204,67 @@ void test("gateway transfer uses only stdin for private data and waits for cance
       assert.equal(await readFile(cleaned, "utf8"), step);
     });
   }
+  await context.test("cancelling a settled image trial starts its cleanup child", async () => {
+    const { gatewayStepParticipant } = await import("../src/move-record-reporter.ts");
+    // The file stands for the artifact named in the trial record.
+    await writeFile(cli, `process.once("message", request => {
+      require("node:assert/strict").equal(process.argv[3], "--cleanup-image-trial");
+      require("node:fs").unlinkSync(${JSON.stringify(cleaned)});
+      process.send({ step: request.step }, () => process.disconnect());
+    });`);
+    const environment = { HOME: root, USERPROFILE: root }, finished = Promise.withResolvers<void>();
+    let dispatched = false;
+    const dispatcher = gatewayStepParticipant(environment, "new", signal, async (request, signal, cleanup) => {
+      if (!dispatched) { dispatched = true; return; }
+      await runGatewayTransferChild({ cli, request, signal, environment, privateRoot: root, nodeId: "new", ...(cleanup === undefined ? {} : { cleanup }),
+        receiverKey: () => assert.fail("Cleanup does not receive the image again.") }).then(() => finished.resolve(), finished.reject);
+    }, undefined, () => true);
+    const stepCall = { action: "cancel", request: { ...request, step: "try-image", phase: "pre-open", receiverKey: undefined,
+      image: { imageId: `sha256:${"b".repeat(64)}`, planDigest: "a".repeat(64), receiverKey: "a".repeat(64) } } } as const;
+    await dispatcher.start({ ...stepCall, action: "dispatch" });
+    assert.equal((await dispatcher.answer({ question: 1, save: null, stepCall: { ...stepCall, action: "poll" } })).stepResult?.status, "done");
+    assert.equal((await dispatcher.answer({ question: 2, save: null, stepCall })).stepResult?.status, "ready");
+    await dispatcher.start(stepCall);
+    await awaitWithDeadline(finished.promise, "image cleanup child");
+    assert.equal(existsSync(cleaned), false);
+  });
 });
 
 void test("unpack starts its CLI child only after verifying the receipt", async context => {
   const { PassThrough, Readable } = await import("node:stream");
-  const { GATEWAY_PACK_ITEM } = await import("@cairn/contract/host-move");
+  const { GATEWAY_PACK_ITEM, preOpenImageFor, preOpenImageItem } = await import("@cairn/contract/host-move");
   const { createMoveReceiver, sendMoveItems } = await import("@cairn/host-service/move-transfer");
   const root = await realpath(await mkdtemp(join(tmpdir(), "gateway-receipt-")));
   context.after(() => rm(root, { recursive: true, force: true }));
   const cli = join(root, "unpack.cjs"), started = join(root, "started");
   await writeFile(cli, `
     require("node:fs").writeFileSync(${JSON.stringify(started)}, "started");
-    process.once("message", () => {
+    process.once("message", request => {
       process.stdin.resume();
-      process.stdin.once("end", () => process.send({ step: "unpack" }, () => process.disconnect()));
+      process.stdin.once("end", () => process.send({ step: request.step }, () => process.disconnect()));
     });
   `);
   const environment = { HOME: root };
   const at = "2026-12-31T10:00:00.000Z";
   const entry = { role: "gateways", number: 1, machine: "new", previousMachine: "old", outcome: "open", at, by: "operator", how: "terminal" } as const;
-  for (const [title, mode] of [["verified receipt starts the unpack child", "verified"], ["damaged receipt starts no unpack child", "damaged"],
+  for (const [title, mode] of [["image trial starts only after bounded receipt", "image"], ["verified receipt starts the unpack child", "verified"], ["damaged receipt starts no unpack child", "damaged"],
     ["missing receiver starts no unpack child", "missing"]] as const) await context.test(title, async () => {
     await rm(started, { force: true });
     const receiver = await createMoveReceiver();
     const record = { ...entry, receiverKey: receiver.fingerprint };
-    await saveRecordCopy([record], record, environment);
-    const request = { step: "unpack", phase: "open", attempt: 1, number: 1, old: "old", destination: "new",
+    if (mode !== "image") await saveRecordCopy([record], record, environment);
+    const openRequest = { step: "unpack", phase: "open", attempt: 1, number: 1, old: "old", destination: "new",
       runStartedAt: at, recordAt: at, receiverKey: receiver.fingerprint } as const;
+    const request = mode === "image" ? { ...openRequest, step: "try-image", phase: "pre-open", receiverKey: undefined,
+      image: { imageId: `sha256:${"b".repeat(64)}`, planDigest: "a".repeat(64), receiverKey: receiver.fingerprint } } as const : openRequest;
+    const image = preOpenImageFor(request);
     const stop = new AbortController(), sender = new PassThrough(), recipient = new PassThrough();
     const close = () => { sender.end(); recipient.end(); };
     const unpack = runGatewayTransferChild({ cli, request, signal: stop.signal, environment, privateRoot: root, nodeId: "new",
-      receiverKey: () => Promise.resolve(mode === "missing" ? undefined : receiver),
+      receiverKey: () => Promise.resolve(mode === "missing" ? undefined : { ...receiver, receive(options, names, directory, use) {
+        if (mode === "image") assert.equal(options.maxStagingBytes, 8 * 1024 ** 3);
+        return receiver.receive(options, names, directory, use);
+      } }),
       dial: () => Promise.resolve({ received: recipient, close, send: bytes => { sender.write(bytes); return Promise.resolve(); } }),
     });
     if (mode === "missing") {
@@ -244,7 +274,7 @@ void test("unpack starts its CLI child only after verifying the receipt", async 
     }
     const confirm = Promise.withResolvers<void>(), confirming = Promise.withResolvers<void>();
     let frame = 0;
-    const sending = sendMoveItems({ record, signal: stop.signal, dial: () => Promise.resolve({
+    const sending = sendMoveItems({ record: image ?? record, signal: stop.signal, dial: () => Promise.resolve({
       received: sender, close, async send(bytes) {
         const position = frame++;
         if (mode === "damaged" && position === 1) {
@@ -254,10 +284,10 @@ void test("unpack starts its CLI child only after verifying the receipt", async 
         if (position === 4) { confirming.resolve(); await confirm.promise; }
         recipient.write(bytes);
       },
-    }) }, [{ name: GATEWAY_PACK_ITEM, chunks: Readable.from([Buffer.from("packed gateway fixture")]) }]);
+    }) }, [{ name: image === undefined ? GATEWAY_PACK_ITEM : preOpenImageItem(image), chunks: Readable.from([Buffer.from("packed gateway fixture")]) }]);
     const senderDone = Promise.allSettled([sending]);
     try {
-      if (mode === "verified") {
+      if (mode === "verified" || mode === "image") {
         await awaitWithDeadline(Promise.race([confirming.promise, unpack]), "send final receipt confirmation");
         assert.equal(existsSync(started), false);
         confirm.resolve();

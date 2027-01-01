@@ -20,7 +20,7 @@ const expectedBuiltInLaunchModels = {
   // Test contract corrected because: Muse offers muse-ember-1.1 first while keeping Wonder and Spark selectable.
   muse: ["muse-ember-1.1", "muse-wonder-full-1.0", "muse-spark-1.3"], gemini: [],
 };
-const expectedClaudeAliases = ["opus", "sonnet", "haiku"];
+const expectedClaudeAliases = ["opus", "fable", "sonnet", "haiku"];
 
 function helloText(launchModels: unknown): string {
   return JSON.stringify({

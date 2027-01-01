@@ -6,6 +6,9 @@ import type {
   LiveFault,
 } from "../director-inbox.ts";
 import type {
+  PullRequestAuthorship,
+} from "../pull-request-authorship.ts";
+import type {
   MergeCheckAnswer,
   PullVerification,
 } from "../github-pull-request.ts";
@@ -826,6 +829,7 @@ export type PullRequestAgentResultMessage = {
       node: string;
       ticket?: string | undefined;
     }>;
+    authorship?: PullRequestAuthorship | undefined;
     reason?: string | undefined;
   } | {
     kind: "named";

@@ -142,6 +142,7 @@ export {
   type FleetResolvableAgent,
   type FleetGroupingWalk,
   type FleetParentRef,
+  type FleetParentRefWire,
   type AgentParentLink,
 } from "./fleet/parent-ref.ts";
 export {
@@ -315,6 +316,7 @@ export { ONBOARDING_ANSWER_WAIT_MS, REPOSITORY_LAYOUT_PATH, REPOSITORY_LIST_PATH
 export { DIRECTOR_REPORT_RULE, validateDirectorReport, validateDirectorStatus, type DirectorReport, type DirectorStatus } from "./director-report.ts";
 export * from "./workflow-change.ts";
 export * from "./pull-request-agent.ts";
+export type { PullRequestAuthorship } from "./pull-request-authorship.ts";
 export * from "./workflow-change-send.ts";
 export * from "./design-decision.ts";
 export * from "./receipt.ts";
