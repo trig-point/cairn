@@ -34,11 +34,8 @@ export interface CompactNoticeStory {
   refuse(reason: string): void;
   background(): void;
   disconnect(): void;
-  restOffline(): void;
-  connect(): void;
   reportModel(model: string, source: "unconfirmed" | "live"): void;
   emptyModels(): void;
-  offerSonnet(): void;
 }
 
 export function mountCompactNotice(): CompactNoticeStory {
@@ -77,11 +74,8 @@ export function mountCompactNotice(): CompactNoticeStory {
     rest: () => { agent = { ...agent, assignment: "waiting", liveness: "idle", questionId: null, background: false, feed: "live" }; canSend = true; show(); },
     background: () => { agent = { ...agent, assignment: "working", liveness: "live", background: true }; show(); },
     disconnect: () => { canSend = false; agent = { ...agent, feed: "dropped" }; show(); },
-    restOffline: () => { agent = { ...agent, assignment: "waiting", liveness: "idle", background: false, feed: "dropped" }; show(); },
-    connect: () => { canSend = true; agent = { ...agent, feed: "live" }; show(); },
     reportModel: (model, modelSource) => { agent = { ...agent, model, modelSource }; show(); },
     emptyModels: () => { models = []; show(); },
-    offerSonnet: () => { models = ["opus", "haiku", "sonnet"]; show(); },
     nextSession: () => { sessions += 1; agent = { ...idle, sessionId: `session-${sessions}` }; show(); },
     sent: () => sent,
     deliver: () => answer?.({ outcome: "delivered" }),

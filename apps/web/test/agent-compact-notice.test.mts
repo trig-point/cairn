@@ -1,11 +1,123 @@
 import assert from "node:assert/strict";
-import test from "node:test";
-import { agentStateSchema, LOCAL_SIGN_IN_PATH, MODEL_SWITCH_NOTICES, PROTOCOL_VERSION_MAX, PROTOCOL_VERSION_MIN, type ServerMessage } from "@cairn/contract";
+import test, { before } from "node:test";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { agentStateSchema, LOCAL_SIGN_IN_PATH, MODEL_SWITCH_NOTICES, PROTOCOL_VERSION_MAX, PROTOCOL_VERSION_MIN, UNRECORDED_LAUNCH_VALUE, type ServerMessage } from "@cairn/contract";
 import { chromium, type JSHandle, type Locator, type Page } from "playwright";
 
 import type { CompactNoticeStory } from "./agent-compact-notice-harness.mts";
 import { sharedWebTestServerUrl } from "./support/shared-web-test-server.mts";
 import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
+import { loadWebSsrModules } from "./support/load-web-ssr-modules.mts";
+
+type ModelReducer = typeof import("../src/features/agent/components/AgentModelControl.tsx").modelChangeReducer;
+type ModelMemory = Parameters<ModelReducer>[0];
+type ModelEvent = Parameters<ModelReducer>[1];
+let reduceModel: ModelReducer;
+let ModelControl: typeof import("../src/features/agent/components/AgentModelControl.tsx").AgentModelControl;
+before(async () => {
+  const [loaded] = await loadWebSsrModules(["/src/features/agent/components/AgentModelControl.tsx"]);
+  ({ modelChangeReducer: reduceModel, AgentModelControl: ModelControl } = loaded as typeof import("../src/features/agent/components/AgentModelControl.tsx"));
+}, { timeout: WEB_TEST_HANG_CEILING_MS });
+
+const initialModel = (): ModelMemory => ({ lastId: 0, pending: { kind: "none" }, sending: { kind: "idle" },
+  notice: null, reported: "sonnet", source: "live" });
+const applyModel = (state: ModelMemory, ...events: ModelEvent[]): ModelMemory => events.reduce(reduceModel, state);
+const picked = (id: number, model: string, source: "live" | "unconfirmed" = "live"): ModelEvent =>
+  ({ kind: "picked", id, model, previous: "sonnet", source });
+const delivered = (id: number): ModelEvent => ({ kind: "answer", id, reply: { outcome: "delivered" }, working: false });
+const reading = (id: number, model: string, source: "live" | "unconfirmed"): ModelEvent =>
+  ({ kind: "reading", id, model, source, agentKind: "claude" });
+const working = (id: number, background = false): ModelEvent => ({ kind: "work", id, background, feed: "live" });
+const resting = (id: number, model: string, source: "live" | "unconfirmed"): ModelEvent =>
+  ({ kind: "idle", id, model, source, agentKind: "claude", feed: "live" });
+
+void test("A refused later pick preserves the delivered pick and its refusal", () => {
+  const state = applyModel(initialModel(), picked(1, "opus"), delivered(1), picked(2, "haiku", "unconfirmed"),
+    { kind: "answer", id: 2, reply: { outcome: "refused", reason: "Not in the model menu" }, working: false });
+  assert.equal(state.pending.kind, "pending");
+  if (state.pending.kind === "pending") assert.equal(state.pending.model, "opus");
+  assert.equal(state.notice, "Not in the model menu");
+  assert.equal(state.sending.kind, "idle");
+});
+
+void test("A reading during a later send cannot settle that pick", () => {
+  const state = applyModel(initialModel(), picked(1, "opus"), delivered(1), picked(2, "haiku", "unconfirmed"), reading(2, "haiku", "live"));
+  assert.equal(state.sending.kind, "sending");
+  assert.equal(state.pending.kind, "pending");
+  if (state.pending.kind === "pending") assert.equal(state.pending.model, "opus");
+  const accepted = applyModel(state, delivered(2));
+  assert.equal(accepted.pending.kind, "pending");
+  if (accepted.pending.kind === "pending") assert.equal(accepted.pending.model, "haiku");
+});
+
+void test("Default model notices survive the answer until the next pick", () => {
+  for (const reason of [MODEL_SWITCH_NOTICES["default-changed"], MODEL_SWITCH_NOTICES["default-unchecked"]]) {
+    const switched = applyModel(initialModel(), picked(1, "opus"), { kind: "answer", id: 1, reply: { outcome: "refused", reason }, working: false });
+    assert.equal(switched.pending.kind, "pending");
+    const answered = applyModel(switched, reading(1, "opus", "live"));
+    assert.equal(answered.pending.kind, "none");
+    assert.equal(answered.notice, reason);
+    assert.equal(applyModel(answered, picked(2, "haiku")).notice, null);
+  }
+});
+
+void test("An unknown reported model uses the placeholder", () => {
+  const state = applyModel(initialModel(), reading(0, UNRECORDED_LAUNCH_VALUE, "live"));
+  assert.equal(state.reported, undefined);
+  const markup = renderToStaticMarkup(createElement(ModelControl, {
+    offer: { send: () => Promise.resolve({ outcome: "delivered" }), models: ["opus"] }, reason: undefined,
+    model: UNRECORDED_LAUNCH_VALUE, modelSource: "live", noticeTarget: null,
+    agent: { agentKind: "claude", assignment: "waiting", liveness: "idle", questionId: null, feed: "live" },
+  }));
+  assert.match(markup, /value=""[^>]*selected=""[^>]*>Model unknown/u);
+});
+
+void test("A live answer after the last pick settles it", () => {
+  const state = applyModel(initialModel(), picked(1, "opus"), delivered(1), reading(1, "sonnet", "unconfirmed"),
+    picked(2, "sonnet", "unconfirmed"), delivered(2), reading(2, "sonnet", "live"));
+  assert.equal(state.pending.kind, "none");
+  assert.equal(state.notice, null);
+});
+
+void test("Live idle after foreground work settles the reported model", () => {
+  const state = applyModel(initialModel(), picked(1, "opus"), delivered(1), working(1), resting(1, "sonnet", "live"));
+  assert.equal(state.pending.kind, "none");
+  assert.equal(state.notice, "Model not changed");
+  const underway = applyModel(initialModel(), picked(1, "opus"), { kind: "answer", id: 1, reply: { outcome: "delivered" }, working: true });
+  const disconnected = applyModel(underway, { kind: "idle", id: 1, model: "sonnet", source: "live", agentKind: "claude", feed: "dropped" });
+  assert.equal(disconnected.pending.kind, "pending");
+  assert.equal(applyModel(disconnected, resting(1, "sonnet", "live")).notice, "Model not changed");
+});
+
+void test("Background work alone does not settle a model pick", () => {
+  const state = applyModel(initialModel(), picked(1, "opus"), working(1), delivered(1), resting(1, "sonnet", "live"),
+    working(1, true), resting(1, "sonnet", "live"));
+  assert.equal(state.pending.kind, "pending");
+  assert.equal(state.notice, null);
+});
+
+void test("Unconfirmed idle does not settle a model pick", () => {
+  const state = applyModel(initialModel(), picked(1, "opus"), delivered(1), reading(1, "sonnet", "unconfirmed"), working(1), resting(1, "sonnet", "unconfirmed"));
+  assert.equal(state.pending.kind, "pending");
+  const answered = applyModel(state, reading(1, "opus", "live"));
+  assert.equal(answered.pending.kind, "none");
+  assert.equal(answered.notice, null);
+});
+
+void test("A model alias matches the reported version", () => {
+  const state = applyModel(initialModel(), picked(1, "opus"), delivered(1), working(1), resting(1, "claude-opus-5-6", "live"));
+  assert.equal(state.pending.kind, "none");
+  assert.equal(state.notice, null);
+});
+
+void test("A stale reply or reading cannot change a later pick", () => {
+  const state = applyModel(initialModel(), picked(1, "opus"), picked(2, "haiku"), delivered(1), reading(1, "opus", "live"));
+  assert.equal(state.sending.kind, "sending");
+  if (state.sending.kind === "sending") assert.equal(state.sending.model, "haiku");
+  assert.equal(state.pending.kind, "none");
+  assert.equal(state.reported, "sonnet");
+});
 
 void test("New conversation sends /clear only after its confirmation", async () => {
   const browser = await chromium.launch({ headless: true });
@@ -206,40 +318,16 @@ void test("Model shows the reported value through a switch and a refusal", async
     await story.evaluate((mounted) => mounted.refuse("Not in the model menu"));
     await page.getByText("Not in the model menu", { exact: true }).waitFor();
     assert.equal(await model.inputValue(), "haiku");
-  });
-});
-
-void test("The last model pick settles when its answer matches the previous model", async () => {
-  await withCommands(async ({ page, story }) => {
-    const model = page.getByRole("combobox", { name: "Model" });
-    await story.evaluate((mounted) => mounted.offerSonnet());
+    await story.evaluate((mounted) => mounted.nextSession());
     await model.selectOption("opus");
     await story.evaluate((mounted) => mounted.deliver());
     await model.and(page.locator(":enabled")).waitFor();
     await story.evaluate((mounted) => mounted.reportModel("sonnet", "unconfirmed"));
-    await model.selectOption("sonnet");
-    await story.evaluate((mounted) => mounted.deliver());
-    await model.and(page.locator(":enabled")).waitFor();
-    await story.evaluate((mounted) => mounted.reportModel("sonnet", "live"));
-    assert.equal(await model.inputValue(), "sonnet");
-    assert.equal(await page.getByText("Changing model", { exact: true }).count(), 0);
-    assert.deepEqual(await story.evaluate((mounted) => mounted.sent()), ["/session-model opus", "/session-model sonnet"]);
-  });
-});
-
-void test("Model stays pending when a switch changes or cannot check the default", async () => {
-  await withCommands(async ({ page, story }) => {
-    const model = page.getByRole("combobox", { name: "Model" });
-    for (const reason of [MODEL_SWITCH_NOTICES["default-changed"], MODEL_SWITCH_NOTICES["default-unchecked"]]) {
-      await model.selectOption("opus");
-      await story.evaluate((mounted, text) => mounted.refuse(text), reason);
-      await page.getByText(reason, { exact: true }).waitFor();
-      assert.equal(await model.inputValue(), "opus");
-      assert.equal(await page.getByText("Changing model", { exact: true }).count(), 1);
-      await story.evaluate((mounted) => { mounted.reportModel("sonnet", "unconfirmed"); mounted.reportModel("haiku", "live"); });
-      assert.equal(await model.inputValue(), "haiku");
-      await story.evaluate((mounted) => mounted.nextSession());
-    }
+    await model.selectOption("haiku");
+    await story.evaluate((mounted) => mounted.refuse("Not in the model menu"));
+    await page.getByText("Not in the model menu", { exact: true }).waitFor();
+    assert.equal(await model.inputValue(), "opus");
+    assert.equal(await page.getByText("Changing model", { exact: true }).count(), 1);
   });
 });
 
@@ -249,85 +337,23 @@ void test("A reopened page marks the reported model as changing when its feed is
     await story.evaluate((mounted) => { mounted.reportModel("sonnet", "unconfirmed"); mounted.reload(); });
     assert.equal(await model.inputValue(), "sonnet");
     assert.equal(await page.getByText("Changing model", { exact: true }).count(), 1);
+    await model.selectOption("opus");
+    await story.evaluate((mounted) => mounted.refuse("Not in the model menu"));
+    await page.getByText("Not in the model menu", { exact: true }).waitFor();
+    assert.equal(await page.getByText("Changing model", { exact: true }).count(), 1);
+    assert.equal(await model.inputValue(), "sonnet");
     await story.evaluate((mounted) => mounted.reportModel("haiku", "live"));
     assert.equal(await model.inputValue(), "haiku");
     assert.equal(await page.getByText("Changing model", { exact: true }).count(), 0);
-  });
-});
-
-void test("Model returns to the reported value after work when no unconfirmed reading arrives", async () => {
-  await withCommands(async ({ page, story }) => {
-    const model = page.getByRole("combobox", { name: "Model" });
-    await model.selectOption("opus");
-    await story.evaluate((mounted) => mounted.deliver());
-    await model.and(page.locator(":enabled")).waitFor();
-    await story.evaluate((mounted) => mounted.work());
-    await story.evaluate((mounted) => mounted.rest());
-    assert.equal(await model.inputValue(), "sonnet");
-    assert.equal(await page.getByText("Model not changed", { exact: true }).count(), 1);
-  });
-});
-
-void test("Model stays changing when work ends before the live model reading", async () => {
-  await withCommands(async ({ page, story }) => {
-    const model = page.getByRole("combobox", { name: "Model" });
-    await model.selectOption("opus");
-    await story.evaluate((mounted) => mounted.deliver());
-    await model.and(page.locator(":enabled")).waitFor();
-    await story.evaluate((mounted) => { mounted.reportModel("sonnet", "unconfirmed"); mounted.work(); mounted.rest(); });
-    assert.equal(await model.inputValue(), "opus");
-    assert.equal(await page.getByText("Changing model", { exact: true }).count(), 1);
-    assert.equal(await page.getByText("Model not changed", { exact: true }).count(), 0);
-    await story.evaluate((mounted) => mounted.reportModel("opus", "live"));
-    assert.equal(await model.inputValue(), "opus");
-    assert.equal(await page.getByText("Changing model", { exact: true }).count(), 0);
-    assert.equal(await page.getByText("Model not changed", { exact: true }).count(), 0);
-  });
-});
-
-void test("Model waits for a live feed after work already underway at delivery", async () => {
-  await withCommands(async ({ page, story }) => {
-    const model = page.getByRole("combobox", { name: "Model" });
-    await model.selectOption("opus");
-    await story.evaluate((mounted) => mounted.work());
-    await story.evaluate((mounted) => mounted.deliver());
-    await page.getByText("Changing model", { exact: true }).waitFor();
-    await story.evaluate((mounted) => { mounted.disconnect(); mounted.restOffline(); });
-    assert.equal(await model.inputValue(), "opus");
-    await story.evaluate((mounted) => mounted.connect());
-    assert.equal(await model.inputValue(), "sonnet");
-    assert.equal(await page.getByText("Model not changed", { exact: true }).count(), 1);
-  });
-});
-
-void test("A model alias matches the reported version after work", async () => {
-  await withCommands(async ({ page, story }) => {
-    const model = page.getByRole("combobox", { name: "Model" });
-    await story.evaluate((mounted) => mounted.reportModel("claude-opus-5-6", "live"));
-    await model.selectOption("opus");
-    await story.evaluate((mounted) => mounted.deliver());
-    await model.and(page.locator(":enabled")).waitFor();
-    await story.evaluate((mounted) => { mounted.work(); mounted.rest(); });
-    assert.equal(await model.inputValue(), "claude-opus-5-6");
-    assert.equal(await page.getByText("Model not changed", { exact: true }).count(), 0);
-    assert.equal(await page.getByText("Changing model", { exact: true }).count(), 0);
-  });
-});
-
-void test("Model keeps changing without work, including background work alone", async () => {
-  await withCommands(async ({ page, story }) => {
-    const model = page.getByRole("combobox", { name: "Model" });
-    await model.selectOption("opus");
-    await story.evaluate((mounted) => { mounted.work(); mounted.rest(); });
-    await story.evaluate((mounted) => mounted.deliver());
-    await model.and(page.locator(":enabled")).waitFor();
-    await story.evaluate((mounted) => { mounted.background(); mounted.rest(); });
-    assert.equal(await model.inputValue(), "opus");
-    assert.equal(await page.getByText("Changing model", { exact: true }).count(), 1);
-    assert.equal(await page.getByText("Model not changed", { exact: true }).count(), 0);
     await story.evaluate((mounted) => mounted.reload());
-    assert.equal(await model.inputValue(), "sonnet");
+    assert.equal(await model.inputValue(), "haiku");
     assert.equal(await page.getByText("Changing model", { exact: true }).count(), 0);
+    await story.evaluate((mounted, unknown) => mounted.reportModel(unknown, "live"), UNRECORDED_LAUNCH_VALUE);
+    assert.equal(await model.inputValue(), "");
+    assert.equal(await model.locator("option:checked").textContent(), "Model unknown");
+    await story.evaluate((mounted) => mounted.reload());
+    assert.equal(await model.inputValue(), "");
+    assert.equal(await model.locator("option:checked").textContent(), "Model unknown");
   });
 });
 
