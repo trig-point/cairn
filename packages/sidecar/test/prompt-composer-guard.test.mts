@@ -536,27 +536,44 @@ void test("reports and notices refused during idle confirmation are retried once
 });
 
 void test("held reports and notices follow two reconnects and send once in pane order", hang, async () => {
-  for (const first of ["notice", "report"] as const) {
-    const pane = { ...restingPane("claude", CLAUDE_EMPTY), unconfirmed: true };
-    const { reports, payloads, clock, reconnect } = noticeReportPath("", false, true, () => [], pane);
-    const outcomes: string[] = [];
-    reports.onReportAttempts({ queued: () => undefined, settled: (_id, outcome) => outcomes.push(outcome) });
-    const receipts = { written: () => undefined, settled: (outcome: string) => outcomes.push(outcome) };
-    if (first === "notice") reports.submitNotice(noticeTarget, noticeText, receipts);
-    else reports.submit(reportMessage, senderContext);
-    await drainMicrotasks();
-    reports.submitNotice(noticeTarget, "Later notice", receipts);
-    for (const occurrenceId of ["occurrence-b", "occurrence-c"]) {
-      reconnect(occurrenceId);
+  for (const [kind, fixture, empty] of [
+    ["claude", "claude-mac-typed-suggestion-ansi.txt", CLAUDE_EMPTY],
+    ["codex", "codex-0.174.0-draft-ansi.txt", CODEX_EMPTY],
+  ] as const) {
+    for (const first of ["notice", "report"] as const) {
+      const label = `${kind}, ${first} first`;
+      const pane = { ...restingPane(kind, empty), unconfirmed: true };
+      const { reports, payloads, clock, reconnect } = noticeReportPath("", false, true, () => [], pane);
+      const outcomes: string[] = [];
+      reports.onReportAttempts({ queued: () => undefined, settled: (_id, outcome) => outcomes.push(outcome) });
+      const receipts = { written: () => undefined, settled: (outcome: string) => outcomes.push(outcome) };
+      if (first === "notice") reports.submitNotice(noticeTarget, noticeText, receipts);
+      else reports.submit(reportMessage, senderContext);
       await drainMicrotasks();
+      if (first === "notice") reports.submit(reportMessage, senderContext);
+      else reports.submitNotice(noticeTarget, noticeText, receipts);
+      reports.submitNotice(noticeTarget, "Later notice", receipts);
+      reconnect("occurrence-b");
+      await drainMicrotasks();
+      pane.screen = readPromptFixture(fixture);
+      reconnect("occurrence-c");
+      await drainMicrotasks();
+      assert.deepEqual([payloads, outcomes], [[], []], label);
+      pane.unconfirmed = false;
+      clock.advance(OCCUPIED_LINE_RETRY_MS);
+      await drainMicrotasks();
+      assert.deepEqual([payloads, outcomes], [[], []], `${label}: draft is still present`);
+      pane.screen = empty;
+      clock.advance(OCCUPIED_LINE_RETRY_MS);
+      await drainMicrotasks();
+      const sentNotice = { paneId: PANE_ID, text: noticeText };
+      const firstTwo = first === "notice" ? [sentNotice, sentReport] : [sentReport, sentNotice];
+      assert.deepEqual(payloads, [...firstTwo, { paneId: PANE_ID, text: "Later notice" }], label);
+      assert.deepEqual(outcomes, ["written", "written", "written"], label);
+      clock.advance(OCCUPIED_LINE_RETRY_MS);
+      await drainMicrotasks();
+      assert.equal(payloads.length, 3, label);
     }
-    pane.unconfirmed = false;
-    await drainMicrotasks();
-    assert.deepEqual([payloads, outcomes], [[], []], first);
-    clock.advance(OCCUPIED_LINE_RETRY_MS);
-    await drainMicrotasks();
-    assert.deepEqual(payloads, [first === "notice" ? { paneId: PANE_ID, text: noticeText } : sentReport, { paneId: PANE_ID, text: "Later notice" }], first);
-    assert.deepEqual(outcomes, ["written", "written"], first);
   }
 });
 
