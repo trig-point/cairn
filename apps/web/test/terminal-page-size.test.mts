@@ -11,7 +11,8 @@ import { answerAttach, answerResize, attachedPage, emit, mountTerminalPage, nthS
 launchBrowser();
 
 void test("a terminal opened while its connector reconnects waits and attaches by itself", async () => {
-  const status = parseServerMessage({ type: "agent.feed.status", nodeId: "orbit", status: "feed-available",
+  const status = parseServerMessage({
+    type: "agent.feed.status", nodeId: "orbit", status: "feed-available",
     reason: "Reconnecting to orbit.", actionCapabilities: [] });
   assert.equal(status.type, "agent.feed.status");
   assert.equal(machineCanStreamPanes(status), false);
@@ -24,7 +25,8 @@ void test("a terminal opened while its connector reconnects waits and attaches b
     await page.getByRole("tab", { name: "Terminal" }).click();
     await page.getByText("Waiting for this machine's connector to reconnect.").waitFor();
     assert.equal((await sentOf(page, "pane.attach")).length, 0);
-    const recovered = parseServerMessage({ type: "agent.feed.status", nodeId: "orbit", status: "feed-available",
+    const recovered = parseServerMessage({
+      type: "agent.feed.status", nodeId: "orbit", status: "feed-available",
       actionCapabilities: ["pane.input"] });
     assert.equal(recovered.type, "agent.feed.status");
     assert.ok(recovered.actionCapabilities);

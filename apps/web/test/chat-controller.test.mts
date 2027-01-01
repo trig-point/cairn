@@ -324,7 +324,8 @@ void test("chat explains a held feed and then the confirmed loss", () => {
 
 void test("chat stays available while only the daemon feed reconnects", () => {
   const agent = { agentKind: "claude" as const, machine: "orbit", sessionId: "session-a" };
-  const status = parseServerMessage({ type: "agent.feed.status", nodeId: "orbit", status: "feed-available",
+  const status = parseServerMessage({
+    type: "agent.feed.status", nodeId: "orbit", status: "feed-available",
     reason: "Reconnecting to orbit.", actionCapabilities: ["pane.input", "transcript.read"] });
   assert.equal(status.type, "agent.feed.status");
   assert.deepEqual(chatAvailability(agent, { machine: "orbit", feed: "live", since: null,
