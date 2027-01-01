@@ -127,6 +127,14 @@ Each endpoint has a unique prefix, and the setting `force-model-prefix` under `r
 
 The program also makes two network calls of its own at every start, to the npm registry and to a Google Cloud Run address, even with its panel off. That happens with Gemini alone too, so the question to the operator in 4.45 names them.
 
+### 8. Direct reset posts
+
+On Jan 1, 2027 the operator chose hourly SocialData search for @thsottiaux (“Okay it's literally 14 cents a month to check once an hour. We're gonna do that”, decision c464e2be-7a12-48a0-a29b-8641ef1b3c80) and added @_mohansolo and @_anshulr (“well might as well add him too since it's so cheap”, decision 0ba3175b-43af-4ff6-905d-3cf3ba587b35). One Latest author query includes replies and uses prepaid credit.
+
+The host reads the configured private key before claiming the hourly search. It reads up to five bounded pages with a two-hour overlap and a 48-hour limit, and stores the checkpoint and status together. Task 12.29 also stores accepted posts with that reading. A partial failure leaves the checkpoint in place. The key stays in the request header. Both free trackers and account checks continue independently.
+
+Usage and the existing director answer show optional SocialData status. Task 12.29 adds neutral notices for reset words in the author’s own text. A notice joins an announced or landed tracker report with the same post number and product. Banked resets keep their own claim notice. Existing account-drop matches take precedence.
+
 ## Open decisions
 
 - **Paid Claude and OpenAI keys.** The operator wants them, added and removed in Settings (Dec 24, 2026). They are kept in TeamClaude and the Gemini balancer (15.1, 15.2), not in the key store of CAI-5241 and CAI-5247. TeamClaude holds an API key as an account; switched off, it serves only a request that names it. The Gemini balancer holds an OpenAI key under a model prefix of its own, and only a request with that prefix reaches it. codex-lb can hold one too, but there a client key that is tied to the paid source still has its compact requests answered by a subscription, and after the source is deleted the agent goes on with a subscription without a word (tested on Dec 24, 2026). Both balancers keep the key in plain text in their config, beside the sign-ins and Gemini keys they already hold. A lane asks for a paid key by name, and it never takes over silently for a subscription.

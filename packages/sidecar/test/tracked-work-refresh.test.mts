@@ -8,6 +8,7 @@ import { DatabaseSync } from "node:sqlite";
 import test, { after } from "node:test";
 import { format, inspect } from "node:util";
 import { GITHUB_FINE_GRAINED_TOKEN_PREFIX, type CairnConfig } from "@cairn/contract/config";
+import { repairSeats } from "@cairn/connector/review-seat-login";
 import { BUILD_TOKENS_SUBJECT, REVIEWS_SUBJECT, REVIEW_TOKENS_SUBJECT, ticketApproach, type DerivePolicy, type EvidenceRole, type ExternalRef, type KeelSource, type Observation, type RefreshResult, type WorkflowCategory } from "@cairn/contract/tracked-work";
 import type { CredentialVault } from "../src/credential-vault.ts";
 import { readReadyOwners, type OwnerAccess } from "../src/github-access.ts";
@@ -21,6 +22,7 @@ import type { DescriptionReader } from "../src/tracked-work-ticket-requirements.
 import { TrackerDriverRegistry, type LinkReads, type MembershipRead, type ReadCost, type TrackerDriver } from "../src/tracked-work-drivers.ts";
 import { GitHubMergeReader, type MergeReadCaps } from "../src/tracked-work-github.ts";
 import { LinearDriver } from "../src/tracked-work-linear.ts";
+import { designDecisionCompliance } from "../src/design-decision-compliance.ts";
 import { storedRepositoryNames } from "../src/repository-names.ts";
 import { readReviewTokens } from "../src/host-review-reads.ts";
 import { DIRECTOR_SWEEP_INTERVAL_MS, REVIEW_TOKENS_BATCH, SWEEP_TICKS_PER_INTERVAL } from "../src/tracked-work-limits.ts";
@@ -122,7 +124,8 @@ void test("the director sweep waits for a pass before rearming and stopping", as
   assert.equal(clock.pending.filter(({ delayMs }) => delayMs === DIRECTOR_SWEEP_INTERVAL_MS).length, 0);
 });
 
-function linearRefresher(store: TrackedWorkStore, source: Source | (() => Source), schedule = steppedSchedule().schedule, now = () => NOW, quota?: LinearQuota) {
+function linearRefresher(store: TrackedWorkStore, source: Source | (() => Source), schedule = steppedSchedule().schedule, now = () => NOW, quota?: LinearQuota,
+  decisionCompliance?: ReturnType<typeof designDecisionCompliance>) {
   const current = typeof source === "function" ? source : () => source;
   const calls: Call[] = [];
   const diagnostics: unknown[] = [];
@@ -136,10 +139,34 @@ function linearRefresher(store: TrackedWorkStore, source: Source | (() => Source
     attachmentPageSize: 2,
     quota: quota ?? new LinearQuota(now),
   });
-  const refresher = new TrackedWorkRefresher({ store, policies: NO_POLICIES, registry: new TrackerDriverRegistry(new Map([["linear-work", driver]])), now, schedule, ...quota === undefined ? {} : { quota },
+  const refresher = new TrackedWorkRefresher({ store, policies: NO_POLICIES, registry: new TrackerDriverRegistry(new Map([["linear-work", driver]])), now, schedule, ...quota === undefined ? {} : { quota }, decisionCompliance,
     diagnostics: (message) => diagnostics.push(message) });
   return { refresher, driver, calls, diagnostics };
 }
+
+void test("a scheduled decision pre-read uses the poll share through the refresher", async () => {
+  const quota = new LinearQuota(() => NOW);
+  for (let count = 0; count < 250; count += 1) {
+    const admission = quota.admit("single");
+    assert.ok("spend" in admission);
+    quota.settle(admission.spend, 1);
+  }
+  const store = openStore();
+  register(store);
+  const decision = { entry: { id: "decision", words: "Use the chosen route", covers: "route", proof: "fixture", node: "host",
+    receipt: { kind: "none" as const, reason: "fixture", conversation: "test" }, tickets: [], writtenAt: "date", saidAt: "date" }, check: { result: "found" as const } };
+  const compliance = designDecisionCompliance({ decisions: () => ({ kind: "read", decisions: [decision] }), cache: { get: () => undefined, put: () => true },
+    inventory: () => ({ seats: repairSeats.filter((seat) => seat.kind === "claude" || seat.kind === "codex"), multipleCompanies: true, login: { kind: "own" } }),
+    diagnostics: () => {}, run: ({ seat }) => Promise.resolve({ exitCode: 0, text: "[]", observedModel: seat.model }) });
+  const source: Source = { issues: [issue("issue-17", "started", { identifier: "FAKE-17" })], respond: (call) => call.name === "TicketByKey"
+    ? { data: { issue: { id: "issue-17", identifier: "FAKE-17", previousIdentifiers: [], title: "A ticket", description: "Use the chosen route",
+      updatedAt: NOW.toISOString(), trashed: null, state: { name: "Doing", type: "started" }, project: null } } } : undefined };
+  const run = linearRefresher(store, source, steppedSchedule().schedule, () => NOW, quota, compliance);
+  await run.refresher.start();
+  await run.refresher.idle();
+  assert.equal(run.calls.filter(({ name }) => name === "TicketByKey").length, 1);
+  await run.refresher.stop();
+});
 
 const membershipOf = (store: TrackedWorkStore, ref = projectRef()) => store.readObservation(ref, { role: "membership" });
 
@@ -633,7 +660,7 @@ const present = ({ id, completedAt, category, classLabels, blockers }: Linked) =
   descriptionWait: null, sourceChangedAt: completedAt, completedAt: category === "completed" ? completedAt : null }) as const;
 
 /** Completed members with their PRs behind a stub driver, a GitHub transport that answers from `states`, and a clock the test steps. */
-function mergeSetup(options: { catchUpOnStart?: boolean; fleet?: () => FleetReading; path?: string; intervalMs?: number; caps?: Partial<MergeReadCaps>; keelSource?: KeelSource; linkedKeel?: KeelSource; onSend?: (store: TrackedWorkStore) => void; onAccess?: (store: TrackedWorkStore) => void; busy?: boolean; onKeelSource?: (repository: string) => void; status?: typeof fetch; required?: typeof fetch; readyOwners?: string[]; teams?: readonly string[]; readReviewHistory?: HostReviewRead; buildTokens?: BuildTokenSources } = {}) {
+function mergeSetup(options: { catchUpOnStart?: boolean; fleet?: () => FleetReading; path?: string; intervalMs?: number; staleAfterMs?: number; caps?: Partial<MergeReadCaps>; keelSource?: KeelSource; linkedKeel?: KeelSource; onSend?: (store: TrackedWorkStore) => void; onAccess?: (store: TrackedWorkStore) => void; busy?: boolean; onKeelSource?: (repository: string) => void; status?: typeof fetch; required?: typeof fetch; readyOwners?: string[]; teams?: readonly string[]; readReviewHistory?: HostReviewRead; buildTokens?: BuildTokenSources } = {}) {
   const intervalMs = options.intervalMs ?? 15 * MINUTE;
   const busy = options.busy === true ? busyStoreSetup(storePath(), BUSY_READ, OPENED) : undefined;
   const store = busy?.store ?? openStore(options.path);
@@ -716,7 +743,7 @@ function mergeSetup(options: { catchUpOnStart?: boolean; fleet?: () => FleetRead
   });
   const derive = { refreshIntervalMs: { project: intervalMs, membership: intervalMs }, reviewStates: new Map() };
   const stepped = steppedSchedule(() => clock.getTime());
-  const refresher = new TrackedWorkRefresher({ store, catchUpOnStart: options.catchUpOnStart, policies: new Map([["linear-work", { derive, staleAfterMs: null }]]), registry: new TrackerDriverRegistry(new Map([["linear-work", driver]])), now: () => clock, schedule: stepped.schedule, merges: reader, ...options.fleet === undefined ? {} : { waits: new ReadyWaits({ hasTeam: () => true, store, fleet: options.fleet, now: () => clock.getTime() }) }, onKeelSource: options.onKeelSource, readReviewHistory: options.readReviewHistory, buildTokens: options.buildTokens, diagnostics: (message) => diagnostics.push(message), ...options.status === undefined ? {} : { quota }, ...options.teams === undefined ? {} : { teamKeys: new LinearTeamKeys(() => {}) } });
+  const refresher = new TrackedWorkRefresher({ store, catchUpOnStart: options.catchUpOnStart, policies: new Map([["linear-work", { derive, staleAfterMs: options.staleAfterMs ?? null }]]), registry: new TrackerDriverRegistry(new Map([["linear-work", driver]])), now: () => clock, schedule: stepped.schedule, merges: reader, ...options.fleet === undefined ? {} : { waits: new ReadyWaits({ hasTeam: () => true, store, fleet: options.fleet, now: () => clock.getTime() }) }, onKeelSource: options.onKeelSource, readReviewHistory: options.readReviewHistory, buildTokens: options.buildTokens, diagnostics: (message) => diagnostics.push(message), ...options.status === undefined ? {} : { quota }, ...options.teams === undefined ? {} : { teamKeys: new LinearTeamKeys(() => {}) } });
   const pass = (minutes: number) => {
     clock = new Date(NOW.getTime() + minutes * MINUTE);
     return refresher.passConnection("linear-work");
@@ -762,6 +789,240 @@ const planStates = (run: ReturnType<typeof mergeSetup>) => {
   const { selection } = run.page();
   return selection.kind === "project" ? selection.detail.keel?.tasks.map(({ state }) => state) : undefined;
 };
+
+function spendPolls(quota: LinearQuota, amount: number): void {
+  for (let count = 0; count < amount; count += 1) {
+    const admission = quota.admit();
+    assert.ok("spend" in admission);
+    quota.settle(admission.spend, 1);
+  }
+}
+
+void test("a crowded polling share slows unchanged projects while active projects keep their interval", async () => {
+  const run = mergeSetup({ intervalMs: 15 * MINUTE, status: statusGithub().status });
+  const quiet = run.addProject("project-2");
+  run.link("active", [], X, "started");
+  run.link("quiet", [], X, "unstarted", "project-2");
+  await run.refresher.start();
+  const sequence = (itemId: string) => {
+    const item = run.store.item(itemId)!;
+    return stored(run.store.readObservation(item.projectRef, { role: "membership" })).latest.sequence;
+  };
+  const initial = [sequence(run.itemId), sequence(quiet)];
+  spendPolls(run.quota, 200);
+  run.fireDue(15);
+  await run.refresher.idle();
+  const first = [sequence(run.itemId), sequence(quiet)];
+  assert.ok(first[0]! > initial[0]!);
+  assert.ok(first[1]! > initial[1]!);
+  spendPolls(run.quota, 300);
+  run.fireDue(30);
+  await run.refresher.idle();
+  const crowded = [sequence(run.itemId), sequence(quiet)];
+  assert.ok(crowded[0]! > first[0]!);
+  assert.equal(crowded[1], first[1]);
+  run.fireDue(45);
+  await run.refresher.idle();
+  assert.ok(sequence(run.itemId) > crowded[0]!);
+  assert.ok(sequence(quiet) > crowded[1]!);
+  await run.refresher.stop();
+});
+
+void test("a quiet project read just after a tick gets a full read on the second tick", async () => {
+  const run = mergeSetup({ intervalMs: 15 * MINUTE, status: statusGithub().status });
+  const another = run.addProject("project-2");
+  run.link("quiet", [], X, "unstarted");
+  run.link("other", [], X, "unstarted", "project-2");
+  const read = run.driver.readMembership;
+  let delayNext = false;
+  const order: string[] = [];
+  Object.assign(run.driver, { readMembership: async (...args: Parameters<typeof read>) => {
+    order.push(args[0]);
+    if (delayNext) { delayNext = false; run.delayReply(1_000); }
+    return read(...args);
+  } });
+  await run.refresher.start();
+  order.length = 0;
+  delayNext = true;
+  run.fireDue(15);
+  await run.refresher.idle();
+  const quiet = order[1] === "project-1" ? run.itemId : another;
+  const sequence = () => stored(run.store.readObservation(run.store.item(quiet)!.projectRef, { role: "membership" })).latest.sequence;
+  assert.equal(stored(run.store.readObservation(run.store.item(quiet)!.projectRef, { role: "membership" })).latest.startedAt,
+    new Date(NOW.getTime() + 15 * MINUTE + 1_000).toISOString());
+  const initial = sequence();
+  spendPolls(run.quota, 500);
+  run.fireDue(30);
+  await run.refresher.idle();
+  assert.equal(sequence(), initial);
+  run.fireDue(44.99);
+  await run.refresher.idle();
+  assert.equal(sequence(), initial, "the follow-up stays behind the next tick");
+  run.fireDue(45);
+  await run.refresher.idle();
+  assert.ok(sequence() > initial, "the full pass reads the quiet project on the second tick");
+  await run.refresher.stop();
+});
+
+void test("a skipped project remains current for the extra interval without extending other projects", async () => {
+  const interval = 15 * MINUTE;
+  const run = mergeSetup({ intervalMs: interval, staleAfterMs: interval * 1.25, status: statusGithub().status });
+  const quiet = run.addProject("project-2");
+  run.link("active", [], X, "started");
+  run.link("quiet", [], X, "unstarted", "project-2");
+  await run.refresher.start();
+  spendPolls(run.quota, 500);
+  run.fireDue(15);
+  await run.refresher.idle();
+  run.fireDue(20);
+  await run.refresher.idle();
+  const policyFor = (connectionId: string, itemId?: string) => run.refresher.policyFor(connectionId, itemId);
+  const item = run.store.item(quiet)!;
+  const page = buildTrackedWorkPage({ request: { directors: { scope: "all" }, project: null }, evaluatedAt: NOW.getTime() + 20 * MINUTE,
+    items: [{ item, evidence: loadItemEvidence(run.store, item) }], neglectWindowMs: new Map(), claims: [], policyFor });
+  assert.equal(page.sources.linear.state, "connected");
+  assert.equal(policyFor("linear-work", quiet).staleAfterMs, interval * 2.25);
+  assert.equal(policyFor("linear-work", run.itemId).staleAfterMs, interval * 1.25);
+  const active = run.store.item(run.itemId)!;
+  const activePage = buildTrackedWorkPage({ request: { directors: { scope: "all" }, project: null }, evaluatedAt: NOW.getTime() + 34 * MINUTE,
+    items: [{ item: active, evidence: loadItemEvidence(run.store, active) }], neglectWindowMs: new Map(), claims: [], policyFor });
+  assert.equal(activePage.sources.linear.state, "stale");
+  await run.refresher.stop();
+});
+
+void test("skipped projects keep their limit until a full read", async (context) => {
+  for (const scenario of ["a late read is skipped only once", "a failed read keeps the limit", "a plan stays current during a full read", "pressure stays consistent during a pass", "a refused plan read keeps the limit"] as const) await context.test(scenario, async () => {
+    const run = mergeSetup({ staleAfterMs: 15 * MINUTE * 1.25, status: statusGithub().status, linkedKeel: KEEL_SOURCE,
+      ...scenario === "a refused plan read keeps the limit" ? { caps: { pointsSharePercent: 0.0001 } } : {} });
+    run.link("quiet", [], X, "completed");
+    if (scenario === "pressure stays consistent during a pass") { run.addProject("project-2"); run.link("other", [], X, "unstarted", "project-2"); }
+    await run.refresher.start();
+    if (scenario !== "a failed read keeps the limit") await run.pass(13);
+    spendPolls(run.quota, 500);
+    if (scenario === "pressure stays consistent during a pass") { let checks = 0; run.quota.pollingCrowded = () => ++checks <= 2; }
+    run.fireDue(15);
+    await run.refresher.idle();
+    if (scenario === "pressure stays consistent during a pass") {
+      assert.equal(stored(run.store.readObservation(run.store.item(run.itemId)!.projectRef, { role: "membership" })).latest.startedAt, new Date(NOW.getTime() + 13 * MINUTE).toISOString());
+    } else if (scenario === "a late read is skipped only once") {
+      const ref = run.store.item(run.itemId)!.projectRef;
+      const before = stored(run.store.readObservation(ref, { role: "membership" })).latest.sequence;
+      run.fireDue(30);
+      await run.refresher.idle();
+      assert.ok(stored(run.store.readObservation(ref, { role: "membership" })).latest.sequence > before);
+    } else if (scenario === "a failed read keeps the limit" || scenario === "a refused plan read keeps the limit") {
+      const plan = () => stored(run.store.readObservation(projectRef(), { role: "keel", ...KEEL_SOURCE })).latest.sequence;
+      const before = plan(), sends = run.keel.asked.length;
+      if (scenario === "a failed read keeps the limit") run.membership.fail = true;
+      run.fireDue(30);
+      await run.refresher.idle();
+      assert.equal(run.refresher.policyFor("linear-work", run.itemId).staleAfterMs, 15 * MINUTE * 2.25);
+      if (scenario === "a failed read keeps the limit") assert.equal(stored(run.store.readObservation(projectRef(), { role: "membership" })).latest.outcome, "failed");
+      if (scenario === "a refused plan read keeps the limit") assert.deepEqual([plan(), run.keel.asked.length], [before, sends]);
+      run.fireDue(33.76);
+      await run.refresher.idle();
+      const item = run.store.item(run.itemId)!;
+      const page = buildTrackedWorkPage({ request: { directors: { scope: "all" }, project: null }, evaluatedAt: NOW.getTime() + 33.76 * MINUTE,
+        items: [{ item, evidence: loadItemEvidence(run.store, item) }], neglectWindowMs: new Map(), claims: [], mergeReader: true,
+        policyFor: (connectionId, itemId) => run.refresher.policyFor(connectionId, itemId) });
+      assert.equal(page.sources[scenario === "a failed read keeps the limit" ? "linear" : "github"].state, "stale");
+      if (scenario === "a failed read keeps the limit") spendPolls(run.quota, 500);
+      const beforeTick = stored(run.store.readObservation(item.projectRef, { role: "membership" })).latest.sequence;
+      run.fireDue(45);
+      await run.refresher.idle();
+      if (scenario === "a failed read keeps the limit") assert.deepEqual([run.quota.pollingCrowded(), stored(run.store.readObservation(item.projectRef, { role: "membership" })).latest.sequence > beforeTick], [true, true]);
+      assert.equal(run.refresher.policyFor("linear-work", run.itemId).staleAfterMs, 15 * MINUTE * 1.25);
+    } else {
+      const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<Response>();
+      run.keel.reply = () => { entered.resolve(); return release.promise as unknown as Response; };
+      run.fireDue(30);
+      await entered.promise;
+      run.delayReply(4 * MINUTE);
+      const during = run.refresher.policyFor("linear-work", run.itemId).staleAfterMs, item = run.store.item(run.itemId)!;
+      const page = buildTrackedWorkPage({ request: { directors: { scope: "all" }, project: null }, evaluatedAt: NOW.getTime() + 34 * MINUTE, items: [{ item, evidence: loadItemEvidence(run.store, item) }],
+        neglectWindowMs: new Map(), claims: [], mergeReader: true, policyFor: (connectionId, itemId) => run.refresher.policyFor(connectionId, itemId) });
+      assert.equal(page.sources.github.state, "connected");
+      release.resolve(Response.json(keelReply(blob())));
+      await run.refresher.idle();
+      assert.deepEqual([during, run.refresher.policyFor("linear-work", run.itemId).staleAfterMs], [15 * MINUTE * 2.25, 15 * MINUTE * 2.25]);
+      run.fireDue(45);
+      await run.refresher.idle();
+      assert.equal(run.refresher.policyFor("linear-work", run.itemId).staleAfterMs, 15 * MINUTE * 1.25);
+    }
+    await run.refresher.stop();
+  });
+});
+
+void test("a change seen on an hourly read keeps the next hourly poll", async () => {
+  const run = mergeSetup({ intervalMs: 60 * MINUTE, status: statusGithub().status });
+  run.link("recent", [], new Date(NOW.getTime() - 50 * MINUTE).toISOString(), "unstarted");
+  await run.refresher.start();
+  const sequence = () => stored(run.store.readObservation(run.store.item(run.itemId)!.projectRef, { role: "membership" })).latest.sequence;
+  const initial = sequence();
+  run.fireDue(30);
+  await run.refresher.idle();
+  spendPolls(run.quota, 500);
+  run.fireDue(60);
+  await run.refresher.idle();
+  assert.ok(sequence() > initial, "the project changed during the preceding read interval");
+  await run.refresher.stop();
+});
+
+void test("a change since a delayed previous read keeps the next poll", async () => {
+  const run = mergeSetup({ intervalMs: 60 * MINUTE, status: statusGithub().status });
+  run.link("recent", [], X, "unstarted");
+  await run.refresher.start();
+  run.members[0]!.completedAt = new Date(NOW.getTime() + 120 * MINUTE).toISOString();
+  await run.pass(180);
+  const sequence = () => stored(run.store.readObservation(run.store.item(run.itemId)!.projectRef, { role: "membership" })).latest.sequence;
+  const initial = sequence();
+  run.delayReply(30 * MINUTE);
+  spendPolls(run.quota, 500);
+  run.fireDue(240);
+  await run.refresher.idle();
+  assert.ok(sequence() > initial, "the change is newer than the read before last");
+  await run.refresher.stop();
+});
+
+void test("a changed class label or blocker keeps the next poll without a new timestamp", async () => {
+  const results: boolean[] = [];
+  for (const change of ["class label", "blocker"] as const) {
+    const run = mergeSetup({ intervalMs: 15 * MINUTE, status: statusGithub().status });
+    run.link("quiet", [], X, "unstarted");
+    await run.refresher.start();
+    if (change === "class label") run.members[0]!.classLabels = ["judgment"];
+    else run.members[0]!.blockers = [{ externalId: "blocked", identifier: "FAKE-19", category: "started" }];
+    await run.pass(15);
+    const sequence = () => stored(run.store.readObservation(run.store.item(run.itemId)!.projectRef, { role: "membership" })).latest.sequence;
+    const initial = sequence();
+    spendPolls(run.quota, 500);
+    run.fireDue(30);
+    await run.refresher.idle();
+    results.push(sequence() > initial);
+    await run.refresher.stop();
+  }
+  assert.deepEqual(results, [true, true], "each change keeps the next poll");
+});
+
+void test("crowded polls still read a new project and retry a failed project", async () => {
+  const run = mergeSetup({ intervalMs: 15 * MINUTE, status: statusGithub().status });
+  await run.refresher.start();
+  run.membership.fail = true;
+  await run.refresher.refreshItem(run.itemId);
+  const failedRef = run.store.item(run.itemId)!.projectRef;
+  const failed = stored(run.store.readObservation(failedRef, { role: "membership" })).latest;
+  assert.equal(failed.outcome, "failed");
+  run.membership.fail = false;
+  const added = run.addProject("project-2");
+  const addedRef = run.store.item(added)!.projectRef;
+  assert.equal(run.store.readObservation(addedRef, { role: "membership" }).outcome, "unread");
+  spendPolls(run.quota, 500);
+  run.fireDue(15);
+  await run.refresher.idle();
+  assert.equal(stored(run.store.readObservation(failedRef, { role: "membership" })).latest.outcome, "read");
+  assert.equal(stored(run.store.readObservation(addedRef, { role: "membership" })).latest.outcome, "read");
+  await run.refresher.stop();
+});
 
 function moveSetup(open = false) {
   const run = mergeSetup({ keelSource: KEEL_SOURCE, ...(open ? { status: statusGithub().status } : {}) });
@@ -1728,7 +1989,7 @@ const planOf = (run: ReturnType<typeof mergeSetup>, rows: Parameters<typeof task
 /** Takes a sweep's requests from the shared Linear hour, each at 2,000 points, and fails once the hour refuses one. */
 function spendLinear(quota: LinearQuota, requests: number): void {
   for (let request = 0; request < requests; request += 1) {
-    const admitted = quota.admit(true);
+    const admitted = quota.admit("poll");
     assert.ok("spend" in admitted, JSON.stringify(admitted));
     quota.settle(admitted.spend, 2_000);
   }
@@ -4768,12 +5029,14 @@ void test("a round over three projects with nothing changed reads the labels and
   const source: Source = { issues: [issue("a")], teamStates: { team: ["state-backlog"] } };
   await linearRefresher(store, source).refresher.start();
   const quota = new LinearQuota(() => NOW);
+  const single = quota.admit("single"); assert.ok("spend" in single);
+  quota.settle(single.spend, 7);
   const { refresher, calls, diagnostics } = linearRefresher(store, source, undefined, undefined, quota);
   await refresher.start();
   const asked = (name: string) => calls.filter((call) => call.name === name).length;
   assert.deepEqual([asked("ProjectIssues"), asked("ClassLabels"), asked("WorkspaceStates"), asked("IssueDetails")], [3, 1, 1, 0]);
   // Three project pages at 442 points; the labels, the states and three blocker batches at 100.
-  assert.ok(diagnostics.includes("Tracked work: Linear used 8 requests and 1826 points in the last hour."), inspect(diagnostics));
+  assert.ok(diagnostics.includes("Tracked work: Linear used 8 requests for polls (1826 points) and 1 for single reads and writes (7 points) in the last hour."), inspect(diagnostics));
 });
 
 void test("sixty finished tickets due for their links make three link requests", async () => {

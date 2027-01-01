@@ -6,10 +6,12 @@ import test from "node:test";
 
 import { MuseSessions } from "@cairn/connector";
 
-import type { AgentStateMessage } from "@cairn/contract";
+import { fleetParentRefFromWire, fleetParentRefKey, type AgentStateMessage, type FleetParentRefWire } from "@cairn/contract";
 
 import { FeedConsumer } from "../src/feed/index.ts";
 import { parentRefForSnapshot } from "../src/feed/mapping.ts";
+import { harnessSuccessors } from "../src/harness-successors.ts";
+import { openAsks } from "../src/operator-asks.ts";
 import type {
   DaemonFeedSource,
   FeedEventListener,
@@ -74,6 +76,160 @@ function contextWith(namesByTerminalId: Readonly<Record<string, string>>) {
 }
 
 const emptyContext = contextWith({});
+
+const switchRef = (value: string) => ({ kind: "cairn" as const, node: "parent-node", value });
+const firstParent = switchRef("first-parent");
+const secondParent = switchRef("second-parent");
+const lastParent = switchRef("last-parent");
+const chosenParent = switchRef("chosen-parent");
+const firstSession = { kind: "session", node: firstParent.node, value: JSON.stringify(["codex", `session-${firstParent.value}`]) } as const;
+const nameRef = { kind: "name", node: firstParent.node, value: firstParent.value } as const;
+const childRef = { kind: "session", node: CHILD_NODE, value: JSON.stringify(["codex", "session-lane"]) } as const;
+const asParent = (ref: NonNullable<RawAgentSnapshot["parent_link"]>["ref"]) => ({ parent_link: { ref, label: ref.value } });
+const namedParent = { parent_node: nameRef.node, parent_name: nameRef.value };
+
+for (const condition of ["an abandoned attempt", "a middle session reference", "a rolled-back handover", "an unreadable table"] as const) {
+  void test(`successor lookup handles ${condition}`, async context => {
+    const folder = await mkdtemp(join(tmpdir(), "successor-reader-"));
+    const db = openAsks(join(folder, "asks.sqlite"));
+    context.after(async () => { db.close(); await rm(folder, { recursive: true, force: true }); });
+    const reports: Error[] = [];
+    let openBad = false;
+    const reader = harnessSuccessors(() => {
+      if (openBad) throw new Error("Asks database unavailable");
+      return db;
+    }, error => reports.push(error));
+    const { successor } = reader;
+    const identity = (ref: typeof firstParent) => ({ ref, sessionRef: { kind: "session" as const, node: ref.node,
+      value: JSON.stringify(["codex", ref.value]) } });
+    const middle = identity(secondParent);
+    const insert = (id: string, from: ReturnType<typeof identity> | { ref: typeof middle.sessionRef; sessionRef: typeof middle.sessionRef }, to: typeof firstParent | null) =>
+      db.prepare("INSERT INTO harness_switches VALUES (?, ?, ?, ?)").run(id, from.ref.value,
+        JSON.stringify({ predecessor: from, children: [] }), to === null ? null : JSON.stringify(identity(to)));
+    insert("first", identity(firstParent), secondParent);
+    if (condition === "an abandoned attempt") insert("abandoned", middle, null);
+    if (condition === "a rolled-back handover") db.exec("BEGIN IMMEDIATE");
+    insert("second", condition === "a middle session reference" ? { ...middle, ref: middle.sessionRef } : middle, lastParent);
+    assert.deepEqual(successor(firstParent)?.ref, lastParent);
+    if (condition === "a rolled-back handover") {
+      db.exec("ROLLBACK");
+      assert.deepEqual(successor(firstParent)?.ref, secondParent);
+    }
+    if (condition !== "an unreadable table") return;
+    for (let episode = 1; episode <= 2; episode++) {
+      db.exec("ALTER TABLE harness_switches RENAME TO hidden_switches");
+      assert.equal(successor(firstParent), undefined);
+      assert.equal(successor(secondParent), undefined);
+      assert.equal(reports.length, episode);
+      db.exec("ALTER TABLE hidden_switches RENAME TO harness_switches");
+      assert.deepEqual(successor(firstParent)?.ref, lastParent);
+    }
+    openBad = true;
+    assert.deepEqual(reader.predecessors(lastParent), []);
+    assert.deepEqual(reader.inboxPredecessors([fleetParentRefKey(fleetParentRefFromWire(lastParent))]), []);
+    assert.equal(reader.pending(firstParent), false);
+    assert.equal(reports.length, 3);
+    openBad = false;
+    assert.deepEqual(successor(firstParent)?.ref, lastParent);
+    openBad = true;
+    assert.equal(successor(firstParent), undefined);
+    assert.equal(reports.length, 4);
+  });
+}
+
+for (const condition of ["cycle", "link into a cycle", "damaged row", "same name on one chain", "unrelated database write"] as const) {
+  void test(`the successor reader isolates ${condition} from other links`, async context => {
+    const folder = await mkdtemp(join(tmpdir(), "switch-rows-"));
+    const path = join(folder, "asks.sqlite");
+    const database = openAsks(path);
+    context.after(async () => { database.close(); await rm(folder, { recursive: true, force: true }); });
+    const other = switchRef("other-agent"), next = switchRef("other-successor");
+    const identity = (ref: typeof firstParent) => ({ ref, name: ref.value === other.value ? ref.value : nameRef.value, agentId: ref.value,
+      sessionRef: { kind: "session", node: ref.node, value: JSON.stringify(["codex", ref.value]) } });
+    const save = (from: typeof firstParent, to: unknown) => database.prepare("INSERT INTO harness_switches VALUES (?, ?, ?, ?)")
+      .run(from.value, from.value, JSON.stringify({ predecessor: identity(from), children: [childRef] }), JSON.stringify(to));
+    save(other, identity(next));
+    if (condition === "cycle" || condition === "link into a cycle") {
+      save(firstParent, identity(secondParent)); save(secondParent, identity(firstParent));
+      if (condition === "link into a cycle") save(lastParent, identity(firstParent));
+    }
+    else if (condition === "same name on one chain") { save(firstParent, identity(secondParent)); save(secondParent, identity(lastParent)); }
+    else save(firstParent, { ...identity(secondParent), sessionRef: { kind: "session", node: secondParent.node, value: "broken" } });
+    const skipped: string[] = [];
+    const { successor } = harnessSuccessors(() => database, error => skipped.push(error.message));
+    assert.deepEqual(successor(other)?.ref, next);
+    assert.deepEqual(successor(nameRef, childRef)?.ref, condition === "same name on one chain" ? lastParent : undefined);
+    if (condition === "link into a cycle") assert.equal(successor(lastParent), undefined);
+    assert.equal(skipped.length, condition === "link into a cycle" ? 3 : condition === "cycle" ? 2 : condition === "same name on one chain" ? 0 : 1);
+    if (condition !== "unrelated database write") return;
+    database.prepare("INSERT INTO rail_group_imports VALUES (?)").run("import");
+    assert.deepEqual(successor(other)?.ref, next);
+    assert.equal(skipped.length, 1);
+    const writer = openAsks(path);
+    try { writer.prepare("UPDATE harness_switches SET successor_link = ? WHERE id = ?").run(JSON.stringify(identity(lastParent)), other.value); }
+    finally { writer.close(); }
+    assert.deepEqual(successor(other)?.ref, lastParent);
+  });
+}
+const cases: readonly { name: string; raw: Partial<RawAgentSnapshot>; before: FleetParentRefWire; after: FleetParentRefWire;
+  childProven?: boolean; offline?: boolean; reassign?: boolean; chain?: boolean }[] = [
+  { name: "the operator previously set the parent", raw: asParent(firstSession), before: firstSession, after: secondParent },
+  { name: "the lane holds the Cairn ID", raw: asParent(firstParent), before: firstParent, after: secondParent },
+  { name: "the lane holds only the proven name", raw: namedParent, before: nameRef, after: secondParent, childProven: true },
+  { name: "the lane holds an unproven matching name", raw: namedParent, before: nameRef, after: nameRef },
+  { name: "the lane machine is offline during the switch", raw: asParent(firstParent), before: firstParent, after: secondParent, offline: true },
+  { name: "the operator gives the lane to another parent", raw: asParent(firstParent), before: firstParent, after: chosenParent, reassign: true },
+  { name: "a successor has its own successor", raw: asParent(firstParent), before: firstParent, after: lastParent, chain: true },
+];
+
+for (const scenario of cases) {
+  void test(`a saved harness successor is applied when ${scenario.name}`, async context => {
+    const folder = await mkdtemp(join(tmpdir(), "harness-parent-"));
+    context.after(() => rm(folder, { recursive: true, force: true }));
+    const path = join(folder, "asks.sqlite");
+    const identity = (ref: typeof firstParent) => ({ ref, name: ref.value, agentId: `term-${ref.value}`,
+      sessionRef: { kind: "session", node: ref.node, value: JSON.stringify(["codex", `session-${ref.value}`]) } });
+    const save = (from: typeof firstParent, to?: typeof secondParent) => {
+      const database = openAsks(path);
+      try {
+        const predecessor = { ...identity(from), folder, role: "orchestrator", roleSetter: "operator", parent: null, ticket: null, operatorOnly: false };
+        database.prepare(`INSERT INTO harness_switches VALUES (?, ?, ?, ?) ON CONFLICT (id) DO UPDATE SET successor_link = excluded.successor_link`)
+          .run(from.value, fleetParentRefKey(fleetParentRefFromWire(from)), JSON.stringify({ predecessor, children: scenario.childProven ? [childRef] : [] }),
+            to === undefined ? null : JSON.stringify(identity(to)));
+      } finally { database.close(); }
+    };
+    const inspect = (raw: Partial<RawAgentSnapshot>, expected: FleetParentRefWire, change?: () => void) => {
+      const database = openAsks(path);
+      const source = new ScriptedSource(CHILD_NODE);
+      const consumer = new FeedConsumer([source], { heartbeatSilenceMs: 200, successor: harnessSuccessors(() => database).successor });
+      const published: AgentStateMessage[] = [];
+      consumer.subscribe(({ message }) => { if (message.type === "agent.state") published.push(message); });
+      try {
+        if (scenario.offline && change !== undefined) {
+          change();
+          consumer.restateSuccessorParents();
+          assert.deepEqual(consumer.getRoster(), []);
+        }
+        source.open();
+        source.emit({ event: "agent.list", agents: [snapshot(raw)] });
+        if (!scenario.offline && change !== undefined) {
+          change();
+          consumer.restateSuccessorParents();
+        }
+        assert.deepEqual(published.at(-1)?.parentRef, expected);
+        assert.deepEqual(consumer.getRoster()[0]?.message.parentRef, expected);
+        assert.deepEqual(consumer.agentsOn(CHILD_NODE).get(snapshot(raw).terminal_id)?.parentRef, expected);
+      } finally { consumer.close(); database.close(); }
+    };
+    const raw = scenario.reassign ? { ...namedParent, ...asParent(chosenParent) } : scenario.raw;
+    inspect(scenario.raw, scenario.before);
+    save(firstParent);
+    inspect(scenario.raw, scenario.before);
+    inspect(raw, scenario.chain ? secondParent : scenario.after, () => save(firstParent, secondParent));
+    if (scenario.chain) inspect(raw, lastParent, () => save(secondParent, lastParent));
+    inspect(raw, scenario.after);
+  });
+}
 
 void test("a qualified snapshot keeps the machine the connector recorded", () => {
   assert.deepEqual(

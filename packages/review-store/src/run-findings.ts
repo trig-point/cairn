@@ -3,7 +3,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { isOpenAndSerious, type FindingsRecord } from "@cairn/contract/review-history-tools";
 import { currentEnvelopeVersion, isMuseRefusal, type ReviewCompany, type SeatOutcome } from "@cairn/contract/review-panel";
 import { countOrNotRead, readRunRound, readStoredRun, runRepositories, unrecordedPullRequestRuns, type StoredRun } from "./panel-runs.ts";
-import { gaveAnswer, sameReviewer, type ReviewCount } from "./review-count.ts";
+import { gaveAnswer, heldSeatId, sameReviewer, type ReviewCount } from "./review-count.ts";
 import { normalizeAskedEffort } from "./round/format.ts";
 import type { ReviewRoundInput } from "./round/index.ts";
 import { callerSeat, ownName, sentName, serializeRoundPayload, unstampedPayload } from "./round/payload.ts";
@@ -59,12 +59,15 @@ function ownEntry(seatId: string, run: StoredRun, current: boolean): Census {
     ...(current && { startedAt, durationMs: 0, durationSource: "reported", timedOut: false }) };
 }
 
+const unknownReviewer = (name: string, seats: readonly Seat[], what: string) =>
+  `"${name}" is not one reviewer of this run with ${what}; use one of: ${seats.map(seat => seat.seatId).join(", ") || "none"}`;
+
 /** Finds the reviewers an agent named, by seat ID or by name, and collects every name that fits none or several. */
 function lookUp(problems: string[]) {
   return (name: string, seats: readonly Seat[], what: string): string => {
     const named = seats.filter((seat) => sameReviewer(seat.seatId, name));
     const found = seats.find((seat) => seat.seatId === name) ?? (named.length === 1 ? named[0] : undefined);
-    if (found === undefined) problems.push(`"${name}" is not one reviewer of this run with ${what}; use one of: ${seats.map((seat) => seat.seatId).join(", ") || "none"}`);
+    if (found === undefined) problems.push(unknownReviewer(name, seats, what));
     return found?.seatId ?? name;
   };
 }
@@ -116,8 +119,11 @@ function decided(run: StoredRun, { findings, declinedHolds }: FindingsRecord, ow
   });
   const twice = rows.find((row, index) => rows.findIndex(({ id }) => id === row.id) !== index);
   if (twice) problems.push(`the finding "${twice.summary}" of ${sentName(twice.foundBy)} is listed twice`);
-  const holds = declinedHolds.map(({ reviewer, reason }) =>
-    ({ machine: run.machine, runId: run.runId, reviewer: seatOf(reviewer, holding, "a HOLD"), reason }));
+  const holds = declinedHolds.map(({ reviewer, reason }) => {
+    const id = heldSeatId(run.seats, reviewer);
+    if (id === undefined) problems.push(unknownReviewer(reviewer, holding, "a HOLD"));
+    return { machine: run.machine, runId: run.runId, reviewer: id ?? reviewer, reason };
+  });
   if (new Set(holds.map((hold) => hold.reviewer)).size !== holds.length) problems.push("a declined HOLD is listed twice");
   return { problems, findings: rows, declinedHolds: holds };
 }

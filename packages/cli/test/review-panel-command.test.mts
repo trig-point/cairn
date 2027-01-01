@@ -1,6 +1,7 @@
+import { REVIEW_MODEL_SETTINGS_UNSET } from "@cairn/contract";
 import { BACKUP_GITHUB_SSH_HOST } from "@cairn/contract/config";
 import assert from "node:assert/strict";
-import { glmReviewModelId } from "@cairn/contract/review-panel";
+import { glmReviewModelId, qwenReviewModelId } from "@cairn/contract/review-panel";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, utimesSync, watch, writeFileSync } from "node:fs";
 import { EventEmitter, once } from "node:events";
@@ -12,7 +13,7 @@ import { text } from "node:stream/consumers";
 import { type CairnConfig } from "@cairn/contract/config";
 import { buildMemberInstallConfig } from "@cairn/contract/install-config";
 import test, { type TestContext } from "node:test";
-import { classifyCompletedReview, optInReviewSeatIds, pausedSeatIds, provisionReviewAdmission, ReviewAdmission, reviewPanelProfile, refusePausedSeats, createCredentialDirectory, writeOwnerCredential, reviewSeatScratchRoot, reviewPanelRoster, resolveReviewRoster, type ReviewAdmissionService, type ReviewProfileInput } from "@cairn/critic-harness";
+import { classifyCompletedReview, fallbackReviewRoster, optInReviewSeatIds, pausedSeatIds, provisionReviewAdmission, ReviewAdmission, reviewPanelProfile, refusePausedSeats, createCredentialDirectory, writeOwnerCredential, reviewSeatScratchRoot, REVIEW_SEAT_SCRATCH_PREFIX, reviewPanelRoster, resolveReviewRoster, type ReviewAdmissionService, type ReviewProfileInput } from "@cairn/critic-harness";
 import { activateReviewAdmission, verifyReviewAdmissionCutover } from "../src/review-panel/activate.ts";
 import { parseApproachOptions } from "../src/review-panel/approach.ts";
 import { superviseReviewCalibration } from "../src/review-panel/calibration-supervisor.ts";
@@ -1535,10 +1536,10 @@ void test("a second caller that takes over gives up 60 minutes after its own sta
     return waiting;
   });
   const secondSaw = Promise.withResolvers<void>();
-  const admit = second.admit.bind(second);
-  context.mock.method(second, "admit", (...parameters: Parameters<typeof admit>) => {
-    const state = admit(...parameters);
-    secondSaw.resolve();
+  const lookup = second.lookup.bind(second);
+  context.mock.method(second, "lookup", (...parameters: Parameters<typeof lookup>) => {
+    const state = lookup(...parameters);
+    if (state?.kind === "wait") secondSaw.resolve();
     return state;
   });
   const secondGrant = second.grant.bind(second);
@@ -1893,9 +1894,11 @@ void test("a pull request panel stores each answer for the exact commit without 
   const qwen = defaultRun.arguments.seats.find(seat => seat.seatId === "qwen3.8-gw");
   assert.ok(qwen);
   assert.equal(qwen.askedEffort, "default");
-  // Every non-opt-in reviewer it knows is named, chosen or not; unselected opt-in seats stay out.
   assert.deepEqual(write.setUp!.map(entry => entry.seatId),
-    reviewPanelRoster.filter(seat => !optInReviewSeatIds.has(seat.id)).map(seat => seat.id));
+    reviewPanelRoster.filter(seat => !optInReviewSeatIds.has(seat.id) && !pausedSeatIds.includes(seat.id)).map(seat => seat.id));
+  assert.equal(write.enabledOnly, true);
+  assert.deepEqual(write.fastSeatIds, ["codex-gpt-6.2-sol", "sonnet", "conventions"]);
+  assert.deepEqual(write.modelSettings, { source: "default", revision: REVIEW_MODEL_SETTINGS_UNSET, readAt: write.setUpAt });
   assert.deepEqual(write.setUp!.filter(entry => ["codex-gpt-6.2-sol", "neon-agy"].includes(entry.seatId)).map(entry => entry.state), ["set-up", "not-set-up"]);
   assert.deepEqual(fixture.unsent(), []);
   // With Claude gone, Codex is alone here, so Terra joins the default choice and its stored seat has a vote.
@@ -1981,6 +1984,27 @@ void test("a caller stopped while asking keeps no answer, and the same request I
   assert.equal(await run(stopped.signal), 2);
   assert.equal(await run(), 0);
   assert.equal(asks, 2);
+});
+
+void test("a cancelled start cannot leave its worker answer on a later head", posix, async context => {
+  const fixture = await storedRunFixture(context);
+  const args = ["--request-id", "worker-head", "--repo", fixture.repo, "--base-remote", "fixture", "--include", "codex-gpt-6.2-sol"];
+  let asks = 0;
+  const execution = { ...fixture.execution, askWhoWorks: () => {
+    asks += 1;
+    return Promise.resolve({ ...repoAnswer("worker"), agents: [{ name: asks === 1 ? "old-builder" : "new-builder", node: "fixture" }] });
+  } };
+  const openAdmission = async () => {
+    const admission = await fixture.execution.openAdmission();
+    admission.admit = () => { throw new Error("cancelled before admission"); };
+    return admission;
+  };
+  assert.equal(await runReviewPanelCommand(args, () => assert.fail("Review started"), { ...execution, openAdmission }), 2);
+  writeFileSync(join(fixture.repo, "later.txt"), "new head");
+  fixture.commit();
+  assert.equal(await runReviewPanelCommand(args, () => {}, execution), 0);
+  assert.equal(asks, 2);
+  assert.equal(fixture.sent[0]?.arguments.pullRequestAgent?.agent, "new-builder");
 });
 
 void test("a nobody answer yields to the answer another caller of the same request ID has kept", posix, async context => {
@@ -2244,7 +2268,7 @@ void test("Muse Ember is not set up when absent or signed out, while a used-up l
     const storedSeat = stored.seats.find(entry => entry.seatId === seatId)!;
     assert.deepEqual([storedSeat.cannotRunHere, storedSeat.votes, storedSeat.status], [true, false, "signed_out"], seatId);
     assert.deepEqual(stored.setUp!.filter(entry => entry.seatId === "musewonder-1.0" || entry.seatId === "muse-ember-1.1"),
-      [{ seatId, state: "not-set-up" }], seatId);
+      [], seatId);
   }
 
   installStandInMuse(bin, `console.error("usage limit reached"); process.exit(1);`);
@@ -2259,7 +2283,7 @@ void test("Muse Ember is not set up when absent or signed out, while a used-up l
   assert.deepEqual([storedQuotaSeat.cannotRunHere, storedQuotaSeat.votes, storedQuotaSeat.status], [false, true, "quota_exhausted"]);
 });
 
-void test("unselected opt-in Muse seats do not block alone-company joining or enter default setUp, and signed_out updates only that seat", posix, async context => {
+void test("unselected opt-in Muse seats do not block alone-company joining or enter default setUp, and signed_out affects only that vote", posix, async context => {
   const fixture = await storedRunFixture(context);
   const home = process.env.HOME!;
   const museDir = join(process.env.XDG_CONFIG_HOME!, "muse");
@@ -2299,7 +2323,7 @@ void test("unselected opt-in Muse seats do not block alone-company joining or en
   const defaultStored = fixture.sent.find(({ arguments: run }) => run.runId === "default-omits-opt-in")!.arguments;
   assert.deepEqual(defaultStored.setUp!.filter(entry => ["musewonder-1.0", "muse-ember-1.1", "ember1-gw", "minimax-m3.1-flash-gw"].includes(entry.seatId)), []);
 
-  // Mixed two-Muse run: only the seat that returned signed_out flips to not-set-up.
+  // Only the seat that returned signed_out loses its vote.
   const bin = process.env.PATH!.split(delimiter)[0]!;
   installStandInMuse(bin, `
 if (model === "muse-wonder-1.0") { console.error("missing meta credentials: run muse login"); process.exit(1); }
@@ -2312,23 +2336,38 @@ emit("run.terminal.completed", { terminal: "completed", reason: null, text: "Che
   const mixed = await fixture.run("mixed-two-muse", "--include", "musewonder-1.0,muse-ember-1.1");
   assert.equal(mixed.exitCode, 0, fixture.errors.join(""));
   const mixedStored = fixture.sent.find(({ arguments: run }) => run.runId === "mixed-two-muse")!.arguments;
-  assert.deepEqual(
-    mixedStored.setUp!.filter(entry => entry.seatId === "musewonder-1.0" || entry.seatId === "muse-ember-1.1"),
-    [{ seatId: "musewonder-1.0", state: "not-set-up" }, { seatId: "muse-ember-1.1", state: "set-up" }],
-  );
+  const museIds = ["musewonder-1.0", "muse-ember-1.1"];
+  assert.deepEqual(mixedStored.setUp!.filter(entry => museIds.includes(entry.seatId)), []);
+  assert.deepEqual(mixedStored.seats.filter(entry => museIds.includes(entry.seatId))
+    .map(entry => [entry.seatId, entry.status, entry.votes]),
+    [["musewonder-1.0", "signed_out", false], ["muse-ember-1.1", "reviewed", true]]);
+});
 
-  // Unreadable config yields unknown setup state, which signed_out must not overwrite to not-set-up.
+void test("a signed-out enabled reviewer keeps its unknown setup answer in the stored run", posix, async context => {
+  const fixture = await storedRunFixture(context);
+  const signedOut = "musewonder-1.0";
+  const index = fallbackReviewRoster.findIndex(row => row.seat.id === signedOut);
+  const original = fallbackReviewRoster[index];
+  assert.ok(original);
+  fallbackReviewRoster[index] = { ...original, selection: "default" };
+  context.after(() => { fallbackReviewRoster[index] = original; });
+  const museDir = join(process.env.XDG_CONFIG_HOME!, "muse");
+  mkdirSync(museDir, { recursive: true, mode: 0o700 });
+  writeFileSync(join(museDir, "auth.json"), JSON.stringify({ providers: { meta: { mechanism: "oauth", storage: "file" } } }), { mode: 0o600 });
+  installStandInMuse(process.env.PATH!.split(delimiter)[0]!, `
+console.error("missing meta credentials: run muse login");
+process.exit(1);
+`);
   const badConfig = join(process.env.XDG_CONFIG_HOME!, "cairn", "config.json");
   mkdirSync(dirname(badConfig), { recursive: true });
   writeFileSync(badConfig, "{not valid json");
-  context.after(() => rmSync(badConfig, { force: true }));
-  const unreadable = await fixture.run("unreadable-muse-out", "--include", "musewonder-1.0,muse-ember-1.1");
-  assert.equal(unreadable.exitCode, 0, fixture.errors.join(""));
-  const unreadableStored = fixture.sent.find(({ arguments: run }) => run.runId === "unreadable-muse-out")!.arguments;
-  assert.deepEqual(
-    unreadableStored.setUp!.filter(entry => entry.seatId === "musewonder-1.0" || entry.seatId === "muse-ember-1.1"),
-    [{ seatId: "musewonder-1.0", state: "unknown" }, { seatId: "muse-ember-1.1", state: "unknown" }],
-  );
+  const runId = "unreadable-muse-out";
+  assert.equal((await fixture.run(runId, "--include", signedOut)).exitCode, 2, fixture.errors.join(""));
+  const stored = fixture.sent.find(({ arguments: run }) => run.runId === runId)?.arguments;
+  const seat = stored?.seats.find(seat => seat.seatId === signedOut);
+  assert.deepEqual([seat?.cannotRunHere, seat?.status], [true, "signed_out"]);
+  assert.equal(stored?.setUp?.find(entry => entry.seatId === signedOut)?.state, "unknown");
+  assert.ok(stored?.setUp?.every(entry => entry.state === "unknown"));
 });
 
 void test("refuses configured API seats before admission when credential handoff is missing, while allowing CLI-only rounds", async context => {
@@ -2581,4 +2620,179 @@ void test("an explicit request replays after its only reviewer loses its launche
   assert.match(fixture.errors.join(""), /Returned recorded run explicit-replay/u);
   assert.equal((await fixture.run("explicit-replay", "--timeout-ms", "5000")).exitCode, 2);
   assert.match(fixture.errors.join(""), /Request ID was used for a different review/u);
+});
+
+void test("review replay uses the accepted seats after the roster changes", posix, async context => {
+  const fixture = await storedRunFixture(context);
+  const id = "roster-replay";
+  const first = await fixture.run(id);
+  assert.equal(first.exitCode, 0, fixture.errors.join(""));
+  const database = new DatabaseSync(join(fixture.execution.admissionDirectory, "admission.sqlite"), { readOnly: true });
+  try {
+    const saved = database.prepare(`SELECT note FROM request_notes JOIN requests USING(id)
+      WHERE id=? AND request_notes.fingerprint='selection:' || requests.fingerprint`).get(id);
+    const { seats, modelSettings } = JSON.parse(String(saved?.note)) as { seats: { id: string; model: string }[]; modelSettings: { source: string } };
+    assert.deepEqual(seats.map(({ id, model }) => [id, model]), [["codex-gpt-6.2-sol", "gpt-6.2-sol"]]);
+    assert.equal(modelSettings.source, "default");
+  } finally { database.close(); }
+  const index = fallbackReviewRoster.findIndex(row => row.seat.id === "codex-gpt-6.2-sol");
+  const original = fallbackReviewRoster[index];
+  assert.ok(original);
+  fallbackReviewRoster[index] = { ...original, selection: "off" };
+  context.after(() => { fallbackReviewRoster[index] = original; });
+  process.env.CRITIC_BILLING = "invalid";
+  assert.deepEqual(await fixture.run(id), first);
+});
+
+void test("a used review ID refuses changed caller options before resolving seats", posix, async context => {
+  const fixture = await storedRunFixture(context);
+  const id = "caller-replay";
+  assert.equal((await fixture.run(id)).exitCode, 0, fixture.errors.join(""));
+  fixture.errors.length = 0;
+  assert.deepEqual(await fixture.run(id, "--exclude", "unknown-reviewer"), { exitCode: 2, output: [] });
+  assert.match(fixture.errors.join(""), /Request ID was used for a different review/u);
+  assert.equal(fixture.sent.length, 1);
+});
+
+void test("an accepted legacy fingerprint still replays through the CLI", posix, async context => {
+  const fixture = await storedRunFixture(context);
+  const id = "legacy-review-replay";
+  const prompt = readFileSync(fixture.prompt, "utf8");
+  const fingerprint = createHash("sha256").update(JSON.stringify(["review-panel-request-v1", "drydock", fixture.repo,
+    "main", "fixture", [["codex-gpt-6.2-sol", "gpt-6.2-sol"]], 1_200_000, "undetermined",
+    null, null, null, null, null, null, process.env.CODEX_HOME, fixture.head, fixture.base,
+    createHash("sha256").update(prompt).digest("hex")])).digest("hex");
+  const admission = await fixture.execution.openAdmission();
+  try {
+    assert.deepEqual(admission.admit(id, "legacy-profile", fingerprint), { kind: "queued" });
+    await admission.grant(id, new AbortController().signal);
+    await admission.finish(id, true, { exitCode: 0, stdout: "legacy result", stderr: "" });
+  } finally { admission.close(); }
+  assert.deepEqual(await fixture.run(id), { exitCode: 0, output: ["legacy result"] });
+  assert.equal(fixture.sent.length, 0);
+});
+
+void test("a gateway-only replay delivers the saved review after losing its credential handoff", posix, async context => {
+  const fixture = await storedRunFixture(context);
+  let calls = 0;
+  const model = qwenReviewModelId;
+  const server = createHttpServer((request, response) => {
+    calls += 1;
+    if (request.method === "GET") response.end(JSON.stringify({ object: "list", data: [{ id: model }] }));
+    else response.writeHead(200, { "content-type": "text/event-stream" }).end(reviewStream(model));
+  }).listen(0, "127.0.0.1");
+  context.after(() => server.close());
+  await once(server, "listening");
+  const address = server.address();
+  assert.ok(address && typeof address === "object");
+  const url = `http://127.0.0.1:${address.port}/v1`;
+  const header = writeGatewayHeader(dirname(fixture.repo), url);
+  process.env.CAIRN_REVIEW_GATEWAY_BASE_URL = url;
+  process.env.CAIRN_REVIEW_GATEWAY_HEADER_FILE = header;
+  const id = "gateway-replay";
+  const args = ["--request-id", id, "--repo", fixture.repo, "--base-remote", "fixture", "--include", "qwen3.8"];
+  let keptBeforeFinish = false;
+  const execution = { ...fixture.execution, openAdmission: async () => {
+    const admission = await fixture.execution.openAdmission();
+    const finish = admission.finish.bind(admission);
+    admission.finish = (requestId, drained, result) => {
+      if (result !== undefined) keptBeforeFinish = fixture.unsent().includes(`${id}.json`);
+      return finish(requestId, drained, result);
+    };
+    return admission;
+  } };
+  const run = async () => {
+    const output: string[] = [];
+    const code = await runReviewPanelCommand(args, line => output.push(line), execution);
+    return { code, output };
+  };
+  fixture.answers({ kind: "unreached", why: "fixture host unavailable" });
+  const first = await run();
+  assert.equal(first.code, 0, fixture.errors.join(""));
+  assert.deepEqual(fixture.unsent(), [`${id}.json`]);
+  assert.ok(calls > 0);
+  assert.equal(keptBeforeFinish, true);
+  const before = calls;
+  rmSync(header);
+  delete process.env.CAIRN_REVIEW_GATEWAY_HEADER_FILE;
+  fixture.answers({ kind: "stored" });
+  assert.deepEqual(await run(), first);
+  assert.equal(calls, before);
+  assert.deepEqual(fixture.sent[1], fixture.sent[0]);
+  assert.deepEqual(fixture.unsent(), []);
+});
+
+void test("a review ID without an expected head rejects a new commit but accepts a moved base", posix, async context => {
+  const fixture = await storedRunFixture(context);
+  const id = "head-replay";
+  const first = await fixture.run(id);
+  assert.equal(first.exitCode, 0, fixture.errors.join(""));
+  gitIn(fixture.repo, ["update-ref", "refs/remotes/fixture/main", fixture.head]);
+  assert.deepEqual(await fixture.run(id), first);
+  writeFileSync(join(fixture.repo, "new.txt"), "new commit");
+  fixture.commit();
+  fixture.errors.length = 0;
+  const refused = await fixture.run(id);
+  assert.equal(refused.exitCode, 2);
+  assert.deepEqual(refused.output, []);
+  assert.match(fixture.errors.join(""), /Request ID was used for a different review/u);
+  assert.equal(fixture.sent.length, 1);
+});
+
+void test("early replay removes ended reviewer scratch", posix, async context => {
+  const fixture = await storedRunFixture(context);
+  const id = "scratch-replay";
+  const first = await fixture.run(id);
+  assert.equal(first.exitCode, 0, fixture.errors.join(""));
+  const ended = mkdtempSync(join(reviewSeatScratchRoot(), `${REVIEW_SEAT_SCRATCH_PREFIX}2147483646-fixture-`));
+  context.after(() => rmSync(ended, { recursive: true, force: true }));
+  assert.deepEqual(await fixture.run(id), first);
+  assert.equal(existsSync(ended), false);
+});
+
+void test("a readiness refusal rechecks for a finished request", posix, async context => {
+  const fixture = await storedRunFixture(context);
+  const id = "race-replay";
+  const first = await fixture.run(id);
+  assert.equal(first.exitCode, 0, fixture.errors.join(""));
+  rmSync(join(process.env.PATH!.split(delimiter)[0]!, "codex"));
+  const directory = fixture.execution.admissionDirectory;
+  const hidden = `${directory}-hidden`;
+  renameSync(directory, hidden);
+  context.mock.method(process.stderr, "write", (chunk: string | Uint8Array) => {
+    const line = String(chunk);
+    fixture.errors.push(line);
+    if (line.includes("prior request could not be checked")) renameSync(hidden, directory);
+    return true;
+  });
+  assert.deepEqual(await fixture.run(id), first);
+  assert.equal(existsSync(hidden), false);
+});
+
+void test("a signal stops a retry waiting for its accepted result", posix, async context => {
+  const fixture = await storedRunFixture(context);
+  assert.equal((await fixture.run("signal-source")).exitCode, 0);
+  const admission = await fixture.execution.openAdmission();
+  const fingerprint = admission.fingerprintOf("signal-source");
+  assert.ok(fingerprint);
+  const id = "signal-retry";
+  assert.equal(admission.admit(id, "fixture", fingerprint).kind, "queued");
+  await admission.grant(id, new AbortController().signal);
+  const lookup = admission.lookup.bind(admission);
+  context.mock.method(admission, "lookup", (...args: Parameters<typeof lookup>) => {
+    const state = lookup(...args);
+    if (state?.kind === "wait") assert.ok(process.emit("SIGTERM", "SIGTERM"), "No retry signal handler");
+    return state;
+  });
+  context.mock.method(fixture.execution, "openAdmission", () => Promise.resolve(admission));
+  assert.deepEqual(await fixture.run(id), { exitCode: 2, output: [] });
+  assert.match(fixture.errors.join(""), /Review panel received SIGTERM/u);
+});
+
+void test("retry names an unreadable checkout HEAD", posix, async context => {
+  const fixture = await storedRunFixture(context);
+  assert.equal((await fixture.run("unreadable-head")).exitCode, 0);
+  rmSync(join(fixture.repo, ".git", "HEAD"));
+  assert.equal((await fixture.run("unreadable-head")).exitCode, 2);
+  assert.match(fixture.errors.join(""), /Review checkout HEAD could not be read: .*rev-parse/u);
 });

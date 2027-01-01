@@ -12,7 +12,8 @@ export {
   type MachineCredentialVerifier,
 } from "./connector-uplink/index.ts";
 export { AGENT_CLI_START_REFUSAL_CODES, GATEWAY_UNREACHABLE_FAILURE, GEMINI_MODEL_MISMATCH_FAILURE, GEMINI_REFUSED_FAILURE, GEMINI_ROUTE_UNUSABLE_FAILURE, GEMINI_UNCONFIRMED_FAILURE } from "./spawn/start-refusal-codes.ts";
-export { startupClassifiers } from "./spawn-relay.ts";
+export { STARTUP_SCREEN_LINES, startupClassifiers } from "./spawn-relay.ts";
+export { isKnownStartupScreen } from "./router/startup-asks.ts";
 export {
   attachPane,
   PaneBaselineTimeoutError,

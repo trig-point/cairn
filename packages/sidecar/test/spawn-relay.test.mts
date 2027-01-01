@@ -1178,6 +1178,7 @@ void test("readiness timeout reports only public startup reasons from one pane r
     ["auto mode on", "startup-unrecognized"],
     ["The conversation discusses auto mode", "startup-unrecognized"],
     ["Do you trust the files in this folder? Yes, I trust this folder", "folder-trust"],
+    ["Do you trust the contents of this project?", "folder-trust"],
     ["Do you trust this workspace?\nWorkspace: /tmp/project\n1 Trust and continue\n2 Quit", "folder-trust"],
     ["Detected a custom API key. Do you want to use this key?", "custom-api-key"],
     ["Detected a custom API key. Do you want to use this API key?", "custom-api-key"],

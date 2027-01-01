@@ -6,7 +6,7 @@ import { performance } from "node:perf_hooks";
 import { normalizePullRequestAnswer, normalizeRepositoryKey, parseLinearTarget, projectRegistrationInput, PULL_REQUEST_REPOSITORY_NOT_CONNECTED, PULL_REQUEST_REVIEW_NO_TARGET_BRANCH, pullRequestNotRead, type ErrorMessage, type MayStartAnswer, type PullRequestReadAnswer, type TrackedWorkBoardSettingRequestMessage, type TrackedWorkWorkflowSettingRequestMessage, type TrackedWorkDirectorRequestMessage, type TrackedWorkDirectorResultMessage } from "@cairn/contract";
 import { BOARD_SETTING_REFUSED, BUILD_TOKENS_SUBJECT, externalRefSchema, itemPatchSchema, keelSourceSchema, registrationSchema, REVIEWS_SUBJECT, REVIEW_TOKENS_SUBJECT, scopeKey, type ExternalRef, type TrackedActor, type TrackedItem } from "@cairn/contract/tracked-work";
 import {
-  GITHUB_NO_ACCESS, decodeTrackedWorkPageRequest,
+  GITHUB_NO_ACCESS, decodeTrackedWorkPageRequest, unfilteredDirectorRefusalSchema,
   decodeTrackedWorkSliceRequest,
   encodeBoardList,
   encodeReadinessStarts, encodeReviewTokensList,
@@ -21,6 +21,7 @@ import {
   type TrackedWorkPage,
   type TrackedWorkPageRequest,
   type TrackedWorkSummary, type DirectorWait,
+  type SummaryDetail,
 } from "@cairn/contract/tracked-work-page";
 import { LINEAR_CONFIG_KEY } from "@cairn/contract/config-values";
 import type { ConfigEnvironment } from "@cairn/contract/config";
@@ -65,7 +66,7 @@ export type TrackedWorkAccess = Readonly<{
   connections: readonly Readonly<{ connectionId: string; workspace?: string }>[];
   /** True while the Settings key store has not been read, so an empty `connections` does not mean there is no key. */
   connectionsUnread?: boolean;
-  policyFor: (connectionId: string) => ConnectionPolicy;
+  policyFor: (connectionId: string, itemId?: string) => ConnectionPolicy;
   refreshItem: (itemId: string) => void;
   /** Reads the initiative's project list and then each project it gained; its failures go to diagnostics. */
   refreshInitiative: (initiativeId: string) => void;
@@ -79,6 +80,8 @@ export type TrackedWorkAccess = Readonly<{
   linearUpdatesPaused?: () => readonly string[];
   /** False when the connection is gone, or its team list is read and lacks this team key. */
   readsTeam?: (connectionId: string, teamKey: string) => boolean;
+  boardTeamsRead?: (connectionId: string) => boolean;
+  boardHasTeam?: (connectionId: string, teamKey: string) => boolean;
   /** The ready tickets whose pull requests are read. Absent where nothing refreshes. */
   readyTickets?: () => ReadonlySet<string>;
   /** Absent on a host that never watches lanes. */
@@ -485,7 +488,7 @@ function wirePullReading(reading: FreshPullReading): PullRequestReadAnswer {
 
 export function createTrackedWorkDispositions(
   access: TrackedWorkAccess | undefined,
-  options: Readonly<{ now?: () => number; monotonicNow?: () => number; diagnostics?: (message: unknown) => void; fleet?: () => FleetReading; asks?: () => readonly TicketAsk[] | undefined; freeLanes?: () => FreeLanes; onKeelSource?: (repository: string) => void; onOrchestratorNamed?: ((agent: AttributedAgentStateMessage, changed: boolean, director?: RoleSetter) => BoardOrchestratorRoleOutcome) | undefined; checkDirector?: (context: RouterHandlerContext, paneId: string) => DirectorCheck; directedCrews?: () => string[]; paidAgents?: () => PaidAgent[]; starts?: Pick<ReadinessStartStore, "read">; machines?: () => DirectorMachine[] | undefined; directorWait?: (() => DirectorWait) | undefined; board?: AfterSources; stateEnvironment?: ConfigEnvironment; openPullRequests?: (repository: string) => OpenPullRequests | undefined;
+  options: Readonly<{ now?: () => number; monotonicNow?: () => number; diagnostics?: (message: unknown) => void; fleet?: () => FleetReading; asks?: () => readonly TicketAsk[] | undefined; freeLanes?: () => FreeLanes; onKeelSource?: (repository: string) => void; onOrchestratorNamed?: ((agent: AttributedAgentStateMessage, changed: boolean, director?: RoleSetter) => BoardOrchestratorRoleOutcome) | undefined; checkDirector?: (context: RouterHandlerContext, paneId: string) => DirectorCheck; directedCrews?: () => string[]; paidAgents?: () => PaidAgent[]; starts?: Pick<ReadinessStartStore, "read">; machines?: () => DirectorMachine[] | undefined; directorWait?: (() => DirectorWait) | undefined; board?: AfterSources; stalled?: ((store: TrackedWorkStore, input: PageInput, detail: SummaryDetail) => Exclude<SummaryDetail["stalled"], undefined>) | undefined; stateEnvironment?: ConfigEnvironment; openPullRequests?: (repository: string) => OpenPullRequests | undefined;
     knownRepository?: (repository: string, repositoryId?: number | null) => Promise<boolean>; mergeCheck?: Readonly<{ read: ReadPullNow; github: Pick<GitHubMergeReader, "keyFor"> }> | undefined }> = {},
 ): Pick<RouterDispositionTable, "tracked-work.page.get" | "tracked-work.summary.get" | "tracked-work.slice.get" | "tracked-work.may-start.get" | "tracked-work.pull-request.get" | "tracked-work.pull-request.merge-check" | "tracked-work.register" | "tracked-work.remove" | "tracked-work.orchestrator.set" | "tracked-work.director.request" | "tracked-work.board-setting.request" | "tracked-work.workflow-setting.request"> {
   const now = options.now ?? Date.now;
@@ -527,7 +530,9 @@ export function createTrackedWorkDispositions(
       const result = operation.action === "move-status"
         ? await directorMoveStatus(paneId, context)
         : directorWrite(operation, paneId, context);
-      if (result.kind === "error") logRefusal(`Tracked work director ${operation.action} refused: ${result.code}, machine ${context.laneNodeId ?? "none"}`);
+      if (result.kind === "error" && !(operation.action === "directed-crews" && unfilteredDirectorRefusalSchema.safeParse(result.code).success)) {
+        logRefusal(`Tracked work director ${operation.action} refused: ${result.code}, machine ${context.laneNodeId ?? "none"}`);
+      }
       context.send({ type: "tracked-work.director.result", requestId, result });
     } },
     "tracked-work.board-setting.request": { kind: "handler", handle({ requestId, change }, context) {
@@ -736,7 +741,7 @@ export function createTrackedWorkDispositions(
       outsideTickets,
       ...access!.readsTeam === undefined ? {} : { readsTeam: access!.readsTeam },
       readyWaits: access!.readyWaits === undefined || lanesNeverSetUp(reading) ? undefined
-        : new Map(items.map(({ item }) => [item.itemId, access!.readyWaits!.answer(item, access!.policyFor(item.projectRef.connectionId).staleAfterMs, evidenceOf, outsideTickets)])),
+        : new Map(items.map(({ item }) => [item.itemId, access!.readyWaits!.answer(item, access!.policyFor(item.projectRef.connectionId, item.itemId).staleAfterMs, evidenceOf, outsideTickets)])),
       pullRequestsOf: (issueRef: ExternalRef) => ticketPrReads(store, issueRef).confirmed?.pullRequests,
       pullRequestReadOf: (issueRef: ExternalRef) => ticketPrReads(store, issueRef),
       ...storedPullReads(store, access!.readyTickets?.() ?? new Set()),
@@ -754,7 +759,12 @@ export function createTrackedWorkDispositions(
     const decoded = decodeTrackedWorkPageRequest(requestJson);
     const build = (hasGitHubOwner?: boolean) => read(requestId, decoded, context, (store, request) => store.withObservationRows(() => {
       const input = { ...pageInput(store, request, context), hasGitHubOwner };
-      const page = summary ? buildTrackedWorkSummary(input) : buildTrackedWorkPage(input);
+      let page: TrackedWorkPage | TrackedWorkSummary;
+      if (summary) {
+        const built = buildTrackedWorkSummary(input);
+        page = built.selection.kind === "project" ? { ...built, selection: { ...built.selection,
+          detail: { ...built.selection.detail, stalled: options.stalled?.(store, input, built.selection.detail) ?? null } } } : built;
+      } else page = buildTrackedWorkPage(input);
       const encode = (value: unknown): PageCodecResult<Reply> => {
         const encoded = summary ? encodeTrackedWorkSummary(value) : encodeTrackedWorkPage(value);
         if (!encoded.ok) return encoded;

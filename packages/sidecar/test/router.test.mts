@@ -19,6 +19,7 @@ import {
   parseServerMessage,
 } from "@cairn/contract";
 import type { InventoryPosition } from "@cairn/contract/fleet";
+import { DEFAULT_INSTALL_FEED } from "@cairn/contract/install-config";
 import WebSocket, { type RawData } from "ws";
 import {
   PaneBaselineTimeoutError,
@@ -2931,13 +2932,18 @@ void test("Fleet Health separates failed corpus and member feed readings on the 
   });
   let failHealth = false;
   const unreadDisk = { nodeId: "test-member", name: "desk", use: "state", ageMs: 0, expiresInMs: 0 } as const;
+  const knownSeats = [
+    ["codex-gpt-6.2-sol", "codex-chatgpt-file"], ["sonnet", "claude-first-party"],
+    ["conventions", "claude-first-party"], ["musewonder-1.0", "unknown"],
+  ] as const;
+  const reviewStatus = { platform: "process-containment-unavailable", login: "unknown", version: "unknown", policy: "unknown" } as const;
   const router = new MessageRouter({ dispositions: controller.createDispositionTable(), nodeIdDefault: "test-host",
     readFleetHealth: () => failHealth ? Promise.reject(new Error("private diagnostic")) : readFleetHealth(),
     readGatewayKeyFailures: () => [{ nodeId: "test-host", balancer: "codex", reason: "key-left", removedNodeIds: ["test-member"], withoutKeyNodeIds: [] }],
     readDisks: () => [unreadDisk],
     readReviewCredentials: () => fleetReviewCredentials(["test-member"], () => ({
-      receivedAt: 100, readings: [{ seat: "sonnet", platform: "process-containment-unavailable",
-        login: "unknown", version: "unknown", policy: "unknown", ageMs: 0 }],
+      receivedAt: 100, readings: [...knownSeats.map(([seat]) => ({ seat, ...reviewStatus, ageMs: 0 })),
+        { seat: "review.codex.high.gpt-6.2-sol", ...reviewStatus, ageMs: 0 }],
     }), 110),
     readLaneCredentials: () => fleetLaneCredentials(["test-member"], () => ({
       receivedAt: 100, readings: { codex: { setup: "present", qualification: "allowed", authMode: "own-login", cliVersion: "1.2.3",
@@ -2967,9 +2973,9 @@ void test("Fleet Health separates failed corpus and member feed readings on the 
     assert.equal(reply.requestId, "health-request");
     assert.deepEqual(reply.disks, [unreadDisk]);
     assert.deepEqual(reply.gatewayKeyFailures, [{ nodeId: "test-host", balancer: "codex", reason: "key-left", removedNodeIds: ["test-member"], withoutKeyNodeIds: [] }]);
-    assert.deepEqual(reply.reviewCredentials, [{ nodeId: "test-member", seat: "sonnet",
-      platform: "process-containment-unavailable", login: "unknown", version: "unknown", policy: "unknown",
-      ageMs: 10, expiresInMs: 89_990, providerAcceptance: "unverified", requiredAuthMode: "claude-first-party" }]);
+    assert.deepEqual(reply.reviewCredentials, knownSeats.map(([seat, requiredAuthMode]) => ({
+      nodeId: "test-member", seat, ...reviewStatus, ageMs: 10, expiresInMs: 89_990, providerAcceptance: "unverified", requiredAuthMode,
+    })));
     assert.deepEqual(reply.laneCredentials, [{ nodeId: "test-member", agent: "codex",
       setup: "present", qualification: "allowed", authMode: "own-login", cliVersion: "1.2.3",
       ageMs: 10, expiresInMs: 74_990, providerAcceptance: "unverified",
@@ -3018,6 +3024,42 @@ void test("Fleet Health shows the page the held reading and the lane the immedia
     assert.equal(reply.type, "fleet.health.snapshot");
     assert.equal(reply.readings.find(row => row.kind === "member-feed")?.state, state);
   }
+});
+
+void test("Fleet Health reports a stale observation while the page holds the feed at 11 seconds", async (context) => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  const source = new ScriptedFeedSource();
+  const feed = new FeedConsumer([{ nodeId: source.nodeId, heartbeatIntervalMs: DEFAULT_INSTALL_FEED.heartbeatIntervalMilliseconds,
+    subscribe: source.subscribe.bind(source) }], { heartbeatSilenceMs: DEFAULT_INSTALL_FEED.heartbeatSilenceMilliseconds });
+  const controller = new FeedLeaseRouterController(feed, new LeaseRegistry({ ttlMs: 20_000 }), () => undefined, {});
+  let elapsed = 0;
+  const router = new MessageRouter({ dispositions: controller.createDispositionTable(), nodeIdDefault: source.nodeId,
+    readFleetHealth: createFleetHealthReader({ feed, hostNodeId: source.nodeId, members: () => [], feedTtlMs: DEFAULT_INSTALL_FEED.heartbeatSilenceMilliseconds,
+      gateway: () => undefined, gatewayEvidence: () => undefined, hasNoAccount: () => false, now: () => performance.now() + elapsed }),
+  });
+  context.after(() => { router.close(); controller.close(); feed.close(); });
+  source.open();
+  source.emit({ event: "agent.list", agents: [] });
+  source.close("feed lost");
+  elapsed = 11_000;
+  context.mock.timers.tick(elapsed);
+  for (const [identity, state] of [
+    [{ laneNodeId: source.nodeId, laneCredentialCurrent: () => true }, "unavailable"],
+    [{ browserSocket: true, operatorAccess: TEST_OPERATOR_ACCESS }, "stale"],
+  ] as const) {
+    const socket = new RouterTestSocket();
+    router.onConnection({ socket: socket as unknown as WebSocket, version: PROTOCOL_VERSION_MAX, peerCapabilities: [], ...identity });
+    socket.emit("message", Buffer.from(JSON.stringify({ type: "fleet.health.get", requestId: "health", version: "1" })), false);
+    await flushRouterDispatch();
+    const reply = parseServerMessage(JSON.parse(socket.sentFrames[0]!));
+    assert.equal(reply.type, "fleet.health.snapshot");
+    assert.equal(reply.readings.find(row => row.kind === "member-feed")?.state, state);
+  }
+  assert.equal(feed.displayFeedStatuses()[0]?.message.status, "feed-available");
+  const recoveryWindow = DEFAULT_INSTALL_FEED.heartbeatIntervalMilliseconds
+    + 2 * (DEFAULT_INSTALL_FEED.heartbeatSilenceMilliseconds - DEFAULT_INSTALL_FEED.heartbeatIntervalMilliseconds);
+  context.mock.timers.tick(recoveryWindow - elapsed);
+  assert.equal(feed.displayFeedStatuses()[0]?.message.status, "feed-unavailable");
 });
 
 void test("Gemini in a gateway acknowledgment leaves Fleet Health routes unchanged", async () => {

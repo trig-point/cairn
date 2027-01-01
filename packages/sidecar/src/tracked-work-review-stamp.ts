@@ -19,7 +19,7 @@ function inReviewNumber(prRef: ExternalRef, row: Observation<"pr-status">, now: 
 type KeptMember = Readonly<{ issueRef: ExternalRef; category: string; key: string }>;
 type ParsedProject = Readonly<{ sequence: number | undefined; rows: ItemEvidence["membership"]; members: readonly KeptMember[] }>;
 /** The board's limit for a connection's reads; null or undefined while none is known. */
-type StaleAfter = (connectionId: string) => number | null | undefined;
+type StaleAfter = (connectionId: string, itemId?: string) => number | null | undefined;
 /** By ticket key: its open pull request, and whether it is done or canceled. A ticket that is not known has no entry. */
 export type TicketStamps = Readonly<{ reviewPullRequests: ReadonlyMap<string, number>; queueWaiting: ReadonlySet<string>; finished: ReadonlyMap<string, boolean> }>;
 const NO_STAMPS: TicketStamps = { reviewPullRequests: new Map(), queueWaiting: new Set(), finished: new Map() };
@@ -63,7 +63,7 @@ function ticketStampReader(staleAfterMs: StaleAfter):
     }
     // The board's own two rules: which read of a ticket counts, and when that read is too old.
     const current = new Set(entries.filter(({ item, evidence }) => {
-      const limit = staleAfterMs(item.projectRef.connectionId);
+      const limit = staleAfterMs(item.projectRef.connectionId, item.itemId);
       return limit !== null && limit !== undefined && isCurrentRead(evidence.membership[0], now, limit);
     }).map(({ item }) => item.itemId));
     const finished = new Map<string, boolean>();

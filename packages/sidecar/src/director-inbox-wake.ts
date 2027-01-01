@@ -5,6 +5,7 @@ import type { MachineAuthorityRegistry } from "./connector-uplink/machine-author
 import type { FenceReadinessTimer } from "./connector-uplink/fence-readiness.ts";
 import type { DirectorInboxWaiting, HostInboxAddress, HostInboxOwner, hostInboxStorage } from "./director-inbox.ts";
 import type { FeedConsumer } from "./feed/index.ts";
+import type { harnessSuccessors } from "./harness-successors.ts";
 import type { SessionInputHandler } from "./input/index.ts";
 import type { LeaseRegistry } from "./lease/index.ts";
 import type { DirectorDesignation } from "./operator-asks.ts";
@@ -51,6 +52,7 @@ export type DirectorInboxWakeOptions = Readonly<{
   diagnostics: (error: unknown) => void;
   now?: () => number;
   timer?: FenceReadinessTimer | undefined;
+  predecessors?: ReturnType<typeof harnessSuccessors>["predecessors"];
 }>;
 
 type Recipient = HostInboxOwner & Readonly<{ target: () => Target | undefined }> & (
@@ -101,6 +103,8 @@ export function directorInboxWake(options: DirectorInboxWakeOptions): Readonly<{
     const key = ownerKey(recipient.ref);
     const existing = states.get(key);
     if (existing !== undefined && existing.recipient.kind !== recipient.kind) existing.cancel();
+    const predecessors = [...options.predecessors?.(recipient.ref) ?? [],
+      ...recipient.provenAlias === undefined ? [] : options.predecessors?.(recipient.provenAlias) ?? []];
     let state = existing?.recipient.kind === recipient.kind ? existing : undefined;
     if (state === undefined && recipient.kind === "orchestrator" && recipient.provenAlias !== undefined) {
       const aliasKey = ownerKey(recipient.provenAlias);
@@ -110,12 +114,34 @@ export function directorInboxWake(options: DirectorInboxWakeOptions): Readonly<{
         state = aliased;
       }
     }
+    if (predecessors.length > 0) state = inheritWakeHistory(recipient, state, predecessors);
     state ??= {
       recipient, active: true, reads: 0, sending: false, cancel: () => {}, schedules: new Map<string, Schedule>(),
       promptedAt: -Infinity, unread: 0, marked: false, urgentRetryAt: -Infinity, retryAt: -Infinity,
     };
     Object.assign(state, { recipient, active: true });
     states.set(key, state);
+    return state;
+  }
+
+  function inheritWakeHistory(recipient: Recipient, state: State | undefined, predecessors: readonly HostInboxOwner["ref"][]): State | undefined {
+    const refs = recipient.provenAlias === undefined ? predecessors : [recipient.provenAlias, ...predecessors];
+    for (const ref of refs) {
+      const predecessorKey = ownerKey(ref);
+      const previous = states.get(predecessorKey);
+      if (predecessorKey === ownerKey(recipient.ref) || previous?.recipient.kind !== recipient.kind) continue;
+      previous.cancel();
+      states.delete(predecessorKey);
+      if (state === undefined) state = previous;
+      else {
+        previous.active = false;
+        state.promptedAt = Math.max(state.promptedAt, previous.promptedAt);
+        state.unread = Math.max(state.unread, previous.unread);
+        for (const [entry, schedule] of previous.schedules) {
+          if (schedule.retryAt > (state.schedules.get(entry)?.retryAt ?? -Infinity) || !state.schedules.has(entry)) state.schedules.set(entry, schedule);
+        }
+      }
+    }
     return state;
   }
 

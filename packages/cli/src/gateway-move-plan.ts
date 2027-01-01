@@ -90,7 +90,7 @@ function createArguments(container: GatewayStagingSource["containers"][number], 
   return new PrivateArguments(args, dockerArgumentPrivacy(args, imageIndex, container.plan.environment));
 }
 
-export function dockerArgumentPrivacy(args: readonly string[], imageIndex: number, defaults?: Readonly<Record<string, string>>): DockerArgumentPrivacy {
+function dockerArgumentPrivacy(args: readonly string[], imageIndex: number, defaults?: Readonly<Record<string, string>>): DockerArgumentPrivacy {
   const positions: number[] = [], output: number[] = [];
   // The install plan's environment contains no secrets.
   const publicEnvironment = new Set(Object.entries(defaults ?? {}).map(([key, value]) => `${key}=${value}`));
@@ -157,8 +157,8 @@ export async function stageGatewayContainers(adapter: ModelGatewayDockerAdapter,
   return containers;
 }
 export async function removeOwnedContainer(adapter: ModelGatewayDockerAdapter, name: string, ownerId: string, stays: GatewayMoveRefusal[],
-  force = false): Promise<void> {
+  force = false, volumes = false): Promise<void> {
   const owner = await gatewayMoveOwnership(adapter, "container", name, ownerId);
   if (owner.kind === "unread") stays.push({ code: "cleanup-failed", message: `Could not read container ${name}.` });
-  if (owner.kind === "ours") await removeThrowaway(adapter, ["rm", ...force ? ["--force"] : [], owner.id], `container ${name}`, stays);
+  if (owner.kind === "ours") await removeThrowaway(adapter, ["rm", ...force ? ["--force"] : [], ...volumes ? ["--volumes"] : [], owner.id], `container ${name}`, stays);
 }

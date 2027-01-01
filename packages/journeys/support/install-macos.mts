@@ -14,12 +14,14 @@ import { installErrorSummary, type BootstrapFailure } from "./install-macos-erro
 import { InstallerDidNotStart, installStartMarker, launchInstaller, type InstallerLaunch } from "./processes.mts";
 import { pairRevokeConfirmed, ProductAgentCheckError, recordProductBrowser, recordProductStep } from "../../../ci/installed-product.mts";
 import { requireProductAgents } from "../../../ci/installed-product-agents.mts";
+import { record } from "../../../ci/outside-read.mts";
 import { LEFTOVER_UNRESOLVED, LEFTOVER_UNRESOLVED_EXIT, CAPTURE_STAGES, recoverCaptureDns } from "./install-macos-capture.mts";
 import { GITHUB_TOKEN_VARIABLES, requireNoGitHubLogin } from "./no-github-login.mts";
 import { CHECK_STAGES, cairnKeyPaths, changedOwnedFiles, collectFailures, existingPaths, keychainInventory, keychainLabels, launchdInventory, macInventoryProbes, macRunning, plantOwnedFiles, runUninstallChecks, unnamedKeys, type Planted } from "./install-inventory.mts";
 import { AccessApi, type AccessRecord, AccessFailure, browserCaseResults, hasInstalledAccess, installedBrowserCommand, installedOutputDirectory, journeyWords, laneRowLines, clearReplicaAccessPolicies, prepareInstalledAccess, probeInstalledAccess, probeInstalledAccessHealth, recoverInstalledAccess, safeAccessError } from "./install-access.mts";
 import { browserFailureEvidence, confirmedInstallCommit, journeyLogName, machineCheckLogName, prepareRunAnswers } from "./install-run-files.mts";
-import { DAY_KEY_FILE, dayFile, dayOutcome } from "./one-computer.mts";
+import { DAY_KEY_FILE, dayFile, dayOutcome, oneComputerAccount } from "./one-computer.mts";
+import { claudeStatePath } from "./stand-in-model.mts";
 import { commandEnd, redactStageError, fetchPublished, publishedBuild, publishedCli } from "./install-download.mts";
 import { harnessRoot, isEntry } from "./driver-entry.mts";
 import { proveCorpusRestore, RESTORE_CEILING_MS } from "./install-corpus-restore.mts";
@@ -580,6 +582,54 @@ export async function keepMachineCheck(stage: string, result: { code: number; ou
   if (result.code !== 0) throw new Error(exitDiagnostic);
 }
 
+async function namedClaudeQuestion(stage: string, output: string, failure: unknown): Promise<boolean> {
+  const saved = /^Check output: (.+)$/mu.exec(output)?.[1]?.trim();
+  if (!saved) return false;
+  let report: unknown;
+  try { report = JSON.parse(await readFile(saved, "utf8")); }
+  catch (error) { throw new AggregateError([failure, error], `${stage} check output unreadable`); }
+  const verification = record(report) ? report.verification : undefined;
+  const plane = record(verification) ? verification.plane : undefined;
+  const question = record(plane) ? plane.failure : undefined;
+  const results = record(plane) && Array.isArray(plane.results) ? plane.results : [];
+  const failed = results.filter(row => record(row) && row.ok === false);
+  return record(question) && question.kind === "claude" && question.code === "claude-auto-default"
+    && failed.length === 1 && record(failed[0]) && failed[0].machine === question.machine
+    && failed[0].kind === "claude" && failed[0].code === question.code && failed[0].cleanup === "gone";
+}
+
+export async function oneComputerMachineCheck(stage: string, privateLog: string, homeDirectory: string,
+  guest: boolean, account: string | undefined, check: () => Promise<{ code: number; output: string }>): Promise<string | undefined> {
+  const eligible = stage === "machine-check" && guest && account === "claude";
+  const first = await check();
+  try {
+    await keepMachineCheck(stage, first, privateLog);
+    return eligible ? "not asked" : undefined;
+  } catch (failure) {
+    if (!eligible || first.code === 0 || !await namedClaudeQuestion(stage, first.output, failure)) throw failure;
+  }
+  const statePath = claudeStatePath(homeDirectory);
+  let state: unknown;
+  try { state = JSON.parse(await readFile(statePath, "utf8")); }
+  catch (error) { throw new Error(`${stage}: cannot read Claude state ${statePath}`, { cause: error }); }
+  if (!record(state)) throw new Error(`${stage}: Claude state ${statePath} is not an object`);
+  // This marker represents a simulated earlier answer and keeps Manual mode in place.
+  await writeFile(statePath, `${JSON.stringify({ ...state, hasSeenAutoDefaultNudge: true }, null, 2)}\n`);
+  try { await keepMachineCheck(stage, await check(), privateLog); }
+  catch (error) {
+    const message = `${stage}: question asked and named, retry failed`;
+    if (error instanceof Error) { error.message = `${message}: ${error.message}`; throw error; }
+    throw new Error(message, { cause: error });
+  }
+  const settingsPath = join(homeDirectory, ".claude", "settings.json");
+  let settings: unknown;
+  try { settings = JSON.parse(await readFile(settingsPath, "utf8")); }
+  catch (error) { throw new Error(`${stage}: cannot read Claude settings ${settingsPath}`, { cause: error }); }
+  const permissions = record(settings) ? settings.permissions : undefined;
+  if (!record(permissions) || permissions.defaultMode !== "default") throw new Error(`${stage}: Claude permission mode is not Manual`);
+  return "asked and named";
+}
+
 /** Keeps the CLI journey's checked output in a private log and its own words in the error, which the run's evidence shows; the browser runner's generic code would name the wrong check. */
 export async function journeyFailure(error: unknown, log: string, secrets: readonly string[]): Promise<Error> {
   const output = (error as { privateOutput?: unknown }).privateOutput;
@@ -872,8 +922,8 @@ async function run(stage: string, state: State): Promise<string | undefined> {
   else if (stage === "install") await runInstallStage(state);
   else if (stage === "signins") { await restoreBalancerSignIns(stateDirectory, state.archives, checked); await checkBalancerSignIns(state); }
   else if (MACHINE_CHECK_STAGES.includes(stage)) {
-    const result = await command(join(home, ".local", "bin", "cairn"), ["setup", "check", "--machine-only"], undefined, undefined, MACHINE_CHECK_CEILING_MS);
-    await keepMachineCheck(stage, result, join(state.inputs.spawnDirectory, machineCheckLogName(required("GITHUB_RUN_ID"), required("GITHUB_RUN_ATTEMPT"))));
+    return oneComputerMachineCheck(stage, join(state.inputs.spawnDirectory, machineCheckLogName(required("GITHUB_RUN_ID"), required("GITHUB_RUN_ATTEMPT"))),
+      home, guestRun(), oneComputerAccount(), () => command(join(home, ".local", "bin", "cairn"), ["setup", "check", "--machine-only"], undefined, undefined, MACHINE_CHECK_CEILING_MS));
   }
   else if (stage === "journey") await journey(state);
   else if (stage === "health") await runHealthStage(state);

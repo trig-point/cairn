@@ -65,6 +65,7 @@ export type KeelNoticeOptions = Readonly<{
   }>;
   now?: () => number;
   diagnostics?: (message: unknown) => void;
+  staleAfterFor?: (connectionId: string, itemId?: string) => number | null;
 }>;
 
 export type KeelNoticeInput = Readonly<{
@@ -562,7 +563,8 @@ export class KeelNotices {
     const cache = (pass.keelTickets ??= new Map());
     const cached = cache.get(connectionId);
     if (cached?.stamp === stamp) return cached.resolve(owner).namedElsewhere;
-    const resolve = buildKeelTicketResolver(this.#connectionItems(input, pass), evaluatedAt, () => policy.staleAfterMs, (id) => this.#options.store.outsideTickets(id));
+    const resolve = buildKeelTicketResolver(this.#connectionItems(input, pass), evaluatedAt,
+      (id, itemId) => this.#options.staleAfterFor === undefined ? policy.staleAfterMs : this.#options.staleAfterFor(id, itemId), (id) => this.#options.store.outsideTickets(id));
     cache.set(connectionId, { stamp, resolve });
     return resolve(owner).namedElsewhere;
   }

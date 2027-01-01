@@ -278,6 +278,17 @@ export const railEntrySchema = zod.object({
 }).strict();
 export type RailEntry = zod.output<typeof railEntrySchema>;
 
+export const trackedWorkReadyAllSchema = zod.boolean();
+export const DIRECTED_CREWS_READ_TIMEOUT_MS = 2_000;
+export const unfilteredDirectorRefusalSchema = zod.enum(["not-the-director", "no-director-named", "pane-not-found"]);
+
+export function filterDirectedProjects(rail: readonly RailEntry[], crews: readonly string[]) {
+  const names = new Set(crews);
+  const projects = rail.filter(entry => entry.namedOrchestrator !== undefined && names.has(entry.namedOrchestrator.name));
+  const unassigned = rail.filter(entry => entry.namedOrchestrator === undefined).length;
+  return { projects, omitted: { unassigned, assignedToOthers: rail.length - projects.length - unassigned } };
+}
+
 const pageSwap = { changedAt: timestamp, from: label(64), to: label(64) };
 /**
  * A member's class changes, oldest first: the latest ones up to the cap, how many earlier ones were left out, and how
@@ -1124,6 +1135,7 @@ const listSchema = zod.object({ rows: count, revision: revisionSchema }).strict(
  */
 export const summaryDetailSchema = projectDetailSchema.omit({ members: true, keelNotes: true, pullRequests: true, notes: true }).extend({
   members: zod.array(memberSchema).nullable(),
+  stalled: zod.array(zod.object({ key: label(200), title: label(1000), reason: zod.enum(Object.keys(BOARD_STOP_WORDS) as (keyof typeof BOARD_STOP_WORDS)[]).optional() }).strict()).nullable().optional(),
   /** The open pull requests of finished tickets, each once, which the summary's lists otherwise leave to the slices. Absent when there are none. */
   openPullRequests: zod.array(zod.object({ name: label(200), reviewRound }).strict()).optional(),
   /** Null exactly when members is null. `count` is done keel tasks plus `list.rows`, the completed members outside the keel. */
@@ -1144,7 +1156,7 @@ export const summaryDetailSchema = projectDetailSchema.omit({ members: true, kee
 }).strict();
 export type SummaryDetail = zod.output<typeof summaryDetailSchema>;
 
-export const trackedWorkSummarySchema = zod.object(pageShape(summaryDetailSchema)).strict();
+const trackedWorkSummarySchema = zod.object(pageShape(summaryDetailSchema)).strict();
 export type TrackedWorkSummary = zod.output<typeof trackedWorkSummarySchema>;
 
 export const trackedWorkSliceRequestSchema = zod.object({
