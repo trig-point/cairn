@@ -168,8 +168,8 @@ void test("the old model selection and late model reason survive the host and co
   const reply = parseConnectorFrame(JSON.stringify({ type: "connector.action.reply", requestId: "list-1", action: "agent.restarts",
     outcome: "ok", result }));
   assert.deepEqual(reply.type === "connector.action.reply" && reply.outcome === "ok" && reply.result, result);
-  assert.deepEqual(parseServerMessage({ type: "agent.restarts.result", requestId: "list-1", machines: [{ nodeId: request.nodeId, ...result }] }),
-    { type: "agent.restarts.result", requestId: "list-1", machines: [{ nodeId: request.nodeId, ...result }] });
+  const listed = { type: "agent.restarts.result", requestId: "list-1", machines: [{ nodeId: request.nodeId, ...result }] };
+  assert.deepEqual(parseServerMessage(listed), listed);
   assert.throws(() => parseRawFeedEvent({ event: "agent.list", agents: [], open_switches: [{
     ...saved, launch: { to: saved.launch.to, next: "from" }, pane_id: "pane", terminal_id: "term", session_id: "session",
   }] }), /no previous model/u);
