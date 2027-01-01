@@ -164,7 +164,8 @@ void test("CAI-8300: dismissing a notice with another run saved hides only the c
   useSeenUpdates.getState().dismiss(NODE, FIRST, 1_000);
   const seen = useSeenUpdates.getState().seen[NODE];
   assert.equal(isUpdateShown(run, seen, 1_000), false);
-  assert.equal(isUpdateShown(run, JSON.parse(JSON.stringify(seen)), 1_000), false);
+  const restored = JSON.parse(JSON.stringify(seen)) as typeof seen;
+  assert.equal(isUpdateShown(run, restored, 1_000), false);
   assert.equal(isUpdateShown({ ...run, id: SECOND }, seen, 1_000), true);
   useSeenUpdates.setState({ seen: {} });
 });
