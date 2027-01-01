@@ -8,6 +8,7 @@ import type { PanelRunWrite, PanelStopCode, PullRequestAgentRecord } from "@cair
 import { REVIEW_SERVICE_VERSION } from "@cairn/review-store";
 import { isRunStored, sendPanelRun, type PanelSend } from "../review-request.ts";
 import type { PanelSeatResult } from "./panel-envelope.ts";
+import type { ReviewRosterSettings } from "./settings.ts";
 import { repositoryOf } from "./repository-of.ts";
 import { atomicWriteReviewText, resolveReviewRunsRoot } from "./run-state.ts";
 
@@ -37,7 +38,7 @@ export interface PanelRunFacts {
   readonly pullRequestAgent?: PullRequestAgentRecord | undefined;
   readonly setUp: PanelRunWrite["setUp"];
   readonly setUpAt: string;
-  readonly settings?: Pick<import("./settings.ts").ReviewRosterSettings, "fastSeatIds" | "modelSettings"> | undefined;
+  readonly settings?: Pick<ReviewRosterSettings, "fastSeatIds" | "modelSettings"> | undefined;
   readonly panelChoice?: PanelRunWrite["panelChoice"];
   readonly seats: readonly { readonly askedModel: string; readonly askedEffort: string; readonly votes: boolean; readonly cannotRunHere: boolean; readonly result: PanelSeatResult }[];
 }

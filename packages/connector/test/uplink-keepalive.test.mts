@@ -1,3 +1,5 @@
+import { defaultReviewModelSettings } from "@cairn/contract";
+import { sameReviewCapacityRoster } from "../src/uplink/review-capacity-worker.ts";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -750,4 +752,11 @@ void test("gateway heartbeat probes only after the current gateway acknowledgeme
     await connector.stop();
     await closePeer(peer);
   }
+});
+
+void test("a model or effort change invalidates capacity measured with the default roster", () => {
+  const defaults = defaultReviewModelSettings();
+  assert.equal(sameReviewCapacityRoster(defaults), true);
+  const fast = defaults.fast.map(row => row.provider === "codex" ? { ...row, effort: "high" } : row);
+  assert.equal(sameReviewCapacityRoster({ ...defaults, fast }), false);
 });

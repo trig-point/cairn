@@ -1,5 +1,5 @@
 import { readReviewModelSettings } from "@cairn/connector";
-import { type ReviewModelSettingsAnswer, type ReviewSettingsUsed } from "@cairn/contract";
+import type { ReviewModelSettingsAnswer, ReviewSettingsUsed } from "@cairn/contract";
 import { defaultReviewFastSeatIds, enabledReviewSeats, fallbackReviewRoster, resolveReviewRoster } from "@cairn/critic-harness";
 import { defaultReviewSettingsUsed } from "./stored-run.ts";
 
@@ -19,6 +19,6 @@ export function resolveSettings(answer: ReviewModelSettingsAnswer) {
   return { roster: resolveReviewRoster(full, conventions), fastRoster, fastSeatIds: enabledReviewSeats(fastRoster).map(seat => seat.id), modelSettings };
 }
 
-export async function readReviewRosterSettings(environment = process.env, read = readReviewModelSettings) {
-  return resolveSettings(await read(environment));
+export async function readReviewRosterSettings(environment = process.env, read = readReviewModelSettings, report?: (line: string) => void) {
+  return resolveSettings(await read(environment, report));
 }

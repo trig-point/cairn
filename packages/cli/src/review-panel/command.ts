@@ -16,6 +16,7 @@ import {
 import { AtomicOpenError } from "@cairn/host-service";
 import { githubOwnerRepositoryKey } from "../backup/git.ts";
 import { emitCommandRun } from "../command-telemetry.ts";
+import { bindInstallProgress, installProgressClock, installWait } from "../install-progress.ts";
 import { companiesLine, readCompaniesNow, sendPanelRun, storeApproachCheck, type CompaniesRead, type HistoryAsk, type PanelSend } from "../review-request.ts";
 import { askRiskQuestion, readRiskAnswer, type RiskAsk } from "./risk-question.ts";
 import { unknownWorkerLine, whoWorks, WHO_WORKS_LIMIT_MILLISECONDS, type WhoWorksAsk } from "./who-works.ts";
@@ -315,7 +316,6 @@ export function panelProfile(options: PanelOptions, billing: Billing["requested"
   const paths = repo === undefined ? [] : trustedSeatPath(repo, process.env.PATH);
   const museRepo = options.seats.some(seat => seat.kind === "muse") ? repo : undefined;
   const seats = options.seats;
-  const roster = options.roster;
   const profile = reviewPanelProfile({
     seatIds: seats.map(seat => seat.id), billing,
     ...(login.kind === "pool" && options.seats.some(usesClaude) && { claudeLogin: "pool" as const }),
@@ -326,7 +326,7 @@ export function panelProfile(options: PanelOptions, billing: Billing["requested"
     claude: repo !== undefined && options.seats.some(seat => seat.kind === "sonnet" || seat.kind === "conventions")
       ? resolveReviewExecutable(repo, paths, "claude") : undefined,
     ...(museRepo !== undefined && { muse: resolveQualifiedMuse(museRepo, paths), museContributorMode: readMuseContributorMode(museRepo) }),
-  }, roster.map(row => row.seat));
+  }, options.roster.map(row => row.seat));
   const agy = repo !== undefined && seats.some(seat => seat.kind === "neon")
     ? resolveReviewExecutable(repo, paths, "agy") : undefined;
   return { ...profile, repoReadable: repo !== undefined, agy };
@@ -446,7 +446,8 @@ async function callerHead({ repo, expectedHead }: ReviewCallerOptions, allowMiss
 }
 
 const requestSelection = (options: PanelOptions, seats: readonly Seat[], at: string) =>
-  JSON.stringify({ seats, modelSettings: options.settings?.modelSettings ?? defaultReviewSettingsUsed(at) });
+  JSON.stringify({ seats, modelSettings: options.settings?.modelSettings ?? defaultReviewSettingsUsed(at),
+    fastSeatIds: options.settings?.fastSeatIds });
 
 function legacyAutomaticFingerprint(options: PanelOptions, prompt: string): string {
   const { repo, targetBranch, baseRemote, expectedHead, timeoutMs, finalDisposition, sidecarDir, codexCommand, leftOutPaths } = options;
@@ -464,11 +465,10 @@ async function requestedCommits(options: PanelOptions): Promise<Commits> {
 const errorWords = (error: unknown) => error instanceof Error ? error.message : String(error);
 
 function availableQuickSeats(ids: readonly string[], options: PanelOptions, billing: Billing["requested"] | undefined, routes: ApiRoutes, config: ReviewConfig) {
-  const settings = options.settings;
-  const seats = settings?.fastRoster === undefined ? quickPanelSeats(ids, options.roster)
-    : quickPanelSeats(settings.fastSeatIds, settings.fastRoster);
+  const roster = options.settings?.fastRoster ?? options.roster;
+  const seats = quickPanelSeats(ids, roster);
   if (typeof seats === "string") return seats;
-  const { unavailable } = panelReadiness({ ...options, seats, roster: settings?.fastRoster ?? options.roster }, billing, routes, config);
+  const { unavailable } = panelReadiness({ ...options, seats, roster }, billing, routes, config);
   for (const [id, reason] of unavailable) if (reason !== undefined) return `quick reviewer ${id}: ${reason}`;
   return seats;
 }
@@ -1367,7 +1367,9 @@ async function runPullRequestPanel(caller: ReviewCallerOptions, output: (text: s
 async function checkCallerPanel(caller: ReviewCallerOptions, prior: string | { error: unknown } | undefined, execution: ReviewExecution): Promise<PanelOptions | string> {
   let options: PanelOptions;
   try {
-    const settings = typeof prior === "string" ? undefined : await readReviewRosterSettings(process.env, execution.readSettings);
+    const settings = typeof prior === "string" ? undefined
+      : await installWait({ progress: bindInstallProgress(), elapsed: true, heartbeat: true }, "reading review model settings", installProgressClock,
+        endLine => readReviewRosterSettings(process.env, execution.readSettings, line => { endLine(); process.stderr.write(`${line}\n`); }));
     options = { ...selectReviewPanel(caller, settings?.roster), ...(settings && { settings }) };
   }
   catch (error) { return errorWords(error); }

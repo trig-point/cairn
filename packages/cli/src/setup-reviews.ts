@@ -49,7 +49,7 @@ export async function oneCompanyAtSetupEnd({ environment, platform }: Pick<Conte
           if (ended.aborted) stop();
         });
         const report = async () => {
-          const { roster } = await readReviewRosterSettings(environment, readSettings);
+          const { roster } = await readReviewRosterSettings(environment, readSettings, () => undefined);
           ended.throwIfAborted();
           return record(reviewersSetUp(enabledReviewSeats(roster), readReviewConfig(environment), undefined, environment, installHome(environment, platform)),
             ended, environment);

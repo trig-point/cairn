@@ -2856,7 +2856,7 @@ void test("saved review settings choose enabled reviewers once and replay withou
   const disabled = reviewSeatIdentity("review", full[1].provider, full[1].model, full[1].effort).id;
   assert.deepEqual(await run("excluded-review", "--include", disabled), { code: 2, output: [] });
   assert.ok(fixture.errors.join("").includes(`Review seat ${disabled} is off`));
-  assert.deepEqual(await run("derived-review", "--include", written.seats[0]!.seatId).then(({ code }) => code), 0);
+  assert.equal((await run("derived-review", "--include", written.seats[0]!.seatId)).code, 0);
 });
 
 void test("a settings refusal or read error starts no reviewer", posix, async context => {
