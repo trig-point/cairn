@@ -56,3 +56,12 @@ Read any refusal and follow its instructions.
 ```text
 cairn role-move end
 ```
+
+For a gateway move that went back, run `cairn role-move end --cleanup-gateways` on the host,
+old gateway, and new gateway once each has the ended record. The command restores saved files,
+restarts services and clears the plan. For a completed move it clears the plan. Run it again if
+it was interrupted.
+
+If cleanup names a file someone changed, fix it before retrying. To clear the plan and keep the
+current files, run `cairn role-move end --discard-gateway-role-plan` on that machine. It lists the
+files it leaves as they are.

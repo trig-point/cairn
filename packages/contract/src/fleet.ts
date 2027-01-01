@@ -149,6 +149,7 @@ export {
   ANY_TEAM_LANE_TICKET_PROTOCOL_VERSION,
   supportsExpectedRepository,
   supportsWaitingStart,
+  supportsHarnessEnd,
   EXPECTED_REPOSITORY_REFUSALS,
   GITHUB_WITHOUT_REPOSITORY_REFUSALS,
   type HelloBypass,

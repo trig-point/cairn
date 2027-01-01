@@ -77,6 +77,7 @@ import {
   CONNECTOR_CLOSE_REVOKED_REASON,
   CONNECTOR_PROTOCOL_VERSION,
   CONNECTOR_PROTOCOL_VERSION_MIN,
+  supportsHarnessEnd,
   FLEET_REFUSAL_HEADER,
   SELF_REVOKE_DEADLINE_MS,
   SELF_REVOKE_RECEIPT_HEADER,
@@ -355,7 +356,8 @@ export const appAgentRefusal = (status: number, code: string) => Object.assign(n
 
 function actionCapabilitiesOf(frame: ConnectorHelloFrame): UplinkActionName[] {
   const capabilities = (frame.capabilities ?? []).filter((name) =>
-    name !== "review-round.checkpoint" && name !== "bulk-move.hold" && name !== "review-round.write" && name !== "corpus.approval.read" && name !== "corpus.approval.save");
+    name !== "review-round.checkpoint" && name !== "bulk-move.hold" && name !== "review-round.write" && name !== "corpus.approval.read" && name !== "corpus.approval.save"
+    && (name !== "agent.harness.end" || supportsHarnessEnd(frame.protocolVersion)));
   const admitted: UplinkActionName[] = capabilities.filter(name => !APP_AGENT_ACTIONS.some(action => action === name));
   if (frame.appAgent === true) admitted.push(...APP_AGENT_ACTIONS);
   if (frame.agentRename === true) admitted.push("agent.rename");
@@ -3057,9 +3059,6 @@ export function sendActionOnLeg(
 ): UplinkActionTransportResult {
   if (!leg.socket.isOpen()) {
     return { sent: false, reason: "socket-not-open" };
-  }
-  if (frame.action === "agent.harness.end") {
-    return { sent: false, reason: "send-failed" };
   }
   try {
     const serialized = serializeFrame(actionForPeer(frame, leg.geminiKind === true));

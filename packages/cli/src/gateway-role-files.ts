@@ -1,11 +1,10 @@
 import { chmod, lstat, stat, unlink } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { dirname } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { configSchema, MODEL_BALANCER_IDS, resolveConfigFilePath, withSystemHome, type CairnConfigInput, type ModelBalancerId } from "@cairn/contract/config";
-import { confirmConfigFileSurvives, writeConfigFileAtomically, type ConfigFileSnapshot, type ConfigWriteOperations } from "@cairn/contract/config-writer";
-import { gatewayRolePlanSchema, type GatewayRoleMove } from "@cairn/contract/gateway-move-state";
-import { readHostFile } from "@cairn/contract/host-record";
-import { GATEWAY_ROLE_SAVED_FILE } from "@cairn/contract/host-state-list";
+import { ConfigFileExistsError, ConfigPublicationError, confirmConfigFileSurvives, readConfigFileSnapshot, writeConfigFileAtomically, type ConfigFileSnapshot, type ConfigWriteOperations } from "@cairn/contract/config-writer";
+import { gatewayRolePlanSchema, gatewayRoleSavedPath, type GatewayRoleMove } from "@cairn/contract/gateway-move-state";
+import { readHostFile, UnreadableHostFile } from "@cairn/contract/host-record";
 import { resolveHostInstallPaths, resolveSetupAnswersPath } from "@cairn/contract/install-config";
 import { fleetGatewayCaPath, fleetGatewayChangePath, fleetModeRecordPath, readFleetModeRecord, readGatewayCaFile, validatedGatewayCa } from "@cairn/sidecar/registry-install";
 import { codexLoginPaths } from "./codex-lb-logins.ts";
@@ -61,12 +60,6 @@ type Planning = Readonly<{
   stateRoot: string | undefined;
   files: GatewayRoleFile[];
 }>;
-
-/** Where this machine's saved bytes are kept until the move is over. */
-function gatewayRoleSavedPath(environment: NodeJS.ProcessEnv): string {
-  // The node ID is not part of this folder's path.
-  return join(resolveHostInstallPaths(withSystemHome(environment), "any").cairnState, GATEWAY_ROLE_SAVED_FILE);
-}
 
 /** Plans one machine's new bytes and checks each file with its own reader. Writes nothing. */
 export async function planGatewayRoleChange(request: GatewayRoleRequest): Promise<Readonly<{ status: "planned"; plan: GatewayRolePlan }> | Refused> {
@@ -281,6 +274,16 @@ async function readRoleBackup(path: string, move: GatewayRoleMove): Promise<Gate
   return saved;
 }
 
+export async function readGatewayRolePlan(environment: NodeJS.ProcessEnv): Promise<GatewayRolePlan | undefined> {
+  const path = gatewayRoleSavedPath(environment);
+  const saved = await readHostFile(path, gatewayRolePlanSchema).catch((error: unknown) => {
+    if (!(error instanceof UnreadableHostFile)) throw error;
+    throw new RoleRefusal(`Could not read the gateway role plan at ${path}. Deleting that file clears the plan and leaves the role files as they are.`, { cause: error });
+  });
+  need(saved === undefined || saved.savedPath === path, "The gateway role backup path is not local.");
+  return saved;
+}
+
 async function checkRoleFilePaths(environment: NodeJS.ProcessEnv, files: readonly GatewayRoleFile[]): Promise<void> {
   const configPath = resolveConfigFilePath(environment);
   const configFile = files.find(({ path }) => path === configPath);
@@ -332,11 +335,22 @@ function splitInstallRecord(text: string, path: string) {
   return { record, role, services };
 }
 
+export function gatewayRoleErrorKind(error: unknown): string {
+  const code = (error as NodeJS.ErrnoException | null)?.code;
+  return typeof code === "string" && /^(?:E[A-Z0-9]+|ERR_[A-Z0-9_]+)$/u.test(code) ? code
+    : error instanceof Error ? error.constructor.name : typeof error;
+}
+
 type RoleFileSide = "before" | "after";
 
-async function roleFileChange(file: GatewayRoleFile, recordPath: string, toward: RoleFileSide, accept: RoleFileSide | "either") {
+async function roleFileChange(file: GatewayRoleFile, recordPath: string, toward: RoleFileSide, accept: RoleFileSide | "either", writes: ConfigWriteOperations) {
   const { path } = file;
-  const current = await readRoleFile(path);
+  const { baseline, text } = await readConfigFileSnapshot(path, undefined, writes).catch((error: unknown) => {
+    const reason = error instanceof Error && error.message === `Config target is not a regular file: ${path}`
+      ? `${path} is not a regular file.` : `Could not check ${path} (${gatewayRoleErrorKind(error)}).`;
+    throw new RoleRefusal(reason, { cause: error });
+  });
+  const current = text ?? null;
   const wanted = file[toward];
   if (path === recordPath && current !== null && file.before !== null && file.after !== null && wanted !== null) {
     const currentRecord = splitInstallRecord(current, path);
@@ -344,15 +358,15 @@ async function roleFileChange(file: GatewayRoleFile, recordPath: string, toward:
     const matches = (side: RoleFileSide) => isDeepStrictEqual(currentRecord.role, splitInstallRecord(file[side]!, path).role);
     const accepted = accept === "either" ? matches("before") || matches("after") : matches(accept);
     if (accepted) {
-      if (isDeepStrictEqual(currentRecord.services, wantedRecord.services)) return { current, wanted };
+      if (isDeepStrictEqual(currentRecord.services, wantedRecord.services)) return { baseline, current, wanted };
       for (const key of restartFields) {
         if (currentRecord.services.has(key)) wantedRecord.record[key] = currentRecord.services.get(key);
         else delete wantedRecord.record[key];
       }
-      return { current, wanted: `${JSON.stringify(wantedRecord.record, null, 2)}\n` };
+      return { baseline, current, wanted: `${JSON.stringify(wantedRecord.record, null, 2)}\n` };
     }
   } else if (accept === "either" ? current === file.before || current === file.after : current === file[accept]) {
-    return { current, wanted };
+    return { baseline, current, wanted };
   }
   throw new RoleRefusal(`${path} changed after the check.`);
 }
@@ -373,7 +387,7 @@ export async function applyGatewayRoleFiles(plan: GatewayRolePlan, platform: Nod
     await checkRoleFilePaths(withSystemHome(environment), files);
     const recordPath = roleRecordPath(environment);
     const accept = saved === undefined ? "before" : "either";
-    for (const file of files) await roleFileChange(file, recordPath, "after", accept);
+    for (const file of files) await roleFileChange(file, recordPath, "after", accept, writes);
     if (saved === undefined) {
       const backup = gatewayRolePlanSchema.parse(plan);
       await writeConfigFileAtomically(savedPath, `${JSON.stringify(backup)}\n`, { replaceExisting: false }, writes);
@@ -381,8 +395,8 @@ export async function applyGatewayRoleFiles(plan: GatewayRolePlan, platform: Nod
     await confirmConfigFileSurvives(savedPath, writes);
     if (!isDeepStrictEqual(await readRoleBackup(savedPath, move), saved ?? plan)) throw new Error("Gateway role backup did not read back as written.");
     for (const file of files) {
-      const { current, wanted } = await roleFileChange(file, recordPath, "after", accept);
-      await put(file.path, current, wanted, file.mode, platform, writes);
+      const change = await roleFileChange(file, recordPath, "after", accept, writes);
+      await put(file.path, change, file.mode, platform, writes);
     }
     return { status: "written" };
   } catch (error) {
@@ -393,7 +407,7 @@ export async function applyGatewayRoleFiles(plan: GatewayRolePlan, platform: Nod
 
 /** Restores the saved files under the caller's install lock, leaving the restart pending. */
 export async function undoGatewayRoleFiles(environment: NodeJS.ProcessEnv, move: GatewayRoleMove, platform: NodeJS.Platform,
-  writes: ConfigWriteOperations, scope: "current" | "older" = "current"): Promise<Readonly<{ status: "restart-pending" | "restarted" | "nothing-saved" }>> {
+  writes: ConfigWriteOperations, scope: "current" | "older" = "current", beforeRestore?: () => Promise<void>): Promise<Readonly<{ status: "restart-pending" | "restarted" | "nothing-saved" }>> {
   const savedPath = gatewayRoleSavedPath(environment);
   const saved = await readRoleBackup(savedPath, move);
   if (saved === undefined) {
@@ -402,13 +416,16 @@ export async function undoGatewayRoleFiles(environment: NodeJS.ProcessEnv, move:
   }
   await confirmConfigFileSurvives(savedPath, writes);
   checkOlderRollback(saved, scope);
-  if (saved.rollback !== undefined) return { status: saved.rollback };
+  if (saved.rollback === "restarted") { await beforeRestore?.(); return { status: saved.rollback }; }
+  if (saved.rollback === "restart-pending" && beforeRestore === undefined) return { status: saved.rollback };
   await checkRoleFilePaths(withSystemHome(environment), saved.files);
   const recordPath = roleRecordPath(environment);
-  for (const file of saved.files) await roleFileChange(file, recordPath, "before", "either");
+  for (const file of saved.files) await roleFileChange(file, recordPath, "before", saved.rollback === undefined ? "either" : "before", writes);
+  await beforeRestore?.();
+  if (saved.rollback === "restart-pending") return { status: saved.rollback };
   for (const file of saved.files) {
-    const { current, wanted } = await roleFileChange(file, recordPath, "before", "either");
-    await put(file.path, current, wanted, file.mode, platform, writes);
+    const change = await roleFileChange(file, recordPath, "before", "either", writes);
+    await put(file.path, change, file.mode, platform, writes);
   }
   await saveRollback({ ...saved, rollback: "restart-pending" }, writes);
   return { status: "restart-pending" };
@@ -440,25 +457,55 @@ function checkOlderRollback(saved: GatewayRolePlan, scope: "current" | "older"):
 
 /** Drops the backup under the caller's install lock once the move or rollback has finished. */
 export async function forgetGatewayRoleChange(environment: NodeJS.ProcessEnv, move: GatewayRoleMove, outcome: "done" | "went-back",
-  operations: ConfigWriteOperations, scope: "current" | "older" = "current"): Promise<void> {
+  operations: ConfigWriteOperations, scope: "current" | "older" = "current", archive = false): Promise<string | undefined> {
   const savedPath = gatewayRoleSavedPath(environment);
   const saved = await readRoleBackup(savedPath, move);
+  const archived = archive && saved !== undefined ? `${savedPath}.${move.number}` : undefined;
   if (saved !== undefined) {
     if (outcome === "went-back") checkOlderRollback(saved, scope);
     need(outcome === "done" ? saved.rollback === undefined : saved.rollback === "restarted", "The gateway role move is unfinished.");
+    if (archived !== undefined) await writeConfigFileAtomically(archived, `${JSON.stringify(saved)}\n`, { replaceExisting: false, flushFolder: true }, operations)
+      .catch(async (error: unknown) => {
+        if ((error instanceof ConfigFileExistsError || gatewayRoleErrorKind(error) === "EEXIST") && isDeepStrictEqual(saved, await readHostFile(archived, gatewayRolePlanSchema))) return confirmConfigFileSurvives(archived, operations);
+        throw error;
+      }).catch((cause: unknown) =>
+        Promise.reject(new RoleRefusal(`Could not archive the gateway role plan at ${archived} (${gatewayRoleErrorKind(cause)}).`, { cause })));
     await remove(savedPath);
   }
   await confirmExistingParent(savedPath, operations);
+  return archived;
 }
 
-async function put(path: string, current: string | null, text: string | null, mode: number, platform: NodeJS.Platform, operations: ConfigWriteOperations | undefined): Promise<void> {
-  if (text === null) {
-    await remove(path);
-    return await confirmExistingParent(path, operations);
+/** Removes only the rollback backup, after the caller checks its terminal record. */
+export async function discardGatewayRolePlan(environment: NodeJS.ProcessEnv, move: GatewayRoleMove, operations: ConfigWriteOperations, beforeDiscard: () => Promise<void>) {
+  const path = gatewayRoleSavedPath(environment);
+  const saved = await readRoleBackup(path, move);
+  if (saved === undefined) return [];
+  await checkRoleFilePaths(withSystemHome(environment), saved.files);
+  await beforeDiscard();
+  await remove(path);
+  await confirmExistingParent(path, operations);
+  return saved.files.map(file => file.path);
+}
+
+async function put(path: string, { baseline, current, wanted }: Awaited<ReturnType<typeof roleFileChange>>, mode: number,
+  platform: NodeJS.Platform, operations: ConfigWriteOperations): Promise<void> {
+  try {
+    if (wanted === null) {
+      need(isDeepStrictEqual((await readConfigFileSnapshot(path, undefined, operations)).baseline, baseline), `${path} changed after the check.`);
+      if (current !== null) await remove(path);
+      return await confirmExistingParent(path, operations);
+    }
+    if (current !== wanted) await writeConfigFileAtomically(path, wanted, { replaceExisting: current !== null, baseline }, operations);
+    if (platform !== "win32") await chmod(path, mode);
+    await confirmConfigFileSurvives(path, operations);
+  } catch (error) {
+    const kind = gatewayRoleErrorKind(error);
+    if (!(error instanceof RoleRefusal) && (platform === "win32" || kind === "EBUSY" || error instanceof ConfigPublicationError || error instanceof ConfigFileExistsError)) {
+      throw new RoleRefusal(`Could not change ${path} (${kind}).`, { cause: error });
+    }
+    throw error;
   }
-  if (current !== text) await writeConfigFileAtomically(path, text, { replaceExisting: current !== null }, operations);
-  if (platform !== "win32") await chmod(path, mode);
-  await confirmConfigFileSurvives(path, operations);
 }
 
 async function confirmExistingParent(path: string, operations: ConfigWriteOperations | undefined): Promise<void> {

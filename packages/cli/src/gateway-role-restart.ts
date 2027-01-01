@@ -71,8 +71,7 @@ async function roleServices(context: InstallContext, problems: string[]): Promis
   const configPath = resolveConfigFilePath(context.environment);
   const text = await readOptionalText(configPath);
   if (text === undefined) throw new Error("Cairn is not installed here.");
-  const input = JSON.parse(parseEffectiveMemberConfigText(text, configPath)) as CairnConfigInput;
-  const config = configSchema.parse(structuredClone(input));
+  const { input, config } = restartConfig(text, configPath);
   const paths = resolveHostInstallPaths(context.environment, config.daemon.nodeId);
   const record = await readInstallRecord(paths.recordPath, problems);
   const shared = { config, configPath, paths, record, recordPath: paths.recordPath };
@@ -93,4 +92,13 @@ async function roleServices(context: InstallContext, problems: string[]): Promis
   const specs = await Promise.all(required.filter(({ spec }) => ROLE_SERVICES.includes(serviceName(spec.target).split(".").at(-1)!))
     .map(async (entry) => serviceName(entry.spec.target).endsWith(".connector") ? keepingConnectorAgents({ platform: host.platform, resolveCli }, manager, entry, problems) : entry));
   return { ...shared, role: "host", host, manager, writes, clock: host.clock ?? admissionClock, specs };
+}
+
+function restartConfig(text: string, path: string) {
+  try {
+    const input = JSON.parse(parseEffectiveMemberConfigText(text, path)) as CairnConfigInput;
+    return { input, config: configSchema.parse(structuredClone(input)) };
+  } catch (error) {
+    throw new Error(`The config at ${path} is ${error instanceof SyntaxError ? "not valid JSON" : "invalid"}.`, { cause: error });
+  }
 }

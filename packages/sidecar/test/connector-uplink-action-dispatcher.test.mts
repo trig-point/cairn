@@ -66,6 +66,7 @@ function openMemoryLeg(
   hazard: "none" | "ignores-close" = "none",
   checkpointVersion?: 1,
   receiptLookup?: 1,
+  protocolVersion = CONNECTOR_PROTOCOL_VERSION,
 ): MemoryLeg {
   const socket = memory.dialRawLeg(CREDENTIAL.secret, hazard);
   if (socket === undefined) {
@@ -79,7 +80,7 @@ function openMemoryLeg(
   });
   socket.send(serializeFrame({
     type: "connector.hello",
-    protocolVersion: CONNECTOR_PROTOCOL_VERSION,
+    protocolVersion,
     forkCommit: "8504e5cf",
     daemonProtocolVersion: 20,
     ...(capabilities === undefined ? {} : { capabilities }),
@@ -1220,4 +1221,32 @@ void test("a hello's agentSettingsRead flag offers the settings read on that mac
     },
     "settings read flag offered",
   );
+});
+
+void test("harness end requires the connector version and advertised action before a write", async () => {
+  await withBoundedUplinkFixture(register => buildActionRig(register), async ({ server, memory }) => {
+    const action = "agent.harness.end";
+    const payload = { step: "check", paneId: "pane-a", terminalId: "terminal-a", sessionId: "session-a",
+      cairnAgentId: "ca4e860d-b5d9-4a8d-a9ca-a40768eeab82", switchId: "be2b7f37-fa79-441c-b942-148bd1c14adc",
+      process: { pid: 10, startedAtMs: 100 } } as const;
+    for (const [version, advertised, accepted] of [
+      [CONNECTOR_PROTOCOL_VERSION - 1, true, false],
+      [CONNECTOR_PROTOCOL_VERSION, false, false],
+      [CONNECTOR_PROTOCOL_VERSION, true, true],
+    ] as const) {
+      const leg = openMemoryLeg(memory, advertised ? [action] : [], "none", undefined, undefined, version);
+      admitControl(leg);
+      const pending = server.actionDispatcher.dispatch(CREDENTIAL.nodeId, action, payload,
+        { deadline: Deadline.after(1_000, Date.now), fence: 1, daemonGeneration: 1, mutation: true });
+      const requests = actionRequests(leg);
+      if (accepted) {
+        assert.equal(requests.length, 1);
+        assert.partialDeepStrictEqual(requests[0], { action, payload });
+        leg.send({ type: "connector.action.reply", requestId: requests[0]!.requestId,
+          action, outcome: "ok", result: { kind: "no-marker" } });
+      } else assert.deepEqual(requests, []);
+      assert.equal((await pending).outcome, accepted ? "ok" : "unsupported");
+      leg.socket.close(1000, "Fixture complete");
+    }
+  }, "harness end admission");
 });
