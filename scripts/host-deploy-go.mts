@@ -786,7 +786,7 @@ $rollback=Hash ${literal(`${STAGE_ROOT_WIN}\\${basename(rollback.stage)}\\cairn-
 Emit ([pscustomobject]@{utc=[DateTime]::UtcNow.ToString('o');runnerSha256=Hash (Join-Path $root 'host-deploy-runner.mts');journalSha256=Hash (Join-Path $root ${literal(RUN_JOURNAL_FILENAME)});execute=$runner.Actions[0].Execute;arguments=$runner.Actions[0].Arguments;runnerState=$runner.State.ToString();runnerLimit=[string]$runner.Settings.ExecutionTimeLimit;resumeState=[string]$resume.State;recoveryRegistered=$registered;jobSha256=Hash (Join-Path $root ${literal(RUN_JOB_FILENAME)});tasks=$tasks;agents=$agents;launcher=$launcher;served=$served;accessVerification=$health.accessVerification;staged=$staged;rollback=$rollback})`;
 }
 
-export function runnerFactsScript(): string {
+function runnerFactsScript(): string {
   return String.raw`${RUNNER_ROOT}
 $versionHash=$null; $versionRoot=$root
 try { $candidate=[string]((Get-Content -LiteralPath (Join-Path $root 'pointer.json') -Raw | ConvertFrom-Json).current.bundleHash)
