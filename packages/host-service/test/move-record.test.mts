@@ -211,11 +211,11 @@ void test("a post-open legacy journal binds before resuming and refuses a reused
   assert.match((await made.waitsFor())?.reason ?? "", /another recorded yes/u);
 });
 
-void test("a move that fails writes went back on host, old and new, and only then may the old side start again", async (context) => {
+void test("a gateway move that fails writes went back on new, host and old before the old side starts again", async (context) => {
   const failed = await move(await machines(context), { host: "host", old: "old", new: "new" }, { failing: "copy" });
   assert.equal(await failed.start(), "went-back");
   assert.deepEqual(failed.log, ["prepare", "host: open", "old: open", "new: open", "stop", "copy", "undo copy", "undo stop",
-    "host: went-back", "old: went-back", "new: went-back", "start old again", "undo prepare"]);
+    "new: went-back", "host: went-back", "old: went-back", "start old again", "undo prepare"]);
 });
 
 void test("a machine that is away before open leaves nothing open and nothing stopped, and only a new machine that isn't the host may stay away", async (context) => {
@@ -259,9 +259,9 @@ void test("a program that was stopped goes on with the machine it hasn't told or
     { place: "new: started", last: "host: started", rest: ["new: started", "start-new", "host: done"] },
     // In a move of the host the new machine is told of the end first, while the old host still says started.
     { names: ofHost, place: "old: done", last: "new: done", rest: ["old: done", "forget plan"] },
-    { place: "old: went-back", failing: "copy", last: "host: went-back", rest: ["old: went-back", "new: went-back", "start old again"], end: "went-back" },
+    { place: "old: went-back", failing: "copy", last: "host: went-back", rest: ["old: went-back", "start old again", "undo prepare"], end: "went-back" },
     // The record is closed by the program itself here, and the old side is still stopped.
-    { place: "start old again", failing: "copy", last: "new: went-back", rest: ["start old again", "undo prepare"], end: "went-back" },
+    { place: "start old again", failing: "copy", last: "old: went-back", rest: ["start old again", "undo prepare"], end: "went-back" },
     { place: "forget plan", last: "old: done", rest: ["forget plan"] },
   ] as ReadonlyArray<{ names?: Machines; place: string; failing?: string; last: string; rest: string[]; end?: string }>) {
     const { log, start, cutAt } = await move(await machines(context), names, failing === undefined ? {} : { failing });
@@ -279,7 +279,7 @@ void test("the operator can end the wait for an old machine that never comes bac
   state.during["start-new"] = () => { Object.assign(state, { offline: "old", isOldGivenUp: true }); return Promise.resolve(); };
   assert.equal(await start(), "completed");
   assert.deepEqual(log.slice(-3), ["host: done", "new: done", "forget plan"]);
-  assert.equal(await outcomeOf(localRecordCopy("old", home("old")), ENTRY), "open");
+  assert.equal(await outcomeOf(localRecordCopy("old", home("old")), ENTRY), "started");
   // Back again later: the host's record says done, so the old machine catches up and doesn't refuse the next move.
   const next = await move(home, { host: "host", old: "old", new: "new" }, { number: 8 });
   assert.equal(await next.start(), "completed");
@@ -392,12 +392,13 @@ void test("a host whose disk was put back to the middle of a move neither copies
 
 const FORWARD = ["prepare", "host: open", "old: open", "new: open", "stop", "copy", "host: started", "new: started", "start-new", "host: done", "new: done", "old: done", "forget plan"];
 const BACK = ["undo copy", "undo stop", "host: went-back", "old: went-back", "new: went-back", "start old again", "undo prepare"];
+const GATEWAY_BACK = ["undo copy", "undo stop", "new: went-back", "host: went-back", "old: went-back", "start old again", "undo prepare"];
 // In a move of the host the old machine is the host, so it stands only once in the list.
 const places = (names: Machines, list: readonly string[]) => names === THREE ? list : list.filter((place) => !place.startsWith("host: "));
 
 for (const [what, names, role] of [["the gateways", THREE, "gateways"], ["the host", OF_HOST, "host"]] as const) {
   void test(`a move of ${what} that stopped at any step starts no side while the old or the new machine has a newer entry, and names the machine`, async (context) => {
-    const rows = ([["forward", places(names, FORWARD)], ["back", places(names, BACK)]] as const).flatMap(([direction, list]) =>
+    const rows = ([["forward", places(names, FORWARD)], ["back", role === "gateways" ? GATEWAY_BACK : places(names, BACK)]] as const).flatMap(([direction, list]) =>
       list.flatMap((place) => (["old", "new"] as const).map((machine) => ({ direction, place, machine, isLast: place === list.at(-1) }))));
     // Side by side: each row has its own machines and mostly waits for the disk.
     await Promise.all(rows.map(async ({ direction, place, machine, isLast }) => {
@@ -504,7 +505,7 @@ void test("after a move of the host the new host has the gateways' entries too, 
 });
 
 void test("a move goes back before anything stops while Cairn is being installed on one of its machines, or when nobody can tell", async (context) => {
-  const opened = ["prepare", "host: open", "old: open", "new: open", "host: went-back", "old: went-back", "new: went-back", "undo prepare"];
+  const opened = ["prepare", "host: open", "old: open", "new: open", "new: went-back", "host: went-back", "old: went-back", "undo prepare"];
   for (const [when, installing, reason, log] of [["installing", "host", "cairn install is running on host.", []], ["installsAfterOpen", "host", "cairn install is running on host.", opened],
     ["installsAfterOpen", "old", "cairn install is running on old.", opened], ["installsAfterOpen", "new", "cairn install is running on new.", opened],
     ["installsAfterOpen", "new?", "Can't tell whether Cairn is being installed on new: no answer", opened]] as const) {
