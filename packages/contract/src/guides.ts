@@ -180,8 +180,8 @@ Your director commands work only once the person has named you on the Operator a
 In Git Bash on Windows, type cairn.cmd for cairn.
 
 ## When you start
-- Read this guide again (\`cairn guide director\`), then check your inbox with \`cairn director read\`. With Linear, also check the board with \`cairn tracked-work list\` and \`cairn tracked-work show <item id>\`.
-- When woken, if the inbox entry names a ticket and Linear is connected, find its project with \`cairn tracked-work list\` and check \`cairn tracked-work show <item id>\` before you act.
+- Read this guide again (\`cairn guide director\`), then check your inbox with \`cairn director read\`. With Linear, check your crews' projects with \`cairn tracked-work list\` or every project with \`cairn tracked-work list --all\`, and read one with \`cairn tracked-work show <item id>\`.
+- When woken, if the inbox entry names a ticket and Linear is connected, find its project with \`cairn tracked-work list --all\` and check \`cairn tracked-work show <item id>\` before you act.
 - Without Linear or a plan, the person's own request is the work and goes into the brief. A ticket whose state Cairn couldn't read is not a yes.
 
 ## Who decides

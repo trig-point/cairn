@@ -278,6 +278,13 @@ export const railEntrySchema = zod.object({
 }).strict();
 export type RailEntry = zod.output<typeof railEntrySchema>;
 
+export function filterDirectedProjects(rail: readonly RailEntry[], crews: readonly string[]) {
+  const names = new Set(crews);
+  const projects = rail.filter(entry => entry.namedOrchestrator !== undefined && names.has(entry.namedOrchestrator.name));
+  const unassigned = rail.filter(entry => entry.namedOrchestrator === undefined).length;
+  return { projects, omitted: { unassigned, assignedToOthers: rail.length - projects.length - unassigned } };
+}
+
 const pageSwap = { changedAt: timestamp, from: label(64), to: label(64) };
 /**
  * A member's class changes, oldest first: the latest ones up to the cap, how many earlier ones were left out, and how

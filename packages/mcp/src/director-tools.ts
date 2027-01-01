@@ -5,9 +5,11 @@
 import {execFile} from "node:child_process";
 import {randomUUID} from "node:crypto";
 import {normalizeTicketKey} from "@cairn/contract/tracked-work";
+import {filterDirectedProjects} from "@cairn/contract/tracked-work-page";
 import {isAbsolute} from "node:path";
 import {fileURLToPath} from "node:url";
 import {promisify} from "node:util";
+import {z as zod} from "zod";
 import {modelSettingsAnswer, readLaneModelSettings} from "./lane-model-settings.ts";
 import {CAIRN_TOOLS, laneModelSettingsWriteSchema, reviewModelSettingsToolInput, type LaneModelSettingsAnswer} from "@cairn/contract";
 import {readReviewModelSettings} from "@cairn/connector";
@@ -740,14 +742,19 @@ async function causesOf({rail}: TrackedWorkSummary, {connection, signal}: Link) 
 }
 
 /** The host gives the tickets of one project per read and meters lane reads, so only a named project's are read. */
-async function readyAnswer(first: ServerMessage, link: Link, name: string | undefined) {
+async function readyAnswer(first: ServerMessage, link: Link, name: string | undefined, scope: {kind: "all" | "unknown"} | {kind: "director"; crews: string[]}) {
 	const {connection, signal} = link;
 	const board = boardOf(first);
 	if (typeof board === "string") return failure(board);
 	const sources = {linear: board.sources.linear.state, github: board.sources.github.state};
 	const {numbers} = board;
-	if (name === undefined) return line(JSON.stringify({sources, numbers, projects: board.rail.map(entry => projectFields(entry, board.notReporting)),
-		...await causesOf(board, link)}));
+	if (name === undefined) {
+		const filtered = scope.kind === "director" ? filterDirectedProjects(board.rail, scope.crews) : undefined;
+		const rail = filtered?.projects ?? board.rail;
+		return line(JSON.stringify({sources, numbers, projects: rail.map(entry => projectFields(entry, board.notReporting)),
+			...(filtered === undefined ? scope.kind === "unknown" ? {notice: "List is not filtered."} : {} : {omitted: filtered.omitted}),
+			...await causesOf({...board, rail}, link)}));
+	}
 	const named = board.rail.filter(entry => projectName(entry).toLowerCase() === name.toLowerCase());
 	if (named.length === 0) return {...line(`[unknown-project] No tracked project has that name. Projects: ${JSON.stringify(board.rail.map(projectName))}`), isError: true as const};
 	const projects: ReturnType<typeof ticketsOf>[] = [];
@@ -766,8 +773,22 @@ async function readyAnswer(first: ServerMessage, link: Link, name: string | unde
 	return line(JSON.stringify({sources, numbers, projects}));
 }
 
-const readReady = (options: DirectorToolOptions, name: string | undefined) => readHost(options, TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES, REPLY_MILLISECONDS,
-	boardRequest(null), (reply, link) => readyAnswer(reply, link, name));
+async function readReady(options: SessionToolOptions, name: string | undefined, all: boolean | undefined) {
+	let scope: {kind: "all" | "unknown"} | {kind: "director"; crews: string[]} = {kind: "all"};
+	if (name === undefined && all !== true) {
+		const answer = await askAsSession(paneId => ({type: "tracked-work.director.request", requestId: randomUUID(), paneId, operation: {action: "directed-crews"}}), reply => {
+			if (reply.type === "tracked-work.director.result" && reply.result.kind === "directed-crews") return line(JSON.stringify(reply.result.crews));
+			if (reply.type === "tracked-work.director.result" && reply.result.kind === "error" && reply.result.code === "not-the-director") return line("not-the-director");
+			return failure("no-answer");
+		}, "no-answer", {undoable: true}, options);
+		const value = answer.content[0]?.text;
+		if ("isError" in answer || value === undefined) scope = {kind: "unknown"};
+		else if (value === "not-the-director") scope = {kind: "all"};
+		else scope = {kind: "director", crews: JSON.parse(value) as string[]};
+	}
+	return readHost(options, TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES, REPLY_MILLISECONDS,
+		boardRequest(null), (reply, link) => readyAnswer(reply, link, name, scope));
+}
 
 function readList(options: DirectorToolOptions, list: "review-tokens" | "board") {
 	const request = encodeTrackedWorkSliceRequest({list});
@@ -1319,7 +1340,7 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 	registrar.registerTool("tracked_work_ready_read", {
 		roles: CAIRN_TOOLS.tracked_work_ready_read.listing.roles,
 		title: "Read the ready tickets that nobody works on",
-		description: "Reads the Tracked work board, the same answer as cairn tracked-work show. " +
+		description: "Lists a director's crews' projects by default, or every project with all. " +
 			"Each project includes its orchestrator, status and oldest wait. Without name it gives ready ticket counts and what Cairn cannot tell. " +
 			"To get the tickets, call it again with name set to a project from that list: key, title and since when, the longest wait first, " +
 			"then the tickets that cannot be judged and in-progress tickets with no lane or PR. Times are in UTC. " +
@@ -1330,9 +1351,9 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 			"With list set to board, and no name, it returns for each project the board setting names every open next step or stop (a project over the limit is marked so, without entries), " +
 			"under after what the host saw on the ticket after each step of the week, without judging it, " +
 			"the share of the last 7 days that was recorded, and the stops of those days counted by type.",
-		inputSchema: railEntrySchema.shape.project.unwrap().pick({name: true}).extend({list: reviewTokensListRequestSchema.shape.list.or(boardListRequestSchema.shape.list)}).partial(),
+		inputSchema: railEntrySchema.shape.project.unwrap().pick({name: true}).extend({list: reviewTokensListRequestSchema.shape.list.or(boardListRequestSchema.shape.list), all: zod.boolean()}).partial(),
 		annotations: {readOnlyHint: true},
-	}, ({name, list}) => list === undefined ? readReady(options, name) : readList(options, list));
+	}, ({name, list, all}) => list === undefined ? readReady(options, name, all) : readList(options, list));
 	registrar.registerTool("directed_crews_read", {
 		roles: CAIRN_TOOLS.directed_crews_read.listing.roles,
 		title: "Read the directed crews",

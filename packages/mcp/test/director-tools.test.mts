@@ -12,7 +12,7 @@ import {resolveFleetStatePath} from "@cairn/contract/config";
 import {CONNECT_RETRY_BUDGET_MILLISECONDS} from "@cairn/contract/connect-retry";
 import {LANE_UPLINK_PATH, machineSubprotocols, PROVIDER_USAGE_VERSION, type UsageSnapshot} from "@cairn/contract/fleet";
 import {buildMemberInstallConfig} from "@cairn/contract/install-config";
-import {encodeTrackedWorkSummary, type TrackedWorkSummary} from "@cairn/contract/tracked-work-page";
+import {encodeTrackedWorkSummary, filterDirectedProjects, type TrackedWorkSummary} from "@cairn/contract/tracked-work-page";
 import {trackedWorkSamplePage} from "@cairn/contract/tracked-work-page/testing";
 import {runWindowsServiceTool, withNativeFileHelper} from "@cairn/host-service";
 import type {PaneCheck} from "@cairn/host-service/plane-client";
@@ -978,7 +978,7 @@ void test("the ready tickets read counts every project in one read, and one that
 	const sidecar = await host(context, hostBoard);
 	const {call} = await machine(context, sidecar.port, {});
 	const answer = await call(ready());
-	assert.deepEqual(JSON.parse(answer.text), {sources: {linear: "partial", github: "partial"}, projects: [
+	assert.deepEqual(JSON.parse(answer.text), {sources: {linear: "partial", github: "partial"}, notice: "List is not filtered.", projects: [
 		{project: "Sample tracker", orchestrator: "tracker-orch", orchestratorState: "guessed", status: "in-progress", oldestWait: "2026-12-22T12:00:00.000Z", waits: ["2 ready, no lane, oldest seen 2026-12-22T12:00:00.000Z", "Cannot tell if waiting: 1 ticket", "mini not connected"]},
 		{project: "Sample review-service", orchestrator: "review-orch", orchestratorState: "guessed", status: "blocked", notConnected: ["node-b"], oldestWait: "not known", waits: ["Cannot tell if waiting: 2 tickets"]},
 		{project: "Sample installer", orchestrator: "install-orch", orchestratorState: "guessed", status: "done", oldestWait: null, waits: ["No ready ticket seen waiting"]},
@@ -1048,6 +1048,48 @@ void test("the ready tickets read counts every project in one read, and one that
 			assert.equal(answer.projects[0].orchestratorState, state);
 		}
 	}
+});
+
+void test("directed project selection counts assigned and guessed projects", () => {
+	const rail = trackedWorkSamplePage(null).rail.slice(0, 4).map((entry, index) => ({...entry,
+		...(index < 3 ? {namedOrchestrator: {name: ["crew-a", "crew-b", "crew-c"][index]!, state: "not-running" as const}} : {orchestrator: trackedWorkSamplePage(null).rail[0]!.orchestrator})}));
+	for (const [crews, indexes, omitted] of [
+		[["crew-a", "crew-b"], [0, 1], {unassigned: 1, assignedToOthers: 1}],
+		[[], [], {unassigned: 1, assignedToOthers: 3}],
+		[["crew-a", "crew-b", "crew-c"], [0, 1, 2], {unassigned: 1, assignedToOthers: 0}],
+	] as const) {
+		const selected = filterDirectedProjects(rail, crews);
+		assert.deepEqual(selected.projects, indexes.map(index => rail[index]));
+		assert.deepEqual(selected.omitted, omitted);
+	}
+	assert.deepEqual(filterDirectedProjects(rail.slice(0, 3), ["crew-a", "crew-b", "crew-c"]).omitted, {unassigned: 0, assignedToOthers: 0});
+});
+
+void test("ready read scopes a director and keeps named and full reads available", async context => {
+	let crews: Record<string, unknown> = {kind: "directed-crews", crews: ["crew-a", "crew-b"]};
+	const sidecar = await host(context, frame => {
+		if (frame.type === "tracked-work.director.request") return result(crews);
+		const response = hostBoard(frame);
+		const summary = JSON.parse(response.summary) as TrackedWorkSummary;
+		summary.rail = summary.rail.map((entry, index) => ({...entry, ...(index < 3 ? {namedOrchestrator: {name: ["crew-a", "crew-b", "crew-c"][index]!, state: "not-running" as const}} : index === 3 ? {orchestrator: summary.rail[0]!.orchestrator} : {})}));
+		const encoded = encodeTrackedWorkSummary(summary);
+		if (!encoded.ok) assert.fail(encoded.detail);
+		return {...response, summary: encoded.value};
+	});
+	const {call} = await machine(context, sidecar.port);
+	const read = async (argumentsValue: Record<string, unknown> = {}) => JSON.parse((await call({name: "tracked_work_ready_read", arguments: argumentsValue})).text) as {projects: {project: string}[]; omitted?: object; notice?: string};
+	const filtered = await read();
+	assert.deepEqual(filtered.projects.map(project => project.project), ["Sample tracker", "Sample review-service"]);
+	assert.deepEqual(filtered.omitted, {unassigned: 2, assignedToOthers: 1});
+	assert.equal((await read({all: true})).projects.length, 5);
+	assert.equal((await read({name: "Sample installer"})).projects[0]?.project, "Sample installer");
+	crews = {kind: "directed-crews", crews: []};
+	assert.deepEqual([(await read()).projects.length, (await read()).omitted], [0, {unassigned: 2, assignedToOthers: 3}]);
+	crews = {kind: "error", code: "not-the-director"};
+	assert.equal((await read()).projects.length, 5);
+	crews = {kind: "error", code: "unavailable"};
+	const unavailable = await read();
+	assert.deepEqual([unavailable.projects.length, unavailable.notice], [5, "List is not filtered."]);
 });
 
 void test("a named project gives its ready tickets in the host's order, those that cannot be judged apart, and no internal id", async context => {
