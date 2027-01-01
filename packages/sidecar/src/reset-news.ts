@@ -83,6 +83,7 @@ function postKey(link: string | undefined, fallback: string): string {
 }
 
 function postsPageEnd(next: string | undefined, last: string | undefined, hasRows: boolean): "read" | "incomplete" | undefined {
+  // Assume an empty page ends the search even if it carries a cursor.
   if (!next || !hasRows) return "read";
   return next === last ? "incomplete" : undefined;
 }
@@ -297,7 +298,7 @@ export class ResetNews {
     return {
       si: si?.readable === true ? "read" : "unread",
       when: this.readings.get("when")?.readable === true ? "read" : "unread",
-      ...(this.options.resetPosts === undefined ? {} : { posts: this.posts?.status ?? "unread" }),
+      ...(this.postsEnabled ? { posts: this.posts?.status ?? "unread" } : {}),
       announced: si?.readable === true ? providers.filter(provider => si.data.events.some(event =>
         event.provider === provider && event.kind === "announced")) : [],
     };
@@ -510,7 +511,7 @@ export class ResetNews {
         if (result.kind !== "data") return { advance: false, status: result.kind };
         const next = result.cursor;
         const end = postsPageEnd(next, cursor, result.hasRows);
-        if (end !== undefined) return { advance: true, status: end };
+        if (end !== undefined) return { advance: end === "read", status: end };
         cursor = next;
       } catch (error) {
         return { advance: false, status: page === 0 ? "unread" : "incomplete", problem: postsReadProblem(error) };
