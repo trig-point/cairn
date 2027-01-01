@@ -366,8 +366,10 @@ function pageFrame(input: PageInput): Readonly<{ frame: Omit<TrackedWorkPage, "s
       input.outsideTickets?.(item.projectRef.connectionId));
     // The one set of blocked tickets: an open link, or a confirmed open earlier task in the plan.
     const blocked = new Set([...(attention.work?.blocked ?? []).map(({ issueRef }) => refKey(issueRef)), ...plan.tickets.keys()]).size;
+    let readDelivery: ReturnType<typeof deliveryReader> | undefined;
     const status = projectStatus({
       item, evidence, result, assignments: attention.assignments, blocked, plan, needYou, now: evaluatedAt, staleAfterMs, policy: derive, blockerState,
+      hasCompletedDelivery: (member) => (readDelivery ??= deliveryReader(evidence, namesOfReviews(input.reviews)))(member).stage === "merged",
       asked: new Set(asked.asks.map(({ issueRef }) => refKey(issueRef))), fleet: input.fleet, hostStarting: input.hostStarting === true, lostAttempts: input.lostAttempts, pullRequestsOf: input.pullRequestsOf, pullRequestReadOf: input.pullRequestReadOf,
     });
     return { item, evidence, result, ...asked, status, planned: plan.tickets };
@@ -1040,7 +1042,7 @@ function keelCheck({ item, evidence }: Derived, { evaluatedAt, policyFor }: Page
   const keel = keelObservation(item, evidence);
   if (keel === undefined) return [];
   const { staleAfterMs } = policyFor(item.projectRef.connectionId);
-  return checkKeel({ keel, membership: evidence.membership[0] ?? { outcome: "unread" }, now: evaluatedAt, staleAfterMs, ...tickets });
+  return checkKeel({ keel, waiting: resolvePostMerge(item, evidence).waiting, membership: evidence.membership[0] ?? { outcome: "unread" }, now: evaluatedAt, staleAfterMs, ...tickets });
 }
 
 type PageNote = ProjectDetail["notes"][number];
@@ -1157,6 +1159,7 @@ function keelView(snapshot: ResolvedPlan | null, present: readonly PresentMember
   const tasks = snapshot.tasks.map((entry) => ({
     task: entry.task, section: entry.section, wave: planned.get(entry.task)!.wave, line: entry.text, title: entry.title,
     flag: entry.noPr === null ? null : entry.noPr === "OPS" ? "ops" : "spike", complexity: entry.complexity, dependsOn: entry.dependsOn, state: state(entry),
+    ...(waitingTask(entry) ? { releasesDependents: true } : {}),
     ...(entry.waitsFor === undefined || state(entry) === "done" || waitingTask(entry) ? {} : { waitsFor: entry.waitsFor }),
     ...(holds.has(entry.task) ? { waitsFor: holds.get(entry.task)! } : {}),
     ...ticketOf(entry),

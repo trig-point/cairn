@@ -75,7 +75,7 @@ export const BOARD_STOPS = {
 } as const satisfies Readonly<Record<keyof typeof BOARD_STOP_WORDS, Readonly<{ group: string; action: keyof typeof BOARD_ACTION_WORDS; unread: boolean }>>>;
 
 /** Raise it with every change that can give another answer for the same facts: a stop of an older version is never taken as cleared. */
-export const BOARD_RULES_VERSION = 6;
+export const BOARD_RULES_VERSION = 7;
 
 type StepKind = keyof typeof BOARD_STEPS;
 type StopType = keyof typeof BOARD_STOPS;
@@ -233,6 +233,7 @@ export function boardStep(input: BoardInput, settings: BoardSettings): BoardAnsw
     if (unclear !== null) return unclear;
     const busy = atWork();
     if (busy !== null) return busy;
+    if ("value" in input.ticket && input.ticket.value.postMerge === true) return step("nothing-to-do");
     const { merged } = delivery.value;
     return merged === null ? stop("finished-without-merge", {}, { lane: laneRef(lane!) }) : step("clean-up", { lane: laneRef(lane!), pullRequest: merged });
   }

@@ -67,6 +67,7 @@ export type StatusInput = Readonly<{
   pullRequestsOf: ((issueRef: ExternalRef) => ReturnType<StartedPrReads["get"]>) | undefined;
   /** Each ticket's pull request reads with their latest outcome; absent when the caller cannot judge them. */
   pullRequestReadOf?: ((issueRef: ExternalRef) => TicketPrReads) | undefined;
+  hasCompletedDelivery: (member: Member) => boolean;
   blockerState: BlockerState;
   plan: PlanHolds;
 }>;
@@ -105,7 +106,7 @@ function startedStatus(input: StatusInput, needs: Readonly<{ needYou?: number }>
   const { waiting } = resolvePostMerge(input.item, input.evidence);
   for (const [key, member] of members) {
     if (isOpen(member.category)) nodes.set(key, memberNode(input, member, key, mergedByMember.has(key), members, readAt));
-    else if (waitsAfterMerge(member, waiting)) nodes.set(key, { kind: "deploy" });
+    else if (waitsAfterMerge(member, waiting)) nodes.set(key, memberNode(input, member, key, input.hasCompletedDelivery(member), members, readAt, true));
   }
   const work = [...nodes.values()];
   if (work.some(({ kind }) => kind === "active" || kind === "pr-uncertain")) return inProgress;
@@ -131,7 +132,7 @@ const prReadUncertain = (reads: TicketPrReads | undefined): boolean =>
   reads !== undefined && (reads.latest === "failed" || reads.latest === "refused" || reads.confirmed === null
     || reads.confirmed.pullRequests.some(({ row }) => !("latest" in row) || row.latest.outcome === "failed"));
 
-function memberNode(input: StatusInput, member: Member, key: string, mergedRead: boolean, members: ReadonlyMap<string, Member>, readAt: number): WorkNode {
+function memberNode(input: StatusInput, member: Member, key: string, mergedRead: boolean, members: ReadonlyMap<string, Member>, readAt: number, waiting = false): WorkNode {
   const { policy, plan, asked, blockerState } = input;
   const inReview = isReviewState(policy, member.teamId, member.workflowStateId, member.workflowStateName);
   const reads = input.pullRequestsOf?.(member.issueRef);
@@ -139,8 +140,9 @@ function memberNode(input: StatusInput, member: Member, key: string, mergedRead:
   if ((member.category === "started" || inReview) && prReadUncertain(input.pullRequestReadOf?.(member.issueRef))) return { kind: "pr-uncertain" };
   const ask = asked.has(key);
   const blockers = openWaits(plan.tickets.get(key) ?? [], member.blockedBy, blockerState, members, readAt);
-  if (inReview && !ask && blockers.length === 0 && (mergedRead || reads?.some(({ row }) => confirmedPrStatus(row)?.snapshot.state === "merged"))) return { kind: "deploy" };
-  const event = member.category === "started" ? undefined : plan.events.get(key) ?? member.descriptionWait ?? undefined;
+  if ((inReview || waiting) && !ask && blockers.length === 0 && (mergedRead || (!waiting && reads?.some(({ row }) => confirmedPrStatus(row)?.snapshot.state === "merged")))) return { kind: "deploy" };
+  if (waiting && !ask && blockers.length === 0) return { kind: "pr-uncertain" };
+  const event = member.category === "started" || waiting ? undefined : plan.events.get(key) ?? member.descriptionWait ?? undefined;
   return heldOrMovable(ask, blockers, event, inReview);
 }
 

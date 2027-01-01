@@ -384,6 +384,21 @@ void test("a started ticket in a declared status clears its no-work stop after a
   assert.equal(isStopGone(before.cause, run.facts(ticket), SETTINGS), false);
 });
 
+void test("the board leaves a merged waiting ticket's idle lane in place", (context) => {
+  const ticket = "TEST-1";
+  const run = host(context, { [ticket]: "completed" }, []);
+  run.merged(ticket, 7, "merged");
+  run.see(fleetOf([laneOn("box", ticket, "waiting")]));
+  const scope = { role: "workflow", repository: KEEL_SOURCE.repository } as const;
+  run.commit(PROJECT, scope, { snapshot: { version: 1, postMerge: { onMerge: "completed", onDeploy: "Shipped" } } });
+  assert.equal(nameOf(run.facts(ticket)), "nothing-to-do");
+  run.see(fleetOf());
+  assert.equal(run.load().finished.size, 0);
+  run.see(fleetOf([laneOn("box", ticket, "waiting")]));
+  run.commit(PROJECT, scope, { snapshot: { version: 1, postMerge: { onMerge: "completed" } } });
+  assert.equal(nameOf(run.facts(ticket)), "clean-up");
+});
+
 void test("a read from before a lane's last work on the ticket is unknown until the next one", async (context) => {
   type Run = ReturnType<typeof host>;
   const reads = { links: (run: Run) => run.links("CAI-1", 7), status: (run: Run) => run.status(7), reviews: (run: Run) => run.reviews(7) };

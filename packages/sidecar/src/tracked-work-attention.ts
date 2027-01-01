@@ -1,7 +1,7 @@
 import type { ExternalRef, StoredSnapshot } from "@cairn/contract/tracked-work";
 import type { RailEntry, RowState } from "@cairn/contract/tracked-work-page";
 import type { BlockerState } from "./tracked-work-readiness.ts";
-import { isOpen, isReviewState, newestConfirmed, refKey, type DeriveInput } from "./tracked-work-state.ts";
+import { isOpen, isReviewState, newestConfirmed, resolvePostMerge, waitsAfterMerge, refKey, type DeriveInput } from "./tracked-work-state.ts";
 
 type Member = Extract<StoredSnapshot<"membership">["members"][number], { presence: "present" }>;
 type Transition = Member["transitions"][number];
@@ -123,8 +123,9 @@ function work({ evidence, claims, blockerState }: AttentionInput): Attention["wo
   return { blocked, nextStep: next === undefined ? null : { issueRef: next.issueRef, identifier: next.identifier, owner: ownerOf(next, claims) } };
 }
 
-function assignmentsOf({ evidence, claims }: AttentionInput, openOnly = true): Assignment[] {
-  return (confirmedMembers(evidence) ?? []).filter((member) => !openOnly || isOpen(member.category))
+function assignmentsOf({ item, evidence, claims }: AttentionInput, openOnly = true): Assignment[] {
+  const { waiting } = resolvePostMerge(item, evidence);
+  return (confirmedMembers(evidence) ?? []).filter((member) => !openOnly || isOpen(member.category) || waitsAfterMerge(member, waiting))
     .flatMap((member) => claimsOn(member, claims).map((claim) => ({ issueRef: member.issueRef, claim })));
 }
 

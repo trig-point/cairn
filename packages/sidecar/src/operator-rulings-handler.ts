@@ -1,14 +1,14 @@
 import { isDeepStrictEqual } from "node:util";
 import type { OperatorRulingRequestMessage, OperatorRulingResultMessage } from "@cairn/contract";
 import { CONTROL_CHARACTER_PATTERN } from "@cairn/contract/operator-ruling";
-import { normalizeTicketKey, type StoredSnapshot, type TrackedItem } from "@cairn/contract/tracked-work";
+import { normalizeTicketKey, type StoredSnapshot, type TrackedItem, type WorkflowCategory } from "@cairn/contract/tracked-work";
 import type { LookUpTicket } from "./linear-ticket-lookup.ts";
 import { openOperatorRulings } from "./operator-rulings.ts";
 import { checkReceipt, type ReceiptCheckOptions } from "./receipt-check.ts";
 import type { RouterDisposition, RouterHandlerContext } from "./router/router.ts";
 import { sameLinearProject } from "./tracked-work-keys.ts";
 import { loadItemEvidence } from "./tracked-work-read.ts";
-import { deriveTrackedWork } from "./tracked-work-state.ts";
+import { deriveTrackedWork, resolvePostMerge, waitsAfterMerge } from "./tracked-work-state.ts";
 import type { TrackedWorkStore } from "./tracked-work-store.ts";
 
 type Disposition = Extract<RouterDisposition<"operator.ruling.request">, { kind: "handler" }> & { close(): void };
@@ -36,7 +36,16 @@ const PROJECT_CLOSURE_POLICY = {
   reviewStates: new Map<string, ReadonlySet<string>>(),
 } as const;
 
-const isClosedCategory = (category: string): boolean => category === "completed" || category === "canceled";
+type RulingTicket = Readonly<{ category: WorkflowCategory; workflowStateName: string }>;
+
+function isClosedTicket(ticket: RulingTicket, store?: TrackedWorkStore, item?: TrackedItem): boolean {
+  if (ticket.category === "canceled") return true;
+  if (ticket.category !== "completed") return false;
+  if (store === undefined || item === undefined) return true;
+  const project = store.listObservations("project", item.projectRef);
+  const workflow = store.listObservations("workflow", item.projectRef);
+  return !waitsAfterMerge(ticket, resolvePostMerge(item, { project, workflow }).waiting);
+}
 
 function isSqliteContention(error: unknown): boolean {
   if (!(error instanceof Error) || !("errcode" in error) || typeof error.errcode !== "number") return false;
@@ -56,7 +65,7 @@ function ticketStateInMembers(store: TrackedWorkStore, item: TrackedItem, key: s
   let sawClosed = false;
   for (const member of latest.confirmed.snapshot.members) {
     if (!isMatchingMember(member, keys)) continue;
-    if (latest.latest.outcome === "failed" || !isClosedCategory(member.category)) return "refuse";
+    if (latest.latest.outcome === "failed" || !isClosedTicket(member, store, item)) return "refuse";
     sawClosed = true;
   }
   return sawClosed ? "closed" : "unknown";
@@ -69,7 +78,12 @@ function outsideTicketState(store: TrackedWorkStore, connectionId: string, key: 
   if (entry.failure !== null) return "refuse";
   const ticket = entry.answer?.ticket;
   if (ticket == null) return "unknown";
-  return isClosedCategory(ticket.category) ? "closed" : "refuse";
+  const slug = ticket.projectUrl === undefined ? undefined : PROJECT_URL_SLUG.exec(ticket.projectUrl)?.[1];
+  const items = store.listItems().filter((item) => item.projectRef.connectionId === connectionId
+    && (slug !== undefined && matchesTrackedProject(store, item, slug)
+      || store.listObservations("membership", item.projectRef)[0]?.confirmed?.snapshot?.members.some((member) => member.issueRef.externalId === ticket.issueId)));
+  const reading = { category: ticket.category, workflowStateName: ticket.statusName };
+  return (items.length === 0 ? isClosedTicket(reading) : items.every((item) => isClosedTicket(reading, store, item))) ? "closed" : "refuse";
 }
 
 function ticketClosedInStore(store: TrackedWorkStore, connectionIds: readonly string[], key: string): boolean {
@@ -95,7 +109,7 @@ function membershipVetoesLiveClosed(store: TrackedWorkStore, item: TrackedItem, 
   const matching = latest.confirmed.snapshot.members.filter(member => isMatchingMember(member, keys));
   if (matching.length === 0) return false;
   if (latest.latest.outcome === "failed" && Date.parse(latest.latest.readAt) > liveReadAtMs) return true;
-  return Date.parse(latest.confirmed.readAt) > liveReadAtMs && matching.some(member => !isClosedCategory(member.category));
+  return Date.parse(latest.confirmed.readAt) > liveReadAtMs && matching.some(member => !isClosedTicket(member, store, item));
 }
 
 function hasNewerStoredVeto(
@@ -147,9 +161,16 @@ function confirmLiveTicket(
   connectionIds: readonly string[],
   activeConnections: ReadonlySet<string>,
 ): boolean {
-  const response = item.settle();
+  const projects: TrackedItem[] = [];
+  const response = item.settle((project, connectionId) => {
+    if (store === undefined || project === null) return;
+    projects.push(...store.listItems().filter((candidate) => candidate.projectRef.connectionId === connectionId
+      && (matchesTrackedProject(store, candidate, project.id) || matchesTrackedProject(store, candidate, project.slugId))));
+  });
   if (response.outcome === "read") {
-    if (!isClosedCategory(response.ticket.status.category)) return false;
+    const { category, name: workflowStateName } = response.ticket.status;
+    const ticket = { category, workflowStateName };
+    if (projects.length === 0 ? !isClosedTicket(ticket) : projects.some((project) => !isClosedTicket(ticket, store, project))) return false;
     return store === undefined || !hasNewerStoredVeto(store, activeConnections, item.key, response.ticket.key, response.readAt);
   }
   if (response.reason === "unavailable" || response.reason === "not-connected") {

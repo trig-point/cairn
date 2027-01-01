@@ -54,6 +54,8 @@ void test("a completed waiting row is grouped by status and excluded from comple
     [[waiting.workflowStateName, [waiting.identifier]]]);
   assert.deepEqual(outsideKeelModel(detail).completed.map(({ identifier }) => identifier), [shipped.identifier]);
   assert.equal(latestCompletion(detail.members)?.identifier, shipped.identifier);
+  const asks = [{ askId: "ask-test", title: "Check rollout", createdAt: waiting.completedAt, issueRef: waiting.issueRef }];
+  assert.equal(issuesByLane({ ...detail, asks }, null)[0]?.rows[0]?.rowState, "needs-you");
 });
 
 void test("CAI-5413: the open and completed summaries count keel tasks and name the latest completion in Eastern time", () => {
@@ -143,6 +145,16 @@ void test("Blocked tickets also lists a ticket that only the plan holds, with it
 
 void test("CAI-5413: a waiting task lists only its unfinished prerequisites", () => {
   assert.match(text(sections.BlockedBy, { detail: selected(webV1WorstCasePage) }), / 15\.10 live acceptance of every 15\.x task .*? waits for 15\.9 /u);
+});
+
+void test("Blocked by omits an in-flight prerequisite that released its dependents", () => {
+  const detail = selected(webV1WorstCasePage);
+  const [first, next] = detail.keel!.tasks;
+  const tasks = [{ ...first!, task: "1.1", state: "in-flight" as const, releasesDependents: true as const },
+    { ...next!, task: "1.2", state: "waiting" as const, dependsOn: ["1.1"], waitsFor: "rollout window" }];
+  const shown = text(sections.BlockedBy, { detail: { ...detail, keel: { ...detail.keel!, tasks } } });
+  assert.match(shown, /Waits for: rollout window/u);
+  assert.doesNotMatch(shown, /waits for 1\.1/u);
 });
 
 void test("CAI-6069: a waiting row shows its open prerequisites, its event, both, or no tail when neither is known", () => {

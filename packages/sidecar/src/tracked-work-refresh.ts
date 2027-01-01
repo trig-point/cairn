@@ -1132,13 +1132,12 @@ export class TrackedWorkRefresher {
       const match = PULL_REQUEST_REF.exec(externalId);
       return match === null ? [] : [names.first(`${match[1]!}/${match[2]!}`.toLowerCase()).toLowerCase()];
     }))];
+    if (repositories.length === 0) return;
     const repository = repositories.length === 1 ? repositories[0]! : null;
     const begun = this.#begin(item.projectRef, { role: "workflow", repository }, this.#now().toISOString(), item.itemId);
     if (begun.kind !== "begun") return;
     if (repository === null) {
-      const readAt = this.#now().toISOString();
-      this.#commit(begun.ticket, repositories.length === 0 ? { outcome: "absent", readAt, sourceChangedAt: null }
-        : { outcome: "failed", failure: "workflow-multiple-repositories", readAt });
+      this.#commit(begun.ticket, { outcome: "failed", failure: "workflow-multiple-repositories", readAt: this.#now().toISOString() });
       return;
     }
     const { result, record } = await reader.readRepositoryWorkflow(repository, signal);

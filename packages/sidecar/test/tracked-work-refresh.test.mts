@@ -2498,6 +2498,19 @@ void test("a project without a plan uses its known repository and reports multip
   assert.deepEqual(selection.kind === "project" ? selection.detail.workflow?.statuses : null, ["Waiting", "Done"]);
 });
 
+void test("losing the only pull request keeps the last readable repository workflow", async () => {
+  const run = mergeSetup();
+  run.workflow.text = '{"version":1,"postMerge":{"onMerge":"Queued for rollout","onDeploy":"Shipped"}}';
+  run.link("one", ["sample/first#1"]);
+  await run.poll(0);
+  run.members[0]!.prs = [];
+  run.members[0]!.completedAt = new Date(NOW.getTime() + MINUTE).toISOString();
+  await run.poll(15);
+  const { selection } = run.page();
+  assert.equal(selection.kind, "project");
+  assert.deepEqual(selection.detail.workflow?.statuses, ["Queued for rollout", "Shipped"]);
+});
+
 void test("a moved plan link uses the workflow of the new repository", async () => {
   const run = mergeSetup({ linkedKeel: KEEL_SOURCE });
   const response = keelReply(blob()) as { data: { repository: Record<string, unknown> } };

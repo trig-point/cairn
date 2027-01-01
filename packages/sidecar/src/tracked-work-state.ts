@@ -51,7 +51,8 @@ export type ItemEvidence = Readonly<{
 
 export function resolvePostMerge(item: TrackedItem, evidence: Pick<ItemEvidence, "project" | "workflow">) {
   const repository = keelSourceOf(item, newestConfirmed(evidence.project))?.repository;
-  const latest = repository === undefined ? evidence.workflow?.[0] : evidence.workflow?.find((row) => row.scope.repository?.toLowerCase() === repository.toLowerCase());
+  const latest = repository === undefined ? evidence.workflow?.find((row) => row.scope.repository !== null || row.latest.outcome !== "absent")
+    : evidence.workflow?.find((row) => row.scope.repository?.toLowerCase() === repository.toLowerCase());
   const ambiguous = latest?.latest.failure === "workflow-multiple-repositories";
   const workflow = ambiguous ? evidence.workflow?.find((row) => row.confirmed?.outcome === "read") : latest;
   const postMerge = workflow?.confirmed?.snapshot?.postMerge;

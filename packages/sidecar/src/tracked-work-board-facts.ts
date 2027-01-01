@@ -15,7 +15,7 @@ import { confirmedPrStatus, ticketPrReads } from "./tracked-work-pr-status.ts";
 import { descriptionWaitOf, openBlockers, outsideBlockerSnapshots } from "./tracked-work-readiness.ts";
 import { NOT_STARTED, countedFor, newestReads, planDoubt, planNaming, ticketNaming, type HasTeam, type PlanDoubt } from "./tracked-work-plan-reading.ts";
 import { boardOf, laneDoubt, lanesOn, laneNames, machinesOff, pullRequestsOf, readinessOf } from "./tracked-work-ready-waits.ts";
-import { isCurrentRead, isOpen, keelLinkUnreadable, newestConfirmed, refKey, resolvePostMerge, type ItemEvidence } from "./tracked-work-state.ts";
+import { isCurrentRead, isOpen, keelLinkUnreadable, newestConfirmed, refKey, resolvePostMerge, waitsAfterMerge, type ItemEvidence } from "./tracked-work-state.ts";
 import { blockerStateReader } from "./tracked-work-status.ts";
 import type { TrackedWorkStore } from "./tracked-work-store.ts";
 import { requirementsOfTickets, ticketsWithRequirements } from "./tracked-work-ticket-requirements.ts";
@@ -93,7 +93,7 @@ export function loadBoardFacts(item: TrackedItem, sources: BoardSources): BoardF
   const blockerState = blockerStateReader(countedFor(entries, item.itemId), outsideOf);
   const statuses = new Map<string, Observation<"pr-status">>();
   const deliveries = new Map<Entry, ReturnType<typeof deliveryOf>>();
-  const declared = new Map(entries.map((entry) => [entry, resolvePostMerge(entry.item, entry.evidence).declared]));
+  const workflows = new Map(entries.map((entry) => [entry, resolvePostMerge(entry.item, entry.evidence)]));
   let renamed: RepositoryNames | undefined;
   const off = machinesOff(fleet);
 
@@ -104,9 +104,11 @@ export function loadBoardFacts(item: TrackedItem, sources: BoardSources): BoardF
   const sessionsByKey = sessions.kind === "read" ? Map.groupBy(sessions.sessions, ({ key }) => key) : undefined;
   const sessionsOf = ({ keys }: Ticket) => sessionsByKey && keys.flatMap((key) => sessionsByKey.get(key) ?? []);
   const work = new Map([...planned.values(), ...unplanned].map((ticket) => [ticket.ref, workOf(ticket)]));
+  const waiting = ({ found }: Ticket) => found !== undefined && waitsAfterMerge(found.member, workflows.get(found.entry)!.waiting);
   const isFinished = ({ found }: Ticket) => !isOpen(found!.member.category);
   const ticketless = unlessRefused(() => sources.starts?.openStartsWithoutTicket());
   const isLeft = (ticket: Ticket) => {
+    if (waiting(ticket)) return true;
     const { delivery } = work.get(ticket.ref)!;
     return ("value" in delivery && delivery.value.open.length > 0) || lanesOn(ticket.issueRef, { fleet, ...names }).length > 0
       || (sessionsOf(ticket) ?? []).some(({ open }) => open) || ["held", "sending"].includes(startsOf(ticket));
@@ -240,7 +242,8 @@ export function loadBoardFacts(item: TrackedItem, sources: BoardSources): BoardF
     if (beforeMerge(category, beganAt)) return { doubt: "older-than-merge" };
     const readMs = Date.parse(readAt);
     const open = openBlockers(blockedBy, projectMembers.get(found.entry)!, blockerState, readMs);
-    const postMerge = category === "started" && Number.isFinite(mergedMs) && declared.get(found.entry)!.includes(workflowStateName);
+    const { declared, waiting } = workflows.get(found.entry)!;
+    const postMerge = waitsAfterMerge(found.member, waiting) || (category === "started" && Number.isFinite(mergedMs) && declared.includes(workflowStateName));
     return { value: { category, classLabels, blockedBy: open, descriptionWait: descriptionWaitOf(descriptionWait), ...(postMerge ? { postMerge: true } : {}) }, readAt };
   }
 

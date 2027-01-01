@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useRef, type ReactNode } from "react";
-import { readyTicketText, type PageMember, type ProjectDetail, type ReadyTicket, type TrackedWorkSection } from "@cairn/contract/tracked-work-page";
+import { readyTicketText, taskReleasesDependents, type PageMember, type ProjectDetail, type ReadyTicket, type TrackedWorkSection } from "@cairn/contract/tracked-work-page";
 
 import { Panel } from "../../shared/components/Panel.tsx";
 import { formatEastern } from "../../shared/easternTime.ts";
@@ -243,7 +243,7 @@ export function BlockedBy({ detail, onOpenTask, onOpenProjectTicket, notSetUp }:
   const label = (ref: PageMember["issueRef"]) => { const name = names(ref); return name.task === null ? name.identifier : `Task ${name.task}`; };
   const laneOf = new Map(assignments.flatMap((entry) => (entry.issueRef ? [[refKey(entry.issueRef), entry.lane.name] as const] : [])));
   const blocked = detail.members === null ? null : blockedMembers(detail.members);
-  const done = new Set(detail.keel?.tasks.filter((task) => task.state === "done").map((task) => task.task));
+  const done = new Set(detail.keel?.tasks.filter(taskReleasesDependents).map((task) => task.task));
   const openPrerequisites = (task: KeelTask) => task.dependsOn.filter((prerequisite) => !done.has(prerequisite)).join(", ");
   // A task whose ticket is unread or missing is listed only when something else holds it too.
   const waiting = detail.keel?.tasks.filter((task) => task.state === "waiting"
