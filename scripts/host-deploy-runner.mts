@@ -2147,7 +2147,11 @@ export async function rollBack(run: Run, checked: Checked, bin: string, releaseD
     step("rollback-check");
     await checkRestoreAdmission(io.restoreAdmission ?? readRestoreAdmission, paths, bin, releaseDir, backup, budget(HOST_STATE_MS));
   }
-  const baseline = herdrTrack && !filesBack ? await herdrBaseline(run, checked, io, false, startup) : undefined;
+  const baseline = herdrTrack && !filesBack ? await herdrBaseline(run, checked, io, false, startup).catch((error: unknown) => {
+    if (startup?.state.baseline === undefined) throw error;
+    receipt.herdrRollbackBaselineProblem ??= message(error);
+    return startup.state.baseline;
+  }) : undefined;
   if (!filesRestored) {
     step("rollback-page-off");
     // The older release lets other machines reach the Gemini page. A gateway without Gemini exits 1 here.
@@ -2164,6 +2168,10 @@ export async function rollBack(run: Run, checked: Checked, bin: string, releaseD
   }
   const said = await restoreForRollback(run, checked, bin, releaseDir, backup, stopped, budget, io, run.recoverable, tasksIo);
   const herdrWentBack = await startRestored(run, checked, said, cairnTasks(go), budget, tasksIo, startup);
+  if (typeof receipt.herdrRollbackBaselineProblem === "string") {
+    step("rollback-herdr-check");
+    throw new RestoredHerdrFailure(receipt.herdrRollbackBaselineProblem);
+  }
   if (startup?.problem !== undefined) throw new RestoredHerdrFailure(startup.problem.message, { cause: startup.problem });
   if (herdrTrack && !herdrWentBack) await verifyRestoredHerdr(run, checked, io, baseline, filesBack ? startup : undefined);
 }
