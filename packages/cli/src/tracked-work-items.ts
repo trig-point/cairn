@@ -495,23 +495,28 @@ function boardSettingLines({ projects, skipped, listed, limit, operatorFromRound
   ];
 }
 
+async function sendHostSetting(context: ItemsContext, request: ClientMessage, reading: boolean): Promise<ServerMessage> {
+  const endpoint = await loadHostPlaneEndpoint(context.environment, context.warn).catch((error: unknown) => {
+    throw new Error(error instanceof NotHostError ? "Run this command on the host" : "Could not load the host's Cairn connection", { cause: error });
+  });
+  // Starts after the protected reads, which can take seconds on Windows.
+  const signal = AbortSignal.timeout(REQUEST_DEADLINE_MS);
+  const plane = await openPlaneConnection(endpoint, signal);
+  try {
+    const reply = await sendAndWait(plane, request, signal)
+      .catch((error: unknown) => { throw new Error(reading ? "The host did not answer" : "Not known if saved; read the setting again", { cause: error }); });
+    if (reply.type === "error") throw new Error(reply.message);
+    return reply;
+  } finally { plane.close("terminate"); }
+}
+
 /** Over the host's own connection, which no lane has. */
 async function boardSetting(context: ItemsContext, asked: BoardSettingChange | "read"): Promise<number> {
   const setting = await waiting(context, asked === "read" ? "Reading the board setting" : "Saving the board setting", async () => {
-    const endpoint = await loadHostPlaneEndpoint(context.environment, context.warn).catch((error: unknown) => {
-      throw new Error(error instanceof NotHostError ? "Run this command on the host" : "Could not load the host's Cairn connection", { cause: error });
-    });
-    // Starts after the protected reads, which can take seconds on Windows.
-    const signal = AbortSignal.timeout(REQUEST_DEADLINE_MS);
-    const plane = await openPlaneConnection(endpoint, signal);
-    try {
-      const reply = await sendAndWait(plane, { type: "tracked-work.board-setting.request", requestId: randomUUID(), ...(asked === "read" ? {} : { change: asked }) }, signal)
-        .catch((error: unknown) => { throw new Error(asked === "read" ? "The host did not answer" : "Not known if saved; read the setting again", { cause: error }); });
-      if (reply.type === "error") throw new Error(reply.message);
-      if (reply.type !== "tracked-work.board-setting.result") throw new Error("The host sent an unexpected reply");
-      if (reply.setting.sequence === null) throw new Error("The host could not read the board setting");
-      return reply.setting;
-    } finally { plane.close("terminate"); }
+    const reply = await sendHostSetting(context, { type: "tracked-work.board-setting.request", requestId: randomUUID(), ...(asked === "read" ? {} : { change: asked }) }, asked === "read");
+    if (reply.type !== "tracked-work.board-setting.result") throw new Error("The host sent an unexpected reply");
+    if (reply.setting.sequence === null) throw new Error("The host could not read the board setting");
+    return reply.setting;
   });
   for (const line of boardSettingLines(setting)) context.print(line);
   return 0;
@@ -527,18 +532,9 @@ async function workflowSetting(context: ItemsContext, itemId: string, raw: strin
     value = parsed.data;
   }
   const result = await waiting(context, "Reading or saving the workflow setting", async () => {
-    const endpoint = await loadHostPlaneEndpoint(context.environment, context.warn).catch((error: unknown) => {
-      throw new Error(error instanceof NotHostError ? "Run this command on the host" : "Could not load the host's Cairn connection", { cause: error });
-    });
-    const signal = AbortSignal.timeout(REQUEST_DEADLINE_MS);
-    const plane = await openPlaneConnection(endpoint, signal);
-    try {
-      const reply = await sendAndWait(plane, { type: "tracked-work.workflow-setting.request", requestId: randomUUID(), itemId, ...(value === undefined ? {} : { value }) }, signal)
-        .catch((error: unknown) => { throw new Error(value === undefined ? "The host did not answer" : "Not known if saved; read the setting again", { cause: error }); });
-      if (reply.type === "error") throw new Error(reply.message);
-      if (reply.type !== "tracked-work.workflow-setting.result") throw new Error("The host sent an unexpected reply");
-      return { current: reply.current, previous: reply.previous };
-    } finally { plane.close("terminate"); }
+    const reply = await sendHostSetting(context, { type: "tracked-work.workflow-setting.request", requestId: randomUUID(), itemId, ...(value === undefined ? {} : { value }) }, value === undefined);
+    if (reply.type !== "tracked-work.workflow-setting.result") throw new Error("The host sent an unexpected reply");
+    return { current: reply.current, previous: reply.previous };
   });
   context.print(escapeUnprintable(JSON.stringify(result)));
   return 0;
