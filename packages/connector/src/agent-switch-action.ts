@@ -236,7 +236,7 @@ function sameConversation(record: AgentIdentityRecord, sessionId: string): boole
 
 async function switchCandidate(payload: Extract<AgentSwitchActionPayload, { step: "save" }>, deps: AgentSwitchDependencies,
   records: readonly AgentIdentityRecord[]): Promise<AgentIdentityRecord & Readonly<{ switch: SavedSwitch }>> {
-  const { switchId, paneId, terminalId, sessionId, expectedRoute, paidKey, launch: wanted, codexSpeed } = payload;
+  const { switchId, paneId, terminalId, sessionId, expectedRoute, paidKey } = payload;
   const { refuse } = deps;
   const agents = await deps.listAgents();
   const agent = agents.find((row) => row.terminal_id === terminalId && row.pane_id === paneId);
@@ -250,20 +250,9 @@ async function switchCandidate(payload: Extract<AgentSwitchActionPayload, { step
   const info = await deps.processInfo(paneId);
   const process = await switchProcess(deps, kind, info);
   const known = records.find((record) => sameConversation(record, sessionId));
-  if (codexSpeed !== undefined) {
-    if (kind !== "codex" || deps.codexSpeed === undefined || paidKey !== undefined) throw refuse("unsupported-action", WORDS.unsupported);
-    if (records.some(({ switch: saved }) => saved !== undefined && switchOpen(saved)
-      && (saved.sessionId === sessionId || saved.home.paneId === paneId))) throw refuse("busy", WORDS.open);
-    const speed = await deps.codexSpeed.read(sessionId, process.startedAtMs);
-    if (speed === undefined) throw refuse("launch-precondition-failed", WORDS.speedUnread);
-    if (speed === codexSpeed) throw refuse("busy", WORDS.sameSpeed);
-    const reason = await deps.codexSpeed.refusal(paneId, agent.agent_status);
-    if (reason !== undefined) throw refuse("busy", WORDS[reason]);
-  }
   const { cwd, agentFolder } = markFolders(kind, agent, known?.attached);
   if (!cwd) throw refuse("launch-precondition-failed", WORDS.folder);
-  const launch = wanted === undefined ? undefined
-    : await modelAim(deps, wanted.to, { kind, paneId, status: agent.agent_status, sessionId, info, startedAtMs: process.startedAtMs });
+  const aim = await switchAim(payload, deps, records, { kind, paneId, status: agent.agent_status, sessionId, info, startedAtMs: process.startedAtMs });
   const { permissionMode, mode, keptMode } = await switchModes(deps, payload,
     { kind, info, startedAtMs: process.startedAtMs, cwd: agentFolder ?? cwd, recorded: known?.launchSettings?.permissionMode }, muse);
   const route = kind === "gemini" ? geminiSavedRoute(deps, paneId, sessionId) : claudeRoute(kind, expectedRoute);
@@ -279,8 +268,7 @@ async function switchCandidate(payload: Extract<AgentSwitchActionPayload, { step
     ...(mode === "bypass" ? { permissionMode: "bypass" as const } : {}),
     switch: { id: switchId, permissionMode, state: "waiting", sessionId, process,
       ...(mode === undefined ? { detail: "Previous mode unread" } : {}),
-      ...(launch === undefined ? {} : { launch }),
-      ...(codexSpeed === undefined ? {} : { codexSpeed }),
+      ...aim,
       home: { paneId, terminalId, cwd, ...(agentFolder === undefined ? {} : { agentFolder }) },
       deadlineAtMs: deps.nowMs() + SWITCH_STOP_DEADLINE_MS,
       ...(route === undefined ? {} : { expectedRoute: route }),
@@ -289,6 +277,24 @@ async function switchCandidate(payload: Extract<AgentSwitchActionPayload, { step
       ...(payload.forRole === true ? { forRole: true as const } : {}),
       ...(keptMode === undefined ? {} : { keptMode }) },
   };
+}
+
+async function switchAim(payload: Extract<AgentSwitchActionPayload, { step: "save" }>, deps: AgentSwitchDependencies,
+  records: readonly AgentIdentityRecord[], agent: Parameters<typeof modelAim>[2]): Promise<Pick<SavedSwitch, "codexSpeed" | "launch">> {
+  const { codexSpeed, launch, paidKey } = payload;
+  if (launch !== undefined) return { launch: await modelAim(deps, launch.to, agent) };
+  if (codexSpeed === undefined) return {};
+  const { sessionId, paneId, startedAtMs, kind, status } = agent;
+  const { refuse, codexSpeed: reading } = deps;
+  if (kind !== "codex" || reading === undefined || paidKey !== undefined) throw refuse("unsupported-action", WORDS.unsupported);
+  if (records.some(({ switch: saved }) => saved !== undefined && switchOpen(saved)
+    && (saved.sessionId === sessionId || saved.home.paneId === paneId))) throw refuse("busy", WORDS.open);
+  const speed = await reading.read(sessionId, startedAtMs);
+  if (speed === undefined) throw refuse("launch-precondition-failed", WORDS.speedUnread);
+  if (speed === codexSpeed) throw refuse("busy", WORDS.sameSpeed);
+  const reason = await reading.refusal(paneId, status);
+  if (reason !== undefined) throw refuse("busy", WORDS[reason]);
+  return { codexSpeed };
 }
 
 async function switchProcess(deps: AgentSwitchDependencies, kind: SwitchKind, info: unknown): Promise<ProcessIdentity> {

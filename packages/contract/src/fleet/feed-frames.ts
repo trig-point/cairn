@@ -170,7 +170,7 @@ function parseAgentSnapshot(value: unknown): RawAgentSnapshot {
     ...parseLastTurn(record.last_turn),
     ...parseStartedRole(record.started_role),
     ...parseLiveLaunch(record.live_launch),
-    ...(isCodexSpeed(record.codex_speed) ? { codex_speed: record.codex_speed } : {}),
+    ...parseCodexSpeed(record.codex_speed),
     ...(record.gemini_route === "gateway" ? { gemini_route: "gateway" as const } : {}),
     ...parseGitHubRepo(record.github_repo),
     ...(record.slash_commands === undefined ? {} : { slash_commands: agentStateSchema.shape.slashCommands.parse(record.slash_commands)! }),
@@ -232,6 +232,10 @@ function parseLastTurn(value: unknown): Pick<RawAgentSnapshot, "last_turn"> {
 }
 
 const liveModelPattern = new RegExp(AGENT_REPORT_MODEL_PATTERN, "u");
+
+function parseCodexSpeed(value: unknown): Pick<RawAgentSnapshot, "codex_speed"> {
+  return isCodexSpeed(value) ? { codex_speed: value } : {};
+}
 
 // A bad value only costs the reading, so it is dropped rather than refusing the whole list.
 function parseLiveLaunch(value: unknown): Pick<RawAgentSnapshot, "live_launch"> {

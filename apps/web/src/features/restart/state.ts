@@ -191,6 +191,10 @@ function waitingForMuseSwitch(record: RestartRecord, row: SwitchReading): boolea
     || (record.switchId === undefined && row.livePermissionMode !== record.permissionMode));
 }
 
+function waitingForLiveSetting(record: RestartRecord, row: SwitchReading): boolean {
+  return record.codexSpeed === undefined ? waitingForMuseSwitch(record, row) : row.codexSpeed !== record.codexSpeed;
+}
+
 function tookEffect({ agentKind, forRole, permissionMode, codexSpeed }: RestartRecord, row: SwitchReading): boolean {
   if (codexSpeed !== undefined) return row.codexSpeed === codexSpeed;
   const { bypass, startedRole, livePermissionMode } = row;
@@ -330,11 +334,7 @@ export class RestartStateStore {
       return { nodeId: record.nodeId, sessionId };
     }
     const same = row.sessionId === sessionId;
-    if (same && !mine && record.codexSpeed !== undefined && row.codexSpeed !== record.codexSpeed) {
-      this.waitForMode(record);
-      return undefined;
-    }
-    if (same && !mine && waitingForMuseSwitch(record, row)) {
+    if (same && !mine && waitingForLiveSetting(record, row)) {
       this.waitForMode(record);
       return undefined;
     }

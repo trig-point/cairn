@@ -270,10 +270,20 @@ function codexScreen({ box, asking }: Readonly<{ box?: string; asking?: true }>,
 }
 
 /** The screen of an agent that is asked to leave by typing; a Claude's is scripted by its own reads. */
-function typedScreen({ agy, codex }: Readonly<{ agy?: Parameters<typeof agyScreen>[0] | undefined; codex?: Parameters<typeof codexScreen>[0] | undefined }>,
+function typedScreen({ agy, codex }: Readonly<{ agy?: Parameters<typeof agyScreen>[0] | undefined;
+  codex?: Parameters<typeof codexScreen>[0] & { speed?: { draftAfterSave?: string } } }>,
   sent: readonly string[], keys: readonly string[], saved: boolean): string | undefined {
   if (agy !== undefined) return agyScreen(agy, sent, keys, saved);
-  return codex === undefined ? undefined : codexScreen(codex, sent);
+  const draft = saved ? codex?.speed?.draftAfterSave : undefined;
+  return codex === undefined ? undefined : codexScreen(draft === undefined ? codex : { box: draft }, sent);
+}
+
+function fixtureSwitchAim({ codex, agy }: NonNullable<Parameters<typeof switchEndFixture>[1]>) {
+  if (codex?.speed !== undefined) return { codexSpeed: "priority" };
+  return {
+    ...(agy?.model === undefined ? { permissionMode: "default" } : { launch: { to: { model: agy.model, effort: null } } }),
+    ...(codex === undefined && agy?.forRole !== true ? {} : { forRole: true as const }),
+  };
 }
 
 async function switchFixtureProgram(folder: string, sessionId: string, options: Readonly<{ agy?: object; codex?: Readonly<{ bareProgram?: true; realTrust?: true }> }>) {
@@ -321,9 +331,7 @@ async function switchEndFixture(context: test.TestContext, options: {
   clock.advance(20_000);
   const sessionId = "c0d0a14e-6c83-4ecd-9135-10f472c5874d";
   const wish = { step: "save", switchId: "switch-one", paneId: "w1:p1", terminalId: "term-1", sessionId,
-    ...(options.codex?.speed !== undefined ? { codexSpeed: "priority" }
-      : options.agy?.model === undefined ? { permissionMode: "default" } : { launch: { to: { model: options.agy.model, effort: null } } }),
-    ...((options.codex === undefined || options.codex.speed !== undefined) && options.agy?.forRole !== true ? {} : { forRole: true as const }),
+    ...fixtureSwitchAim(options),
     ...(options.offered === undefined ? {} : { expectedRoute: { label: "Work route", revision: "e".repeat(64) } }) } as const;
   const listed = { agent: "claude", name: "worker", pane_id: wish.paneId, terminal_id: wish.terminalId,
     workspace_id: "w1", cwd: folder, agent_status: "idle",
@@ -370,8 +378,7 @@ async function switchEndFixture(context: test.TestContext, options: {
       }
       // Only the wall clock moves, so the waits still have time and the switch's own deadline is what has passed.
       if (method === "pane.read" && options.agy?.slowBox === true && sent.length > 0) wallAheadMs = SWITCH_STOP_DEADLINE_MS;
-      const draft = saveAnswered ? options.codex?.speed?.draftAfterSave : undefined;
-      const painted = method === "pane.read" ? typedScreen(draft === undefined ? options : { codex: { box: draft } }, sent, keys, saveAnswered) : undefined;
+      const painted = method === "pane.read" ? typedScreen(options, sent, keys, saveAnswered) : undefined;
       if (painted !== undefined) return Promise.resolve({ read: { text: painted } });
       if (method === "pane.read") {
         clock.advance(2_000);
