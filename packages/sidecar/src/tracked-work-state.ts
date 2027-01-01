@@ -29,6 +29,13 @@ export function workflowRepository(item: TrackedItem, project: ConfirmedResult<"
   return item.workflowOverride?.kind === "repository" ? item.workflowOverride.repository : keelSourceOf(item, project)?.repository ?? fallback;
 }
 
+export function workflowRead(rows: readonly StoredObservation<"workflow">[], repository: string | null | undefined, repositories: readonly string[]) {
+  const latest = rows.find((row) => repository == null ? row.scope.repository == null : row.scope.repository?.toLowerCase() === repository.toLowerCase());
+  const workflow = latest?.latest.failure === "workflow-multiple-repositories" ? rows.find((row) => row.confirmed?.outcome === "read"
+    && (row.scope.repository == null || repositories.includes(row.scope.repository.toLowerCase()))) : latest;
+  return { latest, workflow };
+}
+
 /** The Keel link does not name a change and no stored source overrides it. */
 export function keelLinkUnreadable(item: TrackedItem, project: ConfirmedResult<"project"> | null): boolean {
   return item.keelSource == null && project?.outcome === "read" && project.snapshot.keelLinkUnreadable === true;

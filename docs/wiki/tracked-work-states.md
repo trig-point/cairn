@@ -7,6 +7,7 @@ Web files named without a folder are under `apps/web/src/features/tracked-work/`
 ## Project post-merge settings
 
 A project can set its own post-merge statuses or choose a repository and use its workflow file. Clear the setting to use the default repository workflow again.
+On the host, use `cairn tracked-work workflow-setting <item id> --value <JSON or null>`; the director can use the `tracked_work_workflow_setting` tool.
 
 ## Read this first
 

@@ -740,6 +740,7 @@ export class TrackedWorkStore {
       const item = this.item(itemId);
       if (item === undefined) return { kind: "not-found" };
       const previous = item.workflowOverride ?? null;
+      if (isDeepStrictEqual(previous, parsed.data)) return { kind: "saved", ...this.workflowSetting(itemId)! };
       this.#database.prepare("UPDATE tracked_items SET workflow_override = ? WHERE item_id = ?").run(JSON.stringify({ current: parsed.data, previous }), itemId);
       return { kind: "saved", current: parsed.data, previous };
     });

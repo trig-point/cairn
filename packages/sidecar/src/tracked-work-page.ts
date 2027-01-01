@@ -36,7 +36,7 @@ import {
 import { findOrchestrator, ROSTER_NOT_CURRENT, type FleetReading } from "./tracked-work-owners.ts";
 import { checkKeel, currentKeelReads, currentKeelSnapshot, hasPlan, isPlanMissing, keelObservation, keelSnapshot, membersOutsidePlan, planReads, type KeelCheckInput } from "./tracked-work-keel-notes.ts";
 import { confirmedMembers, deriveAttention, type AssignmentClaim, type Attention } from "./tracked-work-attention.ts";
-import { deriveTrackedWork, isCurrentRead, isOpen, keelLinkUnreadable, keelSourceOf, issueKeyOf, isClosedByArchive, newestConfirmed, refKey, workflowRepository, type IssueKey, type ItemEvidence } from "./tracked-work-state.ts";
+import { deriveTrackedWork, isCurrentRead, isOpen, keelLinkUnreadable, keelSourceOf, issueKeyOf, isClosedByArchive, newestConfirmed, refKey, workflowRead, workflowRepository, type IssueKey, type ItemEvidence } from "./tracked-work-state.ts";
 import { linearUuid, requestKey } from "./tracked-work-keys.ts";
 import { PR_STATUS_MAX_AGE_MS, READY_LINKS_INTERVAL_MS } from "./tracked-work-limits.ts";
 import { entriesByIssue, outsideCategories, outsideMemberOf, tooOld, type OutsideEntries, type OutsideEntry } from "./tracked-work-outside-tickets.ts";
@@ -789,14 +789,13 @@ function workflowFailureText(failure: string): string {
 
 const projectPostMerge = (item: TrackedItem) => item.workflowOverride?.kind === "statuses" ? item.workflowOverride.postMerge : undefined;
 
-function postMergeForProject(item: TrackedItem, evidence: ItemEvidence, fallback: string | null): Readonly<{ detail: NonNullable<ProjectDetail["workflow"]>; declared: readonly string[] }> | undefined {
-  const repository = workflowRepository(item, newestConfirmed(evidence.project), fallback);
-  const latest = repository == null ? evidence.workflow?.[0] : evidence.workflow?.find((row) => row.scope.repository?.toLowerCase() === repository.toLowerCase());
+function postMergeForProject(item: TrackedItem, evidence: ItemEvidence, repositories: readonly string[]): Readonly<{ detail: NonNullable<ProjectDetail["workflow"]>; declared: readonly string[] }> | undefined {
+  const repository = workflowRepository(item, newestConfirmed(evidence.project), repositories.length === 1 ? repositories[0]! : null);
+  const { latest, workflow } = workflowRead(evidence.workflow ?? [], repository, repositories);
   const ambiguous = latest?.latest.failure === "workflow-multiple-repositories";
-  const workflow = ambiguous ? evidence.workflow?.find((row) => row.confirmed?.outcome === "read") : latest;
   const own = projectPostMerge(item);
   const chosen = item.workflowOverride?.kind === "repository";
-  if (own === undefined && (workflow === undefined || (!chosen && workflow.latest.outcome !== "failed" && workflow.confirmed?.outcome !== "read"))) return undefined;
+  if (own === undefined && !chosen && (workflow === undefined || (workflow.latest.outcome !== "failed" && workflow.confirmed?.outcome !== "read"))) return undefined;
   const postMerge = own ?? workflow?.confirmed?.snapshot?.postMerge;
   const declared = postMerge === undefined ? [] : postMergeStatusNames(postMerge);
   const teams = evidence.workflowTeams?.[0];
@@ -806,6 +805,7 @@ function postMergeForProject(item: TrackedItem, evidence: ItemEvidence, fallback
   const prefix = chosen ? `${repository}: ` : "";
   const source = own === undefined ? REPOSITORY_WORKFLOW_PATH : "Project post-merge setting";
   const problems: NonNullable<ProjectDetail["workflow"]>["problems"] = [
+    ...(chosen && workflow === undefined ? [{ kind: "read" as const, text: `${prefix}${REPOSITORY_WORKFLOW_PATH} not read` }] : []),
     ...(chosen && workflow?.latest.outcome === "absent" ? [{ kind: "read" as const, text: `${prefix}${REPOSITORY_WORKFLOW_PATH} not found` }] : []),
     ...(failure == null ? [] : failure === GITHUB_NO_ACCESS && owner !== undefined
       ? [{ kind: "access" as const, text: prefix + workflowFailureText(failure), owner }] : [{ kind: "read" as const, text: prefix + workflowFailureText(failure) }]),
@@ -839,7 +839,7 @@ function selectProject(item: TrackedItem, evidence: ItemEvidence, resolve: Resol
   const pulls = [...started.flatMap(({ reads }) => reads.map(({ prRef }) => prRef)), ...evidence.links.flatMap(({ rows }) =>
     rows.flatMap(({ confirmed }) => confirmed?.outcome === "read" ? confirmed.snapshot.links.map(({ prRef }) => prRef) : []))];
   const repositories = repositoriesOfPulls(pulls, names);
-  const workflow = postMergeForProject(item, evidence, repositories.length === 1 ? repositories[0]! : null);
+  const workflow = postMergeForProject(item, evidence, repositories);
   const postMergeMembers = new Set(started.filter(({ member, reads }) => isPostMerge(member, reads, workflow?.declared ?? []))
     .map(({ issueRef }) => refKey(issueRef)));
   return {

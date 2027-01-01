@@ -903,6 +903,18 @@ void test("the prior workflow setting survives reopening", (context) => {
   reopened.close();
 });
 
+void test("repeating a workflow setting preserves its previous value", (context) => {
+  const store = openStore(scratch(context));
+  const id = itemId(store.register(registration("project-1")));
+  const value = { kind: "repository", repository: "example/repo" } as const;
+  store.setWorkflowOverride(id, value);
+  assert.deepEqual(store.setWorkflowOverride(id, { repository: "example/repo", kind: "repository" }), { kind: "saved", current: value, previous: null });
+  store.setWorkflowOverride(id, null);
+  assert.deepEqual(store.setWorkflowOverride(id, null), { kind: "saved", current: null, previous: value });
+  assert.deepEqual(store.workflowSetting(id), { current: null, previous: value });
+  store.close();
+});
+
 void test("initiative sync keeps a project with a workflow override", (context) => {
   const store = openStore(scratch(context));
   const initiativeId = addInitiative(store);
