@@ -49,15 +49,16 @@ function openStore(path: string, options: TrackedWorkStoreOptions = {}): Tracked
 }
 
 void test("the first onMerge observation stays until cleared", (context) => {
-  const path = scratch(context);
+  let activeStore: TrackedWorkStore | undefined;
+  const path = scratch(context, () => activeStore?.close());
   const projectRef = ref("project");
-  const store = openStore(path);
+  const store = activeStore = openStore(path);
   assert.equal(store.moveWorkflowSince(projectRef), null);
   store.recordMoveWorkflow(projectRef, at(5));
   store.recordMoveWorkflow(projectRef, at(6));
   store.close();
-  const reopened = openStore(path);
-  context.after(() => reopened.close());
+  activeStore = undefined;
+  const reopened = activeStore = openStore(path);
   assert.equal(reopened.moveWorkflowSince(projectRef), at(5));
   reopened.recordMoveWorkflow(projectRef, null);
   assert.equal(reopened.moveWorkflowSince(projectRef), null);
@@ -66,8 +67,9 @@ void test("the first onMerge observation stays until cleared", (context) => {
 });
 
 void test("ticket moves retain sent and settled outcomes after restart and project removal", (context) => {
-  const path = scratch(context);
-  const store = openStore(path);
+  let activeStore: TrackedWorkStore | undefined;
+  const path = scratch(context, () => activeStore?.close());
+  const store = activeStore = openStore(path);
   const id = itemId(store.register(registration("project")));
   const move = {
     issue: ref("issue"), trigger: "merge", pullRequest: pr7, projectId: "project", ticketKey: "EXAMPLE-1",
@@ -76,8 +78,8 @@ void test("ticket moves retain sent and settled outcomes after restart and proje
   assert.equal(store.ticketMoveState(move), undefined);
   assert.equal(store.saveTicketMove(move), true);
   store.close();
-  const reopened = openStore(path);
-  context.after(() => reopened.close());
+  activeStore = undefined;
+  const reopened = activeStore = openStore(path);
   assert.deepEqual(reopened.ticketMoveState(move), move.state);
   const settled = { kind: "settled", outcome: "target", targetId: move.state.targetId } as const;
   assert.equal(reopened.saveTicketMove({ ...move, state: settled }), true);
@@ -88,10 +90,13 @@ void test("ticket moves retain sent and settled outcomes after restart and proje
 });
 
 void test("ticket move writes leave both tables unchanged while the database is busy", (context) => {
-  const path = scratch(context);
-  const store = openStore(path, { busyTimeoutMs: 0 });
-  const holder = new DatabaseSync(path);
-  context.after(() => { holder.close(); store.close(); });
+  let activeStore: TrackedWorkStore | undefined;
+  let activeHolder: DatabaseSync | undefined;
+  const path = scratch(context, () => {
+    try { activeHolder?.close(); } finally { activeStore?.close(); }
+  });
+  const store = activeStore = openStore(path, { busyTimeoutMs: 0 });
+  const holder = activeHolder = new DatabaseSync(path);
   const projectRef = ref("project");
   const move = { issue: ref("issue"), trigger: "merge", pullRequest: pr7, projectId: projectRef.externalId, ticketKey: "EXAMPLE-1",
     mergedAt: at(10), revision: "1234567", state: { kind: "pending", since: Date.parse(at(10)), failure: null } } as const;
