@@ -101,10 +101,10 @@
     {
       "id": "reset-trackers",
       "kind": "outside-service",
-      "name": "AI limit reset trackers",
+      "name": "AI limit reset news sources",
       "technology": "HTTPS JSON APIs",
-      "description": "Community news about AI account limit resets.",
-      "details": "The sidecar reads SI Resets and WhenAIReset hourly while reset news is enabled and accounts are present. The host matches reports to account drops by provider and time, and keeps poll times and source readings in SQLite.",
+      "description": "Community trackers and public post search for AI account reset news.",
+      "details": "The sidecar reads SI Resets and WhenAIReset hourly while reset news is enabled and accounts are present. A configured host also searches for posts from three reset news sources through SocialData. The host matches reports to account drops by provider and time, and keeps poll times and source readings in SQLite.",
       "parent": null,
       "pointers": [
         {
@@ -692,7 +692,7 @@
       "kind": "part",
       "name": "Reset news",
       "technology": "TypeScript",
-      "description": "Reads trackers hourly and posts reset news.",
+      "description": "Reads trackers for reset news and reports the status of configured SocialData searches.",
       "details": "The sidecar combines public reset reports for installed accounts. It compares weekly Codex and Gemini readings already sent by the connector and tracks Muse catalog presence by machine, including explicit withdrawal. The connector keys Codex and Gemini account IDs with gateway-local secrets. It stores tracker status, samples and reset incidents. One incident keeps the inbox entry, tracker reports and confirmed account changes together across restarts.",
       "parent": "sidecar",
       "pointers": [
@@ -2602,6 +2602,19 @@
         {
           "path": "packages/sidecar/src/reset-news.ts",
           "symbol": "export class ResetNews {"
+        }
+      ]
+    },
+    {
+      "id": "sidecar-searches-reset-posts",
+      "from": "sidecar-reset-news",
+      "to": "reset-trackers",
+      "kind": "http",
+      "label": "Searches SocialData for reset posts",
+      "pointers": [
+        {
+          "path": "packages/sidecar/src/reset-news.ts",
+          "symbol": "private async fetchPosts("
         }
       ]
     },
