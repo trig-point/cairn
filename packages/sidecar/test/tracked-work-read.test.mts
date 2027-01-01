@@ -177,6 +177,8 @@ void test("a summary reports started tickets using the board's current answers",
     if (memberTitle) run.commit(BOARD_PROJECT, { role: "membership" }, { snapshot: { members: membersOf(run).map((member) => member.presence === "present" && member.identifier === "TEST-1" ? { ...member, title: "Member title" } : member) } });
   };
   const cases = ["open prerequisite", "outside plan", "unread pull requests", "failed pull requests", "failed plan", "stale plan", "failed membership", "stale membership", "lanes not set up", "roster not sent", "host starting", "post-merge", "readers missing", "questions unread", "reader throws", "membership before start", "team keys unread", "plan-only started", "member title", "plan-only title"] as const;
+  const planOnlyCases: ReadonlySet<string> = new Set(["plan-only started", "plan-only title"]);
+  const titleCases: ReadonlyMap<string, boolean> = new Map([["member title", true], ["plan-only title", false]]);
   const expected = {
     "open prerequisite": [{ key: "TEST-1", title: "TEST-1" }],
     "outside plan": [{ key: "TEST-1", title: "TEST-1" }],
@@ -200,7 +202,7 @@ void test("a summary reports started tickets using the board's current answers",
     "plan-only title": [{ key: "TEST-1", title: "Plan title" }],
   } satisfies Record<(typeof cases)[number], unknown>;
   for (const scenario of cases) await context.test(scenario, async (inner) => {
-    const planOnly = scenario === "plan-only started" || scenario === "plan-only title";
+    const planOnly = planOnlyCases.has(scenario);
     const run = boardHost(inner, planOnly ? { "TEST-2": "unstarted" } : { "TEST-1": "started", "TEST-2": "unstarted" }, scenario === "outside plan" ? [] : ["TEST-1", "TEST-2"]);
     if (planOnly) run.outside("TEST-1", "started");
     if (scenario === "membership before start") run.now += 1;
@@ -209,7 +211,8 @@ void test("a summary reports started tickets using the board's current answers",
       run.links("TEST-1", 7);
       run.fail(boardPull(7), { role: "pr-status" });
     }
-    if (scenario === "member title" || scenario === "plan-only title") setTitles(run, scenario === "member title");
+    const memberTitle = titleCases.get(scenario);
+    if (memberTitle !== undefined) setTitles(run, memberTitle);
     if (scenario === "open prerequisite") {
       const scope = { role: "keel", ...KEEL_SOURCE } as const;
       const observation = run.store.readObservation(BOARD_PROJECT, scope);
