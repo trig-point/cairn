@@ -1473,11 +1473,12 @@ async function autoCloseHost(context: TestContext, options: NonNullable<Paramete
   const lane = await openLane(world);
   lane.socket.send(JSON.stringify({ type: "agent.feed.subscribe", requestId: "auto-close-feed" }));
   const advance = (milliseconds: number) => { now += milliseconds; timer.advance(milliseconds); };
+  const connectorIdle = () => world.sidecar.connectorUplink?.actionDispatcher.pendingCount(LANE_NODE_ID) === 0;
   const waitForParentDelivery = (delivered: () => boolean, description: string, messages = lane.messages) => waitFor(() => {
     if (delivered()) return true;
     const parent = messages.findLast(message => message.type === "agent.state" && message.sessionId === SESSION_ID);
     if (parent?.state === "waiting" && timer.timeoutDelays().includes(OCCUPIED_LINE_RETRY_MS)
-      && world.sidecar.connectorUplink?.actionDispatcher.pendingCount(LANE_NODE_ID) === 0) {
+      && connectorIdle()) {
       context.diagnostic("Stepped the held parent delivery retry");
       advance(OCCUPIED_LINE_RETRY_MS);
     }
@@ -1524,7 +1525,7 @@ async function autoCloseHost(context: TestContext, options: NonNullable<Paramete
     const released = () => lane.messages.some(message => message.type === "lease.released" && message.sessionId === identity.session);
     const skipped = () => laneDiagnostics().some(line => line.includes('"action":"skip"'));
     return { world, lane, timer, diagnostics, laneDiagnostics, identity, advance, sender, finish, send, closes, depart, reopenNotices, released,
-      skipped, savedPhase, waitForParentDelivery };
+      skipped, savedPhase, waitForParentDelivery, connectorIdle };
   };
   const subcase = (context: TestContext, label: string, identity: CompletingIdentity,
     body: (rig: Awaited<ReturnType<typeof attach>>) => Promise<void>) => context.test(label, async () => {
@@ -1674,7 +1675,8 @@ async function orchestratorWakeWorld(context: TestContext, requireIdleComposer?:
     } finally { db.close(); }
   };
   let stepped = now;
-  const advance = (milliseconds: number) => {
+  const advance = async (milliseconds: number) => {
+    await waitFor(rig.connectorIdle, "connector replies settle before stepping the wake clock");
     stepped += milliseconds;
     context.mock.timers.setTime(stepped);
     rig.advance(milliseconds);
@@ -1692,9 +1694,9 @@ void test("the composed host wakes an orchestrator after gathering lane mail and
   rig.world.control.send(agentList("idle", [completingLane], undefined, cairnId));
   await waitFor(() => rig.lane.messages.some(message => message.type === "agent.state" && message.cairnAgentId === cairnId),
     "the orchestrator gains a bound identity while its session-addressed mail waits");
-  rig.advance(14_999);
+  await rig.advance(14_999);
   assert.deepEqual(rig.prompts(), []);
-  rig.advance(1);
+  await rig.advance(1);
   await waitFor(() => rig.timer.timeoutDelays().includes(900_000) || rig.entries()[0]?.wake_problem !== null,
     "the first wake settles and arms its unread retry");
   assert.equal(rig.entries()[0]?.wake_problem, null);
@@ -1710,7 +1712,7 @@ void test("the composed host wakes an orchestrator after gathering lane mail and
   assert.equal(rig.timer.timeoutDelays().includes(900_000), false, "reading cancels the unread retry");
   await rig.send("second lane message");
   assert.ok(rig.timer.timeoutDelays().includes(15_000), "later lane mail gets a fresh gather");
-  rig.advance(15_000);
+  await rig.advance(15_000);
   await waitFor(() => rig.prompts().length === 2 || rig.entries()[1]?.wake_problem !== null, "the second wake reaches the connector");
   assert.equal(rig.entries()[1]?.wake_problem, null);
   assert.equal(rig.prompts().length, 2);
@@ -1735,7 +1737,7 @@ void test("the composed host records an orchestrator wake problem for a connecto
   const rig = await orchestratorWakeWorld(context);
   await rig.send("lane message for older connector");
   assert.ok(rig.timer.timeoutDelays().includes(15_000), "lane mail schedules a 15-second wake");
-  rig.advance(15_000);
+  await rig.advance(15_000);
   await waitFor(() => rig.entries()[0]?.wake_problem !== null, "the host records the wake problem");
   assert.equal(rig.entries()[0]?.wake_problem, "Connector cannot check the idle composer");
   assert.deepEqual(rig.prompts(), []);
