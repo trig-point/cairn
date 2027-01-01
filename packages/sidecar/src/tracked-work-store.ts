@@ -110,6 +110,10 @@ export type StoredObservation<Role extends EvidenceRole> = Exclude<Observation<R
 export type ClearResult = Readonly<{ kind: "cleared"; before: number; after: number }> | Busy;
 /** A read the store dropped as busy at begin or commit, keyed by `requestKey`. Held in memory only, so a restart drops it. */
 export type LostAttempt = Readonly<{ itemId?: string }>;
+export type DirectorSweepRecord = Readonly<{
+  findings: readonly Readonly<{ key: string; seenAt: number; toldAt: number | null }>[];
+  pending: Readonly<{ id: string; text: string; keys: readonly string[] }> | null;
+}>;
 
 const MIRROR_OUTCOMES = ["pending", "synced", "failed", "not-synchronized"] as const;
 type MirrorOutcome = (typeof MIRROR_OUTCOMES)[number];
@@ -252,6 +256,7 @@ export const MIGRATIONS = [
   `CREATE TABLE required_checks (sequence INTEGER PRIMARY KEY, repository TEXT NOT NULL, branch TEXT NOT NULL, checks TEXT,
     first_read_at TEXT, read_at TEXT, failure TEXT, failed_at TEXT) STRICT`,
   "ALTER TABLE tracked_items ADD COLUMN workflow_override TEXT",
+  "CREATE TABLE director_sweeps (director TEXT PRIMARY KEY, record TEXT NOT NULL CHECK (json_valid(record))) STRICT",
 ] as const;
 export const SCHEMA_VERSION = MIGRATIONS.length + 1;
 /** The mirrors column each checkpoint field writes; a hand-written totality test pins it (CAI-1611). */
@@ -625,6 +630,25 @@ export class TrackedWorkStore {
   public saveNoticeToldAt(listener: string, at: string): Busy | Readonly<{ kind: "saved" }> {
     return writeTransaction(this.#database, () => {
       this.#database.prepare("INSERT OR REPLACE INTO notice_hours VALUES (?, ?)").run(listener, at);
+      return { kind: "saved" } as const;
+    });
+  }
+
+  public directorSweep(director: string): DirectorSweepRecord {
+    const row = this.#database.prepare("SELECT record FROM director_sweeps WHERE director = ?").get(director);
+    if (row === undefined) return { findings: [], pending: null };
+    const record = JSON.parse(String(row.record)) as DirectorSweepRecord;
+    if (!Array.isArray(record.findings) || !record.findings.every(({ key, seenAt, toldAt }) => typeof key === "string"
+      && Number.isFinite(seenAt) && (toldAt === null || Number.isFinite(toldAt)))) throw new Error("Invalid director sweep record");
+    if (record.pending !== null && (typeof record.pending?.id !== "string" || typeof record.pending.text !== "string"
+      || !Array.isArray(record.pending.keys) || !record.pending.keys.every((key) => typeof key === "string"))) throw new Error("Invalid director sweep pending notice");
+    return record;
+  }
+
+  public saveDirectorSweep(director: string, record: DirectorSweepRecord): Busy | Readonly<{ kind: "saved" }> {
+    return writeTransaction(this.#database, () => {
+      this.#database.prepare("DELETE FROM director_sweeps WHERE director <> ?").run(director);
+      this.#database.prepare("INSERT OR REPLACE INTO director_sweeps VALUES (?, ?)").run(director, JSON.stringify(record));
       return { kind: "saved" } as const;
     });
   }

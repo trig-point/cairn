@@ -1,9 +1,9 @@
 import { z } from "zod";
 import { githubRepositoryNameSchema } from "./github-pull-request.ts";
 import { pullRequestAuthorshipSchema } from "./pull-request-authorship.ts";
-import { APPROACH_WORDS, noPanelHeadSchema, normalizeTicketKey, REVIEW_COUNT_RESULTS, REVIEW_TOUCHES, sourceSnapshotSchemas } from "./tracked-work.ts";
+import { approachNoWordSchema, APPROACH_WORDS, noPanelHeadSchema, normalizeTicketKey, REVIEW_COUNT_RESULTS, REVIEW_TOUCHES, sourceSnapshotSchemas } from "./tracked-work.ts";
 import { currentEnvelopeVersion, extractMachineVerdict, isISO8601DateTime, museRefusalStatuses, panelSeatVerdict, REVIEW_COMPANY_NAMES, type ReviewCompany } from "./review-panel.ts";
-import { reviewSettingsUsedSchema } from "./review-model-settings.ts";
+import { parseReviewSeatId, reviewSettingsUsedSchema } from "./review-model-settings.ts";
 
 export const dispositionActions = ["campaign", "elimination", "education_or_lint", "dismiss"] as const;
 export const dispositionSeverities = ["concurrency", "authorization", "data-loss", "cross-module"] as const;
@@ -229,7 +229,7 @@ const approachSeat = z.union([
     requirements: z.union([z.number().int().positive(), z.literal("not-numbered")]).optional() })
     .refine((seat) => seat.requirements === undefined || seat.word === "APPROVE WITH REQUIREMENTS",
       { message: "Invalid requirements: only APPROVE WITH REQUIREMENTS has them" }),
-  z.strictObject({ seatId, ...approachModel, noWord: z.enum(["unavailable", "no-verdict", "time-limit", "not-run"]) }),
+  z.strictObject({ seatId, ...approachModel, noWord: approachNoWordSchema }),
 ]);
 export const approachRecordInput = z.strictObject({
   tickets: approachTickets,
@@ -279,7 +279,14 @@ export const pullRequestAgentRecord = z.strictObject({
 });
 export type PullRequestAgentRecord = z.output<typeof pullRequestAgentRecord>;
 
-const setUpReviewers = z.array(z.strictObject({ seatId, state: z.enum(["set-up", "not-set-up", "unknown"]) })).max(100);
+const setUpReviewer = z.strictObject({ seatId, state: z.enum(["set-up", "not-set-up", "unknown", "left-out-for-author"]) })
+  .refine(({ seatId, state }) => {
+    if (state !== "left-out-for-author") return true;
+    const identity = parseReviewSeatId(seatId, "review");
+    return identity?.kind === "reviewer" && identity.optionalWithoutVerdict === true;
+  }, { path: ["state"], message: "left-out-for-author requires a reviewer whose verdict is optional" });
+export type ReviewSetUpAnswer = z.output<typeof setUpReviewer>;
+const setUpReviewers = z.array(setUpReviewer).max(100);
 
 export const panelRunInput = z.strictObject({
   reviewServiceVersion: z.string().regex(/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/u).optional(),

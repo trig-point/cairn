@@ -3,12 +3,12 @@ import { generalRiskEntries } from "./risk/risk-map.ts";
 import { PRODUCED } from "./risk/diff-facts.ts";
 import { GEMINI_HELIUM_MODEL, modelName, parseReviewSeatId } from "@cairn/contract";
 import { oneCompanyLine, REVIEW_COMPANY_NAMES, type ReviewCompany } from "@cairn/contract/review-panel";
-import type { CompaniesNow, FindingMarks } from "@cairn/contract/review-history-tools";
+import type { CompaniesNow, FindingMarks, ReviewSetUpAnswer } from "@cairn/contract/review-history-tools";
 import { optInReviewSeatIds, pausedSeatIds, reviewPanelRoster, type ReviewPanelSeat } from "@cairn/critic-harness";
 import type { ReviewCountResult } from "@cairn/contract/tracked-work";
 
 /** Raise it with every change that can count the same stored runs another way. */
-const REVIEW_COUNT_VERSION = 7;
+const REVIEW_COUNT_VERSION = 8;
 
 const GEMINI_HYDROGEN_MODEL = "gemini-4-hydrogen";
 const GEMINI_HYDROGEN_SEAT = "hydrogen-agy";
@@ -31,7 +31,8 @@ function knownSeat(id: string) {
   const parsed = parseReviewSeatId(id);
   if (parsed === undefined || parsed.kind === "name" || (parsed.kind === "reviewer" && parsed.family === "approach")) return undefined;
   return { name: parsed.name, company: parsed.company ?? null, aside: parsed.kind === "conventions",
-    whenAlone: parsed.kind !== "conventions" && parsed.whenAlone, readsFolder: parsed.kind !== "conventions" && parsed.readsFolder };
+    whenAlone: parsed.kind !== "conventions" && parsed.whenAlone, readsFolder: parsed.kind !== "conventions" && parsed.readsFolder,
+    optionalWithoutVerdict: parsed.kind === "reviewer" && parsed.optionalWithoutVerdict === true };
 }
 
 type CountKey = Readonly<{ machine: string; runId: string }>;
@@ -44,7 +45,7 @@ type DeclinedHold = CountKey & Readonly<{ reviewer: string; reason: string }>;
 /** A recorded round that is not replaced, and the runs it names. */
 export type CountRound = Readonly<{ runs: readonly CountKey[]; declinedHolds: readonly DeclinedHold[]; findings: FindingMarks | null }>;
 export type CountSetUp = Readonly<{ machine: string; at: string; receivedAt: string; enabledOnly?: true;
-  reviewers: readonly Readonly<{ seatId: string; state: "set-up" | "not-set-up" | "unknown" }>[] }>;
+  reviewers: readonly Readonly<ReviewSetUpAnswer>[] }>;
 export type CountInput = Readonly<{
   runs: readonly CountRun[];
   /** The commit's runs against another target branch or merge base: they read nothing here, but what stands in them counts. */
@@ -93,7 +94,8 @@ const optInReviewers = new Set([...optInReviewSeatIds].flatMap((id) => reviewerO
 const optInCompanies = new Set([...optInReviewSeatIds].flatMap((id) => knownSeat(id)?.company ?? []));
 const optInSetup = ({ company }: NonNullable<ReturnType<typeof knownSeat>>) => company !== null && optInCompanies.has(company);
 
-type Seat = CountKey & { reviewer: string; recordedReviewer: string; company: ReviewCompany | null; aside: boolean; model: string; word: Word; votes: boolean; read: ReadonlySet<string> };
+type Seat = CountKey & { reviewer: string; recordedReviewer: string; company: ReviewCompany | null; aside: boolean;
+  optionalWithoutVerdict: boolean; model: string; word: Word; votes: boolean; read: ReadonlySet<string> };
 
 /** Every verdict that counts. A dirty folder takes the verdict from the seats that read it. */
 function verdicts(runs: readonly CountRun[]): Seat[] {
@@ -106,7 +108,7 @@ function verdicts(runs: readonly CountRun[]): Seat[] {
       const model = modelName(seat.observedModel ?? seat.askedModel);
       const reviewer = heliumReviewer(seat.seatId, model) ?? known.name;
       return [{ machine: run.machine, runId: run.runId, reviewer, recordedReviewer: known.name, company: known.company, aside: known.aside === true,
-        model, word: seat.verdict, votes: seat.votes, read }];
+        optionalWithoutVerdict: known.optionalWithoutVerdict, model, word: seat.verdict, votes: seat.votes, read }];
     });
   });
 }
@@ -122,7 +124,8 @@ function voters(seats: readonly Seat[], standing: readonly Seat[], declined: rea
     const answers = own.filter((seat) => seat.word === "HOLD").map((seat) => declineOf(seat, declined));
     const word: Word = answers.length ? "HOLD" : "SHIP";
     const effective: Effective = answers.length && answers.every((entry) => entry !== undefined) ? "declined" : word;
-    return { reviewer, company: own[0]!.company, aside: own[0]!.aside, models: [...new Set(own.map((seat) => seat.model))],
+    return { reviewer, company: own[0]!.company, aside: own[0]!.aside, optionalWithoutVerdict: own[0]!.optionalWithoutVerdict,
+      models: [...new Set(own.map((seat) => seat.model))],
       own: word, effective, reasons: answers.flatMap((entry) => entry?.reason ?? []), seats: own.map((seat) => ({ ...seat, inGroup: here.has(seat) })),
       inGroup: own.some((seat) => here.has(seat)), read: new Set(own.flatMap((seat) => here.has(seat) ? [...seat.read] : [])) };
   });
@@ -149,7 +152,9 @@ function setupAnswers(report: CountSetUp): Map<string, SetupAnswer> {
   return answers;
 }
 function newestAnswers(reports: readonly CountSetUp[]) {
-  const recent = [...reports]
+  // A seat that counts only when it votes cannot change what a machine's setup requires.
+  const recent = reports.map((report) => ({ ...report,
+    reviewers: report.reviewers.filter(({ seatId }) => !knownSeat(seatId)?.optionalWithoutVerdict) }))
     .sort((left, right) => Date.parse(left.at) - Date.parse(right.at) || Date.parse(left.receivedAt) - Date.parse(right.receivedAt));
   const newest = new Map<string, SetupAnswer>();
   const configured = new Map<string, CountSetUp>();
@@ -231,8 +236,9 @@ function judgeFile(readers: readonly Voter[], against: readonly Voter[], company
 const companyDeficit = (minimum: number, reported: boolean) => reported ? minimum === 1 ? "one company" : "two companies" : missingSetup;
 
 function fullDeficits(readers: readonly Voter[], setup: ReturnType<typeof companiesSetUp>, required: readonly ReviewCompany[], path: string | undefined): string[] {
-  const eligible = readers.filter(({ aside, reviewer }) => !aside &&
-    (setup.reviewers.size === 0 ? setup.enabled?.has(reviewer) ?? !optInReviewers.has(reviewer) : setup.reviewers.has(reviewer)));
+  const eligible = readers.filter(({ aside, reviewer, optionalWithoutVerdict }) => !aside &&
+    (optionalWithoutVerdict || (setup.reviewers.size === 0
+      ? setup.enabled?.has(reviewer) ?? !optInReviewers.has(reviewer) : setup.reviewers.has(reviewer))));
   const companies = new Set(eligible.flatMap(({ company }) => company === null ? [] : [company]));
   const small = setup.reviewers.size > 0 && setup.companies.size < 3;
   return [
@@ -267,7 +273,10 @@ function coverage(input: CountInput, seats: readonly Seat[], voted: readonly Vot
 /** Whether a reviewer said something that a recorded round has to judge. */
 export const gaveAnswer = (seat: Readonly<{ status: string }>) => seat.status === "reviewed" || seat.status === "under_delivered";
 /** Whether a run gave a review that a recorded round has to judge. */
-export const gaveReview = (run: Pick<CountRun, "seats">) => run.seats.some(gaveAnswer);
+export type ReviewAnswer = Pick<CountRun["seats"][number], "seatId" | "status" | "verdict">;
+export const gaveReview = (run: { readonly seats: readonly ReviewAnswer[] }) => run.seats.some((seat) =>
+  gaveAnswer(seat) && (seat.verdict === "SHIP" || seat.verdict === "HOLD" ||
+    typeof seat.seatId !== "string" || !knownSeat(seat.seatId)?.optionalWithoutVerdict));
 
 /** Runs that gave a review and are named by no active recorded round. */
 export function unrecordedRunsOf<Run extends CountKey & Pick<CountRun, "seats">>(

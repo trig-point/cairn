@@ -202,7 +202,7 @@ import { countLiveLanes, laneLoadAllowsStart, readFleetOccupancy, type FleetOccu
 import { GitHubActionsActivity } from "./github-actions.ts";
 import { mergeSwitchTarget } from "./pull-request-merge-check.ts";
 import { createTrackedWorkDispositions } from "./tracked-work-read.ts";
-import { fleetReader } from "./tracked-work-owners.ts";
+import { fleetReader, orchestratorIdle } from "./tracked-work-owners.ts";
 import { GitHubMergeReader } from "./tracked-work-github.ts";
 import { SETTINGS_REFRESH_INTERVAL_SECONDS } from "./tracked-work-linear-connections.ts";
 import { sessionTokensAsker, type BuildTokenSources } from "./tracked-work-build-tokens.ts";
@@ -240,7 +240,7 @@ import {
 import { PaneRecentReader } from "./pane-recent/index.ts";
 import { SessionListReader } from "./session-list/index.ts";
 import { agentCommandDisposition } from "./agent-command.ts";
-import { agentMessageDisposition, fleetAgentsDisposition, hiddenPanes, mayStillType, orchestratorWakeRecipients, reportInbox, routeHeldMessage } from "./agent-message.ts";
+import { agentMessageDisposition, fleetAgentsDisposition, hiddenPanes, mayStillType, orchestratorWakeRecipients, postHostNotice, reportInbox, routeHeldMessage } from "./agent-message.ts";
 import { agentCompactDisposition, CompactPresses } from "./compact-press.ts";
 import { agentRestartsDisposition } from "./agent-restarts.ts";
 import { laneCopiesDisposition } from "./lane-copies-read.ts";
@@ -261,7 +261,7 @@ import { AgentRenameHandler } from "./rename/index.ts";
 import { AgentParentHandler } from "./parent/index.ts";
 import { AgentTicketHandler } from "./ticket/index.ts";
 import { AgentRestartHandler, type RestartHandlerOptions } from "./restart/index.ts";
-import { RESTART_WRAP_UP_WAIT_MS } from "@cairn/contract/config-values";
+import { PRODUCT_NAME, RESTART_WRAP_UP_WAIT_MS } from "@cairn/contract/config-values";
 import { RemoteRestartPort } from "./restart/remote-port.ts";
 import { CorpusWriteHandler } from "./corpus-write/index.ts";
 import { CorpusReadRouter } from "./corpus-read/index.ts";
@@ -278,7 +278,7 @@ import { reportReviewCapacity } from "./connector-uplink/review-capacity.ts";
 import { LaneFinishedNotices } from "./router/lane-finished-notices.ts";
 import { startReviewStamps } from "./tracked-work-review-stamp.ts";
 import { LaneAutoClose } from "./router/lane-auto-close.ts";
-import { ReportAttemptSource, ReportPrompts } from "./router/report-prompts.ts";
+import { NOTICE_SENDER, ReportAttemptSource, ReportPrompts } from "./router/report-prompts.ts";
 import { laneMessages, openAgentMessages } from "./agent-message-delivery.ts";
 import { PendingJoinStore, type PendingJoinSource, type JoinClock } from "./connector-uplink/pending-joins.ts";
 import { deriveHarnessStatuses, type HarnessStatusField } from "./harness-status.ts";
@@ -1203,7 +1203,7 @@ async function deleteOldTextLock(path: string | undefined, diagnostics: (message
 function savedStart(store: DurableRevocationStore, statePath: string, diagnostics: (message: string) => void): string | undefined {
   if (store.startId === undefined) {
     const { holderPath } = installLockDiagnosticPaths(resolveFleetStateLockPaths(statePath).runLockPath);
-    diagnostics(`This start could not be saved in ${holderPath}; no move can start until Cairn restarts`);
+    diagnostics(`This start could not be saved in ${holderPath}; no move can start until ${PRODUCT_NAME} restarts`);
   }
   return store.startId;
 }
@@ -2568,6 +2568,27 @@ async function composeStartedSidecar(
       // A host without an uplink keeps no asks store, so no question can be open there.
       return database !== undefined ? openTicketAsks(database) : configuredUplink === undefined ? [] : undefined;
     } },
+    directorSweep: {
+      director: () => readDesignatedDirector()?.ref ?? null,
+      crews: () => asks.readDirectedCrews(),
+      orchestrator: (agent) => {
+        const recipient = orchestratorWakeRecipients(messageRouting, senderIdentity).find((candidate) => {
+          const target = candidate.target();
+          return target?.nodeId === agent.nodeId && target.occurrenceId === agent.message.occurrenceId;
+        });
+        if (recipient === undefined) return undefined;
+        const status = consumer.locateOccurrence(agent.nodeId, agent.message.occurrenceId)?.agentStatus;
+        if (status === undefined) return undefined;
+        if (!orchestratorIdle(agent.message, status)) return { kind: "active" };
+        const unread = inbox.hostInbox.openEntriesForWake(recipient).filter(({ entry }) => entry.readAt == null).map(({ key }) => key);
+        return { kind: "idle", unread };
+      },
+      write: (director, id, text) => {
+        const node = config.daemon.nodeId;
+        const result = postHostNotice(inbox, { kind: "director", ref: director }, { kind: "cairn", node, value: NOTICE_SENDER }, id, text);
+        return result.kind === "entry" ? "stored" : result.kind === "error" ? `${result.code}: ${result.detail}` : result.kind;
+      },
+    },
     keelNotices: { reports: reportPrompts, onLaneList: (listener) => consumer.onRosterComplete(listener), fleet: readLanes, director: { crews: () => asks.readDirectedCrews(), pane: directorPane },
       ready: { notices: config.sidecar.readyTicketNotices, asks: (after) => {
         const database = asks.openDatabase();

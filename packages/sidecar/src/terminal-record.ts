@@ -1,3 +1,4 @@
+import { PRODUCT_NAME } from "@cairn/contract/config-values";
 import { closeSync, mkdirSync, openSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -492,7 +493,7 @@ export class TerminalProtection {
           record.applyList(asked, startedAt, settlement.result, (paneId, terminalId) => this.#occupied(nodeId, paneId, terminalId));
           listed = true;
         }
-        else if (settlement.outcome === "unsupported") reportFailure(`Update Cairn on ${nodeId}`);
+        else if (settlement.outcome === "unsupported") reportFailure(`Update ${PRODUCT_NAME} on ${nodeId}`);
         else reportFailure(settlement.outcome === "unknown" ? settlement.cause : reasonCode(settlement.reason));
       }
     } catch (error: unknown) {

@@ -370,7 +370,7 @@ void test("a ticket from another team reaches agent.start only at protocol 59, a
   for (const version of [CONNECTOR_PROTOCOL_VERSION_MIN]) {
     const stale = spawnHarness(SPAWN_NODE_ID, { protocolFor: () => version });
     await assert.rejects(stale.port.createPane(SPAWN_NODE_ID, WORKING_DIRECTORY, { ...SPAWN_REQUESTER, ticket: "WAR-205" }),
-      { name: "SpawnAdapterFailure", message: `Upgrade Cairn on ${SPAWN_NODE_ID} to start a lane for WAR-205 (not dispatched)` });
+      { name: "SpawnAdapterFailure", message: `Upgrade Harborwall on ${SPAWN_NODE_ID} to start a lane for WAR-205 (not dispatched)` });
     assert.deepEqual(stale.dispatcher.actions, []);
   }
 });
@@ -385,7 +385,7 @@ void test("an expected repository reaches agent.start at protocol 61, and an old
   assert.equal((harness.dispatcher.payloads.at(-1) as Record<string, unknown>).expectedRepository, repository);
   const stale = spawnHarness(SPAWN_NODE_ID, { protocolFor: () => 60 });
   await assert.rejects(stale.port.createPane(SPAWN_NODE_ID, WORKING_DIRECTORY, requester),
-    { name: "SpawnAdapterFailure", message: `Upgrade Cairn on ${SPAWN_NODE_ID} to start a lane for ${repository} (not dispatched)` });
+    { name: "SpawnAdapterFailure", message: `Upgrade Harborwall on ${SPAWN_NODE_ID} to start a lane for ${repository} (not dispatched)` });
   assert.deepEqual(stale.dispatcher.actions, []);
 });
 

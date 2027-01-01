@@ -451,7 +451,7 @@ void test("a Gemini click where the agent's mode cannot be read says that, and w
   const target = world();
   target.port.readProcess = () => Promise.resolve(undefined);
   const refused = errorOf(await target.handler.handle(restartMessage(), OPERATOR, "operator", operatorCurrent));
-  assert.equal(refused.message, "Cairn can't read this agent's permission mode");
+  assert.equal(refused.message, "Harborwall can't read this agent's permission mode");
   assert.deepEqual(target.port.writes(), []);
 });
 

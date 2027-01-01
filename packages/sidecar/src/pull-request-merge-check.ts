@@ -1,9 +1,10 @@
+import { PRODUCT_NAME } from "@cairn/contract/config-values";
 import { READINESS_CHECK_NAMES, type MergeCheckAnswer } from "@cairn/contract";
 import { record, type GitHubMergeReader } from "./tracked-work-github.ts";
 import type { BranchChecks } from "./tracked-work-store.ts";
 type Source = ReturnType<GitHubMergeReader["freshSource"]>;
 type Checks = Extract<BranchChecks, { checks: unknown }>["checks"];
-const MERGE_RULE_DIAGNOSTIC = `Require "${READINESS_CHECK_NAMES[0]}" in an active ruleset pinned to the Cairn GitHub App.`;
+const MERGE_RULE_DIAGNOSTIC = `Require "${READINESS_CHECK_NAMES[0]}" in an active ruleset pinned to the ${PRODUCT_NAME} GitHub App.`;
 export const mergeRepositoryFields = "nameWithOwner databaseId isPrivate owner { ... on User { databaseId } ... on Organization { databaseId } }";
 export function mergeRepository(value: unknown, expected: string) {
   const { nameWithOwner, databaseId, isPrivate, owner } = record(value) ?? {};
@@ -33,11 +34,11 @@ export function mergeEnforcement(plan: Awaited<ReturnType<typeof mergePlan>>, ch
   const rules = checks.filter(({ name }) => name === READINESS_CHECK_NAMES[0]);
   const unread = (diagnostic: string) => ({ stops: "not-read", enforcementSource: "not-read", diagnostic } as const);
   if (rules.length > 0) {
-    if (ownApp === null) return unread(`No Cairn GitHub App is configured. ${MERGE_RULE_DIAGNOSTIC}`);
+    if (ownApp === null) return unread(`No ${PRODUCT_NAME} GitHub App is configured. ${MERGE_RULE_DIAGNOSTIC}`);
     return rules.length === 1 && rules[0]?.app === ownApp && rules[0].sources.includes("rule")
       ? { stops: "on", enforcementSource: "github-rule" } : unread(MERGE_RULE_DIAGNOSTIC);
   }
   if (plan === "not-read" || enabled && plan === "supported") return unread(plan === "not-read"
-    ? "GitHub plan could not be read" : `${MERGE_RULE_DIAGNOSTIC} Or switch merge stops off in Cairn.`);
+    ? "GitHub plan could not be read" : `${MERGE_RULE_DIAGNOSTIC} Or switch merge stops off in ${PRODUCT_NAME}.`);
   return enabled ? { stops: "on", enforcementSource: "cairn-switch" } : { stops: "off", enforcementSource: "off" };
 }

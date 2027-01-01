@@ -1,3 +1,4 @@
+import { PRODUCT_NAME } from "@cairn/contract/config-values";
 import { randomBytes, randomUUID } from "node:crypto";
 import type { LinearConnectionsResponse } from "@cairn/contract";
 import { WEBHOOK_PROBE_HEADER, type LinearWebhookRegistry } from "./linear-webhook-registry.ts";
@@ -120,7 +121,7 @@ async function createWebhook(setup: Setup, organizationId: string, webhookId: st
   if (unsaved !== undefined) return live() ? { code: 503, error: unsaved } : LAPSED;
   const sent = new AbortController().signal;
   const created = await LinearDriver.ask(transport, key, sent, CREATE,
-    { input: { id: webhookId, url: address, allPublicTeams: true, resourceTypes: RESOURCE_TYPES, secret, label: "Cairn" } }, { alias: "webhookCreate", entity: "Webhook" });
+    { input: { id: webhookId, url: address, allPublicTeams: true, resourceTypes: RESOURCE_TYPES, secret, label: PRODUCT_NAME } }, { alias: "webhookCreate", entity: "Webhook" });
   if (created.kind === "unsent" || created.kind === "refused") {
     await registry.save((rows) => rows.filter((row) => row.webhookId !== webhookId));
     return refusalOf(created);

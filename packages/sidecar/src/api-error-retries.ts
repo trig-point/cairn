@@ -1,3 +1,4 @@
+import { PRODUCT_NAME } from "@cairn/contract/config-values";
 import { randomUUID } from "node:crypto";
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import type { AgentStateMessage } from "@cairn/contract";
@@ -329,9 +330,9 @@ export function apiErrorRetries(options: ApiErrorRetriesOptions): ApiErrorRetrie
     const current = new Date(now());
     const when = (at: number) => easternStamp(new Date(at), current);
     const next = nextTryAt(stop, turn);
-    const reason = !turn.error.curable ? "Cairn can't fix this one: a retry cannot cure it."
-      : Number.isFinite(next) ? `Cairn tried ${stop.tries} times; the next try is at ${when(next)}.`
-        : `Cairn tried ${stop.tries} times and used all its tries.`;
+    const reason = !turn.error.curable ? `${PRODUCT_NAME} can't fix this one: a retry cannot cure it.`
+      : Number.isFinite(next) ? `${PRODUCT_NAME} tried ${stop.tries} times; the next try is at ${when(next)}.`
+        : `${PRODUCT_NAME} tried ${stop.tries} times and used all its tries.`;
     return `Automated notice: ${row.role ?? "agent"} ${labelOf(row)} stopped on an API error (${stop.code}) at ${when(stop.firstAt)}. ${reason}`;
   }
 

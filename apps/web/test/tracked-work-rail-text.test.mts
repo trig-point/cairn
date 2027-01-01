@@ -85,10 +85,10 @@ void test("a trigger-gated ticket note points to Known issues", () => {
 });
 
 void test("CAI-5693: each reason code has its own text, written out pair by pair", () => {
-  assert.equal(notReportingText("offline"), "Offline. Start the machine or its Cairn connector.");
+  assert.equal(notReportingText("offline"), "Offline. Start the machine or its Harborwall connector.");
   assert.equal(notReportingText("never-connected"), "Never connected. Finish setup on this machine.");
-  assert.equal(notReportingText("connector-too-old"), "Cairn is too old here to report lanes. Update Cairn on this machine.");
-  assert.equal(notReportingText("roster-not-sent"), "Has not sent its lane list. If this lasts, check Herdr and Cairn there.");
+  assert.equal(notReportingText("connector-too-old"), "Harborwall is too old here to report lanes. Update Harborwall on this machine.");
+  assert.equal(notReportingText("roster-not-sent"), "Has not sent its lane list. If this lasts, check Herdr and Harborwall there.");
   assert.equal(notReportingText("roster-stale"), "Lane list is out of date. Check the machine's connection.");
   assert.equal(notReportingText("host-not-set-up"), "This host has no connector set up.");
 });
