@@ -28,12 +28,12 @@ export function missingSpawnCapability(machineFeed: MachineFeed | undefined): st
   if (machineFeed?.feed !== "live" || machineSupportsSpawn(machineFeed)) {
     return null;
   }
-  return "This machine cannot act yet: its hello did not advertise the actions required to spawn.";
+  return machineFeed.reason ?? "This machine cannot act yet: its hello did not advertise the actions required to spawn.";
 }
 
 export function missingDirectoryCapability(machineFeed: MachineFeed | undefined): string | null {
   if (machineFeed?.feed !== "live" || machineSupportsDirectoryListing(machineFeed)) {
     return null;
   }
-  return "This machine cannot act yet: its hello did not advertise directory browsing.";
+  return machineFeed.reason ?? "This machine cannot act yet: its hello did not advertise directory browsing.";
 }

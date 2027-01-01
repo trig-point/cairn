@@ -350,7 +350,9 @@ function createAgentSurfaceProps({
       return sendKeysForAgent(agent, agent.feed, leaseState, sendTransport, data, "user", onDelivery);
     },
     onCommand: commandActions(agent, leaseState, sendTransport),
-    compact: compactControl(agent, machineFeed, sendTransport.compact),
+    compact: machineFeed.feed === "live" && machineFeed.reason !== undefined
+      && machineFeed.actionCapabilities?.includes("agent.compact.proof") !== true
+      ? { kind: "unavailable", reason: machineFeed.reason } : compactControl(agent, machineFeed, sendTransport.compact),
     modelSwitch: modelSwitch(agent, machineFeed, leaseState, sendTransport),
     onAnswer: (questionId, answer, freeText, open): string | null => {
       if (agent.questionId !== questionId) {

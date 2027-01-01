@@ -788,7 +788,7 @@
       "name": "Agent feed",
       "technology": "TypeScript",
       "description": "Turns herdr pane states into agent states the page shows.",
-      "details": "Publishes agent states, departures and feed status. Rows survive a lost link or feed for one recovery window. A confirmed idle pane stays idle on the page through one bad screen read or a reconnect to the same agent. Automated input waits for a fresh reading. The sidecar reads model, effort and permission mode for host Claude, Codex and Gemini agents, and for Muse on macOS and Windows. Gemini's start time marks the old model as changing until its next answer. It reads Claude and Codex turn endings. The router updates browsers. Input and spawn find session panes, and lane count uses the roster.",
+      "details": "The sidecar sends states and holds rows after feed or link loss. Chat says reconnecting when the connector is away. Fleet Health follows the list. Confirmed idle panes stay idle after one bad read or reconnect to that agent. Automated input waits for a fresh read. The feed reads model, effort and permission mode for host Claude, Codex and Gemini, and Muse on macOS and Windows. It reads Claude and Codex turn endings. Gemini's start time marks the old model as changing until its next answer. Input and spawn find panes. Lane count uses the roster.",
       "parent": "sidecar",
       "pointers": [
         {

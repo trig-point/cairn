@@ -36,3 +36,14 @@ void test("a withdrawn image offer is awaited until the machine's status answers
   source.receive({ type: "agent.feed.status", nodeId: "machine-a", status: "feed-available" });
   assert.equal(source.snapshot().feeds[0]?.promptAttachmentsAwaited, undefined);
 });
+
+void test("a lost page connection clears a held machine reason with or without an action list", () => {
+  for (const actionCapabilities of [undefined, [] as never[]]) {
+    const source = sourceWithFeed(actionCapabilities);
+    source.receive({ type: "agent.feed.status", nodeId: "machine-a", status: "feed-available",
+      reason: "Reconnecting to machine-a.", ...(actionCapabilities === undefined ? {} : { actionCapabilities }) });
+    assert.equal(source.snapshot().feeds[0]?.reason, "Reconnecting to machine-a.");
+    source.setTransportState("down", "socket closed");
+    assert.equal(source.snapshot().feeds[0]?.reason, undefined);
+  }
+});

@@ -663,7 +663,7 @@ function prepareTemplateStart(
 export function templateHandlers({ formLocked, draft, snapshot, machineOptions, onSubmit, onSaveTemplate, setLocalError, showDraft, confirmBypass }: Readonly<{
   formLocked: boolean; draft: SpawnDraft; snapshot: FleetSnapshot; machineOptions: readonly SpawnMachineOption[];
   onSubmit: SpawnFormProps["onSubmit"]; onSaveTemplate: SpawnFormProps["onSaveTemplate"];
-  setLocalError: (error: string | null) => void; showDraft: (templateDraft: SpawnDraft) => void;
+  setLocalError: (error: string | null, reconnecting?: { machine: string; reason: string }) => void; showDraft: (templateDraft: SpawnDraft) => void;
   confirmBypass: (prepared: SpawnDraft) => void;
 }>): Readonly<{ start: (template: SavedLaneTemplate) => void; save: ((id: string) => void) | undefined }> {
   const start = (template: SavedLaneTemplate): void => {
@@ -672,7 +672,10 @@ export function templateHandlers({ formLocked, draft, snapshot, machineOptions, 
     const templateDraft = withModelEffort(filled, reachableFeeds(filled.machine, machineOptions, filled.kind));
     const prepared = prepareTemplateStart(templateDraft, snapshot, machineOptions);
     showDraft(templateDraft);
-    setLocalError(typeof prepared === "string" ? prepared : null);
+    const machineOption = machineOptions.find((option) => option.machine === templateDraft.machine);
+    const reason = machineOption?.feed?.reason;
+    setLocalError(typeof prepared === "string" ? prepared : null,
+      reason !== undefined && prepared === machineSelectionError(machineOption) ? { machine: templateDraft.machine, reason } : undefined);
     showTicketRefusal(typeof prepared === "string" ? prepared : null);
     if (typeof prepared === "string") return;
     if (spawnSubmitStep(prepared, false) === "confirm") confirmBypass(prepared);
@@ -846,7 +849,13 @@ export function SpawnForm({
     ...(pendingRecord === undefined ? initialDraft : draftOfRecord(pendingRecord)),
   }));
   const skipStoredDraftWriteRef = useRef(false);
-  const [localError, setLocalError] = useState<string | null>(null);
+  const [localErrorState, setLocalErrorState] = useState<
+    { kind: "other"; message: string } | { kind: "reconnecting"; message: string; machine: string; reason: string } | null
+  >(null);
+  const setLocalError = (message: string | null, reconnecting?: { machine: string; reason: string }): void => {
+    setLocalErrorState(message === null ? null : reconnecting === undefined
+      ? { kind: "other", message } : { kind: "reconnecting", message, ...reconnecting });
+  };
   const [bypassToConfirm, setBypassToConfirm] = useState<SpawnDraft | null>(null);
   const machineOptions = useMemo(
     () => listSpawnMachineOptions(snapshot),
@@ -856,6 +865,15 @@ export function SpawnForm({
     () => machineOptions.find((machineOption) => machineOption.machine === draft.machine),
     [draft.machine, machineOptions],
   );
+  const reconnectingReason = localErrorState?.kind === "reconnecting"
+    ? machineOptions.find((option) => option.machine === localErrorState.machine)?.feed?.reason : undefined;
+  const localError = localErrorState?.kind === "reconnecting" && reconnectingReason !== localErrorState.reason
+    ? null : localErrorState?.message ?? null;
+  useEffect(() => {
+    if (localErrorState?.kind === "reconnecting" && reconnectingReason !== localErrorState.reason) {
+      setLocalErrorState(null);
+    }
+  }, [localErrorState, reconnectingReason]);
   const parentOptions = useMemo(() => listSpawnParentOptions(snapshot), [snapshot]);
   const parentResolution = useMemo(
     () => resolveSpawnParentNode(draft, snapshot),

@@ -44,8 +44,8 @@ declare global {
 
 /** The terminal's page over the real list transport, with the pane socket replaced by a recording one. */
 export async function mountTerminalPage(machine: Partial<MachineFeed> = { terminals: true, actionCapabilities: ["pane.input"] },
-  { path = "/terminals/one", touch = false, failDisplay = false, viewport = { width: 390, height: 844 }, fontSize, agentKind, away = false, leaseOwner = "operator" }:
-    Readonly<{ path?: string; touch?: boolean; failDisplay?: boolean; viewport?: { width: number; height: number }; fontSize?: number; agentKind?: "claude" | "codex"; away?: boolean; leaseOwner?: string }> = {}): Promise<Page> {
+  { path = "/terminals/one", touch = false, failDisplay = false, viewport = { width: 390, height: 844 }, fontSize, agentKind, agentFeed = {}, away = false, leaseOwner = "operator" }:
+    Readonly<{ path?: string; touch?: boolean; failDisplay?: boolean; viewport?: { width: number; height: number }; fontSize?: number; agentKind?: "claude" | "codex"; agentFeed?: Partial<MachineFeed>; away?: boolean; leaseOwner?: string }> = {}): Promise<Page> {
   const page = await browser.newPage({ hasTouch: touch, isMobile: touch, ...(touch ? { viewport } : {}) });
   if (failDisplay) {
     await page.addInitScript(() => {
@@ -59,7 +59,7 @@ export async function mountTerminalPage(machine: Partial<MachineFeed> = { termin
   await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
   if (fontSize !== undefined) await page.addInitScript((size) => localStorage.setItem("cairn.terminal.font-size", String(size)), fontSize);
   await page.goto(`${sharedWebTestServerUrl()}/`, { waitUntil: "load" });
-  await page.evaluate(async ({ origin, feedFields, path, touch, agentKind, away, joinVersion, joinCapability, leaseOwner }) => {
+  await page.evaluate(async ({ origin, feedFields, path, touch, agentKind, agentFeed, away, joinVersion, joinCapability, leaseOwner }) => {
     const load = (path: string) => import(/* @vite-ignore */ `${origin}${path}`);
     const { createElement, createRoot, createPageStory, LeaseStateStore } = await load("/kill-confirmation-hook-harness.js") as Readonly<{
       LeaseStateStore: typeof import("../../src/features/lease/index.ts").LeaseStateStore;
@@ -98,7 +98,8 @@ export async function mountTerminalPage(machine: Partial<MachineFeed> = { termin
     const agentSnapshot = createFixtureSnapshot("allLive");
     const source = path.startsWith("/terminals/") ? new FixtureFleetSource("allLive", fleetWith(feedFields)) : new FixtureFleetSource("allLive", {
       ...agentSnapshot,
-      feeds: agentSnapshot.feeds.map((feed) => feed.machine === "orbit" && feedFields.guardedStop === true ? { ...feed, guardedStop: true } : feed),
+      feeds: agentSnapshot.feeds.map((feed) => feed.machine === "orbit"
+        ? { ...feed, ...agentFeed, ...(feedFields.guardedStop === true ? { guardedStop: true as const } : {}) } : feed),
       // Kill names the launch it ends, so the agent needs one.
       agents: createFixtureSnapshot("allLive").agents.map((row) => ({ ...row, occurrenceId: `occurrence-${row.id}`, ...(agentKind === null ? {} : { agentKind }) })),
     });
@@ -207,7 +208,7 @@ export async function mountTerminalPage(machine: Partial<MachineFeed> = { termin
         joins.receive({ type: "fleet.join.requests", requests: [] });
         return true;
       } })));
-  }, { origin: sharedWebTestServerUrl(), feedFields: machine, path, touch, agentKind: agentKind ?? null, away,
+  }, { origin: sharedWebTestServerUrl(), feedFields: machine, path, touch, agentKind: agentKind ?? null, agentFeed, away,
     joinVersion: PROTOCOL_VERSION_MIN, joinCapability: JOIN_REQUESTS_CAPABILITY, leaseOwner });
   // The page asks for the list once it has rendered; an answer before that is ignored.
   await page.waitForFunction(() => window.terminalPage.asked());
