@@ -28,6 +28,7 @@ import { readCredentialVault, type CredentialVault } from "./credential-vault.ts
 import { keyFileSource, reconcileLinearConnections, settingsPolling } from "./tracked-work-linear-connections.ts";
 import { HOUR_MS, leavesContentUnquestioned, SIGNAL_REQUEST_PACE_MS, type LinearQuota, type LinearQuotaKind } from "./tracked-work-linear-quota.ts";
 import { drainMirrors, stageItemMirror } from "./tracked-work-mirror.ts";
+import { moveMergedTickets } from "./tracked-work-merge-moves.ts";
 import { BOARD_PASS_INTERVAL_MS, BUILD_TOKENS_INTERVAL_MS, DIRECTOR_SWEEP_INTERVAL_MS, dueOnTick, OPEN_LINKS_INTERVAL_MS, PR_STATUS_INTERVAL_MS, PR_STATUS_MAX_AGE_MS, PR_STATUS_MAX_BACKOFF_MS, PR_STATUS_MAX_FAILURES, READY_LINKS_INTERVAL_MS, REQUIRED_CHECKS_INTERVAL_MS, REVIEWS_INTERVAL_MS, SWEEP_TICKS_PER_INTERVAL, LIGHT_BATCH } from "./tracked-work-limits.ts";
 import { readRequiredChecks } from "./tracked-work-required-checks.ts";
 import { sharesRounds } from "./tracked-work-linear.ts";
@@ -195,7 +196,7 @@ export class TrackedWorkRefresher {
   /** Connections held by a Settings replace or remove while their old driver's reads end. */
   readonly #held = new Set<string>();
   readonly #catchUpItems = new Set<string>();
-  readonly #skippedItems = new Set<string>();
+  readonly #skippedItems = new Map<string, "skipped" | "read">();
   readonly #previousMembershipAt = new Map<string, number>();
   readonly #metadataChangedAt = new Map<string, number>();
   readonly #catchUpProgress = new Map<string, CatchUp>();
@@ -557,12 +558,17 @@ export class TrackedWorkRefresher {
       if (this.#store.listInitiatives().some(ours)) {
         await this.#syncInitiatives(ours);
       }
-      const projects = [...items()].sort((left, right) => Number(this.#quietUntil(left) > 0) - Number(this.#quietUntil(right) > 0));
-      for (const item of projects) {
+      const projects = [...items()].map((item) => ({ item, quietUntil: this.#quietUntil(item) })).sort((left, right) => Number(left.quietUntil > 0) - Number(right.quietUntil > 0));
+      for (const { item, quietUntil } of projects) {
         if (this.#shutdown.signal.aborted) return;
-        if (!fresh && this.#quietUntil(item) - (this.#driverOf(item.projectRef.connectionId)?.refreshIntervalMs ?? 0) / 2 > this.#now().getTime()) {
-          this.#skippedItems.add(item.itemId);
+        const skipped = this.#skippedItems.get(item.itemId);
+        // Keep the longer limit through the next tick, then judge the project again.
+        if (!fresh && skipped === "read") this.#skippedItems.delete(item.itemId);
+        else if (!fresh && skipped === "skipped") this.#skippedItems.set(item.itemId, "read");
+        if (!fresh && skipped !== "skipped" && quietUntil - (this.#driverOf(item.projectRef.connectionId)?.refreshIntervalMs ?? 0) / 2 > this.#now().getTime()) {
+          this.#skippedItems.set(item.itemId, "skipped");
           this.#evaluate(item.itemId);
+          await yieldToEventLoop();
           continue;
         }
         if (fresh) await this.#inFlight.get(item.itemId)?.done;
@@ -596,10 +602,10 @@ export class TrackedWorkRefresher {
       ? policy : { ...policy, staleAfterMs: policy.staleAfterMs + interval };
   }
 
-  #quietUntil(item: TrackedItem): number {
+  #quietUntil(item: TrackedItem, allowSignalled = false): number {
     const driver = this.#driverOf(item.projectRef.connectionId);
     if (driver === undefined || this.#quota?.pollingCrowded() !== true || this.#catchUpItems.has(item.itemId)
-      || this.#pendingSignals().some(({ projectRef }) => refKey(projectRef) === refKey(item.projectRef))) return 0;
+      || !allowSignalled && this.#pendingSignals().some(({ projectRef }) => refKey(projectRef) === refKey(item.projectRef))) return 0;
     const project = this.#store.readObservation(item.projectRef, { role: "project" });
     const membership = this.#store.readObservation(item.projectRef, { role: "membership" });
     if (!("latest" in project) || !("latest" in membership) || project.latest.outcome !== "read" || membership.latest.outcome !== "read"
@@ -797,7 +803,7 @@ export class TrackedWorkRefresher {
       const latest = "latest" in row ? row.latest : undefined;
       if (!retryable(request, latest?.failure ?? null)) return [];
       const dueAt = this.#ledger.dueAt(itemId, key, latest === undefined ? 0 : Date.parse(latest.startedAt), driver.refreshIntervalMs);
-      return [{ request, key, dueAt: request.role === "project" || request.role === "membership" ? Math.max(dueAt, this.#quietUntil(item)) : dueAt }];
+      return [{ request, key, dueAt: request.role === "project" || request.role === "membership" ? Math.max(dueAt, this.#quietUntil(item, true)) : dueAt }];
     }));
     this.#waits?.evaluate(item, policy.staleAfterMs);
   }
@@ -911,6 +917,7 @@ export class TrackedWorkRefresher {
           if (driver !== undefined && stored) {
             cost = addCost(cost, await this.#readLinks(ref, driver, item.itemId, signal, { ids: named, refusal: undefined }));
             if (this.#merges !== undefined) cost = addCost(cost, await this.#readOpenLinks(item, driver, signal, false, named));
+            cost = addCost(cost, await this.#moveSignalledTickets(item, driver, named, signal));
           }
           this.#log(ref, membership.outcome, cost, ", started by a webhook signal");
         }
@@ -921,6 +928,21 @@ export class TrackedWorkRefresher {
       this.#catchUpPlan(item);
       this.#evaluate(item.itemId);
     });
+  }
+
+  async #moveSignalledTickets(item: TrackedItem, driver: TrackerDriver, named: ReadonlySet<string>, signal: AbortSignal): Promise<ReadCost> {
+    const { projectRef, itemId } = item;
+    if (this.#merges === undefined || driver.readMoveTicket === undefined || named.size === 0
+      || signal.aborted || this.#store.moveWorkflowSince(projectRef) === null) return NO_COST;
+    const workflowAfter = this.#workflowSequence(item);
+    await this.#readKeel(item, signal);
+    await this.#readWorkflowWithoutPlan(item, signal);
+    const prs = new Set([...this.#mergeGroups(projectRef)].filter(([, group]) => group.scopes.some(({ memberRef }) => named.has(memberRef.externalId))).map(([key]) => key));
+    await this.#readMerges(projectRef, driver.refreshIntervalMs, itemId, signal, prs);
+    let cost = NO_COST;
+    const moved = await moveMergedTickets({ store: this.#store, item, driver, github: this.#merges, signal, workflowAfter, now: this.#now, named,
+      spend: (used) => { cost = addCost(cost, used); } });
+    return moved ? addCost(cost, (await this.#readMembership(item, signal))?.cost ?? NO_COST) : cost;
   }
 
   #settleSignal(signalled: PendingProject, served: boolean): void {
@@ -965,6 +987,7 @@ export class TrackedWorkRefresher {
   async #readItemDetails(item: TrackedItem, membership: Readonly<{ driver: TrackerDriver | undefined; stored: boolean; cost: ReadCost; outcome: string }>,
     signal: AbortSignal, passAt: number, catchUp: boolean): Promise<boolean> {
     const { projectRef: ref, itemId } = item;
+    const workflowAfter = this.#workflowSequence(item);
     const { driver, stored } = membership;
     if (stored) this.#healthy.add(ref.connectionId);
     let spent = driver !== undefined && stored ? addCost(membership.cost, await this.#readLinks(ref, driver, itemId, signal,
@@ -981,8 +1004,17 @@ export class TrackedWorkRefresher {
     spent = addCost(spent, await this.#readOpenLinks(item, driver, signal, catchUp, catchUp ? new Set(this.#ticketsToRead(ref).map((issue) => issue.externalId)) : undefined));
     await this.#readClosedStatuses(item, signal, passAt, catchUp, pending);
     await this.#readWorkflowWithoutPlan(item, signal);
-    this.#log(ref, membership.outcome, addCost(spent, await this.#readWorkflowTeams(item, driver, signal)));
+    spent = addCost(spent, await this.#readWorkflowTeams(item, driver, signal));
+    if (await moveMergedTickets({ store: this.#store, item, driver, github: this.#merges, signal, workflowAfter, now: this.#now,
+      spend: (used) => { spent = addCost(spent, used); } })) {
+      spent = addCost(spent, (await this.#readMembership(item, signal))?.cost ?? NO_COST);
+    }
+    this.#log(ref, membership.outcome, spent);
     return !pending.retry;
+  }
+
+  #workflowSequence(item: TrackedItem): number {
+    return this.#store.listObservations("workflow", item.projectRef)[0]?.latest.sequence ?? 0;
   }
 
   /**
@@ -1018,15 +1050,14 @@ export class TrackedWorkRefresher {
     const earlier = this.#store.readObservation(ref, { role: "membership" });
     if ("latest" in earlier && earlier.latest.outcome === "failed" && !leavesContentUnquestioned(earlier.latest.failure)) this.#contentQuestioned.add(refKey(ref));
     const stored = this.#commit(membership.ticket, read.membership);
-    this.#rememberMembership(item.itemId, startedAt, committed === "accepted", stored === "accepted", earlier, read.membership);
+    this.#rememberMembership(item.itemId, startedAt, stored === "accepted", earlier, read.membership);
     if (stored === "accepted" && read.membership.outcome !== "failed") this.#contentQuestioned.delete(refKey(ref));
     const outcome = stored !== "accepted" ? stored : read.membership.outcome === "failed" ? read.membership.failure : read.membership.outcome;
     const accepted = committed === "accepted" && stored === "accepted" && read.project.outcome !== "failed" && read.membership.outcome !== "failed";
     return { driver, stored: stored === "accepted" && read.membership.outcome === "read", accepted, outcome, cost: read.cost };
   }
 
-  #rememberMembership(itemId: string, startedAt: string, projectAccepted: boolean, membershipAccepted: boolean, earlier: Observation<"membership">, read: RefreshResult<"membership">): void {
-    if (projectAccepted || membershipAccepted) this.#skippedItems.delete(itemId);
+  #rememberMembership(itemId: string, startedAt: string, membershipAccepted: boolean, earlier: Observation<"membership">, read: RefreshResult<"membership">): void {
     if (!membershipAccepted || read.outcome !== "read" || !("confirmed" in earlier) || earlier.confirmed?.outcome !== "read") return;
     this.#previousMembershipAt.set(itemId, Date.parse(earlier.confirmed.startedAt));
     const details = (members: SourceSnapshot<"membership">["members"]) => members.flatMap((member) => member.presence === "present"
@@ -2136,9 +2167,9 @@ export async function startTrackedWork(options: Readonly<{
     retryCancel = undefined;
   };
   const teamKeys = new LinearTeamKeys(diagnostics);
-  const waits = store === undefined || options.keelNotices === undefined ? undefined
+  const waits: ReadyWaits | undefined = store === undefined || options.keelNotices === undefined ? undefined
     : new ReadyWaits({ store, fleet: options.keelNotices.fleet, diagnostics, hasTeam: (connectionId, prefix) => teamKeys.holds(connectionId, prefix),
-      staleAfterFor: (item) => refresher?.policyFor(item.projectRef.connectionId, item.itemId).staleAfterMs ?? (snapshot.policies.get(item.projectRef.connectionId) ?? unconfigured).staleAfterMs });
+      staleAfterFor: (item, scope) => snapshot.policies.has(item.projectRef.connectionId) ? refresher?.policyFor(item.projectRef.connectionId, scope === "connection" ? undefined : item.itemId).staleAfterMs ?? snapshot.policies.get(item.projectRef.connectionId)!.staleAfterMs : undefined });
   const notices = keelNoticesFor(store, options.keelNotices, waits, diagnostics,
     (connectionId, itemId) => refresher?.policyFor(connectionId, itemId).staleAfterMs ?? (snapshot.policies.get(connectionId) ?? unconfigured).staleAfterMs);
   const directorSweep = directorSweepFor(store, waits, options.board, options.directorSweep, teamKeys, (connectionId, itemId) => snapshot.policies.has(connectionId) ? refresher?.policyFor(connectionId, itemId) ?? snapshot.policies.get(connectionId) : undefined, diagnostics);
@@ -2150,7 +2181,7 @@ export async function startTrackedWork(options: Readonly<{
     vault: options.linearWebhookVault, retryMs: DISCOVERY_RETRY_MS, schedule, diagnostics,
     onLoaded: () => { for (const [connectionId] of snapshot.registry.connections()) refresher?.readWebhook(connectionId, "poll"); },
   }, snapshot);
-  const refresher = store === undefined ? undefined : new TrackedWorkRefresher({ store, decisionCompliance: options.decisionCompliance, decisionNotices: options.decisionNotices, registry: snapshot.registry, policies: snapshot.policies, quota, diagnostics,
+  const refresher: TrackedWorkRefresher | undefined = store === undefined ? undefined : new TrackedWorkRefresher({ store, decisionCompliance: options.decisionCompliance, decisionNotices: options.decisionNotices, registry: snapshot.registry, policies: snapshot.policies, quota, diagnostics,
     schedule, awaitingConnections: !settled, discover, catchUpOnStart: options.catchUpOnStart, ...(merges === undefined ? {} : { merges }), notices, waits, teamKeys, webhooks, ticketReads, onKeelSource: options.onKeelSource, onReviewsStored: options.onReviewsStored, readReviewHistory: options.readReviewHistory, buildTokens: options.buildTokens, board: boardPassesFor(store, options.board, teamKeys, diagnostics), directorSweep });
   let stopLaneLists: (() => void) | undefined;
   const linear: LinearConnectionsControl = {

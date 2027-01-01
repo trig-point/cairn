@@ -170,6 +170,12 @@ void test("review credential heartbeat drops calibration and raw auth output", (
   assert.deepEqual(parseConnectorFrame(serializeHeartbeat({ ...base, reviewCredentials: [reading] })), {
     ...base, reviewCredentials: [reading],
   });
+  const derived = { ...reading, seat: "review.claude.max.claude-sonnet-5-6" };
+  const reviewCredentials = [reading, derived];
+  assert.deepEqual(parseConnectorFrame(serializeHeartbeat({ ...base, reviewCredentials })), { ...base, reviewCredentials });
+  for (const seat of ["approach.claude.max.claude-sonnet-5-6", "review.gateway.high.glm-5.3", "../sonnet"]) {
+    assert.deepEqual(parseConnectorFrame(JSON.stringify({ ...base, reviewCredentials: [{ ...derived, seat }] })), base);
+  }
   for (const extra of [{ calibration: "approved" }, { diagnostic: "private fixture" }]) {
     assert.deepEqual(parseConnectorFrame(JSON.stringify({ ...base, reviewCredentials: [{ ...reading, ...extra }] })), base);
   }

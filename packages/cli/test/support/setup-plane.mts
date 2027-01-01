@@ -24,7 +24,7 @@ export type FakePlaneOptions = Readonly<{
   path?: string;
   localNodeId?: string;
   leaseEpoch?: number;
-  output?: string;
+  output?: string | (() => string);
   coverage?: "complete" | "screen-only";
   readError?: boolean | "absent";
   wrongPane?: boolean;
@@ -172,6 +172,10 @@ function broadcastGrant(message: Extract<ClientMessage, { type: "session.prompt"
     nodeId: message.nodeId, sessionId: message.sessionId, ownerId, epoch, expiresAt: "2026-10-19T18:00:00.000Z" });
 }
 
+function paneOutput(options: FakePlaneOptions): string {
+  return typeof options.output === "function" ? options.output() : options.output ?? "hello from remote\n";
+}
+
 type PlaneWorld = {
   spawnedName: string;
   spawnedKind: string;
@@ -237,7 +241,7 @@ function answer(message: ClientMessage, reply: (message: ServerMessage) => void,
       if (options.readError === "absent") return;
       if (options.readError) reply({ type: "error", requestId, code: "not-found", message: "pane gone" });
       else reply({ type: "pane.recent", requestId, nodeId: message.nodeId,
-        paneId: options.wrongPane ? "wrong-pane" : message.paneId, text: options.output ?? "hello from remote\n",
+        paneId: options.wrongPane ? "wrong-pane" : message.paneId, text: paneOutput(options),
         truncated: false, coverage: options.coverage ?? "complete" });
       return;
     default:

@@ -38,7 +38,7 @@ export type BoardSources = Readonly<{
   workersOf?: ReturnType<PullRequestAgents["reader"]> | undefined;
   /** Undefined on a host that keeps no record of starts. */
   starts: Pick<LaneReservations, "openStartsForTicket" | "openStartsWithoutTicket"> | undefined;
-  staleAfterMs: (connectionId: string, itemId?: string) => number | null;
+  staleAfterMs: (connectionId: string, itemId?: string) => number | null | undefined;
   now: number;
   startedAt: number;
 }>;
@@ -71,16 +71,18 @@ export type BoardFacts = Readonly<{ inputs: readonly BoardInput[]; incomplete: s
 export function loadBoardFacts(item: TrackedItem, sources: BoardSources): BoardFacts {
   const { store, fleet, questions, now, startedAt } = sources;
   const { connectionId } = item.projectRef;
-  const staleAfterMs = sources.staleAfterMs(connectionId, item.itemId);
   const entries = store.listItems().map((tracked): Entry => ({ item: tracked, evidence: sources.evidenceOf(tracked) }));
   const own = entries.find((entry) => entry.item.itemId === item.itemId)!;
   const others = entries.filter((entry) => entry !== own);
-  const current = new Set(entries.filter(({ item: tracked, evidence }) => isCurrentRead(evidence.membership[0], now, sources.staleAfterMs(tracked.projectRef.connectionId, tracked.itemId))).map((entry) => entry.item.itemId));
+  const current = new Set(entries.filter(({ item: tracked, evidence }) => {
+    const limit = sources.staleAfterMs(tracked.projectRef.connectionId, tracked.itemId);
+    return limit !== undefined && isCurrentRead(evidence.membership[0], now, limit);
+  }).map((entry) => entry.item.itemId));
   const board = boardOf(entries);
   const outsideOf = sources.outsideTickets ?? ((id: string) => store.outsideTickets(id));
   const outside = outsideOf(connectionId);
-  const categories = outsideCategories(outside, now, staleAfterMs);
-  const ticketsNamed = ticketNaming(entries, connectionId, outside, { now, staleAfterMs, hasTeam: sources.hasTeam });
+  const categories = outsideCategories(outside, now, sources.staleAfterMs(connectionId) ?? null);
+  const ticketsNamed = ticketNaming(entries, connectionId, outside, { now, staleAfterMs: sources.staleAfterMs(connectionId) ?? null, hasTeam: sources.hasTeam });
   const naming = planNaming(item, entries, ticketsNamed);
   const plan = planOf(own);
   const otherPlans = others.filter((entry) => entry.item.abandonment === null && entry.item.projectRef.connectionId === connectionId).map(planOf);
@@ -183,17 +185,20 @@ export function loadBoardFacts(item: TrackedItem, sources: BoardSources): BoardF
     const found = asked.flatMap((ticket) => ticket.found?.member ?? []);
     const checks = new Map(found.map(({ identifier }) => { const approach = approachOf(identifier); return [identifier, "value" in approach ? approach.value : null]; }));
     const wanted = ticketsWithRequirements(found, checks).map(({ issueId, updatedAt, check }) => ({ issueId, updatedAt, checkRun: check.runId }));
-    const verdicts = requirementsOfTickets(store.ticketRequirements(connectionId), wanted, now, staleAfterMs);
-    return new Map(wanted.flatMap(({ issueId, checkRun: run }) => {
-      const outcome = verdicts.get(issueId)?.outcome;
+    const stored = store.ticketRequirements(connectionId);
+    const holders = new Map(asked.flatMap(({ found }) => found === undefined ? [] : [[found.member.issueRef.externalId, found.entry.item] as const]));
+    return new Map(wanted.flatMap((entry) => {
+      const { issueId, checkRun: run } = entry, holder = holders.get(issueId)!;
+      const limit = sources.staleAfterMs(holder.projectRef.connectionId, holder.itemId) ?? null;
+      const outcome = requirementsOfTickets(stored, [entry], now, limit).get(issueId)?.outcome;
       return outcome === undefined || outcome === "not-read" ? [] : [[issueId, { run, inTicket: outcome === "in-ticket" }] as const];
     }));
   }
 
   function planOf({ item: tracked, evidence }: Entry): PlanRead {
-    const staleAfterMs = sources.staleAfterMs(tracked.projectRef.connectionId, tracked.itemId);
+    const staleAfterMs = sources.staleAfterMs(tracked.projectRef.connectionId, tracked.itemId) ?? null;
     const keel = keelObservation(tracked, evidence);
-    const read = readinessOf(tracked, evidence, [], board, outside, { now, staleAfterMs, hasTeam: sources.hasTeam, holderIsCurrent: (holder) => current.has(holder.itemId) });
+    const read = readinessOf(tracked, evidence, [], board, outside, { now, staleAfterMs, outsideStaleAfterMs: sources.staleAfterMs(tracked.projectRef.connectionId) ?? null, hasTeam: sources.hasTeam, holderIsCurrent: (holder) => current.has(holder.itemId) });
     const [project] = evidence.project;
     const lastProject = newestConfirmed(evidence.project);
     const names = naming.plans.find(({ itemId }) => itemId === tracked.itemId)!;
@@ -333,7 +338,7 @@ export function loadBoardFacts(item: TrackedItem, sources: BoardSources): BoardF
 
   /** What became of a completed member's pull requests. A merge is final; the links and an open pull request are read again every sweep. */
   function deliveryOf({ item: tracked, evidence }: Entry): (member: Member) => BoardInput["delivery"] {
-    const staleAfterMs = sources.staleAfterMs(tracked.projectRef.connectionId, tracked.itemId);
+    const staleAfterMs = sources.staleAfterMs(tracked.projectRef.connectionId, tracked.itemId) ?? null;
     const read = deliveryReader(evidence, renamed ??= namesOfReviews(reviews));
     const links = new Map(evidence.links.map(({ subject, rows }) => [refKey(subject), rows]));
     const merges = new Map(evidence.merges.map(({ subject, rows }) => [refKey(subject), rows]));

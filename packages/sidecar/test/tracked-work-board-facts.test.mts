@@ -937,6 +937,26 @@ void test("the facts of a project read each stored row once", (context) => {
   assert.equal(reads.size, 100);
 });
 
+void test("a skipped project does not extend outside ticket freshness in board facts", (context) => {
+  const run = host(context, {}, ["FAKE-19"]);
+  run.outside("FAKE-19", "unstarted");
+  run.now += 100 * MINUTE;
+  run.poll();
+  const facts = run.load({ staleAfterMs: (_connectionId, itemId) => (itemId === undefined ? 60 : 120) * MINUTE });
+  assert.ok(facts.inputs.every(({ ticket }) => !("value" in ticket)));
+});
+
+void test("requirements use the ticket holder's freshness limit", (context) => {
+  const run = host(context, {}, ["FAKE-19"]), holder = run.store.register({ projectRef: OTHER, words: "Other project", tier: "now", doneCheck: { kind: "merged-prs" } });
+  assert.equal(holder.kind, "registered");
+  const check: ApproachCheck = { runId: "run-2", result: "approved-with-requirements", approved: 2, asked: 2, at: at(START), requirements: [{ seatId: "codex", count: 1 }] };
+  Object.assign(run, { classes: ["judgment"], check }); run.poll(OTHER, { "FAKE-19": "unstarted" }, []);
+  const entries = withRequirementReads(run.store.ticketRequirements("linear"), [{ issueId: "id-FAKE-19", updatedAt: at(run.changed), check }], new Map([["id-FAKE-19", { kind: "answered", found: true, description: "## Approach requirements, run run-2\n- codex 1" }]]), at(run.now));
+  assert.equal(run.store.saveTicketRequirements("linear", entries).kind, "saved");
+  run.now += 91 * MINUTE; run.poll(PROJECT, {}, ["FAKE-19"]); run.commit(REVIEWS_SUBJECT, { role: "reviews" }, { snapshot: { tickets: [{ ticket: "FAKE-19", check }], pullRequests: [] } });
+  assert.deepEqual(run.facts("FAKE-19", { staleAfterMs: (_connectionId, itemId) => (itemId === holder.itemId ? 120 : 60) * MINUTE }).requirements, { run: "run-2", inTicket: true });
+});
+
 void test("an outside ticket with unread blockers or a pre-change member without descriptionWait reads as tickets-not-read, while a read outside ticket reports its blockers and description wait", (context) => {
   const run = host(context, { "CAI-1": "unstarted" }, ["CAI-1", "PER-8"]);
   run.links("CAI-1");

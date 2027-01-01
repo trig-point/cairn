@@ -869,7 +869,7 @@ function selectedProject(derived: Derived, input: PageInput, tickets: KeelTicket
   const { ready, order } = orderInputOf(derived, input, selection, input.readyWaits?.get(derived.item.itemId));
   const readAt = Date.parse(newestConfirmed(derived.evidence.membership)?.readAt ?? "");
   return { ...selection, derived, blockerState, readAt, namedElsewhere: tickets.namedElsewhere, ready, next: nextStepOf(derived, input, selection, order),
-    keelCheck: keelCheck(derived, input, { resolve, blockerState, resolved: selection.resolvedTickets, namedElsewhere: tickets.namedElsewhere }), failedReads: failedReadsOf(selection, derived, input) };
+    keelCheck: keelCheck(derived, input, { resolve, blockerState, resolved: new Map([...selection.resolvedTickets].map(([key, holder]) => [key, { ...holder, staleAfterMs: input.policyFor(holder.item.projectRef.connectionId, holder.item.itemId).staleAfterMs }])), namedElsewhere: tickets.namedElsewhere }), failedReads: failedReadsOf(selection, derived, input) };
 }
 
 /** What a row's verdict is read from, beside its project's own evidence. */
@@ -1029,10 +1029,11 @@ function failedReadsOf(selection: Selection, derived: Derived, input: PageInput)
   const reads = [...failedSourceReads(sourceEvidence([derived], input.policyFor, input.lostAttempts)), ...unreadChecksOf(derived, input)];
   const { item, byRef } = selection;
   const causes = causesElsewhere(selection, input);
-  if (reads.length + causes.length === 0) return {};
+  const moves = derived.evidence.ticketMoveProblems ?? [];
+  if (reads.length + causes.length + moves.length === 0) return {};
   const changeId = keelSourceOf(item, newestConfirmed(derived.evidence.project))?.changeId ?? null;
   return {
-    failedReads: [...causes, ...reads.map(({ role, subject, failure }) => ({
+    failedReads: [...causes, ...moves, ...reads.map(({ role, subject, failure }) => ({
       read: role,
       subject: role === "keel" ? changeId
         : subject === null ? null

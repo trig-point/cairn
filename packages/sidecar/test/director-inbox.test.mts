@@ -25,6 +25,7 @@ import { directorInboxDisposition, PENDING_RESET_NOTICE_SQL, hostInboxStorage, i
 import { directorStartupAsksDisposition } from "../src/director-startup-asks.ts";
 import { FeedConsumer } from "../src/feed/index.ts";
 import { runClientHello } from "../src/handshake/hello.ts";
+import { harnessSuccessors } from "../src/harness-successors.ts";
 import { LeaseRegistry } from "../src/lease/index.ts";
 import { askOwner, operatorAskDisposition } from "../src/operator-asks.ts";
 import { FeedLeaseRouterController } from "../src/router/feed-lease.ts";
@@ -54,12 +55,13 @@ async function fixture(context: TestContext, beforeOpen?: (path: string) => void
   const hostFeed = new ScriptedFeedSource(host);
   const memberFeed = new ScriptedFeedSource(member);
   const feedDiagnostics: unknown[] = [];
-  const feed = new FeedConsumer([hostFeed, memberFeed], { heartbeatSilenceMs: timeout, onDiagnostic: event => { feedDiagnostics.push(event); } });
+  const asks = operatorAskDisposition(join(directory, "asks.sqlite"), "https://127.0.0.1");
+  const { successor } = harnessSuccessors(asks.openDatabase);
+  const feed = new FeedConsumer([hostFeed, memberFeed], { heartbeatSilenceMs: timeout, successor, onDiagnostic: event => { feedDiagnostics.push(event); } });
   hostFeed.open();
   hostFeed.emit(agentList([rawAgent("orch"), rawAgent("director")]));
   memberFeed.open();
   memberFeed.emit(agentList([rawAgent("director"), rawAgent("other")]));
-  const asks = operatorAskDisposition(join(directory, "asks.sqlite"), "https://127.0.0.1");
   const designation = { ref: director, label: null, updatedAt: now };
   asks.openDatabase()!.prepare("INSERT INTO director_designation VALUES (1, ?)").run(JSON.stringify(designation));
   const roles = new SenderIdentityStore({ path: join(directory, "roles.sqlite"), readDesignatedDirector: asks.readDirectorDesignation });
@@ -303,6 +305,26 @@ void test("agent list keeps a row whose state cannot be converted", { timeout },
   assert.equal(unproved.model, "example-model");
   assert.ok(feedDiagnostics.some(event => typeof event === "object" && event !== null
     && "kind" in event && event.kind === "unlisted-state-mapping-failed" && "error" in event));
+});
+
+void test("agent list shows both published and unlisted lanes to the successor", { timeout }, async context => {
+  const { asks, roles, laneRequest, hostFeed } = await fixture(context);
+  const next = { kind: "session", node: host, value: JSON.stringify(["claude", "session-next"]) } as const;
+  roles.setRole(next, "orchestrator");
+  asks.openDatabase()!.prepare("INSERT INTO harness_switches VALUES (?, ?, ?, ?)").run("switch", sender.value,
+    JSON.stringify({ predecessor: { ref: sender, sessionRef: sender }, children: [] }),
+    JSON.stringify({ ref: next, sessionRef: next }));
+  const parent_link = { ref: sender, label: "agent-orch" };
+  hostFeed.emit(agentList([rawAgent("orch"), rawAgent("next"), rawAgent("working", { parent_link }),
+    rawAgent("unknown", { agent_status: "unknown", parent_link })]));
+  const reply = await laneRequest(host, { type: "fleet-agents-request", paneId: "pane-next" });
+  assert.equal(reply.type, "fleet-agents-result");
+  assert.equal(reply.result.kind, "fleet");
+  assert.deepEqual(reply.result.agents.flatMap(agent => agent.detail === "full" && agent.role === "lane"
+    ? [{ name: agent.name, parent: agent.parent }] : []), [
+    { name: "agent-working", parent: { kind: "named", name: "agent-next" } },
+    { name: "agent-unknown", parent: { kind: "named", name: "agent-next" } },
+  ]);
 });
 
 void test("host notice delivery honors receipts and director-first routing", { timeout }, async context => {

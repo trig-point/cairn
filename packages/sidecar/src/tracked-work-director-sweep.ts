@@ -176,7 +176,7 @@ export class DirectorSweep {
       return;
     }
     const facts = loadBoardFacts(item, { store, hasTeam: this.#options.hasTeam, sessions: board.sessions, starts: board.starts, evidenceOf,
-      fleet, questions, workersOf: undefined, staleAfterMs: (connectionId, itemId) => policyFor(connectionId, itemId).staleAfterMs, now, startedAt: this.#startedAt });
+      fleet, questions, workersOf: undefined, staleAfterMs: (connectionId, itemId) => this.#options.policy(connectionId, itemId) === undefined ? undefined : policyFor(connectionId, itemId).staleAfterMs, now, startedAt: this.#startedAt });
     if (facts.incomplete !== null) { state.uncertainProjects.add(item.itemId); return; }
     const members = confirmedMembers(evidence) ?? [];
     const memberKeys = new Set(members.map(({ issueRef }) => refKey(issueRef)));

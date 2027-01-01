@@ -922,7 +922,7 @@ void test("a question is re-asked with a new id after the agent worked in betwee
 
 function browserFeed(harness: ReturnType<typeof createQuestionHarness>) {
   const messages: ReturnType<typeof createQuestionHarness>["messages"] = [];
-  const subscription = harness.consumer.handleClientMessage({ type: "agent.feed.subscribe", requestId: "browser-display" }, (message) => { messages.push(message); });
+  const subscription = harness.consumer.handleClientMessage({ type: "agent.feed.subscribe", requestId: "browser-display" }, (message) => { messages.push(message); }, true);
   return { messages, stop: (): void => { subscription?.(); } };
 }
 

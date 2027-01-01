@@ -170,7 +170,7 @@ export function laneNames({ named, isNameOf }: TicketNaming): Pick<ReadyWaitsInp
  * finished, waiting for an event or an open task, or a positive answer that ends a stored row.
  */
 export function readinessOf(item: TrackedItem, evidence: Evidence, rows: readonly ReadyWaitRow[], board: Board, outside: OutsideEntries,
-  { now, staleAfterMs, hasTeam, holderIsCurrent: isCurrentHolder }: Readonly<{ now: number; staleAfterMs: number | null; hasTeam: HasTeam; holderIsCurrent: (item: TrackedItem) => boolean }>): PlanReadiness {
+  { now, staleAfterMs, outsideStaleAfterMs = staleAfterMs, hasTeam, holderIsCurrent: isCurrentHolder }: Readonly<{ now: number; staleAfterMs: number | null; outsideStaleAfterMs?: number | null; hasTeam: HasTeam; holderIsCurrent: (item: TrackedItem) => boolean }>): PlanReadiness {
   const oldHolders = new Set<string>();
   const holderIsCurrent = (holder: TrackedItem): boolean => isCurrentHolder(holder) || (oldHolders.add(holder.itemId), false);
   const project = newestConfirmed(evidence.project);
@@ -183,11 +183,11 @@ export function readinessOf(item: TrackedItem, evidence: Evidence, rows: readonl
   const present = asNewestRead((newestConfirmed(evidence.membership)?.snapshot?.members ?? []).filter((member) => member.presence === "present"), newest);
   const listedElsewhere = (ref: string): boolean => newest.has(ref) && newest.get(ref)!.itemId !== item.itemId;
   const ticketsOfOwn = isCurrentRead(evidence.membership[0], now, staleAfterMs);
-  const tickets = ticketNaming(every, item.projectRef.connectionId, outside, { now, staleAfterMs, hasTeam });
+  const tickets = ticketNaming(every, item.projectRef.connectionId, outside, { now, staleAfterMs: outsideStaleAfterMs, hasTeam });
   const naming = planNaming(item, every, tickets);
   const own = naming.plans.find(({ itemId }) => itemId === item.itemId)!;
   const outsideByIssue = entriesByIssue(outside, item.projectRef.connectionId);
-  const answered = outsideCategories(outsideByIssue, now, staleAfterMs);
+  const answered = outsideCategories(outsideByIssue, now, outsideStaleAfterMs);
   const listed = new Set(present.map(({ issueRef }) => refKey(issueRef)));
   // Tickets without a row need only a current ticket read, whatever the plan's read says.
   const unplannedRows = !ticketsOfOwn ? [] : unplannedRowsOf({ item, evidence, present: present.filter((member) => !listedElsewhere(refKey(member.issueRef))),
@@ -294,7 +294,7 @@ export type ReadyWaitsOptions = Readonly<{
   hasTeam: HasTeam;
   now?: () => number;
   diagnostics?: (message: unknown) => void;
-  staleAfterFor?: (item: TrackedItem) => number | null;
+  staleAfterFor?: (item: TrackedItem, scope: "connection" | "project") => number | null | undefined;
 }>;
 
 /** Tracks, for each project, when each ready ticket first had nobody on it. */
@@ -331,7 +331,7 @@ export class ReadyWaits {
   }
 
   /** An abandoned project has no waits. `loaded` hands over the reads this same synchronous pass took from the store; they also feed the kept index, so never pass older ones. */
-  answer(item: TrackedItem, staleAfterMs: number | null, loaded?: (item: TrackedItem) => Evidence, outside?: (connectionId: string) => OutsideEntries, staleAfterFor?: (item: TrackedItem) => number | null): ReadyWaitsAnswer {
+  answer(item: TrackedItem, staleAfterMs: number | null, loaded?: (item: TrackedItem) => Evidence, outside?: (connectionId: string) => OutsideEntries, staleAfterFor?: (item: TrackedItem, scope: "connection" | "project") => number | null | undefined): ReadyWaitsAnswer {
     if (item.abandonment !== null) return { waits: [], cannotTell: [], switchedOff: [], judged: "yes" };
     return readyWaits(this.#load(item, staleAfterMs, this.readFleet(), loaded, outside, staleAfterFor));
   }
@@ -374,14 +374,16 @@ export class ReadyWaits {
       const known = holders.get(holder.itemId);
       if (known !== undefined) return known;
       const read = loaded === undefined ? store.readObservation(holder.projectRef, { role: "membership" }) : loaded(holder).membership[0];
-      const current = isCurrentRead(read, now, staleAfterFor === undefined ? staleAfterMs : staleAfterFor(holder));
+      const limit = staleAfterFor === undefined ? staleAfterMs : staleAfterFor(holder, "project");
+      const current = limit !== undefined && isCurrentRead(read, now, limit);
       holders.set(holder.itemId, current);
       return current;
     };
+    const outsideStaleAfterMs = staleAfterFor === undefined ? staleAfterMs : staleAfterFor(item, "connection") ?? null;
     const items = board.items.map(({ item: tracked, evidence }) => ({ item: tracked, evidence: { ...evidence,
       keel: loaded === undefined ? this.#planOf(tracked) : loaded(tracked).keel ?? [] } }));
-    const { plan, readiness, causes } = readinessOf(item, readsOf(item), rows, { ...board, items }, outsideEntries, { now, staleAfterMs, hasTeam: this.#options.hasTeam, holderIsCurrent });
-    const tickets = ticketNaming(items, item.projectRef.connectionId, outsideEntries, { now, staleAfterMs, hasTeam: this.#options.hasTeam });
+    const { plan, readiness, causes } = readinessOf(item, readsOf(item), rows, { ...board, items }, outsideEntries, { now, staleAfterMs, outsideStaleAfterMs, hasTeam: this.#options.hasTeam, holderIsCurrent });
+    const tickets = ticketNaming(items, item.projectRef.connectionId, outsideEntries, { now, staleAfterMs: outsideStaleAfterMs, hasTeam: this.#options.hasTeam });
     return { rows, plan, readiness, causes, fleet, ...laneNames(tickets), prReadsOf: (issueRef) => ticketPrReads(store, issueRef),
       now, startedAt: this.#startedAt };
   }

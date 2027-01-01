@@ -12,7 +12,7 @@ import type { FreeLanes } from "@cairn/contract/tracked-work-page";
 import { provesManagedDeparture } from "../feed/managed-occupancy.ts";
 import type { readFleetOccupancy } from "../feed/lane-counts.ts";
 import type { AgentLaunchRecord } from "../feed/launch-records.ts";
-import { Launches, LaunchSlotOccupied, type LaunchKey, type LaunchTarget } from "./launches.ts";
+import { Launches, LaunchSlotOccupied, type LaunchKey, type LaunchOccupant, type LaunchTarget } from "./launches.ts";
 import { SeenAgents, type ClosedLaneCandidate } from "../seen-agents.ts";
 import { isBusy, STORE_BUSY_TIMEOUT_MS } from "../tracked-work-store.ts";
 import { settlementProvesAgentGone } from "./start-refusal-codes.ts";
@@ -418,10 +418,14 @@ export class LaneReservations {
     return undefined;
   }
 
-  public beginLaunch(target: LaunchTarget, record: AgentLaunchRecord): LaunchKey | undefined {
+  public beginLaunch(target: LaunchTarget, record: AgentLaunchRecord, replacement?: Readonly<{ id: string; source: LaunchOccupant }>): LaunchKey | undefined {
     this.finishPendingLaunch(target);
-    return this.withLaunchStore(target.management, launches =>
-      retryBusyOnce(() => launches.transaction(() => launches.insert(randomUUID(), target, record))));
+    return this.withLaunchStore(target.management || replacement !== undefined, launches =>
+      retryBusyOnce(() => launches.transaction(() => {
+        const id = replacement?.id ?? randomUUID();
+        if (replacement !== undefined && launches.read(id) !== undefined) throw new StartAlreadyPending();
+        return launches.insert(id, target, record, replacement?.source);
+      })));
   }
 
   public describeLaunch(nodeId: string, paneId: string, record: AgentLaunchRecord): void {

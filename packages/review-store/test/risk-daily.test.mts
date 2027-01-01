@@ -386,6 +386,13 @@ void test("daily risk uses the fast reviewers saved with the round", (context) =
   assert.deepEqual(looks(), ["right, a quick reader found it"]);
 });
 
+void test("conventions can review in a fast round that omitted it from the saved list", context => {
+  const { round, answer, looks } = store(context);
+  answer(1, "quick");
+  round({ pr: 1, seats: quickSeats, fastSeatIds: quickSeats.slice(0, 2), found: [{ by: "conventions" }] });
+  assert.deepEqual(looks(), ["can't tell, only a quick panel ran"]);
+});
+
 void test("daily risk matches a Helium fast reviewer across efforts", (context) => {
   const { round, answer, looks, risk } = store(context);
   const pinned = "hydrogen-agy";

@@ -204,16 +204,12 @@ function setup(context: TestContext, world: World, storedType: "completed" | "st
   }) as typeof fetch;
   const now = () => NOW;
   const quota = new LinearQuota(now);
-  for (let count = 0; count < (world.initialPollsFull ? 1_000 : 0); count += 1) {
-    const admission = quota.admit("poll");
-    assert.ok("spend" in admission);
-    quota.settle(admission.spend, 1);
-  }
-  for (let count = 0; count < (world.initialSinglesFull ? 250 : 0); count += 1) {
-    const admission = quota.admit("single");
-    assert.ok("spend" in admission);
-    quota.settle(admission.spend, 1);
-  }
+  for (const [kind, count] of [["poll", world.initialPollsFull ? 1_000 : 0], ["single", world.initialSinglesFull ? 250 : 0]] as const)
+    for (let sent = 0; sent < count; sent += 1) {
+      const admission = quota.admit(kind);
+      assert.ok("spend" in admission);
+      quota.settle(admission.spend, 1);
+    }
   if (world.initialRateLimit) quota.coolDown(60);
   const driver = new LinearDriver({ connectionId: "work", connection: { reviewStates: {}, pullRequestConnectionId: "github", refreshIntervalSeconds: 900 },
     keySource: () => Promise.resolve({ kind: "key", key: "fixture" }), fetchRequest: linear.fetchRequest, now, quota });

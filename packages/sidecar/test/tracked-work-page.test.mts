@@ -1919,6 +1919,16 @@ void test("a skipped holder uses its own stale limit in another project's plan",
   assert.deepEqual(detail(buildTrackedWorkPage(input)).keel!.tasks.map(({ state, notRead }) => [state, notRead]), [["ready", undefined]]);
 });
 
+void test("a skipped holder keeps dependency and wait notes on another project's plan", () => {
+  const waiting = { ...member("FAKE-19", "todo", [blockedByLink("FAKE-20")]), descriptionWait: "release" };
+  const holder = projectHolding("holder", [waiting, member("FAKE-20", "todo")]);
+  const [membership] = holder.evidence.membership;
+  const skipped = { ...holder, evidence: { ...holder.evidence, membership: [{ ...membership!, latest: { ...membership!.latest, readAt: iso(-20) }, confirmed: { ...membership!.confirmed!, readAt: iso(-20) } }] } };
+  const asking = crossKeel(["FAKE-19", "FAKE-20"]);
+  const input = { ...crossInput([{ item: keeled, evidence: asking }, skipped]), policyFor: (_connectionId: string, itemId?: string) => ({ ...policy, staleAfterMs: (itemId === "holder" ? 34 : 18) * 60_000 }) };
+  assert.deepEqual(detail(buildTrackedWorkPage(input)).notes.map(({ code }) => code).filter((code) => code === "dependency-disagrees" || code === "wait-missing-from-keel"), ["wait-missing-from-keel", "dependency-disagrees"]);
+});
+
 void test("CAI-7389: the rows and their ready count agree with readinessOf, also beside a lane answer", () => {
   const members = [member("CAI-1", "todo"), member("CAI-2", "todo", [blockedByLink("CAI-9")]), member("CAI-3", "todo"), member("CAI-9", "todo")];
   const items = [{ item: keeled, evidence: { ...evidence(members), keel: planOf(["1.1", "CAI-1"], ["1.2", "CAI-2"], ["1.3", "CAI-3"]) } }];
