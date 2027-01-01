@@ -104,17 +104,17 @@ export async function startSetupPlaneAgent(plane: PlaneConnection,
 }
 
 function setupQuestion(code: (typeof SPAWN_PERSON_GATE_REASONS)[number], folder: string | undefined): string {
-  switch (code) {
-    case "claude-auto-default": return "asks about auto mode";
-    case "hooks-review": return "asks to review hooks";
-    case "folder-trust": return `asks to trust ${folder ?? "its folder"}`;
-    case "custom-api-key": return "asks about an API key";
-    case "codex-sign-in":
-    case "claude-login": return "asks you to sign in";
-    case "claude-theme-selection": return "asks for a theme";
-    case "claude-onboarding": return "shows its first-run screen";
-    case "claude-welcome": return "shows its welcome screen";
-  }
+  const notices: Record<(typeof SPAWN_PERSON_GATE_REASONS)[number], string> = {
+    "claude-auto-default": "asks about auto mode",
+    "hooks-review": "asks to review hooks",
+    "folder-trust": `asks to trust ${folder ?? "its folder"}`,
+    "custom-api-key": "asks about an API key",
+    "codex-sign-in": "asks you to sign in", "claude-login": "asks you to sign in",
+    "claude-theme-selection": "asks for a theme",
+    "claude-onboarding": "shows its first-run screen",
+    "claude-welcome": "shows its welcome screen",
+  };
+  return notices[code];
 }
 
 function setupQuestionFailure(input: { machine: string; kind: SetupFinalAgent; workingDirectory: string },
