@@ -309,9 +309,11 @@ void test("an agent that answered has 30 seconds to close", SOCKET_TEST, async (
   const clock = new SteppedClock();
   const controller = new AbortController();
   const closing = Promise.withResolvers<void>();
+  let cleanupCalls = 0;
   await withPlane({ onRequest: message => { if (message.type === "agent.kill") closing.resolve(); },
     requestReplies: message => message.type === "agent.kill" ? [] : undefined }, async ({ runtime }) => {
-    const pending = checkPlaneAgent(INPUT, {}, { ...runtime, signal: controller.signal, agentClock: clock });
+    const pending = checkPlaneAgent(INPUT, {}, { ...runtime, signal: controller.signal, agentClock: clock,
+      cleanupSignal: () => { cleanupCalls += 1; return AbortSignal.abort(); } });
     try {
       await closing.promise;
       assert.equal([...clock.callbacks.values()][0]?.at, 30_000);
@@ -322,6 +324,7 @@ void test("an agent that answered has 30 seconds to close", SOCKET_TEST, async (
       assert.equal(result.ok, false);
       assert.equal(result.code, "agent-time-limit");
       assert.match(result.reason ?? "", /did not close in time/u);
+      assert.equal(cleanupCalls, 0);
     } finally {
       controller.abort();
       clock.step();
@@ -433,18 +436,20 @@ for (const stage of ["start", "brief", "input", "prompt", "reply", "ending"] as 
 for (const kind of ["claude", "codex", "gemini"] as const) {
   void test(`${kind} ends its own unanswered check at its limit`, SOCKET_TEST, async () => {
     const polling = Promise.withResolvers<void>();
+    const paused = Promise.withResolvers<void>();
     const controller = new AbortController();
     const clock = new SteppedClock();
     await withPlane({ briefTranscript: { items: [] }, onRequest: message => {
       if (message.type === "transcript.read") polling.resolve();
     } }, async ({ runtime }) => {
       const pending = checkPlaneAgent({ ...INPUT, kind }, {}, { ...runtime, signal: controller.signal, agentClock: clock,
-        pause: signal => new Promise((_, reject) => {
-          if (signal.aborted) reject(new Error("Agent check aborted.", { cause: signal.reason }));
-          else signal.addEventListener("abort", () => reject(new Error("Agent check aborted.", { cause: signal.reason })), { once: true });
-        }) });
+        pause: signal => { paused.resolve(); return new Promise((_, reject) => {
+          if (signal.aborted) reject(new Error("PRIVATE-CAUSE", { cause: signal.reason }));
+          else signal.addEventListener("abort", () => reject(new Error("PRIVATE-CAUSE", { cause: signal.reason })), { once: true });
+        }); } });
       try {
         await Promise.race([polling.promise, pending.then(result => assert.fail(`Check ended early: ${result.reason}`))]);
+        await Promise.race([paused.promise, pending.then(result => assert.fail(`Check ended early: ${result.reason}`))]);
         assert.equal(clock.callbacks.size, 1, "The agent's deadline was not armed");
         clock.advance(119_999);
         assert.equal(clock.callbacks.size, 1, "The deadline must allow 120 seconds");
@@ -454,6 +459,7 @@ for (const kind of ["claude", "codex", "gemini"] as const) {
         assert.equal(result.fault, "uncertain");
         assert.equal(result.code, "agent-time-limit");
         assert.match(result.reason ?? "", /started but didn't answer/u);
+        assert.equal(JSON.stringify(result).includes("PRIVATE-CAUSE"), false);
         assert.equal(result.cleanup, "gone");
       } finally {
         controller.abort();
@@ -1121,6 +1127,38 @@ void test("an agent that stays blocked ends the check with what it waits for", S
 
 void test("a blocked agent at the usage limit is named with the reset time on its screen", SOCKET_TEST, async () =>
   endsBlocked({ output: LIMIT_SCREEN }, "question", undefined, LIMITED));
+
+void test("a late Claude usage limit names its reset without storing the screen", SOCKET_TEST, async () => {
+  const agentClock = new SteppedClock();
+  const blockedClock = new SteppedClock();
+  const polling = Promise.withResolvers<void>();
+  const observed = Promise.withResolvers<void>();
+  let readingBrief = false;
+  await withPlane({ briefTranscript: { items: [] }, output: () => readingBrief ? `${LIMIT_SCREEN}PRIVATE-SCREEN\n` : "Ready\n",
+    onRequest: message => { if (message.type === "transcript.read") { readingBrief = true; polling.resolve(); } } }, async ({ plane, runtime }) => {
+    const openPlane: OpenPlaneConnection = async (endpoint, signal) => {
+      const connection = await openPlaneConnection(endpoint, signal);
+      return { ...connection, waitFor: (match, waitSignal, fromIndex) => connection.waitFor(message => {
+        const result = match(message);
+        if (message.type === "agent.state" && message.state === "question") observed.resolve();
+        return result;
+      }, waitSignal, fromIndex) };
+    };
+    const pending = checkPlaneAgent({ ...INPUT, kind: "claude" }, {}, { ...runtime, openPlane, agentClock, blockedClock,
+      pause: signal => new Promise((_, reject) => signal.addEventListener("abort", () => reject(new Error("deadline")), { once: true })) });
+    await polling.promise;
+    agentClock.advance(100_000);
+    plane.broadcast({ ...GONE, type: "agent.state", name: planeAgentCheckName(NONCE), parentAgentId: null,
+      questionId: "question-lane", state: "question" });
+    await observed.promise;
+    agentClock.advance(20_000);
+    const result = await pending;
+    assert.equal(result.fault, "outside");
+    assert.equal(result.code, "usage-limit");
+    assert.equal(result.reason, `${INPUT.machine} claude brief: ${LIMITED}`);
+    assert.equal(JSON.stringify(result).includes("PRIVATE-SCREEN"), false);
+  });
+});
 
 void test("a blocked initial brief reports its limit without storing the screen", SOCKET_TEST, async () =>
   withOpenBrief({ output: `${LIMIT_SCREEN}PRIVATE-SCREEN\n` }, async ({ pending, clock, armed, polling, say }) => {
