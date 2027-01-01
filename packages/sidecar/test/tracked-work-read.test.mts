@@ -169,6 +169,13 @@ void test("a summary reports started tickets using the board's current answers",
     run.commit(BOARD_PROJECT, { role: "project" }, { snapshot: project.confirmed.snapshot });
     run.commit(BOARD_PROJECT, scope, { snapshot: plan.confirmed.snapshot });
   };
+  const setTitles = (run: ReturnType<typeof boardHost>, memberTitle: boolean) => {
+    const scope = { role: "keel", ...KEEL_SOURCE } as const;
+    const observation = run.store.readObservation(BOARD_PROJECT, scope);
+    if (!("latest" in observation) || observation.confirmed?.snapshot === null) return assert.fail("plan not read");
+    run.commit(BOARD_PROJECT, scope, { snapshot: { ...observation.confirmed.snapshot, tasks: observation.confirmed.snapshot.tasks.map((task) => task.ticket === "TEST-1" ? { ...task, title: "Plan title" } : task) } });
+    if (memberTitle) run.commit(BOARD_PROJECT, { role: "membership" }, { snapshot: { members: membersOf(run).map((member) => member.presence === "present" && member.identifier === "TEST-1" ? { ...member, title: "Member title" } : member) } });
+  };
   const cases = ["open prerequisite", "outside plan", "unread pull requests", "failed pull requests", "failed plan", "stale plan", "failed membership", "stale membership", "lanes not set up", "roster not sent", "host starting", "post-merge", "readers missing", "questions unread", "reader throws", "membership before start", "team keys unread", "plan-only started", "member title", "plan-only title"] as const;
   const expected = {
     "open prerequisite": [{ key: "TEST-1", title: "TEST-1" }],
@@ -202,13 +209,7 @@ void test("a summary reports started tickets using the board's current answers",
       run.links("TEST-1", 7);
       run.fail(boardPull(7), { role: "pr-status" });
     }
-    if (scenario === "member title" || scenario === "plan-only title") {
-      const scope = { role: "keel", ...KEEL_SOURCE } as const;
-      const observation = run.store.readObservation(BOARD_PROJECT, scope);
-      if (!("latest" in observation) || observation.confirmed?.snapshot === null) return assert.fail("plan not read");
-      run.commit(BOARD_PROJECT, scope, { snapshot: { ...observation.confirmed.snapshot, tasks: observation.confirmed.snapshot.tasks.map((task) => task.ticket === "TEST-1" ? { ...task, title: "Plan title" } : task) } });
-      if (scenario === "member title") run.commit(BOARD_PROJECT, { role: "membership" }, { snapshot: { members: membersOf(run).map((member) => member.presence === "present" && member.identifier === "TEST-1" ? { ...member, title: "Member title" } : member) } });
-    }
+    if (scenario === "member title" || scenario === "plan-only title") setTitles(run, scenario === "member title");
     if (scenario === "open prerequisite") {
       const scope = { role: "keel", ...KEEL_SOURCE } as const;
       const observation = run.store.readObservation(BOARD_PROJECT, scope);
