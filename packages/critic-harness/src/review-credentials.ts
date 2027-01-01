@@ -1,13 +1,14 @@
 import { randomUUID } from "node:crypto";
-import { openSync, closeSync, constants, fstatSync, readSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { openSync, closeSync, constants, fstatSync, readSync, readdirSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { REVIEW_CREDENTIAL_TTL_MS, type ReviewCredentials } from "@cairn/contract/fleet";
+import { isReviewCredentialSeatId, MAX_REVIEW_CREDENTIAL_SEATS, REVIEW_CREDENTIAL_SEATS, REVIEW_CREDENTIAL_TTL_MS, type ReviewCredentials } from "@cairn/contract/fleet";
+import { parseReviewSeatId } from "@cairn/contract";
 import { REVIEW_SEAT_CREDENTIALS_PREFIX } from "@cairn/contract/host-state-list";
 import { resolveReviewExecutable, reviewLauncherFingerprint } from "./review-launcher.ts";
 import { trustedSeatPath } from "./seat-tools.ts";
 import { installedAdmissionDirectory } from "./review-admission/admission-host.ts";
-import { reviewPanelRoster } from "./review-admission/profile.ts";
+import { type ReviewPanelSeat } from "./review-admission/profile.ts";
 import { reviewSeatPlatform } from "./seat-signed-in.ts";
 import { privateCredentialDirectory } from "./seat-credential.ts";
 import { reviewCodexStore, reviewMachinePolicy, type ReviewCodexStore, type ReviewPreflight } from "./seat-cli-profile.ts";
@@ -15,7 +16,6 @@ import { reviewCodexStore, reviewMachinePolicy, type ReviewCodexStore, type Revi
 type ReviewCredential = ReviewCredentials[number];
 const maxReceiptBytes = 4096;
 const unknown: ReviewPreflight = { policy: "unknown", version: "unknown", login: "unknown" };
-const cliSeats = reviewPanelRoster.filter(seat => seat.transport === "cli");
 type Context = { home: string; codexHome?: string | undefined; path?: string | undefined;
   codex?: string | undefined; claude?: string | undefined; notBefore?: number | undefined };
 
@@ -25,12 +25,13 @@ function receiptPath(directory: string, seat: string): string {
   return join(directory, `${REVIEW_SEAT_CREDENTIALS_PREFIX}${seat}.json`);
 }
 
-export function recordReviewCredentials(directory: string, seat: string, observation: Observation): void {
-  if (!cliSeats.some(entry => entry.id === seat)) return;
+export function recordReviewCredentials(directory: string, seat: ReviewPanelSeat | string, observation: Observation): void {
+  const id = typeof seat === "string" ? seat : seat.id;
+  if (!isReviewCredentialSeatId(id) || (typeof seat !== "string" && seat.transport !== "cli")) return;
   let pending: string | undefined;
   try {
     privateCredentialDirectory(directory);
-    const final = receiptPath(directory, seat);
+    const final = receiptPath(directory, id);
     const contents = JSON.stringify(observation);
     if (Buffer.byteLength(contents) > maxReceiptBytes) return;
     pending = `${final}.${randomUUID()}.tmp`;
@@ -64,13 +65,13 @@ function observationFor(
   try {
     const receipt = readReceipt(receiptPath(directory, seat));
     if (receipt === undefined || !Number.isSafeInteger(receipt.at) || receipt.at > now || receipt.at < (context.notBefore ?? 0)) return undefined;
-    const binary = seat === "codex-gpt-6.2-sol" ? "codex" : "claude";
+    const binary = parseReviewSeatId(seat, "review")?.provider === "codex" ? "codex" : "claude";
     const expected = context[binary] ?? resolveReviewExecutable(directory, trustedSeatPath(directory, context.path), binary);
     if (expected === undefined || receipt.launcher !== expected) return undefined;
     const ageMs = now - receipt.at;
     if (reviewLauncherFingerprint(expected) !== receipt.digest) return undefined;
     const saved = receipt.store;
-    const login = seat === "codex-gpt-6.2-sol" && receipt.reading.login === "signed-in"
+    const login = binary === "codex" && receipt.reading.login === "signed-in"
       && (!sameStore(saved, reviewCodexStore(context.home, context.codexHome))) ? "unknown" : receipt.reading.login;
     const { cliVersion, version } = receipt.reading;
     return { policy: reviewMachinePolicy(binary, context.home), version, login, seat, platform: nodePlatform, ageMs: Math.min(ageMs, REVIEW_CREDENTIAL_TTL_MS), ...(cliVersion === undefined ? {} : { cliVersion }) };
@@ -83,17 +84,25 @@ function sameStore(saved: ReviewCodexStore | undefined, current: ReviewCodexStor
 
 export function readReviewCredentials(directory = installedAdmissionDirectory(), platform = process.platform, now = Date.now(),
   context: Context = { home: homedir(), codexHome: process.env.CODEX_HOME, path: process.env.PATH }): ReviewCredentials {
-  let readable = false;
-  if (platform === "linux" || platform === "darwin") {
-    try { privateCredentialDirectory(directory); readable = true; } catch { /* An unprovisioned member has no observations. */ }
+  const capability = reviewSeatPlatform(platform);
+  const observed = new Map<string, ReviewCredential>();
+  if (capability === "supported" && (platform === "darwin" || platform === "linux")) {
+    try {
+      privateCredentialDirectory(directory);
+      for (const file of readdirSync(directory)) {
+        if (!file.startsWith(REVIEW_SEAT_CREDENTIALS_PREFIX) || !file.endsWith(".json")) continue;
+        const id = file.slice(REVIEW_SEAT_CREDENTIALS_PREFIX.length, -".json".length);
+        if (!isReviewCredentialSeatId(id) || parseReviewSeatId(id, "review")?.provider === "muse") continue;
+        const reading = observationFor(directory, id, capability, now, context);
+        if (reading !== undefined) observed.set(id, reading);
+      }
+    } catch { /* An unprovisioned member has no observations. */ }
   }
-  return cliSeats.flatMap(seat => {
-    if (seat.kind === "direct" || seat.kind === "gateway") return [];
-    const id: ReviewCredential["seat"] | undefined = seat.id === "codex-gpt-6.2-sol" || seat.id === "sonnet"
-      || seat.id === "conventions" || seat.id === "musewonder-1.0" ? seat.id : undefined;
-    if (id === undefined) return [];
-    const capability = reviewSeatPlatform(platform);
-    const observed = seat.kind !== "muse" && capability === "supported" && readable ? observationFor(directory, id, capability, now, context) : undefined;
-    return observed ?? { ...unknown, seat: id, platform: capability, ageMs: 0 };
+  const pinned = REVIEW_CREDENTIAL_SEATS.map(id => {
+    const reading = observed.get(id);
+    observed.delete(id);
+    return reading ?? { ...unknown, seat: id, platform: capability, ageMs: 0 };
   });
+  return [...pinned, ...[...observed.values()].sort((left, right) => left.ageMs - right.ageMs)
+    .slice(0, MAX_REVIEW_CREDENTIAL_SEATS - pinned.length)];
 }

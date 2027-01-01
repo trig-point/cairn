@@ -306,6 +306,22 @@
       "arguments": "launch",
       "reason": "runCorpusRestoreCommand: a parameter reaches putCorpusInPlace"
     },
+    "packages/cli/src/gateway-move-prepare.ts#serveGatewayPrepare": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "serveGatewayPrepare: a parameter reaches transfer"
+    },
+    "packages/cli/src/gateway-move-transfer-step.ts#transferGatewayMachine": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "transferGatewayMachine: a parameter reaches a PowerShell launch"
+    },
     "packages/cli/src/gateway-move-unpack.ts#unpackGateway": {
       "value": [
         ""
@@ -2880,6 +2896,14 @@
       "arguments": "launch",
       "reason": "createGatewayCleanupPublisher: a parameter reaches publish"
     },
+    "packages/sidecar/src/private-secret.ts#readPrivateSecret": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "readPrivateSecret: a parameter reaches a PowerShell launch"
+    },
     "packages/sidecar/src/tracked-work-refresh.ts#startTrackedWork": {
       "value": [
         ""
@@ -2922,7 +2946,7 @@
       ],
       "result": [],
       "arguments": "launch",
-      "reason": "webhookGate: a parameter reaches readPrivateSecret; stores a PowerShell value callers can reach"
+      "reason": "webhookGate: a parameter reaches readPrivateSecret"
     },
     "scripts/bootstrap-checkout.mts#prepareCheckout": {
       "value": [
@@ -3352,6 +3376,9 @@
     "packages/sidecar/src/credential-vault.ts#writeOwnerOnlyFile": {
       "reason": "writeOwnerOnlyFile starts PowerShell inside and hands callers data only"
     },
+    "packages/sidecar/src/reset-news.ts#ResetNews": {
+      "reason": "ResetNews starts PowerShell inside and hands callers data only"
+    },
     "packages/sidecar/src/sent-images.ts#SentImageStore": {
       "reason": "SentImageStore starts PowerShell inside and hands callers data only"
     },
@@ -3488,8 +3515,8 @@
       "reason": "a PowerShell string in resolvedPowerShell; a PowerShell string in startLauncher (2); a PowerShell string in startRunJobScript (3); runJobScriptInvocation in startRunJobScript (4); runJobScriptInvocation in startScript; runJobScriptInvocation in windowsSupervisorPorts (2); runLauncherInvocation in startLauncher (5); startLauncher in startLauncher; startPowerShellScript in kill (2); startPowerShellScript in startLauncher (3); startPowerShellScript in startRunJobScript (5); systemPowerShell in resolvedPowerShell; systemPowerShell in startLauncher; systemPowerShell in startRunJobScript"
     },
     "packages/cli/src/bin.ts": {
-      "count": 1,
-      "reason": "runCliEntry in module scope"
+      "count": 2,
+      "reason": "runCliEntry in module scope; serveGatewayPrepare in module scope"
     },
     "packages/cli/src/bot-round-sweep/command.ts": {
       "count": 3,
@@ -3550,6 +3577,14 @@
     "packages/cli/src/gateway-move-check-helpers.ts": {
       "count": 1,
       "reason": "createWindowsConfigWriteOperations in writes"
+    },
+    "packages/cli/src/gateway-move-prepare.ts": {
+      "count": 2,
+      "reason": "transfer in serveGatewayPrepare; transferGatewayMachine in transfer"
+    },
+    "packages/cli/src/gateway-move-transfer-step.ts": {
+      "count": 2,
+      "reason": "createWindowsConfigWriteOperations in transferGatewayMachine; unpackGateway in transferGatewayMachine"
     },
     "packages/cli/src/gateway-move-unpack.ts": {
       "count": 3,
@@ -3728,8 +3763,8 @@
       "reason": "a PowerShell string in restart (2); applyRegistryReload in reload; createWindowsConfigWriteOperations in revokeMachine; createWindowsTaskServiceManager in readHost; finishRevoke in revokeMachine; inspectOwnedSidecar in inspect; observed in finishRevoke (6); observed in observeRowless; observed in revokeMachine (5); observeRevocation in observed; observeRowless in revokeMachine; qualifyCredential in revokeMachine; readAdmissionSnapshot in snapshotFor; readCleanup in finishRevoke; readCleanup in observeRowless; readConfig in finishRevoke (2); readConfig in observeRevocation; readConfig in readHost; readConfig in revokeMachine; readConfig in snapshotFor; readCredential in finishRevoke; readCredential in qualifyCredential; readHost in revokeMachine; readProtectedText in readText; readText in readConfig; readText in readHost; readText in readText; readText in requiredText; readText in retainedHash; reload in finishRevoke; requiredText in readCredential; requiredText in readHost; restart in finishRevoke; retainedHash in selectHash; runAdmissionCommand in restart (3); selectHash in revokeMachine; snapshotFor in finishRevoke; snapshotFor in observeRevocation; snapshotFor in readCleanup; snapshotFor in restart; snapshotFor in revokeMachine; waitForRevokeCleanup in readCleanup; withPowerShellScript in restart"
     },
     "packages/cli/src/role-move-command.ts": {
-      "count": 12,
-      "reason": "createWindowsTaskServiceManager in serviceManagerFor; endMove in runRoleMoveCommand; gatewayRestartCommand in runRoleMoveCommand; runStart in runRoleMoveCommand; runWorker in runRoleMoveCommand; serviceManagerFor in endMove; serviceManagerFor in gatewayRestartCommand; serviceManagerFor in runStart; serviceManagerFor in runWorker; serviceManagerFor in showOpenMove; showMove in runRoleMoveCommand; showOpenMove in showMove"
+      "count": 14,
+      "reason": "cleanupGatewayMove in runRoleMoveCommand; createWindowsTaskServiceManager in serviceManagerFor; endMove in runRoleMoveCommand; gatewayRestartCommand in runRoleMoveCommand; runStart in runRoleMoveCommand; runWorker in runRoleMoveCommand; serviceManagerFor in cleanupGatewayMove; serviceManagerFor in endMove; serviceManagerFor in gatewayRestartCommand; serviceManagerFor in runStart; serviceManagerFor in runWorker; serviceManagerFor in showOpenMove; showMove in runRoleMoveCommand; showOpenMove in showMove"
     },
     "packages/cli/src/setup-adopt.ts": {
       "count": 3,
@@ -4267,6 +4302,14 @@
       "count": 6,
       "reason": "createGatewayCleanupPublisher in composeGatewayCleanupStatus; publish in createGatewayCleanupPublisher (3); qualifyDirectory in publish; readProtectedDocument in publish"
     },
+    "packages/sidecar/src/private-secret.ts": {
+      "count": 2,
+      "reason": "inspectNativeFile in readPrivateSecret (2)"
+    },
+    "packages/sidecar/src/reset-news.ts": {
+      "count": 1,
+      "reason": "readPrivateSecret in readPostsKey"
+    },
     "packages/sidecar/src/sent-images.ts": {
       "count": 1,
       "reason": "securePrivateDirectory in #openFolder"
@@ -4280,8 +4323,8 @@
       "reason": "a PowerShell string in updateCommandText; updateCommandText in updateCommands (3)"
     },
     "packages/sidecar/src/webhooks.ts": {
-      "count": 5,
-      "reason": "inspectNativeFile in readPrivateSecret; inspectNativeFile in webhookGate (2); readPrivateSecret in webhookGate; webhookGate in startWebhooks"
+      "count": 4,
+      "reason": "inspectNativeFile in webhookGate (2); readPrivateSecret in webhookGate; webhookGate in startWebhooks"
     },
     "scripts/bootstrap-checkout.mts": {
       "count": 23,
@@ -4308,12 +4351,12 @@
       "reason": "runScript in module scope"
     },
     "scripts/host-deploy-go.mts": {
-      "count": 20,
-      "reason": "encodedInvocation in hostJson (5); finish in main (2); hostJson in finish; hostJson in main (5); hostJson in pollUntilDone; hostJson in readPublicationFacts; hostJson in stage; pollUntilDone in main; readPublicationFacts in finish; readPublicationFacts in main; stage in main"
+      "count": 21,
+      "reason": "encodedInvocation in hostJson (5); finish in main (2); hostJson in finish; hostJson in main (6); hostJson in pollUntilDone; hostJson in readPublicationFacts; hostJson in stage; pollUntilDone in main; readPublicationFacts in finish; readPublicationFacts in main; stage in main"
     },
     "scripts/host-deploy-runner.mts": {
-      "count": 231,
-      "reason": "a PowerShell string in launchPowerShell; a PowerShell string in module scope; a PowerShell string in powershell; a PowerShell string in powershellAnswer; a PowerShell string in runChild (9); a PowerShell string in runUpdateChild; activateAfterOpen in finish; activateAfterOpen in settle; ask in unpack (2); checkResumes in checkUpdatedHerdr; checkTargetInstall in recheck; checkTargetInstall in unpack; checkUpdatedHerdr in checkUpdatedHost; checkUpdatedHost in runGo (2); checkUpdatedHost in verifyPendingOutage; deploy in module scope; deploy in startOrResumeCheck; endUpdate in module scope; extract in placeRelease; extract in unpack; finish in recoverUpdate (2); finishFailure in runGo; finishStoreSave in resumeForward; finishStoreSave in saveStores; herdrBaseline in rollBack; herdrListing in agentLister; herdrListing in listing; herdrReader in readHerdr; hostFingerprintReader in resolvePendingFailure; hostFingerprintReader in saveStores; hostState in finishStoreSave; hostState in restoreForRollback; installAfterOpen in activateAfterOpen; installTarget in deploy; interruptedCanary in recover; lastReadBeforeLine in prepare; launchPowerShell in powershell; launchPowerShell in runUpdateChild; listing in readAgents; listing in readHerdr; makePrivate in register; placeRelease in unpack; powershell in hostFingerprintReader; powershell in identity; powershell in interruptedRestoreInputs; powershell in makePrivate; powershell in module scope; powershell in onTimeout; powershell in powershell; powershell in readFacts; powershell in readHerdr; powershell in register; powershell in releaseRefusedTarget; powershell in requireCompletedInstall; powershell in resumeRestore; powershell in runUpdateChild; powershell in saveStores; powershell in scheduledUpdate; powershell in setRecoveryTask; powershell in startAndCheck; powershell in startTasks; powershell in stopTasks; powershell in verifyForwardReplay; powershell in verifyPendingOutage; powershell in waitForUpdateChild; powershellAnswer in powershell (2); preflight in module scope; preflight in onceNoJudgeRuns; preflight in prepare; prepare in runGo; prepareFailure in finishFailure; readAgents in lastReadBeforeLine; readAgents in trackReads (2); readFacts in preflight (2); readFacts in waitForOldHost; readHerdr in boundedHerdrRead (3); readHerdr in checkResumes; readHerdr in checkUpdatedHost; readHerdr in interruptedCanary; readHerdr in lastReadBeforeLine; readHerdr in prepare (8); readHerdr in readSnapshot (2); readHerdr in runGo (4); readHerdr in startOrResumeCheck; readHerdr in trackReads (3); readHerdr in updateRollback (2); readHerdr in verifyPendingOutage (3); readSnapshot in checkResumes; readSnapshot in herdrBaseline; readSnapshot in installTarget; readSnapshot in interruptedCanary; readSnapshot in lastReadBeforeLine; readSnapshot in rollBack; readSnapshot in runCanaryAttempts; readSnapshot in runDeployCanary; recoverStopped in recover; recoverUpdate in endUpdate; recoverUpdate in prepareFailure; recoverUpdate in runGo; recoverUpdate in scheduledUpdate (3); register in module scope; releaseRefusedTarget in requireCompletedInstall; requireCompletedInstall in installTarget; requireRestartChildGone in recoverStopped; requireRestartChildGone in restart; requireRestartChildGone in restartFailure; requireRestartChildGone in runUpdateChild; requireRestartChildGone in startRestored; resolvePendingFailure in recoverStopped; restart in recoverRefusal; restart in saveStores; restartFailure in restoreForRollback; restoreForRollback in resumeRestore; restoreForRollback in rollBack; resumeRestore in scheduledUpdate; rollBack in module scope; rollBack in recoverStopped; rollBack in runGo (2); rollBack in updateRollback (3); runCanaryAttempts in runDeployCanary; runChild in ask; runChild in checkTargetInstall; runChild in extract; runChild in herdrListing; runChild in hostState; runChild in installAfterOpen; runChild in installTarget; runChild in launchPowerShell; runChild in listing; runChild in module scope (2); runChild in rollBack; runChild in runCanaryAttempts; runChild in unpack; runDeployCanary in checkUpdatedHost; runDeployCanary in module scope; runGo in scheduledUpdate; runUpdateChild in checkTargetInstall; runUpdateChild in extract; runUpdateChild in hostState; runUpdateChild in installAfterOpen; runUpdateChild in installTarget; runUpdateChild in powershell; runUpdateChild in runCanaryAttempts; saveStores in module scope; saveStores in prepare; scheduledUpdate in module scope (2); settle in finishFailure; settle in runGo; startAndCheck in activateAfterOpen (2); startAndCheck in deploy; startAndCheck in recoverStopped; startAndCheck in restart; startAndCheck in restoreForRollback; startAndCheck in startRestored; startOrResumeCheck in runGo; startRestored in resumeRestore; startRestored in rollBack; startTasks in startAndCheck (2); stopTasks in finishStoreSave; stopTasks in resumeForward; stopTasks in resumeRestore; stopTasks in rollBack; stopTasks in saveStores; stopTasks in startRestored; trackReads in interruptedCanary; trackReads in preflight; trackReads in recoverStopped; trackReads in resumeForward; trackReads in verifyPendingOutage; unpack in module scope; unpack in prepare; updateRollback in recoverStopped; updateRollback in runGo; updateTaskIo in deploy; updateTaskIo in finishStoreSave; updateTaskIo in recoverStopped; updateTaskIo in resumeForward; updateTaskIo in rollBack; updateTaskIo in saveStores; verifyForwardReplay in resumeForward; verifyPendingOutage in resolvePendingFailure; waitForOldHost in preflight; waitForUpdateChild in endUpdate; waitForUpdateChild in extract; waitForUpdateChild in prepareFailure; waitForUpdateChild in recover; waitForUpdateChild in requireRestartChildGone; waitForUpdateChild in runUpdateChild (2); waitForUpdateChild in saveStores"
+      "count": 239,
+      "reason": "a PowerShell string in launchPowerShell; a PowerShell string in module scope; a PowerShell string in powershell; a PowerShell string in powershellAnswer; a PowerShell string in runChild (9); a PowerShell string in runUpdateChild; activateAfterOpen in finish; activateAfterOpen in settle; ask in unpack (2); checkResumes in checkUpdatedHerdr; checkTargetInstall in recheck; checkTargetInstall in unpack; checkUpdatedHerdr in checkUpdatedHost; checkUpdatedHost in runGo (2); checkUpdatedHost in verifyPendingOutage; deploy in module scope; deploy in startOrResumeCheck; endUpdate in module scope; extract in placeRelease; extract in unpack; finish in recoverUpdate (2); finishFailure in runGo; finishStoreSave in resumeForward; finishStoreSave in saveStores; herdrBaseline in rollBack; herdrBaseline in verifyRestoredHerdr; herdrListing in agentLister; herdrListing in listing; herdrReader in readHerdr; hostFingerprintReader in resolvePendingFailure; hostFingerprintReader in saveStores; hostState in finishStoreSave; hostState in restoreForRollback; installAfterOpen in activateAfterOpen; installTarget in deploy; interruptedCanary in recover; lastReadBeforeLine in prepare; launchPowerShell in powershell; launchPowerShell in runUpdateChild; listing in readAgents; listing in readHerdr; makePrivate in register; placeRelease in unpack; powershell in hostFingerprintReader; powershell in identity; powershell in interruptedRestoreInputs; powershell in makePrivate; powershell in module scope; powershell in onTimeout; powershell in powershell; powershell in readFacts; powershell in readHerdr; powershell in readRecoveryFacts; powershell in register; powershell in releaseRefusedTarget; powershell in requireCompletedInstall; powershell in resumeRestore; powershell in runUpdateChild; powershell in saveStores; powershell in scheduledUpdate; powershell in setRecoveryTask; powershell in startAndCheck; powershell in startTasks; powershell in stopTasks; powershell in waitForUpdateChild; powershellAnswer in powershell (2); preflight in module scope; preflight in onceNoJudgeRuns; preflight in prepare; prepare in runGo; prepareFailure in finishFailure; readAgents in lastReadBeforeLine; readAgents in trackReads (2); readFacts in preflight (2); readFacts in waitForOldHost; readHerdr in boundedHerdrRead (3); readHerdr in checkResumes; readHerdr in checkUpdatedHost; readHerdr in interruptedCanary; readHerdr in lastReadBeforeLine; readHerdr in prepare (8); readHerdr in readSnapshot (2); readHerdr in runGo (4); readHerdr in startOrResumeCheck; readHerdr in trackReads (3); readHerdr in updateRollback (2); readHerdr in verifyPendingOutage (3); readRecoveryFacts in rollbackBoot; readRecoveryFacts in verifyForwardReplay; readRecoveryFacts in verifyPendingOutage; readSnapshot in checkResumes; readSnapshot in herdrBaseline; readSnapshot in installTarget; readSnapshot in interruptedCanary; readSnapshot in lastReadBeforeLine; readSnapshot in runCanaryAttempts; readSnapshot in runDeployCanary; readSnapshot in verifyRestoredHerdr; readSnapshot in waitForRollbackHerdr; recoverStopped in recover; recoverUpdate in endUpdate; recoverUpdate in prepareFailure; recoverUpdate in runGo; recoverUpdate in scheduledUpdate (3); register in module scope; releaseRefusedTarget in requireCompletedInstall; requireCompletedInstall in installTarget; requireRestartChildGone in recoverStopped; requireRestartChildGone in restart; requireRestartChildGone in restartFailure; requireRestartChildGone in runUpdateChild; requireRestartChildGone in startRestored; resolvePendingFailure in recoverStopped; restart in recoverRefusal; restart in saveStores; restartFailure in restoreForRollback; restoreForRollback in resumeRestore; restoreForRollback in rollBack; resumeRestore in scheduledUpdate; rollBack in module scope; rollBack in recoverStopped; rollBack in runGo (2); rollBack in updateRollback (3); rollbackBoot in herdrBaseline; runCanaryAttempts in runDeployCanary; runChild in ask; runChild in checkTargetInstall; runChild in extract; runChild in herdrListing; runChild in hostState; runChild in installAfterOpen; runChild in installTarget; runChild in launchPowerShell; runChild in listing; runChild in module scope (2); runChild in register; runChild in rollBack; runChild in runCanaryAttempts; runChild in unpack; runDeployCanary in checkUpdatedHost; runDeployCanary in module scope; runGo in scheduledUpdate; runUpdateChild in checkTargetInstall; runUpdateChild in extract; runUpdateChild in hostState; runUpdateChild in installAfterOpen; runUpdateChild in installTarget; runUpdateChild in powershell; runUpdateChild in runCanaryAttempts; saveStores in module scope; saveStores in prepare; scheduledUpdate in module scope (2); settle in finishFailure; settle in runGo; startAndCheck in activateAfterOpen (2); startAndCheck in deploy; startAndCheck in recoverStopped; startAndCheck in restart; startAndCheck in restoreForRollback; startAndCheck in startRestored; startOrResumeCheck in runGo; startRestored in resumeRestore; startRestored in rollBack; startTasks in startAndCheck (2); stopTasks in finishStoreSave; stopTasks in resumeForward; stopTasks in resumeRestore; stopTasks in rollBack; stopTasks in saveStores; stopTasks in startRestored; trackReads in interruptedCanary; trackReads in preflight; trackReads in recoverStopped; trackReads in resumeForward; trackReads in verifyPendingOutage; unpack in module scope; unpack in prepare; updateRollback in recoverStopped; updateRollback in runGo; updateTaskIo in deploy; updateTaskIo in finishStoreSave; updateTaskIo in recoverStopped; updateTaskIo in resumeForward; updateTaskIo in rollBack; updateTaskIo in saveStores; verifyForwardReplay in resumeForward; verifyPendingOutage in resolvePendingFailure; verifyRestoredHerdr in rollBack; waitForOldHost in preflight; waitForRollbackHerdr in herdrBaseline; waitForUpdateChild in endUpdate; waitForUpdateChild in extract; waitForUpdateChild in prepareFailure; waitForUpdateChild in recover; waitForUpdateChild in requireRestartChildGone; waitForUpdateChild in runUpdateChild (2); waitForUpdateChild in saveStores"
     },
     "scripts/test-process-guard.mts": {
       "count": 53,

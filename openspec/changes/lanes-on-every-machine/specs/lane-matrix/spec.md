@@ -15,3 +15,13 @@ For each lane kind (Claude, Codex, gemini) on each fleet machine, a cell SHALL b
 #### Scenario: Kind not offered by the installed release
 - **WHEN** `cairn lane start` refuses the kind before any lane starts
 - **THEN** the cell is red unless the kind is not installed there by design, in which case it is marked not applicable with the reason
+
+### Requirement: Switch harness
+
+The first version SHALL let the operator choose **Switch harness** from an agent's right-click menu and choose another harness on the same machine.
+
+Operator decision (Dec 31, 2026, message `142092cbd3c24cc6b3d90333b99e39cf`, decision `7288469b-d2ec-49ee-b849-dbffaaaa06a9`): “I should just have the ability to right-click. [...] "Switch harness" actually would probably be the best one. Then I've right-clicked it and said "Codex" and that's all I need right now.”
+
+#### Scenario: The operator switches to Codex
+- **WHEN** the operator chooses Codex from **Switch harness**
+- **THEN** the switch starts a waiting Codex agent in the current agent's folder on the same machine before proceeding with the handover

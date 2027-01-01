@@ -27,11 +27,14 @@ import { AgentMessageStore, type NewAgentMessage } from "../src/agent-message-st
 import { SenderIdentityStore } from "../src/sender-identity.ts";
 import WebSocket, { type RawData } from "ws";
 import { composeSidecar } from "../src/compose.ts";
+import { FeedConsumer } from "../src/feed/consumer.ts";
+import { openAsks } from "../src/operator-asks.ts";
 import { recordMoveOutcome, recordOpenMove } from "@cairn/contract/host-record";
 import { LaneAutoClose } from "../src/router/lane-auto-close.ts";
 import { gatewayHealthBinding } from "@cairn/connector";
 import { fleetGatewayCaPath } from "../src/fleet-model-gateway.ts";
 import { REPORT_HOLD_MS } from "../src/router/report-prompts.ts";
+import { OCCUPIED_LINE_RETRY_MS } from "../src/input/index.ts";
 import { runClientHello, type HelloResult } from "../src/handshake/hello.ts";
 import { ACCESS_AUDIENCE_TAG, ACCESS_TEAM_DOMAIN, ALLOWED_ORIGIN, TEST_HANG_CEILING_MILLISECONDS, UNTRUSTED_ORIGIN, openLocalPage, openWebSocket, withTestDeadline } from "./helpers.mts";
 import { CompositionFeedServer } from "./composition-daemon-server.mts";
@@ -206,6 +209,8 @@ async function startWorld(context: TestContext, profile?: { separation?: () => P
     laneModelSettings?: true;
     savedLanes?: readonly (object | undefined)[];
     savedMessages?: readonly NewAgentMessage[];
+    beforeCompose?: (statePath: string) => void;
+    feedSources?: NonNullable<Parameters<typeof composeSidecar>[1]>["feedSources"];
     killTiming?: Partial<CairnConfig["kill"]>;
     minimumActionBudgetMs?: number;
     boundPrompt?: true;
@@ -248,6 +253,7 @@ async function startWorld(context: TestContext, profile?: { separation?: () => P
     record.close();
   }
   await saveStores(root, config.sidecar.fleet!.statePath, report?.savedLanes, report?.savedMessages);
+  report?.beforeCompose?.(config.sidecar.fleet!.statePath);
   seedTrackedItem(config, config.sidecar.fleet!.statePath, report?.trackedItem);
   if (report?.reviewCheckpoint) config.input.daemonCallDeadlineMilliseconds = 2_000;
   if (profile?.sharedAuthor) config.daemon = { ...config.daemon, nodeId: LANE_NODE_ID };
@@ -282,6 +288,7 @@ async function startWorld(context: TestContext, profile?: { separation?: () => P
   }
   const sidecar = await composeSidecar(config, { onDiagnostic: (message) => { report?.diagnostics?.push(String(message)); }, ...report?.timing, ...report?.release,
     stateEnvironment: { XDG_STATE_HOME: stateHome },
+    feedSources: report?.feedSources,
     resetNewsIO: report?.resetNewsIO,
     ...(report?.laneModelSettings ? { laneTemplatesPath: join(root, "lane-templates.json") } : {}),
     ...(keys === undefined ? {} : {
@@ -1472,6 +1479,17 @@ async function autoCloseHost(context: TestContext, options: NonNullable<Paramete
   const lane = await openLane(world);
   lane.socket.send(JSON.stringify({ type: "agent.feed.subscribe", requestId: "auto-close-feed" }));
   const advance = (milliseconds: number) => { now += milliseconds; timer.advance(milliseconds); };
+  const connectorIdle = () => world.sidecar.connectorUplink?.actionDispatcher.pendingCount(LANE_NODE_ID) === 0;
+  const waitForParentDelivery = (delivered: () => boolean, description: string, messages = lane.messages) => waitFor(() => {
+    if (delivered()) return true;
+    const parent = messages.findLast(message => message.type === "agent.state" && message.sessionId === SESSION_ID);
+    if (parent?.state === "waiting" && timer.timeoutDelays().includes(OCCUPIED_LINE_RETRY_MS)
+      && connectorIdle()) {
+      context.diagnostic("Stepped the held parent delivery retry");
+      advance(OCCUPIED_LINE_RETRY_MS);
+    }
+    return false;
+  }, description);
   const attach = async (identity: CompletingIdentity, source: RawAgentSnapshot = completingSnapshot(identity)) => {
     const sender = () => lane.messages.filter(message => message.type === "agent.state").findLast(message => message.sessionId === identity.session);
     const closes = () => world.actionRequests.filter(request => request.action === "pane.close" && request.payload.paneId === identity.pane);
@@ -1500,7 +1518,7 @@ async function autoCloseHost(context: TestContext, options: NonNullable<Paramete
     };
     const send = async (text = doneReportOf(identity), id = identity.sendId, request = identity.reportRequest) => {
       laneReport(lane, id, text, request);
-      await waitFor(() => replyTo(lane.messages, request, "prompt.delivered") !== undefined, "the report was written");
+      await waitForParentDelivery(() => replyTo(lane.messages, request, "prompt.delivered") !== undefined, "the report was written");
     };
     const depart = async () => {
       const occurrence = sender();
@@ -1513,7 +1531,7 @@ async function autoCloseHost(context: TestContext, options: NonNullable<Paramete
     const released = () => lane.messages.some(message => message.type === "lease.released" && message.sessionId === identity.session);
     const skipped = () => laneDiagnostics().some(line => line.includes('"action":"skip"'));
     return { world, lane, timer, diagnostics, laneDiagnostics, identity, advance, sender, finish, send, closes, depart, reopenNotices, released,
-      skipped, savedPhase };
+      skipped, savedPhase, waitForParentDelivery, connectorIdle };
   };
   const subcase = (context: TestContext, label: string, identity: CompletingIdentity,
     body: (rig: Awaited<ReturnType<typeof attach>>) => Promise<void>) => context.test(label, async () => {
@@ -1524,7 +1542,7 @@ async function autoCloseHost(context: TestContext, options: NonNullable<Paramete
 }
 
 void test("a written DONE closes at 30 seconds and announces a reopen only after departure", async (context) => {
-  const { world, lane, timer, diagnostics, sender, finish, send, closes } = await autoCloseWorld(context,
+  const { world, lane, timer, diagnostics, sender, finish, send, closes, waitForParentDelivery } = await autoCloseWorld(context,
     { savedLanes: [savedCompletingLane({ replyFields: { permissionMode: "bypass" } })] });
   await send();
   assert.equal(timer.timeoutDelays().includes(30_000), false);
@@ -1542,7 +1560,7 @@ void test("a written DONE closes at 30 seconds and announces a reopen only after
   world.control.send(serializeFrame({ type: "connector.feed", event: { event: "pane.closed",
     data: { pane_id: completingLane.pane_id, workspace_id: completingLane.workspace_id } } }));
   const closeNotice = () => world.actionRequests.find(request => request.action === "agent.prompt" && request.payload.text.includes("lane reopen"));
-  await waitFor(() => closeNotice() !== undefined, "the parent gets a close notice after the pane departs");
+  await waitForParentDelivery(() => closeNotice() !== undefined, "the parent gets a close notice after the pane departs");
   const notice = closeNotice();
   assert.ok(notice?.action === "agent.prompt");
   assert.match(notice.payload.text, /cairn lane reopen completing-lane --machine lane-member --brief <file>/u);
@@ -1599,7 +1617,7 @@ void test("a DONE sent as a message holds off the no-report notice and closes it
   await waitFor(() => rig.closes().length === 1, "the lane's pane is closed");
   await rig.depart();
   // The parent's notices are typed in order, so one about a missing report would stand before this one.
-  await waitFor(() => typed().some((text) => text.includes("lane reopen")), "the parent hears that the lane closed");
+  await rig.waitForParentDelivery(() => typed().some(text => text.includes("lane reopen")), "the parent hears that the lane closed");
   assert.equal(typed().length, 2, typed().join("\n---\n"));
 });
 
@@ -1623,7 +1641,9 @@ void test("a stored cairn-report closes a one-shot lane without a missing-report
     db.exec("DROP TRIGGER hold_notice"); rig.advance(Math.min(...rig.timer.timeoutDelays())); await waitFor(() => entries().length >= 3, "the reopen notice reaches the inbox");
     assert.deepEqual(entries().map(row => row.box), ["lanes", "lanes", "lanes"]); assert.match(JSON.stringify(entries()), /Implemented close timing.*lane reopen/u);
     rig.lane.socket.send(JSON.stringify({ ...reportTarget, type: "session.prompt", requestId: "image-report", epoch: 1, takeover: true, prompt: "Image", attachments: [{ data: "iVBORw0KGgo=" }] }));
-    await waitFor(() => (["error", "prompt.delivered"] as const).some(type => replyTo(rig.lane.messages, "image-report", type) !== undefined), "the attachment route answers"); assert.equal(entries().length, 3);
+    await rig.waitForParentDelivery(() => (["error", "prompt.delivered"] as const)
+      .some(type => replyTo(rig.lane.messages, "image-report", type) !== undefined), "the attachment route answers");
+    assert.equal(entries().length, 3);
   } finally { db.close(); }
 });
 void test("the composed host stores a lane message in its orchestrator inbox without typing", async (context) => {
@@ -1674,6 +1694,52 @@ void test("the composed host reads the predecessor inbox and routes new parent m
   assert.deepEqual(reply.result.entries.map(entry => entry.text).sort(), ["after-switch", "before-switch"]);
 });
 
+void test("a composed host restates saved parents at startup and refuses the replaced spawn parent", async context => {
+  const predecessor = { kind: "session", node: LANE_NODE_ID, value: JSON.stringify(["claude", SESSION_ID]) } as const;
+  const successor = { kind: "session", node: LANE_NODE_ID, value: JSON.stringify(["codex", "successor-session"]) } as const;
+  const child = { ...completingLane, parent_link: { ref: predecessor, label: "lane-target" } };
+  const restated: Array<NonNullable<RawAgentSnapshot["parent_link"]>["ref"] | undefined> = [];
+  const restate: unknown = Reflect.get(FeedConsumer.prototype, "restateSuccessorParents");
+  assert.ok(typeof restate === "function");
+  context.mock.method(FeedConsumer.prototype, "restateSuccessorParents", function (this: FeedConsumer) {
+    let replaying = true;
+    const unsubscribe = this.subscribe(({ message }) => {
+      if (!replaying && message.type === "agent.state" && message.sessionId === completingSession) restated.push(message.parentRef);
+    });
+    replaying = false;
+    try { Reflect.apply(restate, this, []); } finally { unsubscribe(); }
+  });
+  const world = await startWorld(context, undefined, {
+    feedSources: [{ nodeId: OTHER_NODE_ID, subscribe(listener, lifecycle) {
+      lifecycle.open(1);
+      listener({ event: "agent.list", agents: [child] });
+      return () => {};
+    } }],
+    beforeCompose(statePath) {
+      const database = openAsks(`${statePath}.operator-asks`);
+      try {
+        database.prepare("INSERT INTO harness_switches VALUES (?, ?, ?, ?)").run("switch", predecessor.value,
+          JSON.stringify({ predecessor: { ref: predecessor, sessionRef: predecessor }, children: [] }),
+          JSON.stringify({ ref: successor, sessionRef: successor }));
+      } finally { database.close(); }
+    },
+  });
+  setReportParentRole(world, "orchestrator");
+  world.control.send(agentList("idle", [child]));
+  const browser = await openBrowser(world);
+  browser.socket.send(JSON.stringify({ type: "agent.feed.subscribe", requestId: "feed" }));
+  const lane = () => browser.messages.findLast(message => message.type === "agent.state" && message.sessionId === completingSession
+    && message.nodeId === LANE_NODE_ID);
+  await waitFor(() => lane() !== undefined, "the lane is listed");
+  assert.partialDeepStrictEqual(lane(), { parentRef: successor });
+  assert.deepEqual(restated, [successor], "composition republishes the early lane with its saved successor");
+  browser.socket.send(JSON.stringify({ type: "agent.spawn", requestId: "start", nodeId: LANE_NODE_ID, name: "worker", kind: "claude",
+    workingDirectory: "/repo", parentAgentId: "lane-target-terminal" }));
+  await waitFor(() => browser.messages.some(message => "requestId" in message && message.requestId === "start"), "the start answers");
+  assert.partialDeepStrictEqual(replyTo(browser.messages, "start", "error"),
+    { message: "Parent agent lane-target-terminal is not live on machine lane-member" });
+});
+
 async function orchestratorWakeWorld(context: TestContext, requireIdleComposer?: true) {
   const now = Date.now();
   context.mock.timers.enable({ apis: ["Date"], now });
@@ -1694,7 +1760,8 @@ async function orchestratorWakeWorld(context: TestContext, requireIdleComposer?:
     } finally { db.close(); }
   };
   let stepped = now;
-  const advance = (milliseconds: number) => {
+  const advance = async (milliseconds: number) => {
+    await waitFor(rig.connectorIdle, "connector replies settle before stepping the wake clock");
     stepped += milliseconds;
     context.mock.timers.setTime(stepped);
     rig.advance(milliseconds);
@@ -1712,9 +1779,9 @@ void test("the composed host wakes an orchestrator after gathering lane mail and
   rig.world.control.send(agentList("idle", [completingLane], undefined, cairnId));
   await waitFor(() => rig.lane.messages.some(message => message.type === "agent.state" && message.cairnAgentId === cairnId),
     "the orchestrator gains a bound identity while its session-addressed mail waits");
-  rig.advance(14_999);
+  await rig.advance(14_999);
   assert.deepEqual(rig.prompts(), []);
-  rig.advance(1);
+  await rig.advance(1);
   await waitFor(() => rig.timer.timeoutDelays().includes(900_000) || rig.entries()[0]?.wake_problem !== null,
     "the first wake settles and arms its unread retry");
   assert.equal(rig.entries()[0]?.wake_problem, null);
@@ -1730,7 +1797,7 @@ void test("the composed host wakes an orchestrator after gathering lane mail and
   assert.equal(rig.timer.timeoutDelays().includes(900_000), false, "reading cancels the unread retry");
   await rig.send("second lane message");
   assert.ok(rig.timer.timeoutDelays().includes(15_000), "later lane mail gets a fresh gather");
-  rig.advance(15_000);
+  await rig.advance(15_000);
   await waitFor(() => rig.prompts().length === 2 || rig.entries()[1]?.wake_problem !== null, "the second wake reaches the connector");
   assert.equal(rig.entries()[1]?.wake_problem, null);
   assert.equal(rig.prompts().length, 2);
@@ -1755,7 +1822,7 @@ void test("the composed host records an orchestrator wake problem for a connecto
   const rig = await orchestratorWakeWorld(context);
   await rig.send("lane message for older connector");
   assert.ok(rig.timer.timeoutDelays().includes(15_000), "lane mail schedules a 15-second wake");
-  rig.advance(15_000);
+  await rig.advance(15_000);
   await waitFor(() => rig.entries()[0]?.wake_problem !== null, "the host records the wake problem");
   assert.equal(rig.entries()[0]?.wake_problem, "Connector cannot check the idle composer");
   assert.deepEqual(rig.prompts(), []);
@@ -1788,7 +1855,7 @@ void test("a message to a parent in a recorded terminal's pane is refused by the
 void test("a DONE written after turn end gets a full close window from its receipt", async (context) => {
   const rig = await autoCloseWorld(context, { holdReply: request => request.action === "agent.prompt" });
   laneReport(rig.lane, "00005925", doneReport);
-  await waitFor(() => rig.world.actionRequests.some(request => request.action === "agent.prompt"), "report reaches the connector");
+  await rig.waitForParentDelivery(() => rig.world.actionRequests.some(request => request.action === "agent.prompt"), "report reaches the connector");
   await rig.finish();
   assert.equal(rig.timer.timeoutDelays().includes(30_000), false);
   rig.advance(1_000);
@@ -1809,7 +1876,7 @@ void test("an unconfirmed close records departure and offers reopen regardless o
   const host = await autoCloseHost(context, { reportParentRole: "lane", savedLanes: identities.map(identity => savedCompletingLane({}, identity)),
     holdReply: request => request.action === "pane.close", killTiming: { deadlineMilliseconds: 1_000, daemonCallTimeoutMilliseconds: 5_000 } });
   for (const [index, order] of orders.entries()) await host.subcase(context, order, identities[index]!, async ({
-    world, timer, advance, finish, send, closes, depart, reopenNotices, released, skipped, savedPhase }) => {
+    world, timer, advance, finish, send, closes, depart, reopenNotices, released, skipped, savedPhase, waitForParentDelivery }) => {
     assert.equal(savedPhase(), "live");
     await send();
     await finish();
@@ -1830,7 +1897,7 @@ void test("an unconfirmed close records departure and offers reopen regardless o
       assert.deepEqual(reopenNotices(), []);
       await depart();
     }
-    await waitFor(() => reopenNotices().length > 0 || skipped(), "the auto-close attempt settles");
+    await waitForParentDelivery(() => reopenNotices().length > 0 || skipped(), "the auto-close attempt settles");
     assert.equal(savedPhase(), "done");
     assert.equal(reopenNotices().length, 1);
     if (order === "departure survives the observation deadline") assert.equal(stillWatchingAfterDeparture, false);
@@ -1847,7 +1914,7 @@ void test("a pre-send budget refusal cannot claim an independent departure", asy
   assert.deepEqual(rig.closes(), []);
   const watchSurvivedRefusal = rig.timer.timeoutDelays().includes(1_000);
   await rig.depart();
-  await waitFor(() => rig.skipped() || rig.reopenNotices().length > 0, "the close decision is visible");
+  await rig.waitForParentDelivery(() => rig.skipped() || rig.reopenNotices().length > 0, "the close decision is visible");
   assert.deepEqual(rig.reopenNotices(), []);
   assert.equal(rig.savedPhase(), "live");
   assert.equal(watchSurvivedRefusal, false);
@@ -1862,7 +1929,7 @@ void test("a connector refusal cannot claim a departure observed while its reply
   await rig.depart();
   rig.world.control.send(serializeFrame({ type: "connector.action.reply", requestId: rig.closes()[0]!.requestId,
     action: "pane.close", outcome: "refused", reason: { code: "budget-expired" } }));
-  await waitFor(() => rig.skipped() || rig.reopenNotices().length > 0, "the connector refusal settles");
+  await rig.waitForParentDelivery(() => rig.skipped() || rig.reopenNotices().length > 0, "the connector refusal settles");
   await waitFor(rig.released, "the connector refusal releases the lease");
   assert.deepEqual(rig.reopenNotices(), []);
   assert.equal(rig.savedPhase(), "live");
@@ -1884,7 +1951,7 @@ void test("an unknown close without departure expires and leaves no watch across
   assert.equal(rig.skipped(), false);
   rig.advance(1);
   assert.ok(rig.diagnostics.some(line => line.includes('"reason":"departure-unconfirmed"')));
-  await waitFor(() => rig.world.actionRequests.some(request => request.action === "agent.prompt"
+  await rig.waitForParentDelivery(() => rig.world.actionRequests.some(request => request.action === "agent.prompt"
     && request.payload.text.includes("stays open: the close was not confirmed.")), "the parent hears why it stays open");
   await waitFor(() => rig.timer.timeoutDelays().length === 0, "the notice settles");
   assert.equal(rig.savedPhase(), "live");
@@ -2076,7 +2143,7 @@ void test("an unsupported close stays final after a confirmed follow-up", async 
   assert.equal(rig.timer.timeoutDelays().includes(30_000), false);
   rig.advance(30_000);
   assert.equal(rig.closes().length, 1);
-  await waitFor(() => rig.world.actionRequests.some(request => request.action === "agent.prompt"
+  await rig.waitForParentDelivery(() => rig.world.actionRequests.some(request => request.action === "agent.prompt"
     && request.payload.text.includes("stays open: this kind cannot be closed.")), "the parent hears why it stays open");
 });
 
@@ -2117,7 +2184,7 @@ void test("only a matching one-shot row arms, and the parent hears why a one-sho
       assert.deepEqual(rig.closes(), []);
       const told = () => rig.world.actionRequests.filter(request => request.action === "agent.prompt"
         && request.payload.text.includes(`one-shot lane ${rig.identity.name} `));
-      if (why !== undefined) await waitFor(() => told().some(request => request.action === "agent.prompt"
+      if (why !== undefined) await rig.waitForParentDelivery(() => told().some(request => request.action === "agent.prompt"
         && request.payload.text.includes(`stays open: ${why}.`)), "the parent hears why");
       else assert.deepEqual(told(), []);
     });
@@ -2193,7 +2260,7 @@ void test("a report lost while the lane works is told once the turn has ended", 
   const loseReport = async (lane: typeof rig.lane, id: string) => {
     const before = lost();
     laneReport(lane, id, doneReport, `request-${id}`);
-    await waitFor(() => rig.world.actionRequests.some(request => request.action === "agent.prompt" && request.payload.text.includes(`[send ${id}]`)),
+    await rig.waitForParentDelivery(() => rig.world.actionRequests.some(request => request.action === "agent.prompt" && request.payload.text.includes(`[send ${id}]`)),
       "the connector sees the report");
     const closed = once(lane.socket, "close");
     lane.socket.close();
@@ -2202,14 +2269,14 @@ void test("a report lost while the lane works is told once the turn has ended", 
   };
   await loseReport(rig.lane, "00005925");
   endCompletingTurn(rig.world);
-  await waitFor(() => notices("stays open: its report was not confirmed.").length === 1, "the parent hears when the turn has ended");
+  await rig.waitForParentDelivery(() => notices("stays open: its report was not confirmed.").length === 1, "the parent hears when the turn has ended");
 });
 
 void test("a report lost while the lane works is not told when the lane sends it again", async (context) => {
   const rig = await autoCloseWorld(context, { holdReply: request => request.action === "agent.prompt" && request.payload.text.includes("[send 00005925]")
     && !request.payload.text.includes("Automated notice:") });
   laneReport(rig.lane, "00005925", doneReport);
-  await waitFor(() => rig.world.actionRequests.some(request => request.action === "agent.prompt" && request.payload.text.includes("[send 00005925]")),
+  await rig.waitForParentDelivery(() => rig.world.actionRequests.some(request => request.action === "agent.prompt" && request.payload.text.includes("[send 00005925]")),
     "the connector sees the report");
   const closed = once(rig.lane.socket, "close");
   rig.lane.socket.close();
@@ -2218,7 +2285,7 @@ void test("a report lost while the lane works is not told when the lane sends it
   const again = await openLane(rig.world);
   again.socket.send(JSON.stringify({ type: "agent.feed.subscribe", requestId: "auto-close-feed-again" }));
   laneReport(again, rig.identity.laterSendId, doneReport, "report-again");
-  await waitFor(() => replyTo(again.messages, "report-again", "prompt.delivered") !== undefined, "the second report is written");
+  await rig.waitForParentDelivery(() => replyTo(again.messages, "report-again", "prompt.delivered") !== undefined, "the second report is written", again.messages);
   endCompletingTurn(rig.world);
   await waitFor(() => rig.diagnostics.some(line => line.includes('"action":"arm"')), "the close is armed");
   rig.advance(30_000);
@@ -2276,7 +2343,7 @@ void test("a live child or a blocked or departed parent keeps the lane open at t
 void test("a disconnected DONE report stays unconfirmed and leaves the lane open", async (context) => {
   const rig = await autoCloseWorld(context, { holdReply: request => request.action === "agent.prompt" && request.payload.text.includes(doneReport) });
   laneReport(rig.lane, "00005925", doneReport);
-  await waitFor(() => rig.world.actionRequests.some(request => request.action === "agent.prompt" && request.payload.text.includes(doneReport)),
+  await rig.waitForParentDelivery(() => rig.world.actionRequests.some(request => request.action === "agent.prompt" && request.payload.text.includes(doneReport)),
     "the connector sees the report without acknowledging it");
   setReportParentRole(rig.world, "orchestrator");
   await rig.finish();
@@ -2308,7 +2375,7 @@ void test("an unsupported close is final for the lane", async (context) => {
   assert.equal(rig.timer.timeoutDelays().includes(30_000), false);
   rig.advance(30_000);
   assert.equal(rig.closes().length, 1);
-  await waitFor(() => rig.world.actionRequests.some(request => request.action === "agent.prompt"
+  await rig.waitForParentDelivery(() => rig.world.actionRequests.some(request => request.action === "agent.prompt"
     && request.payload.text.includes("stays open: this kind cannot be closed.")), "the parent hears why it stays open");
 });
 
@@ -2962,18 +3029,21 @@ void test("the operator's status of an out-of-date machine carries its update co
 void test("CAI-7075: a click updates an out-of-date machine, a failed one is offered again, and the command goes with the new build", async (context) => {
   const [build, oldBuild] = ["a".repeat(40), "b".repeat(40)];
   const bootstrapUrl = `https://downloads/builds/cairn-bootstrap-${build}${[".tar", "gz"].join(".")}`;
-  const world = await startWorld(context, undefined, { release: { releaseBuild: build, bootstrapUrl } });
+  const diagnostics: string[] = [];
+  const world = await startWorld(context, undefined, { release: { releaseBuild: build, bootstrapUrl }, diagnostics });
   world.control.send(serializeFrame({ type: "connector.heartbeat", nonce: "1", sentAtMilliseconds: 1, harness: harness(build, 9) }));
   const operator = await openBrowser(world);
   const status = () => operator.messages.filter((message) => message.type === "agent.feed.status").filter((message) => message.nodeId === OTHER_NODE_ID).at(-1);
   const run = () => operator.messages.filter((message) => message.type === "machine.update.list").at(-1)?.runs[0];
   const sent: ConnectorActionRequestFrame[] = [];
+  const heartbeats = new Set<string>();
   let exitCode: number | undefined;
   let heldAcknowledgements: (() => void)[] | undefined = [];
   const dial = async (release: string, generation: number, reports: Readonly<{ os?: string; updateNeedsPassword?: true }> = {}) => {
     const member = await openUplinkSocket(world.register, world.uplinkPort, machineSubprotocols(OTHER_SECRET));
     member.on("message", (data: RawData) => {
       const frame = frameOf(data);
+      if (frame.type === "connector.heartbeat.ack") heartbeats.add(frame.nonce);
       if (frame.type === "connector.fence") {
         const acknowledge = () => member.send(serializeFrame({ type: "connector.fence.ack", fence: Number(frame.fence), legId: release, daemonGeneration: 1 }));
         if (heldAcknowledgements === undefined) acknowledge();
@@ -3012,6 +3082,8 @@ void test("CAI-7075: a click updates an out-of-date machine, a failed one is off
   // Changing actions are listed only once the machine has acknowledged the fence.
   await waitFor(() => status()?.updateCommand !== undefined && status()?.terminals === true && status()?.actionCapabilities?.includes("terminal.run") === true,
     "the command of a machine behind that runs commands, which the page needs to offer Update");
+  old.send(serializeFrame({ type: "connector.feed", event: { event: "agent.list", fresh: true, agents: [] } }));
+  await waitFor(() => status()?.rosterComplete === true, "the old connection's agent list");
   const { updateCommand } = status()!;
   assert.deepEqual([status()?.build, status()?.corpusTools], [oldBuild, { claude: "registered", codex: "missing" }]);
   // Setup registers the tools while the machine stays connected; an unreadable file leaves its kind out.
@@ -3044,12 +3116,30 @@ void test("CAI-7075: a click updates an out-of-date machine, a failed one is off
   await click(randomUUID(), failedRun);
   exitCode = 0;
   await waitFor(() => run()?.state === "exited", "the update's exit code");
-  assert.equal(machineUpdateOutcome(run()!), "waiting");
+  assert.equal(machineUpdateOutcome(run()!), "checking");
   assert.equal(status()?.updateCommand, updateCommand, "the old connector is still the one connected");
+  old.send(serializeFrame({ type: "connector.feed.status", status: "feed-unavailable", reason: "herdr event socket closed" }));
+  old.send(serializeFrame({ type: "connector.heartbeat", nonce: "feed-lost", sentAtMilliseconds: 3 }));
+  await waitFor(() => heartbeats.has("feed-lost"), "the unavailable feed to be read");
   old.terminate();
+  await waitFor(() => diagnostics.some(line => line.includes('"action":"control-close"') && line.includes(OTHER_NODE_ID)), "the control connection to close");
+  operator.socket.send(JSON.stringify({ type: "machine.update.output", requestId: "close-barrier", nodeId: OTHER_NODE_ID }));
+  await waitFor(() => operator.messages.some(message => "requestId" in message && message.requestId === "close-barrier"), "the close barrier");
+  assert.equal(run()?.check?.reason, "Not connected");
+  const preceding = await dial(oldBuild, 8);
+  preceding.send(serializeFrame({ type: "connector.feed", event: { event: "agent.list", fresh: true, agents: [] } }));
+  await waitFor(() => status()?.status === "feed-available" && status()?.rosterComplete === true, "the preceding connection's agent list");
   const updated = await dial(build, 9);
   await waitFor(() => run()?.reportedBuild !== undefined && status()?.status === "feed-available" && status()?.updateCommand === undefined, "the updated machine without a command");
   assert.deepEqual([run()?.reportedBuild, machineUpdateOutcome(run()!)], [build, "checking"]);
+  updated.send(moveList([moveSnapshot("replacement", "claude", "working")]));
+  await waitFor(() => operator.messages.some(message => message.type === "agent.state" && message.agentId === "replacement-terminal"), "the replacement list");
+  operator.socket.send(JSON.stringify({ type: "machine.update.output", requestId: "list-barrier", nodeId: OTHER_NODE_ID }));
+  await waitFor(() => operator.messages.some(message => "requestId" in message && message.requestId === "list-barrier"), "the list barrier");
+  assert.equal(machineUpdateOutcome(run()!), "updated", "the update list arrived without a request");
+  operator.socket.send(JSON.stringify({ type: "machine.update.check", requestId: "list-received", nodeId: OTHER_NODE_ID, runId: run()!.id }));
+  await waitFor(() => operator.messages.some(message => message.type === "machine.update.result" && message.requestId === "list-received"), "the old page's reply");
+  assert.equal(machineUpdateOutcome(run()!), "updated");
   // The composed host has to pass the word to stop an update on to the run.
   updated.terminate();
   const behind = await dial(oldBuild, 8);

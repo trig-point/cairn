@@ -1,3 +1,4 @@
+import { PRODUCT_NAME } from "@cairn/contract/config-values";
 import type { MachineFeed } from "../../shared/fleet/model.ts";
 import type { SpawnDraft } from "./state.ts";
 
@@ -18,7 +19,7 @@ export function bypassAvailability(machineFeed: MachineFeed | undefined): Bypass
   }
   return {
     available: false,
-    reason: machineFeed.bypass === "not-allowed" ? "Not allowed on this machine" : "Update Cairn on this machine",
+    reason: machineFeed.bypass === "not-allowed" ? "Not allowed on this machine" : `Update ${PRODUCT_NAME} on this machine`,
   };
 }
 

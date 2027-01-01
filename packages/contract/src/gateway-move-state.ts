@@ -1,7 +1,18 @@
-import { isAbsolute } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { z } from "zod";
-import { gatewayDockerEndpointSchema, MODEL_BALANCER_IDS } from "./config.ts";
+import { gatewayDockerEndpointSchema, MODEL_BALANCER_IDS, withSystemHome, type ConfigEnvironment } from "./config.ts";
 import { recordNumberSchema } from "./fleet/role-number.ts";
+import { GATEWAY_ROLE_SAVED_FILE } from "./host-state-list.ts";
+import { resolveHostInstallPaths } from "./install-config.ts";
+
+export const CLEANUP_GATEWAYS = "--cleanup-gateways";
+export const DISCARD_GATEWAY_ROLE_PLAN = "--discard-gateway-role-plan";
+export const GATEWAY_ROLE_CLEANUP_COMMAND = `cairn role-move end ${CLEANUP_GATEWAYS}`;
+export const GATEWAY_ROLE_DISCARD_COMMAND = `cairn role-move end ${DISCARD_GATEWAY_ROLE_PLAN}`;
+
+export function gatewayRoleSavedPath(environment: ConfigEnvironment): string {
+  return join(resolveHostInstallPaths(withSystemHome(environment), "").cairnState, GATEWAY_ROLE_SAVED_FILE);
+}
 
 const name = z.string().min(1);
 const checksum = z.string().regex(/^[0-9a-f]{64}$/u);

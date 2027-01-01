@@ -110,6 +110,10 @@ export type StoredObservation<Role extends EvidenceRole> = Exclude<Observation<R
 export type ClearResult = Readonly<{ kind: "cleared"; before: number; after: number }> | Busy;
 /** A read the store dropped as busy at begin or commit, keyed by `requestKey`. Held in memory only, so a restart drops it. */
 export type LostAttempt = Readonly<{ itemId?: string }>;
+export type DirectorSweepRecord = Readonly<{
+  findings: readonly Readonly<{ key: string; seenAt: number; toldAt: number | null }>[];
+  pending: Readonly<{ id: string; text: string; keys: readonly string[] }> | null;
+}>;
 
 const MIRROR_OUTCOMES = ["pending", "synced", "failed", "not-synchronized"] as const;
 type MirrorOutcome = (typeof MIRROR_OUTCOMES)[number];
@@ -252,6 +256,19 @@ export const MIGRATIONS = [
   `CREATE TABLE required_checks (sequence INTEGER PRIMARY KEY, repository TEXT NOT NULL, branch TEXT NOT NULL, checks TEXT,
     first_read_at TEXT, read_at TEXT, failure TEXT, failed_at TEXT) STRICT`,
   "ALTER TABLE tracked_items ADD COLUMN workflow_override TEXT",
+  "CREATE TABLE director_sweeps (director TEXT PRIMARY KEY, record TEXT NOT NULL CHECK (json_valid(record))) STRICT",
+  `CREATE TABLE ticket_move_workflows (
+    connection_id TEXT NOT NULL, project_id TEXT NOT NULL, first_seen TEXT NOT NULL,
+    PRIMARY KEY (connection_id, project_id)
+  ) STRICT;
+  CREATE TABLE ticket_moves (
+    connection_id TEXT NOT NULL, issue_id TEXT NOT NULL, trigger TEXT NOT NULL, pull_request TEXT NOT NULL,
+    project_id TEXT NOT NULL, ticket_key TEXT NOT NULL, merged_at TEXT NOT NULL, revision TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('pending', 'sent', 'accepted', 'settled')),
+    target_id TEXT, decision_at REAL, source_at REAL, outcome TEXT CHECK (outcome IN ('target', 'left', 'cannot-tell')), failure TEXT, addresses TEXT,
+    PRIMARY KEY (connection_id, issue_id, trigger, pull_request)
+  ) STRICT;
+  CREATE INDEX ticket_moves_by_project ON ticket_moves (connection_id, project_id)`,
 ] as const;
 export const SCHEMA_VERSION = MIGRATIONS.length + 1;
 /** The mirrors column each checkpoint field writes; a hand-written totality test pins it (CAI-1611). */
@@ -280,12 +297,26 @@ const SELECT_ITEMS = `SELECT tracked_items.*, tracked_initiatives.name AS initia
 const SELECT_OBSERVATION = "SELECT * FROM observations WHERE role = ? AND connection_id = ? AND external_id = ? AND scope_key = ?";
 const SELECT_SUBJECT_OBSERVATIONS = "SELECT * FROM observations WHERE role = ? AND connection_id = ? AND external_id = ? ORDER BY sequence DESC";
 const SELECT_ROLE_OBSERVATIONS = "SELECT * FROM observations WHERE role = ? ORDER BY sequence DESC, scope_key";
+const SELECT_OBSERVATION_KEYS = "SELECT connection_id, external_id, scope_key, sequence FROM observations WHERE role = ? ORDER BY sequence DESC, scope_key";
 
 type ObservationEntry = Readonly<{ key: string; row: Row }>;
 type ParsedObservation = Readonly<{ row: Row; value: StoredObservation<EvidenceRole> }>;
 type ObservationRows = Readonly<{
   subjects: Map<string, Map<string, ObservationEntry>>;
   parsed: Map<string, ParsedObservation>;
+  prStatuses: Map<string, ObservationEntry>;
+}>;
+type CachedObservationRows = Readonly<{ version: number; changes: number; rows: ObservationRows }>;
+
+type TicketMoveKey = Readonly<{ issue: ExternalRef; trigger: "merge"; pullRequest: ExternalRef }>;
+export const HISTORY_WAIT_INTERVALS = 2;
+export type TicketMoveState =
+  | Readonly<{ kind: "pending"; since: number; failure: string | null }>
+  | Readonly<{ kind: "sent" | "accepted"; targetId: string; since: number; sourceAt: number; failure: string | null }>
+  | Readonly<{ kind: "settled"; outcome: "target"; targetId: string }>
+  | Readonly<{ kind: "settled"; outcome: "left" | "cannot-tell" }>;
+export type TicketMove = TicketMoveKey & Readonly<{
+  projectId: string; ticketKey: string; mergedAt: string; revision: string; state: TicketMoveState; addresses?: readonly string[];
 }>;
 
 export class TrackedWorkStore {
@@ -295,7 +326,8 @@ export class TrackedWorkStore {
   readonly #issued = new WeakSet<object>();
   readonly #lost = new Map<string, LostAttempt>();
   readonly #observationStatements = new Map<string, ReturnType<TrackedWorkDatabase["prepare"]>>();
-  readonly #cachedObservations = new Map<EvidenceRole, Map<string, ParsedObservation>>();
+  // A local delete evicts its role before it runs: a replayed ticket can otherwise restore the same key and sequence.
+  readonly #cachedObservationRows = new Map<EvidenceRole, CachedObservationRows>();
   #observationRead: Map<EvidenceRole, ObservationRows> | undefined;
   #membershipGeneration = 0;
   #outsideGeneration = 0;
@@ -363,6 +395,7 @@ export class TrackedWorkStore {
     const countMerge = (): number => Number(this.#database.prepare("SELECT count(*) AS total FROM observations WHERE role = ?").get(evidenceRoleSchema.enum.merge)?.total);
     return writeTransaction(this.#database, () => {
       const before = countMerge();
+      this.#cachedObservationRows.delete(evidenceRoleSchema.enum.merge);
       this.#database.prepare("DELETE FROM observations WHERE role = ?").run(evidenceRoleSchema.enum.merge);
       return { kind: "cleared", before, after: countMerge() };
     });
@@ -514,6 +547,7 @@ export class TrackedWorkStore {
     if (item === undefined) return false;
     const drop = this.#database.prepare("DELETE FROM observations WHERE role = ? AND connection_id = ? AND external_id = ?");
     for (const role of [evidenceRoleSchema.enum.project, evidenceRoleSchema.enum.membership, evidenceRoleSchema.enum.keel, evidenceRoleSchema.enum.workflow, evidenceRoleSchema.enum["workflow-teams"]]) {
+      this.#cachedObservationRows.delete(role);
       if (drop.run(role, item.projectRef.connectionId, item.projectRef.externalId).changes === 0) continue;
       if (role !== evidenceRoleSchema.enum.keel) this.#membershipGeneration += 1;
       else this.#keelGenerations.set(refKey(item.projectRef), this.keelStamp(item.projectRef) + 1);
@@ -625,6 +659,25 @@ export class TrackedWorkStore {
   public saveNoticeToldAt(listener: string, at: string): Busy | Readonly<{ kind: "saved" }> {
     return writeTransaction(this.#database, () => {
       this.#database.prepare("INSERT OR REPLACE INTO notice_hours VALUES (?, ?)").run(listener, at);
+      return { kind: "saved" } as const;
+    });
+  }
+
+  public directorSweep(director: string): DirectorSweepRecord {
+    const row = this.#database.prepare("SELECT record FROM director_sweeps WHERE director = ?").get(director);
+    if (row === undefined) return { findings: [], pending: null };
+    const record = JSON.parse(String(row.record)) as DirectorSweepRecord;
+    if (!Array.isArray(record.findings) || !record.findings.every(({ key, seenAt, toldAt }) => typeof key === "string"
+      && Number.isFinite(seenAt) && (toldAt === null || Number.isFinite(toldAt)))) throw new Error("Invalid director sweep record");
+    if (record.pending !== null && (typeof record.pending?.id !== "string" || typeof record.pending.text !== "string"
+      || !Array.isArray(record.pending.keys) || !record.pending.keys.every((key) => typeof key === "string"))) throw new Error("Invalid director sweep pending notice");
+    return record;
+  }
+
+  public saveDirectorSweep(director: string, record: DirectorSweepRecord): Busy | Readonly<{ kind: "saved" }> {
+    return writeTransaction(this.#database, () => {
+      this.#database.prepare("DELETE FROM director_sweeps WHERE director <> ?").run(director);
+      this.#database.prepare("INSERT OR REPLACE INTO director_sweeps VALUES (?, ?)").run(director, JSON.stringify(record));
       return { kind: "saved" } as const;
     });
   }
@@ -964,6 +1017,7 @@ export class TrackedWorkStore {
           if (!links.some(({ prRef, addresses = [] }) => [prRef.externalId, ...addresses].some(under))) continue;
           tickets.push({ connectionId, externalId });
         }
+        this.#cachedObservationRows.delete(evidenceRoleSchema.parse(role));
         drop.run(role, connectionId, externalId);
       }
       return { kind: "dropped", tickets } as const;
@@ -992,9 +1046,33 @@ export class TrackedWorkStore {
   #observationRows(role: EvidenceRole, read: Map<EvidenceRole, ObservationRows>): ObservationRows {
     const loaded = read.get(role);
     if (loaded !== undefined) return loaded;
-    const previous = this.#cachedObservations.get(role);
+    if (this.#database.isTransaction) {
+      const rows = this.#loadObservationRows(role);
+      read.set(role, rows);
+      return rows;
+    }
+    this.#database.exec("BEGIN");
+    try {
+      const version = Number(this.#observationStatement("PRAGMA data_version").get()!.data_version);
+      const changes = Number(this.#observationStatement("SELECT total_changes() AS changes").get()!.changes);
+      const cached = this.#cachedObservationRows.get(role);
+      const rows = cached === undefined || cached.version !== version
+        ? this.#loadObservationRows(role, cached?.rows.parsed)
+        : cached.changes === changes ? cached.rows : this.#changedObservationRows(role, cached.rows);
+      this.#database.exec("COMMIT");
+      this.#cachedObservationRows.set(role, { version, changes, rows });
+      read.set(role, rows);
+      return rows;
+    } catch (error) {
+      if (this.#database.isTransaction) this.#database.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  #loadObservationRows(role: EvidenceRole, previous?: Map<string, ParsedObservation>): ObservationRows {
     const subjects: ObservationRows["subjects"] = new Map();
     const parsed: ObservationRows["parsed"] = new Map();
+    const prStatuses: ObservationRows["prStatuses"] = new Map();
     for (const row of this.#observationStatement(SELECT_ROLE_OBSERVATIONS).all(role)) {
       const subject = refKey({ connectionId: text(row.connection_id), externalId: text(row.external_id) });
       const scope = text(row.scope_key);
@@ -1002,13 +1080,37 @@ export class TrackedWorkStore {
       const prior = previous?.get(key);
       if (prior !== undefined && OBSERVATION_COLUMNS.every((column) => prior.row[column] === row[column])) parsed.set(key, prior);
       const entries = subjects.get(subject) ?? new Map<string, ObservationEntry>();
-      entries.set(scope, { key, row });
+      const entry = { key, row };
+      entries.set(scope, entry);
       subjects.set(subject, entries);
+      if (role === "pr-status") indexPrStatus(prStatuses, entry);
     }
-    this.#cachedObservations.set(role, parsed);
-    const rows = { subjects, parsed };
-    read.set(role, rows);
-    return rows;
+    return { subjects, parsed, prStatuses };
+  }
+
+  #changedObservationRows(role: EvidenceRole, cached: ObservationRows): ObservationRows {
+    const subjects: ObservationRows["subjects"] = new Map();
+    const parsed: ObservationRows["parsed"] = new Map();
+    const prStatuses: ObservationRows["prStatuses"] = new Map();
+    for (const row of this.#observationStatement(SELECT_OBSERVATION_KEYS).all(role)) {
+      const connectionId = text(row.connection_id);
+      const externalId = text(row.external_id);
+      const subject = refKey({ connectionId, externalId });
+      const scope = text(row.scope_key);
+      const key = JSON.stringify([subject, scope]);
+      const prior = cached.subjects.get(subject)?.get(scope);
+      const value = prior !== undefined && prior.row.sequence === row.sequence ? prior.row
+        : this.#observationStatement(SELECT_OBSERVATION).get(role, connectionId, externalId, scope);
+      if (value === undefined) throw new Error("Tracked work observation disappeared during read");
+      const entries = subjects.get(subject) ?? new Map<string, ObservationEntry>();
+      const entry = { key, row: value };
+      entries.set(scope, entry);
+      subjects.set(subject, entries);
+      if (role === "pr-status") indexPrStatus(prStatuses, entry);
+      const priorParsed = cached.parsed.get(key);
+      if (value === prior?.row && priorParsed !== undefined) parsed.set(key, priorParsed);
+    }
+    return { subjects, parsed, prStatuses };
   }
 
   public readObservation<Scope extends RefreshScope>(subject: ExternalRef, scope: Scope): Observation<Scope["role"]> {
@@ -1020,6 +1122,24 @@ export class TrackedWorkStore {
     }
     const row = this.#observationStatement(SELECT_OBSERVATION).get(scope.role, subject.connectionId, subject.externalId, key);
     return row === undefined ? { outcome: "unread" } : readObservation(row, scope.role) as Observation<Scope["role"]>;
+  }
+
+  public readPullRequestStatus(addresses: readonly string[]): Observation<"pr-status"> {
+    if (this.#observationRead !== undefined) {
+      const { prStatuses, parsed } = this.#observationRows("pr-status", this.#observationRead);
+      let newest: ObservationEntry | undefined;
+      for (const address of addresses) {
+        const match = prStatuses.get(address.toLowerCase());
+        if (match !== undefined && (newest === undefined || Number(match.row.confirmed_sequence) > Number(newest.row.confirmed_sequence))) {
+          newest = match;
+        }
+      }
+      return newest === undefined ? { outcome: "unread" } : parseObservationEntry(newest, "pr-status", parsed);
+    }
+    const row = this.#observationStatement(`SELECT * FROM observations WHERE role = 'pr-status'
+      AND lower(external_id) IN (SELECT value FROM json_each(?)) AND confirmed_outcome = 'read'
+      ORDER BY confirmed_sequence DESC LIMIT 1`).get(JSON.stringify(addresses.map(address => address.toLowerCase())));
+    return row === undefined ? { outcome: "unread" } : readObservation(row, "pr-status");
   }
 
   /** Changes with every stored attempt to read the membership, failed ones too, and tells that without parsing the snapshot. */
@@ -1152,6 +1272,57 @@ export class TrackedWorkStore {
   public mirrorRow(itemId: string): MirrorRow | undefined {
     const row = this.#database.prepare("SELECT * FROM mirrors WHERE item_id = ?").get(itemId);
     return row === undefined ? undefined : readMirrorRow(row);
+  }
+
+  public recordMoveWorkflow(project: ExternalRef, firstSeen: string | null): boolean {
+    const keys = [project.connectionId, project.externalId];
+    return writeTransaction(this.#database, () => {
+      if (firstSeen === null) this.#database.prepare("DELETE FROM ticket_move_workflows WHERE connection_id = ? AND project_id = ?").run(...keys);
+      else this.#database.prepare("INSERT INTO ticket_move_workflows VALUES (?, ?, ?) ON CONFLICT DO NOTHING").run(...keys, firstSeen);
+      return true;
+    }) === true;
+  }
+
+  public moveWorkflowSince(project: ExternalRef): string | null {
+    const row = this.#database.prepare("SELECT first_seen FROM ticket_move_workflows WHERE connection_id = ? AND project_id = ?").get(project.connectionId, project.externalId);
+    return row === undefined ? null : text(row.first_seen);
+  }
+
+  public ticketMoveState(key: TicketMoveKey): TicketMoveState | undefined {
+    const row = this.#database.prepare("SELECT * FROM ticket_moves WHERE connection_id = ? AND issue_id = ? AND trigger = ? AND pull_request = ?")
+      .get(...ticketMoveKey(key));
+    return row === undefined ? undefined : readTicketMoveState(row);
+  }
+
+  public saveTicketMove(move: TicketMove): boolean {
+    const { state } = move;
+    return writeTransaction(this.#database, () => this.#database.prepare(`INSERT INTO ticket_moves
+      (connection_id, issue_id, trigger, pull_request, project_id, ticket_key, merged_at, revision, kind, target_id, decision_at, source_at, outcome, failure, addresses)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT DO UPDATE SET project_id = excluded.project_id, ticket_key = excluded.ticket_key, kind = excluded.kind,
+        target_id = excluded."target_id", decision_at = excluded."decision_at", outcome = excluded."outcome", failure = excluded."failure",
+        source_at = excluded."source_at", addresses = excluded."addresses"
+      WHERE ticket_moves.kind <> 'settled'`).run(...ticketMoveKey(move),
+      move.projectId, move.ticketKey, move.mergedAt, move.revision, state.kind,
+      "targetId" in state ? state.targetId : null, state.kind === "settled" ? null : state.since, "sourceAt" in state ? state.sourceAt : null,
+      state.kind === "settled" ? state.outcome : null, state.kind === "settled" ? null : state.failure,
+      move.addresses === undefined ? null : JSON.stringify(move.addresses)).changes === 1) === true;
+  }
+
+  public projectTicketMoves(project: ExternalRef, pending = false): readonly TicketMove[] {
+    return this.#database.prepare(`SELECT * FROM ticket_moves WHERE connection_id = ? AND project_id = ?${pending ? " AND kind <> 'settled'" : ""} ORDER BY ticket_key`)
+      .all(project.connectionId, project.externalId).map((row) => ({
+        issue: { connectionId: project.connectionId, externalId: text(row.issue_id) }, trigger: "merge",
+        pullRequest: refFromKey(text(row.pull_request)), projectId: project.externalId, ticketKey: text(row.ticket_key),
+        mergedAt: text(row.merged_at), revision: text(row.revision), state: readTicketMoveState(row),
+        ...(row.addresses === null ? {} : { addresses: (JSON.parse(text(row.addresses)) as string[]).map(text) }),
+      }));
+  }
+
+  public hasPendingTicketMoves(project: ExternalRef, now: number, intervalMs: number): boolean {
+    return this.#database.prepare(`SELECT 1 FROM ticket_moves JOIN ticket_move_workflows USING (connection_id, project_id)
+      WHERE connection_id = ? AND project_id = ? AND kind <> 'settled' AND merged_at > first_seen AND decision_at > ? LIMIT 1`)
+      .get(project.connectionId, project.externalId, now - intervalMs * HISTORY_WAIT_INTERVALS) !== undefined;
   }
 
   /** Null when the item is not mirrored or its row is withdrawn. */
@@ -1379,6 +1550,15 @@ function readInitiative(row: Row): StoredInitiative {
   };
 }
 
+function indexPrStatus(statuses: ObservationRows["prStatuses"], entry: ObservationEntry): void {
+  if (entry.row.confirmed_outcome !== "read") return;
+  const address = text(entry.row.external_id).toLowerCase();
+  const previous = statuses.get(address);
+  if (previous === undefined || Number(entry.row.confirmed_sequence) > Number(previous.row.confirmed_sequence)) {
+    statuses.set(address, entry);
+  }
+}
+
 function parseObservationEntry<Role extends EvidenceRole>({ key, row }: ObservationEntry, role: Role, parsed: ObservationRows["parsed"]): StoredObservation<Role> {
   const previous = parsed.get(key);
   if (previous !== undefined) return previous.value as StoredObservation<Role>;
@@ -1426,6 +1606,34 @@ function readTimes(row: Row, prefix: Prefix): ReadTimes {
     readAt: timestamp.parse(row[`${prefix}read_at`]),
     sourceChangedAt: row[`${prefix}source_changed_at`] === null ? null : timestamp.parse(row[`${prefix}source_changed_at`]),
   };
+}
+
+function ticketMoveKey({ issue, trigger, pullRequest }: TicketMoveKey) {
+  return [issue.connectionId, issue.externalId, trigger, refKey(pullRequest)];
+}
+
+function refFromKey(key: string): ExternalRef {
+  const [connectionId, externalId] = JSON.parse(key) as unknown[];
+  return externalRefSchema.parse({ connectionId, externalId });
+}
+
+function readTicketMoveState(row: Row): TicketMoveState {
+  switch (row.kind) {
+    case "pending":
+      if (typeof row.decision_at === "number") return { kind: row.kind, since: row.decision_at, failure: nullableText(row.failure) };
+      break;
+    case "sent":
+    case "accepted":
+      if (typeof row.decision_at === "number" && typeof row.source_at === "number") {
+        return { kind: row.kind, targetId: text(row.target_id), since: row.decision_at, sourceAt: row.source_at, failure: nullableText(row.failure) };
+      }
+      break;
+    case "settled":
+      if (row.outcome === "target") return { kind: row.kind, outcome: row.outcome, targetId: text(row.target_id) };
+      if (row.outcome === "left" || row.outcome === "cannot-tell") return { kind: row.kind, outcome: row.outcome };
+      break;
+  }
+  throw new Error("Tracked work ticket move unreadable");
 }
 
 function text(value: unknown): string {

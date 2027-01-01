@@ -41,6 +41,7 @@ import type { SnapshotFile } from "../src/seat-snapshot.ts";
 import { commitMessages, createReviewSnapshot, excludedNotice, ReviewContextOverflow, snapshotGitEnvironment, type PatchExclusion, type ReviewSnapshotCache } from "../src/seat-snapshot.ts";
 import { gatewayConnectionBroke } from "../src/core/rate-limit-retry.ts";
 import { openSeatTransport, providerEndpoint, SeatConnectionClosedBeforeSend, SeatListenerUnconfirmed, SeatRequestNotSent, streamDoneWatcher } from "../src/seat-transport.ts";
+import { listenerFailureExit } from "../src/seat-listener-owner.ts";
 import { discoverSeatTools, seatToolDependencies, trustedSeatPath } from "../src/seat-tools.ts";
 import { isSeatProviderError, retryIdleSeat, type ReviewSeatResult } from "../src/seat-launcher.ts";
 import { subscriptionJudgeIdentity } from "../src/judge-identity-node.ts";
@@ -2509,6 +2510,27 @@ void test("the guarded transport identifies gateway resets before and after send
   }
 });
 
+void test("listener guard reasons reach the seat failure", { skip: unsupportedCredentialPlatform }, async context => {
+  const scratch = realpathSync.native(mkdtempSync(join(tmpdir(), "cairn-listener-reasons-")));
+  context.after(() => rmSync(scratch, { recursive: true, force: true }));
+  const executable = join(scratch, "guard-stand-in.mts");
+  writeFileSync(executable, `#!${process.execPath}\nprocess.stdin.resume(); process.stdin.on("end", () => process.exit(Number(process.argv[4])));\n`);
+  chmodSync(executable, 0o700);
+  const original = Object.getOwnPropertyDescriptor(process, "execPath")!;
+  Object.defineProperty(process, "execPath", { ...original, value: executable });
+  context.after(() => Object.defineProperty(process, "execPath", original));
+  for (const reason of ["owner reading unavailable", "owner reading failed", "wrong owner", "owner not visible before deadline",
+    "ambiguous socket rows", "malformed socket row", "socket holder unreadable",
+    "account unavailable", "invalid owner deadline", "invalid connection"] as const) {
+    const baseUrl = `http://127.0.0.1:${listenerFailureExit(reason)}/v1`;
+    const endpoint = new URL("/v1/chat/completions", baseUrl);
+    const credentialHeaderFile = writeOwnerCredential(createCredentialDirectory(scratch), "gateway", endpoint, "fixture-only");
+    const send = openSeatTransport({ kind: "gateway", baseUrl, credentialHeaderFile }, endpoint, context.signal);
+    await assert.rejects(send(endpoint.href, { method: "POST", body: "{}" }), error =>
+      error instanceof SeatListenerUnconfirmed && error.message === `Seat route listener could not be confirmed: ${reason}`);
+  }
+});
+
 void test("launches a pinned seat and isolates credential and route failures", { skip: unsupportedCredentialPlatform }, async (context) => {
   const scratch = realpathSync.native(mkdtempSync(join(tmpdir(), "cairn-seat-test-")));
   context.after(() => rmSync(scratch, { recursive: true, force: true }));
@@ -2756,7 +2778,8 @@ void test("launches a pinned seat and isolates credential and route failures", {
     const live = writeOwnerCredential(createCredentialDirectory(scratch), "gateway", new URL("/v1/chat/completions", unheld), "fixture-only");
     const refused = await launchReviewSeat({ ...options, providerUrls: { gateway: unheld }, ownerCeilingMs: 2_000,
       route: { kind: "gateway", baseUrl: unheld.href, credentialHeaderFile: live } });
-    assert.equal(refused.status === "unavailable" && refused.reason, "Seat route listener could not be confirmed");
+    assert.equal(refused.status === "unavailable" && refused.reason,
+      "Seat route listener could not be confirmed: owner not visible before deadline");
     // A control connection that does write shows the worker's count would catch bytes sent to it.
     const control = createConnection({ host: "127.0.0.1", port }).end("abc");
     context.after(() => control.destroy());
@@ -2936,12 +2959,18 @@ void test("review credentials use the required store and Windows reports contain
   assert.ok(store);
   const reading = { policy: "allowed" as const,
     ...reviewCliQualification("codex", "codex-cli 0.169.1", "Logged in using ChatGPT") };
-  recordReviewCredentials(directory, "codex-gpt-6.2-sol", {
-    reading, launcher, digest: reviewLauncherFingerprint(launcher), at: 100, store,
-  });
-  const codex = (platform: typeof process.platform, now = 101, codexHome = required, notBefore = 0) =>
-    readReviewCredentials(directory, platform, now, { home: directory, codexHome, codex: launcher, notBefore })
-      .find(row => row.seat === "codex-gpt-6.2-sol");
+  const pinned = "codex-gpt-6.2-sol";
+  const derived = "review.codex.high.gpt-6.2-sol";
+  for (const seat of [pinned, derived]) {
+    recordReviewCredentials(directory, seat, { reading, launcher, digest: reviewLauncherFingerprint(launcher), at: 100, store });
+  }
+  const credentials = (platform: typeof process.platform, now = 101, codexHome = required, notBefore = 0) =>
+    readReviewCredentials(directory, platform, now, { home: directory, codexHome, codex: launcher, notBefore });
+  const codex = (...args: Parameters<typeof credentials>) => credentials(...args).find(row => row.seat === pinned);
+  assert.equal(credentials(process.platform).find(row => row.seat === derived)?.login, "signed-in");
+  assert.equal(credentials(process.platform, 101, fallback).find(row => row.seat === derived)?.login, "unknown");
+  assert.equal(credentials("win32").some(row => row.seat === derived), false);
+  assert.equal(codex("win32")?.login, "unknown");
   assert.equal(codex(process.platform)?.login, "signed-in");
   assert.equal(codex(process.platform, 101, fallback)?.login, "unknown");
   assert.equal(codex(process.platform, 101, required, 101)?.login, "unknown");
@@ -2950,6 +2979,24 @@ void test("review credentials use the required store and Windows reports contain
   rmSync(join(required, "auth.json"));
   assert.equal(codex(process.platform)?.login, "unknown");
   assert.equal(codex("win32")?.platform, "supported");
+});
+
+void test("review credentials retain all four built-in rows and the freshest forty derived receipts", { skip: unsupportedCredentialPlatform }, context => {
+  const directory = realpathSync.native(mkdtempSync(join(tmpdir(), "cairn-review-evidence-")));
+  context.after(() => rmSync(directory, { recursive: true, force: true }));
+  const launcher = join(directory, "fixture-cli");
+  writeFileSync(launcher, "fixture", { mode: 0o700 });
+  const digest = reviewLauncherFingerprint(launcher);
+  const reading = { policy: "allowed", version: "qualified", login: "unqualified" } as const;
+  const derived = Array.from({ length: 42 }, (_unused, index) => `review.claude.high.fixture-${String(index).padStart(2, "0")}`);
+  const builtIn = ["codex-gpt-6.2-sol", "sonnet", "conventions", "musewonder-1.0"];
+  for (const seat of builtIn) recordReviewCredentials(directory, seat, { reading, launcher, digest, at: 1 });
+  for (const [index, seat] of derived.entries()) {
+    recordReviewCredentials(directory, seat, { reading, launcher, digest, at: 50 + index });
+  }
+  const rows = readReviewCredentials(directory, process.platform, 101, { home: directory, codex: launcher, claude: launcher });
+  assert.deepEqual(rows.map(row => row.seat), [...builtIn, ...derived.slice(2).reverse()]);
+  assert.equal(rows.find(row => row.seat === "sonnet")?.ageMs, 100);
 });
 
 void test("trace reader names the file and line of a partial or malformed record", () => {

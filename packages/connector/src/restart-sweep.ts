@@ -1,4 +1,4 @@
-import { shownSwitch, switchInEffect } from "./agent-identities.ts";
+import { holdsHarnessRestart, shownSwitch, switchInEffect } from "./agent-identities.ts";
 import { TERMINAL_NOT_RESET } from "./shell-prompt.ts";
 import { REFUSALS_BEFORE_STOPPING } from "./restart-sweep-switch.ts";
 import type { MuseConversationProcess } from "./muse-sessions.ts";
@@ -203,7 +203,7 @@ export class RestartSweep {
     // An open switch has its row from itself, whatever became of its agent or its pane.
     const rows = records.flatMap((record): AgentNotBack[] => {
       const saved = record.switch;
-      if (saved === undefined || saved.state === "closed" || entries.some((entry) => entry.cairnAgentId === record.cairnAgentId)) return [];
+      if (saved === undefined || (saved.state === "closed" && saved.reason !== "other-model") || entries.some((entry) => entry.cairnAgentId === record.cairnAgentId)) return [];
       const pane = this.switchHome(record, saved, lists)?.pane;
       return [{ cairnAgentId: record.cairnAgentId, ...(record.lastName === undefined ? {} : { name: record.lastName }), kind: record.agentKind,
         ...(pane === undefined ? {} : { paneId: pane.paneId }), reason: SWITCH_OPEN_REASON, working: false, switch: shownSwitch(saved) }];
@@ -412,7 +412,7 @@ export class RestartSweep {
     lists: RestartLists, epoch: number): Promise<boolean> {
     for (const record of records) {
       const entry = missing.get(record.cairnAgentId);
-      if (entry === undefined) continue;
+      if (entry === undefined || holdsHarnessRestart(record)) continue;
       // A dropped mark leaves nothing to start from, and must not stop the agents after it.
       if (record.attached === undefined) {
         this.options.run.forget(record.cairnAgentId);
@@ -894,15 +894,19 @@ export class RestartSweep {
   /** True only once the store reads back what was asked for. */
   private async markTried(cairnAgentId: string, tried: string | undefined, only?: string): Promise<boolean> {
     this.options.write((records) => {
-      const attached = records.find((record) => record.cairnAgentId === cairnAgentId)?.attached;
-      if (attached === undefined) return [];
+      const record = records.find((record) => record.cairnAgentId === cairnAgentId);
+      const attached = record?.attached;
+      if (record === undefined || attached === undefined || (tried !== undefined && holdsHarnessRestart(record))) return [];
       const { tried: before, ...mark } = attached;
       return before === tried || (only !== undefined && before !== only) ? [] : [{ cairnAgentId, attached: tried === undefined ? mark : { ...mark, tried } }];
     });
     await this.options.idle();
     const store = await this.options.read();
     const record = store.kind === "ok" ? store.records.find((candidate) => candidate.cairnAgentId === cairnAgentId) : undefined;
-    return record?.attached !== undefined && record.attached.tried === tried;
+    if (record?.attached === undefined || record.attached.tried !== tried) return false;
+    if (tried === undefined || !holdsHarnessRestart(record)) return true;
+    await this.markTried(cairnAgentId, undefined, tried);
+    return false;
   }
 }
 

@@ -229,6 +229,7 @@ void test("The live agent page passes Compact from the host to the button", asyn
   const browser = await chromium.launch({ headless: true });
   try {
     const page = await browser.newPage();
+    const feedSender = Promise.withResolvers<(message: ServerMessage) => void>();
     page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
     const nodeId = "machine-a";
     const sessionId = "session-a";
@@ -243,6 +244,7 @@ void test("The live agent page passes Compact from the host to the button", asyn
           protocolVersion: PROTOCOL_VERSION_MAX, protocolVersions: { min: PROTOCOL_VERSION_MIN, max: PROTOCOL_VERSION_MAX },
           capabilities: ["agent.compact"] });
         if (request.type === "agent.feed.subscribe") {
+          feedSender.resolve(send);
           send(agent);
           send({ type: "agent.feed.status", nodeId, status: "feed-available", actionCapabilities: ["agent.compact.proof"] });
         }
@@ -257,6 +259,13 @@ void test("The live agent page passes Compact from the host to the button", asyn
     await page.getByRole("heading", { name: "Compact test agent" }).waitFor();
     assert.equal(await compact.count(), 1);
     assert.equal(await compact.isEnabled(), true);
+    const send = await feedSender.promise;
+    send({ type: "agent.feed.status", nodeId, status: "feed-available", actionCapabilities: [], reason: "Reconnecting to machine-a." });
+    await page.waitForFunction(() => [...document.querySelectorAll("button")].some(button =>
+      button.title.startsWith("Update ") || button.title === "Reconnecting to machine-a."));
+    assert.equal(await compact.getAttribute("title"), "Reconnecting to machine-a.");
+    send({ type: "agent.feed.status", nodeId, status: "feed-available", actionCapabilities: ["agent.compact.proof"] });
+    await page.waitForFunction(() => [...document.querySelectorAll("button")].some(button => button.textContent === "Compact" && !button.disabled));
     await compact.click();
     await page.getByText("Updating handoff", { exact: true }).waitFor();
   } finally {

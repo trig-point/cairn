@@ -6,7 +6,7 @@ import { exactTableExists } from "./judge-owner.ts";
 import { activeReviewRoundClause } from "./query-review.ts";
 import { repoLinkOf, resolveRepoSpellings, storedRepoCounts } from "./repo-key.ts";
 import { readRepoLinks } from "./repository-links.ts";
-import { companiesNowOf, countReview, gaveReview, sameReviewer, uncounted, unrecordedRunsOf, type CountRound, type CountRun, type CountSetUp,
+import { companiesNowOf, countReview, gaveReview, heldSeatId, uncounted, unrecordedRunsOf, type CountRound, type CountRun, type CountSetUp, type ReviewAnswer,
   type ReviewCount } from "./review-count.ts";
 import type { ReviewRoundInput } from "./round/index.ts";
 import { sentName, type StampedHold } from "./round/payload.ts";
@@ -113,7 +113,7 @@ export function roundRunProblems(database: DatabaseSync, { repo, targetRef, runs
   return [
     ...runs.filter((run) => !stored(run)).map((run) => `no stored run ${run.runId} of ${run.machine} for ${targetRef}`),
     ...unnamed.map((hold) => `the decline for run ${hold.runId} of ${hold.machine} needs that run among this round's runs`),
-    ...declinedHolds.filter((hold) => !stored(hold)?.seats.some((seat) => seat.verdict === "HOLD" && sameReviewer(seat.seatId, hold.reviewer)))
+    ...declinedHolds.filter((hold) => heldSeatId(stored(hold)?.seats ?? [], hold.reviewer) === undefined)
       .map((hold) => `run ${hold.runId} of ${hold.machine} has no HOLD of ${hold.reviewer} to decline`),
   ];
 }
@@ -133,7 +133,7 @@ export type StoredRunSlice = Readonly<{
   filesNotInPatch: readonly string[];
   targetBranch: string;
   mergeBase: string;
-  seats?: readonly Readonly<{ status: string }>[];
+  seats?: readonly ReviewAnswer[];
 }>;
 
 export function readStoredRunSlices(database: DatabaseSync, keys: readonly Readonly<{ machine: string; runId: string }>[]): Map<string, StoredRunSlice> {
@@ -144,15 +144,15 @@ export function readStoredRunSlices(database: DatabaseSync, keys: readonly Reado
       CASE WHEN json_valid(body_json) AND json_type(body_json, '$.filesNotInPatch') = 'array' THEN json_extract(body_json, '$.filesNotInPatch') ELSE NULL END AS files_not_in_patch_json,
       CASE WHEN json_valid(body_json) AND json_type(body_json, '$.targetBranch') = 'text' THEN json_extract(body_json, '$.targetBranch') ELSE NULL END AS target_branch,
       CASE WHEN json_valid(body_json) AND json_type(body_json, '$.mergeBase') = 'text' THEN json_extract(body_json, '$.mergeBase') ELSE NULL END AS merge_base,
-      CASE WHEN json_valid(body_json) AND json_type(body_json, '$.seats') = 'array'
-        AND EXISTS (SELECT 1 FROM json_each(body_json, '$.seats') AS s WHERE json_extract(s.value, '$.status') IN ('reviewed', 'under_delivered'))
-        THEN 1 ELSE 0 END AS has_answer
+      CASE WHEN json_valid(body_json) AND json_type(body_json, '$.seats') = 'array' THEN json_extract(body_json, '$.seats') ELSE NULL END AS seats_json
     FROM main.${table} WHERE node_id = ? AND run_id = ?`);
   for (const { machine, runId } of keys) {
     const mapKey = JSON.stringify([machine, runId]);
     if (found.has(mapKey)) continue;
-    const row = lookup.get(machine, runId) as { commit_id: string; changed_files_json: string | null; files_not_in_patch_json: string | null; target_branch: string | null; merge_base: string | null; has_answer: number } | undefined;
-    if (row === undefined || row.has_answer !== 1 || row.changed_files_json === null || row.files_not_in_patch_json === null || row.target_branch === null || row.merge_base === null) continue;
+    const row = lookup.get(machine, runId) as { commit_id: string; changed_files_json: string | null; files_not_in_patch_json: string | null; target_branch: string | null; merge_base: string | null; seats_json: string | null } | undefined;
+    if (row === undefined || row.seats_json === null || row.changed_files_json === null || row.files_not_in_patch_json === null || row.target_branch === null || row.merge_base === null) continue;
+    const seats = JSON.parse(row.seats_json) as (ReviewAnswer | null)[];
+    if (!gaveReview({ seats: seats.filter((seat): seat is ReviewAnswer => seat !== null && typeof seat.status === "string") })) continue;
     found.set(mapKey, {
       machine, runId, commit: row.commit_id, targetBranch: row.target_branch, mergeBase: row.merge_base,
       changedFiles: JSON.parse(row.changed_files_json) as readonly string[],

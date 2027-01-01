@@ -1,3 +1,4 @@
+import { REVIEW_MODEL_SETTINGS_UNSET } from "@cairn/contract";
 import { BACKUP_GITHUB_SSH_HOST } from "@cairn/contract/config";
 import assert from "node:assert/strict";
 import { glmReviewModelId } from "@cairn/contract/review-panel";
@@ -12,11 +13,11 @@ import { text } from "node:stream/consumers";
 import { type CairnConfig } from "@cairn/contract/config";
 import { buildMemberInstallConfig } from "@cairn/contract/install-config";
 import test, { type TestContext } from "node:test";
-import { classifyCompletedReview, optInReviewSeatIds, pausedSeatIds, provisionReviewAdmission, ReviewAdmission, reviewPanelProfile, refusePausedSeats, createCredentialDirectory, writeOwnerCredential, reviewSeatScratchRoot, reviewPanelRoster, type ReviewAdmissionService, type ReviewProfileInput } from "@cairn/critic-harness";
+import { classifyCompletedReview, fallbackReviewRoster, optInReviewSeatIds, pausedSeatIds, provisionReviewAdmission, ReviewAdmission, reviewPanelProfile, refusePausedSeats, createCredentialDirectory, writeOwnerCredential, reviewSeatScratchRoot, reviewPanelRoster, resolveReviewRoster, type ReviewAdmissionService, type ReviewProfileInput } from "@cairn/critic-harness";
 import { activateReviewAdmission, verifyReviewAdmissionCutover } from "../src/review-panel/activate.ts";
 import { parseApproachOptions } from "../src/review-panel/approach.ts";
 import { superviseReviewCalibration } from "../src/review-panel/calibration-supervisor.ts";
-import { calibrationPanelIdentity, joinAloneSeats, launchSeat, missingCredentialHandoff, panelSeatGate, requestFingerprint, runCalibrationPanel, runReviewPanelCommand } from "../src/review-panel/command.ts";
+import { calibrationPanelIdentity, joinAloneSeats, launchSeat, missingCredentialHandoff, panelProfile, panelSeatGate, requestFingerprint, runCalibrationPanel, runReviewPanelCommand } from "../src/review-panel/command.ts";
 import { parseReviewPanelOptions, REVIEW_PANEL_USAGE } from "../src/review-panel/options.ts";
 import { seatNotSetUp } from "@cairn/connector/review-seat-login";
 import { runShipReviewCommand } from "../src/review-panel/ship-review.ts";
@@ -213,6 +214,18 @@ void test("a patch too large for a signed-in seat starts no seat and leaves the 
 
 });
 
+function codexAdmissionFixture(context: TestContext, base: string) {
+  const repo = join(base, "checkout");
+  const authority = join(base, "codex-home");
+  const codex = join(base, process.platform === "win32" ? "codex.exe" : "codex");
+  mkdirSync(repo);
+  mkdirSync(authority);
+  writeFileSync(join(authority, "auth.json"), "{}");
+  writeFileSync(codex, "fixture", { mode: 0o700 });
+  context.mock.property(process, "env", { ...process.env, CODEX_HOME: authority, XDG_CONFIG_HOME: base });
+  return ["--repo", repo, "--codex-command", codex];
+}
+
 void test("a start that admission refuses has still removed an ended panel's seat folder", async context => {
   const base = realpathSync(mkdtempSync(join(tmpdir(), "cairn-ended-panel-")));
   const profile = process.env.USERPROFILE;
@@ -228,9 +241,9 @@ void test("a start that admission refuses has still removed an ended panel's sea
   writeFileSync(prompt, "Check the committed change.");
   const messages: string[] = [];
   context.mock.method(process.stderr, "write", (line: string) => { messages.push(line); return true; });
-  const args = ["--prompt-file", prompt, "--request-id", "fixture-round", "--include", "codex-gpt-6.2-sol"];
+  const args = [...codexAdmissionFixture(context, base), "--prompt-file", prompt, "--request-id", "fixture-round", "--include", "codex-gpt-6.2-sol"];
   assert.equal(await runReviewPanelCommand(args, () => {},
-    { openAdmission: () => Promise.reject(new Error("Review ownership unknown")) }), 2);
+    { admissionDirectory: join(base, "admission"), openAdmission: () => Promise.reject(new Error("Review ownership unknown")) }), 2);
   assert.deepEqual(messages, ["cairn review-panel: Review ownership unknown\n"]);
   assert.equal(existsSync(ended), false);
 });
@@ -242,8 +255,8 @@ void test("a panel on a machine never activated prints the command that sets it 
   writeFileSync(prompt, "Check the committed change.");
   const messages: string[] = [];
   context.mock.method(process.stderr, "write", (line: string) => { messages.push(line); return true; });
-  const args = ["--prompt-file", prompt, "--request-id", "unset-round", "--include", "codex-gpt-6.2-sol"];
-  assert.equal(await runReviewPanelCommand(args, () => {}, { openAdmission: () => ReviewAdmission.open(join(base, "admission")) }), 2);
+  const args = [...codexAdmissionFixture(context, base), "--prompt-file", prompt, "--request-id", "unset-round", "--include", "codex-gpt-6.2-sol"];
+  assert.equal(await runReviewPanelCommand(args, () => {}, { admissionDirectory: join(base, "admission") }), 2);
   assert.deepEqual(messages, ["cairn review-panel: Review admission is not set up on this machine; run cairn review-panel activate\n"]);
 });
 
@@ -254,11 +267,34 @@ void test("rejects an API stage outside the credential budget and invalid seat I
   assert.deepEqual(options.seats.map(seat => seat.id), ["musewonder-1.0", "qwen3.8-gw"]);
   assert.equal(options.timeoutMs, 1_200_000);
   assert.throws(() => parseReviewPanelOptions([...args, "--timeout-ms", "1200001"]), /--timeout-ms/u);
-  assert.throws(() => parseReviewPanelOptions([...args, "--exclude", "qwen3.8-gw"]), /Unknown or retired seat/u);
+  const withoutQwen = parseReviewPanelOptions([...args, "--exclude", "qwen3.8-gw"]);
+  assert.ok(withoutQwen !== "help");
+  assert.deepEqual(withoutQwen.seats.map(seat => seat.id), ["musewonder-1.0"]);
   assert.throws(() => parseReviewPanelOptions([...args, "--exclude", "qwen3.8,musewonder-1.0"]), /selection is empty/u);
   assert.throws(() => parseReviewPanelOptions([...args, "--disposition", "needs-rewrite"]), /surviving requirements/u);
   assert.throws(() => parseReviewPanelOptions([...args, "--base-remote", " "]), /base remote/u);
   assert.throws(() => parseReviewPanelOptions(["--prompt-file", "focus.md", "--request-id", "Options-Check"]), /--request-id/u);
+});
+
+void test("a supplied review list selects derived IDs and blocks disabled and retired rows", () => {
+  const args = ["--request-id", "resolved-roster"];
+  const roster = resolveReviewRoster([
+    { provider: "codex", model: "gpt-6.3-astra", effort: "max", on: true },
+    { provider: "gateway", model: "glm-5.3", effort: "high", on: false },
+    { provider: "gemini", model: "gemini-4-neon", effort: "xhigh", on: true },
+  ], { model: "claude-sonnet-5-7", effort: "high" });
+  const id = "review.codex.max.gpt-6.3-astra";
+  const opts = parseReviewPanelOptions([...args, "--include", id], roster);
+  assert.ok(opts !== "help");
+  assert.deepEqual(opts.seats.map(seat => seat.id), [id]);
+  assert.throws(() => parseReviewPanelOptions([...args, "--include", "review.gateway.high.glm-5.3"], roster), /off/u);
+  assert.throws(() => parseReviewPanelOptions([...args, "--include", "gemini-4-neon"], roster), /paused/u);
+  assert.throws(() => parseReviewPanelOptions([...args, "--include", "codex-exec-review"], roster), /Unknown or retired/u);
+  assert.throws(() => parseReviewPanelOptions([...args, "--include", "review.claude.high.claude-sonnet-5-7"], roster), /Unknown or retired/u);
+  assert.equal(roster.find(row => row.seat.kind === "conventions")?.selection, "default");
+  const defaults = parseReviewPanelOptions(args, roster);
+  assert.ok(defaults !== "help");
+  assert.deepEqual(defaults.seats.map(seat => seat.id), [id, "conventions"]);
 });
 
 void test("Ember remains selectable by its caller ID", () => {
@@ -519,8 +555,25 @@ void test("writes a complete failed census under private run and sidecar parents
   }
 });
 
+async function configuredFixtureGateway(context: TestContext) {
+  const credentials = realpathSync(mkdtempSync(join(tmpdir(), "cairn-fixture-credentials-")));
+  const server = createHttpServer((_request, response) => { response.end(JSON.stringify({ data: [{ id: glmReviewModelId }] })); }).listen(0, "127.0.0.1");
+  context.after(() => { server.close(); rmSync(credentials, { recursive: true, force: true }); });
+  await once(server, "listening");
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const baseUrl = "http://127.0.0.1:" + address.port + "/v1";
+  const names = ["CAIRN_REVIEW_GATEWAY_BASE_URL", "CAIRN_REVIEW_GATEWAY_HEADER_FILE"] as const;
+  const prior = names.map(name => [name, process.env[name]] as const);
+  context.after(() => { for (const [name, value] of prior) if (value === undefined) delete process.env[name]; else process.env[name] = value; });
+  process.env.CAIRN_REVIEW_GATEWAY_BASE_URL = baseUrl;
+  process.env.CAIRN_REVIEW_GATEWAY_HEADER_FILE = writeOwnerCredential(createCredentialDirectory(credentials), "gateway",
+    new URL(baseUrl + "/chat/completions"), "fixture-only");
+}
+
 void test("a host that never answers the risk question holds up no command", posix, async context => {
   const { args, scratch } = requestSandbox(context);
+  await configuredFixtureGateway(context);
   emptyCommitCheckout(scratch);
   const head = readFileSync(join(scratch, ".git", "HEAD"), "utf8").trim();
   mkdirSync(join(scratch, ".git", "refs", "remotes", "origin"), { recursive: true });
@@ -545,6 +598,7 @@ void test("a host that never answers the risk question holds up no command", pos
 
 void test("a panel with files left out asks no risk question", posix, async context => {
   const { args, scratch } = requestSandbox(context);
+  await configuredFixtureGateway(context);
   const git = (...arguments_: string[]) => gitIn(scratch, arguments_);
   git("init", "-q");
   git("remote", "add", "origin", `git@${BACKUP_GITHUB_SSH_HOST}:Owner/Repo.git`);
@@ -570,6 +624,7 @@ void test("a panel with files left out asks no risk question", posix, async cont
 
 async function rulesRound(context: TestContext, rules: string | undefined) {
   const { args, scratch } = requestSandbox(context);
+  await configuredFixtureGateway(context);
   const home = join(scratch, "home");
   mkdirSync(join(home, ".claude"), { recursive: true });
   const rulesFile = join(home, ".claude", "AGENTS.md");
@@ -857,6 +912,7 @@ void test("an unaccounted calibration member stops new starts and leaves a panel
 
 void test("the config's slot setting reaches admission, and an unreadable config gives one slot with a line", posix, async context => {
   const { scratch, args } = requestSandbox(context);
+  await configuredFixtureGateway(context);
   const directory = await admissionFixture(context);
   const config = buildMemberInstallConfig({ nodeId: "review-fixture", uplinkUrl: "wss://127.0.0.1/connector",
     environment: { HOME: scratch }, repositoryRoot: scratch, nodeProgram: process.execPath, connectorLabel: "cairn.connector" });
@@ -869,7 +925,7 @@ void test("the config's slot setting reaches admission, and an unreadable config
     if (content === undefined) rmSync(file, { force: true }); else writeFileSync(file, content);
     stderr.length = 0;
     const admission = await ReviewAdmission.open(directory, fixtureHost());
-    await runReviewPanelCommand([...args(id).slice(0, -1), "codex-gpt-6.2-sol"], () => {}, { openAdmission: () => Promise.resolve(admission) });
+    await runReviewPanelCommand([...args(id)], () => {}, { openAdmission: () => Promise.resolve(admission) });
     return [admission.panelSlots, stderr.filter(line => line.includes("one review panel runs at a time")).length];
   };
   assert.deepEqual(await read("slots-set", JSON.stringify(config)), [3, 0]);
@@ -934,6 +990,7 @@ void test("a request without --leave-out keeps the fingerprint of earlier releas
 
 void test("returns the accepted run for a repeated request ID and starts a new run for a new ID", posix, async context => {
   const { scratch, prompt, args } = requestSandbox(context);
+  await configuredFixtureGateway(context);
   const directory = join(scratch, "admission");
   const outputs: string[] = [];
   const run = (id: string) => runReviewPanelCommand(args(id), line => outputs.push(line),
@@ -956,6 +1013,7 @@ void test("returns the accepted run for a repeated request ID and starts a new r
 
 void test("keeps calibration runs and sidecars out of production history", posix, async context => {
   const { scratch, args } = requestSandbox(context);
+  await configuredFixtureGateway(context);
   const directory = join(scratch, "admission");
   await provisionReviewAdmission("review-fixture", directory);
   const host = calibrationHost(() => 100);
@@ -1276,7 +1334,7 @@ async function gatewayRound(context: TestContext, listing: Listing, include = "q
   const envelope = JSON.parse(output[0]!) as PanelEnvelope;
   const seats = new Map(envelope.seats.map(seat => [seat.id, [seat.outcome.status, "reason" in seat.outcome ? seat.outcome.reason : ""]]));
   const stopped = stderr.join("").split("\n").filter(line => line.startsWith("Review round stopped: "));
-  return { requests, seats, listLaunches, stderr: stderr.join(""), exitCode, stopReason: envelope.stopReason, stopped, panelStatus: envelope.panelStatus };
+  return { requests, seats, envelope, listLaunches, stderr: stderr.join(""), exitCode, stopReason: envelope.stopReason, stopped, panelStatus: envelope.panelStatus };
 }
 
 void test("a Neon seat that ran and failed counts like any failed seat", posix, async context => {
@@ -1319,6 +1377,9 @@ void test("a gateway seat whose model is not on the list is named and makes no c
   const round = await gatewayRound(context, { status: 200, body: { object: "list", data } }, "qwen3.8,kimi-k3.1-pro");
   assert.deepEqual(round.seats.get("kimi-k3.1-pro-gw"), ["unavailable", "Gateway model list has no model kimi-k3.1-pro"]);
   assert.deepEqual(round.seats.get("qwen3.8-gw"), refused("qwen3.8-2.4t-a95b"));
+  const omitted = round.envelope.seats.find(seat => seat.id === "kimi-k3.1-pro-gw");
+  assert.ok(omitted);
+  assert.deepEqual([omitted.notSetUp, omitted.voteWeight], [undefined, undefined]);
   assert.deepEqual(round.requests, ["list", "qwen3.8-2.4t-a95b"]);
   assert.equal(round.listLaunches, 1);
   assert.match(listCurl.args.join(" "), / --max-time 10 /u);
@@ -1427,6 +1488,7 @@ void test("a round that waited longer than its seats' limit still gives them the
 
 void test("a slot that comes free after the wait limit starts no seat and leaves the request ID free", posix, async context => {
   const { args } = requestSandbox(context);
+  await configuredFixtureGateway(context);
   const directory = await admissionFixture(context);
   let now = 100;
   const stderr: string[] = [];
@@ -1450,6 +1512,7 @@ void test("a slot that comes free after the wait limit starts no seat and leaves
 
 void test("a second caller that takes over gives up 60 minutes after its own start", posix, async context => {
   const { args } = requestSandbox(context);
+  await configuredFixtureGateway(context);
   const directory = await admissionFixture(context);
   const stderr: string[] = [];
   context.mock.method(process.stderr, "write", (chunk: string) => { stderr.push(String(chunk)); return true; });
@@ -1648,6 +1711,18 @@ void test("a stop reason repeats Cairn's own error text and no other", () => {
     ["AbortError", "TimeoutError", "Error", "Error"]);
 });
 
+void test("a stop reason retains only known listener failure reasons", () => {
+  const prefix = "Seat route listener could not be confirmed";
+  assert.equal(roundStop("Launch refused", { error: new Error(prefix) }).message, "Launch refused");
+  for (const detail of ["owner reading unavailable", "owner reading failed", "wrong owner", "owner not visible before deadline",
+    "ambiguous socket rows", "malformed socket row", "socket holder unreadable", "account unavailable",
+    "invalid owner deadline", "invalid connection"]) {
+    const message = `${prefix}: ${detail}`;
+    assert.equal(roundStop("Launch refused", { error: new Error(message) }).message, `Launch refused: ${message}`);
+  }
+  assert.equal(roundStop("Launch refused", { error: new Error(`${prefix}: /private/socket`) }).message, "Launch refused");
+});
+
 async function assertSeatsStart(context: TestContext, listing: { status: number; body: unknown }) {
   const round = await gatewayRound(context, listing);
   assert.deepEqual(round.seats.get("qwen3.8-gw"), refused("qwen3.8-2.4t-a95b"));
@@ -1692,11 +1767,22 @@ void test("a review names whether the checkout or base could not be read", posix
   const baseOutcome = (JSON.parse(base.output[0]!) as PanelEnvelope).seats[0]?.outcome;
   assert.equal(baseOutcome?.status, "config_error");
 
+  const config = buildMemberInstallConfig({ nodeId: "review-fixture", uplinkUrl: "wss://127.0.0.1/connector",
+    environment: { HOME: process.env.HOME! }, repositoryRoot: fixture.repo, nodeProgram: process.execPath, connectorLabel: "cairn.connector" });
+  config.connector!.modelGateway = { mode: "client", relayUrl: "wss://127.0.0.1", clientKeyPath: join(fixture.repo, "missing-key"),
+    gemini: { port: 9 } };
+  const configPath = join(process.env.XDG_CONFIG_HOME!, "cairn", "config.json");
+  mkdirSync(dirname(configPath), { recursive: true });
+  writeFileSync(configPath, JSON.stringify(config));
   writeFileSync(join(fixture.repo, ".git", "index"), "not an index");
-  const checkout = await fixture.run("unreadable-checkout");
+  const checkout = await fixture.run("unreadable-checkout", "--include", "codex-gpt-6.2-sol,neon-agy");
   assert.equal(checkout.exitCode, 2);
-  const checkoutOutcome = (JSON.parse(checkout.output[0]!) as PanelEnvelope).seats[0]?.outcome;
+  const [codex, agy] = (JSON.parse(checkout.output[0]!) as PanelEnvelope).seats;
+  const checkoutOutcome = codex?.outcome;
   assert.equal(checkoutOutcome?.status, "config_error");
+  assert.ok(agy);
+  assert.deepEqual([agy.outcome.status, "reason" in agy.outcome ? agy.outcome.reason : "", agy.notSetUp, agy.voteWeight],
+    ["config_error", "Review checkout could not be read", undefined, undefined]);
   assert.deepEqual([baseOutcome.reason, checkoutOutcome.reason], ["Review base could not be read", "Review checkout could not be read"]);
 });
 
@@ -1709,6 +1795,7 @@ void test("a checkout made with CRLF line endings is clean until its content cha
     for (const [name, value] of prior) if (value === undefined) delete process.env[name]; else process.env[name] = value;
     rmSync(scratch, { recursive: true, force: true });
   });
+  await configuredFixtureGateway(context);
   const source = join(scratch, "source");
   mkdirSync(source);
   gitIn(source, ["init", "-q"]);
@@ -1807,9 +1894,11 @@ void test("a pull request panel stores each answer for the exact commit without 
   const qwen = defaultRun.arguments.seats.find(seat => seat.seatId === "qwen3.8-gw");
   assert.ok(qwen);
   assert.equal(qwen.askedEffort, "default");
-  // Every non-opt-in reviewer it knows is named, chosen or not; unselected opt-in seats stay out.
   assert.deepEqual(write.setUp!.map(entry => entry.seatId),
-    reviewPanelRoster.filter(seat => !optInReviewSeatIds.has(seat.id)).map(seat => seat.id));
+    reviewPanelRoster.filter(seat => !optInReviewSeatIds.has(seat.id) && !pausedSeatIds.includes(seat.id)).map(seat => seat.id));
+  assert.equal(write.enabledOnly, true);
+  assert.deepEqual(write.fastSeatIds, ["codex-gpt-6.2-sol", "sonnet", "conventions"]);
+  assert.deepEqual(write.modelSettings, { source: "default", revision: REVIEW_MODEL_SETTINGS_UNSET, readAt: write.setUpAt });
   assert.deepEqual(write.setUp!.filter(entry => ["codex-gpt-6.2-sol", "neon-agy"].includes(entry.seatId)).map(entry => entry.state), ["set-up", "not-set-up"]);
   assert.deepEqual(fixture.unsent(), []);
   // With Claude gone, Codex is alone here, so Terra joins the default choice and its stored seat has a vote.
@@ -1857,7 +1946,9 @@ void test("calibrate and ship refuse to start without a brief of the caller's ow
 void test("a round nobody works on starts no seat, and its request ID starts after an agent is named and keeps that first answer", posix, async context => {
   const fixture = await storedRunFixture(context);
   const answer = (state: "nobody" | "worker", agent?: string) => () => Promise.resolve({ kind: "answer" as const, repository: "owner/repo", number: 5,
-    state, agents: agent === undefined ? [] : [{ name: agent, node: "m1" }] });
+    state, agents: agent === undefined ? [] : [{ name: agent, node: "m1" }],
+    authorship: agent === "builder" ? { kind: "complete" as const, companies: ["openai", "xai"] as ("openai" | "xai")[] }
+      : { kind: "not-known" as const, reason: "No author companies were recorded" } });
   const printed: string[] = [];
   const ship = (askWhoWorks: ReturnType<typeof answer>) => runShipReviewCommand(["run", "--expected-head", fixture.head, "--request-id", "who-works-1",
     "--prompt-file", fixture.prompt, "--repo", fixture.repo, "--base-remote", "fixture", "--include", "codex-gpt-6.2-sol"],
@@ -1869,13 +1960,14 @@ void test("a round nobody works on starts no seat, and its request ID starts aft
   printed.length = 0;
   assert.equal(await ship(answer("worker", "builder")), 0);
   assert.equal(fixture.sent[0]?.arguments.pullRequestAgent?.agent, "builder");
+  assert.deepEqual(fixture.sent[0]?.arguments.pullRequestAgent?.authorship, { kind: "complete", companies: ["openai", "xai"] });
   const replay = async () => {
     const output: string[] = [];
     await runReviewPanelCommand(["--prompt-file", fixture.prompt, "--request-id", "who-works-1", "--repo", fixture.repo, "--base-remote", "fixture",
       "--include", "codex-gpt-6.2-sol", "--expected-head", fixture.head], line => output.push(line), { ...fixture.execution, askWhoWorks: answer("worker", "successor") });
-    return (JSON.parse(output[0]!) as PanelEnvelope).pullRequestAgent?.agent;
+    return (JSON.parse(output[0]!) as PanelEnvelope).pullRequestAgent;
   };
-  assert.equal(await replay(), "builder");
+  assert.partialDeepStrictEqual(await replay(), { agent: "builder", authorship: { kind: "complete", companies: ["openai", "xai"] } });
 });
 
 void test("a caller stopped while asking keeps no answer, and the same request ID asks again", posix, async context => {
@@ -1989,8 +2081,10 @@ void test("a reviewer never set up here is named and raises no bar, and with non
   rmSync(join(bin, "claude"));
   rmSync(join(process.env.HOME!, ".claude"), { recursive: true });
   process.env.PATH = [bin, "/usr/bin", "/bin"].join(delimiter);
-  const none = await round("no-reviewer");
-  assert.deepEqual([none.status, none.verdicts, none.counted], ["failed", 0, []]);
+  const refusal: string[] = [];
+  assert.equal(await runReviewPanelCommand(["--request-id", "no-reviewer", "--repo", repo], () => assert.fail("Unexpected result"),
+    { openAdmission: () => assert.fail("Unavailable panel entered admission"), onRefusal: line => refusal.push(line) }), 2);
+  assert.match(refusal.join(""), /No review seat can run/u);
 });
 
 void test("a second model joins only where its company is the one set up", posix, context => {
@@ -2028,6 +2122,33 @@ void test("a second model joins only where its company is the one set up", posix
     const joined = joinAloneSeats(options, row.config ?? {}).seats.filter(seat => seat.whenAlone);
     assert.deepEqual(joined.map(seat => `${seat.id}:${seat.voteWeight ?? 1}`), row.joined, row.name);
   }
+});
+
+void test("joined and reordered quick reviewers keep the calibrated roster key", posix, context => {
+  const { scratch } = requestSandbox(context);
+  emptyMachine(context, scratch);
+  mkdirSync(join(process.env.HOME!, ".codex"));
+  writeFileSync(join(process.env.HOME!, ".codex", "auth.json"), "{}");
+  const options = parseReviewPanelOptions(["--repo", join(scratch, "absent"), "--request-id", "profile-order"]);
+  assert.ok(options !== "help");
+  const joined = joinAloneSeats(options, {});
+  const terra = joined.seats.find(seat => seat.id === "codex-gpt-6.1-terra");
+  assert.ok(terra);
+  assert.equal(terra.voteWeight, undefined);
+  const routes = { gateway: undefined, direct: undefined };
+  const login = { kind: "own" } as const;
+  const key = (seats: typeof options.seats) => reviewPanelProfile({ seatIds: seats.map(seat => seat.id) }).key;
+  assert.equal(panelProfile(joined, undefined, routes, login).key, key(joined.seats));
+  const quick = options.seats.filter(seat => ["codex-gpt-6.2-sol", "conventions", "sonnet"].includes(seat.id)).reverse();
+  assert.equal(panelProfile({ ...options, seats: quick }, undefined, routes, login).key, key(quick));
+  assert.equal(panelProfile({ ...options, seats: [...quick].reverse() }, undefined, routes, login).key, key(quick));
+
+  const roster = resolveReviewRoster([{ provider: "codex", model: "fixture-codex", effort: "max", on: true }],
+    { model: "claude-sonnet-5-7", effort: "high" });
+  const supplied = parseReviewPanelOptions(["--repo", options.repo, "--request-id", "supplied-profile"], roster);
+  assert.ok(supplied !== "help");
+  const expected = reviewPanelProfile({ seatIds: supplied.seats.map(seat => seat.id) }, roster.map(row => row.seat));
+  assert.equal(panelProfile(supplied, undefined, routes, login).key, expected.key);
 });
 
 void test("with another company set up the request and the profile are named as before", posix, context => {
@@ -2126,7 +2247,7 @@ void test("Muse Ember is not set up when absent or signed out, while a used-up l
     const storedSeat = stored.seats.find(entry => entry.seatId === seatId)!;
     assert.deepEqual([storedSeat.cannotRunHere, storedSeat.votes, storedSeat.status], [true, false, "signed_out"], seatId);
     assert.deepEqual(stored.setUp!.filter(entry => entry.seatId === "musewonder-1.0" || entry.seatId === "muse-ember-1.1"),
-      [{ seatId, state: "not-set-up" }], seatId);
+      [], seatId);
   }
 
   installStandInMuse(bin, `console.error("usage limit reached"); process.exit(1);`);
@@ -2141,7 +2262,7 @@ void test("Muse Ember is not set up when absent or signed out, while a used-up l
   assert.deepEqual([storedQuotaSeat.cannotRunHere, storedQuotaSeat.votes, storedQuotaSeat.status], [false, true, "quota_exhausted"]);
 });
 
-void test("unselected opt-in Muse seats do not block alone-company joining or enter default setUp, and signed_out updates only that seat", posix, async context => {
+void test("unselected opt-in Muse seats do not block alone-company joining or enter default setUp, and signed_out affects only that vote", posix, async context => {
   const fixture = await storedRunFixture(context);
   const home = process.env.HOME!;
   const museDir = join(process.env.XDG_CONFIG_HOME!, "muse");
@@ -2181,7 +2302,7 @@ void test("unselected opt-in Muse seats do not block alone-company joining or en
   const defaultStored = fixture.sent.find(({ arguments: run }) => run.runId === "default-omits-opt-in")!.arguments;
   assert.deepEqual(defaultStored.setUp!.filter(entry => ["musewonder-1.0", "muse-ember-1.1", "ember1-gw", "minimax-m3.1-flash-gw"].includes(entry.seatId)), []);
 
-  // Mixed two-Muse run: only the seat that returned signed_out flips to not-set-up.
+  // Only the seat that returned signed_out loses its vote.
   const bin = process.env.PATH!.split(delimiter)[0]!;
   installStandInMuse(bin, `
 if (model === "muse-wonder-1.0") { console.error("missing meta credentials: run muse login"); process.exit(1); }
@@ -2194,29 +2315,44 @@ emit("run.terminal.completed", { terminal: "completed", reason: null, text: "Che
   const mixed = await fixture.run("mixed-two-muse", "--include", "musewonder-1.0,muse-ember-1.1");
   assert.equal(mixed.exitCode, 0, fixture.errors.join(""));
   const mixedStored = fixture.sent.find(({ arguments: run }) => run.runId === "mixed-two-muse")!.arguments;
-  assert.deepEqual(
-    mixedStored.setUp!.filter(entry => entry.seatId === "musewonder-1.0" || entry.seatId === "muse-ember-1.1"),
-    [{ seatId: "musewonder-1.0", state: "not-set-up" }, { seatId: "muse-ember-1.1", state: "set-up" }],
-  );
+  const museIds = ["musewonder-1.0", "muse-ember-1.1"];
+  assert.deepEqual(mixedStored.setUp!.filter(entry => museIds.includes(entry.seatId)), []);
+  assert.deepEqual(mixedStored.seats.filter(entry => museIds.includes(entry.seatId))
+    .map(entry => [entry.seatId, entry.status, entry.votes]),
+    [["musewonder-1.0", "signed_out", false], ["muse-ember-1.1", "reviewed", true]]);
+});
 
-  // Unreadable config yields unknown setup state, which signed_out must not overwrite to not-set-up.
+void test("a signed-out enabled reviewer keeps its unknown setup answer in the stored run", posix, async context => {
+  const fixture = await storedRunFixture(context);
+  const signedOut = "musewonder-1.0";
+  const index = fallbackReviewRoster.findIndex(row => row.seat.id === signedOut);
+  const original = fallbackReviewRoster[index];
+  assert.ok(original);
+  fallbackReviewRoster[index] = { ...original, selection: "default" };
+  context.after(() => { fallbackReviewRoster[index] = original; });
+  const museDir = join(process.env.XDG_CONFIG_HOME!, "muse");
+  mkdirSync(museDir, { recursive: true, mode: 0o700 });
+  writeFileSync(join(museDir, "auth.json"), JSON.stringify({ providers: { meta: { mechanism: "oauth", storage: "file" } } }), { mode: 0o600 });
+  installStandInMuse(process.env.PATH!.split(delimiter)[0]!, `
+console.error("missing meta credentials: run muse login");
+process.exit(1);
+`);
   const badConfig = join(process.env.XDG_CONFIG_HOME!, "cairn", "config.json");
   mkdirSync(dirname(badConfig), { recursive: true });
   writeFileSync(badConfig, "{not valid json");
-  context.after(() => rmSync(badConfig, { force: true }));
-  const unreadable = await fixture.run("unreadable-muse-out", "--include", "musewonder-1.0,muse-ember-1.1");
-  assert.equal(unreadable.exitCode, 0, fixture.errors.join(""));
-  const unreadableStored = fixture.sent.find(({ arguments: run }) => run.runId === "unreadable-muse-out")!.arguments;
-  assert.deepEqual(
-    unreadableStored.setUp!.filter(entry => entry.seatId === "musewonder-1.0" || entry.seatId === "muse-ember-1.1"),
-    [{ seatId: "musewonder-1.0", state: "unknown" }, { seatId: "muse-ember-1.1", state: "unknown" }],
-  );
+  const runId = "unreadable-muse-out";
+  assert.equal((await fixture.run(runId, "--include", signedOut)).exitCode, 2, fixture.errors.join(""));
+  const stored = fixture.sent.find(({ arguments: run }) => run.runId === runId)?.arguments;
+  const seat = stored?.seats.find(seat => seat.seatId === signedOut);
+  assert.deepEqual([seat?.cannotRunHere, seat?.status], [true, "signed_out"]);
+  assert.equal(stored?.setUp?.find(entry => entry.seatId === signedOut)?.state, "unknown");
+  assert.ok(stored?.setUp?.every(entry => entry.state === "unknown"));
 });
 
 void test("refuses configured API seats before admission when credential handoff is missing, while allowing CLI-only rounds", async context => {
   const scratch = realpathSync(mkdtempSync(join(tmpdir(), "cairn-review-handoff-")));
   const envNames = [
-    "XDG_CONFIG_HOME", "XDG_STATE_HOME", "USERPROFILE", "CRITIC_BILLING", "YO_PROXY_URL", "YO_PROXY_SECRET",
+    "XDG_CONFIG_HOME", "XDG_STATE_HOME", "USERPROFILE", "CRITIC_BILLING", "PATH", "YO_PROXY_URL", "YO_PROXY_SECRET",
     "CAIRN_REVIEW_GATEWAY_BASE_URL", "CAIRN_REVIEW_GATEWAY_HEADER_FILE",
     "CAIRN_REVIEW_GOOGLE_BASE_URL", "CAIRN_REVIEW_GOOGLE_HEADER_FILE",
   ] as const;
@@ -2229,6 +2365,10 @@ void test("refuses configured API seats before admission when credential handoff
   process.env.XDG_CONFIG_HOME = scratch;
   process.env.XDG_STATE_HOME = scratch;
   process.env.USERPROFILE = scratch;
+  const bin = join(scratch, "bin");
+  mkdirSync(bin);
+  const codex = join(bin, process.platform === "win32" ? "codex.exe" : "codex");
+  writeFileSync(codex, "fixture", { mode: 0o700 });
   const config = buildMemberInstallConfig({ nodeId: "review-fixture", uplinkUrl: "wss://127.0.0.1/connector",
     environment: { HOME: scratch }, repositoryRoot: scratch, nodeProgram: process.execPath, connectorLabel: "cairn.connector" });
   config.connector!.yoAdapter = { role: "provider", relayUrl: "wss://127.0.0.1", adapterPort: 8123 };
@@ -2242,11 +2382,13 @@ void test("refuses configured API seats before admission when credential handoff
   const stderr: string[] = [];
   context.mock.method(process.stderr, "write", (chunk: string | Uint8Array) => { stderr.push(String(chunk)); return true; });
   const openAdmission = context.mock.fn(() => Promise.reject(new Error("Admission fixture reached")));
-  const baseArgs = (id: string, ...extra: string[]) => ["--prompt-file", prompt, "--request-id", id, "--repo", scratch, ...extra];
+  const baseArgs = (id: string, ...extra: string[]) => ["--prompt-file", prompt, "--request-id", id, "--repo", join(scratch, "checkout"), ...extra];
+  mkdirSync(join(scratch, "checkout"));
 
   // Explicit gateway seat without credential handoff env vars exits 2 before openAdmission.
+  emptyMachine(context, scratch);
   const explicitRefusals: string[] = [];
-  assert.equal(await runReviewPanelCommand(baseArgs("handoff-glm", "--include", "glm-5.3"), () => assert.fail("Unexpected stdout"),
+  assert.equal(await runReviewPanelCommand(baseArgs("handoff-glm", "--include", "glm-5.3,sonnet"), () => assert.fail("Unexpected stdout"),
     { openAdmission, artifactRoot, onRefusal: line => explicitRefusals.push(line) }), 2);
   assert.equal(openAdmission.mock.callCount(), 0);
   assert.deepEqual(readdirSync(artifactRoot), []);
@@ -2254,6 +2396,33 @@ void test("refuses configured API seats before admission when credential handoff
   assert.match(stderr.join(""), /glm-gw/u);
   assert.match(stderr.join(""), /--include \/ --exclude/u);
   assert.equal(explicitRefusals.length, 1);
+  assert.match(explicitRefusals[0]!, /sonnet: (?:Nobody has signed in to claude|claude is not installed)/u);
+
+  for (const [name, reason] of [["absent-admission", /Review admission is not set up/u], ["prompt-as-admission", /Review ownership unknown/u]] as const) {
+    stderr.length = 0;
+    const admissionDirectory = name === "absent-admission" ? join(scratch, name) : prompt;
+    assert.equal(await runReviewPanelCommand(baseArgs(name, "--include", "glm-5.3,sonnet"), () => assert.fail("Unexpected stdout"),
+      { admissionDirectory, openAdmission, artifactRoot }), 2);
+    assert.equal(openAdmission.mock.callCount(), 0);
+    assert.match(stderr[0] ?? "", reason);
+    assert.match(stderr[1] ?? "", /No review seat can run.*glm-gw:.*credential handoff.*sonnet:/su);
+  }
+  process.env.CODEX_HOME = join(scratch, "codex-fixture");
+  mkdirSync(process.env.CODEX_HOME);
+  writeFileSync(join(process.env.CODEX_HOME, "auth.json"), "{}");
+
+  // A sign-in establishes setup, but the checkout cannot supply its missing launcher.
+  process.env.PATH = join(scratch, "missing-bin");
+  const codexRefusals: string[] = [];
+  assert.equal(await runReviewPanelCommand(baseArgs("launcher-missing", "--include", "codex-gpt-6.2-sol"), () => assert.fail("Unexpected stdout"),
+    { openAdmission, artifactRoot, onRefusal: line => codexRefusals.push(line) }), 2);
+  assert.equal(openAdmission.mock.callCount(), 0);
+  assert.match(codexRefusals.join(""), /codex launcher is unavailable/u);
+  stderr.length = 0;
+  assert.equal(await runReviewPanelCommand(baseArgs("muse-launcher-missing", "--include", "musewonder-1.0"), () => assert.fail("Unexpected stdout"),
+    { openAdmission, artifactRoot }), 2);
+  assert.equal(openAdmission.mock.callCount(), 0);
+  assert.match(stderr.join(""), /run `muse` once/u);
 
   // Non-existent header file path is refused before admission.
   process.env.CAIRN_REVIEW_GATEWAY_BASE_URL = "http://127.0.0.1:4142/v1";
@@ -2275,25 +2444,37 @@ void test("refuses configured API seats before admission when credential handoff
   assert.doesNotMatch(stderr.join(""), /Launch through/u);
   delete process.env.CAIRN_REVIEW_GATEWAY_BASE_URL;
 
-  // Default seats on macOS/Linux include gateway seats and also exit 2 before openAdmission.
+  process.env.PATH = bin;
+  config.connector!.reviewSeatsUsePool = true;
+  writeFileSync(configPath, JSON.stringify(config));
+  stderr.length = 0;
+  assert.equal(await runReviewPanelCommand(baseArgs("pool-route-missing", "--include", "codex-gpt-6.2-sol"), () => assert.fail("Unexpected stdout"),
+    { openAdmission, artifactRoot }), 2);
+  assert.equal(openAdmission.mock.callCount(), 0);
+  assert.match(stderr.join(""), /no Codex gateway route/u);
+  delete config.connector!.reviewSeatsUsePool;
+  writeFileSync(configPath, JSON.stringify(config));
+
+  // A mixed panel reaches admission even though its gateway seats lack a handoff.
   if (process.platform !== "win32") {
     stderr.length = 0;
     assert.equal(await runReviewPanelCommand(baseArgs("handoff-default"), () => assert.fail("Unexpected stdout"),
       { openAdmission, artifactRoot }), 2);
-    assert.equal(openAdmission.mock.callCount(), 0);
+    assert.equal(openAdmission.mock.callCount(), 1);
     assert.deepEqual(readdirSync(artifactRoot), []);
-    assert.match(stderr.join(""), /cairn-review-credential-owner --gateway -- cairn review-panel \.\.\./u);
-    assert.match(stderr.join(""), /glm-gw/u);
+    assert.match(stderr.join(""), /Admission fixture reached/u);
+    openAdmission.mock.resetCalls();
   }
 
   // Unreadable config with a selected gateway seat is also refused before admission, naming the broken config.
   writeFileSync(configPath, "{");
   stderr.length = 0;
-  assert.equal(await runReviewPanelCommand(baseArgs("handoff-unreadable", "--include", "glm-5.3"), () => assert.fail("Unexpected stdout"),
+  assert.equal(await runReviewPanelCommand(baseArgs("handoff-unreadable", "--include", "glm-5.3,codex-gpt-6.2-sol"), () => assert.fail("Unexpected stdout"),
     { openAdmission, artifactRoot }), 2);
   assert.equal(openAdmission.mock.callCount(), 0);
   assert.match(stderr.join(""), /The Cairn config could not be read/u);
   assert.match(stderr.join(""), /glm-gw/u);
+  assert.match(stderr.join(""), /codex-gpt-6\.2-sol: The Cairn config could not be read/u);
 
   // Direct helper checks: direct API seat, Windows consumer form, and genuinely unconfigured machine.
   const directSeat = reviewPanelRoster.find(seat => seat.kind === "direct")!;
@@ -2307,25 +2488,25 @@ void test("refuses configured API seats before admission when credential handoff
   assert.match(windowsReason ?? "", /cairn-review-credential-owner\.cmd --gateway -- <absolute-path-to-cairn\.mjs> review-panel \.\.\./u);
   assert.equal(missingCredentialHandoff([gatewaySeat], { gateway: undefined, direct: undefined }, { kind: "own" }, { env: {} }), undefined);
 
-  // Genuinely unconfigured machine (no yoAdapter, no gateway env) preserves notSetUp and reaches openAdmission.
+  // A machine with no gateway setting still refuses before admission.
   rmSync(configPath, { force: true });
   stderr.length = 0;
   assert.equal(await runReviewPanelCommand(baseArgs("handoff-unconfigured", "--include", "glm-5.3"), () => assert.fail("Unexpected stdout"),
     { openAdmission, artifactRoot }), 2);
-  assert.equal(openAdmission.mock.callCount(), 1);
-  assert.deepEqual(stderr, ["cairn review-panel: Admission fixture reached\n"]);
+  assert.equal(openAdmission.mock.callCount(), 0);
+  assert.match(stderr.join(""), /glm-gw: This machine has no review gateway setting/u);
 
   // CLI-only selection on a gateway-configured machine proceeds to openAdmission normally.
   writeFileSync(configPath, JSON.stringify(config));
   stderr.length = 0;
   assert.equal(await runReviewPanelCommand(baseArgs("handoff-cli-only", "--include", "codex-gpt-6.2-sol"), () => assert.fail("Unexpected stdout"),
     { openAdmission, artifactRoot }), 2);
-  assert.equal(openAdmission.mock.callCount(), 2);
+  assert.equal(openAdmission.mock.callCount(), 1);
   assert.deepEqual(stderr, ["cairn review-panel: Admission fixture reached\n"]);
   assert.deepEqual(readdirSync(artifactRoot), []);
 });
 
-void test("--panel auto without credential handoff allows none, quick, and replay, and refuses full before granting a slot", posix, async context => {
+void test("--panel auto without credential handoff allows none, quick, and replay, and runs a full panel with the gateway seats marked unavailable", posix, async context => {
   const fixture = await storedRunFixture(context);
   const envNames = ["YO_PROXY_URL", "YO_PROXY_SECRET", "CAIRN_REVIEW_GATEWAY_BASE_URL", "CAIRN_REVIEW_GATEWAY_HEADER_FILE"] as const;
   const prior = envNames.map(name => [name, process.env[name]] as const);
@@ -2377,16 +2558,45 @@ void test("--panel auto without credential handoff allows none, quick, and repla
   assert.equal(quick.exitCode, 0, quick.stderr);
   assert.equal((JSON.parse(quick.output[0]!) as PanelEnvelope).panelStatus, "passed");
 
-  // panel: "full" refuses before granting an admission slot or creating a run directory, and does not suggest combining --panel auto with --include.
-  const sentBefore = fixture.sent.length;
   const grantedBefore = granted;
-  riskReply = { ...riskReply, level: "full", reasons: ["auth-place"] };
+  const codexHome = process.env.CODEX_HOME!;
+  const home = process.env.HOME!;
+  emptyMachine(context, dirname(repo));
+  riskReply = { ...riskReply, level: "quick", quickSeats: ["glm-gw", "sonnet"], reasons: ["production-file"] };
+  const refused = await runAuto("auto-handoff-full");
+  assert.deepEqual([refused.exitCode, refused.output, granted], [2, [], grantedBefore]);
+  assert.match(refused.stderr, /glm-gw: .*credential handoff/u);
+  assert.match(refused.stderr, /sonnet: Nobody has signed in to claude/u);
+  process.env.HOME = home;
+  process.env.CODEX_HOME = codexHome;
   const full = await runAuto("auto-handoff-full");
-  assert.equal(full.exitCode, 2);
-  assert.deepEqual(full.output, []);
-  assert.equal(granted, grantedBefore);
-  assert.equal(existsSync(join(resolveReviewRunsRoot(), "auto-handoff-full")), false);
-  assert.equal(fixture.sent.length, sentBefore);
-  assert.match(full.stderr, /cairn-review-credential-owner --gateway -- cairn review-panel \.\.\./u);
-  assert.match(full.stderr, /drop --panel auto to select CLI-only seats with --include \/ --exclude/u);
+  assert.equal(full.exitCode, 0, full.stderr);
+  const envelope = JSON.parse(full.output[0]!) as PanelEnvelope;
+  assert.deepEqual([envelope.panelStatus, envelope.verdictSeatCount], ["failed", 3]);
+  assert.ok(granted > grantedBefore);
+  const gateways = envelope.seats.filter(seat => seat.outcome.routeKind === "gateway");
+  assert.equal(gateways.length, 4);
+  const stored = fixture.sent.find(({ arguments: run }) => run.runId === "auto-handoff-full")?.arguments;
+  assert.equal(stored?.panelChoice?.panel, "full");
+  for (const gateway of gateways) {
+    assert.deepEqual([gateway.notSetUp, gateway.voteWeight, gateway.outcome.status], [undefined, undefined, "unavailable"]);
+    assert.match("reason" in gateway.outcome ? gateway.outcome.reason : "", /credential-owner --gateway/u);
+    assert.equal(stored?.setUp?.find(entry => entry.seatId === gateway.id)?.state, "set-up");
+  }
+  riskReply = { ...riskReply, quickSeats: ["glm-gw"] };
+  const gatewayOnly = await runAuto("auto-handoff-gateway-only");
+  assert.equal(gatewayOnly.exitCode, 0, gatewayOnly.stderr);
+  assert.match(gatewayOnly.stderr, /quick reviewer glm-gw: .*credential handoff/u);
+  assert.equal(fixture.sent.find(({ arguments: run }) => run.runId === "auto-handoff-gateway-only")?.arguments.panelChoice?.panel, "full");
+});
+
+void test("an explicit request replays after its only reviewer loses its launcher", posix, async context => {
+  const fixture = await storedRunFixture(context);
+  const first = await fixture.run("explicit-replay");
+  assert.equal(first.exitCode, 0);
+  rmSync(join(process.env.PATH!.split(delimiter)[0]!, "codex"));
+  assert.deepEqual(await fixture.run("explicit-replay"), first);
+  assert.match(fixture.errors.join(""), /Returned recorded run explicit-replay/u);
+  assert.equal((await fixture.run("explicit-replay", "--timeout-ms", "5000")).exitCode, 2);
+  assert.match(fixture.errors.join(""), /Request ID was used for a different review/u);
 });

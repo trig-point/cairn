@@ -4,7 +4,7 @@ import type { DatabaseSync } from "node:sqlite";
 import type { ReviewRoundInput } from "./round/format.ts";
 import { countOrNotRead, readStoredRun } from "./panel-runs.ts";
 import { commitOf } from "./report-rounds.ts";
-import { reviewSeatCompany, sameReviewer, uncounted } from "./review-count.ts";
+import { heldSeatId, reviewSeatCompany, sameReviewer, uncounted } from "./review-count.ts";
 import type { HistoryRow } from "./types.ts";
 
 type StoredPayload = Pick<ReviewRoundInput, "runs" | "declinedHolds" | "roundVerdict"> &
@@ -50,8 +50,9 @@ function renderSeats(seats: readonly HistoryRow<"review_seat">[], { census = [],
     const models = fromRuns.map(({ own }) => modelLabel(own.observedModel ?? own.askedModel, own.askedEffort));
     const model = [...new Set(models)].join(", ") || (observed ? modelLabel(observed, entry?.askedEffort) : "Unknown");
     const holds = fromRuns.filter(({ own }) => own.verdict === "HOLD");
-    const reasons = holds.map(({ run }) => declinedHolds.find((hold) =>
-      hold.machine === run.machine && hold.runId === run.runId && sameReviewer(hold.reviewer, seat.seat_id))?.reason);
+    const reasons = holds.map(({ run, own }) => declinedHolds.find((hold) =>
+      hold.machine === run.machine && hold.runId === run.runId &&
+      heldSeatId(run.seats, hold.reviewer) === own.seatId)?.reason);
     const own = holds.length > 0 ? "HOLD" : fromRuns.some(({ own }) => own.verdict === "SHIP") ? "SHIP" : seatVerdict(seat.verdict);
     const declined = own === "HOLD" && reasons.length > 0 && reasons.every((reason) => reason !== undefined);
     lines.push(`| ${[seat.seat_id, company ?? "Unknown", model, own, declined ? "declined" : own, reasons.filter(Boolean).join(", ")].map(text).join(" | ")} |`);

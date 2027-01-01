@@ -175,7 +175,7 @@ void test("a route the machine reported as unusable shows its reason and the for
   const view = launchRouteView("claude", macFeed(snapshot));
   assert.equal(view?.routeState, "unusable");
   assert.deepEqual(lineValues(view), { route: "Unusable (route-target-missing)", billing: "None", apiKey: "Not set" });
-  assert.equal(view?.billing.detail, "Cairn will not fall back to the CLI login.");
+  assert.equal(view?.billing.detail, "Harborwall will not fall back to the CLI login.");
   assert.equal(view?.refusal, "mac's route for Claude Code is unusable (route-target-missing). Nothing was created.");
   const markup = renderForm(snapshot, "claude");
   assert.match(markup, />Unusable \(route-target-missing\)<\/dd>/u);
@@ -277,6 +277,8 @@ void test("a Gemini route's refusal key reads as its sentence", () => {
 
   assert.equal(view("kinds-unreadable")?.route.value, "Unusable: Gateway agent kinds are unreadable.");
   assert.equal(view("kinds-unreadable")?.refusal, "Gateway agent kinds are unreadable.");
+  assert.equal(view("agy-settings-unwritten")?.route.value, "Unusable: Harborwall could not write agy's gateway settings.");
+  assert.equal(view("agy-settings-unwritten")?.refusal, "Harborwall could not write agy's gateway settings.");
 });
 
 void test("a start with a ticket sends it in capitals in both message types, and refuses a wrong one before sending", async () => {

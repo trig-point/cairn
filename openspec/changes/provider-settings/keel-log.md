@@ -165,3 +165,23 @@
 - 2026-12-31 | 10.23 | added | other | Left open by 13.4: an install with kept gateways refuses when the default WSL distribution changed.
 - 2026-12-31 | 12.25 | added | operator | The operator asked for the Codex lead's posts as a source of reset news.
 - 2026-12-31 | 16.1, 16.2 | added | operator | The operator asked for Grok 5 lanes and a current Grok setup.
+- 2027-01-01 | 10.24 | added | split | Runs pack and unpack together under the host's existing move record.
+- 2027-01-01 | 10.13 | dependency | split | Waits for the paired transfer in 10.24.
+- 2027-01-01 | 10.25 | added | split | Binds gateway moves to a successful custom image trial.
+- 2027-01-01 | 10.13 | dependency | split | Waits for the custom image move in 10.25.
+- 2027-01-01 | 10.26 | added | missed | Record cleanup for an abandoned gateway move.
+- 2027-01-01 | 10.27 | added | missed | Keep container arguments out of the move command log.
+- 2027-01-01 | 11.14 | added | bug | A full Gemini log folder stopped new error records.
+- 2027-01-01 | 11.15 | added | bug | A Windows startup-error test failed its cleanup.
+- 2027-01-01 | 11.16 | added | bug | A Windows CLI shard stalled and four files timed out.
+- 2027-01-01 | 12.26 | added | missed | Record follow-up work on reset reports and account checks.
+- 2027-01-01 | 12.27 | added | missed | Show when the Gemini accounts cannot serve a model.
+- 2027-01-01 | 16.3 | added | missed | Record the live Grok claim and refusal check.
+- 2027-01-01 | 16.4 | added | missed | Read Grok identity from a remote Docker gateway.
+- 2027-01-01 | 16.5 | added | missed | Record the Grok account controls in Settings.
+- 2027-01-01 | 10.28 | added | split | Checks for a saved role plan before a new gateway move opens.
+- 2027-01-01 | 10.13 | dependency | split | Waits for abandoned move cleanup in 10.26 and the saved role plan check in 10.28.
+- 2027-01-01 | 12.28 | added | split | Shares the checked secret reader and adds third-source status to reset news.
+- 2027-01-01 | 12.25 | dependency | split | Waits for the shared reader and third-source status in 12.28.
+- 2027-01-01 | 12.29 | added | split | Move post classification and reset notices out of 12.25.
+- 2027-01-01 | 12.26 | dependency | split | Wait for post notices in 12.29.

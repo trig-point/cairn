@@ -12,7 +12,7 @@ type Options = Readonly<{
   environment: ConfigEnvironment; writes: ConfigWriteOperations | undefined; manager: ServiceManager; target: ServiceTarget; launchers: string;
 }>;
 
-function stepReason(error: unknown): string {
+export function stepReason(error: unknown): string {
   return ((error instanceof Error ? error.message || error.name : String(error)) || "Gateway restart failed.").slice(0, 1_000);
 }
 
@@ -72,15 +72,15 @@ export function reconcileGatewayRestart(payload: string, cancel: boolean, option
   });
 }
 
-export async function markGatewayRestartEnded(environment: ConfigEnvironment, writes: ConfigWriteOperations | undefined): Promise<boolean> {
-  const entry = (await readRecordEntries(environment)).findLast(({ role }) => role === "gateways");
-  if (entry === undefined) return false;
+export async function markGatewayRestartEnded(environment: ConfigEnvironment, writes: ConfigWriteOperations | undefined, number?: number): Promise<boolean> {
+  const endedThrough = number ?? (await readRecordEntries(environment)).findLast(({ role }) => role === "gateways")?.number;
+  if (endedThrough === undefined) return false;
   const saved = await readGatewayRestartFile(environment).catch((error: unknown) => {
     if (error instanceof UnreadableHostFile) return error;
     throw error;
   });
-  if (saved !== undefined && "endedThrough" in saved && saved.endedThrough >= entry.number) return false;
-  await save({ version: 1, endedThrough: entry.number }, { environment, writes });
+  if (saved !== undefined && "endedThrough" in saved && saved.endedThrough >= endedThrough) return false;
+  await save({ version: 1, endedThrough }, { environment, writes });
   return saved !== undefined && "attempt" in saved;
 }
 

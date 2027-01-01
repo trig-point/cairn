@@ -495,10 +495,22 @@ void test("gateway steps require a current authenticated grant and outlive their
   await record([entry]);
   const journal = await readProgramRun("role-move", environment);
   assert.equal(journal.kind, "run");
-  await saveProgramRun({ ...journal.run, recordAt: entry.at }, environment);
+  const held = { ...journal.run, recordAt: entry.at,
+    steps: [{ name: "hold-source", state: "finished" as const, at: entry.at, reason: null }] };
+  await saveProgramRun(held, environment);
   const request = { phase: "open", attempt: 1, number: entry.number, recordAt: entry.at, runStartedAt: journal.run.startedAt,
     old: "old", destination: "new", receiverKey: entry.receiverKey, step: "pack" } as const satisfies GatewayStepRequest;
   const route = createMoveRecordRoute(environment);
+  await context.test("pack and unpack require a finished source hold", async () => {
+    for (const [step, machine] of [["pack", "old"], ["unpack", "new"]] as const) {
+      await saveMoveQuestion({ question: 29, machine, save: null, stepCall: { action: "dispatch", request: { ...request, step } } }, environment);
+      await saveProgramRun({ ...held, steps: [{ name: "hold-source", state: "begun", at: entry.at, reason: null }] }, environment);
+      assert.equal(await route(machine), undefined, step);
+      await saveProgramRun(held, environment);
+      assert.equal((await route(machine))?.message.question, 29, step);
+    }
+    await removeMoveQuestion(environment);
+  });
   const stop = new AbortController();
   context.after(() => stop.abort());
   const finish = Promise.withResolvers<void>();
@@ -596,6 +608,26 @@ void test("gateway steps require a current authenticated grant and outlive their
     await saveMoveYes({ at, by: entry.by, how: "button", digest: movePlanDigest(plan) }, environment);
     await saveMoveView({ plan, at, runId: journal.run.id, accepted: true }, environment);
     assert.equal((await route("old"))?.message.question, 36);
+    await context.test("image transfer grants match the accepted image and receiver", async () => {
+      const imagePlan = { ...plan, customCodexImage: `sha256:${"a".repeat(64)}` };
+      const image = { imageId: imagePlan.customCodexImage, receiverKey: "b".repeat(64), planDigest: movePlanDigest(imagePlan) };
+      const beforeOpen = { ...preOpen, receiverKey: undefined };
+      const askImage = async (step: "send-image" | "try-image", machine: string, fields = image) => {
+        await saveMoveQuestion({ question: 38, machine, save: null, stepCall: { action: "dispatch", request: { ...beforeOpen, step, image: fields } } }, environment);
+        return route(machine);
+      };
+      await writeHostMove({ plan: imagePlan, seenAt: at }, environment);
+      await saveMoveView({ plan: imagePlan, at, runId: journal.run.id, accepted: true, imageReceiverKey: image.receiverKey }, environment);
+      assert.equal(await askImage("send-image", "old"), undefined);
+      await saveMoveYes({ at, by: entry.by, how: "button", digest: image.planDigest }, environment);
+      assert.equal(await askImage("send-image", "new"), undefined);
+      assert.equal(await askImage("try-image", "new", { ...image, receiverKey: "c".repeat(64) }), undefined);
+      assert.equal(await askImage("try-image", "new", { ...image, planDigest: "c".repeat(64) }), undefined);
+      assert.equal(await askImage("try-image", "new", { ...image, imageId: `sha256:${"c".repeat(64)}` }), undefined);
+      assert.ok(await askImage("send-image", "old"));
+      assert.ok(await askImage("try-image", "new"));
+      await saveMoveQuestion({ question: 36, machine: "old", save: null, stepCall: { ...dispatch, request: preOpen } }, environment);
+    });
     await record([entry]);
     assert.equal(await route("old"), undefined);
 
@@ -645,7 +677,7 @@ void test("gateway steps require a current authenticated grant and outlive their
     const later = { ...request, attempt: 2 };
     assert.equal((await ask("old", { ...dispatch, request: later })).status, "ready");
     assert.equal((await ask("old", dispatch)).status, "failed");
-    assert.deepEqual(await ask("old", { action: "poll", request: later }), { status: "failed", reason: "Image metadata was missing." });
+    assert.deepEqual(await ask("old", { action: "poll", request: later }), { status: "failed", reason: "Gateway transfer failed. Retry the step or go back." });
     const stuck = { ...request, attempt: 3 };
     assert.equal((await ask("old", { ...dispatch, request: stuck })).status, "ready");
     deadline.abort();

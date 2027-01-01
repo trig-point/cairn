@@ -1,3 +1,4 @@
+import { PRODUCT_NAME } from "@cairn/contract/config-values";
 import { createHash, randomUUID } from "node:crypto";
 import { roleForAgentName } from "@cairn/connector";
 import type { AgentStateMessage, RepositoryOnboardingStart, RepositoryRow } from "@cairn/contract";
@@ -30,7 +31,7 @@ function startFailure(reply: SpawnRelayReply, machine: string): StartFailure {
   if (reply.outcome === "placement" && reply.status === "confirm") return { code: "offer-changed", message: "The machine's model route changed" };
   const code = reply.outcome === "refused" ? reply.code : "start-failed";
   if (code === ONBOARDING_STARTED) return { code, message: "Onboarding already started" };
-  if (code === UPGRADE_NEEDED) return { code, message: `Upgrade Cairn on ${machine}` };
+  if (code === UPGRADE_NEEDED) return { code, message: `Upgrade ${PRODUCT_NAME} on ${machine}` };
   const folder = Object.values(EXPECTED_REPOSITORY_REFUSALS).find(line => "message" in reply && reply.message?.includes(line));
   if (folder !== undefined) return { code: "folder-refused", message: folder };
   if (reply.outcome === "placement" && reply.status !== "reusable") return { code: "start-unconfirmed", message: "The start was not confirmed" };

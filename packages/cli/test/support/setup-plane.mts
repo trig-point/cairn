@@ -24,7 +24,7 @@ export type FakePlaneOptions = Readonly<{
   path?: string;
   localNodeId?: string;
   leaseEpoch?: number;
-  output?: string;
+  output?: string | (() => string);
   coverage?: "complete" | "screen-only";
   readError?: boolean | "absent";
   wrongPane?: boolean;
@@ -49,6 +49,7 @@ export type FakePlaneOptions = Readonly<{
   checkPromptError?: boolean | "pending" | "held";
   releaseError?: boolean | "absent";
   onRequest?: (message: ClientMessage) => void;
+  requestReplies?: (message: ClientMessage) => readonly ServerMessage[] | undefined;
   startManagement?: (message: AgentSpawnStuckListMessage | AgentSpawnReleaseMessage) => ServerMessage;
   usageReplies?: (requestId: string, version: number, limits?: true) => readonly ServerMessage[];
   askReplies?: (message: OperatorAskRequestMessage) => readonly ServerMessage[];
@@ -85,6 +86,8 @@ function laneState(state: AgentStateMessage["state"], sessionId: string | null):
 
 /** The case's own replies for this message type, else the shared script's. */
 function repliesFor(message: ClientMessage, protocols: string | undefined, options: FakePlaneOptions): readonly ServerMessage[] | undefined {
+  const response = options.requestReplies?.(message);
+  if (response !== undefined) return response;
   if (message.type === "agent.inbox.request") return options.agentInboxReplies?.(message);
   if (message.type === "fleet-agents-request") return options.fleetAgentsReplies?.(message);
   if (message.type === "director.inbox.request") return options.directorReplies?.(message, protocols);
@@ -169,6 +172,10 @@ function broadcastGrant(message: Extract<ClientMessage, { type: "session.prompt"
     nodeId: message.nodeId, sessionId: message.sessionId, ownerId, epoch, expiresAt: "2026-10-19T18:00:00.000Z" });
 }
 
+function paneOutput(options: FakePlaneOptions): string {
+  return typeof options.output === "function" ? options.output() : options.output ?? "hello from remote\n";
+}
+
 type PlaneWorld = {
   spawnedName: string;
   spawnedKind: string;
@@ -234,7 +241,7 @@ function answer(message: ClientMessage, reply: (message: ServerMessage) => void,
       if (options.readError === "absent") return;
       if (options.readError) reply({ type: "error", requestId, code: "not-found", message: "pane gone" });
       else reply({ type: "pane.recent", requestId, nodeId: message.nodeId,
-        paneId: options.wrongPane ? "wrong-pane" : message.paneId, text: options.output ?? "hello from remote\n",
+        paneId: options.wrongPane ? "wrong-pane" : message.paneId, text: paneOutput(options),
         truncated: false, coverage: options.coverage ?? "complete" });
       return;
     default:

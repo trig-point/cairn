@@ -316,6 +316,7 @@ export { ONBOARDING_ANSWER_WAIT_MS, REPOSITORY_LAYOUT_PATH, REPOSITORY_LIST_PATH
 export { DIRECTOR_REPORT_RULE, validateDirectorReport, validateDirectorStatus, type DirectorReport, type DirectorStatus } from "./director-report.ts";
 export * from "./workflow-change.ts";
 export * from "./pull-request-agent.ts";
+export type { PullRequestAuthorship } from "./pull-request-authorship.ts";
 export * from "./workflow-change-send.ts";
 export * from "./design-decision.ts";
 export * from "./receipt.ts";
@@ -343,7 +344,8 @@ export {
   type SavedLaneTemplate,
 } from "./lane-templates.ts";
 export { isSafeLaneSkillName } from "./lane-skills.ts";
-export { AGENT_SWITCH_REASONS, AGENT_SWITCH_REFUSALS, AGENT_SWITCH_STATES, AGENT_SWITCH_STEPS, SWITCH_ASKS_ABOUT_BACKGROUND_WORK } from "./agent-switch.ts";
+export { AGENT_SWITCH_REASONS, AGENT_SWITCH_REFUSALS, AGENT_SWITCH_STATES, AGENT_SWITCH_STEPS, SWITCH_ASKS_ABOUT_BACKGROUND_WORK,
+  CODEX_SPEEDS, isCodexSpeed, type CodexSpeed } from "./agent-switch.ts";
 
 export type { AgentSwitch, AgentSwitchReason, AgentSwitchState, ModelPair, SwitchLaunch } from "./agent-switch.ts";
 export {
@@ -374,3 +376,4 @@ export {
   type ReadinessChecks,
   type RequiredCheckAnswer,
 } from "./readiness-checks.ts";
+export { CAIRN_TOOLS, isAgentToolListed, type CairnToolName } from "./tool-help.ts";

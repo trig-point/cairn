@@ -1,3 +1,4 @@
+import { PRODUCT_NAME } from "@cairn/contract/config-values";
 import { useCallback, useEffect, useMemo, useRef, type ComponentProps } from "react";
 import { machineNamesFromFeeds } from "../../shared/fleet/derive.ts";
 import { useTerminalView } from "../../shared/fleet/terminals.ts";
@@ -349,7 +350,9 @@ function createAgentSurfaceProps({
       return sendKeysForAgent(agent, agent.feed, leaseState, sendTransport, data, "user", onDelivery);
     },
     onCommand: commandActions(agent, leaseState, sendTransport),
-    compact: compactControl(agent, machineFeed, sendTransport.compact),
+    compact: machineFeed.feed === "live" && machineFeed.reason !== undefined
+      && machineFeed.actionCapabilities?.includes("agent.compact.proof") !== true
+      ? { kind: "unavailable", reason: machineFeed.reason } : compactControl(agent, machineFeed, sendTransport.compact),
     modelSwitch: modelSwitch(agent, machineFeed, leaseState, sendTransport),
     onAnswer: (questionId, answer, freeText, open): string | null => {
       if (agent.questionId !== questionId) {
@@ -769,7 +772,7 @@ function renderPreSessionAgentCenter({
   } else if (isRunningWithoutSession(agent)) {
     warning = (
       <p className="m-0 border border-border bg-bg-sunk px-3 py-2 text-step--1 text-caution" role="status">
-        herdr reports no session for this agent, so Cairn can't open it, stop it or show its chat.
+        herdr reports no session for this agent, so {PRODUCT_NAME} can't open it, stop it or show its chat.
       </p>
     );
   }

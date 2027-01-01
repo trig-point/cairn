@@ -179,6 +179,9 @@ function agentFailure(result: Awaited<ReturnType<typeof checkPlaneAgent>>): NonN
   const prefix = `${machine} ${kind} ${stage}: `;
   let reason = result.reason ?? "Agent check failed.";
   if (reason.startsWith(prefix)) reason = reason.slice(prefix.length);
+  if (result.code === "agent-time-limit" && result.screenKind !== undefined) {
+    reason += ` (${result.screenKind.replaceAll("-", " ")})`;
+  }
   if (result.cleanup !== "gone") reason += result.cleanup === "unconfirmed"
     ? ` Agent ${result.name} may still be running: ${result.cleanupReason ?? "Cleanup unconfirmed."}` : ` ${result.cleanupReason ?? "No agent was started."}`;
   return { machine, kind, stage, reason, name: result.name, fault: result.fault ?? "uncertain", code: result.code ?? `${stage}-failed` };
@@ -368,11 +371,13 @@ export async function checkSetupPlane(expected: readonly string[], environment: 
           signal.throwIfAborted();
         }
         const nonce = randomUUID();
-        name = planeAgentCheckName(nonce);
-        runtime.progress?.({ machine, kind, name });
+        const agentName = planeAgentCheckName(nonce);
+        name = agentName;
+        runtime.progress?.({ machine, kind, name: agentName });
         const plan = toolPlan(statuses.get(machine), kind);
         const result = await (runtime.checkAgent ?? checkPlaneAgent)(agentInput(machine, kind, plan), environment, {
           loadEndpoint: () => Promise.resolve(endpoint), openPlane: open, signal, nonce: () => nonce,
+          waitProgress: (step, seconds) => runtime.progress?.({ machine, kind: agentKind, name: agentName, waiting: { step, seconds } }),
           ...pauseOptions(runtime.pause),
         });
         if (leaveGeminiOut(report, target, result, expect)) { name = undefined; continue; }

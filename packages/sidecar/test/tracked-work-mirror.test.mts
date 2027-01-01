@@ -8,6 +8,8 @@ import { TrackerDriverRegistry } from "../src/tracked-work-drivers.ts";
 import { LinearDriver, type LinearDriverConnection } from "../src/tracked-work-linear.ts";
 import { connectionPolicy, keyFileSource } from "../src/tracked-work-linear-connections.ts";
 import { LinearQuota } from "../src/tracked-work-linear-quota.ts";
+import { drainMirrors, stageItemMirror } from "../src/tracked-work-mirror.ts";
+import { loadItemEvidence } from "../src/tracked-work-read.ts";
 import { TrackedWorkRefresher } from "../src/tracked-work-refresh.ts";
 import { TrackedWorkStore } from "../src/tracked-work-store.ts";
 import { PROJECT_UUID, fakeLinear, issue, type Call, type MirrorSource, type Source } from "./tracked-work-linear-fake.mts";
@@ -51,14 +53,15 @@ function mirrorLab(options: Readonly<{ keelSource?: KeelSource; statuses?: Reado
     return () => void pending.splice(pending.indexOf(entry), 1);
   };
   const connection: LinearDriverConnection = { reviewStates: {}, pullRequestConnectionId: "github-work", refreshIntervalSeconds: INTERVAL_MS / 1000, mirror: { projects: ["tracked-work"], statuses: options.statuses ?? MAPPED } };
-  const boot = () => {
-    const driver = new LinearDriver({
+  const createDriver = () => new LinearDriver({
       connectionId: "linear-work", connection, keySource: keyFileSource(tokenPath), now, quota: options.quota?.(now) ?? new LinearQuota(now),
       fetchRequest: async (url, init) => {
         await options.hold?.(/(?:query|mutation) (\w+)/u.exec(typeof init.body === "string" ? init.body : "")?.[1] ?? "");
         return fake.fetchRequest(url, init);
       },
-    });
+  });
+  const boot = () => {
+    const driver = createDriver();
     return new TrackedWorkRefresher({ store, registry: new TrackerDriverRegistry(new Map([["linear-work", driver]])), policies: new Map([["linear-work", connectionPolicy(connection)]]), now, schedule });
   };
   /** Fires the connection's latest poll timer and waits for its pass and drain. */
@@ -67,7 +70,7 @@ function mirrorLab(options: Readonly<{ keelSource?: KeelSource; statuses?: Reado
     await refresher.idle();
   };
   const sent = (from = 0) => fake.calls.slice(from).map((call: Call) => call.name).filter((name) => name.startsWith("Mirror"));
-  return { mirror, source, store, itemId, clock, boot, poll, sent, calls: fake.calls, row: () => store.mirrorRow(itemId)! };
+  return { mirror, source, store, itemId, clock, boot, poll, sent, createDriver, now, calls: fake.calls, row: () => store.mirrorRow(itemId)! };
 }
 
 void test("CAI-5795: a pass writes the mapped status and one update, and reads both back as synced", async () => {
@@ -79,6 +82,46 @@ void test("CAI-5795: a pass writes the mapped status and one update, and reads b
   assert.equal((lab.mirror.project as { status: { id: string } }).status.id, "status-started");
   assert.deepEqual(lab.mirror.updates, [{ id: lab.row().clientId, body: "State: In progress\nNext step: CAI-a\nNot stale", project: { id: PROJECT_UUID } }]);
   assert.equal("health" in (lab.calls.find((call) => call.name === "MirrorCreateUpdate")!.variables.input as object), false, "a project with no health leaves it to Linear");
+});
+
+void test("a pending ticket move keeps a project from being mirrored as done", () => {
+  const lab = mirrorLab();
+  const item = lab.store.item(lab.itemId)!;
+  const at = new Date(START).toISOString();
+  lab.store.recordMoveWorkflow(item.projectRef, new Date(START - 1).toISOString());
+  const move = { issue: { ...item.projectRef, externalId: "issue" }, trigger: "merge",
+    pullRequest: { connectionId: "github-work", externalId: "example/project#1" }, ticketKey: "EXAMPLE-1", projectId: item.projectRef.externalId,
+    mergedAt: at, revision: "1234567", state: { kind: "pending", since: START, failure: null } } as const;
+  lab.store.saveTicketMove(move);
+  const stage = () => stageItemMirror(lab.store, { projects: [item.projectRef.externalId], statuses: { done: "status-landed" } }, {
+    item, evidence: loadItemEvidence(lab.store, item), evaluatedAt: START,
+    policy: { refreshIntervalMs: { project: INTERVAL_MS, membership: INTERVAL_MS }, reviewStates: new Map() },
+  }, "done");
+  stage();
+  assert.equal(lab.store.mirrorRow(lab.itemId), undefined);
+  lab.store.saveTicketMove({ ...move, state: { kind: "settled", outcome: "left" } });
+  stage();
+  assert.equal(lab.row().desired.state, "done");
+});
+
+void test("the mirror drain leaves an already staged done row alone while a ticket move is pending", async () => {
+  const lab = mirrorLab({ statuses: { ...MAPPED, done: "status-started" } });
+  const item = lab.store.item(lab.itemId)!;
+  const at = lab.now().toISOString();
+  lab.store.recordMoveWorkflow(item.projectRef, new Date(START - 1).toISOString());
+  lab.store.saveTicketMove({ issue: { ...item.projectRef, externalId: "issue" }, trigger: "merge",
+    pullRequest: { connectionId: "github-work", externalId: "example/project#1" }, ticketKey: "EXAMPLE-1", projectId: item.projectRef.externalId,
+    mergedAt: at, revision: "1234567", state: { kind: "pending", since: START, failure: null } });
+  lab.store.stageMirror(lab.itemId, { targetStatusId: "status-started", state: "done", nextStep: null, stale: false }, "State: Done");
+  const mirror = lab.createDriver().mirror;
+  assert.ok(mirror);
+  const drain = () => drainMirrors({ store: lab.store, mirror, connectionId: item.projectRef.connectionId, now: lab.now, intervalMs: INTERVAL_MS, signal: new AbortController().signal });
+  await drain();
+  assert.deepEqual(lab.sent(), []);
+  assert.equal(lab.row().outcome, "pending");
+  lab.clock.at += 2 * INTERVAL_MS;
+  await drain();
+  assert.equal(lab.row().outcome, "synced");
 });
 
 void test("CAI-5795: an interrupted mirror is recovered on the next run, after the status write and after a lost create reply, with one update", async () => {
@@ -153,6 +196,25 @@ void test("CAI-5795: a hand-edited status is repaired once an interval has passe
   assert.deepEqual([lab.row().outcome, lab.row().version, lab.row().driftCheckedAt], ["synced", 1, new Date(lab.clock.at).toISOString()]);
 });
 
+void test("a scheduled mirror drift check uses polling capacity", async () => {
+  let quota: LinearQuota | undefined;
+  const lab = mirrorLab({ quota: (now) => quota = new LinearQuota(now) });
+  const refresher = lab.boot();
+  await refresher.start();
+  assert.ok(quota);
+  while (quota.usedByKind().single.requests < 250) {
+    const admission = quota.admit("single");
+    assert.ok("spend" in admission);
+    quota.settle(admission.spend, 1);
+  }
+  lab.clock.at += INTERVAL_MS;
+  const before = lab.calls.length;
+  await lab.poll(refresher);
+  assert.equal(lab.row().driftCheckedAt, new Date(lab.clock.at).toISOString());
+  assert.ok(lab.sent(before).includes("MirrorProject"));
+  await refresher.stop();
+});
+
 void test("CAI-5795: a held connection's drain sends no mirror request until release", async () => {
   const readStarted = Promise.withResolvers<void>();
   const finishRead = Promise.withResolvers<void>();
@@ -185,18 +247,17 @@ void test("CAI-5795: a held connection's drain sends no mirror request until rel
   await refresher.stop();
 });
 
-void test("CAI-5795: a quota deferral sends no mirror request and charges no attempt", async () => {
+void test("a quota deferral charges no mirror attempt after its poll catalog", async () => {
   const lab = mirrorLab({ quota: (now) => {
     const quota = new LinearQuota(now);
-    // Past this, a mirror send would eat into a follow-up read's reserve, while the pass's own reads still fit.
-    for (let spent = 0; spent < 1_000; spent += 1) {
-      const admission = quota.admit();
+    for (let spent = 0; spent < 250; spent += 1) {
+      const admission = quota.admit("single");
       if ("spend" in admission) quota.settle(admission.spend, 1);
     }
     return quota;
   } });
   await lab.boot().start();
-  assert.deepEqual(lab.sent(), []);
+  assert.deepEqual(lab.sent(), ["MirrorStatuses"]);
   assert.deepEqual([lab.row().outcome, lab.row().attempts, lab.row().attemptedAt], ["pending", 0, null]);
 });
 

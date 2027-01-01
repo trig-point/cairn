@@ -11,7 +11,7 @@ import { DESCRIPTION_WAIT_EMPTY, parseDescriptionWait } from "../src/tracked-wor
 import { keyFileSource } from "../src/tracked-work-linear-connections.ts";
 import { REQUEST_TIMEOUT_MS } from "../src/tracked-work-limits.ts";
 import { TrackedWorkStore } from "../src/tracked-work-store.ts";
-import { leavesContentUnquestioned, HOURLY_REQUEST_BUDGET, LinearQuota, POINTS_BUDGET, POLL_RESERVE_REQUESTS, RESERVED_SEND_POINTS, type Spend } from "../src/tracked-work-linear-quota.ts";
+import { leavesContentUnquestioned, HOURLY_REQUEST_BUDGET, LinearQuota, type Spend } from "../src/tracked-work-linear-quota.ts";
 import type { MembershipBaseline, MembershipRead } from "../src/tracked-work-drivers.ts";
 import { PROJECT_UUID, captured, classCaptured, classLabel, fakeLinear, issue, move, notFound, type Call, type Source } from "./tracked-work-linear-fake.mts";
 
@@ -37,6 +37,7 @@ function linear(source: Source, options: Options = {}) {
     quota: options.quota ?? new LinearQuota(now),
   });
   return {
+    driver,
     calls: fake.calls,
     openRound: () => driver.openRound(),
     read: (baseline?: MembershipBaseline, signal = new AbortController().signal) => driver.readMembership("project-1", signal, baseline),
@@ -431,6 +432,54 @@ void test("a rate limit cools the connection down between pages and before the n
 const rateLimited = (retryAfter?: string) => new Response(JSON.stringify({ errors: [{ message: "slow down", extensions: { code: "RATELIMITED" } }] }),
   { status: 429, headers: retryAfter === undefined ? {} : { "retry-after": retryAfter } });
 
+void test("polls and single reads together stay within Cairn's hourly allowance", () => {
+  let now = Date.parse("2026-12-05T12:00:00.000Z");
+  const quota = new LinearQuota(() => new Date(now));
+  for (let count = 0; count < 1_250; count += 1) {
+    const admission = quota.admit(count < 1_000 ? "poll" : "single");
+    assert.ok("spend" in admission);
+    quota.settle(admission.spend, 1);
+  }
+  assert.deepEqual(quota.usedByKind(), { poll: { requests: 1_000, points: 1_000 }, single: { requests: 250, points: 250 } });
+  assert.deepEqual(quota.admit("poll"), { refusal: "hourly-request-budget" });
+  assert.deepEqual(quota.admit("single"), { refusal: "hourly-request-budget" });
+  now += 60 * 60_000;
+  assert.ok("spend" in quota.admit("poll"));
+  assert.ok("spend" in quota.admit("single"));
+});
+
+void test("single reads retain their points when polls use their points share", () => {
+  const ordinary = new LinearQuota(() => new Date("2026-12-05T12:00:00.000Z"));
+  for (let count = 0; count < 1_000; count += 1) {
+    const poll = ordinary.admit("poll");
+    assert.ok("spend" in poll);
+    ordinary.settle(poll.spend, 850);
+  }
+  assert.deepEqual(ordinary.admit("poll"), { refusal: "hourly-request-budget" });
+  for (let count = 0; count < 250; count += 1) {
+    const single = ordinary.admit("single");
+    assert.ok("spend" in single, `single request ${count + 1} should fit`);
+    ordinary.settle(single.spend, 850);
+  }
+  assert.deepEqual(ordinary.usedByKind(), { poll: { requests: 1_000, points: 850_000 }, single: { requests: 250, points: 212_500 } });
+  assert.deepEqual(ordinary.admit("single"), { refusal: "hourly-request-budget" });
+
+  const quota = new LinearQuota(() => new Date("2026-12-05T12:00:00.000Z"));
+  for (let count = 0; count < 208; count += 1) {
+    const poll = quota.admit();
+    assert.ok("spend" in poll);
+    quota.settle(poll.spend, 5_760);
+  }
+  assert.deepEqual(quota.admit(), { refusal: "hourly-points-budget" });
+  for (let count = 0; count < 52; count += 1) assert.ok("spend" in quota.admit("single"));
+  assert.deepEqual(quota.usedByKind(), { poll: { requests: 208, points: 1_198_080 }, single: { requests: 52, points: 299_520 } });
+  assert.deepEqual(quota.admit("single"), { refusal: "hourly-points-budget" });
+
+  const singleOnly = new LinearQuota(() => new Date("2026-12-05T12:00:00.000Z"));
+  for (let count = 0; count < 52; count += 1) assert.ok("spend" in singleOnly.admit("single"));
+  assert.deepEqual(singleOnly.admit("single"), { refusal: "hourly-points-budget" });
+});
+
 void test("a limit on one connection holds the other's reads and links, and each limit in a row waits twice as long", async () => {
   let now = Date.parse("2026-12-05T12:00:00.000Z");
   const clock = () => new Date(now);
@@ -477,10 +526,8 @@ void test("the hour's request count is shared by every connection, a refusal bef
   const sent = () => first.calls.length + second.calls.length;
   assert.deepEqual([failure(await first.read()), sent()], ["request-budget", 500]);
   assert.deepEqual([failure(await second.read()), sent()], ["request-budget", 1_000]);
-  const partial = await first.read();
-  assert.deepEqual([failure(partial), sent()], ["hourly-request-budget", HOURLY_REQUEST_BUDGET]);
   const refused = await second.read();
-  assert.deepEqual([failure(refused), sent()], ["hourly-request-budget", HOURLY_REQUEST_BUDGET]);
+  assert.deepEqual([failure(refused), sent()], ["hourly-request-budget", 1_000]);
   now += 60 * 60_000;
   assert.equal(failure(await linear({ issues: [issue("c")] }, { now: clock, quota }).read()), "read");
 });
@@ -489,13 +536,13 @@ void test("sends in flight or without a reported cost count at the reserve, and 
   const quota = new LinearQuota(() => new Date("2026-12-05T12:00:00.000Z"));
   const admitted = [];
   for (let admission = quota.admit(); "spend" in admission; admission = quota.admit()) admitted.push(admission.spend);
-  assert.equal(admitted.length, Math.floor(POINTS_BUDGET / RESERVED_SEND_POINTS) + 1);
+  assert.equal(admitted.length, 208);
   assert.deepEqual(quota.admit(), { refusal: "hourly-points-budget" });
   for (const spend of admitted) quota.settle(spend, 1);
   assert.equal("spend" in quota.admit(), true);
   const refill = new LinearQuota(() => new Date("2026-12-05T12:00:00.000Z"));
   for (let count = 0; count < HOURLY_REQUEST_BUDGET; count += 1) {
-    const admission = refill.admit();
+    const admission = refill.admit(count < 1_000 ? "poll" : "single");
     if ("spend" in admission) refill.settle(admission.spend, 1);
   }
   assert.deepEqual(refill.admit(), { refusal: "hourly-request-budget" });
@@ -515,13 +562,15 @@ void test("the key is read trimmed from its file and sent only to Linear, and a 
 });
 
 void test("a read's request budget grows with its listed members up to a ceiling and its points stop at a cap, so a large project reads while a runaway or costly read is refused", async () => {
-  const project = (size: number) => Array.from({ length: size }, (_, index) => issue(`issue-${index}`)), twiceWebV1 = project(2_500);
-  const spilling = Object.fromEntries(twiceWebV1.map((node) => [String(node.id), { history: [move("m1", "2026-11-01T00:00:00.000Z", null, "triage"), move("m2", "2026-11-02T00:00:00.000Z", "triage", "backlog")] }]));
+  const project = (size: number) => Array.from({ length: size }, (_, index) => issue(`issue-${index}`)), largeProject = project(2_500);
+  const spilling = Object.fromEntries(largeProject.map((node) => [String(node.id), { history: [move("m1", "2026-11-01T00:00:00.000Z", null, "triage"), move("m2", "2026-11-02T00:00:00.000Z", "triage", "backlog")] }]));
   for (const [name, source, options, outcome, sent] of [["a list paging past the fixed budget", { issues: project(5) }, { requestBudget: 2, pageSize: 2 }, "request-budget", 2],
-    ["twice Web V1's size", { issues: twiceWebV1 }, {}, "read", 276], ["past the ceiling", { issues: project(5_000), complexity: () => 1 }, {}, "request-budget", 500],
-    ["twice Web V1's size with every history spilling a page", { issues: twiceWebV1, details: spilling, nestedPage: 1 }, {}, "request-budget", 400],
-    ["past the points budget", { issues: twiceWebV1, complexity: () => 10_000 }, {}, "points-budget-1510000", 151], ["a reply without its cost", { issues: project(3_000),
-      complexity: (call: Call) => call.variables.after === null ? undefined : 1 }, {}, "request-budget", 250], ["an unreadable cost", { issues: project(3_000), complexity: () => "unknown" }, {}, "request-budget", 250],
+    ["a large project at ordinary cost", { issues: largeProject, complexity: () => 800 }, {}, "read", 276],
+    ["a large project at measured detail cost", { issues: largeProject }, {}, "hourly-points-budget", 232],
+    ["past the ceiling", { issues: project(5_000), complexity: () => 1 }, {}, "request-budget", 500],
+    ["a large project with every history spilling a page", { issues: largeProject, details: spilling, nestedPage: 1, complexity: () => 1 }, {}, "request-budget", 400],
+    ["past the points budget", { issues: largeProject, complexity: () => 10_000 }, {}, "hourly-points-budget", 120], ["a reply without its cost", { issues: project(3_000),
+      complexity: (call: Call) => call.variables.after === null ? undefined : 1 }, {}, "request-budget", 250], ["an unreadable cost", { issues: project(3_000), complexity: () => "unknown" }, {}, "hourly-points-budget", 208],
     ["a missing issue's alias retries after the points budget", { issues: project(3), details: { "issue-1": "missing" },
       complexity: (call: Call) => call.variables.id1 === undefined && call.name === "IssueDetails" ? 1_500_000 : 1 }, { pageSize: 2 }, "points-budget-1500004", 5]] as const) {
     const { read, calls } = linear(source, { pageSize: 100, ...options });
@@ -875,9 +924,9 @@ void test("every page of a workspace's teams arrives with the address name Linea
   assert.deepEqual(calls.map((call) => call.variables.after), [null, "2", "4"]);
 });
 
-void test("a team key read sends nothing once only the follow-up reserve is left in the hour", async () => {
+void test("a team key read sends nothing once the single-read share is used", async () => {
   const quota = new LinearQuota(() => new Date("2026-12-05T12:00:00.000Z"));
-  for (let sent = 0; sent < HOURLY_REQUEST_BUDGET - POLL_RESERVE_REQUESTS; sent += 1) quota.settle((quota.admit() as { spend: Spend }).spend, 1);
+  for (let sent = 0; sent < 250; sent += 1) quota.settle((quota.admit("single") as { spend: Spend }).spend, 1);
   const { calls, teamKeys } = linear({ issues: [], workspace: { urlKey: "cairn", teams: ["CAI"] } }, { quota });
   assert.deepEqual([await teamKeys(), calls.length], [{ kind: "failed", reason: "hourly-request-budget" }, 0]);
 });
@@ -894,7 +943,7 @@ void test("a webhook read tells off or archived from on, leaves one Linear lacks
   ] as const;
   for (const [reply, expected] of rows) assert.deepEqual(await linear({ issues: [], respond: () => reply }).webhook(), expected);
   const quota = new LinearQuota(() => new Date("2026-12-05T12:00:00.000Z"));
-  for (let sent = 0; sent < HOURLY_REQUEST_BUDGET - POLL_RESERVE_REQUESTS; sent += 1) quota.settle((quota.admit() as { spend: Spend }).spend, 1);
+  for (let sent = 0; sent < 250; sent += 1) quota.settle((quota.admit("single") as { spend: Spend }).spend, 1);
   const { calls, webhook } = linear({ issues: [] }, { quota });
   assert.deepEqual([await webhook(), calls.length], [{ kind: "quota", reason: "hourly-request-budget" }, 0]);
 });
@@ -903,12 +952,63 @@ const ticketReply = (extra: Record<string, unknown> = {}) => () => ({ data: { is
   identifier: "OPS-7", previousIdentifiers: ["CAI-1"], title: "Moved", updatedAt: "2026-12-05T11:00:00.000Z", trashed: null, state: { name: "Duplicate", type: "duplicate" }, project: null, ...extra,
 } } });
 
+void test("scheduled decision ticket reads use the poll share", async () => {
+  const quota = new LinearQuota(() => new Date("2026-12-05T12:00:00.000Z"));
+  for (let count = 0; count < 250; count += 1) {
+    const admission = quota.admit("single");
+    assert.ok("spend" in admission);
+    quota.settle(admission.spend, 1);
+  }
+  const { driver, calls } = linear({ issues: [], respond: () => ({ data: { issue0: { trashed: false, state: { type: "started" } } } }) }, { quota });
+  assert.deepEqual((await driver.readDecisionTicketStates(["FAKE-17"], new AbortController().signal)).reads.get("FAKE-17"), { kind: "read", state: "started" });
+  assert.equal(calls.length, 1);
+});
+
+void test("scheduled ticket text reads use the poll share", async () => {
+  const quota = new LinearQuota(() => new Date("2026-12-05T12:00:00.000Z"));
+  for (let count = 0; count < 250; count += 1) {
+    const admission = quota.admit("single");
+    assert.ok("spend" in admission);
+    quota.settle(admission.spend, 1);
+  }
+  const { driver, calls } = linear({ issues: [], respond: ticketReply({ id: "issue-17", description: "A decision" }) }, { quota });
+  const answer = await driver.readTicket("FAKE-17", new AbortController().signal, "text", "poll");
+  assert.equal(answer.kind, "read");
+  if (answer.kind === "read") assert.equal(answer.description, "A decision");
+  assert.equal(calls.length, 1);
+});
+
+void test("checking a key uses the single share when the polls are full", async () => {
+  const quota = new LinearQuota(() => new Date("2026-12-05T12:00:00.000Z"));
+  for (let count = 0; count < 1_000; count += 1) {
+    const admission = quota.admit("poll");
+    assert.ok("spend" in admission);
+    quota.settle(admission.spend, 1);
+  }
+  const fake = fakeLinear({ issues: [], respond: () => ({ data: { viewer: { organization: { id: "org", urlKey: "example" } } } }) });
+  assert.deepEqual(await LinearDriver.checkKey({ fetch: fake.fetchRequest, quota }, "fixture", new AbortController().signal),
+    { kind: "confirmed", organizationId: "org", urlKey: "example" });
+  assert.equal(fake.calls.length, 1);
+});
+
 void test("a ticket read asks for no description or comment and carries the key and category Linear gives", async () => {
   const { calls, ticket } = linear({ issues: [], respond: ticketReply() });
   assert.deepEqual(await ticket("CAI-1"), { kind: "read", ticket: {
     key: "OPS-7", title: "Moved", status: { name: "Duplicate", category: "canceled" }, project: null, updatedAt: "2026-12-05T11:00:00.000Z",
   }, earlierKeys: ["CAI-1"], project: null });
   assert.deepEqual([calls.length, calls[0]!.variables, /description|comment/u.test(calls[0]!.query)], [1, { id: "CAI-1" }, false]);
+});
+
+void test("poll pressure counts scheduled sends separately from reserved sends", () => {
+  const quotas = [new LinearQuota(() => new Date("2026-12-05T12:00:00.000Z")), new LinearQuota(() => new Date("2026-12-05T12:00:00.000Z"))];
+  for (const [index, quota] of quotas.entries()) {
+    for (let count = 0; count < HOURLY_REQUEST_BUDGET / 5; count += 1) {
+      const admission = quota.admit(index === 0 ? "single" : "poll");
+      assert.ok("spend" in admission);
+      quota.settle(admission.spend, 1);
+    }
+  }
+  assert.deepEqual(quotas.map((quota) => quota.pollingCrowded()), [false, true]);
 });
 
 void test("a missing or trashed ticket is not found, a limit is quota and another error is failed", async () => {
@@ -974,9 +1074,9 @@ void test("descriptions are asked ten to a request and nothing else is, and a mi
   ]);
 });
 
-void test("a plan ticket read leaves the follow-up reserve alone and sends nothing once aborted", async () => {
+void test("a plan ticket read stops at the single-read share and sends nothing once aborted", async () => {
   const quota = new LinearQuota(() => new Date("2026-12-05T12:00:00.000Z"));
-  for (let sent = 0; sent < HOURLY_REQUEST_BUDGET - POLL_RESERVE_REQUESTS; sent += 1) quota.settle((quota.admit() as { spend: Spend }).spend, 1);
+  for (let sent = 0; sent < 250; sent += 1) quota.settle((quota.admit("single") as { spend: Spend }).spend, 1);
   const short = linear({ issues: [], respond: planTickets({}) }, { quota });
   assert.deepEqual([(await short.tickets(["PER-1"])).reads.get("PER-1"), short.calls.length], [{ kind: "failed", reason: "hourly-request-budget" }, 0]);
   const stopped = linear({ issues: [], respond: planTickets({}) });
@@ -1029,9 +1129,9 @@ void test("a plan ticket read opens its key once inside the time limit, and a ke
   assert.deepEqual([await Promise.race([cut, turns()]), opened], [["timeout"], 2]);
 });
 
-void test("with one follow-up read left in the hour a ticket read sends nothing, and the follow-up still runs", async () => {
+void test("with the single-read share used a ticket read sends nothing, and the poll still runs", async () => {
   const quota = new LinearQuota(() => new Date("2026-12-05T12:00:00.000Z"));
-  for (let sent = 0; sent < HOURLY_REQUEST_BUDGET - POLL_RESERVE_REQUESTS; sent += 1) quota.settle((quota.admit() as { spend: Spend }).spend, 1);
+  for (let sent = 0; sent < 250; sent += 1) quota.settle((quota.admit("single") as { spend: Spend }).spend, 1);
   const { calls, ticket, links } = linear({ issues: [], respond: (call) => call.name === "TicketByKey" ? ticketReply()() : undefined }, { quota });
   assert.deepEqual([await ticket("CAI-1"), calls.length], [{ kind: "quota", reason: "hourly-request-budget" }, 0]);
   assert.equal((await links(["one"])).get("one")?.outcome, "read");

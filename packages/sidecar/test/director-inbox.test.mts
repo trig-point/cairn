@@ -56,7 +56,7 @@ async function fixture(context: TestContext, beforeOpen?: (path: string) => void
   const memberFeed = new ScriptedFeedSource(member);
   const feedDiagnostics: unknown[] = [];
   const asks = operatorAskDisposition(join(directory, "asks.sqlite"), "https://127.0.0.1");
-  const { successor } = harnessSuccessors(asks.openDatabase);
+  const { successor, inboxPredecessors } = harnessSuccessors(asks.openDatabase);
   const feed = new FeedConsumer([hostFeed, memberFeed], { heartbeatSilenceMs: timeout, successor, onDiagnostic: event => { feedDiagnostics.push(event); } });
   hostFeed.open();
   hostFeed.emit(agentList([rawAgent("orch"), rawAgent("director")]));
@@ -73,7 +73,7 @@ async function fixture(context: TestContext, beforeOpen?: (path: string) => void
   let at = new Date(now);
   const failures: unknown[] = [];
   const openInbox = () => directorInboxDisposition({ path: inboxPath, hosted: true, feed, identities: roles,
-    asks, crewFor: node => crews.get(node), now: () => at, onError: error => { failures.push(error); },
+    asks, inboxPredecessors, crewFor: node => crews.get(node), now: () => at, onError: error => { failures.push(error); },
   });
   let inbox = openInbox();
   const opened = TrackedWorkStore.open(join(directory, "tracked-work.sqlite"));
@@ -320,8 +320,8 @@ void test("agent list shows both published and unlisted lanes to the successor",
   const reply = await laneRequest(host, { type: "fleet-agents-request", paneId: "pane-next" });
   assert.equal(reply.type, "fleet-agents-result");
   assert.equal(reply.result.kind, "fleet");
-  assert.deepEqual(reply.result.agents.filter(agent => agent.detail === "full" && agent.role === "lane")
-    .map(agent => ({ name: agent.name, parent: agent.parent })), [
+  assert.deepEqual(reply.result.agents.flatMap(agent => agent.detail === "full" && agent.role === "lane"
+    ? [{ name: agent.name, parent: agent.parent }] : []), [
     { name: "agent-working", parent: { kind: "named", name: "agent-next" } },
     { name: "agent-unknown", parent: { kind: "named", name: "agent-next" } },
   ]);
@@ -337,6 +337,8 @@ void test("host notice delivery honors receipts and director-first routing", { t
   assert.equal(reportInbox({ ...routing, hidden: () => undefined }).destination(orchestrator), undefined);
   const calls: string[] = [], receipts = { wanted: () => calls.push("wanted") > 0, beforeDispatch: () => { calls.push("beforeDispatch"); },
     written: () => { calls.push("written"); }, settled: (outcome: string) => { calls.push(`settled:${outcome}`); } };
+  const waiting = { ...receipts, wanted: () => "wait" as const, written: () => assert.fail("Unread notice was written"), settled: () => assert.fail("Unread notice was settled") };
+  assert.equal(routes.notice(orchestrator, "unread crew", waiting), undefined);
   const lanes = ["lane-finished", "lane-auto-close", "startup-asks", "api-error"];
   for (const text of lanes) assert.equal(routes.notice(orchestrator, text, receipts), true);
   assert.deepEqual([routes.notice(orchestrator, "crew keel", receipts, "orchestrators"), routes.notice(parent, "director keel copy", receipts, "orchestrators"),
@@ -1175,12 +1177,37 @@ void test("alias bindings cannot join distinct Cairn IDs across old sessions", a
   assert.deepEqual(inbox.bindAlias({ ref: first, provenAlias: director }), { kind: "bound" });
   database().exec("CREATE TRIGGER reject_alias BEFORE INSERT ON aliases BEGIN SELECT raise(ABORT, 'attempted alias write'); END");
   assert.deepEqual(inbox.bindAlias({ ref: second, provenAlias: director }), { kind: "error", code: "conflict",
-    detail: "Inbox aliases join distinct Cairn IDs" });
+    detail: "Inbox aliases join distinct Harborwall IDs" });
   database().exec("DROP TRIGGER reject_alias");
   assert.deepEqual(inbox.holds(first, second), { kind: "ownership", same: false });
   database().prepare("INSERT INTO aliases VALUES (?, ?)").run(fleetParentRefKey(fleetParentRefFromWire(second)), fleetParentRefKey(fleetParentRefFromWire(director)));
   assert.deepEqual(inbox.holds(first, director), { kind: "ownership", same: false });
 });
+
+for (const scenario of ["conflicting bindings", "one binding", "unread count"] as const) {
+  void test(`a successor inbox handles ${scenario} for a session predecessor`, { timeout }, async context => {
+    const { asks, hostInbox, inboxPath } = await fixture(context);
+    const primary = cairnDirector("previous-id"), next = cairnDirector("next-id");
+    const inbox = hostInbox();
+    assert.equal(inbox.bindAlias({ ref: primary, provenAlias: director }).kind, "bound");
+    storedId(inbox.send({ ref: scenario === "conflicting bindings" ? director : primary }, sendRequest(), laneMail));
+    if (scenario === "conflicting bindings") {
+      const database = new DatabaseSync(inboxPath);
+      try {
+        const key = (ref: typeof primary | typeof director) => fleetParentRefKey(fleetParentRefFromWire(ref));
+        database.prepare("INSERT INTO aliases VALUES (?, ?)").run(key(director), key(cairnDirector("conflicting-id")));
+      } finally { database.close(); }
+    }
+    const predecessor = scenario === "unread count" ? primary : director;
+    asks.openDatabase()!.prepare("INSERT INTO harness_switches VALUES (?, ?, ?, ?)").run("switch", predecessor.value,
+      JSON.stringify({ predecessor: { ref: predecessor, sessionRef: director }, children: [] }),
+      JSON.stringify({ ref: next, sessionRef: { ...director, value: '["codex","next-session"]' } }));
+    if (scenario === "unread count") assert.deepEqual(inbox.unreadCount({ ref: next }), { kind: "count", count: 1 });
+    const page = inbox.read({ ref: next }, "lanes");
+    assert.equal(page.kind, "page");
+    assert.equal(page.entries.length, scenario === "conflicting bindings" ? 0 : 1);
+  });
+}
 
 void test("a resumed director can read and post under a new Cairn ID on a previously bound session", { timeout }, async context => {
   const { request, memberFeed, failures, postResetNotice, hostInbox } = await fixture(context);
@@ -1197,7 +1224,7 @@ void test("a resumed director can read and post under a new Cairn ID on a previo
   assert.equal((await request({ action: "ack", id: ownPost.id }, "entry", member)).entry.acknowledgedAt, now);
   assert.equal(postResetNotice("new-director-reset", "Reset seen"), true);
   assert.deepEqual(hostInbox().holds(previous, resumed), { kind: "ownership", same: false });
-  assert.match(String(failures.at(-1)), /distinct Cairn IDs/u);
+  assert.match(String(failures.at(-1)), /distinct Harborwall IDs/u);
 });
 
 void test("a version zero double binding leaves each Cairn inbox readable without crossing the shared session", { timeout }, async context => {
@@ -1225,7 +1252,7 @@ void test("a version zero double binding leaves each Cairn inbox readable withou
   assert.deepEqual((await request({ action: "read" }, "unread", member)).entries.map(entry => entry.id), [after.id, newPost.id, safePost.id]);
   memberFeed.emit(agentList([boundDirector(oldRef.value), rawAgent("other")]));
   assert.deepEqual((await request({ action: "read" }, "unread", member)).entries.map(entry => entry.id), [oldPost.id]);
-  assert.match(String(failures.at(-1)), /distinct Cairn IDs/u);
+  assert.match(String(failures.at(-1)), /distinct Harborwall IDs/u);
 });
 
 void test("inbox creation publishes the staged database when hard links are unavailable", async context => {

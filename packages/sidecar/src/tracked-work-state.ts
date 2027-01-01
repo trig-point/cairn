@@ -16,10 +16,24 @@ import {
   type TrackedState,
   type WorkflowCategory,
 } from "@cairn/contract/tracked-work";
+import type { ProjectDetail } from "@cairn/contract/tracked-work-page";
 import { issueKeyOf, refKey, requestKey, type IssueKey } from "./tracked-work-keys.ts";
 import type { StoredObservation } from "./tracked-work-store.ts";
 
 export { refKey, requestKey };
+
+type MergeMoveState = Readonly<{ id: string; category: WorkflowCategory }>;
+type MergeMoveChange = Readonly<{ toStateId: string | null; at: number; sourceActor: Readonly<{ type: string; subType: string | null }> | null }>;
+export function decideMergeMove(
+  state: MergeMoveState, history: readonly MergeMoveChange[], mergedAt: number, targetId: string | undefined, expired = false, sentAt?: number,
+): "target" | "left" | "pending" | "cannot-tell" | Readonly<{ kind: "write"; at: number }> {
+  const [latest, previous] = history.filter(({ toStateId }) => toStateId !== null).sort((left, right) => right.at - left.at);
+  if (latest?.at === undefined || latest.at === previous?.at || latest.toStateId !== state.id) return expired ? "cannot-tell" : "pending";
+  if (latest.at < mergedAt && !expired) return "pending";
+  if (state.id === targetId) return expired || (sentAt !== undefined && latest.at > sentAt) ? "target" : "pending";
+  return latest.at >= mergedAt && state.category === "completed" && latest.sourceActor?.type === "integration" && latest.sourceActor.subType === "github"
+    ? { kind: "write", at: latest.at } : "left";
+}
 
 /** The item's keel source: the stored one where an operator set it, otherwise the Keel link on the newest confirmed project read. */
 export function keelSourceOf(item: TrackedItem, project: ConfirmedResult<"project"> | null): KeelSource | null {
@@ -61,6 +75,7 @@ export type ItemEvidence = Readonly<{
   workflowRepositories?: readonly string[];
   clearedWorkflowRepository?: boolean;
   workflowTeams?: readonly StoredObservation<"workflow-teams">[];
+  ticketMoveProblems?: NonNullable<ProjectDetail["failedReads"]>;
 }>;
 
 export function resolvePostMerge(item: TrackedItem, evidence: Pick<ItemEvidence, "project" | "workflow" | "workflowRepositories" | "clearedWorkflowRepository">) {
@@ -73,7 +88,7 @@ export function resolvePostMerge(item: TrackedItem, evidence: Pick<ItemEvidence,
   const declared = postMerge === undefined ? [] : postMergeStatusNames(postMerge);
   const final = postMerge?.onVerify ?? postMerge?.onDeploy ?? postMerge?.onMerge;
   const failure = own === undefined ? (latest?.latest.failure === "workflow-multiple-repositories" ? latest : workflow)?.latest.failure ?? null : null;
-  return { repository, workflow, postMerge, declared, waiting: declared.filter((name) => name !== final), failure };
+  return { repository, latest, workflow, postMerge, declared, waiting: declared.filter((name) => name !== final), failure };
 }
 
 export const waitsAfterMerge = (member: Pick<Member, "category" | "workflowStateName">, waiting: readonly string[]): boolean =>

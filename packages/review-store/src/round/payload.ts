@@ -1,3 +1,4 @@
+import { grok5ReviewerName, reviewSeatIdentity } from "@cairn/contract";
 import { REVIEW_TOUCHES } from "@cairn/contract/tracked-work";
 import { findingAssessment, isObject, normalizeAskedEffort } from "./format.ts";
 import type { EventVerdict, ReviewRoundInput } from "./format.ts";
@@ -246,6 +247,9 @@ export const ownName = "me";
 /** A finder in the shape decisions are sent in, whichever computer recorded them. */
 export const sentName = (seatId: string) => seatId.startsWith(callerSeat) ? ownName : seatId;
 
+const grok5Scorecard = reviewSeatIdentity("review", grok5ReviewerName);
+
 export function canonicalReviewSeatId(seatId: string): string {
+  if (seatId.toLowerCase() === grok5Scorecard.label.toLowerCase()) return grok5Scorecard.scoreKey;
   return REVIEW_SEAT_ID_ALIASES.get(seatId) ?? seatId;
 }

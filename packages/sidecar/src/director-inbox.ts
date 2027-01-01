@@ -3,6 +3,7 @@ import { closeSync, fchmodSync, lstatSync, linkSync, mkdirSync, mkdtempSync, ope
 import { dirname, join } from "node:path";
 import { DatabaseSync, type SQLOutputValue } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
+import { PRODUCT_NAME } from "@cairn/contract/config-values";
 import {
   DIRECTOR_INBOX_MAX_UNREAD_BYTES, DIRECTOR_INBOX_MAX_UNREAD_ENTRIES, DIRECTOR_INBOX_MAX_WAKE_PROBLEM_CHARS,
   DIRECTOR_MESSAGE_MAX_BYTES, DIRECTOR_RESET_NOTICE_SENDER, directorInboxResultSchema, fleetParentRefFromWire, fleetParentRefKey, resolveFleetParentRef, validateDirectorReport,
@@ -223,7 +224,7 @@ export function openWalStore(path: string, name: string, schema: string, checkEx
 }
 
 const cairnKey = (key: string): boolean => key.includes("::cairn:");
-const aliasConflict = "Inbox aliases join distinct Cairn IDs";
+const aliasConflict = `Inbox aliases join distinct ${PRODUCT_NAME} IDs`;
 
 function aliasComponent(db: DatabaseSync, key: string, stopAtCairn: boolean): string[] {
   return db.prepare(`WITH RECURSIVE owned(key) AS (
@@ -241,12 +242,18 @@ function neighbors(db: DatabaseSync, key: string): string[] {
 const inboxPredecessors = new WeakMap<DatabaseSync, NonNullable<Options["inboxPredecessors"]>>();
 
 function inboxKeys(db: DatabaseSync, key: string, onError?: (error: unknown) => void): DirectorKeys {
-  const keys = aliasKeys(db, key, onError);
+  return inheritInboxKeys(db, aliasKeys(db, key, onError), onError);
+}
+
+function inheritInboxKeys(db: DatabaseSync, keys: DirectorKeys, onError?: (error: unknown) => void): DirectorKeys {
   const predecessors = inboxPredecessors.get(db)?.(keys) ?? [];
-  const inherited = predecessors.flatMap(ref => {
-    const aliases = aliasKeys(db, ref, onError);
-    return aliases.some(alias => cairnKey(alias) && !predecessors.includes(alias)) ? [] : aliases;
+  const inherited = predecessors.flatMap(refs => {
+    const aliases = new Set(refs.flatMap(ref => aliasComponent(db, ref, false)));
+    if ([...aliases].filter(cairnKey).length <= 1) return [...aliases];
+    onError?.(new Error(aliasConflict));
+    return [];
   });
+  const [key] = keys;
   return [key, ...new Set([...keys.slice(1), ...inherited].filter(ref => ref !== key))];
 }
 
@@ -855,7 +862,8 @@ export function hostInboxStorage(store: () => DatabaseSync, onError: (error: unk
       if ([...component].filter(cairnKey).length > 1) {
         return inboxRefusal("unavailable", "Inbox aliases are not settled");
       }
-      const count = db.prepare(`SELECT count(*) AS count FROM (${waitingInboxRows(false)})`).get(JSON.stringify([...component]), null)?.count;
+      const keys = inheritInboxKeys(db, [key, ...[...component].filter(alias => alias !== key)], onError);
+      const count = db.prepare(`SELECT count(*) AS count FROM (${waitingInboxRows(false)})`).get(JSON.stringify(keys), null)?.count;
       return typeof count === "number" && Number.isSafeInteger(count)
         ? { kind: "count" as const, count } : inboxRefusal("unavailable", "Inbox count unavailable");
     }, true),

@@ -98,7 +98,7 @@ export const MOVE_SEAL_CHECKPOINT_BYTES = 8 + MOVE_SEAL_KEY_BYTES;
 export const MOVE_SEAL_VERSION = "cairn-move-seal-v1";
 
 const gatewayStepNames = ["prepare-source", "prepare-destination", "hold-source", "release-source", "remove-source",
-  "pack", "unpack", "write-role-files", "restart", "start", "check"] as const;
+  "pack", "unpack", "send-image", "try-image", "write-role-files", "restart", "start", "check"] as const;
 const gatewayStepPhaseSchema = z.enum(["pre-open", "open", "started", "done", "went-back"]);
 const prepareName = z.string().max(128).regex(/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/u);
 const bytes = z.int().nonnegative();
@@ -146,16 +146,33 @@ export function gatewaySourceProbe(facts: Extract<GatewayPrepareFacts, { step: "
     ({ kind, name, volume, id, imageBytes, volumeBytes, ports: ports.map(({ hostPort }) => ({ hostPort })) })) };
 }
 export const isGatewayPrepare = (step: string) => step === "prepare-source" || step === "prepare-destination";
+const imageSteps = z.enum(["send-image", "try-image"]);
+export const isGatewayImageStep = (step: string) => imageSteps.safeParse(step).success;
+const gatewayTransferStepSchema = z.enum(["pack", "unpack", ...imageSteps.options]);
+export const GATEWAY_NO_CUSTOM_IMAGE = "No hand-built Codex image to transfer.";
+export const isGatewayTransfer = (step: string): step is z.infer<typeof gatewayTransferStepSchema> => gatewayTransferStepSchema.safeParse(step).success;
+export const gatewayTransferErrorClassSchema = z.string().regex(/^[A-Za-z][A-Za-z0-9_]{0,47}$/u);
+export const gatewayTransferReplySchema = z.union([z.strictObject({ step: gatewayTransferStepSchema, note: z.literal(GATEWAY_NO_CUSTOM_IMAGE).optional() }),
+  z.strictObject({ refused: z.string().min(1).max(1_000), errorClass: gatewayTransferErrorClassSchema.optional() })]);
+export const GATEWAY_PACK_ITEM = "gateway-pack";
+export const GATEWAY_TRANSFER_PROGRESS = "gateway-transfer-progress";
+export const GATEWAY_TRANSFER_FAILED = "Gateway transfer failed. Retry the step or go back.";
+export const GATEWAY_TRANSFER_STOPPED = "The gateway transfer was stopped.";
 
 export const gatewayStepRequestSchema = z.strictObject({
   step: z.enum(gatewayStepNames), phase: gatewayStepPhaseSchema, attempt: z.int().positive(), number: recordNumberSchema,
   runStartedAt: z.iso.datetime(), recordAt: z.iso.datetime(), old: z.string().min(1), destination: z.string().min(1),
   receiverKey: keyFingerprintSchema.optional(), sourceProbe: sourceProbeSchema.optional(),
+  image: preOpenImageTransferSchema.pick({ imageId: true, planDigest: true, receiverKey: true }).optional(),
 }).refine(request => (request.sourceProbe !== undefined) === (request.step === "prepare-destination")
+  && (isGatewayImageStep(request.step) ? request.phase === "pre-open" && request.receiverKey === undefined : request.image === undefined)
   && (!isGatewayPrepare(request.step) || (request.phase === "pre-open" && request.receiverKey === undefined)));
+export function preOpenImageFor(request: GatewayStepRequest): PreOpenImageTransfer | undefined {
+  return request.image === undefined ? undefined : { ...request.image, role: "gateways", number: request.number, outcome: "pre-open" };
+}
 const reasonSchema = z.string().min(1).max(1_000);
 const finishedGatewayStepSchema = z.discriminatedUnion("status", [
-  z.strictObject({ status: z.literal("done") }),
+  z.strictObject({ status: z.literal("done"), note: z.literal(GATEWAY_NO_CUSTOM_IMAGE).optional() }),
   z.strictObject({ status: z.literal("failed"), reason: reasonSchema }),
 ]);
 export const gatewayStepResultSchema = z.discriminatedUnion("status", [
@@ -211,6 +228,8 @@ const stepAdmission: Record<GatewayStepRequest["step"], readonly [side: "old" | 
   "hold-source": ["old", "open"],
   "release-source": ["old", "went-back"],
   "remove-source": ["old", "started", "done"],
+  "send-image": ["old", "pre-open"],
+  "try-image": ["destination", "pre-open"],
   pack: ["old", "open"],
   unpack: ["destination", "open"],
   "write-role-files": ["either", "open", "went-back"],

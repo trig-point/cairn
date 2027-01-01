@@ -1,3 +1,4 @@
+import { PRODUCT_NAME } from "@cairn/contract/config-values";
 import { KEEL_NOT_FOUND, KEEL_REF_NOT_FOUND, scopeKey, type ExternalRef, type TrackedItem } from "@cairn/contract/tracked-work";
 import type { TicketAskState } from "./operator-asks.ts";
 import { keelFilePath } from "./tracked-work-github.ts";
@@ -64,6 +65,7 @@ export type KeelNoticeOptions = Readonly<{
   }>;
   now?: () => number;
   diagnostics?: (message: unknown) => void;
+  staleAfterFor?: (connectionId: string, itemId?: string) => number | null;
 }>;
 
 export type KeelNoticeInput = Readonly<{
@@ -216,7 +218,7 @@ function unreadableText(due: readonly UnreadableDue[]): string {
   const groups = [...Map.groupBy(named, ({ failure }) => failure.reason)].map(([reason, projects]) => `${reason}, for ${projects
     .map(({ failure: { projectName, plan } }) => `${bounded(projectName, PROJECT_NAME_MAX)}${plan === null ? "" : ` (${plan})`}`).join(", ")}.`);
   const more = due.length - named.length;
-  return `Automated notice: Cairn could not read the plan of ${due.length} ${due.length === 1 ? "project" : "projects"} for a day. ${groups.join(" ")}`
+  return `Automated notice: ${PRODUCT_NAME} could not read the plan of ${due.length} ${due.length === 1 ? "project" : "projects"} for a day. ${groups.join(" ")}`
     + (more > 0 ? ` ${more} more ${more === 1 ? "is" : "are"} named in a later notice.` : "");
 }
 
@@ -561,7 +563,8 @@ export class KeelNotices {
     const cache = (pass.keelTickets ??= new Map());
     const cached = cache.get(connectionId);
     if (cached?.stamp === stamp) return cached.resolve(owner).namedElsewhere;
-    const resolve = buildKeelTicketResolver(this.#connectionItems(input, pass), evaluatedAt, () => policy.staleAfterMs, (id) => this.#options.store.outsideTickets(id));
+    const resolve = buildKeelTicketResolver(this.#connectionItems(input, pass), evaluatedAt,
+      (id, itemId) => this.#options.staleAfterFor === undefined ? policy.staleAfterMs : this.#options.staleAfterFor(id, itemId), (id) => this.#options.store.outsideTickets(id));
     cache.set(connectionId, { stamp, resolve });
     return resolve(owner).namedElsewhere;
   }
@@ -588,22 +591,17 @@ export class KeelNotices {
   }
 
   /** The project's orchestrator as the board names it, or why a current roster shows none. Undefined means it cannot be determined yet. */
-  #crewOf({ item, evidence, evaluatedAt, policy }: KeelNoticeInput, pass: KeelNoticePass): CrewReading | undefined {
-    if (evaluatedAt - this.#startedAt < KEEL_NOTICE_STARTUP_GRACE_MS) return undefined;
+  #crewOf(input: KeelNoticeInput, pass: KeelNoticePass): CrewReading | undefined {
+    if (input.evaluatedAt - this.#startedAt < KEEL_NOTICE_STARTUP_GRACE_MS) return undefined;
     const fleet = this.#fleetOf(pass);
     if (fleet === null) return undefined;
-    const found = item.orchestratorName === undefined ? undefined : findOrchestrator(item.orchestratorName, fleet);
-    if (found?.state === "running") return { crew: { name: item.orchestratorName!, named: true }, target: paneOf(found.agent) };
-    // A missing list may hide the orchestrator, but never one that is already found by its name.
-    if ([...fleet.notReporting.values()].some(({ reason }) => ROSTER_NOT_CURRENT.has(reason))) return undefined;
-    if (item.orchestratorName !== undefined && found !== undefined) {
-      return found.state === "unknown" ? undefined : { crew: null, missed: missedText(item.orchestratorName, found.state) };
+    const result = projectCrewOf(input, this.#neglect, fleet, () => this.#claimsOf(pass, fleet));
+    switch (result.kind) {
+      case "running": return { crew: { name: result.name, named: result.named }, target: result.target };
+      case "unreachable": return { crew: null, missed: missedText(result.name, result.reason) };
+      case "none": return { crew: null, missed: " No orchestrator could be reached." };
+      case "unknown": return undefined;
     }
-    const claims = this.#claimsOf(pass, fleet);
-    const { orchestrator } = deriveAttention({ item, evidence, evaluatedAt, policy: policy.derive, neglectWindowMs: this.#neglect, claims }).lanes;
-    if (orchestrator === null) return { crew: null, missed: " No orchestrator could be reached." };
-    const row = fleet.roster.find(({ nodeId, message }) => nodeId === orchestrator.node && message.agentId === orchestrator.agentId);
-    return { crew: { name: row?.message.agentName ?? row?.message.restoredName ?? orchestrator.name, named: false }, target: paneOf(row) };
   }
 
   /** Called once in each round that could judge the project; any other round leaves the count as it was. */
@@ -640,16 +638,7 @@ export class KeelNotices {
 
   /** The stored orchestrator decides, else the one its lanes have; with neither, a plan repository shared with a directed orchestrator's project does. */
   #directed(item: TrackedItem, evidence: ItemEvidence, crew: Crew | null, pass: KeelNoticePass): boolean {
-    const { store } = this.#options;
-    const crews = this.#directedCrews();
-    const named = ({ orchestratorName }: TrackedItem) => orchestratorName !== undefined && crews.includes(orchestratorName);
-    if (item.orchestratorName !== undefined) return named(item);
-    if (crew !== null) return crews.includes(crew.name);
-    const names = pass.names ??= storedRepositoryNames(store);
-    const filed = (repository: string | undefined) => repository === undefined ? undefined : names.first(repository);
-    const repository = filed(planRepository(item, evidence.project));
-    return repository !== undefined && store.listItems().some((other) => other.abandonment === null && named(other)
-      && filed(planRepository(other, store.listObservations("project", other.projectRef))) === repository);
+    return directedProject(this.#options.store, item, evidence, crew?.name, this.#directedCrews(), pass);
   }
 
   #directorPane(): NoticeTarget | undefined {
@@ -789,6 +778,34 @@ export class KeelNotices {
       }
     };
   }
+}
+
+export function projectCrewOf({ item, evidence, evaluatedAt, policy }: Pick<KeelNoticeInput, "item" | "evidence" | "evaluatedAt" | "policy">, neglectWindowMs: ReadonlyMap<string, number>,
+  fleet: FleetReading, claims: () => readonly AssignmentClaim[]):
+  | Readonly<{ kind: "running"; name: string; named: boolean; target: NoticeTarget | undefined }>
+  | Readonly<{ kind: "unreachable"; name: string; reason: "not-running" | "ambiguous" }>
+  | Readonly<{ kind: "none" }> | Readonly<{ kind: "unknown" }> {
+  const found = item.orchestratorName === undefined ? undefined : findOrchestrator(item.orchestratorName, fleet);
+  if (found?.state === "running") return { kind: "running", name: item.orchestratorName!, named: true, target: paneOf(found.agent) };
+  if ([...fleet.notReporting.values()].some(({ reason }) => ROSTER_NOT_CURRENT.has(reason))) return { kind: "unknown" };
+  if (item.orchestratorName !== undefined && found !== undefined) return found.state === "unknown" ? { kind: "unknown" }
+    : { kind: "unreachable", name: item.orchestratorName, reason: found.state };
+  const { orchestrator } = deriveAttention({ item, evidence, evaluatedAt, policy: policy.derive, neglectWindowMs, claims: claims() }).lanes;
+  if (orchestrator === null) return { kind: "none" };
+  const row = fleet.roster.find(({ nodeId, message }) => nodeId === orchestrator.node && message.agentId === orchestrator.agentId);
+  return { kind: "running", name: row?.message.agentName ?? row?.message.restoredName ?? orchestrator.name, named: false, target: paneOf(row) };
+}
+
+export function directedProject(store: TrackedWorkStore, item: TrackedItem, evidence: ItemEvidence, crew: string | undefined,
+  crews: readonly string[], pass: Pick<KeelNoticePass, "names">): boolean {
+  const named = ({ orchestratorName }: TrackedItem) => orchestratorName !== undefined && crews.includes(orchestratorName);
+  if (item.orchestratorName !== undefined) return named(item);
+  if (crew !== undefined) return crews.includes(crew);
+  const names = pass.names ??= storedRepositoryNames(store);
+  const filed = (repository: string | undefined) => repository === undefined ? undefined : names.first(repository);
+  const repository = filed(planRepository(item, evidence.project));
+  return repository !== undefined && store.listItems().some((other) => other.abandonment === null && named(other)
+    && filed(planRepository(other, store.listObservations("project", other.projectRef))) === repository);
 }
 
 const planRepository = (item: TrackedItem, project: ItemEvidence["project"]): string | undefined =>

@@ -1,9 +1,9 @@
 import { DatabaseSync } from "node:sqlite";
-import { mkdtempSync, rmSync } from "node:fs";
+import { chmodSync, mkdtempSync, realpathSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import assert from "node:assert/strict";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import fc from "fast-check";
 import type { ProviderAccountsResult } from "@cairn/contract";
@@ -12,6 +12,7 @@ import { parseProviderUsageEnvelope, PROVIDER_USAGE_FRAME, type ProviderUsageEch
 import { createGeminiUsage } from "../src/connector-uplink/gemini-usage.ts";
 import { ProviderUsageReadings } from "../src/connector-uplink/provider-usage.ts";
 import { createGatewayAccountRefusal } from "../src/gateway-accounts.ts";
+import { privateTempDirectory } from "./private-file-fixtures.mts";
 import { balancerMachines } from "../src/balancer-machines.ts";
 
 const observedAt = "2026-11-22T09:20:00.000Z";
@@ -955,4 +956,237 @@ void test("Muse catalog presence changes only with evidence from the same machin
   catalogs = [["muse-machine", false]];
   await news.poll();
   assert.equal(news.read(), undefined);
+});
+
+const postsHour = 3_600_000;
+const postEpoch = 1288834974657n;
+const idAt = (time: number) => ((BigInt(time) - postEpoch) << 22n).toString();
+const postRow = (id: string, full_text = "Reset coming soon", screen_name = "thsottiaux") =>
+  ({ id_str: id, full_text, user: { screen_name } });
+const postPage = (tweets: unknown[], next_cursor: string | null = null) => Response.json({ tweets, next_cursor });
+
+async function resetPostsFixture(context: TestContext, start = Date.parse(observedAt), realKey = false) {
+  const { ResetNews } = await import("../src/reset-news.ts");
+  const prefix = join(tmpdir(), "cairn-reset-posts-");
+  const directory = realpathSync(realKey ? await privateTempDirectory(prefix) : mkdtempSync(prefix));
+  const path = join(directory, "news.sqlite");
+  const keyPath = join(directory, "posts-key");
+  const key = "fake-credential-for-reset-tests";
+  const repair = () => { writeFileSync(keyPath, key, { mode: 0o600 }); chmodSync(keyPath, 0o600); };
+  repair();
+  const state = { now: start, posts: () => postPage([]), allow: true, used: 70,
+    watch: null as string | null, landed: null as string | null, keys: 0, keyDelay: 0, codex: true, gemini: true };
+  const requests: URL[] = [];
+  const errors: string[] = [];
+  const notices = new Map<string, string>();
+  const reads = new Set<InstanceType<typeof ResetNews>>();
+  const openNews = (...settings: [unknown?, string?]) => {
+    const news = new ResetNews({
+      path: settings[1] ?? path, resetPosts: settings.length === 0 ? { keyPath } : settings[0], now: () => state.now, enabled: () => true,
+      ...(realKey ? {} : { readSecret: (file: string) => {
+        state.keys++;
+        state.now += state.keyDelay;
+        return Promise.resolve(existsSync(file) ? key : { refused: `missing ${file}`, cause: { code: "ENOENT", value: key } });
+      } }),
+      accounts: () => ({ presence: { codex: state.codex, gemini: state.gemini, claude: true }, codexWeeks: [], samples: {
+        codex: [{ id: "account", used: state.used, measuredAt: state.now, refreshAt: state.now + 8 * postsHour }],
+      } }),
+      fetch: (url, init) => {
+        if (url.hostname === "api.socialdata.tools") {
+          requests.push(url);
+          assert.equal(url.pathname, "/twitter/search");
+          assert.equal(url.searchParams.get("type"), "Latest");
+          assert.match(url.searchParams.get("query")!, /^\(from:thsottiaux OR from:_mohansolo OR from:_anshulr\) since_id:\d+$/u);
+          assert.equal(new Headers(init?.headers).get("Authorization"), `Bearer ${key}`);
+          assert.equal(init.redirect, "error");
+          assert.ok(!url.href.includes(key));
+          return Promise.resolve(state.posts());
+        }
+        if (url.hostname === "si-resets.com") return Promise.resolve(Response.json({ data: [{
+          id: "codex", scheduled_reset: null, latest_reset: null, active_watch: state.watch === null ? null : {
+            tweet_id: state.watch, tweet_url: `https://x.com/thsottiaux/status/${state.watch}`,
+            observed_at: new Date(state.now).toISOString(), reset_type: "full",
+          },
+        }] }));
+        return Promise.resolve(Response.json({ providers: { openai: { latest_event: state.landed === null ? null : {
+          provider: "openai", type: "regular", occurred_at: new Date(state.now - postsHour).toISOString(),
+          source_url: `https://x.com/thsottiaux/status/${state.landed}`,
+        } } } }));
+      },
+      post: (id, text) => { if (state.allow) notices.set(id, text); return state.allow; },
+      onError: error => errors.push(String(error)),
+    });
+    reads.add(news);
+    const close = news.close.bind(news);
+    news.close = () => { if (reads.delete(news)) close(); };
+    return news;
+  };
+  const inspect = (sql: string) => {
+    const database = new DatabaseSync(path);
+    try { return database.prepare(sql).all(); } finally { database.close(); }
+  };
+  context.after(() => { for (const news of reads) news.close(); rmSync(directory, { recursive: true, force: true }); });
+  return { state, notices, requests, errors, inspect, openNews, repair, directory, key };
+}
+
+void test("SocialData claims the hour once and waits an hour after a short 429", async context => {
+  const { state, requests, openNews } = await resetPostsFixture(context);
+  state.posts = () => new Response(null, { status: 429, headers: { "Retry-After": "2" } });
+  const first = openNews();
+  await Promise.all([first.poll(), openNews().poll()]);
+  assert.equal(requests.length, 1);
+  assert.equal(first.nextPollDelay(), postsHour);
+  state.now += 2_000;
+  await first.poll();
+  assert.equal(requests.length, 1);
+  state.now += postsHour;
+  await first.poll();
+  assert.equal(requests.length, 2);
+  assert.equal(requests[0]!.searchParams.get("query"), requests[1]!.searchParams.get("query"));
+  state.now += postsHour;
+  state.keyDelay = 2 * postsHour;
+  state.posts = () => postPage([]);
+  await first.poll();
+  assert.equal(first.nextPollDelay(), 1_000);
+  state.keyDelay = 0;
+  const keyReads = state.keys;
+  await first.poll();
+  assert.equal(state.keys, keyReads);
+  assert.equal(requests.length, 3);
+  const query = () => requests.at(-1)?.searchParams.get("query")?.split("since_id:")[1];
+  state.now += postsHour;
+  const successfulAt = state.now - postsHour;
+  state.posts = () => new Response(null, { status: 503 });
+  await first.poll();
+  assert.equal(query(), idAt(successfulAt - 2 * postsHour));
+  state.now += postsHour;
+  await first.poll();
+  assert.equal(query(), idAt(successfulAt - 2 * postsHour));
+  state.now += 48 * postsHour;
+  state.posts = () => postPage([]);
+  await first.poll();
+  assert.equal(query(), idAt(state.now - 48 * postsHour));
+  assert.equal(first.read()?.posts, "incomplete");
+  state.codex = state.gemini = false;
+  state.now += postsHour;
+  const count = requests.length;
+  await first.poll();
+  assert.equal(requests.length, count);
+  assert.equal(first.read()?.posts, undefined);
+});
+
+void test("SocialData omits absent settings and rechecks a refused key with an old due row", async context => {
+  const { state, requests, errors, openNews, repair, directory } = await resetPostsFixture(context);
+  const disabled = openNews(null);
+  await disabled.poll();
+  assert.equal(disabled.read()?.posts, "refused");
+  assert.equal(requests.length, 0);
+  const news = openNews();
+  await news.poll();
+  assert.equal(requests.length, 1);
+  news.close();
+  rmSync(join(directory, "posts-key"));
+  state.now += postsHour;
+  const refused = openNews();
+  await refused.poll();
+  assert.equal(refused.read()?.posts, "refused");
+  assert.equal(refused.nextPollDelay(), 300_000);
+  assert.equal(errors.at(-1), `Error: SocialData key refused: ENOENT: ${join(directory, "posts-key")}`);
+  await refused.poll();
+  assert.equal(errors.filter(error => error.includes("key refused")).length, 2);
+  assert.equal(requests.length, 1);
+  state.now += 300_000;
+  await refused.poll();
+  assert.equal(errors.filter(error => error.includes("key refused")).length, 2);
+  repair();
+  state.now += 300_000;
+  await refused.poll();
+  assert.equal(refused.read()?.posts, "read");
+  assert.equal(requests.length, 2);
+  refused.close();
+  state.now += postsHour;
+  const removed = openNews(undefined);
+  await removed.poll();
+  assert.equal(removed.read()?.posts, undefined);
+  assert.equal(removed.nextPollDelay(), postsHour);
+  assert.equal(requests.length, 2);
+});
+
+void test("SocialData bounds pages and validates rows before filtering reset text", async context => {
+  for (const [mode, expected, count] of [
+    ["limit", "incomplete", 5], ["repeat", "incomplete", 2], ["duplicates", "read", 3],
+    ["bad", "unread", 1], ["empty", "read", 2], ["filtered", "read", 1],
+    ["second failure", "incomplete", 2], ["401", "refused", 1], ["403", "refused", 1],
+  ] as const) {
+    const { state, requests, notices, openNews } = await resetPostsFixture(context);
+    const news = openNews();
+    await news.poll();
+    state.now += postsHour;
+    requests.length = 0;
+    const id = idAt(state.now - 100);
+    state.posts = () => {
+      const page = requests.length;
+      if (mode === "bad") return postPage([{ id_str: id }], "next");
+      if (mode === "empty" && page === 2) return postPage([], "unused-next");
+      if (mode === "second failure" && page === 2) return new Response(null, { status: 503 });
+      if (mode === "401" || mode === "403") return new Response("private response", { status: Number(mode) });
+      if (mode === "duplicates" && page === 3) return postPage([postRow(idAt(state.now - 101))]);
+      if (mode === "filtered") return postPage([
+        {}, { ...postRow(id), retweeted_status: {} }, { ...postRow(id, "New policy"), id_str: idAt(state.now - 101),
+          quoted_status: postRow(id, "reset") },
+      ]);
+      return postPage([postRow(mode === "duplicates" ? id : idAt(state.now - page), "No news")],
+        mode === "repeat" ? "same" : `page-${page}`);
+    };
+    await news.poll();
+    assert.equal(news.read()?.posts, expected, mode);
+    assert.equal(requests.length, count, mode);
+    assert.equal(notices.size, 0, mode);
+    if (mode === "repeat" || mode === "second failure") {
+      state.now += postsHour;
+      state.posts = () => postPage([]);
+      await news.poll();
+      assert.equal(requests.at(-1)?.searchParams.get("query"), requests[0]?.searchParams.get("query"), mode);
+    }
+  }
+});
+
+void test("SocialData restores status before polling and discards broken stored readings", async context => {
+  const { state, openNews, requests, inspect, errors, directory } = await resetPostsFixture(context, Date.parse(observedAt), true);
+  const first = openNews();
+  state.posts = () => new Response(null, { status: 402 });
+  await first.poll();
+  assert.equal(first.read()?.posts, "unpaid");
+  first.close();
+  const restarted = openNews();
+  const restoring = restarted.poll();
+  assert.equal(restarted.read()?.posts, "unpaid");
+  assert.equal(requests.length, 1);
+  await restoring;
+  restarted.close();
+  inspect(`UPDATE source_status SET data = '{"events":null}' WHERE id = 'posts' RETURNING id`);
+  const broken = openNews();
+  await broken.poll();
+  assert.equal(broken.read()?.posts, "unread");
+  assert.equal(inspect("SELECT id FROM source_status WHERE id = 'posts'").length, 0);
+  assert.deepEqual(errors, ["Error: Discarded stored SocialData reading"]);
+
+  const unavailable = openNews({ keyPath: join(directory, "posts-key") }, directory);
+  await unavailable.poll();
+  assert.equal(errors.length, 2);
+  assert.doesNotThrow(() => unavailable.read());
+});
+
+void test("SocialData reports fixed causes for failed reads without response contents", async context => {
+  for (const [failure, expected] of [
+    [() => new Response("private response", { status: 503 }), "HTTP 503"],
+    [() => new Response("x".repeat(512 * 1024 + 1)), "too large"],
+    [() => new Response("private response"), "unreadable answer"],
+    [() => { throw new DOMException("private response", "TimeoutError"); }, "timed out"],
+  ] as const) {
+    const { state, openNews, errors } = await resetPostsFixture(context);
+    state.posts = failure;
+    await openNews().poll();
+    assert.deepEqual(errors, [`Error: SocialData response unread: ${expected}`]);
+  }
 });

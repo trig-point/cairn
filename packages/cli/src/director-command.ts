@@ -5,7 +5,7 @@ import {
   DIRECTOR_INBOX_PROTOCOL_VERSION_MIN, directorInboxRequestSchema, validateDirectorReport, validateDirectorStatus,
   type DirectorInboxRequestMessage, type DirectorInboxResultMessage,
 } from "@cairn/contract";
-import { admissionClock } from "./admission-probe.ts";
+import { installProgressClock, installWait } from "./install-progress.ts";
 import { readBody } from "./body-file.ts";
 import { emitCommandRun } from "./command-telemetry.ts";
 import { CALLER_PANE_REFUSALS, callerPane, createPaneCheck, loadLanePlaneEndpoint, openPlaneConnection, PANE_CHECK_MILLISECONDS, PlaneConnectionError, type PaneCheck } from "@cairn/host-service/plane-client";
@@ -46,6 +46,8 @@ type DirectorIo = Readonly<{
   warn: (line: string) => void;
   deadline?: (milliseconds: number) => AbortSignal;
   checkPane?: PaneCheck;
+  paneRead?: NonNullable<Parameters<typeof createPaneCheck>[1]>["read"];
+  progressClock?: typeof installProgressClock;
 }>;
 
 async function jsonBody(path: string): Promise<unknown> {
@@ -99,16 +101,22 @@ function hostRefused(error: unknown): boolean {
     || (error instanceof Error && error.message.startsWith("plane refused the hello"));
 }
 
-async function exchange(request: DirectorInboxRequestMessage, io: DirectorIo, signal: AbortSignal): Promise<Exclude<Result, { kind: "error" }>> {
-  const endpoint = await loadLanePlaneEndpoint(io.environment, signal, 4 * 1024 * 1024).catch(() => {
-    signal.throwIfAborted();
-    throw new DirectorError("not-configured", "Could not load the Cairn connection");
-  });
-  const connection = await openPlaneConnection(endpoint, signal).catch((error: unknown) => {
-    if (hostRefused(error)) {
-      throw new DirectorError("refused", "The host refused the connection");
-    }
-    throw error;
+async function exchange(request: DirectorInboxRequestMessage, io: DirectorIo, signal: AbortSignal, phase: { current: "host" | "pane" }): Promise<Exclude<Result, { kind: "error" }>> {
+  const progress = { elapsed: true, heartbeat: true, signal, progress: {
+    isTerminal: false, write: (line: string) => { io.warn(line.replace(/^cairn: /u, "cairn director: ").trimEnd()); },
+  } };
+  const progressClock = io.progressClock ?? installProgressClock;
+  const connection = await installWait(progress, "connecting to the host", progressClock, async () => {
+    const endpoint = await loadLanePlaneEndpoint(io.environment, signal, 4 * 1024 * 1024).catch(() => {
+      signal.throwIfAborted();
+      throw new DirectorError("not-configured", "Could not load the Cairn connection");
+    });
+    return await openPlaneConnection(endpoint, signal).catch((error: unknown) => {
+      if (hostRefused(error)) {
+        throw new DirectorError("refused", "The host refused the connection");
+      }
+      throw error;
+    });
   });
   try {
     const ack = connection.history().find(message => message.type === "hello.ack");
@@ -116,19 +124,33 @@ async function exchange(request: DirectorInboxRequestMessage, io: DirectorIo, si
       throw new DirectorError("refused", "Update the host to use the director inbox", "host-too-old");
     }
     // Last before the send, because the pane can change hands while the connection opens.
-    const refused = await (io.checkPane ?? createPaneCheck(io.environment))(request.paneId);
-    signal.throwIfAborted();
+    phase.current = "pane";
+    const check = async () => {
+      const checkPane = io.checkPane ?? createPaneCheck(io.environment, {
+        limit: () => AbortSignal.any([signal, AbortSignal.timeout(PANE_CHECK_MILLISECONDS)]),
+        ...(io.paneRead === undefined ? {} : { read: io.paneRead }),
+      });
+      const refused = await checkPane(request.paneId);
+      signal.throwIfAborted();
+      return refused;
+    };
+    const refused = await installWait(progress, "checking the pane", progressClock, async () => {
+      let result = await check();
+      if (result?.refusal === "pane-unchecked" && result.cause === "parents-timed-out") result = await check();
+      return result;
+    });
     if (refused !== undefined) {
       if ("cause" in refused) io.warn(`cairn director: pane not checked: ${refused.cause}`);
       throw new DirectorError("invalid", CALLER_PANE_REFUSALS[refused.refusal], refused.refusal);
     }
+    phase.current = "host";
     const from = connection.history().length;
     connection.send(request);
-    const result = await connection.waitFor(message => {
+    const result = await installWait(progress, "waiting for the host", progressClock, () => connection.waitFor(message => {
       if (!("requestId" in message) || message.requestId !== request.requestId) return undefined;
       if (message.type === "error") throw new DirectorError("refused", message.message, message.code);
       return message.type === "director.inbox.result" ? message.result : undefined;
-    }, signal, from);
+    }, signal, from));
     if (result.kind === "error") {
       const code = result.code === "not-found" ? "not-found" : "refused";
       throw new DirectorError(code, result.detail ?? (code === "not-found" ? "Entry not found" : "The host refused the request"), result.code);
@@ -141,19 +163,20 @@ async function exchange(request: DirectorInboxRequestMessage, io: DirectorIo, si
 }
 
 async function contactHost(request: DirectorInboxRequestMessage, io: DirectorIo) {
-  const signal = (io.deadline ?? AbortSignal.timeout)(3_000 + PANE_CHECK_MILLISECONDS);
-  const started = admissionClock.now();
-  const cancelProgress = admissionClock.schedule(() => {
-    io.warn(`cairn director: Contacting the host (${Math.floor((admissionClock.now() - started) / 1_000)}s)`);
-  }, 2_000);
+  const signal = (io.deadline ?? AbortSignal.timeout)(3_000 + 2 * PANE_CHECK_MILLISECONDS);
   let listener: ReturnType<typeof addAbortListener> | undefined;
+  const phase: { current: "host" | "pane" } = { current: "host" };
   const timeout = new Promise<never>((_resolve, reject) => {
-    listener = addAbortListener(signal, () => reject(new DirectorError("host-unreachable", "Timed out waiting for the host")));
+    listener = addAbortListener(signal, () => {
+      if (phase.current === "pane") {
+        io.warn("cairn director: pane not checked: pane-check-timed-out");
+        reject(new DirectorError("invalid", CALLER_PANE_REFUSALS["pane-unchecked"], "pane-unchecked"));
+      } else reject(new DirectorError("host-unreachable", "Timed out waiting for the host"));
+    });
   });
-  try { return await Promise.race([timeout, exchange(request, io, signal)]); }
+  try { return await Promise.race([timeout, exchange(request, io, signal, phase)]); }
   finally {
     listener?.[Symbol.dispose]();
-    cancelProgress();
   }
 }
 

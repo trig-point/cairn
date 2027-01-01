@@ -1,3 +1,4 @@
+import type { LinearQuotaKind } from "./tracked-work-linear-quota.ts";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { LINEAR_TEAM_KEYS_PATH, type LinearTeamKey, type LinearTeamKeysResponse } from "@cairn/contract";
 import type { AccessAssertionVerifier } from "./access/index.ts";
@@ -7,7 +8,7 @@ export type TeamKeysRead =
   | Readonly<{ kind: "read"; workspace: string; teamKeys: readonly string[] }>
   | Readonly<{ kind: "failed"; reason: string }>;
 
-export type TeamKeyReader = Readonly<{ readTeamKeys(signal: AbortSignal): Promise<TeamKeysRead> }>;
+export type TeamKeyReader = Readonly<{ readTeamKeys(signal: AbortSignal, kind?: LinearQuotaKind): Promise<TeamKeysRead> }>;
 
 export const readsTeamKeys = <Driver extends object>(driver: Driver): driver is Driver & TeamKeyReader => "readTeamKeys" in driver;
 
@@ -16,6 +17,7 @@ type Running = Readonly<{ cancel: AbortController; done: Promise<boolean> }>;
 /** Each Linear connection's last complete read of its team keys, held in memory only. */
 export class LinearTeamKeys {
   readonly #last = new Map<string, Extract<TeamKeysRead, { kind: "read" }>>();
+  readonly #failures = new Map<string, string>();
   readonly #running = new Map<string, Running>();
   readonly #diagnostics: (message: unknown) => void;
 
@@ -24,15 +26,15 @@ export class LinearTeamKeys {
   }
 
   /** Joins a read already running. A failed read keeps what the last one found and answers false. */
-  read(connectionId: string, reader: TeamKeyReader, shutdown: AbortSignal): Promise<boolean> {
+  read(connectionId: string, reader: TeamKeyReader, shutdown: AbortSignal, kind: LinearQuotaKind = "single"): Promise<boolean> {
     const running = this.#running.get(connectionId);
     if (running !== undefined) return running.done;
     const cancel = new AbortController();
     const signal = AbortSignal.any([shutdown, cancel.signal]);
-    const done = reader.readTeamKeys(signal).then((read) => {
+    const done = reader.readTeamKeys(signal, this.#last.has(connectionId) ? kind : "single").then((read) => {
       if (signal.aborted) return false;
-      if (read.kind === "read") this.#last.set(connectionId, read);
-      else this.#diagnostics(`Linear team keys of ${connectionId} could not be read: ${read.reason}.`);
+      if (read.kind === "read") { this.#last.set(connectionId, read); this.#failures.delete(connectionId); }
+      else { this.#failures.set(connectionId, read.reason); this.#diagnostics(`Linear team keys of ${connectionId} could not be read: ${read.reason}.`); }
       return read.kind === "read";
     }).finally(() => {
       if (this.#running.get(connectionId)?.cancel === cancel) this.#running.delete(connectionId);
@@ -46,6 +48,7 @@ export class LinearTeamKeys {
     const running = this.#running.get(connectionId);
     this.#running.delete(connectionId);
     this.#last.delete(connectionId);
+    this.#failures.delete(connectionId);
     running?.cancel.abort();
     return running === undefined ? Promise.resolve() : running.done.then(() => undefined);
   }
@@ -53,6 +56,11 @@ export class LinearTeamKeys {
   /** Whether the connection's own last read holds the team key. */
   holds(connectionId: string, teamKey: string): boolean {
     return this.#last.get(connectionId)?.teamKeys.includes(teamKey) === true;
+  }
+
+  unreadFailure(connectionIds: readonly string[]): string | undefined {
+    return connectionIds.filter((connectionId) => !this.#last.has(connectionId)).map((connectionId) => this.#failures.get(connectionId))
+      .find((reason) => reason === "rate-limited" || reason === "hourly-request-budget" || reason === "hourly-points-budget");
   }
 
   /**

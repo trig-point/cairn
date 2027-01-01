@@ -1,3 +1,4 @@
+import { PRODUCT_NAME } from "@cairn/contract/config-values";
 import { mkdir, open, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, readFileSync, readdirSync, rmSync } from "node:fs";
@@ -198,7 +199,7 @@ export class SentImageStore {
       for (const deliveryId of missing) index.markImagesGone(deliveryId);
       this.#ready = true;
     } catch (error: unknown) {
-      onDiagnostic(`sent images are not kept until Cairn restarts: ${directory} could not be opened`, error);
+      onDiagnostic(`sent images are not kept until ${PRODUCT_NAME} restarts: ${directory} could not be opened`, error);
     }
   }
 

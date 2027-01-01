@@ -9,7 +9,7 @@ import {isAbsolute} from "node:path";
 import {fileURLToPath} from "node:url";
 import {promisify} from "node:util";
 import {modelSettingsAnswer, readLaneModelSettings} from "./lane-model-settings.ts";
-import {laneModelSettingsWriteSchema, reviewModelSettingsToolInput, type LaneModelSettingsAnswer} from "@cairn/contract";
+import {CAIRN_TOOLS, laneModelSettingsWriteSchema, reviewModelSettingsToolInput, type LaneModelSettingsAnswer} from "@cairn/contract";
 import {readReviewModelSettings} from "@cairn/connector";
 import {reviewModelSettingsToolResult, reviewModelSettingsUnconfirmed, reviewModelSettingsWriteResult} from "./review-model-settings.ts";
 
@@ -85,6 +85,7 @@ import {findingsRecordInput, type FindingsRecord, panelRunReadInput, panelRunRea
 import {BOARD_SETTING_LIMIT, BOARD_SETTING_OPERATOR_FROM_ROUND, BOARD_SETTING_REFUSED} from "@cairn/contract/tracked-work";
 import {
 	BOARD_RECORD_LIMITS_TEXT,
+	BOARD_STOP_WORDS,
 	NUMBERS_WINDOW_DAYS,
 	READY_DOUBT_TEXT,
 	REVIEW_TOKENS_MAX_ROWS,
@@ -117,15 +118,11 @@ import {askPullRequestAgent, originRepository, PullRequestAgentError} from "@cai
 type Operation = TrackedWorkDirectorRequestMessage["operation"];
 type Result = TrackedWorkDirectorResultMessage["result"];
 type HostCode = Extract<Result, {kind: "error"}>["code"];
-type LocalCode = "health-unreadable" | keyof typeof CALLER_PANE_REFUSALS | "pane-proof-needed" | "not-configured" | "refused" | "host-unreachable" | "host-too-old" | "unconfirmed" | "usage-version-mismatch" | "usage-too-large" | "no-answer" | "fleet-unread" | "usage-unreadable" | "invalid-reply" | "asks-unavailable" | "machines-unavailable" | "move-unavailable" | "machine-not-found" | "dismissal-unconfirmed" | "change-unconfirmed" | "decision-unconfirmed" | "invalid-change" | "too-many-reads" | "project-too-large" | "command-unconfirmed";
+type LocalCode = "health-unreadable" | keyof typeof CALLER_PANE_REFUSALS | "pane-proof-needed" | "not-configured" | "refused" | "host-unreachable" | "host-too-old" | "unconfirmed" | "usage-version-mismatch" | "usage-too-large" | "no-answer" | "fleet-unread" | "usage-unreadable" | "invalid-reply" | "board-unreadable" | "project-changed" | "asks-unavailable" | "machines-unavailable" | "move-unavailable" | "machine-not-found" | "dismissal-unconfirmed" | "change-unconfirmed" | "decision-unconfirmed" | "invalid-change" | "too-many-reads" | "project-too-large" | "command-unconfirmed";
 type OrchestratorState = Extract<Result, {kind: "orchestrator-set"}>["state"];
 interface DirectorToolOptions {readonly environment: NodeJS.ProcessEnv; readonly clock?: RetryClock; readonly runCairn?: typeof runCairn; readonly timeoutSignal?: (milliseconds: number) => AbortSignal}
 interface SessionToolOptions extends DirectorToolOptions {readonly checkPane: PaneCheck}
 
-/** A server that starts with the lane role leaves these tools out. The host decides who may use them. */
-const ROLES = ["director"] as const;
-const LANE_STARTERS = ["director", "orchestrator"] as const;
-const EVERY_AGENT = ["director", "orchestrator", "lane"] as const;
 const FOR_WHOM = "Only the director named on the Operator asks page can use this tool.";
 const LINK_FOR_WHOM = "Only the director is given this tool; the command does the same for anybody on a connected computer.";
 /** What the request keeps after a restarting host used up the connect retry's budget. */
@@ -159,6 +156,8 @@ const FAILURE: Readonly<Record<HostCode | LocalCode, string>> = {
 	"dismissal-unconfirmed": "It is not known whether the dismissal was applied; read the list to see.",
 	"usage-unreadable": "The host could not read the usage.",
 	"invalid-reply": "The host's answer could not be read.",
+	"board-unreadable": "Reconnect your tools to read the host's answer.",
+	"project-changed": "The project changed. Call again.",
 	"health-unreadable": "The host could not read Fleet Health.",
 	// Ten seconds is LANE_READ_WINDOW_MS in packages/sidecar/src/tracked-work-read.ts.
 	"too-many-reads": "The host has had too many Tracked work reads; try again in ten seconds.",
@@ -291,7 +290,7 @@ function moveStatusAnswer(reply: ServerMessage) {
 	return result.kind === "error" && result.code === "unavailable" ? failure("move-unavailable") : answer(reply, "no-answer");
 }
 
-const OPERATORS = "Answering an ask stays with the operator. The named director can stop agents in its crews with director_agent_stop.";
+const OPERATORS = "Answering an ask stays with the operator. The named director can stop agents under it, agents it started, or agents in its crews with director_agent_stop.";
 
 function startupAsksAnswer(reply: ServerMessage) {
 	if (reply.type === "error") {
@@ -664,8 +663,15 @@ const boardError = (reply: Extract<ServerMessage, {type: "error"}>): LocalCode |
 
 function boardOf(reply: ServerMessage): TrackedWorkSummary | LocalCode | HostCode {
 	if (reply.type === "error") return boardError(reply);
-	const summary = reply.type === "tracked-work.summary.snapshot" ? decodeTrackedWorkSummaryTolerant(reply.summary) : undefined;
-	return summary?.ok === true ? summary.value : "invalid-reply";
+	if (reply.type !== "tracked-work.summary.snapshot") {
+		console.error("[cairn-mcp] tracked work summary: unexpected reply type");
+		return "board-unreadable";
+	}
+	const summary = decodeTrackedWorkSummaryTolerant(reply.summary);
+	if (summary.ok) return summary.value;
+	const paths = summary.failure === "invalid" ? [...summary.detail.matchAll(/→ at ([A-Za-z0-9_.[\]]+)\s*$/gmu)].map(match => match[1]) : [];
+	console.error(`[cairn-mcp] tracked work summary ${summary.failure}${paths.length === 0 ? "" : ` at ${paths.join(", ")}`}`);
+	return "board-unreadable";
 }
 
 const projectName = (entry: RailEntry) => entry.project?.name ?? entry.words;
@@ -680,18 +686,29 @@ function waitsOf({readyWaits}: RailEntry): string[] {
 
 const inDoubt = ({readyWaits}: RailEntry): boolean => readyWaits !== undefined && (readyWaits.cannotTell > 0 || (readyWaits.judged !== "yes" && readyWaits.judged !== "no-plan"));
 
+function projectFields(entry: RailEntry, notReporting: TrackedWorkSummary["notReporting"]) {
+	const {status, readyWaits} = entry;
+	const notConnected = [...new Set([...(status.word === "blocked" || status.word === "idle" ? status.notConnected ?? [] : []), ...(notReporting ?? []).map(({machine}) => machine)])].sort();
+	return {project: projectName(entry), orchestrator: entry.namedOrchestrator?.name ?? entry.orchestrator?.name ?? null,
+		orchestratorState: entry.namedOrchestrator?.state ?? (entry.orchestrator === null ? null : "guessed"),
+		status: status.word, ...(status.word === "idle" ? {idleReason: status.reason} : {}),
+		...(notConnected.length === 0 ? {} : {notConnected}),
+		oldestWait: readyWaits?.longestSince ?? (readyWaits?.judged === "yes" && readyWaits.cannotTell === 0 ? null : "not known"), waits: waitsOf(entry)};
+}
+
 /** The reads that decide which tickets there are and what the plans name; a ticket's own links and pull requests are told on its line. */
 const decidingReads = ({failedReads = []}: SummaryDetail) => failedReads.filter(({read}) => read === "project" || read === "membership" || read === "keel");
 
-function ticketsOf(entry: RailEntry, detail: SummaryDetail) {
+function ticketsOf(entry: RailEntry, detail: SummaryDetail, notReporting: TrackedWorkSummary["notReporting"]) {
 	const {readyTickets = [], members, keel} = detail;
 	const failed = inDoubt(entry) ? decidingReads(detail).map(failedReadText) : [];
 	const rows = readyTickets.map(ticket => {
 		const title = members?.find(({identifier}) => identifier === ticket.identifier)?.title ?? keel?.tasks.find(({task}) => task === ticket.task)?.title;
 		return {key: ticket.identifier, ...(title === undefined ? {} : {title}), ..."since" in ticket ? {since: ticket.since} : {cannotTell: READY_DOUBT_TEXT[ticket.reason]}};
 	});
-	return {project: projectName(entry), waits: waitsOf(entry), ...(failed.length === 0 ? {} : {failedReads: failed}),
-		waiting: rows.filter(row => "since" in row), cannotTell: rows.filter(row => "cannotTell" in row)};
+	const stalled = detail.stalled?.map(({key, title, reason}) => ({key, title, ...(reason === undefined ? {} : {cannotTell: BOARD_STOP_WORDS[reason]})})) ?? null;
+	return {...projectFields(entry, notReporting), ...(failed.length === 0 ? {} : {failedReads: failed}),
+		waiting: rows.filter(row => "since" in row), cannotTell: rows.filter(row => "cannotTell" in row), stalled};
 }
 
 /**
@@ -729,7 +746,7 @@ async function readyAnswer(first: ServerMessage, link: Link, name: string | unde
 	if (typeof board === "string") return failure(board);
 	const sources = {linear: board.sources.linear.state, github: board.sources.github.state};
 	const {numbers} = board;
-	if (name === undefined) return line(JSON.stringify({sources, numbers, projects: board.rail.map(entry => ({project: projectName(entry), waits: waitsOf(entry)})),
+	if (name === undefined) return line(JSON.stringify({sources, numbers, projects: board.rail.map(entry => projectFields(entry, board.notReporting)),
 		...await causesOf(board, link)}));
 	const named = board.rail.filter(entry => projectName(entry).toLowerCase() === name.toLowerCase());
 	if (named.length === 0) return {...line(`[unknown-project] No tracked project has that name. Projects: ${JSON.stringify(board.rail.map(projectName))}`), isError: true as const};
@@ -738,8 +755,13 @@ async function readyAnswer(first: ServerMessage, link: Link, name: string | unde
 		const read = boardOf(await sendAndWait(connection, boardRequest(itemId), signal));
 		if (typeof read === "string") return failure(read);
 		const entry = read.rail.find(candidate => candidate.itemId === itemId);
-		if (entry === undefined || read.selection.kind !== "project") return failure(read.selection.kind === "too-large" ? "project-too-large" : "invalid-reply");
-		projects.push(ticketsOf(entry, read.selection.detail));
+		if (entry === undefined || read.selection.kind !== "project") {
+			if (read.selection.kind === "too-large") return failure("project-too-large");
+			if (entry === undefined || read.selection.kind === "missing") return failure("project-changed");
+			console.error("[cairn-mcp] tracked work summary: selected project missing");
+			return failure("board-unreadable");
+		}
+		projects.push(ticketsOf(entry, read.selection.detail, read.notReporting));
 	}
 	return line(JSON.stringify({sources, numbers, projects}));
 }
@@ -1174,7 +1196,7 @@ function agentInbox(options: SessionToolOptions, operation: AgentInboxRequestMes
 export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...given}: DirectorToolOptions & {readonly checkPane?: PaneCheck}): void {
 	const options = {...given, checkPane: checkPane ?? createPaneCheck(given.environment)};
 	registrar.registerTool("fleet_agents_read", {
-		roles: EVERY_AGENT, title: "List fleet agents", description: "Lists agents visible to your role.", annotations: {readOnlyHint: true},
+		roles: CAIRN_TOOLS.fleet_agents_read.listing.roles, title: "List fleet agents", description: "Lists agents visible to your role.", annotations: {readOnlyHint: true},
 	}, () => {
 		if (isSharedToolServer(options.environment)) return {...line("[pane-proof-needed] Run cairn agent list --json from your pane."), isError: true as const};
 		return askAsSession(paneId => ({type: "fleet-agents-request", requestId: randomUUID(), paneId}), reply => {
@@ -1184,25 +1206,25 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 		}, "no-answer", {undoable: false}, options, REPLY_MILLISECONDS, reply => reply.type === "error" || reply.type === "fleet-agents-result");
 	});
 	registrar.registerTool("agent_inbox_read", {
-		roles: EVERY_AGENT,
+		roles: CAIRN_TOOLS.agent_inbox_read.listing.roles,
 		title: "Read your inbox",
 		description: "Reads a page of your inbox. To continue, pass the next cursor with the same box filter.",
 		inputSchema: inboxRead.omit({action: true}),
 	}, input => agentInbox(options, {action: "read", ...input}));
 	registrar.registerTool("agent_inbox_ack", {
-		roles: EVERY_AGENT,
+		roles: CAIRN_TOOLS.agent_inbox_ack.listing.roles,
 		title: "Acknowledge inbox entries",
 		description: "Acknowledges entries in your inbox and returns one status per ID.",
 		inputSchema: inboxAck.omit({action: true}),
 	}, input => agentInbox(options, {action: "ack", ...input}));
 	registrar.registerTool("lane_model_settings_read", {
-		roles: EVERY_AGENT,
+		roles: CAIRN_TOOLS.lane_model_settings_read.listing.roles,
 		title: "Read fleet lane model settings",
 		description: "Reads the host's settings or the saved copy on this machine.",
 		annotations: {readOnlyHint: true},
 	}, async () => modelSettingsResult(await readLaneModelSettings(options.environment, undefined, options.clock)));
 	registrar.registerTool("lane_model_settings_write", {
-		roles: ROLES,
+		roles: CAIRN_TOOLS.lane_model_settings_write.listing.roles,
 		title: "Save fleet lane model settings",
 		description: "Save a document at the revision read from the host. Send null to restore defaults.",
 		inputSchema: laneModelSettingsWriteSchema,
@@ -1211,14 +1233,14 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 		operation: {op: "write", paneId, change: JSON.stringify(input)},
 	}), reply => modelSettingsResult(modelSettingsAnswer(reply, true)), "change-unconfirmed", {undoable: false}, options));
 	registrar.registerTool("review_model_settings_read", {
-		roles: EVERY_AGENT,
+		roles: CAIRN_TOOLS.review_model_settings_read.listing.roles,
 		title: "Read fleet review model settings",
 		description: "Reads the host's model settings for reviews, approach checks, crucibles and conventions.",
 		annotations: {readOnlyHint: true},
 	}, async () => reviewModelSettingsToolResult(await readReviewModelSettings(options.environment, console.error, options.clock)));
 	registrar.registerTool("review_model_settings_write", {
-		roles: ROLES,
-		hideFromOtherRoles: true,
+		roles: CAIRN_TOOLS.review_model_settings_write.listing.roles,
+		hideFromOtherRoles: CAIRN_TOOLS.review_model_settings_write.listing.hideFromOtherRoles,
 		title: "Save fleet review model settings",
 		description: "Use the revision from a read. Send document to save, document: null to reset, or undo: true to restore the previous settings.",
 		inputSchema: reviewModelSettingsToolInput,
@@ -1232,7 +1254,7 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 	}, options));
 	const [add, setOrchestrator, , , , , , setBoardSetting, workflowSetting] = trackedWorkDirectorRequestSchema.shape.operation.options;
 	registrar.registerTool("design_decision", {
-		roles: EVERY_AGENT,
+		roles: CAIRN_TOOLS.design_decision.listing.roles,
 		title: "Record the operator's design decision",
 		description: "A design decision of the operator: how something is built. The agent that hears one records it at once; the operator accepts nothing. Only the operator's answer changes or ends an entry. " +
 			"add takes words (the operator's exact words), saidAt (with an offset or Z), covers and proof (one sentence each), one receipt " +
@@ -1243,7 +1265,7 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 		inputSchema: designDecisionToolInputSchema,
 	}, input => designDecision(options, input));
 	registrar.registerTool("receipt_check", {
-		roles: EVERY_AGENT,
+		roles: CAIRN_TOOLS.receipt_check.listing.roles,
 		title: "Check the operator's words",
 		annotations: {readOnlyHint: true},
 		description: "Whether the operator really wrote these words: give words with message (the id of a [cairn-sender: operator id=...] line) or ask (an answered ask's ID). " +
@@ -1251,7 +1273,7 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 		inputSchema: receiptCheckToolInputSchema,
 	}, input => receiptCheck(options, input));
 	registrar.registerTool("workflow_change", {
-		roles: EVERY_AGENT,
+		roles: CAIRN_TOOLS.workflow_change.listing.roles,
 		title: "Hand in a workflow change",
 		description: "Hands a change under .github/workflows/ to Cairn, the same as cairn workflow-change. It sends nothing to GitHub. " +
 			"Push the branch without the workflow files first. send reads checkout (an absolute path) and takes the working tree's difference from the pushed head of branch, " +
@@ -1259,14 +1281,14 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 		inputSchema: workflowChangeToolInputSchema,
 	}, input => workflowChange(options, input));
 	registrar.registerTool("pull_request_agent", {
-		roles: EVERY_AGENT,
+		roles: CAIRN_TOOLS.pull_request_agent.listing.roles,
 		title: "Who works on a pull request",
 		description: "Says which running agent works on a pull request, the same as cairn lane pull-request. Give number, and repository (owner/name) or checkout. " +
 			"agent or self names an agent for it: a lane only itself, an orchestrator itself and its lanes, the director anybody.",
 		inputSchema: pullRequestAgentToolInputSchema,
 	}, input => pullRequestAgent(options, input));
 	registrar.registerTool("review_findings_record", {
-		roles: EVERY_AGENT,
+		roles: CAIRN_TOOLS.review_findings_record.listing.roles,
 		title: "Record what you decided about a review's findings",
 		description: "Records your decisions about one stored review run, the same as cairn review-panel record; the host fills in the rest of the round. " +
 			"runId is the panel's request ID, machine the computer that ran it, this one by default. findings is the whole list, and an empty one also has to be recorded: " +
@@ -1276,14 +1298,14 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 		inputSchema: findingsRecordInput,
 	}, input => recordFindings(options, input));
 	registrar.registerTool("tracked_work_add_project", {
-		roles: ROLES,
+		roles: CAIRN_TOOLS.tracked_work_add_project.listing.roles,
 		title: "Add a project or initiative to the Tracked work board",
 		description: `Adds a Linear project or initiative to the Tracked work board. ${FOR_WHOM} ` +
 			"url is its full Linear address. The answer gives the item ID, or the initiative ID; an initiative brings its unfinished projects. Adding a tracked one again changes nothing.",
 		inputSchema: add.omit({action: true}),
 	}, ({url}) => askHost({action: "add", url}, {undoable: true}, options));
 	registrar.registerTool("tracked_work_set_orchestrator", {
-		roles: ROLES,
+		roles: CAIRN_TOOLS.tracked_work_set_orchestrator.listing.roles,
 		title: "Set a tracked project's orchestrator",
 		description: `Stores which orchestrator leads a project on the Tracked work board. ${FOR_WHOM} ` +
 			"itemId is the ID that tracked_work_add_project answers. name is the agent's exact name, or null to clear it.",
@@ -1295,12 +1317,12 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 		return askHost({action: "set-orchestrator", itemId, name}, {undoable: true}, options);
 	});
 	registrar.registerTool("tracked_work_ready_read", {
-		roles: ROLES,
+		roles: CAIRN_TOOLS.tracked_work_ready_read.listing.roles,
 		title: "Read the ready tickets that nobody works on",
 		description: "Reads the Tracked work board, the same answer as cairn tracked-work show. " +
-			"Without name it returns one entry per project as JSON: how many ready tickets have no lane, the oldest time, and what Cairn cannot tell. " +
+			"Each project includes its orchestrator, status and oldest wait. Without name it gives ready ticket counts and what Cairn cannot tell. " +
 			"To get the tickets, call it again with name set to a project from that list: key, title and since when, the longest wait first, " +
-			"then the tickets that cannot be judged, each with the reason. Times are in UTC. " +
+			"then the tickets that cannot be judged and in-progress tickets with no lane or PR. Times are in UTC. " +
 			`Both answers carry numbers, over every project for the last ${String(NUMBERS_WINDOW_DAYS)} days: openToMerge is how long merged pull requests took from opening to merge, ` +
 			"reviewTokens the median tokens their reviews took, buildTokens the median tokens of the sessions that worked on their tickets, " +
 			"directorWait how long questions waited for the director (its open questions go back 30 days). " +
@@ -1312,21 +1334,21 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 		annotations: {readOnlyHint: true},
 	}, ({name, list}) => list === undefined ? readReady(options, name) : readList(options, list));
 	registrar.registerTool("directed_crews_read", {
-		roles: ROLES,
+		roles: CAIRN_TOOLS.directed_crews_read.listing.roles,
 		title: "Read the directed crews",
 		description: `Returns as JSON the names of the crews the director directs. ${FOR_WHOM} ` +
 			"The operator changes the list on the Operator asks page; the director adds or takes off its own crews with director_crew_set.",
 		annotations: {readOnlyHint: true},
 	}, () => askHost({action: "directed-crews"}, {undoable: true}, options));
 	registrar.registerTool("paid_agents_read", {
-		roles: ROLES,
+		roles: CAIRN_TOOLS.paid_agents_read.listing.roles,
 		title: "Read the agents on a paid key",
 		description: `Returns as JSON each running agent on a paid API key: machine, agent and key name, or that its paid record cannot be read. "unmatched" is an agent not started on the key that its open conversation is recorded on. ${FOR_WHOM} ` +
 			"An agent on a machine that is not connected is left out.",
 		annotations: {readOnlyHint: true},
 	}, () => askHost({action: "paid-agents"}, {undoable: true}, options));
 	registrar.registerTool("machines_read", {
-		roles: ROLES,
+		roles: CAIRN_TOOLS.machines_read.listing.roles,
 		title: "Read the fleet's machines",
 		description: `Returns as JSON each machine the host lists: name, whether it is connected, its build when reported, update, how the machine's last update from the web app and its offer stand, and disk, its free space, marked low below the host's limit. ${FOR_WHOM} ` +
 			"Updated doesn't say that the machine has the host's build. No update field means there is nothing to tell. " +
@@ -1335,14 +1357,14 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 		annotations: {readOnlyHint: true},
 	}, () => askHost({action: "machines"}, {undoable: true}, options));
 	registrar.registerTool("role_move_read", {
-		roles: ROLES,
+		roles: CAIRN_TOOLS.role_move_read.listing.roles,
 		title: "Read a move",
 		description: `Reads the host's move journal and record. ${FOR_WHOM} Returns the move's current step, when it began, the next step, direction and reason. ` +
 			"If the detailed journal is elsewhere, returns the active move recorded on the host. A damaged file is reported with its reason.",
 		annotations: {readOnlyHint: true, destructiveHint: false, openWorldHint: false, idempotentHint: true},
 	}, () => askHost({action: "move-status"}, {undoable: true}, options));
 	registrar.registerTool("tracked_work_board_setting_read", {
-		roles: ROLES,
+		roles: CAIRN_TOOLS.tracked_work_board_setting_read.listing.roles,
 		title: "Read which projects the board works out next steps for",
 		description: `Returns the board setting as JSON. ${FOR_WHOM} projects are the item IDs in use, in order; listed is the list as written, before limit, ` +
 			"and skipped names the ones no longer tracked. From review round operatorFromRound on, every round goes to the operator. " +
@@ -1350,7 +1372,7 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 		annotations: {readOnlyHint: true},
 	}, () => askHost({action: "board-setting"}, {undoable: true}, options));
 	registrar.registerTool("tracked_work_board_setting_change", {
-		roles: ROLES,
+		roles: CAIRN_TOOLS.tracked_work_board_setting_change.listing.roles,
 		title: "Change which projects the board works out next steps for",
 		description: `Changes the board setting and returns the new one as JSON. ${FOR_WHOM} A field left out keeps its value. ` +
 			`projects is the whole list of item IDs in order, limit is ${String(BOARD_SETTING_LIMIT.min)} to ${String(BOARD_SETTING_LIMIT.max)}, ` +
@@ -1359,13 +1381,13 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 		inputSchema: setBoardSetting.omit({action: true}),
 	}, change => askHost({action: "set-board-setting", ...change}, {undoable: true}, options));
 	registrar.registerTool("tracked_work_workflow_setting", {
-		roles: ROLES,
+		roles: CAIRN_TOOLS.tracked_work_workflow_setting.listing.roles,
 		title: "Read or change a project's post-merge setting",
 		description: `Reads or changes the post-merge setting for itemId. ${FOR_WHOM} Omit value to read, use null to clear, or give statuses or a repository. Returns current and previous values.`,
 		inputSchema: workflowSetting.omit({action: true}),
 	}, input => askHost({action: "workflow-setting", ...input}, {undoable: true}, options));
 	registrar.registerTool("account_usage_read", {
-		roles: LANE_STARTERS,
+		roles: CAIRN_TOOLS.account_usage_read.listing.roles,
 		title: "Read every account's usage",
 		description: "A limit shown by a CLI is one account of a pool; this reads the whole pool. " +
 			"Returns a summary, the same as cairn usage, then the snapshot as JSON, the same as cairn usage --json: " +
@@ -1374,7 +1396,7 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 		annotations: {readOnlyHint: true},
 	}, () => readUsage(options));
 	registrar.registerTool("gateway_keys_read", {
-		roles: ROLES,
+		roles: CAIRN_TOOLS.gateway_keys_read.listing.roles,
 		title: "Read which gateway balancers cannot manage keys",
 		description: "Returns as JSON each gateway balancer whose key work has failed for two minutes, with the reason, " +
 			"the removed machines whose key is not confirmed gone, and the machines without a working key. " +
@@ -1382,13 +1404,13 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 		annotations: {readOnlyHint: true},
 	}, () => readGatewayKeys(options));
 	registrar.registerTool("gateway_endpoints_read", {
-		roles: ROLES,
+		roles: CAIRN_TOOLS.gateway_endpoints_read.listing.roles,
 		title: "Read the gateway's endpoints",
 		description: "Returns as JSON the gateway's OpenAI-compatible endpoints, each with its name, baseUrl, models, enabled and revision. It holds no key.",
 		annotations: {readOnlyHint: true},
 	}, () => readGatewayList(options));
 	registrar.registerTool("gateway_endpoint_change", {
-		roles: ROLES,
+		roles: CAIRN_TOOLS.gateway_endpoint_change.listing.roles,
 		title: "Rename a gateway endpoint or turn it on or off",
 		description: `Renames a gateway endpoint, or turns it on or off. ${FOR_WHOM} ` +
 			"name and revision are the ones gateway_endpoints_read gave. newName goes with rename only. " +
@@ -1396,7 +1418,7 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 		inputSchema: providerEndpointChangeSchema,
 	}, change => changeEndpoint(change, options));
 	registrar.registerTool("startup_asks_read", {
-		roles: ROLES,
+		roles: CAIRN_TOOLS.startup_asks_read.listing.roles,
 		title: "Read the open start-up, stopped-host and gateway asks",
 		description: `Returns as JSON the open asks for agents stuck at a start-up screen, for a machine that stopped as host because another one is, and for a machine that did not follow a move of the gateways, oldest first, each with its id, title, machine, body and createdAt. ${FOR_WHOM} ` +
 			OPERATORS,
@@ -1405,7 +1427,7 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 	const {nodeId, dismiss} = agentRestartsRequestSchema.shape;
 	const noArguments = agentRestartsRequestSchema.pick({});
 	registrar.registerTool("agents_not_back_read", {
-		roles: ROLES,
+		roles: CAIRN_TOOLS.agents_not_back_read.listing.roles,
 		title: "Read the agents that did not come back",
 		description: "Returns as JSON what cairn lane not-back shows: for each machine, off, waiting, listed with its entries, or no-answer with the reason. " +
 			"An entry's switch is its saved permission switch. machine is a machine ID; leave it out to ask every machine.",
@@ -1413,7 +1435,7 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 		annotations: {readOnlyHint: true},
 	}, ({machine}) => askNotBack(options, machine));
 	registrar.registerTool("agents_not_back_dismiss", {
-		roles: ROLES,
+		roles: CAIRN_TOOLS.agents_not_back_dismiss.listing.roles,
 		title: "Dismiss an agent that did not come back",
 		description: "Drops one agent from a machine's not-back list and returns as JSON the list that is left, or why the machine refused. " +
 			"It cannot be undone. machine is a machine ID and agentId is the entry's cairnAgentId. " +
@@ -1423,7 +1445,7 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 		annotations: {destructiveHint: true},
 	}, ({machine, agentId, switchId}) => askNotBack(options, machine, switchId === undefined ? agentId : undefined, switchId));
 	registrar.registerTool("lane_copies_read", {
-		roles: ROLES,
+		roles: CAIRN_TOOLS.lane_copies_read.listing.roles,
 		title: "Read the lanes' own copies of the code",
 		description: "Returns as JSON what cairn lane copies shows: for every machine of the fleet, listed with its copies, or no-answer with the reason. " +
 			"A machine with no answer was not read and may have copies. A copy has its folder, agent, ticket, branch and why it is still there; " +
@@ -1433,7 +1455,7 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 	}, ({machine}) => readHost(options, MAX_RESTARTS_REPLY_BYTES, LANE_COPIES_REQUEST_MILLISECONDS,
 		{type: "lane.copies.request", requestId: randomUUID(), ...(machine === undefined ? {} : {nodeId: machine})}, copiesAnswer, "no-answer"));
 	registrar.registerTool("repository_renamed", {
-		roles: ROLES,
+		roles: CAIRN_TOOLS.repository_renamed.listing.roles,
 		title: "Record that a repository was renamed on GitHub",
 		description: `Keeps one review history under both names, the same as cairn repository renamed. ${LINK_FOR_WHOM} ` +
 			"from and to are owner/name. Run it right after the rename, before a configured name changes and before the old name is used again. " +
@@ -1441,7 +1463,7 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 		inputSchema: noArguments.extend({from: githubRepositoryNameSchema, to: githubRepositoryNameSchema}),
 	}, ({from, to}) => changeLink(options, {action: "renamed", from, to}));
 	registrar.registerTool("repository_forget", {
-		roles: ROLES,
+		roles: CAIRN_TOOLS.repository_forget.listing.roles,
 		title: "Take a former name out of a repository's history",
 		description: `Removes one recorded former name, the same as cairn repository forget. ${LINK_FOR_WHOM} ` +
 			"name is owner/name. The repository's other names stay one history. Reviews keep the name they were written under, and a saved correction stays.",
@@ -1449,7 +1471,7 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 		annotations: {destructiveHint: true},
 	}, ({name}) => changeLink(options, {action: "forget", name}));
 	registrar.registerTool("review_report_read", {
-		roles: ROLES,
+		roles: CAIRN_TOOLS.review_report_read.listing.roles,
 		title: "Read the daily review report",
 		description: "Returns the daily review report for one Eastern calendar day as Markdown, the same report as cairn review-request's review_report. " +
 			"data set to true adds the report's figures as JSON.",
@@ -1457,7 +1479,7 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 		annotations: {readOnlyHint: true},
 	}, ({date, data}) => readReviewReport(options, date, data === true));
 	registrar.registerTool("review_run_read", {
-		roles: LANE_STARTERS,
+		roles: CAIRN_TOOLS.review_run_read.listing.roles,
 		title: "Read stored pull request review runs",
 		description: "Reads the review panel runs stored for a commit. Give repository (owner/name) and the full commit for a page of runs " +
 			"without their texts, with the commit's counted result and the check of its repair, or machine and runId from that list for one run with every answer and the brief. " +
@@ -1467,7 +1489,7 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 		annotations: {readOnlyHint: true},
 	}, input => readStoredRuns(options, input));
 	registrar.registerTool("review_repair", {
-		roles: LANE_STARTERS,
+		roles: CAIRN_TOOLS.review_repair.listing.roles,
 		title: "Check a repair after a review",
 		description: "Has one model that isn't an author check the changes since the pull request's passed review and every open serious finding from earlier reviews, the same as cairn review-repair. " +
 			"It can take 20 minutes; if the call ends early, repeat it with the same requestId. The answer is JSON: pass, fail with the reasons, not-needed, or not-checked with the cause. " +
@@ -1475,7 +1497,7 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 		inputSchema: repairToolInput,
 	}, input => checkRepair(options, input));
 	registrar.registerTool("review_risk_read", {
-		roles: LANE_STARTERS,
+		roles: CAIRN_TOOLS.review_risk_read.listing.roles,
 		title: "Read how much review a commit needs",
 		description: "Returns as JSON the recorded risk answer for one commit: none, quick or full with its reasons and score, " +
 			"could-not-decide with the input that was not read, or calculating, after which ask again. " +
@@ -1485,14 +1507,14 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 		annotations: {readOnlyHint: true},
 	}, question => readRiskAnswer(options, question));
 	registrar.registerTool("review_risk_wrong", {
-		roles: LANE_STARTERS,
+		roles: CAIRN_TOOLS.review_risk_wrong.listing.roles,
 		title: "Store that a risk decision was wrong",
 		description: "Stores the operator's word that the decision for one change in the daily report was wrong: its number, " +
 			"the level it should have been and the words. A second call replaces the first; takeBack removes it. It changes no rule.",
 		inputSchema: riskWrongInput,
 	}, call => writeRiskWrong(options, call));
 	registrar.registerTool("agent_command", {
-		roles: LANE_STARTERS,
+		roles: CAIRN_TOOLS.agent_command.listing.roles,
 		title: "Run an approved command in another agent's session",
 		description: `Types one fixed command into another agent's session, the same as cairn agent command. reconnect-tools runs ${AGENT_COMMANDS["reconnect-tools"].text}. ` +
 			"An orchestrator may send to the agents under it, the director to the crews it directs. " +
@@ -1500,7 +1522,7 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 		inputSchema: agentCommandToolInputSchema,
 	}, input => commandAgent(options, input));
 	registrar.registerTool("agent_send", {
-		roles: EVERY_AGENT,
+		roles: CAIRN_TOOLS.agent_send.listing.roles,
 		title: "Send a message to another agent",
 		description: "Sends a message to another agent on any machine, the same as cairn agent send. " +
 			"Give text and either agent (with optional machine) or parent, plus optional question and id. " +
@@ -1510,16 +1532,16 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 		inputSchema: agentSendToolInputSchema,
 	}, input => sendAgentMessage(options, input));
 	registrar.registerTool("director_agent_stop", {
-		roles: ROLES,
-		hideFromOtherRoles: true,
-		title: "Stop an agent in a directed crew",
-		description: `Closes a crew agent's pane and reports what stopped. ${FOR_WHOM} Give the exact agent name and machine if needed. ` +
+		roles: CAIRN_TOOLS.director_agent_stop.listing.roles,
+		hideFromOtherRoles: CAIRN_TOOLS.director_agent_stop.listing.hideFromOtherRoles,
+		title: "Stop an agent",
+		description: `Closes an agent's pane and reports what stopped. ${FOR_WHOM} Give the exact agent name and machine if needed. ` +
 			"For an orchestrator, withLanesLeft allows its lanes to keep running.",
 		inputSchema: directorAgentStopToolInputSchema,
 		annotations: {destructiveHint: true},
 	}, (input, extra) => stopCrewAgent(options, input, extra.signal, checkPane));
 	registrar.registerTool("director_role_set", {
-		roles: ROLES,
+		roles: CAIRN_TOOLS.director_role_set.listing.roles,
 		title: "Give an agent the role Orchestrator, or take it back",
 		description: `Sets or clears an agent's role, the same as cairn director role. ${FOR_WHOM} It gives Orchestrator only, ` +
 			`never to yourself, and a role the operator set stays. ${ROLE_TOOLS_NOTE} ` +
@@ -1527,14 +1549,14 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 		inputSchema: directorRoleToolInputSchema,
 	}, input => setRole(options, input));
 	registrar.registerTool("director_pane_size", {
-		roles: ROLES,
+		roles: CAIRN_TOOLS.director_pane_size.listing.roles,
 		title: "Keep an agent's terminal at one size",
 		description: `Reads or sets whether an agent's terminal keeps one size, whoever views it. ${FOR_WHOM} ` +
 			"keep turns it on, release turns it off. agent is the agent's exact name; machine defaults to this one.",
 		inputSchema: directorPaneSizeToolInputSchema,
 	}, input => paneSize(options, input));
 	registrar.registerTool("director_crew_set", {
-		roles: ROLES,
+		roles: CAIRN_TOOLS.director_crew_set.listing.roles,
 		title: "Add a crew to the ones you direct, or take it off",
 		description: `Adds or removes a directed crew, the same as cairn director crew. ${FOR_WHOM} ` +
 			"crew is the orchestrator's exact name. Add needs an orchestrator you started, in a repository on the operator's list. " +
@@ -1543,7 +1565,7 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 		inputSchema: directorCrewToolInputSchema,
 	}, input => changeCrew(options, input));
 	registrar.registerTool("tracked_work_starts_read", {
-		roles: LANE_STARTERS,
+		roles: CAIRN_TOOLS.tracked_work_starts_read.listing.roles,
 		title: "Read the recorded agent starts",
 		description: "Returns as JSON the agent starts the host recorded, newest first, the same answer as cairn tracked-work starts --json: " +
 			"the ticket, who started it, how it ended and what the readiness answer was. Filter by startId, which also takes the request ID of a pending start, " +
@@ -1564,7 +1586,7 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 		});
 	});
 	registrar.registerTool("lifted_stops", {
-		roles: LANE_STARTERS,
+		roles: CAIRN_TOOLS.lifted_stops.listing.roles,
 		title: "Read the lifted stops",
 		description: "Returns as JSON every stop the operator lifted (for ticket starts and pull request commits), newest first, with who, when, why, what it covers and whether it was taken back, " +
 			"the tickets whose newest start waits, the pull requests waiting to merge, and startStops with whether the start switch is on, off or not-read and since when. " +
@@ -1573,7 +1595,7 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 		annotations: {readOnlyHint: true},
 	}, () => readLiftedStops(options));
 	registrar.registerTool("tracked_work_may_start", {
-		roles: LANE_STARTERS,
+		roles: CAIRN_TOOLS.tracked_work_may_start.listing.roles,
 		title: "Read whether a lane may start on a ticket",
 		description: "Reads the ticket's plan and Linear now and returns JSON, the same as cairn tracked-work may-start --json. " +
 			"kind is ready, already-started, finished, waits-for-task, waits-for-blocker, waits-for-event, design-decision, not-in-plan, no-project, project-not-on-board, project-has-no-plan or not-read. " +
@@ -1583,7 +1605,7 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 		annotations: {readOnlyHint: true},
 	}, ({key}) => readMayStart(options, key));
 	registrar.registerTool("tracked_work_pull_request_read", {
-		roles: LANE_STARTERS,
+		roles: CAIRN_TOOLS.tracked_work_pull_request_read.listing.roles,
 		title: "Read pull request readiness",
 		description: `Reads one pull request fresh on the host and returns JSON, the same as cairn tracked-work pr-read --json. ${PULL_REQUEST_READ_NOTICE} ` +
 			"Omit number to read the repository's kept openPullRequests without asking GitHub. The mayMerge answer is watching only and shows the required and achieved review sizes. " +

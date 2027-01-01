@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
-import { existsSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { BACKUP_GITHUB_SSH_HOST } from "@cairn/contract/config";
 import { riskReadReply, type PanelRunWrite } from "@cairn/contract/review-history-tools";
-import { pausedSeatIds, reviewPanelRoster } from "@cairn/critic-harness";
+import { fallbackReviewRoster, pausedSeatIds } from "@cairn/critic-harness";
 import { runPanel, runReviewPanelCommand } from "../src/review-panel/command.ts";
-import { quickPanelSeats } from "../src/review-panel/options.ts";
+import { parseReviewPanelOptions, quickPanelSeats } from "../src/review-panel/options.ts";
 import { decidePanel } from "../src/review-panel/panel-choice.ts";
 import type { PanelEnvelope } from "../src/review-panel/panel-envelope.ts";
 import { resolveReviewRunsRoot } from "../src/review-panel/run-state.ts";
@@ -312,16 +312,26 @@ void test("stopping while queued frees the ID for a new choice after the roster 
 });
 
 void test("a repeated request ID gives its finished quick panel after one of its reviewers was paused", posix, async context => {
-  const { auto, asked, quickSeats, head, args, execution, says } = await autoFixture(context);
+  const { auto, asked, quickSeats, head, args, execution, prompt, errors } = await autoFixture(context);
   const quick = await auto("paused-later", {}, "--expected-head", head);
   assert.deepEqual([quick.status, quick.seats], ["passed", quickSeats]);
+  const roster = fallbackReviewRoster.map(row => row.seat.id === "sonnet" ? { ...row, selection: "paused" as const } : row);
+  assert.throws(() => parseReviewPanelOptions(args("new-paused", "--include", "sonnet"), roster), /Seat sonnet is paused/u);
+  const runWithPause = async (id: string) => {
+    const options = parseReviewPanelOptions(args(id, "--panel", "auto", "--expected-head", head), roster);
+    assert.ok(options !== "help");
+    const output: string[] = [];
+    const exitCode = await runPanel(options, readFileSync(prompt, "utf8"), line => output.push(line), execution);
+    return { exitCode, output };
+  };
+  errors.length = 0;
+  const fresh = await runWithPause("new-paused");
+  assert.match(errors.join(""), /quick reviewer sonnet is paused/u);
+  assert.ok(fresh.output.length === 1);
+  assert.ok(!(JSON.parse(fresh.output[0]!) as PanelEnvelope).selectedSeatIds.includes("sonnet"));
   asked.length = 0;
-  const paused = pausedSeatIds as string[];
-  paused.push(reviewPanelRoster.find(seat => seat.id === "sonnet")!.callerId);
-  context.after(() => { paused.pop(); });
-  says({ level: "full" });
-  const again = await auto("paused-later", {}, "--expected-head", head);
-  assert.deepEqual([again.exitCode, again.output, asked], [0, quick.output, []], again.said);
+  const again = await runWithPause("paused-later");
+  assert.deepEqual([again.exitCode, again.output, asked], [0, quick.output, []], errors.join(""));
   const shipped: string[] = [];
   const exit = await runShipReviewCommand(["run", ...args("paused-later", "--panel", "auto", "--expected-head", head)], line => shipped.push(line), execution);
   const { kind, envelope } = JSON.parse(shipped[0]!) as { kind: string; envelope?: PanelEnvelope };
@@ -344,7 +354,7 @@ void test("the full panel runs after a refused skip, on a dirty checkout, withou
   says({});
   rmSync(join(process.env.PATH!.split(delimiter)[0]!, "claude"));
   const missing = await auto("missing-program");
-  assert.deepEqual([missing.seats, /quick reviewer sonnet is not set up here/u.test(missing.said)], [full, true], missing.said);
+  assert.deepEqual([missing.seats, /quick reviewer sonnet: claude launcher is unavailable/u.test(missing.said)], [full, true], missing.said);
   says(undefined);
   const limit = new AbortController();
   const late = await auto("late-answer", { riskLimit: limit.signal, askRisk: (question, signal) => {

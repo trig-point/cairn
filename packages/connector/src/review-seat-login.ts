@@ -2,7 +2,7 @@ import { GATEWAYS_MOVING } from "@cairn/contract/fleet";
 import { lstatSync, readFileSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
-import { approachLauncher, launchApproachSeat, createCredentialDirectory, credentialOwnerRoot, optInReviewSeatIds, pausedSeatIds, reviewPanelRoster, writeOwnerCredential,
+import { approachLauncher, launchApproachSeat, createCredentialDirectory, credentialOwnerRoot, writeOwnerCredential, type ResolvedReviewRow,
   type ApproachAnswer, type ClaudeGatewayRoute, type CodexGatewayRoute, type GeminiGatewayRoute, type ReviewPanelSeat, type ReviewSetUpVariable,
   type SeatProviderRoute, type SeatTask } from "@cairn/critic-harness";
 import { ConfigResolutionError, loadConfigSync, type CairnConfig } from "@cairn/contract/config";
@@ -111,8 +111,9 @@ function routeNotSetUp(kind: "gateway" | "direct", env: NodeJS.ProcessEnv): stri
  * Why this seat was never set up on this machine, so no vote is expected of it; undefined when it is set up
  * or when that cannot be told. Reads which fields of the Claude account file are set, prints none of them and starts no process.
  */
-export function seatNotSetUp(seat: Readonly<{ kind: ReviewPanelSeat["kind"] | "gemini" | "claude" }>, login: SeatLogin, codexCommand?: string,
+export function seatNotSetUp(seat: Readonly<{ kind: ReviewPanelSeat["kind"] | "claude"; signedOut?: boolean }>, login: SeatLogin, codexCommand?: string,
   env: NodeJS.ProcessEnv = process.env, home: string = homedir()): string | undefined {
+  if (seat.kind === "muse" && seat.signedOut) return "Muse reported that it was signed out";
   if (login.kind === "unreadable") return undefined;
   // A review gateway in the config is set up, even when this run was given none of its settings.
   if (seat.kind === "gateway" && login.reviewGateway) return undefined;
@@ -131,22 +132,15 @@ export function seatNotSetUp(seat: Readonly<{ kind: ReviewPanelSeat["kind"] | "g
 export function reviewersSetUp(seats: readonly ReviewPanelSeat[], config: ReviewConfig, codexCommand?: string,
   env: NodeJS.ProcessEnv = process.env, home: string = homedir()) {
   const login = readSeatLogin(seats, config);
-  return seats.map(seat => ({ seatId: seat.id, state: login.kind === "unreadable" ? "unknown" as const
+  return seats.map(seat => ({ seatId: seat.id, state: seat.unavailableReason !== undefined ? "not-set-up" as const : login.kind === "unreadable" ? "unknown" as const
     : seatNotSetUp(seat, login, codexCommand, env, home) === undefined ? "set-up" as const : "not-set-up" as const }));
 }
 
-function company(seat: ReviewPanelSeat): string {
-  if (seat.kind === "gateway") return seat.provider;
-  if (usesClaude(seat)) return "anthropic";
-  return seat.kind === "codex" ? "openai" : seat.kind === "muse" ? "meta" : "google";
-}
-
-/** True when no reviewer of another company is set up here. One that cannot be told counts as set up. */
-export function companyIsAlone(seat: ReviewPanelSeat, login: SeatLogin, codexCommand?: string,
-  env: NodeJS.ProcessEnv = process.env, home: string = homedir(), selected: ReadonlySet<string> = new Set()): boolean {
-  return reviewPanelRoster.every(other => company(other) === company(seat) || pausedSeatIds.includes(other.callerId)
-    || (optInReviewSeatIds.has(other.id) && !selected.has(other.id))
-    || seatNotSetUp(other, login, codexCommand, env, home) !== undefined);
+/** An unknown setup still counts as another company that could review. */
+export function companyIsAlone(row: ResolvedReviewRow, eligible: readonly ResolvedReviewRow[], login: SeatLogin,
+  codexCommand?: string, env: NodeJS.ProcessEnv = process.env, home: string = homedir()): boolean {
+  return row.company !== undefined && eligible.every(other => other.company === row.company
+    || other.seat.unavailableReason !== undefined || seatNotSetUp(other.seat, login, codexCommand, env, home) !== undefined);
 }
 
 /** The one read of this machine's config that a round makes. */
@@ -242,7 +236,7 @@ export function openSeatLogins(login: SeatLogin, seats: readonly Readonly<{ kind
   const geminiSeat = geminiConnector && seats.some(seat => seat.kind === "gemini")
     ? unlessMoving(geminiConnector, () => openGeminiSeatRoute(geminiConnector, signal)) : undefined;
   return {
-    listens: claude !== undefined || codex !== undefined || gemini !== undefined,
+    listens: claude !== undefined || codex !== undefined || gemini !== undefined || geminiSeat !== undefined,
     async for(seat) {
       if (!usesLogin(seat)) return {};
       if (seat.kind === "gemini") return geminiSeatLogin(login, geminiSeat);

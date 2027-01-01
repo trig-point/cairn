@@ -56,6 +56,11 @@ type World = {
   formerOther?: string;
   lifts?: readonly Lift[] | "broken";
   blockersRateLimited?: boolean;
+  ticketRateLimited?: boolean;
+  projectLinksRateLimited?: boolean;
+  initialPollsFull?: boolean;
+  initialSinglesFull?: boolean;
+  initialRateLimit?: boolean;
   decision?: StartReason;
 };
 type Holds = Readonly<{ description?: string; blockers?: readonly (readonly [string, string])[]; morePages?: boolean; later?: readonly (readonly [string, string])[] }>;
@@ -75,6 +80,7 @@ const boardLinkOf = ({ boardLink }: World) => boardLink ?? `${LINK}/board-plan`;
 
 /** Linear's reply to one request for the Keel links of several projects. */
 function projectLinks(world: World, variables: Call["variables"]) {
+  if (world.projectLinksRateLimited) return new Response(null, { status: 429 });
   const { otherLinks = [`${LINK}/other-plan`] } = world;
   const asked = Object.entries(variables).map(([alias, id]) => [alias.replace("id", "project"), id] as const);
   const other = asked.find(([, id]) => id === UUIDS.other)?.[0];
@@ -108,6 +114,14 @@ function seedPlanFixtures(store: TrackedWorkStore, world: World, board: TrackedI
       presence: "present", identifier: "CAI-7", previousIdentifiers: ["OLD-7"], title: "CAI-7", url: "https://localhost/CAI-7", teamId: "team", workflowStateId: "state",
       workflowStateName: "state", category: "unstarted", priorityRank: null, transitions: [], blockedBy: [], sourceChangedAt: readAt, completedAt: null }] } });
     assert.equal(store.updateInputs(item.itemId, item.version, { abandoned: true }).kind, "updated");
+  }
+}
+
+function spendQuota(quota: LinearQuota, kind: "poll" | "single", count: number): void {
+  for (let sent = 0; sent < count; sent += 1) {
+    const admission = quota.admit(kind);
+    assert.ok("spend" in admission);
+    quota.settle(admission.spend, 1);
   }
 }
 
@@ -159,6 +173,7 @@ function setup(context: TestContext, world: World, storedType: "completed" | "st
   };
   const linear = fakeLinear({ issues: [], workspace: { urlKey: "acme", teams: ["CAI", "FAKE"] }, respond: (call: Call) => {
     const { name, variables } = call;
+    if (name === "TicketByKey" && world.ticketRateLimited) return new Response(null, { status: 429 });
     if (name === "TicketByKey") {
       const ticket = ticketOf(variables.id);
       if (ticket === undefined) return { errors: [notFound("issue")], data: null };
@@ -197,8 +212,12 @@ function setup(context: TestContext, world: World, storedType: "completed" | "st
     return Response.json({ data: { rateLimit: { cost: 1, limit: 5000, remaining: 4000, resetAt: "2026-12-23T13:00:00Z" }, ...Object.fromEntries(plans) as object } });
   }) as typeof fetch;
   const now = () => NOW;
+  const quota = new LinearQuota(now);
+  if (world.initialPollsFull) spendQuota(quota, "poll", 1_000);
+  if (world.initialSinglesFull) spendQuota(quota, "single", 250);
+  if (world.initialRateLimit) quota.coolDown(60);
   const driver = new LinearDriver({ connectionId: "work", connection: { reviewStates: {}, pullRequestConnectionId: "github", refreshIntervalSeconds: 900 },
-    keySource: () => Promise.resolve({ kind: "key", key: "fixture" }), fetchRequest: linear.fetchRequest, now, quota: new LinearQuota(now) });
+    keySource: () => Promise.resolve({ kind: "key", key: "fixture" }), fetchRequest: linear.fetchRequest, now, quota });
   const teamKeys = new LinearTeamKeys(() => {});
   const timers = new Set<() => void>();
   const delays: number[] = [];
@@ -214,8 +233,8 @@ function setup(context: TestContext, world: World, storedType: "completed" | "st
     } },
     schedule: (delay, callback) => { delays.push(delay); timers.add(callback); return () => void timers.delete(callback); },
   });
-  const ready = teamKeys.read("work", driver, new AbortController().signal).then(() => { linear.calls.length = 0; });
-  return { store, driver, github, reported, plansAsked, linearCalls: linear.calls, delays, fireTimers: () => { for (const callback of [...timers]) callback(); },
+  const ready = teamKeys.read("work", driver, new AbortController().signal, "poll").then(() => { if (!world.initialSinglesFull) linear.calls.length = 0; });
+  return { store, driver, github, quota, ready, reported, plansAsked, linearCalls: linear.calls, delays, fireTimers: () => { for (const callback of [...timers]) callback(); },
     fireShortest: () => [...timers].at(-1)!(),
     ask: async (key: string) => { await ready; return mayStart(key, (work) => work()); } };
 }
@@ -224,6 +243,67 @@ const waitsFor = (ticket: string | null, task: string) => ({ kind: "waits-for-ta
 const notInPlan = { kind: "not-in-plan", repository: "acme/app", ref: "main", file: "openspec/changes/board-plan/tasks.md" };
 const notRead = (reason: string) => ({ kind: "not-read", reason });
 const other = (type: string) => ({ type, project: "other" }) as const;
+
+void test("a new connection reads its teams and checks a start when polls are full", async (context) => {
+  const run = setup(context, { tickets: { "FAKE-17": "completed" }, plans: {}, initialPollsFull: true });
+  assert.deepEqual(await run.ask("FAKE-17"), { kind: "finished" });
+});
+
+void test("an unread team list names the limit that refused it", async (context) => {
+  const base: World = { tickets: { "FAKE-17": "completed" }, plans: {} };
+  const limited = setup(context, { ...base, initialSinglesFull: true });
+  assert.deepEqual(await limited.ask("FAKE-17"), notRead("Cairn's allowance for single Linear requests is used up"));
+  assert.equal(limited.linearCalls.length, 0);
+  assert.deepEqual(await setup(context, { ...base, initialRateLimit: true }).ask("FAKE-17"), notRead("Linear's rate limit is reached"));
+});
+
+void test("a start check reads its ticket when polls have used their share", async (context) => {
+  const run = setup(context, { tickets: { "FAKE-17": "completed" }, plans: {} });
+  await run.ready;
+  spendQuota(run.quota, "poll", 1_000);
+  assert.deepEqual(await run.ask("FAKE-17"), { kind: "finished" });
+  assert.equal(run.linearCalls.filter((call) => call.name === "TicketByKey").length, 1);
+});
+
+void test("a start check names Cairn's own allowance when its share is used", async (context) => {
+  const world: World = { tickets: { "FAKE-17": "completed" }, plans: {} };
+  const limited = setup(context, world);
+  await limited.ready;
+  spendQuota(limited.quota, "single", 249);
+  assert.deepEqual(await limited.ask("FAKE-17"), notRead("Cairn's allowance for single Linear requests is used up"));
+});
+
+void test("a start check names Linear's rate limit when Linear refuses a read", async (context) => {
+  const world: World = { tickets: { "FAKE-17": "completed" }, plans: {} };
+  const rateLimited = setup(context, world);
+  await rateLimited.ready;
+  world.ticketRateLimited = true;
+  assert.deepEqual(await rateLimited.ask("FAKE-17"), notRead("Linear's rate limit is reached"));
+});
+
+void test("a refused earlier ticket names Linear's rate limit", async (context) => {
+  const plan: Rows = [{ task: "1.1", ticket: "FAKE-18" }, { task: "1.2", ticket: "FAKE-17", dependsOn: ["1.1"] }];
+  const run = setup(context, { tickets: { "FAKE-17": "unstarted", "FAKE-18": "completed" }, plans: { "board-plan": plan }, blockersRateLimited: true });
+  assert.deepEqual(await run.ask("FAKE-17"), notRead("Linear's rate limit is reached"));
+});
+
+void test("a refused earlier ticket names Cairn's allowance", async (context) => {
+  const plan: Rows = [{ task: "1.1", ticket: "FAKE-18" }, { task: "1.2", ticket: "FAKE-17", dependsOn: ["1.1"] }];
+  const run = setup(context, { tickets: { "FAKE-17": "unstarted", "FAKE-18": "completed" }, plans: { "board-plan": plan } });
+  await run.ready;
+  spendQuota(run.quota, "single", 248);
+  assert.deepEqual(await run.ask("FAKE-17"), notRead("Cairn's allowance for single Linear requests is used up"));
+});
+
+void test("a refused project link names Linear's rate limit", async (context) => {
+  const run = setup(context, { tickets: { "FAKE-17": "unstarted" }, plans: { "board-plan": [] }, projectLinksRateLimited: true });
+  assert.deepEqual(await run.ask("FAKE-17"), notRead("Linear's rate limit is reached"));
+});
+
+void test("a refused unknown plan name names Linear's rate limit", async (context) => {
+  const run = setup(context, { tickets: { "FAKE-17": "unstarted" }, plans: { "board-plan": [{ task: "1.1", ticket: "FAKE-19" }] }, blockersRateLimited: true });
+  assert.deepEqual(await run.ask("FAKE-17"), notRead("Linear's rate limit is reached"));
+});
 
 void test("the answer follows the plan and Linear as they are now, not the stored copy", async (context) => {
   const chain: Rows = [{ task: "1.1", ticket: "CAI-1" }, { task: "1.2", ticket: "CAI-2", dependsOn: ["1.1"] }];

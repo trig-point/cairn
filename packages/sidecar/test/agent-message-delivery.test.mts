@@ -11,7 +11,7 @@ import { hostInboxStorage, openInbox } from "../src/director-inbox.ts";
 import { AgentMessageStore, type NewAgentMessage } from "../src/agent-message-store.ts";
 import { harnessSuccessors, type HarnessSuccessor } from "../src/harness-successors.ts";
 import { openAsks } from "../src/operator-asks.ts";
-import { OCCUPIED_LINE_RETRY_MS, SessionInputHandler } from "../src/input/index.ts";
+import { OCCUPIED_LINE_RETRY_MS, SessionInputHandler, type DaemonInputPort } from "../src/input/index.ts";
 import { RemoteInputPort } from "../src/input/remote-port.ts";
 import { occupiedLineReason } from "../src/input/occupied-line.ts";
 import { DELIVERY_NOT_PROVEN_TEXT, DELIVERY_SETTING_CHANGED_TEXT } from "../src/input/prompt-attachment-refusal.ts";
@@ -226,6 +226,61 @@ void test("two messages for one agent keep their order, and a slow agent holds u
   assert.deepEqual(await delivery.submit(message("c", { targetKey: "c2" }, { sessionId: "s2", cairnAgentId: "c2" })), { state: "delivered" });
   await tick();
   assert.deepEqual(world.typed.map((typed) => typed.prompt), ["text a", "text c"]);
+});
+
+void test("a reconnect can finish an in-flight send without a successor", async context => {
+  let occurrenceId = "o1";
+  const writes: string[] = [];
+  const screen = readPromptFixture("claude-windows-idle.txt");
+  const submitPrompt: DaemonInputPort["submitPrompt"] = (_node, _pane, text, validator) => {
+    if (validator.admit().kind !== "ok") return Promise.reject(Object.assign(new Error("Dispatch refused"), { nothingTyped: true }));
+    writes.push(text);
+    return Promise.resolve();
+  };
+  const { agent, start } = host(context, leases => {
+    const handler = new SessionInputHandler({
+      leases, deliveryTimeoutMs: 1_000, pollIntervalMs: 1, observationLines: 10,
+      locator: { locate: () => ({ paneId: "pane", occurrenceId }) },
+      occurrenceLocator: {
+        locateOccurrence: (_node: string, requested: string) => requested === occurrenceId
+          ? { paneId: "pane", agentId: "t-o1", sessionId: "s1", agentKind: "claude", agentStatus: "idle" } : undefined,
+        occurrenceAfterReconnect: () => occurrenceId,
+      },
+      readScreen: () => Promise.resolve(screen), occupiedLineReason,
+      promptSender: { mintDeliveryId: () => "0123456789ab", recordDelivery: () => "recorded", deleteDelivery: () => true },
+      port: { submitPrompt },
+      observer: { readRecent: () => Promise.resolve("") },
+    } as never);
+    return {
+      occupiedLine: () => Promise.resolve(undefined),
+      handleClientMessage: (...args) => {
+        target.occurrenceId = occurrenceId = "reconnected";
+        return handler.handleClientMessage(...args);
+      },
+    };
+  });
+  const target = agent();
+  const { delivery } = start();
+  assert.equal((await delivery.submit(message("reconnect"))).state, "delivered");
+  assert.match(writes[0] ?? "", /text reconnect$/u);
+  assert.equal(writes.length, 1);
+});
+
+void test("a switched session and its Cairn ID share the terminal queue", async context => {
+  const { world, agent, start, tick } = host(context, undefined, false, ref => {
+    if (ref.value !== "c1") return undefined;
+    const sessionRef = { kind: "session", node: ref.node, value: '["claude","replacement"]' } as const;
+    return { ref: sessionRef, sessionRef, name: "replacement", agentId: "replacement" };
+  });
+  agent({ sessionId: "replacement", cairnAgentId: "replacement-id" });
+  const { delivery } = start();
+  world.waits.add("older");
+  assert.equal((await delivery.submit(message("older"))).state, "pending");
+  assert.equal((await delivery.submit(message("newer", { targetKey: "replacement-id" },
+    { sessionId: "replacement", cairnAgentId: "replacement-id" }))).state, "pending");
+  world.waits.clear();
+  await tick();
+  assert.deepEqual(world.typed.map(row => row.prompt), ["text older", "text newer"]);
 });
 
 void test("after a restart a try that was cut off is not typed again, and its sender hears once", async (context) => {

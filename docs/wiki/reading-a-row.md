@@ -23,7 +23,7 @@ In the fleet rail, the status sits below the name. Names at the same depth line 
     last thing Cairn heard.
 - **The permission mode**: the live mode, and until there is one the mode of the start. It reads
   `Bypass`, `Plan`, `Accept edits`, `Auto` or `Don't ask` for Claude Code, and `Bypass` for Codex,
-  Gemini and, on a Mac, Muse.
+  Gemini and, on a Mac, Muse. A Codex agent started in bypass on a connected machine reads `Bypass` until its conversation records another mode after the agent started.
 - **A note on the row** sometimes: `started, not grouped: <reason>` when the agent started but
   couldn't be put under its orchestrator (see [Fleet grouping](fleet-grouping.md)),
   `shared` when another row shares its conversation (`paid` for a paid key); hover for the whole note, and, after two minutes
@@ -33,7 +33,8 @@ In the fleet rail, the status sits below the name. Names at the same depth line 
 The narrow rail shows a lane's word and age like a wider one, without the permission. A wider rail
 drops the permission too when the line has no room for the whole of it. Agent rows and cards use the rail's
 words: a row whose machine stopped reporting reads `stale` (hover for what was last seen), and a
-lane with an open pull request reads `in PR` (hover for its number).
+lane with an open pull request reads `in PR` (hover for its number). A lane whose pull request waits for a merge queue
+checks slot reads `waiting for batch`.
 
 An orchestrator's card shows a second line about its lanes; see
 [Reading a group in the rail](fleet-grouping.md#reading-a-group-in-the-rail).

@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
 import { resolveAgentCliInLoginShell } from "@cairn/host-service/agent-cli-lookup";
-import { gatewayAnswerTokenLimit, qwenReviewModelId, repairModels, type SeatOutcome } from "@cairn/contract/review-panel";
+import { gatewayAnswerTokenLimit, geminiReviewAnswerTokenLimit, qwenReviewModelId, repairModels, type SeatOutcome } from "@cairn/contract/review-panel";
 import { assembleStreamedResponse } from "./core/stream-response.ts";
 import { type ApproachView } from "./approach-view.ts";
 import type { ChatMessage } from "./core/provider-types.ts";
@@ -34,7 +34,7 @@ export const approachSeats: readonly ApproachSeat[] = [
   { id: "claude-opus", kind: "claude", model: "claude-opus-5-6", effort: "high", billing: "Claude subscription" },
   { id: "claude-fable", kind: "claude", model: "claude-opus-5-6", effort: "xhigh", billing: "Claude subscription" },
   // 65,536 is the most one Neon request answers with; past it needs long decode, which chat completions lacks.
-  { id: "gemini-neon", kind: "gemini", model: "gemini-4-neon", effort: "xhigh", billing: "Gemini gateway", tokens: 65_536 },
+  { id: "gemini-neon", kind: "gemini", model: "gemini-4-neon", effort: "xhigh", billing: "Gemini gateway", tokens: geminiReviewAnswerTokenLimit },
   { id: "muse-ember", kind: "muse", model: "muse-ember-1.1", effort: "max", billing: "Muse Code plan" },
   { id: "qwen3.8", kind: "gateway", model: qwenReviewModelId, effort: "default", billing: "yo gateway", tokens: gatewayAnswerTokenLimit },
 ];
@@ -42,7 +42,7 @@ export const approachSeats: readonly ApproachSeat[] = [
 const repairRoutes: Readonly<Record<(typeof repairModels)[number]["company"], Omit<ApproachSeat, "id" | "model">>> = {
   openai: { kind: "codex", effort: "high", billing: "Codex standard subscription" },
   anthropic: { kind: "claude", effort: "high", billing: "Claude subscription" },
-  google: { kind: "gemini", effort: "xhigh", billing: "Gemini gateway", tokens: 65_536 },
+  google: { kind: "gemini", effort: "xhigh", billing: "Gemini gateway", tokens: geminiReviewAnswerTokenLimit },
 };
 export const repairSeats: readonly ApproachSeat[] = repairModels.map(({ model, company }) => ({ id: model, model, ...repairRoutes[company] }));
 

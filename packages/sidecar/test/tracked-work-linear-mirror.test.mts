@@ -3,11 +3,13 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { after } from "node:test";
+import { GITHUB_HOST } from "@cairn/contract/config";
 import { LinearDriver, type LinearKeySource } from "../src/tracked-work-linear.ts";
 import { keyFileSource } from "../src/tracked-work-linear-connections.ts";
 import { LinearQuota } from "../src/tracked-work-linear-quota.ts";
 import { confirmedParts, mirrorTarget } from "../src/tracked-work-linear-mirror.ts";
-import type { TrackerMirror } from "../src/tracked-work-drivers.ts";
+import { decideMergeMove } from "../src/tracked-work-state.ts";
+import type { ReadCost, TrackerMirror } from "../src/tracked-work-drivers.ts";
 import { PROJECT_UUID, fakeLinear, notFound, type MirrorSource, type Source } from "./tracked-work-linear-fake.mts";
 
 const directory = mkdtempSync(join(tmpdir(), "tracked-work-linear-mirror-"));
@@ -38,6 +40,81 @@ function linear(source: Partial<Source> = {}, options: Readonly<{ path?: string;
 }
 
 const update = { id: "0b6f5d1e-3c2a-4e8f-9a7b-1c2d3e4f5a6b", projectId: PROJECT_UUID, body: "State: in progress\nNext step: none", health: null };
+
+void test("one fresh Linear request reads move evidence and the write uses the issue state ID", async (context) => {
+  const calls: { query: string; variables: unknown }[] = [];
+  const createdAt = "2026-12-05T12:00:00.000Z";
+  const state = { id: "state-landed", type: "completed" };
+  const sourceActor = { type: "integration", subType: "github" };
+  const toStateId = state.id;
+  const statuses = [{ id: "state-waiting", name: "Awaiting release", type: "completed" }];
+  const page = <Entry,>(nodes: Entry[]) => ({ nodes, pageInfo: { hasNextPage: false } });
+  const issue = { id: "issue", trashed: null as boolean | null, project: { id: PROJECT_UUID, slugId: "project" }, state,
+    team: { states: page(statuses) }, attachments: page([{ url: `https://${GITHUB_HOST}/example/project/pull/6` }]),
+    history: page([{ createdAt, toStateId, sourceActor }]) };
+  const now = () => new Date(createdAt);
+  const quota = new LinearQuota(now);
+  let deleted = false;
+  const driver = new LinearDriver({
+    connectionId: "linear-work",
+    connection: { reviewStates: {}, pullRequestConnectionId: "github-work", refreshIntervalSeconds: 900 },
+    keySource: keyFileSource(tokenPath), now, quota,
+    fetchRequest: (_url, init) => {
+      const { body } = init;
+      assert.ok(typeof body === "string");
+      const call = JSON.parse(body) as (typeof calls)[number];
+      calls.push(call);
+      if (deleted) return Promise.resolve(Response.json({ data: null, errors: [notFound("issue")] }));
+      if (call.query.includes("mutation MergeMoveSetState")) return Promise.resolve(Response.json({ data: { issueUpdate: { success: true } } }, { headers: { "x-complexity": "3" } }));
+      assert.match(call.query, /toStateId createdAt sourceActor \{ type subType \}/u);
+      return Promise.resolve(Response.json({ data: { issue } }));
+    },
+  });
+  const costs: ReadCost[] = [];
+  const spend = (cost: ReadCost) => { costs.push(cost); };
+  const read = () => driver.readMoveTicket(issue.id, PROJECT_UUID, ["example/project#6"], signal, spend);
+  assert.deepEqual(await read(), { kind: "read", state: { id: state.id, category: state.type }, statuses, history: [{ toStateId, at: Date.parse(createdAt), sourceActor }] });
+  assert.equal(calls.length, 1);
+  assert.deepEqual(await driver.writeMoveTicket(issue.id, "state-waiting", signal, spend), { kind: "accepted" });
+  assert.match(calls[1]!.query, /input: \{ stateId: \$stateId \}/u);
+  assert.deepEqual(calls[1]?.variables, { id: issue.id, stateId: "state-waiting" });
+  assert.deepEqual(costs, [{ requests: 1, points: null }, { requests: 1, points: 3 }]);
+  issue.attachments.nodes = [];
+  assert.deepEqual(await read(), { kind: "left" });
+  deleted = true;
+  assert.deepEqual(await read(), { kind: "left" });
+  deleted = false;
+  issue.attachments.nodes = [{ url: `https://${GITHUB_HOST}/example/project/pull/6` }];
+  issue.history.pageInfo.hasNextPage = true;
+  const incomplete = await read();
+  assert.equal(incomplete.kind, "read");
+  assert.equal(decideMergeMove(incomplete.state, incomplete.history, Date.parse(createdAt), "state-waiting"), "pending");
+  issue.history.nodes.push({ createdAt: "2026-12-05T11:00:00.000Z", toStateId, sourceActor });
+  const sufficient = await read();
+  assert.equal(sufficient.kind, "read");
+  assert.deepEqual(decideMergeMove(sufficient.state, sufficient.history, Date.parse(createdAt), "state-waiting"), { kind: "write", at: Date.parse(createdAt) });
+  for (const [scenario, override, expected] of [
+    ["the ticket is trashed", { trashed: true }, { kind: "left" }],
+    ["the ticket belongs to another project", { project: { id: "other", slugId: "other" } }, { kind: "left" }],
+    ["the attachment page is incomplete", { attachments: { nodes: [], pageInfo: { hasNextPage: true } } }, { kind: "failed", reason: "links-incomplete" }],
+    ["the team status page is incomplete", { team: { states: { nodes: statuses, pageInfo: { hasNextPage: true } } } }, { kind: "failed", reason: "catalog-incomplete" }],
+  ] as const) {
+    await context.test(`a move read refuses when ${scenario}`, async () => {
+      const previous = { ...issue };
+      Object.assign(issue, override);
+      try { assert.deepEqual(await read(), expected); } finally { Object.assign(issue, previous); }
+    });
+  }
+  while (quota.usedByKind().single.requests < 250) {
+    const admission = quota.admit("single");
+    assert.ok("spend" in admission);
+    quota.settle(admission.spend, 1);
+  }
+  const before = calls.length;
+  assert.deepEqual(await read(), { kind: "deferred", reason: "hourly-request-budget" });
+  assert.deepEqual(await driver.writeMoveTicket(issue.id, "state-waiting", signal, spend), { kind: "deferred", reason: "hourly-request-budget" });
+  assert.equal(calls.length, before);
+});
 
 void test("a mapped state's status and update are written and read back as both confirmed, with a null health left to Linear", async () => {
   const source = mirrorSource();
@@ -97,15 +174,21 @@ void test("the catalog is read once per interval, and a status Linear rejects dr
   assert.equal(reads(), 6);
 });
 
-void test("with no room past one follow-up read's reserve, every mirror send defers and nothing is sent", async () => {
+void test("mirror polls use the poll share while write attempts use the single share", async () => {
   const now = () => new Date("2026-12-05T12:00:00.000Z");
   const quota = new LinearQuota(now);
-  for (let sends = 0; sends < 1_000; sends += 1) quota.settle((quota.admit() as { spend: { at: number; points: number } }).spend, 1);
+  for (let sends = 0; sends < 250; sends += 1) {
+    const admission = quota.admit("single");
+    assert.ok("spend" in admission);
+    quota.settle(admission.spend, 1);
+  }
   assert.equal(quota.headroom(), null, "a follow-up read still fits");
   const { mirror, calls } = linear({}, { quota, now });
+  assert.equal((await mirror.readStatuses(signal)).kind, "read");
+  assert.equal((await mirror.readProject("tracked-work", signal, "poll")).kind, "read");
   assert.deepEqual(await mirror.readProject("tracked-work", signal), { kind: "deferred", reason: "hourly-request-budget" });
   assert.deepEqual(await mirror.setStatus(PROJECT_UUID, "status-started", signal), { kind: "deferred", reason: "hourly-request-budget" });
-  assert.equal(calls.length, 0);
+  assert.deepEqual(calls.map((call) => call.name), ["MirrorStatuses", "MirrorStatuses", "MirrorProject"]);
 });
 
 void test("each refusal is classified once: missing, archived, refused or unreadable fail; limits and server errors are transient or unresolved", async () => {

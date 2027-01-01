@@ -1,3 +1,4 @@
+import { PRODUCT_NAME } from "@cairn/contract/config-values";
 import { formatAsOf, formatQuietAge } from "../../shared/chromeFormat.ts";
 import { formatEasternUntil } from "../../shared/easternTime.ts";
 import type {
@@ -435,7 +436,7 @@ export interface StartingKillState {
  * stay off this screen, so only the typed code is read here; the page logs it.
  */
 export const KILL_REFUSAL_WORDS = {
-  "target-has-no-session": "Cairn could not match this kill to the agent; reload and try again",
+  "target-has-no-session": `${PRODUCT_NAME} could not match this kill to the agent; reload and try again`,
   "target-not-found": "the agent is no longer there",
   "already-owned": "the request was refused",
   "no-lease": "the request was refused",

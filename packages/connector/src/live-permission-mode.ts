@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { open } from "node:fs/promises";
 import { win32 } from "node:path";
-import { agentKindAcceptsEffort, supportedAgentKindFor, unpaidModel, type AgentEffortLevel } from "@cairn/contract";
+import { agentKindAcceptsEffort, isCodexSpeed, supportedAgentKindFor, unpaidModel, type AgentEffortLevel, type CodexSpeed } from "@cairn/contract";
 import type { RawAgentSnapshot, RawFeedEvent, RawLiveLaunch } from "@cairn/contract/fleet";
 import type { CodexAppServerClient } from "./transcript/codex/app-server.ts";
 import { CLAUDE_PERMISSION_MODES } from "./claude-mode.ts";
@@ -12,11 +12,10 @@ import { codexSessionFile } from "./sessions/tokens.ts";
 import { isKnownErrorCode, maskedTurn, turnFromCodexRecord, withWork, workFromCodexRecord, type LastTurn, type LiveReading } from "./last-turn.ts";
 import { codexRolloutPath, scanCodexRollout, SESSION_READ_LIMIT_MS } from "./session-settings.ts";
 import { SessionLocks } from "./transcript/indexed-paging.ts";
+import type { ProcessReading, ProcessReadings } from "./agent-identity-binder.ts";
 import { transcriptMask, type OpenMask } from "./transcript/mask.ts";
 
 type LivePermissionMode = NonNullable<RawAgentSnapshot["live_permission_mode"]>;
-
-export { CLAUDE_PERMISSION_MODES };
 
 function object(value: unknown): Record<string, unknown> | undefined {
   return typeof value === "object" && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
@@ -78,14 +77,25 @@ function turnLaunch(value: unknown): RawLiveLaunch | undefined {
   };
 }
 
-type RolloutState = { path: string; identity: string; offset: number; anchor: string; mode: LivePermissionMode | undefined; launch?: RawLiveLaunch | undefined; pending?: RawLiveLaunch | undefined; lastTurn?: LastTurn | undefined; workedAt?: string | undefined; asked?: number | undefined; pendingAsked?: number | undefined };
+type SpeedReading = Readonly<{ model: string; speed: CodexSpeed; atMs: number }>;
+
+function speedReading(record: Record<string, unknown> | undefined): SpeedReading | undefined {
+  const settings = object(object(record?.payload)?.thread_settings);
+  const atMs = Date.parse(String(record?.timestamp));
+  if (settings?.model_provider_id !== "openai" || typeof settings.model !== "string"
+    || !isCodexSpeed(settings.service_tier) || !Number.isFinite(atMs)) return undefined;
+  return { model: settings.model, speed: settings.service_tier, atMs };
+}
+
+type RolloutState = { speed?: SpeedReading | undefined; path: string; identity: string; offset: number; anchor: string; mode: LivePermissionMode | undefined; modeAtMs?: number | undefined; launch?: RawLiveLaunch | undefined; pending?: RawLiveLaunch | undefined; lastTurn?: LastTurn | undefined; workedAt?: string | undefined; asked?: number | undefined; pendingAsked?: number | undefined };
 
 /** Moves the state's launch and turn along the records, and returns the mode after the last one. */
 function followRecords(state: RolloutState, lines: readonly string[], before: LivePermissionMode | undefined): LivePermissionMode | undefined {
   let mode = before;
   for (const line of lines) {
     let record: unknown;
-    try { record = JSON.parse(line); } catch { mode = undefined; state.lastTurn = undefined; continue; }
+    try { record = JSON.parse(line); } catch { mode = undefined; state.modeAtMs = undefined; state.lastTurn = undefined; state.speed = undefined; continue; }
+    if (isCodexSettingsEvent(object(record))) state.speed = speedReading(object(record));
     state.workedAt = workFromCodexRecord(record) ?? state.workedAt;
     const turn = turnFromCodexRecord(record);
     if (turn !== undefined) state.lastTurn = turn === null ? undefined : withWork(turn, state.workedAt);
@@ -97,6 +107,8 @@ function followRecords(state: RolloutState, lines: readonly string[], before: Li
     }
     if (!isPermissionModeRecord("codex", record)) continue;
     mode = permissionModeFromRecord("codex", record);
+    const atMs = Date.parse(String(object(record)?.timestamp));
+    state.modeAtMs = mode !== undefined && Number.isFinite(atMs) ? atMs : undefined;
     if (object(record)?.type !== "turn_context") continue;
     state.pending = turnLaunch(record);
     state.pendingAsked = Date.parse(String(object(record)?.timestamp)) || undefined;
@@ -118,13 +130,27 @@ export class CodexPermissionModeReader {
   readonly #home: string;
   readonly #states = new Map<string, RolloutState>();
   readonly #openMask: OpenMask;
+  readonly #offersFast: (model: string) => boolean;
   readonly #locks = new SessionLocks();
 
   /** Without a server, a session's file is looked for under the day its ID names. */
-  public constructor(server: CodexAppServerClient | undefined, codexHome: string, openMask: OpenMask = transcriptMask([])) {
+  public constructor(server: CodexAppServerClient | undefined, codexHome: string, openMask: OpenMask = transcriptMask([]),
+    offersFast: (model: string) => boolean = () => false) {
     this.#openMask = openMask;
     this.#server = server;
     this.#home = codexHome;
+    this.#offersFast = offersFast;
+  }
+
+  public speed(sessionId: string, sinceMs: number): CodexSpeed | undefined {
+    const reading = this.#states.get(sessionId)?.speed;
+    return reading !== undefined && reading.atMs >= sinceMs && this.#offersFast(reading.model)
+      ? reading.speed : undefined;
+  }
+
+  public async readSpeed(sessionId: string, sinceMs: number): Promise<CodexSpeed | undefined> {
+    await this.readLive(sessionId);
+    return this.speed(sessionId, sinceMs);
   }
 
   public async read(sessionId: string): Promise<LivePermissionMode | undefined> {
@@ -152,7 +178,7 @@ export class CodexPermissionModeReader {
   public async readLive(sessionId: string): Promise<LiveReading> {
     return await this.#locks.run(sessionId, async () => {
       const permissionMode = await this.#follow(sessionId);
-      return { permissionMode, lastTurn: maskedTurn(this.#states.get(sessionId)?.lastTurn, this.#openMask) };
+      return { permissionMode, permissionModeAtMs: this.#states.get(sessionId)?.modeAtMs, lastTurn: maskedTurn(this.#states.get(sessionId)?.lastTurn, this.#openMask) };
     });
   }
 
@@ -175,6 +201,8 @@ export class CodexPermissionModeReader {
         state.mode = undefined;
       }
       if (reset || stat.size - start > MAX_READ_BYTES) {
+        state.modeAtMs = undefined;
+        state.speed = undefined;
         state.launch = undefined;
         state.pending = undefined;
         state.asked = undefined;
@@ -254,17 +282,28 @@ async function readGeminiMode(readProcessInfo: (paneId: string) => Promise<unkno
   return pid === undefined || record === undefined || !leaderIsAgy ? undefined : geminiProcessPermissionMode(paneProcessInfoFrom(record), pid);
 }
 
-function withCodexLaunch(agent: RawAgentSnapshot, codex: CodexPermissionModeReader | undefined): RawAgentSnapshot {
+function codexProcess(agent: RawAgentSnapshot, processes: ProcessReadings): ProcessReading | undefined {
   const session = agent.agent_session;
-  const launch = agent.agent === "codex" && session?.kind === "id" ? codex?.launch(session.value) : undefined;
-  if (launch === undefined) return agent;
-  return { ...agent, live_launch: { ...launch, ...(agent.live_launch?.switching === true ? { switching: true as const } : {}) } };
+  return session?.agent === "codex" && session.kind === "id" ? processes(agent.terminal_id) : undefined;
 }
 
-function withReading(agent: RawAgentSnapshot, found: LiveReading | undefined): RawAgentSnapshot {
+function withCodexLaunch(agent: RawAgentSnapshot, codex: CodexPermissionModeReader | undefined, reading: ProcessReading | undefined): RawAgentSnapshot {
+  const session = agent.agent_session;
+  const launch = agent.agent === "codex" && session?.kind === "id" ? codex?.launch(session.value) : undefined;
+  const speed = reading !== undefined && session !== null && session !== undefined && reading.listedSession === session.value
+    ? codex?.speed(session.value, reading.process.startedAtMs) : undefined;
+  return { ...agent, ...(speed === undefined ? {} : { codex_speed: speed }),
+    ...(launch === undefined ? {} : { live_launch: { ...launch, ...(agent.live_launch?.switching === true ? { switching: true as const } : {}) } }) };
+}
+
+function withReading(agent: RawAgentSnapshot, found: LiveReading | undefined, reading: ProcessReading | undefined): RawAgentSnapshot {
+  const session = agent.agent_session;
+  const oldDefault = agent.agent === "codex" && agent.permission_mode === "bypass" && found?.permissionMode === "default"
+    && found.permissionModeAtMs !== undefined && reading !== undefined && session?.kind === "id"
+    && reading.listedSession === session.value && found.permissionModeAtMs < reading.process.startedAtMs;
   return {
     ...agent,
-    ...(found?.permissionMode === undefined ? {} : { live_permission_mode: found.permissionMode }),
+    ...(found?.permissionMode === undefined || oldDefault ? {} : { live_permission_mode: found.permissionMode }),
     ...(found?.lastTurn === undefined ? {} : { last_turn: found.lastTurn }),
   };
 }
@@ -284,7 +323,7 @@ export class LivePermissionModeReader {
 
   public get readsMuse(): boolean { return this.#options.readMuse !== undefined; }
 
-  public apply(event: RawFeedEvent): RawFeedEvent {
+  public apply(event: RawFeedEvent, processes: ProcessReadings = () => undefined): RawFeedEvent {
     // A turn can begin and end between two lists, so only this event shows it.
     if (event.event === "pane.agent_status_changed" && event.data.agent_status === "working") {
       const key = this.#paneKeys.get(event.data.pane_id);
@@ -325,7 +364,8 @@ export class LivePermissionModeReader {
       const working = agent.agent_status === "working";
       if (working) this.#dropTurn(key);
       this.#startReading(key, read, working);
-      return withReading(withCodexLaunch(withoutReading, codex), this.#readings.get(key));
+      const process = codexProcess(agent, processes);
+      return withReading(withCodexLaunch(withoutReading, codex, process), this.#readings.get(key), process);
     });
     for (const key of this.#readings.keys()) if (!keys.has(key)) this.#readings.delete(key);
     for (const key of this.#pending.keys()) if (!keys.has(key)) this.#pending.delete(key);
@@ -344,7 +384,7 @@ export class LivePermissionModeReader {
   #dropTurn(key: string): void {
     this.#worked.set(key, (this.#worked.get(key) ?? 0) + 1);
     const held = this.#readings.get(key);
-    if (held !== undefined) this.#readings.set(key, { permissionMode: held.permissionMode });
+    if (held !== undefined) this.#readings.set(key, { permissionMode: held.permissionMode, permissionModeAtMs: held.permissionModeAtMs });
   }
 
   #startReading(key: string, read: () => Promise<LiveReading>, working: boolean): void {
@@ -354,7 +394,7 @@ export class LivePermissionModeReader {
     const reading: Promise<void> = read().then((found) => {
       if (this.#pending.get(key) !== reading) return;
       const stale = working || this.#worked.get(key) !== seen;
-      this.#readings.set(key, stale ? { permissionMode: found.permissionMode } : found);
+      this.#readings.set(key, stale ? { permissionMode: found.permissionMode, permissionModeAtMs: found.permissionModeAtMs } : found);
       this.#reportUnknownCode(found.lastTurn);
     }, (error: unknown) => {
       if (this.#pending.get(key) === reading) this.#readings.delete(key);
@@ -384,6 +424,10 @@ export class LivePermissionModeReader {
   /** Throws where the session's file does not read. */
   public async codex(sessionId: string): Promise<LivePermissionMode | undefined> {
     return await this.#options.codex?.readFresh(sessionId);
+  }
+
+  public async codexSpeed(sessionId: string, sinceMs: number): Promise<CodexSpeed | undefined> {
+    return await this.#options.codex?.readSpeed(sessionId, sinceMs);
   }
 
   public async muse(sessionId: string): Promise<LivePermissionMode | undefined> {

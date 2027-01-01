@@ -1,4 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
+import { parseReviewSeatId } from "@cairn/contract";
 import type { ApproachRecord, ApproachRecorded } from "@cairn/contract/review-history-tools";
 import type { ApproachCheck, SourceSnapshot } from "@cairn/contract/tracked-work";
 import { exactTableExists } from "./judge-owner.ts";
@@ -40,16 +41,22 @@ function checkOf({ run_id: runId, seats_json: json, complete, ended_at: at }: Ro
   const stored: Pick<ApproachRecord, "seats" | "modelSettings"> = Array.isArray(payload)
     ? { seats: payload } : payload;
   const { seats, modelSettings } = stored;
-  const words = seats.map((seat) => "word" in seat ? seat.word : undefined);
+  const missing = seats.flatMap((seat) => {
+    if ("word" in seat) return [];
+    const identity = parseReviewSeatId(seat.seatId, "approach");
+    return identity?.kind === "reviewer" && identity.optionalWithoutVerdict ? [{ seatId: seat.seatId, noWord: seat.noWord }] : [];
+  });
+  const asked = seats.length - missing.length;
   const requirements = seats.flatMap((seat) => "word" in seat && seat.word === "APPROVE WITH REQUIREMENTS"
     ? [{ seatId: seat.seatId, count: seat.requirements ?? "not-recorded" as const }] : []);
-  const approved = words.filter((word) => word === "APPROVE" || word === "APPROVE WITH REQUIREMENTS").length;
+  const approved = seats.filter((seat) => "word" in seat && (seat.word === "APPROVE" || seat.word === "APPROVE WITH REQUIREMENTS")).length;
   const reviewers = seats.filter((seat) => seat.askedModel !== undefined || seat.askedEffort !== undefined || seat.observedModel !== undefined)
     .map(({ seatId, askedModel, askedEffort, observedModel }) => ({ seatId, ...(askedModel !== undefined && { askedModel }),
       ...(askedEffort !== undefined && { askedEffort }), ...(observedModel !== undefined && { observedModel }) }));
-  return { runId, approved, asked: words.length, at, ...(modelSettings !== undefined && { modelSettings }),
-    ...(reviewers.length > 0 && { reviewers }), ...(requirements.length > 0 && { requirements }), result: complete !== 1 || approved < words.length ? "not-approved"
-    : words.includes("APPROVE WITH REQUIREMENTS") ? "approved-with-requirements" : "approved" };
+  return { runId, approved, asked, at, ...(modelSettings !== undefined && { modelSettings }),
+    ...(reviewers.length > 0 && { reviewers }), ...(requirements.length > 0 && { requirements }), ...(missing.length > 0 && { missing }),
+    result: complete !== 1 || asked === 0 || approved < asked ? "not-approved"
+      : requirements.length > 0 ? "approved-with-requirements" : "approved" };
 }
 
 /** Each asked ticket's last check, by the time the run ended. */

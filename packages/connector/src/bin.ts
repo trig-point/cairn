@@ -2,9 +2,9 @@
 import { createAppAgentRelay } from "./app-agent/relay.ts";
 import { corpusToolsReader } from "./mcp-registration.ts";
 import { execFile } from "node:child_process";
-import { runGatewayPrepareChild } from "./gateway-prepare-child.ts";
+import { runGatewayPrepareChild, runGatewayTransferChild } from "./gateway-prepare-child.ts";
 import { randomUUID } from "node:crypto";
-import { GATEWAY_STEP_LIMIT_MILLISECONDS, isGatewayPrepare, type GatewayRestartState } from "@cairn/contract/host-move";
+import { GATEWAY_STEP_LIMIT_MILLISECONDS, isGatewayPrepare, isGatewayTransfer, type GatewayRestartState } from "@cairn/contract/host-move";
 import type { AccessVerifierOptions } from "@cairn/host-service/access-assertion";
 import { isLoopbackBind, SETUP_AGENT_KINDS, type SetupAgentKind } from "@cairn/contract";
 import { prepareConnectorLocalListeners, startConnectorGitHubRelay } from "./local-listeners.ts";
@@ -186,6 +186,8 @@ export function createTrustSeeder(
     if (pinnedClaudeEnvironment === undefined && (request.kind === "muse" || request.kind === "gemini")) {
       return await checkRunTrust({
         readTrusted: request.readTrusted,
+        ...(request.kind === "muse" && request.checkOnly === true && request.readTrusted === true
+          ? { museTrustFile: join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "muse", "trust.json") } : {}),
         kind: request.kind,
         workingDirectory: request.workingDirectory,
         spawnRoot: connector.paths.spawnRoot,
@@ -233,12 +235,21 @@ export function providerAccountOptions(
 /** A machine that a move's last steps left out would refuse installs for good, so it asks the host how its running move ended. */
 export function followHostOnMoves(environment: NodeJS.ProcessEnv, onDiagnostic: (message: string, error?: unknown) => void,
   localNodeId: string): NonNullable<FleetConnectorOptions["recordedMove"]> {
+  const pending = new Set<Promise<void>>();
+  let stopped = false;
   return {
     open: () => {
       const move = readRunningMoveSync(environment);
       return move === undefined || move === "unread" ? undefined : { role: move.role, number: move.number };
     },
-    ended: (move) => void followMoveEnd(move, environment, localNodeId).catch((error: unknown) => onDiagnostic("The end of a move wasn't saved.", error)),
+    ended: (move) => {
+      if (stopped) return;
+      const work = followMoveEnd(move, environment, localNodeId)
+        .then(() => undefined, (error: unknown) => onDiagnostic("The end of a move wasn't saved.", error))
+        .finally(() => pending.delete(work));
+      pending.add(work);
+    },
+    stop: () => { stopped = true; return Promise.all(pending).then(() => undefined); },
   };
 }
 
@@ -1052,7 +1063,7 @@ export async function buildConnector(
     ...processTableFor(connectorConfig.uplink.processTableMaxBufferBytes),
     ...createPaneReaders({
       transcript: { ...connectorConfig.transcript, geminiHome },
-      readProcessStartedAt: async (pid) => (await processReader?.readBirth(pid))?.startedAtMs,
+      ...(processReader === undefined ? {} : { readProcessStartedAt: async (pid: number) => (await processReader.readBirth(pid))?.startedAtMs }),
       stateRoot: connectorConfig.paths.stateRoot,
       nodeId: credential.nodeId,
       spawnRoot: connectorConfig.paths.spawnRoot,
@@ -1061,6 +1072,8 @@ export async function buildConnector(
       openMask,
       claudeProcesses: claudeSessionStatus,
       codexServer: sharedCodexAppServer,
+      codexOffersFast: (model) => fleetGateway.usesOwnSignIn() && routeFor("codex")?.route !== "configured"
+        && launchModelProbe.codexOffersFast(model),
       readProcessInfo: readPaneProcessInfo,
       onDiagnostic,
       readMuse: museSessions !== undefined,
@@ -1374,9 +1387,19 @@ async function runConnector(
       }
       return exit === GATEWAY_RESTART_BUSY_EXIT ? "busy" : exit === GATEWAY_RESTART_QUEUED_EXIT ? "queued" : "settled";
     },
-    async runGatewayStep(request, signal) {
+    async runGatewayStep(request, signal, receiverKey, cleanup) {
+      const cli = fileURLToPath(new URL("../../cli/dist/bin.js", import.meta.url));
       if (isGatewayPrepare(request.step)) {
-        return runGatewayPrepareChild(fileURLToPath(new URL("../../cli/dist/bin.js", import.meta.url)), request, signal);
+        return runGatewayPrepareChild(cli, request, signal);
+      }
+      if (isGatewayTransfer(request.step)) {
+        const started = performance.now();
+        const progress = () => writeDiagnostic(`Gateway ${request.step} (${Math.floor((performance.now() - started) / 1_000)}s).`);
+        const heartbeat = setInterval(progress, 5_000);
+        try {
+          return await runGatewayTransferChild({ cli, request, signal, environment: process.env,
+            privateRoot: listenerConfig.paths.stateRoot, nodeId: credential.nodeId, receiverKey, ...(cleanup === undefined ? {} : { cleanup }) });
+        } finally { clearInterval(heartbeat); }
       }
       if (request.step !== "restart") throw new Error("This gateway move step is unavailable.");
       const attempt = { request, connector: restartConnector, expiresAt: Date.now() + GATEWAY_STEP_LIMIT_MILLISECONDS };

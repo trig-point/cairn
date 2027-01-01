@@ -106,7 +106,7 @@ export type AskDelivery = {
   send(ask: StoredAsk & { recipientTarget: AskTarget; answer: string; recipientMachine: string; director: boolean; attachments?: EncodedPromptAttachment[] }, signal: AbortSignal, manualRetry: boolean,
     saveRetryState: (phase: "sending" | "not-delivered" | "unconfirmed", destination?: string) => boolean,
     onLateDelivery: (result: DeliveryResult) => void, rebind: (owner: string | undefined) => boolean): Promise<DeliveryResult>;
-  onError(error: Error): void;
+  onError(this: void, error: Error): void;
 };
 const pageSize = 50;
 const maxOpen = 256;

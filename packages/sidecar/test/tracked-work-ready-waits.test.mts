@@ -266,6 +266,8 @@ void test("a lane ends the wait, and a new time starts only when its machine and
 
 void test("a running lane that names no ticket gives no doubt: the wait of a ready ticket beside it starts and is reported", (context) => {
   waiting(context, fleetOf([UNTICKETED]));
+  const unknown = { ...UNTICKETED, message: { ...UNTICKETED.message, ticket: { status: "unknown" as const } } };
+  waiting(context, fleetOf([unknown]));
 });
 
 void test("no wait starts while the lane that last covered the ticket is still listed without its ticket", (context) => {
@@ -291,6 +293,15 @@ void test("an open pull request ends the wait, and a new time starts once it is 
   run.pullRequest("merged");
   run.pass();
   assert.deepEqual(run.answer(run.itemId).waits, [["id-CAI-1", at(NOW + 5 * MINUTE)]]);
+  run.later(60);
+  const ticket = LANE.message.ticket;
+  assert.equal(ticket?.status, "known");
+  if (ticket?.status !== "known") assert.fail("Expected a ticket");
+  run.membership("board", { [ticket.key]: "unstarted" });
+  run.keel("board", [{ ticket: ticket.key }]);
+  run.links(ticket.key, [PR]);
+  run.pass();
+  assert.deepEqual(run.answer(run.itemId).waits, [[issue(ticket.key).externalId, at(NOW + 5 * MINUTE)]]);
 });
 
 void test("each reason the lanes or the pull requests cannot be judged is named, and none of them moves the time", async (context) => {
@@ -1005,9 +1016,35 @@ void test("a blocker on a ticket another project holds blocks readiness, an unkn
   assert.deepEqual([run.answer(itemId).waits, run.waits.answer(run.store.item(itemId)!, STALE_MS).judged], [[], "readiness-not-confirmed"], "ambiguous task whose plan state is unknown is not read");
 });
 
+void test("a skipped holder stays current for another project's ready wait", (context) => {
+  const run = host(context);
+  const asker = run.register("asker");
+  const holder = run.register("holder", false);
+  run.membership("holder", { "FAKE-19": "unstarted" });
+  run.later(70);
+  run.membership("asker", {});
+  run.keel("asker", [{ ticket: "FAKE-19" }]);
+  run.links("FAKE-19");
+  const waits = new ReadyWaits({ store: run.store, fleet: () => fleetOf(), hasTeam: () => true, now: () => run.state.now,
+    staleAfterFor: (item) => item.itemId === holder ? 2 * STALE_MS : STALE_MS });
+  waits.evaluate(run.store.item(asker)!, STALE_MS);
+  assert.deepEqual(waits.answer(run.store.item(asker)!, STALE_MS).waits.map(({ issueRef }) => issueRef.externalId), ["id-FAKE-19"]);
+});
+
 /** Linear's answer to a plan key that no tracked ticket has: the issue behind it, or none. */
 const linearAnswers = (run: ReturnType<typeof host>, name: string, key: string | null) => run.store.saveOutsideTickets("linear", new Map([[name, { failure: null,
   answer: { readAt: at(run.state.now), ticket: key === null ? null : { issueId: `id-${key}`, key, url: `${LINEAR}/cai/issue/${key}`, statusName: "Todo", category: "unstarted" as const, blockedBy: [], descriptionWait: null } } }]]));
+
+void test("a skipped project does not extend an outside ticket's freshness", (context) => {
+  const run = host(context), itemId = run.register("board");
+  linearAnswers(run, "FAKE-19", "FAKE-19");
+  run.later(100);
+  run.membership("board", {});
+  run.keel("board", [{ ticket: "FAKE-19" }]);
+  const waits = new ReadyWaits({ store: run.store, fleet: () => fleetOf(), hasTeam: () => true, now: () => run.state.now, staleAfterFor: (_item, scope) => scope === "connection" ? STALE_MS : 2 * STALE_MS });
+  waits.evaluate(run.store.item(itemId)!, 2 * STALE_MS);
+  assert.equal(waits.answer(run.store.item(itemId)!, 2 * STALE_MS).judged, "readiness-not-confirmed");
+});
 
 void test("a plan key of a renamed team leaves tickets without a row in doubt until Linear names the ticket, which then is held", async (context) => {
   for (const [name, prefix] of [["not asked yet", "OLD"], ["not found under a prefix no team has", "GONE"]] as const) await context.test(name, (inner) => {

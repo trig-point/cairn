@@ -28,6 +28,7 @@ async function herdr(context: TestContext, answer: Answer) {
       const { id, method, params } = JSON.parse(frame) as { id: string; method: string; params: unknown };
       if (method === "ping") { socket.end(`${JSON.stringify({ id, result: { type: "pong", protocol: 22 } })}\n`); return; }
       asked.push([method, params]);
+      socket.once("close", () => { server.emit("answer-closed"); });
       if (answer === "silent") server.emit("silent", socket);
       else socket.end(`${JSON.stringify({ id, ...answer })}\n`);
     });
@@ -57,10 +58,77 @@ void test("a pane is accepted only when Herdr names the same pane and its shell 
   ] as const) {
     const { environment, asked } = await herdr(context, answer);
     // One real read is enough: each one starts PowerShell on Windows.
-    const check = createPaneCheck(environment, name === "the shell is a parent" ? {} : { read: itself });
+    const check = createPaneCheck(environment, name === "the shell is a parent" ? { limit: () => AbortSignal.timeout(timeout) } : { read: itself });
     assert.deepEqual(await check(PANE), expected, name);
     assert.deepEqual(asked, [["pane.process_info", { pane_id: PANE }]], name);
   }
+});
+
+void test("the default five-second limit leaves a slow parent lookup unchecked", { timeout }, async context => {
+  const { environment, server } = await herdr(context, pane({ shell_pid: 20 }));
+  const controller = new AbortController();
+  let elapsed = 0;
+  let deadline = 0;
+  const advanceClock = (milliseconds: number) => {
+    elapsed += milliseconds;
+    if (elapsed >= deadline) controller.abort();
+  };
+  context.mock.method(AbortSignal, "timeout", (milliseconds: number) => {
+    assert.equal(milliseconds, 5_000);
+    deadline = milliseconds;
+    return controller.signal;
+  });
+  const answered = once(server, "answer-closed");
+  const checked = createPaneCheck(environment, {
+    read: signal => new Promise(resolve => {
+      signal.addEventListener("abort", () => { resolve({ pids: new Set([20]) }); }, { once: true });
+    }),
+  })(PANE);
+  await answered;
+  advanceClock(4_999);
+  assert.equal(controller.signal.aborted, false);
+  advanceClock(1);
+  assert.deepEqual(await checked, { refusal: "pane-unchecked", cause: "parents-timed-out" });
+  context.mock.restoreAll();
+});
+
+void test("a parent answer arriving after its limit cannot prove the pane", { timeout }, async context => {
+  const { environment, server, asked } = await herdr(context, pane({ shell_pid: 20 }));
+  const limit = new AbortController();
+  const nextLimit = new AbortController();
+  let release!: (answer: { pids: Set<number> }) => void;
+  const parents = new Promise<{ pids: Set<number> }>(resolve => { release = resolve; });
+  const answered = once(server, "answer-closed");
+  let reads = 0;
+  const check = createPaneCheck(environment, {
+    limit: () => reads === 0 ? limit.signal : nextLimit.signal,
+    read: () => { reads += 1; return reads === 1 ? parents : Promise.resolve({ pids: new Set([30]) }); },
+  });
+  const checked = check(PANE);
+  await answered;
+  limit.abort();
+  release({ pids: new Set([20]) });
+  assert.deepEqual(await checked, { refusal: "pane-unchecked", cause: "parents-timed-out" });
+  assert.deepEqual(await check(PANE), { refusal: "not-in-pane" });
+  assert.equal(reads, 2);
+  assert.equal(asked.length, 2);
+});
+
+void test("a console answer arriving after its limit cannot prove the pane", { timeout }, async context => {
+  const { environment } = await herdr(context, pane({ shell_pid: 20 }));
+  const fallbackLimit = new AbortController();
+  let limits = 0;
+  const check = createPaneCheck(environment, {
+    limit: () => { limits += 1; return limits === 1 ? new AbortController().signal : fallbackLimit.signal; },
+    read: (_signal, includeConsole) => {
+      if (includeConsole === true) {
+        fallbackLimit.abort();
+        return Promise.resolve({ pids: new Set([20]) });
+      }
+      return Promise.resolve({ pids: new Set([30]), exitedParent: true });
+    },
+  });
+  assert.deepEqual(await check(PANE), { refusal: "pane-unchecked", cause: "parents-timed-out" });
 });
 
 void test("a shell that is not among the parents is refused, by the other name while a parent is unread, and a full read is kept", { timeout }, async context => {

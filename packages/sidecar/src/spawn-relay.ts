@@ -9,7 +9,7 @@ import { dirname, join, resolve } from "node:path";
 import { LANE_CANARY_FOLDER, LANE_CANARY_NAME, startOnlyFailure } from "@cairn/connector";
 import { isProfileSpawnRefusal, SPAWN_PERSON_GATE_REASONS, SPAWN_RELAY_TIMEOUT_MS,
   type ConnectorAgentSpawnFrame, type SpawnRelayReply, type SpawnStartupReason as StartupReason,
-  SIGN_IN_START_REFUSALS, GEMINI_GATEWAY_REFUSALS, MUSE_GATEWAY_REFUSALS, isMayBeOpenCause, isGeminiModelUnlistedCause, type AgentProfileIdentity, type ProfileSpawnRefusal, type SpawnProfile } from "@cairn/contract/fleet";
+  SIGN_IN_START_REFUSALS, GEMINI_GATEWAY_REFUSALS, MUSE_GATEWAY_REFUSALS, START_REFUSAL_DISPLAY, isMayBeOpenCause, isGeminiModelUnlistedCause, type AgentProfileIdentity, type ProfileSpawnRefusal, type SpawnProfile } from "@cairn/contract/fleet";
 import { checkSpawnProfile, type ReadSpawnProfile } from "./connector-uplink/agent-profile.ts";
 import type { FeedConsumer } from "./feed/index.ts";
 import { DISPATCH_UNCONFIRMED, NOT_DISPATCHED, relaySpawnFailureText, spawnErrorDetails,
@@ -241,9 +241,11 @@ function isExpiredCodexSignIn(text: string): boolean {
 /** How far back a start-up screen is read. */
 export const STARTUP_SCREEN_LINES = 80;
 export const startupClassifiers: readonly Readonly<{ code: StartupReason; matches: (text: string) => boolean }>[] = [
+  { code: "claude-auto-default", matches: text => /\bmake\s+auto\s+mode\s+your\s+default\s+permission\s+mode\s*\?/iu.test(text) },
   { code: "hooks-review", matches: text => /hooks need review/iu.test(text) },
   { code: "custom-api-key", matches: text => /detected a custom api key/iu.test(text) && /use this (?:api )?key/iu.test(text) },
-  { code: "folder-trust", matches: text => /trust (?:this folder|the files in this folder|this workspace)/iu.test(text) || /(?:trust|safety check)[\s\S]*yes, i trust this folder/iu.test(text) },
+  { code: "folder-trust", matches: text => /trust (?:this folder|the files in this folder|this workspace|the contents of this project)/iu.test(text) || /(?:trust|safety check)[\s\S]*yes, i trust this folder/iu.test(text)
+    || /trust this repository\?[\s\S]*no, exit[\s\S]*yes, i trust this repository/iu.test(text) },
   { code: "agent-command-not-found", matches: text => /(?:zsh|bash|sh|fish): (?:command not found: (?:claude|codex|agy)|(?:claude|codex|agy): command not found)/iu.test(text)
     || /['"]?(?:claude|codex|agy)['"]? is not recognized as an internal or external command/iu.test(text)
     || /the term ['"](?:claude|codex|agy)['"] is not recognized/iu.test(text) },
@@ -297,7 +299,9 @@ function missingRefusal(team: string | undefined, parent: string | undefined): S
 
 function relayErrorText(message: string, dispatch: string, limit = 4096): string {
   // A gateway refusal, or a conversation that may be open, is one sentence a person reads, with nothing added to it.
-  if ([...Object.values<string>(GEMINI_GATEWAY_REFUSALS), ...Object.values<string>(MUSE_GATEWAY_REFUSALS)].includes(message) || isMayBeOpenCause(message) || isGeminiModelUnlistedCause(message)) return message;
+  if ([...Object.values<string>(GEMINI_GATEWAY_REFUSALS), ...Object.values<string>(MUSE_GATEWAY_REFUSALS)]
+    .some(sentence => sentence === message || START_REFUSAL_DISPLAY.get(sentence) === message)
+    || isMayBeOpenCause(message) || isGeminiModelUnlistedCause(message)) return message;
   const failure = spawnErrorDetails(message, dispatch);
   const fit = failure.message.slice(0, Math.max(0, limit - failure.dispatch.length - 3));
   return relaySpawnFailureText(fit, failure.dispatch).slice(0, limit);
@@ -456,7 +460,7 @@ export class SpawnRelay {
       const reasonCode = diagnosis?.reasonCode;
       this.#options.onDiagnostic?.(new Error(JSON.stringify({ action: "spawn-relay-failed", source, target: frame.nodeId, kind: frame.kind, permissionMode: frame.permissionMode ?? "default", ...diagnosis }), { cause }));
       return this.tellBrief(frame.nodeId, spawned.occurrenceId,
-        { ...facts, outcome: sent ? "delivery-unconfirmed" : "started-not-delivered", ...(reasonCode === undefined ? {} : { reasonCode }) });
+        { ...facts, ...(reasonCode === undefined ? {} : { reasonCode }), ...(sent ? { outcome: "delivery-unconfirmed" as const } : { outcome: "started-not-delivered" as const }) });
     } finally { stopGateWatch(); release(); stopLeaseTracking(); signal.removeEventListener("abort", release); }
   }
 

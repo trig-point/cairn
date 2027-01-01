@@ -13,11 +13,11 @@ import test, { type TestContext } from "node:test";
 import type { SeatOutcome } from "@cairn/contract/review-panel";
 import { buildMemberInstallConfig } from "@cairn/contract/install-config";
 import { createCredentialDirectory, credentialEndpoint, pausedSeatIds, provisionReviewAdmission, receiptWatch, resolveWindowsReviewGit, ReviewAdmission,
-  reviewPanelProfile, reviewPanelRoster, REVIEW_SEAT_SCRATCH_PREFIX, reviewSeatScratchRoot, runReviewPreparation, writeOwnerCredential } from "@cairn/critic-harness";
+  reviewPanelProfile, reviewPanelRoster, resolveReviewRoster, REVIEW_SEAT_SCRATCH_PREFIX, reviewSeatScratchRoot, runReviewPreparation, writeOwnerCredential } from "@cairn/critic-harness";
 import { AtomicOpenError, startWindowsJobTool } from "@cairn/host-service/windows-job-tool";
 import { activateReviewAdmission } from "../src/review-panel/activate.ts";
 import { runCalibrationCommand } from "../src/review-panel/calibration.ts";
-import { launchSeat, panelPreparationGate, panelSeatGate, runCalibrationPanel, runReviewPanelCommand, type ReviewExecution } from "../src/review-panel/command.ts";
+import { launchSeat, panelPreparationGate, panelSeatGate, runCalibrationPanel, runReviewPanelCommand, reviewSeatUnavailable, missingCredentialHandoff, type ReviewExecution } from "../src/review-panel/command.ts";
 import { parseReviewPanelOptions } from "../src/review-panel/options.ts";
 import { openSeatLogins, readSeatLogin } from "@cairn/connector/review-seat-login";
 import { roundStopReason, seatReceipt, sharedStep, stoppedSeatOutcome } from "../src/review-panel/round-stop.ts";
@@ -106,6 +106,29 @@ void test("Windows panel names a missing owner handoff for an API seat", windows
   }
 });
 
+void test("a Windows gateway handoff is checked per reviewer", context => {
+  const scratch = realpathSync.native(mkdtempSync(join(tmpdir(), "cairn-gateway-handoff-")));
+  context.after(() => rmSync(scratch, { recursive: true, force: true }));
+  const baseUrl = "http://127.0.0.1:4142/v1";
+  const owner = createCredentialDirectory(scratch);
+  const credentialHeaderFile = writeOwnerCredential(owner, "gateway", credentialEndpoint("gateway", baseUrl), "fixture-secret");
+  const routes = { gateway: { kind: "gateway" as const, baseUrl, credentialHeaderFile }, direct: undefined };
+  const unavailable = { ...routes, gateway: undefined };
+  const login = { kind: "own", reviewGateway: true } as const;
+  const roster = resolveReviewRoster([
+    { provider: "gateway", model: "glm-5.3", effort: "high", on: true },
+    { provider: "gateway", model: "unrouted-model", effort: "high", on: true },
+    { provider: "muse", model: "muse-wonder-2.0", effort: "high", on: true },
+  ], { model: "claude-sonnet-5-6", effort: "high" });
+  const [gateway, unknown, muse] = roster.map(row => row.seat);
+  assert.ok(gateway && unknown && muse);
+  assert.equal(reviewSeatUnavailable(gateway, routes, login, undefined, {}, "win32"), undefined);
+  assert.match(reviewSeatUnavailable(gateway, unavailable, login, undefined, {}, "win32") ?? "", /credential-owner\.cmd/u);
+  assert.match(reviewSeatUnavailable(unknown, routes, login, undefined, {}, "win32") ?? "", /No review gateway route/u);
+  assert.equal(muse.kind, "muse");
+  assert.equal(missingCredentialHandoff([gateway, muse], unavailable, login, { platform: "win32", env: {} }), undefined);
+});
+
 void test("Windows Claude seats keep the machine's own login while the pool setting is off", windows, async context => {
   const scratch = mkdtempSync(join(tmpdir(), "cairn-review-login-"));
   const prior = process.env.XDG_CONFIG_HOME;
@@ -136,13 +159,21 @@ void test("Windows opens admission for a CLI panel", windows, async context => {
   context.mock.method(process.stderr, "write", (line: string) => { messages.push(line); return true; });
   const openAdmission = context.mock.fn(() => Promise.reject(new Error("Admission fixture reached")));
   const output: string[] = [];
-  const args = ["--prompt-file", prompt, "--request-id", "fixture-round"];
+  const authority = join(scratch, "codex-home");
+  mkdirSync(authority);
+  writeFileSync(join(authority, "auth.json"), "{}");
+  const codex = join(scratch, "codex.exe");
+  writeFileSync(codex, "fixture");
+  context.mock.property(process, "env", { ...process.env, CODEX_HOME: authority, XDG_CONFIG_HOME: scratch, USERPROFILE: scratch });
+  const repo = join(scratch, "checkout");
+  mkdirSync(repo);
+  const args = ["--repo", repo, "--prompt-file", prompt, "--request-id", "fixture-round", "--codex-command", codex];
   assert.equal(await runReviewPanelCommand([...args, "--include", "codex-gpt-6.2-sol"], line => output.push(line),
-    { openAdmission, artifactRoot: scratch }), 2);
+    { openAdmission, artifactRoot: scratch, admissionDirectory: join(scratch, "admission") }), 2);
   assert.equal(openAdmission.mock.callCount(), 1);
   assert.deepEqual(messages, ["cairn review-panel: Admission fixture reached\n"]);
   assert.deepEqual(output, []);
-  assert.deepEqual(readdirSync(scratch), ["prompt.md"]);
+  assert.deepEqual(readdirSync(scratch).sort(), ["checkout", "codex-home", "codex.exe", "prompt.md"]);
 });
 
 void test("Windows CLI panel parsing refuses timeout beyond the job owner's two-hour ceiling", windows, () => {
