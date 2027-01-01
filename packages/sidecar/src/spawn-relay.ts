@@ -278,7 +278,7 @@ function relayRefusal(code: string, message: string, dispatch: string, ticket?: 
 }
 
 function managedErrorReply(result: Extract<ServerMessage, { type: "error" }>, refusedTicket: string | undefined): SpawnRelayReply {
-  const code = result.fieldPath === "profile" && isProfileSpawnRefusal(result.message) ? result.message : undefined;
+  const code = result.fieldPath === "profile" && (isProfileSpawnRefusal(result.message) || result.message === "profile-busy") ? result.message : undefined;
   const finalCode = code ?? result.code ?? "spawn-failed";
   return relayRefusal(finalCode, code === undefined ? result.message : "", result.dispatch ?? DISPATCH_UNCONFIRMED,
     finalCode === "ticket-waits" ? refusedTicket : undefined);
@@ -329,7 +329,7 @@ export class SpawnRelay {
     }
     return savedNode === undefined ? `Searched machines ${nodes.join(" and ")}` : `Searched machine ${savedNode}`;
   }
-  private async approveProfile(profile: SpawnProfile | undefined, signal: AbortSignal): Promise<AgentProfileIdentity | null | ProfileSpawnRefusal> {
+  private async approveProfile(profile: SpawnProfile | undefined, signal: AbortSignal): Promise<AgentProfileIdentity | null | ProfileSpawnRefusal | "profile-busy"> {
     const identity = profile === undefined ? null : profile.identity;
     if (identity === undefined) return "profile-missing";
     if (identity === "malformed") return "profile-malformed";
@@ -339,12 +339,12 @@ export class SpawnRelay {
     try {
       const approved = await Promise.race([
         this.#options.readSpawnProfile(signal),
-        once(signal, "abort", { signal: done.signal }).then(() => "unavailable" as const),
+        once(signal, "abort", { signal: done.signal }).then(() => "busy" as const),
       ]);
       return checkSpawnProfile(identity, approved) ?? identity;
     } finally { done.abort(); }
   }
-  private async relayIdentity(frame: TargetedRelayFrame, unmanaged: boolean, signal: AbortSignal): Promise<AgentProfileIdentity | null | ProfileSpawnRefusal> {
+  private async relayIdentity(frame: TargetedRelayFrame, unmanaged: boolean, signal: AbortSignal): Promise<AgentProfileIdentity | null | ProfileSpawnRefusal | "profile-busy"> {
     // Skipping approveProfile keeps its reply to an already aborted start.
     if (unmanaged) return signal.aborted ? "profile-unverified" : null;
     return frame.kind === "muse" || frame.kind === "gemini" || frame.resumeSessionId !== undefined ? null : await this.approveProfile(frame.profile, signal);
@@ -581,10 +581,11 @@ export class SpawnRelay {
       ...host,
       admissionPayload, kickoffBytes: kickoffBytes(firstPrompt, fleet, ownCopyBytes(ticket, frame.workingDirectory), roleGuideBytes(frame, fleet)),
       ...(frame.kind === "muse" || frame.kind === "gemini" || resumeSessionId !== undefined ? { profile: null, ...relayProfileException(frame) } : {
-        readApprovedProfile: async () => {
-          if (host !== undefined) return await this.#options.readSpawnProfile?.(signal) ?? null;
-          const approved = await this.approveProfile(frame.profile, signal);
-          return typeof approved === "string" ? "unavailable" : approved;
+        readApprovedProfile: async (readSignal?: AbortSignal) => {
+          const combined = readSignal === undefined ? signal : AbortSignal.any([signal, readSignal]);
+          if (host !== undefined) return await this.#options.readSpawnProfile?.(combined) ?? null;
+          const approved = await this.approveProfile(frame.profile, combined);
+          return approved === "profile-busy" ? "busy" : typeof approved === "string" ? "unavailable" : approved;
         },
       }),
     }, undefined, async request => {
@@ -800,7 +801,7 @@ export class SpawnRelay {
     const nodeId = frame.nodeId;
     if (reply.type === "error") {
       const dispatch = reply.dispatch ?? DISPATCH_UNCONFIRMED;
-      if (reply.fieldPath === "profile" && isProfileSpawnRefusal(reply.message)) {
+      if (reply.fieldPath === "profile" && (isProfileSpawnRefusal(reply.message) || reply.message === "profile-busy")) {
         return relayRefusal(reply.message, "", dispatch);
       }
       const code = refusalCode ?? reply.code ?? "spawn-failed";

@@ -154,6 +154,7 @@ function profileRefusalNotice(reason: string | undefined): string | undefined {
     case "profile-malformed": return "Agent profile identity is invalid.";
     case "profile-unsupported": return "This machine cannot verify the agent profile.";
     case "profile-unverified": return "Agent profile could not be verified.";
+    case "profile-busy": return "Cairn is busy. Try again.";
     default: return undefined;
   }
 }
@@ -169,6 +170,7 @@ export function spawnErrorNotice(record: SpawnRecord): string {
     return [spawnDeliveredNotice(record), detail, named, action].filter(Boolean).join(" ");
   }
   if (record.status === "reusable") {
+    if (startFailureReason(record.errorMessage) === "profile-busy") return withClosingSentence(profileRefusalNotice("profile-busy")!);
     switch (record.errorMessage) {
       case "Previous start released":
       case "Machine load too high":
@@ -194,7 +196,7 @@ export function spawnErrorNotice(record: SpawnRecord): string {
   }
   if (record.errorFieldPath === "profile") {
     const notice = profileRefusalNotice(record.errorMessage);
-    if (notice !== undefined) return notice;
+    if (notice !== undefined) return record.errorMessage === "profile-busy" ? withClosingSentence(notice) : notice;
   }
   if (record.errorCode === "validation-failed") {
     return withClosingSentence(record.errorMessage ?? "the sidecar rejected a field");

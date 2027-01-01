@@ -5,6 +5,7 @@ import { AGENT_SWITCH_REFUSALS, CAIRN_AGENT_ID_PATTERN, SIGN_IN_START_REFUSALS, 
   type HarnessSwitchSource, type WaitingHarness, type WaitingStartAnswer } from "@cairn/contract/fleet";
 import { isDeepStrictEqual } from "node:util";
 import { Deadline } from "@cairn/herdr-client";
+import { waitUntilBeforeDeadline } from "../connector-uplink/fence-readiness.ts";
 import { startRefusalDisplay, GEMINI_GATEWAY_REFUSALS, isGeminiModelUnlistedCause, MUSE_GATEWAY_REFUSALS, sameManagedRoute, SPAWN_PERSON_GATE_REASONS, type ClaudeResumeSelection, type LaneCopyActionPayload, type ManagedRoute } from "@cairn/contract/fleet";
 import { COPY_MAKE_MIN_MS, dropOwnCopy, makeOwnCopy, OWN_COPY_DEADLINE_MS, requestAttemptId, type AskForCopy, type LaneCopyAnswer, type OwnCopy } from "./own-copy.ts";
 import { OnboardingAlreadyStarted, ReservationRefused, START_RELEASED_REASON, StartAlreadyPending, StartIdUsed, StartDispatched, type LaneReservations, type LaneReservation, type OnboardingClaim, type ReadStartAttempt, type RecoveredAttempt, type SpawnReplyFields } from "./reservations.ts";
@@ -201,7 +202,7 @@ export type SpawnRequester = Readonly<{
   /** Why this ticket may not start; asked only for a start the host does not already hold. */
   ticketRefusal?: () => Promise<string | undefined>;
   oneShot?: boolean;
-  readApprovedProfile?: () => Promise<AgentProfileIdentity | null | "unavailable">;
+  readApprovedProfile?: (signal?: AbortSignal) => Promise<AgentProfileIdentity | null | "unavailable" | "busy">;
   onPaneCreated?: (pane: CreatedPane) => void;
   onFencedLaunchClosed?: () => void;
   onStartRefused?: (code: string, ticket?: string) => void;
@@ -225,11 +226,11 @@ function refusedPlacement(selection: Readonly<{ message: string; code: ErrorMess
 }
 
 export class SpawnProfileFailure extends Error {
-  public readonly code: ProfileSpawnRefusal;
+  public readonly code: ProfileSpawnRefusal | "profile-busy";
 
   public readonly dispatch: string;
 
-  public constructor(code: ProfileSpawnRefusal, dispatch = NOT_DISPATCHED) {
+  public constructor(code: ProfileSpawnRefusal | "profile-busy", dispatch = NOT_DISPATCHED) {
     super(code);
     this.code = code;
     this.dispatch = dispatch;
@@ -1319,7 +1320,14 @@ export class SpawnHandler {
     if (unqualified !== undefined) return this.preSendError(message, "spawn-failed", unqualified);
     let spawnRequester = requester;
     if (requester.readApprovedProfile !== undefined) {
-      const approved = await requester.readApprovedProfile();
+      const stop = new AbortController();
+      const signal = requester.signal === undefined ? stop.signal : AbortSignal.any([requester.signal, stop.signal]);
+      const pending = requester.readApprovedProfile(signal);
+      const outcome = await waitUntilBeforeDeadline(pending, Deadline.after(canaryStartBudget(requester, this.#startTimeoutMs), this.#clock), this.#timer, signal);
+      stop.abort();
+      if (outcome.kind === "rejected") throw outcome.error;
+      if (outcome.kind === "timed-out" || outcome.value === "busy") return this.profileFailure(message, new SpawnProfileFailure("profile-busy"));
+      const approved = outcome.value;
       if (approved === "unavailable") return this.profileFailure(message, new SpawnProfileFailure("profile-unverified"));
       spawnRequester = { ...requester, profile: approved === null ? null : { harness: message.kind, identity: approved } };
     }

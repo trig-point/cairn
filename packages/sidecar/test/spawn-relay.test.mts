@@ -107,6 +107,14 @@ void test("only a Windows lane is told where its helper files go, when the brief
 
 const approvedProfile = { hostId: "host", epoch: "11111111-1111-4111-8111-111111111111", revision: "a".repeat(64) };
 
+void test("a busy profile read refuses a command before a start", async () => {
+  const { options, calls } = harness();
+  const relay = new SpawnRelay({ ...options, readSpawnProfile: () => Promise.resolve("busy") });
+  assert.deepEqual(await relay.relay("source", { ...frame, profile: { identity: approvedProfile } }, new AbortController().signal),
+    { relay: 1, outcome: "refused", code: "profile-busy", message: "(not dispatched)" });
+  assert.deepEqual(calls, []);
+});
+
 const director = (order: string[] = []): NonNullable<Options["director"]> => ({
   check: (_nodeId, paneId) => paneId === "director-pane" ? { ref: { kind: "cairn", node: "source", value: "maple" }, name: "maple" } : { refused: "not the director" },
   record: (_spawned, _director, orchestrator) => { order.push("recorded"); return orchestrator ? "set" : undefined; },
@@ -301,7 +309,7 @@ void test("managed relay refuses a stale malformed or unavailable approval befor
   const stalled = new SpawnRelay({ ...options, readSpawnProfile: () => new Promise(() => undefined), timeoutSignal: () => expiry.signal });
   const reply = stalled.relay("source", { ...frame, profile: { identity } }, source);
   expiry.abort();
-  assert.deepEqual(await reply, { relay: 1, outcome: "refused", code: "profile-unverified", message: "(not dispatched)" });
+  assert.deepEqual(await reply, { relay: 1, outcome: "refused", code: "profile-busy", message: "(not dispatched)" });
   assert.deepEqual(calls, []);
 });
 

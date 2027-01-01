@@ -24,6 +24,7 @@ import {
 } from "../src/spawn/index.ts";
 import { LaneReservations, ReservationRefused, rowMatchesReadySettlement, type LaneReservation, type OnboardingClaim } from "../src/spawn/reservations.ts";
 import { RemoteSpawnPort } from "../src/spawn/remote-port.ts";
+import { createSpawnProfileReader, type ReadSpawnProfile } from "../src/connector-uplink/agent-profile.ts";
 import { makeOwnCopy } from "../src/spawn/own-copy.ts";
 import { READY_SETTLEMENT_RETRY_MS } from "../src/spawn/remote-port.ts";
 import {
@@ -1085,6 +1086,84 @@ function manualSpawnTime(): ManualSpawnTime {
   };
 }
 
+void test("a full profile reader reports busy and cancellation ends a wait", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
+  const reading = Promise.withResolvers<Awaited<ReturnType<import("@cairn/corpus-core/agent-profile").AgentProfileStore["approved"]>>>();
+  const read = createSpawnProfileReader({ approved: () => reading.promise }, () => undefined);
+  const cancel = new AbortController();
+  const pending = Array.from({ length: 4 }, () => read(cancel.signal));
+  assert.equal(await read(), "busy");
+  cancel.abort();
+  assert.deepEqual(await Promise.all(pending), ["busy", "busy", "busy", "busy"]);
+  assert.equal(await read(), "busy");
+  reading.resolve({ head: { hostId: "host", epoch: null, revision: null }, revision: null });
+});
+
+void test("a second profile read waits for the readiness deadline and releases its slot", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
+  const time = manualSpawnTime();
+  const started = Promise.withResolvers<void>();
+  let calls = 0;
+  const harness = spawnHarness(SPAWN_NODE_ID, { ...time, readSpawnProfile: () => {
+    calls += 1;
+    if (calls > 1) return Promise.resolve(null);
+    started.resolve();
+    return new Promise(() => undefined);
+  } });
+  const request = { ...SPAWN_REQUESTER, profile: null };
+  const pending = harness.port.createPane(SPAWN_NODE_ID, WORKING_DIRECTORY, request);
+  await started.promise;
+  time.advanceTo(REMOTE_DAEMON_CALL_TIMEOUT_MS);
+  await assert.rejects(pending, /profile-busy/u);
+  assert.deepEqual(harness.dispatcher.actions, []);
+  assert.equal((await harness.port.createPane(SPAWN_NODE_ID, WORKING_DIRECTORY, request)).paneId, "pane-1");
+});
+
+for (const stage of ["first", "second"] as const) {
+  for (const outcome of ["slow", "unreadable", "cancelled"] as const) {
+    void test(`${stage} profile read ${outcome}`, { timeout: TEST_HANG_CEILING_MILLISECONDS }, async context => {
+      const time = manualSpawnTime();
+      if (outcome === "slow") context.mock.method(AbortSignal, "timeout", (delayMs: number) => {
+        const controller = new AbortController();
+        time.timer(() => controller.abort(), delayMs);
+        return controller.signal;
+      });
+      const entered = Promise.withResolvers<void>();
+      const reading = Promise.withResolvers<Awaited<ReturnType<import("@cairn/corpus-core/agent-profile").AgentProfileStore["approved"]>>>();
+      const read = createSpawnProfileReader({ approved: () => { entered.resolve(); return reading.promise; } }, () => undefined);
+      const harness = spawnHarness(SPAWN_NODE_ID, { ...time, ...(stage === "second" ? { readSpawnProfile: read } : {}) });
+      harness.dispatcher.onDispatch = action => { if (action === "agent.start") harness.records.emit(harness.observation()); };
+      const cancel = new AbortController();
+      const requester = { ...SPAWN_REQUESTER, profile: null, signal: cancel.signal,
+        ...(stage === "first" ? { readApprovedProfile: read } : {}) };
+      const pending = remoteStartHandler(harness, time).handleClientMessage(spawnMessage(), requester);
+      await entered.promise;
+      time.advanceTo(2_500);
+      if (outcome === "slow") reading.resolve({ head: { hostId: "host", epoch: null, revision: null }, revision: null });
+      else if (outcome === "unreadable") reading.reject(new Error("read failed"));
+      else cancel.abort();
+      const result = await pending;
+      if (outcome === "slow") {
+        assert.equal(result.type, "agent.spawned");
+        assert.ok(harness.dispatcher.actions.includes("agent.start"));
+      } else {
+        assert.partialDeepStrictEqual(result, { type: "error", message: outcome === "unreadable" ? "profile-unverified" : "profile-busy", dispatch: "not dispatched" });
+        assert.deepEqual(harness.dispatcher.actions, []);
+      }
+    });
+  }
+}
+
+void test("a first profile read that reaches its deadline creates nothing", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
+  const time = manualSpawnTime();
+  const entered = Promise.withResolvers<void>();
+  const harness = spawnHarness(SPAWN_NODE_ID, time);
+  const pending = remoteStartHandler(harness, time).handleClientMessage(spawnMessage(), { ...SPAWN_REQUESTER,
+    readApprovedProfile: () => { entered.resolve(); return new Promise(() => undefined); } });
+  await entered.promise;
+  time.advanceTo(REMOTE_START_TIMEOUT_MS);
+  assert.partialDeepStrictEqual(await pending, { type: "error", message: "profile-busy", dispatch: "not dispatched" });
+  assert.deepEqual(harness.dispatcher.actions, []);
+});
+
 function remoteStartHandler(
   harness: SpawnHarness,
   time: ManualSpawnTime,
@@ -1321,14 +1400,14 @@ for (const stage of ["readiness", "resume"] as const) {
   });
 }
 
-function managedProfileSpawn(context: TestContext, approved: boolean, saved: Readonly<{ path?: string; oneShot?: true; onboarding?: OnboardingClaim; startId?: string; pool?: LaneReservations }> = {}) {
+function managedProfileSpawn(context: TestContext, approved: boolean, saved: Readonly<{ path?: string; oneShot?: true; onboarding?: OnboardingClaim; startId?: string; pool?: LaneReservations; read?: ReadSpawnProfile }> = {}) {
   const route = { label: "Own login", revision: "a".repeat(64) };
   const profile = { hostId: "host", epoch: "11111111-1111-4111-8111-111111111111", revision: route.revision };
   const time = manualSpawnTime();
   const pool = saved.pool ?? LaneReservations.open(saved.path ?? ":memory:", undefined, () => assert.fail("No capacity reading is needed"));
   if (saved.pool === undefined) context.after(() => pool.close());
   const harness = spawnHarness(SPAWN_NODE_ID, { ...time, managedRouteFor: () => route,
-    protocolFor: () => CONNECTOR_PROTOCOL_VERSION_MIN, readSpawnProfile: () => Promise.resolve(approved ? profile : "unavailable") });
+    protocolFor: () => CONNECTOR_PROTOCOL_VERSION_MIN, readSpawnProfile: saved.read ?? (() => Promise.resolve(approved ? profile : "unavailable")) });
   harness.capabilities.add("agent.start.attempt");
   const handler = new SpawnHandler({ accountRefusalFor: () => undefined, machines: { isConnected: () => true }, port: harness.port, reservations: pool,
     startTimeoutMs: REMOTE_START_TIMEOUT_MS, readinessTimeoutMs: REMOTE_READINESS_TIMEOUT_MS, daemonCallTimeoutMs: REMOTE_DAEMON_CALL_TIMEOUT_MS,
@@ -1455,6 +1534,13 @@ void test("an unmanaged unticketed start persists oneShot without a capacity pol
 void test("a local profile refusal leaves the browser start ID retryable", async context => {
   const { harness, launch } = managedProfileSpawn(context, false);
   assert.partialDeepStrictEqual(await launch(), { type: "agent.spawn.placement", status: "reusable", nodeId: SPAWN_NODE_ID });
+  assert.partialDeepStrictEqual(await launch(false), { type: "agent.spawn.placement", status: "confirm" });
+  assert.deepEqual(harness.dispatcher.actions, []);
+});
+
+void test("a busy second profile read releases the managed reservation", async context => {
+  const { harness, launch } = managedProfileSpawn(context, false, { read: () => Promise.resolve("busy") });
+  assert.partialDeepStrictEqual(await launch(), { type: "agent.spawn.placement", status: "reusable", message: "profile-busy (not dispatched)" });
   assert.partialDeepStrictEqual(await launch(false), { type: "agent.spawn.placement", status: "confirm" });
   assert.deepEqual(harness.dispatcher.actions, []);
 });
