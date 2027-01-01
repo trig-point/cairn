@@ -81,8 +81,9 @@ export function showDesktopNotice({ title, body, tag, onClick }: DesktopNotice):
 /** Call from a click: browsers ignore a permission request not started by a person. */
 async function turnOn(): Promise<void> {
   if (await Notification.requestPermission() === "granted") {
-    store(true);
     showDesktopNotice({ title: "Notifications are on", body: "New asks will show here.", tag: "ask-notifications-on" });
+    // Stored only after one showed, or a browser that can't show them would read as on again after a reload.
+    if (showFailure === undefined) store(true);
     return;
   }
   notifySubscribers();

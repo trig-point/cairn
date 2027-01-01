@@ -44,6 +44,13 @@ function fakeNotifications(): void {
 
 const notices = (page: Page) => page.evaluate(() => window.shownNotices.map(({ title, body, tag }) => ({ title, body, tag })));
 
+async function setVisibility(page: Page, state: DocumentVisibilityState): Promise<void> {
+  await page.evaluate((value) => {
+    Object.defineProperty(document, "visibilityState", { configurable: true, value });
+    document.dispatchEvent(new Event("visibilitychange"));
+  }, state);
+}
+
 /** Serves this list and steps the page to the poll that reads it. */
 async function poll(page: Page, asks: ListedAsk[]): Promise<void> {
   const answered = await page.evaluate((next) => {
@@ -70,14 +77,17 @@ void test("a new ask shows one desktop notification while the window is hidden, 
     await poll(page, [ask("before", 2), old]);
     assert.deepEqual(await notices(page), [], "nothing shows before the switch is on");
 
+    await setVisibility(page, "hidden");
+    const answered = await page.evaluate(() => window.storyAsks!.answered());
+    await page.clock.runFor(pollMilliseconds);
+    assert.equal(await page.evaluate(() => window.storyAsks!.answered()), answered, "a hidden window does not poll before the switch is on");
+    await setVisibility(page, "visible");
+
     await setting.click();
     await page.waitForFunction(() => window.shownNotices.length === 1);
     assert.equal(await setting.isChecked(), true);
 
-    await page.evaluate(() => {
-      Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
-      document.dispatchEvent(new Event("visibilitychange"));
-    });
+    await setVisibility(page, "hidden");
     const one = [ask("one", 3), ask("before", 2), old];
     await poll(page, one);
     await poll(page, one);
@@ -90,9 +100,35 @@ void test("a new ask shows one desktop notification while the window is hidden, 
     await page.waitForFunction(() => window.dashboardHistory!.location.pathname === "/operator-asks/one");
     assert.equal(await routerPath(page), "/operator-asks/one");
 
-    await page.bringToFront();
+    await setVisibility(page, "visible");
+    await page.evaluate(() => { document.hasFocus = () => true; });
     await poll(page, [ask("four", 6), ...one]);
     assert.equal((await notices(page)).length, 3, "nothing shows while the operator is on an ask page");
+
+    await page.evaluate(() => { document.hasFocus = () => false; });
+    await poll(page, [ask("five", 7), ask("four", 6), ...one]);
+    assert.deepEqual((await notices(page)).slice(3).map(({ tag }) => tag), ["ask-five"], "an ask page behind another window still notifies");
+  } finally {
+    await closeDashboardPage(page);
+  }
+});
+
+void test("a browser that refuses to show a notification keeps the switch off after a reload", async () => {
+  const page = await openDashboardPage(browser, { width: 1280, height: 800 }, {
+    route: "/settings", snapshot: storyFleet((rows) => rows), asks: 0,
+    prepare: async (context) => { await context.addInitScript(() => {
+      class RefusingNotification {
+        static permission = "granted";
+        static requestPermission() { return Promise.resolve("granted"); }
+        constructor() { throw new TypeError("Illegal constructor"); }
+      }
+      window.Notification = RefusingNotification as unknown as typeof Notification;
+    }); },
+  });
+  try {
+    await page.getByRole("switch", { name: "Notify me about new asks in this browser" }).click();
+    await page.getByText("This browser can't show them.").waitFor();
+    assert.notEqual(await page.evaluate(() => window.localStorage.getItem("cairn.asks.desktop-notifications")), "on");
   } finally {
     await closeDashboardPage(page);
   }
