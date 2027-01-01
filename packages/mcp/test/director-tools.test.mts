@@ -960,7 +960,7 @@ const board = (project: string | null, lanes = true) => {
 		none, {...none, judged: "no-plan"}, {...none, judged: "readiness-not-confirmed"}];
 	const detail = selection.kind === "project" ? selection.detail : assert.fail(selection.kind);
 	const encoded = encodeTrackedWorkSummary({...page, notSetUp: [],
-		rail: rail.map((entry, index) => ({...entry, ...(lanes ? {readyWaits: waits[index]} : {})})),
+		rail: rail.map((entry, index) => ({...entry, ...(index === 1 && entry.status.word === "blocked" ? {status: {...entry.status, notConnected: ["node-b"]}} : {}), ...(lanes ? {readyWaits: waits[index]} : {})})),
 		selection: {kind: "project", detail: {...detail, members: detail.members, completed: null, pullRequests: null, notes: [], keelNotes: {notInKeel: 0}, readyTickets: [
 			{...issue("CAI-5412"), since: "2026-12-22T12:00:00.000Z"}, {...issue("CAI-9"), since: "2026-12-23T12:00:00.000Z"}, {...issue("CAI-5410"), reason: "lanes-not-read"}]}}});
 	if (!encoded.ok) assert.fail(encoded.detail);
@@ -973,11 +973,11 @@ void test("the ready tickets read counts every project in one read, and one that
 	const {call} = await machine(context, sidecar.port, {});
 	const answer = await call(ready());
 	assert.deepEqual(JSON.parse(answer.text), {sources: {linear: "partial", github: "partial"}, projects: [
-		{project: "Sample tracker", orchestrator: "tracker-orch", status: "in-progress", oldestWait: "2026-12-22T12:00:00.000Z", waits: ["2 ready, no lane, oldest seen 2026-12-22T12:00:00.000Z", "Cannot tell if waiting: 1 ticket", "mini not connected"]},
-		{project: "Sample review-service", orchestrator: "review-orch", status: "blocked", oldestWait: "not known", waits: ["Cannot tell if waiting: 2 tickets"]},
-		{project: "Sample installer", orchestrator: "install-orch", status: "done", oldestWait: null, waits: ["No ready ticket seen waiting"]},
-		{project: "Sample antigravity", orchestrator: null, status: "not-started", oldestWait: "not known", waits: ["Cairn has no plan for this project"]},
-		{project: "Sample project muse", orchestrator: null, status: "not-read-yet", oldestWait: "not known", waits: ["Cannot tell if tickets wait: plan or tickets not up to date"]},
+		{project: "Sample tracker", orchestrator: "tracker-orch", orchestratorState: "guessed", status: "in-progress", oldestWait: "2026-12-22T12:00:00.000Z", waits: ["2 ready, no lane, oldest seen 2026-12-22T12:00:00.000Z", "Cannot tell if waiting: 1 ticket", "mini not connected"]},
+		{project: "Sample review-service", orchestrator: "review-orch", orchestratorState: "guessed", status: "blocked", notConnected: ["node-b"], oldestWait: "not known", waits: ["Cannot tell if waiting: 2 tickets"]},
+		{project: "Sample installer", orchestrator: "install-orch", orchestratorState: "guessed", status: "done", oldestWait: null, waits: ["No ready ticket seen waiting"]},
+		{project: "Sample antigravity", orchestrator: null, orchestratorState: null, status: "not-started", oldestWait: "not known", waits: ["Cairn has no plan for this project"]},
+		{project: "Sample project muse", orchestrator: null, orchestratorState: null, status: "not-read-yet", oldestWait: "not known", waits: ["Cannot tell if tickets wait: plan or tickets not up to date"]},
 	]});
 	assert.equal(sidecar.connections[0]?.frames.filter(({type}) => type === "tracked-work.summary.get").length, 4, "each doubted project of the sample is read once more, for the cause");
 	const bare = await host(context, () => board(null, false));
@@ -987,9 +987,10 @@ void test("the ready tickets read counts every project in one read, and one that
 		const reply = (frame: Record<string, unknown>) => {
 			const response = hostBoard(frame);
 			const summary = JSON.parse(response.summary) as TrackedWorkSummary;
-			summary.rail[0].status = {word: "idle", reason: "Ready tickets waiting for a lane"};
+			summary.rail[0].status = {word: "idle", reason: "Ready tickets waiting for a lane", notConnected: ["node"]};
 			summary.rail[0].namedOrchestrator = {name: "lead", state: "not-running"};
 			if (summary.selection.kind !== "project") assert.fail(summary.selection.kind);
+			summary.selection.detail.stalled = [{key: "SAMPLE-1", title: "Build"}, {key: "SAMPLE-2", title: "Check", reason: "pull-requests-not-read"}];
 			summary.selection.detail.keel = {sections: [], criticalPath: [], openCriticalPath: [], tasks: [
 				{task: "1.1", section: 0, wave: 1, line: "Build", title: "Build", flag: null, complexity: null, dependsOn: [], state: "in-flight",
 					ticket: {where: "here", identifier: "SAMPLE-1"}, warning: {reason: "no-lane-or-pr"}},
@@ -1002,17 +1003,31 @@ void test("the ready tickets read counts every project in one read, and one that
 		const {call} = await machine(context, sidecar.port, {});
 		for (const name of [undefined, "Sample tracker"]) {
 			const answer = JSON.parse((await call(ready(name))).text) as {projects: {stalled: unknown}[]};
-			assert.partialDeepStrictEqual(answer.projects[0], {orchestrator: "lead", status: "idle", idleReason: "Ready tickets waiting for a lane", oldestWait: "2026-12-22T12:00:00.000Z"});
-			if (name !== undefined) assert.deepEqual(answer.projects[0].stalled, [{key: "SAMPLE-1", title: "Build"}]);
+			assert.partialDeepStrictEqual(answer.projects[0], {orchestrator: "lead", orchestratorState: "not-running", status: "idle", idleReason: "Ready tickets waiting for a lane", notConnected: ["node"], oldestWait: "2026-12-22T12:00:00.000Z"});
+			if (name !== undefined) assert.deepEqual(answer.projects[0].stalled, [{key: "SAMPLE-1", title: "Build"}, {key: "SAMPLE-2", title: "Check", cannotTell: "Pull requests not read"}]);
 		}
 		const uncertain = await host(context, frame => {
 			const response = reply(frame);
 			const summary = JSON.parse(response.summary) as TrackedWorkSummary;
 			summary.notReporting = [{machine: "node", reason: "roster-stale"}];
+			if (summary.selection.kind !== "project") assert.fail(summary.selection.kind);
+			summary.selection.detail.stalled = null;
 			return {...response, summary: JSON.stringify(summary)};
 		});
 		const uncertainAnswer = JSON.parse((await (await machine(context, uncertain.port, {})).call(ready("Sample tracker"))).text) as {projects: {stalled: unknown}[]};
 		assert.equal(uncertainAnswer.projects[0].stalled, null);
+		for (const state of ["running", "unknown", "ambiguous"] as const) {
+			const named = await host(context, frame => {
+				const response = reply(frame);
+				const summary = JSON.parse(response.summary) as TrackedWorkSummary;
+				summary.rail[0].namedOrchestrator = {name: "lead", state};
+				const encoded = encodeTrackedWorkSummary(summary);
+				if (!encoded.ok) assert.fail(encoded.detail);
+				return {...response, summary: encoded.value};
+			});
+			const answer = JSON.parse((await (await machine(context, named.port, {})).call(ready())).text) as {projects: {orchestratorState: string}[]};
+			assert.equal(answer.projects[0].orchestratorState, state);
+		}
 	}
 });
 
@@ -1020,7 +1035,7 @@ void test("a named project gives its ready tickets in the host's order, those th
 	const sidecar = await host(context, hostBoard);
 	const {call} = await machine(context, sidecar.port, {});
 	const answer = await call(ready("sample TRACKER"));
-	assert.deepEqual((JSON.parse(answer.text) as {projects: unknown}).projects, [{project: "Sample tracker", orchestrator: "tracker-orch", status: "in-progress", oldestWait: "2026-12-22T12:00:00.000Z", stalled: null,
+	assert.deepEqual((JSON.parse(answer.text) as {projects: unknown}).projects, [{project: "Sample tracker", orchestrator: "tracker-orch", orchestratorState: "guessed", status: "in-progress", oldestWait: "2026-12-22T12:00:00.000Z", stalled: null,
 		waits: ["2 ready, no lane, oldest seen 2026-12-22T12:00:00.000Z", "Cannot tell if waiting: 1 ticket", "mini not connected"],
 		waiting: [{key: "CAI-5412", title: "Issues view top half", since: "2026-12-22T12:00:00.000Z"}, {key: "CAI-9", since: "2026-12-23T12:00:00.000Z"}],
 		cannotTell: [{key: "CAI-5410", title: "Tracked work page read contract", cannotTell: "lanes not read"}]}]);
@@ -1143,6 +1158,23 @@ void test("a ready tickets read that fails is an error by name, and an unknown p
 		const output = logged.mock.calls.flatMap(call => call.arguments).join(" ");
 		assert.match(output, /rail\[0\]\.status\.word/u);
 		assert.doesNotMatch(output, /future-status/u);
+	}
+	{
+		const before = logged.mock.calls.length;
+		const malformed = {type: "tracked-work.summary.snapshot", version: "1", summary: "→ at VALUE\nrest"};
+		const broken = await host(context, () => malformed);
+		await (await machine(context, broken.port, {})).call(ready());
+		const output = logged.mock.calls.slice(before).flatMap(call => call.arguments).join(" ");
+		assert.match(output, /not-json/u);
+		assert.doesNotMatch(output, /VALUE/u);
+	}
+	{
+		const removed = await host(context, frame => {
+			const response = hostBoard(frame);
+			return String(frame.request).includes("tracker") ? {...response, summary: JSON.stringify({...JSON.parse(response.summary) as object, selection: {kind: "missing"}})} : response;
+		});
+		assert.deepEqual(await (await machine(context, removed.port, {})).call(ready("Sample tracker")),
+			{isError: true, text: "[project-changed] The project changed. Call again."});
 	}
 });
 

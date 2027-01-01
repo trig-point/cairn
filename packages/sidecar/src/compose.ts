@@ -207,6 +207,7 @@ import { GitHubMergeReader } from "./tracked-work-github.ts";
 import { SETTINGS_REFRESH_INTERVAL_SECONDS } from "./tracked-work-linear-connections.ts";
 import { sessionTokensAsker, type BuildTokenSources } from "./tracked-work-build-tokens.ts";
 import { startTrackedWork } from "./tracked-work-refresh.ts";
+import type { BoardPassReaders } from "./tracked-work-board-pass.ts";
 import type { TrackedWorkStore } from "./tracked-work-store.ts";
 import { LinearQuota } from "./tracked-work-linear-quota.ts";
 import { QuestionAnswerHandler, QuestionIdentityTracker } from "./answer/index.ts";
@@ -2558,14 +2559,15 @@ async function composeStartedSidecar(
     decisions,
     cache: decisionCache, diagnostics, drain: work => drainWithin(work, options.drainTimer),
   });
+  const boardReaders: BoardPassReaders = { fleet: readBoardLanes, sessions: sessionTickets, starts: reservations, agents: () => boardAgents.current?.reader(), questions: () => {
+    const database = asks.openDatabase();
+    // A host without an uplink keeps no asks store, so no question can be open there.
+    return database !== undefined ? openTicketAsks(database) : configuredUplink === undefined ? [] : undefined;
+  } };
   const trackedWork = await startTrackedWork({ afterOpen: defer, catchUpOnStart: updateHeld(), decisionCompliance,
     pullDecisions: { decisions, cache: decisionCache, authors: subject => boardAgents.current?.authorFamilies(subject) ?? [] }, decisionNotices: designDecisionNotices({ statePath, decisions, director: directorPane, reports: reportPrompts, diagnostics }),
     lifts: liftedStops, onPullReading: (repository, number, reading) => waitingPullRequests.record(repository, number, reading), readReviewHistory, buildTokens, onKeelSource: recordKeelSource, onReviewsStored: () => repositoryMaps?.refile(), config, statePath, diagnostics, github, quota: linearQuota, linearVault, linearWebhookVault: linearWebhooksVault(vaultDirectory),
-    board: { fleet: readBoardLanes, sessions: sessionTickets, starts: reservations, agents: () => boardAgents.current?.reader(), questions: () => {
-      const database = asks.openDatabase();
-      // A host without an uplink keeps no asks store, so no question can be open there.
-      return database !== undefined ? openTicketAsks(database) : configuredUplink === undefined ? [] : undefined;
-    } },
+    board: boardReaders,
     keelNotices: { reports: reportPrompts, onLaneList: (listener) => consumer.onRosterComplete(listener), fleet: readLanes, director: { crews: () => asks.readDirectedCrews(), pane: directorPane },
       ready: { notices: config.sidecar.readyTicketNotices, asks: (after) => {
         const database = asks.openDatabase();
@@ -2743,7 +2745,7 @@ async function composeStartedSidecar(
         machines: () => directorMachines(consumer.readFeedStatuses(), machineUpdates.current?.latest(), nodeId => machineReports.read(nodeId)?.build, readDisks(),
           { nodeId: hostNodeId, webAddress: publicPageOrigin !== undefined }),
         diagnostics, fleet: readLanes,
-        board: { sessions: sessionTickets, fleet: readLanes },
+        board: { sessions: sessionTickets, fleet: readLanes }, boardReaders,
         asks: () => { const database = asks.openDatabase(); return database === undefined ? undefined : openTicketAsks(database); },
         freeLanes: () => reservations?.freeLanes(admissionGate.availability() !== "available" ? undefined : {
           admitted: machineRegistry.snapshot.admitted.map((member) => member.nodeId), connected: new Set(uplink?.controlNodeIds() ?? []),
