@@ -238,10 +238,11 @@ async function keyedDay(day: Day, key: string, secrets: string[], keep: (result:
         CAIRN_INSTALLED_HERDR_TOOLS: join(homedir(), ".local", "share", "cairn", "tools"),
         CAIRN_INSTALLED_HERDR_CONFIG_HOME: day.swap.environment.XDG_CONFIG_HOME,
         CAIRN_INSTALLED_PANES_LOG: join(day.swap.stateDirectory, "panes-one-computer.log") }, { name, kind: "claude" }, undefined, secrets);
-      signal.addEventListener("abort", () => {
+      const onAbort = () => {
         void captureFailure().catch((error: unknown) => console.error("Agent screen capture failed", error))
           .finally(() => browser.close()).catch((error: unknown) => console.error("Browser close failed", error));
-      }, { once: true });
+      };
+      signal.addEventListener("abort", onAbort, { once: true });
       const result = await runRecordedDay({ record: day.record, secrets,
         removeKey: () => removeGitHubKey({ ...settings(), saved, signal: AbortSignal.timeout(60_000) }), actions: {
         captureFailure,
@@ -256,7 +257,7 @@ async function keyedDay(day: Day, key: string, secrets: string[], keep: (result:
           return (wanted, prompt) => agent.askWork(wanted, prompt);
         },
         pullRequest: (startAgent, opened) => runOneComputerPullRequest({ folder, settings: { id: repository, key }, run: commandRunner(workLimit(signal)), cleanup: commandRunner(), startAgent, opened }),
-      } });
+      } }).finally(() => signal.removeEventListener("abort", onAbort));
       keep(result);
       return result;
     });
