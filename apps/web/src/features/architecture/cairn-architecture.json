@@ -899,7 +899,7 @@
       "name": "Tracked work",
       "technology": "TypeScript, webhook listener",
       "description": "Builds Tracked Work from Linear and GitHub reads and webhooks, moves merged tickets and records PR verification.",
-      "details": "Reads Linear projects, initiatives, tickets and requirements. Follows repo renames. Stores PR evidence, waits, steps, agents, end reasons, order and commits. Records eligible moves before updating Linear, then checks. Refreshes on loopback webhooks. Settings manage connections. Directors set projects, orchestrators, boards and workflows. Judges stalled tickets. Review seats check tickets against decisions. Batches ticket reads; if all are canceled or missing, tells the writer's crew and director if directed, or the director if the crew is unknown. Notifies orchestrators, marks lane progress.",
+      "details": "Reads Linear projects, initiatives, tickets and requirements. Follows repo renames. Stores PR evidence, waits, steps, agents, author companies, end reasons, order and commits. Records eligible moves, updates Linear, then checks. Refreshes on loopback webhooks. Settings manage connections. Directors set projects, orchestrators, boards and workflows. Judges stalled tickets. Review seats check tickets against decisions. Batches ticket reads; if all are canceled or missing, tells the writer's crew and its director, if any, or the director if unknown. Notifies orchestrators, marks lane progress.",
       "parent": "sidecar",
       "pointers": [
         {
@@ -925,6 +925,10 @@
         {
           "path": "packages/sidecar/src/named-director.ts",
           "symbol": "export function checkNamedDirector("
+        },
+        {
+          "path": "packages/sidecar/src/pull-request-agents.ts",
+          "symbol": "export class PullRequestAgents"
         }
       ]
     },
@@ -3238,7 +3242,7 @@
       "from": "cli",
       "to": "sidecar-uplink",
       "kind": "websocket",
-      "label": "Review panel: who works on the pull request?",
+      "label": "Reads pull request workers and author companies",
       "pointers": [
         {
           "path": "packages/host-service/src/pull-request-agent-client.ts",
