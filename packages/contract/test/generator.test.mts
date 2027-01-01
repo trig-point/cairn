@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
 import { renderGeneratedFiles } from "../scripts/generator.mts";
+import { checkCommandReference, commandReferencePath, renderCommandReference } from "../scripts/command-reference.mts";
+import { CAIRN_COMMANDS } from "../src/command-help.ts";
 import {
   type WireMessageTable,
 } from "../src/message-table.ts";
@@ -13,6 +15,18 @@ type GeneratedSchema = {
     | { success: true; data: Record<string, unknown> }
     | { success: false };
 };
+
+void test("the command reference check accepts the generated page and rejects a missing command", () => {
+  const generated = renderCommandReference();
+  const withoutCommand = new Map(CAIRN_COMMANDS);
+  withoutCommand.delete("lane start");
+  assert.equal(checkCommandReference(generated, generated), true);
+  assert.equal(checkCommandReference(renderCommandReference(withoutCommand), generated), false);
+});
+
+void test("the committed command reference matches the generated page", () => {
+  assert.equal(checkCommandReference(readFileSync(commandReferencePath, "utf8"), renderCommandReference()), true);
+});
 
 const optionMatrixTable = {
   matrix: {

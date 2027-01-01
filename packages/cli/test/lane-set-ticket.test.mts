@@ -5,6 +5,7 @@ import os from "node:os";
 import { join } from "node:path";
 import test, { after, mock } from "node:test";
 import type { AgentTicketSetMessage, ClientMessage, ErrorMessage, ServerMessage } from "@cairn/contract";
+import { CAIRN_COMMANDS } from "@cairn/contract/command-help";
 import { LANE_SET_TICKET_USAGE, runLaneSetTicketCommand } from "../src/lane-set-ticket.ts";
 import { agent, fakePlane, feed, HERE, ROSTER, THERE, under, type Script } from "./fake-lane-plane.mts";
 
@@ -47,6 +48,13 @@ async function run(args: readonly string[], environment: NodeJS.ProcessEnv = {},
   return { code, printed, warned, progress, connects, check, sent };
 }
 const inPane = (name: string) => ({ HERDR_PANE_ID: `${name}-pane` });
+
+void test("the command reference excludes lanes that the ticket command refuses", async () => {
+  const result = await run(["build-1", "ABC-123"], { CAIRN_AGENT_KIND: "lane" });
+  assert.equal(result.code, 1);
+  assert.match(result.warned.join("\n"), /lanes do not change tickets/u);
+  assert.deepEqual(CAIRN_COMMANDS.get("lane set-ticket")?.[2], ["operator", "director", "orchestrator"]);
+});
 
 void test("a ticket change is refused before connecting for bad usage, a lane as caller, a missing checker and an unapproved ticket", async () => {
   for (const args of [[], ["build-1"], ["build-1", "cai-2"], ["bad name", "CAI-2"], ["build-1", "CAI-2", "CAI-3"], ["build-1", "CAI-2", "--machine", ""]]) {
