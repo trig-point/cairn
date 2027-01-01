@@ -312,7 +312,6 @@ export class ResetNews {
 
   read(): ResetNewsStatus | undefined {
     if (!this.options.enabled() || this.stop.signal.aborted) return undefined;
-    if (this.options.resetPosts !== undefined && this.database === undefined) this.database = this.openDatabase();
     const providers = this.providers;
     if (providers.length === 0) return undefined;
     const si = this.readings.get("si");

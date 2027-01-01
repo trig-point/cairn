@@ -980,9 +980,9 @@ async function resetPostsFixture(context: TestContext, start = Date.parse(observ
   const errors: string[] = [];
   const notices = new Map<string, string>();
   const reads = new Set<InstanceType<typeof ResetNews>>();
-  const openNews = (...settings: [unknown?]) => {
+  const openNews = (...settings: [unknown?, string?]) => {
     const news = new ResetNews({
-      path, resetPosts: settings.length === 0 ? { keyPath } : settings[0], now: () => state.now, enabled: () => true,
+      path: settings[1] ?? path, resetPosts: settings.length === 0 ? { keyPath } : settings[0], now: () => state.now, enabled: () => true,
       ...(realKey ? {} : { readSecret: async (file: string) => existsSync(file) ? key : { refused: "missing fixture file" } }),
       accounts: () => ({ presence: { codex: true, gemini: true }, codexWeeks: [], samples: {
         codex: [{ id: "account", used: state.used, measuredAt: state.now, refreshAt: state.now + 8 * postsHour }],
@@ -1166,23 +1166,30 @@ void test("SocialData joins stored SI numeric aliases and lets landed text updat
   }
 });
 
-
 void test("SocialData restores status before polling and discards broken stored readings", async context => {
-  const { state, openNews, requests, inspect, errors } = await resetPostsFixture(context, Date.parse(observedAt), true);
+  const { state, openNews, requests, inspect, errors, directory } = await resetPostsFixture(context, Date.parse(observedAt), true);
   const first = openNews();
   state.posts = () => new Response(null, { status: 402 });
   await first.poll();
   assert.equal(first.read()?.posts, "unpaid");
   first.close();
   const restarted = openNews();
+  const restoring = restarted.poll();
   assert.equal(restarted.read()?.posts, "unpaid");
   assert.equal(requests.length, 1);
+  await restoring;
   restarted.close();
   inspect(`UPDATE source_status SET data = '{"events":null}' WHERE id = 'posts' RETURNING id`);
   const broken = openNews();
+  await broken.poll();
   assert.equal(broken.read()?.posts, "unread");
   assert.equal(inspect("SELECT id FROM source_status WHERE id = 'posts'").length, 0);
   assert.deepEqual(errors, ["Error: Discarded stored SocialData reading"]);
+
+  const unavailable = openNews({ keyPath: join(directory, "posts-key") }, directory);
+  await unavailable.poll();
+  assert.equal(errors.length, 2);
+  assert.doesNotThrow(() => unavailable.read());
 });
 
 void test("SocialData reports fixed causes for failed reads without response contents", async context => {
