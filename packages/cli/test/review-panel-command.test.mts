@@ -2768,3 +2768,31 @@ void test("a readiness refusal rechecks for a finished request", posix, async co
   assert.deepEqual(await fixture.run(id), first);
   assert.equal(existsSync(hidden), false);
 });
+
+void test("a signal stops a retry waiting for its accepted result", posix, async context => {
+  const fixture = await storedRunFixture(context);
+  assert.equal((await fixture.run("signal-source")).exitCode, 0);
+  const admission = await fixture.execution.openAdmission();
+  const fingerprint = admission.fingerprintOf("signal-source");
+  assert.ok(fingerprint);
+  const id = "signal-retry";
+  assert.equal(admission.admit(id, "fixture", fingerprint).kind, "queued");
+  await admission.grant(id, new AbortController().signal);
+  const lookup = admission.lookup.bind(admission);
+  context.mock.method(admission, "lookup", (...args: Parameters<typeof lookup>) => {
+    const state = lookup(...args);
+    if (state?.kind === "wait") assert.ok(process.emit("SIGTERM", "SIGTERM"), "No retry signal handler");
+    return state;
+  });
+  context.mock.method(fixture.execution, "openAdmission", () => Promise.resolve(admission));
+  assert.deepEqual(await fixture.run(id), { exitCode: 2, output: [] });
+  assert.match(fixture.errors.join(""), /Review panel received SIGTERM/u);
+});
+
+void test("retry names an unreadable checkout HEAD", posix, async context => {
+  const fixture = await storedRunFixture(context);
+  assert.equal((await fixture.run("unreadable-head")).exitCode, 0);
+  rmSync(join(fixture.repo, ".git", "HEAD"));
+  assert.equal((await fixture.run("unreadable-head")).exitCode, 2);
+  assert.match(fixture.errors.join(""), /Review checkout HEAD could not be read: .*rev-parse/u);
+});

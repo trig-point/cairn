@@ -436,10 +436,10 @@ function callerFingerprint(options: ReviewCallerOptions, prompt: string, head: s
   return callerFingerprintPrefix + createHash("sha256").update(JSON.stringify(input)).digest("hex");
 }
 
-async function callerHead({ repo, expectedHead }: ReviewCallerOptions): Promise<string | null> {
+async function callerHead({ repo, expectedHead }: ReviewCallerOptions, allowMissing: boolean): Promise<string | null> {
   if (expectedHead !== undefined) return expectedHead;
   try { return (await reviewGit(realpathSync.native(repo))("rev-parse", "--verify", "HEAD^{commit}")).trim(); }
-  catch (error) { if (error instanceof Error) return null; throw error; }
+  catch (cause) { if (!allowMissing) throw new Error("Review checkout HEAD could not be read: " + errorWords(cause), { cause }); return null; }
 }
 
 const requestSelection = (seats: readonly Seat[], at: string) =>
@@ -569,7 +569,7 @@ async function waitForRequest(admission: ReviewAdmission, id: string, fingerprin
       process.stderr.write(`Waiting for review run ${id}, ${Math.floor(elapsed / 1_000)}s elapsed\n`);
       progress.shown = performance.now();
     }
-    await delay(250, undefined, { signal });
+    await delay(250, undefined, { signal }).catch((error: unknown) => { signal.throwIfAborted(); throw error; });
     state = admission.lookup(id, fingerprint);
   }
   return state?.kind === "finished" ? state.result : undefined;
@@ -823,7 +823,7 @@ async function panelFingerprints(options: StartOptions, prompt: string, admissio
   if (calibration !== undefined || options.mode !== undefined) return {};
   const prior = admission.fingerprintOf(options.requestId);
   const legacy = prior !== undefined && !prior.startsWith(callerFingerprintPrefix);
-  const callerPrint = legacy ? undefined : callerFingerprint(options, prompt, await callerHead(options));
+  const callerPrint = legacy ? undefined : callerFingerprint(options, prompt, await callerHead(options, prior === undefined || prior === callerFingerprint(options, prompt, null)));
   return { callerPrint, autoFingerprint: options.panel === "auto" ? callerPrint ?? legacyAutomaticFingerprint(options, prompt) : undefined };
 }
 
@@ -856,15 +856,23 @@ async function replayOrRefuse(admission: ReviewAdmission, options: StartOptions,
   return winner ? { result: winner } : { refusal };
 }
 
+function watchPanelStop(abort: AbortController, callerSignal?: AbortSignal): () => void {
+  // A process signal passes its name; a caller's abort passes an event.
+  const stop = (name?: unknown) => abort.abort(roundStop(typeof name === "string" ? `Review panel received ${name}` : "Review panel was cancelled"));
+  if (callerSignal?.aborted) stop();
+  callerSignal?.addEventListener("abort", stop, { once: true });
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(signal, stop);
+  return () => {
+    callerSignal?.removeEventListener("abort", stop);
+    for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.removeListener(signal, stop);
+  };
+}
+
 export async function runPanel(options: StartOptions, prompt: string, output: (text: string) => void,
   execution: ReviewExecution, waitingSince?: number): Promise<number> {
   const runId = options.requestId;
   const abort = new AbortController();
-  // A process signal passes its name; a caller's abort passes an event.
-  const stop = (name?: unknown) => abort.abort(roundStop(typeof name === "string" ? `Review panel received ${name}` : "Review panel was cancelled"));
-  if (execution.signal?.aborted) stop();
-  execution.signal?.addEventListener("abort", stop, { once: true });
-  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(signal, stop);
+  const unwatch = watchPanelStop(abort, execution.signal);
   let admission: ReviewAdmission | undefined;
   let held = false;
   let drained = true;
@@ -904,9 +912,8 @@ export async function runPanel(options: StartOptions, prompt: string, output: (t
   } finally {
     try { if (held) await admission?.finish(runId, drained); }
     finally {
+      unwatch();
       admission?.close();
-      execution.signal?.removeEventListener("abort", stop);
-      for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.removeListener(signal, stop);
     }
   }
 }
@@ -1304,15 +1311,17 @@ function panelReadiness(options: PanelOptions, billing: Billing["requested"] | u
     refusal: reasons.length === options.seats.length ? "No review seat can run. " + reasons.join("\n") : undefined };
 }
 
-async function replayCaller(caller: ReviewCallerOptions, prompt: string, execution: ReviewExecution) {
+async function replayCaller(caller: ReviewCallerOptions, prompt: string, execution: ReviewExecution, prior: string) {
   removeEndedSeatScratch(reviewSeatScratchRoot());
-  const fingerprint = callerFingerprint(caller, prompt, await callerHead(caller));
+  const fingerprint = callerFingerprint(caller, prompt, await callerHead(caller, prior === callerFingerprint(caller, prompt, null)));
   const admission = await (execution.openAdmission?.() ?? ReviewAdmission.open(execution.admissionDirectory));
+  const abort = new AbortController();
+  const unwatch = watchPanelStop(abort, execution.signal);
   try {
     const began = admission.wall();
-    const result = await replayPanel(admission, caller, fingerprint, execution.signal ?? new AbortController().signal, began);
+    const result = await replayPanel(admission, caller, fingerprint, abort.signal, began);
     return { result, began };
-  } finally { admission.close(); }
+  } finally { unwatch(); admission.close(); }
 }
 
 const readPriorRequest = (caller: ReviewCallerOptions, execution: ReviewExecution) =>
@@ -1322,7 +1331,7 @@ async function runPullRequestPanel(caller: ReviewCallerOptions, output: (text: s
   const prompt = caller.promptFile === undefined ? STANDARD_REVIEW_BRIEF : readPrompt(caller.promptFile);
   let prior = await readPriorRequest(caller, execution);
   let replay = typeof prior === "string" && prior.startsWith(callerFingerprintPrefix)
-    ? await replayCaller(caller, prompt, execution) : undefined;
+    ? await replayCaller(caller, prompt, execution, prior) : undefined;
   let exitCode: number;
   if (replay?.result) exitCode = emit(replay.result, output);
   else {
@@ -1330,7 +1339,7 @@ async function runPullRequestPanel(caller: ReviewCallerOptions, output: (text: s
     if (typeof options === "string") {
       prior = await readPriorRequest(caller, execution);
       replay = typeof prior === "string" && prior.startsWith(callerFingerprintPrefix)
-        ? await replayCaller(caller, prompt, execution) : undefined;
+        ? await replayCaller(caller, prompt, execution, prior) : undefined;
       if (!replay?.result) return refuseStart(options, execution);
       exitCode = emit(replay.result, output);
     } else exitCode = await runPanel(options, prompt, output, execution, replay?.began);

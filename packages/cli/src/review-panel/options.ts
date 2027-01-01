@@ -24,7 +24,7 @@ First review, on macOS or Windows with Claude signed in:
 Run activate once on each computer. The reviewers get a standard brief.
 
   --request-id <id>                 Caller-chosen start ID: lowercase letters, digits, '.', '_' or '-',
-                                    8 to 128 characters. A retry with the same ID returns that run.
+                                    8 to 128 characters. A retry must use the same request and commit.
 
   --prompt-file <path>              Your own brief instead of the standard one. It must ask each reviewer to end
                                     with one line, VERDICT: SHIP or VERDICT: HOLD.
@@ -38,7 +38,8 @@ Run activate once on each computer. The reviewers get a standard brief.
   --panel auto                      Let the commit's risk level pick no panel, the quick or the full one, where the
                                     host's setting allows it; otherwise the full panel. Not with --include or --exclude
   --timeout-ms <number>             Review budget (default: 1200000)
-  --expected-head <sha>             Require this exact commit and a clean checkout; exit 2 otherwise, also with --panel auto
+  --expected-head <sha>             Start only at this exact commit with a clean checkout. A retry can return
+                                    the saved result even if the checkout has moved or changed.
   --sidecar-dir <path>               Dedicated per-seat results directory (mode 0700)
   --leave-out <path>                Keep this changed file out of the patch (repeatable, taken literally);
                                     name both paths of a renamed file
