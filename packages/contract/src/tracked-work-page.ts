@@ -1124,6 +1124,7 @@ const listSchema = zod.object({ rows: count, revision: revisionSchema }).strict(
  */
 export const summaryDetailSchema = projectDetailSchema.omit({ members: true, keelNotes: true, pullRequests: true, notes: true }).extend({
   members: zod.array(memberSchema).nullable(),
+  stalled: zod.array(zod.object({ key: label(200), title: label(1000), reason: zod.enum(Object.keys(BOARD_STOP_WORDS) as (keyof typeof BOARD_STOP_WORDS)[]).optional() }).strict()).nullable().optional(),
   /** The open pull requests of finished tickets, each once, which the summary's lists otherwise leave to the slices. Absent when there are none. */
   openPullRequests: zod.array(zod.object({ name: label(200), reviewRound }).strict()).optional(),
   /** Null exactly when members is null. `count` is done keel tasks plus `list.rows`, the completed members outside the keel. */
@@ -1144,7 +1145,7 @@ export const summaryDetailSchema = projectDetailSchema.omit({ members: true, kee
 }).strict();
 export type SummaryDetail = zod.output<typeof summaryDetailSchema>;
 
-export const trackedWorkSummarySchema = zod.object(pageShape(summaryDetailSchema)).strict();
+const trackedWorkSummarySchema = zod.object(pageShape(summaryDetailSchema)).strict();
 export type TrackedWorkSummary = zod.output<typeof trackedWorkSummarySchema>;
 
 export const trackedWorkSliceRequestSchema = zod.object({

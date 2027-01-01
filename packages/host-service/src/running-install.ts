@@ -40,10 +40,12 @@ export async function withMoveRestartLocks(environment: ConfigEnvironment, start
   await withMoveInstallLocks(environment, "restarting after a move", start, platform, isRunning);
 }
 
+export class MoveInstallBusy extends Error {}
+
 export function withMoveInstallLocks<Result>(environment: ConfigEnvironment, command: string, work: () => Promise<Result>,
   platform = process.platform, isRunning: typeof isAnyTaskRunning = isAnyTaskRunning): Promise<Result> {
   const [setup, install] = installLocks(environment);
-  const busy = (holder: string): never => { throw new Error(`${holder} is running.`); };
+  const busy = (holder: string): never => { throw new MoveInstallBusy(`${holder} is running.`); };
   return underLock(setup, command, busy, () => underLock(install, command, busy, async () => {
     const running = await runningUpdate(platform, isRunning);
     if (running !== undefined) busy(running);

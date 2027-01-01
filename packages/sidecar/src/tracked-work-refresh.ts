@@ -2300,6 +2300,8 @@ export async function startTrackedWork(options: Readonly<{
       // A removed connection reads no team; while the vault has not answered, a connection may still arrive.
       readsTeam: (connectionId, teamKey) => settled && !snapshot.policies.has(connectionId) ? false
         : teamKeys.list([connectionId]).unread || teamKeys.holds(connectionId, teamKey),
+      boardTeamsRead: (connectionId) => !teamKeys.list([connectionId]).unread,
+      boardHasTeam: (connectionId, teamKey) => teamKeys.holds(connectionId, teamKey),
       readyWaits: waits,
       readDecisionStart,
       ...refresher === undefined ? {} : { readyTickets: () => refresher.readyTickets(), mayStart: createMayStart({ store: () => (open ? store : undefined), choose, github: merges, reads: mayStarts, schedule, diagnostics, lifts: options.lifts,
