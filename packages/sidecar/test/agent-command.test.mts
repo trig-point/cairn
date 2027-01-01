@@ -37,6 +37,7 @@ type Setup = Readonly<{
   path?: string;
   roster?: typeof ROSTER;
   offline?: boolean;
+  inputUnconfirmed?: boolean;
   settled?: Promise<unknown>;
   nowMs?: () => number;
   wait?: () => Promise<void>;
@@ -63,6 +64,7 @@ async function host(context: test.TestContext, setup: Setup = {}) {
   const options = {
     feed: {
       getRoster: () => setup.roster ?? ROSTER,
+      inputUnconfirmedForAgent: () => setup.inputUnconfirmed === true,
       rosterTargets: () => ROSTER.map(({ message }) => ({ terminalId: `terminal-${message.agentName}`, occurrenceId: message.occurrenceId, sessionId: message.sessionId })),
     },
     identities,
@@ -162,6 +164,12 @@ void test("a lease another sender holds refuses at once, and only the operator's
   const viewed = await host(context, { holder: { ownerId: "web-view", epoch: 2 } });
   assert.equal(await viewed.send("lanes-orch", "lor-x-m1"), "done");
   assert.deepEqual(viewed.leases, ["taken over", "released"]);
+});
+
+void test("a command refuses an unconfirmed idle pane before claiming input", async context => {
+  const hostCommand = await host(context, { inputUnconfirmed: true });
+  assert.equal(await hostCommand.send("lanes-orch", "lor-x-m1"), "refused: Agent input is unknown");
+  assert.deepEqual([hostCommand.leases, hostCommand.typed], [[], []]);
 });
 
 void test("only an answer given before any key reads as refused; a lost one and a missing proof are not confirmed", async context => {

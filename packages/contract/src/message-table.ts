@@ -1,4 +1,4 @@
-import { AGENT_SWITCH_REASONS, AGENT_SWITCH_STATES } from "./agent-switch.ts";
+import { AGENT_SWITCH_REASONS, AGENT_SWITCH_STATES, CODEX_SPEEDS } from "./agent-switch.ts";
 import { PERSON_CHECK_PROOF_MAX } from "./person-check.ts";
 import { ASK_ID_PATTERN, ASK_TEXT_MAX_CHARS } from "./ask-id.ts";
 import { DESIGN_DECISION_CHECKS, DESIGN_DECISION_MAX_WORDS_CHARS, DESIGN_DECISION_TICKET_STATES, RECEIPT_UNREAD_REASONS, RECEIPT_WORDS_FOUND } from "./design-decision.ts";
@@ -51,7 +51,9 @@ const modelPairFields = {
   effort: { kind: "enum", values: AGENT_EFFORT_LEVELS, nullable: true },
 } as const;
 
-/** The open permission or model switch a row and the not-back list carry. */
+const codexSpeedField = { kind: "enum", values: CODEX_SPEEDS } as const;
+
+/** The open switch a row and the not-back list carry. */
 const agentSwitchField = {
   kind: "object",
   optional: true,
@@ -66,6 +68,7 @@ const agentSwitchField = {
       from: { kind: "object", optional: true, fields: modelPairFields },
     } },
     forRole: { kind: "literal", value: true, optional: true },
+    codexSpeed: { ...codexSpeedField, optional: true },
   },
 } as const;
 
@@ -3611,6 +3614,18 @@ export const wireMessageTable = {
       ...modelPairFields,
     },
   },
+  "agent.speed.restart": {
+    direction: "client-to-server",
+    fields: {
+      type: { kind: "literal", value: "agent.speed.restart" },
+      requestId: requestIdField,
+      nodeId: nodeIdField,
+      agentId: requiredIdentifier,
+      occurrenceId: occurrenceIdField,
+      epoch: epochField,
+      codexSpeed: codexSpeedField,
+    },
+  },
   // Forget has no session lease, so terminal, pane, and occurrence identify the starting launch.
   // The optional field carries Herdr's raw name with the pane-scoped Forget request.
   "agent.forget": {
@@ -3993,6 +4008,7 @@ export const wireMessageTable = {
     fields: {
       type: { kind: "literal", value: "agent.state" },
       agentSwitch: agentSwitchField,
+      codexSpeed: { ...codexSpeedField, optional: true },
       // The agent is away for its open switch: nothing reaches it until it is back.
       away: { kind: "boolean", optional: true },
       slashCommands: { ...slashCommandListField, optional: true },
@@ -5120,6 +5136,20 @@ export const wireMessageTable = {
       occurrenceId: occurrenceIdField,
       ...modelPairFields,
       outcome: { kind: "enum", values: AGENT_MODEL_RESTART_OUTCOMES },
+      sessionId: { ...nonEmptyStringField, optional: true },
+      switchId: { ...nonEmptyStringField, optional: true },
+    },
+  },
+  "agent.speed.restart.result": {
+    direction: "server-to-client",
+    fields: {
+      type: { kind: "literal", value: "agent.speed.restart.result" },
+      requestId: requestIdField,
+      nodeId: nodeIdField,
+      agentId: requiredIdentifier,
+      occurrenceId: occurrenceIdField,
+      codexSpeed: codexSpeedField,
+      outcome: { kind: "enum", values: AGENT_RESTART_OUTCOMES },
       sessionId: { ...nonEmptyStringField, optional: true },
       switchId: { ...nonEmptyStringField, optional: true },
     },
