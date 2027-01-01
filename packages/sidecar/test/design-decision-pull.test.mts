@@ -279,9 +279,16 @@ void test("kept follows distinguishes a pinned Codex model from an observed mode
   const pinned = candidates();
   assert.deepEqual(pinned.map(row => row.modelEvidence), [["codex-cli-pin", "observed"]]);
   state.login = { kind: "pool", connector: {} } as SeatLogin;
-  const result = await read(await input("Unverified route"));
+  const unverified = await input("Unverified route");
+  let confirmations = 0;
+  const confirm = state.onConfirm;
+  state.onConfirm = () => { confirmations += 1; return confirm(); };
+  const result = await read(unverified), calls = state.calls.length;
+  assert.deepEqual((await read({ ...unverified, mode: "cached" })).reasons, []);
+  assert.equal(state.calls.length, calls);
+  assert.equal(confirmations, 0);
   assert.deepEqual(result.reasons, []);
-  assert.match(result.designDecisionAdvisories?.join() ?? "", /could not save/iu);
+  assert.deepEqual(result.designDecisionAdvisories, []);
   state.observed = model => model === openai.model ? anthropic.model : model;
   assert.equal((await read(await input("Different model"))).reasons[0]?.kind, "design-decision-not-read");
   assert.deepEqual(candidates(), pinned);
