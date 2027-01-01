@@ -54,8 +54,8 @@ function world(context: TestContext) {
   const machine = { admitted: true, terminals: true, signedIn: true, moving: undefined as UpdateHold | undefined, update: { command: "SECRET-COMMAND", build: "new" } as { command: string; build: string; needsPassword?: true } | undefined };
 
   const kinds = ["claude", "gemini"];
-  const reading: { status: string; rosterComplete: boolean; build?: string } =
-    { status: "feed-available", rosterComplete: true, build: "old" };
+  const reading: { status: string; rosterComplete: boolean; build?: string; agentCliPresence?: { claude?: string; codex?: string; gemini?: string; muse?: string } } =
+    { status: "feed-available", rosterComplete: true, build: "old", agentCliPresence: { claude: "present", codex: "present" } };
   /** Every check the host started; `answer` settles the oldest one still open. */
   const checks: { target: Reply; verdict: PromiseWithResolvers<MachineUpdateCheck>; signal: AbortSignal }[] = [];
   const held = { checks: false };
@@ -147,8 +147,9 @@ function world(context: TestContext) {
   return { start, machine, answer, opens, ends, sent, count, logs, filesHolding, kinds, checks, held, host, reading };
 }
 
-async function clicked(context: TestContext, line: Reply = sentLine) {
+async function clicked(context: TestContext, line: Reply = sentLine, installedKinds?: readonly string[]) {
   const state = world(context);
+  if (installedKinds !== undefined) state.kinds.splice(0, state.kinds.length, ...installedKinds);
   const sidecar = state.start();
   state.opens(line);
   const runId = randomUUID();
@@ -533,6 +534,70 @@ for (const scenario of [
     }
   });
 }
+
+for (const scenario of [
+  { name: "one missing program", presence: { claude: "missing", codex: "present" }, expected: "Updated. Claude is missing" },
+  { name: "two missing programs", presence: { claude: "missing", codex: "missing" }, expected: "Updated. Claude, Codex are missing" },
+] as const) {
+  void test(`CAI-8300: ${scenario.name}`, async (context) => {
+    const state = await clicked(context, sentLine, ["claude", "codex"]);
+    state.reading.agentCliPresence = scenario.presence;
+    state.ends(0);
+    await state.sidecar.tick();
+    state.sidecar.updates.reported(NODE, "new");
+    const run = (await state.sidecar.state())!;
+    assert.equal(machineUpdateLine({}, run as never), scenario.expected);
+    assert.equal(machineUpdateOutcome(run as never), "updated");
+    assert.equal(state.checks.length, 0);
+  });
+}
+
+void test("CAI-8300: a later missing report updates a subscribed page", async (context) => {
+  const state = await clicked(context, sentLine, ["claude"]);
+  state.ends(0);
+  await state.sidecar.tick();
+  state.sidecar.updates.reported(NODE, "new");
+  const page = state.sidecar.operator();
+  await state.sidecar.call({ type: "machine.update.subscribe" }, page);
+  state.reading.agentCliPresence = { claude: "missing" };
+  state.sidecar.updates.statusChanged(NODE);
+  assert.equal(machineUpdateLine({}, page.frames.at(-1)!.runs![0]! as never), "Updated. Claude is missing");
+  assert.equal(page.frames.length, 2);
+});
+
+void test("CAI-8300: an unreported program has no finding", async (context) => {
+  const state = await clicked(context, sentLine, ["claude", "codex"]);
+  state.reading.agentCliPresence = { claude: "missing", codex: "present" };
+  state.ends(0);
+  await state.sidecar.tick();
+  state.sidecar.updates.reported(NODE, "new");
+  assert.equal(machineUpdateLine({}, (await state.sidecar.state())! as never), "Updated. Claude is missing");
+  state.reading.agentCliPresence = { codex: "present" };
+  state.sidecar.updates.statusChanged(NODE);
+  assert.equal(machineUpdateLine({}, (await state.sidecar.state())! as never), "Updated");
+});
+
+void test("CAI-8300: unreported Gemini and Muse are not missing", async (context) => {
+  const state = await clicked(context, sentLine, ["claude", "gemini", "muse"]);
+  state.reading.agentCliPresence = { claude: "present" };
+  state.ends(0);
+  await state.sidecar.tick();
+  state.sidecar.updates.reported(NODE, "new");
+  assert.equal(machineUpdateLine({}, (await state.sidecar.state())! as never), "Updated");
+});
+
+void test("CAI-8300: a missing program when the machine goes offline", async (context) => {
+  const state = await clicked(context, sentLine, ["claude"]);
+  state.reading.agentCliPresence = { claude: "missing" };
+  state.ends(0);
+  await state.sidecar.tick();
+  state.sidecar.updates.reported(NODE, "new");
+  assert.equal(machineUpdateLine({}, (await state.sidecar.state())! as never), "Updated. Claude is missing");
+  state.reading.status = "feed-unavailable";
+  delete state.reading.agentCliPresence;
+  state.sidecar.updates.statusChanged(NODE);
+  assert.equal(machineUpdateLine({}, (await state.sidecar.state())! as never), "Updated");
+});
 
 void test("CAI-8288: restarting while checking starts no agent", async (context) => {
   const state = await clicked(context);

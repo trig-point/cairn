@@ -41,7 +41,7 @@ export function updateLine(run: MachineUpdateRun): string {
     case "unfinished":
     case "waiting": return "Updating";
     case "checking": return run.check?.reason ?? "Checking";
-    case "updated": return "Updated";
+    case "updated": return run.check?.reason === undefined ? "Updated" : `Updated. ${run.check.reason}`;
     case "failed":
       if (run.check?.state === "failed") return run.check.reason ?? "Check failed";
       if (run.state === "not-started") return "Update did not start";
@@ -125,7 +125,7 @@ export function machineUpdateLine(machine: MachineUpdateStatus, run: MachineUpda
   if (standing === undefined) return undefined;
   if (standing.kind === "host") return standing.text;
   if (standing.kind === "checking") return run === undefined ? "Checking" : updateLine(run);
-  if (standing.kind !== "offer") return standing.kind === "updating" ? "Updating" : "Updated";
+  if (standing.kind !== "offer") return standing.kind === "updating" ? "Updating" : run === undefined ? "Updated" : updateLine(run);
   const { failure } = standing;
   const parts = [
     ...(failure === undefined ? [] : [updateLine(failure), updateReason(failure, standing.offered)]),

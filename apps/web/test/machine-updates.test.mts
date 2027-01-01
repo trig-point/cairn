@@ -151,6 +151,12 @@ void test("a finished update hides once dismissed or past its five-minute window
   useSeenUpdates.setState({ seen: {} });
 });
 
+void test("CAI-8300: a missing program can be dismissed for its update", () => {
+  const run = ran("exited", { exitCode: 0, reportedBuild: WANTED, check: { state: "passed", reason: "Claude is missing" } });
+  assert.equal(isUpdateShown(run, { runId: FIRST, completedAt: 1_000 }, 1_000 + UPDATED_NOTICE_TTL_MS), true);
+  assert.equal(isUpdateShown(run, { runId: FIRST, completedAt: 1_000, dismissed: true }, 1_000), false);
+});
+
 const report: HarnessReport = {
   cairn: { status: "read", value: { version: "0.1.0", build: OLD, generation: 1 } }, agentConfig: { status: "read", value: { result: "success", commit: OLD, time: "2026-12-26T21:00:00.000Z", reason: "" } },
   claudeCode: { status: "read", value: { version: "2.0.0" } }, codex: { status: "read", value: { version: "0.1.0" } },
@@ -379,6 +385,27 @@ void test("an updated machine does not offer Check again", () =>
     await line(page).getByRole("button", { name: `Dismiss update for ${NODE}` }).click();
     await line(page).waitFor({ state: "detached" });
     await listed(page, ran("exited", { exitCode: 0, reportedBuild: WANTED, check: { state: "passed" } }));
+    assert.equal(await line(page).count(), 0);
+  }));
+
+void test("CAI-8300: a dismissed missing program stays hidden when read again", () =>
+  withFleet(async (page) => {
+    const current = notBehind();
+    await page.evaluate((next) => window.storyFleet!.push(next), { ...current, feeds: current.feeds.map((feed) => {
+      const offered = { ...feed };
+      delete offered.updateCommand;
+      delete offered.updateBuild;
+      return offered;
+    }) });
+    await listed(page, ran("running"));
+    await line(page).getByText("Updating").waitFor();
+    const run = ran("exited", { exitCode: 0, reportedBuild: WANTED, check: { state: "passed", reason: "Claude is missing" } });
+    await listed(page, run);
+    await line(page).getByText("Updated to aaaaaaa").waitFor();
+    assert.equal(await line(page).getByText("Claude is missing").count(), 1);
+    await line(page).getByRole("button", { name: `Dismiss update for ${NODE}` }).click();
+    await line(page).waitFor({ state: "detached" });
+    await listed(page, run);
     assert.equal(await line(page).count(), 0);
   }));
 
