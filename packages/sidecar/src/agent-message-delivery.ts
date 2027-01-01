@@ -220,10 +220,15 @@ export class AgentMessageDelivery {
     try {
       // Only the oldest message of a target may be typed, so two keep their order.
       const busy = new Set<string>(this.#tries.keys());
+      const terminals = new Map<string, boolean>();
       const open = this.#options.store.open();
       for (const message of open) {
         if (!this.#tries.has(message.targetKey)) continue;
-        try { busy.add(agentMessageTargetKey(this.#target(message))); } catch (error) { this.#options.diagnostics(error); }
+        try {
+          busy.add(agentMessageTargetKey(this.#target(message)));
+          const found = this.#find(message);
+          if (typeof found === "object" && !("gone" in found)) this.#queueTerminal(message, found, terminals);
+        } catch (error) { this.#options.diagnostics(error); }
       }
       for (const message of open) {
         if (message.state !== "held") {
@@ -232,7 +237,7 @@ export class AgentMessageDelivery {
           busy.add(message.targetKey);
           continue;
         }
-        try { this.#considerHeld(message, busy); } catch (error) { this.#options.diagnostics(error); }
+        try { this.#considerHeld(message, busy, terminals); } catch (error) { this.#options.diagnostics(error); }
       }
       this.#cancelTick();
       if (open.length === 0) return;
@@ -245,7 +250,15 @@ export class AgentMessageDelivery {
     }
   }
 
-  #considerHeld(message: SavedAgentMessage, busy: Set<string>): void {
+  #queueTerminal(message: SavedAgentMessage, pane: Found, terminals: Map<string, boolean>): boolean {
+    const key = JSON.stringify([pane.nodeId, pane.terminalId]);
+    const switched = this.#successor(message) !== undefined;
+    const earlier = terminals.get(key);
+    terminals.set(key, earlier === true || switched);
+    return earlier === true || (earlier === false && switched);
+  }
+
+  #considerHeld(message: SavedAgentMessage, busy: Set<string>, terminals: Map<string, boolean>): void {
     const targetKey = agentMessageTargetKey(this.#target(message));
     const route = this.#route(message);
     if (route === "unreadable") { busy.add(targetKey); return; }
@@ -253,7 +266,9 @@ export class AgentMessageDelivery {
     const pane = typeof found === "object" && !("gone" in found) ? found : undefined;
     if (route === "posted") return this.#posted(message, pane);
     const may = this.#stillAllowed(message, pane);
-    if (typeof may === "object" || this.#expire(message, found) || busy.has(targetKey)) return;
+    if (typeof may === "object" || this.#expire(message, found)) return;
+    const terminalBusy = pane !== undefined && this.#queueTerminal(message, pane, terminals);
+    if (busy.has(targetKey) || terminalBusy) return;
     busy.add(targetKey);
     if (may !== "yes") return;
     if (route === "direct" && pane !== undefined) return this.#start(message, pane);
@@ -262,10 +277,14 @@ export class AgentMessageDelivery {
     if (typeof result === "object") this.#abandon(message, result.refused);
   }
 
+  #successor(message: SavedAgentMessage) {
+    const ref = messageAgentRef(agentOf(message.target));
+    return ref === undefined ? undefined : this.#options.successor?.(ref);
+  }
+
   #target(message: SavedAgentMessage): MessageAgent {
     const original = agentOf(message.target);
-    const ref = messageAgentRef(original);
-    const successor = ref === undefined ? undefined : this.#options.successor?.(ref);
+    const successor = this.#successor(message);
     if (successor === undefined) return original;
     const [agentKind, sessionId] = JSON.parse(successor.sessionRef.value) as [string, string];
     const target = { ...original, node: successor.ref.node, agentKind, sessionId, name: successor.name };
@@ -429,10 +448,13 @@ export class AgentMessageDelivery {
         this.#settle(message, "written", occurrenceId);
       };
       // Asked at the write: a turn may have begun since the claim.
+      const switched = this.#successor(message) !== undefined;
       const current = () => {
+        const follows = switched || this.#successor(message) !== undefined;
+        if (!follows && !idleOnly) return true;
         const now = this.#find(message);
-        return typeof now === "object" && !("gone" in now) && now.nodeId === nodeId && now.sessionId === sessionId
-          && now.occurrenceId === occurrenceId && (!idleOnly || !now.working);
+        return typeof now === "object" && !("gone" in now) && now.occurrenceId === occurrenceId
+          && (!follows || (now.nodeId === nodeId && now.sessionId === sessionId)) && (!idleOnly || !now.working);
       };
       const answer = await input.handleClientMessage(
         { type: "session.prompt", requestId, nodeId, sessionId, occurrenceId, epoch: lease.epoch, prompt: this.#dated(message),

@@ -323,7 +323,10 @@ export function mayStillType(fleet: Pick<Fleet, "feed" | "hidden" | "successor">
   const link = fleet.successor?.(observed, child)?.ref;
   const before = fleet.successor?.(sender.parentRef, child)?.ref;
   if (link === undefined && before === undefined && observed.kind !== sender.parentRef.kind) return "yes";
-  return sameRef(link ?? observed, before ?? sender.parentRef) ? "yes" : { refused: "your parent changed. Send it again" };
+  const previousParent = resolveFleetParentRef(agents, fleetParentRefFromWire(before ?? sender.parentRef));
+  const currentParent = link === undefined ? parent : resolveFleetParentRef(agents, fleetParentRefFromWire(link));
+  return sameRef(link ?? observed, before ?? sender.parentRef) || (previousParent !== undefined && previousParent === currentParent)
+    ? "yes" : { refused: "your parent changed. Send it again" };
 }
 
 type Send = Readonly<{

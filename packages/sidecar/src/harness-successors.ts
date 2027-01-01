@@ -128,11 +128,11 @@ export function harnessSuccessors(database: () => DatabaseSync | undefined, repo
     return candidates.map(row => chain(rows, row)).find(path => path && candidates.every(candidate => path.includes(candidate)))?.at(-1)?.successor ?? undefined;
   }
 
-  function predecessors(keys: readonly string[]): StableRef[] {
+  function predecessors(keys: readonly string[]): StableRef[][] {
     const rows = links();
     return rows.flatMap(({ predecessor }) => {
       const successor = follow(rows, predecessor.ref);
-      return successor !== undefined && keys.includes(refKey(successor.ref)) ? [predecessor.ref, predecessor.sessionRef] : [];
+      return successor !== undefined && keys.includes(refKey(successor.ref)) ? [[predecessor.ref, predecessor.sessionRef]] : [];
     });
   }
 
@@ -144,8 +144,8 @@ export function harnessSuccessors(database: () => DatabaseSync | undefined, repo
         : rows.filter(({ predecessor }) => sameIdentity(predecessor, current)))
         .some(row => row.successor === null);
     },
-    predecessors: (reference: StableRef) => predecessors([refKey(reference)]),
-    inboxPredecessors: (keys: readonly string[]) => predecessors(keys).map(refKey),
+    predecessors: (reference: StableRef) => predecessors([refKey(reference)]).flat(),
+    inboxPredecessors: (keys: readonly string[]) => predecessors(keys).map(refs => refs.map(refKey)),
   };
 }
 

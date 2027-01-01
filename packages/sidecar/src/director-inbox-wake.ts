@@ -103,7 +103,9 @@ export function directorInboxWake(options: DirectorInboxWakeOptions): Readonly<{
     const key = ownerKey(recipient.ref);
     const existing = states.get(key);
     if (existing !== undefined && existing.recipient.kind !== recipient.kind) existing.cancel();
-    let state = inheritWakeHistory(recipient, existing?.recipient.kind === recipient.kind ? existing : undefined);
+    const predecessors = [...options.predecessors?.(recipient.ref) ?? [],
+      ...recipient.provenAlias === undefined ? [] : options.predecessors?.(recipient.provenAlias) ?? []];
+    let state = existing?.recipient.kind === recipient.kind ? existing : undefined;
     if (state === undefined && recipient.kind === "orchestrator" && recipient.provenAlias !== undefined) {
       const aliasKey = ownerKey(recipient.provenAlias);
       const aliased = aliasKey === key ? undefined : states.get(aliasKey);
@@ -112,6 +114,7 @@ export function directorInboxWake(options: DirectorInboxWakeOptions): Readonly<{
         state = aliased;
       }
     }
+    if (predecessors.length > 0) state = inheritWakeHistory(recipient, state, predecessors);
     state ??= {
       recipient, active: true, reads: 0, sending: false, cancel: () => {}, schedules: new Map<string, Schedule>(),
       promptedAt: -Infinity, unread: 0, marked: false, urgentRetryAt: -Infinity, retryAt: -Infinity,
@@ -121,18 +124,21 @@ export function directorInboxWake(options: DirectorInboxWakeOptions): Readonly<{
     return state;
   }
 
-  function inheritWakeHistory(recipient: Recipient, state: State | undefined): State | undefined {
-    for (const ref of [...options.predecessors?.(recipient.ref) ?? [],
-      ...recipient.provenAlias === undefined ? [] : options.predecessors?.(recipient.provenAlias) ?? []]) {
+  function inheritWakeHistory(recipient: Recipient, state: State | undefined, predecessors: readonly HostInboxOwner["ref"][]): State | undefined {
+    const refs = recipient.provenAlias === undefined ? predecessors : [recipient.provenAlias, ...predecessors];
+    for (const ref of refs) {
       const predecessorKey = ownerKey(ref);
       const previous = states.get(predecessorKey);
-      if (previous?.recipient.kind !== recipient.kind) continue;
+      if (predecessorKey === ownerKey(recipient.ref) || previous?.recipient.kind !== recipient.kind) continue;
       previous.cancel();
       states.delete(predecessorKey);
       if (state === undefined) state = previous;
       else {
+        previous.active = false;
+        state.promptedAt = Math.max(state.promptedAt, previous.promptedAt);
+        state.unread = Math.max(state.unread, previous.unread);
         for (const [entry, schedule] of previous.schedules) {
-          if (!state.schedules.has(entry)) state.schedules.set(entry, schedule);
+          if (schedule.retryAt > (state.schedules.get(entry)?.retryAt ?? -Infinity) || !state.schedules.has(entry)) state.schedules.set(entry, schedule);
         }
       }
     }

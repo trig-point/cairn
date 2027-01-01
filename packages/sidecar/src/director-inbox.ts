@@ -242,12 +242,18 @@ function neighbors(db: DatabaseSync, key: string): string[] {
 const inboxPredecessors = new WeakMap<DatabaseSync, NonNullable<Options["inboxPredecessors"]>>();
 
 function inboxKeys(db: DatabaseSync, key: string, onError?: (error: unknown) => void): DirectorKeys {
-  const keys = aliasKeys(db, key, onError);
+  return inheritInboxKeys(db, aliasKeys(db, key, onError), onError);
+}
+
+function inheritInboxKeys(db: DatabaseSync, keys: DirectorKeys, onError?: (error: unknown) => void): DirectorKeys {
   const predecessors = inboxPredecessors.get(db)?.(keys) ?? [];
-  const inherited = predecessors.flatMap(ref => {
-    const aliases = aliasKeys(db, ref, onError);
-    return aliases.some(alias => cairnKey(alias) && !predecessors.includes(alias)) ? [] : aliases;
+  const inherited = predecessors.flatMap(refs => {
+    const aliases = new Set(refs.flatMap(ref => aliasComponent(db, ref, false)));
+    if ([...aliases].filter(cairnKey).length <= 1) return [...aliases];
+    onError?.(new Error(aliasConflict));
+    return [];
   });
+  const [key] = keys;
   return [key, ...new Set([...keys.slice(1), ...inherited].filter(ref => ref !== key))];
 }
 
@@ -856,7 +862,8 @@ export function hostInboxStorage(store: () => DatabaseSync, onError: (error: unk
       if ([...component].filter(cairnKey).length > 1) {
         return inboxRefusal("unavailable", "Inbox aliases are not settled");
       }
-      const count = db.prepare(`SELECT count(*) AS count FROM (${waitingInboxRows(false)})`).get(JSON.stringify([...component]), null)?.count;
+      const keys = inheritInboxKeys(db, [key, ...[...component].filter(alias => alias !== key)], onError);
+      const count = db.prepare(`SELECT count(*) AS count FROM (${waitingInboxRows(false)})`).get(JSON.stringify(keys), null)?.count;
       return typeof count === "number" && Number.isSafeInteger(count)
         ? { kind: "count" as const, count } : inboxRefusal("unavailable", "Inbox count unavailable");
     }, true),

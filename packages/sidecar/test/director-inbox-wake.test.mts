@@ -167,7 +167,7 @@ async function fixture(context: TestContext, enableOrchestrator = false) {
       isConnected: () => port.connected, holdsOperatorView: () => false,
       leases: { claim: (...args) => { claims += 1; return registry.claim(...args); }, release: (...args) => registry.release(...args) },
       input: { handleClientMessage: input.handleClientMessage.bind(input), occupiedLine: (target, guard) => {
-        const isReplacement = target.sessionId === "session-other" && successors.successor(poster) !== undefined;
+        const isReplacement = target.sessionId === "session-other" && orchestrator.realDiscovery;
         if (target.sessionId !== "session-orch" && !isReplacement) return input.occupiedLine(target, guard);
         orchestrator.checks.push(guard);
         const meanwhile = port.onScreenRead;
@@ -210,8 +210,8 @@ async function fixture(context: TestContext, enableOrchestrator = false) {
   };
   const host = () => instance.inbox.hostInbox;
   const owner = { ref: poster };
-  const mail = (box: HostInboxBox, question = false, urgent?: { kind: "live-fault"; reason: string }) => {
-    const result = host().send(owner, { id: randomUUID(), senderRef: successor, text: "New mail", written: "test", question, ...(urgent && { urgent }) },
+  const mail = (box: HostInboxBox, question = false, urgent?: { kind: "live-fault"; reason: string }, recipient: HostInboxOwner = owner) => {
+    const result = host().send(recipient, { id: randomUUID(), senderRef: successor, text: "New mail", written: "test", question, ...(urgent && { urgent }) },
       { box, priority: "normal", senderName: "Other", senderMachine: node, ...(urgent && { senderRole: "director", senderRelation: "your" }) });
     assert.equal(result.kind, "committed");
     orchestrator.changed();
@@ -713,6 +713,19 @@ for (const state of ["waiting", "acknowledged", "urgent already attempted", "ord
     assert.equal(fake.typed.length, state === "waiting" || alreadySent ? 1 : 0);
   });
 }
+
+void test("inherited wake history keeps the successor's own session reminder", { timeout }, async context => {
+  const fake = await fixture(context, true);
+  fake.orchestrator.realDiscovery = true;
+  fake.mail("lanes");
+  await fake.advance(15_000);
+  fake.mail("lanes", false, undefined, { ref: successor });
+  await fake.advance(15_000);
+  assert.deepEqual(times(fake.typed), [15_000, 30_000]);
+  fake.switchOrchestrator(true);
+  await fake.advance(WAKE_INTERVAL_MS - 1);
+  assert.deepEqual(times(fake.typed), [15_000, 30_000]);
+});
 
 void test("unread urgent mail wakes a busy orchestrator once when it becomes idle", { timeout }, async context => {
   const { advance, mail, status, typed, orchestrator, host, port } = await fixture(context, true);

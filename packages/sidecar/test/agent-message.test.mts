@@ -131,11 +131,13 @@ void test("a queued parent message waits for its successor to appear in the comp
   lane.parent = "next-orch";
   const ref = { kind: "cairn", node: listed("boss").node, value: "c-next-orch" } as const;
   const successor = (reference: Parameters<HarnessSuccessor>[0]) => reference.value !== "c-a-orch" ? undefined : {
-    ref, name: "next-orch", agentId: "next-orch", sessionRef: { kind: "session" as const, node: ref.node, value: '["codex","next-session"]' },
+    ref, name: "next-orch", agentId: "next-orch", sessionRef: { kind: "session" as const, node: ref.node, value: '["claude","s-next-orch"]' },
   };
   assert.equal(recheck(successor), "yes");
-  lane.parent = "different-orch";
   lane.sessionLink = true;
+  world.agents.push({ name: "next-orch", node: ref.node });
+  assert.equal(recheck(successor), "yes", "the session and Cairn refs resolve to the same successor");
+  lane.parent = "different-orch";
   world.agents.push({ name: lane.parent, node: parent.node });
   assert.deepEqual(recheck(successor), { refused: "your parent changed. Send it again" });
 });
