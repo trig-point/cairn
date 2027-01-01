@@ -2,7 +2,6 @@ import { LOCAL_TOOL_HANG_CEILING_MS } from "./outside-command-limits.ts";
 import { ConfigPublicationError, type ConfigWriteOperations } from "@cairn/contract/config-writer";
 import { spawn } from "node:child_process";
 import { createDockerBackendSelector, securePrivateDirectory } from "@cairn/host-service";
-import { CLIPROXY_LOG_TMPFS_MB } from "@cairn/host-service/cliproxy-install";
 import { randomUUID, X509Certificate } from "node:crypto";
 import { addAbortListener } from "node:events";
 import { existsSync } from "node:fs";
@@ -38,6 +37,7 @@ export type { DockerCommandResult, DockerOutputMode, DockerProgramRunner, ModelG
 
 export const TEAMCLAUDE_IMAGE = MODEL_GATEWAY_IMAGES.claude.reference;
 export const CODEX_LB_IMAGE = MODEL_GATEWAY_IMAGES.codex.reference;
+const CLIPROXY_LOG_TMPFS_MB = 16;
 export { CAIRN_CREATED_LABEL } from "./model-gateway-record.ts";
 
 export function teamClaudeCaPath(stateDirectory: string): string {

@@ -18,7 +18,6 @@ export const CONFIG_PROBLEM = "CLIProxyAPI config differs from the managed setti
 export const VOLUME_FAILURE = "CLIProxyAPI volume could not be verified.";
 export const STOPPED = "CLIProxyAPI container is stopped.";
 
-export const CLIPROXY_LOG_TMPFS_MB = 16;
 // main.log rotates at 10 MB. A 12 MB limit leaves room for error records.
 export const CLIPROXY_LOG_LIMIT_MB = 12;
 export const LOG_LIMIT_UNCONFIRMED = "CLIProxyAPI did not confirm the log limit.";
