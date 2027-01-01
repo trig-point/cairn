@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { AgentKillAckMessage, AgentKillReportMessage, ClientMessage, ServerMessage } from "@cairn/contract";
+import { CAIRN_COMMANDS } from "@cairn/contract/command-help";
 import { LANE_STOP_USAGE, runLaneStopCommand, type LaneStopRuntime } from "../src/lane-stop.ts";
 import { agent, fakePlane, feed, HERE, ROSTER, THERE, under, UP, type Fake, type Script as LaneScript } from "./fake-lane-plane.mts";
 
@@ -127,6 +128,7 @@ void test("only the lane's parent, the director or the operator may stop it", as
   }
   const lane = await run(["build-1"], {}, { CAIRN_AGENT_KIND: "lane" });
   assert.deepEqual([lane.code, lane.connects, lane.warned], [1, 0, ["cairn: stop refused: lanes do not stop lanes"]]);
+  assert.deepEqual(CAIRN_COMMANDS.get("lane stop")?.[2], ["operator", "director", "orchestrator"]);
   const blind = await run(["build-1"], { feeds: [feed(THERE, "feed-available")] }, inPane("crew-orch"));
   assert.deepEqual([blind.code, blind.warned, kills(blind.fake)], [1, ["cairn: this machine's feed is unavailable; retry"], []]);
 });

@@ -332,6 +332,7 @@ const memberSchema = zod.object({
   workflowStateName: label(200),
   category: workflowCategorySchema,
   priorityRank: count.nullable(),
+  postMergeStatus: label(200).optional(),
   /** Pending: a read the stage needs has not confirmed yet. Unknown: a confirmed read left it unreadable. */
   stage: zod.enum(["not-done", "completed-not-merged", "merged", "done-without-pr", "pending", "unknown"]),
   completedAt: timestamp.nullable(),
@@ -494,6 +495,15 @@ export const projectDetailSchema = zod.object({
   mirror: zod.object({ state: zod.enum(["synced", "pending", "stale", "failed"]), at: timestamp }).strict().nullable(),
 }).strict();
 export type ProjectDetail = zod.output<typeof projectDetailSchema>;
+
+export function workflowProblemLines(workflow: ProjectDetail["workflow"], noAccess: readonly string[] = []): { failedReads: string[]; notes: string[] } {
+  const problems = workflow?.problems ?? [];
+  return {
+    failedReads: problems.filter((problem) => problem.kind !== "status" && (problem.kind !== "access" || !noAccess.includes(problem.owner))).map((problem) => problem.text),
+    notes: problems.filter((problem) => problem.kind === "status").map((problem) => problem.text),
+  };
+}
+
 
 /** Under this many durations a percentile says nothing, so none is given. */
 export const NUMBER_MIN_DURATIONS = 10;
