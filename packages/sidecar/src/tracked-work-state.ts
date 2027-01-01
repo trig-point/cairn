@@ -16,6 +16,7 @@ import {
   type TrackedState,
   type WorkflowCategory,
 } from "@cairn/contract/tracked-work";
+import type { ProjectDetail } from "@cairn/contract/tracked-work-page";
 import { issueKeyOf, refKey, requestKey, type IssueKey } from "./tracked-work-keys.ts";
 import type { StoredObservation } from "./tracked-work-store.ts";
 
@@ -74,6 +75,7 @@ export type ItemEvidence = Readonly<{
   workflowRepositories?: readonly string[];
   clearedWorkflowRepository?: boolean;
   workflowTeams?: readonly StoredObservation<"workflow-teams">[];
+  ticketMoveProblems?: NonNullable<ProjectDetail["failedReads"]>;
 }>;
 
 export function resolvePostMerge(item: TrackedItem, evidence: Pick<ItemEvidence, "project" | "workflow" | "workflowRepositories" | "clearedWorkflowRepository">) {
@@ -86,7 +88,7 @@ export function resolvePostMerge(item: TrackedItem, evidence: Pick<ItemEvidence,
   const declared = postMerge === undefined ? [] : postMergeStatusNames(postMerge);
   const final = postMerge?.onVerify ?? postMerge?.onDeploy ?? postMerge?.onMerge;
   const failure = own === undefined ? (latest?.latest.failure === "workflow-multiple-repositories" ? latest : workflow)?.latest.failure ?? null : null;
-  return { repository, workflow, postMerge, declared, waiting: declared.filter((name) => name !== final), failure };
+  return { repository, latest, workflow, postMerge, declared, waiting: declared.filter((name) => name !== final), failure };
 }
 
 export const waitsAfterMerge = (member: Pick<Member, "category" | "workflowStateName">, waiting: readonly string[]): boolean =>

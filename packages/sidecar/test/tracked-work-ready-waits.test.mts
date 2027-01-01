@@ -1016,9 +1016,35 @@ void test("a blocker on a ticket another project holds blocks readiness, an unkn
   assert.deepEqual([run.answer(itemId).waits, run.waits.answer(run.store.item(itemId)!, STALE_MS).judged], [[], "readiness-not-confirmed"], "ambiguous task whose plan state is unknown is not read");
 });
 
+void test("a skipped holder stays current for another project's ready wait", (context) => {
+  const run = host(context);
+  const asker = run.register("asker");
+  const holder = run.register("holder", false);
+  run.membership("holder", { "FAKE-19": "unstarted" });
+  run.later(70);
+  run.membership("asker", {});
+  run.keel("asker", [{ ticket: "FAKE-19" }]);
+  run.links("FAKE-19");
+  const waits = new ReadyWaits({ store: run.store, fleet: () => fleetOf(), hasTeam: () => true, now: () => run.state.now,
+    staleAfterFor: (item) => item.itemId === holder ? 2 * STALE_MS : STALE_MS });
+  waits.evaluate(run.store.item(asker)!, STALE_MS);
+  assert.deepEqual(waits.answer(run.store.item(asker)!, STALE_MS).waits.map(({ issueRef }) => issueRef.externalId), ["id-FAKE-19"]);
+});
+
 /** Linear's answer to a plan key that no tracked ticket has: the issue behind it, or none. */
 const linearAnswers = (run: ReturnType<typeof host>, name: string, key: string | null) => run.store.saveOutsideTickets("linear", new Map([[name, { failure: null,
   answer: { readAt: at(run.state.now), ticket: key === null ? null : { issueId: `id-${key}`, key, url: `${LINEAR}/cai/issue/${key}`, statusName: "Todo", category: "unstarted" as const, blockedBy: [], descriptionWait: null } } }]]));
+
+void test("a skipped project does not extend an outside ticket's freshness", (context) => {
+  const run = host(context), itemId = run.register("board");
+  linearAnswers(run, "FAKE-19", "FAKE-19");
+  run.later(100);
+  run.membership("board", {});
+  run.keel("board", [{ ticket: "FAKE-19" }]);
+  const waits = new ReadyWaits({ store: run.store, fleet: () => fleetOf(), hasTeam: () => true, now: () => run.state.now, staleAfterFor: (_item, scope) => scope === "connection" ? STALE_MS : 2 * STALE_MS });
+  waits.evaluate(run.store.item(itemId)!, 2 * STALE_MS);
+  assert.equal(waits.answer(run.store.item(itemId)!, 2 * STALE_MS).judged, "readiness-not-confirmed");
+});
 
 void test("a plan key of a renamed team leaves tickets without a row in doubt until Linear names the ticket, which then is held", async (context) => {
   for (const [name, prefix] of [["not asked yet", "OLD"], ["not found under a prefix no team has", "GONE"]] as const) await context.test(name, (inner) => {

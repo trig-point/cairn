@@ -51,6 +51,14 @@ function board(context: TestContext, members: Members = { "CAI-1": "started" }, 
 type Board = ReturnType<typeof board>;
 const laneIn = (state: "running" | "waiting", minute: number) => fleetOf([laneOn("box", "CAI-1", state, "lane", new Date(START + minute * MINUTE - 1).toISOString())]);
 
+void test("a removed connection's ticket is not current in a board pass", async (context) => {
+  const run = board(context, {}, ["FAKE-19"]), removed = { connectionId: "removed", externalId: "retired" };
+  assert.equal(run.run.store.register({ projectRef: removed, words: "retired", tier: "now", doneCheck: { kind: "merged-prs" } }).kind, "registered");
+  run.run.poll(removed, { "FAKE-19": "unstarted" }, []);
+  for (let count = 0; count < 6; count += 1) { run.run.now += MINUTE; run.run.poll(); await run.passes.pass((id) => id === "removed" ? undefined : STALE_MS, run.signal.signal); }
+  assert.deepEqual(run.entries(), ["FAKE-19 tickets-not-read 1-"]);
+});
+
 void test("a stop counts after five minutes in a row, a step and a stop of normal work on the second pass, each from when it was first seen", async (context) => {
   const it = board(context, { "CAI-1": "started", "CAI-2": "unstarted", "CAI-3": "unstarted", "CAI-4": "completed" }, ["CAI-1", "CAI-2", "CAI-3"]);
   it.questions = [{ id: "ask-1", ticket: "CAI-3" }];

@@ -608,6 +608,26 @@ void test("gateway steps require a current authenticated grant and outlive their
     await saveMoveYes({ at, by: entry.by, how: "button", digest: movePlanDigest(plan) }, environment);
     await saveMoveView({ plan, at, runId: journal.run.id, accepted: true }, environment);
     assert.equal((await route("old"))?.message.question, 36);
+    await context.test("image transfer grants match the accepted image and receiver", async () => {
+      const imagePlan = { ...plan, customCodexImage: `sha256:${"a".repeat(64)}` };
+      const image = { imageId: imagePlan.customCodexImage, receiverKey: "b".repeat(64), planDigest: movePlanDigest(imagePlan) };
+      const beforeOpen = { ...preOpen, receiverKey: undefined };
+      const askImage = async (step: "send-image" | "try-image", machine: string, fields = image) => {
+        await saveMoveQuestion({ question: 38, machine, save: null, stepCall: { action: "dispatch", request: { ...beforeOpen, step, image: fields } } }, environment);
+        return route(machine);
+      };
+      await writeHostMove({ plan: imagePlan, seenAt: at }, environment);
+      await saveMoveView({ plan: imagePlan, at, runId: journal.run.id, accepted: true, imageReceiverKey: image.receiverKey }, environment);
+      assert.equal(await askImage("send-image", "old"), undefined);
+      await saveMoveYes({ at, by: entry.by, how: "button", digest: image.planDigest }, environment);
+      assert.equal(await askImage("send-image", "new"), undefined);
+      assert.equal(await askImage("try-image", "new", { ...image, receiverKey: "c".repeat(64) }), undefined);
+      assert.equal(await askImage("try-image", "new", { ...image, planDigest: "c".repeat(64) }), undefined);
+      assert.equal(await askImage("try-image", "new", { ...image, imageId: `sha256:${"c".repeat(64)}` }), undefined);
+      assert.ok(await askImage("send-image", "old"));
+      assert.ok(await askImage("try-image", "new"));
+      await saveMoveQuestion({ question: 36, machine: "old", save: null, stepCall: { ...dispatch, request: preOpen } }, environment);
+    });
     await record([entry]);
     assert.equal(await route("old"), undefined);
 
