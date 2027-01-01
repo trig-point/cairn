@@ -434,7 +434,7 @@ A paid key is used only when somebody asks for it and is never a silent fallback
 
 - [ ] 10.22 A hand-built codex-lb image crosses to the new machine after the yes and proves that it runs there before the move opens (CAI-8152)
 
-- [ ] 10.23 Cairn remembers which Docker holds the model gateways, and finds it again after a change on Windows (CAI-8090)
+- [ ] 10.23 On Windows, Cairn finds the Docker that holds the model gateways (CAI-8090)
 - [ ] 10.24 The host of a gateway move runs pack and unpack as one pair, and repeats, cancels and resumes both (CAI-8253)
 
 - [ ] 10.26 A gateway move that was given up can be cleaned up, and no new one opens before that (CAI-8196)

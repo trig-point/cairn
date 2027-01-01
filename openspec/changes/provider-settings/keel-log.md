@@ -177,7 +177,8 @@
 - 2027-01-01 | 16.3 | added | missed | Record the live Grok claim and refusal check.
 - 2027-01-01 | 16.4 | added | missed | Read Grok identity from a remote Docker gateway.
 - 2027-01-01 | 16.5 | added | missed | Record the Grok account controls in Settings.
-- 2027-01-01 | 10.28 | added | split | 10.23 learns and finds Docker again. CLI refusal and confirmation get their own ticket.
+- 2027-01-01 | 10.28 | added | split | 10.23 finds Docker by recorded container ID. Engine ID storage, CLI refusal and confirmation get their own ticket.
 - 2027-01-01 | 10.29 | added | split | Connector routing and its Windows check follow 10.23.
 - 2027-01-01 | 10.30 | added | split | The source and destination retain separate engine IDs through a move.
 - 2027-01-01 | 10.13 | dependency | split | The move waits for engine IDs to stay with their own machines.
+- 2027-01-01 | 10.23 | changed | other | On Windows, Cairn finds the Docker that holds the model gateways.

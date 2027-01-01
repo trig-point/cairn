@@ -1,4 +1,4 @@
-import { LOCAL_TOOL_HANG_CEILING_MS } from "./outside-command-limits.ts";
+import { LOCAL_TOOL_HANG_CEILING_MS, WSL_HOLDER_START_MILLISECONDS } from "./outside-command-limits.ts";
 import { ConfigPublicationError, type ConfigWriteOperations } from "@cairn/contract/config-writer";
 import { spawn } from "node:child_process";
 import { createDockerBackendSelector, securePrivateDirectory } from "@cairn/host-service";
@@ -18,10 +18,9 @@ import type { InstallRecord } from "./install-shared-types.ts";
 import { endpointLine, GEMINI_VOLUME } from "./uninstall-gateway-warnings.ts";
 import { IMAGE_ID, type ReceiptItem } from "@cairn/contract/install-receipt";
 import { markInstallReceipt, recordInstallWrite, type ReceiptSite } from "./install-receipt-writes.ts";
-import { ADD_ACCOUNTS_WITH, ADD_GEMINI_KEY_WITH, CAIRN_CREATED_LABEL, validGatewayEngineId, cancelGeminiRemoval, CODEX_SIGN_IN_OWED, GATEWAY_LOGIN_COMMAND, GATEWAY_SIGN_IN_COMPLETE, gatewayPartlyCheckedLine, earlierGatewayPinLine, GATEWAY_MOVE_OPEN, openGatewayMove, resolveInstalledGemini, type ModelGatewayContainerRecord, type ModelGatewayInstallRecord, type ModelGatewayResourceRecord } from "./model-gateway-record.ts";
-import { hasGatewayEngineEvidence, inspectLocalEngine, probeGatewayEngine, readCreatedGatewayEngine, saveGatewayEngine } from "./model-gateway-engine.ts";
+import { ADD_ACCOUNTS_WITH, ADD_GEMINI_KEY_WITH, CAIRN_CREATED_LABEL, cancelGeminiRemoval, CODEX_SIGN_IN_OWED, GATEWAY_LOGIN_COMMAND, GATEWAY_SIGN_IN_COMPLETE, gatewayPartlyCheckedLine, earlierGatewayPinLine, GATEWAY_MOVE_OPEN, openGatewayMove, resolveInstalledGemini, type ModelGatewayContainerRecord, type ModelGatewayInstallRecord, type ModelGatewayResourceRecord } from "./model-gateway-record.ts";
 import { runDockerStream } from "./model-gateway-stream.ts";
-import type { FilterProof, GatewayEngineReading, ModelGatewayRuntime, DockerCommandResult, DockerOutputMode, DockerProgramRunner, DockerArgumentPrivacy, ModelGatewayDockerAdapter, ModelGatewayPlanOverride } from "./model-gateway-runtime.ts";
+import type { FilterProof, ModelGatewayRuntime, DockerCommandResult, DockerOutputMode, DockerProgramRunner, DockerArgumentPrivacy, ModelGatewayDockerAdapter, ModelGatewayPlanOverride } from "./model-gateway-runtime.ts";
 import { readCodexAccountPresence, readCodexDashboardAnswer, readCodexDashboardSetup, withinGatewayReadiness, type DashboardSessionTransport } from "./model-gateway-dashboard.ts";
 import { CODEX_LB_CONTAINER_PORT, CODEX_LB_VOLUME, CodexLoginsProblem, codexSignInStep, ensureCodexLogins, untriedCodexSignIn, type CodexSignIn } from "./codex-lb-logins.ts";
 import { admissionClock, type AdmissionClock } from "./admission-probe.ts";
@@ -276,32 +275,30 @@ const SYSTEM_HEALTH_POLLING: ModelGatewayHealthPolling = {
   wait: (milliseconds) => new Promise<void>((resolveWait) => setTimeout(resolveWait, milliseconds)),
 };
 
-async function chooseGatewayDocker(runOn: (target: "native" | "wsl") => ModelGatewayDockerAdapter["run"],
-  gateway: ModelGatewayInstallRecord | undefined, clock: AdmissionClock, signal?: AbortSignal) {
-  const nativeRun = probeGatewayEngine(runOn("native"), clock, signal);
-  const wslRun = probeGatewayEngine(runOn("wsl"), clock, signal);
-  const read = async (run: ModelGatewayDockerAdapter["run"]) => {
-    const result = await run(["info", "--format", "{{.ID}}|{{.ServerVersion}}"]);
-    const [id, version] = result.stdout.trim().split("|");
-    return { id: result.exitCode === 0 && validGatewayEngineId(id) ? id : undefined,
-      result: result.exitCode === 0 ? { ...result, stdout: version ?? "" } : result, answers: result.exitCode === 0 && !!version };
+type GatewayDockerBackend = "native" | "wsl";
+type ContainerSearch = Readonly<{ kind: "found"; backend: GatewayDockerBackend }>
+  | Readonly<{ kind: "not-found"; native: "absent" | "unavailable"; wsl: "absent" | "unavailable" }>;
+
+export async function findGatewayDocker(runner: DockerProgramRunner, ids: ReadonlySet<string>, clock: AdmissionClock,
+  caller?: AbortSignal): Promise<ContainerSearch> {
+  const args = ["container", "ls", "--all", "--no-trunc", "--format", "{{.ID}}"];
+  const inspect = async (program: string, argumentsList: readonly string[]): Promise<"found" | "absent" | Readonly<{ unavailable: unknown }>> => {
+    try {
+      // WSL may have to start before Docker can answer.
+      const result = await withinGatewayReadiness(clock, clock.now() + WSL_HOLDER_START_MILLISECONDS,
+        signal => runner(program, argumentsList, "capture", signal), false, caller);
+      if (result.exitCode !== 0) return { unavailable: result };
+      return result.stdout.split(/\r?\n/u).some(id => ids.has(id.trim())) ? "found" : "absent";
+    } catch (error) {
+      caller?.throwIfAborted();
+      return { unavailable: error };
+    }
   };
-  const proves = async (run: ModelGatewayDockerAdapter["run"], id: string | undefined) => {
-    const reading = await inspectLocalEngine(run, gateway, signal, { id });
-    return reading.kind === "local" && reading.proven;
-  };
-  const native = await read(nativeRun);
-  const use = (backend: "native" | "wsl", { id, result }: typeof native, proven = false) =>
-    ({ backend, result, reading: id === undefined ? undefined : { kind: "local" as const, id, proven } });
-  const saved = gateway?.engineId;
-  if (native.answers && (saved === undefined ? await proves(nativeRun, native.id) : native.id === saved)) return use("native", native, true);
-  const wsl = await read(wslRun);
-  if (saved !== undefined && wsl.answers && wsl.id === saved) return use("wsl", wsl, true);
-  if (saved !== undefined && native.answers && await proves(nativeRun, native.id)) return use("native", native, true);
-  if (wsl.answers && await proves(wslRun, wsl.id)) return use("wsl", wsl, true);
-  if (native.answers) return use("native", native);
-  if (wsl.answers) return use("wsl", wsl);
-  return undefined;
+  const native = await inspect("docker", args);
+  if (native === "found") return { kind: "found", backend: "native" };
+  const wsl = await inspect("wsl.exe", ["--exec", "docker", ...args]);
+  return wsl === "found" ? { kind: "found", backend: "wsl" }
+    : { kind: "not-found", native: native === "absent" ? native : "unavailable", wsl: wsl === "absent" ? wsl : "unavailable" };
 }
 
 export function createModelGatewayDockerAdapter(platform: NodeJS.Platform, runner: DockerProgramRunner = runDockerProgram,
@@ -314,24 +311,30 @@ export function createModelGatewayDockerAdapter(platform: NodeJS.Platform, runne
   catch (error) { return unreadableEndpointAdapter(error); }
   if (endpoint !== undefined) return endpointDockerAdapter(endpoint, runner, inputRunner, cleanupRunner);
   let backend: "native" | "wsl" | undefined;
-  let selection: Promise<DockerCommandResult> | undefined;
-  let initialReading: GatewayEngineReading | undefined;
+  let selection: Promise<DockerCommandResult | undefined> | undefined;
   let unavailableReason: string | undefined;
   let failedServerProbes: ModelGatewayDockerAdapter["failedServerProbes"];
-  const runOn = (target: "native" | "wsl"): ModelGatewayDockerAdapter["run"] => (args, mode = "capture", signal) =>
-    target === "native" ? runner("docker", args, mode, signal) : runner("wsl.exe", ["--exec", "docker", ...args], mode, signal);
+  // The first call's limit ends the check too, or a hung Docker would hold that call's lock.
   let checkSignal: AbortSignal | undefined;
-  const chooseBackend = createDockerBackendSelector((program, args) => runner(program, args, "capture", checkSignal));
-  const discover = (signal?: AbortSignal, gateway?: ModelGatewayInstallRecord): Promise<DockerCommandResult> => selection ??= (async () => {
-    const saved = gateway ?? (await readGateway?.())?.gateway;
-    const preferred = hasGatewayEngineEvidence(saved) ? await chooseGatewayDocker(runOn, saved, clock, signal)
-      .catch((cause: unknown) => { if (!signal?.aborted) throw cause; return undefined; }) : undefined;
+  const chooseBackend = createDockerBackendSelector((program, argumentsList) => runner(program, argumentsList, "capture", checkSignal));
+  const discover = (signal?: AbortSignal): Promise<DockerCommandResult | undefined> => selection ??= (async () => {
+    const gateway = (await readGateway?.())?.gateway;
+    const ids = new Set(gateway?.resources.flatMap(entry => entry.kind === "container" && entry.containerId !== undefined ? [entry.containerId] : []));
+    if (ids.size > 0) {
+      const located = await findGatewayDocker(runner, ids, clock, signal);
+      signal?.throwIfAborted();
+      if (located.kind === "found") {
+        backend = located.backend;
+        unavailableReason = failedServerProbes = undefined;
+        return undefined;
+      }
+    }
     const ceiling = AbortSignal.timeout(LOCAL_TOOL_HANG_CEILING_MS);
     checkSignal = signal === undefined ? ceiling : AbortSignal.any([signal, ceiling]);
-    const chosen = preferred ?? await chooseBackend();
+    const chosen = await chooseBackend();
     backend = chosen.backend;
-    initialReading = preferred?.reading;
-    if ("wsl" in chosen && chosen.backend === undefined && chosen.wsl !== undefined) {
+    if (backend !== undefined) unavailableReason = failedServerProbes = undefined;
+    else if (chosen.wsl !== undefined) {
       failedServerProbes = { native: chosen.native, wsl: chosen.wsl };
       unavailableReason = wslDockerPermissionHint(`${chosen.wsl.stderr ?? ""}\n${chosen.wsl.stdout}`)
         ?? `Docker is missing or unreachable. Native Docker: ${dockerProbeFailure(chosen.native)}. WSL Docker: ${dockerProbeFailure(chosen.wsl)}.`;
@@ -339,22 +342,15 @@ export function createModelGatewayDockerAdapter(platform: NodeJS.Platform, runne
     return chosen.result;
   })().then(result => { if (backend === undefined && checkSignal?.aborted) selection = undefined; return result; },
     (error: unknown) => { selection = undefined; throw error; });
-  const select = async (signal?: AbortSignal, gateway?: ModelGatewayInstallRecord): Promise<DockerCommandResult> => {
+  const select = async (signal?: AbortSignal): Promise<DockerCommandResult | undefined> => {
     signal?.throwIfAborted();
     const pending = selection;
-    if (pending === undefined || signal === undefined) return discover(signal, gateway);
+    if (pending === undefined || signal === undefined) return discover(signal);
     const cancelled = Promise.withResolvers<never>();
     const listener = addAbortListener(signal, () => cancelled.reject(signal.reason));
     return Promise.race([pending, cancelled.promise]).finally(() => listener[Symbol.dispose]());
   };
   return {
-    inspectEngine: async (gateway, signal) => {
-      const discovering = platform === "win32" && selection === undefined && gateway !== undefined;
-      if (platform === "win32") await select(signal, gateway);
-      if (discovering) return initialReading ?? { kind: "unavailable" };
-      const target = platform === "win32" ? backend : "native";
-      return target === undefined ? { kind: "unavailable" } : inspectLocalEngine(probeGatewayEngine(runOn(target), clock, signal), gateway, signal);
-    },
     get commandPrefix() { return backend === "wsl" ? "wsl.exe --exec docker" : "docker"; },
     get unavailableReason() { return unavailableReason; },
     get failedServerProbes() { return failedServerProbes; },
@@ -376,7 +372,7 @@ export function createModelGatewayDockerAdapter(platform: NodeJS.Platform, runne
         return runner("docker", argumentsList, outputMode, signal, undefined, privateArguments);
       }
       const result = await select(signal);
-      if (argumentsList.length === 3 && argumentsList[0] === "info" && argumentsList[1] === "--format"
+      if (result !== undefined && argumentsList.length === 3 && argumentsList[0] === "info" && argumentsList[1] === "--format"
         && argumentsList[2] === "{{.ServerVersion}}") return result;
       if (backend === undefined) throw new Error(unavailableReason);
       return runner(backend === "wsl" ? "wsl.exe" : "docker",
@@ -399,7 +395,7 @@ export function createModelGatewayDockerAdapter(platform: NodeJS.Platform, runne
     runCleanup: async (argumentsList, outputMode = "capture", signal) => {
       if (platform === "win32") {
         const result = await select(signal);
-        if (backend === undefined) return result;
+        if (backend === undefined && result !== undefined) return result;
       }
       return cleanupRunner(backend === "wsl" ? "wsl.exe" : "docker",
         [...(backend === "wsl" ? ["--exec", "docker"] : []), ...argumentsList], outputMode, signal);
@@ -438,7 +434,6 @@ function endpointDockerAdapter(endpoint: string, runner: DockerProgramRunner, in
   let unavailableReason: string | undefined;
   return {
     commandPrefix: `docker --host ${endpoint}`,
-    inspectEngine: () => Promise.resolve({ kind: "remote" }),
     get unavailableReason() { return unavailableReason; },
     run: async (argumentsList, outputMode = "capture", signal, privateArguments) => {
       const result = await runner("docker", [...host, ...argumentsList], outputMode, signal, undefined, shiftDockerPrivacy(privateArguments, host.length));
@@ -563,10 +558,10 @@ async function installModelGatewayResources(inputs: ModelGatewayResourceInputs):
     || !balancers.every((kind) => MODEL_BALANCER_IDS.includes(kind))) return "Gateway agent kinds are missing or invalid; rerun install.";
   const unpinned = buildPlan(inputs.stateDirectory, inputs.planOverride, balancers, inputs.sidecarPort);
   if (unpinned === undefined) return "Model gateway settings are invalid; nothing was changed.";
-  await prepareGatewayEngine(inputs, unpinned);
   let plan: ModelGatewayPlan = unpinned;
   const removing = await beginGeminiRemoval(inputs, unpinned);
   const preflight = await installWait(inputs, "checking gateway Docker resources", inputs.clock ?? admissionClock, async () => {
+    await adoptUnrecordedContainers(inputs, unpinned);
     plan = await resolvePlanPins(inputs, unpinned);
     return prepareModelGatewayInstall(inputs, plan);
   });
@@ -596,22 +591,6 @@ async function installModelGatewayResources(inputs: ModelGatewayResourceInputs):
   if (removalProblem === undefined && inputs.receipt !== undefined) await markInstallReceipt(inputs.receipt, "end");
   if (removalProblem === undefined) (inputs.askForSignIn ? printSignInOutcome : printGatewaysRunning)(inputs, plan, preflight);
   return removalProblem;
-}
-
-async function prepareGatewayEngine(inputs: ModelGatewayResourceInputs, plan: ModelGatewayPlan): Promise<void> {
-  if (plan.balancers.includes("gemini") && !await cliproxyDebugSafe()) return;
-  await installWait(inputs, "checking gateway Docker engine", inputs.clock ?? admissionClock, async () => {
-    const gateway = inputs.record.modelGateway;
-    if (gateway !== undefined && hasGatewayEngineEvidence(gateway)) {
-      const reading = await inputs.adapter.inspectEngine?.(gateway, inputs.signal);
-      await saveGatewayEngine(inputs.record, reading, async next => {
-        inputs.record.modelGateway = next;
-        try { await inputs.persist(); }
-        catch (error) { inputs.record.modelGateway = gateway; throw error; }
-      });
-    }
-    await adoptUnrecordedContainers(inputs, plan);
-  });
 }
 
 /** The last step of every install and login, once this machine's connector is up. It prints a problem and never fails the run that called it. */
@@ -2095,10 +2074,8 @@ async function ensureGatewayContainer(inputs: ModelGatewayResourceInputs, contai
   if (existing.exists && inputs.receipt !== undefined) {
     await recordInstallWrite(inputs.receipt, { kind: "docker", object: "container", name: container.name }, creation.created ? "created" : "pre-existing");
   }
-  const resource = containerRecord(container, creation.created, creation.id);
-  const createdEngine = existing.exists ? undefined : await readCreatedGatewayEngine(inputs.adapter, resource, publicCaPath);
   const previous = inputs.record.modelGateway;
-  upsertResource(inputs.record, resource, publicCaPath, serverKind(container), createdEngine);
+  upsertResource(inputs.record, containerRecord(container, creation.created, creation.id), publicCaPath, serverKind(container));
   try { await inputs.persist(); }
   catch (error) {
     // An unconfirmed record may already name this container, so it stays.
@@ -2867,7 +2844,7 @@ function containerRecord(plan: ContainerPlan, created: boolean, id: string): Mod
 }
 
 /** `server` is set when a server container is saved, which ends that kind's missing version. */
-function upsertResource(record: InstallRecord, resource: ModelGatewayResourceRecord, publicCaPath: string, server?: ModelBalancerId, createdEngine?: Readonly<{ id: string | undefined }>): void {
+function upsertResource(record: InstallRecord, resource: ModelGatewayResourceRecord, publicCaPath: string, server?: ModelBalancerId): void {
   const resources = record.modelGateway?.resources ?? [];
   const replaced = resources.find((entry) => resourceKey(entry) === resourceKey(resource));
   const updated = resources.some((entry) => resourceKey(entry) === resourceKey(resource))
@@ -2879,8 +2856,7 @@ function upsertResource(record: InstallRecord, resource: ModelGatewayResourceRec
   const onboarding = confirmed === undefined || moved === undefined ? confirmed : { ...confirmed, containerId: moved };
   const previous = { ...(server === undefined || record.modelGateway === undefined ? record.modelGateway : withMissingImage(record.modelGateway, server)) };
   delete previous.codexOnboarding;
-  if (createdEngine !== undefined) delete previous.engineId;
-  record.modelGateway = { ...previous, resources: updated, publicCaPath, ...(createdEngine?.id === undefined ? {} : { engineId: createdEngine.id }),
+  record.modelGateway = { ...previous, resources: updated, publicCaPath,
     ...(onboarding !== undefined && updated.some((entry) => entry.kind === "container"
       && findGatewayPin("codex", entry.image) !== undefined && entry.containerId === onboarding.containerId) ? { codexOnboarding: onboarding } : {}),
   };

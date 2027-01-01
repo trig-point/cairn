@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import type { ServiceInspection, ServiceManager } from "@cairn/host-service";
 import { createLaunchdServiceManager, createWindowsTaskServiceManager } from "@cairn/host-service";
 import { MEMBER_INSTALL_ADMISSION_CEILING_MILLISECONDS } from "@cairn/contract/install-config";
-import { applyServicePlan, HostServiceFailure, markApplicationPending, planService, readInstallRecord, verifyPlannedAntigravity, type InstallRecord, type ServicePlan } from "../src/host-install-record.ts";
+import { applyServicePlan, HostServiceFailure, markApplicationPending, planService, verifyPlannedAntigravity, type InstallRecord, type ServicePlan } from "../src/host-install-record.ts";
 import { herdrConsentRefusal } from "../src/install-herdr-lanes.ts";
 import { ownedDefinitions } from "../src/uninstall-services.ts";
 import { SteppedAdmissionClock } from "./member-install-fixture.mts";
@@ -495,21 +495,4 @@ void test("a running Herdr whose live definition drifted from an unchanged recor
   }
   assert.deepEqual(causes, [{ problems: [], operation: "skip", cause: undefined, changed: undefined },
     { problems: [], operation: "replace", cause: "definition-changed", changed: ["definition"] }]);
-});
-
-
-void test("an invalid gateway engine ID is advisory to the install record", async t => {
-  const directory = await mkdtemp(join(tmpdir(), "cairn-engine-record-"));
-  t.after(() => rm(directory, { recursive: true, force: true }));
-  const path = join(directory, "install-record.json");
-  for (const engineId of ["", "contains spaces", "x".repeat(129), 32, null, "engine:one", "x".repeat(128)]) {
-    const record = { version: 1, services: {}, pendingRestarts: [], tunnelDigest: null,
-      modelGateway: { resources: [], unfinished: ["codex"], publicCaPath: join(directory, "ca.pem"), engineId } };
-    await writeFile(path, JSON.stringify(record));
-    const problems: string[] = [];
-    const read = await readInstallRecord(path, problems);
-    assert.deepEqual(problems, []);
-    assert.deepEqual(read.modelGateway?.unfinished, ["codex"]);
-    assert.equal(read.modelGateway?.engineId, engineId === "engine:one" || engineId === "x".repeat(128) ? engineId : undefined);
-  }
 });

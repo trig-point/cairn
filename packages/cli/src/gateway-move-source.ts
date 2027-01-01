@@ -5,7 +5,7 @@ import { withGatewayCheckHelpers, type CheckHelpers } from "./gateway-move-check
 import { helperOutput } from "./gateway-move-volume.ts";
 import { GatewayDockerUnreachable, failedStep, refusal, type GatewayMoveRefusal } from "./gateway-move-cleanup.ts";
 import { buildPlan, type ContainerPlan } from "./model-gateway-install.ts";
-import { DOCKER_ENGINE_ID_ARGS, gatewayName, resolveInstalledGemini, type ModelGatewayInstallRecord } from "./model-gateway-record.ts";
+import { gatewayName, resolveInstalledGemini, type ModelGatewayInstallRecord } from "./model-gateway-record.ts";
 import type { HeldGateway } from "./model-gateway-move-stop.ts";
 import type { ModelGatewayDockerAdapter, ModelGatewayPlanOverride } from "./model-gateway-runtime.ts";
 
@@ -23,7 +23,7 @@ export async function dockerText(adapter: ModelGatewayDockerAdapter, argumentsLi
 
 export async function readGatewayEngine(adapter: ModelGatewayDockerAdapter, signal?: AbortSignal): Promise<string> {
   try {
-    const id = await dockerText(adapter, DOCKER_ENGINE_ID_ARGS, "read the engine's ID", signal);
+    const id = await dockerText(adapter, ["info", "--format", "{{.ID}}"], "read the engine's ID", signal);
     if (id === "") throw new Error("Docker returned no engine ID.");
     return id;
   } catch (error) {
