@@ -66,7 +66,8 @@ function withFeedOutages(run: (fixture: {
   browserStatuses: () => AttributedAgentFeedStatusMessage[];
   corpusStatuses: () => AttributedAgentFeedStatusMessage[];
 }) => void | Promise<void>): Promise<void> {
-  const observer = scriptedFeedSource("corpus-observer");
+  const observerNodeId = "corpus-observer";
+  const observer = scriptedFeedSource(observerNodeId);
   return withUplinkFixture(async (register) => {
     const wire = memoryUplink(secret => secret === CREDENTIAL.secret ? CREDENTIAL.nodeId : undefined);
     const server = await startUplink(register, {
@@ -95,14 +96,13 @@ function withFeedOutages(run: (fixture: {
     };
     const messages: AgentFeedMessage[] = [];
     consumer.subscribe(message => messages.push(message), { browserDisplay: true });
+    const statusesFor = (wantedNode: string) => messages.flatMap(({ nodeId, message }) =>
+      nodeId === wantedNode && message.type === "agent.feed.status" ? [{ nodeId, message }] : []);
     return {
       consumer, server, redial,
-      browserStatuses: () => messages.flatMap(({ nodeId, message }) => nodeId === CREDENTIAL.nodeId && message.type === "agent.feed.status"
-        ? [{ nodeId, message }] : []),
-      offline: () => messages.filter(({ nodeId, message }) => message.type === "agent.feed.status"
-        && nodeId === CREDENTIAL.nodeId && message.unavailable === "offline"),
-      corpusStatuses: () => messages.flatMap(({ nodeId, message }) => nodeId === observer.source.nodeId && message.type === "agent.feed.status"
-        ? [{ nodeId, message }] : []),
+      browserStatuses: () => statusesFor(CREDENTIAL.nodeId),
+      offline: () => statusesFor(CREDENTIAL.nodeId).filter(({ message }) => message.unavailable === "offline"),
+      corpusStatuses: () => statusesFor(observerNodeId),
     };
   }, async fixture => run(fixture));
 }
@@ -117,7 +117,8 @@ void test("a single control close takes the write route away without showing off
     context.mock.timers.enable({ apis: ["setTimeout"] });
     try {
       let writes = 0;
-      const write = () => server.actionDispatcher.dispatch(CREDENTIAL.nodeId, "pane.input",
+      const { actionDispatcher } = server;
+      const write = () => actionDispatcher.dispatch(CREDENTIAL.nodeId, "pane.input",
         { paneId: AGENT_LIST_EVENT.agents[0]!.pane_id, text: "automated input" }, {
           deadline: Deadline.after(FEED_SILENCE_MS, Date.now), fence: 1, daemonGeneration: 1, mutation: true,
           onSent: () => { writes += 1; },
