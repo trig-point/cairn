@@ -67,6 +67,9 @@ void test("a waiting harness start shares one management slot and recovers a los
     { kind: "wait", screen: [rule, " › a draft", rule].join("\n") },
     { kind: "wait", screen: empty, recorded: false },
     { kind: "wait", screen: empty, folder: "/somewhere-else" },
+    { kind: "waiting", screen: empty, sessionless: true, working: true },
+    { kind: "wait", screen: [rule, " › a draft", rule].join("\n"), sessionless: true, working: true },
+    { kind: "wait", screen: empty, working: true },
   ] as const;
   for (const row of cases) {
     const pool = LaneReservations.open(":memory:", undefined, () => readFleetOccupancy([], [], 0, 0, 0));
@@ -99,7 +102,8 @@ void test("a waiting harness start shares one management slot and recovers a los
         { id: "other-attempt", source }), /already has a launch/u);
       assert.equal(pool.launches.read(oldLaunch.id)?.phase, "live");
       const live = harness.observation({ name: start.name, cwd: "folder" in row ? row.folder : WORKING_DIRECTORY,
-        agent_session: { agent: "codex", source: "herdr:codex", kind: "id", value: session },
+        agent_session: "sessionless" in row ? null : { agent: "codex", source: "herdr:codex", kind: "id", value: session },
+        agent_status: "working" in row ? "working" : "idle",
         ...("recorded" in row ? {} : { cairn_agent_id: newCairnId, cairn_agent_id_status: "bound" }) });
       harness.records.emit(live);
       harness.dispatcher.queue("pane.read", { outcome: "ok", result: { text: row.screen, truncated: false } });

@@ -1,6 +1,6 @@
 import { herdrAgentKindFor, herdrSessionSourceFor, supportedAgentKindFor, PAID_KEY_PREFIX, type LaunchRoute } from "@cairn/contract";
 import { idleComposerReading } from "@cairn/connector";
-import { SIGN_IN_START_REFUSALS, WAITING_START_PROTOCOL_VERSION, maxPaneReadLines,
+import { SIGN_IN_START_REFUSALS, maxPaneReadLines, supportsWaitingStart,
   type HarnessSwitchSource, type WaitingHarness, type WaitingStartAnswer } from "@cairn/contract/fleet";
 import { occurrenceLeaseKey } from "../lease/index.ts";
 import type { LaneCopyActionPayload, WorkspaceCreateActionResult } from "@cairn/contract/fleet";
@@ -416,7 +416,7 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
   private replacementLaunch(nodeId: string, requester: SpawnRequester, version: number | undefined) {
     if (requester.waitingStart === undefined) return undefined;
     if (requester.requestId === undefined || this.#launchTracking?.reservations === undefined
-      || this.#launchTracking.target(nodeId) == null || version === undefined || version < WAITING_START_PROTOCOL_VERSION) {
+      || this.#launchTracking.target(nodeId) == null || version === undefined || !supportsWaitingStart(version)) {
       throw new ReservationRefused("Waiting start unavailable");
     }
     return { id: requester.requestId, source: requester.waitingStart.source };
@@ -1239,7 +1239,7 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
     | Extract<WaitingStartAnswer, { reason: string }> {
     const { nodeId, terminalId } = source;
     const protocol = this.#protocolFor?.(nodeId);
-    if (protocol === undefined || protocol < WAITING_START_PROTOCOL_VERSION || !this.#capabilitiesFor(nodeId).includes("pane.read")) {
+    if (protocol === undefined || !supportsWaitingStart(protocol) || !this.#capabilitiesFor(nodeId).includes("pane.read")) {
       return { kind: "refused", reason: "Waiting start unavailable" };
     }
     const observed = this.currentRecord(nodeId, terminalId);
@@ -1285,7 +1285,7 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
       || agentKindForSnapshot(record) !== kind || record.role !== undefined || record.started_role !== undefined
       || (record.foreground_cwd ?? record.cwd) !== request.workingDirectory
       || (record.live_permission_mode ?? record.permission_mode ?? "default") !== request.permissionMode
-      || usableSessionId(record) === undefined || (record.agent_status !== "idle" && record.agent_status !== "done")
+      || (usableSessionId(record) !== undefined && record.agent_status !== "idle" && record.agent_status !== "done")
       || idleComposerReading(kind, screen) !== "ready") return { kind: "wait", reason: "Waiting agent unconfirmed" };
     return { kind: "waiting", agent: { ...launch, nodeId, occurrenceId: current.occurrenceId },
       workingDirectory: request.workingDirectory, permissionMode: request.permissionMode };
