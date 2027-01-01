@@ -19,7 +19,7 @@ export function sendBlock(view: Pick<WorkflowChangeView, "complete" | "digest">,
 const LIMITS = [
   "Send can run the workflow with repository keys, before review.",
   "Agents can reuse any workflow text already in the repository.",
-  "A program controlling your browser could press Send.",
+  "Without a device key, your sign-in alone can allow sending.",
 ];
 
 const mode = (value: number | null): string => value === null ? "none" : value.toString(8).padStart(6, "0");

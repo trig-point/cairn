@@ -428,6 +428,7 @@ export { managedRouteSchema } from "./fleet/spawn-relay.ts";
 export {
   PROMPT_DELIVERY_DEADLINE_MILLISECONDS,
   PROMPT_DELIVERY_PASTE_WAIT_MS,
+  promptDeliveryDefault,
   resolvePromptDelivery,
   stripControlsForPaste,
   wrapBracketedPaste,

@@ -58,6 +58,22 @@ const item = (id: string, initiative: string | null, onOwn: 0 | 1, version = 1):
   VALUES ('${id}', 'linear', '${id}', 'words', 'now', '{}', '1', ${String(version)}, ${initiative === null ? "NULL" : `'${initiative}'`}, '{"kind":"${initiative === null ? "host-command" : "initiative"}"}', ${String(onOwn)});`;
 
 const listedOnBoard = (id: string): string => `INSERT INTO board_settings (projects, project_limit, operator_from_round, set_at, set_by) VALUES ('["${id}"]', 5, 3, '1', '{"kind":"operator"}');`;
+const workflow = (current: object | null, previous: object | null = null): string => `UPDATE tracked_items SET workflow_override = ${quoted({ current, previous })};`;
+const firstWorkflow = { kind: "repository", repository: "example/first" }, secondWorkflow = { kind: "repository", repository: "example/second" };
+for (const [label, before, change] of [
+  ["added", "", workflow(firstWorkflow)],
+  ["changed", workflow(firstWorkflow), workflow(secondWorkflow, firstWorkflow)],
+  ["cleared", workflow(firstWorkflow), workflow(null, firstWorkflow)],
+] as const) void test(`a workflow setting ${label} after the backup blocks restore`, () => {
+  assert.equal(difference("tracked-work", item("listed", "initiative", 0) + before, change), "tracked-work.tracked_items.");
+});
+
+void test("a store without workflow settings still compares initiative projects", () => {
+  const before = item("listed", "initiative", 0) + "ALTER TABLE tracked_items DROP COLUMN workflow_override; PRAGMA user_version = 19;";
+  assert.equal(difference("tracked-work", before, "UPDATE tracked_items SET orchestrator_name = 'one'"), "tracked-work.tracked_items.");
+  assert.equal(difference("tracked-work", before, "DELETE FROM tracked_items"), "");
+});
+
 void test("what a person or an agent entered after the save stops the restore, in every place that holds it", () => {
   const cases: readonly (readonly [string, Name, string, string, string])[] = [
     ["a new ask", "operator-asks", "", asked(-1, ask("ask")), "asks."],

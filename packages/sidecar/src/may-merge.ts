@@ -145,7 +145,7 @@ function reviewReasons(fact: Input["review"]): Reason[] {
     ...details, findings: findings.map(findingDetails) }];
 }
 
-function passingReceipt({ repository, number, head, targetBranch, mergeBase, basis, repair }: MergeReview) {
+export function passingReceipt({ repository, number, head, targetBranch, mergeBase, basis, repair }: MergeReview) {
   if (repair.result !== "pass" || mergeBase === undefined) return undefined;
   const { receipt } = repair;
   return receipt.repository.toLowerCase() === repository.toLowerCase() && receipt.pr === number && receipt.head === head && receipt.targetBranch === targetBranch

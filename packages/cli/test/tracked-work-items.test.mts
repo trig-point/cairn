@@ -649,6 +649,16 @@ void test("tracked-work show prints why the next step is next, or why none is", 
   }
 });
 
+void test("tracked-work workflow-setting reads, changes and clears a project on the host", SOCKET, async context => {
+  const { cairn, onHost, itemId } = await hostWithItem(context);
+  const value = { kind: "repository", repository: "example/repo" };
+  assert.deepEqual((await onHost("workflow-setting", itemId)).out, [JSON.stringify({ current: null, previous: null })]);
+  assert.deepEqual((await onHost("workflow-setting", itemId, "--value", JSON.stringify(value))).out, [JSON.stringify({ current: value, previous: null })]);
+  assert.deepEqual((await onHost("workflow-setting", itemId, "--value", "null")).out, [JSON.stringify({ current: null, previous: value })]);
+  assert.equal((await onHost("workflow-setting", itemId, "--value", '{"kind":"repository","repository":"bad"}')).code, 1);
+  assert.equal((await cairn("workflow-setting", itemId)).code, 1);
+});
+
 // Purpose: the command crosses the host's own connection to a real host, and a member machine has no such connection.
 void test("tracked-work board-setting reads and changes the setting on the host, and is refused elsewhere and for bad values", SOCKET, async context => {
   const { cairn, onHost, itemId } = await hostWithItem(context);
