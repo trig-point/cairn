@@ -406,6 +406,16 @@ void test("daily risk matches a Helium fast reviewer across efforts", (context) 
   assert.deepEqual([paired?.selected, paired?.reviewed, paired?.serious[0]?.by], [1, ["gemini-helium"], ["gemini-helium"]]);
 });
 
+void test("the saved Hydrogen fast seat follows the model evidence in that round", (context) => {
+  const { round, answer, looks } = store(context);
+  const pinned = "hydrogen-agy";
+  answer(1, "quick");
+  round({ pr: 1, seats: [pinned, gateway], fastSeatIds: [pinned], askedModels: { [pinned]: "gemini-4-hydrogen" }, found: [{ by: pinned }] });
+  answer(2, "quick");
+  round({ pr: 2, seats: [pinned, gateway], fastSeatIds: [pinned], found: [{ by: pinned }] });
+  assert.deepEqual(looks(), ["right, a quick reader found it", "right, a quick reader found it"]);
+});
+
 void test("a malformed saved fast list is refused", (context) => {
   const { writer } = store(context);
   const result = writer.recordRound({ repo: "owner/repo", correlationId: "bad-fast", targetRef: commitOf(1), changedFiles: [],

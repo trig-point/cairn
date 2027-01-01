@@ -53,7 +53,8 @@ function round(stored: ReportRound, payload: Payload): Round {
   const reviewers = (ids: readonly string[]) => [...new Set(ids.map(name))].filter((id) => !bot.test(id));
   return {
     at: stored.at, commit: commitIn(stored.commit), label: stored.label, found: held.length,
-    ...(payload.fast === null ? {} : { fastSeatIds: (JSON.parse(payload.fast) as string[]).map(id => heliumReviewer(id, GEMINI_HELIUM_MODEL) ?? id) }),
+    ...(payload.fast === null ? {} : { fastSeatIds: (JSON.parse(payload.fast) as string[]).map(id =>
+      models.has(id) ? name(id) : heliumReviewer(id, GEMINI_HELIUM_MODEL) ?? id) }),
     reviewed: reviewers(census.filter((seat) => seat.status === "reviewed").map((seat) => seat.seatId)),
     selected: reviewers(selected?.map(canonicalReviewSeatId) ?? census.map((seat) => seat.seatId)).length,
     serious: held.filter(({ finding }) => finding.severity === "high" || finding.critical === true)

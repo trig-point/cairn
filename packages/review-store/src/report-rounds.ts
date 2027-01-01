@@ -4,7 +4,7 @@ import { storedFindingMarks, type FindingMarks, type ReviewsInput } from "@cairn
 import type { ReviewCompany } from "@cairn/contract/review-panel";
 import { COUNTED_ROUND_RESULTS, REVIEW_MISSING_LIMITS, REVIEW_TOUCHES, type ReviewRound, type SourceSnapshot } from "@cairn/contract/tracked-work";
 import { judgeLeaseAge, type hostJudgeClock } from "./judge-owner.ts";
-import { judgeRun, pullRequestTokens, seatRun, type JudgeSpend, type TokenRun } from "./report-tokens.ts";
+import { judgeRun, pullRequestTokens, seatRun, unrecordedTokenModel, type JudgeSpend, type TokenRun } from "./report-tokens.ts";
 import { activeReviewRoundClause, judgeClaimAge, labelPrNumbers, selectRepo } from "./query-review.ts";
 import { repoDisplaySpellings, storedRepoCounts } from "./repo-key.ts";
 import { readRepoLinks } from "./repository-links.ts";
@@ -190,7 +190,7 @@ function reportName(seat: string, census: StoredPayload["census"]): string {
 }
 
 const votePriority = ({ reviewed, votes, vote }: ReportSeat): number =>
-  !reviewed ? 0 : !votes ? 1 : vote === "HOLD" ? 3 : 2;
+  !reviewed ? 0 : !votes ? 1 : vote === "HOLD" ? 4 : vote === "SHIP" ? 3 : 2;
 
 function detail(payload: StoredPayload, judge: Judge, timeMs: number | null, judges: readonly Run[]): RoundDetail {
   const selected = selectedSeats(payload);
@@ -207,7 +207,9 @@ function detail(payload: StoredPayload, judge: Judge, timeMs: number | null, jud
     selected: [...new Set(selected.map(named))],
     runs: tokenRuns(payload, selected, judges).map((run) => {
       const seat = named(run.seat);
-      return { ...run, seat, model: seat === GEMINI_HELIUM_MODEL ? seat : run.model };
+      return seat === GEMINI_HELIUM_MODEL
+        ? { ...run, seat, seatId: seat, model: run.model === unrecordedTokenModel ? run.model : seat }
+        : { ...run, seat };
     }),
     seats,
     findings: (payload.findings ?? []).map((finding) => ({

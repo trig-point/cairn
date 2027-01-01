@@ -194,9 +194,9 @@ void test("every pinned model has an established name for stored derived IDs", (
     ["gateway", "minimax", ["minimax-m3.1-flash"]],
     ["gateway", "ember", ["ember-1", "ergo-1.0"]],
     ["gateway", "qwen", ["qwen3.8-2.4t-a95b"]],
-    ["gateway", "grok", ["grok-4.7"]],
+    ["gateway", "grok", ["grok-4.6", "grok-4.7"]],
     ["gateway", "mimo", ["mimo-v2.6-pro-rl"]],
-    ["muse", "muse", ["muse-wonder-1.0", "muse-wonder-full-1.0", "muse-spark-1.2", "muse-spark-1.2-contributor", "muse-spark-1.3-contributor"]],
+    ["muse", "muse", ["muse-wonder-1.0", "muse-wonder-full-1.0", "muse-spark-1.2", "muse-spark-1.2-contributor", "muse-spark-1.3", "muse-spark-1.3-contributor"]],
     ["muse", "muse-ember", ["muse-ember-1.1"]],
   ] satisfies readonly (readonly [contract.ReviewModelProvider, string, readonly string[], boolean?])[];
   assert.equal(new Set(history.map(([, name]) => name)).size, history.length);
