@@ -26,6 +26,7 @@ import { ASK_IMAGE_SCHEMA, askImageStore, reconcileAskImages } from "./sent-imag
 import type { AdmittedCredential } from "@cairn/contract/fleet-revocation";
 import { reviewRoundTarget, sendReviewReceipt, type ReviewRoundPort } from "./operator-review-round.ts";
 import type { RouterDispositionTable, RouterHandlerContext } from "./router/router.ts";
+import { HARNESS_SWITCH_SCHEMA } from "./harness-successors.ts";
 
 const askSchema = operatorAskResultSchema.shape.result.options[1].shape.ask;
 const targetSchema = askSchema.pick({}).extend({ paneId: askSchema.shape.machine, sessionId: askSchema.shape.machine,
@@ -138,7 +139,7 @@ export function openAsks(path: string): DatabaseSync {
       "CREATE TABLE IF NOT EXISTS answers (id TEXT PRIMARY KEY, position INTEGER NOT NULL UNIQUE, unread INTEGER NOT NULL, record TEXT NOT NULL);" +
       "CREATE TABLE IF NOT EXISTS rail_groups (id INTEGER PRIMARY KEY CHECK (id = 1), record TEXT NOT NULL);" +
       "CREATE TABLE IF NOT EXISTS director_designation (id INTEGER PRIMARY KEY CHECK (id = 1), record TEXT NOT NULL);" +
-      DIRECTED_CREWS_SCHEMA +
+      DIRECTED_CREWS_SCHEMA + HARNESS_SWITCH_SCHEMA +
       "CREATE TABLE IF NOT EXISTS rail_group_imports (id TEXT PRIMARY KEY);" +
       "CREATE TABLE IF NOT EXISTS transport_reports (id TEXT PRIMARY KEY, payload TEXT);" + ASK_RUNS_SCHEMA + UPDATE_RUNS_SCHEMA + ASK_IMAGE_SCHEMA + DESIGN_DECISIONS_SCHEMA + DESIGN_DECISION_PIVOTS_SCHEMA +
       "CREATE INDEX IF NOT EXISTS review_pending ON asks (id) WHERE json_extract(record, '$.reviewReceipt') = 'pending'; COMMIT");

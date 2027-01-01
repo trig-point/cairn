@@ -91,7 +91,7 @@ export function createPaneReaders(options: Readonly<{
       readSessionLaunch: (target, since) => readClaudeSessionLaunch(target, { claudeHome, ...(since === undefined ? {} : { since }) }),
       readSessionVersion: (target) => readClaudeSessionVersion(target, { claudeHome }),
       readSettingsLaunch: (target) => readClaudeSettingsLaunch(target, { claudeHome, onDiagnostic }),
-      readGeminiSessionLaunch: (target) => readGeminiSessionLaunch(target, { geminiHome }),
+      readGeminiSessionLaunch: (target) => readGeminiSessionLaunch(target, { geminiHome, includeAnswerTime: true }),
       readGeminiSessionVersion: (target) => readGeminiSessionVersion(target, { geminiHome }),
       ...(options.readProcessStartedAt === undefined ? {} : { readProcessStartedAt: options.readProcessStartedAt }),
       readGeminiSettingsLaunch: (target) => readGeminiSettingsLaunch(target, { geminiHome, onDiagnostic }),
