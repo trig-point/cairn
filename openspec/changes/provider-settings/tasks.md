@@ -436,6 +436,10 @@ A paid key is used only when somebody asks for it and is never a silent fallback
 
 - [ ] 10.23 The connector keeps using the WSL distribution that holds the gateways, also after the default one changes (CAI-8090)
 
+- [ ] 10.24 A gateway move that was given up can be cleaned up, and no new one opens before that (CAI-8196)
+
+- [ ] 10.25 A gateway move keeps the containers' own arguments out of the command log (CAI-8208)
+
 ## 11. The gateways stay up through updates, restarts and failures
 
 - [x] 11.1 A person can stop all gateways cleanly before WSL ends, and start them again (CAI-5323)
@@ -467,6 +471,12 @@ A paid key is used only when somebody asks for it and is never a silent fallback
 - [ ] 11.13 OPS (no PR): jetragon's WSL gives its file cache back before new connections from Windows fail (CAI-7720)
 
   A timer on jetragon does it since Dec 28, 2026. It stays until the gateways have moved (10.16).
+
+- [x] 11.14 The Gemini gateway's log folder no longer fills up, so its errors can be read again (CAI-8243)
+
+- [ ] 11.15 Flake: on Windows, the connector's startup-error test fails its cleanup (CAI-8233)
+
+- [ ] 11.16 Flake: one Windows CLI shard stalled, and four test files hit the 150-second limit at the same moment (CAI-8234)
 
 ## 12. Usage and limits are visible, and agents go on at a limit
 
@@ -531,6 +541,12 @@ A paid key is used only when somebody asks for it and is never a silent fallback
 - [x] 12.24 Cairn's reset news checks a reported reset against the install's own Codex and Gemini accounts, and covers Muse when a Muse account exists (CAI-7943)
 
 - [ ] 12.25 The reset news reads the Codex lead's own posts, so an announced reset arrives first-hand (CAI-8166)
+
+- [ ] 12.26 A better report raises a sent reset mention, and a post is matched with a drop in the accounts (CAI-8236)
+
+  Starts after 12.25.
+
+- [ ] 12.27 Usage says when no Google account can serve a Gemini model, and until when (CAI-8244)
 
 ## 13. Uninstall and fresh install keep the gateways and their sign-ins
 
@@ -615,6 +631,20 @@ A paid key is used only when somebody asks for it and is never a silent fallback
 - [ ] 16.2 Grok 5 lanes start behind a program Cairn supports, through CLIProxyAPI, and agent-config's Grok setup is current (CAI-8177)
 
   Split into pull requests of at most 600 lines after the approach check. Waits for 16.1.
+
+- [ ] 16.3 OPS (no PR): claim the live Grok sign-in on the gateway and check what it refuses (CAI-8220)
+
+- [ ] 16.4 A gateway with Docker on another machine reads the Grok identity without pulling the whole sign-in file over SSH (CAI-8225)
+
+- [ ] 16.5 Settings signs in the Grok account, shows its state and removes it (CAI-8201)
+
+- [ ] 16.6 The start form offers Grok models on the Grok account (CAI-8202)
+
+  Waits for the operator's word after the first days of Grok in the reviews.
+
+- [ ] 16.7 A Codex agent runs on the Grok account with Grok's own limits, and keeps its account at resume and restart (CAI-8198)
+
+  Waits for the operator's word after the first days of Grok in the reviews.
 
 ## Tasks that left the plan
 

@@ -2667,6 +2667,12 @@ function fakeGemini(platform: "darwin" | "win32", name = "cliproxyapi") {
     emit(`HTTP/1.1 200 OK\r\nETag: "${"c".repeat(64)}"\r\n\r\n${path === "/credentials" ? accounts : state.oauth}`);
     return true;
   }
+  function logsRequest(stdin: string, emit: (value: string) => void): boolean {
+    if (!stdin.includes('/v8/management/config/observability/logs"')) return false;
+    const config = JSON.parse(state.config) as { observability: { logs: unknown } };
+    emit(`HTTP/1.1 200 OK\r\nETag: "${"c".repeat(64)}"\r\n\r\n${JSON.stringify(config.observability.logs)}`);
+    return true;
+  }
   const withInput: typeof runDockerProgramWithInput = async (program, args, input, signal, output) => {
     assert.equal(program, expectedProgram);
     if (platform === "win32") assert.deepEqual(args.slice(0, 2), ["--exec", "docker"]);
@@ -2679,7 +2685,7 @@ function fakeGemini(platform: "darwin" | "win32", name = "cliproxyapi") {
     if (args.includes("python3")) return docker.runWithInput(args, () => Promise.resolve(stdin), signal, output);
     assert.equal(stdin.includes(state.secret.replace(/\r?\n$/u, "")), true);
     // No Google account, and an OAuth section that keeps what is written to it; neither counts as a pool read or write.
-    if (googleRequest(stdin, emit) || panelRequest(stdin, emit)) return { exitCode: 0, stdout: "" };
+    if (googleRequest(stdin, emit) || panelRequest(stdin, emit) || logsRequest(stdin, emit)) return { exitCode: 0, stdout: "" };
     const config = JSON.parse(state.config) as { "api-keys": { gemini: unknown[] } };
     if (stdin.includes('request = "PUT"')) {
       if (state.conflicts > 0) {

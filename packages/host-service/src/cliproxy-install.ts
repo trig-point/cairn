@@ -3,7 +3,7 @@ import { compare } from "bcryptjs";
 import { parse } from "yaml";
 import { GATEWAY_KEY_PLACEHOLDER_PREFIX } from "@cairn/contract/fleet";
 import { CLIPROXY_AUTH_DIR, CLIPROXYAPI_HOST_PORT } from "@cairn/contract/install-config";
-import { CLIPROXY_PANEL_PATH, CliproxyReadError, assertCliproxyDebugSafe, cliproxyHttpReadFailure, createCliproxyManagement, validCliproxyManagementSecret, cliproxyDeadline, type CliproxyDocker, type CliproxyManagement } from "./cliproxy-management.ts";
+import { CLIPROXY_LOGS_PATH, CLIPROXY_LOG_LIMIT_KEY, CLIPROXY_LOG_LIMIT_PATH, CLIPROXY_PANEL_PATH, CliproxyReadError, assertCliproxyDebugSafe, cliproxyHttpReadFailure, createCliproxyManagement, validCliproxyManagementSecret, cliproxyDeadline, type CliproxyDocker, type CliproxyManagement } from "./cliproxy-management.ts";
 import { inspectInstalledGemini } from "./cliproxy-record.ts";
 import { createCliproxyClientKeys } from "./cliproxy-client-keys.ts";
 
@@ -17,6 +17,49 @@ export const CONFIG_DRIFT = /^CLIProxyAPI config differs from the managed settin
 export const CONFIG_PROBLEM = "CLIProxyAPI config differs from the managed settings. See docs/gemini-gateway-recovery.md.";
 export const VOLUME_FAILURE = "CLIProxyAPI volume could not be verified.";
 export const STOPPED = "CLIProxyAPI container is stopped.";
+
+export const CLIPROXY_LOG_TMPFS_MB = 16;
+// main.log rotates at 10 MB. A 12 MB limit leaves room for error records.
+export const CLIPROXY_LOG_LIMIT_MB = 12;
+export const LOG_LIMIT_UNCONFIRMED = "CLIProxyAPI did not confirm the log limit.";
+export const BAD_LOG_SETTINGS = "Invalid CLIProxyAPI log settings response.";
+
+function readLogLimit(body: string): number | undefined {
+  let logs: unknown;
+  try { logs = JSON.parse(body) as unknown; }
+  catch (error) {
+    if (error instanceof SyntaxError) throw new CliproxyReadError(BAD_LOG_SETTINGS, "malformed-response");
+    throw error;
+  }
+  if (typeof logs !== "object" || logs === null || Array.isArray(logs)) {
+    throw new CliproxyReadError(BAD_LOG_SETTINGS, "malformed-response");
+  }
+  const limit = (logs as Record<string, unknown>)[CLIPROXY_LOG_LIMIT_KEY];
+  if (limit === undefined || (typeof limit === "number" && Number.isFinite(limit))) return limit;
+  throw new CliproxyReadError(BAD_LOG_SETTINGS, "malformed-response");
+}
+
+export async function applyCliproxyLogLimit(manage: CliproxyManagement, signal?: AbortSignal): Promise<void> {
+  let unanswered: unknown;
+  for (let attempt = 1; ; attempt += 1) {
+    const read = await manage({ method: "GET", path: CLIPROXY_LOGS_PATH }, signal);
+    if (read.status !== 200) throw new CliproxyReadError(LOG_LIMIT_UNCONFIRMED, cliproxyHttpReadFailure(read.status));
+    if (read.etag === undefined) throw new CliproxyReadError(BAD_LOG_SETTINGS, "missing-etag");
+    const limit = readLogLimit(read.body);
+    if (limit !== undefined && limit !== 0) return;
+    if (attempt > 2) throw new Error(LOG_LIMIT_UNCONFIRMED, { cause: unanswered });
+    let status: number | undefined;
+    try {
+      ({ status } = await manage({ method: "PUT", path: CLIPROXY_LOG_LIMIT_PATH, ifMatch: read.etag, body: CLIPROXY_LOG_LIMIT_MB }, signal));
+    } catch (error) {
+      unanswered = error;
+      signal?.throwIfAborted();
+    }
+    if (status !== undefined && status !== 200 && status !== 409 && status !== 412) {
+      throw new CliproxyReadError(LOG_LIMIT_UNCONFIRMED, cliproxyHttpReadFailure(status));
+    }
+  }
+}
 
 const PAGE_SETTINGS = "management page";
 export const PANEL_UNCONFIRMED = "CLIProxyAPI did not confirm the management page setting.";

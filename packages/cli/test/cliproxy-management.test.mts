@@ -5,6 +5,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { writeInitialCliproxyConfig } from "../src/cliproxy-config.ts";
+import { createCliGeminiPool, refreshGeminiModels } from "../src/cliproxy-install.ts";
 import { PANEL_OFF, PANEL_ON, PANEL_UNCONFIRMED, resolveInstalledGemini, setPanel, verifyConfig } from "@cairn/host-service/cliproxy-install";
 import { MODEL_GATEWAY_IMAGES } from "@cairn/contract/fleet";
 import { createCliproxyGeminiPool } from "@cairn/host-service/cliproxy-gemini-pool";
@@ -185,7 +186,7 @@ void test("CLIProxyAPI first-start config contains one unissued client key and t
     assert.deepEqual(config.server, { host: "", port: 8317 });
     assert.deepEqual(config["api-keys"], { gemini: [] });
     assert.deepEqual(config.oauth, { "auth-dir": "/data/auth" });
-    assert.deepEqual(config.observability, { logs: { "request-log": false, "error-logs-max-files": 1 }, usage: { "usage-statistics-enabled": true } });
+    assert.deepEqual(config.observability, { logs: { "request-log": false, "error-logs-max-files": 1, "logs-max-total-size-mb": 12 }, usage: { "usage-statistics-enabled": true } });
     assert.deepEqual(config["quota-exceeded"], { "switch-project": false, "switch-preview-model": false });
   }
   await assert.rejects(writeInitialCliproxyConfig(managementSecret, contents => Promise.reject(new Error(contents))),
@@ -205,6 +206,8 @@ void test("the managed config is accepted with the page on or off, and with no o
   }
   const logging = { ...config, observability: { logs: { "request-log": true }, usage: { "usage-statistics-enabled": true } } };
   await assert.rejects(verifyConfig(managementSecret, JSON.stringify(logging)), /managed settings: observability\.logs\.request-log\. No/u);
+  const legacy = { ...config, observability: { ...logging.observability, logs: { "request-log": false, "error-logs-max-files": 1 } } };
+  assert.deepEqual(await verifyConfig(managementSecret, JSON.stringify(legacy)), []);
   assert.deepEqual(accepted, [[true, false, true], [false, true, false], [false, true, undefined]]);
 });
 
@@ -490,6 +493,76 @@ void test("the Google model names are written only when something differs, and e
     assert.deepEqual(gateway.held(), section([other, ...right], false), faults.join());
   }
   await assert.rejects(applyGoogleModelNames(balancer(section([], false), ["dropped", "dropped", "dropped"]).manage), /did not confirm/u);
+});
+
+function logLimitGateway(initial: unknown, firstWrite?: "conflict" | "lost" | "repeated-conflict") {
+  let limit = initial;
+  let etag = ETAG;
+  const calls: unknown[] = [];
+  const logsPath = "/config/observability/logs";
+  const manage: CliproxyManagement = request => {
+    const path: string = request.path;
+    if (path === "/config/api-keys/gemini") return Promise.resolve({ status: 200, etag, body: "[]" });
+    if (path === "/config/oauth") return Promise.resolve({ status: 200, etag, body: JSON.stringify({
+      "model-alias": { antigravity: GOOGLE_MODEL_NAMES.map(([alias, name]) => ({ alias, name, fork: true })) },
+      providers: { antigravity: { "antigravity-credits": false } },
+    }) });
+    calls.push(request);
+    if (request.method === "GET" && path === logsPath) {
+      return Promise.resolve({ status: 200, etag, body: JSON.stringify({ "logs-max-total-size-mb": limit, "error-logs-max-files": 3 }) });
+    }
+    assert.ok(request.method === "PUT" && path === `${logsPath}/logs-max-total-size-mb`);
+    assert.equal(request.ifMatch, etag);
+    const fault = firstWrite;
+    if (fault !== "repeated-conflict") firstWrite = undefined;
+    etag = NEXT_ETAG;
+    if (fault === "conflict" || fault === "repeated-conflict") return Promise.resolve({ status: 412, body: "" });
+    limit = request.body;
+    if (fault === "lost") return Promise.reject(new Error("Lost write reply."));
+    return Promise.resolve({ status: 200, etag, body: "{}" });
+  };
+  const read = { method: "GET", path: logsPath };
+  const write = (ifMatch: string) => ({ method: "PUT", path: `${logsPath}/logs-max-total-size-mb`, ifMatch, body: 12 });
+  return { refresh: () => refreshGeminiModels(createCliGeminiPool(manage)), calls, read, write };
+}
+
+for (const [state, limit] of [["missing", undefined], ["zero", 0]] as const) {
+  void test(`Gemini setup sets a ${state} log limit once`, async () => {
+    const { refresh, calls, read, write } = logLimitGateway(limit);
+    await refresh();
+    await refresh();
+    assert.deepEqual(calls, [read, write(ETAG), read, read]);
+  });
+}
+
+void test("Gemini setup preserves a custom log limit", async () => {
+  const { refresh, calls, read } = logLimitGateway(8);
+  await refresh();
+  assert.deepEqual(calls, [read]);
+});
+
+void test("Gemini setup reads a new ETag after a log limit conflict", async () => {
+  const { refresh, calls, read, write } = logLimitGateway(0, "conflict");
+  await refresh();
+  assert.deepEqual(calls, [read, write(ETAG), read, write(NEXT_ETAG), read]);
+});
+
+void test("Gemini setup confirms a log limit after a lost write reply", async () => {
+  const { refresh, calls, read, write } = logLimitGateway(0, "lost");
+  await refresh();
+  assert.deepEqual(calls, [read, write(ETAG), read]);
+});
+
+void test("Gemini setup stops after two unconfirmed log limit writes", async () => {
+  const { refresh, calls, read, write } = logLimitGateway(0, "repeated-conflict");
+  await assert.rejects(refresh(), { message: "CLIProxyAPI did not confirm the log limit." });
+  assert.deepEqual(calls, [read, write(ETAG), read, write(NEXT_ETAG), read]);
+});
+
+void test("Gemini setup refuses a malformed log limit without writing", async () => {
+  const { refresh, calls, read } = logLimitGateway("0");
+  await assert.rejects(refresh(), { message: "Invalid CLIProxyAPI log settings response." });
+  assert.deepEqual(calls, [read]);
 });
 
 void test("a Google model name keeps the fields a person set on it", async () => {

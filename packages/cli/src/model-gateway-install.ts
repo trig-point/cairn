@@ -2,6 +2,7 @@ import { LOCAL_TOOL_HANG_CEILING_MS } from "./outside-command-limits.ts";
 import { ConfigPublicationError, type ConfigWriteOperations } from "@cairn/contract/config-writer";
 import { spawn } from "node:child_process";
 import { createDockerBackendSelector, securePrivateDirectory } from "@cairn/host-service";
+import { CLIPROXY_LOG_TMPFS_MB } from "@cairn/host-service/cliproxy-install";
 import { randomUUID, X509Certificate } from "node:crypto";
 import { addAbortListener } from "node:events";
 import { existsSync } from "node:fs";
@@ -2363,7 +2364,7 @@ export function buildPlan(stateDirectory: string, override: ModelGatewayPlanOver
     restartPolicy: "always",
     // A failed request's body lands here despite request-log: false; a tmpfs keeps it off the volume.
     // When the pin moves, repeat the search for a marker prompt on the volume and in the container.
-    tmpfs: { path: `${CLIPROXY_AUTH_DIR}/logs`, options: "size=16m" },
+    tmpfs: { path: `${CLIPROXY_AUTH_DIR}/logs`, options: `size=${CLIPROXY_LOG_TMPFS_MB}m` },
   };
   const servers = [teamClaude, codexLb, ...(balancers.includes("gemini") ? [cliproxy] : [])];
   if (balancers.includes("gemini") && sidecarPort === cliproxy.ports[0]?.hostPort) return undefined;
