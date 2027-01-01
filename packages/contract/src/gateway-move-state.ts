@@ -1,7 +1,28 @@
-import { isAbsolute } from "node:path";
+import { isAbsolute, join } from "node:path";
+import { lstat } from "node:fs/promises";
 import { z } from "zod";
-import { gatewayDockerEndpointSchema, MODEL_BALANCER_IDS } from "./config.ts";
+import { gatewayDockerEndpointSchema, MODEL_BALANCER_IDS, withSystemHome, type ConfigEnvironment } from "./config.ts";
 import { recordNumberSchema } from "./fleet/role-number.ts";
+import { GATEWAY_ROLE_SAVED_FILE } from "./host-state-list.ts";
+import { resolveHostInstallPaths } from "./install-config.ts";
+
+export const CLEANUP_GATEWAYS = "--cleanup-gateways";
+export const DISCARD_GATEWAY_ROLE_PLAN = "--discard-gateway-role-plan";
+export const GATEWAY_ROLE_CLEANUP_COMMAND = `cairn role-move end ${CLEANUP_GATEWAYS}`;
+export const GATEWAY_ROLE_DISCARD_COMMAND = `cairn role-move end ${DISCARD_GATEWAY_ROLE_PLAN}`;
+
+export function gatewayRoleSavedPath(environment: ConfigEnvironment): string {
+  return join(resolveHostInstallPaths(withSystemHome(environment), "").cairnState, GATEWAY_ROLE_SAVED_FILE);
+}
+
+export async function pendingGatewayRolePlan(environment: ConfigEnvironment, machine: string): Promise<string | undefined> {
+  try { await lstat(gatewayRoleSavedPath(environment)); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw new Error(`Could not check the saved gateway role plan on ${machine}; run ${GATEWAY_ROLE_CLEANUP_COMMAND} there.`, { cause: error });
+  }
+  return `${machine} has a saved gateway role plan; run ${GATEWAY_ROLE_CLEANUP_COMMAND} there.`;
+}
 
 const name = z.string().min(1);
 const checksum = z.string().regex(/^[0-9a-f]{64}$/u);

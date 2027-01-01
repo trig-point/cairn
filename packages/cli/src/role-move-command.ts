@@ -3,8 +3,9 @@ import { join, win32 } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { parseArgs } from "node:util";
 import type { ConfigEnvironment } from "@cairn/contract/config";
-import type { ConfigWriteOperations } from "@cairn/contract/config-writer";
+import { nodeConfigWriteOperations, type ConfigWriteOperations } from "@cairn/contract/config-writer";
 import type { RetryClock } from "@cairn/contract/connect-retry";
+import { CLEANUP_GATEWAYS, DISCARD_GATEWAY_ROLE_PLAN, GATEWAY_ROLE_CLEANUP_COMMAND } from "@cairn/contract/gateway-move-state";
 import { isMoveReplaced, removeHostMove, removeMoveAnswer, removeMoveQuestion, removeMoveView, removeMoveYes } from "@cairn/contract/host-move";
 import { configuredNodeId, isSameMove, moveRecordHolder, readMoveRefusal, readRecordEntries, readRunningMove, recordGuide, recordLostMove, recordMoveOutcome, UnreadableHostFile, type HostRecordEntry, type MoveReference } from "@cairn/contract/host-record";
 import { resolveHostInstallPaths } from "@cairn/contract/install-config";
@@ -26,6 +27,9 @@ import type { ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
 import { removeGatewayCheckHelpers } from "./gateway-move-check-helpers.ts";
 import { hostWriteOperations } from "./install-host.ts";
 import type { GatewayRoleRestart } from "./gateway-role-restart.ts";
+import { cleanEndedGatewayRolePlan } from "./gateway-move-role-step.ts";
+import { RoleRefusal } from "./gateway-role-files.ts";
+import { MemberHandoffPending } from "./member-handoff-guard.ts";
 import type { Output } from "./tracked-work-rollback.ts";
 
 const ROLE_MOVE_END_COMMAND = "cairn role-move end";
@@ -37,7 +41,7 @@ const lostMoveCommand = `${ROLE_MOVE_END_COMMAND} ${NEW_LOST_FLAG}`;
 const endWaitReference = ({ id, startedAt }: ProgramRun, recordAt: string): string => `${id}@${startedAt}@${recordAt}`;
 const recoveryReference = (move: HostRecordEntry): string => `${roleMoveId(move)}@${move.at}`;
 
-export const ROLE_MOVE_USAGE = `  cairn role-move <status|go-back|end-wait <move>|end [--give-up <move>|${RECOVER_OPEN_FLAG} <id@recordAt>|${NEW_LOST_FLAG} [<id@recordAt>]]|start --role <host|gateways> --to <machine>> (a move of the host or the gateways on this machine)`;
+export const ROLE_MOVE_USAGE = `  cairn role-move <status|go-back|end-wait <move>|end [--give-up <move>|${RECOVER_OPEN_FLAG} <id@recordAt>|${NEW_LOST_FLAG} [<id@recordAt>]|${CLEANUP_GATEWAYS}|${DISCARD_GATEWAY_ROLE_PLAN}]|start --role <host|gateways> --to <machine>> (a move of the host or the gateways on this machine)`;
 
 type Context = Output & Readonly<{
   environment: NodeJS.ProcessEnv;
@@ -85,7 +89,8 @@ export async function runRoleMoveCommand(args: readonly string[], context: Conte
       case "go-back": return exitCode = await decideMove(context, "go-back");
       case "end-wait": return exitCode = await decideMove(context, "end-wait", args[1]);
       case "status": return exitCode = await showMove(context);
-      case "end": return exitCode = await endMove(context, args[1], args[2]);
+      case "end": return exitCode = args[1] === CLEANUP_GATEWAYS || args[1] === DISCARD_GATEWAY_ROLE_PLAN
+        ? await cleanupGatewayMove(context, args[1] === DISCARD_GATEWAY_ROLE_PLAN) : await endMove(context, args[1], args[2]);
       default: return exitCode = 64;
     }
   } catch (error) {
@@ -121,6 +126,7 @@ function parseRoleMoveAction(args: readonly string[], warn: Context["warn"]) {
       break;
     case "end":
       if (args.length === 1 || (args.length === 3 && (flag === "--give-up" || flag === RECOVER_OPEN_FLAG))) return action;
+      if (args.length === 2 && (flag === CLEANUP_GATEWAYS || flag === DISCARD_GATEWAY_ROLE_PLAN)) return action;
       if (flag === NEW_LOST_FLAG && (args.length === 2 || args.length === 3)) return action;
       break;
   }
@@ -755,6 +761,30 @@ async function removeRestartJobForEnd(context: Context, manager: ServiceManager 
   return await markGatewayRestartEnded(environment, writes) || restart.removed;
 }
 
+async function cleanupGatewayMove(context: Context, discard: boolean): Promise<number> {
+  const { environment, platform = process.platform, warn, print } = context;
+  const held = await acquireEndLock(environment, warn);
+  if (held === undefined) return 1;
+  try {
+    await protectInstallLock(held.lockPath);
+    return await finishMoveEnd(context, async () => {
+      const writes = hostWriteOperations({ ...context, platform }) ?? nodeConfigWriteOperations;
+      const restart = context.restartGateways;
+      try {
+        await cleanEndedGatewayRolePlan({ environment, platform, writes, discard, print,
+          restart: restart === undefined ? undefined : () => installWait({ ...context, elapsed: true, heartbeat: true },
+            "restarting gateway role services", context.progressClock ?? installProgressClock, restart),
+        });
+        return 0;
+      } catch (error) {
+        warn(error instanceof RoleRefusal || error instanceof MemberHandoffPending ? error.message
+          : "Gateway role cleanup did not finish; run cleanup again.");
+        return 1;
+      }
+    });
+  } finally { held.lock.release(); }
+}
+
 /** Cleans up an ended or abandoned move under the move lock after confirming the OS job is absent. */
 async function endMove(context: Context, flag?: string, expected?: string): Promise<number> {
   const { environment, warn, now = Date.now } = context;
@@ -796,6 +826,11 @@ async function endMove(context: Context, flag?: string, expected?: string): Prom
       if (!lost && own?.outcome === "open") await recordMoveOutcome(own, "went-back", environment);
       const cleared = await clearEndedMove(context, lost ? undefined : run, damaged);
       const ended = cleared || serviceRemoval.removed || restartRemoved || recovery !== undefined;
+      if (giveUp !== undefined && own?.role === "gateways") {
+        const host = moveRecordHolder(own, entries) ?? "the host";
+        const machines = [...new Set([host, own.previousMachine, own.machine].filter(machine => machine !== null))];
+        context.print(`Run ${GATEWAY_ROLE_CLEANUP_COMMAND} on ${machines.join(", ")} once each has the ended record.`);
+      }
       if (ended) context.print("Ended.");
       const waiting = { print: context.print, elapsed: true, heartbeat: true, progress: context.progress };
       try {

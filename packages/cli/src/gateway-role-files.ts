@@ -1,11 +1,10 @@
 import { chmod, lstat, stat, unlink } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { dirname } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { configSchema, MODEL_BALANCER_IDS, resolveConfigFilePath, withSystemHome, type CairnConfigInput, type ModelBalancerId } from "@cairn/contract/config";
 import { confirmConfigFileSurvives, writeConfigFileAtomically, type ConfigFileSnapshot, type ConfigWriteOperations } from "@cairn/contract/config-writer";
-import { gatewayRolePlanSchema, type GatewayRoleMove } from "@cairn/contract/gateway-move-state";
-import { readHostFile } from "@cairn/contract/host-record";
-import { GATEWAY_ROLE_SAVED_FILE } from "@cairn/contract/host-state-list";
+import { gatewayRolePlanSchema, gatewayRoleSavedPath, type GatewayRoleMove } from "@cairn/contract/gateway-move-state";
+import { readHostFile, UnreadableHostFile } from "@cairn/contract/host-record";
 import { resolveHostInstallPaths, resolveSetupAnswersPath } from "@cairn/contract/install-config";
 import { fleetGatewayCaPath, fleetGatewayChangePath, fleetModeRecordPath, readFleetModeRecord, readGatewayCaFile, validatedGatewayCa } from "@cairn/sidecar/registry-install";
 import { codexLoginPaths } from "./codex-lb-logins.ts";
@@ -61,12 +60,6 @@ type Planning = Readonly<{
   stateRoot: string | undefined;
   files: GatewayRoleFile[];
 }>;
-
-/** Where this machine's saved bytes are kept until the move is over. */
-function gatewayRoleSavedPath(environment: NodeJS.ProcessEnv): string {
-  // The node ID is not part of this folder's path.
-  return join(resolveHostInstallPaths(withSystemHome(environment), "any").cairnState, GATEWAY_ROLE_SAVED_FILE);
-}
 
 /** Plans one machine's new bytes and checks each file with its own reader. Writes nothing. */
 export async function planGatewayRoleChange(request: GatewayRoleRequest): Promise<Readonly<{ status: "planned"; plan: GatewayRolePlan }> | Refused> {
@@ -281,6 +274,16 @@ async function readRoleBackup(path: string, move: GatewayRoleMove): Promise<Gate
   return saved;
 }
 
+export async function readGatewayRolePlan(environment: NodeJS.ProcessEnv): Promise<GatewayRolePlan | undefined> {
+  const path = gatewayRoleSavedPath(environment);
+  const saved = await readHostFile(path, gatewayRolePlanSchema).catch((error: unknown) => {
+    if (error instanceof UnreadableHostFile) throw new RoleRefusal(`Could not read the gateway role plan at ${path}.`);
+    throw error;
+  });
+  need(saved === undefined || saved.savedPath === path, "The gateway role backup path is not local.");
+  return saved;
+}
+
 async function checkRoleFilePaths(environment: NodeJS.ProcessEnv, files: readonly GatewayRoleFile[]): Promise<void> {
   const configPath = resolveConfigFilePath(environment);
   const configFile = files.find(({ path }) => path === configPath);
@@ -449,6 +452,17 @@ export async function forgetGatewayRoleChange(environment: NodeJS.ProcessEnv, mo
     await remove(savedPath);
   }
   await confirmExistingParent(savedPath, operations);
+}
+
+/** Removes only the rollback backup, after the caller checks its terminal record. */
+export async function discardGatewayRolePlan(environment: NodeJS.ProcessEnv, move: GatewayRoleMove, operations: ConfigWriteOperations) {
+  const path = gatewayRoleSavedPath(environment);
+  const saved = await readRoleBackup(path, move);
+  if (saved === undefined) return [];
+  await checkRoleFilePaths(withSystemHome(environment), saved.files);
+  await remove(path);
+  await confirmExistingParent(path, operations);
+  return saved.files.map(file => file.path);
 }
 
 async function put(path: string, current: string | null, text: string | null, mode: number, platform: NodeJS.Platform, operations: ConfigWriteOperations | undefined): Promise<void> {

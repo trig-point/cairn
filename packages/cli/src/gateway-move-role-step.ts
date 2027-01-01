@@ -1,15 +1,64 @@
 import { withSystemHome } from "@cairn/contract/config";
 import { confirmConfigFileSurvives, type ConfigWriteOperations } from "@cairn/contract/config-writer";
+import { GATEWAY_ROLE_DISCARD_COMMAND } from "@cairn/contract/gateway-move-state";
 import { isSameMove, readRecordEntries, resolveHostRecordPaths, type HostRecordEntry } from "@cairn/contract/host-record";
 import { journalMatchesMove, readProgramRun, ROLE_MOVE_RUN } from "@cairn/contract/program-run";
-import { applyGatewayRoleFiles, confirmGatewayRoleRollback, forgetGatewayRoleChange, planGatewayRoleChange, RoleRefusal, undoGatewayRoleFiles,
+import { applyGatewayRoleFiles, confirmGatewayRoleRollback, discardGatewayRolePlan, forgetGatewayRoleChange, planGatewayRoleChange, readGatewayRolePlan, RoleRefusal, undoGatewayRoleFiles,
   type GatewayRoleRequest } from "./gateway-role-files.ts";
-import { MemberHandoffPending } from "./member-handoff-guard.ts";
+import { MemberHandoffPending, requireNoMemberHandoff } from "./member-handoff-guard.ts";
 import { MoveProblem, withGatewayRecord } from "./model-gateway-update.ts";
+import type { GatewayRoleRestart } from "./gateway-role-restart.ts";
 
 type RoleStepContext = GatewayRoleRequest & Pick<Parameters<typeof withGatewayRecord>[0], "clock" | "progress"> & Readonly<{
   operations: ConfigWriteOperations;
 }>;
+
+async function refuseOpenCleanup(environment: NodeJS.ProcessEnv): Promise<never> {
+  const journal = await readProgramRun(ROLE_MOVE_RUN, environment);
+  if (journal.kind === "unreadable" || (journal.kind === "run" && journal.run.end === null)) {
+    throw new RoleRefusal("This machine still shows the move as open, so check cairn role-move status for the cairn role-move end command for its local journal.");
+  }
+  throw new RoleRefusal("This machine still shows the move as open. Connect it to the host, wait a minute, then run this again.");
+}
+
+/** Runs with the move-run and install locks held by the local end command. */
+export async function cleanEndedGatewayRolePlan({ environment, platform, writes, discard, restart, print }: Readonly<{
+  environment: NodeJS.ProcessEnv; platform: NodeJS.Platform; writes: ConfigWriteOperations; discard: boolean;
+  restart: (() => Promise<GatewayRoleRestart>) | undefined; print: (line: string) => void;
+}>): Promise<void> {
+  const plan = await readGatewayRolePlan(environment);
+  if (plan === undefined) { print("No saved gateway role plan."); return; }
+  await requireNoMemberHandoff(environment);
+  const { move } = plan;
+  const entries = (await readRecordEntries(environment)).filter(entry => entry.role === "gateways");
+  const entry = entries.find(({ number, at, machine, previousMachine }) =>
+    number === move.number && at === move.recordAt && machine === move.to && previousMachine === move.from);
+  if (entry?.outcome === "open") await refuseOpenCleanup(environment);
+  if (entry?.outcome !== "went-back" && entry?.outcome !== "done") throw new RoleRefusal("The local record does not show this gateway move has ended.");
+  await confirmConfigFileSurvives(resolveHostRecordPaths(environment).recordPath, writes);
+  const scope = entries.at(-1) === entry ? "current" : "older";
+  if (discard) {
+    const files = await discardGatewayRolePlan(environment, move, writes);
+    print("Discarded the gateway role plan. Files left as they are:");
+    for (const file of files) print(file);
+    return;
+  }
+  if (entry.outcome === "went-back") {
+    let restored;
+    try {
+      restored = await undoGatewayRoleFiles(environment, move, platform, writes, scope);
+    } catch (error) {
+      if (error instanceof RoleRefusal) throw new RoleRefusal(`${error.message} To keep the files as they are, run ${GATEWAY_ROLE_DISCARD_COMMAND}.`);
+      throw error;
+    }
+    if (restored.status === "restart-pending") {
+      if (restart === undefined || (await restart()).status !== "running") throw new RoleRefusal("Gateway role services did not restart. Run cleanup again.");
+      await confirmGatewayRoleRollback(environment, move, writes, scope);
+    }
+  }
+  await forgetGatewayRoleChange(environment, move, entry.outcome, writes, scope);
+  print("Cleaned up the gateway role plan.");
+}
 
 /** Local write-role-files actions, including restart confirmation on the way back. */
 export function gatewayMoveRoleStep({ environment: supplied, move, platform, operations: writes, ...context }: RoleStepContext) {
