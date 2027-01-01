@@ -15,12 +15,13 @@ import type { MovePlan } from "@cairn/contract/host-move-view";
 import { MODEL_GATEWAY_IMAGES } from "@cairn/contract/fleet";
 import { resolveInstallLockPath } from "@cairn/contract/install-config";
 import { createWindowsConfigWriteOperations, tryTakeRunLock } from "@cairn/host-service";
+import { gatewayTransferRefusal } from "@cairn/host-service/move-pipe-client";
 import { CLIPROXY_CURL_IMAGE } from "@cairn/host-service/cliproxy-management";
 import { CLIPROXY_MUSE_IMAGE } from "@cairn/host-service/cliproxy-muse-usage";
 import { checkNewMachine, summarizeGatewayMove, type CheckNewMachineInputs, type GatewayMoveClock } from "../src/gateway-move-check.ts";
 import { exportImage, planCustomCodexImage, prepareImages, stagePreOpenCodexImage } from "../src/gateway-move-images.ts";
 import { gatewayProbeRefusal, gatewayRoleRefusal, serveGatewayPrepare, sourcePrepareFacts } from "../src/gateway-move-prepare.ts";
-import { GATEWAY_CHECK_HELPERS } from "../src/gateway-move-check-helpers.ts";
+import { GATEWAY_CHECK_HELPERS, withGatewayCheckHelpers } from "../src/gateway-move-check-helpers.ts";
 import { runRoleMoveCommand } from "../src/role-move-command.ts";
 import { planContainers } from "../src/gateway-move-plan.ts";
 import { readHeldGatewayLaunch, readOldGateway, type ReadOldGatewayInputs } from "../src/gateway-move-source.ts";
@@ -489,12 +490,16 @@ void test("images reach the new machine", async (t) => {
     assert.equal(approved.customCodexImage, IMAGE);
     for (const [loadedId, architecture, wasPresent] of [[IMAGE, "arm64", false], [HAND_BUILT, "arm64", false],
       [IMAGE, "amd64", true]] as const) {
+      const path = resolveProgramRunPath(GATEWAY_CHECK_HELPERS, process.env);
       const fake = docker([[/^image ls/u, { stdout: wasPresent ? IMAGE : "" }],
-        [/^image inspect .*Architecture/u, { stdout: architecture }], [/^image inspect/u, { stdout: loadedId }],
+        [/^image inspect .*Architecture/u, { stdout: architecture }], [/^image inspect/u, async () => {
+          const saved = JSON.parse(await readFile(path, "utf8")) as { trial: { loaded: string[] } };
+          assert.deepEqual(saved.trial.loaded, wasPresent ? [] : [loadedId]);
+          return { stdout: loadedId };
+        }],
         [/^info .*ID/u, { stdout: "fixture-engine" }], [/^info/u, { stdout: "aarch64" }],
         [/^container inspect.*State.Running/u, { stdout: "true" }],
         [/^exec/u, { stdout: "  0: 00000000:0997 00000000:0000 0A" }]], `Loaded image ID: ${loadedId}\n`);
-      const path = resolveProgramRunPath(GATEWAY_CHECK_HELPERS, process.env);
       const original = fake.adapter.stream!;
       const adapter = { ...fake.adapter, stream: async (...args: Parameters<typeof original>) => {
         const saved = JSON.parse(await readFile(path, "utf8")) as { trial: unknown };
@@ -505,22 +510,26 @@ void test("images reach the new machine", async (t) => {
       if (loadedId !== IMAGE) await assert.rejects(stage(), /does not match the planned image ID/u);
       else assert.equal(await stage(), architecture === "arm64" ? undefined : "The hand-built codex-lb image does not run on the destination.");
       assert.equal(fake.asked.some(line => line.startsWith("run --detach ")), loadedId === IMAGE && architecture === "arm64");
-      assert.equal(fake.asked.includes(`image rm ${IMAGE}`), loadedId !== IMAGE && !wasPresent);
+      assert.equal(fake.asked.includes(`image rm ${HAND_BUILT}`), loadedId === HAND_BUILT);
+      assert.ok(!fake.asked.includes(`image rm ${IMAGE}`));
+      assert.equal(fake.asked.includes(`rm --force --volumes ${ID}`), loadedId === IMAGE && architecture === "arm64");
     }
   });
   await t.test("a repeat removes only the owned leftovers of a killed image trial", async () => {
     const path = resolveProgramRunPath(GATEWAY_CHECK_HELPERS, process.env), name = "cairn-move-try-killed";
-    for (const wasPresent of [false, true]) {
+    for (const [wasPresent, loaded, owner] of [[false, undefined, ID], [true, [], ID], [true, [HAND_BUILT], IMAGE.slice(7)]] as const) {
       await writeConfigFileAtomically(path, JSON.stringify({
-        engine: "fixture-engine", helper: { name, owner: ID }, trial: { imageId: IMAGE, wasPresent },
+        engine: "fixture-engine", helper: { name, owner: ID }, trial: { imageId: IMAGE, wasPresent, loaded },
       }), { replaceExisting: true, flushFolder: true });
       const fake = docker([[/^info .*ID/u, { stdout: "fixture-engine" }], [/^info/u, { stdout: "aarch64" }],
-        [/^volume inspect .*try-killed/u, { stdout: ID }], [/^image ls/u, { stdout: IMAGE }],
+        [/^volume inspect .*try-killed/u, { stdout: owner }], [/^image ls/u, { stdout: IMAGE }],
         [/^image inspect .*Architecture/u, { stdout: "amd64" }], [/^image inspect/u, { stdout: IMAGE }]], `Loaded image ID: ${IMAGE}\n`);
+      await assert.rejects(withGatewayCheckHelpers(process.env, fake.adapter, [], () => Promise.resolve(), HAND_BUILT),
+        (error: unknown) => /cairn role-move end/u.test(gatewayTransferRefusal(error).refused));
       await stagePreOpenCodexImage(process.env, fake.adapter, IMAGE, Readable.from("tar"), t.signal, steppedClock());
-      assert.ok(fake.asked.includes(`volume rm ${name}`));
-      assert.equal(fake.asked.includes(`image rm ${IMAGE}`), !wasPresent);
-      assert.ok(fake.asked.indexOf(`volume rm ${name}`) < fake.asked.indexOf("image load"));
+      assert.equal(fake.asked.includes(`volume rm ${name}`), owner === ID);
+      assert.deepEqual(fake.asked.slice(0, fake.asked.indexOf("image load")).filter(line => line.startsWith("image rm ")),
+        (loaded ?? [IMAGE]).map(reference => `image rm ${reference}`));
     }
   });
   await t.test("a hand-built image is sent and started without a network", async () => {
@@ -533,8 +542,10 @@ void test("images reach the new machine", async (t) => {
     assert.ok(result.asked.some((line) => line.startsWith("volume rm cairn-move-try-")));
   });
   await t.test("one that cannot run is refused and removed", async () => {
-    const result = await prepare(source(2455), [loaded, [/^container inspect/u, { stdout: "false" }], [/^info/u, { stdout: "x86_64" }]]);
-    assert.match(result.refusals[0]!.message, /Build it for x86_64/u);
+    const from = source(2455), [container] = from.containers;
+    const result = await prepare({ ...from, containers: [{ ...container!, plan: { ...container!.plan, name: "fixture-gateway" } }] },
+      [loaded, [/^container inspect/u, { stdout: "false" }], [/^info/u, { stdout: "x86_64" }]]);
+    assert.match(result.refusals[0]!.message, /fixture-gateway.*Build it for x86_64/u);
     assert.doesNotMatch(result.refusals[0]!.message, new RegExp(SECRET, "u"));
     assert.ok(result.asked.includes(`image rm ${HAND_BUILT}`));
   });

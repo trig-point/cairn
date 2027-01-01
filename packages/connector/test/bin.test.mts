@@ -203,6 +203,24 @@ void test("gateway transfer uses only stdin for private data and waits for cance
       assert.equal(await readFile(cleaned, "utf8"), step);
     });
   }
+  await context.test("cancelling a settled image trial starts its cleanup child", async () => {
+    const { gatewayStepParticipant } = await import("../src/move-record-reporter.ts");
+    // The file stands for the artifact named in the trial record.
+    await writeFile(cli, `process.once("message", request => {
+      require("node:assert/strict").equal(process.argv[3], "--cleanup-image-trial");
+      require("node:fs").unlinkSync(${JSON.stringify(cleaned)});
+      process.send({ step: request.step }, () => process.disconnect());
+    });`);
+    const environment = { HOME: root, USERPROFILE: root }, finished = Promise.withResolvers<void>();
+    const dispatcher = gatewayStepParticipant(environment, "new", signal, async (request, signal, cleanup) => {
+      await runGatewayTransferChild({ cli, request, signal, environment, privateRoot: root, nodeId: "new", cleanup,
+        receiverKey: () => assert.fail("Cleanup does not receive the image again.") }).then(() => finished.resolve(), finished.reject);
+    }, undefined, () => true);
+    await dispatcher.start({ action: "cancel", request: { ...request, step: "try-image", phase: "pre-open", receiverKey: undefined,
+      image: { imageId: `sha256:${"b".repeat(64)}`, planDigest: "a".repeat(64), receiverKey: "a".repeat(64) } } });
+    await awaitWithDeadline(finished.promise, "image cleanup child");
+    assert.equal(existsSync(cleaned), false);
+  });
 });
 
 void test("unpack starts its CLI child only after verifying the receipt", async context => {
@@ -237,7 +255,7 @@ void test("unpack starts its CLI child only after verifying the receipt", async 
     const close = () => { sender.end(); recipient.end(); };
     const unpack = runGatewayTransferChild({ cli, request, signal: stop.signal, environment, privateRoot: root, nodeId: "new",
       receiverKey: () => Promise.resolve(mode === "missing" ? undefined : { ...receiver, receive(options, names, directory, use) {
-        if (mode === "image") assert.ok(Number.isSafeInteger(options.maxStagingBytes));
+        if (mode === "image") assert.equal(options.maxStagingBytes, 8 * 1024 ** 3);
         return receiver.receive(options, names, directory, use);
       } }),
       dial: () => Promise.resolve({ received: recipient, close, send: bytes => { sender.write(bytes); return Promise.resolve(); } }),

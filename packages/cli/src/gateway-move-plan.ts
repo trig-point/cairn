@@ -157,8 +157,8 @@ export async function stageGatewayContainers(adapter: ModelGatewayDockerAdapter,
   return containers;
 }
 export async function removeOwnedContainer(adapter: ModelGatewayDockerAdapter, name: string, ownerId: string, stays: GatewayMoveRefusal[],
-  force = false): Promise<void> {
+  force = false, volumes = false): Promise<void> {
   const owner = await gatewayMoveOwnership(adapter, "container", name, ownerId);
   if (owner.kind === "unread") stays.push({ code: "cleanup-failed", message: `Could not read container ${name}.` });
-  if (owner.kind === "ours") await removeThrowaway(adapter, ["rm", ...force ? ["--force"] : [], owner.id], `container ${name}`, stays);
+  if (owner.kind === "ours") await removeThrowaway(adapter, ["rm", ...force ? ["--force"] : [], ...volumes ? ["--volumes"] : [], owner.id], `container ${name}`, stays);
 }

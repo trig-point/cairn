@@ -26,13 +26,16 @@ export function exportImage(adapter: ModelGatewayDockerAdapter, imageId: string,
 }
 
 /** The new machine's side. Returns the ID the image has here, which can differ from the old one. */
-async function importImage(adapter: ModelGatewayDockerAdapter, input: Readable, signal: AbortSignal | undefined, loaded: string[], approvedImageId?: string): Promise<string> {
+async function importImage(adapter: ModelGatewayDockerAdapter, input: Readable, signal: AbortSignal | undefined, reportLoaded: (references: string[]) => void | Promise<void>, approvedImageId?: string): Promise<string> {
   if (adapter.stream === undefined) throw new Error("This Docker connection cannot stream.");
   const loading = await adapter.stream(["image", "load"], input, signal);
-  let text = "";
+  let text = "", loaded: string[] = [];
   // One load can name several references, and a cut one has named some before it fails.
   try { for await (const chunk of loading.output) text += String(chunk); }
-  finally { loaded.push(...[...text.matchAll(/Loaded image(?: ID)?: (\S+)/gu)].map((match) => match[1]!)); }
+  finally {
+    loaded = [...text.matchAll(/^Loaded image(?: ID)?: ([a-zA-Z0-9][a-zA-Z0-9_.:/@-]*)\r?$/gmu)].map(match => match[1]!);
+    await reportLoaded(loaded);
+  }
   if (loaded[0] === undefined) throw new Error("Docker did not name the loaded image.");
   const readId = (reference: string) => dockerText(adapter, ["image", "inspect", "--format", "{{.Id}}", reference], "read the loaded image", signal);
   if (approvedImageId === undefined) return readId(loaded[0]);
@@ -47,7 +50,6 @@ export type PrepareImagesInputs = Readonly<{
   adapter: ModelGatewayDockerAdapter;
   /** The old machine's image as a stream, over whatever way there is between the machines. */
   readImage: (imageId: string, signal?: AbortSignal) => Promise<Readable>;
-  approvedImageId?: string;
   signal?: AbortSignal;
   namePrefix?: string;
   clock?: GatewayMoveClock;
@@ -70,12 +72,15 @@ export async function stagePreOpenCodexImage(environment: NodeJS.ProcessEnv, ada
   imageId: string, input: Readable, signal: AbortSignal, clock = moveClock) {
   return withGatewayCheckHelpers(environment, adapter, [], async helpers => {
     const name = `cairn-move-try-${randomUUID()}`;
-    const wasPresent = (await listed(adapter, signal)).has(imageId);
-    await helpers.saveTrial(name, { imageId, wasPresent });
-    await importImage(adapter, input, signal, [], imageId);
+    const before = await listed(adapter, signal);
+    const trial = { imageId, wasPresent: before.has(imageId) };
+    await helpers.saveTrial(name, trial);
+    await importImage(adapter, input, signal, async loaded => {
+      if (loaded.length > 0) await helpers.saveTrial(name, { ...trial, loaded: [...new Set(loaded)].filter(reference => !before.has(reference)) });
+    }, imageId);
     const architecture = await dockerText(adapter, ["image", "inspect", "--format", "{{.Architecture}}", imageId], "read the image architecture", signal);
     const problem = await tryImage({ adapter, signal, clock }, { name, port: CODEX_LB_CONTAINER_PORT, mountPath: buildPlan(resolveHostInstallPaths(environment, "").cairnState, undefined, ["codex"])!.codexLb.mountPath, architecture },
-      imageId, [], helpers.sourceId);
+      imageId, [], "codex-lb", helpers.sourceId);
     signal.throwIfAborted();
     if (problem === undefined) helpers.keepTrialImage();
     return problem === undefined ? undefined : "The hand-built codex-lb image does not run on the destination.";
@@ -155,14 +160,11 @@ async function sendImage(inputs: PrepareImagesInputs, container: GatewayMoveCont
   let kept = false;
   let sent: Readable | undefined;
   try {
-    if (inputs.approvedImageId !== undefined && (container.kind !== "codex" || imageId !== inputs.approvedImageId)) {
-      throw new Error("Only the planned Codex image can be received before the move opens.");
-    }
     sent = await inputs.readImage(imageId, signal);
-    const id = await importImage(adapter, sent, signal, loaded, inputs.approvedImageId);
+    const id = await importImage(adapter, sent, signal, references => { loaded.push(...references); });
     progress(`Starting ${plan.name}'s image once`);
     const problem = await tryImage(inputs, { name: `${inputs.namePrefix ?? "cairn-move"}-try-${randomUUID()}`, architecture: container.architecture,
-      mountPath: plan.mountPath, port: container.ports.find(port => port.hostPort === plan.ports[0]?.hostPort)!.containerPort }, id, refusals);
+      mountPath: plan.mountPath, port: container.ports.find(port => port.hostPort === plan.ports[0]?.hostPort)!.containerPort }, id, refusals, plan.name);
     if (problem === undefined) {
       images.set(imageId, id);
       kept = true;
@@ -182,13 +184,13 @@ async function sendImage(inputs: PrepareImagesInputs, container: GatewayMoveCont
 /** Starts the image on a throwaway volume without a network and waits until its server listens. */
 async function tryImage({ adapter, signal, clock = moveClock }: Pick<PrepareImagesInputs, "adapter" | "signal" | "clock">,
   { name, architecture, port, mountPath }: { name: string; architecture: string; port: number; mountPath: string },
-  image: string, refusals: GatewayMoveRefusal[], owner?: string): Promise<GatewayMoveRefusal | undefined> {
+  image: string, refusals: GatewayMoveRefusal[], gatewayName: string, owner?: string): Promise<GatewayMoveRefusal | undefined> {
   const listening = `:${port.toString(16).toUpperCase().padStart(4, "0")} `;
   const cannot = async (): Promise<GatewayMoveRefusal> => {
     signal?.throwIfAborted();
     const machine = await machineArchitecture(adapter, signal);
-    return builtFor(architecture) === machine ? refusal("image-cannot-run", "The codex-lb image did not start on the new machine.")
-      : cannotRun("codex-lb", architecture, machine);
+    return builtFor(architecture) === machine ? refusal("image-cannot-run", `The ${gatewayName} image did not start on the new machine.`)
+      : cannotRun(gatewayName, architecture, machine);
   };
   const label = owner === undefined ? CAIRN_CREATED_LABEL : moveLabel(owner);
   try {
