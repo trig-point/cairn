@@ -2870,7 +2870,7 @@ void test("the fleet picture follows each machine and never extends an older dro
   const original = new FixtureFleetSource("allLive").snapshot();
   const agents = original.agents.map((agent) => agent.id === "atlas-orch" || agent.id === "lattice-orch"
     ? { ...agent, occurrenceId: `occurrence-${agent.id}`, assignment: "question" as const, questionId: `question-${agent.id}` } : agent);
-  const source = new LiveFleetSource({ initialSnapshot: { ...original, agents, feeds: original.feeds.map((feed) => ({ ...feed, actionCapabilities: ["transcript.read", "pane.keys"] })) }, requireInputInference: true, monotonicNow: () => Date.now() });
+  const source = new LiveFleetSource({ initialSnapshot: { ...original, agents, feeds: original.feeds.map((feed) => ({ ...feed, actionCapabilities: ["cancel"] })) }, requireInputInference: true, monotonicNow: () => Date.now() });
   source.setNegotiatedVersion(PROTOCOL_VERSION_MAX);
   source.setTransportState("live");
   const bridge = createLiveFleetSocketBridge(source, { sendRef: { current: () => false }, closeForReconnectRef: { current: () => undefined } });

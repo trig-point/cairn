@@ -695,6 +695,14 @@ interface AgentPageCenterInput {
   phoneBack: PhoneBack;
 }
 
+function heldAgentPicture(picture: FleetPicture | undefined, agent: AgentRow | null | undefined): { agent: AgentRow | undefined; feed: MachineFeed | undefined } {
+  if (agent == null || picture === undefined || !picture.heldMachines.includes(agent.machine)) return { agent: undefined, feed: undefined };
+  return {
+    agent: picture.agents.find((row) => row.machine === agent.machine && row.id === agent.id && row.occurrenceId === agent.occurrenceId),
+    feed: picture.feeds.find((feed) => feed.machine === agent.machine),
+  };
+}
+
 interface PreSessionAgentCenterInput {
   machineNames: ReadonlyMap<string, string>;
   agent: AgentRow;
@@ -1296,15 +1304,10 @@ export function AgentPage(): React.JSX.Element {
     : leaseStates.get(`${selectedAgent.machine}\u0000${selectedAgent.sessionId}`);
 
   const attentionItems = needsYouForDisplay(fleetQuery.data);
-  const displayTarget = selectedAgent ?? paused?.shown;
-  const picture = fleetQuery.data.display;
-  const heldAgent = displayTarget == null ? undefined : picture?.agents.find((row) =>
-    row.machine === displayTarget.machine && row.id === displayTarget.id && row.occurrenceId === displayTarget.occurrenceId);
-  const heldFeed = displayTarget == null || picture === undefined || !picture.heldMachines.includes(displayTarget.machine)
-    ? undefined : picture.feeds.find((feed) => feed.machine === displayTarget.machine);
+  const held = heldAgentPicture(fleetQuery.data.display, selectedAgent ?? paused?.shown);
   const center = renderAgentCenter({
-    displayAgent: heldFeed === undefined ? undefined : heldAgent,
-    heldFeed,
+    displayAgent: held.agent,
+    heldFeed: held.feed,
     hostTransportState: snapshot.transport.state,
     machineNames: machineNamesFromFeeds(snapshot.feeds),
     sessionId,

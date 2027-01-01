@@ -357,14 +357,20 @@ export async function openDashboardPage(
     const shownFleet = snapshot ?? fleet.dashboardStorySnapshot();
     const fixtureSource = new fixtures.FixtureFleetSource("allLive", clearLineFinds === null ? shownFleet
       : { ...shownFleet, feeds: shownFleet.feeds.map((feed) => ({ ...feed, clearLine: true })) });
-    const liveSource = wire === "fleet" ? new harness.LiveFleetSource({ initialSnapshot: shownFleet, requireInputInference: true }) : undefined;
-    liveSource?.setNegotiatedVersion(protocolMax);
-    const fleetSource = liveSource ?? fixtureSource;
-    const fleetBridge = liveSource === undefined ? undefined : harness.createLiveFleetSocketBridge(liveSource,
-      { sendRef: { current: () => false }, closeForReconnectRef: { current: () => undefined } }, leaseStore);
-    const liveSend = liveSource === undefined ? undefined : { ...storySendTransport(),
-      attachmentsNegotiated: () => liveSource.snapshot().transport.state === "live",
-      effortKeysAvailable: () => liveSource.snapshot().transport.state === "live" };
+    function liveFleetFixture() {
+      if (wire !== "fleet") return undefined;
+      const source = new harness.LiveFleetSource({ initialSnapshot: shownFleet, requireInputInference: true });
+      source.setNegotiatedVersion(protocolMax);
+      const bridge = harness.createLiveFleetSocketBridge(source,
+        { sendRef: { current: () => false }, closeForReconnectRef: { current: () => undefined } }, leaseStore);
+      const send = { ...storySendTransport(),
+        attachmentsNegotiated: () => source.snapshot().transport.state === "live",
+        effortKeysAvailable: () => source.snapshot().transport.state === "live" };
+      return { source, bridge, send };
+    }
+    const liveFleet = liveFleetFixture();
+    const fleetSource = liveFleet?.source ?? fixtureSource;
+    function liveSendOption() { return liveFleet === undefined ? {} : { sendTransport: liveFleet.send }; }
     const clearing = clearLineFinds === null ? undefined : { ...storySendTransport(), clearInputLine: (_key: unknown, _epoch: number, rows: readonly string[]) => {
       document.body.dataset["cleared"] = rows.join("/");
       return Promise.resolve({ rows: clearLineFinds });
@@ -589,9 +595,9 @@ export async function openDashboardPage(
     if (!railGroupsUnavailable) railGroups.connect();
     window.storyFleet = {
       push: (next) => harness.act(() => Promise.resolve(fixtureSource.push(next))),
-      receive: (message) => harness.act(() => { liveSource?.receive(message); }),
-      disconnect: () => harness.act(() => { fleetBridge?.callbacks.onClose({} as CloseEvent); }),
-      reconnect: () => harness.act(() => { leaseStore.setConnectionIdentity("story-operator"); liveSource?.beginTransportRecovery(); liveSource?.setNegotiatedVersion(protocolMax); liveSource?.setTransportState("live"); }),
+      receive: (message) => harness.act(() => { liveFleet?.source.receive(message); }),
+      disconnect: () => harness.act(() => { liveFleet?.bridge.callbacks.onClose({} as CloseEvent); }),
+      reconnect: () => harness.act(() => { leaseStore.setConnectionIdentity("story-operator"); liveFleet?.source.beginTransportRecovery(); liveFleet?.source.setNegotiatedVersion(protocolMax); liveFleet?.source.setTransportState("live"); }),
     };
     window.dashboardHistory = history;
     const transcripts = fleet.dashboardStoryTranscripts();
@@ -680,7 +686,7 @@ export async function openDashboardPage(
           ...(operatorAsks === undefined ? {} : { operatorAsks }),
           ...(leaseTransport === undefined ? {} : { leaseTransport }),
           ...(keyboardTransport === undefined ? {} : { sendTransport: keyboardTransport }),
-          ...(liveSend === undefined ? {} : { sendTransport: liveSend }),
+          ...liveSendOption(),
           ...(clearing === undefined ? {} : { sendTransport: clearing }),
         })),
       );

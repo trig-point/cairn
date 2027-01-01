@@ -440,13 +440,7 @@ export class LiveFleetSource implements FleetSource {
     try {
       const observedAt = this.now();
       const receivedAtMs = this.monotonicNow();
-      if (message.type === "agent.state" && message.nodeId !== undefined) {
-        const machine = message.nodeId;
-        if (!this.carriedLaunches.has(machine) && (this.browserReplay.has(machine) || !this.currentSnapshot.feeds.some((feed) => feed.machine === machine))) {
-          this.carriedLaunches.set(machine, new Set());
-        }
-        this.carriedLaunches.get(machine)?.add(launchKey(message.agentId, message.occurrenceId));
-      }
+      if (message.type === "agent.state") this.recordReplayAgent(message);
       if (this.bufferReplayAgent(message, observedAt, receivedAtMs) && !this.heldPicture.has(message.nodeId as string)) {
         return;
       }
@@ -480,6 +474,15 @@ export class LiveFleetSource implements FleetSource {
     } catch (error: unknown) {
       this.reportProtocolError(error);
     }
+  }
+
+  private recordReplayAgent(message: Extract<ServerMessage, { type: "agent.state" }>): void {
+    const machine = message.nodeId;
+    if (machine === undefined) return;
+    if (!this.carriedLaunches.has(machine) && (this.browserReplay.has(machine) || !this.currentSnapshot.feeds.some((feed) => feed.machine === machine))) {
+      this.carriedLaunches.set(machine, new Set());
+    }
+    this.carriedLaunches.get(machine)?.add(launchKey(message.agentId, message.occurrenceId));
   }
 
   public markTransportUnavailable(): void {

@@ -1625,6 +1625,14 @@ function useBoxPlace(hasChat: boolean, view: string, showPrompt: boolean): { box
   return { boxHidden, boxShown: showPrompt && !boxHidden };
 }
 
+function boxView(viewState: AgentViewState, heldControls: boolean): AgentView {
+  return heldControls && viewState.preferredView === "chat" ? "chat" : viewState.view;
+}
+
+function answerFeed(feed: FeedState, heldControls: boolean): FeedState {
+  return heldControls ? "dropped" : feed;
+}
+
 /** The place is kept while there is nothing to stop, so the header row never grows or shrinks for it. */
 function headerStop(boxHidden: boolean, visible: boolean, pendingCount: number, press: (() => boolean) | undefined): { visible: boolean; pending: boolean; press: typeof press } | undefined {
   return boxHidden && press !== undefined ? { visible, pending: pendingCount > 0, press } : undefined;
@@ -1677,9 +1685,7 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
   const paneBoxRef = useRef<HTMLDivElement>(null);
   const hasChat = (terminal.chat ?? null) !== null;
   const chatShown = hasChat && viewState.view === "chat";
-  const placement = useBoxPlace(hasChat, viewState.view, showPrompt);
-  const boxHidden = heldControls && viewState.preferredView === "chat" ? false : placement.boxHidden;
-  const boxShown = !boxHidden && showPrompt;
+  const { boxHidden, boxShown } = useBoxPlace(hasChat, boxView(viewState, heldControls), showPrompt);
   const pageStyle = usePaneHeightHold(regionRef, paneBoxRef, chatShown, pageRef);
   const composerDraft = useComposerDraft(agent);
   const killState: KillState = props.killState ?? "idle";
@@ -1786,7 +1792,7 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
   };
   const answer: AnswerFormInput | null = question === null ? null : {
     question,
-    feedState: heldControls ? "dropped" : effectiveFeedState,
+    feedState: answerFeed(effectiveFeedState, heldControls),
     leaseOwner,
     leaseState,
     currentUser,
