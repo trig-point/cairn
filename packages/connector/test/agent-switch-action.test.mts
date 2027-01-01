@@ -1300,7 +1300,7 @@ void test("a permission switch and a harness close refuse to overlap", async con
 void test("an unanswered close stays held after the deadline until manual process exit", async context => {
   let writes = 0;
   let alive = true;
-  let expired = () => assert.fail("no action deadline");
+  let expired: () => void = () => assert.fail("no action deadline");
   const harness = { ...runningHarness(), listed: () => alive, birth: () => alive ? 100 : 200,
     timer: (fire: () => void) => { expired = fire; return () => undefined; },
     close: () => { writes += 1; expired(); return "lost" as const; },
@@ -1360,7 +1360,7 @@ void test("terminal and process checks refuse before writing a harness close", a
     const fixture = await wired(context, { harness: { ...harness, close: () => assert.fail("close was written") } });
     await recordHarnessTarget(fixture.path);
     const reply = await fixture.ask({ ...harnessTarget, step: "close", process: { pid: process.pid, startedAtMs: 100 } });
-    assert.ok(reply.outcome === "refused");
+    assert.ok(reply.outcome === "refused" && "cause" in reply.reason);
     assert.equal(reply.reason.cause, reason);
     assert.equal((await readHarnessRecord(fixture.path)).harnessEnd, undefined);
   }
@@ -1535,7 +1535,7 @@ void test("a harness close cannot use another agent's pane", async context => {
   const fixture = await wired(context, { harness: { ...runningHarness(), inspected: method => calls.push(method) } });
   await recordHarnessTarget(fixture.path);
   const reply = await fixture.ask({ ...harnessTarget, step: "close", paneId: "w1:p2", process: { pid: process.pid, startedAtMs: 100 } });
-  assert.ok(reply.outcome === "refused");
+  assert.ok(reply.outcome === "refused" && "cause" in reply.reason);
   assert.equal(reply.reason.cause, HARNESS_END_REFUSALS.binding);
   assert.deepEqual(calls, []);
   assert.equal((await readHarnessRecord(fixture.path)).harnessEnd, undefined);
