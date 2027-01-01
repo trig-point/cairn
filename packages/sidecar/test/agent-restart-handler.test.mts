@@ -920,3 +920,31 @@ void test("Muse admission requires the switch offer and refuses a known same mod
     assert.deepEqual(switchSteps(port), []);
   }
 });
+
+void test("Codex speed uses the saved switch and carries refusals to the operator", async () => {
+  const snapshot = agent({ agent: "codex", codex_speed: "default",
+    agent_session: { source: "herdr:codex", agent: "codex", kind: "id", value: SESSION_ID } });
+  const message = { type: "agent.speed.restart", requestId: "restart-1", nodeId: NODE_ID, agentId: TERMINAL,
+    occurrenceId: "occurrence-1", epoch: 1, codexSpeed: "priority" } as const;
+  const lane = world({ snapshot });
+  assert.equal(errorOf(await lane.handler.handle(message, OPERATOR, "automation", operatorCurrent)).code, "operator-session-required");
+  assert.deepEqual(switchSteps(lane.port), []);
+  for (const step of ["save", "end"] as const) {
+    for (const words of [AGENT_SWITCH_REFUSALS.busy, AGENT_SWITCH_REFUSALS.draft, AGENT_SWITCH_REFUSALS.question,
+      AGENT_SWITCH_REFUSALS.queued, AGENT_SWITCH_REFUSALS.open, AGENT_SWITCH_REFUSALS.sameSpeed]) {
+      const target = world({ snapshot });
+      switching(target.port, { step, words });
+      const reply = await target.handler.handle(message, OPERATOR, "operator", operatorCurrent);
+      assert.partialDeepStrictEqual(reply, { type: "error", message: words });
+      assert.deepEqual(switchSteps(target.port), step === "save" ? ["save"] : ["save", "save", "end", "cancel"]);
+    }
+  }
+  const target = world({ snapshot });
+  switching(target.port);
+  assert.partialDeepStrictEqual(await target.handler.handle(message, OPERATOR, "operator", operatorCurrent),
+    { type: "agent.speed.restart.result", codexSpeed: "priority", outcome: "switching" });
+  const [saved] = target.port.writes();
+  assert.ok(saved?.write === "switch" && saved.payload.step === "save");
+  assert.equal(saved.payload.codexSpeed, "priority");
+  assert.deepEqual(switchSteps(target.port), ["save", "save", "end"]);
+});

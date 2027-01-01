@@ -24,7 +24,7 @@ export { useRailGroups, type RailGroupsControls } from "./state/useRailGroups.ts
 export { FleetDashboard } from "./dashboard/FleetDashboard.tsx";
 export { AgentsNotBack, AgentRestartsProvider } from "./components/AgentsNotBack.tsx";
 export { SwitchNote } from "./components/SwitchNote.tsx";
-export { restartCosts } from "./switchWords.ts";
+export { isOpenSwitch, restartCosts, showsCodexSpeed, switchReading } from "./switchWords.ts";
 export { StuckStarts, StuckStartsProvider } from "./components/StuckStarts.tsx";
 export { FleetPageHeading } from "./dashboard/FleetPageHeading.tsx";
 export { FleetOverview } from "./overview/FleetOverview.tsx";

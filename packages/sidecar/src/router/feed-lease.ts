@@ -38,6 +38,7 @@ import type {
   AgentParentSetMessage,
   AgentTicketSetMessage,
   AgentModelRestartMessage,
+  AgentSpeedRestartMessage,
   AgentRestartMessage,
   GlossaryDefineMessage,
 } from "@cairn/contract";
@@ -630,6 +631,7 @@ export class FeedLeaseRouterController {
       "agent.ticket.set": this.ticketDisposition(),
       "agent.restart": this.restartDisposition(),
       "agent.model.restart": this.restartDisposition(),
+      "agent.speed.restart": this.restartDisposition(),
       "agent.question.answer": this.answerHandler === undefined
         ? { kind: "unsupported" }
         : {
@@ -1896,7 +1898,7 @@ export class FeedLeaseRouterController {
   }
 
   /** One handler for a switch of the permission mode and of the model. */
-  private restartDisposition(): RouterDispositionTable["agent.restart"] & RouterDispositionTable["agent.model.restart"] {
+  private restartDisposition(): RouterDispositionTable["agent.restart"] & RouterDispositionTable["agent.model.restart"] & RouterDispositionTable["agent.speed.restart"] {
     return this.restartHandler === undefined
       ? { kind: "unsupported" }
       : { kind: "handler", handle: (message, context) => this.restartAgent(message, context) };
@@ -1906,7 +1908,7 @@ export class FeedLeaseRouterController {
    * The switch runs to its end even if the page that asked closes; only the reply is dropped. It is
    * not awaited: a wrap-up takes minutes, and the connection's queue must keep renewing its lease.
    */
-  private restartAgent(message: AgentRestartMessage | AgentModelRestartMessage, context: RouterHandlerContext): void {
+  private restartAgent(message: AgentRestartMessage | AgentModelRestartMessage | AgentSpeedRestartMessage, context: RouterHandlerContext): void {
     const current = () => isLiveOperator(context);
     if (!this.requireCurrent(message.requestId, context, current())) return;
     if (!this.isLiveConnection(context) || this.restartHandler === undefined) {

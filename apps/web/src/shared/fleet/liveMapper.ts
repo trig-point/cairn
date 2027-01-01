@@ -137,7 +137,7 @@ function livePermissionModeField(
   return livePermissionMode === undefined ? {} : { livePermissionMode };
 }
 
-function launchValueFields({ model, effort, modelObservation, effortObservation }: AgentStateMessage): Pick<AgentRow, "model" | "effort" | "modelSource" | "effortSource"> {
+function launchValueFields({ model, effort, modelObservation, effortObservation, codexSpeed }: AgentStateMessage): Pick<AgentRow, "model" | "effort" | "modelSource" | "effortSource" | "codexSpeed"> {
   const shownModel = modelObservation?.value ?? model;
   const shownEffort = effortObservation?.value ?? effort;
   return {
@@ -145,6 +145,7 @@ function launchValueFields({ model, effort, modelObservation, effortObservation 
     ...(shownEffort === undefined ? {} : { effort: shownEffort }),
     ...(modelObservation === undefined ? {} : { modelSource: modelObservation.source }),
     ...(effortObservation === undefined ? {} : { effortSource: effortObservation.source }),
+    ...(codexSpeed === undefined ? {} : { codexSpeed }),
   };
 }
 

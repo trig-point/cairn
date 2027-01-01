@@ -2818,9 +2818,10 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
   private holdAway(machine: MachineState, agentId: string, record: InternalAgentRecord, open: OpenSwitch): void {
     this.discardQuestionPane(machine, record.paneId);
     this.settlePendingKillDeparture(machine, agentId, record.occurrenceId, "snapshot-absent");
-    const { id, permissionMode, state, reason, detail, launch, forRole } = open;
+    const { id, permissionMode, state, reason, detail, launch, forRole, codexSpeed } = open;
     const agentSwitch = { id, permissionMode, state, ...(reason === undefined ? {} : { reason }), ...(detail === undefined ? {} : { detail }),
-      ...(launch === undefined ? {} : { launch }), ...(forRole === undefined ? {} : { forRole }) };
+      ...(launch === undefined ? {} : { launch }), ...(forRole === undefined ? {} : { forRole }),
+      ...(codexSpeed === undefined ? {} : { codexSpeed }) };
     const shown = (message: AgentStateMessage | undefined) => message === undefined ? undefined : { ...message, agentSwitch, away: true };
     const message = shown(record.message);
     const screenMessage = shown(record.screenMessage);
@@ -3305,6 +3306,7 @@ export function sameAgentState(
     && previousMessage.nativeColumns === currentMessage.nativeColumns
     && previousMessage.launchSource === currentMessage.launchSource
     && previousMessage.modelObservation?.value === currentMessage.modelObservation?.value
+    && previousMessage.codexSpeed === currentMessage.codexSpeed
     && previousMessage.modelObservation?.source === currentMessage.modelObservation?.source
     && previousMessage.effortObservation?.value === currentMessage.effortObservation?.value
     && previousMessage.effortObservation?.source === currentMessage.effortObservation?.source
