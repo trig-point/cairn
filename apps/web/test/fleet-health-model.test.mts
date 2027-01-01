@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  evidenceCurrent, healthClock, laneSignInHelp, reviewSignInHelp,
+  evidenceCurrent, healthClock, laneSignInHelp, memberFeedState, reviewSignInHelp,
   type LaneReading, type ReviewReading, type ServiceReading,
 } from "../src/features/fleet/health/model.ts";
 
@@ -42,4 +42,16 @@ void test("manual help applies only to qualifying local credential profiles", ()
   assert.equal(reviewSignInHelp({ ...review, version: "unsupported" }, clock), undefined);
   assert.equal(reviewSignInHelp({ ...review, policy: "unavailable" }, clock), undefined);
   assert.equal(reviewSignInHelp({ ...review, login: "signed-in" }, clock), undefined);
+});
+
+void test("member health follows the held agent feed at 11 seconds and the confirmed loss", () => {
+  const clock = healthClock([host], 0, 11_000, true);
+  const reading: ServiceReading = { kind: "member-feed", nodeId: "orbit", source: "feed-authority",
+    state: "stale", reason: "expired", ageMs: 11_000, expiresInMs: 0 };
+  const held = { machine: "orbit", feed: "live" as const, since: null, reason: "Reconnecting to orbit." };
+  assert.equal(memberFeedState(reading, clock, held), "live");
+  assert.equal(memberFeedState(reading, clock, { machine: "orbit", feed: "live", since: null }), "stale");
+  assert.equal(memberFeedState({ ...reading, state: "unavailable", reason: "feed-unavailable", expiresInMs: 10_000 },
+    { ...clock, elapsedMs: 0 }, { machine: "orbit", feed: "unreachable", since: "now" }), "unavailable");
+  assert.equal(memberFeedState(reading, { ...clock, hostCurrent: false }, held), "stale");
 });

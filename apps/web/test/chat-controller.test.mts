@@ -313,6 +313,14 @@ void test("a machine without the transcript capability names itself and the reas
   );
 });
 
+void test("chat explains a held feed and then the confirmed loss", () => {
+  const agent = { agentKind: "claude" as const, machine: "orbit", sessionId: "session-a" };
+  assert.deepEqual(chatAvailability(agent, { machine: "orbit", feed: "live", since: null, reason: "Reconnecting to orbit." }),
+    { kind: "unavailable", reason: "Reconnecting to orbit." });
+  assert.deepEqual(chatAvailability(agent, { machine: "orbit", feed: "unreachable", since: "now" }),
+    { kind: "unavailable", reason: "Chat unavailable: the feed from orbit is unreachable." });
+});
+
 void test("a read that is never answered settles as unanswered at its deadline, shows the note, and the next poll retries from the same cursor", () => {
   const harness = createHarness();
   openWithHistory(harness);

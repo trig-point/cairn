@@ -74,6 +74,7 @@ function withFeedOutages(run: (fixture: {
     });
     const consumer = new FeedConsumer([observer, server.feedSourceFor(CREDENTIAL.nodeId)], {
       heartbeatSilenceMs: FEED_SILENCE_MS,
+      actionCapabilitiesFor: nodeId => server.actionCapabilitiesFor(nodeId),
       canonicalCorpusNodeId: CREDENTIAL.nodeId,
       corpusHostFor: (nodeId, browserDisplay) => server.corpusHostFor(nodeId, browserDisplay),
     });
@@ -130,6 +131,8 @@ void test("a single control close takes the write route away without showing off
       assert.equal(consumer.rosterGenerationFor(CREDENTIAL.nodeId), undefined);
       assert.equal(consumer.getFeedStatuses().find(({ nodeId }) => nodeId === CREDENTIAL.nodeId)?.message.status, "feed-unavailable");
       assert.equal(browserStatuses().at(-1)?.message.status, "feed-available");
+      assert.partialDeepStrictEqual(browserStatuses().at(-1)?.message, { reason: "Reconnecting to node-a." });
+      assert.equal(browserStatuses().at(-1)?.message.actionCapabilities, undefined);
       const replay: AgentFeedMessage[] = [];
       const unsubscribe = consumer.subscribe(frame => replay.push(frame), { browserDisplay: true });
       unsubscribe();
@@ -150,15 +153,19 @@ void test("a single control close takes the write route away without showing off
 });
 
 void test("one daemon feed failure invalidates the roster without showing an outage after recovery", async () => {
-  await withFeedOutages(({ consumer, server, redial, offline }) => {
+  await withFeedOutages(({ consumer, server, redial, offline, browserStatuses }) => {
     const socket = redial();
     sendFreshRoster(socket);
     assert.notEqual(consumer.rosterGenerationFor(CREDENTIAL.nodeId), undefined);
+    assert.ok(browserStatuses().at(-1)?.message.actionCapabilities?.includes("pane.input"));
     sendFeedStatus(socket, "feed-unavailable");
     assert.equal(server.hasControlLeg(CREDENTIAL.nodeId), true);
     assert.equal(consumer.rosterGenerationFor(CREDENTIAL.nodeId), undefined);
+    assert.partialDeepStrictEqual(browserStatuses().at(-1)?.message, { reason: "Reconnecting to node-a." });
+    assert.equal(browserStatuses().at(-1)?.message.actionCapabilities, undefined);
     sendFreshRoster(socket);
     assert.notEqual(consumer.rosterGenerationFor(CREDENTIAL.nodeId), undefined);
+    assert.ok(browserStatuses().at(-1)?.message.actionCapabilities?.includes("pane.input"));
     assert.equal(offline().length, 0, "a recovered daemon feed failure must not publish an offline frame");
     sendFeedStatus(socket, "feed-unavailable", "first read failed");
     assert.equal(offline().length, 0);

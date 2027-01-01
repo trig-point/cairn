@@ -19,6 +19,7 @@ import {
   parseServerMessage,
 } from "@cairn/contract";
 import type { InventoryPosition } from "@cairn/contract/fleet";
+import { DEFAULT_INSTALL_FEED } from "@cairn/contract/install-config";
 import WebSocket, { type RawData } from "ws";
 import {
   PaneBaselineTimeoutError,
@@ -3017,6 +3018,71 @@ void test("Fleet Health shows the page the held reading and the lane the immedia
     const reply = parseServerMessage(JSON.parse(socket.sentFrames[0]!));
     assert.equal(reply.type, "fleet.health.snapshot");
     assert.equal(reply.readings.find(row => row.kind === "member-feed")?.state, state);
+  }
+});
+
+void test("Fleet Health reports a stale observation while the page holds the feed at 11 seconds", async (context) => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  const source = new ScriptedFeedSource();
+  const feed = new FeedConsumer([{ nodeId: source.nodeId, heartbeatIntervalMs: DEFAULT_INSTALL_FEED.heartbeatIntervalMilliseconds,
+    subscribe: source.subscribe.bind(source) }], { heartbeatSilenceMs: DEFAULT_INSTALL_FEED.heartbeatSilenceMilliseconds });
+  const controller = new FeedLeaseRouterController(feed, new LeaseRegistry({ ttlMs: 20_000 }), () => undefined, {});
+  let elapsed = 0;
+  const router = new MessageRouter({ dispositions: controller.createDispositionTable(), nodeIdDefault: source.nodeId,
+    readFleetHealth: createFleetHealthReader({ feed, hostNodeId: source.nodeId, members: () => [], feedTtlMs: DEFAULT_INSTALL_FEED.heartbeatSilenceMilliseconds,
+      gateway: () => undefined, gatewayEvidence: () => undefined, hasNoAccount: () => false, now: () => performance.now() + elapsed }),
+  });
+  context.after(() => { router.close(); controller.close(); feed.close(); });
+  source.open();
+  source.emit({ event: "agent.list", agents: [] });
+  source.close("feed lost");
+  elapsed = 11_000;
+  context.mock.timers.tick(elapsed);
+  for (const [identity, state] of [
+    [{ laneNodeId: source.nodeId, laneCredentialCurrent: () => true }, "unavailable"],
+    [{ browserSocket: true, operatorAccess: TEST_OPERATOR_ACCESS }, "stale"],
+  ] as const) {
+    const socket = new RouterTestSocket();
+    router.onConnection({ socket: socket as unknown as WebSocket, version: PROTOCOL_VERSION_MAX, peerCapabilities: [], ...identity });
+    socket.emit("message", Buffer.from(JSON.stringify({ type: "fleet.health.get", requestId: "health", version: "1" })), false);
+    await flushRouterDispatch();
+    const reply = parseServerMessage(JSON.parse(socket.sentFrames[0]!));
+    assert.equal(reply.type, "fleet.health.snapshot");
+    assert.equal(reply.readings.find(row => row.kind === "member-feed")?.state, state);
+  }
+  assert.equal(feed.displayFeedStatuses()[0]?.message.status, "feed-available");
+  const recoveryWindow = DEFAULT_INSTALL_FEED.heartbeatIntervalMilliseconds
+    + 2 * (DEFAULT_INSTALL_FEED.heartbeatSilenceMilliseconds - DEFAULT_INSTALL_FEED.heartbeatIntervalMilliseconds);
+  context.mock.timers.tick(recoveryWindow - elapsed);
+  assert.equal(feed.displayFeedStatuses()[0]?.message.status, "feed-unavailable");
+});
+
+void test("browser-marked lane, service and setup connections receive the immediate feed loss", () => {
+  const source = new ScriptedFeedSource();
+  const feed = new FeedConsumer([source], { heartbeatSilenceMs: 20_000 });
+  const controller = new FeedLeaseRouterController(feed, new LeaseRegistry({ ttlMs: 20_000 }), () => undefined, {});
+  try {
+    source.open();
+    source.emit({ event: "agent.list", agents: [rawAgent()] });
+    source.close("feed lost");
+    const subscribe = controller.createDispositionTable()["agent.feed.subscribe"];
+    assert.equal(subscribe.kind, "handler");
+    for (const [identityName, identity] of [
+      ["lane", { laneNodeId: source.nodeId }],
+      ["service", { automationExpiresAt: Date.now() + 60_000 }],
+      ["setup", { setupHostCurrent: () => true }],
+    ] as const) {
+      const messages: ServerMessage[] = [];
+      const connection = { ...makeRouterTestContext("test-owner", messages), browserSocket: true, ...identity };
+      controller.openConnection(connection);
+      subscribe.handle({ type: "agent.feed.subscribe", requestId: "feed" }, connection);
+      assert.ok(messages.some(message => message.type === "agent.feed.status" && message.status === "feed-unavailable"), identityName);
+      assert.equal(messages.some(message => message.type === "agent.state"), false, identityName);
+      controller.closeConnection(connection);
+    }
+  } finally {
+    controller.close();
+    feed.close();
   }
 });
 
