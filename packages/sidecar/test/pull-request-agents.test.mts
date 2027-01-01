@@ -32,15 +32,16 @@ const open = (state: "open" | "closed" | "merged" = "open", { title = "t", headB
   ({ outcome: "read", readAt: new Date(readAt).toISOString(), pullRequest: { title, headBranch, state, checks: { state: "none" }, reviewDecision: "none" } });
 
 /** Tickets CAI-1 (pull requests 1 and 2) and CAI-2 (pull request 3), all links read now. */
-function host(context: TestContext) {
+function host(context: TestContext, legacy = false) {
   const directory = mkdtempSync(join(tmpdir(), "pull-request-agents-"));
   const opened = TrackedWorkStore.open(join(directory, "tracked-work.sqlite"), { busyTimeoutMs: 0, platform: process.platform === "darwin" ? "linux" : process.platform });
   assert.ok(opened.kind === "opened");
   const { store } = opened;
+  let readTime = NOW;
   const commit = (subject: ExternalRef, scope: RefreshScope, result: object) => {
-    const begun = store.beginRefresh(subject, scope, new Date(NOW).toISOString());
+    const begun = store.beginRefresh(subject, scope, new Date(++readTime).toISOString());
     assert.ok(begun.kind === "begun");
-    assert.equal(store.commitRefresh(begun.ticket, { readAt: new Date(NOW).toISOString(), sourceChangedAt: null, ...result } as never).kind, "accepted");
+    assert.equal(store.commitRefresh(begun.ticket, { readAt: new Date(readTime).toISOString(), sourceChangedAt: null, ...result } as never).kind, "accepted");
   };
   assert.equal(store.register({ projectRef: PROJECT, words: "board", tier: "now", doneCheck: { kind: "merged-prs" } }).kind, "registered");
   commit(PROJECT, { role: "membership" }, { outcome: "read", snapshot: { members: ["CAI-1", "CAI-2"].map((key) => ({
@@ -53,13 +54,23 @@ function host(context: TestContext) {
   }
   const world = { roster: [] as AttributedAgentStateMessage[], off: [] as string[], github: open(), now: NOW + HOUR,
     last: [] as { key: string; nodeId: string; sessionId: string | null; open: boolean; lastSeenMs: number }[],
-    listed: (() => {}) as (node: string) => void, asked: [] as number[] };
+    listed: (() => {}) as (node: string) => void, asked: [] as number[], trackedReads: 0 };
   const fleet = (): FleetReading => ({ roster: world.roster.filter(({ nodeId }) => !world.off.includes(nodeId)), stamping: new Set([NODE, "m5"].filter((node) => !world.off.includes(node))),
     notReporting: new Map(world.off.map((node) => [node, { machine: node, reason: "offline" as const }])) });
   const build = () => new PullRequestAgents({ path: join(directory, "named"), hosted: true, fleet,
     feed: { getRoster: () => world.roster, onRosterComplete: (listener) => { world.listed = listener; return () => undefined; } },
-    tracked: () => ({ store: () => store }), sessions: { sessionsOf: (keys) => ({ kind: "read", sessions: world.last.filter(({ key }) => keys.includes(key)) }) },
+    tracked: () => { world.trackedReads += 1; return { store: () => store }; },
+    sessions: { sessionsOf: (keys) => ({ kind: "read", sessions: world.last.filter(({ key }) => keys.includes(key)) }) },
     lookUp: ({ number }) => { world.asked.push(number); return Promise.resolve(() => world.github); }, now: () => world.now, onError: assert.ifError });
+  if (legacy) {
+    const database = new DatabaseSync(join(directory, "named"));
+    database.exec(`CREATE TABLE pull_request_author_families (
+      repository TEXT NOT NULL, number INTEGER NOT NULL, family TEXT NOT NULL,
+      PRIMARY KEY (repository, number, family)
+    ) STRICT`);
+    database.prepare("INSERT INTO pull_request_author_families VALUES (?, ?, ?)").run(REPOSITORY.toLowerCase(), 40, "muse");
+    database.close();
+  }
   let agents = build();
   // The clock is past the start-up grace for every case but the one that restarts the host.
   world.now = NOW + HOUR;
@@ -93,8 +104,8 @@ function host(context: TestContext) {
       { outcome: "read", snapshot: { links: [{ prRef: { connectionId: "github", externalId: `${REPOSITORY}#${number}` } }] } });
   };
   const restart = () => { agents.close(); agents = build(); };
-  const merged = (number: number) => commit({ connectionId: "github", externalId: `${REPOSITORY}#${number}` }, { role: "pr-status" },
-    { outcome: "read", snapshot: { repositoryRef: { connectionId: "github", externalId: REPOSITORY }, state: "merged", draft: false, checks: "none", headOid: "a".repeat(40) } });
+  const pullStatus = (number: number, state: "open" | "closed" | "merged") => commit({ connectionId: "github", externalId: `${REPOSITORY}#${number}` }, { role: "pr-status" },
+    { outcome: "read", snapshot: { repositoryRef: { connectionId: "github", externalId: REPOSITORY }, state, draft: false, checks: "none", headOid: "a".repeat(40) } });
   const name = async (number: number, caller: string | undefined, target?: string) =>
     (await ask(number, { action: "name", ...target === undefined ? {} : { agent: target } }, caller)).kind;
   /** SQLite's own counter of commits that another connection made. */
@@ -103,26 +114,10 @@ function host(context: TestContext) {
     watched.push(database);
     return () => Number(database.prepare("PRAGMA data_version").get()!.data_version);
   };
-  const seedAuthor = (number: number, company: string) => {
+  const authorCount = (number: number) => {
     const database = new DatabaseSync(join(directory, "named"));
     watched.push(database);
-    database.prepare("INSERT INTO pull_request_author_families (repository, number, family) VALUES (?, ?, ?)").run(REPOSITORY.toLowerCase(), number, company);
-  };
-  const authorRows = (number: number) => {
-    const database = new DatabaseSync(join(directory, "named"));
-    watched.push(database);
-    return database.prepare("SELECT agent FROM pull_request_author_sessions WHERE number = ? ORDER BY agent").all(number).map(row => row.agent);
-  };
-  const authorModels = (number: number) => {
-    const database = new DatabaseSync(join(directory, "named"));
-    watched.push(database);
-    return database.prepare("SELECT companies FROM pull_request_author_sessions WHERE number = ?").all(number).map((row): unknown => JSON.parse(String(row.companies)));
-  };
-  const clearAuthors = (number: number) => {
-    const database = new DatabaseSync(join(directory, "named"));
-    watched.push(database);
-    database.prepare("DELETE FROM pull_request_author_families WHERE repository = ? AND number = ?").run(REPOSITORY.toLowerCase(), number);
-    database.prepare("DELETE FROM pull_request_author_sessions WHERE repository = ? AND number = ?").run(REPOSITORY.toLowerCase(), number);
+    return Number(database.prepare("SELECT count(*) AS count FROM pull_request_author_sessions WHERE number = ?").get(number)?.count);
   };
   const emptyProject = () => assert.equal(store.register({ projectRef: { connectionId: "linear", externalId: "unread" }, words: "other", tier: "now",
     doneCheck: { kind: "merged-prs" } }).kind, "registered");
@@ -132,7 +127,7 @@ function host(context: TestContext) {
   /** What the next read of CAI-1's links stores. */
   const linked = (repository: string) => commit({ connectionId: "linear", externalId: "id-CAI-1" }, { role: "open-links" },
     { outcome: "read", snapshot: { links: [{ prRef: { connectionId: "github", externalId: `${repository}#1` } }] } });
-  return { stored, world, ask, read, name, restart, watch, seedAuthor, authorRows, authorModels, clearAuthors, emptyProject, stop, completed, merged, renamed, linked, authors: (repository = REPOSITORY, number = 40) => agents.authorFamilies({ repository, number }) };
+  return { stored, world, ask, read, name, restart, watch, authorCount, emptyProject, stop, completed, pullStatus, renamed, linked, authors: (repository = REPOSITORY, number = 40) => agents.authorFamilies({ repository, number }) };
 }
 
 function withModel(source: AttributedAgentStateMessage, agentKind: AttributedAgentStateMessage["message"]["agentKind"], model?: string): AttributedAgentStateMessage {
@@ -161,13 +156,15 @@ void test("ticket authors survive host restart and a switch without rewriting un
   assert.partialDeepStrictEqual(await ask(40, { action: "read" }), { authorship: { kind: "complete", companies: ["anthropic", "openai"] } });
   const version = watch();
   const before = version();
+  const beforeReads = world.trackedReads;
   world.listed(NODE);
   world.listed("m5");
   assert.equal(version(), before);
+  assert.equal(world.trackedReads - beforeReads, 2);
   restart();
   const moved = withModel(builder, "codex", "grok-4.7");
-  world.roster = [{ ...moved, nodeId: "m5", message: { ...moved.message, agentName: "renamed" } }];
-  world.listed("m5");
+  world.roster = [{ ...moved, message: { ...moved.message, agentName: "renamed" } }];
+  world.listed(NODE);
   assert.notEqual(version(), before);
   world.roster = [];
   restart();
@@ -209,75 +206,6 @@ void test("unknown authorship reports a reason and keeps the Codex program fallb
   assert.deepEqual(authors(REPOSITORY, 42), ["openai"]);
 });
 
-void test("old Muse and Grok company rows are normalized when read", async context => {
-  const { ask, seedAuthor, restart, authors } = host(context);
-  await ask(40, { action: "read" });
-  seedAuthor(40, "muse");
-  seedAuthor(40, "meta");
-  seedAuthor(40, "grok");
-  seedAuthor(40, "grok-4.6");
-  restart();
-  assert.deepEqual(authors(), ["grok", "grok-4.6", "meta", "muse"]);
-  assert.partialDeepStrictEqual(await ask(40, { action: "read" }), { authorship: { kind: "complete", companies: ["meta", "xai"] } });
-});
-
-void test("a model resolves its session's doubt and replaces its program fallback across restart", async context => {
-  const { world, ask, restart } = host(context);
-  const builder = withModel(agent("builder", { ticket: "CAI-1" }), "codex");
-  world.roster = [{ ...builder, message: { ...builder.message, sessionId: null } }];
-  assert.equal((await ask(1, { action: "opened" }, "builder")).kind, "named");
-  assert.partialDeepStrictEqual(await ask(1, { action: "read" }), { authorship: { kind: "incomplete", companies: ["openai"] } });
-  restart();
-  world.roster = [withModel(builder, "codex", "grok-4.7")];
-  world.listed(NODE);
-  assert.partialDeepStrictEqual(await ask(1, { action: "read" }), { authorship: { kind: "complete", companies: ["xai"] } });
-  world.roster = [builder];
-  world.listed(NODE);
-  world.roster = [];
-  restart();
-  assert.partialDeepStrictEqual(await ask(1, { action: "read" }), { authorship: { kind: "complete", companies: ["xai"] } });
-});
-
-void test("a departed author's doubt survives a new session of the same agent and a host restart", async context => {
-  const { world, ask, restart } = host(context);
-  const builder = withModel(agent("builder", { ticket: "CAI-1" }), "codex");
-  world.roster = [builder];
-  await ask(1, { action: "read" });
-  const successor = withModel(builder, "codex", "grok-4.7");
-  world.roster = [{ ...successor, message: { ...successor.message, sessionId: "another-session", occurrenceId: "another-occurrence" } }];
-  await ask(1, { action: "read" });
-  world.roster = [];
-  restart();
-  world.github = open("merged");
-  assert.partialDeepStrictEqual(await ask(1, { action: "read" }), { authorship: { kind: "incomplete", companies: ["openai", "xai"] } });
-});
-
-void test("resolving one ticket author leaves the other's doubt intact", async context => {
-  const { world, ask, restart } = host(context);
-  const builder = withModel(agent("builder", { ticket: "CAI-1" }), "codex");
-  const other = withModel(agent("other", { ticket: "CAI-1" }), "muse");
-  world.roster = [builder, other];
-  await ask(1, { action: "read" });
-  world.roster = [withModel(builder, "codex", "grok-4.7"), other];
-  world.listed(NODE);
-  restart();
-  assert.partialDeepStrictEqual(await ask(1, { action: "read" }), { authorship: { kind: "incomplete", companies: ["meta", "xai"] } });
-});
-
-void test("an unknown model before a switch keeps authorship incomplete", async context => {
-  const { world, ask, restart } = host(context);
-  const builder = withModel(agent("builder", { ticket: "CAI-1" }), "codex", "grok-4.7");
-  world.roster = [{ ...builder, message: { ...builder.message, agentSwitch: {
-    id: "switch", permissionMode: "default", state: "switched",
-    launch: { from: { model: "unrecognized-model", effort: null }, to: { model: "grok-4.7", effort: null } },
-  } } }];
-  await ask(1, { action: "read" });
-  world.roster = [builder];
-  world.listed(NODE);
-  restart();
-  assert.partialDeepStrictEqual(await ask(1, { action: "read" }), { authorship: { kind: "incomplete", companies: ["xai"] } });
-});
-
 void test("live model observations add companies without changing the start model", async context => {
   const { world, ask, restart } = host(context);
   const builder = withModel(agent("builder", { ticket: "CAI-1" }), "codex", "gpt-6.2-sol");
@@ -303,84 +231,81 @@ void test("decision readings keep named-agent attribution when ticket authors di
   assert.deepEqual(authors(REPOSITORY, 1), ["openai"]);
 });
 
-void test("a new launch without a session leaves the old session's doubt intact", async context => {
+void test("Claude aliases remain known when the live model reading disappears", async context => {
   const { world, ask } = host(context);
-  const builder = withModel(agent("builder"), "codex");
-  world.roster = [builder];
-  await ask(40, { action: "opened" }, "builder");
-  const next = withModel(builder, "codex", "grok");
-  world.roster = [{ ...next, message: { ...next.message, occurrenceId: "next", sessionId: null } }];
-  world.listed(NODE);
-  assert.partialDeepStrictEqual(await ask(40, { action: "read" }), { authorship: { kind: "incomplete", companies: ["openai", "xai"] } });
-  world.roster = [{ ...next, message: { ...next.message, occurrenceId: "next", sessionId: "next-session" } }];
-  world.listed(NODE);
-  assert.partialDeepStrictEqual(await ask(40, { action: "read" }), { authorship: { kind: "incomplete", companies: ["openai", "xai"] } });
+  const builder = withModel(agent("builder", { ticket: "CAI-1" }), "claude", "opus[1m]");
+  for (const source of ["live", "unconfirmed", undefined] as const) {
+    world.roster = [{ ...builder, message: { ...builder.message, modelObservation: source === undefined ? undefined : { source, value: "claude-opus-5-6" } } }];
+    assert.partialDeepStrictEqual(await ask(1, { action: "read" }), { authorship: { kind: "complete", companies: ["anthropic"] } });
+  }
 });
 
-void test("unrecognized current models and missing switch history keep authorship incomplete", async context => {
+void test("an unrecognized model remains incomplete in either order across restart", async context => {
+  const { world, ask, restart } = host(context);
+  const builder = agent("builder", { ticket: "CAI-1" });
+  for (const [number, models] of [[1, ["unrecognized", "grok"]], [2, ["grok", "unrecognized"]]] as const) {
+    for (const model of models) {
+      world.roster = [withModel(builder, "codex", model)];
+      await ask(number, { action: "read" });
+    }
+  }
+  world.roster = [];
+  restart();
+  for (const number of [1, 2]) assert.partialDeepStrictEqual(await ask(number, { action: "read" }), {
+    authorship: { kind: "incomplete", companies: ["xai"], reason: "An author's model isn't recognized" },
+  });
+});
+
+void test("a terminal keeps one author row before a session and after a restart", async context => {
+  const { world, ask, restart, authorCount } = host(context);
+  const builder = withModel(agent("builder", { ticket: "CAI-1" }), "codex", "unknown");
+  world.roster = [{ ...builder, message: { ...builder.message, sessionId: null, cairnAgentIdStatus: undefined } }];
+  await ask(1, { action: "read" });
+  assert.partialDeepStrictEqual(await ask(1, { action: "read" }), { authorship: { kind: "incomplete", companies: ["openai"] } });
+  world.roster = [withModel(builder, "codex", "grok")];
+  world.listed(NODE);
+  restart();
+  world.roster = [{ ...world.roster[0]!, message: { ...world.roster[0]!.message, occurrenceId: "after-restart" } }];
+  world.listed(NODE);
+  assert.equal(authorCount(1), 1);
+  assert.partialDeepStrictEqual(await ask(1, { action: "read" }), { authorship: { kind: "complete", companies: ["xai"] } });
+});
+
+void test("missing switch history marks only an author whose model has never been read", async context => {
   const { world, ask } = host(context);
   const builder = withModel(agent("builder", { ticket: "CAI-1" }), "codex", "grok");
   world.roster = [builder];
   await ask(1, { action: "read" });
-  world.roster = [withModel(builder, "codex", "unrecognized-model")];
-  world.listed(NODE);
-  world.roster = [builder];
-  assert.partialDeepStrictEqual(await ask(1, { action: "read" }), { authorship: { kind: "incomplete", companies: ["openai", "xai"] } });
   world.roster = [{ ...builder, message: { ...builder.message, agentSwitch: {
     id: "switch", permissionMode: "default", state: "switched", launch: { to: { model: "grok", effort: null } },
   } } }];
-  assert.partialDeepStrictEqual(await ask(2, { action: "read" }), { authorship: { kind: "incomplete", companies: ["openai", "xai"] } });
-});
-
-void test("a provisional launch binds when both IDs arrive or the host restarts", async context => {
-  const { world, ask, restart, authorRows } = host(context);
-  const builder = withModel(agent("builder", { ticket: "CAI-1" }), "codex", "unknown");
-  const early = { ...builder, message: { ...builder.message, sessionId: null } };
-  world.roster = [{ ...early, message: { ...early.message, cairnAgentIdStatus: undefined } }];
-  await ask(1, { action: "read" });
-  world.roster = [{ ...builder, message: { ...builder.message, modelObservation: { source: "live", value: "grok" } } }];
-  world.listed(NODE);
-  assert.deepEqual(authorRows(1), ["session:session-builder"]);
   assert.partialDeepStrictEqual(await ask(1, { action: "read" }), { authorship: { kind: "complete", companies: ["xai"] } });
-
-  world.roster = [early];
-  await ask(2, { action: "read" });
-  restart();
-  world.roster = [{ ...withModel(builder, "codex", "grok"), message: { ...builder.message, occurrenceId: "after-restart", model: "grok" } }];
-  world.listed(NODE);
-  assert.deepEqual(authorRows(2), ["session:session-builder"]);
-  assert.partialDeepStrictEqual(await ask(2, { action: "read" }), { authorship: { kind: "complete", companies: ["xai"] } });
+  assert.partialDeepStrictEqual(await ask(2, { action: "read" }), { authorship: { kind: "incomplete", companies: ["xai"] } });
 });
 
-void test("closed pull requests keep their authors unchanged during board and roster updates", async context => {
-  const { world, ask, stored, restart, merged, authorModels } = host(context);
-  const builder = agent("builder", { ticket: "CAI-1" });
-  world.roster = [withModel(builder, "codex", "gpt-6.2-sol")];
+void test("closed links freeze named and ticket authors until the board sees a reopen", async context => {
+  const { world, ask, stored, pullStatus } = host(context);
+  const named = agent("named");
+  const lane = agent("ticket", { ticket: "CAI-1" });
+  world.roster = [withModel(named, "codex", "gpt-6.2-sol"), withModel(lane, "claude", "opus")];
+  await ask(1, { action: "opened" }, "named");
   await ask(1, { action: "read" });
-  await ask(2, { action: "read" });
-  merged(2);
-  world.github = open("merged");
-  await ask(1, { action: "read" });
-  restart();
-  world.roster = [withModel(builder, "codex", "grok")];
+  pullStatus(1, "merged");
+  world.github = open("merged", { readAt: NOW });
+  world.roster = [withModel(named, "codex", "grok"), withModel(lane, "gemini", "gemini-4-neon")];
   stored(1);
-  assert.deepEqual(authorModels(1), [["openai"]]);
   world.listed(NODE);
-  assert.partialDeepStrictEqual(await ask(1, { action: "read" }), { authorship: { kind: "complete", companies: ["openai"] } });
-  assert.partialDeepStrictEqual(await ask(2, { action: "read" }), { authorship: { kind: "complete", companies: ["openai"] } });
+  assert.partialDeepStrictEqual(await ask(1, { action: "read" }), { authorship: { kind: "complete", companies: ["anthropic", "openai"] } });
+  pullStatus(1, "open");
+  stored(1);
+  assert.partialDeepStrictEqual(await ask(1, { action: "read" }), { authorship: { kind: "complete", companies: ["anthropic", "google", "openai", "xai"] } });
 });
 
-void test("an old Codex program-only row gives an incomplete OpenAI fallback", async context => {
-  const { world, ask, restart, clearAuthors, seedAuthor } = host(context);
-  world.roster = [withModel(agent("builder"), "codex")];
-  assert.equal((await ask(40, { action: "opened" }, "builder")).kind, "named");
-  clearAuthors(40);
-  seedAuthor(40, "openai");
-  world.roster = [];
+void test("main's author table upgrades and keeps its legacy Muse row shared", async context => {
+  const { ask, authors, restart } = host(context, true);
+  assert.deepEqual(authors(), ["muse"]);
   restart();
-  assert.partialDeepStrictEqual(await ask(40, { action: "read" }), {
-    authorship: { kind: "incomplete", companies: ["openai"], reason: "An author's model company is unknown" },
-  });
+  assert.partialDeepStrictEqual(await ask(40, { action: "read" }), { authorship: { kind: "complete", companies: ["meta"] } });
 });
 
 void test("a lane counts for each pull request its ticket links, and for another ticket's once it is named", async (context) => {

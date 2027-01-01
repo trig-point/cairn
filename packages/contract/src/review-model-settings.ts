@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { agentKindAcceptsEffort, GEMINI_HELIUM_MODEL, GEMINI_HELIUM_MODELS, GEMINI_MODEL_EFFORT_SUFFIX, geminiEffortsInModelName } from "./agent-effort.ts";
-import { SUPPORTED_AGENT_KINDS } from "./agent-kinds.ts";
+import { CLAUDE_MODEL_ALIASES, SUPPORTED_AGENT_KINDS } from "./agent-kinds.ts";
 import { deepseekReviewModelId, emberReviewModelId, glmReviewModelId, kimiReviewModelId, minimaxReviewModelId,
   museEmberReviewSeatId, museReviewSeatId, qwenReviewModelId, type ReviewCompany, type ReviewPool } from "./review-panel.ts";
 
@@ -24,7 +24,11 @@ export function modelName(model: string): string {
 }
 
 export const plainName = (model: string) => modelName(model.trim().replace(/^.*\//u, "").replace(/-(?:fast|priority|flex)$/iu, ""));
-export const companyOf = (model: string) => COMPANY_NAMES.find(([pattern]) => pattern.test(plainName(model)))?.[1];
+export function companyOf(model: string): ReviewCompany | undefined {
+  const name = plainName(model);
+  if (CLAUDE_MODEL_ALIASES.some(alias => alias === name)) return "anthropic";
+  return COMPANY_NAMES.find(([pattern]) => pattern.test(name))?.[1];
+}
 
 const providerSchema = z.enum([...SUPPORTED_AGENT_KINDS, "gateway"]);
 export type ReviewModelProvider = z.infer<typeof providerSchema>;

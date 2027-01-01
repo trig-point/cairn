@@ -1,6 +1,5 @@
-import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import type { DatabaseSync, SQLOutputValue } from "node:sqlite";
+import type { DatabaseSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
 import {
   companyOf, fleetParentRefFromWire, providerCompanies, resolveFleetParentRef, roleForAgentName, stableAgentRef, supportedAgentKindFor, UNRECORDED_LAUNCH_VALUE,
@@ -52,6 +51,11 @@ type PullRequestAgentsOptions = Readonly<{
   onError: (error: unknown) => void;
 }>;
 
+const SHARED = 0;
+const DECISION_ONLY = 1;
+const REVIEW_ONLY = 2;
+type Audience = typeof SHARED | typeof DECISION_ONLY | typeof REVIEW_ONLY;
+
 const schema = `CREATE TABLE IF NOT EXISTS pull_request_agents (
   repository TEXT NOT NULL, number INTEGER NOT NULL, shown TEXT NOT NULL,
   cairn_id TEXT, session TEXT, node TEXT NOT NULL, name TEXT NOT NULL,
@@ -60,86 +64,44 @@ const schema = `CREATE TABLE IF NOT EXISTS pull_request_agents (
 ) STRICT;
 CREATE TABLE IF NOT EXISTS pull_request_author_families (
   repository TEXT NOT NULL, number INTEGER NOT NULL, family TEXT NOT NULL,
-  decision_only INTEGER NOT NULL DEFAULT 0,
+  decision_only INTEGER NOT NULL DEFAULT ${SHARED},
   PRIMARY KEY (repository, number, family)
 ) STRICT;
 CREATE TABLE IF NOT EXISTS pull_request_author_sessions (
-  agent TEXT NOT NULL, repository TEXT NOT NULL, number INTEGER NOT NULL, ticket TEXT,
-  state TEXT NOT NULL CHECK (state IN ('unread', 'program', 'model')),
-  fallback TEXT, earlier_unknown INTEGER NOT NULL CHECK (earlier_unknown IN (0, 1)), occurrence TEXT,
-  companies TEXT NOT NULL, terminal TEXT, generation TEXT,
-  PRIMARY KEY (agent, repository, number)
+  repository TEXT NOT NULL, number INTEGER NOT NULL, node TEXT NOT NULL, agent TEXT NOT NULL,
+  ticket TEXT, program TEXT, model_read INTEGER NOT NULL CHECK (model_read IN (0, 1)),
+  PRIMARY KEY (repository, number, node, agent)
 ) STRICT;
-CREATE TABLE IF NOT EXISTS pull_request_authorship_closed (
+CREATE INDEX IF NOT EXISTS pull_request_author_sessions_node ON pull_request_author_sessions(node);
+CREATE TABLE IF NOT EXISTS pull_request_unrecognized_model (
   repository TEXT NOT NULL, number INTEGER NOT NULL, PRIMARY KEY (repository, number)
-) STRICT;
-CREATE INDEX IF NOT EXISTS pull_request_author_sessions_pull ON pull_request_author_sessions(repository, number);`;
+) STRICT;`;
 
 const UNKNOWN_MODEL = "An author's model company is unknown";
+const UNRECOGNIZED_MODEL = "An author's model isn't recognized";
 const reviewCompanies: ReadonlySet<string> = new Set(REVIEW_COMPANIES);
 const isCompany = (value: string): value is ReviewCompany => reviewCompanies.has(value);
 const storedCompany = (value: string): ReviewCompany | undefined =>
   value === "muse" ? "meta" : isCompany(value) ? value : companyOf(value);
 
-type AuthorState = "unread" | "program" | "model";
-type AuthorSession = Readonly<{
-  state: AuthorState; fallback: ReviewCompany | null; uncertain: boolean; ticket: string | null;
-  companies: ReviewCompany[]; occurrence: string | null; terminal: string | null; generation: string | null;
-}>;
-function authorSessionOf(row: Record<string, SQLOutputValue>): AuthorSession {
-  const companies: unknown = JSON.parse(String(row.companies));
-  return {
-    state: row.state === "model" || row.state === "program" ? row.state : "unread",
-    fallback: typeof row.fallback === "string" ? storedCompany(row.fallback) ?? null : null,
-    uncertain: row.earlier_unknown === 1, ticket: typeof row.ticket === "string" ? row.ticket : null,
-    companies: Array.isArray(companies) ? companies.filter((value): value is ReviewCompany => typeof value === "string" && isCompany(value)) : [],
-    occurrence: typeof row.occurrence === "string" ? row.occurrence : null,
-    terminal: typeof row.terminal === "string" ? row.terminal : null,
-    generation: typeof row.generation === "string" ? row.generation : null,
+function programFallback(program: unknown): { company?: ReviewCompany; incomplete: boolean } {
+  const kind = supportedAgentKindFor(typeof program === "string" ? program : undefined);
+  return kind === undefined ? { incomplete: true } : {
+    company: providerCompanies[kind], incomplete: kind === "codex" || kind === "muse",
   };
 }
 
-const parsedSession = (entry?: Entry): unknown[] => {
-  const saved: unknown = entry?.session == null ? null : JSON.parse(entry.session);
-  return Array.isArray(saved) ? saved : [];
-};
-const readableModel = (model?: string) => {
-  const name = model?.trim();
-  return name && name !== UNRECORDED_LAUNCH_VALUE ? name : undefined;
-};
-type ModelReading = "known" | "unrecognized" | "missing";
-
-function mergeObservation(previous: AuthorSession | undefined, agent: Agent["message"] | undefined, entry: Entry | undefined,
-  ticket: string | null, generation: string): AuthorSession {
-  const [sessionKind] = parsedSession(entry);
-  const program = agent?.agentKind ?? supportedAgentKindFor(typeof sessionKind === "string" ? sessionKind : undefined);
-  const start = readableModel(agent?.model);
-  const startCompany = start === undefined ? undefined : companyOf(start);
-  const observed = agent?.modelObservation;
-  const model = (observed?.source === "unconfirmed" ? undefined : readableModel(observed?.value)) ?? start;
-  const current = model === undefined ? undefined : companyOf(model);
-  const launch = agent?.agentSwitch?.launch;
-  const from = readableModel(launch?.from?.model);
-  const prior = from === undefined ? undefined : companyOf(from);
-  const unknownEarlier = launch !== undefined && prior === undefined;
-  const reading: ModelReading = current !== undefined ? "known" : model === undefined ? "missing" : "unrecognized";
-  const fallback = program === undefined ? null : providerCompanies[program];
-  const defaultState = fallback === null || program === "codex" || program === "muse" ? "unread" : "program";
-  const cases = {
-    known: { state: "model", uncertain: false, fallback: null },
-    missing: { state: previous?.state ?? defaultState, uncertain: false, fallback: previous === undefined ? fallback : previous.fallback },
-    unrecognized: { state: previous?.state === "model" ? "model" : "unread",
-      uncertain: previous?.state === "model" || startCompany !== undefined || prior !== undefined, fallback },
-  } as const;
-  const next = cases[reading];
-  return {
-    state: next.state, uncertain: previous?.uncertain === true || next.uncertain || unknownEarlier,
-    fallback: unknownEarlier || previous?.uncertain === true ? fallback ?? previous?.fallback ?? null : next.fallback,
-    companies: [...new Set([...previous?.companies ?? [], current, startCompany, prior])]
-      .filter(company => company !== undefined).sort(),
-    ticket: ticket ?? previous?.ticket ?? null, occurrence: agent?.occurrenceId ?? previous?.occurrence ?? null,
-    terminal: agent?.agentId ?? previous?.terminal ?? null, generation: agent === undefined ? previous?.generation ?? null : generation,
+function reportedModels(agent: Agent["message"]) {
+  const observed = agent.modelObservation;
+  const launch = agent.agentSwitch?.launch;
+  const readable = (model?: string) => {
+    const name = model?.trim();
+    return name && name !== UNRECORDED_LAUNCH_VALUE ? name : undefined;
   };
+  const from = readable(launch?.from?.model);
+  const names = [observed?.source === "unconfirmed" ? undefined : readable(observed?.value), readable(agent.model), from];
+  const companies = names.filter(name => name !== undefined).map(companyOf);
+  return { companies, missingFrom: launch !== undefined && from === undefined };
 }
 
 const decisionFamilies = (entry: Entry, agent?: Agent["message"]): string[] => {
@@ -183,22 +145,6 @@ function keysOf({ nodeId, message: { agentKind, sessionId, cairnAgentId, cairnAg
   return { cairnId: lasting?.kind === "cairn" ? lasting.value : null, session: stableAgentRef({ nodeId, agentKind, sessionId })?.value ?? null };
 }
 const hasKey = ({ cairnId, session }: Keys): boolean => cairnId !== null || session !== null;
-function provisionalAuthorKey(agent?: Agent["message"], entry?: Entry): string | undefined {
-  const cairnId = agent?.cairnAgentIdStatus === "bound" ? agent.cairnAgentId : entry?.cairnId;
-  if (cairnId != null) return `cairn:${cairnId}`;
-  return agent === undefined ? undefined : `occurrence:${agent.occurrenceId}`;
-}
-function authorKey(agent?: Agent["message"], entry?: Entry): string | undefined {
-  const session = agent === undefined ? parsedSession(entry)[1] : agent.sessionId;
-  return typeof session === "string" ? `session:${session}` : provisionalAuthorKey(agent, entry);
-}
-const provisionalKeys = (agent: Agent["message"], entry?: Entry): string[] =>
-  [...new Set([provisionalAuthorKey(agent, entry), `occurrence:${agent.occurrenceId}`])].filter(key => key !== undefined);
-
-function sameProvisionalLaunch(key: string, saved: AuthorSession, agent: Agent["message"], generation: string): boolean {
-  return saved.occurrence === agent.occurrenceId || (key.startsWith("cairn:") && saved.generation !== generation
-    && saved.terminal === agent.agentId && agent.replaces === undefined);
-}
 type TicketLane = Readonly<{ agent: Agent; ticket: string }>;
 const ticketAuthors = (keys: ReadonlySet<string>, fleet: FleetReading): TicketLane[] => fleet.roster.flatMap((agent) => {
   const { ticket } = agent.message;
@@ -225,7 +171,6 @@ export class PullRequestAgents {
   readonly #options: PullRequestAgentsOptions;
   readonly #now: () => number;
   readonly #startedAt: number;
-  readonly #generation = randomUUID();
   #stopRefresh = () => {};
   /** When GitHub was last asked about an entry whose agent is gone. */
   readonly #swept = new Map<string, number>();
@@ -245,26 +190,27 @@ export class PullRequestAgents {
   authorFamilies(pull: Pull): string[] {
     if (this.#closed) return [];
     const names = this.#names(), kept = keptUnder(pull, names), entry = this.#entry(kept);
-    const saved = this.#store().prepare("SELECT family FROM pull_request_author_families WHERE repository IN (SELECT value FROM json_each(?)) AND number = ?")
-      .all(JSON.stringify((names.linkOf(pull.repository)?.names ?? [kept.repository]).map(oneCase)), kept.number).map(row => String(row.family));
+    const saved = this.#store().prepare("SELECT family FROM pull_request_author_families WHERE repository IN (SELECT value FROM json_each(?)) AND number = ? AND decision_only != ?")
+      .all(JSON.stringify((names.linkOf(pull.repository)?.names ?? [kept.repository]).map(oneCase)), kept.number, REVIEW_ONLY).map(row => String(row.family));
     return [...new Set([...saved, ...entry ? decisionFamilies(entry, listed(entry, this.#options.fleet().roster)?.message) : []])];
   }
 
   #authorship(kept: Pull, names: RepositoryNames, entry?: Entry, doubt?: string): PullRequestAuthorship {
     const repositories = JSON.stringify((names.linkOf(kept.repository)?.names ?? [kept.repository]).map(oneCase));
-    const saved = this.#store().prepare("SELECT family FROM pull_request_author_families WHERE repository IN (SELECT value FROM json_each(?)) AND number = ? AND decision_only = 0")
-      .all(repositories, kept.number).map(row => storedCompany(String(row.family)));
-    const rows = this.#store().prepare("SELECT * FROM pull_request_author_sessions WHERE repository IN (SELECT value FROM json_each(?)) AND number = ?")
+    const database = this.#store();
+    const saved = database.prepare("SELECT family FROM pull_request_author_families WHERE repository IN (SELECT value FROM json_each(?)) AND number = ? AND decision_only != ?")
+      .all(repositories, kept.number, DECISION_ONLY).map(row => storedCompany(String(row.family)));
+    const rows = database.prepare("SELECT node, ticket, program, model_read FROM pull_request_author_sessions WHERE repository IN (SELECT value FROM json_each(?)) AND number = ?")
       .all(repositories, kept.number);
-    const sessions = rows.map(authorSessionOf);
-    const key = authorKey(undefined, entry);
-    if (entry !== undefined && !rows.some(row => row.agent === key) && sessions.length === 0) {
-      sessions.push(mergeObservation(undefined, undefined, entry, null, this.#generation));
+    const fallback = rows.filter(row => row.model_read === 0).map(row => programFallback(row.program));
+    if (entry !== undefined && !rows.some(row => row.node === entry.node && row.ticket === null)) {
+      const session: unknown = entry.session === null ? null : JSON.parse(entry.session);
+      fallback.push(programFallback(Array.isArray(session) ? session[0] : undefined));
     }
-    const companies = [...new Set([...saved, ...sessions.flatMap(session => [...session.companies, session.fallback])])]
-      .filter(company => company != null).sort();
-    const uncertain = saved.includes(undefined) || sessions.some(session => session.state === "unread" || session.uncertain);
-    const reason = uncertain ? UNKNOWN_MODEL : doubt;
+    const companies = [...new Set([...saved, ...fallback.map(value => value.company)])].filter(company => company !== undefined).sort();
+    const marked = database.prepare("SELECT 1 FROM pull_request_unrecognized_model WHERE repository IN (SELECT value FROM json_each(?)) AND number = ? LIMIT 1")
+      .get(repositories, kept.number) !== undefined;
+    const reason = marked ? UNRECOGNIZED_MODEL : saved.includes(undefined) || fallback.some(value => value.incomplete) ? UNKNOWN_MODEL : doubt;
     if (companies.length === 0) return { kind: "not-known", reason: reason ?? "No author companies were recorded" };
     return reason === undefined ? { kind: "complete", companies } : { kind: "incomplete", companies, reason };
   }
@@ -304,22 +250,20 @@ export class PullRequestAgents {
     this.#moveRenamed(names);
     const kept = keptUnder(pull, names);
     const entry = this.#entry(kept);
-    const { keys, shown } = this.#tickets(pull, github, names);
+    const { keys, shown, closed } = this.#tickets(pull, github, names);
+    const named = entry === undefined ? undefined : listed(entry, fleet.roster);
     const answer = (state: PullRequestAgentAnswer["state"], agents: Found[] = [], reason?: string, authorDoubt = reason): PullRequestAgentAnswer =>
       ({ kind: "answer", repository: names.linkOf(pull.repository)?.present ?? shown ?? entry?.shown ?? pull.repository, state, agents,
-        authorship: this.#authorship(kept, names, this.#entry(kept), authorDoubt), ...reason === undefined ? {} : { reason } });
+        authorship: this.#authorship(kept, names, named === undefined ? entry : undefined, authorDoubt), ...reason === undefined ? {} : { reason } });
 
-    if (github.outcome === "read" && !isOver(github)) this.#setAuthorshipClosed(kept, false);
     if (isOver(github)) {
       // Nothing is removed because a read failed, so only GitHub's own word removes an entry.
       if (entry !== undefined) this.#forgetIfNewer(kept, entry, github);
-      if (github.outcome === "read") this.#setAuthorshipClosed(kept, true);
       return answer("not-open");
     }
-    const named = entry === undefined ? undefined : listed(entry, fleet.roster);
     if (named !== undefined) this.#remember(kept, seenAs(entry!, named), named.message);
     const ticketLanes = ticketAuthors(keys, fleet);
-    this.#rememberTicketAuthors(kept, ticketLanes);
+    if (github.outcome === "read" || closed !== true) this.#rememberAuthors(kept, named, ticketLanes);
     const { state, agents, reason } = this.#whoWorks({ entry, named, keys, ticketLanes, fleet, unread: github.outcome === "refused" ? github.reason : undefined });
     const authorDoubt = reason ?? (github.outcome === "refused" ? `GitHub was not read (${github.reason})`
       : state === "nobody" ? undefined : this.#doubt(named === undefined ? entry : undefined, keys, fleet) ?? undefined);
@@ -340,8 +284,7 @@ export class PullRequestAgents {
       const linked = links.get(oneCase(filedAddress(`${pull.repository}#${pull.number}`, names)));
       const keys = linked?.keys ?? new Set<string>();
       const ticketLanes = ticketAuthors(keys, fleet);
-      if (linked?.closed === true) this.#setAuthorshipClosed(kept, true);
-      else this.#rememberTicketAuthors(kept, ticketLanes);
+      if (linked?.closed !== true) this.#rememberAuthors(kept, named, ticketLanes);
       return this.#whoWorks({ entry, named, keys, ticketLanes, fleet, unread: undefined });
     };
   }
@@ -363,8 +306,13 @@ export class PullRequestAgents {
   /** The ticket keys in the branch and title, and of every ticket whose stored links hold the pull request. */
   #tickets(pull: Pull, github: GitHubPullRequestResponse, names: RepositoryNames): Tickets {
     const text = github.outcome === "read" ? `${github.pullRequest.headBranch ?? ""} ${github.pullRequest.title}` : "";
-    const linked = this.#links(names).get(oneCase(filedAddress(`${pull.repository}#${pull.number}`, names)));
-    return { keys: new Set([...(text.match(TICKET_KEYS) ?? []).map((key) => key.toUpperCase()), ...linked?.keys ?? []]), shown: linked?.shown };
+    const linked = this.#linked(pull, names);
+    return { keys: new Set([...(text.match(TICKET_KEYS) ?? []).map((key) => key.toUpperCase()), ...linked?.keys ?? []]), shown: linked?.shown,
+      ...(linked?.closed === undefined ? {} : { closed: linked.closed }) };
+  }
+
+  #linked(pull: Pull, names: RepositoryNames, links = this.#links(names)): Tickets | undefined {
+    return links.get(oneCase(filedAddress(`${pull.repository}#${pull.number}`, names)));
   }
 
   /** Every linked pull request with the tickets that link it, under the repository's first name. */
@@ -460,7 +408,8 @@ export class PullRequestAgents {
     const shown = action === "opened" ? pull.repository : entry?.shown ?? pull.repository;
     const since = same ? entry!.since : new Date(this.#now()).toISOString();
     this.#remember(pull, { ...same ? seenAs(entry!, target) : { ...keysOf(target), node: target.nodeId, name: nameOf(target) }, shown, saidBy, since },
-      target.message, same ? undefined : entry);
+      target.message);
+    if (this.#linked(pull, this.#names())?.closed !== true) this.#rememberAuthors(pull, target, []);
     return { kind: "named", repository: shown, name: nameOf(target), node: target.nodeId };
   }
 
@@ -498,7 +447,7 @@ export class PullRequestAgents {
       const { roster, notReporting } = this.#options.fleet();
       const names = this.#names();
       this.#moveRenamed(names);
-      const present: [Pull, Entry, Agent["message"], boolean][] = [];
+      const present: [Pull, Entry, Agent, boolean][] = [];
       const gone: [Pull, Entry][] = [];
       for (const row of this.#database.prepare("SELECT * FROM pull_request_agents").all()) {
         const pull = { repository: String(row.repository), number: Number(row.number) };
@@ -511,16 +460,15 @@ export class PullRequestAgents {
         }
         if (agent.nodeId !== nodeId) continue;
         const next = seenAs(entry, agent);
-        present.push([pull, next, agent.message, !isDeepStrictEqual(next, entry)]);
+        present.push([pull, next, agent, !isDeepStrictEqual(next, entry)]);
       }
       if (present.length > 0) inTransaction(this.#database, () => {
         for (const [pull, entry, agent, changed] of present) {
           if (changed) this.#write(pull, entry);
-          this.#rememberDecision(pull, entry, agent);
-          this.#rememberAuthor(pull, agent, entry);
+          this.#rememberDecision(pull, entry, agent.message);
         }
       });
-      this.#refreshTicketAuthors(roster.filter(agent => agent.nodeId === nodeId), names);
+      this.#refreshTicketAuthors(roster.filter(agent => agent.nodeId === nodeId), names, present);
       void this.#sweep(gone);
     } catch (error) { this.#options.onError(error); }
   }
@@ -546,7 +494,7 @@ export class PullRequestAgents {
     const database = openWalStore(this.#options.path, "pull request agents", schema);
     try {
       if (!database.prepare("PRAGMA table_info(pull_request_author_families)").all().some(column => column.name === "decision_only")) {
-        database.exec("ALTER TABLE pull_request_author_families ADD COLUMN decision_only INTEGER NOT NULL DEFAULT 0");
+        database.exec(`ALTER TABLE pull_request_author_families ADD COLUMN decision_only INTEGER NOT NULL DEFAULT ${SHARED}`);
       }
       return this.#database = database;
     } catch (error) {
@@ -568,23 +516,24 @@ export class PullRequestAgents {
       const to = keptUnder(from, names);
       return oneCase(to.repository) === from.repository ? [] : [{ from, to, entry: { ...entryOf(row), shown: to.repository } }];
     });
-    const renamed = database.prepare("SELECT repository FROM pull_request_author_families UNION SELECT repository FROM pull_request_author_sessions UNION SELECT repository FROM pull_request_authorship_closed").all().flatMap(row => {
+    const renamed = database.prepare("SELECT repository FROM pull_request_author_families UNION SELECT repository FROM pull_request_author_sessions UNION SELECT repository FROM pull_request_unrecognized_model").all().flatMap(row => {
       const from = String(row.repository), to = oneCase(names.present(from));
       return from === to ? [] : [{ from, to }];
     });
     if (former.length === 0 && renamed.length === 0) return;
     inTransaction(database, () => {
       for (const { from, to } of renamed) {
-        database.prepare(`INSERT INTO pull_request_author_families SELECT ?, number, family, decision_only
-          FROM pull_request_author_families WHERE repository = ?
-          ON CONFLICT(repository, number, family) DO UPDATE SET decision_only = min(decision_only, excluded.decision_only)`).run(to, from);
-        database.prepare("DELETE FROM pull_request_author_families WHERE repository = ?").run(from);
-        for (const row of database.prepare("SELECT * FROM pull_request_author_sessions WHERE repository = ?").all(from)) {
-          this.#writeAuthorSession({ repository: to, number: Number(row.number) }, String(row.agent), authorSessionOf(row));
+        for (const row of database.prepare("SELECT number, family, decision_only FROM pull_request_author_families WHERE repository = ?").all(from)) {
+          const audience = row.decision_only === DECISION_ONLY || row.decision_only === REVIEW_ONLY ? row.decision_only : SHARED;
+          this.#saveCompany({ repository: to, number: Number(row.number) }, String(row.family), audience);
         }
+        database.prepare("DELETE FROM pull_request_author_families WHERE repository = ?").run(from);
+        database.prepare(`INSERT INTO pull_request_author_sessions SELECT ?, number, node, agent, ticket, program, model_read
+          FROM pull_request_author_sessions WHERE repository = ? ON CONFLICT(repository, number, node, agent) DO UPDATE
+          SET model_read = max(model_read, excluded.model_read), program = coalesce(program, excluded.program)`).run(to, from);
         database.prepare("DELETE FROM pull_request_author_sessions WHERE repository = ?").run(from);
-        database.prepare("INSERT OR IGNORE INTO pull_request_authorship_closed SELECT ?, number FROM pull_request_authorship_closed WHERE repository = ?").run(to, from);
-        database.prepare("DELETE FROM pull_request_authorship_closed WHERE repository = ?").run(from);
+        database.prepare("INSERT OR IGNORE INTO pull_request_unrecognized_model SELECT ?, number FROM pull_request_unrecognized_model WHERE repository = ?").run(to, from);
+        database.prepare("DELETE FROM pull_request_unrecognized_model WHERE repository = ?").run(from);
       }
       for (const { from, to, entry } of former) {
         const standing = this.#entry(to);
@@ -603,120 +552,80 @@ export class PullRequestAgents {
     return row === undefined ? undefined : entryOf(row);
   }
 
-  #remember(pull: Pull, entry: Entry, agent: Agent["message"], replaced?: Entry): void {
+  #remember(pull: Pull, entry: Entry, agent: Agent["message"]): void {
     const previous = this.#entry(pull), db = this.#store();
     inTransaction(db, () => {
       if (!isDeepStrictEqual(previous, entry)) this.#write(pull, entry);
       if (previous !== undefined) this.#rememberDecision(pull, previous);
-      if (replaced !== undefined) this.#rememberLegacyAuthor(pull, replaced);
       this.#rememberDecision(pull, entry, agent);
-      this.#rememberAuthor(pull, agent, entry);
     });
   }
 
-  #rememberLegacyAuthor(pull: Pull, entry: Entry): void {
-    const key = authorKey(undefined, entry);
-    if (key !== undefined && this.#authorSession(pull, key) === undefined) this.#writeAuthorSession(pull, key, mergeObservation(undefined, undefined, entry, null, this.#generation));
-  }
-
-  #authorSession(pull: Pull, key: string): AuthorSession | undefined {
-    const row = this.#store().prepare("SELECT * FROM pull_request_author_sessions WHERE agent = ? AND repository = ? AND number = ?")
-      .get(key, oneCase(pull.repository), pull.number);
-    return row === undefined ? undefined : authorSessionOf(row);
-  }
-
-  #writeAuthorSession(pull: Pull, key: string, observed: AuthorSession): void {
-    const previous = this.#authorSession(pull, key);
-    const next = previous === undefined ? observed : {
-      ...observed, companies: [...new Set([...previous.companies, ...observed.companies])].sort(),
-      uncertain: previous.uncertain || observed.uncertain,
-    };
-    if (isDeepStrictEqual(previous, next)) return;
-    this.#store().prepare("INSERT OR REPLACE INTO pull_request_author_sessions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
-      .run(key, oneCase(pull.repository), pull.number, next.ticket, next.state, next.fallback, Number(next.uncertain), next.occurrence, JSON.stringify(next.companies), next.terminal, next.generation);
+  #saveCompany(pull: Pull, company: string, audience: Audience): void {
+    this.#store().prepare(`INSERT INTO pull_request_author_families VALUES (?, ?, ?, ?)
+      ON CONFLICT(repository, number, family) DO UPDATE SET decision_only = ${SHARED}
+      WHERE decision_only != ${SHARED} AND decision_only != excluded.decision_only`)
+      .run(oneCase(pull.repository), pull.number, company, audience);
   }
 
   #rememberDecision(pull: Pull, entry: Entry, agent?: Agent["message"]): void {
-    const keep = this.#store().prepare("INSERT OR IGNORE INTO pull_request_author_families VALUES (?, ?, ?, 1)");
-    for (const family of decisionFamilies(entry, agent)) keep.run(oneCase(pull.repository), pull.number, family);
+    for (const family of decisionFamilies(entry, agent)) this.#saveCompany(pull, family, DECISION_ONLY);
   }
 
-  #rememberAuthor(pull: Pull, agent: Agent["message"], entry?: Entry, ticket?: string): void {
-    if (this.#authorshipClosed(pull)) return;
-    const key = authorKey(agent, entry);
-    if (key === undefined) return;
-    let previous = this.#authorSession(pull, key);
-    const aliases = provisionalKeys(agent, entry);
-    for (const alias of aliases) {
-      if (alias === key) continue;
-      const saved = this.#authorSession(pull, alias);
-      if (saved === undefined || !sameProvisionalLaunch(alias, saved, agent, this.#generation)) continue;
-      this.#deleteAuthorSession(pull, alias);
-      previous = previous === undefined ? saved : {
-        ...previous, companies: [...new Set([...previous.companies, ...saved.companies])],
-        uncertain: previous.uncertain || saved.uncertain, ticket: previous.ticket ?? saved.ticket,
-      };
-    }
-    if (previous?.occurrence != null && key.startsWith("cairn:") && !sameProvisionalLaunch(key, previous, agent, this.#generation)) {
-      this.#deleteAuthorSession(pull, key);
-      this.#writeAuthorSession(pull, `occurrence:${previous.occurrence}`, { ...previous, ticket: null });
-      previous = undefined;
-    }
-    this.#writeAuthorSession(pull, key, mergeObservation(previous, agent, entry, ticket?.toUpperCase() ?? null, this.#generation));
-  }
-
-  #deleteAuthorSession(pull: Pull, key: string): void {
-    this.#store().prepare("DELETE FROM pull_request_author_sessions WHERE agent = ? AND repository = ? AND number = ?")
-      .run(key, oneCase(pull.repository), pull.number);
-  }
-
-  #rememberTicketAuthors(pull: Pull, lanes: readonly TicketLane[]): void {
-    if (lanes.length === 0) return;
+  #authorChange(pull: Pull, agent: Agent, ticket?: string) {
     const database = this.#store();
-    inTransaction(database, () => {
-      for (const { agent, ticket } of lanes) {
-        this.#rememberAuthor(pull, agent.message, undefined, ticket);
-      }
+    const repository = oneCase(pull.repository);
+    const { nodeId, message } = agent;
+    const key = [repository, pull.number, nodeId, message.agentId] as const;
+    const old = database.prepare("SELECT ticket, program, model_read FROM pull_request_author_sessions WHERE repository = ? AND number = ? AND node = ? AND agent = ?").get(...key);
+    const { companies, missingFrom } = reportedModels(message);
+    const modelRead = old?.model_read === 1 || companies.length > 0;
+    const program = message.agentKind ?? old?.program ?? null;
+    const linked = ticket?.toUpperCase() ?? null;
+    const mark = (companies.includes(undefined) || (missingFrom && old?.model_read !== 1)) &&
+      database.prepare("SELECT 1 FROM pull_request_unrecognized_model WHERE repository = ? AND number = ?").get(repository, pull.number) === undefined;
+    const known = [...new Set(companies)].filter(company => company !== undefined).filter(company =>
+      database.prepare("SELECT 1 FROM pull_request_author_families WHERE repository = ? AND number = ? AND family = ? AND decision_only != ?")
+        .get(repository, pull.number, company, DECISION_ONLY) === undefined);
+    const changed = old === undefined || old.model_read !== Number(modelRead) || old.ticket !== linked || old.program !== program;
+    if (!changed && !mark && known.length === 0) return undefined;
+    return () => {
+      if (changed) database.prepare("INSERT OR REPLACE INTO pull_request_author_sessions VALUES (?, ?, ?, ?, ?, ?, ?)")
+        .run(...key, linked, program, Number(modelRead));
+      for (const company of known) this.#saveCompany(pull, company, REVIEW_ONLY);
+      if (mark) database.prepare("INSERT OR IGNORE INTO pull_request_unrecognized_model VALUES (?, ?)").run(repository, pull.number);
+    };
+  }
+
+  #rememberAuthors(pull: Pull, named: Agent | undefined, lanes: readonly TicketLane[]): void {
+    if (named === undefined && lanes.length === 0) return;
+    inTransaction(this.#store(), () => {
+      if (named !== undefined) this.#authorChange(pull, named)?.();
+      for (const { agent, ticket } of lanes) if (named === undefined || !sameAgent(named, agent)) this.#authorChange(pull, agent, ticket)?.();
     });
   }
 
-  #refreshTicketAuthors(roster: Roster, names: RepositoryNames): void {
-    const agents = new Map(roster.flatMap(agent => {
-      const { ticket } = agent.message;
-      if (ticket?.status !== "known") return [];
-      const keys = new Set([authorKey(agent.message), ...provisionalKeys(agent.message)]);
-      return [...keys].flatMap(key => key === undefined ? [] : [[key, { message: agent.message, ticket: ticket.key.toUpperCase() }] as const]);
-    }));
-    if (agents.size === 0) return;
+  #refreshTicketAuthors(roster: Roster, names: RepositoryNames, named: readonly [Pull, Entry, Agent, boolean][]): void {
     const database = this.#store();
-    const linked = database.prepare("SELECT * FROM pull_request_author_sessions WHERE ticket IS NOT NULL AND agent IN (SELECT value FROM json_each(?))")
-      .all(JSON.stringify([...agents.keys()]));
-    if (linked.length === 0) return;
+    const pending = named.map(([pull, , agent]) => [pull, this.#authorChange(pull, agent)] as const);
+    for (const agent of roster) {
+      const ticket = agent.message.ticket;
+      if (ticket?.status !== "known") continue;
+      const rows = database.prepare("SELECT repository, number FROM pull_request_author_sessions WHERE node = ? AND agent = ? AND ticket = ?")
+        .all(agent.nodeId, agent.message.agentId, ticket.key.toUpperCase());
+      for (const row of rows) {
+        const pull = { repository: String(row.repository), number: Number(row.number) };
+        if (!named.some(([namedPull, , namedAgent]) => namedPull.repository.toLowerCase() === pull.repository && namedPull.number === pull.number && sameAgent(namedAgent, agent))) {
+          pending.push([pull, this.#authorChange(pull, agent, ticket.key)]);
+        }
+      }
+    }
+    const changes = pending.filter((change): change is readonly [Pull, () => void] => change[1] !== undefined);
+    if (changes.length === 0) return;
     const links = this.#links(names);
     inTransaction(database, () => {
-      for (const row of linked) {
-        const agent = agents.get(String(row.agent));
-        const pull = { repository: String(row.repository), number: Number(row.number) };
-        if (links.get(oneCase(filedAddress(`${pull.repository}#${pull.number}`, names)))?.closed === true) {
-          this.#setAuthorshipClosed(pull, true);
-          continue;
-        }
-        if (agent !== undefined && agent.ticket === row.ticket && (row.agent === authorKey(agent.message) || sameProvisionalLaunch(String(row.agent), authorSessionOf(row), agent.message, this.#generation))) {
-          this.#rememberAuthor(pull, agent.message);
-        }
-      }
+      for (const [pull, write] of changes) if (this.#linked(pull, names, links)?.closed !== true) write();
     });
-  }
-
-  #authorshipClosed(pull: Pull): boolean {
-    return this.#store().prepare("SELECT 1 FROM pull_request_authorship_closed WHERE repository = ? AND number = ?")
-      .get(oneCase(pull.repository), pull.number) !== undefined;
-  }
-
-  #setAuthorshipClosed(pull: Pull, closed: boolean): void {
-    const sql = closed ? "INSERT OR IGNORE INTO pull_request_authorship_closed VALUES (?, ?)"
-      : "DELETE FROM pull_request_authorship_closed WHERE repository = ? AND number = ?";
-    this.#store().prepare(sql).run(oneCase(pull.repository), pull.number);
   }
 
   #write({ repository, number }: Pull, { shown, cairnId, session, node, name, since, saidBy }: Entry): void {
@@ -730,7 +639,6 @@ export class PullRequestAgents {
     inTransaction(this.#store(), () => {
       const agent = listed(entry, this.#options.fleet().roster);
       this.#rememberDecision(pull, entry, agent?.message);
-      this.#setAuthorshipClosed(pull, true);
       this.#delete(pull);
     });
   }
