@@ -155,20 +155,7 @@ async function fixture(context: TestContext, imageLimit?: number, realDelivery =
 
 const ticketStates = (entry: Entry) => entry.tickets.map(({ key, state }) => `${key} ${state}`);
 
-void test("completed tickets follow their project's post-merge setting", { timeout }, async (context) => {
-  const { world, tracked, add, listed } = await fixture(context);
-  const at = "2027-01-15T00:00:00.000Z";
-  const cases = [
-    { key: "TEST-1", project: "configured", status: "Awaiting launch", expected: "open" },
-    { key: "TEST-2", project: "configured", status: "Released", expected: "done" },
-    { key: "TEST-3", project: "no-file", status: "Awaiting launch", expected: "done" },
-    { key: "TEST-4", project: "untracked", status: "Awaiting launch", expected: "done" },
-    { key: "TEST-5", project: "unreadable", status: "Awaiting launch", expected: "done" },
-    { key: "TEST-6", project: "no-repository", status: "Awaiting launch", expected: "done" },
-    { key: "TEST-7", project: "failed-after-read", status: "Awaiting launch", expected: "open" },
-    { key: "TEST-8", project: "failed-after-read", status: "Released", expected: "done" },
-    { key: "TEST-9", project: "known-unread", status: "Awaiting launch", expected: "done" },
-  ] as const;
+function seedWorkflowCases(tracked: TrackedWorkStore, at: string): void {
   for (const project of ["configured", "no-file", "unreadable", "no-repository", "failed-after-read", "known-unread"]) {
     const projectRef = { connectionId: "linear-test", externalId: project };
     const registered = tracked.register({ projectRef, words: project, tier: "tier-1", doneCheck: { kind: "merged-prs" } });
@@ -191,6 +178,23 @@ void test("completed tickets follow their project's post-merge setting", { timeo
       assert.equal(tracked.commitRefresh(retry.ticket, { outcome: "failed", readAt: at, failure: "workflow-unreadable" }).kind, "accepted");
     }
   }
+}
+
+void test("completed tickets follow their project's post-merge setting", { timeout }, async (context) => {
+  const { world, tracked, add, listed } = await fixture(context);
+  const at = "2027-01-15T00:00:00.000Z";
+  const cases = [
+    { key: "TEST-1", project: "configured", status: "Awaiting launch", expected: "open" },
+    { key: "TEST-2", project: "configured", status: "Released", expected: "done" },
+    { key: "TEST-3", project: "no-file", status: "Awaiting launch", expected: "done" },
+    { key: "TEST-4", project: "untracked", status: "Awaiting launch", expected: "done" },
+    { key: "TEST-5", project: "unreadable", status: "Awaiting launch", expected: "done" },
+    { key: "TEST-6", project: "no-repository", status: "Awaiting launch", expected: "done" },
+    { key: "TEST-7", project: "failed-after-read", status: "Awaiting launch", expected: "open" },
+    { key: "TEST-8", project: "failed-after-read", status: "Released", expected: "done" },
+    { key: "TEST-9", project: "known-unread", status: "Awaiting launch", expected: "done" },
+  ] as const;
+  seedWorkflowCases(tracked, at);
   for (const entry of cases) {
     world.projects.set(entry.key, entry.project);
     const answer = read("completed");
