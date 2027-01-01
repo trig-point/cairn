@@ -1218,7 +1218,7 @@ void test("the page and each board turn query a role only once", async (context)
   membershipQueries.length = 0;
   const page = call("tracked-work.page.get", JSON.stringify({ directors: { scope: "all" }, project: projects[0] }));
   assert.equal(code(page), "tracked-work.page.snapshot");
-  assert.deepEqual(membershipQueries, [], "page");
+  assert.deepEqual(membershipQueries, [1], "page");
   assert.equal(store.changeBoardSetting({ projects, limit: projects.length }, { kind: "host-command" }).kind, "saved");
   const board = new BoardPasses({ hasTeam: () => true, store, starts: undefined, sessions: { sessionsOf: () => ({ kind: "read", sessions: [] }) },
     fleet: () => ({ roster: [], stamping: new Set([DEFAULT_NODE]), notReporting: new Map() }), questions: () => [], now: () => Date.parse(at(0)),
@@ -1258,8 +1258,10 @@ void test("CAI-7389: the page and a board pass each read a connection's outside 
 });
 
 void test("a damaged observation only fails a summary that asks for it", (context) => {
-  const database = new DatabaseSync(":memory:");
-  const { register, call, store, diagnostics } = harness(context, { ...SEEDED, databaseFactory: () => database });
+  let database: DatabaseSync;
+  context.after(() => database.close());
+  const { register, call, store, diagnostics, path } = harness(context, { platform: SEEDED.platform });
+  database = new DatabaseSync(path);
   const track = (externalId: string) => {
     const reply = register(registration({ projectRef: { connectionId: "linear", externalId } }));
     assert.ok(reply.type === "tracked-work.registered");
