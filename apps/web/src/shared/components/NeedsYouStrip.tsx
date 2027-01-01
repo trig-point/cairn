@@ -31,8 +31,8 @@ export interface NeedsYouStripProps {
   reducedMotion?: boolean;
 }
 
-function itemActivity(item: NeedsYouItem, held: boolean): string {
-  if (item.stale && !held) {
+function itemActivity(item: NeedsYouItem): string {
+  if (item.stale) {
     return formatAsOf(item.asOf);
   }
   return formatQuietAgeOrBlank(item.ageSeconds);
@@ -171,14 +171,14 @@ function StripLines({
                 className="needs-you-strip__item"
                 data-kind={item.kind}
                 data-selected={selected}
-                data-stale={item.stale || heldMachines.includes(item.machine)}
+                data-stale={item.stale}
                 type="button"
                 onClick={() => onSelect?.(item.sessionId)}
               >
                 <span className="needs-you-strip__kind">{itemKindText(item)}</span>
                 <span className="needs-you-strip__name">{item.agentName}</span>
-                <span className={item.stale && !heldMachines.includes(item.machine) ? "needs-you-strip__age needs-you-strip__age--stale" : "needs-you-strip__age"}>
-                  {itemActivity(item, heldMachines.includes(item.machine))}
+                <span className={item.stale ? "needs-you-strip__age needs-you-strip__age--stale" : "needs-you-strip__age"}>
+                  {itemActivity(item)}
                 </span>
                 <svg className="needs-you-strip__chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                   <path d="m9 6 6 6-6 6" />

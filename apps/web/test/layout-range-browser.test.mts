@@ -61,10 +61,17 @@ void test("a real browser disconnect keeps the answered row gone and controls vi
     await item.waitFor();
     const answer = page.getByRole("textbox", { name: "Answer question" });
     await answer.fill("yes");
+    const beforeQuestion = await answer.boundingBox();
+    const beforeItem = await item.boundingBox();
     await page.evaluate(async () => window.storyFleet?.disconnect());
     assert.equal(await answer.isVisible(), true);
     assert.equal(await page.getByRole("button", { name: "Answer", exact: true }).isDisabled(), true);
+    assert.equal(await item.getAttribute("data-stale"), "false");
     assert.equal(await page.getByText("answer unavailable", { exact: true }).isVisible(), true);
+    await page.clock.runFor(5_000);
+    assert.equal(await item.getAttribute("data-stale"), "true");
+    assert.deepEqual(await answer.boundingBox(), beforeQuestion);
+    assert.deepEqual(await item.boundingBox(), beforeItem);
     await page.evaluate(async () => window.storyFleet?.reconnect());
     await page.evaluate((row) => window.storyWire?.receiveGrant({ nodeId: row.machine, sessionId: row.sessionId!, ownerId: "story-operator" }, 2), agent);
     await page.locator('[data-agent-top-bar][data-lease-state="yours"]').waitFor();

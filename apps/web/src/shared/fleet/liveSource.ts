@@ -52,7 +52,7 @@ export class LiveFleetSource implements FleetSource {
   private cancelLate: (() => void) | undefined;
   private cancelTransportNotice: (() => void) | undefined;
   private noticeDeadline: number | undefined;
-  private readonly heldPicture = new Map<string, { agents: AgentRow[]; feed: MachineFeed; deadline: number }>();
+  private readonly heldPicture = new Map<string, { agents: AgentRow[]; feed: MachineFeed }>();
   private readonly browserReplay = new Set<string>();
   private joinRequests: FleetJoinRequestsState = joinRequestsForConnection(undefined, []);
   private joinAnswerAvailable = false;
@@ -309,16 +309,18 @@ export class LiveFleetSource implements FleetSource {
     if (this.currentSnapshot.transport.update !== undefined) this.setUpdate(undefined);
   }
 
-  public setTransportState(state: FleetTransportState, reason?: string | null, options?: Readonly<{ clearUpdate?: boolean; picture?: FleetSnapshot }>): void {
+  public setTransportState(state: FleetTransportState, reason?: string | null, options?: Readonly<{ clearUpdate?: boolean; picture?: FleetSnapshot | null }>): void {
     const currentTransport = this.currentSnapshot.transport;
     if (state === "live") {
       if (currentTransport.state === "live" && currentTransport.since === null && currentTransport.reason === null) return;
-      this.noticeDeadline = undefined;
-      this.scheduleDisplayExpiry();
+      this.cancelTransportNotice?.();
+      this.cancelTransportNotice = this.heldPicture.size === 0 ? undefined : this.after(TRANSPORT_NOTICE_DELAY_MS, () => {
+        this.heldPicture.clear(); this.noticeDeadline = undefined; this.publish();
+      });
       // Coming back from a lost connection is the host answering again.
       const update = currentTransport.state === "live" ? currentTransport.update : undefined;
       if (update === undefined) { this.cancelLate?.(); this.cancelLate = undefined; }
-      this.currentSnapshot = { ...this.currentSnapshot, transport: { state: "live", since: null, reason: null, ...(update === undefined ? {} : { update }) } };
+      this.currentSnapshot = { ...this.currentSnapshot, transport: { state: "live", since: null, reason: null, ...(update === undefined ? {} : { update }), ...(this.heldPicture.size > 0 && currentTransport.noticeDelay !== undefined ? { noticeDelay: currentTransport.noticeDelay } : {}) } };
       this.publish();
       return;
     }
@@ -337,10 +339,12 @@ export class LiveFleetSource implements FleetSource {
       this.browserReplay.clear();
       noticeDelay = undefined;
     } else if (currentTransport.state === "live") {
-      this.recordDisplayPicture(options?.picture ?? this.snapshot());
-      noticeDelay = "waiting";
-      this.noticeDeadline = this.monotonicNow() + TRANSPORT_NOTICE_DELAY_MS;
-      this.scheduleDisplayExpiry();
+      const previousPicture = this.heldPicture.size > 0;
+      if (options?.picture === null) { this.heldPicture.clear(); this.browserReplay.clear(); }
+      else this.recordDisplayPicture(options?.picture ?? this.snapshot());
+      if (!previousPicture || options?.picture === null) this.noticeDeadline = this.monotonicNow() + TRANSPORT_NOTICE_DELAY_MS;
+      noticeDelay = this.noticeDeadline !== undefined && this.monotonicNow() >= this.noticeDeadline ? "finished" : "waiting";
+      this.scheduleTransportNotice();
     }
     this.currentSnapshot = {
       ...this.currentSnapshot,
@@ -367,7 +371,6 @@ export class LiveFleetSource implements FleetSource {
   }
 
   private recordDisplayPicture(snapshot: FleetSnapshot): void {
-    const deadline = this.monotonicNow() + TRANSPORT_NOTICE_DELAY_MS;
     for (const feed of snapshot.feeds) {
       if (feed.feed !== "live") continue;
       const previous = this.heldPicture.get(feed.machine);
@@ -376,24 +379,16 @@ export class LiveFleetSource implements FleetSource {
         agents: snapshot.agents.filter((agent) => agent.machine === feed.machine).map((agent) => previous?.agents.find((row) => row.id === agent.id && row.occurrenceId === agent.occurrenceId) ?? agent),
         feed: previous?.feed ?? { ...withdrawnConnectionReadings(feed), ...(feed.promptAttachments === undefined ? {} : { promptAttachments: feed.promptAttachments }),
           ...(feed.fleetSettings === undefined ? {} : { fleetSettings: { ...feed.fleetSettings, freshness: "stale" } }),
-          ...(feed.harness === undefined ? {} : { harness: { ...feed.harness, freshness: "stale" } }) }, deadline: previous?.deadline ?? deadline,
+          ...(feed.harness === undefined ? {} : { harness: { ...feed.harness, freshness: "stale" } }) },
       });
     }
   }
 
-  private scheduleDisplayExpiry(): void {
+  private scheduleTransportNotice(): void {
     this.cancelTransportNotice?.();
-    const deadlines = [...this.heldPicture.values()].map((picture) => picture.deadline);
-    if (this.noticeDeadline !== undefined) deadlines.push(this.noticeDeadline);
-    if (deadlines.length === 0) { this.cancelTransportNotice = undefined; return; }
-    this.cancelTransportNotice = this.after(Math.max(0, Math.min(...deadlines) - this.monotonicNow()), () => {
-      const now = this.monotonicNow();
-      for (const [machine, picture] of this.heldPicture) if (picture.deadline <= now) this.heldPicture.delete(machine);
-      if (this.noticeDeadline !== undefined && this.noticeDeadline <= now) {
-        this.noticeDeadline = undefined;
-        this.currentSnapshot = { ...this.currentSnapshot, transport: { ...this.currentSnapshot.transport, noticeDelay: "finished" } };
-      }
-      this.scheduleDisplayExpiry();
+    if (this.noticeDeadline === undefined || this.noticeDeadline <= this.monotonicNow()) { this.cancelTransportNotice = undefined; return; }
+    this.cancelTransportNotice = this.after(this.noticeDeadline - this.monotonicNow(), () => {
+      this.currentSnapshot = { ...this.currentSnapshot, transport: { ...this.currentSnapshot.transport, noticeDelay: "finished" } };
       this.publish();
     });
   }
@@ -496,14 +491,16 @@ export class LiveFleetSource implements FleetSource {
     this.carriedLaunches.get(machine)?.add(launchKey(message.agentId, message.occurrenceId));
   }
 
-  public markTransportUnavailable(): void {
+  public markTransportUnavailable(holdPicture = true): void {
     const picture = this.snapshot();
+    const clearedPicture = !holdPicture && this.heldPicture.size > 0;
+    if (!holdPicture) { this.heldPicture.clear(); this.browserReplay.clear(); }
     this.pendingReplayAgents.clear();
     this.carriedLaunches.clear();
     const currentTransport = this.currentSnapshot.transport;
     const changed = this.setNegotiatedVersion(undefined, [], "defer");
-    this.setTransportState("down", undefined, { picture });
-    if (changed && this.currentSnapshot.transport === currentTransport) this.publish();
+    this.setTransportState("down", undefined, { picture: holdPicture ? picture : null });
+    if ((changed || clearedPicture) && this.currentSnapshot.transport === currentTransport) this.publish();
   }
 
   public reportProtocolError(error: unknown): void {

@@ -963,7 +963,8 @@ export function createLiveFleetSocketBridge(
       leaseStore.endResumeSettling();
       leaseStore.markConnectionLost();
     }
-    if (markLost && helloFailure === null) source.markTransportUnavailable();
+    const signedOut = event?.code === 1008 && event.reason === "signed-out";
+    if (signedOut || (markLost && helloFailure === null)) source.markTransportUnavailable(!signedOut);
     else source.setNegotiatedVersion(undefined);
     onNodeIdChange(undefined);
     if (!markLost) {
