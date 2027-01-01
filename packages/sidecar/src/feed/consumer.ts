@@ -1530,7 +1530,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     machine.versionMismatch = undefined;
     machine.statusAnnounced = true;
     if (shouldPublish) {
-      this.publish(this.statusMessage(machine), undefined, machine.displayLoss === undefined ? undefined : "immediate");
+      this.broadcast(this.statusMessage(machine), undefined, machine.displayLoss === undefined ? undefined : "immediate");
     }
     this.armHeartbeatTimer(machine);
     if (becameAvailable) this.options.onAvailabilityChange?.(machine.source.nodeId);
@@ -1568,7 +1568,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
       const current = machine.displayLoss;
       if (current?.kind !== "holding" || current.timer !== timer) return;
       this.confirmDisplayLoss(machine);
-      this.publish(this.statusMessage(machine), undefined, "browser");
+      this.broadcast(this.statusMessage(machine), undefined, "browser");
       this.restateCorpusOutage(machine);
     }, recoveryWindow(cause, machine.source.heartbeatIntervalMs, this.options.heartbeatSilenceMs, cap));
     timer.unref?.();
@@ -1586,7 +1586,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
   private restateCorpusOutage(machine: MachineState): void {
     if (machine.source.nodeId !== this.options.canonicalCorpusNodeId) return;
     for (const reader of this.machines.values()) {
-      if (reader !== machine && reader.statusAnnounced) this.publish(this.statusMessage(reader), undefined, "browser");
+      if (reader !== machine && reader.statusAnnounced) this.broadcast(this.statusMessage(reader), undefined, "browser");
     }
   }
 
@@ -1595,13 +1595,13 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     if (loss === undefined) return;
     if (loss.kind === "holding") for (const row of loss.rows) {
       if (machine.agents.get(row.agentId)?.message !== undefined) continue;
-      this.publish({ nodeId: machine.source.nodeId, message: {
+      this.broadcast({ nodeId: machine.source.nodeId, message: {
         type: "agent.gone", reason: "snapshot-absent", agentId: row.agentId,
         paneId: row.paneId, sessionId: row.sessionId, occurrenceId: row.occurrenceId,
       } }, undefined, "browser");
     }
     for (const { message } of machine.agents.values()) {
-      if (message !== undefined) this.publish(this.attributed(machine.source.nodeId, message), undefined, "browser");
+      if (message !== undefined) this.broadcast(this.attributed(machine.source.nodeId, message), undefined, "browser");
     }
     if (loss.cause === "control") this.restateCorpusOutage(machine);
   }
@@ -1652,7 +1652,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
       machine.versionMismatch = nextUnavailable === "version-mismatch" ? versionMismatch : undefined;
       machine.statusAnnounced = true;
       this.publish(this.statusMessage(machine));
-    } else if (confirmed) this.publish(this.statusMessage(machine), undefined, "browser");
+    } else if (confirmed) this.broadcast(this.statusMessage(machine), undefined, "browser");
     if (confirmed) this.restateCorpusOutage(machine);
     if (becameUnavailable) this.options.onAvailabilityChange?.(machine.source.nodeId);
   }
@@ -3115,13 +3115,23 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     }
   }
 
-  private publish(message: AgentFeedMessage, changes?: { fleetChanged: boolean; screenChanged: boolean; browserChanged?: boolean },
-    audience?: "browser" | "immediate"): void {
+  private publish(message: AgentFeedMessage, changes?: { fleetChanged: boolean; screenChanged: boolean; browserChanged?: boolean }): void {
     const frame = message.message;
-    if (audience === undefined) this.rememberPublishedRetry(message);
+    const retry = frame.type === "agent.state" ? frame.apiErrorRetry : undefined;
+    if (frame.type === "agent.state" || frame.type === "agent.gone") {
+      const retries = this.broadcastApiErrorRetries.get(message.nodeId);
+      if (retry === undefined) retries?.delete(frame.occurrenceId);
+      else if (retries !== undefined) retries.set(frame.occurrenceId, retry);
+      else this.broadcastApiErrorRetries.set(message.nodeId, new Map([[frame.occurrenceId, retry]]));
+    }
+    this.broadcast(message, changes);
+  }
+
+  private broadcast(message: AgentFeedMessage, changes?: { fleetChanged: boolean; screenChanged: boolean; browserChanged?: boolean },
+    audience?: "browser" | "immediate"): void {
     for (const [listenerId, { screenOnly, browserDisplay }] of this.listeners) {
       if ((audience === "browser" && !browserDisplay) || (audience === "immediate" && browserDisplay)) continue;
-      if (browserDisplay && frame.type !== "agent.feed.status" && this.machines.get(message.nodeId)?.displayLoss !== undefined) continue;
+      if (browserDisplay && message.message.type !== "agent.feed.status" && this.machines.get(message.nodeId)?.displayLoss !== undefined) continue;
       const wanted = changes === undefined || (browserDisplay ? changes.fleetChanged || changes.browserChanged === true
         : screenOnly ? changes.screenChanged : changes.fleetChanged);
       if (wanted) {
@@ -3130,49 +3140,34 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     }
   }
 
-  private rememberPublishedRetry(message: AgentFeedMessage): void {
-    const frame = message.message;
-    if (frame.type !== "agent.state" && frame.type !== "agent.gone") return;
-    const retry = frame.type === "agent.state" ? frame.apiErrorRetry : undefined;
-    const retries = this.broadcastApiErrorRetries.get(message.nodeId);
-    if (retry === undefined) retries?.delete(frame.occurrenceId);
-    else if (retries !== undefined) retries.set(frame.occurrenceId, retry);
-    else this.broadcastApiErrorRetries.set(message.nodeId, new Map([[frame.occurrenceId, retry]]));
-  }
-
-  private deliverToListener(listenerId: number, message: AgentFeedMessage): void {
+  private deliverToListener(listenerId: number, incoming: AgentFeedMessage): void {
     const subscription = this.listeners.get(listenerId);
-    if (subscription === undefined) return;
-    const { listener, screenOnly, browserDisplay } = subscription;
-    if (message.message.type !== "agent.feed.status") {
-      listener(screenOnly ? this.withScreenReading(message) : browserDisplay ? this.withBrowserReading(message) : message);
-      return;
+    if (subscription !== undefined) {
+      const { listener, screenOnly, browserDisplay } = subscription;
+      if (incoming.message.type !== "agent.feed.status") {
+        listener(screenOnly ? this.withScreenReading(incoming) : browserDisplay ? this.withBrowserReading(incoming) : incoming);
+        return;
+      }
+      const message = this.statusForListener({ nodeId: incoming.nodeId, message: incoming.message }, browserDisplay);
+      const report = message.message.slashCommands;
+      const revision = report?.revision ?? null;
+      let revisions = this.slashRevisions.get(listenerId);
+      if (revisions === undefined) { revisions = new Map(); this.slashRevisions.set(listenerId, revisions); }
+      if (revisions.has(message.nodeId) && revisions.get(message.nodeId) === revision) {
+        const status = { ...message.message };
+        delete status.slashCommands;
+        listener({ ...message, message: status });
+      } else {
+        const clearing = report === undefined && typeof revisions.get(message.nodeId) === "string";
+        listener(clearing ? { ...message, message: { ...message.message, slashCommands: null } } : message);
+        revisions.set(message.nodeId, revision);
+      }
     }
-    const machine = this.machines.get(message.nodeId);
-    const projected: AttributedAgentFeedStatusMessage = browserDisplay && machine !== undefined
-      ? this.statusMessage(machine, this.options.harnessReadFor, true)
-      : { nodeId: message.nodeId, message: message.message };
-    this.deliverStatus(listenerId, listener, projected);
   }
 
-  private deliverStatus(listenerId: number, listener: FeedMessageListener, projected: AttributedAgentFeedStatusMessage): void {
-    const { nodeId, message } = projected;
-    const report = message.slashCommands;
-    const revision = report?.revision ?? null;
-    let revisions = this.slashRevisions.get(listenerId);
-    if (revisions === undefined) {
-      revisions = new Map();
-      this.slashRevisions.set(listenerId, revisions);
-    }
-    if (revisions.has(nodeId) && revisions.get(nodeId) === revision) {
-      const status = { ...message };
-      delete status.slashCommands;
-      listener({ nodeId, message: status });
-      return;
-    }
-    const clearing = report === undefined && typeof revisions.get(nodeId) === "string";
-    listener(clearing ? { nodeId, message: { ...message, slashCommands: null } } : projected);
-    revisions.set(nodeId, revision);
+  private statusForListener(message: AttributedAgentFeedStatusMessage, browserDisplay: boolean): AttributedAgentFeedStatusMessage {
+    const machine = browserDisplay ? this.machines.get(message.nodeId) : undefined;
+    return machine === undefined ? message : this.statusMessage(machine, this.options.harnessReadFor, true);
   }
 
   private withBrowserReading(message: AgentFeedMessage): AgentFeedMessage {
