@@ -25,7 +25,7 @@ export type ModelPair = Readonly<{ model: string; effort: AgentEffortLevel | nul
 
 /** A model switch's pair to start with, and the one it left. `from` is absent where that could not be read. */
 export const SWITCH_MODEL_CHOICES = ["to", "from"] as const;
-export type SwitchModelChoice = (typeof SWITCH_MODEL_CHOICES)[number];
+type SwitchModelChoice = (typeof SWITCH_MODEL_CHOICES)[number];
 export type SwitchLaunch = Readonly<{ to: ModelPair; from?: ModelPair; next?: SwitchModelChoice }>;
 
 export function chosenSwitchModel(launch: SwitchLaunch): ModelPair {
