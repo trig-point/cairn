@@ -488,7 +488,7 @@ export class LinearDriver implements TrackerDriver {
     }
   }
 
-  readMoveTicket(issueId: string, projectId: string, pullRequest: string, signal: AbortSignal): Promise<MoveTicketRead> {
+  readMoveTicket(issueId: string, projectId: string, pullRequests: readonly string[], signal: AbortSignal): Promise<MoveTicketRead> {
     return readLinearWriteSource(this.#writeSource, MOVE_TICKET_QUERY, { id: issueId }, signal, (data): MoveTicketRead => {
       try {
         const issue = fields(data.issue);
@@ -497,7 +497,10 @@ export class LinearDriver implements TrackerDriver {
         const project = fields(issue.project);
         if (text(project.id) !== projectId && text(project.slugId) !== projectId) return { kind: "left" };
         const attachments = fields(issue.attachments);
-        const attached = moveNodes(attachments).some(({ url }) => pullRequestExternalId(text(url)) === pullRequest);
+        const attached = moveNodes(attachments).some(({ url }) => {
+          const address = pullRequestExternalId(text(url));
+          return address !== null && pullRequests.includes(address);
+        });
         if (!attached) return fields(attachments.pageInfo).hasNextPage === false ? { kind: "left" } : { kind: "failed", reason: "links-incomplete" };
         const teamStates = fields(fields(issue.team).states);
         if (fields(teamStates.pageInfo).hasNextPage !== false) return { kind: "failed", reason: "catalog-incomplete" };
@@ -514,7 +517,8 @@ export class LinearDriver implements TrackerDriver {
         const more = fields(page.pageInfo).hasNextPage;
         if (typeof more !== "boolean") return malformed();
         const oldest = history.at(-1)?.at;
-        const complete = !more || (oldest !== undefined && history.some((change) => change.toStateId !== null && change.at > oldest));
+        const ordered = history.every((change, index) => index === 0 || history[index - 1]!.at >= change.at);
+        const complete = !more || (ordered && oldest !== undefined && history.some((change) => change.toStateId !== null && change.at > oldest));
         return { kind: "read", state: { id: text(state.id), category: categoryOf(state.type) }, statuses, history: complete ? history : [] };
       } catch (error) {
         if (error instanceof ReadFailure) return { kind: "failed", reason: error.reason };

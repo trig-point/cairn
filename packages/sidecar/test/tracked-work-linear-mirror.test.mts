@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { after } from "node:test";
+import { GITHUB_HOST } from "@cairn/contract/config";
 import { LinearDriver, type LinearKeySource } from "../src/tracked-work-linear.ts";
 import { keyFileSource } from "../src/tracked-work-linear-connections.ts";
 import { LinearQuota } from "../src/tracked-work-linear-quota.ts";
@@ -48,7 +49,7 @@ void test("one fresh Linear request reads move evidence and the write uses the i
   const statuses = [{ id: "state-waiting", name: "Awaiting release", type: "completed" }];
   const page = <Entry,>(nodes: Entry[]) => ({ nodes, pageInfo: { hasNextPage: false } });
   const issue = { id: "issue", trashed: false, project: { id: PROJECT_UUID, slugId: "project" }, state,
-    team: { states: page(statuses) }, attachments: page([{ url: "https://github.com/example/project/pull/6" }]),
+    team: { states: page(statuses) }, attachments: page([{ url: `https://${GITHUB_HOST}/example/project/pull/6` }]),
     history: page([{ createdAt, toStateId, sourceActor }]) };
   const now = () => new Date(createdAt);
   const driver = new LinearDriver({
@@ -63,7 +64,7 @@ void test("one fresh Linear request reads move evidence and the write uses the i
       return Response.json({ data: { issue } });
     },
   });
-  const read = () => driver.readMoveTicket(issue.id, PROJECT_UUID, "example/project#6", signal);
+  const read = () => driver.readMoveTicket(issue.id, PROJECT_UUID, ["example/project#6"], signal);
   assert.deepEqual(await read(), { kind: "read", state: { id: state.id, category: state.type }, statuses, history: [{ toStateId, at: Date.parse(createdAt), sourceActor }] });
   assert.equal(calls.length, 1);
   assert.deepEqual(await driver.writeMoveTicket(issue.id, "state-waiting", signal), { kind: "accepted" });
