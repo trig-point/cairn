@@ -82,6 +82,7 @@ void test("staged Docker arguments are private by position in command logs and f
   await context.test("a one-character private argument keeps the image and name readable", () => check(1, "1"));
   await context.test("private values are redacted before trimming with public Docker diagnostics intact", () => check(2, " padded value \n", true));
   await context.test("a thrown Docker failure preserves its already-redacted cause", () => check(3, "docker", false, true));
+  await context.test("a private logs argument keeps the redacted Docker diagnostic", () => check(4, "logs"));
 });
 
 void test("a local hang names the tool, ceiling and elapsed time", { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS }, async (context) => {
