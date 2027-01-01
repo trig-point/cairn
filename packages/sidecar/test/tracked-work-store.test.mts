@@ -422,7 +422,12 @@ void test("a grouped read reloads only locally changed rows", (context) => {
       const statement = prepare(sql);
       if (sql.startsWith("SELECT * FROM observations WHERE role = ? AND")) {
         const get = statement.get.bind(statement);
-        statement.get = (...parameters: SQLInputValue[]) => { reads.push(String(parameters[2])); return get(...parameters); };
+        statement.get = (...parameters: SQLInputValue[]) => {
+          const externalId = parameters[2];
+          assert.ok(typeof externalId === "string");
+          reads.push(externalId);
+          return get(...parameters);
+        };
       }
       if (sql.startsWith("SELECT * FROM observations WHERE role = ? ORDER BY")) {
         const all = statement.all.bind(statement);
