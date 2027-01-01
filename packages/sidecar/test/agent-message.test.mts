@@ -45,8 +45,7 @@ function host(context: TestContext) {
     agentKind: "claude", sessionId: agent.session === undefined ? `s-${agent.name}` : agent.session, state: agent.state ?? "waiting",
     ...(agent.ticket === undefined ? {} : { ticket: { status: "known", key: agent.ticket } }), ...(agent.model === undefined ? {} : { model: agent.model }),
     ...(agent.changedAt === undefined ? {} : { changedAt: agent.changedAt }), ...(agent.sidecarNow === undefined ? {} : { sidecarNow: agent.sidecarNow }),
-    ...(agent.reviewPullRequest === undefined ? {} : { reviewPullRequest: agent.reviewPullRequest }),
-    ...(agent.reviewQueueWaiting ? { reviewQueueWaiting: true } : {}), ...(agent.activeRun ? { activeRun: true } : {}),
+    reviewPullRequest: agent.reviewPullRequest, reviewQueueWaiting: agent.reviewQueueWaiting, activeRun: agent.activeRun,
     ...(agent.identityAbsent ? {} : agent.handStarted
       ? { cairnAgentIdStatus: "none" }
       : { cairnAgentId: `c-${agent.name}`, cairnAgentIdStatus: agent.unsettled ? "unproven" : "bound" }), ...(agent.lost || agent.unnamed ? {} : { role: agent.role ?? roleForAgentName(agent.name) }),
