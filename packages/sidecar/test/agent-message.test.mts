@@ -35,7 +35,7 @@ function host(context: TestContext) {
   const store = new AgentMessageStore(join(folder, "messages.sqlite"));
   const database = openInbox(join(folder, "director-inbox.sqlite"));
   context.after(() => { database.close(); store.close(); rmSync(folder, { recursive: true, force: true }); });
-  const world = { sessionRole: undefined as "orchestrator" | undefined, agents: fleetAgents(), away: new Set<string>(), sent: [] as NewAgentMessage[], posted: [] as DirectorInboxMessage[], hidden: new Set<string>(), recordUnreadable: false, hiddenUnread: new Set<string>(), roleUnread: new Set<string>(), director: true, inbox: new Set<string>(), inboxUnreadable: false, rosterUnread: new Set<string>(), unproven: new Set<string>(), fail: undefined as "before" | "after" | undefined };
+  const world = { unlisted: new Set<string>(), incomplete: new Set<string>(), staleStatuses: false, sessionRole: undefined as "orchestrator" | undefined, agents: fleetAgents(), away: new Set<string>(), sent: [] as NewAgentMessage[], posted: [] as DirectorInboxMessage[], hidden: new Set<string>(), recordUnreadable: false, hiddenUnread: new Set<string>(), roleUnread: new Set<string>(), director: true, inbox: new Set<string>(), inboxUnreadable: false, rosterUnread: new Set<string>(), unproven: new Set<string>(), fail: undefined as "before" | "after" | undefined };
   const audit: string[] = [];
   const prompt: { send?: (ref: { value: string }, id: string) => NonNullable<AgentMessageResultMessage["urgentPrompt"]> } = {};
   const listed = (name: string) => world.agents.find((agent) => agent.name === name)!;
@@ -120,7 +120,7 @@ const LANE = "a lane writes only up its chain";
 const UNTOLD = "the host can't tell now who is under whom; try again";
 const ORCHESTRATOR = "an orchestrator writes only down its chain and to other orchestrators";
 
-void test("fleet agent visibility follows the caller and reports unknown facts", context => {
+function fleetListFixture(context: TestContext) {
   const { world, fleet, hostInbox, database } = host(context);
   world.agents = [
     { name: "director", node: "node-a" }, { name: "first-orch", node: "node-a", parent: "director", role: "orchestrator" },
@@ -138,19 +138,22 @@ void test("fleet agent visibility follows the caller and reports unknown facts",
     { kind: "count", count: 1 });
   assert.equal(database.prepare("SELECT count(*) AS count FROM aliases").get()?.count, aliasesBefore);
   const errors: unknown[] = [];
-  const options = { ...fleet, machines: () => ["node-a", "node-b", "node-c"], director: () => ({ ref: ref("director"), label: "director" }),
-    feed: { ...fleet.feed, getFeedStatuses: () => ["node-a", "node-b", "node-c"].map(nodeId => ({ nodeId, message: {
-      status: world.away.has(nodeId) ? "feed-unavailable" : "feed-available", rosterComplete: true,
-    } })) as never },
+  const designation = ref("director");
+  const statuses = () => ["node-a", "node-b", "node-c"].map(nodeId => ({ nodeId, message: {
+    status: world.away.has(nodeId) ? "feed-unavailable" : "feed-available", rosterComplete: !world.incomplete.has(nodeId),
+  } })) as never;
+  const options = { ...fleet, machines: () => ["node-a", "node-b", "node-c"], director: () => ({ ref: designation, label: "director" }),
+    feed: { ...fleet.feed, getFeedStatuses: () => world.staleStatuses ? [] as never : statuses(), readFeedStatuses: statuses,
+      getUnlistedAgents: () => [...world.unlisted].map(nodeId => ({ nodeId })) as never },
     identities: { resolvePaneIdentity: (node: string, pane: string) => {
       const agent = world.agents.find(item => item.node === node && `pane-${item.name}` === pane && !world.away.has(node));
       return agent === undefined ? undefined : { ref: ref(agent.name), matches: (candidate: { value: string }) => candidate.value === `c-${agent.name}` };
     }, alternateRef: () => undefined }, inbox: hostInbox, diagnostics: (error: unknown) => { errors.push(error); } };
-  const list = (name: string, pane = `pane-${name}`) => {
+  const list = (name: string, pane = `pane-${name}`, requestId = "request") => {
     const handler = fleetAgentsDisposition(options);
     if (handler.kind !== "handler") throw new Error("missing handler");
     let result: FleetAgentsResultMessage["result"] | undefined;
-    void handler.handle({ type: "fleet-agents-request", requestId: "request", paneId: pane }, {
+    void handler.handle({ type: "fleet-agents-request", requestId, paneId: pane }, {
       laneNodeId: world.agents.find(agent => agent.name === name)!.node, laneAskOwner: "credential",
       revoked: new AbortController().signal, laneCredentialCurrent: () => true,
       send: (reply: FleetAgentsResultMessage) => { result = reply.result; },
@@ -158,6 +161,11 @@ void test("fleet agent visibility follows the caller and reports unknown facts",
     if (result === undefined) throw new Error("no result");
     return result;
   };
+  return { world, list, hostInbox, ref, received, errors };
+}
+
+void test("fleet agent visibility follows the caller and reports unknown facts", context => {
+  const { world, list, hostInbox, ref, received, errors } = fleetListFixture(context);
   for (const [name, expected] of [["director", ["director", "first-orch", "first-lane", "child-lane", "second-orch", "secret-lane"]],
     ["first-orch", ["director", "first-orch", "first-lane", "child-lane", "second-orch"]], ["first-lane", ["first-lane"]]] as const) {
     const answer = list(name);
@@ -219,7 +227,8 @@ void test("fleet agent visibility follows the caller and reports unknown facts",
   assert.equal(uncertain.agents.find((agent: { name: string }) => agent.name === "second-orch")?.laneCount, null);
   const directorView = list("director");
   assert.equal(directorView.kind, "fleet");
-  assert.equal(directorView.agents.find((agent: { name: string }) => agent.name === "unplaced")?.role, "unknown");
+  assert.equal(directorView.agents.find((agent: { name: string }) => agent.name === "unplaced")?.role, "lane");
+  assert.deepEqual(directorView.agents.find((agent: { name: string }) => agent.name === "unplaced")?.parent, { kind: "unknown" });
   world.away.add("node-c");
   const disconnected = list("director");
   assert.equal(disconnected.kind, "fleet");
@@ -231,6 +240,109 @@ void test("fleet agent visibility follows the caller and reports unknown facts",
   const oversized = list("director");
   assert.equal(oversized.kind, "error");
   assert.match(oversized.detail, /too large/u);
+});
+
+void test("fleet list handles review scenarios", async context => {
+  const cases: [string, (fixture: ReturnType<typeof fleetListFixture>) => void][] = [
+    ["keeps proven crews when the director is gone", ({ world, list }) => {
+      world.agents = world.agents.filter(agent => agent.name !== "director");
+      const answer = list("first-orch");
+      assert.equal(answer.kind, "fleet");
+      assert.ok(answer.agents.some(agent => agent.name === "first-lane" && agent.detail === "full"));
+      assert.ok(answer.agents.some(agent => agent.name === "second-orch" && agent.detail === "summary"));
+    }],
+    ...(["unproven", "unlisted"] as const).map(kind => [`marks counts unknown for ${kind} snapshots`, ({ world, list }: ReturnType<typeof fleetListFixture>) => {
+      world[kind].add("node-c");
+      const answer = list("first-orch");
+      assert.equal(answer.kind, "fleet");
+      const peer = answer.agents.find(agent => agent.name === "second-orch");
+      assert.equal(peer?.detail, "summary");
+      assert.equal(peer.laneCount, null);
+      assert.equal(peer.laneMachines, null);
+      assert.equal(answer.unplaced, null);
+      assert.deepEqual(answer.unknownMachines, ["node-c"]);
+    }] as [string, (fixture: ReturnType<typeof fleetListFixture>) => void]),
+    ["keeps a lane with a child in its own view", ({ world, list }) => {
+      delete world.agents.find(agent => agent.name === "first-lane")!.role;
+      const answer = list("first-lane");
+      assert.equal(answer.kind, "fleet");
+      assert.deepEqual(answer.agents.map(agent => agent.name), ["first-lane"]);
+      assert.equal(answer.agents[0]!.role, "lane");
+    }],
+    ["refuses a caller whose role and name are unknown", ({ world, list }) => {
+      const caller = world.agents.find(agent => agent.name === "first-lane")!;
+      delete caller.role;
+      caller.unnamed = true;
+      assert.equal(list("first-lane").kind, "error");
+      const directorView = list("director");
+      assert.equal(directorView.kind, "fleet");
+      assert.equal(directorView.agents.find(agent => agent.name === "first-lane")?.role, "unknown");
+      const orchestratorView = list("first-orch");
+      assert.equal(orchestratorView.kind, "fleet");
+      assert.equal(orchestratorView.agents.some(agent => agent.name === "first-lane"), false);
+    }],
+    ["summarizes an orchestrator below another orchestrator", ({ world, list }) => {
+      world.agents.push({ name: "nested-orch", node: "node-b", parent: "first-orch", role: "orchestrator" },
+        { name: "nested-lane", node: "node-b", parent: "nested-orch", role: "lane", ticket: "TEST-456", model: "nested-model" });
+      const answer = list("first-orch");
+      assert.equal(answer.kind, "fleet");
+      assert.equal(answer.agents.find(agent => agent.name === "nested-orch")?.detail, "summary");
+      assert.equal(answer.agents.find(agent => agent.name === "child-lane")?.detail, "full");
+      assert.doesNotMatch(JSON.stringify(answer), /nested-lane|TEST-456|nested-model/u);
+    }],
+    ["shows other saved directors without giving them director access", ({ world, list }) => {
+      world.agents.push({ name: "other-director", node: "node-a", role: "director" });
+      for (const caller of ["director", "first-orch"]) {
+        const answer = list(caller);
+        assert.equal(answer.kind, "fleet");
+        const other = answer.agents.find(agent => agent.name === "other-director");
+        assert.equal(other?.detail, "full");
+        assert.equal(other.role, "director");
+      }
+      assert.equal(list("other-director").kind, "error");
+    }],
+    ["excludes known hidden terminals from unplaced counts", ({ world, list }) => {
+      world.hidden.add("pane-secret-lane");
+      const answer = list("first-orch");
+      assert.equal(answer.kind, "fleet");
+      assert.equal(answer.unplaced, 0);
+      const peer = answer.agents.find(agent => agent.name === "second-orch");
+      assert.equal(peer?.detail, "summary");
+      assert.equal(peer.laneCount, 0);
+      world.hidden.delete("pane-secret-lane");
+      world.hiddenUnread.add("pane-secret-lane");
+      const unknown = list("first-orch");
+      assert.equal(unknown.kind, "fleet");
+      assert.equal(unknown.unplaced, 1);
+      assert.equal(unknown.agents.find(agent => agent.name === "second-orch")?.laneCount, null);
+    }],
+    ["uses reader feed statuses", ({ world, list }) => {
+      world.staleStatuses = true;
+      const answer = list("first-orch");
+      assert.equal(answer.kind, "fleet");
+      assert.deepEqual(answer.unknownMachines, []);
+    }],
+    ["names the caller's parent and reports incomplete machines", ({ world, list }) => {
+      world.agents.find(agent => agent.name === "first-orch")!.parent = "second-orch";
+      world.incomplete.add("node-c");
+      const answer = list("first-orch");
+      assert.equal(answer.kind, "fleet");
+      assert.deepEqual(answer.unknownMachines, ["node-c"]);
+      assert.deepEqual(answer.agents.find(agent => agent.name === "first-orch")?.parent, { kind: "named", name: "second-orch" });
+    }],
+    ["counts the full reply envelope against the size limit", ({ world, list }) => {
+      const agent = { name: "z", node: "node-a", parent: "director", role: "lane" as const };
+      world.agents.push(agent);
+      const small = list("director");
+      assert.equal(small.kind, "fleet");
+      const remaining = FLEET_AGENTS_MAX_BYTES - Buffer.byteLength(JSON.stringify(small));
+      agent.name = "z".repeat(remaining + 1);
+      assert.equal(list("director").kind, "error");
+    }],
+  ];
+  for (const [name, check] of cases) {
+    await context.test(name, caseContext => { check(fleetListFixture(caseContext)); });
+  }
 });
 
 void test("who may write to whom follows the place in the fleet", async (context) => {

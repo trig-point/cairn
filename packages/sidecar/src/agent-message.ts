@@ -148,7 +148,7 @@ function fleetAgentState(message: AgentStateMessage, role: AgentRole | "unknown"
 }
 
 export function fleetAgentsDisposition(options: Fleet & Readonly<{
-  feed: Fleet["feed"] & Pick<FeedConsumer, "getFeedStatuses">;
+  feed: Fleet["feed"] & Pick<FeedConsumer, "readFeedStatuses" | "getUnlistedAgents">;
   identities: Pick<SenderIdentityStore, "resolvePaneIdentity" | "alternateRef">;
   inbox: Pick<ReturnType<typeof directorInboxDisposition>["hostInbox"], "unreadCount">;
   diagnostics: (error: unknown) => void;
@@ -163,17 +163,27 @@ export function fleetAgentsDisposition(options: Fleet & Readonly<{
       const from = agents.findIndex(agent => { const ref = stableAgentRef(agent); return ref !== undefined && caller.matches(ref); });
       if (from < 0 || agents[from]!.hidden !== false || agents[from]!.roleUnread) return { kind: "error", detail: "Your role could not be read" };
       const director = directorAt(options, agents);
+      if (from !== director && agents[from]!.role === undefined && agents[from]!.herdrName === undefined) return { kind: "error", detail: "Your role could not be read" };
       if (agents[from]!.role === "director" && from !== director) return { kind: "error", detail: "Only the named director can use the director view" };
-      const role = messageRole(agents, from, from === director);
-      if (role === "unknown") return { kind: "error", detail: "Your role could not be read" };
-      const statuses = options.feed.getFeedStatuses();
+      const role = from === director ? "director" : roleOf(agents[from]!);
+      const statuses = options.feed.readFeedStatuses();
+      const unlisted = options.feed.getUnlistedAgents();
       const disconnected = role === "lane" ? [] : statuses.filter(row => row.message.status === "feed-unavailable").map(row => row.nodeId);
-      const unknownMachines = role === "lane" ? [] : options.machines().filter(node => !statuses.some(row => row.nodeId === node)
-        || statuses.some(row => row.nodeId === node && row.message.status === "feed-available" && row.message.rosterComplete !== true));
+      const unknownMachines = role === "lane" ? [] : [...new Set([...options.machines(), ...unlisted.map(agent => agent.nodeId)])].filter(node => !statuses.some(row => row.nodeId === node)
+        || statuses.some(row => row.nodeId === node && row.message.status === "feed-available"
+          && (row.message.rosterComplete !== true || !options.feed.absenceProvenFor(node) || unlisted.some(agent => agent.nodeId === node))));
       const walks = agents.map((_, index) => parentWalk(agents, index));
-      const roles = agents.map((agent, index) => agent.hidden !== false || agent.roleUnread || (index !== director && walks[index]!.end !== "top")
-        ? "unknown" as const : messageRole(agents, index, index === director));
-      const unplaced = role === "lane" ? 0 : roles.filter(value => value === "unknown").length;
+      const roles = agents.map((agent, index) => index === director ? "director" as const
+        : agent.hidden === undefined || agent.roleUnread || (agent.role === undefined && agent.herdrName === undefined)
+          ? "unknown" as const : roleOf(agent));
+      const unplaced = role === "lane" ? 0 : agents.filter((agent, index) => agent.hidden !== true && (roles[index] === "unknown"
+        || (walks[index]!.end !== "top" && !walks[index]!.chain.slice(1).some(parent => roles[parent] === "orchestrator" || roles[parent] === "director")))).length;
+      const ownsLane = (index: number, owner: number) => {
+        const chain = walks[index]!.chain;
+        const position = chain.indexOf(owner);
+        return roles[index] === "lane" && position > 0
+          && chain.slice(1, position).every(parent => agents[parent]!.hidden === false && roles[parent] === "lane");
+      };
       const state = (index: number) => fleetAgentState(roster[index]!.message, index === from ? role : roles[index]!);
       const full = (index: number): FullFleetAgent => {
         const agent = agents[index]!, message = roster[index]!.message;
@@ -186,7 +196,7 @@ export function fleetAgentsDisposition(options: Fleet & Readonly<{
         const word = state(index);
         let parentName: FullFleetAgent["parent"] = { kind: "unknown" };
         if (parent === undefined && walks[index]!.end === "top") parentName = { kind: "none" };
-        else if (parent !== undefined && agents[parent]!.hidden === false && (role !== "orchestrator" || parent === director
+        else if (parent !== undefined && agents[parent]!.hidden === false && (index === from || role !== "orchestrator" || parent === director
           || (roles[parent] !== "unknown" && walks[parent]!.chain.includes(from)))) parentName = { kind: "named", name: nameOf(agents[parent]!) };
         return { detail: "full", machine: agent.nodeId, name: nameOf(agent), role: index === from ? role : roles[index]!,
           parent: parentName, state: word,
@@ -197,12 +207,11 @@ export function fleetAgentsDisposition(options: Fleet & Readonly<{
       };
       const visible = agents.flatMap((agent, index): FleetAgent[] => {
         if (agent.hidden !== false) return [];
-        if (role === "director" || index === from || (role === "orchestrator" && (index === director
-          || (roles[index] !== "unknown" && walks[index]!.chain.includes(from))))) {
+        if (role === "director" || index === from || (role === "orchestrator" && (roles[index] === "director" || ownsLane(index, from)))) {
           return [full(index)];
         }
         if (role !== "orchestrator" || roles[index] !== "orchestrator") return [];
-        const lanes = agents.map((_, candidate) => candidate).filter(candidate => roles[candidate] === "lane" && walks[candidate]!.chain.includes(index));
+        const lanes = agents.map((_, candidate) => candidate).filter(candidate => agents[candidate]!.hidden === false && ownsLane(candidate, index));
         const complete = unplaced === 0 && disconnected.length === 0 && unknownMachines.length === 0;
         return [{ detail: "summary", machine: agent.nodeId, name: nameOf(agent), state: state(index),
           laneCount: complete ? lanes.length : null, laneMachines: complete ? [...new Set(lanes.map(candidate => agents[candidate]!.nodeId))] : null }];
@@ -210,7 +219,8 @@ export function fleetAgentsDisposition(options: Fleet & Readonly<{
       const result = { kind: "fleet" as const, agents: visible, disconnected: role === "lane" ? null : disconnected,
         unknownMachines: role === "lane" ? null : unknownMachines,
         unplaced: role === "lane" || disconnected.length > 0 || unknownMachines.length > 0 ? null : unplaced };
-      return Buffer.byteLength(JSON.stringify(result)) <= FLEET_AGENTS_MAX_BYTES ? result : { kind: "error", detail: "The agent list is too large" };
+      return Buffer.byteLength(JSON.stringify({ type: "fleet-agents-result", requestId, result })) <= FLEET_AGENTS_MAX_BYTES
+        ? result : { kind: "error", detail: "The agent list is too large" };
     };
     let result: FleetAgentsResultMessage["result"];
     try { result = answer(); } catch (error) { options.diagnostics(error); result = { kind: "error", detail: "The host could not read the agent list" }; }

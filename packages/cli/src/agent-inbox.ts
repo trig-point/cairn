@@ -86,7 +86,7 @@ function transportDetail(error: unknown, signal: AbortSignal): string {
 function formatFleet(result: Extract<FleetAgentsResultMessage["result"], { kind: "fleet" }>): string {
   const known = (value: string | number | null) => value === null ? "not known" : String(value);
   const lines = result.agents.map(agent => agent.detail === "summary"
-    ? `${agent.machine} | ${agent.name} | orchestrator | ${agent.state} | lanes: ${known(agent.laneCount)} | machines: ${agent.laneMachines?.join(", ") ?? "not known"}`
+    ? `${agent.machine} | ${agent.name} | orchestrator | ${agent.state} | lanes: ${known(agent.laneCount)} | machines: ${agent.laneMachines === null ? "not known" : agent.laneMachines.length === 0 ? "none" : agent.laneMachines.join(", ")}`
     : `${agent.machine} | ${agent.name} | ${agent.role} | parent: ${formatParent(agent.parent)} | ${agent.state} | seconds: ${known(agent.stateSeconds)} | ticket: ${known(agent.ticket)} | unread: ${known(agent.unread)} | model: ${known(agent.model)} | provider: ${known(agent.provider)}`);
   for (const machine of result.disconnected ?? []) lines.push(`${machine} | not connected`);
   for (const machine of result.unknownMachines ?? []) lines.push(`${machine} | not known`);

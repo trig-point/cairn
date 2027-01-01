@@ -279,9 +279,12 @@ const inbox = (context: TestContext, environment: NodeJS.ProcessEnv, ...args: st
 
 void test("agent list prints the host's answer", { timeout }, async context => {
   const result = { kind: "fleet", agents: [{ detail: "full", machine: "node-a", name: "worker", role: "lane", parent: { kind: "none" },
-    state: "idle", stateSeconds: null, ticket: null, unread: 1, model: null, provider: null }], disconnected: [], unknownMachines: [], unplaced: 0 } as const;
+    state: "idle", stateSeconds: null, ticket: null, unread: 1, model: null, provider: null },
+    { detail: "summary", machine: "node-b", name: "other-orch", state: "idle", laneCount: 0, laneMachines: [] }],
+  disconnected: [], unknownMachines: [], unplaced: 0 } as const;
   const host = await startFakePlane({ statuses: [], path: "/lane", fleetAgentsReplies: request => [
-    { type: "fleet-agents-result", requestId: request.requestId, result: { ...result, agents: [...result.agents], disconnected: [], unknownMachines: [] } },
+    { type: "fleet-agents-result", requestId: request.requestId, result: { ...result,
+      agents: [result.agents[0], { ...result.agents[1], laneMachines: [] }], disconnected: [], unknownMachines: [] } },
   ] });
   context.after(host.close);
   const { environment } = await member(context, "w1:p7", host.endpoint.url);
@@ -291,6 +294,7 @@ void test("agent list prints the host's answer", { timeout }, async context => {
   const human = await runBin(context, environment, ["agent", "list"]);
   assert.equal(human.code, 0, human.stderr);
   assert.match(human.stdout, /node-a \| worker \| lane.*unread: 1/u);
+  assert.match(human.stdout, /other-orch.*lanes: 0 \| machines: none/u);
   assert.equal(host.received.filter(frame => frame.type === "fleet-agents-request").length, 2);
 });
 
