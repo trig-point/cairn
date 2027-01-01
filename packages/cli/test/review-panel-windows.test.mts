@@ -164,12 +164,12 @@ void test("Windows opens admission for a CLI panel", windows, async context => {
   writeFileSync(join(authority, "auth.json"), "{}");
   const codex = join(scratch, "codex.exe");
   writeFileSync(codex, "fixture");
-  context.mock.property(process, "env", { ...process.env, CODEX_HOME: authority });
+  context.mock.property(process, "env", { ...process.env, CODEX_HOME: authority, XDG_CONFIG_HOME: scratch, USERPROFILE: scratch });
   const repo = join(scratch, "checkout");
   mkdirSync(repo);
   const args = ["--repo", repo, "--prompt-file", prompt, "--request-id", "fixture-round", "--codex-command", codex];
   assert.equal(await runReviewPanelCommand([...args, "--include", "codex-gpt-6.2-sol"], line => output.push(line),
-    { openAdmission, artifactRoot: scratch }), 2);
+    { openAdmission, artifactRoot: scratch, admissionDirectory: join(scratch, "admission") }), 2);
   assert.equal(openAdmission.mock.callCount(), 1);
   assert.deepEqual(messages, ["cairn review-panel: Admission fixture reached\n"]);
   assert.deepEqual(output, []);

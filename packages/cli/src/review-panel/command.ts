@@ -8,7 +8,7 @@ import { type ReviewPool, type SeatOutcome, type SeatUsage } from "@cairn/contra
 import { pullRequestAgentRecord, type CompaniesNow, type NoPanelRecord, type PullRequestAgentRecord } from "@cairn/contract/review-history-tools";
 import {
   recordReviewCredentials, reviewLauncherFingerprint, checkoutGit, checkoutGitEnvironment, classifyCompletedReview, credentialEndpoint, launchReviewSeat, launchSignedInReviewSeat, servedModelIdentity,
-  snapshotGitEnvironment, trustedSeatPath, launchNeonReviewSeat, neonReviewEffort, fallbackReviewRoster, reviewPanelProfile, readMuseContributorMode, resolveQualifiedMuse, resolveReviewExecutable, removeEndedSeatScratch, reviewSeatScratchRoot,
+  snapshotGitEnvironment, trustedSeatPath, launchNeonReviewSeat, neonReviewEffort, fallbackReviewRoster, reviewPanelProfile, museFloorNotice, readMuseContributorMode, resolveQualifiedMuse, resolveReviewExecutable, removeEndedSeatScratch, reviewSeatScratchRoot,
   readGatewayModels, findPatchRefusal, resolvePatchExclusion, resolveWindowsReviewGit, ReviewAdmission, ReviewRequestTaken, reviewSlotWaitMs,
   type ReviewRequestResult, type ReviewSeatResult, type ReviewSeatTools, type PatchExclusion, type ReviewSnapshotCache, type SeatProcessGate, type SeatProviderRoute, type SignedInReviewResult,
   reviewRanPastEnd,
@@ -1263,7 +1263,10 @@ function panelReadiness(options: PanelOptions, billing: Billing["requested"] | u
     const reason = reviewSeatUnavailable(seat, routes, login, options.codexCommand, process.env, process.platform, options.panel === "auto");
     const cli = seat.kind === "codex" || seat.kind === "sonnet" || seat.kind === "conventions" || seat.kind === "muse";
     const missingLauncher = profile.repoReadable && (cli && profile[seat.kind] === null || seat.kind === "neon" && profile.agy === undefined);
-    return [seat.id, reason ?? (missingLauncher ? `${seat.kind} launcher is unavailable` : undefined)] as const;
+    if (!missingLauncher) return [seat.id, reason] as const;
+    const program = usesClaude(seat) ? "claude" : seat.kind === "neon" ? "agy" : seat.kind;
+    const hint = program === "muse" ? `: ${museFloorNotice}` : "";
+    return [seat.id, `${reason ?? `${program} launcher is unavailable`}${hint}`] as const;
   }));
   const reasons = [...unavailable].flatMap(([id, reason]) => reason === undefined ? [] : [`${id}: ${reason}`]);
   return { login, profile, unavailable,
@@ -1274,9 +1277,13 @@ async function runPullRequestPanel(options: PanelOptions, output: (text: string)
   if (options.panel !== "auto") {
     const config = readReviewConfig();
     const { refusal } = panelReadiness(joinAloneSeats(options, config), undefined, providerRoutes(), config);
-    if (refusal !== undefined && !await ReviewAdmission.hasRequest(options.requestId, execution.admissionDirectory)) {
+    if (refusal !== undefined) {
       removeEndedSeatScratch(reviewSeatScratchRoot());
-      return refuseStart(refusal, execution);
+      const found = await ReviewAdmission.hasRequest(options.requestId, execution.admissionDirectory).catch((error: unknown) => {
+        process.stderr.write(`Review panel: prior request could not be checked. ${errorWords(error)}\n`);
+        return false;
+      });
+      if (!found) return refuseStart(refusal, execution);
     }
   }
   const exitCode = await runPanel(options, options.promptFile === undefined ? STANDARD_REVIEW_BRIEF : readPrompt(options.promptFile), output, execution);

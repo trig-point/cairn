@@ -344,7 +344,7 @@ void test("the full panel runs after a refused skip, on a dirty checkout, withou
   says({});
   rmSync(join(process.env.PATH!.split(delimiter)[0]!, "claude"));
   const missing = await auto("missing-program");
-  assert.deepEqual([missing.seats, /quick reviewer sonnet is not set up here/u.test(missing.said)], [full, true], missing.said);
+  assert.deepEqual([missing.seats, /quick reviewer sonnet: claude launcher is unavailable/u.test(missing.said)], [full, true], missing.said);
   says(undefined);
   const limit = new AbortController();
   const late = await auto("late-answer", { riskLimit: limit.signal, askRisk: (question, signal) => {

@@ -220,8 +220,9 @@ export function quickPanelSeats(ids: readonly string[], roster: readonly Resolve
   const seats: ReviewPanelSeat[] = [];
   for (const id of ids) {
     const [row, ...other] = namedRows(roster, id, false);
-    if (!row || other.length || row.selection === "off" || !runsByDefaultHere(row.seat, roster === fallbackReviewRoster)) return `quick reviewer ${id} does not run here`;
+    if (!row || other.length || row.selection === "off") return `quick reviewer ${id} does not run here`;
     if (row.selection === "explicit") return `quick reviewer ${id} is opt-in`;
+    if (!runsByDefaultHere(row.seat, roster === fallbackReviewRoster)) return `quick reviewer ${id} does not run here`;
     if (row.selection === "paused") return `quick reviewer ${id} is paused`;
     seats.push(row.seat);
   }

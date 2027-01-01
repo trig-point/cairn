@@ -129,9 +129,16 @@ void test("conventions votes in the fallback and in a supplied roster", () => {
 
 void test("full, cheap and fast defaults resolve to the existing reviewers", () => {
   const defaults = defaultReviewModelSettings();
+  const conventions = reviewPanelRoster.find(seat => seat.kind === "conventions");
+  assert.ok(conventions);
+  const expected = {
+    full: reviewPanelRoster.filter(seat => seat.kind !== "conventions" && !pausedSeatIds.includes(seat.id)),
+    cheap: reviewPanelRoster.filter(seat => ["codex-gpt-6.2-sol", "sonnet", "neon-agy"].includes(seat.id)),
+    fast: reviewPanelRoster.filter(seat => ["codex-gpt-6.2-sol", "sonnet"].includes(seat.id)),
+  };
   for (const list of ["full", "cheap", "fast"] as const) {
     const resolved = resolveReviewRoster(defaults[list], defaults.conventions);
-    for (const { seat } of resolved) assert.deepEqual(seat, reviewPanelRoster.find(known => known.id === seat.id), seat.id);
+    assert.deepEqual(resolved.map(row => row.seat), [...expected[list], conventions], list);
     assert.equal(resolved.find(row => row.seat.kind === "conventions")?.selection, "default");
   }
 });

@@ -269,7 +269,6 @@ export class ReviewAdmission {
 
   /** Checks for a prior owner without admitting, reconciling or claiming the ID. */
   static async hasRequest(id: string, directory = installedAdmissionDirectory()): Promise<boolean> {
-    if (!lstatSync(directory, { throwIfNoEntry: false })) return false;
     const admission = await ReviewAdmission.openDatabase(directory, undefined, false, undefined, "request");
     try {
       return admission.database.prepare("SELECT 1 FROM requests WHERE id=? UNION ALL SELECT 1 FROM panels WHERE id=? LIMIT 1")

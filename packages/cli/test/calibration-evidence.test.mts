@@ -9,7 +9,7 @@ const head = "e".repeat(40);
 const host = { id: reviewSeatIdentity("review", "codex", "test-model", "max").id, route: "host" } as const;
 const gateway = { id: "gateway-fixture", route: "gateway" } as const;
 
-function panel(run: string, durationMs: number, id = host.id as string, error?: string): PanelResult {
+function panel(run: string, durationMs: number, id = host.id, error?: string): PanelResult {
   const seat = { id, displayName: id, model: "fixture", metered: false, transport: "cli" as const };
   const envelope = buildPanelEnvelope([{
     seat, startedAt: "2026-01-01T00:00:00.000Z", durationMs, durationSource: "measured", timedOut: false,
@@ -52,8 +52,11 @@ void test("scores safety stops and provider errors independently of slot count",
   const result = evaluateCalibration({ ...stopped, concurrency: 1, stoppedBy: "safety" });
   assert.deepEqual(result.reasons, ["safety", "seat failed or exceeded solo p99"]);
   assert.deepEqual(result.errors, { gateway: 1, direct: 0, codexLoadBalancer: 0 });
-  const derived = measurements([panel("first", 90, host.id, "Codex load balancer unavailable")], 1);
-  assert.equal(evaluateCalibration({ ...derived, concurrency: 1 }).errors.codexLoadBalancer, 1);
+  const reviewers = ["codex-gpt-6.2-sol", host.id, "sonnet"].map(id => ({ id, route: "host" as const }));
+  const failures = measurements(reviewers.map(({ id }) => panel(id, 90, id, "Codex load balancer unavailable")), 1, reviewers);
+  const checked = evaluateCalibration({ ...failures, concurrency: 1 });
+  assert.equal(checked.errors.codexLoadBalancer, 2);
+  assert.deepEqual(checked.readings.filter(seat => seat.codexLoadBalancerError).map(seat => seat.id), ["codex-gpt-6.2-sol", host.id]);
 });
 
 void test("counts a gateway's error answer as a gateway error and its rejected request as none", () => {

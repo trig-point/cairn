@@ -213,6 +213,18 @@ void test("a patch too large for a signed-in seat starts no seat and leaves the 
 
 });
 
+function codexAdmissionFixture(context: TestContext, base: string) {
+  const repo = join(base, "checkout");
+  const authority = join(base, "codex-home");
+  const codex = join(base, process.platform === "win32" ? "codex.exe" : "codex");
+  mkdirSync(repo);
+  mkdirSync(authority);
+  writeFileSync(join(authority, "auth.json"), "{}");
+  writeFileSync(codex, "fixture", { mode: 0o700 });
+  context.mock.property(process, "env", { ...process.env, CODEX_HOME: authority, XDG_CONFIG_HOME: base });
+  return ["--repo", repo, "--codex-command", codex];
+}
+
 void test("a start that admission refuses has still removed an ended panel's seat folder", async context => {
   const base = realpathSync(mkdtempSync(join(tmpdir(), "cairn-ended-panel-")));
   const profile = process.env.USERPROFILE;
@@ -228,9 +240,9 @@ void test("a start that admission refuses has still removed an ended panel's sea
   writeFileSync(prompt, "Check the committed change.");
   const messages: string[] = [];
   context.mock.method(process.stderr, "write", (line: string) => { messages.push(line); return true; });
-  const args = ["--prompt-file", prompt, "--request-id", "fixture-round", "--include", "codex-gpt-6.2-sol"];
+  const args = [...codexAdmissionFixture(context, base), "--prompt-file", prompt, "--request-id", "fixture-round", "--include", "codex-gpt-6.2-sol"];
   assert.equal(await runReviewPanelCommand(args, () => {},
-    { openAdmission: () => Promise.reject(new Error("Review ownership unknown")) }), 2);
+    { admissionDirectory: join(base, "admission"), openAdmission: () => Promise.reject(new Error("Review ownership unknown")) }), 2);
   assert.deepEqual(messages, ["cairn review-panel: Review ownership unknown\n"]);
   assert.equal(existsSync(ended), false);
 });
@@ -242,8 +254,8 @@ void test("a panel on a machine never activated prints the command that sets it 
   writeFileSync(prompt, "Check the committed change.");
   const messages: string[] = [];
   context.mock.method(process.stderr, "write", (line: string) => { messages.push(line); return true; });
-  const args = ["--prompt-file", prompt, "--request-id", "unset-round", "--include", "codex-gpt-6.2-sol"];
-  assert.equal(await runReviewPanelCommand(args, () => {}, { openAdmission: () => ReviewAdmission.open(join(base, "admission")) }), 2);
+  const args = [...codexAdmissionFixture(context, base), "--prompt-file", prompt, "--request-id", "unset-round", "--include", "codex-gpt-6.2-sol"];
+  assert.equal(await runReviewPanelCommand(args, () => {}, { admissionDirectory: join(base, "admission") }), 2);
   assert.deepEqual(messages, ["cairn review-panel: Review admission is not set up on this machine; run cairn review-panel activate\n"]);
 });
 
@@ -1756,7 +1768,7 @@ void test("a review names whether the checkout or base could not be read", posix
   const checkoutOutcome = codex?.outcome;
   assert.equal(checkoutOutcome?.status, "config_error");
   assert.ok(agy);
-  assert.deepEqual([agy.outcome.status, agy.outcome.reason, agy.notSetUp, agy.voteWeight],
+  assert.deepEqual([agy.outcome.status, "reason" in agy.outcome ? agy.outcome.reason : "", agy.notSetUp, agy.voteWeight],
     ["config_error", "Review checkout could not be read", undefined, undefined]);
   assert.deepEqual([baseOutcome.reason, checkoutOutcome.reason], ["Review base could not be read", "Review checkout could not be read"]);
 });
@@ -2345,6 +2357,16 @@ void test("refuses configured API seats before admission when credential handoff
   assert.match(stderr.join(""), /--include \/ --exclude/u);
   assert.equal(explicitRefusals.length, 1);
   assert.match(explicitRefusals[0]!, /sonnet: (?:Nobody has signed in to claude|claude is not installed)/u);
+
+  for (const [name, reason] of [["absent-admission", /Review admission is not set up/u], ["prompt-as-admission", /Review ownership unknown/u]] as const) {
+    stderr.length = 0;
+    const admissionDirectory = name === "absent-admission" ? join(scratch, name) : prompt;
+    assert.equal(await runReviewPanelCommand(baseArgs(name, "--include", "glm-5.3,sonnet"), () => assert.fail("Unexpected stdout"),
+      { admissionDirectory, openAdmission, artifactRoot }), 2);
+    assert.equal(openAdmission.mock.callCount(), 0);
+    assert.match(stderr[0] ?? "", reason);
+    assert.match(stderr[1] ?? "", /No review seat can run.*glm-gw:.*credential handoff.*sonnet:/su);
+  }
   process.env.CODEX_HOME = join(scratch, "codex-fixture");
   mkdirSync(process.env.CODEX_HOME);
   writeFileSync(join(process.env.CODEX_HOME, "auth.json"), "{}");
@@ -2356,6 +2378,11 @@ void test("refuses configured API seats before admission when credential handoff
     { openAdmission, artifactRoot, onRefusal: line => codexRefusals.push(line) }), 2);
   assert.equal(openAdmission.mock.callCount(), 0);
   assert.match(codexRefusals.join(""), /codex launcher is unavailable/u);
+  stderr.length = 0;
+  assert.equal(await runReviewPanelCommand(baseArgs("muse-launcher-missing", "--include", "musewonder-1.0"), () => assert.fail("Unexpected stdout"),
+    { openAdmission, artifactRoot }), 2);
+  assert.equal(openAdmission.mock.callCount(), 0);
+  assert.match(stderr.join(""), /run `muse` once/u);
 
   // Non-existent header file path is refused before admission.
   process.env.CAIRN_REVIEW_GATEWAY_BASE_URL = "http://127.0.0.1:4142/v1";
@@ -2513,7 +2540,7 @@ void test("--panel auto without credential handoff allows none, quick, and repla
   assert.equal(stored?.panelChoice?.panel, "full");
   for (const gateway of gateways) {
     assert.deepEqual([gateway.notSetUp, gateway.voteWeight, gateway.outcome.status], [undefined, undefined, "unavailable"]);
-    assert.match(gateway.outcome.reason ?? "", /credential-owner --gateway/u);
+    assert.match("reason" in gateway.outcome ? gateway.outcome.reason : "", /credential-owner --gateway/u);
     assert.equal(stored?.setUp?.find(entry => entry.seatId === gateway.id)?.state, "set-up");
   }
   riskReply = { ...riskReply, quickSeats: ["glm-gw"] };

@@ -108,15 +108,17 @@ void test("ship reports a round refused before admission when the only launcher 
   const prior = names.map(name => [name, process.env[name]] as const);
   context.after(() => { for (const [name, value] of prior) if (value === undefined) delete process.env[name]; else process.env[name] = value; });
   for (const name of names) delete process.env[name];
-  Object.assign(process.env, { HOME: join(root, "home"), XDG_CONFIG_HOME: join(root, "config"), PATH: "/usr/bin:/bin" });
+  const bin = join(root, "empty-bin");
+  mkdirSync(bin);
+  Object.assign(process.env, { HOME: join(root, "home"), XDG_CONFIG_HOME: join(root, "config"), PATH: bin });
   mkdirSync(join(root, "home", ".claude", "projects"), { recursive: true });
-  const execution = { artifactRoot, openAdmission: () => ReviewAdmission.open(admission, {
+  const execution = { artifactRoot, admissionDirectory: admission, openAdmission: () => ReviewAdmission.open(admission, {
     boot: reviewBootIdentity(), wall: () => 100, now: () => 100, inspect: () => "fixture-owner",
   }) };
   const { code, result } = await run(["run", "--expected-head", head, "--request-id", "one-company", "--repo", repo, "--prompt-file", prompt], execution);
   assert.equal(code, 2, JSON.stringify(result));
   assert.equal(result.ok, false);
-  assert.match(result.reason ?? "", /No review seat can run.*sonnet: sonnet launcher is unavailable/su);
+  assert.match(result.reason ?? "", /No review seat can run.*sonnet: claude launcher is unavailable/su);
   assert.equal(existsSync(join(artifactRoot, "one-company")), false);
 });
 
@@ -126,7 +128,7 @@ void test("ship reads the sidecar of a stored review whose seat ID contains an u
   const args = ["--expected-head", fixture.head, "--request-id", "ship-derived", "--repo", fixture.repo,
     "--prompt-file", fixture.prompt, "--base-remote", "fixture", "--panel", "auto"];
   const roster = resolveReviewRoster([{ provider: "codex", model: "review_fixture", effort: "xhigh", on: true }],
-    defaultReviewModelSettings.conventions).filter(row => row.seat.kind === "codex");
+    defaultReviewModelSettings().conventions).filter(row => row.seat.kind === "codex");
   const codex = join(process.env.PATH!.split(delimiter)[0]!, "codex");
   writeFileSync(codex, echoingCodex.replace('slug: "gpt-6.2-sol"', 'slug: "review_fixture"'), { mode: 0o700 });
   const options = parseReviewPanelOptions(args, roster);
