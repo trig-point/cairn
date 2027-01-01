@@ -1,8 +1,9 @@
 import type { DatabaseSync } from "node:sqlite";
+import { GEMINI_HELIUM_MODEL, modelName } from "@cairn/contract";
 import { readChangeRounds, type ReportRound } from "../report-rounds.ts";
 import type { Window } from "../report-window.ts";
 import { canonicalReviewSeatId } from "../round/payload.ts";
-import { sameReviewer } from "../review-count.ts";
+import { isHeliumReview, sameReviewer } from "../review-count.ts";
 import { botRound, readChangeNumbers, readRiskAnswers, readWrongCalls, repositorySpelling, type Spell, type StoredRiskAnswer } from "./answers.ts";
 import { RISK_RULES } from "./decide.ts";
 
@@ -30,7 +31,7 @@ export type Change = Readonly<{
   rounds: readonly Round[]; at: number; look: string; shown: Finding | undefined;
 }>;
 
-type StoredSeat = { seatId: string; status: unknown };
+type StoredSeat = { seatId: string; status: unknown; model: string | null };
 type StoredFinding = { summary?: unknown; severity?: unknown; critical?: unknown; assessment?: unknown; foundBy?: unknown; corroboratedBy?: string[] };
 type Payload = { round_key: string; census: string; selected: string | null; findings: string | null; fast: string | null };
 
@@ -41,7 +42,10 @@ const named = (finding: StoredFinding) => [finding.foundBy, ...finding.corrobora
 const commitIn = (target: string) => /(?<![0-9a-f])[0-9a-f]{40}(?![0-9a-f])/iu.exec(target)?.[0].toLowerCase();
 
 function round(stored: ReportRound, payload: Payload): Round {
-  const seats = (JSON.parse(payload.census) as StoredSeat[]).map((entry) => ({ id: canonicalReviewSeatId(entry.seatId), status: entry.status }));
+  const census = JSON.parse(payload.census) as StoredSeat[];
+  const helium = census.find(({ seatId, model }) => typeof model === "string" && isHeliumReview(seatId, modelName(model)));
+  const name = (id: string) => helium?.seatId === id ? GEMINI_HELIUM_MODEL : id;
+  const seats = census.map((entry) => ({ id: name(canonicalReviewSeatId(entry.seatId)), status: entry.status }));
   // A finding only a bot or the caller named is no panel finding, in any round.
   const held = (JSON.parse(payload.findings ?? "[]") as StoredFinding[])
     .filter((finding) => finding.assessment !== "false_positive" && finding.assessment !== "hallucination")
@@ -49,18 +53,19 @@ function round(stored: ReportRound, payload: Payload): Round {
   const selected = JSON.parse(payload.selected ?? "null") as string[] | null;
   return {
     at: stored.at, commit: commitIn(stored.commit), label: stored.label, found: held.length,
-    ...(payload.fast === null ? {} : { fastSeatIds: JSON.parse(payload.fast) as string[] }),
+    ...(payload.fast === null ? {} : { fastSeatIds: (JSON.parse(payload.fast) as string[]).map(name) }),
     reviewed: seats.filter((seat) => seat.status === "reviewed" && !bot.test(seat.id)).map((seat) => seat.id),
     selected: (selected?.map(canonicalReviewSeatId) ?? seats.map((seat) => seat.id)).filter((id) => !bot.test(id)).length,
     serious: held.filter(({ finding }) => finding.severity === "high" || finding.critical === true)
-      .map(({ finding, by }) => ({ text: String(finding.summary).replaceAll(/\s+/gu, " ").slice(0, 200), accepted: finding.assessment === "accepted", by })),
+      .map(({ finding, by }) => ({ text: String(finding.summary).replaceAll(/\s+/gu, " ").slice(0, 200), accepted: finding.assessment === "accepted", by: by.map(name) })),
   };
 }
 
 // Only these parts, so no review text is loaded.
 function readPayloads(database: DatabaseSync, keys: readonly string[]): Map<string, Payload> {
   const rows = database.prepare(`SELECT round_key,
-      (SELECT json_group_array(json_object('seatId', value ->> '$.seatId', 'status', value ->> '$.outcome.status'))
+      (SELECT json_group_array(json_object('seatId', value ->> '$.seatId', 'status', value ->> '$.outcome.status',
+        'model', coalesce(value ->> '$.outcome.observedModel', value ->> '$.askedModel')))
         FROM json_each(payload_json, '$.census')) AS census,
       payload_json -> '$.selectedSeatIds' AS selected, payload_json -> '$.findings' AS findings, payload_json -> '$.fastSeatIds' AS fast
     FROM review_round WHERE round_key IN (SELECT value FROM json_each(?))`).all(JSON.stringify(keys)) as Payload[];

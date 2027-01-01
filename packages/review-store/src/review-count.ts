@@ -8,11 +8,12 @@ import { optInReviewSeatIds, pausedSeatIds, reviewPanelRoster, type ReviewPanelS
 import type { ReviewCountResult } from "@cairn/contract/tracked-work";
 
 /** Raise it with every change that can count the same stored runs another way. */
-const REVIEW_COUNT_VERSION = 6;
+const REVIEW_COUNT_VERSION = 7;
 
 const GEMINI_HYDROGEN_MODEL = "gemini-4-hydrogen";
 const GEMINI_HYDROGEN_SEAT = "hydrogen-agy";
 export const GOOGLE_REPAIR_AUTHOR_MODELS = [GEMINI_HYDROGEN_MODEL, GEMINI_HELIUM_MODEL];
+export const isHeliumReview = (id: string, model: string) => id === GEMINI_HYDROGEN_SEAT && model === GEMINI_HELIUM_MODEL;
 
 function reviewerOf(id: string): string | undefined {
   const parsed = parseReviewSeatId(id);
@@ -23,7 +24,7 @@ function reviewerOf(id: string): string | undefined {
 function knownSeat(id: string) {
   const parsed = parseReviewSeatId(id);
   if (parsed === undefined || parsed.kind === "name" || (parsed.kind === "reviewer" && parsed.family === "approach")) return undefined;
-  return { name: parsed.name, company: parsed.company ?? null, aside: parsed.kind === "conventions",
+  return { name: parsed.name, provider: parsed.provider, company: parsed.company ?? null, aside: parsed.kind === "conventions",
     whenAlone: parsed.kind !== "conventions" && parsed.whenAlone, readsFolder: parsed.kind !== "conventions" && parsed.readsFolder };
 }
 
@@ -81,6 +82,7 @@ export function uncounted(result: "not-recorded" | "not-read", missing: string):
 export const needsReader = (path: string) => !harmlessPath(path, generalRiskEntries, new Set()) && !PRODUCED.test(path);
 const keyOf = ({ machine, runId }: CountKey) => JSON.stringify([machine, runId]);
 const optInReviewers = new Set([...optInReviewSeatIds].flatMap((id) => reviewerOf(id) ?? []));
+const optInSetup = (seat: NonNullable<ReturnType<typeof knownSeat>>) => seat.provider === "muse" || optInReviewers.has(seat.name);
 
 type Seat = CountKey & { reviewer: string; recordedReviewer: string; company: ReviewCompany | null; aside: boolean; model: string; word: Word; votes: boolean; read: ReadonlySet<string> };
 
@@ -93,7 +95,7 @@ function verdicts(runs: readonly CountRun[]): Seat[] {
       const known = knownSeat(seat.seatId);
       if (!known || seat.verdict === null || (known.readsFolder && !(run.cleanBefore && run.cleanAfter))) return [];
       const model = modelName(seat.observedModel ?? seat.askedModel);
-      const reviewer = seat.seatId === GEMINI_HYDROGEN_SEAT && model === GEMINI_HELIUM_MODEL ? GEMINI_HELIUM_MODEL : known.name;
+      const reviewer = isHeliumReview(seat.seatId, model) ? GEMINI_HELIUM_MODEL : known.name;
       return [{ machine: run.machine, runId: run.runId, reviewer, recordedReviewer: known.name, company: known.company, aside: known.aside === true,
         model, word: seat.verdict, votes: seat.votes, read }];
     });
@@ -122,7 +124,7 @@ type SetupAnswer = { machine: string; reviewer: string; company: ReviewCompany |
 function votingSetupSeats(report: CountSetUp) {
   return report.reviewers.filter(({ seatId }) => {
     const known = knownSeat(seatId);
-    return known !== undefined && !known.aside && (report.enabledOnly === true || !optInReviewSeatIds.has(seatId));
+    return known !== undefined && !known.aside && (report.enabledOnly === true || !optInSetup(known));
   });
 }
 const setupReviewer = (id: string) => id === GEMINI_HYDROGEN_SEAT ? GEMINI_HELIUM_MODEL : reviewerOf(id);
@@ -187,8 +189,10 @@ export function companiesNowOf(reports: readonly CountSetUp[], offered?: readonl
   // A computer that could not tell for any reviewer may be the one with the second company.
   const told = new Set(recent.filter((report) => report.enabledOnly === true
     ? report.reviewers.length === 0 || votingSetupSeats(report).some(({ state }) => state !== "unknown")
-    : report.reviewers.some(({ seatId, state }) => state !== "unknown" && knownSeat(seatId) !== undefined
-      && !optInReviewSeatIds.has(seatId))).map((report) => report.machine));
+    : report.reviewers.some(({ seatId, state }) => {
+      const known = knownSeat(seatId);
+      return state !== "unknown" && known !== undefined && !optInSetup(known);
+    })).map((report) => report.machine));
   if (companies.size < 2 && recent.some((report) => report.reviewers.length > 0 && !told.has(report.machine))) return { state: "unknown" };
   const [only, ...rest] = companies;
   if (only === undefined) return { state: "none" };

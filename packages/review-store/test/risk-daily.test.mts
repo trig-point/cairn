@@ -18,7 +18,7 @@ const quickSeats = ["codex-gpt-6.2-sol", "sonnet", "conventions"];
 
 type Level = StoredRiskAnswer["level"];
 type Found = { by: string; also?: string[]; severity?: "high" | "medium"; text?: string; assessment?: "accepted" | "false_positive" };
-type Round = { pr: number; at?: string; commit?: string; seats?: string[]; silent?: string[]; found?: Found[]; label?: string; repo?: string; replaces?: string; started?: string; fastSeatIds?: string[] };
+type Round = { pr: number; at?: string; commit?: string; seats?: string[]; silent?: string[]; found?: Found[]; label?: string; repo?: string; replaces?: string; started?: string; fastSeatIds?: string[]; askedModels?: Record<string, string> };
 const commitOf = (pr: number) => pr.toString(16).padStart(40, "0");
 
 function store(context: TestContext) {
@@ -31,13 +31,14 @@ function store(context: TestContext) {
     rmSync(directory, { recursive: true, force: true });
   });
   let count = 0;
-  const round = ({ pr, at = noon(), commit = commitOf(pr), seats = [...quickSeats, gateway], silent = [], found = [], label, repo = "owner/repo", replaces, started, fastSeatIds }: Round) => {
+  const round = ({ pr, at = noon(), commit = commitOf(pr), seats = [...quickSeats, gateway], silent = [], found = [], label, repo = "owner/repo", replaces, started, fastSeatIds, askedModels }: Round) => {
     const result = writer.recordRound({
       repo, correlationId: label ?? `round-${count += 1}`, targetRef: commit, pr, changedFiles: [], ...(replaces && { supersedesRoundKey: replaces }),
       ...(fastSeatIds !== undefined && { fastSeatIds }),
       findings: found.map((finding, index) => ({ id: `finding-${count}-${index}`, summary: finding.text ?? "a serious fault",
         severity: finding.severity ?? "high", locations: [], foundBy: finding.by, corroboratedBy: finding.also ?? [], assessment: finding.assessment ?? "accepted" })),
-      census: [...seats, ...silent].map((seatId) => ({ seatId, inspected: [], ...(started && { startedAt: started, durationMs: 1, durationSource: "measured" as const, timedOut: false }),
+      census: [...seats, ...silent].map((seatId) => ({ seatId, inspected: [], ...(askedModels?.[seatId] && { askedModel: askedModels[seatId] }),
+        ...(started && { startedAt: started, durationMs: 1, durationSource: "measured" as const, timedOut: false }),
         outcome: silent.includes(seatId) ? { status: "unavailable", reason: "no answer" } : { status: "reviewed", text: "VERDICT: SHIP", usage: null } })),
     }, at);
     assert.ok(result.ok, JSON.stringify(result));
@@ -383,6 +384,18 @@ void test("daily risk uses the fast reviewers saved with the round", (context) =
   answer(1, "quick");
   round({ pr: 1, seats: ["sonnet", gateway, "codex-gpt-6.2-sol"], fastSeatIds: ["sonnet", gateway], found: [{ by: gateway }] });
   assert.deepEqual(looks(), ["right, a quick reader found it"]);
+});
+
+void test("daily risk matches a Helium fast reviewer across efforts", (context) => {
+  const { round, answer, looks } = store(context);
+  const pinned = "hydrogen-agy";
+  const derived = "review.gemini.high.gemini-helium";
+  answer(1, "quick");
+  round({ pr: 1, seats: [pinned, gateway], fastSeatIds: [derived], askedModels: { [pinned]: "gemini-helium" }, found: [{ by: pinned }] });
+  assert.deepEqual(looks(), ["right, a quick reader found it"]);
+  answer(2, "quick");
+  round({ pr: 2, seats: [pinned, derived, gateway], fastSeatIds: [derived], askedModels: { [pinned]: "gemini-4-hydrogen" }, found: [{ by: pinned }] });
+  assert.deepEqual(looks(), ["right, a quick reader found it", "too little"]);
 });
 
 void test("a malformed saved fast list is refused", (context) => {

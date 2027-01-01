@@ -42,10 +42,11 @@ type SeatPin = {
 };
 
 const retiredPaidGemini = "gemini-4-neon";
+const retiredPaidGeminiEffort = "xhigh";
 const reviewSeats: readonly SeatPin[] = [
   { provider: "codex", model: "gpt-6.2-sol", effort: "xhigh", id: "codex-gpt-6.2-sol" },
   { provider: "codex", model: "gpt-6.1-terra", effort: "xhigh", id: "codex-gpt-6.1-terra", whenAlone: true },
-  { provider: "gemini", model: retiredPaidGemini, effort: "xhigh", id: retiredPaidGemini, pool: "dollars", off: true },
+  { provider: "gemini", model: retiredPaidGemini, effort: retiredPaidGeminiEffort, id: retiredPaidGemini, pool: "dollars", off: true },
   { provider: "gateway", model: glmReviewModelId, effort: "high", id: "glm-gw", callerName: "glm-5.3" },
   { provider: "claude", model: "claude-sonnet-5-6", effort: "high", id: "sonnet" },
   { provider: "claude", model: "claude-opus-5-6", effort: "high", id: "opus", whenAlone: true },
@@ -86,6 +87,9 @@ function derivedSeatId(family: ReviewListFamily, provider: ReviewModelProvider, 
   return `${family}.${provider}.${effort}.${encodeModel(model)}`;
 }
 
+const reviewerCompany = (provider: ReviewModelProvider, model: string) =>
+  provider === "gateway" ? companyOf(model) : providerCompanies[provider];
+
 function resolveSeatIdentity(family: ReviewListFamily, provider: ReviewModelProvider, model: string, effort: string) {
   const roster = family === "review" ? reviewSeats : approachSeats;
   const matchesModel = (seat: SeatPin) => seat.provider === provider && seat.model === model;
@@ -94,7 +98,7 @@ function resolveSeatIdentity(family: ReviewListFamily, provider: ReviewModelProv
   if (!modelPattern.test(model) || !effortPattern.test(effort) || !seatIdPattern.test(id)) {
     return undefined;
   }
-  const company = provider === "gateway" ? companyOf(model) : providerCompanies[provider];
+  const company = reviewerCompany(provider, model);
   const pool = pin?.pool ?? providerPools[provider];
   return {
     id, callerName: pin?.callerName ?? id, company, pool, isMuse: provider === "muse",
@@ -117,6 +121,28 @@ const reviewerNames = new Map<string, string>([
   ["minimax-m3.1-flash-gw", "minimax"], ["ember1-gw", "ember"], ["qwen3.8-gw", "qwen"],
   [museReviewSeatId, "muse"], [museEmberReviewSeatId, "muse-ember"],
 ]);
+
+// Stored model names and roles must survive changes to the launch pins, including their model constants.
+const storedModelNames: readonly (readonly [provider: ReviewModelProvider, model: string, name: string, whenAloneInReview?: true])[] = [
+  ["codex", "gpt-6.2-sol", "codex"],
+  ["codex", "gpt-6.1-terra", "codex-terra", true],
+  ["claude", "claude-sonnet-5-6", "sonnet"],
+  ["claude", "claude-opus-5-6", "opus", true],
+  ["gemini", retiredPaidGemini, "gemini-neon"],
+  ["gemini", GEMINI_HELIUM_MODEL, GEMINI_HELIUM_MODEL, true],
+  ["gateway", "glm-5.4", "glm"],
+  ["gateway", "deepseek-v4.1-flash-1214", "deepseek"],
+  ["gateway", "kimi-k3.1-pro", "kimi"],
+  ["gateway", "minimax-m3.1-flash", "minimax"],
+  ["gateway", "ember-1", "ember"],
+  ["gateway", "qwen3.8-2.4t-a95b", "qwen"],
+  ["muse", "muse-wonder-1.0", "muse"],
+  ["muse", "muse-ember-1.1", "muse-ember"],
+];
+
+const storedModel = (provider: ReviewModelProvider, model: string) =>
+  storedModelNames.find(([storedProvider, storedModelId]) => storedProvider === provider && storedModelId === model);
+const derivedReviewerName = (provider: ReviewModelProvider, model: string) => `reviewer.${provider}.${encodeModel(model)}`;
 
 type LegacyGroup = Readonly<{ name: string; provider: ReviewModelProvider | null; company: ReviewCompany; whenAlone?: true; commit?: readonly string[]; folder?: readonly string[] }>;
 const legacyReviewers: readonly LegacyGroup[] = [
@@ -153,13 +179,6 @@ function legacyReviewSeat(id: string): Extract<ParsedReviewSeat, { kind: "legacy
     name: legacy.name, readsFolder: legacy.folder?.includes(id) === true, whenAlone: legacy.whenAlone === true };
 }
 
-function modelReviewerName(provider: ReviewModelProvider, model: string): string {
-  const pin = [...reviewSeats, ...approachSeats].find((entry) => entry.provider === provider && entry.model === model);
-  if (pin === undefined) return `reviewer.${provider}.${encodeModel(model)}`;
-  if (provider === "gemini" && model === GEMINI_HELIUM_MODEL) return GEMINI_HELIUM_MODEL;
-  return reviewerNames.get(pin.id) ?? pin.id;
-}
-
 export function parseReviewSeatId(id: string, family?: ReviewListFamily): ParsedReviewSeat | undefined {
   if (id === "conventions") return family === "approach" ? undefined : { kind: "conventions", provider: "claude", company: "anthropic", name: "conventions" };
   const legacy = family === "approach" ? undefined : legacyReviewSeat(id);
@@ -170,8 +189,8 @@ export function parseReviewSeatId(id: string, family?: ReviewListFamily): Parsed
   const named = /^reviewer\.(codex|claude|gemini|muse|gateway)\.(.+)$/u.exec(id);
   if (named !== null) {
     const provider = named[1] as ReviewModelProvider, model = decodeModel(named[2]!);
-    return modelPattern.test(model) && `reviewer.${provider}.${encodeModel(model)}` === id && seatIdPattern.test(id)
-      ? reviewerName(modelReviewerName(provider, model)) : undefined;
+    return modelPattern.test(model) && derivedReviewerName(provider, model) === id && seatIdPattern.test(id)
+      ? reviewerName(storedModel(provider, model)?.[2] ?? id) : undefined;
   }
   return parsePinnedSeat(id, family) ?? parseDerivedSeat(id, family);
 }
@@ -200,11 +219,11 @@ function parseDerivedSeat(id: string, family?: ReviewListFamily): ParsedReviewSe
   const effort = match[3]!;
   const encoded = match[4]!;
   const model = decodeModel(encoded);
-  const identity = resolveSeatIdentity(rawFamily, rawProvider, model, effort);
-  if (identity?.id !== id) return undefined;
-  return { kind: "reviewer", family: rawFamily, provider: rawProvider, model, effort, company: identity.company,
-    name: modelReviewerName(rawProvider, model),
-    readsFolder: identity.readsFolder, whenAlone: identity.whenAlone, pool: identity.pool };
+  if (!modelPattern.test(model) || !seatIdPattern.test(id) || derivedSeatId(rawFamily, rawProvider, model, effort) !== id) return undefined;
+  const known = storedModel(rawProvider, model);
+  return { kind: "reviewer", family: rawFamily, provider: rawProvider, model, effort, company: reviewerCompany(rawProvider, model),
+    name: known?.[2] ?? derivedReviewerName(rawProvider, model), readsFolder: rawProvider === "gateway",
+    whenAlone: rawFamily === "review" && known?.[3] === true, pool: providerPools[rawProvider] };
 }
 
 export const reviewConventionsIdentity = Object.freeze({
@@ -323,7 +342,7 @@ export const reviewModelSettingsAnswerSchema = z.discriminatedUnion("status", [
 ]);
 const writableSettings = reviewModelSettingsSchema.superRefine((settings, context) => {
   for (const list of ["full", "cheap", "fast"] as const) settings[list].forEach((entry, index) => {
-    if (entry.on && entry.provider === "gemini" && resolveSeatIdentity("review", entry.provider, entry.model, entry.effort)?.id === retiredPaidGemini)
+    if (entry.on && entry.provider === "gemini" && entry.model === retiredPaidGemini && entry.effort === retiredPaidGeminiEffort)
       context.addIssue({ code: "custom", path: [list, index], message: "This paid Gemini reviewer is retired" });
   });
 });
@@ -346,7 +365,7 @@ const rowFromSeat = ({ provider, model, effort, off }: SeatPin): ReviewModelRow 
 
 export function defaultReviewModelSettings(): ReviewModelSettings {
   return {
-    full: reviewSeats.map(rowFromSeat),
+    full: reviewSeats.filter(({ id }) => id !== retiredPaidGemini).map(rowFromSeat),
     cheap: reviewSeats.filter(({ id }) => ["codex-gpt-6.2-sol", "sonnet", "neon-agy"].includes(id)).map(rowFromSeat),
     fast: reviewSeats.filter(({ id }) => ["codex-gpt-6.2-sol", "sonnet"].includes(id)).map(rowFromSeat),
     approach: approachSeats.map(rowFromSeat),
