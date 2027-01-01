@@ -792,7 +792,7 @@ void test("an operator ask link leads to a durable crew answer and withdrawn ask
       const { ask } = await detail(member, { ...post, crew: posting ? "solo" : "build", id: randomUUID(), pane: "pane-poster" });
       if (posting) insert.run("first-switch", first.value, JSON.stringify({ predecessor: { ref: first, sessionRef: firstSession }, children: [] }), JSON.stringify(middle));
       insert.run("middle-switch", directorRef.value, JSON.stringify({ predecessor: middle, children: [] }), null);
-      if (posting) submitPrompt = (...args) => {
+      if (posting) submitPrompt = () => {
         directorSource.emit(agentList([]));
         return Promise.reject(Object.assign(new Error("Pane gone"), { nothingTyped: true }));
       };
