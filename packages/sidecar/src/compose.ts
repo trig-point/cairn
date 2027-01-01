@@ -193,6 +193,7 @@ import {
   FeedConsumer,
   HerdrSocketFeedSource,
   LaunchRecordStore,
+  type AgentLaunchRecord,
   type DaemonFeedSource,
   type FeedEventListener,
   type FeedSourceLifecycle,
@@ -230,7 +231,7 @@ import { SessionKillHandler } from "./kill/index.ts";
 import { RemoteKillPort } from "./kill/remote-port.ts";
 import { RemoteKillObservationPort } from "./kill/observation-port.ts";
 import { agentCliRefusalLine, SpawnHandler, unqualifiedRouteReason, type SpawnDirectoryResolver } from "./spawn/index.ts";
-import { RemoteSpawnPort, remoteSpawnOwnershipLifetimeMs } from "./spawn/remote-port.ts";
+import { checkWaitingLaunchPane, RemoteSpawnPort, remoteSpawnOwnershipLifetimeMs } from "./spawn/remote-port.ts";
 import {
   createRemoteDirectoryListing,
   createRemoteDirectoryResolver,
@@ -3735,23 +3736,28 @@ function composeRestartLaunches(reservations: LaneReservations | undefined, targ
 
 function composeLaunchRecovery(reservations: LaneReservations | undefined, consumer: FeedConsumer, registry: RevocableMachineRegistry,
   generationFor: (nodeId: string) => number | undefined, checkStartPane: ReturnType<typeof composeStartPaneCheck>, acceptingUsage: () => boolean) {
+  const recover = async (nodeId: string) => {
+    const inventory = consumer.liveFleetInventory(nodeId);
+    if (inventory === undefined || inventory === "stale") return;
+    for (const launch of reservations?.withLaunchStore(false, launches => launches.recoverable(nodeId)) ?? []) {
+      if (launch.paneId === null || generationFor(nodeId) !== launch.generation) continue;
+      const waiting = (JSON.parse(launch.record) as AgentLaunchRecord).waitingStart;
+      if (waiting !== undefined && launch.terminalId === null) continue;
+      const terminalId = waiting === undefined ? null : launch.terminalId;
+      if (inventory.agents.some(agent => terminalId === null ? agent.paneId === launch.paneId : agent.agentId === terminalId
+        || (launch.cairnAgentId !== null && agent.cairnAgentIdStatus === "bound" && agent.cairnAgentId === launch.cairnAgentId))) continue;
+      if (await checkStartPane(nodeId, launch.paneId, launch.phase !== "live", launch.generation, terminalId) === "missing"
+        && acceptingUsage() && generationFor(nodeId) === launch.generation) {
+        reservations?.withLaunchStore(false, launches => launches.end(launch, launch.paneId, true));
+      }
+    }
+  };
   let reconciling = false;
   return async () => {
     if (reservations === undefined || reconciling || !acceptingUsage()) return;
     reconciling = true;
     try {
-      for (const nodeId of registry.admittedGenerations().keys()) {
-        const inventory = consumer.liveFleetInventory(nodeId);
-        if (inventory === undefined || inventory === "stale") continue;
-        for (const launch of reservations.withLaunchStore(false, launches => launches.held(nodeId)) ?? []) {
-          if ((launch.phase !== "live" && launch.phase !== "ended") || launch.paneId === null
-            || generationFor(nodeId) !== launch.generation || inventory.agents.some(agent => agent.paneId === launch.paneId)) continue;
-          if (await checkStartPane(nodeId, launch.paneId, launch.phase === "ended", launch.generation) === "missing"
-            && acceptingUsage() && generationFor(nodeId) === launch.generation) {
-            reservations.withLaunchStore(false, launches => launches.end(launch, launch.paneId, true));
-          }
-        }
-      }
+      for (const nodeId of registry.admittedGenerations().keys()) await recover(nodeId);
     } finally { reconciling = false; }
   };
 }
@@ -3762,9 +3768,11 @@ function composeStartPaneCheck(authority: MachineAuthorityRegistry, generationFo
     return () => clearTimeout(timeout);
   },
 ) {
-  return async (nodeId: string, paneId: string, fence = false, generation?: number): Promise<"live" | "missing" | "unknown"> => {
+  return async (nodeId: string, paneId: string, fence = false, generation?: number, terminalId: string | null = null): Promise<"live" | "missing" | "unknown"> => {
     if (generation !== undefined && generationFor(nodeId) !== generation) return "unknown";
     const deadline = Deadline.after(budget, clock);
+    if (terminalId !== null) return await checkWaitingLaunchPane(authority, nodeId,
+      { sessionKey: { nodeId, sessionId: "launch-recovery" }, ownerId: "launch-recovery", epoch: 0 }, { paneId, terminalId }, deadline, timer);
     const readPane = async () => {
       const { leg, acknowledgedFence, daemonGeneration } = authority.controlReadiness(nodeId);
       if (leg === undefined || acknowledgedFence === undefined || daemonGeneration === undefined) return "unknown" as const;

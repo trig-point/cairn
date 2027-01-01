@@ -442,6 +442,7 @@ async function openRawControlLeg(
     capabilities?: readonly UplinkActionName[];
     protocolVersion?: number;
     managedPlacement?: true;
+    terminals?: true;
     os?: MachineOs;
     onFrame?: (frame: SidecarToConnectorFrame, socket: WebSocket) => void;
   }> = {},
@@ -464,6 +465,7 @@ async function openRawControlLeg(
       forkCommit: "8504e5cf4fd5cc0cbe7558fd730be42f6fab3dc8",
       daemonProtocolVersion: 20,
       ...(options.managedPlacement === true ? { managedPlacement: 1 as const } : {}),
+      ...(options.terminals === true ? { terminals: true as const } : {}),
       ...(options.os === undefined ? {} : { os: options.os }),
       ...(options.capabilities === undefined ? {} : { capabilities: options.capabilities }),
     }));
@@ -1541,6 +1543,81 @@ void test("load-timer recovery clears the slot after an operator releases a laun
       }
     }
   });
+});
+
+void test("launch recovery keeps a waiting replacement whose terminal moved", async context => {
+  context.mock.timers.enable({ apis: ["setInterval"] });
+  for (const status of ["occupied", "unknown", "empty", "reidentified", "replaced", "replaced-empty", "replaced-live"] as const) {
+  await withLocalWorld(async world => {
+    const composed = await composeWith(world, [world.remoteRow]);
+    const database = new DatabaseSync(`${world.statePath}.lane-attempts.sqlite`);
+    const launches = new Launches(database);
+    const source = { nodeId: REMOTE_NODE_ID, paneId: "source-pane", terminalId: "source-terminal",
+      cairnAgentId: crypto.randomUUID(), occurrenceId: "source-occurrence" };
+    const launch = launches.transaction(() => launches.insert(crypto.randomUUID(),
+      { nodeId: REMOTE_NODE_ID, generation: 1, management: true }, { agentName: "replacement", harness: "codex",
+        waitingStart: { source, workingDirectory: world.root, permissionMode: "default", repository: "example/repo" } }, source));
+    launches.bind(launch, "old-pane", "new-terminal");
+    const replacementId = crypto.randomUUID();
+    launches.arm(launch, "old-pane", replacementId);
+    launches.finish(launch);
+    if (status === "reidentified") {
+      const otherSource = { ...source, cairnAgentId: crypto.randomUUID() };
+      const other = launches.transaction(() => launches.insert(crypto.randomUUID(), { nodeId: REMOTE_NODE_ID, generation: 1, management: false },
+        { agentName: "other", harness: "codex", waitingStart: { source: otherSource, workingDirectory: world.root, permissionMode: "default", repository: "example/repo" } }, otherSource));
+      launches.bind(other, "other-pane", "other-terminal");
+      launches.arm(other, "other-pane", crypto.randomUUID());
+      launches.finish(other);
+    }
+    const reads: SidecarToConnectorFrame[] = [];
+    let remote: RawControlLeg | undefined;
+    try {
+      remote = await openRawControlLeg(composed, world.lastUplinkPort, REMOTE_NODE_ID, REMOTE_SECRET, "moved-terminal", {
+        capabilities: ["pane.occupancy"], terminals: true,
+        onFrame(frame, socket) {
+          if (frame.type === "connector.fence") {
+            socket.send(serializeFrame({ type: "connector.fence.ack", fence: frame.fence, legId: "moved-terminal", daemonGeneration: 1 }));
+          }
+          if (frame.type !== "connector.action.request") return;
+          if (frame.action === "terminal.list" || frame.action === "pane.occupancy") reads.push(frame);
+          if (frame.action === "terminal.list") socket.send(serializeFrame({ type: "connector.action.reply", requestId: frame.requestId,
+            action: frame.action, outcome: "ok", result: { terminals: [], panes: [
+              status === "replaced-live" && reads.filter(read => read.type === "connector.action.request" && read.action === "terminal.list").length > 1
+                ? { paneId: "old-pane", state: "live" } : status.startsWith("replaced") ? { paneId: "old-pane", state: "replaced" } :
+                { paneId: "old-pane", state: "gone", movedTo: { paneId: "moved-pane", workspaceId: "workspace" } }] } }));
+          if (frame.action === "pane.occupancy") socket.send(serializeFrame({ type: "connector.action.reply", requestId: frame.requestId,
+            action: frame.action, outcome: "ok", result: { status: status === "reidentified" || status === "replaced" ? "occupied" : status === "replaced-empty" || status === "replaced-live" ? "empty" : status } }));
+        },
+      });
+      const agents = status === "reidentified" ? [{ terminal_id: "changed-terminal", pane_id: "moved-pane", workspace_id: "workspace",
+        agent: "codex", name: "replacement", agent_status: "working", cairn_agent_id: replacementId, cairn_agent_id_status: "bound",
+        agent_session: { agent: "codex", source: "herdr:codex", kind: "id", value: "session" } }] : [];
+      remote.socket.send(serializeFrame({ type: "connector.feed", event: { event: "agent.list", fresh: true, agents } }));
+      await waitForCondition(() => composed.readFleetOccupancy().nodes[REMOTE_NODE_ID]?.slotOccupancy === agents.length, "known inventory");
+      const waitForRead = (count: number) => waitForCondition(() => {
+        context.mock.timers.tick(DEFAULT_CONNECTOR_UPLINK_KEEPALIVE_INTERVAL_MILLISECONDS);
+        return reads.length >= count;
+      }, `recovery read ${count} of the replacement`);
+      await waitForRead(1);
+      if (status === "reidentified") {
+        assert.partialDeepStrictEqual(reads[0], { action: "terminal.list", payload: { panes: [{ paneId: "other-pane" }] } });
+        assert.equal(launches.read(launch.id)?.held, 1);
+        return;
+      }
+      assert.partialDeepStrictEqual(reads[0], { action: "terminal.list", payload: { panes: [{ paneId: "old-pane", terminalId: "new-terminal" }] } });
+      await waitForCondition(() => {
+        context.mock.timers.tick(DEFAULT_CONNECTOR_UPLINK_KEEPALIVE_INTERVAL_MILLISECONDS);
+        return launches.read(launch.id)?.held === 0 || (status !== "empty" && status !== "replaced-empty" && reads.length >= (status === "replaced-live" ? 4 : 3));
+      }, "recovery result");
+      assert.partialDeepStrictEqual(reads[1], { action: "pane.occupancy", payload: { paneId: status.startsWith("replaced") ? "old-pane" : "moved-pane" } });
+      assert.equal(launches.read(launch.id)?.held, status === "empty" || status === "replaced-empty" ? 0 : 1, status);
+    } finally {
+      remote?.socket.terminate();
+      database.close();
+      await composed.close();
+    }
+  });
+  }
 });
 
 void test("a replaced connection does not end a running agent, and a confirmed end survives host restart", async () => {
