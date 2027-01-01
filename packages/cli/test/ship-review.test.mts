@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { defaultReviewModelSettings } from "@cairn/contract";
-import { provisionReviewAdmission, ReviewAdmission, reviewBootIdentity, resolveReviewRoster } from "@cairn/critic-harness";
+import { fallbackReviewRoster, provisionReviewAdmission, ReviewAdmission, reviewBootIdentity, resolveReviewRoster } from "@cairn/critic-harness";
 import { startLocalReviewHistoryListener } from "@cairn/connector";
 import { runPanel, runReviewPanelCommand } from "../src/review-panel/command.ts";
 import { parseReviewPanelOptions } from "../src/review-panel/options.ts";
@@ -50,7 +50,7 @@ void test("ship waits for the panel and returns its exact-head artifacts", posix
   const dirty = join(repo, "dirty");
   let statusAtPublication: string | undefined;
   let now = 100;
-  const execution = { artifactRoot, openAdmission: async () => {
+  const execution = { artifactRoot, admissionDirectory: admission, openAdmission: async () => {
     const opened = await ReviewAdmission.open(admission, {
       boot: reviewBootIdentity(), wall: () => now, now: () => now, inspect: () => "fixture-owner",
     });
@@ -82,7 +82,12 @@ void test("ship waits for the panel and returns its exact-head artifacts", posix
   assert.equal(first.result.envelope.headSha, head);
   assert.deepEqual(first.result.manifest, JSON.parse(readFileSync(join(first.result.runDir, "run.json"), "utf8")));
   assert.equal(first.result.envelope.seats[0]?.outcome.verdict, "SHIP");
-  assert.deepEqual(await run(args, execution), first);
+  const index = fallbackReviewRoster.findIndex(row => row.seat.id === "codex-gpt-6.2-sol");
+  const original = fallbackReviewRoster[index];
+  assert.ok(original);
+  fallbackReviewRoster[index] = { ...original, selection: "off" };
+  try { assert.deepEqual(await run(args, execution), first); }
+  finally { fallbackReviewRoster[index] = original; }
   assert.equal(await runReviewPanelCommand(args.slice(3), () => {}, execution), 2);
   const wrong = await run(args.map(arg => arg === head ? expected : arg === "ship-fixture" ? "wrong-head" : arg), execution);
   assert.equal(wrong.code, 2);

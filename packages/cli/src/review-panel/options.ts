@@ -102,7 +102,7 @@ function namedRows(roster: readonly ResolvedReviewRow[], id: string, callerFirst
 
 function seatFilters(roster: readonly ResolvedReviewRow[], options: readonly string[] | undefined, name: "include" | "exclude"): Set<ResolvedReviewRow> {
   const filters = new Set<ResolvedReviewRow>();
-  for (const id of options?.flatMap(option => option.split(",").map(value => value.trim())) ?? []) {
+  for (const id of options ?? []) {
     const matches = namedRows(roster, id, true);
     if (name === "include") {
       if (matches.every(row => row.selection === "off") && matches.length > 0) throw new Error(`Review seat ${id} is off`);
@@ -116,7 +116,11 @@ function seatFilters(roster: readonly ResolvedReviewRow[], options: readonly str
   return filters;
 }
 
+export type ReviewCallerOptions = Omit<PanelOptions, "roster" | "seats" | "aloneSeats" | "excludedSecondSeats" | "panelChoice">;
+
 interface PanelOptions {
+  readonly includeIds: readonly string[];
+  readonly excludeIds: readonly string[];
   readonly repo: string;
   /** Absent for the standard brief. */
   readonly promptFile?: string;
@@ -166,7 +170,7 @@ function promptFileOption(value: string | undefined): { promptFile?: string } {
 }
 
 /** For the callers that must name their own brief. */
-export function requiredPromptFile({ promptFile }: PanelOptions): string {
+export function requiredPromptFile({ promptFile }: Pick<ReviewCallerOptions, "promptFile">): string {
   if (promptFile === undefined) throw new Error("--prompt-file is required");
   return promptFile;
 }
@@ -229,7 +233,7 @@ export function quickPanelSeats(ids: readonly string[], roster: readonly Resolve
   return seats;
 }
 
-export function parseReviewPanelOptions(args: string[], roster: readonly ResolvedReviewRow[] = fallbackReviewRoster): PanelOptions | "help" {
+export function parseReviewCallerOptions(args: string[]): ReviewCallerOptions | "help" {
   const { values } = parseArgs({ args, options: {
     "prompt-file": { type: "string" }, "target-branch": { type: "string", default: "main" },
     "base-remote": { type: "string", default: "origin" }, repo: { type: "string" },
@@ -249,15 +253,10 @@ export function parseReviewPanelOptions(args: string[], roster: readonly Resolve
   const requestId = requestIdOption(values["request-id"]);
   const pullRequest = pullRequestOption(values.pr, values["pr-repo"]);
   const auto = autoPanelOption(values.panel, values.include !== undefined || values.exclude !== undefined);
-  const include = seatFilters(roster, values.include, "include");
-  const exclude = seatFilters(roster, values.exclude, "exclude");
-  const seats = selectPanelSeats(roster, include, exclude);
-  if (!seats.length) throw new Error("Review panel selection is empty");
   const timeout = values["timeout-ms"];
   const timeoutMs = timeout === undefined ? apiStageBudgetMs : Number(timeout);
-  const maxTimeoutMs = seats.some(seat => seat.transport === "agentic-harness") ? apiStageBudgetMs : CLI_STAGE_BUDGET_MS;
-  if ((timeout !== undefined && !/^\d+$/u.test(timeout)) || timeoutMs < 1 || timeoutMs > maxTimeoutMs) {
-    throw new Error(`--timeout-ms must be between 1 and ${maxTimeoutMs}`);
+  if ((timeout !== undefined && !/^\d+$/u.test(timeout)) || timeoutMs < 1 || timeoutMs > Math.max(apiStageBudgetMs, CLI_STAGE_BUDGET_MS)) {
+    throw new Error(`--timeout-ms must be between 1 and ${apiStageBudgetMs}`);
   }
   const disposition = values.disposition;
   const dispositionReason = values["disposition-reason"]?.trim();
@@ -276,9 +275,10 @@ export function parseReviewPanelOptions(args: string[], roster: readonly Resolve
   const baseRemote = values["base-remote"].trim();
   if (!targetBranch || !baseRemote || /\s/u.test(targetBranch + baseRemote)) throw new Error("Expected a base remote and target branch");
   return {
-    ...promptFile, requestId, repo: resolve(values.repo ?? "."), roster, seats, timeoutMs,
+    ...promptFile, requestId, repo: resolve(values.repo ?? "."), timeoutMs,
+    includeIds: selectorIds(values.include), excludeIds: selectorIds(values.exclude),
     legacyToolCapability: values["tool-capability"],
-    ...secondSeatOptions(roster, include, exclude), ...auto,
+    ...auto,
     targetBranch, baseRemote, ...pullRequest,
     ...optionalReviewHead(values["expected-head"]),
     ...(values["sidecar-dir"] !== undefined ? { sidecarDir: resolve(values["sidecar-dir"]) } : {}),
@@ -286,4 +286,23 @@ export function parseReviewPanelOptions(args: string[], roster: readonly Resolve
     ...leftOutPaths,
     ...(finalDisposition ? { finalDisposition } : {}),
   };
+}
+
+function selectorIds(values: readonly string[] | undefined): string[] {
+  return [...new Set(values?.flatMap(option => option.split(",").map(value => value.trim())))].sort();
+}
+
+export function selectReviewPanel(caller: ReviewCallerOptions, roster: readonly ResolvedReviewRow[] = fallbackReviewRoster): PanelOptions {
+  const include = seatFilters(roster, caller.includeIds, "include");
+  const exclude = seatFilters(roster, caller.excludeIds, "exclude");
+  const seats = selectPanelSeats(roster, include, exclude);
+  if (!seats.length) throw new Error("Review panel selection is empty");
+  const maxTimeoutMs = seats.some(seat => seat.transport === "agentic-harness") ? apiStageBudgetMs : CLI_STAGE_BUDGET_MS;
+  if (caller.timeoutMs > maxTimeoutMs) throw new Error(`--timeout-ms must be between 1 and ${maxTimeoutMs}`);
+  return { ...caller, roster, seats, ...secondSeatOptions(roster, include, exclude) };
+}
+
+export function parseReviewPanelOptions(args: string[], roster: readonly ResolvedReviewRow[] = fallbackReviewRoster): PanelOptions | "help" {
+  const caller = parseReviewCallerOptions(args);
+  return caller === "help" ? caller : selectReviewPanel(caller, roster);
 }

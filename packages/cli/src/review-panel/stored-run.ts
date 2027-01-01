@@ -65,6 +65,9 @@ function storedSeat({ askedModel, askedEffort, votes, cannotRunHere, result }: P
     ...("usage" in outcome && outcome.usage && { usage: outcome.usage }) };
 }
 
+export const defaultReviewSettingsUsed = (readAt: string) =>
+  ({ source: "default", revision: REVIEW_MODEL_SETTINGS_UNSET, readAt } satisfies PanelRunWrite["modelSettings"]);
+
 /** Everything the store keeps that the run's end cannot change, read right after the last reviewer settled. */
 export async function draftPanelRun(git: Git, facts: PanelRunFacts) {
   const { head, base, brief } = facts;
@@ -81,7 +84,7 @@ export async function draftPanelRun(git: Git, facts: PanelRunFacts) {
     ...facts.pullRequestAgent && { pullRequestAgent: facts.pullRequestAgent },
     setUp: facts.setUp, setUpAt: facts.setUpAt, enabledOnly: true as const,
     fastSeatIds: defaultReviewFastSeatIds,
-    modelSettings: { source: "default", revision: REVIEW_MODEL_SETTINGS_UNSET, readAt: facts.setUpAt } satisfies PanelRunWrite["modelSettings"],
+    modelSettings: defaultReviewSettingsUsed(facts.setUpAt),
     ...(facts.panelChoice && { panelChoice: facts.panelChoice }),
   };
 }

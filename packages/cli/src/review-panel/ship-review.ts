@@ -5,19 +5,17 @@ import { join } from "node:path";
 import { requestLocalReviewHistory } from "@cairn/connector";
 import { loadConfig } from "@cairn/contract/config";
 import { emitCommandRun } from "../command-telemetry.ts";
-import { joinAloneSeats, runReviewPanelCommand } from "./command.ts";
-import { parseReviewPanelOptions, requiredPromptFile, reviewHeadOption } from "./options.ts";
+import { runReviewPanelCommand } from "./command.ts";
+import { parseReviewCallerOptions, requiredPromptFile, reviewHeadOption, type ReviewCallerOptions } from "./options.ts";
 import { noReviewerVerdict, type PanelEnvelope } from "./panel-envelope.ts";
 import { adaptReviewEnvelope } from "./review-adapter.ts";
 import { readReviewRunManifest, resolveReviewRunsRoot } from "./run-state.ts";
-import { readReviewConfig } from "@cairn/connector/review-seat-login";
 
 const usage = [
   "cairn review-panel ship run --expected-head <sha> --request-id <id> --prompt-file <path> [review-panel options]",
   "cairn review-panel ship records --expected-head <sha> --round-key <key>",
 ].join("\n");
 
-type PanelOptions = Exclude<ReturnType<typeof parseReviewPanelOptions>, "help">;
 type PanelExecution = NonNullable<Parameters<typeof runReviewPanelCommand>[2]>;
 type HistoryRoute = () => Promise<Parameters<typeof requestLocalReviewHistory>[0]>;
 
@@ -39,7 +37,7 @@ function readSeat(path: string) {
   return jsonObject(text);
 }
 
-function readEvidence(envelope: Record<string, unknown>, options: PanelOptions, expectedHead: string, expectedStatus: "completed" | "failed", artifactRoot?: string) {
+function readEvidence(envelope: Record<string, unknown>, options: ReviewCallerOptions, expectedHead: string, expectedStatus: "completed" | "failed", artifactRoot?: string) {
   const root = artifactRoot ?? resolveReviewRunsRoot();
   if (envelope.headSha !== expectedHead || envelope.treeClean !== true) {
     throw new Error("Review evidence does not cover the requested clean head");
@@ -49,8 +47,7 @@ function readEvidence(envelope: Record<string, unknown>, options: PanelOptions, 
   const read = readReviewRunManifest(runDir);
   if (read.kind !== "ok") throw new Error(read.message);
   const { manifest } = read;
-  const seats = options.panel !== "auto" ? options.seats.map(seat => seat.id)
-    : manifest.mode === undefined && manifest.panelChoice?.panel === "quick" ? manifest.selectedSeatIds : envelope.selectedSeatIds;
+  const seats = manifest.selectedSeatIds;
   if (!Array.isArray(seats) || !seats.every((seat): seat is string => typeof seat === "string" && /^[a-z0-9][a-z0-9._-]*$/iu.test(seat))) {
     throw new Error("Invalid reviewer IDs in the panel result");
   }
@@ -65,10 +62,9 @@ function readEvidence(envelope: Record<string, unknown>, options: PanelOptions, 
 
 /** `answer` runs as soon as the panel's result is out, before the run is sent to the store. */
 async function runReview(args: string[], execution: PanelExecution, answer: (settle: () => object & { ok: boolean }) => void) {
-  const parsed = parseReviewPanelOptions(args);
-  if (parsed === "help") throw new Error("Use ship --help for adapter options");
-  requiredPromptFile(parsed);
-  const options = parsed.panel ? parsed : joinAloneSeats(parsed, readReviewConfig());
+  const options = parseReviewCallerOptions(args);
+  if (options === "help") throw new Error("Use ship --help for adapter options");
+  requiredPromptFile(options);
   const expectedHead = reviewHeadOption(options.expectedHead);
   const outputs: string[] = [];
   let answered = false;
@@ -85,7 +81,7 @@ async function runReview(args: string[], execution: PanelExecution, answer: (set
   if (!answered) settle(exit);
 }
 
-function readResult(exit: number, outputs: string[], options: PanelOptions, expectedHead: string, artifactRoot: string | undefined) {
+function readResult(exit: number, outputs: string[], options: ReviewCallerOptions, expectedHead: string, artifactRoot: string | undefined) {
   const incomplete = "Review panel did not complete with one result";
   if ((exit !== 0 && exit !== 2) || outputs.length !== 1) throw new Error(incomplete);
   const raw = outputs[0]!;
