@@ -317,6 +317,15 @@ function findingsOf(runs: readonly CountRun[], rounds: readonly CountRound[]) {
 const tally = (words: readonly Effective[]): Tally =>
   ({ ship: words.filter((word) => word === "SHIP").length, hold: words.filter((word) => word === "HOLD").length });
 
+function declinesBySeat(rounds: readonly CountRound[], runSeats: ReadonlyMap<string, CountRun["seats"]>) {
+  const declined = new Map<string, DeclinedHold>();
+  for (const entry of rounds.flatMap(round => round.declinedHolds)) {
+    const id = heldSeatId(runSeats.get(keyOf(entry)) ?? [], entry.reviewer);
+    if (id !== undefined && !declined.has(holdKey(entry, id))) declined.set(holdKey(entry, id), entry);
+  }
+  return declined;
+}
+
 /** The result of one commit's stored runs against one merge base. Pure: it reads no store and no clock. */
 export function countReview(input: CountInput): ReviewCount {
   const [first] = input.runs;
@@ -328,11 +337,7 @@ export function countReview(input: CountInput): ReviewCount {
   const seats = verdicts(input.runs);
   const standing = verdicts(input.others).filter((seat) => seat.word === "HOLD");
   const runSeats = new Map(all.map(run => [keyOf(run), run.seats]));
-  const declined = new Map<string, DeclinedHold>();
-  for (const entry of input.rounds.flatMap(round => round.declinedHolds)) {
-    const id = heldSeatId(runSeats.get(keyOf(entry)) ?? [], entry.reviewer);
-    if (id !== undefined && !declined.has(holdKey(entry, id))) declined.set(holdKey(entry, id), entry);
-  }
+  const declined = declinesBySeat(input.rounds, runSeats);
   const voted = voters(seats, standing, declined);
   const { files, judged, size, fullMissing, excludedPaths, oneCompany } = coverage(input, seats, voted);
   const findings = findingsOf(all, input.rounds);

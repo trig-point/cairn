@@ -96,10 +96,7 @@ export function readReviewCredentials(directory = installedAdmissionDirectory(),
         const reading = observationFor(directory, id, capability, now, context);
         if (reading !== undefined) observed.set(id, reading);
       }
-    } catch (error) {
-      if (!(error instanceof Error)) throw error;
-      // An unprovisioned member has no observations.
-    }
+    } catch { /* An unprovisioned member has no observations. */ }
   }
   const pinned = REVIEW_CREDENTIAL_SEATS.map(id => {
     const reading = observed.get(id);
