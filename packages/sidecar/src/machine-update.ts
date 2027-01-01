@@ -82,14 +82,22 @@ export function createMachineUpdates(options: MachineUpdateOptions) {
   const failed = new Set<string>();
   /** Machines with a run that was going or awaiting a report when last told. */
   const busy = new Set<string>();
+  const views = new Map<string, string>();
   const waits = new Map<string, { runId: string; expired: boolean; cancel: () => void }>();
+  const readyCheck = (run: UpdateRun): MachineUpdateRun["check"] => {
+    const status = options.machineStatus(run.nodeId);
+    if (status.status !== "feed-available" || status.rosterComplete !== true || status.build !== run.wantedBuild) return undefined;
+    const missing = run.expectKinds?.filter(kind => status.agentCliPresence?.[kind as keyof NonNullable<typeof status.agentCliPresence>] === "missing") ?? [];
+    const reason = missing.length === 0 ? undefined : `${missing.map(kind => kind[0]!.toUpperCase() + kind.slice(1)).join(", ")} ${missing.length === 1 ? "is" : "are"} missing`;
+    return { state: "passed", ...(reason === undefined ? {} : { reason }) };
+  };
   const view = (run: UpdateRun): MachineUpdateRun => {
     const result: MachineUpdateRun = { ...runView(run), nodeId: run.nodeId, wantedBuild: run.wantedBuild,
       ...(run.reportedBuild === undefined ? {} : { reportedBuild: run.reportedBuild }) };
-    if (!runEnded(run)) return result;
+    if (!runEnded(run) || !canCheckReadiness(run)) return result;
+    if (run.check?.state === "passed") return { ...result, reportedBuild: run.wantedBuild, check: run.check };
     const status = options.machineStatus(run.nodeId);
     if (status.status !== "feed-available") return { ...result, check: { state: "checking", reason: "Not connected" } };
-    if (!canCheckReadiness(run)) return result;
     let wait = waits.get(run.nodeId);
     if (wait?.runId !== run.runId) {
       wait?.cancel();
@@ -98,12 +106,7 @@ export function createMachineUpdates(options: MachineUpdateOptions) {
       wait.cancel = timer(() => { current.expired = true; guarded(undefined, db => changed(db, run.nodeId)); }, READY_WAIT_MS);
       waits.set(run.nodeId, wait);
     }
-    const missing = run.expectKinds?.filter(kind => status.agentCliPresence?.[kind as keyof NonNullable<typeof status.agentCliPresence>] === "missing") ?? [];
-    if (status.status === "feed-available" && status.rosterComplete === true && status.build === run.wantedBuild) {
-      const reason = missing.length === 0 ? undefined : `${missing.map(kind => kind[0]!.toUpperCase() + kind.slice(1)).join(", ")} ${missing.length === 1 ? "is" : "are"} missing`;
-      return { ...result, reportedBuild: status.build, check: { state: "passed", ...(reason === undefined ? {} : { reason }) } };
-    }
-    const reason = status.rosterComplete !== true ? "Waiting for agent list" : "Waiting for build";
+    const reason = status.rosterComplete !== true ? "Waiting for agent list" : status.build === run.wantedBuild ? "Saving update" : "Waiting for build";
     if (status.build !== undefined && status.build !== run.wantedBuild
       && (run.reportedBuild === run.wantedBuild || (wait.expired && status.rosterComplete === true))) {
       return { ...result, reportedBuild: status.build };
@@ -131,8 +134,20 @@ export function createMachineUpdates(options: MachineUpdateOptions) {
       removeUpdates(db, nodeId);
       run = undefined;
     }
+    if (run !== undefined && runEnded(run) && canCheckReadiness(run) && run.check?.state !== "passed") {
+      const check = readyCheck(run);
+      if (check !== undefined) {
+        run = { ...run, reportedBuild: run.wantedBuild, check };
+        saveUpdate(db, run);
+      }
+    }
     if (run === undefined || machineUpdateOutcome(view(run)) === "updated") withOutputs(outputs => removeUpdateOutput(outputs, nodeId));
-    for (const listener of listeners) listener();
+    const currentView = run === undefined ? undefined : JSON.stringify(view(run));
+    if (views.get(nodeId) !== currentView) {
+      if (currentView === undefined) views.delete(nodeId);
+      else views.set(nodeId, currentView);
+      for (const listener of listeners) listener();
+    }
     if (mark(busy, nodeId, isBusy(run))) options.onBusyChange?.(nodeId);
     if (mark(failed, nodeId, run !== undefined && machineUpdateOutcome(view(run)) === "failed")) options.onFailedChange?.(nodeId);
   }
@@ -220,7 +235,9 @@ export function createMachineUpdates(options: MachineUpdateOptions) {
   /** The same run's check once more. */
   function recheck(db: DatabaseSync, nodeId: string, runId: string): UpdateRun | Failure {
     const run = latestUpdate(db, nodeId);
-    return run?.runId === runId ? run : NO_CHECK;
+    if (run?.runId !== runId) return NO_CHECK;
+    changed(db, nodeId);
+    return latestUpdate(db, nodeId) ?? NO_CHECK;
   }
 
   const dispositions: Pick<RouterDispositionTable, "machine.update.check" | "machine.update.run" | "machine.update.output" | "machine.update.subscribe"> = {

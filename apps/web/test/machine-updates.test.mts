@@ -154,6 +154,7 @@ void test("a finished update hides once dismissed or past its five-minute window
 void test("a missing program remains visible after the Updated notice expires", () => {
   const run = ran("exited", { exitCode: 0, reportedBuild: WANTED, check: { state: "passed", reason: "Claude is missing" } });
   assert.equal(isUpdateShown(run, { runId: FIRST, completedAt: 1_000 }, 1_000 + UPDATED_NOTICE_TTL_MS), true);
+  assert.equal(isUpdateShown(run, { runId: FIRST, completedAt: 1_000, dismissed: true }, 1_000), false);
 });
 
 const report: HarnessReport = {
@@ -381,6 +382,11 @@ void test("a missing program appears beside Updated without Check again", () =>
     await line(page).getByText("Updated to aaaaaaa").waitFor();
     assert.equal(await line(page).getByText("Claude is missing").count(), 1);
     assert.equal(await line(page).getByRole("button", { name: "Check again" }).count(), 0);
+    assert.equal(await line(page).getByRole("button", { name: `Dismiss update for ${NODE}` }).count(), 1);
+    await line(page).getByRole("button", { name: `Dismiss update for ${NODE}` }).click();
+    await line(page).waitFor({ state: "detached" });
+    await listed(page, ran("exited", { exitCode: 0, reportedBuild: WANTED, check: { state: "passed", reason: "Claude is missing" } }));
+    assert.equal(await line(page).count(), 0);
   }));
 
 function updatedSnapshot(): FleetSnapshot {

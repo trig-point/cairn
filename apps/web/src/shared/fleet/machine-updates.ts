@@ -252,8 +252,8 @@ export function isUpdateShown(
   now: number = Date.now(),
 ): boolean {
   if (machineUpdateOutcome(run) !== "updated") return true;
-  if (run.check?.reason !== undefined) return true;
   const entry = normalizeSeenUpdate(seen);
+  if (run.check?.reason !== undefined && (entry?.runId !== run.id || entry.dismissed !== true)) return true;
   if (entry === undefined || entry.runId !== run.id) return false;
   if (entry.dismissed === true) return false;
   if (entry.completedAt !== undefined && now - entry.completedAt >= UPDATED_NOTICE_TTL_MS) return false;
