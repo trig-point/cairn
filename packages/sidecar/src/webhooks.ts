@@ -117,5 +117,3 @@ export function startWebhooks(options: Readonly<{
     finally { started.store.close(); }
   };
 }
-
-/** The secret, read through the handle the private-file check inspected; a refusal never carries the file's contents. */

@@ -1,5 +1,4 @@
 import { isAbsolute } from "node:path";
-import { inspectNativeFile } from "@cairn/host-service";
 import { DIRECTOR_INBOX_MAX_UNREAD_BYTES, DIRECTOR_MESSAGE_MAX_BYTES } from "@cairn/contract";
 import {
   RESET_NEWS_SOURCES, RESET_PROVIDER_NAMES, type ResetNewsStatus, type ResetProvider,
@@ -60,6 +59,7 @@ type Options = {
   post: (key: string, text: string, confirmation?: boolean) => boolean;
   onError: (error: unknown) => void;
   resetPosts?: unknown;
+  readSecret?: (path: string) => ReturnType<typeof readPrivateSecret>;
   now?: () => number;
   fetch?: (url: URL, options: RequestInit) => Promise<Response>;
 };
@@ -169,6 +169,26 @@ const SOURCES = [
   { id: "when", path: "/api/v1/latest.json", minimum: 5 * MINUTE_MS, parse: parseWhen },
 ] as const;
 
+class ResetResponseTooLarge extends Error {
+  constructor() { super("Reset response too large"); }
+}
+
+class PostsHttpError extends Error {
+  readonly status: number;
+
+  constructor(status: number) {
+    super("SocialData HTTP failure");
+    this.status = status;
+  }
+}
+
+function postsReadProblem(error: unknown): string {
+  if (error instanceof PostsHttpError) return `HTTP ${error.status}`;
+  if (error instanceof ResetResponseTooLarge) return "too large";
+  if (error instanceof DOMException && error.name === "TimeoutError") return "timed out";
+  return "unreadable answer";
+}
+
 async function readJson(response: Response, maxBytes = MAX_BYTES): Promise<unknown> {
   if (!response.ok || response.body === null) {
     await response.body?.cancel();
@@ -183,7 +203,7 @@ async function readJson(response: Response, maxBytes = MAX_BYTES): Promise<unkno
       const chunk = await stream.read();
       if (chunk.done) break;
       size += chunk.value.byteLength;
-      if (size > maxBytes) throw new Error("Reset response too large");
+      if (size > maxBytes) throw new ResetResponseTooLarge();
       body += decoder.decode(chunk.value, { stream: true });
     }
     return JSON.parse(body + decoder.decode()) as unknown;
@@ -277,7 +297,7 @@ export class ResetNews {
   private pending = false;
   private readonly options: Options;
   private providers: ResetProvider[] = [];
-  private posts?: PostsReading;
+  private posts: PostsReading | undefined;
   private postsKeyRetry = 0;
   private readonly readings = new Map<SourceId, { data: Parsed; readable: boolean; readAt?: number }>();
 
@@ -286,8 +306,10 @@ export class ResetNews {
   }
 
   read(): ResetNewsStatus | undefined {
+    if (!this.options.enabled() || this.stop.signal.aborted) return undefined;
+    if (this.options.resetPosts !== undefined && this.database === undefined) this.database = this.openDatabase();
     const providers = this.providers;
-    if (!this.options.enabled() || providers.length === 0) return undefined;
+    if (providers.length === 0) return undefined;
     const si = this.readings.get("si");
     return {
       si: si?.readable === true ? "read" : "unread",
@@ -356,6 +378,10 @@ export class ResetNews {
   private openDatabase(): Database {
     const database = openWalStore(this.options.path, "reset news", schema);
     try {
+      if (this.options.resetPosts !== undefined) {
+        this.posts = this.loadPosts(database);
+        this.providers = this.updateInstalled(database, {});
+      }
       for (const source of SOURCES) {
         const stored = database.prepare("SELECT data, readable FROM source_status WHERE id = ?").get(source.id);
         if (stored === undefined) continue;
@@ -418,7 +444,11 @@ export class ResetNews {
     const row = database.prepare("SELECT data FROM source_status WHERE id = 'posts'").get();
     if (row === undefined) return undefined;
     try {
-      return JSON.parse(String(row.data)) as PostsReading;
+      const reading = object(JSON.parse(String(row.data)));
+      if (reading === undefined || (reading.upTo !== null && !Number.isSafeInteger(reading.upTo))
+        || !["read", "incomplete", "unread", "unpaid", "refused"].includes(String(reading.status))
+        || !Array.isArray(reading.events)) throw new Error("Invalid stored reset reading");
+      return reading as PostsReading;
     } catch (error) {
       database.prepare("DELETE FROM source_status WHERE id = 'posts'").run();
       this.options.onError(new Error("Discarded stored SocialData reading", { cause: error }));
@@ -437,7 +467,7 @@ export class ResetNews {
     const path = settings?.keyPath;
     if (typeof path !== "string" || !isAbsolute(path) || Object.keys(settings ?? {}).length !== 1) return { kind: "refused" };
     try {
-      const key = await readPrivateSecret(path, inspectNativeFile, process.platform);
+      const key = await (this.options.readSecret ?? readPrivateSecret)(path);
       return typeof key === "string" && /^[!-~]+$/u.test(key) ? { kind: "ready", key } : { kind: "refused" };
     } catch (error) {
       return { kind: "refused", cause: error };
@@ -481,11 +511,11 @@ export class ResetNews {
       .map(event => [event.key, event]));
     const status = result.status === "read" && previous.upTo - POST_LOOKBACK < oldest ? "incomplete" : result.status;
     inTransaction(database, () => this.savePosts(database, { upTo: result.advance ? now : previous.upTo, status, events: [...events.values()] }));
-    if (result.cause !== undefined) this.options.onError(new Error("SocialData response unread"));
+    if (result.problem !== undefined) this.options.onError(new Error(`SocialData response unread: ${result.problem}`));
   }
 
   private async fetchPosts(key: string, since: bigint): Promise<{
-    status: PostsStatus; advance: boolean; events: Event[]; cause?: unknown;
+    status: PostsStatus; advance: boolean; events: Event[]; problem?: string;
   }> {
     const seen = new Set<string>();
     const events: Event[] = [];
@@ -498,13 +528,14 @@ export class ResetNews {
         for (const { id, event } of result.rows) {
           if (seen.has(id)) continue;
           seen.add(id);
-          if (event !== undefined && BigInt(id) > since && !id.includes(key) && !event.text?.includes(key)) events.push(event);
+          if (event !== undefined && BigInt(id) > since) events.push(event);
         }
         const next = result.cursor;
-        if (!next || next === cursor || seen.size === before) return { events, advance: true, status: "read" };
+        if (!next || seen.size === before) return { events, advance: true, status: "read" };
+        if (next === cursor) return { events, advance: true, status: "incomplete" };
         cursor = next;
       } catch (error) {
-        return { events, advance: false, status: page === 0 ? "unread" : "incomplete", cause: error };
+        return { events, advance: false, status: page === 0 ? "unread" : "incomplete", problem: postsReadProblem(error) };
       }
     }
     return { events, advance: true, status: "incomplete" };
@@ -523,6 +554,10 @@ export class ResetNews {
       await response.body?.cancel();
       return { kind: response.status === 402 ? "unpaid" : "refused" };
     }
+    if (!response.ok) {
+      await response.body?.cancel();
+      throw new PostsHttpError(response.status);
+    }
     const body = object(await readJson(response, 512 * 1024));
     if (!Array.isArray(body?.tweets) || (body.next_cursor != null && typeof body.next_cursor !== "string")) {
       throw new Error("Invalid SocialData response");
@@ -530,7 +565,6 @@ export class ResetNews {
     const rows = body.tweets.map(readPost).filter(row => row !== undefined);
     if (body.tweets.length > 0 && rows.length === 0) throw new Error("Unreadable SocialData rows");
     const next = typeof body.next_cursor === "string" ? body.next_cursor : undefined;
-    if (next?.includes(key)) throw new Error("Invalid SocialData cursor");
     return { kind: "data", rows, ...(next === undefined ? {} : { cursor: next }) };
   }
 

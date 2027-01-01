@@ -1,5 +1,5 @@
 import { DatabaseSync } from "node:sqlite";
-import { chmodSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, realpathSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import assert from "node:assert/strict";
@@ -965,9 +965,10 @@ const postRow = (id: string, full_text = "Reset coming soon", screen_name = "ths
   ({ id_str: id, full_text, user: { screen_name } });
 const postPage = (tweets: unknown[], next_cursor: string | null = null) => Response.json({ tweets, next_cursor });
 
-async function resetPostsFixture(context: TestContext, start = Date.parse(observedAt)) {
+async function resetPostsFixture(context: TestContext, start = Date.parse(observedAt), realKey = false) {
   const { ResetNews } = await import("../src/reset-news.ts");
-  const directory = realpathSync(await privateTempDirectory(join(tmpdir(), "cairn-reset-posts-")));
+  const prefix = join(tmpdir(), "cairn-reset-posts-");
+  const directory = realpathSync(realKey ? await privateTempDirectory(prefix) : mkdtempSync(prefix));
   const path = join(directory, "news.sqlite");
   const keyPath = join(directory, "posts-key");
   const key = "fake-credential-for-reset-tests";
@@ -982,6 +983,7 @@ async function resetPostsFixture(context: TestContext, start = Date.parse(observ
   const openNews = (...settings: [unknown?]) => {
     const news = new ResetNews({
       path, resetPosts: settings.length === 0 ? { keyPath } : settings[0], now: () => state.now, enabled: () => true,
+      ...(realKey ? {} : { readSecret: async (file: string) => existsSync(file) ? key : { refused: "missing fixture file" } }),
       accounts: () => ({ presence: { codex: true, gemini: true }, codexWeeks: [], samples: {
         codex: [{ id: "account", used: state.used, measuredAt: state.now, refreshAt: state.now + 8 * postsHour }],
       } }),
@@ -1095,7 +1097,7 @@ void test("SocialData saves partial reads and retries delivery across restart", 
 
 void test("SocialData bounds pages and validates rows before filtering reset text", async context => {
   for (const [mode, expected, count] of [
-    ["limit", "incomplete", 5], ["repeat", "read", 2], ["duplicates", "read", 2],
+    ["limit", "incomplete", 5], ["repeat", "incomplete", 2], ["duplicates", "read", 2],
     ["bad", "unread", 1], ["empty", "read", 2], ["filtered", "read", 1],
   ] as const) {
     const { state, requests, notices, openNews } = await resetPostsFixture(context);
@@ -1161,5 +1163,38 @@ void test("SocialData joins stored SI numeric aliases and lets landed text updat
     await openNews().poll();
     assert.deepEqual([...notices.keys()], [incident]);
     assert.match(notices.get(incident)!, firstSource === "si" ? /reset announced/u : /reset reported/u);
+  }
+});
+
+
+void test("SocialData restores status before polling and discards broken stored readings", async context => {
+  const { state, openNews, requests, inspect, errors } = await resetPostsFixture(context, Date.parse(observedAt), true);
+  const first = openNews();
+  state.posts = () => new Response(null, { status: 402 });
+  await first.poll();
+  assert.equal(first.read()?.posts, "unpaid");
+  first.close();
+  const restarted = openNews();
+  assert.equal(restarted.read()?.posts, "unpaid");
+  assert.equal(requests.length, 1);
+  restarted.close();
+  inspect(`UPDATE source_status SET data = '{"events":null}' WHERE id = 'posts' RETURNING id`);
+  const broken = openNews();
+  assert.equal(broken.read()?.posts, "unread");
+  assert.equal(inspect("SELECT id FROM source_status WHERE id = 'posts'").length, 0);
+  assert.deepEqual(errors, ["Error: Discarded stored SocialData reading"]);
+});
+
+void test("SocialData reports fixed causes for failed reads without response contents", async context => {
+  for (const [failure, expected] of [
+    [() => new Response("private response", { status: 503 }), "HTTP 503"],
+    [() => new Response("x".repeat(512 * 1024 + 1)), "too large"],
+    [() => new Response("private response"), "unreadable answer"],
+    [() => { throw new DOMException("private response", "TimeoutError"); }, "timed out"],
+  ] as const) {
+    const { state, openNews, errors } = await resetPostsFixture(context);
+    state.posts = failure;
+    await openNews().poll();
+    assert.deepEqual(errors, [`Error: SocialData response unread: ${expected}`]);
   }
 });

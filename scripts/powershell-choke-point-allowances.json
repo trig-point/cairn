@@ -2880,6 +2880,14 @@
       "arguments": "launch",
       "reason": "createGatewayCleanupPublisher: a parameter reaches publish"
     },
+    "packages/sidecar/src/private-secret.ts#readPrivateSecret": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "readPrivateSecret: a parameter reaches a PowerShell launch"
+    },
     "packages/sidecar/src/tracked-work-refresh.ts#startTrackedWork": {
       "value": [
         ""
@@ -2922,7 +2930,7 @@
       ],
       "result": [],
       "arguments": "launch",
-      "reason": "webhookGate: a parameter reaches readPrivateSecret; stores a PowerShell value callers can reach"
+      "reason": "webhookGate: a parameter reaches readPrivateSecret"
     },
     "scripts/bootstrap-checkout.mts#prepareCheckout": {
       "value": [
@@ -3351,6 +3359,9 @@
     },
     "packages/sidecar/src/credential-vault.ts#writeOwnerOnlyFile": {
       "reason": "writeOwnerOnlyFile starts PowerShell inside and hands callers data only"
+    },
+    "packages/sidecar/src/reset-news.ts#ResetNews": {
+      "reason": "ResetNews starts PowerShell inside and hands callers data only"
     },
     "packages/sidecar/src/sent-images.ts#SentImageStore": {
       "reason": "SentImageStore starts PowerShell inside and hands callers data only"
@@ -4267,6 +4278,14 @@
       "count": 6,
       "reason": "createGatewayCleanupPublisher in composeGatewayCleanupStatus; publish in createGatewayCleanupPublisher (3); qualifyDirectory in publish; readProtectedDocument in publish"
     },
+    "packages/sidecar/src/private-secret.ts": {
+      "count": 2,
+      "reason": "inspectNativeFile in readPrivateSecret (2)"
+    },
+    "packages/sidecar/src/reset-news.ts": {
+      "count": 1,
+      "reason": "readPrivateSecret in readPostsKey"
+    },
     "packages/sidecar/src/sent-images.ts": {
       "count": 1,
       "reason": "securePrivateDirectory in #openFolder"
@@ -4280,8 +4299,8 @@
       "reason": "a PowerShell string in updateCommandText; updateCommandText in updateCommands (3)"
     },
     "packages/sidecar/src/webhooks.ts": {
-      "count": 5,
-      "reason": "inspectNativeFile in readPrivateSecret; inspectNativeFile in webhookGate (2); readPrivateSecret in webhookGate; webhookGate in startWebhooks"
+      "count": 4,
+      "reason": "inspectNativeFile in webhookGate (2); readPrivateSecret in webhookGate; webhookGate in startWebhooks"
     },
     "scripts/bootstrap-checkout.mts": {
       "count": 23,
