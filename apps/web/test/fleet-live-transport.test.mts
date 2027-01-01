@@ -2886,11 +2886,11 @@ void test("a long drop holds the picture until five seconds after reconnect", (c
   context.mock.timers.enable({ apis: ["setTimeout", "Date"] });
   const original = new FixtureFleetSource("allLive").snapshot();
   const agents = original.agents.map((agent) => agent.id === "atlas-orch"
-    ? { ...agent, assignment: "question" as const, questionId: "question-atlas-orch" } : agent);
+    ? { ...agent, assignment: "question" as const, questionId: "question-atlas-orch" } : agent.id === "lattice-orch" ? { ...agent, feed: "dropped" as const, assignment: "question" as const, questionId: "question-lattice-orch" } : agent);
   const source = new LiveFleetSource({ initialSnapshot: { ...original, agents }, requireInputInference: true, monotonicNow: () => Date.now() });
   source.setNegotiatedVersion(PROTOCOL_VERSION_MAX);
   source.markTransportUnavailable();
-  assert.equal(needsYouForDisplay(source.snapshot()).find((item) => item.id === "atlas-orch")?.stale, false);
+  assert.deepEqual(needsYouForDisplay(source.snapshot()).map((item) => [item.id, item.stale]), [["atlas-orch", false], ["lattice-orch", true]]);
   context.mock.timers.tick(5_000);
   assert.equal(source.snapshot().transport.noticeDelay, "finished");
   assert.equal(needsYouForDisplay(source.snapshot()).find((item) => item.id === "atlas-orch")?.stale, true);

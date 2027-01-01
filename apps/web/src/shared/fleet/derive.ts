@@ -109,7 +109,7 @@ export function fleetForDisplay(snapshot: FleetSnapshot): FleetSnapshot {
 
 export function needsYouForDisplay(snapshot: FleetSnapshot): NeedsYouItem[] {
   const held = snapshot.display?.heldMachines ?? [];
-  return needsYouItems(fleetForDisplay(snapshot)).map((item) => held.includes(item.machine) ? { ...item, stale: snapshot.transport.noticeDelay === "finished" } : item);
+  return needsYouItems(fleetForDisplay(snapshot)).map((item) => held.includes(item.machine) ? { ...item, stale: item.stale || snapshot.transport.noticeDelay === "finished" } : item);
 }
 
 export function sessionLeaseKeys(
