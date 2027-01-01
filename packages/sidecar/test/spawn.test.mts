@@ -2117,10 +2117,17 @@ void test("decision start notices follow the starting crew and its tracked proje
       if (scenario.subject === "unscoped") return { via: "command" as const, agent: "missing" };
       return undefined;
     }
-    function verifyScenario(scenario: typeof scenarios[number]) {
+    function rowsForScenario(scenario: typeof scenarios[number]) {
+      if (scenario.subject === "closed" || scenario.subject === "web-hidden") return [];
+      return [scenario.subject === "sessionless" ? { ...crew, agent_session: null } : crew,
+        scenario.subject === "web-lanes" ? { ...lane, lane_ticket: "FOX-1" } : lane,
+        ...(scenario.subject === "duplicate" ? [rawAgent("duplicate", { name: "crew-one", role: "orchestrator" })] : [])];
+    }
+    function prepareScenario(scenario: typeof scenarios[number]) {
       const missing = scenario.subject === "web-missing" || scenario.subject === "gone";
-      assert.equal(store.setOrchestratorName(itemId, scenario.subject === "web-hidden" || scenario.subject === "web-fleet-fails" || scenario.subject === "web-unnamed" || scenario.subject === "web-lanes" || scenario.subject === "web-stale" || scenario.subject === "web-unread" || scenario.subject === "lost" ? null : missing ? "missing-crew" : "crew-one").kind, "saved");
-      source.emit(agentList([...(scenario.subject === "closed" || scenario.subject === "web-hidden" ? [] : [scenario.subject === "sessionless" ? { ...crew, agent_session: null } : crew, scenario.subject === "web-lanes" ? { ...lane, lane_ticket: "FOX-1" } : lane]), ...(scenario.subject === "duplicate" ? [rawAgent("duplicate", { name: "crew-one", role: "orchestrator" })] : [])]));
+      const unnamed = ["web-hidden", "web-fleet-fails", "web-unnamed", "web-lanes", "web-stale", "web-unread", "lost"].includes(scenario.subject);
+      assert.equal(store.setOrchestratorName(itemId, unnamed ? null : missing ? "missing-crew" : "crew-one").kind, "saved");
+      source.emit(agentList(rowsForScenario(scenario)));
       manager.emit(agentList("noReceiver" in scenario ? [] : [director]));
       const unreadProject = scenario.subject === "web-unread" ? store.register({ projectRef: { connectionId: "tracker", externalId: "unread" }, words: "Other project", tier: "now", doneCheck: { kind: "merged-prs" } }) : undefined;
       if ("offlineLane" in scenario) { away.open(++awayGeneration); away.emit(agentList([crew, { ...lane, lane_ticket: "FOX-1" }])); away.close("test feed lost"); }
@@ -2128,6 +2135,10 @@ void test("decision start notices follow the starting crew and its tracked proje
       if (scenario.subject === "web-stale") source.open(2);
       if ("missingRoster" in scenario) source.close("test feed lost");
       if ("thirdAway" in scenario) away.close("test feed lost");
+      return { missing, unreadProject };
+    }
+    function verifyScenario(scenario: typeof scenarios[number]) {
+      const { missing, unreadProject } = prepareScenario(scenario);
       const writes: { sessionId: string; text: string }[] = [], errors: unknown[] = [];
       const recipients = (subject: Parameters<typeof crewNoticeTargets>[1]) => crewNoticeTargets(feed, subject, () => {
         if ("unreadDirector" in scenario) throw new Error("Director unreadable");
