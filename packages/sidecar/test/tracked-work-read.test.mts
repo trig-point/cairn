@@ -1841,7 +1841,8 @@ void test("host workflow setting reports store read and write errors", (context)
   assert.equal(added.kind, "registered");
   store.workflowSetting = () => { throw new Error("read failed"); };
   store.setWorkflowOverride = () => { throw new Error("write failed"); };
-  const command = (value: object) => call("tracked-work.workflow-setting.request", JSON.stringify({ itemId: added.itemId, ...value }), { setupHostCurrent: () => true });
+  const proof = { setupHostCurrent: () => true };
+  const command = (value: object) => call("tracked-work.workflow-setting.request", JSON.stringify({ itemId: added.itemId, ...value }), proof);
   assert.partialDeepStrictEqual(command({}), { type: "error", code: "internal", message: "Workflow setting not read" });
   assert.partialDeepStrictEqual(command({ value: null }), { type: "error", code: "internal", message: "Workflow setting not saved" });
   assert.deepEqual(diagnostics, ["Tracked work workflow setting failed: read failed", "Tracked work workflow setting failed: write failed"]);
