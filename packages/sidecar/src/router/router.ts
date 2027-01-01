@@ -69,6 +69,14 @@ export type RouterHandlerContext = Readonly<{
   terminate(reason: string): void;
 }>;
 
+export function isAutomationConnection(context: RouterHandlerContext): boolean {
+  return context.laneNodeId !== undefined || context.automationExpiresAt !== undefined;
+}
+
+export function usesBrowserDisplay(context: RouterHandlerContext): boolean {
+  return context.browserSocket === true && !isAutomationConnection(context) && context.setupHostCurrent === undefined;
+}
+
 export type RouterHandler<TMessageType extends ClientMessageType> = (
   message: Extract<ClientMessage, { type: TMessageType }>,
   context: RouterHandlerContext,
@@ -104,7 +112,7 @@ export type MessageRouterOptions = Readonly<{
   maxUsageSnapshotBytes?: number;
   /** Sent beside the snapshot, and left out like Gemini's part when it fails. */
   readBalancerMachines?: () => BalancerMachines;
-  readFleetHealth?: () => Promise<FleetHealthSnapshotMessage["readings"]>;
+  readFleetHealth?: (browserDisplay: boolean) => Promise<FleetHealthSnapshotMessage["readings"]>;
   readReviewCredentials?: () => NonNullable<FleetHealthSnapshotMessage["reviewCredentials"]>;
   readGatewayKeyFailures?: () => FleetHealthSnapshotMessage["gatewayKeyFailures"];
   readDisks?: () => NonNullable<FleetHealthSnapshotMessage["disks"]>;
@@ -622,7 +630,7 @@ export class MessageRouter {
     } else {
       let reply: ServerMessage;
       try {
-        const readings = await this.options.readFleetHealth();
+        const readings = await this.options.readFleetHealth(usesBrowserDisplay(context));
         reply = { type: "fleet.health.snapshot", requestId: parseResult.data.requestId, version: "1", readings, ...this.machineHealth() };
       } catch {
         reply = { type: "error", requestId, code: "internal", message: "Fleet Health unavailable" };

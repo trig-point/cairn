@@ -149,7 +149,7 @@ function countedObservations(context: TestContext) {
     };
     return database;
   } });
-  return { store, database: database!, counts };
+  return { store, database: database!, counts, path };
 }
 
 function itemId(result: ReturnType<TrackedWorkStore["register"]>): string {
@@ -2453,4 +2453,68 @@ void test("CAI-7895: recentRequiredCheckRepositories returns repositories with a
   assert.equal(store.saveRequiredChecks("trig-point/fresh-fail", { failure: "http-503", branches: new Map() }, "2026-12-08T01:05:00.000Z").kind, "saved");
   assert.deepEqual(store.recentRequiredCheckRepositories("2026-12-08T01:00:00.000Z"), ["trig-point/fresh-fail", "trig-point/fresh-read"]);
   store.close();
+});
+
+void test("pull request status chooses the newest confirmed read across its names", context => {
+  const store = openStore(scratch(context, () => store.close()));
+  const scope = { role: "pr-status" } as const;
+  const former = ref("owner/old#7", "github");
+  const present = ref("Owner/NeW#7", "github-work");
+  const addresses = ["OWNER/OLD#7", "owner/new#7"];
+  assert.deepEqual(store.readPullRequestStatus(addresses), { outcome: "unread" });
+  const save = (subject: ExternalRef, state: "closed" | "open" | "merged") => {
+    const snapshot = { repositoryRef: ref("owner/new", subject.connectionId), state, draft: false, checks: "none", headOid: "a".repeat(40) } as const;
+    assert.equal(store.commitRefresh(begin(store, subject, scope), read(snapshot)).kind, "accepted");
+  };
+  const state = (expected: "closed" | "open" | "merged") => {
+    const readStatus = () => stored(store.readPullRequestStatus(addresses)).confirmed?.snapshot?.state;
+    assert.equal(readStatus(), expected);
+    assert.equal(store.withObservationRows(readStatus), expected);
+  };
+  save(former, "closed");
+  save(present, "open");
+  save(ref("owner/other#7", "github"), "merged");
+  state("open");
+  assert.equal(store.commitRefresh(begin(store, former, scope), failed).kind, "accepted");
+  state("open");
+  assert.equal(store.commitRefresh(begin(store, ref("owner/new#7", "github-other"), scope), absent).kind, "accepted");
+  state("open");
+  save(former, "closed");
+  state("closed");
+  save(former, "open");
+  state("open");
+  save(present, "merged");
+  state("merged");
+});
+
+void test("batched PR status follows changed rows and writes from another connection", context => {
+  const { store, counts, path } = countedObservations(context);
+  const scope = { role: "pr-status" } as const;
+  const repository = "owner/engine";
+  const subject = ref(`${repository}#7`, "github");
+  const snapshot = { repositoryRef: ref(repository, "github"), draft: false, checks: "none", headOid: "a".repeat(40) } as const;
+  const save = (writer: TrackedWorkStore, state: "open" | "closed" | "merged") =>
+    assert.equal(writer.commitRefresh(begin(writer, subject, scope), read({ ...snapshot, state })).kind, "accepted");
+  const status = () => store.withObservationRows(() => store.readPullRequestStatus([subject.externalId]));
+  const state = () => stored(status()).confirmed?.snapshot?.state;
+
+  save(store, "open");
+  assert.equal(state(), "open");
+  const before = { ...counts };
+  save(store, "closed");
+  assert.equal(state(), "closed");
+  assert.equal(counts.keys - before.keys, 1);
+
+  assert.equal(store.dropFiledUnder(new Set([repository])).kind, "dropped");
+  assert.deepEqual(status(), { outcome: "unread" });
+  save(store, "open");
+  assert.equal(state(), "open");
+
+  const other = openStore(path);
+  try {
+    save(other, "merged");
+    assert.equal(state(), "merged");
+  } finally {
+    other.close();
+  }
 });

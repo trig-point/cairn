@@ -7,6 +7,9 @@ import {
   liveFaultSchema,
 } from "../director-inbox.ts";
 import {
+  pullRequestAuthorshipSchema,
+} from "../pull-request-authorship.ts";
+import {
   mergeCheckAnswerSchema,
   pullVerificationSchema,
 } from "../github-pull-request.ts";
@@ -1010,6 +1013,7 @@ export const pullRequestAgentResultSchema = zod.object({
       "node": zod.string().min(1),
       "ticket": zod.string().min(1).optional(),
     }).strip()),
+    "authorship": pullRequestAuthorshipSchema.optional(),
     "reason": zod.string().optional(),
   }).strict(), zod.object({
     "kind": zod.literal("named"),

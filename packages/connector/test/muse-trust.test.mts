@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
-import { checkRunTrust } from "../src/index.ts";
+import { checkRunTrust } from "../src/trust/muse-trust.ts";
 
 type Sandbox = Readonly<{
   root: string;
@@ -22,6 +22,28 @@ async function makeSandbox(context: test.TestContext): Promise<Sandbox> {
   await mkdir(outside, { recursive: true });
   return { root, home, spawnRoot, outside };
 }
+
+void test("waiting Muse launch requires existing trust for the exact workspace", async context => {
+  const sandbox = await makeSandbox(context);
+  const folder = join(sandbox.spawnRoot, "worktree");
+  const museTrustFile = join(sandbox.root, "trust.json");
+  await mkdir(folder);
+  const readTrust = () => checkRunTrust({ kind: "muse", workingDirectory: folder, spawnRoot: sandbox.spawnRoot,
+    homeDirectory: sandbox.home, museTrustFile });
+  assert.equal(await readTrust(), "outside-spawn-root");
+  const cases = [
+    { schema_version: 1, projects: { [folder]: { decision: "trusted" } }, expected: "already-trusted" },
+    { schema_version: 1, projects: { [sandbox.spawnRoot]: { decision: "trusted" } }, expected: "outside-spawn-root" },
+    { schema_version: 1, projects: { [folder]: { decision: "denied" } }, expected: "outside-spawn-root" },
+    { schema_version: 2, projects: { [folder]: { decision: "trusted" } }, expected: "failed" },
+  ] as const;
+  for (const { expected, ...record } of cases) {
+    const contents = JSON.stringify(record);
+    await writeFile(museTrustFile, contents);
+    assert.equal(await readTrust(), expected);
+    assert.equal(await readFile(museTrustFile, "utf8"), contents);
+  }
+});
 
 void test("muse trust is seeded for directories strictly inside spawnRoot", async (context) => {
   const sandbox = await makeSandbox(context);

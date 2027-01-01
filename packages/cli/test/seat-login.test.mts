@@ -192,13 +192,20 @@ socket.once("data", () => { socket.destroy(); });
   assert.deepEqual((await run("not-answering")).seats, both("unavailable", "pool", "The gateway answered HTTP 407"));
 
   configure("broken", "{");
-  rmSync(join(bin, "codex-reviews"));
-  const broken = await run("unreadable", undefined, withCodex);
-  assert.deepEqual(broken.seats.filter(seat => String(seat[2]).startsWith("The Cairn config could not be read")).length, 3);
-  assert.equal(existsSync(join(bin, "codex-reviews")), false);
-  const alone = await run("unreadable-codex-only", undefined, codexOnly);
-  assert.match(String(alone.seats[0]![2]), /^The Cairn config could not be read/u);
-  assert.equal(broken.launches, "");
+  rmSync(join(bin, "launches"), { force: true });
+  rmSync(join(bin, "codex-reviews"), { force: true });
+  for (const [id, seats, count] of [["unreadable", withCodex, 3], ["unreadable-codex-only", codexOnly, 1]] as const) {
+    const output: string[] = [];
+    const refusals: string[] = [];
+    const exitCode = await runReviewPanelCommand(panelArgs(id, seats), line => output.push(line),
+      { admissionDirectory: directory, openAdmission: () => assert.fail("Unavailable reviewers entered admission"),
+        onRefusal: line => refusals.push(line) });
+    assert.deepEqual([exitCode, output], [2, []], id);
+    assert.equal(refusals.length, 1, id);
+    assert.equal([...refusals[0]!.matchAll(/The Cairn config could not be read/gu)].length, count, id);
+    assert.equal(existsSync(join(bin, "launches")), false, id);
+    assert.equal(existsSync(join(bin, "codex-reviews")), false, id);
+  }
 });
 
 void test("only a reviewer that is plainly not set up is called so", posix, context => {

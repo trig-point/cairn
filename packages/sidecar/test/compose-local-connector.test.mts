@@ -103,7 +103,10 @@ import { CODEX_EMPTY_PROMPT_SCREEN } from "./feed-question-harness.mts";
 import { SteppedClock } from "./spawn-stages-harness.mts";
 import { useTemporaryStateHome } from "./private-file-fixtures.mts";
 
-beforeEach(context => useTemporaryStateHome(context));
+beforeEach(context => {
+  writeSync(2, `Test started: ${context.name}\n`);
+  return useTemporaryStateHome(context);
+});
 
 let pendingPhase = "world setup";
 function inPhase<TValue>(name: string, operation: () => Promise<TValue>): Promise<TValue> {
@@ -439,6 +442,7 @@ async function openRawControlLeg(
     capabilities?: readonly UplinkActionName[];
     protocolVersion?: number;
     managedPlacement?: true;
+    terminals?: true;
     os?: MachineOs;
     onFrame?: (frame: SidecarToConnectorFrame, socket: WebSocket) => void;
   }> = {},
@@ -461,6 +465,7 @@ async function openRawControlLeg(
       forkCommit: "8504e5cf4fd5cc0cbe7558fd730be42f6fab3dc8",
       daemonProtocolVersion: 20,
       ...(options.managedPlacement === true ? { managedPlacement: 1 as const } : {}),
+      ...(options.terminals === true ? { terminals: true as const } : {}),
       ...(options.os === undefined ? {} : { os: options.os }),
       ...(options.capabilities === undefined ? {} : { capabilities: options.capabilities }),
     }));
@@ -1540,6 +1545,81 @@ void test("load-timer recovery clears the slot after an operator releases a laun
   });
 });
 
+void test("launch recovery keeps a waiting replacement whose terminal moved", async context => {
+  context.mock.timers.enable({ apis: ["setInterval"] });
+  for (const status of ["occupied", "unknown", "empty", "reidentified", "replaced", "replaced-empty", "replaced-live"] as const) {
+  await withLocalWorld(async world => {
+    const composed = await composeWith(world, [world.remoteRow]);
+    const database = new DatabaseSync(`${world.statePath}.lane-attempts.sqlite`);
+    const launches = new Launches(database);
+    const source = { nodeId: REMOTE_NODE_ID, paneId: "source-pane", terminalId: "source-terminal",
+      cairnAgentId: crypto.randomUUID(), occurrenceId: "source-occurrence" };
+    const launch = launches.transaction(() => launches.insert(crypto.randomUUID(),
+      { nodeId: REMOTE_NODE_ID, generation: 1, management: true }, { agentName: "replacement", harness: "codex",
+        waitingStart: { source, workingDirectory: world.root, permissionMode: "default", repository: "example/repo" } }, source));
+    launches.bind(launch, "old-pane", "new-terminal");
+    const replacementId = crypto.randomUUID();
+    launches.arm(launch, "old-pane", replacementId);
+    launches.finish(launch);
+    if (status === "reidentified") {
+      const otherSource = { ...source, cairnAgentId: crypto.randomUUID() };
+      const other = launches.transaction(() => launches.insert(crypto.randomUUID(), { nodeId: REMOTE_NODE_ID, generation: 1, management: false },
+        { agentName: "other", harness: "codex", waitingStart: { source: otherSource, workingDirectory: world.root, permissionMode: "default", repository: "example/repo" } }, otherSource));
+      launches.bind(other, "other-pane", "other-terminal");
+      launches.arm(other, "other-pane", crypto.randomUUID());
+      launches.finish(other);
+    }
+    const reads: SidecarToConnectorFrame[] = [];
+    let remote: RawControlLeg | undefined;
+    try {
+      remote = await openRawControlLeg(composed, world.lastUplinkPort, REMOTE_NODE_ID, REMOTE_SECRET, "moved-terminal", {
+        capabilities: ["pane.occupancy"], terminals: true,
+        onFrame(frame, socket) {
+          if (frame.type === "connector.fence") {
+            socket.send(serializeFrame({ type: "connector.fence.ack", fence: frame.fence, legId: "moved-terminal", daemonGeneration: 1 }));
+          }
+          if (frame.type !== "connector.action.request") return;
+          if (frame.action === "terminal.list" || frame.action === "pane.occupancy") reads.push(frame);
+          if (frame.action === "terminal.list") socket.send(serializeFrame({ type: "connector.action.reply", requestId: frame.requestId,
+            action: frame.action, outcome: "ok", result: { terminals: [], panes: [
+              status === "replaced-live" && reads.filter(read => read.type === "connector.action.request" && read.action === "terminal.list").length > 1
+                ? { paneId: "old-pane", state: "live" } : status.startsWith("replaced") ? { paneId: "old-pane", state: "replaced" } :
+                { paneId: "old-pane", state: "gone", movedTo: { paneId: "moved-pane", workspaceId: "workspace" } }] } }));
+          if (frame.action === "pane.occupancy") socket.send(serializeFrame({ type: "connector.action.reply", requestId: frame.requestId,
+            action: frame.action, outcome: "ok", result: { status: status === "reidentified" || status === "replaced" ? "occupied" : status === "replaced-empty" || status === "replaced-live" ? "empty" : status } }));
+        },
+      });
+      const agents = status === "reidentified" ? [{ terminal_id: "changed-terminal", pane_id: "moved-pane", workspace_id: "workspace",
+        agent: "codex", name: "replacement", agent_status: "working", cairn_agent_id: replacementId, cairn_agent_id_status: "bound",
+        agent_session: { agent: "codex", source: "herdr:codex", kind: "id", value: "session" } }] : [];
+      remote.socket.send(serializeFrame({ type: "connector.feed", event: { event: "agent.list", fresh: true, agents } }));
+      await waitForCondition(() => composed.readFleetOccupancy().nodes[REMOTE_NODE_ID]?.slotOccupancy === agents.length, "known inventory");
+      const waitForRead = (count: number) => waitForCondition(() => {
+        context.mock.timers.tick(DEFAULT_CONNECTOR_UPLINK_KEEPALIVE_INTERVAL_MILLISECONDS);
+        return reads.length >= count;
+      }, `recovery read ${count} of the replacement`);
+      await waitForRead(1);
+      if (status === "reidentified") {
+        assert.partialDeepStrictEqual(reads[0], { action: "terminal.list", payload: { panes: [{ paneId: "other-pane" }] } });
+        assert.equal(launches.read(launch.id)?.held, 1);
+        return;
+      }
+      assert.partialDeepStrictEqual(reads[0], { action: "terminal.list", payload: { panes: [{ paneId: "old-pane", terminalId: "new-terminal" }] } });
+      await waitForCondition(() => {
+        context.mock.timers.tick(DEFAULT_CONNECTOR_UPLINK_KEEPALIVE_INTERVAL_MILLISECONDS);
+        return launches.read(launch.id)?.held === 0 || (status !== "empty" && status !== "replaced-empty" && reads.length >= (status === "replaced-live" ? 4 : 3));
+      }, "recovery result");
+      assert.partialDeepStrictEqual(reads[1], { action: "pane.occupancy", payload: { paneId: status.startsWith("replaced") ? "old-pane" : "moved-pane" } });
+      assert.equal(launches.read(launch.id)?.held, status === "empty" || status === "replaced-empty" ? 0 : 1, status);
+    } finally {
+      remote?.socket.terminate();
+      database.close();
+      await composed.close();
+    }
+  });
+  }
+});
+
 void test("a replaced connection does not end a running agent, and a confirmed end survives host restart", async () => {
   await withLocalWorld(async world => {
     let now = Date.now();
@@ -2311,7 +2391,8 @@ async function assertRelayWithRemoteSource(sidecar: ComposedSidecar, port: numbe
 }
 
 void test("managed resume recovery waits for a matching provider session across restarts", async () => {
-  for (const loss of ["daemon-reply", "uplink-reply", "replacement", "connector-reset", "refusal"] as const) await withLocalWorld(async world => {
+  for (const loss of ["daemon-reply", "uplink-reply", "uplink-background", "replacement", "connector-reset", "refusal"] as const) await withLocalWorld(async world => {
+    const uplinkLoss = loss === "uplink-reply" || loss === "uplink-background";
     const sessionId = "09f906d2-be78-4689-949a-7f737e528dc2";
     const keptId = "f73956b8-0748-46e7-b55e-f34d8a0531fd";
     const rosterPath = join(world.root, "dispatch-roster.json");
@@ -2326,7 +2407,7 @@ void test("managed resume recovery waits for a matching provider session across 
     let savedLaunch: unknown;
     const daemon = new CompositionFeedServer(world.daemonSocketPath, {
       startAgent: agent => {
-        const launched = { ...agent, agent_session: loss === "uplink-reply" ? tuple : null, interactive_ready: true };
+        const launched = { ...agent, agent_session: uplinkLoss ? tuple : null, interactive_ready: true };
         agentShown.resolve(launched);
         return launched;
       },
@@ -2411,7 +2492,7 @@ void test("managed resume recovery waits for a matching provider session across 
         sample.resolve({ shell_pid: 100, foreground_process_group_id: 200, foreground_processes: [{ pid: 200 }] });
       }
       assert.deepEqual(reading()?.launchCredits, []);
-      if (loss === "uplink-reply") {
+      if (uplinkLoss) {
         const original = browser;
         browser = await openBrowser(sidecar.address.port, "duplicate-after-dispatch", token);
         try {
@@ -2431,6 +2512,16 @@ void test("managed resume recovery waits for a matching provider session across 
       if (loss === "connector-reset") connector.start();
       browser = await openBrowser(sidecar.address.port, "resume-retry", token);
       await enroll();
+      if (loss === "uplink-background") {
+        assert.ok(agent !== undefined);
+        publish(agent);
+        const attempts = new DatabaseSync(`${world.statePath}.lane-attempts.sqlite`, { readOnly: true });
+        try {
+          await waitForCondition(() => attempts.prepare("SELECT json_extract(state, '$.reply.sessionId') AS session FROM lane_attempts").get()?.session === sessionId, "background recovery saved reply");
+        } finally { attempts.close(); }
+        assert.ok(frames.map(parseSidecarFrame).some(frame => frame.type === "connector.action.request"
+          && frame.action === "agent.start.attempt" && frame.payload.revoke));
+      }
       const pending = await reply("web-spawn-2");
       if (loss === "refusal") {
         assert.deepEqual(pending, { type: "error", requestId: "web-spawn-2", code: "spawn-failed", message: "Start refused (invalid-payload)", dispatch: "dispatch unconfirmed" });
@@ -2439,7 +2530,7 @@ void test("managed resume recovery waits for a matching provider session across 
         assert.equal(daemon.requestsFor("workspace.create").length, 1);
         return;
       }
-      if (loss !== "uplink-reply") {
+      if (!uplinkLoss) {
         assert.ok(pending?.type === "agent.spawn.placement");
         const { reason, ...facts } = pending;
         assert.deepEqual(facts, { type: "agent.spawn.placement", requestId: "web-spawn-2", status: "replay", nodeId: LOCAL_NODE_ID });
@@ -2448,6 +2539,10 @@ void test("managed resume recovery waits for a matching provider session across 
         assert.deepEqual(reading()?.launchCredits, []);
         assert.partialDeepStrictEqual(await reply("capacity", "bc02ac66-b401-4d08-93ad-b9da708b3d54"),
           { status: "reusable", message: "Machine at lane capacity" });
+      } else {
+        assert.ok(pending?.type === "agent.spawn.placement");
+        assert.partialDeepStrictEqual(pending, { type: "agent.spawn.placement", requestId: "web-spawn-2", status: "replay", nodeId: LOCAL_NODE_ID });
+        if (pending?.result !== undefined) assert.partialDeepStrictEqual(pending.result, { sessionId, cairnAgentId: keptId });
       }
       if (loss !== "replacement" && agent !== undefined) {
         browser.socket.send(JSON.stringify({ type: "agent.feed.subscribe", requestId: "resumed-feed" }));
@@ -2456,7 +2551,7 @@ void test("managed resume recovery waits for a matching provider session across 
         const recovered = await reply("recovered");
         assert.equal(reading()?.slotOccupancy, 1);
         assert.equal(reading()?.launchCredits.length, 1);
-        if (loss === "uplink-reply") {
+        if (uplinkLoss) {
           assert.partialDeepStrictEqual(recovered, { status: "replay", result: { sessionId, cairnAgentId: keptId } });
           await browser.close();
           await sidecar.close();
@@ -2478,10 +2573,10 @@ void test("managed resume recovery waits for a matching provider session across 
       assert.equal(daemon.requestsFor("workspace.create").length, 1);
       assert.equal(daemon.requestsFor("agent.start").length, 1);
       assert.equal(daemon.requestsFor("agent.prompt").length, 0);
-      await waitForCondition(() => frames.map(parseSidecarFrame).some(frame => frame.type === "connector.action.request"
-        && frame.action === "agent.start.attempt" && !frame.payload.revoke), "recovery attempt requested");
-      assert.ok(frames.map(parseSidecarFrame).some(frame => frame.type === "connector.action.request"
-        && frame.action === "agent.start.attempt" && !frame.payload.revoke));
+      const recoveredAttempt = () => frames.map(parseSidecarFrame).some(frame => frame.type === "connector.action.request"
+        && frame.action === "agent.start.attempt" && (frame.payload.revoke === false || uplinkLoss && frame.payload.revoke === true));
+      await waitForCondition(recoveredAttempt, "recovery attempt requested");
+      assert.ok(recoveredAttempt());
     } finally {
       sample.resolve(undefined);
       try {
