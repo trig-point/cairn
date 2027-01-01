@@ -104,6 +104,32 @@ void test("a reply read waits through a machine disconnect and resumes the check
   });
 });
 
+for (const stage of ["reply", "kill"] as const) {
+  void test(`a machine disconnect at the agent deadline stays named during ${stage}`, SOCKET_TEST, async () => {
+    const clock = new SteppedClock();
+    let markerSent = false;
+    let disconnected = false;
+    await withPlane({ onRequest: message => {
+      if (message.type === "session.prompt" && message.requestId === "setup-check-prompt") markerSent = true;
+    }, requestReplies: message => {
+      const reading = stage === "reply" && markerSent && message.type === "transcript.read";
+      const claiming = stage === "kill" && message.type === "lease.claim" && message.requestId.startsWith("check-lease");
+      if (disconnected || (!reading && !claiming)) return undefined;
+      disconnected = true;
+      return [{ type: "error", requestId: message.requestId, code: "machine-not-connected", message: "Machine is not connected." }];
+    } }, async ({ runtime }) => {
+      const result = await checkPlaneAgent(INPUT, {}, { ...runtime, agentClock: clock, pause: () => {
+        if (!disconnected) return Promise.resolve();
+        clock.step();
+        return Promise.reject(new Error("The agent deadline passed."));
+      } });
+      assert.equal(result.stage, stage);
+      assert.equal(result.code, "machine-not-connected");
+      assert.match(result.reason ?? "", /Machine linux-member is not connected\./u);
+    });
+  });
+}
+
 void test("a terminal read waits through a machine disconnect and resumes the check", SOCKET_TEST, async () => {
   let markerSent = false;
   let refused = false;
@@ -244,6 +270,245 @@ void test("Gemini's immediate brief reply completes with one marker and leaves t
   assert.equal(checkPrompts[0]?.type === "session.prompt" ? checkPrompts[0].prompt : undefined, `Reply with exactly ${MARKER}. Do not use tools.`);
   assert.deepEqual(plane.received.filter(message => message.type === "transcript.read").map(message => message.vendor), ["gemini", "gemini"]);
 }));
+
+void test("Gemini accepts whitespace around its initial READY answer", SOCKET_TEST, async () => {
+  await withPlane({ briefTranscript: { items: [reply({ text: "  READY\n" })] } }, async ({ plane, runtime }) => {
+    const result = await checkPlaneAgent({ ...INPUT, kind: "gemini" }, {}, runtime);
+    assert.equal(result.ok, true, result.reason);
+    assert.equal(markers(plane).length, 1);
+  });
+});
+
+void test("an agent that answers but stays busy is named as not ready", SOCKET_TEST, async () => {
+  const clock = new SteppedClock();
+  let readyRead = false;
+  await withPlane({ readingAfterBrief: "running" }, async ({ runtime }) => {
+    const openPlane: OpenPlaneConnection = async (endpoint, signal) => {
+      const connection = await openPlaneConnection(endpoint, signal);
+      return { ...connection, waitFor: (match, waitSignal, fromIndex) => {
+        if (readyRead && fromIndex !== undefined) queueMicrotask(() => clock.step());
+        return connection.waitFor(message => {
+          const result = match(message);
+          if (message.type === "transcript.page" && message.items.some(item => item.kind === "agent" && item.text === "READY")) readyRead = true;
+          return result;
+        }, waitSignal, fromIndex);
+      } };
+    };
+    const result = await checkPlaneAgent(INPUT, {}, { ...runtime, openPlane, agentClock: clock });
+    assert.match(result.reason ?? "", /answered but didn't become ready/u);
+    assert.doesNotMatch(result.reason ?? "", /didn't answer/u);
+  });
+});
+
+void test("an answer at 118 seconds gets the full cleanup limit", SOCKET_TEST, async () => {
+  const clock = new SteppedClock();
+  const closing = Promise.withResolvers<Extract<ClientMessage, { type: "agent.kill" }>>();
+  let prompted = false;
+  await withPlane({ onRequest: message => {
+    if (message.type === "session.prompt" && message.requestId === "setup-check-prompt") prompted = true;
+    if (message.type === "transcript.read" && prompted) clock.advance(118_000);
+    if (message.type === "agent.kill") closing.resolve(message);
+  }, requestReplies: message => message.type === "agent.kill" ? [] : undefined }, async ({ plane, runtime }) => {
+    const pending = checkPlaneAgent(INPUT, {}, { ...runtime, agentClock: clock });
+    const kill = await closing.promise;
+    clock.advance(2_000);
+    plane.broadcast({ ...kill, type: "agent.kill.ack", daemonResult: "accepted" });
+    plane.broadcast({ ...GONE, sessionId: kill.sessionId });
+    const result = await pending;
+    assert.equal(result.ok, true, result.reason);
+    assert.equal(result.cleanup, "gone");
+  });
+});
+
+void test("an agent that answered has 30 seconds to close", SOCKET_TEST, async () => {
+  const clock = new SteppedClock();
+  const controller = new AbortController();
+  const closing = Promise.withResolvers<void>();
+  let cleanupCalls = 0;
+  await withPlane({ onRequest: message => { if (message.type === "agent.kill") closing.resolve(); },
+    requestReplies: message => message.type === "agent.kill" ? [] : undefined }, async ({ runtime }) => {
+    const pending = checkPlaneAgent(INPUT, {}, { ...runtime, signal: controller.signal, agentClock: clock,
+      cleanupSignal: () => { cleanupCalls += 1; return AbortSignal.abort(); } });
+    try {
+      await closing.promise;
+      assert.equal([...clock.callbacks.values()][0]?.at, 30_000);
+      clock.advance(29_999);
+      assert.equal(clock.callbacks.size, 1);
+      clock.advance(1);
+      const result = await pending;
+      assert.equal(result.ok, false);
+      assert.equal(result.code, "agent-time-limit");
+      assert.match(result.reason ?? "", /did not close in time/u);
+      assert.equal(cleanupCalls, 0);
+    } finally {
+      controller.abort();
+      clock.step();
+      await pending;
+    }
+  });
+});
+
+void test("a prompt deadline keeps only the screen kind", SOCKET_TEST, async () => {
+  const clock = new SteppedClock();
+  const sending = Promise.withResolvers<void>();
+  let checking = false;
+  await withPlane({ checkPromptError: "held", output: () => checking ? "Do you trust the files in this folder? PRIVATE-SCREEN\n" : "Ready\n",
+    onRequest: message => { if (message.type === "session.prompt" && message.requestId === "setup-check-prompt") { checking = true; sending.resolve(); } } },
+  async ({ runtime }) => {
+    const pending = checkPlaneAgent(INPUT, {}, { ...runtime, agentClock: clock });
+    await sending.promise;
+    clock.step();
+    const result = await pending;
+    assert.equal(JSON.stringify(result).includes("PRIVATE-SCREEN"), false);
+    assert.equal(result.screenKind, "folder-trust");
+  });
+});
+
+void test("a screen read failure at the deadline keeps a fixed reason", SOCKET_TEST, async () => {
+  const clock = new SteppedClock();
+  const sending = Promise.withResolvers<void>();
+  let checking = false;
+  await withPlane({ checkPromptError: "held", onRequest: message => {
+    if (message.type === "session.prompt" && message.requestId === "setup-check-prompt") { checking = true; sending.resolve(); }
+  }, requestReplies: message => checking && message.type === "pane.recent.read"
+    ? [{ type: "error", requestId: message.requestId, code: "not-found", message: "PRIVATE-SCREEN" }] : undefined }, async ({ runtime }) => {
+    const pending = checkPlaneAgent(INPUT, {}, { ...runtime, agentClock: clock });
+    await sending.promise;
+    clock.step();
+    const result = await pending;
+    assert.equal(JSON.stringify(result).includes("PRIVATE-SCREEN"), false);
+    assert.equal(result.screenKind, "unreadable");
+    assert.equal(result.screenReadReason, "Screen read failed");
+  });
+});
+
+void test("the cleanup limit also bounds the deadline screen read", SOCKET_TEST, async () => {
+  const clock = new SteppedClock();
+  const sending = Promise.withResolvers<void>();
+  let checking = false;
+  let screenReads = 0;
+  await withPlane({ checkPromptError: "held", onRequest: message => {
+    if (message.type === "session.prompt" && message.requestId === "setup-check-prompt") { checking = true; sending.resolve(); }
+    if (checking && message.type === "pane.recent.read") screenReads += 1;
+  } }, async ({ runtime }) => {
+    const pending = checkPlaneAgent(INPUT, {}, { ...runtime, agentClock: clock, cleanupSignal: () => AbortSignal.abort() });
+    await sending.promise;
+    clock.step();
+    const result = await pending;
+    assert.equal(screenReads, 0);
+    assert.equal(result.screenKind, "unreadable");
+  });
+});
+
+for (const stage of ["start", "brief", "input", "prompt", "reply", "ending"] as const) {
+  for (const connectionKind of ["host", "machine"] as const) {
+    void test(`a disconnected ${connectionKind} is named at the ${stage} deadline`, SOCKET_TEST, async () => {
+      const clock = new SteppedClock();
+      const reached = Promise.withResolvers<void>();
+      let offline = false;
+      let markerSent = false;
+      let readyRead = false;
+      await withPlane({ ...(stage === "start" ? { spawn: "held" as const } : {}),
+        ...(stage === "brief" ? { briefTranscript: "absent" as const } : {}),
+        ...(stage === "input" ? { readingAfterBrief: "running" as const } : {}),
+        ...(stage === "prompt" ? { checkPromptError: "held" as const } : {}),
+        ...(stage === "reply" ? { transcript: "absent" as const } : {}),
+        onRequest: message => {
+          if (message.type === "session.prompt" && message.requestId === "setup-check-prompt") markerSent = true;
+          if ((stage === "start" && message.type === "agent.spawn") || (stage === "brief" && message.type === "transcript.read")
+            || (stage === "prompt" && message.type === "session.prompt" && markerSent)
+            || (stage === "reply" && message.type === "transcript.read" && markerSent)
+            || (stage === "ending" && message.type === "agent.kill")) reached.resolve();
+        }, requestReplies: message => stage === "ending" && message.type === "agent.kill" ? [] : undefined,
+      }, async ({ runtime }) => {
+        const openPlane: OpenPlaneConnection = async (endpoint, signal) => {
+          const connection = await openPlaneConnection(endpoint, signal);
+          return { ...connection,
+            closedError: () => offline && connectionKind === "host" ? new Error("Host connection closed") : connection.closedError(),
+            history: () => offline && connectionKind === "machine" ? [...connection.history(),
+              { type: "agent.feed.status", nodeId: INPUT.machine, status: "feed-unavailable" } as const] : connection.history(),
+            waitFor: (match, waitSignal, fromIndex) => {
+              if (stage === "input" && readyRead && fromIndex !== undefined) reached.resolve();
+              return connection.waitFor(message => {
+                const result = match(message);
+                if (message.type === "transcript.page" && message.items.some(item => item.kind === "agent" && item.text === "READY")) readyRead = true;
+                return result;
+              }, waitSignal, fromIndex);
+            } };
+        };
+        const pending = checkPlaneAgent(INPUT, {}, { ...runtime, openPlane, agentClock: clock, cleanupSignal: () => AbortSignal.abort() });
+        await reached.promise;
+        offline = true;
+        clock.step();
+        const result = await pending;
+        assert.equal(result.code, connectionKind === "host" ? "connection-lost" : "machine-not-connected");
+        assert.match(result.reason ?? "", connectionKind === "host" ? /host.*not connected/iu : /machine.*not connected/iu);
+      });
+    });
+  }
+}
+
+for (const kind of ["claude", "codex", "gemini"] as const) {
+  void test(`${kind} ends its own unanswered check at its limit`, SOCKET_TEST, async () => {
+    const polling = Promise.withResolvers<void>();
+    const paused = Promise.withResolvers<void>();
+    const controller = new AbortController();
+    const clock = new SteppedClock();
+    await withPlane({ briefTranscript: { items: [] }, onRequest: message => {
+      if (message.type === "transcript.read") polling.resolve();
+    } }, async ({ runtime }) => {
+      const pending = checkPlaneAgent({ ...INPUT, kind }, {}, { ...runtime, signal: controller.signal, agentClock: clock,
+        pause: signal => { paused.resolve(); return new Promise((_, reject) => {
+          if (signal.aborted) reject(new Error("PRIVATE-CAUSE", { cause: signal.reason }));
+          else signal.addEventListener("abort", () => reject(new Error("PRIVATE-CAUSE", { cause: signal.reason })), { once: true });
+        }); } });
+      try {
+        await Promise.race([polling.promise, pending.then(result => assert.fail(`Check ended early: ${result.reason}`))]);
+        await Promise.race([paused.promise, pending.then(result => assert.fail(`Check ended early: ${result.reason}`))]);
+        assert.equal(clock.callbacks.size, 1, "The agent's deadline was not armed");
+        clock.advance(119_999);
+        assert.equal(clock.callbacks.size, 1, "The deadline must allow 120 seconds");
+        clock.advance(1);
+        const result = await pending;
+        assert.equal(result.ok, false);
+        assert.equal(result.fault, "uncertain");
+        assert.equal(result.code, "agent-time-limit");
+        assert.match(result.reason ?? "", /started but didn't answer/u);
+        assert.equal(JSON.stringify(result).includes("PRIVATE-CAUSE"), false);
+        assert.equal(result.cleanup, "gone");
+      } finally {
+        controller.abort();
+        await pending;
+      }
+    });
+  });
+}
+
+void test("an unanswered Gemini check records the screen kind without its text", SOCKET_TEST, async () => {
+  const polling = Promise.withResolvers<void>();
+  const controller = new AbortController();
+  const clock = new SteppedClock();
+  let readingBrief = false;
+  await withPlane({ briefTranscript: { items: [] }, output: () => readingBrief ? "Do you trust the files in this folder? PRIVATE-SCREEN\n" : "Ready\n",
+    onRequest: message => { if (message.type === "transcript.read") { readingBrief = true; polling.resolve(); } } }, async ({ runtime }) => {
+    const pending = checkPlaneAgent({ ...INPUT, kind: "gemini" }, {}, { ...runtime, signal: controller.signal, agentClock: clock,
+      pause: signal => new Promise((_, reject) => {
+        if (signal.aborted) reject(new Error("Agent check aborted.", { cause: signal.reason }));
+        else signal.addEventListener("abort", () => reject(new Error("Agent check aborted.", { cause: signal.reason })), { once: true });
+      }) });
+    try {
+      await Promise.race([polling.promise, pending.then(result => assert.fail(`Check ended early: ${result.reason}`))]);
+      assert.equal(clock.callbacks.size, 1);
+      clock.step();
+      const result = await pending;
+      assert.equal(result.screenKind, "folder-trust");
+      assert.equal(JSON.stringify(result).includes("PRIVATE-SCREEN"), false);
+    } finally {
+      controller.abort();
+      await pending;
+    }
+  });
+});
 
 void test("Gemini releases its brief lease under the transferred session and epoch", SOCKET_TEST, async () => {
   await withPlane({}, async ({ plane, runtime }) => {
@@ -903,6 +1168,49 @@ void test("an agent that stays blocked ends the check with what it waits for", S
 
 void test("a blocked agent at the usage limit is named with the reset time on its screen", SOCKET_TEST, async () =>
   endsBlocked({ output: LIMIT_SCREEN }, "question", undefined, LIMITED));
+
+void test("a late Claude usage limit names its reset without storing the screen", SOCKET_TEST, async () => {
+  const agentClock = new SteppedClock();
+  const blockedClock = new SteppedClock();
+  const polling = Promise.withResolvers<void>();
+  const observed = Promise.withResolvers<void>();
+  let readingBrief = false;
+  await withPlane({ briefTranscript: { items: [] }, output: () => readingBrief ? `${LIMIT_SCREEN}PRIVATE-SCREEN\n` : "Ready\n",
+    onRequest: message => { if (message.type === "transcript.read") { readingBrief = true; polling.resolve(); } } }, async ({ plane, runtime }) => {
+    const openPlane: OpenPlaneConnection = async (endpoint, signal) => {
+      const connection = await openPlaneConnection(endpoint, signal);
+      return { ...connection, waitFor: (match, waitSignal, fromIndex) => connection.waitFor(message => {
+        const result = match(message);
+        if (message.type === "agent.state" && message.state === "question") observed.resolve();
+        return result;
+      }, waitSignal, fromIndex) };
+    };
+    const pending = checkPlaneAgent({ ...INPUT, kind: "claude" }, {}, { ...runtime, openPlane, agentClock, blockedClock,
+      pause: signal => new Promise((_, reject) => signal.addEventListener("abort", () => reject(new Error("deadline")), { once: true })) });
+    await polling.promise;
+    agentClock.advance(100_000);
+    plane.broadcast({ ...GONE, type: "agent.state", name: planeAgentCheckName(NONCE), parentAgentId: null,
+      questionId: "question-lane", state: "question" });
+    await observed.promise;
+    agentClock.advance(20_000);
+    const result = await pending;
+    assert.equal(result.fault, "outside");
+    assert.equal(result.code, "usage-limit");
+    assert.equal(result.reason, `${INPUT.machine} claude brief: ${LIMITED}`);
+    assert.equal(JSON.stringify(result).includes("PRIVATE-SCREEN"), false);
+  });
+});
+
+void test("a blocked initial brief reports its limit without storing the screen", SOCKET_TEST, async () =>
+  withOpenBrief({ output: `${LIMIT_SCREEN}PRIVATE-SCREEN\n` }, async ({ pending, clock, armed, polling, say }) => {
+    await reached(polling, pending);
+    say("question");
+    await armed;
+    clock.advance(BLOCK_WAIT);
+    const result = await pending;
+    assert.equal(result.fault, "outside");
+    assert.equal(JSON.stringify(result).includes("PRIVATE-SCREEN"), false);
+  }));
 
 void test("a limit with a hyphen in its name is named too", SOCKET_TEST, async () =>
   endsBlocked({ output: LIMIT_SCREEN.replace("weekly", "5-hour") }, "blocked", undefined, LIMITED));
