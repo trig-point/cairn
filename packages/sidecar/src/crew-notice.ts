@@ -79,6 +79,10 @@ function projectForNotice(agents: readonly ListedAgent[], subject: CrewNoticeSub
   return store === undefined ? { kind: "unread" } : projectCrew(agents, store, tickets, crews);
 }
 
+function needsMoreEvidence(project: ProjectCrew, missingRoster: boolean, ambiguous: boolean): boolean {
+  return project.kind !== "found" && (missingRoster || ambiguous || project.kind === "unread");
+}
+
 export function crewNoticeTargets(feed: Feed, subject: CrewNoticeSubject, readDirector: () => DirectorDesignation | null,
   readCrews: () => readonly string[], store: TrackedWorkStore | undefined, diagnostics: (error: unknown) => void): CrewNoticeResult {
   const roster = feed.getRoster({ completedOnly: true });
@@ -104,7 +108,7 @@ export function crewNoticeTargets(feed: Feed, subject: CrewNoticeSubject, readDi
   const crew = row?.message.sessionId == null ? undefined : { nodeId: row.nodeId, sessionId: row.message.sessionId, occurrenceId: row.message.occurrenceId };
   const unknown = agentIndex === undefined && project.kind !== "found";
   const missingCrew = project.kind === "found" && crew === undefined ? project.name : undefined;
-  if (unread || (project.kind !== "found" && (missingRoster || source.ambiguous || project.kind === "unread"))) return { crew, directed: false, unknown, unread: true, missingCrew };
+  if (unread || needsMoreEvidence(project, missingRoster, source.ambiguous)) return { crew, directed: false, unknown, unread: true, missingCrew };
   const directed = project.kind === "found" ? project.directed : agentIndex !== undefined && isDirectedCrew([agents[agentIndex]!], [0], crews);
   return { crew, director: unknown || directed ? director : undefined, directed, unknown, unread: false, missingCrew };
 }
