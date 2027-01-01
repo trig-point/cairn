@@ -1666,6 +1666,10 @@ class HostStateFailure extends Error {
 
 class RollbackUnsafe extends Error {}
 class UpdateChildBusy extends Error {}
+function deferUpdateChild(error: UpdateChildBusy): 0 {
+  if (error.cause !== undefined) throw error;
+  return 0;
+}
 class RestoreAdmissionRefused extends Error {}
 class RestoreAdmissionFailed extends Error {}
 
@@ -1842,6 +1846,7 @@ export async function saveStores(run: Run, checked: Checked, bin: string, releas
       return problem === undefined ? {} : { problem };
     } };
   } catch (error) {
+    if (error instanceof UpdateChildBusy) throw error;
     if (run.recoverable) {
       decideUpdate(paths, digest, { word: "go back", reason: message(error), restartOld: true });
       if (await waitForUpdateChild(paths, digest, io)) throw error;
@@ -2132,10 +2137,11 @@ async function checkResumes({ go, step, receipt, left }: Run, checked: Checked, 
   const budget = (ceiling: number) => Math.min(left(ceiling), expires - Date.now());
   const pause = checked.pauseForResume ?? delay;
   let problems = ["No time left to check restored sessions"];
+  let readable = false;
   for (let attempt = 0; attempt < 6 && budget(HERDR_RESUME_CHECK_MS) > 0; attempt += 1) {
     const after = await readSnapshot(checked.readHerdr, budget);
     receipt.herdrResumeSnapshot = after;
-    if (requireReadable && ("error" in after || after.panes === undefined)) throw new Error("The saved update's Herdr check is unreadable");
+    readable = !("error" in after) && after.panes !== undefined;
     problems = resumeProblems(go.allow, before, after);
     const installed = receipt.herdrAfter as HerdrRead | undefined;
     if (installed !== undefined && !("error" in installed) && !("error" in after) && !sameHerdr(installed, after)) {
@@ -2144,6 +2150,7 @@ async function checkResumes({ go, step, receipt, left }: Run, checked: Checked, 
     if (problems.length === 0) break;
     if (attempt < 5 && budget(1_000) > 0) await pause(budget(1_000));
   }
+  if (requireReadable && !readable) throw new Error("The saved update's Herdr check is unreadable");
   return problems;
 }
 
@@ -2285,13 +2292,13 @@ export async function runDeployCanary(run: Run, checked: Checked, bin: string, r
   try {
     await runCanaryAttempts(run, checked, bin, releaseDir, cutoff - CANARY_HERDR_READ_MS, io, replies);
   } catch (error) {
+    if (error instanceof UpdateChildBusy) throw error;
     failure = error instanceof CanaryFailure ? error : new CanaryFailure("uncertain", `Lane canary failed: ${message(error)}`);
-  } finally {
-    run.step("canary-cleanup");
-    const after = await readSnapshot(checked.readHerdr, ceiling => Math.min(ceiling, cutoff - io.now()), true);
-    run.receipt.canary = { replies, elapsedMs: io.now() - started };
-    failure = canaryCleanupProblem(after, replies) ?? failure;
   }
+  run.step("canary-cleanup");
+  const after = await readSnapshot(checked.readHerdr, ceiling => Math.min(ceiling, cutoff - io.now()), true);
+  run.receipt.canary = { replies, elapsedMs: io.now() - started };
+  failure = canaryCleanupProblem(after, replies) ?? failure;
   if (failure !== undefined) throw failure;
   if (io.now() > cutoff) throw new CanaryFailure("uncertain", "Lane canary budget expired");
 }
@@ -2538,9 +2545,9 @@ function decideUpdate(paths: Pick<Paths, "owned">, digest: string, decision: Upd
   if (recorded?.word !== decision.word || (!manual && "outcome" in recorded && "outcome" in decision && recorded.outcome !== decision.outcome)) throw new Error("The update decision conflicts with this transition");
   return earlier?.word === "open" ? earlier.outcome : undefined;
 }
-function recordUpdateFailure(paths: Paths, digest: string, error: unknown, restartOld = false): UpdateDecision {
+function recordUpdateFailure(paths: Paths, digest: string, error: unknown, restartOld = false): UpdateDecision | undefined {
   const previous = readDecision(paths, digest);
-  if (previous !== undefined) return previous;
+  if (previous !== undefined || error instanceof UpdateChildBusy) return previous;
   const reason = message(error);
   const decision: UpdateDecision = restartOld ? { word: "go back", reason, restartOld: true }
     : error instanceof InstallRefused ? { word: "pending failure", failure: "installer refusal", bothTracks: error.bothTracks, reason }
@@ -3346,6 +3353,7 @@ export async function runGo(paths: Paths, steps: Steps = WINDOWS_STEPS, clock: C
     return finish(outcome, reason);
   };
   const prepareFailure = async (error: unknown): Promise<number | undefined> => {
+    if (error instanceof UpdateChildBusy) return deferUpdateChild(error);
     if (options.locked && crossed && rollBack === undefined) {
       activeJournal?.stopHeartbeat();
       return recoverUpdate(paths, digest, runIo, { cause: error });
@@ -3448,7 +3456,7 @@ export async function runGo(paths: Paths, steps: Steps = WINDOWS_STEPS, clock: C
       recoverRefusal = backup.recoverRefusal;
       const resumeWarning = await steps.deploy(run, checked, bin, releaseDir);
       const snapshot = before;
-      verifyHerdr = async () => [await checkUpdatedHost(run, checked, bin, releaseDir, steps, snapshot, readHerdr, true), resumeWarning].filter(Boolean).join("; ") || undefined;
+      verifyHerdr = async () => [await checkUpdatedHost(run, checked, bin, releaseDir, steps, snapshot, readHerdr, true, true), resumeWarning].filter(Boolean).join("; ") || undefined;
       const warning = await checkUpdatedHost(run, checked, bin, releaseDir, steps, before, readHerdr) ?? resumeWarning;
       settled = warning === undefined ? { outcome: "DONE" } : { outcome: "RESUME-UNCONFIRMED", reason: warning };
     } catch (error) {
@@ -3730,8 +3738,8 @@ exit $process.ExitCode`;
   const saveResult = (result: ChildResult) => {
     const { code, timedOut } = result;
     const failure = timedOut || (code !== 0 && !(options.onUpdateResult !== undefined && code === 5));
-    options.onUpdateResult?.(result);
-    replaceFile(record, JSON.stringify({ name, deadline, failure, code, timedOut }));
+    try { options.onUpdateResult?.(result); }
+    finally { replaceFile(record, JSON.stringify({ name, deadline, failure, code, timedOut })); }
   };
   const result = await (io.launchUpdateChild ?? launchPowerShell)(launch, {
     ...options.env, ...env, CAIRN_DEPLOY_FILE: file, CAIRN_DEPLOY_ARGV: args.map(childArgument).join(" "),
@@ -3876,9 +3884,9 @@ function recordRecoveryFailure(paths: Paths, digest: string, failure?: { cause: 
 
 async function resolvePendingFailure(run: Run, facts: Record<string, unknown>, pending: PendingFailure, io: DeployIo): Promise<UpdateDecision> {
   const { go, paths, digest, receipt } = run;
-  const { bin, releaseDir } = savedRestore(paths, digest, go.target.sha, facts, io);
   if (pending.failure === "external outage") {
     try {
+      const { bin, releaseDir } = savedRestore(paths, digest, go.target.sha, facts, io);
       const warning = await verifyPendingOutage(run, facts, bin, releaseDir, io);
       return { word: "open", outcome: "EXTERNAL-OUTAGE", reason: [pending.reason, warning].filter(Boolean).join("; ") };
     } catch (error) { receipt.outageCheckProblem = message(error); }
@@ -3903,7 +3911,7 @@ async function verifyPendingOutage(run: Run, facts: Record<string, unknown>, bin
   const expected = readExpectedTasks(facts.tasks ?? go.expectedTasks).filter((name) => name !== NOTIFY_TASK);
   if (!isRecord(tasks) || expected.some((name) => tasks[name] !== "Running") ||
       !STOPPED.wayBack.includes(String(Object.hasOwn(tasks, NOTIFY_TASK) ? tasks[NOTIFY_TASK] : "Gone"))) throw new Error("The held target tasks are unverified");
-  const checked: Checked = { configPath: facts.configPath, managedHerdr: String(facts.managedHerdr), archiveBytes: Buffer.alloc(0),
+  const checked: Checked = { configPath: facts.configPath, managedHerdr: String(facts.managedHerdr), archiveBytes: Buffer.alloc(0), pauseForResume: io.pause,
     ...await trackReads(go, facts.herdrLauncher, receipt, [], left, true, io) };
   if (isRecord(facts.herdrAfter)) receipt.herdrAfter = facts.herdrAfter;
   const read = checked.readHerdr;
@@ -3914,6 +3922,7 @@ async function verifyPendingOutage(run: Run, facts: Record<string, unknown>, bin
 
 export async function recoverUpdate(paths: Paths, digest: string, io: DeployIo = WINDOWS_IO, failure?: { cause: unknown },
   continueReplay?: (replay: UpdateReplay) => Promise<number>): Promise<number> {
+  if (failure?.cause instanceof UpdateChildBusy) return deferUpdateChild(failure.cause);
   const file = join(paths.receipts.run, `${digest}.json`), fileIo = { releasePaths: io.releasePaths };
   const prior = statSync(file, { throwIfNoEntry: false })?.isFile() ? readJson(file) : undefined;
   const held = isHeldRun(paths, digest, fileIo);
@@ -4017,8 +4026,7 @@ export async function recoverUpdate(paths: Paths, digest: string, io: DeployIo =
     }
     if (error instanceof UpdateChildBusy) {
       await resumed?.stop();
-      if (error.cause !== undefined) throw error;
-      return 0;
+      return deferUpdateChild(error);
     }
     receipt.recoveryError = message(error);
     receipt.manualRecovery = manualRecoveryCommand(paths, digest, held);
