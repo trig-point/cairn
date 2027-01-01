@@ -2043,10 +2043,6 @@
     "count": 1,
     "reason": "responseForSettlement: catch without a binding."
   },
-  "packages/sidecar/src/webhooks.ts": {
-    "count": 2,
-    "reason": "readPrivateSecret: catch without a binding (x2)."
-  },
   "scripts/bootstrap-checkout.mts": {
     "count": 2,
     "reason": "downloadsBase: catch without a binding; printPartialInstallHint: silent rejection handler."
