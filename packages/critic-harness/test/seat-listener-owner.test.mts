@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { confirmAcceptedOwner, listenerFailureExit, listenerFailureReason, lsofAcceptedOwners, OWNER_CEILING_MS, parseOwnerCeilingMs, procAcceptedRow, procHolders, procOwners } from "../src/seat-listener-owner.ts";
+import * as listenerOwner from "../src/seat-listener-owner.ts";
 import { netstatAcceptedPid, tasklistUser, windowsOwnerReader } from "../src/seat-listener-owner-windows.ts";
 
 const connection = { host: "127.0.0.1", port: 4141, localPort: 50000 };
@@ -208,11 +209,17 @@ void test("listener failure exit codes preserve each fixed reason", () => {
   const reasons = ["owner reading unavailable", "owner reading failed", "wrong owner", "owner not visible before deadline",
     "ambiguous socket rows", "malformed socket row", "socket holder unreadable",
     "account unavailable", "invalid owner deadline", "invalid connection"] as const;
+  assert.deepEqual(listenerOwner.LISTENER_FAILURE_MESSAGES,
+    reasons.map(reason => `Seat route listener could not be confirmed: ${reason}`));
+  assert.equal(Object.isFrozen(listenerOwner.LISTENER_FAILURE_MESSAGES), true);
   for (const [index, reason] of reasons.entries()) {
     const code = 200 + index;
     assert.equal(listenerFailureExit(reason), code);
     assert.equal(listenerFailureReason(code), reason);
+    assert.equal(listenerOwner.listenerFailureMessage(code), `Seat route listener could not be confirmed: ${reason}`);
   }
+  assert.equal(listenerOwner.listenerFailureMessage(120), "Seat route listener could not be confirmed");
+  assert.equal(listenerOwner.listenerFailureMessage(125), undefined);
   assert.equal(listenerFailureReason(120), undefined);
   assert.equal(listenerFailureReason(125), undefined);
   assert.equal(listenerFailureReason(210), undefined);

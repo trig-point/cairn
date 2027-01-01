@@ -18,6 +18,7 @@ export const LISTENER_FAILURE_REASONS = [
   "ambiguous socket rows", "malformed socket row",
   "socket holder unreadable", "account unavailable", "invalid owner deadline", "invalid connection",
 ] as const;
+export const LISTENER_FAILURE_MESSAGES = Object.freeze(LISTENER_FAILURE_REASONS.map(reason => `${LISTENER_UNCONFIRMED_MESSAGE}: ${reason}`));
 export type ListenerFailureReason = (typeof LISTENER_FAILURE_REASONS)[number] | "connection closed";
 const FIRST_LISTENER_REASON_EXIT = 200;
 
@@ -28,6 +29,11 @@ export function listenerFailureExit(reason: ListenerFailureReason): number {
 
 export function listenerFailureReason(code: number | null): ListenerFailureReason | undefined {
   return code === null ? undefined : LISTENER_FAILURE_REASONS[code - FIRST_LISTENER_REASON_EXIT];
+}
+
+export function listenerFailureMessage(code: number | null): string | undefined {
+  if (code === LISTENER_UNCONFIRMED_EXIT) return LISTENER_UNCONFIRMED_MESSAGE;
+  return code === null ? undefined : LISTENER_FAILURE_MESSAGES[code - FIRST_LISTENER_REASON_EXIT];
 }
 
 export function parseOwnerCeilingMs(value: string | undefined): number | undefined {
