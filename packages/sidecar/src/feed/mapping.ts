@@ -192,7 +192,8 @@ function launchFields(
 ): Pick<AgentStateMessage, "harness" | "model" | "effort" | "launchSource" | "modelObservation" | "effortObservation" | "codexSpeed"> {
   const record = mappingContext?.launchRecordFor?.(snapshot.pane_id, snapshot.name ?? "", snapshot.terminal_id, snapshot.cairn_agent_id);
   const kind = agentKindForSnapshot(snapshot);
-  const reported = reportedLaunch(record, kind, snapshot.observed_launch);
+  const otherGeminiModel = kind === "gemini" && snapshot.agent_switch?.reason === "other-model";
+  const reported = reportedLaunch(otherGeminiModel ? undefined : record, kind, snapshot.observed_launch);
   return kind === undefined ? reported : { ...reported, ...launchObservations(reported, snapshot.live_launch),
     ...(kind === "codex" && snapshot.codex_speed !== undefined ? { codexSpeed: snapshot.codex_speed } : {}) };
 }

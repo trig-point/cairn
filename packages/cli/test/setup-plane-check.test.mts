@@ -411,6 +411,36 @@ void test("a Gemini probe failure names the machine, gemini and the failing stag
   } finally { await plane.close(); }
 });
 
+void test("a second question timeout names the screen kind", SOCKET, async () => {
+  const plane = await startFakePlane({ statuses: [status(REMOTE_NODE, { agentCliPresence: { codex: "present" } })] });
+  try {
+    const result = await checkSetupPlane([REMOTE_NODE], {}, signal(), {
+      loadEndpoint: () => Promise.resolve(plane.endpoint),
+      checkAgent: input => Promise.resolve({ ...input, name: "test", ok: false, stage: "reply", cleanup: "gone", screenKind: "folder-trust",
+        reason: `${input.machine} codex reply: Codex did not answer the question in time`, fault: "uncertain", code: "agent-time-limit", evidence: [] }),
+    });
+    assert.equal(result.failure?.reason, "Codex did not answer the question in time (folder trust)");
+  } finally { await plane.close(); }
+});
+
+void test("an unanswered Gemini result names the screen kind", SOCKET, async context => {
+  const host = await hostFixture();
+  context.after(() => rm(host.root, { recursive: true, force: true }));
+  const plane = await startFakePlane({ statuses: [status(REMOTE_NODE, { agentCliPresence: { gemini: "present" } })] });
+  try {
+    await writeFile(host.path, JSON.stringify({ ...host.config,
+      modelRelay: { bindHost: "127.0.0.1", port: 8443, gatewayNodeId: REMOTE_NODE, balancers: ["claude", "codex", "gemini"] },
+      sidecar: { ...host.config.sidecar, port: Number(new URL(plane.endpoint.url).port), authToken: randomBytes(32).toString("base64url") },
+    }), { mode: 0o600 });
+    const result = await checkSetupPlane([REMOTE_NODE], host.environment, signal(), {
+      readGeminiUsage,
+      checkAgent: input => Promise.resolve({ ...input, name: "test", ok: false, stage: "brief", cleanup: "gone", screenKind: "folder-trust",
+        reason: `${input.machine} gemini brief: Gemini started but didn't answer`, fault: "uncertain", code: "agent-time-limit", evidence: [] }),
+    });
+    assert.equal(result.failure?.reason, "Gemini started but didn't answer (folder trust)");
+  } finally { await plane.close(); }
+});
+
 void test("a machine with only Gemini passes on its own sign-in when the fleet gateway does not serve Gemini", SOCKET, async context => {
   const host = await hostFixture();
   context.after(() => rm(host.root, { recursive: true, force: true }));

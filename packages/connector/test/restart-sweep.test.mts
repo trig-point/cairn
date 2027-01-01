@@ -119,6 +119,8 @@ async function rig(context: TestContext, records: readonly AgentIdentityRecord[]
     now: 0, ready: true, takes: 0, renamed: [] as string[], listed: undefined as Readonly<{ name?: string; sessionId?: string }> | undefined, lines: [] as string[], started: [] as LocalResume[], processes: new Map<string, unknown>(),
     answer: (): Promise<unknown> => Promise.resolve(undefined),
     written: (): void => undefined,
+    afterGeminiRead: (): void => undefined,
+    birth: 500,
     sessionFiles: {} as Record<string, string>,
     wallClock: FIRST_SEEN,
     /** What `pane.get` answers right before a switch's first key. */
@@ -168,8 +170,15 @@ async function rig(context: TestContext, records: readonly AgentIdentityRecord[]
     log: (message) => state.lines.push(message),
     switches: {
       update: async (switchId, change) => await updateAgentSwitch(path, switchId, change),
-      complete: async (switchId, launched) => await completeAgentSwitch(path, switchId, launched),
-      readBirth: (pid) => Promise.resolve({ pid, startedAtMs: 500 }),
+      complete: async (switchId, launched) => {
+        if (state.lines.includes("stage Gemini")) state.lines.push("complete Gemini");
+        await completeAgentSwitch(path, switchId, launched);
+      },
+      prepareGeminiSwitch: () => {
+        state.afterGeminiRead();
+        return Promise.resolve(() => { state.lines.push("stage Gemini"); });
+      },
+      readBirth: (pid) => Promise.resolve({ pid, startedAtMs: state.birth }),
       read: async (switchId) => {
         const store = await readAgentIdentities(path);
         return store.kind === "ok" ? store.records.find((entry) => entry.switch?.id === switchId)?.switch : undefined;
@@ -2956,4 +2965,36 @@ void test("the binder keeps an unread occurrence held and records a proved repla
   const stored = await readAgentIdentities(made.path);
   assert.ok(stored.kind === "ok");
   assert.deepEqual(stored.records[0]?.attached?.harnessEndRead, { id: hold.id, process: { pid: 11, startedAtMs: 200 } });
+});
+
+void test("Gemini confirmation checks the late process again before completing", async (context) => {
+  const tuple = { agent: "agy", source: "herdr:agy", kind: "id", value: sessionOf(1) };
+  const launch = { to: { model: "gemini-4-neon", effort: "low" } } as const;
+  for (const [effort, reason] of [["high", "other-model"], ["low", undefined]] as const) {
+    const gemini = record(1, { lastBoundTerminalId: "new-1", agentKind: "gemini", tuple });
+    const made = await switchRig(context, goneSwitch({ state: "waiting", permissionMode: "default", launch }),
+      { geminiBack: () => Promise.resolve(true), geminiHeld: () => Promise.resolve(true) }, [gemini]);
+    made.state.processes.set("w1:p1", { shell_pid: 10, foreground_process_group_id: 20,
+      foreground_processes: [{ pid: 20, argv: ["agy", "--conversation", sessionOf(1), "--model", `gemini-4-neon-${effort}`] }] });
+    const listed = [{ ...agent(1, "new-1"), agent: "agy", agent_session: tuple }];
+    if (reason === undefined) {
+      const front = made.state.processes.get("w1:p1");
+      made.state.afterGeminiRead = () => { made.state.processes.set("w1:p1", SHELL); };
+      await made.list([shellPane()], listed);
+      assert.equal((await made.stored()).switch?.id, "switch-1");
+      made.state.afterGeminiRead = () => undefined;
+      made.state.processes.set("w1:p1", front);
+      made.state.afterGeminiRead = () => { made.state.birth += 1; };
+      await made.list([shellPane()], listed);
+      assert.equal((await made.stored()).switch?.id, "switch-1");
+      made.state.afterGeminiRead = () => undefined;
+    }
+    await made.list([shellPane()], listed);
+    assert.deepEqual(made.state.lines.filter(line => line.endsWith(" Gemini")), reason === undefined ? ["stage Gemini", "complete Gemini"] : []);
+    const stored = await made.stored();
+    assert.deepEqual([stored.switch?.reason, made.state.started], [reason, []]);
+    if (reason === undefined) assert.equal(stored.launchSettings?.effort, "low");
+    else assert.deepEqual((await answered(made))[0]?.switch, { id: "switch-1", permissionMode: "default",
+      state: "closed", reason, launch });
+  }
 });
