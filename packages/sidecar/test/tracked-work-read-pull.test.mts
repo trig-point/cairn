@@ -684,14 +684,13 @@ void test("Fresh pull request reads resolve a renamed repository alias to its ca
 void test("merge-check verifies live rules, plan capability, design decisions and lifts without Linear", async (context) => {
   const folder = await mkdtemp(join(tmpdir(), "cairn-merge-check-"));
   const lifts = new LiftedStopStore(join(folder, "lifts.sqlite")), cache = new ReadinessOpenPullsStore({ path: join(folder, "readiness.sqlite") });
-  context.after(async () => { cache.close(); lifts.close(); await rm(folder, { recursive: true, force: true }); });
   const unread = { kind: "design-decision-not-read", missing: "Decision store unavailable", cause: "Decision store unavailable", owner: "orchestrator" } as const;
   let reasons: MergeReason[] = [];
   let decisionsHash = "initial";
   const waiting = new WaitingPullRequests();
   const modes: string[] = [];
   const packets = new VerificationPacketsStore(join(folder, "state"), () => new Date(LIVE_TIME + 10_000).toISOString());
-  context.after(() => packets.close());
+  context.after(async () => { packets.close(); cache.close(); lifts.close(); await rm(folder, { recursive: true, force: true }); });
   const subject = { kind: "merge", repository: REPO, number: 1, targetBranch: "main", commit: HEAD } as const;
   const scope: { known: boolean; afterAccess?: () => void } = { known: true };
   const readMerge = async (overrides: Parameters<typeof fixture>[1] = {}, headSha = HEAD, lane?: AbortController | "access" | "loopback") => {
@@ -811,7 +810,8 @@ void test("merge-check verifies live rules, plan capability, design decisions an
   assert.equal((await readMerge({ nothingRequired: false, missingCheck: true }) as typeof paid).mayMerge.answer, "may-merge");
   scope.afterAccess = () => { lifts.takeBack(lift.id, "operator"); };
   assert.equal((await readMerge({ nothingRequired: false, missingCheck: true }) as typeof paid).mayMerge.answer, "waits");
-  assert.equal((await readMerge({ lifts: new LiftedStopStore(folder) })).kind, "not-read");
+  const unreadableLifts = new LiftedStopStore(folder);
+  try { assert.equal((await readMerge({ lifts: unreadableLifts })).kind, "not-read"); } finally { unreadableLifts.close(); }
   cache.close(); assert.equal((await readMerge()).kind, "not-read");
 });
 
