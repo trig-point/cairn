@@ -196,7 +196,7 @@ export class TrackedWorkRefresher {
   /** Connections held by a Settings replace or remove while their old driver's reads end. */
   readonly #held = new Set<string>();
   readonly #catchUpItems = new Set<string>();
-  readonly #skippedItems = new Set<string>();
+  readonly #skippedItems = new Map<string, "skipped" | "read">();
   readonly #previousMembershipAt = new Map<string, number>();
   readonly #metadataChangedAt = new Map<string, number>();
   readonly #catchUpProgress = new Map<string, CatchUp>();
@@ -561,9 +561,14 @@ export class TrackedWorkRefresher {
       const projects = [...items()].map((item) => ({ item, quietUntil: this.#quietUntil(item) })).sort((left, right) => Number(left.quietUntil > 0) - Number(right.quietUntil > 0));
       for (const { item, quietUntil } of projects) {
         if (this.#shutdown.signal.aborted) return;
-        if (!fresh && !this.#skippedItems.has(item.itemId) && quietUntil - (this.#driverOf(item.projectRef.connectionId)?.refreshIntervalMs ?? 0) / 2 > this.#now().getTime()) {
-          this.#skippedItems.add(item.itemId);
+        const skipped = this.#skippedItems.get(item.itemId);
+        // Keep the longer limit through the next tick, then judge the project again.
+        if (!fresh && skipped === "read") this.#skippedItems.delete(item.itemId);
+        else if (!fresh && skipped === "skipped") this.#skippedItems.set(item.itemId, "read");
+        if (!fresh && skipped !== "skipped" && quietUntil - (this.#driverOf(item.projectRef.connectionId)?.refreshIntervalMs ?? 0) / 2 > this.#now().getTime()) {
+          this.#skippedItems.set(item.itemId, "skipped");
           this.#evaluate(item.itemId);
+          await yieldToEventLoop();
           continue;
         }
         if (fresh) await this.#inFlight.get(item.itemId)?.done;
@@ -973,7 +978,6 @@ export class TrackedWorkRefresher {
     const signalled = this.#pendingSignals().find(({ projectRef }) => refKey(projectRef) === refKey(ref));
     const membership = await this.#readMembership(item, signal, undefined, catchUp ? new Set(this.#completedMembers(ref).keys()) : undefined);
     const complete = membership !== undefined && await this.#readItemDetails(item, membership, signal, passAt, catchUp);
-    if (membership?.accepted === true && complete && !signal.aborted) this.#skippedItems.delete(item.itemId);
     if (catchUp && membership?.accepted === true && complete && !signal.aborted) { this.#catchUpItems.delete(item.itemId); this.#catchUpProgress.delete(item.itemId); }
     this.#asked.delete(refKey(ref));
     if (signalled !== undefined && !signal.aborted && membership?.accepted === true && this.#coversNamed(ref, new Set(signalled.forcedIssueIds), passAt)) this.#settleSignal(signalled, true);
