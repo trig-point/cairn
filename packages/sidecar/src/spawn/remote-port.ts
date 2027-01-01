@@ -1,3 +1,4 @@
+import { PRODUCT_NAME } from "@cairn/contract/config-values";
 import { herdrAgentKindFor, herdrSessionSourceFor, supportedAgentKindFor, PAID_KEY_PREFIX, type LaunchRoute } from "@cairn/contract";
 import { occurrenceLeaseKey } from "../lease/index.ts";
 import type { LaneCopyActionPayload, WorkspaceCreateActionResult } from "@cairn/contract/fleet";
@@ -1426,7 +1427,7 @@ function laneTicketField(requester: SpawnRequester, nodeId: string, version: num
   if (ticket === undefined) return {};
   if (ticket.startsWith("CAI-")) return version === 0 ? {} : { ticket };
   if (version < ANY_TEAM_LANE_TICKET_PROTOCOL_VERSION) {
-    throw new SpawnAdapterFailure(`Upgrade Cairn on ${nodeId} to start a lane for ${ticket}`, { dispatch: "not dispatched" });
+    throw new SpawnAdapterFailure(`Upgrade ${PRODUCT_NAME} on ${nodeId} to start a lane for ${ticket}`, { dispatch: "not dispatched" });
   }
   return { ticket };
 }
@@ -1436,9 +1437,9 @@ function expectedRepositoryField(requester: SpawnRequester, nodeId: string, vers
   const { expectedRepository } = requester;
   if (expectedRepository === undefined) return {};
   // A dropped connection leaves no version, which says nothing about the machine's Cairn.
-  if (version === undefined) throw new SpawnAdapterFailure(`Cairn's version on ${nodeId} is not known`, { dispatch: "not dispatched" });
+  if (version === undefined) throw new SpawnAdapterFailure(`${PRODUCT_NAME}'s version on ${nodeId} is not known`, { dispatch: "not dispatched" });
   if (!supportsExpectedRepository(version)) {
-    throw new SpawnAdapterFailure(`Upgrade Cairn on ${nodeId} to start a lane for ${expectedRepository}`, { code: UPGRADE_NEEDED, dispatch: "not dispatched" });
+    throw new SpawnAdapterFailure(`Upgrade ${PRODUCT_NAME} on ${nodeId} to start a lane for ${expectedRepository}`, { code: UPGRADE_NEEDED, dispatch: "not dispatched" });
   }
   return { expectedRepository };
 }

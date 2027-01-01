@@ -376,7 +376,7 @@ void test("Cairn's address is unlisted for a record that does not hold it", asyn
 void test("a link with a level and no repository shows Cairn's map and asks the host only for Cairn's map", async () => {
   await onHost({ rows: ROWS, maps: {} }, "/architecture?level=sidecar", async (page, asked) => {
     await node(page, "sidecar-web-server").waitFor();
-    await levelCrumbs(page).getByRole("button", { name: "Cairn" }).click();
+    await levelCrumbs(page).getByRole("button", { name: "Harborwall" }).click();
     await atSearch(page, { level: "cairn", box: "sidecar" });
     await askSentinel(page);
     assert.deepEqual(asked, [mapAsk(CAIRN_SOURCE_REPOSITORY), SENTINEL]);

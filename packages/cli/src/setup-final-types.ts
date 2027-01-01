@@ -6,7 +6,7 @@ import type { ToolProcessResult } from "./setup-tool-process-types.ts";
 
 export { SETUP_FINAL_AGENTS, SETUP_FINAL_CHECK_TIMEOUT_MS, SETUP_PROBE_DIRECTORY, SETUP_TOOL_REPORT_WAIT_MS } from "@cairn/contract";
 export type SetupFinalAgent = SetupAgent | "gemini";
-export type SetupPlaneProgress = { machine: string; kind: SetupFinalAgent; name: string };
+export type SetupPlaneProgress = { machine: string; kind: SetupFinalAgent; name: string; waiting?: { step: string; seconds: number } };
 export const TOOL_REPORT_POLL_MILLISECONDS = 2_000;
 /** The helper prints this line when it starts to wait for the machines' tool reports. */
 export const SETUP_TOOLS_WAIT_LINE = JSON.stringify({ version: 1, waiting: "tools" });
@@ -32,7 +32,8 @@ export interface SetupPlaneReport {
 /** The two names the plane check needs: this machine and the host. */
 export type SetupCheckMachines = Readonly<{ nodeId: string; destination: Readonly<{ hostNodeId: string }> }>;
 export interface SetupFinalRuntime {
-  plane(signal: AbortSignal, only?: string, expect?: SetupCheckExpectation, onToolsWait?: () => void): Promise<SetupPlaneReport>;
+  plane(signal: AbortSignal, only?: string, expect?: SetupCheckExpectation, onToolsWait?: () => void,
+    onMachineWait?: (step: string, seconds: number) => void): Promise<SetupPlaneReport>;
   save(evidence: unknown, signal: AbortSignal): Promise<string>;
 }
 
@@ -40,7 +41,7 @@ function isSetupFinalAgent(kind: unknown): kind is SetupFinalAgent {
   return typeof kind === "string" && (SETUP_FINAL_AGENTS as readonly string[]).includes(kind);
 }
 
-function readProgress(raw: unknown): SetupPlaneProgress | undefined {
+export function readProgress(raw: unknown): SetupPlaneProgress | undefined {
   if (raw === null || typeof raw !== "object") return undefined;
   const record = raw as { version?: unknown; progress?: SetupPlaneProgress };
   const progress = record.progress;

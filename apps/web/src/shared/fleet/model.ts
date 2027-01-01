@@ -187,6 +187,7 @@ export interface AgentRow {
   hasWorked?: boolean;
   /** The open pull request of the lane's ticket. */
   reviewPullRequest?: number;
+  reviewQueueWaiting?: true;
   /** The lane is closed once its completion report reached its parent. */
   oneShot?: boolean;
   // The launch the feed named for this row scopes departure and replay rejection while

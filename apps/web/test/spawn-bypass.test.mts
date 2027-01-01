@@ -26,7 +26,7 @@ void test("bypass is available only on a live machine that allows it, and says w
     available: false,
     reason: "Not allowed on this machine",
   });
-  assert.deepEqual(bypassAvailability(liveFeed), { available: false, reason: "Update Cairn on this machine" });
+  assert.deepEqual(bypassAvailability(liveFeed), { available: false, reason: "Update Harborwall on this machine" });
   assert.deepEqual(bypassAvailability(undefined), { available: false, reason: "Choose a machine first" });
   assert.deepEqual(bypassAvailability({ ...liveFeed, feed: "unreachable", bypass: "allowed" }), {
     available: false,

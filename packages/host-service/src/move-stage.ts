@@ -51,7 +51,7 @@ export async function openMoveStaging(root: string, maxBytes?: number) {
       async reserve(payloadBytes: number): Promise<void> {
         const storedBytes = BigInt(payloadBytes + STAGING_SIZE_BYTES + MOVE_SEAL_TAG_BYTES);
         if (written + storedBytes > budget || storedBytes + STAGING_HEADROOM_BYTES > await stagingFree(path)) {
-          throw new Error("The move exceeds the staging space limit.");
+          throw Object.assign(new Error("The move exceeds the staging space limit."), { code: "ENOSPC" });
         }
         written += storedBytes;
       },

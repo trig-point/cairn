@@ -38,7 +38,7 @@ void test("every machine is asked, and one that is not read is named apart from 
   assert.deepEqual(reply, { type: "lane.copies.result", requestId: "ask-1", machines: [
     { nodeId: "answers", state: "listed", copies: [COPY] },
     { nodeId: "silent", state: "no-answer", reason: "deadline" },
-    { nodeId: "old", state: "no-answer", reason: "its Cairn does not list copies" },
+    { nodeId: "old", state: "no-answer", reason: "its Harborwall does not list copies" },
     { nodeId: "away", state: "no-answer", reason: "not connected" },
   ] });
   assert.deepEqual(dispatched, ["answers", "silent"].map(machine => ({ machine, action: "lane.copies", payload: {}, mutation: false })));

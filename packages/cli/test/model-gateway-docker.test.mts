@@ -66,7 +66,7 @@ void test("logged container logs keep the codex-lb bootstrap token out of the se
     try {
       const adapter = createLoggedDockerAdapter({ platform, architecture: "arm64", environment: {},
         signal: new AbortController().signal, commandLog: line => { lines.push(line); } });
-      assert.ok((await adapter.run(["logs", "codex-lb"], "capture")).stderr?.includes(token), platform);
+      assert.ok((await adapter.run(["logs", "codex-lb"], "capture", undefined, { positions: [], output: [] })).stderr?.includes(token), platform);
       assert.equal(lines.some(line => line.includes(token)), false, platform);
       const row = JSON.parse(lines.at(-1)!) as { tool: string; stderrTail: string; stderrBytes: number };
       assert.deepEqual([row.tool, row.stderrTail], [platform === "win32" ? "wsl.exe" : "docker", ""], platform);

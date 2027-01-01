@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { AgentStateMessage, ClientMessage, ServerMessage, TranscriptPageMessage } from "@cairn/contract";
 import { isValidAgentName } from "@cairn/contract";
-import { GATEWAY_UNREACHABLE_FAILURE, GEMINI_REFUSED_FAILURE, GEMINI_UNCONFIRMED_FAILURE } from "@cairn/sidecar";
-import { checkPlaneAgent, planeAgentCheckName } from "../src/setup-plane-agent.ts";
+import { FEED_LOST_BEFORE_KILL_WRITE, GATEWAY_UNREACHABLE_FAILURE, GEMINI_REFUSED_FAILURE, GEMINI_UNCONFIRMED_FAILURE } from "@cairn/sidecar";
+import { checkPlaneAgent, currentTarget, planeAgentCheckName, replyReadFailure } from "../src/setup-plane-agent.ts";
 import { openPlaneConnection, type OpenPlaneConnection } from "@cairn/host-service/plane-client";
 import { REMOTE_NODE, startFakePlane, type FakePlane, type FakePlaneOptions } from "./support/setup-plane.mts";
 import { BACKUP_TEST_HANG_CEILING_MILLISECONDS } from "./support/backup-hang-ceiling.mts";
@@ -38,6 +38,148 @@ function failure(result: Awaited<ReturnType<typeof checkPlaneAgent>>, stage: str
 function kills(plane: FakePlane): Extract<ClientMessage, { type: "agent.kill" }>[] { return plane.received.filter(message => message.type === "agent.kill"); }
 function releases(plane: FakePlane): ClientMessage[] { return plane.received.filter(message => message.type === "lease.release" && message.requestId.startsWith("check-release")); }
 function markers(plane: FakePlane): ClientMessage[] { return plane.received.filter(message => message.type === "session.prompt" && message.requestId === "setup-check-prompt"); }
+
+void test("a reply deadline keeps its original error as the cause", SOCKET_TEST, async () => {
+  await withPlane({}, async ({ plane, runtime }) => {
+    const connection = await openPlaneConnection(plane.endpoint, runtime.signal!);
+    try {
+      const original = new Error("original reply failure");
+      const deadline = AbortSignal.abort(original);
+      for (const disconnected of [false, true]) {
+        const failure = replyReadFailure(original, deadline, "read failed", disconnected, connection, GONE);
+        assert.ok(failure instanceof Error);
+        assert.equal(failure.cause, original);
+      }
+    } finally { connection.close(); }
+  });
+});
+
+void test("a reconnected occurrence must match the agent, pane and session", SOCKET_TEST, async () => {
+  await withPlane({}, async ({ plane, runtime }) => {
+    const connection = await openPlaneConnection(plane.endpoint, runtime.signal!);
+    try {
+      plane.broadcast({ ...GONE, type: "agent.state", name: planeAgentCheckName(NONCE), parentAgentId: null, questionId: null, state: "waiting" });
+      plane.broadcast({ type: "agent.feed.status", nodeId: INPUT.machine, status: "feed-unavailable", reason: "connection lost" });
+      for (const [field, value] of [["agentId", "another-agent"], ["paneId", "another-pane"], ["sessionId", "another-session"]] as const) {
+        const occurrenceId = `unmatched-${field}`;
+        plane.broadcast({ ...GONE, type: "agent.state", occurrenceId, name: planeAgentCheckName(NONCE),
+          parentAgentId: null, questionId: null, state: "waiting", [field]: value });
+        await connection.waitFor(message => message.type === "agent.state" && message.occurrenceId === occurrenceId ? true : undefined, runtime.signal!);
+        assert.equal(currentTarget(connection, GONE).occurrenceId, GONE.occurrenceId, field);
+      }
+    } finally { connection.close(); }
+  });
+});
+
+void test("a reply read waits through a machine disconnect and resumes the check", SOCKET_TEST, async () => {
+  let markerSent = false;
+  let disconnected = false;
+  let waits = 0;
+  await withPlane({ onRequest: message => { if (message.type === "session.prompt" && message.requestId === "setup-check-prompt") markerSent = true; },
+    requestReplies: message => {
+      if (message.type !== "transcript.read" || !markerSent || disconnected) return undefined;
+      disconnected = true;
+      return [{ type: "error", requestId: message.requestId, code: "machine-not-connected", message: "Machine is not connected." }];
+    } }, async ({ plane, runtime }) => {
+    const result = await checkPlaneAgent(INPUT, {}, { ...runtime, pause: () => { waits += 1; return Promise.resolve(); } });
+    assert.equal(result.ok, true, result.reason);
+    assert.equal(result.cleanup, "gone", result.cleanupReason);
+    assert.equal(waits, 1);
+    assert.equal(kills(plane).length, 1);
+  });
+});
+
+void test("a terminal read waits through a machine disconnect and resumes the check", SOCKET_TEST, async () => {
+  let markerSent = false;
+  let refused = false;
+  await withPlane({ onRequest: message => { if (message.type === "session.prompt" && message.requestId === "setup-check-prompt") markerSent = true; },
+    requestReplies: message => {
+      if (message.type !== "pane.recent.read" || !markerSent || refused) return undefined;
+      refused = true;
+      return [{ type: "error", requestId: message.requestId, code: "feed-unavailable", message: "Machine is not connected." }];
+    } }, async ({ plane, runtime }) => {
+    const result = await checkPlaneAgent(INPUT, {}, { ...runtime, pause: () => Promise.resolve() });
+    assert.equal(result.ok, true, result.reason);
+    assert.equal(result.cleanup, "gone", result.cleanupReason);
+    assert.equal(plane.received.filter(message => message.type === "pane.recent.read" && message.requestId === "setup-check-read").length, 2);
+  });
+});
+
+void test("a terminal read deadline names the disconnected machine and agent", SOCKET_TEST, async () => {
+  const deadline = new AbortController();
+  let markerSent = false;
+  let reads = 0;
+  await withPlane({ onRequest: message => { if (message.type === "session.prompt" && message.requestId === "setup-check-prompt") markerSent = true; },
+    requestReplies: message => {
+      if (message.type !== "pane.recent.read" || !markerSent) return undefined;
+      reads += 1;
+      if (reads === 1) return [{ type: "error", requestId: message.requestId, code: "feed-unavailable", message: "Machine is not connected." }];
+      deadline.abort(new Error("terminal deadline"));
+      return [];
+    } }, async ({ runtime }) => {
+    const result = await checkPlaneAgent(INPUT, {}, { ...runtime, signal: deadline.signal, pause: () => Promise.resolve() });
+    assert.equal(result.ok, false);
+    assert.match(result.reason ?? "", /not connected/u);
+    assert.ok(result.reason?.includes(result.name), result.reason);
+  });
+});
+
+void test("a reconnected agent that exits before its reply fails the check", SOCKET_TEST, async () => {
+  let markerSent = false;
+  let departed = false;
+  let plane!: FakePlane;
+  await withPlane({ onRequest: message => { if (message.type === "session.prompt" && message.requestId === "setup-check-prompt") markerSent = true; },
+    requestReplies: message => {
+      if (message.type !== "transcript.read" || !markerSent || departed) return undefined;
+      departed = true;
+      plane.broadcast({ type: "agent.feed.status", nodeId: INPUT.machine, status: "feed-unavailable", reason: "connection lost" });
+      plane.broadcast({ ...GONE, type: "agent.state", occurrenceId: "occurrence-resumed", name: planeAgentCheckName(NONCE),
+        parentAgentId: null, questionId: null, state: "waiting" });
+      plane.broadcast({ ...GONE, occurrenceId: "occurrence-resumed" });
+      return undefined;
+    } }, async world => {
+    plane = world.plane;
+    const result = await checkPlaneAgent(INPUT, {}, world.runtime);
+    assert.equal(result.ok, false);
+    assert.match(result.reason ?? "", /Agent exited before replying/u);
+  });
+});
+
+void test("cleanup reports an unidentified agent at the reconnect deadline", SOCKET_TEST, async () => {
+  for (const expiry of ["wait", "response"] as const) {
+    const deadline = new AbortController();
+    let claims = 0;
+    await withPlane({ initialBriefError: true, requestReplies: message => {
+      if (message.type !== "lease.claim" || !message.requestId.startsWith("check-lease")) return undefined;
+      claims += 1;
+      if (expiry === "response" && claims === 2) { deadline.abort(new Error("cleanup deadline")); return []; }
+      return [{ type: "error", requestId: message.requestId, code: "feed-unavailable", message: "The check's agent could not be identified after the reconnect." }];
+    } }, async ({ runtime }) => {
+      const result = await checkPlaneAgent(INPUT, {}, { ...runtime, cleanupSignal: () => deadline.signal,
+        pause: () => { if (expiry === "response") return Promise.resolve(); const error = new Error("cleanup deadline"); deadline.abort(error); return Promise.reject(error); } });
+      assert.equal(result.cleanup, "unconfirmed");
+      assert.match(`${result.reason} ${result.cleanupReason}`, /could not be identified after the reconnect/u, expiry);
+      assert.doesNotMatch(`${result.reason} ${result.cleanupReason}`, /not connected/u, expiry);
+      assert.ok(`${result.reason} ${result.cleanupReason}`.includes(result.name));
+    });
+  }
+});
+
+void test("a reply deadline reports the host's unidentified agent message", SOCKET_TEST, async () => {
+  const deadline = new AbortController();
+  let markerSent = false;
+  await withPlane({ onRequest: message => { if (message.type === "session.prompt" && message.requestId === "setup-check-prompt") markerSent = true; },
+    requestReplies: message => message.type === "transcript.read" && markerSent
+      ? [{ type: "error", requestId: message.requestId, code: "feed-unavailable", message: "The check's agent could not be identified after the reconnect." }] : undefined },
+  async ({ runtime }) => {
+    const result = await checkPlaneAgent(INPUT, {}, { ...runtime, signal: deadline.signal,
+      pause: () => { const error = new Error("reply deadline"); deadline.abort(error); return Promise.reject(error); } });
+    assert.equal(result.ok, false);
+    assert.match(result.reason ?? "", /reply: The check's agent could not be identified after the reconnect\./u);
+    assert.doesNotMatch(result.reason ?? "", /not connected/u);
+    assert.ok(result.reason?.includes(result.name), result.reason);
+  });
+});
 
 
 void test("Codex waits for its exact brief reply and a fresh waiting reading before one marker", SOCKET_TEST, async () => {
@@ -144,6 +286,217 @@ void test("cleanup kills and confirms departure when a Gemini session appears ha
     assert.equal(kills(plane)[0]?.epoch, 8);
   });
 });
+
+void test("cleanup waits for the machine to reconnect before claiming its agent", SOCKET_TEST, async () => {
+  let claims = 0;
+  let waits = 0;
+  await withPlane({ initialBriefError: true, requestReplies: message => {
+    if (message.type !== "lease.claim" || !message.requestId.startsWith("check-lease")) return undefined;
+    claims += 1;
+    return claims === 1 ? [{ type: "error", requestId: message.requestId, code: "feed-unavailable", message: "Machine is not connected." }] : undefined;
+  } }, async ({ plane, runtime }) => {
+    const result = await checkPlaneAgent(INPUT, {}, { ...runtime, pause: () => { waits += 1; return Promise.resolve(); } });
+    assert.equal(result.ok, false);
+    assert.equal(result.cleanup, "gone", result.cleanupReason);
+    assert.equal(claims, 2);
+    assert.equal(waits, 1);
+    assert.equal(kills(plane).length, 1);
+  });
+});
+
+void test("a reconnect wait reports its step and elapsed time", SOCKET_TEST, async () => {
+  let claims = 0;
+  let now = 0;
+  const updates: string[] = [];
+  await withPlane({ initialBriefError: true, requestReplies: message => {
+    if (message.type !== "lease.claim" || !message.requestId.startsWith("check-lease")) return undefined;
+    claims += 1;
+    return claims <= 3 ? [{ type: "error", requestId: message.requestId, code: "feed-unavailable", message: "Machine is not connected." }] : undefined;
+  } }, async ({ runtime }) => {
+    const result = await checkPlaneAgent(INPUT, {}, { ...runtime, progressClock: () => now,
+      waitProgress: (step: string, seconds: number) => { updates.push(`${step} (${seconds}s)`); },
+      pause: () => { now += 1_000; return Promise.resolve(); } });
+    assert.equal(result.cleanup, "gone", result.cleanupReason);
+    assert.deepEqual(updates, [`Waiting for ${INPUT.machine} during cleanup (0s)`, `Waiting for ${INPUT.machine} during cleanup (2s)`]);
+  });
+});
+
+void test("cleanup uses the same session in its new occurrence after a feed reconnect", SOCKET_TEST, async () => {
+  let claims = 0;
+  let plane!: FakePlane;
+  await withPlane({ requestReplies: message => {
+    if (message.type !== "lease.claim" || !message.requestId.startsWith("check-lease")) return undefined;
+    claims += 1;
+    if (claims !== 1) return undefined;
+    plane.broadcast({ type: "agent.feed.status", nodeId: INPUT.machine, status: "feed-unavailable", reason: "connection lost" });
+    return [{ type: "error", requestId: message.requestId, code: "feed-unavailable", message: "Machine is not connected." }];
+  } }, async world => {
+    plane = world.plane;
+    const result = await checkPlaneAgent(INPUT, {}, { ...world.runtime, pause: () => {
+      plane.broadcast({ ...GONE, type: "agent.state", occurrenceId: "occurrence-resumed", name: planeAgentCheckName(NONCE),
+        parentAgentId: null, questionId: null, state: "waiting" });
+      plane.broadcast({ type: "agent.feed.status", nodeId: INPUT.machine, status: "feed-available", rosterComplete: true });
+      return Promise.resolve();
+    } });
+    assert.equal(result.ok, true, result.reason);
+    assert.equal(result.cleanup, "gone", result.cleanupReason);
+    assert.equal(kills(plane)[0]?.occurrenceId, "occurrence-resumed");
+  });
+});
+
+void test("a kill refused during a feed drop waits and retries the mapped agent", SOCKET_TEST, async () => {
+  let killRequests = 0;
+  let plane!: FakePlane;
+  await withPlane({ requestReplies: message => {
+    if (message.type !== "agent.kill") return undefined;
+    killRequests += 1;
+    if (killRequests !== 1) return undefined;
+    plane.broadcast({ type: "agent.feed.status", nodeId: INPUT.machine, status: "feed-unavailable", reason: "connection lost" });
+    return [{ type: "error", requestId: message.requestId, code: "feed-unavailable", message: "Machine is not connected." }];
+  } }, async world => {
+    plane = world.plane;
+    const result = await checkPlaneAgent(INPUT, {}, { ...world.runtime, pause: () => {
+      plane.broadcast({ ...GONE, type: "agent.state", occurrenceId: "occurrence-resumed", name: planeAgentCheckName(NONCE),
+        parentAgentId: null, questionId: null, state: "waiting" });
+      plane.broadcast({ type: "agent.feed.status", nodeId: INPUT.machine, status: "feed-available", rosterComplete: true });
+      return Promise.resolve();
+    } });
+    assert.equal(result.ok, true, result.reason);
+    assert.equal(result.cleanup, "gone", result.cleanupReason);
+    assert.equal(killRequests, 2);
+    assert.equal(kills(plane)[1]?.occurrenceId, "occurrence-resumed");
+  });
+});
+
+for (const code of ["target-not-found", "no-lease"] as const) {
+  void test(`a ${code} kill refusal during a feed drop retries after reconnect`, SOCKET_TEST, async () => {
+    let killRequests = 0;
+    let plane!: FakePlane;
+    await withPlane({ requestReplies: message => {
+      if (message.type !== "agent.kill") return undefined;
+      killRequests += 1;
+      if (killRequests !== 1) return undefined;
+      plane.broadcast({ type: "agent.feed.status", nodeId: INPUT.machine, status: "feed-unavailable", reason: "connection lost" });
+      return [{ type: "error", requestId: message.requestId, code, daemonCode: FEED_LOST_BEFORE_KILL_WRITE, message: "Close was not sent." }];
+    } }, async world => {
+      plane = world.plane;
+      const result = await checkPlaneAgent(INPUT, {}, { ...world.runtime, pause: () => {
+        plane.broadcast({ ...GONE, type: "agent.state", occurrenceId: "occurrence-resumed", name: planeAgentCheckName(NONCE),
+          parentAgentId: null, questionId: null, state: "waiting" });
+        plane.broadcast({ type: "agent.feed.status", nodeId: INPUT.machine, status: "feed-available", rosterComplete: true });
+        return Promise.resolve();
+      } });
+      assert.equal(result.ok, true, result.reason);
+      assert.equal(result.cleanup, "gone", result.cleanupReason);
+      assert.equal(killRequests, 2);
+      assert.equal(kills(plane)[1]?.occurrenceId, "occurrence-resumed");
+      const refusal = result.evidence.find(message => message.type === "error" && message.code === code);
+      assert.equal(refusal?.type === "error" ? refusal.daemonCode : undefined, FEED_LOST_BEFORE_KILL_WRITE);
+    });
+  });
+  void test(`a ${code} kill refusal without a feed drop stays final`, SOCKET_TEST, async () => {
+    await withPlane({ requestReplies: message => message.type === "agent.kill"
+      ? [{ type: "error", requestId: message.requestId, code, message: "Close was not sent." }] : undefined }, async ({ plane, runtime }) => {
+      const result = await checkPlaneAgent(INPUT, {}, runtime);
+      assert.equal(result.ok, false);
+      assert.equal(result.code, code);
+      assert.equal(kills(plane).length, 1);
+    });
+  });
+  void test(`a genuine ${code} kill refusal stays final even if the feed drops`, SOCKET_TEST, async () => {
+    let plane!: FakePlane;
+    let refused = false;
+    await withPlane({ requestReplies: message => {
+      if (message.type !== "agent.kill" || refused) return undefined;
+      refused = true;
+      plane.broadcast({ type: "agent.feed.status", nodeId: INPUT.machine, status: "feed-unavailable", reason: "connection lost" });
+      return [{ type: "error", requestId: message.requestId, code, message: "The original refusal was unrelated to the drop." }];
+    } }, async world => {
+      plane = world.plane;
+      const result = await checkPlaneAgent(INPUT, {}, { ...world.runtime, pause: () => Promise.resolve() });
+      assert.equal(result.ok, false);
+      assert.equal(result.code, code);
+      assert.equal(kills(plane).length, 1);
+    });
+  });
+}
+
+void test("a feed drop during the first reply carries the resumed occurrence into the check", SOCKET_TEST, async () => {
+  let firstRead = true;
+  let plane!: FakePlane;
+  await withPlane({ requestReplies: message => {
+    if (message.type === "transcript.read" && firstRead) {
+      firstRead = false;
+      plane.broadcast({ type: "agent.feed.status", nodeId: INPUT.machine, status: "feed-unavailable", reason: "connection lost" });
+      return [{ type: "error", requestId: message.requestId, code: "feed-unavailable", message: "Machine is not connected." }];
+    }
+    if (message.type === "session.prompt" && message.requestId === "setup-check-prompt" && message.occurrenceId !== "occurrence-resumed") {
+      return [{ type: "error", requestId: message.requestId, code: "target-not-found", message: "Old occurrence." }];
+    }
+    return undefined;
+  } }, async world => {
+    plane = world.plane;
+    const result = await checkPlaneAgent(INPUT, {}, { ...world.runtime, pause: () => {
+      plane.broadcast({ ...GONE, type: "agent.state", occurrenceId: "occurrence-resumed", name: planeAgentCheckName(NONCE),
+        parentAgentId: null, questionId: null, state: "waiting" });
+      plane.broadcast({ type: "agent.feed.status", nodeId: INPUT.machine, status: "feed-available", rosterComplete: true });
+      return Promise.resolve();
+    } });
+    assert.equal(result.ok, true, result.reason);
+    assert.equal(result.cleanup, "gone", result.cleanupReason);
+    const prompt = markers(plane)[0];
+    assert.equal(prompt?.type === "session.prompt" ? prompt.occurrenceId : undefined, "occurrence-resumed");
+    assert.equal(kills(plane)[0]?.occurrenceId, "occurrence-resumed");
+  });
+});
+
+void test("cleanup names the agent when the machine stays disconnected until its deadline", SOCKET_TEST, async () => {
+  const deadline = new AbortController();
+  await withPlane({ initialBriefError: true, requestReplies: message => message.type === "lease.claim" && message.requestId.startsWith("check-lease")
+    ? [{ type: "error", requestId: message.requestId, code: "feed-unavailable", message: "Machine is not connected." }] : undefined },
+  async ({ plane, runtime }) => {
+    const result = await checkPlaneAgent(INPUT, {}, { ...runtime, cleanupSignal: () => deadline.signal,
+      pause: () => { const error = new Error("cleanup deadline"); deadline.abort(error); return Promise.reject(error); } });
+    assert.equal(result.cleanup, "unconfirmed");
+    assert.equal(result.code, "machine-not-connected");
+    assert.match(`${result.reason} ${result.cleanupReason}`, /not connected/u);
+    assert.ok(`${result.reason} ${result.cleanupReason}`.includes(result.name));
+    assert.equal(kills(plane).length, 0);
+  });
+});
+
+void test("cleanup stops when the reconnected agent cannot be identified", SOCKET_TEST, async () => {
+  let claims = 0;
+  await withPlane({ initialBriefError: true, requestReplies: message => {
+    if (message.type !== "lease.claim" || !message.requestId.startsWith("check-lease")) return undefined;
+    claims += 1;
+    return claims === 1 ? [{ type: "error", requestId: message.requestId, code: "not-found",
+      message: "The check's agent was not found after the reconnect." }] : undefined;
+  } }, async ({ plane, runtime }) => {
+    const result = await checkPlaneAgent(INPUT, {}, { ...runtime, pause: () => Promise.resolve() });
+    assert.equal(result.cleanup, "unconfirmed");
+    assert.match(result.cleanupReason ?? "", /agent was not found after the reconnect/u);
+    assert.equal(claims, 1);
+    assert.equal(kills(plane).length, 0);
+  });
+});
+
+for (const refused of ["lease.claim", "agent.kill"] as const) {
+  void test(`a refused ${refused} keeps its code and redacts its message`, SOCKET_TEST, async () => {
+    await withPlane({ requestReplies: message => message.type === refused && (refused !== "lease.claim" || message.requestId.startsWith("check-lease"))
+      ? [{ type: "error", requestId: message.requestId, code: "transcript-refused", daemonCode: "fixture-daemon-code", fieldPath: "paneId",
+        transcriptRefusal: "reader-unavailable", message: "Target unavailable token=fixture-secret" }] : undefined },
+    async ({ runtime }) => {
+      const result = await checkPlaneAgent(INPUT, {}, runtime);
+      assert.equal(result.ok, false);
+      assert.equal(result.code, "transcript-refused");
+      assert.match(`${result.reason} ${result.cleanupReason}`, /Target unavailable/u);
+      assert.doesNotMatch(JSON.stringify(result), /fixture-secret/u);
+      const refusal = result.evidence.find(message => message.type === "error" && message.code === "transcript-refused");
+      assert.partialDeepStrictEqual(refusal, { daemonCode: "fixture-daemon-code", fieldPath: "paneId", transcriptRefusal: "reader-unavailable" });
+    });
+  });
+}
 
 void test("cleanup claims and kills once more when a session appears after lease claim and before kill reply", SOCKET_TEST, async () => {
   for (const secondKillFails of [false, true]) {
@@ -632,6 +985,20 @@ for (const [name, rows] of [
   }));
 }
 
+void test("a disconnected older transcript page reports the machine and agent at the deadline", SOCKET_TEST, async () => {
+  const deadline = new AbortController();
+  await withPlane({ transcript: { items: [asked(), toolItem(TOOL_ANSWER), ...filler(45), reply()] }, requestReplies: message =>
+    message.type === "transcript.read" && message.cursor !== undefined
+      ? [{ type: "error", requestId: message.requestId, code: "feed-unavailable", message: "Machine is not connected." }] : undefined },
+  async ({ runtime }) => {
+    const result = await checkPlaneAgent({ ...INPUT, tool: true }, {}, { ...runtime, signal: deadline.signal,
+      pause: () => { const error = new Error("reply deadline"); deadline.abort(error); return Promise.reject(error); } });
+    assert.equal(result.code, "machine-not-connected");
+    assert.match(result.reason ?? "", /not connected/u);
+    assert.ok(result.reason?.includes(result.name));
+  });
+});
+
 void test("a transcript without the check's own prompt fails as prompt-not-found", SOCKET_TEST, async () => withPlane({ transcript: { items: [toolItem(TOOL_ANSWER), reply()] } }, async ({ runtime }) => {
   const result = await checkPlaneAgent({ ...INPUT, tool: true }, {}, runtime);
   assert.deepEqual([result.fault, result.code], ["uncertain", "prompt-not-found"], result.reason);
@@ -685,8 +1052,12 @@ for (const [daemonCode, fault] of [
 
 void test("a machine that disconnects while its reply is read keeps the plane's code", SOCKET_TEST, async () => {
   await withPlane({ transcript: "offline" }, async ({ runtime }) => {
-    const result = await checkPlaneAgent(INPUT, {}, runtime);
+    const deadline = new AbortController();
+    const result = await checkPlaneAgent(INPUT, {}, { ...runtime, signal: deadline.signal,
+      pause: () => { const error = new Error("reply deadline"); deadline.abort(error); return Promise.reject(error); } });
     assert.deepEqual([result.ok, result.stage, result.fault, result.code], [false, "reply", "uncertain", "machine-not-connected"], result.reason);
+    assert.match(result.reason ?? "", /not connected/u);
+    assert.ok(result.reason?.includes(result.name), result.reason);
   });
 });
 

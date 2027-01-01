@@ -26,3 +26,4 @@
 - 2026-12-28 | 5.4 | removed | operator | It waits for the release of version 1.0.0, so it moved to the project Known issues.
 - 2026-12-28 | 1.4d | added | split | Taken out of 1.4b and 1.4c for its size
 - 2026-12-28 | 1.4b | dependency | other | The first click on the permission switch works (CAI-7729)
+- 2026-12-31 | 3.8 | added | operator | Fleet identifies lanes waiting for a merge batch.

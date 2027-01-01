@@ -1251,7 +1251,7 @@ function bypassHandler(port: FakeSpawnPort, bypass: "allowed" | "not-allowed" | 
 void test("a bypass spawn on a machine that does not allow it is refused before any pane exists", async () => {
   for (const [bypass, message] of [
     ["not-allowed", "Bypass is not allowed on machine-a."],
-    [undefined, "Update Cairn on machine-a to use bypass."],
+    [undefined, "Update Harborwall on machine-a to use bypass."],
   ] as const) {
     const port = new FakeSpawnPort();
     const response = await bypassHandler(port, bypass).handleClientMessage({ ...SPAWN_MESSAGE, permissionMode: "bypass" });
@@ -1442,8 +1442,8 @@ void test("automatic Muse bypass placement reports missing marks and picks a mac
   try {
     const refused = await handler.handleManagedMessage(message, requester);
     assert.partialDeepStrictEqual(refused, { status: "reusable",
-      message: "No eligible machine. machine-a: Muse can't run in bypass on machine-a yet: Cairn can't show its Bypass mark there.; "
-        + "machine-b: Muse can't run in bypass on machine-b yet: Cairn can't show its Bypass mark there." });
+      message: "No eligible machine. machine-a: Muse can't run in bypass on machine-a yet: Harborwall can't show its Bypass mark there.; "
+        + "machine-b: Muse can't run in bypass on machine-b yet: Harborwall can't show its Bypass mark there." });
     supportedNode = "machine-b";
     assert.partialDeepStrictEqual(await handler.handleManagedMessage(message, requester),
       { status: "confirm", offer: { nodeId: supportedNode } });

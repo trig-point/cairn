@@ -408,7 +408,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
   private started = false;
   private closed = false;
 
-  private ticketStamps: TicketStamps = { reviewPullRequests: new Map(), finished: new Map() };
+  private ticketStamps: TicketStamps = { reviewPullRequests: new Map(), queueWaiting: new Set(), finished: new Map() };
 
   public constructor(
     sources: readonly DaemonFeedSource[],
@@ -933,7 +933,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
         if (message === undefined) continue;
         const before = stampsOf(message, previous);
         const after = stampsOf(message, next);
-        if (before.reviewPullRequest === after.reviewPullRequest && before.ticketFinished === after.ticketFinished) continue;
+        if (before.reviewPullRequest === after.reviewPullRequest && before.reviewQueueWaiting === after.reviewQueueWaiting && before.ticketFinished === after.ticketFinished) continue;
         this.publish(this.attributed(machine.source.nodeId, refreshAgentStateSidecarNow(message, this.now())));
       }
     }
@@ -3195,11 +3195,11 @@ export function sameAgentState(
     && previousMessage.state === currentMessage.state;
 }
 
-function stampsOf(message: AgentStateMessage, stamps: TicketStamps): Pick<AgentStateMessage, "reviewPullRequest" | "ticketFinished"> {
+function stampsOf(message: AgentStateMessage, stamps: TicketStamps): Pick<AgentStateMessage, "reviewPullRequest" | "reviewQueueWaiting" | "ticketFinished"> {
   if (message.role !== "lane" || message.ticket?.status !== "known") return {};
   const reviewPullRequest = stamps.reviewPullRequests.get(message.ticket.key);
   const ticketFinished = stamps.finished.get(message.ticket.key);
-  return { ...(reviewPullRequest === undefined ? {} : { reviewPullRequest }), ...(ticketFinished === undefined ? {} : { ticketFinished }) };
+  return { ...(reviewPullRequest === undefined ? {} : { reviewPullRequest }), ...(stamps.queueWaiting.has(message.ticket.key) ? { reviewQueueWaiting: true } : {}), ...(ticketFinished === undefined ? {} : { ticketFinished }) };
 }
 
 function ticketReading(message: AgentStateMessage): string | undefined {

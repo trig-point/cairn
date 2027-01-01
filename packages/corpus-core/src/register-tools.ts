@@ -22,7 +22,7 @@ import {findDuplicates, formatDispositionDocumentStatus, formatDispositionMatche
 import {corpusBodyIdentity, KEPT_SEARCH_RETENTION_MS, KEPT_SEARCH_WAIT_MS, searchQueueFullText, STILL_SEARCHING_TEXT, type KeptSearchStore} from "./kept-bridge-search.ts";
 import {type CorpusOptions, loadCorpus} from "./corpus.ts";
 import {type CorpusSnapshotFreshness, derivePublication} from "./corpus-freshness.ts";
-import {CORPUS_READ_TOOL_NAMES, CORPUS_READER_MCP_CLIENT_NAME, SUGGEST_TOPICS_INTERNAL_READ, isCorpusOperationId, typedCorpusDocumentSchema, type CorpusWireReadToolName, type CorpusPublicationState} from "@cairn/contract";
+import {CORPUS_READ_TOOL_NAMES, CORPUS_READER_MCP_CLIENT_NAME, SUGGEST_TOPICS_INTERNAL_READ, isCorpusOperationId, typedCorpusDocumentSchema, type CairnToolName, type CorpusWireReadToolName, type CorpusPublicationState} from "@cairn/contract";
 import {MAX_CORPUS_READ_REPLY_BYTES} from "@cairn/contract/fleet";
 import {assertHtmlTextSafe} from "./html-document.ts";
 import {formatProvenanceHeader, formatProvenanceLine, RETURNED_FRONTMATTER_NOTE} from "./read-provenance.ts";
@@ -368,7 +368,7 @@ function documentWriteError(error: unknown, written = "document") {
 }
 
 function registerTool<InputArgs extends z.ZodRawShape | z.ZodType>(
-	name: string,
+	name: CairnToolName,
 	config: {title: string; description: string; inputSchema: InputArgs},
 	callback: ToolCallback<InputArgs>,
 ) {
@@ -1329,7 +1329,7 @@ registerTool(
 
 // Enabled only for the host reading process so agents never list or invoke this internal endpoint.
 const suggestTopicsInternalTool = server.registerTool(
-	SUGGEST_TOPICS_INTERNAL_READ,
+	SUGGEST_TOPICS_INTERNAL_READ satisfies CairnToolName,
 	{
 		title: "Internal topic suggestions for staged content",
 		description: "Internal host-reader endpoint for post-write topic suggestions.",

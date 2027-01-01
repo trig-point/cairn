@@ -1214,7 +1214,8 @@ void test("a composed sidecar admits one overlapping start for the last slot", a
     let loadAllowsStart: boolean | undefined = true;
     const sidecar = await composeSidecar(world, configured, { laneLoadAllowsStart: () => loadAllowsStart });
     const start = Promise.withResolvers<{ deliver: () => void; heartbeat: (text: string) => void }>();
-    const connector = localActionConnector(world, rosterPath, undefined, undefined, undefined, undefined,
+    const frames: string[] = [];
+    const connector = localActionConnector(world, rosterPath, undefined, frames, undefined, undefined,
       (deliver, heartbeat) => start.resolve({ deliver, heartbeat }));
     const first = await openBrowser(sidecar.address.port, "first-lane", token);
     const second = await openBrowser(sidecar.address.port, "second-lane", token);
@@ -1251,6 +1252,8 @@ void test("a composed sidecar admits one overlapping start for the last slot", a
       const calibration = () => sidecar.connectorUplink?.laneCalibrationFor(LOCAL_NODE_ID).kind;
       const heartbeatFields = { sentAtMilliseconds: 0, agentCliPresence: { claude: "present", codex: "present" } } as const;
       heartbeat(serializeHeartbeat({ ...heartbeatFields, nonce: "1", reviewCapacityProbe: true }));
+      await waitForCondition(() => frames.map(parseSidecarFrame).some(frame => frame.type === "connector.heartbeat.ack"
+        && frame.nonce === "1" && frame.laneCalibrationSupported === true && frame.reviewCapacitySupported === true), "heartbeat capabilities acknowledged");
       heartbeat(serializeHeartbeat({ ...heartbeatFields, nonce: "2", machineLoad: { sequence: 1, cpuBusy: null, cpuCount: null, loadAverage: null, loadAverageUnsupported: false,
         memory: null, disks: { state: { freeBytes: 12e9, totalBytes: 1000e9 } } }, laneCalibration: { kind: "evidence", digest, body, observation },
         reviewCapacity: { activity: { revision: 0, observation: { activePanelCount: 2, observedAt: Date.now() } } } }));
@@ -2475,6 +2478,8 @@ void test("managed resume recovery waits for a matching provider session across 
       assert.equal(daemon.requestsFor("workspace.create").length, 1);
       assert.equal(daemon.requestsFor("agent.start").length, 1);
       assert.equal(daemon.requestsFor("agent.prompt").length, 0);
+      await waitForCondition(() => frames.map(parseSidecarFrame).some(frame => frame.type === "connector.action.request"
+        && frame.action === "agent.start.attempt" && !frame.payload.revoke), "recovery attempt requested");
       assert.ok(frames.map(parseSidecarFrame).some(frame => frame.type === "connector.action.request"
         && frame.action === "agent.start.attempt" && !frame.payload.revoke));
     } finally {

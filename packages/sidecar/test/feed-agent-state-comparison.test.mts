@@ -150,6 +150,7 @@ const comparisons: Record<AgentStateField, FieldComparison> = {
     why: "added at delivery, and setTicketStamps re-sends the rows it changes",
     changed: 798,
   },
+  reviewQueueWaiting: { compared: false, why: "added at delivery, and setTicketStamps re-sends the rows it changes", changed: true },
   // Test contract corrected because: CAI-7664 adds ticketFinished, which no mapped row holds.
   ticketFinished: { compared: false, why: "added at delivery, and setTicketStamps re-sends the rows it changes", changed: true },
   // Test contract corrected because: CAI-6996 adds oneShot, which no mapped row holds.

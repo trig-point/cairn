@@ -175,7 +175,7 @@ void test("a route the machine reported as unusable shows its reason and the for
   const view = launchRouteView("claude", macFeed(snapshot));
   assert.equal(view?.routeState, "unusable");
   assert.deepEqual(lineValues(view), { route: "Unusable (route-target-missing)", billing: "None", apiKey: "Not set" });
-  assert.equal(view?.billing.detail, "Cairn will not fall back to the CLI login.");
+  assert.equal(view?.billing.detail, "Harborwall will not fall back to the CLI login.");
   assert.equal(view?.refusal, "mac's route for Claude Code is unusable (route-target-missing). Nothing was created.");
   const markup = renderForm(snapshot, "claude");
   assert.match(markup, />Unusable \(route-target-missing\)<\/dd>/u);
