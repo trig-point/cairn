@@ -2163,11 +2163,41 @@
       "from": "connector-uplink",
       "to": "cli",
       "kind": "process",
-      "label": "Check gateway readiness and return bounded facts over IPC",
+      "label": "Check, send and unpack gateways through CLI children",
       "pointers": [
         {
           "path": "packages/connector/src/gateway-prepare-child.ts",
           "symbol": "export function runGatewayPrepareChild("
+        },
+        {
+          "path": "packages/connector/src/gateway-prepare-child.ts",
+          "symbol": "export async function runGatewayTransferChild("
+        }
+      ]
+    },
+    {
+      "id": "cli-sends-gateway-pack",
+      "from": "cli",
+      "to": "sidecar-uplink",
+      "kind": "websocket",
+      "label": "Sends the sealed pack after the source hold",
+      "pointers": [
+        {
+          "path": "packages/cli/src/gateway-move-stream.ts",
+          "symbol": "export const sendGatewayMove"
+        }
+      ]
+    },
+    {
+      "id": "connector-receives-gateway-pack",
+      "from": "connector-uplink",
+      "to": "sidecar-uplink",
+      "kind": "websocket",
+      "label": "Verifies the sealed pack before feeding CLI stdin",
+      "pointers": [
+        {
+          "path": "packages/connector/src/gateway-prepare-child.ts",
+          "symbol": "export async function runGatewayTransferChild("
         }
       ]
     },

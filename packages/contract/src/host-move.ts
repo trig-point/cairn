@@ -146,6 +146,13 @@ export function gatewaySourceProbe(facts: Extract<GatewayPrepareFacts, { step: "
     ({ kind, name, volume, id, imageBytes, volumeBytes, ports: ports.map(({ hostPort }) => ({ hostPort })) })) };
 }
 export const isGatewayPrepare = (step: string) => step === "prepare-source" || step === "prepare-destination";
+const gatewayTransferStepSchema = z.enum(["pack", "unpack"]);
+export const isGatewayTransfer = (step: string): step is z.infer<typeof gatewayTransferStepSchema> => gatewayTransferStepSchema.safeParse(step).success;
+export const gatewayTransferReplySchema = z.strictObject({ step: gatewayTransferStepSchema });
+export const GATEWAY_PACK_ITEM = "gateway-pack";
+export const GATEWAY_TRANSFER_PROGRESS = "gateway-transfer-progress";
+export const GATEWAY_TRANSFER_FAILED = "Gateway transfer failed. Retry the step or go back.";
+export const GATEWAY_TRANSFER_STOPPED = "The gateway transfer was stopped.";
 
 export const gatewayStepRequestSchema = z.strictObject({
   step: z.enum(gatewayStepNames), phase: gatewayStepPhaseSchema, attempt: z.int().positive(), number: recordNumberSchema,

@@ -8,7 +8,7 @@ import test from "node:test";
 import { resolveConfigFilePath } from "@cairn/contract/config";
 import { nodeConfigWriteOperations } from "@cairn/contract/config-writer";
 import { MODEL_GATEWAY_IMAGES } from "@cairn/contract/fleet";
-import { recordMoveOutcome, recordOpenMove, type HostRecordEntry } from "@cairn/contract/host-record";
+import { recordMoveOutcome, recordOpenMove, saveRecordCopy, type HostRecordEntry } from "@cairn/contract/host-record";
 import { ROLE_MOVE_RUN, type ProgramRun } from "@cairn/contract/program-run";
 import { resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { tryTakeRunLock } from "@cairn/host-service";
@@ -503,6 +503,16 @@ void test("destination journals unpack and stages only owned completed volumes b
     progress: { isTerminal: false, write: line => { progress.push(line); } } });
   const inputs = { input: Readable.from([]), connectorStateRoot: root, platform: process.platform, signal: new AbortController().signal };
   const made = { files: [], volumes: [{ name: volume, containerId: sourceId }] };
+  await context.test("a changed receiver cannot complete an unpack", async () => {
+    try {
+      await assert.rejects(steps.unpackStopped(inputs, async ({ save }) => {
+        await saveRecordCopy([{ ...entry, receiverKey: "a".repeat(64) }], entry, environment, operations);
+        await save({ ...made, complete: true });
+        assert.fail("a stale receipt completed the unpack");
+      }), /receiver changed/u);
+      assert.equal(await readGatewayMoveState(local), undefined);
+    } finally { await saveRecordCopy([entry], entry, environment, operations); }
+  });
   const unpack = (complete: boolean) => steps.unpackStopped(inputs, async ({ save, leftovers }, stage) => {
     await assert.rejects(steps.undoDestination(), /busy/u);
     if (leftovers !== undefined) assert.deepEqual(leftovers.volumes, made.volumes);

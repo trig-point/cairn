@@ -1,8 +1,7 @@
 /** The framing of a packed gateway: one byte of kind, four of length, then the bytes. */
 import type { Readable } from "node:stream";
+import { GATEWAY_PACK_ITEM } from "@cairn/contract/host-move";
 import { sendMoveItems, type createMoveReceiver, type MoveTransferOptions } from "@cairn/host-service/move-transfer";
-
-const GATEWAY_PACK_ITEM = "gateway-pack";
 
 export const sendGatewayMove = (options: MoveTransferOptions, input: Readable): Promise<void> =>
   sendMoveItems(options, [{ name: GATEWAY_PACK_ITEM, chunks: input }]);

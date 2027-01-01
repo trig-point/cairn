@@ -1,5 +1,5 @@
 import { loadConfig, withSystemHome } from "@cairn/contract/config";
-import { gatewayPrepareFactsSchema, gatewayPrepareRefusalDetailsSchema, gatewayStepRequestSchema, type GatewayStepRequest } from "@cairn/contract/host-move";
+import { GATEWAY_TRANSFER_FAILED, GATEWAY_TRANSFER_PROGRESS, GATEWAY_TRANSFER_STOPPED, gatewayPrepareFactsSchema, gatewayPrepareRefusalDetailsSchema, gatewayStepRequestSchema, isGatewayTransfer, type GatewayStepRequest } from "@cairn/contract/host-move";
 import { GATEWAY_PREPARE_COMMAND } from "@cairn/contract/protocol";
 import { DEFAULT_GATEWAY_CLIENT_PORTS, resolveHostInstallPaths, resolveSetupAnswersPath } from "@cairn/contract/install-config";
 import { gatewayClientPorts } from "./fleet-model-gateway.ts";
@@ -146,7 +146,22 @@ export async function serveGatewayPrepare(incoming: Promise<unknown>, signal: Ab
   const value = signal.aborted ? undefined : await Promise.race([incoming, new Promise<undefined>(resolve => signal.addEventListener("abort", () => resolve(undefined), { once: true }))]);
   if (signal.aborted) { if (channel.connected) channel.disconnect?.(); return; }
   const request = gatewayStepRequestSchema.safeParse(value);
-  const reply = request.success ? await prepareGatewayMachine(request.data, withSystemHome(process.env), process.platform, signal)
-    : { refused: "Invalid gateway prepare request." };
+  const environment = withSystemHome(process.env);
+  const reply = !request.success ? { refused: "Invalid gateway prepare request." } : isGatewayTransfer(request.data.step)
+    ? await transfer(request.data, environment, signal, () => {
+      if (channel.connected) channel.send?.(GATEWAY_TRANSFER_PROGRESS, error => { if (error && channel.connected) channel.disconnect?.(); });
+    })
+    : await prepareGatewayMachine(request.data, environment, process.platform, signal);
   if (channel.connected) channel.send(reply, () => { if (channel.connected) channel.disconnect?.(); });
+}
+
+async function transfer(request: GatewayStepRequest, environment: NodeJS.ProcessEnv, signal: AbortSignal, progress: () => void) {
+  try {
+    const { transferGatewayMachine } = await import("./gateway-move-transfer-step.ts");
+    return await transferGatewayMachine(request, environment, signal, progress);
+  } catch (error) {
+    // Transfer errors can quote private archive bytes or local paths.
+    const failure = new Error(signal.aborted ? GATEWAY_TRANSFER_STOPPED : GATEWAY_TRANSFER_FAILED, { cause: error });
+    return { refused: failure.message };
+  }
 }

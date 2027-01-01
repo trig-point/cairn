@@ -2,9 +2,9 @@
 import { createAppAgentRelay } from "./app-agent/relay.ts";
 import { corpusToolsReader } from "./mcp-registration.ts";
 import { execFile } from "node:child_process";
-import { runGatewayPrepareChild } from "./gateway-prepare-child.ts";
+import { runGatewayPrepareChild, runGatewayTransferChild } from "./gateway-prepare-child.ts";
 import { randomUUID } from "node:crypto";
-import { GATEWAY_STEP_LIMIT_MILLISECONDS, isGatewayPrepare, type GatewayRestartState } from "@cairn/contract/host-move";
+import { GATEWAY_STEP_LIMIT_MILLISECONDS, isGatewayPrepare, isGatewayTransfer, type GatewayRestartState } from "@cairn/contract/host-move";
 import type { AccessVerifierOptions } from "@cairn/host-service/access-assertion";
 import { isLoopbackBind, SETUP_AGENT_KINDS, type SetupAgentKind } from "@cairn/contract";
 import { prepareConnectorLocalListeners, startConnectorGitHubRelay } from "./local-listeners.ts";
@@ -1374,9 +1374,19 @@ async function runConnector(
       }
       return exit === GATEWAY_RESTART_BUSY_EXIT ? "busy" : exit === GATEWAY_RESTART_QUEUED_EXIT ? "queued" : "settled";
     },
-    async runGatewayStep(request, signal) {
+    async runGatewayStep(request, signal, receiverKey) {
+      const cli = fileURLToPath(new URL("../../cli/dist/bin.js", import.meta.url));
       if (isGatewayPrepare(request.step)) {
-        return runGatewayPrepareChild(fileURLToPath(new URL("../../cli/dist/bin.js", import.meta.url)), request, signal);
+        return runGatewayPrepareChild(cli, request, signal);
+      }
+      if (isGatewayTransfer(request.step)) {
+        const started = performance.now();
+        const progress = () => writeDiagnostic(`Gateway ${request.step} (${Math.floor((performance.now() - started) / 1_000)}s).`);
+        const heartbeat = setInterval(progress, 5_000);
+        try {
+          return await runGatewayTransferChild({ cli, request, signal, environment: process.env,
+            privateRoot: listenerConfig.paths.stateRoot, nodeId: credential.nodeId, receiverKey, progress });
+        } finally { clearInterval(heartbeat); }
       }
       if (request.step !== "restart") throw new Error("This gateway move step is unavailable.");
       const attempt = { request, connector: restartConnector, expiresAt: Date.now() + GATEWAY_STEP_LIMIT_MILLISECONDS };

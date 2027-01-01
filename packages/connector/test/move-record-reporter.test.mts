@@ -273,3 +273,21 @@ void test("prepare errors keep local paths off the wire and preserve child refus
   const participant = gatewayStepParticipant(environment, "old", new AbortController().signal, undefined, undefined, () => true);
   assert.deepEqual(await participant.answer(ask), { question: 1, failed: fixed });
 });
+
+void test("gateway transfer failures keep private values out of answers and diagnostics", async context => {
+  const { environment, member } = await machine(context);
+  const at = "2026-12-31T10:00:00.000Z", receiverKey = "a".repeat(64);
+  const entry: HostRecordEntry = { role: "gateways", number: 1, machine: "new", previousMachine: "old", outcome: "open", how: "button", by: "operator", at, receiverKey };
+  await member.answer({ question: 1, save: { role: "gateways", number: 1 }, entries: [entry] });
+  const request = { step: "pack", phase: "open", attempt: 1, number: 1, old: "old", destination: "new", runStartedAt: at, recordAt: at, receiverKey } as const;
+  const diagnostics: string[] = [];
+  const secret = "OWNER_KEY=transfer-fixture-only";
+  const stop = new AbortController();
+  context.after(() => stop.abort());
+  const steps = gatewayStepParticipant(environment, "old", stop.signal, () => Promise.reject(new Error(secret)),
+    undefined, () => true, undefined, undefined, line => diagnostics.push(line));
+  await steps.start({ action: "dispatch", request });
+  const answer = await steps.answer({ question: 2, save: null, stepCall: { action: "poll", request } });
+  assert.deepEqual(answer.stepResult, { status: "failed", reason: "Gateway transfer failed. Retry the step or go back." });
+  assert.equal(JSON.stringify({ answer, diagnostics }).includes(secret), false);
+});

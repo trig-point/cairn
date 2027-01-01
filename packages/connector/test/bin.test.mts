@@ -156,6 +156,55 @@ void test("prepare cancellation waits for CLI cleanup and sends no facts in argu
   await awaitWithDeadline(timedOut, "hung prepare child killed");
 });
 
+void test("gateway transfer uses only stdin for private data and waits for cancellation cleanup", async context => {
+  const { Readable } = await import("node:stream");
+  const root = await mkdtemp(join(tmpdir(), "gateway-transfer-child-"));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const cli = join(root, "transfer.cjs"), cleaned = join(root, "cleaned");
+  const at = "2026-12-31T10:00:00.000Z";
+  const request = { phase: "open", attempt: 1, number: 1, old: "old", destination: "new",
+    runStartedAt: at, recordAt: at, receiverKey: "a".repeat(64) } as const;
+  const secret = "OWNER_KEY=transfer-fixture-only";
+  await writeFile(cli, `
+    const assert = require("node:assert/strict");
+    process.once("message", request => {
+      assert.equal(JSON.stringify(request).includes(${JSON.stringify(secret)}), false);
+      assert.deepEqual(process.argv.slice(2), ["gateway-move-prepare"]);
+      let bytes = "";
+      process.stdin.setEncoding("utf8").on("data", part => { bytes += part; });
+      process.stdin.once("end", () => process.send(bytes === ${JSON.stringify(secret)}
+        ? { step: "unpack" } : { refused: "The gateway data was cut off." }, () => process.disconnect()));
+    });
+  `);
+  const signal = new AbortController().signal;
+  await context.test("verified bytes reach the child only on stdin", async () => {
+    assert.equal(await runGatewayPrepareChild(cli, { ...request, step: "unpack" }, signal, undefined, { input: Readable.from([secret]) }), undefined);
+  });
+  await context.test("cut data cannot produce a successful unpack reply", async () => {
+    await assert.rejects(runGatewayPrepareChild(cli, { ...request, step: "unpack" }, signal, undefined, { input: Readable.from([secret.slice(0, -1)]) }),
+      /data was cut off/u);
+  });
+  await writeFile(cli, `
+    process.once("message", request => {
+      process.once("message", action => {
+        require("node:assert/strict").equal(action, "cancel");
+        process.once("exit", () => require("node:fs").writeFileSync(${JSON.stringify(cleaned)}, request.step));
+        process.disconnect();
+      });
+      process.send("gateway-transfer-progress");
+    });
+  `);
+  for (const step of ["pack", "unpack"] as const) {
+    await context.test(`cancelling ${step} waits for child cleanup`, async () => {
+      const stop = new AbortController();
+      const child = runGatewayPrepareChild(cli, { ...request, step }, stop.signal, undefined,
+        { ...(step === "unpack" ? { input: Readable.from([secret]) } : {}), progress: () => stop.abort() });
+      await awaitWithDeadline(assert.rejects(child, /transfer was stopped/u), `cancel ${step} child`);
+      assert.equal(await readFile(cleaned, "utf8"), step);
+    });
+  }
+});
+
 void test("connector host hold reads the decision without deleting the pointer", async context => {
   const root = await mkdtemp(join(tmpdir(), "connector-host-hold-"));
   context.after(() => rm(root, { recursive: true, force: true }));
