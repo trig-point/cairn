@@ -333,11 +333,6 @@ function isResting(status: DaemonAgentStatus): boolean {
   return status === "idle" || status === "done";
 }
 
-function updateQuestionStatus(state: PaneQuestionState, status: DaemonAgentStatus): void {
-  state.status = status;
-  if (!isResting(status) && state.idleRead?.kind === "holding") state.idleRead = { kind: "unconfirmed" };
-}
-
 /** What a completing read must still match before it may touch the tracker. */
 type QuestionReadTag = Readonly<{
   paneId: string;
@@ -2128,8 +2123,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     ) {
       state.statusSequence += 1;
     }
-    if (reconnectIdle !== undefined) this.restoreIdleRead(machine, state, reconnectIdle);
-    updateQuestionStatus(state, snapshot.agent_status);
+    this.updateQuestionStatus(machine, state, snapshot.agent_status, reconnectIdle);
     state.cycle = machine.generation;
     state.stateChangeSeq = snapshot.state_change_seq;
     // A read-mode change or first session changes what the same screen means, so discard the prior run.
@@ -2498,9 +2492,12 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     this.refreshQuestionFrame(machine, state);
   }
 
-  private restoreIdleRead(machine: MachineState, state: PaneQuestionState, read: IdleRead): void {
-    state.idleRead = read.kind === "holding" && Date.parse(this.now()) >= read.deadline ? { kind: "unconfirmed" } : read;
-    this.armIdleDeadline(machine, state);
+  private updateQuestionStatus(machine: MachineState, state: PaneQuestionState, status: DaemonAgentStatus, reconnectIdle: IdleRead | undefined): void {
+    state.status = status;
+    const read = reconnectIdle ?? state.idleRead;
+    state.idleRead = read?.kind === "holding" && (!isResting(status) || (reconnectIdle !== undefined && Date.parse(this.now()) >= read.deadline))
+      ? { kind: "unconfirmed" } : read;
+    if (reconnectIdle !== undefined) this.armIdleDeadline(machine, state);
   }
 
   private clearIdleDeadline(state: PaneQuestionState): void {
