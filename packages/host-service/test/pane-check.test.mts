@@ -73,7 +73,7 @@ void test("the default five-second limit leaves a slow parent lookup unchecked",
     elapsed += milliseconds;
     if (elapsed >= deadline) controller.abort();
   };
-  context.mock.method(AbortSignal, "timeout", milliseconds => {
+  context.mock.method(AbortSignal, "timeout", (milliseconds: number) => {
     assert.equal(milliseconds, 5_000);
     deadline = milliseconds;
     return controller.signal;
