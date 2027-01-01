@@ -430,7 +430,7 @@ export {
   type KnowledgeNameReceipt, type KnowledgeNameTopicInput,
   knowledgeRecordReceiptSchema, knowledgeRecordRefusalSchema, type KnowledgeRecordInput, type KnowledgeRecordReceipt,
 } from "./knowledge-record.ts";
-export { AGENT_SWITCH_REFUSALS, isWaitingStartName } from "./agent-switch.ts";
+export { AGENT_SWITCH_REFUSALS, chosenSwitchModel, isWaitingStartName } from "./agent-switch.ts";
 export type { AgentSwitch, AgentSwitchActionPayload, AgentSwitchActionResult, AgentSwitchReason, HarnessSwitchSource,
   ModelPair, SwitchLaunch } from "./agent-switch.ts";
 export { managedRouteSchema } from "./fleet/spawn-relay.ts";

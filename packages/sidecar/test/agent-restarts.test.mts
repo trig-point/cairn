@@ -11,7 +11,7 @@ const LISTED = { state: "listed", since: "2026-12-23T12:00:00.000Z", entries: [{
 const later = () => Date.now() + 60_000;
 const operator = () => ({ inputOrigin: "operator", operatorAccess: { email: "operator", assertion: "now", expiresAt: later() } });
 
-async function ask(message: { nodeId?: string; dismiss?: string; switchId?: string; switchStep?: "start" | "cancel" },
+async function ask(message: { nodeId?: string; dismiss?: string; switchId?: string; switchStep?: "start" | "cancel"; next?: "from" | "to" },
   answer?: MachineAuthorityRegistry["dispatch"], caller: object = operator(), served: UplinkActionName[] = ["agent.restarts"]) {
   const dispatched: unknown[] = [];
   const dispatch = ((nodeId: string, _caller: unknown, action: UplinkActionName, payload: unknown) => {
@@ -189,4 +189,13 @@ void test("an unknown step is not a refusal, and neither is lost with the list",
     assert.deepEqual(sent, [{ type: "agent.restarts.result", requestId: "ask-1",
       machines: [{ nodeId: "answers", state: "no-answer", reason: "deadline", ...step }] }]);
   }
+});
+
+void test("only a start forwards the saved model selection to the connector", async () => {
+  const request = { nodeId: "answers", switchId: "switch-1", next: "from" } as const;
+  const { dispatched } = await ask({ ...request, switchStep: "start" }, undefined, operator(), ["agent.switch", "agent.restarts"]);
+  assert.deepEqual(dispatched[0], { nodeId: "answers", action: "agent.switch", payload: { step: "start", switchId: "switch-1", next: "from" } });
+  const rejected = await ask({ ...request, switchStep: "cancel" });
+  assert.equal(rejected.sent[0]?.type, "error");
+  assert.deepEqual(rejected.dispatched, []);
 });

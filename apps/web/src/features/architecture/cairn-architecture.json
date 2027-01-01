@@ -167,7 +167,7 @@
       "name": "Sidecar",
       "technology": "Node.js, HTTP and WebSocket server",
       "description": "Serves the page, routes actions, holds leases and stores lane settings. It saves corpus approval without Access.",
-      "details": "The designated host serves the web build, /healthz, browser WebSockets and connector uplinks. In a host switch the old sidecar can answer the move record route alone. The host checks browser origin and Access or a token, tracks machines and revocations, routes spawns and input, owns the typing lease and relays the corpus. It reads Linear, GitHub, local Herdr and agent-config. For Run or Update, the connector opens a terminal and closes it after the command. It persists redacted app-agent events before delivery, schedules director wakes and hourly checks and supports guarded orchestrator wakes.",
+      "details": "The host serves the web build, /healthz, browser WebSockets and connector uplinks. During a host switch the old sidecar can serve the move record alone. It checks origin and Access or tokens, tracks machines and revocations, routes starts, input and model retries, owns the typing lease and relays the corpus. It reads Linear, GitHub, local Herdr and agent-config. For Run or Update the connector opens a terminal and closes it after the command. The host stores redacted app-agent events before delivery, schedules director wakes and hourly checks, and supports guarded orchestrator wakes.",
       "parent": "cairn",
       "libraries": [
         "@cairn/connector",
@@ -195,7 +195,7 @@
       "name": "Connector",
       "technology": "Node.js, one per machine",
       "description": "Dials the sidecar, carries out its actions against the herdr on the same machine, and runs review judge rounds.",
-      "details": "The connector authenticates to the sidecar and uses Herdr to run agents, send input and resume after restart. It rejects stale writes and closes unused restored workspaces. Windows Gemini sync uses shared PowerShell for presence locks and checks the starter record before updating Herdr. It checks for merged work before removing lane copies and records recovery in SQLite. It handles role, mode and model changes, transcripts, corpus, lane starts, gateway traffic and reviews. It verifies Gemini answers against process start times. The app-agent bridge uses private IPC. It leases Claude workers.",
+      "details": "The connector signs in to the sidecar and uses Herdr to run, type into and resume agents. It rejects stale writes and closes unused restored workspaces. Windows Gemini sync uses shared PowerShell for presence locks and checks the starter record before updating Herdr. It checks for merged work before removing lane copies and records recovery in SQLite. It handles role, mode and model changes, transcripts, corpus, lane starts, gateway traffic and reviews. Gemini readback checks start times. Failed switches can retry the old model. Its app-agent bridge uses private IPC. It leases Claude workers.",
       "parent": "cairn",
       "libraries": [
         "@cairn/agent-environment",

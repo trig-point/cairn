@@ -120,6 +120,7 @@ async function rig(context: TestContext, records: readonly AgentIdentityRecord[]
     answer: (): Promise<unknown> => Promise.resolve(undefined),
     written: (): void => undefined,
     afterGeminiRead: (): void => undefined,
+    beforeComplete: (): Promise<void> => Promise.resolve(),
     birth: 500,
     sessionFiles: {} as Record<string, string>,
     wallClock: FIRST_SEEN,
@@ -171,8 +172,9 @@ async function rig(context: TestContext, records: readonly AgentIdentityRecord[]
     switches: {
       update: async (switchId, change) => await updateAgentSwitch(path, switchId, change),
       complete: async (switchId, launched) => {
-        if (state.lines.includes("stage Gemini")) state.lines.push("complete Gemini");
+        await state.beforeComplete();
         await completeAgentSwitch(path, switchId, launched);
+        if (state.lines.includes("stage Gemini")) state.lines.push("complete Gemini");
       },
       prepareGeminiSwitch: () => {
         state.afterGeminiRead();
@@ -2967,9 +2969,10 @@ void test("the binder keeps an unread occurrence held and records a proved repla
   assert.deepEqual(stored.records[0]?.attached?.harnessEndRead, { id: hold.id, process: { pid: 11, startedAtMs: 200 } });
 });
 
-void test("Gemini confirmation checks the late process again before completing", async (context) => {
+void test("a retry of the old Gemini model finds either late process before typing", async (context) => {
   const tuple = { agent: "agy", source: "herdr:agy", kind: "id", value: sessionOf(1) };
-  const launch = { to: { model: "gemini-4-neon", effort: "low" } } as const;
+  const launch = { to: { model: "gemini-4-neon", effort: "high" },
+    from: { model: "gemini-4-neon", effort: "low" }, next: "from" } as const;
   for (const [effort, reason] of [["high", "other-model"], ["low", undefined]] as const) {
     const gemini = record(1, { lastBoundTerminalId: "new-1", agentKind: "gemini", tuple });
     const made = await switchRig(context, goneSwitch({ state: "waiting", permissionMode: "default", launch }),
@@ -2997,4 +3000,31 @@ void test("Gemini confirmation checks the late process again before completing",
     else assert.deepEqual((await answered(made))[0]?.switch, { id: "switch-1", permissionMode: "default",
       state: "closed", reason, launch });
   }
+});
+
+void test("a stopped Gemini switch retries with the saved old pair", async (context) => {
+  const gemini = record(1, { lastBoundTerminalId: "new-1", agentKind: "gemini",
+    tuple: { agent: "agy", source: "herdr:agy", kind: "id", value: sessionOf(1) } });
+  const launch = { to: { model: "gemini-new", effort: null }, from: { model: "gemini-old", effort: null }, next: "from" } as const;
+  const made = await switchRig(context, goneSwitch({ launch, permissionMode: "default" }), {}, [gemini]);
+  await made.list([shellPane()]);
+  assert.deepEqual(made.state.started.map(({ launch: pair, returningModel }) => [pair, returningModel]), [[launch.from, true]]);
+});
+
+void test("Gemini confirmation leaves a newer choice for the next sweep", async (context) => {
+  const tuple = { agent: "agy", source: "herdr:agy", kind: "id", value: sessionOf(1) };
+  const gemini = record(1, { lastBoundTerminalId: "new-1", agentKind: "gemini", tuple });
+  const launch = { to: { model: "gemini-new", effort: null }, from: { model: "gemini-old", effort: null } } as const;
+  const made = await switchRig(context, goneSwitch({ launch, permissionMode: "default" }),
+    { geminiBack: () => Promise.resolve(true), geminiHeld: () => Promise.resolve(true) }, [gemini]);
+  made.state.processes.set("w1:p1", { shell_pid: 10, foreground_process_group_id: 20,
+    foreground_processes: [{ pid: 20, argv: ["agy", "--conversation", sessionOf(1), "--model", launch.to.model] }] });
+  const listed = [{ ...agent(1, "new-1"), agent: "agy", agent_session: tuple }];
+  made.state.beforeComplete = () => updateAgentSwitch(made.path, "switch-1",
+    saved => ({ ...saved, launch: { ...launch, next: "from" } }));
+  await made.list([shellPane()], listed);
+  assert.deepEqual((await made.stored()).switch?.launch, { ...launch, next: "from" });
+  await made.list([shellPane()], listed);
+  assert.equal((await made.stored()).switch?.reason, "other-model");
+  assert.deepEqual(made.state.started, []);
 });

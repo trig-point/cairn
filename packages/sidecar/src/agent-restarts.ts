@@ -1,6 +1,6 @@
 import { PRODUCT_NAME } from "@cairn/contract/config-values";
 import type { AgentRestartsResultMessage } from "@cairn/contract";
-import type { UplinkActionName } from "@cairn/contract/fleet";
+import type { AgentSwitchActionPayload, UplinkActionName } from "@cairn/contract/fleet";
 import { Deadline, monotonicNowMs, type MonotonicClock } from "@cairn/herdr-client";
 
 import { isLiveAutomation, isLiveOperator } from "./access/index.ts";
@@ -33,7 +33,7 @@ function restartsCaller(nodeId: string): AuthorityCaller {
   return { sessionKey: { nodeId, sessionId: "agent.restarts" }, ownerId: "agent.restarts", epoch: 0 };
 }
 
-type SwitchAct = Readonly<{ step: "start" | "cancel"; switchId: string }>;
+type SwitchAct = Extract<AgentSwitchActionPayload, { step: "start" | "cancel" }>;
 
 /** What came of a switch step: nothing where it was done. */
 type StepAnswer = Readonly<{ refused?: string; unconfirmed?: true }>;
@@ -72,7 +72,7 @@ async function askMachine(options: AgentRestartsOptions, nodeId: string, dismiss
 
 /** Asks one machine or all of them at once; one that does not answer is named, never left out. */
 export function agentRestartsDisposition(options: AgentRestartsOptions): RouterDispositionTable["agent.restarts.request"] {
-  return { kind: "handler", handle({ requestId, nodeId, dismiss, switchId, switchStep }, context) {
+  return { kind: "handler", handle({ requestId, nodeId, dismiss, switchId, switchStep, next }, context) {
     // The list carries folders and session IDs, and a dismissal changes what restarts.
     const mayUse = () => isLiveOperator(context) || isLiveAutomation(context);
     if (!mayUse()) {
@@ -88,8 +88,11 @@ export function agentRestartsDisposition(options: AgentRestartsOptions): RouterD
       context.send({ type: "error", requestId, code: "validation-failed", message: "A dismissal names its machine" });
       return;
     }
-    const act = switchStep === undefined || switchId === undefined ? undefined : { step: switchStep, switchId };
-    if ((switchStep !== undefined || switchId !== undefined) && (act === undefined || nodeId === undefined)) {
+    const act: SwitchAct | undefined = switchStep === undefined || switchId === undefined ? undefined
+      : switchStep === "start" ? { step: switchStep, switchId, ...(next === undefined ? {} : { next }) }
+        : { step: switchStep, switchId };
+    if ((switchStep !== undefined || switchId !== undefined || next !== undefined)
+      && (act === undefined || nodeId === undefined || (next !== undefined && switchStep !== "start"))) {
       context.send({ type: "error", requestId, code: "validation-failed", message: "A switch step names its machine and switch" });
       return;
     }

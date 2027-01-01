@@ -44,7 +44,15 @@ export const SWITCH_ASKS_ABOUT_BACKGROUND_WORK = "Claude asks about background w
 export type ModelPair = Readonly<{ model: string; effort: AgentEffortLevel | null }>;
 
 /** A model switch's pair to start with, and the one it left. `from` is absent where that could not be read. */
-export type SwitchLaunch = Readonly<{ to: ModelPair; from?: ModelPair }>;
+export const SWITCH_MODEL_CHOICES = ["to", "from"] as const;
+type SwitchModelChoice = (typeof SWITCH_MODEL_CHOICES)[number];
+export type SwitchLaunch = Readonly<{ to: ModelPair; from?: ModelPair; next?: SwitchModelChoice }>;
+
+export function chosenSwitchModel(launch: SwitchLaunch): ModelPair {
+  if (launch.next !== "from") return launch.to;
+  if (launch.from === undefined) throw new Error(AGENT_SWITCH_REFUSALS.previousModelUnknown);
+  return launch.from;
+}
 
 export const CODEX_SPEEDS = ["default", "priority"] as const;
 export type CodexSpeed = (typeof CODEX_SPEEDS)[number];
@@ -85,7 +93,8 @@ export type AgentSwitchActionPayload =
     agentRole?: AgentRole | null;
     forRole?: true;
   }>
-  | Readonly<{ step: "end" | "start"; switchId: string }>
+  | Readonly<{ step: "end"; switchId: string }>
+  | Readonly<{ step: "start"; switchId: string; next?: SwitchModelChoice }>
   /** `onlyOpen`: a closed switch stays, for its row to say why. Without it a cancel also dismisses. */
   | Readonly<{ step: "cancel"; switchId: string; onlyOpen?: true }>;
 
@@ -149,6 +158,7 @@ export const AGENT_SWITCH_REFUSALS = Object.freeze({
   sameSpeed: "Already runs at that speed",
   otherSpeed: "Codex started at another speed",
   speedUnread: "Codex speed unread",
+  previousModelUnknown: "Previous model unknown",
   modelNotServed: "That model is not served here",
   modelsUnread: "Model list unread",
   modelNotPassed: "The start would not pass the model",

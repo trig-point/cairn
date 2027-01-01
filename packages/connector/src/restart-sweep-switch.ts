@@ -1,7 +1,7 @@
 import { museInFront } from "./muse-sessions.ts";
 import { museRefusalVerdict } from "./muse-restart.ts";
 import { geminiRefusalVerdict } from "./gemini-restart.ts";
-import { AGENT_SWITCH_REFUSALS, GATEWAY_ROUTE_LABEL, GEMINI_GATEWAY_ROUTE_LABEL } from "@cairn/contract/fleet";
+import { chosenSwitchModel, AGENT_SWITCH_REFUSALS, GATEWAY_ROUTE_LABEL, GEMINI_GATEWAY_ROUTE_LABEL } from "@cairn/contract/fleet";
 import type { RawAgentSnapshot } from "@cairn/contract/fleet";
 import type { CodexSpeed } from "@cairn/contract";
 import type { ListedPane } from "@cairn/herdr-client";
@@ -20,6 +20,12 @@ function namedMode({ permissionMode, forRole, keptMode }: SavedSwitch): Pick<Loc
   if (permissionMode !== "default") return {};
   if (forRole !== true || keptMode === "default") return { sayDefaultMode: true };
   return keptMode === undefined ? {} : { keptMode };
+}
+
+function modelResume(launch: SavedSwitch["launch"]): Pick<LocalResume, "launch" | "returningModel"> {
+  return launch === undefined ? {} : {
+    launch: chosenSwitchModel(launch), ...(launch.next === "from" ? { returningModel: true } : {}),
+  };
 }
 
 export type RestartLists = Readonly<{ generation: number; panes: readonly ListedPane[]; agents: readonly RawAgentSnapshot[] }>;
@@ -299,7 +305,8 @@ export class SwitchStarts {
       progress.look = waited;
       return;
     }
-    await this.sweep.switches.complete(saved.id, { paneId: pane.paneId, terminalId: pane.terminalId, process: birth });
+    await this.sweep.switches.complete(saved.id, { paneId: pane.paneId, terminalId: pane.terminalId, process: birth,
+      ...(saved.launch === undefined ? {} : { modelPair: chosenSwitchModel(saved.launch) }) });
     this.sweep.log(`switch ${saved.id}: switched`);
     await this.nameAgain(saved, pane.paneId, listed.name, record.lastName);
   }
@@ -350,7 +357,7 @@ export class SwitchStarts {
     }
     if (kind !== "gemini" || saved.launch === undefined) return true;
     const runs = argv === undefined ? undefined : geminiPair(geminiLaunch(argv));
-    if (runs !== undefined && sameGeminiPair(runs, saved.launch.to)) return true;
+    if (runs !== undefined && sameGeminiPair(runs, chosenSwitchModel(saved.launch))) return true;
     await this.close(saved, "other-model");
     return false;
   }
@@ -449,7 +456,7 @@ export class SwitchStarts {
         cwd: saved.home.cwd, sessionId: saved.sessionId, ...(folder === pane.cwd ? {} : { startFolder: folder }),
         permissionMode: saved.permissionMode, paidKey: saved.paidKey ?? null,
         ...(claude ? namedMode(saved) : {}),
-        ...(saved.launch === undefined ? {} : { launch: saved.launch.to }),
+        ...modelResume(saved.launch),
         ...(saved.codexSpeed === undefined ? {} : { codexSpeed: saved.codexSpeed, ownLogin: true as const }),
         ...(saved.agentRole === undefined ? {} : { agentRole: saved.agentRole }),
         ...way,
@@ -533,7 +540,7 @@ export class SwitchStarts {
     // Another start's mark reads back the same, so only this write's own counts.
     let own = false;
     await this.sweep.switches.update(saved.id, (current) => {
-      own = current.state === "waiting";
+      own = current.state === "waiting" && current.launch?.next === saved.launch?.next;
       if (!own) return undefined;
       // Muse still uses the end dispatch time to bound the session log read.
       const next = muse ? current : without(current, "endSentAtMs");
@@ -565,7 +572,7 @@ export class SwitchStarts {
     let ended = false;
     await this.sweep.switches.update(saved.id, (current) => {
       // Cancelled or moved on since it was judged.
-      if (current.state !== saved.state) return undefined;
+      if (current.state !== saved.state || current.launch?.next !== saved.launch?.next) return undefined;
       ended = true;
       return { ...without(current, "detail"), state, reason, ...(detail === undefined ? {} : { detail }) };
     });
