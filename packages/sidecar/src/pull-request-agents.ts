@@ -200,7 +200,7 @@ export class PullRequestAgents {
     }
     const current = entry === undefined ? undefined : this.#currentEntry(entry);
     const named = current === undefined ? undefined : listed(current, fleet.roster);
-    if (named !== undefined && current === entry) this.#remember(kept, seenAs(entry!, named), named.message);
+    if (named !== undefined && entry !== undefined) this.#remember(kept, current === entry ? seenAs(entry, named) : entry, named.message);
     const { state, agents, reason } = this.#whoWorks({ entry: current, named, keys, fleet, unread: github.outcome === "refused" ? github.reason : undefined });
     return answer(state, agents, reason);
   }
@@ -382,7 +382,8 @@ export class PullRequestAgents {
           if (current.node === nodeId && !notReporting.has(nodeId)) gone.push([pull, entry]);
           continue;
         }
-        if (current !== entry || agent.nodeId !== nodeId) continue;
+        if (agent.nodeId !== nodeId) continue;
+        if (current !== entry) { this.#remember(pull, entry, agent.message); continue; }
         const next = seenAs(entry, agent);
         if (!isDeepStrictEqual(next, entry)) changed.push([pull, next]);
       }

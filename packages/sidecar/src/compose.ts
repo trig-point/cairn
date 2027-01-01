@@ -1669,7 +1669,7 @@ async function composeStartedSidecar(
   const liftedStops = new LiftedStopStore(`${statePath}.lifted-stops.sqlite`, Date.now, { onDiagnostic: diagnostics });
   const asksPath = `${statePath}.operator-asks`;
   let readSwitchDatabase: ReturnType<typeof operatorAskDisposition>["openDatabase"] = () => undefined;
-  const successors = harnessSuccessors(() => readSwitchDatabase());
+  const successors = harnessSuccessors(() => readSwitchDatabase(), diagnostics);
   let readDesignatedDirector: () => DirectorDesignation | null = () => {
     const designation = configuredUplink === undefined ? null : readStoredDirectorDesignation(asksPath);
     readDesignatedDirector = () => designation;
@@ -2407,7 +2407,7 @@ async function composeStartedSidecar(
   const trackedStore: { current?: () => TrackedWorkStore | undefined } = {};
   const asks = operatorAskDisposition(asksPath, { origin: pageOrigin, hostNodeId }, configuredUplink !== undefined,
     askAnswerDelivery(consumer, leases, inputHandler, currentAskOwner,
-      diagnostics, () => asks.readDirectedCrews(), successors.successor),
+      diagnostics, () => asks.readDirectedCrews(), successors),
     memberReviewRoundPort(machineAuthority, currentReviewAdmission, uplink?.reviewRoundCheckpoint.bind(uplink),
       REVIEW_ROUND_DEADLINE_MS, error => diagnostics(error instanceof ReviewLookupUnavailable ? error.message : "Review receipt delivery failed"),
       { readHostReview: readReviewHistory, reviewMembers }),

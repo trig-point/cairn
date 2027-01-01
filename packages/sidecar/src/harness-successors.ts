@@ -1,5 +1,5 @@
-import type { DatabaseSync } from "node:sqlite";
-import { fleetParentRefFromWire, fleetParentRefKey, type AgentParentLink, type AgentRole, type FleetParentRefWire } from "@cairn/contract";
+import type { DatabaseSync, StatementSync } from "node:sqlite";
+import { fleetParentRefFromWire, fleetParentRefKey, supportedAgentKindFor, type AgentParentLink, type AgentRole, type FleetParentRefWire } from "@cairn/contract";
 
 type StableRef = AgentParentLink["ref"];
 
@@ -36,42 +36,105 @@ export const HARNESS_SWITCH_SCHEMA = `CREATE TABLE IF NOT EXISTS harness_switche
 CREATE UNIQUE INDEX IF NOT EXISTS harness_switch_link ON harness_switches (predecessor_key) WHERE successor_link IS NOT NULL;`;
 
 const refKey = (ref: FleetParentRefWire) => fleetParentRefKey(fleetParentRefFromWire(ref));
-const legacyRefs = ({ ref, name, agentId }: Identity): FleetParentRefWire[] => [
+const legacyRefs = ({ ref, name, agentId }: Identity): FleetParentRefWire[] => ([
   { kind: "name", node: ref.node, value: name }, { kind: "id", node: ref.node, value: agentId },
-];
+] as const).filter(candidate => typeof candidate.value === "string");
 
-export function harnessSuccessors(database: () => DatabaseSync | undefined) {
-  const links = (): SuccessorLink[] => (database()?.prepare("SELECT record, successor_link FROM harness_switches WHERE successor_link IS NOT NULL").all() ?? [])
-    .map(row => ({ ...(JSON.parse(String(row.record)) as SwitchRecord), successor: JSON.parse(String(row.successor_link)) as Identity }));
+type SessionRef = { kind: "legacy-session"; node: string; value: string };
+type LookupRef = FleetParentRefWire | SessionRef;
+type SavedLink = SwitchRecord & { id: string; successor: Identity | null };
 
-  function follow(rows: readonly SuccessorLink[], reference: FleetParentRefWire, child?: StableRef): Identity | undefined {
-    let successor: Identity | undefined;
-    const seen = new Set<string>();
-    let key = refKey(reference);
-    for (;;) {
-      if (seen.has(key)) throw new Error("Harness successor cycle");
-      seen.add(key);
-      const matches = rows.filter(({ predecessor, children }) => refKey(predecessor.ref) === key || refKey(predecessor.sessionRef) === key
-        || (child !== undefined && children.some(ref => refKey(ref) === refKey(child)) && legacyRefs(predecessor).some(ref => refKey(ref) === key)));
-      const [match] = matches;
-      if (matches.length > 1) throw new Error("Ambiguous harness successor");
-      if (match === undefined) return successor;
-      successor = match.successor;
-      key = refKey(successor.ref);
-    }
+function validRef(ref: StableRef | undefined): boolean {
+  return (ref?.kind === "cairn" || ref?.kind === "session") && typeof ref.node === "string" && typeof ref.value === "string";
+}
+
+function sessionOf(identity: Identity): string {
+  const { ref, sessionRef } = identity;
+  const session: unknown = JSON.parse(sessionRef.value);
+  if (!validRef(ref) || sessionRef.kind !== "session" || sessionRef.node !== ref.node || !Array.isArray(session) || session.length !== 2
+    || typeof session[0] !== "string" || supportedAgentKindFor(session[0]) === undefined || typeof session[1] !== "string" || !session[1]
+    || (ref.kind === "session" && ref.value !== sessionRef.value)) throw new Error("Invalid harness switch identity");
+  return session[1];
+}
+
+const empty: readonly SavedLink[] = [];
+const cache = new WeakMap<DatabaseSync, { version: StatementSync; read: StatementSync; stamp?: string; snapshot?: string; rows: readonly SavedLink[] }>();
+
+function chain(rows: readonly SavedLink[], start: SavedLink): SavedLink[] {
+  const steps: SavedLink[] = [];
+  let next: SavedLink | undefined = start;
+  while (next !== undefined && next.successor !== null && !steps.includes(next)) {
+    steps.push(next);
+    const key = refKey(next.successor.ref);
+    next = rows.find(row => refKey(row.predecessor.ref) === key || refKey(row.predecessor.sessionRef) === key);
+  }
+  return next === undefined || next.successor === null ? steps : [...steps, next];
+}
+
+function load(records: ReturnType<StatementSync["all"]>, report: (error: Error) => void): SavedLink[] {
+  const rows = records.flatMap(row => {
+    try {
+      const { predecessor, children } = JSON.parse(String(row.record)) as SwitchRecord;
+      const successor = row.successor_link === null ? null : JSON.parse(String(row.successor_link)) as Identity;
+      sessionOf(predecessor);
+      if (!Array.isArray(children) || !children.every(validRef)) throw new Error("Invalid switch children");
+      if (successor !== null) sessionOf(successor);
+      return [{ id: String(row.id), predecessor, children, successor }];
+    } catch (cause) { report(new Error(`Skipped harness switch ${String(row.id)}`, { cause })); return []; }
+  });
+  return rows.filter(row => {
+    const path = chain(rows, row);
+    if (path.indexOf(row, 1) < 0) return true;
+    report(new Error(`Skipped cyclic harness switch ${row.id}`));
+    return false;
+  });
+}
+
+export function harnessSuccessors(database: () => DatabaseSync | undefined, report: (error: Error) => void = console.error) {
+  const links = (): readonly SavedLink[] => {
+    try {
+      const db = database();
+      if (db === undefined) return empty;
+      let saved = cache.get(db);
+      if (saved === undefined) {
+        saved = { version: db.prepare("SELECT data_version || ':' || total_changes() AS stamp FROM pragma_data_version"),
+          read: db.prepare("SELECT id, record, successor_link FROM harness_switches"), rows: empty };
+        cache.set(db, saved);
+      }
+      const stamp = String(saved.version.get()?.stamp);
+      if (stamp === saved.stamp) return saved.rows;
+      const records = saved.read.all(), snapshot = JSON.stringify(records);
+      const rows = snapshot === saved.snapshot ? saved.rows : load(records, report);
+      if (!db.isTransaction) Object.assign(saved, { rows, snapshot, stamp });
+      return rows;
+    } catch (cause) { report(new Error("Could not read harness switches", { cause })); return empty; }
+  };
+
+  function matches(rows: readonly SavedLink[], ref: LookupRef, child?: StableRef): SavedLink[] {
+    if (ref.kind === "legacy-session") return rows.filter(({ predecessor }) => predecessor.ref.node === ref.node && sessionOf(predecessor) === ref.value);
+    const key = refKey(ref);
+    return rows.filter(({ predecessor, children }) => refKey(predecessor.ref) === key || refKey(predecessor.sessionRef) === key
+      || (child !== undefined && children.some(candidate => refKey(candidate) === refKey(child)) && legacyRefs(predecessor).some(candidate => refKey(candidate) === key)));
+  }
+
+  function follow(rows: readonly SavedLink[], ref: LookupRef, child?: StableRef): Identity | undefined {
+    if (rows.length === 0) return undefined;
+    const candidates = matches(rows, ref, child).filter(row => row.successor !== null);
+    const paths = candidates.map(row => chain(rows, row));
+    return paths.find(path => candidates.every(candidate => path.includes(candidate)))?.at(-1)?.successor ?? undefined;
   }
 
   function predecessors(keys: readonly string[]): StableRef[] {
     const rows = links();
     return rows.flatMap(({ predecessor }) => {
       const successor = follow(rows, predecessor.ref);
-      return successor !== undefined && keys.includes(refKey(successor.ref))
-        ? [predecessor.ref, predecessor.sessionRef] : [];
+      return successor !== undefined && keys.includes(refKey(successor.ref)) ? [predecessor.ref, predecessor.sessionRef] : [];
     });
   }
 
   return {
-    successor: (reference: FleetParentRefWire, child?: StableRef) => follow(links(), reference, child),
+    successor: (reference: LookupRef, child?: StableRef) => follow(links(), reference, child),
+    pending: (reference: LookupRef) => matches(links(), reference).some(row => row.successor === null),
     predecessors: (reference: StableRef) => predecessors([refKey(reference)]),
     inboxPredecessors: (keys: readonly string[]) => predecessors(keys).map(refKey),
   };

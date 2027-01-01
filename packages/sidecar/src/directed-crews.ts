@@ -68,7 +68,7 @@ export function countingCrews(db: DatabaseSync, configured: readonly string[], h
   const marks = readMarks(db, successor);
   return readListed(db, configured).filter(name => {
     const mark = marks.get(name);
-    return mark?.added === undefined || holders(name).every(refs => overlaps(mark.refs, refs));
+    return mark?.added === undefined || holders(name).every(refs => overlaps(mark.refs, refs.map(ref => successor?.(ref)?.ref ?? ref)));
   });
 }
 

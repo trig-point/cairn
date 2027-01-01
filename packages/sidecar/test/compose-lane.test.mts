@@ -1641,6 +1641,39 @@ void test("the composed host stores a lane message in its orchestrator inbox wit
   } finally { db.close(); }
 });
 
+void test("the composed host reads the predecessor inbox and routes new parent mail to the successor", async context => {
+  const rig = await autoCloseWorld(context, { boundPrompt: true, terminals: true, reportParentRole: "orchestrator" });
+  const state = rig.world.config.sidecar.fleet!.statePath;
+  const predecessor = { kind: "session", node: LANE_NODE_ID, value: JSON.stringify(["claude", SESSION_ID]) } as const;
+  const successor = { kind: "session", node: LANE_NODE_ID, value: JSON.stringify(["codex", "successor-session"]) } as const;
+  const send = async (requestId: string) => {
+    rig.lane.socket.send(JSON.stringify({ type: "agent.message.request", requestId, parent: true, question: false,
+      text: requestId, senderRef: { kind: "pane", value: completingLane.pane_id } }));
+    await waitFor(() => replyTo(rig.lane.messages, requestId, "agent.message.result") !== undefined, "the host answers");
+    return replyTo(rig.lane.messages, requestId, "agent.message.result");
+  };
+  assert.partialDeepStrictEqual(await send("before-switch"), { outcome: "delivered" });
+  const asks = new DatabaseSync(`${state}.operator-asks`);
+  const roles = new SenderIdentityStore({ path: `${state}.sender-identity.sqlite` });
+  try {
+    asks.prepare("INSERT INTO harness_switches VALUES (?, ?, ?, ?)").run("switch", predecessor.value,
+      JSON.stringify({ predecessor: { ref: predecessor, sessionRef: predecessor, name: "lane-target", agentId: "lane-target-terminal" },
+        children: [{ kind: "session", node: LANE_NODE_ID, value: JSON.stringify(["codex", completingSession]) }] }),
+      JSON.stringify({ ref: successor, sessionRef: successor, name: "next-orch", agentId: "next-terminal" }));
+    roles.setRole(successor, "orchestrator");
+  } finally { roles.close(); asks.close(); }
+  rig.world.control.send(agentList("idle", [completingLane, { ...completingLane, terminal_id: "next-terminal", name: "next-orch",
+    pane_id: "next-pane", workspace_id: "next-workspace", agent: "codex",
+    agent_session: { source: "herdr:codex", agent: "codex", kind: "id", value: "successor-session" } }]));
+  await waitFor(() => rig.lane.messages.some(message => message.type === "agent.state" && message.sessionId === "successor-session"), "the successor appears");
+  assert.partialDeepStrictEqual(await send("after-switch"), { outcome: "delivered", target: { name: "next-orch" } });
+  rig.lane.socket.send(JSON.stringify({ type: "agent.inbox.request", requestId: "next-inbox", paneId: "next-pane", operation: { action: "read", box: "lanes" } }));
+  await waitFor(() => replyTo(rig.lane.messages, "next-inbox", "agent.inbox.result") !== undefined, "the successor inbox answers");
+  const reply = replyTo(rig.lane.messages, "next-inbox", "agent.inbox.result");
+  assert.ok(reply?.type === "agent.inbox.result" && reply.result.kind === "entries");
+  assert.deepEqual(reply.result.entries.map(entry => entry.text).sort(), ["after-switch", "before-switch"]);
+});
+
 async function orchestratorWakeWorld(context: TestContext, requireIdleComposer?: true) {
   const now = Date.now();
   context.mock.timers.enable({ apis: ["Date"], now });

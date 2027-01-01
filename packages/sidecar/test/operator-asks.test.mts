@@ -100,7 +100,7 @@ void test("an operator ask link leads to a durable crew answer and withdrawn ask
   const listedCrews = ["build"];
   const createAnswerDelivery = () =>
     askAnswerDelivery(feed, leases, input, currentOwner, error => assert.fail(error.message), () => asks.readDirectedCrews(),
-      harnessSuccessors(() => asks.openDatabase()).successor);
+      harnessSuccessors(() => asks.openDatabase()));
   let configuredCrews = listedCrews;
   const imageErrors: string[] = [];
   const answerDelivery = createAnswerDelivery();
@@ -662,29 +662,42 @@ void test("an operator ask link leads to a durable crew answer and withdrawn ask
     assert.equal(await delivered(ask.id), "delivered");
   });
 
-  for (const timing of ["before planning", "before dispatch", "before a safe retry"] as const) {
+  for (const timing of ["before planning", "before dispatch", "before a safe retry", "for a legacy ask", "after the former pane is gone"] as const) {
     await context.test(`an answer follows the successor once when the switch happens ${timing}`, async () => {
       const first = { kind: "cairn", node: "member", value: randomUUID() } as const;
       const originalSession = { kind: "session", node: first.node, value: JSON.stringify(["claude", "session-poster"]) };
       const directorSession = { kind: "session", node: directorRef.node, value: JSON.stringify(["claude", "session-other"]) };
       const after = { ref: directorRef, sessionRef: directorSession, agentId: designated.terminal_id, name: designated.name };
-      const saveSwitch = () => asks.openDatabase()!.prepare("INSERT INTO harness_switches VALUES (?, ?, ?, ?)")
-        .run(first.value, first.value, JSON.stringify({ predecessor: { ref: first, sessionRef: originalSession }, children: [] }), JSON.stringify(after));
+      const saveSwitch = (handedOver = true) => asks.openDatabase()!.prepare(`INSERT INTO harness_switches VALUES (?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET successor_link = excluded.successor_link`)
+        .run(first.value, first.value, JSON.stringify({ predecessor: { ref: first, sessionRef: originalSession }, children: [], replacement: after }),
+          handedOver ? JSON.stringify(after) : null);
       const previousDirector = asks.openDatabase()!.prepare("SELECT record FROM director_designation WHERE id = 1").get()?.record;
       source.emit(agentList([rawAgent("poster", { cairn_agent_id: first.value, cairn_agent_id_status: "bound" })]));
       directorSource.emit(agentList([designated]));
       await setDirector();
-      const { ask } = await detail(member, { ...post, crew: timing === "before a safe retry" ? "solo" : "build", id: randomUUID(), pane: "pane-poster", options: [] });
+      const safeRetry = timing === "before a safe retry" || timing === "after the former pane is gone";
+      const { ask } = await detail(member, { ...post, crew: safeRetry ? "solo" : "build", id: randomUUID(), pane: "pane-poster", options: [] });
       const before = writes.length;
       const pending = sends.length;
+      if (timing === "for a legacy ask") {
+        asks.openDatabase()!.prepare(`UPDATE asks SET record = json_remove(record, '$.target.cairnAgentId', '$.target.agentKind') WHERE id = ?`).run(ask.id);
+        source.emit(agentList([]));
+        saveSwitch();
+      }
+      if (timing === "after the former pane is gone") {
+        saveSwitch(false);
+        beforeSend = () => { beforeSend = () => {}; source.emit(agentList([])); };
+      }
       if (timing === "before planning") saveSwitch();
       if (timing === "before dispatch") beforeSend = () => { beforeSend = () => {}; saveSwitch(); };
       if (timing === "before a safe retry") source.close("unavailable");
       try {
         await detail(operator, { action: "answer", id: ask.id, updatedAt: ask.updatedAt, answer: "Proceed" });
         await Promise.all(sends.slice(pending));
-        if (timing === "before a safe retry") {
-          assert.equal(writes.length, before);
+        if (safeRetry) {
+          const previous = writes.slice(before);
+          assert.equal(previous.some(write => write.machine === first.node), false);
           saveSwitch();
           reopen();
           await detail(operator, { action: "retry", id: ask.id });
@@ -705,6 +718,25 @@ void test("an operator ask link leads to a durable crew answer and withdrawn ask
       }
     });
   }
+
+  await context.test("the named director follows only a completed harness handover", async () => {
+    directorSource.emit(agentList([designated]));
+    await setDirector();
+    const database = asks.openDatabase()!;
+    const session = { kind: "session", node: directorRef.node, value: JSON.stringify(["claude", "session-other"]) };
+    const successor = { ref: { ...directorRef, value: randomUUID() }, name: "Replacement director",
+      sessionRef: { ...session, value: JSON.stringify(["codex", "replacement-session"]) } };
+    database.prepare("INSERT INTO harness_switches VALUES (?, ?, ?, NULL)").run("director-handover", directorRef.value,
+      JSON.stringify({ predecessor: { ref: directorRef, sessionRef: session }, children: [], replacement: successor }));
+    try {
+      assert.deepEqual((await designation()).designation?.ref, directorRef);
+      database.prepare("UPDATE harness_switches SET successor_link = ? WHERE id = ?").run(JSON.stringify(successor), "director-handover");
+      assert.deepEqual((await designation()).designation?.ref, successor.ref);
+    } finally {
+      database.prepare("DELETE FROM harness_switches WHERE id = ?").run("director-handover");
+      directorSource.emit(agentList([]));
+    }
+  });
 
   await context.test("a reused name cannot receive an answer for the original agent", async () => {
     const before = writes.length;

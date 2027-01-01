@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { fleetParentRefFromWire, normalizeRepositoryKey, resolveFleetParentRef, stableAgentRef, type AgentStateMessage } from "@cairn/contract";
 import { hasEmptyPromptRecognizer } from "./answer/index.ts";
 import type { FeedConsumer } from "./feed/index.ts";
-import type { HarnessSuccessor } from "./harness-successors.ts";
+import type { harnessSuccessors } from "./harness-successors.ts";
 import type { SessionInputHandler } from "./input/index.ts";
 import type { LeaseRegistry } from "./lease/index.ts";
 import type { AskDelivery, AskTarget, DeliveryResult, DirectorDesignation } from "./operator-asks.ts";
@@ -146,15 +146,13 @@ export function askAnswerDelivery(
   currentOwner: (nodeId: string) => string | undefined,
   onError: AskDelivery["onError"],
   directedCrews: () => readonly string[],
-  successor?: HarnessSuccessor,
+  switches?: Pick<ReturnType<typeof harnessSuccessors>, "successor" | "pending">,
 ): AskDelivery {
   const copiesCrew = (crew: string) => directedCrews().includes(crew);
   const refOf = (nodeId: string, target: AskTarget | undefined) => target === undefined ? undefined
     : stableAgentRef({ ...target, nodeId, cairnAgentIdStatus: "bound" });
-  const follows = (node: string, target: AskTarget | undefined) => {
-    const ref = refOf(node, target);
-    return ref === undefined ? undefined : successor?.(ref);
-  };
+  const lookup = (node: string, target: AskTarget) => refOf(node, target) ?? { kind: "legacy-session" as const, node, value: target.sessionId };
+  const follows = (node: string, target: AskTarget | undefined) => target === undefined ? undefined : switches?.successor(lookup(node, target));
   const identity = (node: string, target: AskTarget | undefined) => {
     const ref = follows(node, target)?.ref ?? refOf(node, target);
     return ref === undefined ? undefined : JSON.stringify([ref.node, ref.kind, ref.value]);
@@ -280,7 +278,8 @@ export function askAnswerDelivery(
         if (resolved === undefined) return unavailableTarget(feed, machine, director, undefined, lifetime);
         effective = resolved;
       }
-      const unavailable = () => unavailableTarget(feed, machine, director, effective.occurrenceId, lifetime);
+      const unavailable = () => unavailableTarget(feed, machine, director,
+        switches?.pending(lookup(recipientMachine, recipient)) === true ? undefined : effective.occurrenceId, lifetime);
       // A queued answer is authorized for the launch recorded when it was planned.
       const imageRetry = manualRetry && ask.attachments !== undefined;
       if (followed === undefined && imageRetry) {

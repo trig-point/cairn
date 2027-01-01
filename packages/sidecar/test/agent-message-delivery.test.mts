@@ -9,7 +9,7 @@ import {
 import { routeHeldMessage } from "../src/agent-message.ts";
 import { hostInboxStorage, openInbox } from "../src/director-inbox.ts";
 import { AgentMessageStore, type NewAgentMessage } from "../src/agent-message-store.ts";
-import { harnessSuccessors } from "../src/harness-successors.ts";
+import { harnessSuccessors, type HarnessSuccessor } from "../src/harness-successors.ts";
 import { openAsks } from "../src/operator-asks.ts";
 import { OCCUPIED_LINE_RETRY_MS, SessionInputHandler } from "../src/input/index.ts";
 import { RemoteInputPort } from "../src/input/remote-port.ts";
@@ -24,7 +24,8 @@ type Answer = "typed" | "untyped" | "unknown" | "not-proven" | "setting" | "hang
 type Typed = { node: string; sessionId: string; prompt: string; delivery: string | undefined; terminal: string | undefined; answerNeeded: boolean | undefined; checked: boolean };
 
 /** A host with a stepped clock; `restart` keeps the file and the fleet, nothing else. */
-function host(context: TestContext, realInput?: (leases: LeaseRegistry) => Pick<SessionInputHandler, "occupiedLine" | "handleClientMessage">, inboxRouting = false) {
+function host(context: TestContext, realInput?: (leases: LeaseRegistry) => Pick<SessionInputHandler, "occupiedLine" | "handleClientMessage">, inboxRouting = false,
+  readSuccessor?: HarnessSuccessor) {
   const folder = mkdtempSync(join(tmpdir(), "agent-delivery-"));
   const path = join(folder, "messages.sqlite");
   const asks = openAsks(join(folder, "asks.sqlite"));
@@ -53,7 +54,7 @@ function host(context: TestContext, realInput?: (leases: LeaseRegistry) => Pick<
     const store = new AgentMessageStore(path, () => world.now);
     const leases = new LeaseRegistry({ ttlMs: 10_000, schedule: () => () => undefined });
     const delivery = new AgentMessageDelivery({
-      successor: harnessSuccessors(() => asks).successor,
+      successor: readSuccessor ?? harnessSuccessors(() => asks).successor,
       store, now: () => world.now, diagnostics: (error) => { world.errors.push(error); },
       timer: (callback) => { ticks.push(callback); return () => { ticks = ticks.filter((each) => each !== callback); }; },
       feed: {
@@ -126,6 +127,32 @@ const message = (id: string, more: Partial<NewAgentMessage> = {}, target: Record
 });
 const DONE_TEXT = `DONE ${"a".repeat(40)} none\nrest`;
 const lane = { node: "m5", occurrenceId: "lane-o", sessionId: "lane-session", cairnAgentId: "lane", name: "lane-1" };
+
+void test("one unreadable destination during an in-flight send keeps other messages and the retry timer running", async context => {
+  let damaged = false;
+  const { world, agent, start, tick } = host(context, undefined, false, ref => {
+    if (!damaged || ref.value !== "c1") return undefined;
+    const stable = { kind: "cairn", node: ref.node, value: "damaged" } as const;
+    return { ref: stable, agentId: "damaged", name: "damaged", sessionRef: { kind: "session", node: ref.node, value: "invalid" } };
+  });
+  agent();
+  const other = agent({ occurrenceId: "other-occurrence", sessionId: "other-session", cairnAgentId: "other-id" });
+  const { delivery } = start();
+  const first = Promise.withResolvers<"unknown">();
+  world.answers.push(first.promise);
+  const inFlight = delivery.submit(message("in-flight"));
+  await drainMicrotasks();
+  assert.deepEqual(world.typed.map(row => row.sessionId), ["s1"]);
+  damaged = true;
+  world.screen = "draft";
+  const pending = message("unrelated", { targetKey: "other-id" }, { sessionId: other.sessionId, cairnAgentId: other.cairnAgentId });
+  assert.deepEqual(await delivery.submit(pending), { state: "pending" });
+  world.screen = undefined;
+  await tick(OCCUPIED_LINE_RETRY_MS, false);
+  assert.deepEqual(world.typed.map(row => row.sessionId), ["s1", other.sessionId]);
+  first.resolve("unknown");
+  await inFlight;
+});
 
 for (const state of ["waiting", "unconfirmed"] as const) {
   void test(`a saved message to a replaced agent is routed safely when ${state}`, async context => {

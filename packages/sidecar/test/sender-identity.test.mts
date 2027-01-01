@@ -10,7 +10,7 @@ import { roleGuideLine } from "@cairn/contract/guides";
 import { laneSenderSuffix, withLaneSender } from "@cairn/contract/fleet";
 import { FeedConsumer } from "../src/feed/index.ts";
 import { harnessSuccessors } from "../src/harness-successors.ts";
-import { setCrewByOperator } from "../src/directed-crews.ts";
+import { addCrewByDirector, countingCrews, setCrewByOperator } from "../src/directed-crews.ts";
 import { SessionInputHandler, type DaemonInputPort } from "../src/input/index.ts";
 import { LeaseRegistry } from "../src/lease/index.ts";
 import { askAnswerDelivery } from "../src/operator-ask-delivery.ts";
@@ -44,6 +44,7 @@ void test("crew removal and both sides of a director start follow harness succes
   const firstCrew = ref("first-crew"), currentCrew = ref("current-crew");
   store.recordDirectorStart(firstCrew.node, firstCrew.value, { name: "First director", ref: firstDirector });
   setCrewByOperator(database, ["First crew"], "First crew", false, () => [[firstCrew]]);
+  assert.equal(addCrewByDirector(database, [], "Counting crew", "First director", [firstDirector]).outcome, "done");
   const identity = (selected: ReturnType<typeof ref>) => ({ ref: selected, name: selected.value,
     sessionRef: { kind: "session", node: selected.node, value: JSON.stringify(["codex", selected.value]) } });
   for (const [from, to] of [[firstDirector, currentDirector], [firstCrew, currentCrew]] as const) {
@@ -54,6 +55,7 @@ void test("crew removal and both sides of a director start follow harness succes
   assert.equal(store.startedByDirector(currentCrew.node, currentCrew.value, firstDirector), false);
   assert.equal(store.startedByDirector(firstCrew.node, firstCrew.value), false);
   assert.equal(asks.crewTakenOff([{ name: "Current crew", refs: [currentCrew] }]), true);
+  assert.deepEqual(countingCrews(database, [], () => [[firstDirector], [currentDirector]], harnessSuccessors(asks.openDatabase).successor), ["Counting crew"]);
 });
 
 void test("operator-only agent_roles persists across reopen and refuses non-operator callers", { timeout: ceiling }, async (context) => {

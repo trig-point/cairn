@@ -113,7 +113,7 @@ function host(context: TestContext) {
 }
 
 void test("a pull request follows a harness successor and keeps both author families", async context => {
-  const { world, ask, authors, stored, read, restart, watch, asks } = host(context);
+  const { world, ask, authors, stored, read, restart, asks } = host(context);
   const first = agent("first");
   const second = agent("second", { node: "next-node" });
   second.message.agentKind = "codex";
@@ -123,8 +123,6 @@ void test("a pull request follows a harness successor and keeps both author fami
   });
   world.roster = [first];
   assert.equal((await ask(40, { action: "opened" }, "first")).kind, "named");
-  const dataVersion = watch();
-  const before = dataVersion();
   const predecessor = identity(first);
   asks.prepare("INSERT INTO harness_switches VALUES (?, ?, ?, ?)").run("switch", predecessor.ref.value ?? "missing",
     JSON.stringify({ predecessor, children: [] }), JSON.stringify(identity(second)));
@@ -132,8 +130,9 @@ void test("a pull request follows a harness successor and keeps both author fami
   restart();
   assert.deepEqual(stored(40), ["worker", "second:named"]);
   assert.deepEqual(await read(40), ["worker", "second:named"]);
+  world.roster = [];
+  restart();
   assert.deepEqual(authors().sort(), ["anthropic", "openai"]);
-  assert.equal(dataVersion(), before);
 });
 
 void test("a lane counts for each pull request its ticket links, and for another ticket's once it is named", async (context) => {

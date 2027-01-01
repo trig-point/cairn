@@ -87,6 +87,37 @@ const nameRef = { kind: "name", node: firstParent.node, value: firstParent.value
 const childRef = { kind: "session", node: CHILD_NODE, value: JSON.stringify(["codex", "session-lane"]) } as const;
 const asParent = (ref: NonNullable<RawAgentSnapshot["parent_link"]>["ref"]) => ({ parent_link: { ref, label: ref.value } });
 const namedParent = { parent_node: nameRef.node, parent_name: nameRef.value };
+
+for (const condition of ["cycle", "damaged row", "same name on one chain", "unrelated database write"] as const) {
+  void test(`the successor reader isolates ${condition} from other links`, async context => {
+    const folder = await mkdtemp(join(tmpdir(), "switch-rows-"));
+    const path = join(folder, "asks.sqlite");
+    const database = openAsks(path);
+    context.after(async () => { database.close(); await rm(folder, { recursive: true, force: true }); });
+    const other = switchRef("other-agent"), next = switchRef("other-successor");
+    const identity = (ref: typeof firstParent) => ({ ref, name: ref.value === other.value ? ref.value : nameRef.value, agentId: ref.value,
+      sessionRef: { kind: "session", node: ref.node, value: JSON.stringify(["codex", ref.value]) } });
+    const save = (from: typeof firstParent, to: unknown) => database.prepare("INSERT INTO harness_switches VALUES (?, ?, ?, ?)")
+      .run(from.value, from.value, JSON.stringify({ predecessor: identity(from), children: [childRef] }), JSON.stringify(to));
+    save(other, identity(next));
+    if (condition === "cycle") { save(firstParent, identity(secondParent)); save(secondParent, identity(firstParent)); }
+    else if (condition === "same name on one chain") { save(firstParent, identity(secondParent)); save(secondParent, identity(lastParent)); }
+    else save(firstParent, { ...identity(secondParent), sessionRef: { kind: "session", node: secondParent.node, value: "broken" } });
+    const skipped: string[] = [];
+    const { successor } = harnessSuccessors(() => database, error => skipped.push(error.message));
+    assert.deepEqual(successor(other)?.ref, next);
+    assert.deepEqual(successor(nameRef, childRef)?.ref, condition === "same name on one chain" ? lastParent : undefined);
+    assert.equal(skipped.length, condition === "cycle" ? 2 : condition === "same name on one chain" ? 0 : 1);
+    if (condition !== "unrelated database write") return;
+    database.prepare("INSERT INTO rail_group_imports VALUES (?)").run("import");
+    assert.deepEqual(successor(other)?.ref, next);
+    assert.equal(skipped.length, 1);
+    const writer = openAsks(path);
+    try { writer.prepare("UPDATE harness_switches SET successor_link = ? WHERE id = ?").run(JSON.stringify(identity(lastParent)), other.value); }
+    finally { writer.close(); }
+    assert.deepEqual(successor(other)?.ref, lastParent);
+  });
+}
 const cases: readonly { name: string; raw: Partial<RawAgentSnapshot>; before: FleetParentRefWire; after: FleetParentRefWire;
   childProven?: boolean; offline?: boolean; reassign?: boolean; chain?: boolean }[] = [
   { name: "the operator previously set the parent", raw: asParent(firstSession), before: firstSession, after: secondParent },

@@ -221,7 +221,10 @@ export class AgentMessageDelivery {
       // Only the oldest message of a target may be typed, so two keep their order.
       const busy = new Set<string>(this.#tries.keys());
       const open = this.#options.store.open();
-      for (const message of open) if (this.#tries.has(message.targetKey)) busy.add(agentMessageTargetKey(this.#target(message)));
+      for (const message of open) {
+        if (!this.#tries.has(message.targetKey)) continue;
+        try { busy.add(agentMessageTargetKey(this.#target(message))); } catch (error) { this.#options.diagnostics(error); }
+      }
       for (const message of open) {
         if (message.state !== "held") {
           // Still `trying` with no try here: the write that should have ended it failed.

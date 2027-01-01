@@ -96,6 +96,25 @@ void test("parent assignment refuses unknown starting self cyclic and unauthoriz
   }
 });
 
+void test("a projected successor confirms a pending parent assignment before the next choice", async () => {
+  const ref = { kind: "cairn", node: parent.nodeId, value: "successor" } as const;
+  const sessionRef = { kind: "session", node: parent.nodeId, value: '["codex","next-session"]' } as const;
+  const leader = { ...child, role: "orchestrator" as const };
+  let handedOver = false;
+  const target = world([leader, parent], true, { outcome: "unknown", cause: "reply lost" },
+    candidate => handedOver && candidate.value === '["claude","parent-session"]' ? { ref, sessionRef, name: "successor", agentId: parent.agentId } : undefined);
+  const first = await target.handler.handle(message, "owner");
+  assert.partialDeepStrictEqual(first, { type: "error", code: "delivery-unconfirmed" });
+  handedOver = true;
+  target.state.roster = [{ ...leader, parentRef: { kind: "cairn", node: ref.node, id: ref.value } },
+    { ...parent, cairnAgentId: ref.value, cairnAgentIdStatus: "bound" }];
+  target.leases.claim({ nodeId: parent.nodeId, sessionId: "parent-session" }, "owner", "parent-claim");
+  target.harness.admitNode(parent.nodeId);
+  const next = await target.handler.handle({ ...message, nodeId: parent.nodeId, parentNodeId: child.nodeId }, "owner");
+  assert.partialDeepStrictEqual(next, { type: "agent.parent.set.result", outcome: "cycle" });
+  assert.equal(target.harness.dispatcher.actions.length, 1);
+});
+
 void test("a parent choice takes over an agent another browser holds and is dispatched once", async () => {
   const target = world(undefined, false);
   target.leases.claim({ nodeId: "child-node", sessionId: "child-session" }, "other-browser", "claim-other");
