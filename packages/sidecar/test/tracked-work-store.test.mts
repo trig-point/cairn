@@ -504,7 +504,6 @@ void test("data version holds a read transaction until an external commit", (con
 });
 
 void test("an external commit during a grouped read appears on the next read", (context) => {
-  let external: DatabaseSync;
   let armed = false;
   const path = scratch(context, () => { external.close(); store.close(); });
   const store = openStore(path, { databaseFactory: (file) => {
@@ -527,7 +526,7 @@ void test("an external commit during a grouped read appears on the next read", (
     };
     return database;
   } });
-  external = new DatabaseSync(path);
+  const external = new DatabaseSync(path);
   external.exec("PRAGMA journal_mode = WAL");
   const subject = ref("PROJ-1");
   const scope = { role: "project" } as const;
