@@ -1048,7 +1048,7 @@ export function directorInboxDisposition(options: Options): Handler & DirectorIn
    */
   postMessage(message: DirectorInboxMessage): Result;
   holds(owner: AgentRoleRef, target: QueuedReport["target"]): boolean;
-  postResetNotice(key: string, node: string, text: string, confirmation?: boolean | "announced" | "landed"): boolean;
+  postResetNotice(key: string, node: string, text: string, confirmation?: boolean | "announced" | "landed" | "drop"): boolean;
   findMessage(id: string, sender: AgentRoleRef | undefined, text: string, question: boolean, identity?: MessageIdentity): "same" | "differs" | undefined;
   open(): void;
   hostInbox: ReturnType<typeof hostInboxStorage>;
@@ -1227,7 +1227,7 @@ export function directorInboxDisposition(options: Options): Handler & DirectorIn
           if (saved !== undefined) {
             const entry = entrySchema.parse(JSON.parse(String(saved.record)));
             if (entry.body.kind !== "message") return "refused";
-            const reopens = confirmation === "announced" || confirmation === "landed";
+            const reopens = confirmation === "announced" || confirmation === "landed" || confirmation === "drop";
             const updated = { ...entry, body: { ...entry.body, text },
               acknowledgedAt: reopens ? null : entry.acknowledgedAt };
             const problem = inboxEntryProblem(updated, String(saved.ask_key));

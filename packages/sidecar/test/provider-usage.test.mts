@@ -980,7 +980,7 @@ async function resetPostsFixture(context: TestContext, start = Date.parse(observ
   const requests: URL[] = [];
   const errors: string[] = [];
   const notices = new Map<string, string>();
-  const deliveries: { id: string; update: boolean | "announced" | "landed" | undefined }[] = [];
+  const deliveries: { id: string; update: boolean | "announced" | "landed" | "drop" | undefined }[] = [];
   const reads = new Set<InstanceType<typeof ResetNews>>();
   const openNews = (...settings: [unknown?, string?]) => {
     const news = new ResetNews({

@@ -56,7 +56,7 @@ type Options = {
   path: string;
   enabled: () => boolean;
   accounts: () => Accounts | Promise<Accounts>;
-  post: (key: string, text: string, confirmation?: boolean | "announced" | "landed") => boolean;
+  post: (key: string, text: string, confirmation?: boolean | "announced" | "landed" | "drop") => boolean;
   onError: (error: unknown) => void;
   resetPosts?: unknown;
   readSecret?: (path: string) => ReturnType<typeof readPrivateSecret>;
@@ -616,14 +616,15 @@ export class ResetNews {
     const previous = incident.delivered;
     const priorKind = previous?.kind ?? (previous?.text.startsWith(`${RESET_PROVIDER_NAMES[incident.provider]} reset announced`) ? "announced" : undefined);
     const kind = delivery.kind;
-    if (kind !== undefined && priorKind !== undefined && reportStrength[kind] < reportStrength[priorKind]) return;
+    const firstDrop = delivery.confirmation && previous?.confirmation === false;
+    if (!firstDrop && kind !== undefined && priorKind !== undefined && reportStrength[kind] < reportStrength[priorKind]) return;
     const rises = (kind === "announced" || kind === "landed") && (priorKind === "posted" || priorKind === "announced")
       && reportStrength[kind] > reportStrength[priorKind];
     incident.pending = delivery;
     this.saveIncident(database, incident);
     let posted: boolean;
     try {
-      posted = this.options.post(incident.key, delivery.text, rises ? kind : delivery.confirmation || previous !== undefined);
+      posted = this.options.post(incident.key, delivery.text, rises ? kind : firstDrop ? "drop" : delivery.confirmation || previous !== undefined);
     } catch (error) {
       this.options.onError(error);
       return;
