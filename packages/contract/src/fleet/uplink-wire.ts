@@ -3,6 +3,7 @@ import { APP_AGENT_ACTIONS, appAgentCorpus, appAgentEvent, appAgentResult, parse
 import { corpusToolsReportSchema, type CorpusToolsReport } from "../corpus-mcp-tools.ts";
 import { z } from "zod";
 import { APP_SURFACE_SCHEMAS } from "../app-surface.ts";
+import { PRODUCT_NAME } from "../config-values.ts";
 import { MODEL_SWITCH_NOTICES, type ModelSwitchNotice } from "../agent-model-switch.ts";
 import {
   PROMPT_DELIVERY_WAYS,
@@ -647,7 +648,25 @@ export const LANE_COPY_REFUSALS = Object.freeze({
   removed: "Its copy was removed after the merge.",
 } as const);
 
+// Connectors keep sending the original wire sentences while the host shows the current name.
+const START_REFUSAL_DISPLAY_PAIRS = [
+  [AGENT_SWITCH_REFUSALS.modeUnread, `${PRODUCT_NAME} can't read this agent's permission mode`],
+  [GITHUB_WITHOUT_REPOSITORY_REFUSALS.settingUnreadable, `Could not read connector.githubForAgentsWithoutRepository from the ${PRODUCT_NAME} config.`],
+  [GEMINI_GATEWAY_REFUSALS["agy-settings-unwritten"], `${PRODUCT_NAME} could not write agy's gateway settings.`],
+  [GEMINI_GATEWAY_REFUSALS["agy-option-unsupported"], `Update ${PRODUCT_NAME} to use this agy version.`],
+  ["Resume it in Cairn Web", `Resume it in ${PRODUCT_NAME} Web`],
+  ["Launch it in Cairn Web", `Launch it in ${PRODUCT_NAME} Web`],
+  ["Paid conversation: resume it in Cairn Web", `Paid conversation: resume it in ${PRODUCT_NAME} Web`],
+  ["Cairn could not open the paid key's port.", `${PRODUCT_NAME} could not open the paid key's port.`],
+] as const;
+export const START_REFUSAL_DISPLAY: ReadonlyMap<string, string> = new Map(START_REFUSAL_DISPLAY_PAIRS);
+
+export function startRefusalDisplay(cause: string): string {
+  return START_REFUSAL_DISPLAY.get(cause) ?? cause;
+}
+
 const START_REFUSAL_CAUSES = Object.freeze([
+  ...START_REFUSAL_DISPLAY_PAIRS.map(([, display]) => display),
   ...Object.values(LANE_COPY_REFUSALS),
   "Resume it in Cairn Web", "Launch it in Cairn Web", "Paid conversation: resume it in Cairn Web",
   "This conversation does not run on that paid key.",

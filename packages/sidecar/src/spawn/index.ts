@@ -2,7 +2,7 @@ import { PRODUCT_NAME } from "@cairn/contract/config-values";
 import { paidCodexModelAnswer, PAID_MODELS_UNREAD } from "../paid-codex-model.ts";
 import type { AgentPaidModelReadActionPayload, AgentPaidModelReadResult } from "@cairn/contract/fleet";
 import { Deadline } from "@cairn/herdr-client";
-import { GEMINI_GATEWAY_REFUSALS, isGeminiModelUnlistedCause, MUSE_GATEWAY_REFUSALS, sameManagedRoute, SPAWN_PERSON_GATE_REASONS, type ClaudeResumeSelection, type LaneCopyActionPayload, type ManagedRoute } from "@cairn/contract/fleet";
+import { startRefusalDisplay, GEMINI_GATEWAY_REFUSALS, isGeminiModelUnlistedCause, MUSE_GATEWAY_REFUSALS, sameManagedRoute, SPAWN_PERSON_GATE_REASONS, type ClaudeResumeSelection, type LaneCopyActionPayload, type ManagedRoute } from "@cairn/contract/fleet";
 import { COPY_MAKE_MIN_MS, dropOwnCopy, makeOwnCopy, OWN_COPY_DEADLINE_MS, requestAttemptId, type AskForCopy, type LaneCopyAnswer, type OwnCopy } from "./own-copy.ts";
 import { OnboardingAlreadyStarted, ReservationRefused, START_RELEASED_REASON, StartAlreadyPending, StartIdUsed, StartDispatched, type LaneReservations, type LaneReservation, type OnboardingClaim, type ReadStartAttempt, type RecoveredAttempt, type SpawnReplyFields } from "./reservations.ts";
 import { DESIGN_START_WAIT_MS, type ReadDecisionStart } from "../design-decision-start.ts";
@@ -760,7 +760,7 @@ function cairnAgentIdentity(
 
 function routeReasonText(kind: string, reason: string): string {
   const sentences = kind === "gemini" ? GEMINI_GATEWAY_REFUSALS : kind === "muse" ? MUSE_GATEWAY_REFUSALS : undefined;
-  return sentences !== undefined && Object.hasOwn(sentences, reason) ? sentences[reason as keyof typeof sentences] : reason;
+  return sentences !== undefined && Object.hasOwn(sentences, reason) ? startRefusalDisplay(sentences[reason as keyof typeof sentences]) : reason;
 }
 
 function routeFact(route: StartedAgent["route"]): Pick<StartedAgent, "route"> {

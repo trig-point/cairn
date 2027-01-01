@@ -1,4 +1,3 @@
-import { PRODUCT_NAME } from "@cairn/contract/config-values";
 import { randomUUID } from "node:crypto";
 
 import {
@@ -17,7 +16,7 @@ import {
   type ErrorMessage,
   type ServerMessage,
 } from "@cairn/contract";
-import { AGENT_SWITCH_REFUSALS } from "@cairn/contract/fleet";
+import { AGENT_SWITCH_REFUSALS, startRefusalDisplay } from "@cairn/contract/fleet";
 import type { AgentPaidModelReadActionPayload, AgentPaidModelReadResult, GeminiConversationRoute, ManagedRoute, RawAgentSnapshot, ConversationCheck } from "@cairn/contract/fleet";
 
 import type { AuthorityCaller } from "../connector-uplink/machine-authority.ts";
@@ -129,6 +128,7 @@ const MODEL_REFUSAL_OUTCOMES: ReadonlyMap<string, AgentModelRestartOutcome> = ne
   [AGENT_SWITCH_REFUSALS.modelsUnread, "models-unread"],
   [AGENT_SWITCH_REFUSALS.modelNotPassed, "model-not-passed"],
   [AGENT_SWITCH_REFUSALS.modeUnread, "mode-unread"],
+  [startRefusalDisplay(AGENT_SWITCH_REFUSALS.modeUnread), "mode-unread"],
   [AGENT_SWITCH_REFUSALS.bypass, "bypass-not-allowed"],
 ]);
 
@@ -369,7 +369,7 @@ export class AgentRestartHandler {
     const changed = changedMode(message);
     if (target.kind === "gemini" && changed !== undefined) {
       const process = await this.#options.port.readProcess?.(message.nodeId, target.record.paneId, target.kind, target.sessionId);
-      if (process?.permissionMode === undefined) return this.#unavailable(message, `${PRODUCT_NAME} can't read this agent's permission mode`);
+      if (process?.permissionMode === undefined) return this.#unavailable(message, startRefusalDisplay(AGENT_SWITCH_REFUSALS.modeUnread));
       if (process.permissionMode === changed) return this.#result(message, "same-mode");
     }
     // Asked before the save: a paid row without its live operator saves nothing.
@@ -412,9 +412,9 @@ export class AgentRestartHandler {
       case "operator-required": return this.#operatorRequired(message);
       case "gone": return this.#gone(message);
       case "unavailable": {
-        if (message.type !== "agent.model.restart") return this.#unavailable(message, answer.words);
+        if (message.type !== "agent.model.restart") return this.#unavailable(message, startRefusalDisplay(answer.words));
         const outcome = MODEL_REFUSAL_OUTCOMES.get(answer.words);
-        return outcome === undefined ? this.#unavailable(message, answer.words) : this.#modelResult(message, outcome);
+        return outcome === undefined ? this.#unavailable(message, startRefusalDisplay(answer.words)) : this.#modelResult(message, outcome);
       }
     }
   }
