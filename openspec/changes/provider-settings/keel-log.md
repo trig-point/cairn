@@ -160,3 +160,8 @@
 - 2026-12-31 | 10.13 | dependency | other | CAI-7307, CAI-7385, CAI-7650 and CAI-7651 are Done.
 - 2026-12-31 | 13.11, 13.12 | added | split | Split from 13.4 to keep each takeover pull request under the 600-line ceiling.
 - 2026-12-31 | 13.4 | dependency | split | Waits for 13.11 and 13.12.
+- 2026-12-31 | 10.17, 10.18, 10.19, 10.20, 10.21, 10.22 | added | split | Parts of 10.13, each a pull request of its own.
+- 2026-12-31 | 10.13 | dependency | split | It waits for 10.17 to 10.22.
+- 2026-12-31 | 10.23 | added | other | Left open by 13.4: an install with kept gateways refuses when the default WSL distribution changed.
+- 2026-12-31 | 12.25 | added | operator | The operator asked for the Codex lead's posts as a source of reset news.
+- 2026-12-31 | 16.1, 16.2 | added | operator | The operator asked for Grok 5 lanes and a current Grok setup.
