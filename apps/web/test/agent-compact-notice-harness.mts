@@ -93,7 +93,7 @@ export function mountDraftSurface(): { refresh(): void } {
   delete agent.background;
   const root = createRoot(host);
   const refresh = (): void => root.render(createElement(AgentSurface, { ...props, agent, question: null,
-    onCommand: { send }, compact: { kind: "available", request: () => Promise.resolve({ outcome: "accepted" }) },
+    onCommand: { send }, compact: { kind: "available", request: () => Promise.resolve({ outcome: "accepted" as const }) },
     modelSwitch: { send, models: ["opus", "haiku"] } }));
   refresh();
   return { refresh };

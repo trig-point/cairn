@@ -75,7 +75,7 @@ void test("An unknown reported model uses the placeholder", () => {
   const state = applyModel(initialModel(), reading(0, UNRECORDED_LAUNCH_VALUE, "live"));
   assert.equal(state.reported, undefined);
   const markup = renderToStaticMarkup(createElement(ModelControl, {
-    offer: { send: () => Promise.resolve({ outcome: "delivered" }), models: ["opus"] }, reason: undefined,
+    offer: { send: () => Promise.resolve({ outcome: "delivered" as const }), models: ["opus"] }, reason: undefined,
     model: UNRECORDED_LAUNCH_VALUE, modelSource: "live", noticeTarget: null,
     agent: { agentKind: "claude", assignment: "waiting", liveness: "idle", questionId: null, feed: "live" },
   }));
