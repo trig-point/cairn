@@ -320,8 +320,8 @@ void test("agent list shows both published and unlisted lanes to the successor",
   const reply = await laneRequest(host, { type: "fleet-agents-request", paneId: "pane-next" });
   assert.equal(reply.type, "fleet-agents-result");
   assert.equal(reply.result.kind, "fleet");
-  assert.deepEqual(reply.result.agents.filter(agent => agent.detail === "full" && agent.role === "lane")
-    .map(agent => ({ name: agent.name, parent: agent.parent })), [
+  assert.deepEqual(reply.result.agents.flatMap(agent => agent.detail === "full" && agent.role === "lane"
+    ? [{ name: agent.name, parent: agent.parent }] : []), [
     { name: "agent-working", parent: { kind: "named", name: "agent-next" } },
     { name: "agent-unknown", parent: { kind: "named", name: "agent-next" } },
   ]);
