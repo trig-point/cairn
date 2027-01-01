@@ -1168,7 +1168,7 @@ function keelView(snapshot: ResolvedPlan | null, present: readonly PresentMember
   const tasks = snapshot.tasks.map((entry) => ({
     task: entry.task, section: entry.section, wave: planned.get(entry.task)!.wave, line: entry.text, title: entry.title,
     flag: entry.noPr === null ? null : entry.noPr === "OPS" ? "ops" : "spike", complexity: entry.complexity, dependsOn: entry.dependsOn, state: state(entry),
-    ...(waitingTask(entry) ? { releasesDependents: true } : {}),
+    ...(waitingTask(entry) ? { releasesDependents: true as const } : {}),
     ...(entry.waitsFor === undefined || state(entry) === "done" || waitingTask(entry) ? {} : { waitsFor: entry.waitsFor }),
     ...(holds.has(entry.task) ? { waitsFor: holds.get(entry.task)! } : {}),
     ...ticketOf(entry),
