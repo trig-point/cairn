@@ -253,16 +253,14 @@ void test("waiting start recovery keeps one start per source and remembers how i
         assert.ok(pool.launches.recoverable(SPAWN_NODE_ID).some(launch => launch.id === replacementId), row.name);
         const list = { outcome: "ok", result: { terminals: [], panes: [{ paneId: "pane-1", state: row.state }] } } as const;
         harness.dispatcher.queue("terminal.list", list);
-        if (row.state === "live") {
-          const wait = harness.authority.waitForCurrentFenceAcknowledgement.bind(harness.authority);
-          harness.authority.waitForCurrentFenceAcknowledgement = nodeId => {
-            const pending = wait(nodeId);
-            acknowledgeFence(harness);
-            return pending;
-          };
-          harness.dispatcher.queue("terminal.list", list);
-          harness.dispatcher.queue("pane.occupancy", { outcome: "ok", result: { status: "empty", agentRecord: "absent" } });
-        }
+        const wait = harness.authority.waitForCurrentFenceAcknowledgement.bind(harness.authority);
+        harness.authority.waitForCurrentFenceAcknowledgement = nodeId => {
+          const pending = wait(nodeId);
+          acknowledgeFence(harness);
+          return pending;
+        };
+        harness.dispatcher.queue("terminal.list", list);
+        harness.dispatcher.queue("pane.occupancy", { outcome: "ok", result: { status: "empty", agentRecord: "absent" } });
       }
       const expected = { kind: "refused", reason: "refusal" in row ? row.refusal : "Replacement launch ended" };
       assert.deepEqual(await handler.startWaiting(replacementId, source, "codex"), expected, row.name);
