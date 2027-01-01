@@ -66,7 +66,7 @@ A command can refuse for other reasons and will say why.
 | `cairn decision pivot` | Asks the operator to change or end a design decision, which stays in force until the answer. | director, orchestrator, lane. The caller must be in a registered agent pane. | any |
 | `cairn receipt check` | Says whether you wrote given words in a message or answer, and changes nothing. | anyone on this machine | any |
 | `cairn knowledge reads` | Counts how often agents read the knowledge log, by status, on the corpus host. | anyone on this machine | host only |
-| `cairn tracked-work list` | Lists a director's crews' projects by default, or all projects with --all. | anyone on this machine | any |
+| `cairn tracked-work list` | A director sees their crews' projects by default and others see all, with --all showing every project. | anyone on this machine | any |
 | `cairn tracked-work show` | Shows one tracked item's status, orchestrator, next step, tickets and pull requests. | anyone on this machine | any |
 | `cairn tracked-work review-tokens` | Shows the tokens that reviews and builds used for recently merged pull requests. | anyone on this machine | any |
 | `cairn tracked-work may-start` | Says whether a lane may start on a ticket, or what it waits for. | anyone on this machine | any |

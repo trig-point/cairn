@@ -8,6 +8,7 @@ import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
 import { PULL_REQUEST_GITHUB_LIMIT_TEXT, PULL_REQUEST_POINTS_BUDGET_TEXT, PULL_REQUEST_READ_CHANGED, PULL_REQUEST_READ_NOTICE, PULL_REQUEST_REPOSITORY_NOT_CONNECTED, PULL_REQUEST_REVIEW_NO_TARGET_BRANCH, pullRequestConnectReason, pullRequestReadPayload, TRACKED_WORK_SLICES_CAPABILITY, type ClientMessage, type MayStartAnswer, type PullRequestReadAnswer, type ServerMessage } from "@cairn/contract";
 import { configSchema, resolveConfigFilePath } from "@cairn/contract/config";
+import { CAIRN_COMMANDS } from "@cairn/contract/command-help";
 import { machineSubprotocols } from "@cairn/contract/fleet";
 import { decodeTrackedWorkSummary, encodeTrackedWorkSummary, type RailEntry, type SummaryDetail } from "@cairn/contract/tracked-work-page";
 import { trackedWorkSamplePage } from "@cairn/contract/tracked-work-page/testing";
@@ -83,9 +84,10 @@ void test("tracked-work list reads over the lane uplink and list --json returns 
   const { cairn, itemId } = await hostWithItem(context);
   const listed = await cairn("list", "--json");
   assert.equal(listed.code, 0, listed.err.join("\n"));
-  const { items } = JSON.parse(listed.out[0]!) as { items: { itemId: string; status: { word: string } }[] };
+  const { items, notice } = JSON.parse(listed.out[0]!) as { items: { itemId: string; status: { word: string } }[]; notice?: string };
   assert.deepEqual(items.map(item => [item.itemId, item.status.word]), [[itemId, "not-read-yet"]]);
-  assert.deepEqual((await cairn("list")).out, [`${itemId}  now  not read yet  Board`, "List is not filtered."]);
+  assert.equal(notice, undefined);
+  assert.deepEqual((await cairn("list")).out, [`${itemId}  now  not read yet  Board`]);
 });
 
 // Purpose: show reports the item's own evidence, including a source that has not been read, in plain and --json text.
@@ -108,7 +110,7 @@ void test("tracked-work refuses an unknown item, register and extra arguments", 
     const refused = await cairn(...args);
     assert.deepEqual([refused.code, refused.out], [64, []], args.join(" "));
   }
-  assert.deepEqual((await cairn("list")).out, [`${itemId}  now  not read yet  Board`, "List is not filtered."]);
+  assert.deepEqual((await cairn("list")).out, [`${itemId}  now  not read yet  Board`]);
 });
 
 void test("tracked-work list scopes a director and shows full or unreadable lists", SOCKET, async context => {
@@ -124,13 +126,15 @@ void test("tracked-work list scopes a director and shows full or unreadable list
       : [{type: "tracked-work.summary.snapshot", requestId: message.requestId, version: "1", summary: summary.value}]});
   context.after(plane.close);
   const {environment} = await member(context, plane.endpoint.url, secret);
-  const read = async (...args: string[]) => {
+  let paneChecked = true;
+  const readLines = async (...args: string[]) => {
     const output: string[] = [];
-    const code = await runTrackedWorkItems(["list", "--json", ...args], {environment: {...environment, HERDR_PANE_ID: "w1:p1"}, progress: undefined,
-      checkPane: () => Promise.resolve(undefined), print: line => output.push(line), warn: line => assert.fail(line)});
+    const code = await runTrackedWorkItems(["list", ...args], {environment: {...environment, HERDR_PANE_ID: "w1:p1"}, progress: undefined,
+      checkPane: () => Promise.resolve(paneChecked ? undefined : {refusal: "pane-unchecked" as const, cause: "unavailable"}), print: line => output.push(line), warn: line => assert.fail(line)});
     assert.equal(code, 0);
-    return JSON.parse(output[0]!) as {items: RailEntry[]; omitted?: object; notice?: string};
+    return output;
   };
+  const read = async (...args: string[]) => JSON.parse((await readLines("--json", ...args))[0]!) as {items: RailEntry[]; omitted?: object; notice?: string};
   const filtered = await read();
   assert.deepEqual(filtered.items.map(entry => entry.itemId), rail.slice(0, 2).map(entry => entry.itemId));
   assert.deepEqual(filtered.omitted, {unassigned: 2, assignedToOthers: 1});
@@ -139,10 +143,28 @@ void test("tracked-work list scopes a director and shows full or unreadable list
   const empty = await read();
   assert.deepEqual([empty.items.length, empty.omitted], [0, {unassigned: 2, assignedToOthers: 3}]);
   crews = {kind: "error", code: "not-the-director"};
-  assert.equal((await read()).items.length, 5);
+  const other = await read();
+  assert.deepEqual([other.items.length, other.notice, other.omitted], [5, undefined, undefined]);
+  assert.equal((await readLines()).length, 5);
   crews = {kind: "error", code: "unavailable"};
   const unavailable = await read();
   assert.deepEqual([unavailable.items.length, unavailable.notice], [5, "List is not filtered."]);
+  paneChecked = false;
+  assert.equal((await read()).notice, "List is not filtered.");
+  paneChecked = true;
+  await context.test("no director named leaves the command list unchanged", async () => {
+    crews = {kind: "error", code: "no-director-named"};
+    const answer = await read();
+    assert.deepEqual([answer.items.length, answer.notice, answer.omitted], [5, undefined, undefined]);
+  });
+  await context.test("an empty director list prints the omitted counts", async () => {
+    crews = {kind: "directed-crews", crews: []};
+    assert.deepEqual(await readLines(), ["No projects for your crews.", "Omitted: 2 unassigned, 3 assigned to others."]);
+  });
+});
+
+void test("tracked-work list help describes other callers", () => {
+  assert.match(CAIRN_COMMANDS.get("tracked-work list")?.[0] ?? "", /others see all/u);
 });
 
 // Purpose: a metered lane read and a host that cannot serve lanes each give one plain line, a non-zero exit and no retry.
@@ -529,7 +551,7 @@ void test("tracked-work escapes control, format and line-separator characters in
   context.after(plane.close);
   const cairn = await member(context, plane.endpoint.url, secret);
   const listed = await cairn("list");
-  assert.deepEqual(listed.out, [`tracker  ${HOSTILE_ESCAPED}  blocked: ${HOSTILE_ESCAPED}  ${HOSTILE_ESCAPED}`, "List is not filtered."]);
+  assert.deepEqual(listed.out, [`tracker  ${HOSTILE_ESCAPED}  blocked: ${HOSTILE_ESCAPED}  ${HOSTILE_ESCAPED}`]);
   const shown = await cairn("show", "tracker");
   assert.equal(itemLines(shown.out).length, 9, shown.out.join("\n"));
   assert.ok(shown.out.every(line => !UNPRINTABLE.test(line)), "a printed line holds a raw control or separator character");

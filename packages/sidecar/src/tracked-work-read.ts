@@ -530,7 +530,9 @@ export function createTrackedWorkDispositions(
       const result = operation.action === "move-status"
         ? await directorMoveStatus(paneId, context)
         : directorWrite(operation, paneId, context);
-      if (result.kind === "error") logRefusal(`Tracked work director ${operation.action} refused: ${result.code}, machine ${context.laneNodeId ?? "none"}`);
+      if (result.kind === "error" && !(operation.action === "directed-crews" && (result.code === "not-the-director" || result.code === "no-director-named"))) {
+        logRefusal(`Tracked work director ${operation.action} refused: ${result.code}, machine ${context.laneNodeId ?? "none"}`);
+      }
       context.send({ type: "tracked-work.director.result", requestId, result });
     } },
     "tracked-work.board-setting.request": { kind: "handler", handle({ requestId, change }, context) {

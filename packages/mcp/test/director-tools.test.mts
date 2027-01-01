@@ -978,7 +978,7 @@ void test("the ready tickets read counts every project in one read, and one that
 	const sidecar = await host(context, hostBoard);
 	const {call} = await machine(context, sidecar.port, {});
 	const answer = await call(ready());
-	assert.deepEqual(JSON.parse(answer.text), {sources: {linear: "partial", github: "partial"}, notice: "List is not filtered.", projects: [
+	assert.deepEqual(JSON.parse(answer.text), {sources: {linear: "partial", github: "partial"}, projects: [
 		{project: "Sample tracker", orchestrator: "tracker-orch", orchestratorState: "guessed", status: "in-progress", oldestWait: "2026-12-22T12:00:00.000Z", waits: ["2 ready, no lane, oldest seen 2026-12-22T12:00:00.000Z", "Cannot tell if waiting: 1 ticket", "mini not connected"]},
 		{project: "Sample review-service", orchestrator: "review-orch", orchestratorState: "guessed", status: "blocked", notConnected: ["node-b"], oldestWait: "not known", waits: ["Cannot tell if waiting: 2 tickets"]},
 		{project: "Sample installer", orchestrator: "install-orch", orchestratorState: "guessed", status: "done", oldestWait: null, waits: ["No ready ticket seen waiting"]},
@@ -1086,10 +1086,50 @@ void test("ready read scopes a director and keeps named and full reads available
 	crews = {kind: "directed-crews", crews: []};
 	assert.deepEqual([(await read()).projects.length, (await read()).omitted], [0, {unassigned: 2, assignedToOthers: 3}]);
 	crews = {kind: "error", code: "not-the-director"};
-	assert.equal((await read()).projects.length, 5);
+	const other = await read();
+	assert.deepEqual([other.projects.length, other.notice, other.omitted], [5, undefined, undefined]);
 	crews = {kind: "error", code: "unavailable"};
 	const unavailable = await read();
 	assert.deepEqual([unavailable.projects.length, unavailable.notice], [5, "List is not filtered."]);
+	const unchecked = await machine(context, sidecar.port, {HERDR_PANE_ID: PANE}, () => Promise.resolve({refusal: "pane-unchecked", cause: "unavailable"}));
+	assert.equal((JSON.parse((await unchecked.call(ready())).text) as {notice?: string}).notice, "List is not filtered.");
+	await context.test("no director named leaves the tool list unchanged", async () => {
+		crews = {kind: "error", code: "no-director-named"};
+		const answer = await read();
+		assert.deepEqual([answer.projects.length, answer.notice, answer.omitted], [5, undefined, undefined]);
+	});
+	await context.test("ready tool description describes other callers", async () => {
+		const tools = await (await machine(context, sidecar.port)).client.listTools();
+		assert.match(tools.tools.find(tool => tool.name === "tracked_work_ready_read")?.description ?? "", /others see all/u);
+	});
+});
+
+void test("a failed board read never asks for directed crews", async context => {
+	const sidecar = await host(context, () => ({type: "error", code: "internal", message: "unavailable"}));
+	const {call} = await machine(context, sidecar.port);
+	assert.equal((await call(ready())).isError, true);
+	const requests = sidecar.connections.flatMap(connection => connection.frames).filter(frame => String(frame.type).startsWith("tracked-work."));
+	assert.deepEqual(requests.map(frame => frame.type), ["tracked-work.summary.get"]);
+});
+
+void test("a shown project reports a cause naming a project outside the crews", async context => {
+	const asked: string[] = [];
+	const sidecar = await host(context, frame => {
+		if (frame.type === "tracked-work.director.request") return result({kind: "directed-crews", crews: ["crew-a"]});
+		const project = (JSON.parse(String(frame.request)) as {project: string | null}).project;
+		if (project !== null) asked.push(project);
+		const response = hostBoard(frame);
+		const summary = JSON.parse(response.summary) as TrackedWorkSummary;
+		summary.rail[1].namedOrchestrator = {name: "crew-a", state: "not-running"};
+		if (summary.selection.kind !== "project") assert.fail(summary.selection.kind);
+		summary.selection.detail.failedReads = [{read: "project", subject: "Sample installer", failure: "not-found"}];
+		const encoded = encodeTrackedWorkSummary(summary);
+		if (!encoded.ok) assert.fail(encoded.detail);
+		return {...response, summary: encoded.value};
+	});
+	const answer = JSON.parse((await (await machine(context, sidecar.port)).call(ready())).text) as {failedReads?: string[]};
+	assert.deepEqual(answer.failedReads, ["Project Sample installer not read: not-found"]);
+	assert.deepEqual(asked, ["review-service"]);
 });
 
 void test("a named project gives its ready tickets in the host's order, those that cannot be judged apart, and no internal id", async context => {

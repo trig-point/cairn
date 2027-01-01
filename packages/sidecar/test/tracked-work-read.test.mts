@@ -2011,6 +2011,20 @@ void test("refused director writes are logged by operation, code and machine, up
   assert.deepEqual(diagnostics.slice(REFUSAL_LOG_LIMIT + 1), [line]);
 });
 
+void test("ordinary directed crew refusals do not log, while other refusals do", context => {
+  let refusal: DirectorCheck = {refused: "not-the-director"};
+  const {direct, diagnostics} = harness(context, {checkDirector: () => refusal});
+  assert.deepEqual(direct({action: "directed-crews"}), {kind: "error", code: "not-the-director"});
+  refusal = {refused: "no-director-named"};
+  assert.deepEqual(direct({action: "directed-crews"}), {kind: "error", code: "no-director-named"});
+  assert.deepEqual(diagnostics, []);
+  refusal = {refused: "pane-not-found"};
+  assert.deepEqual(direct({action: "directed-crews"}), {kind: "error", code: "pane-not-found"});
+  refusal = {refused: "not-the-director"};
+  direct({action: "add", url: "https://example.test/project"});
+  assert.deepEqual(diagnostics, ["Tracked work director directed-crews refused: pane-not-found, machine member-a", "Tracked work director add refused: not-the-director, machine member-a"]);
+});
+
 void test("the director and host command read and change a project's workflow setting", (context) => {
   const { direct, call, store } = harness(context, { checkDirector: () => namedDirector });
   const added = store.register(JSON.parse(registration()));

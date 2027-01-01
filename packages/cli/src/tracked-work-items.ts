@@ -12,7 +12,7 @@ import { loadHostPlaneEndpoint, NotHostError } from "./setup-plane-client.ts";
 import { callerPane, createPaneCheck, loadLanePlaneEndpoint, openPlaneConnection, openPlaneConnectionWithRetry, planeConnectFailure, sendAndWait, type PaneCheck, type PlaneConnection, type PlaneEndpoint } from "@cairn/host-service/plane-client";
 
 export const TRACKED_WORK_ITEMS_USAGE = [
-  "  cairn tracked-work list [--all] [--json] (directors see their crews' projects unless --all is set)",
+  "  cairn tracked-work list [--all] [--json] (directors see their crews' projects, others see all)",
   "  cairn tracked-work show <item id> [--json]",
   "  cairn tracked-work review-tokens [--json]",
   "  cairn tracked-work may-start <ticket key> [--json]",
@@ -178,6 +178,7 @@ function showLines(entry: RailEntry, summary: TrackedWorkSummary, detail: Summar
 }
 
 async function directedCrews(context: ItemsContext): Promise<{kind: "unknown" | "all"} | {kind: "director"; crews: string[]}> {
+  if (!context.environment.HERDR_PANE_ID?.trim()) return {kind: "all"};
   const caller = callerPane(context.environment);
   if ("refusal" in caller) return {kind: "unknown"};
   try {
@@ -187,7 +188,7 @@ async function directedCrews(context: ItemsContext): Promise<{kind: "unknown" | 
     try {
       const reply = await sendAndWait(plane, {type: "tracked-work.director.request", requestId: randomUUID(), paneId: caller.paneId, operation: {action: "directed-crews"}}, signal);
       if (reply.type === "tracked-work.director.result" && reply.result.kind === "directed-crews") return {kind: "director", crews: reply.result.crews};
-      if (reply.type === "tracked-work.director.result" && reply.result.kind === "error" && reply.result.code === "not-the-director") return {kind: "all"};
+      if (reply.type === "tracked-work.director.result" && reply.result.kind === "error" && (reply.result.code === "not-the-director" || reply.result.code === "no-director-named")) return {kind: "all"};
       return {kind: "unknown"};
     } finally { plane.close("terminate"); }
   } catch (error) {
@@ -204,7 +205,7 @@ async function listItems(context: ItemsContext, json: boolean, all: boolean): Pr
   const notice = scope.kind === "unknown" ? "List is not filtered." : undefined;
   if (json) context.print(escapeUnprintable(JSON.stringify({ readAt: summary.readAt, sources: summary.sources, items, ...(filtered === undefined ? {} : {omitted: filtered.omitted}), ...(notice === undefined ? {} : {notice}) })));
   else {
-    if (items.length === 0) context.print("No tracked items.");
+    if (items.length === 0) context.print(filtered === undefined ? "No tracked items." : "No projects for your crews.");
     else for (const entry of items) context.print(`${entry.itemId}  ${printable(entry.tier)}  ${statusText(entry.status)}  ${nameOf(entry)}`);
     if (filtered !== undefined) context.print(`Omitted: ${filtered.omitted.unassigned} unassigned, ${filtered.omitted.assignedToOthers} assigned to others.`);
     if (notice !== undefined) context.print(notice);
