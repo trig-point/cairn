@@ -9,7 +9,7 @@ import { powershellPrivacy } from "@cairn/connector";
 import { removeAllMachineKeys, type RemoveAllMachineKeysOptions } from "@cairn/connector/gateway-key-removal";
 import { gatewayMoveFiles } from "./gateway-move-items.ts";
 import { codexLoginPaths } from "./codex-lb-logins.ts";
-import { KEPT_FILES, keptGatewaysFolder, readVerifiedKeptGateways } from "./kept-gateways.ts";
+import { KEPT_FILES, keptGatewaysFolder, keptRetirementPath, readVerifiedKeptGateways, removeKeptRetirement } from "./kept-gateways.ts";
 import { recordInstallWrite, type ReceiptSite } from "./install-receipt-writes.ts";
 import { classifyKeptTakeover, type InstallRecord } from "./install-shared-types.ts";
 import { teamClaudeCaPath } from "./model-gateway-install.ts";
@@ -24,6 +24,7 @@ import { readInstallRecord, writeInstallRecord } from "./host-install-record.ts"
 type Verified = Exclude<Awaited<ReturnType<typeof readVerifiedKeptGateways>>, string | undefined>;
 type Restore = Readonly<{ verified: Verified; gateway: NonNullable<InstallRecord["modelGateway"]>; dockerHost: string | undefined; connectorState: string }>;
 const HOST_PORTS: Record<ModelBalancerId, number> = { claude: TEAMCLAUDE_HOST_PORT, codex: CODEX_LB_HOST_PORT, gemini: CLIPROXYAPI_HOST_PORT };
+export const RESUME_KEPT_GATEWAYS = "Nothing changed. Select this host and the kept gateway kinds to resume takeover.";
 
 export function keptGatewayChoice(kept: Verified, localGateway: boolean, kinds: readonly ModelBalancerId[], print?: (line: string) => void): string | undefined {
   if (!localGateway) { print?.(`Leaving ${kept.manifest.containers.map(container => container.name).join(", ")} and ${kept.folder} in place.`); return undefined; }
@@ -44,16 +45,16 @@ export async function finishKeptGateway(restore: Restore | undefined, home: stri
   const marker = record.keptGatewayRestore;
   if (problems.length || marker?.phase !== "swept") throw new Error("Cannot confirm the completed key sweep.");
   const folder = keptGatewaysFolder(home);
-  const retired = `${folder}.retiring-${marker.digest}`;
-  const prior = await entryAt(retired);
+  const retired = keptRetirementPath(home, marker.digest);
   if (restore !== undefined) {
+    const prior = await entryAt(retired);
     if (prior !== undefined || restore.verified.folder !== folder || restore.verified.digest !== marker.digest) throw new Error("Kept gateway retirement conflicts with the saved takeover.");
     const holder = restore.verified.manifest.wslHolder;
     if (holder !== undefined) await handoff(site.environment, folder, holder,
       () => recordInstallWrite(site, { kind: "windows-task", taskName: WSL_HOLDER_TASK }, "created"));
     await rename(folder, retired);
-  } else if (prior && !prior.isDirectory()) throw new Error("The kept gateway retirement path is not a directory.");
-  await rm(retired, { recursive: true, force: true });
+  }
+  await removeKeptRetirement(retired, site.platform);
   delete record.keptGatewayRestore;
   await writeInstallRecord(path, record, operations, true);
 }

@@ -24,7 +24,8 @@ import { keptAndLostLines, personalPaths, writeNote } from "./uninstall-lost.ts"
 import { BALANCER_SIGN_OUT, codexLoginDockers, GATEWAY_KEY_NOTICE, heldCodexLogins, ownAddress, previewGateway, removeGateway } from "./uninstall-gateway.ts";
 import { codexLoginPaths } from "./codex-lb-logins.ts";
 import { MODEL_GATEWAY_CONTAINER_NAMES } from "@cairn/contract/fleet";
-import { decideKeeping, KEEP_OPTION, staying, unreadableGateways, type Keeping } from "./kept-gateways.ts";
+import { decideKeeping, KEEP_OPTION, keptRetirementPath, orphanedKeptRetirement, removeKeptRetirement, staying, unreadableGateways, type Keeping } from "./kept-gateways.ts";
+import { classifyKeptTakeover } from "./install-shared-types.ts";
 import { teamClaudeCaPath } from "./model-gateway-install.ts";
 import { eraseVaults } from "./uninstall-vaults.ts";
 import { applyState, keptLine, removalGuard, splitAtLock, type KeptPath, type StatePlan } from "./uninstall-state.ts";
@@ -653,6 +654,8 @@ async function reviewPanelsRunning(home: string, platform: NodeJS.Platform): Pro
 
 async function prepareUninstall(plan: UninstallPlan, manager: ServiceManager, context: UninstallContext, loaded: LoadedReceipt,
   removeAgentClis: boolean, interactive: boolean, removal: Removal): Promise<ReplayContext | undefined> {
+  const takeover = classifyKeptTakeover(null, plan.record);
+  if (takeover.kind === "retiring") await removeKeptRetirement(keptRetirementPath(plan.paths.home, takeover.marker.digest), context.platform);
   if (plan.receiptOnly) return replayContext(context, false, interactive);
   if (keepOwnershipThroughReplay(plan.record.member)) {
     const current = await loadReceipt(context.environment, context.platform, plan.record.receiptPath, plan.record.retainedReplayComplete);
@@ -748,7 +751,7 @@ function allowedUninstall(plan: UninstallPlan, context: UninstallContext): boole
 
 async function confirmUninstall({ initial, loaded, preview }: { initial: UninstallPlan; loaded: LoadedReceipt; preview: ReplayPlan }, context: UninstallContext,
   confirmed: boolean, removeAgentClis: boolean): Promise<number | undefined> {
-  const idle = (initial.nothingToRemove || initial.namedOnly) && !replayWork(preview);
+  const idle = (initial.nothingToRemove || initial.namedOnly) && !replayWork(preview) && classifyKeptTakeover(null, initial.record).kind !== "retiring";
   if (idle && (!confirmed || loaded.receipt === undefined && initial.state.afterExit === undefined)) {
     const code = await idleWithoutReplay(initial, loaded, preview, false, removeAgentClis, context, confirmed ? { plan: initial } : {});
     await printKeptAndLost(initial, context, preview);
@@ -801,11 +804,14 @@ async function settled(context: UninstallContext, run: (removal: Removal, locks:
 async function discoverUninstall(argumentsList: readonly string[], context: UninstallContext) {
   const paths = resolveHostInstallPaths(context.environment, "");
   const record = await readInstallRecord(paths.recordPath, []);
+  const orphan = await orphanedKeptRetirement(paths.home, record);
+  if (orphan !== undefined) return { refusal: `Nothing removed. ${orphan}` };
   // Read in full before anything changes; today's uninstall then runs as before, and the replay follows it.
   const defaultReceipt = await loadReceipt(context.environment, context.platform, undefined);
   // A CLI-only receipt cannot see what setup or a host install recorded, so any other run or a recorded service needs the full uninstall (CAI-6375).
   const runs = defaultReceipt.receipt?.runs ?? [];
-  const receiptOnly = runs.length > 0 && runs.every(({ writer }) => writer === CLI_ONLY_RECEIPT_WRITER) && Object.keys(record.services).length === 0;
+  const receiptOnly = runs.length > 0 && runs.every(({ writer }) => writer === CLI_ONLY_RECEIPT_WRITER) && Object.keys(record.services).length === 0
+    && classifyKeptTakeover(null, record).kind !== "retiring";
   const loaded = receiptOnly && defaultReceipt.receipt !== undefined
     ? { ...defaultReceipt, receipt: { ...defaultReceipt.receipt, entries: defaultReceipt.receipt.entries.filter(entry => entry.writer === CLI_ONLY_RECEIPT_WRITER && ["file", "folder", "line"].includes(entry.kind)) } }
     : record.receiptPath === undefined ? defaultReceipt : await loadReceipt(context.environment, context.platform, record.receiptPath, record.retainedReplayComplete);
@@ -854,7 +860,7 @@ async function removeInstalled(args: Confirmed, context: UninstallContext, remov
   const preview = receiptPlan.planned;
   const lockedReplay = locked ? receiptPlan : undefined;
   const interactive = !args.confirmed;
-  const nowIdle = initial.receiptOnly ?? (initial.nothingToRemove || initial.namedOnly);
+  const nowIdle = classifyKeptTakeover(null, initial.record).kind !== "retiring" && (initial.receiptOnly ?? (initial.nothingToRemove || initial.namedOnly));
   if (nowIdle && loaded.receipt === undefined && !replayWork(preview)) return await idleWithoutReplay(initial, loaded, preview, true, removeAgentClis, context, removal);
   const prepare = (plan: UninstallPlan) => installWait(context, "Preparing uninstall", context.clock ?? admissionClock,
     () => prepareUninstall(plan, manager, context, loaded, removeAgentClis, interactive, removal), replay => replay !== undefined);

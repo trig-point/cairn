@@ -25,8 +25,8 @@ find . -type s -exec sh -c 'for socket; do printf "socket|%s\\n" "$socket"; done
 const CANNOT_CARRY = /^(?:block|character) special file\|/u;
 
 /** A failure with what could not be removed after it, so that the caller can name it. */
-export const withStays = (problem: string, stays: readonly GatewayMoveRefusal[]) =>
-  new PackProblem([problem, ...stays.map((stay) => stay.message)].join(" "));
+export const withStays = (problem: string, stays: readonly GatewayMoveRefusal[], cause?: unknown) =>
+  new PackProblem([problem, ...stays.map((stay) => stay.message)].join(" "), { cause });
 
 export type HelperJournal = Readonly<{ sourceId: string; save(name: string): Promise<void> }>;
 export async function helperOutput(adapter: ModelGatewayDockerAdapter, argumentsList: readonly string[], problem: string, signal: AbortSignal,

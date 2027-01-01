@@ -107,9 +107,9 @@ void test("CAI-6187: a resolved ticket gives no membership or state note, while 
     [{ code: "keel-check-unavailable", read: "membership", reason: "unread", failure: null }]);
 });
 
-void test("CAI-5430: an open member the keel never names gives ticket-not-in-keel by name, and a triage, Done or canceled one does not", () => {
+void test("CAI-5430: an active member the keel never names gives ticket-not-in-keel by name, and a backlog, triage, Done or canceled one does not", () => {
   const members = [...AGREED_MEMBERS, member("CAI-8", "backlog"), member("CAI-9", "started"), member("CAI-10", "triage"), member("CAI-11", "completed"), member("CAI-12", "canceled")];
-  assert.deepEqual(check(AGREED_TASKS, members), [{ code: "ticket-not-in-keel", issueRef: ref("CAI-8") }, { code: "ticket-not-in-keel", issueRef: ref("CAI-9") }]);
+  assert.deepEqual(check(AGREED_TASKS, members), [{ code: "ticket-not-in-keel", issueRef: ref("CAI-9") }]);
 });
 
 void test("CAI-5430: task-state-disagrees for a ticked task whose ticket is canceled or open, and for an unticked task whose ticket is Done or canceled", () => {

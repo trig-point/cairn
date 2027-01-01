@@ -143,9 +143,8 @@ function MemberRows({ members, lane, onOpenTask, askOf, readyOf }: { members: re
 
 const taskCount = (groups: readonly TaskGroup[]) => groups.reduce((sum, group) => sum + group.tasks.length, 0);
 
-/** Keel tasks that are ready, waiting, not read or not found, by state then section, tasks in flight in another project, and open tickets outside the keel with no lane. */
 export function OtherOpenIssues({ detail, onOpenTask, onOpenProjectTicket, notSetUp }: IssuesSectionProps): React.JSX.Element {
-  const { openUnassigned } = outsideKeel(detail);
+  const { openUnassigned, otherUnassigned } = outsideKeel(detail);
   const lane = notSetUp?.has("assignments") !== true;
   const inFlight = detail.keel === null ? [] : inFlightElsewhere(detail.keel);
   const listed = listedGroups(detail.keel);
@@ -162,8 +161,9 @@ export function OtherOpenIssues({ detail, onOpenTask, onOpenProjectTicket, notSe
     ...(detail.members === null ? [NOT_READ] : openUnassigned.length > 0 ? [`${openUnassigned.length} outside`] : []),
   ];
   const outside = <MemberRows members={openUnassigned} lane={lane} onOpenTask={onOpenTask} askOf={memberAsk} readyOf={({ issueRef }) => readyTicketOf(detail, null, issueRef)} />;
+  const other = <MemberRows members={otherUnassigned} lane={lane} onOpenTask={onOpenTask} askOf={memberAsk} readyOf={({ issueRef }) => readyTicketOf(detail, null, issueRef)} />;
   return (
-    <Fold boxed summary="Other open issues" count={taskCount(inFlight) + taskCount(ready) + taskCount(waiting) + taskCount(unread.flatMap(({ groups }) => groups)) + openUnassigned.length + withoutRow.length} extra={parts.join(" · ")}>
+    <Fold boxed summary="Other open issues" count={taskCount(inFlight) + taskCount(ready) + taskCount(waiting) + taskCount(unread.flatMap(({ groups }) => groups)) + openUnassigned.length + otherUnassigned.length + withoutRow.length} extra={parts.join(" · ")}>
       {detail.keel !== null && <>
         {inFlight.length > 0 && <Fold summary="In flight" count={taskCount(inFlight)}><TaskGroups groups={inFlight} onOpenTask={onOpenTask} onOpenProjectTicket={onOpenProjectTicket} lane={false} readyOf={readyOf} /></Fold>}
         <Fold summary="Ready" count={taskCount(ready)}><TaskGroups groups={ready} onOpenTask={onOpenTask} onOpenProjectTicket={onOpenProjectTicket} lane={lane} askOf={taskAsk} readyOf={readyOf} /></Fold>
@@ -171,6 +171,7 @@ export function OtherOpenIssues({ detail, onOpenTask, onOpenProjectTicket, notSe
         {unread.map(({ groups, label }) => <Fold key={label} summary={label} count={taskCount(groups)}><TaskGroups groups={groups} onOpenTask={onOpenTask} onOpenProjectTicket={onOpenProjectTicket} lane={false} readyOf={readyOf} /></Fold>)}
       </>}
       {openUnassigned.length > 0 && (detail.keel === null ? outside : <Fold summary="Outside the keel" count={openUnassigned.length}>{outside}</Fold>)}
+      {otherUnassigned.length > 0 && <Fold summary="Other tickets" count={otherUnassigned.length}>{other}</Fold>}
       {withoutRow.length > 0 && <Fold summary="Other ready tickets" count={withoutRow.length}>
         <ul className="tw-rows">{withoutRow.map((ticket) => <li key={refKey(ticket.issueRef)}><NoLane ready={ticket} lane={false} /></li>)}</ul>
       </Fold>}
@@ -209,8 +210,8 @@ export function CompletedIssues({ detail, onOpenTask, onOpenProjectTicket, pagin
     <Fold boxed summary="Completed issues" count={header ? header.count : taskCount(done) + completed.length} extra={extra}
       {...(control === undefined ? {} : { open: control.open, onToggle: (open: boolean) => (open ? control.show() : control.hide()) })}>
       <TaskGroups groups={done} onOpenTask={onOpenTask} onOpenProjectTicket={onOpenProjectTicket} lane={false} stages={stagesByTask(detail)} />
-      {completed.length > 0 && (detail.keel === null ? rows : <Fold summary="Outside the keel" count={completed.length} open={control?.loaded}>{rows}</Fold>)}
-      {control !== undefined && <ListFooter control={control} empty={detail.keel === null ? "No completed issues" : "No completed issues outside the keel"} />}
+      {completed.length > 0 && (detail.keel === null ? rows : <Fold summary="Other completed tickets" count={completed.length} open={control?.loaded}>{rows}</Fold>)}
+      {control !== undefined && <ListFooter control={control} empty={detail.keel === null ? "No completed issues" : "No other completed tickets"} />}
     </Fold>
   );
 }

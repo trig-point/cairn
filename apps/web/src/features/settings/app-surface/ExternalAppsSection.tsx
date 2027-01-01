@@ -5,7 +5,7 @@ import {
   CHANGE_APP_DEFINITION, CHANGE_APP_SECTION, IMPORT_APP_DEFINITION, MINT_APP_KEY,
   PURGE_APP_CONVERSATIONS, REVOKE_APP_KEY, STOP_APP_CONVERSATION,
 } from "@cairn/contract";
-import { APP_KEY_PREFIX, APP_SURFACE_SCHEMAS } from "@cairn/contract/app-surface";
+import { APP_KEY_PREFIX, APP_SURFACE_SCHEMAS, resolveImageLimits } from "@cairn/contract/app-surface";
 import { formatEastern } from "../../../shared/easternTime.ts";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "../../../shared/ui/dialog.tsx";
 import { Button } from "../../../shared/ui/button.tsx";
@@ -22,12 +22,32 @@ const keysKey = (appId: string) => ["settings", "app-surface-keys", appId] as co
 const resourceId = /^[a-z0-9_-]+$/u;
 const splitList = (value: string) => value.split(",").map((part) => part.trim()).filter((part) => part !== "");
 const isObj = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === "object"; const isStrArr = (value: unknown) => Array.isArray(value) && value.every((part) => typeof part === "string"); const hasStr = (row: Record<string, unknown>, ...keys: string[]) => keys.every((key) => typeof row[key] === "string"); const isTime = (value: unknown) => typeof value === "string" && Number.isFinite(new Date(value).getTime());
-const rowValid = (field: string, row: unknown): boolean => isObj(row) && (field === "sections" ? hasStr(row, "sectionId", "name") && isStrArr(row.allowedPrefixes) && isStrArr(row.includedPaths) && isStrArr(row.excludedPrefixes) : field === "apps" ? hasStr(row, "appId", "name", "model", "effort") && Number.isFinite(row.definitionVersion) && Array.isArray(row.corpusGrants) && row.corpusGrants.every((grant) => isObj(grant) && typeof grant.sectionId === "string") && Array.isArray(row.tools) && (row.sourceHash === undefined || typeof row.sourceHash === "string") : field === "conversations" ? hasStr(row, "conversationId", "appId", "appUserId", "workerNodeId", "updatedAt") && isTime(row.updatedAt) && (row.activeTurnId === null || typeof row.activeTurnId === "string") : hasStr(row, "keyId", "label", "createdAt") && isTime(row.createdAt) && (row.revokedAt === null || isTime(row.revokedAt)) && (row.expiresAt === null || isTime(row.expiresAt)));
+const rowValid = (field: string, row: unknown): boolean => isObj(row) && (field === "sections" ? hasStr(row, "sectionId", "name") && isStrArr(row.allowedPrefixes) && isStrArr(row.includedPaths) && isStrArr(row.excludedPrefixes) : field === "apps" ? hasStr(row, "appId", "name", "model", "effort") && Number.isFinite(row.definitionVersion) && Array.isArray(row.corpusGrants) && row.corpusGrants.every((grant) => isObj(grant) && typeof grant.sectionId === "string") && Array.isArray(row.tools)
+  && (row.images === undefined || (APP_SURFACE_SCHEMAS.appDefinition.shape.images.safeParse(row.images).success
+    && isObj(row.limits) && Number.isFinite(row.limits.maxBodyBytes)))
+  && (row.sourceHash === undefined || typeof row.sourceHash === "string") : field === "conversations" ? hasStr(row, "conversationId", "appId", "appUserId", "workerNodeId", "updatedAt") && isTime(row.updatedAt) && (row.activeTurnId === null || typeof row.activeTurnId === "string") : hasStr(row, "keyId", "label", "createdAt") && isTime(row.createdAt) && (row.revokedAt === null || isTime(row.revokedAt)) && (row.expiresAt === null || isTime(row.expiresAt)));
 type CorpusSection = Readonly<{ sectionId: string; name: string; allowedPrefixes: string[]; includedPaths: string[]; excludedPrefixes: string[] }>;
 type AppDefinition = Readonly<{
   appId: string; name: string; definitionVersion: number; sourceHash?: string | undefined; model: string; effort: string;
   corpusGrants: readonly { sectionId: string }[]; tools: readonly unknown[];
+  images?: ReturnType<typeof APP_SURFACE_SCHEMAS.appDefinition.parse>["images"];
+  limits: { maxBodyBytes: number };
 }>;
+function photoSize(bytes: number) {
+  const kilobyte = 1024, megabyte = kilobyte * kilobyte;
+  if (bytes < kilobyte) return bytes === 1 ? "1 byte" : `${bytes} bytes`;
+  const unit = bytes >= megabyte ? megabyte : kilobyte;
+  return `${Math.floor(bytes * 10 / unit) / 10} ${unit === megabyte ? "MB" : "KB"}`;
+}
+function PhotoLimits({ definition }: { definition: AppDefinition }) {
+  if (definition.images === undefined) return null;
+  const { maxCount, maxBytes, mediaTypes, maxImagesPerConversation } = resolveImageLimits(definition.images, definition.limits.maxBodyBytes);
+  const formats = mediaTypes.map(type => type === "image/jpeg" ? "JPEG" : "PNG").join(" or ");
+  return <>
+    <p className="m-0 text-step--1 text-ink-2">Photos: {maxCount} per turn, {photoSize(maxBytes)} each, {formats}, {maxImagesPerConversation} per conversation</p>
+    <p className="m-0 text-step--1 text-ink-2">Photos stay in owner-only session files on the worker until the conversation is deleted, purged or idle for about 24 hours.</p>
+  </>;
+}
 type AppKeyRow = Readonly<{ keyId: string; appId: string; label: string; createdAt: string; revokedAt: string | null; expiresAt: string | null }>;
 type ActiveConversation = Readonly<{ appId: string; appUserId: string; conversationId: string; workerNodeId: string; activeTurnId: string | null; updatedAt: string }>;
 type SectionDraft = Readonly<{ sectionId: string; name: string; allowedPrefixes: string; includedPaths: string; excludedPrefixes: string }>;
@@ -197,7 +217,7 @@ function ExternalAppsEditor(): React.JSX.Element {
       </section>
       <section aria-label="App definitions" className="grid gap-3">
         <h3 className="m-0 text-step-0 font-semibold">App definitions</h3>
-        <p className="m-0 text-step--1 text-ink-2">Per-conversation Claude session transcripts stay in owner-only folders on the worker node until the conversation is deleted or purged.</p>
+        <p className="m-0 text-step--1 text-ink-2">Claude session transcripts stay in owner-only folders on the worker. Conversations started on text-only definitions never expire automatically.</p>
         {apps.isPending ? <p className="m-0 text-ink-2">Loading app definitions</p> : null}
         <LoadError text="Could not load app definitions" query={apps} />
         {appRows.length === 0 && apps.isSuccess ? <p className="m-0 text-ink-2">No app definitions</p> : null}
@@ -211,6 +231,7 @@ function ExternalAppsEditor(): React.JSX.Element {
               <p className="m-0 text-step--1 text-ink-2">{definition.model} / {definition.effort}</p>
               <p className="m-0 text-step--1 text-ink-2">Corpus grants: {definition.corpusGrants.map((grant) => grant.sectionId).join(", ") || "none"}</p>
               <p className="m-0 text-step--1 text-ink-2">Tools: {definition.tools.length}</p>
+              <PhotoLimits definition={definition} />
               <div className="flex flex-wrap gap-2">
                 {confirming === `app:${definition.appId}` ? (<><p className="m-0 text-step--1 text-caution">Deleting this app revokes its keys and purges its conversations. This cannot be undone.</p><Button type="button" variant="outline" disabled={pending} aria-label={`Confirm delete app ${definition.appId}`} onClick={() => deleteApp(definition)}>Confirm deletion</Button><Button type="button" variant="outline" disabled={pending} onClick={() => setConfirming(undefined)}>Cancel</Button></>) : (<>
                   <Button type="button" variant="outline" disabled={pending || minted !== undefined} aria-label={`Mint key for ${definition.appId}`} onClick={() => { setMintFor(definition.appId); setMintLabel(""); }}>Mint key</Button><Button type="button" variant="outline" disabled={pending} aria-label={`Delete app ${definition.appId}`} onClick={() => setConfirming(`app:${definition.appId}`)}>Delete</Button>

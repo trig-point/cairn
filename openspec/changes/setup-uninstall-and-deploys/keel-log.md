@@ -228,3 +228,16 @@
 - 2026-12-29 | 15.13 | added | split | Add CAI-7911 split from CAI-7552.
 - 2026-12-29 | 15.14 | added | operator | Add CAI-7933 OPS check for GitHub checks app localhost return URL.
 - 2026-12-29 | 11.28 | removed | operator | Trigger-only ticket belongs in Known issues (CAI-7690), not active project plans.
+- 2026-12-31 | 11.44 | added | split | Add CAI-8115 after CAI-7910 for recovery after the stop.
+- 2026-12-31 | 11.55 | added | split | Add CAI-8143 after CAI-8115 for recovery during the check.
+- 2026-12-31 | 11.45 | added | operator | Add CAI-8125 for the Windows update task proof.
+- 2026-12-31 | 11.46 | added | operator | Add the finished rehearsal work, CAI-8126.
+- 2026-12-31 | 11.47 | added | operator | Add the finished release archive work, CAI-8127.
+- 2026-12-31 | 11.48 | added | operator | Add CAI-8128 after the archive and Windows task proof.
+- 2026-12-31 | 11.49 | added | operator | Add the finished build download work, CAI-8129.
+- 2026-12-31 | 11.50 | added | operator | Add CAI-8130 after the recovery, download, pointer, rehearsal and Windows task proof.
+- 2026-12-31 | 11.51 | added | operator | Add CAI-8131 after the update request work.
+- 2026-12-31 | 11.52 | added | operator | Add CAI-8132 after the update request work.
+- 2026-12-31 | 11.53 | added | operator | Add CAI-8133 after the watchdog and feed work.
+- 2026-12-31 | 11.54 | added | operator | Add CAI-8134 after the update request work.
+- 2026-12-31 | 11.21 | dependency | operator | Wait for CAI-8133 and CAI-8134 before the final part.

@@ -863,6 +863,16 @@ void test("CAI-6167: one pass reads the fleet once for every item with a ticket 
   reads.mock.resetCalls();
   evaluateBeforeFleet(noCandidates);
   assert.equal(reads.mock.callCount(), 0, "an empty pass never loads the resolver");
+
+  for (const [projectId, planned, blockerKey, backlogKey] of [["project-1", "IDEA-1", "IDEA-11", "IDEA-21"], ["project-2", "IDEA-2", "IDEA-12", "IDEA-22"], ["project-3", "IDEA-3", "IDEA-13", "IDEA-23"]] as const) {
+    const blocker = member(blockerKey);
+    const linked = { ...member(planned), blockedBy: [{ issueRef: blocker.issueRef, identifier: blocker.identifier, category: blocker.category, stateName: blocker.workflowStateName }] };
+    observe(store, projectId, { members: [linked, blocker, member(backlogKey, "backlog")], keel: [planned], readAt: NOW + 2 * MINUTE });
+  }
+  const covered = preloaded();
+  reads.mock.resetCalls();
+  evaluateBeforeFleet(covered);
+  assert.equal(reads.mock.callCount(), 0, "backlog and covered blockers never load the resolver");
 });
 
 void test("CAI-6167: after stop nothing is sent and a late written receipt records nothing, and a receipt never throws", (context) => {
@@ -898,7 +908,20 @@ void test("CAI-6167: the board's outside-keel count equals the confirmed set, tr
   const outside = outsideKeel(item, loadItemEvidence(store, item), planResolver([{ item, evidence: loadItemEvidence(store, item) }])(item), READY, POLICY.staleAfterMs);
   assert.ok(outside.kind === "confirmed");
   assert.deepEqual(outside.members.map(({ issueRef }) => issueRef), readPage().keelNotes.notInKeel);
-  assert.deepEqual(outside.members.map(({ key }) => key), ["CAI-2", "CAI-3", "CAI-5"]);
+  assert.deepEqual(outside.members.map(({ key }) => key), ["CAI-2", "CAI-5"]);
+  const blocker = member("IDEA-2");
+  const planned = { ...member("IDEA-1"), blockedBy: [{ issueRef: blocker.issueRef, identifier: blocker.identifier, category: blocker.category, stateName: blocker.workflowStateName }] };
+  observe(store, "project-1", { members: [planned, blocker, member("IDEA-3"), member("IDEA-4", "backlog")], keel: ["IDEA-1"], readAt: NOW + MINUTE });
+  assert.equal(told(store, itemId, "IDEA-2"), "saved");
+  assert.equal(told(store, itemId, "IDEA-3"), "saved");
+  assert.equal(told(store, itemId, "IDEA-4"), "saved");
+  const notices = new KeelNotices({ store, reports: { submitNotice: () => assert.fail("nothing to send") }, fleet: () => assert.fail("no fleet read"), director: { crews: () => [], pane: () => undefined } });
+  notices.evaluate({ item, evidence: loadItemEvidence(store, item), evaluatedAt: READY, policy: POLICY, refreshIntervalMs: INTERVAL }, notices.pass());
+  assert.deepEqual(recorded(store, itemId).sort(), ["id-IDEA-2", "id-IDEA-3"], "covered and unrelated active tickets keep their notice records");
+  assert.equal(store.setOrchestratorName(itemId, "boss").kind, "saved");
+  const readyRun = harness(store);
+  readyRun.evaluate();
+  assert.deepEqual(readyRun.sent.map(({ text }) => ticketsIn(text)), [["IDEA-4"]], "only the Backlog ticket can get a new ready notice");
   const checkSibling = (inner: TestContext, status: "abandoned" | "stale" | "failed") => {
     const siblingStore = storeFor(inner);
     const ownerId = register(siblingStore);
@@ -916,7 +939,7 @@ void test("CAI-6167: the board's outside-keel count equals the confirmed set, tr
     const ticket = detail.keel?.tasks[1]?.ticket;
     assert.equal(ticket?.where === "tracked" && ticket.itemId, siblingId, "the sibling still holds CAI-20");
     assert.deepEqual({ listed: detail.keelNotes.notInKeel, hidden: detail.members?.filter(({ inAnotherKeel }) => inAnotherKeel).map(({ identifier }) => identifier) },
-      { listed: [issue("CAI-2"), issue("CAI-3"), issue("CAI-5")], hidden: [] });
+      { listed: [issue("CAI-2"), issue("CAI-5")], hidden: [] });
   };
   await context.test("an abandoned sibling leaves the owner's ticket listed", (inner) => checkSibling(inner, "abandoned"));
   await context.test("a stale sibling keel leaves the owner's ticket listed", (inner) => checkSibling(inner, "stale"));

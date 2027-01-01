@@ -2891,6 +2891,7 @@ async function composeStartedSidecar(
   try {
     sidecar = await startSidecar(config.sidecar, {
       appSurface: mountAppSurface({
+        photoUploads: true,
         loadStore, canonicalNodeId: config.corpus.canonicalNodeId, report: diagnostics,
         readCorpusSection: uplink?.readCorpusSection.bind(uplink),
         ...(uplink === undefined ? {} : { conversations: { openRelay: openAppAgentRelay, workerNodeId: hostNodeId,
