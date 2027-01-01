@@ -38,6 +38,8 @@ type GraphReply = Readonly<{ data: Fields | null; errors: readonly Fields[] }>;
 type Sent = Readonly<{ kind: "no-reply"; reason: "timeout" | "unreachable" | "aborted" }>
   | Readonly<{ kind: "replied"; status: number; ok: boolean; cost: number | null; limited: boolean; bodyLate: boolean; body: Fields | undefined; errors: readonly Fields[] | null }>;
 type Session = { token: string; signal: AbortSignal; requests: number; sent: number; replied: number; budget: number; points: number; uncounted: boolean; refusal: string | null; kind?: "poll" | "single" };
+
+const linkQuotaKind = (keepReserve: boolean): "poll" | "single" => keepReserve ? "single" : "poll";
 type Move = Readonly<{ fromCategory: WorkflowCategory | null; toCategory: WorkflowCategory; changedAt: string }>;
 type Swap = Exclude<ClassChange, { record: "unreadable" }>;
 type CommentRead = Readonly<{ outcome: "read"; comments: readonly Fields[] }> | Readonly<{ outcome: "not-read" | "truncated" }>;
@@ -1043,7 +1045,7 @@ export class LinearDriver implements TrackerDriver {
     });
     let session: Session;
     try {
-      session = { token: await this.#token(), signal, requests: 0, sent: 0, replied: 0, budget: this.#requestBudget, points: 0, uncounted: false, refusal: null, kind: keepReserve ? "single" : "poll" };
+      session = { token: await this.#token(), signal, requests: 0, sent: 0, replied: 0, budget: this.#requestBudget, points: 0, uncounted: false, refusal: null, kind: linkQuotaKind(keepReserve) };
     } catch (error) {
       for (const id of issueIds) results.set(id, failed(error));
       return Object.assign(results, { cost: costOf(undefined) });
