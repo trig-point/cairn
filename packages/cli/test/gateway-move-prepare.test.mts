@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import "../../../test-support/isolated-home.mts";
 import "../../../test-support/require-isolated-home.mts";
-import { mkdir, readFile, rename, rmdir, unlink, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, rm, rmdir, unlink, writeFile } from "node:fs/promises";
 import { openProgramRun, readProgramRun, resolveProgramRunPath, ROLE_MOVE_RUN } from "@cairn/contract/program-run";
 import { writeConfigFileAtomically } from "@cairn/contract/config-writer";
 import { createServer, type Server } from "node:net";
@@ -537,12 +537,14 @@ void test("images reach the new machine", async (t) => {
       assert.deepEqual(fake.asked.filter(line => line.startsWith("image rm ")), [`image rm ${HAND_BUILT}`]);
     }
   });
-  await t.test("a repeat removes only the owned leftovers of a killed image trial", async () => {
+  await t.test("a repeat removes only the owned leftovers of a killed image trial", async context => {
     const path = resolveProgramRunPath(GATEWAY_CHECK_HELPERS, process.env), name = "cairn-move-try-killed";
+    context.after(() => rm(path, { force: true }));
+    const writes = process.platform === "win32" ? createWindowsConfigWriteOperations() : undefined;
     for (const [wasPresent, loaded, owner] of [[false, undefined, ID], [true, undefined, ID], [true, [], ID], [true, [HAND_BUILT], IMAGE.slice(7)]] as const) {
       await writeConfigFileAtomically(path, JSON.stringify({
         engine: "fixture-engine", helper: { name, owner: ID }, trial: { imageId: IMAGE, wasPresent, loaded },
-      }), { replaceExisting: true, flushFolder: true });
+      }), { replaceExisting: true, flushFolder: true }, writes);
       const fake = docker([[/^info .*ID/u, { stdout: "fixture-engine" }], [/^info/u, { stdout: "aarch64" }],
         [/^volume inspect .*try-killed/u, { stdout: owner }], [/^image ls/u, { stdout: IMAGE }],
         [/^image inspect .*Architecture/u, { stdout: "amd64" }], [/^image inspect/u, { stdout: IMAGE }]], `Loaded image ID: ${IMAGE}\n`);
