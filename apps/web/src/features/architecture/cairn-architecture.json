@@ -410,7 +410,7 @@
       "name": "Host update runner",
       "technology": "Node.js, Task Scheduler",
       "description": "Updates the Windows host and rolls back on failure.",
-      "details": "A Windows sign-in task and a minute task wake the runner. The runner holds one SQLite lock and records progress and live time in the update journal outside the releases and stores. It repeats interrupted preparation, task stop, save, install and startup within their remaining time. Before stopping services for a restore, it asks the saved target CLI whether the restore can begin. It keeps the minute task enabled while an update or sign-in restore is waiting to retry. Before stopping the host, it makes online SQLite backups and rehearses the candidate sidecar against them in isolation.",
+      "details": "A Windows sign-in task and a minute task wake the runner. The runner holds one SQLite lock and records progress and live time in the update journal outside the releases and stores. It repeats interrupted preparation, task stop, save, install, startup and checks within their remaining time. A canary dispatch without confirmed cleanup sends the update back. Before stopping services for a restore, it asks the saved target CLI whether the restore can begin. It keeps the minute task enabled while an update or sign-in restore is waiting to retry. Before stopping the host, it makes online SQLite backups and rehearses the candidate sidecar against them in isolation.",
       "parent": "cairn",
       "pointers": [
         {
