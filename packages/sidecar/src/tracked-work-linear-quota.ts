@@ -1,6 +1,6 @@
 import { RATE_LIMIT_FALLBACK_MS } from "./tracked-work-limits.ts";
 
-const HOUR_MS = 60 * 60_000;
+export const HOUR_MS = 60 * 60_000;
 /** Half of Linear's 2,500-request hourly limit; the rest stays for other agents on the key. */
 export const HOURLY_REQUEST_BUDGET = 1_250;
 /** Half of Linear's 3,000,000-point hourly limit, shared by every agent on the key. */
@@ -23,7 +23,7 @@ const QUIET_FAILURES: ReadonlySet<string> = new Set([...BUDGET_REFUSALS, "unreac
 export const leavesContentUnquestioned = (failure: string | null): boolean => failure !== null && (QUIET_FAILURES.has(failure) || /^points-budget-\d+$/u.test(failure));
 
 /** One send in the hourly ledger; its points are the reserve until `settle` replaces them with the reported cost. */
-export type Spend = { readonly at: number; points: number };
+export type Spend = { readonly at: number; readonly kind: "poll" | "single"; points: number };
 export type Admission = Readonly<{ spend: Spend }> | Readonly<{ refusal: string }>;
 
 /**
@@ -53,7 +53,7 @@ export class LinearQuota {
     this.#spends = this.#spends.filter((spend) => spend.at > now - HOUR_MS);
     if (this.#spends.length >= HOURLY_REQUEST_BUDGET) return { refusal: "hourly-request-budget" };
     if (this.#spends.reduce((sum, spend) => sum + spend.points, 0) > POINTS_BUDGET) return { refusal: "hourly-points-budget" };
-    const spend = { at: now, points: RESERVED_SEND_POINTS };
+    const spend: Spend = { at: now, kind: keepReserve ? "single" : "poll", points: RESERVED_SEND_POINTS };
     this.#spends.push(spend);
     return { spend };
   }
@@ -76,6 +76,27 @@ export class LinearQuota {
     const since = this.#now().getTime() - HOUR_MS;
     const live = this.#spends.filter((spend) => spend.at > since);
     return { requests: live.length, points: live.reduce((sum, spend) => sum + spend.points, 0) };
+  }
+
+  usedByKind(): Readonly<Record<"poll" | "single", Readonly<{ requests: number; points: number }>>> {
+    const since = this.#now().getTime() - HOUR_MS;
+    const totals = { poll: { requests: 0, points: 0 }, single: { requests: 0, points: 0 } };
+    for (const spend of this.#spends) {
+      if (spend.at <= since) continue;
+      totals[spend.kind].requests += 1;
+      totals[spend.kind].points += spend.points;
+    }
+    return totals;
+  }
+
+  pollingCrowded(): boolean {
+    const now = this.#now().getTime();
+    const oldest = this.#spends.find((spend) => spend.kind === "poll" && spend.at > now - HOUR_MS);
+    if (oldest === undefined) return false;
+    const elapsed = Math.max(HOUR_MS / 4, now - oldest.at);
+    const poll = this.usedByKind().poll;
+    return poll.requests * HOUR_MS >= (HOURLY_REQUEST_BUDGET - POLL_RESERVE_REQUESTS) * elapsed
+      || poll.points * HOUR_MS >= (POINTS_BUDGET - POLL_RESERVE_POINTS) * elapsed;
   }
 
   /** Counts the reply's reported cost in place of the reserve; a reply without one keeps the reserve. */

@@ -35,7 +35,7 @@ type Options = DirectorSweepReaders & Readonly<{
   store: TrackedWorkStore;
   board: BoardPassReaders;
   waits: ReadyWaits;
-  policy: (connectionId: string) => ConnectionPolicy | undefined;
+  policy: (connectionId: string, itemId?: string) => ConnectionPolicy | undefined;
   hasTeam: (connectionId: string, prefix: string) => boolean;
   diagnostics: (message: unknown) => void;
   now?: () => number;
@@ -53,7 +53,7 @@ type ProjectContext = Readonly<{
   crews: readonly string[];
   items: readonly { item: TrackedItem; evidence: ReturnType<typeof loadItemEvidence> }[];
   evidenceOf: (item: TrackedItem) => ReturnType<typeof loadItemEvidence>;
-  policyFor: (connectionId: string) => ConnectionPolicy;
+  policyFor: (connectionId: string, itemId?: string) => ConnectionPolicy;
   questions: ReturnType<BoardPassReaders["questions"]>;
   answers: ReadonlyMap<string, ReturnType<ReadyWaits["answer"]>>;
   lostAttempts: ReturnType<TrackedWorkStore["lostAttempts"]>;
@@ -113,11 +113,11 @@ export class DirectorSweep {
     for (const { item } of items) {
       await yieldToEventLoop();
       if (signal.aborted) return;
-      const policy = this.#options.policy(item.projectRef.connectionId);
+      const policy = this.#options.policy(item.projectRef.connectionId, item.itemId);
       if (policy !== undefined) answers.set(item.itemId, waits.answer(item, policy.staleAfterMs));
     }
-    const policyFor = (connectionId: string) => {
-      const policy = this.#options.policy(connectionId);
+    const policyFor = (connectionId: string, itemId?: string) => {
+      const policy = this.#options.policy(connectionId, itemId);
       if (policy === undefined) throw new Error(`connection ${connectionId} is not configured`);
       return policy;
     };
@@ -165,7 +165,7 @@ export class DirectorSweep {
     if (!directedProject(store, item, evidence, crew, crews, directedPass)) return;
     const scope = key("project", item.itemId);
     const answer = answers.get(item.itemId);
-    const policy = this.#options.policy(item.projectRef.connectionId);
+    const policy = this.#options.policy(item.projectRef.connectionId, item.itemId);
     const projectRead = evidence.project[0];
     const projectCurrent = policy !== undefined && projectRead !== undefined && projectRead.latest.outcome === "read"
       && (policy.staleAfterMs === null || now - Date.parse(projectRead.latest.readAt) <= policy.staleAfterMs);
@@ -176,7 +176,7 @@ export class DirectorSweep {
       return;
     }
     const facts = loadBoardFacts(item, { store, hasTeam: this.#options.hasTeam, sessions: board.sessions, starts: board.starts, evidenceOf,
-      fleet, questions, workersOf: undefined, staleAfterMs: (connectionId) => policyFor(connectionId).staleAfterMs, now, startedAt: this.#startedAt });
+      fleet, questions, workersOf: undefined, staleAfterMs: (connectionId, itemId) => policyFor(connectionId, itemId).staleAfterMs, now, startedAt: this.#startedAt });
     if (facts.incomplete !== null) { state.uncertainProjects.add(item.itemId); return; }
     const members = confirmedMembers(evidence) ?? [];
     const memberKeys = new Set(members.map(({ issueRef }) => refKey(issueRef)));

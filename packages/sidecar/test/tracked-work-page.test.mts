@@ -824,6 +824,9 @@ void test("completed waiting tickets stay open on the page and release their dep
   assert.equal(summary.keel?.tasks[0]?.waitsFor, undefined);
   assert.equal(summary.keel?.tasks[0]?.warning, undefined);
   assert.ok(!detail(buildTrackedWorkPage(input)).notes.some(({ code }) => code === "task-state-disagrees"));
+  const delayed = buildTrackedWorkPage({ ...input, evaluatedAt: T0 + 20 * 60_000,
+    policyFor: (_connectionId, itemId) => ({ ...policy, staleAfterMs: (itemId === keeled.itemId ? 34 : 18) * 60_000 }) });
+  assert.ok(!detail(delayed).notes.some(({ code }) => code === "task-state-disagrees" || code === "keel-check-unavailable"));
   assert.equal(encodeTrackedWorkSummary(buildTrackedWorkSummary(input)).ok, true);
   assert.deepEqual(summary.taskMapping, [{ task: "1.1", issueRef: planned.issueRef }, { task: "1.2", issueRef: next.issueRef }]);
   assert.deepEqual(summary.members?.find(({ identifier }) => identifier === next.identifier)?.blockedBy, []);
@@ -1905,6 +1908,16 @@ void test("CAI-7389: an unread row gives the reason of the ticket that could not
 
 const readinessRows = (items: Parameters<typeof page>[0]) => readinessOf(keeled, items[0]!.evidence, [], boardOf(items), new Map(),
   { now: T0, staleAfterMs: null, hasTeam: () => true, holderIsCurrent: () => true }).readiness.filter(({ unplanned }) => !unplanned).map(({ planKey, ready }) => [planKey, ready]);
+
+void test("a skipped holder uses its own stale limit in another project's plan", () => {
+  const holder = projectHolding("holder", [member("FAKE-19", "todo")]);
+  const [membership] = holder.evidence.membership;
+  const skipped = { ...holder, evidence: { ...holder.evidence, membership: [{ ...membership!, latest: { ...membership!.latest, readAt: iso(-20) },
+    confirmed: { ...membership!.confirmed!, readAt: iso(-20) } }] } };
+  const asker = { item: keeled, evidence: crossKeel(["FAKE-19"]) };
+  const input = { ...crossInput([asker, skipped]), policyFor: (_connectionId: string, itemId?: string) => ({ ...policy, staleAfterMs: (itemId === "holder" ? 34 : 18) * 60_000 }) };
+  assert.deepEqual(detail(buildTrackedWorkPage(input)).keel!.tasks.map(({ state, notRead }) => [state, notRead]), [["ready", undefined]]);
+});
 
 void test("CAI-7389: the rows and their ready count agree with readinessOf, also beside a lane answer", () => {
   const members = [member("CAI-1", "todo"), member("CAI-2", "todo", [blockedByLink("CAI-9")]), member("CAI-3", "todo"), member("CAI-9", "todo")];

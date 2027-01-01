@@ -911,6 +911,18 @@ void test("a ticket read asks for no description or comment and carries the key 
   assert.deepEqual([calls.length, calls[0]!.variables, /description|comment/u.test(calls[0]!.query)], [1, { id: "CAI-1" }, false]);
 });
 
+void test("poll pressure counts scheduled sends separately from reserved sends", () => {
+  const quotas = [new LinearQuota(() => new Date("2026-12-05T12:00:00.000Z")), new LinearQuota(() => new Date("2026-12-05T12:00:00.000Z"))];
+  for (const [index, quota] of quotas.entries()) {
+    for (let count = 0; count < (HOURLY_REQUEST_BUDGET - POLL_RESERVE_REQUESTS) / 4; count += 1) {
+      const admission = quota.admit(index === 0);
+      assert.ok("spend" in admission);
+      quota.settle(admission.spend, 1);
+    }
+  }
+  assert.deepEqual(quotas.map((quota) => quota.pollingCrowded()), [false, true]);
+});
+
 void test("a missing or trashed ticket is not found, a limit is quota and another error is failed", async () => {
   const rows = [
     ["missing", () => ({ errors: [notFound("issue")], data: null }), "not-found"],

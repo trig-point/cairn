@@ -80,7 +80,7 @@ export class BoardPasses {
   }
 
   /** The caller runs one at a time. A project whose connection has no `staleAfterMs` is left as it is; nothing is written once `signal` aborts. */
-  async pass(staleAfterMs: (connectionId: string) => number | null | undefined, signal: AbortSignal): Promise<void> {
+  async pass(staleAfterMs: (connectionId: string, itemId?: string) => number | null | undefined, signal: AbortSignal): Promise<void> {
     const { store } = this.#options;
     const startedMs = this.#now();
     this.#number += startedMs - this.#lastMs > BOARD_PASS_MISSED_AFTER_MS ? 2 : 1;
@@ -108,7 +108,7 @@ export class BoardPasses {
   }
 
   /** An error in one project does not block the others. */
-  #tryProject(item: TrackedItem, staleAfterMs: (connectionId: string) => number | null | undefined, memory: Memory, run: Run): void {
+  #tryProject(item: TrackedItem, staleAfterMs: (connectionId: string, itemId?: string) => number | null | undefined, memory: Memory, run: Run): void {
     let isWhole = false;
     try {
       const facts = this.#load(item, staleAfterMs, run);
@@ -207,7 +207,7 @@ export class BoardPasses {
   }
 
   /** Undefined until the project's tickets were read since the host started. */
-  #load(item: TrackedItem, staleAfterMs: (connectionId: string) => number | null | undefined, run: Run): Facts | undefined {
+  #load(item: TrackedItem, staleAfterMs: (connectionId: string, itemId?: string) => number | null | undefined, run: Run): Facts | undefined {
     const { store, sessions, starts } = this.#options;
     if (staleAfterMs(item.projectRef.connectionId) === undefined) return undefined;
     const own = loadItemEvidence(store, item);
@@ -221,11 +221,12 @@ export class BoardPasses {
       loaded.set(tracked.itemId, evidence);
       return evidence;
     };
-    const staleOrNull = (connectionId: string) => staleAfterMs(connectionId) ?? null;
+    const staleOrNull = (connectionId: string, itemId?: string) => staleAfterMs(connectionId, itemId) ?? null;
     const [fleet, now] = [this.#read("lanes", this.#options.fleet), this.#now()];
     const facts = loadBoardFacts(item, { store, hasTeam: this.#options.hasTeam, sessions, starts, evidenceOf, fleet, questions: this.#read("questions", this.#options.questions), workersOf: run.workersOf, staleAfterMs: staleOrNull, now, startedAt: this.#startedAt, outsideTickets: run.outsideTickets });
     const order = this.#read(`ready tickets of ${item.itemId}`, () => readyOrderOf(item, own, { items: store.listItems().map((tracked) => ({ item: tracked, evidence: evidenceOf(tracked) })), evaluatedAt: now, fleet,
-      policyFor: (connectionId) => ({ staleAfterMs: staleOrNull(connectionId) }), outsideTickets: run.outsideTickets }, this.#waits.answer(item, staleOrNull(item.projectRef.connectionId), evidenceOf, run.outsideTickets))) ?? "not-judged";
+      policyFor: (connectionId, itemId) => ({ staleAfterMs: staleOrNull(connectionId, itemId) }), outsideTickets: run.outsideTickets }, this.#waits.answer(item, staleOrNull(item.projectRef.connectionId, item.itemId), evidenceOf, run.outsideTickets,
+        (holder) => staleOrNull(holder.projectRef.connectionId, holder.itemId)))) ?? "not-judged";
     return { ...facts, isReviewed, order, inputs: isReviewed ? facts.inputs : facts.inputs.map(withoutReviews) };
   }
 
