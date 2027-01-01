@@ -146,7 +146,8 @@ void test("setup sends the enabled built-in reviewers to the review host", { ski
     return Promise.resolve({ outcome: "tool-result", result: { content: [{ type: "text", text: '{"companies":{"state":"several"}}' }] } });
   });
   try {
-    await oneCompanyAtSetupEnd({ environment, platform: process.platform }, new AbortController().signal);
+    await oneCompanyAtSetupEnd({ environment, platform: process.platform }, new AbortController().signal, undefined, undefined,
+      async () => ({ status: "not-set", revision: "unset", readAt: "2027-01-01T00:00:00.000Z", previous: null }));
     assert.equal(received.length, 1);
     const operation = received[0] as { name: string; operationId: string; arguments: unknown };
     assert.equal(operation.name, "review_set_up_record");

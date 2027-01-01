@@ -37,6 +37,7 @@ export interface PanelRunFacts {
   readonly pullRequestAgent?: PullRequestAgentRecord | undefined;
   readonly setUp: PanelRunWrite["setUp"];
   readonly setUpAt: string;
+  readonly settings?: Pick<import("./settings.ts").ReviewRosterSettings, "fastSeatIds" | "modelSettings"> | undefined;
   readonly panelChoice?: PanelRunWrite["panelChoice"];
   readonly seats: readonly { readonly askedModel: string; readonly askedEffort: string; readonly votes: boolean; readonly cannotRunHere: boolean; readonly result: PanelSeatResult }[];
 }
@@ -83,8 +84,8 @@ export async function draftPanelRun(git: Git, facts: PanelRunFacts) {
     ...(facts.pullRequest && { pullRequest: { repository: facts.pullRequest.repository ?? repository, number: facts.pullRequest.number } }),
     ...facts.pullRequestAgent && { pullRequestAgent: facts.pullRequestAgent },
     setUp: facts.setUp, setUpAt: facts.setUpAt, enabledOnly: true as const,
-    fastSeatIds: defaultReviewFastSeatIds,
-    modelSettings: defaultReviewSettingsUsed(facts.setUpAt),
+    fastSeatIds: facts.settings?.fastSeatIds ?? defaultReviewFastSeatIds,
+    modelSettings: facts.settings?.modelSettings ?? defaultReviewSettingsUsed(facts.setUpAt),
     ...(facts.panelChoice && { panelChoice: facts.panelChoice }),
   };
 }

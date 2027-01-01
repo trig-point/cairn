@@ -1,4 +1,4 @@
-import { REVIEW_MODEL_SETTINGS_UNSET } from "@cairn/contract";
+import { defaultReviewModelSettings, REVIEW_MODEL_SETTINGS_UNSET, type ReviewModelSettingsAnswer } from "@cairn/contract";
 import { BACKUP_GITHUB_SSH_HOST } from "@cairn/contract/config";
 import assert from "node:assert/strict";
 import { glmReviewModelId, qwenReviewModelId } from "@cairn/contract/review-panel";
@@ -17,16 +17,22 @@ import { classifyCompletedReview, fallbackReviewRoster, optInReviewSeatIds, paus
 import { activateReviewAdmission, verifyReviewAdmissionCutover } from "../src/review-panel/activate.ts";
 import { parseApproachOptions } from "../src/review-panel/approach.ts";
 import { superviseReviewCalibration } from "../src/review-panel/calibration-supervisor.ts";
-import { calibrationPanelIdentity, joinAloneSeats, launchSeat, missingCredentialHandoff, panelProfile, panelSeatGate, requestFingerprint, runCalibrationPanel, runReviewPanelCommand } from "../src/review-panel/command.ts";
+import { calibrationPanelIdentity, joinAloneSeats, launchSeat, missingCredentialHandoff, panelProfile, panelSeatGate, requestFingerprint, runCalibrationPanel, runReviewPanelCommand as runPanelCommand, type ReviewExecution } from "../src/review-panel/command.ts";
 import { parseReviewPanelOptions, REVIEW_PANEL_USAGE } from "../src/review-panel/options.ts";
 import { seatNotSetUp } from "@cairn/connector/review-seat-login";
 import { runShipReviewCommand } from "../src/review-panel/ship-review.ts";
+import { resolveSettings } from "../src/review-panel/settings.ts";
 import { STANDARD_REVIEW_BRIEF } from "../src/review-panel/standard-brief.ts";
 import { roundExitWords, roundStop, roundStopReason, seatExit, stoppedSeatOutcome } from "../src/review-panel/round-stop.ts";
 import { type PanelEnvelope } from "../src/review-panel/panel-envelope.ts";
 import { readReviewRunManifest, resolveReviewRunsRoot } from "../src/review-panel/run-state.ts";
 import { admissionFixture, echoingCodex, fixtureBirth, fixtureHost, gitIn, poolClaude, posix, repoAnswer, requestSandbox, storedRunFixture } from "./support/review-panel-fixtures.mts";
 import { approachArgs, writeGatewayHeader, emptyCommitCheckout, reviewStream } from "./support/review-panel-fixtures.mts";
+
+const unsetSettings = async (): Promise<ReviewModelSettingsAnswer> =>
+  ({ status: "not-set", revision: "unset", readAt: new Date().toISOString(), previous: null });
+const runReviewPanelCommand = (args: string[], output?: (line: string) => void, execution?: ReviewExecution) =>
+  runPanelCommand(args, output, { readSettings: unsetSettings, ...execution });
 
 function calibrationHost(now: () => number, inspect?: () => string, wall = now) {
   return { ...fixtureHost(now, inspect), wall, observeLaunches: () => ({ complete: true, live: [],
@@ -1898,7 +1904,8 @@ void test("a pull request panel stores each answer for the exact commit without 
     reviewPanelRoster.filter(seat => !optInReviewSeatIds.has(seat.id) && !pausedSeatIds.includes(seat.id)).map(seat => seat.id));
   assert.equal(write.enabledOnly, true);
   assert.deepEqual(write.fastSeatIds, ["codex-gpt-6.2-sol", "sonnet", "conventions"]);
-  assert.deepEqual(write.modelSettings, { source: "default", revision: REVIEW_MODEL_SETTINGS_UNSET, readAt: write.setUpAt });
+  assert.equal(write.modelSettings?.source, "default");
+  assert.equal(write.modelSettings.revision, REVIEW_MODEL_SETTINGS_UNSET);
   assert.deepEqual(write.setUp!.filter(entry => ["codex-gpt-6.2-sol", "neon-agy"].includes(entry.seatId)).map(entry => entry.state), ["set-up", "not-set-up"]);
   assert.deepEqual(fixture.unsent(), []);
   // With Claude gone, Codex is alone here, so Terra joins the default choice and its stored seat has a vote.
@@ -2473,6 +2480,15 @@ void test("refuses configured API seats before admission when credential handoff
     { openAdmission, artifactRoot }), 2);
   assert.equal(openAdmission.mock.callCount(), 0);
   assert.match(stderr.join(""), /no Codex gateway route/u);
+  config.connector!.modelGateway = { mode: "client", relayUrl: "wss://127.0.0.1/relay",
+    clientKeyPath: join(scratch, "missing-pool-key"), codex: { port: 9 } };
+  writeFileSync(configPath, JSON.stringify(config));
+  stderr.length = 0;
+  assert.equal(await runReviewPanelCommand(baseArgs("pool-key-missing", "--include", "codex-gpt-6.2-sol"), () => assert.fail("Unexpected stdout"),
+    { openAdmission, artifactRoot }), 2);
+  assert.equal(openAdmission.mock.callCount(), 0);
+  assert.match(stderr.join(""), /gateway-key-missing/u);
+  delete config.connector!.modelGateway;
   delete config.connector!.reviewSeatsUsePool;
   writeFileSync(configPath, JSON.stringify(config));
 
@@ -2795,4 +2811,75 @@ void test("retry names an unreadable checkout HEAD", posix, async context => {
   rmSync(join(fixture.repo, ".git", "HEAD"));
   assert.equal((await fixture.run("unreadable-head")).exitCode, 2);
   assert.match(fixture.errors.join(""), /Review checkout HEAD could not be read: .*rev-parse/u);
+});
+
+void test("unset review settings keep the whole built-in roster", () => {
+  const readAt = "2027-01-01T00:00:00.000Z";
+  for (const answer of [{ status: "no-cairn", revision: "unset", readAt },
+    { status: "not-set", revision: "unset", previous: null, readAt },
+    { status: "saved-copy", copy: { status: "not-set", revision: "unset", previous: null, readAt } }] satisfies ReviewModelSettingsAnswer[]) {
+    const resolved = resolveSettings(answer);
+    assert.deepEqual(resolved.roster, fallbackReviewRoster);
+    assert.equal(resolved.modelSettings.source, answer.status === "saved-copy" ? "saved-copy" : "default");
+  }
+});
+
+void test("saved review settings choose enabled reviewers once and replay without another read", posix, async context => {
+  const fixture = await storedRunFixture(context);
+  const bin = process.env.PATH!.split(delimiter)[0]!;
+  writeFileSync(join(bin, "claude"), poolClaude, { mode: 0o700 });
+  mkdirSync(join(process.env.HOME!, ".claude", "projects"), { recursive: true });
+  const settings = defaultReviewModelSettings();
+  const full = [{ provider: "codex", model: "gpt-6.2-sol", effort: "high", on: true },
+    { provider: "claude", model: "claude-sonnet-5-6", effort: "high", on: false },
+    { provider: "gemini", model: "gemini-4-neon", effort: "xhigh", on: true }] as const;
+  const readAt = "2027-01-01T00:00:00.000Z";
+  const reading = { status: "fresh", revision: "a".repeat(64), readAt, savedAt: readAt, savedBy: "fixture",
+    document: { ...settings, full: [...full] }, previous: null } as const;
+  const readSettings = context.mock.fn(async (): Promise<ReviewModelSettingsAnswer> => ({ status: "saved-copy", copy: reading }));
+  const run = async (id: string, ...selection: string[]) => {
+    const output: string[] = [];
+    const code = await runReviewPanelCommand(["--request-id", id, "--repo", fixture.repo, "--base-remote", "fixture",
+      "--prompt-file", fixture.prompt, ...selection], line => output.push(line), { ...fixture.execution, readSettings });
+    return { code, output };
+  };
+  const first = await run("configured-review");
+  assert.equal(first.code, 0, fixture.errors.join(""));
+  const written = fixture.sent[0]?.arguments;
+  assert.ok(written);
+  assert.deepEqual(written.modelSettings, { source: "saved-copy", revision: reading.revision, readAt });
+  assert.deepEqual(written.seats.map(({ askedModel, askedEffort }) => [askedModel, askedEffort]),
+    [[full[0].model, "high"], [settings.conventions.model, settings.conventions.effort]]);
+  assert.equal(readSettings.mock.callCount(), 1);
+  assert.deepEqual(await run("configured-review"), first);
+  assert.equal(readSettings.mock.callCount(), 1);
+  assert.deepEqual(await run("excluded-review", "--include", full[1].model), { code: 2, output: [] });
+  assert.match(fixture.errors.join(""), /claude-sonnet-5-6.*off/u);
+  assert.deepEqual(await run("derived-review", "--include", written.seats[0]!.seatId).then(({ code }) => code), 0);
+});
+
+void test("a settings refusal or read error starts no reviewer", posix, async context => {
+  const fixture = await storedRunFixture(context);
+  for (const answer of [{ status: "refused", code: "denied", error: "Host denied the read" },
+    { status: "unreadable", error: "Saved copy is damaged" }] satisfies ReviewModelSettingsAnswer[]) {
+    const id = `settings-${answer.status}`;
+    const code = await runReviewPanelCommand(["--request-id", id, "--repo", fixture.repo], () => assert.fail("Review started"), {
+      ...fixture.execution, readSettings: async () => answer, openAdmission: () => assert.fail("Admission opened"),
+    });
+    assert.equal(code, 2);
+    assert.ok(fixture.errors.join("").includes(`Review model settings ${answer.status}: ${answer.error}`));
+  }
+});
+
+void test("a review with 40 selected models and conventions is refused before admission", posix, async context => {
+  const fixture = await storedRunFixture(context);
+  const full = Array.from({ length: 40 }, (_unused, index) => ({ provider: "codex" as const, effort: "high" as const, model: `fixture-${index}`, on: true }));
+  const readAt = "2027-01-01T00:00:00.000Z";
+  const code = await runReviewPanelCommand(["--request-id", "oversized-review", "--repo", fixture.repo], () => assert.fail("Review started"), {
+    ...fixture.execution, openAdmission: () => assert.fail("Admission opened"),
+    readSettings: async () => ({ status: "fresh", revision: "a".repeat(64), savedAt: readAt, readAt, savedBy: "fixture", previous: null,
+      notOffered: [], document: { ...defaultReviewModelSettings(), full } }),
+  });
+  assert.equal(code, 2);
+  assert.match(fixture.errors.join(""), /at most 40 reviewers \(selected 41\)/u);
 });

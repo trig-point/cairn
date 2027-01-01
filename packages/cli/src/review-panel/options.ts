@@ -1,6 +1,7 @@
 import { isAbsolute, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { parseReviewSeatId } from "@cairn/contract";
+import type { ReviewRosterSettings } from "./settings.ts";
 import { apiStageBudgetMs, fallbackReviewRoster, type ResolvedReviewRow, type ReviewPanelSeat } from "@cairn/critic-harness";
 import type { PanelRunWrite } from "@cairn/contract/review-history-tools";
 import type { PanelEnvelope } from "./panel-envelope.ts";
@@ -117,7 +118,7 @@ function seatFilters(roster: readonly ResolvedReviewRow[], options: readonly str
   return filters;
 }
 
-export type ReviewCallerOptions = Omit<PanelOptions, "roster" | "seats" | "aloneSeats" | "excludedSecondSeats" | "panelChoice">;
+export type ReviewCallerOptions = Omit<PanelOptions, "roster" | "seats" | "aloneSeats" | "excludedSecondSeats" | "panelChoice" | "settings">;
 
 interface PanelOptions {
   readonly includeIds: readonly string[];
@@ -138,6 +139,7 @@ interface PanelOptions {
   readonly timeoutMs: number;
   readonly legacyToolCapability: string;
   readonly roster: readonly ResolvedReviewRow[];
+  readonly settings?: ReviewRosterSettings;
   readonly seats: readonly ReviewPanelSeat[];
   /** Join `seats` where their company is the only one set up; absent when --include chose. */
   readonly aloneSeats?: readonly ReviewPanelSeat[];

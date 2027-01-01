@@ -1,0 +1,24 @@
+import { readReviewModelSettings } from "@cairn/connector";
+import { type ReviewModelSettingsAnswer, type ReviewSettingsUsed } from "@cairn/contract";
+import { defaultReviewFastSeatIds, enabledReviewSeats, fallbackReviewRoster, resolveReviewRoster } from "@cairn/critic-harness";
+import { defaultReviewSettingsUsed } from "./stored-run.ts";
+
+export type ReviewRosterSettings = ReturnType<typeof resolveSettings>;
+
+export function resolveSettings(answer: ReviewModelSettingsAnswer) {
+  if (answer.status === "unreadable" || answer.status === "refused") {
+    throw new Error(`Review model settings ${answer.status}: ${answer.error}`);
+  }
+  const reading = answer.status === "saved-copy" ? answer.copy : answer;
+  const modelSettings: ReviewSettingsUsed = answer.status === "saved-copy"
+    ? { source: "saved-copy", revision: answer.copy.revision, readAt: answer.copy.readAt }
+    : answer.status === "fresh" ? { source: "host", revision: answer.revision, readAt: answer.readAt } : defaultReviewSettingsUsed(answer.readAt);
+  if (reading.status !== "fresh") return { roster: fallbackReviewRoster, fastSeatIds: defaultReviewFastSeatIds, modelSettings };
+  const { full, fast, conventions } = reading.document;
+  const fastRoster = resolveReviewRoster(fast, conventions);
+  return { roster: resolveReviewRoster(full, conventions), fastRoster, fastSeatIds: enabledReviewSeats(fastRoster).map(seat => seat.id), modelSettings };
+}
+
+export async function readReviewRosterSettings(environment = process.env, read = readReviewModelSettings) {
+  return resolveSettings(await read(environment));
+}

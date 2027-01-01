@@ -1,11 +1,11 @@
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { basename, delimiter, dirname, isAbsolute, join, relative, sep } from "node:path";
 import { performance } from "node:perf_hooks";
 import { setTimeout as delay } from "node:timers/promises";
 import { BACKUP_GITHUB_SSH_HOST } from "@cairn/contract/config";
 import { type ReviewPool, type SeatOutcome, type SeatUsage } from "@cairn/contract/review-panel";
-import { pullRequestAgentRecord, type CompaniesNow, type NoPanelRecord, type PullRequestAgentRecord } from "@cairn/contract/review-history-tools";
+import { MAX_PANEL_RUN_SEATS, pullRequestAgentRecord, type CompaniesNow, type NoPanelRecord, type PullRequestAgentRecord } from "@cairn/contract/review-history-tools";
 import {
   recordReviewCredentials, reviewLauncherFingerprint, checkoutGit, checkoutGitEnvironment, classifyCompletedReview, credentialEndpoint, launchReviewSeat, launchSignedInReviewSeat, servedModelIdentity,
   snapshotGitEnvironment, trustedSeatPath, launchNeonReviewSeat, neonReviewEffort, enabledReviewSeats, reviewPanelProfile, museFloorNotice, readMuseContributorMode, resolveQualifiedMuse, resolveReviewExecutable, removeEndedSeatScratch, reviewSeatScratchRoot,
@@ -33,6 +33,7 @@ import { decidePanel, fullPanel, noPanelEnvelope, type PanelDecision } from "./p
 import { repositoryOf } from "./repository-of.ts";
 import { STANDARD_REVIEW_BRIEF } from "./standard-brief.ts";
 import { DELIVERY_LIMIT_MILLISECONDS, defaultReviewSettingsUsed, deliverPanelRuns, draftPanelRun, nameRecordCommand, panelStopCode, savePanelRun, singleMergeBase, storeSavedRun } from "./stored-run.ts";
+import { readReviewRosterSettings } from "./settings.ts";
 import { recordFindings } from "./record-findings.ts";
 import { preparationGateFor, seatGateFor } from "./windows-gate.ts";
 import { ensureReviewRunDirectory, finishReviewRunManifest, resolveReviewRunsRoot, writeReviewRunManifest,
@@ -262,6 +263,7 @@ function prepareRun(options: PanelOptions, runId: string, artifactRoot?: string)
 }
 
 export type ReviewExecution = { openAdmission?: () => Promise<ReviewAdmission>; admissionDirectory?: string; calibration?: string; signal?: AbortSignal;
+  readSettings?: Parameters<typeof readReviewRosterSettings>[1];
   artifactRoot?: string; commits?: Commits; profile?: string;
   startWindowsPreparation?: NonNullable<SeatProcessGate["windowsPreparation"]>["start"];
   /** Sends a saved pull request run; the installed route unless given. */
@@ -313,6 +315,7 @@ export function panelProfile(options: PanelOptions, billing: Billing["requested"
   const paths = repo === undefined ? [] : trustedSeatPath(repo, process.env.PATH);
   const museRepo = options.seats.some(seat => seat.kind === "muse") ? repo : undefined;
   const seats = options.seats;
+  const roster = options.panelChoice?.panel === "quick" ? options.settings?.fastRoster ?? options.roster : options.roster;
   const profile = reviewPanelProfile({
     seatIds: seats.map(seat => seat.id), billing,
     ...(login.kind === "pool" && options.seats.some(usesClaude) && { claudeLogin: "pool" as const }),
@@ -323,7 +326,7 @@ export function panelProfile(options: PanelOptions, billing: Billing["requested"
     claude: repo !== undefined && options.seats.some(seat => seat.kind === "sonnet" || seat.kind === "conventions")
       ? resolveReviewExecutable(repo, paths, "claude") : undefined,
     ...(museRepo !== undefined && { muse: resolveQualifiedMuse(museRepo, paths), museContributorMode: readMuseContributorMode(museRepo) }),
-  }, options.roster.map(row => row.seat));
+  }, roster.map(row => row.seat));
   const agy = repo !== undefined && seats.some(seat => seat.kind === "neon")
     ? resolveReviewExecutable(repo, paths, "agy") : undefined;
   return { ...profile, repoReadable: repo !== undefined, agy };
@@ -442,8 +445,8 @@ async function callerHead({ repo, expectedHead }: ReviewCallerOptions, allowMiss
   catch (cause) { if (!allowMissing) throw new Error("Review checkout HEAD could not be read: " + errorWords(cause), { cause }); return null; }
 }
 
-const requestSelection = (seats: readonly Seat[], at: string) =>
-  JSON.stringify({ seats, modelSettings: defaultReviewSettingsUsed(at) });
+const requestSelection = (options: PanelOptions, seats: readonly Seat[], at: string) =>
+  JSON.stringify({ seats, modelSettings: options.settings?.modelSettings ?? defaultReviewSettingsUsed(at) });
 
 function legacyAutomaticFingerprint(options: PanelOptions, prompt: string): string {
   const { repo, targetBranch, baseRemote, expectedHead, timeoutMs, finalDisposition, sidecarDir, codexCommand, leftOutPaths } = options;
@@ -461,7 +464,9 @@ async function requestedCommits(options: PanelOptions): Promise<Commits> {
 const errorWords = (error: unknown) => error instanceof Error ? error.message : String(error);
 
 function availableQuickSeats(ids: readonly string[], options: PanelOptions, billing: Billing["requested"] | undefined, routes: ApiRoutes, config: ReviewConfig) {
-  const seats = quickPanelSeats(ids, options.roster);
+  const settings = options.settings;
+  const seats = settings?.fastRoster === undefined ? quickPanelSeats(ids, options.roster)
+    : quickPanelSeats(settings.fastSeatIds, settings.fastRoster);
   if (typeof seats === "string") return seats;
   const { unavailable } = panelReadiness({ ...options, seats }, billing, routes, config);
   for (const [id, reason] of unavailable) if (reason !== undefined) return `quick reviewer ${id}: ${reason}`;
@@ -514,7 +519,7 @@ async function pickPanel(options: PanelOptions, commits: Commits, { billing, rou
 async function recordNoPanel(options: PanelOptions, picked: NoPanel & { change: NoPanelRecord },
   admission: ReviewAdmission, fingerprint: string, { execution, signal, began }: RiskChoice, worker: PullRequestAgentRecord | undefined) {
   const { change, said } = picked;
-  const replay = await acceptRequest(admission, change.runId, null, fingerprint, signal, options.timeoutMs, undefined, requestSelection([], new Date().toISOString()), began);
+  const replay = await acceptRequest(admission, change.runId, null, fingerprint, signal, options.timeoutMs, undefined, requestSelection(options, [], new Date().toISOString()), began);
   if (replay) {
     announceReplay(change.runId);
     return replay;
@@ -646,7 +651,7 @@ async function prepareStart(options: StartOptions, prompt: string, billing: Bill
     },
     verifyReplay: undefined,
     store: undefined,
-    selection: requestSelection(round.seats, setUpAt),
+    selection: requestSelection(options, round.seats, setUpAt),
     availabilityRefusal: refusal,
     patchRefusal: (signal: AbortSignal) => patchRefusal(round.seats.filter(seat => unavailable.get(seat.id) === undefined), options.repo, briefContext(options, prompt), commits, profile, seatSetup, signal, exclusion, snapshotCache),
     beforeAccept: options.panelChoice?.panel === "quick" ? async () => {
@@ -991,7 +996,7 @@ async function draftStoredRun(options: PanelOptions, context: { repo: string; he
   try {
     return await draftPanelRun(reviewGit(context.repo), {
       runId: options.requestId, baseRemote: options.baseRemote, targetBranch: options.targetBranch, head: context.head,
-      base: context.baseRef, cleanBefore, filesNotInPatch, brief: context.prompt, setUp, setUpAt: reviewerSetup.setUpAt, pullRequestAgent,
+      base: context.baseRef, cleanBefore, filesNotInPatch, brief: context.prompt, setUp, setUpAt: reviewerSetup.setUpAt, pullRequestAgent, settings: options.settings,
       ...(options.pr !== undefined && { pullRequest: { number: options.pr, repository: options.prRepo } }),
       ...(options.panelChoice && { panelChoice: options.panelChoice }),
       // The result's own weight: a reviewer that is not set up here lost its vote there.
@@ -1252,6 +1257,8 @@ export function reviewSeatUnavailable(seat: Seat, routes: ApiRoutes, login: Seat
   if (login.kind === "pool") {
     if (usesCodex(seat) && login.connector.modelGateway?.codex === undefined) return "This machine's config has no Codex gateway route";
     if (usesClaude(seat) && login.connector.modelGateway?.claude === undefined) return "This machine's config has no Claude gateway route";
+    const gateway = login.connector.modelGateway;
+    if (gateway && (usesCodex(seat) || usesClaude(seat)) && !existsSync(gateway.clientKeyPath)) return "The pool route is unusable: gateway-key-missing";
   }
   return seatNotSetUp(seat, login, codexCommand, env);
 }
@@ -1308,7 +1315,8 @@ function panelReadiness(options: PanelOptions, billing: Billing["requested"] | u
   }));
   const reasons = [...unavailable].flatMap(([id, reason]) => reason === undefined ? [] : [`${id}: ${reason}`]);
   return { login, profile, unavailable,
-    refusal: reasons.length === options.seats.length ? "No review seat can run. " + reasons.join("\n") : undefined };
+    refusal: options.seats.length > MAX_PANEL_RUN_SEATS ? `A review can run at most ${MAX_PANEL_RUN_SEATS} reviewers (selected ${options.seats.length})`
+      : reasons.length === options.seats.length ? "No review seat can run. " + reasons.join("\n") : undefined };
 }
 
 async function replayCaller(caller: ReviewCallerOptions, prompt: string, execution: ReviewExecution, prior: string) {
@@ -1335,7 +1343,7 @@ async function runPullRequestPanel(caller: ReviewCallerOptions, output: (text: s
   let exitCode: number;
   if (replay?.result) exitCode = emit(replay.result, output);
   else {
-    const options = checkCallerPanel(caller, prior);
+    const options = await checkCallerPanel(caller, prior, execution);
     if (typeof options === "string") {
       prior = await readPriorRequest(caller, execution);
       replay = typeof prior === "string" && prior.startsWith(callerFingerprintPrefix)
@@ -1355,9 +1363,12 @@ async function runPullRequestPanel(caller: ReviewCallerOptions, output: (text: s
   return exitCode;
 }
 
-function checkCallerPanel(caller: ReviewCallerOptions, prior: string | { error: unknown } | undefined): PanelOptions | string {
+async function checkCallerPanel(caller: ReviewCallerOptions, prior: string | { error: unknown } | undefined, execution: ReviewExecution): Promise<PanelOptions | string> {
   let options: PanelOptions;
-  try { options = selectReviewPanel(caller); }
+  try {
+    const settings = typeof prior === "string" ? undefined : await readReviewRosterSettings(process.env, execution.readSettings);
+    options = { ...selectReviewPanel(caller, settings?.roster), ...(settings && { settings }) };
+  }
   catch (error) { return errorWords(error); }
   if (options.panel !== "auto" && typeof prior !== "string") {
     const config = readReviewConfig();
