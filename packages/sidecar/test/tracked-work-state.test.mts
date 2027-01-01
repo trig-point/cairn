@@ -38,7 +38,7 @@ const githubChange = { toStateId: mergeState.id, at: T0, sourceActor: githubActo
 for (const [scenario, history, state, expected] of [
   ["GitHub set the current completed status at merge", [githubChange], mergeState, "write"],
   ["a newer unrelated history row does not hide the GitHub status change", [{ ...githubChange, at: T0 + 1, toStateId: null }, githubChange], mergeState, "write"],
-  ["the ticket is already in the target", [{ ...githubChange, toStateId: mergeTarget }], { ...mergeState, id: mergeTarget }, "target"],
+  ["the ticket is already in the target", [{ ...githubChange, toStateId: mergeTarget }], { ...mergeState, id: mergeTarget }, "pending"],
   ["the target was set before the merge", [{ ...githubChange, toStateId: mergeTarget, at: T0 - 1 }], { ...mergeState, id: mergeTarget }, "pending"],
   ["a person set the same completed status after GitHub", [githubChange, { ...githubChange, at: T0 + 1, sourceActor: null }], mergeState, "left"],
   ["an API caller set the completed status", [{ ...githubChange, sourceActor: { type: "oauthClient", subType: null } }], mergeState, "left"],

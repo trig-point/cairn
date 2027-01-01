@@ -71,7 +71,7 @@ void test("ticket moves retain sent and settled outcomes after restart and proje
   const id = itemId(store.register(registration("project")));
   const move = {
     issue: ref("issue"), trigger: "merge", pullRequest: pr7, projectId: "project", ticketKey: "EXAMPLE-1",
-    mergedAt: at(10), revision: "1234567", state: { kind: "sent", targetId: "waiting", sourceAt: Date.parse(at(11)), failure: null },
+    mergedAt: at(10), revision: "1234567", state: { kind: "sent", targetId: "waiting", since: Date.parse(at(12)), sourceAt: Date.parse(at(11)), failure: null },
   } as const;
   assert.equal(store.ticketMoveState(move), undefined);
   assert.equal(store.saveTicketMove(move), true);

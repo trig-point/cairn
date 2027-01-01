@@ -172,13 +172,15 @@ export class LinearMirror implements TrackerMirror {
   }
 }
 
-export async function readLinearWriteSource<Result>(send: MirrorTransport, query: string, variables: Fields, signal: AbortSignal, parse: (data: Fields) => Result): Promise<Result | MirrorFailure> {
+export async function readLinearWriteSource<Result>(send: MirrorTransport, query: string, variables: Fields, signal: AbortSignal, parse: (data: Fields) => Result,
+  readErrors?: (errors: readonly GraphError[]) => Result): Promise<Result | MirrorFailure> {
   const exchange = await send(query, variables, signal);
   const refused = refusal(exchange);
   if (refused !== null) return refused;
   if (exchange.kind !== "replied" || exchange.malformed) return MALFORMED;
   // A GraphQL error reply carries null data, so the errors decide before the data's shape does.
-  if (exchange.errors.length > 0 || exchange.status !== 200) return { kind: "failed", reason: "source-error" };
+  if (exchange.status !== 200) return { kind: "failed", reason: "source-error" };
+  if (exchange.errors.length > 0) return readErrors?.(exchange.errors) ?? { kind: "failed", reason: "source-error" };
   if (exchange.data === null) return MALFORMED;
   try {
     return parse(exchange.data);

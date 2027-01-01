@@ -260,7 +260,7 @@ export const MIGRATIONS = [
     connection_id TEXT NOT NULL, issue_id TEXT NOT NULL, trigger TEXT NOT NULL, pull_request TEXT NOT NULL,
     project_id TEXT NOT NULL, ticket_key TEXT NOT NULL, merged_at TEXT NOT NULL, revision TEXT NOT NULL,
     kind TEXT NOT NULL CHECK (kind IN ('pending', 'sent', 'accepted', 'settled')),
-    target_id TEXT, decision_at REAL, outcome TEXT CHECK (outcome IN ('target', 'left', 'cannot-tell')), failure TEXT, addresses TEXT,
+    target_id TEXT, decision_at REAL, source_at REAL, outcome TEXT CHECK (outcome IN ('target', 'left', 'cannot-tell')), failure TEXT, addresses TEXT,
     PRIMARY KEY (connection_id, issue_id, trigger, pull_request)
   ) STRICT;
   CREATE INDEX ticket_moves_by_project ON ticket_moves (connection_id, project_id)`,
@@ -301,9 +301,10 @@ type ObservationRows = Readonly<{
 }>;
 
 type TicketMoveKey = Readonly<{ issue: ExternalRef; trigger: "merge"; pullRequest: ExternalRef }>;
+export const HISTORY_WAIT_INTERVALS = 2;
 export type TicketMoveState =
   | Readonly<{ kind: "pending"; since: number; failure: string | null }>
-  | Readonly<{ kind: "sent" | "accepted"; targetId: string; sourceAt: number; failure: string | null }>
+  | Readonly<{ kind: "sent" | "accepted"; targetId: string; since: number; sourceAt: number; failure: string | null }>
   | Readonly<{ kind: "settled"; outcome: "target"; targetId: string }>
   | Readonly<{ kind: "settled"; outcome: "left" | "cannot-tell" }>;
 export type TicketMove = TicketMoveKey & Readonly<{
@@ -1199,14 +1200,14 @@ export class TrackedWorkStore {
   public saveTicketMove(move: TicketMove): boolean {
     const { state } = move;
     return writeTransaction(this.#database, () => this.#database.prepare(`INSERT INTO ticket_moves
-      (connection_id, issue_id, trigger, pull_request, project_id, ticket_key, merged_at, revision, kind, target_id, decision_at, outcome, failure, addresses)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      (connection_id, issue_id, trigger, pull_request, project_id, ticket_key, merged_at, revision, kind, target_id, decision_at, source_at, outcome, failure, addresses)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT DO UPDATE SET project_id = excluded.project_id, ticket_key = excluded.ticket_key, kind = excluded.kind,
         target_id = excluded."target_id", decision_at = excluded."decision_at", outcome = excluded."outcome", failure = excluded."failure",
-        addresses = excluded."addresses"
+        source_at = excluded."source_at", addresses = excluded."addresses"
       WHERE ticket_moves.kind <> 'settled'`).run(...ticketMoveKey(move),
       move.projectId, move.ticketKey, move.mergedAt, move.revision, state.kind,
-      "targetId" in state ? state.targetId : null, "sourceAt" in state ? state.sourceAt : state.kind === "pending" ? state.since : null,
+      "targetId" in state ? state.targetId : null, state.kind === "settled" ? null : state.since, "sourceAt" in state ? state.sourceAt : null,
       state.kind === "settled" ? state.outcome : null, state.kind === "settled" ? null : state.failure,
       move.addresses === undefined ? null : JSON.stringify(move.addresses)).changes === 1) === true;
   }
@@ -1221,10 +1222,10 @@ export class TrackedWorkStore {
       }));
   }
 
-  public hasPendingTicketMoves(project: ExternalRef): boolean {
+  public hasPendingTicketMoves(project: ExternalRef, now: number, intervalMs: number): boolean {
     return this.#database.prepare(`SELECT 1 FROM ticket_moves JOIN ticket_move_workflows USING (connection_id, project_id)
-      WHERE connection_id = ? AND project_id = ? AND kind <> 'settled' AND merged_at > first_seen LIMIT 1`)
-      .get(project.connectionId, project.externalId) !== undefined;
+      WHERE connection_id = ? AND project_id = ? AND kind <> 'settled' AND merged_at > first_seen AND decision_at > ? LIMIT 1`)
+      .get(project.connectionId, project.externalId, now - intervalMs * HISTORY_WAIT_INTERVALS) !== undefined;
   }
 
   /** Null when the item is not mirrored or its row is withdrawn. */
@@ -1517,8 +1518,8 @@ function readTicketMoveState(row: Row): TicketMoveState {
       break;
     case "sent":
     case "accepted":
-      if (typeof row.decision_at === "number") {
-        return { kind: row.kind, targetId: text(row.target_id), sourceAt: row.decision_at, failure: nullableText(row.failure) };
+      if (typeof row.decision_at === "number" && typeof row.source_at === "number") {
+        return { kind: row.kind, targetId: text(row.target_id), since: row.decision_at, sourceAt: row.source_at, failure: nullableText(row.failure) };
       }
       break;
     case "settled":

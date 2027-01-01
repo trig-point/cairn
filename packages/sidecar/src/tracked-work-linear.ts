@@ -296,14 +296,16 @@ function compareText(left: string, right: string): number {
 }
 
 /** Absence is recorded only on Linear's exact entity-level not-found for this alias; any other error fails the read. */
+function entityNotFound(errors: readonly Readonly<{ message?: unknown; code?: unknown; path?: unknown }>[], alias: string, entity: string): boolean {
+  const [error] = errors;
+  const path = error?.path;
+  return errors.length === 1 && error?.message === `Entity not found: ${entity}`
+    && error.code === "INPUT_ERROR" && Array.isArray(path) && path.length === 1 && path[0] === alias;
+}
+
 function single(reply: GraphReply, alias: string, entity: string): Fields | typeof MISSING {
   if (reply.errors.length === 0) return fields(reply.data?.[alias]);
-  const [error] = reply.errors;
-  const path = error?.path;
-  if (reply.errors.length === 1 && error?.message === `Entity not found: ${entity}`
-    && fields(error.extensions ?? {}).code === "INPUT_ERROR" && Array.isArray(path) && path.length === 1 && path[0] === alias) {
-    return MISSING;
-  }
+  if (entityNotFound(reply.errors.map((error) => ({ ...error, code: fields(error.extensions ?? {}).code })), alias, entity)) return MISSING;
   throw new ReadFailure("source-error");
 }
 
@@ -524,7 +526,7 @@ export class LinearDriver implements TrackerDriver {
         if (error instanceof ReadFailure) return { kind: "failed", reason: error.reason };
         throw error;
       }
-    });
+    }, (errors) => entityNotFound(errors, "issue", "Issue") ? { kind: "left" } : { kind: "failed", reason: "source-error" });
   }
 
   writeMoveTicket(issueId: string, stateId: string, signal: AbortSignal, spend?: (cost: ReadCost) => void): Promise<MirrorWrite> {

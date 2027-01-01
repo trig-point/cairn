@@ -9,9 +9,9 @@ Web files named without a folder are under `apps/web/src/features/tracked-work/`
 A project can set its own post-merge statuses or choose a repository and use its workflow file. Clear the setting to use the default repository workflow again.
 On the host, use `cairn tracked-work workflow-setting <item id> --value <JSON or null>`; the director can use the `tracked_work_workflow_setting` tool. For statuses, pass `'{"kind":"statuses","postMerge":{"statuses":["Ready to deploy"],"onMerge":"Ready to deploy"}}'`; for a repository, pass `'{"kind":"repository","repository":"example/project"}'`.
 
-With a readable repository `.cairn/workflow.json`, Cairn can move tickets after GitHub's Linear integration sets their completed status at merge. Set `onMerge` in the file or the project setting to a completed status in the ticket's own team. The project setting takes precedence. The rule applies to merges after Cairn first sees `onMerge` for the project.
+Only pull requests merged in the workflow's repository can move tickets. Cairn must be able to read that repository's `.cairn/workflow.json`, including when the project sets its own target. Set `onMerge` to a completed status in the ticket's own team. The project setting takes precedence. The rule applies to merges after Cairn first sees `onMerge` for the project.
 
-Cairn reads the ticket just before updating it, so a status somebody sets at the same moment can be replaced. Failed reads and writes are retried while the rule is enabled. A move settles when history confirms the result or the wait for history ends. Settled moves are final. If Cairn cannot verify the history, the project page and `cairn tracked-work show` list tickets that are still completed in another status.
+Cairn reads the ticket just before updating it, so a status somebody sets at the same moment can be replaced. Failed reads and writes are retried while the rule is enabled. A waiting move holds the project's Done status in the Linear mirror for at most two refresh intervals. Settled moves are final. If Cairn cannot verify the history, the project page and `cairn tracked-work show` list tickets that are still completed in another status.
 
 ## Read this first
 

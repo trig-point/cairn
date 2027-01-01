@@ -5,7 +5,7 @@ import type { GitHubMergeReader } from "./tracked-work-github.ts";
 import { openLinksFor, presentMembers } from "./tracked-work-pr-status.ts";
 import { loadItemEvidence } from "./tracked-work-read.ts";
 import { decideMergeMove, refKey, resolvePostMerge } from "./tracked-work-state.ts";
-import type { TicketMove, TicketMoveState, TrackedWorkStore } from "./tracked-work-store.ts";
+import { HISTORY_WAIT_INTERVALS, type TicketMove, type TicketMoveState, type TrackedWorkStore } from "./tracked-work-store.ts";
 
 type Move = Omit<TicketMove, "state">;
 type MoveContext = Readonly<{ store: TrackedWorkStore; item: TrackedItem; driver: TrackerDriver; github: Pick<GitHubMergeReader, "readMerges">;
@@ -19,7 +19,6 @@ type Transport = Readonly<{
   read: NonNullable<TrackerDriver["readMoveTicket"]>; write: NonNullable<TrackerDriver["writeMoveTicket"]>;
 }>;
 
-const HISTORY_WAIT_INTERVALS = 2;
 const UNCONFIRMED = "status update could not be confirmed";
 
 function completedCandidates(store: TrackedWorkStore, member: Member): Candidate[] {
@@ -77,16 +76,16 @@ function decideAttempt(answer: Extract<MoveTicketRead, { kind: "read" }>, previo
   const [status] = matching;
   const configuredId = matching.length === 1 && status?.type === "completed" ? status.id : undefined;
   const targetId = previous.kind === "accepted" ? previous.targetId : configuredId;
-  if (targetId === undefined) return { kind: "save", state: { ...previous, failure: "target is missing, ambiguous, or not completed" } };
-  const since = previous.kind === "pending" ? previous.since : previous.sourceAt;
-  const decision = decideMergeMove(answer.state, answer.history, mergedAt, targetId, since <= cutoff);
+  const sentAt = "targetId" in previous && previous.targetId === targetId ? previous.sourceAt : undefined;
+  const decision = decideMergeMove(answer.state, answer.history, mergedAt, targetId, previous.since <= cutoff, sentAt);
   if (typeof decision === "object") {
     if ("sourceAt" in previous && previous.sourceAt !== decision.at) return { kind: "save", state: settledLeft };
     if (previous.kind === "accepted") return { kind: "save", state: { ...previous, failure: UNCONFIRMED } };
-    return { kind: "send", state: { kind: "sent", targetId, sourceAt: decision.at, failure: previous.failure } };
+    if (targetId === undefined) return { kind: "save", state: { ...previous, failure: "target is missing, ambiguous, or not completed" } };
+    return { kind: "send", state: { kind: "sent", targetId, since: previous.since, sourceAt: decision.at, failure: previous.failure } };
   }
   switch (decision) {
-    case "target": return { kind: "save", state: settledTarget(targetId) };
+    case "target": return { kind: "save", state: settledTarget(answer.state.id) };
     case "left": return { kind: "save", state: settledLeft };
     case "pending": return { kind: "wait" };
     case "cannot-tell": return { kind: "save", state: { kind: "settled", outcome: decision } };
@@ -103,7 +102,7 @@ async function sendMove(context: MoveContext, transport: Transport, move: Move, 
   const verified = await read();
   if (verified.kind === "left") { save(settledLeft); return; }
   if (verified.kind !== "read") { save({ ...checked, failure: verified.reason }); return; }
-  const result = decideMergeMove(verified.state, verified.history, Date.parse(move.mergedAt), sent.targetId);
+  const result = decideMergeMove(verified.state, verified.history, Date.parse(move.mergedAt), sent.targetId, false, sent.sourceAt);
   if (result === "target") save(settledTarget(sent.targetId));
   else if (result === "left") save(settledLeft);
   else if (written.kind === "accepted") save({ ...checked, failure: UNCONFIRMED });

@@ -105,7 +105,7 @@ void test("a pending ticket move keeps a project from being mirrored as done", (
 });
 
 void test("the mirror drain leaves an already staged done row alone while a ticket move is pending", async () => {
-  const lab = mirrorLab();
+  const lab = mirrorLab({ statuses: { ...MAPPED, done: "status-started" } });
   const item = lab.store.item(lab.itemId)!;
   const at = lab.now().toISOString();
   lab.store.recordMoveWorkflow(item.projectRef, new Date(START - 1).toISOString());
@@ -115,9 +115,13 @@ void test("the mirror drain leaves an already staged done row alone while a tick
   lab.store.stageMirror(lab.itemId, { targetStatusId: "status-started", state: "done", nextStep: null, stale: false }, "State: Done");
   const mirror = lab.createDriver().mirror;
   assert.ok(mirror);
-  await drainMirrors({ store: lab.store, mirror, connectionId: item.projectRef.connectionId, now: lab.now, intervalMs: INTERVAL_MS, signal: new AbortController().signal });
+  const drain = () => drainMirrors({ store: lab.store, mirror, connectionId: item.projectRef.connectionId, now: lab.now, intervalMs: INTERVAL_MS, signal: new AbortController().signal });
+  await drain();
   assert.deepEqual(lab.sent(), []);
   assert.equal(lab.row().outcome, "pending");
+  lab.clock.at += 2 * INTERVAL_MS;
+  await drain();
+  assert.equal(lab.row().outcome, "synced");
 });
 
 void test("CAI-5795: an interrupted mirror is recovered on the next run, after the status write and after a lost create reply, with one update", async () => {

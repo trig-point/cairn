@@ -8,6 +8,7 @@ import { LinearDriver, type LinearKeySource } from "../src/tracked-work-linear.t
 import { keyFileSource } from "../src/tracked-work-linear-connections.ts";
 import { LinearQuota } from "../src/tracked-work-linear-quota.ts";
 import { confirmedParts, mirrorTarget } from "../src/tracked-work-linear-mirror.ts";
+import { decideMergeMove } from "../src/tracked-work-state.ts";
 import type { ReadCost, TrackerMirror } from "../src/tracked-work-drivers.ts";
 import { PROJECT_UUID, fakeLinear, notFound, type MirrorSource, type Source } from "./tracked-work-linear-fake.mts";
 
@@ -52,6 +53,7 @@ void test("one fresh Linear request reads move evidence and the write uses the i
     team: { states: page(statuses) }, attachments: page([{ url: `https://${GITHUB_HOST}/example/project/pull/6` }]),
     history: page([{ createdAt, toStateId, sourceActor }]) };
   const now = () => new Date(createdAt);
+  let deleted = false;
   const driver = new LinearDriver({
     connectionId: "linear-work",
     connection: { reviewStates: {}, pullRequestConnectionId: "github-work", refreshIntervalSeconds: 900 },
@@ -61,6 +63,7 @@ void test("one fresh Linear request reads move evidence and the write uses the i
       assert.ok(typeof body === "string");
       const call = JSON.parse(body) as (typeof calls)[number];
       calls.push(call);
+      if (deleted) return Promise.resolve(Response.json({ data: null, errors: [notFound("issue")] }));
       if (call.query.includes("mutation MergeMoveSetState")) return Promise.resolve(Response.json({ data: { issueUpdate: { success: true } } }, { headers: { "x-complexity": "3" } }));
       assert.match(call.query, /toStateId createdAt sourceActor \{ type subType \}/u);
       return Promise.resolve(Response.json({ data: { issue } }));
@@ -76,6 +79,14 @@ void test("one fresh Linear request reads move evidence and the write uses the i
   assert.deepEqual(costs, [{ requests: 1, points: null }, { requests: 1, points: 3 }]);
   issue.attachments.nodes = [];
   assert.deepEqual(await read(), { kind: "left" });
+  deleted = true;
+  assert.deepEqual(await read(), { kind: "left" });
+  deleted = false;
+  issue.attachments.nodes = [{ url: `https://${GITHUB_HOST}/example/project/pull/6` }];
+  issue.history.pageInfo.hasNextPage = true;
+  const incomplete = await read();
+  assert.equal(incomplete.kind, "read");
+  assert.equal(decideMergeMove(incomplete.state, incomplete.history, Date.parse(createdAt), "state-waiting"), "pending");
 });
 
 void test("a mapped state's status and update are written and read back as both confirmed, with a null health left to Linear", async () => {

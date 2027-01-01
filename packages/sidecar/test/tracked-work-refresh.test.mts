@@ -772,7 +772,7 @@ function moveSetup(open = false) {
   const merge = () => run.states.set(pullRequest.externalId, "merged");
   const sent = () => run.store.saveTicketMove({ ...key, projectId: projectRef().externalId, ticketKey: "CAI-900001",
     mergedAt: new Date(MERGED_AT).toISOString(), revision: "a".repeat(40),
-    state: { kind: "sent", targetId, sourceAt: Date.parse(MERGED_AT), failure: null } });
+    state: { kind: "sent", targetId, since: NOW.getTime(), sourceAt: Date.parse(MERGED_AT), failure: null } });
   return { ...run, key, targetId, landedId, history, statuses, write, workflow, enable, merge, sent, writer: driver, githubActor };
 }
 
@@ -810,7 +810,7 @@ void test("a refused ticket move stays visible and retries from fresh evidence",
   run.write.error = true;
   await run.pass(0);
   assert.deepEqual(run.store.projectTicketMoves(projectRef()).map(({ ticketKey, state }) => ({ ticketKey, state })), [{
-    ticketKey: "CAI-900001", state: { kind: "sent", targetId: run.targetId, sourceAt: Date.parse(MERGED_AT), failure: "status-rejected" },
+    ticketKey: "CAI-900001", state: { kind: "sent", targetId: run.targetId, since: NOW.getTime(), sourceAt: Date.parse(MERGED_AT), failure: "status-rejected" },
   }]);
   const before = run.page().selection;
   assert.deepEqual(before.kind === "project" && before.detail.failedReads?.map(failedReadText), ["Merge status for CAI-900001: status-rejected"]);
@@ -844,6 +844,38 @@ void test("two merged pull requests keep separate decisions and one status write
   assert.deepEqual(run.write.attempts, [run.targetId]);
 });
 
+void test("a second pass leaves an accepted move alone when its new status is still missing", async () => {
+  const run = moveSetup();
+  await run.enable();
+  run.merge();
+  run.write.lag = true;
+  await run.pass(0);
+  assert.equal(run.store.ticketMoveState(run.key)?.kind, "accepted");
+  await run.pass(15);
+  assert.equal(run.store.ticketMoveState(run.key)?.kind, "accepted");
+  assert.deepEqual(run.write.attempts, [run.targetId]);
+});
+
+for (const invalid of ["missing", "started"] as const) {
+  void test(`a ${invalid} target blocks Done only for the history wait and never gets a write`, async () => {
+    const run = moveSetup();
+    await run.enable();
+    run.merge();
+    if (invalid === "missing") run.statuses.length = 0;
+    else run.statuses[0]!.type = invalid;
+    await run.pass(0);
+    assert.equal(run.store.hasPendingTicketMoves(projectRef(), NOW.getTime(), run.driver.refreshIntervalMs), true);
+    await run.pass(30);
+    assert.equal(run.store.hasPendingTicketMoves(projectRef(), NOW.getTime() + 30 * MINUTE, run.driver.refreshIntervalMs), false);
+    assert.deepEqual(run.write.attempts, []);
+    const page = run.page().selection;
+    assert.ok(page.kind === "project" && page.detail.failedReads?.some(({ read }) => read === "ticket-move"));
+    run.history.push({ toStateId: run.landedId, at: Date.parse(MERGED_AT) + 1, sourceActor: null });
+    await run.pass(45);
+    assert.deepEqual(run.store.ticketMoveState(run.key), { kind: "settled", outcome: "left" });
+  });
+}
+
 void test("a ticket in the target waits for the second merge to change its status", async () => {
   const run = moveSetup();
   await run.enable();
@@ -852,7 +884,8 @@ void test("a ticket in the target waits for the second merge to change its statu
   const second = { ...run.key.pullRequest, externalId: `${KEEL_SOURCE.repository}#50` };
   run.members[0]!.prs.push(second.externalId);
   run.states.set(second.externalId, "merged");
-  const later = Date.parse(MERGED_AT) + MINUTE;
+  const later = Date.parse(MERGED_AT) + 1;
+  run.history.at(-1)!.at = later + 1;
   const readAt = NOW.toISOString();
   const completion = stored(run.store.readObservation(projectRef(), { role: "membership" })).confirmed?.snapshot?.members[0];
   assert.ok(completion?.presence === "present" && completion.completion);
@@ -870,7 +903,7 @@ void test("a ticket in the target waits for the second merge to change its statu
   await run.pass(15);
   assert.equal(run.store.ticketMoveState({ ...run.key, pullRequest: second })?.kind, "pending");
   run.write.current = run.landedId;
-  run.history.push({ toStateId: run.landedId, at: later, sourceActor: run.githubActor });
+  run.history.push({ toStateId: run.landedId, at: later + 2, sourceActor: run.githubActor });
   run.write.lag = true;
   await run.pass(30);
   assert.deepEqual(run.write.attempts, [run.targetId, run.targetId]);
@@ -923,7 +956,7 @@ void test("a pending move is read again after its pull request is unlinked", asy
   run.members[0]!.completedAt = NOW.toISOString();
   await run.pass(15);
   assert.deepEqual(run.store.ticketMoveState(run.key), { kind: "settled", outcome: "left" });
-  assert.equal(run.store.hasPendingTicketMoves(projectRef()), false);
+  assert.equal(run.store.hasPendingTicketMoves(projectRef(), NOW.getTime() + 15 * MINUTE, run.driver.refreshIntervalMs), false);
 });
 
 void test("a merge before the first onMerge read creates no move", async () => {
@@ -972,7 +1005,7 @@ void test("missing GitHub history waits silently and then settles as unknown", a
   run.history.length = 0;
   await run.pass(0);
   assert.equal(run.store.ticketMoveState(run.key)?.kind, "pending");
-  assert.equal(run.store.hasPendingTicketMoves(projectRef()), true);
+  assert.equal(run.store.hasPendingTicketMoves(projectRef(), NOW.getTime(), run.driver.refreshIntervalMs), true);
   const pending = run.page().selection;
   assert.equal(pending.kind === "project" && pending.detail.failedReads, undefined);
   await run.pass(30);
