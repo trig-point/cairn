@@ -416,7 +416,8 @@ void test("what the machine refuses a model switch for reaches the page as its o
     ["save", AGENT_SWITCH_REFUSALS.question, "question"],
     ["save", AGENT_SWITCH_REFUSALS.open, "in-progress"],
     ["save", AGENT_SWITCH_REFUSALS.sameModel, "same-pair"],
-    ["save", AGENT_SWITCH_REFUSALS.modeUnread, "mode-unread"],
+    ["save", "Cairn can't read this agent's permission mode", "mode-unread"],
+    ["save", "Harborwall can't read this agent's permission mode", "mode-unread"],
     ["end", AGENT_SWITCH_REFUSALS.modelNotServed, "model-not-served"],
     ["end", AGENT_SWITCH_REFUSALS.busy, "working"],
     ["end", AGENT_SWITCH_REFUSALS.input, "screen-unread"],
@@ -858,6 +859,10 @@ void test("a restart for the role is refused without a new set role or readable 
     assert.equal(reply.type === "agent.restart.result" ? reply.outcome : errorOf(reply).message, answer);
     assert.deepEqual(target.port.writes(), [], answer);
   }
+  const target = world({ snapshot: agent({ started_role: "lane" }), storedRoleFor: orchestratorSet });
+  switching(target.port, { step: "save", words: "Cairn can't read this agent's permission mode" });
+  const { reply } = await clicked(target, { forRole: true, permissionMode: "default" });
+  assert.equal(errorOf(reply).message, "Harborwall can't read this agent's permission mode");
 });
 
 void test("a second browser's first click takes control, waits for the new fence and switches once", async (context) => {
@@ -919,4 +924,32 @@ void test("Muse admission requires the switch offer and refuses a known same mod
       { type: "agent.restart.result", outcome });
     assert.deepEqual(switchSteps(port), []);
   }
+});
+
+void test("Codex speed uses the saved switch and carries refusals to the operator", async () => {
+  const snapshot = agent({ agent: "codex", codex_speed: "default",
+    agent_session: { source: "herdr:codex", agent: "codex", kind: "id", value: SESSION_ID } });
+  const message = { type: "agent.speed.restart", requestId: "restart-1", nodeId: NODE_ID, agentId: TERMINAL,
+    occurrenceId: "occurrence-1", epoch: 1, codexSpeed: "priority" } as const;
+  const lane = world({ snapshot });
+  assert.equal(errorOf(await lane.handler.handle(message, OPERATOR, "automation", operatorCurrent)).code, "operator-session-required");
+  assert.deepEqual(switchSteps(lane.port), []);
+  for (const step of ["save", "end"] as const) {
+    for (const words of [AGENT_SWITCH_REFUSALS.busy, AGENT_SWITCH_REFUSALS.draft, AGENT_SWITCH_REFUSALS.question,
+      AGENT_SWITCH_REFUSALS.queued, AGENT_SWITCH_REFUSALS.open, AGENT_SWITCH_REFUSALS.sameSpeed]) {
+      const target = world({ snapshot });
+      switching(target.port, { step, words });
+      const reply = await target.handler.handle(message, OPERATOR, "operator", operatorCurrent);
+      assert.partialDeepStrictEqual(reply, { type: "error", message: words });
+      assert.deepEqual(switchSteps(target.port), step === "save" ? ["save"] : ["save", "save", "end", "cancel"]);
+    }
+  }
+  const target = world({ snapshot });
+  switching(target.port);
+  assert.partialDeepStrictEqual(await target.handler.handle(message, OPERATOR, "operator", operatorCurrent),
+    { type: "agent.speed.restart.result", codexSpeed: "priority", outcome: "switching" });
+  const [saved] = target.port.writes();
+  assert.ok(saved?.write === "switch" && saved.payload.step === "save");
+  assert.equal(saved.payload.codexSpeed, "priority");
+  assert.deepEqual(switchSteps(target.port), ["save", "save", "end"]);
 });

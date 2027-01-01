@@ -12,11 +12,11 @@ import { text } from "node:stream/consumers";
 import { type CairnConfig } from "@cairn/contract/config";
 import { buildMemberInstallConfig } from "@cairn/contract/install-config";
 import test, { type TestContext } from "node:test";
-import { classifyCompletedReview, optInReviewSeatIds, pausedSeatIds, provisionReviewAdmission, ReviewAdmission, reviewPanelProfile, refusePausedSeats, createCredentialDirectory, writeOwnerCredential, reviewSeatScratchRoot, reviewPanelRoster, type ReviewAdmissionService, type ReviewProfileInput } from "@cairn/critic-harness";
+import { classifyCompletedReview, optInReviewSeatIds, pausedSeatIds, provisionReviewAdmission, ReviewAdmission, reviewPanelProfile, refusePausedSeats, createCredentialDirectory, writeOwnerCredential, reviewSeatScratchRoot, reviewPanelRoster, resolveReviewRoster, type ReviewAdmissionService, type ReviewProfileInput } from "@cairn/critic-harness";
 import { activateReviewAdmission, verifyReviewAdmissionCutover } from "../src/review-panel/activate.ts";
 import { parseApproachOptions } from "../src/review-panel/approach.ts";
 import { superviseReviewCalibration } from "../src/review-panel/calibration-supervisor.ts";
-import { calibrationPanelIdentity, joinAloneSeats, launchSeat, missingCredentialHandoff, panelSeatGate, requestFingerprint, runCalibrationPanel, runReviewPanelCommand } from "../src/review-panel/command.ts";
+import { calibrationPanelIdentity, joinAloneSeats, launchSeat, missingCredentialHandoff, panelProfile, panelSeatGate, requestFingerprint, runCalibrationPanel, runReviewPanelCommand } from "../src/review-panel/command.ts";
 import { parseReviewPanelOptions, REVIEW_PANEL_USAGE } from "../src/review-panel/options.ts";
 import { seatNotSetUp } from "@cairn/connector/review-seat-login";
 import { runShipReviewCommand } from "../src/review-panel/ship-review.ts";
@@ -254,11 +254,34 @@ void test("rejects an API stage outside the credential budget and invalid seat I
   assert.deepEqual(options.seats.map(seat => seat.id), ["musewonder-1.0", "qwen3.8-gw"]);
   assert.equal(options.timeoutMs, 1_200_000);
   assert.throws(() => parseReviewPanelOptions([...args, "--timeout-ms", "1200001"]), /--timeout-ms/u);
-  assert.throws(() => parseReviewPanelOptions([...args, "--exclude", "qwen3.8-gw"]), /Unknown or retired seat/u);
+  const withoutQwen = parseReviewPanelOptions([...args, "--exclude", "qwen3.8-gw"]);
+  assert.ok(withoutQwen !== "help");
+  assert.deepEqual(withoutQwen.seats.map(seat => seat.id), ["musewonder-1.0"]);
   assert.throws(() => parseReviewPanelOptions([...args, "--exclude", "qwen3.8,musewonder-1.0"]), /selection is empty/u);
   assert.throws(() => parseReviewPanelOptions([...args, "--disposition", "needs-rewrite"]), /surviving requirements/u);
   assert.throws(() => parseReviewPanelOptions([...args, "--base-remote", " "]), /base remote/u);
   assert.throws(() => parseReviewPanelOptions(["--prompt-file", "focus.md", "--request-id", "Options-Check"]), /--request-id/u);
+});
+
+void test("a supplied review list selects derived IDs and blocks disabled and retired rows", () => {
+  const args = ["--request-id", "resolved-roster"];
+  const roster = resolveReviewRoster([
+    { provider: "codex", model: "gpt-6.3-astra", effort: "max", on: true },
+    { provider: "gateway", model: "glm-5.3", effort: "high", on: false },
+    { provider: "gemini", model: "gemini-4-neon", effort: "xhigh", on: true },
+  ], { model: "claude-sonnet-5-7", effort: "high" });
+  const id = "review.codex.max.gpt-6.3-astra";
+  const opts = parseReviewPanelOptions([...args, "--include", id], roster);
+  assert.ok(opts !== "help");
+  assert.deepEqual(opts.seats.map(seat => seat.id), [id]);
+  assert.throws(() => parseReviewPanelOptions([...args, "--include", "review.gateway.high.glm-5.3"], roster), /off/u);
+  assert.throws(() => parseReviewPanelOptions([...args, "--include", "gemini-4-neon"], roster), /paused/u);
+  assert.throws(() => parseReviewPanelOptions([...args, "--include", "codex-exec-review"], roster), /Unknown or retired/u);
+  assert.throws(() => parseReviewPanelOptions([...args, "--include", "review.claude.high.claude-sonnet-5-7"], roster), /Unknown or retired/u);
+  assert.equal(roster.find(row => row.seat.kind === "conventions")?.selection, "default");
+  const defaults = parseReviewPanelOptions(args, roster);
+  assert.ok(defaults !== "help");
+  assert.deepEqual(defaults.seats.map(seat => seat.id), [id, "conventions"]);
 });
 
 void test("Ember remains selectable by its caller ID", () => {
@@ -1648,6 +1671,18 @@ void test("a stop reason repeats Cairn's own error text and no other", () => {
     ["AbortError", "TimeoutError", "Error", "Error"]);
 });
 
+void test("a stop reason retains only known listener failure reasons", () => {
+  const prefix = "Seat route listener could not be confirmed";
+  assert.equal(roundStop("Launch refused", { error: new Error(prefix) }).message, "Launch refused");
+  for (const detail of ["owner reading unavailable", "owner reading failed", "wrong owner", "owner not visible before deadline",
+    "ambiguous socket rows", "malformed socket row", "socket holder unreadable", "account unavailable",
+    "invalid owner deadline", "invalid connection"]) {
+    const message = `${prefix}: ${detail}`;
+    assert.equal(roundStop("Launch refused", { error: new Error(message) }).message, `Launch refused: ${message}`);
+  }
+  assert.equal(roundStop("Launch refused", { error: new Error(`${prefix}: /private/socket`) }).message, "Launch refused");
+});
+
 async function assertSeatsStart(context: TestContext, listing: { status: number; body: unknown }) {
   const round = await gatewayRound(context, listing);
   assert.deepEqual(round.seats.get("qwen3.8-gw"), refused("qwen3.8-2.4t-a95b"));
@@ -2031,6 +2066,33 @@ void test("a second model joins only where its company is the one set up", posix
     const joined = joinAloneSeats(options, row.config ?? {}).seats.filter(seat => seat.whenAlone);
     assert.deepEqual(joined.map(seat => `${seat.id}:${seat.voteWeight ?? 1}`), row.joined, row.name);
   }
+});
+
+void test("joined and reordered quick reviewers keep the calibrated roster key", posix, context => {
+  const { scratch } = requestSandbox(context);
+  emptyMachine(context, scratch);
+  mkdirSync(join(process.env.HOME!, ".codex"));
+  writeFileSync(join(process.env.HOME!, ".codex", "auth.json"), "{}");
+  const options = parseReviewPanelOptions(["--repo", join(scratch, "absent"), "--request-id", "profile-order"]);
+  assert.ok(options !== "help");
+  const joined = joinAloneSeats(options, {});
+  const terra = joined.seats.find(seat => seat.id === "codex-gpt-6.1-terra");
+  assert.ok(terra);
+  assert.equal(terra.voteWeight, undefined);
+  const routes = { gateway: undefined, direct: undefined };
+  const login = { kind: "own" } as const;
+  const key = (seats: typeof options.seats) => reviewPanelProfile({ seatIds: seats.map(seat => seat.id) }).key;
+  assert.equal(panelProfile(joined, undefined, routes, login).key, key(joined.seats));
+  const quick = options.seats.filter(seat => ["codex-gpt-6.2-sol", "conventions", "sonnet"].includes(seat.id)).reverse();
+  assert.equal(panelProfile({ ...options, seats: quick }, undefined, routes, login).key, key(quick));
+  assert.equal(panelProfile({ ...options, seats: [...quick].reverse() }, undefined, routes, login).key, key(quick));
+
+  const roster = resolveReviewRoster([{ provider: "codex", model: "fixture-codex", effort: "max", on: true }],
+    { model: "claude-sonnet-5-7", effort: "high" });
+  const supplied = parseReviewPanelOptions(["--repo", options.repo, "--request-id", "supplied-profile"], roster);
+  assert.ok(supplied !== "help");
+  const expected = reviewPanelProfile({ seatIds: supplied.seats.map(seat => seat.id) }, roster.map(row => row.seat));
+  assert.equal(panelProfile(supplied, undefined, routes, login).key, expected.key);
 });
 
 void test("with another company set up the request and the profile are named as before", posix, context => {

@@ -79,12 +79,12 @@ export function BalancerLink({ balancer, balancers }: {
 /** Announced or unread reset news, or nothing when reset news is absent or has nothing to say. */
 export function ResetNewsNotice({ news }: { news: ResetNewsStatus | undefined }): React.JSX.Element | null {
   if (news === undefined) return null;
-  if (news.announced.length === 0 && news.si === "read" && news.when === "read") return null;
+  if (news.announced.length === 0 && news.si === "read" && news.when === "read" && (news.posts === undefined || news.posts === "read")) return null;
   return (
     <section aria-label="Reset news" className="grid min-w-0 gap-2 rounded border border-border p-4">
       <p className="m-0 text-step-0 font-semibold">{resetNewsText(news)}</p>
       <p className="m-0 flex flex-wrap gap-x-4 gap-y-1">
-        {Object.values(RESET_NEWS_SOURCES).map((source) => (
+        {Object.entries(RESET_NEWS_SOURCES).filter(([id]) => id !== "posts" || news.posts !== undefined).map(([, source]) => (
           <a key={source.url} className="underline" href={source.url} target="_blank" rel="noreferrer">{source.name}</a>
         ))}
       </p>

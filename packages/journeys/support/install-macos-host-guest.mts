@@ -10,7 +10,7 @@ import { typeTerminalTask, waitForDesktop } from "./install-macos-terminal.mts";
 import { captureTargets, failureReceipt, keepFailureCapture, saveCapture } from "./install-failure-evidence.mts";
 import { browserFailureEvidence, chooseAgentsWithoutGateway, journeyLogName, keepServiceLogs, keepSetupCommandLogs, keepUninstallCommandLog, machineCheckLogName, requireSetupCommandLog } from "./install-run-files.mts";
 import { bundled, driverPath, harnessRoot, isEntry } from "./driver-entry.mts";
-import { MAC_MAX_BUNDLES, requireMacGuestDesktop } from "./install-guests.mts";
+import { MAC_CODEX_AUTH_FILE, MAC_MAX_BUNDLES, requireMacGuestDesktop } from "./install-guests.mts";
 import { gitHubLoginProblems, LOGIN_CHECKS } from "./no-github-login.mts";
 import { driverInputChecks, machineNotTested, machineReady, machineSkipReported, reportNotTested } from "./install-preflight.mts";
 import { MAC_HOST_PAIR, pairReadiness, pairReadinessDeadline, requirePairDeadline, waitForPairStep } from "./install-pair.mts";
@@ -349,14 +349,14 @@ async function sweepLeg(config: GuestConfig, images: readonly string[], failures
 
 /** Names only: the login files that earlier runs copied from are still saved until they are deleted by name. */
 export async function savedLoginLine(config: GuestConfig): Promise<string> {
-  const found = await Promise.all(["gh-hosts.yml", "gh-hosts.yml.previous"].map(async name => {
+  const found = await Promise.all(["gh-hosts.yml", "gh-hosts.yml.previous", MAC_CODEX_AUTH_FILE].map(async name => {
     if (config.store === undefined) return `${name} unknown (no store in the settings)`;
     try {
       await lstat(config.store);
       return await lstat(join(config.store, names(config).guest, name)).then(() => `${name} there`, (error: NodeJS.ErrnoException) => { if (error.code === "ENOENT") return `${name} not there`; throw error; });
     } catch (error) { return `${name} unknown (${(error as NodeJS.ErrnoException).code ?? "no code"})`; }
   }));
-  return `Saved GitHub login for ${names(config).guest}: ${found.join(", ")}`;
+  return `Saved logins for ${names(config).guest}: ${found.join(", ")}`;
 }
 
 export async function sweep(config: GuestConfig, otherConfig?: GuestConfig): Promise<void> {

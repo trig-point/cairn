@@ -32,7 +32,7 @@ const open = (state: "open" | "closed" | "merged" = "open", { title = "t", headB
   ({ outcome: "read", readAt: new Date(readAt).toISOString(), pullRequest: { title, headBranch, state, checks: { state: "none" }, reviewDecision: "none" } });
 
 /** Tickets CAI-1 (pull requests 1 and 2) and CAI-2 (pull request 3), all links read now. */
-function host(context: TestContext, legacy = false) {
+function host(context: TestContext, { legacy = false, onError = assert.ifError as (error: unknown) => void } = {}) {
   const directory = mkdtempSync(join(tmpdir(), "pull-request-agents-"));
   const opened = TrackedWorkStore.open(join(directory, "tracked-work.sqlite"), { busyTimeoutMs: 0, platform: process.platform === "darwin" ? "linux" : process.platform });
   assert.ok(opened.kind === "opened");
@@ -61,7 +61,7 @@ function host(context: TestContext, legacy = false) {
     feed: { getRoster: () => world.roster, onRosterComplete: (listener) => { world.listed = listener; return () => undefined; } },
     tracked: () => { world.trackedReads += 1; return { store: () => store }; },
     sessions: { sessionsOf: (keys) => ({ kind: "read", sessions: world.last.filter(({ key }) => keys.includes(key)) }) },
-    lookUp: ({ number }) => { world.asked.push(number); return Promise.resolve(() => world.github); }, now: () => world.now, onError: assert.ifError });
+    lookUp: ({ number }) => { world.asked.push(number); return Promise.resolve(() => world.github); }, now: () => world.now, onError });
   if (legacy) {
     const database = new DatabaseSync(join(directory, "named"));
     database.exec(`CREATE TABLE pull_request_author_families (
@@ -127,7 +127,16 @@ function host(context: TestContext, legacy = false) {
   /** What the next read of CAI-1's links stores. */
   const linked = (repository: string) => commit({ connectionId: "linear", externalId: "id-CAI-1" }, { role: "open-links" },
     { outcome: "read", snapshot: { links: [{ prRef: { connectionId: "github", externalId: `${repository}#1` } }] } });
-  return { stored, world, ask, read, name, restart, watch, authorCount, emptyProject, stop, completed, pullStatus, renamed, linked, authors: (repository = REPOSITORY, number = 40) => agents.authorFamilies({ repository, number }) };
+  const damageStatus = (number: number) => {
+    const database = new DatabaseSync(join(directory, "tracked-work.sqlite"));
+    try {
+      assert.equal(database.prepare("UPDATE observations SET confirmed_snapshot = ? WHERE role = 'pr-status' AND external_id = ?")
+        .run("{", `${REPOSITORY}#${number}`).changes, 1);
+    } finally {
+      database.close();
+    }
+  };
+  return { pullStatus, damageStatus, boardReader: () => agents.reader(), stored, world, ask, read, name, restart, watch, authorCount, emptyProject, stop, completed, renamed, linked, authors: (repository = REPOSITORY, number = 40) => agents.authorFamilies({ repository, number }) };
 }
 
 function withModel(source: AttributedAgentStateMessage, agentKind: AttributedAgentStateMessage["message"]["agentKind"], model?: string): AttributedAgentStateMessage {
@@ -389,7 +398,7 @@ void test("closed links freeze named and ticket authors until the board sees a r
 });
 
 void test("main's author table upgrades and keeps its legacy Muse row shared", async context => {
-  const { ask, authors, restart } = host(context, true);
+  const { ask, authors, restart } = host(context, { legacy: true });
   assert.deepEqual(authors(), ["muse"]);
   restart();
   assert.partialDeepStrictEqual(await ask(40, { action: "read" }), { authorship: { kind: "complete", companies: ["meta"] } });
@@ -728,4 +737,33 @@ void test("the board's reader finds an agent and a lane of a renamed repository"
   assert.equal((await ask(40, { action: "name", agent: "owner" }, undefined, OLD)).kind, "named");
   renamed();
   for (const repository of [NEW, OLD]) assert.deepEqual([stored(40, repository), stored(1, repository)], [["worker", "owner:named"], ["worker", "builder:CAI-1"]]);
+});
+
+void test("one board pass reads the ticket links once for multiple pull requests", context => {
+  const { world, boardReader } = host(context);
+  world.roster = [agent("builder", { ticket: "CAI-1" }), agent("tester", { ticket: "CAI-2" })];
+  const read = boardReader();
+  const beforeLinks = world.trackedReads;
+  assert.deepEqual(read({ repository: REPOSITORY, number: 1 }).agents, [{ name: "builder", node: NODE, ticket: "CAI-1" }]);
+  assert.deepEqual(read({ repository: REPOSITORY, number: 3 }).agents, [{ name: "tester", node: NODE, ticket: "CAI-2" }]);
+  assert.equal(world.trackedReads - beforeLinks, 1);
+  assert.deepEqual(world.asked, []);
+});
+
+void test("a damaged PR status reports one error and leaves both ticket links readable", async context => {
+  const errors: unknown[] = [];
+  const { world, boardReader, pullStatus, damageStatus, read } = host(context, { onError: error => errors.push(error) });
+  world.roster = [agent("builder", { ticket: "CAI-1" }), agent("tester", { ticket: "CAI-2" })];
+  pullStatus(1, "open");
+  pullStatus(3, "open");
+  damageStatus(1);
+  assert.deepEqual(await read(3), ["worker", "tester:CAI-2"]);
+  assert.equal(errors.length, 1);
+  const fromBoard = boardReader();
+  const beforeLinks = world.trackedReads;
+  assert.deepEqual(fromBoard({ repository: REPOSITORY, number: 1 }).agents, [{ name: "builder", node: NODE, ticket: "CAI-1" }]);
+  assert.deepEqual(fromBoard({ repository: REPOSITORY, number: 3 }).agents, [{ name: "tester", node: NODE, ticket: "CAI-2" }]);
+  assert.equal(world.trackedReads - beforeLinks, 1);
+  assert.equal(errors.length, 2);
+  assert.ok(errors.every(error => error instanceof SyntaxError));
 });

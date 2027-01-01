@@ -281,7 +281,7 @@ export class PullRequestAgents {
       const entry = this.#entry(kept);
       const named = entry === undefined ? undefined : listed(entry, fleet.roster);
       links ??= this.#links(names);
-      const linked = links.get(oneCase(filedAddress(`${pull.repository}#${pull.number}`, names)));
+      const linked = this.#linked(pull, names, links);
       const keys = linked?.keys ?? new Set<string>();
       const ticketLanes = ticketAuthors(keys, fleet);
       if (linked?.closed !== true) this.#rememberAuthors(kept, named, ticketLanes);
@@ -323,9 +323,8 @@ export class PullRequestAgents {
       const { externalId } = ref;
       const address = oneCase(filedAddress(externalId, names));
       const previous = links.get(address);
-      const state = confirmedPrStatus(store.readObservation(ref, { role: "pr-status" }))?.snapshot.state;
       links.set(address, { keys: (previous?.keys ?? new Set<string>()).add(identifier.toUpperCase()),
-        shown: externalId.slice(0, externalId.lastIndexOf("#")), closed: previous?.closed === true || state === "merged" || state === "closed" });
+        shown: externalId.slice(0, externalId.lastIndexOf("#")) });
     };
     store.withObservationRows(() => {
       for (const { projectRef } of store.listItems()) {
@@ -337,8 +336,28 @@ export class PullRequestAgents {
           }
         }
       }
+      for (const [address, tickets] of links) {
+        const separator = address.lastIndexOf("#");
+        const repository = address.slice(0, separator);
+        const suffix = address.slice(separator);
+        const aliases = names.linkOf(repository)?.names ?? [repository];
+        const status = this.#storedPrStatus(store, aliases.map(alias => `${alias}${suffix}`));
+        if (status !== null) {
+          const { state } = status.snapshot;
+          links.set(address, { ...tickets, closed: state === "closed" || state === "merged" });
+        }
+      }
     });
     return links;
+  }
+
+  #storedPrStatus(store: TrackedWorkStore, addresses: readonly string[]): ReturnType<typeof confirmedPrStatus> {
+    try {
+      return confirmedPrStatus(store.readPullRequestStatus(addresses));
+    } catch (error) {
+      this.#options.onError(error);
+      return null;
+    }
   }
 
   /** Why an empty answer can't be trusted as "nobody". */
@@ -626,7 +645,7 @@ export class PullRequestAgents {
     if (changes.length === 0) return;
     const eligible = changes.filter(([pull]) => {
       const addresses = (names.linkOf(pull.repository)?.names ?? [pull.repository]).map(repository => `${repository}#${pull.number}`);
-      const status = store === undefined ? null : confirmedPrStatus(store.readPullRequestStatus(addresses));
+      const status = store === undefined ? null : this.#storedPrStatus(store, addresses);
       return status?.snapshot.state !== "closed" && status?.snapshot.state !== "merged";
     });
     if (eligible.length === 0) return;

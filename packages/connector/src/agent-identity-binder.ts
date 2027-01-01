@@ -20,7 +20,7 @@ import type {
 import type { HerdrRun } from "./herdr-run.ts";
 
 /** The newest reading of a terminal's agent process, and the session that terminal listed when it began. */
-export type ProcessReading = Readonly<{ process: ProcessIdentity; listedSession: string | undefined; bypassLaunch?: boolean }>;
+export type ProcessReading = Readonly<{ process: ProcessIdentity; listedSession: string | undefined; readAtMs?: number; bypassLaunch?: boolean }>;
 
 /** Undefined when the terminal has no reading, including one that failed. */
 export type ProcessReadings = (terminalId: string) => ProcessReading | undefined;
@@ -376,6 +376,7 @@ function attachmentUpdates(
   view: AttachmentView,
   rotating: ReadonlySet<string>,
   geminiHeld: GeminiHeld,
+  readings: ProcessReadings,
 ): Readonly<{ updates: readonly (AttachmentUpdate | IdentityHintUpdate)[]; goneSince: GoneSince }> {
   const bound = new Map(stamps.flatMap((entry, index) => {
     const agent = agents[index];
@@ -388,7 +389,7 @@ function attachmentUpdates(
     const { cairnAgentId, attached } = record;
     const agent = bound.get(cairnAgentId);
     if (agent !== undefined) {
-      if (!view.run?.dismissed.get(cairnAgentId)?.has(agent.terminal_id)) updates.push(...boundMark(record, agent, geminiHeld));
+      if (!view.run?.dismissed.get(cairnAgentId)?.has(agent.terminal_id)) updates.push(...boundMark(record, agent, geminiHeld, readings(agent.terminal_id)));
       continue;
     }
     if (attached === undefined) continue;
@@ -431,18 +432,26 @@ function geminiAway(record: AgentIdentityRecord, terminalId: string | undefined,
 }
 
 /** The mark of a bound agent, when this list changes it. A bound agent lists the record's own session. */
-function boundMark(record: AgentIdentityRecord, agent: RawAgentSnapshot, geminiHeld: GeminiHeld): readonly AttachmentUpdate[] {
+function boundMark(record: AgentIdentityRecord, agent: RawAgentSnapshot, geminiHeld: GeminiHeld, reading: ProcessReading | undefined): readonly AttachmentUpdate[] {
   const { cairnAgentId, attached } = record;
+  const end = record.harnessEnd;
+  const observed = end !== undefined && agent.terminal_id === end.target.terminalId && reading?.listedSession === end.target.sessionId
+    && (reading.readAtMs ?? 0) > end.markedAtMs ? { id: end.id, process: reading.process } : undefined;
+  if (end !== undefined && agent.terminal_id === end.target.terminalId && providerTupleValue(record.tuple) === end.target.sessionId
+    && observed === undefined && attached?.harnessEndRead?.id !== end.id) return [];
   // Herdr lists unknown before it has read an agent's screen, which says nothing about its turn.
   const working = agent.agent_status === "unknown" ? attached?.working
     : agent.agent_status === "working" || agent.agent_status === "blocked";
   const marked = attached?.otherSession === true;
   const away = (record.agentKind === "gemini" || record.agentKind === "muse") && (geminiAway(record, agent.terminal_id, geminiHeld, true) ?? marked);
   const { cwd, agentFolder } = markFolders(record.agentKind, agent, attached);
-  if (!cwd || (cwd === attached?.cwd && agentFolder === attached.agentFolder && working === attached.working && away === marked)) return [];
+  const harnessEndRead = observed ?? attached?.harnessEndRead;
+  if (!cwd || (cwd === attached?.cwd && agentFolder === attached.agentFolder && working === attached.working && away === marked
+    && isDeepStrictEqual(harnessEndRead, attached.harnessEndRead))) return [];
   const tried = attached?.tried;
   return [{ cairnAgentId, attached: { cwd, ...(working === undefined ? {} : { working }), ...(away ? { otherSession: true as const } : {}),
-    ...(tried === undefined ? {} : { tried }), ...(agentFolder === undefined ? {} : { agentFolder }) } }];
+    ...(tried === undefined ? {} : { tried }), ...(agentFolder === undefined ? {} : { agentFolder }),
+    ...(harnessEndRead === undefined ? {} : { harnessEndRead }) } }];
 }
 
 /** The pane ID a marked record's terminal now has, when it moved. */
@@ -495,7 +504,7 @@ function recordChanges(agents: readonly RawAgentSnapshot[], records: readonly Ag
   const rotating = new Set(sessionRotations(agents, records, readings).map((rotation) => rotation.cairnAgentId));
   // Without a pane list nothing can be told gone, so no count runs.
   const restorable = windowsMuse ? records.filter(record => record.agentKind !== "muse") : records;
-  const attachment = view === undefined ? undefined : attachmentUpdates(agents, restorable, stamps, view, rotating, geminiHeld);
+  const attachment = view === undefined ? undefined : attachmentUpdates(agents, restorable, stamps, view, rotating, geminiHeld, readings);
   return { hints: hintUpdates(agents, records, stamps), attachment };
 }
 

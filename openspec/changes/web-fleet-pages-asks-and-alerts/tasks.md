@@ -12,7 +12,7 @@ Each checkbox maps to one pull request, except the ones marked OPS or SPIKE.
   Tests: nothing is sent before the answer; the page shows the new conversation only once the agent reports it.
 - [x] 1.4 Switch a running Claude or Codex agent's model for this session (CAI-4653)
   It changes the same part of the page as 1.3. Tests: the switch saves no new default; the new model reads as pending until the agent reports it.
-- [ ] 1.4b Switch a running Gemini agent's model, with a restart in the same conversation (CAI-7663)
+- [x] 1.4b Switch a running Gemini agent's model, with a restart in the same conversation (CAI-7663)
   Tried on Dec 27, 2026: Gemini's own switch also changes the default of the whole computer. The operator gets 1.4, 1.4b and 1.4c together.
 - [ ] 1.4c The page picks another model for a running Gemini agent, and shows how the restart went (CAI-7758)
 - [ ] 1.4d After a Gemini agent's model switch the row says "changing" until the new model answered, and a failed one can go back to the old model (CAI-7794)
@@ -33,7 +33,7 @@ Each checkbox maps to one pull request, except the ones marked OPS or SPIKE.
 - [ ] 2.1 Offer the effort levels of the chosen model, not of the agent kind (CAI-5684)
   Today the form can offer a pair that the agent program rejects. The form shows only the levels that the chosen model accepts.
 - [ ] 2.2 Bypass permissions and Resume on the start form (CAI-2434)
-  The code and its tests are on main. Three checks on the live page are left: an ended Codex conversation resumed on Windows, a Claude conversation resumed in bypass with its history, and the refusal for a conversation that is open in another terminal.
+  The code and its tests are on main, so nothing is left to build. One check on the live page is left: a conversation that is open in another terminal is refused and no agent is created. The other checks passed; the ticket has the evidence.
 - [ ] 2.3 The form offers "Orchestrator" as the role, so a new orchestrator needs no restart (CAI-7778)
   Tests: the agent has the role from its first message; a refused start says why and leaves no agent behind.
 
@@ -68,8 +68,8 @@ Each checkbox maps to one pull request, except the ones marked OPS or SPIKE.
     { "task": "1.3", "ticket": "CAI-4664", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "1.4", "ticket": "CAI-4653", "noPr": null, "dependsOn": ["1.3"], "complexity": "standard", "gate": "none" },
     { "task": "1.4b", "ticket": "CAI-7663", "noPr": null, "dependsOn": ["1.4"], "complexity": "judgment", "gate": "none" },
-    { "task": "1.4c", "ticket": "CAI-7758", "noPr": null, "dependsOn": ["1.4b"], "complexity": "standard", "gate": "none" },
-    { "task": "1.4d", "ticket": "CAI-7794", "noPr": null, "dependsOn": ["1.4b", "1.4c"], "complexity": "standard", "gate": "none" },
+    { "task": "1.4c", "ticket": "CAI-7758", "noPr": null, "dependsOn": ["1.4b", "1.4d"], "complexity": "standard", "gate": "none" },
+    { "task": "1.4d", "ticket": "CAI-7794", "noPr": null, "dependsOn": ["1.4b"], "complexity": "judgment", "gate": "none" },
     { "task": "1.5", "ticket": "CAI-4665", "noPr": null, "dependsOn": ["1.4b"], "complexity": "standard", "gate": "none" },
     { "task": "1.6", "ticket": "CAI-3544", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "1.6b", "ticket": "CAI-7639", "noPr": null, "dependsOn": ["1.6"], "complexity": "standard", "gate": "none" },
@@ -77,7 +77,7 @@ Each checkbox maps to one pull request, except the ones marked OPS or SPIKE.
     { "task": "1.10", "ticket": "CAI-7769", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "1.11", "ticket": "CAI-7751", "noPr": null, "dependsOn": ["1.10"], "complexity": "judgment", "gate": "none" },
     { "task": "2.1", "ticket": "CAI-5684", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "2.2", "ticket": "CAI-2434", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "2.2", "ticket": "CAI-2434", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none", "waitsFor": "The coordinated host switch is done and an agent has an approved, signed-in browser for the live page." },
     { "task": "2.3", "ticket": "CAI-7778", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "3.1", "ticket": "CAI-7168", "noPr": null, "dependsOn": ["3.2"], "complexity": "standard", "gate": "none" },
     { "task": "3.2", "ticket": "CAI-5557", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },

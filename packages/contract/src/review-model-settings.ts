@@ -111,7 +111,7 @@ function resolveSeatIdentity(family: ReviewListFamily, provider: ReviewModelProv
   const pool = pin?.pool ?? providerPools[provider];
   return {
     id, callerName: pin?.callerName ?? id, company, pool, isMuse: provider === "muse",
-    readsFolder: provider === "gateway" || (provider === "gemini" && pool === "dollars"),
+    readsFolder: provider === "gateway" || (provider === "gemini" && (pin === undefined || pool === "dollars")),
     whenAlone: roster.some(seat => matchesModel(seat) && seat.whenAlone),
     temperature: provider === "gateway" && company !== undefined && warmCompanies.has(company) ? 1 : undefined,
   };
@@ -268,7 +268,7 @@ function parseDerivedSeat(id: string, family?: ReviewListFamily): ParsedReviewSe
   if (!modelPattern.test(model) || !seatIdPattern.test(id) || derivedSeatId(rawFamily, rawProvider, model, effort) !== id) return undefined;
   const known = storedModel(rawProvider, model);
   return { kind: "reviewer", family: rawFamily, provider: rawProvider, model, effort, company: reviewerCompany(rawProvider, model),
-    name: known?.[2] ?? derivedReviewerName(rawProvider, model), readsFolder: rawProvider === "gateway",
+    name: known?.[2] ?? derivedReviewerName(rawProvider, model), readsFolder: rawProvider === "gateway" || rawProvider === "gemini",
     whenAlone: rawFamily === "review" && known?.[3] === true, pool: providerPools[rawProvider] };
 }
 
@@ -386,9 +386,12 @@ export const reviewModelSettingsAnswerSchema = z.discriminatedUnion("status", [
   z.strictObject({ status: z.literal("saved-copy"), copy: z.union([fresh.omit({ notOffered: true }), unset]) }),
   z.strictObject({ status: z.literal("unreadable"), error: z.string(), revision: revision.nullable().optional(), readAt: z.iso.datetime().optional() }),
 ]);
+export const isRetiredPaidGeminiReview = ({ provider, model, effort }: Pick<ReviewModelRow, "provider" | "model" | "effort">): boolean =>
+  provider === "gemini" && model === retiredPaidGemini && effort === retiredPaidGeminiEffort;
+
 const writableSettings = reviewModelSettingsSchema.superRefine((settings, context) => {
   for (const list of ["full", "cheap", "fast"] as const) settings[list].forEach((entry, index) => {
-    if (entry.on && entry.provider === "gemini" && entry.model === retiredPaidGemini && entry.effort === retiredPaidGeminiEffort)
+    if (entry.on && isRetiredPaidGeminiReview(entry))
       context.addIssue({ code: "custom", path: [list, index], message: "This paid Gemini reviewer is retired" });
   });
 });
