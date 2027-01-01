@@ -2835,7 +2835,7 @@ void test("saved review settings choose enabled reviewers once and replay withou
     { provider: "gemini", model: "gemini-4-neon", effort: "xhigh", on: true }] as const;
   const readAt = "2027-01-01T00:00:00.000Z";
   const reading = { status: "fresh", revision: "a".repeat(64), readAt, savedAt: readAt, savedBy: "fixture",
-    document: { ...settings, full: [...full] }, previous: null } as const;
+    document: { ...settings, full: [...full] }, previous: null } satisfies Extract<ReviewModelSettingsAnswer, { status: "saved-copy" }>["copy"];
   const readSettings = context.mock.fn(async (): Promise<ReviewModelSettingsAnswer> => ({ status: "saved-copy", copy: reading }));
   const run = async (id: string, ...selection: string[]) => {
     const output: string[] = [];

@@ -12,7 +12,7 @@ import { readSavedReviewModelSettings } from "../model-settings-reader.ts";
 const maxPolicyBytes = 16_384;
 const unknownCapacity = { activity: null, calibration: null };
 
-export function sameReviewCapacityRoster(document: ReviewModelSettings): boolean {
+function sameReviewCapacityRoster(document: ReviewModelSettings): boolean {
   const defaults = defaultReviewModelSettings();
   const workloads = (settings: ReviewModelSettings, list: "full" | "fast") =>
     JSON.stringify(enabledReviewSeats(resolveReviewRoster(settings[list], settings.conventions)));

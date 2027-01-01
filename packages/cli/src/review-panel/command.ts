@@ -1367,9 +1367,11 @@ async function runPullRequestPanel(caller: ReviewCallerOptions, output: (text: s
 async function checkCallerPanel(caller: ReviewCallerOptions, prior: string | { error: unknown } | undefined, execution: ReviewExecution): Promise<PanelOptions | string> {
   let options: PanelOptions;
   try {
-    const settings = typeof prior === "string" ? undefined
+    const legacy = typeof prior === "string" && !prior.startsWith(callerFingerprintPrefix);
+    const read = execution.readSettings;
+    const settings = legacy ? undefined : read ? await readReviewRosterSettings(process.env, read)
       : await installWait({ progress: bindInstallProgress(), elapsed: true, heartbeat: true }, "reading review model settings", installProgressClock,
-        endLine => readReviewRosterSettings(process.env, execution.readSettings, line => { endLine(); process.stderr.write(`${line}\n`); }));
+        endLine => readReviewRosterSettings(process.env, undefined, line => { endLine(); process.stderr.write(`${line}\n`); }));
     options = { ...selectReviewPanel(caller, settings?.roster), ...(settings && { settings }) };
   }
   catch (error) { return errorWords(error); }
