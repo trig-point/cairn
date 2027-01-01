@@ -88,6 +88,11 @@ function postKey(link: string | undefined, fallback: string): string {
 const cleanQuote = (value: string) => value.replace(/[\p{Cc}\p{Cf}\s]+/gu, " ").trim().slice(0, 240);
 const postNumber = (key: string) => /^(?:post:)?(\d+)$/u.exec(key)?.[1];
 
+function postsPageEnd(next: string | undefined, last: string | undefined, hasNew: boolean): "read" | "incomplete" | undefined {
+  if (!next || !hasNew) return "read";
+  return next === last ? "incomplete" : undefined;
+}
+
 function readPost(value: unknown): { id: string; event?: Event } | undefined {
   const row = object(value);
   const id = row?.id_str;
@@ -531,8 +536,8 @@ export class ResetNews {
           if (event !== undefined && BigInt(id) > since) events.push(event);
         }
         const next = result.cursor;
-        if (!next || seen.size === before) return { events, advance: true, status: "read" };
-        if (next === cursor) return { events, advance: true, status: "incomplete" };
+        const end = postsPageEnd(next, cursor, seen.size > before);
+        if (end !== undefined) return { events, advance: true, status: end };
         cursor = next;
       } catch (error) {
         return { events, advance: false, status: page === 0 ? "unread" : "incomplete", problem: postsReadProblem(error) };
