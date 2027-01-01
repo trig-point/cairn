@@ -1,20 +1,46 @@
 import assert from "node:assert/strict";
-import {mkdtemp, rm} from "node:fs/promises";
+import {mkdtemp, readFile, rm} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {test} from "node:test";
 import {fileURLToPath} from "node:url";
 
-import {AGENT_ROLES} from "@cairn/contract";
+import {AGENT_ROLES, CAIRN_TOOLS, CORPUS_READER_MCP_CLIENT_NAME} from "@cairn/contract";
 import {processReleaseBuild} from "@cairn/contract/config";
 import {agentInstructions, guideList, GUIDES, guideWithVersion} from "@cairn/contract/guides";
+import {registerCorpusTools} from "@cairn/corpus-core";
 import {Client} from "@modelcontextprotocol/sdk/client/index.js";
 import {StdioClientTransport} from "@modelcontextprotocol/sdk/client/stdio.js";
 import {InMemoryTransport} from "@modelcontextprotocol/sdk/inMemory.js";
 import {McpServer} from "@modelcontextprotocol/sdk/server/mcp.js";
 
 import {registerGuideTool} from "../src/guide-tool.ts";
+import {registerDirectorTools} from "../src/director-tools.ts";
 import {createToolRegistrar} from "../src/tool-registrar.ts";
+
+void test("the command page lists exactly the tools registered for agents and the corpus reader", async () => {
+	const registered = new Set<string>();
+	for (const name of ["command-reference-test", CORPUS_READER_MCP_CLIENT_NAME]) {
+		const server = new McpServer({name: "command-reference-test", version: "1"});
+		const registrar = createToolRegistrar(server, {});
+		registerCorpusTools(server, {buildHash: "test", buildTime: "test", resolveReadRoot: () => Promise.reject(new Error("listing reads nothing"))});
+		registerDirectorTools(registrar, {environment: {}});
+		registerGuideTool(registrar);
+		const client = new Client({name, version: "1"});
+		const [near, far] = InMemoryTransport.createLinkedPair();
+		await server.connect(far);
+		await client.connect(near);
+		for (const tool of (await client.listTools()).tools) registered.add(tool.name);
+		await client.close();
+		await server.close();
+	}
+	const page = await readFile(new URL("../../../docs/wiki/commands.md", import.meta.url), "utf8");
+	const section = page.split("## MCP tools\n")[1]?.split("\n## Used by Cairn itself")[0];
+	assert.ok(section);
+	const names = section.split("\n").flatMap(line => /^\| `([^`]+)` \|/u.exec(line)?.[1] ?? []);
+	assert.deepEqual(names.sort(), [...registered].sort());
+	assert.deepEqual(Object.keys(CAIRN_TOOLS).sort(), [...registered].sort());
+});
 
 void test("guide_read serves every role the guide it names with version and reread guidance, read-only", async () => {
 	const build = processReleaseBuild();

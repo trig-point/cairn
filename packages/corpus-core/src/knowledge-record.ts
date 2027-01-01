@@ -1,5 +1,6 @@
 import {lstat, mkdir, realpath} from "node:fs/promises";
 import {dirname, join, relative} from "node:path";
+import type {CairnToolName} from "@cairn/contract";
 import {
 	isQuizEvent, KNOWLEDGE_RECORD_TEXT_BYTES, knowledgeNameTopicInputSchema, knowledgeRecordInputSchema,
 	type KnowledgeNameTopicInput, type KnowledgeRecordInput,
@@ -23,8 +24,8 @@ import {redactSecrets} from "./redact.ts";
 import {scanForSecrets} from "./secret-scan.ts";
 import {auditLog} from "./stage.ts";
 
-const RECORD_TOOL = "knowledge_record";
-const NAME_TOOL = "knowledge_name_topic";
+const RECORD_TOOL = "knowledge_record" satisfies CairnToolName;
+const NAME_TOOL = "knowledge_name_topic" satisfies CairnToolName;
 export const KNOWLEDGE_DIRECTORY = "_knowledge";
 function recorderSubject({topic: input, ...subject}: KnowledgeRecordInput["subject"]): RecordedSubject {
 	const topic: RecordedTopic = {

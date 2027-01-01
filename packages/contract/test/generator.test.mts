@@ -6,6 +6,7 @@ import { pathToFileURL } from "node:url";
 import { renderGeneratedFiles } from "../scripts/generator.mts";
 import { checkCommandReference, commandReferencePath, renderCommandReference } from "../scripts/command-reference.mts";
 import { CAIRN_COMMANDS } from "../src/command-help.ts";
+import { CAIRN_TOOLS } from "../src/tool-help.ts";
 import {
   type WireMessageTable,
 } from "../src/message-table.ts";
@@ -15,6 +16,18 @@ type GeneratedSchema = {
     | { success: true; data: Record<string, unknown> }
     | { success: false };
 };
+
+void test("tool access states the host checks for a director tool and an unrestricted tool", () => {
+  assert.deepEqual(CAIRN_TOOLS.director_role_set.access,
+    { users: "director", machine: "any", restriction: "The named director cannot change its own role or one set by you." });
+  assert.deepEqual(CAIRN_TOOLS.repository_forget.access, { users: "anyone on this machine", machine: "any" });
+});
+
+void test("the command reference check rejects a missing registered tool", () => {
+  const generated = renderCommandReference();
+  const withoutTool = generated.split("\n").filter(line => !line.startsWith("| `repository_forget` |")).join("\n");
+  assert.equal(checkCommandReference(withoutTool, generated), false);
+});
 
 void test("the command reference check accepts the generated page and rejects a missing command", () => {
   const generated = renderCommandReference();

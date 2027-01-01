@@ -372,3 +372,4 @@ export {
   type ReadinessChecks,
   type RequiredCheckAnswer,
 } from "./readiness-checks.ts";
+export { CAIRN_TOOLS, type CairnToolName } from "./tool-help.ts";

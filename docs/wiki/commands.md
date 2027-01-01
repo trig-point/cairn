@@ -1,7 +1,7 @@
-<!-- Generated from packages/contract/src/command-help.ts with pnpm --filter @cairn/contract generate. -->
+<!-- Generated from packages/contract/src/command-help.ts and tool-help.ts with pnpm --filter @cairn/contract generate. -->
 # Commands
 
-Find Cairn commands and who can use them.
+Find Cairn commands and MCP tools and who can use them.
 
 ## Commands
 
@@ -159,6 +159,80 @@ A command can refuse for other reasons and will say why.
 | `cairn review-panel ship records` | Shows the stored review records for one review round of a commit. | anyone on this machine | any |
 | `cairn open` | Opens Cairn in your browser, or shows the address to open. | anyone on this machine | host only |
 | `cairn lane copies` | Lists the lanes' own copies of the code on your machines. | anyone on this machine | any |
+
+## MCP tools
+
+The host checks each call. Some sessions list fewer tools. Some tools need an agent pane that a shared server cannot verify.
+
+| Tool | What it does | Who can use it | Machine |
+| --- | --- | --- | --- |
+| `account_usage_read` | Read every account's usage | anyone on this machine. This machine needs a current Cairn connection. | any |
+| `agent_command` | Run an approved command in another agent's session | director, orchestrator. An orchestrator commands its agents and the named director commands directed crews. | any |
+| `agent_inbox_ack` | Acknowledge inbox entries | any agent on your machines. An agent can use only its own inbox from its machine. | any |
+| `agent_inbox_read` | Read your inbox | any agent on your machines. An agent can use only its own inbox from its machine. | any |
+| `agent_send` | Send a message to another agent | any agent on your machines. A lane writes up its chain, an orchestrator to its agents and peers, and the named director to other agents. | any |
+| `agents_not_back_dismiss` | Dismiss an agent that did not come back | anyone on this machine. This machine needs a current Cairn connection. | any |
+| `agents_not_back_read` | Read the agents that did not come back | anyone on this machine. This machine needs a current Cairn connection. | any |
+| `aidb_backlinks` | AIDB document backlinks | anyone on this machine. | any |
+| `aidb_conventions` | AIDB document conventions | anyone on this machine. | any |
+| `aidb_disposition_lookup` | Look up a logbook disposition | anyone on this machine. | any |
+| `aidb_find_duplicates` | Find near-duplicate / overlapping AIDB docs | anyone on this machine. | any |
+| `aidb_get` | Get an AIDB document | anyone on this machine. | any |
+| `aidb_graph` | AIDB doc↔ticket↔topic graph | anyone on this machine. | any |
+| `aidb_propose_topic` | Propose a new AIDB topic | anyone on this machine. Writes go to the configured corpus host. | any |
+| `aidb_recurrence` | Query the recurrence corpus | anyone on this machine. | any |
+| `aidb_search` | Search the AIDB corpus | anyone on this machine. | any |
+| `aidb_suggest_bridges` | Suggest cross-domain bridges between AIDB docs | anyone on this machine. | any |
+| `aidb_suggest_labels` | Suggest tags / topics for an AIDB doc (gap-finder) | anyone on this machine. | any |
+| `aidb_suggest_topics_for_content` | Suggest topics for staged content | Cairn's corpus reader. Only the corpus reader lists this tool. | host only |
+| `aidb_topics` | List AIDB topics | anyone on this machine. | any |
+| `aidb_update` | Update an existing AIDB document | anyone on this machine. Writes go to the configured corpus host. | any |
+| `aidb_write` | Write a new AIDB document | anyone on this machine. Writes go to the configured corpus host. | any |
+| `cockpit_handoff` | Hand the current session off to the Cairn cockpit | anyone on this machine. | any |
+| `create_handoff` | Publish a handoff directly to the live AIDB tree | anyone on this machine. Writes go to the configured corpus host. | any |
+| `design_decision` | Record the operator's design decision | anyone on this machine. Writes need a registered agent pane. | any |
+| `directed_crews_read` | Read the directed crews | director. Only the named director can use this tool. | any |
+| `director_agent_stop` | Stop an agent in a directed crew | director. The named director stops agents in its directed crews. | any |
+| `director_crew_set` | Add a crew to the ones you direct, or take it off | director. The named director adds an orchestrator it started and removes a crew it added. | any |
+| `director_pane_size` | Keep an agent's terminal at one size | director. Only the named director can use this tool. | any |
+| `director_role_set` | Give an agent the role Orchestrator, or take it back | director. The named director cannot change its own role or one set by you. | any |
+| `gateway_endpoint_change` | Rename a gateway endpoint or turn it on or off | director. Only the named director can use this tool. | any |
+| `gateway_endpoints_read` | Read the gateway's endpoints | anyone on this machine. This machine needs a current Cairn connection. | any |
+| `gateway_keys_read` | Read which gateway balancers cannot manage keys | anyone on this machine. This machine needs a current Cairn connection. | any |
+| `guide_read` | Read a Cairn guide | anyone on this machine. | any |
+| `index_status` | AIDB search index status | anyone on this machine. | any |
+| `knowledge_name_topic` | Record a topic's confirmed name | anyone on this machine. The confirmation field must be true. | any |
+| `knowledge_read` | Read what the knowledge log says about a subject | anyone on this machine. | any |
+| `knowledge_record` | Record a confirmed knowledge statement | anyone on this machine. Writes go to the configured corpus host. | any |
+| `lane_copies_read` | Read the lanes' own copies of the code | anyone on this machine. This machine needs a current Cairn connection. | any |
+| `lane_model_settings_read` | Read fleet lane model settings | anyone on this machine. The host requires a current machine sign-in. | any |
+| `lane_model_settings_write` | Save fleet lane model settings | director. Only the named director can use this tool. | any |
+| `lifted_stops` | Read the lifted stops | director, orchestrator. The director must be the named director. | any |
+| `machines_read` | Read the fleet's machines | director. Only the named director can use this tool. | any |
+| `paid_agents_read` | Read the agents on a paid key | director. Only the named director can use this tool. | any |
+| `pull_request_agent` | Who works on a pull request | anyone on this machine. A lane names itself, an orchestrator names itself or its lanes, and a director names any agent. | any |
+| `receipt_check` | Check the operator's words | anyone on this machine. This machine needs a current Cairn connection. | any |
+| `repository_forget` | Take a former name out of a repository's history | anyone on this machine. | any |
+| `repository_renamed` | Record that a repository was renamed on GitHub | anyone on this machine. | any |
+| `review_findings_record` | Record what you decided about a review's findings | anyone on this machine. | any |
+| `review_model_settings_read` | Read fleet review model settings | anyone on this machine. The host requires a current machine sign-in. | any |
+| `review_model_settings_write` | Save fleet review model settings | director. Only the named director can use this tool. | any |
+| `review_repair` | Check a repair after a review | anyone on this machine. | machine with review admission |
+| `review_report_read` | Read the daily review report | anyone on this machine. | any |
+| `review_risk_read` | Read how much review a commit needs | anyone on this machine. | any |
+| `review_risk_wrong` | Store that a risk decision was wrong | anyone on this machine. | any |
+| `review_run_read` | Read stored pull request review runs | anyone on this machine. | any |
+| `role_move_read` | Read a move | director. Only the named director can use this tool. | any |
+| `startup_asks_read` | Read the open start-up, stopped-host and gateway asks | director. Only the named director can use this tool. | any |
+| `tracked_work_add_project` | Add a project or initiative to the Tracked work board | director. Only the named director can use this tool. | any |
+| `tracked_work_board_setting_change` | Change which projects the board works out next steps for | director. Only the named director can use this tool. | any |
+| `tracked_work_board_setting_read` | Read which projects the board works out next steps for | director. Only the named director can use this tool. | any |
+| `tracked_work_may_start` | Read whether a lane may start on a ticket | anyone on this machine. This machine needs a current Cairn connection. | any |
+| `tracked_work_pull_request_read` | Read pull request readiness | anyone on this machine. The repository must be connected to Cairn. | any |
+| `tracked_work_ready_read` | Read the ready tickets that nobody works on | anyone on this machine. This machine needs a current Cairn connection. | any |
+| `tracked_work_set_orchestrator` | Set a tracked project's orchestrator | director. Only the named director can use this tool. | any |
+| `tracked_work_starts_read` | Read the recorded agent starts | anyone on this machine. This machine needs a current Cairn connection. | any |
+| `workflow_change` | Hand in a workflow change | any agent on your machines. A registered agent can change or read only its own submissions. | any |
 
 ## Used by Cairn itself
 

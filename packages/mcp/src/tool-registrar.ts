@@ -2,7 +2,7 @@
  * Every Cairn tool that is not a corpus tool is registered here, with the roles it is for. This only
  * decides what a session lists; the host still checks each call.
  */
-import {CORPUS_INTERNAL_READ_TOOL_NAMES, CORPUS_READER_MCP_CLIENT_NAME, type AgentRole} from "@cairn/contract";
+import {CORPUS_INTERNAL_READ_TOOL_NAMES, CORPUS_READER_MCP_CLIENT_NAME, type AgentRole, type CairnToolName} from "@cairn/contract";
 import type {McpServer, RegisteredTool, ToolCallback} from "@modelcontextprotocol/sdk/server/mcp.js";
 import type {AnySchema} from "@modelcontextprotocol/sdk/server/zod-compat.js";
 import type {ToolAnnotations} from "@modelcontextprotocol/sdk/types.js";
@@ -20,7 +20,7 @@ interface ToolConfig<InputArgs> {
 }
 
 export interface ToolRegistrar {
-	registerTool<InputArgs extends AnySchema | undefined = undefined>(name: string, config: ToolConfig<InputArgs>, callback: ToolCallback<InputArgs>): void;
+	registerTool<InputArgs extends AnySchema | undefined = undefined>(name: CairnToolName, config: ToolConfig<InputArgs>, callback: ToolCallback<InputArgs>): void;
 	/** The role, the registered names and the names the role hides, for the start line in the log. */
 	describe(): string;
 }

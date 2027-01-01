@@ -1195,14 +1195,16 @@ void test("only a session started as a lane hides the tools that do not name lan
 		const environment = {CAIRN_AGENT_KIND: kind};
 		const registrar = createToolRegistrar(server, environment);
 		const answer = () => ({content: []});
-		registrar.registerTool("lane_probe", {roles: ["orchestrator", "lane"], title: "Probe", description: "Probes."}, answer);
+		registrar.registerTool("guide_read", {roles: ["orchestrator", "lane"], title: "Probe", description: "Probes."}, answer);
 		registerDirectorTools(registrar, {environment});
 		// Compiled, never called.
 		void [
 			// @ts-expect-error A tool must name its roles.
-			() => { registrar.registerTool("no_roles", {title: "Probe", description: "Probes."}, answer); },
+			() => { registrar.registerTool("guide_read", {title: "Probe", description: "Probes."}, answer); },
 			// @ts-expect-error The list of roles is not empty.
-			() => { registrar.registerTool("empty_roles", {roles: [], title: "Probe", description: "Probes."}, answer); },
+			() => { registrar.registerTool("guide_read", {roles: [], title: "Probe", description: "Probes."}, answer); },
+			// @ts-expect-error Every registered tool needs an access entry.
+			() => { registrar.registerTool("unknown_tool", {roles: ["lane"], title: "Probe", description: "Probes."}, answer); },
 		];
 		const client = new Client({name: "an-agent", version: "1"});
 		const [near, far] = InMemoryTransport.createLinkedPair();
@@ -1213,7 +1215,7 @@ void test("only a session started as a lane hides the tools that do not name lan
 		const listed = tools.map(tool => tool.name);
 		const directorOnlyVisible = kind === "director" || kind === "" || kind === undefined;
 		const director = kind === "lane" ? [] : DIRECTOR_TOOLS.filter(name => directorOnlyVisible || !["director_agent_stop", "review_model_settings_write"].includes(name));
-		assert.deepEqual(listed.sort(), ["lane_probe", ...EVERY_AGENT_TOOLS, ...director].sort(), String(kind));
+		assert.deepEqual(listed.sort(), ["guide_read", ...EVERY_AGENT_TOOLS, ...director].sort(), String(kind));
 		assert.equal(tools.find(tool => tool.name === "director_agent_stop")?.annotations?.destructiveHint, directorOnlyVisible ? true : undefined);
 		assert.equal(registrar.describe().split(". Hidden: ")[1]?.includes("director_agent_stop"), !directorOnlyVisible, String(kind));
 		if (kind === "director") assert.match(tools.find(tool => tool.name === PULL_READ.name)?.description ?? "", /Omit number to read the repository's kept openPullRequests/u);
