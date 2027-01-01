@@ -171,6 +171,22 @@ async function waitForMachine(plane: PlaneConnection, target: Target, signal: Ab
   }
 }
 
+async function claimKillLease(plane: PlaneConnection, target: Target, signal: AbortSignal, evidence: ServerMessage[],
+  wait: (signal: AbortSignal) => Promise<void>): Promise<{ live: Target; claimFrom: number; grant: ServerMessage }> {
+  for (;;) {
+    signal.throwIfAborted();
+    const live = currentTarget(plane, target);
+    const requestId = `check-lease-${randomUUID()}`;
+    const claimFrom = plane.history().length;
+    const key = live.sessionId === null ? { occurrenceId: live.occurrenceId } : { sessionId: live.sessionId };
+    plane.send({ type: "lease.claim", requestId, nodeId: live.nodeId, ...key });
+    const grant = await response(plane, requestId, signal);
+    if (grant.type !== "error" || (grant.code !== "feed-unavailable" && grant.code !== "machine-not-connected")) return { live, claimFrom, grant };
+    evidence.push(safeRefusal(grant));
+    await waitForMachine(plane, target, signal, wait);
+  }
+}
+
 async function killAndObserve(plane: PlaneConnection, target: Target, progress: KillProgress, signal: AbortSignal,
   stage: (value: Stage) => void, evidence: ServerMessage[], note: (message: string) => void,
   wait: (signal: AbortSignal) => Promise<void>): Promise<void> {
@@ -202,22 +218,7 @@ async function killAndObserve(plane: PlaneConnection, target: Target, progress: 
     return;
   }
   stage("kill");
-  signal.throwIfAborted();
-  let live = currentTarget(plane, target);
-  let claimFrom = plane.history().length;
-  let grant: ServerMessage;
-  for (;;) {
-    signal.throwIfAborted();
-    live = currentTarget(plane, target);
-    const requestId = `check-lease-${randomUUID()}`;
-    claimFrom = plane.history().length;
-    const key = live.sessionId === null ? { occurrenceId: live.occurrenceId } : { sessionId: live.sessionId };
-    plane.send({ type: "lease.claim", requestId, nodeId: live.nodeId, ...key });
-    grant = await response(plane, requestId, signal);
-    if (grant.type !== "error" || (grant.code !== "feed-unavailable" && grant.code !== "machine-not-connected")) break;
-    evidence.push(safeRefusal(grant));
-    await waitForMachine(plane, target, signal, wait);
-  }
+  const { live, claimFrom, grant } = await claimKillLease(plane, target, signal, evidence, wait);
   const owner = plane.history().find((message) => message.type === "hello.ack")?.ownerId;
   if (grant.type !== "lease.granted" || grant.nodeId !== live.nodeId || grant.ownerId !== owner
     || (live.sessionId === null ? !("occurrenceId" in grant) || grant.occurrenceId !== live.occurrenceId
@@ -265,9 +266,16 @@ async function lateSpawnedTarget(plane: PlaneConnection, requestId: string | und
   return spawnedTarget(plane, requestId, input, name);
 }
 
+type CleanupResult = { kind: "gone" | "not-needed" } | { kind: "unconfirmed"; error?: unknown };
+
+function cleanupFailure(result: CleanupResult, prior: unknown): unknown {
+  return result.kind === "unconfirmed" && result.error instanceof SetupCheckFailure && result.error.code === "machine-not-connected"
+    ? result.error : prior;
+}
+
 async function cleanupFailedCheck(plane: PlaneConnection | undefined, target: Target | undefined, spawned: boolean,
   refused: boolean, kill: KillProgress, signal: () => AbortSignal, evidence: ServerMessage[], note: (message: string) => void,
-  wait: (signal: AbortSignal) => Promise<void>): Promise<{ kind: "gone" | "not-needed" } | { kind: "unconfirmed"; error?: unknown }> {
+  wait: (signal: AbortSignal) => Promise<void>): Promise<CleanupResult> {
   if (refused) {
     note("No agent was started.");
     return { kind: "not-needed" };
@@ -608,8 +616,7 @@ export async function checkPlaneAgent(input: PlaneAgentCheckInput, environment: 
       const result = await cleanupFailedCheck(plane, target, spawned, refusal !== undefined, kill,
         cleanupSignal, evidence, noteCleanup, wait);
       cleanup = result.kind;
-      if (result.kind === "unconfirmed" && result.error instanceof SetupCheckFailure
-        && result.error.code === "machine-not-connected") thrown = result.error;
+      thrown = cleanupFailure(result, thrown);
     }
     fault = checkFault(reason !== undefined, cleanup, thrown, atLimit, plane?.history() ?? [], spawnRequestId,
       fallbackCode(signal, plane?.closedError() !== undefined, `${stage}-failed`));

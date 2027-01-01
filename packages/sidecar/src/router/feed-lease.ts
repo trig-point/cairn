@@ -795,6 +795,12 @@ export class FeedLeaseRouterController {
     return this.requireCurrent(requestId, context, this.mayUseLease(context, route));
   }
 
+  private requireLeaseRoute(requestId: string, context: RouterHandlerContext, route: SetupRoute): boolean {
+    return context.setupHostCurrent === undefined
+      ? this.requireCurrent(requestId, context, this.mayUseLease(context, route))
+      : this.requireSetupRoute(requestId, context, route);
+  }
+
   private mayUseLease(context: RouterHandlerContext, route: SetupRoute): boolean {
     return context.setupHostCurrent === undefined ? this.hasMutationCredential(context)
       : this.isLiveConnection(context) && this.matchesSetupTarget(context, route);
@@ -1141,9 +1147,7 @@ export class FeedLeaseRouterController {
   }
 
   private leaseRequestAllowed(message: LeaseClaimMessage | LeaseRenewMessage | LeaseReleaseMessage, context: RouterHandlerContext): boolean {
-    if (context.setupHostCurrent === undefined
-      ? !this.requireCurrent(message.requestId, context, this.mayUseLease(context, message))
-      : !this.requireSetupRoute(message.requestId, context, message)) return false;
+    if (!this.requireLeaseRoute(message.requestId, context, message)) return false;
     const scopedConnection = context.setupHostCurrent !== undefined || isAutomationConnection(context);
     if (!scopedConnection && context.peerCapabilities.includes(LEASE_RENEW_CAPABILITY)) return true;
     if (message.type !== "lease.renew" && scopedConnection) return true;
@@ -2066,9 +2070,7 @@ export class FeedLeaseRouterController {
     context: RouterHandlerContext,
   ): Promise<void> {
     const current = () => this.mayUseLease(context, message);
-    if (context.setupHostCurrent === undefined
-      ? !this.requireCurrent(message.requestId, context, current())
-      : !this.requireSetupRoute(message.requestId, context, message)) return;
+    if (!this.requireLeaseRoute(message.requestId, context, message)) return;
     if (!this.isLiveConnection(context) || this.killHandler === undefined) {
       return;
     }
