@@ -73,6 +73,9 @@ void test("a browser drop keeps the open chat and its composer selection", ceili
       await page.evaluate(async (next) => { await window.storyFleet?.push({ ...next, agents: next.agents.map((agent) => ({ ...agent, rosterPending: true })), transport: { state: "live", since: null, reason: null } }); }, dropped);
       assert.equal(await page.locator("[data-agent-chat][data-before-drop=yes]").count(), 1);
       assert.deepEqual(await chat.boundingBox(), before);
+      await page.evaluate(() => window.storyWire?.receiveGrant({ nodeId: "mac", sessionId: "session-claude-cairn-orch", ownerId: "another-tab" }, 2));
+      await page.locator('[data-agent-top-bar][data-lease-state="held-by-someone-else"]').waitFor();
+      assert.equal(await composer.evaluate((element: HTMLTextAreaElement) => element.readOnly), false);
       await page.evaluate(async (original) => { await window.storyFleet?.push({ ...original, agents: original.agents.map((agent) => agent.sessionId === "session-claude-cairn-orch" ? { ...agent, name: "refreshed-agent" } : agent) }); }, snapshot);
       await page.getByRole("heading", { name: "refreshed-agent" }).waitFor();
       assert.equal(await page.locator("[data-agent-chat][data-before-drop=yes]").count(), 1);
@@ -337,7 +340,7 @@ interface HeaderReading { readonly boxes: string; readonly notice: string }
 async function openAgentPage(browser: Browser, collapsed: boolean): Promise<{
   page: Page;
   read: () => Promise<HeaderReading>;
-  show: (state: NoticeState, columnWidth?: number) => Promise<HeaderReading>;
+  show: (state: NoticeState, columnWidth?: number, hideConnectionNotices?: boolean) => Promise<HeaderReading>;
 }> {
   const page = await browser.newPage({ viewport: { width: 984, height: 1092 } });
   await page.clock.install();
@@ -351,8 +354,8 @@ async function openAgentPage(browser: Browser, collapsed: boolean): Promise<{
     });
     return { boxes: boxes.join(", "), notice: document.querySelector("[data-agent-controls] [data-agent-notices]")!.textContent ?? "" };
   });
-  const show = async (state: NoticeState, columnWidth = 984): Promise<HeaderReading> => {
-    await page.evaluate(async ({ origin, nextState, width }) => {
+  const show = async (state: NoticeState, columnWidth = 984, hideConnectionNotices = false): Promise<HeaderReading> => {
+    await page.evaluate(async ({ origin, nextState, width, hidden }) => {
       const { act, createElement, createRoot } = await import(`${origin}/sign-out-shell-browser-harness.js`) as PageStoryHarnessModule & { readonly createElement: typeof CreateElement };
       const { AgentSurface } = await import(`${origin}/src/features/agent/components/AgentSurface.tsx`) as { AgentSurface: ComponentType<AgentSurfaceProps> };
       const stories = await import(`${origin}/src/features/agent/components/AgentSurface.stories.tsx`) as Record<"ChatEchoPendingSeenInPane" | "StaleDroppedFeed", { args: AgentSurfaceProps }>;
@@ -367,8 +370,8 @@ async function openAgentPage(browser: Browser, collapsed: boolean): Promise<{
       const host = document.createElement("div");
       host.style.cssText = `height: 100vh; width: ${width}px`;
       document.body.replaceChildren(host);
-      await act(() => createRoot(host).render(createElement(AgentSurface, { ...args, ...crowd, sends })));
-    }, { origin: sharedWebTestServerUrl(), nextState: state, width: columnWidth });
+      await act(() => createRoot(host).render(createElement(AgentSurface, { ...args, ...crowd, sends, hideConnectionNotices: hidden })));
+    }, { origin: sharedWebTestServerUrl(), nextState: state, width: columnWidth, hidden: hideConnectionNotices });
     return read();
   };
   return { page, read, show };
@@ -393,6 +396,8 @@ void test("a failed send stays whole among other notices, Retry too where it fit
         });
         assert.equal(cut.failed, false, `Send failed is cut, ${String(columnWidth)} px wide`);
         assert.ok(columnWidth < 500 || !cut.retry, `Retry is cut, ${String(columnWidth)} px wide`);
+        await show("crowded", columnWidth, true);
+        assert.equal(await page.locator("[data-terminal-not-connected]").getByRole("button", { name: "Retry" }).isEnabled(), true);
         await show("refused", columnWidth);
         const box = page.getByRole("combobox", { name: "Message to the agent" });
         await box.fill("review the diff");

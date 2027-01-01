@@ -1510,7 +1510,7 @@ function inputReadingForDisplay(agent: AgentRow, hidden: boolean | undefined): R
   return hidden === true && agent.inputUnknownReason === "inference-unavailable" ? null : <InputReadingNotice agent={agent} />;
 }
 
-function TerminalConnectionNotice({ terminal, disabled = false }: { terminal: SurfaceTerminal; disabled?: boolean | undefined }): React.JSX.Element {
+function TerminalConnectionNotice({ terminal }: { terminal: SurfaceTerminal }): React.JSX.Element {
   // Before the early return: a pane that flips to not connected and back must call the same hooks.
   const compact = useLayoutRange() !== "desktop";
   const failure = terminal.protocolError;
@@ -1523,7 +1523,7 @@ function TerminalConnectionNotice({ terminal, disabled = false }: { terminal: Su
             details: failure ?? "The stream from this machine is not open.",
           }} />
         </div>
-        <Button className="ms-1 shrink-0" disabled={disabled} onClick={terminal.onRetry} size="sm" type="button" variant="outline">Retry</Button>
+        <Button className="ms-1 shrink-0" onClick={terminal.onRetry} size="sm" type="button" variant="outline">Retry</Button>
       </div>
     );
   }
@@ -1581,7 +1581,7 @@ function SurfaceNotices(props: AgentSurfaceProps & {
         {sendOutcome?.text}
       </span>
       {retryNotice === undefined ? null : <span data-api-error-retry="" role="status" className="text-caution" title={retryNotice}>{retryNotice}</span>}
-      {props.machineWaiting === true ? null : <TerminalConnectionNotice terminal={terminal} disabled={props.hideConnectionNotices} />}
+      {props.machineWaiting === true ? null : <TerminalConnectionNotice terminal={terminal} />}
       <span data-epoch-reason={terminal.resetReason} role="status" className="text-caution" title={terminal.resetReason}>
         {terminal.resetReason === undefined ? null : "Screen reset"}
       </span>
@@ -1641,7 +1641,11 @@ function headerStop(boxHidden: boolean, visible: boolean, pendingCount: number, 
 function useShownTerminal(terminal: SurfaceTerminal, hidden: boolean | undefined): SurfaceTerminal {
   const shown = useRef(terminal);
   useLayoutEffect(() => { if (hidden !== true) shown.current = terminal; });
-  return hidden === true ? shown.current : terminal;
+  if (hidden !== true) return terminal;
+  const display = { ...shown.current };
+  if (terminal.onRetry === undefined) delete display.onRetry;
+  else display.onRetry = terminal.onRetry;
+  return display;
 }
 
 function preserveSelectionDuringReconnect(preserve: boolean | undefined, lease: LeaseState | undefined): boolean {

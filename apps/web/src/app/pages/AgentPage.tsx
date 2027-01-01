@@ -363,7 +363,7 @@ function createAgentSurfaceProps({
     machineFeed,
     currentUser,
     leaseOwner: leaseState.ownerId,
-    leaseState: chatDisplay.suspended ? { ...leaseState, resumePending: true } : leaseState,
+    leaseState,
     terminal: {
       frameState: terminalPane.frameState,
       droppedOutput: terminalPane.droppedOutput,
@@ -774,7 +774,7 @@ function renderPreSessionAgentCenter({
       machineNames={machineNames}
       currentUser={leaseTransport.store.ownerId ?? ""}
       leaseOwner={leaseState.ownerId}
-      leaseState={chatDisplay.suspended ? { ...leaseState, resumePending: true } : leaseState}
+      leaseState={leaseState}
       terminal={{
         frameState: terminalPane.frameState,
         droppedOutput: terminalPane.droppedOutput,
