@@ -3718,10 +3718,10 @@ function composeLaunchRecovery(reservations: LaneReservations | undefined, consu
       for (const nodeId of registry.admittedGenerations().keys()) {
         const inventory = consumer.liveFleetInventory(nodeId);
         if (inventory === undefined || inventory === "stale") continue;
-        for (const launch of reservations.withLaunchStore(false, launches => launches.held(nodeId)) ?? []) {
-          if ((launch.phase !== "live" && launch.phase !== "ended") || launch.paneId === null
+        for (const launch of reservations.withLaunchStore(false, launches => launches.recoverable(nodeId)) ?? []) {
+          if (launch.paneId === null
             || generationFor(nodeId) !== launch.generation || inventory.agents.some(agent => agent.paneId === launch.paneId)) continue;
-          if (await checkStartPane(nodeId, launch.paneId, launch.phase === "ended", launch.generation) === "missing"
+          if (await checkStartPane(nodeId, launch.paneId, launch.phase !== "live", launch.generation) === "missing"
             && acceptingUsage() && generationFor(nodeId) === launch.generation) {
             reservations.withLaunchStore(false, launches => launches.end(launch, launch.paneId, true));
           }

@@ -3459,6 +3459,7 @@ function parseWaitingStart(payload: Record<string, unknown>, name: string, kind:
   if (payload.waitingStart === undefined) return {};
   const waiting = asRecord(payload.waitingStart, "Waiting start");
   if (!isWaitingHarness(kind) || !isWaitingStartName(name) || payload.cairnAgentId === undefined || payload.workingDirectory === undefined
+    || payload.expectedRepository === undefined
     || payload.resumeSessionId !== undefined || payload.profileHandoff !== undefined
     || payload.parentName !== undefined || payload.parentNode !== undefined || payload.agentRole != null
     || payload.parentAgentId != null || payload.paidKey !== undefined || payload.ticket !== undefined

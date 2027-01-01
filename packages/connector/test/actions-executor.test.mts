@@ -979,7 +979,7 @@ void test("the Codex hook inventory uses the pane's exported home", {
 const pluginSwitchOff = ["-c", 'hooks.state={"example@market:hooks/hooks.json:session_start:0:0"={enabled=false}}'];
 
 /** Called directly: the pane probe's Windows path parsing cannot name a real file on a POSIX test host. */
-async function windowsFallbackHookTrust(context: TestContext, winner: string) {
+async function windowsFallbackHookTrust(context: TestContext, winner: string, waiting = false) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "cairn-hook-shim-")));
   context.after(() => rmSync(root, { recursive: true, force: true }));
   const path = join(root, winner);
@@ -995,7 +995,8 @@ async function windowsFallbackHookTrust(context: TestContext, winner: string) {
     openCodexThread: () => assert.fail(), openMuseSession: () => assert.fail(), archiveCodexThread: () => assert.fail(),
     codexHookTrust: () => Promise.resolve({ flags: decision, message: "Codex hook trust: fixture decision" }),
   } });
-  const entry = { request: actionRequest("agent.start", { paneId: "pane-a", name: "lane", kind: "codex", args: [], workingDirectory: root }, "hook-shim"),
+  const entry = { request: actionRequest("agent.start", { paneId: "pane-a", name: "lane", kind: "codex", args: [], workingDirectory: root,
+    ...(waiting ? { waitingStart: { terminalId: "terminal-a" } } : {}) }, "hook-shim"),
     abort: new AbortController(), deadline: { remainingMs: () => CONNECTOR_TEST_HANG_CEILING_MS } };
   const args = await world.executor["checkFallbackHookTrust"](entry as unknown as Parameters<ActionExecutor["checkFallbackHookTrust"]>[0], {
     family: "ps", verify: () => Promise.resolve(), reading: { kind: "file", path, cwd: root, home: root, cliHome: dirname(codexConfigurationPath(homedir())),
@@ -1003,6 +1004,45 @@ async function windowsFallbackHookTrust(context: TestContext, winner: string) {
   } as unknown as Parameters<ActionExecutor["checkFallbackHookTrust"]>[1], ["--search"], "already-trusted");
   return { args, decision, diagnostics };
 }
+
+void test("waiting Codex refuses hooks that ordinary starts can approve", async context => {
+  await assert.rejects(windowsFallbackHookTrust(context, "codex.exe", true), /Codex hooks need review/u);
+});
+
+void test("waiting start checks workspace trust, limits permissions and clears the role", async () => {
+  const client = new FakeDaemonClient();
+  const folder = join(tmpdir(), "worktree");
+  const reads: unknown[] = [];
+  const world = actionWorld(client, { workspaceTrust: { seedTrust: async request => {
+    reads.push(request);
+    return "seeded";
+  } } });
+  const request = actionRequest("agent.start", { paneId: "pane-a", name: "switch-new", kind: "codex",
+    args: [], workingDirectory: folder, waitingStart: { terminalId: "terminal-a" } }, "waiting-guards");
+  assert.ok(request.action === "agent.start");
+  const entry = { request, link: world.link, startRole: "director", deadline: Deadline.after(1000, () => 0),
+    abort: new AbortController() } as unknown as Parameters<ActionExecutor["checkWaitingTrust"]>[0];
+  client.enqueue("pane.get", { result: { pane: { terminal_id: "terminal-a", cwd: folder } } });
+  await assert.rejects(world.executor["checkWaitingTrust"](entry, request), /workspace trust unconfirmed/u);
+  assert.deepEqual(reads, [{ kind: "codex", workingDirectory: folder, checkOnly: true, readTrusted: true }]);
+  assert.deepEqual(world.executor["agentPermissionFlags"](request), ["--sandbox", "workspace-write", "--ask-for-approval", "on-request"]);
+  assert.equal(world.executor["startEnvironment"](entry, request.payload).CAIRN_AGENT_KIND, undefined);
+});
+
+void test("waiting start runs the GitHub lane decision before taking credentials", { skip: process.platform === "win32" }, async context => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "cairn-waiting-git-")));
+  context.after(() => rmSync(root, { recursive: true, force: true }));
+  await isolateProbeGit(context, root, "");
+  const git = await gitHubFixture(root, context.signal);
+  const repository = "example/worktree";
+  assert.ok((await git(root, ["remote", "set-url", "origin", `https://${GITHUB_HOST}/${repository}.git`], context.signal)).ok);
+  await writeGitRelayConfig(root, 51927);
+  const world = actionWorld(new FakeDaemonClient(), { githubLane: { githubLaneCommands: root } });
+  const request = actionRequest("agent.start", { paneId: "pane-a", name: "switch-new", kind: "codex",
+    args: [], workingDirectory: root, expectedRepository: repository, waitingStart: { terminalId: "terminal-a" } }, "waiting-git");
+  const entry = { request, abort: new AbortController() } as unknown as Parameters<ActionExecutor["githubLaneDecision"]>[0];
+  assert.partialDeepStrictEqual(await world.executor["githubLaneDecision"](entry, root, undefined), { kind: "recorded", repo: repository });
+});
 
 void test("a PowerShell fallback whose winner is codex.exe passes the flag and the plugin switch-off", async context => {
   for (const winner of ["codex.exe", "CODEX.EXE"]) {

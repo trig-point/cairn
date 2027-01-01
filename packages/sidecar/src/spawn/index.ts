@@ -490,7 +490,7 @@ function workingDirectoryFailureMessage(
 export interface DaemonSpawnPort {
   waitingSource?(source: HarnessSwitchSource, kind: WaitingHarness): NonNullable<AgentLaunchRecord["waitingStart"]>
     | Extract<WaitingStartAnswer, { reason: string }>;
-  inspectWaiting?(nodeId: string, launch: { paneId: string; terminalId: string; cairnAgentId: string },
+  inspectWaiting?(nodeId: string, launch: { paneId: string; terminalId: string; cairnAgentId: string; name: string },
     kind: WaitingHarness, request: NonNullable<AgentLaunchRecord["waitingStart"]>): Promise<WaitingStartAnswer>;
   /** Makes or takes away the start's own Git worktree on the machine. */
   laneCopy?(nodeId: string, payload: LaneCopyActionPayload, requester: SpawnRequester, budgetMs: number): Promise<LaneCopyAnswer>;
@@ -1004,11 +1004,11 @@ export class SpawnHandler {
         return { kind: "refused", reason: "Start ID already used" };
       }
       const { paneId, terminalId, cairnAgentId } = saved;
-      if (saved.phase === "ended" && saved.armed === 0) return { kind: "refused", reason: "Start ended before launch" };
-      if (saved.phase === "ended" || paneId === null || terminalId === null || cairnAgentId === null || record.waitingStart === undefined) {
+      if (saved.phase === "ended" && saved.held === 0) return { kind: "refused", reason: "Replacement launch ended" };
+      if (paneId === null || terminalId === null || cairnAgentId === null || record.waitingStart === undefined) {
         return { kind: "wait", reason: "Launch unconfirmed" };
       }
-      return await this.#port.inspectWaiting?.(nodeId, { paneId, terminalId, cairnAgentId }, kind, record.waitingStart)
+      return await this.#port.inspectWaiting?.(nodeId, { paneId, terminalId, cairnAgentId, name }, kind, record.waitingStart)
         ?? { kind: "wait", reason: "Composer unreadable" };
     };
     try {
@@ -1018,26 +1018,26 @@ export class SpawnHandler {
       const request = readSource();
       if (request === undefined) return { kind: "refused", reason: "Waiting start unavailable" };
       if ("reason" in request) return request;
-      const result = await this.spawn({ type: "agent.spawn", requestId: id, nodeId, name, kind,
-        workingDirectory: request.workingDirectory, permissionMode: request.permissionMode, parentAgentId: null }, {
-        ownerId: "harness-switch", requestId: id, operator: true, waitingStart: request, profile: null,
+      const message: AgentSpawnMessage = { type: "agent.spawn", requestId: id, nodeId, name, kind,
+        workingDirectory: request.workingDirectory, permissionMode: request.permissionMode, parentAgentId: null };
+      const result = await this.spawn(message, {
+        ownerId: "harness-switch", requestId: id, operator: true, waitingStart: request, profile: null, expectedRepository: request.repository,
         profileException: kind === "muse" ? "muse" : "unmanaged",
         checkDecision: () => {
-          if (!isDeepStrictEqual(readSource(), request)) throw new ReservationRefused("Source agent, folder or permission changed");
+          if (!isDeepStrictEqual(readSource(), request)) throw new SpawnDecisionRefusal(
+            this.preSendError(message, "spawn-failed", "Source agent, folder or permission changed"));
         },
       }, undefined, undefined);
       if (result.type === "error") {
         const rejection = waitingStartRefusal(result);
-        if (rejection.kind === "trust" || rejection.kind === "sign-in") {
-          records.withLaunchStore(false, launches => launches.clearRefusedReplacement(id));
-          return rejection;
-        }
+        if (rejection.kind === "trust" || rejection.kind === "sign-in" || rejection.kind === "hooks-review") return rejection;
         const recorded = await replay();
-        return recorded?.kind === "wait" || recorded?.kind === "waiting" ? recorded : rejection;
+        return rejection.kind === "wait" || recorded?.kind === "waiting" ? recorded ?? rejection : rejection;
       }
       return await replay() ?? { kind: "wait", reason: "Launch unconfirmed" };
     } catch (error: unknown) {
       if (!(error instanceof ReservationRefused)) throw error;
+      if (error instanceof StartAlreadyPending) return { kind: "wait", reason: error.message };
       return { kind: "refused", reason: error.message };
     }
   }
@@ -1497,7 +1497,11 @@ export class SpawnHandler {
     if (copy.kind === "copy") message = { ...message, workingDirectory: folder };
     const time = copy.kind === "copy" || design !== undefined ? left() : Infinity;
     const startBy = time === Infinity ? undefined : this.#clock() + Math.min(this.#startTimeoutMs, time);
-    const checkDecision = () => { const reply = design?.check(); if (reply !== undefined) throw new SpawnDecisionRefusal(reply); };
+    const checkDecision = () => {
+      spawnRequester.checkDecision?.();
+      const reply = design?.check();
+      if (reply !== undefined) throw new SpawnDecisionRefusal(reply);
+    };
     const result = refused ?? (time <= 0 ? this.preSendError(message, "spawn-failed", "Start deadline passed")
       : await this.spawnInPane(message, parentResolution, withCopyLine({ ...spawnRequester, checkDecision }, copy), folder, progress, startBy, onPane));
     return await this.withOwnCopy(result, copy, ask, copyId, left, startId);
@@ -1659,12 +1663,13 @@ export class SpawnHandler {
         delivery,
       );
     } catch (error: unknown) {
-      return await this.failureFromStart(
+      if (!(error instanceof SpawnDecisionRefusal) || spawnRequester.waitingStart === undefined) return await this.failureFromStart(
         message,
         createdPane,
         spawnRequester,
         error,
       );
+      startOutcome = { kind: "failed", failure: error, dispatch: NOT_DISPATCHED };
     }
     if (startOutcome.kind === "failed" && startOutcome.failure instanceof SpawnDecisionRefusal) {
       const close = await this.closePaneWithTimeout(message.nodeId, createdPane, spawnRequester, undefined, true);
@@ -2155,6 +2160,7 @@ export class SpawnHandler {
   }
 
   private createPaneFailure(message: AgentSpawnMessage, error: unknown, requester: SpawnRequester): ErrorMessage {
+    if (requester.waitingStart !== undefined && error instanceof StartAlreadyPending) throw error;
     if (error instanceof ReservationRefused) {
       return this.preSendError(message, "spawn-failed", withDispatchDetail(error.message, "not dispatched"));
     }
@@ -2875,6 +2881,7 @@ export class SpawnHandler {
 
 function waitingStartRefusal(result: ErrorMessage): WaitingStartAnswer {
   const reason = result.daemonCode;
+  if (reason === AGENT_SWITCH_REFUSALS.hooksReview) return { kind: "hooks-review", reason };
   if (reason === AGENT_SWITCH_REFUSALS.trust || reason === AGENT_SWITCH_REFUSALS.codexTrust || reason === AGENT_SWITCH_REFUSALS.museTrust) {
     return { kind: "trust", reason };
   }

@@ -7422,7 +7422,6 @@ export class ActionExecutor {
   }
 
   private async githubLaneDecision(entry: PendingAction, cwd: string | undefined, resume: ResumeTarget | undefined): Promise<GitHubLaneDecision> {
-    if (entry.request.action === "agent.start" && entry.request.payload.waitingStart !== undefined) return { kind: "none" };
     const directory = this.githubLaneCommands;
     if (directory === undefined) return await this.githubWorktreeStep(() => this.withoutRepository());
     const stored = resume === undefined ? undefined : await this.identities?.read();
@@ -8537,6 +8536,9 @@ export class ActionExecutor {
     entry: PendingAction, probe: Awaited<ReturnType<ActionExecutor["checkCodexVersion"]>>,
     args: readonly string[], trustSeeded: AgentStartActionResult["trustSeeded"],
   ): Promise<readonly string[]> {
+    if (entry.request.action === "agent.start" && entry.request.payload.waitingStart !== undefined) {
+      return await this.checkWaitingHookTrust(entry, probe, args);
+    }
     if (this.platform !== "win32" && this.platform !== "darwin") {
       this.onDiagnostic(noHookTrustBypass("Herdr agent.start lookup probe unrecorded").message);
       return args;
@@ -8557,6 +8559,19 @@ export class ActionExecutor {
       return args;
     }
     return launchArgs;
+  }
+
+  private async checkWaitingHookTrust(entry: PendingAction, probe: Awaited<ReturnType<ActionExecutor["checkCodexVersion"]>>,
+    args: readonly string[]): Promise<readonly string[]> {
+    const target = this.platform === "win32" ? await this.paneReadingTarget(probe)
+      : entry.request.action === "agent.start" ? await this.resolvePaneExecutable(entry, entry.request.payload.paneId, "codex") : undefined;
+    const check = this.identities?.codexHookTrust;
+    if (target?.context === undefined || check === undefined) throw switchRefusal("hooksReview");
+    const decision = await check({ ...target.context, executable: target.executable }, args, entry.abort.signal,
+      entry.deadline.remainingMs() - LAUNCH_ROUTE_REPLY_RESERVE_MS, this.clock);
+    if (decision.reviewNotNeeded !== true || decision.flags.includes(CODEX_HOOK_TRUST_BYPASS_FLAG)
+      || this.shimStripsQuotes(probe?.reading.path, decision.flags, args)) throw switchRefusal("hooksReview");
+    return [...args, ...decision.flags];
   }
 
   private async checkLaunchHookTrust(

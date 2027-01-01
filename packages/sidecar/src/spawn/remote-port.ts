@@ -718,7 +718,7 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
       const cause = typeof result.reason === "object" && result.reason !== null && "cause" in result.reason ? result.reason.cause : undefined;
       const code = actionRefusalCode(result.reason);
       const reason = cause === AGENT_SWITCH_REFUSALS.trust || cause === AGENT_SWITCH_REFUSALS.codexTrust
-        || cause === AGENT_SWITCH_REFUSALS.museTrust ? cause : code;
+        || cause === AGENT_SWITCH_REFUSALS.museTrust || cause === AGENT_SWITCH_REFUSALS.hooksReview ? cause : code;
       if (reason !== undefined && (reason !== code || SIGN_IN_START_REFUSALS.some(signIn => signIn === code))) {
         return new SpawnAdapterFailure(reason, { code: reason, agentPresent: false, dispatch: NOT_DISPATCHED });
       }
@@ -790,7 +790,8 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
     const callDeadline = this.callDeadline();
     const result = await this.dispatch(entry, "pane.close", {
       paneId: entry.paneId,
-      ...(requireEmpty ? { requireEmpty } : {}),
+      ...(requester.waitingStart === undefined ? (requireEmpty ? { requireEmpty } : {})
+        : { requireEmpty: true as const, expectedTerminalId: entry.terminalId }),
     }, closeDeadline?.earliest(callDeadline) ?? callDeadline, undefined, undefined, onSent).catch((error: unknown) => {
       // A failed close must leave the disposable entry eligible for eviction.
       if (requester.startOnly !== undefined) entry.lifecycle = "orphaned";
@@ -1251,17 +1252,25 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
     if (agentKindForSnapshot(record) === kind) return { kind: "refused", reason: "Choose another harness" };
     const workingDirectory = record.foreground_cwd ?? record.cwd;
     if (!workingDirectory) return { kind: "refused", reason: AGENT_SWITCH_REFUSALS.folderUnavailable };
-    const permissionMode = record.live_permission_mode ?? "default";
-    if (permissionMode !== "default" && permissionMode !== "bypass") return { kind: "refused", reason: "Permission mode cannot be carried over" };
-    return { source, workingDirectory, permissionMode };
+    const permissionMode = record.live_permission_mode;
+    if (permissionMode !== "bypass" && (permissionMode !== "default" || agentKindForSnapshot(record) === "codex")) {
+      return { kind: "refused", reason: "Source permission mode cannot be carried over" };
+    }
+    const repository = record.github_repo;
+    if (repository === undefined) return { kind: "refused", reason: "Source GitHub access cannot be confirmed" };
+    return { source, workingDirectory, permissionMode, repository };
   }
 
-  public async inspectWaiting(nodeId: string, launch: LaunchOccupant, kind: WaitingHarness,
+  public async inspectWaiting(nodeId: string, launch: LaunchOccupant & { name: string }, kind: WaitingHarness,
     request: NonNullable<AgentLaunchRecord["waitingStart"]>): Promise<WaitingStartAnswer> {
     const { paneId, terminalId } = launch;
     const before = this.currentRecord(nodeId, terminalId);
-    const control = this.#authority.controlReadiness(nodeId);
     const caller = spawnCaller(nodeId, { ownerId: "harness-switch", requestId: launch.cairnAgentId });
+    if (before === undefined) return await this.checkWaitingPane(nodeId, launch, caller);
+    if (before.record.pane_id !== paneId || before.record.name !== launch.name || agentKindForSnapshot(before.record) !== kind
+      || (before.record.cairn_agent_id != null && before.record.cairn_agent_id !== launch.cairnAgentId)
+      || before.generation !== this.#feedGenerationFor(nodeId)) return { kind: "wait", reason: "Waiting agent unconfirmed" };
+    const control = this.#authority.controlReadiness(nodeId);
     const read = this.#authority.dispatch(nodeId, caller, "pane.read", {
       paneId, expectedTerminalId: terminalId, source: "visible", lines: maxPaneReadLines("visible"),
     }, { deadline: this.callDeadline(), mutation: false });
@@ -1269,16 +1278,12 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
     const current = this.currentRecord(nodeId, terminalId);
     const after = this.#authority.controlReadiness(nodeId);
     if (result?.settlement.outcome !== "ok" || control.leg !== after.leg || control.daemonGeneration !== after.daemonGeneration
-      || before?.occurrenceId !== current?.occurrenceId) {
+      || before.occurrenceId !== current?.occurrenceId) {
       return { kind: "wait", reason: "Composer unreadable" };
     }
     const screen = result.settlement.result.text;
-    const visible = stripVTControlCharacters(screen).replace(/\s+/gu, " ");
-    const reason = startupClassifiers.find(classifier => classifier.matches(visible))?.code;
-    if (reason === "folder-trust") return { kind: "trust", reason };
-    if (reason === "claude-login" || reason === "codex-sign-in" || (kind === "muse" && /\b(?:sign in|log in) (?:to|with)\b/iu.test(visible))) {
-      return { kind: "sign-in", reason: AGENT_SWITCH_REFUSALS.signIn };
-    }
+    const startup = waitingStartupScreen(kind, screen);
+    if (startup !== undefined) return startup;
     const record = current?.record;
     if (current?.generation === undefined || current.generation !== this.#feedGenerationFor(nodeId)
       || record?.pane_id !== paneId || record.cairn_agent_id_status !== "bound" || record.cairn_agent_id !== launch.cairnAgentId
@@ -1287,8 +1292,28 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
       || (record.live_permission_mode ?? record.permission_mode ?? "default") !== request.permissionMode
       || (usableSessionId(record) !== undefined && record.agent_status !== "idle" && record.agent_status !== "done")
       || idleComposerReading(kind, screen) !== "ready") return { kind: "wait", reason: "Waiting agent unconfirmed" };
-    return { kind: "waiting", agent: { ...launch, nodeId, occurrenceId: current.occurrenceId },
+    return { kind: "waiting", agent: { paneId, terminalId, cairnAgentId: launch.cairnAgentId, nodeId, occurrenceId: current.occurrenceId },
       workingDirectory: request.workingDirectory, permissionMode: request.permissionMode };
+  }
+
+  private async checkWaitingPane(nodeId: string, { paneId, terminalId, cairnAgentId }: LaunchOccupant, caller: AuthorityCaller): Promise<WaitingStartAnswer> {
+    const control = this.#authority.controlReadiness(nodeId);
+    const generation = this.#launchTracking?.target(nodeId)?.generation;
+    const read = this.#authority.dispatch(nodeId, caller, "terminal.list", { panes: [{ paneId, terminalId }] },
+      { deadline: this.callDeadline(), mutation: false });
+    if (read.kind === "dispatched") {
+      const { settlement } = await read.settled;
+      const target = this.#launchTracking?.target(nodeId);
+      const store = this.#launchTracking?.reservations;
+      const current = this.#authority.controlReadiness(nodeId);
+      if (target != null && target.generation === generation && control.leg === current.leg && control.daemonGeneration === current.daemonGeneration
+        && store !== undefined && settlement.outcome === "ok" && settlement.result.panes.some(
+        pane => pane.paneId === paneId && pane.state === "gone" && pane.movedTo === undefined) && this.currentRecord(nodeId, terminalId) === undefined) {
+        const ended = store.withLaunchStore(true, launches => launches.endReplacement(target, { paneId, terminalId, cairnAgentId }));
+        if (ended === true) return { kind: "refused", reason: "Replacement launch ended" };
+      }
+    }
+    return { kind: "wait", reason: "Waiting agent unconfirmed" };
   }
 
   /** Whichever comes first: the next feed record, the settlement read, or the time to read again. */
@@ -1333,6 +1358,17 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
       detail,
     });
   }
+}
+
+function waitingStartupScreen(kind: WaitingHarness, screen: string): WaitingStartAnswer | undefined {
+  const visible = stripVTControlCharacters(screen).replace(/\s+/gu, " ");
+  const reason = startupClassifiers.find(classifier => classifier.matches(visible))?.code;
+  if (reason === "folder-trust") return { kind: "trust", reason };
+  if (reason === "hooks-review") return { kind: "hooks-review", reason };
+  if (reason === "claude-login" || reason === "codex-sign-in" || (kind === "muse" && /\b(?:sign in|log in) (?:to|with)\b/iu.test(visible))) {
+    return { kind: "sign-in", reason: AGENT_SWITCH_REFUSALS.signIn };
+  }
+  return undefined;
 }
 
 function spawnCaller(nodeId: string, requester: SpawnRequester): AuthorityCaller {

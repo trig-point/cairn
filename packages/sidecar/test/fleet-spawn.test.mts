@@ -70,8 +70,50 @@ void test("a waiting harness start shares one management slot and recovers a los
     { kind: "waiting", screen: empty, sessionless: true, working: true },
     { kind: "wait", screen: [rule, " › a draft", rule].join("\n"), sessionless: true, working: true },
     { kind: "wait", screen: empty, working: true },
+    { kind: "waiting", screen: empty, acknowledged: true },
+    { kind: "refused", screen: "", changed: true },
+    { kind: "refused", screen: "", changedBeforeCreate: true },
+    { kind: "refused", screen: "", permissionUnknown: true },
+    { kind: "refused", screen: "", codexSource: true },
+    { kind: "refused", screen: "", noRepository: true },
+    { kind: "refused", screen: "", gone: true },
+    { kind: "hooks-review", screen: "Hooks need review" },
+    { kind: "wait", screen: "Please trust this repository as a matter of policy." },
+    { kind: "wait", screen: "Trust this folder?", wrongIdentity: true },
+    { kind: "wait", screen: "", concurrent: true },
   ] as const;
-  for (const row of cases) {
+  const checkEarlyAnswer = async (row: (typeof cases)[number], harness: SpawnHarness, handler: SpawnHandler) => {
+    if ("concurrent" in row) {
+      assert.equal((await handler.startWaiting(replacementId, source, "codex")).kind, "wait");
+      assert.deepEqual(harness.dispatcher.actions, []);
+      return true;
+    }
+    if ("changed" in row || "changedBeforeCreate" in row || "permissionUnknown" in row || "noRepository" in row || "codexSource" in row) {
+      const answer = await handler.startWaiting(replacementId, source, "codexSource" in row ? "claude" : "codex");
+      assert.equal(answer.kind, "refused", JSON.stringify(answer));
+      if ("codexSource" in row || "permissionUnknown" in row) {
+        assert.deepEqual(answer, { kind: "refused", reason: "Source permission mode cannot be carried over" });
+      }
+      assert.deepEqual(harness.dispatcher.actions.filter(action => action === "agent.start"), []);
+      if ("changedBeforeCreate" in row) assert.deepEqual(harness.dispatcher.actions, []);
+      return true;
+    }
+    return false;
+  };
+  const checkAcknowledgedStart = async (harness: SpawnHarness, handler: SpawnHandler) => {
+    harness.dispatcher.onDispatch = action => {
+      if (action !== "agent.start") return;
+      const { name } = harness.dispatcher.payloads.at(-1) as { name: string };
+      harness.records.emit(harness.observation({ name, cwd: WORKING_DIRECTORY, cairn_agent_id: newCairnId,
+        cairn_agent_id_status: "bound", agent_session: { agent: "codex", source: "herdr:codex", kind: "id", value: session } }));
+    };
+    for (const repeat of [false, true]) {
+      harness.dispatcher.queue("pane.read", { outcome: "ok", result: { text: empty, truncated: false } });
+      assert.equal((await handler.startWaiting(replacementId, source, "codex")).kind, "waiting", repeat ? "repeat" : "first");
+    }
+    assert.equal(harness.dispatcher.actions.filter(action => action === "agent.start").length, 1);
+  };
+  const run = async (row: (typeof cases)[number]) => {
     const pool = LaneReservations.open(":memory:", undefined, () => readFleetOccupancy([], [], 0, 0, 0));
     try {
       const target = { nodeId: SPAWN_NODE_ID, generation: 1, management: true };
@@ -83,13 +125,32 @@ void test("a waiting harness start shares one management slot and recovers a los
       const harness = spawnHarness(SPAWN_NODE_ID, { protocolFor: () => CONNECTOR_PROTOCOL_VERSION,
         launchTracking: { reservations: pool, target: () => target } });
       harness.capabilities.add("pane.read");
-      harness.records.retain(harness.observation({ pane_id: source.paneId, terminal_id: source.terminalId,
-        name: "old-agent", agent: "claude", agent_status: "working", cwd: WORKING_DIRECTORY,
-        agent_session: { agent: "claude", source: "herdr:claude", kind: "id", value: session },
-        cairn_agent_id: source.cairnAgentId, cairn_agent_id_status: "bound" }, source.occurrenceId));
+      const sourceHarness = "codexSource" in row ? "codex" : "claude";
+      const listedSource = harness.observation({ pane_id: source.paneId, terminal_id: source.terminalId,
+        name: "old-agent", agent: sourceHarness, agent_status: "working", cwd: WORKING_DIRECTORY,
+        agent_session: { agent: sourceHarness,
+          source: "codexSource" in row ? "herdr:codex" : "herdr:claude", kind: "id", value: session },
+        cairn_agent_id: source.cairnAgentId, cairn_agent_id_status: "bound",
+        ...("permissionUnknown" in row ? {} : { live_permission_mode: "default" }),
+        ...("noRepository" in row ? {} : { github_repo: "example/worktree" }) }, source.occurrenceId);
+      harness.records.retain(listedSource);
+      const directoryResolver: SpawnDirectoryResolver = { resolve: async (_node, absolutePath) => {
+        if ("concurrent" in row) pool.beginLaunch(target, { agentName: "other-attempt", harness: "codex" }, { id: replacementId, source });
+        if ("changedBeforeCreate" in row) harness.records.emit({ ...listedSource, record: { ...listedSource.record, cwd: "/changed-folder" } });
+        return { absolutePath };
+      } };
       const handler = new SpawnHandler({ accountRefusalFor: () => undefined, machines: { isConnected: () => true },
-        port: harness.port, reservations: pool, directoryResolver: PASS_THROUGH_DIRECTORY_RESOLVER,
+        port: harness.port, reservations: pool, directoryResolver,
+        recordLaunch: (nodeId, paneId, launch) => pool.describeLaunch(nodeId, paneId, launch),
         startTimeoutMs: 5_000, readinessTimeoutMs: 1_000, daemonCallTimeoutMs: 1_000, mintCairnAgentId: () => newCairnId });
+      if ("changed" in row) harness.dispatcher.onDispatch = action => {
+        if (action === "workspace.create") harness.records.emit({ ...listedSource, record: { ...listedSource.record, live_permission_mode: "plan" } });
+      };
+      if (await checkEarlyAnswer(row, harness, handler)) return;
+      if ("acknowledged" in row) {
+        await checkAcknowledgedStart(harness, handler);
+        return;
+      }
       harness.dispatcher.queue("agent.start", { outcome: "unknown", cause: "deadline" });
       harness.dispatcher.queue("pane.occupancy", { outcome: "ok", result: { status: "occupied" } });
       assert.equal((await handler.startWaiting(replacementId, source, "codex")).kind, "wait");
@@ -101,14 +162,23 @@ void test("a waiting harness start shares one management slot and recovers a los
       assert.throws(() => pool.beginLaunch(target, { agentName: "other-switch", harness: "muse" },
         { id: "other-attempt", source }), /already has a launch/u);
       assert.equal(pool.launches.read(oldLaunch.id)?.phase, "live");
+      if ("gone" in row) {
+        assert.ok(pool.launches.recoverable(SPAWN_NODE_ID).some(launch => launch.id === replacementId));
+        harness.dispatcher.queue("terminal.list", { outcome: "ok", result: { terminals: [], panes: [{ paneId: "pane-1", state: "gone" }] } });
+        assert.equal((await handler.startWaiting(replacementId, source, "codex")).kind, "refused");
+        assert.equal(pool.launches.read(replacementId)?.held, 0);
+        assert.equal((await handler.startWaiting(replacementId, source, "codex")).kind, "refused");
+        return;
+      }
       const live = harness.observation({ name: start.name, cwd: "folder" in row ? row.folder : WORKING_DIRECTORY,
         agent_session: "sessionless" in row ? null : { agent: "codex", source: "herdr:codex", kind: "id", value: session },
         agent_status: "working" in row ? "working" : "idle",
-        ...("recorded" in row ? {} : { cairn_agent_id: newCairnId, cairn_agent_id_status: "bound" }) });
+        ...("recorded" in row ? {} : { cairn_agent_id: "wrongIdentity" in row ? session : newCairnId, cairn_agent_id_status: "bound" }) });
       harness.records.emit(live);
       harness.dispatcher.queue("pane.read", { outcome: "ok", result: { text: row.screen, truncated: false } });
       const answer = await handler.startWaiting(replacementId, source, "codex");
       assert.equal(answer.kind, row.kind, JSON.stringify(answer));
+      if ("wrongIdentity" in row) assert.equal(harness.dispatcher.actions.filter(action => action === "pane.read").length, 0);
       if (answer.kind === "waiting") assert.equal(answer.agent.cairnAgentId, newCairnId);
       assert.equal(harness.dispatcher.actions.filter(action => action === "workspace.create").length, 1);
       assert.equal(harness.dispatcher.actions.filter(action => action === "agent.start").length, 1);
@@ -116,7 +186,8 @@ void test("a waiting harness start shares one management slot and recovers a los
     } finally {
       pool.close();
     }
-  }
+  };
+  for (const row of cases) await run(row);
 });
 
 // Built per start: a deadline taken at file load runs out under the later cases.

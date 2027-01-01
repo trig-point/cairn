@@ -74,8 +74,10 @@ export class Launches {
 
   /** A resume learns its model and effort only from the start's reply. */
   public describe(nodeId: string, paneId: string, record: AgentLaunchRecord): void {
-    this.#database.prepare("UPDATE launches SET launch = ? WHERE node_id = ? AND pane_id = ? AND name = ? AND phase <> 'ended'")
-      .run(JSON.stringify(record), nodeId, paneId, record.agentName);
+    this.#database.prepare(`UPDATE launches SET launch = CASE
+      WHEN json_type(launch, '$.waitingStart') = 'object' THEN json_set(?, '$.waitingStart', json_extract(launch, '$.waitingStart'))
+      ELSE ? END WHERE node_id = ? AND pane_id = ? AND name = ? AND phase <> 'ended'`)
+      .run(JSON.stringify(record), JSON.stringify(record), nodeId, paneId, record.agentName);
   }
 
   public forgetModel(nodeId: string, paneId: string): void {
@@ -87,13 +89,20 @@ export class Launches {
     return this.#database.prepare(`${SELECT_LAUNCH} WHERE id = ?`).get(id) as LaunchRow | undefined;
   }
 
-  public clearRefusedReplacement(id: string): void {
-    this.#database.prepare(`DELETE FROM launches WHERE id = ? AND phase = 'ended' AND held = 0
-      AND json_type(launch, '$.waitingStart') = 'object'`).run(id);
-  }
-
   public held(nodeId: string): LaunchRow[] {
     return this.#database.prepare(`${SELECT_LAUNCH} WHERE node_id = ? AND held = 1`).all(nodeId) as LaunchRow[];
+  }
+
+  public recoverable(nodeId: string): LaunchRow[] {
+    return this.#database.prepare(`${SELECT_LAUNCH} WHERE node_id = ? AND held = 1 AND pane_id IS NOT NULL
+      AND (phase IN ('live', 'ended') OR (phase = 'uncertain' AND json_type(launch, '$.waitingStart') = 'object'))`)
+      .all(nodeId) as LaunchRow[];
+  }
+
+  public endReplacement(target: LaunchTarget, { paneId, terminalId, cairnAgentId }: LaunchOccupant): boolean {
+    return this.#database.prepare(`UPDATE launches SET phase = 'ended', held = 0 WHERE node_id = ? AND generation = ?
+      AND pane_id = ? AND terminal_id = ? AND agent_identity = ? AND json_type(launch, '$.waitingStart') = 'object'`)
+      .run(target.nodeId, target.generation, paneId, terminalId, cairnAgentId).changes === 1;
   }
 
   public bind({ id, nodeId, generation }: LaunchKey, paneId: string, terminalId: string): boolean {

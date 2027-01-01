@@ -7,7 +7,7 @@ export type AgentLaunchRecord = Readonly<{
   harness: string;
   model?: string;
   effort?: AgentEffortLevel;
-  waitingStart?: Readonly<{ source: HarnessSwitchSource; workingDirectory: string; permissionMode: AgentPermissionMode }>;
+  waitingStart?: Readonly<{ source: HarnessSwitchSource; workingDirectory: string; permissionMode: AgentPermissionMode; repository: string }>;
 }>;
 
 /** What the browser reads for an agent this process never spawned, such as a herdr CLI launch. */

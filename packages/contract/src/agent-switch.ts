@@ -29,7 +29,7 @@ export type HarnessSwitchSource = Readonly<{
 
 export type WaitingStartAnswer =
   | Readonly<{ kind: "waiting"; agent: HarnessSwitchSource; workingDirectory: string; permissionMode: AgentPermissionMode }>
-  | Readonly<{ kind: "trust" | "sign-in" | "wait" | "refused"; reason: string }>;
+  | Readonly<{ kind: "trust" | "sign-in" | "hooks-review" | "wait" | "refused"; reason: string }>;
 
 /** A permission switch as it is saved on the agent's own machine, and what a row may show of it. */
 
@@ -124,6 +124,7 @@ export const AGENT_SWITCH_REFUSALS = Object.freeze({
   github: "GitHub worktree unavailable",
   trust: "Claude workspace trust unconfirmed",
   codexTrust: "Codex workspace trust unconfirmed",
+  hooksReview: "Codex hooks need review",
   codexHooksUnread: "Codex hook trust unread",
   codexHooksReview: "Codex hooks need review",
   codexLaunchUnreadable: "Could not recognize Codex in this pane",

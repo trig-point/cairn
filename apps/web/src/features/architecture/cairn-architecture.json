@@ -731,7 +731,7 @@
       "name": "Spawn",
       "technology": "TypeScript",
       "description": "Starts an agent on any machine: workspace, readiness check, agent start.",
-      "details": "Checks machine, directory and account, picks a machine if asked, and gives a fresh ticket its own worktree. Starts the agent once the shell is ready and watches the feed. The internal harness-switch start shares the current agent's folder and management-machine slot. It reads trust without accepting it and proves the new agent has a recorded ID and an empty composer. A failed step closes an empty pane. An agent still starting after 2 minutes (5 if writing) prompts the operator. A ready, idle lane with an undelivered brief notifies its parent.",
+      "details": "Checks machine, folder and account. Refuses Muse bypass and orchestrators where Muse is unreadable. Picks a machine if asked, creates ticket worktrees, waits for the shell, starts agents and watches the feed. Start can wait up to 11 seconds and be refused. Closes empty panes on failure. Asks the operator once after 2 minutes (5 if writing) and withdraws the ask when ready or gone. Notifies the parent of a ready lane with no brief. A harness-switch start shares the source folder and management slot, reads trust and verifies the Cairn ID and empty composer.",
       "parent": "sidecar",
       "pointers": [
         {

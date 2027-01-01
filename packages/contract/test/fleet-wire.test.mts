@@ -1641,7 +1641,7 @@ void test("agent.start carries the expected repository as a normalized owner/nam
 
 void test("waiting agent.start preserves its trust guard and refuses ordinary launch inputs", () => {
   const payload = { paneId: "pane-a", name: "switch-0123456789abcdefghijklmno", kind: "codex", args: [], waitingStart: { terminalId: "terminal-a" },
-    workingDirectory: "/worktree", cairnAgentId: "11111111-1111-4111-8111-111111111111" };
+    workingDirectory: "/worktree", expectedRepository: "example/worktree", cairnAgentId: "11111111-1111-4111-8111-111111111111" };
   const start = (extra: Record<string, unknown>) => parseSidecarFrame(JSON.stringify({
     ...validPaneReadinessRequest, action: "agent.start", payload: { ...payload, ...extra },
   }));
@@ -1649,7 +1649,7 @@ void test("waiting agent.start preserves its trust guard and refuses ordinary la
   assert.ok(accepted.type === "connector.action.request" && accepted.action === "agent.start");
   assert.deepEqual(accepted.payload.waitingStart, payload.waitingStart);
   for (const bad of [{ kind: "gemini" }, { waitingStart: false }, { args: ["--trust-workspace"] }, { workingDirectory: undefined },
-    { agentRole: "director" }, { parentName: "another" }, { resumeSessionId: "session" }, { cairnAgentId: undefined }]) {
+    { agentRole: "director" }, { parentName: "another" }, { resumeSessionId: "session" }, { cairnAgentId: undefined }, { expectedRepository: undefined }]) {
     assert.throws(() => start(bad), UplinkWireError);
   }
 });
