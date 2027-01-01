@@ -196,7 +196,6 @@ const EXPECTED_REPOSITORY_PROTOCOL_VERSION = 61;
 const WAITING_START_PROTOCOL_VERSION = 62;
 export const CONNECTOR_PROTOCOL_VERSION = WAITING_START_PROTOCOL_VERSION;
 export function supportsExpectedRepository(version: number): boolean { return version >= EXPECTED_REPOSITORY_PROTOCOL_VERSION; }
-export function supportsWaitingStart(version: number): boolean { return version >= WAITING_START_PROTOCOL_VERSION; }
 export const CONNECTOR_PROTOCOL_VERSION_MIN = 58;
 /**
  * The build a process reports when it has no release record to read. Kept apart from a connector
