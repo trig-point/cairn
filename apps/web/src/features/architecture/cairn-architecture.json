@@ -425,7 +425,7 @@
       "name": "Role move programs",
       "technology": "Node.js, 60-second OS service",
       "description": "Runs a host or gateway move from its journal outside the plane and removes its own job at the end.",
-      "details": "The runner wakes every 60 seconds under launchd or Task Scheduler and holds a SQLite lock. CLI and web rollback use a decision lock. The runner reports to the new host and removes its job after confirmation. The receiver stages sealed items privately. A fixed-name participant job restarts services under install locks, saves its attempt result, and removes itself. Only a replacement connector with an admitted link confirms success. End and uninstall clear abandoned jobs. Role-move end removes Docker check helpers recorded in program-runs/gateway-check-helpers.json.",
+      "details": "launchd or Task Scheduler runs the program under a SQLite lock. Rollback uses a decision lock. The runner reports to the new host and removes its job after confirmation. The receiver stages sealed items privately. The host saves remote attempts and results in program-runs/gateway-step-attempts.json so interrupted steps resume. A fixed-name job restarts services under the install lock and saves its result. An admitted replacement connector confirms success. End and uninstall clear abandoned jobs. Move end removes Docker helpers listed in program-runs/gateway-check-helpers.json.",
       "parent": "cairn",
       "libraries": [
         "@cairn/contract",
@@ -994,7 +994,7 @@
       "name": "Action executor",
       "technology": "@cairn/herdr-client",
       "description": "Runs workspace, agent start, terminal, prompt and key actions against local herdr.",
-      "details": "Creates workspaces, starts agents, sends prompts and keys, and closes panes. Checks pane identity, input and Gemini model before accepting writes. Verifies resume before switching Claude, Gemini or Muse in place. Offers Muse switching on macOS with foreground process and conversation checks. On Windows, types Gemini's exit and answers Claude's question. Handles corpus writes, transcripts, past Muse and Gemini sessions, gateway keys, lane worktrees, waiting sends and cancels.",
+      "details": "Creates workspaces, starts agents, sends prompts and keys, and closes panes. Checks pane identity, input and Gemini model before writes. Checks Codex and Gemini input before and after submitting ask answers with images. Sends Muse image answers without confirmation. Verifies resume before switching Claude, Gemini or Muse in place. On macOS, checks the process and conversation before switching Muse. On Windows, types Gemini's exit and answers Claude's question. Handles corpus writes, transcripts, past Muse and Gemini sessions, gateway keys, lane worktrees, waiting sends and cancels.",
       "parent": "connector",
       "pointers": [
         {
