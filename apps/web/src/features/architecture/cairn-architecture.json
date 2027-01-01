@@ -1363,7 +1363,7 @@
       "from": "web",
       "to": "sidecar-web-server",
       "kind": "http",
-      "label": "Local sign-in and local or web device confirmation",
+      "label": "Local sign-in and device checks, including workflow sends",
       "pointers": [
         {
           "path": "apps/web/src/features/transport/localSignIn.ts",
@@ -1384,6 +1384,10 @@
         {
           "path": "apps/web/src/features/person-check/ConfirmPerson.tsx",
           "symbol": "export async function confirmPerson("
+        },
+        {
+          "path": "apps/web/src/features/workflow-changes/requests.ts",
+          "symbol": "export async function pressSend("
         },
         {
           "path": "packages/sidecar/src/person-check-http.ts",
@@ -1920,7 +1924,7 @@
       "from": "sidecar-web-server",
       "to": "github",
       "kind": "http",
-      "label": "Creates apps, reads installations, sends a pressed change",
+      "label": "Creates apps, reads installations, sends confirmed changes",
       "pointers": [
         {
           "path": "packages/sidecar/src/github-app.ts",

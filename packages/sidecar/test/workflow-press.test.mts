@@ -4,13 +4,18 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { before, type TestContext } from "node:test";
-import { GITHUB_WEB_ORIGIN, GITHUB_WORKFLOW_PUSH_CALLBACK_PATH, LOCAL_SIGN_IN_END_PATH, LOCAL_SIGN_IN_HEADER, PROTOCOL_VERSION_MAX, type AskOperation, type StoredWorkflowChange } from "@cairn/contract";
+import {
+  CHANGE_GITHUB_APP, GITHUB_WEB_ORIGIN, GITHUB_WORKFLOW_PUSH_CALLBACK_PATH, LOCAL_SIGN_IN_END_PATH, LOCAL_SIGN_IN_HEADER,
+  PERSON_CHECK_CHALLENGE_MS, PERSON_CHECK_PATH, PERSON_CHECK_PROOF_HEADER, PERSON_CHECK_WAIT_MS, PROTOCOL_VERSION_MAX,
+  SEND_WORKFLOW_CHANGE, type AskOperation, type StoredWorkflowChange,
+} from "@cairn/contract";
 import {
   WORKFLOW_CHANGE_DISCARD_API_PATH, WORKFLOW_CHANGE_HAND_BACK_API_PATH, WORKFLOW_CHANGE_PRESS_API_PATH, WORKFLOW_CHANGE_REMOVED_API_PATH,
   WORKFLOW_CHANGE_RETURN_API_PATH, WORKFLOW_CHANGE_VIEW_API_PATH, WORKFLOW_CHANGES_API_PATH,
 } from "@cairn/contract/workflow-change-view";
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT, type JWTVerifyGetKey } from "jose";
 import { operatorAskDisposition } from "../src/operator-asks.ts";
+import { personCheckContentDigest } from "../src/person-check-http.ts";
 import type { RouterHandlerContext } from "../src/router/router.ts";
 import { createWorkflowChangeRoute } from "../src/workflow-change-route.ts";
 import type { LookUpWorkflowChange } from "../src/workflow-change-view.ts";
@@ -19,6 +24,7 @@ import { composeWorkflowChanges, readOperator } from "../src/workflow-press-comp
 import { readPresses } from "../src/workflow-press-store.ts";
 import { WORKFLOW_PRESS_LIMIT_MS, WorkflowPresses } from "../src/workflow-press.ts";
 import { ACCESS_AUDIENCE_TAG, ACCESS_TEAM_DOMAIN, ALLOWED_ORIGIN, closeTestSidecar, localPageCredentials, sidecarConfig, startHandshakeTestSidecar, startLocalSignInTestSidecar, UNTRUSTED_ORIGIN, VALID_TOKEN } from "./helpers.mts";
+import { softwareKey } from "./support/person-check-key.mts";
 
 const OPERATOR = "operator@cairn.invalid";
 const HEAD = "a".repeat(40);
@@ -80,7 +86,7 @@ function github() {
   return { played, dependencies };
 }
 
-async function host(context: TestContext, local = false) {
+async function host(context: TestContext, local = false, webPersonCheck = false) {
   const directory = await mkdtemp(join(tmpdir(), "workflow-press-"));
   const origin = local ? undefined : ALLOWED_ORIGIN;
   const changes = workflowChangeDisposition({ path: join(directory, "changes-store"), hosted: true,
@@ -106,21 +112,26 @@ async function host(context: TestContext, local = false) {
   });
   let presses = open();
   const config = sidecarConfig({ access: !local, authToken: VALID_TOKEN });
+  const clock = { now: dependencies.now() };
   const route = () => createWorkflowChangeRoute({ origin, changes, presses, lookUp, diagnostics: message => { played.said.push(String(message)); } });
   let current = route();
   const workflowChanges: typeof current = (request, response, verifier) => current(request, response, verifier);
   if (local) await writeFile(join(directory, "index.html"), "<!doctype html><title>Test web build</title>");
   const sidecar = local
     ? await startLocalSignInTestSidecar(context, { workflowChanges }, { ...config, webBuildDirectory: directory })
-    : await startHandshakeTestSidecar({ ...config, access: { ...config.access!, operatorEmail: OPERATOR } }, { accessKeySet: keySet, workflowChanges });
+    : await startHandshakeTestSidecar({ ...config, access: { ...config.access!, operatorEmail: OPERATOR } }, {
+      accessKeySet: keySet, workflowChanges, ...(webPersonCheck ? { personWebOrigin: ALLOWED_ORIGIN,
+        localSignIns: { path: join(directory, "sign-ins.json"), personCheckPath: join(directory, "person-check.json"), now: () => clock.now } } : {}),
+    });
   if (!local) context.after(() => closeTestSidecar(sidecar));
   const localPage = () => localPageCredentials(sidecar.address.port, VALID_TOKEN);
   const browser = local ? await localPage() : undefined;
+  const browserHeaders = browser === undefined ? await signIn() : { [LOCAL_SIGN_IN_HEADER]: browser.signIn };
   const base = browser?.origin ?? `http://${sidecar.address.host}:${String(sidecar.address.port)}`;
   const seen: string[] = [];
   const call = async (path: string, body?: object, headers?: Record<string, string>) => {
     const sent = { origin: browser?.origin ?? ALLOWED_ORIGIN, "content-type": "application/json",
-      ...headers ?? (browser === undefined ? await signIn() : { [LOCAL_SIGN_IN_HEADER]: browser.signIn }) };
+      ...headers ?? browserHeaders };
     const response = await fetch(base + path, { redirect: "manual", headers: sent, ...(body === undefined ? {} : { method: "POST", body: JSON.stringify(body) }) });
     const answer = { status: response.status, location: response.headers.get("location"), referrer: response.headers.get("referrer-policy"), text: await response.text() };
     seen.push(answer.location ?? "", answer.text);
@@ -139,9 +150,118 @@ async function host(context: TestContext, local = false) {
   const posted = () => asks.openDatabase()!.prepare("SELECT record FROM asks ORDER BY rowid").all()
     .map(row => JSON.parse(String(row.record)) as { id: string; title: string; body: string; status: string });
   const exchanges = () => played.calls.filter(key => key === "POST /login/oauth/access_token").length;
-  return { played, dependencies, changes, asks, hand, call, press, comeBack, records, posted, exchanges, seen, base, localPage, presses: () => presses,
+  return { played, dependencies, changes, asks, hand, call, press, comeBack, records, posted, exchanges, seen, base, localPage, browserHeaders, clock, presses: () => presses,
     restart: () => { presses = open(); current = route(); presses.recover(); } };
 }
+
+const pressFields = { id: change.id, version: change.version, digest: "digest of Planted title" };
+const confirmAgain = { outcome: "refused", reason: "Confirm again to send." };
+const changeMoved = { outcome: "refused", reason: "The change differs from the one shown. Reload the page." };
+
+async function hostedConfirmation(context: TestContext) {
+  const at = await host(context, false, true);
+  const device = softwareKey(ALLOWED_ORIGIN);
+  const ask = async (fields: object) => {
+    const { status, text } = await at.call(PERSON_CHECK_PATH, fields);
+    assert.equal(status, 200);
+    const reply = JSON.parse(text) as { outcome: string; id: string; options: { challenge: string } };
+    assert.equal(reply.outcome, "challenge");
+    return reply;
+  };
+  const register = { action: "register-web-key" };
+  const registration = await ask(register);
+  const saved = await at.call(PERSON_CHECK_PATH, { ...register,
+    proof: { id: registration.id, response: device.registration(registration.options.challenge) } });
+  assert.deepEqual([saved.status, JSON.parse(saved.text)], [200, { outcome: "verified" }]);
+  at.clock.now += PERSON_CHECK_WAIT_MS;
+  const begin = context.mock.method(at.presses(), "begin");
+  const confirm = async (fields = pressFields, action = SEND_WORKFLOW_CHANGE, verified = true) => {
+    const reply = await ask({ action, content: personCheckContentDigest(fields) });
+    return JSON.stringify({ id: reply.id, response: device.assertion(reply.options.challenge, ALLOWED_ORIGIN, verified) });
+  };
+  const send = async (proof?: string, fields = pressFields) => {
+    const response = await at.call(WORKFLOW_CHANGE_PRESS_API_PATH, fields,
+      proof === undefined ? undefined : { ...at.browserHeaders, [PERSON_CHECK_PROOF_HEADER]: proof });
+    assert.equal(response.status, 200);
+    const { outcome, reason } = JSON.parse(response.text) as { outcome: string; reason?: string };
+    return reason === undefined ? { outcome } : { outcome, reason };
+  };
+  const refuses = async (proof?: string, fields = pressFields) => {
+    assert.deepEqual(await send(proof, fields), confirmAgain);
+    assert.equal(begin.mock.callCount(), 0);
+    assert.equal(at.records().length, 0);
+    assert.deepEqual(at.played.calls, []);
+  };
+  return { at, begin, confirm, refuses, send };
+}
+
+void test("workflow send refuses a missing person confirmation", async context => {
+  const host = await hostedConfirmation(context);
+  await host.refuses();
+});
+
+void test("workflow send refuses an expired person confirmation", async context => {
+  const host = await hostedConfirmation(context);
+  const proof = await host.confirm();
+  host.at.clock.now += PERSON_CHECK_CHALLENGE_MS;
+  await host.refuses(proof);
+});
+
+void test("workflow send refuses a person confirmation without user verification", async context => {
+  const host = await hostedConfirmation(context);
+  await host.refuses(await host.confirm(pressFields, SEND_WORKFLOW_CHANGE, false));
+});
+
+void test("workflow send refuses a malformed person confirmation", async context => {
+  const host = await hostedConfirmation(context);
+  await host.refuses("{");
+});
+
+void test("workflow send refuses a person confirmation for a different action", async context => {
+  const host = await hostedConfirmation(context);
+  await host.refuses(await host.confirm(pressFields, CHANGE_GITHUB_APP));
+});
+
+void test("workflow send refuses a person confirmation for another change ID", async context => {
+  const host = await hostedConfirmation(context);
+  const other = { ...change, id: "change-2", branch: "agent/other" };
+  host.at.hand(other);
+  await host.refuses(await host.confirm({ ...pressFields, id: other.id }));
+});
+
+void test("workflow send refuses a person confirmation for another version", async context => {
+  const host = await hostedConfirmation(context);
+  await host.refuses(await host.confirm({ ...pressFields, version: change.version + 1 }));
+});
+
+void test("workflow send refuses a person confirmation for another digest", async context => {
+  const host = await hostedConfirmation(context);
+  await host.refuses(await host.confirm({ ...pressFields, digest: "different digest" }));
+});
+
+void test("workflow send begins once with a valid person confirmation", async context => {
+  const { at, begin, confirm, send } = await hostedConfirmation(context);
+  const proof = await confirm();
+  assert.equal((await send(proof)).outcome, "github");
+  assert.deepEqual(await send(proof), confirmAgain);
+  assert.equal(begin.mock.callCount(), 1);
+  assert.equal(at.records().length, 1);
+  assert.deepEqual(at.played.calls, []);
+});
+
+void test("workflow send spends confirmation even when the change has moved", async context => {
+  const { at, begin, confirm, send } = await hostedConfirmation(context);
+  const replaced = await confirm();
+  at.hand({ ...change, version: change.version + 1 });
+  assert.deepEqual(await send(replaced), changeMoved);
+  at.hand({ ...change, title: "Changed digest" });
+  assert.deepEqual(await send(await confirm()), changeMoved);
+  at.hand(change);
+  assert.deepEqual(await send(replaced), confirmAgain);
+  assert.equal(begin.mock.callCount(), 2);
+  assert.equal(at.records().length, 0);
+  assert.deepEqual(at.played.calls, []);
+});
 
 void test("a local approval serves an inert page first and sends only after the signed-in browser posts it", async (context) => {
   const at = await host(context, true);

@@ -529,8 +529,10 @@ host can send.
 
 To set up sending, add a GitHub token for the repository owner in **Settings**, under **GitHub access**.
 In **GitHub apps**, create the app labeled **Sends changes to workflow files** and install it on the
-repositories where you want to send changes. Open the change, select **Send to GitHub** and approve
-at GitHub in the same browser. Cairn returns you to the change and shows whether it was sent.
+repositories where you want to send changes. Open the change and select **Send to GitHub**. Confirm
+with your device key each time you send, then approve at GitHub in the same browser. If no device
+key is active, Cairn shows the same options as when you connect a GitHub app. Cairn returns you to
+the change and shows whether it was sent.
 
 On a computer without a public address, Cairn registers
 `http://localhost:<port>/settings/github-apps/workflow-push/callback` when you create the app.
