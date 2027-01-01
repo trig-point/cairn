@@ -15,6 +15,7 @@ export { servedModelIdentity } from "./core/usage.ts";
 export { isSeatProviderError, launchReviewSeat } from "./seat-launcher.ts";
 export type { ReviewSeatLaunch, ReviewSeatResult } from "./seat-launcher.ts";
 export { readGatewayModels, SeatRouteUnavailable, type SeatProviderRoute } from "./seat-transport.ts";
+export { LISTENER_FAILURE_MESSAGES } from "./seat-listener-owner.ts";
 export { readFleetCredential } from "./fleet-credential-source.ts";
 export { createCredentialDirectory, credentialOwnerRoot, writeOwnerCredential } from "./credential-owner-files.ts";
 export { credentialEndpoint, currentCredentialBoot, privateCredentialDirectory, verifyCredentialAncestors, verifyPrivateAccess } from "./seat-credential.ts";

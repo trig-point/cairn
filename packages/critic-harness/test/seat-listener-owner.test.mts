@@ -3,7 +3,8 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { confirmAcceptedOwner, lsofAcceptedOwners, OWNER_CEILING_MS, parseOwnerCeilingMs, procAcceptedRow, procHolders, procOwners } from "../src/seat-listener-owner.ts";
+import { acceptedOwnersOnce, confirmAcceptedOwner, listenerFailureExit, listenerFailureReason, lsofAcceptedOwners, OWNER_CEILING_MS, parseOwnerCeilingMs, procAcceptedRow, procHolders, procOwners } from "../src/seat-listener-owner.ts";
+import * as listenerOwner from "../src/seat-listener-owner.ts";
 import { netstatAcceptedPid, tasklistUser, windowsOwnerReader } from "../src/seat-listener-owner-windows.ts";
 
 const connection = { host: "127.0.0.1", port: 4141, localPort: 50000 };
@@ -50,12 +51,24 @@ void test("reads the accepted row from /proc/net and waits for accept", () => {
     [[row("0100007F:C350", "0100007F:102D", 1000), accepted], { uid: 1001, inode: "9" }],
     [[row("0100007F:102D", "0100007F:C350", 1000, 0)], null],
     [[row("0100007F:102D", "0100007F:C350", 1001, 9, "0A")], null],
-    [[accepted, accepted], undefined],
+    [[accepted, accepted], { uid: 1001, inode: "9" }],
+    [[accepted, row("0100007F:102D", "0100007F:C350", 1001, 10)], undefined],
     [[row("0100007F:102D", "0100007F:C350", 1001, Number.NaN)], undefined],
     [[row(`${mapped}:102D`, `${mapped}:C350`, 1002)], { uid: 1002, inode: "9" }],
   ] as const) assert.deepEqual(procAcceptedRow(["sl local_address", ...table].join("\n"), connection), found);
   const loopback6 = "00000000000000000000000001000000";
   assert.deepEqual(procAcceptedRow(row(`${loopback6}:102D`, `${loopback6}:C350`, 7), { ...connection, host: "::1" }), { uid: 7, inode: "9" });
+});
+
+void test("confirms a listener when the same socket row appears twice", async () => {
+  const row = "0: 0100007F:102D 0100007F:C350 01 0:0 00:0 0 501 0 9";
+  const readOwners = (text: string) => () => {
+    const found = procAcceptedRow(`${text}\n${text}`, connection);
+    return Promise.resolve(found === undefined ? undefined : found === null ? [] : procOwners(found, 501, () => [501]));
+  };
+  assert.equal(await confirmAcceptedOwner(connection, 501, () => true, OWNER_CEILING_MS, readOwners(row), () => 0), true);
+  assert.equal(await confirmAcceptedOwner(connection, 501, () => true, OWNER_CEILING_MS,
+    readOwners(row.replace("501 0 9", "502 0 9")), () => 0), false);
 });
 
 void test("decides Linux owners from the accepted row and the visible holders", () => {
@@ -142,6 +155,89 @@ void test("refuses when the socket closes while waiting for a holder", async () 
   const pause = () => { clock += 25; return Promise.resolve(); };
   assert.equal(await confirmAcceptedOwner(connection, 501, () => clock === 0, OWNER_CEILING_MS, readOwners, () => clock, pause), false);
   assert.equal(clock, 25);
+});
+
+void test("reports why listener ownership was refused", async () => {
+  let clock = 0;
+  for (const [reading, open, expected, late] of [
+    [() => Promise.resolve([502]), () => true, "wrong owner", false],
+    [() => Promise.resolve(undefined), () => true, "owner reading unavailable", false],
+    [() => Promise.reject(new Error("private detail")), () => true, "owner reading failed", false],
+    [() => Promise.resolve([501]), () => false, "connection closed", false],
+    [() => Promise.resolve([]), () => true, "owner not visible before deadline", false],
+    [() => { clock = OWNER_CEILING_MS + 1; return Promise.resolve([501]); }, () => true, "owner not visible before deadline", true],
+  ] as const) {
+    clock = 0;
+    let reason: string | undefined;
+    const confirmed = await confirmAcceptedOwner(connection, 501, open, OWNER_CEILING_MS, reading,
+      () => clock, () => { clock = OWNER_CEILING_MS; return Promise.resolve(); }, value => { reason = value; });
+    assert.equal(confirmed, false);
+    assert.equal(reason, expected);
+    if (expected === "owner not visible before deadline") assert.equal(clock, OWNER_CEILING_MS + (late ? 1 : 0));
+  }
+});
+
+void test("reports a synchronous owner-reader failure without exposing its error", async () => {
+  let reason: string | undefined;
+  const confirmed = await confirmAcceptedOwner(connection, 501, () => true, OWNER_CEILING_MS,
+    () => { throw new Error("private detail"); }, () => 0, () => Promise.resolve(), value => { reason = value; });
+  assert.equal(confirmed, false);
+  assert.equal(reason, "owner reading failed");
+});
+
+void test("reports Linux reader failures through listener confirmation", { skip: process.platform === "win32" }, async context => {
+  const root = mkdtempSync(join(tmpdir(), "cairn-proc-reason-"));
+  context.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, "20", "fd"), { recursive: true });
+  symlinkSync("socket:[9]", join(root, "20", "fd", "1"));
+  writeFileSync(join(root, "20", "status"), "Name:\tno-uid\n");
+  const row = "0: 0100007F:102D 0100007F:C350 01 0:0 00:0 0 1000 0 9";
+  for (const [table, expected] of [
+    [`${row}\n${row.replace("1000 0 9", "1000 0 10")}`, "ambiguous socket rows"],
+    [`${row}\n${row.replace("1000 0 9", "1001 0 9")}`, "ambiguous socket rows"],
+    [row.replace("1000 0 9", "bad 0 9"), "malformed socket row"],
+    [row, "socket holder unreadable"],
+  ] as const) {
+    let reason: string | undefined;
+    const reading = (target: typeof connection, account: number, remaining: number, report: (value: listenerOwner.ListenerFailureReason) => void) =>
+      acceptedOwnersOnce(target, account, remaining, report, { table, root, self: 10 });
+    const confirmed = await confirmAcceptedOwner(connection, 1000, () => true, OWNER_CEILING_MS, reading,
+      () => 0, () => Promise.resolve(), value => { reason = value; });
+    assert.equal(confirmed, false);
+    assert.equal(reason, expected);
+  }
+});
+
+void test("listener failure exit codes preserve each fixed reason", () => {
+  const reasons = ["owner reading unavailable", "owner reading failed", "wrong owner", "owner not visible before deadline",
+    "ambiguous socket rows", "malformed socket row", "socket holder unreadable",
+    "account unavailable", "invalid owner deadline", "invalid connection"] as const;
+  assert.deepEqual(listenerOwner.LISTENER_FAILURE_MESSAGES,
+    reasons.map(reason => `Seat route listener could not be confirmed: ${reason}`));
+  assert.equal(Object.isFrozen(listenerOwner.LISTENER_FAILURE_MESSAGES), true);
+  for (const [index, reason] of reasons.entries()) {
+    const code = 200 + index;
+    assert.equal(listenerFailureExit(reason), code);
+    assert.equal(listenerFailureReason(code), reason);
+    assert.equal(listenerOwner.listenerFailureMessage(code), `Seat route listener could not be confirmed: ${reason}`);
+  }
+  assert.equal(listenerOwner.listenerFailureMessage(120), undefined);
+  assert.equal(listenerOwner.listenerFailureMessage(125), undefined);
+  assert.equal(listenerFailureReason(120), undefined);
+  assert.equal(listenerFailureReason(125), undefined);
+  assert.equal(listenerFailureReason(210), undefined);
+  assert.equal(listenerFailureReason(null), undefined);
+  assert.equal(listenerFailureExit("connection closed"), 122);
+});
+
+void test("rejects another account without a second owner reading", async () => {
+  let reads = 0;
+  let reason: string | undefined;
+  const confirmed = await confirmAcceptedOwner(connection, 501, () => true, OWNER_CEILING_MS,
+    () => { reads += 1; return Promise.resolve([502]); }, () => 0, () => assert.fail("unexpected pause"), value => { reason = value; });
+  assert.equal(confirmed, false);
+  assert.equal(reason, "wrong owner");
+  assert.equal(reads, 1);
 });
 
 // Captured from netstat -ano and tasklist /V /FO CSV /NH on Windows 11, with the account renamed.
