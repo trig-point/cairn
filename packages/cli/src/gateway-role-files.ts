@@ -325,9 +325,9 @@ function splitInstallRecord(text: string, path: string) {
   need(typeof parsed === "object" && parsed !== null && !Array.isArray(parsed), `${path} is not an install record.`);
   const record = parsed as Record<string, unknown>;
   const role = { ...record };
-  const services: Record<string, unknown> = {};
+  const services = new Map<string, unknown>();
   for (const key of restartFields) {
-    if (Object.hasOwn(role, key)) services[key] = role[key];
+    if (Object.hasOwn(role, key)) services.set(key, role[key]);
     delete role[key];
   }
   return { record, role, services };
@@ -347,7 +347,7 @@ async function roleFileChange(file: GatewayRoleFile, recordPath: string, toward:
     if (accepted) {
       if (isDeepStrictEqual(currentRecord.services, wantedRecord.services)) return { current, wanted };
       for (const key of restartFields) {
-        if (Object.hasOwn(currentRecord.services, key)) wantedRecord.record[key] = currentRecord.services[key];
+        if (currentRecord.services.has(key)) wantedRecord.record[key] = currentRecord.services.get(key);
         else delete wantedRecord.record[key];
       }
       return { current, wanted: `${JSON.stringify(wantedRecord.record, null, 2)}\n` };
