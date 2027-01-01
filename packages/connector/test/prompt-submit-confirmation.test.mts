@@ -98,7 +98,9 @@ class ScriptedDaemon implements ActionDaemonRequestClient {
     }
     if (method === "pane.process_info") {
       return Promise.resolve({ type: "pane_process_info", process_info: {
-        foreground_process_group_id: 1, foreground_processes: [{ pid: 1, cwd: "/", argv: ["agy"] }],
+        foreground_process_group_id: 1, foreground_processes: [{
+          pid: 1, cwd: "/", argv: ["agy", "--settings", '{"queuedMessages":"queue"}'],
+        }],
       } });
     }
     if (method === "pane.read") {
@@ -232,7 +234,6 @@ function promptWorld(
     clock: clock.clock,
     timer: clock.timer,
     platform: "win32",
-    geminiHome: "/nonexistent",
     promptAttachments: { ...attachmentStore, write: () => Promise.resolve(imagePaths ?? [IMAGE_PATH]), remove: paths => { removed.push(...paths); return Promise.resolve(); } },
   });
   const payload = options.withImage === false
