@@ -8152,6 +8152,123 @@ void test("Windows Codex delivery flushes the paste before Enter if the turn end
   }
 });
 
+void test("Windows Codex sends an image with the checked key path and recognizes a partial paste before and after the key", async (context) => {
+  const rule = "─".repeat(60);
+  const screen = (body: string) => [rule, `\u001b[1m›\u001b[0m ${body}`, rule].join("\n");
+  const empty = screen("\u001b[2mAsk Codex to do anything\u001b[0m");
+  const agent = { agent: "codex", agent_status: "working", agent_session: { agent: "codex", value: "session-a" },
+    terminal_id: "term-a", pane_id: "pane-a" };
+  const path = "C:\\tmp\\image.png";
+  const prefix = "example ".repeat(140);
+  const caption = prefix + "caption";
+  const delivered = `${caption}\n\nAttached image: ${path}`;
+  const partial = screen(`[Pasted Content ${prefix.length} chars]caption\n  Attached image: ${path}`);
+  const client = new FakeDaemonClient();
+  const readAgent = () => client.enqueue("agent.get", { result: { agent } });
+  const addRead = (visible: string) => {
+    readAgent();
+    client.enqueue("pane.read", { result: { read: { text: visible } } });
+  };
+  readAgent();
+  readAgent();
+  client.enqueue("pane.send_text", { result: { type: "ok" } });
+  addRead(empty);
+  addRead(partial);
+  addRead(partial);
+  client.enqueue("pane.send_keys", { result: { type: "ok" } });
+  for (const visible of [partial, partial, partial]) addRead(visible);
+  const clock = new FakeClock();
+  const world = actionWorld(client, { clock, platform: "win32",
+    attachments: { promptAttachments: { write: () => Promise.resolve([path]),
+      remove: () => Promise.resolve(), forgetPane: () => Promise.resolve() } },
+    timer: (callback, delayMs) => {
+      const cancel = clock.timer(callback, delayMs);
+      if (delayMs <= 2_000) setImmediate(() => { clock.advance(delayMs); clock.runDueTimers(); });
+      return cancel;
+    },
+  });
+  const send = asking(world, context.signal);
+  const result = await send("agent.prompt", { paneId: "pane-a", text: caption, delivery: "now",
+    attachments: [{ data: Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]).toString("base64") }] });
+  assert.deepEqual(client.calls.slice(0, 5).map(call => call.method),
+    ["agent.get", "agent.get", "pane.send_text", "agent.get", "pane.read"]);
+  assert.deepEqual(client.calls.filter(call => call.written && call.method === "pane.send_text").map(call => call.params.text),
+    [wrapBracketedPaste(delivered)]);
+  assert.deepEqual(client.calls.filter(call => call.written && call.method === "pane.send_keys").map(call => call.params.keys),
+    [["right", "enter"]]);
+  assert.partialDeepStrictEqual(result, { outcome: "ok", result: { submission: "held", attachmentPaths: [path] } });
+
+  readAgent();
+  readAgent();
+  client.enqueue("pane.send_text", { result: { type: "ok" } });
+  addRead(empty);
+  addRead(partial);
+  addRead(partial);
+  client.enqueue("pane.send_keys", { result: { type: "ok" } });
+  addRead(empty);
+  assert.partialDeepStrictEqual(await send("agent.prompt", { paneId: "pane-a", text: caption, delivery: "queue",
+    attachments: [{ data: Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]).toString("base64") }] }),
+  { outcome: "ok", result: { submission: "confirmed", attachmentPaths: [path] } });
+  assert.deepEqual(client.calls.filter(call => call.written && call.method === "pane.send_keys").map(call => call.params.keys),
+    [["right", "enter"], ["tab"]]);
+});
+
+void test("Windows Codex checks the composer again before releasing a held draft", async (context) => {
+  const rule = "─".repeat(60);
+  const screen = (body: string) => [rule, `\u001b[1m›\u001b[0m ${body}`, rule].join("\n");
+  const empty = screen("\u001b[2mAsk Codex to do anything\u001b[0m");
+  const draft = screen("first message");
+  const agent = { agent: "codex", agent_status: "working", agent_session: { agent: "codex", value: "session-a" },
+    terminal_id: "term-a", pane_id: "pane-a" };
+  for (const scenario of [
+    { name: "an unclear frame followed by an empty composer releases the guard", screen: empty },
+    { name: "an unclear frame followed by a draft refuses the follow-up", screen: draft, refusal: "prompt-draft-present" },
+    { name: "an unclear frame followed by a menu refuses the follow-up",
+      screen: sidecarPromptFixture("codex-windows-approval-ansi"), refusal: "prompt-menu-open" },
+    { name: "an unclear frame followed by a failed read refuses the follow-up",
+      error: new Error("screen read failed"), refusal: "prompt-pane-unread" },
+  ] as const) {
+    const client = new FakeDaemonClient();
+    const readAgent = () => client.enqueue("agent.get", { result: { agent } });
+    const addRead = (visible: string) => {
+      readAgent();
+      client.enqueue("pane.read", { result: { read: { text: visible } } });
+    };
+    readAgent();
+    addRead(empty);
+    client.enqueue("pane.send_text", { result: { type: "ok" } });
+    addRead(draft);
+    addRead(draft);
+    client.enqueue("pane.send_keys", { result: { type: "ok" } });
+    for (const visible of [draft, draft, draft]) addRead(visible);
+    addRead("mid-redraw");
+    const settledRead = "error" in scenario ? { error: scenario.error } : { result: { read: { text: scenario.screen } } };
+    client.enqueue("pane.read", settledRead);
+    client.enqueue("agent.prompt", { result: { type: "agent_prompted", agent } });
+    client.enqueue("agent.prompt", { result: { type: "agent_prompted", agent } });
+    const clock = new FakeClock();
+    const world = actionWorld(client, { clock, platform: "win32", timer: (callback, delayMs) => {
+      const cancel = clock.timer(callback, delayMs);
+      if (delayMs <= 2_000) setImmediate(() => { clock.advance(delayMs); clock.runDueTimers(); });
+      return cancel;
+    } });
+    const send = asking(world, context.signal);
+    assert.partialDeepStrictEqual(await send("agent.prompt", { paneId: "pane-a", text: "first message", delivery: "queue" }),
+      { outcome: "ok", result: { submission: "held" } });
+    const before = client.calls.length;
+    const result = await send("agent.prompt", { paneId: "pane-a", text: "next message" });
+    if ("refusal" in scenario) {
+      assert.partialDeepStrictEqual(result, { outcome: "refused", reason: { code: scenario.refusal } }, scenario.name);
+    } else {
+      assert.partialDeepStrictEqual(result, { outcome: "ok" }, scenario.name);
+      assert.partialDeepStrictEqual(await send("agent.prompt", { paneId: "pane-a", text: "another message" }), { outcome: "ok" });
+    }
+    const followUpCalls = client.calls.slice(before);
+    assert.equal(followUpCalls.filter(call => call.method === "pane.read").length, 2, scenario.name);
+    assert.equal(followUpCalls.filter(call => call.method === "agent.prompt" && call.written).length, "refusal" in scenario ? 0 : 2);
+  }
+});
+
 void test("Rule A refuses captured permission screens, blocked status, failed reads, and unclear screens with nothing typed", async () => {
   type PermissionCase = Readonly<{
     name: string;

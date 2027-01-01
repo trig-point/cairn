@@ -3958,13 +3958,12 @@ export class ActionExecutor {
   private async checkHeldWindowsCodexDraft(entry: PendingAction, paneId: string): Promise<void> {
     const held = this.windowsCodexDrafts.get(paneId);
     if (held === undefined) return;
-    const agent = await this.paneAgent(entry, paneId, { readOnly: true });
-    if (sameDeliveryOccupant(held.agent, agent)) {
-      const screen = await this.visibleScreen(entry, paneId, { readOnly: true }, undefined, "ansi");
-      const reading = readDeliveryScreen("codex", screen);
-      if (reading.state === "draft") throw new InputLineRefusalError(reading.rows, false);
-      if (reading.state === "blocked") throw new ActionRefusalError("prompt-menu-open", "A menu or question is open");
-      if (reading.state !== "empty") throw new ActionRefusalError("prompt-pane-unread", "Could not check the previous message");
+    const startedAt = this.clock();
+    const deadline = Deadline.at(Math.min(startedAt + INPUT_LINE_CHECK_MS, entry.deadline.atMs - PROMPT_SUBMIT_REPLY_RESERVE_MS), this.clock);
+    try {
+      await this.readDeliveryScreenBeforeTyping(entry, paneId, startedAt, deadline, { initialAgent: held.agent });
+    } catch (error: unknown) {
+      if (!(error instanceof ActionRefusalError && error.code === "not-found")) throw error;
     }
     if (this.windowsCodexDrafts.get(paneId) === held) this.windowsCodexDrafts.delete(paneId);
   }
@@ -4330,7 +4329,7 @@ export class ActionExecutor {
   }
 
   private async readDeliveryScreenBeforeTyping(entry: PendingAction, paneId: string, startedAt: number, deadline: Deadline,
-    delivery?: PromptDeliveryTarget): Promise<Readonly<{ screen: string; agent: unknown }>> {
+    delivery?: Pick<PromptDeliveryTarget, "initialAgent">): Promise<Readonly<{ screen: string; agent: unknown }>> {
     let agent: unknown;
     let screen: string | undefined;
     let lineKind: PromptDeliveryAgentKind | undefined;
