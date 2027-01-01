@@ -1,6 +1,7 @@
+import { LOCAL_TOOL_HANG_CEILING_MS } from "./outside-command-limits.ts";
 import { ConfigPublicationError, type ConfigWriteOperations } from "@cairn/contract/config-writer";
 import { spawn } from "node:child_process";
-import { securePrivateDirectory } from "@cairn/host-service";
+import { createDockerBackendSelector, securePrivateDirectory } from "@cairn/host-service";
 import { randomUUID, X509Certificate } from "node:crypto";
 import { addAbortListener } from "node:events";
 import { existsSync } from "node:fs";
@@ -277,12 +278,11 @@ const SYSTEM_HEALTH_POLLING: ModelGatewayHealthPolling = {
 
 async function chooseGatewayDocker(runOn: (target: "native" | "wsl") => ModelGatewayDockerAdapter["run"],
   gateway: ModelGatewayInstallRecord | undefined, clock: AdmissionClock, signal?: AbortSignal) {
-  const evidence = hasGatewayEngineEvidence(gateway);
   const nativeRun = probeGatewayEngine(runOn("native"), clock, signal);
   const wslRun = probeGatewayEngine(runOn("wsl"), clock, signal);
   const read = async (run: ModelGatewayDockerAdapter["run"]) => {
-    const result = await run(["info", "--format", evidence ? "{{.ID}}|{{.ServerVersion}}" : "{{.ServerVersion}}"]);
-    const [id, version] = evidence ? result.stdout.trim().split("|") : [undefined, result.stdout.trim()];
+    const result = await run(["info", "--format", "{{.ID}}|{{.ServerVersion}}"]);
+    const [id, version] = result.stdout.trim().split("|");
     return { id: result.exitCode === 0 && validGatewayEngineId(id) ? id : undefined,
       result: result.exitCode === 0 ? { ...result, stdout: version ?? "" } : result, answers: result.exitCode === 0 && !!version };
   };
@@ -294,14 +294,14 @@ async function chooseGatewayDocker(runOn: (target: "native" | "wsl") => ModelGat
   const use = (backend: "native" | "wsl", { id, result }: typeof native, proven = false) =>
     ({ backend, result, reading: id === undefined ? undefined : { kind: "local" as const, id, proven } });
   const saved = gateway?.engineId;
-  if (native.answers && (saved === undefined ? !evidence || await proves(nativeRun, native.id) : native.id === saved)) return use("native", native, evidence);
+  if (native.answers && (saved === undefined ? await proves(nativeRun, native.id) : native.id === saved)) return use("native", native, true);
   const wsl = await read(wslRun);
   if (saved !== undefined && wsl.answers && wsl.id === saved) return use("wsl", wsl, true);
   if (saved !== undefined && native.answers && await proves(nativeRun, native.id)) return use("native", native, true);
   if (wsl.answers && await proves(wslRun, wsl.id)) return use("wsl", wsl, true);
   if (native.answers) return use("native", native);
   if (wsl.answers) return use("wsl", wsl);
-  return { backend: undefined, result: { exitCode: 1, stdout: "" }, native: native.result, wsl: wsl.result };
+  return undefined;
 }
 
 export function createModelGatewayDockerAdapter(platform: NodeJS.Platform, runner: DockerProgramRunner = runDockerProgram,
@@ -320,22 +320,25 @@ export function createModelGatewayDockerAdapter(platform: NodeJS.Platform, runne
   let failedServerProbes: ModelGatewayDockerAdapter["failedServerProbes"];
   const runOn = (target: "native" | "wsl"): ModelGatewayDockerAdapter["run"] => (args, mode = "capture", signal) =>
     target === "native" ? runner("docker", args, mode, signal) : runner("wsl.exe", ["--exec", "docker", ...args], mode, signal);
+  let checkSignal: AbortSignal | undefined;
+  const chooseBackend = createDockerBackendSelector((program, args) => runner(program, args, "capture", checkSignal));
   const discover = (signal?: AbortSignal, gateway?: ModelGatewayInstallRecord): Promise<DockerCommandResult> => selection ??= (async () => {
     const saved = gateway ?? (await readGateway?.())?.gateway;
-    const chosen = await chooseGatewayDocker(runOn, saved, clock, signal).catch((cause: unknown) => {
-      if (!signal?.aborted) throw cause;
-      const result: DockerCommandResult & { cause: unknown } = { exitCode: 1, stdout: "", cause };
-      return { backend: undefined, result, native: result, wsl: result };
-    });
+    const preferred = hasGatewayEngineEvidence(saved) ? await chooseGatewayDocker(runOn, saved, clock, signal)
+      .catch((cause: unknown) => { if (!signal?.aborted) throw cause; return undefined; }) : undefined;
+    const ceiling = AbortSignal.timeout(LOCAL_TOOL_HANG_CEILING_MS);
+    checkSignal = signal === undefined ? ceiling : AbortSignal.any([signal, ceiling]);
+    const chosen = preferred ?? await chooseBackend();
     backend = chosen.backend;
-    initialReading = chosen.backend === undefined ? undefined : chosen.reading;
-    if (chosen.backend === undefined) {
+    initialReading = preferred?.reading;
+    if ("wsl" in chosen && chosen.backend === undefined && chosen.wsl !== undefined) {
       failedServerProbes = { native: chosen.native, wsl: chosen.wsl };
       unavailableReason = wslDockerPermissionHint(`${chosen.wsl.stderr ?? ""}\n${chosen.wsl.stdout}`)
         ?? `Docker is missing or unreachable. Native Docker: ${dockerProbeFailure(chosen.native)}. WSL Docker: ${dockerProbeFailure(chosen.wsl)}.`;
     }
     return chosen.result;
-  })().finally(() => { if (backend === undefined) selection = undefined; });
+  })().then(result => { if (backend === undefined && checkSignal?.aborted) selection = undefined; return result; },
+    (error: unknown) => { selection = undefined; throw error; });
   const select = async (signal?: AbortSignal, gateway?: ModelGatewayInstallRecord): Promise<DockerCommandResult> => {
     signal?.throwIfAborted();
     const pending = selection;
@@ -2093,9 +2096,9 @@ async function ensureGatewayContainer(inputs: ModelGatewayResourceInputs, contai
     await recordInstallWrite(inputs.receipt, { kind: "docker", object: "container", name: container.name }, creation.created ? "created" : "pre-existing");
   }
   const resource = containerRecord(container, creation.created, creation.id);
-  const engineId = existing.exists ? undefined : await readCreatedGatewayEngine(inputs.adapter, resource, publicCaPath);
+  const createdEngine = existing.exists ? undefined : await readCreatedGatewayEngine(inputs.adapter, resource, publicCaPath);
   const previous = inputs.record.modelGateway;
-  upsertResource(inputs.record, resource, publicCaPath, serverKind(container), engineId);
+  upsertResource(inputs.record, resource, publicCaPath, serverKind(container), createdEngine);
   try { await inputs.persist(); }
   catch (error) {
     // An unconfirmed record may already name this container, so it stays.
@@ -2864,7 +2867,7 @@ function containerRecord(plan: ContainerPlan, created: boolean, id: string): Mod
 }
 
 /** `server` is set when a server container is saved, which ends that kind's missing version. */
-function upsertResource(record: InstallRecord, resource: ModelGatewayResourceRecord, publicCaPath: string, server?: ModelBalancerId, engineId?: string): void {
+function upsertResource(record: InstallRecord, resource: ModelGatewayResourceRecord, publicCaPath: string, server?: ModelBalancerId, createdEngine?: Readonly<{ id: string | undefined }>): void {
   const resources = record.modelGateway?.resources ?? [];
   const replaced = resources.find((entry) => resourceKey(entry) === resourceKey(resource));
   const updated = resources.some((entry) => resourceKey(entry) === resourceKey(resource))
@@ -2876,7 +2879,8 @@ function upsertResource(record: InstallRecord, resource: ModelGatewayResourceRec
   const onboarding = confirmed === undefined || moved === undefined ? confirmed : { ...confirmed, containerId: moved };
   const previous = { ...(server === undefined || record.modelGateway === undefined ? record.modelGateway : withMissingImage(record.modelGateway, server)) };
   delete previous.codexOnboarding;
-  record.modelGateway = { ...previous, resources: updated, publicCaPath, ...(engineId === undefined ? {} : { engineId }),
+  if (createdEngine !== undefined) delete previous.engineId;
+  record.modelGateway = { ...previous, resources: updated, publicCaPath, ...(createdEngine?.id === undefined ? {} : { engineId: createdEngine.id }),
     ...(onboarding !== undefined && updated.some((entry) => entry.kind === "container"
       && findGatewayPin("codex", entry.image) !== undefined && entry.containerId === onboarding.containerId) ? { codexOnboarding: onboarding } : {}),
   };

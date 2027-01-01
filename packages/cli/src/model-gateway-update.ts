@@ -268,8 +268,8 @@ export async function whileInterruptible(run: Pick<MoveRun, "signals">, operatio
 async function forward(run: MoveRun, start: GatewayMove): Promise<number> {
   const { adapter } = run.context;
   let move = start;
-  const step = async (next: Partial<GatewayMove>, engineId?: string) => {
-    await save(run, { ...move, ...next }, undefined, engineId);
+  const step = async (next: Partial<GatewayMove>, createdEngine?: Readonly<{ id: string | undefined }>) => {
+    await save(run, { ...move, ...next }, undefined, createdEngine);
     move = { ...move, ...next };
     stopIfInterrupted(run);
   };
@@ -284,8 +284,8 @@ async function forward(run: MoveRun, start: GatewayMove): Promise<number> {
     await docker(adapter, ["container", "rename", move.oldId, previousGatewayName(run.server.name)], "Docker could not rename the old TeamClaude.");
     await step({ step: "creating" });
     const newId = await installWait(run, "creating the new TeamClaude", run.clock, () => create(run, move));
-    const engineId = await readCreatedGatewayEngine(adapter, { ...run.server, containerId: newId }, run.record.modelGateway!.publicCaPath);
-    await step({ step: "starting", newId }, engineId);
+    const createdEngine = await readCreatedGatewayEngine(adapter, { ...run.server, containerId: newId }, run.record.modelGateway!.publicCaPath);
+    await step({ step: "starting", newId }, createdEngine);
     await docker(adapter, ["container", "start", newId], "Docker could not start the new TeamClaude.");
     await verify(run, move, newId);
     stopIfInterrupted(run);
@@ -633,8 +633,12 @@ function gatewayRecordWriter(path: string, record: InstallRecord, { platform, wr
 }
 
 /** An unconfirmed write is read back: nothing is removed on a step the record may not hold. */
-async function save(run: MoveRun, move: GatewayMove | undefined, resources = run.record.modelGateway!.resources, engineId?: string): Promise<void> {
-  const next = { ...run.record.modelGateway!, resources, ...(engineId === undefined ? {} : { engineId }) };
+async function save(run: MoveRun, move: GatewayMove | undefined, resources = run.record.modelGateway!.resources, createdEngine?: Readonly<{ id: string | undefined }>): Promise<void> {
+  const next = { ...run.record.modelGateway!, resources };
+  if (createdEngine !== undefined) {
+    if (createdEngine.id === undefined) delete next.engineId;
+    else next.engineId = createdEngine.id;
+  }
   if (move === undefined) delete next.move;
   else next.move = move;
   await persistGateway(run, next);

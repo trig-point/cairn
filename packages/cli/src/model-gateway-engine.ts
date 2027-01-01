@@ -3,6 +3,7 @@ import { DOCKER_ENGINE_ID_ARGS, validGatewayEngineId, type ModelGatewayContainer
 import type { GatewayEngineReading, ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
 import { withinGatewayReadiness } from "./model-gateway-dashboard.ts";
 import type { AdmissionClock } from "./admission-probe.ts";
+import { WSL_HOLDER_START_MILLISECONDS } from "./outside-command-limits.ts";
 
 type Run = ModelGatewayDockerAdapter["run"];
 
@@ -10,15 +11,17 @@ export function hasGatewayEngineEvidence(gateway: ModelGatewayInstallRecord | un
   return gateway?.engineId !== undefined || gateway?.resources.some(entry => entry.kind === "container" && entry.containerId !== undefined) === true;
 }
 
-// Four sequential probes must fit inside setup's five-second check.
-const ENGINE_PROBE_MILLISECONDS = 1_000;
-
 export function probeGatewayEngine(run: Run, clock: AdmissionClock, caller?: AbortSignal): Run {
-  return (args, mode) => withinGatewayReadiness(clock, clock.now() + ENGINE_PROBE_MILLISECONDS,
-    signal => run(args, mode, signal), false, caller).catch((cause: unknown) => {
-    caller?.throwIfAborted();
-    return { exitCode: 127, stdout: "", stderr: "Docker did not answer", cause };
-  });
+  // WSL may have to start before Docker can answer.
+  let remaining = WSL_HOLDER_START_MILLISECONDS;
+  return (args, mode) => {
+    const started = clock.now();
+    return withinGatewayReadiness(clock, started + remaining, signal => run(args, mode, signal), false, caller)
+      .catch((cause: unknown) => {
+        caller?.throwIfAborted();
+        return { exitCode: 127, stdout: "", stderr: "Docker did not answer", cause };
+      }).finally(() => { remaining -= clock.now() - started; });
+  };
 }
 
 export async function inspectLocalEngine(run: Run, gateway: ModelGatewayInstallRecord | undefined, signal?: AbortSignal,
@@ -42,9 +45,9 @@ export async function inspectLocalEngine(run: Run, gateway: ModelGatewayInstallR
 }
 
 export async function readCreatedGatewayEngine(adapter: ModelGatewayDockerAdapter, resource: ModelGatewayContainerRecord,
-  publicCaPath: string): Promise<string | undefined> {
+  publicCaPath: string): Promise<Readonly<{ id: string | undefined }>> {
   const reading = await adapter.inspectEngine?.({ resources: [resource], publicCaPath });
-  return reading?.kind === "local" && reading.proven ? reading.id : undefined;
+  return { id: reading?.kind === "local" && reading.proven ? reading.id : undefined };
 }
 
 export async function saveGatewayEngine(record: InstallRecord, reading: GatewayEngineReading | undefined,
