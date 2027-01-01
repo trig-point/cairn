@@ -109,6 +109,38 @@ void test("a retry uses a new number only after the earlier attempt fails", asyn
   assert.deepEqual(remote.calls.map(call => call.request.attempt), [1, 2]);
 });
 
+void test("a completed attempt cannot be retried", async context => {
+  const remote = await gateway(context, () => ({ stepResult: DONE }));
+  assert.deepEqual(await remote.ask("dispatch"), { ...DONE, attempt: 1 });
+  await assert.rejects(remote.ask("dispatch", { retryAfter: 1 }), /retry does not follow a failed attempt/u);
+  assert.deepEqual(remote.calls.map(call => call.request.attempt), [1]);
+});
+
+void test("dispatch cannot replace an interrupted cancel", async context => {
+  const remote = await gateway(context, () => ({ stepResult: DONE }));
+  const interrupt = () => { throw new Error("Program interrupted"); };
+  await assert.rejects(remote.ask("dispatch", { report: interrupt }), /Program interrupted/u);
+  await assert.rejects(remote.ask("cancel", { report: interrupt }), /Program interrupted/u);
+  await assert.rejects(remote.ask("dispatch"), /attempt is still waiting/u);
+  assert.equal((await readHostGatewaySteps(remote.environment))?.steps[0]?.action, "cancel");
+  assert.deepEqual(remote.calls, []);
+});
+
+void test("an abort during a gateway step keeps its original reason", async context => {
+  const remote = await gateway(context, () => undefined);
+  const stop = new AbortController();
+  const reason = new Error("Go back");
+  await assert.rejects(remote.ask("dispatch", { signal: stop.signal, report: () => stop.abort(reason) }), error => error === reason);
+  assert.deepEqual(remote.calls, []);
+});
+
+void test("gateway wait progress uses elapsed time from the injected clock", async context => {
+  const remote = await gateway(context, (_call, turn) => ({ stepResult: turn === 1 ? { status: "running" } : DONE }));
+  const lines: string[] = [];
+  await remote.ask("dispatch", { report: line => { lines.push(line); } });
+  assert.deepEqual(lines, ["Waiting for restart on new (0s).", "Waiting for restart on new (2s)."]);
+});
+
 void test("rollback can read a completed restart after a later step", async context => {
   const remote = await gateway(context, () => ({ stepResult: DONE }));
   assert.deepEqual(await remote.ask("dispatch"), { ...DONE, attempt: 1 });
@@ -130,7 +162,14 @@ void test("a new move starts its own attempt sequence", async context => {
 void test("an absent machine is named and its step keeps the attempt when it returns", async context => {
   let present = false;
   const remote = await gateway(context, () => present ? { stepResult: DONE } : undefined);
-  await assert.rejects(remote.ask("dispatch"), (error: unknown) => error instanceof MachineNotReached && /Waiting for restart on new/u.test(error.message));
+  await assert.rejects(remote.ask("dispatch"), (error: unknown) => {
+    assert.ok(error instanceof MachineNotReached);
+    assert.match(error.message, /Waiting for restart on new/u);
+    assert.ok(error.cause instanceof MachineNotReached);
+    assert.ok(error.cause.cause instanceof MachineNotReached);
+    assert.match(error.cause.cause.message, /no answer/u);
+    return true;
+  });
   present = true;
   assert.deepEqual(await remote.ask("dispatch"), { ...DONE, attempt: 1 });
   assert.deepEqual(remote.calls.map(call => call.request.attempt), [1, 1, 1]);

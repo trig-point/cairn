@@ -127,6 +127,7 @@ export async function askGatewayStep(machine: string, call: GatewayStepOperation
   try {
     return await followGatewayStep(machine, call, environment, options, label);
   } catch (error) {
+    if (options.signal?.aborted && error === options.signal.reason) throw error;
     const detail = error instanceof Error ? error.message : String(error);
     if (error instanceof MachineNotReached) throw new MachineNotReached(`${label}: ${detail}`, { cause: error });
     throw new Error(`${label}: ${detail}`, { cause: error });
@@ -155,8 +156,9 @@ async function followGatewayStep(machine: string, { action, request }: GatewaySt
   const persist = (step: HostGatewayStep) => saveHostGatewaySteps([...steps.filter(savedStep => savedStep !== previous), step], environment, operations);
   if (!isDeepStrictEqual(current, previous)) await persist(current);
   else await confirmConfigFileSurvives(hostGatewayStepsPath(environment), operations);
+  const started = clock.now();
   const finished = current.finished ?? await waitForGatewayStep(machine, { action, request: current.request }, environment, clock, signal,
-    () => report?.(`${label}.`));
+    () => report?.(`${label} (${String(Math.floor((clock.now() - started) / 1_000))}s).`));
   if (current.finished === undefined) await persist({ ...current, finished });
   return { ...finished.result, attempt: current.request.attempt,
     ...(action === "cancel" || finished.prepareFacts === undefined ? {} : { prepareFacts: finished.prepareFacts }) };
@@ -164,7 +166,7 @@ async function followGatewayStep(machine: string, { action, request }: GatewaySt
 
 async function waitForGatewayStep(machine: string, stepCall: GatewayStepCall, environment: ConfigEnvironment, clock: RetryClock,
   signal: AbortSignal, report: () => void): Promise<FinishedGatewayStep> {
-  let missed = false;
+  let missed: MachineNotReached | undefined;
   for (;;) {
     report();
     try {
@@ -172,7 +174,7 @@ async function waitForGatewayStep(machine: string, stepCall: GatewayStepCall, en
       const answer = await askMachine({ machine, save: null, stepCall }, environment, clock, signal);
       const result = answer.stepResult;
       if (result === undefined) throw new Error("The participant did not answer the gateway step.");
-      missed = false;
+      missed = undefined;
       if (result.status === "done" || result.status === "failed") {
         const { prepareFacts } = answer;
         const { action, request } = stepCall;
@@ -184,8 +186,9 @@ async function waitForGatewayStep(machine: string, stepCall: GatewayStepCall, en
         return { result, prepareFacts };
       }
     } catch (error) {
-      if (!(error instanceof MachineNotReached) || missed) throw error;
-      missed = true;
+      if (!(error instanceof MachineNotReached) || (signal.aborted && error === signal.reason)) throw error;
+      if (missed !== undefined) throw new MachineNotReached(error.message, { cause: missed });
+      missed = error;
     }
     await clock.wait(LOOK_FOR_ANSWER_MILLISECONDS, signal);
   }
