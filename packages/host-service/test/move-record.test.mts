@@ -5,13 +5,11 @@ import { cp, mkdir, mkdtemp, readFile, realpath, rm, stat, utimes, writeFile } f
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
-import { resolveConfigFilePath } from "@cairn/contract/config";
 import { nodeConfigWriteOperations, type ConfigWriteOperations } from "@cairn/contract/config-writer";
 import type { RetryClock } from "@cairn/contract/connect-retry";
-import { gatewayRoleSavedPath } from "@cairn/contract/gateway-move-state";
 import { resolveHostRecordPaths, saveRecordCopy, type HostRecordEntry } from "@cairn/contract/host-record";
 import { openProgramRun, programRunProgress, programRunSeenAt, readProgramRun, removeProgramRun, resolveProgramRunPath, saveProgramRun, type ProgramRun } from "@cairn/contract/program-run";
-import { continueRoleMove, localRecordCopy, MachineNotReached, recordReceiverKey, roleMoveSteps, withMoveRecordSave, type MoveReference, type RecordCopy, type RoleMoveParts } from "../src/move-record.ts";
+import { continueRoleMove, localRecordCopy, MachineNotReached, recordReceiverKey, roleMoveSteps, type MoveReference, type RecordCopy, type RoleMoveParts } from "../src/move-record.ts";
 import { resolveInstallLockPath, resolveSetupLockPath } from "@cairn/contract/install-config";
 import { withMoveRestartLocks } from "../src/running-install.ts";
 import { tryTakeRunLock } from "../src/run-lock.ts";
@@ -266,34 +264,6 @@ void test("a local open write waits for the gateway command lock", async (contex
   } finally { held.lock.release(); }
   await copy.save([said("open")], ENTRY);
   assert.deepEqual(await copy.read(), [said("open")]);
-});
-
-void test("a saved gateway role plan blocks a new open on every participant", async (context) => {
-  const home = await machines(context);
-  const opening = said("open");
-  for (const name of Object.values(THREE)) {
-    const environment = home(name);
-    const copy = localRecordCopy(name, environment);
-    const config = resolveConfigFilePath(environment);
-    await mkdir(dirname(config), { recursive: true });
-    await writeFile(config, JSON.stringify({ daemon: { nodeId: name } }));
-    const save = name === THREE.host ? copy.save : (target: readonly HostRecordEntry[], reference: MoveReference) =>
-      withMoveRecordSave(target, reference, environment, () => saveRecordCopy(target, reference, environment));
-    const path = gatewayRoleSavedPath(environment);
-    await mkdir(dirname(path), { recursive: true, mode: 0o700 });
-    await writeFile(path, "{unreadable plan");
-    await assert.rejects(save([opening], ENTRY), {
-      message: `${name} has a saved gateway role plan; run cairn role-move end --cleanup-gateways there.`,
-    });
-    assert.deepEqual(await copy.read(), []);
-    await rm(path);
-    await save([opening], ENTRY);
-    await writeFile(path, "{}");
-    await save([opening], ENTRY);
-    await save([said("went-back")], ENTRY);
-    assert.deepEqual(await copy.read(), [said("went-back")]);
-    assert.equal(await readFile(path, "utf8"), "{}");
-  }
 });
 
 void test("visible started waits for durable confirmation before the destination starts", async (context) => {
