@@ -233,12 +233,21 @@ export function providerAccountOptions(
 /** A machine that a move's last steps left out would refuse installs for good, so it asks the host how its running move ended. */
 export function followHostOnMoves(environment: NodeJS.ProcessEnv, onDiagnostic: (message: string, error?: unknown) => void,
   localNodeId: string): NonNullable<FleetConnectorOptions["recordedMove"]> {
+  const pending = new Set<Promise<void>>();
+  let stopped = false;
   return {
     open: () => {
       const move = readRunningMoveSync(environment);
       return move === undefined || move === "unread" ? undefined : { role: move.role, number: move.number };
     },
-    ended: (move) => void followMoveEnd(move, environment, localNodeId).catch((error: unknown) => onDiagnostic("The end of a move wasn't saved.", error)),
+    ended: (move) => {
+      if (stopped) return;
+      const work = followMoveEnd(move, environment, localNodeId)
+        .then(() => undefined, (error: unknown) => onDiagnostic("The end of a move wasn't saved.", error))
+        .finally(() => pending.delete(work));
+      pending.add(work);
+    },
+    stop: () => { stopped = true; return Promise.all(pending).then(() => undefined); },
   };
 }
 
