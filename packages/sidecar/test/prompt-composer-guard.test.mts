@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { stripVTControlCharacters } from "node:util";
 import test from "node:test";
+import { readDeliveryScreen, readIdleEmptyComposer, readInputLine } from "@cairn/connector";
+import { styledCharacters } from "@cairn/contract";
 import type { AgentStateMessage, ServerMessage, SessionPromptMessage, SupportedAgentKind } from "@cairn/contract";
 import type { UplinkActionName } from "@cairn/contract/fleet";
 import type { FeedConsumer } from "../src/feed/index.ts";
@@ -26,6 +28,29 @@ const OWNER_ID = "owner-a";
 const NO_EXPIRY_SCHEDULER: LeaseScheduler = () => () => undefined;
 const REMOTE_CAPABILITIES = ["pane.input", "agent.prompt", "pane.keys"] as const satisfies readonly UplinkActionName[];
 const hang = { timeout: TEST_HANG_CEILING_MILLISECONDS };
+
+void test("terminal paint tracks reverse video and its resets around extended colors", () => {
+  const characters = styledCharacters("\u001b[7mA\u001b[38;2;7;27;0mB\u001b[27mC\u001b[7mD\u001b[0mE");
+  assert.deepEqual(characters?.map(({ reverse }) => reverse), [true, true, false, true, false]);
+});
+
+void test("Claude readers distinguish highlighted hints from drafts", () => {
+  const rule = "─".repeat(60);
+  const cases = [
+    ["recorded hint", "\u001b[0m\u001b[7mS\u001b[0m\u001b[2mend a message to try again\u001b[0m", "empty", "ready", "empty", false],
+    ["ordinary hint", "\u001b[2mAsk a question\u001b[0m", "empty", "ready", "empty", false],
+    ["single cursor letter", "\u001b[7mS\u001b[0m", "text", "draft", "draft", true],
+    ["cursor on first typed letter", "\u001b[7mS\u001b[0mend", "text", "draft", "draft", true],
+    ["typed with completion", "Send\u001b[2m a message\u001b[0m", "text", "draft", "draft", true],
+    ["cursor on completion", "Send \u001b[7;2ma\u001b[0;2m message\u001b[0m", "text", "draft", "draft", true],
+    ["queued hint", "\u001b[2mPress up to edit queued messages\u001b[0m", "empty", "queued", "empty", false],
+  ] as const;
+  for (const [name, content, input, idle, delivery, occupied] of cases) {
+    const screen = [rule, `❯\u00a0${content}\r`, rule].join("\n");
+    assert.deepEqual([readInputLine(screen).state, readIdleEmptyComposer(screen), readDeliveryScreen("claude", screen).state,
+      occupiedLineReason(screen, "claude") !== undefined], [input, idle, delivery, occupied], name);
+  }
+});
 
 type Settlement =
   | Readonly<{ outcome: "ok"; submission?: "held"; onDispatch?: (() => void) | undefined }>
