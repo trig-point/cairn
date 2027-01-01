@@ -42,7 +42,7 @@ function board(context: TestContext) {
   };
   const linesAt = (minute: number) => { const lines = boardListLines(answer(minute), (stamp) => stamp.slice(11, 16)); 
     const start = lines.findIndex((line) => line.startsWith("What happened"));
-    assert.equal(lines[start + 1], "  Shows what Cairn has stored. Something that was there only briefly, or while a machine or the host was away, can be missing. A lane stands only where it was first and last seen. Of an open pull request only the last review round is stored, and of a ticket only the last approach check.");
+    assert.equal(lines[start + 1], "  Shows what Harborwall has stored. Something that was there only briefly, or while a machine or the host was away, can be missing. A lane stands only where it was first and last seen. Of an open pull request only the last review round is stored, and of a ticket only the last approach check.");
     return lines.slice(start + 2); };
   return { run, on, pass, step, status, reviews, answer, linesAt };
 }

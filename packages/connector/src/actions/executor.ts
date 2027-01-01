@@ -42,7 +42,7 @@ import type { AgentProcessReader, ProcessReadBounds } from "../agent-process-rea
 import { PROFILE_BINDING_LIMIT, type AttemptReceipt, type FallbackStartWrite, type LaunchProofTarget, type ProfileLaunchSource, type ReadyProof, type StartAttempts } from "./start-attempts.ts";
 import { prepareWindowsLaneEnvironment } from "../windows-lane-environment.ts";
 import { GITHUB_GIT_RELAY_UNAVAILABLE, GitHubWorktreeRefusal, agentStartEnvironment, githubLaneGitOverride, githubLaneLaunchSetup, githubLaneProof, githubWithoutRepository, readGitRelayRoute, posixAgentStartEnvironment, prepareWindowsGitHubShell, probeGitHubWorktree, requireExpectedRepository, skipGitHubLaneSetup, type AgentStartEnvironment, type FinishGitHubWorktree, type GitHubWorktree } from "../github-lane-environment.ts";
-import { endWindowsProcesses, readWindowsProcessStatuses, readWindowsProcessTable, type WindowsSwitchEnd, type WindowsProcessEnding, type WindowsProcessIdentity, type WindowsStatusRead } from "../windows-process-end.ts";
+import { endWindowsProcesses, readWindowsProcessStatuses, readWindowsProcessTable, type WindowsEndOptions, type WindowsProcessEnding, type WindowsProcessIdentity, type WindowsStatusRead } from "../windows-process-end.ts";
 import { ParentLinksWriteError } from "../agent-parent-links.ts";
 import { readClaudeProfileSession, refuseClaudeProfileResume, type ClaudeInvocation } from "../claude-profile-launch.ts";
 import { PaidStartRefusal, paidStartAccount, recordedPaidKey, recordPaidSession, type LaunchAccount } from "../paid-conversations.ts";
@@ -58,7 +58,7 @@ import type { SettingsBypass } from "../claude-settings-launch.ts";
 import { claudeModeArgument, type KeptClaudeMode } from "../claude-mode.ts";
 import { agentProcessId, flagValues, foregroundProcessSummary, geminiProcessPermissionMode, harnessArgv, harnessCwd, programName, settingsFilePath } from "../launch-readback.ts";
 import { modelRefusalWords, runAgentSwitch, settleAgentSwitches, type MissingCancel, type SwitchEndWrites } from "../agent-switch-action.ts";
-import type { CancelSwitchOutcome, SavedSwitch, SaveSwitchChecks, SaveSwitchOutcome, SwitchedLaunch } from "../agent-identities.ts";
+import type { CancelSwitchOutcome, SavedHarnessEnd, SavedSwitch, SaveSwitchChecks, SaveSwitchOutcome, SwitchedLaunch } from "../agent-identities.ts";
 import type { AgentSwitchActionPayload, AgentSwitchActionResult } from "@cairn/contract/fleet";
 import { markedProcess, nativeLaunchTarget, prepareManagedLauncher, READY_SETTLE_MS, readyRow, retireLauncherAfterExit, shellArguments,
   type LaunchMarker, type PreparedManagedLauncher,
@@ -215,7 +215,7 @@ import type {
   SavedLaunchSettings,
   SessionSettings,
 } from "../agent-identities.ts";
-import { providerTupleValue, switchOpen } from "../agent-identities.ts";
+import { holdsHarnessRestart, providerTupleValue, switchOpen } from "../agent-identities.ts";
 import { CodexThreadError, type OpenCodexThread } from "../codex-thread.ts";
 import type { MuseLaunch } from "../muse-launch-env.ts";
 import { isMuseSentence } from "../muse-restart.ts";
@@ -536,7 +536,7 @@ export type ActionExecutorOptions = Readonly<{
   /** The kill report's reads count here, never against maxOutstandingActions. */
   maxObservationActions?: number;
   /** Ends pane processes on Windows after a close, by pid and start time; replaced in tests. */
-  endProcesses?: (targets: readonly WindowsProcessIdentity[], options?: WindowsSwitchEnd) => Promise<WindowsProcessEnding>;
+  endProcesses?: (targets: readonly WindowsProcessIdentity[], options?: WindowsEndOptions) => Promise<WindowsProcessEnding>;
   /** Replaces the real check, for tests. */
   processAlive?: (pid: number) => boolean;
   /**
@@ -632,6 +632,7 @@ export type AgentIdentityPort = Readonly<{
   forget(cairnAgentId: string, expectedLaunchId?: string): Promise<boolean>;
   /** Absent, agent.switch is not served. */
   saveSwitch?: (candidate: AgentIdentityRecord & Readonly<{ switch: SavedSwitch }>, checks?: SaveSwitchChecks) => Promise<SaveSwitchOutcome>;
+  updateHarnessEnd?: (id: string, change: (record: AgentIdentityRecord) => SavedHarnessEnd | null | undefined) => Promise<boolean>;
   cancelSwitch?: (switchId: string, assertWanted?: () => void, unmark?: boolean, keepClosed?: boolean) => Promise<CancelSwitchOutcome>;
   peek?: () => AgentIdentityStoreRead;
   updateSwitch?: (switchId: string, change: (saved: SavedSwitch) => SavedSwitch | undefined) => Promise<void>;
@@ -1186,6 +1187,7 @@ const DAEMON_NO_EFFECT_REFUSALS: Readonly<
   // The restart list reads the connector's marks and its last agent list.
   "agent.restarts": new Map(),
   "agent.switch": new Map(),
+  "agent.harness.end": new Map(),
   // It reads a session's transcript and the saved launch.
   "agent.settings.read": new Map(),
   // It reads the balancer's model list through the paid port.
@@ -1544,7 +1546,8 @@ export class ActionExecutor {
     this.appAgent = options.appAgent;
     this.supportedActions = new Set(
       (options.supportedActions ?? UPLINK_ACTION_NAMES).filter((actionName) =>
-        (this.appAgent !== undefined || !APP_AGENT_ACTIONS.some(action => action === actionName)) && (actionName !== "review-round.checkpoint" || this.reviewRoundCheckpoint !== undefined)
+        actionName !== "agent.harness.end"
+        && (this.appAgent !== undefined || !APP_AGENT_ACTIONS.some(action => action === actionName)) && (actionName !== "review-round.checkpoint" || this.reviewRoundCheckpoint !== undefined)
         && (actionName !== "review-round.write" || (this.reviewRoundWrite !== undefined && (options.platform ?? process.platform) !== "win32"))
         && (!["agent.start.attempt", "bulk-move.hold"].includes(actionName) || this.startAttempts !== undefined)
         && (!["lane.copy", "lane.copies"].includes(actionName) || this.laneCopies !== undefined)
@@ -1634,7 +1637,7 @@ export class ActionExecutor {
         && actionName !== "agent.rename" && actionName !== "agent.parent.set" && actionName !== "agent.ticket.set" && actionName !== "agent.start.attempt"
         && actionName !== "bulk-move.hold" && actionName !== "review-round.write" && actionName !== "review-round.checkpoint"
         && actionName !== "corpus.approval.read" && actionName !== "corpus.approval.save" && actionName !== "agent.restarts" && actionName !== "agent.command.proof" && actionName !== "agent.compact.proof" && actionName !== "agent.settings.read"
-        && actionName !== "agent.sessions.tokens"
+        && actionName !== "agent.sessions.tokens" && actionName !== "agent.harness.end"
         && (!["directory.list", "directory.resolve"].includes(actionName) || hasConfiguredRoot)
         && (actionName !== "agent.sessions.list" || this.servesSessionLists())
         && (actionName !== "corpus.write" || this.corpusPublisher !== undefined)
@@ -6736,7 +6739,7 @@ export class ActionExecutor {
     return this.wallClock().getTime();
   }
 
-  private endCapturedProcesses(targets: readonly WindowsProcessIdentity[], options?: WindowsSwitchEnd): Promise<WindowsProcessEnding> {
+  private endCapturedProcesses(targets: readonly WindowsProcessIdentity[], options?: WindowsEndOptions): Promise<WindowsProcessEnding> {
     return this.endProcesses(targets, options);
   }
 
@@ -10600,6 +10603,16 @@ export class ActionExecutor {
     return imagePrompt !== undefined && imagePrompt !== entry;
   }
 
+  private daemonWriteConflict(entry: PendingAction, method: string, params: Readonly<Record<string, unknown>>): "busy" | "source-held" | undefined {
+    const local = this.localResumes.get(entry.request.requestId)?.target;
+    if ((method === "agent.start" || method === "pane.send_input") && local?.unasked === true) {
+      const stored = this.identities?.peek?.();
+      if (stored?.kind === "ok" && sessionRecords(stored.records, local)
+        .some(record => holdsHarnessRestart(record, local.switchId === record.switch?.id ? record.switch : undefined))) return "source-held";
+    }
+    return !MANAGED_LAUNCH_READS.has(method) && this.conflictsWithManagedLaunch(entry, params) ? "busy" : undefined;
+  }
+
   private async requestDaemon(
     entry: PendingAction,
     method: string,
@@ -10635,10 +10648,8 @@ export class ActionExecutor {
           const pane = params.pane_id ?? params.target;
           if (hooks?.readOnly !== true && this.conflictsWithImagePrompt(entry, method, pane)) return { kind: "busy" };
           try {
-            if (!MANAGED_LAUNCH_READS.has(method)
-              && this.conflictsWithManagedLaunch(entry, params)) {
-              return { kind: "busy" };
-            }
+            const conflict = this.daemonWriteConflict(entry, method, params);
+            if (conflict !== undefined) return { kind: conflict };
             // A plain terminal runs no agent, so neither the relay nor a bulk move holds it.
             const startsAgentPane = method === "workspace.create" && entry.request.action !== "terminal.open";
             if (startsAgentPane && this.startAttempts !== undefined && this.startAttempts.sourceHold() !== null) {

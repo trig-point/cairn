@@ -41,6 +41,7 @@ import type { SnapshotFile } from "../src/seat-snapshot.ts";
 import { commitMessages, createReviewSnapshot, excludedNotice, ReviewContextOverflow, snapshotGitEnvironment, type PatchExclusion, type ReviewSnapshotCache } from "../src/seat-snapshot.ts";
 import { gatewayConnectionBroke } from "../src/core/rate-limit-retry.ts";
 import { openSeatTransport, providerEndpoint, SeatConnectionClosedBeforeSend, SeatListenerUnconfirmed, SeatRequestNotSent, streamDoneWatcher } from "../src/seat-transport.ts";
+import { listenerFailureExit } from "../src/seat-listener-owner.ts";
 import { discoverSeatTools, seatToolDependencies, trustedSeatPath } from "../src/seat-tools.ts";
 import { isSeatProviderError, retryIdleSeat, type ReviewSeatResult } from "../src/seat-launcher.ts";
 import { subscriptionJudgeIdentity } from "../src/judge-identity-node.ts";
@@ -2509,6 +2510,27 @@ void test("the guarded transport identifies gateway resets before and after send
   }
 });
 
+void test("listener guard reasons reach the seat failure", { skip: unsupportedCredentialPlatform }, async context => {
+  const scratch = realpathSync.native(mkdtempSync(join(tmpdir(), "cairn-listener-reasons-")));
+  context.after(() => rmSync(scratch, { recursive: true, force: true }));
+  const executable = join(scratch, "guard-stand-in.mts");
+  writeFileSync(executable, `#!${process.execPath}\nprocess.stdin.resume(); process.stdin.on("end", () => process.exit(Number(process.argv[4])));\n`);
+  chmodSync(executable, 0o700);
+  const original = Object.getOwnPropertyDescriptor(process, "execPath")!;
+  Object.defineProperty(process, "execPath", { ...original, value: executable });
+  context.after(() => Object.defineProperty(process, "execPath", original));
+  for (const reason of ["owner reading unavailable", "owner reading failed", "wrong owner", "owner not visible before deadline",
+    "ambiguous socket rows", "malformed socket row", "socket holder unreadable",
+    "account unavailable", "invalid owner deadline", "invalid connection"] as const) {
+    const baseUrl = `http://127.0.0.1:${listenerFailureExit(reason)}/v1`;
+    const endpoint = new URL("/v1/chat/completions", baseUrl);
+    const credentialHeaderFile = writeOwnerCredential(createCredentialDirectory(scratch), "gateway", endpoint, "fixture-only");
+    const send = openSeatTransport({ kind: "gateway", baseUrl, credentialHeaderFile }, endpoint, context.signal);
+    await assert.rejects(send(endpoint.href, { method: "POST", body: "{}" }), error =>
+      error instanceof SeatListenerUnconfirmed && error.message === `Seat route listener could not be confirmed: ${reason}`);
+  }
+});
+
 void test("launches a pinned seat and isolates credential and route failures", { skip: unsupportedCredentialPlatform }, async (context) => {
   const scratch = realpathSync.native(mkdtempSync(join(tmpdir(), "cairn-seat-test-")));
   context.after(() => rmSync(scratch, { recursive: true, force: true }));
@@ -2756,7 +2778,8 @@ void test("launches a pinned seat and isolates credential and route failures", {
     const live = writeOwnerCredential(createCredentialDirectory(scratch), "gateway", new URL("/v1/chat/completions", unheld), "fixture-only");
     const refused = await launchReviewSeat({ ...options, providerUrls: { gateway: unheld }, ownerCeilingMs: 2_000,
       route: { kind: "gateway", baseUrl: unheld.href, credentialHeaderFile: live } });
-    assert.equal(refused.status === "unavailable" && refused.reason, "Seat route listener could not be confirmed");
+    assert.equal(refused.status === "unavailable" && refused.reason,
+      "Seat route listener could not be confirmed: owner not visible before deadline");
     // A control connection that does write shows the worker's count would catch bytes sent to it.
     const control = createConnection({ host: "127.0.0.1", port }).end("abc");
     context.after(() => control.destroy());

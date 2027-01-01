@@ -86,6 +86,7 @@ const EXPECTED_ROWS: ReadonlyArray<
   { action: "agent.restarts", mutation: false, scope: "read", evidence: "none" },
   { action: "lane.copies", mutation: false, scope: "read", evidence: "none" },
   { action: "agent.switch", mutation: true, scope: "spawn", evidence: "none" },
+  { action: "agent.harness.end", mutation: true, scope: "operator", evidence: "none" },
   { action: "agent.settings.read", mutation: false, scope: "read", evidence: "none" },
   { action: "agent.paid-model.read", mutation: false, scope: "read", evidence: "none" },
   { action: "agent.command.proof", mutation: false, scope: "read", evidence: "none" },
@@ -812,7 +813,7 @@ void test("every mutation that names a pane passes the terminal write check befo
   // Written out so that a new mutation fails here until someone decides whether it names a pane.
   const namesPane: Readonly<Record<string, boolean>> = {
     "pane.input": true, "agent.prompt": true, "pane.keys": true, "pane.close": true, "pane.resize": true, "terminal.close": true, "terminal.run": true,
-    "agent.start": true, "agent.forget": true, "agent.rename": true, "agent.parent.set": true, "agent.ticket.set": true,
+    "agent.start": true, "agent.forget": true, "agent.harness.end": true, "agent.rename": true, "agent.parent.set": true, "agent.ticket.set": true,
     "bulk-move.hold": false, "lane.copy": false, "agent.start.attempt": false, "agent.switch": false, "workspace.create": false, "review-round.write": false,
     "app-agent.turn.start": false,
     "app-agent.tool.result": false,
