@@ -42,11 +42,11 @@ export function stalledReader(readers: BoardPassReaders, access: TrackedWorkAcce
       return facts.inputs.flatMap<NonNullable<SummaryDetail["stalled"]>[number]>((ticket) => {
         const member = members.get(ticket.issue);
         if (member?.postMergeStatus !== undefined || ("value" in ticket.ticket && ticket.ticket.value.category !== "started")) return [];
+        if (ticket.lanes.seen.length > 0 || facts.knownOpen.has(ticket.issue)) return [];
         const title = member?.title ?? detail.keel?.tasks.find((task) => task.ticket?.identifier === ticket.key)?.title ?? ticket.key;
         const row = { key: ticket.key, title };
         if ("doubt" in ticket.ticket) return [{ ...row, reason: "tickets-not-read" as const }];
         const open = openOnes(ticket);
-        if (ticket.lanes.seen.length > 0 || facts.knownOpen.has(ticket.issue)) return [];
         if (ticket.unconfirmed === "held") return [{ ...row, reason: "start-not-confirmed" as const }];
         if (ticket.lanes.lastSeenOn.length > 0) return [{ ...row, reason: "lane-not-visible" as const }];
         if (ticket.unconfirmed !== "none" || !areLanesRead(ticket)) return [{ ...row, reason: "lanes-not-read" as const }];

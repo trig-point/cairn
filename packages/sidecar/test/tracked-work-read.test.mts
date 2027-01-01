@@ -169,7 +169,7 @@ void test("a summary reports started tickets using the board's current answers",
     run.commit(BOARD_PROJECT, { role: "project" }, { snapshot: project.confirmed.snapshot });
     run.commit(BOARD_PROJECT, scope, { snapshot: plan.confirmed.snapshot });
   };
-  const cases = ["open prerequisite", "outside plan", "unread pull requests", "failed pull requests", "failed plan", "stale plan", "failed membership", "stale membership", "lanes not set up", "roster not sent", "host starting", "post-merge", "readers missing", "questions unread", "reader throws", "membership before start", "team keys unread", "plan-only started"] as const;
+  const cases = ["open prerequisite", "outside plan", "unread pull requests", "failed pull requests", "failed plan", "stale plan", "failed membership", "stale membership", "lanes not set up", "roster not sent", "host starting", "post-merge", "readers missing", "questions unread", "reader throws", "membership before start", "team keys unread", "plan-only started", "member title", "plan-only title"] as const;
   const expected = {
     "open prerequisite": [{ key: "TEST-1", title: "TEST-1" }],
     "outside plan": [{ key: "TEST-1", title: "TEST-1" }],
@@ -189,15 +189,25 @@ void test("a summary reports started tickets using the board's current answers",
     "membership before start": null,
     "team keys unread": null,
     "plan-only started": [{ key: "TEST-1", title: "TEST-1" }],
+    "member title": [{ key: "TEST-1", title: "Member title" }],
+    "plan-only title": [{ key: "TEST-1", title: "Plan title" }],
   } satisfies Record<(typeof cases)[number], unknown>;
   for (const scenario of cases) await context.test(scenario, async (inner) => {
-    const run = boardHost(inner, scenario === "plan-only started" ? { "TEST-2": "unstarted" } : { "TEST-1": "started", "TEST-2": "unstarted" }, scenario === "outside plan" ? [] : ["TEST-1", "TEST-2"]);
-    if (scenario === "plan-only started") run.outside("TEST-1", "started");
+    const planOnly = scenario === "plan-only started" || scenario === "plan-only title";
+    const run = boardHost(inner, planOnly ? { "TEST-2": "unstarted" } : { "TEST-1": "started", "TEST-2": "unstarted" }, scenario === "outside plan" ? [] : ["TEST-1", "TEST-2"]);
+    if (planOnly) run.outside("TEST-1", "started");
     if (scenario === "membership before start") run.now += 1;
     if (scenario !== "unread pull requests") run.links("TEST-1");
     if (scenario === "failed pull requests") {
       run.links("TEST-1", 7);
       run.fail(boardPull(7), { role: "pr-status" });
+    }
+    if (scenario === "member title" || scenario === "plan-only title") {
+      const scope = { role: "keel", ...KEEL_SOURCE } as const;
+      const observation = run.store.readObservation(BOARD_PROJECT, scope);
+      if (!("latest" in observation) || observation.confirmed?.snapshot === null) return assert.fail("plan not read");
+      run.commit(BOARD_PROJECT, scope, { snapshot: { ...observation.confirmed.snapshot, tasks: observation.confirmed.snapshot.tasks.map((task) => task.ticket === "TEST-1" ? { ...task, title: "Plan title" } : task) } });
+      if (scenario === "member title") run.commit(BOARD_PROJECT, { role: "membership" }, { snapshot: { members: membersOf(run).map((member) => member.presence === "present" && member.identifier === "TEST-1" ? { ...member, title: "Member title" } : member) } });
     }
     if (scenario === "open prerequisite") {
       const scope = { role: "keel", ...KEEL_SOURCE } as const;
@@ -219,7 +229,7 @@ void test("a summary reports started tickets using the board's current answers",
     const access: TrackedWorkAccess = { store: () => run.store, connections: [{ connectionId: "linear" }], policyFor: () => ({ ...policy, staleAfterMs: 60 * BOARD_MINUTE }),
       refreshItem: () => {}, refreshInitiative: () => {}, cancelItem: () => {}, readsTeam: () => true };
     Object.assign(access, { boardTeamsRead: () => scenario !== "team keys unread", boardHasTeam: () => true });
-    const routes = createTrackedWorkDispositions(access, { now: () => run.now, fleet: () => run.fleet!, stalled: scenario === "readers missing" ? undefined : stalledReader(readers, access, run.now, () => {}) });
+    const routes = createTrackedWorkDispositions(access, { now: () => run.now, fleet: () => run.fleet!, stalled: scenario === "readers missing" ? undefined : stalledReader(readers, access, scenario === "membership before start" ? run.now : BOARD_START, () => {}) });
     const sent: Reply[] = [];
     const itemId = run.store.listItems()[0]!.itemId;
     const route = routes["tracked-work.summary.get"];
@@ -242,6 +252,9 @@ void test("a summary reports started tickets using the board's current answers",
     { lane: "absent", pull: "open then failed", expected: [] },
     { lane: "absent", pull: "open too old", expected: [{ key: "TEST-1", title: "TEST-1", reason: "pull-requests-not-read" }] },
     { lane: "absent", pull: "open before work and unread", expected: [{ key: "TEST-1", title: "TEST-1", reason: "pull-requests-not-read" }] },
+    { lane: "there", pull: "merged", expected: [] },
+    { lane: "absent", pull: "merged and open", expected: [] },
+    { lane: "absent", pull: "merged", expected: [{ key: "TEST-1", title: "TEST-1", reason: "tickets-not-read" }] },
     { lane: "absent", pull: "closed", expected: [{ key: "TEST-1", title: "TEST-1" }] },
     { lane: "unconfirmed", pull: "absent", expected: [{ key: "TEST-1", title: "TEST-1", reason: "start-not-confirmed" }] },
   ] as const;
@@ -258,6 +271,11 @@ void test("a summary reports started tickets using the board's current answers",
       assert.equal(readyPullRequestsOf(reads, run.now).cover?.kind, "pull-request");
     }
     if (fact.pull === "open then failed") { run.links("TEST-1", 7); run.status(7); run.fail(boardPull(7), { role: "pr-status" }); }
+    if (fact.pull === "merged" || fact.pull === "merged and open") {
+      run.links("TEST-1", 7, ...fact.pull === "merged and open" ? [8] : []);
+      run.status(7, "merged", boardAt(run.now));
+      if (fact.pull === "merged and open") run.status(8);
+    }
     if (fact.pull === "open too old") {
       run.status(7); run.now += PR_STATUS_MAX_AGE_MS + 1; run.poll(); run.links("TEST-1", 7);
     }

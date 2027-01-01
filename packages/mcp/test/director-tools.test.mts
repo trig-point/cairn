@@ -989,7 +989,7 @@ void test("the ready tickets read counts every project in one read, and one that
 		return {...response, summary: encoded.value};
 	});
 	const disconnectedCall = (await machine(context, disconnected.port, {})).call;
-	for (const name of [undefined, "Sample tracker"]) await context.test(`not reporting for ${name ?? "all projects"}`, async () => {
+	for (const name of [undefined, "Sample tracker", "Sample installer"]) await context.test(`not reporting for ${name ?? "all projects"}`, async () => {
 		const answer = JSON.parse((await disconnectedCall(ready(name))).text) as {projects: {notConnected?: string[]}[]};
 		assert.deepEqual(answer.projects[0].notConnected, ["node-c"]);
 	});
