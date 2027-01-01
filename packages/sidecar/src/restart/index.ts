@@ -12,6 +12,8 @@ import {
   type AgentRestartMessage,
   type AgentRestartOutcome,
   type AgentRestartResultMessage,
+  type AgentSpeedRestartMessage,
+  type AgentSpeedRestartResultMessage,
   type ErrorMessage,
   type ServerMessage,
 } from "@cairn/contract";
@@ -111,7 +113,7 @@ export type RestartHandlerOptions = Readonly<{
   inAgentOrder?: AgentInputOrder;
 }>;
 
-type RestartMessage = AgentRestartMessage | AgentModelRestartMessage;
+type RestartMessage = AgentRestartMessage | AgentModelRestartMessage | AgentSpeedRestartMessage;
 
 /** The machine's fixed refusal words that a model switch's page is told as an outcome of its own. */
 const MODEL_REFUSAL_OUTCOMES: ReadonlyMap<string, AgentModelRestartOutcome> = new Map([
@@ -151,8 +153,8 @@ function errorMessage(requestId: string, code: ErrorMessage["code"], message: st
   return { type: "error", requestId, code, message };
 }
 
-/** Codex only restarts for its role, and only Gemini switches models by restarting. */
 function takes(message: RestartMessage, kind: RestartableKind): boolean {
+  if (message.type === "agent.speed.restart") return kind === "codex";
   if (message.type !== "agent.restart") return kind === "gemini";
   if (kind === "muse") return message.forRole !== true;
   return kind !== "codex" || message.forRole === true;
@@ -309,6 +311,8 @@ export class AgentRestartHandler {
     if (name === undefined || name.trim().length === 0) {
       return reply(this.#result(message, "no-name"));
     }
+    if (message.type === "agent.speed.restart" && (snapshot.codex_speed === undefined
+      || snapshot.paid_key !== undefined || snapshot.paid_record !== undefined)) return reply(this.#result(message, "unsupported"));
     if (!RESUME_SESSION_ID_PATTERN.test(sessionId)) {
       return reply(this.#result(message, "no-conversation"));
     }
@@ -345,6 +349,7 @@ export class AgentRestartHandler {
   /** A restart for the role needs one set that the agent did not start with, or whose start role is unknown. */
   #role(message: RestartMessage, snapshot: RawAgentSnapshot, kind: RestartableKind,
     sessionId: string): Readonly<{ agentRole?: AgentRole | null }> | Readonly<{ refused: ServerMessage }> {
+    if (message.type === "agent.speed.restart") return snapshot.started_role === undefined ? {} : { agentRole: snapshot.started_role };
     const identity = { status: snapshot.cairn_agent_id_status, cairnAgentId: snapshot.cairn_agent_id };
     const stored = this.#options.storedRoleFor?.(message.nodeId, kind, sessionId, identity);
     const placed = rolePlacement({ newConversation: false, self: identity, stored });
@@ -378,7 +383,8 @@ export class AgentRestartHandler {
     const outcome = await runSavedSwitch({ kind: target.kind, switchId, nodeId: message.nodeId, agentId: message.agentId,
       occurrenceId: message.occurrenceId, caller,
       aim: message.type === "agent.restart" ? { permissionMode: message.permissionMode }
-        : { model: { model: message.model, effort: message.effort } },
+        : message.type === "agent.speed.restart" ? { codexSpeed: message.codexSpeed }
+          : { model: { model: message.model, effort: message.effort } },
       ...(target.agentRole === undefined ? {} : { agentRole: target.agentRole }),
       ...(message.type === "agent.restart" && message.forRole !== undefined ? { forRole: message.forRole } : {}),
       ...(expectedRoute === undefined ? {} : { expectedRoute }) }, {
@@ -419,6 +425,9 @@ export class AgentRestartHandler {
   }
 
   #operatorRequired(message: RestartMessage): ErrorMessage {
+    if (message.type === "agent.speed.restart") {
+      return errorMessage(message.requestId, RESTART_OPERATOR_REQUIRED, "Only the operator can change Codex speed");
+    }
     return errorMessage(message.requestId, RESTART_OPERATOR_REQUIRED,
       `Only the operator's own session can switch an agent's ${message.type === "agent.model.restart" ? "model" : "permissions"}`);
   }
@@ -446,8 +455,12 @@ export class AgentRestartHandler {
     message: RestartMessage,
     outcome: AgentRestartOutcome,
     extra: Readonly<{ sessionId?: string }> = {},
-  ): AgentRestartResultMessage | AgentModelRestartResultMessage {
+  ): AgentRestartResultMessage | AgentModelRestartResultMessage | AgentSpeedRestartResultMessage {
     if (message.type === "agent.model.restart") return this.#modelResult(message, modelOutcome(outcome), extra);
+    if (message.type === "agent.speed.restart") {
+      const { requestId, nodeId, agentId, occurrenceId, codexSpeed } = message;
+      return { type: "agent.speed.restart.result", requestId, nodeId, agentId, occurrenceId, codexSpeed, outcome, ...extra };
+    }
     return {
       type: "agent.restart.result",
       requestId: message.requestId,

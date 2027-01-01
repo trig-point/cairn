@@ -4,6 +4,7 @@ import type {
   AgentPermissionMode,
   AgentRestartOutcome,
   AgentRole,
+  CodexSpeed,
   ErrorMessage,
   ServerMessage,
   SupportedAgentKind,
@@ -25,6 +26,7 @@ type RestartErrorCode = ErrorMessage["code"] | "not-sent" | "answer-lost" | "not
 
 export interface RestartRecord extends RestartTarget {
   readonly permissionMode: AgentPermissionMode;
+  readonly codexSpeed?: CodexSpeed;
   /** The role asked for by a restart for the role; only the agent's start role shows that it happened. */
   readonly forRole?: AgentRole;
   /** The row has shown that restart's switch, or the agent away. */
@@ -107,13 +109,14 @@ export interface RestartSubject {
   /** The mode the row is marked with. */
   readonly bypass: boolean;
   readonly livePermissionMode?: AgentRow["livePermissionMode"];
+  readonly codexSpeed?: CodexSpeed | undefined;
 }
 
 /** What a switch needs from a fleet row. */
 export function restartSubjectOf(row: AgentRow): RestartSubject {
   return { machine: row.machine, id: row.id, occurrenceId: row.occurrenceId, sessionId: row.sessionId, agentKind: row.agentKind,
     name: row.name, agentSwitch: row.agentSwitch, away: row.away, startedRole: row.startedRole,
-    livePermissionMode: row.livePermissionMode, bypass: (row.livePermissionMode ?? row.permissionMode) === "bypass" };
+    livePermissionMode: row.livePermissionMode, codexSpeed: row.codexSpeed, bypass: (row.livePermissionMode ?? row.permissionMode) === "bypass" };
 }
 
 export function beginSwitch(store: RestartStateStore, target: RestartTarget, permissionMode: AgentPermissionMode, subject: RestartSubject,
@@ -175,7 +178,7 @@ export function restartInFlight(record: RestartRecord | undefined): boolean {
 
 export type RestartStateListener = () => void;
 
-type SwitchReading = Readonly<Pick<RestartSubject, "sessionId" | "agentSwitch" | "away" | "bypass" | "startedRole" | "livePermissionMode">>;
+type SwitchReading = Readonly<Pick<RestartSubject, "sessionId" | "agentSwitch" | "away" | "bypass" | "startedRole" | "livePermissionMode" | "codexSpeed">>;
 
 function waitingForRole(record: RestartRecord): boolean {
   return record.forRole !== undefined && record.shown !== true;
@@ -188,7 +191,13 @@ function waitingForMuseSwitch(record: RestartRecord, row: SwitchReading): boolea
     || (record.switchId === undefined && row.livePermissionMode !== record.permissionMode));
 }
 
-function tookEffect({ agentKind, forRole, permissionMode }: RestartRecord, { bypass, startedRole, livePermissionMode }: SwitchReading): boolean {
+function waitingForLiveSetting(record: RestartRecord, row: SwitchReading): boolean {
+  return record.codexSpeed === undefined ? waitingForMuseSwitch(record, row) : row.codexSpeed !== record.codexSpeed;
+}
+
+function tookEffect({ agentKind, forRole, permissionMode, codexSpeed }: RestartRecord, row: SwitchReading): boolean {
+  if (codexSpeed !== undefined) return row.codexSpeed === codexSpeed;
+  const { bypass, startedRole, livePermissionMode } = row;
   if (agentKind === "muse") return livePermissionMode === permissionMode;
   return forRole === undefined ? bypass === (permissionMode === "bypass") : startedRole === forRole;
 }
@@ -234,6 +243,7 @@ export class RestartStateStore {
     agentName: string,
     lease?: LeaseKey,
     forRole?: AgentRole,
+    codexSpeed?: CodexSpeed,
   ): boolean {
     const held = this.get(target);
     // A saved switch keeps the input the page gives back when it is done.
@@ -241,6 +251,7 @@ export class RestartStateStore {
       return false;
     }
     this.set({ ...target, permissionMode, agentKind, agentName, status: "claiming",
+      ...(codexSpeed === undefined ? {} : { codexSpeed }),
       ...(lease === undefined ? {} : { lease }), ...(forRole === undefined ? {} : { forRole }) });
     return true;
   }
@@ -270,7 +281,7 @@ export class RestartStateStore {
   }
 
   public receive(message: ServerMessage): boolean {
-    if (message.type !== "agent.restart.result" && message.type !== "error") {
+    if (message.type !== "agent.restart.result" && message.type !== "agent.speed.restart.result" && message.type !== "error") {
       return false;
     }
     const record = this.findSending(message.requestId);
@@ -323,7 +334,7 @@ export class RestartStateStore {
       return { nodeId: record.nodeId, sessionId };
     }
     const same = row.sessionId === sessionId;
-    if (same && !mine && waitingForMuseSwitch(record, row)) {
+    if (same && !mine && waitingForLiveSetting(record, row)) {
       this.waitForMode(record);
       return undefined;
     }
@@ -353,7 +364,8 @@ export class RestartStateStore {
   /** A lost connection drops the answer, so the row is all that tells how the switch went. */
   private pickUpLost(record: RestartRecord, sessionId: string, row: Parameters<RestartStateStore["settleSwitch"]>[1]): RestartRecord | "restarted" {
     const saved = row.agentSwitch;
-    if (saved !== undefined && (record.forRole !== undefined ? saved.forRole === true : saved.permissionMode === record.permissionMode)) {
+    if (saved !== undefined && saved.codexSpeed === record.codexSpeed
+      && (record.codexSpeed !== undefined || (record.forRole !== undefined ? saved.forRole === true : saved.permissionMode === record.permissionMode))) {
       const found: RestartRecord = { ...withoutError(record), status: "switching", sessionId, switchId: saved.id };
       this.set(found);
       return found;

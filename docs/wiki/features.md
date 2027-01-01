@@ -48,6 +48,9 @@ shows the departure page.
 
 ## Typing to an agent
 
+On a supported Codex agent's page, **Fast mode** shows its current speed. Changing it restarts
+that agent in the same conversation. The machine's default stays as it is.
+
 The message box under the chat sends a prompt to the agent. Terminal view has no box: you type
 straight into the terminal, and **Stop** stands at the top.
 

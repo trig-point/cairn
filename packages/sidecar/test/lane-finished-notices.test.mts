@@ -399,15 +399,32 @@ void test("a second Gemini completion preserves idle while waiting for a fresh r
   await withFakeClock(async clock => {
     const reader = new ScriptedPaneReader(); reader.manual = true;
     const live = world({ reader });
+    const browserStates: string[] = [];
+    const unsubscribe = live.consumer.subscribe(({ nodeId, message }) => {
+      if (nodeId === LANE_NODE && message.type === "agent.state") browserStates.push(message.state);
+    }, { browserDisplay: true });
     try {
       live.list(turn(1), gemini); reader.settleOldest(geminiEmpty); await clock.flush();
       live.list(turn(2), gemini);
-      assert.equal(live.consumer.getRoster({ screenOnly: true }).find(row => row.nodeId === LANE_NODE)?.message.state, "waiting");
+      assert.equal(browserStates.at(-1), "waiting");
       assert.equal(live.texts().length, 0);
       reader.failOldest(); await clock.flush();
-      assert.equal(live.consumer.getRoster({ screenOnly: true }).find(row => row.nodeId === LANE_NODE)?.message.state, "waiting");
+      assert.equal(browserStates.at(-1), "waiting");
+      const screen = live.consumer.getRoster({ screenOnly: true }).find(row => row.nodeId === LANE_NODE)?.message;
+      assert.deepEqual([screen?.state, screen?.unknownReason], ["unknown", "screen-unreadable"]);
+      assert.equal(live.consumer.inputUnconfirmedForAgent(LANE_NODE, lane.terminal_id), true);
       assert.equal(live.texts().length, 0);
-    } finally { live.close(); }
+      await clock.advance(QUESTION_DISCOVERY_SCHEDULE_MS[1]!);
+      reader.settleOldest(geminiEmpty); await clock.flush();
+      assert.equal(live.consumer.inputUnconfirmedForAgent(LANE_NODE, lane.terminal_id), false);
+      assert.equal(live.texts().length, 1);
+      assert.match(live.texts()[0]!, /finished its turn/u);
+      reader.screens.set(lane.pane_id, geminiEmpty);
+      reader.manual = false;
+      live.list(turn(2), gemini);
+      await clock.flush();
+      assert.equal(live.texts().length, 1);
+    } finally { unsubscribe(); live.close(); }
   });
 });
 

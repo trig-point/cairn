@@ -1061,6 +1061,8 @@ export async function buildConnector(
       openMask,
       claudeProcesses: claudeSessionStatus,
       codexServer: sharedCodexAppServer,
+      codexOffersFast: (model) => fleetGateway.usesOwnSignIn() && routeFor("codex")?.route !== "configured"
+        && launchModelProbe.codexOffersFast(model),
       readProcessInfo: readPaneProcessInfo,
       onDiagnostic,
       readMuse: museSessions !== undefined,

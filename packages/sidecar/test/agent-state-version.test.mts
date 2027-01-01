@@ -77,7 +77,7 @@ async function flushDispatch(): Promise<void> {
 
 void test("a browser receives the unknown state on replay and on update", async () => {
   await withFakeClock(async (clock) => {
-    const harness = createQuestionHarness();
+    const harness = createQuestionHarness({ now: () => clock.now() });
     const leases = new LeaseRegistry({ ttlMs: 20_000, onListenerError: () => undefined });
     const controller = new FeedLeaseRouterController(harness.consumer, leases, () => undefined, {});
     const router = new MessageRouter({
@@ -109,6 +109,8 @@ void test("a browser receives the unknown state on replay and on update", async 
       harness.reader.unreadablePanes.add("pane-a");
       harness.source.emit(agentList([rawAgent("a", { agent_status: "idle", state_change_seq: 3 })]));
       await clock.flush();
+      assert.equal(current.agentStates("terminal-a").at(-1)?.state, "waiting", "one unreadable screen keeps the confirmed idle display");
+      await clock.advance(QUESTION_TRACKING_INTERVAL_MS);
 
       assert.deepEqual(current.agentStates("terminal-a").map((frame) => [frame.state, frame.unknownReason]), [
         ["unknown", "screen-unreadable"],
