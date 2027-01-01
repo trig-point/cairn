@@ -1781,7 +1781,7 @@ void test("setup router allows occurrence.keys for its own target and refuses an
   } };
   const controller = new FeedLeaseRouterController(consumer, new LeaseRegistry({ ttlMs: TEST_HANG_CEILING_MILLISECONDS }), assert.ifError,
     { spawnHandler: handler, readSpawnProfile: () => Promise.reject(new Error("setup gemini must not read managed profile")), inputHandler: inputStub as never,
-      transcriptReader: { read: () => Promise.reject(new Error("offline read reached the reader")) } as never,
+      transcriptReader: { read: () => Promise.reject(new Error("offline read reached the reader")) },
       killHandler: { close: () => undefined, handleClientMessage: () => Promise.reject(new Error("offline kill reached the handler")) } as never });
   context.after(() => { controller.close(); consumer.close(); });
   const repliesA: ServerMessage[] = [];
@@ -1824,9 +1824,9 @@ void test("setup router allows occurrence.keys for its own target and refuses an
     assert.equal(table["transcript.read"].kind, "handler");
     const read = { type: "transcript.read", requestId: "read-offline", nodeId: SPAWN_NODE_ID, sessionId: READY_SESSION,
       vendor: "gemini", direction: "before", limit: 20 } as const;
-    table["transcript.read"].handle(read, setupA);
+    await table["transcript.read"].handle(read, setupA);
     assert.partialDeepStrictEqual(repliesA.at(-1), { type: "error", requestId: "read-offline", code: "feed-unavailable" });
-    table["transcript.read"].handle({ ...read, requestId: "read-offline-other", sessionId: "another-session" }, setupA);
+    await table["transcript.read"].handle({ ...read, requestId: "read-offline-other", sessionId: "another-session" }, setupA);
     assert.partialDeepStrictEqual(repliesA.at(-1), { type: "error", requestId: "read-offline-other", code: "unauthorized" });
   });
   await context.test("setup kill reports a lost feed without authorizing another agent", async () => {

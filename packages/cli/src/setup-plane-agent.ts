@@ -105,7 +105,7 @@ function currentTarget(plane: PlaneConnection, target: Target): Target {
   const resumed = target.sessionId === null || outage < 0 ? undefined : history.findLast((message, index): message is AgentStateMessage =>
     index > outage && message.type === "agent.state" && message.nodeId === target.nodeId && message.agentId === target.agentId
     && message.paneId === target.paneId && message.sessionId === target.sessionId);
-  if (resumed !== undefined) return targetOf(resumed);
+  if (resumed !== undefined) return targetOf({ ...resumed, nodeId: target.nodeId });
   const latest = history.findLast((message): message is AgentStateMessage =>
     message.type === "agent.state" && sameTarget(message, target) && message.sessionId !== null);
   return latest === undefined ? target : { ...target, sessionId: latest.sessionId };

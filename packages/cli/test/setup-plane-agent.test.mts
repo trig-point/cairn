@@ -233,7 +233,7 @@ void test("cleanup names the agent when the machine stays disconnected until its
     ? [{ type: "error", requestId: message.requestId, code: "feed-unavailable", message: "Machine is not connected." }] : undefined },
   async ({ plane, runtime }) => {
     const result = await checkPlaneAgent(INPUT, {}, { ...runtime, cleanupSignal: () => deadline.signal,
-      pause: () => { deadline.abort(new Error("cleanup deadline")); return Promise.reject(deadline.signal.reason); } });
+      pause: () => { const error = new Error("cleanup deadline"); deadline.abort(error); return Promise.reject(error); } });
     assert.equal(result.cleanup, "unconfirmed");
     assert.equal(result.code, "machine-not-connected");
     assert.match(`${result.reason} ${result.cleanupReason}`, /not connected/u);
@@ -750,7 +750,7 @@ void test("a disconnected older transcript page reports the machine and agent at
       ? [{ type: "error", requestId: message.requestId, code: "feed-unavailable", message: "Machine is not connected." }] : undefined },
   async ({ runtime }) => {
     const result = await checkPlaneAgent({ ...INPUT, tool: true }, {}, { ...runtime, signal: deadline.signal,
-      pause: () => { deadline.abort(new Error("reply deadline")); return Promise.reject(deadline.signal.reason); } });
+      pause: () => { const error = new Error("reply deadline"); deadline.abort(error); return Promise.reject(error); } });
     assert.equal(result.code, "machine-not-connected");
     assert.match(result.reason ?? "", /not connected/u);
     assert.ok(result.reason?.includes(result.name));
@@ -812,7 +812,7 @@ void test("a machine that disconnects while its reply is read keeps the plane's 
   await withPlane({ transcript: "offline" }, async ({ runtime }) => {
     const deadline = new AbortController();
     const result = await checkPlaneAgent(INPUT, {}, { ...runtime, signal: deadline.signal,
-      pause: () => { deadline.abort(new Error("reply deadline")); return Promise.reject(deadline.signal.reason); } });
+      pause: () => { const error = new Error("reply deadline"); deadline.abort(error); return Promise.reject(error); } });
     assert.deepEqual([result.ok, result.stage, result.fault, result.code], [false, "reply", "uncertain", "machine-not-connected"], result.reason);
     assert.match(result.reason ?? "", /not connected/u);
     assert.ok(result.reason?.includes(result.name), result.reason);
