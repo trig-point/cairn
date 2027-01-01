@@ -265,9 +265,10 @@ export class AgentMessageDelivery {
     const successor = ref === undefined ? undefined : this.#options.successor?.(ref);
     if (successor === undefined) return original;
     const [agentKind, sessionId] = JSON.parse(successor.sessionRef.value) as [string, string];
-    const { cairnAgentId: _previousId, ...rest } = original;
-    return { ...rest, node: successor.ref.node, agentKind, sessionId, name: successor.name,
-      ...(successor.ref.kind === "cairn" ? { cairnAgentId: successor.ref.value } : {}) };
+    const target = { ...original, node: successor.ref.node, agentKind, sessionId, name: successor.name };
+    if (successor.ref.kind === "cairn") target.cairnAgentId = successor.ref.value;
+    else delete target.cairnAgentId;
+    return target;
   }
 
   #route(message: SavedAgentMessage): HeldRoute {
