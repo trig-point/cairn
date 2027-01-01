@@ -1,3 +1,4 @@
+import { PRODUCT_NAME } from "@cairn/contract/config-values";
 import { corpusLinkNotReadyMessage, corpusNoHostMessage } from "@cairn/contract";
 import type { HostReviewResult } from "../host-review-reads.ts";
 import { type GitHubTokenRequestFrame, type GitHubTokenResult, type MergedPullRequestsRequestFrame, type MergedPullRequestsResult, type LaneAttemptsRequestFrame, type LaneAttemptsResult } from "@cairn/contract/fleet";
@@ -2937,7 +2938,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
         // Only an observe.open is withheld; failing it now spares the viewer the baseline timeout.
         else if (frame.type === "connector.observe.open") {
           this.targetsByObservationId.get(singleUseObservationBase(frame.observationId) ?? frame.observationId)
-            ?.bridge.withhold(`Update Cairn on ${nodeId}`);
+            ?.bridge.withhold(`Update ${PRODUCT_NAME} on ${nodeId}`);
         }
       },
     });

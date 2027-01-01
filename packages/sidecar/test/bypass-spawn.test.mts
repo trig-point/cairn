@@ -216,7 +216,7 @@ void test("a Muse bypass start or resume is refused before a pane where the mach
         bypassFor: (nodeId) => harness.bypassFor(nodeId), museReadFor: (nodeId) => harness.museReadFor(nodeId),
         resumeFor: (nodeId) => harness.resumeFor(nodeId) });
       const start: AgentSpawnMessage = { ...spawnMessage("claude", "bypass-muse", "bypass"), kind: "muse" };
-      const refusal = `Muse can't run in bypass on ${IDENTITY_NODE_ID} yet: Cairn can't show its Bypass mark there.`;
+      const refusal = `Muse can't run in bypass on ${IDENTITY_NODE_ID} yet: Harborwall can't show its Bypass mark there.`;
       for (const message of museRead ? [start] : [start, { ...start, resumeSessionId: "01a2b7ab-ba3f-7e12-a717-10302d75fe46" }]) {
         const response = await handler.handleClientMessage(message, requester);
         const said = response.type === "error" ? response.message : response.type;

@@ -1,3 +1,4 @@
+import { PRODUCT_NAME } from "@cairn/contract/config-values";
 import { CAIRN_SOURCE_REPOSITORY, cairnCommandWords, GITHUB_WEB_ORIGIN } from "@cairn/contract";
 import { CAIRN_COMMAND_GROUPS, CAIRN_COMMANDS, CAIRN_COMMANDS_WITHOUT_OPERANDS, CAIRN_GUIDE_TERMS, CAIRN_ITSELF, type CommandHelp, type CommandReference } from "@cairn/contract/command-help";
 
@@ -7,7 +8,7 @@ const NOT_A_COMMAND: CommandHelp = ["Not a Cairn command.", "README.md"];
 const answer = ([definition, page]: CommandHelp | CommandReference): CairnAnswer => ({
   definition,
   learnMoreUrl: `${GITHUB_WEB_ORIGIN}/${CAIRN_SOURCE_REPOSITORY}/blob/main/docs/wiki/${page}`,
-  learnMoreLabel: "Open in the Cairn guide",
+  learnMoreLabel: `Open in the ${PRODUCT_NAME} guide`,
 });
 
 /** What Cairn itself says about one of its commands or words; undefined for every other term. */

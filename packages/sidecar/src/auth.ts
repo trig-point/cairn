@@ -1,3 +1,4 @@
+import { PRODUCT_NAME } from "@cairn/contract/config-values";
 import { createHash, timingSafeEqual } from "node:crypto";
 import type { IncomingHttpHeaders } from "node:http";
 import {
@@ -53,7 +54,7 @@ function authorizeLocalSignIn(
   origin: string,
   config: UpgradeAuthConfig,
 ): UpgradeAuthDecision {
-  if (signIns.length > 1 || tokenCredentials > 0) return rejection(400, "One Cairn credential at a time");
+  if (signIns.length > 1 || tokenCredentials > 0) return rejection(400, `One ${PRODUCT_NAME} credential at a time`);
   if (origin !== config.localOrigin) return rejection(403, "Origin is not allowed");
   const token = signIns[0]!.slice(LOCAL_SIGN_IN_SUBPROTOCOL_PREFIX.length);
   const signIn = config.localSignIns?.find(token);
@@ -98,14 +99,14 @@ export async function authorizeUpgrade(
     (protocol) => protocol === SIDECAR_AUTH_SUBPROTOCOL,
   ).length;
   if (markerCount !== 1) {
-    return rejection(400, "Exactly one Cairn auth marker is required");
+    return rejection(400, `Exactly one ${PRODUCT_NAME} auth marker is required`);
   }
 
   const credentialProtocols = protocols.filter((protocol) =>
     protocol.startsWith(SIDECAR_TOKEN_SUBPROTOCOL_PREFIX),
   );
   if (credentialProtocols.length > 1) {
-    return rejection(400, "At most one Cairn token credential is allowed");
+    return rejection(400, `At most one ${PRODUCT_NAME} token credential is allowed`);
   }
 
   const signIns = protocols.filter((protocol) => protocol.startsWith(LOCAL_SIGN_IN_SUBPROTOCOL_PREFIX));

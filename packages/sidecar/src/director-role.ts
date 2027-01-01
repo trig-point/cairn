@@ -1,3 +1,4 @@
+import { PRODUCT_NAME } from "@cairn/contract/config-values";
 import { fleetParentRefFromWire, fleetParentRefKey, stableAgentRef, type AgentSpawnedMessage, type FleetResolvableAgent, type ServerMessage } from "@cairn/contract";
 import type { FeedConsumer } from "./feed/index.ts";
 import type { AttributedAgentStateMessage } from "./feed/types.ts";
@@ -55,7 +56,7 @@ export function directorStarts(options: Options): DirectorStarts {
       const notSet = orchestrator ? "not-set" : undefined;
       // The relay's answer can carry a terminal ID where the Cairn ID is missing, so only a recorded one is kept.
       if (cairnAgentIdStatus !== "recorded" || cairnAgentId === undefined) {
-        if (orchestrator) options.onError(new Error(`The new orchestrator on ${nodeId} has no recorded Cairn ID, so its role is not set`));
+        if (orchestrator) options.onError(new Error(`The new orchestrator on ${nodeId} has no recorded ${PRODUCT_NAME} ID, so its role is not set`));
         return notSet;
       }
       try {
@@ -169,7 +170,7 @@ export function operatorStartRole({ feed, identities, published, onError }: Star
       try {
         const ref = refOf(spawned);
         if (ref !== undefined) write(ref);
-        else onError(new Error(`The new orchestrator on ${spawned.nodeId} has no recorded Cairn ID and no conversation, so its role is not set`));
+        else onError(new Error(`The new orchestrator on ${spawned.nodeId} has no recorded ${PRODUCT_NAME} ID and no conversation, so its role is not set`));
       } catch (error: unknown) {
         failed = true;
         onError(new Error(notSaved, { cause: error }));

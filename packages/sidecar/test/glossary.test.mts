@@ -259,7 +259,7 @@ void test("a Cairn command with a subcommand and flags shows its own help and as
     const reply = await make({ model, cachePath, diagnostics: () => undefined })
       .define(request("cairn lane start reviewer --machine build", "run it"));
     assert.deepEqual([reply.definition, reply.learnMoreUrl, reply.learnMoreLabel],
-      [CAIRN_COMMANDS.get("lane start")?.[0], `${GUIDE}${CAIRN_COMMANDS.get("lane start")?.[1]}`, "Open in the Cairn guide"]);
+      [CAIRN_COMMANDS.get("lane start")?.[0], `${GUIDE}${CAIRN_COMMANDS.get("lane start")?.[1]}`, "Open in the Harborwall guide"]);
     assert.equal(model.requests.length, 0);
   });
 });

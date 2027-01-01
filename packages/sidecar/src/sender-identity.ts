@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { closeSync, mkdirSync, openSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { PRODUCT_NAME } from "@cairn/contract/config-values";
 import {
   AGENT_COMMAND_NOT_LISTED, fleetParentRefFromWire, fleetParentRefKey,
   isAgentRole, parsePromptSenderHeaders, realAgentName, resolveFleetParentRef, resolveRelativeAgentSender, stableAgentRef,
@@ -53,7 +54,7 @@ const DELIVERY_RETENTION_MS = 30 * 24 * 60 * 60 * 1_000;
 const DELIVERY_ID_BYTES = 8;
 const DIRECTOR_WAIT_WINDOW_MS = NUMBERS_WINDOW_DAYS * 24 * 60 * 60 * 1_000;
 const DIRECTOR_WAIT_DETAIL = "Questions a sender marked as needing an answer. An answer is the director's next message to the same asker, "
-  + "which may be about something else. Answers typed outside Cairn, slash commands and director inbox posts are not seen. "
+  + `which may be about something else. Answers typed outside ${PRODUCT_NAME}, slash commands and director inbox posts are not seen. `
   + `An open question leaves the count after ${DELIVERY_RETENTION_MS / (24 * 60 * 60 * 1_000)} days.`;
 /** A delivery between the director and another agent. `askerRef` is that agent's Cairn ID, null when it has none. */
 type DirectorPeer = Readonly<{ toDirector: boolean; askerRef: string | null }>;

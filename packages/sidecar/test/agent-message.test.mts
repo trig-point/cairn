@@ -446,8 +446,8 @@ void test("a sender that never had a name is told to get one, not to try again",
   listed("lane-a").parent = undefined;
   listed("lane-a").unnamed = true;
   listed("lane-a").handStarted = true;
-  assert.equal((await send("lane-a", { parent: true })).reason, `Cairn can't name your parent: ${nameless("lane-a", "m1")}`);
-  assert.equal((await send("lane-a", { agent: "a-orch" })).reason, `Cairn can't tell whether a-orch on jetragon is above you: ${nameless("lane-a", "m1")}`);
+  assert.equal((await send("lane-a", { parent: true })).reason, `Harborwall can't name your parent: ${nameless("lane-a", "m1")}`);
+  assert.equal((await send("lane-a", { agent: "a-orch" })).reason, `Harborwall can't tell whether a-orch on jetragon is above you: ${nameless("lane-a", "m1")}`);
 });
 
 void test("a chain that stops at an agent without a name says so", async (context) => {
@@ -455,7 +455,7 @@ void test("a chain that stops at an agent without a name says so", async (contex
   world.agents.push({ name: "lane-deep", node: "m1", parent: "lane-a" });
   listed("lane-a").parent = undefined;
   listed("lane-a").unnamed = true;
-  assert.equal((await send("lane-deep", { agent: "b-orch" })).reason, `Cairn can't tell whether b-orch on um870 is above you: ${nameless("lane-a", "m1")}`);
+  assert.equal((await send("lane-deep", { agent: "b-orch" })).reason, `Harborwall can't tell whether b-orch on um870 is above you: ${nameless("lane-a", "m1")}`);
 });
 
 void test("an agent without a name that may be under the sender is named in the no", async (context) => {
@@ -463,7 +463,7 @@ void test("an agent without a name that may be under the sender is named in the 
   world.agents.push({ name: "stray", node: "m1", unnamed: true });
   assert.equal((await send("lead", { agent: "b-orch" })).outcome, "delivered");
   world.agents.splice(world.agents.findIndex((agent) => agent.name === "helper"), 1);
-  const role = "b-orch on um870 isn't above you, and Cairn can't tell whether you are an orchestrator: ";
+  const role = "b-orch on um870 isn't above you, and Harborwall can't tell whether you are an orchestrator: ";
   assert.equal((await send("lead", { agent: "b-orch" })).reason, role + nameless("stray", "m1"));
   world.agents.push({ name: "stray-two", node: "m1", unnamed: true });
   assert.equal((await send("lead", { agent: "b-orch" })).reason, `${role}${nameless("stray", "m1")}, and 1 more has none`);
@@ -474,7 +474,7 @@ void test("an agent without a name that decides nothing changes no answer", asyn
   world.agents.push({ name: "stray", node: "m1", unnamed: true });
   // Only while the target's role is unsaved could the stray, under it, change the answer.
   assert.equal((await send("a-orch", { agent: "lane-b" })).reason,
-    `lane-b on um870 isn't in your chain, and Cairn can't tell whether it is an orchestrator: ${nameless("stray", "m1")}`);
+    `lane-b on um870 isn't in your chain, and Harborwall can't tell whether it is an orchestrator: ${nameless("stray", "m1")}`);
   listed("lane-b").role = "lane";
   assert.equal((await send("a-orch", { agent: "lane-b" })).reason, ORCHESTRATOR);
   assert.equal((await send("lane-a", { agent: "lane-b" })).reason, LANE);
@@ -504,7 +504,7 @@ void test("a list of unnamed agents counts only visible ones", async (context) =
   world.agents.push({ name: "private-pane", node: listed("lane-a").node, unnamed: true }, { name: "stray", node: listed("lane-a").node, unnamed: true });
   world.hidden.add("pane-private-pane");
   assert.equal((await send("a-orch", { agent: "lane-b" })).reason,
-    `lane-b on ${listed("lane-b").node} isn't in your chain, and Cairn can't tell whether it is an orchestrator: ${nameless("stray", listed("lane-a").node)}`);
+    `lane-b on ${listed("lane-b").node} isn't in your chain, and Harborwall can't tell whether it is an orchestrator: ${nameless("stray", listed("lane-a").node)}`);
 });
 
 void test("an unnamed sender with no identity status gets a wait", async (context) => {

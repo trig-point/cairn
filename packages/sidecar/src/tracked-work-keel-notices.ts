@@ -1,3 +1,4 @@
+import { PRODUCT_NAME } from "@cairn/contract/config-values";
 import { KEEL_NOT_FOUND, KEEL_REF_NOT_FOUND, scopeKey, type ExternalRef, type TrackedItem } from "@cairn/contract/tracked-work";
 import type { TicketAskState } from "./operator-asks.ts";
 import { keelFilePath } from "./tracked-work-github.ts";
@@ -216,7 +217,7 @@ function unreadableText(due: readonly UnreadableDue[]): string {
   const groups = [...Map.groupBy(named, ({ failure }) => failure.reason)].map(([reason, projects]) => `${reason}, for ${projects
     .map(({ failure: { projectName, plan } }) => `${bounded(projectName, PROJECT_NAME_MAX)}${plan === null ? "" : ` (${plan})`}`).join(", ")}.`);
   const more = due.length - named.length;
-  return `Automated notice: Cairn could not read the plan of ${due.length} ${due.length === 1 ? "project" : "projects"} for a day. ${groups.join(" ")}`
+  return `Automated notice: ${PRODUCT_NAME} could not read the plan of ${due.length} ${due.length === 1 ? "project" : "projects"} for a day. ${groups.join(" ")}`
     + (more > 0 ? ` ${more} more ${more === 1 ? "is" : "are"} named in a later notice.` : "");
 }
 
