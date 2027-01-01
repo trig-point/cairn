@@ -226,10 +226,13 @@ void test("prepare errors keep local paths off the wire and preserve child refus
     runStartedAt: at, old: "old", destination: "new" } as const;
   const ask = { question: 1, save: null, stepCall: { action: "poll", request } } as const;
   const fixed = "The gateway prepare failed. Check the connector log on that machine.";
-  for (const error of [new Error(`spawn ${process.execPath} ENOENT`), new Error(path), new GatewayPrepareRefusal("The source gateway is unavailable.")]) {
-    const participant = gatewayStepParticipant(environment, "old", new AbortController().signal, () => Promise.reject(error), undefined, () => true);
+  for (const error of [new Error(`spawn ${process.execPath} ENOENT`), new Error("The gateway prepare process did not finish.", { cause: new Error(path) }), new GatewayPrepareRefusal("The source gateway is unavailable.")]) {
+    const logged: string[] = [];
+    const participant = gatewayStepParticipant(environment, "old", new AbortController().signal, () => Promise.reject(error), undefined, () => true, undefined, undefined, line => { logged.push(line); });
     await participant.start({ action: "dispatch", request });
     assert.deepEqual((await participant.answer(ask)).stepResult, { status: "failed", reason: error instanceof GatewayPrepareRefusal ? error.message : fixed });
+    await participant.answer(ask);
+    assert.deepEqual(logged, [error.cause === undefined ? error.message : `${error.message} Cause: ${path}`]);
   }
   await mkdir(join(path, ".."), { recursive: true, mode: 0o700 });
   await writeFile(path, "{", { mode: 0o600 });

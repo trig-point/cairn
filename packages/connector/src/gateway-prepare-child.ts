@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { systemRetryClock, type RetryClock } from "@cairn/contract/connect-retry";
 import { GATEWAY_PREPARE_CANCEL, GATEWAY_PREPARE_COMMAND } from "@cairn/contract/protocol";
 import { gatewayPrepareReplySchema, type GatewayPrepareFacts, type GatewayStepRequest } from "@cairn/contract/host-move";
-
+// Allow Docker cleanup to finish its bounded inspections and removal retries before killing the child.
 export const GATEWAY_PREPARE_CANCEL_LIMIT_MILLISECONDS = 65 * 60_000;
 export class GatewayPrepareRefusal extends Error {}
 export function runGatewayPrepareChild(cli: string, request: GatewayStepRequest, signal: AbortSignal, clock: RetryClock = systemRetryClock): Promise<GatewayPrepareFacts> {

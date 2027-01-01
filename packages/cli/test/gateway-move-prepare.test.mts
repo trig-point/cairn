@@ -127,7 +127,7 @@ void test("the old machine is read with environment values that only their own m
 
 void test("prepare replies keep local refusal details private", async () => {
   for (const [code, message] of [["drive-unread", `/${SECRET} could not be read.`],
-    ["docker-failed", `Docker info failed: ${SECRET}`], ["install-record", `Invalid record at /${SECRET}`]]) {
+    ["docker-failed", `Docker info failed: ${SECRET}`], ["install-record", `Invalid record at /${SECRET}`]] as const) {
     const reply = code === "install-record" ? gatewayRoleRefusal(message) : gatewayProbeRefusal([{ code, message }]);
     assert.doesNotMatch(reply.refused, new RegExp(SECRET, "u"));
     assert.match(reply.refused, /drive|Docker|install record/u);
@@ -136,7 +136,7 @@ void test("prepare replies keep local refusal details private", async () => {
   const [setting] = source.refusals;
   assert.equal(setting?.code, "setting-cannot-move");
   for (const [refusal, expected] of [
-    [{ ...setting!, message: SECRET }, /Container: teamclaude.*Settings: Privileged/u],
+    [{ ...setting, message: SECRET }, /Container: teamclaude.*Settings: Privileged/u],
     [{ code: "port-taken", message: SECRET, details: { ports: [2455] } }, /Ports: 2455/u],
     [{ code: "container-taken", message: SECRET, details: { container: "codex-lb" } }, /Container: codex-lb/u],
   ] as const) {

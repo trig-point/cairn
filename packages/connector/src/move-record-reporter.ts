@@ -94,12 +94,17 @@ async function confirmGatewayRestart(environment: ConfigEnvironment, replaced: b
 }
 
 export function gatewayStepParticipant(environment: ConfigEnvironment, nodeId: string, lifetime: AbortSignal, run: GatewayStepHandler | undefined, connector: string | undefined, controlConnected: () => boolean, reconcile?: ReconcileRestart, clock = systemRetryClock, log?: (message: string) => void) {
-  type Job = { request: GatewayStepRequest; result: GatewayStepResult; facts?: GatewayPrepareFacts; error?: unknown; stop: AbortController };
+  type Job = { request: GatewayStepRequest; result: GatewayStepResult; facts?: GatewayPrepareFacts; stop: AbortController };
   let job: Job | undefined;
+  let lastPrepareFailure: { request: GatewayStepRequest; detail: string } | undefined;
   function answerError(request: GatewayStepRequest | undefined, error: unknown): string {
-    if (request === undefined || !isGatewayPrepare(request.step) || error instanceof GatewayPrepareRefusal) return reason(error);
-    log?.(reason(error));
-    return "The gateway prepare failed. Check the connector log on that machine.";
+    if (request === undefined || !isGatewayPrepare(request.step)) return reason(error);
+    const detail = error instanceof Error && error.cause !== undefined ? `${reason(error)} Cause: ${reason(error.cause)}` : reason(error);
+    if (lastPrepareFailure?.detail !== detail || !isDeepStrictEqual(lastPrepareFailure.request, request)) {
+      lastPrepareFailure = { request, detail };
+      log?.(detail);
+    }
+    return error instanceof GatewayPrepareRefusal ? reason(error) : "The gateway prepare failed. Check the connector log on that machine.";
   }
   async function permitted(request: GatewayStepRequest): Promise<boolean> {
     return !lifetime.aborted && permitsGatewayStep(request, nodeId, await readRecordEntries(environment));
@@ -160,12 +165,9 @@ export function gatewayStepParticipant(environment: ConfigEnvironment, nodeId: s
           return { question, entries: [...entries], stepResult: { status: "failed", reason: "Gateway move steps are unavailable here." } };
         }
         const admitted = permitsGatewayStep(stepCall.request, nodeId, entries);
-        let stepResult = await restartAnswer(stepCall, admitted, remainingMilliseconds) ?? localAnswer(stepCall, admitted);
+        const stepResult = await restartAnswer(stepCall, admitted, remainingMilliseconds) ?? localAnswer(stepCall, admitted);
         const facts = stepCall.action !== "cancel" && stepResult.status === "done" && job !== undefined
           && isDeepStrictEqual(job.request, stepCall.request) ? job.facts : undefined;
-        if (stepResult.status === "failed" && job && "error" in job && isDeepStrictEqual(job.request, stepCall.request)) {
-          stepResult = { status: "failed", reason: answerError(stepCall.request, job.error) };
-        }
         return { question, entries: [...entries], stepResult,
           ...(facts === undefined ? {} : { prepareFacts: { attempt: stepCall.request.attempt, facts } }) };
       } catch (error) {
@@ -196,13 +198,9 @@ export function gatewayStepParticipant(environment: ConfigEnvironment, nodeId: s
           }
         },
         (error: unknown) => {
-          if (isGatewayPrepare(request.step) && (!signal.aborted || error instanceof GatewayPrepareRefusal)) {
-            current.error = error;
-            current.result = { status: "failed", reason: "The gateway prepare failed." };
-          } else if (isGatewayPrepare(request.step)) {
-            log?.(reason(error));
-            current.result = stopped;
-          } else current.result = signal.aborted ? stopped : { status: "failed", reason: reason(error) };
+          const failure = answerError(request, error);
+          current.result = signal.aborted && !(isGatewayPrepare(request.step) && error instanceof GatewayPrepareRefusal)
+            ? stopped : { status: "failed", reason: failure };
         },
       );
     },
