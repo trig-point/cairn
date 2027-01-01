@@ -176,6 +176,12 @@ void test("a summary reports started tickets using the board's current answers",
     run.commit(BOARD_PROJECT, scope, { snapshot: { ...observation.confirmed.snapshot, tasks: observation.confirmed.snapshot.tasks.map((task) => task.ticket === "TEST-1" ? { ...task, title: "Plan title" } : task) } });
     if (memberTitle) run.commit(BOARD_PROJECT, { role: "membership" }, { snapshot: { members: membersOf(run).map((member) => member.presence === "present" && member.identifier === "TEST-1" ? { ...member, title: "Member title" } : member) } });
   };
+  const setReadConditions = (run: ReturnType<typeof boardHost>, scenario: string) => {
+    if (scenario === "failed plan") run.fail(BOARD_PROJECT, { role: "keel", ...KEEL_SOURCE });
+    if (scenario === "failed membership") run.fail(BOARD_PROJECT, { role: "membership" });
+    if (scenario === "stale plan") stalePlan(run);
+    if (scenario === "stale membership") staleMembership(run);
+  };
   const cases = ["open prerequisite", "outside plan", "unread pull requests", "failed pull requests", "failed plan", "stale plan", "failed membership", "stale membership", "lanes not set up", "roster not sent", "host starting", "post-merge", "readers missing", "questions unread", "reader throws", "membership before start", "team keys unread", "plan-only started", "member title", "plan-only title"] as const;
   const planOnlyCases: ReadonlySet<string> = new Set(["plan-only started", "plan-only title"]);
   const titleCases: ReadonlyMap<string, boolean> = new Map([["member title", true], ["plan-only title", false]]);
@@ -220,10 +226,7 @@ void test("a summary reports started tickets using the board's current answers",
       const snapshot = observation.confirmed.snapshot;
       run.commit(BOARD_PROJECT, scope, { snapshot: { ...snapshot, tasks: snapshot.tasks.map((task) => task.ticket === "TEST-1" ? { ...task, dependsOn: ["1.2"] } : task) } });
     }
-    if (scenario === "failed plan") run.fail(BOARD_PROJECT, { role: "keel", ...KEEL_SOURCE });
-    if (scenario === "failed membership") run.fail(BOARD_PROJECT, { role: "membership" });
-    if (scenario === "stale plan") stalePlan(run);
-    if (scenario === "stale membership") staleMembership(run);
+    setReadConditions(run, scenario);
     if (scenario === "lanes not set up") run.fleet = fleetOf([], {}, []);
     if (scenario === "roster not sent") run.fleet = fleetOf([], { node: "roster-not-sent" });
     if (scenario === "host starting") run.fleet = fleetOf([], { node: "offline" });
