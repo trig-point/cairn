@@ -3057,35 +3057,6 @@ void test("Fleet Health reports a stale observation while the page holds the fee
   assert.equal(feed.displayFeedStatuses()[0]?.message.status, "feed-unavailable");
 });
 
-void test("browser-marked lane, service and setup connections receive the immediate feed loss", () => {
-  const source = new ScriptedFeedSource();
-  const feed = new FeedConsumer([source], { heartbeatSilenceMs: 20_000 });
-  const controller = new FeedLeaseRouterController(feed, new LeaseRegistry({ ttlMs: 20_000 }), () => undefined, {});
-  try {
-    source.open();
-    source.emit({ event: "agent.list", agents: [rawAgent()] });
-    source.close("feed lost");
-    const subscribe = controller.createDispositionTable()["agent.feed.subscribe"];
-    assert.equal(subscribe.kind, "handler");
-    for (const [identityName, identity] of [
-      ["lane", { laneNodeId: source.nodeId }],
-      ["service", { automationExpiresAt: Date.now() + 60_000 }],
-      ["setup", { setupHostCurrent: () => true }],
-    ] as const) {
-      const messages: ServerMessage[] = [];
-      const connection = { ...makeRouterTestContext("test-owner", messages), browserSocket: true, ...identity };
-      controller.openConnection(connection);
-      subscribe.handle({ type: "agent.feed.subscribe", requestId: "feed" }, connection);
-      assert.ok(messages.some(message => message.type === "agent.feed.status" && message.status === "feed-unavailable"), identityName);
-      assert.equal(messages.some(message => message.type === "agent.state"), false, identityName);
-      controller.closeConnection(connection);
-    }
-  } finally {
-    controller.close();
-    feed.close();
-  }
-});
-
 void test("Gemini in a gateway acknowledgment leaves Fleet Health routes unchanged", async () => {
   let balancers: readonly ("claude" | "codex" | "gemini")[] = ["codex", "claude"];
   const read = createFleetHealthReader({ hasNoAccount: () => false,

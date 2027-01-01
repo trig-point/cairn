@@ -90,7 +90,7 @@ function withFeedOutages(run: (fixture: {
             action: frame.action, outcome: "ok", result: { accepted: true } }));
         }
       });
-      socket.send(JSON.stringify({ ...HELLO, capabilities: ["pane.input"] }));
+      socket.send(JSON.stringify({ ...HELLO, capabilities: ["pane.input", "transcript.read"] }));
       return socket;
     };
     const messages: AgentFeedMessage[] = [];
@@ -132,7 +132,7 @@ void test("a single control close takes the write route away without showing off
       assert.equal(consumer.getFeedStatuses().find(({ nodeId }) => nodeId === CREDENTIAL.nodeId)?.message.status, "feed-unavailable");
       assert.equal(browserStatuses().at(-1)?.message.status, "feed-available");
       assert.partialDeepStrictEqual(browserStatuses().at(-1)?.message, { reason: "Reconnecting to node-a." });
-      assert.equal(browserStatuses().at(-1)?.message.actionCapabilities, undefined);
+      assert.deepEqual(browserStatuses().at(-1)?.message.actionCapabilities, []);
       const replay: AgentFeedMessage[] = [];
       const unsubscribe = consumer.subscribe(frame => replay.push(frame), { browserDisplay: true });
       unsubscribe();
@@ -162,7 +162,7 @@ void test("one daemon feed failure invalidates the roster without showing an out
     assert.equal(server.hasControlLeg(CREDENTIAL.nodeId), true);
     assert.equal(consumer.rosterGenerationFor(CREDENTIAL.nodeId), undefined);
     assert.partialDeepStrictEqual(browserStatuses().at(-1)?.message, { reason: "Reconnecting to node-a." });
-    assert.equal(browserStatuses().at(-1)?.message.actionCapabilities, undefined);
+    assert.deepEqual(browserStatuses().at(-1)?.message.actionCapabilities, ["pane.input", "transcript.read"]);
     sendFreshRoster(socket);
     assert.notEqual(consumer.rosterGenerationFor(CREDENTIAL.nodeId), undefined);
     assert.ok(browserStatuses().at(-1)?.message.actionCapabilities?.includes("pane.input"));

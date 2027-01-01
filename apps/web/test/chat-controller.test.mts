@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { FeedConsumer } from "../../../packages/sidecar/src/feed/consumer.ts";
+import { agentList, ScriptedFeedSource } from "../../../packages/sidecar/test/feed-question-harness.mts";
 
 import {
   createChatSessionController,
@@ -319,6 +321,25 @@ void test("chat explains a held feed and then the confirmed loss", () => {
     { kind: "unavailable", reason: "Reconnecting to orbit." });
   assert.deepEqual(chatAvailability(agent, { machine: "orbit", feed: "unreachable", since: "now" }),
     { kind: "unavailable", reason: "Chat unavailable: the feed from orbit is unreachable." });
+});
+
+void test("chat stays available while only the daemon feed reconnects", () => {
+  const agent = { agentKind: "claude" as const, machine: "orbit", sessionId: "session-a" };
+  const source = new ScriptedFeedSource("orbit");
+  const consumer = new FeedConsumer([source], { heartbeatSilenceMs: 10_000, actionCapabilitiesFor: () => ["transcript.read"] });
+  try {
+    source.open();
+    source.emit(agentList([]));
+    source.close("daemon feed lost");
+    const status = consumer.displayFeedStatuses()[0]!.message;
+    assert.equal(status.status, "feed-available");
+    assert.deepEqual(chatAvailability(agent, { machine: "orbit", feed: "live", since: null,
+      ...(status.reason === undefined ? {} : { reason: status.reason }),
+      ...(status.actionCapabilities === undefined ? {} : { actionCapabilities: status.actionCapabilities }) }),
+    { kind: "available", vendor: "claude", sessionId: "session-a" });
+  } finally {
+    consumer.close();
+  }
 });
 
 void test("a read that is never answered settles as unanswered at its deadline, shows the note, and the next poll retries from the same cursor", () => {
