@@ -7,7 +7,7 @@ import { delimiter, dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { APP_KEY_PREFIX, type APP_SURFACE_SCHEMAS } from "@cairn/contract/app-surface";
+import { APP_KEY_PREFIX, APP_SURFACE_SCHEMAS, resolveImageLimits } from "@cairn/contract/app-surface";
 import { MAXIMUM_TIMER_DELAY_MILLISECONDS } from "@cairn/contract/config";
 import { checkCheckoutStartup, resolveReviewExecutable, reviewMachinePolicy } from "@cairn/critic-harness";
 import { securePrivateDirectory, startWindowsJobTool } from "@cairn/host-service";
@@ -15,6 +15,7 @@ import type { FleetGatewayFollower } from "../fleet-gateway-follower.ts";
 import { openReviewClaudeRoute } from "../model-gateway/launch-route.ts";
 import { createToolTurn, startToolBridge, type CorpusToolPort } from "./tool-bridge.ts";
 type Definition = ReturnType<typeof APP_SURFACE_SCHEMAS.appDefinition.parse>;
+type Images = ReturnType<typeof APP_SURFACE_SCHEMAS.createTurnRequest.parse>["images"];
 type Event = ReturnType<typeof APP_SURFACE_SCHEMAS.event.parse>;
 type Reason = Extract<Event, { type: "turn_done" }>["reason"];
 type Clock = NonNullable<Parameters<typeof createToolTurn>[0]["clock"]>;
@@ -37,7 +38,7 @@ type Chat = { version: number; sessionId: string; resume: boolean; busy: boolean
 type Worker = { questions: boolean; active?: ActiveTurn; clearIdle?: () => void; retryCleanup?: (() => Promise<void>) | undefined } & ReturnType<typeof newWorker>;
 const server = "cairn_app";
 const bridgeScript = fileURLToPath(new URL("../../dist/app-agent/tool-bridge.js", import.meta.url)), appKey = new RegExp(APP_KEY_PREFIX + "[A-Za-z0-9_-]+", "gu");
-const refuse = (code: "claude_route_unavailable" | "definition_mismatch" | "turn_in_progress") => Object.assign(new Error(code), { code });
+const refuse = (code: "validation_failed" | "claude_route_unavailable" | "definition_mismatch" | "turn_in_progress") => Object.assign(new Error(code), { code });
 const systemClock: Clock = {
   now: Date.now, at(deadline, fire) {
     const remaining = () => Math.max(0, deadline - Date.now());
@@ -122,6 +123,31 @@ function scrubJson(value: unknown, scrub: (text: string) => string): unknown {
   if (value === null || typeof value !== "object") return value;
   return Object.fromEntries(Object.entries(value).map(([key, item]) => [scrub(key), scrubJson(item, scrub)]));
 }
+function validateImages(images: Images, definition: Definition) {
+  if (images === undefined) return;
+  if (definition.images === undefined) throw refuse("validation_failed");
+  const limits = resolveImageLimits(definition.images, definition.limits.maxBodyBytes);
+  if (images.length > Math.min(limits.maxCount, limits.maxImagesPerConversation)
+    || !APP_SURFACE_SCHEMAS.createTurnRequest.shape.images.safeParse(images).success) {
+    throw refuse("validation_failed");
+  }
+  for (const { mediaType, data } of images) {
+    if (Buffer.byteLength(data, "base64") > limits.maxBytes || !limits.mediaTypes.includes(mediaType)) {
+      throw refuse("validation_failed");
+    }
+  }
+}
+
+// Only the stdin write needs the photos. The worker and its callbacks can outlive this turn.
+function sendUserMessage(send: (frame: object) => void, input: Input, images: Images) {
+  const context = input.contextNote?.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+  const text = context === undefined ? input.text : `<app_context_data>\n${context}\n</app_context_data>\n${input.text}`;
+  const content = images === undefined ? text : [
+    ...images.map(({ mediaType, data }) => ({ type: "image", source: { type: "base64", media_type: mediaType, data } })),
+    ...(text.trim() ? [{ type: "text", text }] : []),
+  ];
+  send({ type: "user", parent_tool_use_id: null, message: { role: "user", content } });
+}
 function startWorkerTurn(worker: Worker, chat: Chat, input: Input, clock: Clock, { send, scrub }: Awaited<Worker["ready"]["promise"]>) {
   const { turnId, definition: { limits } } = input;
   const emit = (event: Event) => { try { input.emit(event); } catch (error) { worker.controller.abort(error); } };
@@ -184,9 +210,6 @@ function startWorkerTurn(worker: Worker, chat: Chat, input: Input, clock: Clock,
     if (ending !== undefined) readEnding(frame, ending, resultIds);
     else if (frame.type === "result") finish(frame.subtype === "success" && frame.is_error === false ? "completed" : "failed");
   } };
-  const context = input.contextNote?.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
-  send({ type: "user", parent_tool_use_id: null, message: { role: "user",
-    content: context === undefined ? input.text : `<app_context_data>\n${context}\n</app_context_data>\n${input.text}` } });
   return {
     completed: completed.promise,
     submitQuestionAnswer: (questionId: string, payload: Parameters<ToolTurn["submitQuestionAnswer"]>[1]) =>
@@ -301,7 +324,8 @@ export function createAppAgentSupervisor(options: Options) {
     finally { worker?.controller.abort(); await drain(worker); }
   }
   const unavailable = () => options.fleetGateway === undefined || options.fleetGateway.gatewaysMoving() || Boolean(options.held?.());
-  async function startTurn(input: Input) {
+  async function startTurn(input: Input, images?: Images) {
+    validateImages(images, input.definition);
     const directory = chatPath(input.conversationId); if (unavailable()) throw refuse("claude_route_unavailable");
     const chat = chats.get(input.conversationId) ?? { version: input.definition.definitionVersion, sessionId: "", resume: false, busy: false, stops: 0 };
     if (chat.purge !== undefined || chat.busy) throw refuse("turn_in_progress");
@@ -316,7 +340,9 @@ export function createAppAgentSupervisor(options: Options) {
       }
       const worker = previous === undefined || previous.controller.signal.aborted ? prepare(chat, input, directory) : previous;
       const transport = await worker.ready.promise; worker.controller.signal.throwIfAborted();
-      return startWorkerTurn(worker, chat, input, clock, transport);
+      const turn = startWorkerTurn(worker, chat, input, clock, transport);
+      sendUserMessage(transport.send, input, images);
+      return turn;
     } catch (error) {
       chat.busy = false;
       if (error instanceof Error && error.message === "claude_route_unavailable") throw error;

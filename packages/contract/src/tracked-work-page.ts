@@ -354,6 +354,7 @@ const memberSchema = zod.object({
   earlierTasks: zod.array(zod.object({ task: taskNumber, ticket: label(200).optional() }).strict()).min(1).optional(),
   /** Set when a different project's keel names this open member. */
   inAnotherKeel: zod.literal(true).optional(),
+  keelDrift: zod.literal(true).optional(),
 }).strict();
 export type PageMember = zod.output<typeof memberSchema>;
 

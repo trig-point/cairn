@@ -279,6 +279,29 @@ await withSharedPowerShell(async () => {
     assert.equal(world.startPayloads.length, 1);
   });
 
+  await test("refused photos stay counted without entering reports, HTTP errors or SQLite", async context => {
+    const world = await fixture(context); world.connect(true);
+    const data = jpeg.data + Buffer.from("photo-sentinel").toString("base64");
+    enablePhotos(world, { maxBytes: 64, maxCount: 1, mediaTypes: ["image/jpeg"] });
+    const call = await world.start(undefined, undefined, false, false, true), chat = await createChat(call);
+    world.refuseStart(true);
+    const reply = await call(chat + "/turns", { ...request, images: [{ ...jpeg, data }] });
+    assert.ok(!(await reply.clone().text()).includes(data));
+    await expectError(reply, 503, "claude_route_unavailable");
+    assert.equal(world.startPayloads[0]?.images?.[0]?.data, data);
+    assert.ok(!world.reports.join("\n").includes(data));
+    const database = new DatabaseSync(world.databasePath, { readOnly: true });
+    try {
+      const usage = database.prepare("SELECT imageCount, encodedBytes FROM conversation_image_usage WHERE conversationId = ?").get(chatId(chat));
+      assert.deepEqual({ ...usage }, { imageCount: 1, encodedBytes: data.length });
+      for (const { name } of database.prepare("SELECT name FROM sqlite_schema WHERE type = 'table'").all()) {
+        assert.equal(typeof name, "string");
+        const rows = database.prepare(`SELECT * FROM "${String(name).replaceAll('"', '""')}"`).all();
+        assert.ok(!JSON.stringify(rows).includes(data), String(name));
+      }
+    } finally { database.close(); }
+  });
+
   await test("photo turns reject secrets in validated text and context notes", async context => {
     const world = await fixture(context); world.connect(true);
     enablePhotos(world, { maxBytes: 3, maxCount: 1, mediaTypes: ["image/jpeg"] });

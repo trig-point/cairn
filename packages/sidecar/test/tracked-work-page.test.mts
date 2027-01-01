@@ -32,7 +32,7 @@ function row<Role extends EvidenceRole>(scope: ScopeFor<Role>, snapshot: StoredS
 }
 
 type Member = Extract<StoredSnapshot<"membership">["members"][number], { presence: "present" }>;
-const STATES: ReadonlyMap<string, WorkflowCategory> = new Map([["todo", "unstarted"], ["doing", "started"], ["review", "started"], ["done", "completed"], ["dropped", "canceled"], ["new", "triage"]]);
+const STATES: ReadonlyMap<string, WorkflowCategory> = new Map([["backlog", "backlog"], ["todo", "unstarted"], ["doing", "started"], ["review", "started"], ["done", "completed"], ["dropped", "canceled"], ["new", "triage"]]);
 function member(id: string, state: string, blockedBy: Member["blockedBy"] = []): Member {
   const category = STATES.get(state)!;
   const completedAt = category === "completed" ? iso(-10) : null;
@@ -880,6 +880,36 @@ void test("CAI-6116: the page lists open and triage members outside the keel, le
   assert.deepEqual(mapped(detail(buildTrackedWorkPage(outsideKeelInput))).outside, ["CAI-7", "CAI-11"]);
 });
 
+const driftCases: readonly (readonly [string, readonly Member[], readonly string[], (readonly Member[])?])[] = [
+  ["an unplanned backlog ticket", [member("IDEA-1", "todo"), member("IDEA-2", "backlog")], []],
+  ["a planned backlog ticket", [member("IDEA-1", "backlog")], []],
+  ["a direct blocker", [member("IDEA-1", "todo", [blockedByLink("IDEA-2")]), member("IDEA-2", "todo")], []],
+  ["a blocker through another ticket", [member("IDEA-1", "todo", [blockedByLink("IDEA-2")]), member("IDEA-2", "todo", [blockedByLink("IDEA-3")]), member("IDEA-3", "doing")], []],
+  ["a blocker through a backlog ticket", [member("IDEA-1", "todo", [blockedByLink("IDEA-2")]), member("IDEA-2", "backlog", [blockedByLink("IDEA-3")]), member("IDEA-3", "todo")], []],
+  ["a cycle of blockers", [member("IDEA-1", "todo", [blockedByLink("IDEA-2")]), member("IDEA-2", "todo", [blockedByLink("IDEA-3")]), member("IDEA-3", "doing", [blockedByLink("IDEA-2")])], []],
+  ["a cycle unrelated to the plan", [member("IDEA-1", "todo"), member("IDEA-2", "todo", [blockedByLink("IDEA-3")]), member("IDEA-3", "doing", [blockedByLink("IDEA-2")])], ["IDEA-2", "IDEA-3"]],
+  ["a closed ticket in the blocker chain", [member("IDEA-1", "todo", [blockedByLink("IDEA-2")]), member("IDEA-2", "done", [blockedByLink("IDEA-3")]), member("IDEA-3", "todo")], ["IDEA-3"]],
+  ["a blocker of a finished planned ticket", [member("IDEA-1", "done", [blockedByLink("IDEA-2")]), member("IDEA-2", "todo")], ["IDEA-2"]],
+  ["a blocker of a canceled planned ticket", [member("IDEA-1", "dropped", [blockedByLink("IDEA-2")]), member("IDEA-2", "todo")], ["IDEA-2"]],
+  ["a blocker chain through another project", [member("IDEA-1", "todo", [blockedByLink("IDEA-2")]), member("IDEA-3", "todo")], ["IDEA-3"], [member("IDEA-2", "todo", [blockedByLink("IDEA-3")])]],
+  ["an unrelated todo ticket", [member("IDEA-1", "todo"), member("IDEA-2", "todo")], ["IDEA-2"]],
+];
+for (const [description, members, expected, otherMembers] of driftCases) {
+  void test(`drift notes and the page agree for ${description}`, () => {
+    const input = crossInput([{ item: keeled, evidence: { ...evidence(members), keel: planOf(["1.1", "IDEA-1"]) } },
+      ...(otherMembers === undefined ? [] : [projectHolding("other", otherMembers)])]);
+    const full = detail(buildTrackedWorkPage(input));
+    const summary = pickedSummary(input);
+    assert.deepEqual(full.members?.map(({ identifier }) => identifier), members.map(({ identifier }) => identifier));
+    assert.deepEqual(full.members?.filter(({ keelDrift }) => keelDrift).map(({ identifier }) => identifier), expected);
+    assert.deepEqual(summary.members?.filter(({ keelDrift }) => keelDrift).map(({ identifier }) => identifier), expected);
+    assert.deepEqual(full.keelNotes.notInKeel.map(({ externalId }) => externalId), expected);
+    assert.deepEqual(full.notes.flatMap((note) => note.code === "ticket-not-in-keel" ? [note.subject.externalId] : []), expected);
+    assert.deepEqual(summary.notes.flatMap((note) => note.code === "ticket-not-in-keel" ? [note.subject.externalId] : []), expected);
+    assert.equal(summary.keelNotes.notInKeel, expected.length);
+  });
+}
+
 void test("CAI-6116: the summary counts open and triage members outside the keel, leaving out completed and canceled ones", () => {
   assert.equal(outsideKeelSummary().keelNotes.notInKeel, 2);
   const referring = { item: { ...keeled, itemId: "referring", projectRef: ref("other") }, evidence: crossKeel(["CAI-7"]) };
@@ -1290,6 +1320,21 @@ const oldPlan = (plan: ReturnType<typeof planOf>): StatusSetup => ({
   policyFor: () => ({ ...policy, staleAfterMs: 5 * 60_000 }), plan: plan.map((read) => ({ ...read, confirmed: { ...read.confirmed!, readAt: iso(-10) } })),
 });
 
+void test("drift flags match the count after a failed or old plan read", () => {
+  const members = [member("IDEA-1", "todo"), member("IDEA-2", "todo")];
+  const plan = planOf(["1.1", "IDEA-1"]);
+  const failed = [{ ...plan[0]!, latest: { ...plan[0]!.latest, outcome: "failed" as const, failure: "offline" } }];
+  const old = oldPlan(plan);
+  for (const [keel, policyFor] of [[failed, () => policy], [old.plan!, old.policyFor!]] as const) {
+    const input = { ...crossInput([{ item: keeled, evidence: { ...evidence(members), keel } }]), policyFor };
+    const full = detail(buildTrackedWorkPage(input));
+    const summary = pickedSummary(input);
+    assert.deepEqual(full.keelNotes.notInKeel.map(({ externalId }) => externalId), ["IDEA-2"]);
+    assert.equal(summary.keelNotes.notInKeel, 1);
+    for (const view of [full, summary]) assert.deepEqual(view.members?.filter(({ keelDrift }) => keelDrift).map(({ identifier }) => identifier), ["IDEA-2"]);
+  }
+});
+
 void test("a ticket that waits only for an earlier task of the plan is held, unless it is started, the plan is old or something can move", () => {
   const [first, second, free] = [member("CAI-1", "todo"), member("CAI-2", "todo"), member("CAI-3", "todo")];
   const rows: readonly PlanRow[] = [["1.1", "CAI-1", [], EVENT], ["1.2", "CAI-2", ["1.1"]]];
@@ -1446,6 +1491,17 @@ const nextOf = (members: readonly Member[], { ready, next, plan = planOf(["1.1",
   return noNextStep ?? (nextStep === null ? null : `${nextStep.identifier} ${nextStep.why}`);
 };
 const step = (id: string, priorityRank: number): Member => ({ ...member(id, "todo"), priorityRank });
+
+void test("unplanned backlog tickets do not become the next step of a planned project", () => {
+  const backlog = member("IDEA-1", "backlog");
+  assert.equal(nextOf([backlog], { plan: planOf(), ready: answer(["IDEA-1"]) }), null);
+  assert.equal(nextOf([backlog], { plan: [], tracked: item("a"), ready: answer(["IDEA-1"]) }), "IDEA-1 undefined");
+});
+
+void test("a planned backlog ticket remains the next step", () => {
+  const backlog = member("IDEA-1", "backlog");
+  assert.equal(nextOf([backlog], { plan: planOf(["1.1", "IDEA-1"]), ready: answer(["IDEA-1"]) }), "IDEA-1 0");
+});
 
 void test("a ticket that waits for an earlier task is never next, and ready tickets go by the plan's order rule", () => {
   const members = [step("CAI-1", 4), step("CAI-2", 1), step("CAI-3", 3)];
