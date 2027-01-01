@@ -872,18 +872,7 @@ export class TrackedWorkRefresher {
           if (driver !== undefined && stored) {
             cost = addCost(cost, await this.#readLinks(ref, driver, item.itemId, signal, { ids: named, refusal: undefined }));
             if (this.#merges !== undefined) cost = addCost(cost, await this.#readOpenLinks(item, driver, signal, false, named));
-            if (this.#merges !== undefined && driver.readMoveTicket !== undefined && named.size > 0
-              && !signal.aborted && this.#store.moveWorkflowSince(ref) !== null) {
-              const workflowAfter = this.#workflowSequence(item);
-              await this.#readKeel(item, signal);
-              await this.#readWorkflowWithoutPlan(item, signal);
-              const prs = new Set([...this.#mergeGroups(ref)].filter(([, group]) => group.scopes.some(({ memberRef }) => named.has(memberRef.externalId))).map(([key]) => key));
-              await this.#readMerges(ref, driver.refreshIntervalMs, item.itemId, signal, prs);
-              if (await moveMergedTickets({ store: this.#store, item, driver, github: this.#merges, signal, workflowAfter, now: this.#now, named })) {
-                const refreshed = await this.#readMembership(item, signal);
-                if (refreshed !== undefined) cost = addCost(cost, refreshed.cost);
-              }
-            }
+            cost = addCost(cost, await this.#moveSignalledTickets(item, driver, named, signal));
           }
           this.#log(ref, membership.outcome, cost, ", started by a webhook signal");
         }
@@ -894,6 +883,19 @@ export class TrackedWorkRefresher {
       this.#catchUpPlan(item);
       this.#evaluate(item.itemId);
     });
+  }
+
+  async #moveSignalledTickets(item: TrackedItem, driver: TrackerDriver, named: ReadonlySet<string>, signal: AbortSignal): Promise<ReadCost> {
+    const { projectRef, itemId } = item;
+    if (this.#merges === undefined || driver.readMoveTicket === undefined || named.size === 0
+      || signal.aborted || this.#store.moveWorkflowSince(projectRef) === null) return NO_COST;
+    const workflowAfter = this.#workflowSequence(item);
+    await this.#readKeel(item, signal);
+    await this.#readWorkflowWithoutPlan(item, signal);
+    const prs = new Set([...this.#mergeGroups(projectRef)].filter(([, group]) => group.scopes.some(({ memberRef }) => named.has(memberRef.externalId))).map(([key]) => key));
+    await this.#readMerges(projectRef, driver.refreshIntervalMs, itemId, signal, prs);
+    const moved = await moveMergedTickets({ store: this.#store, item, driver, github: this.#merges, signal, workflowAfter, now: this.#now, named });
+    return moved ? (await this.#readMembership(item, signal))?.cost ?? NO_COST : NO_COST;
   }
 
   #settleSignal(signalled: PendingProject, served: boolean): void {
