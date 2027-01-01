@@ -94,7 +94,7 @@ export type TrackedWorkRefresherOptions = Readonly<{
   buildTokens?: BuildTokenSources | undefined;
   /** Writes down the board's next steps, one pass a minute. */
   board?: BoardPasses | undefined;
-  directorSweep?: DirectorSweep | undefined;
+  directorSweep?: Pick<DirectorSweep, "run"> | undefined;
 }>;
 
 /** One PR and the scope each current completed member's link gives it; `completedAt` is the latest of those completions. */
@@ -208,7 +208,7 @@ export class TrackedWorkRefresher {
   readonly #readReviewHistory: HostReviewRead | undefined;
   readonly #buildTokens: BuildTokenSources | undefined;
   readonly #board: BoardPasses | undefined;
-  readonly #directorSweep: DirectorSweep | undefined;
+  readonly #directorSweep: Pick<DirectorSweep, "run"> | undefined;
   readonly #ownReadCancels = new Map<string, () => void>();
   #sweepCancel: (() => void) | undefined;
   #wakeCancel: (() => void) | undefined;
@@ -1543,11 +1543,10 @@ export class TrackedWorkRefresher {
   }
 
   #armDirectorSweep(): void {
-    if (this.#directorSweep === undefined || this.#shutdown.signal.aborted) return;
-    this.#ownReadCancels.set("director-sweep", this.#schedule(DIRECTOR_SWEEP_INTERVAL_MS, () => {
-      this.#directorSweep?.run();
-      this.#armDirectorSweep();
-    }));
+    const sweep = this.#directorSweep;
+    if (sweep === undefined || this.#shutdown.signal.aborted) return;
+    this.#ownReadCancels.set("director-sweep", this.#schedule(DIRECTOR_SWEEP_INTERVAL_MS, () =>
+      this.#spawn(sweep.run(this.#shutdown.signal).finally(() => this.#armDirectorSweep()))));
   }
 
   /** The merged pull requests of the window, read one project per turn of the event loop; undefined without a GitHub reader or once the refresher stops. */

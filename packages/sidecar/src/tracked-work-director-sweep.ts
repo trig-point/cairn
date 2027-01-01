@@ -1,4 +1,5 @@
-import { createHash } from "node:crypto";
+import { randomUUID } from "node:crypto";
+import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { fleetParentRefFromWire, fleetParentRefKey } from "@cairn/contract";
 import type { TrackedItem } from "@cairn/contract/tracked-work";
 import type { RailEntry } from "@cairn/contract/tracked-work-page";
@@ -22,7 +23,7 @@ import type { BoardPassReaders } from "./tracked-work-board-pass.ts";
 const REPEAT_MS = 24 * DIRECTOR_SWEEP_INTERVAL_MS;
 const MAX_LINES = 10;
 const MAX_NAME = 120;
-type Finding = Readonly<{ key: string; line: string }>;
+type Finding = Readonly<{ key: string; line: string; details?: readonly string[] }>;
 type Orchestrator = Readonly<{ kind: "idle"; unread: readonly string[] }> | Readonly<{ kind: "active" }>;
 export type DirectorSweepReaders = Readonly<{
   director: () => AgentRoleRef | null;
@@ -45,6 +46,7 @@ type SweepState = {
   findings: Finding[];
   keys: Set<string>;
   uncertain: Set<string>;
+  present: Set<string>;
   uncertainProjects: Set<string>;
   readyByCrew: Map<string, { project: string; tickets: readonly string[] }[]>;
 };
@@ -80,21 +82,29 @@ export class DirectorSweep {
     this.#startedAt = this.#now();
   }
 
-  run(): void {
-    try { this.#run(); } catch (error) {
+  async run(signal: AbortSignal): Promise<void> {
+    try { await this.#run(signal); } catch (error) {
       this.#options.diagnostics(`Tracked work director check failed: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
 
-  #run(): void {
+  async #run(signal: AbortSignal): Promise<void> {
     const { store, board, waits } = this.#options;
     const now = this.#now();
     const director = this.#options.director();
     if (director === null) return;
     const crews = this.#options.crews();
     if (crews.length === 0 || now - this.#startedAt < Math.max(HOST_START_MS, KEEL_NOTICE_STARTUP_GRACE_MS)) return;
+    const directorKey = fleetParentRefKey(fleetParentRefFromWire(director));
+    const previous = store.directorSweep(directorKey);
+    if (previous.pending !== null) { this.#deliver(director, directorKey, previous, now); return; }
     const fleet = this.#options.fleet();
-    const items = store.listItems().map((item) => ({ item, evidence: loadItemEvidence(store, item) }));
+    const items: { item: TrackedItem; evidence: ReturnType<typeof loadItemEvidence> }[] = [];
+    for (const item of store.listItems()) {
+      await yieldToEventLoop();
+      if (signal.aborted) return;
+      items.push({ item, evidence: loadItemEvidence(store, item) });
+    }
     const evidenceOf = (item: TrackedItem) => items.find((entry) => entry.item.itemId === item.itemId)!.evidence;
     const issueOf = ticketIndex(items);
     const claims = claimsFromRoster(fleet.roster, fleet.stamping, issueOf);
@@ -109,10 +119,13 @@ export class DirectorSweep {
       const issueRef = issueOf(ticket);
       return issueRef === undefined ? [] : [{ askId: id, title: ticket, issueRef, createdAt: new Date(now).toISOString() }];
     });
-    const answers = new Map(items.flatMap(({ item }) => {
+    const answers = new Map<string, ReturnType<ReadyWaits["answer"]>>();
+    for (const { item } of items) {
+      await yieldToEventLoop();
+      if (signal.aborted) return;
       const policy = this.#options.policy(item.projectRef.connectionId);
-      return policy === undefined ? [] : [[item.itemId, waits.answer(item, policy.staleAfterMs, evidenceOf)] as const];
-    }));
+      if (policy !== undefined) answers.set(item.itemId, waits.answer(item, policy.staleAfterMs, evidenceOf));
+    }
     const policyFor = (connectionId: string) => {
       const policy = this.#options.policy(connectionId);
       if (policy === undefined) throw new Error(`connection ${connectionId} is not configured`);
@@ -125,24 +138,27 @@ export class DirectorSweep {
       ...(asks === undefined ? {} : { asks }), readyWaits: answers, lostAttempts, outsideTickets: (connectionId) => store.outsideTickets(connectionId),
       pullRequestsOf: (issue) => ticketPrReads(store, issue).confirmed?.pullRequests, pullRequestReadOf: (issue) => ticketPrReads(store, issue),
       ...storedPullReads(store, new Set()) });
-    const directorKey = fleetParentRefKey(fleetParentRefFromWire(director));
-    const previous = store.directorSweep(directorKey);
-    const state: SweepState = { findings: [], keys: new Set(), uncertain: new Set(), uncertainProjects: new Set(), readyByCrew: new Map() };
+    const state: SweepState = { findings: [], keys: new Set(), uncertain: new Set(), present: new Set(), uncertainProjects: new Set(), readyByCrew: new Map() };
     const context: ProjectContext = { now, fleet, crews, items, evidenceOf, policyFor, questions, answers, lostAttempts, previous, state };
     for (const { item } of items) if (item.abandonment === null && this.#options.policy(item.projectRef.connectionId) === undefined) {
       state.uncertain.add(key("project", item.itemId));
       state.uncertainProjects.add(item.itemId);
     }
     const directedPass = {};
-    for (const row of page.rail) this.#project(row, context, directedPass);
+    for (const row of page.rail) {
+      await yieldToEventLoop();
+      if (signal.aborted) return;
+      this.#project(row, context, directedPass);
+    }
+    if (signal.aborted) return;
     this.#crews(context);
     for (const finding of state.findings) state.keys.add(finding.key);
     for (const prior of previous.findings) {
-      const parsed: unknown = JSON.parse(prior);
-      if (Array.isArray(parsed) && typeof parsed[0] === "string" && (state.uncertain.has(parsed[0])
-        || (parsed[1] === "ready" && typeof parsed[2] === "string" && state.uncertainProjects.has(parsed[2])))) state.keys.add(prior);
+      const parsed: unknown = JSON.parse(prior.key);
+      if (Array.isArray(parsed) && typeof parsed[0] === "string" && (state.uncertain.has(parsed[0]) || state.uncertain.has(prior.key)
+        || (parsed[1] === "ready" && typeof parsed[2] === "string" && state.uncertainProjects.has(parsed[2])))) state.keys.add(prior.key);
     }
-    this.#save(director, directorKey, state.findings, [...state.keys].sort(), previous, now);
+    this.#save(director, directorKey, state.findings, state.keys, state.present, previous, now);
   }
 
   #project(row: RailEntry, context: ProjectContext, directedPass: Parameters<typeof directedProject>[5]): void {
@@ -170,15 +186,20 @@ export class DirectorSweep {
     const facts = loadBoardFacts(item, { store, hasTeam: this.#options.hasTeam, sessions: board.sessions, starts: board.starts, evidenceOf,
       fleet, questions, workersOf: undefined, staleAfterMs: (connectionId) => policyFor(connectionId).staleAfterMs, now, startedAt: this.#startedAt });
     if (facts.incomplete !== null) { state.uncertain.add(scope); state.uncertainProjects.add(item.itemId); return; }
-    if (row.status.word === "idle") {
+    const memberKeys = new Set((confirmedMembers(evidence) ?? []).map(({ issueRef }) => refKey(issueRef)));
+    const unjudged = facts.inputs.some((input) => memberKeys.has(input.issue) && "value" in input.ticket && input.ticket.value.category === "started"
+      && (input.unconfirmed !== "none" || input.lanes.doubt !== null || input.lanes.lastSeenOn.length > 0 || input.pullRequests.doubt !== null));
+    if (unjudged) { state.uncertain.add(scope); state.uncertainProjects.add(item.itemId); }
+    if (row.status.word === "idle" && answer.waits.length > 0 && !unjudged) {
       const name = clean(row.project?.name ?? row.words);
       const oldest = answer.waits[0]?.since;
-      state.findings.push({ key: key(scope, "idle"), line: `${name}: idle, ${answer.waits.length} ready, oldest ${oldest === undefined ? "none" : age(oldest, now)}` });
-      for (const wait of answer.waits) state.keys.add(key(scope, "ready", refKey(wait.issueRef)));
+      const details = answer.waits.map((wait) => key(scope, "ready", refKey(wait.issueRef)));
+      state.findings.push({ key: key(scope, "idle"), details, line: `${name}: idle, ${answer.waits.length} ready, oldest ${oldest === undefined ? "none" : age(oldest, now)}` });
+      state.present.add(key(scope, "idle"));
+      for (const detail of details) { state.keys.add(detail); state.present.add(detail); }
     }
-    if (crew !== undefined && crews.includes(crew) && answer.waits.length > 0) state.readyByCrew.set(crew, [...state.readyByCrew.get(crew) ?? [],
+    if (!unjudged && crew !== undefined && crews.includes(crew) && answer.waits.length > 0) state.readyByCrew.set(crew, [...state.readyByCrew.get(crew) ?? [],
       { project: item.itemId, tickets: answer.waits.map(({ issueRef }) => refKey(issueRef)) }]);
-    const memberKeys = new Set((confirmedMembers(evidence) ?? []).map(({ issueRef }) => refKey(issueRef)));
     this.#tickets(facts, memberKeys, scope, previous, state);
   }
 
@@ -188,7 +209,8 @@ export class DirectorSweep {
       if (input.lanes.silent.length > 0 || input.lanes.lastSeenOn.length > 0 || input.unconfirmed === "not-recorded") continue;
       const result = boardStep(input, { operatorFromRound: Number.MAX_SAFE_INTEGER, operatorSteps: new Set(), clearedCauses: new Set() });
       const ticketKey = key(scope, "ticket", input.issue);
-      if (result.kind === "stop" && BOARD_STOPS[result.type].unread && previous.findings.includes(ticketKey)) state.keys.add(ticketKey);
+      if (result.kind === "stop" && result.type === "started-without-work") state.present.add(ticketKey);
+      if (result.kind === "stop" && BOARD_STOPS[result.type].unread && previous.findings.some((finding) => finding.key === ticketKey)) state.keys.add(ticketKey);
       if (result.kind === "stop" && result.type === "started-without-work") state.findings.push({ key: ticketKey, line: `${clean(input.key)}: started, no lane or open PR` });
     }
   }
@@ -212,29 +234,50 @@ export class DirectorSweep {
       if (found.state !== "running" || !fleet.stamping.has(found.agent.nodeId)) { state.uncertain.add(scope); continue; }
       const orchestrator = this.#options.orchestrator(found.agent);
       if (orchestrator === undefined) { state.uncertain.add(scope); continue; }
+      if (orchestrator.kind === "idle" && (orchestrator.unread.length > 0 || (state.readyByCrew.get(crew)?.length ?? 0) > 0)) state.present.add(key(scope, "idle"));
       if (orchestrator.kind === "active") continue;
       const projects = state.readyByCrew.get(crew) ?? [];
       if (orchestrator.unread.length === 0 && projects.length === 0) continue;
-      state.findings.push({ key: key(scope, "idle"), line: `${clean(crew)}: idle, ${orchestrator.unread.length} unread, ${projects.length} projects ready` });
-      for (const id of orchestrator.unread) state.keys.add(key(scope, "unread", id));
-      for (const project of projects) for (const ticket of project.tickets) state.keys.add(key(scope, "ready", project.project, ticket));
+      const ready = state.uncertainProjects.size > 0 ? "projects not known" : `${projects.length} projects ready`;
+      const details = [...orchestrator.unread.map((id) => key(scope, "unread", id)),
+        ...projects.flatMap((project) => project.tickets.map((ticket) => key(scope, "ready", project.project, ticket)))];
+      state.findings.push({ key: key(scope, "idle"), details, line: `${clean(crew)}: idle, ${orchestrator.unread.length} unread, ${ready}` });
+      for (const detail of details) { state.keys.add(detail); state.present.add(detail); }
     }
   }
 
-  #save(director: AgentRoleRef, directorKey: string, findings: readonly Finding[], current: readonly string[],
+  #save(director: AgentRoleRef, directorKey: string, findings: readonly Finding[], current: ReadonlySet<string>, present: ReadonlySet<string>,
     previous: ReturnType<TrackedWorkStore["directorSweep"]>, now: number): void {
-    const isNew = current.some((finding) => !previous.findings.includes(finding));
-    const due = previous.sentAt === null || now - Date.parse(previous.sentAt) >= REPEAT_MS;
-    let sentAt = previous.sentAt;
-    if (findings.length > 0 && (isNew || due)) {
-      const lines = findings.slice(0, MAX_LINES).map(({ line }) => line);
-      if (findings.length > MAX_LINES) lines.push(`${findings.length - MAX_LINES} more`);
-      const id = createHash("sha256").update(JSON.stringify([director, previous, current])).digest("hex");
-      const result = this.#options.write(director, id, lines.join("\n"));
-      if (result !== "stored" && result !== "replayed") throw new Error(`inbox write failed: ${result}`);
-      sentAt = new Date(now).toISOString();
+    const rows = new Map(previous.findings.filter(({ key: finding, seenAt }) => present.has(finding) || now - seenAt < REPEAT_MS)
+      .map((row) => [row.key, row]));
+    for (const finding of current) {
+      const prior = rows.get(finding);
+      if (prior !== undefined || present.has(finding)) rows.set(finding, { key: finding, seenAt: present.has(finding) ? now : prior!.seenAt, toldAt: prior?.toldAt ?? null });
     }
-    const saved = this.#options.store.saveDirectorSweep(directorKey, current, sentAt);
-    if (saved.kind === "busy") throw new Error("sweep state store is busy");
+    const keysOf = (finding: Finding) => [finding.key, ...finding.details ?? []];
+    const pending = findings.map((finding) => {
+      const keys = keysOf(finding);
+      const isNew = keys.some((findingKey) => rows.get(findingKey)?.toldAt == null);
+      const toldAt = rows.get(finding.key)?.toldAt;
+      return { finding, keys, isNew, due: toldAt == null || now - toldAt >= REPEAT_MS };
+    }).filter((finding) => finding.isNew || finding.due).sort((left, right) => Number(right.isNew) - Number(left.isNew));
+    const selected = pending.slice(0, MAX_LINES);
+    const lines = selected.map(({ finding }) => finding.line);
+    if (pending.length > MAX_LINES) lines.push(`${pending.length - MAX_LINES} more`);
+    const keys = selected.flatMap((finding) => finding.keys);
+    const text = lines.join("\n");
+    const id = randomUUID();
+    const record = { findings: [...rows.values()],
+      pending: selected.length === 0 ? null : { id, text, keys } };
+    if (this.#options.store.saveDirectorSweep(directorKey, record).kind === "busy") throw new Error("sweep state store is busy");
+    if (record.pending !== null) this.#deliver(director, directorKey, record, now);
+  }
+
+  #deliver(director: AgentRoleRef, directorKey: string, record: ReturnType<TrackedWorkStore["directorSweep"]>, now: number): void {
+    const pending = record.pending!;
+    const result = this.#options.write(director, pending.id, pending.text);
+    if (result !== "stored" && result !== "replayed") throw new Error(`inbox write failed: ${result}`);
+    const findings = record.findings.map((finding) => pending.keys.includes(finding.key) ? { ...finding, toldAt: now } : finding);
+    if (this.#options.store.saveDirectorSweep(directorKey, { findings, pending: null }).kind === "busy") throw new Error("sweep state store is busy");
   }
 }

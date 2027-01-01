@@ -8,17 +8,20 @@ import { reviewRoundText } from "@cairn/contract/tracked-work-page";
 import { loadBoardFacts, type BoardSources } from "../src/tracked-work-board-facts.ts";
 import { boardStep, type BoardInput } from "../src/tracked-work-board-step.ts";
 import { loadItemEvidence } from "../src/tracked-work-read.ts";
-import { fleetReader } from "../src/tracked-work-owners.ts";
+import { fleetReader, orchestratorIdle } from "../src/tracked-work-owners.ts";
 import { DirectorSweep } from "../src/tracked-work-director-sweep.ts";
 import { ReadyWaits } from "../src/tracked-work-ready-waits.ts";
 import { agent } from "./tracked-work-fleet-fixture.mts";
-import { hostInboxStorage, openInbox } from "../src/director-inbox.ts";
+import { directorInboxDisposition } from "../src/director-inbox.ts";
+import { SenderIdentityStore } from "../src/sender-identity.ts";
+import { NOTICE_SENDER } from "../src/router/report-prompts.ts";
+import { postHostNotice } from "../src/agent-message.ts";
 import { withRequirementReads, type DescriptionReads } from "../src/tracked-work-ticket-requirements.ts";
 import { KEEL_SOURCE } from "./support/tracked-work-keel-sample.mts";
 import { agentList, createQuestionHarness, rawAgent, readPromptFixture, withFakeClock } from "./feed-question-harness.mts";
 import { at, fleetOf, host, issue, laneOn, LINEAR, MINUTE, nameOf, OTHER, PROJECT, pull, SETTINGS, START, unstamped } from "./support/tracked-work-board-host.mts";
 
-void test("the director sweep combines findings and remembers them across checks", (context) => {
+void test("the director sweep combines findings and remembers them across checks", async (context) => {
   const run = host(context, { "TEST-1": "started", "TEST-2": "unstarted" }, ["TEST-1", "TEST-2"]);
   const item = run.store.listItems()[0]!;
   assert.equal(run.store.setOrchestratorName(item.itemId, "lead").kind, "saved");
@@ -28,93 +31,199 @@ void test("the director sweep combines findings and remembers them across checks
   run.poll(OTHER, { "TEST-3": "unstarted" }, ["TEST-3"]);
   run.commit(OTHER, { role: "project" }, { snapshot: { name: "Other project", url: `${LINEAR}/project/other`, keelSource: KEEL_SOURCE } });
   const leader = agent({ id: "lead", role: "orchestrator", node: "box" });
+  assert.equal(orchestratorIdle({ ...leader.message, state: "waiting" }, "idle"), true);
+  for (const message of [{ ...leader.message, state: "running" as const }, { ...leader.message, state: "unknown" as const }, { ...leader.message, state: "waiting" as const, background: true },
+    { ...leader.message, state: "waiting" as const, activeRun: { label: "checks", startedAt: at(START) } }]) assert.equal(orchestratorIdle(message, "idle"), false);
   const lane = laneOn("box", "TEST-1");
   const waits = new ReadyWaits({ store: run.store, fleet: () => run.fleet!, hasTeam: () => true, now: () => run.now });
   const sent: string[] = [], diagnostics: unknown[] = [];
   let idle = false, unread: string[] = [], refuse = false, directorPresent = true, questionsAvailable = true;
   let crews = ["lead"];
   const director = { kind: "cairn", node: "box", value: "director" } as const;
+  assert.equal(run.store.saveDirectorSweep("old-director", { findings: [{ key: "old", seenAt: START, toldAt: null }], pending: null }).kind, "saved");
   const options: ConstructorParameters<typeof DirectorSweep>[0] = { store: run.store, waits, now: () => run.now, policy: () => ({ derive: { refreshIntervalMs: { project: 60 * MINUTE, membership: 60 * MINUTE }, reviewStates: new Map() }, staleAfterMs: null }),
     hasTeam: () => true, board: { fleet: () => run.fleet!, sessions: run.sessions, starts: run.pool, questions: () => questionsAvailable ? [] : undefined },
     director: () => directorPresent ? director : null, crews: () => crews, fleet: () => run.fleet!, orchestrator: () => idle ? { kind: "idle", unread } : { kind: "active" },
     diagnostics: (message) => diagnostics.push(message), write: (_director, _id, text) => { if (refuse) return "busy"; sent.push(text); return "stored"; } };
   let sweep = new DirectorSweep(options);
-  const check = (working: boolean, disconnected = false) => {
+  const check = async (working: boolean, disconnected = false) => {
     run.see(fleetOf(working ? [leader, lane] : [leader], disconnected ? { remote: "offline" } : {}));
     run.poll();
     for (const ticket of ["TEST-1", "TEST-2", "TEST-3"]) run.links(ticket);
     for (const project of run.store.listItems()) waits.evaluate(project, null);
-    sweep.run();
+    await sweep.run(new AbortController().signal);
   };
   const checks = [
-    { name: "startup grace", run: () => check(false), count: 0 },
-    { name: "no director", run: () => { run.now += 6 * MINUTE; directorPresent = false; check(false); }, count: 0 },
-    { name: "no crews", run: () => { directorPresent = true; crews = []; check(false); }, count: 0 },
-    { name: "restore crews", run: () => { crews = ["lead"]; }, count: 0 },
-    { name: "healthy", run: () => check(true), count: 0 },
-    { name: "idle project", run: () => check(false), count: 1 },
-    { name: "ticket becomes stalled", run: () => { run.now += 60 * MINUTE; check(false); assert.match(sent.at(-1)!, /TEST-1: started, no lane or open PR/u); }, count: 2 },
-    { name: "same next hour", run: () => { run.now += 60 * MINUTE; check(false); }, count: 2 },
-    { name: "restart", run: () => { sweep = new DirectorSweep(options); run.now += 6 * MINUTE; check(false); }, count: 2 },
-    { name: "same after a day", run: () => { run.now += 24 * 60 * MINUTE; check(false); }, count: 3 },
-    { name: "gone", run: () => check(true), count: 3 },
-    { name: "back", run: () => check(false), count: 4 },
-    { name: "not connected", run: () => check(false, true), count: 4 },
-    { name: "write fails", run: () => { idle = true; unread = ["mail"]; refuse = true; check(false); }, count: 4 },
-    { name: "retry", run: () => { run.now += 60 * MINUTE; refuse = false; check(false); }, count: 5 },
-    { name: "questions unavailable", run: () => { questionsAvailable = false; unread = ["mail", "new"]; check(false); }, count: 6 },
+    { name: "startup grace", run: async () => await check(false), count: 0 },
+    { name: "no director", run: async () => { run.now += 6 * MINUTE; directorPresent = false; await check(false); }, count: 0 },
+    { name: "no crews", run: async () => { directorPresent = true; crews = []; await check(false); }, count: 0 },
+    { name: "restore crews", run: () => { crews = ["lead"]; return Promise.resolve(); }, count: 0 },
+    { name: "healthy", run: async () => await check(true), count: 0 },
+    { name: "unconfirmed lane", run: async () => await check(false), count: 0 },
+    { name: "ticket becomes stalled", run: async () => { run.now += 60 * MINUTE; await check(false); assert.match(sent.at(-1)!, /TEST-1: started, no lane or open PR/u); }, count: 1 },
+    { name: "same next hour", run: async () => { run.now += 60 * MINUTE; await check(false); }, count: 1 },
+    { name: "restart", run: async () => { sweep = new DirectorSweep(options); run.now += 6 * MINUTE; await check(false); }, count: 1 },
+    { name: "same after a day", run: async () => { run.now += 24 * 60 * MINUTE; await check(false); }, count: 2 },
+    { name: "new crew", run: async () => { idle = true; unread = ["new"]; await check(false); assert.doesNotMatch(sent.at(-1)!, /board: idle/u); }, count: 3 },
+    { name: "gone", run: async () => { idle = false; await check(true); }, count: 3 },
+    { name: "back", run: async () => await check(false), count: 3 },
+    { name: "not connected", run: async () => { idle = true; unread = ["offline"]; run.now += 24 * 60 * MINUTE; await check(false, true); assert.doesNotMatch(sent.at(-1)!, /board: idle/u); }, count: 4 },
+    { name: "write fails", run: async () => { unread = ["mail"]; refuse = true; run.now += 24 * 60 * MINUTE; await check(false); }, count: 4 },
+    { name: "retry", run: async () => { run.now += 60 * MINUTE; refuse = false; await check(false); }, count: 5 },
+    { name: "questions unavailable", run: async () => { questionsAvailable = false; unread = ["mail", "new"]; run.now += 24 * 60 * MINUTE; await check(false); assert.doesNotMatch(sent.at(-1)!, /board: idle/u); }, count: 6 },
   ];
-  for (const checkCase of checks) { checkCase.run(); assert.equal(sent.length, checkCase.count, `${checkCase.name}: ${JSON.stringify(sent)}`); }
+  for (const checkCase of checks) { await checkCase.run(); assert.equal(sent.length, checkCase.count, `${checkCase.name}: ${JSON.stringify(sent)}`); }
+  assert.deepEqual(run.store.directorSweep("old-director").findings, []);
   assert.match(sent[0]!, /board: idle, .*ready/u);
+  assert.doesNotMatch(sent[2]!, /board: idle/u, "a newly idle crew does not repeat a recent project");
   assert.match(sent.at(-1)!, /lead: idle, 2 unread/u);
+  assert.doesNotMatch(sent.at(-1)!, /0 projects ready/u, "unknown projects are not counted as zero");
   assert.ok(sent.every((text) => !text.includes("Other project")));
   assert.ok(diagnostics.some((message) => String(message).includes("inbox write failed")));
   questionsAvailable = true;
-  idle = false;
-  run.now += 60 * MINUTE;
-  run.fail(PROJECT, { role: "keel", ...KEEL_SOURCE });
-  sweep.run();
-  assert.equal(sent.length, 6, "a failed plan cannot report idle work");
+  run.now += 24 * 60 * MINUTE;
+  unread = ["plan"];
   run.poll();
   run.links("TEST-1");
   run.links("TEST-2");
-  sweep.run();
-  assert.equal(sent.length, 6, "the same findings survive a failed read");
-  run.fail(PROJECT, { role: "project" });
+  waits.evaluate(run.store.item(item.itemId)!, null);
+  run.fail(PROJECT, { role: "keel", ...KEEL_SOURCE });
+  await sweep.run(new AbortController().signal);
+  assert.equal(sent.length, 7);
+  assert.doesNotMatch(sent.at(-1)!, /board: idle/u, "a failed plan cannot report idle work");
+  idle = false;
+  run.poll();
+  run.links("TEST-1");
+  run.links("TEST-2");
+  await sweep.run(new AbortController().signal);
+  assert.equal(sent.length, 8, "findings due after a day are reported after recovery");
+  idle = true;
+  unread = ["project"];
   run.now += 24 * 60 * MINUTE;
-  sweep.run();
-  assert.equal(sent.length, 6, "a failed project read cannot report idle work");
+  run.poll();
+  run.links("TEST-1");
+  run.links("TEST-2");
+  waits.evaluate(run.store.item(item.itemId)!, null);
+  run.fail(PROJECT, { role: "project" });
+  await sweep.run(new AbortController().signal);
+  assert.equal(sent.length, 9);
+  assert.doesNotMatch(sent.at(-1)!, /board: idle/u, "a failed project read cannot report idle work");
+  idle = false;
+  run.poll();
+  run.links("TEST-1", 7);
+  run.status(7, "closed");
+  run.links("TEST-2");
+  run.now += 11 * MINUTE;
+  run.poll();
+  run.links("TEST-1", 7);
+  run.links("TEST-2");
+  waits.evaluate(run.store.item(item.itemId)!, null);
+  await sweep.run(new AbortController().signal);
+  assert.equal(sent.length, 9, "an old closed pull request cannot prove there is no open work");
+  const unreadLane = agent({ id: "unread-lane", role: "lane", node: "box" });
+  const unknownLane = { ...unreadLane, message: { ...unreadLane.message, ticket: { status: "unknown" as const } } };
+  run.see(fleetOf([leader, unknownLane]));
+  run.poll();
+  run.links("TEST-1");
+  run.links("TEST-2");
+  waits.evaluate(run.store.item(item.itemId)!, null);
+  await sweep.run(new AbortController().signal);
+  assert.equal(sent.length, 9, "an unreadable lane ticket cannot prove there is no lane");
+  run.now += 24 * 60 * MINUTE;
+  run.see(fleetOf([leader]));
+  run.poll();
+  run.links("TEST-1");
+  run.links("TEST-2");
+  waits.evaluate(run.store.item(item.itemId)!, null);
+  run.refuseStarts();
+  await sweep.run(new AbortController().signal);
+  assert.equal(sent.length, 9, "an unreadable start cannot make a project idle");
+  run.now += 24 * 60 * MINUTE;
+  run.see(fleetOf([leader]));
+  run.poll(PROJECT, { "TEST-1": "started" }, ["TEST-1"]);
+  run.links("TEST-1");
+  waits.evaluate(run.store.item(item.itemId)!, null);
+  idle = true;
+  unread = ["nothing-ready"];
+  await sweep.run(new AbortController().signal);
+  assert.doesNotMatch(sent.at(-1)!, /board: idle/u, "a project without ready tickets has no line");
+  const empty = host(context, { "TEST-4": "started" }, ["TEST-4"]);
+  const emptyItem = empty.store.listItems()[0]!;
+  assert.equal(empty.store.setOrchestratorName(emptyItem.itemId, "lead").kind, "saved");
+  empty.see(fleetOf([leader]));
+  empty.now += 6 * MINUTE;
+  empty.poll();
+  empty.links("TEST-4");
+  const emptyWaits = new ReadyWaits({ store: empty.store, fleet: () => empty.fleet!, hasTeam: () => true, now: () => empty.now });
+  emptyWaits.evaluate(empty.store.item(emptyItem.itemId)!, null);
+  const emptySent: string[] = [];
+  const emptySweep = new DirectorSweep({ ...options, store: empty.store, waits: emptyWaits, now: () => empty.now,
+    board: { fleet: () => empty.fleet!, sessions: empty.sessions, starts: empty.pool, questions: () => [] },
+    fleet: () => empty.fleet!, write: (_director, _id, text) => { emptySent.push(text); return "stored"; } });
+  empty.now += 6 * MINUTE;
+  await emptySweep.run(new AbortController().signal);
+  assert.equal(emptySent.length, 1);
+  assert.doesNotMatch(emptySent[0]!, /board: idle/u, "a project with no ready tickets has no line");
+  unread = ["nothing-ready", "another-message"];
+  await emptySweep.run(new AbortController().signal);
+  assert.equal(emptySent.length, 2, "new unread entries are reported before the daily repeat");
 });
 
-void test("the director sweep writes an entry to the real inbox", (context) => {
-  const run = host(context, { "TEST-1": "started" }, ["TEST-1"]);
-  assert.equal(run.store.setOrchestratorName(run.store.listItems()[0]!.itemId, "other").kind, "saved");
+void test("the director sweep writes an entry to the real inbox", async (context) => {
+  const run = host(context, { "TEST-1": "started", "TEST-2": "unstarted" }, ["TEST-1", "TEST-2"]);
+  assert.equal(run.store.setOrchestratorName(run.store.listItems()[0]!.itemId, "lead-0").kind, "saved");
   const folder = mkdtempSync(join(tmpdir(), "director-sweep-"));
-  const database = openInbox(join(folder, "inbox.sqlite"));
-  context.after(() => { database.close(); rmSync(folder, { recursive: true, force: true }); });
-  const inbox = hostInboxStorage(() => database, (error) => assert.fail(String(error)), () => new Date(run.now));
   const director = { kind: "cairn", node: "box", value: "director" } as const;
+  const designation = { ref: director, label: null, updatedAt: at(START) };
+  const identities = new SenderIdentityStore({ path: join(folder, "roles.sqlite"), readDesignatedDirector: () => designation });
+  const inbox = directorInboxDisposition({ path: join(folder, "inbox.sqlite"), hosted: true, feed: { getRoster: () => [] }, identities,
+    asks: { readDirectorDesignation: () => designation, postInboxAsk: () => undefined }, crewFor: () => undefined,
+    onError: (error) => assert.fail(String(error)), now: () => new Date(run.now) });
+  context.after(() => { inbox.close(); identities.close(); rmSync(folder, { recursive: true, force: true }); });
+  let wakeChanges = 0;
+  inbox.onChange(() => { wakeChanges += 1; });
   const crews = Array.from({ length: 12 }, (_, index) => `lead-${index}`);
   const leaders = crews.map((name) => agent({ id: name, role: "orchestrator", node: "box" }));
   run.see(fleetOf(leaders));
+  const lock = run.openRows();
+  const diagnostics: unknown[] = [];
+  let lockAfterWrite = true;
   const waits = new ReadyWaits({ store: run.store, fleet: () => run.fleet!, hasTeam: () => true, now: () => run.now });
   const sweep = new DirectorSweep({ store: run.store, waits, now: () => run.now, policy: () => ({ derive: { refreshIntervalMs: { project: 60 * MINUTE, membership: 60 * MINUTE }, reviewStates: new Map() }, staleAfterMs: null }),
     hasTeam: () => true, board: { fleet: () => run.fleet!, sessions: run.sessions, starts: run.pool, questions: () => [] },
-    director: () => director, crews: () => crews, fleet: () => run.fleet!, orchestrator: () => ({ kind: "idle", unread: ["message"] }),
-    diagnostics: (message) => assert.fail(String(message)), write: (recipient, id, text) => inbox.appendNotice({ ref: recipient }, { id, box: "orchestrators", subject: recipient, text }).kind });
+    director: () => director, crews: () => crews, fleet: () => run.fleet!, orchestrator: () => ({ kind: "idle", unread: [run.now >= START + 2 * 60 * MINUTE ? "new-mail" : "message"] }),
+    diagnostics: (message) => diagnostics.push(message), write: (recipient, id, text) => {
+      const result = postHostNotice(inbox, { kind: "director", ref: recipient }, { kind: "cairn", node: "box", value: NOTICE_SENDER }, id, text);
+      if (lockAfterWrite) { lock.exec("BEGIN IMMEDIATE"); lockAfterWrite = false; }
+      return result.kind === "entry" ? "stored" : JSON.stringify(result);
+    } });
   run.now += 6 * MINUTE;
-  const tracked = run.store.listItems()[0]!;
-  assert.equal(run.store.updateInputs(tracked.itemId, tracked.version, { abandoned: true }).kind, "updated");
-  sweep.run();
-  const result = inbox.openEntries({ ref: director }, "orchestrators");
-  assert.equal(result.kind, "open");
-  assert.equal(result.entries.length, 1);
-  const [entry] = result.entries;
-  assert.equal(entry!.store, "orchestrator");
-  if (entry?.store !== "orchestrator") assert.fail("Expected a host inbox entry");
-  assert.match(entry.entry.text, /lead-0: idle, 1 unread/u);
-  assert.equal(entry.entry.text.split("\n").length, 11);
-  assert.match(entry.entry.text, /\n2 more$/u);
+  run.poll();
+  run.links("TEST-1");
+  run.links("TEST-2");
+  waits.evaluate(run.store.listItems()[0]!, null);
+  await sweep.run(new AbortController().signal);
+  lock.exec("ROLLBACK");
+  assert.ok(diagnostics.some((message) => String(message).includes("state store is busy")));
+  const entries = inbox.openEntries(director);
+  assert.equal(entries.length, 1);
+  assert.equal(wakeChanges, 1, "the director wake sees the new entry");
+  const body = entries[0]!.body;
+  assert.equal(body.kind, "message");
+  assert.match(body.text, /board: idle, 1 ready, oldest 0 min/u);
+  assert.equal(body.text.split("\n").length, 11);
+  assert.match(body.text, /\n4 more$/u);
+  run.now += 60 * MINUTE;
+  await sweep.run(new AbortController().signal);
+  assert.equal(inbox.openEntries(director).length, 1, "retry reuses the stored text and ID");
+  await sweep.run(new AbortController().signal);
+  assert.equal(inbox.openEntries(director).length, 2, "findings beyond the first ten remain untold");
+  run.now += 60 * MINUTE;
+  const cancel = new AbortController();
+  const yielded = sweep.run(cancel.signal);
+  cancel.abort();
+  await yielded;
+  assert.equal(inbox.openEntries(director).length, 2, "a stopped pass cannot write after yielding");
 });
 
 void test("each ticket of the plan or the project gives one input, and a finished one is listed while something is left on it", (context) => {
