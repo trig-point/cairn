@@ -43,21 +43,23 @@ const namedDirector = { users: "director", machine: "any", restriction: "Only th
 const namedDirectorShared = { ...namedDirector, machine: noSharedServer } as const;
 const connected = { users: "anyone on this machine", machine: "any", restriction: "This machine needs a current Cairn connection." } as const;
 const local = { users: "anyone on this machine", machine: "any" } as const;
+const corpusRead = { ...local, restriction: "The configured corpus must be readable." } as const;
+const reviewRead = { ...local, restriction: "This machine needs an admitted review store connection." } as const;
 const inbox = { users: "any agent on your machines", machine: noSharedServer, restriction: commandRestriction("agent inbox read") } as const;
 const roleChange = { users: "director", machine: noSharedServer, restriction: commandRestriction("director role set") } as const;
 const crewChange = { users: "director", machine: noSharedServer, restriction: `${commandRestriction("director crew add")} It can remove only a crew it added.` } as const;
-const stop = { users: "director", machine: noSharedServer, restriction: commandRestriction("lane stop") } as const;
+const stop = { users: "director", machine: noSharedServer, restriction: "Only the named director can use this tool. It stops agents under it, agents it started and agents in its crews. It cannot stop itself or a director." } as const;
 const settingsRead = { users: "anyone on this machine", machine: "any", restriction: "The host requires a current machine sign-in." } as const;
 const decision = { users: "anyone on this machine", machine: sharedReads, restriction: `${commandRestriction("decision add")} This applies to writes.` } as const;
 const workflow = { users: "any agent on your machines", machine: noSharedServer, restriction: `${commandRestriction("workflow-change send")} ${commandRestriction("workflow-change list")} ${commandRestriction("workflow-change withdraw")}` } as const;
-const pullRequest = { users: "anyone on this machine", machine: sharedReads, restriction: commandRestriction("lane pull-request") } as const;
+const pullRequest = { users: "anyone on this machine", machine: sharedReads, restriction: "A lane names only itself, needs a known ticket, and cannot replace a running worker lane. An orchestrator names itself or its lanes; a director names any agent." } as const;
 const command = { users: "director, orchestrator", machine: noSharedServer, restriction: commandRestriction("agent command") } as const;
 const send = { users: "any agent on your machines", machine: noSharedServer, restriction: commandRestriction("agent send") } as const;
 const starters = { users: "director, orchestrator", machine: "any", restriction: "The director must be the named director." } as const;
 const repair = { users: "anyone on this machine", machine: "machine with review admission" } as const;
 const internal = { users: "Cairn's corpus reader", machine: "host", restriction: "Only the corpus reader lists this tool." } as const;
 const corpusWrite = { users: "anyone on this machine", machine: "any", restriction: "Writes go to the configured corpus host." } as const;
-const knowledgeName = { users: "anyone on this machine", machine: "any", restriction: "Mark the name as confirmed and write through the configured corpus host." } as const;
+const knowledgeName = { users: "anyone on this machine", machine: "any", restriction: "The operator must confirm the name and any new topic; writes go to the configured corpus host." } as const;
 const pullRead = { users: "anyone on this machine", machine: "any", restriction: "The repository must be connected to Cairn." } as const;
 
 export const CAIRN_TOOLS = {
@@ -68,19 +70,19 @@ export const CAIRN_TOOLS = {
   agent_send: { description: "Send a message to another agent", access: send, listing: allAgentListing },
   agents_not_back_dismiss: { description: "Dismiss an agent that did not come back", access: connected, listing: directorListing },
   agents_not_back_read: { description: "Read the agents that did not come back", access: connected, listing: directorListing },
-  aidb_backlinks: { description: "AIDB document backlinks", access: local, listing: "corpus" },
+  aidb_backlinks: { description: "AIDB document backlinks", access: corpusRead, listing: "corpus" },
   aidb_conventions: { description: "AIDB document conventions", access: local, listing: "corpus" },
-  aidb_disposition_lookup: { description: "Look up a logbook disposition", access: local, listing: "corpus" },
-  aidb_find_duplicates: { description: "Find near-duplicate / overlapping AIDB docs", access: local, listing: "corpus" },
-  aidb_get: { description: "Get an AIDB document", access: local, listing: "corpus" },
-  aidb_graph: { description: "AIDB doc↔ticket↔topic graph", access: local, listing: "corpus" },
+  aidb_disposition_lookup: { description: "Look up a logbook disposition", access: corpusRead, listing: "corpus" },
+  aidb_find_duplicates: { description: "Find near-duplicate / overlapping AIDB docs", access: corpusRead, listing: "corpus" },
+  aidb_get: { description: "Get an AIDB document", access: corpusRead, listing: "corpus" },
+  aidb_graph: { description: "AIDB doc↔ticket↔topic graph", access: corpusRead, listing: "corpus" },
   aidb_propose_topic: { description: "Propose a new AIDB topic", access: corpusWrite, listing: "corpus" },
-  aidb_recurrence: { description: "Query the recurrence corpus", access: local, listing: "corpus" },
-  aidb_search: { description: "Search the AIDB corpus", access: local, listing: "corpus" },
-  aidb_suggest_bridges: { description: "Suggest cross-domain bridges between AIDB docs", access: local, listing: "corpus" },
-  aidb_suggest_labels: { description: "Suggest tags / topics for an AIDB doc (gap-finder)", access: local, listing: "corpus" },
+  aidb_recurrence: { description: "Query the recurrence corpus", access: corpusRead, listing: "corpus" },
+  aidb_search: { description: "Search the AIDB corpus", access: corpusRead, listing: "corpus" },
+  aidb_suggest_bridges: { description: "Suggest cross-domain bridges between AIDB docs", access: corpusRead, listing: "corpus" },
+  aidb_suggest_labels: { description: "Suggest tags / topics for an AIDB doc (gap-finder)", access: corpusRead, listing: "corpus" },
   aidb_suggest_topics_for_content: { description: "Suggest topics for staged content", access: internal, listing: "internal" },
-  aidb_topics: { description: "List AIDB topics", access: local, listing: "corpus" },
+  aidb_topics: { description: "List AIDB topics", access: corpusRead, listing: "corpus" },
   aidb_update: { description: "Update an existing AIDB document", access: corpusWrite, listing: "corpus" },
   aidb_write: { description: "Write a new AIDB document", access: corpusWrite, listing: "corpus" },
   cockpit_handoff: { description: "Hand the current session off to the Cairn cockpit", access: local, listing: "corpus" },
@@ -95,9 +97,9 @@ export const CAIRN_TOOLS = {
   gateway_endpoints_read: { description: "Read the gateway's endpoints", access: connected, listing: directorListing },
   gateway_keys_read: { description: "Read which gateway balancers cannot manage keys", access: connected, listing: directorListing },
   guide_read: { description: "Read a Cairn guide", access: local, listing: guideListing },
-  index_status: { description: "AIDB search index status", access: local, listing: "corpus" },
+  index_status: { description: "AIDB search index status", access: corpusRead, listing: "corpus" },
   knowledge_name_topic: { description: "Record a topic's confirmed name", access: knowledgeName, listing: "corpus" },
-  knowledge_read: { description: "Read what the knowledge log says about a subject", access: local, listing: "corpus" },
+  knowledge_read: { description: "Read what the knowledge log says about a subject", access: corpusRead, listing: "corpus" },
   knowledge_record: { description: "Record a confirmed knowledge statement", access: corpusWrite, listing: "corpus" },
   lane_copies_read: { description: "Read the lanes' own copies of the code", access: connected, listing: directorListing },
   lane_model_settings_read: { description: "Read fleet lane model settings", access: settingsRead, listing: allAgentListing },
@@ -107,19 +109,19 @@ export const CAIRN_TOOLS = {
   paid_agents_read: { description: "Read the agents on a paid key", access: namedDirector, listing: directorListing },
   pull_request_agent: { description: "Who works on a pull request", access: pullRequest, listing: allAgentListing },
   receipt_check: { description: "Check the operator's words", access: connected, listing: allAgentListing },
-  repository_forget: { description: "Take a former name out of a repository's history", access: local, listing: directorListing },
-  repository_renamed: { description: "Record that a repository was renamed on GitHub", access: local, listing: directorListing },
-  review_findings_record: { description: "Record what you decided about a review's findings", access: local, listing: allAgentListing },
+  repository_forget: { description: "Take a former name out of a repository's history", access: { ...local, restriction: "The host needs a review store." }, listing: directorListing },
+  repository_renamed: { description: "Record that a repository was renamed on GitHub", access: { ...local, restriction: "The host needs a review store and must confirm the rename on GitHub." }, listing: directorListing },
+  review_findings_record: { description: "Record what you decided about a review's findings", access: reviewRead, listing: allAgentListing },
   review_model_settings_read: { description: "Read fleet review model settings", access: settingsRead, listing: allAgentListing },
   review_model_settings_write: { description: "Save fleet review model settings", access: namedDirector, listing: directorOnlyListing },
   review_repair: { description: "Check a repair after a review", access: repair, listing: startersListing },
-  review_report_read: { description: "Read the daily review report", access: local, listing: directorListing },
-  review_risk_read: { description: "Read how much review a commit needs", access: local, listing: startersListing },
-  review_risk_wrong: { description: "Store that a risk decision was wrong", access: local, listing: startersListing },
-  review_run_read: { description: "Read stored pull request review runs", access: local, listing: startersListing },
+  review_report_read: { description: "Read the daily review report", access: reviewRead, listing: directorListing },
+  review_risk_read: { description: "Read how much review a commit needs", access: reviewRead, listing: startersListing },
+  review_risk_wrong: { description: "Store that a risk decision was wrong", access: reviewRead, listing: startersListing },
+  review_run_read: { description: "Read stored pull request review runs", access: reviewRead, listing: startersListing },
   role_move_read: { description: "Read a move", access: namedDirector, listing: directorListing },
   startup_asks_read: { description: "Read the open start-up, stopped-host and gateway asks", access: namedDirector, listing: directorListing },
-  tracked_work_add_project: { description: "Add a project or initiative to the Tracked work board", access: namedDirector, listing: directorListing },
+  tracked_work_add_project: { description: "Add a project or initiative to the Tracked work board", access: { ...namedDirector, restriction: `${namedDirector.restriction} The Linear workspace must be connected.` }, listing: directorListing },
   tracked_work_board_setting_change: { description: "Change which projects the board works out next steps for", access: namedDirector, listing: directorListing },
   tracked_work_board_setting_read: { description: "Read which projects the board works out next steps for", access: namedDirector, listing: directorListing },
   tracked_work_may_start: { description: "Read whether a lane may start on a ticket", access: connected, listing: startersListing },

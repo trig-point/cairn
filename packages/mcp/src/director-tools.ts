@@ -122,7 +122,6 @@ type OrchestratorState = Extract<Result, {kind: "orchestrator-set"}>["state"];
 interface DirectorToolOptions {readonly environment: NodeJS.ProcessEnv; readonly clock?: RetryClock; readonly runCairn?: typeof runCairn; readonly timeoutSignal?: (milliseconds: number) => AbortSignal}
 interface SessionToolOptions extends DirectorToolOptions {readonly checkPane: PaneCheck}
 
-/** A server that starts with the lane role leaves these tools out. The host decides who may use them. */
 const FOR_WHOM = "Only the director named on the Operator asks page can use this tool.";
 const LINK_FOR_WHOM = "Only the director is given this tool; the command does the same for anybody on a connected computer.";
 /** What the request keeps after a restarting host used up the connect retry's budget. */
@@ -288,7 +287,7 @@ function moveStatusAnswer(reply: ServerMessage) {
 	return result.kind === "error" && result.code === "unavailable" ? failure("move-unavailable") : answer(reply, "no-answer");
 }
 
-const OPERATORS = "Answering an ask stays with the operator. The named director can stop agents in its crews with director_agent_stop.";
+const OPERATORS = "Answering an ask stays with the operator. The named director can stop agents under it, agents it started, or agents in its crews with director_agent_stop.";
 
 function startupAsksAnswer(reply: ServerMessage) {
 	if (reply.type === "error") {

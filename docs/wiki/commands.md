@@ -174,25 +174,25 @@ The "Who can use it" column describes who can call each tool. Some sessions list
 | `agent_send` | Send a message to another agent | any agent on your machines. A lane writes up its chain; an orchestrator writes to its agents, other orchestrators or the director. The named director writes to any other agent; repeat an ID from the same pane and machine. | orchestrator, lane, director, no role, other role | any except the Mac host's shared server |
 | `agents_not_back_dismiss` | Dismiss an agent that did not come back | anyone on this machine. This machine needs a current Cairn connection. | orchestrator, director, no role, other role | any |
 | `agents_not_back_read` | Read the agents that did not come back | anyone on this machine. This machine needs a current Cairn connection. | orchestrator, director, no role, other role | any |
-| `aidb_backlinks` | AIDB document backlinks | anyone on this machine. | orchestrator, lane, director, no role, other role | any |
+| `aidb_backlinks` | AIDB document backlinks | anyone on this machine. The configured corpus must be readable. | orchestrator, lane, director, no role, other role | any |
 | `aidb_conventions` | AIDB document conventions | anyone on this machine. | orchestrator, lane, director, no role, other role | any |
-| `aidb_disposition_lookup` | Look up a logbook disposition | anyone on this machine. | orchestrator, lane, director, no role, other role | any |
-| `aidb_find_duplicates` | Find near-duplicate / overlapping AIDB docs | anyone on this machine. | orchestrator, lane, director, no role, other role | any |
-| `aidb_get` | Get an AIDB document | anyone on this machine. | orchestrator, lane, director, no role, other role | any |
-| `aidb_graph` | AIDB doc↔ticket↔topic graph | anyone on this machine. | orchestrator, lane, director, no role, other role | any |
+| `aidb_disposition_lookup` | Look up a logbook disposition | anyone on this machine. The configured corpus must be readable. | orchestrator, lane, director, no role, other role | any |
+| `aidb_find_duplicates` | Find near-duplicate / overlapping AIDB docs | anyone on this machine. The configured corpus must be readable. | orchestrator, lane, director, no role, other role | any |
+| `aidb_get` | Get an AIDB document | anyone on this machine. The configured corpus must be readable. | orchestrator, lane, director, no role, other role | any |
+| `aidb_graph` | AIDB doc↔ticket↔topic graph | anyone on this machine. The configured corpus must be readable. | orchestrator, lane, director, no role, other role | any |
 | `aidb_propose_topic` | Propose a new AIDB topic | anyone on this machine. Writes go to the configured corpus host. | orchestrator, lane, director, no role, other role | any |
-| `aidb_recurrence` | Query the recurrence corpus | anyone on this machine. | orchestrator, lane, director, no role, other role | any |
-| `aidb_search` | Search the AIDB corpus | anyone on this machine. | orchestrator, lane, director, no role, other role | any |
-| `aidb_suggest_bridges` | Suggest cross-domain bridges between AIDB docs | anyone on this machine. | orchestrator, lane, director, no role, other role | any |
-| `aidb_suggest_labels` | Suggest tags / topics for an AIDB doc (gap-finder) | anyone on this machine. | orchestrator, lane, director, no role, other role | any |
-| `aidb_topics` | List AIDB topics | anyone on this machine. | orchestrator, lane, director, no role, other role | any |
+| `aidb_recurrence` | Query the recurrence corpus | anyone on this machine. The configured corpus must be readable. | orchestrator, lane, director, no role, other role | any |
+| `aidb_search` | Search the AIDB corpus | anyone on this machine. The configured corpus must be readable. | orchestrator, lane, director, no role, other role | any |
+| `aidb_suggest_bridges` | Suggest cross-domain bridges between AIDB docs | anyone on this machine. The configured corpus must be readable. | orchestrator, lane, director, no role, other role | any |
+| `aidb_suggest_labels` | Suggest tags / topics for an AIDB doc (gap-finder) | anyone on this machine. The configured corpus must be readable. | orchestrator, lane, director, no role, other role | any |
+| `aidb_topics` | List AIDB topics | anyone on this machine. The configured corpus must be readable. | orchestrator, lane, director, no role, other role | any |
 | `aidb_update` | Update an existing AIDB document | anyone on this machine. Writes go to the configured corpus host. | orchestrator, lane, director, no role, other role | any |
 | `aidb_write` | Write a new AIDB document | anyone on this machine. Writes go to the configured corpus host. | orchestrator, lane, director, no role, other role | any |
 | `cockpit_handoff` | Hand the current session off to the Cairn cockpit | anyone on this machine. | orchestrator, lane, director, no role, other role | any |
 | `create_handoff` | Publish a handoff directly to the live AIDB tree | anyone on this machine. Writes go to the configured corpus host. | orchestrator, lane, director, no role, other role | any |
 | `design_decision` | Record the operator's design decision | anyone on this machine. The caller must be in a registered agent pane. This applies to writes. | orchestrator, lane, director, no role, other role | any (only reads on the Mac host's shared server) |
 | `directed_crews_read` | Read the directed crews | director. Only the named director can use this tool. | orchestrator, director, no role, other role | any |
-| `director_agent_stop` | Stop an agent | director. An orchestrator stops its lanes; the named director stops agents under it, agents it started, or agents in its crews. Nobody can stop themselves or a director. | director, no role | any except the Mac host's shared server |
+| `director_agent_stop` | Stop an agent | director. Only the named director can use this tool. It stops agents under it, agents it started and agents in its crews. It cannot stop itself or a director. | director, no role | any except the Mac host's shared server |
 | `director_crew_set` | Add a crew to the ones you direct, or take it off | director. Only the named director can add an orchestrator it started in a listed repository. If the orchestrator's machine has a crew, it must match the crew of the director's machine. It can remove only a crew it added. | orchestrator, director, no role, other role | any except the Mac host's shared server |
 | `director_pane_size` | Keep an agent's terminal at one size | director. Only the named director can use this tool. | orchestrator, director, no role, other role | any except the Mac host's shared server |
 | `director_role_set` | Give an agent the role Orchestrator, or take it back | director. Only the named director can give or take back this role. The director cannot change its own role or one set by you. | orchestrator, director, no role, other role | any except the Mac host's shared server |
@@ -200,9 +200,9 @@ The "Who can use it" column describes who can call each tool. Some sessions list
 | `gateway_endpoints_read` | Read the gateway's endpoints | anyone on this machine. This machine needs a current Cairn connection. | orchestrator, director, no role, other role | any |
 | `gateway_keys_read` | Read which gateway balancers cannot manage keys | anyone on this machine. This machine needs a current Cairn connection. | orchestrator, director, no role, other role | any |
 | `guide_read` | Read a Cairn guide | anyone on this machine. | orchestrator, lane, director, no role, other role | any |
-| `index_status` | AIDB search index status | anyone on this machine. | orchestrator, lane, director, no role, other role | any |
-| `knowledge_name_topic` | Record a topic's confirmed name | anyone on this machine. Mark the name as confirmed and write through the configured corpus host. | orchestrator, lane, director, no role, other role | any |
-| `knowledge_read` | Read what the knowledge log says about a subject | anyone on this machine. | orchestrator, lane, director, no role, other role | any |
+| `index_status` | AIDB search index status | anyone on this machine. The configured corpus must be readable. | orchestrator, lane, director, no role, other role | any |
+| `knowledge_name_topic` | Record a topic's confirmed name | anyone on this machine. The operator must confirm the name and any new topic; writes go to the configured corpus host. | orchestrator, lane, director, no role, other role | any |
+| `knowledge_read` | Read what the knowledge log says about a subject | anyone on this machine. The configured corpus must be readable. | orchestrator, lane, director, no role, other role | any |
 | `knowledge_record` | Record a confirmed knowledge statement | anyone on this machine. Writes go to the configured corpus host. | orchestrator, lane, director, no role, other role | any |
 | `lane_copies_read` | Read the lanes' own copies of the code | anyone on this machine. This machine needs a current Cairn connection. | orchestrator, director, no role, other role | any |
 | `lane_model_settings_read` | Read fleet lane model settings | anyone on this machine. The host requires a current machine sign-in. | orchestrator, lane, director, no role, other role | any |
@@ -210,21 +210,21 @@ The "Who can use it" column describes who can call each tool. Some sessions list
 | `lifted_stops` | Read the lifted stops | director, orchestrator. The director must be the named director. | orchestrator, director, no role, other role | any |
 | `machines_read` | Read the fleet's machines | director. Only the named director can use this tool. | orchestrator, director, no role, other role | any |
 | `paid_agents_read` | Read the agents on a paid key | director. Only the named director can use this tool. | orchestrator, director, no role, other role | any |
-| `pull_request_agent` | Who works on a pull request | anyone on this machine. A lane names only itself, needs a ticket unless it opened the pull request, and cannot replace a running worker lane. An orchestrator names itself or its lanes; a director names any agent. | orchestrator, lane, director, no role, other role | any (only reads on the Mac host's shared server) |
+| `pull_request_agent` | Who works on a pull request | anyone on this machine. A lane names only itself, needs a known ticket, and cannot replace a running worker lane. An orchestrator names itself or its lanes; a director names any agent. | orchestrator, lane, director, no role, other role | any (only reads on the Mac host's shared server) |
 | `receipt_check` | Check the operator's words | anyone on this machine. This machine needs a current Cairn connection. | orchestrator, lane, director, no role, other role | any |
-| `repository_forget` | Take a former name out of a repository's history | anyone on this machine. | orchestrator, director, no role, other role | any |
-| `repository_renamed` | Record that a repository was renamed on GitHub | anyone on this machine. | orchestrator, director, no role, other role | any |
-| `review_findings_record` | Record what you decided about a review's findings | anyone on this machine. | orchestrator, lane, director, no role, other role | any |
+| `repository_forget` | Take a former name out of a repository's history | anyone on this machine. The host needs a review store. | orchestrator, director, no role, other role | any |
+| `repository_renamed` | Record that a repository was renamed on GitHub | anyone on this machine. The host needs a review store and must confirm the rename on GitHub. | orchestrator, director, no role, other role | any |
+| `review_findings_record` | Record what you decided about a review's findings | anyone on this machine. This machine needs an admitted review store connection. | orchestrator, lane, director, no role, other role | any |
 | `review_model_settings_read` | Read fleet review model settings | anyone on this machine. The host requires a current machine sign-in. | orchestrator, lane, director, no role, other role | any |
 | `review_model_settings_write` | Save fleet review model settings | director. Only the named director can use this tool. | director, no role | any |
 | `review_repair` | Check a repair after a review | anyone on this machine. | orchestrator, director, no role, other role | machine with review admission |
-| `review_report_read` | Read the daily review report | anyone on this machine. | orchestrator, director, no role, other role | any |
-| `review_risk_read` | Read how much review a commit needs | anyone on this machine. | orchestrator, director, no role, other role | any |
-| `review_risk_wrong` | Store that a risk decision was wrong | anyone on this machine. | orchestrator, director, no role, other role | any |
-| `review_run_read` | Read stored pull request review runs | anyone on this machine. | orchestrator, director, no role, other role | any |
+| `review_report_read` | Read the daily review report | anyone on this machine. This machine needs an admitted review store connection. | orchestrator, director, no role, other role | any |
+| `review_risk_read` | Read how much review a commit needs | anyone on this machine. This machine needs an admitted review store connection. | orchestrator, director, no role, other role | any |
+| `review_risk_wrong` | Store that a risk decision was wrong | anyone on this machine. This machine needs an admitted review store connection. | orchestrator, director, no role, other role | any |
+| `review_run_read` | Read stored pull request review runs | anyone on this machine. This machine needs an admitted review store connection. | orchestrator, director, no role, other role | any |
 | `role_move_read` | Read a move | director. Only the named director can use this tool. | orchestrator, director, no role, other role | any |
 | `startup_asks_read` | Read the open start-up, stopped-host and gateway asks | director. Only the named director can use this tool. | orchestrator, director, no role, other role | any |
-| `tracked_work_add_project` | Add a project or initiative to the Tracked work board | director. Only the named director can use this tool. | orchestrator, director, no role, other role | any |
+| `tracked_work_add_project` | Add a project or initiative to the Tracked work board | director. Only the named director can use this tool. The Linear workspace must be connected. | orchestrator, director, no role, other role | any |
 | `tracked_work_board_setting_change` | Change which projects the board works out next steps for | director. Only the named director can use this tool. | orchestrator, director, no role, other role | any |
 | `tracked_work_board_setting_read` | Read which projects the board works out next steps for | director. Only the named director can use this tool. | orchestrator, director, no role, other role | any |
 | `tracked_work_may_start` | Read whether a lane may start on a ticket | anyone on this machine. This machine needs a current Cairn connection. | orchestrator, director, no role, other role | any |

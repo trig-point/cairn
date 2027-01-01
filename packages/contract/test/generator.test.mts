@@ -18,16 +18,16 @@ type GeneratedSchema = {
 };
 
 void test("tool access states the host checks for a director tool and an unrestricted tool", () => {
-  assert.equal(CAIRN_TOOLS.director_role_set.access.users, CAIRN_COMMANDS.get("director role set")?.[2][0]);
-  assert.equal(CAIRN_TOOLS.repository_forget.access.users, CAIRN_COMMANDS.get("repository forget")?.[2][0]);
-  assert.equal(CAIRN_TOOLS.tracked_work_workflow_setting.access.users, CAIRN_TOOLS.directed_crews_read.access.users);
+  assert.equal(CAIRN_TOOLS.director_role_set.access.users, "director");
+  assert.equal(CAIRN_TOOLS.repository_forget.access.users, "anyone on this machine");
+  assert.equal(CAIRN_TOOLS.tracked_work_workflow_setting.access.users, "director");
   const workflowDetails = CAIRN_COMMANDS.get("tracked-work workflow-setting")?.[4];
   assert.ok(workflowDetails?.kind === "restriction");
   assert.ok(CAIRN_TOOLS.tracked_work_workflow_setting.access.restriction.includes(workflowDetails.text));
 });
 
 void test("MCP tool access uses the same restrictions as the corresponding commands", () => {
-  const pairs = [["director_agent_stop", "lane stop"], ["agent_send", "agent send"], ["pull_request_agent", "lane pull-request"],
+  const pairs = [["agent_send", "agent send"],
     ["agent_inbox_read", "agent inbox read"], ["agent_inbox_ack", "agent inbox ack"], ["agent_command", "agent command"],
     ["director_role_set", "director role set"]] as const;
   const commandRestrictions = pairs.map(([, command]) => {
@@ -36,6 +36,28 @@ void test("MCP tool access uses the same restrictions as the corresponding comma
     return details.text;
   });
   assert.deepEqual(pairs.map(([tool]) => CAIRN_TOOLS[tool].access.restriction), commandRestrictions);
+});
+
+void test("director stop access describes the tool's own authority", () => {
+  assert.equal(CAIRN_TOOLS.director_agent_stop.access.restriction, "Only the named director can use this tool. It stops agents under it, agents it started and agents in its crews. It cannot stop itself or a director.");
+});
+
+void test("pull request naming requires a lane ticket", () => {
+  assert.equal(CAIRN_TOOLS.pull_request_agent.access.restriction, "A lane names only itself, needs a known ticket, and cannot replace a running worker lane. An orchestrator names itself or its lanes; a director names any agent.");
+});
+
+void test("host-backed tool rows state their service conditions", () => {
+  const page = renderCommandReference();
+  for (const [name, condition] of [
+    ["repository_forget", "The host needs a review store."],
+    ["repository_renamed", "The host needs a review store and must confirm the rename on GitHub."],
+    ["review_run_read", "This machine needs an admitted review store connection."],
+    ["aidb_get", "The configured corpus must be readable."],
+    ["tracked_work_add_project", "The Linear workspace must be connected."],
+  ]) {
+    const row = page.split("\n").find(line => line.startsWith(`| \`${name}\` |`));
+    assert.ok(row?.includes(condition), name);
+  }
 });
 
 void test("combined MCP operations include their command restrictions", () => {
@@ -60,7 +82,7 @@ void test("MCP tool rows state when a shared Mac host server refuses calls", () 
 });
 
 void test("corpus naming describes confirmation and the host", () => {
-  assert.match(CAIRN_TOOLS.knowledge_name_topic.access.restriction, /confirm.*corpus host/iu);
+  assert.equal(CAIRN_TOOLS.knowledge_name_topic.access.restriction, "The operator must confirm the name and any new topic; writes go to the configured corpus host.");
 });
 
 void test("crew setup requires a listed repository", () => {
@@ -82,6 +104,10 @@ void test("the director stop description covers agents outside directed crews", 
 void test("the guide describes the director's full stop authority", () => {
   const guide = readFileSync(new URL("../../../docs/wiki/features.md", import.meta.url), "utf8");
   assert.ok(guide.includes("closes an agent under the named director, started by it, or in its crews"));
+  const lease = readFileSync(new URL("../../../docs/wiki/session-lease.md", import.meta.url), "utf8");
+  assert.ok(lease.includes("an agent under it, started by it, or in its crews"));
+  const tool = readFileSync(new URL("../../mcp/src/director-tools.ts", import.meta.url), "utf8");
+  assert.ok(tool.includes("stop agents under it, agents it started, or agents in its crews"));
 });
 
 void test("tool guidance does not say every tool call is checked by the host", () => {
