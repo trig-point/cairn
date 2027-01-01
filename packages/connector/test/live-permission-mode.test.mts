@@ -10,7 +10,8 @@ import type { RawFeedEvent } from "@cairn/contract/fleet";
 import { createPaneReaders } from "../src/agent-readings.ts";
 import { museSessionLaunchReader } from "../src/muse-session-launch.ts";
 import { ClaudeSessionStatusReader } from "../src/claude-session-status.ts";
-import { CLAUDE_PERMISSION_MODES, CodexPermissionModeReader, LivePermissionModeReader, permissionModeFromRecord } from "../src/live-permission-mode.ts";
+import { CLAUDE_PERMISSION_MODES } from "../src/claude-mode.ts";
+import { CodexPermissionModeReader, LivePermissionModeReader, permissionModeFromRecord } from "../src/live-permission-mode.ts";
 
 void test("the Claude mapping contains every supported harness mode and nothing else", () => {
   assert.deepEqual(CLAUDE_PERMISSION_MODES, {
@@ -330,6 +331,44 @@ void test("a Codex turn's model and effort are sent live beside the start flags"
   await live.settled();
   const stamped = live.apply(list);
   assert.deepEqual(stamped.event === "agent.list" ? stamped.agents[0]?.live_launch : undefined, { model: "gpt-6-luna", effort: "low" });
+});
+
+void test("a resumed Codex row shows its current permission mode", async (context) => {
+  const home = await realpath(await mkdtemp(join(tmpdir(), "codex-row-mode-")));
+  context.after(() => rm(home, { recursive: true, force: true }));
+  const sessionId = "01a13107-1b64-7a91-abce-76bf14953af7";
+  await mkdir(join(home, "sessions"));
+  const path = join(home, "sessions", `rollout-test-${sessionId}.jsonl`);
+  const codex = new CodexPermissionModeReader({ call: () => Promise.resolve({ thread: { id: sessionId, path } }) }, home);
+  const reader = new LivePermissionModeReader({ readClaude: () => Promise.resolve({}), codex, onDiagnostic: () => {} });
+  const start = Date.parse("2027-01-01T12:00:00Z");
+  const cases = [
+    ["bypass start and older default show Bypass", "bypass", "default", "2027-01-01T11:59:59Z", "same", "bypass", undefined],
+    ["bypass start and newer default show no mark", "bypass", "default", "2027-01-01T12:00:01Z", "same", "default", "default"],
+    ["default start and older bypass show Bypass", undefined, "bypass", "2027-01-01T11:59:59Z", "same", "bypass", "bypass"],
+    ["unknown process start keeps default", "bypass", "default", "2027-01-01T11:59:59Z", "unknown", "default", "default"],
+    ["another conversation's process keeps default", "bypass", "default", "2027-01-01T11:59:59Z", "other", "default", "default"],
+    ["a record without a readable time keeps default", "bypass", "default", "unknown", "same", "default", "default"],
+  ] as const;
+  for (const [title, startMode, mode, timestamp, process, shown, liveMode] of cases) {
+    await context.test(title, async () => {
+      const payload = mode === "bypass" ? { approval_policy: "never", sandbox_policy: { type: "danger-full-access" } }
+        : { approval_policy: "on-request", sandbox_policy: { type: "workspace-write" } };
+      await writeFile(path, `${JSON.stringify({ timestamp, type: "turn_context", payload })}\n`);
+      const event = { event: "agent.list", agents: [{ agent: "codex", terminal_id: "term", pane_id: "pane", workspace_id: "work",
+        agent_status: "idle", ...(startMode === undefined ? {} : { permission_mode: startMode }),
+        agent_session: { agent: "codex", source: "herdr:codex", kind: "id", value: sessionId } }] } satisfies RawFeedEvent;
+      const processes = () => process === "unknown" ? undefined : { process: { pid: 41, startedAtMs: start },
+        listedSession: process === "same" ? sessionId : "another-session" };
+      reader.apply(event, processes);
+      await reader.settled();
+      const result = reader.apply(event, processes);
+      const row = result.event === "agent.list" ? result.agents[0] : undefined;
+      await reader.settled();
+      assert.equal(row?.live_permission_mode, liveMode);
+      assert.equal(row?.live_permission_mode ?? row?.permission_mode ?? "default", shown);
+    });
+  }
 });
 
 void test("a replaced or outrun rollout file forgets the last answer's values", async (context) => {

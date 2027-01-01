@@ -23,7 +23,7 @@ In the fleet rail, the status sits below the name. Names at the same depth line 
     last thing Cairn heard.
 - **The permission mode**: the live mode, and until there is one the mode of the start. It reads
   `Bypass`, `Plan`, `Accept edits`, `Auto` or `Don't ask` for Claude Code, and `Bypass` for Codex,
-  Gemini and, on a Mac, Muse.
+  Gemini and, on a Mac, Muse. For a Codex bypass start, an older default record does not hide `Bypass`.
 - **A note on the row** sometimes: `started, not grouped: <reason>` when the agent started but
   couldn't be put under its orchestrator (see [Fleet grouping](fleet-grouping.md)),
   `shared` when another row shares its conversation (`paid` for a paid key); hover for the whole note, and, after two minutes
