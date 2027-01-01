@@ -549,7 +549,7 @@ A paid key is used only when somebody asks for it and is never a silent fallback
 
 - [x] 12.25 Read posts from the Codex and Antigravity leads and show search status (CAI-8166)
 
-- [ ] 12.26 A better report raises a sent reset mention, and a post is matched with a drop in the accounts (CAI-8236)
+- [x] 12.26 A better report raises a sent reset mention, and a post is matched with a drop in the accounts (CAI-8236)
 
   Starts after 12.29.
 

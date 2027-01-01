@@ -1048,7 +1048,7 @@ export function directorInboxDisposition(options: Options): Handler & DirectorIn
    */
   postMessage(message: DirectorInboxMessage): Result;
   holds(owner: AgentRoleRef, target: QueuedReport["target"]): boolean;
-  postResetNotice(key: string, node: string, text: string, confirmation?: boolean | "landed"): boolean;
+  postResetNotice(key: string, node: string, text: string, confirmation?: boolean | "announced" | "landed"): boolean;
   findMessage(id: string, sender: AgentRoleRef | undefined, text: string, question: boolean, identity?: MessageIdentity): "same" | "differs" | undefined;
   open(): void;
   hostInbox: ReturnType<typeof hostInboxStorage>;
@@ -1227,8 +1227,9 @@ export function directorInboxDisposition(options: Options): Handler & DirectorIn
           if (saved !== undefined) {
             const entry = entrySchema.parse(JSON.parse(String(saved.record)));
             if (entry.body.kind !== "message") return "refused";
+            const reopens = confirmation === "announced" || confirmation === "landed";
             const updated = { ...entry, body: { ...entry.body, text },
-              acknowledgedAt: confirmation === "landed" ? null : entry.acknowledgedAt };
+              acknowledgedAt: reopens ? null : entry.acknowledgedAt };
             const problem = inboxEntryProblem(updated, String(saved.ask_key));
             if (problem !== undefined) {
               options.onError(problem.detail);
@@ -1238,7 +1239,7 @@ export function directorInboxDisposition(options: Options): Handler & DirectorIn
             if (entry.body.text === text) return "repeat";
             database.prepare(`UPDATE entries SET sequence = (SELECT max(sequence) + 1 FROM entries),
               record = CASE WHEN ? THEN json_set(record, '$.body.text', ?, '$.acknowledgedAt', NULL)
-                ELSE json_set(record, '$.body.text', ?) END WHERE id = ?`).run(confirmation === "landed" ? 1 : 0, text, text, entry.id);
+                ELSE json_set(record, '$.body.text', ?) END WHERE id = ?`).run(reopens ? 1 : 0, text, text, entry.id);
             return "stored";
           }
           const sender: AgentRoleRef = { kind: "cairn", node, value: DIRECTOR_RESET_NOTICE_SENDER };

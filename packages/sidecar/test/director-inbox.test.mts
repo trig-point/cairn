@@ -951,6 +951,21 @@ void test("a first landing reopens an acknowledged reset notice once", async con
   }
 });
 
+void test("a dated announcement reopens the acknowledged mention", async context => {
+  const { inbox, request, openEntries } = await fixture(context);
+  const key = "codex:posted:post:123";
+  assert.equal(inbox.postResetNotice(key, host, "@thsottiaux mentioned a reset."), true);
+  const [entry] = openEntries();
+  assert.ok(entry);
+  await request({ action: "ack", id: entry.id }, "entry", member);
+  const announcement = "Codex reset announced for Jan 1, 2:00 PM ET.";
+  assert.equal(inbox.postResetNotice(key, host, announcement, "announced"), true);
+  assert.deepEqual(openEntries().map(item => item.id), [entry.id]);
+  await request({ action: "ack", id: entry.id }, "entry", member);
+  assert.equal(inbox.postResetNotice(key, host, announcement, "announced"), true);
+  assert.deepEqual(openEntries(), []);
+});
+
 void test("A pre-upgrade reset report can still receive one confirmation", async context => {
   const { inboxPath, postResetNotice, openEntries } = await fixture(context);
   const key = "codex:landed:post:123";

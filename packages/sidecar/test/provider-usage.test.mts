@@ -975,12 +975,12 @@ async function resetPostsFixture(context: TestContext, start = Date.parse(observ
   const repair = () => { writeFileSync(keyPath, key, { mode: 0o600 }); chmodSync(keyPath, 0o600); };
   repair();
   const state = { now: start, posts: () => postPage([]), allow: true, used: 70,
-    watch: null as string | null, landed: null as string | null, siLanded: null as string | null,
+    watch: null as string | null, scheduledFor: undefined as string | undefined, landed: null as string | null, siLanded: null as string | null,
     siReadable: true, landedAt: undefined as number | undefined, keys: 0, keyDelay: 0, codex: true, gemini: true };
   const requests: URL[] = [];
   const errors: string[] = [];
   const notices = new Map<string, string>();
-  const deliveries: { id: string; update: boolean | "landed" | undefined }[] = [];
+  const deliveries: { id: string; update: boolean | "announced" | "landed" | undefined }[] = [];
   const reads = new Set<InstanceType<typeof ResetNews>>();
   const openNews = (...settings: [unknown?, string?]) => {
     const news = new ResetNews({
@@ -1011,7 +1011,7 @@ async function resetPostsFixture(context: TestContext, start = Date.parse(observ
             source: { url: `https://x.com/thsottiaux/status/${state.siLanded}` },
           }, active_watch: state.watch === null ? null : {
             tweet_id: state.watch, tweet_url: `https://x.com/thsottiaux/status/${state.watch}`,
-            observed_at: new Date(state.now).toISOString(), reset_type: "full",
+            observed_at: new Date(state.now).toISOString(), scheduled_for: state.scheduledFor, reset_type: "full",
           },
         }] }) : new Response(null, { status: 503 }));
         return Promise.resolve(Response.json({ providers: { openai: { latest_event: state.landed === null ? null : {
@@ -1194,7 +1194,7 @@ void test("SocialData mentions the right product and leaves account drop notices
     const news = openNews();
     await news.poll();
     state.now = time;
-    state.used = 0;
+    if (product === "Gemini") state.used = 0;
     state.posts = () => postPage([postRow(id, text, author.toUpperCase())]);
     await news.poll();
     assert.equal(notices.size, 1, product);
@@ -1204,7 +1204,7 @@ void test("SocialData mentions the right product and leaves account drop notices
     state.posts = () => new Response(key, { status: 402 });
     await news.poll();
     assert.equal(news.read()?.posts, "unpaid");
-    assert.ok([...notices.values()].some(text => text.startsWith("Codex looks like a reset, no site reports it.")));
+    assert.equal([...notices.values()].some(text => text.startsWith("Codex looks like a reset, no site reports it.")), product === "Gemini");
     assert.ok(!JSON.stringify([news.read(), [...notices], errors, requests, inspect("SELECT * FROM source_status")]).includes(key));
   }
 });
@@ -1305,6 +1305,89 @@ void test("SocialData joins stored SI numeric aliases and lets landed text updat
   }
 });
 
+void test("a dated announcement and first landing raise the same sent mention", async context => {
+  for (const withDrop of [false, true]) {
+    const { state, notices, deliveries, openNews } = await resetPostsFixture(context);
+    const id = idAt(state.now + 1);
+    state.landedAt = state.now + 1;
+    state.posts = () => postPage([postRow(id)]);
+    const first = openNews();
+    await first.poll();
+    const key = `codex:posted:post:${id}`;
+    assert.match(notices.get(key) ?? "", /mentioned a reset/u);
+    if (!withDrop) {
+      state.now += postsHour;
+      state.watch = id;
+      await first.poll();
+      assert.match(notices.get(key) ?? "", /^Codex reset announced\./u);
+      assert.equal(deliveries.at(-1)?.update, "announced");
+      state.now += postsHour;
+      state.scheduledFor = new Date(state.now + postsHour).toISOString();
+      await first.poll();
+      assert.match(notices.get(key) ?? "", /Codex reset announced for .* ET\./u);
+      assert.equal(deliveries.at(-1)?.update, true);
+    }
+    first.close();
+    state.now += postsHour;
+    state.watch = null;
+    state.landed = id;
+    if (withDrop) state.used = 0;
+    const restarted = openNews();
+    await restarted.poll();
+    assert.deepEqual([...notices.keys()], [key]);
+    assert.match(notices.get(key) ?? "", withDrop ? /^Codex reset landed\./u : /^Codex reset reported\./u);
+    assert.equal(deliveries.at(-1)?.update, "landed");
+    const count = deliveries.length;
+    state.now += postsHour;
+    state.landed = null;
+    state.watch = id;
+    await restarted.poll();
+    assert.equal(deliveries.length, count);
+  }
+});
+
+void test("an undelivered matching post appears only in the account drop notice", async context => {
+  for (const order of ["same poll", "post first", "drop first", "old post"] as const) {
+    const { state, notices, openNews } = await resetPostsFixture(context);
+    const news = openNews();
+    await news.poll();
+    state.now += postsHour;
+    const id = idAt(state.now);
+    if (order === "post first" || order === "old post") {
+      state.allow = false;
+      state.posts = () => postPage([postRow(id)]);
+      await news.poll();
+      state.now += order === "old post" ? 3 * postsHour : postsHour;
+      if (order === "old post") {
+        await news.poll();
+        state.now += postsHour;
+      }
+    }
+    state.used = 0;
+    if (order === "same poll") state.posts = () => postPage([postRow(id)]);
+    if (order === "drop first") {
+      await news.poll();
+      assert.equal(notices.size, 0);
+      state.now += postsHour;
+      state.posts = () => postPage([postRow(idAt(state.now))]);
+    }
+    state.allow = true;
+    await news.poll();
+    if (order === "old post") {
+      state.now += postsHour;
+      await news.poll();
+      assert.equal(notices.size, 2);
+      assert.ok([...notices.values()].some(text => text.startsWith("Codex looks like a reset, no site reports it.")));
+    } else {
+      assert.equal(notices.size, 1, order);
+      const [notice] = notices.values();
+      assert.match(notice ?? "", /^Codex looks like a reset\.\n@thsottiaux mentioned a reset\./u, order);
+      assert.match(notice ?? "", /Account 1: 70% to 0%/u, order);
+      assert.doesNotMatch(notice ?? "", /landed|no site reports it/u);
+    }
+  }
+});
+
 void test("SocialData does not take a landed report from its account drop", async context => {
   for (const mentionFirst of [true, false]) {
     const { state, notices, deliveries, openNews } = await resetPostsFixture(context);
@@ -1318,7 +1401,7 @@ void test("SocialData does not take a landed report from its account drop", asyn
     state.landed = id;
     state.now += postsHour;
     await news.poll();
-    assert.equal(notices.size, mentionFirst ? 2 : 1);
+    assert.equal(notices.size, 1);
     assert.ok([...notices.values()].some(text => text.startsWith("Codex reset landed.")));
     if (!mentionFirst) {
       const before = [...notices];
