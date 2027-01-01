@@ -39,6 +39,39 @@ function linear(source: Partial<Source> = {}, options: Readonly<{ path?: string;
 
 const update = { id: "0b6f5d1e-3c2a-4e8f-9a7b-1c2d3e4f5a6b", projectId: PROJECT_UUID, body: "State: in progress\nNext step: none", health: null };
 
+void test("one fresh Linear request reads move evidence and the write uses the issue state ID", async () => {
+  const calls: { query: string; variables: unknown }[] = [];
+  const createdAt = "2026-12-05T12:00:00.000Z";
+  const state = { id: "state-landed", type: "completed" };
+  const sourceActor = { type: "integration", subType: "github" };
+  const toStateId = state.id;
+  const statuses = [{ id: "state-waiting", name: "Awaiting release", type: "completed" }];
+  const page = <Entry,>(nodes: Entry[]) => ({ nodes, pageInfo: { hasNextPage: false } });
+  const issue = { id: "issue", trashed: false, project: { id: PROJECT_UUID, slugId: "project" }, state,
+    team: { states: page(statuses) }, attachments: page([{ url: "https://github.com/example/project/pull/6" }]),
+    history: page([{ createdAt, toStateId, sourceActor }]) };
+  const now = () => new Date(createdAt);
+  const driver = new LinearDriver({
+    connectionId: "linear-work",
+    connection: { reviewStates: {}, pullRequestConnectionId: "github-work", refreshIntervalSeconds: 900 },
+    keySource: keyFileSource(tokenPath), now, quota: new LinearQuota(now),
+    fetchRequest: async (_url, init) => {
+      const call = JSON.parse(String(init.body)) as (typeof calls)[number];
+      calls.push(call);
+      if (call.query.includes("mutation MergeMoveSetState")) return Response.json({ data: { issueUpdate: { success: true } } });
+      assert.match(call.query, /toStateId createdAt sourceActor \{ type subType \}/u);
+      return Response.json({ data: { issue } });
+    },
+  });
+  const read = () => driver.readMoveTicket(issue.id, PROJECT_UUID, "example/project#6", signal);
+  assert.deepEqual(await read(), { kind: "read", state: { id: state.id, category: state.type }, statuses, history: [{ toStateId, at: Date.parse(createdAt), sourceActor }] });
+  assert.equal(calls.length, 1);
+  assert.deepEqual(await driver.writeMoveTicket(issue.id, "state-waiting", signal), { kind: "accepted" });
+  assert.deepEqual(calls[1]?.variables, { id: issue.id, stateId: "state-waiting" });
+  issue.attachments.nodes = [];
+  assert.deepEqual(await read(), { kind: "left" });
+});
+
 void test("a mapped state's status and update are written and read back as both confirmed, with a null health left to Linear", async () => {
   const source = mirrorSource();
   const { mirror, calls } = linear({ mirror: source });
