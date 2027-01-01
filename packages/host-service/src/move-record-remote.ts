@@ -2,14 +2,17 @@ import { randomInt } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { isLoopbackBind, MAX_CLIENT_FRAME_BYTES } from "@cairn/contract";
 import { ConfigResolutionError, loadConfig, type ConfigEnvironment } from "@cairn/contract/config";
+import { confirmConfigFileSurvives } from "@cairn/contract/config-writer";
 import { CONNECT_RETRY_BUDGET_MILLISECONDS, systemRetryClock, type RetryClock } from "@cairn/contract/connect-retry";
 import { decodeSocketText } from "@cairn/contract/fleet";
 import { MOVE_ANSWER_WITHIN_MILLISECONDS, MOVE_RECORD_PATH, readHostMove, readMoveAnswer, removeHostMove, removeMoveAnswer, removeMoveQuestion, removeMoveYes,
-  saveMoveQuestion, gatewayStepCallSchema, type GatewayStepCall, type GatewayStepResult, type MoveAnswer, type MoveQuestion } from "@cairn/contract/host-move";
+  saveMoveQuestion, gatewayStepRequestSchema, hostGatewayStepsPath, isGatewayPrepare, readHostGatewaySteps, saveHostGatewaySteps,
+  type GatewayStepCall, type GatewayStepRequest, type HostGatewayStep, type MoveAnswer, type MoveQuestion } from "@cairn/contract/host-move";
 import { followRecord, hostRecordEntrySchema, MOVE_END_REASON_MAX_LENGTH, readRecordEntries, saveRecordCopy, type HostRecordEntry } from "@cairn/contract/host-record";
 import { journalMatchesMove, MOVE_PROGRAM_REPORT_PARAMETER, saveProgramRun, type MoveProgramReport, type ProgramRun } from "@cairn/contract/program-run";
 import { MachineNotReached, type RecordCopy } from "./move-record.ts";
 import { transportDebugEnabled } from "./transport-debug.ts";
+import { createWindowsConfigWriteOperations } from "./windows-private-publication.ts";
 
 const LOOK_FOR_ANSWER_MILLISECONDS = 1_000;
 
@@ -79,19 +82,23 @@ export async function sendMoveProgramReport(report: MoveProgramReport, environme
 
 type Answered = MoveAnswer & Readonly<{ entries: readonly HostRecordEntry[] }>;
 
-async function askMachine(asked: Omit<MoveQuestion, "question">, environment: ConfigEnvironment, clock: RetryClock): Promise<Answered> {
+async function askMachine(asked: Omit<MoveQuestion, "question">, environment: ConfigEnvironment, clock: RetryClock,
+  signal = new AbortController().signal): Promise<Answered> {
+  signal.throwIfAborted();
   // Only an answer with this number counts, so what a machine said earlier never stands in for it now.
   const question = randomInt(1, 2 ** 47);
   await saveMoveQuestion({ question, ...asked }, environment);
   try {
     for (let waited = 0; waited < MOVE_ANSWER_WITHIN_MILLISECONDS; waited += LOOK_FOR_ANSWER_MILLISECONDS) {
+      signal.throwIfAborted();
       const answer = await readMoveAnswer(environment);
       if (answer?.question === question && answer.machine === asked.machine) {
         if (answer.entries === undefined) throw new Error(answer.failed);
         return { ...answer, entries: answer.entries };
       }
-      await clock.wait(LOOK_FOR_ANSWER_MILLISECONDS, new AbortController().signal);
+      await clock.wait(LOOK_FOR_ANSWER_MILLISECONDS, signal);
     }
+    signal.throwIfAborted();
     throw new MachineNotReached(`no answer in ${String(MOVE_ANSWER_WITHIN_MILLISECONDS / 1_000)} seconds`);
   } finally {
     await removeMoveQuestion(environment);
@@ -99,14 +106,88 @@ async function askMachine(asked: Omit<MoveQuestion, "question">, environment: Co
   }
 }
 
-/** The move program serializes these short turns and increases attempt numbers per participant within a move.
- * A ready reply means a grant was offered. Poll for running or done to confirm it reached the participant.
+type GatewayStep = Omit<GatewayStepRequest, "attempt">;
+type GatewayStepOperation = { action: "dispatch" | "cancel"; request: GatewayStep };
+type GatewayStepOptions = Readonly<{ clock?: RetryClock; signal?: AbortSignal; report?: (line: string) => void; retryAfter?: number }>;
+type FinishedGatewayStep = NonNullable<HostGatewayStep["finished"]>;
+
+const askingGatewayStep = new Set<string>();
+
+/** Run under the role move lock. Repeating a request resumes its saved attempt.
+ * To retry a failed step, pass its attempt as `retryAfter` on dispatch.
  */
-export async function askGatewayStep(machine: string, call: GatewayStepCall, environment: ConfigEnvironment,
-  clock: RetryClock = systemRetryClock): Promise<GatewayStepResult & Pick<MoveAnswer, "prepareFacts">> {
-  const answer = await askMachine({ machine, save: null, stepCall: gatewayStepCallSchema.parse(call) }, environment, clock);
-  if (answer.stepResult === undefined) throw new Error("The participant did not answer the gateway step.");
-  return { ...answer.stepResult, ...(answer.prepareFacts === undefined ? {} : { prepareFacts: answer.prepareFacts }) };
+export async function askGatewayStep(machine: string, call: GatewayStepOperation,
+  environment: ConfigEnvironment, options: GatewayStepOptions = {}) {
+  const path = hostGatewayStepsPath(environment);
+  const label = `Waiting for ${call.request.step} on ${machine}`;
+  if (askingGatewayStep.has(path)) throw new Error(`${label}: another question is active.`);
+  askingGatewayStep.add(path);
+  try {
+    return await followGatewayStep(machine, call, environment, options, label);
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    if (error instanceof MachineNotReached) throw new MachineNotReached(`${label}: ${detail}`, { cause: error });
+    throw new Error(`${label}: ${detail}`, { cause: error });
+  } finally { askingGatewayStep.delete(path); }
+}
+
+async function followGatewayStep(machine: string, { action, request }: GatewayStepOperation,
+  environment: ConfigEnvironment, { clock = systemRetryClock, signal = new AbortController().signal, report, retryAfter }: GatewayStepOptions, label: string) {
+  signal.throwIfAborted();
+  const first = gatewayStepRequestSchema.parse({ ...request, attempt: 1 });
+  if (first.receiverKey === undefined) delete first.receiverKey;
+  if (first.sourceProbe === undefined) delete first.sourceProbe;
+  const saved = await readHostGatewaySteps(environment);
+  const steps = saved === undefined ? [] : saved.steps.filter(step => step.request.runStartedAt === request.runStartedAt && step.request.number === request.number);
+  const participant = steps.filter(step => step.machine === machine);
+  const previous = participant.find(step => isDeepStrictEqual(step.request, { ...first, attempt: step.request.attempt }));
+  if (retryAfter !== undefined && (!Number.isSafeInteger(retryAfter) || retryAfter < 1 || previous === undefined || action !== "dispatch" || retryAfter > previous.request.attempt
+    || (retryAfter === previous.request.attempt && previous.finished?.result.status !== "failed"))) throw new Error("The requested retry does not follow a failed attempt.");
+  const next = previous === undefined || retryAfter === previous.request.attempt;
+  if ((next && steps.some(step => step.finished === undefined)) || (previous?.finished === undefined && previous?.action === "cancel" && action === "dispatch")) {
+    throw new Error("A gateway step attempt is still waiting for an answer.");
+  }
+  const current: HostGatewayStep = next
+    ? { machine, action, request: { ...first, attempt: 1 + Math.max(0, ...participant.map(step => step.request.attempt)) } }
+    : previous.finished === undefined ? { ...previous, action } : previous;
+  const writes = process.platform === "win32" ? createWindowsConfigWriteOperations() : undefined;
+  const persist = (step: HostGatewayStep) => saveHostGatewaySteps([...steps.filter(savedStep => savedStep !== previous), step], environment, writes);
+  if (!isDeepStrictEqual(current, previous)) await persist(current);
+  else await confirmConfigFileSurvives(hostGatewayStepsPath(environment), writes);
+  const finished = current.finished ?? await waitForGatewayStep(machine, { action, request: current.request }, environment, clock, signal,
+    () => report?.(`${label}.`));
+  if (current.finished === undefined) await persist({ ...current, finished });
+  return { ...finished.result, attempt: current.request.attempt,
+    ...(action === "cancel" || finished.prepareFacts === undefined ? {} : { prepareFacts: finished.prepareFacts }) };
+}
+
+async function waitForGatewayStep(machine: string, stepCall: GatewayStepCall, environment: ConfigEnvironment, clock: RetryClock,
+  signal: AbortSignal, report: () => void): Promise<FinishedGatewayStep> {
+  let missed = false;
+  for (;;) {
+    report();
+    try {
+      // Repeating dispatch gives a lost grant another chance. A poll cannot offer a grant.
+      const answer = await askMachine({ machine, save: null, stepCall }, environment, clock, signal);
+      const result = answer.stepResult;
+      if (result === undefined) throw new Error("The participant did not answer the gateway step.");
+      missed = false;
+      if (result.status === "done" || result.status === "failed") {
+        const { prepareFacts } = answer;
+        const { action, request } = stepCall;
+        const expectsFacts = action !== "cancel" && result.status === "done" && isGatewayPrepare(request.step);
+        if (expectsFacts !== (prepareFacts !== undefined) || (prepareFacts !== undefined
+          && (prepareFacts.attempt !== request.attempt || prepareFacts.facts.step !== request.step))) {
+          throw new Error("Gateway prepare facts do not fit the saved attempt.");
+        }
+        return { result, prepareFacts };
+      }
+    } catch (error) {
+      if (!(error instanceof MachineNotReached) || missed) throw error;
+      missed = true;
+    }
+    await clock.wait(LOOK_FOR_ANSWER_MILLISECONDS, signal);
+  }
 }
 
 /** Has another machine make a new key pair, which it keeps in memory only, and returns the fingerprint. */

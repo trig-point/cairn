@@ -8,20 +8,20 @@ import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
 import type { RetryClock } from "@cairn/contract/connect-retry";
 import { resolveConfigFilePath } from "@cairn/contract/config";
-import { decodeSocketText, machineSubprotocols } from "@cairn/contract/fleet";
-import { MOVE_RECORD_PATH, readMoveAnswer, readMoveQuestion, saveMoveAnswer, type MoveAnswer, type MoveQuestion } from "@cairn/contract/host-move";
+import { decodeSocketText, machineSubprotocols, MODEL_GATEWAY_VOLUME_NAMES } from "@cairn/contract/fleet";
+import { MOVE_RECORD_PATH, hostGatewayStepsPath, readHostGatewaySteps, readMoveAnswer, readMoveQuestion, saveMoveAnswer, type GatewayStepCall, type MoveAnswer, type MoveQuestion } from "@cairn/contract/host-move";
 import { MOVE_END_REASON_MAX_LENGTH, saveRecordCopy, type HostRecordEntry } from "@cairn/contract/host-record";
 import { buildMemberInstallConfig } from "@cairn/contract/install-config";
 import { MOVE_PROGRAM_REPORT_PARAMETER, openProgramRun, type ProgramRun } from "@cairn/contract/program-run";
 import { WebSocketServer } from "ws";
 import { MachineNotReached, localRecordCopy, roleMoveSteps } from "../src/move-record.ts";
-import { askReceiverKey, deliverHostMoveEnd, exchangeMoveRecord, remoteRecordCopy, sendMoveProgramReport } from "../src/move-record-remote.ts";
+import { askGatewayStep, askReceiverKey, deliverHostMoveEnd, exchangeMoveRecord, remoteRecordCopy, sendMoveProgramReport } from "../src/move-record-remote.ts";
 import { HOST_SERVICE_TEST_HANG_CEILING_MS } from "./support/hang-ceiling.mts";
 
 const ENTRY = { role: "gateways", number: 7, machine: "new", previousMachine: "old", at: "2027-01-15T18:30:00.000Z", by: "operator", how: "button", outcome: "open" } as const satisfies HostRecordEntry;
 
 /** The program's side, with a machine that does `turn` each time the program waits for it. */
-async function program(context: TestContext, turn: (question: MoveQuestion) => MoveAnswer | undefined) {
+async function program(context: TestContext, turn: (question: MoveQuestion) => MoveAnswer | undefined | Promise<MoveAnswer | undefined>) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "cairn-move-remote-")));
   context.after(() => rm(root, { recursive: true, force: true }));
   const environment = { HOME: root };
@@ -30,13 +30,132 @@ async function program(context: TestContext, turn: (question: MoveQuestion) => M
     const question = await readMoveQuestion(environment);
     if (question === undefined) return;
     if (asked.at(-1)?.question !== question.question) asked.push(question);
-    const answer = turn(question);
+    const answer = await turn(question);
     if (answer !== undefined) await saveMoveAnswer(answer, environment);
   } };
   return { environment, asked, clock, copy: remoteRecordCopy("new", environment, clock) };
 }
 
 const answer = ({ question, machine }: MoveQuestion, entries: HostRecordEntry[]): MoveAnswer => ({ question, machine, entries });
+
+const RESTART = { step: "restart", phase: "open", number: ENTRY.number, recordAt: ENTRY.at,
+  runStartedAt: ENTRY.at, old: "old", destination: "new" } as const;
+const DONE = { status: "done" } as const;
+const FAILED = { status: "failed", reason: "The restart failed." } as const;
+
+async function gateway(context: TestContext, reply: (call: GatewayStepCall, turn: number) => Pick<MoveAnswer, "stepResult" | "prepareFacts"> | undefined) {
+  const seen = new Set<number>();
+  const calls: GatewayStepCall[] = [];
+  const { environment, clock } = await program(context, question => {
+    if (seen.has(question.question)) return undefined;
+    seen.add(question.question);
+    assert.ok(question.stepCall);
+    calls.push(question.stepCall);
+    assert.ok(calls.length <= 5, "The gateway step did not settle.");
+    const response = reply(question.stepCall, calls.length);
+    return response === undefined ? undefined : { ...answer(question, [ENTRY]), ...response };
+  });
+  return { calls, environment, ask: (action: "dispatch" | "cancel", options?: Parameters<typeof askGatewayStep>[3], request: Omit<GatewayStepCall["request"], "attempt"> = RESTART) =>
+    askGatewayStep(request.step === "prepare-source" ? request.old : request.destination, { action, request }, environment, { clock, ...options }) };
+}
+
+void test("a lost grant gets another dispatch for the same attempt", async context => {
+  const remote = await gateway(context, (_call, turn) => ({ stepResult: { status: turn <= 2 ? "ready" : turn === 3 ? "running" : "done" } }));
+  assert.deepEqual(await remote.ask("dispatch"), { ...DONE, attempt: 1 });
+  assert.deepEqual(remote.calls, Array.from({ length: 4 }, () => ({ action: "dispatch", request: { ...RESTART, attempt: 1 } })));
+});
+
+void test("a lost answer after completion is recovered with the original attempt", async context => {
+  const remote = await gateway(context, (_call, turn) => turn === 1 ? undefined : { stepResult: DONE });
+  await assert.doesNotReject(async () => assert.deepEqual(await remote.ask("dispatch"), { ...DONE, attempt: 1 }));
+  assert.deepEqual(remote.calls.map(call => call.request.attempt), [1, 1]);
+});
+
+void test("a program interrupted before its first question resumes the saved attempt", async context => {
+  const remote = await gateway(context, () => ({ stepResult: DONE }));
+  await assert.rejects(remote.ask("dispatch", { report: () => { throw new Error("Program interrupted"); } }), /restart on new.*Program interrupted/u);
+  const saved = await readHostGatewaySteps(remote.environment);
+  assert.deepEqual(saved?.steps, [{ machine: "new", action: "dispatch", request: { ...RESTART, attempt: 1 } }]);
+  assert.equal(await readMoveQuestion(remote.environment), undefined);
+  await assert.rejects(remote.ask("dispatch", undefined, { ...RESTART, step: "check" }), /attempt is still waiting/u);
+  assert.deepEqual(await remote.ask("dispatch"), { ...DONE, attempt: 1 });
+  assert.deepEqual(remote.calls.map(call => call.request), [saved?.steps[0]?.request]);
+});
+
+void test("rollback repeats a dropped cancel while the restart holds the lock", async context => {
+  const remote = await gateway(context, (_call, turn) => ({ stepResult: turn === 1 ? { status: "ready" }
+    : turn === 2 ? { status: "running" } : FAILED }));
+  await assert.rejects(remote.ask("dispatch", { report: () => { throw new Error("Go back"); } }), /Go back/u);
+  assert.deepEqual(await remote.ask("cancel"), { ...FAILED, attempt: 1 });
+  assert.deepEqual(remote.calls.map(({ action, request }) => [action, request.attempt]), [["cancel", 1], ["cancel", 1], ["cancel", 1]]);
+});
+
+void test("rollback accepts done when the restart finishes after a cancel", async context => {
+  const remote = await gateway(context, (_call, turn) => ({ stepResult: turn === 1 ? { status: "ready" } : DONE }));
+  await assert.rejects(remote.ask("dispatch", { report: () => { throw new Error("Go back"); } }), /Go back/u);
+  assert.deepEqual(await remote.ask("cancel"), { ...DONE, attempt: 1 });
+  assert.deepEqual(remote.calls.map(({ action, request }) => [action, request.attempt]), [["cancel", 1], ["cancel", 1]]);
+});
+
+void test("a retry uses a new number only after the earlier attempt fails", async context => {
+  const remote = await gateway(context, (_call, turn) => ({ stepResult: turn === 1 ? FAILED : DONE }));
+  await assert.rejects(remote.ask("dispatch", { retryAfter: 1 }), /retry does not follow a failed attempt/u);
+  assert.deepEqual(await remote.ask("dispatch"), { ...FAILED, attempt: 1 });
+  assert.deepEqual(await remote.ask("dispatch"), { ...FAILED, attempt: 1 });
+  assert.deepEqual(await remote.ask("dispatch", { retryAfter: 1 }), { ...DONE, attempt: 2 });
+  assert.deepEqual(await remote.ask("dispatch", { retryAfter: 1 }), { ...DONE, attempt: 2 });
+  assert.deepEqual(remote.calls.map(call => call.request.attempt), [1, 2]);
+});
+
+void test("rollback can read a completed restart after a later step", async context => {
+  const remote = await gateway(context, () => ({ stepResult: DONE }));
+  assert.deepEqual(await remote.ask("dispatch"), { ...DONE, attempt: 1 });
+  assert.deepEqual(await remote.ask("dispatch", undefined, { ...RESTART, step: "check" }), { ...DONE, attempt: 2 });
+  assert.deepEqual(await remote.ask("cancel"), { ...DONE, attempt: 1 });
+  assert.deepEqual(remote.calls.map(({ request }) => [request.step, request.attempt]), [["restart", 1], ["check", 2]]);
+});
+
+void test("a new move starts its own attempt sequence", async context => {
+  const remote = await gateway(context, () => ({ stepResult: DONE }));
+  assert.deepEqual(await remote.ask("dispatch"), { ...DONE, attempt: 1 });
+  const runStartedAt = "2027-01-15T19:00:00.000Z";
+  assert.deepEqual(await remote.ask("dispatch", undefined, { ...RESTART, runStartedAt }), { ...DONE, attempt: 1 });
+  const saved = await readHostGatewaySteps(remote.environment);
+  assert.deepEqual(saved?.steps.map(step => step.request.runStartedAt), [runStartedAt]);
+  assert.equal(remote.calls.length, 2);
+});
+
+void test("an absent machine is named and its step keeps the attempt when it returns", async context => {
+  let present = false;
+  const remote = await gateway(context, () => present ? { stepResult: DONE } : undefined);
+  await assert.rejects(remote.ask("dispatch"), (error: unknown) => error instanceof MachineNotReached && /Waiting for restart on new/u.test(error.message));
+  present = true;
+  assert.deepEqual(await remote.ask("dispatch"), { ...DONE, attempt: 1 });
+  assert.deepEqual(remote.calls.map(call => call.request.attempt), [1, 1, 1]);
+});
+
+void test("prepare facts must belong to the saved attempt and are available after resume", async context => {
+  const request = { ...RESTART, step: "prepare-source", phase: "pre-open" } as const;
+  const facts = { step: request.step, engineId: "engine", engineFreeBytes: 100, containers: [{ kind: "codex" as const, name: "codex-lb",
+    volume: MODEL_GATEWAY_VOLUME_NAMES.codex, id: "1".repeat(64), imageBytes: 20, volumeBytes: 10, ports: [],
+    digest: `codex-lb@sha256:${"2".repeat(64)}`, architecture: "arm64", createdByCairn: true }] };
+  const remote = await gateway(context, (_call, turn) => ({ stepResult: DONE,
+    prepareFacts: { attempt: turn === 1 ? 2 : 1, facts } }));
+  await assert.rejects(remote.ask("dispatch", undefined, request), /facts do not fit the saved attempt/u);
+  const expected = { ...DONE, attempt: 1, prepareFacts: { attempt: 1, facts } };
+  assert.deepEqual(await remote.ask("dispatch", undefined, request), expected);
+  assert.deepEqual(await remote.ask("dispatch", undefined, request), expected);
+  assert.equal(remote.calls.length, 2);
+});
+
+void test("an unreadable attempt record blocks dispatch", async context => {
+  const remote = await gateway(context, () => ({ stepResult: DONE }));
+  const path = hostGatewayStepsPath(remote.environment);
+  await mkdir(dirname(path), { recursive: true });
+  await writeFile(path, "{");
+  await assert.rejects(remote.ask("dispatch"), /Waiting for restart on new.*gateway-step-attempts\.json/u);
+  assert.deepEqual(remote.calls, []);
+});
 
 void test("another machine's entries are the ones it answers after the question, and both files are then gone", async (context) => {
   const { copy, asked, environment } = await program(context, (question) => answer(question, [ENTRY]));

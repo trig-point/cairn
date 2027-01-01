@@ -154,15 +154,34 @@ export const gatewayStepRequestSchema = z.strictObject({
 }).refine(request => (request.sourceProbe !== undefined) === (request.step === "prepare-destination")
   && (!isGatewayPrepare(request.step) || (request.phase === "pre-open" && request.receiverKey === undefined)));
 const reasonSchema = z.string().min(1).max(1_000);
-export const gatewayStepResultSchema = z.discriminatedUnion("status", [
-  z.strictObject({ status: z.enum(["ready", "running", "done"]) }),
+const finishedGatewayStepSchema = z.discriminatedUnion("status", [
+  z.strictObject({ status: z.literal("done") }),
   z.strictObject({ status: z.literal("failed"), reason: reasonSchema }),
+]);
+export const gatewayStepResultSchema = z.discriminatedUnion("status", [
+  z.strictObject({ status: z.enum(["ready", "running"]) }),
+  finishedGatewayStepSchema,
 ]);
 export const gatewayStepCallSchema = z.strictObject({ action: z.enum(["dispatch", "poll", "cancel"]), request: gatewayStepRequestSchema });
 export const gatewayStepGrantSchema = z.strictObject({ attempt: z.int().positive() });
 export type GatewayStepRequest = z.infer<typeof gatewayStepRequestSchema>;
 export type GatewayStepResult = z.infer<typeof gatewayStepResultSchema>;
 export type GatewayStepCall = z.infer<typeof gatewayStepCallSchema>;
+
+const preparedAttemptSchema = z.strictObject({ attempt: z.int().positive(), facts: gatewayPrepareFactsSchema });
+const hostGatewayStepSchema = z.strictObject({
+  machine: z.string().min(1), action: z.enum(["dispatch", "cancel"]), request: gatewayStepRequestSchema,
+  finished: z.strictObject({ result: finishedGatewayStepSchema, prepareFacts: preparedAttemptSchema.optional() }).optional(),
+}).refine(({ request, finished }) => finished?.prepareFacts === undefined || (finished.result.status === "done"
+  && finished.prepareFacts.attempt === request.attempt && finished.prepareFacts.facts.step === request.step));
+const hostGatewayStepsSchema = z.strictObject({ version: z.literal(1), steps: z.array(hostGatewayStepSchema) });
+export type HostGatewayStep = z.infer<typeof hostGatewayStepSchema>;
+export const hostGatewayStepsPath = (environment: ConfigEnvironment) => resolveProgramRunPath("gateway-step-attempts", environment);
+export const readHostGatewaySteps = (environment: ConfigEnvironment) => readHostFile(hostGatewayStepsPath(environment), hostGatewayStepsSchema);
+export async function saveHostGatewaySteps(steps: readonly HostGatewayStep[], environment: ConfigEnvironment, operations?: ConfigWriteOperations): Promise<void> {
+  const saved = hostGatewayStepsSchema.parse({ version: 1, steps });
+  await writeConfigFileAtomically(hostGatewayStepsPath(environment), `${JSON.stringify(saved)}\n`, { replaceExisting: true, flushFolder: true }, operations);
+}
 
 export const GATEWAY_STEP_LIMIT_MILLISECONDS = 30 * 60_000;
 export const gatewayRestartAttemptSchema = z.strictObject({
@@ -221,7 +240,7 @@ const installingSchema = z.union([z.strictObject({ running: reasonSchema.nullabl
 const answered = { question: questionNumberSchema, entries: entriesSchema.optional(), failed: reasonSchema.optional(), installing: installingSchema.optional(),
   /** Fingerprint of the key the machine made because `makeKey` asked for one. */
   receiverKey: keyFingerprintSchema.optional(), stepResult: gatewayStepResultSchema.optional(),
-  prepareFacts: z.strictObject({ attempt: z.int().positive(), facts: gatewayPrepareFactsSchema }).optional() };
+  prepareFacts: preparedAttemptSchema.optional() };
 /** Asks the new machine for a new key pair, which it keeps in memory only. */
 const makeKey = z.literal(true).optional();
 const isOneAnswer = ({ entries, failed }: { entries?: unknown; failed?: unknown }) => (entries === undefined) !== (failed === undefined);
