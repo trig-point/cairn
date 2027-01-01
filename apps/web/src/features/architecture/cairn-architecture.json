@@ -244,7 +244,7 @@
       "kind": "program",
       "name": "cairn CLI",
       "technology": "Node.js command",
-      "description": "Setup, install, lane start, lane copies, review panel and the other commands people and agents run.",
+      "description": "Setup, install, lane start, lane copies, review panel and other commands people and agents run. Reads urgent reasons.",
       "details": "Setup defaults to this computer on a fresh install and confirms saved answers on update. After interactive local setup finishes, it uses cairn open to request a one-time sign-in code and open the browser. A fresh interactive local setup can also print a five-minute permit for enrolling the first device key. The CLI manages services, fleet membership, lanes, tracked work, PRs, reviews, agents, moves, corpus and backups. It reads review model settings from the host or a saved local copy.",
       "parent": "cairn",
       "libraries": [
@@ -270,7 +270,7 @@
       "kind": "program",
       "name": "Cairn MCP server",
       "technology": "Node.js, MCP over stdio",
-      "description": "Gives agents a start text, guides, corpus reads and writes, knowledge records, and director and orchestrator tools.",
+      "description": "Start text, guides, corpus read/write, knowledge records, fleet_agents_read, urgent sends, director/orchestrator tools.",
       "details": "Setup registers it; Codex lanes get it from the connector. Corpus reads go via connector except conventions and local reads. Writes get a secret scan and may need approval. Agents read guides and lane settings, save decisions, find PR owners and submit workflows off Mac hosts. Non-lanes get Tracked Work, usage, role, crew and gateway changes, repo renames and CLI repairs. Directors save lane settings. Agents read review settings from the host or a local copy, and the named director can save, reset or undo them. director_agent_stop checks the local pane and closes crew agents over /lane.",
       "parent": "cairn",
       "libraries": [
@@ -2691,7 +2691,7 @@
       "from": "mcp-server",
       "to": "sidecar-uplink",
       "kind": "websocket",
-      "label": "Work, PRs, inbox, fleet_agents_read, urgent sends, actions and review settings",
+      "label": "Work, PRs, inbox, agents, sends, actions and review settings",
       "pointers": [
         {
           "path": "packages/mcp/src/director-tools.ts",
@@ -2898,7 +2898,7 @@
       "from": "cli",
       "to": "sidecar-uplink",
       "kind": "websocket",
-      "label": "cairn agent list and inbox: read agents and urgent reasons, ack entries",
+      "label": "cairn agent list and inbox: read agents, ack entries",
       "pointers": [
         {
           "path": "packages/cli/src/agent-inbox.ts",
