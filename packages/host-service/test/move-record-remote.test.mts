@@ -245,6 +245,22 @@ void test("gateway pair saves both numbered requests and resumes the saved key r
   assert.equal(await gatewayStepPairDone(PAIR, environment), false);
 });
 
+void test("a pre-open pair saves both ends when image is explicitly undefined", async context => {
+  const { environment, clock } = await program(context, question => ({ ...answer(question, []), stepResult: DONE }));
+  const pair = { ...IMAGE_PAIR, image: undefined };
+  await askGatewayStepPair(pair, "dispatch", environment, { clock });
+  assert.equal(await gatewayStepPairDone(pair, environment), true);
+});
+
+void test("a gateway pair cannot save an end for a missing attempt", async context => {
+  const fixture = await program(context, async question => {
+    const { steps } = (await readHostGatewaySteps(fixture.environment))!;
+    await saveHostGatewaySteps(steps.filter(step => step.machine !== question.machine), fixture.environment);
+    return { ...answer(question, []), stepResult: DONE };
+  });
+  await assert.rejects(askGatewayStepPair(PAIR, "dispatch", fixture.environment, { clock: fixture.clock }), /saved gateway attempt is missing/u);
+});
+
 void test("gateway pair counts misses separately and leaves an unreachable attempt open for undo", async context => {
   const { environment, clock, asked } = await program(context, question => question.stepCall?.action === "cancel"
     ? { ...answer(question, [ENTRY]), stepResult: DONE } : undefined);

@@ -255,7 +255,10 @@ export async function askGatewayStepPair(pair: GatewayPair, action: "dispatch" |
     signal.throwIfAborted();
     const save = async (step: HostGatewayStep) => {
       const latest = (await readGatewayPair(pair, environment)).steps;
-      await saveHostGatewaySteps(latest.map(previous => isDeepStrictEqual(previous.request, step.request) ? step : previous), environment, operations);
+      const index = latest.findIndex(previous => previous.machine === step.machine && isDeepStrictEqual(previous.request, step.request));
+      if (index === -1) throw new Error("The saved gateway attempt is missing.");
+      latest[index] = step;
+      await saveHostGatewaySteps(latest, environment, operations);
     };
     const reportStep = ({ request, machine }: HostGatewayStep) => {
       const started = clock.now();
@@ -269,8 +272,10 @@ export async function askGatewayStepPair(pair: GatewayPair, action: "dispatch" |
     if (receiver === undefined && sender === undefined) {
       if (pair.old === pair.destination || (pair.phase === "open" && pair.receiverKey === undefined)
         || steps.some(step => step.finished === undefined)) throw new Error("The gateway pair cannot start.");
+      const request = { ...pair };
+      if (request.phase === "pre-open" && request.image === undefined) delete request.image;
       pairSteps = ([[receive, pair.destination], [send, pair.old]] as const).map(([step, machine]) => ({
-        machine, action, request: gatewayStepRequestSchema.parse({ ...pair, step,
+        machine, action, request: gatewayStepRequestSchema.parse({ ...request, step,
           attempt: 1 + Math.max(0, ...steps.filter(previous => previous.machine === machine).map(previous => previous.request.attempt)) }),
       }));
       await saveHostGatewaySteps([...steps, ...pairSteps], environment, operations);
