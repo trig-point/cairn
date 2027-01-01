@@ -1,6 +1,6 @@
-import type { GeminiAccountReading, GeminiLists } from "@cairn/contract/fleet";
+import type { GeminiAccountReading, GeminiLists, GeminiPausedModel } from "@cairn/contract/fleet";
 import { machineSecretHash } from "@cairn/contract/fleet-revocation";
-import { googleAccountOrder, googleAccountPause, googleAccountState } from "./cliproxy-google.ts";
+import { GOOGLE_MODEL_NAMES, activeCooldowns, googleAccountOrder, googleAccountPause, googleAccountState } from "./cliproxy-google.ts";
 import { googleIdentities, type GoogleIdentity } from "./cliproxy-google-quota.ts";
 import {
   CLIPROXY_GOOGLE_ACCOUNTS_PATH, cliproxyHttpReadFailure, cliproxyReadFailure, type CliproxyManagement, type CliproxyReadFailure,
@@ -16,12 +16,24 @@ export type Cooldown = Readonly<{ credentialSeconds: number; modelSeconds: numbe
 type Credential = Readonly<{ status: CredentialStatus; cooldown: Cooldown | null }>;
 type Row = Readonly<{ fingerprint: string; counts: UsageCounts | null; credential: Credential | null }>;
 type Read<Value> = Readonly<{ rows: Value; failure: null }> | Readonly<{ rows: null; failure: CliproxyReadFailure }>;
-type Listing = Readonly<{ accounts: GeminiAccountReading[]; identities: (GoogleIdentity | null)[]; credentials: Map<string, Credential> }>;
+type Listing = Readonly<{
+  google: Record<string, unknown>[]; accounts: GeminiAccountReading[]; identities: (GoogleIdentity | null)[]; credentials: Map<string, Credential>;
+}>;
 
 /** `identities` stands row by row beside the accounts and never leaves this machine. */
 export type GeminiReading = Readonly<{
   accounts: Read<readonly GeminiAccountReading[]>; keys: Read<readonly Row[]>; identities: readonly (GoogleIdentity | null)[];
+  pausedModels?: readonly GeminiPausedModel[];
 }>;
+
+const FAMILY_BY_ALIAS: ReadonlyMap<string, GeminiPausedModel["family"]> = new Map([
+  ["gemini-4-neon", "neon"],
+  ["gemini-4-hydrogen", "hydrogen"],
+  ["gemini-helium", "helium"],
+  ["gemini-3.8-flash", "flash"],
+]);
+
+const canServe = ({ state }: GeminiAccountReading): boolean => state === "active" || state === "paused";
 
 function record(value: unknown): Record<string, unknown> | undefined {
   return value !== null && typeof value === "object" && !Array.isArray(value)
@@ -123,7 +135,65 @@ function listingOf(body: unknown, now: number): Listing | undefined {
   }
   for (const fingerprint of duplicates) credentials.delete(fingerprint);
   google.sort(googleAccountOrder);
-  return { accounts: google.map(row => accountUsage(row, now)), identities: googleIdentities(google), credentials };
+  return { google, accounts: google.map(row => accountUsage(row, now)), identities: googleIdentities(google), credentials };
+}
+
+function modelIds(body: string): ReadonlySet<string> | undefined {
+  const models = record(parseJson(body))?.models;
+  if (!Array.isArray(models)) return undefined;
+  const ids = new Set<string>();
+  for (const entry of models as unknown[]) {
+    const id = record(entry)?.id;
+    if (typeof id !== "string" || id === "") return undefined;
+    ids.add(id);
+  }
+  return ids;
+}
+
+async function readModels(manage: CliproxyManagement, name: string, signal?: AbortSignal): Promise<Readonly<{ ids: ReadonlySet<string> | undefined; failure: CliproxyReadFailure | null }>> {
+  try {
+    const response = await manage({ method: "GET", path: `/credentials/models?${new URLSearchParams({ name }).toString()}` }, signal);
+    return response.status === 200 ? { ids: modelIds(response.body), failure: null } : { ids: undefined, failure: cliproxyHttpReadFailure(response.status) };
+  } catch (error) {
+    return { ids: undefined, failure: cliproxyReadFailure(error) };
+  }
+}
+
+type OfferedAccount = Readonly<{ account: GeminiAccountReading; cooldowns: ReturnType<typeof activeCooldowns>; models: ReadonlySet<string> | undefined }>;
+
+function familyPause(offered: readonly OfferedAccount[], alias: string, target: string): number | null | "free" | "none" {
+  const candidates = offered.filter(({ models }) => models!.has(target) || models!.has(alias));
+  if (candidates.length === 0) return "none";
+  const blocks: (number | null)[] = [];
+  for (const { account, cooldowns } of candidates) {
+    const matching = cooldowns.filter(item => item.scope === "credential" || item.modelKey === target || item.modelKey === alias);
+    if (matching.length > 0) blocks.push(Math.max(...matching.map(item => item.untilMs)));
+    else if (cooldowns.length === 0 && account.state === "paused") blocks.push(account.pausedUntil === null ? null : Date.parse(account.pausedUntil));
+    else return "free";
+  }
+  return blocks.some(time => time === null) ? null : Math.min(...(blocks as number[]));
+}
+
+/** Families no askable account that offers them can serve right now, with the earliest return time. */
+async function pausedModelFamilies(manage: CliproxyManagement, listing: Listing, now: number, signal?: AbortSignal): Promise<GeminiPausedModel[]> {
+  const active = listing.google.map((row, index) => ({ row, account: listing.accounts[index]!, cooldowns: activeCooldowns(row.cooldowns, now) }))
+    .filter(({ account }) => canServe(account));
+  if (!active.some(({ row, cooldowns }) => row.quota_blocked === true || cooldowns.length > 0)) return [];
+  const offered: OfferedAccount[] = await Promise.all(active.map(async ({ row, account, cooldowns }) => ({
+    account, cooldowns,
+    models: typeof row.name === "string" && row.name !== "" ? (await readModels(manage, row.name, signal)).ids : undefined,
+  })));
+  // An unreadable model list hides whether that account can serve a family, so report nothing.
+  if (offered.some(({ models }) => models === undefined)) return [];
+  const paused: GeminiPausedModel[] = [];
+  for (const [alias, target] of GOOGLE_MODEL_NAMES) {
+    const family = FAMILY_BY_ALIAS.get(alias);
+    const result = family === undefined ? "none" : familyPause(offered, alias, target);
+    if (family !== undefined && result !== "free" && result !== "none") {
+      paused.push({ family, until: result === null ? null : new Date(result).toISOString() });
+    }
+  }
+  return paused;
 }
 
 async function readListing(manage: CliproxyManagement, now: number, signal?: AbortSignal): Promise<Read<Listing>> {
@@ -158,9 +228,11 @@ export async function readCliproxyGeminiUsage(manage: CliproxyManagement,
   readPool: (signal?: AbortSignal) => Promise<readonly string[]>, signal?: AbortSignal, now = Date.now()): Promise<GeminiReading> {
   const counted = await readKeyCounts(manage, readPool, signal);
   const listing = await readListing(manage, now, signal);
+  const pausedModels = listing.rows === null ? [] : await pausedModelFamilies(manage, listing.rows, now, signal);
   return {
     accounts: listing.rows === null ? listing : { rows: listing.rows.accounts, failure: null },
     identities: listing.rows?.identities ?? [],
+    ...(pausedModels.length > 0 ? { pausedModels } : {}),
     keys: counted.rows === null ? counted : { failure: null, rows: [...counted.rows.pool].sort().map(fingerprint => ({
       fingerprint, counts: counted.rows.counts.get(fingerprint) ?? null, credential: listing.rows?.credentials.get(fingerprint) ?? null,
     })) },
@@ -168,11 +240,12 @@ export async function readCliproxyGeminiUsage(manage: CliproxyManagement,
 }
 
 /** The reading as it may leave the gateway machine. */
-export function geminiLists({ accounts, keys }: GeminiReading): GeminiLists {
+export function geminiLists({ accounts, keys, pausedModels }: GeminiReading): GeminiLists {
   return {
     accounts: accounts.rows === null ? { status: "not-read", reason: accounts.failure } : { status: "read", rows: [...accounts.rows] },
     keys: keys.rows === null ? { status: "not-read", reason: keys.failure } : { status: "read",
       rows: keys.rows.map(({ fingerprint, counts, credential }) => ({ fingerprint, counts, state: credential?.status ?? null })) },
+    ...(accounts.rows !== null && pausedModels !== undefined && pausedModels.length > 0 ? { pausedModels: [...pausedModels] } : {}),
   };
 }
 

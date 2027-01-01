@@ -187,6 +187,16 @@ void test("the usage summary marks passed Google resets on both windows includin
     usageSummary(snapshot, Date.parse(nowIso), "UTC").split("\n")[3],
     "  Gemini 1  5 hours was 100%, reset since (15m old) · week was 80%, reset since (1h old)",
   );
+  const paused: UsageSnapshot = { ...pool(), gemini: { status: "available",
+    accounts: { status: "read", readAt: "2027-01-01T07:31:00.000Z", stale: false, rows: [
+      { state: "paused", pausedUntil: "2027-01-03T00:23:00.000Z", counts: null },
+      { state: "active", pausedUntil: null, counts: null },
+    ] },
+    keys: { status: "read", readAt: "2027-01-01T07:31:00.000Z", stale: false, rows: [] },
+    pausedModels: [{ family: "neon", until: "2027-01-03T00:23:00.000Z" }, { family: "flash", until: "2027-01-01T07:00:00.000Z" }],
+  } };
+  assert.ok(usageSummary(paused, Date.parse("2027-01-01T07:31:00.000Z"), "America/New_York").split("\n").includes("  Neon paused until Jan 2, 7:23 PM"));
+  assert.equal(usageSummary(paused, Date.parse("2027-01-01T07:31:00.000Z"), "America/New_York").includes("Flash paused"), false);
 });
 
 void test("usage prints a Muse reading when the other providers are unconfigured", () => {

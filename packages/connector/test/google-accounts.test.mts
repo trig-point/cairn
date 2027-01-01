@@ -52,7 +52,7 @@ async function limitsRig(context: TestContext, files: Entry[] = [askable("a"), a
 /** A balancer in memory: what it lists, how it answers a paste and what each status read says. */
 function balancer(held: Entry[] = [geminiKey], limitsPath?: string) {
   const world = {
-    files: held, keys: [] as string[], callback: 200 as number | "lost", statuses: [{ status: "ok" }] as Entry[], saves: google(),
+    files: held, models: {} as Record<string, readonly string[]>, keys: [] as string[], callback: 200 as number | "lost", statuses: [{ status: "ok" }] as Entry[], saves: google(),
     cancel: 200, wall: Date.parse(ASKED), containerId: "c".repeat(64), startedAt: "2026-12-28T10:00:00.000000001Z",
     liveStartedAt: undefined as string | undefined, onCredentials: undefined as (() => Promise<void> | void) | undefined,
     failWrite: false, asks: [] as Parameters<CliproxyManagement>[0][],
@@ -73,6 +73,10 @@ function balancer(held: Entry[] = [geminiKey], limitsPath?: string) {
     if (path === "/credentials" && request.method === "GET") {
       await world.onCredentials?.();
       return ok({ files: world.files });
+    }
+    if (path === "/credentials/models" && request.method === "GET") {
+      const modelIds = world.models[new URLSearchParams(request.path.split("?")[1]).get("name") ?? ""];
+      return modelIds === undefined ? ok({}, 500) : ok({ models: modelIds.map((id) => ({ id })) });
     }
     if (path === "/observability/usage/api-keys") return ok({}, world.keyUsage);
     if (path === "/config/api-keys/gemini") {
@@ -134,6 +138,42 @@ void test("a Google account is signed in by a pasted address, listed alone under
   assert.deepEqual(await rig.port.write({ balancer: "gemini", op: "remove", handle: listed[0]!.handle }, signal()), { status: "done" });
   assert.deepEqual(await rig.rows(), []);
   assert.equal(rig.world.logged.some((line) => line.includes("list ended")), false, "a list that works is not logged");
+});
+
+void test("paused model families follow each account's offered models and real cooldown end", async () => {
+  const shortReset = "2027-01-01T12:10:00.000Z";
+  const neonEnd = "2027-01-03T00:23:00.000Z";
+  const first = google({
+    name: "antigravity-first", quota_blocked: true, disabled: false, requires_sign_in: false,
+    next_retry_after: shortReset,
+    cooldowns: [
+      { scope: "model", model_key: "gemini-4-neon-high", reason: "quota", retry_at: neonEnd, remaining_seconds: 147_120 },
+      { scope: "model", model_key: "gemini-helium-low", reason: "quota", retry_at: neonEnd, remaining_seconds: 147_120 },
+    ],
+  });
+  const second = google({ name: "antigravity-second", quota_blocked: false, disabled: false, requires_sign_in: false });
+  const rig = balancer([first, second]);
+  rig.world.wall = Date.parse("2027-01-01T07:31:00.000Z");
+  rig.world.models = {
+    "antigravity-first": ["gemini-4-neon-high", "gemini-helium-high", "gemini-helium-low"],
+    "antigravity-second": ["gemini-helium-high"],
+  };
+  const blocked = await rig.port.usage(signal());
+  assert.ok(blocked.status === "usage" && blocked.accounts.status === "read");
+  assert.equal(blocked.accounts.rows[0]?.state, "paused");
+  assert.equal(blocked.accounts.rows[0]?.pausedUntil, neonEnd);
+  assert.deepEqual(blocked.pausedModels, [{ family: "neon", until: neonEnd }]);
+  assert.doesNotMatch(JSON.stringify(blocked), /antigravity-/u);
+
+  rig.world.models["antigravity-second"] = ["gemini-4-neon-high", "gemini-helium-high"];
+  const served = await rig.port.usage(signal());
+  assert.ok(served.status === "usage");
+  assert.equal(served.pausedModels, undefined);
+
+  delete rig.world.models["antigravity-second"];
+  const unread = await rig.port.usage(signal());
+  assert.ok(unread.status === "usage");
+  assert.equal(unread.pausedModels, undefined);
 });
 
 void test("each Google account state reads as its row state", async () => {

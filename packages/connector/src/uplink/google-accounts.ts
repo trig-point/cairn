@@ -140,7 +140,7 @@ export function createGoogleAccounts({ open, onDiagnostic, limits, museUsage, no
     if (!resetAccountIds && lists.accounts.status === "read") {
       for (const account of lists.accounts.rows) delete account.resetAccountId;
     }
-    for (const [half, list] of Object.entries(lists)) {
+    for (const [half, list] of [["accounts", lists.accounts], ["keys", lists.keys]] as const) {
       if (list.status === "not-read") onDiagnostic(`provider accounts: gemini usage ${half} not read: ${list.reason}`);
     }
     return { status: "usage", ...lists };
