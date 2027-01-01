@@ -70,7 +70,7 @@ export type NoticeReceipts = Readonly<{
   respectDraft?: boolean;
   beforeDispatch?: (inboxId?: string) => void;
   /** Checked right before the text is typed; false ends the notice as not-written. */
-  wanted?: () => boolean;
+  wanted?: () => boolean | "wait";
 }>;
 
 export type HostInboxNoticeKey = Readonly<{ subjectLaneRef: AgentParentLink["ref"]; noticeKind: string; completionIdentity: TurnCompletionIdentity }>;
@@ -480,7 +480,9 @@ export class ReportPrompts {
 
   private noticeReadyToClaim(key: string, attempt: ReportAttempt): boolean {
     const { requestId } = attempt.message;
-    if (attempt.notice?.wanted?.() === false) {
+    const wanted = attempt.notice?.wanted?.();
+    if (wanted === "wait") { this.defer(attempt); return false; }
+    if (wanted === false) {
       attempt.withdrawn = true;
       this.complete(key, attempt, refusal(requestId, "not-found", "Notice no longer wanted"));
       return false;
@@ -520,8 +522,12 @@ export class ReportPrompts {
     attempt.started = true;
     delete attempt.awaitingInputConfirmation;
     const message = { ...attempt.message, requestId: attempt.record.id, epoch, occurrenceId };
+    let retry: "route" | "line" | "notice" | undefined;
     const wanted = () => {
-      if (attempt.record.status !== "queued" || attempt.notice?.wanted?.() !== false) return true;
+      if (attempt.record.status !== "queued") return true;
+      const result = attempt.notice?.wanted?.();
+      if (result === "wait") { retry = "notice"; return false; }
+      if (result !== false) return true;
       attempt.withdrawn = true;
       return false;
     };
@@ -553,7 +559,6 @@ export class ReportPrompts {
     // An agent of unknown kind has no screen that would ever read as empty, so its report is refused at once.
     const canHold = attempt.context.laneNodeId !== NOTICE_SENDER
       && this.options.feed.locateOccurrence(message.nodeId, occurrenceId)?.agentKind !== undefined;
-    let retry: "route" | "line" | undefined;
     const canDispatch = () => {
       if (attempt.delivery === "direct" || !this.options.inbox || this.options.inbox().destination(message) === "direct") return true;
       retry = "route";
@@ -589,7 +594,7 @@ export class ReportPrompts {
     }).catch(this.options.diagnostics);
   }
 
-  private retryUnwritten(attempt: ReportAttempt, response: ServerMessage, retry: "route" | "line"): boolean {
+  private retryUnwritten(attempt: ReportAttempt, response: ServerMessage, retry: "route" | "line" | "notice"): boolean {
     if (attempt.finished || attempt.writtenAt !== undefined || attempt.record.status === "possibly-written" || response.type !== "error") return false;
     const { epoch, record } = attempt;
     attempt.epoch = undefined;
@@ -601,6 +606,7 @@ export class ReportPrompts {
       this.tellQueued(attempt);
     }
     if (retry === "line") this.defer(attempt, response);
+    else if (retry === "notice") this.defer(attempt);
     const { nodeId, sessionId } = attempt.message;
     if (epoch !== undefined) this.options.leases.release({ nodeId, sessionId }, record.id, epoch, record.id);
     this.wake();

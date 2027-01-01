@@ -1225,7 +1225,7 @@ void test("the page and each board turn query a role only once", async (context)
     diagnostics: (message) => diagnostics.push(message) });
   membershipQueries.length = 0;
   await board.pass(() => null, new AbortController().signal);
-  assert.deepEqual([membershipQueries, diagnostics], [[1, 1], []], "board");
+  assert.deepEqual([membershipQueries, diagnostics], [[], []], "board");
 });
 
 void test("CAI-7389: the page and a board pass each read a connection's outside tickets once", async (context) => {
@@ -1258,8 +1258,10 @@ void test("CAI-7389: the page and a board pass each read a connection's outside 
 });
 
 void test("a damaged observation only fails a summary that asks for it", (context) => {
-  const database = new DatabaseSync(":memory:");
-  const { register, call, store, diagnostics } = harness(context, { ...SEEDED, databaseFactory: () => database });
+  context.after(() => database.close());
+  const { register, call, store, diagnostics, path } = harness(context, { platform: SEEDED.platform });
+  // An external write can change a row without advancing its sequence.
+  const database = new DatabaseSync(path);
   const track = (externalId: string) => {
     const reply = register(registration({ projectRef: { connectionId: "linear", externalId } }));
     assert.ok(reply.type === "tracked-work.registered");

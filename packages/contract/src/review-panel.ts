@@ -5,9 +5,6 @@ export const currentEnvelopeVersion = 11;
 export const museReviewSeatId = "musewonder-1.0";
 export const museEmberReviewSeatId = "muse-ember-1.1";
 export const museReviewSeatIds = [museReviewSeatId, museEmberReviewSeatId] as const;
-export function isMuseReviewSeatId(seatId: string): boolean {
-  return museReviewSeatIds.some(candidate => candidate === seatId);
-}
 /** The gateway's own ID for the GLM reviewer's model: the seat asks for it and the yo adapter lets it through. */
 export const glmReviewModelId = "glm-5.4";
 export const deepseekReviewModelId = "deepseek-v4.1-flash-1214";
@@ -41,6 +38,7 @@ export const repairModels: readonly Readonly<{ model: string; company: "openai" 
 ];
 /** The most tokens one gateway reviewer request may ask for, thinking and answer together. The yo adapter refuses more. */
 export const gatewayAnswerTokenLimit = 131_072;
+export const geminiReviewAnswerTokenLimit = 65_536;
 export const museRefusalStatuses = ["signed_out", "quota_exhausted"] as const;
 export type MuseRefusalStatus = (typeof museRefusalStatuses)[number];
 

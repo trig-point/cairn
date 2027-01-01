@@ -341,6 +341,28 @@ void test("a shared helper that exits or hangs fails only that request, and the 
   assert.deepEqual(fake.helpers.map((helper) => helper.killed), [true, true, true]);
 });
 
+void test("a draining script waits for helper exit after the normal ceiling", async context => {
+  const dispatched = Promise.withResolvers<FakeHelper<ScriptRequest>>();
+  const killed = Promise.withResolvers<void>();
+  const fake = harness<ScriptRequest>((_request, helper) => {
+    context.mock.method(helper, "kill", () => { killed.resolve(); return true; });
+    dispatched.resolve(helper);
+  });
+  await withSharedPowerShell(async () => {
+    const result = runScript(undefined, "drain-fixture", "Emit @{}", undefined, [], undefined, false, { drain: true });
+    const helper = await dispatched.promise;
+    try {
+      const expire = fake.expirations[0];
+      assert.ok(expire);
+      expire();
+      await killed.promise;
+      const event = new Promise(resolve => setImmediate(resolve, "helper still draining"));
+      assert.equal(await Promise.race([result.then(() => "settled"), event]), "helper still draining");
+    } finally { helper.exit(); }
+    assert.match(String(summary(await result)), /helper ran past the .* ceiling/u);
+  }, { platform: "win32", startProcess: fake.dependencies.startHelper, ceiling: fake.dependencies.ceiling });
+});
+
 void test("a phase abort cancels the in-flight Windows script and ACL read", async () => {
   const taskPhase = new AbortController();
   const task = harness<ScriptRequest>((request, helper) => { taskPhase.abort(); ran(request, helper); });

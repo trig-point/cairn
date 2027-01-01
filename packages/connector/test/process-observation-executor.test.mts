@@ -737,7 +737,7 @@ void test("a Windows end that starts after the screen deadline keeps Cancel off 
   context.mock.method(process, "kill", () => true);
   let deadline: number | undefined;
   const { executor, end, cancel, clock, reads } = await switchEndFixture(context, { answer: (_targets, bounds) => {
-    deadline = bounds?.deadlineAtMs;
+    deadline = bounds !== undefined && "deadlineAtMs" in bounds ? bounds.deadlineAtMs : undefined;
     clock.advance(5_000);
     return Promise.resolve({ ended: [], failures: [], late: true as const });
   } });

@@ -5,8 +5,8 @@ import {
   KEEL_CHANGES_PATH, KEEL_LINK_LABEL, keelSourceSchema, TICKET_CLASSES,
   type ClassChange, type KeelSource, type RefreshResult, type SourceSnapshot, type TicketClass, type WorkflowCategory,
 } from "@cairn/contract/tracked-work";
-import type { InitiativeRead, LinkReads, ListedProject, MembershipBaseline, MembershipRead, ReadCost, TrackerDriver, TrackerMirror } from "./tracked-work-drivers.ts";
-import { LinearMirror, type Exchange } from "./tracked-work-linear-mirror.ts";
+import type { InitiativeRead, LinkReads, ListedProject, MembershipBaseline, MembershipRead, MirrorWrite, MoveTicketRead, ReadCost, TrackerDriver, TrackerMirror } from "./tracked-work-drivers.ts";
+import { LinearMirror, readLinearWriteSource, writeLinearWriteSource, type Exchange } from "./tracked-work-linear-mirror.ts";
 import { LinearQuota, POINTS_BUDGET, REQUEST_BUDGET_CEILING, type Spend } from "./tracked-work-linear-quota.ts";
 import { LIGHT_BATCH, REQUEST_TIMEOUT_MS } from "./tracked-work-limits.ts";
 import type { TeamKeysRead } from "./linear-team-keys.ts";
@@ -60,6 +60,14 @@ const RELATION_PAGE = `nodes { type issue { id identifier state { type name } } 
 const DETAIL_FIELDS = `description history(first: 50) { ${HISTORY_PAGE} } inverseRelations(first: 50) { ${RELATION_PAGE} }`;
 const LINK_FIELDS = `attachments(first: $first) { nodes { url } ${PAGE_INFO} }`;
 const MAX_PAGE_SIZE = 250;
+const MOVE_TICKET_QUERY = `query MergeMoveTicket($id: String!) {
+  issue(id: $id) { id trashed project { id slugId } state { id type }
+    history(first: 50, orderBy: createdAt) { nodes { toStateId createdAt sourceActor { type subType } } pageInfo { hasNextPage } }
+    team { states(first: ${MAX_PAGE_SIZE}) { nodes { id name type } pageInfo { hasNextPage } } }
+    attachments(first: ${MAX_PAGE_SIZE}) { nodes { url } pageInfo { hasNextPage } }
+  }
+}`;
+const MOVE_TICKET_MUTATION = "mutation MergeMoveSetState($id: String!, $stateId: String!) { issueUpdate(id: $id, input: { stateId: $stateId }) { success } }";
 const KEEL_LINK_PATH = new RegExp(`^/([^/]+)/([^/]+)/tree/(.+)/${KEEL_CHANGES_PATH}/([^/]+)/?$`, "u");
 const PULL_REQUEST_PATH = /^\/([A-Za-z0-9](?:[A-Za-z0-9-]{0,38}))\/([A-Za-z0-9._-]{1,100})\/pull\/([1-9][0-9]{0,9})(?:\/.*)?$/u;
 const earlierKeysOf = (keys: unknown): Readonly<{ previousIdentifiers?: string[] }> => {
@@ -261,6 +269,10 @@ function fields(value: unknown): Fields {
   return typeof value === "object" && value !== null && !Array.isArray(value) ? value as Fields : malformed();
 }
 
+function moveNodes(page: Fields): Fields[] {
+  return Array.isArray(page.nodes) ? page.nodes.map(fields) : malformed();
+}
+
 function text(value: unknown): string {
   return typeof value === "string" && value !== "" ? value : malformed();
 }
@@ -284,14 +296,16 @@ function compareText(left: string, right: string): number {
 }
 
 /** Absence is recorded only on Linear's exact entity-level not-found for this alias; any other error fails the read. */
+function entityNotFound(errors: readonly Readonly<{ message?: unknown; code?: unknown; path?: unknown }>[], alias: string, entity: string): boolean {
+  const [error] = errors;
+  const path = error?.path;
+  return errors.length === 1 && error?.message === `Entity not found: ${entity}`
+    && error.code === "INPUT_ERROR" && Array.isArray(path) && path.length === 1 && path[0] === alias;
+}
+
 function single(reply: GraphReply, alias: string, entity: string): Fields | typeof MISSING {
   if (reply.errors.length === 0) return fields(reply.data?.[alias]);
-  const [error] = reply.errors;
-  const path = error?.path;
-  if (reply.errors.length === 1 && error?.message === `Entity not found: ${entity}`
-    && fields(error.extensions ?? {}).code === "INPUT_ERROR" && Array.isArray(path) && path.length === 1 && path[0] === alias) {
-    return MISSING;
-  }
+  if (entityNotFound(reply.errors.map((error) => ({ ...error, code: fields(error.extensions ?? {}).code })), alias, entity)) return MISSING;
   throw new ReadFailure("source-error");
 }
 
@@ -457,6 +471,7 @@ export class LinearDriver implements TrackerDriver {
   readonly #requestBudget: number;
   readonly #quota: LinearQuota;
   readonly mirror?: TrackerMirror;
+  readonly #writeSource = (query: string, variables: Fields, signal: AbortSignal) => this.#mirrorSend(query, variables, signal);
   #round: Round | null = null;
 
   constructor(options: LinearDriverOptions) {
@@ -471,8 +486,51 @@ export class LinearDriver implements TrackerDriver {
     this.#quota = options.quota;
     this.refreshIntervalMs = options.connection.refreshIntervalSeconds * 1000;
     if (options.connection.mirror !== undefined) {
-      this.mirror = new LinearMirror(options.connection.mirror, (query, variables, signal) => this.#mirrorSend(query, variables, signal), this.#now, this.refreshIntervalMs);
+      this.mirror = new LinearMirror(options.connection.mirror, this.#writeSource, this.#now, this.refreshIntervalMs);
     }
+  }
+
+  readMoveTicket(issueId: string, projectId: string, pullRequests: readonly string[], signal: AbortSignal, spend?: (cost: ReadCost) => void): Promise<MoveTicketRead> {
+    return readLinearWriteSource((query, variables) => this.#mirrorSend(query, variables, signal, spend), MOVE_TICKET_QUERY, { id: issueId }, signal, (data): MoveTicketRead => {
+      try {
+        const issue = fields(data.issue);
+        if (text(issue.id) !== issueId) return malformed();
+        if (issue.trashed === true || issue.project === null) return { kind: "left" };
+        const project = fields(issue.project);
+        if (text(project.id) !== projectId && text(project.slugId) !== projectId) return { kind: "left" };
+        const attachments = fields(issue.attachments);
+        const attached = moveNodes(attachments).some(({ url }) => {
+          const address = pullRequestExternalId(text(url));
+          return address !== null && pullRequests.includes(address);
+        });
+        if (!attached) return fields(attachments.pageInfo).hasNextPage === false ? { kind: "left" } : { kind: "failed", reason: "links-incomplete" };
+        const teamStates = fields(fields(issue.team).states);
+        if (fields(teamStates.pageInfo).hasNextPage !== false) return { kind: "failed", reason: "catalog-incomplete" };
+        const statuses = moveNodes(teamStates).map(({ id, name, type }) => ({ id: text(id), name: text(name), type: text(type) }));
+        const state = fields(issue.state);
+        const page = fields(issue.history);
+        const history = moveNodes(page).map(({ toStateId, createdAt, sourceActor }) => {
+          const at = Date.parse(text(createdAt));
+          if (!Number.isFinite(at)) return malformed();
+          const actor = sourceActor === null ? null : fields(sourceActor);
+          return { toStateId: toStateId === null ? null : text(toStateId), at,
+            sourceActor: actor === null ? null : { type: text(actor.type), subType: actor.subType === null ? null : text(actor.subType) } };
+        });
+        const more = fields(page.pageInfo).hasNextPage;
+        if (typeof more !== "boolean") return malformed();
+        const oldest = history.at(-1)?.at;
+        const ordered = history.every((change, index) => index === 0 || history[index - 1]!.at >= change.at);
+        const complete = !more || (ordered && oldest !== undefined && history.some((change) => change.toStateId !== null && change.at > oldest));
+        return { kind: "read", state: { id: text(state.id), category: categoryOf(state.type) }, statuses, history: complete ? history : [] };
+      } catch (error) {
+        if (error instanceof ReadFailure) return { kind: "failed", reason: error.reason };
+        throw error;
+      }
+    }, (errors) => entityNotFound(errors, "issue", "Issue") ? { kind: "left" } : { kind: "failed", reason: "source-error" });
+  }
+
+  writeMoveTicket(issueId: string, stateId: string, signal: AbortSignal, spend?: (cost: ReadCost) => void): Promise<MirrorWrite> {
+    return writeLinearWriteSource((query, variables) => this.#mirrorSend(query, variables, signal, spend), MOVE_TICKET_MUTATION, { id: issueId, stateId }, signal, "issueUpdate", "status-rejected");
   }
 
   openRound(): () => void {
@@ -917,7 +975,7 @@ export class LinearDriver implements TrackerDriver {
   }
 
   /** The mirror's only way out: the reads' token file and transport, behind the admission that keeps a follow-up read's reserve. */
-  async #mirrorSend(query: string, variables: Fields, signal: AbortSignal): Promise<Exchange> {
+  async #mirrorSend(query: string, variables: Fields, signal: AbortSignal, spend?: (cost: ReadCost) => void): Promise<Exchange> {
     if (signal.aborted) return { kind: "unsent", reason: "aborted", deferred: true };
     let token: string;
     try {
@@ -930,6 +988,7 @@ export class LinearDriver implements TrackerDriver {
     const admission = this.#quota.admit(true);
     if ("refusal" in admission) return { kind: "unsent", reason: admission.refusal, deferred: true };
     const sent = await LinearDriver.#send({ fetch: this.#fetch, quota: this.#quota }, token, signal, query, variables, admission.spend);
+    spend?.({ requests: 1, points: sent.kind === "replied" ? sent.cost : null });
     if (sent.kind === "no-reply") return sent;
     const data = sent.body?.data;
     return {
