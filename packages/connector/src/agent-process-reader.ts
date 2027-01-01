@@ -44,9 +44,10 @@ export class AgentProcessReader {
       return;
     }
     const terminals = new Set(store.kind === "ok"
-      ? store.records.flatMap((record) => (
-        hasReadableLaunch(record, herdrSession, museRead) && record.launchTerminalId !== undefined ? [record.launchTerminalId] : []
-      ))
+      ? store.records.flatMap((record) => [
+        ...(hasReadableLaunch(record, herdrSession, museRead) && record.launchTerminalId !== undefined ? [record.launchTerminalId] : []),
+        ...(record.herdrSession === herdrSession && record.harnessEnd !== undefined ? [record.harnessEnd.target.terminalId] : []),
+      ])
       : []);
     const listed = new Set<string>();
     const read = this.#observePass(refresh);
@@ -106,6 +107,7 @@ export class AgentProcessReader {
     const check = museTable === undefined ? undefined : museChecks.get(terminalId);
     pending.add(terminalId);
     const previous = readings.get(terminalId);
+    const readAtMs = Date.now();
     const read = museTable === undefined
       ? this.readProcess(agent.pane_id).then(process => process === undefined ? undefined : { process })
       : this.#readWindowsMuse(agent.pane_id, museTable);
@@ -114,7 +116,7 @@ export class AgentProcessReader {
         if (reading === undefined || (check !== undefined && museChecks.get(terminalId) !== check)) {
           readings.delete(terminalId);
         } else {
-          readings.set(terminalId, { ...reading, listedSession });
+          readings.set(terminalId, { ...reading, listedSession, readAtMs });
         }
       },
       (error: unknown) => {

@@ -1,4 +1,5 @@
-import { managedRouteSchema, parseAgentSwitch, UplinkWireError, type AgentSwitch, type AgentSwitchReason, type ManagedRoute } from "@cairn/contract/fleet";
+import { harnessChildSchema, harnessEndTargetSchema, managedRouteSchema, type HarnessEndTarget, parseAgentSwitch, UplinkWireError, type AgentSwitch, type AgentSwitchReason, type ManagedRoute } from "@cairn/contract/fleet";
+import { isDeepStrictEqual } from "node:util";
 import { mkdir, readFile } from "node:fs/promises";
 import { readFileSync, renameSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -76,7 +77,50 @@ export type AgentIdentityRecord = Readonly<{
   attached?: AttachedMark;
   /** The one open permission switch, or a closed one until it is dismissed. */
   switch?: SavedSwitch;
+  harnessEnd?: SavedHarnessEnd;
 }>;
+
+export type SavedHarnessEnd = Readonly<{
+  target: HarnessEndTarget;
+  id: string;
+  markedAtMs: number;
+  phase: "prepared" | "pending" | "settled" | "ended";
+  children: readonly (ProcessIdentity & { kind: string })[] | null;
+}>;
+
+function parseHarnessEnd(value: unknown): SavedHarnessEnd | undefined {
+  if (!isRecord(value) || !isText(value.id) || !isTime(value.markedAtMs)) return undefined;
+  const { phase } = value;
+  const target = harnessEndTargetSchema.safeParse(value.target);
+  const children = harnessChildSchema.array().nullable().safeParse(value.children);
+  return target.success && children.success && (phase === "prepared" || phase === "pending" || phase === "settled" || phase === "ended")
+    ? { target: target.data, id: value.id, markedAtMs: value.markedAtMs, phase, children: children.data } : undefined;
+}
+
+export function holdsHarnessRestart(record: AgentIdentityRecord, saved?: SavedSwitch): boolean {
+  const target = record.harnessEnd?.target;
+  if (target === undefined) return false;
+  if (saved !== undefined) return saved.sessionId === target.sessionId && isDeepStrictEqual(saved.process, target.process);
+  const attached = record.attached;
+  return providerTupleValue(record.tuple) === target.sessionId && record.lastBoundTerminalId === target.terminalId
+    && (attached?.harnessEndRead?.id !== record.harnessEnd?.id
+      || attached?.harnessEndRead === undefined || isDeepStrictEqual(attached.harnessEndRead.process, target.process));
+}
+
+export async function updateHarnessEnd(path: string, id: string,
+  change: (record: AgentIdentityRecord) => SavedHarnessEnd | null | undefined): Promise<boolean> {
+  let updated = false;
+  await mutateAgentIdentities(path, records => {
+    const record = records.get(id);
+    if (record === undefined) return false;
+    const next = change({ ...record, cairnAgentId: id });
+    if (next === undefined) return false;
+    records.set(id, next === null ? without(record, "harnessEnd") : { ...record, harnessEnd: next });
+    updated = true;
+    return true;
+  });
+  return updated;
+}
 
 /** Where the agent is: it follows the list while the checked process lives there, and then stays. */
 type SwitchHome = Readonly<{ paneId: string; terminalId: string; cwd: string; agentFolder?: string }>;
@@ -111,6 +155,7 @@ export type SavedSwitch = AgentSwitch & Readonly<{
 
 type AttachedMark = Readonly<{
   cwd: string;
+  harnessEndRead?: Readonly<{ id: string; process: ProcessIdentity }>;
   /** Mid-turn as of the last complete list. */
   working?: boolean;
   /** Its terminal listed another session that the record did not follow. */
@@ -924,6 +969,8 @@ function parseStoredRecord(cairnAgentId: string, value: unknown): AgentIdentityR
   if (value.launchProcess !== undefined && launchProcess === undefined) {
     return undefined;
   }
+  const harnessEnd = parseHarnessEnd(value.harnessEnd);
+  if (value.harnessEnd !== undefined && harnessEnd === undefined) return undefined;
   const saved = storedSwitch(value.switch);
   if (saved === undefined) return undefined;
   return {
@@ -940,6 +987,7 @@ function parseStoredRecord(cairnAgentId: string, value: unknown): AgentIdentityR
     ...(value.githubRepoVerified === true ? { githubRepoVerified: true as const } : {}),
     ...hiddenSkillsField,
     ...storedAttached(value),
+    ...(harnessEnd === undefined ? {} : { harnessEnd }),
     ...saved,
   };
 }
@@ -1025,8 +1073,11 @@ function storedLaunchedAt({ launchedAtMs }: Record<string, unknown>): Pick<Agent
 function storedAttached(value: Record<string, unknown>): Pick<AgentIdentityRecord, "attached"> {
   const { attached } = value;
   if (!isRecord(attached) || !isText(attached.cwd)) return {};
+  const reading = isRecord(attached.harnessEndRead) ? attached.harnessEndRead : undefined;
+  const process = parseProcessIdentity(reading?.process);
   return { attached: {
     cwd: attached.cwd,
+    ...(process === undefined || !isText(reading?.id) ? {} : { harnessEndRead: { id: reading.id, process } }),
     ...(typeof attached.working === "boolean" ? { working: attached.working } : {}),
     ...(attached.otherSession === true ? { otherSession: true as const } : {}),
     ...(isText(attached.tried) ? { tried: attached.tried } : {}),

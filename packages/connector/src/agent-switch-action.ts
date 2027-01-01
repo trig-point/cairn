@@ -1,15 +1,16 @@
+import { randomUUID } from "node:crypto";
 import { resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 
 import {
-  AGENT_SWITCH_REFUSALS as WORDS, type AgentSwitch, type AgentSwitchActionPayload, type AgentSwitchActionResult, type ManagedRoute, type ModelPair, type RawAgentSnapshot,
+  AGENT_SWITCH_REFUSALS as WORDS, HARNESS_END_REFUSALS as END_WORDS, type AgentSwitch, type AgentSwitchActionPayload, type AgentSwitchActionResult, type ManagedRoute, type ModelPair, type RawAgentSnapshot, type HarnessEndPayload, type HarnessEndResult,
   type SwitchLaunch,
 } from "@cairn/contract/fleet";
 import { agentKindAcceptsEffort, type AgentPermissionMode } from "@cairn/contract";
 
 import {
   shownSwitch, type AgentIdentityRecord, type AgentIdentityStoreRead, type CancelSwitchOutcome, type ProcessIdentity,
-  switchInEffect, type SavedSwitch, without, type SaveSwitchChecks, type SaveSwitchOutcome,
+  switchInEffect, type SavedSwitch, without, type SaveSwitchChecks, type SaveSwitchOutcome, type SavedHarnessEnd, providerTupleValue,
 } from "./agent-identities.ts";
 import { listedTuple, markFolders } from "./agent-identity-binder.ts";
 import type { ModelSwitchRefusal } from "./actions/claude-prompt-input.ts";
@@ -490,16 +491,24 @@ export type SwitchSettleDependencies = Readonly<{
 /** A start-time read starts PowerShell on Windows; it is only there to notice a PID used again. */
 const BIRTH_READ_EVERY_MS = 60_000;
 
-/** Undefined where the process was not read this time, or could not be. */
-async function checkedBirth(saved: SavedSwitch, deps: SwitchSettleDependencies, recoverAtMs: number): Promise<ProcessIdentity | "gone" | undefined> {
-  if (!deps.processExists(saved.process.pid)) return "gone";
-  const now = deps.nowMs();
-  const last = deps.lastReads.get(saved.id) ?? -Infinity;
-  // A fresh read at either deadline can release the reservation.
-  const due = Math.min(saved.deadlineAtMs, recoverAtMs);
-  if (!deps.seenDead.has(saved.id) && now - last < BIRTH_READ_EVERY_MS && !(now >= due && last < due)) return undefined;
-  deps.lastReads.set(saved.id, now);
-  return await deps.readBirth(saved.process.pid);
+async function switchProcessState(target: ProcessIdentity, deps: Pick<SwitchSettleDependencies, "processExists" | "readBirth">):
+  Promise<"gone" | "alive" | "unread"> {
+  if (!deps.processExists(target.pid)) return "gone";
+  const birth = await deps.readBirth(target.pid);
+  if (birth === undefined) return "unread";
+  return birth.startedAtMs === target.startedAtMs ? "alive" : "gone";
+}
+
+async function checkedBirth(saved: SavedSwitch, deps: SwitchSettleDependencies, recoverAtMs: number) {
+  return await switchProcessState(saved.process, { processExists: deps.processExists, readBirth: async () => {
+    const now = deps.nowMs();
+    const last = deps.lastReads.get(saved.id) ?? -Infinity;
+    // A fresh read at either deadline can release the reservation.
+    const due = Math.min(saved.deadlineAtMs, recoverAtMs);
+    if (!deps.seenDead.has(saved.id) && now - last < BIRTH_READ_EVERY_MS && !(now >= due && last < due)) return undefined;
+    deps.lastReads.set(saved.id, now);
+    return await deps.readBirth(saved.process.pid);
+  } });
 }
 
 /** A process that cannot be read is neither alive nor gone, so its switch waits. */
@@ -526,9 +535,9 @@ async function settleSwitch(saved: SavedSwitch, updateSwitch: NonNullable<Switch
   if (write === "sending") return;
   const recoverAtMs = typeof write === "number" ? write : Infinity;
   const canRecover = write === undefined || deps.nowMs() >= recoverAtMs;
-  const birth = await checkedBirth(saved, deps, recoverAtMs);
-  if (birth === undefined) return;
-  const alive = birth !== "gone" && birth.startedAtMs === saved.process.startedAtMs;
+  const process = await checkedBirth(saved, deps, recoverAtMs);
+  if (process === "unread") return;
+  const alive = process === "alive";
   if (!alive) {
     // The list this follows may have been made before the death, and show what was there then.
     const seen = deps.seenDead.get(saved.id);
@@ -551,4 +560,99 @@ async function settleSwitch(saved: SavedSwitch, updateSwitch: NonNullable<Switch
     return alive ? { ...current, state: "closed", reason: "not-stopped" } : { ...current, goneAtMs: deps.nowMs() };
   });
   if (closed) deps.log?.(`switch ${saved.id}: closed (not-stopped)`);
+}
+
+type HarnessEndChange = (record: AgentIdentityRecord) => SavedHarnessEnd | null | undefined;
+
+type HarnessEndDependencies = Pick<SwitchSettleDependencies, "processExists" | "readBirth" | "onError" | "nowMs"> & Readonly<{
+  read: SwitchStore["read"];
+  update(id: string, change: HarnessEndChange): Promise<boolean>;
+  listAgents(): Promise<readonly RawAgentSnapshot[]>;
+  close(owner: AgentIdentityRecord, reserve: (children: SavedHarnessEnd["children"]) => Promise<boolean>, written: () => void): Promise<"pending" | "settled">;
+  acknowledged(error: unknown): boolean;
+  refuse(words: string): Error;
+  assertWanted(): void;
+}>;
+
+export async function endHarnessAgent(payload: HarnessEndPayload, deps: HarnessEndDependencies): Promise<HarnessEndResult> {
+  const { cairnAgentId, step, ...target } = payload;
+  const store = await deps.read();
+  if (store.kind !== "ok") throw deps.refuse(END_WORDS.unread);
+  const owner = store.records.find(record => record.cairnAgentId === cairnAgentId);
+  if (owner === undefined) throw deps.refuse(END_WORDS.missing);
+  const saved = owner.harnessEnd;
+  const same = saved !== undefined && isDeepStrictEqual(saved.target, target);
+  const update = async (expected: SavedHarnessEnd | undefined, next: SavedHarnessEnd | null) =>
+    await deps.update(cairnAgentId, current => isDeepStrictEqual(current.harnessEnd, expected) ? next : undefined);
+
+  if (step === "cancel") {
+    if (!same || saved.phase === "pending" || saved.phase === "ended") return { kind: "wait" };
+    if (saved.phase !== "prepared" && await switchProcessState(target.process, deps) !== "alive") return { kind: "wait" };
+    deps.assertWanted();
+    return await update(saved, null) ? { kind: "cancelled" } : { kind: "wait" };
+  }
+
+  let marker = same ? saved : undefined;
+  if (step === "close" && (marker === undefined || marker.phase === "prepared")) {
+    if (saved !== undefined && !same && saved.phase !== "ended") throw deps.refuse(END_WORDS.recorded);
+    if (owner.lastBoundTerminalId !== target.terminalId || owner.lastBoundPaneId !== target.paneId
+      || providerTupleValue(owner.tuple) !== target.sessionId) throw deps.refuse(END_WORDS.binding);
+    const prepared: SavedHarnessEnd = marker ?? { target, id: randomUUID(), phase: "prepared", markedAtMs: deps.nowMs(), children: null };
+    deps.assertWanted();
+    if (marker === undefined && !await deps.update(cairnAgentId, current =>
+      isDeepStrictEqual(current.harnessEnd, saved) && current.lastBoundPaneId === target.paneId
+        && current.lastBoundTerminalId === target.terminalId && providerTupleValue(current.tuple) === target.sessionId
+        ? prepared : undefined)) return { kind: "wait" };
+    let pending: SavedHarnessEnd | undefined;
+    let written = false;
+    let phase: "pending" | "settled";
+    try {
+      phase = await deps.close(owner, async children => {
+        deps.assertWanted();
+        const next = { ...prepared, phase: "pending", children } as const;
+        if (!await update(prepared, next)) return false;
+        pending = next;
+        return true;
+      }, () => { written = true; });
+    } catch (error: unknown) {
+      if (!written) {
+        if (pending !== undefined) await update(pending, null);
+        throw error;
+      }
+      if (pending !== undefined && deps.acknowledged(error)) await update(pending, { ...pending, phase: "settled" });
+      deps.onError("Harness close unconfirmed", error);
+      return { kind: "wait" };
+    }
+    if (!written || pending === undefined) throw deps.refuse(END_WORDS.unrecorded);
+    marker = { ...pending, phase };
+    if (phase === "settled" && !await update(pending, marker)) return { kind: "wait" };
+  }
+  if (marker === undefined || marker.phase === "prepared") return { kind: "wait" };
+  return await proveHarnessEnd(target, marker, deps, update);
+}
+
+async function proveHarnessEnd(target: SavedHarnessEnd["target"],
+  marker: SavedHarnessEnd, deps: HarnessEndDependencies,
+  update: (expected: SavedHarnessEnd, next: SavedHarnessEnd) => Promise<boolean>): Promise<HarnessEndResult> {
+  try {
+    if (await switchProcessState(target.process, deps) !== "gone") return { kind: "wait" };
+    const list = await deps.listAgents();
+    if (list.some(row => {
+      if (row.terminal_id !== target.terminalId) return false;
+      const tuple = listedTuple(row);
+      return tuple === undefined || providerTupleValue(tuple) === target.sessionId;
+    })) return { kind: "wait" };
+    const survivors = await Promise.all(marker.children?.map(async child =>
+      ({ pid: child.pid, kind: child.kind, state: await switchProcessState(child, deps).catch((error: unknown) => {
+        deps.onError("Surviving child could not be checked", error);
+        return "unread" as const;
+      }) })) ?? []);
+    if (marker.phase !== "ended" && !await update(marker, { ...marker, phase: "ended" })) return { kind: "wait" };
+    return { kind: "ended",
+      survivors: survivors.flatMap(({ pid, kind, state }) => state === "alive" ? [{ pid, kind }] : []),
+      survivorCensus: marker.children === null || survivors.some(child => child.state === "unread") ? "incomplete" : "complete" };
+  } catch (error: unknown) {
+    deps.onError("Harness end proof unavailable", error);
+    return { kind: "wait" };
+  }
 }

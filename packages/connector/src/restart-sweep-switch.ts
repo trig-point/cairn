@@ -5,7 +5,7 @@ import { AGENT_SWITCH_REFUSALS, GATEWAY_ROUTE_LABEL, GEMINI_GATEWAY_ROUTE_LABEL 
 import type { RawAgentSnapshot } from "@cairn/contract/fleet";
 import type { ListedPane } from "@cairn/herdr-client";
 
-import { shownSwitch, without, type AgentIdentityRecord, type ProcessIdentity, type SavedSwitch, type SwitchedLaunch } from "./agent-identities.ts";
+import { holdsHarnessRestart, shownSwitch, without, type AgentIdentityRecord, type ProcessIdentity, type SavedSwitch, type SwitchedLaunch } from "./agent-identities.ts";
 import { listedTuple } from "./agent-identity-binder.ts";
 import type { PromptState } from "./shell-prompt.ts";
 import type { SettingsBypass } from "./claude-settings-launch.ts";
@@ -109,7 +109,7 @@ export class SwitchStarts {
   public async pass(records: readonly AgentIdentityRecord[], lists: RestartLists, epoch: number): Promise<void> {
     for (const record of records) {
       const saved = record.switch;
-      if (saved === undefined || saved.state === "closed" || saved.state === "switched") continue;
+      if (saved === undefined || saved.state === "closed" || saved.state === "switched" || holdsHarnessRestart(record, saved)) continue;
       if (saved.state === "waiting" && saved.goneAtMs === undefined) continue;
       // One switch's unreadable fact or failed write is its own.
       // The record may have moved to another conversation; a switch is only ever about its own.

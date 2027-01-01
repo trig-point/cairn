@@ -192,7 +192,8 @@ export const ANY_TEAM_LANE_TICKET_PROTOCOL_VERSION = 59;
 // Version 60 added a review seat relay, since removed.
 // Version 61 lets agent.start name the repository its folder must hold.
 const EXPECTED_REPOSITORY_PROTOCOL_VERSION = 61;
-export const CONNECTOR_PROTOCOL_VERSION = EXPECTED_REPOSITORY_PROTOCOL_VERSION;
+// Version 63 adds the internal action to end a harness-switch source.
+export const CONNECTOR_PROTOCOL_VERSION = 63;
 export function supportsExpectedRepository(version: number): boolean { return version >= EXPECTED_REPOSITORY_PROTOCOL_VERSION; }
 export const CONNECTOR_PROTOCOL_VERSION_MIN = 58;
 /**
@@ -289,6 +290,7 @@ export const UPLINK_ACTION_NAMES = [
   "agent.sessions.tokens",
   "agent.restarts",
   "agent.switch",
+  "agent.harness.end",
   "agent.settings.read",
   "agent.paid-model.read",
   "agent.command.proof",
@@ -308,6 +310,46 @@ export const UPLINK_ACTION_NAMES = [
 ] as const;
 
 export type UplinkActionName = (typeof UPLINK_ACTION_NAMES)[number];
+
+const harnessProcessSchema = z.object({ pid: z.number().int().positive(), startedAtMs: z.number().nonnegative().finite() });
+export const harnessEndTargetSchema = z.object({
+  paneId: z.string().min(1),
+  terminalId: z.string().min(1),
+  sessionId: z.string().min(1),
+  process: harnessProcessSchema,
+});
+const harnessEndPayloadSchema = harnessEndTargetSchema.extend({
+  cairnAgentId: z.string().regex(CAIRN_AGENT_ID_PATTERN),
+  step: z.enum(["close", "check", "cancel"]),
+});
+export const HARNESS_END_REFUSALS = {
+  unread: "The agent identity store could not be read.",
+  missing: "The agent identity was not found.",
+  recorded: "Another end is still recorded.",
+  binding: "The saved agent does not match this pane and session.",
+  reservation: "The saved end changed.",
+  pane: "The expected terminal could not be confirmed.",
+  session: "The expected agent session could not be confirmed.",
+  process: "The expected agent process could not be confirmed.",
+  unrecorded: "The close was not recorded.",
+} as const;
+export const harnessChildSchema = harnessProcessSchema.extend({ kind: z.string().regex(/^[A-Za-z0-9_.+-]{1,64}$/u) });
+const harnessEndResultSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("wait") }),
+  z.object({ kind: z.literal("cancelled") }),
+  z.object({ kind: z.literal("ended"),
+    survivors: z.array(harnessChildSchema.omit({ startedAtMs: true })).max(MAX_PROCESS_OBSERVATION_PIDS),
+    survivorCensus: z.enum(["complete", "incomplete"]) }),
+]);
+export type HarnessEndTarget = Readonly<z.infer<typeof harnessEndTargetSchema>>;
+export type HarnessEndPayload = Readonly<z.infer<typeof harnessEndPayloadSchema>>;
+export type HarnessEndResult = z.infer<typeof harnessEndResultSchema>;
+
+function parseHarnessEnd<Value>(schema: z.ZodType<Value>, value: unknown): Value {
+  const parsed = schema.safeParse(value);
+  if (!parsed.success) throw new UplinkWireError("Invalid agent.harness.end frame");
+  return parsed.data;
+}
 
 /** The two reads a kill report makes; both run in their own observation pool on each side. */
 export const PROCESS_OBSERVATION_ACTIONS: ReadonlySet<UplinkActionName> = new Set<UplinkActionName>([
@@ -648,6 +690,7 @@ export const LANE_COPY_REFUSALS = Object.freeze({
 } as const);
 
 const START_REFUSAL_CAUSES = Object.freeze([
+  ...Object.values(HARNESS_END_REFUSALS),
   ...Object.values(LANE_COPY_REFUSALS),
   "Resume it in Cairn Web", "Launch it in Cairn Web", "Paid conversation: resume it in Cairn Web",
   "This conversation does not run on that paid key.",
@@ -1671,6 +1714,7 @@ type UplinkActionRequest =
   | Readonly<{ action: "agent.sessions.tokens"; payload: AgentSessionsTokensActionPayload }>
   | Readonly<{ action: "agent.restarts"; payload: AgentRestartsActionPayload }>
   | Readonly<{ action: "agent.switch"; payload: AgentSwitchActionPayload }>
+  | Readonly<{ action: "agent.harness.end"; payload: HarnessEndPayload }>
   | Readonly<{ action: "agent.settings.read"; payload: AgentSettingsReadActionPayload }>
   | Readonly<{ action: "agent.paid-model.read"; payload: AgentPaidModelReadActionPayload }>
   | Readonly<{ action: "agent.command.proof"; payload: AgentCommandProofActionPayload }>
@@ -2132,6 +2176,7 @@ type UplinkSuccessfulActionReply =
       result: AgentRestartsResult;
     }>)
   | (UplinkActionReplyBase & Readonly<{ action: "agent.switch"; outcome: "ok"; result: AgentSwitchActionResult }>)
+  | (UplinkActionReplyBase & Readonly<{ action: "agent.harness.end"; outcome: "ok"; result: HarnessEndResult }>)
   | (UplinkActionReplyBase & Readonly<{
       action: "agent.settings.read";
       outcome: "ok";
@@ -4420,6 +4465,8 @@ function parseActionRequest(record: Record<string, unknown>): ConnectorActionReq
       return { ...base, action, payload: parseAgentSessionsTokensPayload(record.payload) };
     case "agent.restarts":
       return { ...base, action, payload: parseAgentRestartsPayload(record.payload) };
+    case "agent.harness.end":
+      return { ...base, action, payload: parseHarnessEnd(harnessEndPayloadSchema, record.payload) };
     case "agent.switch":
       return { ...base, action, payload: parseAgentSwitchPayload(record.payload) };
     case "agent.settings.read":
@@ -5712,7 +5759,7 @@ function parseStructuredRefusalReason(code: string, reason: Record<string, unkno
 function isAllowedRefusalField(fieldName: string, action: UplinkActionName, code: string, outcome: unknown): boolean {
   if (fieldName === "code") return true;
   if (fieldName === "cause") {
-    return (action === "agent.start" || action === "agent.switch" || action === "agent.forget")
+    return (action === "agent.start" || action === "agent.switch" || action === "agent.forget" || action === "agent.harness.end")
       && code !== "node-version-unavailable" && code !== "codex-version-mismatch" && code !== "gemini-model-mismatch";
   }
   if (code === "node-version-unavailable") return fieldName === "requiredNodeVersion";
@@ -6071,6 +6118,9 @@ function parseActionReply(record: Record<string, unknown>): ConnectorActionReply
         result: parseAgentRestartsResult(record.result),
         ...replyTiming,
       };
+    case "agent.harness.end":
+      return { type: "connector.action.reply", requestId, action, outcome, ...replyTiming,
+        result: parseHarnessEnd(harnessEndResultSchema, record.result) };
     case "agent.switch":
       return {
         type: "connector.action.reply",

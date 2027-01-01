@@ -242,6 +242,7 @@ function capturedIdentity(row: ProcessTableRow, capturedAtMs: number, startResol
 export function membersStillRunning(
   capture: ProcessCapture,
   laterStart: ReadonlyMap<number, number>,
+  rootPid?: number,
 ): readonly Readonly<{ pid: number; startedAtMs: number }>[] {
   if (capture.status !== "observed") {
     return [];
@@ -252,7 +253,7 @@ export function membersStillRunning(
     if (member.identity.kind !== "valid") {
       continue;
     }
-    const parentStart = member.pid === capture.shellPid ? member.identity.startedAtMs : provenStart.get(member.parentPid);
+    const parentStart = member.pid === (rootPid ?? capture.shellPid) ? member.identity.startedAtMs : provenStart.get(member.parentPid);
     if (parentStart !== undefined && member.identity.startedAtMs >= parentStart) {
       provenStart.set(member.pid, member.identity.startedAtMs);
     }
