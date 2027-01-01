@@ -1125,7 +1125,7 @@ export const summaryDetailSchema = projectDetailSchema.omit({ members: true, kee
 }).strict();
 export type SummaryDetail = zod.output<typeof summaryDetailSchema>;
 
-export const trackedWorkSummarySchema = zod.object(pageShape(summaryDetailSchema)).strict();
+const trackedWorkSummarySchema = zod.object(pageShape(summaryDetailSchema)).strict();
 export type TrackedWorkSummary = zod.output<typeof trackedWorkSummarySchema>;
 
 export const trackedWorkSliceRequestSchema = zod.object({
