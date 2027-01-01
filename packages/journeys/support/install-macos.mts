@@ -582,6 +582,22 @@ export async function keepMachineCheck(stage: string, result: { code: number; ou
   if (result.code !== 0) throw new Error(exitDiagnostic);
 }
 
+async function namedClaudeQuestion(stage: string, output: string, failure: unknown): Promise<boolean> {
+  const saved = /^Check output: (.+)$/mu.exec(output)?.[1]?.trim();
+  if (!saved) return false;
+  let report: unknown;
+  try { report = JSON.parse(await readFile(saved, "utf8")); }
+  catch (error) { throw new AggregateError([failure, error], `${stage} check output unreadable`); }
+  const verification = record(report) ? report.verification : undefined;
+  const plane = record(verification) ? verification.plane : undefined;
+  const question = record(plane) ? plane.failure : undefined;
+  const results = record(plane) && Array.isArray(plane.results) ? plane.results : [];
+  const failed = results.filter(row => record(row) && row.ok === false);
+  return record(question) && question.kind === "claude" && question.code === "claude-auto-default"
+    && failed.length === 1 && record(failed[0]) && failed[0].machine === question.machine
+    && failed[0].kind === "claude" && failed[0].code === question.code && failed[0].cleanup === "gone";
+}
+
 export async function oneComputerMachineCheck(stage: string, privateLog: string, homeDirectory: string,
   guest: boolean, account: string | undefined, check: () => Promise<{ code: number; output: string }>): Promise<string | undefined> {
   const eligible = stage === "machine-check" && guest && account === "claude";
@@ -590,20 +606,7 @@ export async function oneComputerMachineCheck(stage: string, privateLog: string,
     await keepMachineCheck(stage, first, privateLog);
     return eligible ? "not asked" : undefined;
   } catch (failure) {
-    if (!eligible || first.code === 0) throw failure;
-    const saved = /^Check output: (.+)$/mu.exec(first.output)?.[1]?.trim();
-    if (!saved) throw failure;
-    let report: unknown;
-    try { report = JSON.parse(await readFile(saved, "utf8")); }
-    catch (error) { throw new AggregateError([failure, error], `${stage} check output unreadable`); }
-    const verification = record(report) ? report.verification : undefined;
-    const plane = record(verification) ? verification.plane : undefined;
-    const question = record(plane) ? plane.failure : undefined;
-    const results = record(plane) && Array.isArray(plane.results) ? plane.results : [];
-    const failed = results.filter(row => record(row) && row.ok === false);
-    if (!record(question) || question.kind !== "claude" || question.code !== "claude-auto-default"
-      || failed.length !== 1 || !record(failed[0]) || failed[0].machine !== question.machine
-      || failed[0].kind !== "claude" || failed[0].code !== question.code || failed[0].cleanup !== "gone") throw failure;
+    if (!eligible || first.code === 0 || !await namedClaudeQuestion(stage, first.output, failure)) throw failure;
   }
   const statePath = claudeStatePath(homeDirectory);
   let state: unknown;
