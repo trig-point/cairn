@@ -728,6 +728,44 @@ const planStates = (run: ReturnType<typeof mergeSetup>) => {
   const { selection } = run.page();
   return selection.kind === "project" ? selection.detail.keel?.tasks.map(({ state }) => state) : undefined;
 };
+
+void test("a crowded polling share slows unchanged projects while active projects keep their interval", async () => {
+  const run = mergeSetup({ intervalMs: 15 * MINUTE, status: statusGithub().status });
+  const quiet = run.addProject("project-2");
+  run.link("active", [], X, "started");
+  run.link("quiet", [], X, "unstarted", "project-2");
+  await run.refresher.start();
+  const sequence = (itemId: string) => {
+    const item = run.store.item(itemId)!;
+    return stored(run.store.readObservation(item.projectRef, { role: "membership" })).latest.sequence;
+  };
+  const initial = [sequence(run.itemId), sequence(quiet)];
+  for (let count = 0; count < 200; count += 1) {
+    const admission = run.quota.admit();
+    assert.ok("spend" in admission);
+    run.quota.settle(admission.spend, 1);
+  }
+  run.fireDue(15);
+  await run.refresher.idle();
+  const first = [sequence(run.itemId), sequence(quiet)];
+  assert.ok(first[0]! > initial[0]!);
+  assert.ok(first[1]! > initial[1]!);
+  for (let count = 0; count < 300; count += 1) {
+    const admission = run.quota.admit();
+    assert.ok("spend" in admission);
+    run.quota.settle(admission.spend, 1);
+  }
+  run.fireDue(30);
+  await run.refresher.idle();
+  const crowded = [sequence(run.itemId), sequence(quiet)];
+  assert.ok(crowded[0]! > first[0]!);
+  assert.equal(crowded[1], first[1]);
+  run.fireDue(45);
+  await run.refresher.idle();
+  assert.ok(sequence(run.itemId) > crowded[0]!);
+  assert.ok(sequence(quiet) > crowded[1]!);
+  await run.refresher.stop();
+});
 const cairnPr = (number: number) => `trig-point/cairn#${number}`;
 
 /** A commit's rollup with one status in the given state. */
@@ -1380,7 +1418,7 @@ const planOf = (run: ReturnType<typeof mergeSetup>, rows: Parameters<typeof task
 /** Takes a sweep's requests from the shared Linear hour, each at 2,000 points, and fails once the hour refuses one. */
 function spendLinear(quota: LinearQuota, requests: number): void {
   for (let request = 0; request < requests; request += 1) {
-    const admitted = quota.admit(true);
+    const admitted = quota.admit("poll");
     assert.ok("spend" in admitted, JSON.stringify(admitted));
     quota.settle(admitted.spend, 2_000);
   }
@@ -4308,12 +4346,15 @@ void test("a round over three projects with nothing changed reads the labels and
   const source: Source = { issues: [issue("a")], teamStates: { team: ["state-backlog"] } };
   await linearRefresher(store, source).refresher.start();
   const quota = new LinearQuota(() => NOW);
+  const single = quota.admit("single");
+  assert.ok("spend" in single);
+  quota.settle(single.spend, 7);
   const { refresher, calls, diagnostics } = linearRefresher(store, source, undefined, undefined, quota);
   await refresher.start();
   const asked = (name: string) => calls.filter((call) => call.name === name).length;
   assert.deepEqual([asked("ProjectIssues"), asked("ClassLabels"), asked("WorkspaceStates"), asked("IssueDetails")], [3, 1, 1, 0]);
   // Three project pages at 442 points; the labels, the states and three blocker batches at 100.
-  assert.ok(diagnostics.includes("Tracked work: Linear used 8 requests and 1826 points in the last hour."), inspect(diagnostics));
+  assert.ok(diagnostics.includes("Tracked work: Linear used 8 requests for polls (1826 points) and 1 for single reads and writes (7 points) in the last hour."), inspect(diagnostics));
 });
 
 void test("sixty finished tickets due for their links make three link requests", async () => {

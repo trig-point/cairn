@@ -279,6 +279,8 @@ An unclaimed started ticket shows In review in Linear's In Review and its Linear
 
 ## How staleness changes a state
 
+The board reads Linear on the connection refresh interval. When polls are on pace to use their hourly share, projects with no recent changes and no started tickets may be read every other interval. Webhook signals can request an earlier read. Cairn reserves part of its share for individual reads and writes, and the host log reports both.
+
 Three different things are called stale. None of them changes a delivery stage, and only the third changes a row state.
 
 - **A project that has made no progress.** Progress is the newest start, review, completion, reopening or merge time; with none, the registration time (`staleness`, `tracked-work-attention.ts`). Moving a ticket back out of Done or Canceled counts as a reopening (`isProgress`, `tracked-work-attention.ts`). A move counts as a review when it enters one of the team's configured review states, or, for a team with none configured, a state named In Review (`isReviewState`, `tracked-work-state.ts`). The project is stale when that is older than its tier's window: 3 days for Now, 7 for Next, 14 for Later (`DEFAULT_NEGLECT_DAYS`, `packages/contract/src/config-values.ts`). The only effect is the text "no progress since <date>" beside the project's In progress, Blocked or Not started word (`railText.ts`).

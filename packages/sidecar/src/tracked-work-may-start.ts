@@ -31,7 +31,7 @@ const REFUSED: Readonly<Record<LinearTicketRefusal, string>> = {
   "not-connected": "No Linear connection has this team",
   "shared-team": "Two Linear workspaces have this team",
   "not-found": "Linear has no such ticket",
-  quota: "Linear's hourly limit is reached",
+  quota: "Cairn's allowance for single Linear requests is used up",
   failed: "Linear could not be read",
   unavailable: "Linear is not available",
 };
@@ -144,7 +144,7 @@ export function createMayStart(options: MayStartOptions): MayStart {
 
 async function answer(options: MayStartOptions, key: string, { scope, reader }: Exclude<Choice, { refusal: string }>, meter: Meter, signal: AbortSignal, known: Known): Promise<MayStartAnswer> {
   const read = await reader.readTicket(key, signal, true);
-  if (read.kind !== "read") return mayStartNotRead(REFUSED[read.kind]);
+  if (read.kind !== "read") return mayStartNotRead(read.kind === "quota" && read.reason === "rate-limited" ? "Linear's rate limit is reached" : REFUSED[read.kind]);
   const { category } = read.ticket.status;
   if (category === "completed" || category === "canceled") return { kind: "finished" };
   if (read.issueId !== undefined) try {

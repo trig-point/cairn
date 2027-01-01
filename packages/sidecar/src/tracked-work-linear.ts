@@ -37,7 +37,7 @@ type GraphReply = Readonly<{ data: Fields | null; errors: readonly Fields[] }>;
 /** A send's raw outcome. `errors` is null when an error entry is not an object; `body` is undefined when the reply is not JSON. */
 type Sent = Readonly<{ kind: "no-reply"; reason: "timeout" | "unreachable" | "aborted" }>
   | Readonly<{ kind: "replied"; status: number; ok: boolean; cost: number | null; limited: boolean; bodyLate: boolean; body: Fields | undefined; errors: readonly Fields[] | null }>;
-type Session = { token: string; signal: AbortSignal; requests: number; sent: number; replied: number; budget: number; points: number; uncounted: boolean; refusal: string | null; keepReserve?: boolean };
+type Session = { token: string; signal: AbortSignal; requests: number; sent: number; replied: number; budget: number; points: number; uncounted: boolean; refusal: string | null; kind?: "poll" | "single" };
 type Move = Readonly<{ fromCategory: WorkflowCategory | null; toCategory: WorkflowCategory; changedAt: string }>;
 type Swap = Exclude<ClassChange, { record: "unreadable" }>;
 type CommentRead = Readonly<{ outcome: "read"; comments: readonly Fields[] }> | Readonly<{ outcome: "not-read" | "truncated" }>;
@@ -558,12 +558,11 @@ export class LinearDriver implements TrackerDriver {
     }
   }
 
-  /** The workspace's address name and every team key, never from the share of the hour kept for follow-up reads. */
-  async readTeamKeys(signal: AbortSignal): Promise<TeamKeysRead> {
+  async readTeamKeys(signal: AbortSignal, kind: "poll" | "single" = "single"): Promise<TeamKeysRead> {
     // A pass can wait for this read, so a key that never comes must not hold it.
     const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
     try {
-      const session: Session = { token: await within(AbortSignal.any([signal, timeout]), this.#token()), signal, requests: 0, sent: 0, replied: 0, budget: this.#requestBudget, points: 0, uncounted: false, refusal: null, keepReserve: true };
+      const session: Session = { token: await within(AbortSignal.any([signal, timeout]), this.#token()), signal, requests: 0, sent: 0, replied: 0, budget: this.#requestBudget, points: 0, uncounted: false, refusal: null, kind };
       let workspace: string | undefined;
       const teams = await collectPages(async (after) => {
         const reply = await this.#post(session, TEAM_KEYS_QUERY, { first: MAX_PAGE_SIZE, after });
@@ -578,11 +577,10 @@ export class LinearDriver implements TrackerDriver {
     }
   }
 
-  /** One ticket by its key, never from the share of the hour kept for follow-up reads. */
   async readTicket(key: string, signal: AbortSignal, withStart: boolean | "text" = false): Promise<TicketRead> {
     let opened: Session | undefined;
     try {
-      const session: Session = { token: await this.#token(), signal, requests: 0, sent: 0, replied: 0, budget: 1, points: 0, uncounted: false, refusal: null, keepReserve: true };
+      const session: Session = { token: await this.#token(), signal, requests: 0, sent: 0, replied: 0, budget: 1, points: 0, uncounted: false, refusal: null, kind: "single" };
       opened = session;
       const issue = single(await this.#post(session, ticketQueryFor(withStart), { id: key }), "issue", "Issue");
       if (issue === MISSING || issue.trashed === true) return { kind: "not-found" };
@@ -601,11 +599,7 @@ export class LinearDriver implements TrackerDriver {
     }
   }
 
-  /**
-   * Plan tickets by key, archived ones included, never from the share of the hour kept for the polls. The whole
-   * read ends after one request timeout, so a slow Linear cannot hold back the connection's next pass.
-   */
-  async readTickets(keys: readonly string[], signal: AbortSignal): Promise<OutsideReads> {
+  async readTickets(keys: readonly string[], signal: AbortSignal, kind: "poll" | "single" = "single"): Promise<OutsideReads> {
     const askedAt = new Map<string, string>();
     const read = await this.#readNow(TICKET_BATCH_SHAPE, keys, async (reply, session) => {
       if (reply instanceof ReadFailure) throw reply;
@@ -614,7 +608,7 @@ export class LinearDriver implements TrackerDriver {
       const relations = await this.#morePages(session, issueId, RELATIONS_QUERY, "inverseRelations", reply.inverseRelations);
       const blockedBy = this.#blockedBy(relations).map(({ issueRef, identifier, category }): OutsideBlocker => ({ issueId: issueRef.externalId, identifier, category }));
       return { kind: "answered", ticket: outsideTicket(reply, issueId, blockedBy) } as const;
-    }, signal, askedAt);
+    }, signal, askedAt, kind);
     return { ...read, askedAt };
   }
 
@@ -622,7 +616,7 @@ export class LinearDriver implements TrackerDriver {
     return this.#readNow(DECISION_TICKET_BATCH, keys, reply => {
       if (reply instanceof ReadFailure) throw reply;
       return { kind: "read", state: reply === MISSING || reply.trashed === true ? "not-found" : categoryOf(fields(reply.state).type) } as const;
-    }, signal);
+    }, signal, undefined, "single");
   }
 
   /** Ticket descriptions by issue id, under the same limits as `readTickets`. */
@@ -639,17 +633,17 @@ export class LinearDriver implements TrackerDriver {
     return (await this.#readNow(PROJECT_LINK_BATCH_SHAPE, projectIds, (reply) => {
       if (reply instanceof ReadFailure) throw reply;
       return { kind: "answered", link: reply === MISSING ? null : keelFieldsOfLinks(reply.externalLinks) } as const;
-    }, signal)).reads;
+    }, signal, undefined, "single")).reads;
   }
 
-  async #readNow<Answer>(shape: BatchShape, keys: readonly string[], answerOf: (reply: BatchReply, session: Session) => Answer | Promise<Answer>, signal: AbortSignal, askedAt?: Map<string, string>) {
+  async #readNow<Answer>(shape: BatchShape, keys: readonly string[], answerOf: (reply: BatchReply, session: Session) => Answer | Promise<Answer>, signal: AbortSignal, askedAt?: Map<string, string>, kind: "poll" | "single" = "poll") {
     const reads = new Map<string, Answer | Readonly<{ kind: "failed"; reason: string }>>();
     const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
     const limit = AbortSignal.any([signal, timeout]);
     const failed = (error: unknown) => ({ kind: "failed", reason: signal.aborted ? "aborted" : timeout.aborted ? "timeout" : error instanceof ReadFailure ? error.reason : "read-error" }) as const;
     let session: Session;
     try {
-      session = { token: await within(limit, this.#token()), signal: limit, requests: 0, sent: 0, replied: 0, budget: this.#requestBudget, points: 0, uncounted: false, refusal: null, keepReserve: true };
+      session = { token: await within(limit, this.#token()), signal: limit, requests: 0, sent: 0, replied: 0, budget: this.#requestBudget, points: 0, uncounted: false, refusal: null, kind };
     } catch (error) {
       return { reads: new Map(keys.map((key) => [key, failed(error)])), cost: costOf(undefined) };
     }
@@ -672,11 +666,10 @@ export class LinearDriver implements TrackerDriver {
     return { reads, cost: costOf(session) };
   }
 
-  /** Whether Linear has turned this webhook off, never from the share of the hour kept for the polls. */
-  async readWebhook(webhookId: string, signal: AbortSignal): Promise<WebhookRead> {
+  async readWebhook(webhookId: string, signal: AbortSignal, kind: "poll" | "single" = "single"): Promise<WebhookRead> {
     let opened: Session | undefined;
     try {
-      const session: Session = { token: await this.#token(), signal, requests: 0, sent: 0, replied: 0, budget: 1, points: 0, uncounted: false, refusal: null, keepReserve: true };
+      const session: Session = { token: await this.#token(), signal, requests: 0, sent: 0, replied: 0, budget: 1, points: 0, uncounted: false, refusal: null, kind };
       opened = session;
       const reply = await this.#post(session, WEBHOOK_QUERY, { id: webhookId });
       if (reply.errors.some((error) => isAuthenticationError(error) || isForbidden(error))) return { kind: "unknown" };
@@ -846,7 +839,7 @@ export class LinearDriver implements TrackerDriver {
 
   /** One request for Settings with the key in hand, sent at most once and never from the share of the hour kept for the polls. */
   static async ask(transport: Transport, key: string, signal: AbortSignal, query: string, variables: Fields, root: Readonly<{ alias: string; entity: string }>): Promise<LinearAnswer> {
-    const session: Session = { token: key, signal, requests: 0, sent: 0, replied: 0, budget: 1, points: 0, uncounted: false, refusal: null, keepReserve: true };
+    const session: Session = { token: key, signal, requests: 0, sent: 0, replied: 0, budget: 1, points: 0, uncounted: false, refusal: null, kind: "single" };
     try {
       const reply = await LinearDriver.#request(transport, session, query, variables);
       if (reply.errors.some((error) => isAuthenticationError(error) || isForbidden(error))) return { kind: "refused" };
@@ -916,7 +909,6 @@ export class LinearDriver implements TrackerDriver {
     return { kind: "replied", status: response.status, ok: response.ok, cost, limited, bodyLate, body, errors };
   }
 
-  /** The mirror's only way out: the reads' token file and transport, behind the admission that keeps a follow-up read's reserve. */
   async #mirrorSend(query: string, variables: Fields, signal: AbortSignal): Promise<Exchange> {
     if (signal.aborted) return { kind: "unsent", reason: "aborted", deferred: true };
     let token: string;
@@ -927,7 +919,7 @@ export class LinearDriver implements TrackerDriver {
       const unavailable = error instanceof ReadFailure && error.reason === "credential-store-unavailable";
       return { kind: "unsent", reason: unavailable ? "credential-store-unavailable" : "token-unreadable", deferred: unavailable };
     }
-    const admission = this.#quota.admit(true);
+    const admission = this.#quota.admit("single");
     if ("refusal" in admission) return { kind: "unsent", reason: admission.refusal, deferred: true };
     const sent = await LinearDriver.#send({ fetch: this.#fetch, quota: this.#quota }, token, signal, query, variables, admission.spend);
     if (sent.kind === "no-reply") return sent;
@@ -949,7 +941,7 @@ export class LinearDriver implements TrackerDriver {
   static #admit(quota: LinearQuota, session: Session): Spend {
     if (session.refusal === null && ++session.requests > (session.uncounted ? Math.min(session.budget, UNCOUNTED_REQUEST_CEILING) : session.budget)) session.refusal = "request-budget";
     if (session.refusal !== null) throw new ReadFailure(session.refusal);
-    const admission = quota.admit(session.keepReserve);
+    const admission = quota.admit(session.kind);
     if ("refusal" in admission) {
       session.refusal = admission.refusal;
       throw new ReadFailure(admission.refusal);
@@ -1051,7 +1043,7 @@ export class LinearDriver implements TrackerDriver {
     });
     let session: Session;
     try {
-      session = { token: await this.#token(), signal, requests: 0, sent: 0, replied: 0, budget: this.#requestBudget, points: 0, uncounted: false, refusal: null, keepReserve };
+      session = { token: await this.#token(), signal, requests: 0, sent: 0, replied: 0, budget: this.#requestBudget, points: 0, uncounted: false, refusal: null, kind: keepReserve ? "single" : "poll" };
     } catch (error) {
       for (const id of issueIds) results.set(id, failed(error));
       return Object.assign(results, { cost: costOf(undefined) });

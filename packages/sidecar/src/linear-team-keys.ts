@@ -7,7 +7,7 @@ export type TeamKeysRead =
   | Readonly<{ kind: "read"; workspace: string; teamKeys: readonly string[] }>
   | Readonly<{ kind: "failed"; reason: string }>;
 
-export type TeamKeyReader = Readonly<{ readTeamKeys(signal: AbortSignal): Promise<TeamKeysRead> }>;
+export type TeamKeyReader = Readonly<{ readTeamKeys(signal: AbortSignal, kind?: "poll" | "single"): Promise<TeamKeysRead> }>;
 
 export const readsTeamKeys = <Driver extends object>(driver: Driver): driver is Driver & TeamKeyReader => "readTeamKeys" in driver;
 
@@ -24,12 +24,12 @@ export class LinearTeamKeys {
   }
 
   /** Joins a read already running. A failed read keeps what the last one found and answers false. */
-  read(connectionId: string, reader: TeamKeyReader, shutdown: AbortSignal): Promise<boolean> {
+  read(connectionId: string, reader: TeamKeyReader, shutdown: AbortSignal, kind: "poll" | "single" = "single"): Promise<boolean> {
     const running = this.#running.get(connectionId);
     if (running !== undefined) return running.done;
     const cancel = new AbortController();
     const signal = AbortSignal.any([shutdown, cancel.signal]);
-    const done = reader.readTeamKeys(signal).then((read) => {
+    const done = reader.readTeamKeys(signal, kind).then((read) => {
       if (signal.aborted) return false;
       if (read.kind === "read") this.#last.set(connectionId, read);
       else this.#diagnostics(`Linear team keys of ${connectionId} could not be read: ${read.reason}.`);

@@ -33,7 +33,7 @@ export type OutsideEntries = ReadonlyMap<string, OutsideEntry>;
 type TicketAnswer = Readonly<{ kind: "answered"; ticket: OutsideTicket | null }> | Readonly<{ kind: "failed"; reason: string }>;
 /** One answer per asked key, so one key's failure leaves the others' answers. `askedAt` is when each answer's own request began. */
 export type OutsideReads = Readonly<{ reads: ReadonlyMap<string, TicketAnswer>; cost: ReadCost; askedAt?: ReadonlyMap<string, string> }>;
-export type OutsideTicketReader = Readonly<{ readTickets(keys: readonly string[], signal: AbortSignal): Promise<OutsideReads> }>;
+export type OutsideTicketReader = Readonly<{ readTickets(keys: readonly string[], signal: AbortSignal, kind?: "poll" | "single"): Promise<OutsideReads> }>;
 
 export const readsOutsideTickets = <Driver extends object>(driver: Driver): driver is Driver & OutsideTicketReader => "readTickets" in driver;
 
