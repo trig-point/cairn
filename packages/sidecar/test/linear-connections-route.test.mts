@@ -157,16 +157,17 @@ void test("Settings adds, replaces and removes a Linear connection over a real l
   assert.equal((await send({ operation: "remove", name: "spare" })).status, 200);
   assert.equal((await send({ operation: "add", name: "work", workspace: "other", key: NEW_KEY })).status, 409, "the name is taken");
 
-  for (let spent = 0; spent < 1_050; spent += 1) {
+  for (let spent = 0; spent < 900; spent += 1) {
     const admission = quota.admit();
-    if ("spend" in admission) quota.settle(admission.spend, 1);
+    assert.ok("spend" in admission);
+    quota.settle(admission.spend, 1);
   }
-  const headroom = quota.headroom();
+  const before = quota.usedByKind();
   check = () => Promise.resolve(viewer("cairn"));
   const replaced = logged("Tracked work: read work/project-held: read");
   assert.equal((await send({ operation: "replace", name: "work", key: NEW_KEY })).status, 200);
   await replaced;
-  assert.deepEqual([quota.headroom(), headroom], ["hourly-request-budget", "hourly-request-budget"], "a key replace keeps the shared quota");
+  assert.ok(quota.usedByKind().poll.requests > before.poll.requests, "a key replace keeps the shared quota");
   assert.equal(outbound.at(-1)?.authorization, NEW_KEY, "reads after a replace use the new key");
 
   saved = JSON.stringify([{ name: `row-${KEY}`, workspace: "cairn", organizationId: ORGANIZATION, key: KEY, generation: ORGANIZATION, checkedAt: new Date().toISOString() }]);

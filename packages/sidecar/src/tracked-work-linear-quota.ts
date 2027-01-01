@@ -6,13 +6,14 @@ export const HOURLY_REQUEST_BUDGET = 1_250;
 /** Half of Linear's 3,000,000-point hourly limit, shared by every agent on the key. */
 export const POINTS_BUDGET = 1_500_000;
 /** The costliest measured detail batch, with class label history (Dec 11): what a send counts for until its reply reports a cost. */
-export const RESERVED_SEND_POINTS = 5_760;
+const RESERVED_SEND_POINTS = 5_760;
 
 /** The most requests one read may send. */
 export const REQUEST_BUDGET_CEILING = 500;
-/** What each hour keeps for the polls: no early read starts with less left, in requests or the same share of the points. */
-export const POLL_RESERVE_REQUESTS = 250;
-const POLL_RESERVE_POINTS = POINTS_BUDGET * POLL_RESERVE_REQUESTS / HOURLY_REQUEST_BUDGET;
+const SINGLE_RESERVE_REQUESTS = 250;
+const POLL_REQUEST_BUDGET = HOURLY_REQUEST_BUDGET - SINGLE_RESERVE_REQUESTS;
+const SINGLE_POINTS_BUDGET = POINTS_BUDGET * SINGLE_RESERVE_REQUESTS / HOURLY_REQUEST_BUDGET;
+const POLL_POINTS_BUDGET = POINTS_BUDGET - SINGLE_POINTS_BUDGET;
 /** The delay each request of a signal's read adds before the next read, which keeps signals under 240 requests an hour. */
 export const SIGNAL_REQUEST_PACE_MS = 15_000;
 
@@ -23,7 +24,8 @@ const QUIET_FAILURES: ReadonlySet<string> = new Set([...BUDGET_REFUSALS, "unreac
 export const leavesContentUnquestioned = (failure: string | null): boolean => failure !== null && (QUIET_FAILURES.has(failure) || /^points-budget-\d+$/u.test(failure));
 
 /** One send in the hourly ledger; its points are the reserve until `settle` replaces them with the reported cost. */
-export type Spend = { readonly at: number; readonly kind: "poll" | "single"; points: number };
+export type LinearQuotaKind = "poll" | "single";
+export type Spend = { readonly at: number; readonly kind: LinearQuotaKind; points: number };
 export type Admission = Readonly<{ spend: Spend }> | Readonly<{ refusal: string }>;
 
 /**
@@ -41,44 +43,34 @@ export class LinearQuota {
     this.#now = now;
   }
 
-  /**
-   * The refusal, or the spend this send now holds. Over the points budget means already past it, as a read's own cap does.
-   * `keepReserve` also refuses a send that would leave less than the polls' reserve, for sends that must never crowd out the scheduled reads.
-   */
-  admit(keepReserve = false): Admission {
-    const short = keepReserve ? this.#short(1) : null;
+  admit(kind: LinearQuotaKind = "poll"): Admission {
+    const short = this.#short(kind, 1);
     if (short !== null) return { refusal: short };
     const now = this.#now().getTime();
-    if (now < this.#retryAt) return { refusal: "rate-limited" };
     this.#spends = this.#spends.filter((spend) => spend.at > now - HOUR_MS);
-    if (this.#spends.length >= HOURLY_REQUEST_BUDGET) return { refusal: "hourly-request-budget" };
-    if (this.#spends.reduce((sum, spend) => sum + spend.points, 0) > POINTS_BUDGET) return { refusal: "hourly-points-budget" };
-    const spend: Spend = { at: now, kind: keepReserve ? "single" : "poll", points: RESERVED_SEND_POINTS };
+    const spend = { at: now, kind, points: RESERVED_SEND_POINTS };
     this.#spends.push(spend);
     return { spend };
   }
 
-  /** The limit an early read would exceed with the reserve held back, or null. Changes nothing. */
   headroom(): string | null {
-    return this.#short(0);
+    return this.#short("poll", 1);
   }
 
-  #short(sends: number): string | null {
+  #short(kind: LinearQuotaKind, sends: number): string | null {
     const now = this.#now().getTime();
     if (now < this.#retryAt) return "rate-limited";
-    const { requests, points } = this.used();
-    if (requests + sends + POLL_RESERVE_REQUESTS > HOURLY_REQUEST_BUDGET) return "hourly-request-budget";
-    return points + sends * RESERVED_SEND_POINTS + POLL_RESERVE_POINTS > POINTS_BUDGET ? "hourly-points-budget" : null;
+    const used = this.usedByKind();
+    if (used.poll.requests + used.single.requests + sends > HOURLY_REQUEST_BUDGET
+      || kind === "poll" && used.poll.requests + sends > POLL_REQUEST_BUDGET
+      || kind === "single" && used.single.requests + sends > SINGLE_RESERVE_REQUESTS) return "hourly-request-budget";
+    if (used.poll.points + used.single.points + sends * RESERVED_SEND_POINTS > POINTS_BUDGET
+      || kind === "poll" && used.poll.points + sends * RESERVED_SEND_POINTS > POLL_POINTS_BUDGET
+      || kind === "single" && used.single.points + sends * RESERVED_SEND_POINTS > SINGLE_POINTS_BUDGET) return "hourly-points-budget";
+    return null;
   }
 
-  /** The last hour's sends, one without a reported cost counted at the reserve. */
-  used(): Readonly<{ requests: number; points: number }> {
-    const since = this.#now().getTime() - HOUR_MS;
-    const live = this.#spends.filter((spend) => spend.at > since);
-    return { requests: live.length, points: live.reduce((sum, spend) => sum + spend.points, 0) };
-  }
-
-  usedByKind(): Readonly<Record<"poll" | "single", Readonly<{ requests: number; points: number }>>> {
+  usedByKind(): Readonly<Record<LinearQuotaKind, Readonly<{ requests: number; points: number }>>> {
     const since = this.#now().getTime() - HOUR_MS;
     const totals = { poll: { requests: 0, points: 0 }, single: { requests: 0, points: 0 } };
     for (const spend of this.#spends) {
@@ -95,8 +87,7 @@ export class LinearQuota {
     if (oldest === undefined) return false;
     const elapsed = Math.max(HOUR_MS / 4, now - oldest.at);
     const poll = this.usedByKind().poll;
-    return poll.requests * HOUR_MS >= (HOURLY_REQUEST_BUDGET - POLL_RESERVE_REQUESTS) * elapsed
-      || poll.points * HOUR_MS >= (POINTS_BUDGET - POLL_RESERVE_POINTS) * elapsed;
+    return poll.requests * HOUR_MS >= POLL_REQUEST_BUDGET * elapsed || poll.points * HOUR_MS >= POLL_POINTS_BUDGET * elapsed;
   }
 
   /** Counts the reply's reported cost in place of the reserve; a reply without one keeps the reserve. */

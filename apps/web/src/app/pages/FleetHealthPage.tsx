@@ -3,8 +3,9 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalSto
 import { DISK_NAMES, DISK_NOT_READ, diskSpaceText, type FleetHealthSnapshotMessage } from "@cairn/contract";
 
 import { NeedsWebAddress } from "../../shared/components/NeedsWebAddress.tsx";
-import { diskSpace, evidenceAge, evidenceCurrent, healthClock, laneSignInHelp, memberDisks, reviewSignInHelp, type DiskReading,
+import { diskSpace, evidenceAge, evidenceCurrent, healthClock, laneSignInHelp, memberDisks, memberFeedState, reviewSignInHelp, type DiskReading,
   type Evidence, type HealthClock, type LaneReading, type ReviewReading, type ServiceReading } from "../../features/fleet/health/model.ts";
+import type { MachineFeed } from "../../shared/fleet/model.ts";
 import { useFleetSnapshot } from "../../features/fleet/index.ts";
 import { listenForPageWake } from "../../features/transport/index.ts";
 import type { FleetHealthReading } from "../../features/transport/fleet-health.ts";
@@ -112,10 +113,11 @@ function KeyFailureLine({ failure }: { failure: KeyFailure }): React.JSX.Element
   );
 }
 
-function ServiceRow({ reading, clock, keyFailure, keysUnchecked }: {
-  reading: ServiceReading; clock: HealthClock; keyFailure?: KeyFailure | undefined; keysUnchecked?: boolean;
+function ServiceRow({ reading, clock, keyFailure, keysUnchecked, machineFeed }: {
+  reading: ServiceReading; clock: HealthClock; keyFailure?: KeyFailure | undefined; keysUnchecked?: boolean; machineFeed?: MachineFeed | undefined;
 }): React.JSX.Element {
-  const state = evidenceCurrent(reading, clock) ? reading.state : "stale";
+  const state = reading.kind === "member-feed" ? memberFeedState(reading, clock, machineFeed)
+    : evidenceCurrent(reading, clock) ? reading.state : "stale";
   const label = serviceLabels.get(reading.kind);
   const status = state === "live" && reading.kind === "inference-gateway" ? "Reachable" : serviceStates[state];
   const tone = state === "live" ? "text-ok" : state === "disabled" ? "text-ink-2" : "text-caution";
@@ -243,8 +245,8 @@ function DiskLine({ reading, clock }: { reading: DiskReading; clock: HealthClock
   );
 }
 
-function HealthSnapshot({ snapshot, clock, member, hash }: {
-  snapshot: FleetHealthSnapshotMessage; clock: HealthClock; member: string | undefined; hash: string;
+function HealthSnapshot({ snapshot, clock, member, hash, machineFeeds }: {
+  snapshot: FleetHealthSnapshotMessage; clock: HealthClock; member: string | undefined; hash: string; machineFeeds: readonly MachineFeed[];
 }): React.JSX.Element {
   const feeds = new Map(snapshot.readings.filter(row => row.kind === "member-feed").map(row => [row.nodeId, row]));
   const lanes = snapshot.laneCredentials ?? [];
@@ -313,7 +315,7 @@ function HealthSnapshot({ snapshot, clock, member, hash }: {
             ref={nodeId === target ? targetSection : undefined}>
             <h3 className="m-0 break-words text-step-0 font-semibold">{nodeId}</h3>
             <ul className="m-0 list-none divide-y divide-border p-0">
-              {feed === undefined ? <li className="py-3 text-ink-2">Member feed unknown</li> : <ServiceRow reading={feed} clock={clock} />}
+              {feed === undefined ? <li className="py-3 text-ink-2">Member feed unknown</li> : <ServiceRow reading={feed} clock={clock} machineFeed={machineFeeds.find(machineFeed => machineFeed.machine === nodeId)} />}
               {memberDisks(snapshot, nodeId).map(row => <DiskLine key={row.use} reading={row} clock={clock} />)}
               {memberLanes.map(row => <LaneSeat key={row.agent} reading={row} clock={clock} />)}
               {memberReviews.map(row => <ReviewSeat key={row.seat} reading={row} clock={clock} />)}
@@ -418,7 +420,7 @@ export function FleetHealthPage(): React.JSX.Element {
         {reading.kind === "ready" && clock !== undefined ? (
           <>
             {!clock.hostCurrent && <p className="m-0 text-caution" role="status">Waiting for a fresh host reply</p>}
-            <HealthSnapshot snapshot={reading.value} clock={clock} member={member} hash={location.hash} />
+            <HealthSnapshot snapshot={reading.value} clock={clock} member={member} hash={location.hash} machineFeeds={fleet.data?.feeds ?? []} />
           </>
         ) : reading.kind !== "ready" && <p role="status">{pageStates[reading.kind]}</p>}
       </div>

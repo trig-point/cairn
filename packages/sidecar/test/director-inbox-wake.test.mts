@@ -10,8 +10,10 @@ import {
   type DirectorInboxRequestMessage, type DirectorInboxResultMessage, type HostInboxBox,
 } from "@cairn/contract";
 import { directorInboxDisposition, type HostInboxOwner } from "../src/director-inbox.ts";
+import { orchestratorWakeRecipients } from "../src/agent-message.ts";
 import { directorInboxWake, GATHER_MS, REMIND_MS, WAKE_INTERVAL_MS, WAKE_TEXT } from "../src/director-inbox-wake.ts";
 import { FeedConsumer } from "../src/feed/index.ts";
+import { harnessSuccessors } from "../src/harness-successors.ts";
 import { SessionInputHandler, type DaemonInputPort } from "../src/input/index.ts";
 import { LeaseRegistry } from "../src/lease/index.ts";
 import { directorNoticeTarget } from "../src/operator-ask-delivery.ts";
@@ -26,6 +28,7 @@ const director = { kind: "session", node, value: JSON.stringify(["claude", "sess
 const successor = { kind: "session", node, value: JSON.stringify(["claude", "session-other"]) } as const;
 const poster = { kind: "session", node, value: JSON.stringify(["claude", "session-orch"]) } as const;
 const cairnPoster = { kind: "cairn", node, value: "orch-cairn-id" } as const;
+const cairnSuccessor = { kind: "cairn", node, value: "successor-cairn-id" } as const;
 const start = Date.parse("2026-12-17T14:00:00.000Z");
 type Operation = DirectorInboxRequestMessage["operation"];
 type Result = DirectorInboxResultMessage["result"];
@@ -41,15 +44,19 @@ async function fixture(context: TestContext, enableOrchestrator = false) {
   const source = new ScriptedFeedSource(node);
   const feed = new FeedConsumer([source], { heartbeatSilenceMs: timeout });
   source.open(1);
+  let boundSuccessor = false;
   const status = (agentStatus: "idle" | "working" | "blocked", other: "idle" | "working" = "idle", orch: "idle" | "working" = "idle") => {
-    source.emit(agentList([rawAgent("orch", { agent_status: orch }), rawAgent("director", { agent_status: agentStatus }), rawAgent("other", { agent_status: other })]));
+    source.emit(agentList([rawAgent("orch", { agent_status: orch }), rawAgent("director", { agent_status: agentStatus }),
+      rawAgent("other", { agent_status: other, ...(boundSuccessor ? { cairn_agent_id: cairnSuccessor.value, cairn_agent_id_status: "bound" } : {}) })]));
   };
   status("idle");
   const asks = operatorAskDisposition(join(directory, "asks.sqlite"), "https://127.0.0.1");
+  const successors = harnessSuccessors(asks.openDatabase);
   asks.openDatabase()!.prepare("INSERT INTO director_designation VALUES (1, ?)")
     .run(JSON.stringify({ ref: director, label: null, updatedAt: new Date(start).toISOString() }));
   const identities = new SenderIdentityStore({ path: join(directory, "roles.sqlite"), readDesignatedDirector: asks.readDirectorDesignation });
   identities.setRole(poster, "orchestrator");
+  identities.setRole(successor, "orchestrator");
 
   let clock = start;
   const timers = new Set<{ at: number; callback: () => void }>();
@@ -76,7 +83,8 @@ async function fixture(context: TestContext, enableOrchestrator = false) {
   let claims = 0;
   let wakeReads = 0;
   const port = { send: written, screen: "", connected: true, question: false, failLook: false, onScreenRead: undefined as (() => void) | undefined };
-  const orchestrator = { capable: true, supported: true, fault: false, discoveryFault: false, hidden: false, cairnRef: false, changed: () => {}, checks: [] as unknown[] };
+  const orchestrator = { capable: true, supported: true, fault: false, discoveryFault: false, hidden: false, cairnRef: false,
+    realDiscovery: false, changed: () => {}, checks: [] as unknown[] };
   let directorChanged: () => void = () => undefined;
   function designate(ref: typeof director | typeof successor): void {
     asks.openDatabase()!.prepare("UPDATE director_designation SET record = ?")
@@ -114,8 +122,13 @@ async function fixture(context: TestContext, enableOrchestrator = false) {
       deliveryTimeoutMs: timeout, pollIntervalMs: 1, observationLines: 40,
     });
     const inbox = directorInboxDisposition({ path: inboxPath, hosted: true, feed, identities, asks,
+      inboxPredecessors: successors.inboxPredecessors,
       crewFor: () => undefined, now: () => new Date(clock), onError: error => { failures.push(error); } });
+    const discover = () => orchestratorWakeRecipients({ feed, director: asks.readDirectorDesignation,
+      machines: () => [node], savedRole: ref => identities.roleForRef(ref), hidden: () => false, inbox,
+      diagnostics: error => { failures.push(error); }, successor: successors.successor }, identities);
     const wake = directorInboxWake({
+      predecessors: successors.predecessors,
       ...(enableOrchestrator ? { orchestrators: {
         inbox: { ...inbox.hostInbox, openEntriesForWake: (owner: HostInboxOwner) => {
           if (orchestrator.fault) throw new Error("corrupt inbox");
@@ -123,6 +136,7 @@ async function fixture(context: TestContext, enableOrchestrator = false) {
         } },
         recipients: () => {
           if (orchestrator.discoveryFault) throw new Error("Recipient discovery failed");
+          if (orchestrator.realDiscovery) return discover();
           return [poster, successor].flatMap(ref => {
             if (ref === poster && orchestrator.hidden) return [];
             const owner = ref === poster && orchestrator.cairnRef ? { ref: cairnPoster, provenAlias: poster } : { ref };
@@ -153,7 +167,8 @@ async function fixture(context: TestContext, enableOrchestrator = false) {
       isConnected: () => port.connected, holdsOperatorView: () => false,
       leases: { claim: (...args) => { claims += 1; return registry.claim(...args); }, release: (...args) => registry.release(...args) },
       input: { handleClientMessage: input.handleClientMessage.bind(input), occupiedLine: (target, guard) => {
-        if (target.sessionId !== "session-orch") return input.occupiedLine(target, guard);
+        const isReplacement = target.sessionId === "session-other" && orchestrator.realDiscovery;
+        if (target.sessionId !== "session-orch" && !isReplacement) return input.occupiedLine(target, guard);
         orchestrator.checks.push(guard);
         const meanwhile = port.onScreenRead;
         port.onScreenRead = undefined;
@@ -161,7 +176,7 @@ async function fixture(context: TestContext, enableOrchestrator = false) {
         return Promise.resolve(undefined);
       } }, sendLimitMs: timeout, now: () => clock, timer, diagnostics: error => { failures.push(error); },
     });
-    return { inbox, wake, close: () => { wake.close(); inbox.close(); } };
+    return { inbox, wake, discover, close: () => { wake.close(); inbox.close(); } };
   }
   let instance = open();
   context.after(async () => {
@@ -195,8 +210,8 @@ async function fixture(context: TestContext, enableOrchestrator = false) {
   };
   const host = () => instance.inbox.hostInbox;
   const owner = { ref: poster };
-  const mail = (box: HostInboxBox, question = false, urgent?: { kind: "live-fault"; reason: string }) => {
-    const result = host().send(owner, { id: randomUUID(), senderRef: successor, text: "New mail", written: "test", question, ...(urgent && { urgent }) },
+  const mail = (box: HostInboxBox, question = false, urgent?: { kind: "live-fault"; reason: string }, recipient: HostInboxOwner = owner) => {
+    const result = host().send(recipient, { id: randomUUID(), senderRef: successor, text: "New mail", written: "test", question, ...(urgent && { urgent }) },
       { box, priority: "normal", senderName: "Other", senderMachine: node, ...(urgent && { senderRole: "director", senderRelation: "your" }) });
     assert.equal(result.kind, "committed");
     orchestrator.changed();
@@ -208,8 +223,16 @@ async function fixture(context: TestContext, enableOrchestrator = false) {
     orchestrator.changed();
   };
   const readBox = (box: HostInboxBox) => { assert.equal(host().read(owner, box).kind, "page"); orchestrator.changed(); };
+  const switchOrchestrator = (bindSuccessor = false) => {
+    asks.openDatabase()!.prepare("INSERT INTO harness_switches VALUES (?, ?, ?, ?)").run("test-switch", cairnPoster.value,
+      JSON.stringify({ predecessor: { ref: cairnPoster, sessionRef: poster }, children: [] }),
+      JSON.stringify({ ref: successor, sessionRef: successor }));
+    if (bindSuccessor) { boundSuccessor = true; status("idle"); }
+    orchestrator.changed();
+  };
   return { tryUrgent: (id: string) => instance.wake.tryUrgent(poster, id), advance, status, port, typed, post, read, request, stored, failures, inboxPath, orchestrator, mail, notice, readBox, host,
-    claims: () => claims, wakeReads: () => wakeReads, designate, restart: () => { instance.close(); instance = open(); } };
+    claims: () => claims, wakeReads: () => wakeReads, designate, switchOrchestrator, discover: () => instance.discover(),
+    restart: () => { instance.close(); instance = open(); } };
 }
 
 const times = (typed: readonly { at: number }[]) => typed.map(prompt => prompt.at);
@@ -659,6 +682,50 @@ void test("acknowledging the last item after a refused wake frees the next Lanes
 });
 
 const fault = { kind: "live-fault", reason: "Service stopped" } as const;
+
+for (const state of ["waiting", "acknowledged", "urgent already attempted", "ordinary wake already sent", "sent before binding the successor"] as const) {
+  void test(`a successor inbox keeps one entry and its wake state when it is ${state}`, { timeout }, async context => {
+    const fake = await fixture(context, true);
+    fake.orchestrator.realDiscovery = true;
+    const previous = fake.discover().find(owner => owner.ref.value === poster.value);
+    assert.ok(previous?.target());
+    assert.equal(fake.host().bindAlias({ ref: cairnPoster, provenAlias: poster }).kind, "bound");
+    const urgent = state === "urgent already attempted";
+    const id = fake.mail(urgent ? "orchestrators" : "lanes", false, urgent ? fault : undefined);
+    if (state === "acknowledged") assert.equal(fake.host().ack({ ref: poster }, [{ store: "orchestrator", id }]).kind, "acks");
+    if (urgent) assert.deepEqual(fake.host().urgentAttempt(id, "attempt", "one-attempt"), { kind: "updated", changed: true });
+    const bindSuccessor = state === "sent before binding the successor";
+    const alreadySent = state === "ordinary wake already sent" || bindSuccessor;
+    if (alreadySent) {
+      await fake.advance(15_000);
+      assert.equal(fake.typed.length, 1);
+    }
+    fake.switchOrchestrator(bindSuccessor);
+    assert.deepEqual(fake.discover().map(owner => owner.ref), [bindSuccessor ? cairnSuccessor : successor]);
+    assert.equal(previous.target(), undefined);
+    const open = fake.host().openEntries({ ref: successor }, urgent ? "orchestrators" : "lanes");
+    assert.equal(open.kind, "open");
+    assert.deepEqual(open.entries.map(({ entry }) => entry.id), state === "acknowledged" ? [] : [id]);
+    if (state === "acknowledged") assert.deepEqual(fake.host().ack({ ref: successor }, [{ store: "orchestrator", id }]),
+      { kind: "acks", results: [{ kind: "acked", target: { store: "orchestrator", id } }] });
+    if (urgent) assert.partialDeepStrictEqual(open.entries[0]?.entry, { urgentAttempt: { status: "unconfirmed" } });
+    await fake.advance(15_000);
+    assert.equal(fake.typed.length, state === "waiting" || alreadySent ? 1 : 0);
+  });
+}
+
+void test("inherited wake history keeps the successor's own session reminder", { timeout }, async context => {
+  const fake = await fixture(context, true);
+  fake.orchestrator.realDiscovery = true;
+  fake.mail("lanes");
+  await fake.advance(15_000);
+  fake.mail("lanes", false, undefined, { ref: successor });
+  await fake.advance(15_000);
+  assert.deepEqual(times(fake.typed), [15_000, 30_000]);
+  fake.switchOrchestrator(true);
+  await fake.advance(WAKE_INTERVAL_MS - 1);
+  assert.deepEqual(times(fake.typed), [15_000, 30_000]);
+});
 
 void test("unread urgent mail wakes a busy orchestrator once when it becomes idle", { timeout }, async context => {
   const { advance, mail, status, typed, orchestrator, host, port } = await fixture(context, true);

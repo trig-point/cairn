@@ -5,6 +5,7 @@
 import {execFile} from "node:child_process";
 import {randomUUID} from "node:crypto";
 import {normalizeTicketKey} from "@cairn/contract/tracked-work";
+import {DIRECTED_CREWS_READ_TIMEOUT_MS, filterDirectedProjects, trackedWorkReadyAllSchema, unfilteredDirectorRefusalSchema} from "@cairn/contract/tracked-work-page";
 import {isAbsolute} from "node:path";
 import {fileURLToPath} from "node:url";
 import {promisify} from "node:util";
@@ -715,12 +716,12 @@ function ticketsOf(entry: RailEntry, detail: SummaryDetail, notReporting: Tracke
  * The reads that put projects in doubt. The host names them only in a project's detail, so two doubted projects of each
  * Linear workspace are read: the second names the first, if that one is a cause.
  */
-async function causesOf({rail}: TrackedWorkSummary, {connection, signal}: Link) {
+async function causesOf({rail}: TrackedWorkSummary, {connection, signal}: Link, shown: readonly RailEntry[] = rail) {
 	const names = rail.map(projectName);
 	const causes = new Set<string>();
 	let notRead = false;
 	const taken = new Map<string, number>();
-	const sample = rail.filter(entry => {
+	const sample = shown.filter(entry => {
 		if (!inDoubt(entry)) return false;
 		const workspace = entry.project?.url.split("/")[3] ?? "";
 		taken.set(workspace, (taken.get(workspace) ?? 0) + 1);
@@ -739,15 +740,42 @@ async function causesOf({rail}: TrackedWorkSummary, {connection, signal}: Link) 
 	return {...(causes.size === 0 ? {} : {failedReads: [...causes]}), ...(notRead ? {failedReadsNotRead: true} : {})};
 }
 
+type ReadyScope = {kind: "all" | "unknown"} | {kind: "director"; crews: string[]};
+
+async function directedCrewsScope(options: SessionToolOptions, link: Link): Promise<ReadyScope> {
+	const caller = callerPane(options.environment);
+	if ("refusal" in caller) return {kind: "unknown"};
+	try {
+		const refused = isSharedToolServer(options.environment) ? undefined : await options.checkPane(caller.paneId);
+		if (refused !== undefined) return {kind: "unknown"};
+		const signal = AbortSignal.any([link.signal, (options.timeoutSignal ?? AbortSignal.timeout)(DIRECTED_CREWS_READ_TIMEOUT_MS)]);
+		const reply = await sendAndWait(link.connection, {type: "tracked-work.director.request", requestId: randomUUID(), paneId: caller.paneId, operation: {action: "directed-crews"}}, signal);
+		if (reply.type === "tracked-work.director.result" && reply.result.kind === "directed-crews") return {kind: "director", crews: reply.result.crews};
+		if (reply.type === "tracked-work.director.result" && reply.result.kind === "error" && unfilteredDirectorRefusalSchema.safeParse(reply.result.code).success) return {kind: "all"};
+		return {kind: "unknown"};
+	} catch (error) {
+		console.error("[cairn-mcp] directed crews not read:", error instanceof Error ? error.name : typeof error);
+		return {kind: "unknown"};
+	}
+}
+
+async function allProjectsAnswer(board: TrackedWorkSummary, link: Link, scope: ReadyScope) {
+	const filtered = scope.kind === "director" ? filterDirectedProjects(board.rail, scope.crews) : undefined;
+	const rail = filtered?.projects ?? board.rail;
+	return line(JSON.stringify({sources: {linear: board.sources.linear.state, github: board.sources.github.state}, numbers: board.numbers,
+		projects: rail.map(entry => projectFields(entry, board.notReporting)),
+		...(filtered === undefined ? {} : {omitted: filtered.omitted}), ...(scope.kind === "unknown" ? {notice: "List is not filtered."} : {}),
+		...await causesOf(board, link, rail)}));
+}
+
 /** The host gives the tickets of one project per read and meters lane reads, so only a named project's are read. */
-async function readyAnswer(first: ServerMessage, link: Link, name: string | undefined) {
+async function readyAnswer(first: ServerMessage, link: Link, name: string | undefined, scope: ReadyScope) {
 	const {connection, signal} = link;
 	const board = boardOf(first);
 	if (typeof board === "string") return failure(board);
 	const sources = {linear: board.sources.linear.state, github: board.sources.github.state};
 	const {numbers} = board;
-	if (name === undefined) return line(JSON.stringify({sources, numbers, projects: board.rail.map(entry => projectFields(entry, board.notReporting)),
-		...await causesOf(board, link)}));
+	if (name === undefined) return allProjectsAnswer(board, link, scope);
 	const named = board.rail.filter(entry => projectName(entry).toLowerCase() === name.toLowerCase());
 	if (named.length === 0) return {...line(`[unknown-project] No tracked project has that name. Projects: ${JSON.stringify(board.rail.map(projectName))}`), isError: true as const};
 	const projects: ReturnType<typeof ticketsOf>[] = [];
@@ -766,8 +794,18 @@ async function readyAnswer(first: ServerMessage, link: Link, name: string | unde
 	return line(JSON.stringify({sources, numbers, projects}));
 }
 
-const readReady = (options: DirectorToolOptions, name: string | undefined) => readHost(options, TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES, REPLY_MILLISECONDS,
-	boardRequest(null), (reply, link) => readyAnswer(reply, link, name));
+async function readReady(options: SessionToolOptions, name: string | undefined, all: boolean | undefined) {
+	return readHost(options, TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES, REPLY_MILLISECONDS,
+		boardRequest(null), async (reply, link) => {
+			const board = boardOf(reply);
+			if (typeof board === "string") return failure(board);
+			const shouldCheck = name === undefined && all !== true && options.environment.HERDR_PANE_ID?.trim();
+			const scope: ReadyScope = shouldCheck ? await directedCrewsScope(options, link) : {kind: "all"};
+			const readLink = shouldCheck && link.signal.aborted
+				? {...link, signal: (options.timeoutSignal ?? AbortSignal.timeout)(REPLY_MILLISECONDS)} : link;
+			return readyAnswer(reply, readLink, name, scope);
+		});
+}
 
 function readList(options: DirectorToolOptions, list: "review-tokens" | "board") {
 	const request = encodeTrackedWorkSliceRequest({list});
@@ -1319,7 +1357,7 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 	registrar.registerTool("tracked_work_ready_read", {
 		roles: CAIRN_TOOLS.tracked_work_ready_read.listing.roles,
 		title: "Read the ready tickets that nobody works on",
-		description: "Reads the Tracked work board, the same answer as cairn tracked-work show. " +
+		description: "A director sees their crews' projects by default and others see all, with all showing every project. " +
 			"Each project includes its orchestrator, status and oldest wait. Without name it gives ready ticket counts and what Cairn cannot tell. " +
 			"To get the tickets, call it again with name set to a project from that list: key, title and since when, the longest wait first, " +
 			"then the tickets that cannot be judged and in-progress tickets with no lane or PR. Times are in UTC. " +
@@ -1330,9 +1368,9 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 			"With list set to board, and no name, it returns for each project the board setting names every open next step or stop (a project over the limit is marked so, without entries), " +
 			"under after what the host saw on the ticket after each step of the week, without judging it, " +
 			"the share of the last 7 days that was recorded, and the stops of those days counted by type.",
-		inputSchema: railEntrySchema.shape.project.unwrap().pick({name: true}).extend({list: reviewTokensListRequestSchema.shape.list.or(boardListRequestSchema.shape.list)}).partial(),
+		inputSchema: railEntrySchema.shape.project.unwrap().pick({name: true}).extend({list: reviewTokensListRequestSchema.shape.list.or(boardListRequestSchema.shape.list), all: trackedWorkReadyAllSchema}).partial(),
 		annotations: {readOnlyHint: true},
-	}, ({name, list}) => list === undefined ? readReady(options, name) : readList(options, list));
+	}, ({name, list, all}) => list === undefined ? readReady(options, name, all) : readList(options, list));
 	registrar.registerTool("directed_crews_read", {
 		roles: CAIRN_TOOLS.directed_crews_read.listing.roles,
 		title: "Read the directed crews",

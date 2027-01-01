@@ -1,4 +1,5 @@
 import type { RefreshResult, StoredSnapshot, TrackedState, WorkflowCategory } from "@cairn/contract/tracked-work";
+import type { LinearQuotaKind } from "./tracked-work-linear-quota.ts";
 
 /** What a read spent at its source: requests sent and summed points, null when any request got no reply or a reply did not report them. */
 export type ReadCost = Readonly<{ requests: number; points: number | null }>;
@@ -55,7 +56,7 @@ export type TrackerMirror = Readonly<{
   settings: MirrorSettings;
   /** The unarchived project statuses, read at most once per refresh interval and again after a rejected status ID. */
   readStatuses(signal: AbortSignal): Promise<Readonly<{ kind: "read"; statuses: readonly MirrorStatus[] }> | MirrorFailure>;
-  readProject(projectRef: string, signal: AbortSignal): Promise<Readonly<{ kind: "read"; project: MirrorProject }> | MirrorFailure>;
+  readProject(projectRef: string, signal: AbortSignal, kind?: LinearQuotaKind): Promise<Readonly<{ kind: "read"; project: MirrorProject }> | MirrorFailure>;
   /** `absent` only on a complete, error-free empty answer, archived updates included. */
   findUpdate(updateId: string, signal: AbortSignal): Promise<Readonly<{ kind: "found"; update: MirrorUpdate }> | Readonly<{ kind: "absent" }> | MirrorFailure>;
   readBack(projectRef: string, updateId: string, signal: AbortSignal): Promise<MirrorReadBack | MirrorFailure>;

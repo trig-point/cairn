@@ -3,6 +3,7 @@ import { MODEL_GATEWAY_CONTAINER_NAMES, MODEL_GATEWAY_IMAGES } from "@cairn/cont
 import { CLIPROXYAPI_HOST_PORT } from "@cairn/contract/install-config";
 import { googleQuotaCall } from "./cliproxy-google-quota.ts";
 export type CliproxyDocker = Readonly<{
+  settleDocker?: (signal?: AbortSignal) => Promise<void>;
   run: (args: readonly string[], mode?: "capture", signal?: AbortSignal) => Promise<Readonly<{ exitCode: number; stdout: string; stderr?: string }>>;
   runWithInput?: (args: readonly string[], input: (signal: AbortSignal) => Promise<string>,
     signal?: AbortSignal, output?: (chunk: string, stream: "stdout" | "stderr") => void) => Promise<Readonly<{ exitCode: number }>>;

@@ -15,6 +15,8 @@ export type DockerProgramRunner = (program: string, argumentsList: readonly stri
 export type DockerStream = Readonly<{ output: Readable; result: Promise<DockerCommandResult> }>;
 
 export type ModelGatewayDockerAdapter = Readonly<{
+  /** Selects Docker before a caller starts its operation deadline. */
+  settleDocker?: (signal?: AbortSignal) => Promise<void>;
   commandPrefix?: string;
   unavailableReason?: string | undefined;
   failedServerProbes?: Readonly<{ native: DockerCommandResult; wsl: DockerCommandResult }> | undefined;
