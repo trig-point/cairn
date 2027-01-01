@@ -10,7 +10,7 @@ import { admissionClock } from "./admission-probe.ts";
 import type { GatewayMoveRefusal } from "./gateway-move-cleanup.ts";
 import { confirmGatewayPackStop, packGateway, type PackGatewayInputs } from "./gateway-move-pack.ts";
 import { gatewayMoveOwnership, removeOwnedContainer, stageGatewayContainers } from "./gateway-move-plan.ts";
-import { readGatewayEngine, readHeldGatewayLaunch } from "./gateway-move-source.ts";
+import { approvedGatewayDigest, dockerText, readGatewayEngine, readHeldGatewayLaunch } from "./gateway-move-source.ts";
 import { removeTriedCodexImage } from "./gateway-move-images.ts";
 import { clearGatewayMoveState, readGatewayMoveState, saveGatewayMoveState } from "./gateway-move-state.ts";
 import { removeUnpacked, type unpackGateway, type UnpackGatewayInputs } from "./gateway-move-unpack.ts";
@@ -40,6 +40,22 @@ type SourceDisposition = Readonly<{ entry: HostRecordEntry }> &
   (Readonly<{ kind: "removed" }> | Readonly<{ kind: "owed"; journal: ProgramRun }>);
 
 type PackSourceInputs = Pick<PackGatewayInputs, "connector" | "connectorStateRoot" | "signal">;
+
+async function verifyHoldImage(adapter: ModelGatewayDockerAdapter, codex: HeldGateway | undefined,
+  approved: string | undefined, configured: string | undefined, signal?: AbortSignal): Promise<void> {
+  if (approved === undefined && (configured === undefined || codex === undefined)) return;
+  const inspectImage = (args: string[]) => dockerText(adapter, args, "inspect codex-lb's image", signal).catch((cause: unknown) => {
+    if (signal?.aborted) throw cause;
+    throw Object.assign(new Error("Docker could not inspect codex-lb's image.", { cause }), { code: "GATEWAY_IMAGE_INSPECT" });
+  });
+  const [id, reference] = codex === undefined ? [] : (await inspectImage(["container", "inspect", "--format", "{{.Image}}|{{.Config.Image}}", codex.id])).split("|");
+  if (id !== undefined && (approved !== undefined ? id === approved : id !== configured)) return;
+  if (approved === undefined && id !== undefined && reference !== undefined) {
+    const digests = await inspectImage(["image", "inspect", "--format", "{{join .RepoDigests \" \"}}", id]);
+    if (approvedGatewayDigest("codex", reference, digests.split(" ")) !== undefined) return;
+  }
+  throw Object.assign(new Error("codex-lb does not run a tried and approved image."), { code: "GATEWAY_TRIED_IMAGE" });
+}
 
 export function gatewayMoveDockerSteps({ entry, approvedImageId, environment: supplied, dockerHost, dockerAt, operations, readHostStarted, readSourceDisposition, ...context }: StepContext) {
   const environment = withSystemHome(supplied);
@@ -112,14 +128,8 @@ export function gatewayMoveDockerSteps({ entry, approvedImageId, environment: su
           return original === undefined ? item : { ...item, wasDown: original };
         }) });
       };
-      const result = await stopGatewaysForMove(run, save, saved?.held, async codex => {
-        if (approvedImageId === undefined && configuredImage === undefined) return;
-        const actual = codex === undefined ? undefined : await run.adapter.run(["container", "inspect", "--format", "{{.Image}}", codex.id], "capture", signal);
-        if (actual?.exitCode !== 0 || (approvedImageId === undefined ? actual.stdout.trim() === configuredImage : actual.stdout.trim() !== approvedImageId)) {
-          throw Object.assign(new Error(`${codex?.name ?? "codex-lb"} does not run a tried and approved image. Nothing was stopped.`), { code: "GATEWAY_TRIED_IMAGE" });
-        }
-        signal?.throwIfAborted();
-      });
+      const result = await stopGatewaysForMove(run, save, saved?.held,
+        codex => verifyHoldImage(run.adapter, codex, approvedImageId, configuredImage, signal));
       if (result.problems.length > 0) throw new Error(result.problems.join(" "));
       await save(result.held);
     }),

@@ -47,6 +47,7 @@ export async function stopGatewaysForMove(run: StopRun, save: (held: readonly He
   if (foreign !== undefined) throw new MoveProblem(`${foreign.name} uses the gateway volume ${foreign.volume}. Remove it first.`);
   await refuseTakenNames(run, found);
   const held = found.map(({ entry }) => entry);
+  if (run.signals.count > 0) return { held: saved ?? [], problems: ["Interrupted."] };
   await save(held);
   await installWait(run, "blocking the gateways", run.clock, async () => {
     for (const { entry, state } of found) {

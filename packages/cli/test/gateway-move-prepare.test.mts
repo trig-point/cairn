@@ -18,11 +18,11 @@ import { gatewayTransferRefusal } from "@cairn/host-service/move-pipe-client";
 import { CLIPROXY_CURL_IMAGE } from "@cairn/host-service/cliproxy-management";
 import { CLIPROXY_MUSE_IMAGE } from "@cairn/host-service/cliproxy-muse-usage";
 import { checkNewMachine, summarizeGatewayMove, type CheckNewMachineInputs, type GatewayMoveClock } from "../src/gateway-move-check.ts";
-import { cancelCodexImageTrial, exportImage, prepareImages, stagePreOpenCodexImage } from "../src/gateway-move-images.ts";
+import { cancelCodexImageTrial, exportImage, prepareImages, recoverOldImageTrial, stagePreOpenCodexImage } from "../src/gateway-move-images.ts";
 import { gatewayProbeRefusal, gatewayRoleRefusal, serveGatewayPrepare, sourcePrepareFacts } from "../src/gateway-move-prepare.ts";
 import { GATEWAY_CHECK_HELPERS, withGatewayCheckHelpers } from "../src/gateway-move-check-helpers.ts";
 import { runRoleMoveCommand } from "../src/role-move-command.ts";
-import { readGatewayMoveState, resolveGatewayMoveStatePath } from "../src/gateway-move-state.ts";
+import { clearGatewayMoveState, readGatewayMoveState, resolveGatewayMoveStatePath, saveGatewayMoveState } from "../src/gateway-move-state.ts";
 import { planContainers } from "../src/gateway-move-plan.ts";
 import { readHeldGatewayLaunch, readOldGateway, type ReadOldGatewayInputs } from "../src/gateway-move-source.ts";
 import { PrivateEnvironment, type GatewayMoveSource } from "../src/gateway-move-source-types.ts";
@@ -557,16 +557,21 @@ void test("images reach the new machine", async (t) => {
     const site = { environment: process.env, operations: process.platform === "win32" ? createWindowsConfigWriteOperations() : nodeConfigWriteOperations,
       move: { role: "gateways", number: 1, recordAt: "2027-01-01T00:00:00Z", dockerHost: null } } as const;
     let present = false;
+    const tag = "trial:retry";
     const stop = new AbortController();
     const fake = docker([[/^info .*ID/u, { stdout: "fixture-engine" }], [/^info/u, { stdout: "aarch64" }],
       [/^image ls/u, () => ({ stdout: present ? IMAGE : "" })], [/^image inspect .*Architecture/u, { stdout: "arm64" }],
       [/^image inspect/u, { stdout: IMAGE }], [/^container inspect.*State.Running/u, { stdout: "true" }],
       [/^exec/u, { stdout: "  0: 00000000:0997 00000000:0000 0A" }], [/^rm --force/u, async () => {
-        assert.deepEqual((await readGatewayMoveState(site))?.triedImage?.owned, [IMAGE]);
+        assert.deepEqual((await readGatewayMoveState(site))?.triedImage?.owned, present ? [IMAGE, tag] : [IMAGE]);
         if (!present) stop.abort();
         return {};
       }]], `Loaded image ID: ${IMAGE}\n`);
-    const stage = (signal: AbortSignal) => stagePreOpenCodexImage(process.env, fake.adapter, IMAGE, Readable.from("tar"), signal, steppedClock(), site);
+    const adapter = { ...fake.adapter, stream: async (...args: Parameters<NonNullable<typeof fake.adapter.stream>>) => {
+      const stream = await fake.adapter.stream!(...args);
+      return present ? { ...stream, output: Readable.from(`Loaded image: ${tag}\n`) } : stream;
+    } };
+    const stage = (signal: AbortSignal) => stagePreOpenCodexImage(process.env, adapter, IMAGE, Readable.from("tar"), signal, steppedClock(), site);
     try {
       await context.test("a passed trial records ownership before final helper cleanup", async () => {
         await assert.rejects(stage(stop.signal), { name: "AbortError" });
@@ -575,12 +580,32 @@ void test("images reach the new machine", async (t) => {
       await context.test("retry keeps ownership and cancel removes the trial image", async () => {
         present = true;
         assert.equal(await stage(t.signal), undefined);
-        assert.deepEqual((await readGatewayMoveState(site))?.triedImage?.owned, [IMAGE]);
+        assert.deepEqual((await readGatewayMoveState(site))?.triedImage?.owned, [IMAGE, tag]);
         await cancelCodexImageTrial(site, fake.adapter, IMAGE);
         assert.ok(fake.asked.includes(`image rm ${IMAGE}`));
         assert.equal(await readGatewayMoveState(site), undefined);
       });
     } finally { await rm(resolveGatewayMoveStatePath(process.env), { force: true }); }
+  });
+  await t.test("another move can prepare after an abandoned trial", async () => {
+    const site = { environment: process.env, operations: process.platform === "win32" ? createWindowsConfigWriteOperations() : nodeConfigWriteOperations,
+      move: { role: "gateways", number: 1, recordAt: "2027-01-01T00:00:00Z", dockerHost: null } } as const;
+    for (const mode of ["custom", "pinned", "refused", "other engine", "held"]) {
+      await saveGatewayMoveState(site, { triedImage: { id: IMAGE, engine: "old-trial", owned: [IMAGE] },
+        ...(mode === "held" ? { held: [] } : {}) });
+      const later = { ...site, move: { ...site.move, recordAt: "2027-01-01T01:00:00Z", number: mode === "custom" ? 1 : 2 } };
+      const fake = docker([[/^info/u, { stdout: mode === "other engine" ? "new-engine" : "old-trial" }],
+        [/^image inspect/u, { stdout: IMAGE }], [/^image rm/u, { exitCode: mode === "refused" ? 1 : 0 }]]);
+      try {
+        const recover = () => recoverOldImageTrial(later, fake.adapter);
+        if (mode === "held") await assert.rejects(recover(), /belongs to a different move/u);
+        else {
+          assert.equal(await recover(), mode === "refused" || mode === "other engine" ? IMAGE : undefined, mode);
+          assert.equal(await readGatewayMoveState(later), undefined);
+        }
+        assert.equal(fake.asked.includes(`image rm ${IMAGE}`), mode !== "held" && mode !== "other engine", mode);
+      } finally { await clearGatewayMoveState(site); }
+    }
   });
   await t.test("a hand-built image is sent and started without a network", async () => {
     const result = await prepare(source(2455, { environment: new PrivateEnvironment(new Map([["OWNER", SECRET]])), entrypoint: "private-entrypoint", command: ["private-command"] }),

@@ -21,6 +21,11 @@ export async function dockerText(adapter: ModelGatewayDockerAdapter, argumentsLi
   return result.stdout.trim();
 }
 
+export function approvedGatewayDigest(kind: ModelBalancerId, reference: string, digests: readonly string[] | undefined): string | undefined {
+  const pin = findGatewayPin(kind, reference);
+  return digests?.find(candidate => candidate === pin?.repoDigest);
+}
+
 export async function readGatewayEngine(adapter: ModelGatewayDockerAdapter, signal?: AbortSignal): Promise<string> {
   try {
     const id = await dockerText(adapter, ["info", "--format", "{{.ID}}"], "read the engine's ID", signal);
@@ -64,6 +69,7 @@ function plannedContainer(plan: NonNullable<ReturnType<typeof buildPlan>>, kind:
 
 export type ReadOldGatewayInputs = Readonly<{
   allowCustomImage?: boolean;
+  recover?: () => Promise<void>;
   adapter: ModelGatewayDockerAdapter;
   environment: NodeJS.ProcessEnv;
   gateway: ModelGatewayInstallRecord;
@@ -84,6 +90,7 @@ export async function readOldGateway(inputs: ReadOldGatewayInputs): Promise<Gate
   let engineFreeBytes: number | undefined;
   try {
     await withGatewayCheckHelpers(inputs.environment, inputs.adapter, refusals, async helpers => {
+      await inputs.recover?.();
       engineId = await readGatewayEngine(inputs.adapter, inputs.signal);
       engineFreeBytes = await readGateways(inputs, containers, refusals, helpers);
     });
@@ -185,8 +192,7 @@ async function readLaunch(inputs: LaunchInputs, plan: ContainerPlan, kind: Model
   }
   const image = dockerInspection<InspectedImage>(await dockerText(adapter, ["image", "inspect", "--format", "{{json .}}", container.Image], `read ${name}'s image`, signal), `${name}'s image`);
   const reference = container.Config.Image;
-  const pin = findGatewayPin(kind, reference);
-  const digest = image.RepoDigests?.find(candidate => candidate === pin?.repoDigest);
+  const digest = approvedGatewayDigest(kind, reference, image.RepoDigests);
   const named = digest === undefined && kind === "codex" && inputs.codexGatewayImage === container.Image;
   if (!named && digest === undefined) {
     return refusal("image-unknown", `${name} runs an image that Cairn does not know.`, { gateway: kind, container: name });

@@ -131,11 +131,11 @@ const sourceProbeContainerSchema = z.strictObject({ ...gatewayProbeShape,
 }).refine(plannedVolume);
 const sourceProbeSchema = z.strictObject({ engineId, containers: z.array(sourceProbeContainerSchema).min(1).max(MODEL_BALANCER_IDS.length) });
 export const gatewayPrepareFactsSchema = z.discriminatedUnion("step", [
-  z.strictObject({ step: z.literal("prepare-source"), engineId, engineFreeBytes: bytes, containers: z.array(z.strictObject({
+  z.strictObject({ step: z.literal("prepare-source"), trialImageLeft: customCodexImageIdSchema.optional(), engineId, engineFreeBytes: bytes, containers: z.array(z.strictObject({
     ...gatewayProbeShape, digest: z.string().max(255).regex(/^[-a-zA-Z0-9./_:]+@sha256:[a-f0-9]{64}$/u).optional(),
     customImageId: customCodexImageIdSchema.optional(), architecture: prepareName, createdByCairn: z.boolean(),
   }).refine(plannedVolume).refine(value => value.customImageId === undefined ? value.digest !== undefined : value.kind === "codex" && value.digest === undefined)).min(1).max(MODEL_BALANCER_IDS.length) }),
-  z.strictObject({ step: z.literal("prepare-destination"), engineFreeBytes: bytes, driveFreeBytes: bytes.optional(),
+  z.strictObject({ step: z.literal("prepare-destination"), trialImageLeft: customCodexImageIdSchema.optional(), engineFreeBytes: bytes, driveFreeBytes: bytes.optional(),
     leftovers: z.array(z.strictObject({ kind: z.enum(["container", "volume"]), name: prepareName })).max(2 * MODEL_BALANCER_IDS.length) }),
 ]);
 export const gatewayPrepareReplySchema = z.union([gatewayPrepareFactsSchema, z.strictObject({ refused: z.string().min(1).max(1_000) })]);

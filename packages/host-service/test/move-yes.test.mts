@@ -413,5 +413,6 @@ void test("an accepted custom Codex image plan publishes a new destination recei
   await writeHostMove({ plan, seenAt: yes.at }, environment);
   await saveMoveYes(yes, environment);
   await assert.rejects(agreed(1), /codex-lb.*has not passed/u);
+  await assert.rejects(agreed(1, 60 * MINUTE), /yes is more than 10 minutes old/u);
   assert.deepEqual(await readSavedMoveView(environment), { version: 1, plan, at: yes.at, runId: "gateways-1", accepted: true, imageReceiverKey: receiverKey });
 });

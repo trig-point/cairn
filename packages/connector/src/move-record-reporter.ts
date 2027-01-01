@@ -203,7 +203,10 @@ export function gatewayStepParticipant(environment: ConfigEnvironment, nodeId: s
         (result) => {
           if (result === "detached") { if (job === current) job = undefined; }
           else {
-            if (typeof result === "object" && !signal.aborted) current.facts = result;
+            if (typeof result === "object" && !signal.aborted) {
+              current.facts = result;
+              if (result.trialImageLeft !== undefined) log?.(`Could not remove trial image ${result.trialImageLeft}.`);
+            }
             current.result = signal.aborted ? stopped : { status: "done", ...(result === GATEWAY_NO_CUSTOM_IMAGE ? { note: result } : {}) };
           }
         },

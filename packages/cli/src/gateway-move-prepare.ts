@@ -1,3 +1,4 @@
+import { createWindowsConfigWriteOperations } from "@cairn/host-service";
 import { loadConfig, withSystemHome } from "@cairn/contract/config";
 import { GATEWAY_TRANSFER_PROGRESS, GATEWAY_TRANSFER_STOPPED, gatewayPrepareFactsSchema, gatewayPrepareRefusalDetailsSchema, gatewayStepRequestSchema, isGatewayTransfer, type GatewayStepRequest } from "@cairn/contract/host-move";
 import { gatewayTransferRefusal } from "@cairn/host-service/move-pipe-client";
@@ -36,8 +37,15 @@ async function checkMachine(request: GatewayStepRequest, environment: NodeJS.Pro
   signal: AbortSignal, adapter: ModelGatewayDockerAdapter | undefined) {
   const config = await readPrepareInput("the Cairn config", () => loadConfig({ environment }));
   const docker = adapter ?? await readPrepareInput("the Docker endpoint", () => createConfiguredGatewayDockerAdapter(platform, environment));
-  const options = { environment, platform, signal, adapter: docker, portProblem: gatewayPortProblem };
   const block = config.connector?.modelGateway;
+  let trialImageLeft: string | undefined;
+  const recover = async () => {
+    const { recoverOldImageTrial } = await import("./gateway-move-images.ts");
+    trialImageLeft = await recoverOldImageTrial({ environment,
+      move: { role: "gateways", number: request.number, recordAt: request.recordAt, dockerHost: block?.mode === "gateway" ? block.dockerHost ?? null : null },
+      ...(platform === "win32" ? { operations: createWindowsConfigWriteOperations() } : {}) }, docker);
+  };
+  const options = { environment, platform, signal, adapter: docker, portProblem: gatewayPortProblem, recover };
   if (request.step === "prepare-destination") {
     if (block?.mode !== "client" || config.daemon.nodeId !== request.destination || request.sourceProbe === undefined) {
       return { refused: "This machine is not the destination gateway client." };
@@ -47,7 +55,7 @@ async function checkMachine(request: GatewayStepRequest, environment: NodeJS.Pro
     const { refusals, ...facts } = await readPrepareInput("destination Docker",
       () => checkNewMachine({ ...options, source, freedPorts: Object.values(gatewayClientPorts(block)) }));
     if (refusals.length > 0) return gatewayProbeRefusal(refusals);
-    return publicFacts({ step: request.step, engineFreeBytes: facts.engineFreeBytes, driveFreeBytes: facts.driveFreeBytes, leftovers: facts.leftovers });
+    return publicFacts({ step: request.step, engineFreeBytes: facts.engineFreeBytes, driveFreeBytes: facts.driveFreeBytes, leftovers: facts.leftovers, ...(trialImageLeft === undefined ? {} : { trialImageLeft }) });
   }
   if (request.step !== "prepare-source" || block?.mode !== "gateway" || config.daemon.nodeId !== request.old) {
     return { refused: "This machine is not the source gateway." };
@@ -68,7 +76,7 @@ async function checkMachine(request: GatewayStepRequest, environment: NodeJS.Pro
   const source = await readPrepareInput("source Docker", () => readOldGateway({ ...options, gateway, stateDirectory: paths.cairnState,
     allowCustomImage: true, codexGatewayImage: config.connector?.codexGatewayImage, clientPorts: { ...DEFAULT_GATEWAY_CLIENT_PORTS, ...savedPorts } }));
   if (source.refusals.length > 0) return gatewayProbeRefusal(source.refusals);
-  return sourcePrepareFacts(source);
+  return sourcePrepareFacts(source, trialImageLeft);
 }
 
 const probeReasons = new Map([
@@ -129,8 +137,8 @@ export function gatewayRoleRefusal(reason: string) {
   return { refused: safeRoleRefusals.has(reason) ? reason
     : "The source role check refused. Check the local install record and finish gateway setup before retrying." };
 }
-export function sourcePrepareFacts(source: GatewayMoveSource) {
-  return publicFacts({ step: "prepare-source", engineId: source.engineId, engineFreeBytes: source.engineFreeBytes,
+export function sourcePrepareFacts(source: GatewayMoveSource, trialImageLeft?: string) {
+  return publicFacts({ ...(trialImageLeft === undefined ? {} : { trialImageLeft }), step: "prepare-source", engineId: source.engineId, engineFreeBytes: source.engineFreeBytes,
     containers: source.containers.map(({ plan, kind, id, architecture, imageId, transfer, imageBytes, volumeBytes, createdByCairn, ports }) => ({
       kind, id, architecture, name: plan.name, volume: plan.volume, imageBytes, volumeBytes, createdByCairn, ports,
       ...("stream" in transfer ? { customImageId: imageId } : { digest: transfer.pull }),

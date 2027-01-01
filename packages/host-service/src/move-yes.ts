@@ -200,6 +200,7 @@ export async function agreedEntry(number: number, { statePath, environment, now 
   const { role, from, to } = shown.plan;
   const entry: MoveEntry = { role, number, machine: to.nodeId, previousMachine: from.nodeId, at: yes.at, by: yes.by, how: yes.how };
   if ((await readRecordEntries(environment)).some((recorded) => isSameMove(recorded, entry))) return entry;
+  if (isOlder(yes.at, MOVE_PLAN_VALID_MILLISECONDS, now())) throw new Error(YES_TOO_OLD);
   if (role === "gateways" && shown.plan.customCodexImage !== undefined) {
     const [view, run] = await Promise.all([readSavedMoveView(environment), readProgramRun(ROLE_MOVE_RUN, environment)]);
     if (view?.accepted !== true || view.at !== yes.at || movePlanDigest(view.plan) !== yes.digest
@@ -208,7 +209,6 @@ export async function agreedEntry(number: number, { statePath, environment, now 
       throw new Error("codex-lb's approved image has not passed its trial. Nothing was stopped.");
     }
   }
-  if (isOlder(yes.at, MOVE_PLAN_VALID_MILLISECONDS, now())) throw new Error(YES_TOO_OLD);
   // By node id: two machines can carry the same name.
   const listed = new Set(shown.plan.notReported.map(({ nodeId }) => nodeId));
   const unseen = (await askMachines(shown.plan, statePath, environment)).filter(({ nodeId }) => !listed.has(nodeId));
