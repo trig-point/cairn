@@ -176,7 +176,8 @@ void test("the director sweep writes an entry to the real inbox", async (context
   const director = { kind: "cairn", node: "box", value: "director" } as const;
   const designation = { ref: director, label: null, updatedAt: at(START) };
   const identities = new SenderIdentityStore({ path: join(folder, "roles.sqlite"), readDesignatedDirector: () => designation });
-  const inbox = directorInboxDisposition({ path: join(folder, "inbox.sqlite"), hosted: true, feed: { getRoster: () => [] }, identities,
+  const inboxPath = join(folder, "inbox.sqlite");
+  const inbox = directorInboxDisposition({ path: inboxPath, hosted: true, feed: { getRoster: () => [] }, identities,
     asks: { readDirectorDesignation: () => designation, postInboxAsk: () => undefined }, crewFor: () => undefined,
     onError: (error) => assert.fail(String(error)), now: () => new Date(run.now) });
   context.after(() => { inbox.close(); identities.close(); rmSync(folder, { recursive: true, force: true }); });

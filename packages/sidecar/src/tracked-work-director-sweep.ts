@@ -89,7 +89,7 @@ export class DirectorSweep {
   }
 
   async #run(signal: AbortSignal): Promise<void> {
-    const { store, board, waits } = this.#options;
+    const { store, waits } = this.#options;
     const now = this.#now();
     const director = this.#options.director();
     if (director === null) return;
@@ -108,13 +108,7 @@ export class DirectorSweep {
     const evidenceOf = (item: TrackedItem) => items.find((entry) => entry.item.itemId === item.itemId)!.evidence;
     const issueOf = ticketIndex(items);
     const claims = claimsFromRoster(fleet.roster, fleet.stamping, issueOf);
-    let questions: ReturnType<BoardPassReaders["questions"]>;
-    let questionsFailed = false;
-    try { questions = board.questions(); } catch (error) {
-      questionsFailed = true;
-      this.#options.diagnostics(`Tracked work director check could not read questions: ${error instanceof Error ? error.message : String(error)}`);
-    }
-    if (questions === undefined && !questionsFailed) this.#options.diagnostics("Tracked work director check could not read questions.");
+    const questions = this.#questions();
     const asks = questions?.flatMap(({ id, ticket }) => {
       const issueRef = issueOf(ticket);
       return issueRef === undefined ? [] : [{ askId: id, title: ticket, issueRef, createdAt: new Date(now).toISOString() }];
@@ -140,10 +134,7 @@ export class DirectorSweep {
       ...storedPullReads(store, new Set()) });
     const state: SweepState = { findings: [], keys: new Set(), uncertain: new Set(), present: new Set(), uncertainProjects: new Set(), readyByCrew: new Map() };
     const context: ProjectContext = { now, fleet, crews, items, evidenceOf, policyFor, questions, answers, lostAttempts, previous, state };
-    for (const { item } of items) if (item.abandonment === null && this.#options.policy(item.projectRef.connectionId) === undefined) {
-      state.uncertain.add(key("project", item.itemId));
-      state.uncertainProjects.add(item.itemId);
-    }
+    this.#unknownProjects(context);
     const directedPass = {};
     for (const row of page.rail) {
       await yieldToEventLoop();
@@ -153,12 +144,34 @@ export class DirectorSweep {
     if (signal.aborted) return;
     this.#crews(context);
     for (const finding of state.findings) state.keys.add(finding.key);
-    for (const prior of previous.findings) {
+    this.#keepUnknown(previous.findings, state);
+    this.#save(director, directorKey, state.findings, state.keys, state.present, previous, now);
+  }
+
+  #questions(): ReturnType<BoardPassReaders["questions"]> {
+    try {
+      const questions = this.#options.board.questions();
+      if (questions === undefined) this.#options.diagnostics("Tracked work director check could not read questions.");
+      return questions;
+    } catch (error) {
+      this.#options.diagnostics(`Tracked work director check could not read questions: ${error instanceof Error ? error.message : String(error)}`);
+      return undefined;
+    }
+  }
+
+  #unknownProjects({ items, state }: ProjectContext): void {
+    for (const { item } of items) if (item.abandonment === null && this.#options.policy(item.projectRef.connectionId) === undefined) {
+      state.uncertain.add(key("project", item.itemId));
+      state.uncertainProjects.add(item.itemId);
+    }
+  }
+
+  #keepUnknown(findings: ReturnType<TrackedWorkStore["directorSweep"]>["findings"], state: SweepState): void {
+    for (const prior of findings) {
       const parsed: unknown = JSON.parse(prior.key);
       if (Array.isArray(parsed) && typeof parsed[0] === "string" && (state.uncertain.has(parsed[0]) || state.uncertain.has(prior.key)
         || (parsed[1] === "ready" && typeof parsed[2] === "string" && state.uncertainProjects.has(parsed[2])))) state.keys.add(prior.key);
     }
-    this.#save(director, directorKey, state.findings, state.keys, state.present, previous, now);
   }
 
   #project(row: RailEntry, context: ProjectContext, directedPass: Parameters<typeof directedProject>[5]): void {
