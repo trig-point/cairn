@@ -257,6 +257,7 @@ try {
   Mark 1 'user created, bundle and Node copied'
   $worker = @'
 $ErrorActionPreference = 'Continue'
+$env:PSModulePath = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\Modules;$env:PSModulePath"
 $root = Join-Path $env:PUBLIC 'cairn-hosted-probe'
 $log = Join-Path $root 'user.log'
 $clock = [Diagnostics.Stopwatch]::StartNew()
@@ -280,6 +281,15 @@ exit $code
   Register-ScheduledTask -TaskName $task -Action $action -User "$env:COMPUTERNAME\$user" -Password $password -RunLevel Limited | Out-Null
   Mark 2 'registered password-logon scheduled task'
   Start-ScheduledTask -TaskName $task
+  while (!(Test-Path (Join-Path $root 'user.log')) -and $started.Elapsed.TotalSeconds -lt 20) { Start-Sleep -Seconds 1 }
+  if (!(Test-Path (Join-Path $root 'user.log'))) {
+    $snapshot = Get-ScheduledTask -TaskName $task
+    $snapshotInfo = Get-ScheduledTaskInfo -TaskName $task
+    Mark 2 "task state=$($snapshot.State) last result=$($snapshotInfo.LastTaskResult); trying a separate sign-in"
+    $credential = New-Object System.Management.Automation.PSCredential ("$env:COMPUTERNAME\$user", $secure)
+    Start-Process -FilePath 'powershell.exe' -ArgumentList ('-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}\worker.ps1"' -f $root) -Credential $credential -LoadUserProfile | Out-Null
+    Mark 2 'separate sign-in process started'
+  }
   while (!(Test-Path (Join-Path $root 'exit.txt')) -and $started.Elapsed.TotalSeconds -lt 245) { Start-Sleep -Seconds 2 }
   if (Test-Path (Join-Path $root 'user.log')) { Get-Content (Join-Path $root 'user.log') }
   $info = Get-ScheduledTaskInfo -TaskName $task
