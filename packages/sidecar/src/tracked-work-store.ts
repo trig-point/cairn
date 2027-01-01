@@ -1022,6 +1022,13 @@ export class TrackedWorkStore {
     return row === undefined ? { outcome: "unread" } : readObservation(row, scope.role) as Observation<Scope["role"]>;
   }
 
+  public readPullRequestStatus(addresses: readonly string[]): Observation<"pr-status"> {
+    const row = this.#observationStatement(`SELECT * FROM observations WHERE role = 'pr-status'
+      AND lower(external_id) IN (SELECT value FROM json_each(?)) AND confirmed_outcome = 'read'
+      ORDER BY confirmed_sequence DESC LIMIT 1`).get(JSON.stringify(addresses.map(address => address.toLowerCase())));
+    return row === undefined ? { outcome: "unread" } : readObservation(row, "pr-status");
+  }
+
   /** Changes with every stored attempt to read the membership, failed ones too, and tells that without parsing the snapshot. */
   public membershipSequence(project: ExternalRef): number | undefined {
     const sequence = this.#database.prepare("SELECT sequence FROM observations WHERE role = 'membership' AND connection_id = ? AND external_id = ?")

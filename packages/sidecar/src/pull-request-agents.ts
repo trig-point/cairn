@@ -69,7 +69,7 @@ CREATE TABLE IF NOT EXISTS pull_request_author_families (
 ) STRICT;
 CREATE TABLE IF NOT EXISTS pull_request_author_sessions (
   repository TEXT NOT NULL, number INTEGER NOT NULL, node TEXT NOT NULL, agent TEXT NOT NULL,
-  ticket TEXT, program TEXT, model_read INTEGER NOT NULL CHECK (model_read IN (0, 1)),
+  ticket TEXT, named_as TEXT, program TEXT, model_read INTEGER NOT NULL CHECK (model_read IN (0, 1)),
   PRIMARY KEY (repository, number, node, agent)
 ) STRICT;
 CREATE INDEX IF NOT EXISTS pull_request_author_sessions_node ON pull_request_author_sessions(node);
@@ -93,7 +93,7 @@ function programFallback(program: unknown): { company?: ReviewCompany; incomplet
 
 function reportedModels(agent: Agent["message"]) {
   const observed = agent.modelObservation;
-  const launch = agent.agentSwitch?.launch;
+  const launch = agent.agentSwitch?.state === "switched" ? agent.agentSwitch.launch : undefined;
   const readable = (model?: string) => {
     const name = model?.trim();
     return name && name !== UNRECORDED_LAUNCH_VALUE ? name : undefined;
@@ -200,10 +200,10 @@ export class PullRequestAgents {
     const database = this.#store();
     const saved = database.prepare("SELECT family FROM pull_request_author_families WHERE repository IN (SELECT value FROM json_each(?)) AND number = ? AND decision_only != ?")
       .all(repositories, kept.number, DECISION_ONLY).map(row => storedCompany(String(row.family)));
-    const rows = database.prepare("SELECT node, ticket, program, model_read FROM pull_request_author_sessions WHERE repository IN (SELECT value FROM json_each(?)) AND number = ?")
+    const rows = database.prepare("SELECT node, named_as, program, model_read FROM pull_request_author_sessions WHERE repository IN (SELECT value FROM json_each(?)) AND number = ?")
       .all(repositories, kept.number);
     const fallback = rows.filter(row => row.model_read === 0).map(row => programFallback(row.program));
-    if (entry !== undefined && !rows.some(row => row.node === entry.node && row.ticket === null)) {
+    if (entry !== undefined && !rows.some(row => row.node === entry.node && row.named_as === entry.name)) {
       const session: unknown = entry.session === null ? null : JSON.parse(entry.session);
       fallback.push(programFallback(Array.isArray(session) ? session[0] : undefined));
     }
@@ -316,9 +316,8 @@ export class PullRequestAgents {
   }
 
   /** Every linked pull request with the tickets that link it, under the repository's first name. */
-  #links(names: RepositoryNames): ReadonlyMap<string, Tickets> {
+  #links(names: RepositoryNames, store = this.#options.tracked()?.store()): ReadonlyMap<string, Tickets> {
     const links = new Map<string, Tickets>();
-    const store = this.#options.tracked()?.store();
     if (store === undefined) return links;
     const add = (identifier: string, ref: ExternalRef): void => {
       const { externalId } = ref;
@@ -445,7 +444,8 @@ export class PullRequestAgents {
     if (this.#closed || this.#database === undefined) return;
     try {
       const { roster, notReporting } = this.#options.fleet();
-      const names = this.#names();
+      const store = this.#options.tracked()?.store();
+      const names = storedRepositoryNames(store);
       this.#moveRenamed(names);
       const present: [Pull, Entry, Agent, boolean][] = [];
       const gone: [Pull, Entry][] = [];
@@ -468,7 +468,7 @@ export class PullRequestAgents {
           this.#rememberDecision(pull, entry, agent.message);
         }
       });
-      this.#refreshTicketAuthors(roster.filter(agent => agent.nodeId === nodeId), names, present);
+      this.#refreshTicketAuthors(roster.filter(agent => agent.nodeId === nodeId), names, present, store);
       void this.#sweep(gone);
     } catch (error) { this.#options.onError(error); }
   }
@@ -528,9 +528,10 @@ export class PullRequestAgents {
           this.#saveCompany({ repository: to, number: Number(row.number) }, String(row.family), audience);
         }
         database.prepare("DELETE FROM pull_request_author_families WHERE repository = ?").run(from);
-        database.prepare(`INSERT INTO pull_request_author_sessions SELECT ?, number, node, agent, ticket, program, model_read
+        database.prepare(`INSERT INTO pull_request_author_sessions SELECT ?, number, node, agent, ticket, named_as, program, model_read
           FROM pull_request_author_sessions WHERE repository = ? ON CONFLICT(repository, number, node, agent) DO UPDATE
-          SET model_read = max(model_read, excluded.model_read), program = coalesce(program, excluded.program)`).run(to, from);
+          SET model_read = max(model_read, excluded.model_read), program = coalesce(program, excluded.program),
+          ticket = coalesce(ticket, excluded.ticket), named_as = coalesce(named_as, excluded.named_as)`).run(to, from);
         database.prepare("DELETE FROM pull_request_author_sessions WHERE repository = ?").run(from);
         database.prepare("INSERT OR IGNORE INTO pull_request_unrecognized_model SELECT ?, number FROM pull_request_unrecognized_model WHERE repository = ?").run(to, from);
         database.prepare("DELETE FROM pull_request_unrecognized_model WHERE repository = ?").run(from);
@@ -577,21 +578,22 @@ export class PullRequestAgents {
     const repository = oneCase(pull.repository);
     const { nodeId, message } = agent;
     const key = [repository, pull.number, nodeId, message.agentId] as const;
-    const old = database.prepare("SELECT ticket, program, model_read FROM pull_request_author_sessions WHERE repository = ? AND number = ? AND node = ? AND agent = ?").get(...key);
+    const old = database.prepare("SELECT ticket, named_as, program, model_read FROM pull_request_author_sessions WHERE repository = ? AND number = ? AND node = ? AND agent = ?").get(...key);
     const { companies, missingFrom } = reportedModels(message);
     const modelRead = old?.model_read === 1 || companies.length > 0;
     const program = message.agentKind ?? old?.program ?? null;
-    const linked = ticket?.toUpperCase() ?? null;
+    const linked = ticket?.toUpperCase() ?? old?.ticket ?? null;
+    const namedAs = ticket === undefined ? nameOf(agent) : old?.named_as ?? null;
     const mark = (companies.includes(undefined) || (missingFrom && old?.model_read !== 1)) &&
       database.prepare("SELECT 1 FROM pull_request_unrecognized_model WHERE repository = ? AND number = ?").get(repository, pull.number) === undefined;
     const known = [...new Set(companies)].filter(company => company !== undefined).filter(company =>
       database.prepare("SELECT 1 FROM pull_request_author_families WHERE repository = ? AND number = ? AND family = ? AND decision_only != ?")
         .get(repository, pull.number, company, DECISION_ONLY) === undefined);
-    const changed = old === undefined || old.model_read !== Number(modelRead) || old.ticket !== linked || old.program !== program;
+    const changed = old === undefined || old.model_read !== Number(modelRead) || old.ticket !== linked || old.named_as !== namedAs || old.program !== program;
     if (!changed && !mark && known.length === 0) return undefined;
     return () => {
-      if (changed) database.prepare("INSERT OR REPLACE INTO pull_request_author_sessions VALUES (?, ?, ?, ?, ?, ?, ?)")
-        .run(...key, linked, program, Number(modelRead));
+      if (changed) database.prepare("INSERT OR REPLACE INTO pull_request_author_sessions VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+        .run(...key, linked, namedAs, program, Number(modelRead));
       for (const company of known) this.#saveCompany(pull, company, REVIEW_ONLY);
       if (mark) database.prepare("INSERT OR IGNORE INTO pull_request_unrecognized_model VALUES (?, ?)").run(repository, pull.number);
     };
@@ -605,7 +607,7 @@ export class PullRequestAgents {
     });
   }
 
-  #refreshTicketAuthors(roster: Roster, names: RepositoryNames, named: readonly [Pull, Entry, Agent, boolean][]): void {
+  #refreshTicketAuthors(roster: Roster, names: RepositoryNames, named: readonly [Pull, Entry, Agent, boolean][], store?: TrackedWorkStore): void {
     const database = this.#store();
     const pending = named.map(([pull, , agent]) => [pull, this.#authorChange(pull, agent)] as const);
     for (const agent of roster) {
@@ -622,9 +624,15 @@ export class PullRequestAgents {
     }
     const changes = pending.filter((change): change is readonly [Pull, () => void] => change[1] !== undefined);
     if (changes.length === 0) return;
-    const links = this.#links(names);
+    const eligible = changes.filter(([pull]) => {
+      const addresses = (names.linkOf(pull.repository)?.names ?? [pull.repository]).map(repository => `${repository}#${pull.number}`);
+      const status = store === undefined ? null : confirmedPrStatus(store.readPullRequestStatus(addresses));
+      return status?.snapshot.state !== "closed" && status?.snapshot.state !== "merged";
+    });
+    if (eligible.length === 0) return;
+    const links = store === undefined ? new Map<string, Tickets>() : this.#links(names, store);
     inTransaction(database, () => {
-      for (const [pull, write] of changes) if (this.#linked(pull, names, links)?.closed !== true) write();
+      for (const [pull, write] of eligible) if (this.#linked(pull, names, links)?.closed !== true) write();
     });
   }
 

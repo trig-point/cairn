@@ -278,3 +278,8 @@ void test("historical reviewer IDs retain their names, companies and reading rol
     assert.deepEqual([parsed.name, parsed.company, parsed.kind === "conventions" ? false : parsed.readsFolder], [name, company, readsFolder], id);
   }
 });
+
+void test("Claude's Fable alias identifies Anthropic with or without its context suffix", () => {
+  assert.equal(companyOf("fable"), "anthropic");
+  assert.equal(companyOf("fable[1m]"), "anthropic");
+});

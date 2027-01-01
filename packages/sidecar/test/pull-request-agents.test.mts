@@ -104,7 +104,7 @@ function host(context: TestContext, legacy = false) {
       { outcome: "read", snapshot: { links: [{ prRef: { connectionId: "github", externalId: `${REPOSITORY}#${number}` } }] } });
   };
   const restart = () => { agents.close(); agents = build(); };
-  const pullStatus = (number: number, state: "open" | "closed" | "merged") => commit({ connectionId: "github", externalId: `${REPOSITORY}#${number}` }, { role: "pr-status" },
+  const pullStatus = (number: number, state: "open" | "closed" | "merged", repository = REPOSITORY) => commit({ connectionId: "github", externalId: `${repository}#${number}` }, { role: "pr-status" },
     { outcome: "read", snapshot: { repositoryRef: { connectionId: "github", externalId: REPOSITORY }, state, draft: false, checks: "none", headOid: "a".repeat(40) } });
   const name = async (number: number, caller: string | undefined, target?: string) =>
     (await ask(number, { action: "name", ...target === undefined ? {} : { agent: target } }, caller)).kind;
@@ -281,6 +281,93 @@ void test("missing switch history marks only an author whose model has never bee
   } } }];
   assert.partialDeepStrictEqual(await ask(1, { action: "read" }), { authorship: { kind: "complete", companies: ["xai"] } });
   assert.partialDeepStrictEqual(await ask(2, { action: "read" }), { authorship: { kind: "incomplete", companies: ["xai"] } });
+});
+
+void test("cancelled or waiting switches do not mark missing earlier models", async context => {
+  const { world, ask } = host(context);
+  const builder = withModel(agent("builder", { ticket: "CAI-1" }), "gemini", "gemini-4-neon");
+  for (const [number, state] of [[1, "waiting"], [2, "closed"]] as const) {
+    world.roster = [{ ...builder, message: { ...builder.message, agentSwitch: {
+      id: "switch", permissionMode: "default", state, ...(state === "closed" ? { reason: "cancelled" as const } : {}),
+      launch: { to: { model: "gemini-4-neon", effort: null } },
+    } } }];
+    assert.partialDeepStrictEqual(await ask(number, { action: "read" }), { authorship: { kind: "complete", companies: ["google"] } });
+  }
+});
+
+void test("closed and merged aliases do not trigger repeated board link reads", async context => {
+  const { world, ask, watch, renamed, linked, pullStatus } = host(context);
+  linked(OLD);
+  renamed();
+  const named = agent("named");
+  const lane = agent("ticket", { ticket: "CAI-1" });
+  world.roster = [withModel(named, "codex", "gpt-6.2-sol"), withModel(lane, "claude", "opus")];
+  assert.equal((await ask(1, { action: "opened" }, "named", NEW)).kind, "named");
+  await ask(1, { action: "read" }, undefined, NEW);
+  const version = watch();
+  const stable = version();
+  for (const state of ["open", "closed", "merged"] as const) {
+    pullStatus(1, state, OLD);
+    if (state === "closed") world.roster = [withModel(named, "codex", "grok"), withModel(lane, "gemini", "gemini-4-neon")];
+    const before = world.trackedReads;
+    world.listed(NODE);
+    world.listed(NODE);
+    assert.equal(world.trackedReads - before, 2, state);
+    assert.equal(version(), stable, state);
+  }
+});
+
+void test("naming and handing over a ticket lane preserves its roster updates", async context => {
+  const { world, ask } = host(context);
+  const lane = agent("ticket", { ticket: "CAI-1" });
+  const successor = withModel(agent("successor"), "claude", "opus");
+  world.roster = [withModel(lane, "codex", "gpt-6.2-sol"), successor];
+  await ask(1, { action: "read" });
+  assert.equal((await ask(1, { action: "name", agent: "ticket" })).kind, "named");
+  assert.equal((await ask(1, { action: "name", agent: "successor" })).kind, "named");
+  world.roster = [withModel(lane, "codex", "grok"), successor];
+  world.listed(NODE);
+  world.roster = [];
+  assert.partialDeepStrictEqual(await ask(1, { action: "read" }), { authorship: { kind: "complete", companies: ["anthropic", "openai", "xai"] } });
+});
+
+void test("the roster saves a named author's later model without a ticket", async context => {
+  const { world, ask, restart } = host(context);
+  const named = agent("named");
+  world.roster = [withModel(named, "codex", "gpt-6.2-sol")];
+  assert.equal((await ask(40, { action: "opened" }, "named")).kind, "named");
+  world.roster = [withModel(named, "codex", "grok")];
+  world.listed(NODE);
+  world.roster = [];
+  restart();
+  assert.partialDeepStrictEqual(await ask(40, { action: "read" }), { authorship: { kind: "complete", companies: ["openai", "xai"] } });
+});
+
+void test("naming an agent on a closed linked pull request records no author company", async context => {
+  const { world, ask, pullStatus } = host(context);
+  pullStatus(1, "closed");
+  world.roster = [withModel(agent("named"), "codex", "grok")];
+  assert.equal((await ask(1, { action: "name", agent: "named" })).kind, "named");
+  world.github = open("closed");
+  assert.partialDeepStrictEqual(await ask(1, { action: "read" }), { authorship: { kind: "not-known" } });
+});
+
+void test("forgetting a repository's former name preserves author companies and the model mark", async context => {
+  const { world, ask, linked, renamed, restart } = host(context);
+  linked(OLD);
+  const lane = agent("ticket", { ticket: "CAI-1" });
+  world.roster = [withModel(lane, "codex", "grok")];
+  await ask(1, { action: "read" }, undefined, OLD);
+  world.roster = [withModel(lane, "codex", "unrecognized")];
+  world.listed(NODE);
+  world.roster = [];
+  renamed();
+  world.listed(NODE);
+  renamed(false);
+  restart();
+  assert.partialDeepStrictEqual(await ask(1, { action: "read" }, undefined, NEW), {
+    authorship: { kind: "incomplete", companies: ["xai"], reason: "An author's model isn't recognized" },
+  });
 });
 
 void test("closed links freeze named and ticket authors until the board sees a reopen", async context => {
