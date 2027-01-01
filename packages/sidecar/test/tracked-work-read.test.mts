@@ -2021,7 +2021,7 @@ void test("ordinary directed crew refusals do not log, while other refusals do",
   refusal = {refused: "pane-not-found"};
   assert.deepEqual(direct({action: "directed-crews"}), {kind: "error", code: "pane-not-found"});
   refusal = {refused: "not-the-director"};
-  direct({action: "add", url: "https://example.test/project"});
+  direct({action: "add", url: "sample"});
   assert.deepEqual(diagnostics, ["Tracked work director directed-crews refused: pane-not-found, machine member-a", "Tracked work director add refused: not-the-director, machine member-a"]);
 });
 

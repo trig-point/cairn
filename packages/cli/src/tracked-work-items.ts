@@ -197,6 +197,8 @@ async function directedCrews(context: ItemsContext): Promise<{kind: "unknown" | 
   }
 }
 
+const emptyListMessage = (filtered: boolean) => filtered ? "No projects for your crews." : "No tracked items.";
+
 async function listItems(context: ItemsContext, json: boolean, all: boolean): Promise<number> {
   const summary = await readSummary(context, null);
   const scope = all ? {kind: "all" as const} : await waiting(context, "Reading directed crews", () => directedCrews(context));
@@ -205,7 +207,7 @@ async function listItems(context: ItemsContext, json: boolean, all: boolean): Pr
   const notice = scope.kind === "unknown" ? "List is not filtered." : undefined;
   if (json) context.print(escapeUnprintable(JSON.stringify({ readAt: summary.readAt, sources: summary.sources, items, ...(filtered === undefined ? {} : {omitted: filtered.omitted}), ...(notice === undefined ? {} : {notice}) })));
   else {
-    if (items.length === 0) context.print(filtered === undefined ? "No tracked items." : "No projects for your crews.");
+    if (items.length === 0) context.print(emptyListMessage(filtered !== undefined));
     else for (const entry of items) context.print(`${entry.itemId}  ${printable(entry.tier)}  ${statusText(entry.status)}  ${nameOf(entry)}`);
     if (filtered !== undefined) context.print(`Omitted: ${filtered.omitted.unassigned} unassigned, ${filtered.omitted.assignedToOthers} assigned to others.`);
     if (notice !== undefined) context.print(notice);
