@@ -21,6 +21,7 @@ import {
   type TrackedWorkPage,
   type TrackedWorkPageRequest,
   type TrackedWorkSummary, type DirectorWait,
+  type SummaryDetail,
 } from "@cairn/contract/tracked-work-page";
 import { LINEAR_CONFIG_KEY } from "@cairn/contract/config-values";
 import type { ConfigEnvironment } from "@cairn/contract/config";
@@ -47,7 +48,7 @@ import { HOST_START_MS } from "./tracked-work-status.ts";
 import { readOncePerConnection, type OutsideEntries } from "./tracked-work-outside-tickets.ts";
 import { claimsFromRoster, findOrchestrator, ticketIndex, type FleetReading, type TicketIndex } from "./tracked-work-owners.ts";
 import { storedRepositoryNames } from "./repository-names.ts";
-import { keelSourceOf, newestConfirmed, refKey, type ItemEvidence } from "./tracked-work-state.ts";
+import { keelSourceOf, newestConfirmed, refKey, resolvePostMerge, type ItemEvidence } from "./tracked-work-state.ts";
 import type { ReadDecisionStart } from "./design-decision-start.ts";
 import type { ReadinessStartStore, StartFilter } from "./readiness-start-store.ts";
 import type { RegisterResult, TrackedWorkStore } from "./tracked-work-store.ts";
@@ -65,7 +66,7 @@ export type TrackedWorkAccess = Readonly<{
   connections: readonly Readonly<{ connectionId: string; workspace?: string }>[];
   /** True while the Settings key store has not been read, so an empty `connections` does not mean there is no key. */
   connectionsUnread?: boolean;
-  policyFor: (connectionId: string) => ConnectionPolicy;
+  policyFor: (connectionId: string, itemId?: string) => ConnectionPolicy;
   refreshItem: (itemId: string) => void;
   /** Reads the initiative's project list and then each project it gained; its failures go to diagnostics. */
   refreshInitiative: (initiativeId: string) => void;
@@ -79,6 +80,8 @@ export type TrackedWorkAccess = Readonly<{
   linearUpdatesPaused?: () => readonly string[];
   /** False when the connection is gone, or its team list is read and lacks this team key. */
   readsTeam?: (connectionId: string, teamKey: string) => boolean;
+  boardTeamsRead?: (connectionId: string) => boolean;
+  boardHasTeam?: (connectionId: string, teamKey: string) => boolean;
   /** The ready tickets whose pull requests are read. Absent where nothing refreshes. */
   readyTickets?: () => ReadonlySet<string>;
   /** Absent on a host that never watches lanes. */
@@ -115,7 +118,7 @@ export function loadItemEvidence(store: TrackedWorkStore, item: TrackedItem): It
     }
   }
   const workflow = store.listObservations("workflow", item.projectRef);
-  return {
+  const evidence: ItemEvidence = {
     project: store.listObservations("project", item.projectRef),
     membership,
     links: links.map(({ subject, rows }) => ({ subject, rows })),
@@ -126,6 +129,20 @@ export function loadItemEvidence(store: TrackedWorkStore, item: TrackedItem): It
     ...(workflow.length > 0 ? { workflowRepositories: workflowRepositories(store, item.projectRef) } : {}),
     workflowTeams: store.listObservations("workflow-teams", item.projectRef),
   };
+  const target = resolvePostMerge(item, evidence).postMerge?.onMerge;
+  if (target === undefined || store.moveWorkflowSince(item.projectRef) === null) return evidence;
+  const completedOutsideTarget = new Set(members.flatMap((member) => member.presence === "present" && member.category === "completed"
+    && member.workflowStateName !== target ? [refKey(member.issueRef)] : []));
+  const failures = new Map<string, Set<string>>();
+  for (const { issue, ticketKey, state } of store.projectTicketMoves(item.projectRef)) {
+    const reason = state.kind !== "settled" ? state.failure
+      : state.outcome === "cannot-tell" && completedOutsideTarget.has(refKey(issue)) ? "could not confirm GitHub set the status" : null;
+    if (reason === null) continue;
+    const tickets = failures.get(reason) ?? new Set<string>();
+    tickets.add(ticketKey);
+    failures.set(reason, tickets);
+  }
+  return { ...evidence, ticketMoveProblems: [...failures].map(([failure, tickets]) => ({ read: "ticket-move", subject: null, tickets: [...tickets], failure })) };
 }
 
 const storedPrStatus = (store: TrackedWorkStore) => (prRef: ExternalRef) => store.readObservation(prRef, { role: "pr-status" });
@@ -471,7 +488,7 @@ function wirePullReading(reading: FreshPullReading): PullRequestReadAnswer {
 
 export function createTrackedWorkDispositions(
   access: TrackedWorkAccess | undefined,
-  options: Readonly<{ now?: () => number; monotonicNow?: () => number; diagnostics?: (message: unknown) => void; fleet?: () => FleetReading; asks?: () => readonly TicketAsk[] | undefined; freeLanes?: () => FreeLanes; onKeelSource?: (repository: string) => void; onOrchestratorNamed?: ((agent: AttributedAgentStateMessage, changed: boolean, director?: RoleSetter) => BoardOrchestratorRoleOutcome) | undefined; checkDirector?: (context: RouterHandlerContext, paneId: string) => DirectorCheck; directedCrews?: () => string[]; paidAgents?: () => PaidAgent[]; starts?: Pick<ReadinessStartStore, "read">; machines?: () => DirectorMachine[] | undefined; directorWait?: (() => DirectorWait) | undefined; board?: AfterSources; stateEnvironment?: ConfigEnvironment; openPullRequests?: (repository: string) => OpenPullRequests | undefined;
+  options: Readonly<{ now?: () => number; monotonicNow?: () => number; diagnostics?: (message: unknown) => void; fleet?: () => FleetReading; asks?: () => readonly TicketAsk[] | undefined; freeLanes?: () => FreeLanes; onKeelSource?: (repository: string) => void; onOrchestratorNamed?: ((agent: AttributedAgentStateMessage, changed: boolean, director?: RoleSetter) => BoardOrchestratorRoleOutcome) | undefined; checkDirector?: (context: RouterHandlerContext, paneId: string) => DirectorCheck; directedCrews?: () => string[]; paidAgents?: () => PaidAgent[]; starts?: Pick<ReadinessStartStore, "read">; machines?: () => DirectorMachine[] | undefined; directorWait?: (() => DirectorWait) | undefined; board?: AfterSources; stalled?: ((store: TrackedWorkStore, input: PageInput, detail: SummaryDetail) => Exclude<SummaryDetail["stalled"], undefined>) | undefined; stateEnvironment?: ConfigEnvironment; openPullRequests?: (repository: string) => OpenPullRequests | undefined;
     knownRepository?: (repository: string, repositoryId?: number | null) => Promise<boolean>; mergeCheck?: Readonly<{ read: ReadPullNow; github: Pick<GitHubMergeReader, "keyFor"> }> | undefined }> = {},
 ): Pick<RouterDispositionTable, "tracked-work.page.get" | "tracked-work.summary.get" | "tracked-work.slice.get" | "tracked-work.may-start.get" | "tracked-work.pull-request.get" | "tracked-work.pull-request.merge-check" | "tracked-work.register" | "tracked-work.remove" | "tracked-work.orchestrator.set" | "tracked-work.director.request" | "tracked-work.board-setting.request" | "tracked-work.workflow-setting.request"> {
   const now = options.now ?? Date.now;
@@ -722,7 +739,7 @@ export function createTrackedWorkDispositions(
       outsideTickets,
       ...access!.readsTeam === undefined ? {} : { readsTeam: access!.readsTeam },
       readyWaits: access!.readyWaits === undefined || lanesNeverSetUp(reading) ? undefined
-        : new Map(items.map(({ item }) => [item.itemId, access!.readyWaits!.answer(item, access!.policyFor(item.projectRef.connectionId).staleAfterMs, evidenceOf, outsideTickets)])),
+        : new Map(items.map(({ item }) => [item.itemId, access!.readyWaits!.answer(item, access!.policyFor(item.projectRef.connectionId, item.itemId).staleAfterMs, evidenceOf, outsideTickets)])),
       pullRequestsOf: (issueRef: ExternalRef) => ticketPrReads(store, issueRef).confirmed?.pullRequests,
       pullRequestReadOf: (issueRef: ExternalRef) => ticketPrReads(store, issueRef),
       ...storedPullReads(store, access!.readyTickets?.() ?? new Set()),
@@ -740,7 +757,12 @@ export function createTrackedWorkDispositions(
     const decoded = decodeTrackedWorkPageRequest(requestJson);
     const build = (hasGitHubOwner?: boolean) => read(requestId, decoded, context, (store, request) => store.withObservationRows(() => {
       const input = { ...pageInput(store, request, context), hasGitHubOwner };
-      const page = summary ? buildTrackedWorkSummary(input) : buildTrackedWorkPage(input);
+      let page: TrackedWorkPage | TrackedWorkSummary;
+      if (summary) {
+        const built = buildTrackedWorkSummary(input);
+        page = built.selection.kind === "project" ? { ...built, selection: { ...built.selection,
+          detail: { ...built.selection.detail, stalled: options.stalled?.(store, input, built.selection.detail) ?? null } } } : built;
+      } else page = buildTrackedWorkPage(input);
       const encode = (value: unknown): PageCodecResult<Reply> => {
         const encoded = summary ? encodeTrackedWorkSummary(value) : encodeTrackedWorkPage(value);
         if (!encoded.ok) return encoded;

@@ -111,8 +111,9 @@ function routeNotSetUp(kind: "gateway" | "direct", env: NodeJS.ProcessEnv): stri
  * Why this seat was never set up on this machine, so no vote is expected of it; undefined when it is set up
  * or when that cannot be told. Reads which fields of the Claude account file are set, prints none of them and starts no process.
  */
-export function seatNotSetUp(seat: Readonly<{ kind: ReviewPanelSeat["kind"] | "gemini" | "claude" }>, login: SeatLogin, codexCommand?: string,
+export function seatNotSetUp(seat: Readonly<{ kind: ReviewPanelSeat["kind"] | "claude"; signedOut?: boolean }>, login: SeatLogin, codexCommand?: string,
   env: NodeJS.ProcessEnv = process.env, home: string = homedir()): string | undefined {
+  if (seat.kind === "muse" && seat.signedOut) return "Muse reported that it was signed out";
   if (login.kind === "unreadable") return undefined;
   // A review gateway in the config is set up, even when this run was given none of its settings.
   if (seat.kind === "gateway" && login.reviewGateway) return undefined;
@@ -131,7 +132,7 @@ export function seatNotSetUp(seat: Readonly<{ kind: ReviewPanelSeat["kind"] | "g
 export function reviewersSetUp(seats: readonly ReviewPanelSeat[], config: ReviewConfig, codexCommand?: string,
   env: NodeJS.ProcessEnv = process.env, home: string = homedir()) {
   const login = readSeatLogin(seats, config);
-  return seats.map(seat => ({ seatId: seat.id, state: login.kind === "unreadable" ? "unknown" as const
+  return seats.map(seat => ({ seatId: seat.id, state: seat.unavailableReason !== undefined ? "not-set-up" as const : login.kind === "unreadable" ? "unknown" as const
     : seatNotSetUp(seat, login, codexCommand, env, home) === undefined ? "set-up" as const : "not-set-up" as const }));
 }
 

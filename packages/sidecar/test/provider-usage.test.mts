@@ -979,6 +979,7 @@ async function resetPostsFixture(context: TestContext, start = Date.parse(observ
   const requests: URL[] = [];
   const errors: string[] = [];
   const notices = new Map<string, string>();
+  const deliveries: string[] = [];
   const reads = new Set<InstanceType<typeof ResetNews>>();
   const openNews = (...settings: [unknown?, string?]) => {
     const news = new ResetNews({
@@ -1013,7 +1014,11 @@ async function resetPostsFixture(context: TestContext, start = Date.parse(observ
           source_url: `https://x.com/thsottiaux/status/${state.landed}`,
         } } } }));
       },
-      post: (id, text) => { if (state.allow) notices.set(id, text); return state.allow; },
+      post: (id, text) => {
+        deliveries.push(id);
+        if (state.allow) notices.set(id, text);
+        return state.allow;
+      },
       onError: error => errors.push(String(error)),
     });
     reads.add(news);
@@ -1026,7 +1031,7 @@ async function resetPostsFixture(context: TestContext, start = Date.parse(observ
     try { return database.prepare(sql).all(); } finally { database.close(); }
   };
   context.after(() => { for (const news of reads) news.close(); rmSync(directory, { recursive: true, force: true }); });
-  return { state, notices, requests, errors, inspect, openNews, repair, directory, key };
+  return { state, notices, deliveries, requests, errors, inspect, openNews, repair, directory, key };
 }
 
 void test("SocialData claims the hour once and waits an hour after a short 429", async context => {
@@ -1173,20 +1178,22 @@ void test("SocialData bounds pages and validates rows before filtering reset tex
 });
 
 void test("SocialData mentions the right product and leaves account drop notices alone", async context => {
-  for (const [id, author, product] of [
-    ["2137657618319728735", "_mohansolo", "Gemini"], ["2065159034869830019", "_anshulr", "Gemini"],
-    [idAt(Date.parse(observedAt)), "thsottiaux", "Codex"],
-  ]) {
-    const time = Number((BigInt(id!) >> 22n) + postEpoch);
+  for (const [id, author, product, text] of [
+    ["2137657618319728735", "_mohansolo", "Gemini", "We reset the quotas."],
+    ["2065159034869830019", "_anshulr", "Gemini", "The quotas have been reset."],
+    [idAt(Date.parse(observedAt)), "thsottiaux", "Codex", "New RESET policy\n"],
+    [idAt(Date.parse(observedAt)), "thsottiaux", "Codex", "The next reset may be Friday."],
+  ] as const) {
+    const time = Number((BigInt(id) >> 22n) + postEpoch);
     const { state, openNews, notices, requests, key, errors, inspect } = await resetPostsFixture(context, time - postsHour);
     const news = openNews();
     await news.poll();
     state.now = time;
     state.used = 0;
-    state.posts = () => postPage([postRow(id!, "New RESET policy\n", author!.toUpperCase())]);
+    state.posts = () => postPage([postRow(id, text, author.toUpperCase())]);
     await news.poll();
     assert.equal(notices.size, 1, product);
-    assert.match([...notices.keys()][0]!, new RegExp(`^${product!.toLowerCase()}:posted:post:`));
+    assert.match([...notices.keys()][0]!, new RegExp(`^${product.toLowerCase()}:posted:post:`));
     assert.ok([...notices.values()][0]?.startsWith(`@${author} mentioned a reset.`));
     state.now += postsHour;
     state.posts = () => new Response(key, { status: 402 });
@@ -1220,7 +1227,7 @@ void test("SocialData joins stored SI numeric aliases and lets landed text updat
 
 void test("SocialData does not take a landed report from its account drop", async context => {
   for (const mentionFirst of [true, false]) {
-    const { state, notices, openNews } = await resetPostsFixture(context);
+    const { state, notices, deliveries, openNews } = await resetPostsFixture(context);
     const news = openNews();
     const id = idAt(state.now + 1);
     if (mentionFirst) state.posts = () => postPage([postRow(id)]);
@@ -1235,10 +1242,12 @@ void test("SocialData does not take a landed report from its account drop", asyn
     assert.ok([...notices.values()].some(text => text.startsWith("Codex reset landed.")));
     if (!mentionFirst) {
       const before = [...notices];
+      const delivered = deliveries.length;
       state.posts = () => postPage([postRow(id)]);
       state.now += postsHour;
       await news.poll();
       assert.deepEqual([...notices], before);
+      assert.equal(deliveries.length, delivered);
     }
   }
 });

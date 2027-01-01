@@ -88,7 +88,7 @@ export type PageInput = Readonly<{
   prStatusOf?: (prRef: ExternalRef) => Observation<"pr-status">;
   /** Each project's ready tickets with nobody on them, by item ID; undefined when lanes were never set up. */
   readyWaits?: ReadonlyMap<string, ReadyWaitsAnswer> | undefined;
-  policyFor: (connectionId: string) => ConnectionPolicy;
+  policyFor: (connectionId: string, itemId?: string) => ConnectionPolicy;
   neglectWindowMs: ReadonlyMap<string, number>;
   claims: readonly AssignmentClaim[];
   /** The fleet a stored orchestrator name is looked up in; undefined when it could not be read. */
@@ -174,7 +174,7 @@ function sameProject(left: TrackedItem, right: TrackedItem): boolean {
 }
 
 /** Membership is indexed in rail order, by issue. */
-export function buildKeelTicketResolver(items: readonly KeelItem[], now: number, staleAfter: (connectionId: string) => number | null,
+export function buildKeelTicketResolver(items: readonly KeelItem[], now: number, staleAfter: (connectionId: string, itemId?: string) => number | null,
   outsideOf?: (connectionId: string) => OutsideEntries): (item: TrackedItem) => KeelTickets {
   const holders = new Map<IssueKey, TicketHolder[]>();
   const referrers = new Map<IssueKey, TrackedItem[]>();
@@ -193,7 +193,7 @@ export function buildKeelTicketResolver(items: readonly KeelItem[], now: number,
     if (item.abandonment !== null) continue;
     const keel = keelObservation(item, evidence);
     if (keel === undefined) continue;
-    const current = currentKeelSnapshot(keel, { now, staleAfterMs: staleAfter(item.projectRef.connectionId) });
+    const current = currentKeelSnapshot(keel, { now, staleAfterMs: staleAfter(item.projectRef.connectionId, item.itemId) });
     for (const { issue } of current === null ? [] : resolverOf(item)(current, null).tasks) {
       if (issue !== null) referrers.set(issueKeyOf(issue), [...referrers.get(issueKeyOf(issue)) ?? [], item]);
     }
@@ -352,11 +352,11 @@ function pageFrame(input: PageInput): Readonly<{ frame: Omit<TrackedWorkPage, "s
   const counted = blockerStateReader(countedFor(input.items), input.outsideTickets);
   // A project the operator gave up counts only where it is the one shown.
   const blockerStateOf = (item: TrackedItem) => item.abandonment === null ? counted : blockerStateReader(countedFor(input.items, item.itemId), input.outsideTickets);
-  const resolveKeelTickets = buildKeelTicketResolver(railOrder(input.items), evaluatedAt, (connectionId) => input.policyFor(connectionId).staleAfterMs, input.outsideTickets);
+  const resolveKeelTickets = buildKeelTicketResolver(railOrder(input.items), evaluatedAt, (connectionId, itemId) => input.policyFor(connectionId, itemId).staleAfterMs, input.outsideTickets);
   const resolverOf = planResolver(input.items, input.outsideTickets);
-  const currentItems = new Set(input.items.filter(({ item, evidence }) => isCurrentRead(evidence.membership[0], evaluatedAt, input.policyFor(item.projectRef.connectionId).staleAfterMs)).map(({ item }) => item.itemId));
+  const currentItems = new Set(input.items.filter(({ item, evidence }) => isCurrentRead(evidence.membership[0], evaluatedAt, input.policyFor(item.projectRef.connectionId, item.itemId).staleAfterMs)).map(({ item }) => item.itemId));
   const derived = input.items.map(({ item, evidence }): Derived => {
-    const { derive, staleAfterMs } = input.policyFor(item.projectRef.connectionId);
+    const { derive, staleAfterMs } = input.policyFor(item.projectRef.connectionId, item.itemId);
     const base = { item, evidence, evaluatedAt, policy: derive };
     const blockerState = blockerStateOf(item);
     const attention = deriveAttention({ ...base, neglectWindowMs: input.neglectWindowMs, claims: input.claims, blockerState });
@@ -500,7 +500,7 @@ function linkedPull(prRef: ExternalRef, snapshot: Readonly<{ repositoryRef: Exte
 /** One project's reads: a completed ticket's links and merges, and every other ticket's open links and statuses. */
 function readProjectPulls(reads: PullReads, { item, evidence }: PageInput["items"][number], input: MergedInput): void {
   if (newestConfirmed(evidence.project)?.outcome === "absent") return;
-  const staleAfterMs = input.policyFor(item.projectRef.connectionId).staleAfterMs ?? Infinity;
+  const staleAfterMs = input.policyFor(item.projectRef.connectionId, item.itemId).staleAfterMs ?? Infinity;
   reads.cover(evidence.membership[0], staleAfterMs);
   const linkRows = new Map(evidence.links.map(({ subject, rows }) => [refKey(subject), rows[0]]));
   const mergeRows = new Map(evidence.merges.map(({ subject, rows }) => [refKey(subject), rows]));
@@ -865,18 +865,20 @@ function selectedProject(derived: Derived, input: PageInput, tickets: KeelTicket
   const newest = newestReads(railOrder(input.items), derived.item.itemId);
   const selection = selectProject(derived.item, derived.evidence, resolve, input.freeLanes, lanesKnown(input) ? assignments : null,
     reviewRounds(input.reviews, input.evaluatedAt, input.prStatusOf), namesOfReviews(input.reviews), tickets, input, outsideAnswersOf(input, derived.item.projectRef.connectionId),
-    rowReads(input, derived.item.projectRef.connectionId, blockerState), newest, blockerLookupOf(input.items, newest, input.outsideTickets, derived.item), blockerState);
+    rowReads(input, derived.item, blockerState), newest, blockerLookupOf(input.items, newest, input.outsideTickets, derived.item), blockerState);
   const { ready, order } = orderInputOf(derived, input, selection, input.readyWaits?.get(derived.item.itemId));
   const readAt = Date.parse(newestConfirmed(derived.evidence.membership)?.readAt ?? "");
   return { ...selection, derived, blockerState, readAt, namedElsewhere: tickets.namedElsewhere, ready, next: nextStepOf(derived, input, selection, order),
-    keelCheck: keelCheck(derived, input, { resolve, blockerState, resolved: selection.resolvedTickets, namedElsewhere: tickets.namedElsewhere }), failedReads: failedReadsOf(selection, derived, input) };
+    keelCheck: keelCheck(derived, input, { resolve, blockerState, resolved: new Map([...selection.resolvedTickets].map(([key, holder]) => [key, { ...holder, staleAfterMs: input.policyFor(holder.item.projectRef.connectionId, holder.item.itemId).staleAfterMs }])), namedElsewhere: tickets.namedElsewhere }), failedReads: failedReadsOf(selection, derived, input) };
 }
 
 /** What a row's verdict is read from, beside its project's own evidence. */
-type RowReads = Readonly<{ entries: OutsideEntries; now: number; staleAfterMs: number | null; blockerState: BlockerState }>;
+type RowReads = Readonly<{ entries: OutsideEntries; now: number; staleAfterMs: number | null; staleAfterFor: (item: TrackedItem) => number | null; blockerState: BlockerState }>;
 
-const rowReads = (input: PlanInput, connectionId: string, blockerState: BlockerState): RowReads => ({
-  entries: input.outsideTickets?.(connectionId) ?? new Map(), now: input.evaluatedAt, staleAfterMs: input.policyFor(connectionId).staleAfterMs, blockerState });
+const rowReads = (input: PlanInput, item: TrackedItem, blockerState: BlockerState): RowReads => ({
+  entries: input.outsideTickets?.(item.projectRef.connectionId) ?? new Map(), now: input.evaluatedAt,
+  staleAfterMs: input.policyFor(item.projectRef.connectionId, item.itemId).staleAfterMs,
+  staleAfterFor: (holder) => input.policyFor(holder.projectRef.connectionId, holder.itemId).staleAfterMs, blockerState });
 
 /** The verdict a ticket's row shows, asked with its task when the plan has one, and why a row that could not be judged was not. */
 function rowVerdicts(item: TrackedItem, evidence: ItemEvidence, snapshot: ResolvedPlan | null, present: readonly PresentMember[] | null,
@@ -884,7 +886,7 @@ function rowVerdicts(item: TrackedItem, evidence: ItemEvidence, snapshot: Resolv
   const notCurrent = (why: KeelNotReadReason) => ({ verdictOf: (): ReadinessVerdict => ({ kind: "not-read", missing: "description" }), whyUnread: (): KeelNotReadReason => why });
   // A list slice shows no plan row, so it brings nothing to judge one from.
   if (from === undefined) return notCurrent("never-read");
-  const { entries, now, staleAfterMs, blockerState } = from;
+  const { entries, now, staleAfterMs, staleAfterFor, blockerState } = from;
   const observation = keelObservation(item, evidence);
   const reads = observation === undefined ? undefined : planReads({ keel: observation, membership: evidence.membership[0] ?? { outcome: "unread" }, now, staleAfterMs });
   if (reads?.kind === "unavailable") {
@@ -895,7 +897,7 @@ function rowVerdicts(item: TrackedItem, evidence: ItemEvidence, snapshot: Resolv
   if (snapshot === null || present === null || reads === undefined) return notCurrent("never-read");
   const { planned } = planTaskStates(snapshot, present, placed, answers.categories);
   const holderIsCurrent = (holder: TrackedItem): boolean => [...placed.tracked.values()]
-    .some((held) => held.item.itemId === holder.itemId && isCurrentRead(held.membership, now, staleAfterMs));
+    .some((held) => held.item.itemId === holder.itemId && isCurrentRead(held.membership, now, staleAfterFor(holder)));
   const outsideByIssue = entriesByIssue(entries, item.projectRef.connectionId);
   const { verdictOf, unreadTicketOf } = ticketVerdicts({ item, evidence, keel: snapshot, present, placed, planned, answered: answers.categories, outside: outsideByIssue, blockerState, holderIsCurrent, newest });
   /** The reason of the ticket that could not be read, the row's own or an earlier task's; with none, its own content was never read. */
@@ -916,7 +918,7 @@ function rowVerdicts(item: TrackedItem, evidence: ItemEvidence, snapshot: Resolv
 }
 
 /** What a plan's ready tickets and their order are read from. */
-type PlanInput = Pick<PageInput, "items" | "evaluatedAt" | "outsideTickets" | "readsTeam" | "reviews"> & Readonly<{ policyFor: (connectionId: string) => Pick<ConnectionPolicy, "staleAfterMs"> }>;
+type PlanInput = Pick<PageInput, "items" | "evaluatedAt" | "outsideTickets" | "readsTeam" | "reviews"> & Readonly<{ policyFor: (connectionId: string, itemId?: string) => Pick<ConnectionPolicy, "staleAfterMs"> }>;
 
 function outsideAnswersOf(input: PlanInput, connectionId: string): OutsideAnswers {
   const { staleAfterMs } = input.policyFor(connectionId);
@@ -943,7 +945,7 @@ function orderInputOf({ item, evidence }: KeelItem, input: PlanInput, { keel, pr
   const ready = readyTicketRows(answer, keel, [...present ?? [], ...holders, ...unheld]);
   const observation = keelObservation(item, evidence);
   const reads = observation === undefined ? undefined : planReads({ keel: observation, membership: evidence.membership[0] ?? { outcome: "unread" },
-    now: input.evaluatedAt, staleAfterMs: input.policyFor(connectionId).staleAfterMs });
+    now: input.evaluatedAt, staleAfterMs: input.policyFor(connectionId, item.itemId).staleAfterMs });
   // The keys the rows show, read off the same members that resolved them.
   const shownAs = new Map([...holders, ...present ?? []].map((member) => [member.identifier.toUpperCase(), member]));
   const planless = hasNoPlan(item, evidence);
@@ -958,9 +960,9 @@ const hasNoPlan = (item: TrackedItem, evidence: KeelEvidence): boolean => !hasPl
 
 /** Every ready ticket of one project's plan, in the order whose first one the page names as the next step. */
 export function readyOrderOf(item: TrackedItem, evidence: ItemEvidence, input: PlanInput & Pick<PageInput, "fleet">, answer: ReadyWaitsAnswer): ReadyOrder {
-  const tickets = buildKeelTicketResolver(railOrder(input.items), input.evaluatedAt, (connectionId) => input.policyFor(connectionId).staleAfterMs, input.outsideTickets)(item);
+  const tickets = buildKeelTicketResolver(railOrder(input.items), input.evaluatedAt, (connectionId, itemId) => input.policyFor(connectionId, itemId).staleAfterMs, input.outsideTickets)(item);
   const selection = selectProject(item, evidence, planResolver(input.items, input.outsideTickets)(item), undefined, null, () => ({}), namesOfReviews(input.reviews), tickets, undefined, outsideAnswersOf(input, item.projectRef.connectionId),
-    rowReads(input, item.projectRef.connectionId, blockerStateReader(countedFor(input.items, item.itemId), input.outsideTickets)), newestReads(railOrder(input.items), item.itemId));
+    rowReads(input, item, blockerStateReader(countedFor(input.items, item.itemId), input.outsideTickets)), newestReads(railOrder(input.items), item.itemId));
   const order = planReadyOrder(orderInputOf({ item, evidence }, input, selection, lanesNeverSetUp(input.fleet) ? undefined : answer).order);
   const keys = new Map((selection.keel?.tasks ?? []).map(({ task, ticket }) => [task, ticket?.identifier]));
   const ready = (order ?? []).flatMap(({ task, step, ticket: rowless }) => {
@@ -1027,10 +1029,11 @@ function failedReadsOf(selection: Selection, derived: Derived, input: PageInput)
   const reads = [...failedSourceReads(sourceEvidence([derived], input.policyFor, input.lostAttempts)), ...unreadChecksOf(derived, input)];
   const { item, byRef } = selection;
   const causes = causesElsewhere(selection, input);
-  if (reads.length + causes.length === 0) return {};
+  const moves = derived.evidence.ticketMoveProblems ?? [];
+  if (reads.length + causes.length + moves.length === 0) return {};
   const changeId = keelSourceOf(item, newestConfirmed(derived.evidence.project))?.changeId ?? null;
   return {
-    failedReads: [...causes, ...reads.map(({ role, subject, failure }) => ({
+    failedReads: [...causes, ...moves, ...reads.map(({ role, subject, failure }) => ({
       read: role,
       subject: role === "keel" ? changeId
         : subject === null ? null
@@ -1050,7 +1053,7 @@ function oneLine(failure: string | null): string | null {
 function keelCheck({ item, evidence }: Derived, { evaluatedAt, policyFor }: PageInput, tickets: Pick<KeelCheckInput, "resolve" | "blockerState" | "resolved" | "namedElsewhere">): KeelNote[] {
   const keel = keelObservation(item, evidence);
   if (keel === undefined) return [];
-  const { staleAfterMs } = policyFor(item.projectRef.connectionId);
+  const { staleAfterMs } = policyFor(item.projectRef.connectionId, item.itemId);
   return checkKeel({ keel, waiting: resolvePostMerge(item, evidence).waiting, membership: evidence.membership[0] ?? { outcome: "unread" }, now: evaluatedAt, staleAfterMs, ...tickets });
 }
 
@@ -1595,7 +1598,7 @@ function sourceEvidence(derived: readonly Derived[], policyFor: PageInput["polic
     entries.flatMap(({ subject, rows }) => rows.map((observation) => ({ subject, observation: counted(subject, observation) })));
   return {
     items: derived.map(({ item, evidence }) => {
-      const { staleAfterMs } = policyFor(item.projectRef.connectionId);
+      const { staleAfterMs } = policyFor(item.projectRef.connectionId, item.itemId);
       const keel = keelObservation(item, evidence);
       const project = exact(item.projectRef, evidence.project);
       const membership = exact(item.projectRef, evidence.membership);

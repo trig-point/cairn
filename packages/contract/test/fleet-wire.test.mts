@@ -1640,6 +1640,22 @@ void test("agent.start carries the expected repository as a normalized owner/nam
   for (const bad of ["cairn", "", 7, "owner/name/extra"]) assert.throws(() => parseSidecarFrame(start(bad)), String(bad));
 });
 
+void test("waiting agent.start preserves its trust guard and refuses ordinary launch inputs", () => {
+  const payload = { paneId: "pane-a", name: "switch-0123456789abcdefghijklmno", kind: "codex", args: [], waitingStart: { terminalId: "terminal-a" },
+    workingDirectory: "/worktree", expectedRepository: "example/worktree", cairnAgentId: "11111111-1111-4111-8111-111111111111" };
+  const start = (extra: Record<string, unknown>) => parseSidecarFrame(JSON.stringify({
+    ...validPaneReadinessRequest, action: "agent.start", payload: { ...payload, ...extra },
+  }));
+  const accepted = start({});
+  assert.ok(accepted.type === "connector.action.request" && accepted.action === "agent.start");
+  assert.deepEqual(accepted.payload.waitingStart, payload.waitingStart);
+  for (const bad of [{ kind: "gemini" }, { waitingStart: false }, { args: ["--trust-workspace"] }, { workingDirectory: undefined },
+    { agentRole: "director" }, { parentName: "another" }, { resumeSessionId: "session" }, { cairnAgentId: undefined }, { expectedRepository: undefined },
+    { attempt: { id: "11111111-1111-4111-8111-111111111111", terminalId: "terminal-a" } }]) {
+    assert.throws(() => start(bad), UplinkWireError);
+  }
+});
+
 void test("pane.read allows a recent read up to 1,000 lines and keeps a visible read at 200", () => {
   const readFrame = (source: string, lines: number) => JSON.stringify({
     ...validPaneReadinessRequest,

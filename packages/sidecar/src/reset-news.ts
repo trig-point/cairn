@@ -353,7 +353,7 @@ export class ResetNews {
         const state = this.readings.get(source.id);
         return state?.readable === true ? [{ id: source.id, ...state.data }] : [];
       });
-      if (this.options.resetPosts !== undefined && this.posts !== undefined) {
+      if (this.postsEnabled && this.posts !== undefined) {
         results.push({ id: "posts", providers: [], events: this.posts.events });
       }
       for (const provider of this.providers) {
@@ -651,7 +651,7 @@ export class ResetNews {
 
   private collectReports(provider: ResetProvider): Report[] {
     return [...SOURCES.map(({ id }) => id), "posts" as const].flatMap(id =>
-      (id === "posts" ? this.posts?.events ?? [] : this.readings.get(id)?.data.events ?? [])
+      (id === "posts" ? (this.postsEnabled ? this.posts?.events ?? [] : []) : this.readings.get(id)?.data.events ?? [])
         .filter(event => event.provider === provider).map(event => ({ event, sources: [id] })));
   }
 
