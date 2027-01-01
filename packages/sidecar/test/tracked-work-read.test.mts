@@ -43,6 +43,7 @@ import { ticketPrReads } from "../src/tracked-work-pr-status.ts";
 import { deriveTrackedWork, newestConfirmed } from "../src/tracked-work-state.ts";
 import { allowsRepository, createTrackedWorkDispositions, LANE_READ_BUDGET_MS, LANE_READ_WINDOW_MS, loadItemEvidence, REFUSAL_LOG_LIMIT, REFUSAL_LOG_WINDOW_MS, type TrackedWorkAccess } from "../src/tracked-work-read.ts";
 import { HOST_START_MS } from "../src/tracked-work-status.ts";
+import { PR_STATUS_MAX_AGE_MS } from "../src/tracked-work-limits.ts";
 import { ReadinessStartStore } from "../src/readiness-start-store.ts";
 import { TrackedWorkStore, type TrackedWorkStoreOptions } from "../src/tracked-work-store.ts";
 import { KEEL_SNAPSHOT, KEEL_SOURCE } from "./support/tracked-work-keel-sample.mts";
@@ -196,7 +197,6 @@ void test("a summary reports started tickets using the board's current answers",
     if (scenario !== "unread pull requests") run.links("TEST-1");
     if (scenario === "failed pull requests") {
       run.links("TEST-1", 7);
-      run.status(7);
       run.fail(boardPull(7), { role: "pr-status" });
     }
     if (scenario === "open prerequisite") {
@@ -239,6 +239,9 @@ void test("a summary reports started tickets using the board's current answers",
     { lane: "unknown", pull: "unknown", expected: [{ key: "TEST-1", title: "TEST-1", reason: "lanes-not-read" }] },
     { lane: "unseen", pull: "absent", expected: [{ key: "TEST-1", title: "TEST-1", reason: "lane-not-visible" }] },
     { lane: "absent", pull: "open and unread", expected: [] },
+    { lane: "absent", pull: "open then failed", expected: [] },
+    { lane: "absent", pull: "open too old", expected: [{ key: "TEST-1", title: "TEST-1", reason: "pull-requests-not-read" }] },
+    { lane: "absent", pull: "open before work and unread", expected: [{ key: "TEST-1", title: "TEST-1", reason: "pull-requests-not-read" }] },
     { lane: "absent", pull: "closed", expected: [{ key: "TEST-1", title: "TEST-1" }] },
     { lane: "unconfirmed", pull: "absent", expected: [{ key: "TEST-1", title: "TEST-1", reason: "start-not-confirmed" }] },
   ] as const;
@@ -253,6 +256,14 @@ void test("a summary reports started tickets using the board's current answers",
       run.links("TEST-1", 7, 8); run.status(7); run.status(8, "closed"); run.fail(boardPull(8), { role: "pr-status" });
       const reads = ticketPrReads(run.store, { connectionId: "linear", externalId: "id-TEST-1" }, (ref) => run.store.readObservation(ref, { role: "pr-status" }));
       assert.equal(readyPullRequestsOf(reads, run.now).cover?.kind, "pull-request");
+    }
+    if (fact.pull === "open then failed") { run.links("TEST-1", 7); run.status(7); run.fail(boardPull(7), { role: "pr-status" }); }
+    if (fact.pull === "open too old") {
+      run.status(7); run.now += PR_STATUS_MAX_AGE_MS + 1; run.poll(); run.links("TEST-1", 7);
+    }
+    if (fact.pull === "open before work and unread") {
+      run.status(7); run.now += BOARD_MINUTE; run.see(fleetOf([laneOn("box", "TEST-1", "waiting", "lane", boardAt(run.now))]));
+      run.see(fleetOf()); run.now += 2 * BOARD_MINUTE; run.poll(); run.links("TEST-1", 7, 8); run.status(8, "closed"); run.fail(boardPull(8), { role: "pr-status" });
     }
     if (fact.pull === "absent") run.links("TEST-1");
     const access: TrackedWorkAccess = { store: () => run.store, connections: [{ connectionId: "linear" }], policyFor: () => policy,
