@@ -65,7 +65,7 @@ export type TrackedWorkAccess = Readonly<{
   connections: readonly Readonly<{ connectionId: string; workspace?: string }>[];
   /** True while the Settings key store has not been read, so an empty `connections` does not mean there is no key. */
   connectionsUnread?: boolean;
-  policyFor: (connectionId: string) => ConnectionPolicy;
+  policyFor: (connectionId: string, itemId?: string) => ConnectionPolicy;
   refreshItem: (itemId: string) => void;
   /** Reads the initiative's project list and then each project it gained; its failures go to diagnostics. */
   refreshInitiative: (initiativeId: string) => void;
@@ -736,7 +736,7 @@ export function createTrackedWorkDispositions(
       outsideTickets,
       ...access!.readsTeam === undefined ? {} : { readsTeam: access!.readsTeam },
       readyWaits: access!.readyWaits === undefined || lanesNeverSetUp(reading) ? undefined
-        : new Map(items.map(({ item }) => [item.itemId, access!.readyWaits!.answer(item, access!.policyFor(item.projectRef.connectionId).staleAfterMs, evidenceOf, outsideTickets)])),
+        : new Map(items.map(({ item }) => [item.itemId, access!.readyWaits!.answer(item, access!.policyFor(item.projectRef.connectionId, item.itemId).staleAfterMs, evidenceOf, outsideTickets)])),
       pullRequestsOf: (issueRef: ExternalRef) => ticketPrReads(store, issueRef).confirmed?.pullRequests,
       pullRequestReadOf: (issueRef: ExternalRef) => ticketPrReads(store, issueRef),
       ...storedPullReads(store, access!.readyTickets?.() ?? new Set()),

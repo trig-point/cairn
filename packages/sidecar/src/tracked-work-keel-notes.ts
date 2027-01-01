@@ -40,7 +40,7 @@ export type KeelCheckInput = Readonly<{
   /** Whether the newest read that knows a link's blocker (by issue ID) shows it open, and its current key. */
   blockerState: BlockerState;
   /** The plan's tickets that another tracked project holds, by issue, each with that project's membership read. */
-  resolved?: ReadonlyMap<IssueKey, Readonly<{ member: Present; membership: Observation<"membership"> }>>;
+  resolved?: ReadonlyMap<IssueKey, Readonly<{ member: Present; membership: Observation<"membership">; staleAfterMs?: number | null }>>;
   /** The issues of members that another project's keel names. */
   namedElsewhere?: ReadonlySet<IssueKey>;
   resolve: ResolvePlan;
@@ -138,8 +138,8 @@ function compare(tasks: readonly ResolvedTask[], present: readonly Present[], in
   const readAt = (membership: Observation<"membership">) => Date.parse(confirmedRead(membership)!.readAt);
   const ownReadAt = readAt(input.membership);
   // The plan owns its dependencies, so one that only the plan has is no disagreement.
-  const dependencyNotes = (task: string, member: Present, membership: Observation<"membership">): KeelNote[] => {
-    if (!isOpen(member.category) || unavailableRead("membership", membership, input) !== null) return [];
+  const dependencyNotes = (task: string, member: Present, membership: Observation<"membership">, staleAfterMs = input.staleAfterMs): KeelNote[] => {
+    if (!isOpen(member.category) || unavailableRead("membership", membership, { now: input.now, staleAfterMs }) !== null) return [];
     const linkReadAt = readAt(membership);
     return member.blockedBy.flatMap((link): KeelNote[] => {
       // The newest read that knows the blocker decides whether it is open and what key it has now.
@@ -150,9 +150,9 @@ function compare(tasks: readonly ResolvedTask[], present: readonly Present[], in
       return [{ code: "dependency-disagrees", task, ticket: member.identifier, blocker: state.identifier, planHasReverse: dependsOn(blocker, task) }];
     });
   };
-  const waitNotes = (task: ResolvedTask, member: Present, membership: Observation<"membership">): KeelNote[] =>
+  const waitNotes = (task: ResolvedTask, member: Present, membership: Observation<"membership">, staleAfterMs = input.staleAfterMs): KeelNote[] =>
     !task.checked && isOpen(member.category) && task.waitsFor === undefined && member.descriptionWait != null
-    && unavailableRead("membership", membership, input) === null
+    && unavailableRead("membership", membership, { now: input.now, staleAfterMs }) === null
       ? [{ code: "wait-missing-from-keel", task: task.task, issueRef: member.issueRef, ticket: member.identifier,
         ...(member.descriptionWaitKind === "trigger" || (member.descriptionWaitKind === undefined && isTriggerWaitsFor(member.descriptionWait)) ? { trigger: true } : {}) }] : [];
   const notes = tasks.flatMap((task): KeelNote[] => {
@@ -161,7 +161,7 @@ function compare(tasks: readonly ResolvedTask[], present: readonly Present[], in
     const member = task.issue === null ? undefined : byRef.get(refKey(task.issue));
     const held = task.issue === null ? undefined : resolved?.get(issueKeyOf(task.issue));
     if (member === undefined) return held === undefined ? [{ code: "keel-ticket-not-member", task: task.task, ticket: task.name }]
-      : [...waitNotes(task, held.member, held.membership), ...dependencyNotes(task.task, held.member, held.membership)];
+      : [...waitNotes(task, held.member, held.membership, held.staleAfterMs), ...dependencyNotes(task.task, held.member, held.membership, held.staleAfterMs)];
     const stateNote: KeelNote[] = stateDisagrees(task, member, input.waiting ?? []) ? [{ code: "task-state-disagrees", task: task.task, issueRef: member.issueRef, checked: task.checked }] : [];
     return [...stateNote, ...waitNotes(task, member, input.membership), ...dependencyNotes(task.task, member, input.membership)];
   });
