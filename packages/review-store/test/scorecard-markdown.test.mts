@@ -181,6 +181,12 @@ void test("scorecard identifies a reviewer added in Settings", () => {
   assert.equal(scorecardSeatPool("review.muse.max.muse-wonder-2.0", true), "muse-cap");
 });
 
+void test("only Settings IDs use parsed scorecard pools", () => {
+  assert.equal(scorecardSeatPool("claude-fable", true), null);
+  assert.equal(scorecardSeatPool("qwen3.8", true), null);
+  assert.equal(scorecardSeatPool("approach.claude.max.claude-opus-5-6", true), "claude-cap");
+});
+
 void test("running totals add a reviewer from Settings", () => {
   const seat = "review.gateway.high.grok-4.8";
   const result = reconcileRunningTotalsRows({

@@ -47,6 +47,7 @@ export function scorecardSeatPool(seat: string, revisionFive = false): ReviewPoo
   for (const [id, pool] of pools) {
     if (seat.startsWith(`${id}:`)) return pool;
   }
+  if (!seat.startsWith("review.") && !seat.startsWith("approach.")) return null;
   const parsed = parseReviewSeatId(seat);
   return parsed?.kind === "reviewer" ? parsed.pool : null;
 }

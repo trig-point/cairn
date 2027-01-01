@@ -16,13 +16,13 @@ export const GOOGLE_REPAIR_AUTHOR_MODELS = [GEMINI_HYDROGEN_MODEL, GEMINI_HELIUM
 
 function reviewerOf(id: string): string | undefined {
   const parsed = parseReviewSeatId(id);
-  if (parsed?.kind === "reviewer" && parsed.family === "approach" && !id.startsWith("approach.")) return undefined;
+  if (parsed?.kind === "reviewer" && parsed.family === "approach") return undefined;
   return parsed?.name;
 }
 
 function knownSeat(id: string) {
   const parsed = parseReviewSeatId(id);
-  if (parsed === undefined || parsed.kind === "name" || (parsed.kind === "reviewer" && parsed.family === "approach" && !id.startsWith("approach."))) return undefined;
+  if (parsed === undefined || parsed.kind === "name" || (parsed.kind === "reviewer" && parsed.family === "approach")) return undefined;
   return { name: parsed.name, company: parsed.company ?? null, aside: parsed.kind === "conventions",
     whenAlone: parsed.kind !== "conventions" && parsed.whenAlone, readsFolder: parsed.kind !== "conventions" && parsed.readsFolder };
 }
@@ -119,11 +119,18 @@ function voters(seats: readonly Seat[], standing: readonly Seat[], declined: rea
 type Voter = ReturnType<typeof voters>[number];
 const missingSetup = "a report of what is set up from the 30 days before";
 type SetupAnswer = { machine: string; reviewer: string; company: ReviewCompany | null; whenAlone: boolean; setUp: boolean };
+function votingSetupSeats(report: CountSetUp) {
+  return report.reviewers.filter(({ seatId }) => {
+    const known = knownSeat(seatId);
+    return known !== undefined && !known.aside && (report.enabledOnly === true || !optInReviewSeatIds.has(seatId));
+  });
+}
+const setupReviewer = (id: string) => id === GEMINI_HYDROGEN_SEAT ? GEMINI_HELIUM_MODEL : reviewerOf(id);
 function setupAnswers(report: CountSetUp): Map<string, SetupAnswer> {
   const answers = new Map<string, SetupAnswer>();
-  for (const { seatId, state } of report.reviewers) {
+  for (const { seatId, state } of votingSetupSeats(report)) {
     const known = knownSeat(seatId);
-    if (!known || known.aside || state === "unknown" || (report.enabledOnly !== true && optInReviewSeatIds.has(seatId))) continue;
+    if (!known || state === "unknown") continue;
     const reviewer = seatId === GEMINI_HYDROGEN_SEAT ? GEMINI_HELIUM_MODEL : known.name;
     answers.set(reviewer, { machine: report.machine, reviewer, company: known.company, whenAlone: known.whenAlone,
       setUp: state === "set-up" || answers.get(reviewer)?.setUp === true });
@@ -138,13 +145,13 @@ function newestAnswers(reports: readonly CountSetUp[]) {
   const uncertain = new Set<string>();
   for (const report of recent) {
     const answers = setupAnswers(report);
-    const onlyUnknown = report.reviewers.length > 0 && report.reviewers.every(({ state }) => state === "unknown");
+    const onlyUnknown = report.reviewers.length > 0 && votingSetupSeats(report).every(({ state }) => state === "unknown");
     if (report.enabledOnly === true && !onlyUnknown) {
       for (const [key, answer] of newest) if (answer.machine === report.machine) newest.delete(key);
       configured.set(report.machine, report);
     }
-    if (answers.size > 0) uncertain.delete(report.machine);
-    else if (report.enabledOnly === true && onlyUnknown && ![...newest.values()].some((answer) => answer.machine === report.machine))
+    if (answers.size > 0 || (report.enabledOnly === true && !onlyUnknown)) uncertain.delete(report.machine);
+    else if (report.enabledOnly === true && onlyUnknown && !configured.has(report.machine) && ![...newest.values()].some((answer) => answer.machine === report.machine))
       uncertain.add(report.machine);
     for (const [name, answer] of answers) newest.set(JSON.stringify([report.machine, name]), answer);
   }
@@ -152,7 +159,7 @@ function newestAnswers(reports: readonly CountSetUp[]) {
   const companies = new Set(eligible.flatMap(({ company }) => company === null ? [] : [company]));
   const unknownCompany = eligible.some(({ company }) => company === null) || uncertain.size > 0;
   const selected = [...configured.values()];
-  const enabled = selected.length === 0 ? undefined : new Set(selected.flatMap(({ reviewers }) => reviewers.flatMap(({ seatId }) => reviewerOf(seatId) ?? [])));
+  const enabled = selected.length === 0 ? undefined : new Set(selected.flatMap((report) => votingSetupSeats(report).flatMap(({ seatId }) => setupReviewer(seatId) ?? [])));
   return { reported: newest.size > 0 || selected.some((report) => report.reviewers.length === 0), companies, unknownCompany, recent, enabled, selected,
     reviewers: new Set(eligible.filter(({ whenAlone }) => companies.size === 1 || !whenAlone).map(({ reviewer }) => reviewer)) };
 }
@@ -178,13 +185,15 @@ export function companiesNowOf(reports: readonly CountSetUp[], offered?: readonl
   if (!reported) return { state: "unknown" };
   if (unknownCompany && companies.size < 2) return { state: "unknown" };
   // A computer that could not tell for any reviewer may be the one with the second company.
-  const told = new Set(recent.filter((report) => report.reviewers.some(({ seatId, state }) => state !== "unknown" && knownSeat(seatId) !== undefined
-    && (report.enabledOnly === true || !optInReviewSeatIds.has(seatId)))).map((report) => report.machine));
+  const told = new Set(recent.filter((report) => report.enabledOnly === true
+    ? report.reviewers.length === 0 || votingSetupSeats(report).some(({ state }) => state !== "unknown")
+    : report.reviewers.some(({ seatId, state }) => state !== "unknown" && knownSeat(seatId) !== undefined
+      && !optInReviewSeatIds.has(seatId))).map((report) => report.machine));
   if (companies.size < 2 && recent.some((report) => report.reviewers.length > 0 && !told.has(report.machine))) return { state: "unknown" };
   const [only, ...rest] = companies;
   if (only === undefined) return { state: "none" };
-  const available = selected.length === 0 ? offeredCompanies() : [...new Set(selected.flatMap(({ reviewers }) =>
-    reviewers.flatMap(({ seatId }) => knownSeat(seatId)?.company ?? [])))];
+  const available = selected.length === 0 ? offeredCompanies() : [...new Set(selected.flatMap((report) =>
+    votingSetupSeats(report).flatMap(({ seatId }) => knownSeat(seatId)?.company ?? [])))];
   return rest.length ? { state: "several" }
     : { state: "one", line: oneCompanyLine(only, offered ?? available) };
 }

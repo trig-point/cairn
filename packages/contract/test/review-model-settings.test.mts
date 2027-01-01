@@ -152,7 +152,7 @@ void test("reviewer IDs round-trip their parts and keep a pinned model name acro
   const addedName = parse(added.id)?.name;
   assert.equal(addedName, "reviewer.gateway.vendor_s_model_u_1");
   assert.equal(parse(otherEffort.id)?.name, addedName);
-  assert.equal(parse(addedName!)?.name, addedName);
+  assert.equal(parse(addedName)?.name, addedName);
   assert.equal(parse("reviewer.gateway.vendor_x_model"), undefined);
   const encoded = reviewSeatIdentity("review", "gateway", "vendor/ember_1:2", "max");
   const decoded = parse(encoded.id);

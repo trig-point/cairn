@@ -2246,6 +2246,7 @@ void test("a commit's result is counted from its stored verdicts by companies, m
   assert.equal(asked([before, reported("2026-11-01T00:00:00.000Z", sol)]), "passed", "a report older than 30 days");
   assert.ok(cases.find(([name]) => name === "nobody said what is set up")?.[1].fullMissing?.includes("a report of what is set up from the 30 days before"));
   const unknown = { ...reported("2026-12-28T11:00:00.000Z"), reviewers: [{ seatId: sol, state: "unknown" as const }] };
+  assert.equal(asked([reported("2026-12-28T00:00:00.000Z", sol), unknown]), "no-result", "an unknown answer wipes nothing");
   assert.equal(asked([reported("2026-12-28T00:00:00.000Z", "sonnet"),
     { ...reported("2026-12-28T00:00:00.000Z", sol), machine: "two" }, { ...unknown, machine: "two" }]), "no-result", "an unknown answer wipes nothing");
   assert.equal(asked([reported("2026-12-28T00:00:00.000Z", "sonnet"), { ...unknown, machine: "two" }]), "passed", "an old unknown report adds no answer");
@@ -2954,6 +2955,7 @@ void test("a computer that could tell about no reviewer leaves the state unknown
   const at = "2026-12-28T00:00:00.000Z";
   const silent = { ...reported(at), machine: "two", reviewers: [{ seatId: "sonnet", state: "unknown" as const }] };
   assert.deepEqual(companiesNowOf([reported(at, sol), silent]), { state: "unknown" });
+  assert.deepEqual(companiesNowOf([reported(at, sol), reported(at, "sonnet"), silent]), { state: "several" });
   assert.deepEqual(companiesNowOf([reported(at, sol, "sonnet"), silent]), { state: "several" });
   assert.equal(companiesNowOf([reported(at, sol), { ...silent, reviewers: [{ seatId: sol, state: "set-up" as const }] }]).state, "one");
 });
@@ -4113,7 +4115,7 @@ void test("an added reviewer keeps one vote across efforts and its HOLD can be d
   assert.equal(name, "reviewer.gateway.grok-4.8");
   assert.ok(name && sameReviewer(name, second));
   assert.deepEqual(counted(runs, { rounds: [judged(runs, { declinedHolds: [
-    { machine: "one", runId: "earlier", reviewer: name!, reason: "declined" },
+    { machine: "one", runId: "earlier", reviewer: name, reason: "declined" },
   ] })] }).openHolds, []);
 });
 
@@ -4218,6 +4220,56 @@ void test("old setup reports retain answers while enabled reports replace them",
   const uncertain = { ...later, enabledOnly: true as const, reviewers: [{ seatId: "sonnet", state: "unknown" as const }] };
   assert.equal(companiesNowOf([old, uncertain]).state, "one");
   assert.equal(companiesNowOf([old, { ...reported("2026-12-28T02:00:00.000Z"), enabledOnly: true }]).state, "none");
+});
+
+void test("a derived approach ID is unknown to review counting", () => {
+  const id = "approach.claude.max.claude-opus-5-6";
+  const result = counted([countRun("approach", [[id, "HOLD"]])]);
+  assert.deepEqual(result.reviewers, []);
+  assert.equal(sameReviewer(id, id), false);
+});
+
+void test("a pinned approach ID is unknown to review counting", () => {
+  const id = "claude-fable";
+  const result = counted([countRun("approach", [[id, "HOLD"]])]);
+  assert.deepEqual(result.reviewers, []);
+  assert.equal(sameReviewer(id, id), false);
+});
+
+void test("an empty enabled setup clears earlier uncertainty", () => {
+  const unknown = { ...reported("2026-12-28T00:00:00.000Z"), machine: "two", enabledOnly: true as const,
+    reviewers: [{ seatId: sol, state: "unknown" as const }] };
+  const empty = { ...reported("2026-12-28T01:00:00.000Z"), machine: "two", enabledOnly: true as const };
+  assert.equal(companiesNowOf([reported("2026-12-28T00:00:00.000Z", "sonnet"), unknown, empty]).state, "one");
+});
+
+void test("an unknown enabled setup preserves an earlier empty setup", () => {
+  const empty = { ...reported("2026-12-28T00:00:00.000Z"), machine: "two", enabledOnly: true as const };
+  const unknown = { ...reported("2026-12-28T01:00:00.000Z"), machine: "two", enabledOnly: true as const,
+    reviewers: [{ seatId: sol, state: "unknown" as const }] };
+  assert.equal(companiesNowOf([reported("2026-12-28T00:00:00.000Z", "sonnet"), empty, unknown]).state, "one");
+});
+
+void test("a conventions answer cannot clear an unknown enabled setup", () => {
+  const earlier = { ...reported("2026-12-28T00:00:00.000Z", sol), machine: "two", enabledOnly: true as const };
+  const later = { ...reported("2026-12-28T01:00:00.000Z"), machine: "two", enabledOnly: true as const,
+    reviewers: [{ seatId: sol, state: "unknown" as const }, { seatId: "conventions", state: "set-up" as const }] };
+  const setup = [reported("2026-12-28T00:00:00.000Z", "sonnet"), earlier, later];
+  const result = counted([countRun("r1", [["sonnet", "SHIP"], ["claude-opus", "SHIP"]])], { setUp: setup });
+  assert.equal(result.result, "no-result");
+});
+
+void test("an enabled Hydrogen seat makes a Helium vote eligible", () => {
+  const setup = [{ ...reported("2026-12-28T00:00:00.000Z"), enabledOnly: true as const,
+    reviewers: ["hydrogen-agy", "sonnet", sol].map((seatId) => ({ seatId, state: "not-set-up" as const })) }];
+  const run = countRun("helium-enabled", [["hydrogen-agy", "SHIP", { observedModel: "gemini-helium-medium" }],
+    ["sonnet", "SHIP"], [sol, "SHIP"]]);
+  assert.equal(counted([run], { setUp: setup }).size, "full");
+});
+
+void test("conventions does not offer a company in an enabled setup", () => {
+  const setup = [{ ...reported("2026-12-28T00:00:00.000Z", sol, "conventions"), enabledOnly: true as const }];
+  assert.deepEqual(companiesNowOf(setup), { state: "one", line: "Reduced: only Codex reviews." });
 });
 
 void test("findings and round corrections retain review model evidence", (context) => {
