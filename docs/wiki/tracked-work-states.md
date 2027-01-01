@@ -4,6 +4,8 @@ The tracked work page shows each ticket's **row state**, the chip at the end of 
 
 Web files named without a folder are under `apps/web/src/features/tracked-work/` (`issues/` for `RowStateChip.tsx`, `IssuesView.tsx` and `issuesModel.ts`).
 
+## Project post-merge settings
+
 A project can set its own post-merge statuses or choose a repository and use its workflow file. Clear the setting to use the default repository workflow again.
 
 ## Read this first
