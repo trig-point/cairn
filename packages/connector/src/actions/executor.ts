@@ -41,7 +41,7 @@ import type { AgentProcessReader, ProcessReadBounds } from "../agent-process-rea
 import { PROFILE_BINDING_LIMIT, type AttemptReceipt, type FallbackStartWrite, type LaunchProofTarget, type ProfileLaunchSource, type ReadyProof, type StartAttempts } from "./start-attempts.ts";
 import { prepareWindowsLaneEnvironment } from "../windows-lane-environment.ts";
 import { GITHUB_GIT_RELAY_UNAVAILABLE, GitHubWorktreeRefusal, agentStartEnvironment, githubLaneGitOverride, githubLaneLaunchSetup, githubLaneProof, githubWithoutRepository, readGitRelayRoute, posixAgentStartEnvironment, prepareWindowsGitHubShell, probeGitHubWorktree, requireExpectedRepository, skipGitHubLaneSetup, type AgentStartEnvironment, type FinishGitHubWorktree, type GitHubWorktree } from "../github-lane-environment.ts";
-import { endWindowsProcesses, readWindowsProcessStatuses, readWindowsProcessTable, type WindowsSwitchEnd, type WindowsProcessEnding, type WindowsProcessIdentity, type WindowsStatusRead } from "../windows-process-end.ts";
+import { endWindowsProcesses, readWindowsProcessStatuses, readWindowsProcessTable, type WindowsEndOptions, type WindowsProcessEnding, type WindowsProcessIdentity, type WindowsStatusRead } from "../windows-process-end.ts";
 import { ParentLinksWriteError } from "../agent-parent-links.ts";
 import { readClaudeProfileSession, refuseClaudeProfileResume, type ClaudeInvocation } from "../claude-profile-launch.ts";
 import { PaidStartRefusal, paidStartAccount, recordedPaidKey, recordPaidSession, type LaunchAccount } from "../paid-conversations.ts";
@@ -536,7 +536,7 @@ export type ActionExecutorOptions = Readonly<{
   /** The kill report's reads count here, never against maxOutstandingActions. */
   maxObservationActions?: number;
   /** Ends pane processes on Windows after a close, by pid and start time; replaced in tests. */
-  endProcesses?: (targets: readonly WindowsProcessIdentity[], options?: WindowsSwitchEnd | Readonly<{ drain: true }>) => Promise<WindowsProcessEnding>;
+  endProcesses?: (targets: readonly WindowsProcessIdentity[], options?: WindowsEndOptions) => Promise<WindowsProcessEnding>;
   /** Replaces the real check, for tests. */
   processAlive?: (pid: number) => boolean;
   /**
@@ -3268,7 +3268,7 @@ export class ActionExecutor {
     if (survivors.length === 0) {
       return;
     }
-    const end = () => this.endProcesses(survivors, rootPid === undefined ? undefined : { drain: true })
+    const end = () => this.endCapturedProcesses(survivors, rootPid === undefined ? undefined : { drain: true })
       .catch((error: unknown) => ({ ended: [], failures: [String(error)] }));
     const ending = rootPid !== undefined ? await end() : await this.withinCloseReserve(entry, end);
     const left = survivors.filter((survivor) => ending?.ended.includes(survivor.pid) !== true).map((survivor) => survivor.pid);
@@ -6692,7 +6692,7 @@ export class ActionExecutor {
     return this.wallClock().getTime();
   }
 
-  private endCapturedProcesses(targets: readonly WindowsProcessIdentity[], options?: WindowsSwitchEnd): Promise<WindowsProcessEnding> {
+  private endCapturedProcesses(targets: readonly WindowsProcessIdentity[], options?: WindowsEndOptions): Promise<WindowsProcessEnding> {
     return this.endProcesses(targets, options);
   }
 
