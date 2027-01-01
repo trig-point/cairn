@@ -168,6 +168,36 @@ void test("cleanup skips the lease when the check agent already exited", SOCKET_
   });
 });
 
+void test("cleanup requests a lease after the agent is replaced", SOCKET_TEST, async () => {
+  let plane!: FakePlane;
+  await withPlane({ initialBriefError: true, onRequest: message => {
+    if (message.type === "session.prompt" && message.requestId === "lane-start-brief") {
+      plane.broadcast({ ...GONE, reason: "snapshot-absent", replacedBy: { occurrenceId: "replacement", sessionId: "replacement-session" } });
+    }
+  }, requestReplies: message => message.type === "lease.claim" && message.requestId.startsWith("check-lease")
+    ? [{ type: "error", requestId: message.requestId, code: "already-owned", message: "Lease held" }] : undefined },
+  async world => {
+    plane = world.plane;
+    const result = await checkPlaneAgent(INPUT, {}, world.runtime);
+    assert.equal(result.cleanup, "unconfirmed", result.cleanupReason);
+    assert.equal(plane.received.filter(message => message.type === "lease.claim" && message.requestId.startsWith("check-lease")).length, 1);
+    assert.equal(kills(plane).length, 0);
+  });
+});
+
+void test("cleanup does not confirm a switched agent during a lease request", SOCKET_TEST, async () => {
+  await withPlane({ initialBriefError: true, requestReplies: message =>
+    message.type === "lease.claim" && message.requestId.startsWith("check-lease")
+      ? [{ ...GONE, reason: "snapshot-absent", switched: true },
+        { type: "error", requestId: message.requestId, code: "already-owned", message: "Lease held" }] : undefined },
+  async ({ plane, runtime }) => {
+    const result = await checkPlaneAgent(INPUT, {}, runtime);
+    assert.equal(result.cleanup, "unconfirmed", result.cleanupReason);
+    assert.equal(plane.received.filter(message => message.type === "lease.claim" && message.requestId.startsWith("check-lease")).length, 1);
+    assert.equal(kills(plane).length, 0);
+  });
+});
+
 void test("cleanup confirms departure while waiting for a lease", SOCKET_TEST, async () => {
   await withPlane({ initialBriefError: true, requestReplies: message =>
     message.type === "lease.claim" && message.requestId.startsWith("check-lease")

@@ -312,8 +312,9 @@ async function cleanupFailedCheck(plane: PlaneConnection | undefined, target: Ta
     note("No kill attempted: spawned identity is unavailable.");
     return { kind: "unconfirmed" };
   }
-  const departure = () => plane.history().find(message => message.type === "agent.gone"
-    && sameTarget(message, currentTarget(plane, target)));
+  const ended = (message: ServerMessage) => message.type === "agent.gone" && message.replacedBy === undefined
+    && message.switched === undefined && sameTarget(message, currentTarget(plane, target));
+  const departure = () => plane.history().find(ended);
   const alreadyGone = departure();
   if (alreadyGone !== undefined) {
     evidence.push(alreadyGone);
@@ -323,8 +324,8 @@ async function cleanupFailedCheck(plane: PlaneConnection | undefined, target: Ta
   const cleanupSignal = AbortSignal.any([signal(), stop.signal]);
   const killing = killAndObserve(plane, target, kill, cleanupSignal, () => undefined, evidence, note, wait)
     .then(() => ({ kind: "killed" as const }), (error: unknown) => ({ kind: "failed" as const, error }));
-  const watching = plane.waitFor(message => message.type === "agent.gone" && sameTarget(message, currentTarget(plane, target))
-    ? message : undefined, cleanupSignal).then(message => ({ kind: "reported" as const, message }),
+  const watching = plane.waitFor(message => ended(message) ? message : undefined, cleanupSignal)
+    .then(message => ({ kind: "reported" as const, message }),
     (error: unknown) => ({ kind: "watch-failed" as const, error }));
   try {
     const first = await Promise.race([watching, killing]);
