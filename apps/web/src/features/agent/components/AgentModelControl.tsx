@@ -10,7 +10,7 @@ type ModelSource = AgentRow["modelSource"];
 type ModelPick = { id: number; model: string; previous: string | undefined; sawUnconfirmed: boolean; worked: boolean };
 type Pending = { kind: "none" } | ({ kind: "pending" } & ModelPick);
 type Sending = { kind: "idle" } | ({ kind: "sending" } & ModelPick);
-type ModelState = { lastId: number; pending: Pending; sending: Sending; notice: string | null; reported: string | undefined; source: ModelSource };
+type ModelState = { lastId: number; pending: Pending; sending: Sending; notice: string | null; reported: string | undefined; source: ModelSource; agentKind: SupportedAgentKind | undefined };
 type ModelEvent =
   | { kind: "picked"; id: number; model: string; previous: string | undefined; source: ModelSource }
   | { kind: "answer"; id: number; reply: CommandReply; working: boolean }
@@ -19,38 +19,43 @@ type ModelEvent =
   | { kind: "idle"; id: number; model: string | undefined; source: ModelSource; agentKind: SupportedAgentKind | undefined; feed: AgentRow["feed"] };
 
 export function modelChangeReducer(state: ModelState, event: ModelEvent): ModelState {
-  const settle = (current: ModelState, picked: ModelPick, reported: string | undefined, kind: SupportedAgentKind | undefined): ModelState => {
+  const matches = (picked: ModelPick, reported: string | undefined, kind: SupportedAgentKind | undefined): boolean => {
     const wanted = kind === undefined ? undefined : modelMenuName(kind, picked.model);
     const actual = kind === undefined || reported === undefined ? undefined : modelMenuName(kind, reported);
-    const matches = reported === undefined || reported === picked.model || (wanted !== undefined && actual !== undefined
+    return reported === undefined || reported === picked.model || (wanted !== undefined && actual !== undefined
       && wanted.name === actual.name && (wanted.version === undefined || wanted.version === actual.version));
-    return { ...current, pending: { kind: "none" }, notice: current.notice ?? (matches ? null : "Model not changed") };
   };
+  const settle = (current: ModelState, picked: ModelPick, reported: string | undefined, kind: SupportedAgentKind | undefined): ModelState =>
+    ({ ...current, pending: { kind: "none" }, notice: current.notice ?? (matches(picked, reported, kind) ? null : "Model not changed") });
   switch (event.kind) {
     case "picked":
       if (event.id <= state.lastId) return state;
       return { ...state, lastId: event.id, notice: null, sending: { kind: "sending", id: event.id, model: event.model,
         previous: event.previous, sawUnconfirmed: event.source === "unconfirmed", worked: false } };
     case "answer": {
+      if (state.sending.kind !== "sending" || state.sending.id !== event.id) return state;
+      const sending = state.sending;
       const answer = (): ModelState => {
-        if (state.sending.kind !== "sending" || state.sending.id !== event.id) return state;
         const { reply } = event;
         const switched = reply.outcome === "delivered" || (reply.outcome === "refused"
           && (reply.reason === MODEL_SWITCH_NOTICES["default-changed"] || reply.reason === MODEL_SWITCH_NOTICES["default-unchecked"]));
-        if (switched) return { ...state, sending: { kind: "idle" }, pending: { ...state.sending, kind: "pending", worked: event.working },
+        if (switched) return { ...state, sending: { kind: "idle" }, pending: { ...sending, kind: "pending", worked: event.working },
           notice: reply.outcome === "refused" ? reply.reason : null };
         return { ...state, sending: { kind: "idle" }, notice: reply.outcome === "menu-open" ? "A menu is open on the agent"
           : reply.outcome === "refused" ? reply.reason : "Model change unknown" };
       };
-      return answer();
+      const next = answer();
+      return next.pending.kind === "pending" && next.source === "live" && next.reported !== undefined
+        && next.reported !== next.pending.previous && matches(next.pending, next.reported, next.agentKind)
+        ? settle(next, next.pending, next.reported, next.agentKind) : next;
     }
     case "reading": {
       const reading = (): ModelState => {
         const active = state.sending.kind === "sending" ? state.sending.id : state.pending.kind === "pending" ? state.pending.id : state.lastId;
         if (event.id !== active) return state;
         const reported = event.model === UNRECORDED_LAUNCH_VALUE || event.model === "" ? undefined : event.model;
-        if (reported === state.reported && event.source === state.source) return state;
-        const next = { ...state, reported, source: event.source };
+        if (reported === state.reported && event.source === state.source && event.agentKind === state.agentKind) return state;
+        const next = { ...state, reported, source: event.source, agentKind: event.agentKind };
         if (state.sending.kind === "sending") return event.source !== "unconfirmed" ? next
           : { ...next, sending: { ...state.sending, sawUnconfirmed: true } };
         if (state.pending.kind !== "pending") return next;
@@ -82,7 +87,7 @@ export function AgentModelControl({ offer, reason, model, modelSource, agent, no
   noticeTarget: HTMLElement | null;
 }): React.JSX.Element | null {
   const [state, dispatch] = useReducer(modelChangeReducer, { lastId: 0, sending: { kind: "idle" }, pending: { kind: "none" }, notice: null,
-    reported: model === UNRECORDED_LAUNCH_VALUE || model === "" ? undefined : model, source: modelSource });
+    reported: model === UNRECORDED_LAUNCH_VALUE || model === "" ? undefined : model, source: modelSource, agentKind: agent.agentKind });
   const nextId = useRef(0);
   const latestAgent = useRef(agent);
   latestAgent.current = agent;

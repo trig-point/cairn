@@ -21,7 +21,7 @@ before(async () => {
 }, { timeout: WEB_TEST_HANG_CEILING_MS });
 
 const initialModel = (): ModelMemory => ({ lastId: 0, pending: { kind: "none" }, sending: { kind: "idle" },
-  notice: null, reported: "sonnet", source: "live" });
+  notice: null, reported: "sonnet", source: "live", agentKind: "claude" });
 const applyModel = (state: ModelMemory, ...events: ModelEvent[]): ModelMemory => events.reduce(reduceModel, state);
 const picked = (id: number, model: string, source: "live" | "unconfirmed" = "live"): ModelEvent =>
   ({ kind: "picked", id, model, previous: "sonnet", source });
@@ -31,7 +31,21 @@ const reading = (id: number, model: string, source: "live" | "unconfirmed"): Mod
 const working = (id: number, background = false): ModelEvent => ({ kind: "work", id, background, feed: "live" });
 const resting = (id: number, model: string, source: "live" | "unconfirmed"): ModelEvent =>
   ({ kind: "idle", id, model, source, agentKind: "claude", feed: "live" });
-
+void test("A live reading before delivery confirms the delivered pick", () => {
+  const state = applyModel(initialModel(), picked(1, "opus"), reading(1, "claude-opus-5-6", "live"), delivered(1));
+  assert.equal(state.pending.kind, "none");
+  assert.equal(state.notice, null);
+  for (const [model, source, choice] of [["opus", "unconfirmed", "opus"], [UNRECORDED_LAUNCH_VALUE, "live", "opus"],
+    ["sonnet", "live", "sonnet"], ["haiku", "live", "opus"]] as const) {
+    assert.equal(applyModel(initialModel(), picked(1, choice), reading(1, model, source), delivered(1)).pending.kind, "pending");
+  }
+});
+void test("A live reading before a refusal confirms the earlier pick", () => {
+  const state = applyModel(initialModel(), picked(1, "opus"), delivered(1), picked(2, "sonnet"), reading(2, "opus", "live"),
+    { kind: "answer", id: 2, reply: { outcome: "refused", reason: "Not in the model menu" }, working: false });
+  assert.equal(state.pending.kind, "none");
+  assert.equal(state.notice, "Not in the model menu");
+});
 void test("A refused later pick preserves the delivered pick and its refusal", () => {
   const state = applyModel(initialModel(), picked(1, "opus"), delivered(1), picked(2, "haiku", "unconfirmed"),
     { kind: "answer", id: 2, reply: { outcome: "refused", reason: "Not in the model menu" }, working: false });
@@ -40,17 +54,14 @@ void test("A refused later pick preserves the delivered pick and its refusal", (
   assert.equal(state.notice, "Not in the model menu");
   assert.equal(state.sending.kind, "idle");
 });
-
 void test("A reading during a later send cannot settle that pick", () => {
   const state = applyModel(initialModel(), picked(1, "opus"), delivered(1), picked(2, "haiku", "unconfirmed"), reading(2, "haiku", "live"));
   assert.equal(state.sending.kind, "sending");
   assert.equal(state.pending.kind, "pending");
   if (state.pending.kind === "pending") assert.equal(state.pending.model, "opus");
   const accepted = applyModel(state, delivered(2));
-  assert.equal(accepted.pending.kind, "pending");
-  if (accepted.pending.kind === "pending") assert.equal(accepted.pending.model, "haiku");
+  assert.equal(accepted.pending.kind, "none");
 });
-
 void test("Default model notices survive the answer until the next pick", () => {
   for (const reason of [MODEL_SWITCH_NOTICES["default-changed"], MODEL_SWITCH_NOTICES["default-unchecked"]]) {
     const switched = applyModel(initialModel(), picked(1, "opus"), { kind: "answer", id: 1, reply: { outcome: "refused", reason }, working: false });
@@ -61,7 +72,6 @@ void test("Default model notices survive the answer until the next pick", () => 
     assert.equal(applyModel(answered, picked(2, "haiku")).notice, null);
   }
 });
-
 void test("An unknown reported model uses the placeholder", () => {
   const state = applyModel(initialModel(), reading(0, UNRECORDED_LAUNCH_VALUE, "live"));
   assert.equal(state.reported, undefined);
@@ -72,14 +82,12 @@ void test("An unknown reported model uses the placeholder", () => {
   }));
   assert.match(markup, /value=""[^>]*selected=""[^>]*>Model unknown/u);
 });
-
 void test("A live answer after the last pick settles it", () => {
   const state = applyModel(initialModel(), picked(1, "opus"), delivered(1), reading(1, "sonnet", "unconfirmed"),
     picked(2, "sonnet", "unconfirmed"), delivered(2), reading(2, "sonnet", "live"));
   assert.equal(state.pending.kind, "none");
   assert.equal(state.notice, null);
 });
-
 void test("Live idle after foreground work settles the reported model", () => {
   const state = applyModel(initialModel(), picked(1, "opus"), delivered(1), working(1), resting(1, "sonnet", "live"));
   assert.equal(state.pending.kind, "none");
@@ -89,14 +97,12 @@ void test("Live idle after foreground work settles the reported model", () => {
   assert.equal(disconnected.pending.kind, "pending");
   assert.equal(applyModel(disconnected, resting(1, "sonnet", "live")).notice, "Model not changed");
 });
-
 void test("Background work alone does not settle a model pick", () => {
   const state = applyModel(initialModel(), picked(1, "opus"), working(1), delivered(1), resting(1, "sonnet", "live"),
     working(1, true), resting(1, "sonnet", "live"));
   assert.equal(state.pending.kind, "pending");
   assert.equal(state.notice, null);
 });
-
 void test("Unconfirmed idle does not settle a model pick", () => {
   const state = applyModel(initialModel(), picked(1, "opus"), delivered(1), reading(1, "sonnet", "unconfirmed"), working(1), resting(1, "sonnet", "unconfirmed"));
   assert.equal(state.pending.kind, "pending");
@@ -104,13 +110,11 @@ void test("Unconfirmed idle does not settle a model pick", () => {
   assert.equal(answered.pending.kind, "none");
   assert.equal(answered.notice, null);
 });
-
 void test("A model alias matches the reported version", () => {
   const state = applyModel(initialModel(), picked(1, "opus"), delivered(1), working(1), resting(1, "claude-opus-5-6", "live"));
   assert.equal(state.pending.kind, "none");
   assert.equal(state.notice, null);
 });
-
 void test("A stale reply or reading cannot change a later pick", () => {
   const state = applyModel(initialModel(), picked(1, "opus"), picked(2, "haiku"), delivered(1), reading(1, "opus", "live"));
   assert.equal(state.sending.kind, "sending");
