@@ -61,7 +61,7 @@ function remotePort(settlement: Settlement, capabilities: readonly UplinkActionN
 }
 
 /** The target's real terminal: what it shows now, and what Herdr says of it. */
-type Pane = { screen: string; kind: SupportedAgentKind | undefined; status: string; name?: string; sessionId?: null; clock: SteppedClock;
+type Pane = { screen: string; kind: SupportedAgentKind | undefined; status: string; name?: string; sessionId?: null; clock: SteppedClock; unconfirmed?: boolean;
   read?: () => Promise<string>; recent?: string; unreadable?: boolean; offFeed?: boolean; offline?: boolean; reconnected?: () => void };
 
 /**
@@ -81,6 +81,7 @@ function handlerOver(remote: RemoteInputPort, inputState?: AgentStateMessage["st
     locator: { locate: () => pane?.offFeed ? undefined : ({ paneId: PANE_ID, ...(pane === undefined ? {} : { occurrenceId: "occurrence-a" }) }) },
     occurrenceLocator: { locateOccurrence: () => pane?.offFeed ? undefined : ({ paneId: PANE_ID, agentId: "agent-a", sessionId: SESSION_ID,
       ...(pane === undefined ? {} : { agentKind: pane.kind, agentStatus: pane.status, name: pane.name, ...(pane.sessionId === null ? { sessionId: null } : {}) }) }) },
+    inputUnconfirmedForAgent: () => pane?.unconfirmed === true,
     ...(pane === undefined ? {} : { readScreen: () => pane.read?.() ?? (pane.unreadable ? Promise.reject(new Error("read failed")) : Promise.resolve(pane.screen)), occupiedLineReason,
       isConnectedFor: () => pane.offline !== true, onReconnect: (_nodeId: string, listener: () => void) => { pane.reconnected = listener; return () => undefined; } }),
     port: {
@@ -491,6 +492,29 @@ void test("a report over an occupied line waits without the lease and is typed o
     clock.advance(OCCUPIED_LINE_RETRY_MS);
     await drainMicrotasks();
     assert.deepEqual([payloads, outcomes], [[sentReport], ["written"]], label);
+  }
+});
+
+void test("reports and notices refused during idle confirmation are retried once the read settles", hang, async () => {
+  const held = [];
+  for (const delivery of ["report", "notice"] as const) {
+    const pane = { ...restingPane("claude", CLAUDE_EMPTY), unconfirmed: true };
+    const { reports, payloads, leases, clock } = noticeReportPath("", false, true, () => [], pane);
+    const outcomes: string[] = [];
+    reports.onReportAttempts({ queued: () => undefined, settled: (_id, outcome) => outcomes.push(outcome) });
+    if (delivery === "notice") reports.submitNotice(noticeTarget, noticeText, { settled: outcome => outcomes.push(outcome) });
+    else reports.submit(reportMessage, senderContext);
+    await drainMicrotasks();
+    held.push({ delivery, pane, payloads, outcomes, leases, clock, before: [payloads.length, outcomes.length, leases.heldLeases().length] });
+  }
+  assert.deepEqual(held.map(({ delivery, before }) => [delivery, ...before]), [["report", 0, 0, 0], ["notice", 0, 0, 0]]);
+  for (const { delivery, pane, payloads, outcomes, leases, clock } of held) {
+    pane.unconfirmed = false;
+    clock.advance(OCCUPIED_LINE_RETRY_MS);
+    await drainMicrotasks();
+    assert.equal(payloads.length, 1, delivery);
+    assert.deepEqual(outcomes, ["written"], delivery);
+    assert.deepEqual(leases.heldLeases(), [], delivery);
   }
 });
 

@@ -240,6 +240,20 @@ void test("Compact refuses while a confirmed idle pane is being reread", async (
   });
 });
 
+void test("Compact rechecks input after both writes have waited their turn", async (context) => {
+  const recorded = [];
+  for (const step of ["question", "compact"] as const) {
+    const agent = idleAgent();
+    const press = host(context, await storePath(context), { agent, beforeClaim: prompt => {
+      if ((prompt === "/compact" ? "compact" : "question") === step) agent.state = "unknown";
+    } });
+    press.presses.start("press-1", TARGET, SENDER);
+    await press.ended;
+    recorded.push([step, press.commands(), press.view()?.reason]);
+  }
+  assert.deepEqual(recorded, [["question", [], "send-refused"], ["compact", ["question"], "send-refused"]]);
+});
+
 void test("a second press cancels before /compact is sent and is too late after", async (context) => {
   await context.test("before", async (nested) => {
     const press = host(nested, await storePath(nested), { onSend: (text) => { if (text === "/compact") press.presses.cancel(TARGET); } });
@@ -384,8 +398,8 @@ void test("handoff timeout reports the last proof and logs failed reads once", a
     ["pending", "unknown", "Conversation unreadable"],
   ] as const) {
     const agent = idleAgent();
-    const press = host(context, await storePath(context), { agent, handoff: [reading], ...(proofFailure === undefined ? {} : { proofFailure }),
-      onSend: () => { agent.state = "running"; } });
+    const press = host(context, await storePath(context), { agent, handoff: [() => { agent.state = "running"; return reading; }],
+      ...(proofFailure === undefined ? {} : { proofFailure }) });
     press.presses.start("press-1", TARGET, SENDER);
     await press.ended;
     assert.equal(press.now(), 900_000);
@@ -404,8 +418,8 @@ void test("handoff timeout reports the last proof and logs failed reads once", a
 
 void test("compaction times out after ten minutes while the agent works", async (context) => {
   const agent = idleAgent();
-  const press = host(context, await storePath(context), { agent, compaction: ["pending"],
-    onSend: () => { agent.state = "running"; } });
+  const press = host(context, await storePath(context), { agent,
+    compaction: [() => { agent.state = "running"; return "pending"; }] });
   press.presses.start("press-1", TARGET, SENDER, true);
   await press.ended;
   assert.equal(press.now(), 600_000);

@@ -1015,7 +1015,7 @@ void test("resting panes confirm a bad read without publishing a transient chang
           assert.equal(reader.pendingCount, 1, fixture.agent);
           reader.settleOldest(next === "empty" ? fixture.screen : PLAIN_SHELL_SCREEN);
           await clock.flush();
-          assert.equal(consumer.inputUnconfirmedForAgent("machine-a", AGENT_ID), false);
+          assert.equal(consumer.inputUnconfirmedForAgent("machine-a", AGENT_ID), next !== "empty");
           if (next === "empty") assert.equal(browser.messages.length, frameCount, fixture.agent);
           else assert.equal(shown()?.unknownReason, "prompt-unrecognized", fixture.agent);
         }
@@ -1058,7 +1058,7 @@ void test("resting panes confirm a bad read without publishing a transient chang
 });
 
 void test("a reconnect drops the idle display when discovery expires without a read", () => withFakeClock(async (clock) => {
-  const harness = createQuestionHarness();
+  const harness = createQuestionHarness({ now: () => clock.now() });
   const browser = browserFeed(harness);
   const { reader, source, consumer } = harness;
   const snapshot = agentList([waitingAgent("idle")]);
@@ -1088,6 +1088,123 @@ void test("a reconnect drops the idle display when discovery expires without a r
     assert.equal(lastAgentState(browser.messages, AGENT_ID)?.state, "waiting");
     source.emit(agentList([waitingAgent("blocked")]));
     assert.equal(lastAgentState(browser.messages, AGENT_ID)?.state, "blocked");
+  } finally { browser.stop(); harness.close(); }
+}));
+
+void test("renames and Cairn ID changes preserve idle, pending reads and open question identity", async () => {
+  const identity = "0d64dda8-17ab-4b62-85f2-726fb7ad7261";
+  for (const change of [{ name: "renamed" }, { cairn_agent_id: identity }, { cairn_agent_id: null }] as const) {
+    for (const initial of ["idle", "holding", "question"] as const) {
+      await withFakeClock(async clock => {
+        const harness = createQuestionHarness({ now: () => clock.now() });
+        const { source, reader, consumer } = harness;
+        const startingId = "cairn_agent_id" in change && change.cairn_agent_id === null ? identity : null;
+        const agent = waitingAgent("idle", { cairn_agent_id: startingId, state_change_seq: 1 });
+        const emit = (snapshot = agent) => source.emit(agentList([snapshot]));
+        try {
+          source.open(1);
+          reader.screens.set(PANE_ID, initial === "question" ? CLAUDE_QUESTION_SCREEN : CLAUDE_EMPTY_PROMPT_SCREEN);
+          emit();
+          await clock.flush();
+          if (initial === "holding") {
+            reader.unreadablePanes.add(PANE_ID);
+            emit({ ...agent, state_change_seq: 2 });
+            await clock.flush();
+          }
+          const before = latestAgentStateFrame(harness);
+          assert.ok(before);
+          assert.equal(before.state, initial === "question" ? "question" : "waiting");
+          reader.manual = true;
+          emit({ ...agent, ...change, state_change_seq: initial === "holding" ? 2 : 1 });
+          assert.equal(latestAgentStateFrame(harness)?.state, before.state);
+          assert.equal(latestAgentStateFrame(harness)?.questionId, before.questionId);
+          assert.equal(consumer.inputUnconfirmedForAgent("machine-a", AGENT_ID), initial === "holding");
+          assert.equal(reader.pendingCount, 0);
+        } finally { harness.close(); }
+      });
+    }
+  }
+});
+
+void test("a reconnect to the same session in a different pane starts unread", () => withFakeClock(async clock => {
+  const { source, reader, consumer, close } = createQuestionHarness({ now: () => clock.now() });
+  try {
+    source.open(1);
+    reader.screens.set(PANE_ID, CLAUDE_EMPTY_PROMPT_SCREEN);
+    source.emit(agentList([waitingAgent("idle")]));
+    await clock.flush();
+    source.close("link interrupted");
+    reader.manual = true;
+    source.open(2);
+    source.emit(agentList([waitingAgent("idle", { pane_id: "pane-moved" })]));
+    assert.equal(consumer.getRoster()[0]?.message.unknownReason, "screen-pending");
+    assert.equal(consumer.inputUnconfirmedForAgent("machine-a", AGENT_ID), false);
+  } finally { close(); }
+}));
+
+void test("a reconnect and a discarded read cannot extend an idle hold past its deadline", () => withFakeClock(async clock => {
+  const harness = createQuestionHarness({ now: () => clock.now() });
+  const browser = browserFeed(harness);
+  const { source, reader, consumer } = harness;
+  const snapshot = waitingAgent("idle", { state_change_seq: 1 });
+  const deadline = QUESTION_DISCOVERY_SCHEDULE_MS.at(-1)!;
+  try {
+    source.open(1);
+    reader.screens.set(PANE_ID, CLAUDE_EMPTY_PROMPT_SCREEN);
+    source.emit(agentList([snapshot]));
+    await clock.flush();
+    reader.manual = true;
+    source.close("link interrupted");
+    source.open(2);
+    source.emit(agentList([snapshot]));
+    await clock.advance(deadline - QUESTION_TRACKING_INTERVAL_MS);
+    source.close("link interrupted again");
+    source.open(3);
+    source.emit(agentList([snapshot]));
+    assert.equal(lastAgentState(browser.messages, AGENT_ID)?.state, "waiting");
+    reader.settleOldest();
+    await clock.flush();
+    assert.equal(reader.pendingCount, 1);
+    reader.failOldest();
+    await clock.flush();
+    await clock.advance(QUESTION_DISCOVERY_SCHEDULE_MS[1]!);
+    assert.equal(reader.pendingCount, 1);
+    source.open(4);
+    reader.settleOldest();
+    await clock.flush();
+    assert.equal(lastAgentState(browser.messages, AGENT_ID)?.state, "waiting");
+    await clock.advance(QUESTION_TRACKING_INTERVAL_MS - QUESTION_DISCOVERY_SCHEDULE_MS[1]!);
+    assert.equal(lastAgentState(browser.messages, AGENT_ID)?.unknownReason, "screen-unreadable");
+    assert.equal(consumer.inputUnconfirmedForAgent("machine-a", AGENT_ID), true);
+  } finally { browser.stop(); harness.close(); }
+}));
+
+void test("the last discovery read can fail and its confirmation has a deadline", () => withFakeClock(async clock => {
+  const harness = createQuestionHarness({ now: () => clock.now() });
+  const browser = browserFeed(harness);
+  const { source, reader, consumer } = harness;
+  try {
+    source.open(1);
+    reader.screens.set(PANE_ID, CLAUDE_EMPTY_PROMPT_SCREEN);
+    source.emit(agentList([waitingAgent("idle")]));
+    await clock.advance(QUESTION_DISCOVERY_SCHEDULE_MS.at(-2)!);
+    reader.manual = true;
+    await clock.advance(QUESTION_TRACKING_INTERVAL_MS);
+    reader.failOldest();
+    await clock.flush();
+    assert.equal(lastAgentState(browser.messages, AGENT_ID)?.state, "waiting");
+    const retryDelay = QUESTION_DISCOVERY_SCHEDULE_MS[1]!;
+    await clock.advance(retryDelay);
+    assert.equal(reader.pendingCount, 1);
+    const reads = reader.requests.length;
+    source.open(2);
+    reader.settleOldest();
+    await clock.flush();
+    assert.equal(reader.pendingCount, 0);
+    await clock.advance(QUESTION_TRACKING_INTERVAL_MS - retryDelay);
+    assert.equal(reader.requests.length, reads);
+    assert.equal(lastAgentState(browser.messages, AGENT_ID)?.unknownReason, "screen-unreadable");
+    assert.equal(consumer.inputUnconfirmedForAgent("machine-a", AGENT_ID), true);
   } finally { browser.stop(); harness.close(); }
 }));
 

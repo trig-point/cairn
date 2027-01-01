@@ -24,6 +24,7 @@ import {
 } from "../src/input/index.ts";
 import { TEST_HANG_CEILING_MILLISECONDS } from "./helpers.mts";
 import { FeedConsumer } from "../src/feed/consumer.ts";
+import { sessionInputFeed } from "../src/compose.ts";
 import type { RawAgentSnapshot } from "../src/feed/index.ts";
 import { CLAUDE_EMPTY_PROMPT_SCREEN, ScriptedFeedSource, agentList, createQuestionHarness, rawAgent, withFakeClock } from "./feed-question-harness.mts";
 
@@ -609,34 +610,43 @@ void test("a prompt that first arrives after the reconnect with the old occurren
   fixture.assertDelivered([await fixture.clock.run(fixture.send("late"))], ["late"]);
 }));
 
-void test("an automated prompt cannot send to a reconnected pane before its idle read", () => withFakeClock(async (clock) => {
-  const { source, consumer, reader, close } = createQuestionHarness({ nodeId: LEASE_KEY.nodeId });
+void test("session and occurrence prompts refuse after repeated reconnects during idle confirmation", () => withFakeClock(async (clock) => {
+  const { source, consumer, reader, close } = createQuestionHarness({ nodeId: LEASE_KEY.nodeId, now: () => clock.now() });
   const registry = createRegistry();
   const port = new FakePort();
   const epoch = claimLease(registry, "owner-a");
   const inputClock = createFakeMonotonicClock();
-  const handler = createHandlerWithRegistry(registry, consumer, port, {
+  const inputFeed = sessionInputFeed(consumer);
+  const handler = createHandlerWithRegistry(registry, inputFeed.locator, port, {
     readRecent: () => Promise.resolve([...port.promptCalls.map((call) => call.prompt), CLAUDE_EMPTY_PROMPT_SCREEN].join("\n")),
   }, {
-    occurrenceLocator: consumer,
+    ...inputFeed,
     now: inputClock.now, timer: inputClock.timer,
-    inputUnconfirmedForAgent: (nodeId, agentId) => consumer.inputUnconfirmedForAgent(nodeId, agentId),
   });
-  const snapshot = agentList([rawAgent("a", { agent_status: "idle" })]);
+  const snapshot = rawAgent("a", { agent_status: "idle" });
   try {
     reader.screens.set("pane-a", CLAUDE_EMPTY_PROMPT_SCREEN);
     source.open(1);
-    source.emit(snapshot);
+    source.emit(agentList([snapshot]));
     await clock.flush();
     reader.manual = true;
-    source.close("link interrupted");
-    source.open(2);
-    source.emit(snapshot);
-    const occurrenceId = consumer.locateSession(LEASE_KEY.nodeId, LEASE_KEY.sessionId)?.occurrenceId;
-    assert.ok(occurrenceId);
-    const response = await inputClock.run(handler.handleClientMessage(createPromptMessage({ epoch, occurrenceId }), "owner-a",
-      undefined, undefined, undefined, "automation"));
-    assertErrorResponse(response, "operator-session-required");
+    source.emit(agentList([{ ...snapshot, state_change_seq: 1 }]));
+    reader.failOldest();
+    await clock.flush();
+    for (const generation of [2, 3]) {
+      source.close("link interrupted");
+      source.open(generation);
+      source.emit(agentList([snapshot]));
+      const occurrenceId = consumer.locateSession(LEASE_KEY.nodeId, LEASE_KEY.sessionId)?.occurrenceId;
+      assert.ok(occurrenceId);
+      assert.equal(inputFeed.locator.locate(LEASE_KEY.nodeId, LEASE_KEY.sessionId)?.agentId, snapshot.terminal_id);
+      for (const target of [{}, { occurrenceId }]) {
+        const reply = await inputClock.run(handler.handleClientMessage(createPromptMessage({ epoch, ...target }), "owner-a",
+          undefined, undefined, undefined, "automation"));
+        assertErrorResponse(reply, "operator-session-required");
+        assert.deepEqual(port.promptCalls, []);
+      }
+    }
     assert.deepEqual(port.promptCalls, []);
   } finally { close(); }
 }));

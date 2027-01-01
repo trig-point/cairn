@@ -556,7 +556,8 @@ export class ReportPrompts {
         notice: attempt.context.laneNodeId === NOTICE_SENDER && attempt.notice?.respectDraft !== true,
         respectDraft: attempt.notice?.respectDraft,
         ...(attempt.notice?.beforeDispatch === undefined ? {} : { beforeDispatch: attempt.notice.beforeDispatch }),
-        onLineOccupied: () => { if (canHold) retry = "line"; }, ...(sender === undefined ? {} : { sender }) },
+        onLineOccupied: () => { if (canHold) retry = "line"; }, onInputUnconfirmed: () => { retry = "line"; },
+        ...(sender === undefined ? {} : { sender }) },
     ).then((response) => {
       if (retry && this.retryUnwritten(attempt, response, retry)) return;
       this.complete(key, attempt, response);
