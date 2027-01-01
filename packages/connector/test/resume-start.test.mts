@@ -16,6 +16,7 @@ import { AGENT_SWITCH_REFUSALS, parseConnectorFrame, parseSidecarFrame, type Con
 import { HerdrDaemonClientError, HerdrDaemonResponseError, type DaemonRequestOptions } from "@cairn/herdr-client";
 
 import {
+  AgentIdentityCache,
   deleteAgentIdentity,
   rewriteIdentityHints,
   readAgentIdentities,
@@ -331,8 +332,9 @@ async function world(t: test.TestContext, options: Readonly<{
   const laneBin = join(directory, "lane-bin");
   if (options.githubLane ?? options.windowsLane !== undefined) await mkdir(laneBin);
   const finds: Array<Readonly<{ kind: string; sessionId: string; resolvedDirectory: string; aliases: readonly string[] }>> = [];
+  const identityCache = new AgentIdentityCache(path, () => undefined);
   const identities: AgentIdentityPort = {
-    herdrSession: "default",
+    herdrSession: "default", peek: () => identityCache.current(),
     ...hookTrustPort(options.codexHookTrust),
     ...switchIdentityPort(path, options.switchReader),
     read: async () => await readAgentIdentities(path),
@@ -4581,4 +4583,32 @@ void test("a later Codex speed change takes precedence over the saved launch", a
   assert.equal(harness.reply().outcome, "ok", JSON.stringify(harness.reply()));
   const args = harness.daemon.starts[0]?.args as string[];
   assert.deepEqual(args.filter(argument => argument.startsWith("service_tier=")), ["service_tier=default"]);
+});
+
+void test("the daemon admission guard holds an automatic resume and leaves a manual resume available", posixLane, async context => {
+  for (const unasked of [true, false]) {
+    const harness = await world(context, { gatewayMember: "configured", trustWorkspace: true,
+      codexHookTrust: () => Promise.resolve({ flags: [], message: "none", reviewNotNeeded: true as const }) });
+    harness.daemon.cwd = harness.directory;
+    context.mock.method(harness.executor as unknown as { resolvePaneExecutable(): Promise<unknown> }, "resolvePaneExecutable", () =>
+      Promise.resolve({ executable: "/opt/codex", context: { cwd: harness.directory, environment: { CODEX_HOME: harness.directory } } }));
+    const target = restoreTarget(harness.directory);
+    await recordAgentIdentity(harness.path, keptIdentity("codex", { ...previousPane, lastBoundTerminalId: "term-old",
+      harnessEnd: { id: "e14eeab5-9695-4dd0-be8f-5c7a7ed24d02", markedAtMs: 1, phase: "pending", children: null,
+        target: { paneId: "w0:p1", terminalId: "term-old", sessionId: target.sessionId, process: { pid: 10, startedAtMs: 100 } } } }), []);
+    const request = harness.daemon.request.bind(harness.daemon);
+    context.mock.method(harness.daemon, "request", async (...args: Parameters<typeof request>) => {
+      if (args[1] === "agent.start" || args[1] === "pane.send_input") {
+        const verdict = args[4]?.admission?.admit();
+        if (verdict !== undefined && verdict.kind !== "ok") {
+          throw new HerdrDaemonClientError("admission-refused", "fixture admission refused", undefined, verdict);
+        }
+      }
+      return await request(...args);
+    });
+    const tried = harness.resume({ ...target, ...(unasked ? { unasked: true as const } : {}) }, 0);
+    if (unasked) await assert.rejects(tried, (error: unknown) => error instanceof LocalResumeRefusal && error.code === "source-held");
+    else await tried;
+    assert.equal(harness.daemon.starts.length, unasked ? 0 : 1, harness.diagnostics.join("\n"));
+  }
 });

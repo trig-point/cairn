@@ -18,6 +18,7 @@ import {
   completeAgentSwitch,
   saveAgentSwitch,
   updateAgentSwitch,
+  updateHarnessEnd,
   type SavedSwitch,
   type AgentIdentityRecord,
   type IdentityDecision,
@@ -2886,4 +2887,59 @@ void test("a rapid Muse resume can commit before the second list confirms the ol
   made.state.museMode = sinceMs => Promise.resolve(resumedAt < sinceMs ? undefined : "bypass");
   await made.list([shellPane()], [{ ...agent(1), agent: "muse", agent_session: tuple }]);
   assert.equal((await made.stored()).switch, undefined);
+});
+
+function heldHarnessEnd(source: AgentIdentityRecord, process = { pid: 11, startedAtMs: 100 }) {
+  return { id: "41d2919e-c45a-4c47-be18-7cc2271313bb", phase: "pending", markedAtMs: 1, children: null,
+    target: { paneId: "w1:p1", terminalId: source.lastBoundTerminalId!, sessionId: source.tuple.value, process } } as const;
+}
+
+void test("ordinary restore skips a held occurrence and starts its later replacement", async context => {
+  const source = record(1);
+  const hold = heldHarnessEnd(source);
+  const made = await rig(context, [{ ...source, harnessEnd: hold }, record(2)]);
+  await made.list([pane(1), pane(2)]);
+  assert.deepEqual(made.state.started.map(target => target.sessionId), [sessionOf(2)]);
+  assert.equal(made.state.takes, 1);
+  made.rewrite([{ cairnAgentId: source.cairnAgentId, attached: { cwd: FOLDER,
+    harnessEndRead: { id: hold.id, process: { ...hold.target.process, startedAtMs: 200 } } } }]);
+  await made.list([pane(1), pane(2)]);
+  assert.deepEqual(made.state.started.map(target => target.sessionId), [sessionOf(2), sessionOf(1)]);
+});
+
+void test("restore rechecks a harness hold under the attempt write", async context => {
+  const source = record(1);
+  const held = heldHarnessEnd(source);
+  let install: () => Promise<void> = () => assert.fail("store unavailable");
+  const made = await rig(context, [source], { processInfo: async () => { await install(); return SHELL; } });
+  install = async () => { await updateHarnessEnd(made.path, source.cairnAgentId, () => held); };
+  await made.list([pane(1)]);
+  assert.equal(await made.tried(1), undefined);
+  assert.deepEqual(made.state.started, []);
+});
+
+void test("an already stored permission switch cannot restart a held occurrence", async context => {
+  const source = record(1, { lastBoundTerminalId: "new-1", switch: goneSwitch() });
+  const made = await rig(context, [{ ...source, harnessEnd: heldHarnessEnd(source) }], { gate: undefined });
+  await made.list([shellPane()]);
+  assert.equal(made.state.started.length, 0);
+  await updateHarnessEnd(made.path, source.cairnAgentId, () => null);
+  await made.list([shellPane()]);
+  assert.deepEqual(made.state.started.map(target => target.sessionId), [sessionOf(1)]);
+});
+
+void test("the binder keeps an unread occurrence held and records a proved replacement", async context => {
+  const original = record(1);
+  const hold = heldHarnessEnd(original);
+  const source = { ...original, harnessEnd: hold };
+  const made = await rig(context, [source]);
+  const shown = { ...agent(1, "old-1"), cwd: FOLDER };
+  const view = { panes: [pane(1, { terminalId: "old-1" })], run: undefined, counts: { since: new Map() }, nowMs: 2 };
+  const stamped = (readAtMs: number) => stampFeedEvent({ event: "agent.list", agents: [shown] }, { kind: "ok", records: [source] },
+    "default", () => ({ listedSession: source.tuple.value, readAtMs, process: { pid: 11, startedAtMs: 200 } }), view);
+  assert.equal(stamped(1).attachments.length, 0);
+  await rewriteIdentityHints(made.path, stamped(2).changes);
+  const stored = await readAgentIdentities(made.path);
+  assert.ok(stored.kind === "ok");
+  assert.deepEqual(stored.records[0]?.attached?.harnessEndRead, { id: hold.id, process: { pid: 11, startedAtMs: 200 } });
 });
