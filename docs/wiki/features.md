@@ -90,10 +90,10 @@ the oldest message go first.
   comes back and the composer says `Photo not added` until you edit it.
 - A Claude Code agent's page has **Lower effort** and **Raise effort** buttons, which step the
   agent's effort down or up while it is idle or working.
-- A Claude Code agent's page has a **Compact** button on a machine that takes session commands.
-  It sends `/compact`, which frees context and keeps the same conversation. It is off while the
-  agent works, while a question or approval is open, and whenever the message box cannot send.
-  The page says `Compacted` once the conversation shows the new compaction.
+- On a Claude Code agent's page, press **Compact** to update the handoff before compacting.
+  The page shows **Updating handoff**, then **Compacting**. Press **Cancel Compact** before
+  the command is sent. If Compact ends before sending the command, the page explains why and
+  offers **Compact anyway**. Compact needs an idle agent, an empty input line, and no open question.
 - Beside it, **New conversation** asks first, then sends `/clear`. The chat shows a
   `Session changed` line once the agent reports the new conversation. After a reload only the new
   conversation is shown. The old one stays in the folder's resume list, and unsent text stays in
