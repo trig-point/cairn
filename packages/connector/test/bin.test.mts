@@ -1511,6 +1511,10 @@ void test("a configured canonical connector opens its durable store and recovers
 // One connector also shows the live tool report: another one passes this file's PowerShell start allowance.
 void test("the connector finishes an unfinished move at start, follows the host's next one, answers why it refused another and takes the end of one it was left out of, and each heartbeat names Claude's tool as the file holds it now", async (context) => {
   const root = await realpath(await mkdtemp(join(tmpdir(), "cairn-follow-gateways-")));
+  // Gemini's tool registration uses the home directory, so keep it inside the fixture.
+  context.mock.method(os, "homedir", () => root);
+  syncBuiltinESMExports();
+  context.after(() => { context.mock.restoreAll(); syncBuiltinESMExports(); });
   const nodeId = "following-member";
   const credentialPath = join(root, "machine.json");
   await writeFile(credentialPath, JSON.stringify({ nodeId, secret: "following-member-test-secret" }));
