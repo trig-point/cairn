@@ -333,6 +333,10 @@ function isResting(status: DaemonAgentStatus): boolean {
   return status === "idle" || status === "done";
 }
 
+function refusesUnconfirmedIdle(status: DaemonAgentStatus, read: IdleRead | undefined): boolean {
+  return read !== undefined && isResting(status);
+}
+
 /** What a completing read must still match before it may touch the tracker. */
 type QuestionReadTag = Readonly<{
   paneId: string;
@@ -1977,7 +1981,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
       state,
       message,
       screenMessage,
-      unconfirmedIdle: idleRead !== undefined && isResting(snapshot.agent_status),
+      unconfirmedIdle: refusesUnconfirmedIdle(snapshot.agent_status, idleRead),
       mappedWithSessionStatus: mappingContext.readsClaudeSessionStatus === true,
       mappedFromList,
       paneId: snapshot.pane_id,
@@ -2569,7 +2573,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
       : record.browserMasked === true ? workingWhileDelivering(record.message) : record.message;
     const shownAfter = this.shownForBrowser(machine, state.paneId, record.snapshot, message, this.deliverySuppressesUnknown(machine, state.paneId));
     const browserChanged = shownBefore !== undefined && !sameAgentState(shownBefore, shownAfter);
-    const unconfirmedIdle = state.idleRead !== undefined && isResting(record.snapshot.agent_status);
+    const unconfirmedIdle = refusesUnconfirmedIdle(record.snapshot.agent_status, state.idleRead);
     if (!publishesState && !browserChanged && sameAgentState(record.screenMessage ?? record.message, screenMessage ?? message)
       && (screenMessage === undefined) === (record.screenMessage === undefined) && unconfirmedIdle === record.unconfirmedIdle) return;
     machine.agents.set(state.agentId, {
