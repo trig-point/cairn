@@ -81,6 +81,13 @@ void test("packing from a saved source stop", async context => {
     helpers.set(helper, id);
     return helper;
   };
+  const runHelper = async (args: readonly string[], signal: AbortSignal | undefined) => {
+    const helper = await declare(args);
+    if (args.includes("sh")) await onVolumeList?.(signal);
+    if (signal?.aborted) return answer("", 1);
+    helpers.delete(helper);
+    return answer(args.some(value => value.includes("alembic_version")) ? '{"version":"1","revisions":[]}' : "");
+  };
   const adapter: ModelGatewayDockerAdapter = {
     hostPath: path => Promise.resolve(path),
     run: async (args, _mode, signal) => {
@@ -93,13 +100,7 @@ void test("packing from a saved source stop", async context => {
         for (const helper of helpers.keys()) if (fakeContainerId(helper) === reference) helpers.delete(helper);
         return answer();
       }
-      if (args[0] === "run") {
-        const helper = await declare(args);
-        if (args.includes("sh")) await onVolumeList?.(signal);
-        if (signal?.aborted) return answer("", 1);
-        helpers.delete(helper);
-        return answer(args.some(value => value.includes("alembic_version")) ? '{"version":"1","revisions":[]}' : "");
-      }
+      if (args[0] === "run") return runHelper(args, signal);
       if (args[1] === "ls" && args.includes(`volume=${volume}`)) return answer([...helpers.keys()].join("\n"));
       if (args[1] === "inspect" && args[3]!.includes(".State.Status") && reference === id) shortCheckHasDeadline ||= scheduled.size > 0;
       if (args[1] === "inspect") return inspect(reference, args[3]!);
