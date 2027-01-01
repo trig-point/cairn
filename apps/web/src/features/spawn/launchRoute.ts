@@ -1,3 +1,4 @@
+import { PRODUCT_NAME } from "@cairn/contract/config-values";
 import {
   LAUNCH_ENVIRONMENT_STALE_AFTER_MILLISECONDS,
   SUPPORTED_AGENT_KINDS,
@@ -147,7 +148,7 @@ export function launchRouteView(kind: string, machineFeed: MachineFeed | undefin
       return {
         routeState: "unusable",
         route: { value: sentence === undefined ? `Unusable (${reported.reason})` : `Unusable: ${sentence}`, detail: `${machine} reported this route as unusable.` },
-        billing: { value: "None", detail: "Cairn will not fall back to the CLI login." },
+        billing: { value: "None", detail: `${PRODUCT_NAME} will not fall back to the CLI login.` },
         apiKey,
         refusal: sentence ?? `${machine}'s route for ${cli} is unusable (${reported.reason}). Nothing was created.`,
       };

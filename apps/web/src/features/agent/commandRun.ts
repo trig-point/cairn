@@ -1,3 +1,4 @@
+import { PRODUCT_NAME } from "@cairn/contract/config-values";
 import { MODEL_SWITCH_WAYS, supportedAgentKindFor, type modelSwitchCommand } from "@cairn/contract";
 import type { AgentRow, MachineFeed, SessionAgentRow } from "../../shared/fleet/model.ts";
 import type { LeaseState } from "../lease/index.ts";
@@ -24,7 +25,7 @@ export function compactControl(
   if (machine.feed !== "live") return { kind: "unavailable", reason: "Reconnect the machine" };
   if (transport?.available() !== true) return { kind: "unavailable", reason: "Connect to a host with Compact" };
   if (machine.actionCapabilities?.includes("agent.compact.proof") !== true) {
-    return { kind: "unavailable", reason: "Update Cairn on that machine" };
+    return { kind: "unavailable", reason: `Update ${PRODUCT_NAME} on that machine` };
   }
   return { kind: "available", request: (step) => transport.request({ nodeId: agent.machine, sessionId: agent.sessionId }, step) };
 }

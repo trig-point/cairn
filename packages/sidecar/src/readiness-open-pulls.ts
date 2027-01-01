@@ -7,7 +7,8 @@ import { MAX_REVIEWS_PULL_REQUESTS, type MergeReview, type MergeReviewsInput } f
 import { readMergeReviews, readReviewedRepositories, type HostReviewRead } from "./host-review-reads.ts";
 import type { LeaseCancel, LeaseScheduler } from "./lease/index.ts";
 import { readinessWait, type PrSizeReading } from "./may-merge.ts";
-import { addContexts, CONTEXTS } from "./readiness-checks-reader.ts";
+import { addContexts } from "./github-check-runs.ts";
+import { CONTEXTS } from "./readiness-checks-reader.ts";
 import type { CommitCheckRun, CommitStatus } from "./readiness-checks.ts";
 import type {
   OpenPullCheck,

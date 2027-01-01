@@ -1,27 +1,10 @@
 /** The framing of a packed gateway: one byte of kind, four of length, then the bytes. */
 import type { Readable } from "node:stream";
-import { sendMoveItems, type createMoveReceiver, type MoveTransferOptions } from "@cairn/host-service/move-transfer";
-
-const GATEWAY_PACK_ITEM = "gateway-pack";
+import { GATEWAY_PACK_ITEM } from "@cairn/contract/host-move";
+import { sendMoveItems, type MoveTransferOptions } from "@cairn/host-service/move-transfer";
 
 export const sendGatewayMove = (options: MoveTransferOptions, input: Readable): Promise<void> =>
   sendMoveItems(options, [{ name: GATEWAY_PACK_ITEM, chunks: input }]);
-
-/** Opens the packed gateway only after the receiver has verified it. */
-export async function receiveGatewayMove<Result>(
-  options: MoveTransferOptions,
-  receiver: Awaited<ReturnType<typeof createMoveReceiver>>,
-  privateRoot: string,
-  use: (input: Readable) => Promise<Result>,
-): Promise<Result> {
-  return receiver.receive(options, [GATEWAY_PACK_ITEM], privateRoot, async ([item]) => {
-    const input = item!.open();
-    try { return await use(input); } finally {
-      input.destroy();
-      if (!input.closed) await new Promise<void>(resolve => { input.once("close", resolve); });
-    }
-  });
-}
 
 export const FRAME = { manifest: 1, item: 2, data: 3, itemEnd: 4, end: 5 } as const;
 type FrameKind = (typeof FRAME)[keyof typeof FRAME];
@@ -45,7 +28,7 @@ export function* dataFrames(bytes: Buffer): Generator<Buffer> {
 }
 
 export class PackProblem extends Error {}
-const cut = (cause?: string) => new PackProblem("The packed data is cut off or damaged.", { cause });
+const cut = (cause?: string) => Object.assign(new PackProblem("The packed data is cut off or damaged.", { cause }), { code: "MOVE_DAMAGED" });
 
 /** Reads one frame at a time, so no more than a frame is held. */
 export function frameReader(input: Readable) {

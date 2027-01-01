@@ -165,8 +165,10 @@
 - 2026-12-31 | 10.23 | added | other | Left open by 13.4: an install with kept gateways refuses when the default WSL distribution changed.
 - 2026-12-31 | 12.25 | added | operator | The operator asked for the Codex lead's posts as a source of reset news.
 - 2026-12-31 | 16.1, 16.2 | added | operator | The operator asked for Grok 5 lanes and a current Grok setup.
-- 2027-01-01 | 10.24 | added | missed | Record cleanup for an abandoned gateway move.
-- 2027-01-01 | 10.25 | added | missed | Keep container arguments out of the move command log.
+- 2027-01-01 | 10.24 | added | split | Runs pack and unpack together under the host's existing move record.
+- 2027-01-01 | 10.13 | dependency | split | Waits for the paired transfer in 10.24.
+- 2027-01-01 | 10.26 | added | missed | Record cleanup for an abandoned gateway move.
+- 2027-01-01 | 10.27 | added | missed | Keep container arguments out of the move command log.
 - 2027-01-01 | 11.14 | added | bug | A full Gemini log folder stopped new error records.
 - 2027-01-01 | 11.15 | added | bug | A Windows startup-error test failed its cleanup.
 - 2027-01-01 | 11.16 | added | bug | A Windows CLI shard stalled and four files timed out.

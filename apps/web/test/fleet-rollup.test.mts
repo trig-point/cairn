@@ -125,8 +125,15 @@ void test("a card's own word speaks of the orchestrator, and a row's word is the
   assert.deepEqual(word({ assignment: "working", background: true }), ["working", "background"]);
   assert.deepEqual(word({ liveness: "idle" }), ["idle", "idle"]);
   assert.deepEqual(word({ liveness: "idle", reviewPullRequest: 7 }), ["idle", "in PR"]);
+  assert.deepEqual(word({ liveness: "idle", reviewPullRequest: 7, reviewQueueWaiting: true }), ["idle", "waiting for batch"]);
   assert.deepEqual(word({ assignment: "question" }), ["question", "question"]);
   assert.deepEqual(word({ assignment: "working", feed: "dropped" }), ["stale", "stale"]);
+});
+
+void test("a card counts waiting batches among its pull requests", () => {
+  const rows = [createRow("first", "first", { liveness: "idle", reviewPullRequest: 42, reviewQueueWaiting: true }),
+    createRow("second", "second", { liveness: "idle", reviewPullRequest: 43 }), createRow("third", "third", { liveness: "idle" })];
+  assert.equal(shown(laneLineParts(rows), 99), "3 lanes: 1 idle 2 in PR 1 waiting for batch");
 });
 
 void test("groupAgents preserves orchestrator order and creates missing parent groups", () => {

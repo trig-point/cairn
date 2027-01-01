@@ -1,3 +1,4 @@
+import { PRODUCT_NAME } from "@cairn/contract/config-values";
 import { AGENT_COMMANDS, CLAUDE_MCP_START_TIMEOUT_MILLISECONDS, type AgentCommandName,
   type AgentCommandRequestMessage, type AgentCommandResultMessage, type ErrorMessage, type PromptSender } from "@cairn/contract";
 import type { UplinkActionName } from "@cairn/contract/fleet";
@@ -155,7 +156,7 @@ export function agentCommandDisposition(options: AgentCommandOptions): RouterDis
     const sender = senderOf(options, context, message, target);
     if (sender === undefined || !mayCommand(options, context, message, target)) return refused(NOT_DIRECTED);
     if (!options.isConnected(nodeId)) return refused("that machine is not connected");
-    if (!options.capabilitiesFor(nodeId).includes("agent.command.proof")) return refused("update Cairn on that machine");
+    if (!options.capabilitiesFor(nodeId).includes("agent.command.proof")) return refused(`update ${PRODUCT_NAME} on that machine`);
     let saved: ReturnType<SenderIdentityStore["beginAgentCommand"]>;
     try {
       saved = options.identities.beginAgentCommand({ requestId, command, nodeId, occurrenceId,

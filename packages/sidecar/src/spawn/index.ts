@@ -1,3 +1,4 @@
+import { PRODUCT_NAME } from "@cairn/contract/config-values";
 import { paidCodexModelAnswer, PAID_MODELS_UNREAD } from "../paid-codex-model.ts";
 import type { AgentPaidModelReadActionPayload, AgentPaidModelReadResult } from "@cairn/contract/fleet";
 import { Deadline } from "@cairn/herdr-client";
@@ -1999,9 +2000,9 @@ export class SpawnHandler {
     if (permissionMode !== "bypass") return undefined;
     const bypass = this.#bypassFor?.(message.nodeId);
     if (bypass === "not-allowed") return `Bypass is not allowed on ${message.nodeId}.`;
-    if (bypass !== "allowed") return `Update Cairn on ${message.nodeId} to use bypass.`;
+    if (bypass !== "allowed") return `Update ${PRODUCT_NAME} on ${message.nodeId} to use bypass.`;
     if (this.lacksMuseRead(message)) {
-      return `Muse can't run in bypass on ${message.nodeId} yet: Cairn can't show its Bypass mark there.`;
+      return `Muse can't run in bypass on ${message.nodeId} yet: ${PRODUCT_NAME} can't show its Bypass mark there.`;
     }
     return undefined;
   }
@@ -2082,7 +2083,7 @@ export class SpawnHandler {
       return undefined;
     }
     if (this.#resumeFor?.(message.nodeId) !== true) {
-      return `Update Cairn on ${message.nodeId} to resume.`;
+      return `Update ${PRODUCT_NAME} on ${message.nodeId} to resume.`;
     }
     const open = this.#openSessionFor?.(message.nodeId, sessionId);
     return open === undefined ? undefined : `Already open in ${open.name}.`;

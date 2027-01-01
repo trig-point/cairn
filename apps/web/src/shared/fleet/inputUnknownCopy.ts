@@ -1,3 +1,4 @@
+import { PRODUCT_NAME } from "@cairn/contract/config-values";
 import type { SupportedAgentKind } from "@cairn/contract";
 
 import type { InputUnknownReason } from "./model.ts";
@@ -39,12 +40,12 @@ export function inputUnknownDetail(
     case "screen-unparsed":
       return "The agent is blocked, but its screen was not understood.";
     case "prompt-unrecognized":
-      return `Cairn does not recognize this ${agentKind === undefined ? "agent's" : KIND_NAMES[agentKind]} prompt.`;
+      return `${PRODUCT_NAME} does not recognize this ${agentKind === undefined ? "agent's" : KIND_NAMES[agentKind]} prompt.`;
     case "record-unreadable":
     case "record-unrecognized":
     case "record-gap":
     case "not-observed":
-      return "Cairn does not read this agent's screen.";
+      return `${PRODUCT_NAME} does not read this agent's screen.`;
     case "inference-unavailable":
       return "The page is not connected.";
     case "background-unread":
@@ -80,7 +81,7 @@ export function inputUnknownShortReason(reason: InputUnknownReason | undefined):
 }
 
 /** Follows the reason's sentence while a loud unknown stands, above the operator's own composer. */
-export const INPUT_UNKNOWN_COMPOSER_NOTICE = "What you send may answer a prompt Cairn cannot see.";
+export const INPUT_UNKNOWN_COMPOSER_NOTICE = `What you send may answer a prompt ${PRODUCT_NAME} cannot see.`;
 
 /** How a parsed question or a blocked reading is labelled wherever it is shown. */
 export const READ_FROM_SCREEN_LABEL = "read from the screen";

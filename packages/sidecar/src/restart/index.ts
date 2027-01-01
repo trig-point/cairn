@@ -1,3 +1,4 @@
+import { PRODUCT_NAME } from "@cairn/contract/config-values";
 import { randomUUID } from "node:crypto";
 
 import {
@@ -363,7 +364,7 @@ export class AgentRestartHandler {
     const changed = changedMode(message);
     if (target.kind === "gemini" && changed !== undefined) {
       const process = await this.#options.port.readProcess?.(message.nodeId, target.record.paneId, target.kind, target.sessionId);
-      if (process?.permissionMode === undefined) return this.#unavailable(message, "Cairn can't read this agent's permission mode");
+      if (process?.permissionMode === undefined) return this.#unavailable(message, `${PRODUCT_NAME} can't read this agent's permission mode`);
       if (process.permissionMode === changed) return this.#result(message, "same-mode");
     }
     // Asked before the save: a paid row without its live operator saves nothing.

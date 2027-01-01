@@ -1,3 +1,4 @@
+import { PRODUCT_NAME } from "@cairn/contract/config-values";
 import { parseAgyScreen } from "@cairn/connector";
 import type { AgentPermissionMode, AgentRole } from "@cairn/contract";
 import type { AgentSwitch, AgentSwitchActionPayload, ManagedRoute, ModelPair, RawAgentSnapshot } from "@cairn/contract/fleet";
@@ -72,7 +73,7 @@ export type SavedSwitchOutcome =
   | Readonly<{ kind: "stopped"; reason: SavedSwitchStop; detail?: string }>;
 
 function wrapUpPrompt(switchId: string, forRole: boolean): string {
-  return `Cairn is about to restart you with ${forRole ? "your new role" : "different permissions"} (switch ${switchId}). `
+  return `${PRODUCT_NAME} is about to restart you with ${forRole ? "your new role" : "different permissions"} (switch ${switchId}). `
     + "Wait for a command that is running now, then wrap up your current step and stop. Background commands will be stopped.";
 }
 
