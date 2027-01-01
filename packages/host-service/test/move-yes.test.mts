@@ -7,7 +7,7 @@ import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { resolveFleetStateLockPaths, resolveFleetStatePath, resolveMachineReportsPath } from "@cairn/contract/config";
 import { recordMoveOutcome, recordOpenMove } from "@cairn/contract/host-record";
-import { movePlanDigest, readHostMove, readMoveQuestion, readMoveYes, readSavedMoveView, saveMoveAnswer, saveMoveView, saveMoveYes } from "@cairn/contract/host-move";
+import { movePlanDigest, readHostMove, readMoveQuestion, readMoveYes, readSavedMoveView, saveMoveAnswer, saveMoveView, saveMoveYes, saveHostGatewaySteps, writeHostMove } from "@cairn/contract/host-move";
 import type { MovePlan } from "@cairn/contract/host-move-view";
 import { ROLE_MOVE_RUN, saveProgramRun } from "@cairn/contract/program-run";
 import { continueProgramRun, type ProgramStep } from "../src/program-run.ts";
@@ -388,18 +388,31 @@ void test("of two machines with one name, the one that stops reporting after the
 });
 
 void test("an accepted custom Codex image plan publishes a new destination receiver", async context => {
-  const { environment } = await realHost(context, () => Promise.resolve());
-  const plan: MovePlan = { ...REAL_PLAN, madeAt: iso(START), copyCheckedAt: iso(START), notReported: [], customCodexImage: `sha256:${"a".repeat(64)}` };
+  const { environment, agreed } = await realHost(context, () => Promise.resolve());
+  const draft: MovePlan = { ...REAL_PLAN, madeAt: iso(START), copyCheckedAt: iso(START), notReported: [] };
+  const customImageId = `sha256:${"a".repeat(64)}`;
+  await saveHostGatewaySteps([{ machine: draft.from.nodeId, action: "dispatch",
+    request: { step: "prepare-source", phase: "pre-open", attempt: 1, number: 1, recordAt: draft.madeAt, runStartedAt: draft.madeAt,
+      old: draft.from.nodeId, destination: draft.to.nodeId },
+    finished: { result: { status: "done" }, prepareFacts: { attempt: 1, facts: { step: "prepare-source", engineId: "docker", engineFreeBytes: 1024,
+      containers: [{ kind: "codex", name: "codex-lb", volume: "codex-lb-data", id: "a".repeat(64), imageBytes: 1, volumeBytes: 1,
+        ports: [], customImageId, architecture: "arm64", createdByCairn: true }] } } } }], environment);
   const receiverKey = "b".repeat(64);
-  const port = hostYesPort({ environment, statePath: resolveFleetStatePath(undefined, environment), draft: () => Promise.resolve(plan),
+  const port = hostYesPort({ environment, statePath: resolveFleetStatePath(undefined, environment), draft: () => Promise.resolve(draft),
     clock: { now: () => START, async wait() {
       const asked = await readMoveQuestion(environment);
-      assert.equal(asked?.machine, plan.to.nodeId);
+      assert.equal(asked?.machine, draft.to.nodeId);
       assert.equal(asked.makeKey, true);
       await saveMoveAnswer({ machine: asked.machine, question: asked.question, entries: [], receiverKey }, environment);
     } },
   });
+  const plan = await port.draft(draft.madeAt);
+  assert.equal(plan.customCodexImage, customImageId);
   const yes = { at: iso(START), by: "operator", how: "button", digest: movePlanDigest(plan) } as const;
   await port.saveAcceptedView?.(plan, yes);
+  await writeHostMove({ plan, seenAt: yes.at }, environment);
+  await saveMoveYes(yes, environment);
+  await assert.rejects(agreed(1), /codex-lb.*has not passed/u);
+  await assert.rejects(agreed(1, 60 * MINUTE), /yes is more than 10 minutes old/u);
   assert.deepEqual(await readSavedMoveView(environment), { version: 1, plan, at: yes.at, runId: "gateways-1", accepted: true, imageReceiverKey: receiverKey });
 });

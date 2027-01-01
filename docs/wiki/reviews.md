@@ -63,8 +63,8 @@ such as `Round 2: SHIP`.
    ```
 
 The request ID is a name you pick: at least 8 lowercase letters or numbers, and `.`, `_` or `-` after
-the first. The same ID returns the earlier result. If anything changed, such as a new commit or the
-main branch, use a new ID.
+the first. Retry with the same request and commit to get the saved result, even if the base branch
+has moved. Use a new ID to start a new review.
 
 | You want | Add |
 |---|---|

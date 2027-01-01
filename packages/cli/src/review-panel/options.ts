@@ -24,7 +24,7 @@ First review, on macOS or Windows with Claude signed in:
 Run activate once on each computer. The reviewers get a standard brief.
 
   --request-id <id>                 Caller-chosen start ID: lowercase letters, digits, '.', '_' or '-',
-                                    8 to 128 characters. A retry with the same ID returns that run.
+                                    8 to 128 characters. A retry must use the same request and commit.
 
   --prompt-file <path>              Your own brief instead of the standard one. It must ask each reviewer to end
                                     with one line, VERDICT: SHIP or VERDICT: HOLD.
@@ -38,7 +38,8 @@ Run activate once on each computer. The reviewers get a standard brief.
   --panel auto                      Let the commit's risk level pick no panel, the quick or the full one, where the
                                     host's setting allows it; otherwise the full panel. Not with --include or --exclude
   --timeout-ms <number>             Review budget (default: 1200000)
-  --expected-head <sha>             Require this exact commit and a clean checkout; exit 2 otherwise, also with --panel auto
+  --expected-head <sha>             Start only at this exact commit with a clean checkout. A retry can return
+                                    the saved result even if the checkout has moved or changed.
   --sidecar-dir <path>               Dedicated per-seat results directory (mode 0700)
   --leave-out <path>                Keep this changed file out of the patch (repeatable, taken literally);
                                     name both paths of a renamed file
@@ -102,7 +103,7 @@ function namedRows(roster: readonly ResolvedReviewRow[], id: string, callerFirst
 
 function seatFilters(roster: readonly ResolvedReviewRow[], options: readonly string[] | undefined, name: "include" | "exclude"): Set<ResolvedReviewRow> {
   const filters = new Set<ResolvedReviewRow>();
-  for (const id of options?.flatMap(option => option.split(",").map(value => value.trim())) ?? []) {
+  for (const id of options ?? []) {
     const matches = namedRows(roster, id, true);
     if (name === "include") {
       if (matches.every(row => row.selection === "off") && matches.length > 0) throw new Error(`Review seat ${id} is off`);
@@ -116,7 +117,11 @@ function seatFilters(roster: readonly ResolvedReviewRow[], options: readonly str
   return filters;
 }
 
+export type ReviewCallerOptions = Omit<PanelOptions, "roster" | "seats" | "aloneSeats" | "excludedSecondSeats" | "panelChoice">;
+
 interface PanelOptions {
+  readonly includeIds: readonly string[];
+  readonly excludeIds: readonly string[];
   readonly repo: string;
   /** Absent for the standard brief. */
   readonly promptFile?: string;
@@ -166,7 +171,7 @@ function promptFileOption(value: string | undefined): { promptFile?: string } {
 }
 
 /** For the callers that must name their own brief. */
-export function requiredPromptFile({ promptFile }: PanelOptions): string {
+export function requiredPromptFile({ promptFile }: Pick<ReviewCallerOptions, "promptFile">): string {
   if (promptFile === undefined) throw new Error("--prompt-file is required");
   return promptFile;
 }
@@ -229,7 +234,7 @@ export function quickPanelSeats(ids: readonly string[], roster: readonly Resolve
   return seats;
 }
 
-export function parseReviewPanelOptions(args: string[], roster: readonly ResolvedReviewRow[] = fallbackReviewRoster): PanelOptions | "help" {
+export function parseReviewCallerOptions(args: string[]): ReviewCallerOptions | "help" {
   const { values } = parseArgs({ args, options: {
     "prompt-file": { type: "string" }, "target-branch": { type: "string", default: "main" },
     "base-remote": { type: "string", default: "origin" }, repo: { type: "string" },
@@ -249,13 +254,9 @@ export function parseReviewPanelOptions(args: string[], roster: readonly Resolve
   const requestId = requestIdOption(values["request-id"]);
   const pullRequest = pullRequestOption(values.pr, values["pr-repo"]);
   const auto = autoPanelOption(values.panel, values.include !== undefined || values.exclude !== undefined);
-  const include = seatFilters(roster, values.include, "include");
-  const exclude = seatFilters(roster, values.exclude, "exclude");
-  const seats = selectPanelSeats(roster, include, exclude);
-  if (!seats.length) throw new Error("Review panel selection is empty");
   const timeout = values["timeout-ms"];
   const timeoutMs = timeout === undefined ? apiStageBudgetMs : Number(timeout);
-  const maxTimeoutMs = seats.some(seat => seat.transport === "agentic-harness") ? apiStageBudgetMs : CLI_STAGE_BUDGET_MS;
+  const maxTimeoutMs = Math.max(apiStageBudgetMs, CLI_STAGE_BUDGET_MS);
   if ((timeout !== undefined && !/^\d+$/u.test(timeout)) || timeoutMs < 1 || timeoutMs > maxTimeoutMs) {
     throw new Error(`--timeout-ms must be between 1 and ${maxTimeoutMs}`);
   }
@@ -276,9 +277,10 @@ export function parseReviewPanelOptions(args: string[], roster: readonly Resolve
   const baseRemote = values["base-remote"].trim();
   if (!targetBranch || !baseRemote || /\s/u.test(targetBranch + baseRemote)) throw new Error("Expected a base remote and target branch");
   return {
-    ...promptFile, requestId, repo: resolve(values.repo ?? "."), roster, seats, timeoutMs,
+    ...promptFile, requestId, repo: resolve(values.repo ?? "."), timeoutMs,
+    includeIds: selectorIds(values.include), excludeIds: selectorIds(values.exclude),
     legacyToolCapability: values["tool-capability"],
-    ...secondSeatOptions(roster, include, exclude), ...auto,
+    ...auto,
     targetBranch, baseRemote, ...pullRequest,
     ...optionalReviewHead(values["expected-head"]),
     ...(values["sidecar-dir"] !== undefined ? { sidecarDir: resolve(values["sidecar-dir"]) } : {}),
@@ -286,4 +288,23 @@ export function parseReviewPanelOptions(args: string[], roster: readonly Resolve
     ...leftOutPaths,
     ...(finalDisposition ? { finalDisposition } : {}),
   };
+}
+
+function selectorIds(values: readonly string[] | undefined): string[] {
+  return [...new Set(values?.flatMap(option => option.split(",").map(value => value.trim())))].sort();
+}
+
+export function selectReviewPanel(caller: ReviewCallerOptions, roster: readonly ResolvedReviewRow[] = fallbackReviewRoster): PanelOptions {
+  const include = seatFilters(roster, caller.includeIds, "include");
+  const exclude = seatFilters(roster, caller.excludeIds, "exclude");
+  const seats = selectPanelSeats(roster, include, exclude);
+  if (!seats.length) throw new Error("Review panel selection is empty");
+  const maxTimeoutMs = seats.some(seat => seat.transport === "agentic-harness") ? apiStageBudgetMs : CLI_STAGE_BUDGET_MS;
+  if (caller.timeoutMs > maxTimeoutMs) throw new Error(`--timeout-ms must be between 1 and ${maxTimeoutMs}`);
+  return { ...caller, roster, seats, ...secondSeatOptions(roster, include, exclude) };
+}
+
+export function parseReviewPanelOptions(args: string[], roster: readonly ResolvedReviewRow[] = fallbackReviewRoster): PanelOptions | "help" {
+  const caller = parseReviewCallerOptions(args);
+  return caller === "help" ? caller : selectReviewPanel(caller, roster);
 }

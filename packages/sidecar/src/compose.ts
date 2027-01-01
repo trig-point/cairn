@@ -1688,12 +1688,13 @@ async function composeStartedSidecar(
   let readSwitchDatabase: ReturnType<typeof operatorAskDisposition>["openDatabase"] = () => undefined;
   const successors = harnessSuccessors(() => readSwitchDatabase(), diagnostics);
   let readDesignatedDirector: () => DirectorDesignation | null = () => {
-    const designation = configuredUplink === undefined ? null : readStoredDirectorDesignation(asksPath);
+    const designation = configuredUplink === undefined ? null : readStoredDirectorDesignation(asksPath, diagnostics);
     readDesignatedDirector = () => designation;
     return designation;
   };
   const senderIdentity = new SenderIdentityStore({
     path: `${statePath}.sender-identity.sqlite`,
+    successors,
     readDesignatedDirector: () => readDesignatedDirector(),
     onDiagnostic: (message, error) => diagnostics(error === undefined ? message : `${message}: ${error instanceof Error ? error.message : "store error"}`),
   });
@@ -2413,7 +2414,7 @@ async function composeStartedSidecar(
   const trackedStore: { current?: () => TrackedWorkStore | undefined } = {};
   const asks = operatorAskDisposition(asksPath, { origin: pageOrigin, hostNodeId }, configuredUplink !== undefined,
     askAnswerDelivery(consumer, leases, inputHandler, currentAskOwner,
-      diagnostics, () => asks.readDirectedCrews()),
+      diagnostics, () => asks.readDirectedCrews(), successors),
     memberReviewRoundPort(machineAuthority, currentReviewAdmission, uplink?.reviewRoundCheckpoint.bind(uplink),
       REVIEW_ROUND_DEADLINE_MS, error => diagnostics(error instanceof ReviewLookupUnavailable ? error.message : "Review receipt delivery failed"),
       { readHostReview: readReviewHistory, reviewMembers }),
@@ -2667,6 +2668,7 @@ async function composeStartedSidecar(
     path: `${statePath}${PULL_REQUEST_AGENTS_SUFFIX}`, afterOpen: defer, hosted: configuredUplink !== undefined, feed: consumer,
     fleet: readLanes, tracked: () => trackedWork.access, sessions: sessionTickets, lookUp: lookUpPullRequest,
     onError: error => diagnostics(error),
+    successor: successors.successor,
   });
   boardAgents.current = agentsForBoard(pullRequestAgents, configuredUplink);
   // One for Settings and the director's tool.
@@ -3774,14 +3776,15 @@ function composeLaunchRecovery(reservations: LaneReservations | undefined, consu
     const inventory = consumer.liveFleetInventory(nodeId);
     if (inventory === undefined || inventory === "stale") return;
     for (const launch of reservations?.withLaunchStore(false, launches => launches.recoverable(nodeId)) ?? []) {
-      if (launch.paneId === null || generationFor(nodeId) !== launch.generation) continue;
+      const generation = generationFor(nodeId);
+      if (launch.paneId === null || generation === undefined) continue;
       const waiting = (JSON.parse(launch.record) as AgentLaunchRecord).waitingStart;
-      if (waiting !== undefined && launch.terminalId === null) continue;
+      if (waiting === undefined ? generation !== launch.generation : launch.terminalId === null) continue;
       const terminalId = waiting === undefined ? null : launch.terminalId;
       if (inventory.agents.some(agent => terminalId === null ? agent.paneId === launch.paneId : agent.agentId === terminalId
         || (launch.cairnAgentId !== null && agent.cairnAgentIdStatus === "bound" && agent.cairnAgentId === launch.cairnAgentId))) continue;
-      if (await checkStartPane(nodeId, launch.paneId, launch.phase !== "live", launch.generation, terminalId) === "missing"
-        && acceptingUsage() && generationFor(nodeId) === launch.generation) {
+      if (await checkStartPane(nodeId, launch.paneId, launch.phase !== "live", generation, terminalId, "sweep") === "missing"
+        && acceptingUsage() && generationFor(nodeId) === generation) {
         reservations?.withLaunchStore(false, launches => launches.end(launch, launch.paneId, true));
       }
     }
@@ -3802,11 +3805,14 @@ function composeStartPaneCheck(authority: MachineAuthorityRegistry, generationFo
     return () => clearTimeout(timeout);
   },
 ) {
-  return async (nodeId: string, paneId: string, fence = false, generation?: number, terminalId: string | null = null): Promise<"live" | "missing" | "unknown"> => {
+  return async (nodeId: string, paneId: string, fence = false, generation?: number, terminalId: string | null = null, purpose: "sweep" | "release" = "release"): Promise<"live" | "missing" | "unknown"> => {
     if (generation !== undefined && generationFor(nodeId) !== generation) return "unknown";
     const deadline = Deadline.after(budget, clock);
-    if (terminalId !== null) return await checkWaitingLaunchPane(authority, nodeId,
-      { sessionKey: { nodeId, sessionId: "launch-recovery" }, ownerId: "launch-recovery", epoch: 0 }, { paneId, terminalId }, deadline, timer);
+    if (terminalId !== null) {
+      const result = await checkWaitingLaunchPane(authority, nodeId,
+        { sessionKey: { nodeId, sessionId: "launch-recovery" }, ownerId: "launch-recovery", epoch: 0 }, { paneId, terminalId }, deadline, timer, purpose);
+      return generation !== undefined && generationFor(nodeId) !== generation ? "unknown" : result;
+    }
     const readPane = async () => {
       const { leg, acknowledgedFence, daemonGeneration } = authority.controlReadiness(nodeId);
       if (leg === undefined || acknowledgedFence === undefined || daemonGeneration === undefined) return "unknown" as const;

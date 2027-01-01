@@ -84,7 +84,7 @@ function createArguments(container: GatewayStagingSource["containers"][number], 
     environment: Object.fromEntries(container.environment.entries()),
     ...(container.entrypoint === undefined ? {} : { entrypoint: container.entrypoint }),
   }, false);
-  const args = ["create", ...(verb === "run" ? rest.slice(1) : rest)].toSpliced(1, 0, "--label", moveLabel(container.id),
+  const args = ["create", ...("stream" in container.transfer ? ["--pull", "never"] : []), ...(verb === "run" ? rest.slice(1) : rest)].toSpliced(1, 0, "--label", moveLabel(container.id),
     ...(container.stopTimeout === undefined ? [] : ["--stop-timeout", String(container.stopTimeout)]));
   const imageIndex = args.length - (container.command?.length ?? 0) - 1;
   return new PrivateArguments(args, dockerArgumentPrivacy(args, imageIndex, container.plan.environment));
