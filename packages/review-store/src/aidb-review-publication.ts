@@ -46,7 +46,7 @@ function parseReceipt(json: string): AidbReviewPublication {
   throw new Error("Invalid stored AIDB review receipt");
 }
 
-export function aidbReviewFields(database: DatabaseSync, round: HistoryRow<"review_round">, payload: unknown) {
+export function aidbReviewFields(database: DatabaseSync, round: Pick<HistoryRow<"review_round">, "round_key" | "review_service_version">, payload: unknown) {
   const receipt = tableExists(database) ? database.prepare("SELECT receipt_json FROM main.review_aidb_publication WHERE round_key = ?").get(round.round_key) : undefined;
   const first: unknown = isObject(payload) && Array.isArray(payload.runs) ? payload.runs[0] : undefined;
   const runId = isObject(first) && typeof first.runId === "string" ? first.runId : undefined;
