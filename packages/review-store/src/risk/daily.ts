@@ -2,6 +2,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { readChangeRounds, type ReportRound } from "../report-rounds.ts";
 import type { Window } from "../report-window.ts";
 import { canonicalReviewSeatId } from "../round/payload.ts";
+import { sameReviewer } from "../review-count.ts";
 import { botRound, readChangeNumbers, readRiskAnswers, readWrongCalls, repositorySpelling, type Spell, type StoredRiskAnswer } from "./answers.ts";
 import { RISK_RULES } from "./decide.ts";
 
@@ -10,7 +11,6 @@ export const RISK_REPLAY = { scoreVersion: 1, none: 5, quick: 48, full: 48 } as 
 /** After this many changes to code at "none" without a serious finding, the operator is asked again. */
 const ASK_AGAIN_AT = 100;
 const bot = /bot|cubic|coderabbit|sourcery|greptile|devin|aikido|copilot|macroscope|^caller:/iu;
-const quick: ReadonlySet<string> = new Set(RISK_RULES.quickSeats);
 // Only what can pass later: no answer from GitHub, a time limit, a server error, a rate limit or a busy store.
 const passing = /GitHub answered (5\d\d|429|403 \(rate limit\))|GitHub token for [^:]+: unavailable|ran out of time|TimeoutError|fetch failed|terminated|Review history lock is busy|^(changed|head)$/u;
 const refused = /GitHub answered (401|404|403(?! \(rate limit\)))|GitHub token for [^:]+: (?!unavailable)/u;
@@ -21,6 +21,7 @@ const LISTED = 20;
 export type Finding = Readonly<{ text: string; by: readonly string[]; accepted: boolean }>;
 type Round = Readonly<{
   at: number; commit: string | undefined; label: string; reviewed: readonly string[]; selected: number; found: number; serious: readonly Finding[];
+  fastSeatIds?: readonly string[];
 }>;
 type Level = "none" | "quick" | "full" | "could-not-decide" | "missing";
 export type Change = Readonly<{
@@ -31,7 +32,7 @@ export type Change = Readonly<{
 
 type StoredSeat = { seatId: string; status: unknown };
 type StoredFinding = { summary?: unknown; severity?: unknown; critical?: unknown; assessment?: unknown; foundBy?: unknown; corroboratedBy?: string[] };
-type Payload = { round_key: string; census: string; selected: string | null; findings: string | null };
+type Payload = { round_key: string; census: string; selected: string | null; findings: string | null; fast: string | null };
 
 const named = (finding: StoredFinding) => [finding.foundBy, ...finding.corroboratedBy ?? []]
   .filter((id): id is string => typeof id === "string").map(canonicalReviewSeatId).filter((id) => !bot.test(id));
@@ -48,6 +49,7 @@ function round(stored: ReportRound, payload: Payload): Round {
   const selected = JSON.parse(payload.selected ?? "null") as string[] | null;
   return {
     at: stored.at, commit: commitIn(stored.commit), label: stored.label, found: held.length,
+    ...(payload.fast === null ? {} : { fastSeatIds: JSON.parse(payload.fast) as string[] }),
     reviewed: seats.filter((seat) => seat.status === "reviewed" && !bot.test(seat.id)).map((seat) => seat.id),
     selected: (selected?.map(canonicalReviewSeatId) ?? seats.map((seat) => seat.id)).filter((id) => !bot.test(id)).length,
     serious: held.filter(({ finding }) => finding.severity === "high" || finding.critical === true)
@@ -60,15 +62,18 @@ function readPayloads(database: DatabaseSync, keys: readonly string[]): Map<stri
   const rows = database.prepare(`SELECT round_key,
       (SELECT json_group_array(json_object('seatId', value ->> '$.seatId', 'status', value ->> '$.outcome.status'))
         FROM json_each(payload_json, '$.census')) AS census,
-      payload_json -> '$.selectedSeatIds' AS selected, payload_json -> '$.findings' AS findings
+      payload_json -> '$.selectedSeatIds' AS selected, payload_json -> '$.findings' AS findings, payload_json -> '$.fastSeatIds' AS fast
     FROM review_round WHERE round_key IN (SELECT value FROM json_each(?))`).all(JSON.stringify(keys)) as Payload[];
   return new Map(rows.map((row) => [row.round_key, row]));
 }
 
-export const ranFull = (judged: Round) => judged.reviewed.some((id) => !quick.has(id));
+const isFast = (judged: Round, id: string) => (judged.fastSeatIds ?? RISK_RULES.quickSeats)
+  .some((candidate) => candidate === id || (judged.fastSeatIds !== undefined && sameReviewer(candidate, id)));
+export const ranFull = (judged: Round) => judged.reviewed.some((id) => !isFast(judged, id));
 /** Named by no quick seat, in a round that had other seats. */
-export const missedByQuick = (judged: Round, finding: Finding) => ranFull(judged) && !finding.by.some((id) => quick.has(id));
-export const quickSeatMissing = (judged: Round) => RISK_RULES.quickSeats.some((id) => !judged.reviewed.includes(id));
+export const missedByQuick = (judged: Round, finding: Finding) => ranFull(judged) && !finding.by.some((id) => isFast(judged, id));
+export const quickSeatMissing = (judged: Round) => (judged.fastSeatIds ?? RISK_RULES.quickSeats)
+  .some((id) => !judged.reviewed.some((reviewer) => reviewer === id || (judged.fastSeatIds !== undefined && sameReviewer(id, reviewer))));
 
 type Looked = Readonly<{ look: string; shown?: Finding | undefined }>;
 // Only a full first panel can say a choice was right.

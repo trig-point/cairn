@@ -1,4 +1,5 @@
 import type { ReviewPool } from "@cairn/contract/review-panel";
+import { parseReviewSeatId } from "@cairn/contract";
 
 const seatsByPool: Readonly<Record<ReviewPool, readonly string[]>> = {
   "codex-cap": ["codex", "codex-exec-review", "codex-gpt-6.1-sol", "codex-gpt-6.2-sol", "codex-gpt-6.1-terra"],
@@ -46,5 +47,7 @@ export function scorecardSeatPool(seat: string, revisionFive = false): ReviewPoo
   for (const [id, pool] of pools) {
     if (seat.startsWith(`${id}:`)) return pool;
   }
-  return null;
+  if (!seat.startsWith("review.") && !seat.startsWith("approach.")) return null;
+  const parsed = parseReviewSeatId(seat);
+  return parsed?.kind === "reviewer" ? parsed.pool : null;
 }

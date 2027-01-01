@@ -1,4 +1,5 @@
-import { isISO8601DateTime, isMuseRefusal, isMuseReviewSeatId, museRefusalStatuses, previousReviewEnvelopeVersion } from "@cairn/contract/review-panel";
+import { isISO8601DateTime, isMuseRefusal, museRefusalStatuses, previousReviewEnvelopeVersion } from "@cairn/contract/review-panel";
+import { parseReviewSeatId, reviewSettingsUsedSchema } from "@cairn/contract";
 import { REVIEW_TOUCHES } from "@cairn/contract/tracked-work";
 import { currentEnvelopeVersion, legacyEnvelopeVersion, isObject, isStringArray } from "./format.ts";
 import type { ReviewRoundInput } from "./format.ts";
@@ -49,11 +50,14 @@ function askedEffortProblems(entry: Record<string, unknown>, seatId: string): st
     ? [`seat '${seatId}' has an askedEffort that is not null or a string`]
     : [];
 }
+function askedModelProblems(entry: Record<string, unknown>, seatId: string): string[] {
+  return entry.askedModel !== undefined && !isNonBlankText(entry.askedModel) ? [`seat '${seatId}' has an invalid askedModel`] : [];
+}
 function outcomeProblems(entry: Record<string, unknown>, seatId: string, version: number | undefined): {
   problems: string[];
   isReviewingSource: boolean;
 } {
-  const problems: string[] = [...timingProblems(entry, seatId, version), ...askedEffortProblems(entry, seatId)];
+  const problems: string[] = [...timingProblems(entry, seatId, version), ...askedEffortProblems(entry, seatId), ...askedModelProblems(entry, seatId)];
   const status: unknown = isObject(entry.outcome) ? entry.outcome.status : undefined;
   if (entry.costUsd !== undefined &&
     entry.costUsd !== null &&
@@ -69,7 +73,7 @@ function outcomeProblems(entry: Record<string, unknown>, seatId: string, version
     if (typeof reason !== "string" || reason.trim() === "") {
       problems.push(`seat '${seatId}' is '${status}' but carries no reason; a non-review with no explanation is a shrug`);
     }
-    if (isMuseRefusal(status) && outcome && (version !== currentEnvelopeVersion || !isMuseReviewSeatId(seatId) ||
+    if (isMuseRefusal(status) && outcome && (version !== currentEnvelopeVersion || parseReviewSeatId(seatId)?.provider !== "muse" ||
       "usage" in outcome || entry.costUsd != null || ("verdict" in outcome && outcome.verdict !== null))) {
       problems.push(`'${status}' requires a version ${currentEnvelopeVersion} Muse seat without usage, cost or verdict`);
     }
@@ -240,8 +244,14 @@ function expectedSeatProblems(expectedSeats: unknown, censusSeatCount: number): 
   }
   return [];
 }
+function settingsProblems(round: ReviewRoundInput): string[] {
+  return [
+    ...(round.modelSettings !== undefined && !reviewSettingsUsedSchema.safeParse(round.modelSettings).success ? ["modelSettings is invalid"] : []),
+    ...(round.fastSeatIds !== undefined && (!isNonBlankStringArray(round.fastSeatIds) || round.fastSeatIds.length === 0) ? ["fastSeatIds must be a non-empty array of non-blank strings"] : []),
+  ];
+}
 export function validateRound(round: ReviewRoundInput): string[] {
-  const problems: string[] = [];
+  const problems: string[] = settingsProblems(round);
   problems.push(...envelopeVersionProblems(round.version));
   for (const field of ["correlationId", "repo", "targetRef"] as const) {
     const value: unknown = round[field];

@@ -19,6 +19,7 @@ import { projectValidatedReviewRound, validateReviewRound, validateReviewRoundIn
 import type { ReviewRoundInput } from "./round/index.ts";
 import { roundKey, unstamped, unstampedPayload, type StampedHold } from "./round/payload.ts";
 import { recordRunFindingsWithin, runFindingsAnswer } from "./run-findings.ts";
+import { sameReviewer } from "./review-count.ts";
 import { isISO8601DateTime } from "@cairn/contract/review-panel";
 import { judgeWriteRequest } from "@cairn/contract/judge-history";
 import type { AidbReviewPublication, ReviewRecordResult } from "./types.ts";
@@ -144,8 +145,17 @@ function keptRuns(database: DatabaseSync, round: ReviewRoundInput): { round: Rev
   const stored = round.supersedesRoundKey === undefined ? undefined
     : database.prepare("SELECT payload_json FROM review_round WHERE round_key = ?").get(round.supersedesRoundKey)?.payload_json;
   if (typeof stored !== "string") return { round, before: [] };
-  const { runs, declinedHolds } = JSON.parse(stored) as Pick<ReviewRoundInput, "runs"> & { declinedHolds?: StampedHold[] };
-  return { before: declinedHolds ?? [], round: { ...round, ...(round.runs === undefined && runs && { runs }),
+  const prior = JSON.parse(stored) as ReviewRoundInput & { declinedHolds?: StampedHold[] };
+  const { runs, declinedHolds, modelSettings, fastSeatIds } = prior;
+  const census = round.census.map((entry) => {
+    const matches = prior.census.filter((old) => sameReviewer(old.seatId, entry.seatId));
+    const earlier = prior.census.find((old) => old.seatId === entry.seatId) ?? (matches.length === 1 ? matches[0] : undefined);
+    const askedModel = entry.askedModel ?? earlier?.askedModel;
+    return askedModel === undefined ? entry : { ...entry, askedModel };
+  });
+  return { before: declinedHolds ?? [], round: { ...round, census, ...(round.runs === undefined && runs && { runs }),
+    ...(round.modelSettings === undefined && modelSettings && { modelSettings }),
+    ...(round.fastSeatIds === undefined && fastSeatIds && { fastSeatIds }),
     ...(round.declinedHolds === undefined && declinedHolds && { declinedHolds: declinedHolds.map(unstamped) }) } };
 }
 
