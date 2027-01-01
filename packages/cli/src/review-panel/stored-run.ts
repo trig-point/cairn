@@ -81,7 +81,7 @@ export async function draftPanelRun(git: Git, facts: PanelRunFacts) {
     ...facts.pullRequestAgent && { pullRequestAgent: facts.pullRequestAgent },
     setUp: facts.setUp, setUpAt: facts.setUpAt, enabledOnly: true as const,
     fastSeatIds: defaultReviewFastSeatIds,
-    modelSettings: { source: "default" as const, revision: REVIEW_MODEL_SETTINGS_UNSET, readAt: facts.setUpAt },
+    modelSettings: { source: "default", revision: REVIEW_MODEL_SETTINGS_UNSET, readAt: facts.setUpAt } satisfies PanelRunWrite["modelSettings"],
     ...(facts.panelChoice && { panelChoice: facts.panelChoice }),
   };
 }

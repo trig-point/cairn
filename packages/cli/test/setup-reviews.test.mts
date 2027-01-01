@@ -134,8 +134,8 @@ void test("setup sends the enabled built-in reviewers to the review host", { ski
   const config = buildMemberInstallConfig({ nodeId: credential.nodeId, uplinkUrl: "wss://127.0.0.1/connector",
     environment, repositoryRoot: home, nodeProgram: process.execPath, connectorLabel: "cairn.connector" });
   assert.ok(config.connector);
-  config.connector.paths!.stateRoot = paths.stateRoot;
-  config.connector.uplink!.credentialPath = paths.credentialPath;
+  config.connector.paths.stateRoot = paths.stateRoot;
+  config.connector.uplink.credentialPath = paths.credentialPath;
   config.reviewHistory = { dataHostNodeId: "host" };
   await mkdir(join(environment.XDG_CONFIG_HOME, "cairn"), { recursive: true, mode: 0o700 });
   await writeFile(join(environment.XDG_CONFIG_HOME, "cairn", "config.json"), JSON.stringify(config), { mode: 0o600 });
