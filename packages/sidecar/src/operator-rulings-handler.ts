@@ -42,9 +42,7 @@ function isClosedTicket(ticket: RulingTicket, store?: TrackedWorkStore, item?: T
   if (ticket.category === "canceled") return true;
   if (ticket.category !== "completed") return false;
   if (store === undefined || item === undefined) return true;
-  const project = store.listObservations("project", item.projectRef);
-  const workflow = store.listObservations("workflow", item.projectRef);
-  return !waitsAfterMerge(ticket, resolvePostMerge(item, { project, workflow }).waiting);
+  return !waitsAfterMerge(ticket, resolvePostMerge(item, loadItemEvidence(store, item)).waiting);
 }
 
 function isSqliteContention(error: unknown): boolean {

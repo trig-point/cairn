@@ -2965,11 +2965,11 @@ void test("a repair receipt counts for one head, is never the author's, and ends
   provisionReviewReceipts(options);
   const writer = open();
   let operation = 0;
-  const call = (name: ReviewHistoryOperation["name"], sent: object) => {
+  const call = (name: ReviewHistoryServeOperation["name"], sent: object) => {
     const reader = openReviewHistory(options);
     try {
       const operationId = `op-${operation += 1}`;
-      const reply = dispatchReviewHistoryTool({ name, arguments: sent, ...(name.endsWith("record") && { operationId }) } as ReviewHistoryOperation,
+      const reply = dispatchReviewHistoryTool({ name, arguments: sent, ...(name.endsWith("record") && { operationId }) } as ReviewHistoryServeOperation,
         { ...reader, write: (request) => writer.writeWithReceipt({ callerNodeId: "one", operationId }, request) });
       const body = reply.outcome === "tool-result" ? reply.result.content[0]?.text : undefined;
       return JSON.parse(typeof body === "string" ? body : assert.fail(reply.outcome)) as Record<string, never> & { cause: string; count: { targetBranch?: string }; findings: { id: string; state: string }[] };
@@ -3045,13 +3045,28 @@ void test("a repair receipt counts for one head, is never the author's, and ends
   const scopedRecord = { headDiff, reviewDigest: scoped.reviewDigest, basisMergeBase: mergeBase };
   assert.equal(record({ ...scopedRecord, basisMergeBase: "d".repeat(40) }).code, "REPAIR_REFUSED");
   assert.equal(record(scopedRecord).status, "recorded");
+  const published = { status: "published", path: "_global/review.md", sha256: "e".repeat(64), publishedAt: timestamp } as const;
+  sql.prepare("UPDATE review_round SET review_service_version = ? WHERE correlation_id = ?").run(REVIEW_SERVICE_VERSION, correction.correlationId);
+  const { round_key: publishedKey } = sql.prepare("SELECT round_key FROM review_round WHERE correlation_id = ? AND target_ref = ?")
+    .get(correction.correlationId, correction.targetRef)!;
+  writer.recordAidbPublication(String(publishedKey), published);
   const reader = openReviewHistory(options);
   try {
+    assert.deepEqual(reader.readRound(String(publishedKey))?.aidbReview, published);
     const pull = { repository: asked.repository, number: asked.pr, head, targetBranch: asked.targetBranch, mergeBase, headFiles: ["a.ts"] };
     const withoutFiles = { repository: pull.repository, number: pull.number, head, mergeBase, targetBranch: pull.targetBranch };
     const [matching, differentBase, differentFiles, omitted] = reader.queryMergeReviews({ pullRequests: [
       pull, { ...pull, mergeBase: "d".repeat(40) }, { ...pull, headFiles: ["b.ts"] }, withoutFiles,
     ] });
+    const [fromHost] = mergeReviewsReply.parse(call("host_merge_reviews", { pullRequests: [pull] }));
+    assert.equal(typeof fromHost?.basisProof?.version, "number");
+    assert.deepEqual(fromHost?.basisProof, { reviewed, mergeBase, version: fromHost?.basisProof?.version,
+      files: [{ path: "a.ts", readers: ["codex", "sonnet"] }], runs: [{ machine: "one", runId: "panel-run-1" }],
+      excludedPaths: [], reviewServiceVersion: REVIEW_SERVICE_VERSION, aidbReview: published });
+    const failedPublication = { status: "failed", error: "", attemptedAt: timestamp } as const;
+    writer.recordAidbPublication(String(publishedKey), failedPublication);
+    assert.deepEqual(mergeReviewsReply.parse(call("host_merge_reviews", { pullRequests: [pull, withoutFiles] }))
+      .map(entry => entry.basisProof?.aidbReview), [failedPublication, failedPublication]);
     assert.deepEqual([matching?.basis?.size, differentBase?.repair.result, differentFiles?.repair.result], ["quick", "not-checked", "not-checked"]);
     assert.deepEqual([omitted?.repair.result, omitted?.basis?.size], ["pass", undefined]);
     const movedDiff = { mergeBase, files: ["b.ts"] };
@@ -3187,6 +3202,8 @@ void test("repair checks cover earlier serious and unsorted findings, own-review
   const sameHead = address(10, commit2);
   const [own, sharedHead, release, pushed] = mergeReads(sameHead, address(11, commit2), address(10, commit2, "release"), address(10, "f".repeat(40)));
   assert.equal(own?.repair.result, "pass");
+  assert.deepEqual(own?.proof?.runs, [{ machine: "one", runId: "r2" }]);
+  assert.deepEqual(own?.proof?.files, [{ path: "a.ts", readers: ["codex", "sonnet"] }]);
   assert.deepEqual(own?.findings.map(({ id, commit }) => [id, commit]), [["F-1", commit1], ["F-minor", commit1], ["F-1", commit2]]);
   assert.equal(sharedHead?.headCount.result, "not-recorded");
   assert.deepEqual(sharedHead?.findings, []);

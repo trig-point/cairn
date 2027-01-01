@@ -26,6 +26,18 @@ export function keelSourceOf(item: TrackedItem, project: ConfirmedResult<"projec
   return item.keelSource ?? (project?.outcome === "read" ? project.snapshot.keelSource ?? null : null);
 }
 
+export function workflowRepository(item: TrackedItem, project: ConfirmedResult<"project"> | null, fallback?: string | null): string | null | undefined {
+  return item.workflowOverride?.kind === "repository" ? item.workflowOverride.repository : keelSourceOf(item, project)?.repository ?? fallback;
+}
+
+function workflowRead(rows: readonly StoredObservation<"workflow">[], repository: string | null | undefined, repositories: readonly string[]) {
+  const latest = rows.find((row) => repository === undefined ? row.scope.repository !== null || row.latest.outcome !== "absent"
+    : repository === null ? row.scope.repository === null : row.scope.repository?.toLowerCase() === repository.toLowerCase());
+  const workflow = latest?.latest.failure === "workflow-multiple-repositories" ? rows.find((row) => row.confirmed?.outcome === "read"
+    && (repositories.length === 0 || row.scope.repository === null || repositories.includes(row.scope.repository.toLowerCase()))) : latest;
+  return { latest, workflow };
+}
+
 /** The Keel link does not name a change and no stored source overrides it. */
 export function keelLinkUnreadable(item: TrackedItem, project: ConfirmedResult<"project"> | null): boolean {
   return item.keelSource == null && project?.outcome === "read" && project.snapshot.keelLinkUnreadable === true;
@@ -46,19 +58,21 @@ export type ItemEvidence = Readonly<{
   /** The item's keel reads, every scope; none when it has no keel source or none was read. */
   keel?: readonly StoredObservation<"keel">[];
   workflow?: readonly StoredObservation<"workflow">[];
+  workflowRepositories?: readonly string[];
   workflowTeams?: readonly StoredObservation<"workflow-teams">[];
 }>;
 
-export function resolvePostMerge(item: TrackedItem, evidence: Pick<ItemEvidence, "project" | "workflow">) {
-  const repository = keelSourceOf(item, newestConfirmed(evidence.project))?.repository;
-  const latest = repository === undefined ? evidence.workflow?.find((row) => row.scope.repository !== null || row.latest.outcome !== "absent")
-    : evidence.workflow?.find((row) => row.scope.repository?.toLowerCase() === repository.toLowerCase());
-  const ambiguous = latest?.latest.failure === "workflow-multiple-repositories";
-  const workflow = ambiguous ? evidence.workflow?.find((row) => row.confirmed?.outcome === "read") : latest;
-  const postMerge = workflow?.confirmed?.snapshot?.postMerge;
+export function resolvePostMerge(item: TrackedItem, evidence: Pick<ItemEvidence, "project" | "workflow" | "workflowRepositories">) {
+  const repositories = evidence.workflowRepositories ?? [];
+  const inferred = repositories.length === 0 ? undefined : repositories.length === 1 ? repositories[0] : null;
+  const repository = workflowRepository(item, newestConfirmed(evidence.project), inferred);
+  const { latest, workflow } = workflowRead(evidence.workflow ?? [], repository, repositories);
+  const own = item.workflowOverride?.kind === "statuses" ? item.workflowOverride.postMerge : undefined;
+  const postMerge = own ?? workflow?.confirmed?.snapshot?.postMerge;
   const declared = postMerge === undefined ? [] : postMergeStatusNames(postMerge);
   const final = postMerge?.onVerify ?? postMerge?.onDeploy ?? postMerge?.onMerge;
-  return { workflow, postMerge, declared, waiting: declared.filter((name) => name !== final), failure: (ambiguous ? latest : workflow)?.latest.failure ?? null };
+  const failure = own === undefined ? (latest?.latest.failure === "workflow-multiple-repositories" ? latest : workflow)?.latest.failure ?? null : null;
+  return { repository, workflow, postMerge, declared, waiting: declared.filter((name) => name !== final), failure };
 }
 
 export const waitsAfterMerge = (member: Pick<Member, "category" | "workflowStateName">, waiting: readonly string[]): boolean =>
