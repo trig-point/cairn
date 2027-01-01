@@ -1280,7 +1280,7 @@
       "from": "web",
       "to": "sidecar-web-server",
       "kind": "websocket",
-      "label": "Fleet, terminal and outage messages on /ws",
+      "label": "Fleet, terminal, Compact and outage messages on /ws",
       "pointers": [
         {
           "path": "apps/web/src/features/transport/hooks/useAgentSocket.ts",

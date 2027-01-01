@@ -219,7 +219,7 @@ export { projectAgentReportBrowserMessage } from "./agent-report-browser.ts";
 export { AGENT_REPORT_MODEL_PATTERN } from "./agent-report-values.ts";
 export { CORPUS_PATH, corpusDocumentHref } from "./corpus-link.ts";
 export { CANCEL_OUTCOMES, MAX_WAITING_SENDS, type CancelOutcome } from "./message-table.ts";
-export { OPERATOR_ANSWERS_PATH, OPERATOR_ASKS_PATH, RAIL_GROUPS_CAPABILITY, RAIL_GROUP_NAME_MAX_LENGTH, TRACKED_WORK_SLICES_CAPABILITY } from "./message-table.ts";
+export { AGENT_COMPACT_CAPABILITY, OPERATOR_ANSWERS_PATH, OPERATOR_ASKS_PATH, RAIL_GROUPS_CAPABILITY, RAIL_GROUP_NAME_MAX_LENGTH, TRACKED_WORK_SLICES_CAPABILITY } from "./message-table.ts";
 export { ASK_TEXT_MAX_CHARS } from "./ask-id.ts";
 export { APPROVE_REVIEW_ROUND, DECLINE_REVIEW_ROUND, REVIEW_ROUND_QUESTIONS } from "./operator-ask.ts";
 export { DEFAULT_LOW_DISK_LIMIT, DISK_NAMES, DISK_NOT_READ, diskSpaceText, judgeDisk, type DiskSpace, type LowDiskLimit, type MachineDisks } from "./machine-disk.ts";

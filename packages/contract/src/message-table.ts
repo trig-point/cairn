@@ -106,6 +106,7 @@ const machineSlashCommandsField = {
 } as const;
 
 const requiredIdentifier = { kind: "string", minLength: 1 } as const;
+export const AGENT_COMPACT_CAPABILITY = "agent.compact";
 export const RAIL_GROUPS_CAPABILITY = "fleet.rail-groups";
 /**
  * The sidecar answers tracked-work summary and slice reads. Without it, a browser reads the full page; a lane reads no
