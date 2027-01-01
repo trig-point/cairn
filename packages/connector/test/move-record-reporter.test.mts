@@ -217,6 +217,7 @@ void test("a completed prepare answers with facts only for its own attempt", asy
   const answer = (attempt: number) => participant.answer({ question: 1, save: null,
     stepCall: { action: "poll", request: { ...request, attempt } } });
   assert.deepEqual(await answer(2), { question: 1, entries: [], stepResult: { status: "done" }, prepareFacts: { attempt: 2, facts } });
+  assert.equal((await answer(3)).prepareFacts, undefined);
 });
 void test("prepare errors keep local paths off the wire and preserve child refusals", async context => {
   const { environment } = await machine(context);

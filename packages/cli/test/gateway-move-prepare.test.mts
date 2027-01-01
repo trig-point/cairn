@@ -132,6 +132,13 @@ void test("prepare replies keep local refusal details private", async () => {
     assert.doesNotMatch(reply.refused, new RegExp(SECRET, "u"));
     assert.match(reply.refused, /drive|Docker|install record/u);
   }
+  for (const [code, details, expected] of [
+    ["docker-unreachable", {}, "Docker does not answer on this machine."],
+    ["probe-failed", { gateway: "codex", ports: [2455] }, "Docker could not publish the destination port. Gateway: codex-lb. Ports: 2455."],
+    ["image-unknown", { gateway: "codex", container: "codex-lb" }, "The source runs a gateway image that Cairn does not know. Gateway: codex-lb. Container: codex-lb."],
+    ["gemini-identity", { gateway: "gemini", container: "cliproxyapi" }, "Check that the source Gemini container is the one Cairn installed. Gateway: cliproxyapi. Container: cliproxyapi."],
+  ] as const) assert.equal(gatewayProbeRefusal([{ code, details, message: SECRET }]).refused, expected);
+  assert.match(gatewayProbeRefusal([{ code: "stopped", message: SECRET }]).refused, /Retry the check or run cairn role-move end/u);
   const source = await read(oldContainer({ host: { Privileged: true } }));
   const [setting] = source.refusals;
   assert.equal(setting?.code, "setting-cannot-move");
@@ -465,7 +472,17 @@ void test("a failed Docker call is a refusal that keeps what was already found",
     const { adapter } = docker([[/^info/u, broken]]);
     const result = await readOldGateway({ environment: process.env, adapter, gateway: { ...record, removingGemini: true }, stateDirectory: absolute("/made-up"), codexGatewayImage: undefined,
       clientPorts: {}, portProblem: () => Promise.resolve(undefined) });
-    assert.deepEqual(codes(result), ["removal-unfinished", "docker-failed"]);
+    assert.deepEqual(codes(result), ["removal-unfinished", "docker-unreachable"]);
+  });
+  await t.test("the first destination Docker question throws", async () => {
+    for (const cancel of [false, true]) {
+      const stop = new AbortController();
+      const { adapter, asked } = docker([[/^info/u, () => { if (cancel) stop.abort(); return broken(); }]]);
+      const result = await checkNewMachine({ environment: process.env, source: source(2455), adapter,
+        portProblem: () => Promise.resolve(undefined), platform: "win32", signal: stop.signal });
+      assert.deepEqual(codes(result), [cancel ? "stopped" : "docker-unreachable"]);
+      assert.deepEqual(asked, ["info --format {{.ID}}"]);
+    }
   });
   await t.test("checking the new machine", async () => {
     const { adapter } = docker([[/^info/u, { stdout: "new-engine" }], [/^container ls/u, { stdout: "created" }], [/^container inspect/u, { stdout: `${ID}|${ID}|created|no` }], [/^volume ls/u, broken]]);

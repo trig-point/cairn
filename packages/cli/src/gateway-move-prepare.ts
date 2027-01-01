@@ -72,7 +72,7 @@ async function checkMachine(request: GatewayStepRequest, environment: NodeJS.Pro
 
 const probeReasons = new Map([
   ["check-busy", "Another command holds the gateway install lock. Wait for it to finish."],
-  ["docker-unreachable", "Docker does not answer on the destination."],
+  ["docker-unreachable", "Docker does not answer on this machine."],
   ["probe-failed", "Docker could not publish the destination port."],
   ["drive-unread", "Free space on the destination drive could not be read."],
   ["drive-full", "Free space on the destination drive before retrying."],
@@ -96,7 +96,7 @@ const probeReasons = new Map([
   ["update-unfinished", "Finish the TeamClaude update before retrying."],
   ["setup-unfinished", "Finish gateway setup before retrying."],
   ["removal-unfinished", "Finish Gemini removal before retrying."],
-  ["stopped", "The gateway check was stopped. A check helper may remain."],
+  ["stopped", "The gateway check was stopped. A check helper may remain. Retry the check or run cairn role-move end."],
   ["cleanup-failed", "A check helper may remain. Retry the check or run cairn role-move end."],
 ]);
 function publicProbeReason({ code, details }: Pick<GatewayMoveRefusal, "code" | "details">): string {

@@ -3,7 +3,7 @@ import { findGatewayPin } from "@cairn/contract/fleet";
 import { MODEL_BALANCER_IDS, type ModelBalancerId } from "@cairn/contract/config";
 import { withGatewayCheckHelpers, type CheckHelpers } from "./gateway-move-check-helpers.ts";
 import { helperOutput } from "./gateway-move-volume.ts";
-import { failedStep, refusal, type GatewayMoveRefusal } from "./gateway-move-cleanup.ts";
+import { GatewayDockerUnreachable, failedStep, refusal, type GatewayMoveRefusal } from "./gateway-move-cleanup.ts";
 import { buildPlan, type ContainerPlan } from "./model-gateway-install.ts";
 import { gatewayName, resolveInstalledGemini, type ModelGatewayInstallRecord } from "./model-gateway-record.ts";
 import type { ModelGatewayDockerAdapter, ModelGatewayPlanOverride } from "./model-gateway-runtime.ts";
@@ -18,6 +18,17 @@ export async function dockerText(adapter: ModelGatewayDockerAdapter, argumentsLi
   signal?.throwIfAborted();
   if (result.exitCode !== 0) throw new Error(`Docker could not ${step}.`);
   return result.stdout.trim();
+}
+
+export async function readGatewayEngine(adapter: ModelGatewayDockerAdapter, signal?: AbortSignal): Promise<string> {
+  try {
+    const id = await dockerText(adapter, ["info", "--format", "{{.ID}}"], "read the engine's ID", signal);
+    if (id === "") throw new Error("Docker returned no engine ID.");
+    return id;
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    throw new GatewayDockerUnreachable("Docker does not answer on this machine.", { cause: error });
+  }
 }
 
 /** Free bytes of the engine's data drive, read from inside a container. */
@@ -71,8 +82,7 @@ export async function readOldGateway(inputs: ReadOldGatewayInputs): Promise<Gate
   let engineFreeBytes: number | undefined;
   try {
     await withGatewayCheckHelpers(inputs.environment, inputs.adapter, refusals, async helpers => {
-      engineId = await dockerText(inputs.adapter, ["info", "--format", "{{.ID}}"], "read the engine's ID", inputs.signal);
-      if (engineId === "") throw new Error("Docker returned no engine ID.");
+      engineId = await readGatewayEngine(inputs.adapter, inputs.signal);
       engineFreeBytes = await readGateways(inputs, containers, refusals, helpers);
     });
   } catch (error) {

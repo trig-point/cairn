@@ -12,7 +12,7 @@ import { helperOutput } from "./gateway-move-volume.ts";
 import { gatewayMoveOwns, moveLabel } from "./gateway-move-plan.ts";
 import { failedStep, noteStop, refusal, type GatewayMoveRefusal } from "./gateway-move-cleanup.ts";
 import { LOCAL_TOOL_HANG_CEILING_MS } from "./outside-command.ts";
-import { dockerText, GATEWAY_MOVE_HEADROOM_BYTES, parseFreeBytes, type PortProblem } from "./gateway-move-source.ts";
+import { dockerText, GATEWAY_MOVE_HEADROOM_BYTES, parseFreeBytes, readGatewayEngine, type PortProblem } from "./gateway-move-source.ts";
 import type { GatewayMoveContainer, GatewayMoveSource } from "./gateway-move-source-types.ts";
 import type { ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
 
@@ -71,17 +71,12 @@ async function checkInto(inputs: CheckNewMachineInputs, found: Found, helpers: C
   const { source, adapter, signal, progress = () => undefined } = inputs;
   const { refusals, leftovers, requiredBytes } = found;
   progress("Checking Docker");
-  const engine = await adapter.run(["info", "--format", "{{.ID}}"], "capture", signal);
-  signal?.throwIfAborted();
-  if (engine.exitCode !== 0 || engine.stdout.trim() === "") {
-    refusals.push(refusal("docker-unreachable", "Docker does not answer on the new machine."));
-    return;
-  }
+  const engine = await readGatewayEngine(adapter, signal);
   if (source.engineId === "") {
     refusals.push(refusal("source-engine-missing", "The old machine did not report its Docker engine ID."));
     return;
   }
-  if (engine.stdout.trim() === source.engineId) {
+  if (engine === source.engineId) {
     refusals.push(refusal("same-engine", "Both machines use the same Docker engine."));
     return;
   }
