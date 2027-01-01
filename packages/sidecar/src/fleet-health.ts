@@ -18,7 +18,7 @@ type Sources = Readonly<{
   hostNodeId: string;
   corpusNodeId?: string | undefined;
   corpusReader?: CorpusReaderPort | undefined;
-  feed: Pick<FeedConsumer, "getFeedStatuses" | "latestFeedObservation">;
+  feed: Pick<FeedConsumer, "displayFeedStatuses" | "displayFeedObservation" | "getFeedStatuses" | "latestFeedObservation">;
   members: () => Iterable<string>;
   feedTtlMs: number;
   gateway: () => ConnectorHelloAckFrame["modelGateway"];
@@ -27,13 +27,20 @@ type Sources = Readonly<{
   now?: () => number;
 }>;
 
-export function createFleetHealthReader(sources: Sources): () => Promise<Reading[]> {
+function feedReadings(feed: Sources["feed"], browserDisplay: boolean) {
+  return browserDisplay
+    ? { statuses: feed.displayFeedStatuses(), observedAt: (nodeId: string) => feed.displayFeedObservation(nodeId) }
+    : { statuses: feed.getFeedStatuses(), observedAt: (nodeId: string) => feed.latestFeedObservation(nodeId) };
+}
+
+export function createFleetHealthReader(sources: Sources): (browserDisplay?: boolean) => Promise<Reading[]> {
   const now = sources.now ?? (() => performance.now());
   const probeCorpus = corpusProbe(sources.corpusReader, sources.corpusNodeId, sources.hostNodeId, now);
-  return async () => {
+  return async (browserDisplay = false) => {
     const corpus = await probeCorpus();
     const members = new Set([sources.hostNodeId, ...sources.members()]);
-    const feeds = new Map(sources.feed.getFeedStatuses().map(({ nodeId, message }) => [nodeId, message]));
+    const { statuses, observedAt } = feedReadings(sources.feed, browserDisplay);
+    const feeds = new Map(statuses.map(({ nodeId, message }) => [nodeId, message]));
     const host: Reading = {
       kind: "host", nodeId: sources.hostNodeId, source: "host-reply",
       state: "live", ageMs: 0, expiresInMs: HOST_TTL_MS,
@@ -50,7 +57,7 @@ export function createFleetHealthReader(sources: Sources): () => Promise<Reading
     for (const nodeId of members) {
       rows.push({
         kind: "member-feed", nodeId, source: "feed-authority",
-        ...feedReading(feeds.get(nodeId), sources.feed.latestFeedObservation(nodeId), now(), sources.feedTtlMs),
+        ...feedReading(feeds.get(nodeId), observedAt(nodeId), now(), sources.feedTtlMs),
       });
       const evidence = gateway?.mode === "gateway" ? sources.gatewayEvidence(nodeId, gateway) : undefined;
       for (const route of routes) {
@@ -68,7 +75,7 @@ export function createFleetHealthReader(sources: Sources): () => Promise<Reading
 }
 
 function feedReading(
-  feed: ReturnType<FeedConsumer["getFeedStatuses"]>[number]["message"] | undefined,
+  feed: ReturnType<FeedConsumer["displayFeedStatuses"]>[number]["message"] | undefined,
   observedAt: number | undefined,
   now: number,
   ttl: number,
@@ -207,11 +214,13 @@ export function fleetReviewCredentials(
       seat, platform: "unknown", policy: "unknown", version: "unknown", login: "unknown", ageMs: 0,
     } as const));
     for (const reading of readings) {
+      const seat = REVIEW_CREDENTIAL_SEATS.find(id => id === reading.seat);
+      if (seat === undefined) continue;
       const ageMs = boundedAge(now - (evidence?.receivedAt ?? now) + reading.ageMs);
       const expiresInMs = Math.max(0, REVIEW_CREDENTIAL_TTL_MS - ageMs);
-      const requiredAuthMode = reading.seat === "codex-gpt-6.2-sol" ? "codex-chatgpt-file"
-        : reading.seat === "musewonder-1.0" ? "unknown" : "claude-first-party";
-      rows.push({ ...reading, nodeId, ageMs, expiresInMs, providerAcceptance: "unverified", requiredAuthMode,
+      const requiredAuthMode = seat === "codex-gpt-6.2-sol" ? "codex-chatgpt-file"
+        : seat === "musewonder-1.0" ? "unknown" : "claude-first-party";
+      rows.push({ ...reading, seat, nodeId, ageMs, expiresInMs, providerAcceptance: "unverified", requiredAuthMode,
         login: expiresInMs === 0 && reading.login !== "unknown" ? "stale" : reading.login });
     }
   }

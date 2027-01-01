@@ -1,22 +1,64 @@
 import { isDeepStrictEqual } from "node:util";
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { REVIEWS_SUBJECT, type ExternalRef, type TrackedItem } from "@cairn/contract/tracked-work";
+import type { SummaryDetail } from "@cairn/contract/tracked-work-page";
 import type { PullRequestWorkers } from "./pull-request-agents.ts";
 import { loadBoardFacts, type BoardFacts, type BoardSources } from "./tracked-work-board-facts.ts";
 import { sameAnswer, type BoardEnd, type BoardFinding, type BoardPass, type BoardSubject, type ReadyOrder } from "./tracked-work-board-record.ts";
 import { ticketNaming, type HasTeam } from "./tracked-work-plan-reading.ts";
-import { BOARD_RULES_VERSION, BOARD_STOPS, boardStep, endsWithTicket, groupAndAction, isStopGone, RETURNING_STOPS, type BoardInput, type BoardSettings } from "./tracked-work-board-step.ts";
+import { BOARD_RULES_VERSION, BOARD_STOPS, areLanesRead, boardStep, endsWithTicket, groupAndAction, isStopGone, openOnes, RETURNING_STOPS, type BoardInput, type BoardSettings } from "./tracked-work-board-step.ts";
 import { BOARD_PASS_MISSED_AFTER_MS, BOARD_STOP_COUNTS_AFTER_MS } from "./tracked-work-limits.ts";
 import { readOncePerConnection, type OutsideEntries } from "./tracked-work-outside-tickets.ts";
-import type { FleetReading } from "./tracked-work-owners.ts";
-import { readyOrderOf } from "./tracked-work-page.ts";
-import { loadItemEvidence } from "./tracked-work-read.ts";
+import { ROSTER_NOT_CURRENT, type FleetReading } from "./tracked-work-owners.ts";
+import { readyOrderOf, type PageInput } from "./tracked-work-page.ts";
+import { loadItemEvidence, type TrackedWorkAccess } from "./tracked-work-read.ts";
+import { lanesNeverSetUp } from "./tracked-work-ready-view.ts";
 import { ReadyWaits } from "./tracked-work-ready-waits.ts";
 import { newestConfirmed, refKey, type ItemEvidence } from "./tracked-work-state.ts";
 import type { TrackedWorkStore } from "./tracked-work-store.ts";
 
 /** What the host hands in. Every source is read-only. */
 export type BoardPassReaders = Pick<BoardSources, "sessions" | "starts"> & Readonly<{ fleet: () => FleetReading; questions: () => BoardSources["questions"]; agents?: () => BoardSources["workersOf"] }>;
+const isSinceStart = (read: Readonly<{ startedAt: string }> | null, startedAt: number): boolean => read !== null && Date.parse(read.startedAt) >= startedAt;
+export function stalledReader(readers: BoardPassReaders, access: TrackedWorkAccess | undefined, boardStartedAt: number, diagnostics: (message: unknown) => void) {
+  if (access === undefined) return undefined;
+  return (store: TrackedWorkStore, input: PageInput, detail: SummaryDetail): Exclude<SummaryDetail["stalled"], undefined> => {
+    const selected = input.items.find(({ item }) => item.itemId === detail.itemId);
+    if (selected === undefined || detail.members === null) return null;
+    try {
+      if (access.boardTeamsRead?.(selected.item.projectRef.connectionId) !== true || access.boardHasTeam === undefined) return null;
+      const membership = newestConfirmed(selected.evidence.membership);
+      if (!isSinceStart(membership, boardStartedAt)) return null;
+      const fleet = readers.fleet();
+      const questions = readers.questions();
+      if (questions === undefined || lanesNeverSetUp(fleet) || [...fleet.notReporting.values()].some(({ reason }) => ROSTER_NOT_CURRENT.has(reason))) return null;
+      const evidence = new Map(input.items.map(({ item, evidence }) => [item.itemId, evidence]));
+      const facts = loadBoardFacts(selected.item, { store, hasTeam: access.boardHasTeam, sessions: readers.sessions, starts: readers.starts,
+        evidenceOf: (item) => evidence.get(item.itemId) ?? loadItemEvidence(store, item), fleet, questions, workersOf: readers.agents?.(),
+        staleAfterMs: (connectionId) => access.policyFor(connectionId).staleAfterMs, now: input.evaluatedAt, startedAt: boardStartedAt,
+        ...(input.outsideTickets === undefined ? {} : { outsideTickets: input.outsideTickets }) });
+      if (facts.incomplete !== null) return null;
+      const members = new Map(detail.members.map((member) => [refKey(member.issueRef), member]));
+      return facts.inputs.flatMap<NonNullable<SummaryDetail["stalled"]>[number]>((ticket) => {
+        const member = members.get(ticket.issue);
+        if (member?.postMergeStatus !== undefined || ("value" in ticket.ticket && ticket.ticket.value.category !== "started")) return [];
+        if (ticket.lanes.seen.length > 0 || facts.knownOpen.has(ticket.issue)) return [];
+        const title = member?.title ?? detail.keel?.tasks.find((task) => task.ticket?.identifier === ticket.key)?.title ?? ticket.key;
+        const row = { key: ticket.key, title };
+        if ("doubt" in ticket.ticket) return [{ ...row, reason: "tickets-not-read" as const }];
+        const open = openOnes(ticket);
+        if (ticket.unconfirmed === "held") return [{ ...row, reason: "start-not-confirmed" as const }];
+        if (ticket.lanes.lastSeenOn.length > 0) return [{ ...row, reason: "lane-not-visible" as const }];
+        if (ticket.unconfirmed !== "none" || !areLanesRead(ticket)) return [{ ...row, reason: "lanes-not-read" as const }];
+        return open === undefined ? [{ ...row, reason: "pull-requests-not-read" as const }] : [row];
+      });
+    } catch (error) {
+      diagnostics(`Tracked work board read failed: ${error instanceof Error ? error.message : String(error)}`);
+      return null;
+    }
+  };
+}
+
 type BoardPassOptions = BoardPassReaders & Readonly<{ store: TrackedWorkStore; hasTeam: HasTeam; now?: () => number; diagnostics?: (message: unknown) => void }>;
 
 type Answer = BoardFinding["answer"];
@@ -80,7 +122,7 @@ export class BoardPasses {
   }
 
   /** The caller runs one at a time. A project whose connection has no `staleAfterMs` is left as it is; nothing is written once `signal` aborts. */
-  async pass(staleAfterMs: (connectionId: string) => number | null | undefined, signal: AbortSignal): Promise<void> {
+  async pass(staleAfterMs: (connectionId: string, itemId?: string) => number | null | undefined, signal: AbortSignal): Promise<void> {
     const { store } = this.#options;
     const startedMs = this.#now();
     this.#number += startedMs - this.#lastMs > BOARD_PASS_MISSED_AFTER_MS ? 2 : 1;
@@ -108,7 +150,7 @@ export class BoardPasses {
   }
 
   /** An error in one project does not block the others. */
-  #tryProject(item: TrackedItem, staleAfterMs: (connectionId: string) => number | null | undefined, memory: Memory, run: Run): void {
+  #tryProject(item: TrackedItem, staleAfterMs: (connectionId: string, itemId?: string) => number | null | undefined, memory: Memory, run: Run): void {
     let isWhole = false;
     try {
       const facts = this.#load(item, staleAfterMs, run);
@@ -207,25 +249,25 @@ export class BoardPasses {
   }
 
   /** Undefined until the project's tickets were read since the host started. */
-  #load(item: TrackedItem, staleAfterMs: (connectionId: string) => number | null | undefined, run: Run): Facts | undefined {
+  #load(item: TrackedItem, staleAfterMs: (connectionId: string, itemId?: string) => number | null | undefined, run: Run): Facts | undefined {
     const { store, sessions, starts } = this.#options;
     if (staleAfterMs(item.projectRef.connectionId) === undefined) return undefined;
     const own = loadItemEvidence(store, item);
-    const isSinceStart = (read: Readonly<{ startedAt: string }> | null) => read !== null && Date.parse(read.startedAt) >= this.#startedAt;
-    if (!isSinceStart(newestConfirmed(own.membership))) return undefined;
+    if (!isSinceStart(newestConfirmed(own.membership), this.#startedAt)) return undefined;
     const reviews = store.readObservation(REVIEWS_SUBJECT, { role: "reviews" });
-    const isReviewed = "latest" in reviews && isSinceStart(reviews.latest);
+    const isReviewed = "latest" in reviews && isSinceStart(reviews.latest, this.#startedAt);
     const loaded = new Map([[item.itemId, own]]);
     const evidenceOf = (tracked: TrackedItem): ItemEvidence => {
       const evidence = loaded.get(tracked.itemId) ?? loadItemEvidence(store, tracked);
       loaded.set(tracked.itemId, evidence);
       return evidence;
     };
-    const staleOrNull = (connectionId: string) => staleAfterMs(connectionId) ?? null;
+    const staleOrNull = (connectionId: string, itemId?: string) => staleAfterMs(connectionId, itemId) ?? null;
     const [fleet, now] = [this.#read("lanes", this.#options.fleet), this.#now()];
-    const facts = loadBoardFacts(item, { store, hasTeam: this.#options.hasTeam, sessions, starts, evidenceOf, fleet, questions: this.#read("questions", this.#options.questions), workersOf: run.workersOf, staleAfterMs: staleOrNull, now, startedAt: this.#startedAt, outsideTickets: run.outsideTickets });
+    const facts = loadBoardFacts(item, { store, hasTeam: this.#options.hasTeam, sessions, starts, evidenceOf, fleet, questions: this.#read("questions", this.#options.questions), workersOf: run.workersOf, staleAfterMs, now, startedAt: this.#startedAt, outsideTickets: run.outsideTickets });
     const order = this.#read(`ready tickets of ${item.itemId}`, () => readyOrderOf(item, own, { items: store.listItems().map((tracked) => ({ item: tracked, evidence: evidenceOf(tracked) })), evaluatedAt: now, fleet,
-      policyFor: (connectionId) => ({ staleAfterMs: staleOrNull(connectionId) }), outsideTickets: run.outsideTickets }, this.#waits.answer(item, staleOrNull(item.projectRef.connectionId), evidenceOf, run.outsideTickets))) ?? "not-judged";
+      policyFor: (connectionId, itemId) => ({ staleAfterMs: staleOrNull(connectionId, itemId) }), outsideTickets: run.outsideTickets }, this.#waits.answer(item, staleOrNull(item.projectRef.connectionId, item.itemId), evidenceOf, run.outsideTickets,
+        (holder, scope) => staleAfterMs(holder.projectRef.connectionId, scope === "connection" ? undefined : holder.itemId)))) ?? "not-judged";
     return { ...facts, isReviewed, order, inputs: isReviewed ? facts.inputs : facts.inputs.map(withoutReviews) };
   }
 

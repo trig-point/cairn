@@ -186,6 +186,8 @@ export function createTrustSeeder(
     if (pinnedClaudeEnvironment === undefined && (request.kind === "muse" || request.kind === "gemini")) {
       return await checkRunTrust({
         readTrusted: request.readTrusted,
+        ...(request.kind === "muse" && request.checkOnly === true && request.readTrusted === true
+          ? { museTrustFile: join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "muse", "trust.json") } : {}),
         kind: request.kind,
         workingDirectory: request.workingDirectory,
         spawnRoot: connector.paths.spawnRoot,
@@ -1061,7 +1063,7 @@ export async function buildConnector(
     ...processTableFor(connectorConfig.uplink.processTableMaxBufferBytes),
     ...createPaneReaders({
       transcript: { ...connectorConfig.transcript, geminiHome },
-      readProcessStartedAt: async (pid) => (await processReader?.readBirth(pid))?.startedAtMs,
+      ...(processReader === undefined ? {} : { readProcessStartedAt: async (pid: number) => (await processReader.readBirth(pid))?.startedAtMs }),
       stateRoot: connectorConfig.paths.stateRoot,
       nodeId: credential.nodeId,
       spawnRoot: connectorConfig.paths.spawnRoot,
@@ -1385,7 +1387,7 @@ async function runConnector(
       }
       return exit === GATEWAY_RESTART_BUSY_EXIT ? "busy" : exit === GATEWAY_RESTART_QUEUED_EXIT ? "queued" : "settled";
     },
-    async runGatewayStep(request, signal, receiverKey) {
+    async runGatewayStep(request, signal, receiverKey, cleanup) {
       const cli = fileURLToPath(new URL("../../cli/dist/bin.js", import.meta.url));
       if (isGatewayPrepare(request.step)) {
         return runGatewayPrepareChild(cli, request, signal);
@@ -1396,7 +1398,7 @@ async function runConnector(
         const heartbeat = setInterval(progress, 5_000);
         try {
           return await runGatewayTransferChild({ cli, request, signal, environment: process.env,
-            privateRoot: listenerConfig.paths.stateRoot, nodeId: credential.nodeId, receiverKey });
+            privateRoot: listenerConfig.paths.stateRoot, nodeId: credential.nodeId, receiverKey, ...(cleanup === undefined ? {} : { cleanup }) });
         } finally { clearInterval(heartbeat); }
       }
       if (request.step !== "restart") throw new Error("This gateway move step is unavailable.");

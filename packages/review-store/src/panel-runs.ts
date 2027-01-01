@@ -6,7 +6,7 @@ import { exactTableExists } from "./judge-owner.ts";
 import { activeReviewRoundClause } from "./query-review.ts";
 import { repoLinkOf, resolveRepoSpellings, storedRepoCounts } from "./repo-key.ts";
 import { readRepoLinks } from "./repository-links.ts";
-import { companiesNowOf, countReview, gaveReview, sameReviewer, uncounted, unrecordedRunsOf, type CountRound, type CountRun, type CountSetUp, type ReviewAnswer,
+import { companiesNowOf, countReview, gaveReview, heldSeatId, uncounted, unrecordedRunsOf, type CountRound, type CountRun, type CountSetUp, type ReviewAnswer,
   type ReviewCount } from "./review-count.ts";
 import type { ReviewRoundInput } from "./round/index.ts";
 import { sentName, type StampedHold } from "./round/payload.ts";
@@ -113,7 +113,7 @@ export function roundRunProblems(database: DatabaseSync, { repo, targetRef, runs
   return [
     ...runs.filter((run) => !stored(run)).map((run) => `no stored run ${run.runId} of ${run.machine} for ${targetRef}`),
     ...unnamed.map((hold) => `the decline for run ${hold.runId} of ${hold.machine} needs that run among this round's runs`),
-    ...declinedHolds.filter((hold) => !stored(hold)?.seats.some((seat) => seat.verdict === "HOLD" && sameReviewer(seat.seatId, hold.reviewer)))
+    ...declinedHolds.filter((hold) => heldSeatId(stored(hold)?.seats ?? [], hold.reviewer) === undefined)
       .map((hold) => `run ${hold.runId} of ${hold.machine} has no HOLD of ${hold.reviewer} to decline`),
   ];
 }

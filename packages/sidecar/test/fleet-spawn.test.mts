@@ -1,4 +1,4 @@
-import { GEMINI_GATEWAY_REFUSALS, type StartRefusalCause } from "@cairn/contract/fleet";
+import { AGENT_SWITCH_REFUSALS, EXPECTED_REPOSITORY_REFUSALS, GEMINI_GATEWAY_REFUSALS, type StartRefusalCause } from "@cairn/contract/fleet";
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -27,7 +27,7 @@ import { RemoteSpawnPort } from "../src/spawn/remote-port.ts";
 import { makeOwnCopy } from "../src/spawn/own-copy.ts";
 import { READY_SETTLEMENT_RETRY_MS } from "../src/spawn/remote-port.ts";
 import {
-  SPAWN_NODE_ID,
+  acknowledgeFence, SPAWN_NODE_ID,
   SPAWN_REQUESTER,
   realFleetSpawnHarness,
   spawnHarness, steppedTimers,
@@ -52,6 +52,230 @@ void test("a start-only pane releases ownership when close dispatch throws", asy
 const PASS_THROUGH_DIRECTORY_RESOLVER: SpawnDirectoryResolver = {
   resolve: (_nodeId, path) => Promise.resolve({ absolutePath: path }),
 };
+
+void test("a waiting harness start shares one management slot and recovers a lost reply without starting twice", async () => {
+  const source = { nodeId: SPAWN_NODE_ID, paneId: "old-pane", terminalId: "old-terminal",
+    cairnAgentId: "11111111-1111-4111-8111-111111111111", occurrenceId: "old-occurrence" };
+  const replacementId = "22222222-2222-4222-8222-222222222222";
+  const newCairnId = "33333333-3333-4333-8333-333333333333";
+  const session = "44444444-4444-4444-8444-444444444444";
+  const rule = "─".repeat(80);
+  const empty = [rule, " \u001b[1m›\u001b[0m \u001b[2mAsk Codex to do anything\u001b[0m", rule].join("\n");
+  const cases = [
+    { kind: "waiting", screen: empty },
+    { kind: "trust", screen: "Trust this folder?" },
+    { kind: "sign-in", screen: "OpenAI Codex: Sign in with ChatGPT" },
+    { kind: "wait", screen: [rule, " › a draft", rule].join("\n") },
+    { kind: "wait", screen: empty, recorded: false },
+    { kind: "wait", screen: empty, folder: "/somewhere-else" },
+    { kind: "waiting", screen: empty, sessionless: true, working: true },
+    { kind: "wait", screen: [rule, " › a draft", rule].join("\n"), sessionless: true, working: true },
+    { kind: "wait", screen: empty, working: true },
+    { kind: "waiting", screen: empty, acknowledged: true },
+    { kind: "refused", screen: "", sameIdentity: true },
+    { kind: "refused", screen: "", changed: true },
+    { kind: "refused", screen: "", changedBeforeCreate: true },
+    { kind: "refused", screen: "", permissionUnknown: true },
+    { kind: "refused", screen: "", codexSource: true },
+    { kind: "refused", screen: "", noRepository: true },
+    { kind: "refused", screen: "", gone: true },
+    { kind: "hooks-review", screen: "Hooks need review" },
+    { kind: "wait", screen: "Please trust this repository as a matter of policy." },
+    { kind: "wait", screen: "Trust this folder?", wrongIdentity: true },
+    { kind: "wait", screen: "", concurrent: true },
+  ] as const;
+  const checkEarlyAnswer = async (row: (typeof cases)[number], harness: SpawnHarness, handler: SpawnHandler) => {
+    if ("concurrent" in row) {
+      assert.equal((await handler.startWaiting(replacementId, source, "codex")).kind, "wait");
+      assert.deepEqual(harness.dispatcher.actions, []);
+      return true;
+    }
+    if ("changed" in row || "changedBeforeCreate" in row || "permissionUnknown" in row || "noRepository" in row || "codexSource" in row || "sameIdentity" in row) {
+      const answer = await handler.startWaiting(replacementId, source, "codexSource" in row ? "claude" : "codex");
+      assert.equal(answer.kind, "refused", JSON.stringify(answer));
+      if ("codexSource" in row || "permissionUnknown" in row) {
+        assert.deepEqual(answer, { kind: "refused", reason: "permissionUnknown" in row
+          ? AGENT_SWITCH_REFUSALS.modeUnread : "Source permission mode cannot be carried over" });
+      }
+      assert.deepEqual(harness.dispatcher.actions.filter(action => action === "agent.start"), []);
+      if ("changedBeforeCreate" in row) assert.deepEqual(harness.dispatcher.actions, []);
+      return true;
+    }
+    return false;
+  };
+  const checkAcknowledgedStart = async (harness: SpawnHarness, handler: SpawnHandler) => {
+    harness.dispatcher.onDispatch = action => {
+      if (action !== "agent.start") return;
+      const { name } = harness.dispatcher.payloads.at(-1) as { name: string };
+      harness.records.emit(harness.observation({ name, cwd: WORKING_DIRECTORY, cairn_agent_id: newCairnId,
+        cairn_agent_id_status: "bound", agent_session: { agent: "codex", source: "herdr:codex", kind: "id", value: session } }));
+    };
+    for (const repeat of [false, true]) {
+      harness.dispatcher.queue("pane.read", { outcome: "ok", result: { text: empty, truncated: false } });
+      assert.equal((await handler.startWaiting(replacementId, source, "codex")).kind, "waiting", repeat ? "repeat" : "first");
+    }
+    assert.equal(harness.dispatcher.actions.filter(action => action === "agent.start").length, 1);
+  };
+  const run = async (row: (typeof cases)[number]) => {
+    const pool = LaneReservations.open(":memory:", undefined, () => readFleetOccupancy([], [], 0, 0, 0));
+    try {
+      const target = { nodeId: SPAWN_NODE_ID, generation: 1, management: true };
+      const oldLaunch = pool.beginLaunch(target, { agentName: "old-agent", harness: "claude" });
+      assert.ok(oldLaunch);
+      assert.ok(pool.launches.bind(oldLaunch, source.paneId, source.terminalId));
+      assert.ok(pool.launches.arm(oldLaunch, source.paneId, source.cairnAgentId));
+      pool.launches.live(oldLaunch, source.paneId, source.terminalId, source.cairnAgentId);
+      const harness = spawnHarness(SPAWN_NODE_ID, { protocolFor: () => CONNECTOR_PROTOCOL_VERSION,
+        launchTracking: { reservations: pool, target: () => target } });
+      harness.capabilities.add("pane.read");
+      const sourceHarness = "codexSource" in row ? "codex" : "claude";
+      const listedSource = harness.observation({ pane_id: source.paneId, terminal_id: source.terminalId,
+        name: "old-agent", agent: sourceHarness, agent_status: "working", cwd: WORKING_DIRECTORY,
+        agent_session: { agent: sourceHarness,
+          source: "codexSource" in row ? "herdr:codex" : "herdr:claude", kind: "id", value: session },
+        cairn_agent_id: source.cairnAgentId, cairn_agent_id_status: "bound",
+        ...("permissionUnknown" in row ? {} : { live_permission_mode: "default" }),
+        ...("noRepository" in row ? {} : { github_repo: "example/worktree" }) }, source.occurrenceId);
+      harness.records.retain(listedSource);
+      const directoryResolver: SpawnDirectoryResolver = { resolve: (_node, absolutePath) => {
+        if ("concurrent" in row) pool.beginLaunch(target, { agentName: "other-attempt", harness: "codex" }, { id: replacementId, source });
+        if ("changedBeforeCreate" in row) harness.records.emit({ ...listedSource, record: { ...listedSource.record, cwd: "/changed-folder" } });
+        return Promise.resolve({ absolutePath });
+      } };
+      const handler = new SpawnHandler({ accountRefusalFor: () => undefined, machines: { isConnected: () => true },
+        port: harness.port, reservations: pool, directoryResolver,
+        recordLaunch: (nodeId, paneId, launch) => pool.describeLaunch(nodeId, paneId, launch),
+        startTimeoutMs: 5_000, readinessTimeoutMs: 1_000, daemonCallTimeoutMs: 1_000, mintCairnAgentId: () => "sameIdentity" in row ? source.cairnAgentId : newCairnId });
+      if ("changed" in row) harness.dispatcher.onDispatch = action => {
+        if (action === "workspace.create") harness.records.emit({ ...listedSource, record: { ...listedSource.record, live_permission_mode: "plan" } });
+      };
+      if (await checkEarlyAnswer(row, harness, handler)) return;
+      if ("acknowledged" in row) {
+        await checkAcknowledgedStart(harness, handler);
+        return;
+      }
+      harness.dispatcher.queue("agent.start", { outcome: "unknown", cause: "deadline" });
+      harness.dispatcher.queue("pane.occupancy", { outcome: "ok", result: { status: "occupied" } });
+      assert.equal((await handler.startWaiting(replacementId, source, "codex")).kind, "wait");
+      const start = harness.dispatcher.payloads[harness.dispatcher.actions.indexOf("agent.start")] as { name: string };
+      assert.partialDeepStrictEqual(start, { waitingStart: { terminalId: "terminal-1" }, workingDirectory: WORKING_DIRECTORY,
+        cairnAgentId: newCairnId, permissionMode: "default", agentRole: null, parentAgentId: null, args: [] });
+      assert.ok(start.name.startsWith("switch-"));
+      assert.throws(() => pool.beginLaunch(target, { agentName: "third-agent", harness: "codex" }), /already has a launch/u);
+      assert.throws(() => pool.beginLaunch(target, { agentName: "other-switch", harness: "muse" },
+        { id: "other-attempt", source }), /already has a launch/u);
+      assert.equal(pool.launches.read(oldLaunch.id)?.phase, "live");
+      if ("gone" in row) {
+        assert.ok(pool.launches.recoverable(SPAWN_NODE_ID).some(launch => launch.id === replacementId));
+        harness.dispatcher.queue("terminal.list", { outcome: "ok", result: { terminals: [], panes: [{ paneId: "pane-1", state: "gone" }] } });
+        assert.equal((await handler.startWaiting(replacementId, source, "codex")).kind, "refused");
+        assert.equal(pool.launches.read(replacementId)?.held, 0);
+        assert.equal((await handler.startWaiting(replacementId, source, "codex")).kind, "refused");
+        return;
+      }
+      const live = harness.observation({ name: start.name, cwd: "folder" in row ? row.folder : WORKING_DIRECTORY,
+        agent_session: "sessionless" in row ? null : { agent: "codex", source: "herdr:codex", kind: "id", value: session },
+        agent_status: "working" in row ? "working" : "idle",
+        ...("recorded" in row ? {} : { cairn_agent_id: "wrongIdentity" in row ? session : newCairnId, cairn_agent_id_status: "bound" }) });
+      harness.records.emit(live);
+      harness.dispatcher.queue("pane.read", { outcome: "ok", result: { text: row.screen, truncated: false } });
+      const answer = await handler.startWaiting(replacementId, source, "codex");
+      assert.equal(answer.kind, row.kind, JSON.stringify(answer));
+      if ("wrongIdentity" in row) assert.equal(harness.dispatcher.actions.filter(action => action === "pane.read").length, 0);
+      if (answer.kind === "waiting") assert.equal(answer.agent.cairnAgentId, newCairnId);
+      assert.equal(harness.dispatcher.actions.filter(action => action === "workspace.create").length, 1);
+      assert.equal(harness.dispatcher.actions.filter(action => action === "agent.start").length, 1);
+      assert.ok(harness.dispatcher.actions.every(action => action !== "pane.close" && action !== "agent.prompt"));
+    } finally {
+      pool.close();
+    }
+  };
+  for (const row of cases) await run(row);
+});
+
+void test("waiting start recovery keeps one start per source and remembers how it ended", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async context => {
+  const root = await mkdtemp(join(tmpdir(), "waiting-recovery-"));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const source = { nodeId: SPAWN_NODE_ID, paneId: "source-pane", terminalId: "source-terminal",
+    cairnAgentId: "11111111-1111-4111-8111-111111111111", occurrenceId: "source-occurrence" };
+  const replacementId = "22222222-2222-4222-8222-222222222222";
+  const newCairnId = "33333333-3333-4333-8333-333333333333";
+  const target = { nodeId: SPAWN_NODE_ID, generation: 1, management: false };
+  const rows = [
+    { name: "second ID", duplicate: true },
+    { name: "empty shell", state: "live" },
+    { name: "replaced terminal", state: "replaced" },
+    { name: "folder refusal", refusal: AGENT_SWITCH_REFUSALS.folderUnavailable },
+    { name: "repository refusal", refusal: EXPECTED_REPOSITORY_REFUSALS.otherRepository },
+  ] as const;
+  await Promise.allSettled(rows.map(async row => {
+    const path = join(root, row.name + ".sqlite");
+    const openPool = () => LaneReservations.open(path, undefined, () => readFleetOccupancy([], [], 0, 0, 0));
+    let pool = openPool();
+    const makeHost = () => {
+      const time = steppedTimers();
+      const harness = spawnHarness(SPAWN_NODE_ID, { clock: time.clock, timer: time.timer, protocolFor: () => CONNECTOR_PROTOCOL_VERSION,
+        launchTracking: { reservations: pool, target: () => target } });
+      harness.capabilities.add("pane.read");
+      harness.records.retain(harness.observation({ name: "source", pane_id: source.paneId, terminal_id: source.terminalId,
+        agent: "claude", agent_status: "working", cairn_agent_id: source.cairnAgentId, cairn_agent_id_status: "bound", cwd: WORKING_DIRECTORY,
+        agent_session: { agent: "claude", source: "herdr:claude", kind: "id", value: "source-session" },
+        live_permission_mode: "bypass", github_repo: "example/worktree" }, source.occurrenceId));
+      const handler = new SpawnHandler({ accountRefusalFor: () => undefined, machines: { isConnected: () => true },
+        port: harness.port, reservations: pool, directoryResolver: PASS_THROUGH_DIRECTORY_RESOLVER,
+        clock: time.clock, timer: time.timer, bypassFor: () => "allowed",
+        startTimeoutMs: 5_000, readinessTimeoutMs: 1_000, daemonCallTimeoutMs: 1_000, mintCairnAgentId: () => newCairnId });
+      return { harness, handler };
+    };
+    try {
+      const first = makeHost();
+      const { dispatcher } = first.harness;
+      if ("refusal" in row) dispatcher.queue("agent.start", { outcome: "refused", reason: { code: "launch-precondition-failed", cause: row.refusal } });
+      else {
+        dispatcher.queue("agent.start", { outcome: "unknown", cause: "deadline" });
+        dispatcher.queue("pane.occupancy", { outcome: "ok", result: { status: "occupied" } });
+      }
+      const answer = await first.handler.startWaiting(replacementId, source, "codex");
+      assert.equal(answer.kind, "refusal" in row ? "refused" : "wait", row.name);
+      assert.partialDeepStrictEqual(dispatcher.payloads[dispatcher.actions.indexOf("agent.start")], {
+        expectedRepository: "example/worktree", permissionMode: "bypass" });
+      pool.close();
+      pool = openPool();
+      const { harness, handler } = makeHost();
+      if ("duplicate" in row) {
+        const secondId = "55555555-5555-4555-8555-555555555555";
+        harness.dispatcher.queue("agent.start", { outcome: "unknown", cause: "deadline" });
+        assert.equal((await handler.startWaiting(secondId, source, "codex")).kind, "refused", "second ID");
+        assert.deepEqual(harness.dispatcher.actions, []);
+        return;
+      }
+      if ("state" in row) {
+        assert.ok(pool.launches.recoverable(SPAWN_NODE_ID).some(launch => launch.id === replacementId), row.name);
+        const list = { outcome: "ok", result: { terminals: [], panes: [{ paneId: "pane-1", state: row.state }] } } as const;
+        harness.dispatcher.queue("terminal.list", list);
+        const wait = harness.authority.waitForCurrentFenceAcknowledgement.bind(harness.authority);
+        harness.authority.waitForCurrentFenceAcknowledgement = nodeId => {
+          const pending = wait(nodeId);
+          acknowledgeFence(harness);
+          return pending;
+        };
+        harness.dispatcher.queue("terminal.list", list);
+        harness.dispatcher.queue("pane.occupancy", { outcome: "ok", result: { status: "empty", agentRecord: "absent" } });
+      }
+      const expected = { kind: "refused", reason: "refusal" in row ? row.refusal : "Replacement launch ended" };
+      assert.deepEqual(await handler.startWaiting(replacementId, source, "codex"), expected, row.name);
+      assert.partialDeepStrictEqual(pool.launches.read(replacementId), { phase: "ended", held: 0 });
+      assert.deepEqual(await handler.startWaiting(replacementId, source, "codex"), expected, row.name);
+      assert.equal(harness.dispatcher.actions.includes("agent.start"), false);
+    } finally {
+      pool.close();
+    }
+  })).then(results => {
+    const failures = results.flatMap(result => result.status === "rejected" ? [String(result.reason)] : []);
+    assert.deepEqual(failures, []);
+  });
+});
+
 // Built per start: a deadline taken at file load runs out under the later cases.
 const startOptions = () => ({
   name: "agent-one",

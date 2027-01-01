@@ -467,6 +467,8 @@ The host SHALL save a lane start's ticket before it sends the start to a machine
 
 Ticket status SHALL remain authoritative in Linear. Cairn SHALL own the derived tracked-item state and mirror it one way to the Linear project through its status and a project update. Incoming mirror fields SHALL NOT drive evaluation. The Linear driver MUST confirm both writes before reporting synchronization and reconcile partial or uncertain results on retry.
 
+After a successful read of `.cairn/workflow.json` enables `onMerge` for the project, Cairn SHALL apply it once per later linked merge in that repository when a fresh Linear read confirms that the ticket still belongs to the project and its current completed status was set by the GitHub integration at or after the merge. The project override SHALL take precedence and still requires a successful file read. The target SHALL be a completed status in the ticket's team. Cairn SHALL record the intended write before sending it, read Linear back, and show retryable failures and unconfirmed history on the project page and in the CLI. A waiting move SHALL hold the project's Done mirror for at most two refresh intervals.
+
 Each mirror write SHALL carry the derived result version. The driver SHALL serialize writes per project, skip queued stale versions, and confirm that the current version owns both writes before reporting synchronization.
 
 #### Scenario: A newer result arrives during an older mirror write
