@@ -347,3 +347,21 @@ void test("the Muse permission switch offer is withdrawn when the browser loses 
   source.markTransportUnavailable();
   assert.equal(source.snapshot().feeds[0]?.museSwitch, undefined);
 });
+
+void test("the Codex speed request sends both targets and settles on the speed read from the row", () => {
+  for (const codexSpeed of ["priority", "default"] as const) {
+    const store = new RestartStateStore();
+    const fixture = bridgeFixture(store);
+    fixture.hello(PROTOCOL_VERSION_MIN);
+    assert.equal(store.begin(target, "bypass", "codex", "scratch-lane", undefined, undefined, codexSpeed), true);
+    assert.equal(fixture.bridge.sendRestart(target, 2, "bypass", undefined, codexSpeed), true);
+    const sent = JSON.parse(fixture.sentPayloads.at(-1) ?? "null") as Record<string, unknown>;
+    assert.deepEqual({ ...sent, requestId: "fixed" },
+      { type: "agent.speed.restart", requestId: "fixed", ...target, epoch: 2, codexSpeed });
+    fixture.deliver({ type: "agent.speed.restart.result", requestId: sent.requestId, ...target, codexSpeed,
+      outcome: "switching", switchId: "switch-1", sessionId: SESSION_ID });
+    const row = { sessionId: SESSION_ID, agentSwitch: undefined, away: false, bypass: true };
+    assert.equal(store.settleSwitch(target, row), undefined);
+    assert.deepEqual(store.settleSwitch(target, { ...row, codexSpeed }), { nodeId: target.nodeId, sessionId: SESSION_ID });
+  }
+});

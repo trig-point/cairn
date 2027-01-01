@@ -686,6 +686,7 @@ function oncePerProblem(write: (line: string) => void): (problem: string | undef
 
 /** Codex refreshes at startup and hello. Gemini and Muse refresh at most once per interval. */
 export class LaunchModelProbe {
+  #codexFastModels = new Set<string>();
   readonly #runCodex: RunCodexCatalog;
   readonly #runAgy: RunCodexCatalog | undefined;
   readonly #onDiagnostic: (message: string) => void;
@@ -737,6 +738,10 @@ export class LaunchModelProbe {
 
   public codexEfforts(): CodexModelEfforts | undefined {
     return this.#codexEfforts;
+  }
+
+  public codexOffersFast(model: string): boolean {
+    return this.#codexFastModels.has(model);
   }
 
   public museCatalogRead(): boolean { return this.#museRead; }
@@ -844,6 +849,11 @@ export class LaunchModelProbe {
 
   async #probe(): Promise<void> {
     const run = await this.#runCodex();
+    this.#codexFastModels = new Set((run.kind === "output" ? catalogModels(run.stdout) ?? [] : []).flatMap(model => {
+      const { slug, service_tiers: tiers } = (model ?? {}) as { slug?: unknown; service_tiers?: unknown };
+      return typeof slug === "string" && /^gpt-6(?:[.-]|$)/u.test(slug)
+        && Array.isArray(tiers) && tiers.some(tier => tier?.id === "priority") ? [slug] : [];
+    }));
     const codex = run.kind === "output" ? parseCodexCatalog(run.stdout) : undefined;
     if (codex !== undefined) {
       this.#codex = codex;

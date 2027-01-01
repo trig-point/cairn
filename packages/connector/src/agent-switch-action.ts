@@ -5,11 +5,11 @@ import {
   AGENT_SWITCH_REFUSALS as WORDS, type AgentSwitch, type AgentSwitchActionPayload, type AgentSwitchActionResult, type ManagedRoute, type ModelPair, type RawAgentSnapshot,
   type SwitchLaunch,
 } from "@cairn/contract/fleet";
-import { agentKindAcceptsEffort, type AgentPermissionMode } from "@cairn/contract";
+import { agentKindAcceptsEffort, type AgentPermissionMode, type CodexSpeed } from "@cairn/contract";
 
 import {
   shownSwitch, type AgentIdentityRecord, type AgentIdentityStoreRead, type CancelSwitchOutcome, type ProcessIdentity,
-  switchInEffect, type SavedSwitch, without, type SaveSwitchChecks, type SaveSwitchOutcome,
+  switchInEffect, switchOpen, type SavedSwitch, without, type SaveSwitchChecks, type SaveSwitchOutcome,
 } from "./agent-identities.ts";
 import { listedTuple, markFolders } from "./agent-identity-binder.ts";
 import type { ModelSwitchRefusal } from "./actions/claude-prompt-input.ts";
@@ -48,6 +48,10 @@ export type AgentSwitchDependencies = Readonly<{
   readMode(sessionId: string, processStartedAt?: number): Promise<string | undefined>;
   /** The mode the newest record of a Codex session says; undefined where none is read. */
   readCodexMode(sessionId: string): Promise<string | undefined>;
+  codexSpeed?: Readonly<{
+    read(sessionId: string, startedAtMs: number): Promise<CodexSpeed | undefined>;
+    refusal(paneId: string, status: unknown): Promise<keyof typeof WORDS | undefined>;
+  }>;
   muse?: Readonly<{ mode(sessionId: string): Promise<AgentPermissionMode> }>;
   /** The route this machine recorded for a Gemini conversation; undefined is agy's own sign-in. Throws where unread. */
   geminiRoute(paneId: string, sessionId: string): ManagedRoute | undefined;
@@ -93,8 +97,8 @@ export async function runAgentSwitch(payload: AgentSwitchActionPayload, deps: Ag
   const hadRecord = stored.records.some((record) => sameConversation(record, candidate.tuple.value));
   const outcome = await saveSwitch(candidate, { hadRecord, assertWanted });
   if (outcome.kind === "saved") {
-    const { launch, permissionMode } = outcome.switch;
-    deps.log?.(`switch ${outcome.switch.id}: saved, to ${launch === undefined ? permissionMode : launch.to.model}`);
+    const { launch, permissionMode, codexSpeed } = outcome.switch;
+    deps.log?.(`switch ${outcome.switch.id}: saved, to ${codexSpeed ?? launch?.to.model ?? permissionMode}`);
     return { switch: shownSwitch(outcome.switch) };
   }
   if (outcome.kind === "another-open") throw refuse("busy", WORDS.open);
@@ -232,7 +236,7 @@ function sameConversation(record: AgentIdentityRecord, sessionId: string): boole
 
 async function switchCandidate(payload: Extract<AgentSwitchActionPayload, { step: "save" }>, deps: AgentSwitchDependencies,
   records: readonly AgentIdentityRecord[]): Promise<AgentIdentityRecord & Readonly<{ switch: SavedSwitch }>> {
-  const { switchId, paneId, terminalId, sessionId, expectedRoute, paidKey, launch: wanted } = payload;
+  const { switchId, paneId, terminalId, sessionId, expectedRoute, paidKey, launch: wanted, codexSpeed } = payload;
   const { refuse } = deps;
   const agents = await deps.listAgents();
   const agent = agents.find((row) => row.terminal_id === terminalId && row.pane_id === paneId);
@@ -246,6 +250,16 @@ async function switchCandidate(payload: Extract<AgentSwitchActionPayload, { step
   const info = await deps.processInfo(paneId);
   const process = await switchProcess(deps, kind, info);
   const known = records.find((record) => sameConversation(record, sessionId));
+  if (codexSpeed !== undefined) {
+    if (kind !== "codex" || deps.codexSpeed === undefined || paidKey !== undefined) throw refuse("unsupported-action", WORDS.unsupported);
+    if (records.some(({ switch: saved }) => saved !== undefined && switchOpen(saved)
+      && (saved.sessionId === sessionId || saved.home.paneId === paneId))) throw refuse("busy", WORDS.open);
+    const speed = await deps.codexSpeed.read(sessionId, process.startedAtMs);
+    if (speed === undefined) throw refuse("launch-precondition-failed", WORDS.speedUnread);
+    if (speed === codexSpeed) throw refuse("busy", WORDS.sameSpeed);
+    const reason = await deps.codexSpeed.refusal(paneId, agent.agent_status);
+    if (reason !== undefined) throw refuse("busy", WORDS[reason]);
+  }
   const { cwd, agentFolder } = markFolders(kind, agent, known?.attached);
   if (!cwd) throw refuse("launch-precondition-failed", WORDS.folder);
   const launch = wanted === undefined ? undefined
@@ -266,6 +280,7 @@ async function switchCandidate(payload: Extract<AgentSwitchActionPayload, { step
     switch: { id: switchId, permissionMode, state: "waiting", sessionId, process,
       ...(mode === undefined ? { detail: "Previous mode unread" } : {}),
       ...(launch === undefined ? {} : { launch }),
+      ...(codexSpeed === undefined ? {} : { codexSpeed }),
       home: { paneId, terminalId, cwd, ...(agentFolder === undefined ? {} : { agentFolder }) },
       deadlineAtMs: deps.nowMs() + SWITCH_STOP_DEADLINE_MS,
       ...(route === undefined ? {} : { expectedRoute: route }),
@@ -290,9 +305,9 @@ function claudeRoute(kind: SwitchKind, route: ManagedRoute | undefined): Managed
   return kind === "claude" ? route : undefined;
 }
 
-function requireRestartableCodex({ forRole, sessionId, launch }: Extract<AgentSwitchActionPayload, { step: "save" }>,
+function requireRestartableCodex({ forRole, sessionId, launch, codexSpeed }: Extract<AgentSwitchActionPayload, { step: "save" }>,
   { refuse }: AgentSwitchDependencies, records: readonly AgentIdentityRecord[]): void {
-  if (forRole !== true || launch !== undefined) throw refuse("unsupported-action", WORDS.unsupported);
+  if ((forRole !== true && codexSpeed === undefined) || launch !== undefined) throw refuse("unsupported-action", WORDS.unsupported);
   // Its start would be refused, which is too late once the agent has ended.
   if (records.some((record) => sameConversation(record, sessionId) && record.codexProfileDigest !== undefined)) {
     throw refuse("launch-precondition-failed", WORDS.codexProfile);
@@ -313,7 +328,7 @@ async function switchModes(deps: AgentSwitchDependencies, payload: Extract<Agent
   muse: AgentSwitchDependencies["muse"]) {
   const { kind, info, startedAtMs, cwd, recorded } = agent;
   // A model switch and a restart for the role both keep the running mode, which only this machine reads.
-  const running = payload.forRole === true || payload.launch !== undefined
+  const running = payload.forRole === true || payload.launch !== undefined || payload.codexSpeed !== undefined
     ? await runningMode(deps, kind, payload.sessionId, info, startedAtMs, cwd) : undefined;
   const permissionMode = running?.permissionMode ?? payload.permissionMode;
   if (permissionMode === undefined) throw deps.refuse("launch-precondition-failed", WORDS.modeUnread);

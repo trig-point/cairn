@@ -7,6 +7,7 @@ import type { SlashCommand } from "../slash-commands.ts";
  */
 
 import type { AgentEffortLevel } from "../agent-effort.ts";
+import type { CodexSpeed } from "../agent-switch.ts";
 
 export type DaemonAgentStatus = "idle" | "working" | "blocked" | "done" | "unknown";
 export const LIVE_PERMISSION_MODES = ["bypass", "default", "plan", "accept-edits", "auto", "dont-ask"] as const;
@@ -111,6 +112,7 @@ export type RawAgentSnapshot = Readonly<{
   /** Absent means not known, as while a turn runs. */
   last_turn?: import("../generated/types.ts").AgentStateMessage["lastTurn"];
   live_launch?: RawLiveLaunch;
+  codex_speed?: CodexSpeed;
   // The owner/repo verified when Cairn launched this agent; absent when none was, or the launch cannot be matched.
   github_repo?: string;
   slash_commands?: readonly SlashCommand[];

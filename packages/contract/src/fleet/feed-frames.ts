@@ -1,4 +1,5 @@
 import { isAgentRole } from "../agent-role.ts";
+import { isCodexSpeed } from "../agent-switch.ts";
 import { githubOwnerSchema } from "../github-access.ts";
 import { agentStateSchema } from "../generated/validators.ts";
 import { agentKindForPeer } from "../agent-kinds.ts";
@@ -169,6 +170,7 @@ function parseAgentSnapshot(value: unknown): RawAgentSnapshot {
     ...parseLastTurn(record.last_turn),
     ...parseStartedRole(record.started_role),
     ...parseLiveLaunch(record.live_launch),
+    ...(isCodexSpeed(record.codex_speed) ? { codex_speed: record.codex_speed } : {}),
     ...(record.gemini_route === "gateway" ? { gemini_route: "gateway" as const } : {}),
     ...parseGitHubRepo(record.github_repo),
     ...(record.slash_commands === undefined ? {} : { slash_commands: agentStateSchema.shape.slashCommands.parse(record.slash_commands)! }),

@@ -3245,6 +3245,16 @@ export type AgentModelRestartMessage = {
   effort: "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | "minimal" | null;
 };
 
+export type AgentSpeedRestartMessage = {
+  type: "agent.speed.restart";
+  requestId: string;
+  nodeId: string;
+  agentId: string;
+  occurrenceId: string;
+  epoch: number;
+  codexSpeed: "default" | "priority";
+};
+
 export type AgentForgetMessage = {
   type: "agent.forget";
   requestId: string;
@@ -3752,7 +3762,9 @@ export type AgentStateMessage = {
       } | undefined;
     } | undefined;
     forRole?: true | undefined;
+    codexSpeed?: "default" | "priority" | undefined;
   } | undefined;
+  codexSpeed?: "default" | "priority" | undefined;
   away?: boolean | undefined;
   slashCommands?: Array<{
     name: string;
@@ -4108,6 +4120,7 @@ export type AgentRestartsResultMessage = {
           } | undefined;
         } | undefined;
         forRole?: true | undefined;
+        codexSpeed?: "default" | "priority" | undefined;
       } | undefined;
     }> | undefined;
   }>;
@@ -4819,6 +4832,18 @@ export type AgentModelRestartResultMessage = {
   switchId?: string | undefined;
 };
 
+export type AgentSpeedRestartResultMessage = {
+  type: "agent.speed.restart.result";
+  requestId: string;
+  nodeId: string;
+  agentId: string;
+  occurrenceId: string;
+  codexSpeed: "default" | "priority";
+  outcome: "switching" | "unsent-text" | "same-mode" | "no-conversation" | "conversation-unreadable" | "conversation-saved-twice" | "bypass-not-allowed" | "unsupported" | "no-name" | "not-read-yet" | "profile-pinned" | "home-folder" | "in-progress" | "wrap-up-timeout";
+  sessionId?: string | undefined;
+  switchId?: string | undefined;
+};
+
 export type ClientMessage =
   | FleetHealthGetMessage
   | TerminalOpenMessage
@@ -4918,6 +4943,7 @@ export type ClientMessage =
   | AgentRenameMessage
   | AgentRestartMessage
   | AgentModelRestartMessage
+  | AgentSpeedRestartMessage
   | AgentForgetMessage
   | AgentQuestionAnswerMessage;
 export type ServerMessage =
@@ -5027,7 +5053,8 @@ export type ServerMessage =
   | AgentTicketSetResultMessage
   | AgentRenameResultMessage
   | AgentRestartResultMessage
-  | AgentModelRestartResultMessage;
+  | AgentModelRestartResultMessage
+  | AgentSpeedRestartResultMessage;
 export type WireMessage = ClientMessage | ServerMessage;
 export type ClientMessageType = ClientMessage["type"];
 export type ServerMessageType = ServerMessage["type"];

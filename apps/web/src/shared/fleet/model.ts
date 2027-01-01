@@ -205,6 +205,7 @@ export interface AgentRow {
   livePermissionMode?: AgentStateMessage["livePermissionMode"];
   /** A permission switch saved on the agent's machine: open, or closed with its reason. */
   agentSwitch?: RowSwitch | undefined;
+  codexSpeed?: AgentStateMessage["codexSpeed"];
   /** The agent is away for that switch: its row is kept, and nothing reaches it. */
   away?: true;
   /** A Gemini lane on the gateway, which offers no permission switch. */

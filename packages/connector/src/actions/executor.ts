@@ -5,7 +5,7 @@ import { GATEWAYS_MOVING } from "@cairn/contract/fleet";
 import type { LivePermissionModeReader } from "../live-permission-mode.ts";
 import { constants as fsConstants } from "node:fs";
 import { transportDebugEnabled } from "@cairn/host-service";
-import { paidModel, modelSwitchTarget, CLAUDE_MCP_START_TIMEOUT_MILLISECONDS, GEMINI_HELIUM_MODEL, MAX_WAITING_SENDS, type CancelOutcome, type InputLineRows } from "@cairn/contract";
+import { paidModel, modelSwitchTarget, CLAUDE_MCP_START_TIMEOUT_MILLISECONDS, GEMINI_HELIUM_MODEL, MAX_WAITING_SENDS, type CancelOutcome, type CodexSpeed, type InputLineRows } from "@cairn/contract";
 import { LEFT_TERMINAL_RESET_LINE, shellPrompt, TERMINAL_NOT_RESET } from "../shell-prompt.ts";
 import type { WaitingQueue } from "../transcript/waiting.ts";
 import {
@@ -593,6 +593,7 @@ export type ActionExecutorOptions = Readonly<{
   /** The mode a Claude session runs in now, from its own file. */
   claudePermissionMode?: (sessionId: string, processStartedAt?: number) => Promise<NonNullable<RawAgentSnapshot["live_permission_mode"]> | undefined>;
   codexPermissionMode?: (sessionId: string) => Promise<NonNullable<RawAgentSnapshot["live_permission_mode"]> | undefined>;
+  codexSpeed?: LivePermissionModeReader["codexSpeed"];
   claudeSettingsBypass?: (argv: readonly string[], cwd: string) => Promise<SettingsBypass>;
   commandProof?: CommandProofReader | undefined;
   /** Reads a session's last ended turn for a retry's check; without it a `requireFailedTurn` prompt is refused. */
@@ -705,6 +706,7 @@ type PendingAction = {
   paidKey?: string;
   /** A resume whose session chose `/effort auto`, saved with the launch. */
   effortAuto?: boolean | undefined;
+  codexSpeed?: CodexSpeed;
   startFailureDetail?: string;
   startInternalFailure?: string;
   /** What a guarded agent.prompt saw before typing; undefined until the guard reads. */
@@ -1438,6 +1440,7 @@ export class ActionExecutor {
   private readonly defaultModel: NonNullable<ActionExecutorOptions["defaultModel"]>;
   private readonly claudePermissionMode: ActionExecutorOptions["claudePermissionMode"];
   private readonly codexPermissionMode: ActionExecutorOptions["codexPermissionMode"];
+  private readonly codexSpeed: ActionExecutorOptions["codexSpeed"];
   private readonly claudeSettingsBypass: ActionExecutorOptions["claudeSettingsBypass"];
   private readonly commandProof: ActionExecutorOptions["commandProof"];
   private readonly codexSkills: ActionExecutorOptions["codexSkills"];
@@ -1582,6 +1585,7 @@ export class ActionExecutor {
     this.defaultModel = options.defaultModel ?? (() => Promise.resolve(undefined));
     this.claudePermissionMode = options.claudePermissionMode;
     this.codexPermissionMode = options.codexPermissionMode;
+    this.codexSpeed = options.codexSpeed;
     this.claudeSettingsBypass = options.claudeSettingsBypass;
     this.commandProof = options.commandProof;
     this.codexSkills = options.codexSkills;
@@ -5830,6 +5834,10 @@ export class ActionExecutor {
       allowBypass: this.allowBypass,
       readMode: async (sessionId, startedAt) => await this.claudePermissionMode?.(sessionId, startedAt),
       readCodexMode: async (sessionId) => await this.codexPermissionMode?.(sessionId),
+      codexSpeed: {
+        read: (sessionId, startedAtMs) => this.readSwitchSpeed(sessionId, startedAtMs),
+        refusal: (paneId, status) => this.codexSpeedRefusal(entry, paneId, status),
+      },
       ...(this.servesMuseSwitch()
         ? { muse: { mode: (sessionId: string) => this.committedMuseSwitchMode(sessionId) } } : {}),
       geminiRoute: (paneId, sessionId) => this.geminiSwitchRoute(paneId, sessionId),
@@ -5849,6 +5857,24 @@ export class ActionExecutor {
     } catch (error: unknown) {
       this.onDiagnostic("Switch check failed: input", safeErrorName(error));
       return "screen-unread";
+    }
+  }
+
+  private async readSwitchSpeed(sessionId: string, sinceMs: number): Promise<CodexSpeed | undefined> {
+    if (this.ownSignIn?.() !== true) return undefined;
+    return await this.switchCheck("speedUnread", async () => await this.codexSpeed?.(sessionId, sinceMs));
+  }
+
+  private async codexSpeedRefusal(entry: PendingAction, paneId: string, status: unknown): Promise<keyof typeof SWITCH_WORDS | undefined> {
+    if (status === "blocked") return "question";
+    if (status !== "idle" && status !== "done") return "busy";
+    const screen = await this.readSwitchScreen(entry, paneId, undefined, "ansi");
+    const reading = screen === undefined ? "unconfirmed" : idleCodexComposerReading(screen);
+    switch (reading) {
+      case "ready": return undefined;
+      case "menu": return "question";
+      case "draft": case "queued": case "busy": return reading;
+      default: return "input";
     }
   }
 
@@ -6021,8 +6047,9 @@ export class ActionExecutor {
     const route = await this.codexSwitchLaunchRoute(entry, account, payload);
     try {
       const args = await this.codexSwitchLaunchArgs(entry, payload, account, route, owner);
+      if (saved.codexSpeed !== undefined && route.managedRoute !== undefined) throw switchRefusal("routeChanged");
       await this.requirePaidModel(entry, account, payload, true);
-      await this.checkCodexSwitchHooks(entry, saved, cwd, args);
+      await this.checkCodexSwitchHooks(entry, saved, cwd, [...args, ...codexSpeedFlags(saved.codexSpeed ?? owner.launchSettings?.codexSpeed)]);
     } finally {
       route.release?.();
     }
@@ -6537,6 +6564,14 @@ export class ActionExecutor {
         asOptionalRecord(current)?.terminal_id === terminalId ? "same" : "other"}`);
     }
     const status = asOptionalRecord(current)?.agent_status;
+    if (saved.codexSpeed !== undefined) {
+      const speed = await this.readSwitchSpeed(sessionId, saved.process.startedAtMs);
+      if (speed === undefined) throw switchRefusal("speedUnread");
+      if (speed === saved.codexSpeed) throw switchRefusal("sameSpeed");
+      const refused = await this.codexSpeedRefusal(entry, paneId, status);
+      if (refused !== undefined) throw switchRefusal(refused);
+      return this.wallClock().getTime();
+    }
     if (saved.launch !== undefined) {
       const refusal = await this.readModelSwitchRefusal(entry, paneId, status);
       if (refusal !== undefined) throw new ActionRefusalError("busy", modelRefusalWords(refusal), modelRefusalWords(refusal));
@@ -7130,7 +7165,7 @@ export class ActionExecutor {
       await this.requirePaidModel(entry, account, request.payload);
       request = await this.withStartAttempt(entry, request, gemini);
       releaseProfile = pinned?.claim();
-      const result = await this.launchWithIdentity(entry, launch, started.route, [...started.launchFlags, ...permissionFlags,
+      const result = await this.launchWithIdentity(entry, launch, started.route, [...started.launchFlags, ...codexSpeedFlags(entry.codexSpeed), ...permissionFlags,
         ...settingsFlags.flags], [...corpusMcpFlags.flags, ...setupCheckToolFlags(kind, request.payload.name, resume !== undefined)], resume, github, pinned, hiddenSkillPlan);
       mayHaveStarted = true;
       return result;
@@ -7590,6 +7625,10 @@ export class ActionExecutor {
     // A member upgrade saves its own settings: the record may describe an earlier launch.
     const upgrade = start.local?.duringUpgrade === true ? this.localResumes.get(request.requestId) : undefined;
     const saved = start.local?.duringUpgrade === true ? upgrade?.settings : record?.launchSettings;
+    if (resume.kind === "codex" && start.pinned?.launch.resumeFlags === undefined) {
+      const speed = start.local?.codexSpeed ?? saved?.codexSpeed;
+      if (speed !== undefined) entry.codexSpeed = speed;
+    }
     const launchedAtMs = currentLaunchAtMs(upgrade, record);
     // A pinned session's flags are compared in full, so nothing may change them.
     const changed = start.pinned?.launch.resumeFlags === undefined
@@ -9867,6 +9906,7 @@ export class ActionExecutor {
       bypass: request.payload.permissionMode === "bypass",
       ...(local?.priorLaunch === undefined ? {} : { priorLaunch: local.priorLaunch }),
       resumeSettings: { ...resumeSettingsOf(recordedPayload(request.payload, local), entry.startRole), ...this.startedRole(entry, request.payload), ...(entry.effortAuto === true ? { effortAuto: true } : {}),
+        ...(entry.codexSpeed === undefined ? {} : { codexSpeed: entry.codexSpeed }),
         ...(entry.paidKey === undefined ? {} : { paidKey: entry.paidKey }) },
       ...(hiddenSkills === undefined ? {} : { hiddenSkills }),
       ...(preserveSavedHiddenSkills === undefined ? {} : { preserveSavedHiddenSkills }),
@@ -11517,6 +11557,10 @@ function readCodexSwitchScreen(screen: string): string {
   const { state } = readDeliveryScreen("codex", screen);
   if (state === "empty") return "ready";
   return state === "blocked" ? "question" : state;
+}
+
+function codexSpeedFlags(speed: CodexSpeed | undefined): readonly string[] {
+  return speed === undefined ? [] : ["-c", `service_tier=${speed === "priority" ? "fast" : speed}`];
 }
 
 function lookRefusal(look: string): keyof typeof SWITCH_WORDS {

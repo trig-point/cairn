@@ -312,7 +312,8 @@ async function switchEndFixture(context: test.TestContext, options: {
     /** A model switch to this model: agy's own list, and a task strip or a working agent once it is saved. */
     model?: string; savedModel?: string; forRole?: true; listedModels?: readonly string[]; busyAfterSave?: "task" | "working" };
   /** A Codex in the pane: the line its box holds instead of being empty, and a question over it. */
-  codex?: { box?: string; asking?: true; stays?: true; bareProgram?: true; realTrust?: true; refusal?: "review" | "unread" | "gateway" | "cmd" };
+  codex?: { box?: string; asking?: true; stays?: true; bareProgram?: true; realTrust?: true;
+    speed?: { draftAfterSave?: string }; refusal?: "review" | "unread" | "gateway" | "cmd" };
 } = {}) {
   const folder = await mkdtemp(join(tmpdir(), "cairn-switch-end-"));
   context.after(() => rm(folder, { recursive: true, force: true }));
@@ -320,8 +321,9 @@ async function switchEndFixture(context: test.TestContext, options: {
   clock.advance(20_000);
   const sessionId = "c0d0a14e-6c83-4ecd-9135-10f472c5874d";
   const wish = { step: "save", switchId: "switch-one", paneId: "w1:p1", terminalId: "term-1", sessionId,
-    ...(options.agy?.model === undefined ? { permissionMode: "default" } : { launch: { to: { model: options.agy.model, effort: null } } }),
-    ...(options.codex === undefined && options.agy?.forRole !== true ? {} : { forRole: true as const }),
+    ...(options.codex?.speed !== undefined ? { codexSpeed: "priority" }
+      : options.agy?.model === undefined ? { permissionMode: "default" } : { launch: { to: { model: options.agy.model, effort: null } } }),
+    ...((options.codex === undefined || options.codex.speed !== undefined) && options.agy?.forRole !== true ? {} : { forRole: true as const }),
     ...(options.offered === undefined ? {} : { expectedRoute: { label: "Work route", revision: "e".repeat(64) } }) } as const;
   const listed = { agent: "claude", name: "worker", pane_id: wish.paneId, terminal_id: wish.terminalId,
     workspace_id: "w1", cwd: folder, agent_status: "idle",
@@ -368,7 +370,8 @@ async function switchEndFixture(context: test.TestContext, options: {
       }
       // Only the wall clock moves, so the waits still have time and the switch's own deadline is what has passed.
       if (method === "pane.read" && options.agy?.slowBox === true && sent.length > 0) wallAheadMs = SWITCH_STOP_DEADLINE_MS;
-      const painted = method === "pane.read" ? typedScreen(options, sent, keys, saveAnswered) : undefined;
+      const draft = saveAnswered ? options.codex?.speed?.draftAfterSave : undefined;
+      const painted = method === "pane.read" ? typedScreen(draft === undefined ? options : { codex: { box: draft } }, sent, keys, saveAnswered) : undefined;
       if (painted !== undefined) return Promise.resolve({ read: { text: painted } });
       if (method === "pane.read") {
         clock.advance(2_000);
@@ -391,7 +394,8 @@ async function switchEndFixture(context: test.TestContext, options: {
         assert.equal(launch.executable, options.codex?.bareProgram === true ? realpathSync(process.execPath) : codexProgram);
         assert.equal(launch.cwd, folder);
         assert.equal(launch.environment.CODEX_HOME, folder);
-        assert.deepEqual(args, ["-c", "check_for_update_on_startup=false", "-c", "features.plugins=false"]);
+        assert.deepEqual(args, ["-c", "check_for_update_on_startup=false", "-c", "features.plugins=false",
+          ...(options.codex?.speed === undefined ? [] : ["-c", "service_tier=fast"])]);
         return Promise.resolve(options.codex?.refusal === "review"
           ? { flags: [], message: "Codex hook trust: project hook needs review" }
           : options.codex?.refusal === "unread" ? { flags: [], message: "Codex hook trust: listing unread", unread: true }
@@ -421,6 +425,7 @@ async function switchEndFixture(context: test.TestContext, options: {
       readSwitchProcessEnvironment: () => Promise.resolve([`HOME=${folder}`, `CODEX_HOME=${folder}`, `PATH=${folder}`]),
     }),
     codexPermissionMode: () => Promise.resolve("default"),
+    codexSpeed: () => Promise.resolve("default"),
     processTable: { platform: "windows", identityPlatform: "windows", maxBufferBytes: 4096,
       read: () => Promise.resolve(tableOk([row(10, 1, options.codex?.refusal === "cmd" ? "cmd.exe" : "pwsh"), row(claudePid, 10, "claude"), row(12, claudePid, "helper"), ...(options.extraRows ?? [])])) },
     endProcesses: (targets, bounds) => {
@@ -2574,6 +2579,15 @@ void test("a Codex with unsent text or an approval prompt is not ended, and is t
     assert.deepEqual(reply.outcome === "refused" && reply.reason, { code: "launch-precondition-failed", cause });
     assert.deepEqual([fixture.sent, fixture.keys, fixture.calls], [[], [], []]);
   }
+});
+
+void test("a Codex speed switch checks for a draft again before writing exit", async (context) => {
+  const fixture = await switchEndFixture(context, { platform: "darwin", codex: { speed: { draftAfterSave: "unsent draft" } } });
+  assert.equal((await fixture.saved())?.codexSpeed, "priority");
+  const reply = await fixture.end();
+  assert.deepEqual(reply.outcome === "refused" && reply.reason,
+    { code: "launch-precondition-failed", cause: AGENT_SWITCH_REFUSALS.draft });
+  assert.deepEqual([fixture.sent, fixture.keys], [[], []]);
 });
 
 for (const [refusal, cause] of [

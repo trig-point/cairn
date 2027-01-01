@@ -95,6 +95,7 @@ import { AgentTopBar } from "./AgentTopBar.tsx";
 import { AgentViewRow, type AgentView } from "./AgentViewRow.tsx";
 import { AgentCommandControls } from "./AgentCommandControls.tsx";
 import { AgentModelControl } from "./AgentModelControl.tsx";
+import { restartSubjectOf, useAgentRestart } from "../../restart/index.ts";
 import { agentIsIdle, type CommandActions } from "../commandRun.ts";
 import { AgentEffortControls, effortControlsSupported, effortInputIsSafe, type SendEffortKey } from "./AgentEffortControls.tsx";
 import { terminalName, useTerminalView } from "../../../shared/fleet/terminals.ts";
@@ -1929,6 +1930,10 @@ export function HeaderCommands({ agent, actions, modelSwitch, canSend, asking, n
       )}
       <AgentModelControl key={`model ${session}`} offer={modelSwitch}
         disabled={!canSend || !idle || asking || agent.questionId !== null} noticeTarget={noticeTarget} />
+      {agent.agentKind === "codex" && agent.codexSpeed !== undefined && agent.paidKey === undefined && agent.paidRecord === undefined
+        && agent.away !== true && agent.sessionId !== null ? (
+          <CodexSpeedControl agent={agent} disabled={!canSend || !idle || asking || agent.questionId !== null} />
+        ) : null}
       {agent.agentKind !== "claude" ? null : (
         <AgentCommandControls
           key={session}
@@ -1940,6 +1945,22 @@ export function HeaderCommands({ agent, actions, modelSwitch, canSend, asking, n
         />
       )}
     </>
+  );
+}
+
+function CodexSpeedControl({ agent, disabled }: { agent: AgentRow; disabled: boolean }): React.JSX.Element {
+  const restart = useAgentRestart(restartSubjectOf(agent));
+  const fast = agent.codexSpeed === "priority";
+  const open = agent.agentSwitch !== undefined && agent.agentSwitch.state !== "closed" && agent.agentSwitch.state !== "switched";
+  return (
+    <div className="flex flex-col items-start gap-1">
+      <Button aria-pressed={fast} disabled={disabled || restart.busy || open}
+        onClick={() => restart.submitSpeed(fast ? "default" : "priority")} type="button" variant="outline">
+        Fast mode {fast ? "on" : "off"}
+      </Button>
+      <span className="text-xs text-muted-foreground">Restarts in this conversation</span>
+      {restart.record?.codexSpeed === undefined || restart.notice === null ? null : <span role="status">{restart.notice}</span>}
+    </div>
   );
 }
 

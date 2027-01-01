@@ -567,7 +567,8 @@ function agentPresenceOptions(options: FleetConnectorOptions): Pick<ActionExecut
 function livePermissionOptions({ livePermissionMode: reader }: FleetConnectorOptions) {
   return reader === undefined ? {} : { claudePermissionMode: async (sessionId: string, processStartedAt?: number) => await reader.claude(sessionId, processStartedAt),
     claudeSettingsBypass: async (argv: readonly string[], cwd: string) => await reader.claudeSettingsBypass(argv, cwd), failedTurns: reader,
-    codexPermissionMode: async (sessionId: string) => await reader.codex(sessionId) };
+    codexPermissionMode: async (sessionId: string) => await reader.codex(sessionId),
+    codexSpeed: reader.codexSpeed.bind(reader) };
 }
 
 function museReadHello(options: FleetConnectorOptions): { museRead?: true } {
@@ -1228,6 +1229,7 @@ export class FleetConnector {
       shellPrompt: async (info: unknown) => await shellPrompt(info, process.platform, undefined, this.onDiagnostic),
       readMode: async (sessionId: string, startedAt: number) => await this.options.livePermissionMode?.claude(sessionId, startedAt),
       readCodexMode: async (sessionId: string) => await this.options.livePermissionMode?.codex(sessionId),
+      readCodexSpeed: async (sessionId: string, sinceMs: number) => await this.options.livePermissionMode?.codexSpeed(sessionId, sinceMs),
       readMuseMode: async (sessionId: string, sinceMs: number) => {
         const reading = await readMuseMode({ sessionId, sinceMs, currentResume: true });
         return reading.cutOff || reading.missing ? undefined : reading.mode;
@@ -2717,7 +2719,7 @@ export class FleetConnector {
     const detector = this.unroutedGemini;
     const generation = this.daemonGeneration;
     const tickets = this.laneTickets;
-    return stampAgentReadings(event, {
+    const stamped = stampAgentReadings(event, {
       unroutedGemini: detector === undefined || generation === undefined ? undefined
         : { apply: (list) => list.event === "agent.list" ? { ...list, agents: detector.observe(list.agents, generation) } : list },
       identities: { apply: (list) => stampGeminiRoute(this.stampIdentities(list, panes), this.startAttempts, this.onDiagnostic) },
@@ -2732,6 +2734,16 @@ export class FleetConnector {
       slashCommands: this.options.slashCommands,
       activeRuns: this.options.activeRuns,
     });
+    if (stamped.event !== "agent.list") return stamped;
+    const store = this.options.agentIdentities?.cache.current();
+    return { ...stamped, agents: stamped.agents.map(agent => {
+      if (agent.codex_speed === undefined) return agent;
+      if (store?.kind === "ok" && !store.records.some(record => record.agentKind === "codex"
+        && record.tuple.value === agent.agent_session?.value && record.codexProfileDigest !== undefined)) return agent;
+      const { codex_speed: discarded, ...rest } = agent;
+      void discarded;
+      return rest;
+    }) };
   }
 
   private paidCodexPanes: PaidCodexPaneSessions | undefined;

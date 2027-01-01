@@ -994,7 +994,7 @@
       "name": "Action executor",
       "technology": "@cairn/herdr-client",
       "description": "Runs workspace, agent start, terminal, prompt and key actions against local herdr.",
-      "details": "Creates workspaces, starts agents, sends prompts and keys, and closes panes. Checks pane identity, input and Gemini model before accepting writes. Verifies resume before switching Claude, Gemini or Muse in place. Offers Muse switching on macOS with foreground process and conversation checks. On Windows, types Gemini's exit and answers Claude's question. Handles corpus writes, transcripts, past Muse and Gemini sessions, gateway keys, lane worktrees, waiting sends and cancels.",
+      "details": "Creates workspaces, starts agents, sends prompts and keys, and closes panes. Checks pane identity, input and Gemini model before accepting writes. Verifies resume before a saved switch. Reads Codex speed from the session file and restarts a supported Codex session in the same pane at the requested speed. Offers Muse switching on macOS with foreground process and conversation checks. On Windows, types Gemini's exit and answers Claude's question. Handles corpus writes, transcripts, past Muse and Gemini sessions, gateway keys, lane worktrees, waiting sends and cancels.",
       "parent": "connector",
       "pointers": [
         {

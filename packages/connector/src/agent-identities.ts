@@ -3,7 +3,7 @@ import { mkdir, readFile } from "node:fs/promises";
 import { readFileSync, renameSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 
-import { agentKindAcceptsEffort, isAgentEffortLevel, isAgentRole, isResumeSessionId, isSafeLaneSkillName, paidKeyName, supportedAgentKindFor, type AgentEffortLevel, type AgentRole } from "@cairn/contract";
+import { agentKindAcceptsEffort, isAgentEffortLevel, isAgentRole, isCodexSpeed, isResumeSessionId, isSafeLaneSkillName, paidKeyName, supportedAgentKindFor, type AgentEffortLevel, type AgentRole, type CodexSpeed } from "@cairn/contract";
 import { retryWindowsFileReplace, type ReplacingCommitOptions } from "@cairn/contract/config-writer";
 import { CAIRN_AGENT_ID_PATTERN } from "@cairn/contract/fleet";
 
@@ -26,6 +26,7 @@ export type ProviderTuple = Readonly<{
 
 export type SavedLaunchSettings = Readonly<{
   model?: string;
+  codexSpeed?: CodexSpeed;
   effort?: AgentEffortLevel;
   /** The person chose `/effort auto`: no effort flag, and no older or fallback effort comes back. */
   effortAuto?: boolean;
@@ -623,11 +624,12 @@ function switchLeftBehind(record: StoredRecord): Pick<StoredRecord, "switch"> {
 }
 
 /** What a row may show: nothing the machine needs for itself. */
-export function shownSwitch({ id, permissionMode, state: saved, goneAtMs, reason, detail, launch, forRole }: SavedSwitch): AgentSwitch {
+export function shownSwitch({ id, permissionMode, state: saved, goneAtMs, reason, detail, launch, forRole, codexSpeed }: SavedSwitch): AgentSwitch {
   // A row offers Cancel while it says "waiting", which ends with the process.
   const state = saved === "waiting" && goneAtMs !== undefined ? "starting" : saved;
   return { id, permissionMode, state, ...(reason === undefined ? {} : { reason }), ...(detail === undefined ? {} : { detail }),
-    ...(launch === undefined ? {} : { launch }), ...(forRole === undefined ? {} : { forRole }) };
+    ...(launch === undefined ? {} : { launch }), ...(forRole === undefined ? {} : { forRole }),
+    ...(codexSpeed === undefined ? {} : { codexSpeed }) };
 }
 
 /** Changes one switch under the store's lock; an undefined result leaves it as it is. */
@@ -664,7 +666,7 @@ export async function completeAgentSwitch(path: string, switchId: string, launch
   await mutateAgentIdentities(path, (records) => {
     const found = [...records].find(([, record]) => record.switch?.id === switchId);
     if (found?.[1].switch === undefined) return false;
-    const { permissionMode, launch } = found[1].switch;
+    const { permissionMode, launch, codexSpeed } = found[1].switch;
     const record = without(found[1], "switch", "permissionMode", "defaultModeSession");
     // Only Claude takes its default mode by name, so only its record says that it was chosen.
     const named = record.agentKind === "claude" ? defaultChoice(found[1], found[1].switch) : {};
@@ -673,7 +675,8 @@ export async function completeAgentSwitch(path: string, switchId: string, launch
     const { paneId: launchPaneId, terminalId: launchTerminalId, process: launchProcess } = launched;
     // A record that has moved on keeps its own conversation's mode.
     records.set(found[0], found[1].tuple.value !== found[1].switch.sessionId ? without(found[1], "switch")
-      : { ...record, launchSettings: { ...switchedSettings(record.launchSettings, launch), permissionMode }, ...chosen, launchPaneId, launchTerminalId, launchProcess });
+      : { ...record, launchSettings: { ...switchedSettings(record.launchSettings, launch), permissionMode,
+        ...(codexSpeed === undefined ? {} : { codexSpeed }) }, ...chosen, launchPaneId, launchTerminalId, launchProcess });
     return true;
   });
 }
@@ -859,7 +862,8 @@ function carriedSettings(saved: SavedLaunchSettings | undefined, sameLaunch: boo
 
 export function parseSavedLaunchSettings(value: unknown, kind: string): SavedLaunchSettings | undefined {
   if (!isRecord(value) || (value.permissionMode !== "default" && value.permissionMode !== "bypass")) return undefined;
-  const { model, effort, paidKey } = value;
+  const { model, effort, paidKey, codexSpeed } = value;
+  if (codexSpeed !== undefined && (kind !== "codex" || !isCodexSpeed(codexSpeed))) return undefined;
   if (model !== undefined && !isText(model)) return undefined;
   if (paidKey !== undefined && !paidKeyName.safeParse(paidKey).success) return undefined;
   if (effort !== undefined && (typeof effort !== "string" || (!isAgentEffortLevel(effort) || !agentKindAcceptsEffort(kind, effort)))) return undefined;
@@ -868,6 +872,7 @@ export function parseSavedLaunchSettings(value: unknown, kind: string): SavedLau
   return {
     permissionMode: value.permissionMode,
     ...(model === undefined ? {} : { model }),
+    ...(codexSpeed === undefined ? {} : { codexSpeed }),
     ...(effort === undefined ? {} : { effort }),
     ...(value.effortAuto === true && effort === undefined ? { effortAuto: true } : {}),
     ...(paidKey === undefined ? {} : { paidKey: paidKey as string }),

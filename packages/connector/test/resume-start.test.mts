@@ -4538,3 +4538,21 @@ void test("Muse end preflight refuses an unverified route, missing trust or anot
     assert.deepEqual(harness.daemon.keys, []);
   }
 });
+
+void test("Codex resume sends the saved speed with the same conversation, model, effort and bypass", async (context) => {
+  for (const [speed, value] of [["priority", "fast"], ["default", "default"]] as const) {
+    const harness = await world(context, { allowBypass: true });
+    await recordAgentIdentity(harness.path, keptIdentity("codex", { permissionMode: "bypass",
+      launchSettings: { permissionMode: "bypass", model: "gpt-6.2-sol", effort: "high", codexSpeed: speed } }), []);
+    harness.receive(resumePayload("codex", { permissionMode: "bypass" }));
+    await harness.replied();
+    assert.equal(harness.reply().outcome, "ok", JSON.stringify(harness.reply()));
+    const args = harness.daemon.starts[0]?.args as string[];
+    assert.deepEqual(args.slice(0, 2), ["resume", THREAD]);
+    assert.equal(args[args.indexOf("-m") + 1], "gpt-6.2-sol");
+    assert.ok(args.includes("model_reasoning_effort=high"));
+    assert.ok(args.includes("--dangerously-bypass-approvals-and-sandbox"));
+    assert.deepEqual(args.filter(argument => argument.startsWith("service_tier=")), [`service_tier=${value}`]);
+    assert.equal((await harness.records())[0]?.launchSettings?.codexSpeed, speed);
+  }
+});

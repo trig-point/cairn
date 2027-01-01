@@ -1,5 +1,5 @@
 import { parseAgyScreen } from "@cairn/connector";
-import type { AgentPermissionMode, AgentRole } from "@cairn/contract";
+import type { AgentPermissionMode, AgentRole, CodexSpeed } from "@cairn/contract";
 import type { AgentSwitch, AgentSwitchActionPayload, ManagedRoute, ModelPair, RawAgentSnapshot } from "@cairn/contract/fleet";
 
 import type { AuthoritativeList, FeedConsumer } from "../feed/index.ts";
@@ -38,8 +38,7 @@ export type SavedSwitchRequest = Readonly<{
   nodeId: string;
   agentId: string;
   occurrenceId: string;
-  /** A permission switch names the mode, a model switch the pair. */
-  aim: Readonly<{ permissionMode: AgentPermissionMode }> | Readonly<{ model: ModelPair }>;
+  aim: Readonly<{ permissionMode: AgentPermissionMode }> | Readonly<{ model: ModelPair }> | Readonly<{ codexSpeed: CodexSpeed }>;
   expectedRoute?: ManagedRoute;
   /** The role set at the click; null is none, absent is not known. */
   agentRole?: AgentRole | null;
@@ -346,7 +345,7 @@ async function endAtOnce(run: Pick<Run, "deps" | "request" | "target" | "link">)
   if (sent.kind === "stopped") return sent;
   const { ended } = sent;
   // A refused or cancelled end leaves the agent running on the model its row names.
-  if (ended.kind === "end-requested") deps.forgetModelAfterEnd?.();
+  if (ended.kind === "end-requested" && "model" in run.request.aim) deps.forgetModelAfterEnd?.();
   return ended;
 }
 
@@ -450,8 +449,8 @@ export async function runSavedSwitch(request: SavedSwitchRequest, deps: SavedSwi
   const progress: Progress = { saved: false, named: false, sent: false, taken: false, restingLists: 0, asked: false };
   let outcome: SavedSwitchOutcome;
   try {
-    outcome = await save(deps, request, target, link, progress) ?? ("model" in request.aim
-      ? await endAtOnce({ deps, request, target, link }) : await listenAndCarryOut(deps, request, target, link, progress));
+    outcome = await save(deps, request, target, link, progress) ?? ("permissionMode" in request.aim
+      ? await listenAndCarryOut(deps, request, target, link, progress) : await endAtOnce({ deps, request, target, link }));
   } catch (error: unknown) {
     deps.onDiagnostic(`Switch ${request.switchId} failed`, error);
     outcome = stopped("failed");

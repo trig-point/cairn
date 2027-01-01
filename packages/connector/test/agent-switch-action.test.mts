@@ -1024,3 +1024,22 @@ void test("Muse saves the foreground Muse process and refuses a redundant permis
   assert.ok(read.kind === "ok");
   assert.deepEqual(read.records[0]?.switch?.process, { pid: 12, startedAtMs: 100 });
 });
+
+void test("a Codex speed switch saves its target with the running permission mode", async (context) => {
+  const { path, deps } = await scratch(context, codexRunning({
+    readCodexMode: () => Promise.resolve("bypass"),
+    codexSpeed: { read: () => Promise.resolve("default"), refusal: () => Promise.resolve(undefined) },
+  }));
+  const { permissionMode, ...target } = save;
+  void permissionMode;
+  const reply = await runAgentSwitch({ ...target, codexSpeed: "priority" }, deps);
+  assert.partialDeepStrictEqual(reply, { switch: { codexSpeed: "priority", permissionMode: "bypass" } });
+  const loaded = await readAgentIdentities(path);
+  assert.ok(loaded.kind === "ok");
+  assert.equal(loaded.records[0]?.switch?.codexSpeed, "priority");
+  await completeAgentSwitch(path, target.switchId, { paneId: target.paneId, terminalId: target.terminalId,
+    process: { pid: 12, startedAtMs: 200 } });
+  const completed = await readAgentIdentities(path);
+  assert.ok(completed.kind === "ok");
+  assert.deepEqual(completed.records[0]?.launchSettings, { codexSpeed: "priority", permissionMode: "bypass" });
+});

@@ -202,6 +202,7 @@ export function mapAgentStateMessage(
     ...(message.agentKind === undefined ? {} : { agentKind: message.agentKind }),
     ...(message.harness === undefined ? {} : { harness: message.harness }),
     ...launchValueFields(message),
+    ...(message.codexSpeed === undefined ? {} : { codexSpeed: message.codexSpeed }),
     ...(message.launchSource === undefined ? {} : { launchSource: message.launchSource }),
     ...(message.parentLabel === undefined ? {} : { parentLabel: message.parentLabel }),
     sessionId: message.sessionId,
