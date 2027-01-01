@@ -603,13 +603,14 @@ type HarnessEndUpdate = (expected: SavedHarnessEnd, next: SavedHarnessEnd | null
 
 async function withdrawHarnessEnd(step: "release" | "cancel", marker: SavedHarnessEnd | undefined, saved: SavedHarnessEnd | undefined,
   deps: HarnessEndDependencies, update: HarnessEndUpdate): Promise<HarnessEndResult> {
-  if (step === "release" && saved === undefined) return { kind: "released" };
+  const result = { kind: step === "release" ? "released" : "cancelled" } as const;
+  if (saved === undefined) return result;
   if (marker === undefined || marker.phase === "pending") return harnessWait(saved);
   if ((step === "release") !== (marker.phase === "ended")) return harnessWait(marker);
   if (marker.phase === "settled" && await switchProcessState(marker.target.process, deps) !== "alive") return harnessWait(marker);
   deps.assertWanted();
   if (!await update(marker, null)) return harnessWait(marker);
-  return { kind: step === "release" ? "released" : "cancelled" };
+  return result;
 }
 
 function matchesHarnessTarget(record: AgentIdentityRecord, target: SavedHarnessEnd["target"]): boolean {

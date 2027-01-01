@@ -305,7 +305,7 @@ async function wired(t: test.TestContext, over?: {
   agentSession?: string; paneSession?: string; paneAgent?: "codex"; screen?: string;
   infoPid?: number; refusedTrust?: boolean; argv?: readonly string[]; githubWithoutRepository?: string;
   harness?: {
-    status: "idle" | "working"; close(): "ok" | "lost" | "confirmation_required"; pid: number; birth(): number; listed(): boolean;
+    status: "idle" | "working"; close(): "ok" | "lost" | "confirmation_required" | "pane_not_found"; pid: number; birth(): number; listed(): boolean;
     terminal?: string; foregroundPid?: number; kind?: "muse"; windowsRows?: NonNullable<ConstructorParameters<typeof AgentProcessReader>[0]["readWindowsMuseTable"]>;
     afterReserve?: () => Promise<void>; closeFailed?: () => void; inspected?: (method: string) => void; timer?: FleetConnectorOptions["actionTimer"];
   };
@@ -421,7 +421,7 @@ function harnessTestClient(daemon: HerdrDaemonClient, closeFailed?: () => void) 
   } };
 }
 
-function harnessTestDaemon(close: () => "ok" | "lost" | "confirmation_required", respond: (method: string) => Promise<object>,
+function harnessTestDaemon(close: () => "ok" | "lost" | "confirmation_required" | "pane_not_found", respond: (method: string) => Promise<object>,
   clock: () => number): HerdrDaemonClient {
   const daemon = new HerdrDaemonClient({
     nodeId: "gateway", stateFeedUrl: "unix:///harness-switch-fixture", callDeadlineMs: 1_000, maxReplyFrameBytes: 65_536, clock,
@@ -431,8 +431,9 @@ function harnessTestDaemon(close: () => "ok" | "lost" | "confirmation_required",
         write(frame: Buffer, _encoding, done) {
           const { id, method } = JSON.parse(frame.toString()) as { id: string; method: string };
           const result = method === "pane.close" ? close() : undefined;
-          if (result === "confirmation_required") {
-            socket.push(JSON.stringify({ id, error: { code: result, message: "closing this pane would close a worktree group" } }) + "\n");
+          if (result === "confirmation_required" || result === "pane_not_found") {
+            const message = result === "pane_not_found" ? "pane not found" : "closing this pane would close a worktree group";
+            socket.push(JSON.stringify({ id, error: { code: result, message } }) + "\n");
             done();
             return;
           }
@@ -1439,4 +1440,39 @@ void test("the Windows close stays held until the scoped cleanup finishes", asyn
   send("cancel", "after");
   assert.deepEqual(await reply("after"), { kind: "cancelled" });
   assert.equal((await readHarnessRecord(path)).harnessEnd, undefined);
+});
+
+void test("a pane that disappears during close keeps the hold for the ordinary proof", async context => {
+  let alive = true;
+  let writes = 0;
+  const fixture = await wired(context, { harness: {
+    ...runningHarness(), birth: () => alive ? 100 : 200, listed: () => alive,
+    close: () => { writes += 1; return "pane_not_found"; },
+  } });
+  await recordHarnessTarget(fixture.path);
+  const request = { ...harnessTarget, process: { pid: process.pid, startedAtMs: 100 } };
+  assert.deepEqual(harnessResult(await fixture.ask({ ...request, step: "close" })), checking);
+  const record = await readHarnessRecord(fixture.path);
+  assert.equal(record.harnessEnd?.phase, "settled");
+  assert.ok(holdsHarnessRestart(record));
+  alive = false;
+  assert.equal(harnessResult(await fixture.ask({ ...request, step: "check" })).kind, "ended");
+  assert.equal(writes, 1);
+});
+
+void test("a repeated cancel acknowledges removal and leaves a different switch held", async context => {
+  const fixture = await wired(context, { harness: runningHarness() });
+  await recordHarnessTarget(fixture.path);
+  const request = { ...harnessTarget, process: { pid: process.pid, startedAtMs: 100 } };
+  const cancel = { ...request, step: "cancel" } as const;
+  assert.deepEqual(harnessResult(await fixture.ask({ ...request, step: "close" })), checking);
+  await fixture.ask(cancel);
+  assert.equal((await readHarnessRecord(fixture.path)).harnessEnd, undefined);
+  assert.deepEqual(harnessResult(await fixture.ask(cancel)), { kind: "cancelled" });
+  const replacement = { ...request, switchId: "ed06ada6-cf51-497e-8268-92a47ce71bc5" };
+  assert.deepEqual(harnessResult(await fixture.ask({ ...replacement, step: "close" })), checking);
+  const held = (await readHarnessRecord(fixture.path)).harnessEnd;
+  assert.ok(held !== undefined);
+  assert.deepEqual(harnessResult(await fixture.ask(cancel)), checking);
+  assert.deepEqual((await readHarnessRecord(fixture.path)).harnessEnd, held);
 });

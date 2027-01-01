@@ -3158,7 +3158,13 @@ export class ActionExecutor {
         }
       },
     } : undefined;
-    await this.requestDaemon(entry, "pane.close", { pane_id: paneId }, "ok", guard?.deadline, hooks);
+    try {
+      await this.requestDaemon(entry, "pane.close", { pane_id: paneId }, "ok", guard?.deadline, hooks);
+    } catch (error: unknown) {
+      if (guard === undefined || !entry.sent || !isDaemonNotFound(error, "pane_not_found")) throw error;
+      this.forgetClosedPanes(entry, [paneId]);
+      return { accepted: true };
+    }
     this.forgetClosedPanes(entry, [paneId]);
     if (processTable?.platform === "windows" && scoped !== undefined) {
       await this.endPaneTree(entry, paneId, processTable, scoped, guard?.process.pid);
@@ -5873,7 +5879,7 @@ export class ActionExecutor {
       assertWanted: () => this.assertRunnable(entry),
       refusedClose: error => isDaemonNotFound(error, "confirmation_required")
         ? new ActionRefusalError("daemon-refused", END_WORDS.confirmation, END_WORDS.confirmation)
-        : isDaemonNotFound(error, "pane_not_found") ? refuse(END_WORDS.pane) : undefined,
+        : undefined,
       close: async (owner, reserve, written) => {
         const { paneId, terminalId, process } = payload;
         await this.closePane(entry, { paneId, expectedTerminalId: terminalId }, {
