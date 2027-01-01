@@ -218,6 +218,7 @@ for (const scenario of cases) {
         }
         assert.deepEqual(published.at(-1)?.parentRef, expected);
         assert.deepEqual(consumer.getRoster()[0]?.message.parentRef, expected);
+        assert.deepEqual(consumer.agentsOn(CHILD_NODE).get(snapshot(raw).terminal_id)?.parentRef, expected);
       } finally { consumer.close(); database.close(); }
     };
     const raw = scenario.reassign ? { ...namedParent, ...asParent(chosenParent) } : scenario.raw;

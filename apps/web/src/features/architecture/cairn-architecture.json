@@ -89,7 +89,7 @@
       "name": "Linear",
       "technology": "GraphQL API, webhooks",
       "description": "Tickets shown on the Tracked Work page, kept fresh by webhooks.",
-      "details": "Harborwall reads tickets, their blockers, descriptions and review states from Linear's GraphQL API for the Tracked Work page, plus team keys, single tickets and batches of plan ticket names on request. There is one connection per workspace, each with its own API key in a file or the host's vault. Each read has a request and cost budget; one Linear user's connections share an hourly ledger. Linear can also post signed webhooks to a route on the sidecar, which accepts only bodies signed with the webhook's signing secret from the configured workspace and records the project reads they ask for.",
+      "details": "Harborwall reads tickets, blockers, descriptions and review states for Tracked Work, and team keys, single tickets and plan ticket batches on request. Each workspace has a connection with a key in a file or the host's vault. Reads have request and cost budgets; one Linear user's connections share an hourly ledger with 1,000 poll requests and 250 individual requests, and the same split for points. Linear can post signed webhooks to the sidecar; it accepts only signatures from the configured workspace and records the requested project reads.",
       "parent": null,
       "pointers": [
         {
@@ -167,7 +167,7 @@
       "name": "Sidecar",
       "technology": "Node.js, HTTP and WebSocket server",
       "description": "Serves the page, routes actions, holds leases and stores lane settings. It saves corpus approval without Access.",
-      "details": "The designated host serves the web build, /healthz, browser WebSockets and connector uplinks. In a host switch the old sidecar can answer the move record route alone. The host checks browser origin and Access or a token, tracks machines and revocations, routes spawns and input, owns the typing lease and relays the corpus. It reads Linear, GitHub, local Herdr and agent-config. For Run or Update, the connector opens a terminal and closes it after the command. It persists redacted app-agent events before delivery, schedules director wakes and hourly checks and supports guarded orchestrator wakes.",
+      "details": "The host serves the web build, /healthz, browser WebSockets and connector uplinks. In a host switch the old sidecar can serve just the move record. It checks origin and Access or a token, tracks machines and revocations, routes spawns, input and model retries, owns typing leases and relays the corpus. It reads Linear, GitHub, local Herdr and agent-config. For Run or Update, the connector opens a terminal and closes it afterward. It saves redacted app-agent events before delivery, runs hourly checks and schedules director and guarded orchestrator wakes. Mail and wakes follow harness successors.",
       "parent": "cairn",
       "libraries": [
         "@cairn/connector",
@@ -195,7 +195,7 @@
       "name": "Connector",
       "technology": "Node.js, one per machine",
       "description": "Dials the sidecar, carries out its actions against the herdr on the same machine, and runs review judge rounds.",
-      "details": "The connector authenticates to the sidecar and uses Herdr to run agents, send input and resume after restart. It rejects stale writes and closes unused restored workspaces. Windows Gemini sync uses shared PowerShell for presence locks and checks the starter record before updating Herdr. It checks for merged work before removing lane copies and records recovery in SQLite. It handles role, mode and model changes, transcripts, corpus, lane starts, gateway traffic and reviews. It verifies Gemini answers against process start times. The app-agent bridge uses private IPC. It leases Claude workers.",
+      "details": "The connector signs in to the sidecar and uses Herdr to run, type into and resume agents. It rejects stale writes and closes unused restored workspaces. Windows Gemini sync uses shared PowerShell for presence locks and checks the starter record before updating Herdr. It checks for merged work before removing lane copies and records recovery in SQLite. It handles role, mode and model changes, transcripts, corpus, lane starts, gateway traffic and reviews. Gemini readback checks start times. Failed switches can retry the old model. Its app-agent bridge uses private IPC. It leases Claude workers.",
       "parent": "cairn",
       "libraries": [
         "@cairn/agent-environment",
@@ -245,7 +245,7 @@
       "name": "cairn CLI",
       "technology": "Node.js command",
       "description": "Setup, install, lane start, lane copies, review panel and the other commands people and agents run.",
-      "details": "Fresh setup defaults to this computer. Updates confirm saved answers. After local setup, cairn open requests a one-time sign-in code and opens the browser. Setup can print a five-minute permit to enroll the first device key. The CLI manages services, fleet, lanes, tracked work, PRs, reviews, agents, moves, corpus and backups. It reads review model settings from the host or a saved copy. Review panels check local admission for a prior request before refusing an unavailable round. Local gateway unpack holds the install lock through volume flush and stopped container staging.",
+      "details": "Fresh setup defaults to this computer. Updates confirm saved answers. After local setup, cairn open requests a one-time sign-in code and opens the browser. Setup can print a five-minute permit to enroll the first device key. The CLI manages services, fleet, lanes, tracked work, PRs, reviews, agents, moves, corpus and backups. It reads review model settings from the host or a saved copy. Admission saves selected seats and their source. New receipts replay before live seat checks. Local gateway unpack holds the install lock through volume flush and stopped container staging.",
       "parent": "cairn",
       "libraries": [
         "@cairn/agent-environment",
@@ -315,7 +315,7 @@
       "name": "Model gateway",
       "technology": "Docker: teamclaude, codex-lb, optional cliproxyapi",
       "description": "Optional shared Claude Code and Codex accounts, and Gemini and Muse via cliproxyapi, on one machine.",
-      "details": "TeamClaude and codex-lb serve shared accounts. CLIProxyAPI serves Gemini and Muse, forwards endpoints, holds paid OpenAI keys and serves its management page. One Grok sign-in can be claimed under paid-grok. Setup pins images, supports custom codex-lb images, creates logins, tracks removals and stages the Muse usage helper. Install preserves sign-ins, and new pins leave containers running. During moves, commands refuse changes and stop reads saved Docker signals. Packs carry the validated Muse cooldown. Unpacking waits at least 30 minutes before probing. Members use the relay.",
+      "details": "TeamClaude and codex-lb share accounts. CLIProxyAPI serves Gemini and Muse, forwards endpoints, holds paid OpenAI keys and has a management page. Claim one Grok sign-in under paid-grok. Setup pins images, supports custom codex-lb, creates logins, tracks removals and stages the Muse usage helper. Install keeps sign-ins and leaves containers running on new pins. On Windows the CLI uses the Docker that holds the recorded containers. Moves block changes. Stop reads saved Docker signals. Packs carry validated Muse cooldowns. Unpacking waits at least 30 minutes to probe. Members use the relay.",
       "parent": "cairn",
       "libraries": [],
       "pointers": [
@@ -692,8 +692,8 @@
       "kind": "part",
       "name": "Reset news",
       "technology": "TypeScript",
-      "description": "Reads trackers for reset news and reports the status of configured SocialData searches.",
-      "details": "The sidecar combines public reset reports for installed accounts. It compares weekly Codex and Gemini readings already sent by the connector and tracks Muse catalog presence by machine, including explicit withdrawal. The connector keys Codex and Gemini account IDs with gateway-local secrets. It stores tracker status, samples and reset incidents. One incident keeps the inbox entry, tracker reports and confirmed account changes together across restarts.",
+      "description": "Reads reset trackers and configured SocialData searches and sends reset notices.",
+      "details": "The sidecar combines public reset reports for installed accounts. It compares weekly Codex and Gemini readings already sent by the connector and tracks Muse catalog presence by machine, including explicit withdrawal. The connector keys Codex and Gemini account IDs with gateway-local secrets. It stores tracker status, samples and reset incidents. SocialData mentions join tracker reports by product and post number. One incident keeps the inbox entry, reports and confirmed account changes together across restarts.",
       "parent": "sidecar",
       "pointers": [
         {
@@ -788,7 +788,7 @@
       "name": "Agent feed",
       "technology": "TypeScript",
       "description": "Turns herdr pane states into agent states the page shows.",
-      "details": "Publishes agent states, departures and feed status. Rows survive a lost link or feed for one recovery window. A confirmed idle pane stays idle on the page through one bad screen read or a reconnect to the same agent. Automated input waits for a fresh reading. The sidecar reads model, effort and permission mode for host Claude, Codex and Gemini agents, and for Muse on macOS and Windows. Gemini's start time marks the old model as changing until its next answer. It reads Claude and Codex turn endings. The router updates browsers. Input and spawn find session panes, and lane count uses the roster.",
+      "details": "The sidecar sends states and holds rows after feed or link loss. Chat says reconnecting when the connector is away. Fleet Health follows the list. Confirmed idle panes stay idle after one bad read or reconnect to that agent. Automated input waits for a fresh read. The feed reads model, effort and permission mode for host Claude, Codex and Gemini, and Muse on macOS and Windows. It reads Claude and Codex turn endings. Gemini's start time marks the old model as changing until its next answer. Input and spawn find panes. Lane count uses the roster.",
       "parent": "sidecar",
       "pointers": [
         {
@@ -826,7 +826,7 @@
       "name": "Connector uplink",
       "technology": "WebSocket server, own port",
       "description": "The port connectors dial: machine registry, fences, revocation, action replies and fenced app-agent events.",
-      "details": "Carries actions, feed and scoped corpus reads to the canonical host. Heartbeats prompt record confirmations. Connectors poll when control is down. The old sidecar can restart its move route. The new host confirms retries from its record. Authenticated turns grant, poll and cancel gateway steps. Before yes, only the saved pair checks locally and returns bounded facts. Live records drive announcements. The pipe relays sealed data and approved pre-open Codex images. HPKE Base protects from passive eavesdropping. The host can swap keys or inject items. Sender authentication is deferred.",
+      "details": "Carries actions, feed and scoped corpus reads to the canonical host. Heartbeats prompt record confirmations, with polling when control is down. The old sidecar can restart its move route. The host confirms retries from its record. Authenticated turns grant, poll and cancel gateway steps. Before yes, only the saved pair checks locally and returns bounded facts. Records drive announcements. The pipe relays sealed data and pre-open Codex images. Custom moves require a trial. HPKE Base protects from passive eavesdropping. The host can swap keys or inject items. Sender authentication is deferred.",
       "parent": "sidecar",
       "pointers": [
         {

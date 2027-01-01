@@ -154,6 +154,26 @@ void test("the next run gives its own result and sends itself before the waiting
   assert.equal(fixture.sent.at(-1)!.arguments.runId, "named.refused");
 });
 
+void test("an admission finish failure overwrites the pending delivery with a failed run", posix, async context => {
+  const fixture = await storedRunFixture(context);
+  const id = "finish-failed-run";
+  const exit = await runReviewPanelCommand(["--request-id", id, "--repo", fixture.repo, "--base-remote", "fixture",
+    "--include", "codex-gpt-6.2-sol"], () => assert.fail("Printed a finished review"), {
+    ...fixture.execution, openAdmission: async () => {
+      const admission = await fixture.execution.openAdmission();
+      const finish = admission.finish.bind(admission);
+      admission.finish = async (...args) => {
+        await finish(args[0], args[1]);
+        throw new Error("fixture finish failure");
+      };
+      return admission;
+    },
+  });
+  assert.equal(exit, 2);
+  assert.match(fixture.errors.join(""), /Review result could not be recorded/u);
+  assert.deepEqual(fixture.sent.map(({ arguments: run }) => [run.complete, run.stopCode]), [[false, "failed"]]);
+});
+
 void test("a run whose checkout moved keeps its answers, and one with no merge base is not stored", posix, async context => {
   const fixture = await storedRunFixture(context);
   writeFileSync(join(process.env.PATH!.split(delimiter)[0]!, "codex"), echoingCodex.replace('fs.writeFileSync(args[args.indexOf("-o") + 1]',

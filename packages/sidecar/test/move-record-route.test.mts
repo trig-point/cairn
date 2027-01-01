@@ -9,7 +9,7 @@ import test, { type TestContext } from "node:test";
 import { resolveConfigFilePath } from "@cairn/contract/config";
 import type { RetryClock } from "@cairn/contract/connect-retry";
 import { CONNECTOR_PROTOCOL_VERSION, machineSubprotocols, parseSidecarFrame, serializeFrame } from "@cairn/contract/fleet";
-import { MOVE_QUESTION_FILE_NAME, MOVE_RECORD_PATH, movePlanDigest, readHostMove, readMoveAnswer, removeHostMove, removeMoveAnswer, removeMoveQuestion, saveMoveQuestion, saveMoveView, saveMoveYes, writeHostMove, type GatewayStepCall, type GatewayStepRequest } from "@cairn/contract/host-move";
+import { GATEWAY_NO_CUSTOM_IMAGE, MOVE_QUESTION_FILE_NAME, MOVE_RECORD_PATH, movePlanDigest, readHostMove, readMoveAnswer, removeHostMove, removeMoveAnswer, removeMoveQuestion, saveMoveQuestion, saveHostGatewaySteps, saveMoveView, saveMoveYes, writeHostMove, type GatewayStepCall, type GatewayStepRequest } from "@cairn/contract/host-move";
 import { readRecordEntries, resolveHostRecordPaths, saveRecordCopy, type HostRecordEntry } from "@cairn/contract/host-record";
 import { MOVE_PROGRAM_REPORT_PARAMETER, openProgramRun, PROGRAM_RUN_SEEN_EVERY_MILLISECONDS, PROGRAM_RUN_SILENT_AFTER_MILLISECONDS,
   readProgramRun, readUpdatesHeldSync, removeProgramRun, resolveProgramRunPath, saveProgramRun, saveRoleMoveDecision } from "@cairn/contract/program-run";
@@ -510,6 +510,32 @@ void test("gateway steps require a current authenticated grant and outlive their
       assert.equal((await route(machine))?.message.question, 29, step);
     }
     await removeMoveQuestion(environment);
+  });
+  await context.test("only a finished image dispatch admits the custom hold and transfer", async () => {
+    const imageId = `sha256:${"c".repeat(64)}`, receiverKey = "b".repeat(64);
+    const plan = { ...PLAN, customCodexImage: imageId };
+    await saveMoveView({ plan, at: entry.at, runId: journal.run.id, accepted: true, imageReceiverKey: receiverKey }, environment);
+    const trial = { ...request, step: "try-image", phase: "pre-open", receiverKey: undefined,
+      image: { imageId, receiverKey, planDigest: movePlanDigest(plan) } } as const;
+    for (const [step, machine] of [["hold-source", "old"], ["pack", "old"], ["unpack", "new"]] as const) {
+      const dispatch = (approvedImageId?: string) => saveMoveQuestion({ question: 29, machine, save: null,
+        stepCall: { action: "dispatch", request: { ...request, step, approvedImageId } } }, environment);
+      await dispatch(imageId);
+      await saveHostGatewaySteps([], environment);
+      assert.equal(await route(machine), undefined, step);
+      for (const [action, note, runStartedAt, granted] of [
+        ["cancel", undefined, trial.runStartedAt, false], ["dispatch", GATEWAY_NO_CUSTOM_IMAGE, trial.runStartedAt, false],
+        ["dispatch", undefined, "2026-12-31T00:00:00Z", false], ["dispatch", undefined, trial.runStartedAt, true],
+      ] as const) {
+        await saveHostGatewaySteps([{ machine: "new", action, request: { ...trial, runStartedAt },
+          finished: { result: { status: "done", ...(note === undefined ? {} : { note }) } } }], environment);
+        assert.equal((await route(machine))?.message.question, granted ? 29 : undefined, step);
+      }
+      await dispatch();
+      assert.equal(await route(machine), undefined, step);
+    }
+    await removeMoveQuestion(environment);
+    await saveMoveView({ plan: PLAN, at: entry.at, runId: journal.run.id, accepted: true }, environment);
   });
   const stop = new AbortController();
   context.after(() => stop.abort());

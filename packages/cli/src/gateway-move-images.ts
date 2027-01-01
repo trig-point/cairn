@@ -1,15 +1,17 @@
 import { randomUUID } from "node:crypto";
 import type { Readable } from "node:stream";
-import type { MovePlan } from "@cairn/contract/host-move-view";
 import { CLIPROXY_CURL_IMAGE } from "@cairn/host-service/cliproxy-management";
 import { finishMuseImageStages, stageMuseHelperImage } from "./cliproxy-install.ts";
 import { CAIRN_CREATED_LABEL } from "./model-gateway-record.ts";
 import { failedStep, noteStop, refusal, removeThrowaway, type GatewayMoveRefusal } from "./gateway-move-cleanup.ts";
 import { moveClock, type GatewayMoveClock } from "./gateway-move-check.ts";
-import { dockerText } from "./gateway-move-source.ts";
+import { dockerText, readGatewayEngine } from "./gateway-move-source.ts";
 import type { GatewayMoveContainer, GatewayMoveSource } from "./gateway-move-source-types.ts";
 import type { DockerStream, ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
 import { gatewayMoveOwnership, moveLabel } from "./gateway-move-plan.ts";
+import { clearGatewayMoveState, readGatewayMoveState, saveGatewayMoveState } from "./gateway-move-state.ts";
+import type { GatewayMoveStateLocation } from "./gateway-move-state.ts";
+import type { ConfigWriteOperations } from "@cairn/contract/config-writer";
 import { withGatewayCheckHelpers } from "./gateway-move-check-helpers.ts";
 import { CODEX_LB_CONTAINER_PORT } from "./codex-lb-logins.ts";
 import { resolveHostInstallPaths } from "@cairn/contract/install-config";
@@ -63,29 +65,73 @@ export type PreparedImages = Readonly<{
   images: ReadonlyMap<string, string>;
 }>;
 
-export function planCustomCodexImage(plan: MovePlan, source: GatewayMoveSource): MovePlan {
-  const custom = source.containers.find(container => container.kind === "codex" && "stream" in container.transfer);
-  if (plan.role !== "gateways" || custom === undefined) return plan;
-  return { ...plan, customCodexImage: custom.imageId };
-}
-
 export async function stagePreOpenCodexImage(environment: NodeJS.ProcessEnv, adapter: ModelGatewayDockerAdapter,
-  imageId: string, input: Readable, signal: AbortSignal, clock = moveClock) {
-  return withGatewayCheckHelpers(environment, adapter, [], async helpers => {
+  imageId: string, input: Readable, signal: AbortSignal, clock = moveClock, site?: ImageMoveSite) {
+  const refusal = await withGatewayCheckHelpers(environment, adapter, [], async helpers => {
     const name = `cairn-move-try-${randomUUID()}`;
+    const saved = site === undefined ? undefined : await readWithImageRecovery(site, adapter);
+    const engine = site === undefined ? undefined : await readGatewayEngine(adapter, signal);
+    if (saved?.triedImage !== undefined && (saved.triedImage.id !== imageId || saved.triedImage.engine !== engine)) {
+      throw new Error("The saved Codex image trial belongs to a different image or Docker engine. Go back to clean up.");
+    }
     const before = await listed(adapter, signal);
     const trial = { imageId, wasPresent: before.has(imageId) };
     await helpers.saveTrial(name, trial);
+    let owned = trial.wasPresent ? [] : [imageId];
     await importImage(adapter, input, signal, async loaded => {
-      if (loaded.length > 0) await helpers.saveTrial(name, { ...trial, loaded: [...new Set(loaded)].filter(reference => !before.has(reference)) });
+      if (loaded.length === 0) return;
+      owned = [...new Set(loaded)].filter(reference => !before.has(reference));
+      await helpers.saveTrial(name, { ...trial, loaded: owned });
     }, imageId);
     const architecture = await dockerText(adapter, ["image", "inspect", "--format", "{{.Architecture}}", imageId], "read the image architecture", signal);
     const problem = await tryImage({ adapter, signal, clock }, { name, port: CODEX_LB_CONTAINER_PORT, mountPath: buildPlan(resolveHostInstallPaths(environment, "").cairnState, undefined, ["codex"])!.codexLb.mountPath, architecture },
       imageId, [], "codex-lb", helpers.sourceId);
     signal.throwIfAborted();
-    if (problem === undefined) helpers.keepTrialImage();
+    if (problem === undefined) {
+      if (site !== undefined && engine !== undefined) await saveGatewayMoveState(site, { ...saved,
+        triedImage: { id: imageId, engine, owned: [...new Set([...(saved?.triedImage?.owned ?? []), ...owned])] } });
+      helpers.keepTrialImage();
+    }
     return problem === undefined ? undefined : "The hand-built codex-lb image does not run on the destination.";
   });
+  signal.throwIfAborted();
+  return refusal;
+}
+
+type ImageMoveSite = GatewayMoveStateLocation & { operations: ConfigWriteOperations };
+
+export async function removeTriedCodexImage(adapter: ModelGatewayDockerAdapter, saved: Awaited<ReturnType<typeof readGatewayMoveState>>): Promise<void> {
+  const image = saved?.triedImage;
+  if (image === undefined || image.owned.length === 0) return;
+  if (await readGatewayEngine(adapter) !== image.engine) throw new Error("Switch back to the Docker engine used for the Codex image trial.");
+  const refusals: GatewayMoveRefusal[] = [];
+  for (const reference of [...image.owned.filter(reference => reference !== image.id), ...image.owned.filter(reference => reference === image.id)]) {
+    const found = await adapter.run(["image", "inspect", "--format", "{{.Id}}", reference], "capture");
+    if (found.exitCode !== 0 && /no such image/iu.test(found.stderr ?? "")) continue;
+    if (found.exitCode !== 0) throw new Error("Could not check the saved Codex image.");
+    if (found.stdout.trim() === image.id) await removeThrowaway(adapter, ["image", "rm", reference], `image ${reference}`, refusals);
+  }
+  if (refusals.length > 0) throw new Error(refusals.map(({ message }) => message).join(" "));
+}
+
+/** Runs under the move or prepare probe's install lock. */
+export function readWithImageRecovery(site: GatewayMoveStateLocation, adapter: ModelGatewayDockerAdapter,
+  warn: (id: string) => void = id => { process.send?.({ trialImageLeft: id }); }, preparing = false) {
+  return readGatewayMoveState(site, async saved => {
+    try { await removeTriedCodexImage(adapter, saved); }
+    catch (error) { if (saved.triedImage === undefined) throw error; warn(saved.triedImage.id); }
+    await clearGatewayMoveState({ ...site, move: saved });
+  }, preparing);
+}
+
+export async function cancelCodexImageTrial(site: ImageMoveSite, adapter: ModelGatewayDockerAdapter, imageId: string): Promise<void> {
+  await withGatewayCheckHelpers(site.environment, adapter, [], async () => {
+    const saved = await readWithImageRecovery(site, adapter);
+    if (saved?.triedImage === undefined) return;
+    if (saved.triedImage.id !== imageId) throw new Error("The saved Codex image differs from the cancelled trial.");
+    await removeTriedCodexImage(adapter, saved);
+    await clearGatewayMoveState(site);
+  }, imageId);
 }
 
 /** Brings every image to the new machine. Run it only after the checks passed. */

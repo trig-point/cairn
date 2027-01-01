@@ -2278,6 +2278,7 @@ async function composeStartedSidecar(
   const inboxAttempts = new ReportAttemptSource(diagnostics);
   const inbox: ReturnType<typeof directorInboxDisposition> = directorInboxDisposition({
     path: statePath + DIRECTOR_INBOX_SUFFIX,
+    inboxPredecessors: successors.inboxPredecessors,
     hosted: configuredUplink !== undefined, feed: consumer,
     identities: senderIdentity, asks: { readDirectorDesignation: () => asks.readDirectorDesignation(),
       postInboxAsk: (...args) => asks.postInboxAsk(...args) }, crewFor: nodeId => inboxFleetMachines?.find(row => row.nodeId === nodeId)?.crew,
@@ -2285,6 +2286,7 @@ async function composeStartedSidecar(
   });
   void afterOpen(() => { inbox.open(); });
   const messageFleet = { feed: consumer, director: () => asks.readDirectorDesignation(), machines: () => [config.daemon.nodeId, ...machineRegistry.snapshot.admitted.map(member => member.nodeId)],
+    successor: successors.successor,
     savedCairnRefs: () => senderIdentity.listRoles().map(row => row.ref),
     savedRole: (ref: AgentRoleRef) => senderIdentity.roleForRef(ref, { explicitOnly: true }),
     // Built at each call: the terminal protection is composed further down.
@@ -2294,6 +2296,7 @@ async function composeStartedSidecar(
   const noticesInbox = reportInbox(messageRouting);
   const agentMessageMachines = messageFleet.machines;
   const agentMessages = openAgentMessages(`${statePath}.agent-messages.sqlite`, {
+    successor: successors.successor,
     routeHeld: message => routeHeldMessage(messageRouting, message),
     mayWrite: (message, target) => mayStillType(messageFleet, message, target),
     feed: consumer, leases, input: inputHandler, holderOf: (nodeId, sessionId) => machineAuthority.holderOf(nodeId, sessionId),
@@ -3095,6 +3098,7 @@ async function composeStartedSidecar(
   }));
   defer(() => { wake.current = directorInboxWake({
     inbox, asks, feed: consumer,
+    predecessors: successors.predecessors,
     ...(configuredUplink === undefined ? {} : { orchestrators: {
       inbox: inbox.hostInbox,
       recipients: () => orchestratorWakeRecipients(messageRouting, senderIdentity),
@@ -3769,14 +3773,15 @@ function composeLaunchRecovery(reservations: LaneReservations | undefined, consu
     const inventory = consumer.liveFleetInventory(nodeId);
     if (inventory === undefined || inventory === "stale") return;
     for (const launch of reservations?.withLaunchStore(false, launches => launches.recoverable(nodeId)) ?? []) {
-      if (launch.paneId === null || generationFor(nodeId) !== launch.generation) continue;
+      const generation = generationFor(nodeId);
+      if (launch.paneId === null || generation === undefined) continue;
       const waiting = (JSON.parse(launch.record) as AgentLaunchRecord).waitingStart;
-      if (waiting !== undefined && launch.terminalId === null) continue;
+      if (waiting === undefined ? generation !== launch.generation : launch.terminalId === null) continue;
       const terminalId = waiting === undefined ? null : launch.terminalId;
       if (inventory.agents.some(agent => terminalId === null ? agent.paneId === launch.paneId : agent.agentId === terminalId
         || (launch.cairnAgentId !== null && agent.cairnAgentIdStatus === "bound" && agent.cairnAgentId === launch.cairnAgentId))) continue;
-      if (await checkStartPane(nodeId, launch.paneId, launch.phase !== "live", launch.generation, terminalId) === "missing"
-        && acceptingUsage() && generationFor(nodeId) === launch.generation) {
+      if (await checkStartPane(nodeId, launch.paneId, launch.phase !== "live", generation, terminalId, "sweep") === "missing"
+        && acceptingUsage() && generationFor(nodeId) === generation) {
         reservations?.withLaunchStore(false, launches => launches.end(launch, launch.paneId, true));
       }
     }
@@ -3797,11 +3802,14 @@ function composeStartPaneCheck(authority: MachineAuthorityRegistry, generationFo
     return () => clearTimeout(timeout);
   },
 ) {
-  return async (nodeId: string, paneId: string, fence = false, generation?: number, terminalId: string | null = null): Promise<"live" | "missing" | "unknown"> => {
+  return async (nodeId: string, paneId: string, fence = false, generation?: number, terminalId: string | null = null, purpose: "sweep" | "release" = "release"): Promise<"live" | "missing" | "unknown"> => {
     if (generation !== undefined && generationFor(nodeId) !== generation) return "unknown";
     const deadline = Deadline.after(budget, clock);
-    if (terminalId !== null) return await checkWaitingLaunchPane(authority, nodeId,
-      { sessionKey: { nodeId, sessionId: "launch-recovery" }, ownerId: "launch-recovery", epoch: 0 }, { paneId, terminalId }, deadline, timer);
+    if (terminalId !== null) {
+      const result = await checkWaitingLaunchPane(authority, nodeId,
+        { sessionKey: { nodeId, sessionId: "launch-recovery" }, ownerId: "launch-recovery", epoch: 0 }, { paneId, terminalId }, deadline, timer, purpose);
+      return generation !== undefined && generationFor(nodeId) !== generation ? "unknown" : result;
+    }
     const readPane = async () => {
       const { leg, acknowledgedFence, daemonGeneration } = authority.controlReadiness(nodeId);
       if (leg === undefined || acknowledgedFence === undefined || daemonGeneration === undefined) return "unknown" as const;

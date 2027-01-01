@@ -6,12 +6,14 @@ import { EventEmitter } from "node:events";
 import { existsSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join, posix, relative } from "node:path";
+import { dirname, join, posix, relative, resolve } from "node:path";
 import { PassThrough, Readable } from "node:stream";
 import test, { type TestContext } from "node:test";
 import type { ReadStream } from "node:tty";
 import { constants, runInNewContext, runInThisContext } from "node:vm";
-import { addGeminiPage, inspectGatewayBalancer as inspectBalancer, teamClaudeCaPath, dockerAvailable, createModelGatewayDockerAdapter, runDockerProgram, runDockerProgramWithInput, checkModelGatewayResources as checkResources, installModelGateway as installResources, CAIRN_CREATED_LABEL, TEAMCLAUDE_IMAGE, CODEX_LB_IMAGE, type DockerCommandResult, type DockerOutputMode, type DockerProgramRunner, type ModelGatewayDockerAdapter } from "../src/model-gateway-install.ts";
+import { addGeminiPage, inspectGatewayBalancer as inspectBalancer, teamClaudeCaPath, dockerAvailable, inspectGatewayContainers, createModelGatewayDockerAdapter, findGatewayDocker, runDockerProgram, runDockerProgramWithInput, checkModelGatewayResources as checkResources, installModelGateway as installResources, CAIRN_CREATED_LABEL, TEAMCLAUDE_IMAGE, CODEX_LB_IMAGE, type DockerCommandResult, type DockerOutputMode, type DockerProgramRunner, type ModelGatewayDockerAdapter } from "../src/model-gateway-install.ts";
+import { createConfiguredGatewayDockerAdapter } from "../src/gateway-docker-endpoint.ts";
+import { WSL_HOLDER_START_MILLISECONDS } from "../src/outside-command-limits.ts";
 import { WindowsPasteCancelled } from "../src/setup-handoffs.ts";
 import { runModelGatewayLoginCommand } from "../src/commands.ts";
 import { createDashboardBrowser, type DashboardBrowser } from "../src/dashboard-browser.ts";
@@ -1987,6 +1989,175 @@ for (const [name, prepare, expected] of [
   });
 });
 
+const GATEWAY_LIST = ["container", "ls", "--all", "--no-trunc", "--format", "{{.ID}}"];
+const DOCKER_VERSION = ["info", "--format", "{{.ServerVersion}}"];
+const RECORDED_GATEWAY = fakeContainerId("codex-lb");
+
+function gatewayDockerRecord(directory: string, containerId?: string): NonNullable<InstallRecord["modelGateway"]> {
+  return { publicCaPath: teamClaudeCaPath(directory), resources: [{ kind: "container", name: "codex-lb", image: CODEX_LB_IMAGE,
+    created: true, volume: "codex-lb-data", ports: [2455, 1455], ...(containerId === undefined ? {} : { containerId }) }] };
+}
+
+for (const state of ["stopped", "missing record", "invalid record", "unreadable record"] as const) void test(`configured Windows Docker reads the gateway record: ${state}`, async () =>
+  withTemporaryDirectory(async directory => {
+    const environment = { HOME: directory, USERPROFILE: directory, LOCALAPPDATA: directory, XDG_STATE_HOME: directory };
+    const { recordPath } = resolveHostInstallPaths(environment, "");
+    await mkdir(dirname(recordPath), { recursive: true });
+    if (state === "stopped") await writeInstallRecord(recordPath, { ...emptyRecord(), modelGateway: gatewayDockerRecord(directory, RECORDED_GATEWAY) });
+    if (state === "invalid record") await writeFile(recordPath, "{");
+    if (state === "unreadable record") await mkdir(recordPath);
+    const container = { ...codexContainer(), running: false };
+    const calls: string[] = [];
+    const adapter = createConfiguredGatewayDockerAdapter("win32", environment, (program, args) => {
+      calls.push([program, ...args].join(" "));
+      const stdout = args.at(-1) === "{{.ID}}" ? program === "wsl.exe" && args.includes("--all") ? container.containerId : "" : program;
+      return Promise.resolve({ exitCode: 0, stdout });
+    });
+    const selected = state === "stopped" ? "wsl.exe" : "docker";
+    for (const attempt of ["first", "cached"]) assert.equal((await adapter.run(DOCKER_VERSION)).stdout, selected, attempt);
+    assert.deepEqual(calls, state === "stopped" ? [
+      ["docker", ...GATEWAY_LIST].join(" "), ["wsl.exe", "--exec", "docker", ...GATEWAY_LIST].join(" "),
+      ...Array<string>(2).fill(["wsl.exe", "--exec", "docker", ...DOCKER_VERSION].join(" ")),
+    ] : [["docker", ...DOCKER_VERSION].join(" ")]);
+  }));
+
+type GatewayProbe = Readonly<{ id?: string; delay?: number; exitCode?: number }>;
+
+for (const { name, native, wsl, order } of [
+  { name: "native proof", native: { id: RECORDED_GATEWAY }, wsl: { delay: Infinity }, order: ["docker", "docker"] },
+  { name: "native late and WSL empty", native: { delay: 20_000 }, wsl: {}, order: ["docker", "wsl.exe", "docker"] },
+  { name: "WSL needs eight seconds", native: {}, wsl: { id: RECORDED_GATEWAY, delay: 8_000 }, order: ["docker", "wsl.exe", "wsl.exe"] },
+  { name: "native never answers", native: { delay: Infinity }, wsl: { id: RECORDED_GATEWAY }, order: ["docker", "wsl.exe", "wsl.exe"] },
+  { name: "both engines hold recorded containers", native: { id: RECORDED_GATEWAY }, wsl: { id: RECORDED_GATEWAY }, order: ["docker", "docker"] },
+  { name: "native prints the ID but fails", native: { id: RECORDED_GATEWAY, exitCode: 1 }, wsl: { id: RECORDED_GATEWAY }, order: ["docker", "wsl.exe", "wsl.exe"] },
+  { name: "native has another ID under the same name and label", native: {},
+    wsl: { id: RECORDED_GATEWAY }, order: ["docker", "wsl.exe", "wsl.exe"] },
+] satisfies { name: string; native: GatewayProbe; wsl: GatewayProbe; order: string[] }[]) void test(`Windows selects Docker by recorded container ID: ${name}`, async () => {
+  const clock = new SteppedAdmissionClock();
+  const calls: string[] = [];
+  const other = new FakeDockerAdapter();
+  if (name === "native has another ID under the same name and label") {
+    const container = { ...codexContainer(), containerId: fakeContainerId("codex-lb", 2) };
+    other.containers.set(container.name, container);
+    other.labelled.add(container.name);
+  }
+  const runner: DockerProgramRunner = (program, args) => {
+    calls.push(program);
+    if (args.at(-1) === "{{.ServerVersion}}") return Promise.resolve({ exitCode: 0, stdout: program });
+    assert.deepEqual(program === "docker" ? args : args.slice(2), GATEWAY_LIST);
+    const probe: GatewayProbe = program === "docker" ? native : wsl;
+    if (probe.delay !== undefined) queueMicrotask(() => clock.step(Math.min(probe.delay!, WSL_HOLDER_START_MILLISECONDS)));
+    const result = { exitCode: probe.exitCode ?? 0, stdout: probe.id ?? (program === "docker" ? other.containers.get("codex-lb")?.containerId ?? "" : "") };
+    return (probe.delay ?? 0) >= WSL_HOLDER_START_MILLISECONDS ? new Promise(() => {}) : Promise.resolve().then(() => result);
+  };
+  const adapter = createModelGatewayDockerAdapter("win32", runner, undefined, undefined, undefined, undefined,
+    () => Promise.resolve({ gateway: gatewayDockerRecord("/fixture", RECORDED_GATEWAY) }), clock);
+  const result = await adapter.run(DOCKER_VERSION);
+  assert.equal(result.stdout, order.at(-1));
+  assert.deepEqual(calls, order);
+  if (name === "native never answers") assert.equal(clock.now(), WSL_HOLDER_START_MILLISECONDS);
+});
+
+void test("Docker container search distinguishes an empty listing from an unavailable engine", async () => {
+  const clock = new SteppedAdmissionClock();
+  const reading = await findGatewayDocker(program => Promise.resolve({ exitCode: program === "docker" ? 0 : 1, stdout: "" }),
+    new Set([RECORDED_GATEWAY]), clock);
+  assert.deepEqual(reading, { kind: "not-found", native: "absent", wsl: "unavailable" });
+});
+
+for (const platform of ["win32", "darwin", "linux"] as const) void test(`Docker preserves the default search without Windows container proof on ${platform}`, async () => {
+  const calls: string[][] = [];
+  let reads = 0;
+  const adapter = createModelGatewayDockerAdapter(platform, (program, args) => {
+    calls.push([program, ...args]);
+    return Promise.resolve({ exitCode: program === "docker" ? 1 : 0, stdout: program === "docker" ? "" : "WSL" });
+  }, undefined, undefined, undefined, undefined, () => {
+    reads += 1;
+    return Promise.resolve({ gateway: gatewayDockerRecord("/fixture", platform === "win32" ? undefined : RECORDED_GATEWAY) });
+  });
+  assert.equal((await adapter.run(DOCKER_VERSION)).exitCode, platform === "win32" ? 0 : 1);
+  assert.deepEqual(calls, platform === "win32" ? [["docker", ...DOCKER_VERSION], ["wsl.exe", "--exec", "docker", ...DOCKER_VERSION]]
+    : [["docker", ...DOCKER_VERSION]]);
+  assert.equal(reads, platform === "win32" ? 1 : 0);
+});
+
+void test("an interrupted Windows container search leaves Docker discovery retryable", async () => {
+  const first = new AbortController(), caller = new AbortController();
+  const stopped = new Error("caller stopped");
+  const calls: string[][] = [];
+  let gateway: InstallRecord["modelGateway"] = undefined;
+  const adapter = createModelGatewayDockerAdapter("win32", (program, args) => {
+    calls.push([program, ...args]);
+    if (gateway === undefined) { first.abort(); return Promise.resolve({ exitCode: 1, stdout: "" }); }
+    if (calls.length === 1) caller.abort(stopped);
+    return Promise.resolve({ exitCode: 0, stdout: args.at(-1) === "{{.ID}}" ? RECORDED_GATEWAY : "native" });
+  }, undefined, undefined, undefined, undefined, () => Promise.resolve({ gateway }));
+  await adapter.run(DOCKER_VERSION, "capture", first.signal);
+  assert.ok(adapter.failedServerProbes);
+  calls.length = 0;
+  gateway = gatewayDockerRecord("/fixture", RECORDED_GATEWAY);
+  await assert.rejects(adapter.run(DOCKER_VERSION, "capture", caller.signal), stopped);
+  assert.deepEqual(calls, [["docker", ...GATEWAY_LIST]]);
+  assert.equal((await adapter.run(DOCKER_VERSION)).stdout, "native");
+  assert.deepEqual([adapter.unavailableReason, adapter.failedServerProbes], [undefined, undefined]);
+});
+
+void test("Windows setup settles Docker before checking gateway containers", async () => {
+  const docker = new FakeDockerAdapter();
+  docker.containers.set("codex-lb", codexContainer());
+  const clock = new SteppedAdmissionClock();
+  const stateDirectory = resolve("/fixture");
+  const gateway = gatewayDockerRecord(stateDirectory, fakeContainerId("codex-lb", 2));
+  const adapter = createModelGatewayDockerAdapter("win32", (program, args, mode) => {
+    if (args.at(-1) === "{{.ID}}") {
+      if (program === "wsl.exe") clock.step(8_000);
+      return Promise.resolve({ exitCode: 0, stdout: RECORDED_GATEWAY });
+    }
+    if (args[0] === "info") return Promise.resolve({ exitCode: 0, stdout: "native" });
+    return docker.run(args, mode);
+  }, undefined, undefined, undefined, undefined, () => Promise.resolve({ gateway }), clock);
+  const signal = new AbortController().signal;
+  assert.deepEqual(await inspectGatewayContainers({ adapter, clock, signal, stateDirectory,
+    record: { ...emptyRecord(), modelGateway: gateway }, kinds: ["codex"] }), { state: "done-and-ours" });
+});
+
+void test("Windows setup bounds Docker settling and retries when every probe hangs", async () => {
+  const clock = new SteppedAdmissionClock();
+  const stateDirectory = resolve("/fixture");
+  const gateway = gatewayDockerRecord(stateDirectory, RECORDED_GATEWAY);
+  const calls: number[] = [];
+  const adapter = createModelGatewayDockerAdapter("win32", () => {
+    calls.push(clock.now());
+    return new Promise(() => {});
+  }, undefined, undefined, undefined, undefined, () => Promise.resolve({ gateway }), clock);
+  const checking = inspectGatewayContainers({ adapter, clock, signal: new AbortController().signal, stateDirectory,
+    record: { ...emptyRecord(), modelGateway: gateway }, kinds: ["codex"] });
+  const turn = () => new Promise<undefined>(resolve => setImmediate(() => resolve(undefined)));
+  for (const elapsed of [0, 15_000, 30_000, 45_000]) {
+    await turn();
+    assert.equal(calls.at(-1), elapsed);
+    clock.step(elapsed === 45_000 ? 5_000 : 15_000);
+  }
+  assert.equal((await Promise.race([checking, turn()]))?.state, "unknown");
+  assert.deepEqual(calls, [0, 15_000, 30_000, 45_000]);
+  assert.equal(clock.now(), 50_000);
+});
+
+void test("Windows Docker discovery aborts when the record read is cancelled", async () => {
+  const caller = new AbortController();
+  const stopped = new Error("record read cancelled");
+  const calls: string[] = [];
+  const adapter = createModelGatewayDockerAdapter("win32", program => {
+    calls.push(program);
+    return Promise.resolve({ exitCode: 0, stdout: "native" });
+  }, undefined, undefined, undefined, undefined, () => {
+    caller.abort(stopped);
+    return Promise.resolve({});
+  });
+  await assert.rejects(adapter.run(DOCKER_VERSION, "capture", caller.signal), stopped);
+  assert.deepEqual(calls, []);
+});
+
 void test("Windows guided setup uses interactive login and filtered dashboard guidance", async () => {
   await withTemporaryDirectory(async (directory) => {
     const adapter = new FakeDockerAdapter();
@@ -3773,16 +3944,18 @@ void test("Gemini is reported as not running only when that is confirmed, and a 
     const clock = new SteppedAdmissionClock();
     const output: string[] = [];
     let thrown = false;
-    const docker = Object.create(adapter, { run: { value: (...args: Parameters<ModelGatewayDockerAdapter["run"]>) => {
+    let settleCalls = 0;
+    const docker = Object.assign(Object.create(adapter, { run: { value: (...args: Parameters<ModelGatewayDockerAdapter["run"]>) => {
       if (!thrown || args[0][1] !== "ls" || args[0][0] !== "container" || inspect === "absent") return adapter.run(...args);
       if (inspect === "failed") return Promise.resolve({ exitCode: 1, stdout: "" });
       queueMicrotask(() => clock.step(5_000));
       return new Promise<never>(() => {});
-    } } }) as ModelGatewayDockerAdapter;
+    } } }), { settleDocker: () => { settleCalls += 1; return Promise.resolve(); } }) as ModelGatewayDockerAdapter;
     await assert.rejects(installModelGatewayProduction({ adapter: docker, record: emptyRecord(), platform: "darwin", stateDirectory: geminiStateDirectory, clock,
       balancers: ["gemini"], rerunCommand: "finish-command", print: (text) => { output.push(text); },
       persist: () => { thrown = true; return Promise.reject(failure); } }), (error) => error === failure);
     assert.equal(output.includes(line), inspect === "absent", inspect);
+    assert.equal(settleCalls, 0);
   }
 });
 

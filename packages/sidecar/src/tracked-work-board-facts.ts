@@ -71,7 +71,6 @@ export type BoardFacts = Readonly<{ inputs: readonly BoardInput[]; knownOpen: Re
 export function loadBoardFacts(item: TrackedItem, sources: BoardSources): BoardFacts {
   const { store, fleet, questions, now, startedAt } = sources;
   const { connectionId } = item.projectRef;
-  const staleAfterMs = sources.staleAfterMs(connectionId, item.itemId) ?? null;
   const entries = store.listItems().map((tracked): Entry => ({ item: tracked, evidence: sources.evidenceOf(tracked) }));
   const own = entries.find((entry) => entry.item.itemId === item.itemId)!;
   const others = entries.filter((entry) => entry !== own);
@@ -187,9 +186,12 @@ export function loadBoardFacts(item: TrackedItem, sources: BoardSources): BoardF
     const found = asked.flatMap((ticket) => ticket.found?.member ?? []);
     const checks = new Map(found.map(({ identifier }) => { const approach = approachOf(identifier); return [identifier, "value" in approach ? approach.value : null]; }));
     const wanted = ticketsWithRequirements(found, checks).map(({ issueId, updatedAt, check }) => ({ issueId, updatedAt, checkRun: check.runId }));
-    const verdicts = requirementsOfTickets(store.ticketRequirements(connectionId), wanted, now, staleAfterMs);
-    return new Map(wanted.flatMap(({ issueId, checkRun: run }) => {
-      const outcome = verdicts.get(issueId)?.outcome;
+    const stored = store.ticketRequirements(connectionId);
+    const holders = new Map(asked.flatMap(({ found }) => found === undefined ? [] : [[found.member.issueRef.externalId, found.entry.item] as const]));
+    return new Map(wanted.flatMap((entry) => {
+      const { issueId, checkRun: run } = entry, holder = holders.get(issueId)!;
+      const limit = sources.staleAfterMs(holder.projectRef.connectionId, holder.itemId) ?? null;
+      const outcome = requirementsOfTickets(stored, [entry], now, limit).get(issueId)?.outcome;
       return outcome === undefined || outcome === "not-read" ? [] : [[issueId, { run, inTicket: outcome === "in-ticket" }] as const];
     }));
   }

@@ -7,6 +7,7 @@ import { DatabaseSync } from "node:sqlite";
 import test, { after, type TestContext } from "node:test";
 import { LaneAutoClose } from "../src/router/lane-auto-close.ts";
 import { readLaneAttemptPage } from "@cairn/connector";
+import { Deadline } from "@cairn/herdr-client";
 import { PROTOCOL_VERSION_MAX, parseServerMessage, type AgentSpawnMessage, type AgentSpawnedMessage, type AgentStateMessage, type PaneRecentMessage, type ServerMessage } from "@cairn/contract";
 import { ANY_TEAM_LANE_TICKET_PROTOCOL_VERSION, CONNECTOR_PROTOCOL_VERSION, CONNECTOR_PROTOCOL_VERSION_MIN,
   type RawAgentSnapshot } from "@cairn/contract/fleet";
@@ -23,7 +24,7 @@ import {
   type SpawnRequester,
 } from "../src/spawn/index.ts";
 import { LaneReservations, ReservationRefused, rowMatchesReadySettlement, type LaneReservation, type OnboardingClaim } from "../src/spawn/reservations.ts";
-import { RemoteSpawnPort } from "../src/spawn/remote-port.ts";
+import { checkWaitingLaunchPane, RemoteSpawnPort } from "../src/spawn/remote-port.ts";
 import { createSpawnProfileReader, type ReadSpawnProfile } from "../src/connector-uplink/agent-profile.ts";
 import { makeOwnCopy } from "../src/spawn/own-copy.ts";
 import { READY_SETTLEMENT_RETRY_MS } from "../src/spawn/remote-port.ts";
@@ -206,6 +207,8 @@ void test("waiting start recovery keeps one start per source and remembers how i
     { name: "second ID", duplicate: true },
     { name: "empty shell", state: "live" },
     { name: "replaced terminal", state: "replaced" },
+    { name: "terminal replaced during read", state: "live", after: "replaced" },
+    { name: "terminal gone", state: "gone" },
     { name: "folder refusal", refusal: AGENT_SWITCH_REFUSALS.folderUnavailable },
     { name: "repository refusal", refusal: EXPECTED_REPOSITORY_REFUSALS.otherRepository },
   ] as const;
@@ -226,7 +229,7 @@ void test("waiting start recovery keeps one start per source and remembers how i
         port: harness.port, reservations: pool, directoryResolver: PASS_THROUGH_DIRECTORY_RESOLVER,
         clock: time.clock, timer: time.timer, bypassFor: () => "allowed",
         startTimeoutMs: 5_000, readinessTimeoutMs: 1_000, daemonCallTimeoutMs: 1_000, mintCairnAgentId: () => newCairnId });
-      return { harness, handler };
+      return { harness, handler, time };
     };
     try {
       const first = makeHost();
@@ -242,7 +245,7 @@ void test("waiting start recovery keeps one start per source and remembers how i
         expectedRepository: "example/worktree", permissionMode: "bypass" });
       pool.close();
       pool = openPool();
-      const { harness, handler } = makeHost();
+      const { harness, handler, time } = makeHost();
       if ("duplicate" in row) {
         const secondId = "55555555-5555-4555-8555-555555555555";
         harness.dispatcher.queue("agent.start", { outcome: "unknown", cause: "deadline" });
@@ -254,14 +257,26 @@ void test("waiting start recovery keeps one start per source and remembers how i
         assert.ok(pool.launches.recoverable(SPAWN_NODE_ID).some(launch => launch.id === replacementId), row.name);
         const list = { outcome: "ok", result: { terminals: [], panes: [{ paneId: "pane-1", state: row.state }] } } as const;
         harness.dispatcher.queue("terminal.list", list);
-        const wait = harness.authority.waitForCurrentFenceAcknowledgement.bind(harness.authority);
-        harness.authority.waitForCurrentFenceAcknowledgement = nodeId => {
-          const pending = wait(nodeId);
-          acknowledgeFence(harness);
-          return pending;
-        };
-        harness.dispatcher.queue("terminal.list", list);
-        harness.dispatcher.queue("pane.occupancy", { outcome: "ok", result: { status: "empty", agentRecord: "absent" } });
+        if ("after" in row) {
+          const wait = harness.authority.waitForCurrentFenceAcknowledgement.bind(harness.authority);
+          harness.authority.waitForCurrentFenceAcknowledgement = nodeId => {
+            const pending = wait(nodeId);
+            acknowledgeFence(harness);
+            return pending;
+          };
+          harness.dispatcher.queue("terminal.list", { outcome: "ok", result: { terminals: [], panes: [{ paneId: "pane-1", state: row.after }] } });
+          harness.dispatcher.queue("pane.occupancy", { outcome: "ok", result: { status: "empty", agentRecord: "absent" } });
+          assert.equal(await checkWaitingLaunchPane(harness.authority, SPAWN_NODE_ID,
+            { sessionKey: { nodeId: SPAWN_NODE_ID, sessionId: "recovery" }, ownerId: "recovery", epoch: 0 },
+            { paneId: "pane-1", terminalId: "terminal-1" }, Deadline.after(5_000, time.clock), time.timer, "release"), "missing");
+          return;
+        }
+        if (row.state === "live") {
+          assert.deepEqual(await handler.startWaiting(replacementId, source, "codex"), { kind: "wait", reason: "Waiting agent unconfirmed" }, row.name);
+          assert.partialDeepStrictEqual(pool.launches.read(replacementId), { phase: "uncertain", held: 0 });
+          assert.equal(harness.dispatcher.actions.includes("agent.start"), false);
+          return;
+        }
       }
       const expected = { kind: "refused", reason: "refusal" in row ? row.refusal : "Replacement launch ended" };
       assert.deepEqual(await handler.startWaiting(replacementId, source, "codex"), expected, row.name);

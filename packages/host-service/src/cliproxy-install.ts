@@ -206,6 +206,7 @@ export async function verifyKeyOnly(secret: string, text: string): Promise<void>
 export async function openInstalledGemini(adapter: CliproxyDocker, record: Parameters<typeof inspectInstalledGemini>[0],
   signal?: AbortSignal, name?: string, validatePool?: (entries: unknown) => void, check = verifyConfig) {
   assertCliproxyDebugSafe();
+  await adapter.settleDocker?.(signal);
   const inspection = await inspectInstalledGemini(record, adapter, cliproxyDeadline(signal), name);
   if (inspection.status !== "verified") throw new CliproxyReadError("CLIProxyAPI install record or container identity is unavailable.", inspection.status);
   const { target } = inspection;
