@@ -1112,33 +1112,38 @@ void test("a gemini answer given before the running process started does not nam
   }
 });
 
+const GEMINI_PID = 200;
+
+function geminiProcessInfo(argv: readonly string[]) {
+  return { shell_pid: 1, foreground_process_group_id: GEMINI_PID, foreground_processes: [{ pid: GEMINI_PID, argv }] };
+}
+
+function geminiRows(options: ConstructorParameters<typeof LaunchReadback>[0]) {
+  const readback = new LaunchReadback(options);
+  const snapshot = lane({ agent: "agy" });
+  return (agent = snapshot) => agentsOf(readback.apply({ event: "agent.list", agents: [agent] }))[0]!;
+}
+
 void test("Gemini skips the birth read when explicit arguments match the answer", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async () => {
   let births = 0;
-  const readback = new LaunchReadback({
-    readProcessInfo: () => Promise.resolve({ shell_pid: 1, foreground_process_group_id: 200,
-      foreground_processes: [{ pid: 200, argv: ["agy", "--model", "gemini-test-high"] }] }),
+  const row = geminiRows({
+    readProcessInfo: () => Promise.resolve(geminiProcessInfo(["agy", "--model", "gemini-test-high"])),
     readGeminiSessionLaunch: () => Promise.resolve({ model: "gemini-test", effort: "high", answerAtMs: 10 }),
     readProcessStartedAt: () => { births += 1; return Promise.resolve(20); },
   });
-  const list: RawFeedEvent = { event: "agent.list", agents: [lane({ agent: "agy" })] };
-  let row: RawAgentSnapshot;
-  do { row = agentsOf(readback.apply(list))[0]!; if (row.observed_launch === undefined) await settle(); }
-  while (row.observed_launch === undefined);
+  while (row().observed_launch === undefined) await settle();
   assert.equal(births, 0);
-  assert.deepEqual(row.live_launch, { model: "gemini-test", effort: "high" });
+  assert.deepEqual(row().live_launch, { model: "gemini-test", effort: "high" });
 });
 
 void test("Gemini shows the old answer while changing and settles on the first new answer", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async () => {
   let answer = { model: "gemini-test", effort: "low" as const, answerAtMs: 10 };
-  const readback = new LaunchReadback({
-    readProcessInfo: () => Promise.resolve({ shell_pid: 1, foreground_process_group_id: 200,
-      foreground_processes: [{ pid: 200, argv: ["agy", "--model", "gemini-next"] }] }),
+  const row = geminiRows({
+    readProcessInfo: () => Promise.resolve(geminiProcessInfo(["agy", "--model", "gemini-next"])),
     readGeminiSessionVersion: () => Promise.resolve("same"),
     readGeminiSessionLaunch: () => Promise.resolve(answer),
     readProcessStartedAt: () => Promise.resolve(20),
   });
-  const list: RawFeedEvent = { event: "agent.list", agents: [lane({ agent: "agy" })] };
-  const row = () => agentsOf(readback.apply(list))[0]!;
   while (row().observed_launch === undefined) await settle();
   assert.deepEqual(row().live_launch, { model: "gemini-test", effort: "low", switching: true });
   answer = { ...answer, model: "gemini-next", answerAtMs: 30 };
@@ -1151,15 +1156,12 @@ void test("Gemini drops old answers without a model flag and ignores missing ans
     [["agy"], 10, undefined],
     [["agy", "--model", "gemini-next"], undefined, { model: "gemini-test" }],
   ] as const) {
-    const readback = new LaunchReadback({
-      readProcessInfo: () => Promise.resolve({ shell_pid: 1, foreground_process_group_id: 200,
-        foreground_processes: [{ pid: 200, argv }] }),
+    const row = geminiRows({
+      readProcessInfo: () => Promise.resolve(geminiProcessInfo(argv)),
       readGeminiSessionLaunch: () => Promise.resolve({ model: "gemini-test", answerAtMs }),
       readProcessStartedAt: () => Promise.resolve(20),
       readGeminiSettingsLaunch: () => Promise.resolve({ model: "gemini-settings" }),
     });
-    const list: RawFeedEvent = { event: "agent.list", agents: [lane({ agent: "agy" })] };
-    const row = () => agentsOf(readback.apply(list))[0]!;
     while (row().observed_launch === undefined) await settle();
     assert.deepEqual(row().live_launch, expected);
   }
@@ -1169,20 +1171,17 @@ void test("a noted Gemini switch refreshes argv and birth even when Windows reus
   let model = "gemini-before";
   let birth = 5;
   let reads = 0;
-  const readback = new LaunchReadback({
-    readProcessInfo: () => Promise.resolve({ shell_pid: 1, foreground_process_group_id: 200,
-      foreground_processes: [{ pid: 200, argv: ["agy.exe", "--model", model] }] }),
+  const row = geminiRows({
+    readProcessInfo: () => Promise.resolve(geminiProcessInfo(["agy.exe", "--model", model])),
     readGeminiSessionVersion: () => Promise.resolve("same"),
     readGeminiSessionLaunch: () => Promise.resolve({ model: "gemini-answer", answerAtMs: 10 }),
     readProcessStartedAt: () => { reads += 1; return Promise.resolve(birth); },
   });
-  const snapshot = lane({ agent: "agy" });
-  const row = (agent = snapshot) => agentsOf(readback.apply({ event: "agent.list", agents: [agent] }))[0]!;
   while (row().observed_launch === undefined) await settle();
   assert.equal(reads, 1);
   birth = 20;
   model = "gemini-after";
-  const changed = { ...snapshot, agent_switch: { id: "switch", state: "starting", permissionMode: "default",
+  const changed = { ...lane({ agent: "agy" }), agent_switch: { id: "switch", state: "starting", permissionMode: "default",
     launch: { to: { model, effort: null } } } } as const;
   row(changed);
   await settle();
@@ -1198,9 +1197,8 @@ void test("the first list after Gemini switch confirmation already shows the cha
   const running = lane({ agent: "agy" });
   const snapshot = { ...running, agent_switch: { id: "switch", permissionMode: "default", state: "starting",
     launch: { to: { model: "gemini-after", effort: null } } } } as const;
-  const info = { shell_pid: 1, foreground_process_group_id: 200,
-    foreground_processes: [{ pid: 200, argv: ["agy", "--model", "gemini-after"] }] };
-  const stage = await readback.prepareGeminiSwitch(snapshot, info, { pid: 200, startedAtMs: 20 }, "switch");
+  const info = geminiProcessInfo(["agy", "--model", "gemini-after"]);
+  const stage = await readback.prepareGeminiSwitch(snapshot, info, { pid: GEMINI_PID, startedAtMs: 20 }, "switch");
   stage?.();
   readback.apply({ event: "agent.list", agents: [snapshot] });
   const [row] = agentsOf(readback.apply({ event: "agent.list", agents: [running] }));
@@ -1237,28 +1235,23 @@ void test("a Claude menu switch checks an unchanged file and discards an answer 
   assert.equal(row(moved).live_launch?.model, "claude-opus-5-5");
 });
 
-void test("a waiting Gemini switch rechecks an unchanged transcript once per process", async () => {
+void test("a waiting Gemini switch rechecks an unchanged transcript once per process", async (context) => {
   let startedAtMs = 20;
   let model = "gemini-next";
   let answer = { model: "gemini-before", answerAtMs: 10 };
-  const reads = { process: 0, transcript: 0 };
+  const processInfo = context.mock.fn(() => Promise.resolve(geminiProcessInfo(["agy", "--model", model])));
+  const transcript = context.mock.fn(() => Promise.resolve(answer));
   const readback = new LaunchReadback({
-    readProcessInfo: () => {
-      reads.process += 1;
-      return Promise.resolve({ shell_pid: 1, foreground_process_group_id: 200,
-        foreground_processes: [{ pid: 200, argv: ["agy", "--model", model] }] });
-    },
+    readProcessInfo: processInfo,
     readGeminiSessionVersion: () => Promise.resolve(String(answer.answerAtMs)),
-    readGeminiSessionLaunch: () => {
-      reads.transcript += 1;
-      return Promise.resolve(answer);
-    },
+    readGeminiSessionLaunch: transcript,
     readProcessStartedAt: () => Promise.resolve(startedAtMs),
   });
+  const counts = () => [processInfo.mock.callCount(), transcript.mock.callCount()];
   const agent = lane({ agent: "agy" });
   const list: RawFeedEvent = { event: "agent.list", agents: [agent] };
   const row = () => agentsOf(readback.apply(list, () => ({
-    process: { pid: 200, startedAtMs }, listedSession: agent.agent_session?.value,
+    process: { pid: GEMINI_PID, startedAtMs }, listedSession: agent.agent_session?.value,
   })))[0]!;
   row();
   await settle();
@@ -1266,17 +1259,17 @@ void test("a waiting Gemini switch rechecks an unchanged transcript once per pro
     assert.equal(row().live_launch?.switching, true);
     await settle();
   }
-  assert.deepEqual(reads, { process: 2, transcript: 2 });
+  assert.deepEqual(counts(), [2, 2]);
   startedAtMs = 30;
   model = "gemini-replacement";
   row();
   await settle();
   assert.equal(row().observed_launch?.model, model);
   await settle();
-  assert.deepEqual(reads, { process: 4, transcript: 4 });
+  assert.deepEqual(counts(), [4, 4]);
   answer = { model, answerAtMs: 40 };
   row();
   await settle();
   assert.deepEqual(row().live_launch, { model });
-  assert.deepEqual(reads, { process: 5, transcript: 5 });
+  assert.deepEqual(counts(), [5, 5]);
 });

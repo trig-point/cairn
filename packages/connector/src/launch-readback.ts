@@ -551,6 +551,8 @@ export class LaunchReadback {
   readonly #effortKeys = new Map<string, number>();
   /** When a model was picked that no answer has followed, and for which session, kept the same way. */
   readonly #modelSwitches = new Map<string, ModelSwitchMark>();
+  /** Switches a read has seen answered; each mark drops once a read's values are stored. */
+  readonly #answeredSwitches = new WeakMap<ReadTarget, ModelSwitchMark>();
   readonly #geminiSwitches = new Map<string, string>();
   readonly #confirmedGemini = new Map<string, Readonly<{ key: string; switchId: string; entry: ReadEntry }>>();
   // A moved pane gets a new ID and keeps its terminal.
@@ -669,14 +671,14 @@ export class LaunchReadback {
     // Settles only its own entry: an occupant that left and returned has a newer read in flight.
     const pending: CacheEntry = { kind: "pending", shown, live: previous?.live, switching: previous?.switching === true };
     const switched = this.#modelSwitches.get(target.terminalId);
-    let answered: ModelSwitchMark | undefined;
-    const onAnswered = (mark: ModelSwitchMark) => { answered = mark; };
     this.#cache.set(key, pending);
     const isCurrent = () => this.#cache.get(key) === pending;
-    this.#readUnlessUnchanged(target, previous, isCurrent, onAnswered, switched).then(
+    this.#readUnlessUnchanged(target, previous, isCurrent).then(
       (entry) => {
         if (isCurrent()) {
           this.#cache.set(key, entry.kind === "read" && switched !== undefined ? { ...entry, checkedSwitch: switched } : entry);
+          // Not sooner: a list made while the read goes on still shows the old values.
+          const answered = this.#answeredSwitches.get(target);
           if (answered !== undefined && this.#modelSwitches.get(target.terminalId) === answered) this.#modelSwitches.delete(target.terminalId);
         }
       },
@@ -690,26 +692,26 @@ export class LaunchReadback {
     );
   }
 
-  async #readUnlessUnchanged(target: ReadTarget, previous: ReadEntry | undefined, isCurrent: () => boolean,
-    onAnswered: (mark: ModelSwitchMark) => void, switched: ModelSwitchMark | undefined): Promise<CacheEntry> {
+  async #readUnlessUnchanged(target: ReadTarget, previous: ReadEntry | undefined, isCurrent: () => boolean): Promise<CacheEntry> {
     const geminiSwitchUnchecked = previous?.switching === true && previous.geminiSwitchChecked !== true;
     if (previous?.recheck !== undefined) {
+      const switched = this.#modelSwitches.get(target.terminalId);
       const version = await this.#readVersion(previous.recheck);
       if (version !== undefined && version === previous.recheck.version && !geminiSwitchUnchecked
         && (switched === undefined || previous.checkedSwitch === switched)) {
         return previous;
       }
       // A settled Claude start record stays as first read, since a restart passes it again.
-      if (previous.settled && previous.recheck.kind === "claude") return this.#rereadSettled(target, previous, previous.recheck, version, onAnswered);
+      if (previous.settled && previous.recheck.kind === "claude") return this.#rereadSettled(target, previous, previous.recheck, version);
     }
     // A settled record with no version to watch is still asked while a picked model has no answer.
     const { sessionId, cwd } = target;
     if (previous?.settled && previous.recheck === undefined && this.#modelSwitches.has(target.terminalId)) {
       if (target.agentKind !== "claude" || sessionId === undefined || cwd === undefined) return previous;
-      const recorded = await this.#readAnswer(target, { sessionId, cwd }, onAnswered);
+      const recorded = await this.#readAnswer(target, { sessionId, cwd });
       return recorded?.model === undefined ? previous : { ...previous, live: answerValues(recorded) };
     }
-    const next = await this.#readLaunch(target, isCurrent, onAnswered);
+    const next = await this.#readLaunch(target, isCurrent);
     if (target.agentKind === "gemini") return next.kind === "read" && (geminiSwitchUnchecked || previous?.geminiSwitchChecked === true)
       ? { ...next, geminiSwitchChecked: true } : next;
     return next.kind === "read" && next.live === undefined && previous?.live !== undefined ? { ...next, live: previous.live } : next;
@@ -717,8 +719,8 @@ export class LaunchReadback {
 
   /** A settled Claude entry whose file changed: only the values of its last answer move. */
   async #rereadSettled(target: ReadTarget, previous: ReadEntry, recheck: Extract<SessionRecheck, { kind: "claude" }>,
-    version: string | undefined, onAnswered: (mark: ModelSwitchMark) => void): Promise<CacheEntry> {
-    const recorded = await this.#readAnswer(target, recheck.session, onAnswered);
+    version: string | undefined): Promise<CacheEntry> {
+    const recorded = await this.#readAnswer(target, recheck.session);
     // The old version stays after a failed read, so the next list reads again.
     if (recorded === undefined) return previous;
     return {
@@ -734,8 +736,7 @@ export class LaunchReadback {
     return this.#options.readGeminiSessionVersion?.(recheck.session);
   }
 
-  async #readAnswer(target: ReadTarget, session: ClaudeSessionLaunchTarget,
-    onAnswered: (mark: ModelSwitchMark) => void): Promise<SessionLaunch | undefined> {
+  async #readAnswer(target: ReadTarget, session: ClaudeSessionLaunchTarget): Promise<SessionLaunch | undefined> {
     const since = this.#effortKeys.get(target.terminalId);
     try {
       const recorded = await this.#options.readSessionLaunch?.(session, since) ?? {};
@@ -746,7 +747,7 @@ export class LaunchReadback {
       // The first answer after the switch settles it, whatever model it names.
       const after = await this.#options.readSessionLaunch?.(session, switched.at);
       if (after?.answeredSince !== true) return recorded;
-      onAnswered(switched);
+      this.#answeredSwitches.set(target, switched);
       // The file may have gained that answer since the read above, so these are the values to keep.
       return after;
     } catch (error: unknown) {
@@ -755,13 +756,13 @@ export class LaunchReadback {
     }
   }
 
-  async #readLaunch(target: ReadTarget, isCurrent: () => boolean, onAnswered: (mark: ModelSwitchMark) => void): Promise<CacheEntry> {
+  async #readLaunch(target: ReadTarget, isCurrent: () => boolean): Promise<CacheEntry> {
     const processInfo = await this.#options.readProcessInfo(target.paneId);
     const argv = harnessArgv(processInfo);
     const otherFlags = argv === undefined ? undefined
       : relaunchOtherFlags(target.agentKind, argv, this.#options.cairnSettings, this.#options.platform);
     if (target.agentKind === "claude") {
-      return this.#readClaudeLaunch(target, argv ?? [], harnessCwd(processInfo, this.#options.platform ?? process.platform) ?? target.cwd, otherFlags, onAnswered);
+      return this.#readClaudeLaunch(target, argv ?? [], harnessCwd(processInfo, this.#options.platform ?? process.platform) ?? target.cwd, otherFlags);
     }
     if (target.agentKind === "gemini") {
       return this.#readGeminiLaunch(target, argv ?? [], harnessCwd(processInfo, this.#options.platform ?? process.platform) ?? target.cwd,
@@ -900,7 +901,6 @@ export class LaunchReadback {
     argv: readonly string[],
     cwd: string | undefined,
     otherFlags: readonly string[] | undefined,
-    onAnswered: (mark: ModelSwitchMark) => void,
   ): Promise<CacheEntry> {
     const readSessionLaunch = this.#options.readSessionLaunch;
     const transcriptReadable = readSessionLaunch !== undefined && target.sessionId !== undefined && cwd !== undefined;
@@ -911,7 +911,7 @@ export class LaunchReadback {
       // Taken before the read, so a write that lands during it changes the version and is read next time.
       const version = await this.#options.readSessionVersion?.(session);
       recheck = version === undefined ? undefined : { kind: "claude", session, version };
-      const answer = await this.#readAnswer(target, session, onAnswered);
+      const answer = await this.#readAnswer(target, session);
       if (answer === undefined) recheck = undefined;
       else recorded = answer;
     }
