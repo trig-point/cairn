@@ -428,13 +428,14 @@ A paid key is used only when somebody asks for it and is never a silent fallback
 
 - [ ] 10.19 The gateway move's host repeats a restart step or its cancel until the other machine answers done or failed (CAI-8160)
 
-- [ ] 10.20 Unpacking a gateway move makes the new machine's gateways stopped from the sealed settings, under one lock, and a repeat finds what a kill left (CAI-8180)
+- [x] 10.20 Unpacking a gateway move makes the new machine's gateways stopped from the sealed settings, under one lock, and a repeat finds what a kill left (CAI-8180)
 
-- [ ] 10.21 A gateway move packs the gateways on the old machine and unpacks them on the new one, with the containers still stopped (CAI-8151)
+- [x] 10.21 A gateway move packs the gateways on the old machine and unpacks them on the new one, with the containers still stopped (CAI-8151)
 
 - [ ] 10.22 A hand-built codex-lb image crosses to the new machine after the yes and proves that it runs there before the move opens (CAI-8152)
 
 - [ ] 10.23 The connector keeps using the WSL distribution that holds the gateways, also after the default one changes (CAI-8090)
+- [ ] 10.24 The host of a gateway move runs pack and unpack as one pair, and repeats, cancels and resumes both (CAI-8253)
 
 ## 11. The gateways stay up through updates, restarts and failures
 
@@ -747,7 +748,7 @@ Their numbers are not used again.
     { "task": "10.10", "ticket": "CAI-7299", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "10.11", "ticket": "CAI-7600", "noPr": null, "dependsOn": ["10.10"], "complexity": "standard", "gate": "none" },
     { "task": "10.12", "ticket": "CAI-7660", "noPr": null, "dependsOn": ["10.9", "10.10"], "complexity": "judgment", "gate": "none" },
-    { "task": "10.13", "ticket": "CAI-7301", "noPr": null, "dependsOn": ["10.3", "10.2", "10.4", "10.5", "10.10", "10.11", "10.6", "10.8", "10.7", "10.9", "10.17", "10.18", "10.19", "10.20", "10.21", "10.22"], "complexity": "judgment", "gate": "none" },
+    { "task": "10.13", "ticket": "CAI-7301", "noPr": null, "dependsOn": ["10.3", "10.2", "10.4", "10.5", "10.10", "10.11", "10.6", "10.8", "10.7", "10.9", "10.17", "10.18", "10.19", "10.20", "10.21", "10.22", "10.24"], "complexity": "judgment", "gate": "none" },
     { "task": "10.14", "ticket": "CAI-7302", "noPr": null, "dependsOn": ["10.13"], "complexity": "judgment", "gate": "none" },
     { "task": "10.15", "ticket": "CAI-7303", "noPr": "OPS", "dependsOn": ["10.14"], "complexity": "judgment", "gate": "none" },
     { "task": "10.16", "ticket": "CAI-7285", "noPr": null, "dependsOn": ["10.3", "10.2", "10.4", "10.5", "10.10", "10.11", "10.12", "10.6", "10.13", "10.14", "10.15", "10.8", "10.7", "10.9"], "complexity": "judgment", "gate": "none" },
@@ -758,6 +759,7 @@ Their numbers are not used again.
     { "task": "10.21", "ticket": "CAI-8151", "noPr": null, "dependsOn": ["10.20"], "complexity": "judgment", "gate": "none" },
     { "task": "10.22", "ticket": "CAI-8152", "noPr": null, "dependsOn": ["10.21"], "complexity": "judgment", "gate": "none" },
     { "task": "10.23", "ticket": "CAI-8090", "noPr": null, "dependsOn": ["13.4"], "complexity": "judgment", "gate": "none" },
+    { "task": "10.24", "ticket": "CAI-8253", "noPr": null, "dependsOn": ["10.21", "10.18"], "complexity": "judgment", "gate": "none" },
     { "task": "11.1", "ticket": "CAI-5323", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "11.2", "ticket": "CAI-6744", "noPr": null, "dependsOn": ["4.39"], "complexity": "judgment", "gate": "none" },
     { "task": "11.3", "ticket": "CAI-6807", "noPr": null, "dependsOn": ["11.2"], "complexity": "judgment", "gate": "none" },

@@ -1,3 +1,4 @@
+import { PRODUCT_NAME } from "@cairn/contract/config-values";
 import { AGENT_COMMANDS, CLAUDE_MCP_START_TIMEOUT_MILLISECONDS, type AgentCommandName,
   type AgentCommandRequestMessage, type AgentCommandResultMessage, type ErrorMessage, type PromptSender } from "@cairn/contract";
 import type { UplinkActionName } from "@cairn/contract/fleet";
@@ -23,7 +24,7 @@ export const NOTHING_TYPED: ReadonlySet<ErrorMessage["code"]> = new Set(["operat
   "not-found", "machine-not-connected", "input-overloaded", "unauthorized"]);
 
 export type AgentCommandOptions = Readonly<{
-  feed: Pick<FeedConsumer, "getRoster" | "rosterTargets">;
+  feed: Pick<FeedConsumer, "getRoster" | "rosterTargets" | "inputUnconfirmedForAgent">;
   identities: Pick<SenderIdentityStore, "resolvePromptSender" | "resolvePaneIdentity" | "readAgentCommand" | "beginAgentCommand" | "finishAgentCommand" | "trackAgentCommand">;
   asks: Parameters<typeof checkNamedDirector>[2]["asks"] & Readonly<{ readDirectedCrews(): string[] }>;
   leases: Pick<LeaseRegistry, "claim" | "release">;
@@ -154,8 +155,9 @@ export function agentCommandDisposition(options: AgentCommandOptions): RouterDis
     if (typeof target === "string") return refused(target);
     const sender = senderOf(options, context, message, target);
     if (sender === undefined || !mayCommand(options, context, message, target)) return refused(NOT_DIRECTED);
+    if (options.feed.inputUnconfirmedForAgent(nodeId, target.terminalId)) return refused("Agent input is unknown");
     if (!options.isConnected(nodeId)) return refused("that machine is not connected");
-    if (!options.capabilitiesFor(nodeId).includes("agent.command.proof")) return refused("update Cairn on that machine");
+    if (!options.capabilitiesFor(nodeId).includes("agent.command.proof")) return refused(`update ${PRODUCT_NAME} on that machine`);
     let saved: ReturnType<SenderIdentityStore["beginAgentCommand"]>;
     try {
       saved = options.identities.beginAgentCommand({ requestId, command, nodeId, occurrenceId,

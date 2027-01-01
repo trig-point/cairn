@@ -6,7 +6,7 @@ import type { LivePermissionModeReader } from "../live-permission-mode.ts";
 import { constants as fsConstants } from "node:fs";
 import { transportDebugEnabled } from "@cairn/host-service";
 import { accountWriteGuard } from "../uplink/google-accounts.ts";
-import { paidModel, modelSwitchTarget, CLAUDE_MCP_START_TIMEOUT_MILLISECONDS, GEMINI_HELIUM_MODEL, MAX_WAITING_SENDS, type CancelOutcome, type InputLineRows } from "@cairn/contract";
+import { paidModel, modelSwitchTarget, CLAUDE_MCP_START_TIMEOUT_MILLISECONDS, GEMINI_HELIUM_MODEL, MAX_WAITING_SENDS, type CancelOutcome, type CodexSpeed, type InputLineRows } from "@cairn/contract";
 import { LEFT_TERMINAL_RESET_LINE, shellPrompt, TERMINAL_NOT_RESET } from "../shell-prompt.ts";
 import type { WaitingQueue } from "../transcript/waiting.ts";
 import {
@@ -42,7 +42,7 @@ import type { AgentProcessReader, ProcessReadBounds } from "../agent-process-rea
 import { PROFILE_BINDING_LIMIT, type AttemptReceipt, type FallbackStartWrite, type LaunchProofTarget, type ProfileLaunchSource, type ReadyProof, type StartAttempts } from "./start-attempts.ts";
 import { prepareWindowsLaneEnvironment } from "../windows-lane-environment.ts";
 import { GITHUB_GIT_RELAY_UNAVAILABLE, GitHubWorktreeRefusal, agentStartEnvironment, githubLaneGitOverride, githubLaneLaunchSetup, githubLaneProof, githubWithoutRepository, readGitRelayRoute, posixAgentStartEnvironment, prepareWindowsGitHubShell, probeGitHubWorktree, requireExpectedRepository, skipGitHubLaneSetup, type AgentStartEnvironment, type FinishGitHubWorktree, type GitHubWorktree } from "../github-lane-environment.ts";
-import { endWindowsProcesses, readWindowsProcessStatuses, readWindowsProcessTable, type WindowsSwitchEnd, type WindowsProcessEnding, type WindowsProcessIdentity, type WindowsStatusRead } from "../windows-process-end.ts";
+import { endWindowsProcesses, readWindowsProcessStatuses, readWindowsProcessTable, type WindowsEndOptions, type WindowsProcessEnding, type WindowsProcessIdentity, type WindowsStatusRead } from "../windows-process-end.ts";
 import { ParentLinksWriteError } from "../agent-parent-links.ts";
 import { readClaudeProfileSession, refuseClaudeProfileResume, type ClaudeInvocation } from "../claude-profile-launch.ts";
 import { PaidStartRefusal, paidStartAccount, recordedPaidKey, recordPaidSession, type LaunchAccount } from "../paid-conversations.ts";
@@ -58,7 +58,7 @@ import type { SettingsBypass } from "../claude-settings-launch.ts";
 import { claudeModeArgument, type KeptClaudeMode } from "../claude-mode.ts";
 import { agentProcessId, flagValues, foregroundProcessSummary, geminiProcessPermissionMode, harnessArgv, harnessCwd, programName, settingsFilePath } from "../launch-readback.ts";
 import { modelRefusalWords, runAgentSwitch, settleAgentSwitches, type MissingCancel, type SwitchEndWrites } from "../agent-switch-action.ts";
-import type { CancelSwitchOutcome, SavedSwitch, SaveSwitchChecks, SaveSwitchOutcome, SwitchedLaunch } from "../agent-identities.ts";
+import type { CancelSwitchOutcome, SavedHarnessEnd, SavedSwitch, SaveSwitchChecks, SaveSwitchOutcome, SwitchedLaunch } from "../agent-identities.ts";
 import type { AgentSwitchActionPayload, AgentSwitchActionResult } from "@cairn/contract/fleet";
 import { markedProcess, nativeLaunchTarget, prepareManagedLauncher, READY_SETTLE_MS, readyRow, retireLauncherAfterExit, shellArguments,
   type LaunchMarker, type PreparedManagedLauncher,
@@ -215,7 +215,7 @@ import type {
   SavedLaunchSettings,
   SessionSettings,
 } from "../agent-identities.ts";
-import { providerTupleValue, switchOpen } from "../agent-identities.ts";
+import { holdsHarnessRestart, providerTupleValue, switchOpen } from "../agent-identities.ts";
 import { CodexThreadError, type OpenCodexThread } from "../codex-thread.ts";
 import type { MuseLaunch } from "../muse-launch-env.ts";
 import { isMuseSentence } from "../muse-restart.ts";
@@ -520,7 +520,7 @@ export type ActionExecutorOptions = Readonly<{
   /** Windows only: every agy but the connector's own, to see whether one may hold a switched conversation. */
   agyProcesses?: () => Promise<readonly ProcessLine[] | undefined>;
   switchGeminiRoute?: (() => ManagedRoute | undefined) | undefined;
-  switchRoute?: (() => Readonly<{ managed: ManagedRoutes["claude"]; current: LaunchRoutes["claude"] }>) | undefined;
+  switchRoute?: ((kind: "claude" | "codex") => Readonly<{ managed: ManagedRoutes["claude" | "codex"]; current: LaunchRoutes["claude" | "codex"] }>) | undefined;
   readSwitchProcessEnvironment?: typeof readProcessEnvironment;
   switchGatewayReady?: ((waitMs: number) => Promise<boolean>) | undefined;
   /** agy's own model list, read in the last ten minutes; a connector without it switches no model on agy's login. */
@@ -536,7 +536,7 @@ export type ActionExecutorOptions = Readonly<{
   /** The kill report's reads count here, never against maxOutstandingActions. */
   maxObservationActions?: number;
   /** Ends pane processes on Windows after a close, by pid and start time; replaced in tests. */
-  endProcesses?: (targets: readonly WindowsProcessIdentity[], options?: WindowsSwitchEnd) => Promise<WindowsProcessEnding>;
+  endProcesses?: (targets: readonly WindowsProcessIdentity[], options?: WindowsEndOptions) => Promise<WindowsProcessEnding>;
   /** Replaces the real check, for tests. */
   processAlive?: (pid: number) => boolean;
   /**
@@ -595,6 +595,7 @@ export type ActionExecutorOptions = Readonly<{
   /** The mode a Claude session runs in now, from its own file. */
   claudePermissionMode?: (sessionId: string, processStartedAt?: number) => Promise<NonNullable<RawAgentSnapshot["live_permission_mode"]> | undefined>;
   codexPermissionMode?: (sessionId: string) => Promise<NonNullable<RawAgentSnapshot["live_permission_mode"]> | undefined>;
+  codexSpeed?: LivePermissionModeReader["codexSpeed"];
   claudeSettingsBypass?: (argv: readonly string[], cwd: string) => Promise<SettingsBypass>;
   commandProof?: CommandProofReader | undefined;
   /** Reads a session's last ended turn for a retry's check; without it a `requireFailedTurn` prompt is refused. */
@@ -631,6 +632,7 @@ export type AgentIdentityPort = Readonly<{
   forget(cairnAgentId: string, expectedLaunchId?: string): Promise<boolean>;
   /** Absent, agent.switch is not served. */
   saveSwitch?: (candidate: AgentIdentityRecord & Readonly<{ switch: SavedSwitch }>, checks?: SaveSwitchChecks) => Promise<SaveSwitchOutcome>;
+  updateHarnessEnd?: (id: string, change: (record: AgentIdentityRecord) => SavedHarnessEnd | null | undefined) => Promise<boolean>;
   cancelSwitch?: (switchId: string, assertWanted?: () => void, unmark?: boolean, keepClosed?: boolean) => Promise<CancelSwitchOutcome>;
   peek?: () => AgentIdentityStoreRead;
   updateSwitch?: (switchId: string, change: (saved: SavedSwitch) => SavedSwitch | undefined) => Promise<void>;
@@ -707,6 +709,7 @@ type PendingAction = {
   paidKey?: string;
   /** A resume whose session chose `/effort auto`, saved with the launch. */
   effortAuto?: boolean | undefined;
+  codexSpeed?: CodexSpeed;
   startFailureDetail?: string;
   startInternalFailure?: string;
   /** What a guarded agent.prompt saw before typing; undefined until the guard reads. */
@@ -1184,6 +1187,7 @@ const DAEMON_NO_EFFECT_REFUSALS: Readonly<
   // The restart list reads the connector's marks and its last agent list.
   "agent.restarts": new Map(),
   "agent.switch": new Map(),
+  "agent.harness.end": new Map(),
   // It reads a session's transcript and the saved launch.
   "agent.settings.read": new Map(),
   // It reads the balancer's model list through the paid port.
@@ -1441,6 +1445,7 @@ export class ActionExecutor {
   private readonly defaultModel: NonNullable<ActionExecutorOptions["defaultModel"]>;
   private readonly claudePermissionMode: ActionExecutorOptions["claudePermissionMode"];
   private readonly codexPermissionMode: ActionExecutorOptions["codexPermissionMode"];
+  private readonly codexSpeed: ActionExecutorOptions["codexSpeed"];
   private readonly claudeSettingsBypass: ActionExecutorOptions["claudeSettingsBypass"];
   private readonly commandProof: ActionExecutorOptions["commandProof"];
   private readonly codexSkills: ActionExecutorOptions["codexSkills"];
@@ -1541,7 +1546,8 @@ export class ActionExecutor {
     this.appAgent = options.appAgent;
     this.supportedActions = new Set(
       (options.supportedActions ?? UPLINK_ACTION_NAMES).filter((actionName) =>
-        (this.appAgent !== undefined || !APP_AGENT_ACTIONS.some(action => action === actionName)) && (actionName !== "review-round.checkpoint" || this.reviewRoundCheckpoint !== undefined)
+        actionName !== "agent.harness.end"
+        && (this.appAgent !== undefined || !APP_AGENT_ACTIONS.some(action => action === actionName)) && (actionName !== "review-round.checkpoint" || this.reviewRoundCheckpoint !== undefined)
         && (actionName !== "review-round.write" || (this.reviewRoundWrite !== undefined && (options.platform ?? process.platform) !== "win32"))
         && (!["agent.start.attempt", "bulk-move.hold"].includes(actionName) || this.startAttempts !== undefined)
         && (!["lane.copy", "lane.copies"].includes(actionName) || this.laneCopies !== undefined)
@@ -1585,6 +1591,7 @@ export class ActionExecutor {
     this.defaultModel = options.defaultModel ?? (() => Promise.resolve(undefined));
     this.claudePermissionMode = options.claudePermissionMode;
     this.codexPermissionMode = options.codexPermissionMode;
+    this.codexSpeed = options.codexSpeed;
     this.claudeSettingsBypass = options.claudeSettingsBypass;
     this.commandProof = options.commandProof;
     this.codexSkills = options.codexSkills;
@@ -1630,7 +1637,7 @@ export class ActionExecutor {
         && actionName !== "agent.rename" && actionName !== "agent.parent.set" && actionName !== "agent.ticket.set" && actionName !== "agent.start.attempt"
         && actionName !== "bulk-move.hold" && actionName !== "review-round.write" && actionName !== "review-round.checkpoint"
         && actionName !== "corpus.approval.read" && actionName !== "corpus.approval.save" && actionName !== "agent.restarts" && actionName !== "agent.command.proof" && actionName !== "agent.compact.proof" && actionName !== "agent.settings.read"
-        && actionName !== "agent.sessions.tokens"
+        && actionName !== "agent.sessions.tokens" && actionName !== "agent.harness.end"
         && (!["directory.list", "directory.resolve"].includes(actionName) || hasConfiguredRoot)
         && (actionName !== "agent.sessions.list" || this.servesSessionLists())
         && (actionName !== "corpus.write" || this.corpusPublisher !== undefined)
@@ -4337,7 +4344,7 @@ export class ActionExecutor {
 
   /**
    * With `delivery`, reads strictly until ready and empty (refuses blocked, draft, unclear, or unreadable).
-   * Without `delivery`, preserves plain Claude `inputLineCheck`: unclear or failed reads let the message go.
+   * Without `delivery`, unclear or failed reads let the message go.
    */
   private checkInputLine(entry: PendingAction, paneId: string): Promise<string | undefined> {
     entry.inputLineCheck ??= this.readInputLineBeforeTyping(entry, paneId);
@@ -4361,15 +4368,17 @@ export class ActionExecutor {
     let screen: string | undefined;
     let line: InputLineReading = { state: "unclear" };
     let outcome: string = "failed";
+    let lineKind: PromptDeliveryAgentKind | undefined;
     try {
       const agent = await this.paneAgent(entry, paneId, { readOnly: true }, deadline);
       agy = guarded && deliveryKindOfAgent(agent) === "gemini";
       if (agy) return (await this.readDeliveryScreenBeforeTyping(entry, paneId, startedAt, deadline)).screen;
-      if (deadline.expired() || classifyPaneAgent(agent) !== "claude") return undefined;
+      lineKind = classifyPaneAgent(agent) === "unverified" ? undefined : deliveryKindOfAgent(agent);
+      if (deadline.expired() || lineKind === undefined) return undefined;
       for (;;) {
         screen = await this.visibleScreen(entry, paneId, { readOnly: true }, deadline, "ansi");
         entry.composerReads += 1;
-        line = readInputLine(screen);
+        line = readAgentInputLine(lineKind, screen);
         if (line.state !== "unclear" || deadline.remainingMs() <= COMPOSER_REREAD_INTERVAL_MS) break;
         await this.pause(COMPOSER_REREAD_INTERVAL_MS, entry.abort.signal);
       }
@@ -4381,7 +4390,7 @@ export class ActionExecutor {
     this.logInputLineCheck(entry.request.requestId, outcome, this.clock() - startedAt);
     if (line.state !== "text") return screen;
     entry.composerReading = "draft";
-    throw new InputLineRefusalError(line.rows, true);
+    throw new InputLineRefusalError(line.rows, lineKind !== "codex");
   }
 
   private async readStrictInputLineBeforeTyping(entry: PendingAction, paneId: string, deadline: Deadline): Promise<string> {
@@ -5961,6 +5970,10 @@ export class ActionExecutor {
       allowBypass: this.allowBypass,
       readMode: async (sessionId, startedAt) => await this.claudePermissionMode?.(sessionId, startedAt),
       readCodexMode: async (sessionId) => await this.codexPermissionMode?.(sessionId),
+      codexSpeed: {
+        read: (sessionId, startedAtMs) => this.readSwitchSpeed(sessionId, startedAtMs),
+        refusal: (paneId, status) => this.codexSpeedRefusal(entry, paneId, status),
+      },
       ...(this.servesMuseSwitch()
         ? { muse: { mode: (sessionId: string) => this.committedMuseSwitchMode(sessionId) } } : {}),
       geminiRoute: (paneId, sessionId) => this.geminiSwitchRoute(paneId, sessionId),
@@ -5980,6 +5993,24 @@ export class ActionExecutor {
     } catch (error: unknown) {
       this.onDiagnostic("Switch check failed: input", safeErrorName(error));
       return "screen-unread";
+    }
+  }
+
+  private async readSwitchSpeed(sessionId: string, sinceMs: number): Promise<CodexSpeed | undefined> {
+    if (this.ownSignIn?.() !== true) return undefined;
+    return await this.switchCheck("speedUnread", async () => await this.codexSpeed?.(sessionId, sinceMs));
+  }
+
+  private async codexSpeedRefusal(entry: PendingAction, paneId: string, status: unknown): Promise<keyof typeof SWITCH_WORDS | undefined> {
+    if (status === "blocked") return "question";
+    if (status !== "idle" && status !== "done") return "busy";
+    const screen = await this.readSwitchScreen(entry, paneId, undefined, "ansi");
+    const reading = screen === undefined ? "unconfirmed" : idleCodexComposerReading(screen);
+    switch (reading) {
+      case "ready": return undefined;
+      case "menu": return "question";
+      case "draft": case "queued": case "busy": return reading;
+      default: return "input";
     }
   }
 
@@ -6116,7 +6147,7 @@ export class ActionExecutor {
     if (conversation !== "held") throw switchRefusal(conversation === "profile-unverified" ? "profile"
       : conversation === "saved-twice" ? "twice" : conversation === "unreadable" ? "conversationUnreadable" : "conversationUnavailable");
     const account = this.switchPaidAccount(saved);
-    const route = await this.switchCheck("signIn", () => Promise.resolve(this.switchRoute?.()));
+    const route = await this.switchCheck("signIn", () => Promise.resolve(this.switchRoute?.("claude")));
     if (route?.current?.route === "unusable") throw switchRefusal("signIn");
     if (expectedRoute === undefined ? route?.current?.route === "configured" : !sameWayIn(route?.managed, expectedRoute)) {
       throw switchRefusal("routeChanged");
@@ -6134,6 +6165,10 @@ export class ActionExecutor {
   private async checkCodexSwitch(entry: PendingAction, saved: SavedSwitch, cwd: string, name: string,
     owner: AgentIdentityRecord): Promise<void> {
     const { sessionId, permissionMode, home: { paneId } } = saved;
+    if (saved.codexSpeed !== undefined) {
+      if (this.ownSignIn?.() !== true) throw switchRefusal("routeChanged");
+      requireSavedOwnLogin("codex", true, this.switchRoute);
+    }
     const resume = { kind: "codex" as const, sessionId };
     const held = await this.switchCheck("conversationUnreadable", () => this.checkResume(entry,
       { ...resume, workingDirectory: cwd, gatewayRoute: undefined }));
@@ -6152,8 +6187,10 @@ export class ActionExecutor {
     const route = await this.codexSwitchLaunchRoute(entry, account, payload);
     try {
       const args = await this.codexSwitchLaunchArgs(entry, payload, account, route, owner);
+      if (saved.codexSpeed !== undefined && route.managedRoute !== undefined) throw switchRefusal("routeChanged");
       await this.requirePaidModel(entry, account, payload, true);
-      await this.checkCodexSwitchHooks(entry, saved, cwd, args);
+      const speed = resumedCodexSpeed(saved.codexSpeed, owner.launchSettings, changed, sinceMs);
+      await this.checkCodexSwitchHooks(entry, saved, cwd, [...args, ...codexSpeedFlags(speed)]);
     } finally {
       route.release?.();
     }
@@ -6668,6 +6705,14 @@ export class ActionExecutor {
         asOptionalRecord(current)?.terminal_id === terminalId ? "same" : "other"}`);
     }
     const status = asOptionalRecord(current)?.agent_status;
+    if (saved.codexSpeed !== undefined) {
+      const speed = await this.readSwitchSpeed(sessionId, saved.process.startedAtMs);
+      if (speed === undefined) throw switchRefusal("speedUnread");
+      if (speed === saved.codexSpeed) throw switchRefusal("sameSpeed");
+      const refused = await this.codexSpeedRefusal(entry, paneId, status);
+      if (refused !== undefined) throw switchRefusal(refused);
+      return this.wallClock().getTime();
+    }
     if (saved.launch !== undefined) {
       const refusal = await this.readModelSwitchRefusal(entry, paneId, status);
       if (refusal !== undefined) throw new ActionRefusalError("busy", modelRefusalWords(refusal), modelRefusalWords(refusal));
@@ -6689,7 +6734,7 @@ export class ActionExecutor {
     return this.wallClock().getTime();
   }
 
-  private endCapturedProcesses(targets: readonly WindowsProcessIdentity[], options?: WindowsSwitchEnd): Promise<WindowsProcessEnding> {
+  private endCapturedProcesses(targets: readonly WindowsProcessIdentity[], options?: WindowsEndOptions): Promise<WindowsProcessEnding> {
     return this.endProcesses(targets, options);
   }
 
@@ -7218,7 +7263,7 @@ export class ActionExecutor {
       this.onDiagnostic(`agent.start ${request.payload.name} refused: ${corpusMcpFlags.reason}`);
       throw new ActionRefusalError(corpusMcpFlags.code ?? "invalid-payload", corpusMcpFlags.reason, corpusMcpFlags.startCause);
     }
-    requireSavedOwnLogin(local, this.switchRoute);
+    requireSavedOwnLogin(kind, local?.ownLogin, this.switchRoute);
     const held = this.takeClaudeResume(entry, request, account);
     const pinned = held === undefined ? await this.checkCodexLaunch(entry, request) : undefined;
     const resume = held === undefined ? await this.resumeTarget(entry, pinned?.launch.resumeFlags !== undefined, early, unstartedPane)
@@ -7261,7 +7306,7 @@ export class ActionExecutor {
       await this.requirePaidModel(entry, account, request.payload);
       request = await this.withStartAttempt(entry, request, gemini);
       releaseProfile = pinned?.claim();
-      const result = await this.launchWithIdentity(entry, launch, started.route, [...started.launchFlags, ...permissionFlags,
+      const result = await this.launchWithIdentity(entry, launch, started.route, [...started.launchFlags, ...codexSpeedFlags(entry.codexSpeed), ...permissionFlags,
         ...settingsFlags.flags], [...corpusMcpFlags.flags, ...setupCheckToolFlags(kind, request.payload.name, resume !== undefined)], resume, github, pinned, hiddenSkillPlan);
       mayHaveStarted = true;
       return result;
@@ -7725,6 +7770,10 @@ export class ActionExecutor {
     // A pinned session's flags are compared in full, so nothing may change them.
     const changed = start.pinned?.launch.resumeFlags === undefined
       ? await this.sessionChange(entry, resume, launchedAtMs) : {};
+    if (resume.kind === "codex" && start.pinned?.launch.resumeFlags === undefined) {
+      const speed = resumedCodexSpeed(start.local?.codexSpeed, saved, changed, launchedAtMs);
+      if (speed !== undefined) entry.codexSpeed = speed;
+    }
     const { effortAuto, ...launched } = resumedModelAndEffort(resume.kind, request.payload, saved,
       { ...changed, newer: launchedAtMs !== undefined });
     entry.effortAuto = effortAuto;
@@ -9998,6 +10047,7 @@ export class ActionExecutor {
       bypass: request.payload.permissionMode === "bypass",
       ...(local?.priorLaunch === undefined ? {} : { priorLaunch: local.priorLaunch }),
       resumeSettings: { ...resumeSettingsOf(recordedPayload(request.payload, local), entry.startRole), ...this.startedRole(entry, request.payload), ...(entry.effortAuto === true ? { effortAuto: true } : {}),
+        ...(entry.codexSpeed === undefined ? {} : { codexSpeed: entry.codexSpeed }),
         ...(entry.paidKey === undefined ? {} : { paidKey: entry.paidKey }) },
       ...(hiddenSkills === undefined ? {} : { hiddenSkills }),
       ...(preserveSavedHiddenSkills === undefined ? {} : { preserveSavedHiddenSkills }),
@@ -10548,6 +10598,16 @@ export class ActionExecutor {
     return imagePrompt !== undefined && imagePrompt !== entry;
   }
 
+  private daemonWriteConflict(entry: PendingAction, method: string, params: Readonly<Record<string, unknown>>): "busy" | "source-held" | undefined {
+    const local = this.localResumes.get(entry.request.requestId)?.target;
+    if ((method === "agent.start" || method === "pane.send_input") && local?.unasked === true) {
+      const stored = this.identities?.peek?.();
+      if (stored?.kind === "ok" && sessionRecords(stored.records, local)
+        .some(record => holdsHarnessRestart(record, local.switchId === record.switch?.id ? record.switch : undefined))) return "source-held";
+    }
+    return !MANAGED_LAUNCH_READS.has(method) && this.conflictsWithManagedLaunch(entry, params) ? "busy" : undefined;
+  }
+
   private async requestDaemon(
     entry: PendingAction,
     method: string,
@@ -10583,10 +10643,8 @@ export class ActionExecutor {
           const pane = params.pane_id ?? params.target;
           if (hooks?.readOnly !== true && this.conflictsWithImagePrompt(entry, method, pane)) return { kind: "busy" };
           try {
-            if (!MANAGED_LAUNCH_READS.has(method)
-              && this.conflictsWithManagedLaunch(entry, params)) {
-              return { kind: "busy" };
-            }
+            const conflict = this.daemonWriteConflict(entry, method, params);
+            if (conflict !== undefined) return { kind: conflict };
             // A plain terminal runs no agent, so neither the relay nor a bulk move holds it.
             const startsAgentPane = method === "workspace.create" && entry.request.action !== "terminal.open";
             if (startsAgentPane && this.startAttempts !== undefined && this.startAttempts.sourceHold() !== null) {
@@ -11650,6 +11708,15 @@ function readCodexSwitchScreen(screen: string): string {
   return state === "blocked" ? "question" : state;
 }
 
+function codexSpeedFlags(speed: CodexSpeed | undefined): readonly string[] {
+  return speed === undefined ? [] : ["-c", `service_tier=${speed === "priority" ? "fast" : speed}`];
+}
+
+function resumedCodexSpeed(selected: CodexSpeed | undefined, saved: SavedLaunchSettings | undefined,
+  changed: SessionSettings, launchedAtMs: number | undefined): CodexSpeed | undefined {
+  return selected ?? (launchedAtMs === undefined ? undefined : changed.codexSpeed) ?? saved?.codexSpeed ?? changed.codexSpeed;
+}
+
 function lookRefusal(look: string): keyof typeof SWITCH_WORDS {
   if (look === "busy" || look === "question") return look;
   return look === "draft" || look === "queued" ? "draft" : "input";
@@ -11660,8 +11727,9 @@ function switchRefusal(words: keyof typeof SWITCH_WORDS): ActionRefusalError {
 }
 
 // Only for such a switch does a missing route mean the machine's own login, never a route configured since its save.
-function requireSavedOwnLogin(local: LocalResume | undefined, switchRoute: ActionExecutorOptions["switchRoute"]): void {
-  if (local?.ownLogin === true && switchRoute?.().current?.route === "configured") throw switchRefusal("routeChanged");
+function requireSavedOwnLogin(kind: string, ownLogin: true | undefined, switchRoute: ActionExecutorOptions["switchRoute"]): void {
+  if (ownLogin === true && (kind === "claude" || kind === "codex")
+    && switchRoute?.(kind).current?.route === "configured") throw switchRefusal("routeChanged");
 }
 
 // A paid key always runs through the gateway, whatever the switch was saved on.

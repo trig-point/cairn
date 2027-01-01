@@ -381,6 +381,7 @@ async function readResumeStore(identities: ResumeIdentityStore, storeUnreadable:
 function resumedLaunchSettings(settings: Omit<SavedLaunchSettings, "permissionMode"> | undefined, bypass: boolean): SavedLaunchSettings {
   return {
     ...(settings?.model === undefined ? {} : { model: settings.model }),
+    ...(settings?.codexSpeed === undefined ? {} : { codexSpeed: settings.codexSpeed }),
     ...(settings?.effort === undefined ? {} : { effort: settings.effort }),
     ...(settings?.effortAuto === true ? { effortAuto: true } : {}),
     ...(settings?.agentRole === undefined ? {} : { agentRole: settings.agentRole }),

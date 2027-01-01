@@ -1769,7 +1769,7 @@ const trackedAt = (store: TrackedWorkStore, itemId: string) => (Date.parse(store
 void test("CAI-6921: the director hears of a plan that could not be read a day after its last good read, once, also after a restart", (context) => {
   const board = brokenPlans(context);
   assert.deepEqual(board.hour(24 - 1 / 60), []);
-  assert.deepEqual(board.hour(24), [`Automated notice: Cairn could not read the plan of 1 project for a day. Keel not read: source-error, for Board project-1 (${PLAN_FILE}).`]);
+  assert.deepEqual(board.hour(24), [`Automated notice: Harborwall could not read the plan of 1 project for a day. Keel not read: source-error, for Board project-1 (${PLAN_FILE}).`]);
   assert.deepEqual(board.run.sent[0]!.target, DIRECTOR);
   assert.deepEqual([board.hour(26), board.hour(300)], [[], []]);
   board.restart();
@@ -1829,7 +1829,7 @@ void test("CAI-6921: which plans count, since when and with which reason", async
     else { round(day - 3); round(day - 1); assert.equal(run.sent.length, 0); }
     round(asleep ? 51 : day);
     assert.deepEqual(run.sent.map(({ text }) => text), reason === undefined ? []
-      : [`Automated notice: Cairn could not read the plan of 1 project for a day. ${reason}, for Board project-1${plan === false ? "" : ` (${PLAN_FILE})`}.`]);
+      : [`Automated notice: Harborwall could not read the plan of 1 project for a day. ${reason}, for Board project-1${plan === false ? "" : ` (${PLAN_FILE})`}.`]);
   });
 });
 
@@ -1851,7 +1851,7 @@ void test("CAI-6921: the projects of one round share a message by reason, ten at
   for (const projectId of ids.slice(6)) observe(board.store, projectId, { members: [member("CAI-2")], keel: ["CAI-2"], membershipFails: true, readAt: NOW + 1 });
   const [first, ...rest] = board.hour(25);
   assert.equal(rest.length, 0);
-  assert.match(first!, /^Automated notice: Cairn could not read the plan of 12 projects for a day\. /u);
+  assert.match(first!, /^Automated notice: Harborwall could not read the plan of 12 projects for a day\. /u);
   assert.equal(first!.match(/Keel not read: source-error/gu)!.length, 1);
   assert.equal(first!.match(/Issue list not read: source-error/gu)!.length, 1);
   assert.equal(first!.match(/Board project-/gu)!.length, 10);

@@ -1,3 +1,4 @@
+import { PRODUCT_NAME } from "./config-values.ts";
 import { z as zod } from "zod";
 import { LINEAR_VAULT_MAX_ROWS, linearConnectionNameSchema } from "./linear-connections.ts";
 import {
@@ -93,7 +94,7 @@ export const READY_DOUBT_TEXT = {
   "machine-list-not-current": "a machine's lane list is not up to date",
   "last-lane-machine-not-reporting": "its last lane's machine is not reporting",
   "lane-ticket-not-read": "a lane's ticket was not read",
-  "host-just-started": "Cairn just started",
+  "host-just-started": `${PRODUCT_NAME} just started`,
   "pull-requests-not-read": "pull requests not read yet",
   "pull-requests-refused": "pull request read limit reached",
   "pull-requests-failed": "pull request read failed",
@@ -646,7 +647,7 @@ export const BOARD_SOURCE_WORDS = {
   "rounds": "Review rounds",
   "checks": "Approach checks",
 } as const;
-export const BOARD_AFTER_LIMITS_TEXT = "Shows what Cairn has stored. Something that was there only briefly, or while a machine or the host was away, can be missing. A lane stands only where it was first and last seen. Of an open pull request only the last review round is stored, and of a ticket only the last approach check.";
+export const BOARD_AFTER_LIMITS_TEXT = `Shows what ${PRODUCT_NAME} has stored. Something that was there only briefly, or while a machine or the host was away, can be missing. A lane stands only where it was first and last seen. Of an open pull request only the last review round is stored, and of a ticket only the last approach check.`;
 /** An agent reads this part whole, so it stays small whichever limit comes first. */
 export const BOARD_AFTER_MAX_STEPS = 50;
 export const BOARD_AFTER_MAX_BYTES = 32 * 1024;

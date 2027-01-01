@@ -49,6 +49,7 @@ export type FakePlaneOptions = Readonly<{
   checkPromptError?: boolean | "pending" | "held";
   releaseError?: boolean | "absent";
   onRequest?: (message: ClientMessage) => void;
+  requestReplies?: (message: ClientMessage) => readonly ServerMessage[] | undefined;
   startManagement?: (message: AgentSpawnStuckListMessage | AgentSpawnReleaseMessage) => ServerMessage;
   usageReplies?: (requestId: string, version: number, limits?: true) => readonly ServerMessage[];
   askReplies?: (message: OperatorAskRequestMessage) => readonly ServerMessage[];
@@ -85,6 +86,8 @@ function laneState(state: AgentStateMessage["state"], sessionId: string | null):
 
 /** The case's own replies for this message type, else the shared script's. */
 function repliesFor(message: ClientMessage, protocols: string | undefined, options: FakePlaneOptions): readonly ServerMessage[] | undefined {
+  const response = options.requestReplies?.(message);
+  if (response !== undefined) return response;
   if (message.type === "agent.inbox.request") return options.agentInboxReplies?.(message);
   if (message.type === "fleet-agents-request") return options.fleetAgentsReplies?.(message);
   if (message.type === "director.inbox.request") return options.directorReplies?.(message, protocols);

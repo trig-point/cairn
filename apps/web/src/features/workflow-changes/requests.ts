@@ -1,3 +1,4 @@
+import { PRODUCT_NAME } from "@cairn/contract/config-values";
 import { LOCAL_SIGN_IN_HEADER, SEND_WORKFLOW_CHANGE } from "@cairn/contract";
 import { confirmPersonHeaders, PersonConfirmationCancelled } from "../person-check/index.ts";
 import {
@@ -66,7 +67,7 @@ export async function returnWorkflowApproval(approval: { state: string; code: st
   } catch (error) {
     console.warn("Could not return the workflow approval", error instanceof Error ? error.name : "unknown");
   }
-  return { error: "Cairn couldn't finish the approval. Go back to Workflow changes." };
+  return { error: `${PRODUCT_NAME} couldn't finish the approval. Go back to Workflow changes.` };
 }
 
 export async function discardWorkflowChange(id: string, version: number): Promise<void> {

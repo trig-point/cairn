@@ -5,12 +5,12 @@ import { confirmConfigFileSurvives, type ConfigWriteOperations } from "@cairn/co
 import type { GatewayMoveState, GatewayMoveStateIdentity } from "@cairn/contract/gateway-move-state";
 import { configuredNodeId, isSameMove, readRecordEntries, resolveHostRecordPaths, type HostRecordEntry } from "@cairn/contract/host-record";
 import { resolveHostInstallPaths } from "@cairn/contract/install-config";
-import { journalMatchesMove, roleMoveStarted, type ProgramRun } from "@cairn/contract/program-run";
+import { journalMatchesMove, roleMoveHeldSource, roleMoveStarted, type ProgramRun } from "@cairn/contract/program-run";
 import { admissionClock } from "./admission-probe.ts";
 import type { GatewayMoveRefusal } from "./gateway-move-cleanup.ts";
 import { confirmGatewayPackStop, packGateway, type PackGatewayInputs } from "./gateway-move-pack.ts";
 import { gatewayMoveOwnership, removeOwnedContainer, stageGatewayContainers } from "./gateway-move-plan.ts";
-import { readHeldGatewayLaunch } from "./gateway-move-source.ts";
+import { readGatewayEngine, readHeldGatewayLaunch } from "./gateway-move-source.ts";
 import { clearGatewayMoveState, readGatewayMoveState, saveGatewayMoveState } from "./gateway-move-state.ts";
 import { removeUnpacked, type unpackGateway, type UnpackGatewayInputs } from "./gateway-move-unpack.ts";
 import { readInstallRecord } from "./host-install-record.ts";
@@ -61,6 +61,12 @@ export function gatewayMoveDockerSteps({ entry, environment: supplied, dockerHos
     return after;
   }
 
+  async function requireTransferPhase(side: "old" | "new"): Promise<void> {
+    if ((await requirePhase(side, "open")).receiverKey !== entry.receiverKey) {
+      throw new Error("The gateway move receiver changed.");
+    }
+  }
+
   function runFor(record: InstallRecord, opened: Pick<OpenedRecord, "paths" | "clock" | "progress">, moved = false) {
     const resources = moved ? record.movedGateways?.find(saved => saved.dockerHost === (dockerHost ?? undefined))?.resources : undefined;
     const gateway = record.modelGateway ?? (resources === undefined ? undefined : { resources, publicCaPath: teamClaudeCaPath(opened.paths.cairnState) });
@@ -82,9 +88,9 @@ export function gatewayMoveDockerSteps({ entry, environment: supplied, dockerHos
     const { name, sourceId } = saved.packHelper;
     const stays: GatewayMoveRefusal[] = [];
     await removeOwnedContainer(docker, name, sourceId, stays, true);
-    if (stays.length > 0) throw new Error(stays.map(({ message }) => message).join(" "));
+    if (stays.length > 0) throw Object.assign(new Error(stays.map(({ message }) => message).join(" ")), { code: "GATEWAY_LEFTOVER" });
     if ((await gatewayMoveOwnership(docker, "container", name, sourceId)).kind !== "missing") {
-      throw new Error(`Could not confirm removal of container ${name}.`);
+      throw Object.assign(new Error(`Could not confirm removal of container ${name}.`), { code: "GATEWAY_LEFTOVER" });
     }
     if (!keep) await saveGatewayMoveState(site, { ...saved, packHelper: undefined });
   }
@@ -109,13 +115,14 @@ export function gatewayMoveDockerSteps({ entry, environment: supplied, dockerHos
     }),
     // The consumer must finish reading before the install lock can be released.
     packSource: <Result>(inputs: PackSourceInputs, consume: (stream: Readable) => Promise<Result>) => lock(async (opened) => {
-      await requirePhase("old", "open");
+      await requireTransferPhase("old");
       const saved = await read();
-      if (saved?.held === undefined || saved.held.length === 0) throw new Error("The durable source hold is missing.");
+      if (saved?.held === undefined || saved.held.length === 0) throw Object.assign(new Error("The durable source hold is missing."), { code: "GATEWAY_HOLD" });
       const { held } = saved;
       const run = runFor(opened.record, opened);
       let packHelper = saved.packHelper;
       const clean = (keep = false) => clearPackHelper(run.adapter, { ...saved, packHelper }, keep);
+      await readGatewayEngine(run.adapter, inputs.signal);
       await clean(true);
       await confirmGatewayPackStop({ run, held, signal: inputs.signal });
       const stateDirectory = opened.paths.cairnState;
@@ -123,7 +130,7 @@ export function gatewayMoveDockerSteps({ entry, environment: supplied, dockerHos
         signal: inputs.signal, codexGatewayImage: inputs.connector?.codexGatewayImage }, held);
       const confirmOpen = async () => {
         await clean(true);
-        await requirePhase("old", "open");
+        await requireTransferPhase("old");
       };
       const stop = new AbortController();
       const signal = AbortSignal.any([inputs.signal, stop.signal]);
@@ -154,7 +161,7 @@ export function gatewayMoveDockerSteps({ entry, environment: supplied, dockerHos
         await clean(true).catch((cleanup: unknown) => {
           const first = error instanceof Error ? error.message : String(error);
           const leftover = cleanup instanceof Error ? cleanup.message : String(cleanup);
-          throw new Error(`${first} ${leftover}`, { cause: error });
+          throw Object.assign(new Error(`${first} ${leftover}`, { cause: error }), { code: "GATEWAY_LEFTOVER" });
         });
         throw error;
       }
@@ -201,8 +208,9 @@ export function gatewayMoveDockerSteps({ entry, environment: supplied, dockerHos
     }),
     unpackStopped: (inputs: Omit<UnpackGatewayInputs, "adapter" | "save" | "leftovers" | "source" | "images" | "stateDirectory">,
       apply: typeof unpackGateway) => lock(async ({ paths, clock, progress }) => {
-      await requirePhase("new", "open");
+      await requireTransferPhase("new");
       const docker = adapter();
+      await readGatewayEngine(limited(docker, clock), inputs.signal);
       let saved = await read();
       if (saved?.containers !== undefined && saved.unpacked?.complete !== true) throw new Error("The saved containers have no completed unpack. Go back to clean up.");
       const persist = async (changes: Pick<GatewayMoveState, "unpacked" | "containers">) => {
@@ -211,9 +219,12 @@ export function gatewayMoveDockerSteps({ entry, environment: supplied, dockerHos
         saved = { ...next, ...move, version: 1 };
       };
       const { values } = await installWait({ progress, heartbeat: true }, "unpacking and staging gateways", clock, () => apply({ ...inputs, stateDirectory: paths.cairnState, adapter: docker, images: new Map(),
-        ...(saved?.unpacked === undefined ? {} : { leftovers: saved.unpacked }), save: unpacked => persist({ unpacked }) },
+        ...(saved?.unpacked === undefined ? {} : { leftovers: saved.unpacked }), save: async unpacked => {
+          if (unpacked.complete) await requireTransferPhase("new");
+          await persist({ unpacked });
+        } },
       async (plans, unpacked) => {
-        await requirePhase("new", "open");
+        await requireTransferPhase("new");
         await stageGatewayContainers(limited(docker, clock), plans, unpacked, saved?.containers ?? [], containers => persist({ containers }), inputs.signal);
         inputs.signal.throwIfAborted();
       }));
@@ -237,7 +248,7 @@ export function gatewayMoveDockerSteps({ entry, environment: supplied, dockerHos
       if (source === undefined || !isSameMove(source.entry, entry) || (source.entry.outcome !== "started" && source.entry.outcome !== "done") ||
         (source.kind === "owed" && (source.journal.recordAt !== entry.at ||
         source.journal.direction !== "forward" || !journalMatchesMove(source.journal, entry) || !roleMoveStarted(source.journal) || source.journal.summary?.oldCopyKept !== true ||
-        !source.journal.steps.some(step => step.name === "hold-source" && step.state === "finished" && step.at !== null && step.reason === null)))) {
+        !roleMoveHeldSource(source.journal)))) {
         throw new Error("Source removal has neither been verified nor recorded as owed.");
       }
       return start(adapter());

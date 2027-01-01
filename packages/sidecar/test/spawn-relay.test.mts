@@ -239,6 +239,10 @@ void test("a relayed caller reads a Gemini gateway refusal without a request num
   const { nodeId, ...request } = frame;
   for (const [message, expected] of [
     ["Gemini gateway port not ready.", "Gemini gateway port not ready."],
+    ["Cairn could not write agy's gateway settings.", "Cairn could not write agy's gateway settings."],
+    ["Harborwall could not write agy's gateway settings.", "Harborwall could not write agy's gateway settings."],
+    ["Update Cairn to use this agy version.", "Update Cairn to use this agy version."],
+    ["Update Harborwall to use this agy version.", "Update Harborwall to use this agy version."],
     ["May be open in gem-one.", "May be open in gem-one."],
     ["Installed agy does not list gemini-3.1-flash-lite-preview.", "Installed agy does not list gemini-3.1-flash-lite-preview."],
     ["Agent did not start", "Agent did not start (request=r1)"],

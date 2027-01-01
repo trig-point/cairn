@@ -1556,8 +1556,8 @@
     "reason": "runHarness: catch without a binding (x3)."
   },
   "packages/critic-harness/src/seat-listener-owner.ts": {
-    "count": 4,
-    "reason": "link: catch without a binding; procHolders: catch without a binding; procHolders: caught error not rethrown, returned or recorded; confirmAcceptedOwner: silent rejection handler."
+    "count": 3,
+    "reason": "link: catch without a binding; procHolders: catch without a binding; procHolders: caught error not rethrown, returned or recorded."
   },
   "packages/critic-harness/src/seat-repo-tools.ts": {
     "count": 1,
@@ -2042,10 +2042,6 @@
   "packages/sidecar/src/transcript/index.ts": {
     "count": 1,
     "reason": "responseForSettlement: catch without a binding."
-  },
-  "packages/sidecar/src/webhooks.ts": {
-    "count": 2,
-    "reason": "readPrivateSecret: catch without a binding (x2)."
   },
   "scripts/bootstrap-checkout.mts": {
     "count": 2,

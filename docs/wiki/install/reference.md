@@ -778,7 +778,7 @@ A release that lets a tracked project choose its post-merge workflow moves the s
 
 A release that adds hourly director work checks moves the store to version 21, and an older release refuses it; take the backup above before upgrading and restore it to roll back, losing tracked work changes made after the backup.
 
-A release that moves tickets after merge uses store version 22. After rolling back and updating again, tickets merged in between stay in Done.
+A release that adds storage for ticket moves after merge moves the store to version 22, and an older release refuses it. Take the backup above before upgrading and restore it to roll back. Tracked work changes made after the backup are lost. After rolling back and updating again, tickets merged in between stay in Done.
 
 A release that shows a ticket's class changes adds them to each tracked project's stored members on its first
 read of that project, with no store migration. An older release then fails every project's page and summary with

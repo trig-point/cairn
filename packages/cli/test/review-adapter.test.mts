@@ -27,7 +27,7 @@ void test("keeps typed Muse failures out of version ten envelopes", () => {
     const nonMuse = structuredClone(envelope);
     nonMuse.seats[1]!.outcome = { status, reason: "Muse could not review" };
     assert.equal(adaptReviewEnvelope({ ...nonMuse, version: 11 }, { ...transcripts, glm: "" }).ok, false);
-    for (const seatId of ["musewonder-1.0", "muse-ember-1.1"] as const) {
+    for (const seatId of ["musewonder-1.0", "muse-ember-1.1", "review.muse.high.muse-wonder-2.0"] as const) {
       const changed = structuredClone(nonMuse);
       changed.seats[1]!.id = changed.selectedSeatIds[1] = seatId;
       const captures = { "codex-exec-review": transcripts["codex-exec-review"], [seatId]: "" };

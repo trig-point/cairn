@@ -27,3 +27,5 @@
 - 2026-12-28 | 1.4d | added | split | Taken out of 1.4b and 1.4c for its size
 - 2026-12-28 | 1.4b | dependency | other | The first click on the permission switch works (CAI-7729)
 - 2026-12-31 | 3.8 | added | operator | Fleet identifies lanes waiting for a merge batch.
+- 2027-01-01 | 1.4c | dependency | missed | The page shows the changing state and the way back that 1.4d brings.
+- 2027-01-01 | 1.4d | dependency | missed | It builds on the saved switch of 1.4b; the page follows it.

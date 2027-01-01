@@ -297,6 +297,7 @@ const SELECT_ITEMS = `SELECT tracked_items.*, tracked_initiatives.name AS initia
 const SELECT_OBSERVATION = "SELECT * FROM observations WHERE role = ? AND connection_id = ? AND external_id = ? AND scope_key = ?";
 const SELECT_SUBJECT_OBSERVATIONS = "SELECT * FROM observations WHERE role = ? AND connection_id = ? AND external_id = ? ORDER BY sequence DESC";
 const SELECT_ROLE_OBSERVATIONS = "SELECT * FROM observations WHERE role = ? ORDER BY sequence DESC, scope_key";
+const SELECT_OBSERVATION_KEYS = "SELECT connection_id, external_id, scope_key, sequence FROM observations WHERE role = ? ORDER BY sequence DESC, scope_key";
 
 type ObservationEntry = Readonly<{ key: string; row: Row }>;
 type ParsedObservation = Readonly<{ row: Row; value: StoredObservation<EvidenceRole> }>;
@@ -304,6 +305,7 @@ type ObservationRows = Readonly<{
   subjects: Map<string, Map<string, ObservationEntry>>;
   parsed: Map<string, ParsedObservation>;
 }>;
+type CachedObservationRows = Readonly<{ version: number; changes: number; rows: ObservationRows }>;
 
 type TicketMoveKey = Readonly<{ issue: ExternalRef; trigger: "merge"; pullRequest: ExternalRef }>;
 export const HISTORY_WAIT_INTERVALS = 2;
@@ -323,7 +325,8 @@ export class TrackedWorkStore {
   readonly #issued = new WeakSet<object>();
   readonly #lost = new Map<string, LostAttempt>();
   readonly #observationStatements = new Map<string, ReturnType<TrackedWorkDatabase["prepare"]>>();
-  readonly #cachedObservations = new Map<EvidenceRole, Map<string, ParsedObservation>>();
+  // A local delete evicts its role before it runs: a replayed ticket can otherwise restore the same key and sequence.
+  readonly #cachedObservationRows = new Map<EvidenceRole, CachedObservationRows>();
   #observationRead: Map<EvidenceRole, ObservationRows> | undefined;
   #membershipGeneration = 0;
   #outsideGeneration = 0;
@@ -391,6 +394,7 @@ export class TrackedWorkStore {
     const countMerge = (): number => Number(this.#database.prepare("SELECT count(*) AS total FROM observations WHERE role = ?").get(evidenceRoleSchema.enum.merge)?.total);
     return writeTransaction(this.#database, () => {
       const before = countMerge();
+      this.#cachedObservationRows.delete(evidenceRoleSchema.enum.merge);
       this.#database.prepare("DELETE FROM observations WHERE role = ?").run(evidenceRoleSchema.enum.merge);
       return { kind: "cleared", before, after: countMerge() };
     });
@@ -542,6 +546,7 @@ export class TrackedWorkStore {
     if (item === undefined) return false;
     const drop = this.#database.prepare("DELETE FROM observations WHERE role = ? AND connection_id = ? AND external_id = ?");
     for (const role of [evidenceRoleSchema.enum.project, evidenceRoleSchema.enum.membership, evidenceRoleSchema.enum.keel, evidenceRoleSchema.enum.workflow, evidenceRoleSchema.enum["workflow-teams"]]) {
+      this.#cachedObservationRows.delete(role);
       if (drop.run(role, item.projectRef.connectionId, item.projectRef.externalId).changes === 0) continue;
       if (role !== evidenceRoleSchema.enum.keel) this.#membershipGeneration += 1;
       else this.#keelGenerations.set(refKey(item.projectRef), this.keelStamp(item.projectRef) + 1);
@@ -1011,6 +1016,7 @@ export class TrackedWorkStore {
           if (!links.some(({ prRef, addresses = [] }) => [prRef.externalId, ...addresses].some(under))) continue;
           tickets.push({ connectionId, externalId });
         }
+        this.#cachedObservationRows.delete(evidenceRoleSchema.parse(role));
         drop.run(role, connectionId, externalId);
       }
       return { kind: "dropped", tickets } as const;
@@ -1039,7 +1045,30 @@ export class TrackedWorkStore {
   #observationRows(role: EvidenceRole, read: Map<EvidenceRole, ObservationRows>): ObservationRows {
     const loaded = read.get(role);
     if (loaded !== undefined) return loaded;
-    const previous = this.#cachedObservations.get(role);
+    if (this.#database.isTransaction) {
+      const rows = this.#loadObservationRows(role);
+      read.set(role, rows);
+      return rows;
+    }
+    this.#database.exec("BEGIN");
+    try {
+      const version = Number(this.#observationStatement("PRAGMA data_version").get()!.data_version);
+      const changes = Number(this.#observationStatement("SELECT total_changes() AS changes").get()!.changes);
+      const cached = this.#cachedObservationRows.get(role);
+      const rows = cached === undefined || cached.version !== version
+        ? this.#loadObservationRows(role, cached?.rows.parsed)
+        : cached.changes === changes ? cached.rows : this.#changedObservationRows(role, cached.rows);
+      this.#database.exec("COMMIT");
+      this.#cachedObservationRows.set(role, { version, changes, rows });
+      read.set(role, rows);
+      return rows;
+    } catch (error) {
+      if (this.#database.isTransaction) this.#database.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  #loadObservationRows(role: EvidenceRole, previous?: Map<string, ParsedObservation>): ObservationRows {
     const subjects: ObservationRows["subjects"] = new Map();
     const parsed: ObservationRows["parsed"] = new Map();
     for (const row of this.#observationStatement(SELECT_ROLE_OBSERVATIONS).all(role)) {
@@ -1052,10 +1081,29 @@ export class TrackedWorkStore {
       entries.set(scope, { key, row });
       subjects.set(subject, entries);
     }
-    this.#cachedObservations.set(role, parsed);
-    const rows = { subjects, parsed };
-    read.set(role, rows);
-    return rows;
+    return { subjects, parsed };
+  }
+
+  #changedObservationRows(role: EvidenceRole, cached: ObservationRows): ObservationRows {
+    const subjects: ObservationRows["subjects"] = new Map();
+    const parsed: ObservationRows["parsed"] = new Map();
+    for (const row of this.#observationStatement(SELECT_OBSERVATION_KEYS).all(role)) {
+      const connectionId = text(row.connection_id);
+      const externalId = text(row.external_id);
+      const subject = refKey({ connectionId, externalId });
+      const scope = text(row.scope_key);
+      const key = JSON.stringify([subject, scope]);
+      const prior = cached.subjects.get(subject)?.get(scope);
+      const value = prior !== undefined && prior.row.sequence === row.sequence ? prior.row
+        : this.#observationStatement(SELECT_OBSERVATION).get(role, connectionId, externalId, scope);
+      if (value === undefined) throw new Error("Tracked work observation disappeared during read");
+      const entries = subjects.get(subject) ?? new Map<string, ObservationEntry>();
+      entries.set(scope, { key, row: value });
+      subjects.set(subject, entries);
+      const priorParsed = cached.parsed.get(key);
+      if (value === prior?.row && priorParsed !== undefined) parsed.set(key, priorParsed);
+    }
+    return { subjects, parsed };
   }
 
   public readObservation<Scope extends RefreshScope>(subject: ExternalRef, scope: Scope): Observation<Scope["role"]> {

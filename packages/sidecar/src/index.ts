@@ -46,6 +46,7 @@ export {
   type ServerHelloOptions,
 } from "./handshake/hello.ts";
 export * from "./lease/index.ts";
+export { FEED_LOST_BEFORE_KILL_WRITE } from "./kill/index.ts";
 export * from "./router/index.ts";
 export { localPersonCaller, requirePersonFor } from "./person-check-http.ts";
 export type { PersonCheckProof } from "./person-check.ts";

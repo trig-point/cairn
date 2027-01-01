@@ -15,7 +15,7 @@ import { emitCommandRun } from "./command-telemetry.ts";
 import { agentKindAcceptsEffort, isGroupLeader, ONE_SHOT_NEEDS_PARENT, oneShotRefusal, orchestratorStartRefusal, supportedAgentKindFor, UNRECORDED_LAUNCH_VALUE, type AgentSpawnedMessage, type AgentStateMessage, type ServerMessage } from "@cairn/contract";
 import { describeConnectCause, CONNECT_RETRY_BUDGET_MILLISECONDS, retryConnect } from "@cairn/contract/connect-retry";
 import { awaitFeedSnapshot } from "./plane-feed-snapshot.ts";
-import { CALLER_PANE_REFUSALS, callerPane, createPaneCheck, planeWaitLine, type PaneCheck, type PlaneConnection, type PlaneRetryOptions, PlaneConnectionError } from "@cairn/host-service/plane-client";
+import { CALLER_PANE_REFUSALS, OFFLINE_CODES, callerPane, createPaneCheck, planeWaitLine, type PaneCheck, type PlaneConnection, type PlaneRetryOptions, PlaneConnectionError } from "@cairn/host-service/plane-client";
 import { INPUT_READING_WAIT_MILLISECONDS, unknownReadingIndex, waitForKnownInput } from "./setup-plane-input.ts";
 import type { SetupFinalAgent } from "./setup-final-types.ts";
 import { GEMINI_UNCONFIRMED_FAILURE, startupClassifiers } from "@cairn/sidecar";
@@ -336,16 +336,25 @@ export async function promptSetupPlaneAgent(plane: PlaneConnection, target: Setu
   }
 }
 
-export async function readSetupPlaneAgent(plane: PlaneConnection, target: SetupTarget, signal: AbortSignal): Promise<boolean> {
-  const requestId = "setup-check-read";
-  const fromIndex = plane.history().length;
-  plane.send({ type: "pane.recent.read", requestId, nodeId: target.nodeId, paneId: target.paneId });
-  const reply = await plane.waitFor(message => setupReplyTo(message, requestId), signal, fromIndex);
-  if (reply.type !== "pane.recent") throw new Error(describeSetupReply(reply));
-  if (reply.nodeId !== target.nodeId || reply.paneId !== target.paneId) throw new Error("pane reply names another lane");
-  const state = plane.history().findLast(message => message.type === "agent.state" && message.nodeId === target.nodeId && message.occurrenceId === target.occurrenceId);
-  if (reply.text.length === 0) throw new Error(`no recent output for ${state?.type === "agent.state" ? state.name : target.agentId} on ${target.nodeId}`);
-  return true;
+export async function readSetupPlaneAgent(plane: PlaneConnection, target: SetupTarget, signal: AbortSignal,
+  retry?: { target: () => SetupTarget; wait: (reply: Extract<ServerMessage, { type: "error" }>) => Promise<void> }): Promise<boolean> {
+  let lastRefusal: Extract<ServerMessage, { type: "error" }> | undefined;
+  for (;;) {
+    const live = retry?.target() ?? target;
+    const requestId = "setup-check-read";
+    const fromIndex = plane.history().length;
+    plane.send({ type: "pane.recent.read", requestId, nodeId: live.nodeId, paneId: live.paneId });
+    const reply = await plane.waitFor(message => setupReplyTo(message, requestId), signal, fromIndex).catch(async (error: unknown) => {
+      if (signal.aborted && lastRefusal !== undefined && retry !== undefined) await retry.wait(lastRefusal);
+      throw error;
+    });
+    if (reply.type === "error" && retry !== undefined && OFFLINE_CODES.has(reply.code)) { lastRefusal = reply; await retry.wait(reply); continue; }
+    if (reply.type !== "pane.recent") throw new Error(describeSetupReply(reply));
+    if (reply.nodeId !== live.nodeId || reply.paneId !== live.paneId) throw new Error("pane reply names another lane");
+    const state = plane.history().findLast(message => message.type === "agent.state" && message.nodeId === live.nodeId && message.occurrenceId === live.occurrenceId);
+    if (reply.text.length === 0) throw new Error(`no recent output for ${state?.type === "agent.state" ? state.name : live.agentId} on ${live.nodeId}`);
+    return true;
+  }
 }
 
 function describeSetupReply(message: ServerMessage): string {

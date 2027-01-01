@@ -234,6 +234,28 @@ void test("an already cancelled CLI prepare disconnects without a request", asyn
   await served;
 });
 
+void test("CLI transfer replies keep private error text local", async context => {
+  const at = "2026-12-31T10:00:00.000Z";
+  const request = { step: "pack", phase: "open", attempt: 1, number: 1, old: "old", destination: "new",
+    runStartedAt: at, recordAt: at, receiverKey: "a".repeat(64) };
+  for (const [title, cancelled] of [["a transfer error stays private", false], ["a cancelled transfer reports its leftover helper", true]] as const) {
+    await context.test(title, async () => {
+      const stop = new AbortController(), replies: unknown[] = [];
+      const error = cancelled ? Object.assign(new Error(SECRET), { code: "GATEWAY_LEFTOVER" }) : new TypeError(SECRET);
+      await serveGatewayPrepare(Promise.resolve(request), stop.signal, {
+        connected: true, disconnect: () => undefined, send: value => { replies.push(value); return true; },
+      }, () => {
+        if (cancelled) stop.abort();
+        return Promise.reject(error);
+      });
+      assert.equal(JSON.stringify(replies).includes(SECRET), false);
+      assert.deepEqual(replies, [cancelled
+        ? { refused: "A gateway helper may remain. Retry the step or go back to clean up." }
+        : { refused: "Gateway transfer failed. Retry the step or go back.", errorClass: "TypeError" }]);
+    });
+  }
+});
+
 void test("the old machine refuses by name", async (t) => {
   const unfinished: readonly (readonly [string, object])[] = [
     ["update-unfinished", { move: { step: "creating" } }], ["update-unfinished", { move: { step: "accepted" } }],

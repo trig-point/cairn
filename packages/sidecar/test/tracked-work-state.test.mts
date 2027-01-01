@@ -35,21 +35,24 @@ const mergeState = { id: "landed", category: "completed" } as const;
 const mergeTarget = "waiting-for-release";
 const githubChange = { toStateId: mergeState.id, at: T0, sourceActor: githubActor };
 
-for (const [scenario, history, state, expected] of [
+for (const [scenario, history, state, expected, expired, sentAt] of [
   ["GitHub set the current completed status at merge", [githubChange], mergeState, "write"],
   ["a newer unrelated history row does not hide the GitHub status change", [{ ...githubChange, at: T0 + 1, toStateId: null }, githubChange], mergeState, "write"],
   ["the ticket is already in the target", [{ ...githubChange, toStateId: mergeTarget }], { ...mergeState, id: mergeTarget }, "pending"],
+  ["the target change came after the send", [{ ...githubChange, toStateId: mergeTarget }], { ...mergeState, id: mergeTarget }, "target", false, T0 - 1],
+  ["the target change came before the send", [{ ...githubChange, toStateId: mergeTarget }], { ...mergeState, id: mergeTarget }, "pending", false, T0 + 1],
   ["the target was set before the merge", [{ ...githubChange, toStateId: mergeTarget, at: T0 - 1 }], { ...mergeState, id: mergeTarget }, "pending"],
   ["a person set the same completed status after GitHub", [githubChange, { ...githubChange, at: T0 + 1, sourceActor: null }], mergeState, "left"],
   ["an API caller set the completed status", [{ ...githubChange, sourceActor: { type: "oauthClient", subType: null } }], mergeState, "left"],
   ["the history has no status changes", [{ ...githubChange, toStateId: null }], mergeState, "pending"],
   ["GitHub changed the status before the merge", [{ ...githubChange, at: T0 - 1 }], mergeState, "pending"],
+  ["GitHub changed the status before the merge and the wait expired", [{ ...githubChange, at: T0 - 1 }], mergeState, "left", true],
   ["the newest status change does not match the current state", [githubChange], { ...mergeState, id: "other" }, "pending"],
   ["GitHub set a status outside the completed category", [githubChange], { ...mergeState, category: "started" }, "left"],
   ["two newest status changes share a timestamp", [githubChange, { ...githubChange, sourceActor: null }], mergeState, "pending"],
 ] as const) {
   void test(`a merge move decides when ${scenario}`, () => {
-    const decision = decideMergeMove(state, history, T0, mergeTarget);
+    const decision = decideMergeMove(state, history, T0, mergeTarget, expired, sentAt);
     assert.equal(typeof decision === "object" ? decision.kind : decision, expected);
   });
 }

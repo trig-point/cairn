@@ -6,7 +6,7 @@
       "name": "Operator",
       "technology": "Browser and terminal",
       "description": "Watches and steers agents across the fleet from one browser page and the cairn command.",
-      "details": "The operator watches agents, types into sessions, starts new ones and approves machines that ask to join. Cairn setup offers this computer first and a web address for access from other devices. On this computer, cairn open signs the operator in with a one-time code. A first-setup permit printed in the terminal can set up a device key when Settings asks for one. With Cloudflare Access, the sidecar verifies the signed assertion and admits only the configured operator email. If that email is missing, /healthz reports an error.",
+      "details": "The operator watches agents, types into sessions, starts new ones and approves machines that ask to join. Harborwall's setup offers this computer first and a web address for access from other devices. On this computer, cairn open signs the operator in with a one-time code. A first-setup permit printed in the terminal can set up a device key when Settings asks for one. With Cloudflare Access, the sidecar verifies the signed assertion and admits only the configured operator email. If that email is missing, /healthz reports an error.",
       "parent": null,
       "pointers": [
         {
@@ -18,10 +18,10 @@
     {
       "id": "cairn",
       "kind": "system",
-      "name": "Cairn",
+      "name": "Harborwall",
       "technology": "Node.js, TypeScript monorepo",
       "description": "Runs and supervises coding agents on several machines from one place.",
-      "details": "Cairn is one server, the sidecar, on a host machine, plus a connector on every machine that runs agents. The browser talks only to the sidecar. Each connector dials the sidecar and runs its actions against the herdr on its own machine. The code is a pnpm monorepo with the web app under apps/ and the other programs and shared packages under packages/. Upgrade the host first and the members after, because the host refuses a connector whose protocol version it does not support.",
+      "details": "Harborwall is one server, the sidecar, on a host machine, plus a connector on every machine that runs agents. The browser talks only to the sidecar. Each connector dials the sidecar and runs its actions against the herdr on its own machine. The code is a pnpm monorepo with the web app under apps/ and the other programs and shared packages under packages/. Upgrade the host first and the members after, because the host refuses a connector whose protocol version it does not support.",
       "parent": null,
       "pointers": [
         {
@@ -40,7 +40,7 @@
       "name": "Agent CLIs",
       "technology": "Claude Code, Codex, Gemini, Muse",
       "description": "The coding agents themselves, each in a herdr pane, on its own login or the gateway.",
-      "details": "Cairn starts Claude Code, Codex, Gemini and Muse in herdr panes. When it starts one, the connector adds the model and effort flags, spelled the way each CLI expects. cairn setup registers the Cairn MCP server in Claude Code's, Codex's and Gemini's own config, and the connector also passes it to each Codex lane as launch flags. Muse, and any CLI whose gateway is set up, runs through the gateway; the rest use the machine's CLI login. For the chat view the connector reads Codex threads through codex app-server, and the review panel and the host ticket reader start local review seats.",
+      "details": "Harborwall starts Claude Code, Codex, Gemini and Muse in herdr panes. When it starts one, the connector adds the model and effort flags, spelled the way each CLI expects. cairn setup registers the Cairn MCP server in Claude Code's, Codex's and Gemini's own config, and the connector also passes it to each Codex lane as launch flags. Muse, and any CLI whose gateway is set up, runs through the gateway; the rest use the machine's CLI login. For the chat view the connector reads Codex threads through codex app-server, and the review panel and the host ticket reader start local review seats.",
       "parent": null,
       "pointers": [
         {
@@ -74,7 +74,7 @@
       "name": "GitHub",
       "technology": "GraphQL and REST API",
       "description": "Pull requests, checks and merges for Tracked Work, repository maps, and single pull requests and commits on request.",
-      "details": "Cairn reads pull requests, checks and merge state from GitHub's GraphQL API for Tracked Work, single lookups, and merged pull requests by branch for lane copies. If a failing check cannot be read, it reads the commit's workflow runs over REST, kept ten minutes at most. An installed host reads public builds and proofs hourly without a token. Each owner has a token in the host's vault. Before recording a rename, the host asks both names with the new owner's token. Reads share the hourly limit, with a smaller share for maps; the readiness ledger has a share of its own.",
+      "details": "Harborwall reads pull requests, checks and merge state from GitHub's GraphQL API for Tracked Work, single lookups, and merged pull requests by branch for lane copies. If a failing check cannot be read, it reads the commit's workflow runs over REST, kept ten minutes at most. An installed host reads public builds and proofs hourly without a token. Each owner has a token in the host's vault. Before recording a rename, the host asks both names with the new owner's token. Reads share the hourly limit, with a smaller share for maps; the readiness ledger has a share of its own.",
       "parent": null,
       "pointers": [
         {
@@ -89,7 +89,7 @@
       "name": "Linear",
       "technology": "GraphQL API, webhooks",
       "description": "Tickets shown on the Tracked Work page, kept fresh by webhooks.",
-      "details": "Cairn reads tickets, their blockers, descriptions and review states from Linear's GraphQL API for the Tracked Work page, plus team keys, single tickets and batches of plan ticket names on request. There is one connection per workspace, each with its own API key in a file or the host's vault. Each read has its own request and cost budget; one Linear user's connections share an hourly ledger. Linear can also post signed webhooks to a route on the sidecar, which accepts only bodies signed with the webhook's signing secret from the configured workspace and records the project reads they ask for.",
+      "details": "Harborwall reads tickets, their blockers, descriptions and review states from Linear's GraphQL API for the Tracked Work page, plus team keys, single tickets and batches of plan ticket names on request. There is one connection per workspace, each with its own API key in a file or the host's vault. Each read has a request and cost budget; one Linear user's connections share an hourly ledger. Linear can also post signed webhooks to a route on the sidecar, which accepts only bodies signed with the webhook's signing secret from the configured workspace and records the project reads they ask for.",
       "parent": null,
       "pointers": [
         {
@@ -119,7 +119,7 @@
       "name": "Slack, Discord, email",
       "technology": "Webhooks",
       "description": "Send message events that become phone notifications.",
-      "details": "Email, Slack and Discord senders post JSON events to the notify worker at /webhooks/email, /webhooks/slack and /webhooks/discord, each source with its own secret. An event carries the sender, a kind (dm, mention, keyword or direct), a title, a body and an optional link. A dm or mention always passes; any other event passes only when the sender is marked VIP, its kind is keyword, or its title or body holds a configured keyword. Everything else is refused. Cairn only receives these posts and never calls the services itself.",
+      "details": "Email, Slack and Discord senders post JSON events to the notify worker at /webhooks/email, /webhooks/slack and /webhooks/discord, each source with its own secret. An event carries the sender, a kind (dm, mention, keyword or direct), a title, a body and an optional link. A dm or mention always passes; any other event passes only when the sender is marked VIP, its kind is keyword, or its title or body holds a configured keyword. Everything else is refused. Harborwall only receives these posts and never calls the services itself.",
       "parent": null,
       "pointers": [
         {
@@ -229,7 +229,7 @@
       "name": "Herdr",
       "technology": "herdrdev/herdr daemon",
       "description": "Terminal multiplexer that owns the panes and agent processes on each machine.",
-      "details": "Herdr is an outside terminal multiplexer (herdrdev/herdr) that runs as a daemon on each machine. It owns the panes and the agent processes inside them. Cairn speaks its daemon protocol over a local socket: the connector sends workspace, agent and pane commands and watches pane and agent events, and the sidecar reads the host's herdr for the agent list. Installs manage the herdr service and restart it only with --restart-herdr; without that flag a plan that would stop it refuses. On a macOS member, --take-over-herdr also replaces a Herdr that Cairn does not manage.",
+      "details": "Herdr is an outside terminal multiplexer (herdrdev/herdr) that runs as a daemon on each machine. It owns the panes and the agent processes inside them. Harborwall speaks its daemon protocol over a local socket: the connector sends workspace, agent and pane commands and watches pane and agent events, and the sidecar reads the host's herdr for the agent list. Installs manage the herdr service and restart it only with --restart-herdr; without that flag a plan that would stop it refuses. On a macOS member, --take-over-herdr also replaces a Herdr that Harborwall does not manage.",
       "parent": "cairn",
       "libraries": [],
       "pointers": [
@@ -594,10 +594,10 @@
     {
       "id": "cairn-config",
       "kind": "store",
-      "name": "Cairn config",
+      "name": "Harborwall config",
       "technology": "JSON and SQLite files per machine",
       "description": "Config and saved model settings on each machine.",
-      "details": "Cairn config is one JSON file per machine, at cairn/config.json under the user's config directory, written with owner-only permissions. It sets ports, origins, hostnames, the corpus folder, Linear connections, notification and model relay settings, and fleet details. Linear keys and webhook secrets stay in files that the config points to. Each machine keeps copies of lane and review model settings in its state folder, with a lock for writes. The shared reader uses them when the host does not answer.",
+      "details": "Harborwall config is one JSON file per machine, at cairn/config.json under the user's config directory, written with owner-only permissions. It sets ports, origins, hostnames, the corpus folder, Linear connections, notification and model relay settings, and fleet details. Linear keys and webhook secrets stay in files that the config points to. Each machine keeps copies of lane and review model settings in its state folder, with a lock for writes. The shared reader uses them when the host does not answer.",
       "parent": "cairn",
       "pointers": [
         {
@@ -754,7 +754,7 @@
       "name": "Input and prompts",
       "technology": "TypeScript",
       "description": "Delivers keystrokes and prompts to a pane and watches that they landed.",
-      "details": "Queues text, keys and prompts per session, checks the input lease, and tracks delivery. It supports Cancel, Compact, and image attachments. When API error retries are enabled, Cairn saves the retry count, continuedAt when a retry prompt lands, and whether it told the manager or opened an operator ask. The host derives apiErrorRetry on agent.state from this record and the latest turn. The connector can check the notice receiver's input line again right before typing. Confirmed operator input and submitted question answers end the saved stop.",
+      "details": "Queues text, keys and prompts per session, checks the input lease, and tracks delivery. It supports Cancel, Compact, and image attachments. When API error retries are enabled, Harborwall saves the retry count, continuedAt when a retry prompt lands, and whether it told the manager or opened an operator ask. The host derives apiErrorRetry on agent.state from this record and the latest turn. The connector can check the notice receiver's input line again right before typing. Confirmed operator input and submitted question answers end the saved stop.",
       "parent": "sidecar",
       "pointers": [
         {
@@ -788,7 +788,7 @@
       "name": "Agent feed",
       "technology": "TypeScript",
       "description": "Turns herdr pane states into agent states the page shows.",
-      "details": "This keeps the page's agent list. It reads every machine's pane feed and turns each raw agent into a state message with its kind, working state and session. For the host's own Claude, Codex and Gemini agents it reads their files for model, effort and permission mode; for Muse on macOS and Windows, those three. It also reads Claude's and Codex's last turn end, and sends agent gone and feed status messages, flagging a lost feed. The router sends these to browsers. Input and spawn find a session's pane in it, and lane counts come from it.",
+      "details": "Turns each machine's raw pane feed into agent states, departures and feed status. A confirmed idle pane stays idle on the page through one bad screen read or a reconnect to the same agent. Automated input waits for a fresh reading. The sidecar reads model, effort and permission mode for host Claude, Codex and Gemini agents, and for Muse on macOS and Windows. It also reads Claude and Codex turn endings. The router sends these updates to browsers. Input and spawn find a session's pane from the feed, and the lane count uses its roster.",
       "parent": "sidecar",
       "pointers": [
         {
@@ -898,8 +898,8 @@
       "kind": "part",
       "name": "Tracked work",
       "technology": "TypeScript, webhook listener",
-      "description": "Builds the Tracked Work page, moves tickets after merges and records pull request verification packets.",
-      "details": "Reads Linear projects, initiatives, tickets and requirements. Follows repository renames and records PR evidence and board steps. Records each eligible ticket move before updating its Linear status and checks the result. Refreshes on loopback webhooks. Settings manages connections. Directors register projects, set orchestrators and adjust board and project workflow settings. Checks tickets against decisions. Tells the director when every linked ticket is canceled or missing. Notifies orchestrators and marks lane progress.",
+      "description": "Builds Tracked Work from Linear and GitHub reads and webhooks, moves merged tickets and records PR verification.",
+      "details": "Reads Linear projects, initiatives, tickets and requirements. Follows repository renames. Stores PR evidence, ready waits, next steps, agents, end reasons, order and commits. Records eligible moves before updating Linear and checks the result. Refreshes on loopback webhooks. Settings manages connections. Directors register projects, assign orchestrators and set board and workflow options. Local review seats check tickets against decisions. Batches linked ticket reads and tells directors when all are canceled or missing. Notifies orchestrators and marks lane progress.",
       "parent": "sidecar",
       "pointers": [
         {
@@ -949,7 +949,7 @@
       "name": "Connector core",
       "technology": "TypeScript",
       "description": "Handles each frame from the sidecar and sends replies and feed records back.",
-      "details": "FleetConnector is the connector's main object. It reads each frame the sidecar sends, such as action requests, fence raises and heartbeat acks, and hands the work to the right part. It sends back action replies and feed records on the same link. It also forwards corpus and lane start requests from local sockets up to the sidecar, and redials with a growing delay when the link drops. Before a permission switch closes a Claude session, it reads that session's model and effort for the restart. While it restarts agents after a herdr restart, it holds a lock file.",
+      "details": "FleetConnector handles the sidecar's action requests, fence raises and heartbeat acks. It replies and sends feed records on the same link, forwards corpus and lane start requests from local sockets, and redials with a growing delay. Before a permission switch closes a Claude session, it reads that session's model and effort for the restart. While it restarts agents after a herdr restart, it holds a lock file. Automatic restart skips a process occurrence with a saved harness-switch hold.",
       "parent": "connector",
       "pointers": [
         {
@@ -998,7 +998,7 @@
       "name": "Action executor",
       "technology": "@cairn/herdr-client",
       "description": "Runs workspace, agent start, terminal, prompt and key actions against local herdr.",
-      "details": "Creates workspaces, starts agents, sends prompts and keys, and closes panes. Checks pane identity, input and Gemini model before writes. Checks Codex and Gemini input before and after submitting ask answers with images. Sends Muse image answers without confirmation. Verifies resume before switching Claude, Gemini or Muse in place. On macOS, checks the process and conversation before switching Muse. On Windows, types Gemini's exit and answers Claude's question. Handles corpus writes, transcripts, past Muse and Gemini sessions, gateway keys, lane worktrees, waiting sends and cancels.",
+      "details": "Creates workspaces, starts agents, sends input and closes panes. Checks pane identity, input and Gemini model before writes. Checks Codex and Gemini input before and after image answers. Sends Muse image answers without confirmation. Verifies resume before in-place switches. Reads Codex speed from its session file and restarts it at the requested speed. On macOS, checks Muse's process and conversation before switching. On Windows, types Gemini's exit and answers Claude's question. Handles corpus writes, transcripts, past sessions, gateway keys, lane worktrees, queued sends and cancels.",
       "parent": "connector",
       "pointers": [
         {
@@ -1241,7 +1241,7 @@
       "from": "operator",
       "to": "cli",
       "kind": "process",
-      "label": "Chooses where to use Cairn and runs cairn commands",
+      "label": "Chooses where to use Harborwall and runs cairn commands",
       "pointers": [
         {
           "path": "packages/cli/src/bin.ts",
@@ -2014,7 +2014,7 @@
       "from": "sidecar-tracked-work",
       "to": "linear",
       "kind": "http",
-      "label": "Reads and moves tickets, manages webhooks",
+      "label": "Reads and moves tickets, reads statuses, manages webhooks",
       "pointers": [
         {
           "path": "packages/sidecar/src/tracked-work-linear.ts",
@@ -2167,11 +2167,41 @@
       "from": "connector-uplink",
       "to": "cli",
       "kind": "process",
-      "label": "Check gateway readiness and return bounded facts over IPC",
+      "label": "Check, send and unpack gateways through CLI children",
       "pointers": [
         {
           "path": "packages/connector/src/gateway-prepare-child.ts",
           "symbol": "export function runGatewayPrepareChild("
+        },
+        {
+          "path": "packages/connector/src/gateway-prepare-child.ts",
+          "symbol": "export async function runGatewayTransferChild("
+        }
+      ]
+    },
+    {
+      "id": "cli-sends-gateway-pack",
+      "from": "cli",
+      "to": "sidecar-uplink",
+      "kind": "websocket",
+      "label": "Sends the sealed pack after the source hold",
+      "pointers": [
+        {
+          "path": "packages/cli/src/gateway-move-stream.ts",
+          "symbol": "export const sendGatewayMove"
+        }
+      ]
+    },
+    {
+      "id": "connector-receives-gateway-pack",
+      "from": "connector-uplink",
+      "to": "sidecar-uplink",
+      "kind": "websocket",
+      "label": "Verifies the sealed pack before feeding CLI stdin",
+      "pointers": [
+        {
+          "path": "packages/connector/src/gateway-prepare-child.ts",
+          "symbol": "export async function runGatewayTransferChild("
         }
       ]
     },
@@ -3212,7 +3242,7 @@
       "from": "cli",
       "to": "agent-clis",
       "kind": "process",
-      "label": "Starts review seats (Muse on a read-only committed view)",
+      "label": "Resolved roster (Muse on a read-only committed view)",
       "pointers": [
         {
           "path": "packages/critic-harness/src/seat-cli-process.ts",
@@ -3393,7 +3423,7 @@
       "level": null,
       "groups": [
         {
-          "name": "Cairn and the services it uses",
+          "name": "Harborwall and the services it uses",
           "boxes": [
             "operator",
             "cairn",
