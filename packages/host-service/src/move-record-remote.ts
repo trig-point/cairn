@@ -179,11 +179,13 @@ async function followGatewayStep(machine: string, { action, request }: GatewaySt
 async function* gatewayStepAnswers(machine: string, stepCall: GatewayStepCall, environment: ConfigEnvironment, clock: RetryClock,
   signal: AbortSignal, report: () => void, limit = Infinity): AsyncGenerator<void, FinishedGatewayStep> {
   const deadline = clock.now() + limit;
-  const timedOut = (cause?: MachineNotReached) => new MachineNotReached(`cancellation did not finish within ${String(limit / 1_000)} seconds`, { cause });
+  const checkDeadline = (cause?: MachineNotReached) => {
+    if (clock.now() >= deadline) throw new MachineNotReached(`cancellation did not finish within ${String(limit / 1_000)} seconds`, { cause });
+  };
   let missed: MachineNotReached | undefined;
   for (;;) {
     signal.throwIfAborted();
-    if (clock.now() >= deadline) throw timedOut();
+    checkDeadline();
     report();
     try {
       // Repeating dispatch gives a lost grant another chance. A poll cannot offer a grant.
@@ -194,7 +196,7 @@ async function* gatewayStepAnswers(machine: string, stepCall: GatewayStepCall, e
       if (result.status === "done" || result.status === "failed") return finishedGatewayAnswer(stepCall, result, answer.prepareFacts);
     } catch (error) {
       if (!(error instanceof MachineNotReached) || (signal.aborted && error === signal.reason)) throw error;
-      if (clock.now() >= deadline) throw timedOut(error);
+      checkDeadline(error);
       if (missed !== undefined) throw new MachineNotReached(error.message, { cause: missed });
       missed = error;
     }
