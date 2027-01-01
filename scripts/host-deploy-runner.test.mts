@@ -2022,6 +2022,65 @@ void test("recovered Herdr rollback explains an unverified Windows boot", async 
   }
 });
 
+function savedRollbackBaseline(context: Parameters<typeof scratch>[0], boot: "same boot" | "new boot" | null | Error, filesRestored = false) {
+  const fixture = interruptedHerdrRollback(context, boot);
+  const { backup, io } = fixture;
+  const path = join(backup, "rollback-start.json");
+  const saved = { baseline: resumeSnapshot(true), baselineBootId: "same boot" };
+  writeFileSync(path, encode(saved));
+  if (filesRestored) {
+    writeFileSync(join(backup, "restore-done.json"), encode({ step: "files", completedLines: ["Files restored"] }));
+    io.loopbackRead = () => Promise.resolve({ served: rollback, health: "ok", accessVerification: "on" });
+  }
+  return { ...fixture, path, saved };
+}
+
+void test("the registered task limits include both rollback passes with Herdr startup time", () => {
+  assert.equal(runner.ROLLBACK_RUN_MS, 2_080_000);
+  assert.equal(runner.RUN_TASK_MINUTES, 136);
+  assert.equal(runner.RESUME_TASK_MINUTES, 39);
+});
+
+void test("rollback refreshes a saved Herdr baseline after a reboot before restore", async (context) => {
+  const { paths, digest, io, events, before } = savedRollbackBaseline(context, "new boot");
+  assert.equal(await runner.recoverUpdate(paths, digest, io), 1);
+  const receipt = receiptOf(paths);
+  assert.equal(receipt.outcome, "ROLLED-BACK", receipt.reason);
+  assert.deepEqual(receipt.herdrRollbackEntry, { ...before, panes: [] });
+  assert.ok(events.includes("host-state restore"));
+});
+
+void test("rollback refreshes a saved Herdr baseline after a reboot and completed restore", async (context) => {
+  const { paths, digest, io, events, before } = savedRollbackBaseline(context, "new boot", true);
+  assert.equal(await runner.recoverUpdate(paths, digest, io), 1);
+  const receipt = receiptOf(paths);
+  assert.equal(receipt.outcome, "ROLLED-BACK", receipt.reason);
+  assert.deepEqual(receipt.herdrRollbackEntry, { ...before, panes: [] });
+  assert.deepEqual(receipt.herdrAfterRollback, receipt.herdrRollbackEntry);
+  assert.match(receipt.herdrRollbackComparison ?? "", /after file restore.*pane survival was not verified/u);
+  assert.equal(events.includes("host-state restore"), false);
+});
+
+void test("rollback refuses Herdr drift from a saved baseline in the same boot", async (context) => {
+  const { paths, digest, io, events, path, saved } = savedRollbackBaseline(context, "same boot");
+  assert.equal(await runner.recoverUpdate(paths, digest, io), 1);
+  assert.equal(receiptOf(paths).outcome, "FAILED");
+  assert.match(receiptOf(paths).reason ?? "", /Herdr identity or panes changed/u);
+  assert.equal(events.includes("host-state restore"), false);
+  assert.deepEqual(JSON.parse(readFileSync(path, "utf8")), saved);
+});
+
+void test("rollback keeps the saved Herdr baseline when the boot is unreadable", async (context) => {
+  for (const boot of [null, new Error("boot read failed")]) {
+    const { paths, digest, io, events, path, saved } = savedRollbackBaseline(context, boot);
+    assert.equal(await runner.recoverUpdate(paths, digest, io), 1);
+    assert.equal(receiptOf(paths).outcome, "FAILED");
+    assert.match(receiptOf(paths).herdrRollbackBootProblem ?? "", /current Windows boot identity is (unavailable|unreadable)/u);
+    assert.equal(events.includes("host-state restore"), false);
+    assert.deepEqual(JSON.parse(readFileSync(path, "utf8")), saved);
+  }
+});
+
 function recoveringWhileHerdrStarts(context: Parameters<typeof scratch>[0], boot: "same boot" | "new boot", starts: boolean) {
   const fixture = interruptedHerdrRollback(context, boot);
   const { io } = fixture, shell = io.powershell, pause = io.pause;
@@ -2732,7 +2791,7 @@ const stepsIn = (folder: string): string[] => readdirSync(folder).filter((name) 
 type Receipt = { hostBeforeInstall?: unknown; hostAfterRefusal?: unknown; outcome: string; reason?: string; track?: string; storeBackup?: { path: string };
   installRefusal?: unknown; refusedRelease?: { removed: boolean; reason?: string };
   herdrBefore?: unknown; herdrAfter?: unknown; herdrChanges?: string[]; herdrResumeIssues?: unknown; herdrResumeProblems?: unknown;
-  herdrRollbackEntry?: unknown; herdrAfterRollback?: unknown; restored?: string[]; tasks?: Record<string, string>; served?: unknown; olderSetsLeft?: string[]; earlier?: { outcome: string }; watchdogHerdr?: string; rollbackRestart?: { healthy: boolean; problem?: string }; geminiPageOff?: unknown; reviewCutOff?: string; manualRecovery?: string };
+  herdrRollbackEntry?: unknown; herdrAfterRollback?: unknown; herdrRollbackComparison?: string; herdrRollbackBootProblem?: string; restored?: string[]; tasks?: Record<string, string>; served?: unknown; olderSetsLeft?: string[]; earlier?: { outcome: string }; watchdogHerdr?: string; rollbackRestart?: { healthy: boolean; problem?: string }; geminiPageOff?: unknown; reviewCutOff?: string; manualRecovery?: string };
 const receiptOf = (paths: Paths): Receipt => receiptsIn(paths.receipts.run)[0] as Receipt;
 const coded = "herdr-change-needs-herdr-track (definition-changed): cairn: Herdr would restart (definition changed), which ends its panes. Rerun the same command with --restart-herdr.";
 

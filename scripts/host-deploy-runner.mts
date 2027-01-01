@@ -87,7 +87,8 @@ export const FORWARD_RUN_MS = STOP_TASKS_MS * 2 + HOST_STATE_MS + INSTALL_MS + S
 export const CHECK_RUN_MS = REVIEW_HISTORY_MS + CANARY_CEILING_MS + HERDR_DRIFT_CHECK_MS;
 const herdrCheckLimit = (herdrTrack: boolean): number => herdrTrack ? HERDR_RESUME_CHECK_MS : HERDR_DRIFT_CHECK_MS;
 const checkRunLimit = (herdrTrack: boolean): number => REVIEW_HISTORY_MS + CANARY_CEILING_MS + herdrCheckLimit(herdrTrack);
-const ROLLBACK_PASS_MS = FACTS_READ_MS + HERDR_RESUME_CHECK_MS + PAGE_OFF_MS + ROLLBACK_JUDGE_WAIT_MS + STOP_TASKS_MS * 2 + HOST_STATE_MS * 2 + START_TASKS_MS + HERDR_JOB_READ_MS * 2 + HERDR_LIST_MS * 2;
+const ROLLBACK_HERDR_MS = FACTS_READ_MS + HERDR_RESUME_CHECK_MS + (HERDR_JOB_READ_MS + HERDR_LIST_MS) * 4;
+const ROLLBACK_PASS_MS = PAGE_OFF_MS + ROLLBACK_JUDGE_WAIT_MS + STOP_TASKS_MS * 2 + HOST_STATE_MS * 2 + START_TASKS_MS + ROLLBACK_HERDR_MS;
 export const ROLLBACK_RUN_MS = ROLLBACK_PASS_MS * 2;
 export const UPDATE_RUN_MS = RUN_DEADLINE_MS + FORWARD_RUN_MS + CHECK_RUN_MS + ROLLBACK_RUN_MS;
 export const RUN_TASK_MINUTES = Math.ceil((UPDATE_RUN_MS + JUDGE_WAIT_MS + JOURNAL_DEAD_AFTER_MS * 2) / 60_000);
@@ -1992,42 +1993,69 @@ async function restoreForRollback(run: WayBack, checked: Pick<Checked, "configPa
 }
 
 type HerdrBaseline = Pick<HerdrSnapshot, "pid" | "createdAt"> & { panes: PaneTerminal[] };
-type RollbackStartup = { baseline?: HerdrBaseline; herdrStopped?: true };
+type RollbackStartup = { baseline?: HerdrBaseline; baselineBootId?: string; baselineAfterRestore?: true; herdrStopped?: true };
 
 function readRollbackStartup(path: string): RollbackStartup {
   if (!existsSync(path)) return {};
-  const { baseline, herdrStopped } = readJson(path);
-  if ((herdrStopped !== undefined && herdrStopped !== true) || (baseline !== undefined &&
+  const { baseline, baselineBootId, baselineAfterRestore, herdrStopped } = readJson(path);
+  if ((baselineBootId !== undefined && readBootIdentity(baselineBootId) === undefined) ||
+    (baselineAfterRestore !== undefined && baselineAfterRestore !== true) || (herdrStopped !== undefined && herdrStopped !== true) || (baseline !== undefined &&
     (!isRecord(baseline) || !Number.isSafeInteger(baseline.pid) || typeof baseline.createdAt !== "string" ||
       !Array.isArray(baseline.panes) || !baseline.panes.every((pane: unknown) => isRecord(pane) &&
         typeof pane.pane === "string" && typeof pane.terminalId === "string")))) {
     throw new RollbackUnsafe(`Rollback startup record is damaged: ${path}`);
   }
-  return { baseline, herdrStopped } as RollbackStartup;
+  return { baseline, baselineBootId, baselineAfterRestore, herdrStopped } as RollbackStartup;
 }
 
-/** Herdr and its panes as rollback finds them. Within one boot, a change since installation stops rollback. */
-async function herdrBaseline({ paths, receipt, left, rollbackRecovery }: Run, checked: Checked, io: DeployIo): Promise<HerdrBaseline> {
-  const installed = receipt.herdrAfter as HerdrRead | undefined;
+async function rollbackBoot({ paths, receipt, left }: Run, io: DeployIo): Promise<string | undefined> {
+  try {
+    const budget = left(FACTS_READ_MS);
+    if (budget <= 0) throw new Error("no time left");
+    const current = readBootIdentity((await readRecoveryFacts(paths, io, budget)).bootIdentity);
+    if (current === undefined) receipt.herdrRollbackBootProblem = "current Windows boot identity is unavailable";
+    return current;
+  } catch (error) {
+    receipt.herdrRollbackBootProblem = `current Windows boot identity is unreadable: ${message(error)}`;
+    return undefined;
+  }
+}
+
+async function herdrBaseline(run: Run, checked: Checked, io: DeployIo, filesRestored: boolean,
+  startup?: { path: string; state: RollbackStartup }): Promise<HerdrBaseline> {
+  const { receipt, left, rollbackRecovery } = run;
+  const saved = startup?.state.baseline;
+  const currentBoot = startup === undefined ? undefined : await rollbackBoot(run, io);
+  const savedBoot = saved === undefined ? readBootIdentity(rollbackRecovery?.bootId) : startup?.state.baselineBootId;
+  const rebooted = savedBoot !== undefined && currentBoot !== undefined && savedBoot !== currentBoot;
   let entry = await readSnapshot(checked.readHerdr, left);
   receipt.herdrRollbackEntry = entry;
+  if (rebooted && rollbackHerdrReadProblem(entry) !== undefined) entry = await waitForRollbackHerdr(run, checked, io, entry);
+  if (saved !== undefined && !rebooted) {
+    requireRollbackHerdr(saved, entry);
+    return saved;
+  }
+
   const problem = rollbackHerdrReadProblem(entry);
-  const changed = installed !== undefined && !("error" in installed) && !("error" in entry) && !sameHerdr(installed, entry);
-  if (problem !== undefined || changed) {
+  const installed = receipt.herdrAfter as HerdrRead | undefined;
+  if (!rebooted && (problem !== undefined || (installed && !("error" in installed) && !("error" in entry) && !sameHerdr(installed, entry)))) {
     const reason = problem ?? "Herdr changed again before rollback";
-    if (rollbackRecovery === undefined) throw new Error(reason);
-    const savedBoot = readBootIdentity(rollbackRecovery.bootId);
-    if (savedBoot === undefined) throw new Error(`${reason}: saved Windows boot identity is unavailable`);
-    const boot = await readRecoveryFacts(paths, io, left(FACTS_READ_MS)).catch((error: unknown) => {
-      throw new Error(`${reason}: current Windows boot identity is unreadable: ${message(error)}`, { cause: error });
-    });
-    const currentBoot = readBootIdentity(boot.bootIdentity);
-    if (currentBoot === undefined) throw new Error(`${reason}: current Windows boot identity is unavailable`);
-    if (currentBoot === savedBoot) throw new Error(reason);
-    if (problem !== undefined) entry = await waitForRollbackHerdr({ receipt, left }, checked, io, entry);
+    const bootProblem = savedBoot === undefined ? "saved Windows boot identity is unavailable" : receipt.herdrRollbackBootProblem;
+    throw new Error(rollbackRecovery === undefined || typeof bootProblem !== "string" ? reason : `${reason}: ${bootProblem}`);
   }
   if ("error" in entry || entry.panes === undefined) throw new Error(rollbackHerdrReadProblem(entry));
-  return { pid: entry.pid, createdAt: entry.createdAt, panes: entry.panes };
+  const baseline = { pid: entry.pid, createdAt: entry.createdAt, panes: entry.panes };
+  if (startup !== undefined) {
+    Object.assign(startup.state, { baseline, baselineBootId: currentBoot, baselineAfterRestore: filesRestored || undefined });
+    replaceFile(startup.path, JSON.stringify(startup.state));
+  }
+  return baseline;
+}
+
+function requireRollbackHerdr(baseline: HerdrBaseline, reading: HerdrRead): void {
+  if ("error" in reading || reading.panes === undefined || !sameHerdr(baseline, reading) || !sameTerminals(baseline.panes, reading.panes)) {
+    throw new Error("Herdr identity or panes changed during rollback");
+  }
 }
 
 function rollbackHerdrReadProblem(entry: HerdrRead): string | undefined {
@@ -2083,20 +2111,17 @@ export async function rollBack(run: Run, checked: Checked, bin: string, releaseD
   };
   const startupPath = join(backup, "rollback-start.json");
   const startup = run.recoverable ? { path: startupPath, state: readRollbackStartup(startupPath) } : undefined;
-  const filesRestored = run.recoverable && existsSync(join(backup, RESTORE_DONE_FILE));
+  const finished = run.recoverable ? finishedRestoreLines(backup) : undefined;
+  const filesRestored = finished !== undefined;
   const herdrTrack = go.track === "herdr";
-  let baseline = startup?.state.baseline;
   let stopped: string[] = [];
   if (!filesRestored) {
     step("rollback-check");
     await checkRestoreAdmission(io.restoreAdmission ?? readRestoreAdmission, paths, bin, releaseDir, backup, budget(HOST_STATE_MS));
-    if (herdrTrack && baseline === undefined) {
-      baseline = await herdrBaseline(run, checked, io);
-      if (startup !== undefined) {
-        startup.state.baseline = baseline;
-        replaceFile(startup.path, JSON.stringify(startup.state));
-      }
-    }
+  }
+  const baseline = herdrTrack && (!filesRestored || (startup?.state.baseline !== undefined && !finished.includes(HERDR_WENT_BACK)))
+    ? await herdrBaseline(run, checked, io, filesRestored, startup) : undefined;
+  if (!filesRestored) {
     step("rollback-page-off");
     // The older release lets other machines reach the Gemini page. A gateway without Gemini exits 1 here.
     const page = await io.runChild(process.execPath, [bin, "model-gateway", "close", "gemini"], left(PAGE_OFF_MS), { cwd: releaseDir, env: cairnEnv(paths) })
@@ -2119,9 +2144,10 @@ export async function rollBack(run: Run, checked: Checked, bin: string, releaseD
     step("rollback-herdr-check");
     const after = await readSnapshot(checked.readHerdr, left);
     receipt.herdrAfterRollback = after;
-    if ("error" in after || after.panes === undefined || !sameHerdr(baseline, after) || !sameTerminals(baseline.panes, after.panes)) {
-      throw new Error("Herdr identity or panes changed during rollback");
+    if (startup?.state.baselineAfterRestore === true) {
+      receipt.herdrRollbackComparison = "Compared Herdr after file restore with Herdr after task startup; pane survival was not verified.";
     }
+    requireRollbackHerdr(baseline, after);
   }
 }
 
@@ -3955,7 +3981,7 @@ export async function updateRollback(run: Run, checked: Checked, bin: string, re
   decideUpdate(paths, digest, { word: "go back", reason: typeof run.receipt.reason === "string" ? run.receipt.reason : "The update failed" });
   if (existsSync(join(backup, RESTORE_DONE_FILE))) {
     const started = performance.now();
-    await restore({ ...run, left: (ceiling) => Math.min(ceiling, STOP_TASKS_MS + START_TASKS_MS + HERDR_JOB_READ_MS * 2 + HERDR_LIST_MS * 2 - (performance.now() - started)) }, checked, bin, releaseDir, backup);
+    await restore({ ...run, left: (ceiling) => Math.min(ceiling, STOP_TASKS_MS + START_TASKS_MS + ROLLBACK_HERDR_MS - (performance.now() - started)) }, checked, bin, releaseDir, backup);
     return;
   }
   const clockFile = rollbackClockPath(paths, digest);
