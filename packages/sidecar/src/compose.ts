@@ -1688,12 +1688,13 @@ async function composeStartedSidecar(
   let readSwitchDatabase: ReturnType<typeof operatorAskDisposition>["openDatabase"] = () => undefined;
   const successors = harnessSuccessors(() => readSwitchDatabase(), diagnostics);
   let readDesignatedDirector: () => DirectorDesignation | null = () => {
-    const designation = configuredUplink === undefined ? null : readStoredDirectorDesignation(asksPath);
+    const designation = configuredUplink === undefined ? null : readStoredDirectorDesignation(asksPath, diagnostics);
     readDesignatedDirector = () => designation;
     return designation;
   };
   const senderIdentity = new SenderIdentityStore({
     path: `${statePath}.sender-identity.sqlite`,
+    successors,
     readDesignatedDirector: () => readDesignatedDirector(),
     onDiagnostic: (message, error) => diagnostics(error === undefined ? message : `${message}: ${error instanceof Error ? error.message : "store error"}`),
   });
@@ -2412,7 +2413,7 @@ async function composeStartedSidecar(
   const trackedStore: { current?: () => TrackedWorkStore | undefined } = {};
   const asks = operatorAskDisposition(asksPath, { origin: pageOrigin, hostNodeId }, configuredUplink !== undefined,
     askAnswerDelivery(consumer, leases, inputHandler, currentAskOwner,
-      diagnostics, () => asks.readDirectedCrews()),
+      diagnostics, () => asks.readDirectedCrews(), successors),
     memberReviewRoundPort(machineAuthority, currentReviewAdmission, uplink?.reviewRoundCheckpoint.bind(uplink),
       REVIEW_ROUND_DEADLINE_MS, error => diagnostics(error instanceof ReviewLookupUnavailable ? error.message : "Review receipt delivery failed"),
       { readHostReview: readReviewHistory, reviewMembers }),
@@ -2666,6 +2667,7 @@ async function composeStartedSidecar(
     path: `${statePath}${PULL_REQUEST_AGENTS_SUFFIX}`, afterOpen: defer, hosted: configuredUplink !== undefined, feed: consumer,
     fleet: readLanes, tracked: () => trackedWork.access, sessions: sessionTickets, lookUp: lookUpPullRequest,
     onError: error => diagnostics(error),
+    successor: successors.successor,
   });
   boardAgents.current = agentsForBoard(pullRequestAgents, configuredUplink);
   // One for Settings and the director's tool.
