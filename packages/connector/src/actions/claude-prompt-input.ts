@@ -406,7 +406,7 @@ export function promptStandsInLine(
   screen: string,
   promptText: string,
   imagePrompt?: ClaudeImagePrompt,
-  options?: { allowScrolledSuffix?: boolean },
+  options?: { allowScrolledSuffix?: boolean; allowCodexPartialPaste?: boolean },
 ): PromptLineState {
   if (kind === "gemini") {
     const agy = parseAgyScreen(screen);
@@ -426,7 +426,19 @@ export function promptStandsInLine(
   const actualWords = normalizePromptWords(joined);
   const expectedWords = normalizePromptWords(safe);
   if (actualWords === expectedWords || withoutWhitespace(joined) === compactExpected) return "held";
-  if (kind === "codex") return actualWords === codexPasteMarker(safe) ? "held" : "unclear";
+  if (kind === "codex") {
+    if (actualWords === codexPasteMarker(safe)) return "held";
+    if (options?.allowCodexPartialPaste === true) {
+      const partial = /^\[Pasted Content (\d+) chars\]([\s\S]+)$/u.exec(actualWords);
+      if (partial !== null) {
+        const characters = [...safe];
+        const count = Number(partial[1]);
+        const suffix = withoutWhitespace(characters.slice(count).join(""));
+        if (count > 0 && count < characters.length && suffix !== "" && withoutWhitespace(partial[2]!) === suffix) return "held";
+      }
+    }
+    return "unclear";
+  }
   return matchesClaudePaste(joined.trim(), safe) ? "held" : "unclear";
 }
 

@@ -404,6 +404,23 @@ void test("readDeliveryScreen treats Claude Pasting below and blank multi-line b
   assert.deepEqual(readDeliveryScreen("claude", [RULE, "❯\u00a0\u001b[2mPress up to edit queued messages\u001b[0m", RULE].join("\n")), { state: "empty" });
 });
 
+void test("Windows Codex matches a partial paste marker only with the rest of the prompt visible", () => {
+  const prefix = "example ".repeat(140);
+  const tail = "tail-example.png";
+  const marker = `[Pasted Content ${prefix.length} chars]`;
+  const makeScreen = (draft: string) => [RULE, ` \u001b[1m›\u001b[0m ${draft}`, RULE].join("\n");
+  const options = { allowCodexPartialPaste: true };
+  for (const [draft, expected] of [
+    [marker + tail, "held"],
+    [marker, "unclear"],
+    [marker + "different.png", "unclear"],
+    [marker + tail + " extra", "unclear"],
+  ] as const) {
+    assert.equal(promptStandsInLine("codex", makeScreen(draft), prefix + tail, undefined, options), expected);
+  }
+  assert.equal(promptStandsInLine("codex", makeScreen(marker + tail), prefix + tail), "unclear");
+});
+
 void test("promptStandsInLine rejects trailing-suffix matches and embedded Codex paste markers", () => {
   const fiveK = `${"a".repeat(4980)}\nEND5K`;
   assert.equal(promptStandsInLine("claude", [RULE, "❯\u00a0unrelated prefix", "  hello there", RULE].join("\n"), "hello there"), "unclear");

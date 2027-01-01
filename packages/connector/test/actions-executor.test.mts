@@ -8043,7 +8043,8 @@ void test("agent.prompt delivery sends bracketed paste, measured keys, and check
     for (const scenario of [
       { kind: "claude", delivery: "now" as const, expectedKeys: ["ctrl+x", "ctrl+s"], emptyScreen: claudeEmpty, draftScreen: [coloredRule, `❯\u00a0${draftLines[0]}`, ...draftLines.slice(1), coloredRule].join("\n") },
       { kind: "claude", delivery: "queue" as const, expectedKeys: ["ctrl+x", "enter"], emptyScreen: claudeEmpty, draftScreen: [coloredRule, `❯\u00a0${draftLines[0]}`, ...draftLines.slice(1), coloredRule].join("\n") },
-      { kind: "codex", delivery: "now" as const, expectedKeys: ["enter"], emptyScreen: codexEmpty, draftScreen: [RULE, ` \u001b[1m›\u001b[0m ${draftLines[0]}`, ...draftLines.slice(1), RULE].join("\n") },
+      { kind: "codex", delivery: "now" as const, expectedKeys: ["right", "enter"], emptyScreen: codexEmpty, draftScreen: [RULE, ` \u001b[1m›\u001b[0m ${draftLines[0]}`, ...draftLines.slice(1), RULE].join("\n") },
+      { kind: "codex", delivery: "now" as const, platform: "darwin" as const, expectedKeys: ["enter"], emptyScreen: codexEmpty, draftScreen: [RULE, ` \u001b[1m›\u001b[0m ${draftLines[0]}`, ...draftLines.slice(1), RULE].join("\n") },
       { kind: "codex", delivery: "queue" as const, expectedKeys: ["tab"], emptyScreen: codexEmpty, draftScreen: [RULE, ` \u001b[1m›\u001b[0m ${draftLines[0]}`, ...draftLines.slice(1), RULE].join("\n") },
       { kind: "agy", delivery: "now" as const, expectedKeys: ["alt+m"], emptyScreen: geminiEmpty, draftScreen: [RULE, ` > ${draftLines[0]}`, ...draftLines.slice(1), RULE].join("\n") },
       { kind: "agy", delivery: "queue" as const, expectedKeys: ["enter"], emptyScreen: geminiEmpty, draftScreen: [RULE, ` > ${draftLines[0]}`, ...draftLines.slice(1), RULE].join("\n") },
@@ -8073,7 +8074,7 @@ void test("agent.prompt delivery sends bracketed paste, measured keys, and check
       const clock = new FakeClock();
       const world = actionWorld(client, {
         clock,
-        platform: "win32",
+        platform: "platform" in scenario ? scenario.platform : "win32",
         geminiHome,
         timer: (callback, delayMs) => {
           const cancel = clock.timer(callback, delayMs);
@@ -8085,7 +8086,7 @@ void test("agent.prompt delivery sends bracketed paste, measured keys, and check
         paneId: "pane-a",
         text: multiline,
         delivery: scenario.delivery,
-      }, `delivery-${scenario.kind}-${scenario.delivery}`), world.link);
+      }, `delivery-${scenario.kind}-${scenario.delivery}-${"platform" in scenario ? scenario.platform : "win32"}`), world.link);
       while (replies(world.link).length === 0) await new Promise(setImmediate);
       assert.equal(replies(world.link)[0]?.outcome, "ok", `${scenario.kind} ${scenario.delivery}`);
       assert.equal((successfulResult(world.link) as { submission?: string }).submission, "confirmed");
@@ -8098,6 +8099,57 @@ void test("agent.prompt delivery sends bracketed paste, measured keys, and check
     }
   } finally {
     rmSync(geminiHome, { recursive: true, force: true });
+  }
+});
+
+void test("Windows Codex delivery flushes the paste before Enter if the turn ends and refuses to append behind a held send", async (context) => {
+  const rule = "─".repeat(60);
+  const screen = (body: string) => [rule, `\u001b[1m›\u001b[0m ${body}`, rule].join("\n");
+  const empty = screen("\u001b[2mAsk Codex to do anything\u001b[0m");
+  const text = "first message";
+  const draft = screen(text);
+  const agent = { agent: "codex", agent_status: "working", agent_session: { agent: "codex", value: "session-a" },
+    terminal_id: "term-a", pane_id: "pane-a" };
+  for (const scenario of ["turn ends before key", "held then plain", "held then image"] as const) {
+    const client = new FakeDaemonClient();
+    const addRead = (visible: string, occupant = agent) => {
+      client.enqueue("agent.get", { result: { agent: occupant } });
+      client.enqueue("pane.read", { result: { read: { text: visible } } });
+    };
+    const atRest = scenario === "turn ends before key";
+    client.enqueue("agent.get", { result: { agent } });
+    addRead(empty);
+    client.enqueue("pane.send_text", { result: { type: "ok" } });
+    addRead(draft);
+    addRead(draft, atRest ? { ...agent, agent_status: "done" } : agent);
+    client.enqueue("pane.send_keys", { result: { type: "ok" } });
+    if (atRest) addRead(empty);
+    else for (let read = 0; read < 3; read += 1) addRead(draft);
+    const clock = new FakeClock();
+    const world = actionWorld(client, { clock, platform: "win32",
+      attachments: { promptAttachments: { write: () => Promise.resolve(["C:\\tmp\\image.png"]),
+        remove: () => Promise.resolve(), forgetPane: () => Promise.resolve() } },
+      timer: (callback, delayMs) => {
+        const cancel = clock.timer(callback, delayMs);
+        if (delayMs <= 2_000) setImmediate(() => { clock.advance(delayMs); clock.runDueTimers(); });
+        return cancel;
+      },
+    });
+    const send = asking(world, context.signal);
+    assert.partialDeepStrictEqual(await send("agent.prompt", { paneId: "pane-a", text, delivery: "queue" }),
+      { outcome: "ok", result: { submission: atRest ? "confirmed" : "held" } });
+    if (!atRest) {
+      if (scenario === "held then image") client.enqueue("agent.get", { result: { agent } });
+      addRead(draft);
+      client.enqueue("agent.prompt", { result: { type: "agent_prompted", agent } });
+      assert.partialDeepStrictEqual(await send("agent.prompt", { paneId: "pane-a", text: "next message",
+        ...(scenario === "held then image" ? { attachments: [{ data: Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]).toString("base64") }] } : {}),
+      }), { outcome: "refused", reason: { code: "prompt-draft-present" } });
+    }
+    assert.deepEqual(client.calls.filter(call => call.written && call.method === "pane.send_keys").map(call => call.params.keys),
+      atRest ? [["right", "enter"]] : [["tab"]]);
+    assert.deepEqual(client.calls.filter(call => call.written && ["pane.send_text", "agent.prompt"].includes(call.method))
+      .map(call => call.params.text), [wrapBracketedPaste(text)]);
   }
 });
 
@@ -8302,7 +8354,7 @@ void test("delivery re-verifies agent after staging images and holds without key
     delivery: "queue",
   }, "switched-post-image"), switchedWorld.link);
   while (replies(switchedWorld.link).length === 0) await new Promise(setImmediate);
-  assert.equal((refusalReason(switchedWorld.link) as { code?: string } | undefined)?.code, "prompt-delivery-not-proven");
+  assert.equal((refusalReason(switchedWorld.link) as { code?: string } | undefined)?.code, "not-found");
   assert.deepEqual(removedPaths, ["C:\\tmp\\img1.png"]);
   assert.equal(switchedClient.calls.filter((call) => call.method === "pane.send_text" && call.written).length, 0);
 
