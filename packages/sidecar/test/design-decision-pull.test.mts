@@ -288,7 +288,7 @@ void test("kept follows distinguishes a pinned Codex model from an observed mode
 });
 
 void test("warm capture retries write failures and backs off incomplete votes", async context => {
-  const { state, proofsPath, read, candidates } = fixture(context);
+  const { state, proofsPath, read } = fixture(context);
   const warm = async (vote: unknown) => {
     const voted = Promise.withResolvers<unknown>();
     state.vote = () => voted.promise;

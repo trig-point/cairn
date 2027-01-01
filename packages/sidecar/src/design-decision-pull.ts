@@ -140,6 +140,16 @@ export function pullDesignDecisionReader(options: {
     if (cached && eligible(cached, authors)) return show(cached);
     const retainedStop = partial && eligible(partial, authors) ? show(partial) : undefined;
     const waiting = { ...retainedStop, reasons: [...retainedStop?.reasons ?? [], ...unreadDecision("Design decisions have not been read for this pull request").reasons], decisionsHash: current.hash };
+    const confirmCapture = async (stopped: AbortSignal): Promise<boolean> => {
+      const reply = await github.freshSource(owner, stopped, share).query({
+        query: READINESS_HEAD_QUERY.replace("baseRefOid", "baseRefOid title body"), variables: { owner, name, number: subject.number },
+      }).catch(error => { options.diagnostics(error); return undefined; });
+      if (reply === undefined || "failure" in reply || reply.errors.length > 0) return false;
+      const repository = record(reply.data.repository), pull = record(repository?.pullRequest);
+      return typeof repository?.nameWithOwner === "string" && repository.nameWithOwner.toLowerCase() === subject.repository.toLowerCase() &&
+        pull?.state === "OPEN" && pull.headRefOid === subject.commit && pull.baseRefName === subject.targetBranch &&
+        await pullTitleBodyDigest(pull.title, pull.body) === titleBodyDigest;
+    };
     const run = async (): Promise<DesignDecisionReading> => {
       const input = prepare(compared.files, pullText.title, pullText.body, current.decisions);
       if ("cause" in input) {
@@ -161,19 +171,9 @@ export function pullDesignDecisionReader(options: {
       const answer = show(reading);
       const [firstFamily, secondFamily] = models.map(pullModelFamily);
       const capturing = !incomplete && findings.some(finding => finding.kind === "follows");
-      let confirmed = false;
       const [firstEvidence, secondEvidence] = replies.map(reply => reply.modelEvidence);
-      if (capturing && input.complete && firstEvidence && secondEvidence) {
-        const reply = await github.freshSource(owner, stopped, share).query({
-          query: READINESS_HEAD_QUERY.replace("baseRefOid", "baseRefOid title body"), variables: { owner, name, number: subject.number },
-        }).catch(error => { options.diagnostics(error); return undefined; });
-        if (reply !== undefined && !("failure" in reply) && reply.errors.length === 0) {
-          const repository = record(reply.data.repository), pull = record(repository?.pullRequest);
-          confirmed = typeof repository?.nameWithOwner === "string" && repository.nameWithOwner.toLowerCase() === subject.repository.toLowerCase() &&
-            pull?.state === "OPEN" && pull.headRefOid === subject.commit && pull.baseRefName === subject.targetBranch &&
-            await pullTitleBodyDigest(pull.title, pull.body) === titleBodyDigest;
-        }
-      }
+      const confirmed = capturing && input.complete && firstEvidence && secondEvidence &&
+        await confirmCapture(stopped);
       const latestAuthors = currentAuthors();
       const readAt = now().toISOString();
       const follows: FollowsReading[] = !confirmed || !eligibleNow(latestAuthors) || !firstFamily || !secondFamily || !firstEvidence || !secondEvidence ? [] :
