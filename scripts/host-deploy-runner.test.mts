@@ -183,6 +183,35 @@ void test("registration makes a missing or outdated owned task", async () => {
   assert.deepEqual(result, { [runner.TASK_NAME]: "kept", [runner.RESUME_TASK_NAME]: "made" });
 });
 
+void test("registration resumes after changing the pointer before changing the task Node", async (context) => {
+  const root = scratch(context);
+  const { installRunner, readPointer } = await import("./host-deploy-pointer.mts");
+  const nodePath = join(root, "new-node");
+  const bundleHash = runner.runnerBundleHash();
+  let taskNode = join(root, "old-node");
+  let interrupted = true;
+  const read = (apply: boolean): Promise<Record<string, unknown>> => {
+    if (apply && interrupted) return Promise.reject(new Error("task update interrupted"));
+    if (apply) taskNode = nodePath;
+    return Promise.resolve({ [runner.TASK_NAME]: apply ? "made" : "needed", [runner.RESUME_TASK_NAME]: "kept" });
+  };
+  const refresh = () => installRunner(root, runner.runnerFiles(), bundleHash, nodePath, () => Promise.resolve());
+  await assert.rejects(runner.registerDeployTasks(read, refresh), /task update interrupted/u);
+  assert.equal(taskNode, join(root, "old-node"));
+  assert.equal(readPointer(root).current.nodePath, nodePath);
+  const starter = join(root, runner.RUNNER_FILENAME);
+  const exit = await new Promise<number>((resolve, reject) => {
+    const worker = new Worker(pathToFileURL(starter), { argv: ["self-test", bundleHash] });
+    worker.on("error", reject);
+    worker.on("exit", resolve);
+  });
+  assert.equal(exit, 0);
+  interrupted = false;
+  await runner.registerDeployTasks(read, refresh);
+  assert.equal(taskNode, nodePath);
+  assert.equal(readPointer(root).current.nodePath, nodePath);
+});
+
 void test("registration refuses before any writes when the second task is read-only", async () => {
   const calls: string[] = [];
   await assert.rejects(runner.registerDeployTasks(apply => {
@@ -4144,6 +4173,60 @@ void test("failed journal, facts and result writes refuse in preparation, never 
     assert.ok(receipt.journalCloseProblem?.file.endsWith("journal.json"));
     assert.match(receipt.journalCloseProblem?.howToEnd ?? "", /close-journal/u);
   }
+});
+
+void test("two scheduled starts claim and run the request once", async (context) => {
+  const { paths, steps } = harness(context, { ...goAt("dry"), track: "cairn" });
+  const fake = fakeIo();
+  fake.io.now = () => Date.parse(goAt("dry").issuedAt);
+  let announce: () => void = () => {};
+  let release: () => void = () => {};
+  context.after(() => release());
+  const started = new Promise<void>((resolve) => { announce = resolve; });
+  const proceed = new Promise<void>((resolve) => { release = resolve; });
+  const preflight = steps.preflight;
+  let preflights = 0;
+  steps.preflight = async (run) => {
+    preflights += 1;
+    if (preflights === 1) { announce(); await proceed; }
+    return preflight(run);
+  };
+  const first = runner.scheduledUpdate(paths, false, fake.io, steps);
+  try {
+    await Promise.race([started, first.then(() => { throw new Error("First start ended before preflight"); })]);
+    writeFileSync(paths.go, JSON.stringify({ ...goAt("dry"), track: "cairn", nodeId: "second" }));
+    const claims = readdirSync(paths.claims);
+    const receipts = readdirSync(paths.receipts.dry);
+    const scripts = fake.scripts.length;
+    const request = readFileSync(paths.go);
+    await runner.scheduledUpdate(paths, false, fake.io, steps);
+    assert.deepEqual(readdirSync(paths.claims), claims);
+    assert.deepEqual(readFileSync(paths.go), request);
+    assert.deepEqual(readdirSync(paths.receipts.dry), receipts);
+    assert.equal(fake.scripts.length, scripts);
+  } finally { release(); await first; }
+  assert.equal(readdirSync(paths.claims).length, 1);
+  assert.equal(readdirSync(paths.receipts.dry).filter((name) => name.endsWith(".json")).length, 1);
+});
+
+void test("a runner displaced before it takes the lock does no work", async (context) => {
+  const { paths } = harness(context, trackGo("cairn"));
+  const bundleHash = runner.runnerBundleHash();
+  const version = join(paths.root, "versions", bundleHash);
+  mkdirSync(version, { recursive: true });
+  for (const { name, source } of runner.runnerFiles()) {
+    if ([runner.RUNNER_FILENAME, runner.RUN_JOURNAL_FILENAME, runner.RUN_JOB_FILENAME].includes(name)) {
+      writeFileSync(join(version, name), readFileSync(source));
+    }
+  }
+  writeFileSync(join(paths.root, "host-deploy-pointer.mts"), readFileSync(new URL("./host-deploy-pointer.mts", import.meta.url)));
+  writeFileSync(join(paths.root, "pointer.json"), JSON.stringify({ current: { bundleHash, nodePath: process.execPath }, previous: null }));
+  let worked = false;
+  process.env.CAIRN_DEPLOY_START_ROOT = paths.root;
+  try {
+    await assert.rejects(runner.withRunLock(paths, () => { worked = true; return Promise.resolve(); }), /runner changed/u);
+    assert.equal(worked, false);
+  } finally { delete process.env.CAIRN_DEPLOY_START_ROOT; }
 });
 
 void test("the SQLite run lock reports busy in one line and is released when the holding process is killed", async (context) => {

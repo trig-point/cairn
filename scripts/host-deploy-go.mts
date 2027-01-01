@@ -21,7 +21,7 @@ import { WORKFLOW_AUTHOR } from "./build-release-rules.mts";
 import { dispatchReleasePages, publishDeployRelease, releasePagesOutcome, releasePublication } from "./deploy-release.mts";
 import { readMachine, record, watchdogProblems } from "./deploy-watchdog-machine.mts";
 import { isRunJournal, programRunProgress, type JournalDirection, type JournalEnd, type RunJournal } from "../packages/contract/src/run-journal.ts";
-import { agentProblems, CLAIMS_DIR, combineRunnerHashes, FORWARD_JOURNAL_STEPS, JOURNAL_DEAD_AFTER_MS, JOURNAL_FILE, RUNS_DIR, STOPPED_SUFFIX, runnerBundleHash, RUN_JOURNAL_FILENAME, RUN_JOB_FILENAME, RECOVERY_INTERVAL_MS, UPDATE_RUN_MS, BACKUP_TASK_PREFIX, EXIT_CODES, herdrFromLauncher, isDeployAccessVerification, JUDGE_WAIT_MS, matchesAccessVerification, parseAgents, parseGo, Refused, RESUME_TASK_NAME, RUN_TASK_MINUTES, SIGN_IN_MODE, signInModeProblem, STAGE, TASK_NAME, type Agent, type Go, type JudgeWait, type Track, type UpdateJournalStep } from "./host-deploy-runner.mts";
+import { agentProblems, CLAIMS_DIR, combineRunnerHashes, FORWARD_JOURNAL_STEPS, JOURNAL_DEAD_AFTER_MS, JOURNAL_FILE, RUNS_DIR, STOPPED_SUFFIX, runnerBundleHash, runnerFiles, RUN_JOURNAL_FILENAME, RUN_JOB_FILENAME, RECOVERY_INTERVAL_MS, UPDATE_RUN_MS, BACKUP_TASK_PREFIX, EXIT_CODES, herdrFromLauncher, isDeployAccessVerification, JUDGE_WAIT_MS, matchesAccessVerification, parseAgents, parseGo, Refused, RESUME_TASK_NAME, RUN_TASK_MINUTES, SIGN_IN_MODE, signInModeProblem, STAGE, TASK_NAME, type Agent, type Go, type JudgeWait, type Track, type UpdateJournalStep } from "./host-deploy-runner.mts";
 import { isMainModule as sharedIsMainModule } from "./main-module.mts";
 import { KEEP_BUILDS } from "./release-builds.mts";
 import { readSpawnEvidence, type SpawnEvidenceReading } from "./spawn-evidence.mts";
@@ -738,6 +738,11 @@ export function hostScriptWithHeader(script: string): string {
   return `$ErrorActionPreference='Stop';$ProgressPreference='SilentlyContinue'\n${ASCII_EMIT}${script}`;
 }
 
+export function installedRunnerHash(facts: Record<string, unknown>, expected: { start: string; reader: string }): string | null {
+  const actual = combineRunnerHashes(facts.runnerSha256, facts.journalSha256, facts.jobSha256);
+  return actual !== null && actual === facts.versionHash && facts.startSha256 === expected.start && facts.readerSha256 === expected.reader ? actual : null;
+}
+
 /** Runs one script on the host and returns the one object it emits. cmd.exe on the host caps the line at 8,191 characters. */
 export function hostJson(alias: string, operation: string, script: string, timeout = 120_000): Record<string, unknown> {
   const invocation = encodedInvocation(operation, hostScriptWithHeader(script));
@@ -779,6 +784,16 @@ function Hash($path){ if(Test-Path -LiteralPath $path -PathType Leaf){ "$((Get-F
 $staged=Hash ${literal(`${STAGE_ROOT_WIN}\\${targetStage}\\cairn-${target}.tar.gz`)}
 $rollback=Hash ${literal(`${STAGE_ROOT_WIN}\\${basename(rollback.stage)}\\cairn-${rollback.release}.tar.gz`)}
 Emit ([pscustomobject]@{utc=[DateTime]::UtcNow.ToString('o');runnerSha256=Hash (Join-Path $root 'host-deploy-runner.mts');journalSha256=Hash (Join-Path $root ${literal(RUN_JOURNAL_FILENAME)});execute=$runner.Actions[0].Execute;arguments=$runner.Actions[0].Arguments;runnerState=$runner.State.ToString();runnerLimit=[string]$runner.Settings.ExecutionTimeLimit;resumeState=[string]$resume.State;recoveryRegistered=$registered;jobSha256=Hash (Join-Path $root ${literal(RUN_JOB_FILENAME)});tasks=$tasks;agents=$agents;launcher=$launcher;served=$served;accessVerification=$health.accessVerification;staged=$staged;rollback=$rollback})`;
+}
+
+export function runnerFactsScript(): string {
+  return String.raw`${RUNNER_ROOT}
+$versionHash=$null; $versionRoot=$root
+try { $candidate=[string]((Get-Content -LiteralPath (Join-Path $root 'pointer.json') -Raw | ConvertFrom-Json).current.bundleHash)
+  if($candidate -cmatch '^[0-9a-f]{64}$'){ $versionHash=$candidate; $versionRoot=Join-Path $root "versions\$candidate" }
+} catch { $versionHash=$null }
+function Hash($path){ if(Test-Path -LiteralPath $path -PathType Leaf){ "$((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash)".ToLower() } else { $null } }
+Emit ([pscustomobject]@{versionHash=$versionHash;runnerSha256=Hash (Join-Path $versionRoot 'host-deploy-runner.mts');journalSha256=Hash (Join-Path $versionRoot ${literal(RUN_JOURNAL_FILENAME)});jobSha256=Hash (Join-Path $versionRoot ${literal(RUN_JOB_FILENAME)});startSha256=Hash (Join-Path $root 'host-deploy-runner.mts');readerSha256=Hash (Join-Path $root 'host-deploy-pointer.mts')})`;
 }
 
 /** One file for the host: `remote` is its sftp path and `final` the PowerShell expression for the same path. */
@@ -1382,8 +1397,13 @@ async function main(): Promise<number> {
   const { asset } = archive;
   const script = factsScript(track, targetStage, target, live);
   const { facts, skewMs, windows, spawnEvidence, readings } = readDeployFacts({ target, asset, mode, track, folder },
-    () => hostJson(alias, "host-deploy-facts", script));
+    () => ({ ...hostJson(alias, "host-deploy-facts", script), ...hostJson(alias, "host-deploy-runner", runnerFactsScript()) }));
   const repoRunnerSha256 = runnerBundleHash();
+  const startFiles = runnerFiles();
+  const startFile = startFiles.find(({ name }) => name === "host-deploy-start.mts");
+  const readerFile = startFiles.find(({ name }) => name === "host-deploy-pointer.mts");
+  if (startFile === undefined || readerFile === undefined) throw new Error("Runner launcher files are missing");
+  const expectedStart = { start: sha256(readFileSync(startFile.source)), reader: sha256(readFileSync(readerFile.source)) };
   const agents = track === "herdr" ? parseAgents(String(facts.agents)) : [];
   const { accessVerification } = facts;
   const gateFacts: GateFacts = {
@@ -1391,7 +1411,7 @@ async function main(): Promise<number> {
     checkConclusions: latestConclusion(JSON.parse(gh(`repos/${REPOSITORY}/commits/${target}/check-runs?check_name=${REQUIRED_CHECK}`)) as { check_runs: CheckRun[] }),
     compareStatus: String((JSON.parse(gh(`repos/${REPOSITORY}/compare/${target}...main`)) as { status: unknown }).status),
     processes: run("/bin/ps", ["-axo", "command="]).split("\n"),
-    runnerSha256: combineRunnerHashes(facts.runnerSha256, facts.journalSha256, facts.jobSha256), recoveryRegistered: facts.recoveryRegistered === true, repoRunnerSha256, runnerAction: { execute: String(facts.execute), arguments: String(facts.arguments) },
+    runnerSha256: installedRunnerHash(facts, expectedStart), recoveryRegistered: facts.recoveryRegistered === true, repoRunnerSha256, runnerAction: { execute: String(facts.execute), arguments: String(facts.arguments) },
     windows, spawnEvidence, archiveSha256: asset.digest, accessVerification,
   };
   const problems = [...gateProblems(gateFacts), ...watchdogProblems(machinePath, statePath, Date.now())];

@@ -40,6 +40,20 @@ const facts = (candidate = target): GateFacts => ({
   spawnEvidence: { kind: "receipt", path: join("spawn-evidence", candidate + ".json"), receipt: { ...spawnReceipt, sha: candidate, installedBuildSha: candidate } },
 });
 
+void test("the sender accepts the version named by the pointer", () => {
+  const runnerSha256 = sha256(Buffer.from("runner"));
+  const journalSha256 = sha256(Buffer.from("journal"));
+  const jobSha256 = sha256(Buffer.from("job"));
+  const versionHash = sha256(Buffer.from(runnerSha256 + journalSha256 + jobSha256));
+  const expected = { start: sha256(Buffer.from("start")), reader: sha256(Buffer.from("reader")) };
+  const reading = { runnerSha256, journalSha256, jobSha256, versionHash, startSha256: expected.start, readerSha256: expected.reader };
+  assert.equal(hostDeploy.installedRunnerHash(reading, expected), versionHash);
+  assert.deepEqual(gateProblems({ ...facts(), runnerSha256: hostDeploy.installedRunnerHash(reading, expected), repoRunnerSha256: versionHash }), []);
+  assert.match(gateProblems({ ...facts(), runnerSha256: hostDeploy.installedRunnerHash({ ...reading, versionHash: null }, expected), repoRunnerSha256: versionHash }).join("\n"), /node scripts\/host-deploy-runner\.mts register/u);
+  assert.equal(hostDeploy.installedRunnerHash({ ...reading, runnerSha256: null }, expected), null);
+  assert.equal(hostDeploy.installedRunnerHash({ ...reading, startSha256: runnerSha256 }, expected), null);
+});
+
 void test("the Windows deploy gates require Linux CI, Windows CI and spawn evidence", () => {
   const clean = facts();
   const dispatch = `gh api --silent repos/trig-point/cairn/git/ref/tags/nightly-${target} || gh api --silent repos/trig-point/cairn/git/refs -f ref=refs/tags/nightly-${target} -f sha=${target}; ` +
