@@ -2070,7 +2070,7 @@
       "from": "sidecar-tracked-work",
       "to": "sidecar-feed",
       "kind": "call",
-      "label": "Says which lanes are in review or finished",
+      "label": "Says which lanes are in review, waiting for a batch, or finished",
       "pointers": [
         {
           "path": "packages/sidecar/src/tracked-work-review-stamp.ts",

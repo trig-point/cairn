@@ -124,12 +124,33 @@ void test("GitHub queue states and unread checks never imply a batch wait", asyn
   }
   const { reader } = setup({ respond: (call) => Response.json(answer(call, (body) => {
     Object.assign(pull(body), { state: "OPEN", isDraft: false, headRefOid: oid, mergeQueueEntry: { state: "QUEUED" },
-      commits: { nodes: [{ commit: { oid, statusCheckRollup: null } }] } });
+      commits: { nodes: [{ commit: { oid, statusCheckRollup: { state: "PENDING", contexts: { totalCount: 1, nodes: [
+        { __typename: "CheckRun", databaseId: 45, name: "Mergify Merge Queue", title: "Waiting for a checks slot", status: "IN_PROGRESS",
+          conclusion: null, checkSuite: { app: { databaseId: 10562 }, workflowRun: null } },
+      ] } } } }] } });
     body.errors = [{ type: "FORBIDDEN", message: "No access to checks", path: ["pr0", "pullRequest", "commits", "nodes", "0", "commit", "statusCheckRollup"] }];
     return body;
   })) });
   const unread = (await reader.readPrStatuses([cairn(2710)], new AbortController().signal)).reads.get(refKey(cairn(2710)))!.result;
   assert.equal(unread.outcome === "read" ? unread.snapshot.queueStep : unread.outcome, undefined);
+});
+
+void test("a queue entry error leaves passed and failed checks readable", async () => {
+  const oid = "a".repeat(40);
+  const target = ref("example/project#42");
+  const results = await Promise.all(["SUCCESS", "FAILURE"].map(async (state) => {
+    const { reader } = setup({ respond: (call) => Response.json(answer(call, (body) => {
+      body.data.pr0 = { nameWithOwner: "example/project", databaseId: 17, isArchived: false, pullRequest: { number: 42 } };
+      Object.assign(pull(body), { state: "OPEN", isDraft: false, headRefOid: oid, mergeQueueEntry: null,
+        commits: { nodes: [{ commit: { oid, statusCheckRollup: { state, contexts: { totalCount: 1,
+          nodes: [{ __typename: "StatusContext", context: "checks", state }] } } } }] } });
+      body.errors = [{ type: "FORBIDDEN", message: "Queue unavailable", path: ["pr0", "pullRequest", "mergeQueueEntry"] }];
+      return body;
+    })) });
+    const result = (await reader.readPrStatuses([target], new AbortController().signal)).reads.get(refKey(target))!.result;
+    return result.outcome === "read" ? result.snapshot.checks : result.outcome;
+  }));
+  assert.deepEqual(results, ["passed", "failed"]);
 });
 
 const outcomeOf = (reads: Awaited<ReturnType<ReturnType<typeof setup>["read"]>>, target: ExternalRef) => {

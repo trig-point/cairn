@@ -830,7 +830,7 @@ function interpretStatus(pull: Fields, repositoryRef: ExternalRef, errors: reado
   const head = Array.isArray(nodes) && nodes.length === 1 ? record(record(nodes[0])?.commit) : undefined;
   if (pull.state === "OPEN" && head === undefined) return failed("malformed-response", readAt);
   const rollup = head?.statusCheckRollup;
-  const read = head?.oid === pull.headRefOid ? headChecksOf(rollup, errors) : undefined;
+  const read = head?.oid === pull.headRefOid ? headChecksOf(rollup, errors.filter(rollupError)) : undefined;
   const queue = queueStepFromRollup(pull, rollup, read !== undefined && !errors.some(rollupError), !errors.some(queueError), unknownTitle);
   const checks = read === undefined ? "unknown" : read.state === "running" ? "pending" : read.state;
   const state = typeof pull.state === "string" && ["OPEN", "CLOSED", "MERGED"].includes(pull.state) ? pull.state.toLowerCase() : null;

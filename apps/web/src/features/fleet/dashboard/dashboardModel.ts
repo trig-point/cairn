@@ -4,7 +4,7 @@ import { formatQuietAge, formatQuietAgeOrBlank } from "../../../shared/chromeFor
 import { needsYouItems } from "../../../shared/fleet/derive.ts";
 import { launchPartsForRow, launchSourceText } from "../../../shared/fleet/launchText.ts";
 import type { AgentRow, MachineFeed, NeedsYouItem } from "../../../shared/fleet/model.ts";
-import { isInReview, type StatusTone } from "../../../shared/fleet/statusWord.ts";
+import type { StatusTone } from "../../../shared/fleet/statusWord.ts";
 import { agentWord, unsaidText } from "../railCardWords.ts";
 import type { RailGroupsDocument } from "../railGroups.ts";
 import { placeRailGroups, type RailUnit } from "../railGroupsPlacement.ts";
@@ -107,7 +107,7 @@ export function cardStatus(card: DashboardCard, lanes?: readonly AgentRow[]): Ca
   const { word, tone, title } = status;
   // A pull request and working lanes take no age, which leaves the name its room on a phone.
   const activity = status.run !== undefined ? { time: status.run.age, stale: false }
-    : lanesText !== "" || isInReview(row) ? { time: "", stale: false }
+    : lanesText !== "" || word === "in PR" || word === "waiting for batch" ? { time: "", stale: false }
     : activityTime(row);
   return { word, tone, title, unsaid: unsaidText(status, true), lanesText, ...activity, stuck: isStartingAgentStuck(row) };
 }
