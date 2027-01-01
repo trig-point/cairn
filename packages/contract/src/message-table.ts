@@ -2020,6 +2020,7 @@ export const wireMessageTable = {
               // Absent when the agent was named for the pull request.
               ticket: { ...requiredIdentifier, optional: true },
             } } },
+            authorship: { kind: "schema", module: "../pull-request-agent.ts", schema: "pullRequestAuthorshipSchema", type: "PullRequestAuthorship", optional: true },
             reason: { kind: "string", optional: true },
           },
           named: { repository: requiredIdentifier, name: requiredIdentifier, node: requiredIdentifier },

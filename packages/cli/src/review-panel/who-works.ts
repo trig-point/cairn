@@ -22,25 +22,27 @@ export async function whoWorks({ git, baseRemote, targetBranch, head }: Target, 
     const answer = await ask({ repository, headOid: head, baseBranch: targetBranch }, signal);
     if (answer.kind !== "answer") {
       const reason = answer.kind === "error" ? answer.detail : "unexpected reply from the host";
-      return { kind: "start", record: { ...asked, repository, state: "not-known", reason } };
+      return { kind: "start", record: { ...asked, repository, state: "not-known", reason, authorship: { kind: "not-known", reason } } };
     }
     if (answer.state === "nobody" && answer.number !== undefined) return { kind: "nobody", message: nobodyWorks(answer.repository, answer.number) };
     return { kind: "start", record: { ...asked, ...recordOf(answer) } };
   } catch (error) {
-    return { kind: "start", record: { ...asked, state: "not-known", reason: whyNotAsked(error, signal) } };
+    const reason = whyNotAsked(error, signal);
+    return { kind: "start", record: { ...asked, state: "not-known", reason, authorship: { kind: "not-known", reason } } };
   }
 }
 
-function recordOf({ repository, state, number, agents: [agent], reason }: Extract<PullRequestAgentResultMessage["result"], { kind: "answer" }>) {
+function recordOf({ repository, state, number, agents: [agent], reason, authorship }: Extract<PullRequestAgentResultMessage["result"], { kind: "answer" }>): Omit<PullRequestAgentRecord, "commit" | "askedAt"> {
   // Nobody without a number names no pull request to refuse for.
   return { repository, state: state === "nobody" ? "not-known" as const : state,
+    authorship: authorship ?? { kind: "not-known", reason: reason || "The host did not report author companies" },
     ...number !== undefined && { number }, ...reason !== undefined && { reason },
     ...agent && { agent: agent.name, machine: agent.node, ...agent.ticket !== undefined && { ticket: agent.ticket } } };
 }
 
 function whyNotAsked(error: unknown, signal: AbortSignal): string {
   if (signal.aborted) return "the host did not answer in time";
-  return error instanceof Error ? error.message : "the host was not asked";
+  return error instanceof Error && error.message.trim() ? error.message : "the host was not asked";
 }
 
 const nobodyWorks = (repository: string, number: number): string => [

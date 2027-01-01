@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { githubRepositoryNameSchema } from "./github-pull-request.ts";
+import { pullRequestAuthorshipSchema } from "./pull-request-agent.ts";
 import { APPROACH_WORDS, noPanelHeadSchema, normalizeTicketKey, REVIEW_COUNT_RESULTS, REVIEW_TOUCHES, sourceSnapshotSchemas } from "./tracked-work.ts";
 import { currentEnvelopeVersion, extractMachineVerdict, isISO8601DateTime, museRefusalStatuses, panelSeatVerdict, REVIEW_COMPANY_NAMES, type ReviewCompany } from "./review-panel.ts";
 import { reviewSettingsUsedSchema } from "./review-model-settings.ts";
@@ -274,6 +275,7 @@ export const pullRequestAgentRecord = z.strictObject({
   // The ticket through which the agent was found; without it the agent was named.
   ticket: z.string().optional(),
   reason: z.string().optional(),
+  authorship: pullRequestAuthorshipSchema.optional(),
 });
 export type PullRequestAgentRecord = z.output<typeof pullRequestAgentRecord>;
 

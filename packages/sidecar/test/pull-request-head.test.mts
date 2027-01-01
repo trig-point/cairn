@@ -75,7 +75,7 @@ const nobody: PullRequestAgentResultMessage["result"] = { kind: "answer", reposi
 const lane = (name: string, ticket: string | undefined, more: object = {}) => ({ nodeId: "m1", message: { name, agentName: name, role: "lane",
   ...ticket === undefined ? {} : { ticket: { status: "known", key: ticket } }, ...more } });
 
-async function ask(tracked: { store(): TrackedWorkStore | undefined } | undefined, lanes: ReturnType<typeof lane>[], { openedAt = at(-1), numbers = [5], answers = {} }:
+async function askResult(tracked: { store(): TrackedWorkStore | undefined } | undefined, lanes: ReturnType<typeof lane>[], { openedAt = at(-1), numbers = [5], answers = {} }:
   { openedAt?: string; numbers?: number[]; answers?: Record<number, PullRequestAgentResultMessage["result"]> } = {}) {
   const result = await findPullRequestAgent({ tracked: () => tracked,
     fleet: () => ({ roster: lanes as unknown as FleetReading["roster"], stamping: new Set(["m1"]), notReporting: new Map() }),
@@ -83,8 +83,21 @@ async function ask(tracked: { store(): TrackedWorkStore | undefined } | undefine
     agents: { dispatch: ({ number }) => Promise.resolve(answers[number] ?? nobody) } },
   { type: "pull-request-agent.find", requestId: "r", repository: REPOSITORY, headOid: HEAD, baseBranch: "main" }, "m1");
   assert.ok(result.kind === "answer");
+  return result;
+}
+
+async function ask(...args: Parameters<typeof askResult>) {
+  const result = await askResult(...args);
   return [result.state, result.number, result.reason, result.agents[0]?.name];
 }
+
+void test("an unread ticket makes saved authors incomplete when a lane may still work", async context => {
+  const store = linked(context);
+  const answer = await askResult({ store: () => store }, [lane("early", "CAI-2")], {
+    answers: { 5: { ...nobody, authorship: { kind: "complete", companies: ["anthropic"] } } },
+  });
+  assert.deepEqual(answer.authorship, { kind: "incomplete", companies: ["anthropic"], reason: "a lane's ticket links were not read since the pull request opened" });
+});
 
 void test("only a running lane whose ticket the host has not seen through keeps nobody away", async (context) => {
   const store = linked(context);

@@ -899,7 +899,7 @@
       "name": "Tracked work",
       "technology": "TypeScript, webhook listener",
       "description": "Builds the Tracked Work page from Linear and GitHub reads and webhooks. Records pull request verification packets.",
-      "details": "Reads Linear projects, initiatives, tickets and requirements. Follows repository renames. Stores PR bases, reviews, tokens, merges, checks, ready waits, next steps, PR agents, end reasons, ready order and commits. Refreshes on loopback webhooks. Settings manages connections. Directors register projects, set orchestrators and adjust board and project workflow settings. Checks tickets against decisions with local review seats. Batches linked ticket reads and tells the director when every linked ticket is canceled or missing. Notifies orchestrators and marks lane progress.",
+      "details": "Reads Linear projects, initiatives, tickets and requirements. Follows repository renames. Stores PR bases, reviews, tokens, merges, checks, ready waits, next steps, PR agents, end reasons, ready order and commits. Keeps author companies and ticket author session links in SQLite. Refreshes on loopback webhooks. Directors register projects, set orchestrators and adjust workflow settings. Checks tickets against decisions with local review seats. Batches ticket reads and tells the director if every linked ticket is canceled or missing. Notifies orchestrators and marks lane progress.",
       "parent": "sidecar",
       "pointers": [
         {
@@ -925,6 +925,10 @@
         {
           "path": "packages/sidecar/src/named-director.ts",
           "symbol": "export function checkNamedDirector("
+        },
+        {
+          "path": "packages/sidecar/src/pull-request-agents.ts",
+          "symbol": "export class PullRequestAgents"
         }
       ]
     },
@@ -3183,7 +3187,7 @@
       "from": "cli",
       "to": "sidecar-uplink",
       "kind": "websocket",
-      "label": "Review panel: who works on the pull request?",
+      "label": "Reads pull request workers and author companies",
       "pointers": [
         {
           "path": "packages/host-service/src/pull-request-agent-client.ts",
