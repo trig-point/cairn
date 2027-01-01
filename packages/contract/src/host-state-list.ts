@@ -189,7 +189,7 @@ const hex = (value: unknown, length: number): value is string =>
 async function updateDecisionIsOpen(path: string, onError: (error: unknown) => void): Promise<boolean> {
   try {
     const { word } = JSON.parse(await readFile(path, "utf8")) as { word?: unknown };
-    if (word !== "open" && word !== "go back") throw new Error("Invalid host update decision");
+    if (word !== "open" && word !== "go back" && word !== "pending failure") throw new Error("Invalid host update decision");
     return word === "open";
   } catch (error) {
     if (errorCode(error) !== "ENOENT") onError(error);

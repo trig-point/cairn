@@ -29,6 +29,7 @@ const stagedContainer = z.strictObject({ name, sourceId: dockerId, createdId: do
 export const gatewayMoveStateSchema = stateIdentity.extend({
   version: z.literal(1),
   held: z.array(heldGateway).readonly().optional(),
+  packHelper: z.strictObject({ name, sourceId: dockerId }).optional(),
   unpacked: unpackedGateway.optional(),
   containers: z.array(stagedContainer).readonly().optional(),
 });

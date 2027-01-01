@@ -894,8 +894,8 @@
       "kind": "part",
       "name": "Tracked work",
       "technology": "TypeScript, webhook listener",
-      "description": "Builds the Tracked Work page from Linear and GitHub reads and webhooks.",
-      "details": "Reads Linear projects, initiatives, tickets and requirements. Follows repository renames. Stores PR bases, reviews, tokens, merges, checks, ready waits, next steps, PR agents, end reasons, ready order and commits. Refreshes on loopback webhooks. Settings manages connections. Directors register projects, set orchestrators and adjust board settings. Checks tickets against decisions with local review seats. Batches linked ticket reads and tells the director when every linked ticket is canceled or missing. Notifies orchestrators and marks lane progress.",
+      "description": "Builds the Tracked Work page from Linear and GitHub reads and webhooks. Records pull request verification packets.",
+      "details": "Reads Linear projects, initiatives, tickets and requirements. Follows repository renames. Stores PR bases, reviews, tokens, merges, checks, ready waits, next steps, PR agents, end reasons, ready order and commits. Refreshes on loopback webhooks. Settings manages connections. Directors register projects, set orchestrators and adjust board and project workflow settings. Checks tickets against decisions with local review seats. Batches linked ticket reads and tells the director when every linked ticket is canceled or missing. Notifies orchestrators and marks lane progress.",
       "parent": "sidecar",
       "pointers": [
         {
@@ -1363,7 +1363,7 @@
       "from": "web",
       "to": "sidecar-web-server",
       "kind": "http",
-      "label": "Local sign-in and local or web device confirmation",
+      "label": "Local sign-in and device checks, including workflow sends",
       "pointers": [
         {
           "path": "apps/web/src/features/transport/localSignIn.ts",
@@ -1384,6 +1384,10 @@
         {
           "path": "apps/web/src/features/person-check/ConfirmPerson.tsx",
           "symbol": "export async function confirmPerson("
+        },
+        {
+          "path": "apps/web/src/features/workflow-changes/requests.ts",
+          "symbol": "export async function pressSend("
         },
         {
           "path": "packages/sidecar/src/person-check-http.ts",
@@ -1920,7 +1924,7 @@
       "from": "sidecar-web-server",
       "to": "github",
       "kind": "http",
-      "label": "Creates apps, reads installations, sends a pressed change",
+      "label": "Creates apps, reads installations, sends confirmed changes",
       "pointers": [
         {
           "path": "packages/sidecar/src/github-app.ts",
@@ -2032,6 +2036,23 @@
         {
           "path": "packages/sidecar/src/director-role.ts",
           "symbol": "export function createBoardOrchestratorRoleHandler("
+        }
+      ]
+    },
+    {
+      "id": "tracked-verification-packets",
+      "from": "sidecar-tracked-work",
+      "to": "fleet-state",
+      "kind": "file",
+      "label": "Appends evidence to .verification-packets.sqlite",
+      "pointers": [
+        {
+          "path": "packages/sidecar/src/readiness-packet-producers.ts",
+          "symbol": "export function recordPullVerification("
+        },
+        {
+          "path": "packages/sidecar/src/verification-packets-store.ts",
+          "symbol": "export class VerificationPacketsStore {"
         }
       ]
     },

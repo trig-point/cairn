@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test, { after, before } from "node:test";
 import { chromium, type Browser, type Page, type Route } from "playwright";
 import { GEMINI_HELIUM_MODELS, REVIEW_MODEL_SETTINGS_PATH, defaultReviewModelSettings, type LaunchModels, type ReviewModelSettings } from "@cairn/contract";
+import { deepseekReviewModelId, glmReviewModelId, kimiReviewModelId, qwenReviewModelId } from "@cairn/contract/review-panel";
 import { sharedWebTestServerUrl } from "./support/shared-web-test-server.mts";
 import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
 const READ_AT = "2026-12-28T20:00:00.000Z";
@@ -118,17 +119,18 @@ void test("defaults, immediate saves, undo, conflict recovery and plain validati
     await changeAndSaved(page, async () => { await rowTwoModel.fill("gpt-custom-9"); await rowTwoModel.press("Enter"); });
     assert.equal((host.writes.at(-1)?.body.document as ReviewModelSettings).full[1]?.model, "gpt-custom-9");
     const fast = list(page, "Fast review");
+    const addedFastRow = defaults.fast.length + 1;
     await fast.getByRole("button", { name: "Add row" }).click();
     await changeAndSaved(page, async () => {
       await fast.getByRole("combobox", { name: "New Fast review model" }).fill("gpt-custom-2");
       await fast.getByRole("button", { name: "Add", exact: true }).click();
     });
-    assert.equal((host.writes.at(-1)?.body.document as ReviewModelSettings).fast.length, 3);
-    await changeAndSaved(page, () => fast.getByRole("button", { name: "Remove Fast review row 3" }).click());
-    assert.equal((host.writes.at(-1)?.body.document as ReviewModelSettings).fast.length, 2);
+    assert.equal((host.writes.at(-1)?.body.document as ReviewModelSettings).fast.length, addedFastRow);
+    await changeAndSaved(page, () => fast.getByRole("button", { name: `Remove Fast review row ${addedFastRow}` }).click());
+    assert.equal((host.writes.at(-1)?.body.document as ReviewModelSettings).fast.length, defaults.fast.length);
     await changeAndSaved(page, () => review(page).getByRole("button", { name: "Undo" }).click());
     assert.equal(host.writes.at(-1)?.body.undo, true);
-    assert.equal(await fast.getByRole("combobox", { name: "Fast review row 3 model" }).inputValue(), "gpt-custom-2");
+    assert.equal(await fast.getByRole("combobox", { name: `Fast review row ${addedFastRow} model` }).inputValue(), "gpt-custom-2");
     host.revision = revisionOf(++host.counter);
     host.offerMissing = true;
     const fastEffort = fast.getByRole("combobox", { name: "Fast review row 1 effort" });
@@ -146,9 +148,20 @@ void test("defaults, immediate saves, undo, conflict recovery and plain validati
     await changeAndSaved(page, () => review(page).getByRole("button", { name: "Retry save" }).click());
     assert.equal(host.doc?.fast[0]?.effort, "medium");
     const writesBeforeFloor = host.writes.length;
-    for (const row of [4, 9, 10]) {
-      await changeAndSaved(page, () => full.getByRole("switch", { name: `Full review row ${row} on` }).click()); }
-    await full.getByRole("switch", { name: "Full review row 13 on" }).click();
+    const switchFor = (model: string) => {
+      const index = (host.doc ?? defaults).full.findIndex((row) => row.provider === "gateway" && row.model === model);
+      assert.notEqual(index, -1, model);
+      return full.getByRole("switch", { name: `Full review row ${index + 1} on` });
+    };
+    for (const model of [glmReviewModelId, deepseekReviewModelId, kimiReviewModelId]) {
+      const toggle = switchFor(model);
+      assert.equal(await toggle.isChecked(), true, model);
+      await changeAndSaved(page, () => toggle.click());
+      assert.equal(host.doc?.full.find((row) => row.provider === "gateway" && row.model === model)?.on, false);
+    }
+    const qwen = switchFor(qwenReviewModelId);
+    assert.equal(await qwen.isChecked(), true);
+    await qwen.click();
     await review(page).getByRole("alert").filter({ hasText: "Full review needs at least 5 models" }).waitFor();
     const conventions = review(page).getByRole("combobox", { name: "Conventions model" });
     await conventions.fill("claude-sonnet-latest");
@@ -158,7 +171,7 @@ void test("defaults, immediate saves, undo, conflict recovery and plain validati
     assert.match(errors, /Full review needs at least 5 models/u);
     assert.doesNotMatch(errors, /\b(seat|roster|pin|pinned)\b/iu);
     assert.equal(host.writes.length, writesBeforeFloor + 3);
-    assert.equal(await full.getByRole("switch", { name: "Full review row 13 on" }).isChecked(), false);
+    assert.equal(await qwen.isChecked(), false);
     await conventions.fill("bad model"); await conventions.press("Enter");
     assert.match(await review(page).getByRole("alert").innerText(), /^Enter a valid model name\nFull review needs at least 5 models$/u);
   } finally { await close(); }

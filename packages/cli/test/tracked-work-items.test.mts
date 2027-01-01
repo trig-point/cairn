@@ -414,7 +414,8 @@ void test("tracked-work show prints a failed plan read", { timeout: BACKUP_TEST_
   const page = trackedWorkSamplePage("tracker");
   if (page.selection.kind !== "project") return assert.fail("no sample project");
   const failedReads = [{ read: "keel" as const, subject: "example-plan", failure: "keel-rejected:duplicate-ticket" }];
-  const encoded = encodeTrackedWorkSummary({ ...page, selection: { kind: "project", detail: { ...page.selection.detail, failedReads, notes: [], keelNotes: { notInKeel: 0 },
+  const workflow = { statuses: [], problems: [{ kind: "status" as const, text: "Missing status" }, { kind: "read" as const, text: "Workflow not read" }, { kind: "access" as const, owner: "example", text: "Duplicate access" }] };
+  const encoded = encodeTrackedWorkSummary({ ...page, selection: { kind: "project", detail: { ...page.selection.detail, failedReads, workflow, noAccess: ["example"], notes: [], keelNotes: { notInKeel: 0 },
     completed: { count: 0, list: { rows: 0, revision: "A".repeat(22) }, latest: null }, pullRequests: { distinct: 0, list: { rows: 0, revision: "B".repeat(22) } } } } });
   if (!encoded.ok) return assert.fail(encoded.detail);
   const secret = randomBytes(32).toString("base64url");
@@ -423,6 +424,9 @@ void test("tracked-work show prints a failed plan read", { timeout: BACKUP_TEST_
   context.after(plane.close);
   const shown = await (await member(context, plane.endpoint.url, secret))("show", page.rail[0]!.itemId);
   assert.ok(shown.out.includes("Keel example-plan not read: keel-rejected:duplicate-ticket"), shown.err.join("\n"));
+  assert.ok(shown.out.includes("Missing status"));
+  assert.ok(shown.out.includes("Workflow not read"));
+  assert.ok(!shown.out.includes("Duplicate access"));
 });
 
 /** `show` ends with its second read; a fake host that only has a summary makes that line say it was not read. */
@@ -643,6 +647,16 @@ void test("tracked-work show prints why the next step is next, or why none is", 
     const shown = await show("show", page.rail[0]!.itemId);
     assert.deepEqual(itemLines(shown.out).filter(out => /^(?:Next|Nothing)/u.test(out)), [line], shown.err.join("\n"));
   }
+});
+
+void test("tracked-work workflow-setting reads, changes and clears a project on the host", SOCKET, async context => {
+  const { cairn, onHost, itemId } = await hostWithItem(context);
+  const value = { kind: "repository", repository: "example/repo" };
+  assert.deepEqual((await onHost("workflow-setting", itemId)).out, [JSON.stringify({ current: null, previous: null })]);
+  assert.deepEqual((await onHost("workflow-setting", itemId, "--value", JSON.stringify(value))).out, [JSON.stringify({ current: value, previous: null })]);
+  assert.deepEqual((await onHost("workflow-setting", itemId, "--value", "null")).out, [JSON.stringify({ current: null, previous: value })]);
+  assert.equal((await onHost("workflow-setting", itemId, "--value", '{"kind":"repository","repository":"bad"}')).code, 1);
+  assert.equal((await cairn("workflow-setting", itemId)).code, 1);
 });
 
 // Purpose: the command crosses the host's own connection to a real host, and a member machine has no such connection.

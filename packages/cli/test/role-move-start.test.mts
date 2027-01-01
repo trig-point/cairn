@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, win32 } from "node:path";
 import test, { type TestContext } from "node:test";
 import { resolveConfigFilePath } from "@cairn/contract/config";
+import { CAIRN_COMMANDS } from "@cairn/contract/command-help";
 import { nodeConfigWriteOperations } from "@cairn/contract/config-writer";
 import type { RetryClock } from "@cairn/contract/connect-retry";
 import { HOST_MOVE_FILE_NAME, writeHostMove } from "@cairn/contract/host-move";
@@ -133,12 +134,15 @@ async function setup(context: TestContext) {
 
 void test("role-move start refuses in one sentence and writes nothing when the role has no registered steps", async (context) => {
   const { environment, lines, warnings, registeredSpecs, manager } = await setup(context);
-  const code = await runRoleMoveCommand(["start", "--role", "host", "--to", "new-host"], {
-    environment, platform: "darwin", nodeProgram: "/opt/node/bin/node", cliPath: "/opt/cairn/bin.js",
-    manager, print: (line) => { lines.push(line); }, warn: (line) => { warnings.push(line); },
-  });
-  assert.equal(code, 1);
-  assert.deepEqual(warnings, ["Moving host is not available yet."]);
+  for (const role of ["host", "gateways"] as const) {
+    const code = await runRoleMoveCommand(["start", "--role", role, "--to", "new-host"], {
+      environment, platform: "darwin", nodeProgram: "/opt/node/bin/node", cliPath: "/opt/cairn/bin.js",
+      manager, print: (line) => { lines.push(line); }, warn: (line) => { warnings.push(line); },
+    });
+    assert.equal(code, 1);
+    assert.deepEqual(warnings.splice(0), [`Moving ${role} is not available yet.`]);
+  }
+  assert.equal(CAIRN_COMMANDS.get("role-move start")?.[0], "Reports that moving the host or gateways is unavailable.");
   assert.deepEqual(lines, []);
   assert.equal(registeredSpecs.length, 0);
   assert.equal(existsSync(resolveProgramRunPath(ROLE_MOVE_RUN, environment)), false);

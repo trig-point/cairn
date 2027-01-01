@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
 import { renderGeneratedFiles } from "../scripts/generator.mts";
+import { checkCommandReference, commandReferencePath, renderCommandReference } from "../scripts/command-reference.mts";
+import { CAIRN_COMMANDS, CAIRN_COMMANDS_WITHOUT_OPERANDS } from "../src/command-help.ts";
 import {
   type WireMessageTable,
 } from "../src/message-table.ts";
@@ -13,6 +15,81 @@ type GeneratedSchema = {
     | { success: true; data: Record<string, unknown> }
     | { success: false };
 };
+
+void test("the command reference check accepts the generated page and rejects a missing command", () => {
+  const generated = renderCommandReference();
+  const withoutCommand = new Map(CAIRN_COMMANDS);
+  withoutCommand.delete("lane start");
+  assert.equal(checkCommandReference(generated, generated), true);
+  assert.equal(checkCommandReference(renderCommandReference(withoutCommand), generated), false);
+  assert.deepEqual([CAIRN_COMMANDS.get("agent report")?.[0], CAIRN_COMMANDS.get("role-move start")?.[0]],
+    ["Agent hooks attempt to pass a status report to the local relay.", "Reports that moving the host or gateways is unavailable."]);
+  assert.deepEqual(CAIRN_COMMANDS.get("tracked-work workflow-setting"), ["Reads or changes a project's post-merge statuses or workflow repository.",
+    "tracked-work-states.md#project-post-merge-settings", ["anyone on this machine"], "host", { kind: "restriction", text: "Requires a tracked project item ID." }]);
+  assert.equal(CAIRN_COMMANDS_WITHOUT_OPERANDS.has("tracked-work workflow-setting"), false);
+  const restrictions = [
+    ["lane resume", "Muse sessions can resume only on macOS."],
+    ["lane pull-request", "A lane names only itself, needs a ticket unless it opened the pull request, and cannot replace a running worker lane. An orchestrator names itself or its lanes; a director names any agent."],
+    ["lane stop", "An orchestrator stops its lanes; the named director stops agents under it or in its crews, including orchestrators. Nobody can stop themselves or a director."],
+    ["agent send", "A lane writes up its chain; an orchestrator writes to its agents, other orchestrators or the director. The named director writes to any other agent; repeat an ID from the same pane and machine."],
+    ["director post", "The agent needs a saved role; its machine's crew, if set, must match the crew of the director's machine."],
+    ["director status", "Saving needs a saved role; the agent's machine crew, if set, must match the crew of the director's machine. Only the named director reads statuses."],
+    ...["director read", "director ack", "director escalate", "director crew remove"]
+      .map(name => [name, "Only the named director can use this command."]),
+    ...["director role set", "director role clear"].map(name => [name, "Only the named director can use this command. The director cannot change its own role or one set by you."]),
+    ["director crew add", "Only the named director can add an orchestrator it started. If the orchestrator's machine has a crew, it must match the crew of the director's machine."],
+    ...["agent inbox read", "agent inbox ack"].map(name => [name, "An agent can use only its own inbox from its machine."]),
+    ["workflow-change send", "The caller must be in a registered agent pane."],
+    ["workflow-change list", "A registered agent can see only its own changes on the machine that submitted them."],
+    ["workflow-change withdraw", "A registered agent can withdraw only its own changes from the machine that submitted them."],
+    ...["decision add", "decision build", "decision pivot"].map(name => [name, "The caller must be in a registered agent pane."]),
+    ["profile --member resume-claude", "A session with a pinned profile requires macOS."],
+    ["revoke", "Only the host can revoke another machine."],
+    ["review-panel ship", "A review runs only on a machine with review admission."],
+    ["review-panel record", "For a run stored on another machine, use --machine."],
+    ...["install", "setup", "setup install"].map(name => [name, "A new member needs approval on the host."]),
+    ["machine rename", "--node works only on the host."],
+    ["ask post", "Reuse an ID only from the machine that posted it."],
+    ["ask get", "Use the posting machine, or any machine if the ask was posted on the host."],
+    ...["ask update", "ask withdraw", "answer get"].map(name => [name, "Use the machine that posted it."]),
+    ["answer post", "Reuse an ID only from the machine that posted it."],
+  ];
+  assert.deepEqual(restrictions.map(([name]) => [name, CAIRN_COMMANDS.get(name!)?.[4]]),
+    restrictions.map(([name, text]) => [name, { kind: "restriction", text }]));
+
+  const machines = [
+    ["host", ["tracked-work backup", "tracked-work clear-merge-observations", "host-state save", "host-state restore", "knowledge reads", "open"]],
+    ["Windows host", ["host-state check-restore"]],
+    ["Apple silicon Mac", ["mcp prepare", "mcp reset", "mcp install", "mcp restart-corpus"]],
+    ["macOS", ["sign-herdr", "bot-round-sweep install", "profile --member stage-claude", "profile --member launch-claude", "profile --codex install", "profile --codex check"]],
+    ["macOS or Windows", ["backup init"]],
+    ["macOS, Linux or Windows", ["review-panel activate"]],
+    ["macOS or Linux machine named in the calibration plan", ["review-panel calibrate"]],
+    ["machine with review admission", ["review-panel", "review-repair", "review-panel ship run"]],
+    ["any", ["profile --member resume-claude", "role-move start"]],
+    ["gateway machine", ["model-gateway open", "model-gateway close", "model-gateway endpoint add"]],
+    ["machine with the gateway record, including gateways on other Docker hosts", ["model-gateway stop"]],
+    ["machine that runs the move", ["role-move go-back", "role-move end-wait"]],
+    ["machine with the move's record", ["role-move status", "role-move end"]],
+    ["machine named in the backup job", ["backup run"]],
+    ["machine with the waiting review", ["review-panel store"]],
+  ] as const;
+  assert.deepEqual(machines.flatMap(([, names]) => names.map(name => [name, CAIRN_COMMANDS.get(name)?.[3]])),
+    machines.flatMap(([machine, names]) => names.map(name => [name, machine])));
+  for (const [machine, names] of machines) {
+    for (const name of names) {
+      const row = generated.split("\n").find(line => line.startsWith(`| \`cairn ${name}\` |`));
+      assert.ok(row?.endsWith(`| ${machine === "host" ? "host only" : machine} |`), name);
+    }
+  }
+  assert.ok(generated.includes("A command can refuse for other reasons and will say why."));
+  const agentMessages = readFileSync(new URL("../../../docs/wiki/agent-messages.md", import.meta.url), "utf8");
+  assert.ok(agentMessages.includes("An orchestrator writes to the agents below it, other orchestrators and the director."));
+});
+
+void test("the committed command reference matches the generated page", () => {
+  assert.equal(checkCommandReference(readFileSync(commandReferencePath, "utf8"), renderCommandReference()), true);
+});
 
 const optionMatrixTable = {
   matrix: {

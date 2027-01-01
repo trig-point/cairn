@@ -82,8 +82,9 @@ If you roll back to a release that predates this setting, remove
 Read what Cairn asks you to confirm, choose **Verify**, and use Touch ID,
 Windows Hello, or your device PIN. Cairn asks when you save a provider API
 key, change approval for agent documents, lift or take back a stop, switch
-start stops, connect or remove a GitHub app, or change or end a design
-decision. Returning from GitHub reuses your initial confirmation. **Keep it**
+start stops, connect or remove a GitHub app, send a workflow change to GitHub,
+or change or end a design decision. Returning from GitHub reuses your initial
+confirmation. **Keep it**
 saves your answer without a device prompt. Stop lifts and the start stops
 switch need a web address.
 

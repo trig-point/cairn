@@ -25,6 +25,8 @@ import {
   sourceSnapshotSchemas,
   storedSnapshotSchemas,
   trackedActorSchema,
+  workflowOverrideSchema,
+  workflowSettingRecordSchema,
   TRACKED_STATES,
   type BoardSettingAuthor,
   type CompletionObservation,
@@ -39,6 +41,7 @@ import {
   type TrackedActor,
   type TrackedItem,
   type TrackedState,
+  type WorkflowOverride,
 } from "@cairn/contract/tracked-work";
 import { orchestratorNameSchema } from "@cairn/contract/tracked-work-page";
 import { BOARD_EVIDENCE_TABLES, BOARD_RECORD_TABLES, BoardRecordError, checkedPass, readBoardCommits, readBoardEvidence, readBoardList, readBoardRecord, readBoardSteps, writePass, type BoardEvidence, type BoardListDraft, type BoardPass, type BoardRecord } from "./tracked-work-board-record.ts";
@@ -75,6 +78,7 @@ export type UpdateResult =
   | Busy;
 
 export type OrchestratorResult = Readonly<{ kind: "saved"; unchanged?: true }> | Readonly<{ kind: "not-found" }> | Invalid | Busy;
+type WorkflowOverrideResult = Readonly<{ kind: "saved"; current: WorkflowOverride | null; previous: WorkflowOverride | null }> | Readonly<{ kind: "not-found" | "denied" }> | Invalid | Busy;
 
 /** The board setting ready for use. It says for which projects the host works out next steps and is never permission to act. */
 export type BoardSetting = TrackedWorkBoardSettingResultMessage["setting"];
@@ -251,6 +255,7 @@ export const MIGRATIONS = [
   // One row for each list a branch has had. An empty branch holds only why a repository with no list was not read.
   `CREATE TABLE required_checks (sequence INTEGER PRIMARY KEY, repository TEXT NOT NULL, branch TEXT NOT NULL, checks TEXT,
     first_read_at TEXT, read_at TEXT, failure TEXT, failed_at TEXT) STRICT`,
+  "ALTER TABLE tracked_items ADD COLUMN workflow_override TEXT",
   "CREATE TABLE director_sweeps (director TEXT PRIMARY KEY, record TEXT NOT NULL CHECK (json_valid(record))) STRICT",
 ] as const;
 export const SCHEMA_VERSION = MIGRATIONS.length + 1;
@@ -499,7 +504,7 @@ export class TrackedWorkStore {
     // An unreadable list may name any of them.
     const inSetting = (itemId: string) => setting.unreadable.includes("projects") || (setting.previous !== null && "listed" in setting && setting.listed.includes(itemId));
     const keep = this.#database.prepare(`UPDATE tracked_items SET initiative_id = NULL, on_own = 1 WHERE item_id = ?
-      AND (on_own = 1 OR orchestrator_name IS NOT NULL OR keel_source IS NOT NULL OR version > 1 OR ?)`);
+      AND (on_own = 1 OR orchestrator_name IS NOT NULL OR keel_source IS NOT NULL OR json_extract(workflow_override, '$.current') IS NOT NULL OR version > 1 OR ?)`);
     return itemIds.filter((itemId) => keep.run(itemId, inSetting(itemId) ? 1 : 0).changes === 0 && this.#dropItem(itemId));
   }
 
@@ -749,6 +754,28 @@ export class TrackedWorkStore {
       this.#database.prepare("UPDATE tracked_items SET orchestrator_name = ?, orchestrator_set_by = ? WHERE item_id = ?").run(parsed.data, actorColumn(setBy), itemId);
       return previous === parsed.data ? { kind: "saved", unchanged: true } : { kind: "saved" };
     });
+  }
+
+  public setWorkflowOverride(itemId: string, value: unknown, allowed: () => boolean = () => true): WorkflowOverrideResult {
+    const parsed = workflowOverrideSchema.nullable().safeParse(value);
+    if (!parsed.success) return invalid(parsed.error.issues);
+    return writeTransaction(this.#database, (): WorkflowOverrideResult => {
+      if (!allowed()) return { kind: "denied" };
+      const item = this.item(itemId);
+      if (item === undefined) return { kind: "not-found" };
+      const previous = item.workflowOverride ?? null;
+      if (isDeepStrictEqual(previous, parsed.data)) return { kind: "saved", ...this.workflowSetting(itemId)! };
+      this.#database.prepare("UPDATE tracked_items SET workflow_override = ? WHERE item_id = ?").run(JSON.stringify({ current: parsed.data, previous }), itemId);
+      return { kind: "saved", current: parsed.data, previous };
+    });
+  }
+
+  public workflowSetting(itemId: string): Readonly<{ current: WorkflowOverride | null; previous: WorkflowOverride | null }> | undefined {
+    const row = this.#database.prepare("SELECT workflow_override FROM tracked_items WHERE item_id = ?").get(itemId);
+    if (row === undefined) return undefined;
+    if (row.workflow_override === null) return { current: null, previous: null };
+    const record: unknown = JSON.parse(text(row.workflow_override));
+    return workflowSettingRecordSchema.parse(record);
   }
 
   /** Read fresh each time. A setting that cannot be read names no project and every field, so a failure never starts work. */
@@ -1331,6 +1358,7 @@ function readItem(row: Row): TrackedItem {
   return {
     ...registration,
     keelSource: row.keel_source === null ? null : keelSourceSchema.parse(JSON.parse(text(row.keel_source))),
+    ...(row.workflow_override === null ? {} : { workflowOverride: workflowSettingRecordSchema.parse(JSON.parse(text(row.workflow_override))).current }),
     canonicalProjectId: row.canonical_project_id === null ? null : storedUuid(row.canonical_project_id),
     ...(row.initiative_id === null ? {} : { initiative: { initiativeId: text(row.initiative_id), name: text(row.initiative_name) } }),
     ...(row.orchestrator_name === null ? {} : { orchestratorName: orchestratorNameSchema.parse(row.orchestrator_name) }),
