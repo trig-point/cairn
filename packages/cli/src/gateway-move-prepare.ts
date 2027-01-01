@@ -2,6 +2,7 @@ import { loadConfig, withSystemHome } from "@cairn/contract/config";
 import { GATEWAY_TRANSFER_PROGRESS, GATEWAY_TRANSFER_STOPPED, gatewayPrepareFactsSchema, gatewayPrepareRefusalDetailsSchema, gatewayStepRequestSchema, isGatewayTransfer, type GatewayStepRequest } from "@cairn/contract/host-move";
 import { gatewayTransferRefusal } from "@cairn/host-service/move-pipe-client";
 import { GATEWAY_PREPARE_COMMAND } from "@cairn/contract/protocol";
+import { pendingGatewayRolePlan } from "@cairn/contract/gateway-move-state";
 import { DEFAULT_GATEWAY_CLIENT_PORTS, resolveHostInstallPaths, resolveSetupAnswersPath } from "@cairn/contract/install-config";
 import { gatewayClientPorts } from "./fleet-model-gateway.ts";
 import { gatewayPortProblem } from "./gateway-client-preflight.ts";
@@ -35,6 +36,11 @@ async function readPrepareInput<Result>(label: string, read: () => Result | Prom
 async function checkMachine(request: GatewayStepRequest, environment: NodeJS.ProcessEnv, platform: NodeJS.Platform,
   signal: AbortSignal, adapter: ModelGatewayDockerAdapter | undefined) {
   const config = await readPrepareInput("the Cairn config", () => loadConfig({ environment }));
+  const pending = await pendingGatewayRolePlan(environment, config.daemon.nodeId).catch((error: unknown) => {
+    if (error instanceof Error) throw new PrepareInputFailure(error.message, { cause: error });
+    throw error;
+  });
+  if (pending !== undefined) return { refused: pending };
   const docker = adapter ?? await readPrepareInput("the Docker endpoint", () => createConfiguredGatewayDockerAdapter(platform, environment));
   const options = { environment, platform, signal, adapter: docker, portProblem: gatewayPortProblem };
   const block = config.connector?.modelGateway;
