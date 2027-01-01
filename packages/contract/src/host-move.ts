@@ -103,8 +103,24 @@ const gatewayStepPhaseSchema = z.enum(["pre-open", "open", "started", "done", "w
 const prepareName = z.string().max(128).regex(/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/u);
 const bytes = z.int().nonnegative();
 const port = z.int().min(1).max(65_535);
+const prepareKind = z.enum(MODEL_BALANCER_IDS);
+/** HostConfig entries that must be unset, because the new container is not given them. */
+export const GATEWAY_UNSET_SETTINGS = ["Privileged", "CapAdd", "Devices", "DeviceRequests", "DeviceCgroupRules", "VolumesFrom", "Links", "ExtraHosts", "Dns", "DnsOptions", "DnsSearch",
+  "GroupAdd", "PidMode", "UTSMode", "UsernsMode", "CgroupParent", "Memory", "MemoryReservation", "NanoCpus", "CpuShares", "CpuQuota", "CpuPeriod", "CpusetCpus",
+  "PidsLimit", "Ulimits", "Sysctls", "ReadonlyRootfs", "OomScoreAdj", "Init", "AutoRemove", "PublishAllPorts"] as const;
+
+const GATEWAY_MOVE_SETTING_NAMES = [...GATEWAY_UNSET_SETTINGS, "ShmSize", "CapDrop", "SecurityOpt", "LogConfig", "NetworkMode", "Tmpfs",
+  "User", "WorkingDir", "Healthcheck", "StopSignal", "Hostname", "Entrypoint", "Env", "IpcMode", "RestartPolicy",
+  "Mounts", "Networks", "PortBindings", "volume driver"] as const;
+
+export const gatewayPrepareRefusalDetailsSchema = z.strictObject({
+  gateway: prepareKind.optional(), gateways: z.array(prepareKind).max(3).optional(), container: prepareName.optional(), volume: prepareName.optional(),
+  ports: z.array(port).max(48).optional(), neededBytes: bytes.optional(), settings: z.array(z.enum(GATEWAY_MOVE_SETTING_NAMES)).max(GATEWAY_MOVE_SETTING_NAMES.length).optional(),
+});
+
+
 const gatewayProbeShape = {
-  kind: z.enum(MODEL_BALANCER_IDS), name: prepareName, volume: prepareName, id: digestSchema,
+  kind: prepareKind, name: prepareName, volume: prepareName, id: digestSchema,
   imageBytes: bytes, volumeBytes: bytes, ports: z.array(z.strictObject({ hostPort: port, containerPort: port })).max(16),
 };
 const plannedVolume = ({ kind, volume }: { kind: keyof typeof MODEL_GATEWAY_VOLUME_NAMES; volume: string }) =>

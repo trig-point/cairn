@@ -125,13 +125,27 @@ void test("the old machine is read with environment values that only their own m
   assert.deepEqual(summary.containers, [{ name: "teamclaude", kind: "claude", imageBytes: 1000, volumeBytes: 4096, sendsImage: false, environmentNames: ["OWNER_KEY"], createdByCairn: false }]);
 });
 
-void test("prepare replies keep local refusal details private", () => {
+void test("prepare replies keep local refusal details private", async () => {
   for (const [code, message] of [["drive-unread", `/${SECRET} could not be read.`],
     ["docker-failed", `Docker info failed: ${SECRET}`], ["install-record", `Invalid record at /${SECRET}`]]) {
-    const reply = code === "install-record" ? gatewayRoleRefusal(message) : gatewayProbeRefusal([{ code, ...{ message } }]);
+    const reply = code === "install-record" ? gatewayRoleRefusal(message) : gatewayProbeRefusal([{ code, message }]);
     assert.doesNotMatch(reply.refused, new RegExp(SECRET, "u"));
     assert.match(reply.refused, /drive|Docker|install record/u);
   }
+  const source = await read(oldContainer({ host: { Privileged: true } }));
+  const [setting] = source.refusals;
+  assert.equal(setting?.code, "setting-cannot-move");
+  for (const [refusal, expected] of [
+    [{ ...setting!, message: SECRET }, /Container: teamclaude.*Settings: Privileged/u],
+    [{ code: "port-taken", message: SECRET, details: { ports: [2455] } }, /Ports: 2455/u],
+    [{ code: "container-taken", message: SECRET, details: { container: "codex-lb" } }, /Container: codex-lb/u],
+  ] as const) {
+    const reply = gatewayProbeRefusal([refusal]);
+    assert.match(reply.refused, expected);
+    assert.ok(!reply.refused.includes(SECRET));
+  }
+  const invalid = gatewayProbeRefusal([{ code: "setting-cannot-move", message: SECRET, details: { settings: [SECRET] } }]);
+  assert.deepEqual(invalid, gatewayProbeRefusal([{ code: "setting-cannot-move", message: SECRET }]));
 });
 
 void test("an already cancelled CLI prepare disconnects without a request", async context => {

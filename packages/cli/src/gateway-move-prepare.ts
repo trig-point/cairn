@@ -1,5 +1,5 @@
 import { loadConfig, withSystemHome } from "@cairn/contract/config";
-import { gatewayPrepareFactsSchema, gatewayStepRequestSchema, type GatewayStepRequest } from "@cairn/contract/host-move";
+import { gatewayPrepareFactsSchema, gatewayPrepareRefusalDetailsSchema, gatewayStepRequestSchema, type GatewayStepRequest } from "@cairn/contract/host-move";
 import { GATEWAY_PREPARE_COMMAND } from "@cairn/contract/protocol";
 import { DEFAULT_GATEWAY_CLIENT_PORTS, resolveHostInstallPaths, resolveSetupAnswersPath } from "@cairn/contract/install-config";
 import { gatewayClientPorts } from "./fleet-model-gateway.ts";
@@ -10,7 +10,8 @@ import type { GatewayMoveSource } from "./gateway-move-source-types.ts";
 import { readOldGateway } from "./gateway-move-source.ts";
 import { planGatewayRoleChange } from "./gateway-role-files.ts";
 import { readInstallRecord } from "./host-install-record.ts";
-import { CODEX_SIGN_IN_OWED, GATEWAY_LOGIN_COMMAND, GATEWAY_MOVE_OPEN } from "./model-gateway-record.ts";
+import type { GatewayMoveRefusal } from "./gateway-move-cleanup.ts";
+import { gatewayName, CODEX_SIGN_IN_OWED, GATEWAY_LOGIN_COMMAND, GATEWAY_MOVE_OPEN } from "./model-gateway-record.ts";
 import { teamClaudeCaPath } from "./model-gateway-install.ts";
 import type { ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
 import { readOptionalText } from "./optional-text.ts";
@@ -97,9 +98,21 @@ const probeReasons = new Map([
   ["stopped", "The gateway check was stopped. A check helper may remain."],
   ["cleanup-failed", "A check helper may remain. Retry the check or run cairn role-move end."],
 ]);
-export function gatewayProbeRefusal(refusals: readonly { code: string }[]) {
-  return { refused: [...new Set(refusals.map(({ code }) => probeReasons.get(code)
-    ?? "Docker could not finish the gateway check. Check Docker and retry. A check helper may remain."))].join(" ").slice(0, 1_000) };
+function publicProbeReason({ code, details }: Pick<GatewayMoveRefusal, "code" | "details">): string {
+  const reason = probeReasons.get(code);
+  if (reason === undefined) return "Docker could not finish the gateway check. Check Docker and retry. A check helper may remain.";
+  const parsed = gatewayPrepareRefusalDetailsSchema.safeParse(details);
+  if (!parsed.success) return reason;
+  const { gateway, gateways, container, volume, ports, neededBytes, settings } = parsed.data;
+  return [reason, gateway === undefined ? "" : `Gateway: ${gatewayName(gateway)}.`,
+    gateways?.length ? `Gateways: ${gateways.map(gatewayName).join(", ")}.` : "",
+    container === undefined ? "" : `Container: ${container}.`, volume === undefined ? "" : `Volume: ${volume}.`,
+    ports?.length ? `Ports: ${ports.join(", ")}.` : "", neededBytes === undefined ? "" : `Needed: ${neededBytes} bytes.`,
+    settings?.length ? `Settings: ${settings.join(", ")}.` : ""].filter(Boolean).join(" ");
+}
+
+export function gatewayProbeRefusal(refusals: readonly GatewayMoveRefusal[]) {
+  return { refused: [...new Set(refusals.map(publicProbeReason))].join(" ").slice(0, 1_000) };
 }
 
 const safeRoleRefusals = new Set([

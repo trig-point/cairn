@@ -1,3 +1,4 @@
+import { GATEWAY_UNSET_SETTINGS } from "@cairn/contract/host-move";
 import { findGatewayPin } from "@cairn/contract/fleet";
 import { MODEL_BALANCER_IDS, type ModelBalancerId } from "@cairn/contract/config";
 import { withGatewayCheckHelpers, type CheckHelpers } from "./gateway-move-check-helpers.ts";
@@ -33,7 +34,7 @@ function recordRefusals(gateway: ModelGatewayInstallRecord): GatewayMoveRefusal[
   return [
     // "accepted" is recorded only when the old container could not be removed, and that one still mounts the data.
     ...(gateway.move === undefined ? [] : [refusal("update-unfinished", "A TeamClaude update is not finished. Run: cairn model-gateway update")]),
-    ...(gateway.unfinished === undefined ? [] : [refusal("setup-unfinished", `Setup is not finished for: ${gateway.unfinished.map(gatewayName).join(", ")}.`)]),
+    ...(gateway.unfinished === undefined ? [] : [refusal("setup-unfinished", `Setup is not finished for: ${gateway.unfinished.map(gatewayName).join(", ")}.`, { gateways: gateway.unfinished })]),
     ...(gateway.removingGemini === undefined ? [] : [refusal("removal-unfinished", "Gemini's removal is not finished.")]),
   ];
 }
@@ -94,13 +95,14 @@ async function readGateways(inputs: ReadOldGatewayInputs, containers: GatewayMov
     if ("code" in read) refusals.push(read);
     else containers.push(read);
     const port = inputs.clientPorts[kind];
-    const problem = port === undefined ? undefined : await inputs.portProblem(kind, port);
-    if (problem !== undefined) refusals.push(refusal("client-port-taken", `Port ${port} on this machine is not free (${problem})`));
+    if (port === undefined) continue;
+    const problem = await inputs.portProblem(kind, port);
+    if (problem !== undefined) refusals.push(refusal("client-port-taken", `Port ${port} on this machine is not free (${problem})`, { gateway: kind, ports: [port] }));
   }
   const first = containers[0];
   if (first !== undefined) {
     const free = parseFreeBytes(await helperOutput(adapter, ["run", "--rm", "--network", "none", "--entrypoint", "df", first.imageId, "-Pk", "/"], "Docker could not read free disk space.", signal ?? new AbortController().signal, [], helpers));
-    if (free < GATEWAY_MOVE_HEADROOM_BYTES) refusals.push(refusal("old-engine-disk", "Not enough free disk in this machine's Docker."));
+    if (free < GATEWAY_MOVE_HEADROOM_BYTES) refusals.push(refusal("old-engine-disk", "Not enough free disk in this machine's Docker.", { neededBytes: GATEWAY_MOVE_HEADROOM_BYTES }));
     return free;
   }
   return undefined;
@@ -126,10 +128,10 @@ async function readContainer(inputs: ReadOldGatewayInputs, plan: ContainerPlan, 
   const { signal } = inputs;
   const found = await adapter.run(["container", "inspect", "--format", "{{json .}}", name], "capture", signal);
   signal?.throwIfAborted();
-  if (found.exitCode !== 0) return refusal("gateway-down", `${gatewayName(kind)} has no container ${name}.`);
+  if (found.exitCode !== 0) return refusal("gateway-down", `${gatewayName(kind)} has no container ${name}.`, { gateway: kind, container: name });
   const container = dockerInspection<Inspected>(found.stdout, name);
   const { Running, Restarting, Paused, Health } = container.State;
-  if (!Running || Restarting || Paused || Health?.Status === "unhealthy") return refusal("gateway-down", `${gatewayName(kind)} is not running well. Start it first.`);
+  if (!Running || Restarting || Paused || Health?.Status === "unhealthy") return refusal("gateway-down", `${gatewayName(kind)} is not running well. Start it first.`, { gateway: kind, container: name });
   const image = dockerInspection<InspectedImage>(await dockerText(adapter, ["image", "inspect", "--format", "{{json .}}", container.Image], `read ${name}'s image`, signal), `${name}'s image`);
   const reference = container.Config.Image;
   const pin = findGatewayPin(kind, reference);
@@ -143,7 +145,7 @@ async function readContainer(inputs: ReadOldGatewayInputs, plan: ContainerPlan, 
   const cannot = settingsThatStay(container, image, kind, plan, logDriver);
   const volume = await dockerText(adapter, ["volume", "inspect", "--format", "{{.Driver}} {{len .Options}}", plan.volume], `read volume ${plan.volume}`, signal);
   if (volume !== "local 0") cannot.push("volume driver");
-  if (cannot.length > 0) return refusal("setting-cannot-move", `${name} has settings that cannot move: ${cannot.join(", ")}.`);
+  if (cannot.length > 0) return refusal("setting-cannot-move", `${name} has settings that cannot move: ${cannot.join(", ")}.`, { gateway: kind, container: name, settings: cannot });
   const measured = await helperOutput(adapter, ["run", "--rm", "--network", "none", "--user", "0", "--entrypoint", "du",
     "--volume", `${plan.volume}:/measure:ro`, container.Image, "-sk", "/measure"], `Docker could not measure volume ${plan.volume}.`, signal ?? new AbortController().signal, [], helpers);
   const imageEnvironment = new Set(image.Config.Env ?? []);
@@ -175,11 +177,6 @@ function dockerInspection<Value>(text: string, name: string): Value {
 
 const same = (left: unknown, right: unknown) => JSON.stringify(left ?? null) === JSON.stringify(right ?? null);
 
-/** HostConfig entries that must be unset, because the new container is not given them. */
-const UNSET_SETTINGS = ["Privileged", "CapAdd", "Devices", "DeviceRequests", "DeviceCgroupRules", "VolumesFrom", "Links", "ExtraHosts", "Dns", "DnsOptions", "DnsSearch",
-  "GroupAdd", "PidMode", "UTSMode", "UsernsMode", "CgroupParent", "Memory", "MemoryReservation", "NanoCpus", "CpuShares", "CpuQuota", "CpuPeriod", "CpusetCpus",
-  "PidsLimit", "Ulimits", "Sysctls", "ReadonlyRootfs", "OomScoreAdj", "Init", "AutoRemove", "PublishAllPorts"] as const;
-
 const DOCKER_SHM_BYTES = 64 * 1024 ** 2;
 
 const unset = (value: unknown) => value === undefined || value === null || value === false || value === 0 || value === ""
@@ -199,7 +196,7 @@ function loopbackOnly(portBindings: Inspected["HostConfig"]["PortBindings"], pla
 /** The names of the settings of an old container that the new one would not get. */
 function settingsThatStay(container: Inspected, image: InspectedImage, kind: ModelBalancerId, plan: ContainerPlan, logDriver: string): string[] {
   const { HostConfig: host, Config: config, Mounts: mounts } = container;
-  const found: string[] = UNSET_SETTINGS.filter((name) => !unset(host[name]));
+  const found: string[] = GATEWAY_UNSET_SETTINGS.filter((name) => !unset(host[name]));
   const gemini = kind === "gemini";
   if (!same(host["ShmSize"] ?? DOCKER_SHM_BYTES, DOCKER_SHM_BYTES)) found.push("ShmSize");
   if (!same(host["CapDrop"] ?? [], gemini ? ["ALL"] : [])) found.push("CapDrop");
