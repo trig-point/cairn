@@ -1581,7 +1581,7 @@ export async function checkWaitingLaunchPane(authority: MachineAuthorityRegistry
   const terminal = await readTerminal();
   if (terminal === undefined) return "unknown";
   const currentPaneId = terminal.movedTo?.paneId ?? pane.paneId;
-  if (terminal.movedTo === undefined && terminal.state === "gone") return "missing";
+  if (terminal.movedTo === undefined && (terminal.state === "gone" || terminal.state === "replaced")) return "missing";
 
   // An empty shell can still have a start waiting at the daemon.
   authority.flushUnresolvedMutations(nodeId, "launch-recovery");
@@ -1600,7 +1600,7 @@ export async function checkWaitingLaunchPane(authority: MachineAuthorityRegistry
   if (occupancy === "occupied") return "live";
   if (occupancy !== "empty") return "unknown";
   const after = await readTerminal();
-  return after?.state === "gone" && after.movedTo === undefined ? "missing" : "unknown";
+  return after !== undefined && after.state !== "live" && after.movedTo === undefined ? "missing" : "unknown";
 }
 
 // A member below 61 would drop the field and start in whatever the folder holds.

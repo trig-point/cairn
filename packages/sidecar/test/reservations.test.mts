@@ -676,11 +676,15 @@ void test("release checks a moved waiting launch by terminal identity", async co
   assert.equal(preview.message, "Could not verify the pane");
   await route.handle({ type: "agent.spawn.release", requestId: "confirm", nodeId, startAttemptId: launch.id,
     confirmed: true, confirmationToken: preview.confirmationToken }, operator);
+  assert.partialDeepStrictEqual(replies.pop(), { outcome: "operator-release", message: "Launch slot is still held" });
   assert.equal(pool.launches.read(launch.id)?.held, 1);
+  assert.ok(pool.launches.recoverable(nodeId).some(row => row.id === launch.id));
   assert.deepEqual(checkedTerminals, ["old-terminal"]);
 });
 
 void test("a retired waiting launch keeps its slot without terminal proof", () => {
+  for (const row of [{ pane: "unknown", current: 8, held: 1 }, { pane: "missing", current: 8, held: 0 },
+    { pane: "missing", current: 9, held: 1 }, { pane: "live", current: 8, held: 1 }] as const) {
   const pool = LaneReservations.open(":memory:", policy, () => reading(pool, 0));
   try {
     const source = { nodeId, ...binding, cairnAgentId: "source-id", occurrenceId: "source-occurrence" };
@@ -691,10 +695,58 @@ void test("a retired waiting launch keeps its slot without terminal proof", () =
     pool.launches.arm(launch, "old-pane", "new-id");
     pool.launches.finish(launch);
     assert.equal(pool.launches.end(launch, "old-pane", false), true);
-    pool.useLaunchGeneration(() => 8);
-    assert.equal(pool.releaseStart(nodeId, launch.id, "operator", { paneId: "old-pane", pane: "unknown", generation: 7, operatorConfirmed: true }), true);
-    assert.equal(pool.launches.read(launch.id)?.held, 1);
+    pool.useLaunchGeneration(() => row.current);
+    pool.releaseStart(nodeId, launch.id, "operator", { paneId: "old-pane", pane: row.pane, generation: 7, proofGeneration: 8, operatorConfirmed: true });
+    assert.equal(pool.launches.read(launch.id)?.held, row.held, JSON.stringify(row));
   } finally { pool.close(); }
+  }
+});
+
+void test("retired waiting release uses one current generation for terminal proof", async () => {
+  for (const mode of ["stable", "during-read", "between-requests"] as const) {
+    const pool = LaneReservations.open(":memory:", policy, () => reading(pool, 0));
+    let currentGeneration = 8;
+    pool.useLaunchGeneration(() => currentGeneration);
+    const source = { nodeId, ...binding, cairnAgentId: "source-id", occurrenceId: "source-occurrence" };
+    const waitingStart = { source, workingDirectory: "/work", permissionMode: "default", repository: "example/repo" } as const;
+    const launch = pool.launches.transaction(() => pool.launches.insert("retired-waiting", { nodeId, generation: 7, management: true },
+      { agentName: "replacement", harness: "codex", waitingStart }, source));
+    pool.launches.bind(launch, "old-pane", "old-terminal");
+    pool.launches.arm(launch, "old-pane", "new-id");
+    pool.launches.finish(launch);
+    pool.launches.end(launch, "old-pane", false);
+    const consumer = new FeedConsumer([], { heartbeatSilenceMs: TEST_HANG_CEILING_MILLISECONDS });
+    const generations: (number | undefined)[] = [];
+    const controller = new FeedLeaseRouterController(consumer, new LeaseRegistry({ ttlMs: TEST_HANG_CEILING_MILLISECONDS }),
+      assert.ifError, { startRelease: pool, checkStartPane: (_node, _pane, _fence, generation, terminal) => {
+        generations.push(generation);
+        assert.equal(terminal, "old-terminal");
+        if (mode === "during-read") currentGeneration = 9;
+        return Promise.resolve("missing");
+      } });
+    try {
+      const route = controller.createDispositionTable()["agent.spawn.release"];
+      assert.equal(route.kind, "handler");
+      const replies: ServerMessage[] = [];
+      const operator: RouterHandlerContext = { ownerId: "operator", inputOrigin: "operator", operatorAccess: TEST_OPERATOR_ACCESS,
+        nodeIdDefault: nodeId, version: PROTOCOL_VERSION_MAX, peerCapabilities: [], send: reply => replies.push(reply),
+        sendWithCompletion: () => Promise.reject(new Error("Unexpected completion send")), terminate: assert.fail };
+      controller.openConnection(operator);
+      await route.handle({ type: "agent.spawn.release", requestId: "preview", nodeId, startAttemptId: launch.id, confirmed: false }, operator);
+      const preview = replies.pop();
+      assert.deepEqual(generations, [8]);
+      if (mode === "during-read") assert.partialDeepStrictEqual(preview, { type: "error", message: "Reservation unavailable" });
+      else {
+        assert.ok(preview?.type === "agent.spawn.release.result" && preview.confirmationToken);
+        if (mode === "between-requests") currentGeneration = 9;
+        await route.handle({ type: "agent.spawn.release", requestId: "confirm", nodeId, startAttemptId: launch.id,
+          confirmed: true, confirmationToken: preview.confirmationToken }, operator);
+        assert.partialDeepStrictEqual(replies.pop(), mode === "stable" ? { outcome: "operator-release" }
+          : { type: "error", message: "Preview the reservation again" });
+      }
+      assert.equal(pool.launches.read(launch.id)?.held, mode === "stable" ? 0 : 1);
+    } finally { controller.close(); consumer.close(); pool.close(); }
+  }
 });
 
 void test("operator release clears a current launch slot when the pane is missing", () => {

@@ -270,7 +270,7 @@ type Claim = { reserve: (nodeId?: string, route?: ManagedRoute, numberTakenName?
 export type ReadStartAttempt = (nodeId: string, id: string, revoke: boolean) => Promise<RecoveredAttempt | undefined>;
 type BrowserReplay = { owner: string; isCurrent?: () => boolean };
 type ReleaseCheck = Readonly<{
-  paneId: string | undefined; generation: number | undefined; operatorConfirmed: boolean; pane: "live" | "unknown" | "missing";
+  paneId: string | undefined; generation: number | undefined; proofGeneration?: number | undefined; operatorConfirmed: boolean; pane: "live" | "unknown" | "missing";
 }>;
 type Replay = { replay: (read?: ReadStartAttempt, browser?: BrowserReplay) => Promise<{
   nodeId: string; reply?: AgentSpawnedMessage; refusal?: string; dispatch?: string; failure?: StartFailure; released?: true; reason?: string; ended?: true;
@@ -397,6 +397,7 @@ export class LaneReservations {
   }
 
   public useLaunchGeneration(read: (nodeId: string) => number | undefined): void { this.#launchGeneration = read; }
+  public currentLaunchGeneration(nodeId: string): number | undefined { return this.#launchGeneration?.(nodeId); }
 
   public withLaunchStore<Result>(required: boolean, operation: (launches: Launches) => Result, options?: { refuseBusy: true }): Result | undefined {
     try {
@@ -1509,7 +1510,9 @@ export class LaneReservations {
     if (launch?.management === 1 && check?.operatorConfirmed !== true) return false;
     const endLaunch = launch === undefined ? undefined : () => {
       const waiting = (JSON.parse(launch.record) as AgentLaunchRecord).waitingStart !== undefined;
-      const provenGone = launch.terminalId !== null && check?.pane === "missing" && launch.generation === this.#launchGeneration?.(nodeId);
+      const proofGeneration = check?.proofGeneration ?? check?.generation;
+      const provenGone = launch.terminalId !== null && check?.pane === "missing" && proofGeneration !== undefined
+        && proofGeneration === this.#launchGeneration?.(nodeId);
       const clearSlot = waiting ? provenGone : retired || launch.armed === 0 || (check?.pane === "missing" && launch.generation === this.#launchGeneration?.(nodeId));
       if (!this.launches.end(launch, paneId ?? null, clearSlot)) throw new ReservationRefused("Launch changed");
     };
