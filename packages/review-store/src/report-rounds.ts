@@ -12,7 +12,7 @@ import { isPrNumber, roundVerdicts, type RoundVerdict } from "./round/format.ts"
 import { callerSeat, canonicalReviewSeatId } from "./round/payload.ts";
 import { hasReviewRoundServiceVersionColumn } from "./schema.ts";
 import { commitRunPullRequestsByKey, countHead, countStoredRuns, pullRequestRunKeys, readStoredRunSlices, type StoredRunSlice } from "./panel-runs.ts";
-import { gaveAnswer, heliumReviewer, needsReader } from "./review-count.ts";
+import { gaveReview, heliumReviewer, needsReader } from "./review-count.ts";
 
 type Judge = { state: "judged" | "running" | "skipped" | "never asked" } | { state: "failed"; code: string };
 
@@ -454,7 +454,7 @@ const nonEmptyStrings = (value: unknown): readonly string[] | null =>
   Array.isArray(value) && value.every((entry): entry is string => typeof entry === "string" && entry.length > 0) ? value : null;
 
 function runReviewedSlice(run: Omit<StoredRunSlice, "machine" | "runId">): ReviewedSlice | null {
-  if (!FULL_SHA.test(run.commit) || (run.seats !== undefined && !run.seats.some(gaveAnswer))) return null;
+  if (!FULL_SHA.test(run.commit) || (run.seats !== undefined && !gaveReview({ seats: run.seats }))) return null;
   if (typeof run.targetBranch !== "string" || run.targetBranch.length === 0 || typeof run.mergeBase !== "string" || run.mergeBase.length === 0) return null;
   const changed = nonEmptyStrings(run.changedFiles), leftOut = nonEmptyStrings(run.filesNotInPatch);
   if (changed === null || changed.length === 0 || leftOut === null) return null;

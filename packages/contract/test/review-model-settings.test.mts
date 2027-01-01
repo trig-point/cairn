@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import * as contract from "../src/index.ts";
-import { REVIEW_COMPANIES } from "../src/review-panel.ts";
+import { REVIEW_COMPANIES, REVIEW_COMPANY_NAMES } from "../src/review-panel.ts";
 
 const { companyOf, defaultReviewModelSettings, reviewModelSettingsSchema, reviewModelSettingsAnswerSchema,
   reviewModelSettingsFileSchema, reviewModelSettingsWriteSchema, reviewSeatIdentity } = contract;
@@ -294,9 +294,11 @@ void test("Grok 5 has fixed versioned identities independent of a model ID", () 
 });
 
 void test("the gateway route accepts only known review companies", () => {
+  const yoCompanies = ["openai", "anthropic", "google", "zhipu", "deepseek", "moonshot",
+    "minimax", "ember", "alibaba", "meta", "xiaomi"];
+  assert.deepEqual(["xai", ...yoCompanies].sort(), Object.keys(REVIEW_COMPANY_NAMES).sort());
   assert.equal(contract.reviewGatewayRoute("xai"), "model-gateway");
-  for (const company of ["openai", "anthropic", "google", "zhipu", "deepseek", "moonshot",
-    "minimax", "ember", "alibaba", "meta", "xiaomi"]) {
+  for (const company of yoCompanies) {
     assert.equal(contract.reviewGatewayRoute(company), "yo", company);
   }
   for (const company of ["", "unknown", "constructor"]) {

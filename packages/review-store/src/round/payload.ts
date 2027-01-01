@@ -250,6 +250,6 @@ export const sentName = (seatId: string) => seatId.startsWith(callerSeat) ? ownN
 const grok5Scorecard = reviewSeatIdentity("review", grok5ReviewerName);
 
 export function canonicalReviewSeatId(seatId: string): string {
-  if (seatId === grok5Scorecard.label.toLowerCase()) return grok5Scorecard.scoreKey;
+  if (seatId.toLowerCase() === grok5Scorecard.label.toLowerCase()) return grok5Scorecard.scoreKey;
   return REVIEW_SEAT_ID_ALIASES.get(seatId) ?? seatId;
 }

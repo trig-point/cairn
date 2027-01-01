@@ -21,9 +21,9 @@ import { recoverSubscriptionJudgeRound, runReviewJudgeRound, type JudgeHistoryCa
 import { refusedMutations } from "../src/mutation-refusal.ts";
 import type { ClusterDispositionInput, JudgeHistoryOptions, ReviewToolStore } from "../src/index.ts";
 import type { ReviewRoundInput } from "../src/round/index.ts";
-import type { ReviewRound } from "@cairn/contract/tracked-work";
+import { sourceSnapshotSchemas, type ReviewRound } from "@cairn/contract/tracked-work";
 import { companiesNowOf, countReview, offeredCompanies, sameReviewer, type CountInput, type CountRound, type CountRun } from "../src/review-count.ts";
-import { countHead, pullRequestRunKeys, unrecordedPullRequestRuns } from "../src/panel-runs.ts";
+import { countHead, pullRequestRunKeys, readStoredRunSlices, unrecordedPullRequestRuns } from "../src/panel-runs.ts";
 import { REVISION_FIVE_SCHEMA } from "../src/revision-five-schema.ts";
 import { readPullRequestRounds } from "../src/report-rounds.ts";
 import { replayReadiness } from "../src/risk/replay-readiness.ts";
@@ -1973,8 +1973,8 @@ function approachStore(context: TestContext) {
   let operations = 0;
   const record = (check: object, operationId = `approach-${operations += 1}`) => run({ name: "approach_record", operationId,
     arguments: { tickets: ["CAI-1"], runId: "approach-run", round: "R2", complete: true, endedAt: timestamp, seats: [word("codex")], ...check } });
-  const stored = (...tickets: string[]) => (run({ name: "host_reviews", arguments: { pullRequests: [], tickets } }).tickets as
-    { check: { runId: string; result: string; approved: number; asked: number; requirements?: unknown } | null }[]).map(({ check }) => check);
+  const stored = (...tickets: string[]) => sourceSnapshotSchemas.reviews.parse(
+    run({ name: "host_reviews", arguments: { pullRequests: [], tickets } })).tickets.map(({ check }) => check);
   const checks = (...tickets: string[]) => stored(...tickets).map(check => check && [check.runId, check.result, check.approved, check.asked]);
   return { sql, record, checks, stored };
 }
@@ -4406,7 +4406,7 @@ void test("Grok 5 without a verdict leaves review minimums unchanged", () => {
 });
 
 void test("Grok 5 votes independently of the older Grok reviewer and its HOLD can be declined", (context) => {
-  const { call } = storeCalls(context);
+  const { call, sql } = storeCalls(context);
   const commit = "a".repeat(40);
   const runId = "grok-hold";
   const seats = [panelSeat(sol, "VERDICT: SHIP", { askedModel: "sol" }),
@@ -4429,6 +4429,19 @@ void test("Grok 5 votes independently of the older Grok reviewer and its HOLD ca
     seats: [seats[0], seats[2], panelSeat(grok5Review, "VERDICT: SHIP")] }).status, "recorded");
   assert.deepEqual(decide(shipRun).count?.counted, { ship: 3, hold: 0 });
   assert.equal((call("review_run_read", { repository: "owner/repo", commit }).count as ReturnType<typeof countReview>).version, 8);
+
+  const grokCommit = "e".repeat(40);
+  const onlyGrok = { machine: "one", runId: "only-grok" };
+  const silentGrok = { machine: "one", runId: "silent-grok" };
+  assert.equal(record({ runId: onlyGrok.runId, commit: grokCommit, seats: [panelSeat(grok5Review, "VERDICT: SHIP")] }).status, "recorded");
+  assert.equal(record({ runId: silentGrok.runId, commit: grokCommit, seats: [panelSeat(grok5Review, "No verdict")] }).status, "recorded");
+  const unrecorded = call("review_run_read", { repository: "owner/repo", commit: grokCommit }).count as ReturnType<typeof countReview>;
+  assert.deepEqual(unrecorded.unrecordedRuns, [onlyGrok]);
+  assert.deepEqual([...readStoredRunSlices(sql, [onlyGrok, silentGrok]).values()].map(({ runId }) => runId), [onlyGrok.runId]);
+  assert.equal(decide(onlyGrok.runId).status, "recorded");
+  for (const seat of ["Grok 5", grok5Review]) {
+    assert.deepEqual(queryLiveScorecard(sql, { seat }).seats.map((entry) => entry.seat), [grok5Review]);
+  }
 });
 
 void test("older stored Grok seat IDs still count as one reviewer", (context) => {
@@ -4445,6 +4458,10 @@ void test("older stored Grok seat IDs still count as one reviewer", (context) =>
 
 void test("review storage distinguishes author exclusion from missing setup", (context) => {
   const { call } = storeCalls(context);
+  const invalid = call("review_run_record", panelRun({ runId: "excluded-glm",
+    setUp: [{ seatId: glm, state: "left-out-for-author" }] }));
+  assert.equal(invalid.code, "BAD_INPUT");
+  assert.match(JSON.stringify(invalid), /left-out-for-author/u);
   for (const [state, reason] of [["left-out-for-author", "Left out for its author"], ["not-set-up", "Not set up"]]) {
     const runId = state;
     const setUp = [{ seatId: grok5Review, state }];
@@ -4472,6 +4489,6 @@ void test("an approach check excludes silent Grok 5 and counts its verdict", (co
     const [ticket, runId] = [`CAI-${index + 1}`, `grok-${index}`];
     assert.equal(record({ tickets: [ticket], runId, seats }).status, "recorded");
     assert.deepEqual(checks(ticket), [[runId, ...expected]]);
-    assert.deepEqual((stored(ticket)[0] as { missing?: unknown }).missing, missing);
+    assert.deepEqual(stored(ticket)[0]?.missing, missing);
   }
 });
