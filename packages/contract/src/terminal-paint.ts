@@ -2,14 +2,14 @@ const ANSI_ESCAPE_CHARACTER = String.fromCharCode(27);
 const ANSI_BELL_CHARACTER = String.fromCharCode(7);
 const BACKSPACE_CHARACTER = String.fromCharCode(8);
 
-export type StyledCharacter = Readonly<{ character: string; bold: boolean; dim: boolean }>;
+export type StyledCharacter = Readonly<{ character: string; bold: boolean; dim: boolean; reverse: boolean }>;
 
 const ANSI_ANY_SEQUENCE_AT_START = new RegExp(
   `^${ANSI_ESCAPE_CHARACTER}(?:\\][^${ANSI_BELL_CHARACTER}]*(?:${ANSI_BELL_CHARACTER}|${ANSI_ESCAPE_CHARACTER}\\\\)|\\[([0-?]*)[ -/]*([@-~]))`,
   "u",
 );
 
-type SgrStyle = { bold: boolean; dim: boolean };
+type SgrStyle = { bold: boolean; dim: boolean; reverse: boolean };
 
 /** Applies one SGR parameter list, stepping over extended colours so their 2 is never read as dim. */
 function applySgrParameters(style: SgrStyle, parameterText: string): void {
@@ -21,10 +21,15 @@ function applySgrParameters(style: SgrStyle, parameterText: string): void {
     } else if (code === 0) {
       style.bold = false;
       style.dim = false;
+      style.reverse = false;
     } else if (code === 1) {
       style.bold = true;
     } else if (code === 2) {
       style.dim = true;
+    } else if (code === 7) {
+      style.reverse = true;
+    } else if (code === 27) {
+      style.reverse = false;
     } else if (code === 22) {
       style.bold = false;
       style.dim = false;
@@ -33,11 +38,11 @@ function applySgrParameters(style: SgrStyle, parameterText: string): void {
 }
 
 /**
- * The visible characters of one row with the bold and dim state each was painted in. An escape
+ * The visible characters of one row with their bold, dim and reverse state. An escape
  * cut off mid-sequence returns undefined, because the style of what follows it is unknowable.
  */
 export function styledCharacters(rawLine: string): readonly StyledCharacter[] | undefined {
-  const style: SgrStyle = { bold: false, dim: false };
+  const style: SgrStyle = { bold: false, dim: false, reverse: false };
   const characters: StyledCharacter[] = [];
   let rest = rawLine;
   while (rest.length > 0) {
@@ -54,11 +59,19 @@ export function styledCharacters(rawLine: string): readonly StyledCharacter[] | 
     }
     const character = String.fromCodePoint(rest.codePointAt(0) ?? 0);
     if (character !== BACKSPACE_CHARACTER) {
-      characters.push({ character, bold: style.bold, dim: style.dim });
+      characters.push({ character, ...style });
     }
     rest = rest.slice(character.length);
   }
   return characters;
+}
+
+export function claudeSuggestionGlyph(rawRow: string): StyledCharacter | undefined {
+  const [first, ...suggestion] = (styledCharacters(rawRow) ?? []).filter((styled) => styled.character.trim() !== "");
+  const [initial, ...rest] = suggestion;
+  return first?.character === "❯" && initial !== undefined
+    && (suggestion.every((styled) => styled.dim)
+      || initial.reverse && rest.length > 0 && rest.every((styled) => styled.dim)) ? first : undefined;
 }
 
 /**

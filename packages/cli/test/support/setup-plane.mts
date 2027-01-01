@@ -4,7 +4,7 @@ import { WebSocketServer, type WebSocket as FakeSocket } from "ws";
 import { isValidAgentName, PROTOCOL_VERSION_MAX, PROTOCOL_VERSION_MIN, type AgentFeedStatusMessage, type AgentSpawnReleaseMessage, type AgentSpawnStuckListMessage, type AgentStateMessage, type ClientMessage, type ServerMessage, type TranscriptPageMessage, type AgentGoneMessage, type OperatorAskRequestMessage, type OperatorRulingRequestMessage } from "@cairn/contract";
 import { occurrenceLeaseKey } from "@cairn/sidecar";
 
-import type { AgentInboxRequestMessage, DirectorInboxRequestMessage, DesignDecisionRequestMessage, WorkflowChangeRequestMessage, ReceiptCheckRequestMessage } from "@cairn/contract";
+import type { AgentInboxRequestMessage, DirectorInboxRequestMessage, DesignDecisionRequestMessage, FleetAgentsRequestMessage, WorkflowChangeRequestMessage, ReceiptCheckRequestMessage } from "@cairn/contract";
 import type { PlaneEndpoint } from "@cairn/host-service/plane-client";
 
 const REMOTE_NODE = "linux-member";
@@ -56,6 +56,7 @@ export type FakePlaneOptions = Readonly<{
   /** Replies to each operator.ruling request; an empty list leaves it unanswered. */
   rulingReplies?: (message: OperatorRulingRequestMessage) => readonly ServerMessage[];
   agentInboxReplies?: (message: AgentInboxRequestMessage) => readonly ServerMessage[];
+  fleetAgentsReplies?: (message: FleetAgentsRequestMessage) => readonly ServerMessage[];
   directorReplies?: (message: DirectorInboxRequestMessage, protocols: string | undefined) => readonly ServerMessage[];
   workflowReplies?: (message: WorkflowChangeRequestMessage) => readonly ServerMessage[];
   decisionReplies?: (message: DesignDecisionRequestMessage) => readonly ServerMessage[];
@@ -88,6 +89,7 @@ function repliesFor(message: ClientMessage, protocols: string | undefined, optio
   const response = options.requestReplies?.(message);
   if (response !== undefined) return response;
   if (message.type === "agent.inbox.request") return options.agentInboxReplies?.(message);
+  if (message.type === "fleet-agents-request") return options.fleetAgentsReplies?.(message);
   if (message.type === "director.inbox.request") return options.directorReplies?.(message, protocols);
   if (message.type === "workflow-change.request") return options.workflowReplies?.(message);
   if (message.type === "design-decision.request") return options.decisionReplies?.(message);

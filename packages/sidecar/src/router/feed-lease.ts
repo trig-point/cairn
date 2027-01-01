@@ -427,6 +427,7 @@ export class FeedLeaseRouterController {
       "terminal.list.subscribe": { kind: "unsupported" },
       "terminal.recent.read": { kind: "unsupported" },
       "agent.roles.request": { kind: "unsupported" },
+      "fleet-agents-request": { kind: "unsupported" },
       "operator.ask.request": { kind: "unsupported" },
       "operator.ask.run": { kind: "unsupported" },
       "operator.ask.output": { kind: "unsupported" },
