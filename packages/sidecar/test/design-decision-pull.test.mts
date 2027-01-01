@@ -204,16 +204,29 @@ void test("held and failed candidate writes leave the same input retryable", asy
 void test("omitted or unseen content and incomplete votes never become candidates", async context => {
   const { state, input, read, candidates } = fixture(context);
   state.vote = () => ({ verdict: "follows" });
+  let confirmations = 0;
+  const confirm = state.onConfirm;
+  state.onConfirm = () => { confirmations += 1; return confirm(); };
   for (const [body, files] of [
     ["Binary edit", [{ filename: "asset.png", changes: 0, status: "modified" }]],
     ["Mode edit", [{ filename: "script.ts", changes: 0, patch: "", status: "modified" }]],
+    ["Empty file", [{ filename: "empty.ts", changes: 0, status: "added" }]],
+    ["Pure rename", [{ filename: "new.ts", previous_filename: "old.ts", changes: 0, status: "renamed" }]],
     ["Generated", [file("pnpm-lock.yaml", `+${"x".repeat(approachBriefLimit)}`)]],
     ["Missing patch", [{ filename: "source.ts", changes: 2 }]],
   ] as const) {
     state.files = [...files];
-    await read(await input(body));
+    const request = await input(body);
+    const result = await read(request), calls = state.calls.length;
+    const cached = await read({ ...request, mode: "cached" });
+    assert.deepEqual(cached.reasons, result.reasons, body);
+    assert.deepEqual(cached.designDecisionAdvisories, result.designDecisionAdvisories, body);
+    assert.ok(!result.designDecisionAdvisories?.some(advisory => advisory.includes("Could not save")), body);
+    assert.deepEqual((await read(request)).reasons, result.reasons, body);
+    assert.equal(state.calls.length, calls, body);
     assert.deepEqual(candidates(), [], body);
   }
+  assert.equal(confirmations, 0);
   state.files = [file("muse.ts", opposite)];
   state.vote = model => model === openai.model ? { verdict: "follows" } : {};
   assert.equal((await read()).reasons[0]?.kind, "design-decision-not-read");
@@ -285,6 +298,7 @@ void test("kept follows distinguishes a pinned Codex model from an observed mode
   state.onConfirm = () => { confirmations += 1; return confirm(); };
   const result = await read(unverified), calls = state.calls.length;
   assert.deepEqual((await read({ ...unverified, mode: "cached" })).reasons, []);
+  assert.deepEqual((await read(unverified)).designDecisionAdvisories, []);
   assert.equal(state.calls.length, calls);
   assert.equal(confirmations, 0);
   assert.deepEqual(result.reasons, []);

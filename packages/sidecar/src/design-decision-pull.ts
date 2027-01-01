@@ -182,13 +182,13 @@ export function pullDesignDecisionReader(options: {
       const reading: PullReading = { kind: "read", models, findings, excluded: input.excluded };
       const answer = show(reading);
       const [firstFamily, secondFamily] = models.map(pullModelFamily);
-      const capturing = !incomplete && findings.some(finding => finding.kind === "follows");
       const [firstEvidence, secondEvidence] = replies.map(reply => reply.modelEvidence);
-      const confirmed = capturing && input.complete && firstEvidence && secondEvidence &&
-        await confirmCapture(stopped);
+      const capturing = !incomplete && input.complete && firstFamily && secondFamily && firstEvidence && secondEvidence &&
+        findings.some(finding => finding.kind === "follows");
+      const confirmed = capturing && await confirmCapture(stopped);
       const latestAuthors = currentAuthors();
       const readAt = now().toISOString();
-      const follows: FollowsReading[] = !confirmed || !eligibleNow(latestAuthors) || !firstFamily || !secondFamily || !firstEvidence || !secondEvidence ? [] :
+      const follows: FollowsReading[] = !confirmed || !eligibleNow(latestAuthors) ? [] :
         current.decisions.flatMap(({ decision, textHash: decisionDigest }) =>
           findings.some(finding => finding.decisionId === decision.entry.id && finding.kind === "follows") ? [{
             decisionId: decision.entry.id, revision: decision.entry.writtenAt, decisionHash: decisionDigest,
