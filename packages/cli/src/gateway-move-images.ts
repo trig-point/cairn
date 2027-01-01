@@ -29,13 +29,14 @@ export function exportImage(adapter: ModelGatewayDockerAdapter, imageId: string,
 async function importImage(adapter: ModelGatewayDockerAdapter, input: Readable, signal: AbortSignal | undefined, reportLoaded: (references: string[]) => void | Promise<void>, approvedImageId?: string): Promise<string> {
   if (adapter.stream === undefined) throw new Error("This Docker connection cannot stream.");
   const loading = await adapter.stream(["image", "load"], input, signal);
-  let text = "", loaded: string[] = [];
+  let text = "", interrupted: { error: unknown } | undefined;
   // One load can name several references, and a cut one has named some before it fails.
   try { for await (const chunk of loading.output) text += String(chunk); }
-  finally {
-    loaded = [...text.matchAll(/^Loaded image(?: ID)?: ([a-zA-Z0-9][a-zA-Z0-9_.:/@-]*)\r?$/gmu)].map(match => match[1]!);
-    await reportLoaded(loaded);
-  }
+  catch (error) { interrupted = { error }; }
+  const loaded = [...text.matchAll(/^Loaded image(?: ID)?: ([a-zA-Z0-9][a-zA-Z0-9_.:/@-]*)\r?$/gmu)].map(match => match[1]!);
+  try { await reportLoaded(loaded); }
+  catch (error) { throw interrupted === undefined ? error : interrupted.error; }
+  if (interrupted !== undefined) throw interrupted.error;
   if (loaded[0] === undefined) throw new Error("Docker did not name the loaded image.");
   const readId = (reference: string) => dockerText(adapter, ["image", "inspect", "--format", "{{.Id}}", reference], "read the loaded image", signal);
   if (approvedImageId === undefined) return readId(loaded[0]);

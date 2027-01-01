@@ -212,12 +212,18 @@ void test("gateway transfer uses only stdin for private data and waits for cance
       process.send({ step: request.step }, () => process.disconnect());
     });`);
     const environment = { HOME: root, USERPROFILE: root }, finished = Promise.withResolvers<void>();
+    let dispatched = false;
     const dispatcher = gatewayStepParticipant(environment, "new", signal, async (request, signal, cleanup) => {
+      if (!dispatched) { dispatched = true; return; }
       await runGatewayTransferChild({ cli, request, signal, environment, privateRoot: root, nodeId: "new", ...(cleanup === undefined ? {} : { cleanup }),
         receiverKey: () => assert.fail("Cleanup does not receive the image again.") }).then(() => finished.resolve(), finished.reject);
     }, undefined, () => true);
-    await dispatcher.start({ action: "cancel", request: { ...request, step: "try-image", phase: "pre-open", receiverKey: undefined,
-      image: { imageId: `sha256:${"b".repeat(64)}`, planDigest: "a".repeat(64), receiverKey: "a".repeat(64) } } });
+    const stepCall = { action: "cancel", request: { ...request, step: "try-image", phase: "pre-open", receiverKey: undefined,
+      image: { imageId: `sha256:${"b".repeat(64)}`, planDigest: "a".repeat(64), receiverKey: "a".repeat(64) } } } as const;
+    await dispatcher.start({ ...stepCall, action: "dispatch" });
+    assert.equal((await dispatcher.answer({ question: 1, save: null, stepCall: { ...stepCall, action: "poll" } })).stepResult?.status, "done");
+    assert.equal((await dispatcher.answer({ question: 2, save: null, stepCall })).stepResult?.status, "ready");
+    await dispatcher.start(stepCall);
     await awaitWithDeadline(finished.promise, "image cleanup child");
     assert.equal(existsSync(cleaned), false);
   });

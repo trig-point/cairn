@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import "../../../test-support/isolated-home.mts";
 import "../../../test-support/require-isolated-home.mts";
-import { readFile, unlink, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, rmdir, unlink, writeFile } from "node:fs/promises";
 import { openProgramRun, readProgramRun, resolveProgramRunPath, ROLE_MOVE_RUN } from "@cairn/contract/program-run";
 import { writeConfigFileAtomically } from "@cairn/contract/config-writer";
 import { createServer, type Server } from "node:net";
@@ -515,9 +515,31 @@ void test("images reach the new machine", async (t) => {
       assert.equal(fake.asked.includes(`rm --force --volumes ${ID}`), loadedId === IMAGE && architecture === "arm64");
     }
   });
+  await t.test("a failed trial journal update still removes the reported image", async () => {
+    const path = resolveProgramRunPath(GATEWAY_CHECK_HELPERS, process.env);
+    const backup = `${path}.fixture`;
+    for (const cut of [false, true]) {
+      let blocked = false;
+      const fake = docker([[/^info .*ID/u, async () => {
+        if (blocked) { await rmdir(path); await rename(backup, path); }
+        return { stdout: "fixture-engine" };
+      }]], `Loaded image ID: ${HAND_BUILT}\n${cut ? "!cut" : ""}`);
+      const stream = fake.adapter.stream;
+      assert.ok(stream);
+      const adapter = { ...fake.adapter, async stream(...args: Parameters<typeof stream>) {
+        await rename(path, backup);
+        await mkdir(path);
+        blocked = true;
+        return stream(...args);
+      } };
+      await assert.rejects(stagePreOpenCodexImage(process.env, adapter, IMAGE, Readable.from("tar"), t.signal),
+        (error: unknown) => error instanceof Error && (!cut || error.message === "the load was cut"));
+      assert.deepEqual(fake.asked.filter(line => line.startsWith("image rm ")), [`image rm ${HAND_BUILT}`]);
+    }
+  });
   await t.test("a repeat removes only the owned leftovers of a killed image trial", async () => {
     const path = resolveProgramRunPath(GATEWAY_CHECK_HELPERS, process.env), name = "cairn-move-try-killed";
-    for (const [wasPresent, loaded, owner] of [[false, undefined, ID], [true, [], ID], [true, [HAND_BUILT], IMAGE.slice(7)]] as const) {
+    for (const [wasPresent, loaded, owner] of [[false, undefined, ID], [true, undefined, ID], [true, [], ID], [true, [HAND_BUILT], IMAGE.slice(7)]] as const) {
       await writeConfigFileAtomically(path, JSON.stringify({
         engine: "fixture-engine", helper: { name, owner: ID }, trial: { imageId: IMAGE, wasPresent, loaded },
       }), { replaceExisting: true, flushFolder: true });
@@ -529,7 +551,7 @@ void test("images reach the new machine", async (t) => {
       await stagePreOpenCodexImage(process.env, fake.adapter, IMAGE, Readable.from("tar"), t.signal, steppedClock());
       assert.equal(fake.asked.includes(`volume rm ${name}`), owner === ID);
       assert.deepEqual(fake.asked.slice(0, fake.asked.indexOf("image load")).filter(line => line.startsWith("image rm ")),
-        (loaded ?? [IMAGE]).map(reference => `image rm ${reference}`));
+        (loaded ?? (wasPresent ? [] : [IMAGE])).map(reference => `image rm ${reference}`));
     }
   });
   await t.test("a hand-built image is sent and started without a network", async () => {

@@ -160,7 +160,10 @@ export async function withGatewayCheckHelpers<Result>(environment: NodeJS.Proces
           if (!await removeContainer()) throw new Error("The previous gateway check helper could not be removed.");
           await save({ helper: { name, owner: sourceId } });
         },
-        saveTrial: (name, trial) => save({ helper: { name, owner: sourceId }, trial }),
+        saveTrial: (name, trial) => {
+          if (saved?.helper?.name === name && saved.trial?.imageId === trial.imageId && trial.loaded !== undefined) saved.trial = trial;
+          return save({ helper: { name, owner: sourceId }, trial });
+        },
         keepTrialImage: () => { keepTrialImage = true; },
         savePull: async () => save({ image: await helperImage() }),
       });
