@@ -27,6 +27,13 @@ function unavailableReason(row: AgentRow, machineFeed: MachineFeed | undefined):
   return undefined;
 }
 
+function switchUnavailableReason(row: AgentRow, restart: AgentRestartControl): string | undefined {
+  if (restart.busy) return "Restarting";
+  const saved = row.agentSwitch;
+  if (!isOpenSwitch(saved)) return undefined;
+  return saved?.state === "stopped" ? switchReading(saved, { running: runsOnRow(row) })?.line ?? "Restarting" : "Restarting";
+}
+
 export function restartItem(
   row: AgentRow,
   machineFeed: MachineFeed | undefined,
@@ -34,14 +41,7 @@ export function restartItem(
   choose: (bypass: boolean) => void,
 ): RailRowMenuItem {
   const toBypass = (row.livePermissionMode ?? row.permissionMode) !== "bypass";
-  const switchReason = isOpenSwitch(row.agentSwitch) && row.agentSwitch?.state === "stopped"
-    ? switchReading(row.agentSwitch, { running: runsOnRow(row) })?.line
-    : undefined;
-  const blockedBy = unavailableReason(row, machineFeed) ?? (restart.busy
-      ? "Restarting"
-      : isOpenSwitch(row.agentSwitch)
-        ? switchReason ?? "Restarting"
-      : toBypass && machineFeed?.bypass !== "allowed"
+  const blockedBy = unavailableReason(row, machineFeed) ?? switchUnavailableReason(row, restart) ?? (toBypass && machineFeed?.bypass !== "allowed"
         ? "Bypass not allowed on this machine"
         : row.sessionId === null
           ? "No conversation yet"
