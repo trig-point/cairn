@@ -927,6 +927,30 @@ void test("a host reset notice uses the same inbox entry after restart", async c
   assert.partialDeepStrictEqual(confirmed[0]?.body, { text: "Codex reset landed." });
 });
 
+void test("a first landing reopens an acknowledged reset notice once", async context => {
+  const { inbox, request, openEntries } = await fixture(context);
+  const cases = [
+    ["posted", "@thsottiaux mentioned a reset."],
+    ["announced", "Codex reset announced."],
+  ] as const;
+  for (const [kind, text] of cases) {
+    const key = `codex:${kind}:post:123`;
+    assert.equal(inbox.postResetNotice(key, host, text), true);
+    const [entry] = openEntries();
+    assert.ok(entry);
+    await request({ action: "ack", id: entry.id }, "entry", member);
+    assert.equal(inbox.postResetNotice(key, host, `${text}\nData from SI Resets`, true), true);
+    assert.deepEqual(openEntries(), []);
+    assert.equal(inbox.postResetNotice(key, host, "Codex reset reported.", "landed"), true);
+    assert.deepEqual(openEntries().map(item => item.id), [entry.id]);
+    assert.partialDeepStrictEqual(openEntries()[0]?.body, { text: "Codex reset reported." });
+    await request({ action: "ack", id: entry.id }, "entry", member);
+    assert.equal(inbox.postResetNotice(key, host, "Codex reset reported.", "landed"), true);
+    assert.equal(inbox.postResetNotice(key, host, "Codex reset landed.\nAccount 1: 70% to 0%", true), true);
+    assert.deepEqual(openEntries(), []);
+  }
+});
+
 void test("A pre-upgrade reset report can still receive one confirmation", async context => {
   const { inboxPath, postResetNotice, openEntries } = await fixture(context);
   const key = "codex:landed:post:123";

@@ -554,7 +554,7 @@ A paid key is used only when somebody asks for it and is never a silent fallback
 
 - [x] 12.28 The reset news can show a third source, and its secret file is read by the checked reader the webhooks use (CAI-8268)
 
-- [ ] 12.29 Send reset notices from the Codex and Antigravity leads (CAI-8287)
+- [x] 12.29 Send reset notices from the Codex and Antigravity leads (CAI-8287)
 
   Starts after 12.25.
 
