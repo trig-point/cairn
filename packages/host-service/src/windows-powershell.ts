@@ -215,27 +215,29 @@ export function startWindowsScriptTiming(operation: string): () => void {
 }
 
 /** Runs one script; anything but exactly one framed JSON object and a clean exit is a named failure. */
-export async function runScript(runTool: ToolRunner = runToolProcess, operation: string, body: string, report?: (timing: ScriptTransportTiming) => void, identity: readonly string[] = [], signal?: AbortSignal, standalone = false): Promise<ScriptOutcome> {
+export async function runScript(runTool: ToolRunner = runToolProcess, operation: string, body: string, report?: (timing: ScriptTransportTiming) => void, identity: readonly string[] = [], signal?: AbortSignal, standalone = false, options?: Readonly<{ drain: true }>): Promise<ScriptOutcome> {
   const scoped = currentWindowsScriptSignal();
   const cancellation = signal === undefined ? scoped : scoped === undefined ? signal : AbortSignal.any([signal, scoped]);
   const finishTiming = startWindowsScriptTiming(operation);
   try {
-    return await withServiceCommandIdentity([operation, ...identity], () => runNamedScript(runTool, operation, body, report, cancellation, standalone), result => {
+    const run = () => withServiceCommandIdentity([operation, ...identity], () => runNamedScript(runTool, operation, body, report, cancellation, standalone, options?.drain), result => {
       const outcome = readScriptResult(operation, result);
       return "failure" in outcome ? outcome.failure.message : result.stderr;
     });
+    return options?.drain === true ? await withSharedPowerShell(run) : await run();
   } finally { finishTiming(); }
 }
 
-async function runNamedScript(runTool: ToolRunner, operation: string, body: string, report: ((timing: ScriptTransportTiming) => void) | undefined, signal: AbortSignal | undefined, standalone: boolean): Promise<ScriptOutcome> {
+async function runNamedScript(runTool: ToolRunner, operation: string, body: string, report: ((timing: ScriptTransportTiming) => void) | undefined, signal: AbortSignal | undefined, standalone: boolean, drain?: true): Promise<ScriptOutcome> {
   if (signal?.aborted) return { failure: { step: operation, message: "the Windows script was cancelled" } };
   const invocation = scriptInvocation(operation, body);
   if ("failure" in invocation) return invocation;
   const shared = !standalone && runTool === runToolProcess ? currentSharedPowerShell() : undefined;
   if (shared !== undefined) {
-    const run = await shared.run(operation, invocation.script, report, signal);
+    const run = await shared.run(operation, invocation.script, report, signal, drain);
     return "failure" in run ? run : readScriptResult(operation, run);
   }
+  if (drain === true) return { failure: { step: operation, message: "draining scripts require the shared PowerShell session" } };
   if (signal !== undefined && (runTool !== runToolProcess || currentWindowsScriptSignal() === undefined)) return { failure: { step: operation, message: "cancellable scripts require the shared PowerShell session" } };
   const run = () => runScriptInvocation(invocation, runTool);
   const execute = () => signal === undefined ? run() : withWindowsScriptSignal(signal, run);

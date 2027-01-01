@@ -3052,6 +3052,9 @@ export function sendActionOnLeg(
   if (!leg.socket.isOpen()) {
     return { sent: false, reason: "socket-not-open" };
   }
+  if (frame.action === "agent.harness.end") {
+    return { sent: false, reason: "send-failed" };
+  }
   try {
     const serialized = serializeFrame(actionForPeer(frame, leg.geminiKind === true));
     const refusal = beforeSend?.();
