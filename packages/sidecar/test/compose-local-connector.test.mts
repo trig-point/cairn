@@ -68,6 +68,7 @@ import {
   type UplinkActionName,
 } from "@cairn/contract/fleet";
 import { configSchema, DEFAULT_CONNECTOR_UPLINK_KEEPALIVE_INTERVAL_MILLISECONDS, READINESS_SAMPLE_INTERVAL_MS, resolveArchitectureStorePath, resolveMachineReportsPath, SecretValue, type CairnConfig } from "@cairn/contract/config";
+import { decodeTrackedWorkSummary } from "@cairn/contract/tracked-work-page";
 import { AgentProfileStore } from "@cairn/corpus-core/agent-profile";
 import { BUILD_UPLOADER, GITHUB_WEB_ORIGIN } from "@cairn/contract/config-values";
 import { buildFileNames } from "@cairn/contract/proven-build";
@@ -2165,8 +2166,10 @@ void test("the composed summary uses the board reader for a selected project", a
         await waitForCondition(() => browser.messages.some(message => "requestId" in message && message.requestId === "summary"), "the project summary");
         const reply = browser.messages.find(message => "requestId" in message && message.requestId === "summary");
         if (reply?.type !== "tracked-work.summary.snapshot") return assert.fail(JSON.stringify(reply));
-        const summary = JSON.parse(reply.summary);
-        assert.deepEqual(summary.selection.detail.stalled, []);
+        const summary = decodeTrackedWorkSummary(reply.summary);
+        if (!summary.ok) return assert.fail(summary.detail);
+        if (summary.value.selection.kind !== "project") return assert.fail(summary.value.selection.kind);
+        assert.deepEqual(summary.value.selection.detail.stalled, []);
       } finally { store.close(); }
     }, async () => {});
   });
