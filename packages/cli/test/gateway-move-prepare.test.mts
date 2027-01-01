@@ -106,6 +106,19 @@ async function read(container = oldContainer(), changes: Partial<ReadOldGatewayI
 }
 const codes = (result: Readonly<{ refusals: readonly Readonly<{ code: string }>[] }>) => result.refusals.map((entry) => entry.code);
 
+void test("source prepare names a running custom Codex container without stopping it", async () => {
+  const plan = buildPlan(absolute("/made-up"), undefined, ["codex"])!.codexLb;
+  const fake = docker([[/^info .*ID/u, { stdout: "old-engine" }], [/LoggingDriver/u, { stdout: "json-file" }],
+    [/^container inspect/u, { stdout: JSON.stringify({ Id: ID, Image: IMAGE, State: { Running: true }, NetworkSettings: { Networks: {} },
+      Config: { Image: IMAGE, Hostname: ID.slice(0, 12) }, HostConfig: { RestartPolicy: { Name: "always" }, NetworkMode: "bridge", LogConfig: { Type: "json-file" },
+        PortBindings: Object.fromEntries(plan.ports.map(({ hostPort, containerPort }) => [`${containerPort}/tcp`, [{ HostIp: "127.0.0.1", HostPort: String(hostPort) }]])) },
+      Mounts: [{ Type: "volume", Name: plan.volume, Destination: plan.mountPath, RW: true }] }) }],
+    [/^image inspect/u, { stdout: '{"Size":1,"Architecture":"arm64","RepoDigests":[],"Config":{}}' }],
+    [/^volume inspect/u, { stdout: "local 0" }], [/--entrypoint du/u, { stdout: "4\t/measure" }], [/--entrypoint df/u, df(PLENTY)]]);
+  const source = await read(undefined, { adapter: fake.adapter, codexGatewayImage: IMAGE, gateway: { ...record, balancers: ["codex"] } });
+  assert.ok(!fake.asked.some(line => /^container (?:stop|kill|rename|update)\b/u.test(line)));
+  assert.match(gatewayProbeRefusal(source.refusals).refused, /custom image.*Container: codex-lb\./u);
+});
 void test("held launch reads follow the set-up gateways and preserve their launch settings", async context => {
   const stateDirectory = absolute("/made-up");
   const { teamClaude, codexLb, cliproxy } = buildPlan(stateDirectory, undefined, ["claude", "codex", "gemini"])!;

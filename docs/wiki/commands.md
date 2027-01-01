@@ -27,6 +27,7 @@ A command can refuse for other reasons and will say why.
 | `cairn lane direct start` | Starts an agent on this machine without the host, for use during an outage. | anyone on this machine | any |
 | `cairn lane direct register` | Registers an agent already running in a Herdr pane so Cairn can follow it. | anyone on this machine | any |
 | `cairn agent command` | Sends a running agent the command that reconnects its tools, and reports the outcome. | director, orchestrator. An orchestrator commands its agents. The named director commands directed crews. | any |
+| `cairn agent list` | Lists the agents visible to your role across your machines. | director, orchestrator, lane. The named director sees the fleet, an orchestrator sees its lanes and other orchestrators as summaries, and a lane sees itself. | any |
 | `cairn agent inbox read` | Reads a page of your agent inbox. | director, orchestrator, lane. An agent can use only its own inbox from its machine. | any |
 | `cairn agent inbox ack` | Acknowledges inbox entries by ID. | director, orchestrator, lane. An agent can use only its own inbox from its machine. | any |
 | `cairn agent send` | Sends a message to another agent and reports its delivery status. | director, orchestrator, lane. A lane writes up its chain; an orchestrator writes to its agents, other orchestrators or the director. The named director writes to any other agent; repeat an ID from the same pane and machine. | any |
@@ -128,6 +129,7 @@ A command can refuse for other reasons and will say why.
 | `cairn model-gateway endpoint off` | Turns an endpoint off without removing it. | anyone on this machine | gateway machine |
 | `cairn model-gateway endpoint remove` | Removes an endpoint and its saved API key from the gateway. | anyone on this machine | gateway machine |
 | `cairn model-gateway endpoint list` | Lists the gateway's endpoints with their state, address and models. | anyone on this machine | gateway machine |
+| `cairn model-gateway grok claim` | Claims an existing Grok sign-in under paid-grok. | anyone on this machine | gateway machine |
 | `cairn review-request` | Sends one review-history request, read from standard input as JSON, and prints the answer. | anyone on this machine | any |
 | `cairn review-report` | Prints one day's review report as Markdown, yesterday's by default. | anyone on this machine | any |
 | `cairn review-panel` | Has a panel of AI reviewers review a local checkout and prints their results. | anyone on this machine | machine with review admission |

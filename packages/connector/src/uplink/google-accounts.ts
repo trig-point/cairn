@@ -31,6 +31,16 @@ type Step = Readonly<{ manage: CliproxyManagement; left: () => number; instance:
 const unavailable = (reason: ProviderAccountsUnavailable): ProviderAccountsResult => ({ status: "unavailable", reason });
 const unconfirmed: ProviderAccountsResult = { status: "unconfirmed" };
 
+export function accountWriteGuard() {
+  let working = false;
+  return async (work: () => Promise<ProviderAccountsResult>): Promise<ProviderAccountsResult> => {
+    if (working) return unavailable("busy");
+    working = true;
+    try { return await work(); }
+    finally { working = false; }
+  };
+}
+
 /** Loaded on first use: a connector without this gateway never loads the balancer's code. */
 const balancerCode = async () => ({
   ...await import("@cairn/host-service/cliproxy-gemini-usage"),
@@ -82,7 +92,7 @@ export function createGoogleAccounts({ open, onDiagnostic, limits, museUsage, no
   let attempt: Attempt | undefined;
   /** An attempt whose paste left this machine: what became of it is not known from a second paste. */
   let sent: string | undefined;
-  let working = false;
+  const alone = accountWriteGuard();
 
   let withLimits: Promise<ReturnType<Awaited<ReturnType<typeof balancerCode>>["createGoogleLimits"]>> | undefined;
 
@@ -257,16 +267,6 @@ export function createGoogleAccounts({ open, onDiagnostic, limits, museUsage, no
     } finally {
       // The reads repeat every minute, so only their failures are logged.
       if ((label !== "list" || outcome !== "ok") && outcome !== "usage") onDiagnostic(`provider accounts: gemini ${label} ended: ${outcome}`);
-    }
-  }
-
-  async function alone(work: () => Promise<ProviderAccountsResult>): Promise<ProviderAccountsResult> {
-    if (working) return unavailable("busy");
-    working = true;
-    try {
-      return await work();
-    } finally {
-      working = false;
     }
   }
 

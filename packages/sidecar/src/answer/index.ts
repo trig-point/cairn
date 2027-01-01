@@ -19,7 +19,7 @@
  * and confirmation footer instead of a horizontal rule.
  */
 
-import { dimSuggestionGlyph } from "@cairn/contract";
+import { claudeSuggestionGlyph, dimSuggestionGlyph } from "@cairn/contract";
 import { createHash, randomUUID } from "node:crypto";
 import { DEFAULT_PANE_READ_LINES } from "@cairn/contract/config";
 import { readMusePrompt } from "@cairn/contract/fleet";
@@ -1504,7 +1504,7 @@ function parseClaudeRuleBorder(text: string, allowLabel: boolean): ClaudeRuleBor
 }
 
 function isClaudeSuggestionRow(rawRow: string): boolean {
-  return dimSuggestionGlyph(rawRow, CHEVRON_PROMPT_GLYPH) !== undefined;
+  return claudeSuggestionGlyph(rawRow) !== undefined;
 }
 
 function isClaudeEmptyPromptRow(row: PromptRow | undefined): boolean {

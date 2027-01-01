@@ -187,6 +187,10 @@ A project reads **Blocked**, with its reason, when none of its open tickets can 
 - **Linear.** The mirror never writes Blocked. For a Blocked project it writes In progress, or In review when one of its tickets is in review.
 - **Not started.** A project that has not begun stays Not started, whatever its tickets wait for. A lane at work begins it.
 
+## When a project reads Ready to deploy
+
+A project with a ticket in a completed waiting status can read In progress, Blocked or Idle. The board reads **Ready to deploy** when pull request reads confirm delivery and only post-merge work remains. A waiting ticket without a confirmed merge keeps the board In progress. The Linear project mirror uses In progress or In review while the ticket waits.
+
 ## Which checks a branch requires
 
 GitHub shows a required check on a commit only once the check exists there. So the host reads, about once an hour, what the target branch of each open pull request on the board requires.
@@ -259,7 +263,9 @@ The plan owns the order of its tasks, and nobody copies its dependencies into Li
 
 ## Delivery stages
 
-A stage exists for every ticket, but only a Done ticket gets past `not-done`. The rule is `memberDelivery`, `packages/sidecar/src/tracked-work-page.ts`. "Linked PRs" are the pull requests Linear lists on the ticket.
+The delivery stage comes from the ticket's completed category and linked pull requests (`memberDelivery`, `packages/sidecar/src/tracked-work-page.ts`). Completed issues displays it when the ticket has left the waiting statuses.
+
+The project's workflow setting or its repository's `.cairn/workflow.json` declares the post-merge statuses. For a ticket in Linear's completed category, every declared status except the final one is a waiting status. The final status is `onVerify` if set, otherwise `onDeploy` if set, otherwise `onMerge`. Waiting tickets appear under their status in Issues, with their plan tasks in flight. The Completed issues count, list and latest entry omit them. Tickets they block in Linear and later plan tasks can proceed.
 
 | Value and label | The rule that sets it | Linear status | What an orchestrator does |
 |---|---|---|---|
