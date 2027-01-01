@@ -217,6 +217,15 @@ const MIRRORS_TABLE = `
     attempted_at TEXT, confirmed_at TEXT, drift_checked_at TEXT, confirmed_tuple TEXT, progress_at TEXT, withdrawn_at TEXT
   ) STRICT;
 `;
+const RETAINED_COLUMNS = [
+  "confirmed_sequence", "confirmed_outcome", "confirmed_started_at", "confirmed_read_at", "confirmed_source_changed_at", "confirmed_snapshot",
+  "good_sequence", "good_started_at", "good_read_at", "good_source_changed_at", "good_snapshot",
+] as const;
+const OBSERVATION_COLUMNS = [
+  "role", "connection_id", "external_id", "scope_key", "scope",
+  "sequence", "outcome", "failure", "started_at", "read_at", "source_changed_at",
+  ...RETAINED_COLUMNS,
+] as const;
 /**
  * The version 1 schema above, then one step per later version: the store's version is the step count plus one. A new
  * table or column is a step appended here, so two branches that each add one chain by stacking their steps in merge order.
@@ -264,7 +273,8 @@ export const MIGRATIONS = [
     CREATE INDEX observation_changes_revision ON observation_changes (role, revision);
     ${(["INSERT", "UPDATE", "DELETE"] as const).map((operation) => {
       const references = operation === "UPDATE" ? ["OLD", "NEW"] : [operation === "DELETE" ? "OLD" : "NEW"];
-      return `CREATE TRIGGER observation_${operation.toLowerCase()} AFTER ${operation} ON observations BEGIN
+      const changed = operation === "UPDATE" ? `WHEN ${OBSERVATION_COLUMNS.map((column) => `OLD.${column} IS NOT NEW.${column}`).join(" OR ")}` : "";
+      return `CREATE TRIGGER observation_${operation.toLowerCase()} AFTER ${operation} ON observations ${changed} BEGIN
         UPDATE observation_clock SET revision = revision + 1 WHERE id = 1;
         ${references.map((reference) => `INSERT INTO observation_changes VALUES (${reference}.role, ${reference}.connection_id,
           ${reference}.external_id, ${reference}.scope_key, (SELECT revision FROM observation_clock WHERE id = 1))
@@ -280,15 +290,6 @@ export const MIRROR_COLUMNS = {
   confirmedAt: "confirmed_at", driftCheckedAt: "drift_checked_at", confirmedTuple: "confirmed_tuple", progressAt: "progress_at",
 } as const satisfies Record<keyof MirrorChange, string>;
 
-const RETAINED_COLUMNS = [
-  "confirmed_sequence", "confirmed_outcome", "confirmed_started_at", "confirmed_read_at", "confirmed_source_changed_at", "confirmed_snapshot",
-  "good_sequence", "good_started_at", "good_read_at", "good_source_changed_at", "good_snapshot",
-] as const;
-const OBSERVATION_COLUMNS = [
-  "role", "connection_id", "external_id", "scope_key", "scope",
-  "sequence", "outcome", "failure", "started_at", "read_at", "source_changed_at",
-  ...RETAINED_COLUMNS,
-] as const;
 type ObservationRow = Record<(typeof OBSERVATION_COLUMNS)[number], SQLInputValue>;
 const UPSERT_OBSERVATION = `INSERT INTO observations (${OBSERVATION_COLUMNS.join(", ")})
   VALUES (${OBSERVATION_COLUMNS.map(() => "?").join(", ")})

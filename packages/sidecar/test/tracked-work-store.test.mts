@@ -378,6 +378,35 @@ void test("a changed observation reloads only that row", (context) => {
   assert.deepEqual(reads, [1, 0]);
 });
 
+void test("no-op observation writes leave rows cached", (context) => {
+  let local: DatabaseSync;
+  const reads: number[] = [];
+  const path = scratch(context, () => { external.close(); store.close(); });
+  const store = openStore(path, { databaseFactory: (file) => {
+    local = new DatabaseSync(file);
+    const prepare = local.prepare.bind(local);
+    local.prepare = (sql) => {
+      const statement = prepare(sql);
+      if (sql.includes("FROM observation_changes LEFT JOIN observations")) {
+        const all = statement.all.bind(statement);
+        statement.all = (...parameters: SQLInputValue[]) => { const rows = all(...parameters); reads.push(rows.length); return rows; };
+      }
+      return statement;
+    };
+    return local;
+  } });
+  const external = new DatabaseSync(path);
+  const subject = ref("PROJ-1");
+  const scope = { role: "project" } as const;
+  assert.equal(store.commitRefresh(begin(store, subject, scope), read(project)).kind, "accepted");
+  assert.equal(stored(store.readObservation(subject, scope)).lastGood?.snapshot.name, project.name);
+  external.exec("UPDATE observations SET good_snapshot = good_snapshot");
+  assert.equal(stored(store.readObservation(subject, scope)).lastGood?.snapshot.name, project.name);
+  local!.exec("UPDATE observations SET outcome = outcome");
+  assert.equal(stored(store.readObservation(subject, scope)).lastGood?.snapshot.name, project.name);
+  assert.deepEqual(reads, [0, 0]);
+});
+
 void test("local inserts updates and deletes change the next observation read", (context) => {
   const path = scratch(context, () => store.close());
   const store = openStore(path);
