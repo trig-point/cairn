@@ -32,7 +32,9 @@ export type DayActions = Readonly<{
 /** Runs the day in order. The step under way when something throws is the failed one, and the later ones stay untested. */
 export async function runDaySteps(actions: DayActions, secrets: readonly string[] = []): Promise<{ parts: Part[]; failure?: Error }> {
   const parts = dayParts();
-  let step = "page opened", asks = 0;
+  let step = "page opened", asks = 0, agentStarted = false;
+  let capture: Promise<void> | undefined;
+  const captureFailure = () => capture ??= Promise.resolve().then(() => actions.captureFailure?.());
   const mark = (outcome: Part["outcome"]) => {
     const found = parts.find(({ part }) => part === step);
     if (found) found.outcome = outcome;
@@ -44,7 +46,7 @@ export async function runDaySteps(actions: DayActions, secrets: readonly string[
   const agentWork = async <Value,>(work: () => Promise<Value>): Promise<Value> => {
     try { return await work(); }
     catch (error) {
-      try { await actions.captureFailure?.(); }
+      try { await captureFailure(); }
       catch (captureError) { throw new AggregateError([error, captureError], "Agent failed and its screen could not be saved"); }
       throw error;
     }
@@ -57,6 +59,7 @@ export async function runDaySteps(actions: DayActions, secrets: readonly string[
     // The repository's and the key's checks and the clone still belong to "GitHub key saved".
     await actions.pullRequest(async () => {
       passed("agent started on the page");
+      agentStarted = true;
       const ask = await agentWork(actions.startAgent);
       passed("file changed and committed");
       return (wanted, prompt) => {
@@ -68,7 +71,12 @@ export async function runDaySteps(actions: DayActions, secrets: readonly string[
   } catch (error) {
     mark("failed");
     const where = step ? `at the step "${step}"` : "after its last step";
-    return { parts, failure: new Error(`The day failed ${where}: ${describe(error, secrets)}`, { cause: error }) };
+    let failure = error;
+    if (agentStarted && capture === undefined) {
+      try { await captureFailure(); }
+      catch (captureError) { failure = new AggregateError([error, captureError], "Agent failed and its screen could not be saved"); }
+    }
+    return { parts, failure: new Error(`The day failed ${where}: ${describe(failure, secrets)}`, { cause: failure }) };
   }
 }
 

@@ -70,3 +70,10 @@ export async function publishBrowserScreens(upload: string, base: string | undef
   for (const problem of problems) console.log(`::warning::${problem}`);
   return problems;
 }
+
+export async function publishMacScreens(upload: string, browserBase: string | undefined, dayBase: string | undefined, agents: readonly BrowserAgent[],
+  read: (path: string) => Promise<Buffer | undefined>, remove: (path: string) => Promise<unknown>): Promise<string[]> {
+  const problems = await publishBrowserScreens(upload, browserBase, agents, read, remove);
+  if (dayBase !== undefined) problems.push(...await publishBrowserScreens(join(upload, "one-computer"), dayBase, ["claude"], read, remove));
+  return problems;
+}

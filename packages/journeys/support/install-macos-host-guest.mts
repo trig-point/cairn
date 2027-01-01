@@ -16,7 +16,6 @@ import { driverInputChecks, machineNotTested, machineReady, machineSkipReported,
 import { MAC_HOST_PAIR, pairReadiness, pairReadinessDeadline, requirePairDeadline, waitForPairStep } from "./install-pair.mts";
 import { DAY_KEY_FILE, dayFile, oneComputerAccount, takeDayKey, takenDayKeys, otherAccount, parseParts, recordSystem, removeCodex, removeGitHubSignIn, requireAccountSteps, type Account } from "./one-computer.mts";
 import { pointAgentsAtStandIn, STAND_IN_TOKEN, standInFailures, startStandIn, type StandIn } from "./stand-in-model.mts";
-import { publishMacScreens } from "./install-access.mts";
 import { deployedSignInEnabled, inspectJourneyOutput, parseSignInEvidenceBatch, signInHistoryDirectory, signInPublicationSecrets } from "./journey-sign-in-evidence.mts";
 import { choosePreviousInstall, previousReceipt, previousReleaseMode, type PreviousInstall } from "./install-previous-release.mts";
 import { bootstrapKeys, buildPlace, publicKeys } from "../../../scripts/archive-names.mts";
@@ -24,7 +23,7 @@ import { publishedBuild } from "./install-download.mts";
 import { installStages, parseReceiptJson, type InstallMachine, type ReadyCheck } from "./install-stage-receipts.mts";
 import { prepareInstallReceipts, readControllerMachine, recordMacReadiness, requestInstallAction, runReceiptAction, scanMacReceiptRows, withInstallReceiptDirectory } from "../../../ci/install-stage-artifacts.mts";
 import { productStages, recordMacHostMemberError, recordMacHostPairOutcome, writeMacProductReceiptBundle } from "../../../ci/installed-product.mts";
-import { browserAgents, bundleStatus, isStagedPane } from "../../../ci/install-screens.mts";
+import { browserAgents, bundleStatus, isStagedPane, publishMacScreens } from "../../../ci/install-screens.mts";
 import { CAPTURE_STAGES, captureNodeId, captureResults, finishCapture, privateCaptureImageDirectory, requireLocalCaptureCommand,
   LEFTOVER_UNRESOLVED, LEFTOVER_UNRESOLVED_EXIT, TUNNEL_UNCONFIRMED, TUNNEL_UNCONFIRMED_EXIT } from "./install-macos-capture.mts";
 

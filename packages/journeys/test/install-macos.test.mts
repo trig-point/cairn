@@ -13,7 +13,8 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { FIXTURE_EMAIL } from "../support/install-fixture-identity.mts";
 import { journeyLogName, machineCheckLogName } from "../support/install-run-files.mts";
-import { AccessApi, AccessFailure, AccessRun, accessCensus, captureBrowserPane, accessBrowserFailureLine, browserCaseResults, browserFailureLine, removeStaleAccessPolicies, bootstrapInstalledAccess, browserEnvironment, browserFailure, exactAccessOrigin, installedBrowserCommand, journeyWords, privateAccessFile, publishAccessResult, publishMacScreens, requireAuthenticatedHealth, safeAccessError, writeAccessFile, type AccessRecord } from "../support/install-access.mts";
+import { AccessApi, AccessFailure, AccessRun, accessCensus, captureBrowserPane, accessBrowserFailureLine, browserCaseResults, browserFailureLine, removeStaleAccessPolicies, bootstrapInstalledAccess, browserEnvironment, browserFailure, exactAccessOrigin, installedBrowserCommand, journeyWords, privateAccessFile, publishAccessResult, requireAuthenticatedHealth, safeAccessError, writeAccessFile, type AccessRecord } from "../support/install-access.mts";
+import { publishMacScreens } from "../../../ci/install-screens.mts";
 import type { BrowserContext, Page } from "playwright";
 import { PRODUCT_NAME } from "@cairn/contract/config-values";
 import { checkWindowsInstalledCairn, herdrCaptureProblem, installedHerdrConfigHome, windowsWindowReport, type WindowObservation, parseWindowsReplicaInputs, refreshWindowsSavedSignIns, requireWindowsClaudeSignIn, restoreWindowsSavedSignIns, verifyWindowsSession, runWindowsInstalledJourney, requireCleanWindowsInventory, requireWindowsUninstallConfirmation, windowsRunCompleted, collectUninstallEvidence, captureRevokeEvidence, installedCairnResult, stoppedAtCeiling, waitForWindowsRemoval, WINDOWS_INSTALL_CEILING_MS, WINDOWS_UNINSTALL_CEILING_MS, windowsSignInPaths, verifyWindowsSavedBytes, disposeWindowsRun, saveWindowsBalancerSignIns, windowsBrowserEvidence, prepareWindowsRunAccess, launchWindowsBootstrap } from "../support/install-windows.mts";
@@ -1018,6 +1019,12 @@ void test("one-computer pane capture removes the run's keys before saving", asyn
   const screen = await readFile(join(root, "panes-day-claude.log"), "utf8");
   assert.match(screen, /waiting \[REDACTED\]/u);
   assert.doesNotMatch(screen, /made-up-day-key/u);
+  const wrappedEnv = { ...env, CAIRN_INSTALLED_PANES_LOG: join(root, "wrapped.log") };
+  await captureBrowserPane(wrappedEnv, { name: "day-fixture", kind: "claude", paneId: "w33:pG" }, (_program, args) =>
+    Promise.resolve({ code: 0, output: args[1] === "process-info" ? "process fixture" : "waiting made-up-\n  day-key" }), ["made-up-day-key"]);
+  const wrapped = await readFile(join(root, "wrapped-claude.log"), "utf8");
+  assert.match(wrapped, /waiting \[REDACTED\]/u);
+  assert.doesNotMatch(wrapped.replaceAll("\n", ""), /made-up-day-key/u);
 });
 
 void test("a failed browser and one-computer day each keep an encrypted agent screen", async context => {

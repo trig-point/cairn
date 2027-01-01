@@ -97,19 +97,29 @@ export class AgentPage {
     const reply = said(wanted.done).or(said(wanted.failed)).first();
     const question = this.page.getByRole("region", { name: "Question", exact: true });
     await reply.or(question).first().waitFor({ timeout: 0 });
-    if (await question.isVisible()) {
-      let cancel = () => {};
-      const limit = new Promise<never>((_resolve, reject) => {
-        cancel = timer(() => reject(new Error(`Agent waits for an answer on the page during ${wanted.ask}`)), ANSWER_CEILING_MS);
-      });
-      try {
-        await Promise.race([this.answerQuestion("Yes", { timeout: 0 }), limit]);
-      } finally {
-        cancel();
+    if (!await question.isVisible()) throw new Error(`Agent replied without a permission question during ${wanted.ask}`);
+    const waiting = () => `Agent waits for an answer on the page during ${wanted.ask}`;
+    let cancel = () => {}, closing: Promise<void> | undefined;
+    const limit = new Promise<never>((_resolve, reject) => {
+      cancel = timer(() => {
+        closing = this.page.close();
+        void closing.then(() => reject(new Error(waiting())), error => reject(new Error(waiting(), { cause: error })));
+      }, ANSWER_CEILING_MS);
+    });
+    try {
+      await Promise.race([this.answerQuestion("Yes", { timeout: 0 }), limit]);
+    } catch (error) {
+      if (closing !== undefined) {
+        try { await closing; }
+        catch (closeError) { throw new Error(waiting(), { cause: closeError }); }
+        throw new Error(waiting(), { cause: error });
       }
-      await reply.or(question).first().waitFor({ timeout: 0 });
-      if (await question.isVisible()) throw new Error(`Agent waits for an answer on the page during ${wanted.ask}`);
+      throw error;
+    } finally {
+      cancel();
     }
+    await reply.or(question).first().waitFor({ timeout: 0 });
+    if (await question.isVisible()) throw new Error(waiting());
     return (await reply.innerText({ timeout: 0 })).includes(wanted.done) ? wanted.done : wanted.failed;
   }
 

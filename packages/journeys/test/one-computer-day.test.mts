@@ -36,6 +36,13 @@ void test("each one-computer command is approved through the page before its rep
   const agent = new AgentPage(page);
   assert.equal(await agent.askWork(COMMIT_STEP, "first"), COMMIT_STEP.done);
   assert.equal(await agent.askWork(PULL_REQUEST_STEP, "second"), PULL_REQUEST_STEP.done);
+  const withoutQuestion = await browser.newPage();
+  await withoutQuestion.setContent(`<textarea role="combobox" aria-label="Message to the agent"></textarea>
+    <button data-walk="agent-send">Send</button><div data-chat-kind="agent" data-chat-side="left"></div>
+    <script>document.querySelector('[data-walk="agent-send"]').onclick = () => {
+      document.querySelector('[data-chat-kind]').textContent = 'Step 1 done.';
+    };</script>`);
+  await assert.rejects(new AgentPage(withoutQuestion).askWork(COMMIT_STEP, "first"), /without a permission question/u);
 });
 
 void test("an unanswered permission fails the named step when its timer expires", async context => {
@@ -66,6 +73,33 @@ void test("an unanswered permission fails the named step when its timer expires"
   expire();
   await assert.rejects(result, { message: "Agent waits for an answer on the page during One-computer test, step 1:" });
   await page.close();
+
+  const blocked = await browser.newPage();
+  await blocked.setContent(`<textarea role="combobox" aria-label="Message to the agent"></textarea><button data-walk="agent-send">Send</button>
+    <script>
+      document.querySelector('[data-walk="agent-send"]').onclick = () => {
+        const box = document.createElement('section');
+        box.setAttribute('role', 'region'); box.setAttribute('aria-label', 'Question');
+        box.innerHTML = '<textarea aria-label="Answer question"></textarea><button disabled>Answer</button>';
+        box.querySelector('button').onclick = () => { document.body.dataset.lateAnswer = 'yes'; };
+        document.body.append(box);
+      };
+    </script>`);
+  let expireBlocked: (() => void) | undefined;
+  const blockedResult = new AgentPage(blocked).askWork(COMMIT_STEP, "first", callback => {
+    expireBlocked = callback;
+    return () => undefined;
+  });
+  void blockedResult.catch((error: unknown) => error);
+  await blocked.waitForFunction(() => document.querySelector<HTMLTextAreaElement>('[aria-label="Answer question"]')?.value === "Yes");
+  assert.ok(expireBlocked);
+  expireBlocked();
+  await assert.rejects(blockedResult, /Agent waits for an answer on the page/u);
+  if (!blocked.isClosed()) {
+    await blocked.getByRole("button", { name: "Answer" }).evaluate((button: HTMLButtonElement) => { button.disabled = false; });
+    await blocked.waitForFunction(() => document.body.dataset.lateAnswer === "yes");
+  }
+  assert.equal(blocked.isClosed(), true, "the pending answer must end at the deadline");
 });
 
 /** A day whose `broken` step throws; the pull request asks twice, as the real one does. */
@@ -119,6 +153,26 @@ void test("an agent failure captures its screen before the pull request cleanup"
   const result = await runDaySteps(actions);
   assert.deepEqual(order, ["captured", "cleaned up"]);
   assert.match(result.failure!.message, /agent waiting/u);
+  const outcomes: { failure: string; captures: string[]; step: string | undefined }[] = [];
+  for (const failure of ["Step 1 failed.", "wrong commit", "wrong pull request"]) {
+    const captures: string[] = [], actions = day();
+    const failed = await runDaySteps({ ...actions,
+      startAgent: failure === "Step 1 failed." ? () => Promise.resolve(wanted => Promise.resolve(wanted.failed)) : actions.startAgent,
+      captureFailure: () => Promise.resolve(void captures.push("captured")),
+      pullRequest: async startAgent => {
+        const ask = await startAgent();
+        if (await ask(COMMIT_STEP, "first") !== COMMIT_STEP.done) throw new Error(COMMIT_STEP.failed);
+        if (failure === "wrong pull request") await ask(PULL_REQUEST_STEP, "second");
+        throw new Error(failure);
+      } });
+    outcomes.push({ failure, captures, step: failed.parts.find(part => part.outcome === "failed")?.part });
+    assert.match(failed.failure!.message, new RegExp(failure.replaceAll(".", "\\."), "u"));
+  }
+  assert.deepEqual(outcomes, [
+    { failure: "Step 1 failed.", captures: ["captured"], step: "file changed and committed" },
+    { failure: "wrong commit", captures: ["captured"], step: "file changed and committed" },
+    { failure: "wrong pull request", captures: ["captured"], step: "pull request opened" },
+  ]);
 });
 
 void test("a failed check before the agent is the key step's, a failed removal of the branch is no step's, and no secret is repeated", async () => {
