@@ -2,6 +2,8 @@ import { AGENT_SWITCH_REFUSALS, SWITCH_ASKS_ABOUT_BACKGROUND_WORK, type AgentSwi
 
 import type { AgentRow, RowSwitch } from "../../shared/fleet/model.ts";
 
+export type SwitchStartState = "idle" | "starting";
+
 /** The machine's own words that may reach a row, and how a person reads them. */
 const DETAIL_WORDS: ReadonlyMap<string, string> = new Map([
   ["Pane busy", "terminal busy"],

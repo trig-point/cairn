@@ -11,6 +11,7 @@ import { canRestartForRole, restartItem } from "./restartItem.ts";
 import { useRoleMenu } from "./roleMenu.ts";
 import { roleAwaitsRestart, roleRestartHint } from "../../shared/fleet/agent-roles.ts";
 import { realAgentName, type AgentRow, type MachineFeed } from "../../shared/fleet/model.js";
+import type { SwitchStartState } from "../../features/fleet/switchWords.ts";
 
 function rowCanRename(row: AgentRow, machineFeed: MachineFeed | undefined): boolean {
   return row.occurrenceId !== undefined
@@ -84,6 +85,7 @@ function RailRowShell({
   const [editing, setEditing] = useState(false);
   const [assigning, setAssigning] = useState(false);
   const [restartMode, setRestartMode] = useState<RestartChoice | null>(null);
+  const [startState, setStartState] = useState<SwitchStartState>("idle");
   const stopEditing = useCallback(() => setEditing(false), []);
   const machineFeed = machineFeeds.find((feed) => feed.machine === row.machine);
   const canRename = rowCanRename(row, machineFeed);
@@ -116,7 +118,7 @@ function RailRowShell({
   }
   const switchItem = restartItem(row, machineFeed, restart, (toBypass) => {
     setRestartMode(toBypass ? "bypass" : "default");
-  });
+  }, startState);
   return (
     <>
       <RailRowMenu
@@ -131,7 +133,7 @@ function RailRowShell({
         {rowElement}
       </RailRowMenu>
       <RestartNote restart={restart} />
-      <SwitchNote row={row} />
+      <SwitchNote row={row} startState={startState} onStartStateChange={setStartState} />
       <RoleNote row={row} onRestart={askRoleRestart} />
       {role.notice === null ? null : (
         <button type="button" className="fleet-rail__restart-note" onClick={role.dismiss}>{role.notice}</button>

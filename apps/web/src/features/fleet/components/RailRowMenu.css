@@ -156,6 +156,8 @@
 @media (pointer: coarse) {
   .rail-row-menu {
     max-width: var(--radix-context-menu-content-available-width);
+    max-height: var(--radix-context-menu-content-available-height);
+    overflow-y: auto;
   }
 
   .rail-row-menu__item {

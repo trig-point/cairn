@@ -3,7 +3,7 @@ import { useContext, useState } from "react";
 
 import type { SwitchAct } from "../../../shared/fleet/agent-restarts.ts";
 import type { RowSwitch } from "../../../shared/fleet/model.ts";
-import { switchReading, switchTooltip } from "../switchWords.ts";
+import { switchReading, switchTooltip, type SwitchStartState } from "../switchWords.ts";
 import { AgentRestartsContext, notBackKey } from "./agentRestartsContext.ts";
 import { ROW_BUTTON_CLASS } from "./rowButtonClass.ts";
 
@@ -12,7 +12,7 @@ const stateOf = ({ state, reason, detail }: RowSwitch): string => JSON.stringify
 type Failure = Readonly<{ words: "Not started" | "Not cancelled" | "Not confirmed"; title: string; states: readonly string[] }>;
 
 /** One saved switch: its line, then Start and Cancel. A closed one is dismissed by cancelling it. */
-export function SavedSwitch({ nodeId, saved, paneGone = false, running = false, children }: {
+export function SavedSwitch({ nodeId, saved, paneGone = false, running = false, children, startState, onStartStateChange }: {
   nodeId: string;
   saved: RowSwitch;
   paneGone?: boolean;
@@ -20,6 +20,8 @@ export function SavedSwitch({ nodeId, saved, paneGone = false, running = false, 
   running?: boolean;
   /** Stands between the line and the buttons while no switch is under way. */
   children?: React.ReactNode;
+  startState?: SwitchStartState | undefined;
+  onStartStateChange?: ((state: SwitchStartState) => void) | undefined;
 }): React.JSX.Element | null {
   const request = useContext(AgentRestartsContext);
   const queries = useQueryClient();
@@ -39,7 +41,10 @@ export function SavedSwitch({ nodeId, saved, paneGone = false, running = false, 
       return await request(nodeId, undefined, { switchId: saved.id, switchStep });
     },
     networkMode: "always",
-    onMutate: () => setFailure(undefined),
+    onMutate: (switchStep) => {
+      setFailure(undefined);
+      if (switchStep === "start") onStartStateChange?.("starting");
+    },
     onSuccess: async (reply, switchStep) => {
       const after = reply.entries?.find((entry) => entry.switch?.id === saved.id)?.switch ?? saved;
       if (reply.refused !== undefined) failed(switchStep, true, reply.refused, after);
@@ -55,14 +60,16 @@ export function SavedSwitch({ nodeId, saved, paneGone = false, running = false, 
       failed(switchStep, false, cause.message, saved);
       await readAgain();
     },
+    onSettled: (_reply, _error, switchStep) => {
+      if (switchStep === "start") onStartStateChange?.("idle");
+    },
   });
   // From the tap to the answer the row reads as switching, not as still stopped.
-  const shown: RowSwitch = action.isPending && action.variables === "start"
+  const starting = startState === undefined ? action.isPending && action.variables === "start" : startState === "starting";
+  const shown: RowSwitch = starting
     ? { id: saved.id, permissionMode: saved.permissionMode, state: "waiting", ...(saved.forRole === undefined ? {} : { forRole: saved.forRole }) } : saved;
   const reading = switchReading(shown, { running, paneGone });
   if (reading === undefined) return null;
-  // A start that has begun cannot be cancelled.
-  const starting = action.isPending && action.variables === "start";
   const button = (switchStep: SwitchAct["switchStep"], label: string) => (
     <button className={ROW_BUTTON_CLASS} type="button" disabled={action.isPending || request === undefined}
       onClick={() => action.mutate(switchStep)}>{label}</button>
