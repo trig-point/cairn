@@ -1,3 +1,6 @@
+export const GATEWAY_PREPARE_COMMAND = "gateway-move-prepare";
+export const GATEWAY_PREPARE_CANCEL = "cancel";
+
 export const SIDECAR_AUTH_SUBPROTOCOL = "cairn-auth-v1";
 export const SIDECAR_TOKEN_SUBPROTOCOL_PREFIX = "cairn-token.";
 export const SIDECAR_WEBSOCKET_PATH = "/ws";

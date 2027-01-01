@@ -22,6 +22,7 @@ export type RunJournal = {
   id: string;
   startedAt: string;
   recordAt?: string;
+  gatewayPair?: { old: string; destination: string };
   direction: JournalDirection;
   directionAt?: string;
   reason: string | null;
@@ -81,10 +82,12 @@ function isMoveSummary(value: unknown): boolean {
 }
 
 export function isRunJournal(value: unknown): value is RunJournal {
-  return fields(value, ["version", "run", "id", "startedAt", "direction", "directionAt", "reason", "end", "steps", "recordAt", "agentsWithoutHandoff", "summary"])
+  return fields(value, ["version", "run", "id", "startedAt", "direction", "directionAt", "reason", "end", "steps", "recordAt", "agentsWithoutHandoff", "summary", "gatewayPair"])
     && value.version === 1 && isJournalName(value.run) && nonempty(value.id) && timestamp(value.startedAt)
     && (value.recordAt === undefined || timestamp(value.recordAt))
     && (value.agentsWithoutHandoff === undefined || (Array.isArray(value.agentsWithoutHandoff) && value.agentsWithoutHandoff.every(isHandoffAgent)))
+    && (value.gatewayPair === undefined || (fields(value.gatewayPair, ["old", "destination"]) && nonempty(value.gatewayPair.old)
+      && nonempty(value.gatewayPair.destination) && value.gatewayPair.old !== value.gatewayPair.destination))
     && (value.summary === undefined || isMoveSummary(value.summary))
     && ["forward", "open", "back"].some(direction => direction === value.direction)
     && (value.directionAt === undefined || timestamp(value.directionAt)) && reason(value.reason)

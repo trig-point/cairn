@@ -15,6 +15,9 @@ const trackModules = () => registerHooks({ load(url, context, nextLoad) {
   return nextLoad(url, context);
 } });
 const startup = trackModules();
+await import("../src/bin.ts");
+const binModules = [...loaded];
+loaded.clear();
 const { parseInstallArguments } = await import("../src/cli-main.ts");
 const { runInstall } = await import("../src/install.ts");
 const { runModelGatewayLoginCommand } = await import("../src/commands.ts");
@@ -35,6 +38,7 @@ void test("default gateway commands leave CLIProxyAPI unloaded", async () => {
     assert.equal(await runModelGatewayLoginCommand(["login"], { platform, environment, adapter: ABSENT_DOCKER,
       print: line => output.push(line) }), 1);
     assert.deepEqual(output, ["Model gateway install record unavailable."]);
+    assert.deepEqual(binModules.filter(url => /\/host-move\.[jt]s$/u.test(url)), []);
     assert.deepEqual([...loaded].filter(url => /\/cliproxy-[^/]+\.(?:ts|js)$/u.test(url)), []);
   } finally {
     tracking.deregister();

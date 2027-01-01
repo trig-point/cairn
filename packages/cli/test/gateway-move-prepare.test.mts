@@ -10,7 +10,7 @@ import { PassThrough, Readable } from "node:stream";
 import { buffer } from "node:stream/consumers";
 import { inspect } from "node:util";
 import { test, finishTests } from "./support/shared-test-powershell.mts";
-import { preOpenImageItem } from "@cairn/contract/host-move";
+import { gatewaySourceProbe, preOpenImageItem } from "@cairn/contract/host-move";
 import type { MovePlan } from "@cairn/contract/host-move-view";
 import { MODEL_GATEWAY_IMAGES } from "@cairn/contract/fleet";
 import { resolveInstallLockPath } from "@cairn/contract/install-config";
@@ -19,6 +19,7 @@ import { CLIPROXY_CURL_IMAGE } from "@cairn/host-service/cliproxy-management";
 import { CLIPROXY_MUSE_IMAGE } from "@cairn/host-service/cliproxy-muse-usage";
 import { checkNewMachine, summarizeGatewayMove, type CheckNewMachineInputs, type GatewayMoveClock } from "../src/gateway-move-check.ts";
 import { exportImage, planCustomCodexImage, prepareImages, stagePreOpenCodexImage } from "../src/gateway-move-images.ts";
+import { gatewayProbeRefusal, gatewayRoleRefusal, serveGatewayPrepare, sourcePrepareFacts } from "../src/gateway-move-prepare.ts";
 import { GATEWAY_CHECK_HELPERS } from "../src/gateway-move-check-helpers.ts";
 import { runRoleMoveCommand } from "../src/role-move-command.ts";
 import { planContainers } from "../src/gateway-move-plan.ts";
@@ -110,8 +111,60 @@ void test("the old machine is read with environment values that only their own m
   const [container] = source.containers;
   assert.deepEqual(container!.environment.entries(), [["OWNER_KEY", SECRET]]);
   assert.doesNotMatch(JSON.stringify(source) + inspect(source, { depth: 9 }), new RegExp(SECRET, "u"));
+  const facts = sourcePrepareFacts(source);
+  assert.equal("step" in facts && facts.step, "prepare-source");
+  assert.doesNotMatch(JSON.stringify(facts), new RegExp(`${SECRET}|OWNER_KEY|--headless|Entrypoint`, "u"));
+  if ("step" in facts && facts.step === "prepare-source") {
+    assert.deepEqual(gatewaySourceProbe(facts), { engineId: "old-engine", containers: [{ kind: "claude",
+      name: "teamclaude", volume: "teamclaude-data", id: ID, imageBytes: 1000, volumeBytes: 4096, ports: [{ hostPort: 3456 }] }] });
+  }
+  assert.deepEqual(sourcePrepareFacts({ ...source, engineId: "" }), { refused: "Invalid gateway prepare fact: engineId." });
+  const brokenRead = await read("OWNER_KEY=private");
+  assert.doesNotMatch(JSON.stringify(brokenRead.refusals), /OWNER_KEY=private/u);
   const summary = summarizeGatewayMove(source, { refusals: [], leftovers: [], requiredBytes: 0 });
   assert.deepEqual(summary.containers, [{ name: "teamclaude", kind: "claude", imageBytes: 1000, volumeBytes: 4096, sendsImage: false, environmentNames: ["OWNER_KEY"], createdByCairn: false }]);
+});
+
+void test("prepare replies keep local refusal details private", async () => {
+  for (const [code, message] of [["drive-unread", `/${SECRET} could not be read.`],
+    ["docker-failed", `Docker info failed: ${SECRET}`], ["install-record", `Invalid record at /${SECRET}`]] as const) {
+    const reply = code === "install-record" ? gatewayRoleRefusal(message) : gatewayProbeRefusal([{ code, message }]);
+    assert.doesNotMatch(reply.refused, new RegExp(SECRET, "u"));
+    assert.match(reply.refused, /drive|Docker|install record/u);
+  }
+  for (const [code, details, expected] of [
+    ["docker-unreachable", {}, "Docker does not answer on this machine."],
+    ["probe-failed", { gateway: "codex", ports: [2455] }, "Docker could not publish the destination port. Gateway: codex-lb. Ports: 2455."],
+    ["image-unknown", { gateway: "codex", container: "codex-lb" }, "The source runs a gateway image that Cairn does not know. Gateway: codex-lb. Container: codex-lb."],
+    ["gemini-identity", { gateway: "gemini", container: "cliproxyapi" }, "Check that the source Gemini container is the one Cairn installed. Gateway: cliproxyapi. Container: cliproxyapi."],
+  ] as const) assert.equal(gatewayProbeRefusal([{ code, details, message: SECRET }]).refused, expected);
+  assert.match(gatewayProbeRefusal([{ code: "stopped", message: SECRET }]).refused, /Retry the check or run cairn role-move end/u);
+  const source = await read(oldContainer({ host: { Privileged: true } }));
+  const [setting] = source.refusals;
+  assert.equal(setting?.code, "setting-cannot-move");
+  for (const [refusal, expected] of [
+    [{ ...setting, message: SECRET }, /Container: teamclaude.*Settings: Privileged/u],
+    [{ code: "port-taken", message: SECRET, details: { ports: [2455] } }, /Ports: 2455/u],
+    [{ code: "container-taken", message: SECRET, details: { container: "codex-lb" } }, /Container: codex-lb/u],
+  ] as const) {
+    const reply = gatewayProbeRefusal([refusal]);
+    assert.match(reply.refused, expected);
+    assert.ok(!reply.refused.includes(SECRET));
+  }
+  const invalid = gatewayProbeRefusal([{ code: "setting-cannot-move", message: SECRET, details: { settings: [SECRET] } }]);
+  assert.deepEqual(invalid, gatewayProbeRefusal([{ code: "setting-cannot-move", message: SECRET }]));
+});
+
+void test("an already cancelled CLI prepare disconnects without a request", async context => {
+  let disconnected = false;
+  const stop = AbortSignal.abort();
+  const served = serveGatewayPrepare(new Promise(() => undefined), stop, {
+    connected: true, send: () => assert.fail("cancelled prepare sent a reply"),
+    disconnect: () => { disconnected = true; },
+  });
+  context.after(() => { assert.ok(disconnected); });
+  assert.equal(disconnected, true);
+  await served;
 });
 
 void test("the old machine refuses by name", async (t) => {
@@ -196,6 +249,7 @@ void test("the new machine is checked", async (t) => {
     assert.deepEqual([codes(result), result.leftovers], [[], [{ kind: "container", name: "codex-lb" }, { kind: "volume", name: "codex-lb-data" }]]);
   });
   const refused: readonly (readonly [string, Parameters<typeof check>[0]])[] = [
+    ["source-engine-missing", { inputs: { source: { ...source(2455), engineId: "" } } }],
     ["same-engine", { answers: [[/^info/u, { stdout: "old-engine" }]] }],
     ["docker-unreachable", { answers: [[/^info/u, { exitCode: 1 }]] }],
     ["container-taken", { answers: [[/^container ls/u, { stdout: "running" }], [/^container inspect/u, { stdout: `${ID}|${ID}|created|no` }]] }],
@@ -418,7 +472,17 @@ void test("a failed Docker call is a refusal that keeps what was already found",
     const { adapter } = docker([[/^info/u, broken]]);
     const result = await readOldGateway({ environment: process.env, adapter, gateway: { ...record, removingGemini: true }, stateDirectory: absolute("/made-up"), codexGatewayImage: undefined,
       clientPorts: {}, portProblem: () => Promise.resolve(undefined) });
-    assert.deepEqual(codes(result), ["removal-unfinished", "docker-failed"]);
+    assert.deepEqual(codes(result), ["removal-unfinished", "docker-unreachable"]);
+  });
+  await t.test("the first destination Docker question throws", async () => {
+    for (const cancel of [false, true]) {
+      const stop = new AbortController();
+      const { adapter, asked } = docker([[/^info/u, () => { if (cancel) stop.abort(); return broken(); }]]);
+      const result = await checkNewMachine({ environment: process.env, source: source(2455), adapter,
+        portProblem: () => Promise.resolve(undefined), platform: "win32", signal: stop.signal });
+      assert.deepEqual(codes(result), [cancel ? "stopped" : "docker-unreachable"]);
+      assert.deepEqual(asked, ["info --format {{.ID}}"]);
+    }
   });
   await t.test("checking the new machine", async () => {
     const { adapter } = docker([[/^info/u, { stdout: "new-engine" }], [/^container ls/u, { stdout: "created" }], [/^container inspect/u, { stdout: `${ID}|${ID}|created|no` }], [/^volume ls/u, broken]]);
@@ -582,6 +646,7 @@ void test("gateway checks recover saved helpers and refuse unreadable or foreign
       const checked = await checkNewMachine({ environment, source: source(2455), adapter, platform: "linux",
         portProblem: () => Promise.resolve(undefined) });
       assert.match(checked.refusals[0]!.message, /checking gateway move is running/u);
+      assert.match(gatewayProbeRefusal(checked.refusals).refused, /holds the gateway install lock/u);
     } finally { held.lock.release(); }
   }
 });

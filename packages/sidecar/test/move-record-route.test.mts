@@ -6,6 +6,7 @@ import { mkdir, mkdtemp, realpath, rm, stat, utimes, writeFile } from "node:fs/p
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
+import { resolveConfigFilePath } from "@cairn/contract/config";
 import type { RetryClock } from "@cairn/contract/connect-retry";
 import { CONNECTOR_PROTOCOL_VERSION, machineSubprotocols, parseSidecarFrame, serializeFrame } from "@cairn/contract/fleet";
 import { MOVE_QUESTION_FILE_NAME, MOVE_RECORD_PATH, movePlanDigest, readHostMove, readMoveAnswer, removeHostMove, removeMoveQuestion, saveMoveQuestion, saveMoveView, saveMoveYes, writeHostMove, type GatewayStepCall, type GatewayStepRequest } from "@cairn/contract/host-move";
@@ -440,6 +441,54 @@ void test("the uplink serves a move only to its machines by their credential, an
   );
 });
 
+void test("before the yes only the saved gateway pair can prepare and return current facts", async context => {
+  const { environment, record } = await host(context);
+  const config = resolveConfigFilePath(environment);
+  await mkdir(dirname(config), { recursive: true, mode: 0o700 });
+  await writeFile(config, JSON.stringify({ modelRelay: { gatewayNodeId: "old" } }), { mode: 0o600 });
+  await record([{ ...ENTRY, role: "host", machine: "host", outcome: "done" }]);
+  await removeProgramRun("role-move", environment);
+  await openProgramRun({ run: "role-move", id: "gateways-1", steps: ["prepare"] }, environment);
+  const journal = await readProgramRun("role-move", environment);
+  assert.equal(journal.kind, "run");
+  const at = journal.run.startedAt;
+  const request = { step: "prepare-source", phase: "pre-open", attempt: 1, number: 1,
+    recordAt: at, runStartedAt: at, old: "old", destination: "new" } as const;
+  const route = createMoveRecordRoute(environment);
+  let question = 41;
+  const ask = async (wanted: GatewayStepRequest, machine = "old") => {
+    await saveMoveQuestion({ question: ++question, machine, save: null, stepCall: { action: "poll", request: wanted } }, environment);
+    return route(machine);
+  };
+  assert.equal(await ask(request), undefined);
+  const run = { ...journal.run, gatewayPair: { old: "old", destination: "new" } };
+  await saveProgramRun(run, environment);
+  for (const bad of [{ ...request, destination: "third" },
+    { ...request, step: "check" } as const]) assert.equal(await ask(bad), undefined);
+  assert.equal(await ask(request, "new"), undefined);
+  const sourceProbe = { engineId: "engine", containers: [{ kind: "codex" as const, name: "codex-lb", volume: "codex-lb-data",
+    id: "b".repeat(64), imageBytes: 1, volumeBytes: 1, ports: [{ hostPort: 2455 }] }] };
+  assert.ok(await ask({ ...request, step: "prepare-destination", sourceProbe }, "new"));
+  const turn = await ask(request);
+  assert.ok(turn);
+  const facts = { ...sourceProbe, step: request.step, engineFreeBytes: 100,
+    containers: sourceProbe.containers.map(container => ({ ...container, ports: [{ hostPort: 2455, containerPort: 2455 }],
+      architecture: "arm64", createdByCairn: false,
+      customImageId: `sha256:${"a".repeat(64)}` })) };
+  const reply = { question, entries: [], stepResult: { status: "done" } };
+  await assert.rejects(turn.take(JSON.stringify({ ...reply, prepareFacts: { attempt: 2, facts } })), /attempt/u);
+  await turn.take(JSON.stringify({ ...reply, prepareFacts: { attempt: 1, facts } }));
+  assert.deepEqual((await readMoveAnswer(environment))?.prepareFacts, { attempt: 1, facts });
+  await saveProgramRun({ ...run, id: "gateways-2" }, environment);
+  await record([{ ...ENTRY, number: 1, machine: "third", outcome: "done" }]);
+  await removeMoveQuestion(environment);
+  assert.equal(await ask({ ...request, number: 2 }), undefined);
+  await saveProgramRun(run, environment);
+  await record([]);
+  await saveRoleMoveDecision(run, "go-back", environment);
+  assert.equal(await ask(request), undefined);
+});
+
 void test("gateway steps require a current authenticated grant and outlive their record turns", async (context) => {
   const { environment, record } = await host(context);
   const entry = { ...ENTRY, receiverKey: "a".repeat(64) };
@@ -531,7 +580,7 @@ void test("gateway steps require a current authenticated grant and outlive their
     await record([{ ...entry, number: entry.number - 1, outcome: "done", receiverKey: undefined }]);
     const at = journal.run.startedAt;
     const plan = { ...PLAN, madeAt: at };
-    const preOpen = { ...request, step: "prepare-source", phase: "pre-open", recordAt: at } as const;
+    const preOpen = { ...request, step: "check", phase: "pre-open", recordAt: at } as const;
     await writeHostMove({ plan, seenAt: at }, environment);
     await saveMoveQuestion({ question: 36, machine: "old", save: null, stepCall: { ...dispatch, request: preOpen } }, environment);
     assert.equal(await route("old"), undefined);

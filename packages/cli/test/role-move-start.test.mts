@@ -86,6 +86,12 @@ async function setup(context: TestContext) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "cairn-role-move-start-")));
   context.after(() => rm(root, { recursive: true, force: true }));
   const environment = { HOME: root };
+  const configPath = resolveConfigFilePath(environment);
+  await mkdir(dirname(configPath), { recursive: true, mode: 0o700 });
+  const domain = ["example", "test"].join(".");
+  const config = buildHostInstallConfig({ nodeId: "old", reviewResearchHostNodeId: "old", environment, repositoryRoot: root,
+    nodeProgram: process.execPath, connectorLabel: "test-connector", browserOrigin: `https://browser.${domain}`, uplinkHostname: `uplink.${domain}`, tunnelName: "test" });
+  await writeFile(configPath, JSON.stringify({ ...config, modelRelay: { bindHost: "127.0.0.1", port: 8424, gatewayNodeId: "configured-gateway" } }), { mode: 0o600 });
   const lines: string[] = [];
   const warnings: string[] = [];
   const registeredSpecs: ServiceSpec[] = [];
@@ -211,6 +217,36 @@ void test("role-move start allocates next number, writes journal, registers 60s 
   assert.equal(journal.kind === "run" && journal.run.id, "host-2");
   assert.match(lines.join("\n"), /Started host-2\. Waiting up to 5 seconds for the first plan \(later: cairn role-move status\)\./u);
   assert.match(lines.join("\n"), /Plan ready for host-2\./u);
+});
+
+void test("gateway start saves the recorded machine pair before registering its job", async context => {
+  for (const recorded of ["host", "gateways", "went-back", "same-machine"] as const) await check(recorded);
+  async function check(recorded: "host" | "gateways" | "went-back" | "same-machine") {
+    const { environment, manager, warnings, setOnRegister } = await setup(context);
+    const { recordPath } = resolveHostRecordPaths(environment);
+    await mkdir(dirname(recordPath), { recursive: true, mode: 0o700 });
+    const rolledBack = recorded === "went-back" || recorded === "same-machine";
+    const target = recorded === "same-machine" ? "gw-old" : rolledBack ? "configured-gateway" : "gw-new";
+    await writeFile(recordPath, JSON.stringify({ version: 1, entries: [{ role: recorded === "host" ? "host" : "gateways", machine: rolledBack ? "configured-gateway" : "gw-old",
+      number: 1, previousMachine: rolledBack ? "gw-old" : null, at: AT, by: "operator",
+      how: rolledBack ? "button" : "setup", outcome: rolledBack ? "went-back" : "done" }] }), { mode: 0o600 });
+    let pair: unknown;
+    setOnRegister(async spec => {
+      const reading = await readProgramRun(ROLE_MOVE_RUN, environment);
+      assert.equal(reading.kind, "run");
+      pair = reading.run.gatewayPair;
+      assert.ok(spec.arguments.includes(target));
+      await writeHostMove({ plan: makePlan("gateways", target), seenAt: AT }, environment);
+      return { outcome: "registered", name: ROLE_MOVE_SERVICE_NAME, definitionPath: "/tmp/role-move.plist", path: "/usr/bin" };
+    });
+    const code = await runRoleMoveCommand(["start", "--role", "gateways", "--to", target], {
+      environment, platform: "darwin", nodeProgram: "/opt/node/bin/node", cliPath: "/opt/cairn/bin.js",
+      manager, steps: dummySteps(environment), print: () => undefined, warn: line => { warnings.push(line); },
+    });
+    if (recorded === "same-machine") { assert.equal(code, 1); assert.deepEqual(warnings, ["The gateway already runs there."]); return; }
+    assert.equal(code, 0, warnings.join("\n"));
+    assert.deepEqual(pair, { old: recorded === "host" ? "configured-gateway" : "gw-old", destination: target });
+  }
 });
 
 void test("role-move start removes the journal if service registration fails or throws", async (context) => {

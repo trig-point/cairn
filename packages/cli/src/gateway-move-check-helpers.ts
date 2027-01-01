@@ -6,7 +6,7 @@ import { resolveProgramRunPath } from "@cairn/contract/program-run";
 import { resolveInstallLockPath } from "@cairn/contract/install-config";
 import { createWindowsConfigWriteOperations, describeLockRefusal, protectInstallLock, tryTakeRunLock } from "@cairn/host-service";
 import type { CLIPROXY_CURL_IMAGE } from "@cairn/host-service/cliproxy-management";
-import { removeThrowaway, refusal, type GatewayMoveRefusal } from "./gateway-move-cleanup.ts";
+import { GatewayCheckBusy, removeThrowaway, refusal, type GatewayMoveRefusal } from "./gateway-move-cleanup.ts";
 import { gatewayMoveOwnership, removeOwnedContainer } from "./gateway-move-plan.ts";
 import { withStays, type HelperJournal } from "./gateway-move-volume.ts";
 import { createConfiguredGatewayDockerAdapter } from "./gateway-docker-endpoint.ts";
@@ -99,9 +99,8 @@ export async function withGatewayCheckHelpers<Result>(environment: NodeJS.Proces
   refusals: GatewayMoveRefusal[], work: (helpers: CheckHelpers) => Promise<Result>): Promise<Result> {
   const lock = resolveInstallLockPath(withSystemHome(environment));
   const held = await tryTakeRunLock(lock, "checking gateway move");
-  if (held.kind !== "held") throw new Error(held.kind === "busy"
-    ? `${held.holder?.command ?? "Another command"} is running.`
-    : describeLockRefusal(held));
+  if (held.kind === "busy") throw new GatewayCheckBusy(`${held.holder?.command ?? "Another command"} is running.`);
+  if (held.kind !== "held") throw new Error(describeLockRefusal(held));
   try {
     await protectInstallLock(lock);
     const path = resolveProgramRunPath(GATEWAY_CHECK_HELPERS, environment);

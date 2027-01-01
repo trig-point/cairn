@@ -103,10 +103,10 @@ async function askMachine(asked: Omit<MoveQuestion, "question">, environment: Co
  * A ready reply means a grant was offered. Poll for running or done to confirm it reached the participant.
  */
 export async function askGatewayStep(machine: string, call: GatewayStepCall, environment: ConfigEnvironment,
-  clock: RetryClock = systemRetryClock): Promise<GatewayStepResult> {
+  clock: RetryClock = systemRetryClock): Promise<GatewayStepResult & Pick<MoveAnswer, "prepareFacts">> {
   const answer = await askMachine({ machine, save: null, stepCall: gatewayStepCallSchema.parse(call) }, environment, clock);
   if (answer.stepResult === undefined) throw new Error("The participant did not answer the gateway step.");
-  return answer.stepResult;
+  return { ...answer.stepResult, ...(answer.prepareFacts === undefined ? {} : { prepareFacts: answer.prepareFacts }) };
 }
 
 /** Has another machine make a new key pair, which it keeps in memory only, and returns the fingerprint. */

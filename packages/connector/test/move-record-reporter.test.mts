@@ -1,3 +1,4 @@
+import { GatewayPrepareRefusal } from "../src/gateway-prepare-child.ts";
 import assert from "node:assert/strict";
 import "../../../test-support/isolated-home.mts";
 import "../../../test-support/require-isolated-home.mts";
@@ -9,7 +10,7 @@ import { Readable } from "node:stream";
 import test, { type TestContext } from "node:test";
 import { gatewayRestartPath, MOVE_SEAL_KEY_BYTES, type GatewayRestartState } from "@cairn/contract/host-move";
 import type { HostRecordEntry } from "@cairn/contract/host-record";
-import { readRecordEntries, saveRecordCopy } from "@cairn/contract/host-record";
+import { readRecordEntries, resolveHostRecordPaths, saveRecordCopy } from "@cairn/contract/host-record";
 import { resolveInstallLockPath } from "@cairn/contract/install-config";
 import { CONNECT_RETRY_BUDGET_MILLISECONDS } from "@cairn/contract/connect-retry";
 import { writeConfigFileAtomically } from "@cairn/contract/config-writer";
@@ -202,4 +203,40 @@ void test("gateway restart needs the exact durable result and an admitted replac
   hung.resolve("busy");
   await writeFile(path, "{");
   assert.match((await next.answer(ask)).failed ?? "", /gateway-restart\.json/u);
+});
+
+void test("a completed prepare answers with facts only for its own attempt", async context => {
+  const { environment } = await machine(context);
+  const at = "2026-12-29T12:00:00Z";
+  const request = { step: "prepare-destination", phase: "pre-open", attempt: 2, number: 1, recordAt: at,
+    runStartedAt: at, old: "old", destination: "new" } as const;
+  const facts = { step: request.step, engineFreeBytes: 1024, leftovers: [] } as const;
+  const participant = gatewayStepParticipant(environment, "new", new AbortController().signal,
+    () => Promise.resolve({ ...facts, leftovers: [] }), undefined, () => true);
+  await participant.start({ action: "dispatch", request });
+  const answer = (attempt: number) => participant.answer({ question: 1, save: null,
+    stepCall: { action: "poll", request: { ...request, attempt } } });
+  assert.deepEqual(await answer(2), { question: 1, entries: [], stepResult: { status: "done" }, prepareFacts: { attempt: 2, facts } });
+  assert.equal((await answer(3)).prepareFacts, undefined);
+});
+void test("prepare errors keep local paths off the wire and preserve child refusals", async context => {
+  const { environment } = await machine(context);
+  const path = resolveHostRecordPaths(environment).recordPath;
+  const at = "2026-12-29T12:00:00Z";
+  const request = { step: "prepare-source", phase: "pre-open", attempt: 1, number: 1, recordAt: at,
+    runStartedAt: at, old: "old", destination: "new" } as const;
+  const ask = { question: 1, save: null, stepCall: { action: "poll", request } } as const;
+  const fixed = "The gateway prepare failed. Check the connector log on that machine.";
+  for (const error of [new Error(`spawn ${process.execPath} ENOENT`), new Error("The gateway prepare process did not finish.", { cause: new Error(path) }), new GatewayPrepareRefusal("The source gateway is unavailable.")]) {
+    const logged: string[] = [];
+    const participant = gatewayStepParticipant(environment, "old", new AbortController().signal, () => Promise.reject(error), undefined, () => true, undefined, undefined, line => { logged.push(line); });
+    await participant.start({ action: "dispatch", request });
+    assert.deepEqual((await participant.answer(ask)).stepResult, { status: "failed", reason: error instanceof GatewayPrepareRefusal ? error.message : fixed });
+    await participant.answer(ask);
+    assert.deepEqual(logged, [error.cause === undefined ? error.message : `${error.message} Cause: ${path}`]);
+  }
+  await mkdir(join(path, ".."), { recursive: true, mode: 0o700 });
+  await writeFile(path, "{", { mode: 0o600 });
+  const participant = gatewayStepParticipant(environment, "old", new AbortController().signal, undefined, undefined, () => true);
+  assert.deepEqual(await participant.answer(ask), { question: 1, failed: fixed });
 });

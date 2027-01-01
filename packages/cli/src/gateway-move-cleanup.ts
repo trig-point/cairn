@@ -1,14 +1,23 @@
+import type { ModelBalancerId } from "@cairn/contract/config";
 import { PackProblem } from "./gateway-move-stream.ts";
 import { admissionClock, type AdmissionClock } from "./admission-probe.ts";
 import { LOCAL_TOOL_HANG_CEILING_MS } from "./outside-command-limits.ts";
 import type { ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
 
-export type GatewayMoveRefusal = Readonly<{ code: string; message: string }>;
-export const refusal = (code: string, message: string): GatewayMoveRefusal => ({ code, message });
+type RefusalDetails = Readonly<{ gateway?: ModelBalancerId; gateways?: readonly ModelBalancerId[]; container?: string; volume?: string;
+  ports?: readonly number[]; neededBytes?: number; settings?: readonly string[] }>;
+export type GatewayMoveRefusal = Readonly<{ code: string; message: string; details?: RefusalDetails }>;
+export const refusal = (code: string, message: string, details?: RefusalDetails): GatewayMoveRefusal =>
+  ({ code, message, ...(details === undefined ? {} : { details }) });
+
+export class GatewayCheckBusy extends Error {}
+export class GatewayDockerUnreachable extends Error {}
 
 /** What an entry function answers for a failed Docker call; a stop by the operator reads as a stop. */
 export function failedStep(what: string, error: unknown, signal: AbortSignal | undefined): GatewayMoveRefusal {
   if (signal?.aborted) return refusal("stopped", `${what} was stopped.${error instanceof PackProblem ? ` ${error.message}` : ""}`);
+  if (error instanceof GatewayDockerUnreachable) return refusal("docker-unreachable", error.message);
+  if (error instanceof GatewayCheckBusy) return refusal("check-busy", error.message);
   return refusal("docker-failed", `${what} failed: ${error instanceof Error ? error.message : String(error)}`);
 }
 
