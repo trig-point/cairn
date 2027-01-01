@@ -41,6 +41,7 @@ export const repairModels: readonly Readonly<{ model: string; company: "openai" 
 ];
 /** The most tokens one gateway reviewer request may ask for, thinking and answer together. The yo adapter refuses more. */
 export const gatewayAnswerTokenLimit = 131_072;
+export const geminiReviewAnswerTokenLimit = 65_536;
 export const museRefusalStatuses = ["signed_out", "quota_exhausted"] as const;
 export type MuseRefusalStatus = (typeof museRefusalStatuses)[number];
 
