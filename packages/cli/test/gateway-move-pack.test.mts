@@ -1,13 +1,22 @@
 import assert from "node:assert/strict";
-import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { PassThrough, Readable } from "node:stream";
 import { buffer } from "node:stream/consumers";
+import { inspect } from "node:util";
 import test, { type TestContext } from "node:test";
+import { resolveConfigFilePath } from "@cairn/contract/config";
+import { nodeConfigWriteOperations } from "@cairn/contract/config-writer";
+import { recordOpenMove } from "@cairn/contract/host-record";
+import { resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { createMoveReceiver, type MoveTransferOptions } from "@cairn/host-service/move-transfer";
-import { GOOGLE_LIMITS_ASK_AGAIN_MS, MUSE_LIMITS_FILE, museLimitsFileSchema } from "@cairn/contract/fleet";
+import { GOOGLE_LIMITS_ASK_AGAIN_MS, MODEL_GATEWAY_IMAGES, MUSE_LIMITS_FILE, museLimitsFileSchema } from "@cairn/contract/fleet";
 import { codexLoginPaths } from "../src/codex-lb-logins.ts";
+import { gatewayMoveDockerSteps } from "../src/gateway-move-docker-steps.ts";
+import { readGatewayMoveState } from "../src/gateway-move-state.ts";
+import { writeInstallRecord } from "../src/host-install-record.ts";
+import { buildPlan } from "../src/model-gateway-install.ts";
 import { planContainers, stageGatewayContainers } from "../src/gateway-move-plan.ts";
 import { gatewayMoveFiles } from "../src/gateway-move-items.ts";
 import { packGateway, sha256, type PackGatewayInputs } from "../src/gateway-move-pack.ts";
@@ -145,6 +154,77 @@ const leftBy = async (volumes: readonly string[], files: readonly string[] = [])
   files: await Promise.all(files.map(async (path) => ({ path, sha256: sha256(await readFile(path)) }))) });
 const bytes = async (stream: Promise<Readable>) => await buffer(await stream);
 const stream = (data: Buffer) => Readable.from([data], { objectMode: false });
+
+void test("sealed settings unpack and stage under one lock after a late helper appears", async context => {
+  const { directory, from, to, pack } = await machines(context);
+  const environment = { HOME: await realpath(directory) };
+  const config = resolveConfigFilePath(environment);
+  await mkdir(dirname(config), { recursive: true, mode: 0o700 });
+  await writeFile(config, JSON.stringify({ daemon: { nodeId: "new" } }), { mode: 0o600 });
+  const operations = nodeConfigWriteOperations;
+  const entry = await recordOpenMove({ role: "gateways", machine: "new", previousMachine: "old", by: "operator", how: "terminal" }, environment, operations);
+  const paths = resolveHostInstallPaths(environment, "new");
+  await writeInstallRecord(paths.recordPath, { version: 1, services: {}, pendingRestarts: [], tunnelDigest: null });
+  const site = { environment, operations, move: { role: "gateways", number: entry.number, recordAt: entry.at, dockerHost: null } } as const;
+  const plan = buildPlan(paths.cairnState, undefined, ["codex"])!.codexLb;
+  const pin = MODEL_GATEWAY_IMAGES.codex.repoDigest;
+  const secret = "fixture-private-launch-value";
+  const settings = { ...container("codex"), plan, transfer: { pull: pin }, ports: plan.ports,
+    environment: new PrivateEnvironment(new Map([["OWNER_KEY", secret]])), command: [secret], stopTimeout: 25 };
+  from.volumes.set(plan.volume, { content: "codex payload", label: "" });
+  const archive = (volume = plan.volume) => bytes(pack({ includeLaunch: true, containers: [{ ...settings, plan: { ...plan, volume } }],
+    held: [{ ...held[1]!, volume }] }));
+  const logs: string[] = [];
+  let failCreate = true, created = false, cancel: AbortController | undefined;
+  const adapter: ModelGatewayDockerAdapter = { ...to.adapter, run: async (args, mode, signal) => {
+    if (args[0] === "volume" && args[1] === "create" && failCreate) throw new Error("First volume interrupted.");
+    if (args[0] === "volume" && args[1] === "create") cancel?.abort();
+    if (args[0] === "container" && args[1] === "inspect" && args.at(-1) === plan.name) {
+      return created ? answer(`${settings.id}|${OLD_ID.claude}|created|no`) : answer("", 1, "No such container");
+    }
+    if (args[0] !== "create") {
+      assert.notEqual(args[1], "start");
+      return to.adapter.run(args, mode, signal);
+    }
+    await assert.rejects(steps.undoDestination(), /busy/u);
+    assert.deepEqual((await readGatewayMoveState(site))?.containers, [{ name: plan.name, sourceId: settings.id }]);
+    assert.equal(args[args.indexOf("--restart") + 1], "no");
+    assert.equal(args[args.indexOf("--stop-timeout") + 1], "25");
+    assert.ok(args.includes(`OWNER_KEY=${secret}`) && args.includes(secret));
+    created = true;
+    return answer(OLD_ID.claude);
+  } };
+  const steps = gatewayMoveDockerSteps({ environment, entry, dockerHost: null, operations, dockerAt: () => adapter, print: line => logs.push(line) });
+  const unpack = (data: Buffer) => steps.unpackStopped({ input: stream(data), connectorStateRoot: paths.cairnState, platform: "linux", signal: cancel?.signal ?? SIGNAL });
+  from.volumes.set("outside-plan", { content: "bad", label: "" });
+  await assert.rejects(unpack(await archive("outside-plan")), /do not fit the destination/u);
+  assert.equal(to.volumes.size, 0);
+  const packed = await archive();
+  await assert.rejects(unpack(packed), /First volume interrupted/u);
+  const saved = (await readGatewayMoveState(site))!.unpacked!;
+  assert.equal(saved.complete, undefined);
+  const helper = saved.volumes[0]!.helper!;
+  to.helpers.set(helper, settings.id);
+  to.state.loading += 1;
+  failCreate = false;
+  cancel = new AbortController();
+  await assert.rejects(unpack(packed), /Unpacking was stopped/u);
+  assert.equal(created, false);
+  assert.equal(to.volumes.size, 0);
+  cancel = undefined;
+  await assert.rejects(unpack(packed.subarray(0, -20)), /cut off or damaged/u);
+  assert.equal(created, false);
+  const result = await unpack(packed);
+  assert.equal(result, undefined);
+  assert.equal(created, true);
+  assert.equal(to.helpers.has(helper), false);
+  assert.equal((await readGatewayMoveState(site))?.unpacked?.volumes[0]?.helper, helper);
+  const plans = planContainers({ containers: [settings] });
+  assert.equal(JSON.stringify([logs, result, await readGatewayMoveState(site), plans]).includes(secret), false);
+  assert.equal(inspect(plans).includes(secret), false);
+  await assert.rejects(unpack(packed.subarray(0, -20)), /cut off or damaged/u);
+  await unpack(packed);
+});
 
 void test("the gateway move adapters carry a packed gateway through the sealed pipe", async (context) => {
   const { directory, pack } = await machines(context);
@@ -301,7 +381,8 @@ void test("codex-lb's login files are read where the config names them", async (
   const connector = { modelGateway: { mode: "gateway", codex: { port: 1 } }, providerUsage: { codex: { port: 1, ...named } } } as unknown as PackGatewayInputs["connector"];
   await rm(codexLoginPaths(old.stateDirectory).saved);
   await t.test("a named file that is missing", async () => {
-    await assert.rejects(pack({ connector }), /Your config names .*, which is not there/u);
+    await assert.rejects(pack({ connector }), error => error instanceof Error && /Your config names a codexOperator file/u.test(error.message)
+      && !error.message.includes(directory));
   });
   await put(named.adminLoginPath, "named operator");
   await put(named.guestPasswordPath, "named guest");
@@ -389,13 +470,15 @@ void test("a stopped container created before its ID was saved is found by its o
       creates += 1;
       label = args.find(arg => arg.startsWith("cairn.move="))?.split("=")[1];
       assert.ok(saved[0]?.sourceId);
-      return Promise.reject(new Error("lost Docker reply"));
+      return Promise.reject(new Error("lost Docker reply with fixture-private-argument"));
     }
     return Promise.resolve(label === undefined ? answer("", 1, "no such container") : answer(`${label}|${id}|created|no`));
   } };
   const save = (entries: typeof saved) => { saved = entries; return Promise.resolve(); };
   await assert.rejects(stageGatewayContainers(docker, plans, { ...unpacked, complete: undefined }, saved, save), /incomplete/u);
-  await assert.rejects(stageGatewayContainers(docker, plans, unpacked, saved, save), /lost Docker reply/u);
+  await assert.rejects(stageGatewayContainers(docker, plans, unpacked, saved, save), error =>
+    error instanceof Error && error.message === "Could not create container claude." &&
+    error.cause instanceof Error && error.cause.message.startsWith("lost Docker reply"));
   assert.equal(saved[0]?.createdId, undefined);
   await stageGatewayContainers(docker, plans, unpacked, saved, save);
   assert.deepEqual([creates, saved[0]?.createdId], [1, id]);
@@ -504,7 +587,7 @@ void test("a file is removed or replaced only while it holds what the move wrote
   await unpack(stream(whole));
   const file = gatewayMoveFiles(next)[0]!.path;
   await writeFile(file, "the connector's own keys");
-  assert.deepEqual((await removeUnpacked(to.adapter, saved.find(state => state.volumes.length > 0)!)).map((refusal) => refusal.message), [`Not removed, changed since: ${file}.`]);
+  assert.deepEqual((await removeUnpacked(to.adapter, saved.find(state => state.volumes.length > 0)!)).map((refusal) => refusal.message), [`Not removed, changed since: ${basename(file)}.`]);
   await assert.rejects(unpack(stream(whole), { leftovers: saved.find(state => state.volumes.length > 0)! }), /keys\.json is already there/u);
   assert.equal(await readFile(file, "utf8"), "the connector's own keys");
 });

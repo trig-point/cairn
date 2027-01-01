@@ -50,6 +50,8 @@ void test("packing from a saved source stop", async context => {
   let tarStarted = Promise.withResolvers<void>();
   let tarMode: "normal" | "rerun" | "wait" | "go-back" = "normal";
   let removeFails = false;
+  let tarSignal: AbortSignal | undefined;
+  const packProgress: string[] = [];
   let now = 0;
   const scheduled = new Map<() => void, number>();
   const clock = { ...admissionClock, now: () => now, schedule: (work: () => void, delay: number) => {
@@ -115,6 +117,7 @@ void test("packing from a saved source stop", async context => {
         return { output: Readable.from([Buffer.from("tar")]), result: Promise.resolve(answer()) };
       }
       const output = new PassThrough();
+      tarSignal = signal;
       const result = new Promise<ReturnType<typeof answer>>(resolve => {
         signal?.addEventListener("abort", () => { output.end(); resolve(answer("", 1)); }, { once: true });
       });
@@ -123,7 +126,7 @@ void test("packing from a saved source stop", async context => {
     },
   };
   const steps = gatewayMoveDockerSteps({ environment, entry, dockerHost: null, operations, dockerAt: () => adapter, clock,
-    progress: { isTerminal: false, write: () => undefined }, print: () => undefined });
+    progress: { isTerminal: false, write: line => packProgress.push(line) }, print: () => undefined });
   const pack = (consume: (stream: Readable) => Promise<Buffer> = buffer, signal = new AbortController().signal) =>
     steps.packSource({ connector: undefined, connectorStateRoot: root, signal }, consume);
   await context.test("packing refuses a missing hold or one from another move", async () => {
@@ -158,7 +161,31 @@ void test("packing from a saved source stop", async context => {
     tarMode = "normal";
     assert.deepEqual(frames, [FRAME.manifest, FRAME.item]);
     assert.equal(helpers.size, 0);
-    assert.equal((await readGatewayMoveState(site))?.packHelper, undefined);
+    const pending = (await readGatewayMoveState(site))?.packHelper;
+    assert.ok(pending);
+    helpers.set(pending.name, pending.sourceId);
+    assert.ok((await pack()).length > 0);
+    assert.equal(helpers.size, 0);
+  });
+  await context.test("closing the consumer aborts a hanging tar before pack returns", async () => {
+    tarMode = "wait";
+    tarStarted = Promise.withResolvers();
+    try {
+      let stoppedOnClose: boolean | undefined;
+      await assert.rejects(pack(async stream => {
+        stream.resume();
+        await tarStarted.promise;
+        const closed = new Promise<void>(resolve => { stream.once("close", () => {
+          stoppedOnClose = tarSignal?.aborted;
+          resolve();
+        }); });
+        stream.destroy();
+        await closed;
+        throw new Error("Consumer stopped.");
+      }), /Consumer stopped/u);
+      assert.equal(stoppedOnClose, true);
+      assert.equal(helpers.size, 0);
+    } finally { tarMode = "normal"; }
   });
   await context.test("retry removes the recorded helper from a killed pack", async () => {
     const helper = "killed-probe";
@@ -166,9 +193,10 @@ void test("packing from a saved source stop", async context => {
     await saveGatewayMoveState(site, { held, packHelper: { name: helper, sourceId: id } });
     const packed = await pack();
     assert.ok(packed.length > 0);
-    assert.equal(packed.includes("OWNER_KEY"), false);
+    assert.equal(packed.includes("OWNER_KEY"), true);
+    assert.ok(packProgress.includes(`Packing ${volume}`));
     assert.equal(helpers.size, 0);
-    assert.equal((await readGatewayMoveState(site))?.packHelper, undefined);
+    assert.deepEqual((await readGatewayMoveState(site))?.packHelper, { name: helper, sourceId: id });
   });
   await context.test("a repeated hold clears the pack helper before examining volumes", async () => {
     const helper = "killed-before-hold";
@@ -177,7 +205,7 @@ void test("packing from a saved source stop", async context => {
     try {
       await steps.holdSource();
       assert.equal(helpers.has(helper), false);
-      assert.equal((await readGatewayMoveState(site))?.packHelper, undefined);
+      assert.deepEqual((await readGatewayMoveState(site))?.packHelper, { name: helper, sourceId: id });
     } finally {
       helpers.delete(helper);
       await saveGatewayMoveState(site, { held });

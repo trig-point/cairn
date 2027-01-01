@@ -48,7 +48,7 @@ export class PackProblem extends Error {}
 const cut = (cause?: string) => new PackProblem("The packed data is cut off or damaged.", { cause });
 
 /** Reads one frame at a time, so no more than a frame is held. */
-export function frameReader(input: Readable): (kind?: FrameKind) => Promise<Frame> {
+export function frameReader(input: Readable) {
   const chunks = input[Symbol.asyncIterator]() as AsyncIterator<Buffer>;
   let held: Buffer = Buffer.alloc(0);
   const take = async (length: number): Promise<Buffer> => {
@@ -64,12 +64,15 @@ export function frameReader(input: Readable): (kind?: FrameKind) => Promise<Fram
     held = all.subarray(length);
     return all.subarray(0, length);
   };
-  return async (expected) => {
+  const read = async (expected?: FrameKind) => {
     const header = await take(5);
     const kind = header.readUInt8(0), length = header.readUInt32BE(1);
     if (length > LARGEST_FRAME_BYTES || expected !== undefined && kind !== expected) throw cut();
     return { kind, bytes: await take(length) };
   };
+  return Object.assign(read, { async finish() {
+    if (held.length !== 0 || !(await chunks.next()).done) throw cut();
+  } });
 }
 
 export function parseFrame<Value>({ bytes }: Frame): Value {

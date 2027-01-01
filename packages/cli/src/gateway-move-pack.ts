@@ -4,6 +4,7 @@ import { readFile } from "node:fs/promises";
 import { Readable } from "node:stream";
 import type { CairnConfigInput, ModelBalancerId } from "@cairn/contract/config";
 import { museLimitsFileSchema } from "@cairn/contract/fleet";
+import { gatewayPackedManifestSchema } from "@cairn/contract/gateway-move-state";
 import { gatewayMoveSourceFiles, museLimitsPath, type GatewayMoveFileName, type GatewayMoveValues } from "./gateway-move-items.ts";
 import type { GatewayMoveContainer } from "./gateway-move-source-types.ts";
 import { dataFrames, FRAME, frame, jsonFrame, PackProblem } from "./gateway-move-stream.ts";
@@ -19,6 +20,7 @@ export type PackedManifest = Readonly<{
   files: readonly PackedFile[];
   values: GatewayMoveValues;
   codex?: CodexStore;
+  launch?: NonNullable<ReturnType<typeof gatewayPackedManifestSchema.parse>["launch"]>;
 }>;
 
 export type PackGatewayInputs = Readonly<{
@@ -35,6 +37,7 @@ export type PackGatewayInputs = Readonly<{
   volumeAdapter?: ModelGatewayDockerAdapter;
   journal?: (sourceId: string) => HelperJournal;
   confirmOpen?: () => Promise<unknown>;
+  includeLaunch?: true;
 }>;
 
 export const sha256 = (bytes: Buffer | string) => createHash("sha256").update(bytes).digest("hex");
@@ -55,8 +58,8 @@ async function readFiles(inputs: PackGatewayInputs): Promise<readonly Readonly<{
     try { found.push({ name, bytes: await readFile(path) }); }
     catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
-      if (code !== "ENOENT") throw new PackProblem(`${path} cannot be read.`, { cause: code });
-      if (required) throw new PackProblem(`Your config names ${path}, which is not there.`);
+      if (code !== "ENOENT") throw new PackProblem(`The gateway file ${name} cannot be read.`, { cause: code });
+      if (required) throw new PackProblem(`Your config names a ${name} file, which is not there.`);
     }
   }
   return found;
@@ -104,10 +107,18 @@ export async function packGateway(inputs: PackGatewayInputs): Promise<Readable> 
     if (problem !== undefined) throw new PackProblem(problem);
   }
   const codex = containers.find((container) => container.kind === "codex");
+  const launch = inputs.includeLaunch === true ? containers.map(({ id, transfer, ports, environment, command, entrypoint, stopTimeout }) => {
+    if (!("pull" in transfer)) throw new PackProblem("Packing requires an approved gateway image pin.");
+    return { id, pin: transfer.pull, ports: [...ports], environment: environment.entries().map(([key, value]): [string, string] => [key, value]),
+      ...(command === undefined ? {} : { command: [...command] }), ...(entrypoint === undefined ? {} : { entrypoint }),
+      ...(stopTimeout === undefined ? {} : { stopTimeout }) };
+  }) : undefined;
   const manifest: PackedManifest = {
     volumes: containers.map(({ kind, plan }) => ({ name: plan.volume, kind })), files: fileSums(files), values,
     ...codex === undefined ? {} : { codex: await readCodexStore(adapter, codex.imageId, codex.plan.volume, signal, journal?.(codex.id)) },
+    ...launch === undefined ? {} : { launch },
   };
+  if (!gatewayPackedManifestSchema.safeParse(manifest).success) throw new PackProblem("The gateway manifest is invalid.");
   return Readable.from(packed(inputs, manifest, files), { objectMode: false, signal });
 }
 
@@ -120,7 +131,7 @@ async function* packed(inputs: PackGatewayInputs, manifest: PackedManifest, file
     progress(`Packing ${plan.volume}`);
     const helper = journal?.(id);
     const list = await listVolume(adapter, imageId, plan.volume, signal, undefined, helper);
-    for (const socket of list.sockets) progress(`Not sent: socket ${socket} in ${plan.volume}`);
+    if (list.sockets.length > 0) progress(`Skipped ${list.sockets.length} sockets in ${plan.volume}.`);
     await checkStores(adapter, kind, imageId, plan.volume, signal, undefined, helper);
     yield* jsonFrame(FRAME.item, { volume: plan.volume });
     const args = [...helperArguments(imageId, plan.volume, "tar", true), "-C", "/v", "--numeric-owner", "-cf", "-", "."];
