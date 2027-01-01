@@ -191,14 +191,12 @@ function noticeReportPath(screen = "", questionOpen = false, online = true, getR
   let occurrenceId = noticeTarget.occurrenceId;
   let previousOccurrenceId: string | undefined;
   const target = () => ({ ...noticeTarget, occurrenceId });
-  const inputUnconfirmed = () => typeof pane?.unconfirmed === "function" ? pane.unconfirmed() : pane?.unconfirmed === true;
   const input = handlerOver(remote, "running", screen, () => { reads += 1; }, { leases, questionOpen }, undefined, pane);
   const reports = new ReportPrompts({
     authority: { controlReadiness: () => online ? { leg: {}, acknowledgedFence: 1 } : {},
       holderOf: () => leases.heldLeases()[0], onFenceAcknowledged: () => () => undefined, onControlAdmitted: (listener: () => void) => { admitted = listener; return () => undefined; } } as never,
     feed: { locateSession: () => gone || pane?.offFeed ? undefined : target(), locateOccurrence: (_nodeId: string, id: string) => gone || pane?.offFeed || id !== occurrenceId ? undefined : { ...target(), paneId: PANE_ID, agentKind: pane?.kind },
       occurrenceAfterReconnect: (_nodeId: string, id: string) => id === previousOccurrenceId ? occurrenceId : undefined,
-      inputUnconfirmedForAgent: inputUnconfirmed,
       rosterGenerationFor: () => pane?.offFeed ? undefined : 1, onRosterComplete: (listener: (nodeId: string) => void) => { rosterComplete = listener; return () => undefined; }, getRoster,
       subscribe: (listener: () => void) => { feedChanged = listener; return () => undefined; } } as never,
     ...(inbox && { inbox }), holdsOperatorView: owner => owner === "web", leases, input,
@@ -524,19 +522,19 @@ void test("a report over an occupied line waits without the lease and is typed o
 
 void test("reports and notices refused during idle confirmation are retried once the read settles", hang, async () => {
   const held = [];
-  for (const delivery of ["report", "notice", "timer", "expires"] as const) {
+  for (const delivery of ["report", "notice", "expires"] as const) {
     const pane = { ...restingPane("claude", CLAUDE_EMPTY), unconfirmed: true };
-    const { reports, payloads, leases, clock, feedChanged } = noticeReportPath("", false, true, () => [], pane);
+    const { reports, payloads, leases, clock } = noticeReportPath("", false, true, () => [], pane);
     const outcomes: string[] = [];
     const replies: ServerMessage[] = [];
     reports.onReportAttempts({ queued: () => undefined, settled: (_id, outcome) => outcomes.push(outcome) });
     if (delivery === "notice") reports.submitNotice(noticeTarget, noticeText, { written: () => undefined, settled: outcome => outcomes.push(outcome) });
     else reports.submit(reportMessage, { ...senderContext, send: reply => { replies.push(reply); } });
     await drainMicrotasks();
-    held.push({ delivery, pane, payloads, outcomes, leases, clock, feedChanged, replies, before: [payloads.length, outcomes.length, leases.heldLeases().length] });
+    held.push({ delivery, pane, payloads, outcomes, leases, clock, replies, before: [payloads.length, outcomes.length, leases.heldLeases().length] });
   }
-  assert.deepEqual(held.map(({ delivery, before }) => [delivery, ...before]), [["report", 0, 0, 0], ["notice", 0, 0, 0], ["timer", 0, 0, 0], ["expires", 0, 0, 0]]);
-  for (const { delivery, pane, payloads, outcomes, leases, clock, feedChanged, replies } of held) {
+  assert.deepEqual(held.map(({ delivery, before }) => [delivery, ...before]), [["report", 0, 0, 0], ["notice", 0, 0, 0], ["expires", 0, 0, 0]]);
+  for (const { delivery, pane, payloads, outcomes, leases, clock, replies } of held) {
     if (delivery === "expires") {
       clock.advance(REPORT_HOLD_MS - 1);
       await drainMicrotasks();
@@ -547,13 +545,41 @@ void test("reports and notices refused during idle confirmation are retried once
       continue;
     }
     pane.unconfirmed = false;
-    if (delivery === "timer") clock.advance(OCCUPIED_LINE_RETRY_MS);
-    else feedChanged();
+    clock.advance(OCCUPIED_LINE_RETRY_MS);
     await drainMicrotasks();
     assert.equal(payloads.length, 1, delivery);
     assert.deepEqual(outcomes, ["written"], delivery);
     assert.deepEqual(leases.heldLeases(), [], delivery);
   }
+});
+
+void test("an unconfirmed notice retries on the first interval after the prompt becomes readable", hang, async () => {
+  const pane = { ...restingPane("claude", CLAUDE_EMPTY), unconfirmed: true, unreadable: true };
+  const { reports, payloads, leases, logs, clock } = noticeReportPath("", false, true, () => [], pane);
+  const outcomes: string[] = [];
+  reports.submitNotice(noticeTarget, noticeText, { written: () => undefined, settled: outcome => outcomes.push(outcome) });
+  await drainMicrotasks();
+  assert.match(logs.at(-1) ?? "", /^report held: Agent input is being checked:/u);
+  assert.deepEqual([payloads, outcomes, leases.heldLeases()], [[], [], []]);
+
+  clock.advance(OCCUPIED_LINE_RETRY_MS);
+  await drainMicrotasks();
+  assert.deepEqual([payloads, outcomes, leases.heldLeases()], [[], [], []]);
+
+  pane.unreadable = false;
+  pane.unconfirmed = false;
+  clock.advance(OCCUPIED_LINE_RETRY_MS - 1);
+  await drainMicrotasks();
+  assert.deepEqual([payloads, outcomes], [[], []]);
+  clock.advance(1);
+  await drainMicrotasks();
+  assert.deepEqual([payloads, outcomes], [[{ paneId: PANE_ID, text: noticeText }], ["written"]]);
+
+  clock.advance(OCCUPIED_LINE_RETRY_MS);
+  await drainMicrotasks();
+  assert.equal(payloads.length, 1);
+  assert.deepEqual(outcomes, ["written"]);
+  assert.deepEqual(leases.heldLeases(), []);
 });
 
 void test("held reports and notices follow two reconnects and send once in pane order", hang, async () => {

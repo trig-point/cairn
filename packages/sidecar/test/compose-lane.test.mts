@@ -32,6 +32,7 @@ import { LaneAutoClose } from "../src/router/lane-auto-close.ts";
 import { gatewayHealthBinding } from "@cairn/connector";
 import { fleetGatewayCaPath } from "../src/fleet-model-gateway.ts";
 import { REPORT_HOLD_MS } from "../src/router/report-prompts.ts";
+import { OCCUPIED_LINE_RETRY_MS } from "../src/input/index.ts";
 import { runClientHello, type HelloResult } from "../src/handshake/hello.ts";
 import { ACCESS_AUDIENCE_TAG, ACCESS_TEAM_DOMAIN, ALLOWED_ORIGIN, TEST_HANG_CEILING_MILLISECONDS, UNTRUSTED_ORIGIN, openLocalPage, openWebSocket, withTestDeadline } from "./helpers.mts";
 import { CompositionFeedServer } from "./composition-daemon-server.mts";
@@ -1599,7 +1600,11 @@ void test("a DONE sent as a message holds off the no-report notice and closes it
   await waitFor(() => rig.closes().length === 1, "the lane's pane is closed");
   await rig.depart();
   // The parent's notices are typed in order, so one about a missing report would stand before this one.
-  await waitFor(() => typed().some((text) => text.includes("lane reopen")), "the parent hears that the lane closed");
+  await waitFor(() => {
+    if (typed().some(text => text.includes("lane reopen"))) return true;
+    if (rig.timer.timeoutDelays().includes(OCCUPIED_LINE_RETRY_MS)) rig.advance(OCCUPIED_LINE_RETRY_MS);
+    return false;
+  }, "the parent hears that the lane closed");
   assert.equal(typed().length, 2, typed().join("\n---\n"));
 });
 
