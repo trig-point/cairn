@@ -1008,6 +1008,18 @@ void test("browser pane capture keeps ANSI by pane ID and refuses missing or fai
   assert.equal(await readFile(capture, "utf8"), `${screen}\n\nHerdr process-info:\nprocess fixture\n`);
 });
 
+void test("one-computer pane capture removes the run's keys before saving", async context => {
+  const root = await mkdtemp(join(tmpdir(), "cairn-day-pane-"));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(join(root, "herdr-fixture"));
+  const env = { CAIRN_INSTALLED_HERDR_TOOLS: root, CAIRN_INSTALLED_HERDR_CONFIG_HOME: root, CAIRN_INSTALLED_PANES_LOG: join(root, "panes-day.log") };
+  await captureBrowserPane(env, { name: "day-fixture", kind: "claude", paneId: "w33:pG" }, (_program, args) =>
+    Promise.resolve({ code: 0, output: args[1] === "process-info" ? "process fixture" : "waiting made-up-day-key" }), ["made-up-day-key"]);
+  const screen = await readFile(join(root, "panes-day-claude.log"), "utf8");
+  assert.match(screen, /waiting \[REDACTED\]/u);
+  assert.doesNotMatch(screen, /made-up-day-key/u);
+});
+
 void test("a failed browser stage's diagnostics reach the upload folder, a log holding a secret is withheld, and a missing one is named", async (context: TestContext) => {
   const root = await mkdtemp(join(tmpdir(), "cairn-browser-evidence-")), logs = join(root, ".local", "state", "cairn", "logs"), staging = join(root, "staging"), upload = join(root, "upload");
   context.after(() => rm(root, { recursive: true, force: true }));

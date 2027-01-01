@@ -411,7 +411,7 @@ export async function prepareGuestAgents(config: Pick<GuestConfig, "home" | "age
   if (oneComputerAccount() === "claude") {
     await removeCodex(config.home, (program, args) => step("Codex removal", program, args), search, platform);
     await removeGitHubSignIn(config.home, (program, args, probe) => run(program === "gh" ? config.gh : program, args, { ...probe, timeoutMs: left() }), platform);
-    await pointAgentsAtStandIn(config.home, "no-codex");
+    await pointAgentsAtStandIn(config.home, "no-codex", true);
     return;
   }
   // Loaded here because the sweep runs this file before any workspace package is built.
@@ -1143,12 +1143,14 @@ async function exportTeardownEvidence(config: GuestConfig, id: Identity, temp: s
   const ours = await lstat(join(jobFolder(config, id), "carried")).then(() => true, () => false);
   if (row && ours && !row.Running) failures.push("The guest stopped before teardown; its evidence is unavailable");
   const exported = row?.Running && ours ? await exportQuiet(config, id, staging, secrets, destroyAt, missing, failures) : { report: undefined, signInTokens: undefined };
-  const base = browserStageFailed(exported.report) ? join((await import("./install-macos.mts")).replicaRunDirectory(config.home, `${id.run}-${id.attempt}`), "panes-browser.log") : undefined;
+  const dayFailed = exported.report?.stages["one-computer"] !== undefined && exported.report.stages["one-computer"] !== 0;
+  const base = dayFailed || browserStageFailed(exported.report)
+    ? join((await import("./install-macos.mts")).replicaRunDirectory(config.home, `${id.run}-${id.attempt}`), dayFailed ? "panes-one-computer.log" : "panes-browser.log") : undefined;
   const chosen = (await readFile(join(jobFolder(config, id), RUN_ACCOUNT), "utf8").catch((error: unknown) => { if (errorCode(error) === "ENOENT") return oneComputerAccount(); throw error; })) || undefined;
   const problem = otherAccount(chosen as Account | undefined, "Mac teardown");
   if (problem !== undefined) failures.push(problem);
   const budget = () => Math.max(1, Math.min(120_000, destroyAt - Date.now()));
-  const problems = await publishBrowserScreens(guestEvidenceDirectory(temp, "cairn-guest-evidence", id), base, chosen === "claude" ? ["claude"] : browserAgents,
+  const problems = await publishBrowserScreens(guestEvidenceDirectory(temp, "cairn-guest-evidence", id), base, dayFailed || chosen === "claude" ? ["claude"] : browserAgents,
     path => Date.now() < destroyAt ? readGuest(config, path, budget()) : Promise.resolve(undefined),
     path => inGuest(config, '/bin/rm -f "$1"', [path], budget()));
   if (problems.length) await writeFile(join(staging, "bundle-status.txt"), bundleStatus(problems), { mode: 0o600 });

@@ -135,10 +135,11 @@ function matchesStandIn(provider: unknown, baseUrl: string): boolean {
 const jsonText = (value: object) => `${JSON.stringify(value, null, 2)}\n`;
 
 /** Claude Code reads these only from settings.json; the same values in the launch environment leave it signed out. */
-export function claudeSettings(existing: string | undefined, port = STAND_IN_PORT): string {
+export function claudeSettings(existing: string | undefined, port = STAND_IN_PORT, manual = false): string {
   const settings: unknown = existing === undefined ? {} : JSON.parse(existing);
-  if (!isObject(settings) || (settings.env !== undefined && !isObject(settings.env))) throw new Error("Claude settings are not an object");
-  return jsonText({ ...settings, env: { ...settings.env, ANTHROPIC_BASE_URL: `http://127.0.0.1:${port}`, ANTHROPIC_AUTH_TOKEN: STAND_IN_TOKEN, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1" } });
+  if (!isObject(settings) || (settings.env !== undefined && !isObject(settings.env)) || (manual && settings.permissions !== undefined && !isObject(settings.permissions))) throw new Error("Claude settings are not an object");
+  return jsonText({ ...settings, ...manual && { permissions: { ...settings.permissions as object | undefined, defaultMode: "default" } },
+    env: { ...settings.env, ANTHROPIC_BASE_URL: `http://127.0.0.1:${port}`, ANTHROPIC_AUTH_TOKEN: STAND_IN_TOKEN, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1" } });
 }
 
 /** A token-only Claude never runs onboarding, so without this, its first launch stops at the theme picker. */
@@ -154,11 +155,11 @@ export const claudeStatePath = (home: string) => join(home, ".claude.json");
 type SaveCodexKey = (() => Promise<boolean>) | "no-codex";
 
 /** Written before the inventory stage so the pre-install baseline already holds them; setup readiness needs Codex's saved key. */
-export async function pointAgentsAtStandIn(home: string, saveCodexKey: SaveCodexKey): Promise<void> {
-  await configureStandIn(join(home, ".codex"), join(home, ".claude"), claudeStatePath(home), saveCodexKey);
+export async function pointAgentsAtStandIn(home: string, saveCodexKey: SaveCodexKey, manual = false): Promise<void> {
+  await configureStandIn(join(home, ".codex"), join(home, ".claude"), claudeStatePath(home), saveCodexKey, false, manual);
 }
 
-export async function configureStandIn(codexHome: string, claudeHome: string, state: string, saveCodexKey: SaveCodexKey, fileBacked = false): Promise<void> {
+export async function configureStandIn(codexHome: string, claudeHome: string, state: string, saveCodexKey: SaveCodexKey, fileBacked = false, manual = false): Promise<void> {
   const readCurrent = (path: string) => readFile(path).catch((error: NodeJS.ErrnoException) => { if (error.code === "ENOENT") return undefined; throw error; });
   const current = async (path: string) => (await readCurrent(path))?.toString("utf8");
   const write = async (path: string, text: string) => {
@@ -166,7 +167,7 @@ export async function configureStandIn(codexHome: string, claudeHome: string, st
     await writeFile(path, text, { mode: 0o600 });
   };
   const claude = join(claudeHome, "settings.json");
-  const claudeFiles = [[claude, claudeSettings(await current(claude))], [state, claudeState(await current(state))]] as const;
+  const claudeFiles = [[claude, claudeSettings(await current(claude), STAND_IN_PORT, manual)], [state, claudeState(await current(state))]] as const;
   if (saveCodexKey === "no-codex") {
     for (const [path, text] of claudeFiles) await write(path, text);
     return;
