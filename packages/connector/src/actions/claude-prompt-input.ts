@@ -426,20 +426,19 @@ export function promptStandsInLine(
   const actualWords = normalizePromptWords(joined);
   const expectedWords = normalizePromptWords(safe);
   if (actualWords === expectedWords || withoutWhitespace(joined) === compactExpected) return "held";
-  if (kind === "codex") {
-    if (actualWords === codexPasteMarker(safe)) return "held";
-    if (options?.allowCodexPartialPaste === true) {
-      const partial = /^\[Pasted Content (\d+) chars\]([\s\S]+)$/u.exec(actualWords);
-      if (partial !== null) {
-        const characters = [...safe];
-        const count = Number(partial[1]);
-        const suffix = withoutWhitespace(characters.slice(count).join(""));
-        if (count > 0 && count < characters.length && suffix !== "" && withoutWhitespace(partial[2]!) === suffix) return "held";
-      }
-    }
-    return "unclear";
-  }
+  if (kind === "codex") return codexPasteMatches(actualWords, safe, options?.allowCodexPartialPaste) ? "held" : "unclear";
   return matchesClaudePaste(joined.trim(), safe) ? "held" : "unclear";
+}
+
+function codexPasteMatches(visible: string, expected: string, allowPartial?: boolean): boolean {
+  if (visible === codexPasteMarker(expected)) return true;
+  if (allowPartial !== true) return false;
+  const partial = /^\[Pasted Content (\d+) chars\]([\s\S]+)$/u.exec(visible);
+  if (partial === null) return false;
+  const characters = [...expected];
+  const count = Number(partial[1]);
+  const suffix = withoutWhitespace(characters.slice(count).join(""));
+  return count > 0 && count < characters.length && suffix !== "" && withoutWhitespace(partial[2]!) === suffix;
 }
 
 function matchesClaudePaste(trimmed: string, safe: string): boolean {

@@ -8123,8 +8123,7 @@ void test("Windows Codex delivery flushes the paste before Enter if the turn end
     addRead(draft);
     addRead(draft, atRest ? { ...agent, agent_status: "done" } : agent);
     client.enqueue("pane.send_keys", { result: { type: "ok" } });
-    if (atRest) addRead(empty);
-    else for (let read = 0; read < 3; read += 1) addRead(draft);
+    for (const visible of atRest ? [empty] : [draft, draft, draft]) addRead(visible);
     const clock = new FakeClock();
     const world = actionWorld(client, { clock, platform: "win32",
       attachments: { promptAttachments: { write: () => Promise.resolve(["C:\\tmp\\image.png"]),

@@ -4140,7 +4140,6 @@ export class ActionExecutor {
     imagePrompt?: ClaudeImagePrompt,
   ): Promise<Readonly<{ agent: unknown; submission: PromptSubmission }>> {
     const hooks = this.promptWriteHooks(entry, paneId, true);
-    const replyCutoffMs = entry.deadline.atMs - PROMPT_SUBMIT_REPLY_RESERVE_MS;
     const windowsCodex = target.kind === "codex" && this.platform === "win32";
     const trackedDraft = { agent: target.initialAgent };
     const checkAtWrite = target.kind === "gemini" || (windowsCodex
@@ -4155,6 +4154,7 @@ export class ActionExecutor {
           await hooks?.beforeWrite();
           // A scrolled suffix is evidence only after an empty composer on this occupant, immediately before paste.
           const startedAt = this.clock();
+          const replyCutoffMs = entry.deadline.atMs - PROMPT_SUBMIT_REPLY_RESERVE_MS;
           const deadline = Deadline.at(Math.min(startedAt + INPUT_LINE_CHECK_MS, replyCutoffMs), this.clock);
           const { agent } = await this.readDeliveryScreenBeforeTyping(entry, paneId, startedAt, deadline, target);
           delivery = { ...target, initialAgent: agent };
@@ -4164,6 +4164,16 @@ export class ActionExecutor {
     if (draftState === "abort") {
       return { agent: undefined, submission: "held" };
     }
+    const result = await this.sendDeliveryKeys(entry, paneId, delivery, text, imagePrompt, windowsCodex);
+    if (result.submission === "confirmed" && this.windowsCodexDrafts.get(paneId) === trackedDraft) {
+      this.windowsCodexDrafts.delete(paneId);
+    }
+    return result;
+  }
+
+  private async sendDeliveryKeys(entry: PendingAction, paneId: string, delivery: PromptDeliveryTarget, text: string,
+    imagePrompt: ClaudeImagePrompt | undefined, windowsCodex: boolean): Promise<Readonly<{ agent: unknown; submission: PromptSubmission }>> {
+    const replyCutoffMs = entry.deadline.atMs - PROMPT_SUBMIT_REPLY_RESERVE_MS;
     const keyParams = { pane_id: paneId, keys: [...delivery.spec.keys] };
     const keyDeadline = delivery.kind === "gemini" ? Deadline.at(replyCutoffMs, this.clock) : undefined;
     try {
@@ -4192,11 +4202,7 @@ export class ActionExecutor {
       const unsent = failureDisposition("pane.keys", error).kind === "refused";
       return { agent: undefined, submission: unsent ? "held" : "unconfirmed" };
     }
-    const result = await this.confirmDeliveryPostKey(entry, paneId, delivery, text, imagePrompt);
-    if (result.submission === "confirmed" && this.windowsCodexDrafts.get(paneId) === trackedDraft) {
-      this.windowsCodexDrafts.delete(paneId);
-    }
-    return result;
+    return await this.confirmDeliveryPostKey(entry, paneId, delivery, text, imagePrompt);
   }
 
   private async readSettingsRecord(path: string, required: boolean): Promise<Record<string, unknown> | "error" | undefined> {
