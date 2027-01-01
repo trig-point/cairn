@@ -2022,6 +2022,51 @@ void test("recovered Herdr rollback explains an unverified Windows boot", async 
   }
 });
 
+function recoveringWhileHerdrStarts(context: Parameters<typeof scratch>[0], boot: "same boot" | "new boot", starts: boolean) {
+  const fixture = interruptedHerdrRollback(context, boot);
+  const { io } = fixture, shell = io.powershell, pause = io.pause;
+  let waited = 0;
+  io.elapsed = () => waited;
+  io.pause = (milliseconds) => {
+    waited += milliseconds;
+    return pause(milliseconds);
+  };
+  io.powershell = (script, env, timeout) => script.includes("CairnRunnerJobList") && (!starts || waited === 0)
+    ? Promise.reject(new Error("Herdr job is not ready")) : shell(script, env, timeout);
+  return { ...fixture, waited: () => waited };
+}
+
+void test("recovered rollback waits for Herdr to start after a verified reboot", async (context) => {
+  const { paths, digest, io, waited } = recoveringWhileHerdrStarts(context, "new boot", true);
+  assert.equal(await runner.recoverUpdate(paths, digest, io), 1);
+  const receipt = receiptOf(paths);
+  assert.equal(receipt.outcome, "ROLLED-BACK", receipt.reason);
+  assert.partialDeepStrictEqual(receipt.served, { served: rollback, health: "ok" });
+  assert.ok(waited() > 0);
+});
+
+void test("recovered rollback ends with a reason if Herdr never starts after a reboot", async (context) => {
+  const { paths, digest, io, events, waited, steps } = recoveringWhileHerdrStarts(context, "new boot", false);
+  assert.equal(await runner.recoverUpdate(paths, digest, io), 1);
+  const receipt = receiptOf(paths);
+  assert.equal(receipt.outcome, "FAILED");
+  assert.match(receipt.reason ?? "", /Herdr did not become readable after Windows restarted.*Herdr job is not ready/u);
+  assert.ok(waited() > 0 && waited() <= 2 * runner.HERDR_RESUME_CHECK_MS);
+  assert.equal(await runner.scheduledUpdate(paths, true, io, steps), 0);
+  assert.equal(events.includes("host-state restore"), false);
+});
+
+void test("recovered rollback refuses unreadable Herdr in the same boot without waiting", async (context) => {
+  const { paths, digest, io, events, waited, bootReads } = recoveringWhileHerdrStarts(context, "same boot", true);
+  assert.equal(await runner.recoverUpdate(paths, digest, io), 1);
+  const receipt = receiptOf(paths);
+  assert.equal(receipt.outcome, "FAILED");
+  assert.match(receipt.reason ?? "", /Herdr rollback baseline: .*Herdr job is not ready/u);
+  assert.equal(waited(), 0);
+  assert.equal(events.includes("host-state restore"), false);
+  assert.ok(bootReads() > 0);
+});
+
 void test("a check resumes from the saved first serve and the first unfinished step", async (context) => {
   for (const [kind, used] of [["startup", 1_000], ["review", 1_000], ["canary", runner.CHECK_RUN_MS - runner.CANARY_CEILING_MS - runner.HERDR_DRIFT_CHECK_MS],
     ["herdr", 1_000], ["complete", 1_000]] as const) {
