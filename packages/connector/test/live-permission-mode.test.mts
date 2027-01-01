@@ -344,19 +344,20 @@ void test("a resumed Codex row shows its current permission mode", async (contex
   const start = Date.parse("2027-01-01T12:00:00Z");
   const cases = [
     ["bypass start and older default show Bypass", "bypass", "default", "2027-01-01T11:59:59Z", "same", "bypass", undefined],
+    ["working bypass start and older default show Bypass", "bypass", "default", "2027-01-01T11:59:59Z", "same", "bypass", undefined, "working"],
     ["bypass start and newer default show no mark", "bypass", "default", "2027-01-01T12:00:01Z", "same", "default", "default"],
     ["default start and older bypass show Bypass", undefined, "bypass", "2027-01-01T11:59:59Z", "same", "bypass", "bypass"],
     ["unknown process start keeps default", "bypass", "default", "2027-01-01T11:59:59Z", "unknown", "default", "default"],
     ["another conversation's process keeps default", "bypass", "default", "2027-01-01T11:59:59Z", "other", "default", "default"],
     ["a record without a readable time keeps default", "bypass", "default", "unknown", "same", "default", "default"],
   ] as const;
-  for (const [title, startMode, mode, timestamp, process, shown, liveMode] of cases) {
+  for (const [title, startMode, mode, timestamp, process, shown, liveMode, status = "idle"] of cases) {
     await context.test(title, async () => {
       const payload = mode === "bypass" ? { approval_policy: "never", sandbox_policy: { type: "danger-full-access" } }
         : { approval_policy: "on-request", sandbox_policy: { type: "workspace-write" } };
       await writeFile(path, `${JSON.stringify({ timestamp, type: "turn_context", payload })}\n`);
       const event = { event: "agent.list", agents: [{ agent: "codex", terminal_id: "term", pane_id: "pane", workspace_id: "work",
-        agent_status: "idle", ...(startMode === undefined ? {} : { permission_mode: startMode }),
+        agent_status: status, ...(startMode === undefined ? {} : { permission_mode: startMode }),
         agent_session: { agent: "codex", source: "herdr:codex", kind: "id", value: sessionId } }] } satisfies RawFeedEvent;
       const processes = () => process === "unknown" ? undefined : { process: { pid: 41, startedAtMs: start },
         listedSession: process === "same" ? sessionId : "another-session" };
