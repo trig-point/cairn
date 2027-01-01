@@ -195,7 +195,7 @@
       "name": "Connector",
       "technology": "Node.js, one per machine",
       "description": "Dials the sidecar, carries out its actions against the herdr on the same machine, and runs review judge rounds.",
-      "details": "The connector authenticates to the sidecar and uses Herdr to run agents, send input and resume after restart. It rejects stale writes and closes unused restored workspaces. Windows Gemini sync reads presence locks through shared PowerShell and checks the starter record before updating Herdr. The connector checks for merged work before removing lane copies and records recovery in SQLite. It handles role, mode and model changes, transcripts, corpus access, lane starts, gateway traffic and reviews. The app-agent stdio bridge process connects over private local IPC. It leases Claude workers.",
+      "details": "The connector authenticates to the sidecar and uses Herdr to run agents, send input and resume after restart. It rejects stale writes and closes unused restored workspaces. Windows Gemini sync uses shared PowerShell for presence locks and checks the starter record before updating Herdr. It checks for merged work before removing lane copies and records recovery in SQLite. It handles role, mode and model changes, transcripts, corpus, lane starts, gateway traffic and reviews. It verifies Gemini answers against process start times. The app-agent bridge uses private IPC. It leases Claude workers.",
       "parent": "cairn",
       "libraries": [
         "@cairn/agent-environment",
@@ -486,7 +486,7 @@
       "name": "Fleet state",
       "technology": "Files and SQLite on the host",
       "description": "Fleet and work records, inboxes, terminals, images, repos, rulings, app state and review-model-settings.json.",
-      "details": "Identity, stops, move journals, host-move-view.json, registry, revocations, tracked work, director checks, lanes, roster, asks, decisions, notices, cached readings, candidates, PRs, readiness answers, lifts, rulings, receipt checks. Inboxes: director entries, two boxes per orchestrator, send receipts, turn notices, live fault reasons, prompt attempts. Reset news, agent messages, senders, workflow changes, presses, Compact presses, API retries, sessions, turns, terminals, repos, maps, builds, reports, chat, answer images, Mac Keychain vaults, device keys, history, latch, recovery permit.",
+      "details": "Identity, stops, move journals, host-move-view.json, registry, revocations, tracked work, director checks, lanes, roster, asks and harness switches, decisions, notices, cached readings, candidates, PRs, readiness answers, lifts, rulings, receipt checks. Inboxes: director mail, two orchestrator boxes, send receipts, turn notices, fault reasons, prompt attempts. Reset news, agent messages, senders, workflow changes, presses, Compact presses, API retries, sessions, turns, terminals, repos, maps, builds, reports, chat, answer images, Keychain vaults, device keys, history, latch, recovery permit.",
       "parent": "cairn",
       "pointers": [
         {
@@ -788,7 +788,7 @@
       "name": "Agent feed",
       "technology": "TypeScript",
       "description": "Turns herdr pane states into agent states the page shows.",
-      "details": "Publishes agent states, departures and feed status. The page keeps a machine's rows for one recovery window after its connection or feed is lost. A confirmed idle pane stays idle on the page through one bad screen read or a reconnect to the same agent. Automated input waits for a fresh reading. The sidecar reads model, effort and permission mode for host Claude, Codex and Gemini agents, and for Muse on macOS and Windows. It also reads Claude and Codex turn endings. The router sends updates to browsers. Input and spawn find session panes, and lane count uses the roster.",
+      "details": "Publishes agent states, departures and feed status. Rows survive a lost link or feed for one recovery window. A confirmed idle pane stays idle on the page through one bad screen read or a reconnect to the same agent. Automated input waits for a fresh reading. The sidecar reads model, effort and permission mode for host Claude, Codex and Gemini agents, and for Muse on macOS and Windows. Gemini's start time marks the old model as changing until its next answer. It reads Claude and Codex turn endings. The router updates browsers. Input and spawn find session panes, and lane count uses the roster.",
       "parent": "sidecar",
       "pointers": [
         {
@@ -899,7 +899,7 @@
       "name": "Tracked work",
       "technology": "TypeScript, webhook listener",
       "description": "Builds Tracked Work from Linear and GitHub reads and webhooks, moves merged tickets and records PR verification.",
-      "details": "Reads Linear projects, initiatives, tickets and requirements. Follows repo renames. Stores PR evidence, ready waits, next steps, agents, end reasons, order and commits. Records eligible moves before updating Linear and checks the result. Refreshes on loopback webhooks. Settings manages connections. Directors register projects, assign orchestrators, set board and workflow options. Judges stalled tickets for their summary. Local review seats check tickets against decisions. Batches linked ticket reads; tells directors when all are canceled or missing. Notifies orchestrators; marks lane progress.",
+      "details": "Reads Linear projects, initiatives, tickets and requirements. Follows repo renames. Stores PR evidence, waits, steps, agents, end reasons, order and commits. Records eligible moves before updating Linear, then checks. Refreshes on loopback webhooks. Settings manage connections. Directors set projects, orchestrators, boards and workflows. Judges stalled tickets. Review seats check tickets against decisions. Batches ticket reads; if all are canceled or missing, tells the writer's crew and director if directed, or the director if the crew is unknown. Notifies orchestrators, marks lane progress.",
       "parent": "sidecar",
       "pointers": [
         {
