@@ -876,7 +876,7 @@ void test("Pinned host packets survive restart and distinguish incomplete eviden
     assert.equal(result?.kind, "recorded");
     assert.equal(result.packets[step]?.outcome, expected);
     assert.equal(result.packets[4]?.outcome, "pass");
-    const rejected = store.readForSubject(subject, [result.packets[step]!.packetDigest])[0];
+    const rejected = store.readForSubject(subject, [result.packets[step].packetDigest])[0];
     assert.ok(rejected?.accepted);
     if (expected === "inconclusive") assert.deepEqual(rejected.payload.inconclusiveReasons, ["non-evidence"]);
   }
