@@ -21,6 +21,27 @@ import type { StoredObservation } from "./tracked-work-store.ts";
 
 export { refKey, requestKey };
 
+type MergeMoveState = Readonly<{ id: string; category: WorkflowCategory }>;
+type MergeMoveChange = Readonly<{ toStateId: string | null; at: number; sourceActor: Readonly<{ type: string; subType: string | null }> | null }>;
+type MergeMoveDecision = "target" | "left" | "pending" | "write";
+
+export function decideMergeMove(
+  state: MergeMoveState, history: readonly MergeMoveChange[], mergedAt: number, targetId: string,
+): MergeMoveDecision {
+  if (state.id === targetId) return "target";
+  let latest: MergeMoveChange | undefined;
+  let tied = false;
+  for (const change of history) {
+    if (change.toStateId === null) continue;
+    if (latest === undefined || change.at > latest.at) {
+      latest = change;
+      tied = false;
+    } else if (change.at === latest.at) tied = true;
+  }
+  if (latest === undefined || tied || latest.at < mergedAt || latest.toStateId !== state.id) return "pending";
+  return state.category === "completed" && latest.sourceActor?.type === "integration" && latest.sourceActor.subType === "github" ? "write" : "left";
+}
+
 /** The item's keel source: the stored one where an operator set it, otherwise the Keel link on the newest confirmed project read. */
 export function keelSourceOf(item: TrackedItem, project: ConfirmedResult<"project"> | null): KeelSource | null {
   return item.keelSource ?? (project?.outcome === "read" ? project.snapshot.keelSource ?? null : null);

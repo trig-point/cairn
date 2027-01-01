@@ -19,7 +19,7 @@ import {
   type TrackedState,
   type WorkflowCategory,
 } from "@cairn/contract/tracked-work";
-import { deriveTrackedWork, type ItemEvidence } from "../src/tracked-work-state.ts";
+import { decideMergeMove, deriveTrackedWork, type ItemEvidence } from "../src/tracked-work-state.ts";
 import { TrackedWorkStore, type RefreshTicket, type StoredObservation } from "../src/tracked-work-store.ts";
 
 const HOUR = 3_600_000;
@@ -29,6 +29,29 @@ const ref = (externalId: string, connectionId = "linear"): ExternalRef => ({ con
 const prRef = (id: string): ExternalRef => ref(id, "github");
 const projectRef = ref("project");
 const repoA = ref("repo-a", "github");
+
+const githubActor = { type: "integration", subType: "github" };
+const mergeState = { id: "landed", category: "completed" } as const;
+const mergeTarget = "waiting-for-release";
+const githubChange = { toStateId: mergeState.id, at: T0, sourceActor: githubActor };
+
+for (const [scenario, history, state, expected] of [
+  ["GitHub set the current completed status at merge", [githubChange], mergeState, "write"],
+  ["a newer unrelated history row does not hide the GitHub status change", [{ ...githubChange, at: T0 + 1, toStateId: null }, githubChange], mergeState, "write"],
+  ["the ticket is already in the target", [], { ...mergeState, id: mergeTarget }, "target"],
+  ["a person set the same completed status after GitHub", [githubChange, { ...githubChange, at: T0 + 1, sourceActor: null }], mergeState, "left"],
+  ["an API caller set the completed status", [{ ...githubChange, sourceActor: { type: "oauthClient", subType: null } }], mergeState, "left"],
+  ["the history has no status changes", [{ ...githubChange, toStateId: null }], mergeState, "pending"],
+  ["GitHub changed the status before the merge", [{ ...githubChange, at: T0 - 1 }], mergeState, "pending"],
+  ["the newest status change does not match the current state", [githubChange], { ...mergeState, id: "other" }, "pending"],
+  ["GitHub set a status outside the completed category", [githubChange], { ...mergeState, category: "started" }, "left"],
+  ["two newest status changes share a timestamp", [githubChange, { ...githubChange, sourceActor: null }], mergeState, "pending"],
+] as const) {
+  void test(`a merge move decides when ${scenario}`, () => {
+    assert.equal(decideMergeMove(state, history, T0, mergeTarget), expected);
+  });
+}
+
 const policy: DerivePolicy = {
   refreshIntervalMs: { project: HOUR, membership: HOUR },
   reviewStates: new Map([["team", new Set(["review"])]]),
