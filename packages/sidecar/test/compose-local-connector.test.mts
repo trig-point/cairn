@@ -3088,7 +3088,7 @@ void test("an Access operator's list request reaches codex-lb on the gateway mac
   });
 });
 
-void test("the host's Muse row binds its connector conversation on macOS and Windows", async () => {
+void test("the host's Muse row binds its connector conversation on macOS and Windows", async (context) => {
   await withLocalWorld(async (world) => {
     const conversation = "01a2b7ab-ba3f-7e12-a717-10302d75fe46";
     const recordId = "0b8c0eff-e5eb-469c-b79e-c548e775ac3f";
@@ -3099,7 +3099,9 @@ void test("the host's Muse row binds its connector conversation on macOS and Win
     await writeFile(resolveAgentIdentitiesPath(rosterPath), JSON.stringify({ version: 1, records: { [recordId]: {
       herdrSession: "default", agentKind: "muse", tuple, launchPaneId: LOCAL_PANE_ID, launchTerminalId: "host-muse",
     } } }));
-    const daemon = new CompositionFeedServer(world.daemonSocketPath, { agents: [muse] });
+    const geminiHome = join(world.root, "gemini");
+    const daemon = new CompositionFeedServer(world.daemonSocketPath, { agents: [muse],
+      harnessPid: process.pid, harnessArgv: ["agy", "--model", "gemini-new"] });
     await inPhase("daemon.ready", async () => (daemon.ready()));
     const base = world.configWith([world.localRow]);
     const readsMuse = process.platform === "darwin" || process.platform === "win32";
@@ -3114,7 +3116,7 @@ void test("the host's Muse row binds its connector conversation on macOS and Win
         helloTimeoutMilliseconds: 5_000, maxFrameBytes: 4_194_304 },
       session: { defaultGeometryWidth: 120, defaultGeometryHeight: 40, maxPendingFrames: 256, maxPendingBytes: 1_048_576,
         reobserveBudget: 8, reobserveWindowMilliseconds: 60_000, baselineTimeoutMilliseconds: 10_000 },
-      transcript: { claudeHome: join(world.root, "claude-home") },
+      transcript: { claudeHome: join(world.root, "claude-home"), geminiHome },
     } }).connector;
     const composed = await inPhase("composeSidecar", async () => (composeSidecar(world,
       { ...base, connector: connectorSection, fleet: { ...base.fleet, dispatchRosterPath: rosterPath } },
@@ -3136,6 +3138,27 @@ void test("the host's Muse row binds its connector conversation on macOS and Win
       }, "the connector's conversation on the host's row");
       const served = row();
       assert.equal(served?.type === "agent.state" ? served.cairnAgentId ?? undefined : "no row", readsMuse ? recordId : undefined);
+      await context.test("the host shows Gemini changing before the next answer and a model picked in the session afterward", async () => {
+        const directory = join(geminiHome, "brain", conversation, ".system_generated", "logs");
+        await mkdir(directory, { recursive: true });
+        const answer = (model: string, created_at: string) => writeFile(join(directory, "transcript.jsonl"),
+          JSON.stringify({ type: "PLANNER_RESPONSE", model, created_at }) + "\n");
+        const gemini = { ...muse, agent: "agy", terminal_id: "host-gemini",
+          agent_session: { ...tuple, agent: "agy", source: "herdr:agy" } };
+        await answer("gemini-old", new Date(0).toISOString());
+        daemon.setAgents([gemini]);
+        const observation = async (value: string, source: string) => {
+          await waitForCondition(() => {
+            daemon.emitEvent({ event: "pane.agent_detected",
+              data: { pane_id: LOCAL_PANE_ID, workspace_id: gemini.workspace_id, agent: "agy" } });
+            const seen = row();
+            return seen?.type === "agent.state" && seen.modelObservation?.value === value && seen.modelObservation.source === source;
+          }, `host Gemini observation ${value} (${source})`);
+        };
+        await observation("gemini-old", "unconfirmed");
+        await answer("gemini-in-session", new Date().toISOString());
+        await observation("gemini-in-session", "live");
+      });
     } finally {
       leg?.socket.close();
       await inPhase("browser.close", async () => (browser?.close()));

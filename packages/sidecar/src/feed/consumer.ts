@@ -33,6 +33,7 @@ import { DEFAULT_INSTALL_CONNECTOR_REDIAL_MS, DEFAULT_INSTALL_FEED } from "@cair
 import { DEFAULT_CONNECTOR_UPLINK_KEEPALIVE_INTERVAL_MILLISECONDS, DEFAULT_CONNECTOR_UPLINK_KEEPALIVE_TIMEOUT_MILLISECONDS, MAXIMUM_TIMER_DELAY_MILLISECONDS } from "@cairn/contract/config";
 import { managedStartForeground } from "@cairn/contract/fleet";
 import type { HarnessStatusField } from "../harness-status.ts";
+import type { HarnessSuccessor } from "../harness-successors.ts";
 import type { MachineUpdate, UpdateBlock } from "../update-command.ts";
 import { classifyGeminiTaskStrip, recognizeEmptyPrompt, recognizeGeminiIdleDraft, recognizeTurnInProgress, type AgentStateReader } from "../answer/index.ts";
 import {
@@ -135,6 +136,7 @@ export type FeedConsumerOptions = Readonly<{
   /** Absent leaves every agent reporting an unrecorded launch, which is the honest reading. */
   launchRecords?: LaunchRecordStore;
   roleForRef?: SnapshotMappingContext["roleForRef"];
+  successor?: HarnessSuccessor;
   /** When absent, turn detection stays in memory, so a lane that finishes while the sidecar restarts is never noticed. */
   turnCheckpoint?: TurnCheckpointStore;
 }>;
@@ -999,9 +1001,36 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     const paneSize = this.paneSizes?.(nodeId, message);
     const compactPress = message.sessionId === null ? undefined : this.compactPresses?.(nodeId, message.sessionId);
     const apiErrorRetry = this.readApiErrorRetry?.(nodeId, message);
-    return attributedState(nodeId, { ...message, ...stampsOf(message, this.ticketStamps), ...(oneShot ? { oneShot } : {}),
+    return attributedState(nodeId, { ...message, ...this.successorParent(nodeId, message), ...stampsOf(message, this.ticketStamps), ...(oneShot ? { oneShot } : {}),
       ...(paneSize === undefined ? {} : { paneSize }), ...(compactPress === undefined ? {} : { compactPress }),
       ...(apiErrorRetry === undefined ? {} : { apiErrorRetry }) });
+  }
+
+  private successorParent(nodeId: string, message: AgentStateMessage): Pick<AgentStateMessage, "parentRef"> {
+    const parent = message.parentRef;
+    if (parent === undefined) return {};
+    const successor = this.options.successor?.(parent, stableAgentRef({ ...message, nodeId }));
+    return successor === undefined ? {} : { parentRef: successor.ref };
+  }
+
+  private unlistedParent(snapshot: RawAgentSnapshot, context: SnapshotMappingContext, sessionId: string | null | undefined) {
+    const original = parentRefForSnapshot(snapshot, context);
+    if (original === undefined) return undefined;
+    const child = stableAgentRef({ nodeId: context.nodeId, agentKind: agentKindForSnapshot(snapshot), sessionId,
+      cairnAgentId: snapshot.cairn_agent_id, cairnAgentIdStatus: snapshot.cairn_agent_id_status });
+    const successor = this.options.successor?.(fleetParentRefToWire(original), child);
+    return successor === undefined ? original : fleetParentRefFromWire(successor.ref);
+  }
+
+  public restateSuccessorParents(): void {
+    if (this.closed) return;
+    for (const [nodeId, machine] of this.machines) {
+      if (!machine.available) continue;
+      for (const { message } of machine.agents.values()) {
+        if (message === undefined || this.successorParent(nodeId, message).parentRef === undefined) continue;
+        this.publish(this.attributed(nodeId, refreshAgentStateSidecarNow(message, this.now())));
+      }
+    }
   }
 
   public republishStatus(nodeId: string): void {
@@ -1053,7 +1082,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
       const context = this.mappingContextFor(machine);
       for (const { snapshot, message, away, absenceObserved, sessionId } of machine.agents.values()) {
         if (message !== undefined || away === true || absenceObserved) continue;
-        const parentRef = parentRefForSnapshot(snapshot, context);
+        const parentRef = this.unlistedParent(snapshot, context, sessionId);
         const linksUnreadable = snapshot.parent_links_unavailable === true || snapshot.dispatch_roster_unavailable === true;
         const herdrName = snapshot.name?.trim() ? snapshot.name : snapshot.restored_name?.trim() ? snapshot.restored_name : undefined;
         agents.push({
@@ -1072,13 +1101,16 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     const machine = this.machines.get(agent.nodeId);
     const record = machine?.agents.get(agent.agentId);
     if (machine === undefined || record === undefined) return undefined;
+    const mapState = (snapshot: RawAgentSnapshot) => {
+      const message = mapRawAgentSnapshot(snapshot, record.occurrenceId, undefined, undefined, undefined, this.mappingContextFor(machine), true);
+      return message === undefined || agent.parentRef === undefined ? message : { ...message, parentRef: fleetParentRefToWire(agent.parentRef) };
+    };
     try {
-      return mapRawAgentSnapshot(record.snapshot, record.occurrenceId, undefined, undefined, undefined, this.mappingContextFor(machine), true);
+      return mapState(record.snapshot);
     } catch (error: unknown) {
       this.reportDiagnostic({ kind: "unlisted-state-mapping-failed", nodeId: agent.nodeId, agentId: agent.agentId, paneId: agent.paneId, error });
       try {
-        return mapRawAgentSnapshot({ ...record.snapshot, cairn_agent_id: null, cairn_agent_id_status: "unproven" },
-          record.occurrenceId, undefined, undefined, undefined, this.mappingContextFor(machine), true);
+        return mapState({ ...record.snapshot, cairn_agent_id: null, cairn_agent_id_status: "unproven" });
       } catch (fallbackError: unknown) {
         this.reportDiagnostic({ kind: "unlisted-state-mapping-failed", nodeId: agent.nodeId, agentId: agent.agentId, paneId: agent.paneId, error: fallbackError });
       }
@@ -1905,7 +1937,8 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     }
     const turns = listed.flatMap<ListedTurn>(({ record: { message }, snapshot, key }) => message === undefined ? [] : [{
       lane: { occurrenceId: message.occurrenceId, sessionId: message.sessionId, name: message.name, agentName: message.agentName,
-        role: message.role, parentRef: message.parentRef, cairnAgentId: message.cairnAgentId, cairnAgentIdStatus: message.cairnAgentIdStatus },
+        role: message.role, parentRef: message.parentRef, ...this.successorParent(machine.source.nodeId, message),
+        cairnAgentId: message.cairnAgentId, cairnAgentIdStatus: message.cairnAgentIdStatus },
       cairnAgentId: message.cairnAgentId, cairnAgentIdStatus: message.cairnAgentIdStatus, completionIdentity: identities.get(key),
       terminalId: snapshot.terminal_id, status: snapshot.agent_status, sessionStatus: snapshot.claude_session_status, completed: completed.has(key), recovered: recovered.has(key),
       geminiScreen: agentKindForSnapshot(snapshot) === "gemini" && this.questionState !== undefined
