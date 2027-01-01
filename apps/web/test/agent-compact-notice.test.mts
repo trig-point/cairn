@@ -5,19 +5,19 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { agentStateSchema, LOCAL_SIGN_IN_PATH, MODEL_SWITCH_NOTICES, PROTOCOL_VERSION_MAX, PROTOCOL_VERSION_MIN, UNRECORDED_LAUNCH_VALUE, type ServerMessage } from "@cairn/contract";
 import { chromium, type JSHandle, type Locator, type Page } from "playwright";
 
+import { modelChangeReducer as reduceModel } from "../src/features/agent/components/modelChange.ts";
 import type { CompactNoticeStory } from "./agent-compact-notice-harness.mts";
 import { sharedWebTestServerUrl } from "./support/shared-web-test-server.mts";
 import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
 import { loadWebSsrModules } from "./support/load-web-ssr-modules.mts";
 
-type ModelReducer = typeof import("../src/features/agent/components/AgentModelControl.tsx").modelChangeReducer;
+type ModelReducer = typeof reduceModel;
 type ModelMemory = Parameters<ModelReducer>[0];
 type ModelEvent = Parameters<ModelReducer>[1];
-let reduceModel: ModelReducer;
 let ModelControl: typeof import("../src/features/agent/components/AgentModelControl.tsx").AgentModelControl;
 before(async () => {
   const [loaded] = await loadWebSsrModules(["/src/features/agent/components/AgentModelControl.tsx"]);
-  ({ modelChangeReducer: reduceModel, AgentModelControl: ModelControl } = loaded as typeof import("../src/features/agent/components/AgentModelControl.tsx"));
+  ({ AgentModelControl: ModelControl } = loaded as typeof import("../src/features/agent/components/AgentModelControl.tsx"));
 }, { timeout: WEB_TEST_HANG_CEILING_MS });
 
 const initialModel = (): ModelMemory => ({ lastId: 0, pending: { kind: "none" }, sending: { kind: "idle" },
@@ -59,8 +59,7 @@ void test("A reading during a later send cannot settle that pick", () => {
   assert.equal(state.sending.kind, "sending");
   assert.equal(state.pending.kind, "pending");
   if (state.pending.kind === "pending") assert.equal(state.pending.model, "opus");
-  const accepted = applyModel(state, delivered(2));
-  assert.equal(accepted.pending.kind, "none");
+  assert.equal(applyModel(state, delivered(2)).pending.kind, "none");
 });
 void test("Default model notices survive the answer until the next pick", () => {
   for (const reason of [MODEL_SWITCH_NOTICES["default-changed"], MODEL_SWITCH_NOTICES["default-unchecked"]]) {
@@ -92,6 +91,7 @@ void test("Live idle after foreground work settles the reported model", () => {
   const state = applyModel(initialModel(), picked(1, "opus"), delivered(1), working(1), resting(1, "sonnet", "live"));
   assert.equal(state.pending.kind, "none");
   assert.equal(state.notice, "Model not changed");
+  assert.equal(applyModel(initialModel(), picked(1, "opus"), delivered(1), working(1), resting(1, "", "live")).notice, null);
   const underway = applyModel(initialModel(), picked(1, "opus"), { kind: "answer", id: 1, reply: { outcome: "delivered" }, working: true });
   const disconnected = applyModel(underway, { kind: "idle", id: 1, model: "sonnet", source: "live", agentKind: "claude", feed: "dropped" });
   assert.equal(disconnected.pending.kind, "pending");
