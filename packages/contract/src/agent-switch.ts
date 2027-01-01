@@ -15,6 +15,10 @@ export function isWaitingStartName(name: string): boolean {
 
 const WAITING_START_NAME_PREFIX = "switch-";
 
+export function waitingStartName(id: string): string {
+  return `${WAITING_START_NAME_PREFIX}${BigInt(`0x${id.replaceAll("-", "")}`).toString(36).padStart(25, "0")}`;
+}
+
 export type HarnessSwitchSource = Readonly<{
   nodeId: string;
   paneId: string;
@@ -22,6 +26,10 @@ export type HarnessSwitchSource = Readonly<{
   cairnAgentId: string;
   occurrenceId: string;
 }>;
+
+export type WaitingStartAnswer =
+  | Readonly<{ kind: "waiting"; agent: HarnessSwitchSource; workingDirectory: string; permissionMode: AgentPermissionMode }>
+  | Readonly<{ kind: "trust" | "sign-in" | "hooks-review" | "wait" | "refused"; reason: string }>;
 
 /** A permission switch as it is saved on the agent's own machine, and what a row may show of it. */
 
