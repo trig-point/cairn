@@ -10,8 +10,9 @@ export type CommandHelp = readonly [does: string, page: string];
 
 export type CommandUser = "operator" | "director" | "orchestrator" | "lane" | "anyone on this machine";
 export type CommandMachine = "any" | "host" | "Windows host" | "macOS" | "Apple silicon Mac" | "gateway machine"
-  | "machine that runs the move" | "macOS or Windows" | "macOS or Linux"
-  | "machine named in the backup job" | "machine with the waiting review" | "machine with the gateway record";
+  | "machine that runs the move" | "macOS or Windows" | "macOS, Linux or Windows" | "macOS or Linux machine named in the calibration plan"
+  | "machine named in the backup job" | "machine with the waiting review" | "machine with review admission"
+  | "machine with the gateway record, including gateways on other Docker hosts";
 export type CommandReference = readonly [does: string, page: string, users: readonly [CommandUser, ...CommandUser[]], machine: CommandMachine,
   details?: Readonly<{ kind: "internal" } | { kind: "restriction"; text: string }>];
 
@@ -35,7 +36,7 @@ export const CAIRN_COMMANDS: ReadonlyMap<string, CommandReference> = new Map<str
   ["lane parent", ["Prints, as one JSON line, which agent the agent in a pane is under now.", "architecture.md#the-sidecars-modules", ["anyone on this machine"], "any"]],
   ["lane direct start", ["Starts an agent on this machine without the host, for use during an outage.", "fleet-grouping.md#start-or-register-an-agent-during-an-outage", ["anyone on this machine"], "any"]],
   ["lane direct register", ["Registers an agent already running in a Herdr pane so Cairn can follow it.", "fleet-grouping.md#start-or-register-an-agent-during-an-outage", ["anyone on this machine"], "any"]],
-  ["agent report", ["Passes an agent's status report to Cairn; agent hooks run it.", "architecture.md", ["anyone on this machine"], "any", { kind: "internal" }]],
+  ["agent report", ["Agent hooks attempt to pass a status report to the local relay.", "architecture.md", ["anyone on this machine"], "any", { kind: "internal" }]],
   ["agent command", ["Sends a running agent the command that reconnects its tools, and reports the outcome.", "features.md#typing-to-an-agent", ["director", "orchestrator"], "any", { kind: "restriction", text: "An orchestrator commands its agents. The named director commands directed crews." }]],
   ["agent inbox read", ["Reads a page of your agent inbox.", "agent-messages.md", ["director", "orchestrator", "lane"], "any", { kind: "restriction", text: "An agent can use only its own inbox." }]],
   ["agent inbox ack", ["Acknowledges inbox entries by ID.", "agent-messages.md", ["director", "orchestrator", "lane"], "any", { kind: "restriction", text: "An agent can use only its own inbox." }]],
@@ -88,7 +89,7 @@ export const CAIRN_COMMANDS: ReadonlyMap<string, CommandReference> = new Map<str
   ["tracked-work restore", ["Replaces tracked work, asks and rulings from a backup, deleting newer answer pictures.", "install/reference.md#rollback", ["anyone on this machine"], "host"]],
   ["keel check", ["Checks that a tasks file's keel block is valid, optionally against a base branch.", "features.md#keel-wave-map", ["anyone on this machine"], "any"]],
   ["architecture check", ["Checks a repository's committed architecture map against the files it points at.", "features.md#checking-a-repositorys-map", ["anyone on this machine"], "any"]],
-  ["install", ["Installs or updates the host or member role on this machine and starts it.", "install/reference.md#install-flags", ["anyone on this machine"], "any"]],
+  ["install", ["Installs or updates the host or member role on this machine and starts it.", "install/reference.md#install-flags", ["anyone on this machine"], "any", { kind: "restriction", text: "A new member needs approval on the host." }]],
   ["admit", ["Admits a member machine to this host's fleet using its node ID and credential.", "install/macos.md#member", ["anyone on this machine"], "host"]],
   ["revoke", ["Removes a machine from your fleet, restarting the host's service to cut its access.", "install/day-two.md#revoke-a-member", ["anyone on this machine"], "any", { kind: "restriction", text: "Only the host can revoke another machine." }]],
   ["corpus init", ["Creates the corpus folder on the installed host.", "install/reference.md#corpus-init-output", ["anyone on this machine"], "host"]],
@@ -106,8 +107,8 @@ export const CAIRN_COMMANDS: ReadonlyMap<string, CommandReference> = new Map<str
   ["mcp reset", ["Removes Cairn's pinned copy of mcp-mux.", "install/reference.md#claude-corpus-registration-on-macos", ["anyone on this machine"], "Apple silicon Mac"]],
   ["mcp install", ["Registers the shared corpus server with Claude Code for your user.", "install/reference.md#claude-corpus-registration-on-macos", ["anyone on this machine"], "Apple silicon Mac"]],
   ["mcp restart-corpus", ["Restarts the shared corpus server on a new release and checks that the expected version answers.", "install/reference.md#claude-corpus-registration-on-macos", ["anyone on this machine"], "Apple silicon Mac"]],
-  ["setup", ["Walks through setting up this machine as a host or member, skipping steps already done.", "install/reference.md#the-parts-of-setup", ["anyone on this machine"], "any"]],
-  ["setup install", ["Runs only setup's install part: tools, configuration and services, without the web address.", "install/reference.md#the-parts-of-setup", ["anyone on this machine"], "any"]],
+  ["setup", ["Walks through setting up this machine as a host or member, skipping steps already done.", "install/reference.md#the-parts-of-setup", ["anyone on this machine"], "any", { kind: "restriction", text: "A new member needs approval on the host." }]],
+  ["setup install", ["Runs only setup's install part: tools, configuration and services, without the web address.", "install/reference.md#the-parts-of-setup", ["anyone on this machine"], "any", { kind: "restriction", text: "A new member needs approval on the host." }]],
   ["setup connect", ["Sets up the host's Cloudflare web address and checks that it and the gateways are reachable.", "install/reference.md#the-parts-of-setup", ["anyone on this machine"], "host"]],
   ["setup agents", ["Registers Cairn's corpus server with the coding agents on this machine.", "install/reference.md#the-parts-of-setup", ["anyone on this machine"], "any"]],
   ["setup check", ["Checks from the host that every machine's agents work.", "install/final-check.md", ["anyone on this machine"], "host"]],
@@ -119,7 +120,7 @@ export const CAIRN_COMMANDS: ReadonlyMap<string, CommandReference> = new Map<str
   ["role-move go-back", ["Reverses a role move before the host records it as started.", "install/troubleshooting.md#no-move-can-start", ["anyone on this machine"], "machine that runs the move"]],
   ["role-move end-wait", ["Uses the move reference from status to finish when the old machine is gone.", "install/troubleshooting.md#no-move-can-start", ["anyone on this machine"], "machine that runs the move"]],
   ["role-move end", ["Clears stopped moves and keeps damaged journals. Copy the id@recordAt reference from status for --recover-open or --new-lost. Use --new-lost only if the destination is lost for good.", "install/troubleshooting.md#no-move-can-start", ["anyone on this machine"], "machine that runs the move"]],
-  ["role-move start", ["Starts a host or gateway move when that role's move steps are available.", "install/troubleshooting.md#no-move-can-start", ["anyone on this machine"], "machine that runs the move"]],
+  ["role-move start", ["Reports that moving the host or gateways is unavailable.", "install/troubleshooting.md#no-move-can-start", ["anyone on this machine"], "any"]],
   ["role-move run", ["Runs one scheduled step of an open host or gateway move; Cairn runs it, not you.", "install/troubleshooting.md#no-move-can-start", ["anyone on this machine"], "machine that runs the move", { kind: "internal" }]],
   ["paths", ["Prints this computer's Cairn folders, commands and services as JSON.", "install/reference.md", ["anyone on this machine"], "any"]],
   ["bot-round-sweep", ["Records review bot findings from pull requests merged since a given date into review history.", "reviews.md", ["anyone on this machine"], "any"]],
@@ -129,7 +130,7 @@ export const CAIRN_COMMANDS: ReadonlyMap<string, CommandReference> = new Map<str
   ["model-gateway open", ["Turns on the Gemini gateway's local management page and copies its key to the clipboard.", "install/reference.md#gemini-on-the-gateway", ["anyone on this machine"], "gateway machine"]],
   ["model-gateway close", ["Turns off the Gemini gateway's local management page.", "install/reference.md#gemini-on-the-gateway", ["anyone on this machine"], "gateway machine"]],
   ["model-gateway update", ["Updates TeamClaude to this release's version; new requests fail and replies may be cut.", "features.md#model-gateway", ["anyone on this machine"], "gateway machine"]],
-  ["model-gateway stop", ["Stops this machine's model gateways; model requests through them fail until restarted.", "features.md#model-gateway", ["anyone on this machine"], "machine with the gateway record"]],
+  ["model-gateway stop", ["Stops this machine's model gateways; model requests through them fail until restarted.", "features.md#model-gateway", ["anyone on this machine"], "machine with the gateway record, including gateways on other Docker hosts"]],
   ["model-gateway start", ["Starts the stopped model gateway servers and waits for them to answer.", "features.md#model-gateway", ["anyone on this machine"], "gateway machine"]],
   ["model-gateway remove", ["Removes one Gemini key; removing the last one stops Gemini on every machine.", "install/reference.md#gemini-on-the-gateway", ["anyone on this machine"], "gateway machine"]],
   ["model-gateway replace", ["Replaces one Gemini API key, asking for the new key at a hidden prompt.", "install/reference.md#gemini-on-the-gateway", ["anyone on this machine"], "gateway machine"]],
@@ -142,14 +143,14 @@ export const CAIRN_COMMANDS: ReadonlyMap<string, CommandReference> = new Map<str
   ["model-gateway endpoint list", ["Lists the gateway's endpoints with their state, address and models.", "install/reference.md#openai-compatible-endpoints", ["anyone on this machine"], "gateway machine"]],
   ["review-request", ["Sends one review-history request, read from standard input as JSON, and prints the answer.", "reviews.md", ["anyone on this machine"], "any"]],
   ["review-report", ["Prints one day's review report as Markdown, yesterday's by default.", "features.md#daily-review-report", ["anyone on this machine"], "any"]],
-  ["review-panel", ["Has a panel of AI reviewers review a local checkout and prints their results.", "reviews.md#start-one-yourself", ["anyone on this machine"], "any"]],
-  ["review-repair", ["Checks whether changes to a pull request address its open review findings.", "reviews.md#check-a-repair", ["anyone on this machine"], "any"]],
-  ["review-panel calibrate", ["Measures how many review panels a machine can run at once.", "reviews.md", ["anyone on this machine"], "macOS or Linux"]],
+  ["review-panel", ["Has a panel of AI reviewers review a local checkout and prints their results.", "reviews.md#start-one-yourself", ["anyone on this machine"], "machine with review admission"]],
+  ["review-repair", ["Checks whether changes to a pull request address its open review findings.", "reviews.md#check-a-repair", ["anyone on this machine"], "machine with review admission"]],
+  ["review-panel calibrate", ["Measures how many review panels a machine can run at once.", "reviews.md", ["anyone on this machine"], "macOS or Linux machine named in the calibration plan"]],
   ["review-panel model-settings", ["Shows review model settings and their source.", "install/reference.md#review-panel-picked-by-risk", ["anyone on this machine"], "any"]],
-  ["review-panel ship", ["Runs a review of an exact commit and checks its evidence, or reads that round's stored records.", "reviews.md", ["anyone on this machine"], "any"]],
+  ["review-panel ship", ["Runs a review of an exact commit and checks its evidence, or reads that round's stored records.", "reviews.md", ["anyone on this machine"], "any", { kind: "restriction", text: "A review runs only on a machine with review admission." }]],
   ["review-panel record", ["Records what you decided about findings from a stored review run.", "reviews.md#start-one-yourself", ["anyone on this machine"], "any"]],
   ["review-panel store", ["Sends a finished review run still waiting on this machine to the review store.", "reviews.md", ["anyone on this machine"], "machine with the waiting review"]],
-  ["review-panel activate", ["Turns on review admission on this machine, a one-time step before panels can run.", "reviews.md#before-the-first-review", ["anyone on this machine"], "any"]],
+  ["review-panel activate", ["Turns on review admission on this machine, a one-time step before panels can run.", "reviews.md#before-the-first-review", ["anyone on this machine"], "macOS, Linux or Windows"]],
   ["codex-gateway-check", ["Checks that the local Codex gateway answers, for Codex to use as its sign-in command.", "install/troubleshooting.md#codex-keeps-reconnecting-on-a-member", ["anyone on this machine"], "any", { kind: "internal" }]],
   ["tracked-work register", ["Only says to register projects with the Track form on the Tracked work page.", "tracked-work-states.md", ["anyone on this machine"], "any"]],
   ["profile --host history", ["Shows the shared agent profile's current revision and earlier ones.", "architecture.md#the-sidecars-modules", ["anyone on this machine"], "host"]],
@@ -169,7 +170,7 @@ export const CAIRN_COMMANDS: ReadonlyMap<string, CommandReference> = new Map<str
   ["profile --member resume-claude", ["Resumes a Claude session on this member, keeping any profile it started with.", "architecture.md#the-sidecars-modules", ["anyone on this machine"], "any", { kind: "restriction", text: "A session with a pinned profile requires macOS." }]],
   ["profile --codex install", ["Adds the shared rules and skill to Codex, refusing to replace your own.", "architecture.md#the-sidecars-modules", ["anyone on this machine"], "macOS"]],
   ["profile --codex check", ["Checks that the installed shared profile is ready for Codex to use.", "architecture.md#the-sidecars-modules", ["anyone on this machine"], "macOS"]],
-  ["review-panel ship run", ["Has the AI panel review one exact commit and checks the result covers it.", "reviews.md", ["anyone on this machine"], "any"]],
+  ["review-panel ship run", ["Has the AI panel review one exact commit and checks the result covers it.", "reviews.md", ["anyone on this machine"], "machine with review admission"]],
   ["review-panel ship records", ["Shows the stored review records for one review round of a commit.", "reviews.md", ["anyone on this machine"], "any"]],
   ["open", ["Opens Cairn in your browser, or shows the address to open.", "README.md", ["anyone on this machine"], "host"]],
   ["lane copies", ["Lists the lanes' own copies of the code on your machines.", "features.md#lanes-own-copies-of-the-code", ["anyone on this machine"], "any"]],

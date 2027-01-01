@@ -4,6 +4,7 @@ import { createServer, type Socket } from "node:net";
 import test from "node:test";
 import { socketFixtureAddress } from "../../../test-support/socket-address.mts";
 import { authenticateLocalClient } from "@cairn/connector";
+import { CAIRN_COMMANDS } from "@cairn/contract/command-help";
 import { runAgentReport } from "../src/agent-report.ts";
 import { armReportWatchdog } from "../src/agent-report-budget.ts";
 
@@ -33,6 +34,7 @@ void test("agent report sends exactly one frame to the local relay", async conte
     return Buffer.concat(chunks).toString();
   })();
   assert.deepEqual(await Promise.all([runAgentReport(input(report), () => Promise.resolve(target)), received]), [0, `${report}\n`]);
+  assert.equal(CAIRN_COMMANDS.get("agent report")?.[0], "Agent hooks attempt to pass a status report to the local relay.");
 });
 
 void test("invalid agent report input exits zero without loading the relay key", async () => {

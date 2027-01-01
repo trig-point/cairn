@@ -22,6 +22,8 @@ void test("the command reference check accepts the generated page and rejects a 
   withoutCommand.delete("lane start");
   assert.equal(checkCommandReference(generated, generated), true);
   assert.equal(checkCommandReference(renderCommandReference(withoutCommand), generated), false);
+  assert.deepEqual([CAIRN_COMMANDS.get("agent report")?.[0], CAIRN_COMMANDS.get("role-move start")?.[0]],
+    ["Agent hooks attempt to pass a status report to the local relay.", "Reports that moving the host or gateways is unavailable."]);
   const restrictions = [
     ["lane resume", "Muse sessions can resume only on macOS."],
     ["lane pull-request", "A lane names only itself and needs a ticket unless it opened the pull request. An orchestrator names itself or its own lanes. A director names any agent."],
@@ -39,6 +41,8 @@ void test("the command reference check accepts the generated page and rejects a 
     ...["decision add", "decision build", "decision pivot"].map(name => [name, "The caller must be in a registered agent pane."]),
     ["profile --member resume-claude", "A session with a pinned profile requires macOS."],
     ["revoke", "Only the host can revoke another machine."],
+    ["review-panel ship", "A review runs only on a machine with review admission."],
+    ...["install", "setup", "setup install"].map(name => [name, "A new member needs approval on the host."]),
     ["machine rename", "--node works only on the host."],
   ];
   assert.deepEqual(restrictions.map(([name]) => [name, CAIRN_COMMANDS.get(name!)?.[4]]),
@@ -50,11 +54,13 @@ void test("the command reference check accepts the generated page and rejects a 
     ["Apple silicon Mac", ["mcp prepare", "mcp reset", "mcp install", "mcp restart-corpus"]],
     ["macOS", ["sign-herdr", "bot-round-sweep install", "profile --member stage-claude", "profile --member launch-claude", "profile --codex install", "profile --codex check"]],
     ["macOS or Windows", ["backup init"]],
-    ["macOS or Linux", ["review-panel calibrate"]],
-    ["any", ["profile --member resume-claude"]],
+    ["macOS, Linux or Windows", ["review-panel activate"]],
+    ["macOS or Linux machine named in the calibration plan", ["review-panel calibrate"]],
+    ["machine with review admission", ["review-panel", "review-repair", "review-panel ship run"]],
+    ["any", ["profile --member resume-claude", "role-move start"]],
     ["gateway machine", ["model-gateway open", "model-gateway close", "model-gateway endpoint add"]],
-    ["machine with the gateway record", ["model-gateway stop"]],
-    ["machine that runs the move", ["role-move status", "role-move go-back", "role-move end-wait", "role-move end", "role-move start"]],
+    ["machine with the gateway record, including gateways on other Docker hosts", ["model-gateway stop"]],
+    ["machine that runs the move", ["role-move status", "role-move go-back", "role-move end-wait", "role-move end"]],
     ["machine named in the backup job", ["backup run"]],
     ["machine with the waiting review", ["review-panel store"]],
   ] as const;

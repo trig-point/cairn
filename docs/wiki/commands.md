@@ -76,7 +76,7 @@ Find Cairn commands and who can use them.
 | `cairn tracked-work restore` | Replaces tracked work, asks and rulings from a backup, deleting newer answer pictures. | anyone on this machine | host only |
 | `cairn keel check` | Checks that a tasks file's keel block is valid, optionally against a base branch. | anyone on this machine | any |
 | `cairn architecture check` | Checks a repository's committed architecture map against the files it points at. | anyone on this machine | any |
-| `cairn install` | Installs or updates the host or member role on this machine and starts it. | anyone on this machine | any |
+| `cairn install` | Installs or updates the host or member role on this machine and starts it. | anyone on this machine. A new member needs approval on the host. | any |
 | `cairn admit` | Admits a member machine to this host's fleet using its node ID and credential. | anyone on this machine | host only |
 | `cairn revoke` | Removes a machine from your fleet, restarting the host's service to cut its access. | anyone on this machine. Only the host can revoke another machine. | any |
 | `cairn corpus init` | Creates the corpus folder on the installed host. | anyone on this machine | host only |
@@ -92,8 +92,8 @@ Find Cairn commands and who can use them.
 | `cairn mcp reset` | Removes Cairn's pinned copy of mcp-mux. | anyone on this machine | Apple silicon Mac |
 | `cairn mcp install` | Registers the shared corpus server with Claude Code for your user. | anyone on this machine | Apple silicon Mac |
 | `cairn mcp restart-corpus` | Restarts the shared corpus server on a new release and checks that the expected version answers. | anyone on this machine | Apple silicon Mac |
-| `cairn setup` | Walks through setting up this machine as a host or member, skipping steps already done. | anyone on this machine | any |
-| `cairn setup install` | Runs only setup's install part: tools, configuration and services, without the web address. | anyone on this machine | any |
+| `cairn setup` | Walks through setting up this machine as a host or member, skipping steps already done. | anyone on this machine. A new member needs approval on the host. | any |
+| `cairn setup install` | Runs only setup's install part: tools, configuration and services, without the web address. | anyone on this machine. A new member needs approval on the host. | any |
 | `cairn setup connect` | Sets up the host's Cloudflare web address and checks that it and the gateways are reachable. | anyone on this machine | host only |
 | `cairn setup agents` | Registers Cairn's corpus server with the coding agents on this machine. | anyone on this machine | any |
 | `cairn setup check` | Checks from the host that every machine's agents work. | anyone on this machine | host only |
@@ -105,7 +105,7 @@ Find Cairn commands and who can use them.
 | `cairn role-move go-back` | Reverses a role move before the host records it as started. | anyone on this machine | machine that runs the move |
 | `cairn role-move end-wait` | Uses the move reference from status to finish when the old machine is gone. | anyone on this machine | machine that runs the move |
 | `cairn role-move end` | Clears stopped moves and keeps damaged journals. Copy the id@recordAt reference from status for --recover-open or --new-lost. Use --new-lost only if the destination is lost for good. | anyone on this machine | machine that runs the move |
-| `cairn role-move start` | Starts a host or gateway move when that role's move steps are available. | anyone on this machine | machine that runs the move |
+| `cairn role-move start` | Reports that moving the host or gateways is unavailable. | anyone on this machine | any |
 | `cairn paths` | Prints this computer's Cairn folders, commands and services as JSON. | anyone on this machine | any |
 | `cairn bot-round-sweep` | Records review bot findings from pull requests merged since a given date into review history. | anyone on this machine | any |
 | `cairn bot-round-sweep install` | Installs a macOS job that runs the bot review sweep daily at 6 AM Eastern. | anyone on this machine | macOS |
@@ -114,7 +114,7 @@ Find Cairn commands and who can use them.
 | `cairn model-gateway open` | Turns on the Gemini gateway's local management page and copies its key to the clipboard. | anyone on this machine | gateway machine |
 | `cairn model-gateway close` | Turns off the Gemini gateway's local management page. | anyone on this machine | gateway machine |
 | `cairn model-gateway update` | Updates TeamClaude to this release's version; new requests fail and replies may be cut. | anyone on this machine | gateway machine |
-| `cairn model-gateway stop` | Stops this machine's model gateways; model requests through them fail until restarted. | anyone on this machine | machine with the gateway record |
+| `cairn model-gateway stop` | Stops this machine's model gateways; model requests through them fail until restarted. | anyone on this machine | machine with the gateway record, including gateways on other Docker hosts |
 | `cairn model-gateway start` | Starts the stopped model gateway servers and waits for them to answer. | anyone on this machine | gateway machine |
 | `cairn model-gateway remove` | Removes one Gemini key; removing the last one stops Gemini on every machine. | anyone on this machine | gateway machine |
 | `cairn model-gateway replace` | Replaces one Gemini API key, asking for the new key at a hidden prompt. | anyone on this machine | gateway machine |
@@ -127,14 +127,14 @@ Find Cairn commands and who can use them.
 | `cairn model-gateway endpoint list` | Lists the gateway's endpoints with their state, address and models. | anyone on this machine | gateway machine |
 | `cairn review-request` | Sends one review-history request, read from standard input as JSON, and prints the answer. | anyone on this machine | any |
 | `cairn review-report` | Prints one day's review report as Markdown, yesterday's by default. | anyone on this machine | any |
-| `cairn review-panel` | Has a panel of AI reviewers review a local checkout and prints their results. | anyone on this machine | any |
-| `cairn review-repair` | Checks whether changes to a pull request address its open review findings. | anyone on this machine | any |
-| `cairn review-panel calibrate` | Measures how many review panels a machine can run at once. | anyone on this machine | macOS or Linux |
+| `cairn review-panel` | Has a panel of AI reviewers review a local checkout and prints their results. | anyone on this machine | machine with review admission |
+| `cairn review-repair` | Checks whether changes to a pull request address its open review findings. | anyone on this machine | machine with review admission |
+| `cairn review-panel calibrate` | Measures how many review panels a machine can run at once. | anyone on this machine | macOS or Linux machine named in the calibration plan |
 | `cairn review-panel model-settings` | Shows review model settings and their source. | anyone on this machine | any |
-| `cairn review-panel ship` | Runs a review of an exact commit and checks its evidence, or reads that round's stored records. | anyone on this machine | any |
+| `cairn review-panel ship` | Runs a review of an exact commit and checks its evidence, or reads that round's stored records. | anyone on this machine. A review runs only on a machine with review admission. | any |
 | `cairn review-panel record` | Records what you decided about findings from a stored review run. | anyone on this machine | any |
 | `cairn review-panel store` | Sends a finished review run still waiting on this machine to the review store. | anyone on this machine | machine with the waiting review |
-| `cairn review-panel activate` | Turns on review admission on this machine, a one-time step before panels can run. | anyone on this machine | any |
+| `cairn review-panel activate` | Turns on review admission on this machine, a one-time step before panels can run. | anyone on this machine | macOS, Linux or Windows |
 | `cairn tracked-work register` | Only says to register projects with the Track form on the Tracked work page. | anyone on this machine | any |
 | `cairn profile --host history` | Shows the shared agent profile's current revision and earlier ones. | anyone on this machine | host only |
 | `cairn profile --host import` | Proposes the first shared profile from this computer's agent-config files. | anyone on this machine | host only |
@@ -153,14 +153,14 @@ Find Cairn commands and who can use them.
 | `cairn profile --member resume-claude` | Resumes a Claude session on this member, keeping any profile it started with. | anyone on this machine. A session with a pinned profile requires macOS. | any |
 | `cairn profile --codex install` | Adds the shared rules and skill to Codex, refusing to replace your own. | anyone on this machine | macOS |
 | `cairn profile --codex check` | Checks that the installed shared profile is ready for Codex to use. | anyone on this machine | macOS |
-| `cairn review-panel ship run` | Has the AI panel review one exact commit and checks the result covers it. | anyone on this machine | any |
+| `cairn review-panel ship run` | Has the AI panel review one exact commit and checks the result covers it. | anyone on this machine | machine with review admission |
 | `cairn review-panel ship records` | Shows the stored review records for one review round of a commit. | anyone on this machine | any |
 | `cairn open` | Opens Cairn in your browser, or shows the address to open. | anyone on this machine | host only |
 | `cairn lane copies` | Lists the lanes' own copies of the code on your machines. | anyone on this machine | any |
 
 ## Used by Cairn itself
 
-- `cairn agent report`: Passes an agent's status report to Cairn; agent hooks run it.
+- `cairn agent report`: Agent hooks attempt to pass a status report to the local relay.
 - `cairn backup controller`: Runs the internal deadline supervisor for one backup run; backup run starts it.
 - `cairn backup worker`: Copies and pushes one backup; Cairn runs it, not you.
 - `cairn role-move run`: Runs one scheduled step of an open host or gateway move; Cairn runs it, not you.
