@@ -89,6 +89,32 @@ void test("a reply read waits through a machine disconnect and resumes the check
   });
 });
 
+for (const stage of ["reply", "kill"] as const) {
+  void test(`a machine disconnect at the agent deadline stays named during ${stage}`, SOCKET_TEST, async () => {
+    const clock = new SteppedClock();
+    let markerSent = false;
+    let disconnected = false;
+    await withPlane({ onRequest: message => {
+      if (message.type === "session.prompt" && message.requestId === "setup-check-prompt") markerSent = true;
+    }, requestReplies: message => {
+      const reading = stage === "reply" && markerSent && message.type === "transcript.read";
+      const claiming = stage === "kill" && message.type === "lease.claim" && message.requestId.startsWith("check-lease");
+      if (disconnected || (!reading && !claiming)) return undefined;
+      disconnected = true;
+      return [{ type: "error", requestId: message.requestId, code: "machine-not-connected", message: "Machine is not connected." }];
+    } }, async ({ runtime }) => {
+      const result = await checkPlaneAgent(INPUT, {}, { ...runtime, agentClock: clock, pause: () => {
+        if (!disconnected) return Promise.resolve();
+        clock.step();
+        return Promise.reject(new Error("The agent deadline passed."));
+      } });
+      assert.equal(result.stage, stage);
+      assert.equal(result.code, "machine-not-connected");
+      assert.match(result.reason ?? "", /Machine linux-member is not connected\./u);
+    });
+  });
+}
+
 void test("a terminal read waits through a machine disconnect and resumes the check", SOCKET_TEST, async () => {
   let markerSent = false;
   let refused = false;
@@ -254,7 +280,9 @@ for (const kind of ["claude", "codex", "gemini"] as const) {
       try {
         await Promise.race([polling.promise, pending.then(result => assert.fail(`Check ended early: ${result.reason}`))]);
         assert.equal(clock.callbacks.size, 1, "The agent's deadline was not armed");
-        clock.step();
+        clock.advance(119_999);
+        assert.equal(clock.callbacks.size, 1, "The deadline must allow 120 seconds");
+        clock.advance(1);
         const result = await pending;
         assert.equal(result.ok, false);
         assert.equal(result.fault, "uncertain");

@@ -599,7 +599,7 @@ function checkFault(failed: boolean, cleanup: PlaneAgentCheckResult["cleanup"], 
 }
 
 function agentDeadlineFailure(error: unknown, expired: boolean, parentAborted: boolean, kind: SetupFinalAgent, stage: Stage): unknown {
-  if (!expired || parentAborted) return error;
+  if (!expired || parentAborted || error instanceof SetupCheckFailure) return error;
   const label = kind === "claude" ? "Claude Code" : kind === "codex" ? "Codex" : "Gemini";
   const reason = stage === "brief" ? `${label} started but didn't answer` : `${label} did not finish ${stage} in time`;
   return new SetupCheckFailure("uncertain", "agent-time-limit", reason);

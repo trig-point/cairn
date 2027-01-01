@@ -1,7 +1,9 @@
-import { SETUP_FINAL_AGENTS, SETUP_FINAL_CHECK_TIMEOUT_MS, SETUP_TOOL_REPORT_WAIT_MS } from "@cairn/contract";
+import { SETUP_FINAL_AGENTS, SETUP_FINAL_CHECK_TIMEOUT_MS } from "@cairn/contract";
 
 export const SETUP_AGENT_CLEANUP_GRACE_MS = 30_000;
-export const SETUP_AGENT_CHECK_LIMIT_MS = Math.floor((SETUP_FINAL_CHECK_TIMEOUT_MS - 6 * SETUP_TOOL_REPORT_WAIT_MS) / SETUP_FINAL_AGENTS.length) - SETUP_AGENT_CLEANUP_GRACE_MS;
+// Inventory and reporting need time after all three agents and their cleanup.
+const SETUP_INVENTORY_AND_REPORT_RESERVE_MS = 90_000;
+export const SETUP_AGENT_CHECK_LIMIT_MS = Math.floor((SETUP_FINAL_CHECK_TIMEOUT_MS - SETUP_INVENTORY_AND_REPORT_RESERVE_MS) / SETUP_FINAL_AGENTS.length) - SETUP_AGENT_CLEANUP_GRACE_MS;
 export const LOCAL_TOOL_HANG_CEILING_MS = 300_000;
 /** The three gateway images are about 260 MB to download, which takes 17 minutes at 2 Mbit/s. */
 export const GATEWAY_IMAGE_DOWNLOAD_MILLISECONDS = 20 * 60_000;
