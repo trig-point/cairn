@@ -13,6 +13,7 @@ import { geminiChildEnvironment } from "../src/gemini-launch-env.ts";
 import type { HeldConversation } from "../src/gemini-lock.ts";
 import { geminiFolderStamp, GeminiSessionSync, recordGeminiRoute, savedGeminiConversations, windowsGeminiRoute,
   type GeminiForeground, type GeminiRouteProcess } from "../src/gemini-session-sync.ts";
+import * as geminiSync from "../src/gemini-session-sync.ts";
 import { argvDigest } from "../src/managed-pane-launch.ts";
 import { CONNECTOR_TEST_HANG_CEILING_MILLISECONDS } from "./support/await-with-deadline.mts";
 
@@ -21,6 +22,14 @@ const SECOND = "7d3f1a20-0c9e-4b7a-9d51-3f2a8c6e1b04";
 
 /** One agy pane as Herdr, the system and agy's database would show it. */
 const geminiTuple = (value: string): ProviderTuple => ({ agent: "agy", source: herdrSessionSourceFor("gemini"), kind: "id", value });
+
+void test("a setup log is selected only for the proven Gemini conversation", () => {
+  const name = `setup-check-${"0".repeat(20)}`;
+  const agents = [{ terminal_id: "term-1", agent_status: "idle", agent: "agy", name, agent_session: geminiTuple(FIRST) }] as const;
+  assert.equal(typeof geminiSync.setupCheckNameForConversation, "function");
+  assert.equal(geminiSync.setupCheckNameForConversation(agents, FIRST, () => true), name);
+  assert.equal(geminiSync.setupCheckNameForConversation(agents, FIRST, () => false), undefined);
+});
 
 function pane(windows = false, parseSession = false) {
   const state = {

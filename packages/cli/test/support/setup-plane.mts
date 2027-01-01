@@ -24,7 +24,7 @@ export type FakePlaneOptions = Readonly<{
   path?: string;
   localNodeId?: string;
   leaseEpoch?: number;
-  output?: string;
+  output?: string | (() => string);
   coverage?: "complete" | "screen-only";
   readError?: boolean | "absent";
   wrongPane?: boolean;
@@ -34,7 +34,8 @@ export type FakePlaneOptions = Readonly<{
   /** Answers agent.spawn with this error in place of a start. */
   spawnError?: Omit<Extract<ServerMessage, { type: "error" }>, "type" | "requestId">;
   prompt?: PromptOutcome;
-  transcript?: Readonly<{ items: readonly TranscriptPageMessage["items"][number][]; sessionId?: string }> | "error" | "offline" | "gone" | "absent";
+  transcript?: Readonly<{ items: readonly TranscriptPageMessage["items"][number][]; sessionId?: string;
+    providerError?: TranscriptPageMessage["providerError"] }> | "error" | "offline" | "gone" | "absent";
   briefTranscript?: FakePlaneOptions["transcript"];
   kill?: "refused" | "unknown" | "stalled" | "absent";
   goneIdentity?: Partial<Pick<AgentGoneMessage, "nodeId" | "agentId" | "occurrenceId" | "sessionId" | "paneId">>;
@@ -167,6 +168,10 @@ function broadcastGrant(message: Extract<ClientMessage, { type: "session.prompt"
     nodeId: message.nodeId, sessionId: message.sessionId, ownerId, epoch, expiresAt: "2026-10-19T18:00:00.000Z" });
 }
 
+function paneOutput(options: FakePlaneOptions): string {
+  return typeof options.output === "function" ? options.output() : options.output ?? "hello from remote\n";
+}
+
 type PlaneWorld = {
   spawnedName: string;
   spawnedKind: string;
@@ -232,7 +237,7 @@ function answer(message: ClientMessage, reply: (message: ServerMessage) => void,
       if (options.readError === "absent") return;
       if (options.readError) reply({ type: "error", requestId, code: "not-found", message: "pane gone" });
       else reply({ type: "pane.recent", requestId, nodeId: message.nodeId,
-        paneId: options.wrongPane ? "wrong-pane" : message.paneId, text: options.output ?? "hello from remote\n",
+        paneId: options.wrongPane ? "wrong-pane" : message.paneId, text: paneOutput(options),
         truncated: false, coverage: options.coverage ?? "complete" });
       return;
     default:
@@ -291,6 +296,7 @@ function answerTranscript(message: Extract<ClientMessage, { type: "transcript.re
   if (transcript === "gone") reply({ ...laneState("waiting", LANE_SESSION), type: "agent.gone", reason: "pane-closed" });
   reply({ type: "transcript.page", requestId: message.requestId, nodeId: message.nodeId,
     sessionId: typeof transcript === "object" ? transcript.sessionId ?? message.sessionId : message.sessionId,
+    ...(typeof transcript === "object" && transcript.providerError !== undefined ? { providerError: transcript.providerError } : {}),
     ...pagedTranscript(typeof transcript === "object" ? transcript.items : [], message.limit, message.cursor) });
   if (brief && options.readingAfterBrief === undefined) reply({ ...laneState("waiting", message.sessionId), name: world.spawnedName });
 }

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -23,6 +23,7 @@ import { nativeArgumentProblem } from "@cairn/host-service/windows-powershell";
 import { SYSTEM_DURABLE_WRITE_OPERATIONS } from "../src/durable-write.ts";
 import { parseLaunchArgv } from "../src/launch-readback.ts";
 import { geminiCheckFlags, geminiTrustFlags, setupCheckToolFlags } from "../src/actions/launch-flags.ts";
+import * as launchFlags from "../src/actions/launch-flags.ts";
 
 const accepted = (flags: readonly string[]) => ({ accepted: true, flags });
 
@@ -329,6 +330,20 @@ void test("a check's Gemini agent may call the one tool the check asks for, with
   assert.deepEqual(JSON.parse(await readFile(copy, "utf8")), { showFeedbackSurvey: false, modelProvider: "gemini", permissions: { allow: ["mcp(cairn-corpus/index_status)"] } });
   assert.equal(await readFile(settings, "utf8"), '{"showFeedbackSurvey":false,"modelProvider":"gemini"}');
   assert.equal(geminiCheckFlags("gemini", checkName, []).accepted, false);
+});
+
+void test("only a setup Gemini gets a new private log file", async context => {
+  const stateRoot = await mkdtemp(join(tmpdir(), "cairn-check-log-"));
+  context.after(() => rm(stateRoot, { recursive: true, force: true }));
+  const name = `setup-check-${"0".repeat(20)}`;
+  assert.equal(typeof launchFlags.prepareGeminiCheckLog, "function");
+  assert.equal(await launchFlags.prepareGeminiCheckLog("claude", name, stateRoot, "darwin"), undefined);
+  assert.equal(await launchFlags.prepareGeminiCheckLog("gemini", "lane-a", stateRoot, "darwin"), undefined);
+  const path = await launchFlags.prepareGeminiCheckLog("gemini", name, stateRoot, "darwin");
+  assert.ok(path?.startsWith(`${stateRoot}/`));
+  assert.equal((await stat(path)).mode & 0o077, 0);
+  assert.equal(await readFile(path, "utf8"), "");
+  await assert.rejects(launchFlags.prepareGeminiCheckLog("gemini", name, stateRoot, "darwin"));
 });
 
 void test("resolveLaneHiddenSkills hides skills only for Claude and Codex lanes outside kept repositories", () => {

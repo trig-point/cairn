@@ -230,7 +230,7 @@ import {
   type LaunchProgress,
   type ListedLaunch,
 } from "../launch-identity.ts";
-import { buildLaunchFlags, bypassLaunchFlags, claudeSkillOverrideSettings, codexHiddenSkillFlags, codexOwnPaneFlags, CODEX_HOOK_TRUST_BYPASS_FLAG, geminiCheckFlags, geminiSettingsFlags, geminiTrustFlags, geminiNamesEffort, CODEX_PLUGINS_OFF_FLAGS, resolveLaneHiddenSkills, setupCheckToolFlags, type CorpusMcpFlagOutcome, type GeminiGatewayLaunchRoute, type LaneHiddenSkillsConfig, type LaunchRouteOutcome, type StandardLaunchRoute } from "./launch-flags.ts";
+import { buildLaunchFlags, bypassLaunchFlags, claudeSkillOverrideSettings, codexHiddenSkillFlags, codexOwnPaneFlags, CODEX_HOOK_TRUST_BYPASS_FLAG, geminiCheckFlags, geminiSettingsFlags, geminiTrustFlags, geminiNamesEffort, CODEX_PLUGINS_OFF_FLAGS, prepareGeminiCheckLog, resolveLaneHiddenSkills, setupCheckToolFlags, type CorpusMcpFlagOutcome, type GeminiGatewayLaunchRoute, type LaneHiddenSkillsConfig, type LaunchRouteOutcome, type StandardLaunchRoute } from "./launch-flags.ts";
 import type { FenceOutstandingSet, FenceRefusalKind } from "./fence.ts";
 import { codexSkillPrompt } from "../slash-commands.ts";
 import { paneOccupantFromAgentList } from "../daemon/resize.ts";
@@ -411,6 +411,7 @@ export type ActionExecutorOptions = Readonly<{
   readLaunchProcessClockMs?: () => Promise<number | undefined>;
   resolveWindowsAgy?: WindowsAgyResolver | undefined;
   agentProfileStateRoot?: string | undefined;
+  setupCheckStateRoot?: string | undefined;
   agentCliPresence?: () => AgentCliPresence | undefined;
   probeAgentCliPresence?: (kind: SupportedAgentKind) => Promise<"present" | "missing" | undefined>;
   /** Resolves true only on a clear signed-out answer; anything unreadable lets the start go on. */
@@ -1308,6 +1309,7 @@ function resumedPaidKey({ target, ranHere, settings }: LocalResumeAttempt): stri
 }
 
 export class ActionExecutor {
+  private readonly geminiCheckLogs = new Map<string, { path: string; name: string; started: boolean; seen: boolean }>();
   private readonly startAttempts: StartAttempts | undefined;
   private readonly laneCopies: LaneCopies | undefined;
   private readonly localResumes = new Map<string, LocalResumeAttempt>();
@@ -1323,6 +1325,7 @@ export class ActionExecutor {
   private readonly isAdmittedLink: ActionExecutorOptions["isAdmittedLink"];
   private readonly nodeId: string;
   private readonly agentProfileStateRoot: string | undefined;
+  private readonly setupCheckStateRoot: string | undefined;
   private readonly client: ActionDaemonRequestClient;
   private readonly directoryListing: ConfiguredDirectoryListingPort | undefined;
   private readonly directoryResolver: ConfiguredDirectoryResolverPort | undefined;
@@ -1483,6 +1486,7 @@ export class ActionExecutor {
     this.codexResumeIsLegacy = options.codexResumeIsLegacy;
     this.nodeId = options.nodeId;
     this.agentProfileStateRoot = options.agentProfileStateRoot;
+    this.setupCheckStateRoot = options.setupCheckStateRoot;
     this.isAdmittedLink = options.isAdmittedLink;
     this.client = options.client;
     this.directoryListing = options.directoryListing;
@@ -3168,7 +3172,54 @@ export class ActionExecutor {
     if (processTable !== undefined && tree !== undefined) {
       await this.endPaneTree(entry, paneId, processTable, tree);
     }
+    await this.removeGeminiCheckLog(paneId);
     return { accepted: true, ...(processCapture === undefined ? {} : { processCapture }) };
+  }
+
+  private async removeGeminiCheckLog(paneId: string): Promise<void> {
+    const record = this.geminiCheckLogs.get(paneId);
+    if (record === undefined) return;
+    await rm(record.path, { force: true });
+    if (this.geminiCheckLogs.get(paneId) === record) this.geminiCheckLogs.delete(paneId);
+  }
+
+  private async registerGeminiCheckLog(path: string, paneId: string, name: string): Promise<void> {
+    if (this.geminiCheckLogs.has(paneId)) {
+      await rm(path, { force: true });
+      throw new Error("The pane already has a Gemini check log.");
+    }
+    this.geminiCheckLogs.set(paneId, { path, name, started: false, seen: false });
+  }
+
+  private async beginGeminiCheckLog(request: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>,
+    resume: ResumeTarget | undefined): Promise<string | undefined> {
+    if (resume !== undefined) return undefined;
+    const path = await prepareGeminiCheckLog(request.payload.kind, request.payload.name,
+      this.setupCheckStateRoot, this.platform, this.windowsPrivacy);
+    if (path !== undefined) await this.registerGeminiCheckLog(path, request.payload.paneId, request.payload.name);
+    return path;
+  }
+
+  private markGeminiCheckLogStarted(paneId: string, path: string | undefined): void {
+    const record = this.geminiCheckLogs.get(paneId);
+    if (path !== undefined && record?.path === path) record.started = true;
+  }
+
+  private geminiCheckLogFlags(path: string | undefined): readonly string[] {
+    return path === undefined ? [] : ["--log-file", path];
+  }
+
+  private async removeRefusedGeminiCheckLog(paneId: string, path: string | undefined, keep: boolean): Promise<void> {
+    if (!keep && path !== undefined) await this.removeGeminiCheckLog(paneId);
+  }
+
+  public async observeGeminiCheckAgents(agents: readonly import("@cairn/contract/fleet").RawAgentSnapshot[]): Promise<void> {
+    for (const [paneId, record] of this.geminiCheckLogs) {
+      if (!record.started) continue;
+      const agent = agents.find(item => item.pane_id === paneId);
+      if (agent?.agent === "agy" && agent.name === record.name) record.seen = true;
+      if (agent === undefined && record.seen) await this.removeGeminiCheckLog(paneId);
+    }
   }
 
   /** Give the census the saved read time while reserving time for the close, PID check and reply. */
@@ -8272,6 +8323,7 @@ export class ActionExecutor {
     let trustSeeded: AgentStartActionResult["trustSeeded"];
     let start: { result: Readonly<Record<string, unknown>>; unmarked: boolean };
     let finishGit: FinishGitHubWorktree | undefined;
+    let checkLog: string | undefined;
     let keepGit = false;
     try {
       trustSeeded = profile === undefined ? await this.seedWorkspaceTrust(request) : "already-trusted";
@@ -8287,14 +8339,17 @@ export class ActionExecutor {
       }
       if (pinned !== undefined && resume !== undefined) await this.verifyCodexPane(entry, request.payload.paneId, pinned);
       finishGit = await this.githubWorktreeStep(async () => await github.worktree?.install());
+      checkLog = await this.beginGeminiCheckLog(request, resume);
       start = await this.writeAgentStart(entry, request, launch, [
         ...ownPane.process, ...identity.prefixArgs,
-        ...run.flags, ...museTrustFlags(request.payload.kind, trustSeeded),
+        ...run.flags, ...this.geminiCheckLogFlags(checkLog), ...museTrustFlags(request.payload.kind, trustSeeded),
         ...identity.launchFlags, ...corpusFlags, ...pinFlags, ...shellFlags, ...skillFlags, ...ownPane.pane,
       ], resume?.sessionId, identity, trustSeeded, repo, route, pinned);
+      this.markGeminiCheckLogStarted(request.payload.paneId, checkLog);
       keepGit = true;
     } catch (error: unknown) {
       keepGit = launchMayHaveStarted(launch, error);
+      await this.removeRefusedGeminiCheckLog(request.payload.paneId, checkLog, keepGit);
       await this.restoreRefusedLaunch(entry, launch, identity, pinned !== undefined || resume !== undefined, keepGit);
       throw error;
     } finally {

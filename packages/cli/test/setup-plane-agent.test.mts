@@ -96,6 +96,27 @@ void test("Gemini accepts whitespace around its initial READY answer", SOCKET_TE
   });
 });
 
+for (const scenario of [
+  { status: 429, code: "model_cooldown", fault: "outside", reason: "Gemini refused: usage limit reached" },
+  { status: 503, code: "new_refusal", fault: "uncertain", reason: "Gemini refused: unknown error" },
+] as const) {
+  void test(`Gemini reports ${scenario.code} as ${scenario.fault} without transcript text`, SOCKET_TEST, async () => {
+    const briefTranscript = { items: [reply({ kind: "you", text: "private prompt" })],
+      providerError: { status: scenario.status, code: scenario.code } };
+    await withPlane({ briefTranscript }, async ({ plane, runtime }) => {
+      const result = await checkPlaneAgent({ ...INPUT, kind: "gemini" }, {}, runtime);
+      assert.equal(result.ok, false);
+      assert.equal(result.reason, `${INPUT.machine} gemini brief: ${scenario.reason}`);
+      assert.equal(result.fault, scenario.fault);
+      assert.equal(result.code, scenario.code);
+      assert.deepEqual(result.providerError, briefTranscript.providerError);
+      assert.equal(JSON.stringify(result).includes("private prompt"), false);
+      assert.equal(markers(plane).length, 0);
+      assert.equal(result.cleanup, "gone");
+    });
+  });
+}
+
 for (const kind of ["claude", "codex", "gemini"] as const) {
   void test(`${kind} ends its own unanswered check at its limit`, SOCKET_TEST, async () => {
     const polling = Promise.withResolvers<void>();
@@ -126,6 +147,32 @@ for (const kind of ["claude", "codex", "gemini"] as const) {
     });
   });
 }
+
+void test("an unanswered Gemini check records the screen kind without its text", SOCKET_TEST, async () => {
+  const polling = Promise.withResolvers<void>();
+  const controller = new AbortController();
+  const clock = new SteppedClock();
+  let readingBrief = false;
+  await withPlane({ briefTranscript: { items: [] }, output: () => readingBrief ? "Do you trust the files in this folder? PRIVATE-SCREEN\n" : "Ready\n",
+    onRequest: message => { if (message.type === "transcript.read") { readingBrief = true; polling.resolve(); } } }, async ({ runtime }) => {
+    const pending = checkPlaneAgent({ ...INPUT, kind: "gemini" }, {}, { ...runtime, signal: controller.signal, agentClock: clock,
+      pause: signal => new Promise((_, reject) => {
+        if (signal.aborted) reject(signal.reason);
+        else signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+      }) });
+    try {
+      await Promise.race([polling.promise, pending.then(result => assert.fail(`Check ended early: ${result.reason}`))]);
+      assert.equal(clock.callbacks.size, 1);
+      clock.step();
+      const result = await pending;
+      assert.equal(result.screenKind, "folder-trust");
+      assert.equal(JSON.stringify(result).includes("PRIVATE-SCREEN"), false);
+    } finally {
+      controller.abort();
+      await pending;
+    }
+  });
+});
 
 void test("Gemini releases its brief lease under the transferred session and epoch", SOCKET_TEST, async () => {
   await withPlane({}, async ({ plane, runtime }) => {
@@ -548,6 +595,17 @@ void test("an agent that stays blocked ends the check with what it waits for", S
 
 void test("a blocked agent at the usage limit is named with the reset time on its screen", SOCKET_TEST, async () =>
   endsBlocked({ output: LIMIT_SCREEN }, "question", undefined, LIMITED));
+
+void test("a blocked initial brief reports its limit without storing the screen", SOCKET_TEST, async () =>
+  withOpenBrief({ output: `${LIMIT_SCREEN}PRIVATE-SCREEN\n` }, async ({ pending, clock, armed, polling, say }) => {
+    await reached(polling, pending);
+    say("question");
+    await armed;
+    clock.advance(BLOCK_WAIT);
+    const result = await pending;
+    assert.equal(result.fault, "outside");
+    assert.equal(JSON.stringify(result).includes("PRIVATE-SCREEN"), false);
+  }));
 
 void test("a limit with a hyphen in its name is named too", SOCKET_TEST, async () =>
   endsBlocked({ output: LIMIT_SCREEN.replace("weekly", "5-hour") }, "blocked", undefined, LIMITED));

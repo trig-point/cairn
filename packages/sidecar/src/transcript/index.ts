@@ -211,6 +211,7 @@ function responseForSettlement(
     items: items.filter(mayLeave).map(withoutSentIds),
     cursor: settlement.result.cursor,
     reachedEnd: settlement.result.reachedEnd,
+    ...(settlement.result.providerError === undefined ? {} : { providerError: settlement.result.providerError }),
     ...(settlement.result.waiting === undefined || !isLiveOperator(connection) ? {} : { waiting: [...settlement.result.waiting] }),
   };
 }

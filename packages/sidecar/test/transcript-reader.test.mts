@@ -137,6 +137,15 @@ function assertError(reply: unknown, code: ErrorMessage["code"]): ErrorMessage {
   return parsed;
 }
 
+void test("a Gemini transcript passes its provider error class and status", async () => {
+  const { reader, settleWith } = world();
+  settleWith({ outcome: "ok", result: { ...SAMPLE_PAGE, providerError: { status: 429, code: "model_cooldown" } } });
+  const reply = await reader.read(readRequest({ vendor: "gemini" }), {});
+  assert.equal(reply.type, "transcript.page");
+  assert.deepEqual(reply.providerError, { status: 429, code: "model_cooldown" });
+  assertServed(reply);
+});
+
 void test("an over-budget reply is refused as reply-over-cap, and a reply at the budget is served", async () => {
   const { reader, settleWith, clock } = world();
   const itemAround = (text: string) => ({

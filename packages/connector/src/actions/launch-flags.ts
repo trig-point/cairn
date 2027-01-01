@@ -18,11 +18,13 @@ import {
 
 import { createHash } from "node:crypto";
 import { realpathSync } from "node:fs";
+import { lstat, mkdir, open, rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
 
 import { SYSTEM_DURABLE_WRITE_OPERATIONS, writeFileDurably, type DurableWriteOperations } from "../durable-write.ts";
 import type { GeminiChildEnvironment } from "../gemini-launch-env.ts";
 import type { MuseLaunch } from "../muse-launch-env.ts";
+import type { StarterRecordPrivacy } from "../gemini-agent-proof.ts";
 import { parseGeminiModelAndEffort } from "../gemini-session-launch.ts";
 import { CODEX_CATALOG_TIMEOUT_REASON, codexCommandRunner, type CodexCatalogRunnerOptions } from "../launch-models.ts";
 
@@ -202,6 +204,38 @@ export function geminiTrustFlags(flags: readonly string[], workingDirectory: str
 export function geminiCheckFlags(kind: string, name: string, flags: readonly string[], operations?: DurableWriteOperations): LaunchFlagOutcome {
   if (kind !== "gemini" || !isSetupCheckAgentName(name)) return { accepted: true, flags };
   return withGeminiSettings(flags, () => ({ permissions: { allow: [`mcp(${CORPUS_MCP_SERVER_NAME}/${SETUP_CHECK_CORPUS_TOOL})`] } }), operations);
+}
+
+export function geminiCheckLogPath(stateRoot: string, name: string): string {
+  return join(stateRoot, "setup-check-logs", `${name}.log`);
+}
+
+export async function prepareGeminiCheckLog(kind: string, name: string, stateRoot: string | undefined,
+  platform: NodeJS.Platform, privacy?: StarterRecordPrivacy): Promise<string | undefined> {
+  if (kind !== "gemini" || !isSetupCheckAgentName(name)) return undefined;
+  if (stateRoot === undefined) throw new Error("The Gemini check log folder is unavailable.");
+  const path = geminiCheckLogPath(stateRoot, name);
+  const directory = join(stateRoot, "setup-check-logs");
+  let created = false;
+  try {
+    if (platform === "win32") {
+      if (privacy === undefined || !await privacy.makePrivateDirectory(directory)) throw new Error("The log folder is not private.");
+    } else {
+      await mkdir(directory, { recursive: true, mode: 0o700 });
+      const folder = await lstat(directory);
+      if (!folder.isDirectory() || (folder.mode & 0o077) !== 0 || (process.getuid !== undefined && folder.uid !== process.getuid())) {
+        throw new Error("The log folder is not private.");
+      }
+    }
+    const file = await open(path, "wx", 0o600);
+    created = true;
+    await file.close();
+    if (platform === "win32" && (privacy === undefined || !await privacy.fileIsPrivate(path))) throw new Error("The log file is not private.");
+    return path;
+  } catch (error) {
+    if (created) await rm(path, { force: true });
+    throw new Error("The Gemini check log could not be prepared.", { cause: error });
+  }
 }
 
 /**

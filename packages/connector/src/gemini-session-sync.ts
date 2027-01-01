@@ -1,6 +1,8 @@
 import { statSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { isSetupCheckAgentName } from "@cairn/contract";
+import type { RawAgentSnapshot } from "@cairn/contract/fleet";
 import type { StartAttempts } from "./actions/start-attempts.ts";
 import { geminiPresenceFolder, sameGeminiConversation, type HeldConversation, type WindowsMuseLock } from "./gemini-lock.ts";
 import { harnessArgv } from "./launch-readback.ts";
@@ -12,6 +14,13 @@ export interface GeminiListedAgent {
   readonly paneId: string;
   readonly terminalId: string;
   readonly session: string | undefined;
+}
+
+export function setupCheckNameForConversation(agents: readonly RawAgentSnapshot[], conversation: string,
+  proven: (terminalId: string, conversation: string) => boolean): string | undefined {
+  const matches = agents.filter(agent => agent.agent === "agy" && typeof agent.name === "string" && isSetupCheckAgentName(agent.name)
+    && sameGeminiConversation(agent.agent_session?.value, conversation) && proven(agent.terminal_id, conversation));
+  return matches.length === 1 ? matches[0]?.name ?? undefined : undefined;
 }
 
 export interface GeminiForeground {

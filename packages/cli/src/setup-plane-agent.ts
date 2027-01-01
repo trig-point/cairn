@@ -4,7 +4,7 @@ import { setTimeout as pause } from "node:timers/promises";
 import { SETUP_CHECK_CORPUS_TOOL, setupCheckAgentNamePrefix, type AgentSpawnedMessage, type AgentStateMessage, type ServerMessage, type TranscriptPageMessage } from "@cairn/contract";
 
 import { limitResetTime } from "@cairn/critic-harness";
-import { AGENT_CLI_START_REFUSAL_CODES, GATEWAY_UNREACHABLE_FAILURE, GEMINI_MODEL_MISMATCH_FAILURE, GEMINI_REFUSED_FAILURE, occurrenceLeaseKey } from "@cairn/sidecar";
+import { AGENT_CLI_START_REFUSAL_CODES, GATEWAY_UNREACHABLE_FAILURE, GEMINI_MODEL_MISMATCH_FAILURE, GEMINI_REFUSED_FAILURE, occurrenceLeaseKey, startupClassifiers } from "@cairn/sidecar";
 import { SETUP_FINAL_AGENTS, type SetupFinalAgent } from "./setup-final-types.ts";
 import { SETUP_AGENT_CHECK_LIMIT_MS, SETUP_AGENT_CLEANUP_GRACE_MS } from "./outside-command-limits.ts";
 import { SYSTEM_TOOL_CLOCK, type ToolClock } from "./herdr-signing/mac-tools.ts";
@@ -15,6 +15,15 @@ import { INPUT_READING_WAIT_MILLISECONDS, unknownReadingIndex, waitForKnownInput
 import { openPlaneConnection, type OpenPlaneConnection, type PlaneConnection } from "@cairn/host-service/plane-client";
 
 class KillRefusedError extends Error {}
+class ProviderRefusal extends SetupCheckFailure {
+  readonly providerError: NonNullable<TranscriptPageMessage["providerError"]>;
+  constructor(providerError: NonNullable<TranscriptPageMessage["providerError"]>) {
+    const limited = providerError.status === 429 && (providerError.code === "model_cooldown" || providerError.code === "RESOURCE_EXHAUSTED");
+    super(limited ? "outside" : "uncertain", providerError.code,
+      limited ? "Gemini refused: usage limit reached" : "Gemini refused: unknown error");
+    this.providerError = providerError;
+  }
+}
 
 type Stage = "start" | "brief" | "prompt" | "reply" | "kill" | "gone";
 type Target = Pick<AgentSpawnedMessage, "nodeId" | "agentId" | "occurrenceId" | "paneId" | "sessionId">;
@@ -30,6 +39,8 @@ export type PlaneAgentCheckResult = PlaneAgentCheckInput & Readonly<{
   cleanup: "gone" | "not-needed" | "unconfirmed";
   reason?: string;
   screenReadReason?: string;
+  screenKind?: (typeof startupClassifiers)[number]["code"] | "unrecognized" | "unreadable";
+  providerError?: TranscriptPageMessage["providerError"];
   cleanupReason?: string;
   fault?: SetupCheckFault;
   code?: string;
@@ -281,6 +292,12 @@ function readRefusal(page: Extract<ServerMessage, { type: "error" }>): Error {
   return page.code === "machine-not-connected" ? new SetupCheckFailure("uncertain", page.code, reason) : new Error(reason);
 }
 
+function providerRefusal(page: ServerMessage, target: Target, kind: SetupFinalAgent, marker: string): ProviderRefusal | undefined {
+  if (kind !== "gemini" || marker !== "READY" || page.type !== "transcript.page" || page.nodeId !== target.nodeId
+    || page.sessionId !== target.sessionId || page.providerError === undefined) return undefined;
+  return new ProviderRefusal(page.providerError);
+}
+
 const PROMPT_SEARCH_PAGES = 10;
 
 /** Every row after the check's own prompt, read back as far as its oldest copy. */
@@ -314,6 +331,8 @@ async function readReply(plane: PlaneConnection, target: Target, kind: SetupFina
       requireAgentPresent(plane, target);
       const page = await readPage(plane, { ...target, sessionId: target.sessionId }, kind, undefined, signal);
       if (page.type === "error") evidence.push(page);
+      const refusal = providerRefusal(page, target, kind, marker);
+      if (refusal !== undefined) throw refusal;
       const matched = page.type !== "error" && recordReplyPage(page, target, marker, evidence);
       signal.throwIfAborted();
       requireAgentPresent(plane, target);
@@ -382,6 +401,13 @@ async function captureFailedPromptScreen(plane: PlaneConnection, target: Target,
   return undefined;
 }
 
+function briefScreenKind(screenEvidence: readonly ServerMessage[], failure: string | undefined): NonNullable<PlaneAgentCheckResult["screenKind"]> {
+  if (failure !== undefined) return "unreadable";
+  const screen = screenEvidence.findLast(message => message.type === "pane.recent");
+  if (screen?.type !== "pane.recent") return "unreadable";
+  return startupClassifiers.find(classifier => classifier.matches(stripVTControlCharacters(screen.text)))?.code ?? "unrecognized";
+}
+
 // The daemon's blocked reaches the plane as one of these three, by what the sidecar's screen read made of it.
 function waitsOnScreen(message: AgentStateMessage): boolean {
   return message.state === "blocked" || message.state === "question" || message.unknownReason === "screen-unparsed";
@@ -424,12 +450,27 @@ function blockedReason(kind: PlaneAgentCheckInput["kind"], evidence: readonly Se
 }
 
 async function gatherFailure(plane: PlaneConnection, target: Target, stage: Stage, kind: PlaneAgentCheckInput["kind"],
-  blocked: boolean, reason: string, evidence: ServerMessage[]): Promise<{ reason: string; screenReadReason: string | undefined }> {
+  blocked: boolean, expired: boolean, reason: string, evidence: ServerMessage[]): Promise<{
+    reason: string; screenReadReason: string | undefined; screenKind: PlaneAgentCheckResult["screenKind"]; atLimit: boolean;
+  }> {
   evidence.push(...readingsOf(plane, target, evidence));
+  if (stage === "brief") return await gatherBriefFailure(plane, target, kind, blocked, expired, reason);
   if (stage === "prompt") evidence.push(...plane.history().filter(message => "requestId" in message && message.requestId === "setup-check-prompt"));
   const screenReadReason = stage === "prompt" || blocked ? await captureFailedPromptScreen(plane, target, evidence) : undefined;
   const found = blocked ? blockedReason(kind, evidence) : reason;
-  return { reason: stage === "prompt" ? `${found}; do not resend.` : found, screenReadReason };
+  return { reason: stage === "prompt" ? `${found}; do not resend.` : found, screenReadReason, screenKind: undefined,
+    atLimit: blocked && usageReset(kind, evidence) !== undefined };
+}
+
+async function gatherBriefFailure(plane: PlaneConnection, target: Target, kind: SetupFinalAgent, blocked: boolean,
+  expired: boolean, reason: string): Promise<{ reason: string; screenReadReason: string | undefined;
+    screenKind: PlaneAgentCheckResult["screenKind"]; atLimit: boolean }> {
+  if (kind !== "gemini" && !blocked && !expired) return { reason, screenReadReason: undefined, screenKind: undefined, atLimit: false };
+  const screenEvidence: ServerMessage[] = [];
+  const failure = await captureFailedPromptScreen(plane, target, screenEvidence);
+  return { reason: blocked ? blockedReason(kind, screenEvidence) : reason,
+    screenReadReason: failure === undefined ? undefined : "Screen read failed",
+    screenKind: briefScreenKind(screenEvidence, failure), atLimit: blocked && usageReset(kind, screenEvidence) !== undefined };
 }
 
 type Fault = { fault: SetupCheckFault; code: string };
@@ -468,6 +509,14 @@ function agentDeadlineFailure(error: unknown, expired: boolean, parentAborted: b
   return new SetupCheckFailure("uncertain", "agent-time-limit", reason);
 }
 
+function providerErrorOf(error: unknown): Pick<PlaneAgentCheckResult, "providerError"> {
+  return error instanceof ProviderRefusal ? { providerError: error.providerError } : {};
+}
+
+function screenKindOf(screenKind: PlaneAgentCheckResult["screenKind"]): Pick<PlaneAgentCheckResult, "screenKind"> {
+  return screenKind === undefined ? {} : { screenKind };
+}
+
 export async function checkPlaneAgent(input: PlaneAgentCheckInput, environment: NodeJS.ProcessEnv = process.env,
   runtime: Runtime): Promise<PlaneAgentCheckResult> {
   let stage: Stage = "start";
@@ -480,9 +529,11 @@ export async function checkPlaneAgent(input: PlaneAgentCheckInput, environment: 
   let cleanup: PlaneAgentCheckResult["cleanup"] = "not-needed";
   let reason: string | undefined;
   let screenReadReason: string | undefined;
+  let screenKind: PlaneAgentCheckResult["screenKind"];
   const cleanupNotes: string[] = [];
   let thrown: unknown;
   let fault: Fault | undefined;
+  let atLimit = false;
   const noteCleanup = (message: string): void => { cleanupNotes.push(message); };
   const evidence: ServerMessage[] = [];
   const nonce = (runtime.nonce ?? randomUUID)();
@@ -547,10 +598,9 @@ export async function checkPlaneAgent(input: PlaneAgentCheckInput, environment: 
     const cleanupSignal = (): AbortSignal => limit ??= (runtime.cleanupSignal ?? (() => AbortSignal.timeout(SETUP_AGENT_CLEANUP_GRACE_MS)))();
     if (plane !== undefined) target ??= await lateSpawnedTarget(plane, spawnRequestId, input, name, spawned && signal.aborted, cleanupSignal);
     if (plane !== undefined && target !== undefined && reason !== undefined) {
-      ({ reason, screenReadReason } = await gatherFailure(plane, target, stage, input.kind, blocked, reason, evidence));
+      ({ reason, screenReadReason, screenKind, atLimit } = await gatherFailure(plane, target, stage, input.kind, blocked, deadline.signal.aborted, reason, evidence));
     }
     const refusal = refusedStart(plane, spawnRequestId, evidence);
-    const atLimit = blocked && usageReset(input.kind, evidence) !== undefined;
     // The sidecar's line leads with what to do, so it replaces the wrapped one.
     reason = refusal ?? reason;
     if (reason !== undefined) cleanup = await cleanupFailedCheck(plane, target, spawned, refusal !== undefined, kill,
@@ -560,7 +610,9 @@ export async function checkPlaneAgent(input: PlaneAgentCheckInput, environment: 
     plane?.close();
   }
   return { ...input, name, ok: reason === undefined && cleanup === "gone", stage, cleanup, evidence, ...fault,
+    ...providerErrorOf(thrown),
     ...(reason === undefined ? {} : { reason: `${input.machine} ${input.kind} ${stage}: ${reason}` }),
+    ...screenKindOf(screenKind),
     ...(screenReadReason === undefined ? {} : { screenReadReason }),
     ...(cleanupNotes.length === 0 ? {} : { cleanupReason: cleanupNotes.join("; ") }), ...(target === undefined ? {} : { target }) };
 }
