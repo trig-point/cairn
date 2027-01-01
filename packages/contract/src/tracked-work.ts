@@ -8,6 +8,21 @@ const sequence = zod.number().int().positive();
 const nonNegative = zod.number().int().nonnegative();
 const sourceUrl = zod.url({ protocol: /^https$/u });
 
+export const REPOSITORY_WORKFLOW_PATH = ".cairn/workflow.json";
+export const repositoryWorkflowSchema = zod.object({
+  version: zod.literal(1),
+  postMerge: zod.object({
+    statuses: zod.array(label(200)).optional(),
+    onMerge: label(200),
+    onDeploy: label(200).optional(),
+    onVerify: label(200).optional(),
+  }).strict().optional(),
+});
+export type RepositoryWorkflow = zod.output<typeof repositoryWorkflowSchema>;
+export const postMergeStatusNames = (postMerge: NonNullable<RepositoryWorkflow["postMerge"]>): string[] =>
+  [...new Set([...postMerge.statuses ?? [], postMerge.onMerge, ...postMerge.onDeploy === undefined ? [] : [postMerge.onDeploy],
+    ...postMerge.onVerify === undefined ? [] : [postMerge.onVerify]])];
+
 /** An opaque source ref; the connection names the configured account, so equal external IDs on two connections differ. */
 export const externalRefSchema = zod.object({ connectionId: label(200), externalId: label(500) }).strict();
 export type ExternalRef = zod.output<typeof externalRefSchema>;
@@ -154,7 +169,7 @@ export type TrackedItem = Readonly<Omit<Registration, "keelSource"> & {
   version: number;
 }>;
 
-export const evidenceRoleSchema = zod.enum(["project", "membership", "links", "merge", "deploy", "keel", "open-links", "pr-status", "reviews", "review-tokens", "build-tokens"]);
+export const evidenceRoleSchema = zod.enum(["project", "membership", "links", "merge", "deploy", "keel", "workflow", "workflow-teams", "open-links", "pr-status", "reviews", "review-tokens", "build-tokens"]);
 export type EvidenceRole = zod.output<typeof evidenceRoleSchema>;
 
 export const workflowCategorySchema = zod.enum(["triage", "backlog", "unstarted", "started", "completed", "canceled"]);
@@ -475,6 +490,8 @@ export const sourceSnapshotSchemas = {
   merge: storedMergeSchema,
   deploy: deploySnapshotSchema,
   keel: keelSnapshotSchema,
+  workflow: repositoryWorkflowSchema,
+  "workflow-teams": zod.object({ teams: zod.array(zod.object({ id: label(200), name: label(200), states: zod.array(label(200)) }).strict()) }).strict(),
   "open-links": openLinksSnapshotSchema,
   "pr-status": prStatusSnapshotSchema,
   reviews: reviewsSnapshotSchema,
@@ -495,6 +512,8 @@ export const storedSnapshotSchemas = {
   merge: storedMergeSchema,
   deploy: deploySnapshotSchema,
   keel: keelSnapshotSchema,
+  workflow: repositoryWorkflowSchema,
+  "workflow-teams": sourceSnapshotSchemas["workflow-teams"],
   "open-links": openLinksSnapshotSchema,
   "pr-status": prStatusSnapshotSchema,
   /** A row stored before approach checks were read has no tickets. */
@@ -563,6 +582,8 @@ export const refreshScopeSchema = zod.discriminatedUnion("role", [
     linkGeneration: sequence,
   }).strict(),
   zod.object({ role: zod.literal("keel"), repository: keelSourceSchema.shape.repository, changeId: keelSourceSchema.shape.changeId, ref: keelSourceSchema.shape.ref }).strict(),
+  zod.object({ role: zod.literal("workflow"), repository: keelSourceSchema.shape.repository.nullable() }).strict(),
+  zod.object({ role: zod.literal("workflow-teams") }).strict(),
   zod.object({
     role: zod.literal("deploy"),
     targetKey: label(200),

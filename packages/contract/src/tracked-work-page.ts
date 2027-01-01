@@ -457,6 +457,11 @@ export const projectDetailSchema = zod.object({
   ]).optional(),
   /** Null when the project has no keel the host could read. */
   keel: keelSchema.nullable(),
+  workflow: zod.object({ statuses: zod.array(label(200)), problems: zod.array(zod.discriminatedUnion("kind", [
+    zod.object({ kind: zod.literal("read"), text: label(1000) }).strict(),
+    zod.object({ kind: zod.literal("status"), text: label(1000) }).strict(),
+    zod.object({ kind: zod.literal("access"), text: label(1000), owner: label(200) }).strict(),
+  ])) }).strict().optional(),
   /** The tickets the rail's `readyWaits` counts: the longest wait first, then those that cannot be judged. Absent with it. */
   readyTickets: zod.array(readyTicketSchema).optional(),
   /** The change whose keel is not on the default branch yet. Absent otherwise; an older open page skips it. */
@@ -1153,7 +1158,7 @@ export type TrackedWorkSlice = zod.output<typeof trackedWorkSliceSchema>;
 
 const refKey = (ref: ExternalRef) => JSON.stringify([ref.connectionId, ref.externalId]);
 
-type PageRole = Exclude<EvidenceRole, "deploy" | "open-links" | "pr-status" | "reviews" | "review-tokens" | "build-tokens">;
+type PageRole = Exclude<EvidenceRole, "deploy" | "open-links" | "pr-status" | "reviews" | "review-tokens" | "build-tokens" | "workflow" | "workflow-teams">;
 type StoredRow<Role extends EvidenceRole> = Exclude<Observation<Role>, { outcome: "unread" }>;
 /** One stored scope row and the subject it was read for. */
 export type SubjectRow<Role extends EvidenceRole> = Readonly<{ subject: ExternalRef; observation: StoredRow<Role> }>;

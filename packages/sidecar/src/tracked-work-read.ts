@@ -120,6 +120,8 @@ export function loadItemEvidence(store: TrackedWorkStore, item: TrackedItem): It
     links: links.map(({ subject, rows }) => ({ subject, rows })),
     merges: [...prScopes.values()].map(({ subject, scopes }) => ({ subject, rows: store.listObservations("merge", subject).filter((row) => scopes.has(scopeKey(row.scope))) })),
     keel: store.listObservations("keel", item.projectRef),
+    workflow: store.listObservations("workflow", item.projectRef),
+    workflowTeams: store.listObservations("workflow-teams", item.projectRef),
   };
 }
 

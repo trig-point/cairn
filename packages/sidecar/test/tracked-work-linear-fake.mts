@@ -138,7 +138,7 @@ export function fakeLinear(source: Source) {
         : { data: { initiative: { id: "initiative-uuid", name: initiative.name, projects: page(initiative.projects.map((project) => ({ id: `uuid-${typeof project === "string" ? project : project.slugId}`, archivedAt: null, trashed: null, status: { type: "started" }, ...(typeof project === "string" ? { slugId: project } : project) })), variables.after, nested) } } };
     }
     if (name === "WorkspaceStates") {
-      const states = Object.entries(source.teamStates ?? {}).flatMap(([team, ids]) => ids.map((id) => ({ id, team: { id: team } })));
+      const states = Object.entries(source.teamStates ?? {}).flatMap(([team, ids]) => ids.map((id) => ({ id, name: id, team: { id: team } })));
       return { data: { workflowStates: page(states, variables.after, 3) } };
     }
     if (name === "ClassLabels") {
