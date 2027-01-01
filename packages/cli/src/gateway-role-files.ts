@@ -277,10 +277,8 @@ async function readRoleBackup(path: string, move: GatewayRoleMove): Promise<Gate
 export async function readGatewayRolePlan(environment: NodeJS.ProcessEnv): Promise<GatewayRolePlan | undefined> {
   const path = gatewayRoleSavedPath(environment);
   const saved = await readHostFile(path, gatewayRolePlanSchema).catch((error: unknown) => {
-    if (error instanceof UnreadableHostFile) {
-      throw new RoleRefusal(`Could not read the gateway role plan at ${path}. Deleting that file clears the plan and leaves the role files as they are.`);
-    }
-    throw error;
+    if (!(error instanceof UnreadableHostFile)) throw error;
+    throw new RoleRefusal(`Could not read the gateway role plan at ${path}. Deleting that file clears the plan and leaves the role files as they are.`, { cause: error });
   });
   need(saved === undefined || saved.savedPath === path, "The gateway role backup path is not local.");
   return saved;
@@ -305,18 +303,14 @@ async function checkRoleFilePaths(environment: NodeJS.ProcessEnv, files: readonl
   }
 }
 
-async function readRoleFileKind(path: string): Promise<boolean> {
+async function readRoleFile(path: string): Promise<string | null> {
   try {
     if (!(await lstat(path)).isFile()) throw new RoleRefusal(`${path} is not a regular file.`);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
     throw error;
   }
-  return true;
-}
-
-async function readRoleFile(path: string): Promise<string | null> {
-  return await readRoleFileKind(path) ? await readOptionalText(path) ?? null : null;
+  return await readOptionalText(path) ?? null;
 }
 
 // Service restart reconciles service definitions and tracks pending and shared task-host restarts.
@@ -351,9 +345,10 @@ type RoleFileSide = "before" | "after";
 
 async function roleFileChange(file: GatewayRoleFile, recordPath: string, toward: RoleFileSide, accept: RoleFileSide | "either", writes: ConfigWriteOperations) {
   const { path } = file;
-  await readRoleFileKind(path);
   const { baseline, text } = await readConfigFileSnapshot(path, undefined, writes).catch((error: unknown) => {
-    throw new RoleRefusal(`Could not check ${path} (${gatewayRoleErrorKind(error)}).`, { cause: error });
+    const reason = error instanceof Error && error.message === `Config target is not a regular file: ${path}`
+      ? `${path} is not a regular file.` : `Could not check ${path} (${gatewayRoleErrorKind(error)}).`;
+    throw new RoleRefusal(reason, { cause: error });
   });
   const current = text ?? null;
   const wanted = file[toward];
@@ -469,14 +464,11 @@ export async function forgetGatewayRoleChange(environment: NodeJS.ProcessEnv, mo
   if (saved !== undefined) {
     if (outcome === "went-back") checkOlderRollback(saved, scope);
     need(outcome === "done" ? saved.rollback === undefined : saved.rollback === "restarted", "The gateway role move is unfinished.");
-    if (archived !== undefined) {
-      await writeConfigFileAtomically(archived, `${JSON.stringify(saved)}\n`, { replaceExisting: false, flushFolder: true }, operations).catch(async (error: unknown) => {
-        if ((error instanceof ConfigFileExistsError || gatewayRoleErrorKind(error) === "EEXIST") && isDeepStrictEqual(saved, await readHostFile(archived, gatewayRolePlanSchema))) {
-          return confirmConfigFileSurvives(archived, operations);
-        }
-        throw new RoleRefusal(`Could not archive the gateway role plan at ${archived} (${gatewayRoleErrorKind(error)}).`, { cause: error });
+    if (archived !== undefined) await writeConfigFileAtomically(archived, `${JSON.stringify(saved)}\n`, { replaceExisting: false, flushFolder: true }, operations)
+      .catch(async (error: unknown) => {
+        if (!(error instanceof ConfigFileExistsError || gatewayRoleErrorKind(error) === "EEXIST") || !isDeepStrictEqual(saved, await readHostFile(archived, gatewayRolePlanSchema))) throw error;
+        await confirmConfigFileSurvives(archived, operations);
       });
-    }
     await remove(savedPath);
   }
   await confirmExistingParent(savedPath, operations);

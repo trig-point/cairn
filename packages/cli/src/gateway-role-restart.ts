@@ -1,4 +1,4 @@
-import { resolveConfigFilePath, ConfigResolutionError, configSchema, withSystemHome, type CairnConfig, type CairnConfigInput } from "@cairn/contract/config";
+import { resolveConfigFilePath, configSchema, withSystemHome, type CairnConfig, type CairnConfigInput } from "@cairn/contract/config";
 import type { ConfigWriteOperations } from "@cairn/contract/config-writer";
 import { resolveHostInstallPaths, HOST_INSTALL_SERVICE_PREFIX } from "@cairn/contract/install-config";
 import { createWindowsAgentCliResolver, resolveAgentCliInLoginShell, serviceName, type ServiceManager, type ServiceSpec } from "@cairn/host-service";
@@ -71,10 +71,7 @@ async function roleServices(context: InstallContext, problems: string[]): Promis
   const configPath = resolveConfigFilePath(context.environment);
   const text = await readOptionalText(configPath);
   if (text === undefined) throw new Error("Cairn is not installed here.");
-  const input = restartConfig(text, configPath);
-  const parsed = configSchema.safeParse(structuredClone(input));
-  if (!parsed.success) throw new Error(`The config at ${configPath} is invalid.`, { cause: parsed.error });
-  const config = parsed.data;
+  const { input, config } = restartConfig(text, configPath);
   const paths = resolveHostInstallPaths(context.environment, config.daemon.nodeId);
   const record = await readInstallRecord(paths.recordPath, problems);
   const shared = { config, configPath, paths, record, recordPath: paths.recordPath };
@@ -97,11 +94,11 @@ async function roleServices(context: InstallContext, problems: string[]): Promis
   return { ...shared, role: "host", host, manager, writes, clock: host.clock ?? admissionClock, specs };
 }
 
-function restartConfig(text: string, path: string): CairnConfigInput {
-  try { return JSON.parse(parseEffectiveMemberConfigText(text, path)) as CairnConfigInput; }
-  catch (error) {
-    if (error instanceof SyntaxError) throw new Error(`The config at ${path} is not valid JSON.`, { cause: error });
-    if (error instanceof ConfigResolutionError) throw new Error(`The config at ${path} is invalid.`, { cause: error });
-    throw error;
+function restartConfig(text: string, path: string) {
+  try {
+    const input = JSON.parse(parseEffectiveMemberConfigText(text, path)) as CairnConfigInput;
+    return { input, config: configSchema.parse(structuredClone(input)) };
+  } catch (error) {
+    throw new Error(`The config at ${path} is ${error instanceof SyntaxError ? "not valid JSON" : "invalid"}.`, { cause: error });
   }
 }
