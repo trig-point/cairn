@@ -282,6 +282,11 @@ async function readGeminiMode(readProcessInfo: (paneId: string) => Promise<unkno
   return pid === undefined || record === undefined || !leaderIsAgy ? undefined : geminiProcessPermissionMode(paneProcessInfoFrom(record), pid);
 }
 
+function codexProcess(agent: RawAgentSnapshot, processes: ProcessReadings): ProcessReading | undefined {
+  const session = agent.agent_session;
+  return session?.agent === "codex" && session.kind === "id" ? processes(agent.terminal_id) : undefined;
+}
+
 function withCodexLaunch(agent: RawAgentSnapshot, codex: CodexPermissionModeReader | undefined, reading: ProcessReading | undefined): RawAgentSnapshot {
   const session = agent.agent_session;
   const launch = agent.agent === "codex" && session?.kind === "id" ? codex?.launch(session.value) : undefined;
@@ -359,7 +364,7 @@ export class LivePermissionModeReader {
       const working = agent.agent_status === "working";
       if (working) this.#dropTurn(key);
       this.#startReading(key, read, working);
-      const process = session?.agent === "codex" && session.kind === "id" ? processes(agent.terminal_id) : undefined;
+      const process = codexProcess(agent, processes);
       return withReading(withCodexLaunch(withoutReading, codex, process), this.#readings.get(key), process);
     });
     for (const key of this.#readings.keys()) if (!keys.has(key)) this.#readings.delete(key);
