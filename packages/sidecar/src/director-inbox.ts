@@ -67,7 +67,7 @@ export type DirectorInboxWaiting = Readonly<{
 
 const maxOpen = HOST_INBOX_LIMITS.boxEntries;
 const maxUnread = 256;
-const busyTimeoutMs = 1000;
+export const WAL_STORE_BUSY_TIMEOUT_MS = 1000;
 const entrySchema = directorInboxResultSchema.shape.result.options[0].shape.entry;
 const snapshotSchema = directorInboxResultSchema.shape.result.options[3].shape.snapshots.element;
 const refKey = (ref: AgentRoleRef) => fleetParentRefKey(fleetParentRefFromWire(ref));
@@ -204,7 +204,7 @@ export function openInbox(path: string): DatabaseSync {
 export function openWalStore(path: string, name: string, schema: string, checkExisting?: (db: DatabaseSync) => void): DatabaseSync {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   makePrivate(path, checkExisting !== undefined);
-  const db = new DatabaseSync(checkExisting === undefined ? path : existingDatabaseUri(path, "rw"), { timeout: busyTimeoutMs });
+  const db = new DatabaseSync(checkExisting === undefined ? path : existingDatabaseUri(path, "rw"), { timeout: WAL_STORE_BUSY_TIMEOUT_MS });
   try {
     checkExisting?.(db);
     if (db.prepare("PRAGMA journal_mode = WAL").get()?.journal_mode !== "wal") {

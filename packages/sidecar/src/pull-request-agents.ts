@@ -416,22 +416,26 @@ export class PullRequestAgents {
       const to = keptUnder(from, names);
       return oneCase(to.repository) === from.repository ? [] : [{ from, to, entry: { ...entryOf(row), shown: to.repository } }];
     });
-    if (former.length === 0) return;
+    const renamed = database.prepare("SELECT DISTINCT repository FROM pull_request_author_families").all().flatMap(row => {
+      const from = String(row.repository), to = oneCase(names.present(from));
+      return from === to ? [] : [{ from, to }];
+    });
+    if (former.length === 0 && renamed.length === 0) return;
     inTransaction(database, () => {
+      for (const { from, to } of renamed) {
+        database.prepare("INSERT OR IGNORE INTO pull_request_author_families SELECT ?, number, family FROM pull_request_author_families WHERE repository = ?").run(to, from);
+        database.prepare("DELETE FROM pull_request_author_families WHERE repository = ?").run(from);
+      }
       for (const { from, to, entry } of former) {
         const standing = this.#entry(to);
         if (standing === undefined || standing.since < entry.since) this.#write(to, entry);
-        database.prepare("INSERT OR IGNORE INTO pull_request_author_families SELECT ?, number, family FROM pull_request_author_families WHERE repository = ? AND number = ?")
-          .run(oneCase(to.repository), oneCase(from.repository), from.number);
         this.#delete(from);
       }
     });
   }
 
-  #delete({ repository, number }: Pull, keepAuthors = false): void {
-    const db = this.#store();
-    if (!keepAuthors) db.prepare("DELETE FROM pull_request_author_families WHERE repository = ? AND number = ?").run(oneCase(repository), number);
-    db.prepare("DELETE FROM pull_request_agents WHERE repository = ? AND number = ?").run(oneCase(repository), number);
+  #delete({ repository, number }: Pull): void {
+    this.#store().prepare("DELETE FROM pull_request_agents WHERE repository = ? AND number = ?").run(oneCase(repository), number);
   }
 
   #entry({ repository, number }: Pull): Entry | undefined {
@@ -463,7 +467,7 @@ export class PullRequestAgents {
     if (github.outcome !== "read" || !isOver(github) || Date.parse(github.readAt) <= Date.parse(entry.since)) return;
     inTransaction(this.#store(), () => {
       this.#rememberFamilies(pull, entry, listed(entry, this.#options.fleet().roster)?.message);
-      this.#delete(pull, true);
+      this.#delete(pull);
     });
   }
 }

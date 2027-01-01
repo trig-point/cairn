@@ -15,7 +15,7 @@ import { evaluateMayMerge, readinessWait, type PrSizeReading } from "./may-merge
 import { mergeEnforcement, mergePlan, mergeRepository, mergeRepositoryFields } from "./pull-request-merge-check.ts";
 import { filedAddress, presentAddress, storedRepositoryNames } from "./repository-names.ts";
 import type { KeptReads } from "./operator-lookup.ts";
-import { record, REVISION, type GitHubMergeReader } from "./tracked-work-github.ts";
+import { READINESS_HEAD_QUERY, record, REVISION, type GitHubMergeReader } from "./tracked-work-github.ts";
 import type { Meter } from "./tracked-work-may-start.ts";
 import { PULL_REQUEST_REF } from "./tracked-work-page.ts";
 import { readRequiredBranch } from "./tracked-work-required-checks.ts";
@@ -102,13 +102,8 @@ function compareVerifiedHead(first: VerifiedHead, last: VerifiedHead, background
       (background.review.value.baseTip === current.baseTip && background.review.value.head === head && background.review.value.targetBranch === base)),
   };
 }
-const HEAD_QUERY = `query ReadinessHead($owner: String!, $name: String!, $number: Int!) {
-  rateLimit { cost limit remaining resetAt }
-  repository(owner: $owner, name: $name) { nameWithOwner pullRequest(number: $number) { headRefOid baseRefName baseRefOid state } }
-}`;
-
 async function head(github: Pick<GitHub, "query">, owner: string, name: string, number: number, merge: boolean, decision: boolean): Promise<Fact<HeadReading>> {
-  const query = (merge ? HEAD_QUERY.replace("nameWithOwner", mergeRepositoryFields).replace("baseRefOid state", "baseRefOid state mergeable isInMergeQueue") : HEAD_QUERY)
+  const query = (merge ? READINESS_HEAD_QUERY.replace("nameWithOwner", mergeRepositoryFields).replace("baseRefOid state", "baseRefOid state mergeable isInMergeQueue") : READINESS_HEAD_QUERY)
     .replace("baseRefOid", decision ? "baseRefOid title body" : "baseRefOid");
   const reply = await github.query({ query, variables: { owner, name, number } });
   if ("failure" in reply) return notRead(reply.failure);

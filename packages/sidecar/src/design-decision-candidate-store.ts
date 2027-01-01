@@ -3,12 +3,14 @@ import { DatabaseSync } from "node:sqlite";
 import { githubMergeShaSchema, githubPullRequestRequestSchema } from "@cairn/contract";
 import { DESIGN_DECISION_PROOFS_SUFFIX } from "@cairn/contract/host-state-list";
 import { REVIEW_COMPANIES, type ReviewCompany } from "@cairn/contract/review-panel";
-import { inTransaction, openWalStore } from "./director-inbox.ts";
+import { inTransaction, openWalStore, WAL_STORE_BUSY_TIMEOUT_MS } from "./director-inbox.ts";
 
+export type ModelEvidence = "observed" | "codex-cli-pin";
 type PullHead = Readonly<{ repository: string; number: number; head: string }>;
 export type FollowsReading = PullHead & Readonly<{
   decisionId: string; revision: string; decisionHash: string; branch: string; baseTip: string; mergeBase: string; textHash: string;
   models: readonly [string, string]; readerFamilies: readonly [ReviewCompany, ReviewCompany]; authors: readonly string[];
+  modelEvidence: readonly [ModelEvidence, ModelEvidence];
   votes: readonly ["follows", "follows"]; readAt: string;
 }>;
 
@@ -25,11 +27,16 @@ function valid(reading: FollowsReading | null): reading is FollowsReading {
       ![reading.decisionHash, reading.textHash].every(value => typeof value === "string" && /^[a-f0-9]{64}$/u.test(value))) return false;
   return Array.isArray(reading.models) && reading.models.length === 2 && reading.models[0] !== reading.models[1] &&
     reading.models.every(model => typeof model === "string" && model.length > 0) &&
+    Array.isArray(reading.modelEvidence) && reading.modelEvidence.length === 2 &&
+    reading.modelEvidence.every((evidence, index) => evidence === "observed" ||
+      (evidence === "codex-cli-pin" && reading.readerFamilies?.[index] === "openai")) &&
     Array.isArray(reading.votes) && reading.votes.length === 2 && reading.votes.every(vote => vote === "follows") &&
     Array.isArray(reading.authors) && reading.authors.every(author => typeof author === "string" && author.length > 0) &&
     Array.isArray(reading.readerFamilies) && reading.readerFamilies.length === 2 &&
     reading.readerFamilies.every(family => REVIEW_COMPANIES.includes(family) && !reading.authors.includes(family));
 }
+
+export const openDesignDecisionProofs = (path: string) => openWalStore(path, "design decision proofs", schema);
 
 export function designDecisionCandidates(statePath: string, diagnostics: (error: unknown) => void, held = () => false) {
   const path = statePath + DESIGN_DECISION_PROOFS_SUFFIX;
@@ -42,7 +49,7 @@ export function designDecisionCandidates(statePath: string, diagnostics: (error:
   }
   return {
     put(input: string, readings: readonly FollowsReading[]): boolean {
-      return use(() => openWalStore(path, "design decision proofs", schema), db => inTransaction(db, () => {
+      return use(() => openDesignDecisionProofs(path), db => inTransaction(db, () => {
         const insert = db.prepare("INSERT INTO follows_readings VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING");
         for (const reading of readings) {
           if (!valid(reading)) throw new Error("Invalid design decision candidate");
@@ -56,7 +63,7 @@ export function designDecisionCandidates(statePath: string, diagnostics: (error:
       if (held()) return undefined;
       if (!existsSync(path)) return [];
       const repository = pull.repository.toLowerCase();
-      return use(() => new DatabaseSync(path, { readOnly: true }), db => db.prepare(
+      return use(() => new DatabaseSync(path, { readOnly: true, timeout: WAL_STORE_BUSY_TIMEOUT_MS }), db => db.prepare(
         "SELECT record FROM follows_readings WHERE repository = ? AND number = ? AND head = ?").all(repository, pull.number, pull.head)
         .map(row => {
           const reading = JSON.parse(String(row.record)) as FollowsReading | null;

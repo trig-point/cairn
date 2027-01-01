@@ -1,4 +1,4 @@
-import { comparedQuote, countsTowardPrSize, DESIGN_DECISION_MAX_WORDS_CHARS, githubMergeShaSchema } from "@cairn/contract";
+import { comparedQuote, countsTowardPrSize, DESIGN_DECISION_MAX_WORDS_CHARS, pullTitleBodyDigest, githubMergeShaSchema } from "@cairn/contract";
 import { GITHUB_COMPARE_FILE_LIMIT } from "@cairn/contract/review-history-tools";
 import { approachBriefLimit } from "@cairn/critic-harness";
 import { holdsKey } from "@cairn/corpus-core/secret-shapes";
@@ -7,7 +7,7 @@ import type { FollowsReading } from "./design-decision-candidate-store.ts";
 import type { Finding, PullReading, designDecisionReadings } from "./design-decision-readings-store.ts";
 import type { CheckedDesignDecision, readDesignDecisionsInForce } from "./design-decision-store.ts";
 import type { MergeReason, MergeStopSubject } from "@cairn/contract/lifted-stops";
-import { record, type GitHubMergeReader } from "./tracked-work-github.ts";
+import { READINESS_HEAD_QUERY, record, type GitHubMergeReader } from "./tracked-work-github.ts";
 type DesignDecisionReading = { reasons: readonly MergeReason[]; decisionsHash?: string; stillEligible?: () => boolean;
   designDecisionExcludedFiles?: string[]; designDecisionAdvisories?: string[] };
 export type PullDesignDecisionReader = (input: Readonly<{ subject: MergeStopSubject; mode: "live" | "cached"; signal: AbortSignal;
@@ -103,10 +103,11 @@ export function pullDesignDecisionReader(options: {
       [decision.entry.id, decision.entry.writtenAt, textHash, decision.check.result])]) };
   };
   const eligible = (reading: PullReading, authors: readonly string[]) => reading.kind === "not-read" || options.compliance.pullModels(authors, reading.models) !== undefined;
-  const canWarm = (key: string) => flights.size < concurrent - 1 && (backoff.get(key) ?? 0) <= Date.now();
+  const now = options.now ?? (() => new Date());
+  const canWarm = (key: string) => flights.size < concurrent - 1 && (backoff.get(key) ?? 0) <= now().getTime();
   function launch(key: string, warm: boolean | undefined, run: () => Promise<DesignDecisionReading>, waiting: DesignDecisionReading) {
     if (flights.size >= concurrent) return undefined;
-    if (warm) backoff.set(key, Date.now() + retryMs);
+    if (warm) backoff.set(key, now().getTime() + retryMs);
     if (backoff.size > retainedLimit) backoff.delete(backoff.keys().next().value!);
     const pending = run().catch(error => {
       options.diagnostics(error instanceof SyntaxError ? new Error("Invalid model JSON") : error);
@@ -122,12 +123,14 @@ export function pullDesignDecisionReader(options: {
     if (current.decisions.length === 0) return { reasons: [], decisionsHash: current.hash };
     const github = options.github;
     if (!baseTip || !pullText || !titleBodyDigest || !github) return unreadDecision("Pull request text or base could not be read");
-    const response = await github.freshSource(subject.repository.split("/")[0]!, signal, warm ? "readiness-background" : "readiness")
+    const [owner, name] = subject.repository.split("/") as [string, string];
+    const share = warm ? "readiness-background" : "readiness";
+    const response = await github.freshSource(owner, signal, share)
       .rest(`/repos/${subject.repository}/compare/${baseTip}...${subject.commit}`);
     if (signal.aborted || shutdown.signal.aborted || "failure" in response) return unreadDecision(badComparison);
     const compared = comparison(response.body, baseTip); if (!compared) return unreadDecision(badComparison);
     const ids = current.decisions.map(({ decision }) => decision.entry.id), authors = [...new Set(options.authors(subject))].sort();
-    const key = decisionHash([subject.repository.toLowerCase(), subject.number, subject.targetBranch, subject.commit, compared.base, titleBodyDigest, current.hash]);
+    const key = decisionHash(["verified-capture", subject.repository.toLowerCase(), subject.number, subject.targetBranch, subject.commit, compared.base, titleBodyDigest, current.hash]);
     const flightKey = decisionHash([key, authors]);
     const show = (reading: PullReading) => ({ ...project(reading, current.decisions, subject.commit, compared.base, titleBodyDigest),
       decisionsHash: current.hash, stillEligible: () => eligible(reading, options.authors(subject)) });
@@ -147,32 +150,54 @@ export function pullDesignDecisionReader(options: {
       const models = options.compliance.pullModels(authors); if (!models) return unreadDecision("Two independent models were not available");
       const deadline = Date.now() + DESIGN_MERGE_WAIT_MS, stopped = AbortSignal.any([shutdown.signal, AbortSignal.timeout(DESIGN_MERGE_WAIT_MS)]);
       const replies = await options.compliance.read({ kind: "pull", models, authors, instructions, prompt: input.prompt, ids, deadline }, stopped);
-      const latestAuthors = [...new Set([...authors, ...options.authors(subject)])].sort();
-      if (stopped.aborted || snapshot()?.hash !== current.hash || !options.compliance.pullModels(latestAuthors, models))
-        return unreadDecision("Design decisions or model eligibility changed during the read");
-      const findings = ids.map(id => checkVotes(id, replies, input)).filter(finding => finding !== undefined);
+      const currentAuthors = () => [...new Set([...authors, ...options.authors(subject)])].sort();
+      const eligibleNow = (families: readonly string[]) => !stopped.aborted && snapshot()?.hash === current.hash &&
+        options.compliance.pullModels(families, models) !== undefined;
+      if (!eligibleNow(currentAuthors())) return unreadDecision("Design decisions or model eligibility changed during the read");
+      const votes = replies.map(reply => reply.votes);
+      const findings = ids.map(id => checkVotes(id, votes, input)).filter(finding => finding !== undefined);
       const incomplete = findings.length !== ids.length;
       const reading: PullReading = { kind: "read", models, findings, excluded: input.excluded };
       const answer = show(reading);
       const [firstFamily, secondFamily] = models.map(pullModelFamily);
-      const readAt = (options.now?.() ?? new Date()).toISOString();
-      const follows: FollowsReading[] = incomplete || !input.complete || !firstFamily || !secondFamily ? [] :
+      const capturing = !incomplete && findings.some(finding => finding.kind === "follows");
+      let confirmed = false;
+      const [firstEvidence, secondEvidence] = replies.map(reply => reply.modelEvidence);
+      if (capturing && input.complete && firstEvidence && secondEvidence) {
+        const reply = await github.freshSource(owner, stopped, share).query({
+          query: READINESS_HEAD_QUERY.replace("baseRefOid", "baseRefOid title body"), variables: { owner, name, number: subject.number },
+        }).catch(error => { options.diagnostics(error); return undefined; });
+        if (reply !== undefined && !("failure" in reply) && reply.errors.length === 0) {
+          const repository = record(reply.data.repository), pull = record(repository?.pullRequest);
+          confirmed = typeof repository?.nameWithOwner === "string" && repository.nameWithOwner.toLowerCase() === subject.repository.toLowerCase() &&
+            pull?.state === "OPEN" && pull.headRefOid === subject.commit && pull.baseRefName === subject.targetBranch &&
+            await pullTitleBodyDigest(pull.title, pull.body) === titleBodyDigest;
+        }
+      }
+      const latestAuthors = currentAuthors();
+      const readAt = now().toISOString();
+      const follows: FollowsReading[] = !confirmed || !eligibleNow(latestAuthors) || !firstFamily || !secondFamily || !firstEvidence || !secondEvidence ? [] :
         current.decisions.flatMap(({ decision, textHash: decisionDigest }) =>
           findings.some(finding => finding.decisionId === decision.entry.id && finding.kind === "follows") ? [{
             decisionId: decision.entry.id, revision: decision.entry.writtenAt, decisionHash: decisionDigest,
             repository: subject.repository, number: subject.number, head: subject.commit, branch: subject.targetBranch,
             baseTip, mergeBase: compared.base, textHash: titleBodyDigest, models, readAt,
-            readerFamilies: [firstFamily, secondFamily], authors: latestAuthors, votes: ["follows", "follows"],
+            readerFamilies: [firstFamily, secondFamily], modelEvidence: [firstEvidence, secondEvidence], authors: latestAuthors, votes: ["follows", "follows"],
           }] : []);
-      if (!incomplete && options.cache.putPull(key, reading, follows)) retained.delete(key);
+      const writable = !incomplete && (!capturing || follows.length > 0);
+      const saved = writable && options.cache.putPull(key, reading, follows);
+      if (saved) retained.delete(key);
       else {
-        backoff.delete(flightKey);
+        if (writable) backoff.delete(flightKey);
         if (answer.reasons.some(({ kind }) => kind === "design-decision")) {
           retained.set(key, reading);
           if (retained.size > retainedLimit) retained.delete(retained.keys().next().value!);
         }
       }
-      return incomplete ? { ...answer, reasons: [...answer.reasons, ...unreadDecision(verdictFailure).reasons] } : answer;
+      if (incomplete) return { ...answer, reasons: [...answer.reasons, ...unreadDecision(verdictFailure).reasons] };
+      return capturing && !saved
+        ? { ...answer, designDecisionAdvisories: [...answer.designDecisionAdvisories ?? [], "Could not save the design decision reading"] }
+        : answer;
     };
     const pending = flights.get(flightKey) ?? (mode === "live" || (warm && canWarm(flightKey)) ? launch(flightKey, warm, run, waiting) : undefined);
     return mode === "cached" || pending === undefined ? waiting : await waitFor(signal, pending) ?? unreadDecision("Design decision reading timed out");
