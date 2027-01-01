@@ -487,7 +487,10 @@ void test("CAI-8262 another failure or unconfirmed cleanup never retries", async
   const { home, saved, log, report } = await autoDefaultFixture(context);
   for (const scenario of ["other", "cleanup"] as const) {
     const current = structuredClone(report);
-    if (scenario === "other") current.verification.plane.failure.code = "folder-trust";
+    if (scenario === "other") {
+      current.verification.plane.failure.code = "folder-trust";
+      current.verification.plane.results[0]!.code = "folder-trust";
+    }
     else current.verification.plane.results[0]!.cleanup = "unconfirmed";
     await writeFile(saved, JSON.stringify(current));
     let calls = 0;
@@ -500,9 +503,18 @@ void test("CAI-8262 another failure or unconfirmed cleanup never retries", async
 void test("CAI-8262 the question on the second check fails machine-check", async context => {
   const { home, saved, log, report } = await autoDefaultFixture(context);
   await writeFile(saved, JSON.stringify(report));
-  let calls = 0;
-  await assert.rejects(oneComputerMachineCheck("machine-check", log, home, true, "claude", () => { calls += 1; return Promise.resolve({ code: 1, output: `Check output: ${saved}\n` }); }), /machine-check exited 1/u);
-  assert.equal(calls, 2);
+  for (const settings of ["valid", "missing"] as const) {
+    await writeFile(join(home, ".claude.json"), JSON.stringify({ hasCompletedOnboarding: true }));
+    if (settings === "missing") await rm(join(home, ".claude", "settings.json"));
+    let calls = 0;
+    await assert.rejects(oneComputerMachineCheck("machine-check", log, home, true, "claude", () => { calls += 1; return Promise.resolve({ code: 1, output: `Check output: ${saved}\n` }); }), (error: unknown) => {
+      assert.ok(error instanceof Error);
+      assert.match(error.message, /machine-check exited 1/u);
+      assert.match(error.message, /machine-check: question asked and named, retry failed/u);
+      return true;
+    }, settings);
+    assert.equal(calls, 2);
+  }
 });
 
 void test("CAI-8262 only the Claude Mac guest machine check retries", async context => {

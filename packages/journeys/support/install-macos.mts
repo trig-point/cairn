@@ -615,15 +615,18 @@ export async function oneComputerMachineCheck(stage: string, privateLog: string,
   if (!record(state)) throw new Error(`${stage}: Claude state ${statePath} is not an object`);
   // This marker represents a simulated earlier answer and keeps Manual mode in place.
   await writeFile(statePath, `${JSON.stringify({ ...state, hasSeenAutoDefaultNudge: true }, null, 2)}\n`);
-  const second = await check();
-  const secondFailure = await keepMachineCheck(stage, second, privateLog).then(() => undefined, (error: unknown) => ({ error }));
+  try { await keepMachineCheck(stage, await check(), privateLog); }
+  catch (error) {
+    const message = `${stage}: question asked and named, retry failed`;
+    if (error instanceof Error) { error.message = `${message}: ${error.message}`; throw error; }
+    throw new Error(message, { cause: error });
+  }
   const settingsPath = join(homeDirectory, ".claude", "settings.json");
   let settings: unknown;
   try { settings = JSON.parse(await readFile(settingsPath, "utf8")); }
   catch (error) { throw new Error(`${stage}: cannot read Claude settings ${settingsPath}`, { cause: error }); }
   const permissions = record(settings) ? settings.permissions : undefined;
   if (!record(permissions) || permissions.defaultMode !== "default") throw new Error(`${stage}: Claude permission mode is not Manual`);
-  if (secondFailure) throw secondFailure.error;
   return "asked and named";
 }
 
