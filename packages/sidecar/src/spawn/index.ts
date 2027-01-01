@@ -181,7 +181,7 @@ export type SpawnRequester = Readonly<{
   /** Claims a repository and its newest pull request number. For managed starts only: an unmanaged one may run unchecked. */
   onboarding?: OnboardingClaim;
   checkPlacement?: () => void;
-  checkDecision?: () => void;
+  checkDecision?: (cairnAgentId?: string) => void;
   recheckWorkspace?: () => Promise<void>;
   reservation?: LaneReservation;
   launchRecord?: AgentLaunchRecord;
@@ -1026,9 +1026,10 @@ export class SpawnHandler {
       const result = await this.spawn(message, {
         ownerId: "harness-switch", requestId: id, operator: true, waitingStart: request, profile: null, expectedRepository: request.repository,
         profileException: kind === "muse" ? "muse" : "unmanaged",
-        checkDecision: () => {
-          if (!isDeepStrictEqual(readSource(), request)) throw new SpawnDecisionRefusal(
-            this.preSendError(message, "spawn-failed", "Source agent, folder or permission changed"));
+        checkDecision: (cairnAgentId) => {
+          if (cairnAgentId === source.cairnAgentId || !isDeepStrictEqual(readSource(), request)) throw new SpawnDecisionRefusal(
+            this.preSendError(message, "spawn-failed", cairnAgentId === source.cairnAgentId
+              ? "Replacement identity matches source" : "Source agent, folder or permission changed"));
         },
       }, undefined, undefined);
       if (result.type === "error") {
@@ -1501,8 +1502,8 @@ export class SpawnHandler {
     if (copy.kind === "copy") message = { ...message, workingDirectory: folder };
     const time = copy.kind === "copy" || design !== undefined ? left() : Infinity;
     const startBy = time === Infinity ? undefined : this.#clock() + Math.min(this.#startTimeoutMs, time);
-    const checkDecision = () => {
-      spawnRequester.checkDecision?.();
+    const checkDecision = (cairnAgentId?: string) => {
+      spawnRequester.checkDecision?.(cairnAgentId);
       const reply = design?.check();
       if (reply !== undefined) throw new SpawnDecisionRefusal(reply);
     };
@@ -2198,9 +2199,10 @@ export class SpawnHandler {
     delivery?: SpawnDelivery,
   ): Promise<StartOutcome> {
     let dispatch: string | undefined;
-    const cairnAgentId = requester.startOnly === undefined ? this.#mintCairnAgentId() : undefined;
-    if (cairnAgentId !== undefined) requester.onCairnAgentId?.(message.nodeId, cairnAgentId);
     requester.checkDecision?.();
+    const cairnAgentId = requester.startOnly === undefined ? this.#mintCairnAgentId() : undefined;
+    requester.checkDecision?.(cairnAgentId);
+    if (cairnAgentId !== undefined) requester.onCairnAgentId?.(message.nodeId, cairnAgentId);
     const startPromise = this.#port.startAgent(message.nodeId, createdPane, {
       name: message.name,
       kind: message.kind,

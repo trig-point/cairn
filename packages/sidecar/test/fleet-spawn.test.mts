@@ -72,6 +72,7 @@ void test("a waiting harness start shares one management slot and recovers a los
     { kind: "wait", screen: [rule, " › a draft", rule].join("\n"), sessionless: true, working: true },
     { kind: "wait", screen: empty, working: true },
     { kind: "waiting", screen: empty, acknowledged: true },
+    { kind: "refused", screen: "", sameIdentity: true },
     { kind: "refused", screen: "", changed: true },
     { kind: "refused", screen: "", changedBeforeCreate: true },
     { kind: "refused", screen: "", permissionUnknown: true },
@@ -89,7 +90,7 @@ void test("a waiting harness start shares one management slot and recovers a los
       assert.deepEqual(harness.dispatcher.actions, []);
       return true;
     }
-    if ("changed" in row || "changedBeforeCreate" in row || "permissionUnknown" in row || "noRepository" in row || "codexSource" in row) {
+    if ("changed" in row || "changedBeforeCreate" in row || "permissionUnknown" in row || "noRepository" in row || "codexSource" in row || "sameIdentity" in row) {
       const answer = await handler.startWaiting(replacementId, source, "codexSource" in row ? "claude" : "codex");
       assert.equal(answer.kind, "refused", JSON.stringify(answer));
       if ("codexSource" in row || "permissionUnknown" in row) {
@@ -144,7 +145,7 @@ void test("a waiting harness start shares one management slot and recovers a los
       const handler = new SpawnHandler({ accountRefusalFor: () => undefined, machines: { isConnected: () => true },
         port: harness.port, reservations: pool, directoryResolver,
         recordLaunch: (nodeId, paneId, launch) => pool.describeLaunch(nodeId, paneId, launch),
-        startTimeoutMs: 5_000, readinessTimeoutMs: 1_000, daemonCallTimeoutMs: 1_000, mintCairnAgentId: () => newCairnId });
+        startTimeoutMs: 5_000, readinessTimeoutMs: 1_000, daemonCallTimeoutMs: 1_000, mintCairnAgentId: () => "sameIdentity" in row ? source.cairnAgentId : newCairnId });
       if ("changed" in row) harness.dispatcher.onDispatch = action => {
         if (action === "workspace.create") harness.records.emit({ ...listedSource, record: { ...listedSource.record, live_permission_mode: "plan" } });
       };
