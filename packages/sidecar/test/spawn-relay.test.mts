@@ -1165,8 +1165,14 @@ void test("a rejected prompt with no write reports started without delivery", { 
   assert.deepEqual([leases.heldLeases(), listeners.size], [[], 0]);
 });
 
+const AUTO_DEFAULT_SCREEN = `Make auto mode your default permission mode${String.fromCharCode(63)}\n❯ Yes, set auto mode as my default permission mode`;
+
 void test("readiness timeout reports only public startup reasons from one pane read", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
   for (const [screen, reasonCode] of [
+    [AUTO_DEFAULT_SCREEN, "claude-auto-default"],
+    [`Claude Code: log in\n${AUTO_DEFAULT_SCREEN}`, "claude-auto-default"],
+    ["auto mode on", "startup-unrecognized"],
+    ["The conversation discusses auto mode", "startup-unrecognized"],
     ["Do you trust the files in this folder? Yes, I trust this folder", "folder-trust"],
     ["Do you trust this workspace?\nWorkspace: /tmp/project\n1 Trust and continue\n2 Quit", "folder-trust"],
     ["Detected a custom API key. Do you want to use this key?", "custom-api-key"],
@@ -1325,6 +1331,7 @@ void test("a person-only startup gate ends the start once two reads agree, and a
   const museWorkspaceGate = "Do you trust this workspace?\nWorkspace: /tmp/project\n1 Trust and continue\n2 Quit";
   const shell = "dev@synthetic-mac workspace % ";
   for (const [screens, earlyReason] of [
+    [[AUTO_DEFAULT_SCREEN, AUTO_DEFAULT_SCREEN], "claude-auto-default"],
     [[HOOKS_GATE_SCREEN, HOOKS_GATE_SCREEN], "hooks-review"],
     [[HOOKS_GATE_SCREEN, folderGate, HOOKS_GATE_SCREEN, HOOKS_GATE_SCREEN], "hooks-review"],
     [[museWorkspaceGate, museWorkspaceGate], "folder-trust"],

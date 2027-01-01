@@ -2,7 +2,7 @@ import { agentSpawnManagedSchema, agentSpawnPlacementSchema } from "../src/gener
 import assert from "node:assert/strict";
 import test from "node:test";
 import fc from "fast-check";
-import { managedRoutesSchema, parseConnectorAgentSpawn, parseSpawnRelayRequest, parseSpawnRelayReply, MAX_SPAWN_RELAY_BYTES } from "../src/fleet/spawn-relay.ts";
+import { SPAWN_PERSON_GATE_REASONS, managedRoutesSchema, parseConnectorAgentSpawn, parseSpawnRelayRequest, parseSpawnRelayReply, MAX_SPAWN_RELAY_BYTES } from "../src/fleet/spawn-relay.ts";
 import { parseConnectorFrame, parseSidecarFrame, serializeFrame, type SidecarToConnectorFrame } from "../src/fleet/uplink-wire.ts";
 const request = { relay: 1, nodeId: "target", name: "lane", kind: "claude", workingDirectory: "/work", oneShot: false, firstPrompt: "brief" } as const;
 
@@ -71,12 +71,13 @@ void test("ordinary relay requests and frames enforce the lane ticket key", () =
 const identifier = fc.string({ minLength: 1, maxLength: 80 }), connectorSpawnType = "connector.agent.spawn";
 void test("startup reason codes survive both codecs and reject private or malformed values", () => {
   const facts = { relay: 1, outcome: "started-not-delivered", nodeId: "target", agentId: "agent", occurrenceId: "new", paneId: "pane" };
-  for (const reasonCode of ["folder-trust", "custom-api-key", "hooks-review", "claude-onboarding", "claude-theme-selection", "claude-login", "claude-welcome", "agent-command-not-found", "shell-prompt", "codex-sign-in", "startup-unrecognized", "pane-read-unavailable"]) {
+  for (const reasonCode of ["claude-auto-default", "folder-trust", "custom-api-key", "hooks-review", "claude-onboarding", "claude-theme-selection", "claude-login", "claude-welcome", "agent-command-not-found", "shell-prompt", "codex-sign-in", "startup-unrecognized", "pane-read-unavailable"]) {
     const reply = { ...facts, reasonCode };
     assert.deepEqual(parseSpawnRelayReply(JSON.stringify(reply)), reply);
     const frame = { type: "connector.agent.spawn.reply", requestId: "request", result: reply };
     assert.deepEqual(parseSidecarFrame(JSON.stringify(frame)), frame);
   }
+  assert.ok(SPAWN_PERSON_GATE_REASONS.some(reason => reason === ("claude-auto-default" as string)));
   for (const reasonCode of ["PRIVATE-PANE-TEXT", "", null, {}, 1]) {
     const reply = { ...facts, reasonCode };
     assert.throws(() => parseSpawnRelayReply(JSON.stringify(reply)), /spawn-relay-invalid-fields/u);

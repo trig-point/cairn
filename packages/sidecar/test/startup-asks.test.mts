@@ -146,6 +146,20 @@ void test("an agent still stuck after 120 seconds raises one ask that names the 
   assert.ok(!JSON.stringify(shown).includes(SECRET));
 });
 
+void test("the auto default question raises an ask without quoting its screen", async context => {
+  const screen = `${SECRET}\nMake auto mode your default permission mode${String.fromCharCode(63)}\n❯ Yes, set auto mode as my default permission mode`;
+  const live = await world(context, { screen, feedScreen: screen });
+  live.list(asking());
+  await live.pass(0);
+  await live.pass(120_000);
+  const [ask, ...others] = live.open();
+  assert.equal(others.length, 0);
+  assert.ok(ask);
+  const shown = await live.detail(ask.id);
+  assert.equal(shown.body, "Asking about auto mode");
+  assert.ok(!JSON.stringify(shown).includes(SECRET));
+});
+
 void test("an agent that is ready in time, or that Cairn did not start, raises no ask", async context => {
   for (const [name, agent, started] of [
     ["a session", rawAgent("lane", { agent_status: "working" }), true],
