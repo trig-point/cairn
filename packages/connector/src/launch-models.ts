@@ -852,7 +852,8 @@ export class LaunchModelProbe {
     this.#codexFastModels = new Set((run.kind === "output" ? catalogModels(run.stdout) ?? [] : []).flatMap(model => {
       const { slug, service_tiers: tiers } = (model ?? {}) as { slug?: unknown; service_tiers?: unknown };
       return typeof slug === "string" && /^gpt-6(?:[.-]|$)/u.test(slug)
-        && Array.isArray(tiers) && tiers.some(tier => tier?.id === "priority") ? [slug] : [];
+        && Array.isArray(tiers) && tiers.some((tier: unknown) => typeof tier === "object" && tier !== null
+          && "id" in tier && tier.id === "priority") ? [slug] : [];
     }));
     const codex = run.kind === "output" ? parseCodexCatalog(run.stdout) : undefined;
     if (codex !== undefined) {
