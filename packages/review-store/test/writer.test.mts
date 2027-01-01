@@ -4428,14 +4428,14 @@ void test("Grok 5 votes independently of the older Grok reviewer and its HOLD ca
   assert.equal(record({ runId: shipRun, commit: "f".repeat(40),
     seats: [seats[0], seats[2], panelSeat(grok5Review, "VERDICT: SHIP")] }).status, "recorded");
   assert.deepEqual(decide(shipRun).count?.counted, { ship: 3, hold: 0 });
-  assert.equal((call("review_run_read", { repository: "owner/repo", commit }).count as ReturnType<typeof countReview>).version, 8);
+  assert.equal((call("review_run_read", { repository: "owner/repo", commit }).count as unknown as ReturnType<typeof countReview>).version, 8);
 
   const grokCommit = "e".repeat(40);
   const onlyGrok = { machine: "one", runId: "only-grok" };
   const silentGrok = { machine: "one", runId: "silent-grok" };
   assert.equal(record({ runId: onlyGrok.runId, commit: grokCommit, seats: [panelSeat(grok5Review, "VERDICT: SHIP")] }).status, "recorded");
   assert.equal(record({ runId: silentGrok.runId, commit: grokCommit, seats: [panelSeat(grok5Review, "No verdict")] }).status, "recorded");
-  const unrecorded = call("review_run_read", { repository: "owner/repo", commit: grokCommit }).count as ReturnType<typeof countReview>;
+  const unrecorded = call("review_run_read", { repository: "owner/repo", commit: grokCommit }).count as unknown as ReturnType<typeof countReview>;
   assert.deepEqual(unrecorded.unrecordedRuns, [onlyGrok]);
   assert.deepEqual([...readStoredRunSlices(sql, [onlyGrok, silentGrok]).values()].map(({ runId }) => runId), [onlyGrok.runId]);
   assert.equal(decide(onlyGrok.runId).status, "recorded");
@@ -4468,7 +4468,7 @@ void test("review storage distinguishes author exclusion from missing setup", (c
     const seats = [panelSeat(grok5Review, "", { status: "unavailable", reason })];
     assert.equal(call("review_run_record", panelRun({ runId, seats, setUp })).status, "recorded");
     const { run } = call("review_run_read", { machine: "one", runId });
-    const stored = run as { setUp: unknown; seats: { verdict: unknown; reason: string }[] };
+    const stored = run as unknown as { setUp: unknown; seats: { verdict: unknown; reason: string }[] };
     assert.deepEqual(stored.setUp, setUp);
     assert.deepEqual([stored.seats[0]?.verdict, stored.seats[0]?.reason], [null, reason]);
   }
