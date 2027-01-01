@@ -135,7 +135,7 @@ export function designDecisionDisposition(options: Options): Handler {
         if (project == null || connectionId === undefined) return { state: "done" };
         const store = options.trackedStore();
         if (store === undefined) return { state: "unread" };
-        const matchedProject = project as TicketProject;
+        const matchedProject = project;
         const items = store.listItems().filter((item) => item.projectRef.connectionId === connectionId
           && (matchesTrackedProject(store, item, matchedProject.id) || matchesTrackedProject(store, item, matchedProject.slugId)));
         const workflows = items.map((item) => resolvePostMerge(item, loadItemEvidence(store, item)));
