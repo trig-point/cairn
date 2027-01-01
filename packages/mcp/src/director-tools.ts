@@ -5,11 +5,10 @@
 import {execFile} from "node:child_process";
 import {randomUUID} from "node:crypto";
 import {normalizeTicketKey} from "@cairn/contract/tracked-work";
-import {filterDirectedProjects} from "@cairn/contract/tracked-work-page";
+import {filterDirectedProjects, trackedWorkReadyAllSchema} from "@cairn/contract/tracked-work-page";
 import {isAbsolute} from "node:path";
 import {fileURLToPath} from "node:url";
 import {promisify} from "node:util";
-import {z as zod} from "zod";
 import {modelSettingsAnswer, readLaneModelSettings} from "./lane-model-settings.ts";
 import {CAIRN_TOOLS, laneModelSettingsWriteSchema, reviewModelSettingsToolInput, type LaneModelSettingsAnswer} from "@cairn/contract";
 import {readReviewModelSettings} from "@cairn/connector";
@@ -1356,7 +1355,7 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 			"With list set to board, and no name, it returns for each project the board setting names every open next step or stop (a project over the limit is marked so, without entries), " +
 			"under after what the host saw on the ticket after each step of the week, without judging it, " +
 			"the share of the last 7 days that was recorded, and the stops of those days counted by type.",
-		inputSchema: railEntrySchema.shape.project.unwrap().pick({name: true}).extend({list: reviewTokensListRequestSchema.shape.list.or(boardListRequestSchema.shape.list), all: zod.boolean()}).partial(),
+		inputSchema: railEntrySchema.shape.project.unwrap().pick({name: true}).extend({list: reviewTokensListRequestSchema.shape.list.or(boardListRequestSchema.shape.list), all: trackedWorkReadyAllSchema}).partial(),
 		annotations: {readOnlyHint: true},
 	}, ({name, list, all}) => list === undefined ? readReady(options, name, all) : readList(options, list));
 	registrar.registerTool("directed_crews_read", {

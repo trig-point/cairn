@@ -278,6 +278,8 @@ export const railEntrySchema = zod.object({
 }).strict();
 export type RailEntry = zod.output<typeof railEntrySchema>;
 
+export const trackedWorkReadyAllSchema = zod.boolean();
+
 export function filterDirectedProjects(rail: readonly RailEntry[], crews: readonly string[]) {
   const names = new Set(crews);
   const projects = rail.filter(entry => entry.namedOrchestrator !== undefined && names.has(entry.namedOrchestrator.name));
