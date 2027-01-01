@@ -12,7 +12,7 @@ export const REVIEW_MODEL_SETTINGS_UNSET = "unset";
 const COMPANY_NAMES: readonly (readonly [RegExp, ReviewCompany])[] = [
   [/^(?:gpt|codex)-/u, "openai"], [/^claude-/u, "anthropic"], [/^gemini-/u, "google"], [/^glm-/u, "zhipu"],
   [/^deepseek-/u, "deepseek"], [/^kimi-/u, "moonshot"], [/^minimax-/u, "minimax"], [/^(?:ember|ergo)-/u, "ember"],
-  [/^qwen/u, "alibaba"], [/^muse-/u, "meta"], [/^grok-/u, "xai"], [/^mimo-/u, "xiaomi"],
+  [/^qwen/u, "alibaba"], [/^muse-/u, "meta"], [/^grok(?:-|$)/u, "xai"], [/^mimo-/u, "xiaomi"],
 ];
 
 export function modelName(model: string): string {
