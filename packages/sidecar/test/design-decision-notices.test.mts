@@ -134,13 +134,23 @@ void test("unbuilt decisions reach the writer's crew and only its director", asy
     }
     return registered.itemId;
   }
-  const itemId = trackedProject("project", "FOX-1"), otherItemId = trackedProject("other", "FOX-2");
+  const itemId = trackedProject("project", "FOX-1"), otherItemId = trackedProject("other", "FOX-2"), thirdItemId = trackedProject("third", "FOX-3");
+  const sharedPlan = { repository: "sample/project", changeId: "change" };
   const reader = { readDecisionTicketStates: (keys: readonly string[]) => Promise.resolve({ reads: new Map(keys.map(key => [key, { kind: "read", state: "canceled" }])) }) };
   try {
     source.open(1); manager.open(1); manager.emit(agentList([director]));
     const scenarios = [
       { name: "directed", crews: ["crew-one"], expected: ["session-crew", "session-director"] },
       { name: "foreign", crews: [], expected: ["session-crew"] },
+      { name: "listed writer without orchestrator", crews: [], expected: ["session-crew"], unparented: true },
+      { name: "same names on another machine", crews: ["crew-one"], expected: ["session-crew", "session-director"], duplicateMachine: true },
+      { name: "same writer name on one machine", crews: [], expected: [], duplicateWriter: true },
+      { name: "writer roster missing", crews: [], expected: [], missingRoster: true },
+      { name: "parent links unreadable", crews: [], expected: [], unreadParent: true },
+      { name: "parent roster unreadable with a saved link", crews: [], expected: [], unreadParentWithLink: true },
+      { name: "tracked store unreadable", crews: [], expected: [], gone: true, missingStore: true },
+      { name: "several crews share a repository", crews: ["crew-one"], expected: ["session-director"], gone: true, shared: true, twoCrews: true, unknown: true },
+      { name: "abandoned project", crews: [], expected: ["session-director"], gone: true, abandoned: true, unknown: true },
       { name: "gone writer, foreign project", crews: [], expected: ["session-crew"], gone: true },
       { name: "gone writer, directed project", crews: ["crew-one"], expected: ["session-crew", "session-director"], gone: true },
       { name: "gone writer, directed offline crew", crews: ["crew-one"], expected: ["session-director"], gone: true, offline: true },
@@ -151,36 +161,91 @@ void test("unbuilt decisions reach the writer's crew and only its director", asy
       { name: "gone writer, unreadable crews", crews: ["crew-one"], expected: ["session-crew"], gone: true, unread: true },
       { name: "gone writer, project without crew", crews: ["crew-one"], expected: ["session-director"], gone: true, unnamed: true, unknown: true },
       { name: "unknown writer", crews: [], expected: ["session-director"], unknown: true },
-      { name: "duplicate crew", crews: ["crew-one"], expected: ["session-director"], duplicate: true, unknown: true },
+      { name: "duplicate crew", crews: ["crew-one"], expected: [], duplicate: true },
       { name: "unreadable crews", crews: ["crew-one"], expected: ["session-crew"], unread: true },
+      { name: "project membership unreadable", crews: [], expected: [], gone: true, unreadMembership: true },
+      { name: "project membership confirmed absent", crews: [], expected: ["session-director"], gone: true, membershipAbsent: true, unknown: true },
     ] as const;
+    function laneFor(scenario: typeof scenarios[number]) {
+      if ("unparented" in scenario) return { ...lane, parent_agent_id: null };
+      if ("unreadParent" in scenario) return { ...lane, parent_agent_id: null, dispatch_roster_unavailable: true };
+      if ("unreadParentWithLink" in scenario) return { ...lane, dispatch_roster_unavailable: true };
+      return lane;
+    }
     function rowsFor(scenario: typeof scenarios[number]) {
-      return "offline" in scenario ? [] : [crew, ...("gone" in scenario ? [] : [lane]),
+      return "offline" in scenario ? [] : [crew, ...("gone" in scenario ? [] : [laneFor(scenario)]),
         ...("twoCrews" in scenario ? [rawAgent("other", { name: "crew-two", role: "orchestrator" })] : []),
+        ...("duplicateWriter" in scenario ? [rawAgent("duplicate-writer", { name: "writer", role: "lane" })] : []),
         ...("duplicate" in scenario ? [rawAgent("duplicate", { name: "crew-one", role: "orchestrator" })] : [])];
     }
     function ticketsFor(scenario: typeof scenarios[number]) {
-      return "earlier" in scenario ? ["FOX-2", "FOX-1"] : "twoCrews" in scenario ? ["FOX-1", "FOX-2"]
-        : "unknown" in scenario && !("duplicate" in scenario) && !("unnamed" in scenario) ? ["FOX-2"] : ["FOX-1"];
+      if ("shared" in scenario) return ["FOX-1"];
+      if ("earlier" in scenario) return ["FOX-2", "FOX-1"];
+      if ("twoCrews" in scenario) return ["FOX-1", "FOX-2"];
+      if ("unknown" in scenario && !("duplicate" in scenario) && !("unnamed" in scenario) && !("abandoned" in scenario) && !("membershipAbsent" in scenario)) return ["FOX-2"];
+      if ("missingRoster" in scenario || "missingStore" in scenario || "unreadMembership" in scenario) return ["FOX-2"];
+      return ["FOX-1"];
+    }
+    function prepareScenario(scenario: typeof scenarios[number]): string | undefined {
+      source.emit(agentList(rowsFor(scenario)));
+      manager.emit(agentList([director, ...("duplicateMachine" in scenario ? [rawAgent("remote-writer", { name: "writer", role: "lane" }), rawAgent("remote-crew", { name: "crew-one", role: "orchestrator" })] : [])]));
+      assert.equal(store.setOrchestratorName(itemId, "unnamed" in scenario || "shared" in scenario ? null : "crew-one").kind, "saved");
+      assert.equal(store.setOrchestratorName(otherItemId, "twoCrews" in scenario || "shared" in scenario ? "crew-two" : null).kind, "saved");
+      assert.equal(store.setOrchestratorName(thirdItemId, "shared" in scenario ? "crew-one" : null).kind, "saved");
+      for (const trackedId of [itemId, otherItemId, thirdItemId]) {
+        assert.equal(store.updateInputs(trackedId, store.item(trackedId)!.version, { abandoned: trackedId === itemId && "abandoned" in scenario,
+          keelSource: "shared" in scenario ? sharedPlan : null }).kind, "updated");
+      }
+      let unreadId: string | undefined;
+      if ("unreadMembership" in scenario) {
+        const unreadProject = store.register({ projectRef: { connectionId: "tracker", externalId: "unread-project" }, words: "Other project", tier: "now", doneCheck: { kind: "merged-prs" } });
+        assert.ok(unreadProject.kind === "registered"); unreadId = unreadProject.itemId;
+      }
+      if ("membershipAbsent" in scenario) {
+        const begun = store.beginRefresh({ connectionId: "tracker", externalId: "project" }, { role: "membership" }, at);
+        assert.ok(begun.kind === "begun");
+        assert.equal(store.commitRefresh(begun.ticket, { readAt: at, sourceChangedAt: null, outcome: "absent" }).kind, "accepted");
+      }
+      if ("missingRoster" in scenario) source.close("test feed lost");
+      return unreadId;
     }
     async function verifyScenario(scenario: typeof scenarios[number]) {
-      source.emit(agentList(rowsFor(scenario)));
-      assert.equal(store.setOrchestratorName(itemId, "unnamed" in scenario ? null : "crew-one").kind, "saved");
-      assert.equal(store.setOrchestratorName(otherItemId, "twoCrews" in scenario ? "crew-two" : null).kind, "saved");
+      const unreadId = prepareScenario(scenario);
       const tickets = ticketsFor(scenario);
       const entry: CheckedDesignDecision = { entry: { id: scenario.name, tickets, words: "Words", covers: "work", proof: "test", node: source.nodeId,
         writtenBy: "gone" in scenario || ("unknown" in scenario && !("duplicate" in scenario)) ? "missing" : "writer", receipt: { kind: "none", reason: "test", conversation: "test" }, writtenAt: "date", saidAt: "date" }, check: { result: "found" } };
       let current = entry;
       let unread = "unread" in scenario;
       const sent: { sessionId: string; text: string; receipts: NoticeReceipts }[] = [], errors: unknown[] = [];
-      const notices = designDecisionNotices({ statePath: join(folder, scenario.name), decisions: () => ({ kind: "read", decisions: [current] }),
-        recipients: subject => crewNoticeTargets(feed, subject, () => designation, () => { if (unread) throw new Error("Crew list unreadable"); return scenario.crews; }, store, error => errors.push(error)),
+      const make = () => designDecisionNotices({ statePath: join(folder, scenario.name), decisions: () => ({ kind: "read", decisions: [current] }),
+        recipients: subject => crewNoticeTargets(feed, subject, () => designation, () => { if (unread) throw new Error("Crew list unreadable"); return scenario.crews; }, "missingStore" in scenario ? undefined : store, error => errors.push(error)),
         reports: { submitNotice: (target, text, receipts) => { assert.ok(receipts); sent.push({ sessionId: target.sessionId, text, receipts }); } }, diagnostics: error => errors.push(error) });
+      let notices = make();
       const poll = () => notices(() => ({ reader } as never), new AbortController().signal);
       await poll();
       assert.deepEqual(sent.map(notice => notice.sessionId), scenario.expected, scenario.name);
       assert.equal(sent.some(notice => notice.text.includes("No crew could be determined")), "unknown" in scenario, scenario.name);
-      for (const notice of sent) notice.receipts.written();
+      if (scenario.name === "foreign") {
+        assert.equal(sent[0]!.receipts.wanted?.(), true);
+        source.emit(agentList([rawAgent("replacement", { name: "crew-one", role: "orchestrator" }), lane]));
+        assert.equal(sent[0]!.receipts.wanted?.(), false);
+        sent[0]!.receipts.settled("not-written");
+        source.emit(agentList([crew, lane]));
+        await poll();
+        assert.equal(sent.length, 2);
+        assert.equal(sent[1]!.receipts.wanted?.(), true);
+        sent[1]!.receipts.written();
+        notices = make(); await poll(); assert.equal(sent.length, 2);
+      } else {
+        for (const notice of sent) notice.receipts.written();
+      }
+      if ("missingRoster" in scenario) {
+        const database = new DatabaseSync(join(folder, scenario.name) + DESIGN_DECISION_NOTICES_SUFFIX);
+        try { assert.equal(database.prepare("SELECT count(*) AS total FROM notices").get()?.total, 0); } finally { database.close(); }
+        source.open(2); source.emit(agentList([crew, lane]));
+        await poll();
+        assert.deepEqual(sent.map(notice => notice.sessionId), ["session-crew"]);
+      }
       if (unread) {
         assert.ok(errors.length > 0);
         unread = false;
@@ -188,13 +253,14 @@ void test("unbuilt decisions reach the writer's crew and only its director", asy
         assert.deepEqual(sent.map(notice => notice.sessionId), ["session-crew", "session-director"]);
       }
       await poll();
-      assert.equal(sent.length, scenario.expected.length + ("unread" in scenario ? 1 : 0), scenario.name);
+      assert.equal(sent.length, scenario.expected.length + ("unread" in scenario || "missingRoster" in scenario || scenario.name === "foreign" ? 1 : 0), scenario.name);
       if ("offline" in scenario && scenario.crews.length === 0) {
         assert.equal(errors.filter(error => /not sent.*foreign/u.test(String(error))).length, 1);
         current = { ...entry, entry: { ...entry.entry, tickets: ["FOX-1", "FOX-2"] } };
         await poll(); await poll();
         assert.equal(errors.filter(error => /not sent.*foreign/u.test(String(error))).length, 2);
       }
+      if (unreadId !== undefined) assert.equal(store.updateInputs(unreadId, store.item(unreadId)!.version, { abandoned: true }).kind, "updated");
     }
     for (const scenario of scenarios) await verifyScenario(scenario);
   } finally { feed.close(); store.close(); }

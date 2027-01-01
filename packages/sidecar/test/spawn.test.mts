@@ -2070,18 +2070,34 @@ void test("decision start notices follow the starting crew and its tracked proje
       { name: "web project with unlisted crew", subject: "web-missing", directed: true, late: false, expected: ["session-director"] },
       { name: "gone agent with offline foreign crew", subject: "gone", directed: false, late: true, expected: [], foreignOffline: true },
       { name: "web project has no crew", subject: "web-unnamed", directed: true, late: false, expected: ["session-director"], unknown: true },
+      { name: "project store unreadable", subject: "web", directed: true, late: false, expected: [], missingStore: true },
+      { name: "source roster unreadable", subject: "lost", directed: true, late: false, expected: [], missingRoster: true },
       { name: "director starts", subject: "director", directed: false, late: false, expected: ["session-director"] },
       { name: "unknown crew", subject: "unknown", directed: false, late: false, expected: ["session-director"], unknown: true },
       { name: "unreadable list", subject: "crew", directed: false, late: false, expected: ["session-crew"], unread: true },
       { name: "unreadable director", subject: "crew", directed: true, late: false, expected: ["session-crew"], unreadDirector: true },
-      { name: "ambiguous crew", subject: "duplicate", directed: true, late: false, expected: ["session-director"], unknown: true },
+      { name: "crew identified by agent ID", subject: "duplicate", directed: true, late: false, expected: ["session-crew", "session-director"] },
       { name: "no receiver", subject: "unknown", directed: false, late: false, expected: [], noReceiver: true },
     ] as const;
+    function finishScenario(scenario: typeof scenarios[number], errors: readonly unknown[]) {
+      if ("unread" in scenario || "unreadDirector" in scenario) assert.ok(errors.length > 0, scenario.name);
+      if ("noReceiver" in scenario) assert.ok(errors.some(error => String(error).includes("not sent")), scenario.name);
+      if ("foreignOffline" in scenario) assert.ok(errors.some(error => /not sent.*foreign/u.test(String(error))), scenario.name);
+      if ("missingStore" in scenario || "missingRoster" in scenario) assert.ok(errors.some(error => String(error).includes("not sent")), scenario.name);
+      if ("missingRoster" in scenario) source.open(2);
+    }
+    function sourceForScenario(scenario: typeof scenarios[number]) {
+      if (scenario.subject === "director") return { via: "command" as const, machine: manager.nodeId, agent: "director" };
+      if (scenario.subject === "unknown" || scenario.subject === "gone" || scenario.subject === "lost")
+        return { via: "command" as const, machine: source.nodeId, agent: "missing" };
+      return undefined;
+    }
     function verifyScenario(scenario: typeof scenarios[number]) {
       const missing = scenario.subject === "web-missing" || scenario.subject === "gone";
-      assert.equal(store.setOrchestratorName(itemId, scenario.subject === "web-unnamed" ? null : missing ? "missing-crew" : "crew-one").kind, "saved");
+      assert.equal(store.setOrchestratorName(itemId, scenario.subject === "web-unnamed" || scenario.subject === "lost" ? null : missing ? "missing-crew" : "crew-one").kind, "saved");
       source.emit(agentList([crew, lane, ...(scenario.subject === "duplicate" ? [rawAgent("duplicate", { name: "crew-one", role: "orchestrator" })] : [])]));
       manager.emit(agentList("noReceiver" in scenario ? [] : [director]));
+      if ("missingRoster" in scenario) source.close("test feed lost");
       const writes: { sessionId: string; text: string }[] = [], errors: unknown[] = [];
       const recipients = (subject: Parameters<typeof crewNoticeTargets>[1]) => crewNoticeTargets(feed, subject, () => {
         if ("unreadDirector" in scenario) throw new Error("Director unreadable");
@@ -2089,23 +2105,40 @@ void test("decision start notices follow the starting crew and its tracked proje
       }, () => {
         if ("unread" in scenario) throw new Error("Crew list unreadable");
         return scenario.directed ? [missing ? "missing-crew" : "crew-one"] : [];
-      }, store, error => errors.push(error));
+      }, "missingStore" in scenario ? undefined : store, error => errors.push(error));
       const row = scenario.subject === "lane" ? lane : crew;
       const parent = scenario.subject === "lane" || scenario.subject === "crew" || scenario.subject === "duplicate"
         ? { kind: "grouped" as const, parentName: "crew-one", parentNode: source.nodeId, parentAgentId: row.terminal_id }
         : { kind: "standalone" as const };
-      const startSource = scenario.subject === "director" ? { via: "command" as const, machine: manager.nodeId, agent: "director" }
-        : scenario.subject === "unknown" || scenario.subject === "gone" ? { via: "command" as const, machine: source.nodeId, agent: "missing" } : undefined;
-      const key = scenario.subject === "web" || scenario.subject === "web-unnamed" || missing ? "FOX-1" : "FOX-2";
-      sendDecisionStartNotice(parent, startSource, key, scenario.late, undefined, recipients,
+      const key = scenario.subject === "web" || scenario.subject === "web-unnamed" || scenario.subject === "lost" || missing ? "FOX-1" : "FOX-2";
+      sendDecisionStartNotice(parent, sourceForScenario(scenario), key, scenario.late, undefined, recipients,
         { submitNotice: (target, text, receipts) => { assert.equal(receipts?.wanted?.(), true); writes.push({ sessionId: target.sessionId, text }); } },
         error => errors.push(error));
       assert.deepEqual(writes.map(write => write.sessionId), scenario.expected, scenario.name);
       assert.equal(writes.some(write => write.text.includes("No crew could be determined")), "unknown" in scenario, scenario.name);
-      if ("unread" in scenario || "unreadDirector" in scenario) assert.ok(errors.length > 0, scenario.name);
-      if ("noReceiver" in scenario) assert.ok(errors.some(error => String(error).includes("not sent")), scenario.name);
-      if ("foreignOffline" in scenario) assert.ok(errors.some(error => /not sent.*foreign/u.test(String(error))), scenario.name);
+      finishScenario(scenario, errors);
     }
     for (const scenario of scenarios) verifyScenario(scenario);
+    source.emit(agentList([crew, lane])); manager.emit(agentList([director]));
+    assert.equal(store.setOrchestratorName(itemId, "crew-one").kind, "saved");
+    const attempts: { sessionId: string; wanted: () => boolean }[] = [], failures: unknown[] = [];
+    let failRead = false;
+    const recipients = (subject: Parameters<typeof crewNoticeTargets>[1]) => {
+      if (failRead) throw new Error("Store unreadable");
+      return crewNoticeTargets(feed, subject, () => designation, () => ["crew-one"], store, error => failures.push(error));
+    };
+    sendDecisionStartNotice({ kind: "grouped", parentName: "crew-one", parentNode: source.nodeId, parentAgentId: crew.terminal_id }, undefined,
+      "FOX-1", false, undefined, recipients, { submitNotice: (target, _text, receipts) => {
+        assert.ok(receipts?.wanted); attempts.push({ sessionId: target.sessionId, wanted: receipts.wanted });
+      } }, error => failures.push(error));
+    assert.deepEqual(attempts.map(attempt => attempt.sessionId), ["session-crew", "session-director"]);
+    assert.equal(attempts[0]!.wanted(), true);
+    source.emit(agentList([rawAgent("replacement", { name: "crew-one", role: "orchestrator" })]));
+    assert.equal(attempts[0]!.wanted(), false);
+    manager.emit(agentList([rawAgent("new-director", { name: "director", role: "director" })]));
+    assert.equal(attempts[1]!.wanted(), false);
+    failRead = true;
+    assert.equal(attempts[0]!.wanted(), false);
+    assert.ok(failures.some(error => String(error).includes("Store unreadable")));
   } finally { feed.close(); store.close(); }
 });
