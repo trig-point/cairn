@@ -1320,15 +1320,8 @@ export class SpawnHandler {
     if (unqualified !== undefined) return this.preSendError(message, "spawn-failed", unqualified);
     let spawnRequester = requester;
     if (requester.readApprovedProfile !== undefined) {
-      const stop = new AbortController();
-      const signal = requester.signal === undefined ? stop.signal : AbortSignal.any([requester.signal, stop.signal]);
-      const pending = requester.readApprovedProfile(signal);
-      const outcome = await waitUntilBeforeDeadline(pending, Deadline.after(canaryStartBudget(requester, this.#startTimeoutMs), this.#clock), this.#timer, signal);
-      stop.abort();
-      if (outcome.kind === "rejected") throw outcome.error;
-      if (outcome.kind === "timed-out" || outcome.value === "busy") return this.profileFailure(message, new SpawnProfileFailure("profile-busy"));
-      const approved = outcome.value;
-      if (approved === "unavailable") return this.profileFailure(message, new SpawnProfileFailure("profile-unverified"));
+      const approved = await this.readApprovedProfile(requester, requester.readApprovedProfile);
+      if (typeof approved === "string") return this.profileFailure(message, new SpawnProfileFailure(approved));
       spawnRequester = { ...requester, profile: approved === null ? null : { harness: message.kind, identity: approved } };
     }
     const preflight = prepared ?? await this.preflightSpawn(message, spawnRequester);
@@ -2195,6 +2188,16 @@ export class SpawnHandler {
 
   private profileFailure(message: AgentSpawnMessage, error: SpawnProfileFailure): ErrorMessage {
     return this.errorMessage(message, "spawn-failed", error.code, error.dispatch, "profile");
+  }
+
+  private async readApprovedProfile(requester: SpawnRequester, read: NonNullable<SpawnRequester["readApprovedProfile"]>): Promise<AgentProfileIdentity | null | "profile-busy" | "profile-unverified"> {
+    const stop = new AbortController();
+    const signal = requester.signal === undefined ? stop.signal : AbortSignal.any([requester.signal, stop.signal]);
+    const outcome = await waitUntilBeforeDeadline(read(signal), Deadline.after(canaryStartBudget(requester, this.#startTimeoutMs), this.#clock), this.#timer, signal);
+    stop.abort();
+    if (outcome.kind === "rejected") throw outcome.error;
+    if (outcome.kind === "timed-out" || outcome.value === "busy") return "profile-busy";
+    return outcome.value === "unavailable" ? "profile-unverified" : outcome.value;
   }
 
   private async startAgent(

@@ -159,6 +159,19 @@ function profileRefusalNotice(reason: string | undefined): string | undefined {
   }
 }
 
+function reusableNotice(reason: string | undefined): string | undefined {
+  if (startFailureReason(reason) === "profile-busy") return withClosingSentence(profileRefusalNotice("profile-busy")!);
+  switch (reason) {
+    case "Previous start released":
+    case "Machine load too high":
+    case "Machine at lane capacity":
+    case "Lane capacity unavailable":
+    case "Lane reservation storage unavailable":
+      return reason;
+    default: return undefined;
+  }
+}
+
 /** The error code names a log line; the operator cannot act on it. */
 export function spawnErrorNotice(record: SpawnRecord): string {
   if (record.status === "unknown") {
@@ -170,15 +183,8 @@ export function spawnErrorNotice(record: SpawnRecord): string {
     return [spawnDeliveredNotice(record), detail, named, action].filter(Boolean).join(" ");
   }
   if (record.status === "reusable") {
-    if (startFailureReason(record.errorMessage) === "profile-busy") return withClosingSentence(profileRefusalNotice("profile-busy")!);
-    switch (record.errorMessage) {
-      case "Previous start released":
-      case "Machine load too high":
-      case "Machine at lane capacity":
-      case "Lane capacity unavailable":
-      case "Lane reservation storage unavailable":
-        return record.errorMessage;
-    }
+    const notice = reusableNotice(record.errorMessage);
+    if (notice !== undefined) return notice;
   }
   if (record.departedReason !== undefined) {
     return `spawn failed: ${record.departedReason}. The agent was created and is gone.`;
