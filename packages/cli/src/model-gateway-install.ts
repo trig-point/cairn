@@ -314,9 +314,9 @@ export function createModelGatewayDockerAdapter(platform: NodeJS.Platform, runne
     get commandPrefix() { return backend === "wsl" ? "wsl.exe --exec docker" : "docker"; },
     get unavailableReason() { return unavailableReason; },
     get failedServerProbes() { return failedServerProbes; },
-    run: async (argumentsList, outputMode = "capture", signal) => {
+    run: async (argumentsList, outputMode = "capture", signal, privateArguments) => {
       if (platform !== "win32") {
-        const result = await runner("docker", argumentsList, outputMode, signal);
+        const result = await runner("docker", argumentsList, outputMode, signal, undefined, privateArguments);
         if (argumentsList.length === 3 && argumentsList[0] === "info" && argumentsList[1] === "--format"
           && argumentsList[2] === "{{.ServerVersion}}") {
           unavailableReason = dockerGroupHint(result, platform, host.username);
@@ -329,14 +329,15 @@ export function createModelGatewayDockerAdapter(platform: NodeJS.Platform, runne
         return result;
       }
       if (argumentsList[0] === "--host" || argumentsList[0] === "context" && argumentsList[1] === "inspect") {
-        return runner("docker", argumentsList, outputMode, signal);
+        return runner("docker", argumentsList, outputMode, signal, undefined, privateArguments);
       }
       const result = await select(signal);
       if (argumentsList.length === 3 && argumentsList[0] === "info" && argumentsList[1] === "--format"
         && argumentsList[2] === "{{.ServerVersion}}") return result;
       if (backend === undefined) throw new Error(unavailableReason);
       return runner(backend === "wsl" ? "wsl.exe" : "docker",
-        backend === "wsl" ? ["--exec", "docker", ...argumentsList] : argumentsList, outputMode, signal);
+        backend === "wsl" ? ["--exec", "docker", ...argumentsList] : argumentsList, outputMode, signal, undefined,
+        backend === "wsl" ? privateArguments?.map(index => index + 2) : privateArguments);
     },
     runWithInput: async (argumentsList, input, signal, output, mode) => {
       if (platform !== "win32" || argumentsList[0] === "--host") return inputRunner("docker", argumentsList, input, signal, output, mode);
@@ -390,8 +391,8 @@ function endpointDockerAdapter(endpoint: string, runner: DockerProgramRunner, in
   return {
     commandPrefix: `docker --host ${endpoint}`,
     get unavailableReason() { return unavailableReason; },
-    run: async (argumentsList, outputMode = "capture", signal) => {
-      const result = await runner("docker", [...host, ...argumentsList], outputMode, signal);
+    run: async (argumentsList, outputMode = "capture", signal, privateArguments) => {
+      const result = await runner("docker", [...host, ...argumentsList], outputMode, signal, undefined, privateArguments?.map(index => index + host.length));
       if (argumentsList.length === 3 && argumentsList[0] === "info" && argumentsList[1] === "--format" && argumentsList[2] === "{{.ServerVersion}}") {
         unavailableReason = result.exitCode === 0 && result.stdout.trim().length > 0 ? undefined
           : `The gateway Docker endpoint ${endpoint} did not answer: ${dockerProbeFailure(result)}.`;

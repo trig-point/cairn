@@ -6,6 +6,7 @@ import type { ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
 import { createContainerArguments } from "./model-gateway-install.ts";
 import { LOCAL_TOOL_HANG_CEILING_MS } from "./outside-command-limits.ts";
 import type { GatewayMoveContainer } from "./gateway-move-source-types.ts";
+import { commandRedactor } from "./outside-command.ts";
 
 /** Marks what this move makes: its value is the ID of the container being moved. */
 export const moveLabel = (containerId: string) => `${GATEWAY_MOVE_LABEL}=${containerId}`;
@@ -39,7 +40,11 @@ export async function gatewayMoveOwns(adapter: ModelGatewayDockerAdapter, kind: 
 /** Docker launch arguments are exposed only to the local create call. */
 class PrivateArguments {
   readonly #entries: readonly string[];
-  constructor(entries: readonly string[]) { this.#entries = entries; }
+  readonly privatePositions: readonly number[];
+  constructor(entries: readonly string[], privatePositions: readonly number[]) {
+    this.#entries = entries;
+    this.privatePositions = privatePositions;
+  }
   entries(): string[] { return [...this.#entries]; }
   toJSON(): string[] { return ["[private Docker arguments]"]; }
   [inspect.custom](): string[] { return this.toJSON(); }
@@ -67,20 +72,27 @@ export function planContainers(source: GatewayStagingSource, images: ReadonlyMap
     sourceId: container.id,
     volume: container.plan.volume,
     volumeArguments: ["volume", "create", "--label", CAIRN_CREATED_LABEL, "--label", moveLabel(container.id), container.plan.volume],
-    createArguments: new PrivateArguments(createArguments(container, "stream" in container.transfer ? images.get(container.imageId) ?? container.imageId : container.image)),
+    createArguments: createArguments(container, "stream" in container.transfer ? images.get(container.imageId) ?? container.imageId : container.image),
     restartPolicy: container.restartPolicy,
   }));
 }
 
-function createArguments(container: GatewayStagingSource["containers"][number], image: string): string[] {
+function createArguments(container: GatewayStagingSource["containers"][number], image: string): PrivateArguments {
   // The installer owns each kind's flags; only what the old container chose differs.
   const [verb, ...rest] = createContainerArguments({
     ...container.plan, image, ports: container.ports, command: container.command ?? [], restartPolicy: "no",
     environment: Object.fromEntries(container.environment.entries()),
     ...(container.entrypoint === undefined ? {} : { entrypoint: container.entrypoint }),
   }, false);
-  return ["create", ...(verb === "run" ? rest.slice(1) : rest)].toSpliced(1, 0, "--label", moveLabel(container.id),
+  const args = ["create", ...(verb === "run" ? rest.slice(1) : rest)].toSpliced(1, 0, "--label", moveLabel(container.id),
     ...(container.stopTimeout === undefined ? [] : ["--stop-timeout", String(container.stopTimeout)]));
+  const positions: number[] = [];
+  const imageIndex = args.length - (container.command?.length ?? 0) - 1;
+  for (let index = 1; index < imageIndex; index += 2) {
+    if (["--env", "--entrypoint", "--publish", "--stop-timeout"].includes(args[index]!)) positions.push(index + 1);
+  }
+  for (let index = imageIndex + 1; index < args.length; index++) positions.push(index);
+  return new PrivateArguments(args, positions);
 }
 type StagedContainer = Readonly<{ name: string; sourceId: string; createdId?: string | undefined }>;
 async function requireUnpackedVolumes(adapter: ModelGatewayDockerAdapter, plans: readonly GatewayMovePlannedContainer[], unpacked: NonNullable<GatewayMoveState["unpacked"]>): Promise<void> {
@@ -111,14 +123,21 @@ export async function stageGatewayContainers(adapter: ModelGatewayDockerAdapter,
     signal?.throwIfAborted();
     const existing = saved.find(entry => entry.name === plan.name);
     const owner = owners[index]!;
-    const created = owner.kind === "ours" ? undefined : await adapter.run(plan.createArguments.entries(), "capture", signal)
-      .catch((cause: unknown) => { throw new Error(`Could not create container ${plan.name}.`, { cause }); });
+    const args = plan.createArguments.entries(), positions = plan.createArguments.privatePositions;
+    const redact = commandRedactor(args, positions);
+    const created = owner.kind === "ours" ? undefined : await adapter.run(args, "capture", signal, positions)
+      .catch((cause: unknown) => { throw new Error(`Could not create container ${plan.name}.`, {
+        cause: positions.length === 0 ? cause : new Error(redact(cause instanceof Error ? cause.message : String(cause))),
+      }); });
     signal?.throwIfAborted();
+    if (created !== undefined && created.exitCode !== 0) {
+      throw new Error(`Could not create container ${plan.name}: ${redact(created.stderr?.trim() || `Docker exit code ${created.exitCode}`)}`);
+    }
     if (owner.kind === "ours" && (!(owner.status === "created" || owner.status === "exited") || owner.restart !== "no")) {
       throw new Error(`Container ${plan.name} is not staged stopped with restart disabled.`);
     }
     const createdId = owner.kind === "ours" ? owner.id : created?.stdout.trim() ?? "";
-    if ((created !== undefined && created.exitCode !== 0) || !/^[0-9a-f]{64}$/u.test(createdId) ||
+    if (!/^[0-9a-f]{64}$/u.test(createdId) ||
       (existing?.createdId !== undefined && existing.createdId !== createdId)) throw new Error(`Could not establish ownership of container ${plan.name}.`);
     containers = containers.map(entry => entry.name === plan.name ? { ...entry, createdId } : entry);
     await save(containers);

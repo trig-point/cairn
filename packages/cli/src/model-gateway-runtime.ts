@@ -8,7 +8,7 @@ export type DashboardSessionTransport = (url: URL, signal: AbortSignal) => Promi
 
 export type DockerCommandResult = Readonly<{ exitCode: number; stdout: string; stderr?: string; spawnErrorCode?: string }>;
 export type DockerOutputMode = "capture" | "discard" | "inherit";
-export type DockerProgramRunner = (program: string, argumentsList: readonly string[], outputMode: DockerOutputMode, signal?: AbortSignal) => Promise<DockerCommandResult>;
+export type DockerProgramRunner = (program: string, argumentsList: readonly string[], outputMode: DockerOutputMode, signal?: AbortSignal, record?: (result: DockerCommandResult) => void, privateArguments?: readonly number[]) => Promise<DockerCommandResult>;
 
 /** `result` settles after `output` is complete; on a failure `output` errors instead of ending. */
 export type DockerStream = Readonly<{ output: Readable; result: Promise<DockerCommandResult> }>;
@@ -17,7 +17,7 @@ export type ModelGatewayDockerAdapter = Readonly<{
   commandPrefix?: string;
   unavailableReason?: string | undefined;
   failedServerProbes?: Readonly<{ native: DockerCommandResult; wsl: DockerCommandResult }> | undefined;
-  run: (argumentsList: readonly string[], outputMode?: DockerOutputMode, signal?: AbortSignal) => Promise<DockerCommandResult>;
+  run: (argumentsList: readonly string[], outputMode?: DockerOutputMode, signal?: AbortSignal, privateArguments?: readonly number[]) => Promise<DockerCommandResult>;
   /** An output callback replaces terminal output; `input` supplies the one line written to stdin before it closes. */
   runWithInput?: (argumentsList: readonly string[], input: (signal: AbortSignal) => Promise<string>, signal?: AbortSignal, output?: (chunk: string, stream: "stdout" | "stderr") => void, mode?: "capture") => Promise<DockerCommandResult>;
   /** Binary output, with `input` as binary stdin. */
