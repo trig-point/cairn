@@ -347,8 +347,8 @@ const harnessEndResultSchema = z.discriminatedUnion("kind", [
     survivorCensus: z.enum(["complete", "incomplete"]) }),
 ]);
 export type HarnessEndTarget = Readonly<z.infer<typeof harnessEndTargetSchema>>;
-type HarnessEndPayload = Readonly<z.infer<typeof harnessEndPayloadSchema>>;
-type HarnessEndResult = z.infer<typeof harnessEndResultSchema>;
+export type HarnessEndPayload = Readonly<z.infer<typeof harnessEndPayloadSchema>>;
+export type HarnessEndResult = z.infer<typeof harnessEndResultSchema>;
 
 function parseHarnessEnd<Value>(schema: z.ZodType<Value>, value: unknown): Value {
   const parsed = schema.safeParse(value);
