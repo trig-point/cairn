@@ -826,7 +826,7 @@
       "name": "Connector uplink",
       "technology": "WebSocket server, own port",
       "description": "The port connectors dial: machine registry, fences, revocation, action replies and fenced app-agent events.",
-      "details": "Carries actions, feed and scoped corpus reads to the canonical host. Heartbeats prompt record confirmations. Connectors poll when control is down. The old sidecar can restart its move route. The new host confirms retries from its record. Authenticated turns grant, poll and cancel gateway steps. Before yes, only the saved pair checks locally and returns bounded facts. Live records drive announcements. The pipe relays sealed data and approved pre-open Codex images. HPKE Base protects from passive eavesdropping. The host can swap keys or inject items. Sender authentication is deferred.",
+      "details": "Carries actions, feed and scoped corpus reads to the canonical host. Heartbeats prompt record confirmations, with polling when control is down. The old sidecar can restart its move route. The host confirms retries from its record. Authenticated turns grant, poll and cancel gateway steps. Before yes, only the saved pair checks locally and returns bounded facts. Records drive announcements. The pipe relays sealed data and pre-open Codex images. Custom moves require a trial. HPKE Base protects from passive eavesdropping. The host can swap keys or inject items. Sender authentication is deferred.",
       "parent": "sidecar",
       "pointers": [
         {

@@ -96,7 +96,7 @@ export async function runGatewayTransferChild({ cli, request, signal, environmen
   receiverKey: (fingerprint: string) => Promise<Awaited<ReturnType<typeof createMoveReceiver>> | undefined>; dial?: ReturnType<typeof dialMovePipe>; cleanup?: boolean;
 }): Promise<GatewayPrepareFacts | typeof GATEWAY_NO_CUSTOM_IMAGE | void> {
   const image = preOpenImageFor(request);
-  if (cleanup === true || request.step === "pack" || request.step === "send-image" || (request.step === "try-image" && image === undefined)) {
+  if (cleanup === true || request.step === "hold-source" || request.step === "pack" || request.step === "send-image" || (request.step === "try-image" && image === undefined)) {
     return runGatewayPrepareChild(cli, request, signal, undefined, { environment, ...(cleanup === undefined ? {} : { cleanup }) });
   }
   const entries = await readRecordEntries(environment);

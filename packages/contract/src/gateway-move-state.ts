@@ -1,6 +1,7 @@
 import { isAbsolute, join } from "node:path";
 import { z } from "zod";
 import { gatewayDockerEndpointSchema, MODEL_BALANCER_IDS, withSystemHome, type ConfigEnvironment } from "./config.ts";
+import { customCodexImageIdSchema } from "./host-move-view.ts";
 import { recordNumberSchema } from "./fleet/role-number.ts";
 import { GATEWAY_ROLE_SAVED_FILE } from "./host-state-list.ts";
 import { resolveHostInstallPaths } from "./install-config.ts";
@@ -55,6 +56,8 @@ const stagedContainer = z.strictObject({ name, sourceId: dockerId, createdId: do
 export const gatewayMoveStateSchema = stateIdentity.extend({
   version: z.literal(1),
   held: z.array(heldGateway).readonly().optional(),
+  triedImage: z.strictObject({ id: customCodexImageIdSchema, engine: name,
+    owned: z.array(z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_.:/@-]*$/u)).readonly() }).optional(),
   packHelper: z.strictObject({ name, sourceId: dockerId }).optional(),
   unpacked: unpackedGateway.optional(),
   containers: z.array(stagedContainer).readonly().optional(),

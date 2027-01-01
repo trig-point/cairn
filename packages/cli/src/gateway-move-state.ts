@@ -33,7 +33,7 @@ export async function readGatewayMoveState({ environment, move, operations }: Ga
 
 /** The caller supplies private write operations and holds the install lock through the Docker changes. */
 export async function saveGatewayMoveState({ environment, move, operations }: GatewayMoveStateLocation & { operations: ConfigWriteOperations },
-  recovery: Pick<GatewayMoveState, "held" | "packHelper" | "unpacked" | "containers">): Promise<void> {
+  recovery: Pick<GatewayMoveState, "held" | "packHelper" | "unpacked" | "containers" | "triedImage">): Promise<void> {
   const path = resolveGatewayMoveStatePath(environment);
   const state = gatewayMoveStateSchema.parse({ ...recovery, ...move, version: 1 });
   const text = `${JSON.stringify(state)}\n`;

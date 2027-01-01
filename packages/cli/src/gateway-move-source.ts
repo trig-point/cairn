@@ -63,6 +63,7 @@ function plannedContainer(plan: NonNullable<ReturnType<typeof buildPlan>>, kind:
 }
 
 export type ReadOldGatewayInputs = Readonly<{
+  allowCustomImage?: boolean;
   adapter: ModelGatewayDockerAdapter;
   environment: NodeJS.ProcessEnv;
   gateway: ModelGatewayInstallRecord;
@@ -136,7 +137,7 @@ type InspectedImage = Readonly<{ Size: number; Architecture: string; RepoDigests
 async function readContainer(inputs: ReadOldGatewayInputs, plan: ContainerPlan, kind: ModelBalancerId, logDriver: string, helpers: CheckHelpers): Promise<GatewayMoveContainer | GatewayMoveRefusal> {
   const launch = await readLaunch(inputs, plan, kind, logDriver);
   if ("code" in launch) return launch;
-  if ("stream" in launch.transfer) return refusal("custom-image", `${plan.name} runs a custom image that cannot move yet.`, { container: plan.name });
+  if ("stream" in launch.transfer && !inputs.allowCustomImage) return refusal("custom-image", `${plan.name} runs a custom image that cannot move yet.`, { container: plan.name });
   const { adapter, signal } = inputs;
   const measured = await helperOutput(adapter, ["run", "--rm", "--network", "none", "--user", "0", "--entrypoint", "du",
     "--volume", `${plan.volume}:/measure:ro`, launch.imageId, "-sk", "/measure"], `Docker could not measure volume ${plan.volume}.`, signal ?? new AbortController().signal, [], helpers);

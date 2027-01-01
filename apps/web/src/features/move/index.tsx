@@ -67,6 +67,7 @@ function Plan({ plan }: Readonly<{ plan: MovePlan }>): React.JSX.Element {
     <div className="border-t border-border">
       <dl className="m-0">
         <Row name="Moves">{plan.moves.join(", ")}</Row>
+        {plan.customCodexImage === undefined ? null : <Row name="Codex image">{plan.customCodexImage}</Row>}
         <Row name="Copy checked">{formatEastern(plan.copyCheckedAt)}</Row>
         <Row name="Away">about {plan.away.minutes} min</Row>
         <Row name="Measured">{formatEastern(plan.away.measuredAt)}</Row>

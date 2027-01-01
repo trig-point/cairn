@@ -3,7 +3,7 @@ import "../../../test-support/isolated-home.mts";
 import "../../../test-support/require-isolated-home.mts";
 import { mkdir, readFile, rename, rm, rmdir, unlink, writeFile } from "node:fs/promises";
 import { openProgramRun, readProgramRun, resolveProgramRunPath, ROLE_MOVE_RUN } from "@cairn/contract/program-run";
-import { writeConfigFileAtomically } from "@cairn/contract/config-writer";
+import { nodeConfigWriteOperations, writeConfigFileAtomically } from "@cairn/contract/config-writer";
 import { createServer, type Server } from "node:net";
 import { resolve as absolute } from "node:path";
 import { PassThrough, Readable } from "node:stream";
@@ -11,7 +11,6 @@ import { buffer } from "node:stream/consumers";
 import { inspect } from "node:util";
 import { test, finishTests } from "./support/shared-test-powershell.mts";
 import { gatewaySourceProbe } from "@cairn/contract/host-move";
-import type { MovePlan } from "@cairn/contract/host-move-view";
 import { MODEL_GATEWAY_IMAGES } from "@cairn/contract/fleet";
 import { resolveInstallLockPath } from "@cairn/contract/install-config";
 import { createWindowsConfigWriteOperations, tryTakeRunLock } from "@cairn/host-service";
@@ -19,10 +18,11 @@ import { gatewayTransferRefusal } from "@cairn/host-service/move-pipe-client";
 import { CLIPROXY_CURL_IMAGE } from "@cairn/host-service/cliproxy-management";
 import { CLIPROXY_MUSE_IMAGE } from "@cairn/host-service/cliproxy-muse-usage";
 import { checkNewMachine, summarizeGatewayMove, type CheckNewMachineInputs, type GatewayMoveClock } from "../src/gateway-move-check.ts";
-import { exportImage, planCustomCodexImage, prepareImages, stagePreOpenCodexImage } from "../src/gateway-move-images.ts";
+import { cancelCodexImageTrial, exportImage, prepareImages, stagePreOpenCodexImage } from "../src/gateway-move-images.ts";
 import { gatewayProbeRefusal, gatewayRoleRefusal, serveGatewayPrepare, sourcePrepareFacts } from "../src/gateway-move-prepare.ts";
 import { GATEWAY_CHECK_HELPERS, withGatewayCheckHelpers } from "../src/gateway-move-check-helpers.ts";
 import { runRoleMoveCommand } from "../src/role-move-command.ts";
+import { readGatewayMoveState, resolveGatewayMoveStatePath } from "../src/gateway-move-state.ts";
 import { planContainers } from "../src/gateway-move-plan.ts";
 import { readHeldGatewayLaunch, readOldGateway, type ReadOldGatewayInputs } from "../src/gateway-move-source.ts";
 import { PrivateEnvironment, type GatewayMoveSource } from "../src/gateway-move-source-types.ts";
@@ -122,9 +122,13 @@ void test("source prepare names a running custom Codex container without stoppin
       Mounts: [{ Type: "volume", Name: plan.volume, Destination: plan.mountPath, RW: true }] }) }],
     [/^image inspect/u, { stdout: '{"Size":1,"Architecture":"arm64","RepoDigests":[],"Config":{}}' }],
     [/^volume inspect/u, { stdout: "local 0" }], [/--entrypoint du/u, { stdout: "4\t/measure" }], [/--entrypoint df/u, df(PLENTY)]]);
-  const source = await read(undefined, { adapter: fake.adapter, codexGatewayImage: IMAGE, gateway: { ...record, balancers: ["codex"] } });
-  assert.ok(!fake.asked.some(line => /^container (?:stop|kill|rename|update)\b/u.test(line)));
+  const inputs = { adapter: fake.adapter, codexGatewayImage: IMAGE, gateway: { ...record, balancers: ["codex"] as const } };
+  const source = await read(undefined, inputs);
   assert.match(gatewayProbeRefusal(source.refusals).refused, /custom image.*Container: codex-lb\./u);
+  const planned = await read(undefined, { ...inputs, allowCustomImage: true });
+  assert.deepEqual(planned.refusals, []);
+  assert.equal(planned.containers[0]?.imageId, IMAGE);
+  assert.ok(!fake.asked.some(line => /^container (?:stop|kill|rename|update)\b/u.test(line)));
 });
 void test("held launch reads follow the set-up gateways and preserve their launch settings", async context => {
   const stateDirectory = absolute("/made-up");
@@ -481,13 +485,6 @@ void test("images reach the new machine", async (t) => {
     assert.ok(fake.asked.includes("image rm new:1"));
   });
   await t.test("pre-open import checks the loaded image ID before starting it", async () => {
-    const from = source(2455);
-    const at = "2026-12-31T12:00:00.000Z";
-    const plan: MovePlan = { role: "gateways", from: { nodeId: "old", name: "Old" }, to: { nodeId: "new", name: "New" },
-      moves: ["Codex"], away: { minutes: 1, measuredAt: at }, copyCheckedAt: at, modelCalls: "stop", agents: [], leftovers: [],
-      notReported: [], wayBack: "Keep the old gateway.", waitsForWindowsSignIn: false, madeAt: at };
-    const approved = planCustomCodexImage(plan, from);
-    assert.equal(approved.customCodexImage, IMAGE);
     for (const [loadedId, architecture, wasPresent] of [[IMAGE, "arm64", false], [HAND_BUILT, "arm64", false],
       [IMAGE, "amd64", true]] as const) {
       const path = resolveProgramRunPath(GATEWAY_CHECK_HELPERS, process.env);
@@ -555,6 +552,35 @@ void test("images reach the new machine", async (t) => {
       assert.deepEqual(fake.asked.slice(0, fake.asked.indexOf("image load")).filter(line => line.startsWith("image rm ")),
         (loaded ?? (wasPresent ? [] : [IMAGE])).map(reference => `image rm ${reference}`));
     }
+  });
+  await t.test("a passed image has an owner before cleanup and after retry", async context => {
+    const site = { environment: process.env, operations: process.platform === "win32" ? createWindowsConfigWriteOperations() : nodeConfigWriteOperations,
+      move: { role: "gateways", number: 1, recordAt: "2027-01-01T00:00:00Z", dockerHost: null } } as const;
+    let present = false;
+    const stop = new AbortController();
+    const fake = docker([[/^info .*ID/u, { stdout: "fixture-engine" }], [/^info/u, { stdout: "aarch64" }],
+      [/^image ls/u, () => ({ stdout: present ? IMAGE : "" })], [/^image inspect .*Architecture/u, { stdout: "arm64" }],
+      [/^image inspect/u, { stdout: IMAGE }], [/^container inspect.*State.Running/u, { stdout: "true" }],
+      [/^exec/u, { stdout: "  0: 00000000:0997 00000000:0000 0A" }], [/^rm --force/u, async () => {
+        assert.deepEqual((await readGatewayMoveState(site))?.triedImage?.owned, [IMAGE]);
+        if (!present) stop.abort();
+        return {};
+      }]], `Loaded image ID: ${IMAGE}\n`);
+    const stage = (signal: AbortSignal) => stagePreOpenCodexImage(process.env, fake.adapter, IMAGE, Readable.from("tar"), signal, steppedClock(), site);
+    try {
+      await context.test("a passed trial records ownership before final helper cleanup", async () => {
+        await assert.rejects(stage(stop.signal), { name: "AbortError" });
+        assert.deepEqual((await readGatewayMoveState(site))?.triedImage?.owned, [IMAGE]);
+      });
+      await context.test("retry keeps ownership and cancel removes the trial image", async () => {
+        present = true;
+        assert.equal(await stage(t.signal), undefined);
+        assert.deepEqual((await readGatewayMoveState(site))?.triedImage?.owned, [IMAGE]);
+        await cancelCodexImageTrial(site, fake.adapter, IMAGE);
+        assert.ok(fake.asked.includes(`image rm ${IMAGE}`));
+        assert.equal(await readGatewayMoveState(site), undefined);
+      });
+    } finally { await rm(resolveGatewayMoveStatePath(process.env), { force: true }); }
   });
   await t.test("a hand-built image is sent and started without a network", async () => {
     const result = await prepare(source(2455, { environment: new PrivateEnvironment(new Map([["OWNER", SECRET]])), entrypoint: "private-entrypoint", command: ["private-command"] }),
@@ -682,7 +708,7 @@ void test("a planned container is made stopped, with the old one's settings", ()
   const [planned] = planContainers(source(2455, { stopTimeout: 60 }), new Map([[IMAGE, HAND_BUILT]]));
   assert.doesNotMatch(JSON.stringify(planned) + inspect(planned, { depth: 9 }), new RegExp(SECRET, "u"));
   assert.deepEqual(planned!.volumeArguments, ["volume", "create", "--label", "cairn.created=1", "--label", `cairn.move=${ID}`, "codex-lb-data"]);
-  assert.deepEqual([planned!.name, planned!.restartPolicy, planned!.createArguments.entries()], ["codex-lb", "always", ["create", "--label", `cairn.move=${ID}`, "--stop-timeout", "60",
+  assert.deepEqual([planned!.name, planned!.restartPolicy, planned!.createArguments.entries()], ["codex-lb", "always", ["create", "--label", `cairn.move=${ID}`, "--stop-timeout", "60", "--pull", "never",
     "--name", "codex-lb", "--label", "cairn.created=1", "--restart", "no", "--network", "bridge", "--env", `OWNER_KEY=${SECRET}`,
     "--publish", "127.0.0.1:2455:2455", "--volume", "codex-lb-data:/var/lib/codex-lb", HAND_BUILT]]);
 });

@@ -33,6 +33,7 @@ export type UnpackGatewayInputs = Readonly<{
   adapter: ModelGatewayDockerAdapter;
   input: Readable;
   source?: GatewayStagingSource;
+  approvedImageId?: string | undefined;
   /** As `prepareImages` returned them. */
   images: ReadonlyMap<string, string>;
   stateDirectory: string;
@@ -59,7 +60,7 @@ function targets({ source, images, leftovers }: UnpackGatewayInputs & { source: 
   }));
 }
 
-function destinationSource(manifest: ReturnType<typeof gatewayPackedManifestSchema.parse>, stateDirectory: string): GatewayStagingSource {
+function destinationSource(manifest: ReturnType<typeof gatewayPackedManifestSchema.parse>, stateDirectory: string, approvedImageId?: string): GatewayStagingSource {
   const kinds = manifest.volumes.map(({ kind }) => kind);
   const layout = buildPlan(stateDirectory, undefined, kinds);
   const launch = manifest.launch;
@@ -70,7 +71,8 @@ function destinationSource(manifest: ReturnType<typeof gatewayPackedManifestSche
   return { containers: manifest.volumes.map(({ kind, name }, index) => {
     const plan = { claude: layout.teamClaude, codex: layout.codexLb, gemini: layout.cliproxy }[kind];
     const { pin, id, ports: bindings, environment, command, entrypoint, stopTimeout } = launch[index]!;
-    if (findGatewayPin(kind, pin)?.repoDigest !== pin) throw new PackProblem(`The ${kind} gateway does not use an approved image pin.`);
+    const custom = kind === "codex" && pin === approvedImageId;
+    if (!custom && findGatewayPin(kind, pin)?.repoDigest !== pin) throw new PackProblem(`The ${kind} gateway does not use an approved image pin.`);
     if (name !== plan.volume ||
         new Map(environment).size !== environment.length || bindings.length !== plan.ports.length ||
         !plan.ports.every(port => bindings.some(other => other.containerPort === port.containerPort))) throw invalid();
@@ -78,7 +80,7 @@ function destinationSource(manifest: ReturnType<typeof gatewayPackedManifestSche
       if (ports.has(hostPort)) throw invalid();
       ports.add(hostPort);
     }
-    return { kind, plan, id, image: pin, imageId: pin, transfer: { pull: pin }, ports: bindings,
+    return { kind, plan, id, image: pin, imageId: pin, transfer: custom ? { stream: true } : { pull: pin }, ports: bindings,
       restartPolicy: plan.restartPolicy, environment: new PrivateEnvironment(new Map(environment)),
       ...(command === undefined ? {} : { command }), ...(entrypoint === undefined ? {} : { entrypoint }),
       ...(stopTimeout === undefined ? {} : { stopTimeout }) };
@@ -269,7 +271,15 @@ async function readManifest(inputs: UnpackGatewayInputs, read: ReadFrame) {
   if (inputs.leftovers?.complete && inputs.leftovers.manifestSha256 !== undefined && inputs.leftovers.manifestSha256 !== manifestSha256) {
     throw new PackProblem("The old gateway's settings changed since unpacking. Go back to continue.");
   }
-  const source = inputs.source ?? destinationSource(manifest, inputs.stateDirectory);
+  if (manifest.values.codexGatewayImage !== inputs.approvedImageId || (inputs.approvedImageId !== undefined &&
+    !manifest.volumes.some(({ kind }, index) => kind === "codex" && manifest.launch?.[index]?.pin === inputs.approvedImageId))) {
+    throw new PackProblem("The packed Codex image differs from the approved image.");
+  }
+  if (inputs.approvedImageId !== undefined) {
+    const found = await inputs.adapter.run(["image", "inspect", "--format", "{{.Id}}", inputs.approvedImageId], "capture", inputs.signal);
+    if (found.exitCode !== 0 || found.stdout.trim() !== inputs.approvedImageId) throw new PackProblem("The approved codex-lb image is missing.");
+  }
+  const source = inputs.source ?? destinationSource(manifest, inputs.stateDirectory, inputs.approvedImageId);
   const volumes = targets({ ...inputs, source });
   if (inputs.leftovers?.manifestSha256 !== undefined &&
       inputs.leftovers.volumes.some(saved => !volumes.some(target => target.volume === saved.name && target.containerId === saved.containerId))) {

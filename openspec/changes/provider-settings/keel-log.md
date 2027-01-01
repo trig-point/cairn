@@ -185,3 +185,4 @@
 - 2027-01-01 | 12.25 | dependency | split | Waits for the shared reader and third-source status in 12.28.
 - 2027-01-01 | 12.29 | added | split | Move post classification and reset notices out of 12.25.
 - 2027-01-01 | 12.26 | dependency | split | Wait for post notices in 12.29.
+- 2027-01-01 | 10.25 | out-of-order | split | The image trial, transfer and cleanup can be verified independently while the default step registry is empty.

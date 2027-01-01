@@ -66,6 +66,7 @@ void test("packing from a saved source stop", async context => {
     if (format.includes("cairn.move")) return helpers.has(reference) ? answer(`${helpers.get(reference)}|${fakeContainerId(reference)}|running|no`)
       : answer("", 1, "No such container");
     assert.equal(reference, id);
+    if (format === "{{.Image}}") return answer(imageId);
     if (format === "{{json .}}") return answer(JSON.stringify({ Id: id, Image: imageId, Name: `/${name}-moving`,
       State: { Running: false }, NetworkSettings: { Networks: {} },
       Config: { Image: pin.reference, Env: ["OWNER_KEY=fake"], Cmd: ["serve"], Entrypoint: null, Hostname: id.slice(0, 12) },
@@ -219,6 +220,14 @@ void test("packing from a saved source stop", async context => {
     assert.ok(packProgress.includes(`Packing ${volume}\n`));
     assert.equal(helpers.size, 0);
     assert.deepEqual((await readGatewayMoveState(site))?.packHelper, { name: helper, sourceId: id });
+  });
+  await context.test("a changed custom image refuses before blocking restarts", async () => {
+    const before = await readGatewayMoveState(site);
+    const changed = gatewayMoveDockerSteps({ environment, entry, dockerHost: null, operations, dockerAt: () => adapter,
+      approvedImageId: `sha256:${"f".repeat(64)}`, clock, print: () => undefined });
+    await assert.rejects(changed.holdSource(), /codex-lb.*tried and approved image/u);
+    assert.deepEqual(await readGatewayMoveState(site), before);
+    assert.equal(helperDuringRelease, undefined);
   });
   await context.test("a repeated hold clears the pack helper before examining volumes", async () => {
     const helper = "killed-before-hold";

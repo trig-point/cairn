@@ -66,7 +66,7 @@ async function checkMachine(request: GatewayStepRequest, environment: NodeJS.Pro
     ...(claudeCa === undefined ? {} : { claudeCa }) }));
   if (trial.status === "refused") return gatewayRoleRefusal(trial.reason);
   const source = await readPrepareInput("source Docker", () => readOldGateway({ ...options, gateway, stateDirectory: paths.cairnState,
-    codexGatewayImage: config.connector?.codexGatewayImage, clientPorts: { ...DEFAULT_GATEWAY_CLIENT_PORTS, ...savedPorts } }));
+    allowCustomImage: true, codexGatewayImage: config.connector?.codexGatewayImage, clientPorts: { ...DEFAULT_GATEWAY_CLIENT_PORTS, ...savedPorts } }));
   if (source.refusals.length > 0) return gatewayProbeRefusal(source.refusals);
   return sourcePrepareFacts(source);
 }
