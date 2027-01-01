@@ -38,9 +38,6 @@ import { isCurrentLane, type TicketAsk } from "./operator-asks.ts";
 import type { MayStart, Meter } from "./tracked-work-may-start.ts";
 import { confirmedMembers } from "./tracked-work-attention.ts";
 import { readBoardAfter, type AfterSources } from "./tracked-work-board-after.ts";
-import { loadBoardFacts } from "./tracked-work-board-facts.ts";
-import type { BoardPassReaders } from "./tracked-work-board-pass.ts";
-import { BOARD_STOPS, boardStep } from "./tracked-work-board-step.ts";
 import type { BoardListDraft } from "./tracked-work-board-record.ts";
 import { buildTrackedWorkPage, buildTrackedWorkSlice, buildTrackedWorkSummary, mergedInWindow, neglectWindows, TRACKED_WORK_TIERS, type ConnectionPolicy, type PageAsk, type PageInput, readyOrderOf } from "./tracked-work-page.ts";
 import { buildRowReader } from "./tracked-work-build-tokens.ts";
@@ -49,7 +46,7 @@ import { loadStartedPrReads, ticketPrReads } from "./tracked-work-pr-status.ts";
 import { lanesNeverSetUp, type ReadyWaitsAnswer } from "./tracked-work-ready-view.ts";
 import { HOST_START_MS } from "./tracked-work-status.ts";
 import { readOncePerConnection, type OutsideEntries } from "./tracked-work-outside-tickets.ts";
-import { claimsFromRoster, findOrchestrator, ROSTER_NOT_CURRENT, ticketIndex, type FleetReading, type TicketIndex } from "./tracked-work-owners.ts";
+import { claimsFromRoster, findOrchestrator, ticketIndex, type FleetReading, type TicketIndex } from "./tracked-work-owners.ts";
 import { storedRepositoryNames } from "./repository-names.ts";
 import { keelSourceOf, newestConfirmed, refKey, type ItemEvidence } from "./tracked-work-state.ts";
 import type { ReadDecisionStart } from "./design-decision-start.ts";
@@ -471,13 +468,12 @@ function wirePullReading(reading: FreshPullReading): PullRequestReadAnswer {
 
 export function createTrackedWorkDispositions(
   access: TrackedWorkAccess | undefined,
-  options: Readonly<{ now?: () => number; monotonicNow?: () => number; diagnostics?: (message: unknown) => void; fleet?: () => FleetReading; asks?: () => readonly TicketAsk[] | undefined; freeLanes?: () => FreeLanes; onKeelSource?: (repository: string) => void; onOrchestratorNamed?: ((agent: AttributedAgentStateMessage, changed: boolean, director?: RoleSetter) => BoardOrchestratorRoleOutcome) | undefined; checkDirector?: (context: RouterHandlerContext, paneId: string) => DirectorCheck; directedCrews?: () => string[]; paidAgents?: () => PaidAgent[]; starts?: Pick<ReadinessStartStore, "read">; machines?: () => DirectorMachine[] | undefined; directorWait?: (() => DirectorWait) | undefined; board?: AfterSources; boardReaders?: BoardPassReaders | undefined; stateEnvironment?: ConfigEnvironment; openPullRequests?: (repository: string) => OpenPullRequests | undefined;
+  options: Readonly<{ now?: () => number; monotonicNow?: () => number; diagnostics?: (message: unknown) => void; fleet?: () => FleetReading; asks?: () => readonly TicketAsk[] | undefined; freeLanes?: () => FreeLanes; onKeelSource?: (repository: string) => void; onOrchestratorNamed?: ((agent: AttributedAgentStateMessage, changed: boolean, director?: RoleSetter) => BoardOrchestratorRoleOutcome) | undefined; checkDirector?: (context: RouterHandlerContext, paneId: string) => DirectorCheck; directedCrews?: () => string[]; paidAgents?: () => PaidAgent[]; starts?: Pick<ReadinessStartStore, "read">; machines?: () => DirectorMachine[] | undefined; directorWait?: (() => DirectorWait) | undefined; board?: AfterSources; stalled?: ((store: TrackedWorkStore, input: PageInput, detail: SummaryDetail) => Exclude<SummaryDetail["stalled"], undefined>) | undefined; stateEnvironment?: ConfigEnvironment; openPullRequests?: (repository: string) => OpenPullRequests | undefined;
     knownRepository?: (repository: string, repositoryId?: number | null) => Promise<boolean>; mergeCheck?: Readonly<{ read: ReadPullNow; github: Pick<GitHubMergeReader, "keyFor"> }> | undefined }> = {},
 ): Pick<RouterDispositionTable, "tracked-work.page.get" | "tracked-work.summary.get" | "tracked-work.slice.get" | "tracked-work.may-start.get" | "tracked-work.pull-request.get" | "tracked-work.pull-request.merge-check" | "tracked-work.register" | "tracked-work.remove" | "tracked-work.orchestrator.set" | "tracked-work.director.request" | "tracked-work.board-setting.request"> {
   const now = options.now ?? Date.now;
   const monotonicNow = options.monotonicNow ?? (() => performance.now());
   const hostStartedAt = monotonicNow();
-  const boardStartedAt = options.boardReaders === undefined ? undefined : now();
   const laneSpends: { finishedAt: number; cost: number }[] = [];
   const diagnostics = options.diagnostics ?? (() => {});
   let refusalLog = { startedAt: Number.NEGATIVE_INFINITY, lines: 0 };
@@ -733,36 +729,6 @@ export function createTrackedWorkDispositions(
     };
   }
 
-  function stalledOf(store: TrackedWorkStore, input: PageInput, detail: SummaryDetail): Exclude<SummaryDetail["stalled"], undefined> {
-    const readers = options.boardReaders;
-    const selected = input.items.find(({ item }) => item.itemId === detail.itemId);
-    if (readers === undefined || boardStartedAt === undefined || selected === undefined || detail.members === null) return null;
-    try {
-      const fleet = readers.fleet();
-      const questions = readers.questions();
-      if (questions === undefined || lanesNeverSetUp(fleet) || [...fleet.notReporting.values()].some(({ reason }) => ROSTER_NOT_CURRENT.has(reason))) return null;
-      const evidence = new Map(input.items.map(({ item, evidence }) => [item.itemId, evidence]));
-      const facts = loadBoardFacts(selected.item, { store, hasTeam: access!.readsTeam ?? (() => false), sessions: readers.sessions, starts: readers.starts,
-        evidenceOf: (item) => evidence.get(item.itemId) ?? loadItemEvidence(store, item), fleet, questions, workersOf: readers.agents?.(),
-        staleAfterMs: (connectionId) => access!.policyFor(connectionId).staleAfterMs, now: input.evaluatedAt, startedAt: boardStartedAt,
-        ...(input.outsideTickets === undefined ? {} : { outsideTickets: input.outsideTickets }) });
-      if (facts.incomplete !== null) return null;
-      const members = new Map(detail.members.filter((member) => member.category === "started" && member.postMergeStatus === undefined).map((member) => [refKey(member.issueRef), member]));
-      const settings = { operatorFromRound: Number.MAX_SAFE_INTEGER, operatorSteps: new Set<never>(), clearedCauses: new Set<string>() };
-      return facts.inputs.flatMap((ticket) => {
-        const member = members.get(ticket.issue);
-        if (member === undefined) return [];
-        const answer = boardStep(ticket, settings);
-        if (answer.kind !== "stop") return [];
-        if (answer.type === "started-without-work") return [{ key: member.identifier, title: member.title }];
-        return BOARD_STOPS[answer.type].unread ? [{ key: member.identifier, title: member.title, reason: answer.type }] : [];
-      });
-    } catch (error) {
-      diagnostics(`Tracked work board read failed: ${error instanceof Error ? error.message : String(error)}`);
-      return null;
-    }
-  }
-
   /** The full page, or the summary without completed history. A selected project whose body is over the limit is sent without it. */
   function readPage(requestId: string, requestJson: string, context: RouterHandlerContext, summary: boolean): Reply | Promise<Reply> {
     const decoded = decodeTrackedWorkPageRequest(requestJson);
@@ -772,7 +738,7 @@ export function createTrackedWorkDispositions(
       if (summary) {
         const built = buildTrackedWorkSummary(input);
         page = built.selection.kind === "project" ? { ...built, selection: { ...built.selection,
-          detail: { ...built.selection.detail, stalled: stalledOf(store, input, built.selection.detail) } } } : built;
+          detail: { ...built.selection.detail, stalled: options.stalled?.(store, input, built.selection.detail) ?? null } } } : built;
       } else page = buildTrackedWorkPage(input);
       const encode = (value: unknown): PageCodecResult<Reply> => {
         const encoded = summary ? encodeTrackedWorkSummary(value) : encodeTrackedWorkPage(value);

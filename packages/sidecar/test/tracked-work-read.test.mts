@@ -35,7 +35,7 @@ import type { TicketAsk } from "../src/operator-asks.ts";
 import type { NoticeReceipts, NoticeTarget } from "../src/router/report-prompts.ts";
 import type { RouterHandlerContext } from "../src/router/router.ts";
 import { createRoleGuideNotifier, SenderIdentityStore } from "../src/sender-identity.ts";
-import { BoardPasses } from "../src/tracked-work-board-pass.ts";
+import { BoardPasses, stalledReader } from "../src/tracked-work-board-pass.ts";
 import type { ConnectionPolicy } from "../src/tracked-work-page.ts";
 import type { FleetReading } from "../src/tracked-work-owners.ts";
 import { ReadyWaits } from "../src/tracked-work-ready-waits.ts";
@@ -212,7 +212,7 @@ void test("a summary reports started tickets using the board's current answers",
       questions: () => scenario === "questions unread" ? undefined : [] };
     const access: TrackedWorkAccess = { store: () => run.store, connections: [{ connectionId: "linear" }], policyFor: () => ({ ...policy, staleAfterMs: 60 * BOARD_MINUTE }),
       refreshItem: () => {}, refreshInitiative: () => {}, cancelItem: () => {}, readsTeam: () => true };
-    const routes = createTrackedWorkDispositions(access, { now: () => run.now, fleet: () => run.fleet!, boardReaders: scenario === "readers missing" ? undefined : readers });
+    const routes = createTrackedWorkDispositions(access, { now: () => run.now, fleet: () => run.fleet!, stalled: scenario === "readers missing" ? undefined : stalledReader(readers, access, run.now, () => {}) });
     const sent: Reply[] = [];
     const itemId = run.store.listItems()[0]!.itemId;
     const route = routes["tracked-work.summary.get"];

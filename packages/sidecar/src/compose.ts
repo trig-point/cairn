@@ -207,7 +207,7 @@ import { GitHubMergeReader } from "./tracked-work-github.ts";
 import { SETTINGS_REFRESH_INTERVAL_SECONDS } from "./tracked-work-linear-connections.ts";
 import { sessionTokensAsker, type BuildTokenSources } from "./tracked-work-build-tokens.ts";
 import { startTrackedWork } from "./tracked-work-refresh.ts";
-import type { BoardPassReaders } from "./tracked-work-board-pass.ts";
+import { stalledReader, type BoardPassReaders } from "./tracked-work-board-pass.ts";
 import type { TrackedWorkStore } from "./tracked-work-store.ts";
 import { LinearQuota } from "./tracked-work-linear-quota.ts";
 import { QuestionAnswerHandler, QuestionIdentityTracker } from "./answer/index.ts";
@@ -2745,7 +2745,7 @@ async function composeStartedSidecar(
         machines: () => directorMachines(consumer.readFeedStatuses(), machineUpdates.current?.latest(), nodeId => machineReports.read(nodeId)?.build, readDisks(),
           { nodeId: hostNodeId, webAddress: publicPageOrigin !== undefined }),
         diagnostics, fleet: readLanes,
-        board: { sessions: sessionTickets, fleet: readLanes }, boardReaders,
+        board: { sessions: sessionTickets, fleet: readLanes }, stalled: trackedWork.access === undefined ? undefined : stalledReader(boardReaders, trackedWork.access, Date.now(), diagnostics),
         asks: () => { const database = asks.openDatabase(); return database === undefined ? undefined : openTicketAsks(database); },
         freeLanes: () => reservations?.freeLanes(admissionGate.availability() !== "available" ? undefined : {
           admitted: machineRegistry.snapshot.admitted.map((member) => member.nodeId), connected: new Set(uplink?.controlNodeIds() ?? []),

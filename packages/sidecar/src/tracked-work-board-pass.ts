@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { REVIEWS_SUBJECT, type ExternalRef, type TrackedItem } from "@cairn/contract/tracked-work";
+import type { SummaryDetail } from "@cairn/contract/tracked-work-page";
 import type { PullRequestWorkers } from "./pull-request-agents.ts";
 import { loadBoardFacts, type BoardFacts, type BoardSources } from "./tracked-work-board-facts.ts";
 import { sameAnswer, type BoardEnd, type BoardFinding, type BoardPass, type BoardSubject, type ReadyOrder } from "./tracked-work-board-record.ts";
@@ -8,15 +9,47 @@ import { ticketNaming, type HasTeam } from "./tracked-work-plan-reading.ts";
 import { BOARD_RULES_VERSION, BOARD_STOPS, boardStep, endsWithTicket, groupAndAction, isStopGone, RETURNING_STOPS, type BoardInput, type BoardSettings } from "./tracked-work-board-step.ts";
 import { BOARD_PASS_MISSED_AFTER_MS, BOARD_STOP_COUNTS_AFTER_MS } from "./tracked-work-limits.ts";
 import { readOncePerConnection, type OutsideEntries } from "./tracked-work-outside-tickets.ts";
-import type { FleetReading } from "./tracked-work-owners.ts";
-import { readyOrderOf } from "./tracked-work-page.ts";
-import { loadItemEvidence } from "./tracked-work-read.ts";
+import { ROSTER_NOT_CURRENT, type FleetReading } from "./tracked-work-owners.ts";
+import { readyOrderOf, type PageInput } from "./tracked-work-page.ts";
+import { loadItemEvidence, type TrackedWorkAccess } from "./tracked-work-read.ts";
+import { lanesNeverSetUp } from "./tracked-work-ready-view.ts";
 import { ReadyWaits } from "./tracked-work-ready-waits.ts";
 import { newestConfirmed, refKey, type ItemEvidence } from "./tracked-work-state.ts";
 import type { TrackedWorkStore } from "./tracked-work-store.ts";
 
 /** What the host hands in. Every source is read-only. */
 export type BoardPassReaders = Pick<BoardSources, "sessions" | "starts"> & Readonly<{ fleet: () => FleetReading; questions: () => BoardSources["questions"]; agents?: () => BoardSources["workersOf"] }>;
+export function stalledReader(readers: BoardPassReaders, access: TrackedWorkAccess, boardStartedAt: number, diagnostics: (message: unknown) => void) {
+  return (store: TrackedWorkStore, input: PageInput, detail: SummaryDetail): Exclude<SummaryDetail["stalled"], undefined> => {
+    const selected = input.items.find(({ item }) => item.itemId === detail.itemId);
+    if (selected === undefined || detail.members === null) return null;
+    try {
+      const fleet = readers.fleet();
+      const questions = readers.questions();
+      if (questions === undefined || lanesNeverSetUp(fleet) || [...fleet.notReporting.values()].some(({ reason }) => ROSTER_NOT_CURRENT.has(reason))) return null;
+      const evidence = new Map(input.items.map(({ item, evidence }) => [item.itemId, evidence]));
+      const facts = loadBoardFacts(selected.item, { store, hasTeam: access.readsTeam ?? (() => false), sessions: readers.sessions, starts: readers.starts,
+        evidenceOf: (item) => evidence.get(item.itemId) ?? loadItemEvidence(store, item), fleet, questions, workersOf: readers.agents?.(),
+        staleAfterMs: (connectionId) => access.policyFor(connectionId).staleAfterMs, now: input.evaluatedAt, startedAt: boardStartedAt,
+        ...(input.outsideTickets === undefined ? {} : { outsideTickets: input.outsideTickets }) });
+      if (facts.incomplete !== null) return null;
+      const members = new Map(detail.members.filter((member) => member.category === "started" && member.postMergeStatus === undefined).map((member) => [refKey(member.issueRef), member]));
+      const settings = { operatorFromRound: Number.MAX_SAFE_INTEGER, operatorSteps: new Set<never>(), clearedCauses: new Set<string>() };
+      return facts.inputs.flatMap((ticket) => {
+        const member = members.get(ticket.issue);
+        if (member === undefined) return [];
+        const answer = boardStep(ticket, settings);
+        if (answer.kind !== "stop") return [];
+        if (answer.type === "started-without-work") return [{ key: member.identifier, title: member.title }];
+        return BOARD_STOPS[answer.type].unread ? [{ key: member.identifier, title: member.title, reason: answer.type }] : [];
+      });
+    } catch (error) {
+      diagnostics(`Tracked work board read failed: ${error instanceof Error ? error.message : String(error)}`);
+      return null;
+    }
+  };
+}
+
 type BoardPassOptions = BoardPassReaders & Readonly<{ store: TrackedWorkStore; hasTeam: HasTeam; now?: () => number; diagnostics?: (message: unknown) => void }>;
 
 type Answer = BoardFinding["answer"];
