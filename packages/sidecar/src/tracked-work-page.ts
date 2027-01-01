@@ -1027,10 +1027,11 @@ function failedReadsOf(selection: Selection, derived: Derived, input: PageInput)
   const reads = [...failedSourceReads(sourceEvidence([derived], input.policyFor, input.lostAttempts)), ...unreadChecksOf(derived, input)];
   const { item, byRef } = selection;
   const causes = causesElsewhere(selection, input);
-  if (reads.length + causes.length === 0) return {};
+  const moves = derived.evidence.ticketMoveProblems ?? [];
+  if (reads.length + causes.length + moves.length === 0) return {};
   const changeId = keelSourceOf(item, newestConfirmed(derived.evidence.project))?.changeId ?? null;
   return {
-    failedReads: [...causes, ...reads.map(({ role, subject, failure }) => ({
+    failedReads: [...causes, ...moves, ...reads.map(({ role, subject, failure }) => ({
       read: role,
       subject: role === "keel" ? changeId
         : subject === null ? null

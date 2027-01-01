@@ -115,6 +115,14 @@ export function loadItemEvidence(store: TrackedWorkStore, item: TrackedItem): It
     }
   }
   const workflow = store.listObservations("workflow", item.projectRef);
+  const moveFailures = new Map<string, Set<string>>();
+  for (const { ticketKey, state } of store.projectTicketMoves(item.projectRef)) {
+    const reason = state.kind === "settled" ? (state.outcome === "cannot-tell" ? "could not confirm GitHub set the status" : null) : state.failure;
+    if (reason === null) continue;
+    const tickets = moveFailures.get(reason) ?? new Set<string>();
+    tickets.add(ticketKey);
+    moveFailures.set(reason, tickets);
+  }
   return {
     project: store.listObservations("project", item.projectRef),
     membership,
@@ -122,6 +130,9 @@ export function loadItemEvidence(store: TrackedWorkStore, item: TrackedItem): It
     merges: [...prScopes.values()].map(({ subject, scopes }) => ({ subject, rows: store.listObservations("merge", subject).filter((row) => scopes.has(scopeKey(row.scope))) })),
     keel: store.listObservations("keel", item.projectRef),
     workflow,
+    ticketMoveProblems: [...moveFailures].map(([failure, tickets]) => ({
+      read: "ticket-move", subject: null, tickets: [...tickets], failure,
+    })),
     ...(store.clearedWorkflowRepository(item) ? { clearedWorkflowRepository: true } : {}),
     ...(workflow.length > 0 ? { workflowRepositories: workflowRepositories(store, item.projectRef) } : {}),
     workflowTeams: store.listObservations("workflow-teams", item.projectRef),

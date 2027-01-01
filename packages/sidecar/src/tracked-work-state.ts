@@ -16,6 +16,7 @@ import {
   type TrackedState,
   type WorkflowCategory,
 } from "@cairn/contract/tracked-work";
+import type { ProjectDetail } from "@cairn/contract/tracked-work-page";
 import { issueKeyOf, refKey, requestKey, type IssueKey } from "./tracked-work-keys.ts";
 import type { StoredObservation } from "./tracked-work-store.ts";
 
@@ -82,6 +83,7 @@ export type ItemEvidence = Readonly<{
   workflowRepositories?: readonly string[];
   clearedWorkflowRepository?: boolean;
   workflowTeams?: readonly StoredObservation<"workflow-teams">[];
+  ticketMoveProblems?: NonNullable<ProjectDetail["failedReads"]>;
 }>;
 
 export function resolvePostMerge(item: TrackedItem, evidence: Pick<ItemEvidence, "project" | "workflow" | "workflowRepositories" | "clearedWorkflowRepository">) {

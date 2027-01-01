@@ -26,7 +26,7 @@ import { readReviewTokens } from "../src/host-review-reads.ts";
 import { REVIEW_TOKENS_BATCH, SWEEP_TICKS_PER_INTERVAL } from "../src/tracked-work-limits.ts";
 import { connectionPolicy, keyFileSource, reconcileLinearConnections } from "../src/tracked-work-linear-connections.ts";
 import { HOURLY_REQUEST_BUDGET, LinearQuota, POINTS_BUDGET } from "../src/tracked-work-linear-quota.ts";
-import { decodeTrackedWorkSummary, encodeTrackedWorkPage } from "@cairn/contract/tracked-work-page";
+import { decodeTrackedWorkSummary, encodeTrackedWorkPage, failedReadText } from "@cairn/contract/tracked-work-page";
 import { buildTrackedWorkPage } from "../src/tracked-work-page.ts";
 import { confirmFailure, loadStartedPrReads, ticketPrReads } from "../src/tracked-work-pr-status.ts";
 import { createTrackedWorkDispositions, loadItemEvidence } from "../src/tracked-work-read.ts";
@@ -801,9 +801,13 @@ void test("a refused ticket move stays visible and retries from fresh evidence",
   assert.deepEqual(run.store.projectTicketMoves(projectRef()), [{
     ticketKey: "CAI-900001", state: { kind: "sent", targetId: run.targetId, sourceAt: Date.parse(MERGED_AT), failure: "status-rejected" },
   }]);
+  const before = run.page().selection;
+  assert.deepEqual(before.kind === "project" && before.detail.failedReads?.map(failedReadText), ["Merge status for CAI-900001: status-rejected"]);
   run.write.error = false;
   await run.pass(15);
   assert.deepEqual(run.write.attempts, [run.targetId, run.targetId]);
+  const after = run.page().selection;
+  assert.equal(after.kind === "project" && after.detail.failedReads, undefined);
 });
 
 void test("a fresh read leaves a ticket that moved to a different project", async () => {
@@ -864,9 +868,13 @@ void test("missing GitHub history waits silently and then settles as unknown", a
   await run.pass(0);
   assert.equal(run.store.ticketMoveState(run.key)?.kind, "pending");
   assert.equal(run.store.hasPendingTicketMoves(projectRef()), true);
+  const pending = run.page().selection;
+  assert.equal(pending.kind === "project" && pending.detail.failedReads, undefined);
   await run.pass(30);
   assert.deepEqual(run.store.ticketMoveState(run.key), { kind: "settled", outcome: "cannot-tell" });
   assert.deepEqual(run.write.attempts, []);
+  const settled = run.page().selection;
+  assert.deepEqual(settled.kind === "project" && settled.detail.failedReads?.map(failedReadText), ["Merge status for CAI-900001: could not confirm GitHub set the status"]);
 });
 
 void test("stopping during a ticket write waits for the send to finish", async () => {

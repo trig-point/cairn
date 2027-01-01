@@ -145,7 +145,9 @@ export function readyWaitsLines(waits: ReadyWaitsCount | undefined, formatTime: 
 const FAILED_READ_WORDS = { project: "Project", membership: "Issue list", links: "PR links for", merge: "PR", keel: "Keel", checks: "Checks for" } as const;
 
 /** The line for a read whose latest attempt failed: what was not read, then the reader's reason. */
-export const failedReadText = ({ read, subject, failure }: NonNullable<ProjectDetail["failedReads"]>[number]): string => {
+export const failedReadText = (entry: NonNullable<ProjectDetail["failedReads"]>[number]): string => {
+  const { read, subject, failure } = entry;
+  if (read === "ticket-move") return `Merge status for ${entry.tickets.join(", ")}: ${failure}`;
   const line = `${subject === null ? FAILED_READ_WORDS[read] : `${FAILED_READ_WORDS[read]} ${subject}`} not read`;
   // Without a reason no try has failed yet.
   return failure === null ? `${line} yet` : `${line}: ${failure}`;
@@ -488,13 +490,15 @@ export const projectDetailSchema = zod.object({
   }).strict()),
   notes: zod.array(zod.discriminatedUnion("code", [subjectNote("review-state-not-set"), subjectNote("linked-pr-missing"), ...keelNoteSchemas])),
   /** The project's reads whose latest attempt failed, without those refused for access, which `noAccess` names. */
-  failedReads: zod.array(zod.object({
+  failedReads: zod.array(zod.discriminatedUnion("read", [zod.object({
     read: zod.enum(["project", "membership", "links", "merge", "keel", "checks"]),
     /** The ticket identifier for links, the PR for merge and checks, the change for keel; null for the project's own reads. */
     subject: label(200).nullable(),
     /** Null when the reader stored no reason. */
     failure: label(KEEL_NOTE_FAILURE_MAX).nullable(),
-  }).strict()).optional(),
+  }).strict(), zod.strictObject({
+    read: zod.literal("ticket-move"), subject: zod.null(), tickets: zod.array(label(200)).min(1), failure: label(KEEL_NOTE_FAILURE_MAX),
+  })])).optional(),
   /** Null until the mirror is set up. */
   mirror: zod.object({ state: zod.enum(["synced", "pending", "stale", "failed"]), at: timestamp }).strict().nullable(),
 }).strict();
