@@ -34,7 +34,7 @@ export function gatewayTransferRefusal(error: unknown): { refused: string; error
     case "GATEWAY_TRIED_IMAGE": return { refused: "codex-lb does not run a tried and approved image." };
     case "GATEWAY_HOLD": return { refused: "The saved source stop is missing or a gateway has run again. Check the source before starting a new move." };
     case "GATEWAY_TRIAL_MISMATCH": return { refused: "A different gateway check is saved. Run cairn role-move end to clean up." };
-    case "GATEWAY_LEFTOVER": return { refused: "A gateway helper may remain. Clean up before starting a new move." };
+    case "GATEWAY_LEFTOVER": return { refused: "A gateway helper may remain. Go back to clean up, then start a new move." };
     case "MOVE_RECEIVER": return { refused: "The current move receiver is unavailable. Start a new move after going back." };
     case "MOVE_DAMAGED": return { refused: "The gateway transfer data is damaged or incomplete. Start a new move after going back." };
     default: return { refused: GATEWAY_TRANSFER_FAILED,

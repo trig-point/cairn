@@ -97,7 +97,9 @@ async function askMachine(asked: Omit<MoveQuestion, "question">, environment: Co
       }
       const remaining = Math.min(MOVE_ANSWER_WITHIN_MILLISECONDS - waited, deadline - clock.now());
       if (remaining <= 0) {
-        throw new MachineNotReached(`no answer in ${String(MOVE_ANSWER_WITHIN_MILLISECONDS / 1_000)} seconds`);
+        const reason = clock.now() >= deadline ? "cancellation deadline reached"
+          : `no answer in ${String(MOVE_ANSWER_WITHIN_MILLISECONDS / 1_000)} seconds`;
+        throw new MachineNotReached(reason);
       }
       await clock.wait(Math.min(LOOK_FOR_ANSWER_MILLISECONDS, remaining), signal);
     }
@@ -175,11 +177,13 @@ async function followGatewayStep(machine: string, { action, request }: GatewaySt
 }
 
 async function* gatewayStepAnswers(machine: string, stepCall: GatewayStepCall, environment: ConfigEnvironment, clock: RetryClock,
-  signal: AbortSignal, report: () => void, deadline = Infinity): AsyncGenerator<void, FinishedGatewayStep> {
+  signal: AbortSignal, report: () => void, limit = Infinity): AsyncGenerator<void, FinishedGatewayStep> {
+  const deadline = clock.now() + limit;
+  const timedOut = (cause?: MachineNotReached) => new MachineNotReached(`cancellation did not finish within ${String(limit / 1_000)} seconds`, { cause });
   let missed: MachineNotReached | undefined;
   for (;;) {
     signal.throwIfAborted();
-    if (clock.now() >= deadline) throw new MachineNotReached("the cancellation did not finish in time");
+    if (clock.now() >= deadline) throw timedOut();
     report();
     try {
       // Repeating dispatch gives a lost grant another chance. A poll cannot offer a grant.
@@ -190,6 +194,7 @@ async function* gatewayStepAnswers(machine: string, stepCall: GatewayStepCall, e
       if (result.status === "done" || result.status === "failed") return finishedGatewayAnswer(stepCall, result, answer.prepareFacts);
     } catch (error) {
       if (!(error instanceof MachineNotReached) || (signal.aborted && error === signal.reason)) throw error;
+      if (clock.now() >= deadline) throw timedOut(error);
       if (missed !== undefined) throw new MachineNotReached(error.message, { cause: missed });
       missed = error;
     }
@@ -265,9 +270,9 @@ export async function askGatewayStepPair(pair: GatewayPair, action: "dispatch" |
       const started = clock.now();
       return () => report?.(`Waiting for ${request.step} on ${machine} (${String(Math.floor((clock.now() - started) / 1_000))}s).`);
     };
-    const answers = (step: HostGatewayStep, deadline?: number) => gatewayStepAnswers(step.machine,
-      { action, request: step.request }, environment, clock, signal, reportStep(step), deadline);
-    if (action === "cancel") return cancelGatewayPair(sender, receiver, { clock, signal, report, save, answers });
+    const answers = (step: HostGatewayStep, limit?: number) => gatewayStepAnswers(step.machine,
+      { action, request: step.request }, environment, clock, signal, reportStep(step), limit);
+    if (action === "cancel") return cancelGatewayPair(sender, receiver, { signal, report, save, answers });
 
     let pairSteps: readonly HostGatewayStep[];
     if (receiver === undefined && sender === undefined) {
@@ -293,7 +298,7 @@ export async function askGatewayStepPair(pair: GatewayPair, action: "dispatch" |
 type GatewayPairTurns = {
   signal: AbortSignal;
   save: (step: HostGatewayStep) => Promise<void>;
-  answers: (step: HostGatewayStep, deadline?: number) => ReturnType<typeof gatewayStepAnswers>;
+  answers: (step: HostGatewayStep, limit?: number) => ReturnType<typeof gatewayStepAnswers>;
 };
 
 async function dispatchGatewayPair(pairSteps: readonly HostGatewayStep[], { signal, save, answers }: GatewayPairTurns) {
@@ -301,7 +306,7 @@ async function dispatchGatewayPair(pairSteps: readonly HostGatewayStep[], { sign
   const fail = (step: HostGatewayStep, error: unknown): never => {
     signal.throwIfAborted();
     const partner = pairSteps.find(peer => peer !== step && pending.has(peer));
-    const waiting = partner === undefined ? "" : ` (${partner.request.step} on ${partner.machine} has no saved end)`;
+    const waiting = partner === undefined ? "" : ` (${partner.request.step} on ${partner.machine} did not finish)`;
     throw gatewayStepProblem(`${step.request.step} on ${step.machine}${waiting}`, error);
   };
   for (const step of pairSteps) {
@@ -322,8 +327,8 @@ async function dispatchGatewayPair(pairSteps: readonly HostGatewayStep[], { sign
 }
 
 async function cancelGatewayPair(sender: HostGatewayStep | undefined, receiver: HostGatewayStep | undefined,
-  { clock, signal, report, save, answers }: GatewayPairTurns & { clock: RetryClock; report: GatewayPairOptions["report"] }) {
-  let problem: Error | undefined;
+  { signal, report, save, answers }: GatewayPairTurns & { report: GatewayPairOptions["report"] }) {
+  const problems: Error[] = [];
   for (const step of [sender, receiver]) {
     // Finished image trials are cleaned during the next move's prepare, even after open prevents a cancel.
     if (step === undefined || step.finished !== undefined) continue;
@@ -333,7 +338,7 @@ async function cancelGatewayPair(sender: HostGatewayStep | undefined, receiver: 
       const destination = step === receiver;
       let finished: FinishedGatewayStep;
       try {
-        const turns = answers(cancelling, destination ? clock.now() + DESTINATION_CANCEL_MILLISECONDS : Infinity);
+        const turns = answers(cancelling, destination ? DESTINATION_CANCEL_MILLISECONDS : Infinity);
         finished = await finishGatewayAnswers(turns);
       } catch (error) {
         signal.throwIfAborted();
@@ -346,10 +351,11 @@ async function cancelGatewayPair(sender: HostGatewayStep | undefined, receiver: 
       await save({ ...cancelling, finished });
     } catch (error) {
       signal.throwIfAborted();
-      problem ??= gatewayStepProblem(`Cancelling ${step.request.step} on ${step.machine}`, error);
+      problems.push(gatewayStepProblem(`Cancelling ${step.request.step} on ${step.machine}`, error));
     }
   }
-  if (problem !== undefined) throw problem;
+  if (problems.length > 1) throw new AggregateError(problems, problems.map(problem => problem.message).join("\n"));
+  if (problems[0] !== undefined) throw problems[0];
 }
 
 /** Has another machine make a new key pair, which it keeps in memory only, and returns the fingerprint. */

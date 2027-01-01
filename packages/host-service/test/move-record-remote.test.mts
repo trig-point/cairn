@@ -283,6 +283,28 @@ void test("a saved gateway failure keeps its reason and never starts its partner
   }
 });
 
+void test("a saved pack failure prevents dispatch of the unfinished unpack on resume", async context => {
+  let resumed = false;
+  const { environment, clock, asked } = await program(context, question => {
+    assert.equal(resumed, false, "resume asked a machine despite the saved pack failure");
+    return { ...answer(question, [ENTRY]), stepResult: question.machine === "old" ? FAILED : { status: "running" } };
+  });
+  await assert.rejects(askGatewayStepPair(PAIR, "dispatch", environment, { clock }), /pack on old.*unpack on new did not finish.*The restart failed/u);
+  const saved = await readHostGatewaySteps(environment);
+  assert.deepEqual(saved?.steps.map(step => step.finished?.result), [undefined, FAILED]);
+  resumed = true;
+  asked.length = 0;
+  await assert.rejects(askGatewayStepPair(PAIR, "dispatch", environment, { clock }), /pack on old.*unpack on new did not finish.*The restart failed/u);
+  assert.equal(asked.length, 0);
+});
+
+void test("gateway pair undo reports errors from both machines", async context => {
+  const { environment, clock } = await program(context, ({ question, machine }) => ({ question, machine, failed: `Cannot cancel on ${machine}.` }));
+  await assert.rejects(askGatewayStepPair(PAIR, "dispatch", environment, { clock }), /Cannot cancel on new/u);
+  await assert.rejects(askGatewayStepPair(PAIR, "cancel", environment, { clock }),
+    /Cancelling pack on old: Cannot cancel on old\.[\s\S]*Cancelling unpack on new: Cannot cancel on new\./u);
+});
+
 for (const destination of ["silent", "still cleaning"] as const) void test(`gateway pair undo bounds a ${destination} destination and still requires the old side`, async context => {
   let reachable = false;
   let destinationStarted: number | undefined;
@@ -303,11 +325,12 @@ for (const destination of ["silent", "still cleaning"] as const) void test(`gate
   await assert.rejects(askGatewayStepPair(PAIR, "cancel", environment, { clock, report: line => lines.push(line) }), /Cancelling pack on old/u);
   assert.equal(asked[0]?.machine, "old");
   assert.ok(asked.some(question => question.machine === "new"));
-  assert.ok(lines.some(line => line.startsWith("new: ")));
+  const timeoutReason = `new: cancellation did not finish within ${String(2 * MOVE_ANSWER_WITHIN_MILLISECONDS / 1_000)} seconds`;
+  assert.ok(lines.includes(timeoutReason));
   assert.equal(clock.now(), destinationStarted! - 1_000 + 2 * MOVE_ANSWER_WITHIN_MILLISECONDS);
   const saved = (await readHostGatewaySteps(environment))?.steps;
   assert.equal(saved?.find(step => step.machine === "old")?.finished, undefined);
-  assert.equal(saved?.find(step => step.machine === "new")?.finished?.result.status, "failed");
+  assert.deepEqual(saved?.find(step => step.machine === "new")?.finished?.result, { status: "failed", reason: timeoutReason });
   reachable = true;
   await askGatewayStepPair(PAIR, "cancel", environment, { clock });
   assert.deepEqual((await readHostGatewaySteps(environment))?.steps.find(step => step.machine === "old")?.finished?.result, UNKNOWN);
