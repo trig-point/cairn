@@ -740,13 +740,15 @@ function moveSetup() {
   const statuses = [{ id: targetId, name: "Queued for release", type: "completed" }];
   const write = { attempts: [] as string[], current: landedId, error: false, left: false };
   const driver = {
-    readMoveTicket: async () => write.left ? { kind: "left" as const } : { kind: "read" as const, state: { id: write.current, category: "completed" as const }, history, statuses },
-    writeMoveTicket: async (_issue: string, target: string) => {
+    readMoveTicket: () => Promise.resolve(write.left
+      ? { kind: "left" as const }
+      : { kind: "read" as const, state: { id: write.current, category: "completed" as const }, history, statuses }),
+    writeMoveTicket: (_issue: string, target: string) => {
       assert.equal(run.store.ticketMoveState(key)?.kind, "sent");
       write.attempts.push(target);
-      if (write.error) return { kind: "failed" as const, reason: "status-rejected" };
+      if (write.error) return Promise.resolve({ kind: "failed" as const, reason: "status-rejected" });
       write.current = target;
-      return { kind: "accepted" as const };
+      return Promise.resolve({ kind: "accepted" as const });
     },
   };
   Object.assign(run.driver, driver);

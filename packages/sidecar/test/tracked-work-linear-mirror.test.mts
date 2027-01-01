@@ -56,12 +56,14 @@ void test("one fresh Linear request reads move evidence and the write uses the i
     connectionId: "linear-work",
     connection: { reviewStates: {}, pullRequestConnectionId: "github-work", refreshIntervalSeconds: 900 },
     keySource: keyFileSource(tokenPath), now, quota: new LinearQuota(now),
-    fetchRequest: async (_url, init) => {
-      const call = JSON.parse(String(init.body)) as (typeof calls)[number];
+    fetchRequest: (_url, init) => {
+      const { body } = init;
+      assert.ok(typeof body === "string");
+      const call = JSON.parse(body) as (typeof calls)[number];
       calls.push(call);
-      if (call.query.includes("mutation MergeMoveSetState")) return Response.json({ data: { issueUpdate: { success: true } } });
+      if (call.query.includes("mutation MergeMoveSetState")) return Promise.resolve(Response.json({ data: { issueUpdate: { success: true } } }));
       assert.match(call.query, /toStateId createdAt sourceActor \{ type subType \}/u);
-      return Response.json({ data: { issue } });
+      return Promise.resolve(Response.json({ data: { issue } }));
     },
   });
   const read = () => driver.readMoveTicket(issue.id, PROJECT_UUID, ["example/project#6"], signal);
