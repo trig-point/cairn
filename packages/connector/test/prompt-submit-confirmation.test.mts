@@ -62,11 +62,14 @@ class ScriptedDaemon implements ActionDaemonRequestClient {
   private readonly screens: ScreenStep[];
   public agentKind: string;
   private readonly sessions: string[];
+  private readonly status: string;
 
-  public constructor(agentKind: string, screens: readonly ScreenStep[], sessions: readonly string[] = [SESSION_ID]) {
+  public constructor(agentKind: string, screens: readonly ScreenStep[], sessions: readonly string[] = [SESSION_ID],
+    status = "idle") {
     this.agentKind = agentKind;
     this.screens = [...screens];
     this.sessions = [...sessions];
+    this.status = status;
   }
 
   public request(
@@ -93,9 +96,14 @@ class ScriptedDaemon implements ActionDaemonRequestClient {
       const session = this.sessions.length > 1 ? this.sessions.shift() : this.sessions[0];
       return Promise.resolve({ type: "agent_info", agent: this.agent(session ?? SESSION_ID) });
     }
+    if (method === "pane.process_info") {
+      return Promise.resolve({ type: "pane_process_info", process_info: {
+        foreground_process_group_id: 1, foreground_processes: [{ pid: 1, cwd: "/", argv: ["agy"] }],
+      } });
+    }
     if (method === "pane.read") {
       const pastes = this.calls.filter(call => call.method === "pane.send_text").length;
-      if (pastes > 0 && !this.calls.some(call => call.method === "agent.prompt" || call.method === "pane.send_keys")) {
+      if (this.agentKind === "claude" && pastes > 0 && !this.calls.some(call => call.method === "agent.prompt" || call.method === "pane.send_keys")) {
         const markers = Array.from({ length: pastes }, (_, index) => `[Image #${index + 30}]`).join("");
         return Promise.resolve({ type: "pane_read", read: { text: [RULE, `❯\u00a0${markers}`, RULE].join("\n"), truncated: false } });
       }
@@ -115,6 +123,7 @@ class ScriptedDaemon implements ActionDaemonRequestClient {
   private agent(session: string): Readonly<Record<string, unknown>> {
     return {
       agent: this.agentKind,
+      agent_status: this.status,
       pane_id: PANE_ID,
       terminal_id: "terminal-1",
       agent_session: { agent: this.agentKind, kind: "id", source: `herdr:${this.agentKind}`, value: session },
@@ -208,7 +217,7 @@ type PromptWorld = Readonly<{ daemon: ScriptedDaemon; clock: SteppedClock; frame
 
 function promptWorld(
   daemon: ScriptedDaemon,
-  options: Readonly<{ budgetMs?: number; withImage?: boolean; imagePaths?: readonly string[]; verifySubmission?: true }> = {},
+  options: Readonly<{ budgetMs?: number; withImage?: boolean; imagePaths?: readonly string[]; verifySubmission?: true; text?: string }> = {},
 ): PromptWorld {
   const clock = new SteppedClock();
   const frames: string[] = [];
@@ -222,11 +231,13 @@ function promptWorld(
     isCurrentLink: (candidate) => candidate === link,
     clock: clock.clock,
     timer: clock.timer,
+    platform: "win32",
+    geminiHome: "/nonexistent",
     promptAttachments: { ...attachmentStore, write: () => Promise.resolve(imagePaths ?? [IMAGE_PATH]), remove: paths => { removed.push(...paths); return Promise.resolve(); } },
   });
   const payload = options.withImage === false
     ? { paneId: PANE_ID, text: PROMPT_TEXT }
-    : { paneId: PANE_ID, text: PROMPT_TEXT, attachments: (options.imagePaths ?? [IMAGE_PATH]).map(() => ({ data: PNG_BASE64 })),
+    : { paneId: PANE_ID, text: options.text ?? PROMPT_TEXT, attachments: (options.imagePaths ?? [IMAGE_PATH]).map(() => ({ data: PNG_BASE64 })),
       ...(options.verifySubmission === true ? { verifySubmission: true as const } : {}) };
   executor.receive({
     type: "connector.action.request",
@@ -434,10 +445,34 @@ void test("another input cannot press Enter between the two image pastes", hang,
   } finally { release.resolve(); await runUntilReply(world); }
 });
 
-void test("an image answer is refused before typing when the agent cannot prove submission", hang, async () => {
-  const world = promptWorld(new ScriptedDaemon("codex", [BEFORE_SCREEN]), { verifySubmission: true });
-  assert.equal((await runUntilReply(world))?.outcome, "refused");
-  assert.equal(world.daemon.methods().includes("agent.prompt"), false);
+void test("idle and working agents receive image answers with their available submission proof", hang, async () => {
+  const path = "C:\\Users\\Example User\\.local\\state\\cairn\\prompt-images\\answer.png";
+  const text = "See the picture.\nThen continue.";
+  const scenarios = ["codex", "agy", "muse", "claude"].flatMap(kind => ["idle", "working"].map(status => ({ kind, status })));
+  for (const { kind, status } of scenarios) {
+    const claude = kind === "claude";
+    const keyed = kind === "codex" || kind === "agy";
+    const empty = kind === "codex" ? fixture("codex-0.179.0-empty-ansi") : fixture("agy-1.6.4-empty-ansi");
+    const marker = kind === "codex" ? "›" : ">";
+    const draft = [RULE, ` ${marker} See the picture.`, "  Then continue.", "",
+      "  Attached image: C:\\Users\\Example User\\.local\\state\\cairn\\", "  prompt-images\\answer.png", RULE].join("\n");
+    const screens = claude ? [BEFORE_SCREEN, SUBMITTED_SCREEN] : [empty, draft, draft, empty];
+    const daemon = new ScriptedDaemon(kind, screens, [SESSION_ID], status);
+    const world = promptWorld(daemon, {
+      verifySubmission: true,
+      ...(claude ? {} : { imagePaths: [path], text }),
+    });
+    const label = `${kind} ${status}`;
+    const reply = await runUntilReply(world);
+    assert.equal(reply?.outcome, "ok", label);
+    assert.equal(submissionOf(reply), kind === "muse" ? "unconfirmed" : "confirmed", label);
+    assert.equal(daemon.methods().includes("agent.prompt"), !keyed, label);
+    if (keyed) {
+      assert.deepEqual(daemon.calls.filter(call => call.method === "pane.send_keys").map(call => call.params.keys), [["enter"]], label);
+      assert.equal(daemon.calls.find(call => call.method === "pane.send_text")?.params.text,
+        `\u001b[200~${text}\n\nAttached image: ${path}\u001b[201~`, label);
+    }
+  }
 });
 
 void test("a lost submit gets one Enter after the occupant is checked, and the prompt is typed once", hang, async () => {

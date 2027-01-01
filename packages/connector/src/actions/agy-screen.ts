@@ -251,6 +251,22 @@ export type AgyDraftMatch =
   | { matched: true; strategy: "full" | "placeholder" | "scrolled-suffix" }
   | { matched: false; reason: AgyDraftMismatchReason };
 
+/** Match logical lines while allowing the terminal to trim a space at a soft wrap. */
+export function matchesWrappedPrompt(rows: readonly string[], safe: string): boolean {
+  let nextRow = 0;
+  for (const line of safe.split("\n")) {
+    let remaining = line.trimEnd();
+    for (;;) {
+      const row = rows[nextRow++];
+      if (row === undefined || !remaining.startsWith(row) || (row === "" && remaining !== "")) return false;
+      remaining = remaining.slice(row.length);
+      if (remaining === "") break;
+      if (remaining.startsWith(" ") && !rows[nextRow]?.startsWith(" ")) remaining = remaining.slice(1);
+    }
+  }
+  return nextRow === rows.length;
+}
+
 function wrappedRows(row: string, width: number): number {
   let rows = 1;
   let used = 0;
@@ -289,11 +305,12 @@ function fitsHiddenPrefix(safe: string, compactPrefix: string, draft: Extract<Ag
 }
 
 export function matchAgyDraft(draft: AgyDraft, expectedPrompt: string,
-  options?: Readonly<{ allowScrolledSuffix?: boolean; boxWidth?: number }>): AgyDraftMatch {
+  options?: Readonly<{ allowScrolledSuffix?: boolean; boxWidth?: number; pathImage?: boolean }>): AgyDraftMatch {
   const safe = stripControlsForPaste(expectedPrompt);
   const compactExpected = safe.replace(/\s+/gu, "");
   const safeRows = safe.split("\n");
-  if (compactExpected !== "" && draft.kind !== "scrolled" && draft.rows.join("").replace(/\s+/gu, "") === compactExpected) {
+  if (compactExpected !== "" && draft.kind !== "scrolled" && (options?.pathImage === true
+    ? matchesWrappedPrompt(draft.rows, safe) : draft.rows.join("").replace(/\s+/gu, "") === compactExpected)) {
     return { matched: true, strategy: "full" };
   }
   if (draft.kind === "plain" || compactExpected === "") return { matched: false, reason: "text-mismatch" };

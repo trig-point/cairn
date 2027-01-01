@@ -813,15 +813,33 @@ void test("an operator ask link leads to a durable crew answer and withdrawn ask
     } finally { submitPrompt = recordWrite; source.emit(agentList([rawAgent("poster"), rawAgent("other")])); }
   });
 
-  await context.test("image paths without submission proof leave an answer unconfirmed", async () => {
-    imageConnector({ outcome: "ok", result: { accepted: true, attachmentPaths: paths } });
-    try {
-      const operation = await imageAnswer();
-      await detail(operator, operation);
-      await sends.at(-1);
-      const { ask } = await detail(operator, { action: "get", id: operation.id });
-      assert.deepEqual([ask.delivery, ask.deliveryReason], ["unconfirmed", "Image submission unconfirmed"]);
-    } finally { submitPrompt = recordWrite; }
+  await context.test("the stored image answer follows the connector's submission result", async () => {
+    for (const scenario of [
+      { kind: "claude", submission: "confirmed", delivery: "delivered" },
+      { kind: "codex", submission: "confirmed", delivery: "delivered" },
+      { kind: "agy", submission: "held", delivery: "unconfirmed" },
+      { kind: "muse", submission: "unconfirmed", delivery: "unconfirmed" },
+      { kind: "claude", submission: undefined, delivery: "unconfirmed" },
+    ]) {
+      const agent = rawAgent("poster");
+      source.emit(agentList([rawAgent("poster", { agent: scenario.kind,
+        agent_session: { ...agent.agent_session!, agent: scenario.kind, source: `herdr:${scenario.kind}` } })]));
+      const calls = imageConnector({ outcome: "ok", result: { accepted: true, attachmentPaths: paths,
+        ...(scenario.submission === undefined ? {} : { submission: scenario.submission }) } });
+      try {
+        const operation = await imageAnswer();
+        await detail(operator, operation);
+        await sends.at(-1);
+        const { ask } = await detail(operator, { action: "get", id: operation.id });
+        assert.equal(calls[0]?.[3].verifySubmission, true, scenario.kind);
+        assert.equal(ask.delivery, scenario.delivery, scenario.kind);
+        if (scenario.delivery === "unconfirmed") {
+          assert.equal(ask.deliveryReason, "Image submission unconfirmed", scenario.kind);
+          assert.deepEqual(await refusal(operator, { action: "retry", id: operation.id }),
+            ["validation-failed", "Answer cannot be retried"], scenario.kind);
+        }
+      } finally { submitPrompt = recordWrite; source.emit(agentList([rawAgent("poster"), rawAgent("other")])); }
+    }
   });
 
   await context.test("a late image refusal makes the stored answer retryable", async () => {
@@ -842,12 +860,14 @@ void test("an operator ask link leads to a durable crew answer and withdrawn ask
     } finally { submitPrompt = recordWrite; }
   });
 
-  await context.test("after a proven refusal a retry reloads the same ordered bytes", async () => {
-    const refused = imageConnector({ outcome: "refused", reason: { code: "prompt-pane-unread" } });
+  await context.test("after image proof is refused a retry reloads the same ordered bytes", async () => {
+    const refused = imageConnector({ outcome: "refused", reason: { code: "prompt-image-proof-unavailable" } });
     try {
       const operation = await imageAnswer();
       await detail(operator, operation);
       await sends.at(-1);
+      const { ask } = await detail(operator, { action: "get", id: operation.id });
+      assert.deepEqual([ask.delivery, ask.deliveryReason], ["not-delivered", "Image submission proof unavailable"]);
       reopen();
       const retried = imageConnector({ outcome: "ok", result: { accepted: true, submission: "confirmed", attachmentPaths: paths } });
       await detail(operator, { action: "retry", id: operation.id });

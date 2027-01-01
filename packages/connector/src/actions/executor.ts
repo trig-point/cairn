@@ -175,6 +175,7 @@ import {
   type PaneReadinessActionResult,
   isSessionCommandText,
   PROMPT_DELIVERY_PASTE_WAIT_MS,
+  promptDeliveryDefault,
   resolvePromptDelivery,
   stripControlsForPaste,
   wrapBracketedPaste,
@@ -3791,6 +3792,7 @@ export class ActionExecutor {
     way: PromptDeliveryWay,
     hasAttachments: boolean,
     geminiSettingChecked: boolean,
+    pathImage?: true,
   ): Promise<Readonly<{ target?: PromptDeliveryTarget; geminiSettingChecked: boolean }>> {
     const kind = deliveryKindOfAgent(agent);
     const resolved = resolvePromptDelivery(kind, way, this.platform, hasAttachments);
@@ -3800,7 +3802,7 @@ export class ActionExecutor {
     if (asOptionalRecord(agent)?.agent_status === "blocked") {
       throw new ActionRefusalError("daemon-refused", "the agent is waiting for interactive input");
     }
-    if (isAgentAtRest(agent)) {
+    if (isAgentAtRest(agent) && pathImage !== true) {
       return { geminiSettingChecked };
     }
     let checked = geminiSettingChecked;
@@ -3809,7 +3811,17 @@ export class ActionExecutor {
       if (!setting.ok) throw new ActionRefusalError("prompt-delivery-setting-changed", setting.reason);
       checked = true;
     }
-    return { target: { kind: kind!, spec: resolved.spec, way, initialAgent: agent }, geminiSettingChecked: checked };
+    return { target: { kind: kind!, spec: resolved.spec, initialAgent: agent, ...(pathImage ? { pathImage } : {}) },
+      geminiSettingChecked: checked };
+  }
+
+  private async pathImageDeliveryTarget(entry: PendingAction, payload: PromptInputActionPayload, agent: unknown): Promise<PromptDeliveryTarget | undefined> {
+    const kind = deliveryKindOfAgent(agent);
+    if (kind !== "codex" && kind !== "gemini") return undefined;
+    const way = promptDeliveryDefault(kind);
+    if (way === undefined) return undefined;
+    // These agents receive paths as text, so the native photo delivery modes do not apply.
+    return (await this.verifyDeliveryTargetForAgent(entry, payload.paneId, agent, way, false, false, true)).target;
   }
 
   private async executePromptOccupant(
@@ -3844,6 +3856,7 @@ export class ActionExecutor {
     if (payload.requireFailedTurn !== undefined) return await this.executeFailedTurnPrompt(entry, payload, payload.requireFailedTurn);
     if (isStrictSend(payload.requireIdleEmpty)) return await this.executeSessionCommand(entry, payload, payload.requireIdleEmpty!);
     const hasImages = payload.attachments !== undefined;
+    const verifyImages = hasImages && payload.verifySubmission === true;
     // Check image-delivery eligibility before staging image files on disk.
     const preImageDelivery = hasImages && payload.delivery !== undefined
       ? await this.resolvePromptDeliveryTarget(entry, payload)
@@ -3860,7 +3873,7 @@ export class ActionExecutor {
         ? await this.executePromptOccupant(entry, payload, hasImages)
         : undefined;
       deliveryTarget = payload.delivery === undefined
-        ? undefined
+        ? verifyImages ? await this.pathImageDeliveryTarget(entry, payload, agent) : undefined
         : (await this.verifyDeliveryTargetForAgent(entry, payload.paneId, agent, payload.delivery, hasImages, preImageDelivery?.geminiSettingChecked ?? false)).target;
       const occupant = promptImageOccupant(payload, agent);
       const claudeImages = hasImages && classifyPaneAgent(agent) === "claude";
@@ -3882,6 +3895,9 @@ export class ActionExecutor {
     }
     if (guard.firstBriefTarget !== undefined && deliveryTarget === undefined) {
       await this.submitHeldFirstBrief(entry, guard.firstBriefTarget, payload.text, prompted.agent);
+    }
+    if (verifyImages && deliveryTarget === undefined) {
+      return { ...images!.result, submission: "unconfirmed", ...markField(guard.transcriptMark) };
     }
     return await this.finalizeExecutePrompt(entry, payload, images?.result, prompted, verifyText, textBaseline, guard.transcriptMark);
   }
@@ -4020,7 +4036,7 @@ export class ActionExecutor {
     }
     const afterScreen = stopped();
     if (afterScreen !== undefined) return { kind: "abort", reason: afterScreen };
-    const hold = deliveryDraftHold(delivery.kind, screen, text, imagePrompt);
+    const hold = deliveryDraftHold(delivery, screen, text, imagePrompt);
     return hold ?? { kind: isAgentAtRest(agent) ? "rest" : "ready" };
   }
 
@@ -4089,7 +4105,7 @@ export class ActionExecutor {
         }
         const screen = await this.visibleScreen(entry, paneId, { readOnly: true }, deadline, "ansi");
         lastState = promptStandsInLine(delivery.kind, screen, text, imagePrompt,
-          delivery.kind === "gemini" ? { allowScrolledSuffix: true } : undefined);
+          { allowScrolledSuffix: delivery.kind === "gemini", pathImage: delivery.pathImage === true });
         readsCompleted += 1;
         if (lastState === "empty") {
           if (imagePrompt !== undefined) this.panesWithImageDrafts.delete(paneId);
@@ -4115,12 +4131,13 @@ export class ActionExecutor {
   ): Promise<Readonly<{ agent: unknown; submission: PromptSubmission }>> {
     const hooks = this.promptWriteHooks(entry, paneId, true);
     const replyCutoffMs = entry.deadline.atMs - PROMPT_SUBMIT_REPLY_RESERVE_MS;
+    const checkBeforePaste = target.kind === "gemini" || target.pathImage === true;
     let delivery = target;
-    if (target.kind !== "gemini" && imagePrompt === undefined) await this.checkInputLine(entry, paneId);
+    if (!checkBeforePaste && imagePrompt === undefined) await this.checkInputLine(entry, paneId);
     await this.requestDaemon(entry, "pane.send_text", { pane_id: paneId, text: wrapBracketedPaste(text) }, "ok", undefined,
-      target.kind === "gemini" ? { beforeWrite: async () => {
+      checkBeforePaste ? { beforeWrite: async () => {
         await hooks?.beforeWrite();
-        // A scrolled suffix is evidence only after an empty composer on this occupant, immediately before paste.
+        // A draft can prove this paste only if the same agent had an empty composer before it.
         const startedAt = this.clock();
         const deadline = Deadline.at(Math.min(startedAt + INPUT_LINE_CHECK_MS, replyCutoffMs), this.clock);
         const { agent } = await this.readDeliveryScreenBeforeTyping(entry, paneId, startedAt, deadline, target);
@@ -11744,7 +11761,7 @@ function requireText(record: Record<string, unknown>, key: string, context: stri
 type ClaudeOccupant = Readonly<{ paneId: string; sessionId: string; terminalId?: string }>;
 class DeliveryKeyHoldError extends Error {}
 
-type PromptDeliveryTarget = Readonly<{ kind: PromptDeliveryAgentKind; spec: PromptDeliverySpec; way: PromptDeliveryWay; initialAgent: unknown }>;
+type PromptDeliveryTarget = Readonly<{ kind: PromptDeliveryAgentKind; spec: PromptDeliverySpec; initialAgent: unknown; pathImage?: true }>;
 
 type DeliveryDraftStopReason = "aborted" | "deadline-exceeded";
 type DeliveryDraftHold = Readonly<{
@@ -11761,18 +11778,20 @@ function deliveryDraftStopReason(entry: PendingAction, deadline: Deadline): Deli
   return deadline.expired() ? "deadline-exceeded" : undefined;
 }
 
-function deliveryDraftHold(kind: PromptDeliveryAgentKind, screen: string, text: string,
+function deliveryDraftHold(delivery: PromptDeliveryTarget, screen: string, text: string,
   imagePrompt: ClaudeImagePrompt | undefined): DeliveryDraftHold | undefined {
+  const { kind, pathImage } = delivery;
   if (kind !== "gemini") {
     if (readDeliveryScreen(kind, screen).state === "blocked") return { kind: "abort", reason: "screen-blocked" };
-    return promptStandsInLine(kind, screen, text, imagePrompt) === "held" ? undefined : { kind: "wait", reason: "screen-unclear" };
+    return promptStandsInLine(kind, screen, text, imagePrompt, { pathImage: pathImage === true }) === "held"
+      ? undefined : { kind: "wait", reason: "screen-unclear" };
   }
   const agy = parseAgyScreen(screen);
   if (agy.kind === "blocked") return { kind: "abort", reason: "screen-blocked" };
   if (agy.kind === "unclear") return { kind: "wait", reason: agy.reason };
   if (agy.kind === "empty") return { kind: "wait", reason: "screen-empty" };
   const { draft } = agy;
-  const match = matchAgyDraft(draft, text, { allowScrolledSuffix: true, boxWidth: agy.borderWidth });
+  const match = matchAgyDraft(draft, text, { allowScrolledSuffix: true, boxWidth: agy.borderWidth, pathImage: pathImage === true });
   if (match.matched) return undefined;
   const counts = draft.kind === "scrolled"
     ? { visibleRowCount: draft.visibleRows.length, hiddenAbove: draft.hiddenAbove, hiddenBelow: draft.hiddenBelow }
@@ -11839,7 +11858,8 @@ function geminiQueuedMessagesVerdict(
 
 function promptImageOccupant(payload: PromptInputActionPayload, agent: unknown): ClaudeOccupant | undefined {
   const occupant = claudeOccupantOf(agent);
-  if (payload.attachments !== undefined && payload.verifySubmission === true && occupant === undefined) {
+  if (payload.attachments !== undefined && payload.verifySubmission === true && occupant === undefined
+    && classifyPaneAgent(agent) !== "other") {
     throw new ActionRefusalError("prompt-image-proof-unavailable", "Image submission proof unavailable");
   }
   return occupant;

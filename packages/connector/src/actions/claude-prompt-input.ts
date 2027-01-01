@@ -10,7 +10,7 @@ import {
 import { readMusePrompt } from "@cairn/contract/fleet";
 
 import { AGENT_MENU_MARKERS, MAX_ACTIVE_LINES_WITHOUT_COMPOSER, QUEUED_MESSAGES_TEXT, RULE_PATTERN,
-  matchAgyDraft, parseAgyScreen, type AgyScreen } from "./agy-screen.ts";
+  matchAgyDraft, matchesWrappedPrompt, parseAgyScreen, type AgyScreen } from "./agy-screen.ts";
 export { GEMINI_TURN_FOOTER, QUEUED_MESSAGES_TEXT } from "./agy-screen.ts";
 
 /** The image prompt the connector typed: the operator's text and the paths it appended. */
@@ -406,7 +406,7 @@ export function promptStandsInLine(
   screen: string,
   promptText: string,
   imagePrompt?: ClaudeImagePrompt,
-  options?: { allowScrolledSuffix?: boolean },
+  options?: { allowScrolledSuffix?: boolean; pathImage?: boolean },
 ): PromptLineState {
   if (kind === "gemini") {
     const agy = parseAgyScreen(screen);
@@ -420,6 +420,10 @@ export function promptStandsInLine(
     return claudeImageDraftHeld(reading.rows, promptText, imagePrompt) ? "held" : "unclear";
   }
   const safe = stripControlsForPaste(promptText);
+  if (kind === "codex" && options?.pathImage === true) {
+    return matchesWrappedPrompt(reading.rows, safe) || reading.rows.join("").trim() === codexPasteMarker(safe)
+      ? "held" : "unclear";
+  }
   const compactExpected = withoutWhitespace(safe);
   if (compactExpected.length === 0) return "unclear";
   const joined = reading.rows.join("\n");
