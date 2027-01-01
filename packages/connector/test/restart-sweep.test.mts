@@ -3036,11 +3036,11 @@ void test("a Gemini start with a proved substitute stays closed as other model",
   let appeared = false;
   const made = await switchRig(context, goneSwitch({ launch, permissionMode: "default" }),
     { geminiBack: () => Promise.resolve(appeared), geminiHeld: () => Promise.resolve(appeared) }, [gemini]);
-  made.state.answer = async () => {
+  made.state.answer = () => {
     appeared = true;
     made.state.processes.set("w1:p1", { shell_pid: 10, foreground_process_group_id: 20,
       foreground_processes: [{ pid: 20, argv: ["agy", "--conversation", sessionOf(1), "--model", launch.from.model] }] });
-    throw new LocalResumeRefusal("Gemini used a substitute", "gemini-model-mismatch", false);
+    return Promise.reject(new LocalResumeRefusal("Gemini used a substitute", "gemini-model-mismatch", false));
   };
   await made.list([shellPane()]);
   await made.list([shellPane()], [{ ...agent(1, "new-1"), agent: "agy", agent_session: tuple }]);
