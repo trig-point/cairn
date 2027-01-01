@@ -39,7 +39,7 @@ const current = { state: "current" } as const;
 const allCurrent: HarnessStatus = { report, freshness: "current", drift: { cairn: current, agentConfig: current, claudeCode: current, codex: current } };
 
 void test("the field and copy origin label tables hold exactly the expected entries", () => {
-  const expected = { cairn: "Cairn", agentConfig: "Agent config", claudeCode: "Claude Code", codex: "Codex" };
+  const expected = { cairn: "Harborwall", agentConfig: "Agent config", claudeCode: "Claude Code", codex: "Codex" };
   assert.deepEqual({ ...HARNESS_FIELD_LABELS }, expected);
   assert.deepEqual({ ...COPY_ORIGIN }, { pane: "Pane", service: "Service", both: "Pane and service" });
 });
