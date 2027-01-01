@@ -94,13 +94,11 @@ import type {
   AgentRow,
   DepartedAgent,
   FleetSnapshot,
-  FleetPicture,
   FeedState,
   MachineFeed,
   NeedsYouItem,
   SessionAgentRow,
 } from "../../shared/fleet/model.js";
-import { needsYouForDisplay } from "../../shared/fleet/derive.ts";
 import { resolveAgentRoute, type AgentRouteTarget } from "../../shared/fleet/replacement.js";
 import {
   agentRouteSearch,
@@ -112,7 +110,7 @@ import {
 } from "../../shared/fleet/selection.js";
 import { MachineFeedsStrip, NeedsYouStrip } from "../../shared/index.ts";
 import { pinnedOccurrenceView } from "../../features/spawn/index.ts";
-import { formatHostUpdateNotice, visibleTransportNotice } from "../../shared/fleet/transport.js";
+import { formatHostUpdateNotice, formatTransportNotice } from "../../shared/fleet/transport.js";
 import { isRunningWithoutSession } from "../../features/fleet/startingAge.js";
 import { RestartNotices } from "../../features/restart/components/RestartNotices.tsx";
 import { useStuckAgentActions } from "./useStuckAgentActions.ts";
@@ -211,8 +209,6 @@ function questionFor(agent: AgentRow): AgentQuestion | null {
 
 interface AgentSurfacePropsInput {
   agent: SessionAgentRow;
-  displayAgent: AgentRow | undefined;
-  heldFeed: MachineFeed | undefined;
   machineFeed: MachineFeed;
   leaseState: LeaseState;
   leaseTransport: LeaseTransportContextValue;
@@ -304,8 +300,6 @@ function modelSwitch(agent: SessionAgentRow, machineFeed: MachineFeed, leaseStat
 
 function createAgentSurfaceProps({
   agent,
-  displayAgent,
-  heldFeed,
   machineFeed,
   leaseState,
   leaseTransport,
@@ -320,7 +314,6 @@ function createAgentSurfaceProps({
   const currentUser = leaseTransport.store.ownerId ?? "";
   return {
     ...killSurfaceForConfirmation(killControl, agent, leaseState),
-    displayAgent,
     nameHeading: agentNameHeading(agent, machineFeed),
     answerRecord,
     agent,
@@ -343,18 +336,16 @@ function createAgentSurfaceProps({
     },
     keyboardOutcome: stopControl.outcome,
     keyboardPendingCount: stopControl.pendingCount,
-    question: questionFor(displayAgent ?? agent),
+    question: questionFor(agent),
     sends: sends ?? [],
     sendStore: sendTransport.store,
     onClearLine: clearLineForAgent(agent, machineFeed, leaseState, sendTransport),
     onCancelWaiting: cancelWaitingForAgent(agent, leaseState, sendTransport),
     takeoverAvailable: sendTransport.takeoverAvailable?.() === true,
     onSendPrompt: promptSubmitForAgent(agent, agent.feed, machineFeed.os, leaseState, sendTransport),
-    attachmentsAvailable: heldFeed?.promptAttachments === true || (machineFeed.promptAttachments === true && sendTransport.attachmentsNegotiated?.() === true),
-    heldControls: heldFeed !== undefined,
+    attachmentsAvailable: machineFeed.promptAttachments === true && sendTransport.attachmentsNegotiated?.() === true,
     onStop: !usesGuardedStop(agent.agentKind) || machineFeed.guardedStop === true ? stopControl.onStop : undefined,
-    onSendEffortKey: sendTransport.effortKeysAvailable?.() !== true && heldFeed === undefined ? undefined : (key, onDelivery) => {
-      if (sendTransport.effortKeysAvailable?.() !== true) return false;
+    onSendEffortKey: sendTransport.effortKeysAvailable?.() !== true ? undefined : (key, onDelivery) => {
       const data = terminalKeySequence(key, { applicationCursor: false, ctrl: false });
       return sendKeysForAgent(agent, agent.feed, leaseState, sendTransport, data, "user", onDelivery);
     },
@@ -387,15 +378,9 @@ function pausedAgentSurfaceProps(
   sessionChanging: boolean,
   stopControl: StopControl,
   machineWaiting = false,
-  displayAgent?: AgentRow,
-  heldFeed?: MachineFeed,
 ): AgentSurfaceProps {
   return {
     agent,
-    displayAgent,
-    heldControls: heldFeed !== undefined,
-    attachmentsAvailable: heldFeed?.promptAttachments === true,
-    onSendEffortKey: heldFeed === undefined ? undefined : () => false,
     machineFeed,
     machineWaiting,
     currentUser: "",
@@ -414,7 +399,7 @@ function pausedAgentSurfaceProps(
       keyboardRefusalReason: stopControl.refusalReason === STOP_UNCONFIRMED_NOTICE ? stopControl.refusalReason : null,
       chat: chatForAgent(agent, machineFeed, [], sessionChanging),
     },
-    question: displayAgent === undefined ? null : questionFor(displayAgent),
+    question: null,
     sends: [],
     killAvailable: false,
     ...(machineWaiting ? {} : { controlsUnavailableReason: reason, promptUnavailableReason: reason }),
@@ -558,7 +543,6 @@ export function agentNavigator(
 
 interface FleetShellChromeInput {
   readonly snapshot: FleetSnapshot;
-  readonly picture?: FleetPicture | undefined;
   readonly attentionItems: readonly NeedsYouItem[];
   readonly selection: AgentSelection | null;
   readonly expandedGroupIds: readonly string[];
@@ -580,7 +564,6 @@ interface FleetShellChromeInput {
  */
 export function fleetShellChrome({
   snapshot,
-  picture,
   attentionItems,
   selection,
   expandedGroupIds,
@@ -593,28 +576,26 @@ export function fleetShellChrome({
   agentMenuItems = [],
 }: FleetShellChromeInput): Omit<ShellProps, "center"> {
   const transportNotice = formatHostUpdateNotice(snapshot.transport) === null
-    ? visibleTransportNotice(snapshot.transport)
+    ? formatTransportNotice(snapshot.transport)
     : null;
-  const shown = picture === undefined ? snapshot : { ...snapshot, agents: [...picture.agents], feeds: [...picture.feeds] };
-  const liveRow = (row: AgentRow): AgentRow | undefined => snapshot.agents.find((agent) =>
-    agent.machine === row.machine && agent.id === row.id && agent.occurrenceId === row.occurrenceId);
-  const stuckActions = stuckRailActions(snapshot.feeds);
-  const rowShell = railRowShell(snapshot.feeds, snapshot.agents);
   return {
-    floatingNotice: transportNotice === null ? null : <span className="cairn-transport-notice text-step--1 text-caution" role="status">{transportNotice}</span>,
     railHandle: <RailResizeHandle {...railWidthControls} />,
     railWidth: railWidthControls.width,
     menuItems: [newGroupMenuItem(railGroups.snapshot, "rail"), ...agentMenuItems],
     headerContent: (
       <>
-        <FleetCount rows={shown.agents} machineFeeds={shown.feeds} />
+        <FleetCount rows={snapshot.agents} machineFeeds={snapshot.feeds} />
+        {transportNotice === null ? null : (
+          <span className="text-step--1 text-caution" role="status">
+            {transportNotice}
+          </span>
+        )}
         {headerNote}
       </>
     ),
     topStrip: (
       <NeedsYouStrip
-        feeds={shown.feeds}
-        heldMachines={picture?.heldMachines}
+        feeds={snapshot.feeds}
         items={attentionItems}
         onSelect={onAgentSelect}
         selectedSessionId={selection?.sessionId ?? null}
@@ -623,15 +604,15 @@ export function fleetShellChrome({
     rail: (
       <FleetRail
         expandedGroupIds={expandedGroupIds}
-        machineFeeds={shown.feeds}
+        machineFeeds={snapshot.feeds}
         railWidth={railWidthControls.width}
         onAgentSelect={onAgentSelect}
         onPreSessionSelect={onPreSessionSelect}
         onGroupToggle={onGroupToggle}
-        rows={shown.agents}
+        rows={snapshot.agents}
         selection={selection}
-        renderStuckActions={(row) => { const live = liveRow(row); return live === undefined ? null : stuckActions(live); }}
-        renderRowShell={(row, element, items) => { const live = liveRow(row); return live === undefined ? element : rowShell(live, element, items); }}
+        renderStuckActions={stuckRailActions(snapshot.feeds)}
+        renderRowShell={railRowShell(snapshot.feeds, snapshot.agents)}
         terminals={<TerminalGroup feeds={snapshot.feeds} />}
         railNotices={<><OperatorAskIndicator connecting={snapshot.transport.state === "connecting"} pinned /><RestartNotices rows={snapshot.agents} /></>}
         railGroups={railGroups}
@@ -667,8 +648,6 @@ function phoneBackFor(
 }
 
 interface AgentPageCenterInput {
-  displayAgent: AgentRow | undefined;
-  heldFeed: MachineFeed | undefined;
   hostTransportState: FleetSnapshot["transport"]["state"];
   machineNames: ReadonlyMap<string, string>;
   sessionId: string;
@@ -693,14 +672,6 @@ interface AgentPageCenterInput {
   sends: AgentSurfaceProps["sends"];
   onBackToBoard: () => void;
   phoneBack: PhoneBack;
-}
-
-function heldAgentPicture(picture: FleetPicture | undefined, agent: AgentRow | null | undefined): { agent: AgentRow | undefined; feed: MachineFeed | undefined } {
-  if (agent == null || picture === undefined || !picture.heldMachines.includes(agent.machine)) return { agent: undefined, feed: undefined };
-  return {
-    agent: picture.agents.find((row) => row.machine === agent.machine && row.id === agent.id && row.occurrenceId === agent.occurrenceId),
-    feed: picture.feeds.find((feed) => feed.machine === agent.machine),
-  };
 }
 
 interface PreSessionAgentCenterInput {
@@ -861,8 +832,6 @@ function agentSurfaceCenter(surface: React.JSX.Element, notice?: string): AgentC
 }
 
 function renderAgentCenter({
-  displayAgent,
-  heldFeed,
   hostTransportState,
   machineNames,
   sessionId,
@@ -899,7 +868,7 @@ function renderAgentCenter({
           <AgentSurface
             hostTransportState={hostTransportState}
             machineNames={machineNames}
-            {...pausedAgentSurfaceProps(paused.shown, paused.machineFeed, terminalPane, paused.reason, true, stopControl, paused.machineWaiting, displayAgent, heldFeed)}
+            {...pausedAgentSurfaceProps(paused.shown, paused.machineFeed, terminalPane, paused.reason, true, stopControl, paused.machineWaiting)}
             {...phoneBack}
           />,
           paused.machineWaiting === true ? paused.message : undefined,
@@ -916,7 +885,7 @@ function renderAgentCenter({
       <AgentSurface
         hostTransportState={hostTransportState}
         machineNames={machineNames}
-        {...pausedAgentSurfaceProps(selectedAgent, selectedMachineFeed, terminalPane, "The session lease is not read yet.", false, stopControl, false, displayAgent, heldFeed)}
+        {...pausedAgentSurfaceProps(selectedAgent, selectedMachineFeed, terminalPane, "The session lease is not read yet.", false, stopControl)}
         {...phoneBack}
       />
     );
@@ -928,8 +897,6 @@ function renderAgentCenter({
       machineNames={machineNames}
       {...createAgentSurfaceProps({
         agent: selectedAgent,
-        displayAgent,
-        heldFeed,
         machineFeed: selectedMachineFeed,
         leaseState: selectedLeaseState,
         leaseTransport,
@@ -1075,8 +1042,7 @@ export function PreSessionAgentPage(): React.JSX.Element {
   const ownCard = agent !== undefined && headsCard(agent, liveSnapshot.agents);
   const chrome = fleetShellChrome({
     snapshot: liveSnapshot,
-    picture: fleetQuery.data.display,
-    attentionItems: needsYouForDisplay(fleetQuery.data),
+    attentionItems: needsYouItems(fleetQuery.data),
     selection: null,
     expandedGroupIds,
     railWidthControls,
@@ -1303,11 +1269,8 @@ export function AgentPage(): React.JSX.Element {
     ? undefined
     : leaseStates.get(`${selectedAgent.machine}\u0000${selectedAgent.sessionId}`);
 
-  const attentionItems = needsYouForDisplay(fleetQuery.data);
-  const held = heldAgentPicture(fleetQuery.data.display, selectedAgent ?? paused?.shown);
+  const attentionItems = needsYouItems(fleetQuery.data);
   const center = renderAgentCenter({
-    displayAgent: held.agent,
-    heldFeed: held.feed,
     hostTransportState: snapshot.transport.state,
     machineNames: machineNamesFromFeeds(snapshot.feeds),
     sessionId,
@@ -1335,7 +1298,6 @@ export function AgentPage(): React.JSX.Element {
       <Shell
         {...fleetShellChrome({
           snapshot,
-          picture: fleetQuery.data.display,
           attentionItems,
           selection: rowSelectionOf(selectedAgent),
           expandedGroupIds,

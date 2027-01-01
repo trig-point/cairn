@@ -87,6 +87,7 @@ declare global {
     storyWire?: StoryWire;
     /** The page's fleet source, so a test can deliver a later snapshot. */
     storyFleet?: { push: (snapshot: FleetSnapshot) => Promise<void>; receive: (message: ServerMessage) => Promise<void>; disconnect: () => Promise<void>; reconnect: () => Promise<void> };
+    storyTranscriptReads?: () => number;
     publishStoryHealth?: (readings: FleetHealthSnapshotMessage["readings"], gatewayKeyFailures?: FleetHealthSnapshotMessage["gatewayKeyFailures"], disks?: FleetHealthSnapshotMessage["disks"]) => Promise<void>;
     storyAsks?: StoryAsks;
     /** Present when the page was opened with `hovers`. */
@@ -363,14 +364,10 @@ export async function openDashboardPage(
       source.setNegotiatedVersion(protocolMax);
       const bridge = harness.createLiveFleetSocketBridge(source,
         { sendRef: { current: () => false }, closeForReconnectRef: { current: () => undefined } }, leaseStore);
-      const send = { ...storySendTransport(),
-        attachmentsNegotiated: () => source.snapshot().transport.state === "live",
-        effortKeysAvailable: () => source.snapshot().transport.state === "live" };
-      return { source, bridge, send };
+      return { source, bridge };
     }
     const liveFleet = liveFleetFixture();
     const fleetSource = liveFleet?.source ?? fixtureSource;
-    function liveSendOption() { return liveFleet === undefined ? {} : { sendTransport: liveFleet.send }; }
     const clearing = clearLineFinds === null ? undefined : { ...storySendTransport(), clearInputLine: (_key: unknown, _epoch: number, rows: readonly string[]) => {
       document.body.dataset["cleared"] = rows.join("/");
       return Promise.resolve({ rows: clearLineFinds });
@@ -602,12 +599,14 @@ export async function openDashboardPage(
     window.dashboardHistory = history;
     const transcripts = fleet.dashboardStoryTranscripts();
     let reads = 0;
+    window.storyTranscriptReads = () => reads;
     const chatTransport: ChatTranscriptTransport = {
       ...transcripts,
       readTranscript: (request, settle) => {
+        reads += 1;
         if (transcript?.sessionId !== request.sessionId) return transcripts.readTranscript(request, settle);
         queueMicrotask(() => settle(transcript.page));
-        return `fixture-transcript-${String(++reads)}`;
+        return `fixture-transcript-${String(reads)}`;
       },
     };
     const hoverProviders = hoverModules === null ? undefined : await (async () => {
@@ -686,7 +685,6 @@ export async function openDashboardPage(
           ...(operatorAsks === undefined ? {} : { operatorAsks }),
           ...(leaseTransport === undefined ? {} : { leaseTransport }),
           ...(keyboardTransport === undefined ? {} : { sendTransport: keyboardTransport }),
-          ...liveSendOption(),
           ...(clearing === undefined ? {} : { sendTransport: clearing }),
         })),
       );

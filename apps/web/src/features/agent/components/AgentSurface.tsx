@@ -166,7 +166,6 @@ export interface TerminalChat {
 interface AgentViewState {
   readonly switcherId: string;
   readonly view: AgentView;
-  readonly preferredView: AgentView;
   readonly setView: (view: AgentView) => void;
   readonly toolCalls: boolean;
   readonly setToolCalls: (checked: boolean) => void;
@@ -193,12 +192,11 @@ function useAgentViewState(chat: TerminalChat | null | undefined): AgentViewStat
     saveToolCalls(checked);
     updateToolCalls(checked);
   };
-  return { switcherId, view, preferredView, setView, toolCalls, setToolCalls };
+  return { switcherId, view, setView, toolCalls, setToolCalls };
 }
 
 interface SurfaceTopBarProps {
   agent: AgentRow;
-  displayAgent?: AgentRow | undefined;
   machineNames: AgentSurfaceBaseProps["machineNames"];
   nameHeading?: React.ReactNode;
   currentUser: string;
@@ -238,7 +236,6 @@ interface PromptInputProps {
   sendRoute: string;
   /** Offered only on the ordinary prompt route to a machine and sidecar that both take images. */
   attachmentsAvailable?: boolean | undefined;
-  heldControls?: boolean | undefined;
   /** Looks up a held message, to check whether it was refused before anything was typed. */
   sendStore?: HeldSendStore | undefined;
   placeholder?: string | undefined;
@@ -487,7 +484,6 @@ interface KillConfirmProps {
 
 interface AgentSurfaceBaseProps {
   agent: AgentRow;
-  displayAgent?: AgentRow | undefined;
   /** Stands in for the plain heading, so the page can offer Rename beside the name. */
   nameHeading?: React.ReactNode;
   machineFeed: MachineFeed;
@@ -516,7 +512,6 @@ interface AgentSurfaceBaseProps {
   modelSwitch?: Readonly<{ send: CommandActions["send"]; models: readonly string[] }> | undefined;
   /** Whether the prompt composer offers images; the answer route never does. */
   attachmentsAvailable?: boolean;
-  heldControls?: boolean | undefined;
   /** False until the page has connected, when input cannot take control. Omitted means true. */
   takeoverAvailable?: boolean;
   onKillCancel?: () => void;
@@ -653,7 +648,6 @@ function StatusReadings({ agent, quietLabel: quiet }: { agent: AgentRow; quietLa
 /** The top bar in every range: who the agent is, what it is doing, and Kill. */
 function SurfaceTopBar({
   agent,
-  displayAgent,
   machineNames,
   nameHeading,
   currentUser,
@@ -676,10 +670,9 @@ function SurfaceTopBar({
   commands: ReactNode;
   notices: ReactNode;
 }): React.JSX.Element {
-  const shown = displayAgent ?? agent;
-  const quietLabel = isReadyWithoutSession(shown) && shown.feed === "live"
+  const quietLabel = isReadyWithoutSession(agent) && agent.feed === "live"
     ? "no session yet"
-    : formatTerminalAge(shown.quietSeconds, shown.feed, shown.asOf, shown.quietSecondsUnavailableReason);
+    : formatTerminalAge(agent.quietSeconds, agent.feed, agent.asOf, agent.quietSecondsUnavailableReason);
   const displayedLeaseState = leaseState ?? legacyLeaseState(leaseOwner, currentUser);
   const controlsActive = agent.feed === "live" && ownershipControlsAvailable(displayedLeaseState);
   return (
@@ -689,7 +682,7 @@ function SurfaceTopBar({
       wide={wide}
       name={nameHeading ?? <h1 className="m-0 font-semibold text-ink">{agent.name}</h1>}
       nameTitle={agent.name}
-      status={<StatusReadings agent={shown} quietLabel={quietLabel} />}
+      status={<StatusReadings agent={agent} quietLabel={quietLabel} />}
       launch={`${machineLabel(agent.machine, machineNames)} · ${launchLineForRow(agent, { markEffortSource: true })}`}
       launchTitle={launchTitleForRow(agent)}
       role={markedRole(agent.role)}
@@ -1122,7 +1115,6 @@ function PromptInput({
   stopIsVisible,
   onStop,
   attachmentsAvailable = false,
-  heldControls = false,
   machineTakesNoImages,
   occupant,
   questionWaiting,
@@ -1170,7 +1162,7 @@ function PromptInput({
   const images = useComposerImages({
     draft,
     pageRef,
-    attachmentsAvailable: attachmentsAvailable && !promptIsDisabled && !heldControls,
+    attachmentsAvailable: attachmentsAvailable && !promptIsDisabled,
     // A question takes no images even while its box is shut.
     refusesImages: questionWaiting || (!attachmentsAvailable && machineTakesNoImages),
     occupant,
@@ -1344,7 +1336,7 @@ function PromptInput({
       />
       <AttachImageButton
         visible={attachmentsAvailable}
-        disabled={promptIsDisabled || heldControls}
+        disabled={promptIsDisabled}
         sizeClass={composerClasses.button}
         onFiles={images.addImages}
         onOpen={images.openPicker}
@@ -1568,7 +1560,7 @@ function SurfaceNotices(props: AgentSurfaceProps & {
   return (
     <div className={`${props.phone ? `${PHONE_NOTICES} ${EMPTY_GIVES_WAY}` : WIDE_NOTICES} invisible flex min-w-0 items-center gap-x-3 whitespace-nowrap text-step--1 has-[>:not(:empty)]:visible [&>*]:m-0 [&>:empty]:hidden`}
       aria-label="Agent notices" role="region" data-agent-notices="" ref={props.targetRef} tabIndex={props.phone ? 0 : undefined}>
-      <InputReadingNotice agent={props.displayAgent ?? agent} />
+      <InputReadingNotice agent={agent} />
       <span data-send-outcome-line="" data-outcome="" role="status" className="text-caution" title={sendOutcome === null ? undefined : [sendOutcome.text, sendOutcome.detail].filter((part) => part !== null).join(": ")}>
         {sendOutcome?.text}
       </span>
@@ -1625,14 +1617,6 @@ function useBoxPlace(hasChat: boolean, view: string, showPrompt: boolean): { box
   return { boxHidden, boxShown: showPrompt && !boxHidden };
 }
 
-function boxView(viewState: AgentViewState, heldControls: boolean): AgentView {
-  return heldControls && viewState.preferredView === "chat" ? "chat" : viewState.view;
-}
-
-function answerFeed(feed: FeedState, heldControls: boolean): FeedState {
-  return heldControls ? "dropped" : feed;
-}
-
 /** The place is kept while there is nothing to stop, so the header row never grows or shrinks for it. */
 function headerStop(boxHidden: boolean, visible: boolean, pendingCount: number, press: (() => boolean) | undefined): { visible: boolean; pending: boolean; press: typeof press } | undefined {
   return boxHidden && press !== undefined ? { visible, pending: pendingCount > 0, press } : undefined;
@@ -1654,7 +1638,6 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
     onKillRequest,
     onSendPrompt,
     attachmentsAvailable = false,
-    heldControls = false,
     controlsUnavailableReason,
     killAvailable = true,
     killStatus = null,
@@ -1685,7 +1668,7 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
   const paneBoxRef = useRef<HTMLDivElement>(null);
   const hasChat = (terminal.chat ?? null) !== null;
   const chatShown = hasChat && viewState.view === "chat";
-  const { boxHidden, boxShown } = useBoxPlace(hasChat, boxView(viewState, heldControls), showPrompt);
+  const { boxHidden, boxShown } = useBoxPlace(hasChat, viewState.view, showPrompt);
   const pageStyle = usePaneHeightHold(regionRef, paneBoxRef, chatShown, pageRef);
   const composerDraft = useComposerDraft(agent);
   const killState: KillState = props.killState ?? "idle";
@@ -1744,7 +1727,6 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
       machineTakesNoImages={machineTakesNoImages(props.machineFeed)}
       key={`${composerPaneKey(agent)}\u0000${String(composerDraft.id)}`}
       {...composerModeProps(question, agent.agentKind, promptSuccessNotice, attachmentsAvailable)}
-      heldControls={heldControls}
       agentWorking={effectiveFeedState === "live" && agent.sessionId !== null && agent.assignment === "working" && agent.background !== true && question === null}
       machineOs={props.machineFeed.os}
       customCommands={agentSlashCommands(agent, props.machineFeed)}
@@ -1770,7 +1752,7 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
     />
   ) : promptSlot ?? null;
   const hasEffortControls = onSendEffortKey !== undefined && effortControlsSupported(agent);
-  const canChangeEffort = !heldControls && keyboardDisabledReason === null
+  const canChangeEffort = keyboardDisabledReason === null
     && leaseState?.kind === "yours"
     && leaseState.resumePending !== true
     && question === null
@@ -1778,7 +1760,6 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
 
   const identity: SurfaceTopBarProps = {
     agent,
-    displayAgent: props.displayAgent,
     machineNames: props.machineNames,
     nameHeading: props.nameHeading,
     currentUser,
@@ -1792,7 +1773,7 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
   };
   const answer: AnswerFormInput | null = question === null ? null : {
     question,
-    feedState: answerFeed(effectiveFeedState, heldControls),
+    feedState: effectiveFeedState,
     leaseOwner,
     leaseState,
     currentUser,

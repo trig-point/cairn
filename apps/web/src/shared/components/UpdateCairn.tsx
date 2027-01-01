@@ -17,9 +17,10 @@ import {
 } from "../fleet/machine-updates.ts";
 import type { MachineFeed } from "../fleet/model.ts";
 
-function CopyUpdateCommand({ command }: Readonly<{ command: string }>): React.JSX.Element {
+function CopyUpdateCommand({ command, canAct }: Readonly<{ command: string; canAct: () => boolean }>): React.JSX.Element {
   const [result, setResult] = useState<Readonly<{ command: string; text: string }>>();
   const copy = async (): Promise<void> => {
+    if (!canAct()) return;
     try {
       await navigator.clipboard.writeText(command);
       setResult({ command, text: "Copied" });
@@ -29,19 +30,20 @@ function CopyUpdateCommand({ command }: Readonly<{ command: string }>): React.JS
     }
   };
   return (
-    <button type="button" className="button-quiet pointer-coarse:min-h-[44px]" onClick={() => void copy()}>
+    <button type="button" className="button-quiet pointer-coarse:min-h-[44px]" disabled={!canAct()} onClick={() => void copy()}>
       {result?.command === command ? result.text : "Copy update command"}
     </button>
   );
 }
 
-function RunUpdate({ nodeId, build }: Readonly<{ nodeId: string; build: string }>): React.JSX.Element {
+function RunUpdate({ nodeId, build, canAct }: Readonly<{ nodeId: string; build: string; canAct: () => boolean }>): React.JSX.Element {
   const client = useMachineUpdateClient();
   const view = useMachineUpdateView();
   const [starting, setStarting] = useState(false);
   const [problem, setProblem] = useState<string>();
   const run = view?.runs.find((candidate) => candidate.nodeId === nodeId);
   const start = async (): Promise<void> => {
+    if (!canAct()) return;
     setStarting(true);
     setProblem(undefined);
     const ended = run !== undefined && machineUpdateOutcome(run) !== "unfinished" ? run.id : undefined;
@@ -51,7 +53,7 @@ function RunUpdate({ nodeId, build }: Readonly<{ nodeId: string; build: string }
   };
   return (
     <>
-      <button type="button" className="button-quiet pointer-coarse:min-h-[44px]" disabled={starting || view?.connected !== true}
+      <button type="button" className="button-quiet pointer-coarse:min-h-[44px]" disabled={!canAct() || starting || view?.connected !== true}
         onClick={() => void start()}>
         {starting ? "Starting" : "Update"}
       </button>
@@ -60,18 +62,19 @@ function RunUpdate({ nodeId, build }: Readonly<{ nodeId: string; build: string }
   );
 }
 
-function CheckAgain({ nodeId, runId }: Readonly<{ nodeId: string; runId: string }>): React.JSX.Element {
+function CheckAgain({ nodeId, runId, canAct }: Readonly<{ nodeId: string; runId: string; canAct: () => boolean }>): React.JSX.Element {
   const client = useMachineUpdateClient();
   const connected = useMachineUpdateView()?.connected === true;
   const [problem, setProblem] = useState<string>();
   const check = async (): Promise<void> => {
+    if (!canAct()) return;
     setProblem(undefined);
     const started = await client?.check(nodeId, runId) ?? "Not sent";
     if (typeof started === "string") setProblem(started);
   };
   return (
     <>
-      <button type="button" className="button-quiet pointer-coarse:min-h-[44px]" disabled={!connected} onClick={() => void check()}>
+      <button type="button" className="button-quiet pointer-coarse:min-h-[44px]" disabled={!canAct() || !connected} onClick={() => void check()}>
         Check again
       </button>
       {problem === undefined ? null : <span role="alert">{problem}</span>}
@@ -88,11 +91,12 @@ function UpdateTerminalLink({ terminalId }: Readonly<{ terminalId: string }>): R
     : <Link className={className} to="/terminals/$terminalId" params={{ terminalId }}>Open terminal</Link>;
 }
 
-function UpdateOutput({ run }: Readonly<{ run: MachineUpdateRun }>): React.JSX.Element | null {
+function UpdateOutput({ run, canAct }: Readonly<{ run: MachineUpdateRun; canAct: () => boolean }>): React.JSX.Element | null {
   const client = useMachineUpdateClient();
   const connected = useMachineUpdateView()?.connected === true;
   // Off while disconnected, so a read cut off by a lost connection is made again.
-  const output = useQuery({ queryKey: ["machine-update-output", run.id], retry: false, enabled: connected, queryFn: async () => {
+  const output = useQuery({ queryKey: ["machine-update-output", run.id], retry: false, enabled: connected && canAct(), queryFn: async () => {
+    if (!canAct()) throw new Error("Output not read");
     const read = await client?.output(run.nodeId) ?? "Output not read";
     if (typeof read === "string") throw new Error(read);
     return read;
@@ -126,7 +130,7 @@ function moveFocusBeforeDismiss(button: HTMLButtonElement): void {
   }
 }
 
-function DismissUpdate({ run, name }: Readonly<{ run: MachineUpdateRun; name: string }>): React.JSX.Element {
+function DismissUpdate({ run, name, canAct }: Readonly<{ run: MachineUpdateRun; name: string; canAct: () => boolean }>): React.JSX.Element {
   const buttonRef = useRef<HTMLButtonElement>(null);
   const dismiss = useSeenUpdates((state) => state.dismiss);
   useLayoutEffect(() => {
@@ -137,8 +141,8 @@ function DismissUpdate({ run, name }: Readonly<{ run: MachineUpdateRun; name: st
   }, []);
   return (
     <button ref={buttonRef} type="button" className="button-quiet pointer-coarse:min-h-[44px]" data-update-dismiss=""
-      aria-label={`Dismiss update for ${name}`}
-      onClick={(event) => { moveFocusBeforeDismiss(event.currentTarget); dismiss(run.nodeId, run.id); }}>
+      aria-label={`Dismiss update for ${name}`} disabled={!canAct()}
+      onClick={(event) => { if (canAct()) { moveFocusBeforeDismiss(event.currentTarget); dismiss(run.nodeId, run.id); } }}>
       Dismiss
     </button>
   );
@@ -170,10 +174,11 @@ function useSeenRun(nodeId: string | undefined, run: MachineUpdateRun | undefine
 }
 
 /** Why the last update failed, and Update or the command to copy. */
-function UpdateOffer({ machine, offer, failure }: Readonly<{
+function UpdateOffer({ machine, offer, failure, canAct }: Readonly<{
   machine: UpdatableMachine;
   offer: ReturnType<typeof updateOffer>;
   failure: MachineUpdateRun | undefined;
+  canAct: () => boolean;
 }>): React.JSX.Element {
   const client = useMachineUpdateClient();
   const canRun = offer === "run" && client !== undefined && machine.updateBuild !== undefined;
@@ -184,12 +189,12 @@ function UpdateOffer({ machine, offer, failure }: Readonly<{
       {failure === undefined ? null : <span role="status" className="text-caution">{updateLine(failure)}</span>}
       {reason === undefined ? null : <span className="wrap-anywhere">{reason}</span>}
       {blocked === undefined ? null : <span>{blocked}</span>}
-      {failure !== undefined && checkOffered(failure) ? <CheckAgain key={failure.id} nodeId={failure.nodeId} runId={failure.id} /> : null}
+      {failure !== undefined && checkOffered(failure) ? <CheckAgain key={failure.id} nodeId={failure.nodeId} runId={failure.id} canAct={canAct} /> : null}
       {canRun && machine.machine !== undefined && machine.updateBuild !== undefined
-        ? <RunUpdate key={machine.machine} nodeId={machine.machine} build={machine.updateBuild} /> : null}
+        ? <RunUpdate key={machine.machine} nodeId={machine.machine} build={machine.updateBuild} canAct={canAct} /> : null}
       {machine.updateCommand !== undefined && offer !== undefined && (!canRun || failure !== undefined)
-        ? <CopyUpdateCommand command={machine.updateCommand} /> : null}
-      {failure?.state === "exited" && failure.check === undefined ? <UpdateOutput run={failure} /> : null}
+        ? <CopyUpdateCommand command={machine.updateCommand} canAct={canAct} /> : null}
+      {failure?.state === "exited" && failure.check === undefined ? <UpdateOutput run={failure} canAct={canAct} /> : null}
     </div>
   );
 }
@@ -197,7 +202,7 @@ function UpdateOffer({ machine, offer, failure }: Readonly<{
 /**
  * How a machine's update stands, or what it offers: Update, the command to copy, or why there is neither.
  */
-export function UpdateCairn({ machine }: Readonly<{ machine: UpdatableMachine }>): React.JSX.Element | null {
+export function UpdateCairn({ machine, canAct = () => true }: Readonly<{ machine: UpdatableMachine; canAct?: () => boolean }>): React.JSX.Element | null {
   const view = useMachineUpdateView();
   const run = view?.runs.find(({ nodeId }) => nodeId === machine.machine);
   const now = useUpdateExpiryNow(run === undefined ? undefined : [run]);
@@ -221,16 +226,16 @@ export function UpdateCairn({ machine }: Readonly<{ machine: UpdatableMachine }>
     return (
       <span className="inline-flex flex-wrap items-center gap-2 text-ok" data-update-standing="updated">
         <span role="status">{updatedBuildLabel(run)}</span>
-        <DismissUpdate run={run} name={machine.machineName ?? machine.machine ?? run.nodeId} />
+        <DismissUpdate run={run} name={machine.machineName ?? machine.machine ?? run.nodeId} canAct={canAct} />
       </span>
     );
   }
   if (standing.failure === undefined && machine.machine === undefined) return null;
-  return <UpdateOffer machine={machine} offer={updateOffer(machine, run)} failure={standing.failure} />;
+  return <UpdateOffer machine={machine} offer={updateOffer(machine, run)} failure={standing.failure} canAct={canAct} />;
 }
 
 /** One line for each machine with an update to tell about, for a list of agents that has no machine lines. */
-export function MachineUpdateLines({ feeds }: Readonly<{ feeds: readonly MachineFeed[] }>): React.JSX.Element | null {
+export function MachineUpdateLines({ feeds, canAct }: Readonly<{ feeds: readonly MachineFeed[]; canAct?: (feed: MachineFeed) => boolean }>): React.JSX.Element | null {
   const shown = useShownUpdates(feeds);
   const listed = feeds.filter(({ machine }) => shown.has(machine));
   if (listed.length === 0) return null;
@@ -239,7 +244,7 @@ export function MachineUpdateLines({ feeds }: Readonly<{ feeds: readonly Machine
       {listed.map((feed) => (
         <li key={feed.machine} className="flex flex-wrap items-center gap-2">
           <strong>{feed.machineName ?? feed.machine}</strong>
-          <UpdateCairn machine={feed} />
+          <UpdateCairn machine={feed} canAct={() => canAct?.(feed) ?? true} />
         </li>
       ))}
     </ul>

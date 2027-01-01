@@ -22,7 +22,6 @@ import {
 export interface NeedsYouStripProps {
   items: readonly NeedsYouItem[];
   feeds: readonly MachineFeed[];
-  heldMachines?: readonly string[] | undefined;
   selectedSessionId?: string | null;
   onSelect?: (sessionId: string) => void;
   /** Hides an input-unknown item until its reading changes; defaults to this browser's stored dismissals. */
@@ -32,7 +31,7 @@ export interface NeedsYouStripProps {
 }
 
 function itemActivity(item: NeedsYouItem): string {
-  if (item.stale) {
+  if (item.stale && item.asOf !== null) {
     return formatAsOf(item.asOf);
   }
   return formatQuietAgeOrBlank(item.ageSeconds);
@@ -45,7 +44,6 @@ function dismissInBrowser(item: NeedsYouItem): void {
 export function NeedsYouStrip({
   items,
   feeds,
-  heldMachines = [],
   selectedSessionId = null,
   onSelect,
   onDismiss = dismissInBrowser,
@@ -95,7 +93,6 @@ export function NeedsYouStrip({
               selectedSessionId={selectedSessionId}
               summary={needsYouSummary(shown.items, shown.feeds)}
               onDismiss={onDismiss}
-              heldMachines={heldMachines}
               onSelect={onSelect}
             />
           </div>
@@ -111,25 +108,22 @@ interface StripContentProps {
   readonly summary: string;
   readonly onSelect: ((sessionId: string) => void) | undefined;
   readonly onDismiss: (item: NeedsYouItem) => void;
-  readonly heldMachines: readonly string[];
 }
 
 function itemKindText(item: NeedsYouItem): string {
   return item.kind === "unknown" ? `input unknown: ${inputUnknownShortReason(item.inputUnknownReason)}` : item.kind;
 }
 
-function DismissButton({ item, className, onDismiss, disabled }: {
+function DismissButton({ item, className, onDismiss }: {
   readonly item: NeedsYouItem;
   readonly className: string;
   readonly onDismiss: (item: NeedsYouItem) => void;
-  readonly disabled: boolean;
 }): React.JSX.Element | null {
   return item.kind === "unknown" ? (
     <button
       aria-label={`Dismiss input unknown for ${item.agentName}`}
       className={className}
       data-dismiss-input-unknown=""
-      disabled={disabled}
       title="Hide until its state changes"
       type="button"
       onClick={() => onDismiss(item)}
@@ -139,7 +133,7 @@ function DismissButton({ item, className, onDismiss, disabled }: {
   ) : null;
 }
 
-function StripContent({ items, selectedSessionId, summary, onSelect, onDismiss, heldMachines }: StripContentProps): React.JSX.Element {
+function StripContent({ items, selectedSessionId, summary, onSelect, onDismiss }: StripContentProps): React.JSX.Element {
   return items.length === 0 ? (
     <section
       aria-label="Needs you"
@@ -147,7 +141,7 @@ function StripContent({ items, selectedSessionId, summary, onSelect, onDismiss, 
     >
       <p className="m-0 text-step--1 text-ink-2">{summary}</p>
     </section>
-  ) : <StripLines items={items} selectedSessionId={selectedSessionId} onSelect={onSelect} onDismiss={onDismiss} heldMachines={heldMachines} />;
+  ) : <StripLines items={items} selectedSessionId={selectedSessionId} onSelect={onSelect} onDismiss={onDismiss} />;
 }
 
 /** One tinted line per waiting agent, each a 44 px target that opens it: kind word, name, age and chevron. */
@@ -156,7 +150,6 @@ function StripLines({
   selectedSessionId,
   onSelect,
   onDismiss,
-  heldMachines,
 }: Omit<StripContentProps, "summary">): React.JSX.Element {
   return (
     <section aria-label="Needs you" className="needs-you-strip">
@@ -184,7 +177,7 @@ function StripLines({
                   <path d="m9 6 6 6-6 6" />
                 </svg>
               </button>
-              <DismissButton item={item} className="needs-you-strip__dismiss" onDismiss={onDismiss} disabled={heldMachines.includes(item.machine)} />
+              <DismissButton item={item} className="needs-you-strip__dismiss" onDismiss={onDismiss} />
             </div>
           );
         })}

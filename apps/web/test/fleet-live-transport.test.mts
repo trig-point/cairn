@@ -2861,7 +2861,7 @@ void test("the fleet picture follows fresh rows and remains through repeated dro
     paneId: "pane-atlas-orch", parentAgentId: null, occurrenceId: "occurrence-atlas-orch", questionId: null, state: "waiting" });
   const secondIndex = agents.findIndex((agent) => agent.id === "billing-webhooks");
   assert.deepEqual([source.snapshot().display?.agents[secondIndex]?.id, source.snapshot().display?.agents[secondIndex]?.questionId,
-    source.snapshot().display?.agents[secondIndex]?.assignment, source.snapshot().display?.feeds.find((feed) => feed.machine === "orbit")?.actionCapabilities], ["billing-webhooks", "question-billing-webhooks", "question", []]);
+    source.snapshot().display?.agents[secondIndex]?.assignment, source.snapshot().display?.feeds.find((feed) => feed.machine === "orbit")?.actionCapabilities, source.snapshot().feeds.find((feed) => feed.machine === "orbit")?.actionCapabilities], ["billing-webhooks", "question-billing-webhooks", "question", ["cancel"], []]);
   source.receive({ type: "agent.state", nodeId: "orbit", agentId: "billing-webhooks", name: "billing-webhooks", sessionId: "session-billing-webhooks", paneId: "pane-billing-webhooks", parentAgentId: null, occurrenceId: "occurrence-billing-webhooks", questionId: null, state: "waiting" });
   assert.deepEqual([source.snapshot().display?.agents[secondIndex]?.assignment, source.snapshot().display?.heldMachines.includes("orbit")], ["waiting", true]);
   source.receive({ type: "agent.gone", nodeId: "orbit", agentId: "billing-webhooks", sessionId: "session-billing-webhooks",
@@ -2932,4 +2932,17 @@ void test("a signed-out close does not hold a fleet picture", () => {
   bridge.callbacks.onClose({ code: 1008, reason: "signed-out" } as CloseEvent);
   assert.equal(source.snapshot().display, undefined);
   assert.equal(source.snapshot().agents.find((agent) => agent.id === "atlas-orch")?.questionId, null);
+});
+
+void test("held needs-you rows use their last reading time when known", (context) => {
+  context.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  let observedAt = "2027-01-01T20:00:00.000Z";
+  const original = new FixtureFleetSource("allLive").snapshot();
+  const agents = original.agents.map((agent) => ["atlas-orch", "lattice-orch"].includes(agent.id)
+    ? { ...agent, occurrenceId: `occurrence-${agent.id}`, assignment: "question" as const, questionId: `question-${agent.id}` } : agent);
+  const source = new LiveFleetSource({ initialSnapshot: { ...original, agents }, now: () => observedAt, monotonicNow: () => Date.now() });
+  source.receive({ type: "agent.state", nodeId: "orbit", agentId: "atlas-orch", name: "atlas-orch", sessionId: "session-atlas-orch", paneId: "pane-atlas-orch", parentAgentId: null, occurrenceId: "occurrence-atlas-orch", questionId: "question-atlas-orch", state: "question" });
+  observedAt = "2027-01-01T20:05:00.000Z";
+  source.markTransportUnavailable(); context.mock.timers.tick(5_000);
+  assert.deepEqual(needsYouForDisplay(source.snapshot()).filter((item) => ["atlas-orch", "lattice-orch"].includes(item.id)).map((item) => [item.id, item.asOf]), [["atlas-orch", "2027-01-01T20:00:00.000Z"], ["lattice-orch", null]]);
 });

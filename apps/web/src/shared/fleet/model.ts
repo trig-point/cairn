@@ -280,6 +280,7 @@ export interface MachineFeed {
   since: string | null;
   /** True once the machine reports that its full agent list has arrived. */
   rosterComplete?: boolean;
+  rosterPending?: true;
   unavailable?: MachineUnavailableState;
   /** Present only with the version-mismatch state; absent there means neither side was reported. */
   versionMismatch?: MachineVersionMismatch;

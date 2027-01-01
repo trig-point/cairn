@@ -71,9 +71,11 @@ function readingText(reading: LastOutputReading | undefined): string | null {
 export function LastOutputLine({
   row,
   machineFeed,
+  canRead = () => true,
 }: {
   readonly row: LastOutputRow;
   readonly machineFeed: MachineFeed | undefined;
+  readonly canRead?: () => boolean;
 }): React.JSX.Element {
   const store = useLastOutputStore();
   const anchor = useRef<HTMLSpanElement | null>(null);
@@ -85,13 +87,14 @@ export function LastOutputLine({
   const vendor = target?.vendor;
   const refreshKey = lastOutputRefreshKey(row);
   const working = row.assignment === "working";
+  const readingAllowed = canRead();
 
   useEffect(() => {
-    if (!onScreen || targetKey === null || nodeId === undefined || sessionId === undefined || vendor === undefined) {
+    if (!readingAllowed || !onScreen || targetKey === null || nodeId === undefined || sessionId === undefined || vendor === undefined) {
       return;
     }
-    return store.watch({ key: targetKey, nodeId, sessionId, vendor }, refreshKey, working);
-  }, [onScreen, targetKey, nodeId, sessionId, vendor, refreshKey, working, store]);
+    return store.watch({ key: targetKey, nodeId, sessionId, vendor }, refreshKey, working, canRead);
+  }, [canRead, readingAllowed, onScreen, targetKey, nodeId, sessionId, vendor, refreshKey, working, store]);
 
   const reading = useSyncExternalStore(
     store.subscribe,
