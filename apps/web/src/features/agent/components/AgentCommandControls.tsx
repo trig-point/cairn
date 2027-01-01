@@ -70,6 +70,18 @@ export function CommandReason({ label, reason }: { label: string; reason: string
   </Popover>;
 }
 
+function compactDisabledReason(off: boolean, unavailable: string | undefined, pending: boolean,
+  starting: boolean, reason: string | undefined, asking: boolean): string | undefined {
+  if (!off) return undefined;
+  return unavailable ?? (pending ? "Compact pending" : starting ? "Starting" : reason ?? (asking ? "Question open" : "Compact unavailable"));
+}
+
+function conversationDisabledReason(blocked: boolean, compactRunning: boolean, compactPending: boolean,
+  reason: string | undefined, starting: boolean): string | undefined {
+  if (!blocked && !compactRunning && !compactPending) return undefined;
+  return reason ?? (starting ? "Starting" : compactRunning || compactPending ? "Compact in progress" : "Feature unavailable");
+}
+
 export function AgentCommandControls({ actions, compact, press, reason, asking, noticeTarget }: {
   /** Absent where the agent takes no session command; a run and its notice outlast that. */
   actions: CommandActions | undefined;
@@ -118,10 +130,8 @@ export function AgentCommandControls({ actions, compact, press, reason, asking, 
 
   if (actions === undefined && compact === undefined && state === null) return null;
   const blocked = off || state?.running === true;
-  const compactReason = !compactOff ? undefined : unavailable ?? (compactPending ? "Compact pending"
-    : state?.running === true ? "Starting" : reason ?? (asking ? "Question open" : "Compact unavailable"));
-  const conversationReason = !(blocked || compactRunning || compactPending) ? undefined
-    : reason ?? (state?.running === true ? "Starting" : compactRunning || compactPending ? "Compact in progress" : "Feature unavailable");
+  const compactReason = compactDisabledReason(compactOff, unavailable, compactPending, state?.running === true, reason, asking);
+  const conversationReason = conversationDisabledReason(blocked, compactRunning, compactPending, reason, state?.running === true);
   return (
     <div className="ms-1 flex shrink-0 items-center gap-1 in-data-[agent-header-compact]:hidden" ref={row} tabIndex={-1}>
       {compact === undefined ? null : (

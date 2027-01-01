@@ -3,7 +3,7 @@ import { createElement } from "react";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 
-import { AgentSurface, HeaderCommands } from "../src/features/agent/components/AgentSurface.tsx";
+import { AgentSurface, HeaderCommands, type AgentSurfaceProps } from "../src/features/agent/components/AgentSurface.tsx";
 import { LeaseYours } from "../src/features/agent/components/AgentSurface.stories.tsx";
 import { AgentViewRow } from "../src/features/agent/components/AgentViewRow.tsx";
 import { PaneSizeContext } from "../src/shared/paneSize.ts";
@@ -87,10 +87,12 @@ export function mountDraftSurface(): { refresh(): void } {
   const host = document.createElement("div");
   document.body.append(host);
   const send: CommandActions["send"] = () => Promise.resolve({ outcome: "delivered" });
-  const agent = { ...LeaseYours.args.agent, agentKind: "claude" as const, assignment: "waiting" as const,
-    liveness: "idle" as const, questionId: null, background: undefined };
+  const props = LeaseYours.args as AgentSurfaceProps;
+  const agent: AgentSurfaceProps["agent"] = { ...props.agent, agentKind: "claude", assignment: "waiting",
+    liveness: "idle", questionId: null };
+  delete agent.background;
   const root = createRoot(host);
-  const refresh = (): void => root.render(createElement(AgentSurface, { ...LeaseYours.args, agent, question: null,
+  const refresh = (): void => root.render(createElement(AgentSurface, { ...props, agent, question: null,
     onCommand: { send }, compact: { kind: "available", request: () => Promise.resolve({ outcome: "accepted" }) },
     modelSwitch: { send, models: ["opus", "haiku"] } }));
   refresh();
@@ -100,7 +102,8 @@ export function mountDraftSurface(): { refresh(): void } {
 export function mountFixedSize(): void {
   const host = document.createElement("div");
   document.body.append(host);
-  const agent = { ...LeaseYours.args.agent, paneSize: "kept" as const, cairnAgentId: "agent-a" };
+  const props = LeaseYours.args as AgentSurfaceProps;
+  const agent = { ...props.agent, paneSize: "kept" as const, cairnAgentId: "agent-a" };
   createRoot(host).render(createElement(PaneSizeContext.Provider, { value: () => Promise.resolve(true) },
     createElement(AgentViewRow, { agent, switcherId: "view", view: "chat", onSelect: () => undefined,
       chatTabLabel: "Chat", toolCalls: false, onToolCallsChange: () => undefined })));
