@@ -166,7 +166,7 @@ export type FeedLeaseRouterControllerOptions = Readonly<{
   orchestratorStop?: OrchestratorStop;
   startRelease?: (Pick<LaneReservations, "previewStartRelease" | "releaseStart"> & Partial<Pick<LaneReservations, "launchForRelease" | "startEnded" | "currentLaunchGeneration">>) | undefined;
   listStuckStarts?: LaneReservations["listStuckStarts"] | undefined;
-  checkStartPane?: (nodeId: string, paneId: string, fence?: boolean, generation?: number, terminalId?: string | null) => Promise<"live" | "missing" | "unknown">;
+  checkStartPane?: (nodeId: string, paneId: string, fence?: boolean, generation?: number, terminalId?: string | null, purpose?: "sweep" | "release") => Promise<"live" | "missing" | "unknown">;
   answerHandler?: QuestionAnswerHandler;
   directoryListingPort?: DirectoryListingPort;
   directoryResolverPort?: DirectoryResolverPort;
@@ -2193,7 +2193,7 @@ export class FeedLeaseRouterController {
     const terminalId = waiting ? launch.terminalId : null;
     return before?.paneId !== undefined && !(waiting && (terminalId === null || proofGeneration === undefined))
       ? await this.checkStartPane?.(nodeId, before.paneId, launch?.management === 1 && !requiresPaneProof,
-        waiting ? proofGeneration : launch?.generation, terminalId) ?? "unknown"
+        waiting ? proofGeneration : launch?.generation, terminalId, "release") ?? "unknown"
       : "unknown";
   }
 

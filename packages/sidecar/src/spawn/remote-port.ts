@@ -1309,7 +1309,7 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
 
   private async checkWaitingPane(nodeId: string, launch: LaunchOccupant, caller: AuthorityCaller, refusal?: string): Promise<WaitingStartAnswer> {
     const generation = this.#launchTracking?.target(nodeId)?.generation;
-    const state = await checkWaitingLaunchPane(this.#authority, nodeId, caller, launch, this.callDeadline(), this.#fenceReadinessTimer);
+    const state = await checkWaitingLaunchPane(this.#authority, nodeId, caller, launch, this.callDeadline(), this.#fenceReadinessTimer, "sweep");
     const target = this.#launchTracking?.target(nodeId);
     if (state === "missing" && target != null && target.generation === generation && this.currentRecord(nodeId, launch.terminalId) === undefined) {
       const ended = this.#launchTracking?.reservations?.withLaunchStore(true, launches => launches.endReplacement(target, launch));
@@ -1565,7 +1565,7 @@ function waitingLaunchRefusal(cause: unknown): string | undefined {
 }
 
 export async function checkWaitingLaunchPane(authority: MachineAuthorityRegistry, nodeId: string, caller: AuthorityCaller,
-  pane: TerminalPaneRef, deadline: Deadline, timer: FenceReadinessTimer): Promise<"live" | "missing" | "unknown"> {
+  pane: TerminalPaneRef, deadline: Deadline, timer: FenceReadinessTimer, purpose: "sweep" | "release"): Promise<"live" | "missing" | "unknown"> {
   const { leg, daemonGeneration } = authority.controlReadiness(nodeId);
   if (leg === undefined || daemonGeneration === undefined) return "unknown";
   const readTerminal = async () => {
@@ -1580,8 +1580,9 @@ export async function checkWaitingLaunchPane(authority: MachineAuthorityRegistry
   };
   const terminal = await readTerminal();
   if (terminal === undefined) return "unknown";
-  const currentPaneId = terminal.movedTo?.paneId ?? pane.paneId;
   if (terminal.movedTo === undefined && (terminal.state === "gone" || terminal.state === "replaced")) return "missing";
+  if (purpose === "sweep") return "unknown";
+  const currentPaneId = terminal.movedTo?.paneId ?? pane.paneId;
 
   // An empty shell can still have a start waiting at the daemon.
   authority.flushUnresolvedMutations(nodeId, "launch-recovery");

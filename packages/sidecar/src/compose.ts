@@ -3762,7 +3762,7 @@ function composeLaunchRecovery(reservations: LaneReservations | undefined, consu
       const terminalId = waiting === undefined ? null : launch.terminalId;
       if (inventory.agents.some(agent => terminalId === null ? agent.paneId === launch.paneId : agent.agentId === terminalId
         || (launch.cairnAgentId !== null && agent.cairnAgentIdStatus === "bound" && agent.cairnAgentId === launch.cairnAgentId))) continue;
-      if (await checkStartPane(nodeId, launch.paneId, launch.phase !== "live", generation, terminalId) === "missing"
+      if (await checkStartPane(nodeId, launch.paneId, launch.phase !== "live", generation, terminalId, "sweep") === "missing"
         && acceptingUsage() && generationFor(nodeId) === generation) {
         reservations?.withLaunchStore(false, launches => launches.end(launch, launch.paneId, true));
       }
@@ -3784,12 +3784,12 @@ function composeStartPaneCheck(authority: MachineAuthorityRegistry, generationFo
     return () => clearTimeout(timeout);
   },
 ) {
-  return async (nodeId: string, paneId: string, fence = false, generation?: number, terminalId: string | null = null): Promise<"live" | "missing" | "unknown"> => {
+  return async (nodeId: string, paneId: string, fence = false, generation?: number, terminalId: string | null = null, purpose: "sweep" | "release" = "release"): Promise<"live" | "missing" | "unknown"> => {
     if (generation !== undefined && generationFor(nodeId) !== generation) return "unknown";
     const deadline = Deadline.after(budget, clock);
     if (terminalId !== null) {
       const result = await checkWaitingLaunchPane(authority, nodeId,
-        { sessionKey: { nodeId, sessionId: "launch-recovery" }, ownerId: "launch-recovery", epoch: 0 }, { paneId, terminalId }, deadline, timer);
+        { sessionKey: { nodeId, sessionId: "launch-recovery" }, ownerId: "launch-recovery", epoch: 0 }, { paneId, terminalId }, deadline, timer, purpose);
       return generation !== undefined && generationFor(nodeId) !== generation ? "unknown" : result;
     }
     const readPane = async () => {

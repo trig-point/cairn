@@ -684,18 +684,20 @@ void test("release checks a moved waiting launch by terminal identity", async co
 
 void test("a retired waiting launch keeps its slot without terminal proof", () => {
   for (const row of [{ pane: "unknown", current: 8, held: 1 }, { pane: "missing", current: 8, held: 0 },
+    { pane: "missing", current: 8, held: 1, occupied: true }, { pane: "missing", current: 8, held: 0, occupied: true, ordinary: true },
     { pane: "missing", current: 9, held: 1 }, { pane: "live", current: 8, held: 1 }] as const) {
   const pool = LaneReservations.open(":memory:", policy, () => reading(pool, 0));
   try {
     const source = { nodeId, ...binding, cairnAgentId: "source-id", occurrenceId: "source-occurrence" };
     const waitingStart = { source, workingDirectory: "/work", permissionMode: "default", repository: "example/repo" } as const;
     const launch = pool.launches.transaction(() => pool.launches.insert("retired-replacement", { nodeId, generation: 7, management: true },
-      { agentName: "replacement", harness: "codex", waitingStart }, source));
+      { agentName: "replacement", harness: "codex", ...("ordinary" in row ? {} : { waitingStart }) }, "ordinary" in row ? undefined : source));
     pool.launches.bind(launch, "old-pane", "old-terminal");
     pool.launches.arm(launch, "old-pane", "new-id");
     pool.launches.finish(launch);
     assert.equal(pool.launches.end(launch, "old-pane", false), true);
     pool.useLaunchGeneration(() => row.current);
+    if ("occupied" in row) pool.useLiveFleet(() => ({ agents: [{ ...agent, paneId: "old-pane", agentId: "new-terminal" }], panes: new Set(["old-pane"]) }));
     pool.releaseStart(nodeId, launch.id, "operator", { paneId: "old-pane", pane: row.pane, generation: 7, proofGeneration: 8, operatorConfirmed: true });
     assert.equal(pool.launches.read(launch.id)?.held, row.held, JSON.stringify(row));
   } finally { pool.close(); }

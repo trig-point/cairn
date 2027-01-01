@@ -1545,7 +1545,7 @@ void test("load-timer recovery clears the slot after an operator releases a laun
   });
 });
 
-void test("launch recovery keeps a waiting replacement whose terminal moved", async context => {
+void test("launch recovery retains or releases waiting terminals after moves and credential changes", async context => {
   context.mock.timers.enable({ apis: ["setInterval"] });
   for (const status of ["occupied", "unknown", "empty", "reidentified", "replaced", "replaced-empty", "replaced-live", "pending-line", "gone", "pending-gone", "retired-gone", "released-gone", "becomes-replaced"] as const) {
   await withLocalWorld(async world => {
@@ -1561,7 +1561,7 @@ void test("launch recovery keeps a waiting replacement whose terminal moved", as
     const replacementId = crypto.randomUUID();
     launches.arm(launch, "old-pane", replacementId);
     launches.finish(launch);
-    if (status !== "pending-line" && status !== "pending-gone") launches.live(launch, "old-pane", "new-terminal", replacementId);
+    if (status !== "pending-line" && status !== "pending-gone" && status !== "becomes-replaced") launches.live(launch, "old-pane", "new-terminal", replacementId);
     if (status === "released-gone") launches.end(launch, "old-pane", false);
     let activeSecret = REMOTE_SECRET;
     let activeGeneration = 1;
@@ -1583,11 +1583,12 @@ void test("launch recovery keeps a waiting replacement whose terminal moved", as
       launches.finish(other);
     }
     const reads: SidecarToConnectorFrame[] = [];
+    let releaseRequested = false;
+    let releaseReads = 0;
     const terminalReading = () => {
-      const count = reads.filter(read => read.type === "connector.action.request" && read.action === "terminal.list").length;
       if (["gone", "pending-gone", "retired-gone", "released-gone"].includes(status)) return { paneId: "old-pane", state: "gone" as const };
-      if (status === "becomes-replaced") return { paneId: "old-pane", state: count > 1 ? "replaced" as const : "live" as const };
-      if (status === "pending-line" || (status === "replaced-live" && count > 1)) return { paneId: "old-pane", state: "live" as const };
+      if (status === "becomes-replaced") return { paneId: "old-pane", state: releaseRequested && ++releaseReads > 1 ? "replaced" as const : "live" as const };
+      if (status === "pending-line") return { paneId: "old-pane", state: "live" as const };
       if (status.startsWith("replaced")) return { paneId: "old-pane", state: "replaced" as const };
       return { paneId: "old-pane", state: "gone" as const, movedTo: { paneId: "moved-pane", workspaceId: "workspace" } };
     };
@@ -1619,6 +1620,37 @@ void test("launch recovery keeps a waiting replacement whose terminal moved", as
         return reads.length >= count;
       }, `recovery read ${count} of the replacement`);
       await waitForRead(1);
+      if (status === "pending-line") {
+        const terminalFences = () => reads.flatMap(read => read.type === "connector.action.request" && read.action === "terminal.list" ? [read.fence] : []);
+        await waitForCondition(() => {
+          context.mock.timers.tick(DEFAULT_CONNECTOR_UPLINK_KEEPALIVE_INTERVAL_MILLISECONDS);
+          return terminalFences().length >= 3;
+        }, "repeated waiting launch sweeps");
+        assert.equal(new Set(terminalFences()).size, 1, "sweeps must not raise the fence");
+        assert.equal(reads.some(read => read.type === "connector.action.request" && read.action === "pane.occupancy"), false);
+        assert.equal(launches.read(launch.id)?.held, 1);
+      }
+      if (status === "pending-line" || status === "becomes-replaced") {
+        const browser = await openBrowser(composed.address.port, "waiting-release");
+        try {
+          releaseRequested = true;
+          browser.socket.send(JSON.stringify({ type: "agent.spawn.release", requestId: "release-preview", nodeId: REMOTE_NODE_ID,
+            startAttemptId: launch.id, confirmed: false }));
+          await waitForCondition(() => browser.messages.some(message => message.requestId === "release-preview"), "waiting release preview");
+          const preview = browser.messages.find(message => message.requestId === "release-preview");
+          assert.partialDeepStrictEqual(preview, { type: "agent.spawn.release.result", outcome: "confirm",
+            message: status === "pending-line" ? "Could not verify the pane" : "Release this start?" });
+          assert.equal(reads.some(read => read.type === "connector.action.request" && read.action === "pane.occupancy"), true);
+          if (status === "becomes-replaced") {
+            assert.ok(preview?.type === "agent.spawn.release.result" && preview.confirmationToken);
+            browser.socket.send(JSON.stringify({ type: "agent.spawn.release", requestId: "release-confirm", nodeId: REMOTE_NODE_ID,
+              startAttemptId: launch.id, confirmed: true, confirmationToken: preview.confirmationToken }));
+            await waitForCondition(() => browser.messages.some(message => message.requestId === "release-confirm"), "waiting release confirmation");
+          }
+          assert.equal(launches.read(launch.id)?.held, status === "pending-line" ? 1 : 0);
+        } finally { await browser.close(); }
+        return;
+      }
       if (status === "reidentified") {
         assert.partialDeepStrictEqual(reads[0], { action: "terminal.list", payload: { panes: [{ paneId: "other-pane" }] } });
         assert.equal(launches.read(launch.id)?.held, 1);
@@ -1635,7 +1667,7 @@ void test("launch recovery keeps a waiting replacement whose terminal moved", as
         context.mock.timers.tick(DEFAULT_CONNECTOR_UPLINK_KEEPALIVE_INTERVAL_MILLISECONDS);
         return launches.read(launch.id)?.held === 0 || (!gone && reads.length >= 4);
       }, "recovery result");
-      if (!gone) assert.partialDeepStrictEqual(reads[1], { action: "pane.occupancy", payload: { paneId: status === "pending-line" ? "old-pane" : "moved-pane" } });
+      if (!gone) assert.equal(reads.some(read => read.type === "connector.action.request" && read.action === "pane.occupancy"), false);
       assert.equal(launches.read(launch.id)?.held, gone ? 0 : 1, status);
     } finally {
       remote?.socket.terminate();

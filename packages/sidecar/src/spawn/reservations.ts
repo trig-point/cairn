@@ -1501,15 +1501,15 @@ export class LaneReservations {
     const target = this.releasableStart(nodeId, attemptId);
     const launch = this.launchForRelease(nodeId, attemptId);
     const retired = launch !== undefined && this.retiredLaunch(launch);
+    const waiting = launch !== undefined && (JSON.parse(launch.record) as AgentLaunchRecord).waitingStart !== undefined;
     if ((target?.row.managementLaunch === true && launch === undefined) || (launch !== undefined && check === undefined)) return false;
     const paneId = target?.row.binding?.paneId ?? launch?.paneId ?? undefined;
     const fleet = this.#liveFleet?.(nodeId) ?? this.#observations.get(nodeId);
-    if (check?.pane === "live" || (!retired && paneId !== undefined && fleet !== undefined && fleet !== "stale"
+    if (check?.pane === "live" || ((!retired || waiting) && paneId !== undefined && fleet !== undefined && fleet !== "stale"
       && fleet.agents.some(agent => agent.paneId === paneId))) return false;
     if (check !== undefined && (check.paneId !== paneId || check.generation !== launch?.generation)) return false;
     if (launch?.management === 1 && check?.operatorConfirmed !== true) return false;
     const endLaunch = launch === undefined ? undefined : () => {
-      const waiting = (JSON.parse(launch.record) as AgentLaunchRecord).waitingStart !== undefined;
       const proofGeneration = check?.proofGeneration ?? check?.generation;
       const provenGone = launch.terminalId !== null && check?.pane === "missing" && proofGeneration !== undefined
         && proofGeneration === this.#launchGeneration?.(nodeId);
