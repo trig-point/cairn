@@ -949,7 +949,7 @@
       "name": "Connector core",
       "technology": "TypeScript",
       "description": "Handles each frame from the sidecar and sends replies and feed records back.",
-      "details": "FleetConnector handles the sidecar's action requests, fence raises and heartbeat acks. It replies and sends feed records on the same link, forwards corpus and lane start requests from local sockets, and redials with a growing delay. Before a permission switch closes a Claude session, it reads that session's model and effort for the restart. While it restarts agents after a herdr restart, it holds a lock file. Automatic restart skips a process occurrence with a saved harness-switch hold.",
+      "details": "FleetConnector handles the sidecar's action requests, fence raises and heartbeat acks. It replies and sends feed records on the same link, forwards corpus and lane start requests from local sockets, and redials with a growing delay. Before a permission switch closes a Claude session, it reads that session's model and effort for the restart. While it restarts agents after a herdr restart, it holds a lock file. The local agent identity store records which process occurrence is held back from automatic restart for a harness switch.",
       "parent": "connector",
       "pointers": [
         {
@@ -998,7 +998,7 @@
       "name": "Action executor",
       "technology": "@cairn/herdr-client",
       "description": "Runs workspace, agent start, terminal, prompt and key actions against local herdr.",
-      "details": "Creates workspaces, starts agents, sends input and closes panes. Checks pane identity, input and Gemini model before writes. Checks Codex and Gemini input before and after image answers. Sends Muse image answers without confirmation. Verifies resume before in-place switches. Reads Codex speed from its session file and restarts it at the requested speed. On macOS, checks Muse's process and conversation before switching. On Windows, types Gemini's exit and answers Claude's question. Handles corpus writes, transcripts, past sessions, gateway keys, lane worktrees, queued sends and cancels.",
+      "details": "Starts agents and workspaces, sends input and closes panes. Checks pane identity, input and Gemini model before writes. Checks Codex and Gemini image answers before and after sending. Sends Muse image answers without confirmation. Verifies in-place resumes, including macOS Muse process and session, and reads and sets Codex speed. Handles Windows Gemini exit and Claude questions, corpus writes, transcripts, sessions, keys, worktrees, queued sends and cancels. Harness close checks the pane, session and process even mid-turn. It confirms process absence with a later complete list.",
       "parent": "connector",
       "pointers": [
         {
