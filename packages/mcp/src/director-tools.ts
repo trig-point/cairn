@@ -269,7 +269,8 @@ async function askAsSession(request: (paneId: string) => ClientMessage & {reques
 }
 
 export const askHost = (operation: Operation, change: {readonly undoable: boolean}, options: SessionToolOptions) => {
-	const lost = ["board-setting", "directed-crews", "paid-agents", "machines", "move-status"].includes(operation.action) ? "no-answer" : "unconfirmed";
+	const lost = ["board-setting", "directed-crews", "paid-agents", "machines", "move-status"].includes(operation.action)
+		|| (operation.action === "workflow-setting" && operation.value === undefined) ? "no-answer" : "unconfirmed";
 	const answerWith = operation.action === "machines" ? machinesAnswer
 		: operation.action === "move-status" ? moveStatusAnswer
 		: (reply: ServerMessage) => answer(reply, lost);

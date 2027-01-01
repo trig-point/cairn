@@ -579,11 +579,15 @@ void test("a lost reply says that a change may have been made only after a chang
 	context.mock.method(console, "error", () => undefined);
 	const read = {name: "tracked_work_board_setting_read", arguments: {}};
 	const changing = {name: "tracked_work_board_setting_change", arguments: {limit: 2}};
+	const workflowRead = {name: "tracked_work_workflow_setting", arguments: {itemId: "item-1"}};
+	const workflowChange = {name: "tracked_work_workflow_setting", arguments: {itemId: "item-1", value: null}};
 	for (const [reply, options] of [[{type: "error", code: "internal", message: "detail"}, {}], [{}, {closeOnRequest: 1011}]] as const) {
 		const sidecar = await host(context, () => reply, options);
 		const {call} = await machine(context, sidecar.port);
 		assert.deepEqual(await call(read), {text: "[no-answer] The host did not answer the request.", isError: true});
 		assert.match((await call(changing)).text, /^\[unconfirmed\].*may have been made/u);
+		assert.deepEqual(await call(workflowRead), {text: "[no-answer] The host did not answer the request.", isError: true});
+		assert.match((await call(workflowChange)).text, /^\[unconfirmed\].*may have been made/u);
 	}
 	const sidecar = await host(context, () => result({kind: "board-setting", setting: SETTING}));
 	const {call} = await machine(context, sidecar.port);
