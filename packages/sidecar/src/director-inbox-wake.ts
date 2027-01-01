@@ -103,20 +103,7 @@ export function directorInboxWake(options: DirectorInboxWakeOptions): Readonly<{
     const key = ownerKey(recipient.ref);
     const existing = states.get(key);
     if (existing !== undefined && existing.recipient.kind !== recipient.kind) existing.cancel();
-    let state = existing?.recipient.kind === recipient.kind ? existing : undefined;
-    for (const ref of options.predecessors?.(recipient.ref) ?? []) {
-      const predecessorKey = ownerKey(ref);
-      const previous = states.get(predecessorKey);
-      if (previous?.recipient.kind !== recipient.kind) continue;
-      previous.cancel();
-      states.delete(predecessorKey);
-      if (state === undefined) state = previous;
-      else {
-        for (const [entry, schedule] of previous.schedules) {
-          if (!state.schedules.has(entry)) state.schedules.set(entry, schedule);
-        }
-      }
-    }
+    let state = inheritWakeHistory(recipient, existing?.recipient.kind === recipient.kind ? existing : undefined);
     if (state === undefined && recipient.kind === "orchestrator" && recipient.provenAlias !== undefined) {
       const aliasKey = ownerKey(recipient.provenAlias);
       const aliased = aliasKey === key ? undefined : states.get(aliasKey);
@@ -131,6 +118,23 @@ export function directorInboxWake(options: DirectorInboxWakeOptions): Readonly<{
     };
     Object.assign(state, { recipient, active: true });
     states.set(key, state);
+    return state;
+  }
+
+  function inheritWakeHistory(recipient: Recipient, state: State | undefined): State | undefined {
+    for (const ref of options.predecessors?.(recipient.ref) ?? []) {
+      const predecessorKey = ownerKey(ref);
+      const previous = states.get(predecessorKey);
+      if (previous?.recipient.kind !== recipient.kind) continue;
+      previous.cancel();
+      states.delete(predecessorKey);
+      if (state === undefined) state = previous;
+      else {
+        for (const [entry, schedule] of previous.schedules) {
+          if (!state.schedules.has(entry)) state.schedules.set(entry, schedule);
+        }
+      }
+    }
     return state;
   }
 

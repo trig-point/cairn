@@ -958,6 +958,15 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     return successor === undefined ? {} : { parentRef: successor.ref };
   }
 
+  private unlistedParent(snapshot: RawAgentSnapshot, context: SnapshotMappingContext, sessionId: string | null | undefined) {
+    const original = parentRefForSnapshot(snapshot, context);
+    if (original === undefined) return undefined;
+    const child = stableAgentRef({ nodeId: context.nodeId, agentKind: agentKindForSnapshot(snapshot), sessionId,
+      cairnAgentId: snapshot.cairn_agent_id, cairnAgentIdStatus: snapshot.cairn_agent_id_status });
+    const successor = this.options.successor?.(fleetParentRefToWire(original), child);
+    return successor === undefined ? original : fleetParentRefFromWire(successor.ref);
+  }
+
   public restateSuccessorParents(): void {
     if (this.closed) return;
     for (const [nodeId, machine] of this.machines) {
@@ -1018,11 +1027,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
       const context = this.mappingContextFor(machine);
       for (const { snapshot, message, away, absenceObserved, sessionId } of machine.agents.values()) {
         if (message !== undefined || away === true || absenceObserved) continue;
-        const original = parentRefForSnapshot(snapshot, context);
-        const child = stableAgentRef({ nodeId, agentKind: agentKindForSnapshot(snapshot), sessionId,
-          cairnAgentId: snapshot.cairn_agent_id, cairnAgentIdStatus: snapshot.cairn_agent_id_status });
-        const successor = original === undefined ? undefined : this.options.successor?.(fleetParentRefToWire(original), child);
-        const parentRef = successor === undefined ? original : fleetParentRefFromWire(successor.ref);
+        const parentRef = this.unlistedParent(snapshot, context, sessionId);
         const linksUnreadable = snapshot.parent_links_unavailable === true || snapshot.dispatch_roster_unavailable === true;
         const herdrName = snapshot.name?.trim() ? snapshot.name : snapshot.restored_name?.trim() ? snapshot.restored_name : undefined;
         agents.push({

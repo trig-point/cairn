@@ -43,6 +43,18 @@ function bindTarget(feed: AskFeed, nodeId: string, agent: AgentStateMessage): As
     name: agentName(agent), agentId: agent.agentId, cairnAgentId: boundAgentId(agent), agentKind: agent.agentKind };
 }
 
+function imageRetryTarget(feed: AskFeed, machine: string, recipient: AskTarget, director: boolean):
+  { target: AskTarget } | { refusal: DeliveryResult } {
+  if (feed.rosterGenerationFor(machine) === undefined) return { refusal: unavailableTarget(feed, machine, director) };
+  if (recipient.cairnAgentId === undefined || activeTarget(feed, machine, recipient, recipient.occurrenceId) !== undefined) return { target: recipient };
+  const matches = feed.getRoster({ completedOnly: true }).filter(({ nodeId, message }) => nodeId === machine && boundAgentId(message) === recipient.cairnAgentId);
+  const match = matches.length === 1 ? matches[0]?.message : undefined;
+  if (match === undefined) return { target: recipient };
+  if (match.sessionId !== recipient.sessionId) return { refusal: { delivery: "not-delivered",
+    deliveryReason: director ? "Director conversation changed" : "Asking conversation changed", retryableDelivery: false } };
+  return { target: bindTarget(feed, machine, match) ?? recipient };
+}
+
 type DirectorCandidate = ReturnType<AskDelivery["directorCandidates"]>[number];
 
 const directorRoster = (feed: AskFeed) => feed.getRoster({ completedOnly: true }).map(({ nodeId, message }) => ({ ...message, nodeId }));
@@ -271,15 +283,10 @@ export function askAnswerDelivery(
       const unavailable = () => unavailableTarget(feed, machine, director, effective.occurrenceId, lifetime);
       // A queued answer is authorized for the launch recorded when it was planned.
       const imageRetry = manualRetry && ask.attachments !== undefined;
-      if (imageRetry && feed.rosterGenerationFor(machine) === undefined) return unavailable();
-      if (followed === undefined && imageRetry && recipient.cairnAgentId !== undefined && activeTarget(feed, machine, recipient, recipient.occurrenceId) === undefined) {
-        const matches = feed.getRoster({ completedOnly: true }).filter(({ nodeId, message }) =>
-          nodeId === machine && boundAgentId(message) === recipient.cairnAgentId);
-        const match = matches.length === 1 ? matches[0]?.message : undefined;
-        if (match !== undefined && match.sessionId !== recipient.sessionId) {
-          return { delivery: "not-delivered", deliveryReason: director ? "Director conversation changed" : "Asking conversation changed", retryableDelivery: false };
-        }
-        if (match !== undefined) effective = bindTarget(feed, machine, match) ?? recipient;
+      if (followed === undefined && imageRetry) {
+        const retry = imageRetryTarget(feed, machine, recipient, director);
+        if ("refusal" in retry) return lifetime.aborted ? { delivery: "not-delivered" } : retry.refusal;
+        effective = retry.target;
       }
       const original = effective.occurrenceId === undefined ? undefined : activeTarget(feed, machine, effective, effective.occurrenceId);
       if (original === undefined) return unavailable();
