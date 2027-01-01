@@ -1,3 +1,5 @@
+import type { RequiredCheckAnswer } from "@cairn/contract";
+
 /** Every check run and commit status value GitHub has, and the rollup's own states among them. */
 export const CHECK_VERDICTS = {
   SUCCESS: "passed",
@@ -20,6 +22,85 @@ export type HeadChecks =
 type Fields = Readonly<Record<string, unknown>>;
 const fields = (value: unknown): Fields | undefined =>
   typeof value === "object" && value !== null && !Array.isArray(value) ? value as Fields : undefined;
+
+export type WorkflowRunRef = Readonly<{ id: number; attempt: number; workflow: number; event: string }>;
+/**
+ * A check run of the head commit; `run` only for one that a workflow made. `superseded`: GitHub no longer lists it
+ * among the latest jobs of its run.
+ */
+export type CommitCheckRun = Readonly<{ id: number; name: string; app: number | null; answer: RequiredCheckAnswer; title?: string | null; conclusion?: CheckConclusion; run?: WorkflowRunRef; superseded?: boolean }>;
+export type CommitStatus = Readonly<{ name: string; answer: RequiredCheckAnswer }>;
+
+const checkTitle = (value: unknown): Readonly<{ title?: string }> => typeof value === "string" ? { title: value } : {};
+/** External merge queues recognized from their head check run: present means a queue is active, running means in it. */
+const QUEUE_CHECKS: readonly Readonly<{ name: string; app: number }>[] = [
+  { name: "Mergify Merge Queue", app: 10562 },
+];
+export const isQueueCheck = (name: unknown, app: unknown): boolean => QUEUE_CHECKS.some((entry) => entry.name === name && entry.app === app);
+const QUEUE_TITLES = [
+  ["Waiting for a checks slot", "waiting"],
+  ["Running merge queue checks", "testing"],
+  ["Waiting for the failed checks of", "blocked"],
+  ["Checks aborted", "failed"],
+  ["Waiting for queue conditions to match", "outside"],
+  ["Merge queue is ready", "outside"],
+  ["Merged via merge queue", "merged"],
+] as const;
+/** NEUTRAL is an answer of its own here, apart from the skipped it counts as elsewhere. */
+function answerOf(state: unknown): RequiredCheckAnswer | undefined {
+  if (state === "NEUTRAL") return "neutral";
+  return typeof state === "string" && Object.hasOwn(CHECK_VERDICTS, state) ? CHECK_VERDICTS[state as keyof typeof CHECK_VERDICTS] : undefined;
+}
+
+/** Adds one page's checks and statuses; false if one of them cannot be read. */
+export function addContexts(nodes: readonly unknown[], runs: CommitCheckRun[], statuses: CommitStatus[]): boolean {
+  for (const node of nodes) {
+    const context = fields(node);
+    if (context?.__typename === "StatusContext") {
+      const answer = answerOf(context.state);
+      if (answer === undefined || typeof context.context !== "string") return false;
+      statuses.push({ name: context.context, answer });
+      continue;
+    }
+    const answer = answerOf(context?.status === "COMPLETED" ? context.conclusion : context?.status);
+    if (answer === undefined || typeof context?.name !== "string" || typeof context.databaseId !== "number") return false;
+    const suite = fields(context.checkSuite);
+    const app = fields(suite?.app)?.databaseId;
+    const made = fields(suite?.workflowRun);
+    const run = made === undefined ? undefined : runRef(made.databaseId, made.runAttempt, fields(made.workflow)?.databaseId, made.event);
+    if (made !== undefined && run === undefined) return false;
+    runs.push({ id: context.databaseId, name: context.name, app: typeof app === "number" ? app : null, answer, ...checkTitle(context.title), ...run === undefined ? {} : { run },
+      ...(context.status === "COMPLETED" && { conclusion: context.conclusion as CheckConclusion }) });
+  }
+  return true;
+}
+
+export function runRef(id: unknown, attempt: unknown, workflow: unknown, event: unknown): WorkflowRunRef | undefined {
+  return typeof id === "number" && typeof attempt === "number" && typeof workflow === "number" && typeof event === "string"
+    ? { id, attempt, workflow, event } : undefined;
+}
+
+export function queueStateOf(pull: Fields, runs: readonly CommitCheckRun[], unknownTitle?: (title: string) => void): Readonly<{ queue: boolean; inQueue: boolean; step?: "waiting" | "testing" | "blocked" | "failed" | "outside" | "merged" }> {
+  let queue = pull.isMergeQueueEnabled === true || pull.isInMergeQueue === true;
+  let inQueue = pull.isInMergeQueue === true;
+  let step: "waiting" | "testing" | "blocked" | "failed" | "outside" | "merged" | undefined;
+  for (const entry of QUEUE_CHECKS) {
+    const matching = runs.filter((run) => run.name === entry.name && run.app === entry.app);
+    if (matching.length === 0) continue;
+    queue = true;
+    const newest = matching.reduce((latest, run) => run.id > latest.id ? run : latest);
+    if (newest.answer === "running") inQueue = true;
+    if (typeof newest.title === "string") {
+      step = QUEUE_TITLES.find(([prefix]) => newest.title!.startsWith(prefix))?.[1];
+      if (step === undefined) unknownTitle?.(newest.title);
+      if (newest.answer !== "running" && step === "waiting") step = undefined;
+    }
+  }
+  const githubState = fields(pull.mergeQueueEntry)?.state;
+  if (githubState === "AWAITING_CHECKS") step = "testing";
+  if (githubState === "UNMERGEABLE") step = "failed";
+  return { queue, inQueue, ...(step === undefined ? {} : { step }) };
+}
 
 const verdictOf = (state: unknown): Verdict | undefined =>
   typeof state === "string" && Object.hasOwn(CHECK_VERDICTS, state) ? CHECK_VERDICTS[state as keyof typeof CHECK_VERDICTS] : undefined;
