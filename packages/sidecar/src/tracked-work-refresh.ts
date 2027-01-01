@@ -1958,6 +1958,7 @@ export async function startTrackedWork(options: Readonly<{
   pullDecisions?: Pick<Parameters<typeof pullDesignDecisionReader>[0], "decisions" | "cache" | "authors">;
   lifts?: Pick<LiftedStopStore, "list"> | undefined;
   onPullReading?: ((repository: string, number: number, reading: FreshPullReading) => void) | undefined;
+  verificationPackets?: Parameters<typeof createReadPullNow>[0]["verificationPackets"];
   config: CairnConfig;
   statePath: string;
   diagnostics: (message: unknown) => void;
@@ -2182,7 +2183,7 @@ export async function startTrackedWork(options: Readonly<{
       mergeReader: merges !== undefined,
       ...merges === undefined ? {} : { hasGitHubOwner: () => merges.hasReadyOwner() },
       readPullNow: createReadPullNow({ github: merges, reviews: options.readReviewHistory, store: () => (open ? store : undefined),
-        lifts: options.lifts, onReading: options.onPullReading, designDecision: pullCompliance?.read,
+        lifts: options.lifts, onReading: options.onPullReading, designDecision: pullCompliance?.read, verificationPackets: options.verificationPackets,
         linkScopesToRead: (project) => refresher?.linkScopesToRead(project) ?? [], ticketReads: freshTicketReads,
         choose, schedule, shutdown: lookups.signal, diagnostics }),
       readRepositoryNames: () => refresher?.readRepositoryNames(),

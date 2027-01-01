@@ -7,7 +7,6 @@ import {
   type NonEvidence, type VerificationPayload, type VerificationSubject,
 } from "@cairn/readiness";
 
-const BUSY_MS = 5000;
 const HOST_PROVENANCE = "host-observed";
 const TABLE = `CREATE TABLE verification_packets (
   packet_digest TEXT PRIMARY KEY, step_kind TEXT NOT NULL, step_key TEXT NOT NULL,
@@ -72,7 +71,7 @@ export class VerificationPacketsStore {
     closeSync(openSync(path, "a", 0o600));
     const database = this.#database = new DatabaseSync(path);
     try {
-      database.exec(`PRAGMA busy_timeout = ${BUSY_MS}; PRAGMA recursive_triggers = ON; PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL`);
+      database.exec("PRAGMA busy_timeout = 0; PRAGMA recursive_triggers = ON; PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL");
       this.#transaction(() => {
         const version = database.prepare("PRAGMA user_version").get()?.user_version;
         if (version === 0 && database.prepare("SELECT name FROM sqlite_master LIMIT 1").get() === undefined) {
@@ -88,21 +87,23 @@ export class VerificationPacketsStore {
     }
   }
 
-  append(payload: VerificationPayload, identities: Identities, observedAt: string): Reading {
+  append(payload: VerificationPayload, identities: Identities, observedAt: string, renewStale = false): Reading {
     return this.#transaction(() => {
       checkSchema(this.#database);
       const now = this.#now();
       const packet = mintVerificationPacket(payload, { identities, observedAt, mintedAt: now });
       const step = [...subjectKey(packet.payload.subject), packet.payload.stepKind, packet.payload.stepKey] as const;
       const existing = this.#database.prepare(`SELECT * ${FROM_SUBJECT} AND step_kind = ? AND step_key = ? ${MOST_RECENT} LIMIT 1`).get(...step);
-      if (existing?.payload_digest === packet.payloadDigest) {
+      if (existing !== undefined && (payload.stepKind === "test_step" || existing.payload_digest === packet.payloadDigest)) {
         const kept = readRow(existing, packet.payload.subject, now);
         const verified = !kept.accepted && kept.nonEvidence.state === "stale" &&
           typeof existing.recorded_at === "string" && parseInstant(existing.recorded_at) !== undefined
           ? readRow(existing, packet.payload.subject, existing.recorded_at) : kept;
         if (!verified.accepted) return verified;
         if (IDENTITY_ROLES.some(role => role !== "invocationId" && verified.statement.identities[role] !== identities[role])) return rejected(malformed(verified.packetDigest, "field-type", "Verification packet producer identities differ"));
-        if (verified.statement.identities.invocationId === packet.statement.identities.invocationId) return kept;
+        if (payload.stepKind === "test_step" && verified.statement.observedAt > observedAt) return kept;
+        if (existing.payload_digest === packet.payloadDigest && verified.statement.identities.invocationId === packet.statement.identities.invocationId &&
+          (kept.accepted || !renewStale || kept.nonEvidence.state !== "stale")) return kept;
       }
       const checked = verifyVerificationPacket(packet.wireBytes, packet.payloadBytes, { subject: packet.payload.subject, now, identities, expectedPacketDigest: packet.packetDigest });
       if (!checked.accepted) return checked;

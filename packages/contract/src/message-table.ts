@@ -2423,6 +2423,7 @@ export const wireMessageTable = {
             review: pullFactField(pullReviewField),
             ticket: pullFactField(pullTicketField),
             mayMerge: pullMayMergeField,
+            verification: { kind: "schema", module: "../github-pull-request.ts", schema: "pullVerificationSchema", type: "PullVerification", optional: true },
           },
           changed: {
             firstCommit: nonEmptyStringField,
