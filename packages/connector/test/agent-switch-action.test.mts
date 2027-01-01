@@ -1370,10 +1370,10 @@ void test("Muse close and attachment use the same process beyond its group leade
   for (const platform of ["mac", "windows"] as const) {
     const pid = process.pid;
     const harness = { ...runningHarness(), kind: "muse" as const, foregroundPid: 10, ...(platform === "windows" ? {
-      windowsRows: async () => [
+      windowsRows: () => Promise.resolve([
         { kind: "valid" as const, pid: 10, parentPid: 1, startedAtMs: 10, basename: "pwsh.exe", state: undefined },
         { kind: "valid" as const, pid, parentPid: 10, startedAtMs: 100, basename: "muse-bin-fixture.exe", state: undefined },
-      ],
+      ]),
     } : {}) };
     const fixture = await wired(context, { harness });
     await recordHarnessTarget(fixture.path, "muse");
