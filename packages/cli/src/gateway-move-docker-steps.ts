@@ -1,4 +1,5 @@
-import type { Readable } from "node:stream";
+import { PassThrough, type Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import { withSystemHome } from "@cairn/contract/config";
 import { confirmConfigFileSurvives, type ConfigWriteOperations } from "@cairn/contract/config-writer";
 import type { GatewayMoveState, GatewayMoveStateIdentity } from "@cairn/contract/gateway-move-state";
@@ -8,10 +9,10 @@ import { journalMatchesMove, roleMoveStarted, type ProgramRun } from "@cairn/con
 import { admissionClock } from "./admission-probe.ts";
 import type { GatewayMoveRefusal } from "./gateway-move-cleanup.ts";
 import { confirmGatewayPackStop, packGateway, type PackGatewayInputs } from "./gateway-move-pack.ts";
-import { gatewayMoveOwnership, removeOwnedContainer, stageGatewayContainers, type GatewayMovePlannedContainer } from "./gateway-move-plan.ts";
+import { gatewayMoveOwnership, removeOwnedContainer, stageGatewayContainers } from "./gateway-move-plan.ts";
 import { readHeldGatewayLaunch } from "./gateway-move-source.ts";
 import { clearGatewayMoveState, readGatewayMoveState, saveGatewayMoveState } from "./gateway-move-state.ts";
-import { removeUnpacked, type UnpackGatewayInputs } from "./gateway-move-unpack.ts";
+import { removeUnpacked, type unpackGateway, type UnpackGatewayInputs } from "./gateway-move-unpack.ts";
 import { readInstallRecord } from "./host-install-record.ts";
 import { bindInstallProgress, installWait } from "./install-progress.ts";
 import type { InstallRecord } from "./install-shared-types.ts";
@@ -76,7 +77,7 @@ export function gatewayMoveDockerSteps({ entry, environment: supplied, dockerHos
     return authority;
   }
 
-  async function clearPackHelper(docker: ModelGatewayDockerAdapter, saved: GatewayMoveState | undefined): Promise<void> {
+  async function clearPackHelper(docker: ModelGatewayDockerAdapter, saved: GatewayMoveState | undefined, keep = false): Promise<void> {
     if (saved?.packHelper === undefined) return;
     const { name, sourceId } = saved.packHelper;
     const stays: GatewayMoveRefusal[] = [];
@@ -85,7 +86,7 @@ export function gatewayMoveDockerSteps({ entry, environment: supplied, dockerHos
     if ((await gatewayMoveOwnership(docker, "container", name, sourceId)).kind !== "missing") {
       throw new Error(`Could not confirm removal of container ${name}.`);
     }
-    await saveGatewayMoveState(site, { ...saved, packHelper: undefined });
+    if (!keep) await saveGatewayMoveState(site, { ...saved, packHelper: undefined });
   }
 
   return {
@@ -93,11 +94,11 @@ export function gatewayMoveDockerSteps({ entry, environment: supplied, dockerHos
       await requirePhase("old", "open");
       const saved = await read();
       const run = runFor(opened.record, opened);
-      await clearPackHelper(run.adapter, saved);
+      await clearPackHelper(run.adapter, saved, true);
       let originalHeld = saved?.held;
       const save = (held: readonly HeldGateway[]) => {
         originalHeld ??= held;
-        return saveGatewayMoveState(site, { ...saved, packHelper: undefined, held: held.map(item => {
+        return saveGatewayMoveState(site, { ...saved, held: held.map(item => {
           const original = originalHeld?.find(prior => prior.id === item.id)?.wasDown;
           return original === undefined ? item : { ...item, wasDown: original };
         }) });
@@ -114,43 +115,43 @@ export function gatewayMoveDockerSteps({ entry, environment: supplied, dockerHos
       const { held } = saved;
       const run = runFor(opened.record, opened);
       let packHelper = saved.packHelper;
-      const clean = async () => {
-        await clearPackHelper(run.adapter, { ...saved, packHelper });
-        packHelper = undefined;
-      };
-      await clean();
+      const clean = (keep = false) => clearPackHelper(run.adapter, { ...saved, packHelper }, keep);
+      await clean(true);
       await confirmGatewayPackStop({ run, held, signal: inputs.signal });
       const stateDirectory = opened.paths.cairnState;
       const containers = await readHeldGatewayLaunch({ adapter: run.adapter, gateway: run.gateway, stateDirectory,
         signal: inputs.signal, codexGatewayImage: inputs.connector?.codexGatewayImage }, held);
       const confirmOpen = async () => {
-        await clean();
+        await clean(true);
         await requirePhase("old", "open");
       };
       const stop = new AbortController();
       const signal = AbortSignal.any([inputs.signal, stop.signal]);
-      let stream: Readable | undefined;
+      const stream = new PassThrough();
+      stream.once("close", () => { if (!stream.readableEnded) stop.abort(); });
+      const sourceId = packHelper?.sourceId ?? containers[0]!.id;
+      let pumping: Promise<void> | undefined;
       try {
-        stream = await packGateway({ ...inputs, signal, run, volumeAdapter: run.context.adapter, held, containers, stateDirectory, claudeCaPath: run.gateway.publicCaPath, confirmOpen,
-          journal: sourceId => ({ sourceId, save: async name => {
-            await clean();
-            const helper = { name, sourceId };
-            await saveGatewayMoveState(site, { ...saved, packHelper: helper });
-            packHelper = helper;
+        const packed = await packGateway({ ...inputs, signal, run, volumeAdapter: run.context.adapter, held, containers, stateDirectory,
+          claudeCaPath: run.gateway.publicCaPath, confirmOpen, includeLaunch: true, progress: line => opened.progress.write(`${line}\n`),
+          journal: () => ({ sourceId, save: async name => {
+            await clean(true);
+            packHelper ??= { name, sourceId };
+            await saveGatewayMoveState(site, { ...saved, packHelper });
+            return packHelper.name;
           } }) });
-        const result = await consume(stream);
-        if (!stream.readableEnded) throw new Error("The gateway pack stream was not read to the end.");
+        pumping = pipeline(packed, stream);
+        const [result] = await Promise.all([consume(stream).then(result => {
+          if (!stream.readableEnded) throw new Error("The gateway pack stream was not read to the end.");
+          return result;
+        }), pumping]);
         inputs.signal.throwIfAborted();
         return result;
       } catch (error) {
-        const abandoned = stream;
         stop.abort();
-        if (abandoned !== undefined && !abandoned.closed) {
-          const closing = new Promise<void>(resolve => { abandoned.once("close", resolve); });
-          abandoned.destroy();
-          await closing;
-        }
-        await clean().catch((cleanup: unknown) => {
+        stream.destroy();
+        await Promise.allSettled([pumping]);
+        await clean(true).catch((cleanup: unknown) => {
           const first = error instanceof Error ? error.message : String(error);
           const leftover = cleanup instanceof Error ? cleanup.message : String(cleanup);
           throw new Error(`${first} ${leftover}`, { cause: error });
@@ -168,8 +169,8 @@ export function gatewayMoveDockerSteps({ entry, environment: supplied, dockerHos
     releaseSourceUnderRestartLocks: async () => {
       await requirePhase("old", "went-back");
       const saved = await read();
-      if (saved?.packHelper !== undefined) await clearPackHelper(adapter(), saved);
-      if (saved?.held === undefined) return clearGatewayMoveState(site);
+      if (saved?.packHelper !== undefined) await clearPackHelper(adapter(), saved, true);
+      if (saved?.held === undefined) return finishSourceRelease();
       const paths = resolveHostInstallPaths(environment, entry.previousMachine!);
       const problems: string[] = [];
       const record = await readInstallRecord(paths.recordPath, problems);
@@ -178,7 +179,12 @@ export function gatewayMoveDockerSteps({ entry, environment: supplied, dockerHos
         progress: context.progress ?? bindInstallProgress() }), saved.held);
       for (const name of released.gone) context.print(`${name} is gone.`);
       if (released.problems.length > 0) throw new Error(released.problems.join(" "));
-      await clearGatewayMoveState(site);
+      await finishSourceRelease();
+
+      async function finishSourceRelease() {
+        if (saved?.packHelper !== undefined) await clearPackHelper(adapter(), saved, true);
+        await clearGatewayMoveState(site);
+      }
     },
     removeSource: (alsoRemove?: readonly string[]) => lock(async (opened) => {
       await requireSourceCommitted();
@@ -193,20 +199,25 @@ export function gatewayMoveDockerSteps({ entry, environment: supplied, dockerHos
       const { present } = await readStillStopped(runFor(opened.record, opened, true), held, "Source removal is unverified.");
       return present.some(({ entry: item }) => item.created) ? undefined : { kind: "removed", entry: committed };
     }),
-    unpack: <Result>(inputs: Omit<UnpackGatewayInputs, "adapter" | "save" | "leftovers">, unpackGateway: (input: UnpackGatewayInputs) => Promise<Result>) => lock(async () => {
+    unpackStopped: (inputs: Omit<UnpackGatewayInputs, "adapter" | "save" | "leftovers" | "source" | "images" | "stateDirectory">,
+      apply: typeof unpackGateway) => lock(async ({ paths, clock, progress }) => {
       await requirePhase("new", "open");
-      const saved = await read();
-      if (saved?.containers !== undefined) throw new Error("The destination containers are already staged.");
-      return unpackGateway({ ...inputs, adapter: adapter(), ...(saved?.unpacked === undefined ? {} : { leftovers: saved.unpacked }),
-        save: unpacked => saveGatewayMoveState(site, { ...saved, unpacked }) });
-    }),
-    stage: (plans: readonly GatewayMovePlannedContainer[]) => lock(async ({ clock, progress }) => {
-      await requirePhase("new", "open");
-      const saved = await read();
-      if (saved?.unpacked?.complete !== true) throw new Error("The durable destination unpack is incomplete.");
-      const { unpacked } = saved;
-      return installWait({ progress, heartbeat: true }, "staging gateway containers", clock, () =>
-        stageGatewayContainers(limited(adapter(), clock), plans, unpacked, saved.containers ?? [], containers => saveGatewayMoveState(site, { ...saved, containers })));
+      const docker = adapter();
+      let saved = await read();
+      if (saved?.containers !== undefined && saved.unpacked?.complete !== true) throw new Error("The saved containers have no completed unpack. Go back to clean up.");
+      const persist = async (changes: Pick<GatewayMoveState, "unpacked" | "containers">) => {
+        const next = { ...saved, ...changes };
+        await saveGatewayMoveState(site, next);
+        saved = { ...next, ...move, version: 1 };
+      };
+      const { values } = await installWait({ progress, heartbeat: true }, "unpacking and staging gateways", clock, () => apply({ ...inputs, stateDirectory: paths.cairnState, adapter: docker, images: new Map(),
+        ...(saved?.unpacked === undefined ? {} : { leftovers: saved.unpacked }), save: unpacked => persist({ unpacked }) },
+      async (plans, unpacked) => {
+        await requirePhase("new", "open");
+        await stageGatewayContainers(limited(docker, clock), plans, unpacked, saved?.containers ?? [], containers => persist({ containers }), inputs.signal);
+        inputs.signal.throwIfAborted();
+      }));
+      return values;
     }),
     undoDestination: () => lock(async ({ clock, progress }) => {
       await requirePhase("new", "open", "went-back");
@@ -244,6 +255,7 @@ export function gatewayMoveDockerSteps({ entry, environment: supplied, dockerHos
           context.print(`Kept ${state.name} stopped. To restore its original Docker settings, ${rename}restore restart policy ${item.restart}.`);
         }
       }
+      if (side === "old") await clearPackHelper(adapter(), await read());
       await clearGatewayMoveState(site);
     }),
   };
