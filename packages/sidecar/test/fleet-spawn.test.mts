@@ -1781,7 +1781,8 @@ void test("setup router allows occurrence.keys for its own target and refuses an
   } };
   const controller = new FeedLeaseRouterController(consumer, new LeaseRegistry({ ttlMs: TEST_HANG_CEILING_MILLISECONDS }), assert.ifError,
     { spawnHandler: handler, readSpawnProfile: () => Promise.reject(new Error("setup gemini must not read managed profile")), inputHandler: inputStub as never,
-      transcriptReader: { read: () => Promise.reject(new Error("offline read reached the reader")) } as never });
+      transcriptReader: { read: () => Promise.reject(new Error("offline read reached the reader")) } as never,
+      killHandler: { close: () => undefined, handleClientMessage: () => Promise.reject(new Error("offline kill reached the handler")) } as never });
   context.after(() => { controller.close(); consumer.close(); });
   const repliesA: ServerMessage[] = [];
   const repliesB: ServerMessage[] = [];
@@ -1827,6 +1828,15 @@ void test("setup router allows occurrence.keys for its own target and refuses an
     assert.partialDeepStrictEqual(repliesA.at(-1), { type: "error", requestId: "read-offline", code: "feed-unavailable" });
     table["transcript.read"].handle({ ...read, requestId: "read-offline-other", sessionId: "another-session" }, setupA);
     assert.partialDeepStrictEqual(repliesA.at(-1), { type: "error", requestId: "read-offline-other", code: "unauthorized" });
+  });
+  await context.test("setup kill reports a lost feed without authorizing another agent", async () => {
+    assert.equal(table["agent.kill"].kind, "handler");
+    const kill = { type: "agent.kill", requestId: "kill-offline", nodeId: SPAWN_NODE_ID, agentId: spawned.agentId,
+      occurrenceId: spawned.occurrenceId, paneId: spawned.paneId, sessionId: READY_SESSION, epoch: 1 } as const;
+    await table["agent.kill"].handle(kill, setupA);
+    assert.partialDeepStrictEqual(repliesA.at(-1), { type: "error", requestId: "kill-offline", code: "feed-unavailable" });
+    await table["agent.kill"].handle({ ...kill, requestId: "kill-offline-other", agentId: "terminal-other" }, setupA);
+    assert.partialDeepStrictEqual(repliesA.at(-1), { type: "error", requestId: "kill-offline-other", code: "unauthorized" });
   });
   await context.test("setup lease follows the mapped occurrence after a feed reconnect", async () => {
     assert.ok(feedLifecycle);

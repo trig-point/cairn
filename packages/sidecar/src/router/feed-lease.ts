@@ -2066,7 +2066,9 @@ export class FeedLeaseRouterController {
     context: RouterHandlerContext,
   ): Promise<void> {
     const current = () => this.mayUseLease(context, message);
-    if (!this.requireCurrent(message.requestId, context, current())) return;
+    if (context.setupHostCurrent === undefined
+      ? !this.requireCurrent(message.requestId, context, current())
+      : !this.requireSetupRoute(message.requestId, context, message)) return;
     if (!this.isLiveConnection(context) || this.killHandler === undefined) {
       return;
     }

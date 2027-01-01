@@ -163,6 +163,99 @@ void test("cleanup kills and confirms departure when a Gemini session appears ha
   });
 });
 
+void test("cleanup waits for the machine to reconnect before claiming its agent", SOCKET_TEST, async () => {
+  let claims = 0;
+  let waits = 0;
+  await withPlane({ initialBriefError: true, requestReplies: message => {
+    if (message.type !== "lease.claim" || !message.requestId.startsWith("check-lease")) return undefined;
+    claims += 1;
+    return claims === 1 ? [{ type: "error", requestId: message.requestId, code: "feed-unavailable", message: "Machine is not connected." }] : undefined;
+  } }, async ({ plane, runtime }) => {
+    const result = await checkPlaneAgent(INPUT, {}, { ...runtime, pause: () => { waits += 1; return Promise.resolve(); } });
+    assert.equal(result.ok, false);
+    assert.equal(result.cleanup, "gone", result.cleanupReason);
+    assert.equal(claims, 2);
+    assert.equal(waits, 1);
+    assert.equal(kills(plane).length, 1);
+  });
+});
+
+void test("cleanup uses the same session in its new occurrence after a feed reconnect", SOCKET_TEST, async () => {
+  let claims = 0;
+  let plane!: FakePlane;
+  await withPlane({ requestReplies: message => {
+    if (message.type !== "lease.claim" || !message.requestId.startsWith("check-lease")) return undefined;
+    claims += 1;
+    if (claims !== 1) return undefined;
+    plane.broadcast({ type: "agent.feed.status", nodeId: INPUT.machine, status: "feed-unavailable", reason: "connection lost" });
+    return [{ type: "error", requestId: message.requestId, code: "feed-unavailable", message: "Machine is not connected." }];
+  } }, async world => {
+    plane = world.plane;
+    const result = await checkPlaneAgent(INPUT, {}, { ...world.runtime, pause: () => {
+      plane.broadcast({ ...GONE, type: "agent.state", occurrenceId: "occurrence-resumed", name: planeAgentCheckName(NONCE),
+        parentAgentId: null, questionId: null, state: "waiting" });
+      plane.broadcast({ type: "agent.feed.status", nodeId: INPUT.machine, status: "feed-available", rosterComplete: true });
+      return Promise.resolve();
+    } });
+    assert.equal(result.ok, true, result.reason);
+    assert.equal(result.cleanup, "gone", result.cleanupReason);
+    assert.equal(kills(plane)[0]?.occurrenceId, "occurrence-resumed");
+  });
+});
+
+void test("a kill refused during a feed drop waits and retries the mapped agent", SOCKET_TEST, async () => {
+  let killRequests = 0;
+  let plane!: FakePlane;
+  await withPlane({ requestReplies: message => {
+    if (message.type !== "agent.kill") return undefined;
+    killRequests += 1;
+    if (killRequests !== 1) return undefined;
+    plane.broadcast({ type: "agent.feed.status", nodeId: INPUT.machine, status: "feed-unavailable", reason: "connection lost" });
+    return [{ type: "error", requestId: message.requestId, code: "feed-unavailable", message: "Machine is not connected." }];
+  } }, async world => {
+    plane = world.plane;
+    const result = await checkPlaneAgent(INPUT, {}, { ...world.runtime, pause: () => {
+      plane.broadcast({ ...GONE, type: "agent.state", occurrenceId: "occurrence-resumed", name: planeAgentCheckName(NONCE),
+        parentAgentId: null, questionId: null, state: "waiting" });
+      plane.broadcast({ type: "agent.feed.status", nodeId: INPUT.machine, status: "feed-available", rosterComplete: true });
+      return Promise.resolve();
+    } });
+    assert.equal(result.ok, true, result.reason);
+    assert.equal(result.cleanup, "gone", result.cleanupReason);
+    assert.equal(killRequests, 2);
+    assert.equal(kills(plane)[1]?.occurrenceId, "occurrence-resumed");
+  });
+});
+
+void test("cleanup names the agent when the machine stays disconnected until its deadline", SOCKET_TEST, async () => {
+  const deadline = new AbortController();
+  await withPlane({ initialBriefError: true, requestReplies: message => message.type === "lease.claim" && message.requestId.startsWith("check-lease")
+    ? [{ type: "error", requestId: message.requestId, code: "feed-unavailable", message: "Machine is not connected." }] : undefined },
+  async ({ plane, runtime }) => {
+    const result = await checkPlaneAgent(INPUT, {}, { ...runtime, cleanupSignal: () => deadline.signal,
+      pause: () => { deadline.abort(new Error("cleanup deadline")); return Promise.reject(deadline.signal.reason); } });
+    assert.equal(result.cleanup, "unconfirmed");
+    assert.equal(result.code, "machine-not-connected");
+    assert.match(`${result.reason} ${result.cleanupReason}`, /not connected/u);
+    assert.ok(`${result.reason} ${result.cleanupReason}`.includes(result.name));
+    assert.equal(kills(plane).length, 0);
+  });
+});
+
+for (const refused of ["lease.claim", "agent.kill"] as const) {
+  void test(`a refused ${refused} keeps its code and redacts its message`, SOCKET_TEST, async () => {
+    await withPlane({ requestReplies: message => message.type === refused && (refused !== "lease.claim" || message.requestId.startsWith("check-lease"))
+      ? [{ type: "error", requestId: message.requestId, code: "not-found", message: "Target unavailable token=fixture-secret" }] : undefined },
+    async ({ runtime }) => {
+      const result = await checkPlaneAgent(INPUT, {}, runtime);
+      assert.equal(result.ok, false);
+      assert.equal(result.code, "not-found");
+      assert.match(`${result.reason} ${result.cleanupReason}`, /Target unavailable/u);
+      assert.doesNotMatch(JSON.stringify(result), /fixture-secret/u);
+    });
+  });
+}
+
 void test("cleanup claims and kills once more when a session appears after lease claim and before kill reply", SOCKET_TEST, async () => {
   for (const secondKillFails of [false, true]) {
     let plane!: FakePlane;
