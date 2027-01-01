@@ -356,9 +356,13 @@ export const prStatusFields = zod.object({
   draft: zod.boolean(),
   checks: zod.enum(["pending", "failed", "passed", "none", "unknown"]),
 }).strict();
+const QUEUE_STEPS = ["waiting", "testing", "blocked", "failed", "outside", "merged"] as const;
+export type QueueStep = (typeof QUEUE_STEPS)[number];
+export const WAITING_FOR_BATCH_WORD = "waiting for batch";
 const prStatusSnapshotSchema = prStatusFields.extend({
   repositoryRef: externalRefSchema,
   headOid: commitId,
+  queueStep: zod.enum(QUEUE_STEPS).optional(),
   baseBranch: zod.string().min(1).optional(),
   /** Why `checks` was decided without the commit's workflow runs. */
   checksUnread: label(200).optional(),

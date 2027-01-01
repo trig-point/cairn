@@ -824,6 +824,10 @@ A release that shows “No review needed” stores the base branch (`baseBranch`
 tracked-work rows that releases parse strictly. An older release shows `Could not read tracked work` until you upgrade
 again or restore the backup taken before the upgrade. Upgrading again keeps all stored data.
 
+A release that shows lanes waiting for a merge batch stores `queueStep` on pull request status rows. An older release
+refuses those rows and shows `Could not read tracked work` until you upgrade again or restore the backup taken before
+the upgrade. Upgrading again keeps all stored data.
+
 ## Uninstall details
 
 [Uninstall](day-two.md#uninstall) previews what it will remove before making changes.
