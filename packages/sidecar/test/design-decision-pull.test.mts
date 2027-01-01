@@ -44,7 +44,7 @@ function fixture(context: TestContext) {
   const options: Parameters<typeof pullDesignDecisionReader>[0] = { decisions, now: () => new Date(state.clock), cache: { ...cache, getPull: (key, ids) => { state.onCache(); return cache.getPull(key, ids); } }, compliance,
     authors: () => state.authors, diagnostics: () => undefined, github: {
       freshSource: () => ({ query: async ({ variables }: { variables: { owner: string; name: string } }) => ({
-        data: { repository: { nameWithOwner: `${variables.owner}/${variables.name}`, pullRequest: await Promise.resolve(state.onConfirm()).then(pull => pull && { ...pullText, ...pull as object }) } }, errors: [], readAt: new Date(state.clock),
+        data: { repository: { nameWithOwner: `${variables.owner}/${variables.name}`, pullRequest: await Promise.resolve(state.onConfirm()).then(pull => pull && { ...pullText, ...pull }) } }, errors: [], readAt: new Date(state.clock),
       }), rest: path => Promise.resolve({ body: { base_commit: { sha: path.split("/").at(-1)?.split("...")[0] },
         merge_base_commit: { sha: state.mergeBase }, files: state.files }, status: 200 }) } as ReturnType<NonNullable<typeof options.github>["freshSource"]>),
     } };
