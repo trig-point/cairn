@@ -2456,7 +2456,7 @@ void test("workflow refresh keeps its confirmed file when the next file is inval
   assert.equal(storedWorkflow.latest.failure, "workflow-not-json");
   assert.deepEqual(storedWorkflow.confirmed?.snapshot, workflow);
   const { selection } = run.page();
-  assert.deepEqual(selection.kind === "project" && selection.detail.workflow, { statuses: ["Awaiting deploy"], problems: [{ kind: "read", text: ".cairn/workflow.json not read: not valid JSON" }] });
+  assert.deepEqual(selection.kind === "project" && selection.detail.workflow, { statuses: ["Awaiting deploy", "Done"], problems: [{ kind: "read", text: ".cairn/workflow.json not read: not valid JSON" }] });
 });
 
 void test("a merge-only workflow checks its transition against project teams", async () => {
@@ -2495,7 +2495,7 @@ void test("a project without a plan uses its known repository and reports multip
   assert.equal(problem.latest.failure, "workflow-multiple-repositories");
   const { selection } = run.page();
   assert.deepEqual(selection.kind === "project" ? selection.detail.workflow?.problems : null, [{ kind: "read", text: ".cairn/workflow.json: pull requests in several repositories" }, { kind: "read", text: ".cairn/workflow.json: team statuses not read" }]);
-  assert.deepEqual(selection.kind === "project" ? selection.detail.workflow?.statuses : null, ["Waiting"]);
+  assert.deepEqual(selection.kind === "project" ? selection.detail.workflow?.statuses : null, ["Waiting", "Done"]);
 });
 
 void test("a moved plan link uses the workflow of the new repository", async () => {
@@ -2508,7 +2508,7 @@ void test("a moved plan link uses the workflow of the new repository", async () 
   Object.assign(response.data.repository, { nameWithOwner: "sample/second", workflow: blob('{"version":1,"postMerge":{"statuses":["Second"],"onMerge":"Done"}}') });
   await run.poll(15);
   const selection = run.page().selection;
-  assert.deepEqual(selection.kind === "project" ? selection.detail.workflow?.statuses : null, ["Second"]);
+  assert.deepEqual(selection.kind === "project" ? selection.detail.workflow?.statuses : null, ["Second", "Done"]);
 });
 
 void test("a chosen repository supplies the file and team check when the plan is elsewhere", async () => {
@@ -2523,7 +2523,7 @@ void test("a chosen repository supplies the file and team check when the plan is
   await run.poll(0);
   assert.deepEqual(run.workflow.asked, ["sample/chosen"]);
   const selection = run.page().selection;
-  assert.deepEqual(selection.kind === "project" ? selection.detail.workflow : null, { statuses: ["Chosen"], problems: [] });
+  assert.deepEqual(selection.kind === "project" ? selection.detail.workflow : null, { statuses: ["Chosen", "Done"], problems: [] });
   assert.equal(run.store.setWorkflowOverride(run.itemId, null).kind, "saved");
   const restored = run.page().selection;
   assert.deepEqual(restored.kind === "project" ? restored.detail.workflow?.statuses : null, ["Plan"]);
@@ -2539,7 +2539,7 @@ void test("clearing a repository choice restores a previously read pull request 
   await run.poll(15);
   assert.equal(run.store.setWorkflowOverride(run.itemId, null).kind, "saved");
   const selection = run.page().selection;
-  assert.deepEqual(selection.kind === "project" ? selection.detail.workflow?.statuses : null, ["Default"]);
+  assert.deepEqual(selection.kind === "project" ? selection.detail.workflow?.statuses : null, ["Default", "Done"]);
 });
 
 /** A plan whose first task names a ticket no tracked project holds, and whose second waits for it. */
