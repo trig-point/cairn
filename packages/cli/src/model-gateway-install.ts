@@ -318,11 +318,13 @@ export function createModelGatewayDockerAdapter(platform: NodeJS.Platform, runne
   let failedServerProbes: ModelGatewayDockerAdapter["failedServerProbes"];
   const discover = (signal?: AbortSignal): Promise<DockerCommandResult | undefined> => {
     if (selection !== undefined) return selection;
-    const pending = (async () => {
+    let pending: Promise<DockerCommandResult | undefined> | undefined = undefined;
+    pending = (async () => {
       const gateway = readGateway === undefined ? undefined : (await readGateway()).gateway;
       const ids = new Set(gateway?.resources.flatMap(entry => entry.kind === "container" && entry.containerId !== undefined ? [entry.containerId] : []));
       const located = ids.size > 0 ? await findGatewayDocker(runner, ids, clock, signal) : undefined;
       signal?.throwIfAborted();
+      if (pending !== undefined && selection !== pending) return undefined;
       if (located?.kind === "found") {
         backend = located.backend;
         unavailableReason = failedServerProbes = undefined;

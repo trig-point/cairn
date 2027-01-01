@@ -3942,16 +3942,18 @@ void test("Gemini is reported as not running only when that is confirmed, and a 
     const clock = new SteppedAdmissionClock();
     const output: string[] = [];
     let thrown = false;
-    const docker = Object.create(adapter, { run: { value: (...args: Parameters<ModelGatewayDockerAdapter["run"]>) => {
+    let settleCalls = 0;
+    const docker = Object.assign(Object.create(adapter, { run: { value: (...args: Parameters<ModelGatewayDockerAdapter["run"]>) => {
       if (!thrown || args[0][1] !== "ls" || args[0][0] !== "container" || inspect === "absent") return adapter.run(...args);
       if (inspect === "failed") return Promise.resolve({ exitCode: 1, stdout: "" });
       queueMicrotask(() => clock.step(5_000));
       return new Promise<never>(() => {});
-    } } }) as ModelGatewayDockerAdapter;
+    } } }), { settleDocker: () => { settleCalls += 1; return Promise.resolve(); } }) as ModelGatewayDockerAdapter;
     await assert.rejects(installModelGatewayProduction({ adapter: docker, record: emptyRecord(), platform: "darwin", stateDirectory: geminiStateDirectory, clock,
       balancers: ["gemini"], rerunCommand: "finish-command", print: (text) => { output.push(text); },
       persist: () => { thrown = true; return Promise.reject(failure); } }), (error) => error === failure);
     assert.equal(output.includes(line), inspect === "absent", inspect);
+    assert.equal(settleCalls, 0);
   }
 });
 
