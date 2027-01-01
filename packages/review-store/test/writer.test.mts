@@ -2965,11 +2965,11 @@ void test("a repair receipt counts for one head, is never the author's, and ends
   provisionReviewReceipts(options);
   const writer = open();
   let operation = 0;
-  const call = (name: ReviewHistoryOperation["name"], sent: object) => {
+  const call = (name: ReviewHistoryServeOperation["name"], sent: object) => {
     const reader = openReviewHistory(options);
     try {
       const operationId = `op-${operation += 1}`;
-      const reply = dispatchReviewHistoryTool({ name, arguments: sent, ...(name.endsWith("record") && { operationId }) } as ReviewHistoryOperation,
+      const reply = dispatchReviewHistoryTool({ name, arguments: sent, ...(name.endsWith("record") && { operationId }) } as ReviewHistoryServeOperation,
         { ...reader, write: (request) => writer.writeWithReceipt({ callerNodeId: "one", operationId }, request) });
       const body = reply.outcome === "tool-result" ? reply.result.content[0]?.text : undefined;
       return JSON.parse(typeof body === "string" ? body : assert.fail(reply.outcome)) as Record<string, never> & { cause: string; count: { targetBranch?: string }; findings: { id: string; state: string }[] };
@@ -3063,6 +3063,10 @@ void test("a repair receipt counts for one head, is never the author's, and ends
     assert.deepEqual(fromHost?.basisProof, { reviewed, mergeBase, version: fromHost?.basisProof?.version,
       files: [{ path: "a.ts", readers: ["codex", "sonnet"] }], runs: [{ machine: "one", runId: "panel-run-1" }],
       excludedPaths: [], reviewServiceVersion: REVIEW_SERVICE_VERSION, aidbReview: published });
+    const failedPublication = { status: "failed", error: "", attemptedAt: timestamp } as const;
+    writer.recordAidbPublication(String(publishedKey), failedPublication);
+    assert.deepEqual(mergeReviewsReply.parse(call("host_merge_reviews", { pullRequests: [pull, withoutFiles] }))
+      .map(entry => entry.basisProof?.aidbReview), [failedPublication, failedPublication]);
     assert.deepEqual([matching?.basis?.size, differentBase?.repair.result, differentFiles?.repair.result], ["quick", "not-checked", "not-checked"]);
     assert.deepEqual([omitted?.repair.result, omitted?.basis?.size], ["pass", undefined]);
     const movedDiff = { mergeBase, files: ["b.ts"] };

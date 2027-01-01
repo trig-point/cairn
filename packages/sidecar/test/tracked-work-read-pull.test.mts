@@ -75,7 +75,8 @@ function fixture(context: TestContext, options: { reviewCommit?: string; changed
   baseTips?: readonly [string, string, string?];
   verificationPackets?: Parameters<typeof createReadPullNow>[0]["verificationPackets"];
   packetDiagnostics?: (error: unknown) => void;
-  conclusion?: "CANCELLED" | "TIMED_OUT" | "STALE" | "ACTION_REQUIRED";
+  conclusion?: "CANCELLED" | "TIMED_OUT" | "STALE" | "ACTION_REQUIRED" | "SUCCESS";
+  checkName?: string; failedStatus?: boolean; proofFiles?: number;
   size?: SizeFixture;
   conflictAfterVerification?: boolean;
   closedOnFinalRead?: boolean; titleChangedOnFinalRead?: boolean; finalReadAt?: number;
@@ -125,7 +126,8 @@ function fixture(context: TestContext, options: { reviewCommit?: string; changed
     return { outcome: "tool-result", result: { content: [{ type: "text", text: JSON.stringify([{ ...scoped, round,
       ...(options.verificationPackets !== undefined && { risk: { state: "answered", level: "quick", reasons: [] },
         proof: { reviewed: round.commit, mergeBase: "c".repeat(40), version: 5, runs: [{ machine: "m5", runId: "r-1" }],
-          files: [{ path: "src/a.ts", readers: ["codex", "sonnet"] }], excludedPaths: [], reviewServiceVersion: "0.1.0",
+          files: Array.from({ length: options.proofFiles ?? 1 }, (_, index) => ({ path: index === 0 ? "src/a.ts" : `src/${index}.ts`, readers: ["codex", "sonnet"] })),
+          excludedPaths: [], reviewServiceVersion: "0.1.0",
           aidbReview: { status: "published", path: "_global/review.md", sha256: "e".repeat(64), publishedAt: STORED_AT } } }),
       headCount: { result: "passed", size: "full", missing: [], openHolds: [], unrecordedRuns: [], reviewers: [] }, repair: { result: "not-needed" },
       basis: { reviewed: currentHead }, findings: [], declinedHolds: [], newerRuns: [] }]) }] } };
@@ -154,7 +156,7 @@ function fixture(context: TestContext, options: { reviewCommit?: string; changed
       signal.addEventListener("abort", () => reject(new Error("Fixture request aborted", { cause: signal.reason })), { once: true });
     });
     if (options.rulesDown) return Response.json({}, { status: 503 });
-    let requiredStatusChecks = (options.nothingRequired ? [] : [REQUIRED.name, ...(options.missingCheck ? ["new-required"] : [])])
+    let requiredStatusChecks = (options.nothingRequired ? [] : [options.checkName ?? REQUIRED.name, ...(options.missingCheck ? ["new-required"] : [])])
       .map((check): { context: string; integrationId: number | null } => ({ context: check, integrationId: null }));
     if (options.rulesChange && ++ruleReads > 1) requiredStatusChecks = [{ context: "new-rule", integrationId: null }];
     if (options.productionApp !== undefined) requiredStatusChecks.push({ context: READINESS_CHECK_NAMES[0], integrationId: options.productionApp });
@@ -167,8 +169,9 @@ function fixture(context: TestContext, options: { reviewCommit?: string; changed
   const rulesets = () => options.plan === "paid" ? Response.json([])
     : Response.json({ message: options.plan === "free" ? "Upgrade to GitHub Pro or make this repository public to enable this feature." : "Forbidden" }, { status: 403 });
   const { conclusion } = options;
-  const checkNodes = conclusion === undefined ? [{ __typename: "StatusContext", context: REQUIRED.name, state: "SUCCESS" }]
-    : [{ __typename: "CheckRun", name: REQUIRED.name, databaseId: 47, status: "COMPLETED", conclusion }];
+  const checkName = options.checkName ?? REQUIRED.name;
+  const checkNodes = [...conclusion === undefined || options.failedStatus ? [{ __typename: "StatusContext", context: checkName, state: options.failedStatus ? "FAILURE" : "SUCCESS" }] : [],
+    ...conclusion === undefined ? [] : [{ __typename: "CheckRun", name: checkName, databaseId: 47, status: "COMPLETED", conclusion }]];
   const github = new GitHubMergeReader({ now, refreshIntervalMs: 120_000,
     access: async () => {
       if (++accesses === 2 && options.holdAccess) {
@@ -204,7 +207,7 @@ function fixture(context: TestContext, options: { reviewCommit?: string; changed
         assert.equal(variables.head, currentHead);
         const list = options.mergeable ?? ["MERGEABLE"];
         const state = options.conflictAfterVerification && heads > 1 ? "CONFLICTING" : list[Math.min(mergeableReads++, list.length - 1)]!;
-        const contexts = { totalCount: 1, pageInfo: { hasNextPage: false }, nodes: checkNodes };
+        const contexts = { totalCount: checkNodes.length, pageInfo: { hasNextPage: false }, nodes: checkNodes };
         repository = { pullRequest: { headRefOid: currentHead, baseRefName: currentBranch, mergeable: state, isMergeQueueEnabled: options.inQueue ?? false, isInMergeQueue: options.inQueue ?? false,
           potentialMergeCommit: null }, object: { oid: currentHead, statusCheckRollup: { contexts } } };
       }
@@ -820,6 +823,7 @@ void test("Pinned host packets survive restart and distinguish incomplete eviden
   let store = new VerificationPacketsStore(path, () => clock);
   context.after(async () => { store.close(); await rm(folder, { recursive: true, force: true }); });
   const pull = async (overrides: Parameters<typeof fixture>[1] = {}, available = true) => {
+    clock = new Date(Date.parse(clock) + 1).toISOString();
     const world = fixture(context, { omitLinear: true, verificationPackets: () => available ? store : undefined,
       designDecision: ({ mode }) => { assert.equal(mode, "cached"); return { reasons: [], decisionsHash: "cached-set", verificationHash: "d".repeat(64) }; },
       ...overrides });
@@ -863,6 +867,23 @@ void test("Pinned host packets survive restart and distinguish incomplete eviden
     writer.exec("BEGIN IMMEDIATE");
     assert.deepEqual(await pull({ packetDiagnostics: error => assert.match(String(error), /database is locked/u) }), { kind: "storage-unreadable" });
   } finally { writer.close(); }
+  for (const [overrides, step, expected] of [
+    [{ conclusion: "SUCCESS", failedStatus: true }, 1, "fail"],
+    [{ checkName: "test (shard=1/2)", packetDiagnostics: () => undefined }, 1, "inconclusive"],
+    [{ proofFiles: 257, packetDiagnostics: () => undefined }, 0, "inconclusive"],
+  ] as const) {
+    const result = await pull(overrides);
+    assert.equal(result?.kind, "recorded");
+    assert.equal(result.packets[step]?.outcome, expected);
+    assert.equal(result.packets[4]?.outcome, "pass");
+    const rejected = store.readForSubject(subject, [result.packets[step]!.packetDigest])[0];
+    assert.ok(rejected?.accepted);
+    if (expected === "inconclusive") assert.deepEqual(rejected.payload.inconclusiveReasons, ["non-evidence"]);
+  }
+  const unknownApp = await pull({ productionApp: 17 });
+  assert.equal(unknownApp?.kind, "recorded");
+  assert.equal(unknownApp.checkAppUnknown, true);
+  assert.equal(unknownApp.packets.some(({ stepKind }) => stepKind === "test_step"), false);
   assert.equal(await pull().then(result => result?.kind), "recorded");
   const world = fixture(context, { omitLinear: true, reviewDown: true, verificationPackets: () => store });
   const original = read("review_round").hostFacts;

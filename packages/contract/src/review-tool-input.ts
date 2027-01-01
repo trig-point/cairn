@@ -468,7 +468,7 @@ const reviewProof = z.strictObject({
   reviewServiceVersion: text.exactOptional(),
   aidbReview: z.discriminatedUnion("status", [
     z.strictObject({ status: z.literal("published"), path: text, sha256: z.string().regex(/^[0-9a-f]{64}$/u), publishedAt: dateTime }),
-    z.strictObject({ status: z.literal("failed"), error: text, attemptedAt: dateTime }),
+    z.strictObject({ status: z.literal("failed"), error: z.string(), attemptedAt: dateTime }),
   ]).exactOptional(),
 });
 export const mergeReviewsReply = z.array(mergePull.extend({

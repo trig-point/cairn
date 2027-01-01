@@ -33,7 +33,7 @@ type Link = Readonly<{ key: string; readAt: string }>;
 type Ticket = Readonly<{ kind: "no-stored-link" }> | Readonly<{ kind: "linked"; link: Link; state: Fact<LinearTicket>; otherLinksNotRead?: string }>;
 type MergeCheck = Extract<MergeCheckAnswer, { kind: "reading" }>;
 type Checks = Extract<BranchChecks, { checks: unknown }>["checks"];
-type CheckFact = Fact<ReadinessChecks> & { runs?: CheckRuns };
+type CheckFact = Fact<ReadinessChecks> & { runs?: CheckRuns; observedAt?: string };
 
 type PendingMerge = Readonly<{ repositoryId: number; read: () => MergeCheck | NotRead }>;
 export type FreshPullReading = NotRead
@@ -212,13 +212,14 @@ function displayReview(fact: Awaited<ReturnType<typeof review>>): Fact<Review> {
 
 async function pullChecks(github: GitHub, options: Options, address: HeadReading, required: Fact<Checks>,
   ownApp: number | null, signal: AbortSignal, now: () => Date): Promise<CheckFact> {
+  const observedAt = now().toISOString();
   const runs = new Map<string, Parameters<ObserveCheckRuns>[1]>();
   const answer = await readReadinessChecks(
     { ...github, wait: (milliseconds) => waitWithin(options.schedule, milliseconds, signal) },
     address, required.kind === "read" ? { checks: required.value } : { failure: required.reason }, ownApp,
     options.verificationPackets && ((check, observed) => runs.set(requiredCheckKey(check), observed)),
   );
-  return answer.answer === "list-not-read" ? notRead(answer.reason) : { ...read(answer, now().toISOString()), runs };
+  return answer.answer === "list-not-read" ? notRead(answer.reason) : { ...read(answer, now().toISOString()), runs, observedAt };
 }
 
 function finalCheckFacts(head: VerifiedHead, checks: Fact<ReadinessChecks>): Fact<ReadinessChecks> {
@@ -511,10 +512,13 @@ export function createReadPullNow(options: Options): ReadPullNow {
         if (baseTip === undefined) return { kind: "evidence-unavailable" } as const;
         const observed = merge === undefined ? currentChecks : finalCheckFacts(pinned, currentChecks);
         return runMetered(() => recordPullVerification(options.verificationPackets?.(), {
-          subject: { repository: present, pullNumber: number, headSha, baseTip, targetBranch }, observedAt: now().toISOString(),
+          subject: { repository: present, pullNumber: number, headSha, baseTip, targetBranch },
+          observedAt: now().toISOString(), checkObservedAt: currentChecks.observedAt ?? first.readAt,
           review: currentReview.kind === "read" ? currentReview.value : undefined, need,
           checks: observed.kind === "read" ? observed.value : undefined, runs: currentChecks.runs,
           size: currentSize.kind === "read" ? currentSize.value : currentSize,
+          omitChecks: ownApp === null && required.kind === "read" &&
+            required.value.some(check => READINESS_CHECK_NAMES.some(name => name === check.name)),
           excludedChecks: required.kind === "read" && ownApp !== null
             ? required.value.filter(check => check.app === ownApp && READINESS_CHECK_NAMES.some(name => name === check.name)).map(check => check.name) : [],
           decisions: decisions?.stillEligible?.() === false ? unreadDecision("Model eligibility changed") : decisions,

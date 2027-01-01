@@ -92,7 +92,8 @@ export const pullVerificationSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("recorded"), packets: z.array(z.strictObject({
     stepKind: z.enum(["review_round", "test_step", "risk_check", "repair_check", "design_decision_check"]),
     packetDigest: z.string().regex(/^sha256:[0-9a-f]{64}$/u), outcome: z.enum(["pass", "fail", "inconclusive"]),
-  })).length(5).readonly() }),
+  })).min(4).max(5).readonly(), checkAppUnknown: z.literal(true).exactOptional() })
+    .refine(({ packets, checkAppUnknown }) => packets.length === (checkAppUnknown ? 4 : 5)),
   z.strictObject({ kind: z.enum(["storage-unreadable", "evidence-unavailable"]) }),
 ]);
 export type PullVerification = z.infer<typeof pullVerificationSchema>;

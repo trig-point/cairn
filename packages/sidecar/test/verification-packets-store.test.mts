@@ -129,6 +129,11 @@ void test("selects the refreshed packet and retains stale evidence by digest", c
     const changed = store.append({ ...payload, outcome: "fail" }, identities, clock);
     assert.ok(changed.accepted);
     assert.deepEqual(store.readForSubject(payload.subject), [changed]);
+    const later = "2026-01-09T00:00:01.000Z";
+    clock = later;
+    const failure = store.append({ ...payload, outcome: "fail" }, { ...identities, invocationId: "later-failure" }, later);
+    assert.deepEqual(store.append(payload, identities, "2026-01-09T00:00:00.000Z", true), failure);
+    assert.deepEqual(store.readForSubject(payload.subject), [failure]);
     const passedAgain = store.append(payload, { ...identities, invocationId: "run-3" }, clock);
     assert.ok(passedAgain.accepted);
     assert.notEqual(passedAgain.packetDigest, fresh.packetDigest);

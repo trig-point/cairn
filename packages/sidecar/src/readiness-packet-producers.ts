@@ -17,10 +17,11 @@ const HARNESS_DIGEST = hash(["readiness-ledger", MAY_MERGE_RULE_VERSION, VERIFIC
 const sorted = (values: readonly string[]) => [...new Set(values)].sort();
 
 export type PullPacketInput = Readonly<{
-  subject: Subject; observedAt: string;
+  subject: Subject; observedAt: string; checkObservedAt?: string;
   review?: MergeReview | undefined; need: NonNullable<MayMergeAnswer["reviewNeed"]>;
   size: PrSizeReading; checks?: ReadinessChecks | undefined; runs?: CheckRuns | undefined;
   excludedChecks: readonly string[];
+  omitChecks?: boolean;
   decisions: Decisions | undefined;
 }>;
 
@@ -58,8 +59,10 @@ function checksForPacket(checks: ReadinessChecks | undefined, runs: CheckRuns | 
 }
 
 function checkOutcome(checks: ReadinessChecks | undefined, facts: ReturnType<typeof checksForPacket>): VerificationPayload["outcome"] {
-  if (checks?.answer === "conflict" || facts.some(({ answer, runs }) => answer === "failed" &&
-    (runs.length === 0 || runs.some(({ conclusion }) => conclusion === "FAILURE" || conclusion === "STARTUP_FAILURE")))) return "fail";
+  if (checks?.answer === "conflict") return "fail";
+  if (checks && "checks" in checks && checks.checks.some(check => check.answer === "failed" &&
+    (check.checkRun === undefined || facts.some(fact => fact.name === check.name && fact.runs.some(({ id, conclusion }) =>
+      id === check.checkRun && (conclusion === "FAILURE" || conclusion === "STARTUP_FAILURE")))))) return "fail";
   if (checks !== undefined && "conflictUnknown" in checks && checks.conflictUnknown === true) return "inconclusive";
   return checks?.answer === "passed" || checks?.answer === "nothing-required" ? "pass" : "inconclusive";
 }
@@ -112,11 +115,11 @@ function pullPackets(input: PullPacketInput) {
         panelTier: panel, excludedPaths: sorted(reviewRead.proof?.excludedPaths ?? []),
         ...(serviceVersion === undefined ? {} : { reviewServiceVersion: serviceVersion }) },
       reviewRead.facts, reviewRead.evidence),
-    packet("test_step", "GitHub required checks were satisfied", checkOutcome(checks, checkFacts),
+    ...input.omitChecks ? [] : [packet("test_step", "GitHub required checks were satisfied", checkOutcome(checks, checkFacts),
       "github-required-checks", { ...scope("github-checks", "graphql-v4", "Uses the observed rules and latest matching check runs", "Does not establish which tests ran"),
         excludedChecks: sorted(input.excludedChecks) }, { kind: "test_step", result: checks?.answer ?? "not-read", checks: checkFacts }, [],
       checkFacts.some(({ runs }) => runs.some(({ conclusion }) => conclusion === "TIMED_OUT")) ? "timeout"
-        : checks?.answer === "skipped" ? "skipped-required" : "evidence-missing"),
+        : checks?.answer === "skipped" ? "skipped-required" : "evidence-missing")],
     packet("risk_check", "Risk and pull request size were evaluated", riskOutcome(scopedReview, size), "risk-and-pr-size",
       { ...scope("readiness", String(MAY_MERGE_RULE_VERSION), "Uses the host risk reading and the base-tip size limit", "Does not certify change safety"),
         panelTier: panel, ...(risk?.level === undefined ? {} : { riskLevel: risk.level }) },
@@ -140,11 +143,20 @@ export function recordPullVerification(store: Pick<VerificationPacketsStore, "ap
   const summaries: Extract<PullVerification, { kind: "recorded" }>["packets"][number][] = [];
   try {
     for (const payload of pullPackets(input)) {
-      const reading = store.append(payload, { producerKind: "host", producerId: "readiness", invocationId: hash(payload) }, input.observedAt, true);
+      const observedAt = payload.stepKind === "test_step" ? input.checkObservedAt ?? input.observedAt : input.observedAt;
+      const append = (step: VerificationPayload) => store.append(step, { producerKind: "host", producerId: "readiness", invocationId: hash(step) }, observedAt, true);
+      let reading;
+      try { reading = append(payload); } catch (error) {
+        if (!(error instanceof TypeError)) throw error;
+        diagnostics(error);
+        const { hostFacts: _rejected, ...safe } = payload;
+        reading = append({ ...safe, outcome: "inconclusive", inconclusiveReasons: ["non-evidence"], evidenceDigests: [],
+          scope: { tools: [], excludedPaths: [], excludedChecks: [], assumptions: [], notProven: ["Step evidence failed packet validation"] } });
+      }
       if (!reading.accepted) return { kind: reading.nonEvidence.failureClass === "storage-unreadable" ? "storage-unreadable" : "evidence-unavailable" };
       summaries.push({ stepKind: payload.stepKind, packetDigest: reading.packetDigest, outcome: reading.payload.outcome });
     }
-    return { kind: "recorded", packets: summaries };
+    return { kind: "recorded", packets: summaries, ...(input.omitChecks && { checkAppUnknown: true }) };
   } catch (error) {
     diagnostics(error);
     return { kind: error instanceof TypeError ? "evidence-unavailable" : "storage-unreadable" };
