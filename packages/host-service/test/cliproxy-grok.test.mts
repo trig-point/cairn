@@ -13,9 +13,14 @@ function balancer() {
   const faults = { collision: false, ignoreGuard: false, dropFields: false, keepFile: false, refuseFields: false };
   const calls: string[] = [];
   const manage: CliproxyManagement = request => new Promise(resolve => { resolve(answer(request)); });
+  const ok = (value: unknown) => ({ status: 200, body: JSON.stringify(value), etag });
+  function patch({ name, ...fields }: Extract<Parameters<CliproxyManagement>[0], { path: "/credentials/fields" }>["body"]) {
+    if (faults.refuseFields) return { status: 403, body: "" };
+    if (!faults.dropFields && name === row.name) Object.assign(file, fields);
+    return ok({});
+  }
   const answer = (request: Parameters<CliproxyManagement>[0]) => {
     calls.push(`${request.method} ${request.path.split("?")[0]}`);
-    const ok = (value: unknown) => ({ status: 200, body: JSON.stringify(value), etag });
     if (request.path === "/config/api-keys") {
       return ok({ "openai-compatibility": endpoints, gemini: faults.collision ? [{ prefix: "paid-grok" }] : [] });
     }
@@ -29,12 +34,7 @@ function balancer() {
     }
     if (request.path === "/credentials") return ok({ files });
     if (request.path.startsWith("/credentials/download?")) return ok(file);
-    if (request.path === "/credentials/fields" && request.method === "PATCH") {
-      if (faults.refuseFields) return { status: 403, body: "" };
-      const { name: target, ...fields } = request.body;
-      if (!faults.dropFields && target === row.name) Object.assign(file, fields);
-      return ok({});
-    }
+    if (request.path === "/credentials/fields") return patch(request.body);
     if (request.method === "DELETE" && request.path.startsWith("/credentials?")) {
       if (!faults.keepFile) files = [];
       return ok({});
