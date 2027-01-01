@@ -12,7 +12,7 @@ import { confirmGatewayPackStop, packGateway, type PackGatewayInputs } from "./g
 import { gatewayMoveOwnership, removeOwnedContainer, stageGatewayContainers, type GatewayMovePlannedContainer } from "./gateway-move-plan.ts";
 import { readHeldGatewayLaunch } from "./gateway-move-source.ts";
 import { clearGatewayMoveState, readGatewayMoveState, saveGatewayMoveState } from "./gateway-move-state.ts";
-import { removeUnpacked, unpackGateway, type UnpackGatewayInputs } from "./gateway-move-unpack.ts";
+import { removeUnpacked, type unpackGateway, type UnpackGatewayInputs } from "./gateway-move-unpack.ts";
 import { readInstallRecord } from "./host-install-record.ts";
 import { bindInstallProgress, installWait } from "./install-progress.ts";
 import type { InstallRecord } from "./install-shared-types.ts";
@@ -199,7 +199,8 @@ export function gatewayMoveDockerSteps({ entry, environment: supplied, dockerHos
       return unpackGateway({ ...inputs, adapter: adapter(), ...(saved?.unpacked === undefined ? {} : { leftovers: saved.unpacked }),
         save: unpacked => saveGatewayMoveState(site, { ...saved, unpacked }) });
     }),
-    unpackStopped: (inputs: Omit<UnpackGatewayInputs, "adapter" | "save" | "leftovers" | "source" | "images" | "stateDirectory">) => lock(async ({ paths, clock }) => {
+    unpackStopped: (inputs: Omit<UnpackGatewayInputs, "adapter" | "save" | "leftovers" | "source" | "images" | "stateDirectory">,
+      apply: typeof unpackGateway) => lock(async ({ paths, clock }) => {
       await requirePhase("new", "open");
       const docker = adapter();
       let saved = await read();
@@ -208,7 +209,7 @@ export function gatewayMoveDockerSteps({ entry, environment: supplied, dockerHos
         await saveGatewayMoveState(site, next);
         saved = { ...next, ...move, version: 1 };
       };
-      await unpackGateway({ ...inputs, stateDirectory: paths.cairnState, adapter: docker, images: new Map(),
+      await apply({ ...inputs, stateDirectory: paths.cairnState, adapter: docker, images: new Map(),
         ...(saved?.unpacked === undefined ? {} : { leftovers: saved.unpacked }), save: unpacked => persist({ unpacked }) },
       async (plans, unpacked) => {
         await requirePhase("new", "open");

@@ -15,7 +15,7 @@ import type { ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
 
 type PackedVolume = Readonly<{ name: string; kind: ModelBalancerId }>;
 type PackedFile = Readonly<{ name: GatewayMoveFileName; sha256: string }>;
-export type PackedManifest = Readonly<{
+type PackedManifest = Readonly<{
   volumes: readonly PackedVolume[];
   files: readonly PackedFile[];
   values: GatewayMoveValues;

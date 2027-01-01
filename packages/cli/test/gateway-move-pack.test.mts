@@ -195,7 +195,7 @@ void test("sealed settings unpack and stage under one lock after a late helper a
     return answer(OLD_ID.claude);
   } };
   const steps = gatewayMoveDockerSteps({ environment, entry, dockerHost: null, operations, dockerAt: () => adapter, print: line => logs.push(line) });
-  const unpack = (data: Buffer) => steps.unpackStopped({ input: stream(data), connectorStateRoot: paths.cairnState, platform: "linux", signal: cancel?.signal ?? SIGNAL });
+  const unpack = (data: Buffer) => steps.unpackStopped({ input: stream(data), connectorStateRoot: paths.cairnState, platform: "linux", signal: cancel?.signal ?? SIGNAL }, unpackGateway);
   from.volumes.set("outside-plan", { content: "bad", label: "" });
   await assert.rejects(unpack(await archive("outside-plan")), /do not fit the destination/u);
   assert.equal(to.volumes.size, 0);
