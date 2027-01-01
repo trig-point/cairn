@@ -1,5 +1,6 @@
 import { PRODUCT_NAME } from "@cairn/contract/config-values";
 import { herdrAgentKindFor, herdrSessionSourceFor, supportedAgentKindFor, PAID_KEY_PREFIX, type LaunchRoute } from "@cairn/contract";
+import type { TerminalPaneRef } from "@cairn/contract/fleet";
 import { occurrenceLeaseKey } from "../lease/index.ts";
 import type { LaneCopyActionPayload, WorkspaceCreateActionResult } from "@cairn/contract/fleet";
 import type { LaneCopyAnswer } from "./own-copy.ts";
@@ -1428,6 +1429,44 @@ function laneTicketField(requester: SpawnRequester, nodeId: string, version: num
     throw new SpawnAdapterFailure(`Upgrade ${PRODUCT_NAME} on ${nodeId} to start a lane for ${ticket}`, { dispatch: "not dispatched" });
   }
   return { ticket };
+}
+
+export async function checkWaitingLaunchPane(authority: MachineAuthorityRegistry, nodeId: string, caller: AuthorityCaller,
+  pane: TerminalPaneRef, deadline: Deadline, timer: FenceReadinessTimer): Promise<"live" | "missing" | "unknown"> {
+  const { leg, daemonGeneration } = authority.controlReadiness(nodeId);
+  if (leg === undefined || daemonGeneration === undefined) return "unknown";
+  const readTerminal = async () => {
+    const { acknowledgedFence } = authority.controlReadiness(nodeId);
+    if (acknowledgedFence === undefined || !authority.ownsMutation(nodeId, leg, acknowledgedFence, daemonGeneration)) return undefined;
+    const read = authority.dispatch(nodeId, caller, "terminal.list", { panes: [{ paneId: pane.paneId, terminalId: pane.terminalId }] },
+      { deadline, mutation: false });
+    if (read.kind === "refused") return undefined;
+    const { settlement } = await read.settled;
+    if (settlement.outcome !== "ok" || !authority.ownsMutation(nodeId, leg, acknowledgedFence, daemonGeneration)) return undefined;
+    return settlement.result.panes.find(row => row.paneId === pane.paneId);
+  };
+  const terminal = await readTerminal();
+  if (terminal === undefined) return "unknown";
+  if (terminal.movedTo !== undefined) return "live";
+  if (terminal.state !== "live") return "missing";
+
+  // An empty shell can still have a start waiting at the daemon.
+  authority.flushUnresolvedMutations(nodeId, "launch-recovery");
+  const empty = await withCurrentFenceReadiness<boolean | Promise<boolean>>({
+    authority, nodeId, deadline, timer, onTimedOut: () => false, onWaitRejected: () => false,
+    runReady: async () => {
+      const { acknowledgedFence } = authority.controlReadiness(nodeId);
+      if (acknowledgedFence === undefined || !authority.ownsMutation(nodeId, leg, acknowledgedFence, daemonGeneration)) return false;
+      const read = authority.dispatch(nodeId, caller, "pane.occupancy", { paneId: pane.paneId }, { deadline, mutation: false });
+      if (read.kind === "refused") return false;
+      const { settlement } = await read.settled;
+      return settlement.outcome === "ok" && settlement.result.status === "empty"
+        && authority.ownsMutation(nodeId, leg, acknowledgedFence, daemonGeneration);
+    },
+  });
+  if (!empty) return "unknown";
+  const after = await readTerminal();
+  return after === undefined ? "unknown" : after.movedTo === undefined ? "missing" : "live";
 }
 
 // A member below 61 would drop the field and start in whatever the folder holds.

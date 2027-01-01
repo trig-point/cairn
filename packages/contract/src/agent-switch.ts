@@ -3,6 +3,34 @@ import type { AgentRole } from "./agent-role.ts";
 import type { AgentPermissionMode } from "./fleet/launch-route.ts";
 import type { ManagedRoute } from "./fleet/spawn-relay.ts";
 
+export type WaitingHarness = "claude" | "codex" | "muse";
+
+export function isWaitingHarness(kind: string): kind is WaitingHarness {
+  return kind === "claude" || kind === "codex" || kind === "muse";
+}
+
+export function isWaitingStartName(name: string): boolean {
+  return name.startsWith(WAITING_START_NAME_PREFIX) && /^[0-9a-z]{25}$/u.test(name.slice(WAITING_START_NAME_PREFIX.length));
+}
+
+const WAITING_START_NAME_PREFIX = "switch-";
+
+export function waitingStartName(id: string): string {
+  return `${WAITING_START_NAME_PREFIX}${BigInt(`0x${id.replaceAll("-", "")}`).toString(36).padStart(25, "0")}`;
+}
+
+export type HarnessSwitchSource = Readonly<{
+  nodeId: string;
+  paneId: string;
+  terminalId: string;
+  cairnAgentId: string;
+  occurrenceId: string;
+}>;
+
+export type WaitingStartAnswer =
+  | Readonly<{ kind: "waiting"; agent: HarnessSwitchSource; workingDirectory: string; permissionMode: AgentPermissionMode }>
+  | Readonly<{ kind: "trust" | "sign-in" | "hooks-review" | "wait" | "refused"; reason: string }>;
+
 /** A permission switch as it is saved on the agent's own machine, and what a row may show of it. */
 
 export const AGENT_SWITCH_STEPS = ["save", "end", "start", "cancel"] as const;
