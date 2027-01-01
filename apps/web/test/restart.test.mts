@@ -360,7 +360,7 @@ void test("the Codex speed request sends both targets and settles on the speed r
       { type: "agent.speed.restart", requestId: "fixed", ...target, epoch: 2, codexSpeed });
     fixture.deliver({ type: "agent.speed.restart.result", requestId: sent.requestId, ...target, codexSpeed,
       outcome: "switching", switchId: "switch-1", sessionId: SESSION_ID });
-    const row = { sessionId: SESSION_ID, agentSwitch: undefined, away: false, bypass: true };
+    const row = { sessionId: SESSION_ID, agentSwitch: undefined, away: undefined, bypass: true };
     assert.equal(store.settleSwitch(target, row), undefined);
     assert.deepEqual(store.settleSwitch(target, { ...row, codexSpeed }), { nodeId: target.nodeId, sessionId: SESSION_ID });
   }
