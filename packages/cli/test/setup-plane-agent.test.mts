@@ -271,8 +271,8 @@ void test("Gemini waits for a known input reading and resends its initial brief 
 });
 
 void test("Gemini confirms a screen question before sending occurrence keys", SOCKET_TEST, async () => {
-  for (const reported of [undefined, "C:/reported/folder", ".cairn/setup-check"] as const) {
-  const clock = new SteppedClock();
+  for (const [reported, outcome] of [[undefined, "confirm"], ["C:/reported/folder", "confirm"], [".cairn/setup-check", "confirm"], [undefined, "interval"], [undefined, "timeout"], [undefined, "error"]] as const) {
+  const clock = new SteppedClock(); const limit = new AbortController();
   let plane!: FakePlane;
   let firstSeen!: () => void;
   const first = new Promise<void>(resolve => { firstSeen = resolve; });
@@ -282,14 +282,16 @@ void test("Gemini confirms a screen question before sending occurrence keys", SO
         questionId: null, state: "starting", sessionId: null, inputReady: true, cwd: reported });
       firstSeen();
     }
-  } }, async world => {
+    if (message.type === "pane.recent.read" && message.requestId === "lane-start-screen-confirm" && outcome === "timeout") limit.abort();
+  }, requestReplies: message => message.type === "pane.recent.read" && message.requestId === "lane-start-screen-confirm" && outcome === "error"
+    ? [{ type: "error", requestId: message.requestId, code: "feed-unavailable", message: "Read failed" }] : undefined }, async world => {
   plane = world.plane;
-  const pending = checkPlaneAgent({ ...INPUT, kind: "gemini", workingDirectory: ".cairn/setup-check" }, {}, { ...world.runtime, promptStallClock: clock });
+  const pending = checkPlaneAgent({ ...INPUT, kind: "gemini", workingDirectory: ".cairn/setup-check" }, {}, { ...world.runtime, promptStallClock: clock, inputWaitSignal: () => limit.signal });
   await Promise.race([first, pending.then(result => assert.fail(`First read was not reached: ${JSON.stringify(result)}`))]);
   let completed = false;
   void pending.then(() => { completed = true; });
   while (!completed && clock.callbacks.size === 0) await new Promise<void>(resolve => setImmediate(resolve));
-  if (!completed) clock.advance(2_000);
+  if (!completed) { if (outcome === "interval") limit.abort(); else clock.advance(2_000); }
   const result = await pending;
   assert.equal(result.ok, false);
   assert.equal(result.stage, "start");
@@ -1429,12 +1431,9 @@ void test("sessionless startup waits for the watcher's in-flight read", SOCKET_T
   const stop = new AbortController();
   const reads = observeStartupReads();
   let plane!: FakePlane;
-  let watcherSeen!: () => void;
-  let guardSeen!: () => void;
-  let readId = "";
-  let readCount = 0;
-  let released = false;
-  let premature = false;
+  let watcherSeen!: () => void; let guardSeen!: () => void;
+  let readId = ""; let readCount = 0;
+  let released = false; let premature = false;
   let allowReady = false;
   let readySeen!: () => void;
   const ready = new Promise<void>(resolve => { readySeen = resolve; });
@@ -1460,7 +1459,7 @@ void test("sessionless startup waits for the watcher's in-flight read", SOCKET_T
   } }, async world => {
     plane = world.plane;
     const pending = checkPlaneAgent({ ...INPUT, kind: "gemini" }, {}, { ...world.runtime, promptStallClock: clock, openPlane: open,
-      signal: AbortSignal.any([stop.signal, world.runtime.signal!]), inputWaitSignal: () => limit.signal });
+      signal: AbortSignal.any([stop.signal, world.runtime.signal!]), inputWaitSignal: () => limit.signal.aborted ? stop.signal : limit.signal });
     while (clock.callbacks.size === 0) await new Promise<void>(resolve => setImmediate(resolve));
     const first = reads.next(); clock.advance(2_000); await first;
     await new Promise<void>(resolve => setImmediate(resolve)); clock.advance(2_000);
@@ -1470,8 +1469,9 @@ void test("sessionless startup waits for the watcher's in-flight read", SOCKET_T
       questionId: null, state: "starting", sessionId: null, inputReady: true });
     await Promise.race([ready, pending.then(result => assert.fail(`Ready state was not reached: ${JSON.stringify(result)}`))]);
     await new Promise<void>(resolve => setImmediate(resolve));
-    if (limitRead) { limit.abort(); await new Promise<void>(resolve => setImmediate(resolve)); stop.abort();
-      const result = await pending; assert.match(result.reason ?? "", /Startup screen read timed out/u); assert.equal(result.cleanup, "gone"); return; }
+    if (limitRead) { limit.abort(); await new Promise<void>(resolve => setImmediate(resolve)); if (clock.callbacks.size > 0) clock.advance(2_000);
+      await Promise.race([guard, pending.then(result => assert.fail(`No direct read: ${JSON.stringify(result)}`))]);
+      const result = await pending; assert.equal(result.ok, true, result.reason); return; }
     if (clock.callbacks.size > 0) { clock.advance(2_000); await guard; }
     released = true;
     plane.broadcast({ type: "pane.recent", requestId: readId, nodeId: INPUT.machine, paneId: GONE.paneId,

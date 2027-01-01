@@ -146,18 +146,16 @@ function watchSetupStartup(plane: PlaneConnection, input: { machine: string; kin
   const gate = new AbortController();
   const stopped = new AbortController();
   const active = AbortSignal.any([signal, stopped.signal, gate.signal]);
-  let timer: unknown;
-  let paused = false;
-  let pending: Promise<unknown> | undefined;
-  let previous: string | undefined;
-  let sequence = 0;
+  let timer: unknown; let paused = false;
+  let pending: Promise<unknown> | undefined; let reading: AbortController | undefined;
+  let previous: string | undefined; let sequence = 0;
   const schedule = (): void => { if (!active.aborted && !paused) timer = clock.set(() => { pending = read(); }, STARTUP_SCREEN_POLL_MILLISECONDS); };
   const read = async (): Promise<unknown> => {
     timer = undefined;
     if (active.aborted) return undefined;
-    const requestId = `setup-startup-screen-${String(sequence++)}`;
+    const requestId = `setup-startup-screen-${String(sequence++)}`; reading = new AbortController();
     try {
-      const code = await readSetupStartupScreen(plane, input, target, requestId, active);
+      const code = await readSetupStartupScreen(plane, input, target, requestId, AbortSignal.any([active, reading.signal]));
       const person = SPAWN_PERSON_GATE_REASONS.find(reason => reason === code);
       if (person !== undefined && person === previous && !active.aborted) {
         gate.abort(setupQuestionFailure(input, person, setupStartFolder(plane, target)));
@@ -179,9 +177,10 @@ function watchSetupStartup(plane: PlaneConnection, input: { machine: string; kin
       if (pending !== undefined) {
         const wait = AbortSignal.any([active, limit()]);
         let abort = (): void => undefined;
-        try { await Promise.race([pending, new Promise<never>((_resolve, reject) => { abort = () => { reject(active.aborted && active.reason instanceof Error ? active.reason : new Error("Startup screen read timed out")); }; wait.addEventListener("abort", abort, { once: true }); if (wait.aborted) abort(); })]); }
+        try { await Promise.race([pending, new Promise<void>(resolve => { abort = () => { resolve(); }; wait.addEventListener("abort", abort, { once: true }); if (wait.aborted) abort(); })]); }
         finally { wait.removeEventListener("abort", abort); }
-        active.throwIfAborted(); await waitStartupInterval(clock, active);
+        active.throwIfAborted(); if (wait.aborted) { reading?.abort(); await pending; }
+        await waitStartupInterval(clock, active);
       }
       previous = undefined;
     },
@@ -189,18 +188,17 @@ function watchSetupStartup(plane: PlaneConnection, input: { machine: string; kin
 }
 
 function readSetupStartupScreen(plane: PlaneConnection, input: { machine: string; kind: SetupFinalAgent }, target: SetupTarget, requestId: string,
-  signal: AbortSignal): Promise<string | undefined> {
-  const fromIndex = plane.history().length;
-  const answer = plane.waitFor(message => {
+  signal: AbortSignal): Promise<string | null | undefined> {
+  const fromIndex = plane.history().length; const answer = plane.waitFor(message => {
     if (!("requestId" in message) || message.requestId !== requestId) return undefined;
-    if (message.type !== "pane.recent") return null;
+    if (message.type !== "pane.recent") return false;
+    if (message.nodeId !== input.machine || message.paneId !== target.paneId) { message.text = ""; return false; }
     const screen = message.text.split("\n").slice(-STARTUP_SCREEN_LINES).join("\n");
     const state = plane.history().findLast(frame => frame.type === "agent.state" && frame.nodeId === input.machine && frame.occurrenceId === target.occurrenceId);
     const ready = state?.type === "agent.state" && (state.hasWorked === true || input.kind === "codex"
       && (state.inputReady === true || state.state === "waiting" && state.sessionId !== null));
     const inputLine = readAgentInputLine(input.kind, screen);
-    const found = message.nodeId === input.machine && message.paneId === target.paneId && !ready
-      && isKnownStartupScreen(screen) && inputLine.state === "unclear"
+    const found = !ready && isKnownStartupScreen(screen) && inputLine.state === "unclear"
       ? startupClassifiers.find(classifier => classifier.matches(screen))?.code : undefined;
     message.text = "";
     return found ?? null;
@@ -212,7 +210,7 @@ function readSetupStartupScreen(plane: PlaneConnection, input: { machine: string
     return true;
   }, new AbortController().signal, fromIndex).catch((error: unknown) => error);
   plane.send({ type: "pane.recent.read", requestId, nodeId: input.machine, paneId: target.paneId });
-  return answer.then(code => code ?? undefined);
+  return answer.then(code => code === false ? undefined : code);
 }
 
 async function refuseStartupScreen(
@@ -224,16 +222,19 @@ async function refuseStartupScreen(
   clock: ToolClock,
 ): Promise<void> {
   const wait = inputWaitSignal();
-  const read = (requestId: string): Promise<string | undefined> => readSetupStartupScreen(
+  const read = (requestId: string): Promise<string | null | undefined> => readSetupStartupScreen(
     plane, command, target, requestId, AbortSignal.any([signal, wait]));
+  let person: (typeof SPAWN_PERSON_GATE_REASONS)[number] | undefined;
   try {
     const first = await read("lane-start-screen");
-    const person = SPAWN_PERSON_GATE_REASONS.find(reason => reason === first);
+    person = SPAWN_PERSON_GATE_REASONS.find(reason => reason === first);
     if (person !== undefined) await waitStartupInterval(clock, AbortSignal.any([signal, wait]));
-    if (person !== undefined && await read("lane-start-screen-confirm") === person) {
+    const confirmation = person === undefined ? null : await read("lane-start-screen-confirm");
+    if (person !== undefined && (confirmation === undefined || confirmation === person)) {
       throw setupQuestionFailure(command, person, setupStartFolder(plane, target));
     }
   } catch (error: unknown) {
+    if (!signal.aborted && person !== undefined) throw setupQuestionFailure(command, person, setupStartFolder(plane, target));
     if (!signal.aborted && wait.aborted) return;
     throw error;
   }
