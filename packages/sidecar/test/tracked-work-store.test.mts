@@ -10,8 +10,10 @@ import { BOARD_RECORD_KEEP_MS, type BoardEnd, type BoardFinding, type BoardPass,
 import type { BoardAnswer } from "../src/tracked-work-board-step.ts";
 import type { ListedProject } from "../src/tracked-work-drivers.ts";
 import { buildTrackedWorkPage } from "../src/tracked-work-page.ts";
+import { BoardPasses } from "../src/tracked-work-board-pass.ts";
 import { loadItemEvidence } from "../src/tracked-work-read.ts";
 import { MIGRATIONS, MIRROR_COLUMNS, TrackedWorkStore, type RefreshTicket, type StoredObservation, type TrackedWorkDatabase, type TrackedWorkStoreOptions } from "../src/tracked-work-store.ts";
+import { fleetOf, host } from "./support/tracked-work-board-host.mts";
 
 const ref = (externalId: string, connectionId = "linear-work"): ExternalRef => ({ connectionId, externalId });
 const at = (minute: number): string => `2026-12-05T10:${String(minute).padStart(2, "0")}:00.000Z`;
@@ -238,7 +240,181 @@ void test("an observation read takes a role once, keeps scope order and reuses t
   const grouped = () => store.withObservationRows(() => [store.listObservations("links", subject), store.listObservations("links", other), store.readObservation(subject, older)]);
   assert.deepEqual(grouped(), expected);
   assert.deepEqual(grouped(), expected);
-  assert.deepEqual({ roles, prepared }, { roles: ["links", "links"], prepared: 1 });
+  assert.deepEqual({ roles, prepared }, { roles: ["links"], prepared: 1 });
+});
+
+void test("successive project reads reuse unchanged observation rows", (context) => {
+  let reads = 0;
+  const path = scratch(context, () => store.close());
+  const store = openStore(path, { databaseFactory: (databasePath) => {
+    const database = new DatabaseSync(databasePath);
+    const prepare = database.prepare.bind(database);
+    database.prepare = (sql) => {
+      const statement = prepare(sql);
+      if (sql.includes("FROM observations WHERE role = ? ORDER BY")) {
+        const all = statement.all.bind(statement);
+        statement.all = (...parameters: SQLInputValue[]) => { reads += 1; return all(...parameters); };
+      }
+      return statement;
+    };
+    return database;
+  } });
+  const subjects = [ref("PROJ-1"), ref("PROJ-2"), ref("PROJ-3")];
+  const scope = { role: "project" } as const;
+  for (const subject of subjects) assert.equal(store.commitRefresh(begin(store, subject, scope), read(project)).kind, "accepted");
+  for (const subject of subjects) assert.equal(store.withObservationRows(() => stored(store.readObservation(subject, scope))).lastGood?.snapshot.name, project.name);
+  assert.equal(store.withObservationRows(() => stored(store.readObservation(subjects[0]!, scope))).lastGood?.snapshot.name, project.name);
+  assert.equal(reads, 1);
+});
+
+void test("a board pass reuses observations across listed projects", async (context) => {
+  let membershipReads = 0;
+  const path = scratch(context, () => store.close());
+  const store = openStore(path, { databaseFactory: (databasePath) => {
+    const database = new DatabaseSync(databasePath);
+    const prepare = database.prepare.bind(database);
+    database.prepare = (sql) => {
+      const statement = prepare(sql);
+      if (sql.includes("FROM observations WHERE role = ? ORDER BY")) {
+        const all = statement.all.bind(statement);
+        statement.all = (...parameters: SQLInputValue[]) => { if (parameters[0] === "membership") membershipReads += 1; return all(...parameters); };
+      }
+      return statement;
+    };
+    return database;
+  } });
+  const fixture = host(context);
+  const ids = ["PROJ-1", "PROJ-2", "PROJ-3"].map((name) => {
+    const subject = ref(name);
+    const id = itemId(store.register(registration(name)));
+    assert.equal(store.commitRefresh(begin(store, subject, { role: "membership" }), read({ members: [] })).kind, "accepted");
+    return id;
+  });
+  assert.equal(store.changeBoardSetting({ projects: ids, limit: ids.length }, { kind: "host-command" }).kind, "saved");
+  const errors: string[] = [];
+  const passes = new BoardPasses({ store, sessions: fixture.sessions, starts: fixture.pool, fleet: () => fleetOf(), questions: () => [], hasTeam: () => true, diagnostics: (message) => errors.push(String(message)) });
+  await passes.pass(() => 60_000, new AbortController().signal);
+  assert.deepEqual(errors, []);
+  assert.equal(membershipReads, 1);
+});
+
+void test("external inserts updates and deletes change the next observation read", (context) => {
+  const path = scratch(context, () => { external.close(); store.close(); });
+  const store = openStore(path);
+  const external = new DatabaseSync(path);
+  const first = ref("PROJ-1");
+  const second = ref("PROJ-2");
+  const scope = { role: "project" } as const;
+  const name = (subject: ExternalRef) => store.withObservationRows(() => {
+    const observation = store.readObservation(subject, scope);
+    return "lastGood" in observation ? observation.lastGood?.snapshot.name : undefined;
+  });
+  const write = (value: string) => assert.equal(store.commitRefresh(begin(store, first, scope), read({ ...project, name: value })).kind, "accepted");
+  write("First");
+  assert.equal(name(first), "First");
+  external.exec("CREATE TEMP TABLE saved AS SELECT * FROM observations WHERE role = 'project'");
+  external.prepare("UPDATE observations SET good_snapshot = ? WHERE external_id = ?").run(JSON.stringify({ ...project, name: "External update" }), first.externalId);
+  assert.equal(name(first), "External update");
+  external.exec("UPDATE saved SET external_id = 'PROJ-2'");
+  external.exec("INSERT INTO observations SELECT * FROM saved");
+  assert.equal(name(second), "First");
+  external.exec("DELETE FROM observations WHERE external_id = 'PROJ-2'");
+  assert.equal(name(second), undefined);
+  external.exec("UPDATE observations SET external_id = 'PROJ-3' WHERE external_id = 'PROJ-1'");
+  assert.equal(name(first), undefined);
+  assert.equal(name(ref("PROJ-3")), "External update");
+});
+
+void test("rolled back observations never replace committed cache entries", (context) => {
+  let local: DatabaseSync;
+  const path = scratch(context, () => { external.close(); store.close(); });
+  const store = openStore(path, { databaseFactory: (file) => local = new DatabaseSync(file) });
+  const external = new DatabaseSync(path);
+  const first = ref("PROJ-1");
+  const scope = { role: "project" } as const;
+  assert.equal(store.commitRefresh(begin(store, first, scope), read({ ...project, name: "Committed" })).kind, "accepted");
+  const name = () => stored(store.readObservation(first, scope)).lastGood?.snapshot.name;
+  assert.equal(name(), "Committed");
+  local!.exec("BEGIN");
+  local!.prepare("UPDATE observations SET good_snapshot = ? WHERE external_id = ?").run(JSON.stringify({ ...project, name: "Uncommitted" }), first.externalId);
+  assert.equal(name(), "Uncommitted");
+  local!.exec("ROLLBACK");
+  assert.equal(name(), "Committed");
+  external.exec("BEGIN; UPDATE observations SET good_snapshot = '{}' WHERE external_id = 'PROJ-1'; ROLLBACK");
+  assert.equal(name(), "Committed");
+});
+
+void test("a changed observation reloads only that row", (context) => {
+  const reads: number[] = [];
+  const path = scratch(context, () => { external.close(); store.close(); });
+  const store = openStore(path, { databaseFactory: (file) => {
+    const database = new DatabaseSync(file);
+    const prepare = database.prepare.bind(database);
+    database.prepare = (sql) => {
+      const statement = prepare(sql);
+      if (sql.includes("FROM observation_changes LEFT JOIN observations") || sql.includes("FROM observations WHERE role = ? ORDER BY")) {
+        const all = statement.all.bind(statement);
+        statement.all = (...parameters: SQLInputValue[]) => { const rows = all(...parameters); reads.push(rows.length); return rows; };
+      }
+      if (sql.includes("FROM observations WHERE role = ? AND")) {
+        const get = statement.get.bind(statement);
+        statement.get = (...parameters: SQLInputValue[]) => { const row = get(...parameters); reads.push(row === undefined ? 0 : 1); return row; };
+      }
+      return statement;
+    };
+    return database;
+  } });
+  const external = new DatabaseSync(path);
+  const scope = { role: "project" } as const;
+  const subjects = [ref("PROJ-1"), ref("PROJ-2")];
+  for (const subject of subjects) assert.equal(store.commitRefresh(begin(store, subject, scope), read(project)).kind, "accepted");
+  reads.length = 0;
+  assert.equal(stored(store.readObservation(subjects[0]!, scope)).lastGood?.snapshot.name, project.name);
+  assert.equal(stored(store.readObservation(subjects[1]!, scope)).lastGood?.snapshot.name, project.name);
+  reads.length = 0;
+  external.prepare("UPDATE observations SET good_snapshot = ? WHERE external_id = ?").run(JSON.stringify({ ...project, name: "Changed" }), subjects[0]!.externalId);
+  assert.equal(stored(store.readObservation(subjects[0]!, scope)).lastGood?.snapshot.name, "Changed");
+  assert.equal(stored(store.readObservation(subjects[1]!, scope)).lastGood?.snapshot.name, project.name);
+  assert.deepEqual(reads, [1, 0]);
+});
+
+void test("local inserts updates and deletes change the next observation read", (context) => {
+  const path = scratch(context, () => store.close());
+  const store = openStore(path);
+  const subject = ref("PROJ-1");
+  const scope = { role: "project" } as const;
+  const id = itemId(store.register(registration(subject.externalId)));
+  assert.deepEqual(store.readObservation(subject, scope), { outcome: "unread" });
+  assert.equal(store.commitRefresh(begin(store, subject, scope), read(project)).kind, "accepted");
+  assert.equal(stored(store.readObservation(subject, scope)).lastGood?.snapshot.name, project.name);
+  assert.equal(store.commitRefresh(begin(store, subject, scope), read({ ...project, name: "Changed" })).kind, "accepted");
+  assert.equal(stored(store.readObservation(subject, scope)).lastGood?.snapshot.name, "Changed");
+  assert.equal(store.remove(id).kind, "removed");
+  assert.deepEqual(store.readObservation(subject, scope), { outcome: "unread" });
+});
+
+void test("a changed scope stays in sequence order", (context) => {
+  const path = scratch(context, () => store.close());
+  const store = openStore(path);
+  const subject = ref("ISSUE-1");
+  const older = { role: "links", completion: completion(1) } as const;
+  const newer = { role: "links", completion: completion(2) } as const;
+  for (const scope of [older, newer]) assert.equal(store.commitRefresh(begin(store, subject, scope), read({ links: [] })).kind, "accepted");
+  assert.deepEqual(store.listObservations("links", subject).map((observation) => observation.scope), [newer, older]);
+  assert.equal(store.commitRefresh(begin(store, subject, older), read({ links: [] })).kind, "accepted");
+  assert.deepEqual(store.listObservations("links", subject).map((observation) => observation.scope), [older, newer]);
+});
+
+void test("one grouped read keeps its observations after a local write", (context) => {
+  const path = scratch(context, () => store.close());
+  const store = openStore(path);
+  const subject = ref("PROJ-1");
+  const scope = { role: "project" } as const;
+  const write = (name: string) => assert.equal(store.commitRefresh(begin(store, subject, scope), read({ ...project, name })).kind, "accepted");
+  const current = () => stored(store.readObservation(subject, scope)).lastGood?.snapshot.name;
+  write("First");
+  store.withObservationRows(() => { assert.equal(current(), "First"); write("Second"); assert.equal(current(), "First"); });
+  assert.equal(store.withObservationRows(current), "Second");
 });
 
 void test("an unchanged observation reuses a deeply frozen parsed row", (context) => {

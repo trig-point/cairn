@@ -257,6 +257,20 @@ export const MIGRATIONS = [
     first_read_at TEXT, read_at TEXT, failure TEXT, failed_at TEXT) STRICT`,
   "ALTER TABLE tracked_items ADD COLUMN workflow_override TEXT",
   "CREATE TABLE director_sweeps (director TEXT PRIMARY KEY, record TEXT NOT NULL CHECK (json_valid(record))) STRICT",
+  `CREATE TABLE observation_clock (id INTEGER PRIMARY KEY CHECK (id = 1), revision INTEGER NOT NULL) STRICT;
+    INSERT INTO observation_clock VALUES (1, 0);
+    CREATE TABLE observation_changes (role TEXT NOT NULL, connection_id TEXT NOT NULL, external_id TEXT NOT NULL,
+      scope_key TEXT NOT NULL, revision INTEGER NOT NULL, PRIMARY KEY (role, connection_id, external_id, scope_key)) STRICT;
+    CREATE INDEX observation_changes_revision ON observation_changes (role, revision);
+    ${(["INSERT", "UPDATE", "DELETE"] as const).map((operation) => {
+      const references = operation === "UPDATE" ? ["OLD", "NEW"] : [operation === "DELETE" ? "OLD" : "NEW"];
+      return `CREATE TRIGGER observation_${operation.toLowerCase()} AFTER ${operation} ON observations BEGIN
+        UPDATE observation_clock SET revision = revision + 1 WHERE id = 1;
+        ${references.map((reference) => `INSERT INTO observation_changes VALUES (${reference}.role, ${reference}.connection_id,
+          ${reference}.external_id, ${reference}.scope_key, (SELECT revision FROM observation_clock WHERE id = 1))
+          ON CONFLICT (role, connection_id, external_id, scope_key) DO UPDATE SET revision = excluded.revision;`).join("\n")}
+      END;`;
+    }).join("\n")}`,
 ] as const;
 export const SCHEMA_VERSION = MIGRATIONS.length + 1;
 /** The mirrors column each checkpoint field writes; a hand-written totality test pins it (CAI-1611). */
@@ -283,7 +297,6 @@ const UPSERT_OBSERVATION = `INSERT INTO observations (${OBSERVATION_COLUMNS.join
 const SELECT_ITEMS = `SELECT tracked_items.*, tracked_initiatives.name AS initiative_name FROM tracked_items
   LEFT JOIN tracked_initiatives ON tracked_initiatives.initiative_id = tracked_items.initiative_id`;
 const SELECT_OBSERVATION = "SELECT * FROM observations WHERE role = ? AND connection_id = ? AND external_id = ? AND scope_key = ?";
-const SELECT_SUBJECT_OBSERVATIONS = "SELECT * FROM observations WHERE role = ? AND connection_id = ? AND external_id = ? ORDER BY sequence DESC";
 const SELECT_ROLE_OBSERVATIONS = "SELECT * FROM observations WHERE role = ? ORDER BY sequence DESC, scope_key";
 
 type ObservationEntry = Readonly<{ key: string; row: Row }>;
@@ -292,6 +305,7 @@ type ObservationRows = Readonly<{
   subjects: Map<string, Map<string, ObservationEntry>>;
   parsed: Map<string, ParsedObservation>;
 }>;
+type CachedObservationRows = Readonly<{ revision: number; rows: ObservationRows }>;
 
 export class TrackedWorkStore {
   readonly #database: TrackedWorkDatabase;
@@ -300,7 +314,7 @@ export class TrackedWorkStore {
   readonly #issued = new WeakSet<object>();
   readonly #lost = new Map<string, LostAttempt>();
   readonly #observationStatements = new Map<string, ReturnType<TrackedWorkDatabase["prepare"]>>();
-  readonly #cachedObservations = new Map<EvidenceRole, Map<string, ParsedObservation>>();
+  readonly #cachedObservationRows = new Map<EvidenceRole, CachedObservationRows>();
   #observationRead: Map<EvidenceRole, ObservationRows> | undefined;
   #membershipGeneration = 0;
   #outsideGeneration = 0;
@@ -1016,34 +1030,77 @@ export class TrackedWorkStore {
   #observationRows(role: EvidenceRole, read: Map<EvidenceRole, ObservationRows>): ObservationRows {
     const loaded = read.get(role);
     if (loaded !== undefined) return loaded;
-    const previous = this.#cachedObservations.get(role);
+    // A transaction can roll back to an earlier revision, so its rows must not enter the shared cache.
+    if (!this.#database.isTransaction) {
+      this.#database.exec("BEGIN");
+      try {
+        const revision = Number(this.#observationStatement("SELECT revision FROM observation_clock WHERE id = 1").get()!.revision);
+        const cached = this.#cachedObservationRows.get(role);
+        const rows = cached === undefined ? this.#loadObservationRows(role) : this.#changedObservationRows(role, cached);
+        this.#database.exec("COMMIT");
+        this.#cachedObservationRows.set(role, { revision, rows });
+        read.set(role, rows);
+        return rows;
+      } catch (error) {
+        if (this.#database.isTransaction) this.#database.exec("ROLLBACK");
+        throw error;
+      }
+    }
+    const rows = this.#loadObservationRows(role);
+    read.set(role, rows);
+    return rows;
+  }
+
+  #loadObservationRows(role: EvidenceRole): ObservationRows {
     const subjects: ObservationRows["subjects"] = new Map();
     const parsed: ObservationRows["parsed"] = new Map();
     for (const row of this.#observationStatement(SELECT_ROLE_OBSERVATIONS).all(role)) {
       const subject = refKey({ connectionId: text(row.connection_id), externalId: text(row.external_id) });
       const scope = text(row.scope_key);
       const key = JSON.stringify([subject, scope]);
-      const prior = previous?.get(key);
-      if (prior !== undefined && OBSERVATION_COLUMNS.every((column) => prior.row[column] === row[column])) parsed.set(key, prior);
       const entries = subjects.get(subject) ?? new Map<string, ObservationEntry>();
       entries.set(scope, { key, row });
       subjects.set(subject, entries);
     }
-    this.#cachedObservations.set(role, parsed);
-    const rows = { subjects, parsed };
-    read.set(role, rows);
-    return rows;
+    return { subjects, parsed };
+  }
+
+  #changedObservationRows(role: EvidenceRole, cached: CachedObservationRows): ObservationRows {
+    // Deleted keys remain in the change table so every open store can observe them.
+    const changes = this.#observationStatement(`SELECT observations.*, observation_changes.connection_id AS changed_connection,
+      observation_changes.external_id AS changed_external, observation_changes.scope_key AS changed_scope
+      FROM observation_changes LEFT JOIN observations USING (role, connection_id, external_id, scope_key)
+      WHERE observation_changes.role = ? AND observation_changes.revision > ?`).all(role, cached.revision);
+    if (changes.length === 0) return cached.rows;
+    const subjects = new Map(cached.rows.subjects);
+    const parsed = new Map(cached.rows.parsed);
+    const changed = new Set<string>();
+    for (const row of changes) {
+      const subject = refKey({ connectionId: text(row.changed_connection), externalId: text(row.changed_external) });
+      const scope = text(row.changed_scope);
+      const key = JSON.stringify([subject, scope]);
+      if (!changed.has(subject)) subjects.set(subject, new Map(subjects.get(subject)));
+      changed.add(subject);
+      const entries = subjects.get(subject)!;
+      entries.delete(scope);
+      parsed.delete(key);
+      if (row.role !== null) entries.set(scope, { key, row });
+    }
+    for (const subject of changed) {
+      const entries = subjects.get(subject)!;
+      if (entries.size === 0) subjects.delete(subject);
+      else subjects.set(subject, new Map([...entries].sort(([leftScope, left], [rightScope, right]) =>
+        Number(right.row.sequence) - Number(left.row.sequence) || Buffer.compare(Buffer.from(leftScope), Buffer.from(rightScope)))));
+    }
+    return { subjects, parsed };
   }
 
   public readObservation<Scope extends RefreshScope>(subject: ExternalRef, scope: Scope): Observation<Scope["role"]> {
+    if (this.#observationRead === undefined) return this.withObservationRows(() => this.readObservation(subject, scope));
     const key = scopeKey(scope);
-    if (this.#observationRead !== undefined) {
-      const { subjects, parsed } = this.#observationRows(scope.role, this.#observationRead);
-      const entry = subjects.get(refKey(subject))?.get(key);
-      return entry === undefined ? { outcome: "unread" } : parseObservationEntry(entry, scope.role, parsed) as StoredObservation<Scope["role"]>;
-    }
-    const row = this.#observationStatement(SELECT_OBSERVATION).get(scope.role, subject.connectionId, subject.externalId, key);
-    return row === undefined ? { outcome: "unread" } : readObservation(row, scope.role) as Observation<Scope["role"]>;
+    const { subjects, parsed } = this.#observationRows(scope.role, this.#observationRead);
+    const entry = subjects.get(refKey(subject))?.get(key);
+    return entry === undefined ? { outcome: "unread" } : parseObservationEntry(entry, scope.role, parsed) as StoredObservation<Scope["role"]>;
   }
 
   /** Changes with every stored attempt to read the membership, failed ones too, and tells that without parsing the snapshot. */
@@ -1055,12 +1112,10 @@ export class TrackedWorkStore {
 
   /** Every scope row of one subject, newest sequence first, so an earlier scope stays readable as last known evidence. */
   public listObservations<Role extends EvidenceRole>(role: Role, subject: ExternalRef): readonly StoredObservation<Role>[] {
-    if (this.#observationRead !== undefined) {
-      const { subjects, parsed } = this.#observationRows(role, this.#observationRead);
-      const entries = subjects.get(refKey(subject));
-      return entries === undefined ? [] : Array.from(entries.values(), (entry) => parseObservationEntry(entry, role, parsed));
-    }
-    return this.#observationStatement(SELECT_SUBJECT_OBSERVATIONS).all(role, subject.connectionId, subject.externalId).map((row) => readObservation(row, role));
+    if (this.#observationRead === undefined) return this.withObservationRows(() => this.listObservations(role, subject));
+    const { subjects, parsed } = this.#observationRows(role, this.#observationRead);
+    const entries = subjects.get(refKey(subject));
+    return entries === undefined ? [] : Array.from(entries.values(), (entry) => parseObservationEntry(entry, role, parsed));
   }
 
   /**
