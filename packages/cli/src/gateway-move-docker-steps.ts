@@ -141,8 +141,10 @@ export function gatewayMoveDockerSteps({ entry, environment: supplied, dockerHos
             return packHelper.name;
           } }) });
         pumping = pipeline(packed, stream);
-        const [result] = await Promise.all([consume(stream), pumping]);
-        if (!stream.readableEnded) throw new Error("The gateway pack stream was not read to the end.");
+        const [result] = await Promise.all([consume(stream).then(result => {
+          if (!stream.readableEnded) throw new Error("The gateway pack stream was not read to the end.");
+          return result;
+        }), pumping]);
         inputs.signal.throwIfAborted();
         return result;
       } catch (error) {
@@ -204,6 +206,7 @@ export function gatewayMoveDockerSteps({ entry, environment: supplied, dockerHos
       await requirePhase("new", "open");
       const docker = adapter();
       let saved = await read();
+      if (saved?.containers !== undefined && saved.unpacked?.complete !== true) throw new Error("The saved containers have no completed unpack. Go back to clean up.");
       const persist = async (changes: Pick<GatewayMoveState, "unpacked" | "containers">) => {
         const next = { ...saved, ...changes };
         await saveGatewayMoveState(site, next);

@@ -187,6 +187,20 @@ void test("packing from a saved source stop", async context => {
       assert.equal(helpers.size, 0);
     } finally { tarMode = "normal"; }
   });
+  await context.test("a consumer returning early stops tar and releases the install lock", async () => {
+    tarMode = "wait";
+    tarStarted = Promise.withResolvers();
+    try {
+      await assert.rejects(pack(async () => {
+        await tarStarted.promise;
+        return Buffer.alloc(0);
+      }), /The gateway pack stream was not read to the end/u);
+      assert.equal(tarSignal?.aborted, true);
+      const lock = await tryTakeRunLock(paths.lockPath);
+      assert.equal(lock.kind, "held");
+      lock.lock.release();
+    } finally { tarMode = "normal"; }
+  });
   await context.test("retry removes the recorded helper from a killed pack", async () => {
     const helper = "killed-probe";
     helpers.set(helper, id);

@@ -156,7 +156,7 @@ const bytes = async (stream: Promise<Readable>) => await buffer(await stream);
 const stream = (data: Buffer) => Readable.from([data], { objectMode: false });
 
 void test("sealed settings unpack and stage under one lock after a late helper appears", async context => {
-  const { directory, from, to, pack } = await machines(context);
+  const { directory, old, from, to, pack } = await machines(context);
   const environment = { HOME: await realpath(directory) };
   const config = resolveConfigFilePath(environment);
   await mkdir(dirname(config), { recursive: true, mode: 0o700 });
@@ -199,7 +199,7 @@ void test("sealed settings unpack and stage under one lock after a late helper a
   from.volumes.set("outside-plan", { content: "bad", label: "" });
   await assert.rejects(unpack(await archive("outside-plan")), /do not fit the destination/u);
   assert.equal(to.volumes.size, 0);
-  const packed = await archive();
+  let packed = await archive();
   await assert.rejects(unpack(packed), /First volume interrupted/u);
   const saved = (await readGatewayMoveState(site))!.unpacked!;
   assert.equal(saved.complete, undefined);
@@ -212,8 +212,16 @@ void test("sealed settings unpack and stage under one lock after a late helper a
   assert.equal(created, false);
   assert.equal(to.volumes.size, 0);
   cancel = undefined;
-  await assert.rejects(unpack(packed.subarray(0, -20)), /cut off or damaged/u);
-  assert.equal(created, false);
+  const keyFile = gatewayMoveFiles(old).find(file => file.name === "keys")!.path;
+  await context.test("a refreshed manifest retries an incomplete unpack but refuses a completed one", async () => {
+    await put(keyFile, "refreshed keys");
+    packed = await archive();
+    await assert.rejects(unpack(packed.subarray(0, -20)), /cut off or damaged/u);
+    assert.equal(created, false);
+    await unpack(packed);
+    await put(keyFile, "keys changed again");
+    await assert.rejects(unpack(await archive()), /settings changed since unpacking. Go back/u);
+  });
   const result = await unpack(packed);
   assert.equal(result, undefined);
   assert.equal(created, true);

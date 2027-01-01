@@ -261,14 +261,19 @@ async function readManifest(inputs: UnpackGatewayInputs, read: ReadFrame) {
   const parsed = gatewayPackedManifestSchema.safeParse(parseFrame<unknown>(listed));
   if (!parsed.success) throw new PackProblem("The gateway manifest is invalid.");
   const manifest = parsed.data;
-  if (inputs.leftovers?.manifestSha256 !== undefined && inputs.leftovers.manifestSha256 !== sha256(listed.bytes)) {
-    throw damaged("The list of the packed data");
+  const manifestSha256 = sha256(listed.bytes);
+  if (inputs.leftovers?.complete && inputs.leftovers.manifestSha256 !== undefined && inputs.leftovers.manifestSha256 !== manifestSha256) {
+    throw new PackProblem("The old gateway's settings changed since unpacking. Go back to continue.");
   }
   if (manifest.values.codexGatewayImage !== undefined && inputs.source === undefined) {
     throw new PackProblem("Unpacking requires an approved gateway image pin.");
   }
   const source = inputs.source ?? destinationSource(manifest, inputs.stateDirectory);
   const volumes = targets({ ...inputs, source });
+  if (inputs.leftovers?.manifestSha256 !== undefined &&
+      inputs.leftovers.volumes.some(saved => !volumes.some(target => target.volume === saved.name && target.containerId === saved.containerId))) {
+    throw new PackProblem("The old gateway's volume ownership changed. Go back to continue.");
+  }
   if (JSON.stringify(manifest.volumes) !== JSON.stringify(volumes.map(({ volume, kind }) => ({ name: volume, kind })))) {
     throw new PackProblem("The packed data is not this gateway's.");
   }
@@ -280,7 +285,7 @@ async function readManifest(inputs: UnpackGatewayInputs, read: ReadFrame) {
   const sourceUntil = museCooldownUntilSchema.optional().safeParse(manifest.values.museCooldownUntil);
   if (!sourceUntil.success) throw new PackProblem("Muse cooldown did not arrive as it was.");
   const sourceDeadline = sourceUntil.data ?? 0;
-  return { manifest, source, volumes, places, files, sourceDeadline, manifestSha256: sha256(listed.bytes) };
+  return { manifest, source, volumes, places, files, sourceDeadline, manifestSha256 };
 }
 
 async function checkArchiveEnd(read: ReadFrame, manifestSha256: string): Promise<void> {
