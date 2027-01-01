@@ -1,6 +1,6 @@
 import { constants, createCipheriv, createDecipheriv, privateDecrypt, publicEncrypt, randomBytes, type KeyObject } from "node:crypto";
 import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { bundled, harnessRoot } from "../packages/journeys/support/driver-entry.mts";
 
 // V1: CAIRNS01, 384-byte RSA-OAEP-SHA256 wrapped key, 12-byte nonce, 16-byte GCM tag, then ciphertext.
@@ -43,7 +43,7 @@ export const isStagedPane = (name: string) => /^panes-browser(?:[.-]|$)|\.enc$/i
 export const bundleStatus = (problems: readonly string[]) => problems.length ? `Incomplete bundle:\n${problems.join("\n")}\n` : "Complete bundle\n";
 export const readInstallScreenKey = () => readFile(join(harnessRoot, bundled ? "install-screens-public.pem" : "ci/install-screens-public.pem"));
 
-export async function publishBrowserScreens(upload: string, base: string | undefined, agents: readonly BrowserAgent[], read: (path: string) => Promise<Buffer | undefined> = readFile, remove: (path: string) => Promise<unknown> = rm): Promise<string[]> {
+export async function publishBrowserScreens(upload: string, base: string | undefined, agents: readonly BrowserAgent[], read: (path: string) => Promise<Buffer | undefined> = readFile, remove: (path: string) => Promise<unknown> = rm, reportName: (path: string, kind: BrowserAgent) => string = (_path, kind) => paneName(kind)): Promise<string[]> {
   const problems: string[] = [];
   for (const kind of browserAgents) await rm(join(upload, paneName(kind).replace(/\.log$/u, ".enc")), { force: true });
   await rm(join(upload, "bundle-status.txt"), { force: true });
@@ -53,7 +53,7 @@ export async function publishBrowserScreens(upload: string, base: string | undef
     const filename = name.replace(/\.log$/u, ".enc"), destination = join(upload, filename);
     const bytes = await read(source).catch(() => undefined);
     if (!bytes?.length) {
-      problems.push(`BROWSER_PANE_READ_FAILED ${name}`);
+      problems.push(`BROWSER_PANE_READ_FAILED ${reportName(source, kind)}`);
       continue;
     }
     try {
@@ -64,7 +64,7 @@ export async function publishBrowserScreens(upload: string, base: string | undef
       console.log(`BROWSER_PANE_PUBLICATION ${filename} encrypted`);
     } catch {
       await rm(destination, { force: true });
-      problems.push(`BROWSER_SCREEN_ENCRYPT_FAILED ${filename}`);
+      problems.push(`BROWSER_SCREEN_ENCRYPT_FAILED ${reportName(source, kind).replace(/\.log$/u, ".enc")}`);
     }
   }
   for (const problem of problems) console.log(`::warning::${problem}`);
@@ -74,6 +74,6 @@ export async function publishBrowserScreens(upload: string, base: string | undef
 export async function publishMacScreens(upload: string, browserBase: string | undefined, dayBase: string | undefined, agents: readonly BrowserAgent[],
   read: (path: string) => Promise<Buffer | undefined>, remove: (path: string) => Promise<unknown>): Promise<string[]> {
   const problems = await publishBrowserScreens(upload, browserBase, agents, read, remove);
-  if (dayBase !== undefined) problems.push(...await publishBrowserScreens(join(upload, "one-computer"), dayBase, ["claude"], read, remove));
+  if (dayBase !== undefined) problems.push(...await publishBrowserScreens(join(upload, "one-computer"), dayBase, ["claude"], read, remove, source => basename(source)));
   return problems;
 }

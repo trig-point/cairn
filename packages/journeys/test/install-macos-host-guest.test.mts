@@ -22,6 +22,7 @@ import { macInventoryProbes } from "../support/install-inventory.mts";
 import { HANG_CEILING_MS } from "../support/processes.mts";
 import { harnessRoot } from "../support/driver-entry.mts";
 import { STAND_IN_TOKEN } from "../support/stand-in-model.mts";
+import { dayParts } from "../support/one-computer.mts";
 import { approveMacMember, balancerSkipped, EVIDENCE, installedAgents, keepMachineCheck, macHostInstallStages, runBrowserCases, writeRunEvidence } from "../support/install-macos.mts";
 import { keepServiceLogs, keepSetupCommandLogs, keepUninstallCommandLog, prepareRunAnswers, requireSetupCommandLog } from "../support/install-run-files.mts";
 import { choosePreviousInstall, previousReceipt, previousReleaseMode, savePreviousReceipt, selectPreviousRelease, uninstallEntry } from "../support/install-previous-release.mts";
@@ -1965,10 +1966,10 @@ void test("Mac teardown isolates fixture evidence and records failed host pair s
     await writeFile(path!, contents!, { mode: 0o600 });
   }
   const report = { ...id, image: config.image, desktop: true, finished: true, stages: {} as Record<string, number> };
-  let loginLines: string[] = [];
+  let loginLines: string[] = [], dayRecord: string | undefined;
   const guestFiles = { "report.json": () => JSON.stringify(report), "exit-code": () => "1", "started.json": () => '{"pid":123}',
     "summary.md": () => `Fixture summary\n${loginLines.join("\n")}`, "sidecar-token.absent": () => "", "41-1-sidecar.log": () => "service log", "failure-captures.jsonl": () => "{}",
-    "panes-browser-claude.log": () => "\x1b[32mready\x1b[0m" };
+    "panes-browser-claude.log": () => "\x1b[32mready\x1b[0m", "one-computer.json": () => dayRecord };
   mockCaptureCommands(context, (program, args) => {
     if (program === "gh") return ['[{"jobs":[{"name":"windows-member / windows-member","status":"completed","conclusion":"failure"}]}]', 0];
     if (args[0] === "list") return [JSON.stringify([{ Name: `${config.namePrefix}run`, Running: true }]), 0];
@@ -2025,6 +2026,41 @@ void test("Mac teardown isolates fixture evidence and records failed host pair s
     await finish();
     return printed.mock.calls.map(call => String(call.arguments[0]));
   });
+  const observed: string[][] = [];
+  for (const scenario of ["before agent", "key removal", "recording", "sidecar restore", "agent failure"] as const) {
+    const parts = dayParts();
+    if (scenario === "before agent") parts.find(part => part.part === "GitHub key saved")!.outcome = "failed";
+    else {
+      for (const name of ["page opened", "GitHub key saved", "agent started on the page", "file changed and committed", "pull request opened"]) {
+        parts.find(part => part.part === name)!.outcome = "passed";
+      }
+      if (scenario === "agent failure") parts.find(part => part.part === "file changed and committed")!.outcome = "failed";
+    }
+    dayRecord = scenario === "recording" ? undefined : JSON.stringify(parts);
+    report.stages = { "one-computer": 1 };
+    printed.mock.resetCalls();
+    await mkdir(folder, { recursive: true });
+    await writeFile(join(folder, "carried"), "");
+    await finish();
+    observed.push(printed.mock.calls.map(call => String(call.arguments[0])).filter(line => line.includes("PANE_READ_FAILED")));
+  }
+  assert.deepEqual(observed, [[], [], [], [], ["::warning::BROWSER_PANE_READ_FAILED panes-one-computer-claude.log"]]);
+
+  report.stages = {};
+  printed.mock.resetCalls();
+  await mkdir(folder, { recursive: true });
+  await writeFile(join(folder, "carried"), "");
+  let imports = 0;
+  const hooks = registerHooks({ resolve(specifier, parent, nextResolve) {
+    if (specifier === "./install-macos.mts" && parent.parentURL?.includes("install-macos-host-guest.mts")) {
+      imports++;
+      if (imports > 1) throw new Error("unexpected second import");
+    }
+    return nextResolve(specifier, parent);
+  } });
+  try { await finish(); } finally { hooks.deregister(); }
+  assert.equal(imports, 1);
+  assert.ok(printed.mock.calls.every(call => !String(call.arguments[0]).includes("Export interrupted")));
 });
 
 void test("member result keeps the first failure and requires current receipts", async context => {

@@ -1030,15 +1030,16 @@ void test("one-computer pane capture removes the run's keys before saving", asyn
 void test("a failed browser and one-computer day each keep an encrypted agent screen", async context => {
   const root = await mkdtemp(join(tmpdir(), "cairn-day-screens-"));
   context.after(() => rm(root, { recursive: true, force: true }));
-  const browserBase = join(root, "browser.log"), dayBase = join(root, "day.log"), upload = join(root, "upload");
+  const browserBase = join(root, "browser.log"), dayBase = join(root, "panes-one-computer.log"), upload = join(root, "upload");
   await writeFile(join(root, "browser-claude.log"), "browser screen");
-  await writeFile(join(root, "day-claude.log"), "day screen");
+  await writeFile(join(root, "panes-one-computer-claude.log"), "day screen");
   assert.deepEqual(await publishMacScreens(upload, browserBase, dayBase, ["claude"], readFile, rm), []);
   const browserScreen = await readFile(join(upload, "panes-browser-claude.enc"));
   const dayScreen = await readFile(join(upload, "one-computer", "panes-browser-claude.enc"));
   assert.notEqual(browserScreen.toString("utf8"), "browser screen");
   assert.notEqual(dayScreen.toString("utf8"), "day screen");
   assert.notDeepEqual(browserScreen, dayScreen);
+  assert.deepEqual(await publishMacScreens(upload, undefined, dayBase, ["claude"], readFile, rm), ["BROWSER_PANE_READ_FAILED panes-one-computer-claude.log"]);
 });
 
 void test("a failed browser stage's diagnostics reach the upload folder, a log holding a secret is withheld, and a missing one is named", async (context: TestContext) => {

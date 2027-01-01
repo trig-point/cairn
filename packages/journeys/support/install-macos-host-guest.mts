@@ -23,7 +23,7 @@ import { publishedBuild } from "./install-download.mts";
 import { installStages, parseReceiptJson, type InstallMachine, type ReadyCheck } from "./install-stage-receipts.mts";
 import { prepareInstallReceipts, readControllerMachine, recordMacReadiness, requestInstallAction, runReceiptAction, scanMacReceiptRows, withInstallReceiptDirectory } from "../../../ci/install-stage-artifacts.mts";
 import { productStages, recordMacHostMemberError, recordMacHostPairOutcome, writeMacProductReceiptBundle } from "../../../ci/installed-product.mts";
-import { browserAgents, bundleStatus, isStagedPane, publishMacScreens } from "../../../ci/install-screens.mts";
+import { browserAgents, bundleStatus, isStagedPane, panePath, publishMacScreens } from "../../../ci/install-screens.mts";
 import { CAPTURE_STAGES, captureNodeId, captureResults, finishCapture, privateCaptureImageDirectory, requireLocalCaptureCommand,
   LEFTOVER_UNRESOLVED, LEFTOVER_UNRESOLVED_EXIT, TUNNEL_UNCONFIRMED, TUNNEL_UNCONFIRMED_EXIT } from "./install-macos-capture.mts";
 
@@ -1144,13 +1144,18 @@ async function exportTeardownEvidence(config: GuestConfig, id: Identity, temp: s
   if (row && ours && !row.Running) failures.push("The guest stopped before teardown; its evidence is unavailable");
   const exported = row?.Running && ours ? await exportQuiet(config, id, staging, secrets, destroyAt, missing, failures) : { report: undefined, signInTokens: undefined };
   const dayFailed = exported.report?.stages["one-computer"] !== undefined && exported.report.stages["one-computer"] !== 0;
-  const runDirectory = (await import("./install-macos.mts")).replicaRunDirectory(config.home, `${id.run}-${id.attempt}`);
-  const browserBase = browserStageFailed(exported.report) ? join(runDirectory, "panes-browser.log") : undefined;
-  const dayBase = dayFailed ? join(runDirectory, "panes-one-computer.log") : undefined;
+  const browserFailed = browserStageFailed(exported.report);
+  const runDirectory = dayFailed || browserFailed ? (await import("./install-macos.mts")).replicaRunDirectory(config.home, `${id.run}-${id.attempt}`) : undefined;
+  const browserBase = browserFailed && runDirectory ? join(runDirectory, "panes-browser.log") : undefined;
+  const dayCandidate = dayFailed && runDirectory ? join(runDirectory, "panes-one-computer.log") : undefined;
   const chosen = (await readFile(join(jobFolder(config, id), RUN_ACCOUNT), "utf8").catch((error: unknown) => { if (errorCode(error) === "ENOENT") return oneComputerAccount(); throw error; })) || undefined;
   const problem = otherAccount(chosen as Account | undefined, "Mac teardown");
   if (problem !== undefined) failures.push(problem);
   const budget = () => Math.max(1, Math.min(120_000, destroyAt - Date.now()));
+  const day = dayFailed ? parseParts(parseReceiptJson((await readGuest(config, work(config, dayFile), budget()))?.toString() ?? "")) : undefined;
+  const started = day?.some(part => part.part === "agent started on the page" && part.outcome === "passed") === true;
+  const agentFailed = started && day?.some(part => ["file changed and committed", "pull request opened"].includes(part.part) && part.outcome === "failed") === true;
+  const dayBase = dayCandidate && (agentFailed || await readGuest(config, panePath(dayCandidate, "claude"), budget()) !== undefined) ? dayCandidate : undefined;
   const problems = await publishMacScreens(guestEvidenceDirectory(temp, "cairn-guest-evidence", id), browserBase, dayBase, chosen === "claude" ? ["claude"] : browserAgents,
     path => Date.now() < destroyAt ? readGuest(config, path, budget()) : Promise.resolve(undefined),
     path => inGuest(config, '/bin/rm -f "$1"', [path], budget()));
