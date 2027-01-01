@@ -280,7 +280,7 @@ void test("a saved gateway role plan blocks a new open on every participant", as
     const save = name === THREE.host ? copy.save : (target: readonly HostRecordEntry[], reference: MoveReference) =>
       withMoveRecordSave(target, reference, environment, () => saveRecordCopy(target, reference, environment));
     const path = gatewayRoleSavedPath(environment);
-    await mkdir(dirname(path), { recursive: true });
+    await mkdir(dirname(path), { recursive: true, mode: 0o700 });
     await writeFile(path, "{unreadable plan");
     await assert.rejects(save([opening], ENTRY), {
       message: `${name} has a saved gateway role plan; run cairn role-move end --cleanup-gateways there.`,
