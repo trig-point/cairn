@@ -33,7 +33,6 @@ function laneView(fleetAgents: readonly FleetAgent[] | null, lane: Lane): LaneVi
   return { lane, target: { kind: "starting", machine: agent.machine, agentId: agent.id, occurrenceId: agent.occurrenceId } };
 }
 
-/** A row's keel cell; "none" when the project has no keel. */
 export type KeelCell = { readonly kind: "task"; readonly task: string; readonly warning?: MapTaskWarning; readonly waitsFor?: string; readonly afterUnread?: UnreadTickets } | { readonly kind: "outside" } | { readonly kind: "none" };
 
 export const UNKEELED_LABEL = "Unkeeled";
@@ -115,7 +114,8 @@ function keelCell(joined: Joins, task: string | null, issueRef: ExternalRef | nu
   if (task !== null) return taskCell(task);
   if (joined.tasks === null) return { kind: "none" };
   const mapped = issueRef === null ? undefined : joined.tasks.get(refKey(issueRef));
-  return mapped === undefined ? { kind: "outside" } : taskCell(mapped);
+  if (mapped !== undefined) return taskCell(mapped);
+  return issueRef !== null && joined.members?.get(refKey(issueRef))?.keelDrift === true ? { kind: "outside" } : { kind: "none" };
 }
 
 function openRequest(keel: KeelCell, issueRef: ExternalRef | null): TaskOpenRequest | null {

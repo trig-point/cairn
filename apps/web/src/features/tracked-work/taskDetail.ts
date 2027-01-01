@@ -14,7 +14,6 @@ type KeelTask = NonNullable<ProjectDetail["keel"]>["tasks"][number];
 type HistoryLine = Readonly<{ key: string; when: string; change: string; actor: string | null; reason: string | null }>;
 export type TaskHistory = Readonly<{ lines: readonly HistoryLine[]; notes: readonly string[] }>;
 
-/** A ticket without a mapped task shows the Unkeeled label when the project has a keel. */
 export type TaskDetail = Readonly<{
   key: string;
   task: string | null;
@@ -138,7 +137,7 @@ export function taskDetail(detail: ProjectDetail, request: TaskOpenRequest, lane
   return {
     key: `ticket:${ticket.identifier}`,
     task: null,
-    keel: detail.keel === null ? null : UNKEELED_LABEL,
+    keel: ticket.keelDrift === true ? UNKEELED_LABEL : null,
     title: ticket.title,
     flag: null,
     section: null,

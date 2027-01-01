@@ -57,7 +57,9 @@ function format(result: Exclude<Result, { kind: "error" }>, operation: Operation
   if (result.kind === "acked") return result.results.map(({ id, status }) => `${id}: ${status}`).join("\n");
   const entries = result.entries.map(entry => {
     const sender = entry.kind === "message" ? `${entry.senderName} on ${entry.senderMachine}` : "host";
-    return `[${entry.box}, ${entry.priority}] ${sender} | ${entry.postedAt} | ${entry.id}\n${entry.text}`;
+    const urgent = entry.kind === "message" && entry.urgent !== undefined
+      ? `Urgent (${entry.urgent.kind}): ${entry.urgent.reason}\n` : "";
+    return `[${entry.box}, ${entry.priority}] ${sender} | ${entry.postedAt} | ${entry.id}\n${urgent}${entry.text}`;
   });
   if (entries.length === 0) entries.push("No inbox entries");
   if (result.nextCursor !== undefined && operation.action === "read") {

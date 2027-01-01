@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { AGENT_MESSAGE_MAX_BYTES, checkAgentMessageText } from "../src/agent-message.ts";
+import { AGENT_MESSAGE_MAX_BYTES, checkAgentMessageText, formatAgentMessageAnswer } from "../src/agent-message.ts";
+
+void test("an inbox delivery with an urgent prompt state needs no repeat advice", () => {
+  for (const urgentPrompt of ["typed", "pending", "unconfirmed"] as const) {
+    assert.equal(formatAgentMessageAnswer({ outcome: "delivered", urgentPrompt }, { agent: "lead" },
+      { pending: "Check again", notConfirmed: "Repeat the request" }),
+    `Saved in the inbox for lead. Urgent prompt ${urgentPrompt}.`);
+  }
+});
 
 void test("a sent text is typed as it is, with CRLF made LF and every sender marker broken", () => {
   for (const [sent, typed] of [

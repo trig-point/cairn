@@ -11,7 +11,7 @@ import { removeThrowaway, type GatewayMoveRefusal } from "./gateway-move-cleanup
 import { gatewayMoveFiles, museLimitsPath, type GatewayMoveValues } from "./gateway-move-items.ts";
 import { sha256, type PackedManifest } from "./gateway-move-pack.ts";
 import { gatewayMoveOwnership, moveLabel, planContainers, removeOwnedContainer } from "./gateway-move-plan.ts";
-import type { GatewayMoveSource } from "./gateway-move-source.ts";
+import type { GatewayMoveSource } from "./gateway-move-source-types.ts";
 import { FRAME, frameReader, PackProblem, parseFrame } from "./gateway-move-stream.ts";
 import { checkStores, helperArguments, helperOutput, listVolume, readCodexImage, withStays, type HelperJournal } from "./gateway-move-volume.ts";
 import type { ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";

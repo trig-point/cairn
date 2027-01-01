@@ -30,20 +30,24 @@ export function createAppAgentRelay(nodeId: string, options: Omit<Parameters<typ
       list: async (args, signal) => schemas.corpusListResponse.parse(await read({ type: "corpus.section.list", arguments: args }, signal)),
     };
   }
+  function eventSender(conversationId: string, turnId: string, workerGeneration: number, link: Link) {
+    return (event: ReturnType<typeof schemas.event.parse>) =>
+      link.send(serializeFrame({ type: "connector.app-agent.event", conversationId, turnId, nodeId, workerGeneration, event }));
+  }
   async function start(runtime: Runtime, payload: Extract<AppAgentRequest, { action: "app-agent.turn.start" }>["payload"], link: Link, signal: AbortSignal): Promise<AppAgentResult> {
-    const { conversationId, turnId, workerGeneration } = payload, previous = turns.get(conversationId), turn: Turn = { turnId, workerGeneration, link };
+    const { images, ...input } = payload;
+    const { conversationId, turnId, workerGeneration } = input, previous = turns.get(conversationId), turn: Turn = { turnId, workerGeneration, link };
     if (previous !== undefined && previous.running === undefined) return { code: "turn_in_progress" };
     turns.set(conversationId, turn);
     const cancel = () => { void runtime.stop(conversationId).catch(error => options.diagnostic?.(String(error))); };
     signal.addEventListener("abort", cancel, { once: true });
     try {
-      turn.running = await runtime.startTurn({ ...payload, emit: event =>
-        link.send(serializeFrame({ type: "connector.app-agent.event", conversationId, turnId, nodeId, workerGeneration, event })) });
+      turn.running = await runtime.startTurn({ ...input, emit: eventSender(conversationId, turnId, workerGeneration, link) }, images);
       return { accepted: true };
     } catch (error) {
       if (turns.get(conversationId) === turn && previous?.link === link) turns.set(conversationId, previous);
       else if (turns.get(conversationId) === turn) turns.delete(conversationId);
-      if (error instanceof Error && (error.message === "definition_mismatch" || error.message === "turn_in_progress" || error.message === "claude_route_unavailable")) return { code: error.message };
+      if (error instanceof Error && (error.message === "validation_failed" || error.message === "definition_mismatch" || error.message === "turn_in_progress" || error.message === "claude_route_unavailable")) return { code: error.message };
       throw error;
     } finally { signal.removeEventListener("abort", cancel); }
   }

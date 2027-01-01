@@ -7,7 +7,7 @@ import type { LeaseScheduler } from "./lease/index.ts";
 import type { chooseTicketConnection, KeelLink, ProjectLinkReads, TicketProject, TicketRead } from "./linear-ticket-lookup.ts";
 import type { KeptReads } from "./operator-lookup.ts";
 import { keelFilePath, type GitHubMergeReader } from "./tracked-work-github.ts";
-import { planDoubt, planNames, resolvePlan, ticketNaming, type HasTeam, type PlanDoubt } from "./tracked-work-plan-reading.ts";
+import { planDoubt, planNames, resolvePlan, ticketNaming, type HasTeam, type PlanDoubt, type TicketNaming } from "./tracked-work-plan-reading.ts";
 import { linearUuid } from "./tracked-work-keys.ts";
 import { readsOutsideTickets, type OutsideTicketReader } from "./tracked-work-outside-tickets.ts";
 import { createStartReasons, stopText, ticketWaitsText, type StartReasonsOptions } from "./tracked-work-judge-start.ts";
@@ -174,7 +174,7 @@ type OwnFacts = Pick<ReadinessFacts, "descriptionWait" | "blockers"> | undefined
 type ReadTicket = Extract<TicketRead, { kind: "read" }>;
 type Known = { hold?: MayStartAnswer };
 
-async function answerFromPlans({ store, github, hasTeam, staleAfterMs }: MayStartOptions, key: string, { scope, reader }: Exclude<Choice, { refusal: string }>, read: ReadTicket, facts: OwnFacts, meter: Meter, signal: AbortSignal, known: Known, lifted: Lifted | undefined): Promise<MayStartAnswer> {
+async function answerFromPlans({ store, github, hasTeam, staleAfterMs, diagnostics }: MayStartOptions, key: string, { scope, reader }: Exclude<Choice, { refusal: string }>, read: ReadTicket, facts: OwnFacts, meter: Meter, signal: AbortSignal, known: Known, lifted: Lifted | undefined): Promise<MayStartAnswer> {
   const { category } = read.ticket.status;
   const board = meter(() => boardOf(store(), scope.holder, read.project));
   if (board === undefined) return mayStartNotRead("Tracked work is not available");
@@ -191,7 +191,8 @@ async function answerFromPlans({ store, github, hasTeam, staleAfterMs }: MayStar
   })), scope.holder, saved.outsideTickets(scope.holder), { now: Date.now(), staleAfterMs: staleAfterMs(scope.holder), hasTeam }));
   const issue = { connectionId: scope.holder, externalId: read.issueId ?? key };
   // Fresh Linear keys can resolve a name the board has not read yet.
-  const freshNames = { ...naming, named: (name: string) => keys.has(name.toUpperCase()) ? { kind: "issue" as const, issueRef: issue } : naming.named(name) };
+  const freshAnswers = new Map<string, ReturnType<typeof naming.named>>();
+  const freshNames = { ...naming, named: (name: string) => keys.has(name.toUpperCase()) ? { kind: "issue" as const, issueRef: issue } : freshAnswers.get(name.toUpperCase()) ?? naming.named(name) };
   const judge: Judge = (plan, source) => {
     const resolved = meter(() => resolvePlan(plan, freshNames));
     const [held, second] = plan.tasks.filter((task, index) => task.ticket !== null && (keys.has(task.ticket) || resolved.tasks[index]?.issue?.externalId === issue.externalId));
@@ -213,28 +214,19 @@ async function answerFromPlans({ store, github, hasTeam, staleAfterMs }: MayStar
   const unplaced: PlanReading[] = placed.filter(({ plan }) => plan === "unknown" || plan === "deleted")
     .map(({ project, item, plan }): PlanReading => ({ project, item, kind: plan === "deleted" ? "deleted" : "failed", reason: plan === "deleted" ? `Plan of ${project}: the project is deleted in Linear` : `Plan of ${project}: its Keel link is not read or names no plan` }));
   const ownReading: PlanReading | undefined = first.plans[0] ?? (own === "unknown" ? { project: read.ticket.project ?? "", item: ownItem, kind: "failed", reason: "The project's Keel link names no plan" } : undefined);
-  const view = (reading: PlanReading) => {
-    const { project, item, source, kind } = reading;
-    const reason = "reason" in reading ? reading.reason : null;
-    const evidence = item === undefined ? undefined : { project: saved.listObservations("project", item.projectRef), keel: saved.listObservations("keel", item.projectRef) };
-    const previous = item === undefined || evidence === undefined ? undefined : planNames(source === undefined ? item : { ...item, keelSource: source }, evidence);
-    const accepted = kind === "read" ? reading.snapshot : kind === "missing" ? null : previous?.snapshot ?? null;
-    const resolved = accepted === null ? null : resolvePlan(accepted, freshNames);
-    const knownEmpty = kind === "deleted" || kind === "missing" || previous?.unread === null;
-    const names = resolved === null ? knownEmpty ? "not-named" : "unknown"
-      : resolved.tasks.some(({ issue: named }) => named?.externalId === issue.externalId && named.connectionId === issue.connectionId) ? "named" : "not-named";
-    const plan: PlanDoubt = reason === null ? { kind: "clear" } : { kind: "unread", reason, names };
-    return { plan, unknown: resolved === null ? kind === "failed" && !knownEmpty : resolved.unknown.length > 0,
-      doubled: resolved?.tasks.some(({ doubled, issue: named }) => doubled && named?.externalId === issue.externalId && named.connectionId === issue.connectionId) === true,
-      reason: reason ?? `Plan of ${project}${source === undefined ? "" : `, ${source.repository} ${keelFilePath(source)}`}: ticket not read` };
+  const view = (reading: PlanReading) => planView(reading, saved, issue, freshNames);
+  const otherReadings = [...second.plans, ...unplaced];
+  const viewsOfPlans = (verdict: MayStartAnswer | undefined) => {
+    const ownView = ownReading === undefined ? undefined : view(ownReading);
+    const otherViews = otherReadings.map(view);
+    const views = [...ownView === undefined ? [] : [ownView], ...otherViews];
+    const doubt = planDoubt(ownView?.plan ?? { kind: "clear" }, otherViews.map(({ plan }) => plan), verdict?.kind === "ready", true,
+      views.some(({ doubled }) => doubled), views.some(({ unknown }) => unknown));
+    return { views, doubt };
   };
-  const ownView = ownReading === undefined ? undefined : meter(() => view(ownReading));
-  const otherViews = meter(() => [...second.plans, ...unplaced].map(view));
-  const views = [...ownView === undefined ? [] : [ownView], ...otherViews];
-  const doubt = planDoubt(ownView?.plan ?? { kind: "clear" }, otherViews.map(({ plan }) => plan), found?.kind === "ready", true,
-    views.some(({ doubled }) => doubled), views.some(({ unknown }) => unknown));
-  if (doubt !== null) return mayStartNotRead(doubt === "ticket-not-read" ? views.find(({ doubled, unknown }) => doubled || unknown)?.reason ?? doubt : doubt);
-  if (found !== undefined) return found;
+  const verdict = await answerPlanDoubt({ viewsOfPlans, found, known, reader, signal, connectionId: scope.holder, hasTeam, diagnostics,
+    freshAnswers, readings: [ownReading, ...otherReadings], judge, meter });
+  if (verdict !== undefined) return verdict;
   if (own === "unknown") {
     const source = previousPlanAddress(saved, ownItem!);
     return source === "unknown" ? mayStartNotRead("The project's last plan address could not be read") : noPlanAnswer(key, source, read.project, judgedAlone);
@@ -273,6 +265,74 @@ type PlanReading = Readonly<{ project: string; item: TrackedItem | undefined; so
   | Readonly<{ kind: "failed" | "deleted"; reason: string }>
   | Readonly<{ kind: "missing" }>
 );
+
+function planView(reading: PlanReading, saved: TrackedWorkStore, issue: Readonly<{ connectionId: string; externalId: string }>, naming: TicketNaming) {
+  const { project, item, source, kind } = reading;
+  const reason = "reason" in reading ? reading.reason : null;
+  const evidence = item === undefined ? undefined : { project: saved.listObservations("project", item.projectRef), keel: saved.listObservations("keel", item.projectRef) };
+  const previous = item === undefined || evidence === undefined ? undefined : planNames(source === undefined ? item : { ...item, keelSource: source }, evidence);
+  const accepted = kind === "read" ? reading.snapshot : kind === "missing" ? null : previous?.snapshot ?? null;
+  const resolved = accepted === null ? null : resolvePlan(accepted, naming);
+  const knownEmpty = kind === "deleted" || kind === "missing" || previous?.unread === null;
+  const names = resolved === null ? knownEmpty ? "not-named" : "unknown"
+    : resolved.tasks.some(({ issue: named }) => named?.externalId === issue.externalId && named.connectionId === issue.connectionId) ? "named" : "not-named";
+  const plan: PlanDoubt = reason === null ? { kind: "clear" } : { kind: "unread", reason, names };
+  return { plan, unknownNames: resolved?.unknown ?? [], unknown: resolved === null ? kind === "failed" && !knownEmpty : resolved.unknown.length > 0,
+    doubled: resolved?.tasks.some(({ doubled, issue: named }) => doubled && named?.externalId === issue.externalId && named.connectionId === issue.connectionId) === true,
+    reason: reason ?? `Plan of ${project}${source === undefined ? "" : `, ${source.repository} ${keelFilePath(source)}`}: ticket not read` };
+}
+
+async function readUnknownNames(names: readonly string[], reader: OutsideTicketReader, signal: AbortSignal, connectionId: string,
+  hasTeam: HasTeam, diagnostics: MayStartOptions["diagnostics"], answers: Map<string, ReturnType<ReturnType<typeof ticketNaming>["named"]>>): Promise<boolean> {
+  let reads: Awaited<ReturnType<OutsideTicketReader["readTickets"]>>["reads"];
+  try {
+    ({ reads } = await reader.readTickets(names, signal));
+  } catch (error) {
+    diagnostics(error);
+    return false;
+  }
+  for (const name of names) {
+    const answer = reads.get(name);
+    if (answer?.kind !== "answered") continue;
+    if (answer.ticket !== null) answers.set(name, { kind: "issue", issueRef: { connectionId, externalId: answer.ticket.issueId } });
+    else if (hasTeam(connectionId, name.slice(0, name.lastIndexOf("-")))) answers.set(name, { kind: "no-ticket" });
+  }
+  return true;
+}
+
+type PlanViews = Readonly<{ views: ReturnType<typeof planView>[]; doubt: string | null }>;
+type PlanDoubtOptions = Readonly<{
+  viewsOfPlans: (found: MayStartAnswer | undefined) => PlanViews; found: MayStartAnswer | undefined; known: Known;
+  reader: OutsideTicketReader; signal: AbortSignal; connectionId: string; hasTeam: HasTeam; diagnostics: MayStartOptions["diagnostics"];
+  freshAnswers: Map<string, ReturnType<TicketNaming["named"]>>; readings: readonly (PlanReading | undefined)[]; judge: Judge; meter: Meter;
+}>;
+
+async function answerPlanDoubt({ viewsOfPlans, known, reader, signal, connectionId, hasTeam, diagnostics, freshAnswers, readings, judge, meter, ...initial }: PlanDoubtOptions): Promise<MayStartAnswer | undefined> {
+  let { found } = initial;
+  let { views, doubt } = meter(() => viewsOfPlans(found));
+  const unknown = [...new Set(views.flatMap(({ unknownNames }) => unknownNames.map((name) => name.toUpperCase())))];
+  if (doubt === "ticket-not-read" && unknown.length > 0) {
+    if (known.hold !== undefined) return known.hold;
+    const answered = await readUnknownNames(unknown, reader, signal, connectionId, hasTeam, diagnostics, freshAnswers);
+    if (!answered) return mayStartNotRead(views.find(({ unknown }) => unknown)?.reason ?? doubt);
+    found = await judgeResolvedPlans(readings, judge, found);
+    if (found !== undefined && found.kind !== "ready") return found;
+    ({ views, doubt } = meter(() => viewsOfPlans(found)));
+  }
+  if (doubt !== null) return mayStartNotRead(doubt === "ticket-not-read" ? views.find(({ doubled, unknown }) => doubled || unknown)?.reason ?? doubt : doubt);
+  return found;
+}
+
+async function judgeResolvedPlans(readings: readonly (PlanReading | undefined)[], judge: Judge, found: MayStartAnswer | undefined): Promise<MayStartAnswer | undefined> {
+  for (const reading of readings) {
+    if (reading?.kind !== "read") continue;
+    const result = await judge(reading.snapshot, reading.source!);
+    if (result === undefined) continue;
+    if (isHold(result)) return result;
+    if (found === undefined || found.kind === "ready") found = result;
+  }
+  return found;
+}
 
 /**
  * What the plans that name the ticket say together with `found`: the first hold, else the first doubt, else ready.

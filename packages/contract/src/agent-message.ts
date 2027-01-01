@@ -1,4 +1,6 @@
 import { z } from "zod";
+import { liveFaultSchema, type LiveFault } from "./director-inbox.ts";
+import type { AgentMessageResultMessage } from "./generated/types.ts";
 
 export const AGENT_MESSAGE_ID_CONFLICT = "this ID was used before, by another message or from another pane, and that one may have arrived; nothing was typed now; to send this text, leave the ID out";
 export const AGENT_MESSAGE_MAX_BYTES = 80_000;
@@ -11,6 +13,7 @@ export const agentSendToolInputSchema = z.object({
   question: z.boolean().optional(),
   id: z.string().min(1).optional(),
   text: z.string(),
+  urgent: liveFaultSchema.optional(),
 });
 
 const quotePosix = (word: string): string => `'${word.replaceAll("'", "'\\''")}'`;
@@ -20,6 +23,7 @@ type AgentSendCommandTarget = Readonly<{
   machine?: string | undefined;
   question?: boolean | undefined;
   id?: string | undefined;
+  urgent?: LiveFault | undefined;
 }>;
 
 /** Builds the `cairn agent send` shell line with safe quoting, shared by the command and MCP tool. */
@@ -35,6 +39,7 @@ export function formatAgentSendCommand(
     ...(target.machine === undefined ? [] : [quote(`--machine=${target.machine}`)]),
     ...(target.question === true ? ["--question"] : []),
     ...(target.id === undefined ? [] : [quote(`--id=${target.id}`)]),
+    ...(target.urgent === undefined ? [] : [quote(`--urgent=${target.urgent.kind}`), quote(`--reason=${target.urgent.reason}`)]),
     ...(target.agent === undefined ? [] : ["--", quote(target.agent)]),
   ].join(" ");
 }
@@ -44,11 +49,13 @@ export type AgentMessageAnswer = Readonly<{
   reason?: string | undefined;
   target?: Readonly<{ name: string; machine: string }> | undefined;
   unsearched?: readonly string[] | undefined;
+  urgentPrompt?: AgentMessageResultMessage["urgentPrompt"];
 }>;
 
 type AgentMessageTarget = Readonly<{
   agent?: string | undefined;
   machine?: string | undefined;
+  urgent?: LiveFault | undefined;
 }>;
 
 type AgentMessageFollowUp = Readonly<{
@@ -69,7 +76,13 @@ export function formatAgentMessageAnswer(
   const missed = answer.unsearched ?? [];
   const unsearched = missed.length === 0 || answer.reason?.includes("not searched:") ? "" : `; not searched: ${missed.join(", ")}`;
   const why = answer.reason === undefined ? "" : `: ${answer.reason}`;
-  if (answer.outcome === "delivered") return `delivered to ${who}${unsearched}`;
+  if (answer.outcome === "delivered") {
+    if (answer.urgentPrompt === undefined) {
+      if (askedTarget.urgent === undefined) return `delivered to ${who}${unsearched}`;
+      return `Saved in the inbox for ${who}${unsearched}. Urgent prompt state unknown${why}.`;
+    }
+    return `Saved in the inbox for ${who}${unsearched}. Urgent prompt ${answer.urgentPrompt}.`;
+  }
   if (answer.outcome === "refused") return `refused, nothing typed to ${who}${why}${unsearched}`;
   if (answer.reason === AGENT_MESSAGE_ID_CONFLICT) return `not confirmed for ${who}${why}`;
   return answer.outcome === "pending"

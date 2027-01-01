@@ -47,6 +47,16 @@ const chip = (rowHtml: string) => /<span class="tracked-issues__state">(?:<a[^>]
 const lanes = (html: string) => [...html.matchAll(/<section aria-label="([^"]+)" class="group-box tracked-issues__lane">/gu)].map((match) => match[1]);
 const rowKeys = (html: string) => [...html.matchAll(/data-row="([^"]+)"/gu)].map((match) => match[1]);
 
+void test("an unmapped ticket shows Unkeeled only when the host flags drift", () => {
+  const base = selected(webV1WorstCasePage);
+  const original = base.members!.find((member) => member.keelDrift) ?? assert.fail("the sample has drift");
+  const issueRef = { connectionId: "linear", externalId: "IDEA-1" };
+  const ticket = { ...original, issueRef, identifier: "IDEA-1", category: "started" as const };
+  const view = (keelDrift: true | undefined) => ({ ...base, members: [{ ...ticket, keelDrift }], assignments: [], taskMapping: [] });
+  assert.match(row(render(view(true)), "IDEA-1"), /Unkeeled/u);
+  assert.doesNotMatch(row(render(view(undefined)), "IDEA-1"), /Unkeeled/u);
+});
+
 void test("the worst case lists its in-flight tickets under their five lanes, outside tickets included", () => {
   const html = render(selected(webV1WorstCasePage));
   assert.deepEqual(lanes(html), ["lane-a", "lane-b", "lane-c", "lane-d", "lane-e"]);

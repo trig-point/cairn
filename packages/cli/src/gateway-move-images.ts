@@ -8,7 +8,8 @@ import { finishMuseImageStages, stageMuseHelperImage } from "./cliproxy-install.
 import { CAIRN_CREATED_LABEL } from "./model-gateway-record.ts";
 import { failedStep, noteStop, refusal, removeThrowaway, type GatewayMoveRefusal } from "./gateway-move-cleanup.ts";
 import { moveClock, type GatewayMoveClock } from "./gateway-move-check.ts";
-import { dockerText, type GatewayMoveContainer, type GatewayMoveSource } from "./gateway-move-source.ts";
+import { dockerText } from "./gateway-move-source.ts";
+import type { GatewayMoveContainer, GatewayMoveSource } from "./gateway-move-source-types.ts";
 import type { DockerStream, ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
 
 const TRIAL_CEILING_MILLISECONDS = 60_000;

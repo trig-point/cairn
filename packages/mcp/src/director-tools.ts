@@ -485,11 +485,12 @@ async function sendAgentMessage(options: SessionToolOptions, input: AgentSendToo
 			machine,
 			question: input.question,
 			id: input.id,
+			urgent: input.urgent,
 		}, "PATH_TO_TEXT_FILE");
 		const text = `[pane-proof-needed] Put the message text in a file first, then run \`${command}\`.`;
 		return input.id === undefined ? {...line(text), isError: true as const} : withId(text, true);
 	}
-	const target = {agent: toParent ? undefined : agent, machine};
+	const target = {agent: toParent ? undefined : agent, machine, urgent: input.urgent};
 	const format = (answered: AgentMessageAnswer) => withId(
 		formatAgentMessageAnswer(answered, target, AGENT_SEND_FOLLOW_UP),
 		answered.outcome === "refused" || answered.outcome === "not-confirmed",
@@ -506,6 +507,7 @@ async function sendAgentMessage(options: SessionToolOptions, input: AgentSendToo
 			question: input.question === true,
 			...(toParent ? {parent: true} : {agent: agent!}),
 			...(machine === undefined ? {} : {machine}),
+			...(input.urgent === undefined ? {} : {urgent: input.urgent}),
 			text: input.text,
 			senderRef: {kind: "pane", value: paneId},
 		}),
@@ -1484,6 +1486,7 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 		title: "Send a message to another agent",
 		description: "Sends a message to another agent on any machine, the same as cairn agent send. " +
 			"Give text and either agent (with optional machine) or parent, plus optional question and id. " +
+			"Use urgent only when something live is broken now. " +
 			"Give your own id if you may have to repeat, because an interrupted call shows none. " +
 			"A pending message is held by the host and must not be sent again; repeat only with the same text, options and id to check delivery.",
 		inputSchema: agentSendToolInputSchema,

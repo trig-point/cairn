@@ -34,7 +34,7 @@ import {
   type PageClassChanges,
 } from "@cairn/contract/tracked-work-page";
 import { findOrchestrator, ROSTER_NOT_CURRENT, type FleetReading } from "./tracked-work-owners.ts";
-import { checkKeel, currentKeelReads, currentKeelSnapshot, hasPlan, isPlanMissing, keelObservation, keelSnapshot, planReads, type KeelCheckInput } from "./tracked-work-keel-notes.ts";
+import { checkKeel, currentKeelReads, currentKeelSnapshot, hasPlan, isPlanMissing, keelObservation, keelSnapshot, membersOutsidePlan, planReads, type KeelCheckInput } from "./tracked-work-keel-notes.ts";
 import { confirmedMembers, deriveAttention, type AssignmentClaim, type Attention } from "./tracked-work-attention.ts";
 import { deriveTrackedWork, isCurrentRead, isOpen, keelLinkUnreadable, keelSourceOf, issueKeyOf, isClosedByArchive, newestConfirmed, refKey, type IssueKey, type ItemEvidence } from "./tracked-work-state.ts";
 import { linearUuid, requestKey } from "./tracked-work-keys.ts";
@@ -1124,23 +1124,15 @@ function keelView(snapshot: ResolvedPlan | null, present: readonly PresentMember
       openCriticalPath: plan.openCriticalPath.map(({ task }) => task),
     },
     taskMapping,
-    notInKeel: membersOutsideKeel(snapshot.tasks, present ?? [], () => namedElsewhere).map((member) => member.issueRef),
+    notInKeel: membersOutsidePlan(snapshot.tasks, present ?? [], () => namedElsewhere).map((member) => member.issueRef),
   };
-}
-
-/** Open members whose identifier no keel task names as a ticket, in membership order: the board's "outside the keel" set. */
-function membersOutsideKeel(tasks: readonly ResolvedTask[], present: readonly PresentMember[], namedElsewhere?: () => ReadonlySet<IssueKey> | undefined): PresentMember[] {
-  const mapped = new Set(tasks.flatMap(({ issue }) => issue === null ? [] : [refKey(issue)]));
-  const candidates = present.filter((member) => !mapped.has(refKey(member.issueRef)) && isOpen(member.category));
-  const elsewhere = candidates.length === 0 ? undefined : namedElsewhere?.();
-  return elsewhere === undefined ? candidates : candidates.filter(({ issueRef }) => !elsewhere.has(issueKeyOf(issueRef)));
 }
 
 export type OutsideKeelMember = Readonly<{ issueRef: ExternalRef; key: string; title: string; category: PresentMember["category"] }>;
 export type OutsideKeel =
   | Readonly<{ kind: "no-keel" }>
   | Readonly<{ kind: "unconfirmed" }>
-  | Readonly<{ kind: "confirmed"; source: KeelSource; projectName: string; members: readonly OutsideKeelMember[] }>;
+  | Readonly<{ kind: "confirmed"; source: KeelSource; projectName: string; members: readonly OutsideKeelMember[]; blockers: readonly OutsideKeelMember[] }>;
 
 /**
  * The project's open tickets outside its keel, as the board counts them, only when the keel and membership reads are
@@ -1153,9 +1145,12 @@ export function outsideKeel(item: TrackedItem, evidence: ItemEvidence, resolve: 
   const keel = keelObservation(item, evidence) ?? { outcome: "unread" };
   const reads = currentKeelReads({ keel, membership: evidence.membership[0] ?? { outcome: "unread" }, now, staleAfterMs });
   if (reads.kind !== "current" || project?.outcome !== "read") return { kind: "unconfirmed" };
-  const members = membersOutsideKeel(resolve(reads.keel, reads.present).tasks, reads.present, namedElsewhere)
+  const blockers: OutsideKeelMember[] = [];
+  const members = membersOutsidePlan(resolve(reads.keel, reads.present).tasks, reads.present, namedElsewhere, ({ issueRef, identifier, title, category }) => {
+    blockers.push({ issueRef, key: identifier, title, category });
+  })
     .map(({ issueRef, identifier, title, category }) => ({ issueRef, key: identifier, title, category }));
-  return { kind: "confirmed", source, projectName: project.snapshot.name, members };
+  return { kind: "confirmed", source, projectName: project.snapshot.name, members, blockers };
 }
 
 /** Each subject's rows by scope key; the first row for a scope wins, as a scan in input order would find it. */
@@ -1197,11 +1192,12 @@ function sharedDetail(selected: Selected) {
 /** Only the selected project carries members, PRs and notes, all keyed to the current membership's completions. */
 function projectDetail(selected: Selected): ProjectDetail {
   const { notInKeel, ...shared } = sharedDetail(selected);
+  const drift = new Set(notInKeel.map(refKey));
   const { present, delivery } = selected;
   const pullRequests = delivery.flatMap(({ pullRequests: rows }) => rows);
   return {
     ...shared,
-    members: present === null ? null : present.map((member, index) => selectedMember(selected, member, delivery[index]!.stage)),
+    members: present === null ? null : present.map((member, index) => selectedMember(selected, member, delivery[index]!.stage, drift)),
     keelNotes: { notInKeel },
     pullRequests,
     notes: [
@@ -1211,10 +1207,11 @@ function projectDetail(selected: Selected): ProjectDetail {
   };
 }
 
-function selectedMember(selected: Selected, member: PresentMember, stage: PageMember["stage"]): PageMember {
+function selectedMember(selected: Selected, member: PresentMember, stage: PageMember["stage"], drift: ReadonlySet<string>): PageMember {
   const pullRequests = selected.startedPrRows.get(refKey(member.issueRef));
   const earlier = selected.derived.planned.get(refKey(member.issueRef))?.map(({ task, ticket }) => ({ task, ...(ticket === null ? {} : { ticket }) }));
-  const row = { ...pageMember(member, stage, selected.byRef, selected.blockerState, selected.readAt, selected.blockerLookup), ...(earlier === undefined ? {} : { earlierTasks: earlier }), ...pullRequests?.length ? { pullRequests } : {} };
+  const row = { ...pageMember(member, stage, selected.byRef, selected.blockerState, selected.readAt, selected.blockerLookup), ...(earlier === undefined ? {} : { earlierTasks: earlier }), ...pullRequests?.length ? { pullRequests } : {},
+    ...(drift.has(refKey(member.issueRef)) ? { keelDrift: true as const } : {}) };
   return selected.keel !== null && isOpen(member.category) && selected.namedElsewhere.has(issueKeyOf(member.issueRef))
     ? { ...row, inAnotherKeel: true }
     : row;
@@ -1222,6 +1219,7 @@ function selectedMember(selected: Selected, member: PresentMember, stage: PageMe
 
 function summaryDetail(selected: Selected): SummaryDetail {
   const { notInKeel, ...shared } = sharedDetail(selected);
+  const drift = new Set(notInKeel.map(refKey));
   const { present, delivery } = selected;
   const named = new Set([...shared.taskMapping, ...shared.assignments, ...shared.asks, ...(shared.nextStep === null ? [] : [shared.nextStep])]
     .flatMap(({ issueRef }) => (issueRef === null ? [] : [refKey(issueRef)])));
@@ -1239,7 +1237,7 @@ function summaryDetail(selected: Selected): SummaryDetail {
     ...(open.size === 0 ? {} : { openPullRequests: [...open.values()] }),
     members: present === null ? null : present.flatMap((member, index) => {
       const key = refKey(member.issueRef);
-      if (member.category !== "completed" || named.has(key)) return [selectedMember(selected, member, delivery[index]!.stage)];
+      if (member.category !== "completed" || named.has(key)) return [selectedMember(selected, member, delivery[index]!.stage, drift)];
       if (!retained.has(key)) return [];
       const link = pageMember(member, delivery[index]!.stage, selected.byRef, selected.blockerState, selected.readAt, selected.blockerLookup);
       delete link.classChanges;

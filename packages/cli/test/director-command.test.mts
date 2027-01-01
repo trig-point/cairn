@@ -285,7 +285,8 @@ void test("agent inbox reads pages and acknowledges IDs through the caller pane"
     senderName: "sender", senderMachine: "member", question: false, text: "Please check this",
     postedAt: timestamp, readAt: null, ackedAt: null, wakeProblem: null,
   } as const;
-  const page = { kind: "entries", entries: [entry], hasMore: true, nextCursor: "next-page" } satisfies AgentInboxResultMessage["result"];
+  const urgentEntry = { ...entry, id: "entry-2", seq: 2, urgent: { kind: "live-fault", reason: "The live service is down" } };
+  const page = { kind: "entries", entries: [entry, urgentEntry], hasMore: true, nextCursor: "next-page" } satisfies AgentInboxResultMessage["result"];
   const calls: AgentInboxRequestMessage[] = [];
   const host = await startFakePlane({ statuses: [], path: "/lane", agentInboxReplies: request => {
     calls.push(request);
@@ -301,6 +302,7 @@ void test("agent inbox reads pages and acknowledges IDs through the caller pane"
   for (const field of ["lanes", "normal", "sender", timestamp, entry.id, entry.text, "next-page"]) {
     assert.ok(human.stdout.includes(field), field);
   }
+  assert.match(human.stdout, /entry-2\nUrgent \(live-fault\): The live service is down\nPlease check this/u);
   const filtered = await inbox(context, environment, "read", "--box", "orchestrators");
   assert.equal(filtered.code, 0, filtered.stderr);
   assert.match(filtered.stdout, /cairn agent inbox read --box=orchestrators --cursor=next-page/u);

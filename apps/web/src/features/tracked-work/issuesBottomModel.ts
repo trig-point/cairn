@@ -46,14 +46,15 @@ export const listedGroups = (keel: Keel | null) => {
 /** Open and not started: the Issues view lists started tickets with no lane under its lanes. */
 const notStarted = (member: PageMember) => member.category !== "completed" && member.category !== "canceled" && member.category !== "started";
 
-/** Open tickets outside this and other keels without a lane, and completed tickets outside this keel. */
-export function outsideKeel(detail: ProjectDetail): { openUnassigned: readonly PageMember[]; completed: readonly PageMember[] } {
+export function outsideKeel(detail: ProjectDetail): { openUnassigned: readonly PageMember[]; otherUnassigned: readonly PageMember[]; completed: readonly PageMember[] } {
   const members = detail.members ?? [];
   const mapped = new Set(detail.taskMapping.map((entry) => refKey(entry.issueRef)));
   const assigned = new Set(detail.assignments.flatMap((entry) => (entry.issueRef ? [refKey(entry.issueRef)] : [])));
   const outside = members.filter((member) => !mapped.has(refKey(member.issueRef)));
+  const unassigned = outside.filter((member) => notStarted(member) && !assigned.has(refKey(member.issueRef)));
   return {
-    openUnassigned: outside.filter((member) => member.inAnotherKeel !== true && notStarted(member) && !assigned.has(refKey(member.issueRef))),
+    openUnassigned: unassigned.filter((member) => detail.keel === null ? member.inAnotherKeel !== true : member.keelDrift === true),
+    otherUnassigned: detail.keel === null ? [] : unassigned.filter((member) => member.keelDrift !== true),
     completed: outside.filter((member) => member.category === "completed"),
   };
 }
@@ -66,16 +67,17 @@ export const readyTicketOf = ({ readyTickets }: ProjectDetail, task: string | nu
 export function readyWithoutRow(detail: ProjectDetail): ReadyTicket[] {
   const { keel } = detail;
   const groups = [...Object.values(listedGroups(keel)).flat(), ...(keel === null ? [] : inFlightElsewhere(keel))];
+  const { openUnassigned, otherUnassigned } = outsideKeel(detail);
   const shown = new Set([...groups.flatMap(({ tasks }) => tasks.map(({ task }) => readyTicketOf(detail, task, null))),
-    ...outsideKeel(detail).openUnassigned.map(({ issueRef }) => readyTicketOf(detail, null, issueRef))]);
+    ...[...openUnassigned, ...otherUnassigned].map(({ issueRef }) => readyTicketOf(detail, null, issueRef))]);
   return (detail.readyTickets ?? []).filter((ticket) => !shown.has(ticket));
 }
 
-/** Whether Other open issues lists anything: a keel task that is ready, waiting, not read or not found, one in flight in another project, an open ticket outside the keel with no lane, or a ready ticket without a row. */
 export function hasOtherOpen(detail: ProjectDetail): boolean {
   const keel = detail.keel;
+  const { openUnassigned, otherUnassigned } = outsideKeel(detail);
   return Object.values(listedGroups(keel)).some((groups) => groups.length > 0) || (keel !== null && inFlightElsewhere(keel).length > 0)
-    || outsideKeel(detail).openUnassigned.length > 0 || readyWithoutRow(detail).length > 0;
+    || openUnassigned.length > 0 || otherUnassigned.length > 0 || readyWithoutRow(detail).length > 0;
 }
 
 /** Each mapped ticket's delivery stage by keel task; a task whose ticket is not loaded has none. */

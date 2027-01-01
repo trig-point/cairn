@@ -295,7 +295,7 @@ export function judgeStarts(file: string, readLog: () => string, readAllowances:
   // Nobody can measure or keep a count for a suite that no Windows CI job runs.
   if (entry === undefined && UNMEASURED_SUITES.test(file)) return {};
   const limit = entry?.count ?? 1;
-  if (count > limit) return { failure: `${file} started powershell.exe ${count} times; its allowance is ${limit}. Share one PowerShell session between the cases, or use withIsolatedPowerShell and add an entry to ${STARTS_ALLOWANCES}.${listStarts(lines)}` };
+  if (count > limit) return { failure: `${file} started powershell.exe ${count} times; its allowance is ${limit}. Cases outside withSharedPowerShell already share one PowerShell session for the whole process, and each withSharedPowerShell call starts another. Put every case of a file inside one call, or use no call at all. Or use withIsolatedPowerShell and add an entry to ${STARTS_ALLOWANCES}.${listStarts(lines)}` };
   if (entry !== undefined && count < limit && !filtered) return { notice: `${file} started powershell.exe ${count} times; ${count < 2 ? "remove its entry from" : `lower its entry of ${limit} in`} ${STARTS_ALLOWANCES}.` };
   return {};
 }

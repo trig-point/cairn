@@ -157,7 +157,7 @@ function setup(context: TestContext, world: World, storedType: "completed" | "st
     const ticket = world.tickets[String(key)];
     return ticket === undefined ? undefined : typeof ticket === "string" ? { type: ticket, project: "board" as const } : ticket;
   };
-  const linear = fakeLinear({ issues: [], workspace: { urlKey: "acme", teams: ["CAI"] }, respond: (call: Call) => {
+  const linear = fakeLinear({ issues: [], workspace: { urlKey: "acme", teams: ["CAI", "FAKE"] }, respond: (call: Call) => {
     const { name, variables } = call;
     if (name === "TicketByKey") {
       const ticket = ticketOf(variables.id);
@@ -282,6 +282,52 @@ const waitsForBlocker = { kind: "waits-for-blocker", blockers: ["CAI-8"] };
 const waitsForForm = { kind: "waits-for-event", event: "the signed form", heldBy: "ticket" };
 const planned: Rows = [{ task: "1.1", ticket: "CAI-1" }, { task: "1.2", ticket: "CAI-2", dependsOn: ["1.1"] }];
 
+void test("unknown plan names are read together only when needed", async (context) => {
+  const asked = planned[1]!.ticket!;
+  const plans = { "board-plan": [{ task: "1.1", ticket: "FAKE-101" }], "other-plan": [{ task: "2.1", ticket: "FAKE-102" }] };
+  const world: World = { tickets: { [asked]: "unstarted", "FAKE-101": "unstarted", "FAKE-102": "unstarted" }, plans };
+  for (const [name, change, expected, batches] of [
+    ["other tickets", "other", { kind: "ready" }, [["FAKE-101", "FAKE-102"]]],
+    ["missing tickets", "missing", { kind: "ready" }, [["FAKE-101", "FAKE-102"]]],
+    ["missing ticket from an unknown team", "unknown-team", notRead("Plan of board, acme/app openspec/changes/board-plan/tasks.md: ticket not read"), [["GONE-101"]]],
+    ["failed read", "failed", notRead("Plan of board, acme/app openspec/changes/board-plan/tasks.md: ticket not read"), [["FAKE-101", "FAKE-102"]]],
+    ["thrown read", "throw", notRead("Plan of board, acme/app openspec/changes/board-plan/tasks.md: ticket not read"), [["FAKE-101", "FAKE-102"]]],
+    ["same ticket", "same", { kind: "waits-for-event", event: "a key", heldBy: "plan" }, [["FAKE-101", "FAKE-102"]]],
+    ["ticket held", "held", waitsForForm, []],
+    ["ticket ready", "ready", { kind: "ready" }, []],
+  ] as const) {
+    await context.test(name, async (context) => {
+      const current = change === "same" ? { ...world, plans: { ...plans, "board-plan": [{ ...plans["board-plan"][0]!, waitsFor: "a key" }] } }
+        : change === "held" ? { ...world, holds: { [asked]: waiting } }
+        : change === "unknown-team" ? { ...world, plans: { "board-plan": [{ task: "1.1", ticket: "GONE-101" }], "other-plan": [] } }
+        : change === "ready" ? { ...world, plans: { ...plans, "board-plan": [{ task: "1.1", ticket: asked }] } } : world;
+      const run = setup(context, current);
+      const stored = run.store.outsideTickets("work");
+      const original = run.driver.readTickets.bind(run.driver);
+      const calls: string[][] = [];
+      run.driver.readTickets = async (keys, signal) => {
+        calls.push([...keys]);
+        if (change === "throw") throw new Error("read failed");
+        const result = await original(keys, signal);
+        const reads = new Map(result.reads);
+        if (change === "unknown-team") assert.deepEqual(reads.get("GONE-101"), { kind: "answered", ticket: null });
+        for (const key of keys) {
+          const entry = reads.get(key);
+          if (change === "failed") reads.set(key, { kind: "failed", reason: "failed" });
+          if (change === "missing") reads.set(key, { kind: "answered", ticket: null });
+          if (change === "same" && key === "FAKE-101" && entry?.kind === "answered" && entry.ticket !== null) {
+            reads.set(key, { kind: "answered", ticket: { ...entry.ticket, issueId: `uuid-${asked}` } });
+          }
+        }
+        return { ...result, reads };
+      };
+      assert.deepEqual(await run.ask(asked), expected, name);
+      assert.deepEqual(calls, batches, name);
+      assert.deepEqual(run.store.outsideTickets("work"), stored, name);
+    });
+  }
+});
+
 void test("a ticket wait after metadata holds a planned task without waitsFor", async (context) => {
   const run = setup(context, {
     tickets: { "CAI-1": "completed", "CAI-2": "unstarted" },
@@ -350,7 +396,7 @@ const brokenPlanCases: readonly (readonly [string, World, unknown])[] = [
   ["a moved link returns to an accepted plan without the ticket", { tickets: unplannedTicket, plans: { "board-plan": [], "new-plan": brokenOtherPlan }, otherLinks: [`${LINK}/new-plan`], storedOther: ["CAI-2"], formerOther: "new-plan" }, { kind: "ready" }],
   ["a newly added link points to a malformed plan", { tickets: unplannedTicket, plans: { "board-plan": [], "new-plan": brokenOtherPlan }, otherLinks: [`${LINK}/new-plan`], storedNoOtherPlan: true }, notRead("Plan of other, acme/app openspec/changes/new-plan/tasks.md: keel-rejected:duplicate-ticket")],
   ["a failed link read after a project had no plan", { tickets: unplannedTicket, plans: { "board-plan": [] }, otherLinks: "refused", storedNoOtherPlan: true }, { kind: "ready" }],
-  ["an unresolved name in the last accepted plan", { tickets: unplannedTicket, plans: unplannedWithBrokenOther, storedOther: ["CAI-999"] }, otherPlanFailure],
+  ["a missing ticket in the last accepted plan", { tickets: unplannedTicket, plans: unplannedWithBrokenOther, storedOther: ["CAI-999"] }, { kind: "ready" }],
 ];
 for (const [name, world, expected] of brokenPlanCases) {
   void test(name, async (context) => assert.deepEqual(await setup(context, world).ask("CAI-2"), expected));
@@ -452,11 +498,11 @@ async function parityResult(run: ReturnType<typeof setup>, inputs: ReturnType<ty
   assert.ok(boardPlan !== undefined, `${ownPlan}, ${otherPlan}`);
   const answer = await run.ask("CAI-2") as MayStartAnswer;
   if (ownPlan === "never" && otherPlan === "ready") assert.deepEqual(answer, notRead("Plan of board, acme/app openspec/changes/board-plan/tasks.md: keel-unavailable"));
-  if (ownPlan === "empty" && otherPlan === "read-unknown") assert.deepEqual(answer, notRead("Plan of other, acme/app openspec/changes/other-plan/tasks.md: ticket not read"));
+  if (ownPlan === "empty" && otherPlan === "read-unknown") assert.deepEqual(answer, { kind: "ready" });
   const result = [ownPlan, otherPlan, "doubt" in boardPlan ? "not-read" : "ready", answer.kind];
 
   const hasFreshDifference = ownPlan === "without" || ownPlan === "empty";
-  const mayStartAnswer = otherPlan === "live-key" && hasFreshDifference ? "ready" : otherPlan === "live-move" && hasFreshDifference ? "not-read" : boardAnswer;
+  const mayStartAnswer = ["live-key", "unknown", "read-unknown"].includes(otherPlan) && hasFreshDifference ? "ready" : otherPlan === "live-move" && hasFreshDifference ? "not-read" : boardAnswer;
   return { result, expected: [ownPlan, otherPlan, boardAnswer, mayStartAnswer] };
 }
 
