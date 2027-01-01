@@ -349,6 +349,10 @@ export class SpawnRelay {
     if (unmanaged) return signal.aborted ? "profile-unverified" : null;
     return frame.kind === "muse" || frame.kind === "gemini" || frame.resumeSessionId !== undefined ? null : await this.approveProfile(frame.profile, signal);
   }
+  private profileRefusal(code: ProfileSpawnRefusal | "profile-busy", nodeId: string, signal: AbortSignal): SpawnRelayReply {
+    if (code === "profile-busy" && !signal.aborted) this.#options.onDiagnostic?.(new Error(`Start on ${nodeId} refused: profile read busy`));
+    return relayRefusal(code, "", NOT_DISPATCHED);
+  }
   public async relay(source: string, request: ConnectorAgentSpawnFrame, sourceSignal: AbortSignal): Promise<SpawnRelayReply> {
     const heldNode = this.#options.updateHeldOn?.();
     if (heldNode !== undefined && (source !== heldNode || request.startOnly !== true)) {
@@ -642,8 +646,7 @@ export class SpawnRelay {
       if (claim !== undefined && "reply" in claim) return { ...spawnFacts(claim.reply), outcome: "delivery-unconfirmed" };
       const unmanaged = isUnmanagedRelayStart(frame);
       const identity = await this.relayIdentity(frame, unmanaged, signal);
-      if (identity === "profile-busy" && !sourceSignal.aborted) this.#options.onDiagnostic?.(new Error(`Start on ${frame.nodeId} refused: profile read busy`));
-      if (typeof identity === "string") return relayRefusal(identity, "", NOT_DISPATCHED);
+      if (typeof identity === "string") return this.profileRefusal(identity, frame.nodeId, sourceSignal);
       const parent = frame.parentName === undefined ? undefined : this.findNamedParent(source, frame.nodeId, frame.parentName, frame.parentNode);
       if (typeof parent === "string") return relayRefusal("parent-not-found", parent, NOT_DISPATCHED);
       handedToHandler = true;
