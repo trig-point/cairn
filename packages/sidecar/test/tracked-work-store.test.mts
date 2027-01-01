@@ -56,6 +56,32 @@ function begin<Scope extends RefreshScope>(store: TrackedWorkStore, subject: Ext
   return begun.ticket;
 }
 
+function countedObservations(context: TestContext) {
+  let database: DatabaseSync;
+  const counts = { keys: 0, rows: 0 };
+  const path = scratch(context, () => store.close());
+  const store = openStore(path, { databaseFactory: (file) => {
+    database = new DatabaseSync(file);
+    const prepare = database.prepare.bind(database);
+    database.prepare = (sql) => {
+      const statement = prepare(sql);
+      if (sql.startsWith("SELECT connection_id, external_id, scope_key, sequence FROM observations")) {
+        const all = statement.all.bind(statement);
+        statement.all = (...parameters: SQLInputValue[]) => { counts.keys += 1; return all(...parameters); };
+      }
+      if (sql.startsWith("SELECT * FROM observations WHERE role = ?")) {
+        const get = statement.get.bind(statement);
+        const all = statement.all.bind(statement);
+        statement.get = (...parameters: SQLInputValue[]) => { counts.rows += 1; return get(...parameters); };
+        statement.all = (...parameters: SQLInputValue[]) => { counts.rows += 1; return all(...parameters); };
+      }
+      return statement;
+    };
+    return database;
+  } });
+  return { store, database: database!, counts };
+}
+
 function itemId(result: ReturnType<TrackedWorkStore["register"]>): string {
   assert.equal(result.kind, "registered");
   return result.itemId;
@@ -265,6 +291,65 @@ void test("successive project reads reuse unchanged observation rows", (context)
   for (const subject of subjects) assert.equal(store.withObservationRows(() => stored(store.readObservation(subject, scope))).lastGood?.snapshot.name, project.name);
   assert.equal(store.withObservationRows(() => stored(store.readObservation(subjects[0]!, scope))).lastGood?.snapshot.name, project.name);
   assert.equal(reads, 1);
+});
+
+void test("unchanged grouped reads skip observation rows and keys", (context) => {
+  const { store, counts } = countedObservations(context);
+  const subject = ref("PROJ-1");
+  const scope = { role: "project" } as const;
+  assert.equal(store.commitRefresh(begin(store, subject, scope), read(project)).kind, "accepted");
+  const grouped = () => stored(store.withObservationRows(() => store.readObservation(subject, scope))).lastGood?.snapshot.name;
+  assert.equal(grouped(), project.name);
+  counts.keys = 0;
+  counts.rows = 0;
+  assert.equal(grouped(), project.name);
+  assert.equal(grouped(), project.name);
+  assert.deepEqual(counts, { keys: 0, rows: 0 });
+});
+
+void test("an unrelated local write checks observation keys", (context) => {
+  const { store, counts } = countedObservations(context);
+  const subject = ref("PROJ-1");
+  const scope = { role: "project" } as const;
+  assert.equal(store.commitRefresh(begin(store, subject, scope), read(project)).kind, "accepted");
+  const grouped = () => stored(store.withObservationRows(() => store.readObservation(subject, scope))).lastGood?.snapshot.name;
+  assert.equal(grouped(), project.name);
+  assert.equal(store.register(registration("PROJ-2")).kind, "registered");
+  counts.keys = 0;
+  counts.rows = 0;
+  assert.equal(grouped(), project.name);
+  assert.deepEqual(counts, { keys: 1, rows: 0 });
+});
+
+void test("a local observation commit refreshes the next group", (context) => {
+  const { store, counts } = countedObservations(context);
+  const subject = ref("PROJ-1");
+  const scope = { role: "project" } as const;
+  assert.equal(store.commitRefresh(begin(store, subject, scope), read(project)).kind, "accepted");
+  const grouped = () => stored(store.withObservationRows(() => store.readObservation(subject, scope))).lastGood?.snapshot.name;
+  assert.equal(grouped(), project.name);
+  assert.equal(store.commitRefresh(begin(store, subject, scope), read({ ...project, name: "Changed" })).kind, "accepted");
+  counts.keys = 0;
+  counts.rows = 0;
+  assert.equal(grouped(), "Changed");
+  assert.deepEqual(counts, { keys: 1, rows: 1 });
+});
+
+void test("a rolled back local write checks keys and retains committed rows", (context) => {
+  const { store, database, counts } = countedObservations(context);
+  const subject = ref("PROJ-1");
+  const scope = { role: "project" } as const;
+  assert.equal(store.commitRefresh(begin(store, subject, scope), read(project)).kind, "accepted");
+  const grouped = () => stored(store.withObservationRows(() => store.readObservation(subject, scope))).lastGood?.snapshot.name;
+  assert.equal(grouped(), project.name);
+  database.exec("BEGIN");
+  database.prepare("UPDATE observations SET good_snapshot = ?, sequence = sequence + 1").run(JSON.stringify({ ...project, name: "Uncommitted" }));
+  assert.equal(grouped(), "Uncommitted");
+  database.exec("ROLLBACK");
+  counts.keys = 0;
+  counts.rows = 0;
+  assert.equal(grouped(), project.name);
+  assert.deepEqual(counts, { keys: 1, rows: 0 });
 });
 
 void test("a direct observation read selects only its subject", (context) => {

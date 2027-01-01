@@ -293,7 +293,7 @@ type ObservationRows = Readonly<{
   subjects: Map<string, Map<string, ObservationEntry>>;
   parsed: Map<string, ParsedObservation>;
 }>;
-type CachedObservationRows = Readonly<{ version: number; rows: ObservationRows }>;
+type CachedObservationRows = Readonly<{ version: number; changes: number; rows: ObservationRows }>;
 
 export class TrackedWorkStore {
   readonly #database: TrackedWorkDatabase;
@@ -1030,12 +1030,13 @@ export class TrackedWorkStore {
     this.#database.exec("BEGIN");
     try {
       const version = Number(this.#observationStatement("PRAGMA data_version").get()!.data_version);
+      const changes = Number(this.#observationStatement("SELECT total_changes() AS changes").get()!.changes);
       const cached = this.#cachedObservationRows.get(role);
       const rows = cached === undefined || cached.version !== version
         ? this.#loadObservationRows(role, cached?.rows.parsed)
-        : this.#changedObservationRows(role, cached.rows);
+        : cached.changes === changes ? cached.rows : this.#changedObservationRows(role, cached.rows);
       this.#database.exec("COMMIT");
-      this.#cachedObservationRows.set(role, { version, rows });
+      this.#cachedObservationRows.set(role, { version, changes, rows });
       read.set(role, rows);
       return rows;
     } catch (error) {
