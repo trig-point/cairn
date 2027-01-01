@@ -58,7 +58,7 @@ function sessionSender(...[agent, leaseState, sendTransport]: Parameters<typeof 
   return (command) => send(key, inputEpoch(leaseState), command);
 }
 
-export function agentIsIdle(agent: Pick<AgentRow, "assignment" | "liveness" | "questionId" | "background">): boolean {
+function agentIsIdle(agent: Pick<AgentRow, "assignment" | "liveness" | "questionId" | "background">): boolean {
   return agent.assignment === "waiting" && agent.liveness === "idle" && agent.questionId === null && agent.background !== true;
 }
 

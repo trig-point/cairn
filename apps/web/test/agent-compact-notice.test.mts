@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { agentStateSchema, LOCAL_SIGN_IN_PATH, PROTOCOL_VERSION_MAX, PROTOCOL_VERSION_MIN, type ServerMessage } from "@cairn/contract";
+import { agentStateSchema, LOCAL_SIGN_IN_PATH, MODEL_SWITCH_NOTICES, PROTOCOL_VERSION_MAX, PROTOCOL_VERSION_MIN, type ServerMessage } from "@cairn/contract";
 import { chromium, type JSHandle, type Locator, type Page } from "playwright";
 
 import type { CompactNoticeStory } from "./agent-compact-notice-harness.mts";
@@ -160,6 +160,31 @@ void test("Fixed size explains its dimensions at the switch", async () => {
   }
 });
 
+void test("Fixed size words toggle the switch and a separate touch target opens help", async () => {
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
+    page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
+    await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
+    await page.goto(`${sharedWebTestServerUrl()}/`, { waitUntil: "load" });
+    await page.addStyleTag({ url: `${sharedWebTestServerUrl()}/src/styles.css` });
+    const story = await page.evaluateHandle(async (origin) => {
+      const harness = await import(`${origin}/test/agent-compact-notice-harness.mts`) as typeof import("./agent-compact-notice-harness.mts");
+      return harness.mountFixedSize();
+    }, sharedWebTestServerUrl());
+    await page.getByText("Fixed size", { exact: true }).last().tap();
+    assert.deepEqual(await story.evaluate((mounted) => mounted.sent()), [false]);
+    const help = page.getByRole("button", { name: "About fixed size" });
+    const bounds = await help.boundingBox();
+    assert.ok(bounds !== null && bounds.width >= 44 && bounds.height >= 44);
+    await help.tap();
+    await page.getByText("Keeps this terminal 120x40 on every device", { exact: true }).waitFor();
+    assert.deepEqual(await story.evaluate((mounted) => mounted.sent()), [false]);
+  } finally {
+    await browser.close();
+  }
+});
+
 void test("Model shows the reported value through a switch and a refusal", async () => {
   await withCommands(async ({ page, story }) => {
     const model = page.getByRole("combobox", { name: "Model" });
@@ -173,6 +198,7 @@ void test("Model shows the reported value through a switch and a refusal", async
     assert.equal(await page.getByText("Changing model", { exact: true }).count(), 1);
     await story.evaluate((mounted) => mounted.reportModel("sonnet", "unconfirmed"));
     assert.equal(await model.inputValue(), "opus");
+    await page.getByText("Changing model", { exact: true }).waitFor();
     await story.evaluate((mounted) => mounted.reportModel("haiku", "live"));
     await page.getByText("Changing model", { exact: true }).waitFor({ state: "detached" });
     assert.equal(await model.inputValue(), "haiku");
@@ -180,6 +206,111 @@ void test("Model shows the reported value through a switch and a refusal", async
     await story.evaluate((mounted) => mounted.refuse("Not in the model menu"));
     await page.getByText("Not in the model menu", { exact: true }).waitFor();
     assert.equal(await model.inputValue(), "haiku");
+  });
+});
+
+void test("The last model pick settles when its answer matches the previous model", async () => {
+  await withCommands(async ({ page, story }) => {
+    const model = page.getByRole("combobox", { name: "Model" });
+    await story.evaluate((mounted) => mounted.offerSonnet());
+    await model.selectOption("opus");
+    await story.evaluate((mounted) => mounted.deliver());
+    await model.and(page.locator(":enabled")).waitFor();
+    await story.evaluate((mounted) => mounted.reportModel("sonnet", "unconfirmed"));
+    await model.selectOption("sonnet");
+    await story.evaluate((mounted) => mounted.deliver());
+    await model.and(page.locator(":enabled")).waitFor();
+    await story.evaluate((mounted) => mounted.reportModel("sonnet", "live"));
+    assert.equal(await model.inputValue(), "sonnet");
+    assert.equal(await page.getByText("Changing model", { exact: true }).count(), 0);
+    assert.deepEqual(await story.evaluate((mounted) => mounted.sent()), ["/session-model opus", "/session-model sonnet"]);
+  });
+});
+
+void test("Model stays pending when a switch changes or cannot check the default", async () => {
+  await withCommands(async ({ page, story }) => {
+    const model = page.getByRole("combobox", { name: "Model" });
+    for (const reason of [MODEL_SWITCH_NOTICES["default-changed"], MODEL_SWITCH_NOTICES["default-unchecked"]]) {
+      await model.selectOption("opus");
+      await story.evaluate((mounted, text) => mounted.refuse(text), reason);
+      await page.getByText(reason, { exact: true }).waitFor();
+      assert.equal(await model.inputValue(), "opus");
+      assert.equal(await page.getByText("Changing model", { exact: true }).count(), 1);
+      await story.evaluate((mounted) => { mounted.reportModel("sonnet", "unconfirmed"); mounted.reportModel("haiku", "live"); });
+      assert.equal(await model.inputValue(), "haiku");
+      await story.evaluate((mounted) => mounted.nextSession());
+    }
+  });
+});
+
+void test("A reopened page marks the reported model as changing when its feed is unconfirmed", async () => {
+  await withCommands(async ({ page, story }) => {
+    const model = page.getByRole("combobox", { name: "Model" });
+    await story.evaluate((mounted) => { mounted.reportModel("sonnet", "unconfirmed"); mounted.reload(); });
+    assert.equal(await model.inputValue(), "sonnet");
+    assert.equal(await page.getByText("Changing model", { exact: true }).count(), 1);
+    await story.evaluate((mounted) => mounted.reportModel("haiku", "live"));
+    assert.equal(await model.inputValue(), "haiku");
+    assert.equal(await page.getByText("Changing model", { exact: true }).count(), 0);
+  });
+});
+
+void test("Model returns to the reported value after work when no unconfirmed reading arrives", async () => {
+  await withCommands(async ({ page, story }) => {
+    const model = page.getByRole("combobox", { name: "Model" });
+    await model.selectOption("opus");
+    await story.evaluate((mounted) => mounted.deliver());
+    await model.and(page.locator(":enabled")).waitFor();
+    await story.evaluate((mounted) => mounted.work());
+    await story.evaluate((mounted) => mounted.rest());
+    assert.equal(await model.inputValue(), "sonnet");
+    assert.equal(await page.getByText("Model not changed", { exact: true }).count(), 1);
+  });
+});
+
+void test("Model waits for a live feed after work already underway at delivery", async () => {
+  await withCommands(async ({ page, story }) => {
+    const model = page.getByRole("combobox", { name: "Model" });
+    await model.selectOption("opus");
+    await story.evaluate((mounted) => mounted.work());
+    await story.evaluate((mounted) => mounted.deliver());
+    await page.getByText("Changing model", { exact: true }).waitFor();
+    await story.evaluate((mounted) => { mounted.disconnect(); mounted.restOffline(); });
+    assert.equal(await model.inputValue(), "opus");
+    await story.evaluate((mounted) => mounted.connect());
+    assert.equal(await model.inputValue(), "sonnet");
+    assert.equal(await page.getByText("Model not changed", { exact: true }).count(), 1);
+  });
+});
+
+void test("A model alias matches the reported version after work", async () => {
+  await withCommands(async ({ page, story }) => {
+    const model = page.getByRole("combobox", { name: "Model" });
+    await story.evaluate((mounted) => mounted.reportModel("claude-opus-5-6", "live"));
+    await model.selectOption("opus");
+    await story.evaluate((mounted) => mounted.deliver());
+    await model.and(page.locator(":enabled")).waitFor();
+    await story.evaluate((mounted) => { mounted.work(); mounted.rest(); });
+    assert.equal(await model.inputValue(), "claude-opus-5-6");
+    assert.equal(await page.getByText("Model not changed", { exact: true }).count(), 0);
+    assert.equal(await page.getByText("Changing model", { exact: true }).count(), 0);
+  });
+});
+
+void test("Model keeps changing without work, including background work alone", async () => {
+  await withCommands(async ({ page, story }) => {
+    const model = page.getByRole("combobox", { name: "Model" });
+    await model.selectOption("opus");
+    await story.evaluate((mounted) => { mounted.work(); mounted.rest(); });
+    await story.evaluate((mounted) => mounted.deliver());
+    await model.and(page.locator(":enabled")).waitFor();
+    await story.evaluate((mounted) => { mounted.background(); mounted.rest(); });
+    assert.equal(await model.inputValue(), "opus");
+    assert.equal(await page.getByText("Changing model", { exact: true }).count(), 1);
+    assert.equal(await page.getByText("Model not changed", { exact: true }).count(), 0);
+    await story.evaluate((mounted) => mounted.reload());
+    assert.equal(await model.inputValue(), "sonnet");
+    assert.equal(await page.getByText("Changing model", { exact: true }).count(), 0);
   });
 });
 

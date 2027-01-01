@@ -99,7 +99,7 @@ function FixedSizeSwitch({ agent, noticeTarget }: { agent: AgentRow; noticeTarge
   return (
     <>
       <label
-        className="flex h-7 shrink-0 items-center gap-1 text-step--1 text-ink in-data-[agent-header-compact]:h-[var(--spacing-5)]"
+        className="flex h-7 shrink-0 items-center gap-0.5 text-step--1 text-ink in-data-[agent-header-compact]:h-[var(--spacing-5)]"
         title={description}
       >
         <input
@@ -118,10 +118,10 @@ function FixedSizeSwitch({ agent, noticeTarget }: { agent: AgentRow; noticeTarge
           }}
           type="checkbox"
         />
-        <span className="sr-only">Fixed size</span>
+        Fixed size
       </label>
       <Popover>
-        <PopoverTrigger aria-label="About fixed size" className="-ms-1 cursor-pointer underline text-step--1" type="button">Fixed size</PopoverTrigger>
+        <PopoverTrigger aria-label="About fixed size" className="size-4 shrink-0 cursor-pointer underline text-step--1 pointer-coarse:size-11" type="button">?</PopoverTrigger>
         <PopoverContent align="start" className="w-auto p-2 text-step--1">{description}</PopoverContent>
       </Popover>
       {notice === undefined || noticeTarget === null ? null : createPortal(

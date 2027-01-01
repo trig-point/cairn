@@ -34,8 +34,11 @@ export interface CompactNoticeStory {
   refuse(reason: string): void;
   background(): void;
   disconnect(): void;
+  restOffline(): void;
+  connect(): void;
   reportModel(model: string, source: "unconfirmed" | "live"): void;
   emptyModels(): void;
+  offerSonnet(): void;
 }
 
 export function mountCompactNotice(): CompactNoticeStory {
@@ -50,7 +53,7 @@ export function mountCompactNotice(): CompactNoticeStory {
   };
   const idle = { agentKind: "claude", machine: "machine-a", sessionId: "session-1", occurrenceId: "occurrence-a",
     assignment: "waiting", liveness: "idle", questionId: null as string | null, background: false,
-    model: "sonnet", modelSource: "live" as "unconfirmed" | "live" };
+    model: "sonnet", modelSource: "live" as "unconfirmed" | "live", feed: "live" as "live" | "dropped" };
   let agent: typeof idle & Pick<AgentStateMessage, "compactPress"> = idle;
   let reply: Awaited<ReturnType<Extract<CompactControl, { kind: "available" }>["request"]>> = { outcome: "accepted" };
   let compact: CompactControl = { kind: "available", request: (step) => { sent.push(step); return Promise.resolve(reply); } };
@@ -71,11 +74,14 @@ export function mountCompactNotice(): CompactNoticeStory {
     offer: () => { offered = actions; show(); },
     work: () => { agent = { ...agent, assignment: "working", liveness: "live" }; show(); },
     ask: () => { agent = { ...agent, questionId: "question-1" }; show(); },
-    rest: () => { agent = { ...agent, assignment: "waiting", liveness: "idle", questionId: null, background: false }; canSend = true; show(); },
+    rest: () => { agent = { ...agent, assignment: "waiting", liveness: "idle", questionId: null, background: false, feed: "live" }; canSend = true; show(); },
     background: () => { agent = { ...agent, assignment: "working", liveness: "live", background: true }; show(); },
-    disconnect: () => { canSend = false; show(); },
+    disconnect: () => { canSend = false; agent = { ...agent, feed: "dropped" }; show(); },
+    restOffline: () => { agent = { ...agent, assignment: "waiting", liveness: "idle", background: false, feed: "dropped" }; show(); },
+    connect: () => { canSend = true; agent = { ...agent, feed: "live" }; show(); },
     reportModel: (model, modelSource) => { agent = { ...agent, model, modelSource }; show(); },
     emptyModels: () => { models = []; show(); },
+    offerSonnet: () => { models = ["opus", "haiku", "sonnet"]; show(); },
     nextSession: () => { sessions += 1; agent = { ...idle, sessionId: `session-${sessions}` }; show(); },
     sent: () => sent,
     deliver: () => answer?.({ outcome: "delivered" }),
@@ -99,12 +105,14 @@ export function mountDraftSurface(): { refresh(): void } {
   return { refresh };
 }
 
-export function mountFixedSize(): void {
+export function mountFixedSize(): { sent(): readonly boolean[] } {
   const host = document.createElement("div");
   document.body.append(host);
   const props = LeaseYours.args as AgentSurfaceProps;
   const agent = { ...props.agent, paneSize: "kept" as const, cairnAgentId: "agent-a" };
-  createRoot(host).render(createElement(PaneSizeContext.Provider, { value: () => Promise.resolve(true) },
+  const sent: boolean[] = [];
+  createRoot(host).render(createElement(PaneSizeContext.Provider, { value: (_target, fixed) => { sent.push(fixed); return Promise.resolve(true); } },
     createElement(AgentViewRow, { agent, switcherId: "view", view: "chat", onSelect: () => undefined,
       chatTabLabel: "Chat", toolCalls: false, onToolCallsChange: () => undefined })));
+  return { sent: () => sent };
 }

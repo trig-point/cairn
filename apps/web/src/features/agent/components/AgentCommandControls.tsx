@@ -60,7 +60,6 @@ function compactPresentation(press: PressReading, request: RequestState | undefi
   return { compactPending, compactRunning, unavailable, compactOff, retry, notice };
 }
 
-/** The command buttons of the agent header. Key them by the agent's session, so nothing carries over. */
 export function CommandReason({ label, reason }: { label: string; reason: string | undefined }): React.JSX.Element | null {
   if (reason === undefined) return null;
   return <Popover>
@@ -82,6 +81,7 @@ function conversationDisabledReason(blocked: boolean, compactRunning: boolean, c
   return reason ?? (starting ? "Starting" : compactRunning || compactPending ? "Compact in progress" : "Feature unavailable");
 }
 
+/** The command buttons of the agent header. Key them by the agent's session, so nothing carries over. */
 export function AgentCommandControls({ actions, compact, press, reason, asking, noticeTarget }: {
   /** Absent where the agent takes no session command; a run and its notice outlast that. */
   actions: CommandActions | undefined;

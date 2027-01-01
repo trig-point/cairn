@@ -1935,7 +1935,7 @@ export function HeaderCommands({ agent, actions, compact, modelSwitch, canSend, 
         </Button>
       )}
       <AgentModelControl key={`model ${session}`} offer={modelSwitch}
-        reason={reason} model={agent.model} modelSource={agent.modelSource} noticeTarget={noticeTarget} />
+        reason={reason} model={agent.model} modelSource={agent.modelSource} agent={agent} noticeTarget={noticeTarget} />
       {showsCodexSpeed(agent) ? (
           <CodexSpeedControl agent={agent} disabled={reason !== undefined} />
         ) : null}
