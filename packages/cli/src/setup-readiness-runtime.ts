@@ -145,6 +145,20 @@ export function createSetupReadinessRuntime(context: SetupToolContext, createTas
   const capture = (program: string, argumentsList: readonly string[]) => captureProgram(context, program, argumentsList);
   const windowsHolder = () => createWslHolderRuntime(createWslHolderManager(context, createSetupCommandRunner(context), createTaskManager),
     wslHolderSpec(context));
+  const unavailableDocker = async (availability: Readonly<Record<"wsl" | "native", "absent" | "unavailable">>) => {
+    for (const backend of ["wsl", "native"] as const) {
+      if (availability[backend] !== "unavailable") continue;
+      const program = backend === "wsl" ? "wsl.exe" : "docker";
+      const args = backend === "wsl" ? ["--exec", "docker", ...DOCKER_CONTEXT] : DOCKER_CONTEXT;
+      const probe = await withinGatewayReadiness(clock, clock.now() + WSL_HOLDER_START_MILLISECONDS,
+        signal => captureProgram({ ...context, signal }, program, args), false, context.signal);
+      if (probe.exitCode === 127 || (backend === "wsl" && wslDockerPrerequisiteHint({
+        code: probe.exitCode, output: `${probe.stdout}\n${probe.stderr}`,
+      }) !== undefined)) continue;
+      return { state: "unknown" as const, reason: backend === "wsl" ? "Start Docker in WSL, then rerun setup" : "Start Docker, then rerun setup" };
+    }
+    return undefined;
+  };
   const docker = async () => {
     // A configured gateway endpoint is the only engine setup accepts: the current context and WSL are never asked.
     const inspect = async (backend: "native" | "wsl", configured?: string): Promise<Awaited<ReturnType<ReadinessRuntime["docker"]>>> => {
@@ -173,14 +187,8 @@ export function createSetupReadinessRuntime(context: SetupToolContext, createTas
           const located = await findGatewayDocker((program, args, _mode, signal) =>
             captureProgram({ ...context, signal: signal ?? context.signal }, program, args), ids, clock, context.signal);
           if (located.kind === "found") return await inspect(located.backend);
-          if (located.wsl === "unavailable") {
-            const probe = await withinGatewayReadiness(clock, clock.now() + WSL_HOLDER_START_MILLISECONDS,
-              signal => captureProgram({ ...context, signal }, "wsl.exe", ["--exec", "docker", ...DOCKER_CONTEXT]), false, context.signal);
-            const missing = wslDockerPrerequisiteHint({ code: probe.exitCode, output: `${probe.stdout}\n${probe.stderr}`, missing: probe.exitCode === 127 });
-            if (missing === undefined) return { state: "unknown" as const, reason: "Start Docker in WSL, then rerun setup" };
-          } else if (located.native === "unavailable") {
-            return { state: "unknown" as const, reason: "Cannot check native Docker server" };
-          }
+          const unresolved = await unavailableDocker(located);
+          if (unresolved !== undefined) return unresolved;
         }
       }
       const native = await inspect("native", configured);

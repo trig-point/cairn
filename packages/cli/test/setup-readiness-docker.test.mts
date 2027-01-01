@@ -135,7 +135,15 @@ void test("setup selects the Docker holding the recorded gateways and checks tha
   });
   fixture.calls.length = 0;
   assert.equal((await timedOut.docker()).state, "unknown");
-  fixture.wsl = "running";
+  await testContext.test("missing native Docker permits WSL after an empty listing", async () => {
+    fixture = { native: "missing", wsl: "running", calls: [] };
+    assert.equal((await runtime.docker()).backend, "wsl");
+  });
+  await testContext.test("stopped native Docker blocks fallback after an empty WSL listing", async () => {
+    fixture = { native: "stopped", wsl: "running", calls: [] };
+    assert.deepEqual(await runtime.docker(), { state: "unknown", reason: "Start Docker, then rerun setup" });
+  });
+  fixture.native = fixture.wsl = "running";
   fixture.owns = "wsl";
   fixture.calls.length = 0;
   for (const platform of ["darwin", "linux"] as const) {

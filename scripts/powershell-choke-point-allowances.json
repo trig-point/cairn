@@ -3848,7 +3848,7 @@
     },
     "packages/cli/src/setup-readiness-runtime.ts": {
       "count": 20,
-      "reason": "capture in inspect (2); capture in openSsh; captureLoggedToolProcess in captureReadinessProgram; captureReadinessProgram in capture; captureReadinessProgram in createSetupReadinessRuntime; captureReadinessProgram in docker (2); createSetupCommandRunner in createWslHolderManager; createSetupCommandRunner in windowsHolder; createWindowsTaskServiceManager in createSetupReadinessRuntime; createWindowsTaskServiceManager in createWslHolderManager (2); createWindowsTaskServiceManager in windowsHolder; createWslHolderManager in windowsHolder; createWslHolderRuntime in windowsHolder; inspect in docker (3); legacyWindowsTaskDefinitions in holder"
+      "reason": "capture in inspect (2); capture in openSsh; captureLoggedToolProcess in captureReadinessProgram; captureReadinessProgram in capture; captureReadinessProgram in createSetupReadinessRuntime; captureReadinessProgram in docker; captureReadinessProgram in unavailableDocker; createSetupCommandRunner in createWslHolderManager; createSetupCommandRunner in windowsHolder; createWindowsTaskServiceManager in createSetupReadinessRuntime; createWindowsTaskServiceManager in createWslHolderManager (2); createWindowsTaskServiceManager in windowsHolder; createWslHolderManager in windowsHolder; createWslHolderRuntime in windowsHolder; inspect in docker (3); legacyWindowsTaskDefinitions in holder"
     },
     "packages/cli/src/setup-readiness.ts": {
       "count": 6,
