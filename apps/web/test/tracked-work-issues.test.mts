@@ -61,6 +61,8 @@ void test("unclaimed merged tickets follow declared status order and keep their 
     workflow: { statuses: ["Pending deploy", "Verifying", "Done"], problems: [] } };
   const html = render(detail);
   assert.deepEqual(lanes(html), [assignment.lane.name, "No lane", "Pending deploy", "Verifying"]);
+  assert.match(html, /<div class="tracked-issues__lane-head"><span>Pending deploy<\/span>/u);
+  assert.match(html, /<div class="tracked-issues__lane-head"><span>Verifying<\/span>/u);
   assert.deepEqual(rowKeys(html), ["TEST-4", "TEST-3", "TEST-2", "TEST-1"]);
   const pending = { ...waiting, pullRequests: [{ prRef: { connectionId: "github", externalId: "example/project#1" }, name: "example/project#1", url: `https://${GITHUB_HOST}/example/project/pull/1`, state: "open" as const, draft: false, checks: "pending" as const }] };
   assert.match(row(render({ ...detail, members: [pending], assignments: [] }), "TEST-2"), /In CI/u);

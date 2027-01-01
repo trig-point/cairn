@@ -675,7 +675,17 @@ const warningPrStatus = (state: "unread" | "other" | "failed" | "merged" | "clos
   return state === "failed" && "latest" in confirmed ? { ...confirmed, latest: { ...confirmed.latest, outcome: "failed" as const, failure: "unavailable" } } : confirmed;
 };
 
-const expectedPostMerge = (warns: boolean, state: string) => !warns && state !== "open" ? "Waiting" : undefined;
+const expectedPostMerge = (statusName: string, state: string, configured: boolean) =>
+  configured && statusName === "Waiting" && ["merged", "failed"].includes(state) ? "Waiting" : undefined;
+
+const newerStatusRead = (own: Member, statusName: string) => {
+  const reads = evidence([{ ...own, workflowStateName: statusName }]);
+  return { item: item("other"), evidence: { ...reads, membership: reads.membership.map((read) => ({ ...read,
+    confirmed: { ...read.confirmed!, startedAt: iso(1), readAt: iso(1) } })) } };
+};
+
+const workflowForWarning = (configured: boolean, name: string) => configured ? [row({ role: "workflow", repository: KEEL_SOURCE.repository },
+  { version: 1, postMerge: { ...name.startsWith("merge-only") ? {} : { statuses: ["Waiting"] }, onMerge: name.startsWith("list-only") ? "Done" : "Waiting" } })] : [];
 
 void test("a declared post-merge status needs a confirmed merged pull request to avoid the warning", () => {
   const cases = [
@@ -693,24 +703,26 @@ void test("a declared post-merge status needs a confirmed merged pull request to
     ["declared and unread", "Waiting", "unread", true, true],
     ["no workflow file", "Waiting", "merged", false, true],
     ["merged on another ticket", "Waiting", "other", true, true],
+    ["newer project shows post-merge", "Working", "merged", true, false, "Waiting"],
+    ["newer project shows coding", "Waiting", "merged", true, true, "Working"],
   ] as const;
-  for (const [name, statusName, state, configured, warns] of cases) {
+  for (const [name, statusName, state, configured, warns, newerStatus] of cases) {
     const own = { ...member("TEST-2", name.startsWith("real review") ? "review" : "doing"), workflowStateName: statusName };
     const task = { ...KEEL_SNAPSHOT.tasks[1]!, ticket: "TEST-2", dependsOn: [], noPr: null };
     const keel = [row(keelScope, { ...KEEL_SNAPSHOT, tasks: [task] })];
-    const workflow = configured ? [row({ role: "workflow", repository: KEEL_SOURCE.repository },
-      { version: 1, postMerge: { ...name.startsWith("merge-only") ? {} : { statuses: ["Waiting"] }, onMerge: name.startsWith("list-only") ? "Done" : "Waiting" } })] : [];
+    const workflow = workflowForWarning(configured, name);
     const prRef = ref("example/project#1", "github");
     const prStatus = warningPrStatus(state);
     const issueRef = state === "other" ? ref("TEST-3") : own.issueRef;
     const reads = [{ prRef, row: prStatus }];
     const startedPrReads = new Map(name === "declared and merged through reader" ? [] : [[refKey(issueRef), reads]]);
     const pullRequestsOf = name === "declared and merged through reader" ? (asked: ExternalRef) => refKey(asked) === refKey(issueRef) ? reads : [] : undefined;
-    const built = buildTrackedWorkPage({ request: ALL, evaluatedAt: T0, items: [{ item: keeled, evidence: { ...withKeel([own], keel), workflow } }],
+    const built = buildTrackedWorkPage({ request: ALL, evaluatedAt: Date.parse(iso(1)), items: [{ item: keeled, evidence: { ...withKeel([own], keel), workflow } },
+      ...(newerStatus === undefined ? [] : [newerStatusRead(own, newerStatus)])],
       policyFor: () => policy, neglectWindowMs: new Map(), claims: [], fleetReporting: true, startedPrReads, pullRequestsOf });
     const shown = detail(built).keel?.tasks.find((entry) => entry.task === "1.2");
     assert.deepEqual([shown?.state, shown?.warning], ["in-flight", warns ? { reason: "no-lane-or-pr" } : undefined], name);
-    assert.equal(detail(built).members?.[0]?.postMergeStatus, expectedPostMerge(warns, state), name);
+    assert.equal(detail(built).members?.[0]?.postMergeStatus, expectedPostMerge(statusName, state, configured), name);
   }
 });
 
