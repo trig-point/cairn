@@ -2888,9 +2888,9 @@ void test("Fleet Health separates failed corpus and member feed readings on the 
       list: request => { reads += 1; assert.equal(request.limit, 1); return Promise.resolve(unavailable); },
       read: () => Promise.resolve(unavailable), prefixes: () => Promise.resolve(unavailable), status: () => Promise.resolve(unavailable),
     },
-    feed: { getFeedStatuses: () => [{ nodeId: "test-member", message: {
+    feed: { displayFeedStatuses: () => [{ nodeId: "test-member", message: {
       type: "agent.feed.status", status: "feed-unavailable", unavailable: "never-connected",
-    } }], latestFeedObservation: () => undefined },
+    } }], displayFeedObservation: () => undefined },
     members: () => ["test-member"], feedTtlMs: 20_000, gateway: () => ({ mode: "own-logins" }),
     gatewayEvidence: () => assert.fail("own-login reading consulted gateway evidence"),
   });
@@ -2962,7 +2962,7 @@ void test("Fleet Health separates failed corpus and member feed readings on the 
 void test("Gemini in a gateway acknowledgment leaves Fleet Health routes unchanged", async () => {
   let balancers: readonly ("claude" | "codex" | "gemini")[] = ["codex", "claude"];
   const read = createFleetHealthReader({ hasNoAccount: () => false,
-    hostNodeId: "test-host", feed: { getFeedStatuses: () => [], latestFeedObservation: () => undefined },
+    hostNodeId: "test-host", feed: { displayFeedStatuses: () => [], displayFeedObservation: () => undefined },
     members: () => [], feedTtlMs: 20_000,
     gateway: () => ({ mode: "gateway", gatewayNodeId: "test-host", relayUrl: "wss://localhost", balancers }),
     gatewayEvidence: () => "waiting", now: () => 110,
@@ -2979,7 +2979,7 @@ void test("Fleet Health expires gateway evidence and discards it on leg replacem
     claude: { reachable: true, observedAt: 95 },
   };
   const read = createFleetHealthReader({ hasNoAccount: () => false,
-    hostNodeId: "test-host", feed: { getFeedStatuses: () => [], latestFeedObservation: () => undefined },
+    hostNodeId: "test-host", feed: { displayFeedStatuses: () => [], displayFeedObservation: () => undefined },
     members: () => ["test-member"], feedTtlMs: 20_000, gateway: () => ({ mode: "gateway", gatewayNodeId: "test-gateway", relayUrl: "wss://localhost", balancers: ["claude"] }),
     gatewayEvidence: nodeId => nodeId === "test-member" ? evidence : undefined,
     now: () => now,
@@ -3035,7 +3035,7 @@ void test("drain closes idle connections with 1012, keeps a busy one open until 
 void test("Fleet Health says a reachable gateway has no account, and only then", async () => {
   let reachable = true;
   const read = createFleetHealthReader({
-    hostNodeId: "test-host", feed: { getFeedStatuses: () => [], latestFeedObservation: () => undefined },
+    hostNodeId: "test-host", feed: { displayFeedStatuses: () => [], displayFeedObservation: () => undefined },
     members: () => [], feedTtlMs: 20_000, now: () => 100,
     gateway: () => ({ mode: "gateway", gatewayNodeId: "test-gateway", relayUrl: "wss://localhost", balancers: ["claude", "codex"] }),
     gatewayEvidence: () => ({ claude: { reachable, observedAt: 100 }, codex: { reachable, observedAt: 100 } }),

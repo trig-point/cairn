@@ -29,6 +29,8 @@ import {
 import type { AgentCliPresence, LaunchEnvironment, LaunchModels, LaunchRoutes, CodexModelEfforts } from "@cairn/contract";
 import type { CorpusHelperReading } from "@cairn/contract";
 import type { FleetSettings, HelloBypass, InventoryPosition, OpenSwitch, UplinkActionName } from "@cairn/contract/fleet";
+import { DEFAULT_INSTALL_CONNECTOR_REDIAL_MS, DEFAULT_INSTALL_FEED } from "@cairn/contract/install-config";
+import { DEFAULT_CONNECTOR_UPLINK_KEEPALIVE_INTERVAL_MILLISECONDS, DEFAULT_CONNECTOR_UPLINK_KEEPALIVE_TIMEOUT_MILLISECONDS, MAXIMUM_TIMER_DELAY_MILLISECONDS } from "@cairn/contract/config";
 import { managedStartForeground } from "@cairn/contract/fleet";
 import type { HarnessStatusField } from "../harness-status.ts";
 import type { MachineUpdate, UpdateBlock } from "../update-command.ts";
@@ -109,7 +111,9 @@ export type FeedConsumerOptions = Readonly<{
   corpusHelperFor?: (nodeId: string) => CorpusHelperReading | undefined;
   machineNameFor?: (nodeId: string) => string | undefined;
   osFor?: (nodeId: string) => ContractAgentFeedStatusMessage["os"];
-  corpusHostFor?: (nodeId: string) => ContractAgentFeedStatusMessage["corpusHost"];
+  outageDeadlineMs?: number | undefined;
+  canonicalCorpusNodeId?: string | undefined;
+  corpusHostFor?: (nodeId: string, browserDisplay?: boolean) => ContractAgentFeedStatusMessage["corpusHost"];
   fleetSettingsFor?: (nodeId: string) => FleetSettings | undefined;
   /** Absent leaves harness off the status. */
   harnessFor?: (nodeId: string) => HarnessStatusField | undefined;
@@ -356,6 +360,25 @@ export type RosterTarget = Readonly<{ terminalId: string; occurrenceId: string; 
 
 export type RosterCompleteListener = (nodeId: string) => void;
 
+type FeedLossCause = "control" | "feed" | "silence";
+
+type DisplayLoss = {
+  cause: FeedLossCause;
+  reason: string;
+} & ({
+  kind: "holding";
+  timer: ReturnType<typeof setTimeout>;
+  rows: readonly AgentStateMessage[];
+  observedAt: number | undefined;
+} | { kind: "confirmed" });
+
+function recoveryWindow(cause: FeedLossCause, localInterval: number | undefined, localSilence: number, cap: number): number {
+  const interval = localInterval ?? DEFAULT_INSTALL_FEED.heartbeatIntervalMilliseconds;
+  const silence = localInterval === undefined ? DEFAULT_INSTALL_FEED.heartbeatSilenceMilliseconds : localSilence;
+  const retry = cause === "control" ? DEFAULT_INSTALL_CONNECTOR_REDIAL_MS : interval;
+  return Math.min(cap, MAXIMUM_TIMER_DELAY_MILLISECONDS, retry + 2 * Math.max(0, silence - interval));
+}
+
 type MachineState = {
   source: DaemonFeedSource;
   generation: number | undefined;
@@ -366,6 +389,7 @@ type MachineState = {
   // decision table is the only thing that can settle a kill registered before it.
   awaitingResetReconciliation: boolean;
   available: boolean;
+  displayLoss?: DisplayLoss;
   // The roster-complete marker: true from the first agent.list applied after the feed opened until
   // the feed is next lost. Feed availability alone does not mark completion, because the open is
   // published before any roster arrives and a lost feed clears every record (CAI-2220).
@@ -592,6 +616,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
       this.started = false;
       for (const machine of this.machines.values()) {
         this.stopHeartbeatTimer(machine);
+        this.clearDisplayLoss(machine);
         machine.unsubscribe?.();
         machine.unsubscribe = null;
       }
@@ -602,8 +627,8 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
   private subscribeMachine(machine: MachineState): void {
     const lifecycle: FeedSourceLifecycle = {
       open: (generation) => this.handleSourceOpen(machine, generation),
-      closed: (reason) => this.handleSourceClosed(machine, reason),
-      error: (error) => this.handleSourceError(machine, error),
+      closed: (reason, loss) => this.handleSourceUnavailable(machine, reason || "feed connection closed", undefined, undefined, loss ?? "feed"),
+      error: (error) => this.handleSourceUnavailable(machine, error.message || "feed connection error"),
       inventorySession: (sessionId) => {
         if (machine.inventorySession !== sessionId) {
           this.resetInventory(machine, sessionId);
@@ -706,9 +731,13 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     this.listeners.set(listenerId, { listener, screenOnly, browserDisplay });
 
     for (const machine of this.machines.values()) {
-      if (!machine.available) {
+      if (browserDisplay && machine.displayLoss !== undefined) {
+        if (machine.displayLoss.kind === "holding") for (const row of machine.displayLoss.rows) {
+          this.deliverToListener(listenerId, this.attributed(machine.source.nodeId, refreshAgentStateSidecarNow(row, this.now())));
+        }
         continue;
       }
+      if (!machine.available) continue;
       for (const record of machine.agents.values()) {
         if (record.message !== undefined) {
           this.deliverToListener(listenerId, this.attributed(
@@ -1380,6 +1409,20 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     return Array.from(this.machines.values(), (machine) => this.statusMessage(machine, this.options.harnessReadFor ?? (() => undefined)));
   }
 
+  public displayFeedStatuses(): readonly AttributedAgentFeedStatusMessage[] {
+    return Array.from(this.machines.values(), machine => this.statusMessage(machine, this.options.harnessReadFor ?? (() => undefined), true));
+  }
+
+  public displayFeedObservation(nodeId: string): number | undefined {
+    const machine = this.machines.get(nodeId);
+    return machine?.displayLoss?.kind === "holding" ? machine.displayLoss.observedAt : machine?.inventoryAt;
+  }
+
+  public displayControlReachability(nodeId: string): boolean | undefined {
+    const loss = this.machines.get(nodeId)?.displayLoss;
+    return loss?.cause === "control" ? loss.kind === "holding" : undefined;
+  }
+
   public latestFeedObservation(nodeId: string): number | undefined {
     return this.machines.get(nodeId)?.inventoryAt;
   }
@@ -1432,6 +1475,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     this.closed = true;
     for (const machine of this.machines.values()) {
       this.stopHeartbeatTimer(machine);
+      this.clearDisplayLoss(machine);
       this.discardQuestionPanes(machine);
       machine.unsubscribe?.();
       machine.unsubscribe = null;
@@ -1480,18 +1524,72 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     machine.versionMismatch = undefined;
     machine.statusAnnounced = true;
     if (shouldPublish) {
-      this.publish(this.statusMessage(machine));
+      this.publish(this.statusMessage(machine), undefined, machine.displayLoss === undefined ? undefined : "immediate");
     }
     this.armHeartbeatTimer(machine);
     if (becameAvailable) this.options.onAvailabilityChange?.(machine.source.nodeId);
   }
 
-  private handleSourceClosed(machine: MachineState, reason: string): void {
-    this.handleSourceUnavailable(machine, reason || "feed connection closed");
+  private clearDisplayLoss(machine: MachineState): DisplayLoss | undefined {
+    const loss = machine.displayLoss;
+    if (loss?.kind === "holding") clearTimeout(loss.timer);
+    delete machine.displayLoss;
+    return loss;
   }
 
-  private handleSourceError(machine: MachineState, error: Error): void {
-    this.handleSourceUnavailable(machine, error.message || "feed connection error");
+  private observeDisplayLoss(machine: MachineState, reason: string, cause: FeedLossCause): boolean {
+    const loss = machine.displayLoss;
+    if (loss?.kind === "holding") {
+      if (loss.cause === cause && cause !== "silence") return this.confirmDisplayLoss(machine);
+      // Silence can concern the same read as the following failure. Keep the original deadline.
+      if (cause === "control" || loss.cause === "silence") loss.cause = cause;
+      return false;
+    }
+    if (loss !== undefined || !machine.rosterComplete) return false;
+    const cap = this.options.outageDeadlineMs ?? (2 * DEFAULT_CONNECTOR_UPLINK_KEEPALIVE_INTERVAL_MILLISECONDS
+      + DEFAULT_CONNECTOR_UPLINK_KEEPALIVE_TIMEOUT_MILLISECONDS);
+    const rows = [...machine.agents.values()].flatMap(({ message, paneId, snapshot }) => message === undefined
+      ? [] : [this.shownForBrowser(machine, paneId, snapshot, message, this.deliverySuppressesUnknown(machine, paneId))]);
+    const timer = setTimeout(() => {
+      const current = machine.displayLoss;
+      if (current?.kind !== "holding" || current.timer !== timer) return;
+      this.confirmDisplayLoss(machine);
+      this.publish(this.statusMessage(machine), undefined, "browser");
+      this.restateCorpusOutage(machine);
+    }, recoveryWindow(cause, machine.source.heartbeatIntervalMs, this.options.heartbeatSilenceMs, cap));
+    timer.unref?.();
+    machine.displayLoss = { kind: "holding", reason, cause, timer, rows, observedAt: machine.inventoryAt };
+    return false;
+  }
+
+  private confirmDisplayLoss(machine: MachineState): boolean {
+    const loss = this.clearDisplayLoss(machine);
+    if (loss === undefined) return false;
+    machine.displayLoss = { kind: "confirmed", cause: loss.cause, reason: loss.reason };
+    return true;
+  }
+
+  private restateCorpusOutage(machine: MachineState): void {
+    if (machine.source.nodeId !== this.options.canonicalCorpusNodeId) return;
+    for (const reader of this.machines.values()) {
+      if (reader !== machine && reader.statusAnnounced) this.publish(this.statusMessage(reader), undefined, "browser");
+    }
+  }
+
+  private recoverDisplay(machine: MachineState): void {
+    const loss = this.clearDisplayLoss(machine);
+    if (loss === undefined) return;
+    if (loss.kind === "holding") for (const row of loss.rows) {
+      if (machine.agents.get(row.agentId)?.message !== undefined) continue;
+      this.publish({ nodeId: machine.source.nodeId, message: {
+        type: "agent.gone", reason: "snapshot-absent", agentId: row.agentId,
+        paneId: row.paneId, sessionId: row.sessionId, occurrenceId: row.occurrenceId,
+      } }, undefined, "browser");
+    }
+    for (const { message } of machine.agents.values()) {
+      if (message !== undefined) this.publish(this.attributed(machine.source.nodeId, message), undefined, "browser");
+    }
+    if (loss.cause === "control") this.restateCorpusOutage(machine);
   }
 
   private handleSourceUnavailable(
@@ -1499,10 +1597,14 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     reason: string,
     unavailable?: MachineState["unavailable"],
     versionMismatch?: MachineVersionMismatch,
+    cause: FeedLossCause = "feed",
   ): void {
     if (this.closed) {
       return;
     }
+    const confirmed = unavailable === undefined
+      ? this.observeDisplayLoss(machine, reason, cause)
+      : this.clearDisplayLoss(machine) !== undefined;
     this.stopHeartbeatTimer(machine);
     if (machine.available && machine.rosterComplete) this.saveReconnectIdle(machine);
     this.discardQuestionPanes(machine);
@@ -1523,7 +1625,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     this.resetInventory(machine, undefined);
     machine.generation = undefined;
     machine.replacement = undefined;
-    // A dead feed cannot retain a browser-visible roster because its count would be stale.
+    // Discard the live roster immediately. A pending display loss keeps its own rows.
     machine.agents.clear();
     this.broadcastApiErrorRetries.delete(machine.source.nodeId);
     this.options.launchRecords?.forgetMachine(machine.source.nodeId);
@@ -1536,7 +1638,8 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
       machine.versionMismatch = nextUnavailable === "version-mismatch" ? versionMismatch : undefined;
       machine.statusAnnounced = true;
       this.publish(this.statusMessage(machine));
-    }
+    } else if (confirmed) this.publish(this.statusMessage(machine), undefined, "browser");
+    if (confirmed) this.restateCorpusOutage(machine);
     if (becameUnavailable) this.options.onAvailabilityChange?.(machine.source.nodeId);
   }
 
@@ -1611,7 +1714,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     const receivedAt = this.now();
     switch (event.event) {
       case "agent.list": {
-        if (inventory === null && event.fresh === false) {
+        if (event.fresh === false || (inventory === null && machine.displayLoss !== undefined)) {
           this.applyFeedMetadata(machine, event.agents, receivedAt);
           return;
         }
@@ -1621,7 +1724,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
         const previousReads = new Map([...machine.questionPanes].map(([paneId, state]) => [paneId, state.issueGeneration]));
         const rows = this.applyAgentList(machine, event.agents, receivedAt);
         // A position marks an uplink list fresh; a local daemon list has none. A null position is a re-send.
-        if (inventory !== null && event.fresh !== false) this.publishTurns(machine, event.agents, receivedAt, previousReads);
+        if (inventory !== null) this.publishTurns(machine, event.agents, receivedAt, previousReads);
         if (sessionId === undefined || inventory === null) return;
         const position = inventory ?? { sessionId, sequence: machine.inventorySequence + 1 };
         machine.inventorySequence = position.sequence;
@@ -1749,6 +1852,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     machine.reconnectedOccurrences = carriedOccurrences(machine);
     machine.lastCompletedRoster = undefined;
     machine.reconnectIdle.clear();
+    this.recoverDisplay(machine);
     // After the rows, so a reader that sees true already holds them.
     if (rosterArrived) this.publish(this.statusMessage(machine));
     for (const listener of [...this.rosterCompleteListeners.values()]) {
@@ -2937,16 +3041,18 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     };
   }
 
-  private statusMessage(machine: MachineState, harnessFor = this.options.harnessFor): AttributedAgentFeedStatusMessage {
+  private statusMessage(machine: MachineState, harnessFor = this.options.harnessFor, browserDisplay = false): AttributedAgentFeedStatusMessage {
+    const loss = browserDisplay ? machine.displayLoss : undefined;
+    const available = loss === undefined ? machine.available : loss.kind === "holding";
     const agentCliPresence = this.options.agentCliPresenceFor?.(machine.source.nodeId);
     const launchRoutes = this.options.launchRoutesFor?.(machine.source.nodeId);
     const launchEnvironment = this.options.launchEnvironmentFor?.(machine.source.nodeId);
     const fleetFields = this.fleetStatusFields(machine, harnessFor);
-    const message: ContractAgentFeedStatusMessage = machine.available
+    const message: ContractAgentFeedStatusMessage = available
       ? {
           type: "agent.feed.status",
           status: "feed-available",
-          rosterComplete: machine.rosterComplete,
+          rosterComplete: machine.rosterComplete || loss?.kind === "holding",
           ...this.offerFields(machine.source.nodeId),
           ...(this.options.sessionCommandsFor?.(machine.source.nodeId) === true ? { sessionCommands: true } : {}),
           ...(this.options.promptAttachmentsFor?.(machine.source.nodeId) === true ? { promptAttachments: true } : {}),
@@ -2960,12 +3066,12 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
       : {
           type: "agent.feed.status",
           status: "feed-unavailable",
-          reason: machine.unavailableReason,
-          unavailable: machine.unavailable,
+          reason: loss?.reason ?? machine.unavailableReason,
+          unavailable: loss === undefined ? machine.unavailable : "offline",
           ...(machine.versionMismatch === undefined ? {} : { versionMismatch: machine.versionMismatch }),
           ...fleetFields,
         };
-    const corpusHost = machine.available ? this.options.corpusHostFor?.(machine.source.nodeId) : undefined;
+    const corpusHost = available ? this.options.corpusHostFor?.(machine.source.nodeId, browserDisplay) : undefined;
     const machineName = this.options.machineNameFor?.(machine.source.nodeId);
     const os = this.options.osFor?.(machine.source.nodeId);
     const parsedMessage = parseServerMessage({ ...message, ...this.corpusHelperStatus(machine), ...(machineName === undefined ? {} : { machineName }), ...(os === undefined ? {} : { os }), ...(corpusHost === undefined ? {} : { corpusHost }) });
@@ -2992,16 +3098,19 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     }
   }
 
-  private publish(message: AgentFeedMessage, changes?: { fleetChanged: boolean; screenChanged: boolean; browserChanged?: boolean }): void {
+  private publish(message: AgentFeedMessage, changes?: { fleetChanged: boolean; screenChanged: boolean; browserChanged?: boolean },
+    audience?: "browser" | "immediate"): void {
     const frame = message.message;
     const retry = frame.type === "agent.state" ? frame.apiErrorRetry : undefined;
-    if (frame.type === "agent.state" || frame.type === "agent.gone") {
+    if (audience === undefined && (frame.type === "agent.state" || frame.type === "agent.gone")) {
       const retries = this.broadcastApiErrorRetries.get(message.nodeId);
       if (retry === undefined) retries?.delete(frame.occurrenceId);
       else if (retries !== undefined) retries.set(frame.occurrenceId, retry);
       else this.broadcastApiErrorRetries.set(message.nodeId, new Map([[frame.occurrenceId, retry]]));
     }
     for (const [listenerId, { screenOnly, browserDisplay }] of this.listeners) {
+      if ((audience === "browser" && !browserDisplay) || (audience === "immediate" && browserDisplay)) continue;
+      if (browserDisplay && frame.type !== "agent.feed.status" && this.machines.get(message.nodeId)?.displayLoss !== undefined) continue;
       const wanted = changes === undefined || (browserDisplay ? changes.fleetChanged || changes.browserChanged === true
         : screenOnly ? changes.screenChanged : changes.fleetChanged);
       if (wanted) {
@@ -3018,17 +3127,21 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
         listener(screenOnly ? this.withScreenReading(message) : browserDisplay ? this.withBrowserReading(message) : message);
         return;
       }
-      const report = message.message.slashCommands;
+      const machine = this.machines.get(message.nodeId);
+      const projected: AttributedAgentFeedStatusMessage = browserDisplay && machine !== undefined
+        ? this.statusMessage(machine, this.options.harnessReadFor, true)
+        : { nodeId: message.nodeId, message: message.message };
+      const report = projected.message.slashCommands;
       const revision = report?.revision ?? null;
       let revisions = this.slashRevisions.get(listenerId);
       if (revisions === undefined) { revisions = new Map(); this.slashRevisions.set(listenerId, revisions); }
       if (revisions.has(message.nodeId) && revisions.get(message.nodeId) === revision) {
-        const status = { ...message.message };
+        const status = { ...projected.message };
         delete status.slashCommands;
         listener({ ...message, message: status });
       } else {
         const clearing = report === undefined && typeof revisions.get(message.nodeId) === "string";
-        listener(clearing ? { ...message, message: { ...message.message, slashCommands: null } } : message);
+        listener(clearing ? { ...projected, message: { ...projected.message, slashCommands: null } } : projected);
         revisions.set(message.nodeId, revision);
       }
     }
@@ -3061,7 +3174,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
       if (machine.available) {
         this.handleSourceUnavailable(
           machine,
-          `heartbeat silence exceeded ${this.options.heartbeatSilenceMs}ms`,
+          `heartbeat silence exceeded ${this.options.heartbeatSilenceMs}ms`, undefined, undefined, "silence",
         );
       }
     }, this.options.heartbeatSilenceMs);

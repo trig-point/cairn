@@ -18,7 +18,7 @@ type Sources = Readonly<{
   hostNodeId: string;
   corpusNodeId?: string | undefined;
   corpusReader?: CorpusReaderPort | undefined;
-  feed: Pick<FeedConsumer, "getFeedStatuses" | "latestFeedObservation">;
+  feed: Pick<FeedConsumer, "displayFeedStatuses" | "displayFeedObservation">;
   members: () => Iterable<string>;
   feedTtlMs: number;
   gateway: () => ConnectorHelloAckFrame["modelGateway"];
@@ -33,7 +33,7 @@ export function createFleetHealthReader(sources: Sources): () => Promise<Reading
   return async () => {
     const corpus = await probeCorpus();
     const members = new Set([sources.hostNodeId, ...sources.members()]);
-    const feeds = new Map(sources.feed.getFeedStatuses().map(({ nodeId, message }) => [nodeId, message]));
+    const feeds = new Map(sources.feed.displayFeedStatuses().map(({ nodeId, message }) => [nodeId, message]));
     const host: Reading = {
       kind: "host", nodeId: sources.hostNodeId, source: "host-reply",
       state: "live", ageMs: 0, expiresInMs: HOST_TTL_MS,
@@ -50,7 +50,7 @@ export function createFleetHealthReader(sources: Sources): () => Promise<Reading
     for (const nodeId of members) {
       rows.push({
         kind: "member-feed", nodeId, source: "feed-authority",
-        ...feedReading(feeds.get(nodeId), sources.feed.latestFeedObservation(nodeId), now(), sources.feedTtlMs),
+        ...feedReading(feeds.get(nodeId), sources.feed.displayFeedObservation(nodeId), now(), sources.feedTtlMs),
       });
       const evidence = gateway?.mode === "gateway" ? sources.gatewayEvidence(nodeId, gateway) : undefined;
       for (const route of routes) {
@@ -68,7 +68,7 @@ export function createFleetHealthReader(sources: Sources): () => Promise<Reading
 }
 
 function feedReading(
-  feed: ReturnType<FeedConsumer["getFeedStatuses"]>[number]["message"] | undefined,
+  feed: ReturnType<FeedConsumer["displayFeedStatuses"]>[number]["message"] | undefined,
   observedAt: number | undefined,
   now: number,
   ttl: number,

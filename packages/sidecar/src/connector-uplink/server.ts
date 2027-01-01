@@ -625,8 +625,9 @@ class MachineFeedSource implements DaemonFeedSource {
     if (sessionId !== undefined) this.lifecycle?.inventorySession?.(sessionId);
   }
 
-  public disconnected(reason: string): void {
+  public disconnected(reason: string, loss?: "control"): void {
     if (!this.opened) {
+      this.announce(() => this.lifecycle?.closed(reason, loss), "closed");
       return;
     }
     this.opened = false;
@@ -637,7 +638,7 @@ class MachineFeedSource implements DaemonFeedSource {
     );
     // Isolated because this runs inside a leg's teardown: a subscriber that throws here would
     // otherwise strand the sockets the teardown has not reached yet.
-    this.announce(() => this.lifecycle?.closed(reason), "closed");
+    this.announce(() => this.lifecycle?.closed(reason, loss), "closed");
   }
 
   private announce(notify: () => void, transition: string): void {
@@ -1119,10 +1120,15 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     return nodeId === this.canonicalCorpusNodeId ? this.connections.get(nodeId)?.leg.corpusHelper : undefined;
   }
 
-  public corpusHostFor(nodeId: string): Readonly<{ nodeId: string; state: "host-unreachable" }> | null | undefined {
+  public get feedOutageDeadlineMs(): number {
+    return this.legIdleDeadlineMs;
+  }
+
+  public corpusHostFor(nodeId: string, browserDisplay = false): Readonly<{ nodeId: string; state: "host-unreachable" }> | null | undefined {
     const host = this.canonicalCorpusNodeId;
     if (host === undefined || host === nodeId) return undefined;
-    return this.connections.has(host)
+    const displayReachability = browserDisplay ? this.feedConsumer?.displayControlReachability(host) : undefined;
+    return (displayReachability ?? this.connections.has(host))
       ? null : { nodeId: host, state: "host-unreachable" };
   }
 
@@ -2631,7 +2637,6 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
       this.connections.delete(nodeId);
       const lastCalibration = leg.reviewCapacity?.lastCalibration;
       if (lastCalibration !== undefined) this.disconnectedReviewCalibrations.set(nodeId, lastCalibration);
-      if (nodeId === this.canonicalCorpusNodeId) this.feedConsumer?.restateStatuses(this.feedConsumer.availability().keys());
       const fleetSettings = this.lastFleetSettings.get(nodeId);
       if (fleetSettings !== undefined) {
         this.lastFleetSettings.set(nodeId, { ...fleetSettings, freshness: "stale" });
@@ -2640,7 +2645,8 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
       if (harness !== undefined) {
         this.lastHarness.set(nodeId, { ...harness, freshness: "stale" });
       }
-      this.machineFeedSource(nodeId).disconnected("connector control connection closed");
+      this.machineFeedSource(nodeId).disconnected("connector control connection closed", "control");
+      if (nodeId === this.canonicalCorpusNodeId) this.feedConsumer?.restateStatuses(this.feedConsumer.availability().keys());
       // Only this machine's observations: another machine's legs are still up. Each failure is
       // isolated because a subscriber that throws must not keep the rest from being told.
       for (const entry of this.targetsForMachine(nodeId)) {

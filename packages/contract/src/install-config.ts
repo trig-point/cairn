@@ -12,6 +12,12 @@ import { HOST_INSTALL_MODES, MODEL_BALANCER_IDS, type CairnConfigInput, type Hos
 export { HOST_INSTALL_MODES, type HostInstallMode };
 import { CONNECTOR_UPLINK_PATH } from "./config-values.ts";
 
+export const DEFAULT_INSTALL_CONNECTOR_REDIAL_MS = 250;
+export const DEFAULT_INSTALL_FEED = {
+  heartbeatSilenceMilliseconds: 10_000,
+  heartbeatIntervalMilliseconds: 2_000,
+} as const;
+
 export { parseInstallLockHolder } from "./fleet/install-lock-holder.ts";
 
 export function installLockDiagnosticPaths(lockPath: string): Readonly<{ holderPath: string; witnessPath: string }> {
@@ -224,7 +230,7 @@ export function buildInstallConfig(inputs: InstallConfigInputs): CairnConfigInpu
         helloTimeoutMilliseconds: 5_000,
         keepaliveIntervalMilliseconds: 25_000,
         keepaliveTimeoutMilliseconds: 10_000,
-        reconnectInitialDelayMilliseconds: 250,
+        reconnectInitialDelayMilliseconds: DEFAULT_INSTALL_CONNECTOR_REDIAL_MS,
         reconnectMaxDelayMilliseconds: 4_000,
       },
       daemon: {
@@ -427,7 +433,7 @@ function sharedMachineConfig(
       daemonCallTimeoutMilliseconds: 10_000,
     },
     kill: { deadlineMilliseconds: 10_000, daemonCallTimeoutMilliseconds: 5_000 },
-    feed: { heartbeatSilenceMilliseconds: 10_000, heartbeatIntervalMilliseconds: 2_000 },
+    feed: { ...DEFAULT_INSTALL_FEED },
     paths: {
       sessionRoot: join(directories.cairnState, "sessions"),
       corpusRoot: join(directories.cairnState, "corpus"),
