@@ -3,13 +3,13 @@ import type { HerdrDaemonClient } from "@cairn/herdr-client";
 import type { MuseSessions } from "../src/muse-sessions.ts";
 import { fakeHerdr, museRow } from "./support/fake-herdr.mts";
 import type { MachineDisks } from "@cairn/contract";
-import { recordOpenMove, resolveHostRecordPaths } from "@cairn/contract/host-record";
+import { readRecordEntries, recordOpenMove, resolveHostRecordPaths } from "@cairn/contract/host-record";
 import type { EndedMove } from "@cairn/contract/fleet";
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { createServer, type Server } from "node:http";
-import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import fs, { existsSync, readFileSync, realpathSync, writeFileSync, type Mode, type PathLike } from "node:fs";
 import { copyFile, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { createServer as createUnixServer, type Server as UnixServer, type Socket } from "node:net";
 import os, { homedir, tmpdir } from "node:os";
@@ -26,6 +26,7 @@ import { HOST_UPDATE_HOLD_FILE_NAME, hostUpdateDecisionPath } from "@cairn/contr
 import { resolveSetupAnswersPath } from "@cairn/contract/install-config";
 import { receiptPath } from "@cairn/contract/install-receipt";
 import { AGY_PATH_KEY, LAUNCHD_SYSTEM_PATH, createWindowsTaskServiceManager, parseWindowsTaskName, quote, runScript, withSharedPowerShell, stopTaskJobLines, windowsTaskHostAsset, windowsTaskHostPath, windowsTaskXml } from "@cairn/host-service";
+import { resolveRoleMoveLockPath, tryTakeRunLock } from "@cairn/host-service";
 import {
   CONNECTOR_PROTOCOL_VERSION,
   CONNECTOR_REVOKED_EXIT_CODE,
@@ -1553,9 +1554,11 @@ void test("the connector finishes an unfinished move at start, follows the host'
   const config = configSchema.parse({ ...input, corpus: { canonicalNodeId: "another-node" },
     daemon: { ...input.daemon, nodeId, stateFeedUrl: socketFixtureAddress(process.platform).socketUrl },
     connector: { ...input.connector, modelGateway: { mode: "client", relayUrl, clientKeyPath: join(root, "key"), claude: { port: 18455, caCertPath: caPath } } } });
-  const timer = new ManualTimer(), uplink = new UplinkTestGuard(context.signal);
+  const timer = new ManualTimer(), uplink = new UplinkTestGuard(context.signal), shutdown = new ShutdownBudget();
   const connector = await buildConnector(config, () => undefined, () => Promise.resolve({ kind: "failed", reason: "no codex in this test" }),
-    undefined, undefined, environment, undefined, undefined, { onDiagnostic: uplink.onDiagnostic, keepaliveTimer: timer });
+    undefined, undefined, environment, undefined, shutdown, { onDiagnostic: uplink.onDiagnostic, keepaliveTimer: timer });
+  const release = Promise.withResolvers<void>();
+  context.after(() => release.resolve());
   context.after(async () => {
     await connector.stop();
     closeOperationStore(connector);
@@ -1623,6 +1626,23 @@ void test("the connector finishes an unfinished move at start, follows the host'
   echo(false, { role: "gateways", number: move.number, machine: "gateway-b", at: move.at, outcome: "went-back" });
   await uplink.until(() => readFileSync(resolveHostRecordPaths(environment).recordPath, "utf8").includes("went-back"));
   assert.equal(await openMove(), undefined);
+  const lockPath = resolveRoleMoveLockPath(environment);
+  for (;;) {
+    const attempt = await tryTakeRunLock(lockPath);
+    if (attempt.kind === "held") { attempt.lock.release(); break; }
+    assert.equal(attempt.kind, "busy");
+    await new Promise<void>((resolveTurn) => setImmediate(resolveTurn));
+  }
+  const nextMove = await recordOpenMove({ role: "gateways", machine: "gateway-a", previousMachine: "gateway-b", by: "test", how: "terminal" }, environment);
+  const entered = Promise.withResolvers<void>();
+  const chmod = fs.promises.chmod.bind(fs.promises);
+  context.mock.method(fs.promises, "chmod", async (path: PathLike, mode: Mode) => {
+    await chmod(path, mode);
+    if (String(path) === lockPath) { entered.resolve(); await release.promise; }
+  });
+  syncBuiltinESMExports();
+  echo(false, { role: "gateways", number: nextMove.number, machine: "gateway-a", at: nextMove.at, outcome: "went-back" });
+  await uplink.waitFor(entered.promise);
   // Without the host its last word still holds back a start, but no longer an install that repairs this machine.
   echo(true);
   await uplink.waitFor(answered!());
@@ -1630,6 +1650,25 @@ void test("the connector finishes an unfinished move at start, follows the host'
   // The guard ends a wait at a closed connection, which is what this one waits for.
   await assert.rejects(uplink.waitFor(Promise.withResolvers<never>().promise), /^Error: connector uplink closed/u);
   assert.deepEqual([connector.gatewaysMoving(), connector.hostSaysMoving()], [true, false]);
+  let stopped = false;
+  const stopping = connector.stop().finally(() => { stopped = true; });
+  try {
+    while (!stopped && !(shutdown.pending as ReadonlySet<string>).has("move drain")) {
+      context.signal.throwIfAborted();
+      await new Promise<void>((resolveTurn) => setImmediate(resolveTurn));
+    }
+    assert.equal(stopped, false, "stop waits for the move lock to be released");
+    assert.equal((await tryTakeRunLock(lockPath)).kind, "busy");
+  } finally {
+    release.resolve();
+    await stopping;
+    context.mock.restoreAll();
+    syncBuiltinESMExports();
+  }
+  const released = await tryTakeRunLock(lockPath);
+  assert.equal(released.kind, "held");
+  if (released.kind === "held") released.lock.release();
+  assert.partialDeepStrictEqual((await readRecordEntries(environment)).find(entry => entry.number === nextMove.number), { outcome: "went-back" });
 });
 
 void test("buildConnector reads agy's conversations from the configured Gemini folder", {
