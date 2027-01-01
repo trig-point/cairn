@@ -4,7 +4,7 @@ import { CAIRN_COMMAND_GROUPS, CAIRN_COMMANDS, CAIRN_COMMANDS_WITHOUT_OPERANDS, 
 
 export type CairnAnswer = Readonly<{ definition: string; learnMoreUrl: string; learnMoreLabel: string }>;
 
-const NOT_A_COMMAND: CommandHelp = ["Not a Cairn command.", "README.md"];
+const NOT_A_COMMAND: CommandHelp = [`Not a ${PRODUCT_NAME} command.`, "README.md"];
 const answer = ([definition, page]: CommandHelp | CommandReference): CairnAnswer => ({
   definition,
   learnMoreUrl: `${GITHUB_WEB_ORIGIN}/${CAIRN_SOURCE_REPOSITORY}/blob/main/docs/wiki/${page}`,
