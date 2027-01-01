@@ -6,7 +6,7 @@ import type { CairnConfig } from "@cairn/contract/config";
 import { hostInstallMode } from "@cairn/contract/install-config";
 import { describeLockRefusal, tryTakeRunLock } from "@cairn/host-service";
 import { isDeepStrictEqual } from "node:util";
-import { BUILD_TOKENS_SUBJECT, isFinalMergeSnapshot, REVIEWS_SUBJECT, REVIEW_TOKENS_SUBJECT, type CompletionObservation, type EvidenceRole, type RepositoryLink, type ExternalRef, type KeelSource, type Observation, type RefreshRequest, type RefreshResult, type RefreshScope, type ScopeFor, type StoredSnapshot, type TrackedItem } from "@cairn/contract/tracked-work";
+import { BUILD_TOKENS_SUBJECT, isFinalMergeSnapshot, REVIEWS_SUBJECT, REVIEW_TOKENS_SUBJECT, type CompletionObservation, type EvidenceRole, type RepositoryLink, type ExternalRef, type KeelSource, type Observation, type RefreshRequest, type RefreshResult, type RefreshScope, type ScopeFor, type SourceSnapshot, type StoredSnapshot, type TrackedItem } from "@cairn/contract/tracked-work";
 import { GITHUB_NO_ACCESS } from "@cairn/contract/tracked-work-page";
 import { MAX_REVIEWS_PULL_REQUESTS, MAX_REVIEWS_TICKETS, type ReviewsInput } from "@cairn/contract/review-history-tools";
 import { readReviews, readReviewTokens, type HostReviewRead } from "./host-review-reads.ts";
@@ -26,7 +26,7 @@ import { RATE_LIMITED_SENT, type AccessDecision, type GitHubMergeReader, type Me
 import { linearVaultRowsSchema, type LinearTeamKeysResponse, type LinearVaultRows, type MayStartAnswer } from "@cairn/contract";
 import { readCredentialVault, type CredentialVault } from "./credential-vault.ts";
 import { keyFileSource, reconcileLinearConnections, settingsPolling } from "./tracked-work-linear-connections.ts";
-import { HOUR_MS, leavesContentUnquestioned, SIGNAL_REQUEST_PACE_MS, type LinearQuota } from "./tracked-work-linear-quota.ts";
+import { HOUR_MS, leavesContentUnquestioned, SIGNAL_REQUEST_PACE_MS, type LinearQuota, type LinearQuotaKind } from "./tracked-work-linear-quota.ts";
 import { drainMirrors, stageItemMirror } from "./tracked-work-mirror.ts";
 import { BOARD_PASS_INTERVAL_MS, BUILD_TOKENS_INTERVAL_MS, dueOnTick, OPEN_LINKS_INTERVAL_MS, PR_STATUS_INTERVAL_MS, PR_STATUS_MAX_AGE_MS, PR_STATUS_MAX_BACKOFF_MS, PR_STATUS_MAX_FAILURES, READY_LINKS_INTERVAL_MS, REQUIRED_CHECKS_INTERVAL_MS, REVIEWS_INTERVAL_MS, SWEEP_TICKS_PER_INTERVAL, LIGHT_BATCH } from "./tracked-work-limits.ts";
 import { readRequiredChecks } from "./tracked-work-required-checks.ts";
@@ -193,6 +193,9 @@ export class TrackedWorkRefresher {
   /** Connections held by a Settings replace or remove while their old driver's reads end. */
   readonly #held = new Set<string>();
   readonly #catchUpItems = new Set<string>();
+  readonly #skippedItems = new Set<string>();
+  readonly #previousMembershipAt = new Map<string, number>();
+  readonly #metadataChangedAt = new Map<string, number>();
   readonly #catchUpProgress = new Map<string, CatchUp>();
   readonly #catchUpOnStart: boolean;
   readonly #discover: () => void;
@@ -408,8 +411,7 @@ export class TrackedWorkRefresher {
     for (const item of this.#store.listItems()) {
       await yieldToEventLoop();
       if (this.#shutdown.signal.aborted) return;
-      const policy = this.#policies.get(item.projectRef.connectionId);
-      if (policy !== undefined) this.#waits.evaluate(item, policy.staleAfterMs, fleet);
+      if (this.#policies.has(item.projectRef.connectionId)) this.#waits.evaluate(item, this.policyFor(item.projectRef.connectionId, item.itemId).staleAfterMs, fleet);
     }
   }
 
@@ -424,7 +426,7 @@ export class TrackedWorkRefresher {
   }
 
   /** Not awaited by the pass, so a slow answer does not delay any item. */
-  readTeamKeys(connectionId: string, kind: "poll" | "single" = "single"): void {
+  readTeamKeys(connectionId: string, kind: LinearQuotaKind = "single"): void {
     const driver = this.#driverOf(connectionId);
     if (this.#teamKeys === undefined || driver === undefined || !readsTeamKeys(driver)) return;
     if (this.#held.has(connectionId) || this.#shutdown.signal.aborted) return;
@@ -432,7 +434,7 @@ export class TrackedWorkRefresher {
   }
 
   /** Not awaited by the pass either. */
-  readWebhook(connectionId: string, kind: "poll" | "single" = "single"): void {
+  readWebhook(connectionId: string, kind: LinearQuotaKind = "single"): void {
     const driver = this.#driverOf(connectionId);
     if (this.#webhooks === undefined || driver === undefined || !readsWebhooks(driver)) return;
     if (this.#held.has(connectionId) || this.#shutdown.signal.aborted) return;
@@ -491,6 +493,9 @@ export class TrackedWorkRefresher {
   /** Aborts the item's read before the next send or write, and the shared status read when no active item is left. */
   cancelItem(itemId: string): void {
     this.#catchUpItems.delete(itemId);
+    this.#skippedItems.delete(itemId);
+    this.#previousMembershipAt.delete(itemId);
+    this.#metadataChangedAt.delete(itemId);
     this.#catchUpProgress.delete(itemId);
     this.#cancels.get(itemId)?.abort();
     this.#armStatus();
@@ -550,7 +555,11 @@ export class TrackedWorkRefresher {
       const projects = [...items()].sort((left, right) => Number(this.#quietUntil(left) > 0) - Number(this.#quietUntil(right) > 0));
       for (const item of projects) {
         if (this.#shutdown.signal.aborted) return;
-        if (!fresh && this.#quietUntil(item) > this.#now().getTime()) continue;
+        if (!fresh && this.#quietUntil(item) - (this.#driverOf(item.projectRef.connectionId)?.refreshIntervalMs ?? 0) / 2 > this.#now().getTime()) {
+          this.#skippedItems.add(item.itemId);
+          this.#evaluate(item.itemId);
+          continue;
+        }
         if (fresh) await this.#inFlight.get(item.itemId)?.done;
         await this.refreshItem(item.itemId);
         await yieldToEventLoop();
@@ -575,6 +584,13 @@ export class TrackedWorkRefresher {
     this.#diagnostics(`Tracked work: Linear used ${used.poll.requests} requests for polls (${used.poll.points} points) and ${used.single.requests} for single reads and writes (${used.single.points} points) in the last hour.`);
   }
 
+  policyFor(connectionId: string, itemId?: string): ConnectionPolicy {
+    const policy = this.#policies.get(connectionId) ?? unconfigured;
+    const interval = this.#driverOf(connectionId)?.refreshIntervalMs;
+    return itemId === undefined || !this.#skippedItems.has(itemId) || policy.staleAfterMs === null || interval === undefined
+      ? policy : { ...policy, staleAfterMs: policy.staleAfterMs + interval };
+  }
+
   #quietUntil(item: TrackedItem): number {
     const driver = this.#driverOf(item.projectRef.connectionId);
     if (driver === undefined || this.#quota?.pollingCrowded() !== true || this.#catchUpItems.has(item.itemId)
@@ -586,7 +602,8 @@ export class TrackedWorkRefresher {
     if (membership.confirmed.snapshot.members.some((member) => member.presence === "present" && member.category === "started")) return 0;
     const changed = [project.confirmed.sourceChangedAt, ...membership.confirmed.snapshot.members.flatMap((member) => member.presence === "present" ? [member.sourceChangedAt] : [])]
       .flatMap((at) => at === null ? [] : [Date.parse(at)]);
-    if (changed.some((at) => at > this.#now().getTime() - HOUR_MS)) return 0;
+    const since = Math.min(this.#now().getTime() - Math.max(HOUR_MS, driver.refreshIntervalMs * 2), this.#previousMembershipAt.get(item.itemId) ?? Infinity);
+    if (changed.some((at) => at > since) || (this.#metadataChangedAt.get(item.itemId) ?? -Infinity) > since) return 0;
     return Date.parse(membership.latest.startedAt) + driver.refreshIntervalMs * 2;
   }
 
@@ -706,7 +723,7 @@ export class TrackedWorkRefresher {
       if (this.#shutdown.signal.aborted || !available(connectionId) || driver === undefined || !readsTickets(driver)) return undefined;
       let reading: Awaited<ReturnType<typeof read>> | undefined;
       await this.#track(decisionRead(connectionId), true, async (signal) => {
-        const result = await driver.readTicket(issueId, signal, "text"), key = refKey({ connectionId, externalId: issueId });
+        const result = await driver.readTicket(issueId, signal, "text", "poll"), key = refKey({ connectionId, externalId: issueId });
         if (result.kind !== "read" || result.issueId !== issueId || signal.aborted || driver !== this.#driverOf(connectionId)) return;
         const fresh = this.#readyTickets();
         if (result.ticket.status.category === "started" || fresh.members.has(key) || [...fresh.outside.values()].some(refs => refs.some(ref => refKey(ref) === key)))
@@ -725,7 +742,7 @@ export class TrackedWorkRefresher {
       await yieldToEventLoop();
       if (this.#shutdown.signal.aborted) return;
       const item = this.#store.item(itemId);
-      const policy = item === undefined ? undefined : this.#policies.get(item.projectRef.connectionId);
+      const policy = item === undefined || !this.#policies.has(item.projectRef.connectionId) ? undefined : this.policyFor(item.projectRef.connectionId, item.itemId);
       const driver = item === undefined ? undefined : this.#driverOf(item.projectRef.connectionId);
       if (item === undefined || policy === undefined || driver === undefined) continue;
       try {
@@ -753,7 +770,7 @@ export class TrackedWorkRefresher {
   #evaluate(itemId: string): void {
     if (this.#shutdown.signal.aborted) return;
     const item = this.#store.item(itemId);
-    const policy = item === undefined ? undefined : this.#policies.get(item.projectRef.connectionId);
+    const policy = item === undefined || !this.#policies.has(item.projectRef.connectionId) ? undefined : this.policyFor(item.projectRef.connectionId, item.itemId);
     const driver = item === undefined ? undefined : this.#driverOf(item.projectRef.connectionId);
     if (item === undefined || policy === undefined || driver === undefined) {
       this.#plans.delete(itemId);
@@ -996,10 +1013,20 @@ export class TrackedWorkRefresher {
     const earlier = this.#store.readObservation(ref, { role: "membership" });
     if ("latest" in earlier && earlier.latest.outcome === "failed" && !leavesContentUnquestioned(earlier.latest.failure)) this.#contentQuestioned.add(refKey(ref));
     const stored = this.#commit(membership.ticket, read.membership);
+    this.#rememberMembership(item.itemId, startedAt, committed === "accepted", stored === "accepted", earlier, read.membership);
     if (stored === "accepted" && read.membership.outcome !== "failed") this.#contentQuestioned.delete(refKey(ref));
     const outcome = stored !== "accepted" ? stored : read.membership.outcome === "failed" ? read.membership.failure : read.membership.outcome;
     const accepted = committed === "accepted" && stored === "accepted" && read.project.outcome !== "failed" && read.membership.outcome !== "failed";
     return { driver, stored: stored === "accepted" && read.membership.outcome === "read", accepted, outcome, cost: read.cost };
+  }
+
+  #rememberMembership(itemId: string, startedAt: string, projectAccepted: boolean, membershipAccepted: boolean, earlier: Observation<"membership">, read: RefreshResult<"membership">): void {
+    if (projectAccepted || membershipAccepted) this.#skippedItems.delete(itemId);
+    if (!membershipAccepted || read.outcome !== "read" || !("confirmed" in earlier) || earlier.confirmed?.outcome !== "read") return;
+    this.#previousMembershipAt.set(itemId, Date.parse(earlier.confirmed.startedAt));
+    const details = (members: SourceSnapshot<"membership">["members"]) => members.flatMap((member) => member.presence === "present"
+      ? [{ issueRef: member.issueRef, classLabels: member.classLabels, blockedBy: member.blockedBy }] : []);
+    if (!isDeepStrictEqual(details(earlier.confirmed.snapshot.members), details(read.snapshot.members))) this.#metadataChangedAt.set(itemId, Date.parse(startedAt));
   }
 
   #log(ref: ExternalRef, outcome: string, cost: ReadCost, cause = ""): void {
@@ -1552,7 +1579,7 @@ export class TrackedWorkRefresher {
     const board = this.#board;
     if (board === undefined || this.#shutdown.signal.aborted) return;
     this.#ownReadCancels.set("board-pass", this.#schedule(BOARD_PASS_INTERVAL_MS, () =>
-      this.#spawn(board.pass((connectionId) => this.#policies.get(connectionId)?.staleAfterMs, this.#shutdown.signal).finally(() => this.#armBoardPass()))));
+      this.#spawn(board.pass((connectionId, itemId) => this.#policies.has(connectionId) ? this.policyFor(connectionId, itemId).staleAfterMs : undefined, this.#shutdown.signal).finally(() => this.#armBoardPass()))));
   }
 
   /** The merged pull requests of the window, read one project per turn of the event loop; undefined without a GitHub reader or once the refresher stops. */
@@ -1565,7 +1592,7 @@ export class TrackedWorkRefresher {
       items.push({ item, evidence: loadItemEvidence(this.#store, item) });
     }
     const evaluatedAt = this.#now().getTime();
-    return { evaluatedAt, window: mergedInWindow({ items, evaluatedAt, policyFor: (connectionId) => this.#policies.get(connectionId) ?? unconfigured, ...storedPullReads(this.#store, this.readyTickets()) }) };
+    return { evaluatedAt, window: mergedInWindow({ items, evaluatedAt, policyFor: (connectionId, itemId) => this.policyFor(connectionId, itemId), ...storedPullReads(this.#store, this.readyTickets()) }) };
   }
 
   /**
@@ -2091,7 +2118,7 @@ export async function startTrackedWork(options: Readonly<{
   const lookups = new AbortController();
   const webhooks = options.linearWebhookVault === undefined || options.config.sidecar.webhooks === undefined ? undefined : new LinearWebhookRegistry({
     vault: options.linearWebhookVault, retryMs: DISCOVERY_RETRY_MS, schedule, diagnostics,
-    onLoaded: () => { for (const [connectionId] of snapshot.registry.connections()) refresher?.readWebhook(connectionId); },
+    onLoaded: () => { for (const [connectionId] of snapshot.registry.connections()) refresher?.readWebhook(connectionId, "poll"); },
   }, snapshot);
   const refresher = store === undefined ? undefined : new TrackedWorkRefresher({ store, decisionCompliance: options.decisionCompliance, decisionNotices: options.decisionNotices, registry: snapshot.registry, policies: snapshot.policies, quota, diagnostics,
     schedule, awaitingConnections: !settled, discover, catchUpOnStart: options.catchUpOnStart, ...(merges === undefined ? {} : { merges }), notices, waits, teamKeys, webhooks, ticketReads, onKeelSource: options.onKeelSource, onReviewsStored: options.onReviewsStored, readReviewHistory: options.readReviewHistory, buildTokens: options.buildTokens, board: boardPassesFor(store, options.board, teamKeys, diagnostics) });
@@ -2126,8 +2153,8 @@ export async function startTrackedWork(options: Readonly<{
           refresher?.release(name);
           // A rejected write leaves the connection in place with its keys and webhook state dropped and no pass coming.
           if (settled) continue;
-          refresher?.readTeamKeys(name);
-          refresher?.readWebhook(name);
+          refresher?.readTeamKeys(name, "poll");
+          refresher?.readWebhook(name, "poll");
         }
       }
       await swap(planned, replaced);
@@ -2197,7 +2224,7 @@ export async function startTrackedWork(options: Readonly<{
       store: () => (open ? store : undefined),
       get connections() { return snapshot.connections; },
       get connectionsUnread() { return !settled; },
-      policyFor: (connectionId) => snapshot.policies.get(connectionId) ?? unconfigured,
+      policyFor: (connectionId, itemId) => refresher?.policyFor(connectionId, itemId) ?? snapshot.policies.get(connectionId) ?? unconfigured,
       refreshItem: (itemId) => refresher?.refreshAdded(itemId),
       refreshInitiative: (initiativeId) => refresher?.refreshInitiative(initiativeId),
       cancelItem: (itemId) => refresher?.cancelItem(itemId),

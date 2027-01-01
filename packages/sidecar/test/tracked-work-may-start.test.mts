@@ -260,6 +260,24 @@ void test("a start check names Linear's rate limit when Linear refuses a read", 
   assert.deepEqual(await rateLimited.ask("FAKE-17"), notRead("Linear's rate limit is reached"));
 });
 
+void test("a refused earlier ticket names Linear's rate limit", async (context) => {
+  const plan: Rows = [{ task: "1.1", ticket: "FAKE-18" }, { task: "1.2", ticket: "FAKE-17", dependsOn: ["1.1"] }];
+  const run = setup(context, { tickets: { "FAKE-17": "unstarted", "FAKE-18": "completed" }, plans: { "board-plan": plan }, blockersRateLimited: true });
+  assert.deepEqual(await run.ask("FAKE-17"), notRead("Linear's rate limit is reached"));
+});
+
+void test("a refused earlier ticket names Cairn's allowance", async (context) => {
+  const plan: Rows = [{ task: "1.1", ticket: "FAKE-18" }, { task: "1.2", ticket: "FAKE-17", dependsOn: ["1.1"] }];
+  const run = setup(context, { tickets: { "FAKE-17": "unstarted", "FAKE-18": "completed" }, plans: { "board-plan": plan } });
+  await run.ready;
+  for (let count = 0; count < 248; count += 1) {
+    const admission = run.quota.admit("single");
+    assert.ok("spend" in admission);
+    run.quota.settle(admission.spend, 1);
+  }
+  assert.deepEqual(await run.ask("FAKE-17"), notRead("Cairn's allowance for single Linear requests is used up"));
+});
+
 void test("the answer follows the plan and Linear as they are now, not the stored copy", async (context) => {
   const chain: Rows = [{ task: "1.1", ticket: "CAI-1" }, { task: "1.2", ticket: "CAI-2", dependsOn: ["1.1"] }];
   const rows: readonly (readonly [string, World, unknown, ("completed" | "started")?])[] = [

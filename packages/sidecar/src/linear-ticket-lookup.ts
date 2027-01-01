@@ -5,6 +5,7 @@ import { normalizeTicketKey, type SourceSnapshot } from "@cairn/contract/tracked
 import type { AccessAssertionVerifier } from "./access/index.ts";
 import type { LinearTeamKeys } from "./linear-team-keys.ts";
 import { createOperatorLookupHandler, type KeptReads, type KeptScope } from "./operator-lookup.ts";
+import type { LinearQuotaKind } from "./tracked-work-linear-quota.ts";
 
 export type KeelLink = Pick<SourceSnapshot<"project">, "keelSource" | "keelLinkUnreadable">;
 /** The ticket's project as the board finds it: Linear's UUID, or the slug a pasted project URL gives. */
@@ -19,7 +20,7 @@ export type TicketRead =
   | Readonly<{ kind: "not-found" }>
   | Readonly<{ kind: "quota" | "failed"; reason: string }>;
 
-type TicketReader = Readonly<{ readTicket(key: string, signal: AbortSignal, withStart?: boolean | "text"): Promise<TicketRead> }>;
+type TicketReader = Readonly<{ readTicket(key: string, signal: AbortSignal, withStart?: boolean | "text", kind?: LinearQuotaKind): Promise<TicketRead> }>;
 
 export const readsTickets = <Driver extends object>(driver: Driver): driver is Driver & TicketReader => "readTicket" in driver;
 

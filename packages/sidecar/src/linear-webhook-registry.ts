@@ -1,3 +1,4 @@
+import type { LinearQuotaKind } from "./tracked-work-linear-quota.ts";
 import { randomUUID } from "node:crypto";
 import type { IncomingHttpHeaders } from "node:http";
 import { LINEAR_VAULT_MAX_ROWS, linearWebhookRowsSchema, type LinearWebhookRows, type LinearWebhookState } from "@cairn/contract";
@@ -10,7 +11,7 @@ export type WebhookRead =
   | Readonly<{ kind: "unknown" }>
   | Readonly<{ kind: "quota" | "failed"; reason: string }>;
 
-export type WebhookReader = Readonly<{ readWebhook(webhookId: string, signal: AbortSignal, kind?: "poll" | "single"): Promise<WebhookRead> }>;
+export type WebhookReader = Readonly<{ readWebhook(webhookId: string, signal: AbortSignal, kind?: LinearQuotaKind): Promise<WebhookRead> }>;
 
 export const readsWebhooks = <Driver extends object>(driver: Driver): driver is Driver & WebhookReader => "readWebhook" in driver;
 
@@ -173,7 +174,7 @@ export class LinearWebhookRegistry {
   }
 
   /** Asks Linear for the connection's webhook, joining a read already running. A failed read keeps the last state. */
-  read(connectionId: string, reader: WebhookReader, shutdown: AbortSignal, kind: "poll" | "single" = "single"): Promise<void> {
+  read(connectionId: string, reader: WebhookReader, shutdown: AbortSignal, kind: LinearQuotaKind = "single"): Promise<void> {
     const running = this.#running.get(connectionId);
     const signer = this.#signers.find((candidate) => candidate.connectionId === connectionId);
     if (running !== undefined || signer === undefined || signer.webhookId === this.#creating) return running?.done ?? Promise.resolve();

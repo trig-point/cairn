@@ -429,7 +429,9 @@ async function judgeTask({ tasks }: Plan, held: Task, member: KeelMember, facts:
       // A ticket in triage is judged by the plan alone.
       ...facts === undefined ? { earlierTaskUnread: notReady, descriptionWait: null, blockers: [] } : { earlierTaskUnread: unread !== undefined || notReady, ...facts },
     });
-    return answerOf(verdict, unread?.ticket ?? held.task, open?.title);
+    const failed = unread?.ticket == null ? undefined : reads?.get(unread.ticket);
+    const reason = failed?.kind === "failed" ? failed.reason : undefined;
+    return answerOf(verdict, unread?.ticket ?? held.task, open?.title, reason);
   });
 }
 
@@ -445,9 +447,10 @@ function heldAnswer(verdict: Held, title?: string): MayStartAnswer {
 }
 
 /** `unread` names the earlier ticket or task that a missing read is about; `title` is that of the open earlier task. */
-function answerOf(verdict: ReadinessVerdict, unread: string, title?: string): MayStartAnswer {
+function answerOf(verdict: ReadinessVerdict, unread: string, title?: string, reason?: string): MayStartAnswer {
   if (verdict.kind === "held") return heldAnswer(verdict, title);
   if (verdict.kind === "ready") return { kind: "ready" };
-  if (verdict.missing === "earlier-task") return mayStartNotRead(`Earlier ticket ${unread} could not be read`);
+  if (verdict.missing === "earlier-task") return mayStartNotRead(reason === "rate-limited" ? "Linear's rate limit is reached"
+    : reason === "hourly-request-budget" || reason === "hourly-points-budget" ? REFUSED.quota : `Earlier ticket ${unread} could not be read`);
   return mayStartNotRead(verdict.missing === "description" ? "The ticket's description could not be read" : "Not all of the ticket's blockers could be read");
 }

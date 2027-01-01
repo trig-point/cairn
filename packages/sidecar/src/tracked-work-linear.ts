@@ -7,7 +7,7 @@ import {
 } from "@cairn/contract/tracked-work";
 import type { InitiativeRead, LinkReads, ListedProject, MembershipBaseline, MembershipRead, ReadCost, TrackerDriver, TrackerMirror } from "./tracked-work-drivers.ts";
 import { LinearMirror, type Exchange } from "./tracked-work-linear-mirror.ts";
-import { LinearQuota, POINTS_BUDGET, REQUEST_BUDGET_CEILING, type Spend } from "./tracked-work-linear-quota.ts";
+import { LinearQuota, POINTS_BUDGET, REQUEST_BUDGET_CEILING, type LinearQuotaKind, type Spend } from "./tracked-work-linear-quota.ts";
 import { LIGHT_BATCH, REQUEST_TIMEOUT_MS } from "./tracked-work-limits.ts";
 import type { TeamKeysRead } from "./linear-team-keys.ts";
 import type { WebhookRead } from "./linear-webhook-registry.ts";
@@ -37,9 +37,9 @@ type GraphReply = Readonly<{ data: Fields | null; errors: readonly Fields[] }>;
 /** A send's raw outcome. `errors` is null when an error entry is not an object; `body` is undefined when the reply is not JSON. */
 type Sent = Readonly<{ kind: "no-reply"; reason: "timeout" | "unreachable" | "aborted" }>
   | Readonly<{ kind: "replied"; status: number; ok: boolean; cost: number | null; limited: boolean; bodyLate: boolean; body: Fields | undefined; errors: readonly Fields[] | null }>;
-type Session = { token: string; signal: AbortSignal; requests: number; sent: number; replied: number; budget: number; points: number; uncounted: boolean; refusal: string | null; kind?: "poll" | "single" };
+type Session = { token: string; signal: AbortSignal; requests: number; sent: number; replied: number; budget: number; points: number; uncounted: boolean; refusal: string | null; kind?: LinearQuotaKind };
 
-const linkQuotaKind = (keepReserve: boolean): "poll" | "single" => keepReserve ? "single" : "poll";
+const linkQuotaKind = (keepReserve: boolean): LinearQuotaKind => keepReserve ? "single" : "poll";
 type Move = Readonly<{ fromCategory: WorkflowCategory | null; toCategory: WorkflowCategory; changedAt: string }>;
 type Swap = Exclude<ClassChange, { record: "unreadable" }>;
 type CommentRead = Readonly<{ outcome: "read"; comments: readonly Fields[] }> | Readonly<{ outcome: "not-read" | "truncated" }>;
@@ -560,7 +560,7 @@ export class LinearDriver implements TrackerDriver {
     }
   }
 
-  async readTeamKeys(signal: AbortSignal, kind: "poll" | "single" = "single"): Promise<TeamKeysRead> {
+  async readTeamKeys(signal: AbortSignal, kind: LinearQuotaKind = "single"): Promise<TeamKeysRead> {
     // A pass can wait for this read, so a key that never comes must not hold it.
     const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
     try {
@@ -579,10 +579,10 @@ export class LinearDriver implements TrackerDriver {
     }
   }
 
-  async readTicket(key: string, signal: AbortSignal, withStart: boolean | "text" = false): Promise<TicketRead> {
+  async readTicket(key: string, signal: AbortSignal, withStart: boolean | "text" = false, kind: LinearQuotaKind = "single"): Promise<TicketRead> {
     let opened: Session | undefined;
     try {
-      const session: Session = { token: await this.#token(), signal, requests: 0, sent: 0, replied: 0, budget: 1, points: 0, uncounted: false, refusal: null, kind: "single" };
+      const session: Session = { token: await this.#token(), signal, requests: 0, sent: 0, replied: 0, budget: 1, points: 0, uncounted: false, refusal: null, kind };
       opened = session;
       const issue = single(await this.#post(session, ticketQueryFor(withStart), { id: key }), "issue", "Issue");
       if (issue === MISSING || issue.trashed === true) return { kind: "not-found" };
@@ -601,7 +601,7 @@ export class LinearDriver implements TrackerDriver {
     }
   }
 
-  async readTickets(keys: readonly string[], signal: AbortSignal, kind: "poll" | "single" = "single"): Promise<OutsideReads> {
+  async readTickets(keys: readonly string[], signal: AbortSignal, kind: LinearQuotaKind = "single"): Promise<OutsideReads> {
     const askedAt = new Map<string, string>();
     const read = await this.#readNow(TICKET_BATCH_SHAPE, keys, async (reply, session) => {
       if (reply instanceof ReadFailure) throw reply;
@@ -618,7 +618,7 @@ export class LinearDriver implements TrackerDriver {
     return this.#readNow(DECISION_TICKET_BATCH, keys, reply => {
       if (reply instanceof ReadFailure) throw reply;
       return { kind: "read", state: reply === MISSING || reply.trashed === true ? "not-found" : categoryOf(fields(reply.state).type) } as const;
-    }, signal, undefined, "single");
+    }, signal, undefined, "poll");
   }
 
   /** Ticket descriptions by issue id, under the same limits as `readTickets`. */
@@ -638,7 +638,7 @@ export class LinearDriver implements TrackerDriver {
     }, signal, undefined, "single")).reads;
   }
 
-  async #readNow<Answer>(shape: BatchShape, keys: readonly string[], answerOf: (reply: BatchReply, session: Session) => Answer | Promise<Answer>, signal: AbortSignal, askedAt?: Map<string, string>, kind: "poll" | "single" = "poll") {
+  async #readNow<Answer>(shape: BatchShape, keys: readonly string[], answerOf: (reply: BatchReply, session: Session) => Answer | Promise<Answer>, signal: AbortSignal, askedAt?: Map<string, string>, kind: LinearQuotaKind = "poll") {
     const reads = new Map<string, Answer | Readonly<{ kind: "failed"; reason: string }>>();
     const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
     const limit = AbortSignal.any([signal, timeout]);
@@ -668,7 +668,7 @@ export class LinearDriver implements TrackerDriver {
     return { reads, cost: costOf(session) };
   }
 
-  async readWebhook(webhookId: string, signal: AbortSignal, kind: "poll" | "single" = "single"): Promise<WebhookRead> {
+  async readWebhook(webhookId: string, signal: AbortSignal, kind: LinearQuotaKind = "single"): Promise<WebhookRead> {
     let opened: Session | undefined;
     try {
       const session: Session = { token: await this.#token(), signal, requests: 0, sent: 0, replied: 0, budget: 1, points: 0, uncounted: false, refusal: null, kind };
@@ -828,7 +828,7 @@ export class LinearDriver implements TrackerDriver {
 
   /** One `viewer` request through the same send, budget and quota as a read; a quota refusal sends nothing. */
   static async checkKey(transport: Transport, key: string, signal: AbortSignal): Promise<LinearKeyCheck> {
-    const session: Session = { token: key, signal, requests: 0, sent: 0, replied: 0, budget: 1, points: 0, uncounted: false, refusal: null };
+    const session: Session = { token: key, signal, requests: 0, sent: 0, replied: 0, budget: 1, points: 0, uncounted: false, refusal: null, kind: "single" };
     try {
       const reply = await LinearDriver.#request(transport, session, VIEWER_QUERY, {});
       if (reply.errors.some(isAuthenticationError)) return { kind: "denied" };

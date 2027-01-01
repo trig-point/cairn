@@ -38,7 +38,7 @@ export type BoardSources = Readonly<{
   workersOf?: ReturnType<PullRequestAgents["reader"]> | undefined;
   /** Undefined on a host that keeps no record of starts. */
   starts: Pick<LaneReservations, "openStartsForTicket" | "openStartsWithoutTicket"> | undefined;
-  staleAfterMs: (connectionId: string) => number | null;
+  staleAfterMs: (connectionId: string, itemId?: string) => number | null;
   now: number;
   startedAt: number;
 }>;
@@ -71,11 +71,11 @@ export type BoardFacts = Readonly<{ inputs: readonly BoardInput[]; incomplete: s
 export function loadBoardFacts(item: TrackedItem, sources: BoardSources): BoardFacts {
   const { store, fleet, questions, now, startedAt } = sources;
   const { connectionId } = item.projectRef;
-  const staleAfterMs = sources.staleAfterMs(connectionId);
+  const staleAfterMs = sources.staleAfterMs(connectionId, item.itemId);
   const entries = store.listItems().map((tracked): Entry => ({ item: tracked, evidence: sources.evidenceOf(tracked) }));
   const own = entries.find((entry) => entry.item.itemId === item.itemId)!;
   const others = entries.filter((entry) => entry !== own);
-  const current = new Set(entries.filter(({ evidence }) => isCurrentRead(evidence.membership[0], now, staleAfterMs)).map((entry) => entry.item.itemId));
+  const current = new Set(entries.filter(({ item: tracked, evidence }) => isCurrentRead(evidence.membership[0], now, sources.staleAfterMs(tracked.projectRef.connectionId, tracked.itemId))).map((entry) => entry.item.itemId));
   const board = boardOf(entries);
   const outsideOf = sources.outsideTickets ?? ((id: string) => store.outsideTickets(id));
   const outside = outsideOf(connectionId);

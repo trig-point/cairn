@@ -24,7 +24,8 @@ const QUIET_FAILURES: ReadonlySet<string> = new Set([...BUDGET_REFUSALS, "unreac
 export const leavesContentUnquestioned = (failure: string | null): boolean => failure !== null && (QUIET_FAILURES.has(failure) || /^points-budget-\d+$/u.test(failure));
 
 /** One send in the hourly ledger; its points are the reserve until `settle` replaces them with the reported cost. */
-export type Spend = { readonly at: number; readonly kind: "poll" | "single"; points: number };
+export type LinearQuotaKind = "poll" | "single";
+export type Spend = { readonly at: number; readonly kind: LinearQuotaKind; points: number };
 export type Admission = Readonly<{ spend: Spend }> | Readonly<{ refusal: string }>;
 
 /**
@@ -42,14 +43,11 @@ export class LinearQuota {
     this.#now = now;
   }
 
-  admit(kind: "poll" | "single" = "poll"): Admission {
+  admit(kind: LinearQuotaKind = "poll"): Admission {
     const short = this.#short(kind, 1);
     if (short !== null) return { refusal: short };
     const now = this.#now().getTime();
-    if (now < this.#retryAt) return { refusal: "rate-limited" };
     this.#spends = this.#spends.filter((spend) => spend.at > now - HOUR_MS);
-    if (this.#spends.length >= HOURLY_REQUEST_BUDGET) return { refusal: "hourly-request-budget" };
-    if (this.#spends.reduce((sum, spend) => sum + spend.points, 0) > POINTS_BUDGET) return { refusal: "hourly-points-budget" };
     const spend = { at: now, kind, points: RESERVED_SEND_POINTS };
     this.#spends.push(spend);
     return { spend };
@@ -59,7 +57,7 @@ export class LinearQuota {
     return this.#short("poll", 1);
   }
 
-  #short(kind: "poll" | "single", sends: number): string | null {
+  #short(kind: LinearQuotaKind, sends: number): string | null {
     const now = this.#now().getTime();
     if (now < this.#retryAt) return "rate-limited";
     const used = this.usedByKind();
@@ -72,7 +70,7 @@ export class LinearQuota {
     return null;
   }
 
-  usedByKind(): Readonly<Record<"poll" | "single", Readonly<{ requests: number; points: number }>>> {
+  usedByKind(): Readonly<Record<LinearQuotaKind, Readonly<{ requests: number; points: number }>>> {
     const since = this.#now().getTime() - HOUR_MS;
     const totals = { poll: { requests: 0, points: 0 }, single: { requests: 0, points: 0 } };
     for (const spend of this.#spends) {
@@ -90,13 +88,6 @@ export class LinearQuota {
     const elapsed = Math.max(HOUR_MS / 4, now - oldest.at);
     const poll = this.usedByKind().poll;
     return poll.requests * HOUR_MS >= POLL_REQUEST_BUDGET * elapsed || poll.points * HOUR_MS >= POLL_POINTS_BUDGET * elapsed;
-  }
-
-  /** The last hour's sends, one without a reported cost counted at the reserve. */
-  used(): Readonly<{ requests: number; points: number }> {
-    const since = this.#now().getTime() - HOUR_MS;
-    const live = this.#spends.filter((spend) => spend.at > since);
-    return { requests: live.length, points: live.reduce((sum, spend) => sum + spend.points, 0) };
   }
 
   /** Counts the reply's reported cost in place of the reserve; a reply without one keeps the reserve. */

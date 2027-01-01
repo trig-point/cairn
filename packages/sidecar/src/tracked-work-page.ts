@@ -88,7 +88,7 @@ export type PageInput = Readonly<{
   prStatusOf?: (prRef: ExternalRef) => Observation<"pr-status">;
   /** Each project's ready tickets with nobody on them, by item ID; undefined when lanes were never set up. */
   readyWaits?: ReadonlyMap<string, ReadyWaitsAnswer> | undefined;
-  policyFor: (connectionId: string) => ConnectionPolicy;
+  policyFor: (connectionId: string, itemId?: string) => ConnectionPolicy;
   neglectWindowMs: ReadonlyMap<string, number>;
   claims: readonly AssignmentClaim[];
   /** The fleet a stored orchestrator name is looked up in; undefined when it could not be read. */
@@ -353,9 +353,9 @@ function pageFrame(input: PageInput): Readonly<{ frame: Omit<TrackedWorkPage, "s
   const blockerStateOf = (item: TrackedItem) => item.abandonment === null ? counted : blockerStateReader(countedFor(input.items, item.itemId), input.outsideTickets);
   const resolveKeelTickets = buildKeelTicketResolver(railOrder(input.items), evaluatedAt, (connectionId) => input.policyFor(connectionId).staleAfterMs, input.outsideTickets);
   const resolverOf = planResolver(input.items, input.outsideTickets);
-  const currentItems = new Set(input.items.filter(({ item, evidence }) => isCurrentRead(evidence.membership[0], evaluatedAt, input.policyFor(item.projectRef.connectionId).staleAfterMs)).map(({ item }) => item.itemId));
+  const currentItems = new Set(input.items.filter(({ item, evidence }) => isCurrentRead(evidence.membership[0], evaluatedAt, input.policyFor(item.projectRef.connectionId, item.itemId).staleAfterMs)).map(({ item }) => item.itemId));
   const derived = input.items.map(({ item, evidence }): Derived => {
-    const { derive, staleAfterMs } = input.policyFor(item.projectRef.connectionId);
+    const { derive, staleAfterMs } = input.policyFor(item.projectRef.connectionId, item.itemId);
     const base = { item, evidence, evaluatedAt, policy: derive };
     const blockerState = blockerStateOf(item);
     const attention = deriveAttention({ ...base, neglectWindowMs: input.neglectWindowMs, claims: input.claims, blockerState });
@@ -497,7 +497,7 @@ function linkedPull(prRef: ExternalRef, snapshot: Readonly<{ repositoryRef: Exte
 /** One project's reads: a completed ticket's links and merges, and every other ticket's open links and statuses. */
 function readProjectPulls(reads: PullReads, { item, evidence }: PageInput["items"][number], input: MergedInput): void {
   if (newestConfirmed(evidence.project)?.outcome === "absent") return;
-  const staleAfterMs = input.policyFor(item.projectRef.connectionId).staleAfterMs ?? Infinity;
+  const staleAfterMs = input.policyFor(item.projectRef.connectionId, item.itemId).staleAfterMs ?? Infinity;
   reads.cover(evidence.membership[0], staleAfterMs);
   const linkRows = new Map(evidence.links.map(({ subject, rows }) => [refKey(subject), rows[0]]));
   const mergeRows = new Map(evidence.merges.map(({ subject, rows }) => [refKey(subject), rows]));
@@ -911,7 +911,7 @@ function rowVerdicts(item: TrackedItem, evidence: ItemEvidence, snapshot: Resolv
 }
 
 /** What a plan's ready tickets and their order are read from. */
-type PlanInput = Pick<PageInput, "items" | "evaluatedAt" | "outsideTickets" | "readsTeam" | "reviews"> & Readonly<{ policyFor: (connectionId: string) => Pick<ConnectionPolicy, "staleAfterMs"> }>;
+type PlanInput = Pick<PageInput, "items" | "evaluatedAt" | "outsideTickets" | "readsTeam" | "reviews"> & Readonly<{ policyFor: (connectionId: string, itemId?: string) => Pick<ConnectionPolicy, "staleAfterMs"> }>;
 
 function outsideAnswersOf(input: PlanInput, connectionId: string): OutsideAnswers {
   const { staleAfterMs } = input.policyFor(connectionId);
@@ -938,7 +938,7 @@ function orderInputOf({ item, evidence }: KeelItem, input: PlanInput, { keel, pr
   const ready = readyTicketRows(answer, keel, [...present ?? [], ...holders, ...unheld]);
   const observation = keelObservation(item, evidence);
   const reads = observation === undefined ? undefined : planReads({ keel: observation, membership: evidence.membership[0] ?? { outcome: "unread" },
-    now: input.evaluatedAt, staleAfterMs: input.policyFor(connectionId).staleAfterMs });
+    now: input.evaluatedAt, staleAfterMs: input.policyFor(connectionId, item.itemId).staleAfterMs });
   // The keys the rows show, read off the same members that resolved them.
   const shownAs = new Map([...holders, ...present ?? []].map((member) => [member.identifier.toUpperCase(), member]));
   const planless = hasNoPlan(item, evidence);
@@ -1045,7 +1045,7 @@ function oneLine(failure: string | null): string | null {
 function keelCheck({ item, evidence }: Derived, { evaluatedAt, policyFor }: PageInput, tickets: Pick<KeelCheckInput, "resolve" | "blockerState" | "resolved" | "namedElsewhere">): KeelNote[] {
   const keel = keelObservation(item, evidence);
   if (keel === undefined) return [];
-  const { staleAfterMs } = policyFor(item.projectRef.connectionId);
+  const { staleAfterMs } = policyFor(item.projectRef.connectionId, item.itemId);
   return checkKeel({ keel, membership: evidence.membership[0] ?? { outcome: "unread" }, now: evaluatedAt, staleAfterMs, ...tickets });
 }
 
@@ -1582,7 +1582,7 @@ function sourceEvidence(derived: readonly Derived[], policyFor: PageInput["polic
     entries.flatMap(({ subject, rows }) => rows.map((observation) => ({ subject, observation: counted(subject, observation) })));
   return {
     items: derived.map(({ item, evidence }) => {
-      const { staleAfterMs } = policyFor(item.projectRef.connectionId);
+      const { staleAfterMs } = policyFor(item.projectRef.connectionId, item.itemId);
       const keel = keelObservation(item, evidence);
       const project = exact(item.projectRef, evidence.project);
       const membership = exact(item.projectRef, evidence.membership);

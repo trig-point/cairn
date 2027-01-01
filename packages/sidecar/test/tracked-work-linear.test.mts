@@ -37,6 +37,7 @@ function linear(source: Source, options: Options = {}) {
     quota: options.quota ?? new LinearQuota(now),
   });
   return {
+    driver,
     calls: fake.calls,
     openRound: () => driver.openRound(),
     read: (baseline?: MembershipBaseline, signal = new AbortController().signal) => driver.readMembership("project-1", signal, baseline),
@@ -439,7 +440,7 @@ void test("polls and single reads together stay within Cairn's hourly allowance"
     assert.ok("spend" in admission);
     quota.settle(admission.spend, 1);
   }
-  assert.deepEqual(quota.used(), { requests: 1_250, points: 1_250 });
+  assert.deepEqual(quota.usedByKind(), { poll: { requests: 1_000, points: 1_000 }, single: { requests: 250, points: 250 } });
   assert.deepEqual(quota.admit("poll"), { refusal: "hourly-request-budget" });
   assert.deepEqual(quota.admit("single"), { refusal: "hourly-request-budget" });
   now += 60 * 60_000;
@@ -460,7 +461,7 @@ void test("single reads retain their points when polls use their points share", 
     assert.ok("spend" in single, `single request ${count + 1} should fit`);
     ordinary.settle(single.spend, 850);
   }
-  assert.deepEqual(ordinary.used(), { requests: 1_250, points: 1_062_500 });
+  assert.deepEqual(ordinary.usedByKind(), { poll: { requests: 1_000, points: 850_000 }, single: { requests: 250, points: 212_500 } });
   assert.deepEqual(ordinary.admit("single"), { refusal: "hourly-request-budget" });
 
   const quota = new LinearQuota(() => new Date("2026-12-05T12:00:00.000Z"));
@@ -471,8 +472,12 @@ void test("single reads retain their points when polls use their points share", 
   }
   assert.deepEqual(quota.admit(), { refusal: "hourly-points-budget" });
   for (let count = 0; count < 52; count += 1) assert.ok("spend" in quota.admit("single"));
-  assert.deepEqual(quota.used(), { requests: 260, points: 1_497_600 });
+  assert.deepEqual(quota.usedByKind(), { poll: { requests: 208, points: 1_198_080 }, single: { requests: 52, points: 299_520 } });
   assert.deepEqual(quota.admit("single"), { refusal: "hourly-points-budget" });
+
+  const singleOnly = new LinearQuota(() => new Date("2026-12-05T12:00:00.000Z"));
+  for (let count = 0; count < 52; count += 1) assert.ok("spend" in singleOnly.admit("single"));
+  assert.deepEqual(singleOnly.admit("single"), { refusal: "hourly-points-budget" });
 });
 
 void test("a limit on one connection holds the other's reads and links, and each limit in a row waits twice as long", async () => {
@@ -946,6 +951,45 @@ void test("a webhook read tells off or archived from on, leaves one Linear lacks
 const ticketReply = (extra: Record<string, unknown> = {}) => () => ({ data: { issue: {
   identifier: "OPS-7", previousIdentifiers: ["CAI-1"], title: "Moved", updatedAt: "2026-12-05T11:00:00.000Z", trashed: null, state: { name: "Duplicate", type: "duplicate" }, project: null, ...extra,
 } } });
+
+void test("scheduled decision ticket reads use the poll share", async () => {
+  const quota = new LinearQuota(() => new Date("2026-12-05T12:00:00.000Z"));
+  for (let count = 0; count < 250; count += 1) {
+    const admission = quota.admit("single");
+    assert.ok("spend" in admission);
+    quota.settle(admission.spend, 1);
+  }
+  const { driver, calls } = linear({ issues: [], respond: () => ({ data: { issue0: { trashed: false, state: { type: "started" } } } }) }, { quota });
+  assert.deepEqual((await driver.readDecisionTicketStates(["FAKE-17"], new AbortController().signal)).reads.get("FAKE-17"), { kind: "read", state: "started" });
+  assert.equal(calls.length, 1);
+});
+
+void test("scheduled ticket text reads use the poll share", async () => {
+  const quota = new LinearQuota(() => new Date("2026-12-05T12:00:00.000Z"));
+  for (let count = 0; count < 250; count += 1) {
+    const admission = quota.admit("single");
+    assert.ok("spend" in admission);
+    quota.settle(admission.spend, 1);
+  }
+  const { driver, calls } = linear({ issues: [], respond: ticketReply({ id: "issue-17", description: "A decision" }) }, { quota });
+  const answer = await driver.readTicket("FAKE-17", new AbortController().signal, "text", "poll");
+  assert.equal(answer.kind, "read");
+  if (answer.kind === "read") assert.equal(answer.description, "A decision");
+  assert.equal(calls.length, 1);
+});
+
+void test("checking a key uses the single share when the polls are full", async () => {
+  const quota = new LinearQuota(() => new Date("2026-12-05T12:00:00.000Z"));
+  for (let count = 0; count < 1_000; count += 1) {
+    const admission = quota.admit("poll");
+    assert.ok("spend" in admission);
+    quota.settle(admission.spend, 1);
+  }
+  const fake = fakeLinear({ issues: [], respond: () => ({ data: { viewer: { organization: { id: "org", urlKey: "example" } } } }) });
+  assert.deepEqual(await LinearDriver.checkKey({ fetch: fake.fetchRequest, quota }, "fixture", new AbortController().signal),
+    { kind: "confirmed", organizationId: "org", urlKey: "example" });
+  assert.equal(fake.calls.length, 1);
+});
 
 void test("a ticket read asks for no description or comment and carries the key and category Linear gives", async () => {
   const { calls, ticket } = linear({ issues: [], respond: ticketReply() });

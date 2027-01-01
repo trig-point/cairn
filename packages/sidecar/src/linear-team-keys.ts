@@ -1,3 +1,4 @@
+import type { LinearQuotaKind } from "./tracked-work-linear-quota.ts";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { LINEAR_TEAM_KEYS_PATH, type LinearTeamKey, type LinearTeamKeysResponse } from "@cairn/contract";
 import type { AccessAssertionVerifier } from "./access/index.ts";
@@ -7,7 +8,7 @@ export type TeamKeysRead =
   | Readonly<{ kind: "read"; workspace: string; teamKeys: readonly string[] }>
   | Readonly<{ kind: "failed"; reason: string }>;
 
-export type TeamKeyReader = Readonly<{ readTeamKeys(signal: AbortSignal, kind?: "poll" | "single"): Promise<TeamKeysRead> }>;
+export type TeamKeyReader = Readonly<{ readTeamKeys(signal: AbortSignal, kind?: LinearQuotaKind): Promise<TeamKeysRead> }>;
 
 export const readsTeamKeys = <Driver extends object>(driver: Driver): driver is Driver & TeamKeyReader => "readTeamKeys" in driver;
 
@@ -24,7 +25,7 @@ export class LinearTeamKeys {
   }
 
   /** Joins a read already running. A failed read keeps what the last one found and answers false. */
-  read(connectionId: string, reader: TeamKeyReader, shutdown: AbortSignal, kind: "poll" | "single" = "single"): Promise<boolean> {
+  read(connectionId: string, reader: TeamKeyReader, shutdown: AbortSignal, kind: LinearQuotaKind = "single"): Promise<boolean> {
     const running = this.#running.get(connectionId);
     if (running !== undefined) return running.done;
     const cancel = new AbortController();
