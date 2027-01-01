@@ -241,6 +241,7 @@ void test("runner files use the installed start root when the version has no lau
   const root = scratch(context);
   const version = join(root, "version");
   mkdirSync(version);
+  writeFileSync(join(root, "host-deploy-pointer.mts"), readFileSync(new URL("./host-deploy-pointer.mts", import.meta.url)));
   for (const { name, source } of runner.runnerFiles()) {
     if ([runner.RUNNER_FILENAME, runner.RUN_JOURNAL_FILENAME, runner.RUN_JOB_FILENAME].includes(name)) writeFileSync(join(version, name), readFileSync(source));
   }
@@ -5661,4 +5662,54 @@ void test("the scheduled update keeps the switch preparation error when recovery
   const receipt = readFileSync(join(paths.receipts.run, `${digest}.json`), "utf8");
   assert.equal((JSON.parse(receipt) as { interruptedBy: string }).interruptedBy, "saved release could not be read");
   assert.equal(fake.events.at(-1), `start ${cairnOnly}`);
+});
+
+void test("the runner records a wanted switch only when the new build stays serving, never after a way back", async (context) => {
+  const { pendingSwitchPath } = await import("./host-deploy-pointer.mts");
+  const stageRunner = (releaseDir: string) => {
+    const targetDir = join(releaseDir, "scripts", "host-deploy");
+    mkdirSync(targetDir, { recursive: true });
+    for (const { name, source } of runner.runnerFiles()) writeFileSync(join(targetDir, name), readFileSync(source));
+  };
+  for (const outcome of ["DONE", "RESUME-UNCONFIRMED", "EXTERNAL-OUTAGE", "ROLLED-BACK", "REFUSED"] as const) {
+    const { paths, steps, releaseDir } = harness(context, trackGo(outcome === "RESUME-UNCONFIRMED" ? "herdr" : "cairn"));
+    stageRunner(releaseDir);
+    const configPath = join(paths.root, "config.json");
+    writeFileSync(configPath, JSON.stringify({ connector: { paths: { spawnRoot: paths.root } } }));
+    let reads = 0;
+    const preflight = steps.preflight;
+    steps.preflight = async (run) => outcome === "REFUSED" ? Promise.reject(new Refused("refused")) : ({
+      ...await preflight(run), configPath,
+      readHerdr: (_budget, includePanes) => Promise.resolve(includePanes ? herdrSnapshot({ panes: [] }) : outcome === "RESUME-UNCONFIRMED" && ++reads > 1 ? { ...resumeSnapshot(true), agents: [] } : outcome === "RESUME-UNCONFIRMED" ? resumeSnapshot(false) : herdrSnapshot()),
+    });
+    if (outcome === "ROLLED-BACK") steps.deploy = () => Promise.reject(new Error("install failed"));
+    if (outcome === "EXTERNAL-OUTAGE") steps.canary = (run, checked, bin) => runner.runDeployCanary(run, checked, bin, releaseDir, {
+      now: () => 100, pause: () => Promise.resolve(),
+      child: (_file, argv) => {
+        const [stage, code] = Object.entries(runner.CANARY_FAILURES).find(([, kind]) => kind === "external")![0].split(":");
+        return Promise.resolve({ code: 1, timedOut: false, stdout: JSON.stringify({ relay: 1, outcome: "start-only", ok: false, stage, code, closed: true, dispatch: "request=fixture", paneId: "w01:p2", occurrenceId: "observed", nodeId: run.go.nodeId, name: "cairn-lane-canary", kind: "claude", requestId: argv[argv.indexOf("--request-id") + 1], workingDirectory: win32.join(paths.root, ".cairn-lane-canary") }) });
+      },
+    });
+    await runGo(paths, steps);
+    assert.equal(receiptOf(paths).outcome, outcome);
+    const wantSwitch = outcome === "DONE" || outcome === "RESUME-UNCONFIRMED" || outcome === "EXTERNAL-OUTAGE";
+    const switchFile = pendingSwitchPath(paths.owned);
+    assert.equal(existsSync(switchFile), wantSwitch, outcome);
+    if (wantSwitch) {
+      assert.equal((JSON.parse(readFileSync(switchFile, "utf8")) as { bundleHash: string }).bundleHash, runner.runnerBundleHash(), outcome);
+      assert.equal((JSON.parse(readFileSync(runner.runFactsPath(paths, goDigestOf(paths)), "utf8")) as { programs: { version: string } }).programs.version, runner.runnerBundleHash(), outcome);
+    }
+  }
+  const manual = harness(context, trackGo("cairn")), digest = goDigestOf(manual.paths);
+  stageRunner(manual.releaseDir);
+  writeJournal(manual.paths, digest, "install");
+  writeFileSync(runner.runFactsPath(manual.paths, digest), JSON.stringify({ digest, releaseDir: manual.releaseDir, go: parseGo(goBytesOf(manual.paths), Date.now()) }));
+  const switchFile = pendingSwitchPath(manual.paths.owned);
+  await runner.closeRunJournal(manual.paths, digest, "stayed", "Old build still serves", pastJournalDeadLimit(), { loopbackRead: () => Promise.resolve({ served: rollback, health: "ok", accessVerification: "on" }) });
+  assert.equal(existsSync(switchFile), false);
+  writeJournal(manual.paths, digest, "install");
+  await runner.closeRunJournal(manual.paths, digest, "stayed", "New build serves", pastJournalDeadLimit(), { loopbackRead: () => Promise.resolve({ served: target, health: "ok", accessVerification: "on" }) });
+  assert.equal(existsSync(switchFile), true);
+  await runner.closeRunJournal(manual.paths, digest, "went-back", "Restored old build", pastJournalDeadLimit());
+  assert.equal(existsSync(switchFile), false);
 });

@@ -10,7 +10,7 @@ import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { Worker } from "node:worker_threads";
 import { fileSymlinkSkip } from "../test-support/symlink.mts";
-import { installRunner, readCurrentRunner, readPointer } from "./host-deploy-pointer.mts";
+import { FAILED_SWITCH_FILE, installRunner, pendingSwitchPath, prepareStart, pruneVersions, readCurrentRunner, readPointer, recordPendingSwitch, RUNNER_LAYOUT } from "./host-deploy-pointer.mts";
 
 const environment = Object.fromEntries(isolatedHome.variables.map((name) => [name, process.env[name]!]));
 Object.assign(environment, { PATH: process.env.PATH ?? "", TMPDIR: isolatedHome.root, TEMP: isolatedHome.root, TMP: isolatedHome.root });
@@ -240,7 +240,7 @@ void test("manual commands reach the selected runner through the launcher", asyn
   mkdirSync(installed);
   const output = join(root, "command.txt");
   const names = ["host-deploy-runner.mts", "run-journal.mts", "windows-run-job-type.mts"];
-  writeFileSync(join(source, names[0]!), `import { writeFileSync } from "node:fs"; writeFileSync(${JSON.stringify(output)}, process.argv.slice(2).join(" "));`);
+  writeFileSync(join(source, names[0]!), `import { writeFileSync } from "node:fs"; if (process.argv[2] === "self-test") console.log("Runner self-test passed: " + process.argv[3]); else writeFileSync(${JSON.stringify(output)}, process.argv.slice(2).join(" "));`);
   for (const name of names.slice(1)) writeFileSync(join(source, name), name);
   const hash = (bytes: Buffer | string) => createHash("sha256").update(bytes).digest("hex");
   const bundleHash = hash(names.map((name) => hash(readFileSync(join(source, name)))).join(""));
@@ -260,4 +260,98 @@ void test("manual commands reach the selected runner through the launcher", asyn
   copyFileSync(join(source, names[1]!), join(installed, "versions", bundleHash, names[0]!));
   await assert.rejects(launch(["end", "digest"]), new RegExp(bundleHash, "u"));
   assert.equal(readFileSync(output, "utf8"), "close-journal digest stayed");
+});
+
+function makeBundle(folder: string, runnerBody: string): { bundleHash: string; files: { name: string; source: string }[] } {
+  mkdirSync(folder, { recursive: true });
+  const hash = (value: Buffer | string) => createHash("sha256").update(value).digest("hex");
+  for (const { name } of RUNNER_LAYOUT.version) writeFileSync(join(folder, name), name === "host-deploy-runner.mts" ? runnerBody : name);
+  for (const { name } of RUNNER_LAYOUT.root) copyFileSync(fileURLToPath(new URL(`./${name}`, import.meta.url)), join(folder, name));
+  const bundleHash = hash(RUNNER_LAYOUT.version.map(({ name }) => hash(readFileSync(join(folder, name)))).join(""));
+  const files = [...RUNNER_LAYOUT.version, ...RUNNER_LAYOUT.root].map(({ name }) => ({ name, source: join(folder, name) }));
+  return { bundleHash, files };
+}
+
+void test("a broken new version falls back to the previous one before taking on work", async (context) => {
+  const { root, installed } = fixture(context);
+  const output = join(root, "ran.txt"), brokenRan = join(root, "broken-ran.txt");
+  const versionOne = makeBundle(join(root, "v1"), `import { writeFileSync } from "node:fs"; if (process.argv[2] === "self-test") console.log("Runner self-test passed: " + process.argv[3]); else writeFileSync(${JSON.stringify(output)}, "v1:" + process.argv.slice(2).join(" "));`);
+  const broken = makeBundle(join(root, "v2"), `import { writeFileSync } from "node:fs"; if (process.argv[2] === "self-test") process.exit(1); writeFileSync(${JSON.stringify(brokenRan)}, "ran");`);
+  await installRunner(installed, versionOne.files, versionOne.bundleHash, process.execPath, () => Promise.resolve());
+  await installRunner(installed, broken.files, broken.bundleHash, process.execPath, () => Promise.resolve());
+  const exit = await new Promise<number>((resolve, reject) => {
+    const worker = new Worker(pathToFileURL(join(installed, "host-deploy-runner.mts")), { argv: ["run-check"] });
+    worker.on("error", reject);
+    worker.on("exit", resolve);
+  });
+  assert.equal(exit, 0);
+  assert.equal(existsSync(brokenRan), false);
+  assert.equal(readFileSync(output, "utf8"), "v1:run-check");
+  assert.equal(readPointer(installed).current.bundleHash, versionOne.bundleHash);
+  // Missing current folder also falls back to previous.
+  const missing = makeBundle(join(root, "v3"), "v3");
+  await installRunner(installed, missing.files, missing.bundleHash, process.execPath, () => Promise.resolve());
+  rmSync(join(installed, "versions", missing.bundleHash), { recursive: true, force: true });
+  const afterMissing = await prepareStart(installed, { argv: [] });
+  assert.equal(afterMissing.version.bundleHash, versionOne.bundleHash);
+  // A pending switch to a broken version fails self-test and leaves the current version active.
+  const releaseDir = join(root, "bad-release");
+  const badPending = makeBundle(join(releaseDir, "scripts", "host-deploy"), `process.exit(1);`);
+  assert.equal(recordPendingSwitch(join(installed, "private"), "a".repeat(64), releaseDir), true);
+  const selected = await prepareStart(installed, { argv: [] });
+  assert.equal(selected.version.bundleHash, versionOne.bundleHash);
+  assert.equal(existsSync(pendingSwitchPath(join(installed, "private"))), false);
+  assert.equal(existsSync(join(installed, "private", FAILED_SWITCH_FILE)), true);
+  assert.notEqual(readPointer(installed).current.bundleHash, badPending.bundleHash);
+});
+
+void test("a break after the end completes the pending switch at the next start", async (context) => {
+  const { root, installed } = fixture(context);
+  const versionOne = makeBundle(join(root, "v1"), "v1");
+  const releaseDir = join(root, "next-release");
+  const versionTwo = makeBundle(join(releaseDir, "scripts", "host-deploy"), "v2");
+  await installRunner(installed, versionOne.files, versionOne.bundleHash, process.execPath, () => Promise.resolve());
+  const runDigest = "b".repeat(64);
+  assert.equal(recordPendingSwitch(join(installed, "private"), runDigest, releaseDir), true);
+  const runDir = join(installed, "private", "runs", runDigest);
+  mkdirSync(runDir, { recursive: true });
+  writeFileSync(join(runDir, "facts.json"), JSON.stringify({ programs: { version: versionOne.bundleHash } }));
+  writeFileSync(join(runDir, "journal.json"), JSON.stringify({ id: runDigest, end: null }));
+  const whileOpen = await prepareStart(installed, { argv: [], selfTest: () => Promise.resolve() });
+  assert.equal(whileOpen.version.bundleHash, versionOne.bundleHash);
+  assert.equal(existsSync(pendingSwitchPath(join(installed, "private"))), true);
+  writeFileSync(join(runDir, "journal.json"), JSON.stringify({ id: runDigest, end: "completed" }));
+  const afterEnd = await prepareStart(installed, { argv: [], selfTest: () => Promise.resolve() });
+  assert.equal(afterEnd.version.bundleHash, versionTwo.bundleHash);
+  assert.equal(readPointer(installed).current.bundleHash, versionTwo.bundleHash);
+  assert.equal(readPointer(installed).previous?.bundleHash, versionOne.bundleHash);
+  assert.equal(existsSync(pendingSwitchPath(join(installed, "private"))), false);
+});
+
+void test("pruning keeps current, previous, and open-run versions and deletes nothing on an unreadable record", async (context) => {
+  const { root, installed } = fixture(context);
+  const versions = ["1", "2", "3", "4"].map((digit) => makeBundle(join(root, `v${digit}`), `version-${digit}`));
+  const [stale, openVersion, previousVersion, currentVersion] = versions as [ReturnType<typeof makeBundle>, ReturnType<typeof makeBundle>, ReturnType<typeof makeBundle>, ReturnType<typeof makeBundle>];
+  for (const version of versions) await installRunner(installed, version.files, version.bundleHash, process.execPath, () => Promise.resolve());
+  const runDigest = "c".repeat(64);
+  const runDir = join(installed, "private", "runs", runDigest);
+  mkdirSync(runDir, { recursive: true });
+  writeFileSync(join(runDir, "facts.json"), JSON.stringify({ programs: { version: openVersion.bundleHash } }));
+  writeFileSync(join(runDir, "journal.json"), JSON.stringify({ id: runDigest, end: null }));
+  assert.deepEqual(pruneVersions(installed), [stale.bundleHash]);
+  assert.equal(existsSync(join(installed, "versions", stale.bundleHash)), false);
+  for (const kept of [openVersion, previousVersion, currentVersion]) assert.equal(existsSync(join(installed, "versions", kept.bundleHash)), true);
+  const corruptCases: [string, () => void, () => void][] = [
+    ["journal", () => writeFileSync(join(runDir, "journal.json"), "{"), () => writeFileSync(join(runDir, "journal.json"), JSON.stringify({ id: runDigest, end: "completed" }))],
+    ["facts", () => writeFileSync(join(runDir, "facts.json"), "{"), () => writeFileSync(join(runDir, "facts.json"), JSON.stringify({ programs: { version: openVersion.bundleHash } }))],
+    ["pending switch", () => writeFileSync(pendingSwitchPath(join(installed, "private")), "{"), () => rmSync(pendingSwitchPath(join(installed, "private")), { force: true })],
+    ["pointer", () => writeFileSync(join(installed, "pointer.json"), "{"), () => writeFileSync(join(installed, "pointer.json"), JSON.stringify({ current: { bundleHash: currentVersion.bundleHash, nodePath: process.execPath }, previous: { bundleHash: previousVersion.bundleHash, nodePath: process.execPath } }))],
+  ];
+  for (const [label, corrupt, restore] of corruptCases) {
+    mkdirSync(join(installed, "versions", stale.bundleHash), { recursive: true });
+    corrupt();
+    assert.deepEqual(pruneVersions(installed), [], label);
+    assert.equal(existsSync(join(installed, "versions", stale.bundleHash)), true, label);
+    restore();
+  }
 });

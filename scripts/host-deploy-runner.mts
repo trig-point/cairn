@@ -703,18 +703,68 @@ export function runnerJournalSource(): string {
   return existsSync(checkoutSource) ? checkoutSource : fileURLToPath(new URL(RUN_JOURNAL_FILENAME, import.meta.url));
 }
 
+type PointerModule = typeof import("./host-deploy-pointer.mts");
+const pointerCandidates = [
+  fileURLToPath(new URL("./host-deploy-pointer.mts", import.meta.url)),
+  ...(process.env.CAIRN_DEPLOY_START_ROOT === undefined ? [] : [join(process.env.CAIRN_DEPLOY_START_ROOT, "host-deploy-pointer.mts")]),
+  fileURLToPath(new URL("../../host-deploy-pointer.mts", import.meta.url)),
+];
+const resolvedPointerPath = pointerCandidates.find((candidate) => existsSync(candidate));
+const pointerModule: PointerModule | undefined = resolvedPointerPath === undefined ? undefined : await import(pathToFileURL(resolvedPointerPath).href) as PointerModule;
+
 export function runnerFiles(): { name: string; source: string }[] {
+  if (pointerModule === undefined) throw new Error("Runner pointer module is unavailable");
   const startRoot = process.env.CAIRN_DEPLOY_START_ROOT;
-  const start = fileURLToPath(new URL("./host-deploy-start.mts", import.meta.url));
-  const pointer = fileURLToPath(new URL("./host-deploy-pointer.mts", import.meta.url));
+  const versionSource = (name: string): string =>
+    name === RUN_JOURNAL_FILENAME ? runnerJournalSource() : name === RUN_JOB_FILENAME ? runnerJobSource() : name === RUNNER_FILENAME ? fileURLToPath(import.meta.url) : fileURLToPath(new URL(`./${name}`, import.meta.url));
   return [
-    { name: RUN_JOURNAL_FILENAME, source: runnerJournalSource() },
-    { name: RUN_JOB_FILENAME, source: runnerJobSource() },
-    { name: RUNNER_FILENAME, source: fileURLToPath(import.meta.url) },
-    { name: "host-deploy-start.mts", source: existsSync(start) || startRoot === undefined ? start : join(startRoot, RUNNER_FILENAME) },
-    { name: "host-deploy-pointer.mts", source: existsSync(pointer) || startRoot === undefined ? pointer : join(startRoot, "host-deploy-pointer.mts") },
+    ...pointerModule.RUNNER_LAYOUT.version.map(({ name }) => ({ name, source: versionSource(name) })),
+    ...pointerModule.RUNNER_LAYOUT.root.map(({ name, installed }) => {
+      const beside = fileURLToPath(new URL(`./${name}`, import.meta.url));
+      return { name, source: existsSync(beside) || startRoot === undefined ? beside : join(startRoot, installed) };
+    }),
   ];
 }
+
+function recordRunnerSwitch(paths: Pick<Paths, "owned">, digest: string, releaseDir: string | undefined, receipt: Record<string, unknown>): void {
+  if (releaseDir === undefined || pointerModule === undefined) return;
+  try { pointerModule.recordPendingSwitch(paths.owned, digest, releaseDir, process.execPath); }
+  catch (error) { receipt.runnerSwitchProblem = message(error); }
+}
+
+function recordOutcomeSwitch(paths: Pick<Paths, "owned">, digest: string, mode: "dry" | "run" | undefined, outcome: ReceiptOutcome, releaseDir: (() => string | undefined) | undefined, receipt: Record<string, unknown>): void {
+  if (mode === "run" && opensHost(outcome)) recordRunnerSwitch(paths, digest, releaseDir?.() ?? releaseDirFromFacts(paths, digest), receipt);
+}
+
+function recordManualEndSwitch(paths: Pick<Paths, "owned">, digest: string, manual: boolean, end: JournalEnd, observed: Awaited<ReturnType<typeof loopbackRead>> | undefined, receipt: Record<string, unknown>): void {
+  if (end === "went-back") { pointerModule?.clearPendingSwitchForDigest(paths.owned, digest); return; }
+  if (!manual || end !== "stayed") return;
+  const savedFacts = savedFactsForSwitch(paths, digest);
+  const savedGo = isRecord(savedFacts?.go) ? savedFacts.go as Partial<Go> : undefined;
+  const targetSha = savedGo?.target?.sha;
+  if (typeof targetSha === "string" && SHA.test(targetSha) && observed?.health === "ok" && observed.served === targetSha
+    && matchesAccessVerification(savedGo?.accessVerification, observed.accessVerification) && typeof savedFacts?.releaseDir === "string") {
+    recordRunnerSwitch(paths, digest, savedFacts.releaseDir, receipt);
+  }
+}
+
+const hasPendingSwitch = (paths: Pick<Paths, "owned">): boolean =>
+  pointerModule !== undefined && existsSync(pointerModule.pendingSwitchPath(paths.owned));
+
+const switchWakePlan = (paths: Pick<Paths, "owned">, waiting: boolean): { enable: boolean; handoff?: string } => {
+  const switchWanted = !waiting && hasPendingSwitch(paths);
+  return { enable: waiting || switchWanted, ...(switchWanted ? { handoff: "switch" } : {}) };
+};
+
+function savedFactsForSwitch(paths: Pick<Paths, "owned">, digest: string): Record<string, unknown> | undefined {
+  try { return readOptionalJson(runFactsPath(paths, digest)); }
+  catch (error) { console.error(`Could not read saved facts for ${digest}: ${message(error)}`); return undefined; }
+}
+
+const releaseDirFromFacts = (paths: Pick<Paths, "owned">, digest: string): string | undefined => {
+  const releaseDir = savedFactsForSwitch(paths, digest)?.releaseDir;
+  return typeof releaseDir === "string" && releaseDir.length > 0 ? releaseDir : undefined;
+};
 
 export function runnerSelfTestLine(digest: string): string {
   return `Runner self-test passed: ${digest}`;
@@ -2766,9 +2816,10 @@ function openActivationProblem(paths: Paths, digest: string, error: unknown): st
   return message(error);
 }
 
-async function checkSavedOpenSignIn(paths: Pick<Paths, "owned" | "profile">, digest: string, io: Pick<DeployIo, "releasePaths"> & Partial<Pick<DeployIo, "loopbackRead">>, receipt: Record<string, unknown>): Promise<void> {
+async function checkSavedOpenSignIn(paths: Pick<Paths, "owned" | "profile">, digest: string, io: Pick<DeployIo, "releasePaths"> & Partial<Pick<DeployIo, "loopbackRead">>, receipt: Record<string, unknown>): Promise<Awaited<ReturnType<typeof loopbackRead>> | undefined> {
+  let current: Awaited<ReturnType<typeof loopbackRead>> | undefined;
   try {
-    const current = await (io.loopbackRead ?? loopbackRead)(win32.join(paths.profile, ".config", "cairn", "config.json"));
+    current = await (io.loopbackRead ?? loopbackRead)(win32.join(paths.profile, ".config", "cairn", "config.json"));
     checkOpenSettlement(paths, digest, io, current);
     if (current.health !== "ok" || !hasReadSignInMode(current.accessVerification)) throw new Error("served stamp or health is wrong");
   } catch (error) {
@@ -2776,6 +2827,7 @@ async function checkSavedOpenSignIn(paths: Pick<Paths, "owned" | "profile">, dig
     console.warn(receipt.notifyActivationWarning = `${message(error)}. To finish, ${notifyHint}.`);
   }
   checkOpenSettlement(paths, digest, io);
+  return current;
 }
 
 async function checkSavedResult(paths: Paths, digest: string, io: DeployIo, outcome: ReceiptOutcome, receipt: Record<string, unknown>): Promise<void> {
@@ -2920,13 +2972,15 @@ async function closeRunJournalUnlocked(
     const open = end === "completed" || end === "stayed";
     const receipt = options.receipt ?? {};
     let earlierOutcome: OpenOutcome | undefined;
-    if (manual && open) await checkSavedOpenSignIn(paths, digest, io, receipt);
+    let observed: Awaited<ReturnType<typeof loopbackRead>> | undefined;
+    if (manual && open) observed = await checkSavedOpenSignIn(paths, digest, io, receipt);
     if (manual && (held || end === "went-back")) {
       earlierOutcome = decideUpdate(paths, digest, open ? { word: "open", outcome: "DONE", reason } : { word: "go back", reason }, true);
     }
     else if (held && readDecision(paths, digest)?.word !== (open ? "open" : "go back")) throw new Error("The held update has no matching decision");
     if (open) checkOpenSettlement(paths, digest, io);
     if (manual && end === "stayed") rmSync(join(paths.owned, `${digest}.stores`, RESTORE_PLAN_FILE), { force: true });
+    recordManualEndSwitch(paths, digest, Boolean(manual), end, observed, receipt);
     await saveRunJournal(path, journal);
     if (held) releaseHold(paths, digest, io, receipt);
     if (manual) writeOnce(manualRecoveryPath(paths, digest), new Date().toISOString());
@@ -3110,7 +3164,7 @@ async function openUpdateJournal(paths: Paths, digest: string, started: number, 
     steps: UPDATE_JOURNAL_STEPS.map((name) => ({ name, state: "waiting", at: null, reason: null })),
   };
   const facts: Record<string, unknown> = replay?.facts ?? {
-    digest, go, programs: { node: process.execPath, runner: paths.runner }, bootId: null,
+    digest, go, programs: { node: process.execPath, runner: paths.runner, version: runnerBundleHash() }, bootId: null,
     tasks: go.expectedTasks, backupFolder: null, herdrBefore: null, herdrAfter: null, warnings: [],
   };
   const previous = facts.phaseUsedMs;
@@ -3327,7 +3381,7 @@ function appendStepLine(path: string, line: string): void {
 
 /** Appends each step to the steps log and writes the one receipt, in the folders where the go file's mode is polled. */
 function receiptWriter(paths: Paths, digest: string, mode: "dry" | "run" | undefined, receipt: Record<string, unknown>,
-  journal?: () => UpdateJournalHandle | undefined, io: Pick<DeployIo, "releasePaths"> = {}) {
+  journal?: () => UpdateJournalHandle | undefined, io: Pick<DeployIo, "releasePaths"> = {}, releaseDir?: () => string | undefined) {
   // A file whose mode cannot be read has no known poller, so its refusal is written to both.
   const folders = mode === undefined ? [paths.receipts.run, paths.receipts.dry] : [paths.receipts[mode]];
   const step = (name: string, fields?: Record<string, unknown>): void => {
@@ -3353,6 +3407,8 @@ function receiptWriter(paths: Paths, digest: string, mode: "dry" | "run" | undef
       try { rmSync(snapshot, { force: true }); }
       catch (error) { receipt.hostStateCleanupProblem = message(error); }
     }
+    // Record the wanted switch before writing result.json so a crash after the end still switches.
+    recordOutcomeSwitch(paths, digest, mode, outcome, releaseDir, receipt);
     const makeBody = () => `${JSON.stringify({ ...receipt, outcome, reason, finishedAt: new Date().toISOString() }, null, 2)}\n`;
     const active = journal?.();
     if (active !== undefined) {
@@ -3529,9 +3585,9 @@ export async function runGo(paths: Paths, steps: Steps = WINDOWS_STEPS, clock: C
     : receiptWriter(paths, digest, mode, receipt, undefined, fileIo).finish("REFUSED", message(claim.error));
   const { go: parsedGo, journal: activeJournal } = claim;
   const waits = { waitedMs: activeJournal?.used("judge") ?? 0 };
-  let crossed = replay?.forward !== undefined, unpacked: string | undefined, before: HerdrSnapshot | undefined;
+  let crossed = replay?.forward !== undefined, unpacked: string | undefined, targetReleaseDir: string | undefined, before: HerdrSnapshot | undefined;
   let rollBack: (() => Promise<void>) | undefined, recoverRefusal: StoreBackup["recoverRefusal"];
-  const { step, finish } = receiptWriter(paths, digest, mode, receipt, () => activeJournal, fileIo);
+  const { step, finish } = receiptWriter(paths, digest, mode, receipt, () => activeJournal, fileIo, () => targetReleaseDir);
   let readHerdr: (() => Promise<HerdrSnapshot>) | undefined, verifyHerdr: (() => Promise<string | undefined>) | undefined;
   const settle = async (outcome: OpenOutcome, reason?: string): Promise<number> => {
     activeJournal?.timePhase();
@@ -3633,6 +3689,7 @@ export async function runGo(paths: Paths, steps: Steps = WINDOWS_STEPS, clock: C
       const run = buildRunContext(go, paths, digest, receipt, started, waits, clock, step, activeJournal);
       const prepared = replay?.forward === undefined ? await prepare(run) : await resumeForward(run, replay, clock, runIo, activeJournal);
       const { checked, bin, releaseDir, backup }: { checked: Checked; bin: string; releaseDir: string; backup?: StoreBackup } = prepared;
+      targetReleaseDir = releaseDir;
       before = prepared.before;
       if (backup === undefined) return await finish("DRY");
       readHerdr = checked.readHerdr === undefined ? undefined : () => checked.readHerdr!(run.left);
@@ -4225,6 +4282,7 @@ export async function recoverUpdate(paths: Paths, digest: string, io: DeployIo =
     requireOutcomeDecision(paths, digest, outcome, reason, receipt, held);
     if (opensHost(outcome)) await activateAfterOpen(paths, digest, io, receipt, word?.word === "open");
     dropPendingSaves(paths, "run", outcome, receipt);
+    if (opensHost(outcome)) recordRunnerSwitch(paths, digest, releaseDirFromFacts(paths, digest), receipt);
     try { replaceFile(runResultPath(paths, digest), JSON.stringify({ ...receipt, outcome, reason })); } catch (error) {
       if (outcome !== "ROLLBACK-UNSAFE") throw error;
       receipt.resultWriteProblem = message(error);
@@ -4353,14 +4411,19 @@ export async function scheduledUpdate(paths: Paths, wake: boolean, io: DeployIo 
       if (pending !== undefined && (!wake || restoreWasWaiting(paths, pending))) {
         code = await resumeRestore(paths, io, { locked: true });
       }
-      const waiting = code === HOST_STATE_RESTORE_WAIT_EXIT_CODE || (pending !== undefined && restoreWasWaiting(paths, pending));
-      await setRecoveryTask(waiting, io);
+      const plan = switchWakePlan(paths, code === HOST_STATE_RESTORE_WAIT_EXIT_CODE || (pending !== undefined && restoreWasWaiting(paths, pending)));
+      await setRecoveryTask(plan.enable, io);
+      handoff ??= plan.handoff;
       return code === HOST_STATE_RESTORE_WAIT_EXIT_CODE ? 1 : code;
     }
     code = await runGo(paths, steps, io, { locked: true, io, replay: replayToRun });
     if (await interruptedDigest(paths) === undefined) {
       const pending = pendingRestore(paths);
-      if (pending === undefined || !restoreWasWaiting(paths, pending)) await setRecoveryTask(false, io);
+      if (pending === undefined || !restoreWasWaiting(paths, pending)) {
+        const plan = switchWakePlan(paths, false);
+        await setRecoveryTask(plan.enable, io);
+        handoff ??= plan.handoff;
+      }
     }
     return code;
   }, true) ?? 0;
@@ -4370,6 +4433,7 @@ export async function scheduledUpdate(paths: Paths, wake: boolean, io: DeployIo 
     await io.powershell(START_TASKS_SCRIPT, { CAIRN_RUNNER_START: TASK_NAME }, FACTS_READ_MS);
   } catch (error) {
     console.error(`The normal update task could not start: ${message(error)}`);
+    if (digest === "switch") return code;
     return await withRunLock(paths, async () => {
       if (await interruptedDigest(paths) !== digest || !existsSync(preparationWakePath(paths, digest))) return 0;
       const result = await recoverUpdate(paths, digest, io, { cause: error });
@@ -4652,17 +4716,17 @@ export async function endUpdate(paths: Paths, digest: string, end: ManualJournal
     if (end === undefined && isHeldRun(paths, digest, { releasePaths: io.releasePaths })) throw new Refused("A held update requires an explicit end: went-back or stayed");
     if (end === undefined && prior.kind === "run" && prior.run.end !== null) {
       if (prior.run.end === "failed") writeOnce(manualRecoveryPath(paths, digest), new Date().toISOString());
-      if ((await interruptedDigests(paths)).length === 0) await setRecoveryTask(false, io);
+      if ((await interruptedDigests(paths)).length === 0) await setRecoveryTask(hasPendingSwitch(paths), io);
       return `Journal already ended (${prior.run.end})`;
     }
     if (end === undefined && readDecision(paths, digest)?.word === "open") {
       await recoverUpdate(paths, digest, io);
-      if ((await interruptedDigests(paths)).length === 0) await setRecoveryTask(false, io);
+      if ((await interruptedDigests(paths)).length === 0) await setRecoveryTask(hasPendingSwitch(paths), io);
       return "The update already passed its checks";
     }
     const result = await closeRunJournalUnlocked(paths, digest, end ?? "failed", end === undefined ? "Manual recovery started" : reason || "Ended by hand", { allowReplaceFailed: true }, io);
     writeOnce(manualRecoveryPath(paths, digest), new Date().toISOString());
-    if ((await interruptedDigests(paths)).length === 0) await setRecoveryTask(false, io);
+    if ((await interruptedDigests(paths)).length === 0) await setRecoveryTask(hasPendingSwitch(paths), io);
     return result;
   });
   if (closed === undefined) throw new Refused("An update is running");

@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
-import { adoptionScript, adoptHeld, applySettlement, buildGo, classifyJournal, classifyReading, cleanOldStages, CMD_LIMIT, CommandLengthError, copyToStage, stageCleanupScript, factsScript, gateProblems, holdBuild, hostScriptWithHeader, isMainModule, journalStatusLine, judgeWaitLine, judgeWaitMs, LAUNCHER_HERDR, LAUNCHER_SOCKET, POLL_DEADLINE_MS, pollNext, pollScript, preflight, readArgs, readDeployFacts, readSenderFolder, readTargetArchive, readWindowsResult, releaseHeldBuilds, retireScript, run, sendGo, settleInstallingRecord, settleUpdate, stagePlan, STEPS, unwindFrom, uploadBatch, watchdogRecord, type GateFacts, type HostSettlementReading, type Plan, type Reading, type SettleUpdateInput, type WatchdogState } from "./host-deploy-go.mts";
+import { POINTER_FILE, RUNNER_LAYOUT } from "./host-deploy-pointer.mts";
+import { adoptionScript, adoptHeld, applySettlement, buildGo, classifyJournal, classifyReading, cleanOldStages, CMD_LIMIT, CommandLengthError, copyToStage, stageCleanupScript, factsScript, gateProblems, holdBuild, hostScriptWithHeader, isMainModule, journalStatusLine, judgeWaitLine, judgeWaitMs, LAUNCHER_HERDR, LAUNCHER_SOCKET, POLL_DEADLINE_MS, pollNext, pollScript, preflight, readArgs, readDeployFacts, readSenderFolder, readTargetArchive, readWindowsResult, releaseHeldBuilds, retireScript, run, runnerFactsScript, sendGo, settleInstallingRecord, settleUpdate, stagePlan, STEPS, unwindFrom, uploadBatch, watchdogRecord, type GateFacts, type HostSettlementReading, type Plan, type Reading, type SettleUpdateInput, type WatchdogState } from "./host-deploy-go.mts";
 import { JOURNAL_DEAD_AFTER_MS, JUDGE_WAIT_MS, parseGo, RECOVERY_INTERVAL_MS, UPDATE_RUN_MS, RUN_TASK_MINUTES, sha256, UPDATE_JOURNAL_STEPS, type JudgeWait } from "./host-deploy-runner.mts";
 import type { RunJournal } from "../packages/contract/src/run-journal.ts";
 import { releasePublication } from "./deploy-release.mts";
@@ -45,14 +46,25 @@ void test("the sender accepts the version named by the pointer", () => {
   const journalSha256 = sha256(Buffer.from("journal"));
   const jobSha256 = sha256(Buffer.from("job"));
   const versionHash = sha256(Buffer.from(runnerSha256 + journalSha256 + jobSha256));
-  const expected = { start: sha256(Buffer.from("start")), reader: sha256(Buffer.from("reader")) };
-  const reading = { runnerSha256, journalSha256, jobSha256, versionHash, startSha256: expected.start, readerSha256: expected.reader };
+  const expected = { startSha256: sha256(Buffer.from("start")), readerSha256: sha256(Buffer.from("reader")) };
+  const reading = { runnerSha256, journalSha256, jobSha256, versionHash, startSha256: expected.startSha256, readerSha256: expected.readerSha256 };
   assert.equal(hostDeploy.installedRunnerHash(reading, expected), versionHash);
   assert.deepEqual(gateProblems({ ...facts(), runnerSha256: hostDeploy.installedRunnerHash(reading, expected), repoRunnerSha256: versionHash }), []);
   assert.match(gateProblems({ ...facts(), runnerSha256: hostDeploy.installedRunnerHash({ ...reading, versionHash: null }, expected), repoRunnerSha256: versionHash }).join("\n"), /node scripts\/host-deploy-runner\.mts register/u);
   assert.equal(hostDeploy.installedRunnerHash({ ...reading, runnerSha256: null }, expected), null);
   assert.equal(hostDeploy.installedRunnerHash({ ...reading, startSha256: runnerSha256 }, expected), null);
   assert.equal(hostDeploy.installedRunnerHash({ ...reading, readerSha256: runnerSha256 }, expected), null);
+});
+
+void test("runner facts and installed hash verification follow the single layout list", () => {
+  const script = runnerFactsScript();
+  assert.ok(script.includes(POINTER_FILE));
+  for (const { installed, fact } of RUNNER_LAYOUT.version) {
+    assert.ok(script.includes(`${fact}=Hash (Join-Path $versionRoot '${installed}')`), fact);
+  }
+  for (const { installed, fact } of RUNNER_LAYOUT.root) {
+    assert.ok(script.includes(`${fact}=Hash (Join-Path $root '${installed}')`), fact);
+  }
 });
 
 void test("the host facts read leaves runner hashes to the pointer read", () => {
