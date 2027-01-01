@@ -769,7 +769,7 @@ export class LaunchReadback {
     if (target.agentKind === "gemini") {
       const next = await this.#readGeminiLaunch(target, argv ?? [], harnessCwd(processInfo, this.#options.platform ?? process.platform) ?? target.cwd,
         agentProcessId(processInfo), isCurrent);
-      if (!next.noGeminiAnswer || next.geminiPid !== previous?.geminiPid || previous?.live === undefined) return next;
+      if (!next.noGeminiAnswer || next.geminiPid === undefined || next.geminiPid !== previous?.geminiPid || previous?.live === undefined) return next;
       return next.recheck === undefined ? previous : { ...next, live: previous.live, switching: previous.switching === true };
     }
     if (target.agentKind === "muse") {
