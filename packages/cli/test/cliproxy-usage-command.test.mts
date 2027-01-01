@@ -11,6 +11,9 @@ import { createCliGeminiPool } from "../src/cliproxy-install.ts";
 import { writeInitialCliproxyConfig } from "../src/cliproxy-config.ts";
 import { runGeminiUsageCommand } from "../src/cliproxy-usage-command.ts";
 import { writeInstallRecord } from "../src/host-install-record.ts";
+import { createModelGatewayDockerAdapter } from "../src/model-gateway-install.ts";
+import { readGatewayDockerRecord } from "../src/gateway-docker-endpoint.ts";
+import { SteppedAdmissionClock } from "./member-install-fixture.mts";
 import type { ModelGatewayDockerAdapter } from "../src/model-gateway-runtime.ts";
 
 const CONTAINER_ID = "a".repeat(64);
@@ -104,19 +107,43 @@ async function gateway(context: TestContext, secondKey?: string) {
       return { exitCode: response.exitCode ?? 0, stdout: "", stderr: secrets.join(" ") };
     },
   };
-  const run = (debug?: string) => {
+  const run = (debug?: string, docker = adapter) => {
     stdout.length = 0;
     stderr.length = 0;
     diagnostics.length = 0;
     requests.length = 0;
-    return runGeminiUsageCommand({ environment: debug === undefined ? environment : { ...environment, NODE_DEBUG: debug }, adapter, print: line => stdout.push(line), warn: line => stderr.push(line),
+    return runGeminiUsageCommand({ environment: debug === undefined ? environment : { ...environment, NODE_DEBUG: debug }, adapter: docker, print: line => stdout.push(line), warn: line => stderr.push(line),
       progress: { isTerminal: false, write: line => diagnostics.push(line) } });
   };
-  return { upstream, fingerprint, run, responses, requests, stdout, stderr, recordPath, writeRecord, state, get dockerCalls() { return dockerCalls; }, verifyCanaries() {
+  return { upstream, fingerprint, run, adapter, environment, responses, requests, stdout, stderr, recordPath, writeRecord, state, get dockerCalls() { return dockerCalls; }, verifyCanaries() {
     const displayed = [...stdout, ...stderr, ...diagnostics].join("\n");
     assert.equal(secrets.some(secret => displayed.includes(secret)), false, "output must exclude credentials");
   } };
 }
+
+void test("Gemini usage settles Windows Docker before starting its read deadline", async context => {
+  const fixture = await gateway(context);
+  const clock = new SteppedAdmissionClock();
+  const timeout = AbortSignal.timeout.bind(AbortSignal);
+  context.mock.method(AbortSignal, "timeout", (milliseconds: number) => {
+    if (milliseconds !== 25_000) return timeout(milliseconds);
+    const abort = new AbortController();
+    clock.schedule(() => abort.abort(), milliseconds);
+    return abort.signal;
+  });
+  const adapter = createModelGatewayDockerAdapter("win32", (program, args, mode, signal) => {
+    if (args.at(-1) === "{{.ID}}") {
+      clock.step(program === "docker" ? 12_000 : 15_000);
+      return Promise.resolve({ exitCode: 0, stdout: "" });
+    }
+    assert.equal(program, "docker");
+    if (args[0] === "info") return Promise.resolve({ exitCode: 0, stdout: "native" });
+    return fixture.adapter.run(args, mode, signal);
+  }, undefined, (_program, args, input, signal, output) => fixture.adapter.runWithInput!(args, input, signal, output),
+  undefined, undefined, () => readGatewayDockerRecord(fixture.environment), clock);
+  assert.equal(await fixture.run(undefined, adapter), 0);
+  assert.deepEqual(fixture.requests, [POOL, USAGE, CREDENTIALS]);
+});
 
 void test("Gemini usage prints fingerprint counts without exposing credentials", async context => {
   const fixture = await gateway(context);
