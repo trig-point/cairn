@@ -3,24 +3,10 @@ import type { WorkflowOverride } from "@cairn/contract/tracked-work";
 import type { ProjectDetail } from "@cairn/contract/tracked-work-page";
 
 import type { WorkflowSave } from "../transport/index.ts";
-import { SAVE_TEXT } from "./railText.ts";
+import { SAVE_TEXT, workflowDraftValue, workflowSourceText } from "./railText.ts";
 
 export interface WorkflowSettingChoice {
   readonly onSet: (itemId: string, value: WorkflowOverride | null) => Promise<WorkflowSave>;
-}
-
-const unreadProblem = (workflow: ProjectDetail["workflow"]) =>
-  workflow?.problems.some((problem) => problem.kind === "access" || (problem.kind === "read" && problem.absent !== true)) ?? false;
-
-/** Short label saying where a project's post-merge statuses come from. */
-export function workflowSourceText(workflow: ProjectDetail["workflow"]): string {
-  const source = workflow?.source;
-  const empty = (workflow?.statuses.length ?? 0) === 0;
-  if (source?.kind === "repository") return empty ? `${source.repository} (${unreadProblem(workflow) ? "not read" : "none"})` : source.repository;
-  if (source?.kind === "statuses") return "Project list";
-  if (workflow === undefined) return "Not read";
-  if (empty) return unreadProblem(workflow) ? "Not read" : "None";
-  return "Project repository";
 }
 
 type Mode = "repository" | "statuses";
@@ -34,15 +20,6 @@ const KNOWN_FIELDS = new Set(["repository", "postMerge.onMerge", "postMerge.stat
 const draftFrom = (source: WorkflowOverride | undefined): Draft => source?.kind === "statuses"
   ? { mode: "statuses", repository: "", onMerge: source.postMerge.onMerge, statuses: source.postMerge.statuses?.join(", ") ?? "", onDeploy: source.postMerge.onDeploy ?? "", onVerify: source.postMerge.onVerify ?? "" }
   : { mode: "repository", repository: source?.repository ?? "", onMerge: "", statuses: "", onDeploy: "", onVerify: "" };
-
-export function draftValue(draft: Draft): WorkflowOverride {
-  if (draft.mode === "repository") return { kind: "repository", repository: draft.repository.trim() };
-  const list = draft.statuses.split(",").map((part) => part.trim()).filter((part) => part !== "");
-  const onDeploy = draft.onDeploy.trim();
-  const onVerify = draft.onVerify.trim();
-  return { kind: "statuses", postMerge: { ...(list.length === 0 ? {} : { statuses: list }), onMerge: draft.onMerge.trim(),
-    ...(onDeploy === "" ? {} : { onDeploy }), ...(onVerify === "" ? {} : { onVerify }) } };
-}
 
 const isKnownPath = (path: string | null) => path !== null && (KNOWN_FIELDS.has(path) || path.startsWith("postMerge.statuses."));
 const fieldError = (save: SaveState, field: string) => save.kind === "refused"
@@ -93,7 +70,7 @@ export function WorkflowSetting({ itemId, workflow, choice }: { readonly itemId:
         {editing || statusLine === null ? null : <span role="status" className="tracked-work-project__meta">{statusLine}</span>}
       </div>
       {!editing ? null : (
-        <form className="tracked-work-project__workflow-form" onSubmit={(event) => { event.preventDefault(); submit(draftValue(draft)); }}>
+        <form className="tracked-work-project__workflow-form" onSubmit={(event) => { event.preventDefault(); submit(workflowDraftValue(draft)); }}>
           <label className="tracked-work-project__workflow-field">
             Source
             <select value={draft.mode} disabled={saving} onChange={(event) => { update({ mode: event.target.value === "statuses" ? "statuses" : "repository" }); setSave({ kind: "none" }); }}>
