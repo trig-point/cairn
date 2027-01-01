@@ -246,13 +246,26 @@ try {
   [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
   $password = 'aA1!' + [Convert]::ToBase64String($bytes)
   $secure = ConvertTo-SecureString $password -AsPlainText -Force
-  New-LocalUser -Name $user -Password $secure -PasswordNeverExpires | Out-Null
+  $created = New-LocalUser -Name $user -Password $secure -PasswordNeverExpires
   Add-LocalGroupMember -SID S-1-5-32-545 -Member $user
   New-Item -ItemType Directory -Path $root -Force | Out-Null
   & icacls.exe $root /grant "$($user):(OI)(CI)F" | Out-Null
   if ($LASTEXITCODE -ne 0) { throw "icacls exited $LASTEXITCODE" }
   Copy-Item -LiteralPath __BUNDLE__ -Destination (Join-Path $root 'bundle') -Recurse
   Copy-Item -LiteralPath __NODEDIR__ -Destination (Join-Path $root 'node') -Recurse
+  $policyFile = Join-Path $root 'rights.inf'
+  & secedit.exe /export /areas USER_RIGHTS /cfg $policyFile /quiet | Out-Null
+  if ($LASTEXITCODE -eq 0 -and (Test-Path $policyFile)) {
+    $policy = Get-Content $policyFile
+    foreach ($right in @('SeBatchLogonRight', 'SeDenyBatchLogonRight')) {
+      $line = $policy | Where-Object { $_ -match ('^' + $right + '\s*=') }
+      $direct = $null -ne $line -and $line.Contains($created.SID.Value)
+      $users = $null -ne $line -and $line.Contains('S-1-5-32-545')
+      $everyone = $null -ne $line -and $line.Contains('S-1-1-0')
+      $authenticated = $null -ne $line -and $line.Contains('S-1-5-11')
+      Mark 1 "$right directly-listed=$direct users-listed=$users everyone-listed=$everyone authenticated-listed=$authenticated"
+    }
+  } else { Mark 1 "batch rights export failed exit=$LASTEXITCODE" }
   Mark 1 'user created, bundle and Node copied'
   $worker = @'
 $ErrorActionPreference = 'Continue'
@@ -265,10 +278,21 @@ Mark 2 'user process started'
 Add-Content -LiteralPath $log -Value ("Identity: " + (whoami.exe))
 whoami.exe /groups /fo csv | ConvertFrom-Csv | ForEach-Object { Add-Content -LiteralPath $log -Value ("Group: " + $_.'Group Name') }
 $env:PATH = "$root\node;$root\codex;$env:PATH"
+Mark 1 'setting Git core.longpaths for the disposable user'
+& git.exe config --global core.longpaths true *>> $log
+$code = $LASTEXITCODE
+if ($code -ne 0) { Mark 1 "Git configuration exit=$code"; [IO.File]::WriteAllText((Join-Path $root 'exit.txt'), [string]$code); exit $code }
+Add-Content -LiteralPath $log -Value ('Git core.longpaths: ' + (& git.exe config --global --get core.longpaths))
+Add-Content -LiteralPath $log -Value ('Git: ' + (& git.exe --version))
+Add-Content -LiteralPath $log -Value ('Visual C++ runtime present: ' + (Test-Path (Join-Path $env:SystemRoot 'System32\vcruntime140.dll')))
+Add-Content -LiteralPath $log -Value ('OpenSSH client present: ' + (Test-Path (Join-Path $env:SystemRoot 'System32\OpenSSH\ssh.exe')))
+& (Join-Path $env:SystemRoot 'System32\OpenSSH\ssh.exe') -V *>> $log
+Add-Content -LiteralPath $log -Value ('OpenSSH keygen present: ' + (Test-Path (Join-Path $env:SystemRoot 'System32\OpenSSH\ssh-keygen.exe')))
 Mark 1 'installing Codex CLI prerequisite without signing in'
 & (Join-Path $root 'node\npm.cmd') install --global --ignore-scripts --prefix (Join-Path $root 'codex') __CODEX__ *>> $log
 $code = $LASTEXITCODE
 Mark 1 "Codex CLI install exit=$code"
+if ($code -eq 0) { & (Join-Path $root 'codex\codex.cmd') --version *>> $log }
 if ($code -ne 0) { [IO.File]::WriteAllText((Join-Path $root 'exit.txt'), [string]$code); exit $code }
 $answersPath = Join-Path $env:USERPROFILE 'cairn-hosted-answers.json'
 [IO.File]::WriteAllText($answersPath, __ANSWERS__)
@@ -285,21 +309,33 @@ Mark 3 "installer and setup exit=$code"
 exit $code
 '@
   [IO.File]::WriteAllText((Join-Path $root 'worker.ps1'), $worker)
-  $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument ('-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}\worker.ps1"' -f $root)
-  Register-ScheduledTask -TaskName $task -Action $action -User "$env:COMPUTERNAME\$user" -Password $password -RunLevel Limited | Out-Null
-  Mark 2 'registered password-logon scheduled task'
-  Start-ScheduledTask -TaskName $task
-  while (!(Test-Path (Join-Path $root 'user.log')) -and $started.Elapsed.TotalSeconds -lt 20) { Start-Sleep -Seconds 1 }
-  if (!(Test-Path (Join-Path $root 'user.log'))) {
-    $snapshot = Get-ScheduledTask -TaskName $task
-    $snapshotInfo = Get-ScheduledTaskInfo -TaskName $task
-    Mark 2 "task state=$($snapshot.State) last result=$($snapshotInfo.LastTaskResult); trying a separate sign-in"
-    Disable-ScheduledTask -TaskName $task | Out-Null
-    Stop-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue
-    $credential = New-Object System.Management.Automation.PSCredential ("$env:COMPUTERNAME\$user", $secure)
-    Start-Process -FilePath 'powershell.exe' -ArgumentList ('-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}\worker.ps1"' -f $root) -Credential $credential -LoadUserProfile | Out-Null
-    Mark 2 'separate sign-in process started'
-  }
+  $identity = @'
+$env:PSModulePath = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\Modules;$env:PSModulePath"
+$root = Join-Path $env:PUBLIC 'cairn-hosted-probe'
+$log = Join-Path $root 'task-user.log'
+Set-Content -LiteralPath $log -Value 'Interactive task started' -Encoding UTF8
+Add-Content -LiteralPath $log -Value ("Identity: " + (whoami.exe))
+whoami.exe /groups /fo csv | ConvertFrom-Csv | ForEach-Object { Add-Content -LiteralPath $log -Value ("Group: " + $_.'Group Name') }
+'@
+  [IO.File]::WriteAllText((Join-Path $root 'identity.ps1'), $identity)
+  $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument ('-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}\identity.ps1"' -f $root)
+  $principal = New-ScheduledTaskPrincipal -UserId "$env:COMPUTERNAME\$user" -LogonType Interactive -RunLevel Limited
+  Register-ScheduledTask -TaskName $task -Action $action -Principal $principal | Out-Null
+  Mark 2 'registered InteractiveToken least-privilege task'
+  $credential = New-Object System.Management.Automation.PSCredential ("$env:COMPUTERNAME\$user", $secure)
+  Start-Process -FilePath 'powershell.exe' -ArgumentList ('-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}\worker.ps1"' -f $root) -Credential $credential -LoadUserProfile | Out-Null
+  Mark 2 'separate sign-in process started'
+  while (!(Test-Path (Join-Path $root 'user.log')) -and $started.Elapsed.TotalSeconds -lt 60) { Start-Sleep -Seconds 1 }
+  if (Test-Path (Join-Path $root 'user.log')) {
+    try { Start-ScheduledTask -TaskName $task; Mark 2 'interactive task start requested' }
+    catch { Mark 2 ("interactive task start failed: " + $_.Exception.Message) }
+    $taskDeadline = $started.Elapsed.TotalSeconds + 12
+    while (!(Test-Path (Join-Path $root 'task-user.log')) -and $started.Elapsed.TotalSeconds -lt $taskDeadline) { Start-Sleep -Seconds 1 }
+  } else { Mark 2 'separate sign-in produced no user log' }
+  $snapshot = Get-ScheduledTask -TaskName $task
+  $snapshotInfo = Get-ScheduledTaskInfo -TaskName $task
+  Mark 2 "interactive task state=$($snapshot.State) last result=$($snapshotInfo.LastTaskResult) logon=$($snapshot.Principal.LogonType)"
+  if (Test-Path (Join-Path $root 'task-user.log')) { Get-Content (Join-Path $root 'task-user.log') }
   while (!(Test-Path (Join-Path $root 'exit.txt')) -and $started.Elapsed.TotalSeconds -lt 245) { Start-Sleep -Seconds 2 }
   if (Test-Path (Join-Path $root 'user.log')) { Get-Content (Join-Path $root 'user.log') }
   $info = Get-ScheduledTaskInfo -TaskName $task
@@ -316,9 +352,39 @@ exit $code
   $response = Invoke-RestMethod -Uri "http://127.0.0.1:$port__HEALTH__" -TimeoutSec 10
   Write-Output ("Health: " + ($response | ConvertTo-Json -Compress))
   if ($response.ready -ne $true -or $response.build -ne __BUILD_QUOTED__) { throw "Health did not report the selected build ready" }
-  $connection = Get-NetTCPConnection -LocalPort $port -State Listen
-  foreach ($item in $connection) { Get-CimInstance Win32_Process -Filter "ProcessId=$($item.OwningProcess)" | Select-Object ProcessId,ParentProcessId,Name | Format-List | Out-String | Write-Output }
-  Mark 4 'service process rights not shown'
+  $connection = @(Get-NetTCPConnection -LocalPort $port -State Listen)
+  if ($connection.Count -eq 0) { throw 'No listening service process found' }
+  Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class CairnProbeToken {
+  [DllImport("kernel32.dll", SetLastError=true)] public static extern IntPtr OpenProcess(uint access, bool inherit, int processId);
+  [DllImport("advapi32.dll", SetLastError=true)] public static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
+  [DllImport("kernel32.dll")] public static extern bool CloseHandle(IntPtr handle);
+}
+'@
+  foreach ($item in $connection) {
+    $pidValue = [int]$item.OwningProcess
+    for ($depth = 0; $depth -lt 5 -and $pidValue -gt 0; $depth++) {
+      $process = Get-CimInstance Win32_Process -Filter "ProcessId=$pidValue"
+      if (!$process) { break }
+      Write-Output ("Process: $($process.Name) PID=$($process.ProcessId) ParentPID=$($process.ParentProcessId)")
+      if ($depth -eq 0) {
+        $handle = [CairnProbeToken]::OpenProcess(0x1000, $false, $pidValue)
+        $token = [IntPtr]::Zero
+        if ($handle -eq [IntPtr]::Zero -or ![CairnProbeToken]::OpenProcessToken($handle, 8, [ref]$token)) { throw 'Cannot read service process token' }
+        try {
+          $identity = New-Object Security.Principal.WindowsIdentity($token)
+          Write-Output ("Service identity: " + $identity.Name)
+          foreach ($group in $identity.Groups) {
+            try { Write-Output ("Service group: " + $group.Translate([Security.Principal.NTAccount]).Value) }
+            catch { Write-Output 'Service group: name unavailable' }
+          }
+        } finally { [CairnProbeToken]::CloseHandle($token) | Out-Null; [CairnProbeToken]::CloseHandle($handle) | Out-Null }
+      }
+      $pidValue = [int]$process.ParentProcessId
+    }
+  }
 } catch {
   $message = $_.Exception.Message
   if ($password) { $message = $message.Replace($password, '[redacted]') }
