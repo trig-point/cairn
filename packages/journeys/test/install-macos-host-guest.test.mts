@@ -1944,6 +1944,28 @@ async function everyLoginProblemIsNamed(teardownPrints: (stages: Record<string, 
   }
 }
 
+async function checkDayScreenFailures(run: (record: string | undefined) => Promise<string[]>): Promise<void> {
+  const passed = ["page opened", "GitHub key saved", "agent started on the page", "file changed and committed", "pull request opened"];
+  const completedDay = dayParts().map(part => passed.includes(part.part) ? { ...part, outcome: "passed" } : part);
+  const beforeAgent = dayParts().map(part => part.part === "GitHub key saved" ? { ...part, outcome: "failed" } : part);
+  const agentFailure = completedDay.map(part => part.part === "file changed and committed" ? { ...part, outcome: "failed" } : part);
+  const observed: string[][] = [];
+  for (const parts of [beforeAgent, completedDay, undefined, completedDay, agentFailure]) {
+    observed.push(await run(parts === undefined ? undefined : JSON.stringify(parts)));
+  }
+  assert.deepEqual(observed, [[], [], [], [], ["::warning::BROWSER_PANE_READ_FAILED panes-one-computer-claude.log"]]);
+}
+
+function blockSecondMacImport(counter: { imports: number }) {
+  return registerHooks({ resolve(specifier, parent, nextResolve) {
+    if (specifier === "./install-macos.mts" && parent.parentURL?.includes("install-macos-host-guest.mts")) {
+      counter.imports++;
+      if (counter.imports > 1) throw new Error("unexpected second import");
+    }
+    return nextResolve(specifier, parent);
+  } });
+}
+
 void test("Mac teardown isolates fixture evidence and records failed host pair stages", async context => {
   const printed = context.mock.method(console, "log", () => undefined);
   const root = await mkdtemp(join(tmpdir(), "cairn-pair-teardown-")), exitCode = process.exitCode;
@@ -2026,40 +2048,23 @@ void test("Mac teardown isolates fixture evidence and records failed host pair s
     await finish();
     return printed.mock.calls.map(call => String(call.arguments[0]));
   });
-  const observed: string[][] = [];
-  for (const scenario of ["before agent", "key removal", "recording", "sidecar restore", "agent failure"] as const) {
-    const parts = dayParts();
-    if (scenario === "before agent") parts.find(part => part.part === "GitHub key saved")!.outcome = "failed";
-    else {
-      for (const name of ["page opened", "GitHub key saved", "agent started on the page", "file changed and committed", "pull request opened"]) {
-        parts.find(part => part.part === name)!.outcome = "passed";
-      }
-      if (scenario === "agent failure") parts.find(part => part.part === "file changed and committed")!.outcome = "failed";
-    }
-    dayRecord = scenario === "recording" ? undefined : JSON.stringify(parts);
+  await checkDayScreenFailures(async record => {
+    dayRecord = record;
     report.stages = { "one-computer": 1 };
     printed.mock.resetCalls();
     await mkdir(folder, { recursive: true });
     await writeFile(join(folder, "carried"), "");
     await finish();
-    observed.push(printed.mock.calls.map(call => String(call.arguments[0])).filter(line => line.includes("PANE_READ_FAILED")));
-  }
-  assert.deepEqual(observed, [[], [], [], [], ["::warning::BROWSER_PANE_READ_FAILED panes-one-computer-claude.log"]]);
+    return printed.mock.calls.map(call => String(call.arguments[0])).filter(line => line.includes("PANE_READ_FAILED"));
+  });
 
   report.stages = {};
   printed.mock.resetCalls();
   await mkdir(folder, { recursive: true });
   await writeFile(join(folder, "carried"), "");
-  let imports = 0;
-  const hooks = registerHooks({ resolve(specifier, parent, nextResolve) {
-    if (specifier === "./install-macos.mts" && parent.parentURL?.includes("install-macos-host-guest.mts")) {
-      imports++;
-      if (imports > 1) throw new Error("unexpected second import");
-    }
-    return nextResolve(specifier, parent);
-  } });
+  const counter = { imports: 0 }, hooks = blockSecondMacImport(counter);
   try { await finish(); } finally { hooks.deregister(); }
-  assert.equal(imports, 1);
+  assert.equal(counter.imports, 1);
   assert.ok(printed.mock.calls.every(call => !String(call.arguments[0]).includes("Export interrupted")));
 });
 
