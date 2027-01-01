@@ -1,5 +1,7 @@
 import { readFileSync } from "node:fs";
 import { configSchema, gatewayDockerEndpointSchema, resolveConfigFilePath, type ConfigEnvironment } from "@cairn/contract/config";
+import { resolveHostInstallPaths } from "@cairn/contract/install-config";
+import { readInstallRecord } from "./host-install-record.ts";
 import { createModelGatewayDockerAdapter } from "./model-gateway-install.ts";
 
 /**
@@ -52,7 +54,16 @@ function readConfigText(environment: ConfigEnvironment, purpose: string): string
   }
 }
 
+export async function readGatewayDockerRecord(environment: ConfigEnvironment) {
+  const problems: string[] = [];
+  try {
+    const record = await readInstallRecord(resolveHostInstallPaths(environment, "").recordPath, problems);
+    return { gateway: record.modelGateway, problems };
+  } catch (error) { return { error }; }
+}
+
 /** The gateway Docker adapter for a CLI command, aimed at the configured endpoint when one is set. */
 export function createConfiguredGatewayDockerAdapter(platform: NodeJS.Platform, environment: NodeJS.ProcessEnv) {
-  return createModelGatewayDockerAdapter(platform, undefined, undefined, undefined, undefined, () => configuredGatewayDockerEndpoint(environment));
+  return createModelGatewayDockerAdapter(platform, undefined, undefined, undefined, undefined, () => configuredGatewayDockerEndpoint(environment),
+    () => readGatewayDockerRecord(environment));
 }

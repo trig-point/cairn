@@ -10,7 +10,7 @@ import { readOptionalText } from "./optional-text.ts";
 import { canonicalStartedRelease } from "./release-paths.ts";
 import { validAdmissionAttempts } from "./admission-record.ts";
 import { retainedPath, validMemberMetadata, validMemberApplication } from "./member-install-record.ts";
-import { validGatewayResources, validModelGatewayRecord } from "./model-gateway-record.ts";
+import { validGatewayEngineId, validGatewayResources, validModelGatewayRecord } from "./model-gateway-record.ts";
 import { admissionClock, type AdmissionClock } from "./admission-probe.ts";
 import { installPhase, installStep, installWait, type ProgressContext } from "./install-progress.ts";
 import { antigravitySetupProblem, prepareServicePairing } from "./install-antigravity.ts";
@@ -135,7 +135,7 @@ export async function readInstallRecord(path: string, problems: string[], snapsh
   try {
     const raw: unknown = JSON.parse(text);
     if (!validRecord(raw)) throw new Error("invalid record");
-    return withAdvisoryModelRegistry(withAdvisoryTaskHostRestarts(raw));
+    return withAdvisoryGatewayEngine(withAdvisoryModelRegistry(withAdvisoryTaskHostRestarts(raw)));
   } catch { problems.push(`invalid install record ${path}`); return empty; }
 }
 
@@ -169,6 +169,14 @@ function withAdvisoryTaskHostRestarts(record: InstallRecord): InstallRecord {
   const read: InstallRecord = { ...record, taskHostRestarts: kept };
   if (kept.length === 0) delete read.taskHostRestarts;
   return read;
+}
+
+function withAdvisoryGatewayEngine(record: InstallRecord): InstallRecord {
+  const gateway = record.modelGateway;
+  if (gateway?.engineId === undefined || validGatewayEngineId(gateway.engineId)) return record;
+  const modelGateway = { ...gateway };
+  delete modelGateway.engineId;
+  return { ...record, modelGateway };
 }
 
 function withAdvisoryModelRegistry(record: InstallRecord): InstallRecord {
@@ -564,7 +572,7 @@ function serviceAdoption(spec: ServiceSpec, inspection: ServiceInspection, saved
 
 /** Writes the record as a reader will see it, so a stale advisory field never makes the bytes differ from the parsed record. */
 export async function writeInstallRecord(path: string, record: InstallRecord, operations?: ConfigWriteOperations, flushFolder?: true): Promise<void> {
-  await writeConfigFileAtomically(path, `${JSON.stringify(withAdvisoryModelRegistry(withAdvisoryTaskHostRestarts(record)), null, 2)}\n`,
+  await writeConfigFileAtomically(path, `${JSON.stringify(withAdvisoryGatewayEngine(withAdvisoryModelRegistry(withAdvisoryTaskHostRestarts(record))), null, 2)}\n`,
     { replaceExisting: true, ...(flushFolder === true ? { flushFolder } : {}) }, operations);
 }
 

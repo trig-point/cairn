@@ -102,7 +102,14 @@ export function carryingCreated(entries: readonly ModelGatewayResourceRecord[], 
   });
 }
 
+export const DOCKER_ENGINE_ID_ARGS = ["info", "--format", "{{.ID}}"] as const;
+
+export function validGatewayEngineId(value: unknown): value is string {
+  return typeof value === "string" && /^[!-~]{1,128}$/u.test(value);
+}
+
 export type ModelGatewayInstallRecord = Readonly<{
+  engineId?: string;
   move?: GatewayMove;
   resources: readonly ModelGatewayResourceRecord[];
   balancers?: readonly ModelBalancerId[];

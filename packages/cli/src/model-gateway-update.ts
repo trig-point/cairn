@@ -1,3 +1,4 @@
+import { LOCAL_TOOL_HANG_CEILING_MS } from "./outside-command-limits.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { teamClaudeVerdict, type KeyVerdict } from "@cairn/connector";
@@ -14,6 +15,7 @@ import { configuredGatewayClientKeyPath } from "./gateway-docker-endpoint.ts";
 import type { GatewayMoveRefusal } from "./gateway-move-cleanup.ts";
 import { NETWORK_CHECK_MILLISECONDS, newContainerNetworkProblem } from "./gateway-network-check.ts";
 import { readInstallRecord, writeInstallRecord } from "./host-install-record.ts";
+import { saveGatewayEngine } from "./model-gateway-engine.ts";
 import { bindInstallProgress, installWait, type InstallProgress } from "./install-progress.ts";
 import { markInstallReceipt, receiptSite } from "./install-receipt-writes.ts";
 import type { InstallRecord } from "./install-shared-types.ts";
@@ -75,6 +77,7 @@ type MoveRun = Readonly<{
   progress: InstallProgress;
   record: InstallRecord;
   recordPath: string;
+  persist: () => Promise<void>;
   cairnState: string;
   server: ModelGatewayContainerRecord;
   /** Without the per-call limit: a pull takes as long as it takes. */
@@ -117,7 +120,13 @@ async function updateUnderLock(argumentsList: readonly string[], context: Gatewa
         return 1;
       }
       const run: MoveRun = { context: { ...context, adapter: limited(context.adapter, clock) }, pullAdapter: context.adapter, clock, progress, record,
-        recordPath: paths.recordPath, cairnState: paths.cairnState, server, signals: { count: 0 } };
+        recordPath: paths.recordPath, persist: gatewayRecordWriter(paths.recordPath, record, context), cairnState: paths.cairnState, server, signals: { count: 0 } };
+      await installWait({ progress }, "checking gateway Docker engine", clock, async () => {
+        const signal = AbortSignal.timeout(LOCAL_TOOL_HANG_CEILING_MS);
+        const reading = await context.adapter.inspectEngine?.(record.modelGateway, signal)
+          .catch((error: unknown) => ({ kind: "unavailable" as const, cause: error }));
+        await saveGatewayEngine(record, reading, run.persist);
+      });
       return move === undefined ? await startMove(run, flag === "--yes") : await continueMove(run, move);
     });
   } catch (error) {
@@ -618,6 +627,10 @@ async function removeHelper(run: MoveRun): Promise<void> {
   await save(run, undefined, run.record.modelGateway!.resources.filter((entry) => entry !== recorded));
 }
 
+function gatewayRecordWriter(path: string, record: InstallRecord, { platform, writeOperations }: GatewayUpdateContext) {
+  return () => writeInstallRecord(path, record, writeOperations ?? (platform === "win32" ? createWindowsConfigWriteOperations() : undefined));
+}
+
 /** An unconfirmed write is read back: nothing is removed on a step the record may not hold. */
 async function save(run: MoveRun, move: GatewayMove | undefined, resources = run.record.modelGateway!.resources): Promise<void> {
   const previous = run.record.modelGateway!;
@@ -625,9 +638,8 @@ async function save(run: MoveRun, move: GatewayMove | undefined, resources = run
   if (move === undefined) delete next.move;
   else next.move = move;
   run.record.modelGateway = next;
-  const { platform, writeOperations } = run.context;
   try {
-    await writeInstallRecord(run.recordPath, run.record, writeOperations ?? (platform === "win32" ? createWindowsConfigWriteOperations() : undefined));
+    await run.persist();
   } catch (error) {
     if (error instanceof ConfigPublicationError && error.outcome === "unconfirmed") {
       const problems: string[] = [];
