@@ -149,7 +149,8 @@ export function recordPullVerification(store: Pick<VerificationPacketsStore, "ap
       try { reading = append(payload); } catch (error) {
         if (!(error instanceof TypeError)) throw error;
         diagnostics(error);
-        const { hostFacts: _rejected, ...safe } = payload;
+        const safe = { ...payload };
+        delete safe.hostFacts;
         reading = append({ ...safe, outcome: "inconclusive", inconclusiveReasons: ["non-evidence"], evidenceDigests: [],
           scope: { tools: [], excludedPaths: [], excludedChecks: [], assumptions: [], notProven: ["Step evidence failed packet validation"] } });
       }
