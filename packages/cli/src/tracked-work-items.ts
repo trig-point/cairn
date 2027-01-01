@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { askMayStart, askPullRequestRead, MAY_START_DEADLINE_MS, MAY_START_UNREACHABLE, normalizePullRequestAnswer, parsePullRequestRef, PULL_REQUEST_READ_CHANGED, PULL_REQUEST_READ_DEADLINE_MS, PULL_REQUEST_READ_NOTICE, PULL_REQUEST_REVIEW_NO_TARGET_BRANCH, pullRequestConnectReason, pullRequestNotRead, pullRequestReadPayload, TRACKED_WORK_SLICES_CAPABILITY, type ClientMessage, type MayStartAnswer, type PullRequestReadAnswer, type ServerMessage, type TrackedWorkBoardSettingRequestMessage, type TrackedWorkBoardSettingResultMessage } from "@cairn/contract";
-import { normalizeTicketKey } from "@cairn/contract/tracked-work";
+import { normalizeTicketKey, workflowOverrideSchema } from "@cairn/contract/tracked-work";
 import {
   BOARD_OVER_LIMIT_WORDS, BOARD_RECORD_LIMITS_TEXT, boardListLines, boardNumberLines, decodeBoardListTolerant, decodeReadinessStartsTolerant, decodeReviewTokensListTolerant, type ReadinessStart, decodeTrackedWorkSummaryTolerant, encodeTrackedWorkPageRequest, encodeTrackedWorkSliceRequest, failedReadText, workflowProblemLines, KEEL_NOT_READ_WORDS, nextStepText, noNextStepText, NUMBERS_WINDOW_DAYS, readyTicketText, readyWaitsLines, reviewTokenRowText, TRACKED_WORK_SLICE_FRAME_MAX_BYTES, TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES,
   type BoardList, type NamedOrchestrator, type PageCodecResult, type ProjectStatus, type RailEntry, type SourceStatus, type SummaryDetail, type TrackedWorkSummary,
@@ -19,6 +19,7 @@ export const TRACKED_WORK_ITEMS_USAGE = [
   "  cairn tracked-work pr-read <owner/repo#number> [--json]",
   "  cairn tracked-work starts [--start <start id>] [--ticket <ticket key>] [--would-refuse] [--json]",
   "  cairn tracked-work board-setting [--projects <item id,item id or none>] [--limit <number>] [--operator-from-round <number>]",
+  "  cairn tracked-work workflow-setting <item id> [--value <JSON or null>]",
 ].join("\n");
 
 const REQUEST_DEADLINE_MS = 10_000;
@@ -495,25 +496,50 @@ function boardSettingLines({ projects, skipped, listed, limit, operatorFromRound
   ];
 }
 
+async function sendHostSetting(context: ItemsContext, request: ClientMessage, reading: boolean): Promise<ServerMessage> {
+  const endpoint = await loadHostPlaneEndpoint(context.environment, context.warn).catch((error: unknown) => {
+    throw new Error(error instanceof NotHostError ? "Run this command on the host" : "Could not load the host's Cairn connection", { cause: error });
+  });
+  // Starts after the protected reads, which can take seconds on Windows.
+  const signal = AbortSignal.timeout(REQUEST_DEADLINE_MS);
+  const plane = await openPlaneConnection(endpoint, signal);
+  try {
+    const reply = await sendAndWait(plane, request, signal)
+      .catch((error: unknown) => { throw new Error(reading ? "The host did not answer" : "Not known if saved; read the setting again", { cause: error }); });
+    if (reply.type === "error") throw new Error(reply.message);
+    return reply;
+  } finally { plane.close("terminate"); }
+}
+
 /** Over the host's own connection, which no lane has. */
 async function boardSetting(context: ItemsContext, asked: BoardSettingChange | "read"): Promise<number> {
   const setting = await waiting(context, asked === "read" ? "Reading the board setting" : "Saving the board setting", async () => {
-    const endpoint = await loadHostPlaneEndpoint(context.environment, context.warn).catch((error: unknown) => {
-      throw new Error(error instanceof NotHostError ? "Run this command on the host" : "Could not load the host's Cairn connection", { cause: error });
-    });
-    // Starts after the protected reads, which can take seconds on Windows.
-    const signal = AbortSignal.timeout(REQUEST_DEADLINE_MS);
-    const plane = await openPlaneConnection(endpoint, signal);
-    try {
-      const reply = await sendAndWait(plane, { type: "tracked-work.board-setting.request", requestId: randomUUID(), ...(asked === "read" ? {} : { change: asked }) }, signal)
-        .catch((error: unknown) => { throw new Error(asked === "read" ? "The host did not answer" : "Not known if saved; read the setting again", { cause: error }); });
-      if (reply.type === "error") throw new Error(reply.message);
-      if (reply.type !== "tracked-work.board-setting.result") throw new Error("The host sent an unexpected reply");
-      if (reply.setting.sequence === null) throw new Error("The host could not read the board setting");
-      return reply.setting;
-    } finally { plane.close("terminate"); }
+    const request: ClientMessage = { type: "tracked-work.board-setting.request", requestId: randomUUID(), ...(asked === "read" ? {} : { change: asked }) };
+    const reply = await sendHostSetting(context, request, asked === "read");
+    if (reply.type !== "tracked-work.board-setting.result") throw new Error("The host sent an unexpected reply");
+    if (reply.setting.sequence === null) throw new Error("The host could not read the board setting");
+    return reply.setting;
   });
   for (const line of boardSettingLines(setting)) context.print(line);
+  return 0;
+}
+
+async function workflowSetting(context: ItemsContext, itemId: string, raw: string | undefined): Promise<number> {
+  let value: ReturnType<typeof workflowOverrideSchema.parse> | null | undefined;
+  if (raw !== undefined) {
+    let input: unknown;
+    try { input = JSON.parse(raw); } catch (error) { throw new Error("Value must be JSON", { cause: error }); }
+    const parsed = workflowOverrideSchema.nullable().safeParse(input);
+    if (!parsed.success) throw new Error("Invalid workflow setting", { cause: parsed.error });
+    value = parsed.data;
+  }
+  const result = await waiting(context, "Reading or saving the workflow setting", async () => {
+    const request: ClientMessage = { type: "tracked-work.workflow-setting.request", requestId: randomUUID(), itemId, ...(value === undefined ? {} : { value }) };
+    const reply = await sendHostSetting(context, request, value === undefined);
+    if (reply.type !== "tracked-work.workflow-setting.result") throw new Error("The host sent an unexpected reply");
+    return { current: reply.current, previous: reply.previous };
+  });
+  context.print(escapeUnprintable(JSON.stringify(result)));
   return 0;
 }
 
@@ -554,6 +580,10 @@ export function parseTrackedWorkItemsCommand(args: readonly string[]): TrackedWo
 /** Runs list, show, starts, review-tokens, may-start or board-setting, or points register at the web form; undefined means the arguments are not one of them. */
 export async function runTrackedWorkItems(args: readonly string[], context: ItemsContext, clock: MayStartClock = mayStartClock): Promise<number | undefined> {
   const [verb, ...rest] = args;
+  if (verb === "workflow-setting") {
+    if (!rest[0] || rest[0].startsWith("-") || (rest.length !== 1 && (rest.length !== 3 || rest[1] !== "--value"))) return undefined;
+    try { return await workflowSetting(context, rest[0], rest[2]); } catch (error) { return commandFailed(context, error); }
+  }
   if (verb === "register") {
     context.warn(REGISTER_LINE);
     return 1;

@@ -70,7 +70,7 @@ void test("reviewPanelProfile keeps the same key when only a seat label changes"
 void test("review settings preserve the live review and approach rows and caller IDs", () => {
   assert.equal(typeof defaultReviewModelSettings, "function");
   const settings = defaultReviewModelSettings();
-  const review = reviewPanelRoster.filter(seat => seat.kind !== "conventions");
+  const review = reviewPanelRoster.filter(seat => seat.kind !== "conventions" && seat.id !== "gemini-4-neon");
   assert.deepEqual(settings.full, review.map(seat => ({
     provider: seat.kind === "sonnet" ? "claude" : seat.kind === "direct" || seat.kind === "neon" ? "gemini" : seat.kind,
     model: seat.model, effort: seat.kind === "neon" ? neonReviewEffort : seat.effort,

@@ -75,7 +75,7 @@ export const BOARD_STOPS = {
 } as const satisfies Readonly<Record<keyof typeof BOARD_STOP_WORDS, Readonly<{ group: string; action: keyof typeof BOARD_ACTION_WORDS; unread: boolean }>>>;
 
 /** Raise it with every change that can give another answer for the same facts: a stop of an older version is never taken as cleared. */
-export const BOARD_RULES_VERSION = 6;
+export const BOARD_RULES_VERSION = 8;
 
 type StepKind = keyof typeof BOARD_STEPS;
 type StopType = keyof typeof BOARD_STOPS;
@@ -103,7 +103,7 @@ export type BoardInput = Readonly<{
   /** The issue's reference, which stays when the ticket gets a new key. */
   issue: string;
   key: string;
-  ticket: Read<Readonly<{ category: WorkflowCategory; classLabels: readonly TicketClass[] | null; blockedBy: OpenBlockers; descriptionWait: DescriptionWait }>>;
+  ticket: Read<Readonly<{ category: WorkflowCategory; classLabels: readonly TicketClass[] | null; blockedBy: OpenBlockers; descriptionWait: DescriptionWait; postMerge?: true }>>;
   /** Every plan task that names the ticket; null when no plan does and its project has none. */
   plan: Read<readonly PlanTask[] | null>;
   /** "sending" is a start on its way, "held" one that nobody confirmed. */
@@ -189,6 +189,7 @@ export function boardStep(input: BoardInput, settings: BoardSettings): BoardAnsw
     const started = ticket.value.category === "started";
     if ((lane !== undefined || started) && pullRequests.doubt !== null) return pullRequestsUnread();
     if (pullRequests.closed !== null && pullRequests.doubt === null) return pullRequestClosed(pullRequests.closed);
+    if (isPostMerge(input)) return step("nothing-to-do");
     if (lane !== undefined) return stop("lane-without-pull-request", {}, { lane: laneRef(lane) });
     if (started) return stop("started-without-work", {}, { machines: lanes.silent });
     return notStarted(ticket.value, plan.value);
@@ -234,6 +235,7 @@ export function boardStep(input: BoardInput, settings: BoardSettings): BoardAnsw
     const busy = atWork();
     if (busy !== null) return busy;
     const { merged } = delivery.value;
+    if (merged !== null && isPostMerge(input)) return step("nothing-to-do");
     return merged === null ? stop("finished-without-merge", {}, { lane: laneRef(lane!) }) : step("clean-up", { lane: laneRef(lane!), pullRequest: merged });
   }
 
@@ -376,6 +378,7 @@ function openOnes(input: BoardInput): readonly string[] | undefined {
 }
 
 const hasPullRequest: Question = (input) => (openOnes(input)?.length ?? 0) > 0 || (deliveryOf(input)?.merged ?? null) !== null;
+const isPostMerge = ({ ticket }: BoardInput) => "value" in ticket && ticket.value.postMerge === true;
 const atMostOneOpen: Question = (input) => (openOnes(input)?.length ?? 2) <= 1;
 const noneOpen: Question = (input, { pullRequests = [] }) => openOnes(input)?.every((id) => !pullRequests.includes(id)) === true;
 
@@ -455,8 +458,8 @@ const STOP_IS_GONE: Readonly<Record<Exclude<StopType, "same-stop-again">, Line>>
   "lane-asks": { isGone: lanesAreNot("question", "blocked") },
   "lane-blocked": { isGone: lanesAreNot("question", "blocked") },
   // A lane without a pull request gives this stop also on a ticket that is not started.
-  "lane-without-pull-request": { isGone: either(hasPullRequest, (input) => !isStarted(input) && hasNoLane(input)), outlivesTicket: true },
-  "started-without-work": { isGone: either(hasPullRequest, (input) => !isStarted(input)) },
+  "lane-without-pull-request": { isGone: either(hasPullRequest, isPostMerge, (input) => !isStarted(input) && hasNoLane(input)), outlivesTicket: true },
+  "started-without-work": { isGone: either(hasPullRequest, isPostMerge, (input) => !isStarted(input)) },
   // So does a closed pull request, so the ticket's state says nothing here.
   "pull-request-closed": { isGone: hasPullRequest },
   "no-lane": { isGone: ofPullRequest(() => false, (workers) => workers?.state === "worker" || workers?.state === "orchestrator") },

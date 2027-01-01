@@ -44,6 +44,9 @@ void test("a task shows a ticket key only where the page maps it and holds the t
   assert.deepEqual(tasksOf({ ...detail, members: null }).filter((task) => task.ticket !== null), []);
   assert.equal(tasksOf({ ...detail, keel: { ...detail.keel!, sections: [] } })[0]?.section.label, "Section 1");
   assert.equal(mapInputOf({ ...detail, keel: null }), null);
+  const keel = detail.keel!;
+  const waiting = { ...keel.tasks[0]!, state: "in-flight" as const, releasesDependents: true as const };
+  assert.equal(tasksOf({ ...detail, keel: { ...keel, tasks: [waiting] } })[0]?.releasesDependents, true);
 });
 
 void test("Map is disabled with its reason: no keel, or the Keel section not set up", () => {

@@ -5,7 +5,7 @@ import test from "node:test";
 import { pathToFileURL } from "node:url";
 import { renderGeneratedFiles } from "../scripts/generator.mts";
 import { checkCommandReference, commandReferencePath, renderCommandReference } from "../scripts/command-reference.mts";
-import { CAIRN_COMMANDS } from "../src/command-help.ts";
+import { CAIRN_COMMANDS, CAIRN_COMMANDS_WITHOUT_OPERANDS } from "../src/command-help.ts";
 import {
   type WireMessageTable,
 } from "../src/message-table.ts";
@@ -24,6 +24,9 @@ void test("the command reference check accepts the generated page and rejects a 
   assert.equal(checkCommandReference(renderCommandReference(withoutCommand), generated), false);
   assert.deepEqual([CAIRN_COMMANDS.get("agent report")?.[0], CAIRN_COMMANDS.get("role-move start")?.[0]],
     ["Agent hooks attempt to pass a status report to the local relay.", "Reports that moving the host or gateways is unavailable."]);
+  assert.deepEqual(CAIRN_COMMANDS.get("tracked-work workflow-setting"), ["Reads or changes a project's post-merge statuses or workflow repository.",
+    "tracked-work-states.md#project-post-merge-settings", ["anyone on this machine"], "host", { kind: "restriction", text: "Requires a tracked project item ID." }]);
+  assert.equal(CAIRN_COMMANDS_WITHOUT_OPERANDS.has("tracked-work workflow-setting"), false);
   const restrictions = [
     ["lane resume", "Muse sessions can resume only on macOS."],
     ["lane pull-request", "A lane names only itself, needs a ticket unless it opened the pull request, and cannot replace a running worker lane. An orchestrator names itself or its lanes; a director names any agent."],

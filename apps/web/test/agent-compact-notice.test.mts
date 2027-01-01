@@ -1,33 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { agentStateSchema, LOCAL_SIGN_IN_PATH, PROTOCOL_VERSION_MAX, PROTOCOL_VERSION_MIN, type ServerMessage } from "@cairn/contract";
 import { chromium, type JSHandle, type Locator, type Page } from "playwright";
 
 import type { CompactNoticeStory } from "./agent-compact-notice-harness.mts";
 import { sharedWebTestServerUrl } from "./support/shared-web-test-server.mts";
 import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
-
-void test("Compact's notice still shows when session commands go away between the send and its answer", async () => {
-  const browser = await chromium.launch({ headless: true });
-  try {
-    const page = await browser.newPage();
-    page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
-    await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
-    await page.goto(`${sharedWebTestServerUrl()}/`, { waitUntil: "load" });
-    const story = await page.evaluateHandle(async (origin) => {
-      const harness = await import(`${origin}/test/agent-compact-notice-harness.mts`) as typeof import("./agent-compact-notice-harness.mts");
-      return harness.mountCompactNotice();
-    }, sharedWebTestServerUrl());
-    const button = page.getByRole("button", { name: "Compact" });
-    await button.click();
-    await story.evaluate((mounted) => mounted.read());
-    await story.evaluate((mounted) => mounted.withdraw());
-    await story.evaluate((mounted) => mounted.loseAnswer());
-    await page.getByText("Compact delivery unknown").waitFor();
-    assert.equal(await button.isDisabled(), true);
-  } finally {
-    await browser.close();
-  }
-});
 
 void test("New conversation sends /clear only after its confirmation", async () => {
   const browser = await chromium.launch({ headless: true });
@@ -120,13 +98,13 @@ void test("The New conversation question does not come back with the commands", 
 });
 
 void test("Start is off while the agent works or asks, and the question stays", async () => {
-  await withCommands(async ({ story, button, dialog, start }) => {
+  await withCommands(async ({ page, story, button, dialog, start }) => {
     await button.click();
     for (const busy of ["work", "ask"] as const) {
       await story.evaluate((mounted, name) => mounted[name](), busy);
-      assert.equal(await start.isDisabled(), true, busy);
+      await start.and(page.locator(":disabled")).waitFor();
       await story.evaluate((mounted) => mounted.rest());
-      assert.equal(await start.isEnabled(), true, busy);
+      await start.and(page.locator(":enabled")).waitFor();
     }
     assert.equal(await dialog.count(), 1);
     assert.deepEqual(await story.evaluate((mounted) => mounted.sent()), []);
@@ -167,4 +145,121 @@ void test("The focus lands on the button row when New conversation cannot take i
     await rowFocused();
     assert.deepEqual(await story.evaluate((mounted) => mounted.sent()), ["/clear"]);
   });
+});
+
+void test("Compact requests a handoff and cancels through the host even after a reload", async () => {
+  await withCommands(async ({ page, story }) => {
+    const compact = page.getByRole("button", { name: "Compact", exact: true });
+    const cancel = page.getByRole("button", { name: "Cancel Compact" });
+    await compact.click();
+    assert.deepEqual(await story.evaluate((mounted) => mounted.sent()), ["start"]);
+    await story.evaluate((mounted) => { mounted.readPress({ step: "handoff" }); mounted.work(); mounted.reload(); });
+    await page.getByText("Updating handoff", { exact: true }).waitFor();
+    await cancel.click();
+    await story.evaluate((mounted) => mounted.readPress({ step: "compacting" }));
+    await page.getByText("Compacting", { exact: true }).waitFor();
+    await story.evaluate((mounted) => mounted.setCompactReply("refused", "Already sent"));
+    await cancel.click();
+    await page.getByText("Compacting · Already sent", { exact: true }).waitFor();
+    assert.deepEqual(await story.evaluate((mounted) => mounted.sent()), ["start", "cancel", "cancel"]);
+  });
+});
+
+void test("Compact names every ending and offers Compact anyway only after a known failure", async () => {
+  await withCommands(async ({ page, story }) => {
+    const anyway = page.getByRole("button", { name: "Compact anyway" });
+    const endings = [
+      ["compacted", "Compacted", false],
+      ["already-compacted", "Already compacted", false],
+      ["not-confirmed", "Handoff not confirmed", true],
+      ["out-of-date", "Handoff out of date", true],
+      ["send-refused", "Compact refused", true],
+      ["agent-changed", "Agent session changed", true],
+      ["cancelled", "Compact cancelled", true],
+      ["compaction-unconfirmed", "Compaction not confirmed", false],
+      ["compact-sent", "Compact already sent", false],
+      ["host-restarted", "Host restarted", true],
+      [undefined, "Compact result unknown", false],
+    ] as const;
+    const reasonSchema = agentStateSchema.shape.compactPress.unwrap().shape.reason.unwrap();
+    assert.deepEqual(endings.flatMap(([reason]) => reason === undefined ? [] : [reason]).toSorted(), [...reasonSchema.options].toSorted());
+    for (const [reason, text, allowAnyway] of endings) {
+      await story.evaluate((mounted, reason) => mounted.readPress({ step: "ended", reason }), reason);
+      await page.getByText(text, { exact: true }).waitFor();
+      assert.equal(await anyway.count(), Number(allowAnyway), text);
+    }
+    await story.evaluate((mounted) => {
+      mounted.setCompactReply("unknown");
+      mounted.readPress({ step: "ended", reason: "send-refused", detail: "Input line has text" });
+    });
+    await page.getByText("Input line has text", { exact: true }).waitFor();
+    await anyway.click();
+    await page.getByText("Compact request unconfirmed").waitFor();
+    assert.deepEqual(await story.evaluate((mounted) => mounted.sent()), ["anyway"]);
+    assert.equal(await anyway.count(), 0);
+    await story.evaluate((mounted) => mounted.readPress({ step: "compacting" }));
+    const compacting = page.getByRole("status").filter({ hasText: /^Compacting/u });
+    await compacting.waitFor();
+    assert.equal(await compacting.textContent(), "Compacting");
+    await story.evaluate((mounted) => mounted.readPress({ step: "ended", reason: "compacted" }));
+    const notice = page.getByRole("status").filter({ hasText: /^Compacted$/u });
+    await notice.waitFor();
+    assert.equal(await notice.getAttribute("title"), "Compacted");
+    assert.equal(await anyway.count(), 0);
+  });
+});
+
+void test("Compact shows a refused start and disables itself on a machine without proof", async () => {
+  await withCommands(async ({ page, story }) => {
+    const compact = page.getByRole("button", { name: "Compact", exact: true });
+    await story.evaluate((mounted) => mounted.setCompactReply("refused", "Agent is busy"));
+    await compact.click();
+    await page.getByText("Agent is busy", { exact: true }).waitFor();
+    assert.equal(await page.getByRole("button", { name: "Compact anyway" }).count(), 0);
+    await story.evaluate((mounted) => mounted.withdrawCompact());
+    await compact.and(page.locator(":disabled")).waitFor();
+    assert.equal(await compact.getAttribute("title"), "Update Cairn on that machine");
+    assert.equal(await compact.getAttribute("aria-description"), "Update Cairn on that machine");
+    assert.equal(await page.getByRole("status").filter({ hasText: "Update Cairn on that machine" }).count(), 0);
+    assert.deepEqual(await story.evaluate((mounted) => mounted.sent()), ["start"]);
+  });
+});
+
+void test("The live agent page passes Compact from the host to the button", async () => {
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage();
+    page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
+    const nodeId = "machine-a";
+    const sessionId = "session-a";
+    await page.route(`**${LOCAL_SIGN_IN_PATH}`, (route) => route.fulfill({ json: { mode: "access", person: true } }));
+    await page.routeWebSocket("**/ws", (socket) => {
+      const send = (message: ServerMessage): void => socket.send(JSON.stringify(message));
+      const agent = { type: "agent.state", nodeId, sessionId, agentId: "agent-a", occurrenceId: "occurrence-a",
+        paneId: "pane-a", name: "Compact test agent", agentKind: "claude", state: "waiting", parentAgentId: null, questionId: null } as const;
+      socket.onMessage((raw) => {
+        const request = JSON.parse(String(raw)) as { type: string; requestId: string; step?: string };
+        if (request.type === "hello") send({ type: "hello.ack", nodeId, ownerId: "operator", requestId: request.requestId,
+          protocolVersion: PROTOCOL_VERSION_MAX, protocolVersions: { min: PROTOCOL_VERSION_MIN, max: PROTOCOL_VERSION_MAX },
+          capabilities: ["agent.compact"] });
+        if (request.type === "agent.feed.subscribe") {
+          send(agent);
+          send({ type: "agent.feed.status", nodeId, status: "feed-available", actionCapabilities: ["agent.compact.proof"] });
+        }
+        if (request.type === "agent.compact.request" && request.step === "start") {
+          send({ type: "agent.compact.result", requestId: request.requestId, outcome: "accepted" });
+          send({ ...agent, compactPress: { step: "handoff" } });
+        }
+      });
+    });
+    await page.goto(`${sharedWebTestServerUrl()}/agents/${sessionId}?node=${nodeId}&occurrence=occurrence-a`);
+    const compact = page.getByRole("button", { name: "Compact", exact: true });
+    await page.getByRole("heading", { name: "Compact test agent" }).waitFor();
+    assert.equal(await compact.count(), 1);
+    assert.equal(await compact.isEnabled(), true);
+    await compact.click();
+    await page.getByText("Updating handoff", { exact: true }).waitFor();
+  } finally {
+    await browser.close();
+  }
 });

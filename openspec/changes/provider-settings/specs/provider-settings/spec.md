@@ -42,6 +42,20 @@ Settings SHALL add, list and remove the paid OpenAI key by its name, only where 
 - **WHEN** a request names the model `auto` while a paid key is stored
 - **THEN** it gets an error and does not reach the paid key
 
+### Requirement: One Grok account is claimed on the Gemini balancer
+
+The operator SHALL be able to claim an existing Grok sign-in on the gateway. Cairn SHALL store and read back forced model prefixes and the guard for `auto` before setting and confirming `paid-grok`, zero request retries and disabled cooling on the credential. It SHALL refuse a claim if any provider group already holds `paid-grok`. New paid keys and endpoint names SHALL reserve `grok`.
+
+Each list SHALL read the balancer again. A Grok account SHALL count as usable only when exactly one xAI sign-in is active, its claim and routing guards are confirmed, and it has a stable identity. Cairn SHALL report why the account is unusable and return only a digest of its identity, stable across token refresh and gateway moves. The gateway SHALL keep credential file names, account addresses and tokens local and out of Cairn logs. Removal SHALL be confirmed by a new list. Uninstall and gateway removal SHALL name the Grok account among what the Gemini volume deletion removes.
+
+#### Scenario: A sign-in loses its claim
+- **WHEN** a sign-in renewed on the balancer page loses any claim field
+- **THEN** the list reports it as unclaimed and the operator can claim it again
+
+#### Scenario: A request omits the Grok prefix
+- **WHEN** a request arrives after the claim without naming a Grok model under `paid-grok/`
+- **THEN** the request does not reach the Grok account
+
 ### Requirement: An agent keeps the paid key it was started on
 
 Only a signed-in operator SHALL start an agent on a paid key, by a visible choice on the page. Every start, resume and restore of that conversation SHALL use the same key or be refused, and SHALL never go on with a subscription or with the machine's own login while Cairn can tell that the conversation is a paid one. A conversation on a subscription SHALL never move to a paid key by itself. The agent SHALL show that it runs on a paid key.

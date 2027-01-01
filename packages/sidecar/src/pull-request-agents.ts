@@ -372,7 +372,7 @@ export class PullRequestAgents {
     try {
       const { roster, notReporting } = this.#options.fleet();
       this.#moveRenamed(this.#names());
-      const changed: [Pull, Entry][] = [];
+      const present: [Pull, Entry, Agent["message"], boolean][] = [];
       const gone: [Pull, Entry][] = [];
       for (const row of this.#database.prepare("SELECT * FROM pull_request_agents").all()) {
         const pull = { repository: String(row.repository), number: Number(row.number) };
@@ -387,9 +387,14 @@ export class PullRequestAgents {
         if (agent.nodeId !== nodeId) continue;
         if (current !== entry) { this.#remember(pull, entry, agent.message); continue; }
         const next = seenAs(entry, agent);
-        if (!isDeepStrictEqual(next, entry)) changed.push([pull, next]);
+        present.push([pull, next, agent.message, !isDeepStrictEqual(next, entry)]);
       }
-      if (changed.length > 0) inTransaction(this.#database, () => { for (const [pull, entry] of changed) this.#write(pull, entry); });
+      if (present.length > 0) inTransaction(this.#database, () => {
+        for (const [pull, entry, agent, changed] of present) {
+          if (changed) this.#write(pull, entry);
+          this.#rememberFamilies(pull, entry, agent);
+        }
+      });
       void this.#sweep(gone);
     } catch (error) { this.#options.onError(error); }
   }
@@ -427,22 +432,26 @@ export class PullRequestAgents {
       const to = keptUnder(from, names);
       return oneCase(to.repository) === from.repository ? [] : [{ from, to, entry: { ...entryOf(row), shown: to.repository } }];
     });
-    if (former.length === 0) return;
+    const renamed = database.prepare("SELECT DISTINCT repository FROM pull_request_author_families").all().flatMap(row => {
+      const from = String(row.repository), to = oneCase(names.present(from));
+      return from === to ? [] : [{ from, to }];
+    });
+    if (former.length === 0 && renamed.length === 0) return;
     inTransaction(database, () => {
+      for (const { from, to } of renamed) {
+        database.prepare("INSERT OR IGNORE INTO pull_request_author_families SELECT ?, number, family FROM pull_request_author_families WHERE repository = ?").run(to, from);
+        database.prepare("DELETE FROM pull_request_author_families WHERE repository = ?").run(from);
+      }
       for (const { from, to, entry } of former) {
         const standing = this.#entry(to);
         if (standing === undefined || standing.since < entry.since) this.#write(to, entry);
-        database.prepare("INSERT OR IGNORE INTO pull_request_author_families SELECT ?, number, family FROM pull_request_author_families WHERE repository = ? AND number = ?")
-          .run(oneCase(to.repository), oneCase(from.repository), from.number);
         this.#delete(from);
       }
     });
   }
 
-  #delete({ repository, number }: Pull, keepAuthors = false): void {
-    const db = this.#store();
-    if (!keepAuthors) db.prepare("DELETE FROM pull_request_author_families WHERE repository = ? AND number = ?").run(oneCase(repository), number);
-    db.prepare("DELETE FROM pull_request_agents WHERE repository = ? AND number = ?").run(oneCase(repository), number);
+  #delete({ repository, number }: Pull): void {
+    this.#store().prepare("DELETE FROM pull_request_agents WHERE repository = ? AND number = ?").run(oneCase(repository), number);
   }
 
   #entry({ repository, number }: Pull): Entry | undefined {
@@ -454,11 +463,14 @@ export class PullRequestAgents {
     const previous = this.#entry(pull), db = this.#store();
     inTransaction(db, () => {
       if (!isDeepStrictEqual(previous, entry)) this.#write(pull, entry);
-      const keep = db.prepare("INSERT OR IGNORE INTO pull_request_author_families VALUES (?, ?, ?)");
-      for (const family of [...previous ? authorFamilies(previous) : [], ...authorFamilies(entry, agent)]) {
-        keep.run(oneCase(pull.repository), pull.number, family);
-      }
+      if (previous !== undefined) this.#rememberFamilies(pull, previous);
+      this.#rememberFamilies(pull, entry, agent);
     });
+  }
+
+  #rememberFamilies(pull: Pull, entry: Entry, agent?: Agent["message"]): void {
+    const keep = this.#store().prepare("INSERT OR IGNORE INTO pull_request_author_families VALUES (?, ?, ?)");
+    for (const family of authorFamilies(entry, agent)) keep.run(oneCase(pull.repository), pull.number, family);
   }
 
   #write({ repository, number }: Pull, { shown, cairnId, session, node, name, since, saidBy }: Entry): void {
@@ -469,7 +481,10 @@ export class PullRequestAgents {
   /** A kept answer from before the agent was named says nothing about that naming. */
   #forgetIfNewer(pull: Pull, entry: Entry, github: GitHubPullRequestResponse): void {
     if (github.outcome !== "read" || !isOver(github) || Date.parse(github.readAt) <= Date.parse(entry.since)) return;
-    inTransaction(this.#store(), () => this.#delete(pull, github.pullRequest.state === "closed"));
+    inTransaction(this.#store(), () => {
+      this.#rememberFamilies(pull, entry, listed(entry, this.#options.fleet().roster)?.message);
+      this.#delete(pull);
+    });
   }
 }
 

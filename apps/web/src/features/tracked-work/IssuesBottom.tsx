@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useRef, type ReactNode } from "react";
-import { readyTicketText, type PageMember, type ProjectDetail, type ReadyTicket, type TrackedWorkSection } from "@cairn/contract/tracked-work-page";
+import { readyTicketText, taskReleasesDependents, type PageMember, type ProjectDetail, type ReadyTicket, type TrackedWorkSection } from "@cairn/contract/tracked-work-page";
 
 import { Panel } from "../../shared/components/Panel.tsx";
 import { formatEastern } from "../../shared/easternTime.ts";
@@ -240,36 +240,52 @@ export function BlockedBy({ detail, onOpenTask, onOpenProjectTicket, notSetUp }:
   const { asks, assignments } = detail;
   const asksSetUp = notSetUp?.has("asks") !== true;
   const names = ticketNames(detail);
-  const label = (ref: PageMember["issueRef"]) => { const name = names(ref); return name.task === null ? name.identifier : `Task ${name.task}`; };
   const laneOf = new Map(assignments.flatMap((entry) => (entry.issueRef ? [[refKey(entry.issueRef), entry.lane.name] as const] : [])));
   const blocked = detail.members === null ? null : blockedMembers(detail.members);
-  const done = new Set(detail.keel?.tasks.filter((task) => task.state === "done").map((task) => task.task));
-  const openPrerequisites = (task: KeelTask) => task.dependsOn.filter((prerequisite) => !done.has(prerequisite)).join(", ");
+  const tasks = new Map(detail.keel?.tasks.map((task) => [task.task, task]));
+  const members = new Map((detail.members ?? []).map((member) => [member.identifier, member]));
+  const membersByRef = new Map((detail.members ?? []).map((member) => [refKey(member.issueRef), member]));
+  const membersByTask = new Map(detail.taskMapping.map(({ task, issueRef }) => [task, membersByRef.get(refKey(issueRef))]));
+  const ticket = (identifier: string, task: KeelTask | undefined) => {
+    const member = task?.ticket?.where === "here" ? membersByTask.get(task.task) : task?.ticket == null ? members.get(identifier) : undefined;
+    const taskTicket = task?.ticket;
+    const url = member?.url ?? (taskTicket?.where !== "here" ? taskTicket?.url : undefined);
+    return url === undefined ? <code>{identifier}</code> : <TicketLink member={{ identifier, url, title: member?.title ?? identifier }} />;
+  };
+  const done = new Set(detail.keel?.tasks.filter(taskReleasesDependents).map((task) => task.task));
+  const openPrerequisites = (task: KeelTask) => task.dependsOn.filter((prerequisite) => !done.has(prerequisite));
   // A task whose ticket is unread or missing is listed only when something else holds it too.
   const waiting = detail.keel?.tasks.filter((task) => task.state === "waiting"
-    || ((task.state === "not-read" || task.state === "not-found") && (openPrerequisites(task) !== "" || task.waitsFor !== undefined))) ?? [];
+    || ((task.state === "not-read" || task.state === "not-found") && (openPrerequisites(task).length > 0 || task.waitsFor !== undefined))) ?? [];
   return (
     <div className="tw-section"><Panel>
       <SectionHeading title="Blocked by" />
       <h4 className="tw-subhead">Asks{asksSetUp && <span className="tw-count">{asks.length}</span>}</h4>
       {!asksSetUp ? <p className="tw-muted">Asks not set up</p> : asks.length === 0 ? <p className="tw-muted">No asks</p> : (
         <ul className="tw-rows tw-asks">
-          {asks.map((ask) => (
-            <li key={ask.askId}>
+          {asks.map((ask) => {
+            const name = ask.issueRef === null ? null : names(ask.issueRef);
+            const member = ask.issueRef === null ? undefined : membersByRef.get(refKey(ask.issueRef));
+            const taskNumber = name?.task;
+            return <li key={ask.askId}>
               <AskLink askId={ask.askId} title="Open the ask"><strong>{ask.title}</strong></AskLink>
               <span className="tw-muted">
-                {[ask.issueRef && label(ask.issueRef), ask.issueRef && laneOf.get(refKey(ask.issueRef)), formatEastern(ask.createdAt)].filter(Boolean).join(" · ")}
+                {name !== null && <>{member === undefined ? name.identifier : <TicketLink member={member} />}{taskNumber != null && <> · Task {onOpenTask === undefined ? taskNumber : <button className="tw-task" type="button" onClick={() => onOpenTask({ kind: "task", task: taskNumber })}>{taskNumber}</button>}</>} · </>}
+                {ask.issueRef !== null && laneOf.get(refKey(ask.issueRef)) !== undefined && <>{laneOf.get(refKey(ask.issueRef))} · </>}{formatEastern(ask.createdAt)}
               </span>
-            </li>
-          ))}
+            </li>;
+          })}
         </ul>
       )}
       <h4 className="tw-subhead">Blocked tickets{blocked && <span className="tw-count">{blocked.length}</span>}</h4>
       {blocked === null ? <p className="tw-muted">{NOT_READ}</p> : blocked.length === 0 ? <p className="tw-muted">No blocked tickets</p> : (
         <ul className="tw-rows">
-          {blocked.map((member) => (
-            <li key={member.identifier}>
-              <span>{[label(member.issueRef), laneOf.get(refKey(member.issueRef))].filter(Boolean).join(" · ")}</span>
+          {blocked.map((member) => {
+            const taskNumber = names(member.issueRef).task;
+            return <li key={member.identifier}>
+              <TicketLink member={member} />
+              {taskNumber !== null && <span className="tw-muted">Task {onOpenTask === undefined ? taskNumber : <button className="tw-task" type="button" onClick={() => onOpenTask({ kind: "task", task: taskNumber })}>{taskNumber}</button>}</span>}
+              {laneOf.get(refKey(member.issueRef)) !== undefined && <span>· {laneOf.get(refKey(member.issueRef))}</span>}
               <span className="tw-muted">waits for</span>
               {member.blockedBy.map((blocker) => (
                 <Fragment key={refKey(blocker.issueRef)}>
@@ -277,9 +293,15 @@ export function BlockedBy({ detail, onOpenTask, onOpenProjectTicket, notSetUp }:
                   <BlockerProject blocker={blocker} onOpenProjectTicket={onOpenProjectTicket} />
                 </Fragment>
               ))}
-              {member.earlierTasks?.filter(({ ticket }) => !member.blockedBy.some(({ identifier }) => identifier === ticket)).map(({ task, ticket }) => <span key={task}>{[`Task ${task}`, ticket].filter(Boolean).join(" · ")}</span>)}
-            </li>
-          ))}
+              {member.earlierTasks?.map(({ task: number, ticket: planned }) => {
+                const task = tasks.get(number);
+                const identifier = (task?.ticket?.where === "here" ? membersByTask.get(number)?.identifier : undefined) ?? task?.ticket?.identifier ?? planned;
+                if (member.blockedBy.some((blocker) => blocker.identifier === identifier)) return null;
+                const taskNumber = task === undefined ? number : <TaskRef task={task} onOpenTask={onOpenTask} />;
+                return <span key={number}>{identifier === undefined ? <>Task {taskNumber}</> : <>{ticket(identifier, task)} <span className="tw-muted">· Task {taskNumber}</span></>}</span>;
+              })}
+            </li>;
+          })}
         </ul>
       )}
       {waiting.length > 0 && (
@@ -292,7 +314,11 @@ export function BlockedBy({ detail, onOpenTask, onOpenProjectTicket, notSetUp }:
                 <TaskTicket task={task} onOpenProjectTicket={onOpenProjectTicket} />
                 <NoTicket task={task} />
                 {task.state !== "waiting" && <span className="tw-muted">{MAP_STYLE.states[task.state].label}</span>}
-                {openPrerequisites(task) !== "" && <span className="tw-muted">waits for {openPrerequisites(task)}</span>}
+                {openPrerequisites(task).length > 0 && <span className="tw-muted min-w-0 wrap-anywhere">waits for {openPrerequisites(task).map((number, index) => {
+                  const prerequisite = tasks.get(number);
+                  const identifier = (prerequisite?.ticket?.where === "here" ? membersByTask.get(number)?.identifier : undefined) ?? prerequisite?.ticket?.identifier;
+                  return <Fragment key={number}>{index > 0 && ", "}{identifier === undefined ? `Task ${number}` : <>{ticket(identifier, prerequisite)} · Task {prerequisite === undefined ? number : <TaskRef task={prerequisite} onOpenTask={onOpenTask} />}</>}</Fragment>;
+                })}</span>}
                 <WaitsFor task={task} />
                 <Unread task={task} />
               </li>
