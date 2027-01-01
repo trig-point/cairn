@@ -1052,7 +1052,7 @@ void test("the ready tickets read counts every project in one read, and one that
 
 void test("directed project selection counts assigned and guessed projects", () => {
 	const rail = trackedWorkSamplePage(null).rail.slice(0, 4).map((entry, index) => ({...entry,
-		...(index < 3 ? {namedOrchestrator: {name: ["crew-a", "crew-b", "crew-c"][index]!, state: "not-running" as const}} : {orchestrator: trackedWorkSamplePage(null).rail[0]!.orchestrator})}));
+		...(index < 3 ? {namedOrchestrator: {name: ["crew-a", "crew-b", "crew-c"][index], state: "not-running" as const}} : {orchestrator: trackedWorkSamplePage(null).rail[0].orchestrator})}));
 	for (const [crews, indexes, omitted] of [
 		[["crew-a", "crew-b"], [0, 1], {unassigned: 1, assignedToOthers: 1}],
 		[[], [], {unassigned: 1, assignedToOthers: 3}],
@@ -1071,7 +1071,7 @@ void test("ready read scopes a director and keeps named and full reads available
 		if (frame.type === "tracked-work.director.request") return result(crews);
 		const response = hostBoard(frame);
 		const summary = JSON.parse(response.summary) as TrackedWorkSummary;
-		summary.rail = summary.rail.map((entry, index) => ({...entry, ...(index < 3 ? {namedOrchestrator: {name: ["crew-a", "crew-b", "crew-c"][index]!, state: "not-running" as const}} : index === 3 ? {orchestrator: summary.rail[0]!.orchestrator} : {})}));
+		summary.rail = summary.rail.map((entry, index) => ({...entry, ...(index < 3 ? {namedOrchestrator: {name: ["crew-a", "crew-b", "crew-c"][index], state: "not-running" as const}} : index === 3 ? {orchestrator: summary.rail[0].orchestrator} : {})}));
 		const encoded = encodeTrackedWorkSummary(summary);
 		if (!encoded.ok) assert.fail(encoded.detail);
 		return {...response, summary: encoded.value};
