@@ -2174,6 +2174,7 @@ void test("a decline for another GLM model cannot clear the only GLM HOLD", cont
     declinedHolds: [{ reviewer, reason: "fixture decline" }] });
   const refused = decide("review.gateway.high.glm-5.3");
   assert.equal(refused.code, "BAD_INPUT");
+  assert.ok(refused.message);
   assert.match(refused.message, /review\.gateway\.high\.glm-5\.3.*a HOLD/u);
   assert.equal(decide("review.gateway.high.glm-5.4").status, "recorded");
 });
