@@ -215,6 +215,31 @@ void test("a gateway Gemini agent's menu offers the switch", () => {
   assert.deepEqual([item.label, item.disabled], ["Switch to bypass permissions", false]);
 });
 
+const disabledSwitchCases = [
+  { title: "a Codex switch explains its limit", changes: { agentKind: "codex" }, reason: "Codex can't be switched here yet" },
+  { title: "an unsupported agent explains its limit", changes: { agentKind: undefined }, reason: "Not available for this agent" },
+  { title: "a switch without live data says so", changes: { feed: "dropped" }, reason: "No live data from this machine" },
+  { title: "a switch without a conversation says so", changes: { sessionId: null }, reason: "No conversation yet" },
+  { title: "a parent stub has no live data for a switch", changes: { isParentStub: true, agentKind: undefined }, reason: "No live data from this machine" },
+  { title: "a row without an occurrence has no live data for a switch", changes: { occurrenceId: undefined }, reason: "No live data from this machine" },
+  { title: "a Codex switch keeps its limit without live data", changes: { agentKind: "codex", feed: "dropped" }, reason: "Codex can't be switched here yet" },
+  { title: "a running switch says it is restarting", changes: {}, busy: true, reason: "Restarting" },
+  { title: "a machine that forbids bypass says so", changes: {}, bypass: "not-allowed", reason: "Bypass not allowed on this machine" },
+  { title: "a Muse switch without an offer says so", changes: { agentKind: "muse" }, reason: "Muse permissions unavailable" },
+] as const;
+
+for (const entry of disabledSwitchCases) {
+  const { title, changes, reason } = entry;
+  void test(title, () => {
+    const agent = { machine: target.nodeId, id: target.agentId, occurrenceId: target.occurrenceId, sessionId: SESSION_ID,
+      agentKind: "claude", feed: "live", ...changes } as AgentRow;
+    const item = restartItem(agent, { bypass: "bypass" in entry ? entry.bypass : "allowed" } as never,
+      { busy: "busy" in entry && entry.busy } as never, () => undefined);
+    assert.equal(item.disabled, true);
+    assert.equal(item.title, reason);
+  });
+}
+
 void test("a refused Gemini switch says why on the row, and one whose answer was lost waits for the row", () => {
   const store = new RestartStateStore();
   store.begin(target, "bypass", "gemini", "scratch-lane");
