@@ -68,8 +68,8 @@ void test("a ticket move recorded after backup does not block an unchanged-only 
   migrated.store.close();
   assert.equal((await run("backup", folder)).code, 0);
   withDatabase(storePath, (database) => database.prepare(`INSERT INTO ticket_moves
-    (connection_id, issue_id, trigger, pull_request, project_id, ticket_key, merged_at, revision, kind)
-    VALUES (?, ?, 'merge', ?, ?, ?, ?, ?, 'settled')`).run("tracker", "issue", "example/project#1", "project", "EXAMPLE-1", "2026-12-05T12:00:00.000Z", "1234567"));
+    (connection_id, issue_id, trigger, pull_request, project_id, ticket_key, merged_at, revision, kind, outcome)
+    VALUES (?, ?, 'merge', ?, ?, ?, ?, ?, 'settled', 'left')`).run("tracker", "issue", '["github","example/project#1"]', "project", "EXAMPLE-1", "2026-12-05T12:00:00.000Z", "1234567"));
   const restored = await run("restore", folder, "--if-unchanged");
   assert.equal(restored.code, 0, restored.lines.join("\n"));
   assert.equal(withDatabase(storePath, (database) => database.prepare("SELECT count(*) AS moves FROM ticket_moves").get()?.moves), 0);
