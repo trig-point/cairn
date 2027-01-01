@@ -481,34 +481,39 @@ for (const scenario of [
   { name: "not started then ready", saved: undefined, offline: false, oldBuild: false, exitCode: 0, expected: "updated" },
   { name: "saved pass with failed exit", saved: "passed", offline: true, oldBuild: false, exitCode: 1, expected: "updated" },
   { name: "old build while offline", saved: undefined, offline: true, oldBuild: true, exitCode: 0, expected: "failed" },
+  { name: "old build while online", saved: undefined, offline: false, oldBuild: true, exitCode: 0, expected: "failed" },
   { name: "ended without exit on old build", saved: undefined, offline: false, oldBuild: true, exitCode: 0, expected: "failed" },
   { name: "ended without exit then ready", saved: undefined, offline: false, oldBuild: false, exitCode: 0, expected: "updated" },
 ] as const) {
   void test(scenario.name, async (context) => {
     const state = await clicked(context);
-    if (scenario.name === "cannot save a pass") {
-      state.sidecar.asks.openDatabase()!.exec("CREATE TRIGGER refuse_pass BEFORE UPDATE ON update_runs WHEN json_extract(NEW.record, '$.check.state') = 'passed' BEGIN SELECT RAISE(FAIL, 'write refused'); END");
-    }
-    if (scenario.exitCode !== 0 || scenario.name === "not started then ready" || scenario.name === "old build while offline") state.reading.status = "feed-unavailable";
-    const endedWithoutExit = scenario.name === "ended without exit on old build" || scenario.name === "ended without exit then ready";
-    if (endedWithoutExit) {
-      state.answer("terminal.run.read", refused("not-found"));
-      state.answer("terminal.list", ok({ terminals: [], panes: [{ paneId: "p1", state: "gone" }] }));
-    } else state.ends(scenario.exitCode);
-    await state.sidecar.tick();
-    if ((scenario.exitCode === 0 && !endedWithoutExit) || scenario.name === "failed exit code while offline") state.sidecar.updates.reported(NODE, "new");
+    const prepareRun = async () => {
+      if (scenario.name === "cannot save a pass") {
+        state.sidecar.asks.openDatabase()!.exec("CREATE TRIGGER refuse_pass BEFORE UPDATE ON update_runs WHEN json_extract(NEW.record, '$.check.state') = 'passed' BEGIN SELECT RAISE(FAIL, 'write refused'); END");
+      }
+      if (scenario.exitCode !== 0 || ["not started then ready", "old build while offline", "old build while online"].includes(scenario.name)) state.reading.status = "feed-unavailable";
+      const endedWithoutExit = scenario.name.startsWith("ended without exit ");
+      if (endedWithoutExit) {
+        state.answer("terminal.run.read", refused("not-found"));
+        state.answer("terminal.list", ok({ terminals: [], panes: [{ paneId: "p1", state: "gone" }] }));
+      } else state.ends(scenario.exitCode);
+      await state.sidecar.tick();
+      if ((scenario.exitCode === 0 && !endedWithoutExit) || scenario.name === "failed exit code while offline") state.sidecar.updates.reported(NODE, "new");
+      if (scenario.exitCode !== 0) {
+        const record = state.sidecar.asks.openDatabase()!.prepare("SELECT record FROM update_runs WHERE node_id = ?").get(NODE);
+        assert.equal((JSON.parse(String(record?.record)) as { check?: unknown }).check, undefined);
+      }
+      if (scenario.name.startsWith("confirmed, then ")) {
+        const record = state.sidecar.asks.openDatabase()!.prepare("SELECT record FROM update_runs WHERE node_id = ?").get(NODE);
+        assert.equal((JSON.parse(String(record?.record)) as { check?: { state: string } }).check?.state, "passed");
+      }
+      if (scenario.name.startsWith("not started ")) {
+        state.sidecar.asks.openDatabase()!.exec("UPDATE update_runs SET record = json_remove(json_set(record, '$.state', 'not-started'), '$.exitCode', '$.check')");
+      }
+      return endedWithoutExit;
+    };
+    const endedWithoutExit = await prepareRun();
     let sidecar = state.sidecar;
-    if (scenario.name === "confirmed, then offline" || scenario.name === "confirmed, then another build") {
-      const record = sidecar.asks.openDatabase()!.prepare("SELECT record FROM update_runs WHERE node_id = ?").get(NODE);
-      assert.equal((JSON.parse(String(record?.record)) as { check?: { state: string } }).check?.state, "passed");
-    }
-    if (scenario.exitCode !== 0) {
-      const record = sidecar.asks.openDatabase()!.prepare("SELECT record FROM update_runs WHERE node_id = ?").get(NODE);
-      assert.equal((JSON.parse(String(record?.record)) as { check?: unknown }).check, undefined);
-    }
-    if (scenario.name === "not started while offline" || scenario.name === "not started then ready") {
-      sidecar.asks.openDatabase()!.exec("UPDATE update_runs SET record = json_remove(json_set(record, '$.state', 'not-started'), '$.exitCode', '$.check')");
-    }
     if (scenario.saved !== undefined) {
       const check = scenario.saved === "passed" ? { state: "passed" } : { state: "failed", fault: "outside", code: "limit", reason: "limit" };
       sidecar.asks.openDatabase()!.prepare("UPDATE update_runs SET record = json_set(record, '$.check', json(?))").run(JSON.stringify(check));
@@ -520,18 +525,19 @@ for (const scenario of [
     } else {
       state.reading.status = scenario.offline ? "feed-unavailable" : "feed-available";
       if (scenario.oldBuild) sidecar.updates.reported(NODE, "old");
-      if (scenario.name === "failed exit then ready" || scenario.name === "not started then ready") sidecar.updates.reported(NODE, "new");
+      if (scenario.name.endsWith("then ready") && !endedWithoutExit) sidecar.updates.reported(NODE, "new");
       if (scenario.name === "ended without exit then ready") state.reading.build = "new";
       sidecar.updates.statusChanged(NODE);
+      if (scenario.name === "old build while online") await sidecar.tick();
     }
     const run = await sidecar.state();
     assert.notEqual(run, undefined, scenario.name);
     assert.deepEqual([machineUpdateOutcome(run as never), state.checks.length], [scenario.expected, 0], scenario.name);
-    if (scenario.name === "failed exit then ready" || scenario.name === "not started then ready" || scenario.name === "ended without exit then ready") {
+    if (scenario.name.endsWith("then ready")) {
       const record = sidecar.asks.openDatabase()!.prepare("SELECT record FROM update_runs WHERE node_id = ?").get(NODE);
       assert.equal((JSON.parse(String(record?.record)) as { check?: { state: string } }).check?.state, "passed");
     }
-    if (scenario.oldBuild) assert.equal(sidecar.updates.updateBlocked(NODE), undefined);
+    if (scenario.oldBuild) assert.deepEqual([sidecar.updates.updateBlocked(NODE), checkOffered(run as never)], [undefined, false]);
     if (scenario.name === "cannot save a pass") {
       sidecar.asks.openDatabase()!.exec("DROP TRIGGER refuse_pass");
       sidecar.updates.statusChanged(NODE);
@@ -605,17 +611,6 @@ void test("CAI-8288: an old page can request a check without starting an agent",
   const reply = await state.sidecar.call({ type: "machine.update.check", nodeId: NODE, runId: state.runId });
   assert.equal(machineUpdateOutcome(reply.result!.run! as never), "updated");
   assert.equal(state.checks.length, 0);
-});
-
-void test("CAI-8288: a different build fails without offering an agent check", async (context) => {
-  const state = await clicked(context);
-  state.ends(0);
-  await state.sidecar.tick();
-  state.sidecar.updates.reported(NODE, "old");
-  await state.sidecar.tick();
-  const run = (await state.sidecar.state())!;
-  assert.equal(machineUpdateOutcome(run as never), "failed");
-  assert.equal(checkOffered(run as never), false);
 });
 
 void test("CAI-8288: a stopped update on the old build stays failed", async (context) => {
