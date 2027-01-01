@@ -18,9 +18,70 @@ type GeneratedSchema = {
 };
 
 void test("tool access states the host checks for a director tool and an unrestricted tool", () => {
-  assert.deepEqual(CAIRN_TOOLS.director_role_set.access,
-    { users: "director", machine: "any", restriction: "The named director cannot change its own role or one set by you." });
-  assert.deepEqual(CAIRN_TOOLS.repository_forget.access, { users: "anyone on this machine", machine: "any" });
+  assert.equal(CAIRN_TOOLS.director_role_set.access.users, CAIRN_COMMANDS.get("director role set")?.[2][0]);
+  assert.equal(CAIRN_TOOLS.repository_forget.access.users, CAIRN_COMMANDS.get("repository forget")?.[2][0]);
+});
+
+void test("MCP tool access uses the same restrictions as the corresponding commands", () => {
+  const pairs = [["director_agent_stop", "lane stop"], ["agent_send", "agent send"], ["pull_request_agent", "lane pull-request"],
+    ["agent_inbox_read", "agent inbox read"], ["agent_inbox_ack", "agent inbox ack"], ["agent_command", "agent command"],
+    ["director_role_set", "director role set"]] as const;
+  const commandRestrictions = pairs.map(([, command]) => {
+    const details = CAIRN_COMMANDS.get(command)?.[4];
+    assert.ok(details?.kind === "restriction", command);
+    return details.text;
+  });
+  assert.deepEqual(pairs.map(([tool]) => CAIRN_TOOLS[tool].access.restriction), commandRestrictions);
+});
+
+void test("combined MCP operations include their command restrictions", () => {
+  for (const [tool, command] of [["director_crew_set", "director crew add"], ["workflow_change", "workflow-change send"],
+    ["workflow_change", "workflow-change list"], ["workflow_change", "workflow-change withdraw"], ["design_decision", "decision add"]] as const) {
+    const details = CAIRN_COMMANDS.get(command)?.[4];
+    assert.ok(details?.kind === "restriction", command);
+    assert.ok(CAIRN_TOOLS[tool].access.restriction.includes(details.text), tool);
+  }
+});
+
+void test("MCP tool rows state when a shared Mac host server refuses calls", () => {
+  const page = renderCommandReference();
+  for (const name of ["workflow_change", "lane_model_settings_write", "agent_command", "agent_send", "agent_inbox_read", "agent_inbox_ack", "director_agent_stop", "director_role_set", "director_pane_size", "director_crew_set", "tracked_work_set_orchestrator"]) {
+    const row = page.split("\n").find(line => line.startsWith(`| \`${name}\` |`));
+    assert.ok(row?.includes("any except the Mac host's shared server"), name);
+  }
+  for (const name of ["design_decision", "pull_request_agent"]) {
+    const row = page.split("\n").find(line => line.startsWith(`| \`${name}\` |`));
+    assert.ok(row?.includes("only reads on the Mac host's shared server"), name);
+  }
+});
+
+void test("corpus naming describes confirmation and the host", () => {
+  assert.match(CAIRN_TOOLS.knowledge_name_topic.access.restriction, /confirm.*corpus host/iu);
+});
+
+void test("crew setup requires a listed repository", () => {
+  assert.match(CAIRN_TOOLS.director_crew_set.access.restriction, /listed repository/iu);
+});
+
+void test("the reader-only tool appears with Cairn's own tools", () => {
+  const page = renderCommandReference();
+  const [tools, internal] = page.split("## Used by Cairn itself");
+  assert.ok(!tools?.includes("| `aidb_suggest_topics_for_content` |"));
+  assert.ok(internal?.includes("- `aidb_suggest_topics_for_content`:"));
+  assert.ok(internal?.includes("Cairn's corpus reader on the host."));
+});
+
+void test("the director stop description covers agents outside directed crews", () => {
+  assert.equal(CAIRN_TOOLS.director_agent_stop.description, "Stop an agent");
+});
+
+void test("the guide describes the director's full stop authority", () => {
+  const guide = readFileSync(new URL("../../../docs/wiki/features.md", import.meta.url), "utf8");
+  assert.ok(guide.includes("closes an agent under the named director, started by it, or in its crews"));
+});
+
+void test("tool guidance does not say every tool call is checked by the host", () => {
+  assert.ok(!renderCommandReference().includes("The host checks each call."));
 });
 
 void test("the command reference check rejects a missing registered tool", () => {
@@ -40,14 +101,14 @@ void test("the command reference check accepts the generated page and rejects a 
   const restrictions = [
     ["lane resume", "Muse sessions can resume only on macOS."],
     ["lane pull-request", "A lane names only itself, needs a ticket unless it opened the pull request, and cannot replace a running worker lane. An orchestrator names itself or its lanes; a director names any agent."],
-    ["lane stop", "An orchestrator stops its lanes; the named director stops agents under it or in its crews, including orchestrators. Nobody can stop themselves or a director."],
+    ["lane stop", "An orchestrator stops its lanes; the named director stops agents under it, agents it started, or agents in its crews. Nobody can stop themselves or a director."],
     ["agent send", "A lane writes up its chain; an orchestrator writes to its agents, other orchestrators or the director. The named director writes to any other agent; repeat an ID from the same pane and machine."],
     ["director post", "The agent needs a saved role; its machine's crew, if set, must match the crew of the director's machine."],
     ["director status", "Saving needs a saved role; the agent's machine crew, if set, must match the crew of the director's machine. Only the named director reads statuses."],
     ...["director read", "director ack", "director escalate", "director crew remove"]
       .map(name => [name, "Only the named director can use this command."]),
-    ...["director role set", "director role clear"].map(name => [name, "Only the named director can use this command. The director cannot change its own role or one set by you."]),
-    ["director crew add", "Only the named director can add an orchestrator it started. If the orchestrator's machine has a crew, it must match the crew of the director's machine."],
+    ...["director role set", "director role clear"].map(name => [name, "Only the named director can give or take back this role. The director cannot change its own role or one set by you."]),
+    ["director crew add", "Only the named director can add an orchestrator it started in a listed repository. If the orchestrator's machine has a crew, it must match the crew of the director's machine."],
     ...["agent inbox read", "agent inbox ack"].map(name => [name, "An agent can use only its own inbox from its machine."]),
     ["workflow-change send", "The caller must be in a registered agent pane."],
     ["workflow-change list", "A registered agent can see only its own changes on the machine that submitted them."],
