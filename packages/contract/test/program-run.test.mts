@@ -397,6 +397,23 @@ void test("host update holds follow the pointer, journal, build and decision", a
   await assert.rejects(readFile(pointerPath), { code: "ENOENT" });
 });
 
+void test("a pending host failure keeps the hold without logging an invalid decision", async context => {
+  const { HOST_UPDATE_HOLD_FILE_NAME, readHostUpdateHold, hostUpdateDecisionPath } = await import("../src/host-state-list.ts");
+  const root = await mkdtemp(join(tmpdir(), "host-update-pending-"));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const digest = "a".repeat(64), targetSha = "b".repeat(40), nodeId = "host";
+  const journalPath = join(root, "journal.json");
+  await writeFile(join(root, HOST_UPDATE_HOLD_FILE_NAME), JSON.stringify({ digest, targetSha, nodeId, journalPath }));
+  await writeFile(journalPath, JSON.stringify({ version: 1, run: "host-update", id: digest, startedAt: START,
+    reason: null, direction: "forward", steps: [{ name: "start", state: "waiting", at: null, reason: null }], end: null }));
+  const errors: unknown[] = [];
+  for (const word of ["pending failure", "unknown"]) {
+    await writeFile(hostUpdateDecisionPath(journalPath), JSON.stringify({ word }));
+    assert.equal((await readHostUpdateHold(root, targetSha, nodeId, (error) => errors.push(error))).kind, "hold");
+    assert.deepEqual(errors.map(String), word === "unknown" ? ["Error: Invalid host update decision"] : []);
+  }
+});
+
 void test("polling releases repaired, removed, ended and open host update holds", async context => {
   const { HOST_UPDATE_HOLD_FILE_NAME, readHostUpdateHold, pollUpdateHoldOpen, hostUpdateDecisionPath } = await import("../src/host-state-list.ts");
   const root = await mkdtemp(join(tmpdir(), "host-update-poll-"));
