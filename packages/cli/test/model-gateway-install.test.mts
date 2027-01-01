@@ -6,7 +6,7 @@ import { EventEmitter } from "node:events";
 import { existsSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join, posix, relative } from "node:path";
+import { dirname, join, posix, relative, resolve } from "node:path";
 import { PassThrough, Readable } from "node:stream";
 import test, { type TestContext } from "node:test";
 import type { ReadStream } from "node:tty";
@@ -2106,7 +2106,8 @@ void test("Windows setup settles Docker before checking gateway containers", asy
   const docker = new FakeDockerAdapter();
   docker.containers.set("codex-lb", codexContainer());
   const clock = new SteppedAdmissionClock();
-  const gateway = gatewayDockerRecord("/fixture", fakeContainerId("codex-lb", 2));
+  const stateDirectory = resolve("/fixture");
+  const gateway = gatewayDockerRecord(stateDirectory, fakeContainerId("codex-lb", 2));
   const adapter = createModelGatewayDockerAdapter("win32", (program, args, mode) => {
     if (args.at(-1) === "{{.ID}}") {
       if (program === "wsl.exe") clock.step(8_000);
@@ -2116,19 +2117,20 @@ void test("Windows setup settles Docker before checking gateway containers", asy
     return docker.run(args, mode);
   }, undefined, undefined, undefined, undefined, () => Promise.resolve({ gateway }), clock);
   const signal = new AbortController().signal;
-  assert.deepEqual(await inspectGatewayContainers({ adapter, clock, signal, stateDirectory: "/fixture",
+  assert.deepEqual(await inspectGatewayContainers({ adapter, clock, signal, stateDirectory,
     record: { ...emptyRecord(), modelGateway: gateway }, kinds: ["codex"] }), { state: "done-and-ours" });
 });
 
 void test("Windows setup bounds Docker settling and retries when every probe hangs", async () => {
   const clock = new SteppedAdmissionClock();
-  const gateway = gatewayDockerRecord("/fixture", RECORDED_GATEWAY);
+  const stateDirectory = resolve("/fixture");
+  const gateway = gatewayDockerRecord(stateDirectory, RECORDED_GATEWAY);
   const calls: number[] = [];
   const adapter = createModelGatewayDockerAdapter("win32", () => {
     calls.push(clock.now());
     return new Promise(() => {});
   }, undefined, undefined, undefined, undefined, () => Promise.resolve({ gateway }), clock);
-  const checking = inspectGatewayContainers({ adapter, clock, signal: new AbortController().signal, stateDirectory: "/fixture",
+  const checking = inspectGatewayContainers({ adapter, clock, signal: new AbortController().signal, stateDirectory,
     record: { ...emptyRecord(), modelGateway: gateway }, kinds: ["codex"] });
   const turn = () => new Promise<undefined>(resolve => setImmediate(() => resolve(undefined)));
   for (const elapsed of [0, 15_000, 30_000, 45_000]) {
