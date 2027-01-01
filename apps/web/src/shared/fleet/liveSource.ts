@@ -443,7 +443,7 @@ export class LiveFleetSource implements FleetSource {
       const observedAt = this.now();
       const receivedAtMs = this.monotonicNow();
       if (message.type === "agent.state") this.recordReplayAgent(message);
-      if (this.bufferReplayAgent(message, observedAt, receivedAtMs) && !this.heldPicture.has(message.nodeId as string)) {
+      if (this.bufferReplayAgent(message, observedAt, receivedAtMs)) {
         return;
       }
       this.currentSnapshot = reduceFleetMessage(

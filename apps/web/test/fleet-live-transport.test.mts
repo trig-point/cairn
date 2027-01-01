@@ -2903,12 +2903,14 @@ void test("the fleet picture follows each machine and never extends an older dro
   context.mock.timers.tick(3_000);
   assert.equal(source.snapshot().display?.agents.find((agent) => agent.id === "lattice-orch")?.questionId, null);
   assert.equal(source.snapshot().display?.agents.find((agent) => agent.id === "atlas-orch")?.questionId, "question-two");
-  context.mock.timers.tick(2_000);
-  assert.equal(source.snapshot().transport.noticeDelay, "finished");
-  const unavailable = new LiveFleetSource({ initialSnapshot: original });
-  unavailable.markTransportUnavailable();
+  context.mock.timers.tick(2_000); assert.equal(source.snapshot().transport.noticeDelay, "finished");
+  const unavailable = new LiveFleetSource({ initialSnapshot: { ...original, agents } });
+  unavailable.markTransportUnavailable(); unavailable["beginFeedRecovery"]("orbit");
+  unavailable.receive({ type: "agent.state", nodeId: "orbit", agentId: "atlas-orch", name: "atlas-orch", sessionId: "session-atlas-orch", paneId: "pane-atlas-orch", parentAgentId: null, occurrenceId: "occurrence-atlas-orch", questionId: null, state: "waiting" });
+  assert.equal(unavailable.snapshot().display?.agents.find((agent) => agent.id === "atlas-orch")?.questionId, "question-atlas-orch");
   unavailable.receive({ type: "agent.feed.status", nodeId: "orbit", status: "feed-unavailable" });
   assert.equal(unavailable.snapshot().display?.feeds.find((feed) => feed.machine === "orbit")?.feed, "unreachable");
+  unavailable.receive({ type: "agent.feed.status", nodeId: "orbit", status: "feed-available" }); assert.equal(unavailable.snapshot().agents.find((agent) => agent.id === "atlas-orch")?.questionId, null);
   const soloAgents = agents.filter((agent) => agent.id === "atlas-orch" || agent.id === "billing-webhooks");
   const solo = new LiveFleetSource({ initialSnapshot: { ...original, agents: soloAgents, feeds: original.feeds.filter((feed) => feed.machine === "orbit") } });
   solo.markTransportUnavailable(); solo.beginTransportRecovery(); solo.setTransportState("live");
