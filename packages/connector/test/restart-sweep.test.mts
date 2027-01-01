@@ -120,6 +120,7 @@ async function rig(context: TestContext, records: readonly AgentIdentityRecord[]
     answer: (): Promise<unknown> => Promise.resolve(undefined),
     written: (): void => undefined,
     afterGeminiRead: (): void => undefined,
+    birth: 500,
     sessionFiles: {} as Record<string, string>,
     wallClock: FIRST_SEEN,
     /** What `pane.get` answers right before a switch's first key. */
@@ -177,7 +178,7 @@ async function rig(context: TestContext, records: readonly AgentIdentityRecord[]
         state.afterGeminiRead();
         return Promise.resolve(() => { state.lines.push("stage Gemini"); });
       },
-      readBirth: (pid) => Promise.resolve({ pid, startedAtMs: 500 }),
+      readBirth: (pid) => Promise.resolve({ pid, startedAtMs: state.birth }),
       read: async (switchId) => {
         const store = await readAgentIdentities(path);
         return store.kind === "ok" ? store.records.find((entry) => entry.switch?.id === switchId)?.switch : undefined;
@@ -2969,13 +2970,17 @@ void test("Gemini confirmation checks the late process again before completing",
       assert.equal((await made.stored()).switch?.id, "switch-1");
       made.state.afterGeminiRead = () => undefined;
       made.state.processes.set("w1:p1", front);
+      made.state.afterGeminiRead = () => { made.state.birth += 1; };
+      await made.list([shellPane()], listed);
+      assert.equal((await made.stored()).switch?.id, "switch-1");
+      made.state.afterGeminiRead = () => undefined;
     }
     await made.list([shellPane()], listed);
     assert.deepEqual(made.state.lines.filter(line => line.endsWith(" Gemini")), reason === undefined ? ["stage Gemini", "complete Gemini"] : []);
     const stored = await made.stored();
     assert.deepEqual([stored.switch?.reason, made.state.started], [reason, []]);
     if (reason === undefined) assert.equal(stored.launchSettings?.effort, "low");
-    else assert.deepEqual((await made.sweep.answer()).entries?.[0]?.switch, { id: "switch-1", permissionMode: "default",
+    else assert.deepEqual((await answered(made))[0]?.switch, { id: "switch-1", permissionMode: "default",
       state: "closed", reason, launch });
   }
 });

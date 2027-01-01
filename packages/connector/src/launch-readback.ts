@@ -602,7 +602,9 @@ export class LaunchReadback {
         this.#modelSwitches.delete(snapshot.terminal_id);
         return snapshot;
       }
-      const saved = agentKind === "gemini" && snapshot.agent_switch?.launch !== undefined ? snapshot.agent_switch : undefined;
+      const savedSwitch = snapshot.agent_switch;
+      const saved = agentKind === "gemini" && savedSwitch?.launch !== undefined
+        && (savedSwitch.state !== "closed" || savedSwitch.reason === "other-model") ? savedSwitch : undefined;
       const switchKey = saved === undefined ? undefined : `${saved.id}:${saved.state}`;
       if (switchKey !== this.#geminiSwitches.get(snapshot.terminal_id)) {
         this.#processStarts.delete(snapshot.terminal_id);
@@ -855,7 +857,8 @@ export class LaunchReadback {
     const answer = geminiPair(recorded);
     const differs = explicit === undefined || answer === undefined || !sameGeminiPair(explicit, answer);
     const sinceMs = differs ? confirmedBirth ?? await this.#geminiProcessStart(target.terminalId, pid, isCurrent) : undefined;
-    const unknownProcess = pid === undefined || (differs && answer !== undefined && sinceMs === undefined);
+    const checksBirth = confirmedBirth !== undefined || this.#options.readProcessStartedAt !== undefined;
+    const unknownProcess = checksBirth && (pid === undefined || (differs && answer !== undefined && sinceMs === undefined));
     const older = sinceMs !== undefined && recorded.answerAtMs !== undefined && recorded.answerAtMs < sinceMs;
     const switching = older && explicit !== undefined && target.savedSwitch === undefined;
     const current = unknownProcess || older || (target.savedSwitch?.reason === "other-model" && recorded.answerAtMs === undefined) ? {} : recorded;

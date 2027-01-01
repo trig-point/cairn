@@ -788,7 +788,7 @@
       "name": "Agent feed",
       "technology": "TypeScript",
       "description": "Turns herdr pane states into agent states the page shows.",
-      "details": "Turns each machine's raw pane feed into agent states, departures and feed status. A confirmed idle pane stays idle on the page through one bad screen read or a reconnect to the same agent. Automated input waits for a fresh reading. The sidecar reads model, effort and permission mode for host Claude, Codex and Gemini agents, and for Muse on macOS and Windows. It also reads Claude and Codex turn endings. The router sends these updates to browsers. Input and spawn find a session's pane from the feed, and the lane count uses its roster.",
+      "details": "Turns each machine's raw pane feed into agent states, departures and feed status. A confirmed idle pane stays idle on the page through one bad screen read or a reconnect to the same agent. Automated input waits for a fresh reading. The sidecar reads model, effort and permission mode for host Claude, Codex and Gemini agents, and for Muse on macOS and Windows. Gemini's process start time marks the old model as changing until a new answer. It reads Claude and Codex turn endings. The router sends updates to browsers. Input and spawn use the session's pane, and the lane count uses the roster.",
       "parent": "sidecar",
       "pointers": [
         {
