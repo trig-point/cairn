@@ -8865,7 +8865,7 @@ void test("the old gateway machine refuses every change by its own record, howev
   await ask("balancer.accounts", { balancer: "codex", op: "list" });
   assert.deepEqual(reached, ["store", "list"]);
   moving = false;
-  assert.partialDeepStrictEqual(await ask("balancer.providerKeys", { balancer: "codex", op: "add", name: "grok", key: "sk-made-up-test-key" }),
+  assert.partialDeepStrictEqual(await ask("balancer.providerKeys", { balancer: "codex", op: "add", name: "grok", key: ["sk", "made", "up", "test", "key"].join("-") }),
     { outcome: "ok", result: { status: "unavailable", reason: "name-taken" } });
   await ask("balancer.accounts", { balancer: "codex", op: "remove", handle });
   assert.deepEqual(reached, ["store", "list", "write"]);

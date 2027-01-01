@@ -63,6 +63,13 @@ export function createCliproxyGrok(manage: CliproxyManagement) {
     return unavailable(cliproxyReadFailure(error) === "container-stopped" ? "container-stopped" : "read-failed");
   }
 
+  async function confirmClaim(account: Account, signal?: AbortSignal): Promise<ProviderAccountsResult> {
+    const { name, handle } = account;
+    const after = await inventory(signal);
+    return after.kind === "account" && after.account.name === name && after.account.handle === handle
+      && after.account.active && after.account.claimed && await guards(signal) === undefined ? done(handle) : unconfirmed;
+  }
+
   return {
     async list(signal?: AbortSignal): Promise<ProviderAccountsResult> {
       try {
@@ -99,9 +106,7 @@ export function createCliproxyGrok(manage: CliproxyManagement) {
         const reply = await manage({ method: "PATCH", path: "/credentials/fields", body: { name, ...FIELDS } }, signal)
           .catch((error: unknown) => ({ status: undefined, failure: cliproxyReadFailure(error) }));
         if (reply.status === 400 || reply.status === 403) return unavailable("write-refused");
-        const after = await inventory(signal);
-        return after.kind === "account" && after.account.name === name && after.account.handle === handle
-          && after.account.active && after.account.claimed && await guards(signal) === undefined ? done(handle) : unconfirmed;
+        return await confirmClaim(before.account, signal);
       } catch (error) {
         if (error instanceof CliproxyEndpointRefusal && !sent) {
           return error.problem === "writeRefused" ? unavailable("write-refused") : grokUnavailable("grok-guards-unconfirmed");

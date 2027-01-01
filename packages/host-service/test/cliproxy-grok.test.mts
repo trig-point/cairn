@@ -31,9 +31,8 @@ function balancer() {
     if (request.path.startsWith("/credentials/download?")) return ok(file);
     if (request.path === "/credentials/fields" && request.method === "PATCH") {
       if (faults.refuseFields) return { status: 403, body: "" };
-      const { name, ...fields } = request.body;
-      if (name !== row.name) return { status: 404, body: "" };
-      if (!faults.dropFields) Object.assign(file, fields);
+      const { name: target, ...fields } = request.body;
+      if (!faults.dropFields && target === row.name) Object.assign(file, fields);
       return ok({});
     }
     if (request.method === "DELETE" && request.path.startsWith("/credentials?")) {
