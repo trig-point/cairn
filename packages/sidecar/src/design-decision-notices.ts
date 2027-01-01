@@ -70,6 +70,12 @@ export function designDecisionNotices({ statePath, decisions, recipients, report
     for (const [key, attempt] of pending) if (!active.has(attempt.id)) pending.delete(key);
     for (const id of logged.keys()) if (!active.has(id)) logged.delete(id);
   }
+  function logMissing(id: string, hash: string, targets: CrewNoticeResult) {
+    if (targets.crew !== undefined || targets.director !== undefined || logged.get(id) === hash) return;
+    const why = targets.unread ? "crew information unreadable" : targets.unknown ? "no receiver available"
+      : targets.directed ? "director unavailable" : "foreign crew unavailable";
+    logged.set(id, hash); diagnostics(`Design decision ${id}: notice not sent, ${why}`);
+  }
   function send(id: string, hash: string, subject: CrewNoticeSubject, audience: "crew" | "director", target: NoticeTarget,
     unknown: boolean, signal: AbortSignal) {
     const savedHash = audience === "crew" ? `${hash}:crew` : hash;
@@ -139,11 +145,7 @@ export function designDecisionNotices({ statePath, decisions, recipients, report
           if (targets.crew !== undefined) send(id, hash, subject, "crew", targets.crew, false, signal);
           if (targets.director !== undefined && (targets.crew?.nodeId !== targets.director.nodeId || targets.crew.sessionId !== targets.director.sessionId))
             send(id, hash, subject, "director", targets.director, targets.unknown, signal);
-          if (targets.crew === undefined && targets.director === undefined && logged.get(id) !== hash) {
-            const why = targets.unread ? "crew information unreadable" : targets.unknown ? "no receiver available"
-              : targets.directed ? "director unavailable" : "foreign crew unavailable";
-            logged.set(id, hash); diagnostics(`Design decision ${id}: notice not sent, ${why}`);
-          }
+          logMissing(id, hash, targets);
         } catch (error) { diagnostics(error); }
       }
     } catch (error) { wanted.clear(); diagnostics(error); }
