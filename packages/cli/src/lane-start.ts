@@ -200,7 +200,7 @@ function readSetupStartupScreen(plane: PlaneConnection, input: { machine: string
       && (state.inputReady === true || state.state === "waiting" && state.sessionId !== null));
     const inputLine = readAgentInputLine(input.kind, screen);
     const found = message.nodeId === input.machine && message.paneId === target.paneId && !ready
-      && (isKnownStartupScreen(screen) || inputLine.state === "text") && inputLine.state !== "empty"
+      && isKnownStartupScreen(screen) && inputLine.state === "unclear"
       ? startupClassifiers.find(classifier => classifier.matches(screen))?.code : undefined;
     message.text = "";
     return found ?? null;

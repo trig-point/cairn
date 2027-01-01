@@ -1304,14 +1304,14 @@ void test("setup sends no second screen read while one is unanswered", SOCKET_TE
 
 for (const [title, kind, fixture, readiness] of [
   ["setup ignores old questions on a ready Claude screen", "claude", "idle-effort-badge", {}],
+  ["setup ignores old questions above a Claude suggestion", "claude", "idle-suggestion-ansi", {}],
   ["setup ignores old questions on a ready Codex screen", "codex", "codex-0.179.0-empty-ansi", {}],
   ["setup ignores old questions on a ready Gemini screen", "gemini", "agy-1.6.4-empty-ansi", {}],
   ["setup ignores a question above the startup screen", "claude", "history", {}],
 ] as const) void test(title, SOCKET_TEST, async () => {
     const clock = new SteppedClock();
     const reads = observeStartupReads();
-    let briefSeen!: () => void;
-    const brief = new Promise<void>(resolve => { briefSeen = resolve; });
+    let briefSeen!: () => void; const brief = new Promise<void>(resolve => { briefSeen = resolve; });
     const screen = fixture === "history" ? Array.from({ length: STARTUP_SCREEN_LINES }, () => "Starting").join("\n")
       : stripVTControlCharacters(readFileSync(new URL(`../../connector/test/fixtures/claude-input/${fixture}.txt`, import.meta.url), "utf8"));
     let plane!: FakePlane;
