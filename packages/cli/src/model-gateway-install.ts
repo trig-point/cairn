@@ -136,7 +136,8 @@ type ModelGatewayInstallPreflight = Readonly<{
   initializeCaInContainerId?: string;
 }>;
 type ModelGatewayInstallPreflightResult = ModelGatewayInstallPreflight | Readonly<{ reason: string }>;
-type GatewayPreflightInputs = Pick<ModelGatewayResourceInputs, "adapter" | "codexGatewayImage" | "askForSignIn" | "everyKind" | "record" | "healthPolling" | "clock" | "progress" | "signal" | "dashboardSessionTransport">;
+type GatewayPreflightInputs = Pick<ModelGatewayResourceInputs, "adapter" | "codexGatewayImage" | "askForSignIn" | "everyKind" | "record" | "healthPolling" | "clock" | "progress" | "signal" | "dashboardSessionTransport">
+  & Readonly<{ beforeDockerWrite?: () => Promise<void> }>;
 
 export type ModelGatewayHealthPolling = Readonly<{
   now: () => number;
@@ -554,12 +555,14 @@ async function installModelGatewayResources(inputs: ModelGatewayResourceInputs):
     || !balancers.every((kind) => MODEL_BALANCER_IDS.includes(kind))) return "Gateway agent kinds are missing or invalid; rerun install.";
   const unpinned = buildPlan(inputs.stateDirectory, inputs.planOverride, balancers, inputs.sidecarPort);
   if (unpinned === undefined) return "Model gateway settings are invalid; nothing was changed.";
-  await prepareGatewayEngine(inputs, unpinned);
+  const firstEngineId = await prepareGatewayEngine(inputs, unpinned);
+  const unsavedEngineId = () => inputs.record.modelGateway?.engineId === undefined ? firstEngineId : undefined;
+  const beforeDockerWrite = () => recordUnfinished(inputs, unpinned, { starting: [], existingContainers: new Map() }, unsavedEngineId());
   let plan: ModelGatewayPlan = unpinned;
   const removing = await beginGeminiRemoval(inputs, unpinned);
   const preflight = await installWait(inputs, "checking gateway Docker resources", inputs.clock ?? admissionClock, async () => {
     plan = await resolvePlanPins(inputs, unpinned);
-    return prepareModelGatewayInstall(inputs, plan);
+    return prepareModelGatewayInstall({ ...inputs, beforeDockerWrite }, plan);
   });
   if ("reason" in preflight) return preflight.reason;
   printEarlierPins(inputs, plan);
@@ -577,7 +580,7 @@ async function installModelGatewayResources(inputs: ModelGatewayResourceInputs):
     await persist();
   } };
   if (inputs.receipt !== undefined) await markInstallReceipt(inputs.receipt, "begin");
-  await recordUnfinished(inputs, plan, preflight);
+  await recordUnfinished(inputs, plan, preflight, unsavedEngineId());
   const problem = await provisionModelGatewayInstall(inputs, preflight);
   if (problem === undefined && inputs.record.modelGateway !== undefined) {
     inputs.record.modelGateway = { ...inputs.record.modelGateway, balancers };
@@ -589,9 +592,9 @@ async function installModelGatewayResources(inputs: ModelGatewayResourceInputs):
   return removalProblem;
 }
 
-async function prepareGatewayEngine(inputs: ModelGatewayResourceInputs, plan: ModelGatewayPlan): Promise<void> {
-  if (plan.balancers.includes("gemini") && !await cliproxyDebugSafe()) return;
-  await installWait(inputs, "checking gateway Docker engine", inputs.clock ?? admissionClock, async () => {
+async function prepareGatewayEngine(inputs: ModelGatewayResourceInputs, plan: ModelGatewayPlan): Promise<string | undefined> {
+  if (plan.balancers.includes("gemini") && !await cliproxyDebugSafe()) return undefined;
+  return installWait(inputs, "checking gateway Docker engine", inputs.clock ?? admissionClock, async () => {
     const ceiling = AbortSignal.timeout(LOCAL_TOOL_HANG_CEILING_MS);
     const signal = inputs.signal === undefined ? ceiling : AbortSignal.any([inputs.signal, ceiling]);
     const reading = await inputs.adapter.inspectEngine?.(inputs.record.modelGateway, signal).catch((error: unknown) => {
@@ -601,16 +604,13 @@ async function prepareGatewayEngine(inputs: ModelGatewayResourceInputs, plan: Mo
     // Adoption can add IDs to the record, so probe the original record first.
     const before = inputs.record.modelGateway;
     const adopted = await adoptUnrecordedContainers(inputs, plan);
-    try {
-      const first = before === undefined ? {
-        resources: [], publicCaPath: plan.publicCaPath, balancers: plan.balancers, unfinished: plan.balancers,
-      } : undefined;
-      await saveGatewayEngine(inputs.record, reading, inputs.persist, first, adopted);
-    } catch (error) {
-      if (before === undefined) delete inputs.record.modelGateway;
-      else inputs.record.modelGateway = before;
+    if (before === undefined) return reading?.kind === "local" ? reading.id : undefined;
+    try { await saveGatewayEngine(inputs.record, reading, inputs.persist, adopted); }
+    catch (error) {
+      inputs.record.modelGateway = before;
       throw error;
     }
+    return undefined;
   });
 }
 
@@ -672,8 +672,9 @@ function printSignInOutcome(inputs: ModelGatewayResourceInputs, plan: ModelGatew
  * creates under its name is never taken for the old one.
  */
 async function recordUnfinished(inputs: ModelGatewayResourceInputs, plan: ModelGatewayPlan,
-  { starting, existingContainers }: Pick<ModelGatewayInstallPreflight, "starting" | "existingContainers">): Promise<void> {
-  if (starting.length === 0) return;
+  { starting, existingContainers }: Pick<ModelGatewayInstallPreflight, "starting" | "existingContainers">, firstEngineId?: string): Promise<void> {
+  if (starting.length === 0 && firstEngineId === undefined) return;
+  const previous = inputs.record.modelGateway;
   const gone = selectedContainers(plan).filter((container) => existingContainers.get(container.name)?.exists === false).map((container) => container.name);
   const gateway: ModelGatewayInstallRecord = { resources: [], publicCaPath: plan.publicCaPath, ...inputs.record.modelGateway };
   const dropped = gateway.resources.filter((entry) => entry.kind === "container" && gone.includes(entry.name));
@@ -688,11 +689,20 @@ async function recordUnfinished(inputs: ModelGatewayResourceInputs, plan: ModelG
   }, gateway);
   // The volume an owner's container leaves behind holds the owner's data.
   const ownersVolumes = dropped.flatMap((entry) => entry.kind === "container" && !entry.created ? [entry.volume] : []);
-  inputs.record.modelGateway = { ...rest, ...(codexOnboarding === undefined || gone.includes(plan.codexLb.name) ? {} : { codexOnboarding }),
+  const unfinished = firstEngineId === undefined ? starting : plan.balancers;
+  inputs.record.modelGateway = { ...rest, ...(firstEngineId === undefined ? {} : { engineId: firstEngineId, balancers: plan.balancers }),
+    ...(codexOnboarding === undefined || gone.includes(plan.codexLb.name) ? {} : { codexOnboarding }),
     resources: gateway.resources.filter((entry) => !dropped.includes(entry))
       .map((entry) => entry.kind === "volume" && ownersVolumes.includes(entry.name) ? { ...entry, created: false } : entry),
-    unfinished: MODEL_BALANCER_IDS.filter((kind) => starting.includes(kind) || gateway.unfinished?.includes(kind)) };
-  await inputs.persist();
+    unfinished: MODEL_BALANCER_IDS.filter((kind) => unfinished.includes(kind) || gateway.unfinished?.includes(kind)) };
+  try { await inputs.persist(); }
+  catch (error) {
+    if (firstEngineId !== undefined) {
+      if (previous === undefined) delete inputs.record.modelGateway;
+      else inputs.record.modelGateway = previous;
+    }
+    throw error;
+  }
 }
 
 /** The kind of a server container; a login helper publishes no port. */
@@ -925,7 +935,7 @@ async function prepareModelGatewayInstall(inputs: GatewayPreflightInputs, select
   const claude = plan.balancers.includes("claude");
   const caPathProblem = claude ? await checkCaPath(plan.publicCaPath, recordedCaPath === plan.publicCaPath) : undefined;
   if (caPathProblem !== undefined) return { reason: caPathProblem };
-  const pinProblem = await preparePinnedImages(inputs.adapter, plan, existingContainers, check);
+  const pinProblem = await preparePinnedImages(inputs, plan, existingContainers, check);
   if (pinProblem !== undefined) return { reason: pinProblem };
   if (!claude) return { plan, starting, existingContainers, accountState: undefined };
   const loginOwnershipProblem = unownedLoginHelperProblem(inputs.record, plan.teamClaudeLogin,
@@ -945,12 +955,12 @@ async function prepareModelGatewayInstall(inputs: GatewayPreflightInputs, select
 }
 
 /** Pulls each absent pin this run may start a container from. With Claude, the account preflight decides which digests to verify. */
-async function preparePinnedImages(adapter: ModelGatewayDockerAdapter, plan: ModelGatewayPlan, existingContainers: ReadonlyMap<string, ExistingContainer>, check: boolean): Promise<string | undefined> {
+async function preparePinnedImages({ adapter, beforeDockerWrite }: GatewayPreflightInputs, plan: ModelGatewayPlan, existingContainers: ReadonlyMap<string, ExistingContainer>, check: boolean): Promise<string | undefined> {
   // An existing codex-lb was checked by the image it runs, so this run needs no pin for it.
   const pins = new Set(selectedContainers(plan, true)
     .filter((container) => container.kind !== "codex-lb" || existingContainers.get(container.name)?.exists !== true).map((container) => container.image));
   if (!check) for (const image of pins) {
-    const available = await inspectImageSettings(adapter, image, true);
+    const available = await inspectImageSettings(adapter, image, true, beforeDockerWrite);
     if ("reason" in available) return available.reason;
   }
   if (plan.balancers.includes("claude")) return undefined;
@@ -1454,7 +1464,7 @@ async function prepareTeamClaudeFromVolume(inputs: GatewayPreflightInputs, plan:
     kind: "teamclaude", name: probeName, image: plan.teamClaude.image, volume: plan.teamClaude.volume,
     mountPath: plan.teamClaude.mountPath, ports: [], command: idleCommand, restartPolicy: "no", entrypoint: "node", readOnlyVolume: true,
   };
-  const creation = await runPinnedContainer(inputs.adapter, probePlan, true);
+  const creation = await runPinnedContainer(inputs.adapter, probePlan, true, inputs.beforeDockerWrite);
   if ("reason" in creation) return creation;
   const probeId = parseContainerId(creation.stdout);
   if (probeId === undefined) return { reason: "Docker did not report the temporary TeamClaude CA check ID." };
@@ -2685,19 +2695,19 @@ function parseNullableStringArray(value: string): readonly string[] | null | und
   return Array.isArray(parsed) && parsed.every((argument) => typeof argument === "string") ? parsed : undefined;
 }
 
-export async function inspectImageSettings(adapter: ModelGatewayDockerAdapter, image: string, pullIfAbsent = false): Promise<ImageSettings | Readonly<{ reason: string }>> {
-  const inspect = () => adapter.run(["image", "inspect", "--format", IMAGE_INSPECT_FORMAT, image], "capture");
-  let result: DockerCommandResult;
-  try {
+export async function inspectImageSettings(adapter: ModelGatewayDockerAdapter, image: string, pullIfAbsent = false,
+  beforeDockerWrite?: () => Promise<void>): Promise<ImageSettings | Readonly<{ reason: string }>> {
+  const inspect = async () => {
+    try { return await adapter.run(["image", "inspect", "--format", IMAGE_INSPECT_FORMAT, image], "capture"); }
+    catch { return { exitCode: 1, stdout: "", stderr: undefined }; }
+  };
+  let result = await inspect();
+  // Only a missing image permits a pull; other inspection failures must still refuse.
+  if (pullIfAbsent && result.exitCode !== 0 && /\bNo such image\b/iu.test(result.stderr ?? "")) {
+    await beforeDockerWrite?.();
+    const pullProblem = await pullPinnedImage(adapter, image);
+    if (pullProblem !== undefined) return { reason: pullProblem };
     result = await inspect();
-    // Only a missing image permits a pull; other inspection failures must still refuse.
-    if (pullIfAbsent && result.exitCode !== 0 && /\bNo such image\b/iu.test(result.stderr ?? "")) {
-      const pullProblem = await pullPinnedImage(adapter, image);
-      if (pullProblem !== undefined) return { reason: pullProblem };
-      result = await inspect();
-    }
-  } catch {
-    return { reason: `Docker settings for image ${image} could not be read.` };
   }
   if (result.exitCode !== 0) return { reason: `Docker settings for image ${image} could not be read.` };
   const [entrypoint, command, repoDigests, ...extra] = result.stdout.trim().split("|").map(parseNullableStringArray);
@@ -2839,10 +2849,12 @@ export async function inspectVolume(adapter: ModelGatewayDockerAdapter, name: st
   return { exists: true };
 }
 
-async function runPinnedContainer(adapter: ModelGatewayDockerAdapter, plan: ContainerPlan, autoRemove = false): Promise<DockerCommandResult | Readonly<{ reason: string }>> {
+async function runPinnedContainer(adapter: ModelGatewayDockerAdapter, plan: ContainerPlan, autoRemove = false,
+  beforeDockerWrite?: () => Promise<void>): Promise<DockerCommandResult | Readonly<{ reason: string }>> {
   // Recheck at creation because preflight cannot pin the local image tag.
   const problem = await verifyPinnedImageDigest(adapter, plan.image);
   if (problem !== undefined) return { reason: problem };
+  await beforeDockerWrite?.();
   const result = await runCaptured(adapter, createContainerArguments(plan, autoRemove));
   return "reason" in result ? { reason: `Docker could not create container ${plan.name}.` } : result;
 }

@@ -2078,28 +2078,29 @@ for (const [label, id, exit] of [["an unrecorded ID with matching labels and vol
   }));
 }
 
-void test("gateway install learns from a matching Cairn container only after looking for recorded IDs", async () =>
-  withTemporaryDirectory(async directory => {
+for (const engineId of [undefined, "previous-engine"]) {
+  void test(engineId === undefined ? "gateway install learns from a matching Cairn container only after looking for recorded IDs"
+    : "gateway adoption cannot replace a saved engine ID", async () => withTemporaryDirectory(async directory => {
     const fixture = engineFixture();
     fixture.wsl.containers.clear();
     const gateway = fixture.gateway(directory);
-    const record = { ...emptyRecord(), modelGateway: gateway };
-    const extra = { ...gateway.resources[0]!, name: "unused-container" };
-    record.modelGateway = { ...gateway, resources: [extra] };
-    const adapter = createModelGatewayDockerAdapter("win32", fixture.runner);
+    const record = { ...emptyRecord(), modelGateway: { ...gateway, ...(engineId === undefined ? {} : { engineId }),
+      resources: [{ ...gateway.resources[0]!, name: "unused-container" }] } };
     const stopped = new Error("stop after adoption save");
-    await assert.rejects(engineInstall(adapter, directory, record, () => {
-      assert.equal(record.modelGateway.engineId, fixture.answers.native);
-      assert.equal(record.modelGateway.resources.some(entry => entry.name === "codex-lb" && entry.created), true);
+    await assert.rejects(engineInstall(createModelGatewayDockerAdapter("win32", fixture.runner), directory, record, () => {
+      assert.equal(record.modelGateway.engineId, engineId ?? fixture.answers.native);
+      assert.ok(record.modelGateway.resources.some(entry => entry.name === "codex-lb" && entry.created));
       return Promise.reject(stopped);
     }), stopped);
   }));
+}
 
 void test("gateway install reads back the first engine save and stops before Docker writes if it fails", async () =>
   withTemporaryDirectory(async directory => {
     const fixture = engineFixture();
     const record = emptyRecord();
     fixture.native.containers.clear();
+    fixture.native.missingImages.add(CODEX_LB_IMAGE);
     const adapter = createModelGatewayDockerAdapter("win32", fixture.runner);
     const path = join(directory, "install-record.json");
     const stopped = new Error("first save failed after publication");
@@ -2401,14 +2402,16 @@ void test("a pinned image pull failure names the image and error and creates not
   }
 });
 
-void test("an inspection failure other than absence refuses without pulling", async () => {
-  await withTemporaryDirectory(async (directory) => {
-    const adapter = new FakeDockerAdapter();
-    adapter.imageInspectionFailure = { exitCode: 1, stdout: "", stderr: "Cannot connect to the Docker daemon" };
-    assert.match(await install(adapter, directory, emptyRecord(), []) ?? "", /could not be read/u);
-    assert.equal(adapter.calls.some((call) => ["pull", "run"].includes(call.argumentsList[0]!)), false);
-    assert.equal(adapter.containers.size, 0);
-    assert.equal(adapter.volumes.size, 0);
+void test("an inspection failure other than absence refuses without pulling or saving a fresh gateway", async () => {
+  await withTemporaryDirectory(async directory => {
+    const { native, runner } = engineFixture();
+    native.containers.clear();
+    native.imageInspectionFailure = { exitCode: 1, stdout: "", stderr: "Cannot connect to the Docker daemon" };
+    const record = emptyRecord();
+    const adapter = createModelGatewayDockerAdapter("win32", runner);
+    assert.match(await engineInstall(adapter, directory, record, () => assert.fail("unexpected save")) ?? "", /could not be read/u);
+    assert.deepEqual(record, emptyRecord());
+    assert.ok(!native.calls.some(({ argumentsList }) => ["pull", "run"].includes(argumentsList[0]!)));
   });
 });
 
@@ -3916,6 +3919,7 @@ void test("the resource check refuses a taken port only for a container it would
     rerunCommand: "unused", persist: async () => {}, print: () => {} } as const;
   const taken = () => Promise.resolve("held by another program");
   assert.match(await checkModelGatewayResources({ ...options, portProblem: taken }) ?? "", /Port 8317, which container cliproxyapi needs, is not free/u);
+  assert.deepEqual(record, emptyRecord());
   assert.equal(await installModelGatewayProduction(options), undefined);
   assert.equal(await checkModelGatewayResources({ ...options, portProblem: taken }), undefined);
 });

@@ -39,12 +39,12 @@ export async function inspectLocalEngine(run: Run, gateway: ModelGatewayInstallR
 }
 
 export async function saveGatewayEngine(record: InstallRecord, reading: GatewayEngineReading | undefined, persist: () => Promise<void>,
-  first?: ModelGatewayInstallRecord, adopted = false): Promise<void> {
-  const gateway = first === undefined ? record.modelGateway : { ...first, ...record.modelGateway };
+  adopted = false): Promise<void> {
+  const gateway = record.modelGateway;
   if (gateway === undefined || reading === undefined) return;
   const next = { ...gateway };
   if (reading.kind === "remote") delete next.engineId;
-  else if (reading.kind === "local" && (reading.proven || adopted || gateway.resources.length === 0 && gateway.engineId === undefined)) next.engineId = reading.id;
+  else if (reading.kind === "local" && (reading.proven || gateway.engineId === undefined && (adopted || gateway.resources.length === 0))) next.engineId = reading.id;
   if (next.engineId === gateway.engineId) return;
   const previous = record.modelGateway;
   record.modelGateway = next;
