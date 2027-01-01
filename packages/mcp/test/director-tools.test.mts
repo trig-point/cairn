@@ -12,7 +12,7 @@ import {resolveFleetStatePath} from "@cairn/contract/config";
 import {CONNECT_RETRY_BUDGET_MILLISECONDS} from "@cairn/contract/connect-retry";
 import {LANE_UPLINK_PATH, machineSubprotocols, PROVIDER_USAGE_VERSION, type UsageSnapshot} from "@cairn/contract/fleet";
 import {buildMemberInstallConfig} from "@cairn/contract/install-config";
-import {trackedWorkSummarySchema} from "@cairn/contract/tracked-work-page";
+import {encodeTrackedWorkSummary, type TrackedWorkSummary} from "@cairn/contract/tracked-work-page";
 import {trackedWorkSamplePage} from "@cairn/contract/tracked-work-page/testing";
 import {runWindowsServiceTool, withNativeFileHelper} from "@cairn/host-service";
 import type {PaneCheck} from "@cairn/host-service/plane-client";
@@ -965,10 +965,12 @@ const board = (project: string | null, lanes = true) => {
 	const waits = [{waiting: 2, longestSince: "2026-12-22T12:00:00.000Z", cannotTell: 1, notConnected: ["mini"], judged: "yes"}, {...none, cannotTell: 2},
 		none, {...none, judged: "no-plan"}, {...none, judged: "readiness-not-confirmed"}];
 	const detail = selection.kind === "project" ? selection.detail : assert.fail(selection.kind);
-	return {type: "tracked-work.summary.snapshot", version: "1", summary: JSON.stringify(trackedWorkSummarySchema.parse({...page,
-		rail: rail.map((entry, index) => ({...entry, ...(lanes ? {readyWaits: waits[index]} : {})})),
+	const encoded = encodeTrackedWorkSummary({...page, notSetUp: [],
+		rail: rail.map((entry, index) => ({...entry, ...(index === 1 && entry.status.word === "blocked" ? {status: {...entry.status, notConnected: ["node-b"]}} : {}), ...(lanes ? {readyWaits: waits[index]} : {})})),
 		selection: {kind: "project", detail: {...detail, members: detail.members, completed: null, pullRequests: null, notes: [], keelNotes: {notInKeel: 0}, readyTickets: [
-			{...issue("CAI-5412"), since: "2026-12-22T12:00:00.000Z"}, {...issue("CAI-9"), since: "2026-12-23T12:00:00.000Z"}, {...issue("CAI-5410"), reason: "lanes-not-read"}]}}}))};
+			{...issue("CAI-5412"), since: "2026-12-22T12:00:00.000Z"}, {...issue("CAI-9"), since: "2026-12-23T12:00:00.000Z"}, {...issue("CAI-5410"), reason: "lanes-not-read"}]}}});
+	if (!encoded.ok) assert.fail(encoded.detail);
+	return {type: "tracked-work.summary.snapshot", version: "1", summary: encoded.value};
 };
 const hostBoard = (frame: Record<string, unknown>) => board((JSON.parse(String(frame.request)) as {project: string | null}).project);
 
@@ -977,23 +979,82 @@ void test("the ready tickets read counts every project in one read, and one that
 	const {call} = await machine(context, sidecar.port, {});
 	const answer = await call(ready());
 	assert.deepEqual(JSON.parse(answer.text), {sources: {linear: "partial", github: "partial"}, projects: [
-		{project: "Sample tracker", waits: ["2 ready, no lane, oldest seen 2026-12-22T12:00:00.000Z", "Cannot tell if waiting: 1 ticket", "mini not connected"]},
-		{project: "Sample review-service", waits: ["Cannot tell if waiting: 2 tickets"]},
-		{project: "Sample installer", waits: ["No ready ticket seen waiting"]},
-		{project: "Sample antigravity", waits: ["Cairn has no plan for this project"]},
-		{project: "Sample project muse", waits: ["Cannot tell if tickets wait: plan or tickets not up to date"]},
+		{project: "Sample tracker", orchestrator: "tracker-orch", orchestratorState: "guessed", status: "in-progress", oldestWait: "2026-12-22T12:00:00.000Z", waits: ["2 ready, no lane, oldest seen 2026-12-22T12:00:00.000Z", "Cannot tell if waiting: 1 ticket", "mini not connected"]},
+		{project: "Sample review-service", orchestrator: "review-orch", orchestratorState: "guessed", status: "blocked", notConnected: ["node-b"], oldestWait: "not known", waits: ["Cannot tell if waiting: 2 tickets"]},
+		{project: "Sample installer", orchestrator: "install-orch", orchestratorState: "guessed", status: "done", oldestWait: null, waits: ["No ready ticket seen waiting"]},
+		{project: "Sample antigravity", orchestrator: null, orchestratorState: null, status: "not-started", oldestWait: "not known", waits: ["Cairn has no plan for this project"]},
+		{project: "Sample project muse", orchestrator: null, orchestratorState: null, status: "not-read-yet", oldestWait: "not known", waits: ["Cannot tell if tickets wait: plan or tickets not up to date"]},
 	]});
 	assert.equal(sidecar.connections[0]?.frames.filter(({type}) => type === "tracked-work.summary.get").length, 4, "each doubted project of the sample is read once more, for the cause");
+	const disconnected = await host(context, frame => {
+		const response = hostBoard(frame);
+		const summary = JSON.parse(response.summary) as TrackedWorkSummary;
+		summary.notReporting = [{machine: "node-c", reason: "offline"}];
+		const encoded = encodeTrackedWorkSummary(summary);
+		if (!encoded.ok) assert.fail(encoded.detail);
+		return {...response, summary: encoded.value};
+	});
+	const disconnectedCall = (await machine(context, disconnected.port, {})).call;
+	for (const name of [undefined, "Sample tracker", "Sample installer"]) await context.test(`not reporting for ${name ?? "all projects"}`, async () => {
+		const answer = JSON.parse((await disconnectedCall(ready(name))).text) as {projects: {notConnected?: string[]}[]};
+		assert.deepEqual(answer.projects[0].notConnected, ["node-c"]);
+	});
 	const bare = await host(context, () => board(null, false));
 	const {projects} = JSON.parse((await (await machine(context, bare.port, {})).call(ready())).text) as {projects: {waits: string[]}[]};
 	assert.deepEqual([...new Set(projects.flatMap(({waits}) => waits))], ["Cannot tell: the host gives no lanes"]);
+	{
+		const reply = (frame: Record<string, unknown>) => {
+			const response = hostBoard(frame);
+			const summary = JSON.parse(response.summary) as TrackedWorkSummary;
+			summary.rail[0].status = {word: "idle", reason: "Ready tickets waiting for a lane", notConnected: ["node"]};
+			summary.rail[0].namedOrchestrator = {name: "lead", state: "not-running"};
+			if (summary.selection.kind !== "project") assert.fail(summary.selection.kind);
+			summary.selection.detail.stalled = [{key: "SAMPLE-1", title: "Build"}, {key: "SAMPLE-2", title: "Check", reason: "pull-requests-not-read"}];
+			summary.selection.detail.keel = {sections: [], criticalPath: [], openCriticalPath: [], tasks: [
+				{task: "1.1", section: 0, wave: 1, line: "Build", title: "Build", flag: null, complexity: null, dependsOn: [], state: "in-flight",
+					ticket: {where: "here", identifier: "SAMPLE-1"}, warning: {reason: "no-lane-or-pr"}},
+			]};
+			const encoded = encodeTrackedWorkSummary(summary);
+			if (!encoded.ok) assert.fail(encoded.detail);
+			return {...response, summary: encoded.value};
+		};
+		const sidecar = await host(context, reply);
+		const {call} = await machine(context, sidecar.port, {});
+		for (const name of [undefined, "Sample tracker"]) {
+			const answer = JSON.parse((await call(ready(name))).text) as {projects: {stalled: unknown}[]};
+			assert.partialDeepStrictEqual(answer.projects[0], {orchestrator: "lead", orchestratorState: "not-running", status: "idle", idleReason: "Ready tickets waiting for a lane", notConnected: ["node"], oldestWait: "2026-12-22T12:00:00.000Z"});
+			if (name !== undefined) assert.deepEqual(answer.projects[0].stalled, [{key: "SAMPLE-1", title: "Build"}, {key: "SAMPLE-2", title: "Check", cannotTell: "Pull requests not read"}]);
+		}
+		const uncertain = await host(context, frame => {
+			const response = reply(frame);
+			const summary = JSON.parse(response.summary) as TrackedWorkSummary;
+			summary.notReporting = [{machine: "node", reason: "roster-stale"}];
+			if (summary.selection.kind !== "project") assert.fail(summary.selection.kind);
+			summary.selection.detail.stalled = null;
+			return {...response, summary: JSON.stringify(summary)};
+		});
+		const uncertainAnswer = JSON.parse((await (await machine(context, uncertain.port, {})).call(ready("Sample tracker"))).text) as {projects: {stalled: unknown}[]};
+		assert.equal(uncertainAnswer.projects[0].stalled, null);
+		for (const state of ["running", "unknown", "ambiguous"] as const) {
+			const named = await host(context, frame => {
+				const response = reply(frame);
+				const summary = JSON.parse(response.summary) as TrackedWorkSummary;
+				summary.rail[0].namedOrchestrator = {name: "lead", state};
+				const encoded = encodeTrackedWorkSummary(summary);
+				if (!encoded.ok) assert.fail(encoded.detail);
+				return {...response, summary: encoded.value};
+			});
+			const answer = JSON.parse((await (await machine(context, named.port, {})).call(ready())).text) as {projects: {orchestratorState: string}[]};
+			assert.equal(answer.projects[0].orchestratorState, state);
+		}
+	}
 });
 
 void test("a named project gives its ready tickets in the host's order, those that cannot be judged apart, and no internal id", async context => {
 	const sidecar = await host(context, hostBoard);
 	const {call} = await machine(context, sidecar.port, {});
 	const answer = await call(ready("sample TRACKER"));
-	assert.deepEqual((JSON.parse(answer.text) as {projects: unknown}).projects, [{project: "Sample tracker",
+	assert.deepEqual((JSON.parse(answer.text) as {projects: unknown}).projects, [{project: "Sample tracker", orchestrator: "tracker-orch", orchestratorState: "guessed", status: "in-progress", oldestWait: "2026-12-22T12:00:00.000Z", stalled: null,
 		waits: ["2 ready, no lane, oldest seen 2026-12-22T12:00:00.000Z", "Cannot tell if waiting: 1 ticket", "mini not connected"],
 		waiting: [{key: "CAI-5412", title: "Issues view top half", since: "2026-12-22T12:00:00.000Z"}, {key: "CAI-9", since: "2026-12-23T12:00:00.000Z"}],
 		cannotTell: [{key: "CAI-5410", title: "Tracked work page read contract", cannotTell: "lanes not read"}]}]);
@@ -1079,7 +1140,7 @@ void test("the starts read sends a ticket typed in small letters as its key", as
 });
 
 void test("a ready tickets read that fails is an error by name, and an unknown project's error lists the names", async context => {
-	context.mock.method(console, "error", () => undefined);
+	const logged = context.mock.method(console, "error", () => undefined);
 	const refused = (code: string) => ({type: "error", code, message: "detail"});
 	const tooLarge = (frame: Record<string, unknown>) => {
 		const reply = hostBoard(frame);
@@ -1091,7 +1152,8 @@ void test("a ready tickets read that fails is an error by name, and an unknown p
 		["too-many-reads", () => refused("too-soon"), {}],
 		["unavailable", () => refused("internal"), {}],
 		["refused", () => refused("unauthorized"), {}],
-		["invalid-reply", () => ({type: "tracked-work.summary.snapshot", version: "1", summary: "{}"}), {}],
+		["board-unreadable", () => ({type: "tracked-work.summary.snapshot", version: "1", summary: "{}"}), {}],
+		["board-unreadable", () => result({kind: "orchestrator-cleared", itemId: "item-1"}), {}],
 		["too-many-reads", (frame: Record<string, unknown>) => String(frame.request).includes("tracker") ? refused("too-soon") : hostBoard(frame), {}],
 		["project-too-large", tooLarge, {}],
 	] as [string, Parameters<typeof fakeSidecar>[0], FakeOptions][]) {
@@ -1103,6 +1165,36 @@ void test("a ready tickets read that fails is an error by name, and an unknown p
 	const sidecar = await host(context, hostBoard);
 	assert.deepEqual(await (await machine(context, sidecar.port, {})).call(ready("nobody")), {isError: true,
 		text: '[unknown-project] No tracked project has that name. Projects: ["Sample tracker","Sample review-service","Sample installer","Sample antigravity","Sample project muse"]'});
+	{
+		const sidecar = await host(context, frame => {
+			const response = hostBoard(frame);
+			const summary = JSON.parse(response.summary) as {rail: {status: unknown}[]};
+			summary.rail[0].status = {word: "future-status"};
+			return {...response, summary: JSON.stringify(summary)};
+		});
+		const {call} = await machine(context, sidecar.port, {});
+		assert.deepEqual(await call(ready()), {isError: true, text: "[board-unreadable] Reconnect your tools to read the host's answer."});
+		const output = logged.mock.calls.flatMap(call => call.arguments).join(" ");
+		assert.match(output, /rail\[0\]\.status\.word/u);
+		assert.doesNotMatch(output, /future-status/u);
+	}
+	{
+		const before = logged.mock.calls.length;
+		const malformed = {type: "tracked-work.summary.snapshot", version: "1", summary: "→ at VALUE\nrest"};
+		const broken = await host(context, () => malformed);
+		await (await machine(context, broken.port, {})).call(ready());
+		const output = logged.mock.calls.slice(before).flatMap(call => call.arguments).join(" ");
+		assert.match(output, /not-json/u);
+		assert.doesNotMatch(output, /VALUE/u);
+	}
+	{
+		const removed = await host(context, frame => {
+			const response = hostBoard(frame);
+			return String(frame.request).includes("tracker") ? {...response, summary: JSON.stringify({...JSON.parse(response.summary) as object, selection: {kind: "missing"}})} : response;
+		});
+		assert.deepEqual(await (await machine(context, removed.port, {})).call(ready("Sample tracker")),
+			{isError: true, text: "[project-changed] The project changed. Call again."});
+	}
 });
 
 void test("the not-back read sends the machine only when one is named, sends no pane ID and names a silent machine", async context => {
@@ -1998,4 +2090,13 @@ void test("shared MCP refuses both agent inbox tools with the CLI fallback befor
 	const quotedId = process.platform === "win32" ? "'entry with ''quotes'''" : "'entry with '\\''quotes'\\'''";
 	assert.deepEqual(ack, {isError: true, text: `[pane-proof-needed] Run cairn agent inbox ack -- --json ${quotedId} from your pane.`});
 	assert.deepEqual(sidecar.connections, []);
+});
+
+void test("agents_not_back_read returns the late model reason", async context => {
+	const saved = {id: "switch-1", permissionMode: "default", state: "closed", reason: "other-model",
+		launch: {to: {model: "gemini-new", effort: null}}};
+	const listed = {...LISTED, entries: [{...LISTED.entries[0], kind: "gemini", switch: saved}]};
+	const sidecar = await host(context, () => restarts(listed));
+	const {call} = await machine(context, sidecar.port, {});
+	assert.deepEqual(await call(notBack()), {text: JSON.stringify([listed]), isError: false});
 });

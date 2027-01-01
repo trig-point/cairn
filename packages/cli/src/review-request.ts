@@ -418,7 +418,7 @@ export const recordSetUp: SetUpRecord = (reviewers, signal, environment) => {
   const runId = `setup-${randomUUID()}`;
   // This computer's time, as its reviews report theirs: the newest answer wins.
   const at = new Date().toISOString();
-  return askCompanies({ name: "review_set_up_record", operationId: runId, arguments: { runId, at, setUp: reviewers } }, signal, environment);
+  return askCompanies({ name: "review_set_up_record", operationId: runId, arguments: { runId, at, setUp: reviewers, enabledOnly: true } }, signal, environment);
 };
 
 /** The line to print for one company or an unreadable answer. */

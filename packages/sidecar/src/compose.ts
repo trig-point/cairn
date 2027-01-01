@@ -209,6 +209,7 @@ import { GitHubMergeReader } from "./tracked-work-github.ts";
 import { SETTINGS_REFRESH_INTERVAL_SECONDS } from "./tracked-work-linear-connections.ts";
 import { sessionTokensAsker, type BuildTokenSources } from "./tracked-work-build-tokens.ts";
 import { startTrackedWork } from "./tracked-work-refresh.ts";
+import { stalledReader, type BoardPassReaders } from "./tracked-work-board-pass.ts";
 import type { TrackedWorkStore } from "./tracked-work-store.ts";
 import { LinearQuota } from "./tracked-work-linear-quota.ts";
 import { QuestionAnswerHandler, QuestionIdentityTracker } from "./answer/index.ts";
@@ -284,6 +285,7 @@ import { NOTICE_SENDER, ReportAttemptSource, ReportPrompts } from "./router/repo
 import { laneMessages, openAgentMessages } from "./agent-message-delivery.ts";
 import { PendingJoinStore, type PendingJoinSource, type JoinClock } from "./connector-uplink/pending-joins.ts";
 import { deriveHarnessStatuses, type HarnessStatusField } from "./harness-status.ts";
+import { harnessSuccessors, type HarnessSuccessor } from "./harness-successors.ts";
 import { startAgentConfigHeadPoll } from "./agent-config-head.ts";
 import { withCurrentFenceReadiness, type FenceReadinessTimer } from "./connector-uplink/fence-readiness.ts";
 import {
@@ -442,7 +444,7 @@ export class LocalMetadataFeedSource implements DaemonFeedSource {
   readonly #connectorFeed: DaemonFeedSource | undefined;
   readonly #museRead: boolean;
   readonly #windowsMuse: boolean;
-  /** Reads the process on each Muse launch terminal, which the Bypass mark of those rows hangs on. */
+  /** Reads launch processes for the Muse Bypass mark and Gemini model readback. */
   readonly #museProcesses: AgentProcessReader | undefined;
   readonly #muse = new HostMuseConversations();
   readonly #diagnostics: (message: unknown) => void;
@@ -544,6 +546,7 @@ export class LocalMetadataFeedSource implements DaemonFeedSource {
   }
 
   #readings(): AgentReadings {
+    const launchReadback = this.#paneReaders?.launchReadback;
     return {
       // The host runs no start attempts to tell a routed Gemini from an unrouted one.
       unroutedGemini: undefined,
@@ -555,7 +558,8 @@ export class LocalMetadataFeedSource implements DaemonFeedSource {
         apply: (event) => mergeDispatchRoster(event, new Map(), this.nodeId, (message) => this.#diagnostics(message)),
       },
       parentLinks: this.#parentLinks,
-      launchReadback: this.#paneReaders?.launchReadback,
+      launchReadback: launchReadback === undefined ? undefined
+        : { apply: (event) => launchReadback.apply(event, terminalId => this.#museProcesses?.readingFor(terminalId)) },
       claudeSessionStatus: this.#sessionStatus,
       livePermissionMode: this.#paneReaders?.livePermissionMode,
       // Needs its own refresh timer and republish, so it stays on the connector.
@@ -584,10 +588,12 @@ export class LocalMetadataFeedSource implements DaemonFeedSource {
     const { cache, herdrSession } = this.#identities;
     const store = cache.current();
     const processes = this.#museProcesses;
-    // Muse only: the host's Claude and Codex rows are proved by their session, as before.
+    // Claude and Codex rows are proved by their sessions.
     if (processes !== undefined && event.event === "agent.list") {
-      processes.observe({ ...event, agents: event.agents.filter((agent) => agent.agent === herdrAgentKindFor("muse")) },
-        store.kind === "ok" ? { ...store, records: store.records.filter((record) => record.agentKind === "muse") } : store,
+      const agents = event.agents.filter(agent => agent.agent === herdrAgentKindFor("gemini")
+        || (this.#museRead && agent.agent === herdrAgentKindFor("muse")));
+      processes.observe({ ...event, agents },
+        store.kind === "ok" ? { ...store, records: store.records.filter((record) => record.agentKind === "gemini" || record.agentKind === "muse") } : store,
         herdrSession, this.#museRead, () => this.#source.refresh?.());
     }
     return stampFeedEvent(event, store, herdrSession, (terminalId) => processes?.readingFor(terminalId), undefined, undefined,
@@ -599,7 +605,7 @@ type PaneReaders = ReturnType<typeof createPaneReaders>;
 
 // A machine with no connector section has no connector to restart an agent, so it reads neither.
 function localPaneReaders(config: CairnConfig, daemonClient: HerdrDaemonClient, diagnostics: (message: unknown) => void,
-  claudeProcesses: ClaudeSessionStatusReader | undefined, platform: NodeJS.Platform): PaneReaders | undefined {
+  claudeProcesses: ClaudeSessionStatusReader | undefined, platform: NodeJS.Platform, processes: AgentProcessReader | undefined): PaneReaders | undefined {
   const connector = config.connector;
   if (connector === undefined) return undefined;
   const nodeId = config.daemon.nodeId;
@@ -619,6 +625,7 @@ function localPaneReaders(config: CairnConfig, daemonClient: HerdrDaemonClient, 
     openMask: undefined,
     claudeProcesses,
     readMuse: platform === "darwin" || platform === "win32",
+    ...(processes === undefined ? {} : { readProcessStartedAt: async (pid: number) => (await processes.readBirth(pid))?.startedAtMs }),
     // A second Codex app server here would be a new PowerShell start, so Codex session files are found by ID.
     codexServer: undefined,
     readProcessInfo: async (paneId) =>
@@ -627,10 +634,10 @@ function localPaneReaders(config: CairnConfig, daemonClient: HerdrDaemonClient, 
   });
 }
 
-function museProcessReader(config: CairnConfig, daemonClient: HerdrDaemonClient,
+function localProcessReader(config: CairnConfig, daemonClient: HerdrDaemonClient,
   diagnostics: (message: unknown) => void, platform: NodeJS.Platform): AgentProcessReader | undefined {
   const connector = config.connector;
-  if (connector === undefined || (platform !== "darwin" && platform !== "win32")) return undefined;
+  if (connector === undefined || (platform !== "darwin" && platform !== "win32" && platform !== "linux")) return undefined;
   const limit = config.input.daemonCallDeadlineMilliseconds;
   return new AgentProcessReader({
     readProcessInfo: async (paneId) => (await daemonClient.request(config.daemon.nodeId, "pane.process_info",
@@ -684,7 +691,8 @@ function createLocalMetadataFeedSource(options: Readonly<{
   });
   const sessionStatus = options.claudeSessionStatus === undefined ? {} : { claudeSessionStatus: options.claudeSessionStatus };
   const herdrSession = options.config.daemon.session ?? HERDR_DEFAULT_SESSION_LABEL;
-  const readers = localPaneReaders(options.config, options.daemonClient, options.diagnostics, options.claudeSessionStatus, platform);
+  const processes = localProcessReader(options.config, options.daemonClient, options.diagnostics, platform);
+  const readers = localPaneReaders(options.config, options.daemonClient, options.diagnostics, options.claudeSessionStatus, platform, processes);
   const paneReaders = readers === undefined ? {} : { paneReaders: readers };
   const activeRuns = new ActiveRunReader({
     directory: activeRunDirectory(process.env, homedir()),
@@ -695,7 +703,6 @@ function createLocalMetadataFeedSource(options: Readonly<{
     return new LocalMetadataFeedSource({ source: daemonSource, diagnostics: options.diagnostics, ...sessionStatus, ...paneReaders, activeRuns });
   }
   const rosterPath = resolveDispatchRosterPath(options.config.fleet.dispatchRosterPath);
-  const museProcesses = museProcessReader(options.config, options.daemonClient, options.diagnostics, platform);
   return new LocalMetadataFeedSource({
     source: daemonSource,
     diagnostics: options.diagnostics,
@@ -704,8 +711,8 @@ function createLocalMetadataFeedSource(options: Readonly<{
     activeRuns,
     rosterPath,
     connectorFeed: options.connectorFeed,
-    museRead: museProcesses !== undefined,
-    museProcesses,
+    museRead: processes !== undefined && platform !== "linux",
+    museProcesses: processes,
     platform,
     ...(options.config.connector === undefined ? {} : { connectorStateRoot: options.config.connector.paths.stateRoot }),
     // The same path and session the local connector's binder reads (connector bin.ts).
@@ -1679,6 +1686,8 @@ async function composeStartedSidecar(
   });
   const liftedStops = new LiftedStopStore(`${statePath}.lifted-stops.sqlite`, Date.now, { onDiagnostic: diagnostics });
   const asksPath = `${statePath}.operator-asks`;
+  let readSwitchDatabase: ReturnType<typeof operatorAskDisposition>["openDatabase"] = () => undefined;
+  const successors = harnessSuccessors(() => readSwitchDatabase(), diagnostics);
   let readDesignatedDirector: () => DirectorDesignation | null = () => {
     const designation = configuredUplink === undefined ? null : readStoredDirectorDesignation(asksPath);
     readDesignatedDirector = () => designation;
@@ -1724,6 +1733,7 @@ async function composeStartedSidecar(
   const { corpusApprovalEpochFor, localApproval } = composedCorpusApproval(config, hostNodeId, sidecarIncarnation,
     uplink, options.stateEnvironment ?? process.env, diagnostics);
   const consumer = new FeedConsumer([source, ...(options.feedSources ?? [])], {
+    successor: successors.successor,
     roleForRef: (ref) => {
       try {
         return senderIdentity.roleForRef(ref);
@@ -2076,6 +2086,7 @@ async function composeStartedSidecar(
     clock: options.fenceReadinessClock,
   });
   const parentHandler = new AgentParentHandler({ authority: machineAuthority, feed: consumer, leases,
+    successor: successors.successor,
     roster: () => parentCandidates(consumer, readParentRoles),
     capabilitiesFor: (nodeId) => uplink?.actionCapabilitiesFor(nodeId), isConnectedFor: (nodeId) => uplink?.hasControlLeg(nodeId) ?? false,
     callDeadlineMs: config.input.deliveryTimeoutMilliseconds, feedDueMs: config.kill.deadlineMilliseconds,
@@ -2160,6 +2171,7 @@ async function composeStartedSidecar(
     config,
     consumer,
     readParentRoles,
+    successor: successors.successor,
     senderIdentity,
     launchRecords,
     diagnostics,
@@ -2527,6 +2539,8 @@ async function composeStartedSidecar(
     onError: error => diagnostics(error),
   });
   readDesignatedDirector = () => asks.readDirectorDesignation();
+  readSwitchDatabase = asks.openDatabase;
+  defer(() => consumer.restateSuccessorParents());
   const stopDirectorRoleGuide = asks.onDirectorChange((change) => {
     roleGuideNotifier.current?.onDirectorChanged(change);
   });
@@ -2559,16 +2573,17 @@ async function composeStartedSidecar(
     decisions,
     cache: decisionCache, diagnostics, drain: work => drainWithin(work, options.drainTimer),
   });
+  const boardReaders: BoardPassReaders = { fleet: readBoardLanes, sessions: sessionTickets, starts: reservations, agents: () => boardAgents.current?.reader(), questions: () => {
+    const database = asks.openDatabase();
+    // A host without an uplink keeps no asks store, so no question can be open there.
+    return database !== undefined ? openTicketAsks(database) : configuredUplink === undefined ? [] : undefined;
+  } };
   let verificationPacketsStore: VerificationPacketsStore | undefined;
   const verificationPackets = () => shuttingDown ? undefined : verificationPacketsStore;
   const trackedWork = await startTrackedWork({ afterOpen: defer, catchUpOnStart: updateHeld(), decisionCompliance, verificationPackets,
-    pullDecisions: { decisions, cache: decisionCache, authors: subject => boardAgents.current?.authorFamilies(subject) ?? [] }, decisionNotices: designDecisionNotices({ statePath, decisions, director: directorPane, reports: reportPrompts, diagnostics }),
+    pullDecisions: { decisions, cache: decisionCache, authors: subject => boardAgents.current?.authorFamilies(subject) ?? [] }, decisionNotices: designDecisionNotices({ statePath, decisions, recipients: crewNotice, reports: reportPrompts, diagnostics }),
     lifts: liftedStops, onPullReading: (repository, number, reading) => waitingPullRequests.record(repository, number, reading), readReviewHistory, buildTokens, onKeelSource: recordKeelSource, onReviewsStored: () => repositoryMaps?.refile(), config, statePath, diagnostics, github, quota: linearQuota, linearVault, linearWebhookVault: linearWebhooksVault(vaultDirectory),
-    board: { fleet: readBoardLanes, sessions: sessionTickets, starts: reservations, agents: () => boardAgents.current?.reader(), questions: () => {
-      const database = asks.openDatabase();
-      // A host without an uplink keeps no asks store, so no question can be open there.
-      return database !== undefined ? openTicketAsks(database) : configuredUplink === undefined ? [] : undefined;
-    } },
+    board: boardReaders,
     directorSweep: {
       director: () => readDesignatedDirector()?.ref ?? null,
       crews: () => asks.readDirectedCrews(),
@@ -2617,7 +2632,7 @@ async function composeStartedSidecar(
   trackedTeams.lacks = trackedWork.lacksTeam;
   void afterOpen(() => { seedRepositories(repositories, trackedWork.access?.store()); });
   const stopReviewStamps = startAfterOpen(() => startReviewStamps({ store: () => trackedWork.access?.store(), ready: () => trackedWork.access?.readyTickets?.() ?? new Set(), feed: consumer,
-    staleAfterMs: (connectionId) => trackedWork.access?.policyFor(connectionId).staleAfterMs ?? null,
+    staleAfterMs: (connectionId, itemId) => trackedWork.access?.policyFor(connectionId, itemId).staleAfterMs ?? null,
     onError: (error) => diagnostics(error) }));
   const lookupsStopping = new AbortController();
   const [readPullForStops, mergeCheck] = composeStopsPullReader(github, readReviewHistory, () => trackedWork.access?.store(), liftedStops, waitingPullRequests, lookupsStopping.signal, diagnostics, pullDesignDecision, verificationPackets, {
@@ -2769,7 +2784,7 @@ async function composeStartedSidecar(
         machines: () => directorMachines(consumer.readFeedStatuses(), machineUpdates.current?.latest(), nodeId => machineReports.read(nodeId)?.build, readDisks(),
           { nodeId: hostNodeId, webAddress: publicPageOrigin !== undefined }),
         diagnostics, fleet: readLanes,
-        board: { sessions: sessionTickets, fleet: readLanes },
+        board: { sessions: sessionTickets, fleet: readLanes }, stalled: stalledReader(boardReaders, trackedWork.access, Date.now(), diagnostics),
         asks: () => { const database = asks.openDatabase(); return database === undefined ? undefined : openTicketAsks(database); },
         freeLanes: () => reservations?.freeLanes(admissionGate.availability() !== "available" ? undefined : {
           admitted: machineRegistry.snapshot.admitted.map((member) => member.nodeId), connected: new Set(uplink?.controlNodeIds() ?? []),
@@ -3915,6 +3930,7 @@ function composedSpawnHandler(options: Pick<ConstructorParameters<typeof SpawnHa
   config: CairnConfig;
   consumer: FeedConsumer;
   readParentRoles: () => ReadonlyMap<string, AgentRole>;
+  successor: HarnessSuccessor;
   senderIdentity: SenderIdentityStore;
   diagnostics: (message: unknown) => void;
   uplink: ConnectorUplinkServer | undefined;
@@ -4017,7 +4033,10 @@ function composedSpawnHandler(options: Pick<ConstructorParameters<typeof SpawnHa
     forgetLaunch: (nodeId, paneId) => {
       options.launchRecords.forget(nodeId, paneId);
     },
-    parentRoster: () => parentCandidates(options.consumer, options.readParentRoles),
+    parentRoster: () => parentCandidates(options.consumer, options.readParentRoles).filter(agent => {
+      const ref = stableAgentRef(agent);
+      return ref === undefined || options.successor(ref) === undefined;
+    }),
     supportsQualifiedGrouping: (nodeId) => uplink?.supportsQualifiedGrouping(nodeId) === true,
     launchRouteFor: (nodeId, name) => {
       const kind = supportedAgentKindFor(name);

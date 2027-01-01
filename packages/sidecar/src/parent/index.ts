@@ -4,11 +4,12 @@ import { withCurrentFenceReadiness } from "../connector-uplink/fence-readiness.t
 import type { AuthorityOutcome } from "../connector-uplink/machine-authority.ts";
 import { afterTakeover, occurrenceLeaseKey, type LeaseKey, type LeaseTakeover } from "../lease/index.ts";
 import { refusalCode, type RenameHandlerOptions } from "../rename/index.ts";
+import type { HarnessSuccessor } from "../harness-successors.ts";
 
 export type ParentAgentRecord = FleetGroupableAgent;
 type Outcome = AgentParentSetResultMessage["outcome"];
 export type PageTakeover = Readonly<{ isLive(): boolean; claim: LeaseTakeover }>;
-type Options = RenameHandlerOptions & Readonly<{ roster: () => readonly ParentAgentRecord[] }>;
+type Options = RenameHandlerOptions & Readonly<{ roster: () => readonly ParentAgentRecord[]; successor?: HarnessSuccessor }>;
 type Selection = Readonly<{ parent: AgentParentLink | null }> | Readonly<{ refusal: Outcome }>;
 type Ready = Readonly<{ reply: ServerMessage }> | Readonly<{ dispatched: AuthorityOutcome<"agent.parent.set"> }>;
 type Pending = Readonly<{ nodeId: string; agentId: string; occurrenceId: string; sessionId: string | undefined; parent: AgentParentLink | null; before: ReturnType<typeof fleetParentRefToWire> | null; uncertain: boolean }>;
@@ -36,18 +37,24 @@ export class AgentParentHandler {
       const agent = roster.find((candidate) => candidate.nodeId === pending.nodeId && candidate.agentId === pending.agentId);
       const observed = agent?.parentRef === undefined ? null : fleetParentRefToWire(agent.parentRef);
       // An old matching snapshot cannot confirm a write that might never have committed.
-      const confirmsWrite = !pending.uncertain || JSON.stringify(pending.parent?.ref ?? null) !== JSON.stringify(pending.before);
+      const expected = this.effectiveRef(pending.parent?.ref ?? null);
+      const confirmsWrite = !pending.uncertain || JSON.stringify(expected) !== JSON.stringify(this.effectiveRef(pending.before));
       if (current?.occurrenceId !== pending.occurrenceId || current.sessionId !== pending.sessionId
-        || (agent !== undefined && confirmsWrite && JSON.stringify(observed) === JSON.stringify(pending.parent?.ref ?? null))) this.pending.delete(key);
+        || (agent !== undefined && confirmsWrite && JSON.stringify(observed) === JSON.stringify(expected))) this.pending.delete(key);
     }
     return roster.map((agent) => {
       const pending = this.pending.get(agentKey(agent.nodeId, agent.agentId));
       if (pending === undefined) return agent;
       const updated = { ...agent };
-      if (pending.parent === null) delete updated.parentRef;
-      else updated.parentRef = fleetParentRefFromWire(pending.parent.ref);
+      const ref = this.effectiveRef(pending.parent?.ref ?? null);
+      if (ref === null) delete updated.parentRef;
+      else updated.parentRef = fleetParentRefFromWire(ref);
       return updated;
     });
+  }
+
+  private effectiveRef(ref: Pending["before"]): Pending["before"] {
+    return ref === null ? null : this.options.successor?.(ref)?.ref ?? ref;
   }
 
   private selection(message: AgentParentSetMessage, roster: readonly ParentAgentRecord[]): Selection {
@@ -60,6 +67,7 @@ export class AgentParentHandler {
     if (!isGroupLeader(parent.role)) return { refusal: "not-orchestrator" };
     const ref = stableAgentRef(parent);
     if (ref === undefined) return { refusal: "agent-starting" };
+    if (this.options.successor?.(ref) !== undefined) return { refusal: "parent-not-found" };
     if (resolveFleetParentRef(roster, fleetParentRefFromWire(ref)) !== parent) return { refusal: "parent-not-found" };
     const ancestry = walkFleetGroupingParent(roster, parent.nodeId, parent.agentId, child);
     if (ancestry.kind === "cycle") return { refusal: "cycle" };

@@ -269,6 +269,12 @@ Every open ticket of the Linear project P-CAI-121 has one row below. A section i
 - [x] 5.22 CAI-7410 The host keeps the lane and name of an agent that is away for its permission switch, and closes the lane if the switch ends without it (depends on: 5.21)
 - [x] 5.23 CAI-7062 A permission switch always brings a Claude agent back in its pane, on Mac and Windows, also with scheduled tasks, a running shell or a changed worktree (depends on: 5.15, 5.17, 5.16, 5.18, 5.19, 5.20, 5.21, 5.22)
 - [x] 5.25 CAI-7638 On Windows, Start brings a Claude agent back in a pane whose Claude was ended from outside (depends on: 5.23)
+- [ ] 5.26 CAI-8192 When one agent takes over from another, its lanes, open asks and inbox follow to the new agent
+- [ ] 5.27 CAI-8193 An agent that takes over can read the saved conversation of the agent before it, also after that one has ended (depends on: 5.26)
+- [ ] 5.28 CAI-8219 The host starts a waiting agent of another kind in an agent's folder, and a failed start changes nothing
+- [ ] 5.29 CAI-8221 The host ends one exact agent for a harness switch, also in the middle of a turn, and proves that it is gone
+- [ ] 5.30 CAI-8194 The host switches an agent to another harness: it starts the new agent, hands over control and ends the old one, and an interruption leaves exactly one in control (depends on: 5.26, 5.27, 5.28, 5.29)
+- [ ] 5.31 CAI-8195 Right-click an agent and choose "Switch harness": the menu, its progress on the row, and the same action as a tool for the director (depends on: 5.30)
 
 ## 6. Agents come back after a restart or a resume as they were
 
@@ -705,6 +711,12 @@ Every open ticket of the Linear project P-CAI-121 has one row below. A section i
     { "task": "5.22", "ticket": "CAI-7410", "noPr": null, "dependsOn": ["5.21"], "complexity": "judgment", "gate": "none" },
     { "task": "5.23", "ticket": "CAI-7062", "noPr": null, "dependsOn": ["5.15", "5.17", "5.16", "5.18", "5.19", "5.20", "5.21", "5.22"], "complexity": "judgment", "gate": "none" },
     { "task": "5.25", "ticket": "CAI-7638", "noPr": null, "dependsOn": ["5.23"], "complexity": "standard", "gate": "none" },
+    { "task": "5.26", "ticket": "CAI-8192", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "5.27", "ticket": "CAI-8193", "noPr": null, "dependsOn": ["5.26"], "complexity": "judgment", "gate": "none" },
+    { "task": "5.28", "ticket": "CAI-8219", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "5.29", "ticket": "CAI-8221", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "5.30", "ticket": "CAI-8194", "noPr": null, "dependsOn": ["5.26", "5.27", "5.28", "5.29"], "complexity": "judgment", "gate": "none" },
+    { "task": "5.31", "ticket": "CAI-8195", "noPr": null, "dependsOn": ["5.30"], "complexity": "judgment", "gate": "none" },
     { "task": "6.1", "ticket": "CAI-5825", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "6.2", "ticket": "CAI-5692", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "6.3", "ticket": "CAI-5289", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },

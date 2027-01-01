@@ -85,6 +85,7 @@ import {findingsRecordInput, type FindingsRecord, panelRunReadInput, panelRunRea
 import {BOARD_SETTING_LIMIT, BOARD_SETTING_OPERATOR_FROM_ROUND, BOARD_SETTING_REFUSED} from "@cairn/contract/tracked-work";
 import {
 	BOARD_RECORD_LIMITS_TEXT,
+	BOARD_STOP_WORDS,
 	NUMBERS_WINDOW_DAYS,
 	READY_DOUBT_TEXT,
 	REVIEW_TOKENS_MAX_ROWS,
@@ -117,7 +118,7 @@ import {askPullRequestAgent, originRepository, PullRequestAgentError} from "@cai
 type Operation = TrackedWorkDirectorRequestMessage["operation"];
 type Result = TrackedWorkDirectorResultMessage["result"];
 type HostCode = Extract<Result, {kind: "error"}>["code"];
-type LocalCode = "health-unreadable" | keyof typeof CALLER_PANE_REFUSALS | "pane-proof-needed" | "not-configured" | "refused" | "host-unreachable" | "host-too-old" | "unconfirmed" | "usage-version-mismatch" | "usage-too-large" | "no-answer" | "fleet-unread" | "usage-unreadable" | "invalid-reply" | "asks-unavailable" | "machines-unavailable" | "move-unavailable" | "machine-not-found" | "dismissal-unconfirmed" | "change-unconfirmed" | "decision-unconfirmed" | "invalid-change" | "too-many-reads" | "project-too-large" | "command-unconfirmed";
+type LocalCode = "health-unreadable" | keyof typeof CALLER_PANE_REFUSALS | "pane-proof-needed" | "not-configured" | "refused" | "host-unreachable" | "host-too-old" | "unconfirmed" | "usage-version-mismatch" | "usage-too-large" | "no-answer" | "fleet-unread" | "usage-unreadable" | "invalid-reply" | "board-unreadable" | "project-changed" | "asks-unavailable" | "machines-unavailable" | "move-unavailable" | "machine-not-found" | "dismissal-unconfirmed" | "change-unconfirmed" | "decision-unconfirmed" | "invalid-change" | "too-many-reads" | "project-too-large" | "command-unconfirmed";
 type OrchestratorState = Extract<Result, {kind: "orchestrator-set"}>["state"];
 interface DirectorToolOptions {readonly environment: NodeJS.ProcessEnv; readonly clock?: RetryClock; readonly runCairn?: typeof runCairn; readonly timeoutSignal?: (milliseconds: number) => AbortSignal}
 interface SessionToolOptions extends DirectorToolOptions {readonly checkPane: PaneCheck}
@@ -155,6 +156,8 @@ const FAILURE: Readonly<Record<HostCode | LocalCode, string>> = {
 	"dismissal-unconfirmed": "It is not known whether the dismissal was applied; read the list to see.",
 	"usage-unreadable": "The host could not read the usage.",
 	"invalid-reply": "The host's answer could not be read.",
+	"board-unreadable": "Reconnect your tools to read the host's answer.",
+	"project-changed": "The project changed. Call again.",
 	"health-unreadable": "The host could not read Fleet Health.",
 	// Ten seconds is LANE_READ_WINDOW_MS in packages/sidecar/src/tracked-work-read.ts.
 	"too-many-reads": "The host has had too many Tracked work reads; try again in ten seconds.",
@@ -660,8 +663,15 @@ const boardError = (reply: Extract<ServerMessage, {type: "error"}>): LocalCode |
 
 function boardOf(reply: ServerMessage): TrackedWorkSummary | LocalCode | HostCode {
 	if (reply.type === "error") return boardError(reply);
-	const summary = reply.type === "tracked-work.summary.snapshot" ? decodeTrackedWorkSummaryTolerant(reply.summary) : undefined;
-	return summary?.ok === true ? summary.value : "invalid-reply";
+	if (reply.type !== "tracked-work.summary.snapshot") {
+		console.error("[cairn-mcp] tracked work summary: unexpected reply type");
+		return "board-unreadable";
+	}
+	const summary = decodeTrackedWorkSummaryTolerant(reply.summary);
+	if (summary.ok) return summary.value;
+	const paths = summary.failure === "invalid" ? [...summary.detail.matchAll(/→ at ([A-Za-z0-9_.[\]]+)\s*$/gmu)].map(match => match[1]) : [];
+	console.error(`[cairn-mcp] tracked work summary ${summary.failure}${paths.length === 0 ? "" : ` at ${paths.join(", ")}`}`);
+	return "board-unreadable";
 }
 
 const projectName = (entry: RailEntry) => entry.project?.name ?? entry.words;
@@ -676,18 +686,29 @@ function waitsOf({readyWaits}: RailEntry): string[] {
 
 const inDoubt = ({readyWaits}: RailEntry): boolean => readyWaits !== undefined && (readyWaits.cannotTell > 0 || (readyWaits.judged !== "yes" && readyWaits.judged !== "no-plan"));
 
+function projectFields(entry: RailEntry, notReporting: TrackedWorkSummary["notReporting"]) {
+	const {status, readyWaits} = entry;
+	const notConnected = [...new Set([...(status.word === "blocked" || status.word === "idle" ? status.notConnected ?? [] : []), ...(notReporting ?? []).map(({machine}) => machine)])].sort();
+	return {project: projectName(entry), orchestrator: entry.namedOrchestrator?.name ?? entry.orchestrator?.name ?? null,
+		orchestratorState: entry.namedOrchestrator?.state ?? (entry.orchestrator === null ? null : "guessed"),
+		status: status.word, ...(status.word === "idle" ? {idleReason: status.reason} : {}),
+		...(notConnected.length === 0 ? {} : {notConnected}),
+		oldestWait: readyWaits?.longestSince ?? (readyWaits?.judged === "yes" && readyWaits.cannotTell === 0 ? null : "not known"), waits: waitsOf(entry)};
+}
+
 /** The reads that decide which tickets there are and what the plans name; a ticket's own links and pull requests are told on its line. */
 const decidingReads = ({failedReads = []}: SummaryDetail) => failedReads.filter(({read}) => read === "project" || read === "membership" || read === "keel");
 
-function ticketsOf(entry: RailEntry, detail: SummaryDetail) {
+function ticketsOf(entry: RailEntry, detail: SummaryDetail, notReporting: TrackedWorkSummary["notReporting"]) {
 	const {readyTickets = [], members, keel} = detail;
 	const failed = inDoubt(entry) ? decidingReads(detail).map(failedReadText) : [];
 	const rows = readyTickets.map(ticket => {
 		const title = members?.find(({identifier}) => identifier === ticket.identifier)?.title ?? keel?.tasks.find(({task}) => task === ticket.task)?.title;
 		return {key: ticket.identifier, ...(title === undefined ? {} : {title}), ..."since" in ticket ? {since: ticket.since} : {cannotTell: READY_DOUBT_TEXT[ticket.reason]}};
 	});
-	return {project: projectName(entry), waits: waitsOf(entry), ...(failed.length === 0 ? {} : {failedReads: failed}),
-		waiting: rows.filter(row => "since" in row), cannotTell: rows.filter(row => "cannotTell" in row)};
+	const stalled = detail.stalled?.map(({key, title, reason}) => ({key, title, ...(reason === undefined ? {} : {cannotTell: BOARD_STOP_WORDS[reason]})})) ?? null;
+	return {...projectFields(entry, notReporting), ...(failed.length === 0 ? {} : {failedReads: failed}),
+		waiting: rows.filter(row => "since" in row), cannotTell: rows.filter(row => "cannotTell" in row), stalled};
 }
 
 /**
@@ -725,7 +746,7 @@ async function readyAnswer(first: ServerMessage, link: Link, name: string | unde
 	if (typeof board === "string") return failure(board);
 	const sources = {linear: board.sources.linear.state, github: board.sources.github.state};
 	const {numbers} = board;
-	if (name === undefined) return line(JSON.stringify({sources, numbers, projects: board.rail.map(entry => ({project: projectName(entry), waits: waitsOf(entry)})),
+	if (name === undefined) return line(JSON.stringify({sources, numbers, projects: board.rail.map(entry => projectFields(entry, board.notReporting)),
 		...await causesOf(board, link)}));
 	const named = board.rail.filter(entry => projectName(entry).toLowerCase() === name.toLowerCase());
 	if (named.length === 0) return {...line(`[unknown-project] No tracked project has that name. Projects: ${JSON.stringify(board.rail.map(projectName))}`), isError: true as const};
@@ -734,8 +755,13 @@ async function readyAnswer(first: ServerMessage, link: Link, name: string | unde
 		const read = boardOf(await sendAndWait(connection, boardRequest(itemId), signal));
 		if (typeof read === "string") return failure(read);
 		const entry = read.rail.find(candidate => candidate.itemId === itemId);
-		if (entry === undefined || read.selection.kind !== "project") return failure(read.selection.kind === "too-large" ? "project-too-large" : "invalid-reply");
-		projects.push(ticketsOf(entry, read.selection.detail));
+		if (entry === undefined || read.selection.kind !== "project") {
+			if (read.selection.kind === "too-large") return failure("project-too-large");
+			if (entry === undefined || read.selection.kind === "missing") return failure("project-changed");
+			console.error("[cairn-mcp] tracked work summary: selected project missing");
+			return failure("board-unreadable");
+		}
+		projects.push(ticketsOf(entry, read.selection.detail, read.notReporting));
 	}
 	return line(JSON.stringify({sources, numbers, projects}));
 }
@@ -1294,9 +1320,9 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 		roles: CAIRN_TOOLS.tracked_work_ready_read.listing.roles,
 		title: "Read the ready tickets that nobody works on",
 		description: "Reads the Tracked work board, the same answer as cairn tracked-work show. " +
-			"Without name it returns one entry per project as JSON: how many ready tickets have no lane, the oldest time, and what Cairn cannot tell. " +
+			"Each project includes its orchestrator, status and oldest wait. Without name it gives ready ticket counts and what Cairn cannot tell. " +
 			"To get the tickets, call it again with name set to a project from that list: key, title and since when, the longest wait first, " +
-			"then the tickets that cannot be judged, each with the reason. Times are in UTC. " +
+			"then the tickets that cannot be judged and in-progress tickets with no lane or PR. Times are in UTC. " +
 			`Both answers carry numbers, over every project for the last ${String(NUMBERS_WINDOW_DAYS)} days: openToMerge is how long merged pull requests took from opening to merge, ` +
 			"reviewTokens the median tokens their reviews took, buildTokens the median tokens of the sessions that worked on their tickets, " +
 			"directorWait how long questions waited for the director (its open questions go back 30 days). " +

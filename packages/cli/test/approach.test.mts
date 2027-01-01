@@ -249,7 +249,7 @@ void test("an approach Gemini seat the gateway cannot serve is unavailable with 
   const gemini = await geminiGateway(context, scratch, (_request, response) => void response.writeHead(429).end("quota"));
   const run = async (id: string) => {
     const round = await geminiRound(openAdmission, geminiArgs(prompt, id, "gemini-neon,qwen3.8"));
-    assert.equal(round.exitCode, 0, id);
+    assert.equal(round.exitCode, 0, JSON.stringify(round.seats.map(({ id, exitCode, reason }) => [id, exitCode, reason])));
     assert.doesNotMatch(round.printed, /fixture-gemini-key|127\.0\.0\.1/u, id);
     return round.seats.map(seat => [seat.id, seat.exitCode, seat.reason]);
   };
