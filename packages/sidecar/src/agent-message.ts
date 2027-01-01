@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { AGENT_MESSAGE_ID_CONFLICT, checkAgentMessageText, fleetParentRefFromWire, fleetParentRefKey, fleetParentRefToWire, resolveFleetParentRef, resolveRelativeAgentSender,
-  liveFaultSchema, stableAgentRef, type AgentMessageRequestMessage, type AgentMessageResultMessage, type AgentRole, type PromptSender } from "@cairn/contract";
+import { AGENT_MESSAGE_ID_CONFLICT, FLEET_AGENTS_MAX_BYTES, UNRECORDED_LAUNCH_VALUE, checkAgentMessageText, fleetParentRefFromWire, fleetParentRefKey, fleetParentRefToWire, resolveFleetParentRef, resolveRelativeAgentSender,
+  liveFaultSchema, stableAgentRef, type AgentMessageRequestMessage, type AgentMessageResultMessage, type AgentRole, type AgentStateMessage, type FleetAgentsResultMessage, type PromptSender } from "@cairn/contract";
+import { WAITING_FOR_BATCH_WORD } from "@cairn/contract/tracked-work";
 
 import { listedAgents, mayBeAgent, messageRole, parentChain, parentWalk, roleOf, sameAgent, type ListedAgent } from "./agent-chain.ts";
 import { agentMessageTargetKey, type AgentMessageDelivery, type HeldRoute, type MayWrite, type MessageAgent } from "./agent-message-delivery.ts";
@@ -18,6 +19,8 @@ import type { TerminalProtection, TerminalRecord } from "./terminal-record.ts";
 type WireRef = ReturnType<typeof fleetParentRefToWire>;
 
 type Answer = Omit<AgentMessageResultMessage, "type" | "requestId">;
+type FleetAgent = Extract<FleetAgentsResultMessage["result"], { kind: "fleet" }>["agents"][number];
+type FullFleetAgent = Extract<FleetAgent, { detail: "full" }>;
 
 type Fleet = Readonly<{
   feed: Pick<FeedConsumer, "getRoster" | "absenceProvenFor" | "parentRosterUnread">;
@@ -81,7 +84,8 @@ function neverNamed(fleet: Fleet, { nodeId, message }: ReturnType<FeedConsumer["
 }
 
 /** The rows as this command may trust them: what the feed doesn't know is marked here, not asked at each question. */
-function readRows(fleet: Fleet, roster: ReturnType<FeedConsumer["getRoster"]>, diagnostics: (error: unknown) => void): Row[] {
+function readRows(fleet: Fleet, roster: ReturnType<FeedConsumer["getRoster"]>, diagnostics: (error: unknown) => void,
+  uniqueSessions = false, extraAgents: readonly ListedAgent[] = [], sessionRosterKnown: (node: string) => boolean = () => true): Row[] {
   // The connector reads no parent for a row without a name, so none there says nothing.
   const agents = listedAgents(roster, (entry) => entry.message.agentName === undefined || fleet.feed.parentRosterUnread(entry.nodeId, entry.message.agentId));
   return agents.map((row, index) => {
@@ -99,7 +103,10 @@ function readRows(fleet: Fleet, roster: ReturnType<FeedConsumer["getRoster"]>, d
     }
     const refs = [stableAgentRef(agent), stableAgentRef({ ...agent, cairnAgentIdStatus: undefined })];
     try {
-      const role = refs.reduce<AgentRole | undefined>((saved, ref) => saved ?? (ref && fleet.savedRole(ref)), undefined);
+      const role = refs.reduce<AgentRole | undefined>((saved, ref) => saved ?? (ref && (!uniqueSessions || ref.kind !== "session"
+        || (sessionRosterKnown(ref.node) && [...agents, ...extraAgents].filter(other => other.nodeId === ref.node
+          && other.sessionId === agent.sessionId && (other.agentKind === undefined || other.agentKind === agent.agentKind)).length === 1))
+        ? fleet.savedRole(ref) : undefined), undefined);
       if (role !== undefined) return { ...agent, role };
       const status = agent.cairnAgentIdStatus;
       return status === "unproven" || status === "store-unreadable" ? { ...agent, roleUnread: true } : agent;
@@ -121,6 +128,119 @@ function directorAt(fleet: Fleet, agents: readonly ListedAgent[]): number {
   const named = fleet.director();
   const found = named === null ? undefined : resolveFleetParentRef(agents, fleetParentRefFromWire(named.ref));
   return found === undefined ? -1 : agents.indexOf(found);
+}
+
+function fleetAgentState(message: AgentStateMessage, role: AgentRole | "unknown"): FullFleetAgent["state"] {
+  switch (message.state) {
+    case "running": return message.background ? "background" : "working";
+    case "waiting":
+      if (message.activeRun) return "waiting on run";
+      if (message.reviewPullRequest && role === "lane") return message.reviewQueueWaiting ? WAITING_FOR_BATCH_WORD : "in PR";
+      return "idle";
+    case "starting":
+      if (message.hasWorked) return "running";
+      return message.inputReady ? "idle" : "starting";
+    case "unknown":
+      switch (message.unknownReason) {
+        case "screen-pending": return "checking the screen";
+        case "not-observed": return "input unknown, screen not read";
+        case "background-unread": return "activity unknown";
+        default: return "input unknown";
+      }
+    case "blocked": return "blocked";
+    case "question": return "question";
+  }
+}
+
+export function fleetAgentsDisposition(options: Fleet & Readonly<{
+  feed: Fleet["feed"] & Pick<FeedConsumer, "readFeedStatuses" | "getUnlistedAgents" | "unlistedAgentState" | "listedAgents">;
+  identities: Pick<SenderIdentityStore, "resolvePaneIdentity" | "alternateRef">;
+  inbox: Pick<ReturnType<typeof directorInboxDisposition>["hostInbox"], "unreadCount">;
+  diagnostics: (error: unknown) => void;
+}>): RouterDispositionTable["fleet-agents-request"] {
+  return { kind: "handler", handle({ requestId, paneId }, context) {
+    const answer = (): FleetAgentsResultMessage["result"] => {
+      if (context.laneNodeId === undefined || !isCurrentLane(context)) return { kind: "error", detail: "Only an authenticated agent can list agents" };
+      const published = options.feed.getRoster({ completedOnly: true });
+      const unlisted = options.feed.getUnlistedAgents();
+      const unlistedStates = unlisted.map(agent => ({ agent, message: options.feed.unlistedAgentState(agent) }));
+      const roster = [...published, ...unlistedStates.flatMap(({ agent, message }) => message === undefined ? [] : [{ nodeId: agent.nodeId, message }])];
+      const caller = options.identities.resolvePaneIdentity(context.laneNodeId, paneId, roster);
+      const callerSession = roster.find(entry => entry.nodeId === context.laneNodeId && entry.message.paneId === paneId)?.message.sessionId;
+      if (caller === undefined || (caller.ref.kind === "session" && callerSession != null && unlisted.some(agent => agent.nodeId === context.laneNodeId
+        && agent.agentKind === undefined && agent.sessionId === callerSession))) return { kind: "error", detail: "Your pane does not hold exactly one known agent" };
+      const agents = readRows(options, roster, options.diagnostics, true, unlistedStates.filter(({ message }) => message === undefined).map(({ agent }) => agent),
+        node => options.feed.listedAgents(node) !== undefined && options.feed.absenceProvenFor(node));
+      const from = agents.findIndex(agent => { const ref = stableAgentRef(agent); return ref !== undefined && caller.matches(ref); });
+      if (from < 0 || agents[from]!.hidden !== false || agents[from]!.roleUnread) return { kind: "error", detail: "Your role could not be read" };
+      const director = directorAt(options, agents);
+      if (from !== director && agents[from]!.role === undefined && agents[from]!.herdrName === undefined) return { kind: "error", detail: "Your role could not be read" };
+      if (agents[from]!.role === "director" && from !== director) return { kind: "error", detail: "Only the named director can use the director view" };
+      const role = from === director ? "director" : roleOf(agents[from]!);
+      const statuses = options.feed.readFeedStatuses();
+      const visibleUnlisted = unlisted.filter(agent => options.hidden(agent.nodeId, agent.paneId, agent.agentId) !== true);
+      const disconnected = role === "lane" ? [] : statuses.filter(row => row.message.status === "feed-unavailable").map(row => row.nodeId);
+      const unknownMachines = role === "lane" ? [] : [...new Set([...options.machines(), ...visibleUnlisted.map(agent => agent.nodeId)])].filter(node => !statuses.some(row => row.nodeId === node)
+        || statuses.some(row => row.nodeId === node && row.message.status === "feed-available"
+          && (options.feed.listedAgents(node) === undefined || visibleUnlisted.some(agent => agent.nodeId === node))));
+      const walks = agents.map((_, index) => parentWalk(agents, index));
+      const roles = agents.map((agent, index) => index === director ? "director" as const
+        : agent.hidden === undefined || agent.roleUnread || (agent.role === undefined && agent.herdrName === undefined)
+          ? "unknown" as const : roleOf(agent));
+      const unplaced = role === "lane" ? 0 : agents.filter((agent, index) => {
+        if (agent.hidden === true || roles[index] === "orchestrator" || roles[index] === "director") return false;
+        if (roles[index] === "unknown" || walks[index]!.end === "circle") return true;
+        const boundary = walks[index]!.chain.slice(1).find(parent => agents[parent]!.hidden !== false || roles[parent] !== "lane");
+        return boundary === undefined ? walks[index]!.end !== "top" : agents[boundary]!.hidden !== false || roles[boundary] === "unknown";
+      }).length;
+      const ownsLane = (index: number, owner: number) => {
+        const chain = walks[index]!.chain;
+        const position = chain.indexOf(owner);
+        return roles[index] === "lane" && walks[index]!.end !== "circle" && position > 0
+          && chain.slice(1, position).every(parent => agents[parent]!.hidden === false && roles[parent] === "lane");
+      };
+      const state = (index: number) => index >= published.length ? null : fleetAgentState(roster[index]!.message, index === from ? role : roles[index]!);
+      const full = (index: number): FullFleetAgent => {
+        const agent = agents[index]!, message = roster[index]!.message;
+        const parent = walks[index]!.chain[1];
+        const ref = stableAgentRef(agent);
+        const alias = ref === undefined ? undefined : options.identities.alternateRef(ref, roster);
+        const count = ref === undefined ? undefined : options.inbox.unreadCount({ ref, ...(alias === undefined ? {} : { provenAlias: alias }) });
+        const changed = Date.parse(message.changedAt ?? ""), now = Date.parse(message.sidecarNow ?? "");
+        const model = message.modelObservation?.source === "unconfirmed" ? undefined : message.modelObservation?.value ?? message.model;
+        const word = state(index);
+        let parentName: FullFleetAgent["parent"] = { kind: "unknown" };
+        if (parent === undefined && walks[index]!.end === "top") parentName = { kind: "none" };
+        else if (parent !== undefined && agents[parent]!.hidden === false && (role !== "orchestrator" || parent === from || roles[parent] === "director" || roles[parent] === "orchestrator"
+          || (roles[parent] === "lane" && ownsLane(parent, from)))) parentName = { kind: "named", name: nameOf(agents[parent]!) };
+        return { detail: "full", machine: agent.nodeId, name: nameOf(agent), role: index === from ? role : roles[index]!,
+          parent: parentName, state: word,
+          stateSeconds: (word === "working" || word === "idle" || word === "blocked" || word === "question")
+            && Number.isFinite(changed) && Number.isFinite(now) ? Math.max(0, Math.floor((now - changed) / 1000)) : null,
+          ticket: message.ticket?.status === "known" ? message.ticket.key : null, unread: count?.kind === "count" ? count.count : null,
+          model: model === UNRECORDED_LAUNCH_VALUE ? null : model ?? null, provider: null };
+      };
+      const visible = agents.flatMap((agent, index): FleetAgent[] => {
+        if (agent.hidden !== false) return [];
+        if (role === "director" || index === from || (role === "orchestrator" && (roles[index] === "director" || ownsLane(index, from)))) {
+          return [full(index)];
+        }
+        if (role !== "orchestrator" || roles[index] !== "orchestrator") return [];
+        const lanes = agents.map((_, candidate) => candidate).filter(candidate => agents[candidate]!.hidden === false && ownsLane(candidate, index));
+        const complete = unplaced === 0 && disconnected.length === 0 && unknownMachines.length === 0;
+        return [{ detail: "summary", machine: agent.nodeId, name: nameOf(agent), state: state(index),
+          laneCount: complete ? lanes.length : null, laneMachines: complete ? [...new Set(lanes.map(candidate => agents[candidate]!.nodeId))] : null }];
+      });
+      const result = { kind: "fleet" as const, agents: visible, disconnected: role === "lane" ? null : disconnected,
+        unknownMachines: role === "lane" ? null : unknownMachines,
+        unplaced: role === "lane" || disconnected.length > 0 || unknownMachines.length > 0 ? null : unplaced };
+      return Buffer.byteLength(JSON.stringify({ type: "fleet-agents-result", requestId, result })) <= FLEET_AGENTS_MAX_BYTES
+        ? result : { kind: "error", detail: "The agent list is too large" };
+    };
+    let result: FleetAgentsResultMessage["result"];
+    try { result = answer(); } catch (error) { options.diagnostics(error); result = { kind: "error", detail: "The host could not read the agent list" }; }
+    context.send({ type: "fleet-agents-result", requestId, result });
+  } };
 }
 
 const isOrchestrator = (agents: readonly Row[], at: number): boolean => messageRole(agents, at, false) === "orchestrator";

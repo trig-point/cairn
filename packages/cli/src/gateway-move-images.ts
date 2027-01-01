@@ -11,6 +11,7 @@ import { moveClock, type GatewayMoveClock } from "./gateway-move-check.ts";
 import { dockerText } from "./gateway-move-source.ts";
 import type { GatewayMoveContainer, GatewayMoveSource } from "./gateway-move-source-types.ts";
 import type { DockerStream, ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
+import { dockerArgumentPrivacy } from "./gateway-move-plan.ts";
 
 const TRIAL_CEILING_MILLISECONDS = 60_000;
 /** An image names its processor as `amd64`, `docker info` as `x86_64`. */
@@ -194,10 +195,11 @@ async function tryImage({ adapter, signal, namePrefix = "cairn-move", clock = mo
   };
   try {
     await dockerText(adapter, ["volume", "create", "--label", CAIRN_CREATED_LABEL, name], "make a throwaway volume", signal);
-    const started = await adapter.run(["run", "--detach", "--name", name, "--label", CAIRN_CREATED_LABEL, "--network", "none", "--log-driver", "none",
+    const args = ["run", "--detach", "--name", name, "--label", CAIRN_CREATED_LABEL, "--network", "none", "--log-driver", "none",
       ...container.environment.entries().flatMap(([key, value]) => ["--env", `${key}=${value}`]),
       "--volume", `${name}:${plan.mountPath}`, ...(container.entrypoint === undefined ? [] : ["--entrypoint", container.entrypoint]),
-      image, ...(container.command ?? [])], "capture", signal);
+      image, ...(container.command ?? [])];
+    const started = await adapter.run(args, "capture", signal, dockerArgumentPrivacy(args, args.length - (container.command?.length ?? 0) - 1, plan.environment));
     if (started.exitCode !== 0) return await cannot();
     const end = clock.now() + TRIAL_CEILING_MILLISECONDS;
     do {

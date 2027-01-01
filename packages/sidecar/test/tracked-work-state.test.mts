@@ -149,6 +149,23 @@ function assertCases(cases: readonly Case[]): void {
 // Each expiry test reads its own role at 0 and the other required reads at 1, so only that role can be past its interval.
 const done: Scenario = { links: { A: ["P1"] }, merges: { P1: merged("r1") }, readAt: 1 };
 
+void test("a completed waiting status only overrides a Done delivery decision", () => {
+  const pending = member("A", "completed", { stateId: "Queued for rollout" });
+  const workflow = [row({ role: "workflow", repository: "example/project" }, { version: 1,
+    postMerge: { onMerge: pending.workflowStateName, onDeploy: "Shipped" } })];
+  const reads = (scenario: Scenario) => ({ ...evidence({ ...scenario, membership: [pending] }), workflow });
+  const links = { A: ["P1"] };
+  assertCases([
+    ["unread links", reads({}), "in-review at 4", ["links A unread"]],
+    ["no linked PRs", reads({ links: { A: [] } }), "in-progress at 4", []],
+    ["unread merge", reads({ links }), "in-review at 5", ["merge P1 unread"]],
+    ["missing PR", reads({ links, merges: { P1: "absent" } }), "missing at 5", []],
+    ["open PR", reads({ links, merges: { P1: unmerged("open") } }), "in-review at 5", []],
+    ["confirmed merge", reads(done), "in-progress at 5", []],
+    ["same ticket without the workflow", evidence({ ...done, membership: [pending] }), "done at 5", []],
+  ]);
+});
+
 void test("project reads and absences ask for a new read one millisecond past their interval and keep the state", () => {
   const absent: Scenario = { project: "absent", membership: "none", projectAt: 0, readAt: 1 };
   assertCases([

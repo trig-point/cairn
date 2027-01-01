@@ -240,7 +240,7 @@ import {
 import { PaneRecentReader } from "./pane-recent/index.ts";
 import { SessionListReader } from "./session-list/index.ts";
 import { agentCommandDisposition } from "./agent-command.ts";
-import { agentMessageDisposition, hiddenPanes, mayStillType, orchestratorWakeRecipients, reportInbox, routeHeldMessage } from "./agent-message.ts";
+import { agentMessageDisposition, fleetAgentsDisposition, hiddenPanes, mayStillType, orchestratorWakeRecipients, reportInbox, routeHeldMessage } from "./agent-message.ts";
 import { agentCompactDisposition, CompactPresses } from "./compact-press.ts";
 import { agentRestartsDisposition } from "./agent-restarts.ts";
 import { laneCopiesDisposition } from "./lane-copies-read.ts";
@@ -1136,11 +1136,11 @@ function movedMachines(stated: Map<string, HarnessStatusField>, statuses: Readon
 const ownerAccessFor = (vault: CredentialVault | undefined) => (vault === undefined ? undefined : (owner: string) => readOwnerAccess(vault, owner));
 const readyOwnersFor = (vault: CredentialVault | undefined) => (vault === undefined ? undefined : () => readReadyOwners(vault));
 /** One reader, so merge, status, keel and map reads share each key's send slot, cooldown and budget. */
-function githubReaderFor(vault: CredentialVault | undefined): GitHubMergeReader | undefined {
+function githubReaderFor(vault: CredentialVault | undefined, diagnostics: (message: unknown) => void): GitHubMergeReader | undefined {
   const access = ownerAccessFor(vault);
   const readyOwners = readyOwnersFor(vault);
   return access === undefined || readyOwners === undefined ? undefined
-    : new GitHubMergeReader({ access, readyOwners, refreshIntervalMs: SETTINGS_REFRESH_INTERVAL_SECONDS * 1000 });
+    : new GitHubMergeReader({ access, readyOwners, diagnostics, refreshIntervalMs: SETTINGS_REFRESH_INTERVAL_SECONDS * 1000 });
 }
 
 const mapSourceFor = (github: GitHubMergeReader | undefined) => (github === undefined ? undefined : githubMapSource(github));
@@ -1414,7 +1414,7 @@ async function composeStartedSidecar(
   const cairnStateDirectory = dirname(resolveFleetStatePath(undefined, options.stateEnvironment ?? process.env));
   const githubVault = githubAccessVault(cairnStateDirectory);
   const hostUpdateNotice = new HostUpdateNotice(cairnStateDirectory, (error) => diagnostics(error));
-  const github = githubReaderFor(githubVault);
+  const github = githubReaderFor(githubVault, diagnostics);
   const machineReports = new MachineReports({
     path: resolveMachineReportsPath(statePath),
     admittedGeneration: (nodeId) => machineRegistry.admittedGenerations().get(nodeId),
@@ -2552,7 +2552,7 @@ async function composeStartedSidecar(
   const waitingPullRequests = new WaitingPullRequests();
   const boardAgents: { current?: PullRequestAgents | undefined } = {};
   const decisions = () => readDesignDecisionsInForce(asks.openDatabase, diagnostics);
-  const decisionCache = designDecisionReadings(statePath, diagnostics);
+  const decisionCache = designDecisionReadings(statePath, diagnostics, () => hold !== undefined || shuttingDown);
   const directorPane = () => directorNoticeTarget(consumer, readDesignatedDirector());
   const decisionCompliance = designDecisionCompliance({
     decisions,
@@ -2631,6 +2631,7 @@ async function composeStartedSidecar(
   const router = new MessageRouter({
     dispositions: {
       ...controller.createDispositionTable(inbox, inbox.agentInbox),
+      "fleet-agents-request": fleetAgentsDisposition({ ...messageFleet, identities: senderIdentity, inbox: inbox.hostInbox, diagnostics }),
       "workflow-change.request": workflowChanges,
       "pull-request-agent.request": pullRequestAgents.disposition,
       "pull-request-agent.find": pullRequestFindDisposition({ agents: pullRequestAgents, find: createOpenPullRequestFind(githubLookups),

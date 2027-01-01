@@ -33,7 +33,8 @@ In the fleet rail, the status sits below the name. Names at the same depth line 
 The narrow rail shows a lane's word and age like a wider one, without the permission. A wider rail
 drops the permission too when the line has no room for the whole of it. Agent rows and cards use the rail's
 words: a row whose machine stopped reporting reads `stale` (hover for what was last seen), and a
-lane with an open pull request reads `in PR` (hover for its number).
+lane with an open pull request reads `in PR` (hover for its number). A lane whose pull request waits for a merge queue
+checks slot reads `waiting for batch`.
 
 An orchestrator's card shows a second line about its lanes; see
 [Reading a group in the rail](fleet-grouping.md#reading-a-group-in-the-rail).

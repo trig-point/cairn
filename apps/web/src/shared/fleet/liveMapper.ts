@@ -103,8 +103,8 @@ function oneShotField(oneShot: boolean | undefined): Pick<AgentRow, "oneShot"> {
   return oneShot === true ? { oneShot } : {};
 }
 
-function reviewPullRequestField(reviewPullRequest: number | undefined): Pick<AgentRow, "reviewPullRequest"> {
-  return reviewPullRequest === undefined ? {} : { reviewPullRequest };
+function reviewPullRequestField(reviewPullRequest: number | undefined, reviewQueueWaiting: true | undefined): Pick<AgentRow, "reviewPullRequest" | "reviewQueueWaiting"> {
+  return { ...(reviewPullRequest === undefined ? {} : { reviewPullRequest }), ...(reviewQueueWaiting === true ? { reviewQueueWaiting } : {}) };
 }
 
 function hasWorkedField(hasWorked: boolean | undefined): Pick<AgentRow, "hasWorked"> {
@@ -220,7 +220,7 @@ export function mapAgentStateMessage(
     ...compactPressField(message.compactPress),
     ...inputReadyField(message.inputReady),
     ...hasWorkedField(message.hasWorked),
-    ...reviewPullRequestField(message.reviewPullRequest),
+    ...reviewPullRequestField(message.reviewPullRequest, message.reviewQueueWaiting),
     ...oneShotField(message.oneShot),
     questionId: message.questionId,
     ...questionFields(message),

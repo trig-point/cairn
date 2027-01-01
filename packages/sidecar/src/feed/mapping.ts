@@ -139,11 +139,13 @@ export function mapRawAgentSnapshot(
   changedAt?: string,
   sidecarNow?: string,
   mappingContext?: SnapshotMappingContext,
+  includeUnknown = false,
 ): AgentStateMessage | undefined {
   if (!hasAgentShape(snapshot)) {
     return undefined;
   }
   const sessionId = usableSessionId(snapshot);
+  if (sessionId !== undefined && classifyRawAgent(snapshot) === "none" && !includeUnknown) return undefined;
   const message = sessionId === undefined
     ? startingStateMessage(snapshot, occurrenceId, readOutcome, changedAt, sidecarNow, mappingContext)
     : liveStateMessage(
@@ -290,9 +292,6 @@ function liveStateMessage(
   mappingContext: SnapshotMappingContext | undefined,
 ): AgentStateMessage | undefined {
   const state = classifyRawAgent(snapshot);
-  if (state === "none") {
-    return undefined;
-  }
   const identity = {
     type: "agent.state",
     agentId: snapshot.terminal_id,
@@ -321,6 +320,7 @@ function liveStateMessage(
     ...githubRepoField(snapshot),
     ...(snapshot.slash_commands === undefined ? {} : { slashCommands: [...snapshot.slash_commands] }),
   } as const;
+  if (state === "none") return { ...identity, questionId: null, state: "unknown", unknownReason: "not-observed" };
   if (state === "running") {
     return { ...identity, questionId: null, state };
   }

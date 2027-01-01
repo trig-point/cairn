@@ -32,7 +32,7 @@ import { CORPUS_OPERATION_ID_PATTERN } from "./corpus-operation-id.ts";
 import { DIRECTOR_INBOX_MAX_UNREAD_BYTES, DIRECTOR_INBOX_MAX_UNREAD_ENTRIES, DIRECTOR_INBOX_MAX_WAKE_PROBLEM_CHARS, HOST_INBOX_BOXES, HOST_INBOX_LIMITS } from "./director-inbox.ts";
 import { MAX_USAGE_SNAPSHOT_BYTES } from "./fleet/provider-account-usage.ts";
 import { AGENT_NAME_PATTERN, NAMED_ORCHESTRATOR_STATES, TRACKED_WORK_PAGE_MAX_BYTES, TRACKED_WORK_REQUEST_MAX_BYTES } from "./tracked-work-page.ts";
-import { BOARD_SETTING_FIELDS, BOARD_SETTING_LIMIT, BOARD_SETTING_OPERATOR_FROM_ROUND, KEEL_TICKET_KEY, REVIEW_MISSING_LIMITS, REVIEW_TOUCHES } from "./tracked-work.ts";
+import { BOARD_SETTING_FIELDS, BOARD_SETTING_LIMIT, BOARD_SETTING_OPERATOR_FROM_ROUND, KEEL_TICKET_KEY, REVIEW_MISSING_LIMITS, REVIEW_TOUCHES, WAITING_FOR_BATCH_WORD } from "./tracked-work.ts";
 import { REQUIRED_CHECK_ANSWERS } from "./readiness-checks.ts";
 import {
   MAX_PANE_RESIZE_DIMENSION,
@@ -287,6 +287,8 @@ export function usageRequestId(value: unknown): string | undefined {
 
 const nodeIdField = { kind: "string", minLength: 1 } as const;
 const nonEmptyStringField = { kind: "string", minLength: 1 } as const;
+const fleetAgentStateField = { kind: "enum", values: ["working", "background", "idle", "in PR", WAITING_FOR_BATCH_WORD, "waiting on run", "question", "blocked",
+  "starting", "running", "checking the screen", "input unknown, screen not read", "input unknown", "activity unknown"], nullable: true } as const;
 const optionalTextField = { ...nonEmptyStringField, optional: true } as const;
 const decisionMergeText = { ...optionalTextField, pattern: `^[\\s\\S]{0,${DESIGN_DECISION_MAX_WORDS_CHARS}}$` } as const;
 const mergeRunFields = { machine: nonEmptyStringField, runId: nonEmptyStringField, commit: nonEmptyStringField } as const;
@@ -1801,6 +1803,34 @@ export const wireMessageTable = {
           },
         },
       },
+    },
+  },
+  "fleet-agents-request": {
+    direction: "client-to-server", unknownKeys: "strict",
+    fields: { type: { kind: "literal", value: "fleet-agents-request" }, requestId: requestIdField, paneId: requiredIdentifier },
+  },
+  "fleet-agents-result": {
+    direction: "server-to-client",
+    fields: {
+      type: { kind: "literal", value: "fleet-agents-result" }, requestId: requestIdField,
+      result: { kind: "union", discriminator: "kind", variants: {
+        fleet: {
+          agents: { kind: "array", items: { kind: "union", discriminator: "detail", variants: {
+            full: { machine: nonEmptyStringField, name: nonEmptyStringField,
+              role: { kind: "enum", values: ["director", "orchestrator", "lane", "unknown"] },
+              parent: { kind: "union", discriminator: "kind", variants: { named: { name: nonEmptyStringField }, none: {}, unknown: {} } },
+              state: fleetAgentStateField,
+              stateSeconds: { kind: "integer", min: 0, nullable: true }, ticket: { ...nonEmptyStringField, nullable: true },
+              unread: { kind: "integer", min: 0, nullable: true }, model: { ...nonEmptyStringField, nullable: true },
+              provider: { ...nonEmptyStringField, nullable: true } },
+            summary: { machine: nonEmptyStringField, name: nonEmptyStringField, state: fleetAgentStateField,
+              laneCount: { kind: "integer", min: 0, nullable: true }, laneMachines: { kind: "array", items: nonEmptyStringField, nullable: true } },
+          } } },
+          disconnected: { kind: "array", items: nonEmptyStringField, nullable: true }, unknownMachines: { kind: "array", items: nonEmptyStringField, nullable: true },
+          unplaced: { kind: "integer", min: 0, nullable: true },
+        },
+        error: { detail: nonEmptyStringField },
+      } },
     },
   },
   "agent.inbox.request": {
@@ -4016,6 +4046,7 @@ export const wireMessageTable = {
       occurrenceId: occurrenceIdField,
       // The open pull request of the lane's ticket, from the host's tracked-work reads. Absent when none is known.
       reviewPullRequest: { kind: "integer", min: 1, optional: true },
+      reviewQueueWaiting: { kind: "literal", value: true, optional: true },
       // Whether Linear calls the lane's ticket done or canceled, from a recent stored read. Absent when not known.
       ticketFinished: { kind: "boolean", optional: true },
       // The lane's saved start is one-shot. Stamped by the host; absent for every other row.

@@ -42,6 +42,8 @@ import type {
   RepositoryRenameResultMessage,
   DirectorInboxRequestMessage,
   DirectorInboxResultMessage,
+  FleetAgentsRequestMessage,
+  FleetAgentsResultMessage,
   AgentInboxRequestMessage,
   AgentInboxResultMessage,
   WorkflowChangeRequestMessage,
@@ -634,6 +636,51 @@ export const directorInboxResultSchema = zod.object({
     "kind": zod.literal("error"),
     "code": zod.enum(["unauthenticated", "unauthorized", "invalid", "not-found", "conflict", "inbox-full", "unavailable"]),
     "detail": zod.string().min(1).optional(),
+  }).strict()]),
+}).strip();
+export const fleetAgentsRequestSchema = zod.object({
+  "type": zod.literal("fleet-agents-request"),
+  "requestId": zod.string().min(1),
+  "paneId": zod.string().min(1),
+}).strict();
+export const fleetAgentsResultSchema = zod.object({
+  "type": zod.literal("fleet-agents-result"),
+  "requestId": zod.string().min(1),
+  "result": zod.discriminatedUnion("kind", [zod.object({
+    "kind": zod.literal("fleet"),
+    "agents": zod.array(zod.discriminatedUnion("detail", [zod.object({
+      "detail": zod.literal("full"),
+      "machine": zod.string().min(1),
+      "name": zod.string().min(1),
+      "role": zod.enum(["director", "orchestrator", "lane", "unknown"]),
+      "parent": zod.discriminatedUnion("kind", [zod.object({
+        "kind": zod.literal("named"),
+        "name": zod.string().min(1),
+      }).strict(), zod.object({
+        "kind": zod.literal("none"),
+      }).strict(), zod.object({
+        "kind": zod.literal("unknown"),
+      }).strict()]),
+      "state": zod.enum(["working", "background", "idle", "in PR", "waiting for batch", "waiting on run", "question", "blocked", "starting", "running", "checking the screen", "input unknown, screen not read", "input unknown", "activity unknown"]).nullable(),
+      "stateSeconds": zod.number().int().min(0).nullable(),
+      "ticket": zod.string().min(1).nullable(),
+      "unread": zod.number().int().min(0).nullable(),
+      "model": zod.string().min(1).nullable(),
+      "provider": zod.string().min(1).nullable(),
+    }).strict(), zod.object({
+      "detail": zod.literal("summary"),
+      "machine": zod.string().min(1),
+      "name": zod.string().min(1),
+      "state": zod.enum(["working", "background", "idle", "in PR", "waiting for batch", "waiting on run", "question", "blocked", "starting", "running", "checking the screen", "input unknown, screen not read", "input unknown", "activity unknown"]).nullable(),
+      "laneCount": zod.number().int().min(0).nullable(),
+      "laneMachines": zod.array(zod.string().min(1)).nullable(),
+    }).strict()])),
+    "disconnected": zod.array(zod.string().min(1)).nullable(),
+    "unknownMachines": zod.array(zod.string().min(1)).nullable(),
+    "unplaced": zod.number().int().min(0).nullable(),
+  }).strict(), zod.object({
+    "kind": zod.literal("error"),
+    "detail": zod.string().min(1),
   }).strict()]),
 }).strip();
 export const agentInboxRequestSchema = zod.object({
@@ -4174,6 +4221,7 @@ export const agentStateSchema = zod.object({
   "questionNeedsOpen": zod.boolean().optional(),
   "occurrenceId": zod.string().min(1),
   "reviewPullRequest": zod.number().int().min(1).optional(),
+  "reviewQueueWaiting": zod.literal(true).optional(),
   "ticketFinished": zod.boolean().optional(),
   "oneShot": zod.boolean().optional(),
   "changedAt": zod.string().min(1).optional(),
@@ -5454,6 +5502,8 @@ export const wireMessageSchemas = {
   "repository.rename.result": repositoryRenameResultSchema,
   "director.inbox.request": directorInboxRequestSchema,
   "director.inbox.result": directorInboxResultSchema,
+  "fleet-agents-request": fleetAgentsRequestSchema,
+  "fleet-agents-result": fleetAgentsResultSchema,
   "agent.inbox.request": agentInboxRequestSchema,
   "agent.inbox.result": agentInboxResultSchema,
   "workflow-change.request": workflowChangeRequestSchema,
@@ -5654,6 +5704,7 @@ export const clientMessageSchema: zod.ZodType<ClientMessage> = zod.discriminated
   directorCrewRequestSchema,
   repositoryRenameRequestSchema,
   directorInboxRequestSchema,
+  fleetAgentsRequestSchema,
   agentInboxRequestSchema,
   workflowChangeRequestSchema,
   designDecisionRequestSchema,
@@ -5759,6 +5810,7 @@ export const serverMessageSchema: zod.ZodType<ServerMessage> = zod.discriminated
   directorCrewResultSchema,
   repositoryRenameResultSchema,
   directorInboxResultSchema,
+  fleetAgentsResultSchema,
   agentInboxResultSchema,
   workflowChangeResultSchema,
   receiptCheckResultSchema,
@@ -5869,6 +5921,7 @@ export const wireMessageSchema: zod.ZodType<WireMessage> = zod.discriminatedUnio
   directorCrewRequestSchema,
   repositoryRenameRequestSchema,
   directorInboxRequestSchema,
+  fleetAgentsRequestSchema,
   agentInboxRequestSchema,
   workflowChangeRequestSchema,
   designDecisionRequestSchema,
@@ -5972,6 +6025,7 @@ export const wireMessageSchema: zod.ZodType<WireMessage> = zod.discriminatedUnio
   directorCrewResultSchema,
   repositoryRenameResultSchema,
   directorInboxResultSchema,
+  fleetAgentsResultSchema,
   agentInboxResultSchema,
   workflowChangeResultSchema,
   receiptCheckResultSchema,
@@ -6130,6 +6184,10 @@ type DirectorInboxRequestMessageConformance = AssertMutuallyAssignable<DirectorI
 void (true satisfies DirectorInboxRequestMessageConformance);
 type DirectorInboxResultMessageConformance = AssertMutuallyAssignable<DirectorInboxResultMessage, zod.infer<typeof directorInboxResultSchema>>;
 void (true satisfies DirectorInboxResultMessageConformance);
+type FleetAgentsRequestMessageConformance = AssertMutuallyAssignable<FleetAgentsRequestMessage, zod.infer<typeof fleetAgentsRequestSchema>>;
+void (true satisfies FleetAgentsRequestMessageConformance);
+type FleetAgentsResultMessageConformance = AssertMutuallyAssignable<FleetAgentsResultMessage, zod.infer<typeof fleetAgentsResultSchema>>;
+void (true satisfies FleetAgentsResultMessageConformance);
 type AgentInboxRequestMessageConformance = AssertMutuallyAssignable<AgentInboxRequestMessage, zod.infer<typeof agentInboxRequestSchema>>;
 void (true satisfies AgentInboxRequestMessageConformance);
 type AgentInboxResultMessageConformance = AssertMutuallyAssignable<AgentInboxResultMessage, zod.infer<typeof agentInboxResultSchema>>;

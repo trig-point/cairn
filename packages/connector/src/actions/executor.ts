@@ -2049,6 +2049,7 @@ export class ActionExecutor {
 
   private readonly imagePromptPanes = new Map<string, PendingAction>();
   private readonly panesWithImageDrafts: Map<string, PromptDeliveryAgentKind>;
+  private readonly windowsCodexDrafts = new Map<string, { readonly agent: unknown }>();
 
   private async executeKeys(entry: PendingAction, payload: Extract<ConnectorActionRequestFrame, { action: "pane.keys" }>["payload"]): Promise<ActionResult> {
     if (payload.stopSessionId !== undefined) {
@@ -2768,6 +2769,7 @@ export class ActionExecutor {
       this.codexLaunches.delete(paneId);
       this.checkedTerminals.delete(paneId);
       this.panesWithImageDrafts.delete(paneId);
+      this.windowsCodexDrafts.delete(paneId);
       this.resumePanes.delete(paneId);
       this.unstartedPanes.delete(paneId);
     }
@@ -3809,11 +3811,14 @@ export class ActionExecutor {
   private async resolvePromptDeliveryTarget(
     entry: PendingAction,
     payload: PromptInputActionPayload,
-  ): Promise<Readonly<{ target?: PromptDeliveryTarget; geminiSettingChecked: boolean }>> {
+  ): Promise<Readonly<{ initialAgent: unknown; geminiSettingChecked: boolean }>> {
     const occupant = payload.expectedAgent !== undefined
       ? await this.verifyPromptTarget(entry, payload.paneId, payload.expectedAgent)
       : asOptionalRecord(await this.paneAgent(entry, payload.paneId, { readOnly: true }));
-    return await this.verifyDeliveryTargetForAgent(entry, payload.paneId, occupant, payload.delivery!, payload.attachments !== undefined, false);
+    const { geminiSettingChecked } = await this.verifyDeliveryTargetForAgent(
+      entry, payload.paneId, occupant, payload.delivery!, payload.attachments !== undefined, false,
+    );
+    return { initialAgent: occupant, geminiSettingChecked };
   }
 
   private async verifyDeliveryTargetForAgent(
@@ -3857,10 +3862,17 @@ export class ActionExecutor {
   }
 
   private async preparedPromptTarget(entry: PendingAction, payload: PromptInputActionPayload, agent: unknown,
-    geminiSettingChecked: boolean): Promise<PromptDeliveryTarget | undefined> {
+    preImageDelivery: Awaited<ReturnType<ActionExecutor["resolvePromptDeliveryTarget"]>> | undefined): Promise<PromptDeliveryTarget | undefined> {
     const hasImages = payload.attachments !== undefined;
+    if (this.platform === "win32" && preImageDelivery !== undefined
+      && (deliveryKindOfAgent(agent) === "codex" || deliveryKindOfAgent(preImageDelivery.initialAgent) === "codex")
+      && !sameDeliveryOccupant(preImageDelivery.initialAgent, agent)) {
+      throw new ActionRefusalError("not-found", "Agent session changed");
+    }
     if (payload.delivery !== undefined) {
-      return (await this.verifyDeliveryTargetForAgent(entry, payload.paneId, agent, payload.delivery, hasImages, geminiSettingChecked)).target;
+      return (await this.verifyDeliveryTargetForAgent(
+        entry, payload.paneId, agent, payload.delivery, hasImages, preImageDelivery?.geminiSettingChecked ?? false,
+      )).target;
     }
     return hasImages && payload.verifySubmission === true ? await this.pathImageDeliveryTarget(entry, payload, agent) : undefined;
   }
@@ -3914,7 +3926,7 @@ export class ActionExecutor {
         ? await this.executePromptOccupant(entry, payload, hasImages)
         : undefined;
       if (payload.delivery !== undefined || verifyImages) {
-        deliveryTarget = await this.preparedPromptTarget(entry, payload, agent, preImageDelivery?.geminiSettingChecked ?? false);
+        deliveryTarget = await this.preparedPromptTarget(entry, payload, agent, preImageDelivery);
       }
       const occupant = promptImageOccupant(payload, agent);
       const claudeImages = hasImages && classifyPaneAgent(agent) === "claude";
@@ -3989,13 +4001,28 @@ export class ActionExecutor {
     const hasDelivery = prompt?.delivery !== undefined;
     const checkLine = !skipEmptyBoxCheck
       && (hasDelivery || prompt?.inputLineCheck === true || prompt?.requireEmptyInputLine === true);
-    return checkGemini || checkImages || checkLine || checkIdle ? { writeWithConnect: checkIdle, beforeWrite: async () => {
+    const checkHeldCodex = !hasDelivery && this.windowsCodexDrafts.has(paneId);
+    return checkGemini || checkImages || checkLine || checkIdle || checkHeldCodex ? { writeWithConnect: checkIdle, beforeWrite: async () => {
+      if (checkHeldCodex) await this.checkHeldWindowsCodexDraft(entry, paneId);
       // Ahead of the held image draft, so text that stands there is shown with its rows.
       if (checkLine) await this.checkInputLine(entry, paneId);
       if (checkGemini) await this.requireRoutedGemini(entry, paneId, undefined, true);
       if (checkImages) await this.checkHeldImageDraft(entry, paneId);
       if (checkIdle) await this.checkIdleComposerBeforeWrite(entry, paneId, prompt.expectedAgent);
     } } : undefined;
+  }
+
+  private async checkHeldWindowsCodexDraft(entry: PendingAction, paneId: string): Promise<void> {
+    const held = this.windowsCodexDrafts.get(paneId);
+    if (held === undefined) return;
+    const startedAt = this.clock();
+    const deadline = Deadline.at(Math.min(startedAt + INPUT_LINE_CHECK_MS, entry.deadline.atMs - PROMPT_SUBMIT_REPLY_RESERVE_MS), this.clock);
+    try {
+      await this.readDeliveryScreenBeforeTyping(entry, paneId, startedAt, deadline, { initialAgent: held.agent });
+    } catch (error: unknown) {
+      if (!(error instanceof ActionRefusalError && error.code === "not-found")) throw error;
+    }
+    if (this.windowsCodexDrafts.get(paneId) === held) this.windowsCodexDrafts.delete(paneId);
   }
 
   private async checkIdleComposerBeforeWrite(entry: PendingAction, paneId: string, expected: PromptInputActionPayload["expectedAgent"]): Promise<void> {
@@ -4073,7 +4100,7 @@ export class ActionExecutor {
     }
     const afterScreen = stopped();
     if (afterScreen !== undefined) return { kind: "abort", reason: afterScreen };
-    const hold = deliveryDraftHold(delivery, screen, text, imagePrompt);
+    const hold = deliveryDraftHold(delivery, screen, text, imagePrompt, this.platform === "win32");
     return hold ?? { kind: isAgentAtRest(agent) ? "rest" : "ready" };
   }
 
@@ -4154,7 +4181,8 @@ export class ActionExecutor {
         }
         const screen = await this.visibleScreen(entry, paneId, { readOnly: true }, deadline, "ansi");
         lastState = promptStandsInLine(delivery.kind, screen, text, imagePrompt,
-          { allowScrolledSuffix: delivery.kind === "gemini", pathImage: delivery.pathImage === true });
+          { allowScrolledSuffix: delivery.kind === "gemini", pathImage: delivery.pathImage === true,
+            allowCodexPartialPaste: this.platform === "win32" });
         readsCompleted += 1;
         if (lastState === "empty") {
           if (imagePrompt !== undefined || delivery.pathImage === true) this.panesWithImageDrafts.delete(paneId);
@@ -4179,27 +4207,44 @@ export class ActionExecutor {
     imagePrompt?: ClaudeImagePrompt,
   ): Promise<Readonly<{ agent: unknown; submission: PromptSubmission }>> {
     const hooks = this.promptWriteHooks(entry, paneId, true);
-    const replyCutoffMs = entry.deadline.atMs - PROMPT_SUBMIT_REPLY_RESERVE_MS;
-    const checkBeforePaste = target.kind === "gemini" || target.pathImage === true;
+    const windowsCodex = target.kind === "codex" && this.platform === "win32";
+    const trackedDraft = { agent: target.initialAgent };
+    const checkBeforePaste = target.kind === "gemini" || target.pathImage === true || (windowsCodex
+      && entry.request.action === "agent.prompt" && entry.request.payload.attachments !== undefined);
+    const onWritten = () => {
+      if (target.pathImage === true) this.panesWithImageDrafts.set(paneId, target.kind);
+      if (windowsCodex) this.windowsCodexDrafts.set(paneId, trackedDraft);
+    };
     let delivery = target;
     if (!checkBeforePaste && imagePrompt === undefined) await this.checkInputLine(entry, paneId);
     await this.requestDaemon(entry, "pane.send_text", { pane_id: paneId, text: wrapBracketedPaste(text) }, "ok", undefined,
       checkBeforePaste ? {
-        ...(target.pathImage === true ? { onWritten: () => this.panesWithImageDrafts.set(paneId, target.kind) } : {}),
+        onWritten,
         beforeWrite: async () => {
           await hooks?.beforeWrite();
           // A draft can prove this paste only if the same agent had an empty composer before it.
           const startedAt = this.clock();
+          const replyCutoffMs = entry.deadline.atMs - PROMPT_SUBMIT_REPLY_RESERVE_MS;
           const deadline = Deadline.at(Math.min(startedAt + INPUT_LINE_CHECK_MS, replyCutoffMs), this.clock);
           const { agent } = await this.readDeliveryScreenBeforeTyping(entry, paneId, startedAt, deadline, target);
           delivery = { ...target, initialAgent: agent };
         },
-      } : hooks);
+      } : windowsCodex ? { ...hooks, onWritten } : hooks);
     const draftState = await this.waitForDeliveryDraftBeforeKey(entry, paneId, delivery, text, imagePrompt);
     if (draftState === "abort") {
       return { agent: undefined, submission: "held" };
     }
-    const keyParams = { pane_id: paneId, keys: [...(draftState === "rest" ? ["enter"] : delivery.spec.keys)] };
+    const result = await this.sendDeliveryKeys(entry, paneId, delivery, text, imagePrompt, windowsCodex);
+    if (result.submission === "confirmed" && this.windowsCodexDrafts.get(paneId) === trackedDraft) {
+      this.windowsCodexDrafts.delete(paneId);
+    }
+    return result;
+  }
+
+  private async sendDeliveryKeys(entry: PendingAction, paneId: string, delivery: PromptDeliveryTarget, text: string,
+    imagePrompt: ClaudeImagePrompt | undefined, windowsCodex: boolean): Promise<Readonly<{ agent: unknown; submission: PromptSubmission }>> {
+    const replyCutoffMs = entry.deadline.atMs - PROMPT_SUBMIT_REPLY_RESERVE_MS;
+    const keyParams = { pane_id: paneId, keys: [...delivery.spec.keys] };
     const keyDeadline = delivery.kind === "gemini" ? Deadline.at(replyCutoffMs, this.clock) : undefined;
     try {
       await this.requestDaemon(entry, "pane.send_keys", keyParams, "ok", keyDeadline, {
@@ -4212,7 +4257,10 @@ export class ActionExecutor {
             this.logDeliveryDraftHold("before-write", check, startedAt, waitLimitMs, 1);
             throw new DeliveryKeyHoldError();
           }
-          keyParams.keys = check.kind === "rest" ? ["enter"] : [...delivery.spec.keys];
+          const enter = check.kind === "rest" || delivery.spec.submit === "enter";
+          // Right flushes Codex's Windows paste burst before Enter can join it.
+          keyParams.keys = windowsCodex && enter ? ["right", "enter"]
+            : check.kind === "rest" ? ["enter"] : [...delivery.spec.keys];
         },
       });
     } catch (error: unknown) {
@@ -4353,7 +4401,7 @@ export class ActionExecutor {
   }
 
   private async readDeliveryScreenBeforeTyping(entry: PendingAction, paneId: string, startedAt: number, deadline: Deadline,
-    delivery?: PromptDeliveryTarget): Promise<Readonly<{ screen: string; agent: unknown }>> {
+    delivery?: Pick<PromptDeliveryTarget, "initialAgent">): Promise<Readonly<{ screen: string; agent: unknown }>> {
     let agent: unknown;
     let screen: string | undefined;
     let lineKind: PromptDeliveryAgentKind | undefined;
@@ -11906,11 +11954,11 @@ function deliveryDraftStopReason(entry: PendingAction, deadline: Deadline): Deli
 }
 
 function deliveryDraftHold(delivery: PromptDeliveryTarget, screen: string, text: string,
-  imagePrompt: ClaudeImagePrompt | undefined): DeliveryDraftHold | undefined {
+  imagePrompt: ClaudeImagePrompt | undefined, allowCodexPartialPaste: boolean): DeliveryDraftHold | undefined {
   const { kind, pathImage } = delivery;
   if (kind !== "gemini") {
     if (readDeliveryScreen(kind, screen).state === "blocked") return { kind: "abort", reason: "screen-blocked" };
-    return promptStandsInLine(kind, screen, text, imagePrompt, { pathImage: pathImage === true }) === "held"
+    return promptStandsInLine(kind, screen, text, imagePrompt, { pathImage: pathImage === true, allowCodexPartialPaste }) === "held"
       ? undefined : { kind: "wait", reason: "screen-unclear" };
   }
   const agy = parseAgyScreen(screen);

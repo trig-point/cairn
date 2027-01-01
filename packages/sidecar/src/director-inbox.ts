@@ -67,7 +67,7 @@ export type DirectorInboxWaiting = Readonly<{
 
 const maxOpen = HOST_INBOX_LIMITS.boxEntries;
 const maxUnread = 256;
-const busyTimeoutMs = 1000;
+export const WAL_STORE_BUSY_TIMEOUT_MS = 1000;
 const entrySchema = directorInboxResultSchema.shape.result.options[0].shape.entry;
 const snapshotSchema = directorInboxResultSchema.shape.result.options[3].shape.snapshots.element;
 const refKey = (ref: AgentRoleRef) => fleetParentRefKey(fleetParentRefFromWire(ref));
@@ -204,7 +204,7 @@ export function openInbox(path: string): DatabaseSync {
 export function openWalStore(path: string, name: string, schema: string, checkExisting?: (db: DatabaseSync) => void): DatabaseSync {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   makePrivate(path, checkExisting !== undefined);
-  const db = new DatabaseSync(checkExisting === undefined ? path : existingDatabaseUri(path, "rw"), { timeout: busyTimeoutMs });
+  const db = new DatabaseSync(checkExisting === undefined ? path : existingDatabaseUri(path, "rw"), { timeout: WAL_STORE_BUSY_TIMEOUT_MS });
   try {
     checkExisting?.(db);
     if (db.prepare("PRAGMA journal_mode = WAL").get()?.journal_mode !== "wal") {
@@ -785,11 +785,14 @@ function writeNotice(db: DatabaseSync, owner: HostInboxOwner, keys: DirectorKeys
 
 /** The caller proves the recipient and any alias. Both roles use the same boxes, with earlier director mail in the orchestrators box. */
 export function hostInboxStorage(store: () => DatabaseSync, onError: (error: unknown) => void, now: () => Date = () => new Date(),
-  onChange?: () => void) {
+  onChange?: () => void, readStore?: () => DatabaseSync | undefined) {
   const keysOfOwner = (db: DatabaseSync, owner: HostInboxOwner) => directorKeys(db, owner.ref, owner.provenAlias, onError);
   const keysJson = (db: DatabaseSync, owner: HostInboxOwner) => JSON.stringify(keysOfOwner(db, owner));
-  function run<Value>(work: (db: DatabaseSync) => Value): Value | InboxFailure {
-    try { return work(store()); }
+  function run<Value>(work: (db: DatabaseSync) => Value, readOnly = false): Value | InboxFailure {
+    try {
+      const database = readOnly && readStore !== undefined ? readStore() : store();
+      return database === undefined ? inboxRefusal("unavailable", "Inbox unavailable") : work(database);
+    }
     catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
       onError(error);
@@ -829,6 +832,17 @@ export function hostInboxStorage(store: () => DatabaseSync, onError: (error: unk
     openEntries: (owner: HostInboxOwner, box: HostInboxBox) => transaction(db => ({
       kind: "open" as const, entries: inboxRows(db, keysJson(db, owner), box, true).map(itemFrom),
     })),
+    unreadCount: (owner: HostInboxOwner) => run(db => {
+      const key = refKey(owner.ref);
+      const component = new Set(aliasComponent(db, key, false));
+      if (owner.provenAlias !== undefined) for (const alias of aliasComponent(db, refKey(owner.provenAlias), false)) component.add(alias);
+      if ([...component].filter(cairnKey).length > 1) {
+        return inboxRefusal("unavailable", "Inbox aliases are not settled");
+      }
+      const count = db.prepare(`SELECT count(*) AS count FROM (${waitingInboxRows(false)})`).get(JSON.stringify([...component]), null)?.count;
+      return typeof count === "number" && Number.isSafeInteger(count)
+        ? { kind: "count" as const, count } : inboxRefusal("unavailable", "Inbox count unavailable");
+    }, true),
     openEntriesForWake: (owner: HostInboxOwner) => {
       const db = store();
       return inTransaction(db, () => inboxRows(db, keysJson(db, owner), null, true).map(row => {
@@ -1110,7 +1124,7 @@ export function directorInboxDisposition(options: Options): Handler & DirectorIn
   return {
     kind: "handler",
     open() { if (!closed) try { store(); } catch (error) { options.onError(error); } },
-    hostInbox: hostInboxStorage(store, error => { options.onError(error); }, now, hostChanged),
+    hostInbox: hostInboxStorage(store, error => { options.onError(error); }, now, hostChanged, () => db),
     onHostInboxChange(listener) {
       hostListeners.add(listener);
       return () => { hostListeners.delete(listener); };
