@@ -1061,6 +1061,7 @@ void test("waiting agent.start enforces the repository, workspace and hook check
   ] as const) {
     const client = new FakeDaemonClient();
     let hookReads = 0;
+    const trustReads: Parameters<NonNullable<ActionExecutorOptions["seedTrust"]>>[0][] = [];
     const pane = { terminal_id: "terminal-a", cwd: root };
     client.enqueue("pane.get", { result: { pane } });
     if ("hooks" in row) client.enqueue("pane.get", { result: { pane } });
@@ -1088,9 +1089,9 @@ void test("waiting agent.start enforces the repository, workspace and hook check
         openCodexThread: () => Promise.resolve({ threadId: "22222222-2222-4222-8222-222222222222", reap: () => Promise.resolve() }),
         archiveCodexThread: () => Promise.resolve(), relaunch: unexpected, newClaudeSessionId: unexpected, openMuseSession: unexpected,
         ...("hooks" in row ? { codexHookTrust: () => Promise.resolve({ reviewNotNeeded: true,
-          flags: row.hooks === "changed" && hookReads++ > 0 ? pluginSwitchOff : [], message: "checked" }) } : {}) },
+          flags: row.hooks === "changed" && hookReads++ > 0 ? [] : pluginSwitchOff, message: "checked" }) } : {}) },
       workspaceTrust: { seedTrust: input => {
-        assert.partialDeepStrictEqual(input, { checkOnly: true, readTrusted: true, workingDirectory: root });
+        trustReads.push(input);
         return Promise.resolve(row.trust);
       } },
       githubLane: { githubLaneCommands: root, supportsStartRefusalCause: () => true } });
@@ -1098,8 +1099,14 @@ void test("waiting agent.start enforces the repository, workspace and hook check
       kind: "codex", cairnAgentId: "11111111-1111-4111-8111-111111111111", permissionMode: "default", args: [], workingDirectory: root, expectedRepository: row.repo,
       waitingStart: { terminalId: "terminal-a" } }, "waiting-receive"), world.link);
     await until(() => replies(world.link).length === 1, context.signal);
-    if (row.cause === "started") assert.equal(replies(world.link)[0]?.outcome, "ok", JSON.stringify(diagnostics));
-    else assert.deepEqual(refusalReason(world.link), { code: "launch-precondition-failed", cause: row.cause === "changed" ? "Codex hooks need review" : row.cause }, JSON.stringify({ diagnostics, calls: client.calls.map(call => call.method) }));
+    assert.equal(trustReads.length > 0, row.repo === repo);
+    assert.ok(trustReads.every(input => input.checkOnly === true && input.readTrusted === true && input.workingDirectory === root));
+    if (row.cause === "started") {
+      assert.equal(replies(world.link)[0]?.outcome, "ok", JSON.stringify(diagnostics));
+      assert.deepEqual(client.calls.find(call => call.method === "agent.start")?.params.args,
+        ["resume", "22222222-2222-4222-8222-222222222222", "-c", "check_for_update_on_startup=false", "-c", "features.plugins=false",
+        "--sandbox", "read-only", "--ask-for-approval", "on-request", "-c", "allow_login_shell=false", ...pluginSwitchOff]);
+    } else assert.deepEqual(refusalReason(world.link), { code: "launch-precondition-failed", cause: row.cause === "changed" ? "Codex hooks need review" : row.cause }, JSON.stringify({ diagnostics, calls: client.calls.map(call => call.method) }));
     assert.equal(client.calls.some(call => call.method === "agent.start" && call.written), row.cause === "started");
   }
 });
