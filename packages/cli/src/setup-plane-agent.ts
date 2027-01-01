@@ -301,6 +301,16 @@ async function rowsSincePrompt(plane: PlaneConnection, target: Target, kind: Set
   return rows.slice(asked + 1);
 }
 
+function replyReadFailure(error: unknown, signal: AbortSignal, lastError: string | undefined, disconnected: boolean,
+  plane: PlaneConnection, target: Target): unknown {
+  if (signal.aborted && disconnected) {
+    const agent = plane.history().findLast((message): message is AgentStateMessage => message.type === "agent.state" && sameTarget(message, target));
+    return new SetupCheckFailure("uncertain", "machine-not-connected", `Machine ${target.nodeId} is not connected. ${agent?.name ?? target.agentId} may still be running.`);
+  }
+  if (signal.aborted && lastError !== undefined) return new Error(`${error instanceof Error ? error.message : "Reply deadline expired"}; last reply read answered ${lastError}`);
+  return error;
+}
+
 async function readReply(plane: PlaneConnection, target: Target, kind: SetupFinalAgent, marker: string,
   signal: AbortSignal, wait: (signal: AbortSignal) => Promise<void>, evidence: ServerMessage[]): Promise<ServerMessage> {
   if (target.sessionId === null) throw new Error("Agent has no session.");
@@ -327,13 +337,7 @@ async function readReply(plane: PlaneConnection, target: Target, kind: SetupFina
       await wait(signal);
     }
   } catch (error) {
-    // eslint-disable-next-line preserve-caught-error -- readReply keeps vendor causes out of the public diagnostic.
-    if (signal.aborted && disconnected) {
-      const agent = plane.history().findLast((message): message is AgentStateMessage => message.type === "agent.state" && sameTarget(message, target));
-      throw new SetupCheckFailure("uncertain", "machine-not-connected", `Machine ${target.nodeId} is not connected. ${agent?.name ?? target.agentId} may still be running.`);
-    }
-    if (signal.aborted && lastError !== undefined) throw new Error(`${error instanceof Error ? error.message : "Reply deadline expired"}; last reply read answered ${lastError}`);
-    throw error;
+    throw replyReadFailure(error, signal, lastError, disconnected, plane, target);
   }
 }
 
