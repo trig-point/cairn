@@ -1508,7 +1508,9 @@ export class LaneReservations {
     if (check !== undefined && (check.paneId !== paneId || check.generation !== launch?.generation)) return false;
     if (launch?.management === 1 && check?.operatorConfirmed !== true) return false;
     const endLaunch = launch === undefined ? undefined : () => {
-      const clearSlot = retired || launch.armed === 0 || (check?.pane === "missing" && launch.generation === this.#launchGeneration?.(nodeId));
+      const waiting = (JSON.parse(launch.record) as AgentLaunchRecord).waitingStart !== undefined;
+      const provenGone = launch.terminalId !== null && check?.pane === "missing" && launch.generation === this.#launchGeneration?.(nodeId);
+      const clearSlot = waiting ? provenGone : retired || launch.armed === 0 || (check?.pane === "missing" && launch.generation === this.#launchGeneration?.(nodeId));
       if (!this.launches.end(launch, paneId ?? null, clearSlot)) throw new ReservationRefused("Launch changed");
     };
     if (target !== undefined) this.recordRelease(target.row, operator, undefined, endLaunch, launch?.management === 1);

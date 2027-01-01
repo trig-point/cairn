@@ -205,6 +205,7 @@ void test("waiting start recovery keeps one start per source and remembers how i
     { name: "second ID", duplicate: true },
     { name: "empty shell", state: "live" },
     { name: "replaced terminal", state: "replaced" },
+    { name: "terminal gone", state: "gone" },
     { name: "folder refusal", refusal: AGENT_SWITCH_REFUSALS.folderUnavailable },
     { name: "repository refusal", refusal: EXPECTED_REPOSITORY_REFUSALS.otherRepository },
   ] as const;
@@ -253,14 +254,20 @@ void test("waiting start recovery keeps one start per source and remembers how i
         assert.ok(pool.launches.recoverable(SPAWN_NODE_ID).some(launch => launch.id === replacementId), row.name);
         const list = { outcome: "ok", result: { terminals: [], panes: [{ paneId: "pane-1", state: row.state }] } } as const;
         harness.dispatcher.queue("terminal.list", list);
-        const wait = harness.authority.waitForCurrentFenceAcknowledgement.bind(harness.authority);
-        harness.authority.waitForCurrentFenceAcknowledgement = nodeId => {
-          const pending = wait(nodeId);
-          acknowledgeFence(harness);
-          return pending;
-        };
-        harness.dispatcher.queue("terminal.list", list);
-        harness.dispatcher.queue("pane.occupancy", { outcome: "ok", result: { status: "empty", agentRecord: "absent" } });
+        if (row.state !== "gone") {
+          const wait = harness.authority.waitForCurrentFenceAcknowledgement.bind(harness.authority);
+          harness.authority.waitForCurrentFenceAcknowledgement = nodeId => {
+            const pending = wait(nodeId);
+            acknowledgeFence(harness);
+            return pending;
+          };
+          harness.dispatcher.queue("terminal.list", list);
+          harness.dispatcher.queue("pane.occupancy", { outcome: "ok", result: { status: "empty", agentRecord: "absent" } });
+          assert.deepEqual(await handler.startWaiting(replacementId, source, "codex"), { kind: "wait", reason: "Waiting agent unconfirmed" }, row.name);
+          assert.partialDeepStrictEqual(pool.launches.read(replacementId), { phase: "uncertain", held: 0 });
+          assert.equal(harness.dispatcher.actions.includes("agent.start"), false);
+          return;
+        }
       }
       const expected = { kind: "refused", reason: "refusal" in row ? row.refusal : "Replacement launch ended" };
       assert.deepEqual(await handler.startWaiting(replacementId, source, "codex"), expected, row.name);

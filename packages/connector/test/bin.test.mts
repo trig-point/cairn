@@ -2816,6 +2816,14 @@ void test("the trust seeder completes onboarding only with a Claude gateway", as
       const seed = createTrustSeeder(config);
       assert.equal(await seed({ kind: "codex", workingDirectory: elsewhere }), "outside-spawn-root");
       assert.equal(await seed({ kind: "codex", workingDirectory: elsewhere, readTrusted: true }), "already-trusted");
+      const paneCodexHome = join(home, "pane-codex");
+      await mkdir(paneCodexHome);
+      const paneConfig = join(paneCodexHome, "config.toml");
+      await writeFile(paneConfig, `[projects.${JSON.stringify(elsewhere)}]\ntrust_level = "untrusted"\n`);
+      const paneRequest = { kind: "codex", workingDirectory: elsewhere, readTrusted: true, checkOnly: true, codexHome: paneCodexHome } as const;
+      assert.equal(await seed(paneRequest), "outside-spawn-root");
+      await writeFile(paneConfig, `[projects.${JSON.stringify(elsewhere)}]\ntrust_level = "trusted"\n`);
+      assert.equal(await seed(paneRequest), "already-trusted");
     }
   } finally {
     if (previousHome === undefined) delete process.env.HOME;

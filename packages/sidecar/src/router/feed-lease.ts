@@ -1,3 +1,4 @@
+import type { AgentLaunchRecord } from "../feed/launch-records.ts";
 import type { operatorStartRole } from "../director-role.ts";
 import type { MonotonicClock } from "@cairn/herdr-client";
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
@@ -165,7 +166,7 @@ export type FeedLeaseRouterControllerOptions = Readonly<{
   orchestratorStop?: OrchestratorStop;
   startRelease?: (Pick<LaneReservations, "previewStartRelease" | "releaseStart"> & Partial<Pick<LaneReservations, "launchForRelease" | "startEnded">>) | undefined;
   listStuckStarts?: LaneReservations["listStuckStarts"] | undefined;
-  checkStartPane?: (nodeId: string, paneId: string, fence?: boolean, generation?: number) => Promise<"live" | "missing" | "unknown">;
+  checkStartPane?: (nodeId: string, paneId: string, fence?: boolean, generation?: number, terminalId?: string | null) => Promise<"live" | "missing" | "unknown">;
   answerHandler?: QuestionAnswerHandler;
   directoryListingPort?: DirectoryListingPort;
   directoryResolverPort?: DirectoryResolverPort;
@@ -2179,6 +2180,15 @@ export class FeedLeaseRouterController {
     return this.startRelease?.startEnded?.(nodeId, startAttemptId) === true ? "Start already ended" : "Reservation unavailable";
   }
 
+  private async checkReleasePane(nodeId: string, before: ReturnType<LaneReservations["previewStartRelease"]>,
+    launch: ReturnType<LaneReservations["launchForRelease"]>, requiresPaneProof: boolean): Promise<"live" | "missing" | "unknown"> {
+    const waiting = launch !== undefined && (JSON.parse(launch.record) as AgentLaunchRecord).waitingStart !== undefined;
+    const terminalId = waiting ? launch.terminalId : null;
+    return before?.paneId !== undefined && !(waiting && terminalId === null)
+      ? await this.checkStartPane?.(nodeId, before.paneId, launch?.management === 1 && !requiresPaneProof, launch?.generation, terminalId) ?? "unknown"
+      : "unknown";
+  }
+
   private async releaseStartReservation(message: AgentSpawnReleaseMessage, context: RouterHandlerContext): Promise<void> {
     const { requestId, nodeId, startAttemptId, confirmed, confirmationToken } = message;
     const current = () => isLiveOperator(context) || isLiveAutomation(context);
@@ -2193,9 +2203,7 @@ export class FeedLeaseRouterController {
       context.send({ type: "error", requestId, code: "unauthorized", message: "Operator confirmation required" });
       return;
     }
-    const pane = before?.paneId !== undefined
-      ? await this.checkStartPane?.(nodeId, before.paneId, launch?.management === 1 && !requiresPaneProof, launch?.generation) ?? "unknown"
-      : "unknown";
+    const pane = await this.checkReleasePane(nodeId, before, launch, requiresPaneProof);
     if (!this.requireCurrent(requestId, context, current())) return;
     const reservation = this.startRelease?.previewStartRelease(nodeId, startAttemptId);
     if (reservation === undefined || JSON.stringify(before) !== JSON.stringify(reservation)

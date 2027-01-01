@@ -1547,7 +1547,7 @@ void test("load-timer recovery clears the slot after an operator releases a laun
 
 void test("launch recovery keeps a waiting replacement whose terminal moved", async context => {
   context.mock.timers.enable({ apis: ["setInterval"] });
-  for (const status of ["occupied", "unknown", "empty", "reidentified", "replaced", "replaced-empty", "replaced-live"] as const) {
+  for (const status of ["occupied", "unknown", "empty", "reidentified", "replaced", "replaced-empty", "replaced-live", "pending-line", "gone", "pending-gone"] as const) {
   await withLocalWorld(async world => {
     const composed = await composeWith(world, [world.remoteRow]);
     const database = new DatabaseSync(`${world.statePath}.lane-attempts.sqlite`);
@@ -1561,6 +1561,7 @@ void test("launch recovery keeps a waiting replacement whose terminal moved", as
     const replacementId = crypto.randomUUID();
     launches.arm(launch, "old-pane", replacementId);
     launches.finish(launch);
+    if (status !== "pending-line" && status !== "pending-gone") launches.live(launch, "old-pane", "new-terminal", replacementId);
     if (status === "reidentified") {
       const otherSource = { ...source, cairnAgentId: crypto.randomUUID() };
       const other = launches.transaction(() => launches.insert(crypto.randomUUID(), { nodeId: REMOTE_NODE_ID, generation: 1, management: false },
@@ -1582,11 +1583,12 @@ void test("launch recovery keeps a waiting replacement whose terminal moved", as
           if (frame.action === "terminal.list" || frame.action === "pane.occupancy") reads.push(frame);
           if (frame.action === "terminal.list") socket.send(serializeFrame({ type: "connector.action.reply", requestId: frame.requestId,
             action: frame.action, outcome: "ok", result: { terminals: [], panes: [
-              status === "replaced-live" && reads.filter(read => read.type === "connector.action.request" && read.action === "terminal.list").length > 1
+              status === "gone" || status === "pending-gone" ? { paneId: "old-pane", state: "gone" } :
+              (status === "pending-line" || status === "replaced-live" && reads.filter(read => read.type === "connector.action.request" && read.action === "terminal.list").length > 1)
                 ? { paneId: "old-pane", state: "live" } : status.startsWith("replaced") ? { paneId: "old-pane", state: "replaced" } :
                 { paneId: "old-pane", state: "gone", movedTo: { paneId: "moved-pane", workspaceId: "workspace" } }] } }));
           if (frame.action === "pane.occupancy") socket.send(serializeFrame({ type: "connector.action.reply", requestId: frame.requestId,
-            action: frame.action, outcome: "ok", result: { status: status === "reidentified" || status === "replaced" ? "occupied" : status === "replaced-empty" || status === "replaced-live" ? "empty" : status } }));
+            action: frame.action, outcome: "ok", result: { status: status === "reidentified" || status === "replaced" ? "occupied" : status === "replaced-empty" || status === "replaced-live" || status === "pending-line" ? "empty" : status } }));
         },
       });
       const agents = status === "reidentified" ? [{ terminal_id: "changed-terminal", pane_id: "moved-pane", workspace_id: "workspace",
@@ -1605,12 +1607,13 @@ void test("launch recovery keeps a waiting replacement whose terminal moved", as
         return;
       }
       assert.partialDeepStrictEqual(reads[0], { action: "terminal.list", payload: { panes: [{ paneId: "old-pane", terminalId: "new-terminal" }] } });
+      const gone = status === "gone" || status === "pending-gone";
       await waitForCondition(() => {
         context.mock.timers.tick(DEFAULT_CONNECTOR_UPLINK_KEEPALIVE_INTERVAL_MILLISECONDS);
-        return launches.read(launch.id)?.held === 0 || (status !== "empty" && status !== "replaced-empty" && reads.length >= (status === "replaced-live" ? 4 : 3));
+        return launches.read(launch.id)?.held === 0 || (!gone && reads.length >= 4);
       }, "recovery result");
-      assert.partialDeepStrictEqual(reads[1], { action: "pane.occupancy", payload: { paneId: status.startsWith("replaced") ? "old-pane" : "moved-pane" } });
-      assert.equal(launches.read(launch.id)?.held, status === "empty" || status === "replaced-empty" ? 0 : 1, status);
+      if (!gone) assert.partialDeepStrictEqual(reads[1], { action: "pane.occupancy", payload: { paneId: status.startsWith("replaced") || status === "pending-line" ? "old-pane" : "moved-pane" } });
+      assert.equal(launches.read(launch.id)?.held, gone ? 0 : 1, status);
     } finally {
       remote?.socket.terminate();
       database.close();

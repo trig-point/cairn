@@ -1600,8 +1600,7 @@ export async function checkWaitingLaunchPane(authority: MachineAuthorityRegistry
   if (occupancy === "occupied") return "live";
   if (occupancy !== "empty") return "unknown";
   const after = await readTerminal();
-  return after === undefined || (after.movedTo?.paneId ?? pane.paneId) !== currentPaneId
-    || (terminal.state === "replaced" && terminal.movedTo === undefined && after.state === "live") ? "unknown" : "missing";
+  return after?.state === "gone" && after.movedTo === undefined ? "missing" : "unknown";
 }
 
 // A member below 61 would drop the field and start in whatever the folder holds.

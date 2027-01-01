@@ -513,7 +513,7 @@ export type ActionExecutorOptions = Readonly<{
    * leaves every agent.start unseeded and its reply without the outcome field.
    */
   seedTrust?: (
-    request: Readonly<{ kind: string; workingDirectory: string; permissionMode?: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>["payload"]["permissionMode"]; pinnedClaudeEnvironment?: NodeJS.ProcessEnv; readTrusted?: true; checkOnly?: true }>,
+    request: Readonly<{ kind: string; workingDirectory: string; permissionMode?: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>["payload"]["permissionMode"]; pinnedClaudeEnvironment?: NodeJS.ProcessEnv; codexHome?: string; readTrusted?: true; checkOnly?: true }>,
   ) => Promise<TrustSeedOutcome>;
   switchClaudeSessions?: (() => Promise<ReadonlyMap<number, string> | undefined>) | undefined;
   /** The conversation this agy holds the lock of; undefined where it cannot be read. */
@@ -8573,8 +8573,8 @@ export class ActionExecutor {
     const verifyRoute = verifyMuse ?? probe?.verify;
     const beforeWrite = request.payload.waitingStart === undefined ? verifyRoute : async () => {
       await verifyRoute?.();
-      await this.checkWaitingTrust(entry, request);
       if (kind === "codex") await this.checkWaitingHookTrust(entry, probe, args, launchArgs);
+      else await this.checkWaitingTrust(entry, request);
     };
     const result = await this.writeFallbackStart(entry, request, launch, { args: unaskedArgs ?? args, firstArgs: launchArgs }, resumeSessionId, fallback, beforeWrite);
     if (kind === "claude") this.onDiagnostic(noHookTrustBypass("Claude launch").message);
@@ -8821,6 +8821,7 @@ export class ActionExecutor {
       : entry.request.action === "agent.start" ? await this.resolvePaneExecutable(entry, entry.request.payload.paneId, "codex") : undefined;
     const check = this.identities?.codexHookTrust;
     if (target?.context === undefined || check === undefined) throw switchRefusal("codexHooksReview");
+    if (entry.request.action === "agent.start") await this.checkWaitingTrust(entry, entry.request, target.context.environment.CODEX_HOME);
     const decision = await check({ ...target.context, executable: target.executable }, args, entry.abort.signal,
       entry.deadline.remainingMs() - LAUNCH_ROUTE_REPLY_RESERVE_MS, this.clock);
     if (decision.reviewNotNeeded !== true || decision.flags.includes(CODEX_HOOK_TRUST_BYPASS_FLAG)
@@ -10246,15 +10247,24 @@ export class ActionExecutor {
     return waitingTrust ?? (profile === undefined ? await this.seedWorkspaceTrust(request) : "already-trusted");
   }
 
-  private async checkWaitingTrust(entry: PendingAction, request: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>): Promise<"already-trusted" | undefined> {
+  private async checkWaitingTrust(entry: PendingAction, request: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>,
+    codexHome?: string): Promise<"already-trusted" | undefined> {
     const { kind, paneId, workingDirectory, permissionMode, waitingStart } = request.payload;
     if (waitingStart === undefined) return undefined;
     let folder: unknown;
     const terminalId = await this.readPaneTerminalId(entry, paneId, pane => { folder = pane.cwd; });
     if (terminalId !== waitingStart.terminalId || workingDirectory === undefined || workingDirectory !== folder) throw switchRefusal("folderUnavailable");
     const reason = kind === "codex" ? "codexTrust" : kind === "muse" ? "museTrust" : "trust";
+    if (kind === "codex" && codexHome === undefined) {
+      const probe = this.platform === "win32" ? await this.checkCodexVersion(entry, { kind, pinned: undefined, paneId,
+        terminalId, daemonIdentity: this.daemonSocketIdentity() }) : undefined;
+      const target = this.platform === "win32" ? await this.paneReadingTarget(probe) : await this.resolvePaneExecutable(entry, paneId, "codex");
+      codexHome = target?.context?.environment.CODEX_HOME;
+    }
+    if (kind === "codex" && (codexHome === undefined || !(this.platform === "win32" ? win32.isAbsolute(codexHome) : isAbsolute(codexHome)))) throw switchRefusal(reason);
     const outcome = await this.switchCheck(reason, async () => await this.seedTrust?.({
-      kind, workingDirectory, checkOnly: true, readTrusted: true, ...(permissionMode === undefined ? {} : { permissionMode }),
+      kind, workingDirectory, checkOnly: true, readTrusted: true, ...(codexHome === undefined ? {} : { codexHome }),
+      ...(permissionMode === undefined ? {} : { permissionMode }),
     }));
     if (outcome !== "already-trusted") throw switchRefusal(reason);
     return outcome;
