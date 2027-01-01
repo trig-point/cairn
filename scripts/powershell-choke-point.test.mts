@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { Linter, RuleTester, type Rule } from "eslint";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -50,6 +50,19 @@ tester.run("cairn/powershell-choke-point", rule, {
     // A new direct PowerShell start in a file with no allowance.
     unallowed('spawn("powershell.exe", ["-NoProfile"], { windowsHide: true });', 1),
   ],
+});
+
+void it("tracked work settings share one host connection", () => {
+  const file = "packages/cli/src/tracked-work-items.ts";
+  const linter = new Linter();
+  collected.length = 0;
+  linter.verify(readFileSync(at(file), "utf8"), {
+    files: ["**/*.ts"], languageOptions: { parser: typescriptEslint.parser },
+    plugins: { cairn: { rules: { "powershell-choke-point": rule } } },
+    rules: { "cairn/powershell-choke-point": ["error", options({ guarded: { "packages/cli/src/setup-plane-client.ts#loadHostPlaneEndpoint": launcher } })[0]] },
+  }, at(file));
+  const report = collected.find((entry) => entry.file === file);
+  assert.equal(report?.sites.filter((site) => site.what === "loadHostPlaneEndpoint").length, 1);
 });
 
 void it("regenerates the guarded export and caller count for an overloaded native-file wrapper", async () => {

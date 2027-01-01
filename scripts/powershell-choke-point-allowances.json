@@ -3890,8 +3890,8 @@
       "reason": "runTrackedWorkItems in runTrackedWorkCommand"
     },
     "packages/cli/src/tracked-work-items.ts": {
-      "count": 2,
-      "reason": "boardSetting in runTrackedWorkItems; loadHostPlaneEndpoint in boardSetting"
+      "count": 5,
+      "reason": "boardSetting in runTrackedWorkItems; loadHostPlaneEndpoint in sendHostSetting; sendHostSetting in boardSetting; sendHostSetting in workflowSetting; workflowSetting in runTrackedWorkItems"
     },
     "packages/cli/src/tunnel-strays.ts": {
       "count": 2,
