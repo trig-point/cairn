@@ -414,6 +414,16 @@ void test("a second Gemini completion preserves idle while waiting for a fresh r
       assert.deepEqual([screen?.state, screen?.unknownReason], ["unknown", "screen-unreadable"]);
       assert.equal(live.consumer.inputUnconfirmedForAgent(LANE_NODE, lane.terminal_id), true);
       assert.equal(live.texts().length, 0);
+      await clock.advance(QUESTION_DISCOVERY_SCHEDULE_MS[1]!);
+      reader.settleOldest(geminiEmpty); await clock.flush();
+      assert.equal(live.consumer.inputUnconfirmedForAgent(LANE_NODE, lane.terminal_id), false);
+      assert.equal(live.texts().length, 1);
+      assert.match(live.texts()[0]!, /finished its turn/u);
+      reader.screens.set(lane.pane_id, geminiEmpty);
+      reader.manual = false;
+      live.list(turn(2), gemini);
+      await clock.flush();
+      assert.equal(live.texts().length, 1);
     } finally { unsubscribe(); live.close(); }
   });
 });
