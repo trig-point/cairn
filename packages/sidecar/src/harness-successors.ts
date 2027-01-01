@@ -59,14 +59,18 @@ function sessionOf(identity: Identity): string {
 
 const empty: readonly SavedLink[] = [];
 const cache = new WeakMap<DatabaseSync, { version: StatementSync; read: StatementSync; stamp?: string; snapshot?: string; rows: readonly SavedLink[] }>();
+const unread = new WeakSet<DatabaseSync>();
+const owns = (identity: Identity, key: string) => refKey(identity.ref) === key || refKey(identity.sessionRef) === key;
+const sameIdentity = (left: Identity, right: Identity) => refKey(left.ref) === refKey(right.ref)
+  || ((left.ref.kind === "session" || right.ref.kind === "session") && refKey(left.sessionRef) === refKey(right.sessionRef));
 
 function chain(rows: readonly SavedLink[], start: SavedLink): SavedLink[] {
   const steps: SavedLink[] = [];
   let next: SavedLink | undefined = start;
   while (next !== undefined && next.successor !== null && !steps.includes(next)) {
     steps.push(next);
-    const key = refKey(next.successor.ref);
-    next = rows.find(row => refKey(row.predecessor.ref) === key || refKey(row.predecessor.sessionRef) === key);
+    const successor = next.successor;
+    next = rows.find(row => row.successor !== null && sameIdentity(row.predecessor, successor));
   }
   return next === undefined || next.successor === null ? steps : [...steps, next];
 }
@@ -91,29 +95,38 @@ function load(records: ReturnType<StatementSync["all"]>, report: (error: Error) 
 }
 
 export function harnessSuccessors(database: () => DatabaseSync | undefined, report: (error: Error) => void = console.error) {
+  let openFailed = false;
   const links = (): readonly SavedLink[] => {
+    let db: DatabaseSync | undefined;
     try {
-      const db = database();
+      db = database();
+      openFailed = false;
       if (db === undefined) return empty;
       let saved = cache.get(db);
       if (saved === undefined) {
-        saved = { version: db.prepare("SELECT data_version || ':' || total_changes() AS stamp FROM pragma_data_version"),
+        saved = { version: db.prepare("SELECT data_version || ':' || schema_version || ':' || total_changes() AS stamp FROM pragma_data_version, pragma_schema_version"),
           read: db.prepare("SELECT id, record, successor_link FROM harness_switches"), rows: empty };
         cache.set(db, saved);
       }
       const stamp = String(saved.version.get()?.stamp);
-      if (stamp === saved.stamp) return saved.rows;
+      if (stamp === saved.stamp) { unread.delete(db); return saved.rows; }
       const records = saved.read.all(), snapshot = JSON.stringify(records);
       const rows = snapshot === saved.snapshot ? saved.rows : load(records, report);
       if (!db.isTransaction) Object.assign(saved, { rows, snapshot, stamp });
+      unread.delete(db);
       return rows;
-    } catch (cause) { report(new Error("Could not read harness switches", { cause })); return empty; }
+    } catch (cause) {
+      if (db === undefined ? !openFailed : !unread.has(db)) report(new Error("Could not read harness switches", { cause }));
+      if (db === undefined) openFailed = true;
+      else unread.add(db);
+      return empty;
+    }
   };
 
   function matches(rows: readonly SavedLink[], ref: LookupRef, child?: StableRef): SavedLink[] {
     if (ref.kind === "legacy-session") return rows.filter(({ predecessor }) => predecessor.ref.node === ref.node && sessionOf(predecessor) === ref.value);
     const key = refKey(ref);
-    return rows.filter(({ predecessor, children }) => refKey(predecessor.ref) === key || refKey(predecessor.sessionRef) === key
+    return rows.filter(({ predecessor, children }) => owns(predecessor, key)
       || (child !== undefined && children.some(candidate => refKey(candidate) === refKey(child)) && legacyRefs(predecessor).some(candidate => refKey(candidate) === key)));
   }
 
@@ -134,7 +147,12 @@ export function harnessSuccessors(database: () => DatabaseSync | undefined, repo
 
   return {
     successor: (reference: LookupRef, child?: StableRef) => follow(links(), reference, child),
-    pending: (reference: LookupRef) => matches(links(), reference).some(row => row.successor === null),
+    pending(reference: LookupRef) {
+      const rows = links(), current = follow(rows, reference);
+      return (current === undefined ? matches(rows, reference)
+        : rows.filter(({ predecessor }) => sameIdentity(predecessor, current)))
+        .some(row => row.successor === null);
+    },
     predecessors: (reference: StableRef) => predecessors([refKey(reference)]),
     inboxPredecessors: (keys: readonly string[]) => predecessors(keys).map(refKey),
   };

@@ -1671,7 +1671,7 @@ async function composeStartedSidecar(
   let readSwitchDatabase: ReturnType<typeof operatorAskDisposition>["openDatabase"] = () => undefined;
   const successors = harnessSuccessors(() => readSwitchDatabase(), diagnostics);
   let readDesignatedDirector: () => DirectorDesignation | null = () => {
-    const designation = configuredUplink === undefined ? null : readStoredDirectorDesignation(asksPath);
+    const designation = configuredUplink === undefined ? null : readStoredDirectorDesignation(asksPath, diagnostics);
     readDesignatedDirector = () => designation;
     return designation;
   };

@@ -143,7 +143,9 @@ export class PullRequestAgents {
     const names = this.#names(), kept = keptUnder(pull, names), entry = this.#entry(kept);
     const saved = this.#store().prepare("SELECT family FROM pull_request_author_families WHERE repository IN (SELECT value FROM json_each(?)) AND number = ?")
       .all(JSON.stringify((names.linkOf(pull.repository)?.names ?? [kept.repository]).map(oneCase)), kept.number).map(row => String(row.family));
-    return [...new Set([...saved, ...entry ? authorFamilies(entry, listed(this.#currentEntry(entry), this.#options.fleet().roster)?.message) : []])];
+    const current = entry === undefined ? undefined : this.#currentEntry(entry);
+    return [...new Set([...saved, ...entry ? authorFamilies(entry) : [],
+      ...current ? authorFamilies(current, listed(current, this.#options.fleet().roster)?.message) : []])];
   }
 
   #currentEntry(entry: Entry): Entry {

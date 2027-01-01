@@ -130,6 +130,8 @@ void test("a queued parent message waits for its successor to appear in the comp
   };
   assert.equal(recheck(successor), "yes");
   lane.parent = "different-orch";
+  lane.sessionLink = true;
+  world.agents.push({ name: lane.parent, node: parent.node });
   assert.deepEqual(recheck(successor), { refused: "your parent changed. Send it again" });
 });
 

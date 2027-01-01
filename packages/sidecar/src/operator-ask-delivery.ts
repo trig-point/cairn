@@ -157,6 +157,8 @@ export function askAnswerDelivery(
     const ref = follows(node, target)?.ref ?? refOf(node, target);
     return ref === undefined ? undefined : JSON.stringify([ref.node, ref.kind, ref.value]);
   };
+  const sameAfterSwitch = (node: string, target: AskTarget | undefined, otherNode: string, other: AskTarget | undefined) =>
+    (follows(node, target) !== undefined || follows(otherNode, other) !== undefined) && identity(node, target) === identity(otherNode, other);
   async function attempt(
     ask: Parameters<AskDelivery["send"]>[0], target: ActiveTarget, lifetime: AbortSignal, current: () => boolean,
     saveRetryState: Parameters<AskDelivery["send"]>[3], onLateDelivery: (result: DeliveryResult) => void,
@@ -241,10 +243,13 @@ export function askAnswerDelivery(
     onError,
     copiesCrew,
     plan(ask, designation) {
-      const plan = planAnswer(feed, ask, designation, copiesCrew(ask.crew));
-      const posting = identity(ask.machine, ask.target);
-      const sameRecipient = posting !== undefined && plan.directorDelivery?.machine !== undefined
-        && posting === identity(plan.directorDelivery.machine, plan.directorDelivery.target);
+      const director = designation === null ? undefined : switches?.successor(designation.ref);
+      const plan = planAnswer(feed, ask, director === undefined || designation === null ? designation : { ...designation, ref: director.ref }, copiesCrew(ask.crew));
+      const copy = plan.directorDelivery;
+      const sameRecipient = copy?.machine !== undefined && sameAfterSwitch(ask.machine, ask.target, copy.machine, copy.target);
+      if (copy !== undefined && copy.target === undefined && designation !== null && switches?.pending(designation.ref) === true) {
+        plan.directorDelivery = { ...copy, retryableDelivery: true, pendingDesignation: designation };
+      }
       return { ...plan, ...(follows(ask.machine, ask.target) === undefined ? {} : { target: ask.target, delivery: "sending",
         deliveryReason: undefined, retryableDelivery: undefined }), ...(sameRecipient ? { directorDelivery: undefined } : {}) };
     },
@@ -293,7 +298,7 @@ export function askAnswerDelivery(
         return { delivery: "not-delivered", deliveryReason: `Answer delivery is not supported for ${original.agentKind ?? "this agent"}` };
       }
       const recipientKey = identity(recipientMachine, recipient);
-      const sameAsPosting = () => director && recipientKey !== undefined && identity(ask.machine, ask.target) === recipientKey;
+      const sameAsPosting = () => director && sameAfterSwitch(recipientMachine, recipient, ask.machine, ask.target);
       if (sameAsPosting()) return { delivery: "not-delivered", deliveryReason: "Same recipient as posting agent", retryableDelivery: false };
       const current = () => !lifetime.aborted && identity(recipientMachine, recipient) === recipientKey && !sameAsPosting()
         && activeTarget(feed, machine, effective, original.occurrenceId)?.paneId === original.paneId && rebind(currentOwner(ask.machine));

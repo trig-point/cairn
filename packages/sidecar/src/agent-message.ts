@@ -180,7 +180,7 @@ const sameRef = (left: WireRef, right: WireRef): boolean =>
 
 /**
  * Asked right before typing. Who may write was decided when the message was sent, so only two facts stop it: a hidden
- * pane, and for --parent a listed sender whose link of the same kind now names another parent.
+ * pane, and for --parent a listed sender whose link now names another parent.
  */
 export function mayStillType(fleet: Pick<Fleet, "feed" | "hidden" | "successor">, message: SavedAgentMessage,
   target?: Readonly<{ nodeId: string; occurrenceId: string }>): MayWrite {
@@ -197,10 +197,12 @@ export function mayStillType(fleet: Pick<Fleet, "feed" | "hidden" | "successor">
   const parent = resolveFleetParentRef(agents, listed.parentRef);
   if (parent !== undefined && sameAgent(message.target as unknown as MessageAgent, parent)) return "yes";
   const observed = fleetParentRefToWire(listed.parentRef);
+  if (sameRef(observed, sender.parentRef)) return "yes";
   const child = refOf(sender);
-  const link = fleet.successor?.(observed, child)?.ref ?? observed;
-  const before = fleet.successor?.(sender.parentRef, child)?.ref ?? sender.parentRef;
-  return link.kind !== before.kind || sameRef(link, before) ? "yes" : { refused: "your parent changed. Send it again" };
+  const link = fleet.successor?.(observed, child)?.ref;
+  const before = fleet.successor?.(sender.parentRef, child)?.ref;
+  if (link === undefined && before === undefined && observed.kind !== sender.parentRef.kind) return "yes";
+  return sameRef(link ?? observed, before ?? sender.parentRef) ? "yes" : { refused: "your parent changed. Send it again" };
 }
 
 type Send = Readonly<{

@@ -88,6 +88,40 @@ const childRef = { kind: "session", node: CHILD_NODE, value: JSON.stringify(["co
 const asParent = (ref: NonNullable<RawAgentSnapshot["parent_link"]>["ref"]) => ({ parent_link: { ref, label: ref.value } });
 const namedParent = { parent_node: nameRef.node, parent_name: nameRef.value };
 
+for (const condition of ["an abandoned attempt", "a middle session reference", "a rolled-back handover", "an unreadable table"] as const) {
+  void test(`successor lookup handles ${condition}`, async context => {
+    const folder = await mkdtemp(join(tmpdir(), "successor-reader-"));
+    const db = openAsks(join(folder, "asks.sqlite"));
+    context.after(async () => { db.close(); await rm(folder, { recursive: true, force: true }); });
+    const reports: Error[] = [];
+    const { successor } = harnessSuccessors(() => db, error => reports.push(error));
+    const identity = (ref: typeof firstParent) => ({ ref, sessionRef: { kind: "session" as const, node: ref.node,
+      value: JSON.stringify(["codex", ref.value]) } });
+    const middle = identity(secondParent);
+    const insert = (id: string, from: ReturnType<typeof identity> | { ref: typeof middle.sessionRef; sessionRef: typeof middle.sessionRef }, to: typeof firstParent | null) =>
+      db.prepare("INSERT INTO harness_switches VALUES (?, ?, ?, ?)").run(id, from.ref.value,
+        JSON.stringify({ predecessor: from, children: [] }), to === null ? null : JSON.stringify(identity(to)));
+    insert("first", identity(firstParent), secondParent);
+    if (condition === "an abandoned attempt") insert("abandoned", middle, null);
+    if (condition === "a rolled-back handover") db.exec("BEGIN IMMEDIATE");
+    insert("second", condition === "a middle session reference" ? { ...middle, ref: middle.sessionRef } : middle, lastParent);
+    assert.deepEqual(successor(firstParent)?.ref, lastParent);
+    if (condition === "a rolled-back handover") {
+      db.exec("ROLLBACK");
+      assert.deepEqual(successor(firstParent)?.ref, secondParent);
+    }
+    if (condition !== "an unreadable table") return;
+    for (let episode = 1; episode <= 2; episode++) {
+      db.exec("ALTER TABLE harness_switches RENAME TO hidden_switches");
+      assert.equal(successor(firstParent), undefined);
+      assert.equal(successor(secondParent), undefined);
+      assert.equal(reports.length, episode);
+      db.exec("ALTER TABLE hidden_switches RENAME TO harness_switches");
+      assert.deepEqual(successor(firstParent)?.ref, lastParent);
+    }
+  });
+}
+
 for (const condition of ["cycle", "damaged row", "same name on one chain", "unrelated database write"] as const) {
   void test(`the successor reader isolates ${condition} from other links`, async context => {
     const folder = await mkdtemp(join(tmpdir(), "switch-rows-"));

@@ -103,12 +103,14 @@ void test("an operator ask link leads to a durable crew answer and withdrawn ask
       harnessSuccessors(() => asks.openDatabase()));
   let configuredCrews = listedCrews;
   const imageErrors: string[] = [];
+  const switchErrors: string[] = [];
   const answerDelivery = createAnswerDelivery();
   let beforeSend = () => {};
   // The test awaits the promise the disposition awaits, so its settle has run by then.
   const delivery: AskDelivery = { ...answerDelivery, plan: (...args) => answerDelivery.plan(...args),
     onError: error => {
       if (error.message.startsWith("Answer image ")) imageErrors.push(error.message);
+      else if (error.message === "Could not read harness switches") switchErrors.push(error.message);
       else answerDelivery.onError(error);
     },
     copiesCrew: crew => answerDelivery.copiesCrew(crew), send: (...args) => {
@@ -451,6 +453,25 @@ void test("an operator ask link leads to a durable crew answer and withdrawn ask
     }
   });
 
+  await context.test("a director in a new terminal keeps its copy without a switch", async () => {
+    const former = rawAgent("other");
+    const ref = { kind: "session", node: "member", value: '["claude","session-other"]' } as const;
+    source.emit(agentList([former]));
+    try {
+      await setDirector(ref);
+      const { ask } = await detail(member, { ...post, id: randomUUID(), pane: former.pane_id });
+      source.emit(agentList([{ ...former, pane_id: "pane-poster", terminal_id: "new-director-terminal" }]));
+      const before = writes.length;
+      await detail(operator, { action: "answer", id: ask.id, updatedAt: ask.updatedAt, answer: "Proceed" });
+      await sends.at(-1);
+      assert.deepEqual(writes.slice(before).map(write => write.paneId), ["pane-poster"]);
+      assert.equal((await detail(operator, { action: "get", id: ask.id })).ask.directorDelivery?.delivery, "delivered");
+    } finally {
+      await setDirector();
+      source.emit(agentList([rawAgent("poster"), rawAgent("other")]));
+    }
+  });
+
   await context.test("a refused director copy is retried without replaying the posting delivery", async () => {
     const { authority } = recordingAuthority({ requestId: "uplink", action: "agent.prompt", outcome: "refused",
       cause: "reply", reason: { code: "daemon-refused" } });
@@ -730,6 +751,12 @@ void test("an operator ask link leads to a durable crew answer and withdrawn ask
       JSON.stringify({ predecessor: { ref: directorRef, sessionRef: session }, children: [], replacement: successor }));
     try {
       assert.deepEqual((await designation()).designation?.ref, directorRef);
+      database.exec("ALTER TABLE harness_switches RENAME TO hidden_switches");
+      try {
+        assert.deepEqual((await designation()).designation?.ref, directorRef);
+        assert.deepEqual((await designation()).designation?.ref, directorRef);
+        assert.deepEqual(switchErrors, ["Could not read harness switches"]);
+      } finally { database.exec("ALTER TABLE hidden_switches RENAME TO harness_switches"); }
       database.prepare("UPDATE harness_switches SET successor_link = ? WHERE id = ?").run(JSON.stringify(successor), "director-handover");
       assert.deepEqual((await designation()).designation?.ref, successor.ref);
     } finally {
@@ -737,6 +764,49 @@ void test("an operator ask link leads to a durable crew answer and withdrawn ask
       directorSource.emit(agentList([]));
     }
   });
+
+  for (const destination of ["posting agent", "director copy"] as const) {
+    await context.test(`an in-between handover preserves the retry for the ${destination}`, async () => {
+      const posting = destination === "posting agent";
+      const first = { kind: "cairn", node: "member", value: randomUUID() } as const;
+      const firstSession = { kind: "session", node: first.node, value: '["claude","session-poster"]' } as const;
+      const middleSession = { kind: "session", node: directorRef.node, value: '["claude","session-other"]' } as const;
+      const nextRef = { ...directorRef, value: randomUUID() };
+      const middle = { ref: directorRef, sessionRef: middleSession, agentId: designated.terminal_id, name: "Middle" };
+      const next = { ...middle, ref: nextRef, name: "Successor" };
+      const database = asks.openDatabase()!;
+      const insert = database.prepare("INSERT INTO harness_switches VALUES (?, ?, ?, ?)");
+      source.emit(agentList([rawAgent("poster", { cairn_agent_id: first.value, cairn_agent_id_status: "bound" })]));
+      directorSource.emit(agentList([designated]));
+      await setDirector();
+      const { ask } = await detail(member, { ...post, crew: posting ? "solo" : "build", id: randomUUID(), pane: "pane-poster" });
+      if (posting) insert.run("first-switch", first.value, JSON.stringify({ predecessor: { ref: first, sessionRef: firstSession }, children: [] }), JSON.stringify(middle));
+      insert.run("middle-switch", directorRef.value, JSON.stringify({ predecessor: middle, children: [] }), null);
+      if (posting) submitPrompt = (...args) => {
+        directorSource.emit(agentList([]));
+        return Promise.reject(Object.assign(new Error("Pane gone"), { nothingTyped: true }));
+      };
+      else directorSource.emit(agentList([]));
+      try {
+        await detail(operator, { action: "answer", id: ask.id, updatedAt: ask.updatedAt, answer: "Proceed" });
+        await sends.at(-1);
+        const saved = (await detail(operator, { action: "get", id: ask.id })).ask;
+        assert.notEqual((posting ? saved : saved.directorDelivery)?.retryableDelivery, false);
+        database.prepare("UPDATE harness_switches SET successor_link = ? WHERE id = 'middle-switch'").run(JSON.stringify(next));
+        directorSource.emit(agentList([{ ...designated, cairn_agent_id: nextRef.value }]));
+        submitPrompt = recordWrite;
+        const before = writes.length;
+        await detail(operator, { action: "retry", id: ask.id });
+        await sends.at(-1);
+        assert.deepEqual(writes.slice(before).map(write => write.machine), [directorRef.node]);
+      } finally {
+        submitPrompt = recordWrite;
+        database.prepare("DELETE FROM harness_switches WHERE id IN ('first-switch', 'middle-switch')").run();
+        directorSource.emit(agentList([]));
+        source.emit(agentList([rawAgent("poster"), rawAgent("other")]));
+      }
+    });
+  }
 
   await context.test("a reused name cannot receive an answer for the original agent", async () => {
     const before = writes.length;

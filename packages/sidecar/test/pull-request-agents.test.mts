@@ -113,10 +113,11 @@ function host(context: TestContext) {
 }
 
 void test("a pull request follows a harness successor and keeps both author families", async context => {
-  const { world, ask, authors, stored, read, restart, asks } = host(context);
+  const { world, ask, authors, stored, restart, asks } = host(context);
   const first = agent("first");
   const second = agent("second", { node: "next-node" });
   second.message.agentKind = "codex";
+  second.message.model = "gemini-test";
   const identity = ({ nodeId, message }: AttributedAgentStateMessage) => ({
     ref: { kind: "cairn", node: nodeId, value: message.cairnAgentId }, name: message.name, agentId: message.agentId,
     sessionRef: { kind: "session", node: nodeId, value: JSON.stringify([message.agentKind, message.sessionId]) },
@@ -126,13 +127,15 @@ void test("a pull request follows a harness successor and keeps both author fami
   const predecessor = identity(first);
   asks.prepare("INSERT INTO harness_switches VALUES (?, ?, ?, ?)").run("switch", predecessor.ref.value ?? "missing",
     JSON.stringify({ predecessor, children: [] }), JSON.stringify(identity(second)));
-  world.roster = [second];
   restart();
+  world.roster = [];
+  assert.deepEqual(authors().sort(), ["anthropic", "openai"]);
+  world.roster = [second];
   assert.deepEqual(stored(40), ["worker", "second:named"]);
-  assert.deepEqual(await read(40), ["worker", "second:named"]);
+  world.listed(second.nodeId);
   world.roster = [];
   restart();
-  assert.deepEqual(authors().sort(), ["anthropic", "openai"]);
+  assert.deepEqual(authors().sort(), ["anthropic", "google", "openai"]);
 });
 
 void test("a lane counts for each pull request its ticket links, and for another ticket's once it is named", async (context) => {

@@ -33,8 +33,9 @@ const targetSchema = askSchema.pick({}).extend({ paneId: askSchema.shape.machine
   occurrenceId: askSchema.shape.machine.optional(), name: askSchema.shape.deliveryAgent, agentId: askSchema.shape.deliveryAgent,
   cairnAgentId: askSchema.shape.deliveryAgent, agentKind: askSchema.shape.deliveryAgent });
 const attemptDestination = askSchema.shape.machine.optional();
+const designationSchema = operatorAskResultSchema.shape.result.options[4].shape.designation;
 const directorSchema = askSchema.shape.directorDelivery.unwrap().extend({
-  target: targetSchema.optional(), updatedAt: askSchema.shape.updatedAt, attemptDestination,
+  target: targetSchema.optional(), updatedAt: askSchema.shape.updatedAt, attemptDestination, pendingDesignation: designationSchema.unwrap().optional(),
 });
 const storedAskSchema = askSchema.extend({ owner: askSchema.shape.machine, postHash: askSchema.shape.title.regex(/^[0-9a-f]{64}$/u),
   reviewMachine: askSchema.shape.machine.optional(),
@@ -86,7 +87,6 @@ export type DirectedPorts = Readonly<{
   /** The names of renamed repositories, for approvals of a review round. */
   repositoryNames?: (() => RepositoryNames) | undefined;
 }>;
-const designationSchema = operatorAskResultSchema.shape.result.options[4].shape.designation;
 export type DirectorDesignation = NonNullable<DirectorSnapshot["designation"]>;
 export type DirectorChange = Readonly<{ previous: DirectorDesignation | null; current: DirectorDesignation }>;
 export type AskTarget = NonNullable<StoredAsk["target"]>;
@@ -172,19 +172,19 @@ function migrateReviewClaims(db: DatabaseSync): void {
   db.exec("DROP INDEX IF EXISTS review_active_approvals; DROP INDEX IF EXISTS review_approvals");
 }
 
-function readDesignation(db: DatabaseSync): DirectorDesignation | null {
+function readDesignation(db: DatabaseSync, report?: AskDelivery["onError"]): DirectorDesignation | null {
   const row = db.prepare("SELECT record FROM director_designation WHERE id = 1").get();
   if (row === undefined) return null;
   const designation = designationSchema.parse(JSON.parse(String(row.record)));
   if (designation === null) return null;
-  const successor = harnessSuccessors(() => db).successor(designation.ref);
+  const successor = harnessSuccessors(() => db, report).successor(designation.ref);
   return successor === undefined ? designation : { ...designation, ref: successor.ref, label: successor.name };
 }
 
-export function readStoredDirectorDesignation(path: string): DirectorDesignation | null {
+export function readStoredDirectorDesignation(path: string, report?: AskDelivery["onError"]): DirectorDesignation | null {
   const db = openAsks(path);
   try {
-    return readDesignation(db);
+    return readDesignation(db, report);
   } finally {
     db.close();
   }
@@ -414,7 +414,7 @@ export function operatorAskDisposition(path: string, browserOrigin: string | Ask
   let db: DatabaseSync | undefined;
   let closed = !hosted;
   const store = () => db ??= openAsks(path);
-  const { successor } = harnessSuccessors(store);
+  const { successor } = harnessSuccessors(store, delivery?.onError);
   const configured = crews.configured ?? [];
   const holders: CrewHolders = name => crews.holders?.(name) ?? [];
   const readDirectedCrews = () => countingCrews(store(), configured, holders, successor);
@@ -572,7 +572,7 @@ export function operatorAskDisposition(path: string, browserOrigin: string | Ask
     if (operation.action !== "get-director" && !canSet) return fail("unauthorized", "Operator sign-in (Access) required");
 
     const database = store();
-    let designation = readDesignation(database);
+    let designation = readDesignation(database, delivery.onError);
     if (operation.action === "set-director") {
       if ((designation?.updatedAt ?? null) !== operation.expected) return fail("validation-failed", "Director changed, reload");
       const selected = delivery.selectDirector(operation.ref, operation.occurrenceId);
@@ -847,7 +847,7 @@ export function operatorAskDisposition(path: string, browserOrigin: string | Ask
       if (closed) throw new Error("the operator asks store is closed");
       return crewTakenOff(store(), agents, successor);
     },
-    disconnect: context => { subscribers.delete(context); }, openDatabase: () => closed ? undefined : store(), openOutputs: () => closed ? undefined : outputStore(), readDirectorDesignation: () => closed ? null : readDesignation(store()), readDirectedCrews: () => closed ? [] : readDirectedCrews(), directorCrews, postInboxAsk, postDecisionAsk, openStartupAsks, readStartupAskWords, postStartupAsk, postCommandAsk, postRoleFaultAsk, openRoleFaultAsks, postPressAsk, replaceRoleFaultAsk, endRoleFaults, isRoleFaultOver, openAskIds, withdrawCommandAsk, withdrawStartupAsk, moveStartupAsk, rewordStartupAsk, close() { clearInterval(retryReceipts); closed = true; subscribers.clear(); directorListeners.clear(); lifetime.abort(); db?.close(); db = undefined; outputs?.close(); outputs = undefined; }, handle(request, context) {
+    disconnect: context => { subscribers.delete(context); }, openDatabase: () => closed ? undefined : store(), openOutputs: () => closed ? undefined : outputStore(), readDirectorDesignation: () => closed ? null : readDesignation(store(), delivery?.onError), readDirectedCrews: () => closed ? [] : readDirectedCrews(), directorCrews, postInboxAsk, postDecisionAsk, openStartupAsks, readStartupAskWords, postStartupAsk, postCommandAsk, postRoleFaultAsk, openRoleFaultAsks, postPressAsk, replaceRoleFaultAsk, endRoleFaults, isRoleFaultOver, openAskIds, withdrawCommandAsk, withdrawStartupAsk, moveStartupAsk, rewordStartupAsk, close() { clearInterval(retryReceipts); closed = true; subscribers.clear(); directorListeners.clear(); lifetime.abort(); db?.close(); db = undefined; outputs?.close(); outputs = undefined; }, handle(request, context) {
     const { operation } = request;
     if (operation.action === "get-director" || operation.action === "set-director" || operation.action === "set-directed"
       || operation.action === "set-crew-repositories") return handleDirector(request.requestId, operation, context);
@@ -1063,11 +1063,15 @@ function retryRecipient<TRecipient extends DirectorDelivery>(recipient: TRecipie
   return { ...recipient, updatedAt, delivery: "sending", deliveryReason: undefined, deliveryCheckedAt: undefined, retryableDelivery: undefined, deliveryInputLine: undefined };
 }
 
-function prepareRetry(ask: StoredAsk, updatedAt: string, sending: boolean, copyToDirector: boolean): AskOutcome {
+function prepareRetry(ask: StoredAsk, updatedAt: string, sending: boolean, delivery?: AskDelivery): AskOutcome {
   if (sending || ask.status !== "answered") return { code: "validation-failed", message: "Answer cannot be retried" };
   const posting = retryRecipient(ask, updatedAt);
-  const director = !copyToDirector || ask.directorDelivery === undefined ? undefined
-    : retryRecipient(ask.directorDelivery, nextAskUpdate(ask.directorDelivery.updatedAt));
+  const saved = ask.directorDelivery;
+  const directorTime = saved === undefined ? updatedAt : nextAskUpdate(saved.updatedAt);
+  const planned = saved?.pendingDesignation === undefined || saved.delivery !== "not-delivered" ? undefined
+    : delivery?.plan({ ...ask, updatedAt: directorTime }, saved.pendingDesignation).directorDelivery;
+  const director = delivery?.copiesCrew(ask.crew) !== true || saved === undefined ? undefined
+    : planned?.delivery === "sending" ? planned : retryRecipient(saved, directorTime);
   if (posting === undefined && director === undefined) {
     return { code: "validation-failed", message: "Answer cannot be retried" };
   }
@@ -1095,7 +1099,7 @@ function prepareAsk(db: DatabaseSync, existing: StoredAsk | undefined, operation
   if (operation.action === "get") return { ask: existing, changed: false };
   const ask = { ...existing };
   const updatedAt = nextAskUpdate(ask.updatedAt);
-  if (operation.action === "retry") return prepareRetry(ask, updatedAt, sending, access.delivery?.copiesCrew(ask.crew) === true);
+  if (operation.action === "retry") return prepareRetry(ask, updatedAt, sending, access.delivery);
   const reason = changeAsk(ask, operation, updatedAt);
   if (reason !== undefined) return { code: "validation-failed", message: reason };
   if (operation.action === "answer" && ask.reviewRound !== undefined && operation.option === APPROVE_REVIEW_ROUND
@@ -1104,7 +1108,7 @@ function prepareAsk(db: DatabaseSync, existing: StoredAsk | undefined, operation
     ask.reviewWriteStarted = false;
     ask.reviewAnsweredAt = Date.parse(updatedAt);
   }
-  if (operation.action === "answer") Object.assign(ask, access.delivery?.plan(ask, readDesignation(db))
+  if (operation.action === "answer") Object.assign(ask, access.delivery?.plan(ask, readDesignation(db, access.delivery.onError))
     ?? { delivery: "not-delivered", deliveryReason: ask.target === undefined ? "No posting agent" : "Answer delivery unavailable", retryableDelivery: false });
   return { ask, changed: true };
 }
