@@ -115,7 +115,9 @@ export async function updateHarnessEnd(path: string, id: string,
     if (record === undefined) return false;
     const next = change({ ...record, cairnAgentId: id });
     if (next === undefined) return false;
-    records.set(id, next === null ? without(record, "harnessEnd") : { ...record, harnessEnd: next });
+    if (next === null && record.harnessEnd?.phase === "ended" && holdsHarnessRestart({ ...record, cairnAgentId: id })) {
+      records.set(id, without(record, "harnessEnd", "attached"));
+    } else records.set(id, next === null ? without(record, "harnessEnd") : { ...record, harnessEnd: next });
     updated = true;
     return true;
   });
@@ -603,7 +605,8 @@ function saveTarget(records: ReadonlyMap<string, StoredRecord>, candidate: Agent
   if (owners.length > 1) return { kind: "session-held-twice" };
   const [owner] = owners;
   if (owner === undefined) return hadRecord ? { kind: "conversation-changed" } : [candidate.cairnAgentId, storedOf(candidate)];
-  return owner[1].switch !== undefined && owner[1].switch.state !== "closed" ? { kind: "another-open" } : owner;
+  return (owner[1].switch !== undefined && owner[1].switch.state !== "closed")
+    || holdsHarnessRestart({ ...owner[1], cairnAgentId: owner[0] }, candidate.switch) ? { kind: "another-open" } : owner;
 }
 
 /** Not yet over: a stopped one still holds its pane and conversation until a person decides. */

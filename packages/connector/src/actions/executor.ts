@@ -3146,11 +3146,11 @@ export class ActionExecutor {
     const hooks = guard !== undefined || payload.requireEmpty === true || expectedTerminalId !== undefined ? {
       ...(guard === undefined ? {} : { onWritten: guard.written }),
       beforeWrite: async () => {
+        await guard?.check();
         if (guard !== undefined && !await guard.reserve(harnessEndChildren(scoped, guard.process.pid))) {
           throw new ActionRefusalError("busy", END_WORDS.reservation, END_WORDS.reservation);
         }
         if (guard === undefined && expectedTerminalId !== undefined) await this.requireExpectedTerminal(entry, paneId, expectedTerminalId);
-        await guard?.check();
         if (payload.requireEmpty !== true) return;
         const occupancy = await this.readPaneOccupancy(entry, paneId, { readOnly: true });
         if (occupancy.status !== "empty") {
@@ -3263,8 +3263,9 @@ export class ActionExecutor {
     if (survivors.length === 0) {
       return;
     }
-    const ending = await this.withinCloseReserve<WindowsProcessEnding>(entry, () =>
-      this.endCapturedProcesses(survivors).catch((error: unknown) => ({ ended: [], failures: [String(error)] })));
+    const end = () => this.endCapturedProcesses(survivors);
+    const ending = rootPid !== undefined ? await end()
+      : await this.withinCloseReserve<WindowsProcessEnding>(entry, () => end().catch((error: unknown) => ({ ended: [], failures: [String(error)] })));
     const left = survivors.filter((survivor) => ending?.ended.includes(survivor.pid) !== true).map((survivor) => survivor.pid);
     this.onDiagnostic(`pane ${paneId} closed; ended ${JSON.stringify(ending?.ended ?? [])} still running after the close`
       + (left.length === 0 ? "" : `, left ${JSON.stringify(left)} (${ending === undefined ? "out of time" : JSON.stringify(ending.failures)})`));
@@ -5870,12 +5871,19 @@ export class ActionExecutor {
       read: () => identities.read(), update, processExists, readBirth, nowMs: () => this.wallClock().getTime(),
       listAgents: () => this.listStartAgents(entry, deadline), onError: this.onDiagnostic, refuse,
       assertWanted: () => this.assertRunnable(entry),
-      acknowledged: error => isDaemonNotFound(error, "pane_not_found")
-        || error instanceof HerdrDaemonResponseError && error.daemonError.code === "confirmation_required",
+      refusedClose: error => isDaemonNotFound(error, "confirmation_required")
+        ? new ActionRefusalError("daemon-refused", END_WORDS.confirmation, END_WORDS.confirmation)
+        : isDaemonNotFound(error, "pane_not_found") ? refuse(END_WORDS.pane) : undefined,
       close: async (owner, reserve, written) => {
         const { paneId, terminalId, process } = payload;
         await this.closePane(entry, { paneId, expectedTerminalId: terminalId }, {
           process, reserve, written, deadline, check: async () => {
+            await this.harnessEndRead("process", async () => {
+              const birth = await startProcessReader.readHarnessProcess(paneId, owner.agentKind,
+                async () => (await this.requestDaemon(entry, "pane.process_info", { pane_id: paneId }, "pane_process_info",
+                  deadline, { readOnly: true })).process_info, bounds());
+              if (birth?.pid !== process.pid || birth.startedAtMs !== process.startedAtMs) throw new Error(END_WORDS.process);
+            });
             const row = asOptionalRecord(await this.harnessEndRead("session",
               () => this.paneAgent(entry, paneId, { readOnly: true }, deadline)));
             if (row?.pane_id !== paneId || row.terminal_id !== terminalId) throw refuse(END_WORDS.pane);
@@ -5885,17 +5893,8 @@ export class ActionExecutor {
               || typeof session.value !== "string" || providerTupleValue({ ...owner.tuple, value: session.value }) !== payload.sessionId) {
               throw refuse(END_WORDS.session);
             }
-            await this.harnessEndRead("process", async () => {
-              const { process_info } = await this.requestDaemon(entry, "pane.process_info", { pane_id: paneId }, "pane_process_info",
-                deadline, { readOnly: true });
-              const pid = owner.agentKind === "muse" && this.platform === "darwin"
-                ? await museInFront(process_info, bounds()) : agentProcessId(process_info);
-              const birth = pid === process.pid ? await readBirth(pid) : undefined;
-              if (birth?.startedAtMs !== process.startedAtMs) throw new Error(END_WORDS.process);
-            });
           },
         });
-        return this.platform === "win32" ? "pending" : "settled";
       },
     });
   }
@@ -10754,7 +10753,7 @@ export class ActionExecutor {
 
   private settleUnknown(entry: PendingAction, corpusCause?: string): void {
     if (entry.request.action === "agent.harness.end") {
-      this.settleOk(entry, { kind: "wait" });
+      this.settleOk(entry, { kind: "wait", reason: "close-unconfirmed" });
       return;
     }
     if (entry.request.action === "corpus.write" && isCorpusOperationId(entry.request.payload.operationId)) {

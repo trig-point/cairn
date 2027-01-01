@@ -322,7 +322,8 @@ export const harnessEndTargetSchema = z.object({
 });
 const harnessEndPayloadSchema = harnessEndTargetSchema.extend({
   cairnAgentId: z.string().regex(CAIRN_AGENT_ID_PATTERN),
-  step: z.enum(["close", "check", "cancel"]),
+  switchId: z.string().regex(CAIRN_AGENT_ID_PATTERN),
+  step: z.enum(["close", "check", "cancel", "release"]),
 });
 export const HARNESS_END_REFUSALS = {
   unread: "The agent identity store could not be read.",
@@ -334,10 +335,13 @@ export const HARNESS_END_REFUSALS = {
   session: "The expected agent session could not be confirmed.",
   process: "The expected agent process could not be confirmed.",
   unrecorded: "The close was not recorded.",
+  permission: "A permission switch is already open.",
+  confirmation: "closing this pane would close a worktree group",
 } as const;
 export const harnessChildSchema = harnessProcessSchema.extend({ kind: z.string().regex(/^[A-Za-z0-9_.+-]{1,64}$/u) });
 const harnessEndResultSchema = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("wait") }),
+  z.object({ kind: z.literal("wait"), reason: z.enum(["checking", "close-unconfirmed"]) }),
+  z.object({ kind: z.literal("released") }),
   z.object({ kind: z.literal("cancelled") }),
   z.object({ kind: z.literal("ended"),
     survivors: z.array(harnessChildSchema.omit({ startedAtMs: true })).max(MAX_PROCESS_OBSERVATION_PIDS),

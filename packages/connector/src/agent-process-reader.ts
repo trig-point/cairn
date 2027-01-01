@@ -4,6 +4,7 @@ import { windowsCommandLineArguments } from "@cairn/host-service";
 
 import type { AgentIdentityStoreRead, ProcessIdentity } from "./agent-identities.ts";
 import { hasReadableLaunch, listedTuple, type ProcessReading } from "./agent-identity-binder.ts";
+import { museInFront } from "./muse-sessions.ts";
 import { agentProcessId } from "./launch-readback.ts";
 import { bypassLaunchFlags } from "./actions/bypass-launch-flags.ts";
 import { paneProcessInfoFrom } from "./process-capture.ts";
@@ -109,7 +110,7 @@ export class AgentProcessReader {
     const previous = readings.get(terminalId);
     const readAtMs = Date.now();
     const read = museTable === undefined
-      ? this.readProcess(agent.pane_id).then(process => process === undefined ? undefined : { process })
+      ? this.readHarnessProcess(agent.pane_id, supportedAgentKindFor(agent.agent)).then(process => process === undefined ? undefined : { process })
       : this.#readWindowsMuse(agent.pane_id, museTable);
     void read.then(
       (reading) => {
@@ -135,15 +136,16 @@ export class AgentProcessReader {
     });
   }
 
-  async #readWindowsMuse(paneId: string, museTable: () => Promise<readonly ProcessTableRow[]>) {
-    const info = await this.#options.readProcessInfo(paneId);
+  async #readWindowsMuse(paneId: string, museTable: () => Promise<readonly ProcessTableRow[]>,
+    readInfo = () => this.#options.readProcessInfo(paneId), bounds?: ProcessReadBounds) {
+    const info = await readInfo();
     if (typeof info !== "object" || info === null) return undefined;
     const { shellPid } = paneProcessInfoFrom(info as Record<string, unknown>);
     if (shellPid === undefined) return undefined;
     const rows = await museTable();
     const candidate = windowsMuseIdentity(rows, shellPid);
     if (candidate?.kind !== "identified") return undefined;
-    const birth = await this.readBirth(candidate.pid);
+    const birth = await this.readBirth(candidate.pid, bounds);
     if (birth?.startedAtMs !== candidate.startedAtMs) return undefined;
     const row = rows.find(row => row.pid === candidate.pid);
     const commandLine = row?.kind === "valid" ? row.commandLine : undefined;
@@ -151,6 +153,18 @@ export class AgentProcessReader {
     const flags = bypassLaunchFlags("muse");
     const bypassLaunch = argv !== undefined && flags !== undefined && flags.every(flag => argv.includes(flag));
     return { process: birth, bypassLaunch };
+  }
+
+  public async readHarnessProcess(paneId: string, kind: string | undefined,
+    readInfo = () => this.#options.readProcessInfo(paneId), bounds?: ProcessReadBounds): Promise<ProcessIdentity | undefined> {
+    const table = this.#options.readWindowsMuseTable;
+    if (kind === "muse" && table !== undefined) return (await this.#readWindowsMuse(paneId, table, readInfo, bounds))?.process;
+    const info = await readInfo();
+    const { timeoutMs, signal } = bounds ?? {};
+    const pid = kind === "muse" ? await museInFront(info, {
+      ...(timeoutMs === undefined ? {} : { timeoutMs }), ...(signal === undefined ? {} : { signal }),
+    }) : agentProcessId(info);
+    return pid === undefined ? undefined : await this.readBirth(pid, bounds);
   }
 
   public async readProcess(paneId: string): Promise<ProcessIdentity | undefined> {

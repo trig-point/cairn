@@ -48,7 +48,7 @@ void test("harness end is sent only to a connector that understands it", () => {
   const request = {
     type: "connector.action.request", requestId: "close", nodeId: leg.nodeId, budgetMs: 100, fence: 1, daemonGeneration: 1,
     action: "agent.harness.end", payload: { step: "close", cairnAgentId: "ca4e860d-b5d9-4a8d-a9ca-a40768eeab82",
-      paneId: "pane", terminalId: "terminal", sessionId: "session", process: { pid: 10, startedAtMs: 100 } },
+      switchId: "be2b7f37-fa79-441c-b942-148bd1c14adc", paneId: "pane", terminalId: "terminal", sessionId: "session", process: { pid: 10, startedAtMs: 100 } },
   } satisfies ConnectorActionRequestFrame;
   assert.equal(sendActionOnLeg(leg, request).sent, false);
   assert.equal(sendActionOnLeg({ ...leg, protocolVersion: CONNECTOR_PROTOCOL_VERSION - 1 }, request).sent, false);
