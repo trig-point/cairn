@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 
-import { AGENT_MESSAGE_ID_CONFLICT, FLEET_AGENTS_MAX_BYTES, roleForAgentName, type AgentMessageRequestMessage, type AgentMessageResultMessage, type FleetAgentsResultMessage } from "@cairn/contract";
+import { AGENT_MESSAGE_ID_CONFLICT, FLEET_AGENTS_MAX_BYTES, parseWireMessage, roleForAgentName, type AgentMessageRequestMessage, type AgentMessageResultMessage, type FleetAgentsResultMessage } from "@cairn/contract";
 
 import { agentMessageDisposition, fleetAgentsDisposition, hiddenPanes, mayStillType } from "../src/agent-message.ts";
 import { AgentMessageStore, type NewAgentMessage, type SavedAgentMessage } from "../src/agent-message-store.ts";
@@ -13,6 +13,7 @@ import { TerminalRecord } from "../src/terminal-record.ts";
 
 type Agent = { name: string; node: string; parent?: string | undefined; session?: string | null; role?: "lane" | "orchestrator" | "director"; unreadable?: boolean;
   ticket?: string; model?: string; changedAt?: string; sidecarNow?: string; state?: "waiting" | "running" | "unknown" | "starting";
+  reviewPullRequest?: number; reviewQueueWaiting?: true; activeRun?: true;
   /** The parent link names the parent's conversation, not its Cairn ID. */
   sessionLink?: boolean; unsettled?: boolean; identityAbsent?: boolean; handStarted?: boolean; lost?: boolean; unnamed?: boolean };
 
@@ -44,6 +45,8 @@ function host(context: TestContext) {
     agentKind: "claude", sessionId: agent.session === undefined ? `s-${agent.name}` : agent.session, state: agent.state ?? "waiting",
     ...(agent.ticket === undefined ? {} : { ticket: { status: "known", key: agent.ticket } }), ...(agent.model === undefined ? {} : { model: agent.model }),
     ...(agent.changedAt === undefined ? {} : { changedAt: agent.changedAt }), ...(agent.sidecarNow === undefined ? {} : { sidecarNow: agent.sidecarNow }),
+    ...(agent.reviewPullRequest === undefined ? {} : { reviewPullRequest: agent.reviewPullRequest }),
+    ...(agent.reviewQueueWaiting ? { reviewQueueWaiting: true } : {}), ...(agent.activeRun ? { activeRun: true } : {}),
     ...(agent.identityAbsent ? {} : agent.handStarted
       ? { cairnAgentIdStatus: "none" }
       : { cairnAgentId: `c-${agent.name}`, cairnAgentIdStatus: agent.unsettled ? "unproven" : "bound" }), ...(agent.lost || agent.unnamed ? {} : { role: agent.role ?? roleForAgentName(agent.name) }),
@@ -247,6 +250,31 @@ void test("fleet agent visibility follows the caller and reports unknown facts",
 
 void test("fleet list handles review scenarios", async context => {
   const cases: [string, (fixture: ReturnType<typeof fleetListFixture>) => void][] = [
+    ["shows a lane waiting for a merge batch", ({ world, list }) => {
+      const lane = world.agents.find(agent => agent.name === "first-lane")!;
+      lane.reviewPullRequest = 34;
+      lane.reviewQueueWaiting = true;
+      const answer = list("first-lane");
+      assert.equal(answer.kind, "fleet");
+      assert.equal(answer.agents[0]!.state, "waiting for batch");
+      assert.equal(answer.agents[0]!.stateSeconds, null);
+      assert.doesNotThrow(() => parseWireMessage({ type: "fleet-agents-result", requestId: "request", result: answer }));
+      lane.activeRun = true;
+      const active = list("first-lane");
+      assert.equal(active.kind, "fleet");
+      assert.equal(active.agents[0]!.state, "waiting on run");
+      delete lane.activeRun;
+      delete lane.reviewPullRequest;
+      const withoutPullRequest = list("first-lane");
+      assert.equal(withoutPullRequest.kind, "fleet");
+      assert.equal(withoutPullRequest.agents[0]!.state, "idle");
+      const orchestrator = world.agents.find(agent => agent.name === "first-orch")!;
+      orchestrator.reviewPullRequest = 35;
+      orchestrator.reviewQueueWaiting = true;
+      const group = list("first-orch");
+      assert.equal(group.kind, "fleet");
+      assert.equal(group.agents.find(agent => agent.name === "first-orch")!.state, "idle");
+    }],
     ["keeps proven crews when the director is gone", ({ world, list }) => {
       world.agents = world.agents.filter(agent => agent.name !== "director");
       const answer = list("first-orch");

@@ -32,7 +32,7 @@ import { CORPUS_OPERATION_ID_PATTERN } from "./corpus-operation-id.ts";
 import { DIRECTOR_INBOX_MAX_UNREAD_BYTES, DIRECTOR_INBOX_MAX_UNREAD_ENTRIES, DIRECTOR_INBOX_MAX_WAKE_PROBLEM_CHARS, HOST_INBOX_BOXES, HOST_INBOX_LIMITS } from "./director-inbox.ts";
 import { MAX_USAGE_SNAPSHOT_BYTES } from "./fleet/provider-account-usage.ts";
 import { AGENT_NAME_PATTERN, NAMED_ORCHESTRATOR_STATES, TRACKED_WORK_PAGE_MAX_BYTES, TRACKED_WORK_REQUEST_MAX_BYTES } from "./tracked-work-page.ts";
-import { BOARD_SETTING_FIELDS, BOARD_SETTING_LIMIT, BOARD_SETTING_OPERATOR_FROM_ROUND, KEEL_TICKET_KEY, REVIEW_MISSING_LIMITS, REVIEW_TOUCHES } from "./tracked-work.ts";
+import { BOARD_SETTING_FIELDS, BOARD_SETTING_LIMIT, BOARD_SETTING_OPERATOR_FROM_ROUND, KEEL_TICKET_KEY, REVIEW_MISSING_LIMITS, REVIEW_TOUCHES, WAITING_FOR_BATCH_WORD } from "./tracked-work.ts";
 import { REQUIRED_CHECK_ANSWERS } from "./readiness-checks.ts";
 import {
   MAX_PANE_RESIZE_DIMENSION,
@@ -284,7 +284,7 @@ export function usageRequestId(value: unknown): string | undefined {
 
 const nodeIdField = { kind: "string", minLength: 1 } as const;
 const nonEmptyStringField = { kind: "string", minLength: 1 } as const;
-const fleetAgentStateField = { kind: "enum", values: ["working", "background", "idle", "in PR", "waiting on run", "question", "blocked",
+const fleetAgentStateField = { kind: "enum", values: ["working", "background", "idle", "in PR", WAITING_FOR_BATCH_WORD, "waiting on run", "question", "blocked",
   "starting", "running", "checking the screen", "input unknown, screen not read", "input unknown", "activity unknown"], nullable: true } as const;
 const optionalTextField = { ...nonEmptyStringField, optional: true } as const;
 const decisionMergeText = { ...optionalTextField, pattern: `^[\\s\\S]{0,${DESIGN_DECISION_MAX_WORDS_CHARS}}$` } as const;
