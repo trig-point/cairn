@@ -5,7 +5,8 @@ import { SETUP_CHECK_CORPUS_TOOL, setupCheckAgentNamePrefix, type AgentSpawnedMe
 
 import { limitResetTime } from "@cairn/critic-harness";
 import { AGENT_CLI_START_REFUSAL_CODES, GATEWAY_UNREACHABLE_FAILURE, GEMINI_MODEL_MISMATCH_FAILURE, GEMINI_REFUSED_FAILURE, occurrenceLeaseKey } from "@cairn/sidecar";
-import { SETUP_FINAL_AGENTS, SETUP_FINAL_CHECK_TIMEOUT_MS, SETUP_TOOL_REPORT_WAIT_MS, type SetupFinalAgent } from "./setup-final-types.ts";
+import { SETUP_FINAL_AGENTS, SETUP_FINAL_CHECK_TIMEOUT_MS, type SetupFinalAgent } from "./setup-final-types.ts";
+import { SETUP_AGENT_CHECK_LIMIT_MS, SETUP_AGENT_CLEANUP_GRACE_MS } from "./outside-command-limits.ts";
 import { SYSTEM_TOOL_CLOCK, type ToolClock } from "./herdr-signing/mac-tools.ts";
 import { requireToolAnswer, SetupCheckFailure, startRefusalFault, type SetupCheckFault } from "./setup-check-fault.ts";
 import { startSetupPlaneAgent, promptSetupPlaneAgent, readSetupPlaneAgent, trackTransferredLease, type TrackedLease } from "./lane-start.ts";
@@ -19,8 +20,6 @@ type Stage = "start" | "brief" | "prompt" | "reply" | "kill" | "gone";
 type Target = Pick<AgentSpawnedMessage, "nodeId" | "agentId" | "occurrenceId" | "paneId" | "sessionId">;
 type KillProgress = { request?: { id: string; fromIndex: number; sessionId: string; occurrenceOnly: boolean }; accepted: boolean; retried?: boolean };
 type BriefSubmission = { fromIndex: number; sessionId: string | null };
-const CLEANUP_GRACE_MS = 30_000;
-const AGENT_CHECK_LIMIT_MS = Math.floor((SETUP_FINAL_CHECK_TIMEOUT_MS - 3 * SETUP_TOOL_REPORT_WAIT_MS) / SETUP_FINAL_AGENTS.length) - CLEANUP_GRACE_MS;
 export type PlaneAgentCheckInput = Readonly<{ machine: string; kind: SetupFinalAgent; workingDirectory: string;
   /** Ask the agent for one call of Cairn's tool, and pass only on its answer. */
   tool?: boolean }>;
@@ -462,6 +461,13 @@ function checkFault(failed: boolean, cleanup: PlaneAgentCheckResult["cleanup"], 
   return cleanup === "unconfirmed" ? { ...found, fault: "uncertain" } : found;
 }
 
+function agentDeadlineFailure(error: unknown, expired: boolean, parentAborted: boolean, kind: SetupFinalAgent, stage: Stage): unknown {
+  if (!expired || parentAborted) return error;
+  const label = kind === "claude" ? "Claude Code" : kind === "codex" ? "Codex" : "Gemini";
+  const reason = stage === "brief" ? `${label} started but didn't answer` : `${label} did not finish ${stage} in time`;
+  return new SetupCheckFailure("uncertain", "agent-time-limit", reason);
+}
+
 export async function checkPlaneAgent(input: PlaneAgentCheckInput, environment: NodeJS.ProcessEnv = process.env,
   runtime: Runtime): Promise<PlaneAgentCheckResult> {
   let stage: Stage = "start";
@@ -485,7 +491,7 @@ export async function checkPlaneAgent(input: PlaneAgentCheckInput, environment: 
   const parentSignal = runtime.signal ?? AbortSignal.timeout(SETUP_FINAL_CHECK_TIMEOUT_MS);
   const deadline = new AbortController();
   const agentClock = runtime.agentClock ?? SYSTEM_TOOL_CLOCK;
-  const deadlineTimer = agentClock.set(() => deadline.abort(), AGENT_CHECK_LIMIT_MS);
+  const deadlineTimer = agentClock.set(() => deadline.abort(), SETUP_AGENT_CHECK_LIMIT_MS);
   const signal = AbortSignal.any([parentSignal, deadline.signal]);
   const setStage = (value: Stage): void => { stage = value; };
   let block: ReturnType<typeof watchForBlock> | undefined;
@@ -529,14 +535,8 @@ export async function checkPlaneAgent(input: PlaneAgentCheckInput, environment: 
     await killAndObserve(connection, target, kill, signal, setStage, evidence, noteCleanup);
     cleanup = "gone";
   } catch (error) {
-    if (deadline.signal.aborted && !parentSignal.aborted) {
-      const label = input.kind === "claude" ? "Claude Code" : input.kind === "codex" ? "Codex" : "Gemini";
-      reason = stage === "brief" ? `${label} started but didn't answer` : `${label} did not finish ${stage} in time`;
-      thrown = new SetupCheckFailure("uncertain", "agent-time-limit", reason);
-    } else {
-      reason = error instanceof Error ? error.message : "Plane check failed.";
-      thrown = error;
-    }
+    thrown = agentDeadlineFailure(error, deadline.signal.aborted, parentSignal.aborted, input.kind, stage);
+    reason = thrown instanceof Error ? thrown.message : "Plane check failed.";
   }
   finally {
     agentClock.clear(deadlineTimer);
@@ -544,7 +544,7 @@ export async function checkPlaneAgent(input: PlaneAgentCheckInput, environment: 
     const blocked = reason !== undefined && block?.signal.aborted === true;
     // One limit for the late answer and the kill: the caller ends this program soon after.
     let limit: AbortSignal | undefined;
-    const cleanupSignal = (): AbortSignal => limit ??= (runtime.cleanupSignal ?? (() => AbortSignal.timeout(CLEANUP_GRACE_MS)))();
+    const cleanupSignal = (): AbortSignal => limit ??= (runtime.cleanupSignal ?? (() => AbortSignal.timeout(SETUP_AGENT_CLEANUP_GRACE_MS)))();
     if (plane !== undefined) target ??= await lateSpawnedTarget(plane, spawnRequestId, input, name, spawned && signal.aborted, cleanupSignal);
     if (plane !== undefined && target !== undefined && reason !== undefined) {
       ({ reason, screenReadReason } = await gatherFailure(plane, target, stage, input.kind, blocked, reason, evidence));
