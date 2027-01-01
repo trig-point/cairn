@@ -714,11 +714,8 @@ export class LaunchReadback {
       const recorded = await this.#readAnswer(target, { sessionId, cwd });
       return recorded?.model === undefined ? previous : { ...previous, live: answerValues(recorded) };
     }
-    const next = await this.#readLaunch(target, isCurrent);
-    if (target.agentKind === "gemini") {
-      return next.kind === "read" && next.noGeminiAnswer && next.geminiPid === previous?.geminiPid && previous?.live !== undefined
-        ? { ...next, live: previous.live, switching: previous.switching === true, ...(!next.recheck && previous.recheck ? { recheck: previous.recheck } : {}) } : next;
-    }
+    const next = await this.#readLaunch(target, isCurrent, previous);
+    if (target.agentKind === "gemini") return next;
     return next.kind === "read" && next.live === undefined && previous?.live !== undefined ? { ...next, live: previous.live } : next;
   }
 
@@ -761,7 +758,7 @@ export class LaunchReadback {
     }
   }
 
-  async #readLaunch(target: ReadTarget, isCurrent: () => boolean): Promise<CacheEntry> {
+  async #readLaunch(target: ReadTarget, isCurrent: () => boolean, previous?: ReadEntry): Promise<CacheEntry> {
     const processInfo = await this.#options.readProcessInfo(target.paneId);
     const argv = harnessArgv(processInfo);
     const otherFlags = argv === undefined ? undefined
@@ -770,8 +767,10 @@ export class LaunchReadback {
       return this.#readClaudeLaunch(target, argv ?? [], harnessCwd(processInfo, this.#options.platform ?? process.platform) ?? target.cwd, otherFlags);
     }
     if (target.agentKind === "gemini") {
-      return this.#readGeminiLaunch(target, argv ?? [], harnessCwd(processInfo, this.#options.platform ?? process.platform) ?? target.cwd,
+      const next = await this.#readGeminiLaunch(target, argv ?? [], harnessCwd(processInfo, this.#options.platform ?? process.platform) ?? target.cwd,
         agentProcessId(processInfo), isCurrent);
+      if (!next.noGeminiAnswer || next.geminiPid !== previous?.geminiPid || previous?.live === undefined) return next;
+      return next.recheck === undefined ? previous : { ...next, live: previous.live, switching: previous.switching === true };
     }
     if (target.agentKind === "muse") {
       return this.#readMuseLaunch(target, argv ?? []);
