@@ -3238,7 +3238,7 @@
       "from": "cli",
       "to": "agent-clis",
       "kind": "process",
-      "label": "Starts review seats from one resolved roster",
+      "label": "Resolved roster (Muse on a read-only committed view)",
       "pointers": [
         {
           "path": "packages/critic-harness/src/seat-cli-process.ts",

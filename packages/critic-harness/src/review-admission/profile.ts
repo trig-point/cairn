@@ -102,9 +102,6 @@ export function refusePausedSeats(requested: Iterable<string>, paused: readonly 
   for (const id of requested) if (paused.includes(id)) throw new Error(`Seat ${id} is paused; remove it from --include`);
 }
 
-export const defaultReviewPanelSeats = reviewPanelRoster.filter(seat =>
-  !seat.whenAlone && !optInReviewSeatIds.has(seat.id) && !pausedSeatIds.includes(seat.callerId));
-
 export type ResolvedReviewRow = Readonly<{
   seat: ReviewPanelSeat;
   selection: "default" | "alone" | "explicit" | "off" | "paused";

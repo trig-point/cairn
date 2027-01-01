@@ -2071,6 +2071,13 @@ void test("joined and reordered quick reviewers keep the calibrated roster key",
   const quick = options.seats.filter(seat => ["codex-gpt-6.2-sol", "conventions", "sonnet"].includes(seat.id)).reverse();
   assert.equal(panelProfile({ ...options, seats: quick }, undefined, routes, login).key, key(quick));
   assert.equal(panelProfile({ ...options, seats: [...quick].reverse() }, undefined, routes, login).key, key(quick));
+
+  const roster = resolveReviewRoster([{ provider: "codex", model: "fixture-codex", effort: "max", on: true }],
+    { model: "claude-sonnet-5-7", effort: "high" });
+  const supplied = parseReviewPanelOptions(["--repo", options.repo, "--request-id", "supplied-profile"], roster);
+  assert.ok(supplied !== "help");
+  const expected = reviewPanelProfile({ seatIds: supplied.seats.map(seat => seat.id) }, roster.map(row => row.seat));
+  assert.equal(panelProfile(supplied, undefined, routes, login).key, expected.key);
 });
 
 void test("with another company set up the request and the profile are named as before", posix, context => {

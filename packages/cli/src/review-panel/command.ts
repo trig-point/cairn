@@ -1210,9 +1210,9 @@ export function missingCredentialHandoff(
 ): string | undefined {
   const env = options.env ?? process.env;
   const platform = options.platform ?? process.platform;
-  const missing = seats.filter((seat): seat is Extract<Seat, { kind: "gateway" | "direct" }> =>
+  const missing = seats.flatMap(seat =>
     (seat.kind === "gateway" || seat.kind === "direct") && !headerFileState(routes[seat.kind]).present
-    && seatNotSetUp(seat, login, undefined, env) === undefined);
+    && seatNotSetUp(seat, login, undefined, env) === undefined ? [{ id: seat.id, kind: seat.kind }] : []);
   if (missing.length === 0) return undefined;
   const kinds = [...new Set(missing.map(seat => seat.kind))];
   const ids = missing.map(seat => seat.id).join(", ");
