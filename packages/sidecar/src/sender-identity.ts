@@ -18,6 +18,7 @@ import { holdsKey } from "@cairn/corpus-core/secret-shapes";
 import { isLiveOperator } from "./access/index.ts";
 import { occurrenceLeaseKey } from "./lease/index.ts";
 import type { AttributedAgentStateMessage } from "./feed/types.ts";
+import type { harnessSuccessors } from "./harness-successors.ts";
 import type { DirectorChange, DirectorDesignation } from "./operator-asks.ts";
 import type { ReportPrompts } from "./router/report-prompts.ts";
 import type { RouterDispositionTable, RouterHandlerContext } from "./router/router.ts";
@@ -43,6 +44,7 @@ export type SenderIdentityStoreOptions = Readonly<{
   nowMs?: (() => number) | undefined; mintDeliveryId?: (() => string) | undefined;
   onDiagnostic?: ((message: string, error?: unknown) => void) | undefined;
   clock?: Pick<RetryClock, "wait"> | undefined;
+  successors?: ReturnType<typeof harnessSuccessors>;
 }>;
 export type ResolvePromptSenderInput = Readonly<{
   isOperator: boolean; via?: PromptSenderVia | undefined; laneNodeId?: string | undefined;
@@ -252,6 +254,7 @@ export class SenderIdentityStore {
   public readonly deliveryIdLength = DELIVERY_ID_BYTES * 2;
   readonly #path: string;
   readonly #readDesignatedDirector: (() => DirectorDesignation | null) | undefined;
+  readonly #successors: SenderIdentityStoreOptions["successors"];
   readonly #nowMs: () => number;
   readonly #mintId: () => string;
   readonly #onDiagnostic: ((message: string, error?: unknown) => void) | undefined;
@@ -267,6 +270,7 @@ export class SenderIdentityStore {
   public constructor(options: SenderIdentityStoreOptions) {
     this.#path = options.path;
     this.#readDesignatedDirector = options.readDesignatedDirector;
+    this.#successors = options.successors;
     this.#nowMs = options.nowMs ?? (() => Date.now());
     this.#mintId = options.mintDeliveryId ?? (() => randomBytes(DELIVERY_ID_BYTES).toString("hex"));
     this.#onDiagnostic = options.onDiagnostic;
@@ -484,12 +488,17 @@ export class SenderIdentityStore {
   }
 
   public startedByDirector(nodeId: string, cairnAgentId: string, director?: AgentRoleRef): boolean {
-    if (director === undefined) {
-      return this.#store().prepare("SELECT 1 FROM director_starts WHERE node_id = ? AND cairn_agent_id = ?").get(nodeId, cairnAgentId) !== undefined;
-    }
-    return this.#store().prepare("SELECT 1 FROM director_starts WHERE node_id = ? AND cairn_agent_id = ? "
-      + "AND json_extract(director_json, '$.ref.kind') = ? AND json_extract(director_json, '$.ref.node') = ? "
-      + "AND json_extract(director_json, '$.ref.value') = ?").get(nodeId, cairnAgentId, director.kind, director.node, director.value) !== undefined;
+    const ref: AgentRoleRef = { kind: "cairn", node: nodeId, value: cairnAgentId };
+    if (this.#successors?.successor(ref) !== undefined) return false;
+    const sources = [ref, ...this.#successors?.predecessors(ref) ?? []];
+    const read = this.#store().prepare("SELECT director_json FROM director_starts WHERE node_id = ? AND cairn_agent_id = ?");
+    return sources.some(source => {
+      if (source.kind !== "cairn") return false;
+      const row = read.get(source.node, source.value);
+      if (row === undefined || director === undefined) return row !== undefined;
+      const saved = (JSON.parse(String(row.director_json)) as RoleSetter).ref;
+      return refKeyOf(this.#successors?.successor(saved)?.ref ?? saved) === refKeyOf(director);
+    });
   }
 
   public primaryDirectorKey(): string | undefined {

@@ -9,6 +9,8 @@ import { findSentIds, PROTOCOL_VERSION_MAX, type AgentStateMessage, type PromptS
 import { roleGuideLine } from "@cairn/contract/guides";
 import { laneSenderSuffix, withLaneSender } from "@cairn/contract/fleet";
 import { FeedConsumer } from "../src/feed/index.ts";
+import { harnessSuccessors } from "../src/harness-successors.ts";
+import { addCrewByDirector, countingCrews, setCrewByOperator } from "../src/directed-crews.ts";
 import { SessionInputHandler, type DaemonInputPort } from "../src/input/index.ts";
 import { LeaseRegistry } from "../src/lease/index.ts";
 import { askAnswerDelivery } from "../src/operator-ask-delivery.ts";
@@ -30,6 +32,37 @@ function makeContext(overrides: Partial<RouterHandlerContext> & { sent: ServerMe
     send: message => { sent.push(message); }, sendWithCompletion: () => Promise.resolve(), terminate: () => undefined, ...rest,
   };
 }
+
+void test("crew removal and both sides of a director start follow harness successors", async context => {
+  const folder = await mkdtemp(join(tmpdir(), "successor-start-"));
+  const asks = operatorAskDisposition(join(folder, "asks.sqlite"), undefined);
+  const database = asks.openDatabase()!;
+  const store = new SenderIdentityStore({ path: join(folder, "senders.sqlite"), successors: harnessSuccessors(asks.openDatabase) });
+  context.after(async () => { store.close(); asks.close(); await rm(folder, { recursive: true, force: true }); });
+  const ref = (value: string) => ({ kind: "cairn" as const, node: "test-node", value });
+  const firstDirector = ref("first-director"), currentDirector = ref("current-director");
+  const firstCrew = ref("first-crew"), currentCrew = ref("current-crew");
+  store.recordDirectorStart(firstCrew.node, firstCrew.value, { name: "First director", ref: firstDirector });
+  setCrewByOperator(database, ["First crew"], "First crew", false, () => [[firstCrew]]);
+  assert.equal(addCrewByDirector(database, [], "Counting crew", "First director", [firstDirector]).outcome, "done");
+  const identity = (selected: ReturnType<typeof ref>) => ({ ref: selected, name: selected.value,
+    sessionRef: { kind: "session", node: selected.node, value: JSON.stringify(["codex", selected.value]) } });
+  for (const [from, to] of [[firstDirector, currentDirector], [firstCrew, currentCrew]] as const) {
+    database.prepare("INSERT INTO harness_switches VALUES (?, ?, ?, ?)").run(from.value, from.value,
+      JSON.stringify({ predecessor: identity(from), children: [] }), JSON.stringify(identity(to)));
+  }
+  assert.equal(store.startedByDirector(currentCrew.node, currentCrew.value, currentDirector), true);
+  assert.equal(store.startedByDirector(currentCrew.node, currentCrew.value, firstDirector), false);
+  assert.equal(store.startedByDirector(firstCrew.node, firstCrew.value), false);
+  assert.equal(asks.crewTakenOff([{ name: "Current crew", refs: [currentCrew] }]), true);
+  const { successor } = harnessSuccessors(asks.openDatabase);
+  assert.deepEqual(countingCrews(database, [], () => [[firstDirector], [currentDirector]], successor), ["Counting crew"]);
+  assert.equal(asks.crewTakenOff([{ name: "Still listed", refs: [firstCrew] }]), true);
+  assert.equal(addCrewByDirector(database, [], "Still listed", "Director", [firstCrew], successor).outcome, "refused");
+  setCrewByOperator(database, [], "First crew", false, () => [[currentCrew]], successor);
+  const mark = database.prepare("SELECT json_extract(record, '$.refs') AS refs FROM directed_crew_marks WHERE name = ?").get("First crew");
+  assert.deepEqual(JSON.parse(String(mark?.refs)), [firstCrew, currentCrew]);
+});
 
 void test("operator-only agent_roles persists across reopen and refuses non-operator callers", { timeout: ceiling }, async (context) => {
   const dir = await mkdtemp(join(tmpdir(), "sender-roles-"));
