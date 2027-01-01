@@ -473,8 +473,8 @@ void test("the facts of a project read each stored row once", (context) => {
   context.diagnostic(`${inputs.length} tickets: load ${(loaded - began).toFixed(0)} ms, judge ${(performance.now() - loaded).toFixed(0)} ms`);
   assert.equal(answers.length, 60);
   assert.deepEqual([...reads].filter(([, count]) => count > 1), []);
-  // 60 link rows, 30 pull requests, and one each of project, membership, keel, reviews, ready waits, outside tickets, requirements and items.
-  assert.equal(reads.size, 98);
+  // 60 link rows, 30 pull requests, and one each of project, membership, keel, workflow, workflow teams, reviews, ready waits, outside tickets, requirements and items.
+  assert.equal(reads.size, 100);
 });
 
 void test("an outside ticket with unread blockers or a pre-change member without descriptionWait reads as tickets-not-read, while a read outside ticket reports its blockers and description wait", (context) => {
