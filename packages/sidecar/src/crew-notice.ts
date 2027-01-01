@@ -98,12 +98,24 @@ export function crewNoticeTargets(feed: Feed, subject: CrewNoticeSubject, readDi
   let project: ProjectCrew;
   try { project = projectForNotice(subject, store, crews, agentIndex, readers); }
   catch (error) { diagnostics(error); project = { kind: "unread" }; }
-  const crewIndex = agentIndex;
-  const row = crewIndex === undefined ? undefined : roster[crewIndex];
+  return finishCrewNotice({ agents, roster, agentIndex, project, subject, missingRoster, ambiguous: source.ambiguous, unread, director, crews });
+}
+
+function missingCrewName(project: ProjectCrew, agentIndex: number | undefined, agents: ReturnType<typeof listedAgents>, subject: CrewNoticeSubject): string | undefined {
+  if (project.kind === "found") return project.name;
+  if (agentIndex !== undefined) return agents[agentIndex]!.herdrName;
+  return subject.crewName;
+}
+
+function finishCrewNotice({ agents, roster, agentIndex, project, subject, missingRoster, ambiguous, unread, director, crews }: Readonly<{
+  agents: ReturnType<typeof listedAgents>; roster: Roster; agentIndex: number | undefined; project: ProjectCrew; subject: CrewNoticeSubject;
+  missingRoster: boolean; ambiguous: boolean; unread: boolean; director: ReturnType<typeof directorNoticeTarget>; crews: readonly string[];
+}>): CrewNoticeResult {
+  const row = agentIndex === undefined ? undefined : roster[agentIndex];
   const crew = project.kind === "found" ? project.target : row?.message.sessionId == null ? undefined : { nodeId: row.nodeId, sessionId: row.message.sessionId, occurrenceId: row.message.occurrenceId };
   const unknown = agentIndex === undefined && subject.crewName === undefined && project.kind !== "found";
-  const missingCrew = crew === undefined ? (project.kind === "found" ? project.name : agentIndex !== undefined ? agents[agentIndex]!.herdrName : subject.crewName) : undefined;
-  if (unread || (project.kind !== "found" && subject.crewName === undefined && (missingRoster || source.ambiguous || project.kind === "unread"))) return { crew, directed: false, unknown, unread: true, missingCrew };
+  const missingCrew = crew === undefined ? missingCrewName(project, agentIndex, agents, subject) : undefined;
+  if (unread || (project.kind !== "found" && subject.crewName === undefined && (missingRoster || ambiguous || project.kind === "unread"))) return { crew, directed: false, unknown, unread: true, missingCrew };
   const directed = project.kind === "found" ? project.directed : agentIndex !== undefined ? isDirectedCrew([agents[agentIndex]!], [0], crews) : subject.crewName !== undefined && crews.includes(subject.crewName);
   return { crew, director: unknown || directed ? director : undefined, directed, unknown, unread: false, missingCrew };
 }
