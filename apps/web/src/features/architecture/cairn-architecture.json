@@ -315,7 +315,7 @@
       "name": "Model gateway",
       "technology": "Docker: teamclaude, codex-lb, optional cliproxyapi",
       "description": "Optional shared Claude Code and Codex accounts, and Gemini and Muse via cliproxyapi, on one machine.",
-      "details": "TeamClaude and codex-lb serve shared accounts. CLIProxyAPI serves Gemini and Muse, forwards endpoints, holds paid OpenAI keys and serves its management page. Setup pins images, supports custom codex-lb images, creates logins, tracks removals and stages the Muse usage helper. New pins leave containers running. Host install keeps sign-ins and sweeps old keys before starting services. During moves, commands refuse changes and stop reads saved Docker signals. Packs carry the validated Muse cooldown. Unpacking waits at least 30 minutes before probing. Members use the relay.",
+      "details": "TeamClaude and codex-lb serve shared accounts. CLIProxyAPI serves Gemini and Muse, forwards endpoints, holds paid OpenAI keys and serves its management page. One Grok sign-in can be claimed under paid-grok. Setup pins images, supports custom codex-lb images, creates logins, tracks removals and stages the Muse usage helper. Install preserves sign-ins, and new pins leave containers running. During moves, commands refuse changes and stop reads saved Docker signals. Packs carry the validated Muse cooldown. Unpacking waits at least 30 minutes before probing. Members use the relay.",
       "parent": "cairn",
       "libraries": [],
       "pointers": [
@@ -2525,7 +2525,7 @@
       "from": "connector-gateway",
       "to": "model-gateway",
       "kind": "http",
-      "label": "Sends on allowed Claude, Gemini and Muse streams, and Codex",
+      "label": "Routes shared model requests and named Grok requests",
       "pointers": [
         {
           "path": "packages/connector/src/model-gateway/gateway-pool.ts",

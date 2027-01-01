@@ -5,6 +5,7 @@ import { GATEWAYS_MOVING } from "@cairn/contract/fleet";
 import type { LivePermissionModeReader } from "../live-permission-mode.ts";
 import { constants as fsConstants } from "node:fs";
 import { transportDebugEnabled } from "@cairn/host-service";
+import { accountWriteGuard } from "../uplink/google-accounts.ts";
 import { paidModel, modelSwitchTarget, CLAUDE_MCP_START_TIMEOUT_MILLISECONDS, GEMINI_HELIUM_MODEL, MAX_WAITING_SENDS, type CancelOutcome, type InputLineRows } from "@cairn/contract";
 import { LEFT_TERMINAL_RESET_LINE, shellPrompt, TERMINAL_NOT_RESET } from "../shell-prompt.ts";
 import type { WaitingQueue } from "../transcript/waiting.ts";
@@ -270,7 +271,7 @@ import type { BalancerAccounts } from "../uplink/claude-accounts.ts";
 import type { ProviderAccountsRequest } from "@cairn/contract";
 import type { ProviderAccountsResult } from "@cairn/contract";
 import type { ProviderEndpointsRequest, ProviderEndpointsResult, ProviderKeysRequest, ProviderKeysResult } from "@cairn/contract";
-import { otherProvidersKey } from "@cairn/contract";
+import { GROK_ACCOUNT_NAME, otherProvidersKey } from "@cairn/contract";
 import type { GatewayEndpointsPort } from "../uplink/gateway-endpoints.ts";
 import type { BalancerKeys } from "../uplink/gateway-provider-keys.ts";
 import type { GatewayKeyIssueActionResult, GatewayKeyStoreActionResult, GatewayKeysReconcileActionResult } from "@cairn/contract/fleet";
@@ -1424,6 +1425,7 @@ export class ActionExecutor {
   private readonly gatewaysMoving: ActionExecutorOptions["gatewaysMoving"];
   private readonly gatewaysClosed: ActionExecutorOptions["gatewaysClosed"];
   private readonly providerAccounts: BalancerAccounts | undefined;
+  private readonly grokWrite = accountWriteGuard();
   private readonly providerEndpoints: GatewayEndpointsPort | undefined;
   private readonly providerKeys: BalancerKeys | undefined;
   private readonly controlBufferedBytes: ActionControlBufferedBytes | undefined;
@@ -2215,6 +2217,7 @@ export class ActionExecutor {
     if (request.op === "list") return await store.list(signal);
     if (await this.gatewaysMoving?.()) return { status: "unavailable", reason: "moving" };
     if (request.op === "remove") return await stores[request.balancer]!.remove!(request.name, signal);
+    if ("name" in request && request.name === GROK_ACCOUNT_NAME) return { status: "unavailable", reason: "name-taken" };
     const wrong = otherProvidersKey(request.balancer, request.key);
     if (wrong !== undefined) return { status: "unavailable", reason: wrong };
     return await store.add(request.key, signal, "name" in request ? request.name : undefined);
@@ -2224,6 +2227,10 @@ export class ActionExecutor {
     accounts: BalancerAccounts, request: ProviderAccountsRequest, entry: PendingAction,
   ): Promise<ActionResult> {
     const signal = AbortSignal.any([entry.abort.signal, AbortSignal.timeout(Math.max(1, Math.floor(entry.deadline.remainingMs())))]);
+    if (request.op === "claim-grok" || "account" in request) {
+      const run = () => this.executeGrokAccounts(accounts.grok, request, signal);
+      return request.op === "list" ? await run() : await this.grokWrite(run);
+    }
     const port = accounts[request.balancer];
     if (port === undefined) return { status: "unavailable", reason: "not-in-gateway" };
     if (this.gatewaysClosed?.() === true) return { status: "unavailable", reason: "container-stopped" };
@@ -2243,6 +2250,26 @@ export class ActionExecutor {
     if (request.op === "sign-in-status") return await accounts.codex!.signIn(request, signal);
     if (request.op === "sign-in-code") return await accounts[request.balancer]!.signIn(request, signal);
     return await accounts[request.balancer]!.signIn(request, signal);
+  }
+
+  private async executeGrokAccounts(
+    grok: BalancerAccounts["grok"],
+    request: Extract<ProviderAccountsRequest, { op: "claim-grok" } | { account: string }>,
+    signal: AbortSignal,
+  ): Promise<ProviderAccountsResult> {
+    if (grok === undefined) return { status: "unavailable", reason: "not-in-gateway" };
+    if (this.gatewaysClosed?.() === true) return { status: "unavailable", reason: "container-stopped" };
+    if (request.op !== "list" && await this.gatewaysMoving?.()) return { status: "unavailable", reason: "moving" };
+    try {
+      const store = await grok.open(signal);
+      if (store === undefined) return { status: "unavailable", reason: "not-in-gateway" };
+      if (request.op === "list") return await store.list(signal);
+      return request.op === "remove" ? await store.remove(request.handle, signal) : await store.claim(signal);
+    } catch (error) {
+      const { cliproxyReadFailure } = await import("@cairn/host-service/cliproxy-management");
+      const reason = cliproxyReadFailure(error);
+      return { status: "unavailable", reason: reason === "container-stopped" ? reason : "read-failed" };
+    }
   }
 
   private async executeBalancerEndpoints(
