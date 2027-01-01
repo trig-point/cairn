@@ -130,7 +130,7 @@ void test("an older connector that does not advertise the list is refused by cap
     type: "error",
     requestId: "list-1",
     code: "not-implemented",
-    message: "Update Cairn on this machine to see past conversations",
+    message: "Update Harborwall on this machine to see past conversations",
   });
   assert.equal(dispatched.length, 0);
 });

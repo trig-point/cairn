@@ -1,10 +1,11 @@
-import { GEMINI_GATEWAY_REFUSALS, GITHUB_WITHOUT_REPOSITORY_REFUSALS, MUSE_GATEWAY_REFUSALS, MUSE_UNCHECKED_REFUSALS } from "../src/fleet.ts";
+import { START_REFUSAL_DISPLAY, GEMINI_GATEWAY_REFUSALS, GITHUB_WITHOUT_REPOSITORY_REFUSALS, MUSE_GATEWAY_REFUSALS, MUSE_UNCHECKED_REFUSALS } from "../src/fleet.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { randomUUID } from "node:crypto";
 import type { ConnectorJoinPendingFrame } from "../src/fleet.ts";
 import {
   CONNECTOR_PROTOCOL_VERSION,
+  HARNESS_END_REFUSALS,
   AGENT_REPORT_UPLINK_VERSION, MAX_AGENT_REPORT_BYTES, projectConnectorAgentReport, type AgentReportFrame,
   CONNECTOR_PROTOCOL_VERSION_MIN,
   REVIEW_HISTORY_PROTOCOL_VERSION, REVIEW_HISTORY_ATTEMPT_MS, MAX_REVIEW_HISTORY_FRAME_BYTES, REVIEW_HISTORY_MCP_TOOLS,
@@ -1812,6 +1813,33 @@ void test("start refusal parser rejects arbitrary cause text", () => {
   assert.throws(() => parseConnectorFrame(JSON.stringify(frame)), /Invalid agent start refusal cause/u);
 });
 
+void test("start refusal parser accepts both product names during an update", () => {
+  assert.deepEqual(START_REFUSAL_DISPLAY, new Map([
+    ["Cairn can't read this agent's permission mode", "Harborwall can't read this agent's permission mode"],
+    ["Could not read connector.githubForAgentsWithoutRepository from the Cairn config.", "Could not read connector.githubForAgentsWithoutRepository from the Harborwall config."],
+    ["Cairn could not write agy's gateway settings.", "Harborwall could not write agy's gateway settings."],
+    ["Update Cairn to use this agy version.", "Update Harborwall to use this agy version."],
+    ["Resume it in Cairn Web", "Resume it in Harborwall Web"],
+    ["Launch it in Cairn Web", "Launch it in Harborwall Web"],
+    ["Paid conversation: resume it in Cairn Web", "Paid conversation: resume it in Harborwall Web"],
+    ["Cairn could not open the paid key's port.", "Harborwall could not open the paid key's port."],
+  ]));
+  for (const cause of [
+    "Cairn can't read this agent's permission mode", "Harborwall can't read this agent's permission mode",
+    "Could not read connector.githubForAgentsWithoutRepository from the Cairn config.",
+    "Could not read connector.githubForAgentsWithoutRepository from the Harborwall config.",
+    "Cairn could not write agy's gateway settings.", "Harborwall could not write agy's gateway settings.",
+    "Update Cairn to use this agy version.", "Update Harborwall to use this agy version.",
+    "Resume it in Cairn Web", "Resume it in Harborwall Web",
+    "Launch it in Cairn Web", "Launch it in Harborwall Web",
+    "Paid conversation: resume it in Cairn Web", "Paid conversation: resume it in Harborwall Web",
+    "Cairn could not open the paid key's port.", "Harborwall could not open the paid key's port.",
+  ]) {
+    const frame = { ...refusalFrame, action: "agent.start", reason: { code: "launch-precondition-failed", cause } };
+    assert.deepEqual(parseConnectorFrame(JSON.stringify(frame)), frame, cause);
+  }
+});
+
 void test("start refusal parser accepts a changed Gemini gateway route", () => {
   const reason = { code: "launch-precondition-failed", cause: "Gemini gateway route changed" };
   const frame = { ...refusalFrame, action: "agent.start", reason };
@@ -2906,4 +2934,25 @@ void test("app agent event frames require a positive worker generation and prese
   assert.deepEqual(parseConnectorFrame(JSON.stringify(frame)), frame);
   assert.deepEqual(parseConnectorFrame(JSON.stringify({ ...frame, turnId: "another" })), { ...frame, turnId: "another" });
   assert.throws(() => parseConnectorFrame(JSON.stringify({ ...frame, workerGeneration: 0 })));
+});
+
+void test("the harness end only publishes its fixed refusal words", () => {
+  const words = {
+    unread: "The agent identity store could not be read.",
+    missing: "The agent identity was not found.",
+    recorded: "Another end is still recorded.",
+    binding: "The saved agent does not match this pane and session.",
+    reservation: "The saved end changed.",
+    pane: "The expected terminal could not be confirmed.",
+    session: "The expected agent session could not be confirmed.",
+    process: "The expected agent process could not be confirmed.",
+    unrecorded: "The close was not recorded.",
+    permission: "A permission switch is already open.",
+    confirmation: "closing this pane would close a worktree group",
+  };
+  assert.deepEqual(HARNESS_END_REFUSALS, words);
+  const frame = (cause: string) => ({ type: "connector.action.reply", requestId: "end-fixture", action: "agent.harness.end",
+    outcome: "refused", reason: { code: "launch-precondition-failed", cause } });
+  for (const cause of Object.values(words)) assert.deepEqual(parseConnectorFrame(JSON.stringify(frame(cause))), frame(cause));
+  assert.throws(() => parseConnectorFrame(JSON.stringify(frame("/fixture/private/path"))), UplinkWireError);
 });

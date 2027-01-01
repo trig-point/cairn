@@ -1,6 +1,6 @@
 import { orderReadyTasks } from "@cairn/contract/keel";
 import type { ExternalRef, StoredSnapshot } from "@cairn/contract/tracked-work";
-import { KEEL_NOT_READ_WORDS, READY_DOUBT_TEXT, type NextWhy, type ProjectDetail, type RailEntry, type ReadyDoubt, type ReadyTicket } from "@cairn/contract/tracked-work-page";
+import { KEEL_NOT_READ_WORDS, READY_DOUBT_TEXT, taskReleasesDependents, type NextWhy, type ProjectDetail, type RailEntry, type ReadyDoubt, type ReadyTicket } from "@cairn/contract/tracked-work-page";
 import type { FleetReading } from "./tracked-work-owners.ts";
 import { refKey } from "./tracked-work-state.ts";
 
@@ -73,7 +73,7 @@ export function planReadyOrder({ current, planless, keel, next, answer, readyTic
   const unplanned = unplannedOrder(readyTickets, memberOf, keel !== null);
   if (keel === null) return unplanned;
   const { steps, unjudged } = candidatesOf(keel, answer, readyTickets, memberOf);
-  const tasks = keel.tasks.map(({ task, dependsOn, complexity, state }) => ({ task, dependsOn, complexity, finished: state === "done" }));
+  const tasks = keel.tasks.map((entry) => ({ task: entry.task, dependsOn: entry.dependsOn, complexity: entry.complexity, finished: taskReleasesDependents(entry) }));
   const order = orderReadyTasks(tasks, new Set([...steps.keys(), ...unjudged]), next);
   if (order.length === 0 && keel.tasks.some(({ state }) => !KNOWN_STATES.has(state))) return null;
   return [...order.map(({ task, why }) => ({ task, why, step: unjudged.has(task) ? null : steps.get(task)! })), ...unplanned];
@@ -141,7 +141,7 @@ function candidatesOf(keel: NonNullable<ProjectDetail["keel"]>, answer: OrderInp
 function waitOf(waiting: PageTask, tasks: readonly PageTask[]): Readonly<{ task: string; after: string[]; event?: string }> {
   const byId = new Map(tasks.map((entry) => [entry.task, entry]));
   const reached = new Set(waiting.dependsOn);
-  for (const id of reached) if (byId.get(id)!.state === "done") for (const earlier of byId.get(id)!.dependsOn) reached.add(earlier);
-  const after = [...reached].filter((id) => byId.get(id)!.state !== "done");
+  for (const id of reached) if (taskReleasesDependents(byId.get(id)!)) for (const earlier of byId.get(id)!.dependsOn) reached.add(earlier);
+  const after = [...reached].filter((id) => !taskReleasesDependents(byId.get(id)!));
   return { task: waiting.task, after, ...(after.length === 0 && waiting.waitsFor !== undefined ? { event: waiting.waitsFor } : {}) };
 }

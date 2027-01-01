@@ -33,8 +33,8 @@ export const PROMPT_DELIVERY_MODES = {
     queue: { keys: ["ctrl+x", "enter"], submit: "keys", takenAt: "after-command", provenOn: ["win32", "darwin"], photosProvenOn: ["win32", "darwin"] },
   },
   codex: {
-    now: { keys: ["enter"], submit: "enter", takenAt: "immediately", provenOn: ["win32", "darwin"], photosProvenOn: [] },
-    queue: { keys: ["tab"], submit: "keys", takenAt: "turn-end", provenOn: ["win32", "darwin"], photosProvenOn: [] },
+    now: { keys: ["enter"], submit: "enter", takenAt: "immediately", provenOn: ["win32", "darwin"], photosProvenOn: ["win32"] },
+    queue: { keys: ["tab"], submit: "keys", takenAt: "turn-end", provenOn: ["win32", "darwin"], photosProvenOn: ["win32"] },
   },
   gemini: {
     now: { keys: ["alt+m"], submit: "keys", takenAt: "immediately", provenOn: ["win32", "darwin"], photosProvenOn: [] },

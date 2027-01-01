@@ -1,3 +1,4 @@
+import { PRODUCT_NAME } from "@cairn/contract/config-values";
 import { fleetParentRefFromWire, fleetParentRefKey, roleForAgentName, type AgentKillMessage, type AgentRole, type FleetParentRef } from "@cairn/contract";
 
 import { herdrName, isDirectedCrew, listedAgents, parentChain, parentWalk, type ListedAgent } from "../agent-chain.ts";
@@ -40,7 +41,7 @@ export function agentStopPermission(message: AgentKillMessage, context: RouterHa
   const refs = agentRefs(toGroupable(row));
   let role;
   try {
-    if (identityUnread(row.message.cairnAgentIdStatus)) throw new Error("Cairn agent identity is unavailable");
+    if (identityUnread(row.message.cairnAgentIdStatus)) throw new Error(`${PRODUCT_NAME} agent identity is unavailable`);
     role = ports === undefined ? row.message.role : ports.identities.storedRoleForStop(refs);
   } catch (error: unknown) {
     diagnostics(error);

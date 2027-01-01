@@ -143,13 +143,16 @@ const resetNewsSchema = zod.strictObject({
 export type ResetNewsStatus = zod.infer<typeof resetNewsSchema>;
 
 export function resetNewsText(news: ResetNewsStatus): string {
+  if (news.posts === undefined && news.si === "unread" && news.when === "unread") return "Reset news not read";
+
   const anyRead = news.si === "read" || news.when === "read" || news.posts === "read" || news.posts === "incomplete";
   const parts = [news.announced.length > 0
     ? `${news.announced.map(provider => RESET_PROVIDER_NAMES[provider]).join(", ")} reset announced`
     : anyRead ? "Reset news read" : "Reset news not read"];
-  if (anyRead && news.si === "unread") parts.push("SI Resets not read");
-  if (anyRead && news.when === "unread") parts.push("WhenAIReset not read");
-  if (news.posts !== undefined && news.posts !== "read") parts.push(`SocialData ${news.posts}`);
+  const showUnread = anyRead || news.announced.length > 0;
+  if (showUnread && news.si === "unread") parts.push("SI Resets not read");
+  if (showUnread && news.when === "unread") parts.push("WhenAIReset not read");
+  if (news.posts !== undefined && news.posts !== "read") parts.push(`SocialData ${news.posts === "unread" ? "not read" : news.posts}`);
   return parts.join(" · ");
 }
 

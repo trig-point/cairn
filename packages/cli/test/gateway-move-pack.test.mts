@@ -10,7 +10,7 @@ import { resolveConfigFilePath } from "@cairn/contract/config";
 import { nodeConfigWriteOperations } from "@cairn/contract/config-writer";
 import { recordOpenMove } from "@cairn/contract/host-record";
 import { resolveHostInstallPaths } from "@cairn/contract/install-config";
-import { createMoveReceiver, type MoveTransferOptions } from "@cairn/host-service/move-transfer";
+import { createMoveReceiver, receiveGatewayMove, type MoveTransferOptions } from "@cairn/host-service/move-transfer";
 import { GOOGLE_LIMITS_ASK_AGAIN_MS, MODEL_GATEWAY_IMAGES, MUSE_LIMITS_FILE, museLimitsFileSchema } from "@cairn/contract/fleet";
 import { codexLoginPaths } from "../src/codex-lb-logins.ts";
 import { gatewayMoveDockerSteps } from "../src/gateway-move-docker-steps.ts";
@@ -21,7 +21,7 @@ import { planContainers, stageGatewayContainers } from "../src/gateway-move-plan
 import { gatewayMoveFiles } from "../src/gateway-move-items.ts";
 import { packGateway, sha256, type PackGatewayInputs } from "../src/gateway-move-pack.ts";
 import { PrivateEnvironment, type GatewayMoveContainer, type GatewayMoveSource } from "../src/gateway-move-source-types.ts";
-import { receiveGatewayMove, sendGatewayMove } from "../src/gateway-move-stream.ts";
+import { sendGatewayMove } from "../src/gateway-move-stream.ts";
 import { removeUnpacked, unpackGateway, type UnpackGatewayInputs, type UnpackedGateway } from "../src/gateway-move-unpack.ts";
 import type { ModelGatewayDockerAdapter } from "../src/model-gateway-runtime.ts";
 
@@ -69,6 +69,7 @@ function engine(contents: Readonly<Record<string, string>> = {}) {
     run: async (args) => {
       const line = args.join(" "), last = args.at(-1)!;
       asked.push(line);
+      if (args[0] === "info") return answer("fixture-engine");
       if (args[0] === "container" && args[1] === "inspect") {
         const format = args[3]!, id = args[4]!;
         if (format.includes("cairn.move")) return inspectHelper(id);

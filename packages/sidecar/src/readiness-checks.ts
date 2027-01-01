@@ -1,15 +1,8 @@
 /** Judges each required check of one commit by name. No reads: the facts come in. */
 import { READINESS_CHECK_NAMES, REQUIRED_CHECK_ANSWERS, type JudgedCheck, type ReadinessChecks, type RequiredCheckAnswer } from "@cairn/contract";
-import { newestRunIds, type CheckConclusion } from "./github-check-runs.ts";
+import { newestRunIds, type CheckConclusion, type CommitCheckRun, type CommitStatus, type WorkflowRunRef } from "./github-check-runs.ts";
+export type { CommitCheckRun, CommitStatus, WorkflowRunRef } from "./github-check-runs.ts";
 import type { BranchChecks, RequiredCheck } from "./tracked-work-store.ts";
-
-export type WorkflowRunRef = Readonly<{ id: number; attempt: number; workflow: number; event: string }>;
-/**
- * A check run of the head commit; `run` only for one that a workflow made. `superseded`: GitHub no longer lists it
- * among the latest jobs of its run.
- */
-export type CommitCheckRun = Readonly<{ id: number; name: string; app: number | null; answer: RequiredCheckAnswer; conclusion?: CheckConclusion; run?: WorkflowRunRef; superseded?: boolean }>;
-export type CommitStatus = Readonly<{ name: string; answer: RequiredCheckAnswer }>;
 
 export type CommitFacts = Readonly<{
   runs: readonly CommitCheckRun[];

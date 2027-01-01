@@ -16,6 +16,9 @@ const NAMES = PRODUCT_NAMES.map(name => name.toLowerCase());
 const ANY_NAME = NAMES.join("|");
 const DOTTED_NAME = new RegExp(`(?:^|[.-])(?:${ANY_NAME})(?:[.-]|$)`, "iu");
 const TASK_NAME = new RegExp(`(?:^|[\\\\.-])(?:${ANY_NAME})(?:[.-]|$)`, "iu");
+// The test machine keeps this task across installs.
+const GUEST_RUNNER_TASK = "\\cairn-guest-runner";
+const isProductTask = (name: string) => TASK_NAME.test(name) && name.toLowerCase() !== GUEST_RUNNER_TASK;
 // Service and keychain names are free text, so a name counts unless it sits inside a longer word; a capital starts a new word ("CairnRelay").
 const anyCase = (name: string) => [...name].map(letter => `[${letter}${letter.toUpperCase()}]`).join("");
 const NAMED_WORD = new RegExp(`(?:(?<![a-zA-Z])|(?<=[a-z])(?=[A-Z]))(?:${NAMES.map(anyCase).join("|")})(?![a-z])`, "u");
@@ -45,7 +48,7 @@ function scheduledTaskRows(records: unknown): string[] {
   }).sort();
 }
 
-export const scheduledTaskInventory = (output: string): string[] => scheduledTaskRows(JSON.parse(output)).filter(name => TASK_NAME.test(name));
+export const scheduledTaskInventory = (output: string): string[] => scheduledTaskRows(JSON.parse(output)).filter(isProductTask);
 
 export async function windowsScheduledTasks(command: InventoryCommand, runningOnly = false): Promise<string[]> {
   const filter = runningOnly ? " | Where-Object State -eq 'Running'" : "";
@@ -205,7 +208,7 @@ export async function windowsRunning(output: string, localAppData: string, harne
   const tasks = scheduledTaskRows(listing!.tasks);
   const keptWsl = (listing!.tasks as WindowsTaskRow[]).find(task => `${task.path}${task.name}`.toLowerCase() === KEPT_WSL_TASK);
   const orphan = keptWsl !== undefined && (home === undefined || !await validKeptWslFolder(home, keptWsl)) ? [`Gateway WSL task has no valid kept folder: ${keptWsl.path}${keptWsl.name}`] : [];
-  return [...tasks.filter(task => TASK_NAME.test(task)).map(task => `${product(task)} task still registered: ${task}`), ...orphan,
+  return [...tasks.filter(isProductTask).map(task => `${product(task)} task still registered: ${task}`), ...orphan,
     ...services.filter(name => NAMED_WORD.test(name)).map(name => `${product(name)} Windows service still present: ${name}`),
     // Uninstall's after-exit cleaner runs from the temporary folder as cmd /c cairn-uninstall-<id>.cmd.
     ...cairnProcesses(rows as ProcessRow[], NAMES.flatMap(name => [`${localAppData.replace(/[\\/]+$/u, "")}\\${name}\\`, `${name}-uninstall-`]), harness)];

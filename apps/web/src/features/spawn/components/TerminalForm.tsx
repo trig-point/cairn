@@ -1,3 +1,4 @@
+import { PRODUCT_NAME } from "@cairn/contract/config-values";
 import { useMemo, useState, type FormEvent } from "react";
 
 import type { FleetSnapshot } from "../../../shared/fleet/model.js";
@@ -56,7 +57,7 @@ export function TerminalForm({ snapshot, initialDraft }: TerminalFormProps): Rea
               </option>
             ))}
           </select>
-          {needsTerminalUpdate(feed) ? <span className="text-caution" role="status">Update Cairn on {feed?.machineName ?? feed?.machine}</span> : null}
+          {needsTerminalUpdate(feed) ? <span className="text-caution" role="status">Update {PRODUCT_NAME} on {feed?.machineName ?? feed?.machine}</span> : null}
         </label>
         <WorkingDirectoryPicker
           machine={draft.nodeId}

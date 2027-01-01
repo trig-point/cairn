@@ -26,7 +26,8 @@ const CANNOT_CARRY = /^(?:block|character) special file\|/u;
 
 /** A failure with what could not be removed after it, so that the caller can name it. */
 export const withStays = (problem: string, stays: readonly GatewayMoveRefusal[], cause?: unknown) =>
-  new PackProblem([problem, ...stays.map((stay) => stay.message)].join(" "), { cause });
+  Object.assign(new PackProblem([problem, ...stays.map((stay) => stay.message)].join(" "), { cause }),
+    stays.length === 0 ? {} : { code: "GATEWAY_LEFTOVER" });
 
 export type HelperJournal = Readonly<{ sourceId: string; save(name: string): Promise<void | string> }>;
 export async function namedHelperArguments(name: string, argumentsList: readonly string[], journal?: HelperJournal): Promise<readonly string[]> {

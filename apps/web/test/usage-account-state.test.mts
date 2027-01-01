@@ -158,7 +158,7 @@ void test("a Settings row with no account to show says which case applies", () =
   assert.deepEqual([links(bareClaude), links(bareCodex)], [[claudeSetup], [codexSetup]]);
   for (const row of rowsFor(waiting, empty)) assert.deepEqual(links(row), []);
   const noLogin = rowsFor(unconfigured, { status: "unavailable", reason: "no-login" })[1] ?? "";
-  assert.deepEqual(lines(noLogin), ["No codex-lb login for Cairn"]);
+  assert.deepEqual(lines(noLogin), ["No codex-lb login for Harborwall"]);
   assert.deepEqual(links(noLogin), [loginSetup]);
   for (const row of rowsFor(waiting, undefined, false)) {
     assert.deepEqual(lines(row), ["Reading accounts"]);
@@ -1215,6 +1215,9 @@ void test("the Usage page shows unread reset news, and nothing extra when it is 
       ["absent", undefined, undefined],
       ["quiet", { si: "read", when: "read", announced: [] }, undefined],
       ["both unread", { si: "unread", when: "unread", announced: [] }, "Reset news not read"],
+      ["quiet with posts", { si: "read", when: "read", posts: "read", announced: [] }, undefined],
+      ["nothing read", { si: "unread", when: "unread", posts: "unpaid", announced: [] }, "Reset news not read · SocialData unpaid"],
+      ["only posts incomplete", { si: "unread", when: "unread", posts: "incomplete", announced: [] }, "Reset news read · SI Resets not read · WhenAIReset not read · SocialData incomplete"],
       ["posts unpaid", { si: "read", when: "read", posts: "unpaid", announced: [] }, "Reset news read · SocialData unpaid"],
       ["only posts read", { si: "unread", when: "unread", posts: "read", announced: [] }, "Reset news read · SI Resets not read · WhenAIReset not read"],
       ["SI Resets unread", { si: "unread", when: "read", announced: ["codex"] }, "Codex reset announced · SI Resets not read"],

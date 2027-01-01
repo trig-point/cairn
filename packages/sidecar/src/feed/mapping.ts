@@ -139,11 +139,13 @@ export function mapRawAgentSnapshot(
   changedAt?: string,
   sidecarNow?: string,
   mappingContext?: SnapshotMappingContext,
+  includeUnknown = false,
 ): AgentStateMessage | undefined {
   if (!hasAgentShape(snapshot)) {
     return undefined;
   }
   const sessionId = usableSessionId(snapshot);
+  if (sessionId !== undefined && classifyRawAgent(snapshot) === "none" && !includeUnknown) return undefined;
   const message = sessionId === undefined
     ? startingStateMessage(snapshot, occurrenceId, readOutcome, changedAt, sidecarNow, mappingContext)
     : liveStateMessage(
@@ -187,11 +189,12 @@ function agentKindField(
 function launchFields(
   snapshot: RawAgentSnapshot,
   mappingContext: SnapshotMappingContext | undefined,
-): Pick<AgentStateMessage, "harness" | "model" | "effort" | "launchSource" | "modelObservation" | "effortObservation"> {
+): Pick<AgentStateMessage, "harness" | "model" | "effort" | "launchSource" | "modelObservation" | "effortObservation" | "codexSpeed"> {
   const record = mappingContext?.launchRecordFor?.(snapshot.pane_id, snapshot.name ?? "", snapshot.terminal_id, snapshot.cairn_agent_id);
   const kind = agentKindForSnapshot(snapshot);
   const reported = reportedLaunch(record, kind, snapshot.observed_launch);
-  return kind === undefined ? reported : { ...reported, ...launchObservations(reported, snapshot.live_launch) };
+  return kind === undefined ? reported : { ...reported, ...launchObservations(reported, snapshot.live_launch),
+    ...(kind === "codex" && snapshot.codex_speed !== undefined ? { codexSpeed: snapshot.codex_speed } : {}) };
 }
 
 // The last answer's value where there is one, else the start value, and which of the two it is.
@@ -289,9 +292,6 @@ function liveStateMessage(
   mappingContext: SnapshotMappingContext | undefined,
 ): AgentStateMessage | undefined {
   const state = classifyRawAgent(snapshot);
-  if (state === "none") {
-    return undefined;
-  }
   const identity = {
     type: "agent.state",
     agentId: snapshot.terminal_id,
@@ -320,6 +320,7 @@ function liveStateMessage(
     ...githubRepoField(snapshot),
     ...(snapshot.slash_commands === undefined ? {} : { slashCommands: [...snapshot.slash_commands] }),
   } as const;
+  if (state === "none") return { ...identity, questionId: null, state: "unknown", unknownReason: "not-observed" };
   if (state === "running") {
     return { ...identity, questionId: null, state };
   }

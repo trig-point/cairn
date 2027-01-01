@@ -179,7 +179,7 @@ const RECORDS = {
   "app-agent.purge": "none",
   "bulk-move.hold": "none", "agent.start.attempt": "none", "lane.copy": "none", "workspace.create": "none", "agent.start": "none",
   "pane.input": "caller", "agent.prompt": "caller", "pane.keys": "caller", "pane.close": "close", "pane.resize": "view",
-  "agent.forget": "none", "agent.switch": "none", "review-round.write": "none", "corpus.write": "none", "corpus.approval.save": "none",
+  "agent.forget": "none", "agent.switch": "none", "agent.harness.end": "none", "review-round.write": "none", "corpus.write": "none", "corpus.approval.save": "none",
   "corpus.promote": "none", "corpus.discard": "none", "terminal.open": "none", "terminal.close": "none", "terminal.run": "none",
   "agent.rename": "caller", "agent.parent.set": "caller", "agent.ticket.set": "none",
 } as const;
@@ -214,7 +214,7 @@ async function raisedAfterWrite(action: ActionName, which: KeyCase, event: Lease
   world.send(world.caller(written), action, {
     ...(records === "view" ? { holderKeys: [written] } : {}),
     ...(unheldClose ? { holderKeys: [] } : {}),
-    ...(action.startsWith("terminal.") ? { operatorGrant: () => true } : {}),
+    ...((action.startsWith("terminal.") || action === "agent.harness.end") ? { operatorGrant: () => true } : {}),
   });
   const acts: Readonly<Record<LeaseEventCase, () => void>> = {
     granted: () => world.grant(changed, "taker", 2),

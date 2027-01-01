@@ -214,7 +214,7 @@ export { directorAgentStopToolInputSchema, directorCrewToolInputSchema, director
 export { occurrenceLeaseKey, occurrenceIdFromLeaseKey, OCCURRENCE_LEASE_KEY_PREFIX, type LeaseKey } from "./occurrence-lease-key.ts";
 export { PINNED_PANE_SIZE, PINNED_SIZE_STATES, type PinnedSizeState } from "./pane-geometry.ts";
 export { CANCEL_CALL_DEADLINE_MILLISECONDS, MAX_INPUT_LINE_JSON_BYTES, MAX_INPUT_LINE_ROWS, fitsInputLine, inputLineRows, type InputLineRows } from "./input-line.ts";
-export { dimSuggestionGlyph, styledCharacters, type StyledCharacter } from "./terminal-paint.ts";
+export { claudeSuggestionGlyph, dimSuggestionGlyph, styledCharacters, type StyledCharacter } from "./terminal-paint.ts";
 export { projectAgentReportBrowserMessage } from "./agent-report-browser.ts";
 export { AGENT_REPORT_MODEL_PATTERN } from "./agent-report-values.ts";
 export { CORPUS_PATH, corpusDocumentHref } from "./corpus-link.ts";
@@ -321,7 +321,7 @@ export * from "./receipt.ts";
 export { DIRECTOR_MESSAGE_MAX_BYTES, type DirectorEntryBody, type DirectorMessage } from "./director-inbox.ts";
 export { DIRECTOR_INBOX_MAX_UNREAD_BYTES, DIRECTOR_INBOX_MAX_UNREAD_ENTRIES, DIRECTOR_INBOX_MAX_WAKE_PROBLEM_CHARS, DIRECTOR_RESET_NOTICE_SENDER } from "./director-inbox.ts";
 export {
-  HOST_INBOX_LIMITS, inboxJsonBytes, hostInboxEntrySchema, liveFaultSchema,
+  HOST_INBOX_LIMITS, FLEET_AGENTS_MAX_BYTES, inboxJsonBytes, hostInboxEntrySchema, liveFaultSchema,
   type HostInboxBox, type HostInboxEntry, type HostInboxPriority, type HostInboxUrgent, type LiveFault, type TurnCompletionIdentity,
 } from "./director-inbox.ts";
 export {
@@ -342,7 +342,8 @@ export {
   type SavedLaneTemplate,
 } from "./lane-templates.ts";
 export { isSafeLaneSkillName } from "./lane-skills.ts";
-export { AGENT_SWITCH_REASONS, AGENT_SWITCH_REFUSALS, AGENT_SWITCH_STATES, AGENT_SWITCH_STEPS, SWITCH_ASKS_ABOUT_BACKGROUND_WORK } from "./agent-switch.ts";
+export { AGENT_SWITCH_REASONS, AGENT_SWITCH_REFUSALS, AGENT_SWITCH_STATES, AGENT_SWITCH_STEPS, SWITCH_ASKS_ABOUT_BACKGROUND_WORK,
+  CODEX_SPEEDS, isCodexSpeed, type CodexSpeed } from "./agent-switch.ts";
 
 export type { AgentSwitch, AgentSwitchReason, AgentSwitchState, ModelPair, SwitchLaunch } from "./agent-switch.ts";
 export {
@@ -373,3 +374,4 @@ export {
   type ReadinessChecks,
   type RequiredCheckAnswer,
 } from "./readiness-checks.ts";
+export { CAIRN_TOOLS, isAgentToolListed, type CairnToolName } from "./tool-help.ts";

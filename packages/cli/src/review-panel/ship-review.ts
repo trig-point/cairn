@@ -51,7 +51,7 @@ function readEvidence(envelope: Record<string, unknown>, options: PanelOptions, 
   const { manifest } = read;
   const seats = options.panel !== "auto" ? options.seats.map(seat => seat.id)
     : manifest.mode === undefined && manifest.panelChoice?.panel === "quick" ? manifest.selectedSeatIds : envelope.selectedSeatIds;
-  if (!Array.isArray(seats) || !seats.every((seat): seat is string => typeof seat === "string" && /^[a-z0-9][a-z0-9.-]*$/iu.test(seat))) {
+  if (!Array.isArray(seats) || !seats.every((seat): seat is string => typeof seat === "string" && /^[a-z0-9][a-z0-9._-]*$/iu.test(seat))) {
     throw new Error("Invalid reviewer IDs in the panel result");
   }
   if (manifest.mode !== undefined || manifest.status !== expectedStatus || manifest.runId !== options.requestId ||
