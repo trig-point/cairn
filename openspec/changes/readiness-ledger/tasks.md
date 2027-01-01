@@ -83,7 +83,8 @@ Each task is one Linear ticket in the project "Readiness ledger" and lands in on
 - [x] 9.3 CAI-7647: agent-config's rule: an agent writes a design decision down when it hears it, and going another way is a question to the operator
 - [ ] 9.9 CAI-8056: merge-time design-decision contract, unified pull-reader and may-merge seam, operator lifts under stops off, and CLI day-one refusal UX (PR 1 of 3 split from 9.4)
 - [ ] 9.4 CAI-7648: PR design-decision compliance reader, SHA-pinned diff filter, readings cache, live activation across merge-check/Stops/open-pulls, 11-PR benchmark, and throwaway-repo proof (PR 2 of 3)
-- [ ] 9.10 CAI-8057: durable host-verified merged-commit follows proofs store (HOST_STATE kept) and DesignDecisionView built status (PR 3 of 3 split from 9.4)
+- [ ] 9.11 CAI-8184: keep eligible pre-merge design decision readings and PR author families across cache loss, restart, update and undo
+- [ ] 9.10 CAI-8057: verify merged commits against kept design decision readings and show Built status
 
 ## 10. The operator's words need a receipt
 
@@ -176,7 +177,8 @@ Each task is one Linear ticket in the project "Readiness ledger" and lands in on
     { "task": "9.3", "ticket": "CAI-7647", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "9.9", "ticket": "CAI-8056", "noPr": null, "dependsOn": ["4.1", "4.4", "9.2"], "complexity": "judgment", "gate": "none" },
     { "task": "9.4", "ticket": "CAI-7648", "noPr": null, "dependsOn": ["9.9"], "complexity": "judgment", "gate": "none" },
-    { "task": "9.10", "ticket": "CAI-8057", "noPr": null, "dependsOn": ["9.4"], "complexity": "judgment", "gate": "none" },
+    { "task": "9.11", "ticket": "CAI-8184", "noPr": null, "dependsOn": ["9.4"], "complexity": "judgment", "gate": "none" },
+    { "task": "9.10", "ticket": "CAI-8057", "noPr": null, "dependsOn": ["9.11"], "complexity": "judgment", "gate": "none" },
     { "task": "9.5", "ticket": "CAI-7674", "noPr": null, "dependsOn": ["9.1"], "complexity": "judgment", "gate": "none" },
     { "task": "10.1", "ticket": "CAI-7675", "noPr": null, "dependsOn": ["9.1", "10.6"], "complexity": "judgment", "gate": "none" },
     { "task": "10.6", "ticket": "CAI-7682", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
