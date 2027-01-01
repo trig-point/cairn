@@ -5,7 +5,6 @@ import { GATEWAYS_MOVING } from "@cairn/contract/fleet";
 import type { LivePermissionModeReader } from "../live-permission-mode.ts";
 import { constants as fsConstants } from "node:fs";
 import { transportDebugEnabled } from "@cairn/host-service";
-import { cliproxyReadFailure } from "@cairn/host-service/cliproxy-management";
 import { accountWriteGuard } from "../uplink/google-accounts.ts";
 import { paidModel, modelSwitchTarget, CLAUDE_MCP_START_TIMEOUT_MILLISECONDS, GEMINI_HELIUM_MODEL, MAX_WAITING_SENDS, type CancelOutcome, type InputLineRows } from "@cairn/contract";
 import { LEFT_TERMINAL_RESET_LINE, shellPrompt, TERMINAL_NOT_RESET } from "../shell-prompt.ts";
@@ -2266,6 +2265,7 @@ export class ActionExecutor {
       if (request.op === "list") return await store.list(signal);
       return request.op === "remove" ? await store.remove(request.handle, signal) : await store.claim(signal);
     } catch (error) {
+      const { cliproxyReadFailure } = await import("@cairn/host-service/cliproxy-management");
       const reason = cliproxyReadFailure(error);
       return { status: "unavailable", reason: reason === "container-stopped" ? reason : "read-failed" };
     }
