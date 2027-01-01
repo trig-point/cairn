@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { fleetParentRefFromWire, fleetParentRefKey } from "@cairn/contract";
 import type { TrackedItem } from "@cairn/contract/tracked-work";
+import type { RailEntry } from "@cairn/contract/tracked-work-page";
 import type { AgentRoleRef } from "./sender-identity.ts";
 import { loadBoardFacts } from "./tracked-work-board-facts.ts";
 import { BOARD_STOPS, boardStep } from "./tracked-work-board-step.ts";
@@ -38,6 +39,27 @@ type Options = DirectorSweepReaders & Readonly<{
   hasTeam: (connectionId: string, prefix: string) => boolean;
   diagnostics: (message: unknown) => void;
   now?: () => number;
+}>;
+
+type SweepState = {
+  findings: Finding[];
+  keys: Set<string>;
+  uncertain: Set<string>;
+  uncertainProjects: Set<string>;
+  readyByCrew: Map<string, { project: string; tickets: readonly string[] }[]>;
+};
+type ProjectContext = Readonly<{
+  now: number;
+  fleet: FleetReading;
+  crews: readonly string[];
+  items: readonly { item: TrackedItem; evidence: ReturnType<typeof loadItemEvidence> }[];
+  evidenceOf: (item: TrackedItem) => ReturnType<typeof loadItemEvidence>;
+  policyFor: (connectionId: string) => ConnectionPolicy;
+  questions: ReturnType<BoardPassReaders["questions"]>;
+  answers: ReadonlyMap<string, ReturnType<ReadyWaits["answer"]>>;
+  lostAttempts: ReturnType<TrackedWorkStore["lostAttempts"]>;
+  previous: ReturnType<TrackedWorkStore["directorSweep"]>;
+  state: SweepState;
 }>;
 
 const key = (...parts: string[]) => JSON.stringify(parts);
@@ -105,84 +127,98 @@ export class DirectorSweep {
       ...storedPullReads(store, new Set()) });
     const directorKey = fleetParentRefKey(fleetParentRefFromWire(director));
     const previous = store.directorSweep(directorKey);
-    const findings: Finding[] = [];
-    const keys = new Set<string>();
-    const uncertain = new Set<string>();
-    const uncertainProjects = new Set<string>();
+    const state: SweepState = { findings: [], keys: new Set(), uncertain: new Set(), uncertainProjects: new Set(), readyByCrew: new Map() };
+    const context: ProjectContext = { now, fleet, crews, items, evidenceOf, policyFor, questions, answers, lostAttempts, previous, state };
     for (const { item } of items) if (item.abandonment === null && this.#options.policy(item.projectRef.connectionId) === undefined) {
-      uncertain.add(key("project", item.itemId));
-      uncertainProjects.add(item.itemId);
+      state.uncertain.add(key("project", item.itemId));
+      state.uncertainProjects.add(item.itemId);
     }
     const directedPass = {};
-    const readyByCrew = new Map<string, { project: string; tickets: readonly string[] }[]>();
-    const readableFleet = fleet.stamping.size > 0 && fleet.notReporting.size === 0;
-    for (const row of page.rail) {
-      const entry = items.find(({ item }) => item.itemId === row.itemId)!;
-      const { item, evidence } = entry;
-      if (item.abandonment !== null) continue;
-      const lane = row.orchestrator;
-      const laneRow = lane === null ? undefined : fleet.roster.find(({ nodeId, message }) => nodeId === lane.node && message.agentId === lane.agentId);
-      const crew = item.orchestratorName ?? laneRow?.message.agentName ?? laneRow?.message.restoredName;
-      if (!directedProject(store, item, evidence, crew, crews, directedPass)) continue;
-      const scope = key("project", item.itemId);
-      const answer = answers.get(item.itemId);
-      const policy = this.#options.policy(item.projectRef.connectionId);
-      const members = confirmedMembers(evidence) ?? [];
-      const projectRead = evidence.project[0];
-      const projectCurrent = policy !== undefined && projectRead !== undefined && projectRead.latest.outcome === "read"
-        && (policy.staleAfterMs === null || now - Date.parse(projectRead.latest.readAt) <= policy.staleAfterMs);
-      const lost = [...lostAttempts.values()].some((attempt) => attempt.itemId === item.itemId)
-        || lostAttempts.has(requestKey({ role: "project", subject: item.projectRef, scope: { role: "project" } }))
-        || lostAttempts.has(requestKey({ role: "membership", subject: item.projectRef, scope: { role: "membership" } }))
-        || (evidence.keel ?? []).some((read) => lostAttempts.has(requestKey({ role: "keel", subject: item.projectRef, scope: read.scope })))
-        || members.some(({ issueRef }) => lostAttempts.has(requestKey({ role: "open-links", subject: issueRef, scope: { role: "open-links" } }))
-          || (ticketPrReads(store, issueRef).confirmed?.pullRequests ?? []).some(({ prRef }) =>
-            lostAttempts.has(requestKey({ role: "pr-status", subject: prRef, scope: { role: "pr-status" } }))));
-      if (!readableFleet || questions === undefined || !projectCurrent || lost || policy === undefined || answer === undefined || answer.judged !== "yes" || answer.cannotTell.length > 0 || answer.switchedOff.length > 0) {
-        uncertain.add(scope);
-        uncertainProjects.add(item.itemId);
-        continue;
-      }
-      const facts = loadBoardFacts(item, { store, hasTeam: this.#options.hasTeam, sessions: board.sessions, starts: board.starts, evidenceOf,
-        fleet, questions, workersOf: undefined, staleAfterMs: (connectionId) => policyFor(connectionId).staleAfterMs, now, startedAt: this.#startedAt });
-      if (facts.incomplete !== null) { uncertain.add(scope); uncertainProjects.add(item.itemId); continue; }
-      const name = clean(row.project?.name ?? row.words);
-      if (row.status.word === "idle") {
-        const oldest = answer.waits[0]?.since;
-        findings.push({ key: key(scope, "idle"), line: `${name}: idle, ${answer.waits.length} ready, oldest ${oldest === undefined ? "none" : age(oldest, now)}` });
-        for (const wait of answer.waits) keys.add(key(scope, "ready", refKey(wait.issueRef)));
-      }
-      if (crew !== undefined && crews.includes(crew) && answer.waits.length > 0) readyByCrew.set(crew, [...readyByCrew.get(crew) ?? [],
-        { project: item.itemId, tickets: answer.waits.map(({ issueRef }) => refKey(issueRef)) }]);
-      const memberKeys = new Set(members.map(({ issueRef }) => refKey(issueRef)));
-      for (const input of facts.inputs.filter(({ issue }) => memberKeys.has(issue))) {
-        if (input.lanes.silent.length > 0 || input.lanes.lastSeenOn.length > 0 || input.unconfirmed === "not-recorded") continue;
-        const result = boardStep(input, { operatorFromRound: Number.MAX_SAFE_INTEGER, operatorSteps: new Set(), clearedCauses: new Set() });
-        const ticketKey = key(scope, "ticket", input.issue);
-        if (result.kind === "stop" && BOARD_STOPS[result.type].unread && previous.findings.includes(ticketKey)) keys.add(ticketKey);
-        if (result.kind === "stop" && result.type === "started-without-work") findings.push({ key: key(scope, "ticket", input.issue), line: `${clean(input.key)}: started, no lane or open PR` });
-      }
+    for (const row of page.rail) this.#project(row, context, directedPass);
+    this.#crews(context);
+    for (const finding of state.findings) state.keys.add(finding.key);
+    for (const prior of previous.findings) {
+      const parsed: unknown = JSON.parse(prior);
+      if (Array.isArray(parsed) && typeof parsed[0] === "string" && (state.uncertain.has(parsed[0])
+        || (parsed[1] === "ready" && typeof parsed[2] === "string" && state.uncertainProjects.has(parsed[2])))) state.keys.add(prior);
     }
+    this.#save(director, directorKey, state.findings, [...state.keys].sort(), previous, now);
+  }
+
+  #project(row: RailEntry, context: ProjectContext, directedPass: Parameters<typeof directedProject>[5]): void {
+    const { store, board } = this.#options;
+    const { now, fleet, crews, items, evidenceOf, policyFor, questions, answers, previous, state } = context;
+    const { item, evidence } = items.find((entry) => entry.item.itemId === row.itemId)!;
+    if (item.abandonment !== null) return;
+    const lane = row.orchestrator;
+    const laneRow = lane === null ? undefined : fleet.roster.find(({ nodeId, message }) => nodeId === lane.node && message.agentId === lane.agentId);
+    const crew = item.orchestratorName ?? laneRow?.message.agentName ?? laneRow?.message.restoredName;
+    if (!directedProject(store, item, evidence, crew, crews, directedPass)) return;
+    const scope = key("project", item.itemId);
+    const answer = answers.get(item.itemId);
+    const policy = this.#options.policy(item.projectRef.connectionId);
+    const projectRead = evidence.project[0];
+    const projectCurrent = policy !== undefined && projectRead !== undefined && projectRead.latest.outcome === "read"
+      && (policy.staleAfterMs === null || now - Date.parse(projectRead.latest.readAt) <= policy.staleAfterMs);
+    const readableFleet = fleet.stamping.size > 0 && fleet.notReporting.size === 0;
+    if (!readableFleet || questions === undefined || !projectCurrent || this.#lost(item, evidence, context.lostAttempts)
+      || policy === undefined || answer === undefined || answer.judged !== "yes" || answer.cannotTell.length > 0 || answer.switchedOff.length > 0) {
+      state.uncertain.add(scope);
+      state.uncertainProjects.add(item.itemId);
+      return;
+    }
+    const facts = loadBoardFacts(item, { store, hasTeam: this.#options.hasTeam, sessions: board.sessions, starts: board.starts, evidenceOf,
+      fleet, questions, workersOf: undefined, staleAfterMs: (connectionId) => policyFor(connectionId).staleAfterMs, now, startedAt: this.#startedAt });
+    if (facts.incomplete !== null) { state.uncertain.add(scope); state.uncertainProjects.add(item.itemId); return; }
+    if (row.status.word === "idle") {
+      const name = clean(row.project?.name ?? row.words);
+      const oldest = answer.waits[0]?.since;
+      state.findings.push({ key: key(scope, "idle"), line: `${name}: idle, ${answer.waits.length} ready, oldest ${oldest === undefined ? "none" : age(oldest, now)}` });
+      for (const wait of answer.waits) state.keys.add(key(scope, "ready", refKey(wait.issueRef)));
+    }
+    if (crew !== undefined && crews.includes(crew) && answer.waits.length > 0) state.readyByCrew.set(crew, [...state.readyByCrew.get(crew) ?? [],
+      { project: item.itemId, tickets: answer.waits.map(({ issueRef }) => refKey(issueRef)) }]);
+    const memberKeys = new Set((confirmedMembers(evidence) ?? []).map(({ issueRef }) => refKey(issueRef)));
+    this.#tickets(facts, memberKeys, scope, previous, state);
+  }
+
+  #tickets(facts: ReturnType<typeof loadBoardFacts>, memberKeys: ReadonlySet<string>, scope: string,
+    previous: ReturnType<TrackedWorkStore["directorSweep"]>, state: SweepState): void {
+    for (const input of facts.inputs.filter(({ issue }) => memberKeys.has(issue))) {
+      if (input.lanes.silent.length > 0 || input.lanes.lastSeenOn.length > 0 || input.unconfirmed === "not-recorded") continue;
+      const result = boardStep(input, { operatorFromRound: Number.MAX_SAFE_INTEGER, operatorSteps: new Set(), clearedCauses: new Set() });
+      const ticketKey = key(scope, "ticket", input.issue);
+      if (result.kind === "stop" && BOARD_STOPS[result.type].unread && previous.findings.includes(ticketKey)) state.keys.add(ticketKey);
+      if (result.kind === "stop" && result.type === "started-without-work") state.findings.push({ key: ticketKey, line: `${clean(input.key)}: started, no lane or open PR` });
+    }
+  }
+
+  #lost(item: TrackedItem, evidence: ReturnType<typeof loadItemEvidence>, lost: ReturnType<TrackedWorkStore["lostAttempts"]>): boolean {
+    const { store } = this.#options;
+    const members = confirmedMembers(evidence) ?? [];
+    return [...lost.values()].some((attempt) => attempt.itemId === item.itemId)
+      || lost.has(requestKey({ role: "project", subject: item.projectRef, scope: { role: "project" } }))
+      || lost.has(requestKey({ role: "membership", subject: item.projectRef, scope: { role: "membership" } }))
+      || (evidence.keel ?? []).some((read) => lost.has(requestKey({ role: "keel", subject: item.projectRef, scope: read.scope })))
+      || members.some(({ issueRef }) => lost.has(requestKey({ role: "open-links", subject: issueRef, scope: { role: "open-links" } }))
+        || (ticketPrReads(store, issueRef).confirmed?.pullRequests ?? []).some(({ prRef }) =>
+          lost.has(requestKey({ role: "pr-status", subject: prRef, scope: { role: "pr-status" } }))));
+  }
+
+  #crews({ crews, fleet, state }: ProjectContext): void {
     for (const crew of crews) {
       const scope = key("crew", crew);
       const found = findOrchestrator(crew, fleet);
-      if (found.state !== "running" || !fleet.stamping.has(found.agent.nodeId)) { uncertain.add(scope); continue; }
+      if (found.state !== "running" || !fleet.stamping.has(found.agent.nodeId)) { state.uncertain.add(scope); continue; }
       const orchestrator = this.#options.orchestrator(found.agent);
-      if (orchestrator === undefined) { uncertain.add(scope); continue; }
+      if (orchestrator === undefined) { state.uncertain.add(scope); continue; }
       if (orchestrator.kind === "active") continue;
-      const projects = readyByCrew.get(crew) ?? [];
+      const projects = state.readyByCrew.get(crew) ?? [];
       if (orchestrator.unread.length === 0 && projects.length === 0) continue;
-      findings.push({ key: key(scope, "idle"), line: `${clean(crew)}: idle, ${orchestrator.unread.length} unread, ${projects.length} projects ready` });
-      for (const id of orchestrator.unread) keys.add(key(scope, "unread", id));
-      for (const project of projects) for (const ticket of project.tickets) keys.add(key(scope, "ready", project.project, ticket));
+      state.findings.push({ key: key(scope, "idle"), line: `${clean(crew)}: idle, ${orchestrator.unread.length} unread, ${projects.length} projects ready` });
+      for (const id of orchestrator.unread) state.keys.add(key(scope, "unread", id));
+      for (const project of projects) for (const ticket of project.tickets) state.keys.add(key(scope, "ready", project.project, ticket));
     }
-    for (const finding of findings) keys.add(finding.key);
-    for (const prior of previous.findings) {
-      const parsed: unknown = JSON.parse(prior);
-      if (Array.isArray(parsed) && typeof parsed[0] === "string" && (uncertain.has(parsed[0])
-        || (parsed[1] === "ready" && typeof parsed[2] === "string" && uncertainProjects.has(parsed[2])))) keys.add(prior);
-    }
-    this.#save(director, directorKey, findings, [...keys].sort(), previous, now);
   }
 
   #save(director: AgentRoleRef, directorKey: string, findings: readonly Finding[], current: readonly string[],

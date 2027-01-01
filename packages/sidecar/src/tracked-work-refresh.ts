@@ -1950,6 +1950,21 @@ const boardPassesFor = (store: TrackedWorkStore | undefined, readers: BoardPassR
   store === undefined || readers === undefined ? undefined
     : new BoardPasses({ ...readers, store, diagnostics, hasTeam: (connectionId, prefix) => teamKeys.holds(connectionId, prefix) });
 
+function directorSweepFor(store: TrackedWorkStore | undefined, waits: ReadyWaits | undefined, board: BoardPassReaders | undefined,
+  readers: DirectorSweepReaders | undefined, teamKeys: LinearTeamKeys, policy: (connectionId: string) => ConnectionPolicy | undefined,
+  diagnostics: (message: unknown) => void): DirectorSweep | undefined {
+  if (readers === undefined) return undefined;
+  if (store === undefined || waits === undefined || board === undefined) {
+    diagnostics("Tracked work director check unavailable: its store or readers did not open.");
+    return undefined;
+  }
+  return new DirectorSweep({ ...readers, store, board, waits, diagnostics, policy, hasTeam: (connectionId, prefix) => teamKeys.holds(connectionId, prefix) });
+}
+
+function reportMissingSweep(readers: DirectorSweepReaders | undefined, diagnostics: (message: unknown) => void): void {
+  if (readers !== undefined) diagnostics("Tracked work director check unavailable: tracked work is not configured.");
+}
+
 /** How long `stop` waits for a vault read still running: the Keychain call's own ceiling. */
 const VAULT_STOP_WAIT_MS = 5_000;
 /** Delay before asking again a vault that did not answer. */
@@ -2003,7 +2018,7 @@ export async function startTrackedWork(options: Readonly<{
   const configured = options.config.sidecar.linear?.connections;
   // Configured webhooks still report why they stay off.
   if (configured === undefined && vault === undefined) {
-    if (options.directorSweep !== undefined) diagnostics("Tracked work director check unavailable: tracked work is not configured.");
+    reportMissingSweep(options.directorSweep, diagnostics);
     let stopped = false;
     let stopWebhooks: (() => Promise<void>) | undefined;
     (options.afterOpen ?? (start => start()))(() => { if (!stopped) stopWebhooks = startWebhooks({ ...options, tracked: () => undefined }); });
@@ -2081,10 +2096,7 @@ export async function startTrackedWork(options: Readonly<{
   const waits = store === undefined || options.keelNotices === undefined ? undefined
     : new ReadyWaits({ store, fleet: options.keelNotices.fleet, diagnostics, hasTeam: (connectionId, prefix) => teamKeys.holds(connectionId, prefix) });
   const notices = keelNoticesFor(store, options.keelNotices, waits, diagnostics);
-  const directorSweep = store === undefined || waits === undefined || options.board === undefined || options.directorSweep === undefined ? undefined
-    : new DirectorSweep({ ...options.directorSweep, store, board: options.board, waits, diagnostics,
-      policy: (connectionId) => snapshot.policies.get(connectionId), hasTeam: (connectionId, prefix) => teamKeys.holds(connectionId, prefix) });
-  if (options.directorSweep !== undefined && directorSweep === undefined) diagnostics("Tracked work director check unavailable: its store or readers did not open.");
+  const directorSweep = directorSweepFor(store, waits, options.board, options.directorSweep, teamKeys, (connectionId) => snapshot.policies.get(connectionId), diagnostics);
   const ticketReads = new KeptReads<TicketRead>(LOOKUP_ANSWER_KEPT_MS);
   const mayStarts = new KeptReads<MayStartAnswer>(0);
   const freshTicketReads = new KeptReads<TicketRead>(0);
