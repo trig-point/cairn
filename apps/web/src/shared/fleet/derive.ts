@@ -102,6 +102,16 @@ export function needsYouItems(snapshot: FleetSnapshot): NeedsYouItem[] {
     });
 }
 
+export function fleetForDisplay(snapshot: FleetSnapshot): FleetSnapshot {
+  const picture = snapshot.display;
+  return picture === undefined ? snapshot : { ...snapshot, agents: [...picture.agents], feeds: [...picture.feeds] };
+}
+
+export function needsYouForDisplay(snapshot: FleetSnapshot): NeedsYouItem[] {
+  const held = snapshot.display?.heldMachines ?? [];
+  return needsYouItems(fleetForDisplay(snapshot)).map((item) => held.includes(item.machine) ? { ...item, stale: true } : item);
+}
+
 export function sessionLeaseKeys(
   agents: readonly AgentRow[],
 ): { readonly nodeId: string; readonly sessionId: string }[] {

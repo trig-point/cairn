@@ -1,7 +1,7 @@
 import type { AgentSpawnedMessage, FleetJoinResultMessage, ServerMessage, UpdateNoticeMessage } from "@cairn/contract";
 import { JOIN_ANSWER_CAPABILITY } from "@cairn/contract";
 
-import type { DepartedAgent, FleetSnapshot, MachineFeed, FleetJoinRequestsState } from "./model.js";
+import type { AgentRow, DepartedAgent, FleetPicture, FleetSnapshot, MachineFeed, FleetJoinRequestsState } from "./model.js";
 import {
   hasDepartedLaunch,
   pendingAgentFromSpawn,
@@ -51,8 +51,9 @@ export class LiveFleetSource implements FleetSource {
   private readonly after: (milliseconds: number, run: () => void) => () => void;
   private cancelLate: (() => void) | undefined;
   private cancelTransportNotice: (() => void) | undefined;
-  private quickRecovery = false;
-  private transportGeneration = 0;
+  private noticeDeadline: number | undefined;
+  private readonly heldPicture = new Map<string, { agents: AgentRow[]; feed: MachineFeed; deadline: number }>();
+  private readonly browserReplay = new Set<string>();
   private joinRequests: FleetJoinRequestsState = joinRequestsForConnection(undefined, []);
   private joinAnswerAvailable = false;
   private readonly joinAnswers = new Map<string, {
@@ -134,11 +135,13 @@ export class LiveFleetSource implements FleetSource {
     }
     const inferenceTrusted = !this.requireInputInference || inputInferenceAvailable(this.negotiatedVersion);
     const publishedAgents = agents.map((agent) => {
-      const row = this.carriedLaunches.has(agent.machine) ? { ...agent, rosterPending: true as const }
+      const carried = this.carriedLaunches.get(agent.machine);
+      const row = carried !== undefined ? { ...agent, rosterPending: true as const }
         : agentsChanged ? { ...agent } : agent;
-      return inferenceTrusted ? row : withoutScreenInference(row);
+      const unseen = this.browserReplay.has(agent.machine) && !carried?.has(launchKey(agent.id, agent.occurrenceId));
+      return inferenceTrusted && !this.heldPicture.has(agent.machine) && !unseen ? row : withoutScreenInference(row);
     });
-    return {
+    const snapshot: FleetSnapshot = {
       ...this.currentSnapshot,
       ...(this.localSignInRevision === 0 ? {} : { localSignInRevision: this.localSignInRevision }),
       agents: publishedAgents,
@@ -156,6 +159,7 @@ export class LiveFleetSource implements FleetSource {
         notices: [...this.joinAnswers].flatMap(([joinRequestId, answer]) => answer.text === undefined ? [] : [{ joinRequestId, text: answer.text }]),
       },
     };
+    return this.heldPicture.size === 0 ? snapshot : { ...snapshot, display: this.displayPicture(snapshot) };
   }
 
   public subscribe(listener: (snapshot: FleetSnapshot) => void): () => void {
@@ -175,8 +179,9 @@ export class LiveFleetSource implements FleetSource {
     this.cancelLate?.();
     this.cancelTransportNotice?.();
     this.cancelTransportNotice = undefined;
-    this.quickRecovery = false;
-    this.transportGeneration += 1;
+    this.noticeDeadline = undefined;
+    this.heldPicture.clear();
+    this.browserReplay.clear();
     this.hostNodeId = undefined;
     this.joinAnswers.clear();
     this.joinAnswerAvailable = false;
@@ -303,14 +308,12 @@ export class LiveFleetSource implements FleetSource {
     if (this.currentSnapshot.transport.update !== undefined) this.setUpdate(undefined);
   }
 
-  public setTransportState(state: FleetTransportState, reason?: string | null, options?: Readonly<{ clearUpdate?: boolean }>): void {
+  public setTransportState(state: FleetTransportState, reason?: string | null, options?: Readonly<{ clearUpdate?: boolean; picture?: FleetSnapshot }>): void {
     const currentTransport = this.currentSnapshot.transport;
     if (state === "live") {
       if (currentTransport.state === "live" && currentTransport.since === null && currentTransport.reason === null) return;
-      this.quickRecovery = currentTransport.noticeDelay === "waiting" && currentTransport.update === undefined
-        && currentTransport.since !== null && Date.parse(this.now()) - Date.parse(currentTransport.since) < TRANSPORT_NOTICE_DELAY_MS;
-      this.cancelTransportNotice?.();
-      this.cancelTransportNotice = undefined;
+      this.noticeDeadline = undefined;
+      this.scheduleDisplayExpiry();
       // Coming back from a lost connection is the host answering again.
       const update = currentTransport.state === "live" ? currentTransport.update : undefined;
       if (update === undefined) { this.cancelLate?.(); this.cancelLate = undefined; }
@@ -328,15 +331,15 @@ export class LiveFleetSource implements FleetSource {
     if (state === "unauthenticated") {
       this.cancelTransportNotice?.();
       this.cancelTransportNotice = undefined;
+      this.noticeDeadline = undefined;
+      this.heldPicture.clear();
+      this.browserReplay.clear();
       noticeDelay = undefined;
     } else if (currentTransport.state === "live") {
-      this.transportGeneration += 1;
+      this.recordDisplayPicture(options?.picture ?? this.snapshot());
       noticeDelay = "waiting";
-      this.cancelTransportNotice = this.after(TRANSPORT_NOTICE_DELAY_MS, () => {
-        this.cancelTransportNotice = undefined;
-        this.currentSnapshot = { ...this.currentSnapshot, transport: { ...this.currentSnapshot.transport, noticeDelay: "finished" } };
-        this.publish();
-      });
+      this.noticeDeadline = this.monotonicNow() + TRANSPORT_NOTICE_DELAY_MS;
+      this.scheduleDisplayExpiry();
     }
     this.currentSnapshot = {
       ...this.currentSnapshot,
@@ -354,12 +357,43 @@ export class LiveFleetSource implements FleetSource {
     this.publish();
   }
 
-  public wasQuickRecovery(): boolean {
-    return this.quickRecovery;
+  private displayPicture(snapshot: FleetSnapshot): FleetPicture {
+    const held = this.heldPicture;
+    return { kind: "display", heldMachines: [...held.keys()],
+      agents: snapshot.agents.map((agent) => held.get(agent.machine)?.agents.find((row) => row.id === agent.id && row.occurrenceId === agent.occurrenceId) ?? agent),
+      feeds: snapshot.feeds.map((feed) => held.get(feed.machine)?.feed ?? feed),
+    };
   }
 
-  public connectionGeneration(): number {
-    return this.transportGeneration;
+  private recordDisplayPicture(snapshot: FleetSnapshot): void {
+    const deadline = this.monotonicNow() + TRANSPORT_NOTICE_DELAY_MS;
+    for (const feed of snapshot.feeds) {
+      if (feed.feed !== "live" || this.heldPicture.has(feed.machine)) continue;
+      this.browserReplay.add(feed.machine);
+      this.heldPicture.set(feed.machine, {
+        agents: snapshot.agents.filter((agent) => agent.machine === feed.machine),
+        feed: { ...withdrawnConnectionReadings(feed), ...(feed.promptAttachments === undefined ? {} : { promptAttachments: feed.promptAttachments }),
+          ...(feed.fleetSettings === undefined ? {} : { fleetSettings: { ...feed.fleetSettings, freshness: "stale" } }),
+          ...(feed.harness === undefined ? {} : { harness: { ...feed.harness, freshness: "stale" } }) }, deadline,
+      });
+    }
+  }
+
+  private scheduleDisplayExpiry(): void {
+    this.cancelTransportNotice?.();
+    const deadlines = [...this.heldPicture.values()].map((picture) => picture.deadline);
+    if (this.noticeDeadline !== undefined) deadlines.push(this.noticeDeadline);
+    if (deadlines.length === 0) { this.cancelTransportNotice = undefined; return; }
+    this.cancelTransportNotice = this.after(Math.max(0, Math.min(...deadlines) - this.monotonicNow()), () => {
+      const now = this.monotonicNow();
+      for (const [machine, picture] of this.heldPicture) if (picture.deadline <= now) this.heldPicture.delete(machine);
+      if (this.noticeDeadline !== undefined && this.noticeDeadline <= now) {
+        this.noticeDeadline = undefined;
+        this.currentSnapshot = { ...this.currentSnapshot, transport: { ...this.currentSnapshot.transport, noticeDelay: "finished" } };
+      }
+      this.scheduleDisplayExpiry();
+      this.publish();
+    });
   }
 
   private receiveJoinResult(message: FleetJoinResultMessage): void {
@@ -408,12 +442,12 @@ export class LiveFleetSource implements FleetSource {
       const receivedAtMs = this.monotonicNow();
       if (message.type === "agent.state" && message.nodeId !== undefined) {
         const machine = message.nodeId;
-        if (!this.carriedLaunches.has(machine) && !this.currentSnapshot.feeds.some((feed) => feed.machine === machine)) {
+        if (!this.carriedLaunches.has(machine) && (this.browserReplay.has(machine) || !this.currentSnapshot.feeds.some((feed) => feed.machine === machine))) {
           this.carriedLaunches.set(machine, new Set());
         }
         this.carriedLaunches.get(machine)?.add(launchKey(message.agentId, message.occurrenceId));
       }
-      if (this.bufferReplayAgent(message, observedAt, receivedAtMs)) {
+      if (this.bufferReplayAgent(message, observedAt, receivedAtMs) && !this.heldPicture.has(message.nodeId as string)) {
         return;
       }
       this.currentSnapshot = reduceFleetMessage(
@@ -422,6 +456,10 @@ export class LiveFleetSource implements FleetSource {
         observedAt,
         receivedAtMs,
       );
+      if (message.nodeId !== undefined) {
+        this.heldPicture.delete(message.nodeId);
+        if (message.type === "agent.feed.status") this.browserReplay.delete(message.nodeId);
+      }
       switch (message.type) {
         case "agent.feed.status": {
           const nodeId = message.nodeId as string;
@@ -445,11 +483,12 @@ export class LiveFleetSource implements FleetSource {
   }
 
   public markTransportUnavailable(): void {
+    const picture = this.snapshot();
     this.pendingReplayAgents.clear();
     this.carriedLaunches.clear();
     const currentTransport = this.currentSnapshot.transport;
     const changed = this.setNegotiatedVersion(undefined, [], "defer");
-    this.setTransportState("down");
+    this.setTransportState("down", undefined, { picture });
     if (changed && this.currentSnapshot.transport === currentTransport) this.publish();
   }
 

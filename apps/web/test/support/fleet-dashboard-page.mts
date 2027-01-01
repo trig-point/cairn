@@ -1,4 +1,4 @@
-import { PROTOCOL_VERSION_MIN } from "@cairn/contract";
+import { PROTOCOL_VERSION_MAX, PROTOCOL_VERSION_MIN } from "@cairn/contract";
 import type { UsageReading } from "../../src/features/transport/index.ts";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { ReactNode } from "react";
@@ -64,7 +64,6 @@ export interface StoryRestart {
 
 /** The page's lease and restart traffic, for tests that drive a switch by hand. */
 export interface StoryWire {
-  readonly disconnect: () => Promise<void>;
   /** Session ids the page asked a lease for, in order. */
   readonly claims: string[];
   /** Agent ids the page sent a restart for, in order. */
@@ -87,7 +86,7 @@ declare global {
     dashboardHistory?: ReturnType<PageHarness["createMemoryHistory"]>;
     storyWire?: StoryWire;
     /** The page's fleet source, so a test can deliver a later snapshot. */
-    storyFleet?: { push: (snapshot: FleetSnapshot) => Promise<void> };
+    storyFleet?: { push: (snapshot: FleetSnapshot) => Promise<void>; receive: (message: ServerMessage) => Promise<void>; disconnect: () => Promise<void>; reconnect: () => Promise<void> };
     publishStoryHealth?: (readings: FleetHealthSnapshotMessage["readings"], gatewayKeyFailures?: FleetHealthSnapshotMessage["gatewayKeyFailures"], disks?: FleetHealthSnapshotMessage["disks"]) => Promise<void>;
     storyAsks?: StoryAsks;
     /** Present when the page was opened with `hovers`. */
@@ -160,7 +159,7 @@ export interface DashboardPageOptions {
   readonly prepare?: (context: BrowserContext) => Promise<void>;
   readonly restart?: StoryRestart;
   /** Lease claims that a test grants by hand and restarts that are counted; inert transports otherwise. */
-  readonly wire?: boolean | "keyboard";
+  readonly wire?: boolean | "keyboard" | "fleet";
   readonly health?: boolean;
   /** The usage reading the Usage page shows. */
   readonly usage?: UsageReading;
@@ -218,7 +217,7 @@ export async function openDashboardPage(
   page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
   await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
   await page.goto(`${origin}/`, { waitUntil: "load" });
-  await page.evaluate(async ({ harnessOrigin, route, snapshot, restart, wire, protocolFloor, heldLeases, health, trackedWorkHost, trackedWorkDetail, trackedWorkNumbers, realSize, asks, answers, askDetails, listedAsks, railGroupsUnavailable, transcript, hoverModules, roles, clearLineFinds, usageReading }) => {
+  await page.evaluate(async ({ harnessOrigin, route, snapshot, restart, wire, protocolFloor, protocolMax, heldLeases, health, trackedWorkHost, trackedWorkDetail, trackedWorkNumbers, realSize, asks, answers, askDetails, listedAsks, railGroupsUnavailable, transcript, hoverModules, roles, clearLineFinds, usageReading }) => {
     const harness = await import(`${harnessOrigin}/session-replacement-browser-harness.js`) as unknown as PageHarness;
     const fleet = await import(`${harnessOrigin}/src/features/fleet/dashboard/dashboardStoryFleet.ts`) as
       typeof import("../../src/features/fleet/dashboard/dashboardStoryFleet.ts");
@@ -239,7 +238,6 @@ export async function openDashboardPage(
     let receive: StoryWire["replyToKey"] | undefined;
     const claimRequests = new Map<string, { nodeId: string; requestId: string }>();
     window.storyWire = {
-      disconnect: () => harness.act(() => { leaseStore.markConnectionLost(); }),
       claims,
       restarts: sentRestarts,
       kills: sentKills,
@@ -357,8 +355,16 @@ export async function openDashboardPage(
     }
     const history = harness.createMemoryHistory({ initialEntries: [route] });
     const shownFleet = snapshot ?? fleet.dashboardStorySnapshot();
-    const fleetSource = new fixtures.FixtureFleetSource("allLive", clearLineFinds === null ? shownFleet
+    const fixtureSource = new fixtures.FixtureFleetSource("allLive", clearLineFinds === null ? shownFleet
       : { ...shownFleet, feeds: shownFleet.feeds.map((feed) => ({ ...feed, clearLine: true })) });
+    const liveSource = wire === "fleet" ? new harness.LiveFleetSource({ initialSnapshot: shownFleet, requireInputInference: true }) : undefined;
+    liveSource?.setNegotiatedVersion(protocolMax);
+    const fleetSource = liveSource ?? fixtureSource;
+    const fleetBridge = liveSource === undefined ? undefined : harness.createLiveFleetSocketBridge(liveSource,
+      { sendRef: { current: () => false }, closeForReconnectRef: { current: () => undefined } }, leaseStore);
+    const liveSend = liveSource === undefined ? undefined : { ...storySendTransport(),
+      attachmentsNegotiated: () => liveSource.snapshot().transport.state === "live",
+      effortKeysAvailable: () => liveSource.snapshot().transport.state === "live" };
     const clearing = clearLineFinds === null ? undefined : { ...storySendTransport(), clearInputLine: (_key: unknown, _epoch: number, rows: readonly string[]) => {
       document.body.dataset["cleared"] = rows.join("/");
       return Promise.resolve({ rows: clearLineFinds });
@@ -581,7 +587,12 @@ export async function openDashboardPage(
       return true;
     }, () => ({ getItem: () => null, removeItem: () => undefined }));
     if (!railGroupsUnavailable) railGroups.connect();
-    window.storyFleet = { push: (next) => harness.act(() => Promise.resolve(fleetSource.push(next))) };
+    window.storyFleet = {
+      push: (next) => harness.act(() => Promise.resolve(fixtureSource.push(next))),
+      receive: (message) => harness.act(() => { liveSource?.receive(message); }),
+      disconnect: () => harness.act(() => { fleetBridge?.callbacks.onClose({} as CloseEvent); }),
+      reconnect: () => harness.act(() => { leaseStore.setConnectionIdentity("story-operator"); liveSource?.beginTransportRecovery(); liveSource?.setNegotiatedVersion(protocolMax); liveSource?.setTransportState("live"); }),
+    };
     window.dashboardHistory = history;
     const transcripts = fleet.dashboardStoryTranscripts();
     let reads = 0;
@@ -669,6 +680,7 @@ export async function openDashboardPage(
           ...(operatorAsks === undefined ? {} : { operatorAsks }),
           ...(leaseTransport === undefined ? {} : { leaseTransport }),
           ...(keyboardTransport === undefined ? {} : { sendTransport: keyboardTransport }),
+          ...(liveSend === undefined ? {} : { sendTransport: liveSend }),
           ...(clearing === undefined ? {} : { sendTransport: clearing }),
         })),
       );
@@ -683,7 +695,7 @@ export async function openDashboardPage(
         : harness.createElement("div", { className: "contents" }, rendered, harness.createElement(askToaster, {})));
       await Promise.resolve();
     });
-  }, { harnessOrigin: origin, route: options.route ?? "/", snapshot: options.snapshot ?? null, restart: options.restart ?? null, wire: options.wire ?? false, protocolFloor: PROTOCOL_VERSION_MIN, heldLeases: options.heldLeases ?? [], health: options.health === true, trackedWorkHost: options.trackedWork === true, trackedWorkDetail: options.trackedWorkDetail ?? null, trackedWorkNumbers: options.trackedWorkNumbers ?? null, realSize: options.realSize ?? null, asks: options.asks ?? null, answers: options.answers ?? null, askDetails: options.askDetails ?? [], listedAsks: options.listedAsks ?? [], railGroupsUnavailable: options.railGroupsUnavailable === true, transcript: options.transcript ?? null, hoverModules: options.hovers === true ? HOVER_MODULES : null, roles: options.roles === true, clearLineFinds: options.clearLineFinds ?? null, usageReading: options.usage ?? null });
+  }, { harnessOrigin: origin, route: options.route ?? "/", snapshot: options.snapshot ?? null, restart: options.restart ?? null, wire: options.wire ?? false, protocolFloor: PROTOCOL_VERSION_MIN, protocolMax: PROTOCOL_VERSION_MAX, heldLeases: options.heldLeases ?? [], health: options.health === true, trackedWorkHost: options.trackedWork === true, trackedWorkDetail: options.trackedWorkDetail ?? null, trackedWorkNumbers: options.trackedWorkNumbers ?? null, realSize: options.realSize ?? null, asks: options.asks ?? null, answers: options.answers ?? null, askDetails: options.askDetails ?? [], listedAsks: options.listedAsks ?? [], railGroupsUnavailable: options.railGroupsUnavailable === true, transcript: options.transcript ?? null, hoverModules: options.hovers === true ? HOVER_MODULES : null, roles: options.roles === true, clearLineFinds: options.clearLineFinds ?? null, usageReading: options.usage ?? null });
   await page.locator("[data-layout-range]").first().waitFor();
   return page;
 }

@@ -22,6 +22,7 @@
 }
 
 [data-layout-range]:not([data-layout-range="phone"]) .cairn-transport-notice { top: var(--spacing-2); }
+[data-shell-fullscreen] .cairn-transport-notice { top: 50%; }
 
 .cairn-app-bar__home {
   display: inline-flex;

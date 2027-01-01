@@ -17,19 +17,30 @@ import { mountPageStory, openTouchPage, TOUCH_TARGET_MINIMUM_PX } from "./suppor
 void test("a transport notice leaves home and agent content in place", ceiling, async () => {
   await withBrowser(async (browser) => {
     const snapshot = dashboardStorySnapshot();
-    for (const route of ["/", "/agents/session-claude-cairn-orch"]) {
-      for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 }]) {
-        const page = await openDashboardPage(browser, viewport, { route, snapshot });
+    for (const [route, question] of [["/", false], ["/agents/session-claude-cairn-orch", false], ["/agents/session-claude-cairn-orch", true]] as const) {
+      const state = question ? { ...snapshot, agents: snapshot.agents.map((agent) => agent.sessionId === "session-claude-cairn-orch"
+        ? { ...agent, assignment: "question" as const, questionId: "question-one", questionAcceptsText: true } : agent) } : snapshot;
+      for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 }, { width: 320, height: 640 }]) {
+        const page = await openDashboardPage(browser, viewport, { route, snapshot: state });
         const content = page.locator("main");
         await content.waitFor();
         const before = await content.boundingBox();
         await page.evaluate(async (original) => {
           await window.storyFleet?.push({ ...original, transport: { state: "down", since: "2027-01-01T18:00:00.000Z", reason: null, noticeDelay: "finished" } });
-        }, snapshot);
+        }, state);
         await page.getByRole("status").filter({ hasText: "transport down" }).waitFor();
+        const covered = await page.locator("button, input, textarea, select, a, [role=button]").evaluateAll((controls) => {
+          const notice = document.querySelector(".cairn-transport-notice")!.getBoundingClientRect();
+          return controls.filter((control) => {
+            const box = control.getBoundingClientRect();
+            return box.width > 0 && box.height > 0 && getComputedStyle(control).visibility === "visible"
+              && box.left < notice.right && box.right > notice.left && box.top < notice.bottom && box.bottom > notice.top;
+          }).map((control) => control.getAttribute("aria-label") ?? control.textContent);
+        });
+        assert.deepEqual(covered, [], `${route} ${String(viewport.width)} notice covers controls`);
         const during = await content.boundingBox();
         assert.deepEqual(during, before, `${route} ${String(viewport.width)}`);
-        await page.evaluate(async (original) => { await window.storyFleet?.push(original); }, snapshot);
+        await page.evaluate(async (original) => { await window.storyFleet?.push(original); }, state);
         assert.deepEqual(await content.boundingBox(), before, `${route} ${String(viewport.width)} recovered`);
         await closeDashboardPage(page);
       }
@@ -37,107 +48,51 @@ void test("a transport notice leaves home and agent content in place", ceiling, 
   });
 });
 
-void test("a browser drop keeps the open chat and its composer selection", ceiling, async () => {
-  await withBrowser(async (browser) => {
-    const snapshot = dashboardStorySnapshot();
-    for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 }]) {
-      const page = await openDashboardPage(browser, viewport, { route: "/agents/session-claude-cairn-orch", snapshot, wire: true,
-        heldLeases: [{ nodeId: "mac", sessionId: "session-claude-cairn-orch", ownerId: "story-operator" }] });
-      await page.getByRole("tab", { name: "Chat" }).click();
-      const chat = page.locator("[data-agent-chat]");
-      await chat.waitFor();
-      await chat.evaluate((element) => { element.setAttribute("data-before-drop", "yes"); });
-      const composer = page.getByRole("combobox", { name: "Message to the agent" });
-      await composer.fill("keep this message");
-      await composer.evaluate((element: HTMLTextAreaElement) => { element.focus(); element.setSelectionRange(5, 9); });
-      const before = await chat.boundingBox();
-      const scrollBefore = await page.locator("main").evaluate((element) => element.scrollTop);
-      const dropped = { ...snapshot,
-        agents: snapshot.agents.map((agent) => ({ ...agent, liveness: "unknown" as const, assignment: "unknown" as const, inputUnknownReason: "inference-unavailable" as const })),
-        feeds: snapshot.feeds.map((feed) => ({ ...feed, actionCapabilities: [] })),
-        transport: { state: "down" as const, since: "2027-01-01T18:00:00.000Z", reason: null, noticeDelay: "waiting" as const } };
-      await page.evaluate(async (next) => { await window.storyFleet?.push(next); await window.storyWire?.disconnect(); }, dropped);
-      assert.equal(await page.locator("[data-agent-chat][data-before-drop=yes]").count(), 1);
-      assert.equal(await page.getByRole("tab", { name: "Chat" }).getAttribute("aria-selected"), "true");
-      if (viewport.width === 1280) assert.ok(await page.locator('.needs-you-strip__item[data-stale="true"]').count() > 0);
-      assert.deepEqual(await composer.evaluate((element: HTMLTextAreaElement) => [element.value, element.selectionStart, element.selectionEnd, document.activeElement === element]), ["keep this message", 5, 9, true]);
-      assert.deepEqual(await chat.boundingBox(), before);
-      assert.equal(await page.locator("main").evaluate((element) => element.scrollTop), scrollBefore);
-      assert.equal(await page.getByText("Chat unavailable", { exact: true }).count(), 0);
-      assert.equal(await page.getByText("not connected", { exact: true }).count(), 0);
-      assert.equal(await page.getByText("Sending may answer a hidden prompt", { exact: true }).count(), 0);
-      await page.evaluate(async (next) => { await window.storyFleet?.push({ ...next, transport: { ...next.transport, noticeDelay: "finished" } }); }, dropped);
-      assert.equal(await page.getByText("Chat unavailable", { exact: true }).isVisible(), true);
-      assert.deepEqual(await chat.boundingBox(), before);
-      assert.equal(await page.locator("main").evaluate((element) => element.scrollTop), scrollBefore);
-      await page.evaluate(async (next) => { await window.storyFleet?.push({ ...next, agents: next.agents.map((agent) => ({ ...agent, rosterPending: true })), transport: { state: "live", since: null, reason: null } }); }, dropped);
-      assert.deepEqual([await page.locator("[data-agent-chat][data-before-drop=yes]").count(), await chat.boundingBox()], [1, before]);
-      assert.deepEqual(await composer.evaluate((element: HTMLTextAreaElement) => [element.disabled, element.readOnly]), [false, true]);
-      await page.evaluate(() => window.storyWire?.receiveGrant({ nodeId: "mac", sessionId: "session-claude-cairn-orch", ownerId: "another-tab" }, 2));
-      await page.locator('[data-agent-top-bar][data-lease-state="held-by-someone-else"]').waitFor();
-      assert.deepEqual(await composer.evaluate((element: HTMLTextAreaElement) => [element.disabled, element.readOnly]), [false, false]);
-      await page.evaluate(async (original) => { await window.storyFleet?.push({ ...original, agents: original.agents.map((agent) => agent.sessionId === "session-claude-cairn-orch" ? { ...agent, name: "refreshed-agent" } : agent) }); }, snapshot);
-      await page.getByRole("heading", { name: "refreshed-agent" }).waitFor();
-      assert.equal(await page.locator("[data-agent-chat][data-before-drop=yes]").count(), 1);
-      assert.equal(await page.getByRole("tab", { name: "Chat" }).getAttribute("aria-selected"), "true");
-      assert.deepEqual(await composer.evaluate((element: HTMLTextAreaElement) => [element.value, element.selectionStart, element.selectionEnd, document.activeElement === element]), ["keep this message", 5, 9, true]);
-      assert.deepEqual(await chat.boundingBox(), before);
-      await closeDashboardPage(page);
-    }
-  });
-});
-
-void test("a browser drop keeps an open question and its answer selection", ceiling, async () => {
+void test("a real browser disconnect keeps the answered row gone and controls visible", ceiling, async () => {
   await withBrowser(async (browser) => {
     const original = dashboardStorySnapshot();
-    const snapshot = { ...original, agents: original.agents.map((agent) => agent.sessionId === "session-claude-cairn-orch"
-      ? { ...agent, assignment: "question" as const, questionId: "question-one" } : agent) };
-    const page = await openDashboardPage(browser, { width: 1280, height: 900 }, {
-      route: "/agents/session-claude-cairn-orch", snapshot, wire: true,
-      heldLeases: [{ nodeId: "mac", sessionId: "session-claude-cairn-orch", ownerId: "story-operator" }],
-    });
+    const agent = { ...original.agents.find((row) => row.sessionId === "session-claude-cairn-orch")!, occurrenceId: "occurrence-cairn-orch" };
+    const snapshot = { ...original, agents: [{ ...agent, assignment: "question" as const, questionId: "question-one", questionAcceptsText: true }],
+      feeds: original.feeds.filter((feed) => feed.machine === agent.machine).map((feed) => ({ ...feed, promptAttachments: true })) };
+    const page = await openDashboardPage(browser, { width: 1280, height: 900 }, { route: `/agents/${agent.sessionId}`, snapshot, wire: "fleet",
+      heldLeases: [{ nodeId: agent.machine, sessionId: agent.sessionId!, ownerId: "story-operator" }] });
+    await page.clock.install();
+    const item = page.locator(".needs-you-strip__item");
+    await item.waitFor();
     const answer = page.getByRole("textbox", { name: "Answer question" });
-    await answer.fill("choose this answer");
-    await answer.evaluate((element: HTMLTextAreaElement) => { element.focus(); element.setSelectionRange(7, 11); });
-    const dropped = { ...snapshot,
-      agents: snapshot.agents.map((agent) => agent.sessionId === "session-claude-cairn-orch"
-        ? { ...agent, assignment: "unknown" as const, liveness: "unknown" as const, inputUnknownReason: "inference-unavailable" as const, questionId: null } : agent),
-      feeds: snapshot.feeds.map((feed) => ({ ...feed, actionCapabilities: [] })),
-      transport: { state: "down" as const, since: "2027-01-01T18:00:00.000Z", reason: null, noticeDelay: "waiting" as const } };
-    await page.evaluate(async (next) => { await window.storyFleet?.push(next); await window.storyWire?.disconnect(); }, dropped);
-    assert.deepEqual(await answer.evaluate((element: HTMLTextAreaElement) => [element.value, element.selectionStart, element.selectionEnd, document.activeElement === element]), ["choose this answer", 7, 11, true]);
+    await answer.fill("yes");
+    await page.evaluate(async () => window.storyFleet?.disconnect());
+    assert.equal(await answer.isVisible(), true);
     assert.equal(await page.getByRole("button", { name: "Answer", exact: true }).isDisabled(), true);
-    await page.evaluate(async (next) => { await window.storyFleet?.push({ ...next, transport: { ...next.transport, noticeDelay: "finished" } }); }, dropped);
-    assert.equal(await answer.inputValue(), "choose this answer");
-    await page.evaluate(async (initial) => { await window.storyFleet?.push(initial); }, snapshot);
-    assert.deepEqual(await answer.evaluate((element: HTMLTextAreaElement) => [element.value, element.selectionStart, element.selectionEnd]), ["choose this answer", 7, 11]);
+    assert.equal(await page.getByText("answer unavailable", { exact: true }).isVisible(), true);
+    await page.evaluate(async () => window.storyFleet?.reconnect());
+    await page.evaluate((row) => window.storyWire?.receiveGrant({ nodeId: row.machine, sessionId: row.sessionId!, ownerId: "story-operator" }, 2), agent);
+    await page.locator('[data-agent-top-bar][data-lease-state="yours"]').waitFor();
+    assert.equal(await page.getByRole("button", { name: "Answer", exact: true }).isDisabled(), true);
+    await page.evaluate(async (row) => window.storyFleet?.receive({ type: "agent.state", nodeId: row.machine, agentId: row.id, name: row.name,
+      sessionId: row.sessionId, paneId: row.paneId, parentAgentId: null, occurrenceId: row.occurrenceId, questionId: null, state: "waiting", agentKind: "claude", model: "claude-opus-5-5" }), agent);
+    await item.waitFor({ state: "detached" });
+    assert.equal(await answer.count(), 0);
+    await page.evaluate(async (row) => { await window.storyFleet?.receive({ type: "agent.feed.status", nodeId: row.machine, status: "feed-available", promptAttachments: true, actionCapabilities: ["transcript.read"] });
+      window.storyWire?.receiveGrant({ nodeId: row.machine, sessionId: row.sessionId!, ownerId: "story-operator" }, 3); }, agent);
+    assert.equal(await answer.count(), 0);
+    const attach = page.getByRole("button", { name: "Attach image" });
+    const effort = page.getByRole("button", { name: "Raise effort" });
+    await attach.waitFor();
+    await page.waitForFunction(() => document.querySelector<HTMLButtonElement>('[aria-label="Raise effort"]')?.disabled === false);
+    assert.equal(await effort.isEnabled(), true);
+    const status = page.locator('[data-agent-top-bar] [data-slot="popover-trigger"]').first();
+    const beforeStatus = await status.textContent();
+    await page.evaluate(async () => window.storyFleet?.disconnect());
+    await page.clock.runFor(1_000);
+    assert.equal(await item.count(), 0);
+    assert.equal(await answer.count(), 0);
+    assert.equal(await status.textContent(), beforeStatus);
+    assert.equal(await attach.isVisible(), true);
+    assert.equal(await attach.isDisabled(), true);
+    assert.equal(await effort.isVisible(), true);
+    assert.equal(await effort.isDisabled(), true);
     await closeDashboardPage(page);
-  });
-});
-
-void test("a short browser drop keeps the operator asks row in place", ceiling, async () => {
-  await withBrowser(async (browser) => {
-    const snapshot = dashboardStorySnapshot();
-    for (const [viewport, asks] of [[{ width: 1280, height: 900 }, 0], [{ width: 390, height: 844 }, 2]] as const) {
-      const page = await openDashboardPage(browser, viewport, { route: "/", snapshot, asks });
-      await page.waitForFunction(() => (window.storyAsks?.answered() ?? 0) > 0);
-      if (asks > 0) await page.getByRole("link", { name: "2 asks waiting" }).waitFor();
-      const card = page.locator(viewport.width === 1280 ? "[data-overview-card]" : "[data-dashboard-box]").first();
-      const before = await card.boundingBox();
-      await page.evaluate(async (original) => {
-        await window.storyFleet?.push({ ...original, transport: { state: "down", since: "2027-01-01T18:00:00.000Z", reason: null, noticeDelay: "waiting" } });
-        window.storyAsks?.disconnect();
-      }, snapshot);
-      assert.equal(await page.getByText("Operator asks unknown").count(), 0);
-      if (asks > 0) assert.equal(await page.getByRole("link", { name: "2 asks waiting" }).isVisible(), true);
-      assert.deepEqual(await card.boundingBox(), before);
-      await page.evaluate(async (original) => {
-        await window.storyFleet?.push({ ...original, transport: { state: "down", since: "2027-01-01T18:00:00.000Z", reason: null, noticeDelay: "finished" } });
-      }, snapshot);
-      assert.equal(await page.getByText("Operator asks unknown").isVisible(), true);
-      assert.deepEqual(await card.boundingBox(), before);
-      await closeDashboardPage(page);
-    }
   });
 });
 
@@ -340,7 +295,7 @@ interface HeaderReading { readonly boxes: string; readonly notice: string }
 async function openAgentPage(browser: Browser, collapsed: boolean): Promise<{
   page: Page;
   read: () => Promise<HeaderReading>;
-  show: (state: NoticeState, columnWidth?: number, hideConnectionNotices?: boolean) => Promise<HeaderReading>;
+  show: (state: NoticeState, columnWidth?: number) => Promise<HeaderReading>;
 }> {
   const page = await browser.newPage({ viewport: { width: 984, height: 1092 } });
   await page.clock.install();
@@ -354,8 +309,8 @@ async function openAgentPage(browser: Browser, collapsed: boolean): Promise<{
     });
     return { boxes: boxes.join(", "), notice: document.querySelector("[data-agent-controls] [data-agent-notices]")!.textContent ?? "" };
   });
-  const show = async (state: NoticeState, columnWidth = 984, hideConnectionNotices = false): Promise<HeaderReading> => {
-    await page.evaluate(async ({ origin, nextState, width, hidden }) => {
+  const show = async (state: NoticeState, columnWidth = 984): Promise<HeaderReading> => {
+    await page.evaluate(async ({ origin, nextState, width }) => {
       const { act, createElement, createRoot } = await import(`${origin}/sign-out-shell-browser-harness.js`) as PageStoryHarnessModule & { readonly createElement: typeof CreateElement };
       const { AgentSurface } = await import(`${origin}/src/features/agent/components/AgentSurface.tsx`) as { AgentSurface: ComponentType<AgentSurfaceProps> };
       const stories = await import(`${origin}/src/features/agent/components/AgentSurface.stories.tsx`) as Record<"ChatEchoPendingSeenInPane" | "StaleDroppedFeed", { args: AgentSurfaceProps }>;
@@ -370,8 +325,8 @@ async function openAgentPage(browser: Browser, collapsed: boolean): Promise<{
       const host = document.createElement("div");
       host.style.cssText = `height: 100vh; width: ${width}px`;
       document.body.replaceChildren(host);
-      await act(() => createRoot(host).render(createElement(AgentSurface, { ...args, ...crowd, sends, hideConnectionNotices: hidden })));
-    }, { origin: sharedWebTestServerUrl(), nextState: state, width: columnWidth, hidden: hideConnectionNotices });
+      await act(() => createRoot(host).render(createElement(AgentSurface, { ...args, ...crowd, sends })));
+    }, { origin: sharedWebTestServerUrl(), nextState: state, width: columnWidth });
     return read();
   };
   return { page, read, show };
@@ -396,8 +351,6 @@ void test("a failed send stays whole among other notices, Retry too where it fit
         });
         assert.equal(cut.failed, false, `Send failed is cut, ${String(columnWidth)} px wide`);
         assert.ok(columnWidth < 500 || !cut.retry, `Retry is cut, ${String(columnWidth)} px wide`);
-        await show("crowded", columnWidth, true);
-        assert.equal(await page.locator("[data-terminal-not-connected]").getByRole("button", { name: "Retry" }).isEnabled(), true);
         await show("refused", columnWidth);
         const box = page.getByRole("combobox", { name: "Message to the agent" });
         await box.fill("review the diff");

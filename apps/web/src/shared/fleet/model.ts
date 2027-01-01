@@ -328,9 +328,17 @@ export interface FleetSnapshot {
   feeds: MachineFeed[];
   departures: DepartedAgent[];
   transport: FleetTransport;
+  display?: FleetPicture;
   localSignInRevision?: number;
   joinRequests?: FleetJoinRequestsState;
   joinAnswers?: { sending: string[]; notices: { joinRequestId: string; text: string }[] };
+}
+
+export interface FleetPicture {
+  readonly kind: "display";
+  readonly agents: readonly AgentRow[];
+  readonly feeds: readonly MachineFeed[];
+  readonly heldMachines: readonly string[];
 }
 
 export interface FleetJoinRequestsState {

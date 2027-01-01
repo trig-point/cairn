@@ -166,6 +166,7 @@ export interface TerminalChat {
 interface AgentViewState {
   readonly switcherId: string;
   readonly view: AgentView;
+  readonly preferredView: AgentView;
   readonly setView: (view: AgentView) => void;
   readonly toolCalls: boolean;
   readonly setToolCalls: (checked: boolean) => void;
@@ -192,7 +193,7 @@ function useAgentViewState(chat: TerminalChat | null | undefined): AgentViewStat
     saveToolCalls(checked);
     updateToolCalls(checked);
   };
-  return { switcherId, view, setView, toolCalls, setToolCalls };
+  return { switcherId, view, preferredView, setView, toolCalls, setToolCalls };
 }
 
 interface SurfaceTopBarProps {
@@ -212,7 +213,6 @@ interface SurfaceTopBarProps {
 
 
 interface PromptInputProps {
-  preserveSelection?: boolean | undefined;
   onCancelWaiting?: AgentSurfaceProps["onCancelWaiting"];
   pageRef: RefObject<HTMLDivElement | null>;
   /** This agent's unsent text and images, kept while another agent is open. */
@@ -238,6 +238,7 @@ interface PromptInputProps {
   sendRoute: string;
   /** Offered only on the ordinary prompt route to a machine and sidecar that both take images. */
   attachmentsAvailable?: boolean | undefined;
+  heldControls?: boolean | undefined;
   /** Looks up a held message, to check whether it was refused before anything was typed. */
   sendStore?: HeldSendStore | undefined;
   placeholder?: string | undefined;
@@ -487,8 +488,6 @@ interface KillConfirmProps {
 interface AgentSurfaceBaseProps {
   agent: AgentRow;
   displayAgent?: AgentRow | undefined;
-  preserveComposerSelection?: boolean | undefined;
-  hideConnectionNotices?: boolean | undefined;
   /** Stands in for the plain heading, so the page can offer Rename beside the name. */
   nameHeading?: React.ReactNode;
   machineFeed: MachineFeed;
@@ -517,6 +516,7 @@ interface AgentSurfaceBaseProps {
   modelSwitch?: Readonly<{ send: CommandActions["send"]; models: readonly string[] }> | undefined;
   /** Whether the prompt composer offers images; the answer route never does. */
   attachmentsAvailable?: boolean;
+  heldControls?: boolean | undefined;
   /** False until the page has connected, when input cannot take control. Omitted means true. */
   takeoverAvailable?: boolean;
   onKillCancel?: () => void;
@@ -676,10 +676,10 @@ function SurfaceTopBar({
   commands: ReactNode;
   notices: ReactNode;
 }): React.JSX.Element {
-  const shownAgent = displayAgent ?? agent;
-  const quietLabel = isReadyWithoutSession(shownAgent) && shownAgent.feed === "live"
+  const shown = displayAgent ?? agent;
+  const quietLabel = isReadyWithoutSession(shown) && shown.feed === "live"
     ? "no session yet"
-    : formatTerminalAge(shownAgent.quietSeconds, shownAgent.feed, shownAgent.asOf, shownAgent.quietSecondsUnavailableReason);
+    : formatTerminalAge(shown.quietSeconds, shown.feed, shown.asOf, shown.quietSecondsUnavailableReason);
   const displayedLeaseState = leaseState ?? legacyLeaseState(leaseOwner, currentUser);
   const controlsActive = agent.feed === "live" && ownershipControlsAvailable(displayedLeaseState);
   return (
@@ -689,7 +689,7 @@ function SurfaceTopBar({
       wide={wide}
       name={nameHeading ?? <h1 className="m-0 font-semibold text-ink">{agent.name}</h1>}
       nameTitle={agent.name}
-      status={<StatusReadings agent={shownAgent} quietLabel={quietLabel} />}
+      status={<StatusReadings agent={shown} quietLabel={quietLabel} />}
       launch={`${machineLabel(agent.machine, machineNames)} · ${launchLineForRow(agent, { markEffortSource: true })}`}
       launchTitle={launchTitleForRow(agent)}
       role={markedRole(agent.role)}
@@ -1095,12 +1095,7 @@ function useShowBoxForImage(boxHidden: boolean, onShowBox: () => void, formRef: 
 
 const carriedPromptRoute = (route: string): true | undefined => (route === "prompt" ? true : undefined);
 
-function composerFieldState(disabled: boolean, preserveSelection: boolean) {
-  return { disabled: disabled && !preserveSelection, readOnly: disabled && preserveSelection };
-}
-
 function PromptInput({
-  preserveSelection = false,
   pageRef,
   customCommands,
   draft,
@@ -1127,6 +1122,7 @@ function PromptInput({
   stopIsVisible,
   onStop,
   attachmentsAvailable = false,
+  heldControls = false,
   machineTakesNoImages,
   occupant,
   questionWaiting,
@@ -1174,7 +1170,7 @@ function PromptInput({
   const images = useComposerImages({
     draft,
     pageRef,
-    attachmentsAvailable: attachmentsAvailable && !promptIsDisabled,
+    attachmentsAvailable: attachmentsAvailable && !promptIsDisabled && !heldControls,
     // A question takes no images even while its box is shut.
     refusesImages: questionWaiting || (!attachmentsAvailable && machineTakesNoImages),
     occupant,
@@ -1313,7 +1309,7 @@ function PromptInput({
     onPaste: images.onPaste,
     placeholder,
     role: "combobox",
-    ...composerFieldState(promptIsDisabled, preserveSelection),
+    disabled: promptIsDisabled,
   } as const;
   const actionButton = (
     <PromptDeliveryButtons
@@ -1348,7 +1344,7 @@ function PromptInput({
       />
       <AttachImageButton
         visible={attachmentsAvailable}
-        disabled={promptIsDisabled}
+        disabled={promptIsDisabled || heldControls}
         sizeClass={composerClasses.button}
         onFiles={images.addImages}
         onOpen={images.openPicker}
@@ -1506,10 +1502,6 @@ function KeyboardNotice({ terminal }: { terminal: SurfaceTerminal }): React.JSX.
   );
 }
 
-function inputReadingForDisplay(agent: AgentRow, hidden: boolean | undefined): React.JSX.Element | null {
-  return hidden === true && agent.inputUnknownReason === "inference-unavailable" ? null : <InputReadingNotice agent={agent} />;
-}
-
 function TerminalConnectionNotice({ terminal }: { terminal: SurfaceTerminal }): React.JSX.Element {
   // Before the early return: a pane that flips to not connected and back must call the same hooks.
   const compact = useLayoutRange() !== "desktop";
@@ -1576,7 +1568,7 @@ function SurfaceNotices(props: AgentSurfaceProps & {
   return (
     <div className={`${props.phone ? `${PHONE_NOTICES} ${EMPTY_GIVES_WAY}` : WIDE_NOTICES} invisible flex min-w-0 items-center gap-x-3 whitespace-nowrap text-step--1 has-[>:not(:empty)]:visible [&>*]:m-0 [&>:empty]:hidden`}
       aria-label="Agent notices" role="region" data-agent-notices="" ref={props.targetRef} tabIndex={props.phone ? 0 : undefined}>
-      {inputReadingForDisplay(agent, props.hideConnectionNotices)}
+      <InputReadingNotice agent={props.displayAgent ?? agent} />
       <span data-send-outcome-line="" data-outcome="" role="status" className="text-caution" title={sendOutcome === null ? undefined : [sendOutcome.text, sendOutcome.detail].filter((part) => part !== null).join(": ")}>
         {sendOutcome?.text}
       </span>
@@ -1638,20 +1630,6 @@ function headerStop(boxHidden: boolean, visible: boolean, pendingCount: number, 
   return boxHidden && press !== undefined ? { visible, pending: pendingCount > 0, press } : undefined;
 }
 
-function useShownTerminal(terminal: SurfaceTerminal, hidden: boolean | undefined): SurfaceTerminal {
-  const shown = useRef(terminal);
-  useLayoutEffect(() => { if (hidden !== true) shown.current = terminal; });
-  if (hidden !== true) return terminal;
-  const display = { ...shown.current };
-  if (terminal.onRetry === undefined) delete display.onRetry;
-  else display.onRetry = terminal.onRetry;
-  return display;
-}
-
-function preserveSelectionDuringReconnect(preserve: boolean | undefined, lease: LeaseState | undefined): boolean {
-  return preserve === true || heldLeaseReconnecting(lease);
-}
-
 export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
   const cancelWaitingRef = useRef<((sends: readonly CanceledSend[]) => void) | undefined>(undefined);
   const {
@@ -1668,6 +1646,7 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
     onKillRequest,
     onSendPrompt,
     attachmentsAvailable = false,
+    heldControls = false,
     controlsUnavailableReason,
     killAvailable = true,
     killStatus = null,
@@ -1698,7 +1677,9 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
   const paneBoxRef = useRef<HTMLDivElement>(null);
   const hasChat = (terminal.chat ?? null) !== null;
   const chatShown = hasChat && viewState.view === "chat";
-  const { boxHidden, boxShown } = useBoxPlace(hasChat, viewState.view, showPrompt);
+  const placement = useBoxPlace(hasChat, viewState.view, showPrompt);
+  const boxHidden = heldControls && viewState.preferredView === "chat" ? false : placement.boxHidden;
+  const boxShown = !boxHidden && showPrompt;
   const pageStyle = usePaneHeightHold(regionRef, paneBoxRef, chatShown, pageRef);
   const composerDraft = useComposerDraft(agent);
   const killState: KillState = props.killState ?? "idle";
@@ -1727,15 +1708,13 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
         ? terminal.keyboardRefusalReason ?? null
         : null,
   };
-  const shownTerminal = useShownTerminal(effectiveTerminal, props.hideConnectionNotices);
-  const preserveSelection = preserveSelectionDuringReconnect(props.preserveComposerSelection, leaseState);
 
   const { rowNotice, sentInComposer } = useSendNoticeSlots(sends, { phone, showPrompt: boxShown });
 
   const answerDraft = useAnswerDraft(agent, question, answerRecord);
   const [noticeTarget, setNoticeTarget] = useState<HTMLDivElement | null>(null);
   // The phone's row and the header's line have a fixed height, so a notice that comes or goes cannot refit the terminal.
-  const notices = <SurfaceNotices {...props} terminal={shownTerminal} sendOutcome={rowNotice} phone={phone} targetRef={setNoticeTarget} />;
+  const notices = <SurfaceNotices {...props} terminal={effectiveTerminal} sendOutcome={rowNotice} phone={phone} targetRef={setNoticeTarget} />;
   const terminalFrame = (
     <TerminalFrame
       {...effectiveTerminal}
@@ -1748,7 +1727,6 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
   );
   const promptInput = showPrompt ? (
     <PromptInput
-      preserveSelection={preserveSelection}
       draft={composerDraft}
       pageRef={pageRef}
       noticeTarget={noticeTarget}
@@ -1760,6 +1738,7 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
       machineTakesNoImages={machineTakesNoImages(props.machineFeed)}
       key={`${composerPaneKey(agent)}\u0000${String(composerDraft.id)}`}
       {...composerModeProps(question, agent.agentKind, promptSuccessNotice, attachmentsAvailable)}
+      heldControls={heldControls}
       agentWorking={effectiveFeedState === "live" && agent.sessionId !== null && agent.assignment === "working" && agent.background !== true && question === null}
       machineOs={props.machineFeed.os}
       customCommands={agentSlashCommands(agent, props.machineFeed)}
@@ -1785,7 +1764,7 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
     />
   ) : promptSlot ?? null;
   const hasEffortControls = onSendEffortKey !== undefined && effortControlsSupported(agent);
-  const canChangeEffort = keyboardDisabledReason === null
+  const canChangeEffort = !heldControls && keyboardDisabledReason === null
     && leaseState?.kind === "yours"
     && leaseState.resumePending !== true
     && question === null
@@ -1807,7 +1786,7 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
   };
   const answer: AnswerFormInput | null = question === null ? null : {
     question,
-    feedState: effectiveFeedState,
+    feedState: heldControls ? "dropped" : effectiveFeedState,
     leaseOwner,
     leaseState,
     currentUser,
@@ -1865,8 +1844,7 @@ export function AgentSurface(props: AgentSurfaceProps): React.JSX.Element {
             viewState={viewState}
           />
           {answer === null ? null : (
-            <SurfaceAnswer answer={answer} draft={answerDraft} className={classes.question} phone={phone} noticeTarget={noticeTarget}
-              preserveSelection={preserveSelection} hideConnectionNotice={props.hideConnectionNotices} />
+            <SurfaceAnswer answer={answer} draft={answerDraft} className={classes.question} phone={phone} noticeTarget={noticeTarget} />
           )}
         </div>
         <div className={classes.columns} data-agent-surface-columns>
@@ -2074,17 +2052,17 @@ function useAnswerDraft(agent: AgentSurfaceProps["agent"], question: AgentSurfac
 }
 
 /** The answer box in its row, with the sign that the question starts out of sight where the person answers. */
-function SurfaceAnswer({ answer, draft, className, phone, noticeTarget, preserveSelection, hideConnectionNotice }: { answer: AnswerFormInput; draft: RefObject<{ text: string }>; className: string; phone: boolean; noticeTarget: HTMLElement | null; preserveSelection: boolean; hideConnectionNotice?: boolean | undefined }): React.JSX.Element {
+function SurfaceAnswer({ answer, draft, className, phone, noticeTarget }: { answer: AnswerFormInput; draft: RefObject<{ text: string }>; className: string; phone: boolean; noticeTarget: HTMLElement | null }): React.JSX.Element {
   return (
     <div className={`relative ${className}`} data-question-id={answer.question.id}>
       {phone ? <span className="pointer-events-none absolute start-8 bottom-8 z-10 hidden border border-border-strong bg-surface px-1 text-step--1 text-ink-2 in-data-more-above:block">More above</span> : null}
-      <SurfaceQuestion answer={answer} draft={draft} key={answer.question.id} wide={!phone} noticeTarget={noticeTarget} preserveSelection={preserveSelection} hideConnectionNotice={hideConnectionNotice} />
+      <SurfaceQuestion answer={answer} draft={draft} key={answer.question.id} wide={!phone} noticeTarget={noticeTarget} />
     </div>
   );
 }
 
 /** The answer's text and send state live here, above the range's classes, so unfolding keeps them. */
-function SurfaceQuestion({ answer, draft, wide, noticeTarget, preserveSelection, hideConnectionNotice }: { answer: AnswerFormInput; draft: RefObject<{ text: string }>; wide: boolean; noticeTarget: HTMLElement | null; preserveSelection: boolean; hideConnectionNotice?: boolean | undefined }): React.JSX.Element {
+function SurfaceQuestion({ answer, draft, wide, noticeTarget }: { answer: AnswerFormInput; draft: RefObject<{ text: string }>; wide: boolean; noticeTarget: HTMLElement | null }): React.JSX.Element {
   const form = useAnswerForm({ ...answer, initialAnswer: draft.current.text });
   useLayoutEffect(() => {
     draft.current.text = form.answer;
@@ -2092,5 +2070,5 @@ function SurfaceQuestion({ answer, draft, wide, noticeTarget, preserveSelection,
   // The box takes rows from the terminal, and a pane refit to fewer rows can push the question off
   // the agent screen, which closes the box. The fit waits until the box closes. CAI-3785.
   useLayoutEffect(() => beginLayoutMove("question"), []);
-  return <QuestionBox form={form} question={answer.question} wide={wide} noticeTarget={noticeTarget} preserveSelection={preserveSelection} hideConnectionNotice={hideConnectionNotice} />;
+  return <QuestionBox form={form} question={answer.question} wide={wide} noticeTarget={noticeTarget} />;
 }

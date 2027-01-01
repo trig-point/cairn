@@ -7,7 +7,6 @@ import {
   applyBuildRevisionResult,
   checkServedBuildRevision,
   createBuildRevisionRunner,
-  createConnectionBoundBuildCheck,
   createReconnectBuildCheck,
   dismissBuildRevisionNotice,
   type BuildRevisionCheckResult,
@@ -97,35 +96,6 @@ void test("completed reconnects trigger exactly one revision check", () => {
       },
     ),
   );
-});
-
-void test("a short browser drop does not trigger a revision check", () => {
-  let checks = 0;
-  let quick = true;
-  const observe = createReconnectBuildCheck(() => { checks += 1; }, () => !quick);
-  observe("reconnecting");
-  observe("authenticated");
-  assert.equal(checks, 0);
-  quick = false;
-  observe("reconnecting");
-  observe("authenticated");
-  assert.equal(checks, 1);
-});
-
-void test("a revision read from before a browser drop cannot show an update after reconnecting", async () => {
-  let generation = 0;
-  let quiet = false;
-  let answer: ((result: BuildRevisionCheckResult) => void) | undefined;
-  const check = createConnectionBoundBuildCheck(
-    () => new Promise((resolve) => { answer = resolve; }),
-    () => ({ generation, quiet }),
-  );
-  const pending = check();
-  generation += 1;
-  answer?.({ kind: "update", revision: deployedRevision });
-  assert.deepEqual(await pending, { kind: "unavailable" });
-  quiet = true;
-  assert.deepEqual(await check(), { kind: "unavailable" });
 });
 
 void test("a new revision restores a notice dismissed for the previous revision", () => {

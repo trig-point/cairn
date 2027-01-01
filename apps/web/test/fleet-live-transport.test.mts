@@ -43,6 +43,7 @@ import {
   type UsageSnapshot,
 } from "@cairn/contract";
 import { LiveFleetSource } from "../src/shared/fleet/liveSource.ts";
+import { needsYouForDisplay } from "../src/shared/fleet/derive.ts";
 import { FixtureFleetSource } from "../src/shared/fleet/fixtureSource.ts";
 import { formatTransportNotice, type FleetTransport } from "../src/shared/fleet/transport.ts";
 import { visibleTransportNotice } from "../src/shared/fleet/transport.ts";
@@ -2808,16 +2809,13 @@ void test("CAI-6971: a board read outlives a change of selection, and ends with 
 });
 void test("a browser drop waits five seconds before showing its notice and each recovery resets the wait", (context) => {
   context.mock.timers.enable({ apis: ["setTimeout", "Date"] });
-  const source = new LiveFleetSource();
+  const source = new LiveFleetSource({ monotonicNow: () => Date.now() });
   source.setTransportState("live");
-  const generation = source.connectionGeneration();
   source.setTransportState("down");
-  assert.equal(source.connectionGeneration(), generation + 1);
   assert.equal(visibleTransportNotice(source.snapshot().transport), null);
   context.mock.timers.tick(4_999);
   assert.equal(visibleTransportNotice(source.snapshot().transport), null);
   source.setTransportState("live");
-  assert.equal(source.wasQuickRecovery(), true);
   source.setTransportState("down");
   context.mock.timers.tick(4_999);
   assert.equal(visibleTransportNotice(source.snapshot().transport), null);
@@ -2825,7 +2823,6 @@ void test("a browser drop waits five seconds before showing its notice and each 
   assert.match(visibleTransportNotice(source.snapshot().transport) ?? "", /^transport down/u);
   source.setTransportState("live");
   assert.equal(visibleTransportNotice(source.snapshot().transport), null);
-  assert.equal(source.wasQuickRecovery(), false);
 });
 
 void test("a planned host update is visible immediately during a browser drop", (context) => {
@@ -2866,4 +2863,55 @@ void test("the first fleet update after a browser drop withdraws its connection 
   assert.notEqual(published[0]?.transport.state, "live");
   assert.deepEqual(published[0]?.feeds.find((feed) => feed.machine === "orbit")?.actionCapabilities, []);
   assert.equal(published[0]?.agents[0]?.inputUnknownReason, "inference-unavailable");
+});
+
+void test("the fleet picture follows each machine and never extends an older drop", (context) => {
+  context.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const original = new FixtureFleetSource("allLive").snapshot();
+  const agents = original.agents.map((agent) => agent.id === "atlas-orch" || agent.id === "lattice-orch"
+    ? { ...agent, occurrenceId: `occurrence-${agent.id}`, assignment: "question" as const, questionId: `question-${agent.id}` } : agent);
+  const source = new LiveFleetSource({ initialSnapshot: { ...original, agents, feeds: original.feeds.map((feed) => ({ ...feed, actionCapabilities: ["transcript.read", "pane.keys"] })) }, requireInputInference: true, monotonicNow: () => Date.now() });
+  source.setNegotiatedVersion(PROTOCOL_VERSION_MAX);
+  source.setTransportState("live");
+  const bridge = createLiveFleetSocketBridge(source, { sendRef: { current: () => false }, closeForReconnectRef: { current: () => undefined } });
+  bridge.callbacks.onClose({} as CloseEvent);
+  assert.equal(source.snapshot().agents.find((agent) => agent.id === "atlas-orch")?.questionId, null);
+  assert.equal(source.snapshot().display?.agents.find((agent) => agent.id === "atlas-orch")?.questionId, "question-atlas-orch");
+  assert.deepEqual(source.snapshot().display?.agents.map((agent) => agent.id), agents.map((agent) => agent.id));
+  assert.deepEqual(source.snapshot().display?.feeds.find((feed) => feed.machine === "orbit")?.actionCapabilities, []);
+  context.mock.timers.tick(2_000);
+  source.beginTransportRecovery();
+  source.setNegotiatedVersion(PROTOCOL_VERSION_MAX);
+  source.setTransportState("live");
+  assert.equal(source.snapshot().agents.find((agent) => agent.id === "atlas-orch")?.questionId, null);
+  source.receive({ type: "agent.state", nodeId: "orbit", agentId: "atlas-orch", name: "atlas-orch", sessionId: "session-atlas-orch",
+    paneId: "pane-atlas-orch", parentAgentId: null, occurrenceId: "occurrence-atlas-orch", questionId: null, state: "waiting" });
+  assert.equal(source.snapshot().display?.agents.find((agent) => agent.id === "atlas-orch")?.questionId, null);
+  assert.equal(source.snapshot().display?.agents.find((agent) => agent.id === "lattice-orch")?.questionId, "question-lattice-orch");
+  assert.deepEqual(needsYouForDisplay(source.snapshot()).map((item) => [item.id, item.stale]), [["lattice-orch", true]]);
+  source.receive({ type: "agent.state", nodeId: "orbit", agentId: "atlas-orch", name: "atlas-orch", sessionId: "session-atlas-orch",
+    paneId: "pane-atlas-orch", parentAgentId: null, occurrenceId: "occurrence-atlas-orch", questionId: "question-two", state: "question" });
+  assert.equal(source.snapshot().display?.agents.find((agent) => agent.id === "atlas-orch")?.questionId, "question-two");
+  source.markTransportUnavailable();
+  context.mock.timers.tick(3_000);
+  assert.equal(source.snapshot().display?.agents.find((agent) => agent.id === "lattice-orch")?.questionId, null);
+  assert.equal(source.snapshot().display?.agents.find((agent) => agent.id === "atlas-orch")?.questionId, "question-two");
+  context.mock.timers.tick(2_000);
+  assert.equal(source.snapshot().transport.noticeDelay, "finished");
+});
+
+void test("an expired picture never makes an unreplayed question fresh", (context) => {
+  context.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const original = new FixtureFleetSource("allLive").snapshot();
+  const agents = original.agents.map((agent) => agent.id === "atlas-orch"
+    ? { ...agent, assignment: "question" as const, questionId: "question-atlas-orch" } : agent);
+  const source = new LiveFleetSource({ initialSnapshot: { ...original, agents }, requireInputInference: true, monotonicNow: () => Date.now() });
+  source.setNegotiatedVersion(PROTOCOL_VERSION_MAX);
+  source.markTransportUnavailable();
+  source.beginTransportRecovery();
+  source.setNegotiatedVersion(PROTOCOL_VERSION_MAX);
+  source.setTransportState("live");
+  context.mock.timers.tick(5_000);
+  assert.equal(source.snapshot().display, undefined);
+  assert.equal(source.snapshot().agents.find((agent) => agent.id === "atlas-orch")?.questionId, null);
 });

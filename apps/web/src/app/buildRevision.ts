@@ -46,7 +46,6 @@ export async function checkServedBuildRevision(
 
 export function createReconnectBuildCheck(
   onCheck: () => void,
-  shouldCheck: () => boolean = () => true,
 ): (status: AgentSocketStatus) => void {
   let reconnecting = false;
 
@@ -57,21 +56,8 @@ export function createReconnectBuildCheck(
     }
     if (status === "authenticated" && reconnecting) {
       reconnecting = false;
-      if (shouldCheck()) onCheck();
+      onCheck();
     }
-  };
-}
-
-export function createConnectionBoundBuildCheck(
-  check: () => Promise<BuildRevisionCheckResult>,
-  connection: () => { generation: number; quiet: boolean },
-): () => Promise<BuildRevisionCheckResult> {
-  return async () => {
-    const before = connection();
-    if (before.quiet) return { kind: "unavailable" };
-    const result = await check();
-    const after = connection();
-    return after.quiet || before.generation !== after.generation ? { kind: "unavailable" } : result;
   };
 }
 

@@ -18,13 +18,13 @@ import {
   newGroupMenuItem,
   useNewGroupClosesWithPage,
   preSessionNavigator,
-  needsYouItems,
   StatusCounts,
   useFleetSnapshot,
   useFleetUiStore,
   useRailGroups,
 } from "../../features/fleet/index.ts";
 import { useLayoutRange } from "../../shared/layoutRange.ts";
+import { fleetForDisplay, needsYouForDisplay } from "../../shared/fleet/derive.ts";
 import { MachineUpdateLines } from "../../shared/components/UpdateCairn.tsx";
 import { MachineFeedsStrip, NeedsYouStrip } from "../../shared/index.ts";
 import { formatHostUpdateNotice, visibleTransportNotice } from "../../shared/fleet/transport.js";
@@ -80,7 +80,8 @@ export function HomePage(): React.JSX.Element {
     return <Shell center={<QueryState error message="Fleet state is unavailable." />} />;
   }
 
-  const snapshot = dropUnreachable(applyFeeds(fleetQuery.data));
+  const liveSnapshot = dropUnreachable(applyFeeds(fleetQuery.data));
+  const snapshot = dropUnreachable(applyFeeds(fleetForDisplay(fleetQuery.data)));
   if (snapshot.transport.state === "unauthenticated") {
     return (
       <UnauthenticatedState
@@ -96,13 +97,11 @@ export function HomePage(): React.JSX.Element {
       />
     );
   }
-  const attentionItems = needsYouItems(fleetQuery.data);
+  const attentionItems = needsYouForDisplay(fleetQuery.data);
   const transportNotice = formatHostUpdateNotice(snapshot.transport) === null
     ? visibleTransportNotice(snapshot.transport)
     : null;
-  const floatingNotice = transportNotice === null ? null : (
-    <span className="cairn-transport-notice text-step--1 text-caution" role="status">{transportNotice}</span>
-  );
+  const floatingNotice = transportNotice === null ? null : <span className="cairn-transport-notice text-step--1 text-caution" role="status">{transportNotice}</span>;
   const headerContent = (
     <>
       <FleetCount rows={snapshot.agents} machineFeeds={snapshot.feeds} />
@@ -116,8 +115,7 @@ export function HomePage(): React.JSX.Element {
       {layoutRange === "desktop" ? null : <FleetPageHeading rows={snapshot.agents} machineFeeds={snapshot.feeds} railGroups={railGroups} />}
       <NeedsYouStrip
         feeds={snapshot.feeds}
-        transport={snapshot.transport}
-        replaying={snapshot.agents.some((agent) => agent.rosterPending === true)}
+        heldMachines={fleetQuery.data.display?.heldMachines}
         items={attentionItems}
         onSelect={navigateToAgent}
       />
@@ -127,8 +125,8 @@ export function HomePage(): React.JSX.Element {
   const onPreSessionSelect = preSessionNavigator((target) => void navigate(target));
   const notices = (
     <>
-      <OperatorAskIndicator connecting={snapshot.transport.state === "connecting"} transport={snapshot.transport} />
-      <RestartNotices rows={snapshot.agents} />
+      <OperatorAskIndicator connecting={snapshot.transport.state === "connecting"} />
+      <RestartNotices rows={liveSnapshot.agents} />
     </>
   );
   const machineStrip = <MachineFeedsStrip collapsible feeds={snapshot.feeds} agentCounts={machineAgentCounts(snapshot.agents, snapshot.feeds)}
@@ -141,8 +139,8 @@ export function HomePage(): React.JSX.Element {
     const phone = layoutRange === "phone";
     return (
       <Shell
-        headerContent={headerContent}
         floatingNotice={floatingNotice}
+        headerContent={headerContent}
         menuItems={[newGroupMenuItem(railGroups.snapshot, "board")]}
         topStrip={topStrip}
         center={
@@ -157,7 +155,7 @@ export function HomePage(): React.JSX.Element {
             notices={notices}
             empty={<CenterEmpty feeds={snapshot.feeds} />}
             variant={phone ? "list" : "board"}
-            footer={<><MachineUpdateLines feeds={snapshot.feeds} /><TerminalGroup feeds={snapshot.feeds} /></>}
+            footer={<><MachineUpdateLines feeds={liveSnapshot.feeds} /><TerminalGroup feeds={liveSnapshot.feeds} /></>}
           />
         }
         bottomStrip={machineStrip}
@@ -167,8 +165,8 @@ export function HomePage(): React.JSX.Element {
 
   return (
     <Shell
-      railless
       floatingNotice={floatingNotice}
+      railless
       backToAgents={hasAgentsViewTarget}
       headerContent={headerContent}
       topStrip={topStrip}
@@ -180,7 +178,7 @@ export function HomePage(): React.JSX.Element {
           fragment={location.hash}
           onAgentSelect={navigateToAgent}
           onPreSessionSelect={onPreSessionSelect}
-          notices={<>{notices}<MachineUpdateLines feeds={snapshot.feeds} /></>}
+          notices={<>{notices}<MachineUpdateLines feeds={liveSnapshot.feeds} /></>}
           empty={<CenterEmpty feeds={snapshot.feeds} />}
           renderNewLane={(orchestrator) => (
             <Link

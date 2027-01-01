@@ -113,18 +113,14 @@ export function QuestionBox({
   form,
   wide = false,
   noticeTarget,
-  preserveSelection = false,
-  hideConnectionNotice = false,
 }: {
   readonly question: AgentQuestion;
   readonly form: AnswerForm;
   /** The inner screen and desktop draw the box inside the page's padding, so it has no inset of its own. */
   readonly wide?: boolean | undefined;
   readonly noticeTarget: HTMLElement | null;
-  readonly preserveSelection?: boolean | undefined;
-  readonly hideConnectionNotice?: boolean | undefined;
 }): React.JSX.Element {
-  const notice = form.notice === null || (hideConnectionNotice && form.notice === "answer unavailable") ? null : (
+  const notice = form.notice === null ? null : (
     <span className="text-step--1 text-caution" data-outcome="" role="status" title={form.noticeDetail === undefined ? form.notice : `${form.notice}: ${form.noticeDetail}`}>{form.notice}</span>
   );
   return (
@@ -144,8 +140,7 @@ export function QuestionBox({
             <Textarea
               className="min-h-11 pointer-coarse:min-h-[44px] resize-none rounded-none border-border-strong bg-bg px-3 py-2 text-step-0 text-ink shadow-none"
               data-walk="agent-answer-composer"
-              disabled={form.disabled && !preserveSelection}
-              readOnly={form.disabled && preserveSelection}
+              disabled={form.disabled}
               id={`answer-${question.id}`}
               onChange={(changeEvent) => form.setAnswer(changeEvent.currentTarget.value)}
               placeholder={questionBoxPlaceholder(question)}
