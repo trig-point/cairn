@@ -51,7 +51,7 @@ type Ticket = Readonly<{ issueRef: ExternalRef; ref: string; key: string; planKe
 /** `named` holds the keys of the plan's last accepted read, also when that read no longer counts; null when there may be a plan and none was ever read. */
 type PlanRead = Readonly<{ doubt: string | null; none: boolean; readAt: string | null; issues: readonly (string | null)[]; names: ((issueRef: ExternalRef) => boolean) | null; tasks: ReadonlyMap<string, PlanTask>; tickets: readonly Readonly<{ issueRef: ExternalRef; planKey: string }>[] }>;
 /** `mergedMs` is the latest known merge among an open ticket's pull requests. */
-type Work = Pick<BoardInput, "pullRequests" | "delivery"> & Readonly<{ mergedMs: number }>;
+type Work = Pick<BoardInput, "pullRequests" | "delivery"> & Readonly<{ mergedMs: number; knownOpen: boolean }>;
 
 /**
  * `incomplete` is the reason why a ticket may be missing, so no inputs are never taken for a project without tickets.
@@ -60,7 +60,7 @@ type Work = Pick<BoardInput, "pullRequests" | "delivery"> & Readonly<{ mergedMs:
  * `finishedNoLongerRead` those whose pull requests nobody reads again (cancelled ones). `finished` gives, by issue, what is
  * known of each finished ticket that is in no input.
  */
-export type BoardFacts = Readonly<{ inputs: readonly BoardInput[]; incomplete: string | null; finishedNotRead: readonly string[]; finishedNoLongerRead: readonly string[]; finished: ReadonlyMap<string, "nothing-left" | "not-read" | "no-longer-read"> }>;
+export type BoardFacts = Readonly<{ inputs: readonly BoardInput[]; knownOpen: ReadonlySet<string>; incomplete: string | null; finishedNotRead: readonly string[]; finishedNoLongerRead: readonly string[]; finished: ReadonlyMap<string, "nothing-left" | "not-read" | "no-longer-read"> }>;
 
 /**
  * What `boardStep` needs for each ticket of one project's plan, each open member, and each finished one with something
@@ -124,6 +124,7 @@ export function loadBoardFacts(item: TrackedItem, sources: BoardSources): BoardF
   const knownRefs = new Set(tickets.map(({ ref }) => ref));
   return {
     inputs: tickets.map(inputOf),
+    knownOpen: new Set([...work].flatMap(([ref, value]) => value.knownOpen ? [ref] : [])),
     incomplete: !current.has(item.itemId) ? "tickets-not-read" : plan.doubt ?? (sessionsByKey === undefined ? "sessions-not-read"
       : plan.issues.some((ref) => ref === null || !knownRefs.has(ref)) ? "plan-ticket-not-read" : null),
     finishedNotRead: finishedInDoubt.filter(willBeRead).map(({ key }) => key),
@@ -297,13 +298,18 @@ export function loadBoardFacts(item: TrackedItem, sources: BoardSources): BoardF
       const delivery = read(found.member);
       // A lane nearly always works a little after its merge, and a merge is final, so only a read without one needs a later read.
       const isDoubtful = "value" in delivery && delivery.value.merged === null && delivery.readAt !== null && isOlder(delivery.readAt);
-      return { pullRequests: { open: [], closed: null, doubt: null, readAt: null }, mergedMs: -Infinity,
+      return { pullRequests: { open: [], closed: null, doubt: null, readAt: null }, mergedMs: -Infinity, knownOpen: false,
         delivery: isDoubtful ? { doubt: "older-than-work" } : delivery };
     }
     const reads = ticketPrReads(store, issueRef, statusOf);
     const readAt = reads.confirmed?.readAt ?? null;
     const rows = reads.confirmed?.pullRequests ?? [];
     const all = rows.map(({ prRef, row }) => ({ id: prRef.externalId, status: confirmedPrStatus(row) })).sort(byId);
+    const current = reads.confirmed === null || isOlder(reads.confirmed.readAt) ? null : { ...reads.confirmed, pullRequests: rows.filter(({ row }) => {
+      const status = confirmedPrStatus(row);
+      return status?.snapshot.state === "open" && !isOlder(status.readAt);
+    }) };
+    const knownOpen = current !== null && pullRequestsOf({ ...reads, confirmed: current }, now).cover !== null;
     // Without a merge time, the read that saw the merge is the latest it can have been.
     const mergedMs = Math.max(-Infinity, ...all.flatMap(({ status }) => status?.snapshot.state === "merged" ? [Date.parse(status.snapshot.mergedAt ?? status.readAt)] : []));
     // A merge is final, so only the other pull requests need a read after the work.
@@ -315,7 +321,7 @@ export function loadBoardFacts(item: TrackedItem, sources: BoardSources): BoardF
     const open = all.flatMap(({ id, status }) => status?.snapshot.state === "open" ? [openPullRequest(id, status, isOlder)] : []);
     const closed = all.every(({ status }) => status?.snapshot.state === "closed") ? all[0]?.id ?? null : null;
     // `delivery` counts for a finished ticket only, and one that comes here is cancelled or in no tracked project, so nobody reads its links again.
-    return { pullRequests: { open, closed, doubt, readAt }, mergedMs, delivery: doubt === null ? { value: { open: open.map(({ id }) => id), merged: null }, readAt } : { doubt: "no-longer-read" } };
+    return { pullRequests: { open, closed, doubt, readAt }, mergedMs, knownOpen, delivery: doubt === null ? { value: { open: open.map(({ id }) => id), merged: null }, readAt } : { doubt: "no-longer-read" } };
   }
 
   function openPullRequest(id: string, { snapshot: { headOid: head, baseBranch, draft, checks }, readAt }: NonNullable<ReturnType<typeof confirmedPrStatus>>, isOlder: (readAt: string) => boolean): BoardInput["pullRequests"]["open"][number] {
