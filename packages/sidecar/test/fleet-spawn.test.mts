@@ -1862,7 +1862,8 @@ void test("setup router allows occurrence.keys for its own target and refuses an
     pushFeed?.({ event: "agent.list", agents: [otherRow, { ...baseRow, agent_session: otherRow.agent_session }] });
     assert.equal(table["lease.claim"].kind, "handler");
     await table["lease.claim"].handle({ type: "lease.claim", requestId: "claim-unmapped", nodeId: SPAWN_NODE_ID, sessionId: READY_SESSION }, setupA);
-    assert.partialDeepStrictEqual(repliesA.at(-1), { type: "error", requestId: "claim-unmapped", code: "feed-unavailable" });
+    assert.partialDeepStrictEqual(repliesA.at(-1), { type: "error", requestId: "claim-unmapped", code: "not-found",
+      message: "The check's agent was not found after the reconnect." });
   });
 });
 
