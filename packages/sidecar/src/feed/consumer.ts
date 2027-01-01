@@ -1551,7 +1551,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
         return this.confirmDisplayLoss(machine);
       }
       // Silence can concern the same read as the following failure. Keep the original deadline.
-      if (cause === "control" || loss.cause === "silence") loss.cause = cause;
+      if (cause === "control" || loss.cause === "silence") Object.assign(loss, { cause, reason });
       return false;
     }
     if (loss?.kind === "confirmed") {
@@ -3131,7 +3131,9 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     audience?: "browser" | "immediate"): void {
     for (const [listenerId, { screenOnly, browserDisplay }] of this.listeners) {
       if ((audience === "browser" && !browserDisplay) || (audience === "immediate" && browserDisplay)) continue;
-      if (browserDisplay && message.message.type !== "agent.feed.status" && this.machines.get(message.nodeId)?.displayLoss !== undefined) continue;
+      const loss = browserDisplay ? this.machines.get(message.nodeId)?.displayLoss : undefined;
+      if (loss !== undefined && (message.message.type === "agent.state"
+        || (message.message.type === "agent.gone" && loss.kind === "holding"))) continue;
       const wanted = changes === undefined || (browserDisplay ? changes.fleetChanged || changes.browserChanged === true
         : screenOnly ? changes.screenChanged : changes.fleetChanged);
       if (wanted) {

@@ -214,11 +214,13 @@ void test("one recovered canonical control close does not show host-unreachable"
       const replacement = redial();
       sendFreshRoster(replacement);
       assert.equal(corpusWarnings().length, previousWarnings, "a recovered control close must not warn that the corpus host is unreachable");
+      sendFeedStatus(replacement, "feed-unavailable", "daemon read failed");
       replacement.terminate();
-      context.mock.timers.tick(MACHINE_RECOVERY_MS - 1);
+      context.mock.timers.tick(MACHINE_RECOVERY_MS - FIRST_REDIAL_MS + FEED_POLL_MS - 1);
       assert.equal(corpusWarnings().length, previousWarnings);
       context.mock.timers.tick(1);
       assert.equal(corpusWarnings().length, previousWarnings + 1);
+      assert.equal(browserStatuses().at(-1)?.message.reason, "connector control connection closed");
       const returning = redial();
       sendFeedStatus(returning, "feed-available");
       assert.equal(corpusStatuses().at(-1)?.message.corpusHost, null, "the control leg clears the corpus warning before the roster arrives");
