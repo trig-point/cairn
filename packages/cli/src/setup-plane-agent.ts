@@ -5,7 +5,7 @@ import { SETUP_CHECK_CORPUS_TOOL, setupCheckAgentNamePrefix, type AgentSpawnedMe
 
 import { limitResetTime } from "@cairn/critic-harness";
 import { AGENT_CLI_START_REFUSAL_CODES, GATEWAY_UNREACHABLE_FAILURE, GEMINI_MODEL_MISMATCH_FAILURE, GEMINI_REFUSED_FAILURE, occurrenceLeaseKey } from "@cairn/sidecar";
-import { SETUP_FINAL_AGENTS, SETUP_FINAL_CHECK_TIMEOUT_MS, type SetupFinalAgent } from "./setup-final-types.ts";
+import { SETUP_FINAL_AGENTS, type SetupFinalAgent } from "./setup-final-types.ts";
 import { SETUP_AGENT_CHECK_LIMIT_MS, SETUP_AGENT_CLEANUP_GRACE_MS } from "./outside-command-limits.ts";
 import { SYSTEM_TOOL_CLOCK, type ToolClock } from "./herdr-signing/mac-tools.ts";
 import { requireToolAnswer, SetupCheckFailure, startRefusalFault, type SetupCheckFault } from "./setup-check-fault.ts";
@@ -488,7 +488,7 @@ export async function checkPlaneAgent(input: PlaneAgentCheckInput, environment: 
   const nonce = (runtime.nonce ?? randomUUID)();
   const name = planeAgentCheckName(nonce);
   const marker = `CAIRN_CHECK_${nonce}`;
-  const parentSignal = runtime.signal ?? AbortSignal.timeout(SETUP_FINAL_CHECK_TIMEOUT_MS);
+  const parentSignal = runtime.signal ?? AbortSignal.timeout(300_000);
   const deadline = new AbortController();
   const agentClock = runtime.agentClock ?? SYSTEM_TOOL_CLOCK;
   const deadlineTimer = agentClock.set(() => deadline.abort(), SETUP_AGENT_CHECK_LIMIT_MS);
