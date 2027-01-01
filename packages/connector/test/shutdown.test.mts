@@ -136,7 +136,7 @@ for (const seam of ["relay", "connector", "gateway", "codex"] as const) for (con
   });
 }
 
-for (const seam of ["harness stop", "reset start", "reset stop", "key drain", "lock release"] as const) for (const kind of failures.filter(failure => failure !== "throw" || seam === "harness stop" || seam === "key drain")) {
+for (const seam of ["harness stop", "reset start", "reset stop", "key drain", "move drain", "lock release"] as const) for (const kind of failures.filter(failure => failure !== "throw" || seam === "harness stop" || seam === "key drain")) {
   void test(`${seam} ${kind} still runs later connector cleanup`, options, async () => {
     const clock = new SteppedClock();
     const budget = new ShutdownBudget(clock, () => { throw new Error("fixture diagnostic failure"); });
@@ -147,6 +147,7 @@ for (const seam of ["harness stop", "reset start", "reset stop", "key drain", "l
       fleetSettings: { receive: () => undefined, sample: () => { throw new Error("unused sample"); }, stop: () => undefined,
         startReset: async () => { await step("reset start"); }, stopReset: async () => { await step("reset stop"); } },
       gatewayKeys: fakeKeys("client", { stop: () => Promise.resolve(step("key drain")) }).keys,
+      recordedMove: { open: () => undefined, ended: () => undefined, stop: async () => { await step("move drain"); } },
       nodeLock: { path: "/unused", release: async () => { await step("lock release"); } },
     });
     connector.start();
@@ -157,9 +158,9 @@ for (const seam of ["harness stop", "reset start", "reset stop", "key drain", "l
     if (seam === "reset start" && kind !== "hang") assert.equal(failure, undefined);
     else assert.ok(failure instanceof Error);
     if (seam === "harness stop" && kind === "hang") assert.match((failure as Error).message, /harness stop timed out/u);
-    for (const expected of ["reset stop", "key drain"]) assert.ok(events.includes(expected));
-    assert.equal(events.includes("lock release"), seam !== "key drain");
-    if (seam === "key drain") assert.ok(budget.pending.has("lock release"));
+    for (const expected of ["reset stop", "key drain", "move drain"]) assert.ok(events.includes(expected));
+    assert.equal(events.includes("lock release"), seam !== "key drain" && seam !== "move drain");
+    if (seam === "key drain" || seam === "move drain") assert.ok(budget.pending.has("lock release"));
   });
 }
 

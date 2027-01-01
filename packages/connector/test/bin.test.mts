@@ -1628,6 +1628,7 @@ void test("the connector finishes an unfinished move at start, follows the host'
   assert.equal(await openMove(), undefined);
   const lockPath = resolveRoleMoveLockPath(environment);
   for (;;) {
+    context.signal.throwIfAborted();
     const attempt = await tryTakeRunLock(lockPath);
     if (attempt.kind === "held") { attempt.lock.release(); break; }
     assert.equal(attempt.kind, "busy");
