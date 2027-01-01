@@ -38,6 +38,7 @@ export type PackGatewayInputs = Readonly<{
   journal?: (sourceId: string) => HelperJournal;
   confirmOpen?: () => Promise<unknown>;
   includeLaunch?: true;
+  approvedImageId?: string | undefined;
 }>;
 
 export const sha256 = (bytes: Buffer | string) => createHash("sha256").update(bytes).digest("hex");
@@ -79,12 +80,12 @@ async function readMuseCooldown(inputs: PackGatewayInputs): Promise<number | und
   }
 }
 
-async function readValues({ containers, connector, claudeCaPath }: PackGatewayInputs): Promise<GatewayMoveValues> {
+async function readValues({ containers, connector, claudeCaPath, approvedImageId }: PackGatewayInputs): Promise<GatewayMoveValues> {
   const claude = containers.some((container) => container.kind === "claude");
   const claudeCa = claude ? await readFile(claudeCaPath, "utf8").catch((error: NodeJS.ErrnoException) => { throw new PackProblem("TeamClaude's exported certificate is missing.", { cause: error.code }); }) : undefined;
   const port = connector?.modelGateway?.mode === "gateway" ? connector.modelGateway.codex?.port : undefined;
   return { codexReader: port !== undefined && connector?.providerUsage?.codex?.port === port,
-    ...claudeCa === undefined ? {} : { claudeCa } };
+    ...claudeCa === undefined ? {} : { claudeCa }, ...approvedImageId === undefined ? {} : { codexGatewayImage: approvedImageId } };
 }
 
 /**
@@ -97,6 +98,10 @@ export async function packGateway(inputs: PackGatewayInputs): Promise<Readable> 
   for (const { id, plan } of containers) {
     if (!inputs.held.some(entry => entry.id === id && entry.volume === plan.volume)) throw new PackProblem(`${plan.name} was not stopped. Nothing was packed.`);
   }
+  const codex = containers.find(container => container.kind === "codex");
+  if (inputs.approvedImageId !== undefined && (codex?.imageId !== inputs.approvedImageId || !("stream" in codex.transfer))) {
+    throw new PackProblem("codex-lb no longer runs the approved image.");
+  }
   await confirmGatewayPackStop(inputs);
   const files = await readFiles(inputs);
   const museCooldownUntil = await readMuseCooldown(inputs);
@@ -105,10 +110,9 @@ export async function packGateway(inputs: PackGatewayInputs): Promise<Readable> 
     const problem = kind === "claude" ? await checkGatewayCertificate(adapter, imageId, plan.volume, signal, journal?.(id)) : undefined;
     if (problem !== undefined) throw new PackProblem(problem);
   }
-  const codex = containers.find((container) => container.kind === "codex");
-  const launch = inputs.includeLaunch === true ? containers.map(({ id, plan, transfer, ports, environment, command, entrypoint, stopTimeout }) => {
-    if (!("pull" in transfer)) throw new PackProblem(`${plan.name} runs a custom image. Packing requires an approved gateway image pin.`);
-    return { id, pin: transfer.pull, ports: [...ports], environment: environment.entries().map(([key, value]): [string, string] => [key, value]),
+  const launch = inputs.includeLaunch === true ? containers.map(({ id, plan, imageId, transfer, ports, environment, command, entrypoint, stopTimeout }) => {
+    if (!("pull" in transfer) && imageId !== inputs.approvedImageId) throw new PackProblem(`${plan.name} runs a custom image. Packing requires an approved gateway image.`);
+    return { id, pin: "pull" in transfer ? transfer.pull : imageId, ports: [...ports], environment: environment.entries().map(([key, value]): [string, string] => [key, value]),
       ...(command === undefined ? {} : { command: [...command] }), ...(entrypoint === undefined ? {} : { entrypoint }),
       ...(stopTimeout === undefined ? {} : { stopTimeout }) };
   }) : undefined;

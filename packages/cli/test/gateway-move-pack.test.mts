@@ -244,6 +244,28 @@ void test("sealed settings unpack and stage under one lock after a late helper a
   await context.test("packing names the custom Codex container it refuses", async () => {
     await assert.rejects(imagePack({ stream: true }, connector), /codex-lb runs a custom image/u);
   });
+  await context.test("custom pack and unpack require the exact approved image", async () => {
+    const imageId = settings.imageId, approved = { approvedImageId: imageId };
+    const input = { includeLaunch: true, containers: [{ ...settings, transfer: { stream: true } as const }], held: [{ ...held[1]!, volume: plan.volume }] } as const;
+    await assert.rejects(pack({ ...input, approvedImageId: `sha256:${OLD_ID.claude}` }), /no longer runs the approved image/u);
+    const data = await bytes(pack({ ...input, ...approved }));
+    const read = (approval: { approvedImageId?: string }) => unpackGateway({ input: stream(data), adapter, ...approval,
+      images: new Map(), stateDirectory: paths.cairnState, connectorStateRoot: paths.cairnState, platform: "linux", signal: SIGNAL,
+      save: () => assert.fail("The image must be checked before saving unpack state.") });
+    await assert.rejects(read({}), /differs from the approved image/u);
+    await assert.rejects(read(approved), /approved codex-lb image is missing/u);
+    const target = engine();
+    const loaded = await unpackGateway({ input: stream(data), ...approved, images: new Map(), stateDirectory: join(directory, "custom"),
+      connectorStateRoot: join(directory, "custom"), platform: "linux", signal: SIGNAL, save: () => Promise.resolve(),
+      adapter: { ...target.adapter, run: (args, mode, signal) => args[0] === "image" && args[1] === "inspect"
+        ? Promise.resolve(answer(imageId)) : target.adapter.run(args, mode, signal) } }, plans => {
+      assert.ok(plans[0]?.createArguments.entries().includes(imageId));
+      assert.ok(plans[0]?.createArguments.entries().includes("never"));
+      return Promise.resolve();
+    });
+    assert.equal(loaded.values.codexGatewayImage, imageId);
+    assert.ok(target.asked.some(line => line.includes("--pull never") && line.includes(imageId)));
+  });
   assert.equal(created, true);
   assert.equal(to.helpers.has(helper), false);
   assert.equal((await readGatewayMoveState(site))?.unpacked?.volumes[0]?.helper, helper);

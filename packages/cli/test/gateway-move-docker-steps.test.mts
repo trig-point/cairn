@@ -51,6 +51,7 @@ void test("packing from a saved source stop", async context => {
   let tarMode: "normal" | "rerun" | "wait" | "go-back" = "normal";
   let removeFails = false;
   let helperDuringRelease: string | undefined;
+  let updates = 0;
   let tarSignal: AbortSignal | undefined;
   const packProgress: string[] = [];
   let now = 0;
@@ -59,13 +60,15 @@ void test("packing from a saved source stop", async context => {
     scheduled.set(work, now + delay);
     return () => { scheduled.delete(work); };
   } };
-  let shortCheckHasDeadline = false;
+  let shortCheckHasDeadline = false, imageUnread = false, unpinned = false;
+  let beforeSave: (() => void) | undefined;
   let onVolumeList: ((signal: AbortSignal | undefined) => Promise<void>) | undefined;
   const answer = (stdout = "", exitCode = 0, stderr = "") => ({ stdout, exitCode, stderr });
   const inspect = (reference: string, format: string) => {
     if (format.includes("cairn.move")) return helpers.has(reference) ? answer(`${helpers.get(reference)}|${fakeContainerId(reference)}|running|no`)
       : answer("", 1, "No such container");
     assert.equal(reference, id);
+    if (format.startsWith("{{.Image}}")) return imageUnread ? answer("", 1) : answer(`${imageId}|${pin.reference}`);
     if (format === "{{json .}}") return answer(JSON.stringify({ Id: id, Image: imageId, Name: `/${name}-moving`,
       State: { Running: false }, NetworkSettings: { Networks: {} },
       Config: { Image: pin.reference, Env: ["OWNER_KEY=fake"], Cmd: ["serve"], Entrypoint: null, Hostname: id.slice(0, 12) },
@@ -91,6 +94,12 @@ void test("packing from a saved source stop", async context => {
     helpers.delete(helper);
     return answer(args.some(value => value.includes("alembic_version")) ? '{"version":"1","revisions":[]}' : "");
   };
+  const listHelpers = () => {
+    beforeSave?.();
+    return answer([...helpers.keys()].join("\n"));
+  };
+  const imageInspection = (format: string | undefined) => format?.startsWith("{{join") ? (unpinned ? "" : pin.repoDigest)
+    : JSON.stringify({ Size: 1, Architecture: "arm64", RepoDigests: [pin.repoDigest], Config: {} });
   const adapter: ModelGatewayDockerAdapter = {
     hostPath: path => Promise.resolve(path),
     run: async (args, _mode, signal) => {
@@ -98,15 +107,15 @@ void test("packing from a saved source stop", async context => {
       if (dockerDown) return answer("", 1, "Docker unavailable");
       if (args[0] === "info") return answer("json-file");
       if (args[0] === "volume") return answer("local 0");
-      if (args[0] === "image") return answer(JSON.stringify({ Size: 1, Architecture: "arm64", RepoDigests: [pin.repoDigest], Config: {} }));
+      if (args[0] === "image") return answer(imageInspection(args[3]));
       if (args[0] === "rm") {
         if (removeFails) return answer("", 1);
         for (const helper of helpers.keys()) if (fakeContainerId(helper) === reference) helpers.delete(helper);
         return answer();
       }
       if (args[0] === "run") return runHelper(args, signal);
-      if (args[1] === "update") helperDuringRelease = (await readGatewayMoveState(site))?.packHelper?.name;
-      if (args[1] === "ls" && args.includes(`volume=${volume}`)) return answer([...helpers.keys()].join("\n"));
+      if (args[1] === "update") { updates++; helperDuringRelease = (await readGatewayMoveState(site))?.packHelper?.name; }
+      if (args[1] === "ls" && args.includes(`volume=${volume}`)) return listHelpers();
       if (args[1] === "inspect" && args[3]!.includes(".State.Status") && reference === id) shortCheckHasDeadline ||= scheduled.size > 0;
       if (args[1] === "inspect") return inspect(reference, args[3]!);
       return answer();
@@ -220,6 +229,39 @@ void test("packing from a saved source stop", async context => {
     assert.equal(helpers.size, 0);
     assert.deepEqual((await readGatewayMoveState(site))?.packHelper, { name: helper, sourceId: id });
   });
+  await context.test("a changed custom image refuses before blocking restarts", async () => {
+    const before = await readGatewayMoveState(site);
+    const changed = gatewayMoveDockerSteps({ environment, entry, dockerHost: null, operations, dockerAt: () => adapter,
+      approvedImageId: `sha256:${"f".repeat(64)}`, clock, print: () => undefined });
+    await assert.rejects(changed.holdSource(), { message: "codex-lb does not run a tried and approved image." });
+    assert.deepEqual(await readGatewayMoveState(site), before);
+    assert.equal(helperDuringRelease, undefined);
+    imageUnread = true;
+    try { await assert.rejects(changed.holdSource(), /Docker could not inspect codex-lb/u); }
+    finally { imageUnread = false; }
+  });
+  await context.test("a Codex image without a pin or approval does not stop", async () => {
+    const previous = updates;
+    unpinned = true;
+    try { await assert.rejects(steps.holdSource(), /does not run a tried and approved image/u); }
+    finally { unpinned = false; }
+    assert.equal(updates, previous);
+  });
+  await context.test("an unused Codex image setting does not require a trial", async () => {
+    await saveGatewayMoveState(site, { held: [] });
+    try { await assert.doesNotReject(steps.holdSource()); }
+    finally { await saveGatewayMoveState(site, { held }); }
+  });
+  await context.test("a late cancel leaves the saved hold untouched", async () => {
+    const stop = new AbortController(), before = await readGatewayMoveState(site);
+    beforeSave = () => stop.abort();
+    const previousUpdates = updates;
+    try {
+      await assert.rejects(steps.holdSource(stop.signal), /Interrupted/u);
+      assert.deepEqual(await readGatewayMoveState(site), before);
+      assert.equal(updates, previousUpdates);
+    } finally { beforeSave = undefined; }
+  });
   await context.test("a repeated hold clears the pack helper before examining volumes", async () => {
     const helper = "killed-before-hold";
     helpers.set(helper, id);
@@ -320,6 +362,8 @@ void test("gateway steps repair a held source and remove it on its original Dock
       const names = [...containers.keys()].filter(name => !filter?.startsWith("name=") || filter === `name=^/${name}$`);
       return Promise.resolve({ exitCode: 0, stdout: names.join("\n") });
     }
+    if (args[0] === "image" && args[1] === "inspect") return Promise.resolve({ exitCode: 0, stdout: MODEL_GATEWAY_IMAGES.codex.repoDigest });
+    if (args[3]?.startsWith("{{.Image}}")) return Promise.resolve({ exitCode: 0, stdout: `image|${MODEL_GATEWAY_IMAGES.codex.reference}` });
     if (args[1] === "inspect" && containers.size > 0) return Promise.resolve({ exitCode: 0,
       stdout: args[3]?.includes("StartedAt") ? `0|${startedAt}` : `${id}|/${[...containers.keys()][0]}|${restart}|${running ? "running" : "exited"}|0|false|codex-lb-data` });
     if (args[1] === "rename") {
@@ -549,6 +593,15 @@ void test("destination journals unpack and stages only owned completed volumes b
   rejectRemove = false;
   await steps.undoDestination();
   assert.deepEqual([containers.size, volumes.size, await readGatewayMoveState(local)], [0, 0, undefined]);
+  await context.test("an unavailable engine leaves the image record without blocking undo", async () => {
+    const triedImage = { id: `sha256:${sourceId}`, engine: "fixture-engine", owned: [`sha256:${sourceId}`] };
+    await saveGatewayMoveState(local, { triedImage });
+    dockerDown = true;
+    try {
+      await steps.undoDestination();
+      assert.deepEqual((await readGatewayMoveState(local))?.triedImage, triedImage);
+    } finally { dockerDown = false; await clearGatewayMoveState(local); }
+  });
   assert.match(progress.join(""), /unpacking and staging gateways.*\(0s\)/u);
   assert.match(progress.join(""), /undoing destination gateway changes.*\(0s\)/u);
 
