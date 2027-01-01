@@ -28,6 +28,7 @@ const notReady = (seconds: number): string => `Not ready after ${seconds / 60} m
 
 // The ask names the screen and never quotes it: a screen can hold a key.
 const SCREEN_WORDS: ReadonlyMap<string, string> = new Map([
+  ["claude-auto-default", "Asking about auto mode"],
   ["hooks-review", "Hooks need review"],
   ["custom-api-key", "Asking about an API key"],
   ["folder-trust", "Asking to trust its folder"],
