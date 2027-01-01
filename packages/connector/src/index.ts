@@ -289,7 +289,7 @@ export { agentProcessId, agyPaneConversation, readLegacyLaunchSettings } from ".
 export { createPaneReaders, stampAgentReadings, type AgentReadings } from "./agent-readings.ts";
 export { claudePermissionModeReaderFromConfig } from "./transcript/claude/mapping.ts";
 export { createCodexAppServer, createGeminiAcpClient, createMuseServeClient } from "./agent-session-clients.ts";
-export { herdrHookSequence } from "./actions/executor.ts";
+export { herdrHookSequence, idleComposerReading } from "./actions/executor.ts";
 export { listedTupleOfAgentRecord, prepareLaunchIdentity, type LaunchIdentity, type LaunchIdentityRequest } from "./launch-identity.ts";
 export { LaunchRouteTable } from "./launch-routes.ts";
 export { launchArgsWith } from "./model-gateway/index.ts";

@@ -26,6 +26,9 @@ export const CLIPROXY_CREDENTIALS_PATH = "/credentials";
 export const CLIPROXY_GOOGLE_ACCOUNTS_PATH = CLIPROXY_CREDENTIALS_PATH;
 export const CLIPROXY_OAUTH_CONFIG_PATH = "/config/oauth";
 export const CLIPROXY_PANEL_PATH = "/config/management";
+export const CLIPROXY_LOGS_PATH = "/config/observability/logs";
+export const CLIPROXY_LOG_LIMIT_KEY = "logs-max-total-size-mb";
+export const CLIPROXY_LOG_LIMIT_PATH = `${CLIPROXY_LOGS_PATH}/${CLIPROXY_LOG_LIMIT_KEY}` as const;
 export const CLIPROXY_HELPER_FAILURE = "CLIProxyAPI management helper failed.";
 export const CLIPROXY_DEBUG_REFUSAL = "Disable NODE_DEBUG for CLIProxyAPI management.";
 
@@ -67,13 +70,14 @@ export function cliproxyReadFailure(error: unknown): CliproxyReadFailure {
 
 type ManagementRequest =
   | Readonly<{ method: "GET"; path: typeof CLIPROXY_GEMINI_POOL_PATH | typeof CLIPROXY_CLIENT_KEYS_PATH | "/config.yaml" | "/observability/usage/api-keys" | typeof CLIPROXY_GOOGLE_ACCOUNTS_PATH
-    | typeof CLIPROXY_OAUTH_CONFIG_PATH | `/oauth/auth-url?${string}` | `/oauth/status?${string}` | typeof CLIPROXY_PROVIDERS_PATH | typeof CLIPROXY_FORCE_PREFIX_PATH | typeof CLIPROXY_PANEL_PATH }>
+    | typeof CLIPROXY_OAUTH_CONFIG_PATH | `/oauth/auth-url?${string}` | `/oauth/status?${string}` | typeof CLIPROXY_PROVIDERS_PATH | typeof CLIPROXY_FORCE_PREFIX_PATH | typeof CLIPROXY_PANEL_PATH | typeof CLIPROXY_LOGS_PATH }>
   | Readonly<{ method: "PATCH"; path: typeof CLIPROXY_PANEL_PATH; ifMatch: string; body: unknown }>
   | Readonly<{ method: "GET"; path: `/credentials/download?${string}` }>
   | Readonly<{ method: "PATCH"; path: "/credentials/fields"; body: Readonly<{ name: string; prefix: string; request_retry: number; disable_cooling: boolean }> }>
   | Readonly<{ method: "PUT"; path: typeof CLIPROXY_GEMINI_POOL_PATH | typeof CLIPROXY_CLIENT_KEYS_PATH
     | typeof CLIPROXY_ENDPOINTS_PATH | typeof CLIPROXY_CODEX_KEYS_PATH
     | typeof CLIPROXY_FORCE_PREFIX_PATH | typeof CLIPROXY_OAUTH_CONFIG_PATH; ifMatch: string; body: unknown }>
+  | Readonly<{ method: "PUT"; path: typeof CLIPROXY_LOG_LIMIT_PATH; ifMatch: string; body: number }>
   | Readonly<{ method: "POST"; path: "/oauth/callback"; body: unknown }>
   | Readonly<{ method: "POST"; path: "/requests/api-call"; target: "google-quota"; authIndex: string; project: string; startedAt: string }>
   | Readonly<{ method: "DELETE"; path: `/oauth/session?${string}` | `/credentials?${string}` }>;

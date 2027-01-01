@@ -98,7 +98,7 @@ export type ApiErrorRetriesOptions = Readonly<{
   log: (line: string) => void;
   now?: () => number;
   notices?: Readonly<{
-    parentOf: (row: Row) => { kind: "none" } | { kind: "wait" } | { kind: "found"; target: NoticeTarget };
+    parentOf: (row: Row) => { kind: "none" } | { kind: "wait" } | { kind: "found"; target: NoticeTarget; unknownCrew?: boolean };
     reports: Pick<ReportPrompts, "submitNotice">;
     inbox?: Readonly<{ accepts: (target: NoticeTarget) => boolean; withdraw: (id: string) => boolean }> | undefined;
     asks: Pick<ReturnType<typeof operatorAskDisposition>, "postPressAsk" | "openAskIds" | "withdrawCommandAsk">;
@@ -140,6 +140,8 @@ export function observeQuestionAnswers(port: DaemonAnswerPort, onAnswer: ApiErro
 }
 
 type Row = AgentStateMessage & Readonly<{ nodeId: string }>;
+const unknownCrewText = (parent: ReturnType<NonNullable<ApiErrorRetriesOptions["notices"]>["parentOf"]>) =>
+  parent.kind === "found" && parent.unknownCrew === true ? " No crew could be determined." : "";
 type LastTurn = NonNullable<AgentStateMessage["lastTurn"]>;
 type Failed = LastTurn & Readonly<{ error: NonNullable<LastTurn["error"]> }>;
 type StopReason = "person-ended" | "not-curable" | "too-old" | "tries-used";
@@ -347,7 +349,7 @@ export function apiErrorRetries(options: ApiErrorRetriesOptions): ApiErrorRetrie
     }
     const parent = typeof stop.told === "object" ? { kind: "none" as const } : ports.parentOf(row);
     if (parent.kind === "wait" || (parent.kind === "found" && !receiverReady(parent.target))) return;
-    const text = noticeText(row, stop, turn);
+    const text = noticeText(row, stop, turn) + unknownCrewText(parent);
     if (parent.kind === "none") {
       if (typeof stop.told === "object" && stop.told.posted) return;
       const askId = typeof stop.told === "object" ? stop.told.askId : roleFaultAskId(["api-error", key, randomUUID()]);

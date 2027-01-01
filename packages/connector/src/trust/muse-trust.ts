@@ -14,9 +14,14 @@ export type RunTrustOptions = Readonly<{
   homeDirectory: string;
   /** Read, never write, agy's own trust of a folder outside the spawn root. Only the restart sweep asks for it. */
   readTrusted?: true | undefined;
+  museTrustFile?: string | undefined;
 }>;
 
 const TRUSTED_AGENT_KINDS: ReadonlySet<string> = new Set(["muse", "gemini"]);
+
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  return value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
+}
 
 export async function checkRunTrust(options: RunTrustOptions): Promise<TrustSeedOutcome> {
   if (!TRUSTED_AGENT_KINDS.has(options.kind)) {
@@ -41,6 +46,19 @@ export async function checkRunTrust(options: RunTrustOptions): Promise<TrustSeed
   // Ahead of any saved list, so no entry can stand for the home folder or a parent of it.
   if (isInsideRoot(canonicalCwd, canonicalHome)) {
     return "not-applicable";
+  }
+  if (options.kind === "muse" && options.museTrustFile !== undefined) {
+    try {
+      const trust = asRecord(JSON.parse(await readFile(options.museTrustFile, "utf8")));
+      const projects = asRecord(trust?.projects);
+      if (trust?.schema_version !== 1 || projects === undefined) return "failed";
+      return Object.entries(projects).some(([folder, entry]) =>
+        isSameDirectory(folder, canonicalCwd) && asRecord(entry)?.decision === "trusted")
+        ? "already-trusted" : "outside-spawn-root";
+    } catch (error: unknown) {
+      if (isMissingFileError(error)) return "outside-spawn-root";
+      throw error;
+    }
   }
   if (canonicalSpawnRoot === undefined) {
     return await outsideSpawnRoot(options);

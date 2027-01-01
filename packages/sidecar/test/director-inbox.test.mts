@@ -315,6 +315,8 @@ void test("host notice delivery honors receipts and director-first routing", { t
   assert.equal(reportInbox({ ...routing, hidden: () => undefined }).destination(orchestrator), undefined);
   const calls: string[] = [], receipts = { wanted: () => calls.push("wanted") > 0, beforeDispatch: () => { calls.push("beforeDispatch"); },
     written: () => { calls.push("written"); }, settled: (outcome: string) => { calls.push(`settled:${outcome}`); } };
+  const waiting = { ...receipts, wanted: () => "wait" as const, written: () => assert.fail("Unread notice was written"), settled: () => assert.fail("Unread notice was settled") };
+  assert.equal(routes.notice(orchestrator, "unread crew", waiting), undefined);
   const lanes = ["lane-finished", "lane-auto-close", "startup-asks", "api-error"];
   for (const text of lanes) assert.equal(routes.notice(orchestrator, text, receipts), true);
   assert.deepEqual([routes.notice(orchestrator, "crew keel", receipts, "orchestrators"), routes.notice(parent, "director keel copy", receipts, "orchestrators"),

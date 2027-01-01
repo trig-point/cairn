@@ -50,6 +50,76 @@ function openStore(path: string, options: TrackedWorkStoreOptions = {}): Tracked
   return opened.store;
 }
 
+void test("the first onMerge observation stays until cleared", (context) => {
+  let activeStore: TrackedWorkStore | undefined;
+  const path = scratch(context, () => activeStore?.close());
+  const projectRef = ref("project");
+  const store = activeStore = openStore(path);
+  assert.equal(store.moveWorkflowSince(projectRef), null);
+  store.recordMoveWorkflow(projectRef, at(5));
+  store.recordMoveWorkflow(projectRef, at(6));
+  store.close();
+  activeStore = undefined;
+  const reopened = activeStore = openStore(path);
+  assert.equal(reopened.moveWorkflowSince(projectRef), at(5));
+  reopened.recordMoveWorkflow(projectRef, null);
+  assert.equal(reopened.moveWorkflowSince(projectRef), null);
+  reopened.recordMoveWorkflow(projectRef, at(7));
+  assert.equal(reopened.moveWorkflowSince(projectRef), at(7));
+  const now = Date.parse(at(8));
+  assert.equal(reopened.saveTicketMove({ issue: ref("issue"), trigger: "merge", pullRequest: pr7, projectId: projectRef.externalId,
+    ticketKey: "EXAMPLE-1", mergedAt: at(6), revision: "1234567", state: { kind: "pending", since: now, failure: null } }), true);
+  assert.equal(reopened.hasPendingTicketMoves(projectRef, now, 1000), false);
+});
+
+void test("ticket moves retain sent and settled outcomes after restart and project removal", (context) => {
+  let activeStore: TrackedWorkStore | undefined;
+  const path = scratch(context, () => activeStore?.close());
+  const store = activeStore = openStore(path);
+  const id = itemId(store.register(registration("project")));
+  const move = {
+    issue: ref("issue"), trigger: "merge", pullRequest: pr7, projectId: "project", ticketKey: "EXAMPLE-1",
+    mergedAt: at(10), revision: "1234567", state: { kind: "sent", targetId: "waiting", since: Date.parse(at(12)), sourceAt: Date.parse(at(11)), failure: null },
+  } as const;
+  assert.equal(store.ticketMoveState(move), undefined);
+  assert.equal(store.saveTicketMove(move), true);
+  store.close();
+  activeStore = undefined;
+  const reopened = activeStore = openStore(path);
+  assert.deepEqual(reopened.ticketMoveState(move), move.state);
+  const settled = { kind: "settled", outcome: "target", targetId: move.state.targetId } as const;
+  assert.equal(reopened.saveTicketMove({ ...move, state: settled }), true);
+  reopened.remove(id);
+  assert.equal(reopened.saveTicketMove({ ...move, projectId: "new-project" }), false);
+  assert.deepEqual(reopened.projectTicketMoves(ref("project")), [{ ...move, state: settled }]);
+  assert.equal(reopened.saveTicketMove({ ...move, pullRequest: ref("8", "github") }), true);
+});
+
+void test("ticket move writes leave both tables unchanged while the database is busy", (context) => {
+  let activeStore: TrackedWorkStore | undefined;
+  let activeHolder: DatabaseSync | undefined;
+  const path = scratch(context, () => {
+    try { activeHolder?.close(); } finally { activeStore?.close(); }
+  });
+  const store = activeStore = openStore(path, { busyTimeoutMs: 0 });
+  const holder = activeHolder = new DatabaseSync(path);
+  const projectRef = ref("project");
+  const move = { issue: ref("issue"), trigger: "merge", pullRequest: pr7, projectId: projectRef.externalId, ticketKey: "EXAMPLE-1",
+    mergedAt: at(10), revision: "1234567", state: { kind: "pending", since: Date.parse(at(10)), failure: null } } as const;
+  assert.equal(store.recordMoveWorkflow(projectRef, at(5)), true);
+  holder.exec("BEGIN IMMEDIATE");
+  try {
+    assert.equal(store.recordMoveWorkflow(projectRef, null), false);
+    assert.equal(store.recordMoveWorkflow(ref("other-project"), at(5)), false);
+    assert.equal(store.saveTicketMove(move), false);
+    assert.equal(store.moveWorkflowSince(projectRef), at(5));
+    assert.equal(store.ticketMoveState(move), undefined);
+  } finally {
+    holder.exec("ROLLBACK");
+  }
+  assert.equal(store.saveTicketMove(move), true);
+});
+
 function begin<Scope extends RefreshScope>(store: TrackedWorkStore, subject: ExternalRef, scope: Scope, minute = 1): RefreshTicket<Scope["role"]> {
   const begun = store.beginRefresh(subject, scope, at(minute));
   assert.equal(begun.kind, "begun");
