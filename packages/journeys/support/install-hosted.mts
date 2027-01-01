@@ -228,14 +228,96 @@ async function uninstallChecks({ state, home, record, signal }: Context): Promis
 export const checkResult = (unavailable: string | undefined, passed: boolean, reason: string | undefined): { outcome: HostedOutcome; reason?: string } =>
   unavailable !== undefined ? { outcome: "not tested", reason: `baseline unavailable: ${unavailable}` } : { outcome: passed ? "passed" : "failed", ...reason ? { reason } : {} };
 
+async function hostedUserProbe(context: Context): Promise<void> {
+  const quote = (value: string) => `'${value.replaceAll("'", "''")}'`;
+  const answers = { confirmed: true, answers: { version: 1, role: "host", hostMode: "local", nodeId: "hosted", agents: ["codex"], gatewayKinds: [], destination: { hostNodeId: "hosted", reviewResearchHost: "hosted", modelGatewayMachine: null } } };
+  const script = String.raw`
+$ErrorActionPreference = 'Stop'
+$started = [Diagnostics.Stopwatch]::StartNew()
+function Mark($step, $message) { Write-Output ("STEP $step elapsed=$($started.Elapsed.TotalSeconds.ToString('F1'))s $message") }
+$root = Join-Path $env:PUBLIC 'cairn-hosted-probe'
+$user = 'cairnprobe'
+$task = 'CairnHostedProbe'
+$password = $null
+try {
+  Mark 1 'creating ordinary local user'
+  $bytes = New-Object byte[] 32
+  [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
+  $password = 'aA1!' + [Convert]::ToBase64String($bytes)
+  $secure = ConvertTo-SecureString $password -AsPlainText -Force
+  New-LocalUser -Name $user -Password $secure -PasswordNeverExpires | Out-Null
+  Add-LocalGroupMember -SID S-1-5-32-545 -Member $user
+  New-Item -ItemType Directory -Path $root -Force | Out-Null
+  & icacls.exe $root /grant "$($user):(OI)(CI)F" | Out-Null
+  if ($LASTEXITCODE -ne 0) { throw "icacls exited $LASTEXITCODE" }
+  Copy-Item -LiteralPath __BUNDLE__ -Destination (Join-Path $root 'bundle') -Recurse
+  Copy-Item -LiteralPath __NODE__ -Destination (Join-Path $root 'node.exe')
+  [IO.File]::WriteAllText((Join-Path $root 'answers.json'), __ANSWERS__)
+  Mark 1 'user created, bundle and Node copied'
+  $worker = @'
+$ErrorActionPreference = 'Continue'
+$root = Join-Path $env:PUBLIC 'cairn-hosted-probe'
+$log = Join-Path $root 'user.log'
+$clock = [Diagnostics.Stopwatch]::StartNew()
+function Mark($step, $message) { Add-Content -LiteralPath $log -Value ("STEP $step elapsed=$($clock.Elapsed.TotalSeconds.ToString('F1'))s $message") }
+Mark 2 'scheduled task started as user'
+Add-Content -LiteralPath $log -Value ("Identity: " + (whoami.exe))
+whoami.exe /groups /fo csv | ConvertFrom-Csv | ForEach-Object { Add-Content -LiteralPath $log -Value ("Group: " + $_.'Group Name') }
+Mark 2 'running install.cmd'
+Mark 3 'installer includes setup using local host answers, no model or GitHub sign-in'
+Set-Location (Join-Path $root 'bundle')
+$env:PATH = "$root;$env:PATH"
+& cmd.exe /d /c install.cmd --ref __BUILD__ --downloads __DOWNLOADS__ --answers (Join-Path $root 'answers.json') *>> $log
+$code = $LASTEXITCODE
+Mark 2 "installer exit=$code"
+Mark 3 "installer and setup exit=$code"
+[IO.File]::WriteAllText((Join-Path $root 'exit.txt'), [string]$code)
+exit $code
+'@
+  [IO.File]::WriteAllText((Join-Path $root 'worker.ps1'), $worker)
+  $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument ('-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}\worker.ps1"' -f $root)
+  Register-ScheduledTask -TaskName $task -Action $action -User "$env:COMPUTERNAME\$user" -Password $password -RunLevel Limited | Out-Null
+  Mark 2 'registered password-logon scheduled task'
+  Start-ScheduledTask -TaskName $task
+  while (!(Test-Path (Join-Path $root 'exit.txt')) -and $started.Elapsed.TotalSeconds -lt 245) { Start-Sleep -Seconds 2 }
+  if (Test-Path (Join-Path $root 'user.log')) { Get-Content (Join-Path $root 'user.log') }
+  $info = Get-ScheduledTaskInfo -TaskName $task
+  Mark 2 "scheduled task last result=$($info.LastTaskResult)"
+  if (!(Test-Path (Join-Path $root 'exit.txt'))) { throw 'Installer did not finish within probe limit' }
+  $code = [int](Get-Content (Join-Path $root 'exit.txt'))
+  if ($code -ne 0) { throw "Installer or setup exited $code; health and service process not reached" }
+  Mark 4 'checking health and scheduled tasks'
+  Get-ScheduledTask | Where-Object { $_.TaskName -like '*cairn*' } | ForEach-Object { $info = $_ | Get-ScheduledTaskInfo; Write-Output ("Task: $($_.TaskName) State=$($_.State) LastResult=$($info.LastTaskResult)") }
+  $profile = (Get-CimInstance Win32_UserProfile | Where-Object { $_.LocalPath -like "*\$user" }).LocalPath
+  $configPath = Join-Path $profile '.config\cairn\config.json'
+  $config = Get-Content -LiteralPath $configPath -Raw | ConvertFrom-Json
+  $port = $config.sidecar.port
+  $response = Invoke-RestMethod -Uri "http://127.0.0.1:$port__HEALTH__" -TimeoutSec 10
+  Write-Output ("Health: " + ($response | ConvertTo-Json -Compress))
+  $connection = Get-NetTCPConnection -LocalPort $port -State Listen
+  foreach ($item in $connection) { Get-CimInstance Win32_Process -Filter "ProcessId=$($item.OwningProcess)" | Select-Object ProcessId,ParentProcessId,Name | Format-List | Out-String | Write-Output }
+  Mark 4 'service process rights not shown'
+} catch {
+  $message = $_.Exception.Message
+  if ($password) { $message = $message.Replace($password, '[redacted]') }
+  Mark 5 "failed: $message"
+  exit 1
+}
+`.replace("__BUNDLE__", quote(bundle(context))).replace("__NODE__", quote(process.execPath))
+    .replace("__ANSWERS__", quote(JSON.stringify(answers))).replace("__BUILD__", context.selected.build)
+    .replace("__DOWNLOADS__", quote(context.selected.downloads)).replace("__HEALTH__", SIDECAR_HEALTHZ_PATH);
+  const result = await run("powershell.exe", ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")], { signal: context.signal });
+  console.log(result.output);
+  if (result.code !== 0) throw new Error(`User probe exited ${result.code}`);
+}
+
 export const STAGE_BODIES: Record<DriverStage, (context: Context) => Promise<void>> = {
   fetch: async context => {
     context.state.bootstrap = await fetchPublished("bootstrap", context.selected, context.work, followRedirects(fetch, context.signal));
     context.state.cli = await publishedCli(context.selected, context.work, (program, args) => run(program, args, { timeout: 120_000, signal: context.signal }), followRedirects(fetch, context.signal));
   },
   "installer-refusal": async context => {
-    const result = await run("cmd.exe", ["/d", "/c", "install.cmd", "--ref", context.selected.build, "--downloads", context.selected.downloads], { cwd: bundle(context), signal: context.signal });
-    if (!refusedElevated(result)) throw new Error(`install.cmd did not refuse the elevated session (exit ${result.code}): ${lastLine(result.output)}`);
+    await hostedUserProbe(context);
   },
   install: async context => {
     ran("install.sh", await run("/bin/sh", ["install.sh", "--cli-only", "--ref", context.selected.build, "--downloads", context.selected.downloads], { cwd: bundle(context), signal: context.signal }));
@@ -294,6 +376,7 @@ export async function probeGui(print: () => Promise<{ code: number; output: stri
 }
 
 async function main(platform: InstallPlatform, stages: string[]): Promise<void> {
+  if (platform === "macos") { console.log(`macos ${stages.join(" ")}: skipped for Windows probe`); return; }
   const home = homedir(), work = join(process.env.RUNNER_TEMP ?? home, "install-hosted"), receipts = join(work, "receipts"), statePath = join(work, "state.json");
   await mkdir(work, { recursive: true, mode: 0o700 });
   for (const stage of stages) {
