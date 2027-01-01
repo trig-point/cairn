@@ -470,7 +470,7 @@ export type FleetConnectorOptions = Readonly<{
   /** Where the host's word on a gateways move goes, and what holds new starts while it stands. */
   gatewayMove?: Pick<FleetGatewayFollower, "gatewaysMoving" | "hostMove" | "hostSaysMoving" | "moveHeard" | "starting">;
   /** The move that this machine's record has running, asked at every heartbeat, and the host's word on how it ended. */
-  recordedMove?: Readonly<{ open: () => RoleNumber | undefined; ended: (move: EndedMove) => void; asked?: () => void; disconnected?: () => void }>;
+  recordedMove?: Readonly<{ open: () => RoleNumber | undefined; ended: (move: EndedMove) => void; stop?: () => Promise<void>; asked?: () => void; disconnected?: () => void }>;
   /** Read at every hello and heartbeat: what this machine answers the host about who holds a role. */
   roles?: (answer: boolean) => readonly RoleReport[] | undefined;
   geminiGatewayCoverage?: ConstructorParameters<typeof UnroutedGemini>[0]["coverage"];
@@ -1067,6 +1067,9 @@ export class FleetConnector {
     this.stopPromise = new Promise<void>((resolve, reject) => { finish = resolve; fail = reject; });
     this.stopped = true;
     this.options.onStop?.();
+    let moveDrain: Promise<void> = Promise.resolve();
+    budget.attempt(() => { moveDrain = this.options.recordedMove?.stop?.() ?? Promise.resolve(); });
+    void moveDrain.catch((error: unknown) => budget.fail(error));
     const judgeDrainMs = Math.max(0, Math.min(this.localReviewJudge.stopDrainMs, budget.start() - 1_000 - budget.clock.now()));
     const judgeDrain = this.localReviewJudge.stop(judgeDrainMs);
     const judgeCancellation = this.reviewHistory.judgeCancellation;
@@ -1116,7 +1119,7 @@ export class FleetConnector {
     const release = (judgeDrained: boolean) => {
       budget.attempt(() => control?.release("connector stopping"));
       budget.attempt(() => this.closeEveryLeg("connector stopping"));
-      return this.stopResetAndRelease(budget, keyDrain, admissionClosed, harnessStop, corpusReaderStop, judgeDrained);
+      return this.stopResetAndRelease(budget, keyDrain, admissionClosed, harnessStop, corpusReaderStop, moveDrain, judgeDrained);
     };
     const drainJudge = async () => {
       const [, cancelled] = await Promise.all([judgeDrain, judgeCancellation]);
@@ -1137,6 +1140,7 @@ export class FleetConnector {
     admissionClosed: boolean,
     harnessStop: Promise<void>,
     corpusReaderStop: Promise<void>,
+    moveDrain: Promise<void>,
     judgeDrained: boolean,
   ): Promise<void> {
     const gatewayClosed = this.options.stopReviewGateway === undefined || await budget.run(
@@ -1151,9 +1155,10 @@ export class FleetConnector {
     await budget.run("reset", () => this.resetStarting, 500, 2_000);
     await budget.run("reset", () => this.options.fleetSettings?.stopReset?.(), 500, 2_000);
     const drained = await budget.run("key drain", () => keyDrain, SHUTDOWN_KEY_DRAIN_MS, 1_500);
+    const moveDrained = await budget.run("move drain", () => moveDrain, SHUTDOWN_KEY_DRAIN_MS, 1_500);
     const profileDrained = this.profileReconciler === undefined
       || await budget.run("agent profile", () => this.profileReconciler?.drained(), 3_000, 1_500);
-    if (drained && admissionClosed && readerDrained && profileDrained && reviewClosed && judgeDrained && gatewayClosed) {
+    if (drained && moveDrained && admissionClosed && readerDrained && profileDrained && reviewClosed && judgeDrained && gatewayClosed) {
       await budget.run("lock release", () => this.releaseNodeLock(), 500, 1_000);
     }
     else budget.pending.add("lock release");

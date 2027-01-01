@@ -1168,11 +1168,24 @@ void test("only a disposable guest with no gateway skips balancer sign-ins, and 
 void test("the sweep names each saved login file as there, not there or unknown, and never what is in it", async context => {
   const store = await mkdtemp(join(tmpdir(), "saved-login-")), folder = join(store, "cai3840-host-run"), line = (settings: object) => savedLoginLine(guestConfig({ ...config, ...settings }));
   context.after(() => rm(store, { recursive: true, force: true }));
-  assert.equal(await line({ store }), "Saved GitHub login for cai3840-host-run: gh-hosts.yml not there, gh-hosts.yml.previous not there");
+  await context.test("reports a missing Codex login", async () => {
+    assert.match(await line({ store }), /codex-auth\.json not there/u);
+  });
+  assert.equal(await line({ store }), "Saved logins for cai3840-host-run: gh-hosts.yml not there, gh-hosts.yml.previous not there, codex-auth.json not there");
   await mkdir(folder);
+  await context.test("reports a saved Codex login without its contents", async () => {
+    await writeFile(join(folder, "codex-auth.json"), "private text");
+    const result = await line({ store });
+    assert.equal(result, "Saved logins for cai3840-host-run: gh-hosts.yml not there, gh-hosts.yml.previous not there, codex-auth.json there");
+    assert.doesNotMatch(result, /private text/u);
+    await rm(join(folder, "codex-auth.json"));
+  });
   const notAFolder = join(folder, "gh-hosts.yml.previous");
   await writeFile(notAFolder, "private text");
-  assert.equal(await line({ store }), "Saved GitHub login for cai3840-host-run: gh-hosts.yml not there, gh-hosts.yml.previous there");
+  await context.test("reports an unreadable Codex login as unknown", async () => {
+    assert.equal(await line({ store: notAFolder }), "Saved logins for cai3840-host-run: gh-hosts.yml unknown (ENOTDIR), gh-hosts.yml.previous unknown (ENOTDIR), codex-auth.json unknown (ENOTDIR)");
+  });
+  assert.equal(await line({ store }), "Saved logins for cai3840-host-run: gh-hosts.yml not there, gh-hosts.yml.previous there, codex-auth.json not there");
   assert.match(await line({}), /gh-hosts\.yml unknown \(no store in the settings\)/u);
   assert.match(await line({ store: notAFolder }), /gh-hosts\.yml unknown \(ENOTDIR\)/u);
   assert.match(await line({ store: join(store, "gone") }), /gh-hosts\.yml unknown \(ENOENT\), gh-hosts\.yml\.previous unknown \(ENOENT\)/u);

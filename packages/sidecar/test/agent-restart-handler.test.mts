@@ -416,7 +416,8 @@ void test("what the machine refuses a model switch for reaches the page as its o
     ["save", AGENT_SWITCH_REFUSALS.question, "question"],
     ["save", AGENT_SWITCH_REFUSALS.open, "in-progress"],
     ["save", AGENT_SWITCH_REFUSALS.sameModel, "same-pair"],
-    ["save", AGENT_SWITCH_REFUSALS.modeUnread, "mode-unread"],
+    ["save", "Cairn can't read this agent's permission mode", "mode-unread"],
+    ["save", "Harborwall can't read this agent's permission mode", "mode-unread"],
     ["end", AGENT_SWITCH_REFUSALS.modelNotServed, "model-not-served"],
     ["end", AGENT_SWITCH_REFUSALS.busy, "working"],
     ["end", AGENT_SWITCH_REFUSALS.input, "screen-unread"],
@@ -858,6 +859,10 @@ void test("a restart for the role is refused without a new set role or readable 
     assert.equal(reply.type === "agent.restart.result" ? reply.outcome : errorOf(reply).message, answer);
     assert.deepEqual(target.port.writes(), [], answer);
   }
+  const target = world({ snapshot: agent({ started_role: "lane" }), storedRoleFor: orchestratorSet });
+  switching(target.port, { step: "save", words: "Cairn can't read this agent's permission mode" });
+  const { reply } = await clicked(target, { forRole: true, permissionMode: "default" });
+  assert.equal(errorOf(reply).message, "Harborwall can't read this agent's permission mode");
 });
 
 void test("a second browser's first click takes control, waits for the new fence and switches once", async (context) => {
