@@ -120,8 +120,8 @@ void test("the director sweep combines findings and remembers them across checks
   waits.evaluate(run.store.item(item.itemId)!, null);
   await sweep.run(new AbortController().signal);
   assert.equal(sent.length, 9, "an old closed pull request cannot prove there is no open work");
-  const unreadLane = agent({ id: "unread-lane", role: "lane", node: "box" });
-  const unknownLane = { ...unreadLane, message: { ...unreadLane.message, ticket: { status: "unknown" as const } } };
+  run.see(fleetOf([leader, lane]));
+  const unknownLane = { ...lane, message: { ...lane.message, ticket: { status: "unknown" as const } } };
   run.see(fleetOf([leader, unknownLane]));
   run.poll();
   run.links("TEST-1");
@@ -167,6 +167,49 @@ void test("the director sweep combines findings and remembers them across checks
   unread = ["nothing-ready", "another-message"];
   await emptySweep.run(new AbortController().signal);
   assert.equal(emptySent.length, 2, "new unread entries are reported before the daily repeat");
+});
+
+void test("the director sweep judges closed pull requests and lanes without tickets", async (context) => {
+  const cases = [
+    { name: "closed before the project pass", pullState: "closed", recent: false, lane: "none", project: false, ticket: false },
+    { name: "closed at the project pass", pullState: "closed", recent: true, sameTime: true, lane: "none", project: false, ticket: false },
+    { name: "closed after the project pass", pullState: "closed", recent: true, lane: "none", project: true, ticket: false },
+    { name: "merged before the project pass", pullState: "merged", recent: false, lane: "none", project: true, ticket: true },
+    { name: "last lane has an unknown ticket", pullState: "none", recent: false, lane: "last", project: false, ticket: false },
+    { name: "another lane has an unknown ticket", pullState: "none", recent: false, lane: "other", project: true, ticket: true },
+  ] as const;
+  for (const checkCase of cases) await context.test(checkCase.name, async (inner) => {
+    const run = host(inner, { "TEST-1": "started", "TEST-2": "unstarted" }, ["TEST-1", "TEST-2"]);
+    const item = run.store.listItems()[0]!;
+    assert.equal(run.store.setOrchestratorName(item.itemId, "lead").kind, "saved");
+    const leader = agent({ id: "lead", role: "orchestrator", node: "box" });
+    const baseLane = laneOn("box", "TEST-1", "running", "lane");
+    const lane = { ...baseLane, message: { ...baseLane.message, role: "lane" as const } };
+    const unknown = { ...lane, message: { ...lane.message, ticket: { status: "unknown" as const } } };
+    if (checkCase.lane === "last") run.see(fleetOf([leader, lane]));
+    if (checkCase.pullState !== "none" && !checkCase.recent) run.status(7, checkCase.pullState, at(START - MINUTE));
+    const waits = new ReadyWaits({ store: run.store, fleet: () => run.fleet!, hasTeam: () => true, now: () => run.now });
+    const sent: string[] = [];
+    const sweep = new DirectorSweep({ store: run.store, waits, now: () => run.now,
+      policy: () => ({ derive: { refreshIntervalMs: { project: 60 * MINUTE, membership: 60 * MINUTE }, reviewStates: new Map() }, staleAfterMs: null }),
+      hasTeam: () => true, board: { fleet: () => run.fleet!, sessions: run.sessions, starts: run.pool, questions: () => [] },
+      director: () => ({ kind: "cairn", node: "box", value: "director" }), crews: () => ["lead"], fleet: () => run.fleet!,
+      orchestrator: () => ({ kind: "active" }), diagnostics: (message) => assert.fail(String(message)),
+      write: (_director, _id, text) => { sent.push(text); return "stored"; } });
+    run.now += (checkCase.pullState === "merged" ? 66 : 6) * MINUTE;
+    run.see(fleetOf(checkCase.lane === "none" ? [leader] : [leader, unknown]));
+    run.poll();
+    run.links("TEST-1", ...(checkCase.pullState === "none" ? [] : [7]));
+    run.links("TEST-2");
+    if (checkCase.pullState !== "none" && checkCase.recent) {
+      if (!("sameTime" in checkCase)) run.now += 1;
+      run.status(7, checkCase.pullState);
+    }
+    waits.evaluate(run.store.item(item.itemId)!, null);
+    await sweep.run(new AbortController().signal);
+    assert.equal(sent.some((text) => text.includes("board: idle")), checkCase.project, checkCase.name);
+    assert.equal(sent.some((text) => text.includes("TEST-1: started, no lane or open PR")), checkCase.ticket, checkCase.name);
+  });
 });
 
 void test("the director sweep writes an entry to the real inbox", async (context) => {

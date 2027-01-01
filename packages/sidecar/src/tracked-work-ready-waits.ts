@@ -101,9 +101,10 @@ export function laneDoubt(issueRef: ExternalRef, row: ReadyWaitRow | undefined, 
   if (last !== undefined && fleet.notReporting.has(last.node)) return "last-lane-machine-not-reporting";
   if ([...fleet.notReporting.values()].some(({ reason }) => ROSTER_NOT_CURRENT.has(reason))) return "machine-list-not-current";
   if (now - startedAt < KEEL_NOTICE_STARTUP_GRACE_MS && notConnected(fleet).length > 0) return "host-just-started";
-  const unread = fleet.roster.some(({ nodeId, message: { name, role, ticket } }) => fleet.stamping.has(nodeId) && (ticket?.status === "known"
+  const unread = fleet.roster.some(({ nodeId, message: { name, ticket } }) => fleet.stamping.has(nodeId) && (ticket?.status === "known"
     ? isNameOf(issueRef, ticket.key) && issueOf(ticket.key) === undefined
-    : (ticket?.status === "unknown" && role === "lane") || (nodeId === last?.node && name === last.name)));
+    // Review and design lanes never name a ticket, so only this ticket's last lane leaves doubt without one.
+    : nodeId === last?.node && name === last.name));
   return unread ? "lane-ticket-not-read" : null;
 }
 
@@ -127,7 +128,6 @@ export function pullRequestsOf({ latest, confirmed }: TicketPrReads, now: number
   if (!linksRecent) return doubtful("pull-requests-too-old");
   if (pullRequests.some(({ row }) => "latest" in row && row.latest.outcome === "failed")) return doubtful("pull-requests-failed");
   if (pullRequests.some(({ row }) => !("latest" in row))) return doubtful("pull-requests-not-read");
-  if (pullRequests.some(({ status }) => status === null || !recent(status.readAt, PR_STATUS_MAX_AGE_MS))) return doubtful("pull-requests-too-old");
   return open.length > 0 ? doubtful("pull-requests-too-old") : { cover: null, doubt: null };
 }
 

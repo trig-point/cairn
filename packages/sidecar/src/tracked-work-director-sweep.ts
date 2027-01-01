@@ -12,10 +12,10 @@ import { requestKey } from "./tracked-work-keys.ts";
 import { DIRECTOR_SWEEP_INTERVAL_MS } from "./tracked-work-limits.ts";
 import { claimsFromRoster, findOrchestrator, ticketIndex, type FleetReading } from "./tracked-work-owners.ts";
 import { buildTrackedWorkSummary, neglectWindows, type ConnectionPolicy } from "./tracked-work-page.ts";
-import { ticketPrReads } from "./tracked-work-pr-status.ts";
+import { confirmedPrStatus, ticketPrReads } from "./tracked-work-pr-status.ts";
 import { loadItemEvidence, storedPullReads } from "./tracked-work-read.ts";
 import type { ReadyWaits } from "./tracked-work-ready-waits.ts";
-import { refKey } from "./tracked-work-state.ts";
+import { newestConfirmed, refKey } from "./tracked-work-state.ts";
 import { HOST_START_MS } from "./tracked-work-status.ts";
 import type { TrackedWorkStore } from "./tracked-work-store.ts";
 import type { BoardPassReaders } from "./tracked-work-board-pass.ts";
@@ -199,9 +199,15 @@ export class DirectorSweep {
     const facts = loadBoardFacts(item, { store, hasTeam: this.#options.hasTeam, sessions: board.sessions, starts: board.starts, evidenceOf,
       fleet, questions, workersOf: undefined, staleAfterMs: (connectionId) => policyFor(connectionId).staleAfterMs, now, startedAt: this.#startedAt });
     if (facts.incomplete !== null) { state.uncertain.add(scope); state.uncertainProjects.add(item.itemId); return; }
-    const memberKeys = new Set((confirmedMembers(evidence) ?? []).map(({ issueRef }) => refKey(issueRef)));
+    const members = confirmedMembers(evidence) ?? [];
+    const memberKeys = new Set(members.map(({ issueRef }) => refKey(issueRef)));
+    const passAt = newestConfirmed(evidence.membership)?.startedAt;
+    const oldClosed = new Set(members.filter(({ category, issueRef }) => category === "started" && ticketPrReads(store, issueRef).confirmed?.pullRequests.some(({ row }) => {
+      const status = confirmedPrStatus(row);
+      return status?.snapshot.state === "closed" && (passAt === undefined || Date.parse(status.readAt) <= Date.parse(passAt));
+    })).map(({ issueRef }) => refKey(issueRef)));
     const unjudged = facts.inputs.some((input) => memberKeys.has(input.issue) && "value" in input.ticket && input.ticket.value.category === "started"
-      && (input.unconfirmed !== "none" || input.lanes.doubt !== null || input.lanes.lastSeenOn.length > 0 || input.pullRequests.doubt !== null));
+      && (oldClosed.has(input.issue) || input.unconfirmed !== "none" || input.lanes.doubt !== null || input.lanes.lastSeenOn.length > 0 || input.pullRequests.doubt !== null));
     if (unjudged) { state.uncertain.add(scope); state.uncertainProjects.add(item.itemId); }
     if (row.status.word === "idle" && answer.waits.length > 0 && !unjudged) {
       const name = clean(row.project?.name ?? row.words);
@@ -213,13 +219,13 @@ export class DirectorSweep {
     }
     if (!unjudged && crew !== undefined && crews.includes(crew) && answer.waits.length > 0) state.readyByCrew.set(crew, [...state.readyByCrew.get(crew) ?? [],
       { project: item.itemId, tickets: answer.waits.map(({ issueRef }) => refKey(issueRef)) }]);
-    this.#tickets(facts, memberKeys, scope, previous, state);
+    this.#tickets(facts, memberKeys, scope, previous, state, oldClosed);
   }
 
   #tickets(facts: ReturnType<typeof loadBoardFacts>, memberKeys: ReadonlySet<string>, scope: string,
-    previous: ReturnType<TrackedWorkStore["directorSweep"]>, state: SweepState): void {
+    previous: ReturnType<TrackedWorkStore["directorSweep"]>, state: SweepState, oldClosed: ReadonlySet<string>): void {
     for (const input of facts.inputs.filter(({ issue }) => memberKeys.has(issue))) {
-      if (input.lanes.silent.length > 0 || input.lanes.lastSeenOn.length > 0 || input.unconfirmed === "not-recorded") continue;
+      if (oldClosed.has(input.issue) || input.lanes.silent.length > 0 || input.lanes.lastSeenOn.length > 0 || input.unconfirmed === "not-recorded") continue;
       const result = boardStep(input, { operatorFromRound: Number.MAX_SAFE_INTEGER, operatorSteps: new Set(), clearedCauses: new Set() });
       const ticketKey = key(scope, "ticket", input.issue);
       if (result.kind === "stop" && result.type === "started-without-work") state.present.add(ticketKey);
