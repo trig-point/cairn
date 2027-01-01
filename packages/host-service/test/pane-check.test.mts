@@ -81,7 +81,7 @@ void test("the default five-second limit leaves a slow parent lookup unchecked",
   const answered = once(server, "answer-closed");
   const checked = createPaneCheck(environment, {
     read: signal => new Promise(resolve => {
-      signal.addEventListener("abort", () => { resolve({ pids: new Set(), cut: new Error("parent lookup timed out") }); }, { once: true });
+      signal.addEventListener("abort", () => { resolve({ pids: new Set([20]) }); }, { once: true });
     }),
   })(PANE);
   await answered;

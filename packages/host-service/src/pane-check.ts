@@ -240,10 +240,10 @@ async function askHerdr(paneId: string, environment: NodeJS.ProcessEnv, signal: 
 const unchecked = (error: unknown): PaneRefusal => ({ refusal: "pane-unchecked",
   cause: error instanceof HerdrDaemonClientError ? error.kind : error instanceof Error ? error.name : typeof error });
 
-function evaluateConsoleFallback(fresh: Parents, selfPid: number, shellPid: number, signal: AbortSignal): PaneRefusal | undefined {
+function evaluateConsoleFallback(fresh: Parents, selfPid: number, shellPid: number): PaneRefusal | undefined {
   if (fresh.pids.has(shellPid)) return undefined;
   if (fresh.cut !== undefined || fresh.consoleCut !== undefined) {
-    return { refusal: "pane-unchecked", cause: signal.aborted ? "parents-timed-out" : "parents-unread" };
+    return { refusal: "pane-unchecked", cause: "parents-unread" };
   }
   if (fresh.consolePids !== undefined) {
     const match = windowsSharedConsole(fresh.consolePids, selfPid, shellPid, fresh.rows);
@@ -283,13 +283,13 @@ export function createPaneCheck(environment: NodeJS.ProcessEnv, {
       const { pids, cut, exitedParent } = await parents;
       if (signal.aborted) return { refusal: "pane-unchecked", cause: "parents-timed-out" };
       if (pids.has(pane.shell_pid)) return undefined;
-      if (cut !== undefined) return { refusal: "pane-unchecked", cause: signal.aborted ? "parents-timed-out" : "parents-unread" };
+      if (cut !== undefined) return { refusal: "pane-unchecked", cause: "parents-unread" };
       if (exitedParent === true) {
         // Give the lazy console fallback its own fresh budget so cold Add-CairnType compilation does not starve.
         const fallbackSignal = limit();
         const fresh = await read(fallbackSignal, true);
         if (fallbackSignal.aborted) return { refusal: "pane-unchecked", cause: "parents-timed-out" };
-        return evaluateConsoleFallback(fresh, selfPid, pane.shell_pid, fallbackSignal);
+        return evaluateConsoleFallback(fresh, selfPid, pane.shell_pid);
       }
       return { refusal: "not-in-pane" };
     } catch (error) {

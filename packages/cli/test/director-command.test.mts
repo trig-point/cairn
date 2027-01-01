@@ -7,7 +7,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test, { type TestContext } from "node:test";
 import { agentInboxRequestSchema, directorInboxRequestSchema, type AgentInboxRequestMessage, type AgentInboxResultMessage, type DirectorInboxResultMessage } from "@cairn/contract";
-import { createPaneCheck, type PaneCheck } from "@cairn/host-service/plane-client";
+import type { PaneCheck } from "@cairn/host-service/plane-client";
 import { windowsChildVariables } from "@cairn/host-service/windows-child-environment";
 import { resolveConfigFilePath } from "@cairn/contract/config";
 import { machineSubprotocols } from "@cairn/contract/fleet";
@@ -16,6 +16,7 @@ import { runDirectorCommand } from "../src/director-command.ts";
 import { BACKUP_TEST_HANG_CEILING_MILLISECONDS as timeout } from "./support/backup-hang-ceiling.mts";
 import { launchCairnBin, REFUSE_CLI_MAIN } from "./support/installation-home-guard.mts";
 import { startFakePlane, type FakePlaneOptions } from "./support/setup-plane.mts";
+import { SteppedClock } from "./support/setup-clock.mts";
 
 type Result = DirectorInboxResultMessage["result"];
 type Entry = Extract<Result, { kind: "entry" }>["entry"];
@@ -236,71 +237,108 @@ void test("a timed-out parent lookup is retried before posting", { timeout }, as
     const entry = { id: operation.id, body: operation.body, sender: party, director: party, postedAt: timestamp, acknowledgedAt: null, askId: null };
     return [{ type: "director.inbox.result", requestId, result: { kind: "entry", entry } }];
   });
-  const firstLimit = new AbortController();
+  const clock = new SteppedClock();
+  const limits: number[] = [];
   let release!: (answer: { pids: Set<number> }) => void;
   const lateParents = new Promise<{ pids: Set<number> }>(resolve => { release = resolve; });
+  let releaseSecond!: (answer: { pids: Set<number> }) => void;
+  const secondParents = new Promise<{ pids: Set<number> }>(resolve => { releaseSecond = resolve; });
   let answers = 0;
+  let answerObserved!: () => void;
+  const secondAnswer = new Promise<void>(resolve => { answerObserved = resolve; });
   const { environment } = await member(context, "member-orch", host.endpoint.url, undefined, () => {
     answers += 1;
-    if (answers === 1) { firstLimit.abort(); release({ pids: new Set([process.pid]) }); }
+    if (answers === 1) { clock.advance(5_000); release({ pids: new Set([process.pid]) }); }
+    if (answers === 2) { clock.advance(4_999); releaseSecond({ pids: new Set([process.pid]) }); answerObserved(); }
   });
   const path = await jsonFile(environment, body);
-  let checks = 0;
   let reads = 0;
-  const result = await checkedCall(paneId => {
-    checks += 1;
-    const first = checks === 1;
-    return createPaneCheck(environment, {
-      limit: () => first ? firstLimit.signal : new AbortController().signal,
-      read: () => { reads += 1; return first ? lateParents : Promise.resolve({ pids: new Set([process.pid]) }); },
-    })(paneId);
-  }, environment, "post", "--kind", "decision", "--body-file", path);
-  assert.equal(result.code, 0, result.stderr);
-  assert.equal(checks, 2);
+  context.mock.method(AbortSignal, "timeout", (milliseconds: number) => {
+    limits.push(milliseconds);
+    const controller = new AbortController();
+    clock.set(() => { controller.abort(); }, milliseconds);
+    return controller.signal;
+  });
+  let stderr = "";
+  const code = await runDirectorCommand(["post", "--kind", "decision", "--body-file", path], {
+    environment,
+    deadline: milliseconds => {
+      const controller = new AbortController();
+      clock.set(() => { controller.abort(); }, milliseconds);
+      return controller.signal;
+    },
+    paneRead: () => { reads += 1; return reads === 1 ? lateParents : secondParents; },
+    print: () => Promise.resolve(), warn: line => { stderr += `${line}\n`; },
+  });
+  await secondAnswer;
+  context.mock.restoreAll();
+  assert.equal(code, 0, stderr);
+  assert.deepEqual(limits, [5_000, 5_000]);
   assert.equal(reads, 2);
   assert.equal(answers, 2);
   assert.equal(host.received.filter(message => message.type === directorInboxRequestSchema.shape.type.value).length, 1);
 });
 
 void test("the director deadline stops retries without sending a post", { timeout }, async context => {
-  const host = await plane(context, () => []);
-  const { environment } = await member(context, "member-orch", host.endpoint.url);
-  const path = await jsonFile(environment, body);
-  let checks = 0;
-  let stdout = "";
-  let stderr = "";
-  const deadlineMilliseconds = 8_000;
-  const controller = new AbortController();
-  let elapsed = 0;
-  let deadline = 0;
-  const advanceClock = (milliseconds: number) => {
-    elapsed += milliseconds;
-    if (elapsed >= deadline) controller.abort();
-  };
-  const code = await runDirectorCommand(["post", "--kind", "decision", "--body-file", path], {
-    environment,
-    deadline: milliseconds => {
-      assert.equal(milliseconds, deadlineMilliseconds);
-      deadline = milliseconds;
-      return controller.signal;
-    },
-    checkPane: () => {
-      checks += 1;
-      if (checks === 2) {
-        advanceClock(deadlineMilliseconds - 1);
-        assert.equal(controller.signal.aborted, false);
-        advanceClock(1);
+  for (const scenario of ["second-check", "command-deadline", "unread"] as const) {
+    const host = await plane(context, () => []);
+    const clock = new SteppedClock();
+    const paneMilliseconds = 5_000;
+    const commandMilliseconds = 13_000;
+    const limits: number[] = [];
+    const releases: Array<(answer: { pids: Set<number> }) => void> = [];
+    let answers = 0;
+    let answerObserved!: () => void;
+    const secondAnswer = new Promise<void>(resolve => { answerObserved = resolve; });
+    const { environment } = await member(context, "member-orch", host.endpoint.url, undefined, () => {
+      answers += 1;
+      if (answers === 1 || scenario !== "unread") {
+        clock.advance(answers === 2 && scenario === "command-deadline" ? commandMilliseconds - paneMilliseconds : paneMilliseconds);
+        releases[answers - 1]?.({ pids: new Set([process.pid]) });
       }
-      return Promise.resolve({ refusal: "pane-unchecked", cause: "parents-timed-out" });
-    },
-    print: line => { stdout += line; return Promise.resolve(); },
-    warn: line => { stderr += `${line}\n`; },
-  });
-  assert.equal(code, 4);
-  assert.equal(checks, 2);
-  assert.match(stderr, /cairn director: Timed out waiting for the host/u);
-  assert.partialDeepStrictEqual(JSON.parse(stdout), { ok: false, code: "host-unreachable", message: "Timed out waiting for the host" });
-  assert.equal(host.received.filter(message => message.type === directorInboxRequestSchema.shape.type.value).length, 0);
+      if (answers === 2) answerObserved();
+    });
+    const path = await jsonFile(environment, body);
+    let reads = 0;
+    let stdout = "";
+    let stderr = "";
+    let deadline = 0;
+    context.mock.method(AbortSignal, "timeout", (milliseconds: number) => {
+      limits.push(milliseconds);
+      const controller = new AbortController();
+      clock.set(() => { controller.abort(); }, milliseconds);
+      return controller.signal;
+    });
+    const code = await runDirectorCommand(["post", "--kind", "decision", "--body-file", path], {
+      environment,
+      deadline: milliseconds => {
+        deadline = milliseconds;
+        const controller = new AbortController();
+        clock.set(() => { controller.abort(); }, milliseconds);
+        return controller.signal;
+      },
+      paneRead: () => {
+        reads += 1;
+        if (reads === 2 && scenario === "unread") return Promise.resolve({ pids: new Set(), cut: new Error("unread") });
+        return new Promise(resolve => { releases.push(resolve); });
+      },
+      print: line => { stdout += line; return Promise.resolve(); },
+      warn: line => { stderr += `${line}\n`; },
+    });
+    await secondAnswer;
+    context.mock.restoreAll();
+    assert.equal(code, 2, scenario);
+    assert.equal(reads, 2, scenario);
+    assert.equal(answers, 2, scenario);
+    assert.deepEqual(limits, [paneMilliseconds, paneMilliseconds], scenario);
+    assert.equal(deadline, commandMilliseconds, scenario);
+    const warning = scenario === "unread" ? /pane not checked: parents-unread/u
+      : scenario === "command-deadline" ? /pane not checked: pane-check-timed-out/u : /pane not checked: parents-timed-out/u;
+    assert.match(stderr, warning);
+    assert.doesNotMatch(stderr, /Timed out waiting for the host/u);
+    assert.partialDeepStrictEqual(JSON.parse(stdout), { ok: false, code: "invalid", reason: "pane-unchecked" });
+    assert.equal(host.received.filter(message => message.type === directorInboxRequestSchema.shape.type.value).length, 0);
+  }
 });
 
 void test("missing config and a closed host have different exit codes", { timeout }, async context => {
