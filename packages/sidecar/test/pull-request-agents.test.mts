@@ -213,7 +213,7 @@ void test("old Muse and Grok company rows are normalized when read", async conte
 void test("a model resolves its session's doubt and replaces its program fallback across restart", async context => {
   const { world, ask, restart, authors } = host(context);
   const builder = withModel(agent("builder", { ticket: "CAI-1" }), "codex");
-  world.roster = [builder];
+  world.roster = [{ ...builder, message: { ...builder.message, sessionId: null } }];
   assert.equal((await ask(1, { action: "opened" }, "builder")).kind, "named");
   assert.partialDeepStrictEqual(await ask(1, { action: "read" }), { authorship: { kind: "incomplete", companies: ["openai"] } });
   restart();
