@@ -16,7 +16,7 @@ import {
   AGENT_MESSAGE_MAX_BYTES, DIRECTOR_MESSAGE_MAX_BYTES, DIRECTOR_RESET_NOTICE_SENDER, HOST_INBOX_LIMITS, MESSAGE_KEPT_MS,
 } from "@cairn/contract";
 import { decodeSocketText, machineSubprotocols } from "@cairn/contract/fleet";
-import { reportInbox, routeHeldMessage } from "../src/agent-message.ts";
+import { fleetAgentsDisposition, reportInbox, routeHeldMessage } from "../src/agent-message.ts";
 import { machineSecretHash, RevocableMachineRegistry } from "../src/connector-uplink/registry.ts";
 import { ConnectorUplinkServer } from "../src/connector-uplink/server.ts";
 import { directorGatewayDisposition } from "../src/director-gateway.ts";
@@ -49,11 +49,12 @@ type Result = DirectorInboxResultMessage["result"];
 const report = (body: DirectorReport = { ...decision, options: [...decision.options] }, id = randomUUID()) =>
   ({ action: "post", id, body } as const);
 
-async function fixture(context: TestContext, beforeOpen?: (path: string) => void) {
+async function fixture(context: TestContext, beforeOpen?: (path: string) => void, hidden: (node: string, pane: string) => boolean = () => false) {
   const directory = await mkdtemp(join(tmpdir(), "director-inbox-"));
   const hostFeed = new ScriptedFeedSource(host);
   const memberFeed = new ScriptedFeedSource(member);
-  const feed = new FeedConsumer([hostFeed, memberFeed], { heartbeatSilenceMs: timeout });
+  const feedDiagnostics: unknown[] = [];
+  const feed = new FeedConsumer([hostFeed, memberFeed], { heartbeatSilenceMs: timeout, onDiagnostic: event => { feedDiagnostics.push(event); } });
   hostFeed.open();
   hostFeed.emit(agentList([rawAgent("orch"), rawAgent("director")]));
   memberFeed.open();
@@ -88,6 +89,9 @@ async function fixture(context: TestContext, beforeOpen?: (path: string) => void
       { kind: "handler", handle: (message, caller) => inbox.handle(message, caller) },
       { kind: "handler", handle: (message, caller) => inbox.agentInbox.handle(message, caller) },
     ),
+    "fleet-agents-request": fleetAgentsDisposition({ feed, director: asks.readDirectorDesignation,
+      savedRole: ref => roles.roleForRef(ref, { explicitOnly: true }), machines: () => [host, member],
+      hidden, identities: roles, inbox: inbox.hostInbox, diagnostics: error => { failures.push(error); } }),
     "operator.ask.request": asks,
     "director.startup-asks.request": directorStartupAsksDisposition({
       checkDirector: (caller, paneId) => checkNamedDirector(caller, paneId, { feed, identities: roles, asks }),
@@ -182,7 +186,7 @@ async function fixture(context: TestContext, beforeOpen?: (path: string) => void
   };
   const endpoints = (operation: DirectorGatewayRequestMessage["operation"] | { op: "remove" }, node = member) =>
     laneRequest(node, { type: "director.gateway.request", operation });
-  return { feed, inbox, endpoints, gateway, dispatched, recorded, request, roles, crews, reopen, listAsks, asks, designation, failures, inboxPath, laneRequest, operatorAsk, memberFeed, rotateDirectorCredential, tracked, trackedRoutes, write,
+  return { feed, feedDiagnostics, inbox, endpoints, gateway, dispatched, recorded, request, roles, crews, reopen, listAsks, asks, designation, failures, inboxPath, laneRequest, operatorAsk, hostFeed, memberFeed, rotateDirectorCredential, tracked, trackedRoutes, write,
     hostInbox: () => inbox.hostInbox,
     onInboxChange: inbox.onChange,
     advance: (ms: number) => { at = new Date(at.getTime() + ms); },
@@ -192,6 +196,114 @@ async function fixture(context: TestContext, beforeOpen?: (path: string) => void
     findMessage: (id: string, sender: DirectorInboxMessage["sender"], text: string, question = false, identity?: DirectorInboxMessage["identity"]) => inbox.findMessage(id, sender, text, question, identity),
     openEntries: () => inbox.openEntries(director) };
 }
+
+void test("agent list crosses the authenticated lane socket", { timeout }, async context => {
+  const { laneRequest } = await fixture(context);
+  const reply = await laneRequest(member, { type: "fleet-agents-request", paneId: "pane-director" });
+  assert.equal(reply.type, "fleet-agents-result");
+  assert.equal(reply.result.kind, "fleet");
+  assert.ok(reply.result.agents.some(agent => agent.detail === "full" && agent.name === "agent-director" && agent.role === "director" && agent.model === null), JSON.stringify(reply.result));
+  const refused = await laneRequest(member, { type: "fleet-agents-request", paneId: "pane-missing" });
+  assert.equal(refused.type, "fleet-agents-result");
+  assert.equal(refused.result.kind, "error");
+});
+
+void test("agent list marks a pending feed replacement unknown", { timeout }, async context => {
+  const { laneRequest, feed, hostFeed } = await fixture(context);
+  hostFeed.emit(agentList([rawAgent("orch"), rawAgent("director"), rawAgent("sessionless", { agent_session: null })]));
+  assert.ok(feed.listedAgents(host)?.some(agent => agent.snapshot.terminal_id === "terminal-sessionless"));
+  feed.evictSessionlessRecords(host);
+  assert.equal(feed.getRoster({ completedOnly: true }).some(agent => agent.message.agentId === "terminal-sessionless"), false);
+  assert.equal(feed.listedAgents(host), undefined);
+  const reply = await laneRequest(member, { type: "fleet-agents-request", paneId: "pane-director" });
+  assert.equal(reply.type, "fleet-agents-result");
+  assert.equal(reply.result.kind, "fleet");
+  assert.deepEqual(reply.result.unknownMachines, [host]);
+  assert.equal(reply.result.unplaced, null);
+  hostFeed.emit(agentList([rawAgent("orch")]));
+  const partial = await laneRequest(member, { type: "fleet-agents-request", paneId: "pane-director" });
+  assert.equal(partial.type, "fleet-agents-result");
+  assert.equal(partial.result.kind, "fleet");
+  assert.deepEqual(partial.result.unknownMachines, [host]);
+  assert.equal(partial.result.unplaced, null);
+  hostFeed.emit(agentList([rawAgent("orch")]));
+  const reconciled = await laneRequest(member, { type: "fleet-agents-request", paneId: "pane-director" });
+  assert.equal(reconciled.type, "fleet-agents-result");
+  assert.equal(reconciled.result.kind, "fleet");
+  assert.deepEqual(reconciled.result.unknownMachines, []);
+  assert.equal(reconciled.result.unplaced, 0);
+});
+
+void test("agent list refuses a shared conversation role when the other pane has no state", { timeout }, async context => {
+  let hideOther = false;
+  const { laneRequest, feed, hostFeed } = await fixture(context, undefined, (_node, pane) => hideOther && pane === "pane-other");
+  const session = { source: "herdr:claude", agent: "claude", kind: "id", value: "session-orch" } as const;
+  const cairnId = randomUUID();
+  hostFeed.emit(agentList([rawAgent("lane", { name: "agent-lane", agent_session: session, cairn_agent_id: cairnId, cairn_agent_id_status: "bound" }),
+    rawAgent("other", { agent_status: "unknown", agent_session: session })]));
+  assert.equal(feed.getUnlistedAgents().length, 1);
+  const visible = await laneRequest(host, { type: "fleet-agents-request", paneId: "pane-lane" });
+  hideOther = true;
+  const hidden = await laneRequest(host, { type: "fleet-agents-request", paneId: "pane-lane" });
+  for (const reply of [visible, hidden]) {
+    assert.equal(reply.type, "fleet-agents-result");
+    assert.equal(reply.result.kind, "fleet");
+    assert.deepEqual(reply.result.agents.map(agent => agent.name), ["agent-lane"]);
+    assert.equal(reply.result.agents[0]!.role, "lane");
+  }
+  hostFeed.emit(agentList([rawAgent("lane", { name: "agent-lane", agent_session: session, cairn_agent_id: cairnId, cairn_agent_id_status: "bound" }),
+    rawAgent("other", { agent: undefined, agent_status: "unknown", agent_session: session })]));
+  const unknownKind = await laneRequest(host, { type: "fleet-agents-request", paneId: "pane-lane" });
+  assert.equal(unknownKind.type, "fleet-agents-result");
+  assert.equal(unknownKind.result.kind, "fleet");
+  assert.deepEqual(unknownKind.result.agents.map(agent => agent.name), ["agent-lane"]);
+  hostFeed.emit(agentList([rawAgent("lane", { name: "agent-lane", agent_session: session }),
+    rawAgent("other", { agent_status: "unknown", agent_session: session })]));
+  const unbound = await laneRequest(host, { type: "fleet-agents-request", paneId: "pane-lane" });
+  assert.equal(unbound.type, "fleet-agents-result");
+  assert.equal(unbound.result.kind, "error");
+  hostFeed.emit(agentList([rawAgent("lane", { name: "agent-lane", agent_session: session }),
+    rawAgent("other", { agent: undefined, agent_status: "unknown", agent_session: session })]));
+  const unboundUnknownKind = await laneRequest(host, { type: "fleet-agents-request", paneId: "pane-lane" });
+  assert.equal(unboundUnknownKind.type, "fleet-agents-result");
+  assert.equal(unboundUnknownKind.result.kind, "error");
+});
+
+void test("agent list includes an agent whose state is unknown", { timeout }, async context => {
+  const { laneRequest, hostFeed, feed } = await fixture(context);
+  hostFeed.emit(agentList([rawAgent("orch"), rawAgent("unknown", { agent_status: "unknown", lane_ticket: "TEST-321", live_launch: { model: "example-model" } })]));
+  assert.equal(feed.getUnlistedAgents().length, 1);
+  const reply = await laneRequest(member, { type: "fleet-agents-request", paneId: "pane-director" });
+  assert.equal(reply.type, "fleet-agents-result");
+  assert.equal(reply.result.kind, "fleet");
+  const agent = reply.result.agents.find(row => row.name === "agent-unknown");
+  assert.equal(agent?.detail, "full");
+  assert.equal(agent.state, null);
+  assert.equal(agent.ticket, "TEST-321");
+  assert.equal(agent.model, "example-model");
+});
+
+void test("agent list keeps a row whose state cannot be converted", { timeout }, async context => {
+  const { laneRequest, hostFeed, feedDiagnostics } = await fixture(context);
+  hostFeed.emit(agentList([rawAgent("orch"), rawAgent("ordinary"), rawAgent("unproved", {
+    agent_status: "unknown", cairn_agent_id: "unproved-id", cairn_agent_id_status: "unproven",
+    lane_ticket: "TEST-456", live_launch: { model: "example-model" },
+  })]));
+  const reply = await laneRequest(member, { type: "fleet-agents-request", paneId: "pane-director" });
+  assert.equal(reply.type, "fleet-agents-result");
+  assert.equal(reply.result.kind, "fleet");
+  const ordinary = reply.result.agents.find(agent => agent.name === "agent-ordinary");
+  assert.equal(ordinary?.detail, "full");
+  assert.equal(ordinary.state, "working");
+  const unproved = reply.result.agents.find(agent => agent.name === "agent-unproved");
+  assert.equal(unproved?.detail, "full");
+  assert.equal(unproved.state, null);
+  assert.equal(unproved.role, "unknown");
+  assert.equal(unproved.ticket, "TEST-456");
+  assert.equal(unproved.model, "example-model");
+  assert.ok(feedDiagnostics.some(event => typeof event === "object" && event !== null
+    && "kind" in event && event.kind === "unlisted-state-mapping-failed" && "error" in event));
+});
 
 void test("host notice delivery honors receipts and director-first routing", { timeout }, async context => {
   const rig = await fixture(context);
@@ -568,7 +680,8 @@ void test("the director's tracked-work writes are refused to everyone else, with
   const added = tracked.register({ projectRef: { connectionId: "linear", externalId: "0123456789ab" }, words: "Board", tier: "now", doneCheck: { kind: "merged-prs" } });
   assert.equal(added.kind, "registered");
   const before = tracked.listItems();
-  const writes = [{ action: "add", url: address("8a3f2c1b9d0e") }, { action: "set-orchestrator", itemId: added.itemId, name: "build-orch" }, { action: "board-setting" }, { action: "set-board-setting", projects: [added.itemId] }] as const;
+  const writes = [{ action: "add", url: address("8a3f2c1b9d0e") }, { action: "set-orchestrator", itemId: added.itemId, name: "build-orch" }, { action: "board-setting" }, { action: "set-board-setting", projects: [added.itemId] },
+    { action: "workflow-setting", itemId: added.itemId }, { action: "workflow-setting", itemId: added.itemId, value: null }] as const;
   const refused = async (who: string, code: string, node: string, pane: string) => {
     for (const operation of writes) assert.deepEqual(await write(operation, node, pane), { kind: "error", code }, `${who}: ${operation.action}`);
   };

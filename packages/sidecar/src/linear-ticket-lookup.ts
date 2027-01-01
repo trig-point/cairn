@@ -40,7 +40,7 @@ export function chooseTicketConnection(connections: readonly (readonly [string, 
 }
 
 /** Resolves to a reply decided when called, so the caller can check the operator in the same step. */
-export type LookUpTicket = (key: string) => Promise<() => LinearTicketResponse>;
+export type LookUpTicket = (key: string) => Promise<(onProject?: (project: TicketProject | null, connectionId: string) => void) => LinearTicketResponse>;
 
 const refused = (reason: LinearTicketRefusal) => (): LinearTicketResponse => ({ outcome: "refused", reason });
 
@@ -69,13 +69,14 @@ export function createTicketLookUp(options: Readonly<{
       if (value.kind === "failed" && !signal.aborted) diagnostics(`Linear ticket ${key} could not be read: ${value.reason}.`);
       return { value, keep: value.kind === "read" };
     }, shutdown);
-    return () => {
+    return (onProject) => {
       if (shutdown.aborted) return { outcome: "refused", reason: "unavailable" };
       const current = choose(teamKey);
       if ("refusal" in current) return { outcome: "refused", reason: current.refusal };
       const moved = current.scope.holder !== chosen.scope.holder || current.scope.context !== chosen.scope.context;
       if (moved || answer === undefined || answer.dropped()) return { outcome: "refused", reason: "failed" };
       const { value, readAt } = answer;
+      if (value.kind === "read") onProject?.(value.project, chosen.scope.holder);
       return value.kind === "read"
         ? { outcome: "read", ticket: value.ticket, readAt: new Date(readAt).toISOString() }
         : { outcome: "refused", reason: value.kind };

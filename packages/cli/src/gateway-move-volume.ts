@@ -28,16 +28,16 @@ const CANNOT_CARRY = /^(?:block|character) special file\|/u;
 export const withStays = (problem: string, stays: readonly GatewayMoveRefusal[], cause?: unknown) =>
   new PackProblem([problem, ...stays.map((stay) => stay.message)].join(" "), { cause });
 
-export type HelperJournal = Readonly<{ sourceId: string; save(name: string): Promise<void> }>;
+export type HelperJournal = Readonly<{ sourceId: string; save(name: string): Promise<void | string> }>;
 export async function namedHelperArguments(name: string, argumentsList: readonly string[], journal?: HelperJournal): Promise<readonly string[]> {
-  await journal?.save(name);
-  return ["run", "--name", name, ...journal === undefined ? [] : ["--label", moveLabel(journal.sourceId)], ...argumentsList.slice(1)];
+  const saved = await journal?.save(name);
+  return ["run", "--name", saved ?? name, ...journal === undefined ? [] : ["--label", moveLabel(journal.sourceId)], ...argumentsList.slice(1)];
 }
 
 export async function helperOutput(adapter: ModelGatewayDockerAdapter, argumentsList: readonly string[], problem: string, signal: AbortSignal,
   stays: GatewayMoveRefusal[] = [], journal?: HelperJournal): Promise<string> {
-  const name = argumentsList[0] === "run" ? `cairn-move-helper-${randomUUID()}` : undefined;
-  const args = name === undefined ? argumentsList : await namedHelperArguments(name, argumentsList, journal);
+  const args = argumentsList[0] === "run" ? await namedHelperArguments(`cairn-move-helper-${randomUUID()}`, argumentsList, journal) : argumentsList;
+  const name = args[0] === "run" ? args[2] : undefined;
   let exitCode: number | undefined;
   try {
     const result = await adapter.run(args, "capture", signal);

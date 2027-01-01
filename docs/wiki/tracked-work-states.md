@@ -4,13 +4,18 @@ The tracked work page shows each ticket's **row state**, the chip at the end of 
 
 Web files named without a folder are under `apps/web/src/features/tracked-work/` (`issues/` for `RowStateChip.tsx`, `IssuesView.tsx` and `issuesModel.ts`).
 
+## Project post-merge settings
+
+A project can set its own post-merge statuses or choose a repository and use its workflow file. Clear the setting to use the default repository workflow again.
+On the host, use `cairn tracked-work workflow-setting <item id> --value <JSON or null>`; the director can use the `tracked_work_workflow_setting` tool. For statuses, pass `'{"kind":"statuses","postMerge":{"statuses":["Ready to deploy"],"onMerge":"Ready to deploy"}}'`; for a repository, pass `'{"kind":"repository","repository":"example/project"}'`.
+
 ## Read this first
 
 - Nine row states can appear today: **Needs you** (from a lane asking a question, or an open ask that names the ticket), **Working**, **Waiting on run**, **Idle** and **Unknown** (from a lane, `rowStateOf` in `packages/sidecar/src/tracked-work-owners.ts`), **Blocked** (from Linear blockers, `issuesModel.ts`), **CI failed** and **In CI** (from the checks of the ticket's ready pull requests, `ciPullRequest`, `issuesModel.ts`) and **In review** (from Linear's In Review status, `isInReview`, `issuesModel.ts`). The web alone sets CI failed and In CI; the host never sends them as a row state. In review comes only from Linear's status. Its chip links nowhere. The last review round of each open pull request shows on its own line under the row, and does not change the row state.
 - Needs you beats every other row state, In review included. A lane asking a question reads Needs you even when the question is aimed at its orchestrator rather than the operator, by design: the operator can see and answer it.
 - A blocked or starting lane reads **Unknown**.
 - A finished ticket's row in Completed issues ends with its delivery stage (`PageMember.stage`, set by `memberDelivery` in `tracked-work-page.ts`), in the words of `STAGE_WORDS` in `issuesBottomModel.ts`. An open ticket shows no stage. A done keel task shows its mapped ticket's stage, and nothing while that ticket is not loaded. The Merge column in the pull request table is a separate word per PR (`Open`, `Merged`, `Closed`, `Superseded`, `Not found`).
-- A ticket in Linear's In Review that no lane claims and that has no open blocker, ask, or failed or running checks reads In review. A ticket in In Progress in the same position shows its Linear status as plain text, with no chip. With an open ask either one shows Needs you; otherwise with an open blocker it shows Blocked, then CI failed or In CI from its checks (`issuesModel.ts`). A started ticket that no lane claims and that has a merged pull request appears under its status after tickets without a lane when the status is declared in `.cairn/workflow.json`.
+- A ticket in Linear's In Review that no lane claims and that has no open blocker, ask, or failed or running checks reads In review. A ticket in In Progress in the same position shows its Linear status as plain text, with no chip. With an open ask either one shows Needs you; otherwise with an open blocker it shows Blocked, then CI failed or In CI from its checks (`issuesModel.ts`). A started ticket that no lane claims and that has a merged pull request appears under its status after tickets without a lane when the status is declared in the project setting or its `.cairn/workflow.json`.
 
 ## Row states
 
@@ -27,7 +32,7 @@ A row's state comes from an open ask or a lane claim first. Only a ticket with n
 | `working`, "Working" (`RowStateChip.tsx`) | A live lane claims the ticket, its state is running, and no open ask names the ticket (`rowStateOf`, `tracked-work-owners.ts`). A claim needs a lane with the ticket key recorded on it (`claimsFromRoster`, `tracked-work-owners.ts`), on a machine that can record ticket keys, where the key is a present member of exactly one tracked issue, on that issue's own connection (`claimsOn`, `tracked-work-attention.ts`). Only open tickets can have an assignment (`assignmentsOf`, `tracked-work-attention.ts`). | none enforced. A Todo ticket with a running lane still reads Working. | Nothing to move. |
 | `waiting-on-run`, "Waiting on run" (`RowStateChip.tsx`) | The lane's turn has ended and a run it started in the background is still going. A live lane claims the ticket, its turn has ended (its state is waiting) while a run recorded by `run-and-notify` is still going, and no open ask names the ticket. A bare background command of an agent other than Claude is not recorded, so such a lane reads Idle (`rowStateOf`, `tracked-work-owners.ts`; `waitingOnRun`, `packages/contract/src/fleet/run-wait.ts`, which the fleet rail also reads). It counts as at work, and reads Waiting on run on a ticket in In Review too. Same claim rules as Working. | none enforced | Nothing to move. The lane is at work. |
 | `idle`, "Idle" (`RowStateChip.tsx`) | A live lane claims the ticket, its state is waiting with no run of its own going, and no open ask names the ticket (`rowStateOf`, `tracked-work-owners.ts`). Same claim rules as Working. | none enforced | Give the lane its next step. |
-| no chip: the Linear status as text | The ticket is in a started status other than In Review, has no live lane claim, no open ask, no open blocker and no failed or running checks. A started ticket that no lane claims appears under its declared post-merge status when it has a merged pull request. `issuesModel.ts` sets the state to null, and the row prints the Linear status name (`IssuesView.tsx`). | In Progress | Check the lane before calling it idle: a machine that is stale or offline loses its claims even when a lane is still running there (`readFleet`, `tracked-work-owners.ts`). If no lane is on it, dispatch it if the ticket is approved for a lane. |
+| no chip: the Linear status as text | The ticket is in a started status other than In Review, has no live lane claim, no open ask, no open blocker and no failed or running checks. A started ticket that no lane claims appears under the project's declared post-merge status when it has a merged pull request. `issuesModel.ts` sets the state to null, and the row prints the Linear status name (`IssuesView.tsx`). | In Progress | Check the lane before calling it idle: a machine that is stale or offline loses its claims even when a lane is still running there (`readFleet`, `tracked-work-owners.ts`). If no lane is on it, dispatch it if the ticket is approved for a lane. |
 
 Tickets in Todo, Backlog or triage that no lane claims get no row in the lane section. They are listed under "Other open issues" (`outsideKeel`, `issuesBottomModel.ts`), with a Needs you chip when an open ask names them.
 
@@ -104,7 +109,7 @@ A ready ticket waits when no lane and no open pull request is on it. The host st
 | pull request read failed | Check the source indicators for Linear and GitHub. |
 | pull requests not up to date | Wait for the next read. If it stays, check the source indicators. |
 
-A started ticket gets no time. Its task shows Stalled, with "No lane or PR", only when a machine reports its lanes and no connected machine's list is missing or old (`lanesKnown`, `packages/sidecar/src/tracked-work-page.ts`). It is not Stalled when a confirmed merged pull request belongs to a ticket in a post-merge status declared by the repository in `.cairn/workflow.json`. It is also not Stalled while an open ticket that blocks it has a lane or an open pull request. An OPS or SPIKE task is never Stalled.
+A started ticket gets no time. Its task shows Stalled, with "No lane or PR", only when a machine reports its lanes and no connected machine's list is missing or old (`lanesKnown`, `packages/sidecar/src/tracked-work-page.ts`). It is not Stalled when a confirmed merged pull request belongs to a ticket in a post-merge status declared in the project setting or its `.cairn/workflow.json`. It is also not Stalled while an open ticket that blocks it has a lane or an open pull request. An OPS or SPIKE task is never Stalled.
 
 ## Whether a lane may start
 
@@ -182,6 +187,10 @@ A project reads **Blocked**, with its reason, when none of its open tickets can 
 - **Linear.** The mirror never writes Blocked. For a Blocked project it writes In progress, or In review when one of its tickets is in review.
 - **Not started.** A project that has not begun stays Not started, whatever its tickets wait for. A lane at work begins it.
 
+## When a project reads Ready to deploy
+
+A project with a ticket in a completed waiting status can read In progress, Blocked or Idle. The board reads **Ready to deploy** when pull request reads confirm delivery and only post-merge work remains. A waiting ticket without a confirmed merge keeps the board In progress. The Linear project mirror uses In progress or In review while the ticket waits.
+
 ## Which checks a branch requires
 
 GitHub shows a required check on a commit only once the check exists there. So the host reads, about once an hour, what the target branch of each open pull request on the board requires.
@@ -254,7 +263,9 @@ The plan owns the order of its tasks, and nobody copies its dependencies into Li
 
 ## Delivery stages
 
-A stage exists for every ticket, but only a Done ticket gets past `not-done`. The rule is `memberDelivery`, `packages/sidecar/src/tracked-work-page.ts`. "Linked PRs" are the pull requests Linear lists on the ticket.
+The delivery stage comes from the ticket's completed category and linked pull requests (`memberDelivery`, `packages/sidecar/src/tracked-work-page.ts`). Completed issues displays it when the ticket has left the waiting statuses.
+
+The project's workflow setting or its repository's `.cairn/workflow.json` declares the post-merge statuses. For a ticket in Linear's completed category, every declared status except the final one is a waiting status. The final status is `onVerify` if set, otherwise `onDeploy` if set, otherwise `onMerge`. Waiting tickets appear under their status in Issues, with their plan tasks in flight. The Completed issues count, list and latest entry omit them. Tickets they block in Linear and later plan tasks can proceed.
 
 | Value and label | The rule that sets it | Linear status | What an orchestrator does |
 |---|---|---|---|

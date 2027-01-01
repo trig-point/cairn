@@ -80,7 +80,6 @@ async function host(context: TestContext) {
       shown: (id, version) => id === state.change.id && version === state.change.version ? state.change : undefined,
       listSent: () => [],
       isSending: () => false,
-      read: (id, version) => id === state.change.id && version === state.change.version ? state.change : undefined,
       discard: (id, version) => {
         const found = id === state.change.id && version === state.change.version;
         if (found) state.discarded.push(`${id}@${String(version)}`);

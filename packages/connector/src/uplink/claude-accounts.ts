@@ -17,7 +17,8 @@ type ClaudeAccountsPort = Pick<ProviderAccountsPort, "list" | "write"> & Readonl
   keys?: GatewayProviderKeysPort;
 }>;
 /** The accounts this gateway serves, by balancer. */
-export type BalancerAccounts = Readonly<{ claude?: ClaudeAccountsPort; codex?: ProviderAccountsPort; gemini?: GoogleAccountsPort }>;
+export type BalancerAccounts = Readonly<{ claude?: ClaudeAccountsPort; codex?: ProviderAccountsPort; gemini?: GoogleAccountsPort;
+  grok?: NonNullable<import("../model-gateway/index.ts").ModelGateway["grokAccounts"]> }>;
 
 const DOCKER_CAP_MILLISECONDS = 5_000;
 const SCRIPT_CAP_MILLISECONDS = 15_000;

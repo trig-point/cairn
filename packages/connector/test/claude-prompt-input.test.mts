@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import { styledCharacters } from "@cairn/contract";
 import {
   promptStandsInLine,
   readAgentInputLine,
@@ -57,6 +58,29 @@ void test("a menu below a Claude composer with an effort badge takes precedence"
 });
 
 const RULE = "─".repeat(60);
+
+void test("terminal paint tracks reverse video and its resets around extended colors", () => {
+  const characters = styledCharacters("\u001b[7mA\u001b[38;2;7;27;0mB\u001b[27mC\u001b[7mD\u001b[0mE");
+  assert.deepEqual(characters?.map(({ reverse }) => reverse), [true, true, false, true, false]);
+});
+
+void test("Claude readers distinguish highlighted hints from drafts", () => {
+  const cases = [
+    ["recorded hint", "\u001b[0m\u001b[7mS\u001b[0m\u001b[2mend a message to try again\u001b[0m", "empty", "ready", "empty"],
+    ["ordinary hint", "\u001b[2mAsk a question\u001b[0m", "empty", "ready", "empty"],
+    ["single cursor letter", "\u001b[7mS\u001b[0m", "text", "draft", "draft"],
+    ["single typed letter with completion", "S\u001b[2mend a message\u001b[0m", "text", "draft", "draft"],
+    ["cursor on first typed letter", "\u001b[7mS\u001b[0mend", "text", "draft", "draft"],
+    ["typed with completion", "Send\u001b[2m a message\u001b[0m", "text", "draft", "draft"],
+    ["cursor on completion", "Send \u001b[7;2ma\u001b[0;2m message\u001b[0m", "text", "draft", "draft"],
+    ["queued hint", "\u001b[2mPress up to edit queued messages\u001b[0m", "empty", "queued", "empty"],
+  ] as const;
+  for (const [name, content, input, idle, delivery] of cases) {
+    const visible = [RULE, `❯\u00a0${content}\r`, RULE].join("\n");
+    assert.deepEqual([readInputLine(visible).state, readIdleEmptyComposer(visible), readDeliveryScreen("claude", visible).state,
+      promptBaseline(visible).composerEmpty], [input, idle, delivery, input === "empty"], name);
+  }
+});
 
 void test("a menu hint counts in any case on a Claude pane, and only as written on another agent's", () => {
   const hinted = `${RULE}\n❯\n${RULE}\n  Enter to confirm · esc to cancel`;

@@ -1,3 +1,4 @@
+import type { AgentCompactRequestMessage } from "@cairn/contract";
 import type { CancelReply } from "../cancelWaiting.ts";
 import {
   createContext,
@@ -54,6 +55,11 @@ export interface SendTransportContextValue {
   /** Whether the operator's input takes control in the same request on this connection. Absent means no. */
   readonly takeoverAvailable?: () => boolean;
   readonly effortKeysAvailable?: () => boolean;
+  readonly compact?: Readonly<{
+    available: () => boolean;
+    request: (target: Pick<AgentCompactRequestMessage, "nodeId" | "sessionId">, step: AgentCompactRequestMessage["step"]) =>
+      Promise<{ outcome: "accepted" } | { outcome: "refused"; reason: string } | { outcome: "unknown" }>;
+  }>;
   readonly sessionCommandsAvailable?: (nodeId: string) => boolean;
   /** One slash command for an idle agent; the answer says only how far it got. */
   readonly sendSessionCommand?: (key: SendKey, epoch: number, text: string) => Promise<

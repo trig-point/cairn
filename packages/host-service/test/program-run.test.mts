@@ -1,15 +1,18 @@
 import assert from "node:assert/strict";
 import "../../../test-support/isolated-home.mts";
 import "../../../test-support/require-isolated-home.mts";
-import { mkdir, mkdtemp, realpath, rm, utimes, writeFile } from "node:fs/promises";
+import filesystem from "node:fs";
+import { mkdir, mkdtemp, readFile, realpath, rm, utimes, writeFile } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
 import type { RetryClock } from "@cairn/contract/connect-retry";
 import { nodeConfigWriteOperations } from "@cairn/contract/config-writer";
 import { openProgramRun, PROGRAM_RUN_SEEN_EVERY_MILLISECONDS, programRunSeenAt, readProgramRun, resolveProgramRunPath, saveProgramRun, type ProgramRun } from "@cairn/contract/program-run";
-import { continueProgramRun, type ProgramStep } from "../src/program-run.ts";
+import { continueProgramRun, whileShowingAlive, type ProgramStep } from "../src/program-run.ts";
 import { HOST_SERVICE_TEST_HANG_CEILING_MS } from "./support/hang-ceiling.mts";
+import { moveTestClock } from "./support/move-test-clock.mts";
 
 const RUN = "role-move";
 /** Gives no second sign of life, and holds no timer for a program that a test cuts. */
@@ -192,6 +195,30 @@ void test("before the point of no return, a step without effect or a failed ques
     const steps: ProgramStep[] = [{ name: "copy", isDone, run: () => { called.run += 1; return Promise.resolve(); }, undo: () => { called.undo += 1; return Promise.resolve(); } }];
     assert.equal(await continueProgramRun({ run: RUN, steps, environment }), "went-back");
     assert.deepEqual({ called, reason: (await journal(environment)).reason }, { called: { run: runs, undo: 1 }, reason });
+  }
+});
+
+void test("a short move writes only its initial signs of life", async (context) => {
+  const environment = await home(context);
+  await openProgramRun({ run: RUN, id: "host-2", steps: ["copy"] }, environment);
+  const path = resolveProgramRunPath(RUN, environment);
+  const original = filesystem.promises.utimes;
+  let signs = 0;
+  Object.assign(filesystem.promises, { utimes: async (...args: Parameters<typeof original>) => {
+    if (args[0] === path) signs += 1;
+    return original(...args);
+  } });
+  syncBuiltinESMExports();
+  try {
+    await whileShowingAlive({ run: RUN, environment, clock: moveTestClock }, async () => {
+      for (let attempt = 0; attempt < 20; attempt += 1) await readFile(path);
+    });
+    assert.equal(signs, 2);
+    await moveTestClock.wait(PROGRAM_RUN_SEEN_EVERY_MILLISECONDS - 1, new AbortController().signal);
+    await moveTestClock.wait(PROGRAM_RUN_SEEN_EVERY_MILLISECONDS, AbortSignal.abort());
+  } finally {
+    Object.assign(filesystem.promises, { utimes: original });
+    syncBuiltinESMExports();
   }
 });
 
