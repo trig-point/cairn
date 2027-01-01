@@ -642,10 +642,8 @@ export class SpawnRelay {
       if (claim !== undefined && "reply" in claim) return { ...spawnFacts(claim.reply), outcome: "delivery-unconfirmed" };
       const unmanaged = isUnmanagedRelayStart(frame);
       const identity = await this.relayIdentity(frame, unmanaged, signal);
-      if (typeof identity === "string") {
-        if (identity === "profile-busy" && !sourceSignal.aborted) this.#options.onDiagnostic?.(new Error(`Start on ${frame.nodeId} refused: profile read busy`));
-        return relayRefusal(identity, "", NOT_DISPATCHED);
-      }
+      if (identity === "profile-busy" && !sourceSignal.aborted) this.#options.onDiagnostic?.(new Error(`Start on ${frame.nodeId} refused: profile read busy`));
+      if (typeof identity === "string") return relayRefusal(identity, "", NOT_DISPATCHED);
       const parent = frame.parentName === undefined ? undefined : this.findNamedParent(source, frame.nodeId, frame.parentName, frame.parentNode);
       if (typeof parent === "string") return relayRefusal("parent-not-found", parent, NOT_DISPATCHED);
       handedToHandler = true;
