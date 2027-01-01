@@ -116,7 +116,7 @@ export async function updateHarnessEnd(path: string, id: string,
     const next = change({ ...record, cairnAgentId: id });
     if (next === undefined) return false;
     if (next === null && record.harnessEnd?.phase === "ended" && holdsHarnessRestart({ ...record, cairnAgentId: id })) {
-      records.set(id, without(record, "harnessEnd", "attached"));
+      records.set(id, unmarkedRecord(without(record, "harnessEnd")));
     } else records.set(id, next === null ? without(record, "harnessEnd") : { ...record, harnessEnd: next });
     updated = true;
     return true;
@@ -605,7 +605,9 @@ function saveTarget(records: ReadonlyMap<string, StoredRecord>, candidate: Agent
   if (owners.length > 1) return { kind: "session-held-twice" };
   const [owner] = owners;
   if (owner === undefined) return hadRecord ? { kind: "conversation-changed" } : [candidate.cairnAgentId, storedOf(candidate)];
+  const end = owner[1].harnessEnd;
   return (owner[1].switch !== undefined && owner[1].switch.state !== "closed")
+    || (end !== undefined && end.phase !== "ended" && end.target.sessionId === candidate.switch.sessionId)
     || holdsHarnessRestart({ ...owner[1], cairnAgentId: owner[0] }, candidate.switch) ? { kind: "another-open" } : owner;
 }
 

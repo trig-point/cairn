@@ -536,7 +536,7 @@ export type ActionExecutorOptions = Readonly<{
   /** The kill report's reads count here, never against maxOutstandingActions. */
   maxObservationActions?: number;
   /** Ends pane processes on Windows after a close, by pid and start time; replaced in tests. */
-  endProcesses?: (targets: readonly WindowsProcessIdentity[], options?: WindowsSwitchEnd) => Promise<WindowsProcessEnding>;
+  endProcesses?: (targets: readonly WindowsProcessIdentity[], options?: WindowsSwitchEnd | Readonly<{ drain: true }>) => Promise<WindowsProcessEnding>;
   /** Replaces the real check, for tests. */
   processAlive?: (pid: number) => boolean;
   /**
@@ -3247,8 +3247,7 @@ export class ActionExecutor {
   }
 
   /**
-   * The close is already written, so nothing here may fail the action or hold its reply past the
-   * reserve. Only the captured pids are checked; a check that misses the bound leaves them unconfirmed.
+   * Harness cleanup drains before its restart hold can be cancelled.
    */
   private async endPaneTree(entry: PendingAction, paneId: string, processTable: ProcessTablePort,
     tree: Extract<ProcessCapture, { status: "observed" }>, rootPid?: number): Promise<void> {
@@ -3269,9 +3268,9 @@ export class ActionExecutor {
     if (survivors.length === 0) {
       return;
     }
-    const end = () => this.endCapturedProcesses(survivors);
-    const ending = rootPid !== undefined ? await end()
-      : await this.withinCloseReserve<WindowsProcessEnding>(entry, () => end().catch((error: unknown) => ({ ended: [], failures: [String(error)] })));
+    const end = () => this.endProcesses(survivors, rootPid === undefined ? undefined : { drain: true })
+      .catch((error: unknown) => ({ ended: [], failures: [String(error)] }));
+    const ending = rootPid !== undefined ? await end() : await this.withinCloseReserve(entry, end);
     const left = survivors.filter((survivor) => ending?.ended.includes(survivor.pid) !== true).map((survivor) => survivor.pid);
     this.onDiagnostic(`pane ${paneId} closed; ended ${JSON.stringify(ending?.ended ?? [])} still running after the close`
       + (left.length === 0 ? "" : `, left ${JSON.stringify(left)} (${ending === undefined ? "out of time" : JSON.stringify(ending.failures)})`));

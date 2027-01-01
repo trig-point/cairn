@@ -340,6 +340,7 @@ export const HARNESS_END_REFUSALS = {
 } as const;
 export const harnessChildSchema = harnessProcessSchema.extend({ kind: z.string().regex(/^[A-Za-z0-9_.+-]{1,64}$/u) });
 const harnessEndResultSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("no-marker") }),
   z.object({ kind: z.literal("wait"), reason: z.enum(["checking", "close-unconfirmed"]) }),
   z.object({ kind: z.literal("released") }),
   z.object({ kind: z.literal("cancelled") }),

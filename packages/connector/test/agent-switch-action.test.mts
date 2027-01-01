@@ -18,6 +18,7 @@ import { ActionExecutor } from "../src/actions/executor.ts";
 import { createAgentIdentities, IdentityHintWriter } from "../src/agent-identity-runtime.ts";
 import { ClaudeSessionStatusReader } from "../src/claude-session-status.ts";
 import { AgentProcessReader } from "../src/agent-process-reader.ts";
+import { withMuseSession, type MuseSessionState } from "../src/muse-session-stamp.ts";
 import { stampFeedEvent } from "../src/agent-identity-binder.ts";
 import type { AgentIdentityRecord } from "../src/agent-identities.ts";
 import { endHarnessAgent, modelRefusalWords, runAgentSwitch, settleAgentSwitches, SWITCH_STOP_DEADLINE_MS, type AgentSwitchDependencies } from "../src/agent-switch-action.ts";
@@ -305,9 +306,9 @@ async function wired(t: test.TestContext, over?: {
   agentSession?: string; paneSession?: string; paneAgent?: "codex"; screen?: string;
   infoPid?: number; refusedTrust?: boolean; argv?: readonly string[]; githubWithoutRepository?: string;
   harness?: {
-    status: "idle" | "working"; close(): "ok" | "lost" | "confirmation_required" | "pane_not_found"; pid: number; birth(): number; listed(): boolean;
+    status: "idle" | "working"; close(): "ok" | "lost" | "confirmation_required" | "pane_not_found"; pid: number; birth(): number | undefined; listed(): boolean; listRows?: () => readonly RawAgentSnapshot[];
     terminal?: string; foregroundPid?: number; kind?: "muse"; windowsRows?: NonNullable<ConstructorParameters<typeof AgentProcessReader>[0]["readWindowsMuseTable"]>;
-    afterReserve?: () => Promise<void>; closeFailed?: () => void; inspected?: (method: string) => void; timer?: FleetConnectorOptions["actionTimer"];
+    beforeUpdate?: (path: string) => Promise<void>; afterReserve?: () => Promise<void>; closeFailed?: () => void; inspected?: (method: string) => void; timer?: FleetConnectorOptions["actionTimer"];
   };
 }) {
   const directory = await mkdtemp(join(tmpdir(), "cairn-switch-wired-"));
@@ -324,7 +325,7 @@ async function wired(t: test.TestContext, over?: {
   const reader = new AgentProcessReader({
     readProcessInfo: () => Promise.resolve(info),
     ...(harness?.windowsRows === undefined ? {} : { readWindowsMuseTable: harness.windowsRows }),
-    readStartedAtMs: async () => { state.reads += 1; await state.held; return over?.harness?.birth() ?? 100; },
+    readStartedAtMs: async () => { state.reads += 1; await state.held; return harness === undefined ? 100 : harness.birth(); },
   });
   const identities = createAgentIdentities({ path, herdrSession: "default", timer: new ManualTimer(), processReader: reader,
     onDiagnostic: (message) => { diagnostics.push(message); }, startCodexThreadServer: () => assert.fail("no Codex"), startMuseSessionServer: () => assert.fail("no Muse") });
@@ -334,7 +335,7 @@ async function wired(t: test.TestContext, over?: {
   let feed: FeedEventListener | undefined;
   const respond = (method: string) => {
     harness?.inspected?.(method);
-    if (method === "agent.list") return Promise.resolve({ type: "agent_list", agents: over?.harness?.listed() === false ? [] : [listed] });
+    if (method === "agent.list") return Promise.resolve({ type: "agent_list", agents: harness?.listRows?.() ?? (harness?.listed() === false ? [] : [listed]) });
     if (method === "agent.get") return Promise.resolve({ type: "agent_info", agent: {
       ...listed, agent: over?.paneAgent ?? listed.agent, terminal_id: harness?.terminal ?? listed.terminal_id,
       agent_session: { ...listed.agent_session, value: over?.paneSession ?? listed.agent_session.value },
@@ -350,6 +351,7 @@ async function wired(t: test.TestContext, over?: {
     feedSource: { nodeId: "gateway", subscribe: (listener) => { feed = listener; return () => { feed = undefined; }; } },
     ...(harness?.timer === undefined ? {} : { actionTimer: harness.timer }),
     agentIdentities: { ...identities, port: { ...identities.port, updateHarnessEnd: async (id, change) => {
+      await harness?.beforeUpdate?.(path);
       let pending = false;
       const updated = await updateHarnessEnd(path, id, record => {
         const next = change(record);
@@ -1103,12 +1105,13 @@ const harnessOccurrence = { paneId: save.paneId, terminalId: save.terminalId, se
 const harnessTarget = { ...harnessOccurrence,
   cairnAgentId: "ca0c970f-0049-4166-9387-b629c3ea3a7f", switchId: "c56db456-337f-48ce-b48c-d4df25bfd661" };
 
-async function recordHarnessTarget(path: string, kind = "claude") {
+async function recordHarnessTarget(path: string, kind = "claude", launchSettings?: AgentIdentityRecord["launchSettings"]) {
   const record = {
     cairnAgentId: harnessTarget.cairnAgentId, herdrSession: "default", agentKind: kind,
     lastBoundPaneId: harnessTarget.paneId, lastBoundTerminalId: harnessTarget.terminalId,
     tuple: { agent: kind, source: `herdr:${kind}`, kind: "id", value: harnessTarget.sessionId },
     attached: { cwd: "/work" },
+    ...(launchSettings === undefined ? {} : { launchSettings }),
   } satisfies AgentIdentityRecord;
   assert.equal((await recordAgentIdentity(path, record, [])).kind, "recorded");
 }
@@ -1279,7 +1282,8 @@ void test("expiry during the pending write removes the unsent harness hold", asy
 });
 
 void test("a permission switch and a harness close refuse to overlap", async context => {
-  const fixture = await wired(context, { harness: { ...runningHarness(), close: () => "lost" } });
+  let birth = 100;
+  const fixture = await wired(context, { harness: { ...runningHarness(), birth: () => birth, close: () => "lost" } });
   await recordHarnessTarget(fixture.path);
   const request = { ...harnessTarget, process: { pid: process.pid, startedAtMs: 100 } };
   assert.equal((await fixture.ask(save)).outcome, "ok");
@@ -1288,6 +1292,7 @@ void test("a permission switch and a harness close refuse to overlap", async con
   assert.equal((await readHarnessRecord(fixture.path)).harnessEnd, undefined);
   assert.equal((await fixture.ask({ step: "cancel", switchId: save.switchId })).outcome, "ok");
   assert.deepEqual(harnessResult(await fixture.ask({ ...request, step: "close" })), unconfirmed);
+  birth = 200;
   const nextSwitch = await fixture.ask({ ...save, switchId: "later-permission-switch" });
   assert.equal(nextSwitch.outcome, "refused");
 });
@@ -1330,7 +1335,8 @@ void test("handover release requires the ended occurrence and matching switch ID
   let alive = true;
   const harness = { ...runningHarness(), listed: () => alive, birth: () => alive ? 100 : 200 };
   const fixture = await wired(context, { harness });
-  await recordHarnessTarget(fixture.path);
+  await recordHarnessTarget(fixture.path, "claude", { permissionMode: "default", paidKey: "work" });
+  assert.equal((await readHarnessRecord(fixture.path)).launchSettings?.paidKey, "work");
   const request = { ...harnessTarget, process: { pid: process.pid, startedAtMs: 100 } };
   assert.deepEqual(harnessResult(await fixture.ask({ ...request, step: "close" })), checking);
   assert.deepEqual(harnessResult(await fixture.ask({ ...request, step: "release" })), checking);
@@ -1340,7 +1346,9 @@ void test("handover release requires the ended occurrence and matching switch ID
   assert.deepEqual(harnessResult(await fixture.ask({ ...wrong, step: "release" })), checking);
   assert.ok(holdsHarnessRestart(await readHarnessRecord(fixture.path)));
   assert.deepEqual(harnessResult(await fixture.ask({ ...request, step: "release" })), { kind: "released" });
-  assert.equal((await readHarnessRecord(fixture.path)).attached, undefined);
+  const released = await readHarnessRecord(fixture.path);
+  assert.equal(released.attached, undefined);
+  assert.deepEqual(released.launchSettings, { permissionMode: "default" });
   assert.deepEqual(harnessResult(await fixture.ask({ ...request, step: "release" })), { kind: "released" });
 });
 
@@ -1387,7 +1395,10 @@ void test("the Windows close stays held until the scoped cleanup finishes", asyn
   const childPid = agentPid + 1;
   const unrelatedPid = agentPid + 2;
   const shellPid = agentPid + 3;
-  const cleanup = Promise.withResolvers<readonly { pid: number; startedAtMs: number }[]>();
+  const cleanup = Promise.withResolvers<{ targets: readonly { pid: number; startedAtMs: number }[]; drain: unknown }>();
+  const diagnostics: string[] = [];
+  const timer = new ManualTimer();
+  let now = 0;
   const finish = Promise.withResolvers<{ ended: number[]; failures: string[] }>();
   const info = { shell_pid: shellPid, foreground_process_group_id: agentPid,
     foreground_processes: [{ pid: agentPid, argv: ["claude"] }] };
@@ -1405,7 +1416,12 @@ void test("the Windows close stays held until the scoped cleanup finishes", asyn
   const rows = [[shellPid, 1, "shell"], [agentPid, shellPid, "claude"], [childPid, agentPid, "child"], [unrelatedPid, shellPid, "other"]] as const;
   const executor = new ActionExecutor({
     nodeId: "gateway", client: daemon, identities: identities.port, startProcessReader: reader, isCurrentLink: candidate => candidate === link,
-    platform: "win32", maxBudgetMilliseconds: 8_000, maxOutstandingActions: 4, clock: () => 0,
+    platform: "win32", maxBudgetMilliseconds: 8_000, maxOutstandingActions: 4, clock: () => now,
+    onDiagnostic: message => diagnostics.push(message),
+    timer: (fire, delay) => {
+      const ticket = timer.setTimeout(fire, delay);
+      return () => timer.clearTimeout(ticket);
+    },
     processTable: { platform: "windows", identityPlatform: "windows", maxBufferBytes: 4096,
       read: () => Promise.resolve({ kind: "ok", durationMs: 1, rows: rows.map(([pid, parentPid, basename]) =>
         ({ kind: "valid", pid, parentPid, startedAtMs: 100, basename, state: undefined })) }),
@@ -1414,7 +1430,7 @@ void test("the Windows close stays held until the scoped cleanup finishes", asyn
         return Promise.resolve({ status: "read", rows: pids.map(pid => ({ kind: "identity", pid, startedAtMs: 100 })) });
       },
     },
-    endProcesses: targets => { cleanup.resolve(targets); return finish.promise; },
+    endProcesses: (targets, drain) => { cleanup.resolve({ targets, drain }); return finish.promise; },
   });
   const send = (step: HarnessEndPayload["step"], requestId: string = step) =>
     executor.receive({ type: "connector.action.request", requestId, nodeId: "gateway", action: "agent.harness.end",
@@ -1427,16 +1443,22 @@ void test("the Windows close stays held until the scoped cleanup finishes", asyn
     return harnessResult(outcome);
   };
   send("close");
+  const { targets, drain } = await cleanup.promise;
   try {
-    const targets = await cleanup.promise;
+    now = 7_750;
+    if (timer.countDelay(now) > 0) timer.runDelay(now);
     send("cancel", "during");
     assert.deepEqual(await reply("during"), unconfirmed);
+    assert.equal((await readHarnessRecord(path)).harnessEnd?.phase, "pending");
     assert.deepEqual(targets, [{ pid: agentPid, startedAtMs: 100 }, { pid: childPid, startedAtMs: 100 }]);
     assert.deepEqual(statusReads, [[agentPid, childPid]]);
   } finally {
-    finish.resolve({ ended: [], failures: [] });
+    finish.reject(new Error("fixture cleanup failed"));
   }
   assert.deepEqual(await reply("close"), checking);
+  assert.deepEqual(drain, { drain: true });
+  assert.ok(diagnostics.some(message => message.includes("fixture cleanup failed")));
+  assert.equal((await readHarnessRecord(path)).harnessEnd?.phase, "settled");
   send("cancel", "after");
   assert.deepEqual(await reply("after"), { kind: "cancelled" });
   assert.equal((await readHarnessRecord(path)).harnessEnd, undefined);
@@ -1475,4 +1497,67 @@ void test("a repeated cancel acknowledges removal and leaves a different switch 
   assert.ok(held !== undefined);
   assert.deepEqual(harnessResult(await fixture.ask(cancel)), checking);
   assert.deepEqual((await readHarnessRecord(fixture.path)).harnessEnd, held);
+});
+
+void test("an unproven Muse row elsewhere holds the end until its session is known", async context => {
+  let birth = 100;
+  let state: MuseSessionState = { kind: "unproven" };
+  const otherMuse = { ...agent, agent: "muse", agent_status: "idle", workspace_id: "w1", terminal_id: "other-terminal" } as const;
+  const fixture = await wired(context, { harness: { ...runningHarness(), kind: "muse",
+    birth: () => birth, listRows: () => [withMuseSession(otherMuse, () => state)] } });
+  await recordHarnessTarget(fixture.path, "muse");
+  const request = { ...harnessTarget, process: { pid: process.pid, startedAtMs: 100 } };
+  assert.deepEqual(harnessResult(await fixture.ask({ ...request, step: "close" })), checking);
+  birth = 200;
+  assert.deepEqual(harnessResult(await fixture.ask({ ...request, step: "check" })), checking);
+  state = { kind: "none" };
+  assert.equal(harnessResult(await fixture.ask({ ...request, step: "check" })).kind, "ended");
+});
+
+void test("settled cancel needs a fresh live process reading", async context => {
+  let read: () => number | undefined = () => 100;
+  const fixture = await wired(context, { harness: { ...runningHarness(), birth: () => read() } });
+  await recordHarnessTarget(fixture.path);
+  const request = { ...harnessTarget, process: { pid: process.pid, startedAtMs: 100 } };
+  assert.deepEqual(harnessResult(await fixture.ask({ ...request, step: "close" })), checking);
+  const held = (await readHarnessRecord(fixture.path)).harnessEnd;
+  assert.equal(held?.phase, "settled");
+  for (const birth of [() => 200, () => undefined, () => { throw new Error("fixture process read failed"); }]) {
+    read = birth;
+    assert.deepEqual(harnessResult(await fixture.ask({ ...request, step: "cancel" })), checking);
+    assert.deepEqual((await readHarnessRecord(fixture.path)).harnessEnd, held);
+  }
+  assert.ok(fixture.diagnostics.some(message => message.includes("Harness cancellation process unreadable")));
+});
+
+void test("a harness close cannot use another agent's pane", async context => {
+  const calls: string[] = [];
+  const fixture = await wired(context, { harness: { ...runningHarness(), inspected: method => calls.push(method) } });
+  await recordHarnessTarget(fixture.path);
+  const reply = await fixture.ask({ ...harnessTarget, step: "close", paneId: "w1:p2", process: { pid: process.pid, startedAtMs: 100 } });
+  assert.ok(reply.outcome === "refused");
+  assert.equal(reply.reason.cause, HARNESS_END_REFUSALS.binding);
+  assert.deepEqual(calls, []);
+  assert.equal((await readHarnessRecord(fixture.path)).harnessEnd, undefined);
+});
+
+void test("a harness close rechecks the pane when saving the marker", async context => {
+  let writes = 0;
+  const fixture = await wired(context, { harness: { ...runningHarness(),
+    close: () => { writes += 1; return "ok"; },
+    beforeUpdate: path => rewriteIdentityHints(path, [{ cairnAgentId: harnessTarget.cairnAgentId,
+      lastBoundTerminalId: "moved-terminal", lastBoundPaneId: "w1:p2" }]),
+  } });
+  await recordHarnessTarget(fixture.path);
+  const request = { ...harnessTarget, step: "close", process: { pid: process.pid, startedAtMs: 100 } } as const;
+  assert.deepEqual(harnessResult(await fixture.ask(request)), checking);
+  assert.equal(writes, 0);
+  assert.equal((await readHarnessRecord(fixture.path)).harnessEnd, undefined);
+});
+
+void test("a harness check reports when its marker is missing", async context => {
+  const fixture = await wired(context, { harness: runningHarness() });
+  await recordHarnessTarget(fixture.path);
+  const reply = await fixture.ask({ ...harnessTarget, step: "check", process: { pid: process.pid, startedAtMs: 100 } });
+  assert.deepEqual(harnessResult(reply), { kind: "no-marker" });
 });

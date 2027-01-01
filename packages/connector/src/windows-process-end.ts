@@ -1,4 +1,5 @@
 import { quote, runScript, type ToolRunner } from "@cairn/host-service";
+import { readScriptResult, runInSharedPowerShell, scriptInvocation, withSharedPowerShell } from "@cairn/host-service/windows-powershell";
 import type { ProcessStatusActionResult, ReReadProcessRow } from "@cairn/contract/fleet";
 import { windowsProcessTableRows, type ProcessTableRead } from "./process-table.ts";
 import { parseWindowsProcessTable, windowsStartTime } from "./process-table-rows.ts";
@@ -251,13 +252,23 @@ export async function readWindowsProcessStartedAtMs(pid: number, timeoutMs: numb
 
 export type WindowsProcessEnding = Readonly<{ ended: readonly number[]; failures: readonly string[]; late?: true }>;
 export type WindowsSwitchEnd = Readonly<{ deadlineAtMs: number; connectorPid: number }>;
+type WindowsEndOptions = WindowsSwitchEnd | Readonly<{ drain: true }>;
 
 /**
  * Ends each process whose start time, read through the handle that ends it, still matches; a pid
  * another process has taken is left running. A process that has already exited is a failure here.
  */
-export async function endWindowsProcesses(targets: readonly WindowsProcessIdentity[], options?: WindowsSwitchEnd, runTool?: ToolRunner): Promise<WindowsProcessEnding> {
-  const outcome = await runScript(runTool, END_OPERATION, endScript(targets, options));
+export async function endWindowsProcesses(targets: readonly WindowsProcessIdentity[], options?: WindowsEndOptions, runTool?: ToolRunner): Promise<WindowsProcessEnding> {
+  const drain = options !== undefined && "drain" in options;
+  const script = endScript(targets, options !== undefined && "deadlineAtMs" in options ? options : undefined);
+  const outcome = drain ? await withSharedPowerShell(async () => {
+    const invocation = scriptInvocation(END_OPERATION, script);
+    if ("failure" in invocation) return invocation;
+    const pending = runInSharedPowerShell(END_OPERATION, invocation.script, true);
+    if (pending === undefined) throw new Error("No PowerShell session for process cleanup.");
+    const result = await pending;
+    return "failure" in result ? result : readScriptResult(END_OPERATION, result);
+  }) : await runScript(runTool, END_OPERATION, script);
   if ("failure" in outcome) {
     throw new Error(`${outcome.failure.step}: ${outcome.failure.message}`);
   }

@@ -5,7 +5,7 @@ import {
   AGENT_SWITCH_REFUSALS as WORDS, HARNESS_END_REFUSALS as END_WORDS, type AgentSwitch, type AgentSwitchActionPayload, type AgentSwitchActionResult, type ManagedRoute, type ModelPair, type RawAgentSnapshot, type HarnessEndPayload, type HarnessEndResult,
   type SwitchLaunch,
 } from "@cairn/contract/fleet";
-import { agentKindAcceptsEffort, type AgentPermissionMode } from "@cairn/contract";
+import { agentKindAcceptsEffort, herdrAgentKindFor, type AgentPermissionMode } from "@cairn/contract";
 
 import {
   shownSwitch, type AgentIdentityRecord, type AgentIdentityStoreRead, type CancelSwitchOutcome, type ProcessIdentity,
@@ -588,6 +588,7 @@ export async function endHarnessAgent(payload: HarnessEndPayload, deps: HarnessE
   const update = async (expected: SavedHarnessEnd | undefined, next: SavedHarnessEnd | null) =>
     await deps.update(cairnAgentId, current => isDeepStrictEqual(current.harnessEnd, expected) ? next : undefined);
   const marker = same ? saved : undefined;
+  if (step === "check" && marker === undefined) return { kind: "no-marker" };
 
   if (step === "release" || step === "cancel") {
     return await withdrawHarnessEnd(step, marker, saved, deps, update);
@@ -596,7 +597,7 @@ export async function endHarnessAgent(payload: HarnessEndPayload, deps: HarnessE
   const sending = step === "close" && (marker === undefined || marker.phase === "prepared");
   const next = sending ? await sendHarnessClose(owner, target, switchId, marker, deps, update) : marker;
   if (next === undefined || next.phase === "prepared" || (sending && next.phase === "pending")) return harnessWait(next);
-  return await proveHarnessEnd(target, next, deps, update);
+  return await proveHarnessEnd(target, next, owner.agentKind === "muse", deps, update);
 }
 
 type HarnessEndUpdate = (expected: SavedHarnessEnd, next: SavedHarnessEnd | null) => Promise<boolean>;
@@ -607,7 +608,10 @@ async function withdrawHarnessEnd(step: "release" | "cancel", marker: SavedHarne
   if (saved === undefined) return result;
   if (marker === undefined || marker.phase === "pending") return harnessWait(saved);
   if ((step === "release") !== (marker.phase === "ended")) return harnessWait(marker);
-  if (marker.phase === "settled" && await switchProcessState(marker.target.process, deps) !== "alive") return harnessWait(marker);
+  if (marker.phase === "settled" && await switchProcessState(marker.target.process, deps).catch((error: unknown) => {
+    deps.onError("Harness cancellation process unreadable", error);
+    return "unread";
+  }) !== "alive") return harnessWait(marker);
   deps.assertWanted();
   if (!await update(marker, null)) return harnessWait(marker);
   return result;
@@ -662,12 +666,15 @@ async function sendHarnessClose(owner: AgentIdentityRecord, target: SavedHarness
 }
 
 async function proveHarnessEnd(target: SavedHarnessEnd["target"],
-  marker: SavedHarnessEnd, deps: HarnessEndDependencies,
+  marker: SavedHarnessEnd, muse: boolean, deps: HarnessEndDependencies,
   update: (expected: SavedHarnessEnd, next: SavedHarnessEnd) => Promise<boolean>): Promise<HarnessEndResult> {
   try {
     if (await switchProcessState(target.process, deps) !== "gone") return harnessWait(marker);
     const list = await deps.listAgents();
     if (list.some(row => {
+      if (muse && row.agent === herdrAgentKindFor("muse")) {
+        return row.agent_session === undefined || row.agent_session?.value === target.sessionId;
+      }
       const tuple = listedTuple(row);
       return tuple === undefined ? row.terminal_id === target.terminalId : providerTupleValue(tuple) === target.sessionId;
     })) return harnessWait(marker);
