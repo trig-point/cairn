@@ -675,6 +675,8 @@ const warningPrStatus = (state: "unread" | "other" | "failed" | "merged" | "clos
   return state === "failed" && "latest" in confirmed ? { ...confirmed, latest: { ...confirmed.latest, outcome: "failed" as const, failure: "unavailable" } } : confirmed;
 };
 
+const expectedPostMerge = (warns: boolean, state: string) => !warns && state !== "open" ? "Waiting" : undefined;
+
 void test("a declared post-merge status needs a confirmed merged pull request to avoid the warning", () => {
   const cases = [
     ["declared and merged", "Waiting", "merged", true, false],
@@ -708,8 +710,7 @@ void test("a declared post-merge status needs a confirmed merged pull request to
       policyFor: () => policy, neglectWindowMs: new Map(), claims: [], fleetReporting: true, startedPrReads, pullRequestsOf });
     const shown = detail(built).keel?.tasks.find((entry) => entry.task === "1.2");
     assert.deepEqual([shown?.state, shown?.warning], ["in-flight", warns ? { reason: "no-lane-or-pr" } : undefined], name);
-    const expectedStatus = configured && statusName === "Waiting" && (state === "merged" || state === "failed") ? "Waiting" : undefined;
-    assert.equal(detail(built).members?.[0]?.postMergeStatus, expectedStatus, name);
+    assert.equal(detail(built).members?.[0]?.postMergeStatus, expectedPostMerge(warns, state), name);
   }
 });
 

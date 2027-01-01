@@ -62,7 +62,7 @@ void test("unclaimed merged tickets follow declared status order and keep their 
   const html = render(detail);
   assert.deepEqual(lanes(html), [assignment.lane.name, "No lane", "Pending deploy", "Verifying"]);
   assert.deepEqual(rowKeys(html), ["TEST-4", "TEST-3", "TEST-2", "TEST-1"]);
-  const pending = { ...waiting, pullRequests: [{ prRef: { connectionId: "github", externalId: "example/project#1" }, name: "example/project#1", url: "https://github.com/example/project/pull/1", state: "open" as const, draft: false, checks: "pending" as const }] };
+  const pending = { ...waiting, pullRequests: [{ prRef: { connectionId: "github", externalId: "example/project#1" }, name: "example/project#1", url: `https://${GITHUB_HOST}/example/project/pull/1`, state: "open" as const, draft: false, checks: "pending" as const }] };
   assert.match(row(render({ ...detail, members: [pending], assignments: [] }), "TEST-2"), /In CI/u);
   const failed = { ...pending, pullRequests: pending.pullRequests.map((pull) => ({ ...pull, checks: "failed" as const })) };
   assert.match(row(render({ ...detail, members: [failed], assignments: [] }), "TEST-2"), /CI failed/u);
