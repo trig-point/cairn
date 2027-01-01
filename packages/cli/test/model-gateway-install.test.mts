@@ -75,8 +75,6 @@ import { hash } from "bcryptjs";
 import { ConfigPublicationError, nodeConfigWriteOperations, writeConfigFileAtomically } from "@cairn/contract/config-writer";
 
 /** Most cases run a gateway whose owner named no image; the setting is required of production callers. */
-const standardUser = () => Promise.resolve({ exitCode: 0, stdout: "False", stderr: "" });
-
 type Unnamed<Inputs> = Omit<Inputs, "codexGatewayImage" | "askForSignIn"> & Readonly<{ codexGatewayImage?: string; askForSignIn?: boolean }>;
 const installModelGatewayProduction = (inputs: Unnamed<Parameters<typeof installResources>[0]>) => installResources({ codexGatewayImage: undefined, askForSignIn: true, ...inputs });
 const checkModelGatewayResources = (inputs: Unnamed<Parameters<typeof checkResources>[0]>) => checkResources({ codexGatewayImage: undefined, askForSignIn: true, ...inputs });
@@ -3189,7 +3187,7 @@ void test("setup install does not report a gateway installed while CLIProxyAPI c
     let installs = 0;
     for (const run of [1, 2]) {
       const lines: string[] = [];
-      const exit = await runSetupCommand(["install", "--answers", answersPath], { windowsTokenRunner: standardUser, docker: adapter, environment, platform: context.platform, repositoryRoot, isTTY: true,
+      const exit = await runSetupCommand(["install", "--answers", answersPath], { docker: adapter, environment, platform: context.platform, repositoryRoot, isTTY: true,
         print: (line) => { lines.push(line); }, prompt: () => Promise.resolve(""),
         partSteps: [{ part: "install", step: { id: "host-install", applies: () => true,
           check: (step) => checkSetupHost(setupHostRequest(step.answers, undefined), { ...context, servicePrefix: HOST_INSTALL_SERVICE_PREFIX }, new AbortController().signal),

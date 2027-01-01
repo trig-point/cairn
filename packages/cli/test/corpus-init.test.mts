@@ -222,7 +222,7 @@ void test("setup leaves an installed v1 corpus and its receipt unchanged and ref
   finally { client.dispose(); }
   const windows = await runHostInstall({ role: "host", nodeId: NODE_ID, overwrite: false }, {
     repositoryRoot: context.repositoryRoot, environment: { ...environment, USERPROFILE: fixture.home }, platform: "win32", runningNodeVersion: process.version, docker: ABSENT_DOCKER,
-    host: { legacySetup, windowsTokenRunner: () => Promise.resolve({ exitCode: 0, stdout: "False", stderr: "" }),
+    host: { legacySetup,
       privatePublication: () => assert.fail("Windows directory security escaped preflight") },
   }, "configuration");
   assert.deepEqual(windows, { status: "refused", reason: LEGACY_CORPUS_CHANGED });

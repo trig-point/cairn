@@ -60,7 +60,7 @@ Setup prints the join address once: at the end, or before waiting for a gateway 
 
 ## Run and check
 
-Use the macOS shell on a Mac and a local, normal PowerShell on Windows. In PowerShell, check `$LASTEXITCODE` after each native command.
+Use the macOS shell on a Mac and a local PowerShell on Windows. In PowerShell, check `$LASTEXITCODE` after each native command.
 
 For any failure or unexpected output, stop. Report the step, the exit code and the redacted error, and wait for the person to say it's fixed before you run the command again. Don't skip checks, make up commands, loosen permissions, or turn off TLS, SSH host key checks or Cloudflare Access. Don't uninstall, revoke, back up or upgrade during the install.
 

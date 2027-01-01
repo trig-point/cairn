@@ -255,7 +255,7 @@ export function createSetupMemberRuntime(context: SetupDockerContext, bootstrap 
     const tool = { ...context, signal, architecture: process.arch };
     const runTool = createSetupCommandRunner(tool);
     return { ...supplied, member: { ...supplied.member, signal, runTool, recoveryTool: uncancelledRunner(tool),
-      windows: { tokenRunner: runTool }, keyRunner: args => runTool("ssh-keygen", args),
+      keyRunner: args => runTool("ssh-keygen", args),
       resolveCli: createSetupCliResolver(tool, context.answers.agents) } };
   };
   return {

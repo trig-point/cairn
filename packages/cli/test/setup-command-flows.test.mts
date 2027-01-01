@@ -31,7 +31,6 @@ import { recordFirstHost, recordOpenMove, writeHostFault } from "@cairn/contract
 import { endMoveByHand } from "@cairn/contract/program-run";
 import { treeBytes } from "./host-install-fixture.mts";
 import { checkSetupPrerequisites } from "../src/setup-prerequisite-runtime.ts";
-import { createSetupToolRuntime } from "../src/setup-tool-runtime.ts";
 import { windowsChildVariables } from "@cairn/host-service/windows-child-environment";
 import { HERDR_MANUAL_RESUME_EXIT_CODE } from "@cairn/contract/config-values";
 import { LOCAL_SIGN_IN_CODE_PATH, LOCAL_SIGN_IN_PAGE_PATH, PERSON_CHECK_FILE_NAME, PERSON_CHECK_LATCH_FILE_NAME, PERSON_CHECK_SETUP_MS } from "@cairn/contract";
@@ -73,8 +72,6 @@ const { runSetupCommand } = await import("../src/setup-command.ts");
 // No real question to the host, which starts PowerShell on Windows; the case about the line passes its own.
 const OFFLINE = { docker: ABSENT_DOCKER, recordSetUp: () => Promise.resolve({ state: "not-read" as const }),
   resolveAgentCli: (command: string) => Promise.resolve({ found: false as const, command, absent: true as const, detail: "fixture CLI absent" }) };
-const standardUser = () => Promise.resolve({ exitCode: 0, stdout: "False", stderr: "" });
-const elevatedUser = () => Promise.resolve({ exitCode: 0, stdout: "True", stderr: "" });
 const recorded = JSON.parse(await readFile(new URL("./fixtures/setup-cloudflare/resources.json", import.meta.url), "utf8")) as {
   testInputs: { uplinkUrl: string; corpusRepository: string };
   zone: { name: string }; dns: { name: string }; policy: { include: { email: { email: string } }[] };
@@ -142,23 +139,6 @@ await test("setup refuses a malformed kept manifest before asking or writing", a
   await assert.rejects(access(resolveSetupLockPath(environment)), { code: "ENOENT" });
   assert.equal(await readFile(join(folder, "kept.json"), "utf8"), manifest);
 });
-await test("an elevated Windows setup refuses before a tool on Path is started", async context => {
-  const root = await realpath(await darwinPrivateTempDirectory(join(tmpdir(), "setup-elevated-")));
-  context.after(() => { afterSteps = undefined; return rm(root, { recursive: true, force: true }); });
-  const windows = process.platform === "win32", started = join(root, "started"), file = join(root, "answers.json");
-  await writeFile(join(root, windows ? "herdr.cmd" : "herdr"), windows ? `@echo off\r\ntype nul > "${started}"\r\n` : `#!/bin/sh\n: > '${started}'\n`, { mode: 0o700 });
-  await writeFile(file, JSON.stringify({ confirmed: true, answers: { version: 1, role: "member", nodeId: "member", agents: ["codex"], gatewayKinds: [],
-    destination: { hostNodeId: "host", uplinkUrl: "wss://127.0.0.1/connector", reviewResearchHost: "host", modelGatewayMachine: null } } }), { mode: 0o600 });
-  // Were setup to get as far as its steps, this is the version read the tool step makes of a herdr found on Path.
-  afterSteps = async () => { await createSetupToolRuntime({ platform: process.platform, architecture: process.arch, signal: new AbortController().signal,
-    environment: { PATH: root, SystemRoot: process.env.SystemRoot } }).version(join(root, windows ? "herdr.cmd" : "herdr")); };
-  const lines: string[] = [];
-  const exitCode = await runSetupCommand(["--answers", file], { ...OFFLINE, environment: { HOME: root, USERPROFILE: root, LOCALAPPDATA: join(root, "data") },
-    platform: "win32", windowsTokenRunner: elevatedUser, repositoryRoot: root, steps: [], print: line => lines.push(line) });
-  await assert.rejects(access(started), { code: "ENOENT" });
-  assert.deepEqual(lines, ["Run setup in a non-admin terminal"]);
-  assert.equal(exitCode, 1);
-});
 
 await test("Windows setup acquires its shared lock using the canonical home", async context => {
   const root = await darwinPrivateTempDirectory(join(tmpdir(), "setup-home-"));
@@ -173,10 +153,10 @@ await test("Windows setup acquires its shared lock using the canonical home", as
   const lines: string[] = [];
   try {
     assert.equal(await runSetupCommand(["--answers", file], { ...OFFLINE, environment: { HOME: alias, USERPROFILE: home, LOCALAPPDATA: join(root, "data") },
-      platform: "win32", windowsTokenRunner: standardUser, repositoryRoot: root, steps: [], print: line => lines.push(line) }), 0, lines.join("\n"));
+      platform: "win32", repositoryRoot: root, steps: [], print: line => lines.push(line) }), 0, lines.join("\n"));
     lines.length = 0;
     await runSetupCommand(["check"], { ...OFFLINE, environment: { HOME: alias, USERPROFILE: home, LOCALAPPDATA: join(root, "data") },
-      platform: "win32", windowsTokenRunner: elevatedUser, repositoryRoot: root, print: line => lines.push(line) });
+      platform: "win32", repositoryRoot: root, print: line => lines.push(line) });
     assert.deepEqual(lines, ["check: Run this in a terminal, or add --machine-only."]);
   } finally { verifyRealSetupLock = false; }
 });
@@ -189,7 +169,7 @@ await test("setup refuses kept gateways before the first question, and writes no
   await mkdir(join(root, ".kept-model-gateways"), { mode: 0o700 });
   const lines: string[] = [], questions: string[] = [];
   const docker = { ...ABSENT_DOCKER, run: () => assert.fail("An incomplete kept folder must refuse before Docker") };
-  assert.equal(await runSetupCommand([], { docker, environment, platform: process.platform, windowsTokenRunner: standardUser, repositoryRoot: root, isTTY: true,
+  assert.equal(await runSetupCommand([], { docker, environment, platform: process.platform, repositoryRoot: root, isTTY: true,
     print: (line: string) => lines.push(line), prompt: (question: string) => { questions.push(question); throw new Error("first question reached"); } }), 1, lines.join("\n"));
   assert.deepEqual(questions, []);
   assert.ok(lines.some(line => line.startsWith("Nothing changed. ") && line.includes("holds kept model gateways.")), lines.join("\n"));
@@ -210,7 +190,7 @@ await test("setup refuses older corpus leftovers before questions and resumes it
   await writeFile(paths.corpusBootstrapPath, older, { mode: 0o600 });
   const lines: string[] = [];
   const questions: string[] = [];
-  const options = { ...OFFLINE, environment, platform: process.platform, windowsTokenRunner: standardUser, repositoryRoot: root, isTTY: true,
+  const options = { ...OFFLINE, environment, platform: process.platform, repositoryRoot: root, isTTY: true,
     print: (line: string) => lines.push(line), prompt: (question: string) => { questions.push(question); throw new Error("first question reached"); } };
   for (const platform of ["darwin", "win32"] as const) assert.equal(await runSetupCommand([], { ...options, platform }), 1);
   assert.deepEqual([...questions], []);
@@ -432,7 +412,7 @@ for (const role of ["host", "member"] as const) for (const platform of ["darwin"
     observed = [];
     const lines: string[] = [];
     const environment = { ...madeUpEnvironment(root), ...(platform === "win32" ? { ...await setupGitConfig(root), USERPROFILE: root } : {}), CAIRN_CHECKED_PREREQUISITES: JSON.stringify({ agents: ["codex"], gateway: false }), HOME: root, XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "state"), ...windowsChildVariables(process.env) };
-    const options = { ...OFFLINE, environment, platform, windowsTokenRunner: standardUser, repositoryRoot: root, print: (line: string) => { lines.push(line); } };
+    const options = { ...OFFLINE, environment, platform, repositoryRoot: root, print: (line: string) => { lines.push(line); } };
     if (role === "host" && platform === "darwin") {
       await saveSetupSelection({ role, nodeId: "old", agents: ["codex"], modelGatewayMachine: null }, environment, process.platform);
       afterSteps = async (steps, setupContext) => {
@@ -1140,7 +1120,7 @@ await test("setup runs every later step when an agent is left out, then ends wit
   runEverySetupStep = true;
   context.after(() => { runEverySetupStep = false; });
   assert.equal(await runSetupCommand(["--answers", file], { ...OFFLINE, environment: { HOME: root, USERPROFILE: root, LOCALAPPDATA: join(root, "data") },
-    platform: process.platform, windowsTokenRunner: standardUser, repositoryRoot: root, steps: [step("first", true), step("later", false)], print: line => lines.push(line) }), 5, lines.join("\n"));
+    platform: process.platform, repositoryRoot: root, steps: [step("first", true), step("later", false)], print: line => lines.push(line) }), 5, lines.join("\n"));
   assert.deepEqual(ran, ["first", "later"]);
   assert.equal(lines.at(-1), "1 agent needs a manual resume.");
 }));

@@ -212,7 +212,7 @@ Full CI on a pull request or bundle pulls them into Windows when it changes a li
 
 ### Install checks
 
-`install-hosted.yml` runs daily and by hand. It picks the newest published build and installs it on a fresh GitHub-hosted macOS machine and a fresh GitHub-hosted Windows machine, with no secrets. The macOS run fetches the published bootstrap and runtime, installs with the public installer, sets up, checks local health, uninstalls and checks that nothing is left. The Windows runner is elevated, so it runs only the fetch and a check that the installer refuses an elevated session; the other stages are reported as not tested. A last job writes one line per stage.
+`install-hosted.yml` runs daily and by hand. It picks the newest published build and installs it on a fresh GitHub-hosted macOS machine and a fresh GitHub-hosted Windows machine, with no secrets. The macOS run fetches the published bootstrap and runtime, installs with the public installer, sets up, checks local health, uninstalls and checks that nothing is left. The Windows runner runs the fetch and reports the remaining stages as not tested. A last job writes one line per stage.
 
 The private repository `trig-point/cairn-install-ops` runs the replica installs: a Windows machine with a Hyper-V guest and a Mac with a guest virtual machine. Each installs the published build into a clean guest, sets up, checks the result and uninstalls.
 

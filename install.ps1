@@ -24,11 +24,6 @@ function Write-StageTiming([string]$name) {
     }
     $script:stageStart = $now
 }
-$identity = [Security.Principal.WindowsIdentity]::GetCurrent()
-$principal = New-Object Security.Principal.WindowsPrincipal($identity)
-if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
-    throw 'Open a normal PowerShell window and rerun.'
-}
 if (-not [IO.Path]::IsPathRooted($env:LOCALAPPDATA)) { throw 'LOCALAPPDATA must be absolute.' }
 $entry = Join-Path $PSScriptRoot 'scripts\bootstrap-tools.mts'
 if (-not (Test-Path -LiteralPath $entry -PathType Leaf)) { throw 'Extract the whole Cairn ZIP first.' }

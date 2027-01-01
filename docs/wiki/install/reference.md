@@ -683,7 +683,7 @@ On a member, run the installer and name the older release. It moves back the ser
    sh install.sh --downloads "$(cat scripts/bootstrap-downloads-url.txt)" --ref <SHA>
    ```
 
-   Windows, in a non-elevated PowerShell window:
+   Windows, in a PowerShell window:
 
    ```powershell
    powershell -ExecutionPolicy Bypass -File .\install.ps1 --downloads (Get-Content scripts\bootstrap-downloads-url.txt) --ref <SHA>

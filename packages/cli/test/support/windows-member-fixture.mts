@@ -139,9 +139,9 @@ export function fakeTaskScheduler(control: TaskControls = {}) {
   return { manager, tasks, specs, loaded, stopped, disabled, held, failingStarts, alteredHosts, operations };
 }
 
-type WindowsMemberOptions = Readonly<{ missing?: readonly string[]; agy?: boolean; elevated?: boolean; realPathCheck?: boolean }>;
+type WindowsMemberOptions = Readonly<{ missing?: readonly string[]; agy?: boolean; realPathCheck?: boolean }>;
 
-export async function windowsMember(fixture: Fixture, { missing = [], agy = false, elevated = false, realPathCheck = false }: WindowsMemberOptions = {}) {
+export async function windowsMember(fixture: Fixture, { missing = [], agy = false, realPathCheck = false }: WindowsMemberOptions = {}) {
   const tools = join(fixture.root, "tools");
   await mkdir(tools);
   for (const program of ["herdr.exe", "codex", "codex.exe", "claude"].filter((name) => !missing.includes(name) && !(name === "codex.exe" && missing.includes("codex")))) {
@@ -152,7 +152,6 @@ export async function windowsMember(fixture: Fixture, { missing = [], agy = fals
     ? { found: false, command, absent: true, detail: "not on PATH" }
     : { found: true, command, directory: tools });
   const secured: Array<Readonly<{ scope: string; credentialExisted: boolean }>> = [];
-  const tokenProbes: string[] = [];
   const commits: string[] = [];
   const writeOperations: WindowsPrivateWriteOperations = {
     ...nodeConfigWriteOperations,
@@ -182,7 +181,6 @@ export async function windowsMember(fixture: Fixture, { missing = [], agy = fals
       manager: scheduler.manager,
       resolveCli,
       windows: {
-        tokenRunner: (program) => { tokenProbes.push(program); return Promise.resolve({ exitCode: 0, stdout: elevated ? "True\r\n" : "False\r\n", stderr: "" }); },
         privatePublication: async (paths, scope = "all") => {
           secured.push({ scope, credentialExisted: existsSync(paths.credentialPath) });
           const directories = scope === "lock" ? [dirname(paths.lockPath)] : [paths.cairnState, paths.logDirectory, dirname(paths.configPath), dirname(paths.credentialPath), dirname(paths.keyPath), dirname(paths.recordPath)];
@@ -201,7 +199,7 @@ export async function windowsMember(fixture: Fixture, { missing = [], agy = fals
       },
     },
   };
-  return { context, scheduler, secured, tokenProbes, commits, control };
+  return { context, scheduler, secured, commits, control };
 }
 
 /** Stands in for the Windows private folder writer, which needs PowerShell: records each call, then creates the folders. */

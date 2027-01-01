@@ -122,7 +122,6 @@ async function fixture(root: string) {
   const context: InstallContext = { docker: ABSENT_DOCKER, environment, platform: "win32", repositoryRoot, runningNodeVersion: "v22.23.4", print: () => {},
     writeOperations: nodeConfigWriteOperations,
     host: { manager, nodeProgram, releaseDigest: () => "a".repeat(64), connectorDigest: () => "b".repeat(64), privatePublication: () => Promise.resolve(),
-      windowsTokenRunner: () => Promise.resolve({ exitCode: 0, stdout: "False\r\n", stderr: "" }),
       resolveCli: (command) => Promise.resolve({ found: true, command, directory: dirname(nodeProgram) }) },
     hostAdmission: { snapshot: () => Promise.resolve({ kind: "present", snapshot: { generation: 7, admitted: [], revokedHashes: [] } }),
       taskProcesses: () => Promise.resolve(processHeld ? { job: "present", processes: [] } : { job: "absent" }) },

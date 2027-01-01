@@ -39,8 +39,6 @@ import { SETUP_CLOUDFLARE_API } from "@cairn/contract/config";
 import { secureWindowsDirectories, takePrivateRunLock } from "@cairn/host-service";
 import { finishTests, test } from "./support/shared-test-powershell.mts";
 
-const standardUser = () => Promise.resolve({ exitCode: 0, stdout: "False", stderr: "" });
-
 const modeQuestion = "Where will you use Cairn? (1. Only on this computer, 2. With a web address)";
 const webNames = { domain: "example.test", browserHostname: "browser.example.test", uplinkHostname: "uplink.example.test", allowedEmail: "tester@example.test" };
 const host: SetupAnswers = { version: 1, role: "host", hostMode: "web-address", nodeId: "host", agents: ["claude"], gatewayKinds: ["codex"],
@@ -67,7 +65,7 @@ async function fixture(context: TestContext) {
       : url.pathname.endsWith("/zones") ? [{ id: "b".repeat(32), name: "example.test", account: { id: "c".repeat(32) }, status: "active", type: "full" }] : [];
     return Promise.resolve(Response.json({ success: true, errors: [], result }));
   };
-  const options = { readSecret: () => Promise.resolve(Buffer.from("test".repeat(10))), environment, platform: process.platform, windowsTokenRunner: standardUser, repositoryRoot: root, print: (line: string) => lines.push(line), isTTY: true, steps: [], docker: ABSENT_DOCKER,
+  const options = { readSecret: () => Promise.resolve(Buffer.from("test".repeat(10))), environment, platform: process.platform, repositoryRoot: root, print: (line: string) => lines.push(line), isTTY: true, steps: [], docker: ABSENT_DOCKER,
     resolveAgentCli: allAgentsInstalled,
     readSavedKeys: () => Promise.resolve({ github: "saved", linear: "saved" } as const) };
   // Windows reads the answers document only from a directory with a protected ACL.
@@ -417,7 +415,7 @@ await test(`${stop} at the early Cloudflare token prompt exits 130 without savin
   const original = Object.getOwnPropertyDescriptor(process, "stdin")!;
   Object.defineProperty(process, "stdin", { configurable: true, value: terminal });
   context.after(() => { Object.defineProperty(process, "stdin", original); terminal.destroy(); });
-  const options = { environment: input.environment, platform: process.platform, windowsTokenRunner: standardUser, repositoryRoot: input.root,
+  const options = { environment: input.environment, platform: process.platform, repositoryRoot: input.root,
     print: input.options.print, isTTY: true, steps: [], docker: ABSENT_DOCKER };
   globalThis.fetch = assert.fail;
   const selection = { role: "host", nodeId: "host", agents: ["claude"], gatewayKinds: [], modelGatewayMachine: null };

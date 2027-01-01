@@ -724,8 +724,8 @@
     "reason": "powershell: catch without a binding."
   },
   "packages/cli/src/windows-host-principal.ts": {
-    "count": 3,
-    "reason": "runTokenProbe: caught error not rethrown, returned or recorded; normalizedFields: catch without a binding; pipePath: catch without a binding."
+    "count": 2,
+    "reason": "normalizedFields: catch without a binding; pipePath: catch without a binding."
   },
   "packages/connector/src/actions/codex-hook-trust.ts": {
     "count": 2,

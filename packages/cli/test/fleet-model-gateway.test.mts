@@ -34,8 +34,6 @@ import { runInstall, runInstallCommand, runMemberInstall, type InstallContext, t
 import { fixtureInstallPlatform, prepareHostFixture } from "./host-install-fixture.mts";
 import { agentDesk, memberFixture, memberRequest, SteppedAdmissionClock } from "./member-install-fixture.mts";
 
-const standardUser = () => Promise.resolve({ exitCode: 0, stdout: "False", stderr: "" });
-
 const CA = await readFile(new URL("./fixtures/gateway-ca.pem", import.meta.url), "utf8");
 const LEAF = await readFile(new URL("./fixtures/gateway-leaf.pem", import.meta.url), "utf8");
 function normalizedCaBundle(pem: string): string {
@@ -166,7 +164,7 @@ async function setupUpgrade(host: HostSandbox, argumentsList: readonly string[] 
   const context = stopsAt === undefined ? host.context : onHostGateway(host);
   const lines: string[] = [];
   let outcome: Awaited<ReturnType<typeof runInstall>> | undefined;
-  const exit = await runSetupCommand(["install", ...argumentsList], { resolveAgentCli: fixtureAgentResolution, windowsTokenRunner: standardUser, docker: host.docker.adapter, environment: host.context.environment,
+  const exit = await runSetupCommand(["install", ...argumentsList], { resolveAgentCli: fixtureAgentResolution, docker: host.docker.adapter, environment: host.context.environment,
     platform: host.context.platform, repositoryRoot: host.context.repositoryRoot, isTTY: true, print: (line) => { lines.push(line); },
     prompt: (question) => { lines.push(`? ${question}`); return Promise.resolve(Object.entries({ ...typed, ...replies }).find(([start]) => question.startsWith(start))?.[1] ?? ""); },
     partSteps: [{ part: "install", step: { id: "host-install", applies: () => true,
@@ -380,7 +378,7 @@ for (const { fault, recorded, docker, skip } of [
   const lines: string[] = [];
   const replies = { ...typed, "Gateway machine": "host-node" };
   let runs = 0;
-  const exit = await runSetupCommand(["install"], { resolveAgentCli: fixtureAgentResolution, windowsTokenRunner: standardUser, docker: host.docker.adapter, environment: host.context.environment,
+  const exit = await runSetupCommand(["install"], { resolveAgentCli: fixtureAgentResolution, docker: host.docker.adapter, environment: host.context.environment,
     platform: host.context.platform, repositoryRoot: host.context.repositoryRoot, isTTY: true, print: (line) => { lines.push(line); },
     prompt: (question) => Promise.resolve(Object.entries(replies).find(([start]) => question.startsWith(start))?.[1] ?? ""),
     partSteps: [{ part: "install", step: { id: "host-install", applies: () => true,
