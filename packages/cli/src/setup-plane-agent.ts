@@ -269,7 +269,7 @@ async function readPage(plane: PlaneConnection, target: Target & { sessionId: st
 
 // A read refusal does not confirm output; only the sidecar's transient read failures are retried.
 function transientRead(page: ServerMessage): boolean {
-  return page.type === "error" && (page.code === "too-soon" || page.code === "feed-unavailable");
+  return page.type === "error" && (page.code === "too-soon" || page.code === "feed-unavailable" || page.code === "machine-not-connected");
 }
 
 // A machine that dropped off keeps the plane's code, so the caller can tell it from a reply that never came.
@@ -305,6 +305,7 @@ async function readReply(plane: PlaneConnection, target: Target, kind: SetupFina
   signal: AbortSignal, wait: (signal: AbortSignal) => Promise<void>, evidence: ServerMessage[]): Promise<ServerMessage> {
   if (target.sessionId === null) throw new Error("Agent has no session.");
   let lastError: string | undefined;
+  let disconnected = false;
   try {
     for (;;) {
       signal.throwIfAborted();
@@ -318,11 +319,19 @@ async function readReply(plane: PlaneConnection, target: Target, kind: SetupFina
         const detail = `error ${page.code}: ${page.message}`;
         if (!transientRead(page)) throw readRefusal(page);
         lastError = detail;
-      } else if (matched) return page;
+        disconnected = page.code === "feed-unavailable" || page.code === "machine-not-connected";
+      } else {
+        disconnected = false;
+        if (matched) return page;
+      }
       await wait(signal);
     }
   } catch (error) {
     // eslint-disable-next-line preserve-caught-error -- readReply keeps vendor causes out of the public diagnostic.
+    if (signal.aborted && disconnected) {
+      const agent = plane.history().findLast((message): message is AgentStateMessage => message.type === "agent.state" && sameTarget(message, target));
+      throw new SetupCheckFailure("uncertain", "machine-not-connected", `Machine ${target.nodeId} is not connected. ${agent?.name ?? target.agentId} may still be running.`);
+    }
     if (signal.aborted && lastError !== undefined) throw new Error(`${error instanceof Error ? error.message : "Reply deadline expired"}; last reply read answered ${lastError}`);
     throw error;
   }
