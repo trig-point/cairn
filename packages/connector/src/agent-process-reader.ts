@@ -4,7 +4,7 @@ import { windowsCommandLineArguments } from "@cairn/host-service";
 
 import type { AgentIdentityStoreRead, ProcessIdentity } from "./agent-identities.ts";
 import { hasReadableLaunch, listedTuple, type ProcessReading } from "./agent-identity-binder.ts";
-import { museInFront } from "./muse-sessions.ts";
+import { museInFront } from "./muse-foreground.ts";
 import { agentProcessId } from "./launch-readback.ts";
 import { bypassLaunchFlags } from "./actions/bypass-launch-flags.ts";
 import { paneProcessInfoFrom } from "./process-capture.ts";

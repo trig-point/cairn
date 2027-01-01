@@ -1,20 +1,22 @@
 import { readFileSync, statSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { basename, join } from "node:path";
+import { join } from "node:path";
 import type { DaemonFeedSource, RawFeedEvent } from "@cairn/contract/fleet";
 import { isResumeSessionId } from "@cairn/contract";
 import { HerdrDaemonClient } from "@cairn/herdr-client";
 
 import { isProcessAlive } from "./claude-session-status.ts";
-import { processSubtree, readHeldConversations, readProcessParents, type GeminiLockOptions, type WindowsMuseLock } from "./gemini-lock.ts";
+import { readHeldConversations, type GeminiLockOptions, type WindowsMuseLock } from "./gemini-lock.ts";
 import { GeminiSessionSync } from "./gemini-session-sync.ts";
+import { MUSE_PROGRAM, museInFront } from "./muse-foreground.ts";
 import { resolveMuseHome } from "./muse-session-launch.ts";
 import { withMuseSession, type MuseSessionState } from "./muse-session-stamp.ts";
 import { paneProcessInfoFrom } from "./process-capture.ts";
 import { windowsMuseIdentity, type ProcessTableRow } from "./process-table-rows.ts";
 
-const MUSE_PROGRAM = /^muse-bin-/u;
+export { museInFront } from "./muse-foreground.ts";
+
 const WINDOWS_MUSE_ANSWER_AGE_MS = 10_000;
 
 /** Where Muse keeps one registry file per conversation, held open by the muse-bin that is in it. */
@@ -204,31 +206,6 @@ export class MuseSessions {
       subscribe: (listener, lifecycle) => source.subscribe((event) => { listener(this.shown(event)); }, lifecycle),
     };
   }
-}
-
-/** The muse-bin in front of the pane, which is not always its group's leader. */
-export async function museInFront(processInfo: unknown, options: GeminiLockOptions): Promise<number | undefined> {
-  const processes = (processInfo as { foreground_processes?: unknown } | undefined)?.foreground_processes;
-  if (!Array.isArray(processes) || processes.some((entry: unknown) => {
-    if (typeof entry !== "object" || entry === null) return true;
-    const { argv, pid } = entry as { argv?: unknown; pid?: unknown };
-    return !Array.isArray(argv) || typeof argv[0] !== "string"
-      || typeof pid !== "number" || !Number.isSafeInteger(pid) || pid <= 0;
-  })) {
-    throw new Error("Unreadable pane processes");
-  }
-  const pids = new Set<number>(processes.flatMap((entry: { pid?: unknown; argv?: unknown }) => {
-    const program: unknown = Array.isArray(entry?.argv) ? entry.argv[0] : undefined;
-    return typeof program === "string" && MUSE_PROGRAM.test(basename(program)) && typeof entry.pid === "number"
-      ? [entry.pid] : [];
-  }));
-  if (pids.size <= 1) return pids.values().next().value;
-  const parents = await readProcessParents(options);
-  for (const pid of pids) {
-    const subtree = new Set(processSubtree(pid, parents));
-    if ([...pids].every((foreground) => subtree.has(foreground))) return pid;
-  }
-  throw new Error("Two Muse processes are in front");
 }
 
 type MuseBackOptions = GeminiLockOptions & Readonly<{ dataHome?: string; endpoint?: string }>;
