@@ -1,17 +1,7 @@
 import { z } from "zod";
 import type { PullRequestAgentResultMessage } from "./generated/types.ts";
-import { REVIEW_COMPANIES } from "./review-panel.ts";
 
 export type PullRequestAgentAnswer = Extract<PullRequestAgentResultMessage["result"], { kind: "answer" }>;
-
-const authorCompanies = z.array(z.enum(REVIEW_COMPANIES)).min(1);
-const authorshipReason = z.string().min(1);
-export const pullRequestAuthorshipSchema = z.discriminatedUnion("kind", [
-  z.strictObject({ kind: z.literal("complete"), companies: authorCompanies }),
-  z.strictObject({ kind: z.literal("incomplete"), companies: authorCompanies, reason: authorshipReason }),
-  z.strictObject({ kind: z.literal("not-known"), reason: authorshipReason }),
-]);
-export type PullRequestAuthorship = z.infer<typeof pullRequestAuthorshipSchema>;
 
 export const pullRequestAgentToolInputSchema = z.object({
   number: z.int().positive(),

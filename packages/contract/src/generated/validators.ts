@@ -8,7 +8,7 @@ import {
 } from "../director-inbox.ts";
 import {
   pullRequestAuthorshipSchema,
-} from "../pull-request-agent.ts";
+} from "../pull-request-authorship.ts";
 import {
   mergeCheckAnswerSchema,
   pullVerificationSchema,

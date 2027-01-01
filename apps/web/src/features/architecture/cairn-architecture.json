@@ -899,7 +899,7 @@
       "name": "Tracked work",
       "technology": "TypeScript, webhook listener",
       "description": "Builds the Tracked Work page from Linear and GitHub reads and webhooks. Records pull request verification packets.",
-      "details": "Reads Linear projects, initiatives, tickets and requirements. Follows repository renames. Stores PR bases, reviews, tokens, merges, checks, ready waits, next steps, PR agents, end reasons, ready order and commits. Keeps author companies and ticket author session links in SQLite. Refreshes on loopback webhooks. Directors register projects, set orchestrators and adjust workflow settings. Checks tickets against decisions with local review seats. Batches ticket reads and tells the director if every linked ticket is canceled or missing. Notifies orchestrators and marks lane progress.",
+      "details": "Reads Linear projects, tickets and requirements. Follows repository renames. Stores PR bases, reviews, tokens, merges, checks, ready waits, next steps, PR agents, end reasons, ready order and commits. SQLite keeps model companies and tracks fallback companies and uncertainty per author session. Refreshes on loopback webhooks. Directors register projects, set orchestrators and adjust workflow settings. Checks tickets against decisions with local review seats. Batches ticket reads and reports when all linked tickets are canceled or missing. Notifies orchestrators and marks lane progress.",
       "parent": "sidecar",
       "pointers": [
         {

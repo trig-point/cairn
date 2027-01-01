@@ -110,6 +110,7 @@ function host(context: TestContext) {
     const database = new DatabaseSync(join(directory, "named"));
     watched.push(database);
     database.prepare("DELETE FROM pull_request_author_families WHERE repository = ? AND number = ?").run(REPOSITORY.toLowerCase(), number);
+    database.prepare("DELETE FROM pull_request_author_sessions WHERE repository = ? AND number = ?").run(REPOSITORY.toLowerCase(), number);
   };
   const emptyProject = () => assert.equal(store.register({ projectRef: { connectionId: "linear", externalId: "unread" }, words: "other", tier: "now",
     doneCheck: { kind: "merged-prs" } }).kind, "registered");
@@ -207,6 +208,64 @@ void test("old Muse and Grok company rows are normalized when read", async conte
   restart();
   assert.deepEqual(authors(), ["meta", "xai"]);
   assert.partialDeepStrictEqual(await ask(40, { action: "read" }), { authorship: { kind: "complete", companies: ["meta", "xai"] } });
+});
+
+void test("a model resolves its session's doubt and replaces its program fallback across restart", async context => {
+  const { world, ask, restart, authors } = host(context);
+  const builder = withModel(agent("builder", { ticket: "CAI-1" }), "codex");
+  world.roster = [builder];
+  assert.equal((await ask(1, { action: "opened" }, "builder")).kind, "named");
+  assert.partialDeepStrictEqual(await ask(1, { action: "read" }), { authorship: { kind: "incomplete", companies: ["openai"] } });
+  restart();
+  world.roster = [withModel(builder, "codex", "grok-4.7")];
+  world.listed(NODE);
+  assert.partialDeepStrictEqual(await ask(1, { action: "read" }), { authorship: { kind: "complete", companies: ["xai"] } });
+  world.roster = [builder];
+  world.listed(NODE);
+  world.roster = [];
+  restart();
+  assert.deepEqual(authors(REPOSITORY, 1), ["xai"]);
+  assert.partialDeepStrictEqual(await ask(1, { action: "read" }), { authorship: { kind: "complete", companies: ["xai"] } });
+});
+
+void test("a departed author's doubt survives a new session of the same agent and a host restart", async context => {
+  const { world, ask, restart } = host(context);
+  const builder = withModel(agent("builder", { ticket: "CAI-1" }), "codex");
+  world.roster = [builder];
+  await ask(1, { action: "read" });
+  const successor = withModel(builder, "codex", "grok-4.7");
+  world.roster = [{ ...successor, message: { ...successor.message, sessionId: "another-session", occurrenceId: "another-occurrence" } }];
+  await ask(1, { action: "read" });
+  world.roster = [];
+  restart();
+  world.github = open("merged");
+  assert.partialDeepStrictEqual(await ask(1, { action: "read" }), { authorship: { kind: "incomplete", companies: ["openai", "xai"] } });
+});
+
+void test("resolving one ticket author leaves the other's doubt intact", async context => {
+  const { world, ask, restart } = host(context);
+  const builder = withModel(agent("builder", { ticket: "CAI-1" }), "codex");
+  const other = withModel(agent("other", { ticket: "CAI-1" }), "muse");
+  world.roster = [builder, other];
+  await ask(1, { action: "read" });
+  world.roster = [withModel(builder, "codex", "grok-4.7"), other];
+  world.listed(NODE);
+  restart();
+  assert.partialDeepStrictEqual(await ask(1, { action: "read" }), { authorship: { kind: "incomplete", companies: ["meta", "xai"] } });
+});
+
+void test("an unknown model before a switch keeps authorship incomplete", async context => {
+  const { world, ask, restart } = host(context);
+  const builder = withModel(agent("builder", { ticket: "CAI-1" }), "codex", "grok-4.7");
+  world.roster = [{ ...builder, message: { ...builder.message, agentSwitch: {
+    id: "switch", permissionMode: "default", state: "switched",
+    launch: { from: { model: "unrecognized-model", effort: null }, to: { model: "grok-4.7", effort: null } },
+  } } }];
+  await ask(1, { action: "read" });
+  world.roster = [builder];
+  world.listed(NODE);
+  restart();
+  assert.partialDeepStrictEqual(await ask(1, { action: "read" }), { authorship: { kind: "incomplete", companies: ["xai"] } });
 });
 
 void test("an old Codex program-only row gives an incomplete OpenAI fallback", async context => {

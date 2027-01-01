@@ -7,7 +7,7 @@ import type {
 } from "../director-inbox.ts";
 import type {
   PullRequestAuthorship,
-} from "../pull-request-agent.ts";
+} from "../pull-request-authorship.ts";
 import type {
   MergeCheckAnswer,
   PullVerification,
