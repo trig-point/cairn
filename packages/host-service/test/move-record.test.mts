@@ -5,10 +5,10 @@ import { cp, mkdir, mkdtemp, readFile, realpath, rm, stat, utimes, writeFile } f
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
-import { nodeConfigWriteOperations } from "@cairn/contract/config-writer";
+import { nodeConfigWriteOperations, type ConfigWriteOperations } from "@cairn/contract/config-writer";
 import type { RetryClock } from "@cairn/contract/connect-retry";
 import { resolveHostRecordPaths, saveRecordCopy, type HostRecordEntry } from "@cairn/contract/host-record";
-import { openProgramRun, programRunProgress, programRunSeenAt, readProgramRun, removeProgramRun, resolveProgramRunPath, saveProgramRun } from "@cairn/contract/program-run";
+import { openProgramRun, programRunProgress, programRunSeenAt, readProgramRun, removeProgramRun, resolveProgramRunPath, saveProgramRun, type ProgramRun } from "@cairn/contract/program-run";
 import { continueRoleMove, localRecordCopy, MachineNotReached, recordReceiverKey, roleMoveSteps, type MoveReference, type RecordCopy, type RoleMoveParts } from "../src/move-record.ts";
 import { resolveInstallLockPath, resolveSetupLockPath } from "@cairn/contract/install-config";
 import { withMoveRestartLocks } from "../src/running-install.ts";
@@ -40,7 +40,7 @@ async function put(environment: { HOME: string }, entries: readonly HostRecordEn
 const outcomeOf = async (copy: RecordCopy, { role, number }: MoveReference) => (await copy.read()).find((entry) => entry.role === role && entry.number === number)?.outcome;
 
 /** One move with made-up steps; `log` holds what happened, in order. */
-async function move(home: Awaited<ReturnType<typeof machines>>, names: Machines, options: Readonly<{ offline?: string; failing?: string; newIsLostAt?: string; role?: "host"; number?: number }> = {}) {
+async function move(home: Awaited<ReturnType<typeof machines>>, names: Machines, options: Readonly<{ offline?: string; failing?: string; newIsLostAt?: string; role?: "host"; number?: number; removeSource?: () => Promise<boolean>; holdSource?: true }> = {}) {
   const log: string[] = [];
   const saves: string[] = [];
   const entry = { ...ENTRY, role: options.role ?? ENTRY.role, number: options.number ?? ENTRY.number };
@@ -77,12 +77,13 @@ async function move(home: Awaited<ReturnType<typeof machines>>, names: Machines,
   const step = (name: string): ProgramStep => {
     let isDone = false;
     return { name, isDone: () => Promise.resolve(isDone), undo: async () => { await cutHere(`undo ${name}`); log.push(`undo ${name}`); if (options.newIsLostAt === name) state.offline = "new"; await state.during[`undo ${name}`]?.(); },
-      run: async () => { await cutHere(name); log.push(name); if (name === "stop") state.isOldRunning = false; await state.during[name]?.(); if (state.failing === name) throw new Error(`${name} failed`); isDone = true; } };
+      run: async () => { await cutHere(name); log.push(name); if (name === "stop" || name === "hold-source") state.isOldRunning = false; await state.during[name]?.(); if (state.failing === name) throw new Error(`${name} failed`); isDone = true; } };
   };
   const say = (line: string) => async () => { await cutHere(line); log.push(line); };
   const parts: { -readonly [Key in keyof RoleMoveParts]: RoleMoveParts[Key] } = { copies: { host: copy(names.host), old: copy(names.old), new: copy(names.new) }, reference: entry, entry: () => Promise.resolve(entry),
     prepare: [step("prepare")], isOldRunning: () => Promise.resolve(state.isOldRunning),
-    startOldAgain: async () => { await say("start old again")(); state.isOldRunning = true; }, move: [step("stop"), step("copy")], start: [step("start-new")],
+    startOldAgain: async () => { await say("start old again")(); state.isOldRunning = true; }, move: [step(options.holdSource ? "hold-source" : "stop"), step("copy")], start: [step("start-new")],
+    ...(options.removeSource === undefined ? {} : { removeSource: options.removeSource }),
     isOldGivenUp: () => Promise.resolve(state.isOldGivenUp), forgetPlan: say("forget plan"), report: (line) => log.push(line) };
   const environment = home("program");
   await openProgramRun({ run: "role-move", id: `${entry.role}-${String(entry.number)}`, steps: roleMoveSteps(parts).map(({ name }) => name) }, environment);
@@ -96,8 +97,109 @@ async function move(home: Awaited<ReturnType<typeof machines>>, names: Machines,
     await cut;
     state.cutAt = undefined;
   };
-  return { log, saves, state, parts, home, environment, waitsFor, ahead, cutAt, start: () => continueRoleMove(parts, { environment, clock: quietClock }) };
+  return { log, saves, state, parts, home, environment, waitsFor, ahead, cutAt, start: (operations?: ConfigWriteOperations) =>
+    continueRoleMove(parts, { environment, clock: quietClock, ...(operations === undefined ? {} : { operations }) }) };
 }
+
+async function removalJournal(environment: { HOME: string }) {
+  const reading = await readProgramRun("role-move", environment);
+  assert.equal(reading.kind, "run");
+  return { step: reading.run.steps.find(({ name }) => name === "remove-source")?.state, kept: reading.run.summary?.oldCopyKept };
+}
+
+void test("a returning old gateway receives started before removal and the host saves verified removal", async (context) => {
+  const made = await move(await machines(context), THREE, { holdSource: true, removeSource: async () => {
+    assert.equal(await outcomeOf(made.parts.copies.old, ENTRY), "started");
+    made.log.push("removal verified");
+    return true;
+  } });
+  made.state.during["new: started"] = () => { made.state.offline = THREE.old; return Promise.resolve(); };
+  made.parts.report = (line) => { made.log.push(line); if (line.startsWith("Going on without old:")) made.state.offline = undefined; };
+  assert.equal(await made.start(), "completed");
+  assert.deepEqual(made.log.slice(-7), ["old: started", "removal verified", "start-new", "host: done", "new: done", "old: done", "forget plan"]);
+  assert.deepEqual(await removalJournal(made.environment), { step: "finished", kept: false });
+});
+
+void test("only a silent old gateway with a finished hold is recorded as owed", async (context) => {
+  for (const [condition, holdSource, step, kept, wasAsked] of [
+    ["away", true, "finished", true, false],
+    ["lost during removal", true, "finished", true, true],
+    ["away without hold", undefined, "begun", undefined, false],
+    ["refused", true, "begun", undefined, true],
+    ["unverified", true, "begun", undefined, true],
+    ["unreadable", true, "begun", undefined, false],
+    ["ahead", true, "begun", undefined, false],
+  ] as const) {
+    let asked = 0;
+    const made = await move(await machines(context), THREE, { ...(holdSource === undefined ? {} : { holdSource }), removeSource: () => {
+      asked += 1;
+      return condition === "refused" ? Promise.reject(new Error("Removal refused.")) : Promise.resolve(false);
+    } });
+    if (condition === "lost during removal") {
+      const remove = made.parts.removeSource!;
+      made.parts.removeSource = async (started) => {
+        await remove(started);
+        made.state.offline = THREE.old;
+        throw new MachineNotReached("old not reached while removing");
+      };
+    } else if (condition.startsWith("away")) {
+      made.state.during["new: started"] = () => { made.state.offline = THREE.old; return Promise.resolve(); };
+    } else if (condition === "unreadable") {
+      made.state.during["old: started"] = () => put(made.home(THREE.old), "damaged");
+    } else if (condition === "ahead") {
+      made.state.during["old: started"] = () => put(made.home(THREE.old), [said("started", { machine: "third" })]);
+    }
+    assert.equal(await made.start(), "again", condition);
+    assert.deepEqual(await removalJournal(made.environment), { step, kept }, condition);
+    assert.equal(made.log.includes("start-new"), kept === true, condition);
+    assert.equal(made.log.includes("start old again"), false, condition);
+    assert.equal(asked, wasAsked ? 1 : 0, condition);
+    if (condition === "ahead") {
+      assert.equal((await made.ahead())?.machine, THREE.old);
+      made.state.offline = THREE.old;
+      assert.equal(await made.start(), "again");
+      assert.deepEqual(await removalJournal(made.environment), { step, kept });
+      assert.equal(made.log.includes("start-new"), false);
+    }
+    if (kept === true) assert.ok(made.log.some(line => /old.*removal.*owed/iu.test(line)), condition);
+  }
+});
+
+void test("a retry preserves the removal decision on either side of the journal write", async (context) => {
+  for (const [cut, offline, returning] of [
+    ["before", false, false], ["after", false, false], ["before", true, false], ["after", true, true], ["before", true, true],
+  ] as const) {
+    let asks = 0;
+    const made = await move(await machines(context), THREE, { holdSource: true, removeSource: () => { asks += 1; return Promise.resolve(true); } });
+    if (offline) made.state.during["new: started"] = () => { made.state.offline = THREE.old; return Promise.resolve(); };
+    const journalPath = resolveProgramRunPath("role-move", made.environment);
+    const stopped = new Error("Stopped at removal journal write.");
+    const operations = { ...nodeConfigWriteOperations, commitReplacing: async (from: string, to: string) => {
+      if (to !== journalPath) return nodeConfigWriteOperations.commitReplacing(from, to);
+      const staged = JSON.parse(await readFile(from, "utf8")) as ProgramRun;
+      const finishing = staged.steps.some(({ name, state }) => name === "remove-source" && state === "finished");
+      if (finishing && cut === "before") throw stopped;
+      await nodeConfigWriteOperations.commitReplacing(from, to);
+      if (finishing) throw stopped;
+    } };
+    await assert.rejects(made.start(operations), /Stopped at removal journal write/u);
+    assert.deepEqual(await removalJournal(made.environment), { step: cut === "before" ? "begun" : "finished", kept: cut === "before" ? undefined : offline });
+    assert.equal(made.log.includes("start-new"), false);
+    if (returning) made.state.offline = undefined;
+    assert.equal(await made.start(), offline && !returning ? "again" : "completed");
+    assert.deepEqual(await removalJournal(made.environment), { step: "finished", kept: offline && (!returning || cut === "after") });
+    assert.equal(asks, offline ? Number(returning && cut === "before") : cut === "before" ? 2 : 1);
+    assert.equal(made.log.filter(line => line === "start-new").length, 1);
+    assert.equal(made.log.includes("start old again"), false);
+  }
+});
+
+void test("a host move ignores a gateway source removal callback", async (context) => {
+  const made = await move(await machines(context), OF_HOST, { role: "host", removeSource: () => assert.fail("gateway removal ran for a host move") });
+  assert.equal(await made.start(), "completed");
+  assert.deepEqual(await removalJournal(made.environment), { step: undefined, kept: undefined });
+  assert.deepEqual(made.log, ["prepare", "old: open", "new: open", "stop", "copy", "old: started", "new: started", "start-new", "new: done", "old: done", "forget plan"]);
+});
 
 void test("a move writes open on host, old and new before anything stops, and started on the host before the new machine", async (context) => {
   const three = await move(await machines(context), { host: "host", old: "old", new: "new" });
