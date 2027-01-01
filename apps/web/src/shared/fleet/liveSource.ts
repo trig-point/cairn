@@ -339,12 +339,7 @@ export class LiveFleetSource implements FleetSource {
       this.browserReplay.clear();
       noticeDelay = undefined;
     } else if (currentTransport.state === "live") {
-      const previousPicture = this.heldPicture.size > 0;
-      if (options?.picture === null) { this.heldPicture.clear(); this.browserReplay.clear(); }
-      else this.recordDisplayPicture(options?.picture ?? this.snapshot());
-      if (!previousPicture || options?.picture === null) this.noticeDeadline = this.monotonicNow() + TRANSPORT_NOTICE_DELAY_MS;
-      noticeDelay = this.noticeDeadline !== undefined && this.monotonicNow() >= this.noticeDeadline ? "finished" : "waiting";
-      this.scheduleTransportNotice();
+      noticeDelay = this.beginDisplayDrop(options?.picture);
     }
     this.currentSnapshot = {
       ...this.currentSnapshot,
@@ -360,6 +355,13 @@ export class LiveFleetSource implements FleetSource {
       transport: { state, since, reason: nextReason, ...(nextUpdate === undefined ? {} : { update: nextUpdate }), ...(noticeDelay === undefined ? {} : { noticeDelay }) },
     };
     this.publish();
+  }
+
+  private beginDisplayDrop(picture: FleetSnapshot | null | undefined): "waiting" | "finished" {
+    if (this.heldPicture.size === 0) this.noticeDeadline = this.monotonicNow() + TRANSPORT_NOTICE_DELAY_MS;
+    if (picture !== null) this.recordDisplayPicture(picture ?? this.snapshot());
+    this.scheduleTransportNotice();
+    return this.noticeDeadline !== undefined && this.monotonicNow() >= this.noticeDeadline ? "finished" : "waiting";
   }
 
   private displayPicture(snapshot: FleetSnapshot): FleetPicture {
