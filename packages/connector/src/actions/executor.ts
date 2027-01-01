@@ -36,7 +36,7 @@ import { windowsAgyExecutable, type WindowsAgyResolver } from "../gemini-windows
 import { WINDOWS_GEMINI_PROOF_MS } from "../gemini-agent-proof.ts";
 import { expireGeminiLaunches, geminiLaunchOwner, geminiLaunchQuotable, isRunning, prepareGeminiWindowsLauncher } from "../gemini-windows-launcher.ts";
 import { noAgyUnderShell, type UnroutedGemini, WINDOWS_GEMINI_LIST_PROOF_MS } from "./unrouted-gemini.ts";
-import { AGENT_SWITCH_REFUSALS as SWITCH_WORDS, GATEWAY_ROUTE_LABEL, GEMINI_GATEWAY_ROUTE_LABEL, managedStartForeground, sameManagedRoute, type ManagedStartForeground, type StartLaunchProof,
+import { AGENT_SWITCH_REFUSALS as SWITCH_WORDS, HARNESS_END_REFUSALS as END_WORDS, harnessChildSchema, GATEWAY_ROUTE_LABEL, GEMINI_GATEWAY_ROUTE_LABEL, managedStartForeground, sameManagedRoute, type ManagedStartForeground, type StartLaunchProof,
   type MarkedAgentKind, type ManagedRoute, type ModelPair, type ManagedRoutes, type ManagedStartSettlement } from "@cairn/contract/fleet";
 import type { AgentProcessReader, ProcessReadBounds } from "../agent-process-reader.ts";
 import { PROFILE_BINDING_LIMIT, type AttemptReceipt, type FallbackStartWrite, type LaunchProofTarget, type ProfileLaunchSource, type ReadyProof, type StartAttempts } from "./start-attempts.ts";
@@ -57,9 +57,9 @@ import { readSessionSettingsWithin, SESSION_READ_LIMIT_MS, type SessionSettingsR
 import type { SettingsBypass } from "../claude-settings-launch.ts";
 import { claudeModeArgument, type KeptClaudeMode } from "../claude-mode.ts";
 import { agentProcessId, flagValues, foregroundProcessSummary, geminiProcessPermissionMode, harnessArgv, harnessCwd, programName, settingsFilePath } from "../launch-readback.ts";
-import { modelRefusalWords, runAgentSwitch, settleAgentSwitches, type MissingCancel, type SwitchEndWrites } from "../agent-switch-action.ts";
+import { endHarnessAgent, modelRefusalWords, runAgentSwitch, settleAgentSwitches, type MissingCancel, type SwitchEndWrites } from "../agent-switch-action.ts";
 import type { CancelSwitchOutcome, SavedHarnessEnd, SavedSwitch, SaveSwitchChecks, SaveSwitchOutcome, SwitchedLaunch } from "../agent-identities.ts";
-import type { AgentSwitchActionPayload, AgentSwitchActionResult } from "@cairn/contract/fleet";
+import type { AgentSwitchActionPayload, AgentSwitchActionResult, HarnessEndPayload, HarnessEndResult } from "@cairn/contract/fleet";
 import { markedProcess, nativeLaunchTarget, prepareManagedLauncher, READY_SETTLE_MS, readyRow, retireLauncherAfterExit, shellArguments,
   type LaunchMarker, type PreparedManagedLauncher,
   CLAUDE_SHIM_REMOVES, isForeignWindowsScript, readingPastLaunchShim, unsetStep } from "../managed-pane-launch.ts";
@@ -215,6 +215,7 @@ import type {
   SavedLaunchSettings,
   SessionSettings,
 } from "../agent-identities.ts";
+import { processSubtree } from "../gemini-lock.ts";
 import { holdsHarnessRestart, providerTupleValue, switchOpen } from "../agent-identities.ts";
 import { CodexThreadError, type OpenCodexThread } from "../codex-thread.ts";
 import type { MuseLaunch } from "../muse-launch-env.ts";
@@ -727,6 +728,7 @@ type ActionResult =
   | AppAgentResult
   | AgentSettingsReadResult
   | AgentSwitchActionResult
+  | HarnessEndResult
   | AgentPaidModelReadResult
   | AgentSessionsTokensActionResult
   | BulkMoveHoldResult
@@ -1546,11 +1548,11 @@ export class ActionExecutor {
     this.appAgent = options.appAgent;
     this.supportedActions = new Set(
       (options.supportedActions ?? UPLINK_ACTION_NAMES).filter((actionName) =>
-        actionName !== "agent.harness.end"
-        && (this.appAgent !== undefined || !APP_AGENT_ACTIONS.some(action => action === actionName)) && (actionName !== "review-round.checkpoint" || this.reviewRoundCheckpoint !== undefined)
+        (this.appAgent !== undefined || !APP_AGENT_ACTIONS.some(action => action === actionName)) && (actionName !== "review-round.checkpoint" || this.reviewRoundCheckpoint !== undefined)
         && (actionName !== "review-round.write" || (this.reviewRoundWrite !== undefined && (options.platform ?? process.platform) !== "win32"))
         && (!["agent.start.attempt", "bulk-move.hold"].includes(actionName) || this.startAttempts !== undefined)
         && (!["lane.copy", "lane.copies"].includes(actionName) || this.laneCopies !== undefined)
+        && (actionName !== "agent.harness.end" || (options.identities?.updateHarnessEnd !== undefined && options.startProcessReader !== undefined))
         && (actionName !== "agent.switch" || (options.identities?.saveSwitch !== undefined && options.startProcessReader !== undefined))
         && (!TRANSCRIPT_ACTIONS.has(actionName) || options.transcripts !== undefined)
         && (!GATEWAY_KEY_ACTIONS.has(actionName) || options.gatewayKeys?.serves(actionName as GatewayKeyActionName) === true)
@@ -2177,6 +2179,8 @@ export class ActionExecutor {
         return await this.readResumedSettings(entry, entry.request.payload);
       case "agent.paid-model.read":
         return await this.requestedPaidModel(entry, entry.request.payload);
+      case "agent.harness.end":
+        return await this.executeHarnessEnd(entry, entry.request.payload);
       case "agent.switch":
         return await this.executeAgentSwitch(entry, entry.request.payload);
       case "agent.restarts":
@@ -3154,17 +3158,32 @@ export class ActionExecutor {
    * Herdr's Windows close opens each pane process without terminate rights, so only the console
    * close ends them and a slow one outlives it (CAI-3851). The tree read first is ended by identity.
    */
-  private async closePane(entry: PendingAction, payload: Extract<ConnectorActionRequestFrame, { action: "pane.close" }>["payload"]): Promise<AcceptedActionResult & Readonly<{ processCapture?: PaneProcessesActionResult }>> {
+  private async closePane(entry: PendingAction, payload: Extract<ConnectorActionRequestFrame, { action: "pane.close" }>["payload"],
+    guard?: Readonly<{
+      process: ProcessIdentity;
+      deadline: Deadline;
+      reserve(children: SavedHarnessEnd["children"]): Promise<boolean>;
+      check(): Promise<void>;
+      written(): void;
+    }>): Promise<AcceptedActionResult & Readonly<{ processCapture?: PaneProcessesActionResult }>> {
     const processTable = this.processTable;
     const { paneId, expectedTerminalId } = payload;
     // The tree read below picks processes to end, so a replaced pane is refused before it.
-    if (processTable?.platform === "windows" && expectedTerminalId !== undefined) await this.requireExpectedTerminal(entry, paneId, expectedTerminalId);
-    const { tree, processCapture } = processTable?.platform === "windows"
+    if (guard === undefined && processTable?.platform === "windows" && expectedTerminalId !== undefined) {
+      await this.requireExpectedTerminal(entry, paneId, expectedTerminalId);
+    }
+    const { tree, processCapture } = processTable !== undefined && (processTable.platform === "windows" || guard !== undefined)
       ? await this.paneTreeBeforeClose(entry, paneId, processTable, payload.processCapture) ?? {}
       : {};
-    const hooks = payload.requireEmpty === true || expectedTerminalId !== undefined ? {
+    const scoped = guard === undefined || tree === undefined ? tree : harnessEndTree(tree, guard.process);
+    const hooks = guard !== undefined || payload.requireEmpty === true || expectedTerminalId !== undefined ? {
+      ...(guard === undefined ? {} : { onWritten: guard.written }),
       beforeWrite: async () => {
-        if (expectedTerminalId !== undefined) await this.requireExpectedTerminal(entry, paneId, expectedTerminalId);
+        await guard?.check();
+        if (guard !== undefined && !await guard.reserve(harnessEndChildren(scoped, guard.process.pid))) {
+          throw new ActionRefusalError("busy", END_WORDS.reservation, END_WORDS.reservation);
+        }
+        if (guard === undefined && expectedTerminalId !== undefined) await this.requireExpectedTerminal(entry, paneId, expectedTerminalId);
         if (payload.requireEmpty !== true) return;
         const occupancy = await this.readPaneOccupancy(entry, paneId, { readOnly: true });
         if (occupancy.status !== "empty") {
@@ -3172,10 +3191,16 @@ export class ActionExecutor {
         }
       },
     } : undefined;
-    await this.requestDaemon(entry, "pane.close", { pane_id: paneId }, "ok", undefined, hooks);
+    try {
+      await this.requestDaemon(entry, "pane.close", { pane_id: paneId }, "ok", guard?.deadline, hooks);
+    } catch (error: unknown) {
+      if (guard === undefined || !entry.sent || !isDaemonNotFound(error, "pane_not_found")) throw error;
+      this.forgetClosedPanes(entry, [paneId]);
+      return { accepted: true };
+    }
     this.forgetClosedPanes(entry, [paneId]);
-    if (processTable !== undefined && tree !== undefined) {
-      await this.endPaneTree(entry, paneId, processTable, tree);
+    if (processTable?.platform === "windows" && scoped !== undefined) {
+      await this.endPaneTree(entry, paneId, processTable, scoped, guard?.process.pid);
     }
     return { accepted: true, ...(processCapture === undefined ? {} : { processCapture }) };
   }
@@ -3255,10 +3280,10 @@ export class ActionExecutor {
   }
 
   /**
-   * The close is already written, so nothing here may fail the action or hold its reply past the
-   * reserve. Only the captured pids are checked; a check that misses the bound leaves them unconfirmed.
+   * Harness cleanup drains before its restart hold can be cancelled.
    */
-  private async endPaneTree(entry: PendingAction, paneId: string, processTable: ProcessTablePort, tree: Extract<ProcessCapture, { status: "observed" }>): Promise<void> {
+  private async endPaneTree(entry: PendingAction, paneId: string, processTable: ProcessTablePort,
+    tree: Extract<ProcessCapture, { status: "observed" }>, rootPid?: number): Promise<void> {
     const members = JSON.stringify(tree.processes);
     const startedAtMs = this.clock();
     const status = await this.withinCloseReserve(entry, (signal) =>
@@ -3269,15 +3294,16 @@ export class ActionExecutor {
       return;
     }
     const laterStart = new Map(status.rows.flatMap((row) => row.kind === "identity" ? [[row.pid, row.startedAtMs] as const] : []));
-    const survivors = membersStillRunning(tree, laterStart);
+    const survivors = membersStillRunning(tree, laterStart, rootPid);
     // present counts captured pids still running; ending counts only members proven to be the pane's own.
     const present = status.rows.filter((row) => row.kind !== "absent").length;
     this.onDiagnostic(`pane ${paneId} closed; captured=${tree.processes.length} present=${present} ending=${survivors.length} members=${members}`);
     if (survivors.length === 0) {
       return;
     }
-    const ending = await this.withinCloseReserve<WindowsProcessEnding>(entry, () =>
-      this.endCapturedProcesses(survivors).catch((error: unknown) => ({ ended: [], failures: [String(error)] })));
+    const end = () => this.endCapturedProcesses(survivors, rootPid === undefined ? undefined : { drain: true })
+      .catch((error: unknown): WindowsProcessEnding => ({ ended: [], failures: [String(error)] }));
+    const ending = rootPid !== undefined ? await end() : await this.withinCloseReserve(entry, end);
     const left = survivors.filter((survivor) => ending?.ended.includes(survivor.pid) !== true).map((survivor) => survivor.pid);
     this.onDiagnostic(`pane ${paneId} closed; ended ${JSON.stringify(ending?.ended ?? [])} still running after the close`
       + (left.length === 0 ? "" : `, left ${JSON.stringify(left)} (${ending === undefined ? "out of time" : JSON.stringify(ending.failures)})`));
@@ -5910,11 +5936,58 @@ export class ActionExecutor {
     return { proven, again: proven === undefined && this.windowsGemini(launcher) && reason === "birth-unavailable" };
   }
 
-  private async listStartAgents(entry: PendingAction): Promise<readonly RawAgentSnapshot[]> {
-    const result = await this.requestDaemon(entry, "agent.list", {}, "agent_list", undefined, { readOnly: true });
+  private async listStartAgents(entry: PendingAction, deadline?: Deadline): Promise<readonly RawAgentSnapshot[]> {
+    const result = await this.requestDaemon(entry, "agent.list", {}, "agent_list", deadline, { readOnly: true });
     const list = parseRawFeedEvent({ event: "agent.list", agents: result.agents });
     if (list.event !== "agent.list") throw new Error("Managed launch inventory is unavailable");
     return list.agents;
+  }
+
+  private async executeHarnessEnd(entry: PendingAction, payload: HarnessEndPayload): Promise<HarnessEndResult> {
+    const { identities, startProcessReader } = this;
+    const update = identities?.updateHarnessEnd;
+    if (identities === undefined || update === undefined || startProcessReader === undefined) {
+      throw new ActionRefusalError("unsupported-action", "This connector saves no harness end.");
+    }
+    const refuse = (words: string) => new ActionRefusalError("launch-precondition-failed", words, words);
+    const deadline = Deadline.at(entry.deadline.atMs - CLOSE_REPLY_RESERVE_MS, this.clock);
+    const bounds = () => ({ timeoutMs: deadline.remainingMs(), signal: entry.abort.signal });
+    return await endHarnessAgent(payload, {
+      read: () => identities.read(), update, processExists, readBirth: pid => startProcessReader.readBirth(pid, bounds()),
+      nowMs: () => this.wallClock().getTime(),
+      listAgents: () => this.listStartAgents(entry, deadline), onError: this.onDiagnostic, refuse,
+      assertWanted: () => this.assertRunnable(entry),
+      refusedClose: error => isDaemonNotFound(error, "confirmation_required")
+        ? new ActionRefusalError("daemon-refused", END_WORDS.confirmation, END_WORDS.confirmation)
+        : undefined,
+      close: async (owner, reserve, written) => {
+        const { paneId, terminalId, process } = payload;
+        await this.closePane(entry, { paneId, expectedTerminalId: terminalId }, {
+          process, reserve, written, deadline, check: async () => {
+            await this.harnessEndRead("process", async () => {
+              const birth = await startProcessReader.readHarnessProcess(paneId, owner.agentKind,
+                async () => (await this.requestDaemon(entry, "pane.process_info", { pane_id: paneId }, "pane_process_info",
+                  deadline, { readOnly: true })).process_info, bounds());
+              if (birth?.pid !== process.pid || birth.startedAtMs !== process.startedAtMs) throw new Error(END_WORDS.process);
+            });
+            const row = asOptionalRecord(await this.harnessEndRead("session",
+              () => this.paneAgent(entry, paneId, { readOnly: true }, deadline)));
+            if (row?.pane_id !== paneId || row.terminal_id !== terminalId) throw refuse(END_WORDS.pane);
+            const session = asOptionalRecord(row?.agent_session);
+            if (row.agent !== owner.tuple.agent || session?.agent !== owner.tuple.agent
+              || session.source !== owner.tuple.source || session.kind !== owner.tuple.kind || typeof session.value !== "string"
+              || providerTupleValue({ ...owner.tuple, value: session.value }) !== payload.sessionId) throw refuse(END_WORDS.session);
+          },
+        });
+      },
+    });
+  }
+
+  private async harnessEndRead<Result>(check: "session" | "process", read: () => Promise<Result>): Promise<Result> {
+    try { return await read(); }
+    catch (error: unknown) {
+      throw Object.assign(new ActionRefusalError("launch-precondition-failed", END_WORDS[check], END_WORDS[check]), { cause: error });
+    }
   }
 
   /** Run with each complete list, so a switch whose agent never stopped is given up. */
@@ -10654,8 +10727,8 @@ export class ActionExecutor {
     const local = this.localResumes.get(entry.request.requestId)?.target;
     if ((method === "agent.start" || method === "pane.send_input") && local?.unasked === true) {
       const stored = this.identities?.peek?.();
-      if (stored?.kind === "ok" && sessionRecords(stored.records, local)
-        .some(record => holdsHarnessRestart(record, local.switchId === record.switch?.id ? record.switch : undefined))) return "source-held";
+      if (stored?.kind === "unreadable" || (stored?.kind === "ok" && sessionRecords(stored.records, local)
+        .some(record => holdsHarnessRestart(record, local.switchId === record.switch?.id ? record.switch : undefined)))) return "source-held";
     }
     return !MANAGED_LAUNCH_READS.has(method) && this.conflictsWithManagedLaunch(entry, params) ? "busy" : undefined;
   }
@@ -10851,6 +10924,10 @@ export class ActionExecutor {
   }
 
   private settleUnknown(entry: PendingAction, corpusCause?: string): void {
+    if (entry.request.action === "agent.harness.end") {
+      this.settleOk(entry, { kind: "wait", reason: "close-unconfirmed" });
+      return;
+    }
     if (entry.request.action === "corpus.write" && isCorpusOperationId(entry.request.payload.operationId)) {
       this.settleOk(entry, ambiguousCorpusWrite(entry.request.payload.operationId, corpusCause));
       return;
@@ -11250,7 +11327,7 @@ export class ActionExecutor {
     }
     const reason = codeOnlyRefusalReason(code);
     // Every sidecar that knows the action reads its words.
-    if (request.action === "agent.switch" || request.action === "agent.forget") {
+    if (request.action === "agent.switch" || request.action === "agent.forget" || request.action === "agent.harness.end") {
       const words = detail !== undefined && isStartRefusalCause(detail) ? detail : undefined;
       return words === undefined ? reason : { ...reason, cause: words };
     }
@@ -11334,6 +11411,25 @@ export class ActionExecutor {
       entry.readinessWaitCancel();
     }
   }
+}
+
+function harnessEndTree(tree: Extract<ProcessCapture, { status: "observed" }>, target: ProcessIdentity) {
+  const root = tree.processes.find(member => member.pid === target.pid);
+  if (root?.identity.kind !== "valid" || root.identity.startedAtMs !== target.startedAtMs) return undefined;
+  const included = new Set(processSubtree(target.pid, new Map(tree.processes.map(member => [member.pid, member.parentPid]))));
+  return { ...tree, processes: tree.processes.filter(member => included.has(member.pid)) };
+}
+
+function harnessEndChildren(tree: Extract<ProcessCapture, { status: "observed" }> | undefined, rootPid: number): SavedHarnessEnd["children"] {
+  if (tree === undefined) return null;
+  const observed = new Map(tree.processes.flatMap(member => member.identity.kind === "valid"
+    ? [[member.pid, member.identity] as const] : []));
+  const births = new Map([...observed].map(([pid, identity]) => [pid, identity.startedAtMs]));
+  const proved = membersStillRunning(tree, births, rootPid);
+  if (proved.length !== tree.processes.length) return null;
+  return proved.filter(member => member.pid !== rootPid).map(member => ({
+    ...member, kind: harnessChildSchema.shape.kind.safeParse(observed.get(member.pid)!.basename).data ?? "process",
+  }));
 }
 
 function wireCapture(capture: ProcessCapture, sampledAt: string): PaneProcessesActionResult {

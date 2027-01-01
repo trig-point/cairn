@@ -245,7 +245,7 @@
       "name": "cairn CLI",
       "technology": "Node.js command",
       "description": "Setup, install, lane start, lane copies, review panel and the other commands people and agents run.",
-      "details": "Setup defaults to this computer on a fresh install and confirms saved answers on update. After interactive local setup finishes, it uses cairn open to request a one-time sign-in code and open the browser. A fresh interactive local setup can also print a five-minute permit for enrolling the first device key. The CLI manages services, fleet membership, lanes, tracked work, PRs, reviews, agents, moves, corpus and backups. It reads review model settings from the host or a saved local copy. Local gateway unpack holds the install lock through volume flush and stopped container staging.",
+      "details": "Fresh setup defaults to this computer. Updates confirm saved answers. After local setup, cairn open requests a one-time sign-in code and opens the browser. Setup can print a five-minute permit to enroll the first device key. The CLI manages services, fleet, lanes, tracked work, PRs, reviews, agents, moves, corpus and backups. It reads review model settings from the host or a saved copy. Review panels check local admission for a prior request before refusing an unavailable round. Local gateway unpack holds the install lock through volume flush and stopped container staging.",
       "parent": "cairn",
       "libraries": [
         "@cairn/agent-environment",
@@ -788,7 +788,7 @@
       "name": "Agent feed",
       "technology": "TypeScript",
       "description": "Turns herdr pane states into agent states the page shows.",
-      "details": "Turns each machine's raw pane feed into agent states, departures and feed status. A confirmed idle pane stays idle on the page through one bad screen read or a reconnect to the same agent. Automated input waits for a fresh reading. The sidecar reads model, effort and permission mode for host Claude, Codex and Gemini agents, and for Muse on macOS and Windows. It also reads Claude and Codex turn endings. The router sends these updates to browsers. Input and spawn find a session's pane from the feed, and the lane count uses its roster.",
+      "details": "Publishes agent states, departures and feed status. The page keeps a machine's rows for one recovery window after its connection or feed is lost. A confirmed idle pane stays idle on the page through one bad screen read or a reconnect to the same agent. Automated input waits for a fresh reading. The sidecar reads model, effort and permission mode for host Claude, Codex and Gemini agents, and for Muse on macOS and Windows. It also reads Claude and Codex turn endings. The router sends updates to browsers. Input and spawn find session panes, and lane count uses the roster.",
       "parent": "sidecar",
       "pointers": [
         {
@@ -898,8 +898,8 @@
       "kind": "part",
       "name": "Tracked work",
       "technology": "TypeScript, webhook listener",
-      "description": "Builds the Tracked Work page from Linear and GitHub reads and webhooks. Records pull request verification packets.",
-      "details": "Reads Linear projects, initiatives, tickets and requirements. Follows repository renames. Stores PR bases, reviews, tokens, merges, checks, ready waits, next steps, PR agents, end reasons, ready order and commits. SQLite keeps author companies per PR, with names, tickets and model coverage by terminal. Refreshes on loopback webhooks. Directors register projects, set orchestrators and adjust workflow settings. Checks tickets against decisions with local review seats. Batches ticket reads and reports when all linked tickets are canceled or missing. Notifies orchestrators and marks lane progress.",
+      "description": "Builds Tracked Work from Linear and GitHub reads and webhooks, moves merged tickets and records PR verification.",
+      "details": "Reads Linear projects, initiatives, tickets and requirements. Follows repository renames. Stores PR evidence, ready waits, next steps, agents, PR author companies, end reasons, order and commits. Records eligible moves before updating Linear and checks the result. Refreshes on loopback webhooks. Settings manages connections. Directors register projects, assign orchestrators and set board and workflow options. Local review seats check tickets against decisions. Batches linked ticket reads and tells directors when all are canceled or missing. Notifies orchestrators and marks lane progress.",
       "parent": "sidecar",
       "pointers": [
         {
@@ -953,7 +953,7 @@
       "name": "Connector core",
       "technology": "TypeScript",
       "description": "Handles each frame from the sidecar and sends replies and feed records back.",
-      "details": "FleetConnector handles the sidecar's action requests, fence raises and heartbeat acks. It replies and sends feed records on the same link, forwards corpus and lane start requests from local sockets, and redials with a growing delay. Before a permission switch closes a Claude session, it reads that session's model and effort for the restart. While it restarts agents after a herdr restart, it holds a lock file. Automatic restart skips a process occurrence with a saved harness-switch hold.",
+      "details": "FleetConnector handles the sidecar's action requests, fence raises and heartbeat acks. It replies and sends feed records on the same link, forwards corpus and lane start requests from local sockets, and redials with a growing delay. Before a permission switch closes a Claude session, it reads that session's model and effort for the restart. While it restarts agents after a herdr restart, it holds a lock file. The local agent identity store records which process occurrence is held back from automatic restart for a harness switch.",
       "parent": "connector",
       "pointers": [
         {
@@ -1002,7 +1002,7 @@
       "name": "Action executor",
       "technology": "@cairn/herdr-client",
       "description": "Runs workspace, agent start, terminal, prompt and key actions against local herdr.",
-      "details": "Creates workspaces, starts agents, sends input and closes panes. Checks pane identity, input and Gemini model before writes. Checks Codex and Gemini input before and after image answers. Sends Muse image answers without confirmation. Verifies resume before in-place switches. Reads Codex speed from its session file and restarts it at the requested speed. On macOS, checks Muse's process and conversation before switching. On Windows, types Gemini's exit and answers Claude's question. Handles corpus writes, transcripts, past sessions, gateway keys, lane worktrees, queued sends and cancels.",
+      "details": "Starts agents and workspaces, sends input and closes panes. Checks pane identity, input and Gemini model before writes. Checks Codex and Gemini image answers before and after sending. Sends Muse image answers without confirmation. Verifies in-place resumes, including macOS Muse process and session, and reads and sets Codex speed. Handles Windows Gemini exit and Claude questions, corpus writes, transcripts, sessions, keys, worktrees, queued sends and cancels. Harness close checks the pane, session and process even mid-turn. It confirms process absence with a later complete list.",
       "parent": "connector",
       "pointers": [
         {
@@ -2018,11 +2018,15 @@
       "from": "sidecar-tracked-work",
       "to": "linear",
       "kind": "http",
-      "label": "Reads tickets and team statuses, manages webhooks",
+      "label": "Reads and moves tickets, reads statuses, manages webhooks",
       "pointers": [
         {
           "path": "packages/sidecar/src/tracked-work-linear.ts",
           "symbol": "response = await transport.fetch("
+        },
+        {
+          "path": "packages/sidecar/src/tracked-work-linear.ts",
+          "symbol": "writeMoveTicket(issueId:"
         },
         {
           "path": "packages/sidecar/src/linear-webhook-setup.ts",
