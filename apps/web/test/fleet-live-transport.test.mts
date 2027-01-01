@@ -789,6 +789,13 @@ void test("an already-expired refresh applies the new reset news to a ready read
   assert.equal(usage.read(), afterUpdate);
 
   usage.refresh();
+  const posts: ResetNewsStatus = { ...updated, posts: "unpaid" };
+  const postsReply = usageReply(harness, 20, posts);
+  now += 20;
+  callbacks.onMessage({ data: postsReply } as MessageEvent);
+  assert.deepEqual(usage.read(), { ...afterUpdate, resetNews: posts });
+
+  usage.refresh();
   const clearedReply = usageReply(harness, 20);
   now = 4_000;
   callbacks.onMessage({ data: clearedReply } as MessageEvent);

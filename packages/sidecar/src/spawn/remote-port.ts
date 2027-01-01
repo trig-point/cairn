@@ -4,7 +4,7 @@ import type { TerminalPaneRef } from "@cairn/contract/fleet";
 import { occurrenceLeaseKey } from "../lease/index.ts";
 import type { LaneCopyActionPayload, WorkspaceCreateActionResult } from "@cairn/contract/fleet";
 import type { LaneCopyAnswer } from "./own-copy.ts";
-import { LANE_COPY_REFUSALS, MUSE_UNCHECKED_REFUSALS, AGENT_SWITCH_REFUSALS, GATEWAYS_MOVING, ANY_TEAM_LANE_TICKET_PROTOCOL_VERSION, supportsExpectedRepository, codexVersionRefusalLine, geminiModelMismatchLine, GEMINI_GATEWAY_REFUSALS, MUSE_GATEWAY_REFUSALS, isMayBeOpenCause, isGeminiModelUnlistedCause, MCP_LIST_REFUSAL_CAUSES, sameManagedRoute, type ManagedRoute } from "@cairn/contract/fleet";
+import { startRefusalDisplay, LANE_COPY_REFUSALS, MUSE_UNCHECKED_REFUSALS, AGENT_SWITCH_REFUSALS, GATEWAYS_MOVING, ANY_TEAM_LANE_TICKET_PROTOCOL_VERSION, supportsExpectedRepository, codexVersionRefusalLine, geminiModelMismatchLine, GEMINI_GATEWAY_REFUSALS, MUSE_GATEWAY_REFUSALS, isMayBeOpenCause, isGeminiModelUnlistedCause, MCP_LIST_REFUSAL_CAUSES, sameManagedRoute, type ManagedRoute } from "@cairn/contract/fleet";
 import { ReservationRefused, rowMatchesReadySettlement, type LaneReservations, type RecoveredAttempt } from "./reservations.ts";
 import type { LaunchKey, LaunchTarget } from "./launches.ts";
 import { AGENT_CLI_START_REFUSAL_CODES, GATEWAY_UNREACHABLE_FAILURE, GEMINI_MODEL_MISMATCH_FAILURE, GEMINI_REFUSED_FAILURE, GEMINI_UNCONFIRMED_FAILURE } from "./start-refusal-codes.ts";
@@ -1340,7 +1340,9 @@ function throwCanaryCreateRefusal(requester: SpawnRequester, settlement: Dispatc
 function geminiGatewayCause(reason: unknown): string | undefined {
   const cause = typeof reason === "object" && reason !== null && "cause" in reason ? reason.cause : undefined;
   if (typeof cause === "string" && (isMayBeOpenCause(cause) || isGeminiModelUnlistedCause(cause))) return cause;
-  return [...Object.values(GEMINI_GATEWAY_REFUSALS), ...Object.values(MUSE_GATEWAY_REFUSALS)].find(candidate => candidate === cause);
+  const match = [...Object.values(GEMINI_GATEWAY_REFUSALS), ...Object.values(MUSE_GATEWAY_REFUSALS)]
+    .find(candidate => candidate === cause || startRefusalDisplay(candidate) === cause);
+  return match === undefined ? undefined : startRefusalDisplay(match);
 }
 
 function failureCodeField(settlement: Readonly<{ cause: string }> & object): { code: string } {
@@ -1521,9 +1523,11 @@ function settlementReason(settlement: Readonly<{
   cause: string;
   reason?: unknown;
 }>): string {
-  return settlement.reason === undefined
-    ? settlement.cause
-    : `${settlement.cause}: ${JSON.stringify(settlement.reason)}`;
+  if (settlement.reason === undefined) return settlement.cause;
+  const reason = settlement.reason;
+  const display = typeof reason === "object" && reason !== null && "cause" in reason && typeof reason.cause === "string"
+    ? { ...reason, cause: startRefusalDisplay(reason.cause) } : reason;
+  return `${settlement.cause}: ${JSON.stringify(display)}`;
 }
 
 // These refusals occur before the launch write. Pane cleanup still checks occupancy.

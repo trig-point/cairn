@@ -240,10 +240,10 @@ async function askHerdr(paneId: string, environment: NodeJS.ProcessEnv, signal: 
 const unchecked = (error: unknown): PaneRefusal => ({ refusal: "pane-unchecked",
   cause: error instanceof HerdrDaemonClientError ? error.kind : error instanceof Error ? error.name : typeof error });
 
-function evaluateConsoleFallback(fresh: Parents, selfPid: number, shellPid: number, signal: AbortSignal): PaneRefusal | undefined {
+function evaluateConsoleFallback(fresh: Parents, selfPid: number, shellPid: number): PaneRefusal | undefined {
   if (fresh.pids.has(shellPid)) return undefined;
   if (fresh.cut !== undefined || fresh.consoleCut !== undefined) {
-    return { refusal: "pane-unchecked", cause: signal.aborted ? "parents-timed-out" : "parents-unread" };
+    return { refusal: "pane-unchecked", cause: "parents-unread" };
   }
   if (fresh.consolePids !== undefined) {
     const match = windowsSharedConsole(fresh.consolePids, selfPid, shellPid, fresh.rows);
@@ -272,7 +272,7 @@ export function createPaneCheck(environment: NodeJS.ProcessEnv, {
     const signal = limit();
     // Only the lightweight parent-table read is cached; console evidence is read lazily and never cached across checks.
     const parents = kept ??= read(signal, false).then(answer => {
-      if (answer.cut !== undefined) kept = undefined;
+      if (answer.cut !== undefined || signal.aborted) kept = undefined;
       return answer;
     });
     try {
@@ -281,12 +281,15 @@ export function createPaneCheck(environment: NodeJS.ProcessEnv, {
       if (pane.pane_id !== paneId) return { refusal: "not-in-pane" };
       if (typeof pane.shell_pid !== "number") return { refusal: "pane-unchecked", cause: "no-shell" };
       const { pids, cut, exitedParent } = await parents;
+      if (signal.aborted) return { refusal: "pane-unchecked", cause: "parents-timed-out" };
       if (pids.has(pane.shell_pid)) return undefined;
-      if (cut !== undefined) return { refusal: "pane-unchecked", cause: signal.aborted ? "parents-timed-out" : "parents-unread" };
+      if (cut !== undefined) return { refusal: "pane-unchecked", cause: "parents-unread" };
       if (exitedParent === true) {
         // Give the lazy console fallback its own fresh budget so cold Add-CairnType compilation does not starve.
         const fallbackSignal = limit();
-        return evaluateConsoleFallback(await read(fallbackSignal, true), selfPid, pane.shell_pid, fallbackSignal);
+        const fresh = await read(fallbackSignal, true);
+        if (fallbackSignal.aborted) return { refusal: "pane-unchecked", cause: "parents-timed-out" };
+        return evaluateConsoleFallback(fresh, selfPid, pane.shell_pid);
       }
       return { refusal: "not-in-pane" };
     } catch (error) {

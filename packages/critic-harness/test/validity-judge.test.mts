@@ -115,7 +115,7 @@ void test("marks invalid judge usage unknown and keeps the rated subtotal", { sk
   dispatched = true;
   await assert.rejects(revoked.scorer.score("evidence", revoked.identity), SeatRouteUnavailable);
   assert.deepEqual(revoked.readCost(), { costUsd: billedCost, ratedCostUsd: billedCost, costUnavailable: null });
-  const unconfirmed = resolveFixture(environment, () => () => Promise.reject(new SeatListenerUnconfirmed("Seat route listener could not be confirmed")));
+  const unconfirmed = resolveFixture(environment, () => () => Promise.reject(new SeatListenerUnconfirmed("Seat route listener could not be confirmed: wrong owner")));
   await assert.rejects(unconfirmed.scorer.score("evidence", unconfirmed.identity), SeatListenerUnconfirmed);
   assert.equal(unconfirmed.readCost().costUnavailable, null);
 });
