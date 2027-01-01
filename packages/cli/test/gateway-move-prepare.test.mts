@@ -18,7 +18,7 @@ import { gatewayTransferRefusal } from "@cairn/host-service/move-pipe-client";
 import { CLIPROXY_CURL_IMAGE } from "@cairn/host-service/cliproxy-management";
 import { CLIPROXY_MUSE_IMAGE } from "@cairn/host-service/cliproxy-muse-usage";
 import { checkNewMachine, summarizeGatewayMove, type CheckNewMachineInputs, type GatewayMoveClock } from "../src/gateway-move-check.ts";
-import { cancelCodexImageTrial, exportImage, prepareImages, recoverOldImageTrial, stagePreOpenCodexImage } from "../src/gateway-move-images.ts";
+import { cancelCodexImageTrial, exportImage, prepareImages, readWithImageRecovery, stagePreOpenCodexImage } from "../src/gateway-move-images.ts";
 import { gatewayProbeRefusal, gatewayRoleRefusal, serveGatewayPrepare, sourcePrepareFacts } from "../src/gateway-move-prepare.ts";
 import { GATEWAY_CHECK_HELPERS, withGatewayCheckHelpers } from "../src/gateway-move-check-helpers.ts";
 import { runRoleMoveCommand } from "../src/role-move-command.ts";
@@ -597,13 +597,25 @@ void test("images reach the new machine", async (t) => {
       const fake = docker([[/^info/u, { stdout: mode === "other engine" ? "new-engine" : "old-trial" }],
         [/^image inspect/u, { stdout: IMAGE }], [/^image rm/u, { exitCode: mode === "refused" ? 1 : 0 }]]);
       try {
-        const recover = () => recoverOldImageTrial(later, fake.adapter);
-        if (mode === "held") await assert.rejects(recover(), /belongs to a different move/u);
-        else {
-          assert.equal(await recover(), mode === "refused" || mode === "other engine" ? IMAGE : undefined, mode);
-          assert.equal(await readGatewayMoveState(later), undefined);
+        const warnings: string[] = [];
+        const recover = (preparing: boolean) => readWithImageRecovery(later, fake.adapter, id => warnings.push(id), preparing);
+        if (mode === "held") {
+          const result = await checkNewMachine({ environment: site.environment, adapter: fake.adapter, source: source(2455),
+            portProblem: () => Promise.resolve(undefined), recover: async () => { await recover(true); } });
+          assert.match(gatewayProbeRefusal(result.refusals).refused, /recovery state belongs to a different move/u);
+          assert.ok(!fake.asked.includes(`image rm ${IMAGE}`));
+          continue;
         }
-        assert.equal(fake.asked.includes(`image rm ${IMAGE}`), mode !== "held" && mode !== "other engine", mode);
+        if (mode === "custom") {
+          await recover(true);
+          assert.equal((await readGatewayMoveState(site))?.triedImage?.id, IMAGE);
+          assert.ok(!fake.asked.includes(`image rm ${IMAGE}`));
+          await cancelCodexImageTrial(later, fake.adapter, IMAGE);
+        } else await recover(false);
+        assert.deepEqual(warnings, mode === "refused" || mode === "other engine" ? [IMAGE] : [], mode);
+        assert.equal(await readGatewayMoveState(later), undefined);
+        assert.equal(fake.asked.includes(`image rm ${IMAGE}`), mode !== "other engine", mode);
+        if (warnings[0] !== undefined) assert.ok(gatewayProbeRefusal([{ code: "docker-unreachable", message: "" }], warnings[0]).refused.includes(IMAGE));
       } finally { await clearGatewayMoveState(site); }
     }
   });

@@ -69,7 +69,7 @@ export async function stagePreOpenCodexImage(environment: NodeJS.ProcessEnv, ada
   imageId: string, input: Readable, signal: AbortSignal, clock = moveClock, site?: ImageMoveSite) {
   const refusal = await withGatewayCheckHelpers(environment, adapter, [], async helpers => {
     const name = `cairn-move-try-${randomUUID()}`;
-    const saved = site === undefined ? undefined : await readGatewayMoveState(site);
+    const saved = site === undefined ? undefined : await readWithImageRecovery(site, adapter);
     const engine = site === undefined ? undefined : await readGatewayEngine(adapter, signal);
     if (saved?.triedImage !== undefined && (saved.triedImage.id !== imageId || saved.triedImage.engine !== engine)) {
       throw new Error("The saved Codex image trial belongs to a different image or Docker engine. Go back to clean up.");
@@ -114,23 +114,19 @@ export async function removeTriedCodexImage(adapter: ModelGatewayDockerAdapter, 
   if (refusals.length > 0) throw new Error(refusals.map(({ message }) => message).join(" "));
 }
 
-/** Runs under the prepare probe's install lock. */
-export async function recoverOldImageTrial(site: GatewayMoveStateLocation, adapter: ModelGatewayDockerAdapter): Promise<string | undefined> {
-  let leftover: string | undefined;
-  await readGatewayMoveState(site, async saved => {
+/** Runs under the move or prepare probe's install lock. */
+export function readWithImageRecovery(site: GatewayMoveStateLocation, adapter: ModelGatewayDockerAdapter,
+  warn: (id: string) => void = id => { process.send?.({ trialImageLeft: id }); }, preparing = false) {
+  return readGatewayMoveState(site, async saved => {
     try { await removeTriedCodexImage(adapter, saved); }
-    catch (error) {
-      leftover = saved.triedImage?.id;
-      process.stderr.write(`Could not remove trial image ${leftover}: ${error instanceof Error ? error.name : "unknown error"}.\n`);
-    }
+    catch (error) { if (saved.triedImage === undefined) throw error; warn(saved.triedImage.id); }
     await clearGatewayMoveState({ ...site, move: saved });
-  });
-  return leftover;
+  }, preparing);
 }
 
 export async function cancelCodexImageTrial(site: ImageMoveSite, adapter: ModelGatewayDockerAdapter, imageId: string): Promise<void> {
   await withGatewayCheckHelpers(site.environment, adapter, [], async () => {
-    const saved = await readGatewayMoveState(site);
+    const saved = await readWithImageRecovery(site, adapter);
     if (saved?.triedImage === undefined) return;
     if (saved.triedImage.id !== imageId) throw new Error("The saved Codex image differs from the cancelled trial.");
     await removeTriedCodexImage(adapter, saved);

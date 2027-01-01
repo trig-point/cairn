@@ -40,10 +40,10 @@ async function checkMachine(request: GatewayStepRequest, environment: NodeJS.Pro
   const block = config.connector?.modelGateway;
   let trialImageLeft: string | undefined;
   const recover = async () => {
-    const { recoverOldImageTrial } = await import("./gateway-move-images.ts");
-    trialImageLeft = await recoverOldImageTrial({ environment,
+    const { readWithImageRecovery } = await import("./gateway-move-images.ts");
+    await readWithImageRecovery({ environment,
       move: { role: "gateways", number: request.number, recordAt: request.recordAt, dockerHost: block?.mode === "gateway" ? block.dockerHost ?? null : null },
-      ...(platform === "win32" ? { operations: createWindowsConfigWriteOperations() } : {}) }, docker);
+      ...(platform === "win32" ? { operations: createWindowsConfigWriteOperations() } : {}) }, docker, id => { trialImageLeft = id; }, true);
   };
   const options = { environment, platform, signal, adapter: docker, portProblem: gatewayPortProblem, recover };
   if (request.step === "prepare-destination") {
@@ -54,7 +54,7 @@ async function checkMachine(request: GatewayStepRequest, environment: NodeJS.Pro
       .map(container => ({ ...container, plan: { name: container.name, volume: container.volume } })) };
     const { refusals, ...facts } = await readPrepareInput("destination Docker",
       () => checkNewMachine({ ...options, source, freedPorts: Object.values(gatewayClientPorts(block)) }));
-    if (refusals.length > 0) return gatewayProbeRefusal(refusals);
+    if (refusals.length > 0) return gatewayProbeRefusal(refusals, trialImageLeft);
     return publicFacts({ step: request.step, engineFreeBytes: facts.engineFreeBytes, driveFreeBytes: facts.driveFreeBytes, leftovers: facts.leftovers, ...(trialImageLeft === undefined ? {} : { trialImageLeft }) });
   }
   if (request.step !== "prepare-source" || block?.mode !== "gateway" || config.daemon.nodeId !== request.old) {
@@ -75,11 +75,12 @@ async function checkMachine(request: GatewayStepRequest, environment: NodeJS.Pro
   if (trial.status === "refused") return gatewayRoleRefusal(trial.reason);
   const source = await readPrepareInput("source Docker", () => readOldGateway({ ...options, gateway, stateDirectory: paths.cairnState,
     allowCustomImage: true, codexGatewayImage: config.connector?.codexGatewayImage, clientPorts: { ...DEFAULT_GATEWAY_CLIENT_PORTS, ...savedPorts } }));
-  if (source.refusals.length > 0) return gatewayProbeRefusal(source.refusals);
+  if (source.refusals.length > 0) return gatewayProbeRefusal(source.refusals, trialImageLeft);
   return sourcePrepareFacts(source, trialImageLeft);
 }
 
 const probeReasons = new Map([
+  ["saved-move", "Gateway recovery state belongs to a different move or Docker endpoint. Go back to clean up."],
   ["check-busy", "Another command holds the gateway install lock. Wait for it to finish."],
   ["docker-unreachable", "Docker does not answer on this machine."],
   ["probe-failed", "Docker could not publish the destination port."],
@@ -122,8 +123,9 @@ function publicProbeReason({ code, details }: Pick<GatewayMoveRefusal, "code" | 
     settings?.length ? `Settings: ${settings.join(", ")}.` : ""].filter(Boolean).join(" ");
 }
 
-export function gatewayProbeRefusal(refusals: readonly GatewayMoveRefusal[]) {
-  return { refused: [...new Set(refusals.map(publicProbeReason))].join(" ").slice(0, 1_000) };
+export function gatewayProbeRefusal(refusals: readonly GatewayMoveRefusal[], trialImageLeft?: string) {
+  const warning = trialImageLeft === undefined ? "" : `Could not remove trial image ${trialImageLeft}. `;
+  return { refused: (warning + [...new Set(refusals.map(publicProbeReason))].join(" ")).slice(0, 1_000) };
 }
 
 const safeRoleRefusals = new Set([

@@ -53,7 +53,7 @@ export async function transferGatewayMachine(request: GatewayStepRequest, enviro
     await steps.packSource({ connector, connectorStateRoot, signal }, input =>
       sendGatewayMove({ record: entry, dial: dialMovePipe(environment), signal }, input));
   } else if (request.step === "hold-source") {
-    await steps.holdSource(signal, connector.codexGatewayImage);
+    await steps.holdSource(signal);
   } else {
     await steps.unpackStopped({ input: process.stdin, connectorStateRoot, platform, signal }, unpackGateway);
   }

@@ -1,3 +1,4 @@
+import { customCodexImageIdSchema } from "@cairn/contract/host-move-view";
 import { spawn } from "node:child_process";
 import type { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -59,7 +60,10 @@ export function runGatewayPrepareChild(cli: string, request: GatewayStepRequest,
     });
     child.on("message", value => {
       if (transfer && value === GATEWAY_TRANSFER_PROGRESS) progress?.();
-      else reply = value;
+      else if (value !== null && typeof value === "object" && "trialImageLeft" in value && !("step" in value)) {
+        const image = customCodexImageIdSchema.safeParse(value.trialImageLeft);
+        if (image.success) process.stderr.write(`Could not remove trial image ${image.data}.\n`);
+      } else reply = value;
     });
     child.once("close", code => {
       signal.removeEventListener("abort", stop);

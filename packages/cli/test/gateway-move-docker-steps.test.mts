@@ -60,7 +60,7 @@ void test("packing from a saved source stop", async context => {
     scheduled.set(work, now + delay);
     return () => { scheduled.delete(work); };
   } };
-  let shortCheckHasDeadline = false, imageUnread = false;
+  let shortCheckHasDeadline = false, imageUnread = false, unpinned = false;
   let beforeSave: (() => void) | undefined;
   let onVolumeList: ((signal: AbortSignal | undefined) => Promise<void>) | undefined;
   const answer = (stdout = "", exitCode = 0, stderr = "") => ({ stdout, exitCode, stderr });
@@ -98,7 +98,7 @@ void test("packing from a saved source stop", async context => {
     beforeSave?.();
     return answer([...helpers.keys()].join("\n"));
   };
-  const imageInspection = (format: string | undefined) => format?.startsWith("{{join") ? pin.repoDigest
+  const imageInspection = (format: string | undefined) => format?.startsWith("{{join") ? (unpinned ? "" : pin.repoDigest)
     : JSON.stringify({ Size: 1, Architecture: "arm64", RepoDigests: [pin.repoDigest], Config: {} });
   const adapter: ModelGatewayDockerAdapter = {
     hostPath: path => Promise.resolve(path),
@@ -240,9 +240,16 @@ void test("packing from a saved source stop", async context => {
     try { await assert.rejects(changed.holdSource(), /Docker could not inspect codex-lb/u); }
     finally { imageUnread = false; }
   });
+  await context.test("a Codex image without a pin or approval does not stop", async () => {
+    const previous = updates;
+    unpinned = true;
+    try { await assert.rejects(steps.holdSource(), /does not run a tried and approved image/u); }
+    finally { unpinned = false; }
+    assert.equal(updates, previous);
+  });
   await context.test("an unused Codex image setting does not require a trial", async () => {
     await saveGatewayMoveState(site, { held: [] });
-    try { await assert.doesNotReject(steps.holdSource(undefined, imageId)); }
+    try { await assert.doesNotReject(steps.holdSource()); }
     finally { await saveGatewayMoveState(site, { held }); }
   });
   await context.test("a late cancel leaves the saved hold untouched", async () => {
@@ -260,7 +267,7 @@ void test("packing from a saved source stop", async context => {
     helpers.set(helper, id);
     await saveGatewayMoveState(site, { held, packHelper: { name: helper, sourceId: id } });
     try {
-      await steps.holdSource(undefined, imageId);
+      await steps.holdSource();
       assert.equal(helpers.has(helper), false);
       assert.deepEqual((await readGatewayMoveState(site))?.packHelper, { name: helper, sourceId: id });
     } finally {
@@ -355,6 +362,8 @@ void test("gateway steps repair a held source and remove it on its original Dock
       const names = [...containers.keys()].filter(name => !filter?.startsWith("name=") || filter === `name=^/${name}$`);
       return Promise.resolve({ exitCode: 0, stdout: names.join("\n") });
     }
+    if (args[0] === "image" && args[1] === "inspect") return Promise.resolve({ exitCode: 0, stdout: MODEL_GATEWAY_IMAGES.codex.repoDigest });
+    if (args[3]?.startsWith("{{.Image}}")) return Promise.resolve({ exitCode: 0, stdout: `image|${MODEL_GATEWAY_IMAGES.codex.reference}` });
     if (args[1] === "inspect" && containers.size > 0) return Promise.resolve({ exitCode: 0,
       stdout: args[3]?.includes("StartedAt") ? `0|${startedAt}` : `${id}|/${[...containers.keys()][0]}|${restart}|${running ? "running" : "exited"}|0|false|codex-lb-data` });
     if (args[1] === "rename") {
@@ -584,6 +593,15 @@ void test("destination journals unpack and stages only owned completed volumes b
   rejectRemove = false;
   await steps.undoDestination();
   assert.deepEqual([containers.size, volumes.size, await readGatewayMoveState(local)], [0, 0, undefined]);
+  await context.test("an unavailable engine leaves the image record without blocking undo", async () => {
+    const triedImage = { id: `sha256:${sourceId}`, engine: "fixture-engine", owned: [`sha256:${sourceId}`] };
+    await saveGatewayMoveState(local, { triedImage });
+    dockerDown = true;
+    try {
+      await steps.undoDestination();
+      assert.deepEqual((await readGatewayMoveState(local))?.triedImage, triedImage);
+    } finally { dockerDown = false; await clearGatewayMoveState(local); }
+  });
   assert.match(progress.join(""), /unpacking and staging gateways.*\(0s\)/u);
   assert.match(progress.join(""), /undoing destination gateway changes.*\(0s\)/u);
 
