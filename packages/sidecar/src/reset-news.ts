@@ -28,6 +28,8 @@ const POST_QUERY = `(${[...POST_AUTHORS.keys()].map(author => `from:${author}`).
 
 type PostsStatus = NonNullable<ResetNewsStatus["posts"]>;
 type PostsReading = { upTo: number | null; status: PostsStatus; events: Event[] };
+type PostsPage = { kind: "data"; cursor?: string; rows: NonNullable<ReturnType<typeof readPost>>[] }
+  | { kind: "unpaid" | "refused" };
 type PostsKey = { kind: "ready"; key: string } | { kind: "refused"; cause?: unknown };
 
 type SourceId = keyof typeof RESET_NEWS_SOURCES;
@@ -199,6 +201,15 @@ function retryTime(header: string | null, now: number, minimum: number): number 
 const formatTime = (at: number) => new Intl.DateTimeFormat("en-US", {
   timeZone: "America/New_York", month: "short", day: "numeric", hour: "numeric", minute: "2-digit",
 }).format(at) + " ET";
+
+function resetHeading(event: Event, confirmed: boolean): string {
+  const name = RESET_PROVIDER_NAMES[event.provider];
+  const attribution = event.unannounced ? " The provider has not posted about it." : "";
+  if (confirmed) return `${name} reset landed.${attribution}`;
+  if (event.kind === "announced") return event.at === undefined ? `${name} reset announced.` : `${name} reset announced for ${formatTime(event.at)}.`;
+  if (event.kind === "banked") return `Claim the ${name} reset in Settings before ${event.at === undefined ? undefined : formatTime(event.at)}.`;
+  return `${name} reset reported.${attribution}`;
+}
 
 function boundedWeeklyUsage(weeks: string[]): string {
   const budget = Math.min(DIRECTOR_MESSAGE_MAX_BYTES, DIRECTOR_INBOX_MAX_UNREAD_BYTES) / 3;
@@ -481,32 +492,15 @@ export class ResetNews {
     let cursor: string | undefined;
     for (let page = 0; page < POST_PAGE_LIMIT; page++) {
       try {
-        const url = new URL("https://api.socialdata.tools/twitter/search");
-        url.searchParams.set("query", `${POST_QUERY} since_id:${since}`);
-        url.searchParams.set("type", "Latest");
-        if (cursor !== undefined) url.searchParams.set("cursor", cursor);
-        const response = await (this.options.fetch ?? fetch)(url, {
-          headers: { Authorization: `Bearer ${key}` }, redirect: "error",
-          signal: AbortSignal.any([this.stop.signal, AbortSignal.timeout(PAGE_TIMEOUT)]),
-        });
-        if (response.status === 402 || response.status === 401 || response.status === 403) {
-          await response.body?.cancel();
-          return { events, advance: false, status: response.status === 402 ? "unpaid" : "refused" };
-        }
-        const body = object(await readJson(response, 512 * 1024));
-        if (!Array.isArray(body?.tweets) || (body.next_cursor != null && typeof body.next_cursor !== "string")) {
-          throw new Error("Invalid SocialData response");
-        }
-        const rows = body.tweets.map(readPost).filter(row => row !== undefined);
-        if (body.tweets.length > 0 && rows.length === 0) throw new Error("Unreadable SocialData rows");
+        const result = await this.fetchPostsPage(key, since, cursor);
+        if (result.kind !== "data") return { events, advance: false, status: result.kind };
         const before = seen.size;
-        for (const { id, event } of rows) {
+        for (const { id, event } of result.rows) {
           if (seen.has(id)) continue;
           seen.add(id);
           if (event !== undefined && BigInt(id) > since && !id.includes(key) && !event.text?.includes(key)) events.push(event);
         }
-        const next = body.next_cursor;
-        if (typeof next === "string" && next.includes(key)) throw new Error("Invalid SocialData cursor");
+        const next = result.cursor;
         if (!next || next === cursor || seen.size === before) return { events, advance: true, status: "read" };
         cursor = next;
       } catch (error) {
@@ -516,14 +510,33 @@ export class ResetNews {
     return { events, advance: true, status: "incomplete" };
   }
 
+  private async fetchPostsPage(key: string, since: bigint, cursor: string | undefined): Promise<PostsPage> {
+    const url = new URL("https://api.socialdata.tools/twitter/search");
+    url.searchParams.set("query", `${POST_QUERY} since_id:${since}`);
+    url.searchParams.set("type", "Latest");
+    if (cursor !== undefined) url.searchParams.set("cursor", cursor);
+    const response = await (this.options.fetch ?? fetch)(url, {
+      headers: { Authorization: `Bearer ${key}` }, redirect: "error",
+      signal: AbortSignal.any([this.stop.signal, AbortSignal.timeout(PAGE_TIMEOUT)]),
+    });
+    if (response.status === 402 || response.status === 401 || response.status === 403) {
+      await response.body?.cancel();
+      return { kind: response.status === 402 ? "unpaid" : "refused" };
+    }
+    const body = object(await readJson(response, 512 * 1024));
+    if (!Array.isArray(body?.tweets) || (body.next_cursor != null && typeof body.next_cursor !== "string")) {
+      throw new Error("Invalid SocialData response");
+    }
+    const rows = body.tweets.map(readPost).filter(row => row !== undefined);
+    if (body.tweets.length > 0 && rows.length === 0) throw new Error("Unreadable SocialData rows");
+    const next = typeof body.next_cursor === "string" ? body.next_cursor : undefined;
+    if (next?.includes(key)) throw new Error("Invalid SocialData cursor");
+    return { kind: "data", rows, ...(next === undefined ? {} : { cursor: next }) };
+  }
+
   private notice(event: Event, sources: Set<SourceId>, codexWeeks: string[], confirmed = false): string {
-    const name = RESET_PROVIDER_NAMES[event.provider];
-    const date = event.at === undefined ? undefined : formatTime(event.at);
     const heading = event.kind === "posted" ? `@${new URL(event.link!).pathname.split("/")[1]} mentioned a reset. ${formatTime(event.observed!)}`
-      : confirmed ? `${name} reset landed.${event.unannounced ? " The provider has not posted about it." : ""}`
-      : event.kind === "announced" ? `${name} reset announced${date === undefined ? "" : ` for ${date}`}.`
-      : event.kind === "banked" ? `Claim the ${name} reset in Settings before ${date}.`
-      : `${name} reset reported.${event.unannounced ? " The provider has not posted about it." : ""}`;
+      : resetHeading(event, confirmed);
     const usage = event.kind === "announced" && event.provider === "codex" ? boundedWeeklyUsage(codexWeeks) : "";
     return [heading, event.text === undefined ? undefined : `“${event.text}”`, event.link, usage || undefined, ...(Object.keys(RESET_NEWS_SOURCES) as SourceId[]).filter(id => sources.has(id)).map(id => {
       const source = RESET_NEWS_SOURCES[id];
