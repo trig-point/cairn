@@ -33,7 +33,7 @@ Each checkbox maps to one pull request, except the ones marked OPS or SPIKE.
 - [ ] 2.1 Offer the effort levels of the chosen model, not of the agent kind (CAI-5684)
   Today the form can offer a pair that the agent program rejects. The form shows only the levels that the chosen model accepts.
 - [ ] 2.2 Bypass permissions and Resume on the start form (CAI-2434)
-  The code and its tests are on main. Three checks on the live page are left: an ended Codex conversation resumed on Windows, a Claude conversation resumed in bypass with its history, and the refusal for a conversation that is open in another terminal.
+  The code and its tests are on main, so nothing is left to build. One check on the live page is left: a conversation that is open in another terminal is refused and no agent is created. The other checks passed; the ticket has the evidence.
 - [ ] 2.3 The form offers "Orchestrator" as the role, so a new orchestrator needs no restart (CAI-7778)
   Tests: the agent has the role from its first message; a refused start says why and leaves no agent behind.
 
@@ -77,7 +77,7 @@ Each checkbox maps to one pull request, except the ones marked OPS or SPIKE.
     { "task": "1.10", "ticket": "CAI-7769", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "1.11", "ticket": "CAI-7751", "noPr": null, "dependsOn": ["1.10"], "complexity": "judgment", "gate": "none" },
     { "task": "2.1", "ticket": "CAI-5684", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "2.2", "ticket": "CAI-2434", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "2.2", "ticket": "CAI-2434", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none", "waitsFor": "The coordinated host switch is done and an agent has an approved, signed-in browser for the live page." },
     { "task": "2.3", "ticket": "CAI-7778", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "3.1", "ticket": "CAI-7168", "noPr": null, "dependsOn": ["3.2"], "complexity": "standard", "gate": "none" },
     { "task": "3.2", "ticket": "CAI-5557", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
