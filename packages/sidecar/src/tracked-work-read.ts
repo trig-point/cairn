@@ -948,12 +948,17 @@ export function createTrackedWorkDispositions(
     if (!allowed()) return refuse(requestId, "unauthorized", "Only a command on the host can use the workflow setting");
     const store = access?.store();
     if (store === undefined) return unavailable(requestId, access);
-    const result = workflowSetting(store, itemId, value, allowed);
-    if (result.kind !== "error") return { type: "tracked-work.workflow-setting.result", requestId, current: result.current, previous: result.previous };
-    if (result.code === "unavailable") return refuse(requestId, "unauthorized", "Only a command on the host can use the workflow setting");
-    if (result.code === "project-not-found") return refuse(requestId, "not-found", "No tracked project has that item ID");
-    if (result.code === "busy") return refuse(requestId, "operation-capacity-exhausted", "Busy, nothing saved. Try again.");
-    return refuse(requestId, "validation-failed", "Invalid workflow setting");
+    try {
+      const result = workflowSetting(store, itemId, value, allowed);
+      if (result.kind !== "error") return { type: "tracked-work.workflow-setting.result", requestId, current: result.current, previous: result.previous };
+      if (result.code === "unavailable") return refuse(requestId, "unauthorized", "Only a command on the host can use the workflow setting");
+      if (result.code === "project-not-found") return refuse(requestId, "not-found", "No tracked project has that item ID");
+      if (result.code === "busy") return refuse(requestId, "operation-capacity-exhausted", "Busy, nothing saved. Try again.");
+      return refuse(requestId, "validation-failed", "Invalid workflow setting");
+    } catch (error) {
+      diagnostics(`Tracked work workflow setting failed: ${error instanceof Error ? error.message : String(error)}`);
+      return refuse(requestId, "internal", value === undefined ? "Workflow setting not read" : "Workflow setting not saved");
+    }
   }
 
   /** A tracked project is left alone: a repeat never reaches the store, which would mark it tracked on its own. */

@@ -1835,6 +1835,18 @@ void test("the director and host command read and change a project's workflow se
   assert.deepEqual(store.item(itemId)?.workflowOverride, value);
 });
 
+void test("host workflow setting reports store read and write errors", (context) => {
+  const { call, store, diagnostics } = harness(context);
+  const added = store.register(JSON.parse(registration()));
+  assert.equal(added.kind, "registered");
+  store.workflowSetting = () => { throw new Error("read failed"); };
+  store.setWorkflowOverride = () => { throw new Error("write failed"); };
+  const command = (value: object) => call("tracked-work.workflow-setting.request", JSON.stringify({ itemId: added.itemId, ...value }), { setupHostCurrent: () => true });
+  assert.partialDeepStrictEqual(command({}), { type: "error", code: "internal", message: "Workflow setting not read" });
+  assert.partialDeepStrictEqual(command({ value: null }), { type: "error", code: "internal", message: "Workflow setting not saved" });
+  assert.deepEqual(diagnostics, ["Tracked work workflow setting failed: read failed", "Tracked work workflow setting failed: write failed"]);
+});
+
 void test("the board setting changes for the director and for a command on the host, each named, and counts at the next read", (context) => {
   const { direct, call, store, path, diagnostics, close } = harness(context, { busyTimeoutMs: 0, checkDirector: () => namedDirector });
   const added = store.register(JSON.parse(registration()));
