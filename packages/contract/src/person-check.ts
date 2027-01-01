@@ -18,6 +18,7 @@ export const TAKE_BACK_LIFT = "take-back-lift";
 export const SWITCH_MERGE_STOPS = "switch-merge-stops";
 export const SWITCH_START_STOPS = "switch-start-stops";
 export const CHANGE_GITHUB_APP = "change-github-app";
+export const SEND_WORKFLOW_CHANGE = "send-workflow-change";
 export const END_DESIGN_DECISION = "end-design-decision";
 export const CHANGE_APP_SECTION = "change-app-section";
 export const CHANGE_APP_DEFINITION = "change-app-definition";
