@@ -3026,12 +3026,17 @@ void test("CAI-7075: a click updates an out-of-date machine, a failed one is off
   await click(randomUUID(), failedRun);
   exitCode = 0;
   await waitFor(() => run()?.state === "exited", "the update's exit code");
-  assert.equal(machineUpdateOutcome(run()!), "waiting");
+  assert.equal(machineUpdateOutcome(run()!), "checking");
   assert.equal(status()?.updateCommand, updateCommand, "the old connector is still the one connected");
   old.terminate();
   const updated = await dial(build, 9);
   await waitFor(() => run()?.reportedBuild !== undefined && status()?.status === "feed-available" && status()?.updateCommand === undefined, "the updated machine without a command");
   assert.deepEqual([run()?.reportedBuild, machineUpdateOutcome(run()!)], [build, "checking"]);
+  updated.send(serializeFrame({ type: "connector.feed", event: { event: "agent.list", fresh: true, agents: [] } }));
+  await waitFor(() => status()?.rosterComplete === true, "the updated machine's agent list");
+  operator.socket.send(JSON.stringify({ type: "machine.update.check", requestId: "list-received", nodeId: OTHER_NODE_ID, runId: run()!.id }));
+  await waitFor(() => operator.messages.some(message => message.type === "machine.update.result" && message.requestId === "list-received"), "the old page's reply");
+  assert.equal(machineUpdateOutcome(run()!), "updated");
   // The composed host has to pass the word to stop an update on to the run.
   updated.terminate();
   const behind = await dial(oldBuild, 8);

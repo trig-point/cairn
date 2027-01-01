@@ -6,7 +6,7 @@ import { mountAppSurface } from "./app-surface/http.ts";
 import { createCorpusApprovalWriter } from "@cairn/connector/corpus-approval";
 import type { CorpusToolsReport } from "@cairn/contract";
 import type { AgentPaidModelReadActionPayload, AgentPaidModelReadResult } from "@cairn/contract/fleet";
-import { herdrAgentKindFor, LANE_MODEL_SETTINGS_FILE_NAME, MODEL_SWITCH_NOTICES, modelSwitchTarget, REVIEW_MODEL_SETTINGS_FILE_NAME } from "@cairn/contract";
+import { herdrAgentKindFor, LANE_MODEL_SETTINGS_FILE_NAME, MODEL_SWITCH_NOTICES, modelSwitchTarget, REVIEW_MODEL_SETTINGS_FILE_NAME, SUPPORTED_AGENT_KINDS } from "@cairn/contract";
 import { readReviewGatewayModels } from "@cairn/connector/yo-adapter";
 import { createReviewModelSettings } from "./review-model-settings.ts";
 import { reviewModelSettingsDisposition } from "./review-model-settings-socket.ts";
@@ -87,7 +87,6 @@ import { ASK_IMAGE_ID, SentImageStore } from "./sent-images.ts";
 import { TerminalProtection, TerminalRecord } from "./terminal-record.ts";
 import { createTerminalOperator } from "./terminal-operator.ts";
 import { createAskRuns } from "./ask-run.ts";
-import { composeMachineCheck } from "./machine-check.ts";
 import { createMachineUpdates, type MachineUpdates, updateHoldReader } from "./machine-update.ts";
 import { directorMachines } from "./director-machines.ts";
 import { fleetDisks } from "./fleet-disks.ts";
@@ -2426,7 +2425,21 @@ async function composeStartedSidecar(
     admitted: () => fleetStateReadable && !updateHeld() ? new Set(machineRegistry.admittedGenerations().keys()) : undefined,
     opensTerminals: nodeId => uplink?.actionCapabilitiesFor(nodeId).includes("terminal.run") === true,
     runsCommands: nodeId => uplink?.offeredCapabilitiesFor(nodeId).includes("terminal.run") === true,
-    ...composeMachineCheck(hostNodeId, options.stateEnvironment ?? process.env, () => consumer.readFeedStatuses(), diagnostics) });
+    installedKinds: nodeId => {
+      const presence = uplink?.agentCliPresenceFor(nodeId);
+      return SUPPORTED_AGENT_KINDS.filter(kind => presence?.[kind] === "present");
+    },
+    machineStatus: nodeId => {
+      const presence = uplink?.agentCliPresenceFor(nodeId);
+      const build = reportedBuilds.get(nodeId);
+      return { status: uplink?.hasControlLeg(nodeId) === true ? "feed-available" : "feed-unavailable",
+        rosterComplete: consumer.rosterGenerationFor(nodeId) !== undefined,
+        ...(build === undefined || !/^[a-f0-9]{40}$/u.test(build) ? {} : { build }),
+        ...(presence === undefined ? {} : { agentCliPresence: presence }) };
+    } });
+  const stopUpdateStatus = consumer.subscribe(({ nodeId, message }) => {
+    if (message.type === "agent.feed.status") updates.statusChanged(nodeId);
+  });
   paneProtection.useRunHolds({
     holds: terminalId => askRuns.holds(terminalId) || updates.holds(terminalId),
     mayClose: terminalId => askRuns.mayClose(terminalId) || updates.mayClose(terminalId),
@@ -3140,9 +3153,7 @@ async function composeStartedSidecar(
         openPullsLoop?.stop();
         lookupsStopping.abort();
         laneAutoClose?.close();
-        // While the router still answers: a check's helper needs its connection to end the agent it started.
-        const checksStopped = updates.stopChecks();
-        if (checksStopped !== undefined) await checksStopped;
+        stopUpdateStatus();
         const drained = await drainWithin(drainRouterThenReports(router, reportPrompts), options.drainTimer);
         if (drained === "timed-out") diagnostics(`shutdown drain passed ${String(SIDECAR_DRAIN_MS)} ms with work still running`);
         // Before acceptingUsage drops and the uplink closes, or the drain logs a revoked sender instead of the shutdown.
