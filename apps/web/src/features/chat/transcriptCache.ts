@@ -99,7 +99,7 @@ interface CachedTranscript {
   echoUnpin: (() => void) | null;
 }
 
-export interface ChatTranscriptHold {
+interface ChatTranscriptHold {
   readonly controller: ChatSessionController;
   /** The chat stopped showing the transcript; the cache keeps it for its garbage-collection time. */
   readonly release: () => void;
