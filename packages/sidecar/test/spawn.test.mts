@@ -2064,6 +2064,7 @@ void test("decision start notices follow the starting crew and its tracked proje
     const scenarios = [
       { name: "project lanes on a never-connected machine", subject: "web-hidden", directed: false, late: false, expected: [], waiting: true, neverConnected: true },
       { name: "project lanes on an offline machine", subject: "web-hidden", directed: false, late: false, expected: [], waiting: true, offlineLane: true },
+      { name: "project lane with unread parent links", subject: "web-unread-parent", directed: false, late: false, expected: [], waiting: true },
       { name: "closed foreign starter", subject: "closed", directed: false, late: true, expected: [], foreignOffline: true },
       { name: "tracked project fleet read throws", subject: "web-fleet-fails", directed: false, late: true, expected: [], waiting: true },
       { name: "foreign project lanes with another machine offline", subject: "web-lanes", directed: false, late: false, expected: ["session-crew"], thirdAway: true },
@@ -2120,16 +2121,17 @@ void test("decision start notices follow the starting crew and its tracked proje
     function rowsForScenario(scenario: typeof scenarios[number]) {
       if (scenario.subject === "closed" || scenario.subject === "web-hidden") return [];
       return [scenario.subject === "sessionless" ? { ...crew, agent_session: null } : crew,
-        scenario.subject === "web-lanes" ? { ...lane, lane_ticket: "FOX-1" } : lane,
+        scenario.subject === "web-unread-parent" ? { ...lane, lane_ticket: "FOX-1", parent_agent_id: null, dispatch_roster_unavailable: true } : scenario.subject === "web-lanes" ? { ...lane, lane_ticket: "FOX-1" } : lane,
         ...(scenario.subject === "duplicate" ? [rawAgent("duplicate", { name: "crew-one", role: "orchestrator" })] : [])];
     }
     function prepareScenario(scenario: typeof scenarios[number]) {
       const missing = scenario.subject === "web-missing" || scenario.subject === "gone";
-      const unnamed = ["web-hidden", "web-fleet-fails", "web-unnamed", "web-lanes", "web-stale", "web-unread", "lost"].includes(scenario.subject);
+      const unnamed = ["web-unread-parent", "web-hidden", "web-fleet-fails", "web-unnamed", "web-lanes", "web-stale", "web-unread", "lost"].includes(scenario.subject);
       assert.equal(store.setOrchestratorName(itemId, unnamed ? null : missing ? "missing-crew" : "crew-one").kind, "saved");
       source.emit(agentList(rowsForScenario(scenario)));
       manager.emit(agentList("noReceiver" in scenario ? [] : [director]));
       const unreadProject = scenario.subject === "web-unread" ? store.register({ projectRef: { connectionId: "tracker", externalId: "unread" }, words: "Other project", tier: "now", doneCheck: { kind: "merged-prs" } }) : undefined;
+      if (scenario.subject === "web-unread-parent") { away.open(++awayGeneration); away.emit(agentList([])); assert.equal(feed.parentRosterUnread(source.nodeId, lane.terminal_id), true); assert.equal(readers.fleet().notReporting.size, 0); }
       if ("offlineLane" in scenario) { away.open(++awayGeneration); away.emit(agentList([crew, { ...lane, lane_ticket: "FOX-1" }])); away.close("test feed lost"); }
       if ("neverConnected" in scenario || "offlineLane" in scenario) assert.equal(readers.fleet().notReporting.get(away.nodeId)?.reason, "neverConnected" in scenario ? "never-connected" : "offline");
       if (scenario.subject === "web-stale") source.open(2);
@@ -2151,9 +2153,9 @@ void test("decision start notices follow the starting crew and its tracked proje
       const parent = scenario.subject === "lane" || scenario.subject === "crew" || scenario.subject === "duplicate" || scenario.subject === "closed" || scenario.subject === "sessionless"
         ? { kind: "grouped" as const, parentName: "crew-one", parentNode: source.nodeId, parentAgentId: row.terminal_id }
         : { kind: "standalone" as const };
-      const key = scenario.subject === "web" || scenario.subject === "web-hidden" || scenario.subject === "web-fleet-fails" || scenario.subject === "web-unnamed" || scenario.subject === "web-lanes" || scenario.subject === "web-stale" || scenario.subject === "web-unread" || scenario.subject === "lost" || missing ? "FOX-1" : "FOX-2";
+      const key = scenario.subject === "web-unread-parent" || scenario.subject === "web" || scenario.subject === "web-hidden" || scenario.subject === "web-fleet-fails" || scenario.subject === "web-unnamed" || scenario.subject === "web-lanes" || scenario.subject === "web-stale" || scenario.subject === "web-unread" || scenario.subject === "lost" || missing ? "FOX-1" : "FOX-2";
       sendDecisionStartNotice(parent, sourceForScenario(scenario), key, scenario.late, undefined, recipients,
-        { submitNotice: (target, text, receipts) => { assert.equal(receipts?.wanted?.(), true); writes.push({ sessionId: target.sessionId, text }); } },
+        { submitNotice: (target, text, receipts) => { assert.equal(receipts?.wanted?.(), "unread" in scenario || "unreadDirector" in scenario ? "wait" : true); writes.push({ sessionId: target.sessionId, text }); } },
         error => errors.push(error));
       assert.deepEqual(writes.map(write => write.sessionId), scenario.expected, scenario.name);
       assert.equal(writes.some(write => write.text.includes("No crew could be determined")), "unknown" in scenario, scenario.name);
@@ -2164,7 +2166,7 @@ void test("decision start notices follow the starting crew and its tracked proje
     for (const scenario of scenarios) verifyScenario(scenario);
     source.emit(agentList([crew, lane])); manager.emit(agentList([director]));
     assert.equal(store.setOrchestratorName(itemId, "crew-one").kind, "saved");
-    const attempts: { sessionId: string; wanted: () => boolean }[] = [], failures: unknown[] = [];
+    const attempts: { sessionId: string; wanted: () => boolean | "wait" }[] = [], failures: unknown[] = [];
     let failRead = false;
     const recipients = (subject: Parameters<typeof crewNoticeTargets>[1]) => {
       if (failRead) throw new Error("Store unreadable");
@@ -2181,7 +2183,7 @@ void test("decision start notices follow the starting crew and its tracked proje
     manager.emit(agentList([rawAgent("new-director", { name: "director", role: "director" })]));
     assert.equal(attempts[1]!.wanted(), false);
     failRead = true;
-    assert.equal(attempts[0]!.wanted(), false);
+    assert.equal(attempts[0]!.wanted(), "wait");
     assert.ok(failures.some(error => String(error).includes("Store unreadable")));
   } finally { feed.close(); store.close(); }
 });

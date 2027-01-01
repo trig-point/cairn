@@ -37,7 +37,15 @@ function noticeSource(roster: Roster, subject: CrewNoticeSubject): Readonly<{ in
 type ProjectCrew = Readonly<{ kind: "found"; target: CrewNoticeResult["crew"]; directed: boolean; name: string } | { kind: "none" | "unread" }>;
 type ProjectReaders = Readonly<{ fleet: () => FleetReading; policyFor: (connectionId: string) => ConnectionPolicy }>;
 
-function projectCrew(store: TrackedWorkStore, tickets: readonly string[], crews: readonly string[], readers: ProjectReaders): ProjectCrew {
+function unreadProjectParent(feed: Feed, evidence: ReturnType<typeof loadItemEvidence>, claims: ReturnType<typeof claimsFromRoster>, issueOf: ReturnType<typeof ticketIndex>): boolean {
+  const members = new Set((confirmedMembers(evidence) ?? []).map(member => refKey(member.issueRef)));
+  return claims.some(({ lane, ticketKey }) => {
+    const issue = issueOf(ticketKey);
+    return issue !== undefined && members.has(refKey(issue)) && feed.parentRosterUnread(lane.node, lane.agentId);
+  });
+}
+
+function projectCrew(feed: Feed, store: TrackedWorkStore, tickets: readonly string[], crews: readonly string[], readers: ProjectReaders): ProjectCrew {
   const items = store.listItems().filter(item => item.abandonment === null).map(item => ({ item, evidence: loadItemEvidence(store, item) }));
   const unread = items.some(({ evidence }) => confirmedMembers(evidence) === null && newestConfirmed(evidence.project)?.outcome !== "absent"
     && newestConfirmed(evidence.membership)?.outcome !== "absent");
@@ -51,7 +59,7 @@ function projectCrew(store: TrackedWorkStore, tickets: readonly string[], crews:
       const fleet = reading ??= readers.fleet(), claims = () => claimsFromRoster(fleet.roster, fleet.stamping, issueOf);
       const result = projectCrewOf({ item, evidence, evaluatedAt: Date.now(), policy: readers.policyFor(item.projectRef.connectionId) }, neglectWindows(), fleet, claims);
       if (result.kind === "unknown") { uncertain = true; continue; }
-      if (result.kind === "none") { uncertain ||= fleet.notReporting.size > 0; continue; }
+      if (result.kind === "none") { uncertain ||= fleet.notReporting.size > 0 || unreadProjectParent(feed, evidence, claims(), issueOf); continue; }
       return { kind: "found", name: result.name, target: result.kind === "running" ? result.target : undefined,
         directed: directedProject(store, item, evidence, result.name, crews, {}) };
     }
@@ -69,11 +77,11 @@ function rosterUnread(feed: Feed, subject: CrewNoticeSubject, source: ReturnType
   return machines.size === 0 || [...machines.keys()].some(node => !feed.absenceProvenFor(node));
 }
 
-function projectForNotice(subject: CrewNoticeSubject, store: TrackedWorkStore | undefined, crews: readonly string[],
+function projectForNotice(feed: Feed, subject: CrewNoticeSubject, store: TrackedWorkStore | undefined, crews: readonly string[],
   agentIndex: number | undefined, readers: ProjectReaders | undefined): ProjectCrew {
   const tickets = subject.tickets ?? (subject.ticket === undefined ? [] : [subject.ticket]);
   if (tickets.length === 0 || agentIndex !== undefined || subject.crewName !== undefined) return { kind: "none" };
-  return store === undefined || readers === undefined ? { kind: "unread" } : projectCrew(store, tickets, crews, readers);
+  return store === undefined || readers === undefined ? { kind: "unread" } : projectCrew(feed, store, tickets, crews, readers);
 }
 
 export function crewNoticeTargets(feed: Feed, subject: CrewNoticeSubject, readDirector: () => DirectorDesignation | null,
@@ -96,7 +104,7 @@ export function crewNoticeTargets(feed: Feed, subject: CrewNoticeSubject, readDi
   }
   const missingRoster = rosterUnread(feed, subject, source, walk, agentIndex);
   let project: ProjectCrew;
-  try { project = projectForNotice(subject, store, crews, agentIndex, readers); }
+  try { project = projectForNotice(feed, subject, store, crews, agentIndex, readers); }
   catch (error) { diagnostics(error); project = { kind: "unread" }; }
   return finishCrewNotice({ agents, roster, agentIndex, project, subject, missingRoster, ambiguous: source.ambiguous, unread, director, crews });
 }
@@ -140,9 +148,12 @@ export function sendDecisionStartNotice(parent: Exclude<SpawnParentResolution, {
     reports.submitNotice(target, `${text}${audience === "director" && targets.unknown ? " No crew could be determined." : ""}`, {
       wanted: () => {
         try {
-          const current = recipients(subject)[audience];
-          return (wanted?.() ?? true) && current?.nodeId === target.nodeId && current.sessionId === target.sessionId;
-        } catch (error) { diagnostics(error); return false; }
+          if (wanted?.() === false) return false;
+          const reading = recipients(subject);
+          if (reading.unread) return "wait";
+          const current = reading[audience];
+          return current?.nodeId === target.nodeId && current.sessionId === target.sessionId;
+        } catch (error) { diagnostics(error); return "wait"; }
       }, written: () => undefined, settled: () => undefined,
     });
   }
