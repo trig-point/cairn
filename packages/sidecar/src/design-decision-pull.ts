@@ -150,6 +150,18 @@ export function pullDesignDecisionReader(options: {
         pull?.state === "OPEN" && pull.headRefOid === subject.commit && pull.baseRefName === subject.targetBranch &&
         await pullTitleBodyDigest(pull.title, pull.body) === titleBodyDigest;
     };
+    const publish = (reading: PullReading, follows: readonly FollowsReading[], writable: boolean, hasConflict: boolean) => {
+      if (writable && options.cache.putPull(key, reading, follows)) {
+        retained.delete(key);
+        return true;
+      }
+      if (writable) backoff.delete(flightKey);
+      if (hasConflict) {
+        retained.set(key, reading);
+        if (retained.size > retainedLimit) retained.delete(retained.keys().next().value!);
+      }
+      return false;
+    };
     const run = async (): Promise<DesignDecisionReading> => {
       const input = prepare(compared.files, pullText.title, pullText.body, current.decisions);
       if ("cause" in input) {
@@ -184,16 +196,8 @@ export function pullDesignDecisionReader(options: {
             baseTip, mergeBase: compared.base, textHash: titleBodyDigest, models, readAt,
             readerFamilies: [firstFamily, secondFamily], modelEvidence: [firstEvidence, secondEvidence], authors: latestAuthors, votes: ["follows", "follows"],
           }] : []);
-      const writable = !incomplete && (!capturing || follows.length > 0);
-      const saved = writable && options.cache.putPull(key, reading, follows);
-      if (saved) retained.delete(key);
-      else {
-        if (writable) backoff.delete(flightKey);
-        if (answer.reasons.some(({ kind }) => kind === "design-decision")) {
-          retained.set(key, reading);
-          if (retained.size > retainedLimit) retained.delete(retained.keys().next().value!);
-        }
-      }
+      const saved = publish(reading, follows, !incomplete && (!capturing || follows.length > 0),
+        answer.reasons.some(({ kind }) => kind === "design-decision"));
       if (incomplete) return { ...answer, reasons: [...answer.reasons, ...unreadDecision(verdictFailure).reasons] };
       return capturing && !saved
         ? { ...answer, designDecisionAdvisories: [...answer.designDecisionAdvisories ?? [], "Could not save the design decision reading"] }
