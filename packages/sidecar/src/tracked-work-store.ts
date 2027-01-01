@@ -252,6 +252,18 @@ export const MIGRATIONS = [
   `CREATE TABLE required_checks (sequence INTEGER PRIMARY KEY, repository TEXT NOT NULL, branch TEXT NOT NULL, checks TEXT,
     first_read_at TEXT, read_at TEXT, failure TEXT, failed_at TEXT) STRICT`,
   "ALTER TABLE tracked_items ADD COLUMN workflow_override TEXT",
+  `CREATE TABLE ticket_move_workflows (
+    connection_id TEXT NOT NULL, project_id TEXT NOT NULL, first_seen TEXT NOT NULL,
+    PRIMARY KEY (connection_id, project_id)
+  ) STRICT;
+  CREATE TABLE ticket_moves (
+    connection_id TEXT NOT NULL, issue_id TEXT NOT NULL, trigger TEXT NOT NULL, pull_request TEXT NOT NULL,
+    project_id TEXT NOT NULL, ticket_key TEXT NOT NULL, merged_at TEXT NOT NULL, revision TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('pending', 'sent', 'settled')),
+    target_id TEXT, source_at REAL, outcome TEXT CHECK (outcome IN ('target', 'left', 'cannot-tell')), failure TEXT,
+    PRIMARY KEY (connection_id, issue_id, trigger, pull_request)
+  ) STRICT;
+  CREATE INDEX ticket_moves_by_project ON ticket_moves (connection_id, project_id)`,
 ] as const;
 export const SCHEMA_VERSION = MIGRATIONS.length + 1;
 /** The mirrors column each checkpoint field writes; a hand-written totality test pins it (CAI-1611). */
@@ -286,6 +298,15 @@ type ParsedObservation = Readonly<{ row: Row; value: StoredObservation<EvidenceR
 type ObservationRows = Readonly<{
   subjects: Map<string, Map<string, ObservationEntry>>;
   parsed: Map<string, ParsedObservation>;
+}>;
+
+type TicketMoveKey = Readonly<{ issue: ExternalRef; trigger: "merge"; pullRequest: ExternalRef }>;
+export type TicketMoveState =
+  | Readonly<{ kind: "pending"; failure: string | null }>
+  | Readonly<{ kind: "sent"; targetId: string; sourceAt: number; failure: string | null }>
+  | Readonly<{ kind: "settled"; outcome: "target" | "left" | "cannot-tell" }>;
+export type TicketMove = TicketMoveKey & Readonly<{
+  projectId: string; ticketKey: string; mergedAt: string; revision: string; state: TicketMoveState;
 }>;
 
 export class TrackedWorkStore {
@@ -1154,6 +1175,41 @@ export class TrackedWorkStore {
     return row === undefined ? undefined : readMirrorRow(row);
   }
 
+  public recordMoveWorkflow(project: ExternalRef, firstSeen: string | null): void {
+    const keys = [project.connectionId, project.externalId];
+    if (firstSeen === null) this.#database.prepare("DELETE FROM ticket_move_workflows WHERE connection_id = ? AND project_id = ?").run(...keys);
+    else this.#database.prepare("INSERT INTO ticket_move_workflows VALUES (?, ?, ?) ON CONFLICT DO NOTHING").run(...keys, firstSeen);
+  }
+
+  public moveWorkflowSince(project: ExternalRef): string | null {
+    const row = this.#database.prepare("SELECT first_seen FROM ticket_move_workflows WHERE connection_id = ? AND project_id = ?").get(project.connectionId, project.externalId);
+    return row === undefined ? null : text(row.first_seen);
+  }
+
+  public ticketMoveState(key: TicketMoveKey): TicketMoveState | undefined {
+    const row = this.#database.prepare("SELECT * FROM ticket_moves WHERE connection_id = ? AND issue_id = ? AND trigger = ? AND pull_request = ?")
+      .get(...ticketMoveKey(key));
+    return row === undefined ? undefined : readTicketMoveState(row);
+  }
+
+  public saveTicketMove(move: TicketMove): boolean {
+    const { state } = move;
+    return this.#database.prepare(`INSERT INTO ticket_moves
+      (connection_id, issue_id, trigger, pull_request, project_id, ticket_key, merged_at, revision, kind, target_id, source_at, outcome, failure)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT DO UPDATE SET project_id = excluded.project_id, ticket_key = excluded.ticket_key, kind = excluded.kind,
+        target_id = excluded.target_id, source_at = excluded.source_at, outcome = excluded.outcome, failure = excluded.failure
+      WHERE ticket_moves.kind <> 'settled'`).run(...ticketMoveKey(move),
+      move.projectId, move.ticketKey, move.mergedAt, move.revision, state.kind,
+      state.kind === "sent" ? state.targetId : null, state.kind === "sent" ? state.sourceAt : null,
+      state.kind === "settled" ? state.outcome : null, state.kind === "settled" ? null : state.failure).changes === 1;
+  }
+
+  public projectTicketMoves(project: ExternalRef): readonly Readonly<{ ticketKey: string; state: TicketMoveState }>[] {
+    return this.#database.prepare("SELECT * FROM ticket_moves WHERE connection_id = ? AND project_id = ? ORDER BY ticket_key")
+      .all(project.connectionId, project.externalId).map((row) => ({ ticketKey: text(row.ticket_key), state: readTicketMoveState(row) }));
+  }
+
   /** Null when the item is not mirrored or its row is withdrawn. */
   public readMirror(itemId: string): MirrorStatusRead | null {
     const row = this.mirrorRow(itemId);
@@ -1426,6 +1482,25 @@ function readTimes(row: Row, prefix: Prefix): ReadTimes {
     readAt: timestamp.parse(row[`${prefix}read_at`]),
     sourceChangedAt: row[`${prefix}source_changed_at`] === null ? null : timestamp.parse(row[`${prefix}source_changed_at`]),
   };
+}
+
+function ticketMoveKey({ issue, trigger, pullRequest }: TicketMoveKey) {
+  return [issue.connectionId, issue.externalId, trigger, refKey(pullRequest)];
+}
+
+function readTicketMoveState(row: Row): TicketMoveState {
+  switch (row.kind) {
+    case "pending": return { kind: row.kind, failure: nullableText(row.failure) };
+    case "sent":
+      if (typeof row.source_at === "number") {
+        return { kind: row.kind, targetId: text(row.target_id), sourceAt: row.source_at, failure: nullableText(row.failure) };
+      }
+      break;
+    case "settled":
+      if (row.outcome === "target" || row.outcome === "left" || row.outcome === "cannot-tell") return { kind: row.kind, outcome: row.outcome };
+      break;
+  }
+  throw new Error("Tracked work ticket move unreadable");
 }
 
 function text(value: unknown): string {

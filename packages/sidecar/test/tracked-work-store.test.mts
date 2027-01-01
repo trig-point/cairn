@@ -48,6 +48,45 @@ function openStore(path: string, options: TrackedWorkStoreOptions = {}): Tracked
   return opened.store;
 }
 
+void test("the first onMerge observation stays until cleared", (context) => {
+  const path = scratch(context);
+  const projectRef = ref("project");
+  const store = openStore(path);
+  assert.equal(store.moveWorkflowSince(projectRef), null);
+  store.recordMoveWorkflow(projectRef, at(5));
+  store.recordMoveWorkflow(projectRef, at(6));
+  store.close();
+  const reopened = openStore(path);
+  context.after(() => reopened.close());
+  assert.equal(reopened.moveWorkflowSince(projectRef), at(5));
+  reopened.recordMoveWorkflow(projectRef, null);
+  assert.equal(reopened.moveWorkflowSince(projectRef), null);
+  reopened.recordMoveWorkflow(projectRef, at(7));
+  assert.equal(reopened.moveWorkflowSince(projectRef), at(7));
+});
+
+void test("ticket moves retain sent and settled outcomes after restart and project removal", (context) => {
+  const path = scratch(context);
+  const store = openStore(path);
+  const id = itemId(store.register(registration("project")));
+  const move = {
+    issue: ref("issue"), trigger: "merge", pullRequest: pr7, projectId: "project", ticketKey: "EXAMPLE-1",
+    mergedAt: at(10), revision: "1234567", state: { kind: "sent", targetId: "waiting", sourceAt: Date.parse(at(11)), failure: null },
+  } as const;
+  assert.equal(store.ticketMoveState(move), undefined);
+  assert.equal(store.saveTicketMove(move), true);
+  store.close();
+  const reopened = openStore(path);
+  context.after(() => reopened.close());
+  assert.deepEqual(reopened.ticketMoveState(move), move.state);
+  const settled = { kind: "settled", outcome: "target" } as const;
+  assert.equal(reopened.saveTicketMove({ ...move, state: settled }), true);
+  reopened.remove(id);
+  assert.equal(reopened.saveTicketMove({ ...move, projectId: "new-project" }), false);
+  assert.deepEqual(reopened.projectTicketMoves(ref("project")), [{ ticketKey: move.ticketKey, state: settled }]);
+  assert.equal(reopened.saveTicketMove({ ...move, pullRequest: ref("8", "github") }), true);
+});
+
 function begin<Scope extends RefreshScope>(store: TrackedWorkStore, subject: ExternalRef, scope: Scope, minute = 1): RefreshTicket<Scope["role"]> {
   const begun = store.beginRefresh(subject, scope, at(minute));
   assert.equal(begun.kind, "begun");
