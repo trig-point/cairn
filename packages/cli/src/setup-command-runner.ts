@@ -6,7 +6,7 @@ import type { SetupToolContext } from "./setup-tool-spec.ts";
 import { GATEWAY_IMAGE_DOWNLOAD_MILLISECONDS } from "./outside-command-limits.ts";
 import { runOutsideCommand, withOutsideCommandStep, LOCAL_TOOL_HANG_CEILING_MS, withOutsideCommandStepFallback } from "./outside-command.ts";
 import { createModelGatewayDockerAdapter, runDockerProgram, runDockerProgramWithInput } from "./model-gateway-install.ts";
-import { configuredGatewayDockerEndpoint } from "./gateway-docker-endpoint.ts";
+import { configuredGatewayDockerEndpoint, readGatewayDockerRecord } from "./gateway-docker-endpoint.ts";
 import { createMacToolRunner, type ToolRunner as MacToolRunner } from "./herdr-signing/mac-tools.ts";
 import { BROWSER_OPEN_CEILING_MILLISECONDS, createDashboardBrowser, type BrowserStart } from "./dashboard-browser.ts";
 import { SYSTEM_TOOL_CLOCK, type ToolClock } from "./herdr-signing/mac-tools.ts";
@@ -107,7 +107,7 @@ function isImageDownload(args: readonly string[]): boolean {
 }
 
 export function createLoggedDockerAdapter(context: SetupToolContext, runners = { run: runDockerProgram, withInput: runDockerProgramWithInput },
-  endpoint = () => configuredGatewayDockerEndpoint(context.environment)) {
+  endpoint?: () => string | undefined) {
   return createModelGatewayDockerAdapter(context.platform, async (program, args, mode, caller, _record, privateArguments) =>
     (await runOutsideCommand({ ...context, signal: caller === undefined ? context.signal : AbortSignal.any([context.signal, caller]) },
       // Container logs can carry secrets such as codex-lb's bootstrap token, so only their size is logged.
@@ -117,7 +117,8 @@ export function createLoggedDockerAdapter(context: SetupToolContext, runners = {
     (program, args, mode, cleanup = new AbortController().signal) => withOutsideCommandStep({ signal: cleanup, milliseconds: LOCAL_TOOL_HANG_CEILING_MS, clock: SYSTEM_TOOL_CLOCK, now: Date.now }, async () =>
       (await runOutsideCommand({ ...context, signal: cleanup }, { tool: program, arguments: args, kind: "local" },
         (signal, record) => runners.run(program, args, mode, signal, result => record({ exitCode: result.exitCode, stderr: result.stderr ?? "" })))).value),
-    endpoint);
+    endpoint ?? (() => configuredGatewayDockerEndpoint(context.environment)),
+    endpoint === undefined ? () => readGatewayDockerRecord(context.environment) : undefined);
 }
 
 export function createLoggedMacToolRunner(context: SetupToolContext): MacToolRunner {

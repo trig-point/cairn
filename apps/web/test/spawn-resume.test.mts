@@ -493,3 +493,41 @@ for (const from of ["picked in the list", "recently closed"] as const) {
     }
   });
 }
+
+void test("a saved template clears its reconnecting error after recovery but keeps other errors", async () => {
+  const browser = await chromium.launch({ headless: true });
+  const page = await browser.newPage();
+  page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
+  try {
+    await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
+    await page.goto(`${sharedWebTestServerUrl()}/`, { waitUntil: "load" });
+    await page.evaluate(async (origin) => {
+      const harness = await import(`${origin}/spawn-name-browser-harness.js`) as unknown as FormHarness;
+      const { args } = harness.Filled;
+      const machine = args.initialDraft.machine;
+      const templates = { templates: [{ id: "favorite", kind: "claude", machine, folder: "/workspace" }], isLoading: false, isError: false };
+      const root = harness.createRoot(document.body.appendChild(document.createElement("div")));
+      const show = (held: boolean) => harness.act(() => root.render(harness.createElement(harness.SpawnForm, {
+        ...args, templates, onSubmit: () => undefined,
+        snapshot: { ...args.snapshot, feeds: args.snapshot.feeds.map((feed) => feed.machine === machine && held
+          ? { ...feed, actionCapabilities: [], reason: "Reconnecting to Studio Mac." } : feed) },
+      })));
+      show(true);
+      (window as unknown as { recover: () => void; disconnect: () => void }).recover = () => show(false);
+      (window as unknown as { recover: () => void; disconnect: () => void }).disconnect = () => show(true);
+    }, sharedWebTestServerUrl());
+    await page.locator('[data-walk="spawn-templates"]').getByRole("button", { name: /favorite/u }).first().click();
+    await page.getByText("Reconnecting to Studio Mac.").first().waitFor();
+    await page.evaluate(() => (window as unknown as { recover: () => void }).recover());
+    assert.equal(await page.getByText("Reconnecting to Studio Mac.").count(), 0);
+    await page.locator("#spawn-ticket").fill("bad");
+    await page.locator('[data-walk="spawn-templates"]').getByRole("button", { name: /favorite/u }).first().click();
+    await page.getByText("Not a ticket key, such as ABC-123.").waitFor();
+    await page.evaluate(() => (window as unknown as { disconnect: () => void }).disconnect());
+    await page.evaluate(() => (window as unknown as { recover: () => void }).recover());
+    assert.equal(await page.getByText("Not a ticket key, such as ABC-123.").count(), 1);
+  } finally {
+    await page.close();
+    await browser.close();
+  }
+});

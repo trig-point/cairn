@@ -185,3 +185,7 @@
 - 2027-01-01 | 12.25 | dependency | split | Waits for the shared reader and third-source status in 12.28.
 - 2027-01-01 | 12.29 | added | split | Move post classification and reset notices out of 12.25.
 - 2027-01-01 | 12.26 | dependency | split | Wait for post notices in 12.29.
+- 2027-01-01 | 10.29 | added | split | Connector routing and its Windows check follow 10.23.
+- 2027-01-01 | 10.30 | added | split | The source and destination retain separate engine IDs through a move.
+- 2027-01-01 | 10.31 | added | split | 10.23 finds Docker by recorded container ID. Engine ID storage, CLI refusal and confirmation get their own ticket.
+- 2027-01-01 | 10.13 | dependency | split | The move waits for engine IDs to stay with their own machines.

@@ -140,15 +140,20 @@ export async function findPullRequestAgent({ agents, find, tracked, fleet }: Omi
   { requestId, repository, headOid, baseBranch }: PullRequestAgentFindMessage, node: string): Promise<Result> {
   const found = await find(repository, headOid, baseBranch);
   if (found.kind !== "found") {
-    return { kind: "answer", repository, agents: [], ...found.kind === "none"
-      ? { state: "not-open", reason: `no open pull request into ${baseBranch} has this commit` }
-      : { state: "not-known", reason: found.reason } };
+    const reason = found.kind === "none" ? `no open pull request into ${baseBranch} has this commit` : found.reason;
+    return { kind: "answer", repository, agents: [], state: found.kind === "none" ? "not-open" : "not-known",
+      reason, authorship: { kind: "not-known", reason } };
   }
   const of = async ({ number, openedAt }: Pull): Promise<Result> => {
     const answer = await agents.dispatch({ type: "pull-request-agent.request", requestId, repository, number, operation: { action: "read" } }, node);
     if (answer.kind !== "answer") return answer;
     const unseen = answer.state === "nobody" ? unseenLane(tracked(), fleet(), repository, openedAt) : null;
-    return unseen === null ? { ...answer, number } : { ...answer, number, state: "not-known", reason: unseen.reason, agents: [unseen.agent] };
+    if (unseen === null) return { ...answer, number };
+    const { authorship } = answer;
+    const reason = authorship?.kind === "incomplete" ? authorship.reason : unseen.reason;
+    return { ...answer, number, state: "not-known", reason: unseen.reason, agents: [unseen.agent],
+      authorship: authorship === undefined || authorship.kind === "not-known" ? { kind: "not-known", reason }
+        : { kind: "incomplete", companies: authorship.companies, reason } };
   };
   // Two open pull requests can share a commit and a base: somebody on any of them counts, and nobody has to hold for each.
   const answers: Result[] = [];

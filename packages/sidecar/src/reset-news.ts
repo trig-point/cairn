@@ -19,20 +19,22 @@ const POST_KEY_RECHECK = 5 * MINUTE_MS;
 const POST_PAGE_LIMIT = 5;
 const PAGE_TIMEOUT = 10_000;
 const POST_EPOCH = 1288834974657n;
-const POST_AUTHORS = ["thsottiaux", "_mohansolo", "_anshulr"];
-const POST_QUERY = `(${POST_AUTHORS.map(author => `from:${author}`).join(" OR ")})`;
+const POST_AUTHORS = new Map<string, "codex" | "gemini">([
+  ["thsottiaux", "codex"], ["_mohansolo", "gemini"], ["_anshulr", "gemini"],
+]);
+const POST_QUERY = `(${[...POST_AUTHORS.keys()].map(author => `from:${author}`).join(" OR ")})`;
 
 type PostsStatus = NonNullable<ResetNewsStatus["posts"]>;
-type PostsReading = { upTo: number | null; status: PostsStatus };
-type PostsPage = { kind: "data"; cursor?: string; hasRows: boolean }
+type PostsReading = { upTo: number | null; startedAt?: number; status: PostsStatus; events: Event[] };
+type PostsPage = { kind: "data"; cursor?: string; rows: NonNullable<ReturnType<typeof readPost>>[] }
   | { kind: "unpaid" | "refused" };
 type PostsKey = { kind: "ready"; key: string } | { kind: "refused"; reason: string };
 
-type SourceId = "si" | "when";
+type SourceId = keyof typeof RESET_NEWS_SOURCES;
 type Event = {
   provider: ResetProvider;
   key: string;
-  kind: "announced" | "landed" | "banked";
+  kind: "announced" | "landed" | "banked" | "posted";
   at?: number;
   observed?: number;
   link?: string;
@@ -53,7 +55,7 @@ type Options = {
   path: string;
   enabled: () => boolean;
   accounts: () => Accounts | Promise<Accounts>;
-  post: (key: string, text: string, confirmation?: boolean) => boolean;
+  post: (key: string, text: string, confirmation?: boolean | "landed") => boolean;
   onError: (error: unknown) => void;
   resetPosts?: unknown;
   readSecret?: (path: string) => ReturnType<typeof readPrivateSecret>;
@@ -82,6 +84,9 @@ function postKey(link: string | undefined, fallback: string): string {
   return url.origin + url.pathname.replace(/\/$/u, "");
 }
 
+const cleanQuote = (value: string) => value.replace(/[\p{Cc}\p{Cf}\s]+/gu, " ").replace(/["“”„‟«»〝〞〟＂]/gu, "'").trim().slice(0, 240);
+const postNumber = (key: string) => /^(?:post:)?(\d+)$/u.exec(key)?.[1];
+
 function postsPageEnd(next: string | undefined, last: string | undefined, hasRows: boolean): "read" | "incomplete" | undefined {
   // Assume an empty page ends the search even if it carries a cursor.
   if (!next || !hasRows) return "read";
@@ -93,12 +98,17 @@ function privateKeyProblem(path: string, reason: string, cause: unknown): string
   return typeof code === "string" && /^E[A-Z0-9]{1,19}$/u.test(code) ? `${code}: ${path}` : reason;
 }
 
-function hasReadablePost(value: unknown): boolean {
+function readPost(value: unknown): { id: string; event?: Event } | undefined {
   const row = object(value);
-  const author = object(row?.user)?.screen_name;
-  return typeof row?.id_str === "string" && /^\d{1,20}$/u.test(row.id_str)
-    && typeof author === "string" && POST_AUTHORS.includes(author.toLowerCase())
-    && typeof row.full_text === "string" && row.full_text.trim() !== "";
+  const id = row?.id_str;
+  const name = object(row?.user)?.screen_name;
+  if (typeof id !== "string" || !/^\d{1,20}$/u.test(id) || typeof name !== "string") return undefined;
+  const author = name.toLowerCase();
+  const provider = POST_AUTHORS.get(author);
+  if (provider === undefined || typeof row?.full_text !== "string" || row.full_text.trim() === "") return undefined;
+  if (row.retweeted_status != null || !/\bresets?\b|\bresetting\b/iu.test(row.full_text)) return { id };
+  return { id, event: { provider, kind: "posted", key: `post:${id}`, observed: Number((BigInt(id) >> 22n) + POST_EPOCH),
+    text: cleanQuote(row.full_text), link: `https://x.com/${author}/status/${id}` } };
 }
 
 function siAnnouncement(provider: ResetProvider, value: unknown): Event | undefined {
@@ -109,7 +119,7 @@ function siAnnouncement(provider: ResetProvider, value: unknown): Event | undefi
   const at = time(row.scheduled_for);
   const observed = time(row.observed_at);
   if (at === undefined && observed === undefined) return undefined;
-  const text = typeof row.text === "string" ? row.text.replace(/[\p{Cc}\p{Cf}\s]+/gu, " ").trim().slice(0, 240) : undefined;
+  const text = typeof row.text === "string" ? cleanQuote(row.text) : undefined;
   return { provider, key: id, kind: "announced", link, ...(observed === undefined ? {} : { observed }), ...(at === undefined ? {} : { at }), ...(text ? { text } : {}) };
 }
 
@@ -222,6 +232,15 @@ const formatTime = (at: number) => new Intl.DateTimeFormat("en-US", {
   timeZone: "America/New_York", month: "short", day: "numeric", hour: "numeric", minute: "2-digit",
 }).format(at) + " ET";
 
+function resetHeading(event: Event, confirmed: boolean): string {
+  const name = RESET_PROVIDER_NAMES[event.provider];
+  const attribution = event.unannounced ? " The provider has not posted about it." : "";
+  if (confirmed) return `${name} reset landed.${attribution}`;
+  if (event.kind === "announced") return event.at === undefined ? `${name} reset announced.` : `${name} reset announced for ${formatTime(event.at)}.`;
+  if (event.kind === "banked") return `Claim the ${name} reset in Settings before ${event.at === undefined ? undefined : formatTime(event.at)}.`;
+  return `${name} reset reported.${attribution}`;
+}
+
 function boundedWeeklyUsage(weeks: string[]): string {
   const budget = Math.min(DIRECTOR_MESSAGE_MAX_BYTES, DIRECTOR_INBOX_MAX_UNREAD_BYTES) / 3;
   const lines: string[] = [];
@@ -254,7 +273,7 @@ const schema = `
 type Database = ReturnType<typeof openWalStore>;
 type Drop = { id: string; before: number; after: number; since: number; measured: number };
 type Report = { event: Event; sources: SourceId[] };
-type Delivery = { text: string; confirmation: boolean; unlisted?: true };
+type Delivery = { text: string; confirmation: boolean; kind?: Event["kind"]; unlisted?: true };
 type Incident = {
   key: string;
   provider: ResetProvider;
@@ -265,6 +284,13 @@ type Incident = {
   delivered?: Delivery;
   pending?: Delivery;
 };
+
+function samePost(incident: Incident, event: Event): boolean {
+  const id = postNumber(event.key);
+  if (id === undefined || event.kind === "banked" || incident.provider !== event.provider) return false;
+  const kinds = event.kind === "posted" ? ["posted", "announced", "landed"] : ["posted"];
+  return kinds.some(kind => [id, `post:${id}`].some(key => incident.aliases.includes(`${event.provider}:${kind}:${key}`)));
+}
 
 const reportKey = (event: Event) => `${event.provider}:${event.kind}:${event.key}`;
 const measurementSkewMs = 30_000;
@@ -323,10 +349,13 @@ export class ResetNews {
         this.pollPosts(database, fetchAt).catch(error => this.options.onError(error)),
       ]);
       if (this.stop.signal.aborted) return;
-      const results = SOURCES.flatMap(source => {
+      const results: Reading[] = SOURCES.flatMap(source => {
         const state = this.readings.get(source.id);
         return state?.readable === true ? [{ id: source.id, ...state.data }] : [];
       });
+      if (this.postsEnabled && this.posts !== undefined) {
+        results.push({ id: "posts", providers: [], events: this.posts.events });
+      }
       for (const provider of this.providers) {
         this.updateIncidents(database, provider, results, samples, codexWeeks, start, now);
       }
@@ -427,8 +456,11 @@ export class ResetNews {
     try {
       const reading = object(JSON.parse(String(row.data)));
       if (reading === undefined || (reading.upTo !== null && !Number.isSafeInteger(reading.upTo))
-        || !["read", "incomplete", "unread", "unpaid", "refused"].includes(String(reading.status))) throw new Error("Invalid stored reset reading");
-      return reading as PostsReading;
+        || !["read", "incomplete", "unread", "unpaid", "refused"].includes(String(reading.status))
+        || (reading.startedAt !== undefined && !Number.isSafeInteger(reading.startedAt))
+        || (reading.events !== undefined && !Array.isArray(reading.events))) throw new Error("Invalid stored reset reading");
+      const saved = reading as PostsReading;
+      return { ...saved, events: saved.events ?? [] };
     } catch (error) {
       database.prepare("DELETE FROM source_status WHERE id = 'posts'").run();
       this.options.onError(new Error("Discarded stored SocialData reading", { cause: error }));
@@ -462,6 +494,7 @@ export class ResetNews {
   private async pollPosts(database: Database, now: number): Promise<void> {
     if (!this.postsEnabled) return;
     this.posts = this.loadPosts(database);
+    if (this.posts !== undefined) this.posts.events = this.posts.events.filter(event => (event.observed ?? 0) >= now - DROP_EXPIRY);
     if (now < this.nextPostsDue(database)) return;
     const key = await this.readPostsKey();
     if (this.stop.signal.aborted) return;
@@ -471,7 +504,7 @@ export class ResetNews {
       this.postsKeyRefusal = key.reason;
       this.postsKeyRetry = now + POST_KEY_RECHECK;
       inTransaction(database, () => this.savePosts(database, {
-        ...(this.posts ?? { upTo: null }), status: "refused",
+        ...(this.posts ?? { upTo: null, events: [] }), status: "refused",
       }));
       return;
     }
@@ -486,8 +519,8 @@ export class ResetNews {
       const saved = this.loadPosts(database);
       if (repaired && saved?.status === "refused") this.savePosts(database, { ...saved, status: "unread" });
       if (claimed.changes === 0) return undefined;
-      if (saved?.upTo != null) return { ...saved, upTo: saved.upTo };
-      const first = { upTo: now, status: "unread" as const };
+      if (saved?.upTo != null) return { ...saved, upTo: saved.upTo, startedAt: saved.startedAt ?? saved.upTo };
+      const first = { upTo: now, startedAt: now, events: saved?.events ?? [], status: "unread" as const };
       this.savePosts(database, first);
       return first;
     });
@@ -496,28 +529,40 @@ export class ResetNews {
     const since = (BigInt(Math.max(previous.upTo - POST_LOOKBACK, oldest)) - POST_EPOCH) << 22n;
     const result = await this.fetchPosts(key.key, since);
     if (this.stop.signal.aborted) return;
+    const fresh = result.events.filter(event => (event.observed ?? 0) >= previous.startedAt);
+    const events = new Map([...previous.events, ...fresh].filter(event => (event.observed ?? 0) >= oldest)
+      .map(event => [event.key, event]));
     const status = result.status === "read" && previous.upTo - POST_LOOKBACK < oldest ? "incomplete" : result.status;
-    inTransaction(database, () => this.savePosts(database, { upTo: result.advance ? now : previous.upTo, status }));
+    inTransaction(database, () => this.savePosts(database, {
+      upTo: result.advance ? now : previous.upTo, startedAt: previous.startedAt, status, events: [...events.values()],
+    }));
     if (result.problem !== undefined) this.options.onError(new Error(`SocialData response unread: ${result.problem}`));
   }
 
   private async fetchPosts(key: string, since: bigint): Promise<{
-    status: PostsStatus; advance: boolean; problem?: string;
+    status: PostsStatus; advance: boolean; events: Event[]; problem?: string;
   }> {
+    const seen = new Set<string>();
+    const events: Event[] = [];
     let cursor: string | undefined;
     for (let page = 0; page < POST_PAGE_LIMIT; page++) {
       try {
         const result = await this.fetchPostsPage(key, since, cursor);
-        if (result.kind !== "data") return { advance: false, status: result.kind };
+        if (result.kind !== "data") return { events, advance: false, status: result.kind };
+        for (const { id, event } of result.rows) {
+          if (seen.has(id)) continue;
+          seen.add(id);
+          if (event !== undefined && BigInt(id) > since) events.push(event);
+        }
         const next = result.cursor;
-        const end = postsPageEnd(next, cursor, result.hasRows);
-        if (end !== undefined) return { advance: end === "read", status: end };
+        const end = postsPageEnd(next, cursor, result.rows.length > 0);
+        if (end !== undefined) return { events, advance: end === "read", status: end };
         cursor = next;
       } catch (error) {
-        return { advance: false, status: page === 0 ? "unread" : "incomplete", problem: postsReadProblem(error) };
+        return { events, advance: false, status: page === 0 ? "unread" : "incomplete", problem: postsReadProblem(error) };
       }
     }
-    return { advance: true, status: "incomplete" };
+    return { events, advance: true, status: "incomplete" };
   }
 
   private async fetchPostsPage(key: string, since: bigint, cursor: string | undefined): Promise<PostsPage> {
@@ -541,21 +586,17 @@ export class ResetNews {
     if (!Array.isArray(body?.tweets) || (body.next_cursor != null && typeof body.next_cursor !== "string")) {
       throw new Error("Invalid SocialData response");
     }
-    const hasRows = body.tweets.length > 0;
-    if (hasRows && !body.tweets.some(hasReadablePost)) throw new Error("Unreadable SocialData rows");
+    const rows = body.tweets.map(readPost).filter(row => row !== undefined);
+    if (body.tweets.length > 0 && rows.length === 0) throw new Error("Unreadable SocialData rows");
     const next = typeof body.next_cursor === "string" ? body.next_cursor : undefined;
-    return { kind: "data", hasRows, ...(next === undefined ? {} : { cursor: next }) };
+    return { kind: "data", rows, ...(next === undefined ? {} : { cursor: next }) };
   }
 
   private notice(event: Event, sources: Set<SourceId>, codexWeeks: string[], confirmed = false): string {
-    const name = RESET_PROVIDER_NAMES[event.provider];
-    const date = event.at === undefined ? undefined : formatTime(event.at);
-    const heading = confirmed ? `${name} reset landed.${event.unannounced ? " The provider has not posted about it." : ""}`
-      : event.kind === "announced" ? `${name} reset announced${date === undefined ? "" : ` for ${date}`}.`
-      : event.kind === "banked" ? `Claim the ${name} reset in Settings before ${date}.`
-      : `${name} reset reported.${event.unannounced ? " The provider has not posted about it." : ""}`;
+    const heading = event.kind === "posted" ? `@${new URL(event.link!).pathname.split("/")[1]} mentioned a reset. ${formatTime(event.observed!)}`
+      : resetHeading(event, confirmed);
     const usage = event.kind === "announced" && event.provider === "codex" ? boundedWeeklyUsage(codexWeeks) : "";
-    return [heading, event.text === undefined ? undefined : `“${event.text}”`, event.link, usage || undefined, ...SOURCES.filter(({ id }) => sources.has(id)).map(({ id }) => {
+    return [heading, event.text === undefined ? undefined : `“${event.text}”`, event.link, usage || undefined, ...(Object.keys(RESET_NEWS_SOURCES) as SourceId[]).filter(id => sources.has(id)).map(id => {
       const source = RESET_NEWS_SOURCES[id];
       return `Data from ${source.name}: ${source.url}`;
     })].filter(line => line !== undefined).join("\n");
@@ -574,7 +615,11 @@ export class ResetNews {
     this.saveIncident(database, incident);
     let posted: boolean;
     try {
-      posted = this.options.post(incident.key, delivery.text, delivery.confirmation || incident.delivered !== undefined);
+      const previous = incident.delivered;
+      const priorKind = previous?.kind ?? (previous?.text.startsWith(`${RESET_PROVIDER_NAMES[incident.provider]} reset announced`) ? "announced" : undefined);
+      const firstLanding = delivery.kind === "landed" && previous?.confirmation === false
+        && (priorKind === "posted" || priorKind === "announced");
+      posted = this.options.post(incident.key, delivery.text, firstLanding ? "landed" : delivery.confirmation || previous !== undefined);
     } catch (error) {
       this.options.onError(error);
       return;
@@ -613,19 +658,21 @@ export class ResetNews {
   }
 
   private collectReports(provider: ResetProvider): Report[] {
-    return SOURCES.flatMap(({ id }) => (this.readings.get(id)?.data.events ?? [])
-      .filter(event => event.provider === provider).map(event => ({ event, sources: [id] })));
+    return [...SOURCES.map(({ id }) => id), "posts" as const].flatMap(id =>
+      (id === "posts" ? (this.postsEnabled ? this.posts?.events ?? [] : []) : this.readings.get(id)?.data.events ?? [])
+        .filter(event => event.provider === provider).map(event => ({ event, sources: [id] })));
   }
 
   private admitReport(incidents: Incident[], provider: ResetProvider, report: Report, start: number, now: number): void {
     const event = report.event;
-    const matching = incidents.find(incident => hasSameReset(incident, report)) ??
-      (event.kind === "landed" ? incidents.find(incident => incident.drops.some(drop => this.matchesDrop(event, drop.since, drop.measured, now))) : undefined);
+    const matching = incidents.find(incident => hasSameReset(incident, report))
+      ?? (event.kind === "landed" ? incidents.find(incident => incident.drops.some(drop => this.matchesDrop(event, drop.since, drop.measured, now))) : undefined)
+      ?? incidents.find(incident => samePost(incident, event));
     if (matching !== undefined) {
       this.attachReport(matching, report);
       return;
     }
-    if (this.readings.get(report.sources[0]!)?.readable !== true) return;
+    if (event.kind !== "posted" && this.readings.get(report.sources[0]!)?.readable !== true) return;
     if (event.kind === "landed" && (event.at ?? 0) <= start) return;
     const key = reportKey(event);
     incidents.push({ key, provider, received: now, drops: [], reports: [report], aliases: [key] });
@@ -689,10 +736,10 @@ export class ResetNews {
       ?? incident.reports.find(({ event }) => incident.drops.some(drop => this.matchesDrop(event, drop.since, drop.measured, now)));
     const provider = incident.provider as ComparedProvider;
     if (report === undefined && incident.delivered === undefined && !this.canReportUnlisted(provider, incident.received, now)) return;
-    const link = report?.event.link ?? incident.reports.find(({ event }) => event.link)?.event.link;
+    const link = report?.event.link ?? incident.reports.find(({ event }) => event.kind !== "posted" && event.link)?.event.link;
     const heading = report === undefined ? `${RESET_PROVIDER_NAMES[provider]} looks like a reset, no site reports it.`
       : this.notice({ ...report.event, ...(link === undefined ? {} : { link }) },
-        new Set(incident.reports.flatMap(({ sources }) => sources)), [], true);
+        new Set(incident.reports.flatMap(({ sources }) => sources.filter(source => source !== "posts"))), [], true);
     const lines = [...incident.drops].sort((left, right) => left.id.localeCompare(right.id)).map((drop, index) =>
       `Account ${index + 1}: ${Math.round(drop.before)}% to ${Math.round(drop.after)}%`);
     this.postOnce(database, incident, { text: `${heading}\n${boundedWeeklyUsage(lines)}`, confirmation: true,
@@ -709,15 +756,21 @@ export class ResetNews {
   }
 
   private deliverReport(database: Database, incident: Incident, results: Reading[], codexWeeks: string[], now: number, comparable: boolean): void {
-    const report = incident.reports[0];
+    const readable = incident.reports.filter(({ event }) =>
+      results.some(result => result.events.some(entry => reportKey(entry) === reportKey(event))));
+    const report = incident.reports.some(({ event }) => event.kind === "posted")
+      ? readable.find(({ event }) => event.kind === "landed")
+        ?? readable.find(({ event }) => event.kind === "announced") ?? readable[0]
+      : readable[0];
     if (report === undefined) return;
     const event = report.event;
     if (event.kind !== "landed" && incident.delivered !== undefined) return;
     if (event.kind === "banked" && (event.at ?? 0) <= now) return;
     if (incident.delivered === undefined && event.kind === "landed" && comparable && (event.at ?? 0) + REPORT_WAIT > now) return;
-    if (!results.some(result => result.events.some(event => incident.aliases.includes(reportKey(event))))) return;
-    this.postOnce(database, incident, { text: this.notice(event, new Set(incident.reports.flatMap(({ sources }) => sources)), codexWeeks),
-      confirmation: false });
+    const sources = incident.reports.filter(({ event: entry }) => event.kind === "posted" || entry.kind !== "posted")
+      .flatMap(report => report.sources);
+    this.postOnce(database, incident, { text: this.notice(event, new Set(sources), codexWeeks),
+      confirmation: false, kind: event.kind });
   }
 
   private canReportUnlisted(provider: ComparedProvider, received: number, now: number): boolean {
@@ -728,6 +781,7 @@ export class ResetNews {
   }
 
   private matchesDrop(event: Event, since: number, measured: number, now: number): boolean {
+    if (event.kind === "posted") return false;
     if (event.kind === "landed") return event.at !== undefined && event.at >= since - REPORT_SKEW && event.at <= measured + REPORT_SKEW;
     if (event.kind === "banked") return event.at !== undefined && measured <= event.at
       && (event.observed ?? event.at - DROP_EXPIRY) <= measured;

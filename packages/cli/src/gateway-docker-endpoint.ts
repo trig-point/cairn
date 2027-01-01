@@ -1,6 +1,8 @@
 import { readFileSync } from "node:fs";
 import { configSchema, gatewayDockerEndpointSchema, resolveConfigFilePath, type ConfigEnvironment } from "@cairn/contract/config";
-import { createModelGatewayDockerAdapter } from "./model-gateway-install.ts";
+import { resolveHostInstallPaths } from "@cairn/contract/install-config";
+import { readInstallRecord } from "./host-install-record.ts";
+import { createModelGatewayDockerAdapter, type DockerProgramRunner } from "./model-gateway-install.ts";
 
 /**
  * The gateway's configured Docker endpoint (connector.modelGateway.dockerHost) from the config file
@@ -52,7 +54,16 @@ function readConfigText(environment: ConfigEnvironment, purpose: string): string
   }
 }
 
+export async function readGatewayDockerRecord(environment: ConfigEnvironment) {
+  const problems: string[] = [];
+  try {
+    const record = await readInstallRecord(resolveHostInstallPaths(environment, "").recordPath, problems);
+    return { gateway: problems.length === 0 ? record.modelGateway : undefined };
+  } catch (error) { return { error }; }
+}
+
 /** The gateway Docker adapter for a CLI command, aimed at the configured endpoint when one is set. */
-export function createConfiguredGatewayDockerAdapter(platform: NodeJS.Platform, environment: NodeJS.ProcessEnv) {
-  return createModelGatewayDockerAdapter(platform, undefined, undefined, undefined, undefined, () => configuredGatewayDockerEndpoint(environment));
+export function createConfiguredGatewayDockerAdapter(platform: NodeJS.Platform, environment: NodeJS.ProcessEnv, runner?: DockerProgramRunner) {
+  return createModelGatewayDockerAdapter(platform, runner, undefined, undefined, undefined, () => configuredGatewayDockerEndpoint(environment),
+    () => readGatewayDockerRecord(environment));
 }
