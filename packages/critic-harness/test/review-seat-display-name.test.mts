@@ -112,8 +112,17 @@ void test("an added review model in each provider keeps its execution settings",
     ["muse", "muse-wonder-2.0", "high", "muse", undefined, undefined, undefined],
     ["gemini", "gemini-5-neon", "medium", "gemini", 65_536, undefined, undefined],
     ["gateway", "deepseek-v5", "low", "gateway", 131_072, 1, undefined],
-    ["claude", "claude-opus-5-7", "max", "conventions", undefined, undefined, 0],
+    ["claude", "claude-opus-5-7", "max", "conventions", undefined, undefined, undefined],
   ]);
   const seats = roster.map(row => row.seat);
   assert.doesNotThrow(() => reviewPanelProfile({ seatIds: seats.map(seat => seat.id) }, seats));
+});
+
+void test("conventions votes in the fallback and in a supplied roster", () => {
+  const fallback = reviewPanelRoster.find(seat => seat.kind === "conventions");
+  const supplied = resolveReviewRoster([], { model: "claude-opus-5-7", effort: "max" })
+    .find(({ seat }) => seat.kind === "conventions")?.seat;
+  assert.ok(fallback && supplied);
+  assert.equal(fallback.voteWeight, undefined, "built-in conventions");
+  assert.equal(supplied.voteWeight, undefined, "supplied conventions");
 });

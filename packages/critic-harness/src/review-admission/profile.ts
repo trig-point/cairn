@@ -86,7 +86,7 @@ export const reviewPanelRoster: readonly ReviewPanelSeat[] = [
     { kind: "gateway", provider: "ember1", model: emberReviewModelId, effort: "high", temperature: 1 }),
   api("qwen3.8-gw", "qwen3.8",
     { kind: "gateway", provider: "qwen", model: qwenReviewModelId, effort: "default" }),
-  cli(reviewConventionsIdentity.id, "conventions", reviewConventionsIdentity.pool, { voteWeight: 0 }),
+  cli(reviewConventionsIdentity.id, "conventions", reviewConventionsIdentity.pool),
   neon("neon-agy", "gemini-4-neon"),
   neon("hydrogen-agy", GEMINI_HELIUM_MODEL, { whenAlone: true }),
 ];
@@ -156,7 +156,7 @@ export function resolveReviewRoster(rows: ReviewModelSettings["full"], conventio
     return resolvedRow(seat, selection);
   });
   const { id, callerName, pool } = reviewConventionsIdentity;
-  return [...resolved, resolvedRow(cli(id, "conventions", pool, { ...conventions, callerId: callerName, voteWeight: 0 }), "default")];
+  return [...resolved, resolvedRow(cli(id, "conventions", pool, { ...conventions, callerId: callerName }), "default")];
 }
 
 // These are the displayName strings from origin/main before PR #1672 introduced formatReviewSeatDisplayName in 2d1b7b37. They are used only to read calibrations saved before the upgrade and are never displayed.
@@ -232,8 +232,6 @@ export function reviewPanelProfile(input: ReviewProfileInput, seats = reviewPane
   // Keep saved calibrations when only a seat label changes.
   const workloadSeats = seats.map(({ displayName, ...workload }) => {
     void displayName;
-    // The conventions vote has no effect on the resource workload measured by calibration.
-    if (workload.kind === "conventions") delete (workload as { voteWeight?: 0 }).voteWeight;
     return workload;
   });
   const workload = [input.billing ?? "work", gateway, direct, codex, sonnet, conventions,

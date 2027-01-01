@@ -1997,7 +1997,7 @@ void test("a reviewer never set up here is named and raises no bar, and with non
       counted: envelope.seats.filter(seat => !seat.notSetUp).map(seat => seat.id), absent: absent.length, seats: envelope.seats.length };
   };
   const claude = await round("only-claude");
-  assert.deepEqual([claude.status, claude.verdicts, claude.counted], ["passed", 2, ["sonnet", "conventions", "opus"]]);
+  assert.deepEqual([claude.status, claude.verdicts, claude.counted], ["passed", 3, ["sonnet", "conventions", "opus"]]);
   assert.equal(claude.absent, claude.seats - 3);
   // Codex is set up between the two calls, so the second choice would leave Opus out.
   mkdirSync(join(process.env.HOME!, ".codex"));
