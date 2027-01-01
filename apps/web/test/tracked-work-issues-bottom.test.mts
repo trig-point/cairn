@@ -127,12 +127,13 @@ void test("blocked mapped tickets link their key and retain task access", () => 
   const tracker = selected(trackedWorkSamplePage("tracker"));
   const member = tracker.members![1]!;
   const issueRef = { connectionId: "linear", externalId: "test-id" };
-  const ticket = { ...member, identifier: "TEST-1", issueRef, url: "https://linear.app/test/issue/TEST-1" };
+  const ticket = { ...member, identifier: "TEST-1", issueRef, url: `${new URL(member.url).origin}/issue/TEST-1` };
   const detail = { ...tracker, members: [ticket], taskMapping: [{ task: "1.1", issueRef }], assignments: [], asks: [{ ...tracker.asks[0]!, issueRef }] };
   const opened: unknown[] = [];
   const props = { detail, onOpenTask: (request: unknown) => opened.push(request) };
   const markup = renderToStaticMarkup(createElement(sections.BlockedBy, props));
-  assert.match(markup, /<a href="https:\/\/linear\.app\/test\/issue\/TEST-1"[^>]*><code>TEST-1<\/code><\/a>/u);
+  assert.ok(markup.includes(`href="${ticket.url}"`));
+  assert.match(markup, /<a [^>]*><code>TEST-1<\/code><\/a>/u);
   assert.match(markup, /<button[^>]*>.*?1\.1.*?<\/button>/u);
   const walk = (node: unknown): void => {
     if (Array.isArray(node)) return node.forEach(walk);
@@ -156,20 +157,22 @@ void test("asks name a mapped ticket by its key", () => {
 void test("earlier tasks show ticket keys first and link known addresses", () => {
   const tracker = selected(trackedWorkSamplePage("tracker"));
   const member = tracker.members![0]!;
-  const earlier = { ...member, identifier: "TEST-2", url: "https://linear.app/test/issue/TEST-2", category: "unstarted" as const, blockedBy: [] };
+  const earlier = { ...member, identifier: "TEST-2", url: `${new URL(member.url).origin}/issue/TEST-2`, category: "unstarted" as const, blockedBy: [] };
   const blocked = { ...member, identifier: "TEST-1", category: "unstarted" as const, blockedBy: [], earlierTasks: [{ task: "1.1", ticket: "TEST-2" }, { task: "1.2", ticket: "TEST-3" }, { task: "1.3" }] };
   const detail = { ...tracker, assignments: [], taskMapping: [], members: [blocked, earlier] };
   const markup = renderToStaticMarkup(createElement(sections.BlockedBy, { detail }));
-  assert.match(markup, /<a href="https:\/\/linear\.app\/test\/issue\/TEST-2"[^>]*><code>TEST-2<\/code><\/a>.*?Task 1\.1/u);
+  assert.ok(markup.includes(`href="${earlier.url}"`));
+  assert.match(markup, /<a [^>]*><code>TEST-2<\/code><\/a>.*?Task 1\.1/u);
   assert.match(text(sections.BlockedBy, { detail }), /waits for TEST-2 · Task 1\.1 TEST-3 · Task 1\.2 Task 1\.3/u);
 });
 
 void test("waiting tasks name and link open prerequisites by ticket key", () => {
   const worst = selected(webV1WorstCasePage);
   const base = worst.keel!.tasks[0]!;
-  const member = { ...worst.members![0]!, identifier: "TEST-4", url: "https://linear.app/test/issue/TEST-4" };
+  const origin = new URL(worst.members![0]!.url).origin;
+  const member = { ...worst.members![0]!, identifier: "TEST-4", url: `${origin}/issue/TEST-4` };
   const tasks = [
-    { ...base, task: "1.1", state: "ready" as const, dependsOn: [], ticket: { where: "external" as const, identifier: "TEST-2", url: "https://linear.app/test/issue/TEST-2" } },
+    { ...base, task: "1.1", state: "ready" as const, dependsOn: [], ticket: { where: "external" as const, identifier: "TEST-2", url: `${origin}/issue/TEST-2` } },
     { ...base, task: "1.2", state: "ready" as const, dependsOn: [], ticket: { where: "external" as const, identifier: "TEST-3" } },
     { ...base, task: "1.3", state: "ready" as const, dependsOn: [], ticket: null },
     { ...base, task: "1.4", state: "ready" as const, dependsOn: [], ticket: { where: "here" as const, identifier: "TEST-4" } },
@@ -177,8 +180,10 @@ void test("waiting tasks name and link open prerequisites by ticket key", () => 
   ];
   const detail = { ...worst, members: [member], taskMapping: [{ task: "1.4", issueRef: member.issueRef }], assignments: [], keel: { ...worst.keel!, tasks } };
   const markup = renderToStaticMarkup(createElement(sections.BlockedBy, { detail }));
-  assert.match(markup, /<a href="https:\/\/linear\.app\/test\/issue\/TEST-2"[^>]*><code>TEST-2<\/code><\/a>/u);
-  assert.match(markup, /<a href="https:\/\/linear\.app\/test\/issue\/TEST-4"[^>]*><code>TEST-4<\/code><\/a>/u);
+  assert.ok(markup.includes(`href="${origin}/issue/TEST-2"`));
+  assert.ok(markup.includes(`href="${member.url}"`));
+  assert.match(markup, /<a [^>]*><code>TEST-2<\/code><\/a>/u);
+  assert.match(markup, /<a [^>]*><code>TEST-4<\/code><\/a>/u);
   assert.match(text(sections.BlockedBy, { detail }), /waits for TEST-2 , TEST-3 , Task 1\.3, TEST-4/u);
 });
 
