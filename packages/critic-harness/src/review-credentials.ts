@@ -7,7 +7,7 @@ import { REVIEW_SEAT_CREDENTIALS_PREFIX } from "@cairn/contract/host-state-list"
 import { resolveReviewExecutable, reviewLauncherFingerprint } from "./review-launcher.ts";
 import { trustedSeatPath } from "./seat-tools.ts";
 import { installedAdmissionDirectory } from "./review-admission/admission-host.ts";
-import { reviewPanelRoster } from "./review-admission/profile.ts";
+import { fallbackReviewRoster, type ReviewPanelSeat } from "./review-admission/profile.ts";
 import { reviewSeatPlatform } from "./seat-signed-in.ts";
 import { privateCredentialDirectory } from "./seat-credential.ts";
 import { reviewCodexStore, reviewMachinePolicy, type ReviewCodexStore, type ReviewPreflight } from "./seat-cli-profile.ts";
@@ -15,7 +15,7 @@ import { reviewCodexStore, reviewMachinePolicy, type ReviewCodexStore, type Revi
 type ReviewCredential = ReviewCredentials[number];
 const maxReceiptBytes = 4096;
 const unknown: ReviewPreflight = { policy: "unknown", version: "unknown", login: "unknown" };
-const cliSeats = reviewPanelRoster.filter(seat => seat.transport === "cli");
+const cliSeats = fallbackReviewRoster.map(row => row.seat).filter(seat => seat.transport === "cli");
 type Context = { home: string; codexHome?: string | undefined; path?: string | undefined;
   codex?: string | undefined; claude?: string | undefined; notBefore?: number | undefined };
 
@@ -25,12 +25,13 @@ function receiptPath(directory: string, seat: string): string {
   return join(directory, `${REVIEW_SEAT_CREDENTIALS_PREFIX}${seat}.json`);
 }
 
-export function recordReviewCredentials(directory: string, seat: string, observation: Observation): void {
-  if (!cliSeats.some(entry => entry.id === seat)) return;
+export function recordReviewCredentials(directory: string, seat: ReviewPanelSeat | string, observation: Observation): void {
+  if (typeof seat === "string" ? !cliSeats.some(entry => entry.id === seat) : seat.transport !== "cli") return;
+  const id = typeof seat === "string" ? seat : seat.id;
   let pending: string | undefined;
   try {
     privateCredentialDirectory(directory);
-    const final = receiptPath(directory, seat);
+    const final = receiptPath(directory, id);
     const contents = JSON.stringify(observation);
     if (Buffer.byteLength(contents) > maxReceiptBytes) return;
     pending = `${final}.${randomUUID()}.tmp`;

@@ -1,6 +1,7 @@
 import { isAbsolute, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { apiStageBudgetMs, defaultReviewPanelSeats, optInReviewSeatIds, pausedSeatIds, refusePausedSeats, reviewPanelRoster, type ReviewPanelSeat } from "@cairn/critic-harness";
+import { parseReviewSeatId } from "@cairn/contract";
+import { apiStageBudgetMs, fallbackReviewRoster, type ResolvedReviewRow, type ReviewPanelSeat } from "@cairn/critic-harness";
 import type { PanelRunWrite } from "@cairn/contract/review-history-tools";
 import type { PanelEnvelope } from "./panel-envelope.ts";
 
@@ -80,22 +81,37 @@ On Windows, use ${windowsCredentialOwner} --gateway [--google <approved-google-b
 Gemini 4 Neon through agy (neon-agy) runs by default, through this machine's Gemini gateway.`;
 
 const CLI_STAGE_BUDGET_MS = process.platform === "win32" ? 7_200_000 : 2_147_483_647;
-const runsByDefaultHere = (seat: ReviewPanelSeat) => process.platform !== "win32" || seat.kind === "direct" ||
-  (seat.transport === "cli" && seat.kind !== "muse");
-const defaultSeats = defaultReviewPanelSeats.filter(runsByDefaultHere);
-const aloneSeats = reviewPanelRoster.filter(seat => seat.whenAlone && runsByDefaultHere(seat));
+const runsByDefaultHere = (seat: ReviewPanelSeat, fallback: boolean) => !fallback || process.platform !== "win32" ||
+  seat.kind === "direct" || (seat.transport === "cli" && seat.kind !== "muse");
 
 const retired = new Set(["grok-4.7", "grok-4.7-gw", "deepseek-v4.1-flash", "deepseek-v4.1-flash-1017",
   "deepseek-v4.1-1017-gw", "kimi-k3", "kimik3", "kimik3-gw", "minimax-m3", "mimo-v2.6-pro-rl", "primalabs-ai/MiMo-V2.6-Pro-RL", "gemini-4-argon", "ergo-1.0"]);
 
-/** Aliases for a seat, mapped to the caller name it is listed under. */
-const seatAliases: ReadonlyMap<string, string> = new Map([["glm-5.4", "glm-5.3"]]);
+function namedRows(roster: readonly ResolvedReviewRow[], id: string, callerFirst: boolean): readonly ResolvedReviewRow[] {
+  const callers = roster.filter(row => row.seat.callerId === id);
+  if (callerFirst && callers.length) return callers;
+  const exact = roster.find(row => row.seat.id === id);
+  if (exact) return [exact];
+  if (callers.length) return callers;
+  if (retired.has(id)) return [];
+  const parsed = parseReviewSeatId(id, "review");
+  if (parsed?.kind === "reviewer") return roster.filter(row => row.seat.model === parsed.model &&
+    row.provider === parsed.provider && row.effort === parsed.effort);
+  return roster.filter(row => row.names.includes(id) || (parsed !== undefined && row.names.includes(parsed.name)));
+}
 
-function seatFilters(options: readonly string[] | undefined, name: "include" | "exclude"): Set<string> {
-  const filters = new Set(options?.flatMap(option => option.split(",").map(id => seatAliases.get(id.trim()) ?? id.trim())));
-  for (const id of filters) {
-    if (name === "exclude" && retired.has(id)) continue;
-    if (!reviewPanelRoster.some(seat => seat.callerId === id)) throw new Error(`Unknown or retired seat in --${name}: ${id || "(empty)"}`);
+function seatFilters(roster: readonly ResolvedReviewRow[], options: readonly string[] | undefined, name: "include" | "exclude"): Set<ResolvedReviewRow> {
+  const filters = new Set<ResolvedReviewRow>();
+  for (const id of options?.flatMap(option => option.split(",").map(value => value.trim())) ?? []) {
+    const matches = namedRows(roster, id, true);
+    if (name === "include") {
+      if (matches.every(row => row.selection === "off") && matches.length > 0) throw new Error(`Review seat ${id} is off`);
+      if (matches.some(row => row.selection === "paused")) throw new Error(`Seat ${id} is paused; remove it from --include`);
+    }
+    if (!matches.length && !(name === "exclude" && (retired.has(id) || parseReviewSeatId(id, "review") !== undefined))) {
+      throw new Error(`Unknown or retired seat in --${name}: ${id || "(empty)"}`);
+    }
+    for (const row of matches) filters.add(row);
   }
   return filters;
 }
@@ -116,6 +132,7 @@ interface PanelOptions {
   readonly leftOutPaths?: readonly string[];
   readonly timeoutMs: number;
   readonly legacyToolCapability: string;
+  readonly roster: readonly ResolvedReviewRow[];
   readonly seats: readonly ReviewPanelSeat[];
   /** Join `seats` where their company is the only one set up; absent when --include chose. */
   readonly aloneSeats?: readonly ReviewPanelSeat[];
@@ -154,15 +171,18 @@ export function requiredPromptFile({ promptFile }: PanelOptions): string {
   return promptFile;
 }
 
-function selectPanelSeats(include: ReadonlySet<string>, exclude: ReadonlySet<string>): ReviewPanelSeat[] {
-  const candidates = include.size === 0 ? defaultSeats : reviewPanelRoster.filter(seat => include.has(seat.callerId));
-  return candidates.filter(seat => !exclude.has(seat.callerId));
+function selectPanelSeats(roster: readonly ResolvedReviewRow[], include: ReadonlySet<ResolvedReviewRow>, exclude: ReadonlySet<ResolvedReviewRow>) {
+  const fallback = roster === fallbackReviewRoster;
+  const selected = roster.filter(row => !exclude.has(row) && row.selection !== "paused" && row.selection !== "off")
+    .filter(row => include.size > 0 ? include.has(row) : row.selection === "default" && runsByDefaultHere(row.seat, fallback));
+  return selected.map(row => row.seat);
 }
 
-function secondSeatOptions(include: ReadonlySet<string>, exclude: ReadonlySet<string>) {
+function secondSeatOptions(roster: readonly ResolvedReviewRow[], include: ReadonlySet<ResolvedReviewRow>, exclude: ReadonlySet<ResolvedReviewRow>) {
   if (include.size > 0) return {};
-  const excluded = aloneSeats.filter(seat => exclude.has(seat.callerId)).map(seat => seat.id);
-  return { aloneSeats: aloneSeats.filter(seat => !exclude.has(seat.callerId)), ...(excluded.length > 0 && { excludedSecondSeats: excluded }) };
+  const alone = roster.filter(row => row.selection === "alone" && runsByDefaultHere(row.seat, roster === fallbackReviewRoster));
+  const excluded = alone.filter(row => exclude.has(row)).map(row => row.seat.id);
+  return { aloneSeats: alone.filter(row => !exclude.has(row)).map(row => row.seat), ...(excluded.length > 0 && { excludedSecondSeats: excluded }) };
 }
 
 function leftOutOption(values: readonly string[] | undefined): { leftOutPaths?: readonly string[] } {
@@ -196,20 +216,19 @@ function pullRequestOption(pr: string | undefined, prRepo: string | undefined): 
 }
 
 /** The named seats, for a quick panel, or why this machine can't run them. */
-export function quickPanelSeats(ids: readonly string[]): readonly ReviewPanelSeat[] | string {
+export function quickPanelSeats(ids: readonly string[], roster: readonly ResolvedReviewRow[] = fallbackReviewRoster): readonly ReviewPanelSeat[] | string {
   const seats: ReviewPanelSeat[] = [];
   for (const id of ids) {
-    const seat = reviewPanelRoster.find(known => known.id === id);
-    if (!seat) return `quick reviewer ${id} does not run here`;
-    if (optInReviewSeatIds.has(seat.id)) return `quick reviewer ${id} is opt-in`;
-    if (!runsByDefaultHere(seat)) return `quick reviewer ${id} does not run here`;
-    if (pausedSeatIds.includes(seat.callerId)) return `quick reviewer ${id} is paused`;
-    seats.push(seat);
+    const [row, ...other] = namedRows(roster, id, false);
+    if (!row || other.length || row.selection === "off" || !runsByDefaultHere(row.seat, roster === fallbackReviewRoster)) return `quick reviewer ${id} does not run here`;
+    if (row.selection === "explicit") return `quick reviewer ${id} is opt-in`;
+    if (row.selection === "paused") return `quick reviewer ${id} is paused`;
+    seats.push(row.seat);
   }
   return seats;
 }
 
-export function parseReviewPanelOptions(args: string[]): PanelOptions | "help" {
+export function parseReviewPanelOptions(args: string[], roster: readonly ResolvedReviewRow[] = fallbackReviewRoster): PanelOptions | "help" {
   const { values } = parseArgs({ args, options: {
     "prompt-file": { type: "string" }, "target-branch": { type: "string", default: "main" },
     "base-remote": { type: "string", default: "origin" }, repo: { type: "string" },
@@ -229,10 +248,9 @@ export function parseReviewPanelOptions(args: string[]): PanelOptions | "help" {
   const requestId = requestIdOption(values["request-id"]);
   const pullRequest = pullRequestOption(values.pr, values["pr-repo"]);
   const auto = autoPanelOption(values.panel, values.include !== undefined || values.exclude !== undefined);
-  const include = seatFilters(values.include, "include");
-  refusePausedSeats(include);
-  const exclude = seatFilters(values.exclude, "exclude");
-  const seats = selectPanelSeats(include, exclude);
+  const include = seatFilters(roster, values.include, "include");
+  const exclude = seatFilters(roster, values.exclude, "exclude");
+  const seats = selectPanelSeats(roster, include, exclude);
   if (!seats.length) throw new Error("Review panel selection is empty");
   const timeout = values["timeout-ms"];
   const timeoutMs = timeout === undefined ? apiStageBudgetMs : Number(timeout);
@@ -257,9 +275,9 @@ export function parseReviewPanelOptions(args: string[]): PanelOptions | "help" {
   const baseRemote = values["base-remote"].trim();
   if (!targetBranch || !baseRemote || /\s/u.test(targetBranch + baseRemote)) throw new Error("Expected a base remote and target branch");
   return {
-    ...promptFile, requestId, repo: resolve(values.repo ?? "."), seats, timeoutMs,
+    ...promptFile, requestId, repo: resolve(values.repo ?? "."), roster, seats, timeoutMs,
     legacyToolCapability: values["tool-capability"],
-    ...secondSeatOptions(include, exclude), ...auto,
+    ...secondSeatOptions(roster, include, exclude), ...auto,
     targetBranch, baseRemote, ...pullRequest,
     ...optionalReviewHead(values["expected-head"]),
     ...(values["sidecar-dir"] !== undefined ? { sidecarDir: resolve(values["sidecar-dir"]) } : {}),

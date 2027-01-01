@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
-import { GEMINI_HELIUM_MODEL } from "@cairn/contract";
-import { deepseekReviewModelId, emberReviewModelId, gatewayAnswerTokenLimit, glmReviewModelId, kimiReviewModelId, minimaxReviewModelId,
-  museEmberReviewSeatId, museReviewSeatId, qwenReviewModelId, type ReviewPool } from "@cairn/contract/review-panel";
+import { GEMINI_HELIUM_MODEL, isRetiredPaidGeminiReview, parseReviewSeatId, reviewConventionsIdentity, reviewSeatIdentity, type ReviewModelSettings } from "@cairn/contract";
+import { deepseekReviewModelId, emberReviewModelId, gatewayAnswerTokenLimit, geminiReviewAnswerTokenLimit, glmReviewModelId, kimiReviewModelId, minimaxReviewModelId,
+  museEmberReviewSeatId, museReviewSeatId, qwenReviewModelId, type ReviewCompany, type ReviewPool } from "@cairn/contract/review-panel";
 import { credentialEndpoint } from "../seat-credential.ts";
 import { neonReviewEffort } from "../seat-neon.ts";
 import { signedInReviewSeatPins, type SignedInReviewSeatInput } from "../seat-signed-in.ts";
@@ -10,7 +10,8 @@ import { reviewLauncherFingerprint } from "../review-launcher.ts";
 type SeatIdentity = { readonly id: string; readonly displayName: string; readonly model: string;
   readonly metered: boolean; readonly transport: "agentic-harness" | "cli"; readonly voteWeight?: 0;
   /** Joins the default choice only where no reviewer of another company is set up, and votes there. */
-  readonly whenAlone?: true };
+  readonly whenAlone?: true;
+  readonly unavailableReason?: string };
 type CliKind = SignedInReviewSeatInput["kind"];
 type ApiRoute = "gateway" | "direct";
 // A null pool is a seat whose account is none of the listed ones, so no pool is reported as charged.
@@ -19,7 +20,7 @@ export type ReviewPanelSeat = SeatIdentity & { readonly callerId: string } & (
   | { readonly kind: "codex"; readonly pool: ReviewPool; readonly effort: string }
   | { readonly kind: Exclude<CliKind, "codex">; readonly pool: ReviewPool; readonly effort: string }
   | { readonly kind: "neon"; readonly pool: null }
-  | { readonly kind: ApiRoute; readonly pool: ReviewPool; readonly provider: string; readonly effort: string; readonly tokens: number;
+  | { readonly kind: ApiRoute | "gemini"; readonly pool: ReviewPool | null; readonly provider: string; readonly effort: string; readonly tokens: number;
       readonly temperature?: number | "omit" }
 );
 
@@ -36,7 +37,7 @@ export function formatReviewSeatDisplayName({ model, effort, qualifier }: Review
 }
 
 function cli(id: string, kind: CliKind, pool: ReviewPool,
-  extra: Partial<Pick<SeatIdentity, "model" | "voteWeight" | "whenAlone"> & { effort: string }> = {}): ReviewPanelSeat {
+  extra: Partial<Pick<SeatIdentity, "model" | "voteWeight" | "whenAlone"> & { effort: string; callerId: string }> = {}): ReviewPanelSeat {
   const pin = signedInReviewSeatPins[kind];
   const model = extra.model ?? pin.model;
   const effort = extra.effort ?? pin.effort;
@@ -47,12 +48,12 @@ function cli(id: string, kind: CliKind, pool: ReviewPool,
 
 function api(id: string, callerId: string, route: {
   provider: string; model: string; effort: string; temperature?: number | "omit"; voteWeight?: 0;
-} & ({ kind: "gateway" } | { kind: "direct"; tokens: number })): ReviewPanelSeat {
+} & ({ kind: "gateway"; unavailableReason?: string } | { kind: "direct" | "gemini"; tokens: number })): ReviewPanelSeat {
   const displayName = formatReviewSeatDisplayName({ model: route.model, effort: route.effort,
     ...(route.kind === "gateway" ? { qualifier: "gateway" as const } : {}) });
   return { id, callerId, displayName, ...route, transport: "agentic-harness", metered: true,
     tokens: route.kind === "gateway" ? gatewayAnswerTokenLimit : route.tokens,
-    pool: route.kind === "gateway" ? "gateway-budget" : "dollars" };
+    pool: route.kind === "gateway" ? "gateway-budget" : route.kind === "direct" ? "dollars" : null };
 }
 
 function neon(id: string, model: string, extra: Pick<SeatIdentity, "whenAlone"> = {}): ReviewPanelSeat {
@@ -66,7 +67,7 @@ export const reviewPanelRoster: readonly ReviewPanelSeat[] = [
   cli("codex-gpt-6.1-terra", "codex", "codex-cap",
     { model: "gpt-6.1-terra", voteWeight: 0, whenAlone: true }),
   api("gemini-4-neon", "gemini-4-neon",
-    { kind: "direct", provider: "gemini", model: "gemini-4-neon", effort: "xhigh", tokens: 65_536 }),
+    { kind: "direct", provider: "gemini", model: "gemini-4-neon", effort: "xhigh", tokens: geminiReviewAnswerTokenLimit }),
   // Installed launchers match the caller name "glm-5.3" against this list, so it outlives the model.
   api("glm-gw", "glm-5.3",
     { kind: "gateway", provider: "glm", model: glmReviewModelId, effort: "high" }),
@@ -85,7 +86,7 @@ export const reviewPanelRoster: readonly ReviewPanelSeat[] = [
     { kind: "gateway", provider: "ember1", model: emberReviewModelId, effort: "high", temperature: 1 }),
   api("qwen3.8-gw", "qwen3.8",
     { kind: "gateway", provider: "qwen", model: qwenReviewModelId, effort: "default" }),
-  cli("conventions", "conventions", "claude-cap"),
+  cli(reviewConventionsIdentity.id, "conventions", reviewConventionsIdentity.pool, { voteWeight: 0 }),
   neon("neon-agy", "gemini-4-neon"),
   neon("hydrogen-agy", GEMINI_HELIUM_MODEL, { whenAlone: true }),
 ];
@@ -103,6 +104,60 @@ export function refusePausedSeats(requested: Iterable<string>, paused: readonly 
 
 export const defaultReviewPanelSeats = reviewPanelRoster.filter(seat =>
   !seat.whenAlone && !optInReviewSeatIds.has(seat.id) && !pausedSeatIds.includes(seat.callerId));
+
+export type ResolvedReviewRow = Readonly<{
+  seat: ReviewPanelSeat;
+  selection: "default" | "alone" | "explicit" | "off" | "paused";
+  company: ReviewCompany | undefined;
+  provider: ReviewModelSettings["full"][number]["provider"] | null;
+  effort: string;
+  names: readonly string[];
+}>;
+
+function resolvedRow(seat: ReviewPanelSeat, selection: ResolvedReviewRow["selection"], modelNames = false): ResolvedReviewRow {
+  const parsed = parseReviewSeatId(seat.id, "review");
+  const names = [seat.id, seat.callerId, ...(parsed ? [parsed.name] : []), ...(modelNames ? [seat.model] : [])];
+  return { seat, selection, company: parsed?.company, provider: parsed?.provider ?? null,
+    effort: seat.kind === "neon" ? neonReviewEffort : seat.effort, names };
+}
+
+export const fallbackReviewRoster = reviewPanelRoster.map(seat => resolvedRow(seat,
+  pausedSeatIds.includes(seat.callerId) ? "paused" : optInReviewSeatIds.has(seat.id) ? "explicit" : seat.whenAlone ? "alone" : "default",
+  seat.kind === "gateway"));
+
+const gatewayProviders: Partial<Record<ReviewCompany, string>> = {
+  zhipu: "glm", deepseek: "deepseek", moonshot: "kimi", minimax: "minimax", ember: "ember1", alibaba: "qwen",
+  xai: "grok", xiaomi: "mimo", openai: "codex", anthropic: "claude", google: "gemini", meta: "muse",
+};
+
+export function resolveReviewRoster(rows: ReviewModelSettings["full"], conventions: ReviewModelSettings["conventions"]): readonly ResolvedReviewRow[] {
+  const resolved = rows.map(row => {
+    const { model, effort, provider, on } = row;
+    const identity = reviewSeatIdentity("review", provider, model, effort);
+    const { id, callerName, temperature, whenAlone } = identity;
+    const paused = isRetiredPaidGeminiReview(row);
+    const selection = paused ? "paused" : !on ? "off" : whenAlone ? "alone" : "default";
+    const alone = whenAlone ? { whenAlone: true as const } : {};
+    const choices = { model, effort, callerId: callerName, ...alone };
+    let seat: ReviewPanelSeat;
+    switch (provider) {
+      case "codex": seat = cli(id, "codex", "codex-cap", choices); break;
+      case "claude": seat = cli(id, "sonnet", "claude-cap", choices); break;
+      case "muse": seat = cli(id, "muse", "muse-cap", choices); break;
+      case "gemini": seat = { ...api(id, callerName, { kind: "gemini", provider, model, effort, tokens: geminiReviewAnswerTokenLimit }), ...alone }; break;
+      case "gateway": {
+        const route = identity.company === undefined ? undefined : gatewayProviders[identity.company];
+        seat = { ...api(id, callerName, { kind: "gateway", provider: route ?? provider, model, effort,
+          ...(temperature === undefined ? {} : { temperature }),
+          ...(route === undefined && { unavailableReason: `No review gateway route for ${model}` }) }), ...alone };
+        break;
+      }
+    }
+    return resolvedRow(seat, selection);
+  });
+  const { id, callerName, pool } = reviewConventionsIdentity;
+  return [...resolved, resolvedRow(cli(id, "conventions", pool, { ...conventions, callerId: callerName, voteWeight: 0 }), "default")];
+}
 
 // These are the displayName strings from origin/main before PR #1672 introduced formatReviewSeatDisplayName in 2d1b7b37. They are used only to read calibrations saved before the upgrade and are never displayed.
 const LEGACY_CALIBRATION_DISPLAY_NAMES: Readonly<Partial<Record<string, string>>> = {
@@ -151,8 +206,7 @@ function profileRoute(kind: ApiRoute, value: string | undefined): string | undef
   return credentialEndpoint(kind, url.href).href;
 }
 
-export function reviewPanelProfile(input: ReviewProfileInput) {
-  const seats = reviewPanelRoster.filter(seat => input.seatIds.includes(seat.id));
+export function reviewPanelProfile(input: ReviewProfileInput, seats = reviewPanelRoster.filter(seat => input.seatIds.includes(seat.id)) as readonly ReviewPanelSeat[]) {
   if (!seats.length || seats.length !== input.seatIds.length ||
     (input.billing !== undefined && input.billing !== "work" && input.billing !== "personal")) {
     throw new Error("Invalid review profile");
@@ -178,6 +232,8 @@ export function reviewPanelProfile(input: ReviewProfileInput) {
   // Keep saved calibrations when only a seat label changes.
   const workloadSeats = seats.map(({ displayName, ...workload }) => {
     void displayName;
+    // The conventions vote has no effect on the resource workload measured by calibration.
+    if (workload.kind === "conventions") delete (workload as { voteWeight?: 0 }).voteWeight;
     return workload;
   });
   const workload = [input.billing ?? "work", gateway, direct, codex, sonnet, conventions,
@@ -199,6 +255,7 @@ export function reviewPanelProfile(input: ReviewProfileInput) {
     switch (seat.kind) {
       case "gateway": return gateway !== undefined;
       case "direct": return direct !== undefined;
+      case "gemini": return false;
       case "codex": return codex?.digest !== undefined;
       case "sonnet": return sonnet?.digest !== undefined;
       case "conventions": return conventions?.digest !== undefined;

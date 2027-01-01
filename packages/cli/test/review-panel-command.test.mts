@@ -12,7 +12,7 @@ import { text } from "node:stream/consumers";
 import { type CairnConfig } from "@cairn/contract/config";
 import { buildMemberInstallConfig } from "@cairn/contract/install-config";
 import test, { type TestContext } from "node:test";
-import { classifyCompletedReview, optInReviewSeatIds, pausedSeatIds, provisionReviewAdmission, ReviewAdmission, reviewPanelProfile, refusePausedSeats, createCredentialDirectory, writeOwnerCredential, reviewSeatScratchRoot, reviewPanelRoster, type ReviewAdmissionService, type ReviewProfileInput } from "@cairn/critic-harness";
+import { classifyCompletedReview, optInReviewSeatIds, pausedSeatIds, provisionReviewAdmission, ReviewAdmission, reviewPanelProfile, refusePausedSeats, createCredentialDirectory, writeOwnerCredential, reviewSeatScratchRoot, reviewPanelRoster, resolveReviewRoster, type ReviewAdmissionService, type ReviewProfileInput } from "@cairn/critic-harness";
 import { activateReviewAdmission, verifyReviewAdmissionCutover } from "../src/review-panel/activate.ts";
 import { parseApproachOptions } from "../src/review-panel/approach.ts";
 import { superviseReviewCalibration } from "../src/review-panel/calibration-supervisor.ts";
@@ -254,11 +254,31 @@ void test("rejects an API stage outside the credential budget and invalid seat I
   assert.deepEqual(options.seats.map(seat => seat.id), ["musewonder-1.0", "qwen3.8-gw"]);
   assert.equal(options.timeoutMs, 1_200_000);
   assert.throws(() => parseReviewPanelOptions([...args, "--timeout-ms", "1200001"]), /--timeout-ms/u);
-  assert.throws(() => parseReviewPanelOptions([...args, "--exclude", "qwen3.8-gw"]), /Unknown or retired seat/u);
+  const withoutQwen = parseReviewPanelOptions([...args, "--exclude", "qwen3.8-gw"]);
+  assert.ok(withoutQwen !== "help");
+  assert.deepEqual(withoutQwen.seats.map(seat => seat.id), ["musewonder-1.0"]);
   assert.throws(() => parseReviewPanelOptions([...args, "--exclude", "qwen3.8,musewonder-1.0"]), /selection is empty/u);
   assert.throws(() => parseReviewPanelOptions([...args, "--disposition", "needs-rewrite"]), /surviving requirements/u);
   assert.throws(() => parseReviewPanelOptions([...args, "--base-remote", " "]), /base remote/u);
   assert.throws(() => parseReviewPanelOptions(["--prompt-file", "focus.md", "--request-id", "Options-Check"]), /--request-id/u);
+});
+
+void test("a supplied review list selects derived IDs and blocks disabled and retired rows", () => {
+  const args = ["--request-id", "resolved-roster"];
+  const roster = resolveReviewRoster([
+    { provider: "codex", model: "gpt-6.3-astra", effort: "max", on: true },
+    { provider: "gateway", model: "glm-5.3", effort: "high", on: false },
+    { provider: "gemini", model: "gemini-4-neon", effort: "xhigh", on: true },
+  ], { model: "claude-sonnet-5-7", effort: "high" });
+  const id = "review.codex.max.gpt-6.3-astra";
+  const opts = parseReviewPanelOptions([...args, "--include", id], roster);
+  assert.ok(opts !== "help");
+  assert.deepEqual(opts.seats.map(seat => seat.id), [id]);
+  assert.throws(() => parseReviewPanelOptions([...args, "--include", "review.gateway.high.glm-5.3"], roster), /off/u);
+  assert.throws(() => parseReviewPanelOptions([...args, "--include", "gemini-4-neon"], roster), /paused/u);
+  const defaults = parseReviewPanelOptions(args, roster);
+  assert.ok(defaults !== "help");
+  assert.deepEqual(defaults.seats.map(seat => seat.id), [id, "conventions"]);
 });
 
 void test("Ember remains selectable by its caller ID", () => {
@@ -1977,7 +1997,7 @@ void test("a reviewer never set up here is named and raises no bar, and with non
       counted: envelope.seats.filter(seat => !seat.notSetUp).map(seat => seat.id), absent: absent.length, seats: envelope.seats.length };
   };
   const claude = await round("only-claude");
-  assert.deepEqual([claude.status, claude.verdicts, claude.counted], ["passed", 3, ["sonnet", "conventions", "opus"]]);
+  assert.deepEqual([claude.status, claude.verdicts, claude.counted], ["passed", 2, ["sonnet", "conventions", "opus"]]);
   assert.equal(claude.absent, claude.seats - 3);
   // Codex is set up between the two calls, so the second choice would leave Opus out.
   mkdirSync(join(process.env.HOME!, ".codex"));
@@ -2275,15 +2295,15 @@ void test("refuses configured API seats before admission when credential handoff
   assert.doesNotMatch(stderr.join(""), /Launch through/u);
   delete process.env.CAIRN_REVIEW_GATEWAY_BASE_URL;
 
-  // Default seats on macOS/Linux include gateway seats and also exit 2 before openAdmission.
+  // A mixed panel reaches admission even though its gateway seats lack a handoff.
   if (process.platform !== "win32") {
     stderr.length = 0;
     assert.equal(await runReviewPanelCommand(baseArgs("handoff-default"), () => assert.fail("Unexpected stdout"),
       { openAdmission, artifactRoot }), 2);
-    assert.equal(openAdmission.mock.callCount(), 0);
+    assert.equal(openAdmission.mock.callCount(), 1);
     assert.deepEqual(readdirSync(artifactRoot), []);
-    assert.match(stderr.join(""), /cairn-review-credential-owner --gateway -- cairn review-panel \.\.\./u);
-    assert.match(stderr.join(""), /glm-gw/u);
+    assert.match(stderr.join(""), /Admission fixture reached/u);
+    openAdmission.mock.resetCalls();
   }
 
   // Unreadable config with a selected gateway seat is also refused before admission, naming the broken config.
@@ -2325,7 +2345,7 @@ void test("refuses configured API seats before admission when credential handoff
   assert.deepEqual(readdirSync(artifactRoot), []);
 });
 
-void test("--panel auto without credential handoff allows none, quick, and replay, and refuses full before granting a slot", posix, async context => {
+void test("--panel auto without credential handoff allows none, quick, and replay, and runs a full panel with the gateway seats marked unavailable", posix, async context => {
   const fixture = await storedRunFixture(context);
   const envNames = ["YO_PROXY_URL", "YO_PROXY_SECRET", "CAIRN_REVIEW_GATEWAY_BASE_URL", "CAIRN_REVIEW_GATEWAY_HEADER_FILE"] as const;
   const prior = envNames.map(name => [name, process.env[name]] as const);
@@ -2377,16 +2397,14 @@ void test("--panel auto without credential handoff allows none, quick, and repla
   assert.equal(quick.exitCode, 0, quick.stderr);
   assert.equal((JSON.parse(quick.output[0]!) as PanelEnvelope).panelStatus, "passed");
 
-  // panel: "full" refuses before granting an admission slot or creating a run directory, and does not suggest combining --panel auto with --include.
-  const sentBefore = fixture.sent.length;
   const grantedBefore = granted;
   riskReply = { ...riskReply, level: "full", reasons: ["auth-place"] };
   const full = await runAuto("auto-handoff-full");
-  assert.equal(full.exitCode, 2);
-  assert.deepEqual(full.output, []);
-  assert.equal(granted, grantedBefore);
-  assert.equal(existsSync(join(resolveReviewRunsRoot(), "auto-handoff-full")), false);
-  assert.equal(fixture.sent.length, sentBefore);
-  assert.match(full.stderr, /cairn-review-credential-owner --gateway -- cairn review-panel \.\.\./u);
-  assert.match(full.stderr, /drop --panel auto to select CLI-only seats with --include \/ --exclude/u);
+  assert.equal(full.exitCode, 0, full.stderr);
+  const envelope = JSON.parse(full.output[0]!) as PanelEnvelope;
+  assert.equal(envelope.panelStatus, "passed");
+  assert.ok(granted > grantedBefore);
+  const gateway = envelope.seats.find(seat => seat.id === "glm-gw");
+  assert.ok(gateway?.notSetUp && gateway.outcome.status === "unavailable");
+  assert.match(gateway.outcome.reason, /credential-owner --gateway/u);
 });
