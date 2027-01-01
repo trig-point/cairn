@@ -3033,7 +3033,7 @@ void test("CAI-7075: a click updates an out-of-date machine, a failed one is off
   await waitFor(() => run()?.state === "exited", "the update's exit code");
   assert.equal(machineUpdateOutcome(run()!), "checking");
   assert.equal(status()?.updateCommand, updateCommand, "the old connector is still the one connected");
-  old.send(serializeFrame({ type: "connector.feed.status", status: "feed-unavailable", reason: "connector control connection closed" }));
+  old.send(serializeFrame({ type: "connector.feed.status", status: "feed-unavailable", reason: "herdr event socket closed" }));
   old.send(serializeFrame({ type: "connector.heartbeat", nonce: "feed-lost", sentAtMilliseconds: 3 }));
   await waitFor(() => heartbeats.has("feed-lost"), "the unavailable feed to be read");
   old.terminate();

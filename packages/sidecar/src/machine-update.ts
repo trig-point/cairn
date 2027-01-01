@@ -98,8 +98,7 @@ export function createMachineUpdates(options: MachineUpdateOptions) {
     }
     if (!canCheckReadiness(run) || run.state === "not-started" || (run.state === "exited" && run.exitCode !== 0)
       || (run.state === "ended" && run.reportedBuild !== run.wantedBuild)) return result;
-    if (run.state === "exited" && run.reportedBuild !== undefined && run.reportedBuild !== run.wantedBuild
-      && options.machineStatus(run.nodeId).status !== "feed-available") return result;
+    if (run.state === "exited" && run.reportedBuild !== undefined && run.reportedBuild !== run.wantedBuild) return result;
     const status = options.machineStatus(run.nodeId);
     if (status.status !== "feed-available") return { ...result, check: { state: "checking", reason: "Not connected" } };
     let wait = waits.get(run.nodeId);
@@ -111,10 +110,6 @@ export function createMachineUpdates(options: MachineUpdateOptions) {
       waits.set(run.nodeId, wait);
     }
     const reason = status.rosterComplete !== true ? "Waiting for agent list" : status.build === run.wantedBuild ? "Saving update" : "Waiting for build";
-    if (status.build !== undefined && status.build !== run.wantedBuild
-      && (run.reportedBuild === run.wantedBuild || (wait.expired && status.rosterComplete === true))) {
-      return { ...result, reportedBuild: status.build };
-    }
     return { ...result, check: { state: "checking", ...(wait.expired ? { reason } : {}) } };
   };
   const isBusy = (run: UpdateRun | undefined): boolean =>
@@ -133,17 +128,17 @@ export function createMachineUpdates(options: MachineUpdateOptions) {
 
   function changed(db: DatabaseSync, nodeId: string): void {
     let run = latestUpdate(db, nodeId);
-    if (run?.expectKinds !== undefined && run.wantedBuild !== options.hostBuild && run.reportedBuild === run.wantedBuild
-      && runEnded(run) && run.close !== "due" && run.check === undefined) {
-      removeUpdates(db, nodeId);
-      run = undefined;
-    }
     if (run !== undefined && runEnded(run) && canCheckReadiness(run) && run.check?.state !== "passed") {
       const check = readyCheck(run);
       if (check !== undefined) {
         run = { ...run, reportedBuild: run.wantedBuild, check };
         saveUpdate(db, run);
       }
+    }
+    if (run?.expectKinds !== undefined && run.wantedBuild !== options.hostBuild && run.reportedBuild === run.wantedBuild
+      && runEnded(run) && run.close !== "due" && run.check?.state !== "passed") {
+      removeUpdates(db, nodeId);
+      run = undefined;
     }
     if (run === undefined || machineUpdateOutcome(view(run)) === "updated") withOutputs(outputs => removeUpdateOutput(outputs, nodeId));
     const currentView = run === undefined ? undefined : JSON.stringify(view(run));
@@ -286,7 +281,7 @@ export function createMachineUpdates(options: MachineUpdateOptions) {
     guarded(undefined, db => {
       const run = latestUpdate(db, nodeId);
       if (run === undefined) return;
-      if (run.reportedBuild !== build && run.check?.state !== "passed") saveUpdate(db, { ...run, reportedBuild: build });
+      if (run.reportedBuild !== build && machineUpdateOutcome(view(run)) !== "updated") saveUpdate(db, { ...run, reportedBuild: build });
       changed(db, nodeId);
     });
   }
