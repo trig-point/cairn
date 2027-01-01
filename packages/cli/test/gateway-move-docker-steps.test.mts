@@ -46,7 +46,7 @@ void test("packing from a saved source stop", async context => {
   const resources = [{ kind: "container", name, volume, image: pin.repoDigest, created: true, containerId: id, ports: plan.ports.map(port => port.hostPort) }] as const;
   await writeInstallRecord(paths.recordPath, { ...empty, modelGateway: { resources, publicCaPath: join(root, "ca.pem") } });
   const helpers = new Map<string, string>();
-  let startedAt = "stopped";
+  let startedAt = "stopped", dockerDown = false;
   let tarStarted = Promise.withResolvers<void>();
   let tarMode: "normal" | "rerun" | "wait" | "go-back" = "normal";
   let removeFails = false;
@@ -95,6 +95,7 @@ void test("packing from a saved source stop", async context => {
     hostPath: path => Promise.resolve(path),
     run: async (args, _mode, signal) => {
       const reference = args.at(-1)!;
+      if (dockerDown) return answer("", 1, "Docker unavailable");
       if (args[0] === "info") return answer("json-file");
       if (args[0] === "volume") return answer("local 0");
       if (args[0] === "image") return answer(JSON.stringify({ Size: 1, Architecture: "arm64", RepoDigests: [pin.repoDigest], Config: {} }));
@@ -139,6 +140,11 @@ void test("packing from a saved source stop", async context => {
     await clearGatewayMoveState(other);
   });
   await saveGatewayMoveState(site, { held });
+  await context.test("pack reports a failed Docker contact before checking the stop", async () => {
+    dockerDown = true;
+    try { await assert.rejects(pack(), { code: "GATEWAY_DOCKER", message: "Docker does not answer on this machine." }); }
+    finally { dockerDown = false; }
+  });
   await context.test("packing refuses a gateway that ran again during tar", async () => {
     tarMode = "rerun";
     try { await assert.rejects(pack(), /has run since the stop/u); }
@@ -382,7 +388,7 @@ void test("gateway steps repair a held source and remove it on its original Dock
   await assert.rejects(steps().clearCompleted("old"), /has run since the stop/u);
   running = false;
   restart = "always";
-  await assert.rejects(steps().clearCompleted("old"), /no longer has restart disabled/u);
+  await assert.rejects(steps().clearCompleted("old"), { code: "GATEWAY_HOLD", message: /no longer has restart disabled/u });
   restart = "no";
   await assert.rejects(steps().clearCompleted("old", [held.name]), /still need removal/u);
   assert.ok(await readGatewayMoveState(local()));
@@ -476,9 +482,10 @@ void test("destination journals unpack and stages only owned completed volumes b
   const containers = new Map<string, string>();
   const volumes = new Set([volume]);
   const base = fakeDocker(containers, volumes, new Set());
-  let label = "foreign";
+  let label = "foreign", dockerDown = false;
   let rejectRemove = false;
   const adapter: typeof base = { ...base, run: async (args, _mode, signal) => {
+    if (args[0] === "info") return dockerDown ? { exitCode: 1, stdout: "" } : { exitCode: 0, stdout: "fixture-engine" };
     if (args[0] === "create") {
       assert.ok(signal, "staging supplies a Docker deadline");
       assert.equal(args[args.indexOf("--restart") + 1], "no");
@@ -503,6 +510,13 @@ void test("destination journals unpack and stages only owned completed volumes b
     progress: { isTerminal: false, write: line => { progress.push(line); } } });
   const inputs = { input: Readable.from([]), connectorStateRoot: root, platform: process.platform, signal: new AbortController().signal };
   const made = { files: [], volumes: [{ name: volume, containerId: sourceId }] };
+  await context.test("unpack reports a failed Docker contact before reading stdin", async () => {
+    dockerDown = true;
+    try {
+      await assert.rejects(steps.unpackStopped(inputs, () => assert.fail("unpack began without Docker")),
+        { code: "GATEWAY_DOCKER", message: "Docker does not answer on this machine." });
+    } finally { dockerDown = false; }
+  });
   await context.test("a changed receiver cannot complete an unpack", async () => {
     try {
       await assert.rejects(steps.unpackStopped(inputs, async ({ save }) => {

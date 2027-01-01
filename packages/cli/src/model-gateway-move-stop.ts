@@ -181,7 +181,7 @@ export async function readStillStopped(run: StopRun, held: readonly HeldGateway[
     if (isUp(state) || (await readContainerRun(run, entry.id)).startedAt !== entry.startedAt) {
       throw Object.assign(new MoveProblem(`${state.name} has run since the stop. ${consequence}`), { code: "GATEWAY_HOLD" });
     }
-    if (state.restart !== "no") throw new MoveProblem(`${state.name} no longer has restart disabled. ${consequence}`);
+    if (state.restart !== "no") throw Object.assign(new MoveProblem(`${state.name} no longer has restart disabled. ${consequence}`), { code: "GATEWAY_HOLD" });
     present.push({ entry, state });
   }
   return { present, gone };

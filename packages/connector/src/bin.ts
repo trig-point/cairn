@@ -1385,7 +1385,7 @@ async function runConnector(
         const heartbeat = setInterval(progress, 5_000);
         try {
           return await runGatewayTransferChild({ cli, request, signal, environment: process.env,
-            privateRoot: listenerConfig.paths.stateRoot, nodeId: credential.nodeId, receiverKey, progress });
+            privateRoot: listenerConfig.paths.stateRoot, nodeId: credential.nodeId, receiverKey });
         } finally { clearInterval(heartbeat); }
       }
       if (request.step !== "restart") throw new Error("This gateway move step is unavailable.");

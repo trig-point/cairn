@@ -3,7 +3,7 @@ import type { HerdrDaemonClient } from "@cairn/herdr-client";
 import type { MuseSessions } from "../src/muse-sessions.ts";
 import { fakeHerdr, museRow } from "./support/fake-herdr.mts";
 import type { MachineDisks } from "@cairn/contract";
-import { recordOpenMove, resolveHostRecordPaths } from "@cairn/contract/host-record";
+import { recordOpenMove, resolveHostRecordPaths, saveRecordCopy } from "@cairn/contract/host-record";
 import type { EndedMove } from "@cairn/contract/fleet";
 import assert from "node:assert/strict";
 import { once } from "node:events";
@@ -67,7 +67,7 @@ import { fixtureAgentResolution } from "../../../test-support/agent-cli.mts";
 import { linkDirectory } from "../../../test-support/symlink.mts";
 import { canonicalCorpus } from "./support/canonical-corpus.mts";
 import { ManualTimer } from "./support/manual-timer.mts";
-import { GATEWAY_PREPARE_CANCEL_LIMIT_MILLISECONDS, runGatewayPrepareChild } from "../src/gateway-prepare-child.ts";
+import { GATEWAY_PREPARE_CANCEL_LIMIT_MILLISECONDS, runGatewayPrepareChild, runGatewayTransferChild } from "../src/gateway-prepare-child.ts";
 import { FakeBalancers, SteppedClock } from "./support/gateway-balancers.mts";
 import { ShutdownBudget } from "../src/shutdown.ts";
 import { recordAgentIdentity, resolveAgentIdentitiesPath } from "../src/agent-identities.ts";
@@ -203,6 +203,77 @@ void test("gateway transfer uses only stdin for private data and waits for cance
       assert.equal(await readFile(cleaned, "utf8"), step);
     });
   }
+});
+
+void test("unpack starts its CLI child only after verifying the receipt", async context => {
+  const { PassThrough, Readable } = await import("node:stream");
+  const { GATEWAY_PACK_ITEM } = await import("@cairn/contract/host-move");
+  const { createMoveReceiver, sendMoveItems } = await import("@cairn/host-service/move-transfer");
+  const root = await realpath(await mkdtemp(join(tmpdir(), "gateway-receipt-")));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const cli = join(root, "unpack.cjs"), started = join(root, "started");
+  await writeFile(cli, `
+    require("node:fs").writeFileSync(${JSON.stringify(started)}, "started");
+    process.once("message", () => {
+      process.stdin.resume();
+      process.stdin.once("end", () => process.send({ step: "unpack" }, () => process.disconnect()));
+    });
+  `);
+  const environment = { HOME: root };
+  const at = "2026-12-31T10:00:00.000Z";
+  const entry = { role: "gateways", number: 1, machine: "new", previousMachine: "old", outcome: "open", at, by: "operator", how: "terminal" } as const;
+  for (const [title, mode] of [["verified receipt starts the unpack child", "verified"], ["damaged receipt starts no unpack child", "damaged"],
+    ["missing receiver starts no unpack child", "missing"]] as const) await context.test(title, async () => {
+    await rm(started, { force: true });
+    const receiver = await createMoveReceiver();
+    const record = { ...entry, receiverKey: receiver.fingerprint };
+    await saveRecordCopy([record], record, environment);
+    const request = { step: "unpack", phase: "open", attempt: 1, number: 1, old: "old", destination: "new",
+      runStartedAt: at, recordAt: at, receiverKey: receiver.fingerprint } as const;
+    const stop = new AbortController(), sender = new PassThrough(), recipient = new PassThrough();
+    const close = () => { sender.end(); recipient.end(); };
+    const unpack = runGatewayTransferChild({ cli, request, signal: stop.signal, environment, privateRoot: root, nodeId: "new",
+      receiverKey: () => Promise.resolve(mode === "missing" ? undefined : receiver),
+      dial: () => Promise.resolve({ received: recipient, close, send: bytes => { sender.write(bytes); return Promise.resolve(); } }),
+    });
+    if (mode === "missing") {
+      await assert.rejects(unpack, { code: "MOVE_RECEIVER" });
+      assert.equal(existsSync(started), false);
+      return;
+    }
+    const confirm = Promise.withResolvers<void>(), confirming = Promise.withResolvers<void>();
+    let frame = 0;
+    const sending = sendMoveItems({ record, signal: stop.signal, dial: () => Promise.resolve({
+      received: sender, close, async send(bytes) {
+        const position = frame++;
+        if (mode === "damaged" && position === 1) {
+          bytes = Buffer.from(bytes);
+          bytes[0] = bytes[0]! ^ 1;
+        }
+        if (position === 4) { confirming.resolve(); await confirm.promise; }
+        recipient.write(bytes);
+      },
+    }) }, [{ name: GATEWAY_PACK_ITEM, chunks: Readable.from([Buffer.from("packed gateway fixture")]) }]);
+    const senderDone = Promise.allSettled([sending]);
+    try {
+      if (mode === "verified") {
+        await awaitWithDeadline(Promise.race([confirming.promise, unpack]), "send final receipt confirmation");
+        assert.equal(existsSync(started), false);
+        confirm.resolve();
+        await awaitWithDeadline(unpack, "unpack child completion");
+        assert.equal(await readFile(started, "utf8"), "started");
+        assert.equal((await senderDone)[0]?.status, "fulfilled");
+      } else {
+        await awaitWithDeadline(assert.rejects(unpack, { code: "MOVE_DAMAGED" }), "damaged receipt refusal");
+        assert.equal(existsSync(started), false);
+      }
+    } finally {
+      confirm.resolve();
+      stop.abort();
+      close();
+      await senderDone;
+    }
+  });
 });
 
 void test("connector host hold reads the decision without deleting the pointer", async context => {

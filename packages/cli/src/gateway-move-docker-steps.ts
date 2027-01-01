@@ -10,7 +10,7 @@ import { admissionClock } from "./admission-probe.ts";
 import type { GatewayMoveRefusal } from "./gateway-move-cleanup.ts";
 import { confirmGatewayPackStop, packGateway, type PackGatewayInputs } from "./gateway-move-pack.ts";
 import { gatewayMoveOwnership, removeOwnedContainer, stageGatewayContainers } from "./gateway-move-plan.ts";
-import { readHeldGatewayLaunch } from "./gateway-move-source.ts";
+import { readGatewayEngine, readHeldGatewayLaunch } from "./gateway-move-source.ts";
 import { clearGatewayMoveState, readGatewayMoveState, saveGatewayMoveState } from "./gateway-move-state.ts";
 import { removeUnpacked, type unpackGateway, type UnpackGatewayInputs } from "./gateway-move-unpack.ts";
 import { readInstallRecord } from "./host-install-record.ts";
@@ -122,6 +122,7 @@ export function gatewayMoveDockerSteps({ entry, environment: supplied, dockerHos
       const run = runFor(opened.record, opened);
       let packHelper = saved.packHelper;
       const clean = (keep = false) => clearPackHelper(run.adapter, { ...saved, packHelper }, keep);
+      await readGatewayEngine(run.adapter, inputs.signal);
       await clean(true);
       await confirmGatewayPackStop({ run, held, signal: inputs.signal });
       const stateDirectory = opened.paths.cairnState;
@@ -209,6 +210,7 @@ export function gatewayMoveDockerSteps({ entry, environment: supplied, dockerHos
       apply: typeof unpackGateway) => lock(async ({ paths, clock, progress }) => {
       await requireTransferPhase("new");
       const docker = adapter();
+      await readGatewayEngine(limited(docker, clock), inputs.signal);
       let saved = await read();
       if (saved?.containers !== undefined && saved.unpacked?.complete !== true) throw new Error("The saved containers have no completed unpack. Go back to clean up.");
       const persist = async (changes: Pick<GatewayMoveState, "unpacked" | "containers">) => {
