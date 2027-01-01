@@ -9,7 +9,6 @@ import {
   maxPaneReadLines,
   paneReadRowCount,
   sameAgentProfileIdentity,
-  supportsHarnessEnd,
   type AgentProfileIdentity,
   type ConnectorActionReplyFrame,
   type ConnectorActionRequestFrame,
@@ -26,7 +25,6 @@ function requiresStartAttemptSupport(action: UplinkActionName, payload: UplinkAc
 export type UplinkActionLeg = Readonly<{
   nodeId: string;
   credentialGeneration: number;
-  protocolVersion?: number;
   conditionalPaneClose?: true | undefined;
   boundPrompt?: true;
   terminals?: true;
@@ -323,7 +321,6 @@ export class UplinkActionDispatcher {
     const published = this.capabilities.get(nodeId);
     // Older connectors drop the close condition while parsing the request.
     if (published?.leg !== leg || !published.actions.has(action)
-      || (action === "agent.harness.end" && !supportsHarnessEnd(leg.protocolVersion ?? 0))
       || lacksTerminalSupport(leg, action, payload)
       || !supportsBoundPrompt(leg, action, payload)
       || (!published.actions.has("agent.start.attempt") && requiresStartAttemptSupport(action, payload))

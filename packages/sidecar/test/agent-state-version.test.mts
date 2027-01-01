@@ -4,7 +4,7 @@ import { EventEmitter } from "node:events";
 import test from "node:test";
 import { PROTOCOL_VERSION_MAX, type AgentStateMessage, type ServerMessage } from "@cairn/contract";
 import WebSocket from "ws";
-import { rawFeedEventForPeer, type ConnectorActionRequestFrame } from "@cairn/contract/fleet";
+import { rawFeedEventForPeer } from "@cairn/contract/fleet";
 import { sendActionOnLeg, uplinkLegFromWebSocket } from "../src/connector-uplink/server.ts";
 import { QuestionAnswerHandler } from "../src/answer/index.ts";
 import { QUESTION_TRACKING_INTERVAL_MS } from "../src/feed/index.ts";
