@@ -141,6 +141,9 @@ void test("unbuilt decisions reach the writer's crew and only its director", asy
     source.open(1); manager.open(1); manager.emit(agentList([director])); away.open(1); away.emit(agentList([]));
     let awayGeneration = 1;
     const scenarios = [
+      { name: "unnamed project follows foreign lanes", crews: ["crew-two"], expected: ["session-crew"], gone: true, unnamed: true, projectLane: true },
+      { name: "unnamed project waits for current lane list", crews: ["crew-two"], expected: [], gone: true, unnamed: true, staleLaneList: true },
+      { name: "found project with no crew beside unread project", crews: [], expected: ["session-director"], gone: true, unnamed: true, unreadMembership: true, knownProject: true, unknown: true },
       { name: "directed", crews: ["crew-one"], expected: ["session-crew", "session-director"] },
       { name: "foreign", crews: [], expected: ["session-crew"] },
       { name: "foreign writer with another machine away", crews: [], expected: ["session-crew"], thirdAway: true },
@@ -184,6 +187,7 @@ void test("unbuilt decisions reach the writer's crew and only its director", asy
     }
     function rowsFor(scenario: typeof scenarios[number]) {
       return "offline" in scenario ? [] : [crew, ...("gone" in scenario ? [] : [laneFor(scenario)]),
+        ...("projectLane" in scenario ? [{ ...lane, name: "builder", lane_ticket: "FOX-1" }] : []),
         ...("twoCrews" in scenario ? [rawAgent("other", { name: "crew-two", role: "orchestrator" })] : []),
         ...("duplicateWriter" in scenario ? [rawAgent("duplicate-writer", { name: "writer", role: "lane" })] : []),
         ...("duplicate" in scenario ? [rawAgent("duplicate", { name: "crew-one", role: "orchestrator" })] : [])];
@@ -217,6 +221,7 @@ void test("unbuilt decisions reach the writer's crew and only its director", asy
         assert.equal(store.commitRefresh(begun.ticket, { readAt: at, sourceChangedAt: null, outcome: "absent" }).kind, "accepted");
       }
       if ("missingRoster" in scenario) source.close("test feed lost");
+      if ("staleLaneList" in scenario) source.open(2);
       if ("thirdAway" in scenario) away.close("test feed lost");
       return unreadId;
     }
@@ -228,8 +233,9 @@ void test("unbuilt decisions reach the writer's crew and only its director", asy
       let current = entry;
       let unread = "unread" in scenario;
       const sent: { sessionId: string; text: string; receipts: NoticeReceipts }[] = [], errors: unknown[] = [];
+      let recipientCalls = 0;
       const make = () => designDecisionNotices({ statePath: join(folder, scenario.name), decisions: () => ({ kind: "read", decisions: [current] }),
-        recipients: subject => crewNoticeTargets(feed, subject, () => designation, () => { if (unread) throw new Error("Crew list unreadable"); return scenario.crews; }, "missingStore" in scenario ? undefined : store, error => errors.push(error)),
+        recipients: subject => { recipientCalls++; return crewNoticeTargets(feed, subject, () => designation, () => { if (unread) throw new Error("Crew list unreadable"); return scenario.crews; }, "missingStore" in scenario ? undefined : store, error => errors.push(error)); },
         reports: { submitNotice: (target, text, receipts) => { assert.ok(receipts); sent.push({ sessionId: target.sessionId, text, receipts }); } }, diagnostics: error => errors.push(error) });
       let notices = make();
       const poll = () => notices(() => ({ reader } as never), new AbortController().signal);
@@ -249,6 +255,10 @@ void test("unbuilt decisions reach the writer's crew and only its director", asy
         notices = make(); await poll(); assert.equal(sent.length, 2);
       } else {
         for (const notice of sent) notice.receipts.written();
+      }
+      if (scenario.name === "directed") {
+        const before = recipientCalls; notices = make(); await poll();
+        assert.equal(recipientCalls, before, "saved crew and director receipts skip recipients after restart");
       }
       if ("missingRoster" in scenario) {
         const database = new DatabaseSync(join(folder, scenario.name) + DESIGN_DECISION_NOTICES_SUFFIX);
@@ -277,6 +287,7 @@ void test("unbuilt decisions reach the writer's crew and only its director", asy
       }
       if (unreadId !== undefined) assert.equal(store.updateInputs(unreadId, store.item(unreadId)!.version, { abandoned: true }).kind, "updated");
       if ("thirdAway" in scenario) { away.open(++awayGeneration); away.emit(agentList([])); }
+      if ("staleLaneList" in scenario) source.open(3);
     }
     for (const scenario of scenarios) await verifyScenario(scenario);
   } finally { feed.close(); store.close(); }

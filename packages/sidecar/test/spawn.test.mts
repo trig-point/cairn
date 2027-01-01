@@ -2060,6 +2060,8 @@ void test("decision start notices follow the starting crew and its tracked proje
     manager.emit(agentList([director]));
     let awayGeneration = 1;
     const scenarios = [
+      { name: "closed starter remains a known crew", subject: "closed", directed: true, late: true, expected: ["session-director"], missingCrew: true },
+      { name: "crew without a session is logged", subject: "sessionless", directed: true, late: true, expected: ["session-director"], missingCrew: true },
       { name: "directed lane, refused", subject: "lane", directed: true, late: false, expected: ["session-crew", "session-director"] },
       { name: "foreign lane, late", subject: "lane", directed: false, late: true, expected: ["session-crew"] },
       { name: "directed orchestrator", subject: "crew", directed: true, late: true, expected: ["session-crew", "session-director"] },
@@ -2107,7 +2109,7 @@ void test("decision start notices follow the starting crew and its tracked proje
     function verifyScenario(scenario: typeof scenarios[number]) {
       const missing = scenario.subject === "web-missing" || scenario.subject === "gone";
       assert.equal(store.setOrchestratorName(itemId, scenario.subject === "web-unnamed" || scenario.subject === "lost" ? null : missing ? "missing-crew" : "crew-one").kind, "saved");
-      source.emit(agentList([crew, lane, ...(scenario.subject === "duplicate" ? [rawAgent("duplicate", { name: "crew-one", role: "orchestrator" })] : [])]));
+      source.emit(agentList([...(scenario.subject === "closed" ? [] : [scenario.subject === "sessionless" ? { ...crew, agent_session: null } : crew, lane]), ...(scenario.subject === "duplicate" ? [rawAgent("duplicate", { name: "crew-one", role: "orchestrator" })] : [])]));
       manager.emit(agentList("noReceiver" in scenario ? [] : [director]));
       if ("missingRoster" in scenario) source.close("test feed lost");
       if ("thirdAway" in scenario) away.close("test feed lost");
@@ -2120,7 +2122,7 @@ void test("decision start notices follow the starting crew and its tracked proje
         return scenario.directed ? [missing ? "missing-crew" : "crew-one"] : [];
       }, "missingStore" in scenario ? undefined : store, error => errors.push(error));
       const row = scenario.subject === "lane" ? lane : crew;
-      const parent = scenario.subject === "lane" || scenario.subject === "crew" || scenario.subject === "duplicate"
+      const parent = scenario.subject === "lane" || scenario.subject === "crew" || scenario.subject === "duplicate" || scenario.subject === "closed" || scenario.subject === "sessionless"
         ? { kind: "grouped" as const, parentName: "crew-one", parentNode: source.nodeId, parentAgentId: row.terminal_id }
         : { kind: "standalone" as const };
       const key = scenario.subject === "web" || scenario.subject === "web-unnamed" || scenario.subject === "lost" || missing ? "FOX-1" : "FOX-2";
