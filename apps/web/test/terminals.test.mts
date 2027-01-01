@@ -138,13 +138,13 @@ const submitOff = (markup: string): boolean => /<button[^>]*type="submit"[^>]*di
 
 void test("a machine without terminal support says to update Cairn there", () => {
   const without = renderForm(feed({ actionCapabilities: ["pane.input"] }));
-  assert.ok(without.includes("Update Cairn on m1"));
+  assert.ok(without.includes("Update Harborwall on m1"));
   assert.ok(submitOff(without));
 });
 
 void test("a machine that has not said what it can do shows no update text and no usable button", () => {
   const unsaid = renderForm(feed({ actionCapabilities: [] }));
-  assert.ok(!unsaid.includes("Update Cairn"));
+  assert.ok(!unsaid.includes("Update Harborwall"));
   assert.ok(submitOff(unsaid));
 });
 

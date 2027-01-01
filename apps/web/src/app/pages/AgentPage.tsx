@@ -1,3 +1,4 @@
+import { PRODUCT_NAME } from "@cairn/contract/config-values";
 import { useCallback, useEffect, useMemo, useRef, type ComponentProps } from "react";
 import { machineNamesFromFeeds } from "../../shared/fleet/derive.ts";
 import { useTerminalView } from "../../shared/fleet/terminals.ts";
@@ -769,7 +770,7 @@ function renderPreSessionAgentCenter({
   } else if (isRunningWithoutSession(agent)) {
     warning = (
       <p className="m-0 border border-border bg-bg-sunk px-3 py-2 text-step--1 text-caution" role="status">
-        herdr reports no session for this agent, so Cairn can't open it, stop it or show its chat.
+        herdr reports no session for this agent, so {PRODUCT_NAME} can't open it, stop it or show its chat.
       </p>
     );
   }

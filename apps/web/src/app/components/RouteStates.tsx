@@ -116,7 +116,7 @@ export function RouteNotFound(): React.JSX.Element {
       <Panel>
         <p className="eyebrow">Not found</p>
         <h1>Page not found</h1>
-        <p className="lede">This path is not part of the Cairn control plane.</p>
+        <p className="lede">This path is not part of the {PRODUCT_NAME} control plane.</p>
       </Panel>
     </main>
   );

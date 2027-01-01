@@ -1,3 +1,4 @@
+import { PRODUCT_NAME } from "@cairn/contract/config-values";
 import { parseLinearTarget } from "@cairn/contract";
 import type { ExternalRef } from "@cairn/contract/tracked-work";
 import { failedReadText, workflowProblemLines, type NamedOrchestrator, type NotReportingReason, type PageActor, type ProjectDetail, type ProjectStatus, type RailEntry, type SummaryDetail, type TrackedWorkPage, type TrackedWorkSection } from "@cairn/contract/tracked-work-page";
@@ -70,10 +71,10 @@ export function lanesText(lanes: RailEntry["lanes"], setUp = true): string {
 }
 
 const NOT_REPORTING_TEXT = {
-  "offline": "Offline. Start the machine or its Cairn connector.",
+  "offline": `Offline. Start the machine or its ${PRODUCT_NAME} connector.`,
   "never-connected": "Never connected. Finish setup on this machine.",
-  "connector-too-old": "Cairn is too old here to report lanes. Update Cairn on this machine.",
-  "roster-not-sent": "Has not sent its lane list. If this lasts, check Herdr and Cairn there.",
+  "connector-too-old": `${PRODUCT_NAME} is too old here to report lanes. Update ${PRODUCT_NAME} on this machine.`,
+  "roster-not-sent": `Has not sent its lane list. If this lasts, check Herdr and ${PRODUCT_NAME} there.`,
   "roster-stale": "Lane list is out of date. Check the machine's connection.",
   "host-not-set-up": "This host has no connector set up.",
 } as const satisfies Readonly<Record<NotReportingReason, string>>;
