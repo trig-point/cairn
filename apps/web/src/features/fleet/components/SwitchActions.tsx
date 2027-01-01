@@ -3,7 +3,7 @@ import { useContext, useState } from "react";
 
 import type { SwitchAct } from "../../../shared/fleet/agent-restarts.ts";
 import type { RowSwitch } from "../../../shared/fleet/model.ts";
-import { switchReading, switchTooltip, type SwitchStartState } from "../switchWords.ts";
+import { switchReading, switchTooltip, type SwitchStartEvent, type SwitchStartState } from "../switchWords.ts";
 import { AgentRestartsContext, notBackKey } from "./agentRestartsContext.ts";
 import { ROW_BUTTON_CLASS } from "./rowButtonClass.ts";
 
@@ -21,7 +21,7 @@ export function SavedSwitch({ nodeId, saved, paneGone = false, running = false, 
   /** Stands between the line and the buttons while no switch is under way. */
   children?: React.ReactNode;
   startState?: SwitchStartState | undefined;
-  onStartStateChange?: ((state: SwitchStartState) => void) | undefined;
+  onStartStateChange?: ((event: SwitchStartEvent) => void) | undefined;
 }): React.JSX.Element | null {
   const request = useContext(AgentRestartsContext);
   const queries = useQueryClient();
@@ -43,7 +43,7 @@ export function SavedSwitch({ nodeId, saved, paneGone = false, running = false, 
     networkMode: "always",
     onMutate: (switchStep) => {
       setFailure(undefined);
-      if (switchStep === "start") onStartStateChange?.("starting");
+      if (switchStep === "start") onStartStateChange?.({ kind: "starting", switchId: saved.id });
     },
     onSuccess: async (reply, switchStep) => {
       const after = reply.entries?.find((entry) => entry.switch?.id === saved.id)?.switch ?? saved;
@@ -61,11 +61,12 @@ export function SavedSwitch({ nodeId, saved, paneGone = false, running = false, 
       await readAgain();
     },
     onSettled: (_reply, _error, switchStep) => {
-      if (switchStep === "start") onStartStateChange?.("idle");
+      if (switchStep === "start") onStartStateChange?.({ kind: "settled", switchId: saved.id });
     },
   });
   // From the tap to the answer the row reads as switching, not as still stopped.
-  const starting = startState === undefined ? action.isPending && action.variables === "start" : startState === "starting";
+  const starting = startState === undefined ? action.isPending && action.variables === "start"
+    : startState.kind === "starting" && startState.switchId === saved.id;
   const shown: RowSwitch = starting
     ? { id: saved.id, permissionMode: saved.permissionMode, state: "waiting", ...(saved.forRole === undefined ? {} : { forRole: saved.forRole }) } : saved;
   const reading = switchReading(shown, { running, paneGone });

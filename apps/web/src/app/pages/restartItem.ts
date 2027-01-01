@@ -28,7 +28,7 @@ function unavailableReason(row: AgentRow, machineFeed: MachineFeed | undefined):
 }
 
 function switchUnavailableReason(row: AgentRow, restart: AgentRestartControl, startState: SwitchStartState): string | undefined {
-  if (restartInFlight(restart.record) || startState === "starting") return "Restarting";
+  if (restartInFlight(restart.record) || (startState.kind === "starting" && startState.switchId === row.agentSwitch?.id)) return "Restarting";
   const saved = row.agentSwitch;
   if (saved?.state === "stopped") return switchReading(saved, { running: runsOnRow(row) })?.line ?? "Restarting";
   return restart.busy || isOpenSwitch(saved) ? "Restarting" : undefined;
@@ -39,7 +39,7 @@ export function restartItem(
   machineFeed: MachineFeed | undefined,
   restart: AgentRestartControl,
   choose: (bypass: boolean) => void,
-  startState: SwitchStartState = "idle",
+  startState: SwitchStartState = { kind: "idle" },
 ): RailRowMenuItem {
   const toBypass = (row.livePermissionMode ?? row.permissionMode) !== "bypass";
   const blockedBy = unavailableReason(row, machineFeed) ?? switchUnavailableReason(row, restart, startState) ?? (toBypass && machineFeed?.bypass !== "allowed"

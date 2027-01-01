@@ -1,11 +1,11 @@
 import type { AgentRow } from "../../../shared/fleet/model.ts";
-import { runsOnRow, showsSwitch, type SwitchStartState } from "../switchWords.ts";
+import { runsOnRow, showsSwitch, type SwitchStartEvent, type SwitchStartState } from "../switchWords.ts";
 import { SavedSwitch } from "./SwitchActions.tsx";
 import "./RailRowMenu.css";
 
 /** A row's saved permission switch, beside the row and not in it: a row is itself a button. */
 export function SwitchNote({ row, startState, onStartStateChange }: Readonly<{
-  row: AgentRow; startState?: SwitchStartState | undefined; onStartStateChange?: (state: SwitchStartState) => void;
+  row: AgentRow; startState?: SwitchStartState | undefined; onStartStateChange?: (event: SwitchStartEvent) => void;
 }>): React.JSX.Element | null {
   const saved = row.agentSwitch;
   if (saved === undefined || !showsSwitch(row)) return null;

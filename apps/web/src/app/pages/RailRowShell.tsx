@@ -11,7 +11,7 @@ import { canRestartForRole, restartItem } from "./restartItem.ts";
 import { useRoleMenu } from "./roleMenu.ts";
 import { roleAwaitsRestart, roleRestartHint } from "../../shared/fleet/agent-roles.ts";
 import { realAgentName, type AgentRow, type MachineFeed } from "../../shared/fleet/model.js";
-import type { SwitchStartState } from "../../features/fleet/switchWords.ts";
+import type { SwitchStartEvent, SwitchStartState } from "../../features/fleet/switchWords.ts";
 
 function rowCanRename(row: AgentRow, machineFeed: MachineFeed | undefined): boolean {
   return row.occurrenceId !== undefined
@@ -85,7 +85,13 @@ function RailRowShell({
   const [editing, setEditing] = useState(false);
   const [assigning, setAssigning] = useState(false);
   const [restartMode, setRestartMode] = useState<RestartChoice | null>(null);
-  const [startState, setStartState] = useState<SwitchStartState>("idle");
+  const [startState, setStartState] = useState<SwitchStartState>({ kind: "idle" });
+  const onStartStateChange = useCallback((event: SwitchStartEvent): void => {
+    setStartState((current) => {
+      if (event.kind === "starting") return { kind: "starting", switchId: event.switchId };
+      return current.kind === "starting" && current.switchId === event.switchId ? { kind: "idle" } : current;
+    });
+  }, []);
   const stopEditing = useCallback(() => setEditing(false), []);
   const machineFeed = machineFeeds.find((feed) => feed.machine === row.machine);
   const canRename = rowCanRename(row, machineFeed);
@@ -133,7 +139,7 @@ function RailRowShell({
         {rowElement}
       </RailRowMenu>
       <RestartNote restart={restart} />
-      <SwitchNote row={row} startState={startState} onStartStateChange={setStartState} />
+      <SwitchNote row={row} startState={startState} onStartStateChange={onStartStateChange} />
       <RoleNote row={row} onRestart={askRoleRestart} />
       {role.notice === null ? null : (
         <button type="button" className="fleet-rail__restart-note" onClick={role.dismiss}>{role.notice}</button>
