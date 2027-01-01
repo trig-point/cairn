@@ -1063,7 +1063,7 @@ export async function buildConnector(
     ...processTableFor(connectorConfig.uplink.processTableMaxBufferBytes),
     ...createPaneReaders({
       transcript: { ...connectorConfig.transcript, geminiHome },
-      readProcessStartedAt: async (pid) => (await processReader?.readBirth(pid))?.startedAtMs,
+      ...(processReader === undefined ? {} : { readProcessStartedAt: async (pid: number) => (await processReader.readBirth(pid))?.startedAtMs }),
       stateRoot: connectorConfig.paths.stateRoot,
       nodeId: credential.nodeId,
       spawnRoot: connectorConfig.paths.spawnRoot,

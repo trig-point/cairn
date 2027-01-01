@@ -29,6 +29,7 @@ export type SwitchStartOptions = Readonly<{
   /** Removes the switch and records the new mode, in one write. */
   complete(switchId: string, launched: SwitchedLaunch): Promise<void>;
   readBirth(pid: number): Promise<ProcessIdentity | undefined>;
+  prepareGeminiSwitch?(snapshot: RawAgentSnapshot, info: unknown, birth: ProcessIdentity, switchId: string): Promise<(() => void) | undefined>;
   /** The switch as the store holds it now. */
   read(switchId: string): Promise<SavedSwitch | undefined>;
   /** One pane as Herdr holds it now; undefined where it has none. */
@@ -294,13 +295,25 @@ export class SwitchStarts {
       return;
     }
     if (!await this.recordsWantedMode(record, saved, progress, info, argv, birth)) return;
-    if (muse && !await this.sameForegroundMuse(saved, pane.paneId, birth)) {
+    if (!await this.prepareConfirmation(record, saved, listed, info, birth)) {
       progress.look = waited;
       return;
     }
     await this.sweep.switches.complete(saved.id, { paneId: pane.paneId, terminalId: pane.terminalId, process: birth });
     this.sweep.log(`switch ${saved.id}: switched`);
     await this.nameAgain(saved, pane.paneId, listed.name, record.lastName);
+  }
+
+  private async prepareConfirmation(record: AgentIdentityRecord, saved: SavedSwitch, listed: RawAgentSnapshot, info: unknown,
+    birth: ProcessIdentity): Promise<boolean> {
+    if (record.agentKind === "muse") return await this.sameForegroundMuse(saved, listed.pane_id, birth);
+    if (record.agentKind !== "gemini" || saved.launch === undefined || this.sweep.switches.prepareGeminiSwitch === undefined) return true;
+    const stage = await this.sweep.switches.prepareGeminiSwitch(listed, info, birth, saved.id);
+    if (stage === undefined) return false;
+    const current = await this.sweep.processInfo(listed.pane_id);
+    if (agentProcessId(current) !== birth.pid || (await this.sweep.switches.readBirth(birth.pid))?.startedAtMs !== birth.startedAtMs) return false;
+    stage();
+    return true;
   }
 
   private async foregroundMuse(saved: SavedSwitch, info: unknown): Promise<number | undefined> {
