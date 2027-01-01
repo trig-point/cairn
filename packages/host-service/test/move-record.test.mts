@@ -74,10 +74,10 @@ async function move(home: Awaited<ReturnType<typeof machines>>, names: Machines,
         await start();
       } };
   };
-  const step = (name: string): ProgramStep => {
+  const step = (name: string) => {
     let isDone = false;
     return { name, isDone: () => Promise.resolve(isDone), undo: async () => { await cutHere(`undo ${name}`); log.push(`undo ${name}`); if (options.newIsLostAt === name) state.offline = "new"; await state.during[`undo ${name}`]?.(); },
-      run: async () => { await cutHere(name); log.push(name); if (name === "stop" || name === "hold-source") state.isOldRunning = false; await state.during[name]?.(); if (state.failing === name) throw new Error(`${name} failed`); isDone = true; } };
+      run: async () => { await cutHere(name); log.push(name); if (name === "stop" || name === "hold-source") state.isOldRunning = false; await state.during[name]?.(); if (state.failing === name) throw new Error(`${name} failed`); isDone = true; } } satisfies ProgramStep;
   };
   const say = (line: string) => async () => { await cutHere(line); log.push(line); };
   const parts: { -readonly [Key in keyof RoleMoveParts]: RoleMoveParts[Key] } = { copies: { host: copy(names.host), old: copy(names.old), new: copy(names.new) }, reference: entry, entry: () => Promise.resolve(entry),
