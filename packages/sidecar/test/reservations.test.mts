@@ -11,6 +11,7 @@ import { type ManagedStartSettlement } from "@cairn/contract/fleet";
 import type { WorkflowCategory } from "@cairn/contract/tracked-work";
 import { FeedConsumer, type DaemonFeedSource, type FeedDiagnostic, type FeedEventListener, type FeedSourceLifecycle } from "../src/feed/index.ts";
 import type { readFleetOccupancy } from "../src/feed/lane-counts.ts";
+import type { AgentLaunchRecord } from "../src/feed/launch-records.ts";
 import { LeaseRegistry } from "../src/lease/index.ts";
 import { FeedLeaseRouterController, type RouterHandlerContext } from "../src/router/index.ts";
 import { ReadinessStartStore, resumeTicketLookup } from "../src/readiness-start-store.ts";
@@ -256,7 +257,8 @@ void test("waiting launch records keep their identity and refusal through recove
       pool.launches.finish(launch);
       pool.launches.recordWaitingRefusal(launch, "refused");
       pool.launches.describe(nodeId, "new-pane", { agentName: "replacement", harness: "codex" });
-      assert.deepEqual(JSON.parse(pool.launches.read(launch.id)!.record).waitingStart, { ...waitingStart, refusal: "refused" });
+      const saved = JSON.parse(pool.launches.read(launch.id)!.record) as AgentLaunchRecord;
+      assert.deepEqual(saved.waitingStart, { ...waitingStart, refusal: "refused" });
       assert.ok(pool.launches.recoverable(nodeId).some(row => row.id === launch.id));
       const occupant = { paneId: "new-pane", terminalId: "new-terminal", cairnAgentId: "new-id" };
       for (const mismatch of [{ paneId: "other" }, { terminalId: "other" }, { cairnAgentId: "other" }]) {
