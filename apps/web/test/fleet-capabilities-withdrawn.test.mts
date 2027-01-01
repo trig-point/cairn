@@ -38,7 +38,7 @@ void test("a withdrawn image offer is awaited until the machine's status answers
 });
 
 void test("a lost page connection clears a held machine reason with or without an action list", () => {
-  for (const actionCapabilities of [[], undefined] as const) {
+  for (const actionCapabilities of [undefined, [] as never[]]) {
     const source = sourceWithFeed(actionCapabilities);
     source.receive({ type: "agent.feed.status", nodeId: "machine-a", status: "feed-available",
       reason: "Reconnecting to machine-a.", ...(actionCapabilities === undefined ? {} : { actionCapabilities }) });

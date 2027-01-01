@@ -15,7 +15,8 @@ void test("a terminal opened while its connector reconnects waits and attaches b
     type: "agent.feed.status", nodeId: "orbit", status: "feed-available",
     reason: "Reconnecting to orbit.", actionCapabilities: [] });
   assert.equal(status.type, "agent.feed.status");
-  assert.equal(machineCanStreamPanes(status), false);
+  assert.ok(status.actionCapabilities);
+  assert.equal(machineCanStreamPanes({ actionCapabilities: status.actionCapabilities }), false);
   let page: Page | undefined;
   try {
     page = await mountTerminalPage(undefined, { path: "/agents/session-invoice-retry", agentFeed: {
