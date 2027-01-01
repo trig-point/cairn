@@ -323,6 +323,7 @@ export type PullRequestRound = Readonly<{
   pr: number | null;
   at: number;
   recordedAt: string;
+  serviceVersion: string | null;
   payload: Record<string, unknown>;
   result: RoundVerdict | null;
   reviewed: boolean;
@@ -338,7 +339,7 @@ function loadRoundPayloads(database: DatabaseSync, rounds: readonly ReportRound[
 
 function withRoundPayloads(rounds: readonly ReportRound[], payloads: RoundPayloads): PullRequestRound[] {
   return rounds.map((round) => ({
-    key: round.key, commit: commitOf(round.commit), pr: round.pr, at: round.at, recordedAt: round.recordedAt, result: round.result,
+    key: round.key, commit: commitOf(round.commit), pr: round.pr, at: round.at, recordedAt: round.recordedAt, result: round.result, serviceVersion: round.serviceVersion,
     payload: JSON.parse(payloads.get(round.key)!.payload_json) as Record<string, unknown>, reviewed: payloads.get(round.key)!.reviewed === 1,
   }));
 }

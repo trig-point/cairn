@@ -53,7 +53,10 @@ void test("pull readings bind conflict evidence to text and comparison without b
   state.vote = model => ({ verdict: "against", quote: model === anthropic.model ? "Muse" : opposite });
   const initial = await read(), first = initial.reasons[0]!;
   assert.equal(first.kind, "design-decision");
-  assert.equal((await read({ baseTip: next, mode: "cached" })).reasons[0]?.evidenceHash, first.evidenceHash);
+  const cached = await read({ baseTip: next, mode: "cached" });
+  assert.equal(cached.reasons[0]?.evidenceHash, first.evidenceHash);
+  assert.match(initial.verificationHash ?? "", /^[a-f0-9]{64}$/u);
+  assert.equal(cached.verificationHash, initial.verificationHash);
   assert.equal(state.calls.length, 2);
   state.authors = ["openai"]; assert.equal(initial.stillEligible?.(), false);
   state.seats.push(google);
@@ -72,7 +75,9 @@ void test("cached warming shares model work with live callers and never waits on
   const { state, read } = fixture(context);
   const started = Promise.withResolvers<void>(), vote = Promise.withResolvers<unknown>(), stopped = new AbortController();
   state.vote = () => { if (state.calls.length === 2) started.resolve(); return vote.promise; };
-  assert.equal((await read({ mode: "cached", warm: true })).reasons[0]?.kind, "design-decision-not-read");
+  const warming = await read({ mode: "cached", warm: true });
+  assert.equal(warming.reasons[0]?.kind, "design-decision-not-read");
+  assert.equal(warming.verificationHash, undefined);
   await started.promise;
   const joined = Promise.withResolvers<void>(); let lookups = 0;
   state.onCache = () => { if (++lookups === 2) joined.resolve(); };

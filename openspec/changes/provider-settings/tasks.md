@@ -422,6 +422,20 @@ A paid key is used only when somebody asks for it and is never a silent fallback
 
   The parent of the other tasks of the gateway move, with no work of its own.
 
+- [ ] 10.17 A gateway move hands "started" to an old machine that was away, and saves whether its old copy was removed or is still owed (CAI-8158)
+
+- [ ] 10.18 A gateway move changes and restores the role files under the install lock, and a break after the restore still restarts the services (CAI-8159)
+
+- [ ] 10.19 The gateway move's host repeats a restart step or its cancel until the other machine answers done or failed (CAI-8160)
+
+- [ ] 10.20 Unpacking a gateway move makes the new machine's gateways stopped from the sealed settings, under one lock, and a repeat finds what a kill left (CAI-8180)
+
+- [ ] 10.21 A gateway move packs the gateways on the old machine and unpacks them on the new one, with the containers still stopped (CAI-8151)
+
+- [ ] 10.22 A hand-built codex-lb image crosses to the new machine after the yes and proves that it runs there before the move opens (CAI-8152)
+
+- [ ] 10.23 The connector keeps using the WSL distribution that holds the gateways, also after the default one changes (CAI-8090)
+
 ## 11. The gateways stay up through updates, restarts and failures
 
 - [x] 11.1 A person can stop all gateways cleanly before WSL ends, and start them again (CAI-5323)
@@ -506,15 +520,17 @@ A paid key is used only when somebody asks for it and is never a silent fallback
 
 - [x] 12.19 The usage command and the agents' tool show how much of the Gemini accounts' five hours and week is used (CAI-7430)
 
-- [ ] 12.20 The usage command and the agents' tool show how much of the Muse account's five hours and week is used, read through CLIProxyAPI (CAI-7632)
+- [x] 12.20 The usage command and the agents' tool show how much of the Muse account's five hours and week is used, read through CLIProxyAPI (CAI-7632)
 
 - [x] 12.21 OPS (no PR): every Codex request through the gateway runs on the normal tier, also when a lane asks for fast (CAI-7860)
 
 - [x] 12.22 Cairn checks every hour for free limit resets of Codex, Gemini, Claude and Muse and says when one is announced, has landed or must be clicked (CAI-7937)
 
-- [ ] 12.23 The Usage page shows an announced Codex limit reset, with a link to the reset tracker (CAI-7938)
+- [x] 12.23 The Usage page shows an announced Codex limit reset, with a link to the reset tracker (CAI-7938)
 
 - [x] 12.24 Cairn's reset news checks a reported reset against the install's own Codex and Gemini accounts, and covers Muse when a Muse account exists (CAI-7943)
+
+- [ ] 12.25 The reset news reads the Codex lead's own posts, so an announced reset arrives first-hand (CAI-8166)
 
 ## 13. Uninstall and fresh install keep the gateways and their sign-ins
 
@@ -528,7 +544,7 @@ A paid key is used only when somebody asks for it and is never a silent fallback
 
 - [x] 13.3 An uninstall can leave the model gateways standing, with every sign-in in them (CAI-7537)
 
-- [ ] 13.4 A fresh install takes over the model gateways that an uninstall left standing, without a new sign-in (CAI-7538)
+- [x] 13.4 A fresh install takes over the model gateways that an uninstall left standing, without a new sign-in (CAI-7538)
 
 - [ ] 13.5 A gateway machine that is only a member can be uninstalled and set up again without losing the gateways' sign-ins (CAI-7576)
 
@@ -540,9 +556,9 @@ A paid key is used only when somebody asks for it and is never a silent fallback
 
 - [x] 13.10 Every key an earlier install gave out can be deleted in all three model gateways, with proof that it no longer works (CAI-7768)
 
-- [ ] 13.11 Verify gateways kept by uninstall before install or setup (CAI-8069)
+- [x] 13.11 Verify gateways kept by uninstall before install or setup (CAI-8069)
 
-- [ ] 13.12 Restore kept gateway state and sweep old machine keys before services start (CAI-8070)
+- [x] 13.12 Restore kept gateway state and sweep old machine keys before services start (CAI-8070)
 
 ## 15. An agent uses a paid key only when asked
 
@@ -591,6 +607,14 @@ A paid key is used only when somebody asks for it and is never a silent fallback
 - [x] 15.11 The start form and the guide offer a paid key for a Codex agent (CAI-7139)
 
   Starts after 15.10.
+
+## 16. Grok agents run through the gateway
+
+- [ ] 16.1 SPIKE (no PR): four research providers answer what is open about Grok 5, for the approach checks of the lanes and of the review seat (CAI-8181)
+
+- [ ] 16.2 Grok 5 lanes start behind a program Cairn supports, through CLIProxyAPI, and agent-config's Grok setup is current (CAI-8177)
+
+  Split into pull requests of at most 600 lines after the approach check. Waits for 16.1.
 
 ## Tasks that left the plan
 
@@ -723,10 +747,17 @@ Their numbers are not used again.
     { "task": "10.10", "ticket": "CAI-7299", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "10.11", "ticket": "CAI-7600", "noPr": null, "dependsOn": ["10.10"], "complexity": "standard", "gate": "none" },
     { "task": "10.12", "ticket": "CAI-7660", "noPr": null, "dependsOn": ["10.9", "10.10"], "complexity": "judgment", "gate": "none" },
-    { "task": "10.13", "ticket": "CAI-7301", "noPr": null, "dependsOn": ["10.3", "10.2", "10.4", "10.5", "10.10", "10.11", "10.6", "10.8", "10.7", "10.9"], "complexity": "judgment", "gate": "none" },
+    { "task": "10.13", "ticket": "CAI-7301", "noPr": null, "dependsOn": ["10.3", "10.2", "10.4", "10.5", "10.10", "10.11", "10.6", "10.8", "10.7", "10.9", "10.17", "10.18", "10.19", "10.20", "10.21", "10.22"], "complexity": "judgment", "gate": "none" },
     { "task": "10.14", "ticket": "CAI-7302", "noPr": null, "dependsOn": ["10.13"], "complexity": "judgment", "gate": "none" },
     { "task": "10.15", "ticket": "CAI-7303", "noPr": "OPS", "dependsOn": ["10.14"], "complexity": "judgment", "gate": "none" },
     { "task": "10.16", "ticket": "CAI-7285", "noPr": null, "dependsOn": ["10.3", "10.2", "10.4", "10.5", "10.10", "10.11", "10.12", "10.6", "10.13", "10.14", "10.15", "10.8", "10.7", "10.9"], "complexity": "judgment", "gate": "none" },
+    { "task": "10.17", "ticket": "CAI-8158", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "10.18", "ticket": "CAI-8159", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "10.19", "ticket": "CAI-8160", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "10.20", "ticket": "CAI-8180", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "10.21", "ticket": "CAI-8151", "noPr": null, "dependsOn": ["10.20"], "complexity": "judgment", "gate": "none" },
+    { "task": "10.22", "ticket": "CAI-8152", "noPr": null, "dependsOn": ["10.21"], "complexity": "judgment", "gate": "none" },
+    { "task": "10.23", "ticket": "CAI-8090", "noPr": null, "dependsOn": ["13.4"], "complexity": "judgment", "gate": "none" },
     { "task": "11.1", "ticket": "CAI-5323", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "11.2", "ticket": "CAI-6744", "noPr": null, "dependsOn": ["4.39"], "complexity": "judgment", "gate": "none" },
     { "task": "11.3", "ticket": "CAI-6807", "noPr": null, "dependsOn": ["11.2"], "complexity": "judgment", "gate": "none" },
@@ -755,6 +786,7 @@ Their numbers are not used again.
     { "task": "12.22", "ticket": "CAI-7937", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "12.23", "ticket": "CAI-7938", "noPr": null, "dependsOn": ["12.22"], "complexity": "standard", "gate": "none" },
     { "task": "12.24", "ticket": "CAI-7943", "noPr": null, "dependsOn": ["12.22"], "complexity": "standard", "gate": "none" },
+    { "task": "12.25", "ticket": "CAI-8166", "noPr": null, "dependsOn": ["12.22"], "complexity": "judgment", "gate": "none" },
     { "task": "13.1", "ticket": "CAI-6596", "noPr": null, "dependsOn": ["4.8", "4.9"], "complexity": "judgment", "gate": "none" },
     { "task": "13.2", "ticket": "CAI-6555", "noPr": null, "dependsOn": ["4.8", "4.9", "13.1"], "complexity": "judgment", "gate": "none" },
     { "task": "13.3", "ticket": "CAI-7537", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
@@ -775,7 +807,9 @@ Their numbers are not used again.
     { "task": "15.8", "ticket": "CAI-6946", "noPr": null, "dependsOn": ["15.2", "15.3"], "complexity": "judgment", "gate": "none" },
     { "task": "15.9", "ticket": "CAI-7029", "noPr": null, "dependsOn": ["15.8"], "complexity": "judgment", "gate": "none" },
     { "task": "15.10", "ticket": "CAI-6929", "noPr": null, "dependsOn": ["15.6", "15.8"], "complexity": "judgment", "gate": "none" },
-    { "task": "15.11", "ticket": "CAI-7139", "noPr": null, "dependsOn": ["15.10"], "complexity": "standard", "gate": "none" }
+    { "task": "15.11", "ticket": "CAI-7139", "noPr": null, "dependsOn": ["15.10"], "complexity": "standard", "gate": "none" },
+    { "task": "16.1", "ticket": "CAI-8181", "noPr": "SPIKE", "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "16.2", "ticket": "CAI-8177", "noPr": null, "dependsOn": ["16.1"], "complexity": "judgment", "gate": "none" }
   ]
 }
 ```
