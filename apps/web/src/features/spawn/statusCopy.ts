@@ -172,16 +172,18 @@ function reusableNotice(reason: string | undefined): string | undefined {
   }
 }
 
+function unknownStartNotice(record: SpawnRecord): string {
+  const action = "Couldn't confirm the start. Check the fleet list before trying again.";
+  const reason = startFailureReason(record.unknownReason);
+  const notice = profileRefusalNotice(reason) ?? reason;
+  const detail = notice && `${notice}${/[.!?]$/u.test(notice) ? "" : "."}`;
+  const named = record.givenName === undefined ? undefined : `Start unconfirmed: ${record.givenName}.`;
+  return [spawnDeliveredNotice(record), detail, named, action].filter(Boolean).join(" ");
+}
+
 /** The error code names a log line; the operator cannot act on it. */
 export function spawnErrorNotice(record: SpawnRecord): string {
-  if (record.status === "unknown") {
-    const action = "Couldn't confirm the start. Check the fleet list before trying again.";
-    const reason = startFailureReason(record.unknownReason);
-    const notice = profileRefusalNotice(reason) ?? reason;
-    const detail = notice && `${notice}${/[.!?]$/u.test(notice) ? "" : "."}`;
-    const named = record.givenName === undefined ? undefined : `Start unconfirmed: ${record.givenName}.`;
-    return [spawnDeliveredNotice(record), detail, named, action].filter(Boolean).join(" ");
-  }
+  if (record.status === "unknown") return unknownStartNotice(record);
   if (record.status === "reusable") {
     const notice = reusableNotice(record.errorMessage);
     if (notice !== undefined) return notice;
