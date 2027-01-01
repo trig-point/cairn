@@ -3269,7 +3269,7 @@ export class ActionExecutor {
       return;
     }
     const end = () => this.endCapturedProcesses(survivors, rootPid === undefined ? undefined : { drain: true })
-      .catch((error: unknown) => ({ ended: [], failures: [String(error)] }));
+      .catch((error: unknown): WindowsProcessEnding => ({ ended: [], failures: [String(error)] }));
     const ending = rootPid !== undefined ? await end() : await this.withinCloseReserve(entry, end);
     const left = survivors.filter((survivor) => ending?.ended.includes(survivor.pid) !== true).map((survivor) => survivor.pid);
     this.onDiagnostic(`pane ${paneId} closed; ended ${JSON.stringify(ending?.ended ?? [])} still running after the close`
