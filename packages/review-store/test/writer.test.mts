@@ -2165,6 +2165,19 @@ void test("a family of two models supplies one vote and declines stay with their
   assert.match(markdown, /glm-5\.4 \| zhipu \| .* \| HOLD \| HOLD \|/u);
 });
 
+void test("a decline for another GLM model cannot clear the only GLM HOLD", context => {
+  const { call } = storeCalls(context);
+  const runId = "panel-run-1";
+  const seats = [panelSeat("glm-gw", "VERDICT: HOLD", { askedModel: "glm-5.4" })];
+  assert.equal(call("review_run_record", panelRun({ runId, seats })).status, "recorded");
+  const decide = (reviewer: string) => call("review_findings_record", { runId, findings: [],
+    declinedHolds: [{ reviewer, reason: "fixture decline" }] });
+  const refused = decide("review.gateway.high.glm-5.3");
+  assert.equal(refused.code, "BAD_INPUT");
+  assert.match(refused.message, /review\.gateway\.high\.glm-5\.3.*a HOLD/u);
+  assert.equal(decide("review.gateway.high.glm-5.4").status, "recorded");
+});
+
 void test("legacy full coverage excludes new models from opt-in companies", () => {
   const seats = [countRun("legacy", [[sol, "SHIP"], ["sonnet", "SHIP"], ["review.muse.max.muse-future", "SHIP"]])];
   const legacy = counted(seats, { setUp: [] });

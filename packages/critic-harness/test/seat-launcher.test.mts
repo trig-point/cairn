@@ -2981,6 +2981,24 @@ void test("review credentials use the required store and Windows reports contain
   assert.equal(codex("win32")?.platform, "supported");
 });
 
+void test("review credentials retain all four built-in rows and the freshest forty derived receipts", { skip: unsupportedCredentialPlatform }, context => {
+  const directory = realpathSync.native(mkdtempSync(join(tmpdir(), "cairn-review-evidence-")));
+  context.after(() => rmSync(directory, { recursive: true, force: true }));
+  const launcher = join(directory, "fixture-cli");
+  writeFileSync(launcher, "fixture", { mode: 0o700 });
+  const digest = reviewLauncherFingerprint(launcher);
+  const reading = { policy: "allowed", version: "qualified", login: "unqualified" } as const;
+  const derived = Array.from({ length: 42 }, (_unused, index) => `review.claude.high.fixture-${String(index).padStart(2, "0")}`);
+  const builtIn = ["codex-gpt-6.2-sol", "sonnet", "conventions", "musewonder-1.0"];
+  for (const seat of builtIn) recordReviewCredentials(directory, seat, { reading, launcher, digest, at: 1 });
+  for (const [index, seat] of derived.entries()) {
+    recordReviewCredentials(directory, seat, { reading, launcher, digest, at: 50 + index });
+  }
+  const rows = readReviewCredentials(directory, process.platform, 101, { home: directory, codex: launcher, claude: launcher });
+  assert.deepEqual(rows.map(row => row.seat), [...builtIn, ...derived.slice(2).reverse()]);
+  assert.equal(rows.find(row => row.seat === "sonnet")?.ageMs, 100);
+});
+
 void test("trace reader names the file and line of a partial or malformed record", () => {
   const directory = mkdtempSync(join(tmpdir(), "cairn-judge-trace-"));
   try {

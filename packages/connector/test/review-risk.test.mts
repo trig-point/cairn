@@ -8,6 +8,7 @@ import type { CairnConfig } from "@cairn/contract/config";
 import type { MergeReviewsInput } from "@cairn/contract/review-history-tools";
 import { hostReviewRequest, prepareReviewHistoryRelay, REVIEW_HISTORY_PROTOCOL_VERSION, type ReviewHistoryServeOperation } from "@cairn/contract/fleet";
 import { checkReviewHistory, createReviewHistory, openReviewHistory, ReviewHistoryError, openReviewRoundWriter } from "@cairn/review-store";
+import { defaultReviewFastSeatIds } from "@cairn/critic-harness";
 import { RISK_RULES, SCORE_VERSION, type StoredRiskAnswer } from "@cairn/review-store/risk";
 import { createReviewHistoryHost } from "../src/review-history-host.ts";
 import { KEPT } from "../src/review-risk.ts";
@@ -589,6 +590,19 @@ void test("a capped comparison cannot use today's README-only pull request to ap
   assert.ok(reply.outcome === "tool-result", JSON.stringify(reply));
   const { code } = JSON.parse((reply.result.content[0] as unknown as { text: string }).text) as { code?: string };
   assert.deepEqual([answer.state, answer.mergeBase, code], ["could-not-decide", null, "PANEL_NEEDED"]);
+});
+
+void test("the risk answer uses the default fast roster when the legacy rule differs", async context => {
+  const original = RISK_RULES.quickSeats;
+  Object.defineProperty(RISK_RULES, "quickSeats", { value: ["sonnet"] });
+  context.after(() => Object.defineProperty(RISK_RULES, "quickSeats", { value: original }));
+  const host = setup(context, true);
+  await host.ask({ commit: commit("a"), pr: 1 });
+  await host.until(() => host.rows().length === 1);
+  const answer = await host.ask({ commit: commit("a"), pr: 1 });
+  assert.equal(answer.state, "answered");
+  assert.notDeepEqual(defaultReviewFastSeatIds, RISK_RULES.quickSeats);
+  assert.deepEqual(answer.quickSeats, defaultReviewFastSeatIds);
 });
 
 void test("no panel is stored only with the switch on, and only for the text change, base and merge base the host judged", async (context) => {

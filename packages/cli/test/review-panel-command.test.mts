@@ -13,7 +13,7 @@ import { text } from "node:stream/consumers";
 import { type CairnConfig } from "@cairn/contract/config";
 import { buildMemberInstallConfig } from "@cairn/contract/install-config";
 import test, { type TestContext } from "node:test";
-import { classifyCompletedReview, optInReviewSeatIds, pausedSeatIds, provisionReviewAdmission, ReviewAdmission, reviewPanelProfile, refusePausedSeats, createCredentialDirectory, writeOwnerCredential, reviewSeatScratchRoot, reviewPanelRoster, resolveReviewRoster, type ReviewAdmissionService, type ReviewProfileInput } from "@cairn/critic-harness";
+import { classifyCompletedReview, fallbackReviewRoster, optInReviewSeatIds, pausedSeatIds, provisionReviewAdmission, ReviewAdmission, reviewPanelProfile, refusePausedSeats, createCredentialDirectory, writeOwnerCredential, reviewSeatScratchRoot, reviewPanelRoster, resolveReviewRoster, type ReviewAdmissionService, type ReviewProfileInput } from "@cairn/critic-harness";
 import { activateReviewAdmission, verifyReviewAdmissionCutover } from "../src/review-panel/activate.ts";
 import { parseApproachOptions } from "../src/review-panel/approach.ts";
 import { superviseReviewCalibration } from "../src/review-panel/calibration-supervisor.ts";
@@ -2320,16 +2320,33 @@ emit("run.terminal.completed", { terminal: "completed", reason: null, text: "Che
   assert.deepEqual(mixedStored.seats.filter(entry => museIds.includes(entry.seatId))
     .map(entry => [entry.seatId, entry.status, entry.votes]),
     [["musewonder-1.0", "signed_out", false], ["muse-ember-1.1", "reviewed", true]]);
+});
 
+void test("a signed-out enabled reviewer keeps its unknown setup answer in the stored run", posix, async context => {
+  const fixture = await storedRunFixture(context);
+  const signedOut = "musewonder-1.0";
+  const index = fallbackReviewRoster.findIndex(row => row.seat.id === signedOut);
+  const original = fallbackReviewRoster[index];
+  assert.ok(original);
+  fallbackReviewRoster[index] = { ...original, selection: "default" };
+  context.after(() => { fallbackReviewRoster[index] = original; });
+  const museDir = join(process.env.XDG_CONFIG_HOME!, "muse");
+  mkdirSync(museDir, { recursive: true, mode: 0o700 });
+  writeFileSync(join(museDir, "auth.json"), JSON.stringify({ providers: { meta: { mechanism: "oauth", storage: "file" } } }), { mode: 0o600 });
+  installStandInMuse(process.env.PATH!.split(delimiter)[0]!, `
+console.error("missing meta credentials: run muse login");
+process.exit(1);
+`);
   const badConfig = join(process.env.XDG_CONFIG_HOME!, "cairn", "config.json");
   mkdirSync(dirname(badConfig), { recursive: true });
   writeFileSync(badConfig, "{not valid json");
-  context.after(() => rmSync(badConfig, { force: true }));
-  const unreadable = await fixture.run("unreadable-muse-out", "--include", "musewonder-1.0,muse-ember-1.1");
-  assert.equal(unreadable.exitCode, 0, fixture.errors.join(""));
-  const unreadableStored = fixture.sent.find(({ arguments: run }) => run.runId === "unreadable-muse-out")!.arguments;
-  assert.ok(unreadableStored.setUp!.length > 0);
-  assert.ok(unreadableStored.setUp!.every(entry => entry.state === "unknown"));
+  const runId = "unreadable-muse-out";
+  assert.equal((await fixture.run(runId, "--include", signedOut)).exitCode, 2, fixture.errors.join(""));
+  const stored = fixture.sent.find(({ arguments: run }) => run.runId === runId)?.arguments;
+  const seat = stored?.seats.find(seat => seat.seatId === signedOut);
+  assert.deepEqual([seat?.cannotRunHere, seat?.status], [true, "signed_out"]);
+  assert.equal(stored?.setUp?.find(entry => entry.seatId === signedOut)?.state, "unknown");
+  assert.ok(stored?.setUp?.every(entry => entry.state === "unknown"));
 });
 
 void test("refuses configured API seats before admission when credential handoff is missing, while allowing CLI-only rounds", async context => {
