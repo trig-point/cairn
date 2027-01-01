@@ -452,7 +452,7 @@ async function waitForBriefInput(plane: PlaneConnection, target: Target, fromInd
       if (message.type === "agent.gone") throw new Error("Agent exited before replying.");
       if (message.type !== "agent.state") return undefined;
       if (message.sessionId !== target.sessionId) throw new Error("Agent session changed after its brief.");
-      return message.state !== "running" && message.state !== "unknown" ? message : undefined;
+      return message.state !== "running" && message.state !== "unknown" && message.state !== "blocked" && message.state !== "question" ? message : undefined;
     }, signal, fromIndex);
     const history = plane.history();
     // Recheck the batch so an older waiting reading cannot hide a later running or unknown one.

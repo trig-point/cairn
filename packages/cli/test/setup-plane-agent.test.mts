@@ -898,10 +898,7 @@ for (const [name, briefTranscript, reason] of [
   ["departed", "gone", "Agent exited before replying"],
   ["cancelled", { items: [] }, "Brief cancelled"],
   ["changed session", { items: [reply({ text: "READY" })] }, "Initial brief session changed"],
-  ["blocked", { items: [reply({ text: "READY" })] }, "Agent cannot accept a marker after its brief (blocked)"],
-  ["question", { items: [reply({ text: "READY" })] }, "Agent cannot accept a marker after its brief (question)"],
 ] as const) void test(`${name} brief fails before any marker`, SOCKET_TEST, async () => withPlane({ briefTranscript,
-  ...(name === "blocked" || name === "question" ? { readingAfterBrief: name } : {}),
   ...(name === "changed session" ? { readingAfterBrief: "waiting", sessionAfterBrief: "other-session", kill: "refused" } : {}) }, async ({ plane, runtime }) => {
   const controller = new AbortController();
   const result = await checkPlaneAgent(INPUT, {}, { ...runtime, signal: AbortSignal.any([runtime.signal!, controller.signal]),
@@ -912,6 +909,46 @@ for (const [name, briefTranscript, reason] of [
   assert.equal(markers(plane).length, 0); assert.equal(result.reason?.includes("do not resend"), false);
   assert.equal(result.cleanup, name === "changed session" ? "unconfirmed" : "gone", result.cleanupReason);
 }));
+
+void test("a brief answer waits for a blocked or questioned agent to be ready", SOCKET_TEST, async () => {
+  for (const state of ["blocked", "question"] as const) for (const clears of [true, false]) {
+    const clock = new SteppedClock();
+    const observed = Promise.withResolvers<void>();
+    let pageRead = false;
+    let reads = 0;
+    let plane!: FakePlane;
+    const openPlane: OpenPlaneConnection = async (endpoint, signal) => {
+      const connection = await openPlaneConnection(endpoint, signal);
+      return { ...connection, waitFor: (match, waitSignal, fromIndex) => connection.waitFor(message => {
+        const result = match(message);
+        if (message.type === "transcript.page" && message.items.some(item => item.kind === "agent" && item.text === "READY") && result !== undefined) pageRead = true;
+        if (pageRead && message.type === "agent.state" && message.state === state) observed.resolve();
+        return result;
+      }, waitSignal, fromIndex) };
+    };
+    await withPlane({ onRequest: message => {
+      if (message.type === "transcript.read" && ++reads === 1) plane.broadcast({ ...GONE, type: "agent.state", name: planeAgentCheckName(NONCE),
+        parentAgentId: null, questionId: state === "question" ? "question-lane" : null, state });
+    }, requestReplies: message => message.type === "transcript.read" && reads === 1
+      ? [{ type: "transcript.page", requestId: message.requestId, nodeId: message.nodeId, sessionId: message.sessionId,
+        items: [reply({ text: "READY" })], cursor: "1", reachedEnd: true }] : undefined }, async world => {
+      plane = world.plane;
+      const pending = checkPlaneAgent({ ...INPUT, kind: "claude" }, {}, { ...world.runtime, openPlane, blockedClock: clock });
+      await Promise.race([observed.promise, pending.then(result => assert.fail(`Blocked state was not read: ${JSON.stringify(result)}`))]);
+      if (clears) plane.broadcast({ ...GONE, type: "agent.state", name: planeAgentCheckName(NONCE), parentAgentId: null, questionId: null, state: "waiting" });
+      else {
+        clock.advance(INPUT_READING_WAIT_MILLISECONDS - 1);
+        assert.equal(clock.callbacks.size, 1);
+        clock.advance(1);
+      }
+      const result = await pending;
+      assert.equal(result.ok, clears, result.reason);
+      assert.equal(result.cleanup, "gone", result.cleanupReason);
+      if (!clears) assert.equal(result.reason, `${INPUT.machine} claude brief: the agent waits for an answer on its screen`);
+      assert.equal(markers(plane).length, clears ? 1 : 0);
+    });
+  }
+});
 
 void test("generated run names satisfy Herdr's constraint and differ across full UUID nonces", SOCKET_TEST, async () => {
   const names = new Set<string>();
