@@ -615,7 +615,7 @@ export class RemoteInputPort implements DaemonInputPort {
     if (held !== undefined) return held;
     if (sessionCommand) return sessionCommandError(outcome, reasonText);
     const guardRefusal = outcome === "refused" && action === "agent.prompt"
-      ? promptGuardRefusalText(reasonText, payload.delivery !== undefined)
+      ? promptGuardRefusalText(reasonText, payload.delivery !== undefined || imageAnswer === true)
       : undefined;
     if (guardRefusal !== undefined) {
       if (imageAnswer === true) return new PromptAttachmentRefusal(guardRefusal, "operator-session-required");
@@ -801,8 +801,8 @@ const PROMPT_GUARD_REFUSALS: ReadonlyMap<string, string> = new Map([
   ["daemon-refused", "the agent is waiting for interactive input"],
 ]);
 
-function promptGuardRefusalText(reasonText: string, hasDelivery: boolean): string | undefined {
-  if (hasDelivery && reasonText === "prompt-composer-unconfirmed") return NO_COMPOSER_TEXT;
+function promptGuardRefusalText(reasonText: string, genericComposer: boolean): string | undefined {
+  if (genericComposer && reasonText === "prompt-composer-unconfirmed") return NO_COMPOSER_TEXT;
   return PROMPT_GUARD_REFUSALS.get(reasonText);
 }
 

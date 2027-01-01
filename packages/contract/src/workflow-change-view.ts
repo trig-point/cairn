@@ -61,6 +61,7 @@ export const workflowChangeDiscardResponseSchema = z.strictObject({ outcome: z.l
 
 /** The digest of the view the operator read, so nothing else can be sent. */
 export const workflowChangePressRequestSchema = z.strictObject({ id: z.string().min(1), version: z.int().positive(), digest: z.string().min(1) });
+export type WorkflowChangePressRequest = z.infer<typeof workflowChangePressRequestSchema>;
 export const workflowChangePressResponseSchema = z.discriminatedUnion("outcome", [
   z.strictObject({ outcome: z.literal("github"), url: z.url({ protocol: /^https$/u, hostname: /^github\.com$/u }) }),
   z.strictObject({ outcome: z.literal("refused"), reason: z.string() }),

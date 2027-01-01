@@ -3,7 +3,7 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { GITHUB_WEB_ORIGIN, GITHUB_WORKFLOW_PUSH_CALLBACK_PATH, type StoredWorkflowChange } from "@cairn/contract";
 import {
-  WORKFLOW_CHANGES_PAGE_PATH, type WorkflowChangePressResponse, type WorkflowChangeRemovedResponse, type WorkflowPress,
+  WORKFLOW_CHANGES_PAGE_PATH, type WorkflowChangePressRequest, type WorkflowChangePressResponse, type WorkflowChangeRemovedResponse, type WorkflowPress,
   type WorkflowSending, type WorkflowUnproven,
 } from "@cairn/contract/workflow-change-view";
 import type { FenceReadinessTimer } from "./connector-uplink/fence-readiness.ts";
@@ -145,8 +145,11 @@ export class WorkflowPresses {
     return { pressId: left.id, settingsUrl: SETTINGS_URL, ...(problem ? { problem } : {}) };
   }
 
-  /** Undefined once the operator's sign-in ended. */
-  public async begin(change: StoredWorkflowChange, digest: string, by: string, live: () => boolean, local?: WorkflowApprovalPage): Promise<WorkflowChangePressResponse | undefined> {
+  /** Undefined once the sign-in or confirmation is no longer valid. */
+  public async begin({ id, version, digest }: WorkflowChangePressRequest, by: string, live: () => boolean, local?: WorkflowApprovalPage): Promise<WorkflowChangePressResponse | undefined> {
+    if (!live()) return undefined;
+    const change = this.options.changes.read(id, version);
+    if (change === undefined) return { outcome: "refused", reason: CHANGED };
     const settle = await this.options.lookUp(change);
     const app = await this.app(change.repository, local);
     const account = app === undefined ? NOT_SET_UP : await this.options.account(ownerOf(change.repository));
@@ -154,12 +157,12 @@ export class WorkflowPresses {
     const answer = settle();
     const blocked = this.blocked();
     if (blocked !== undefined) return { outcome: "refused", reason: blocked };
-    if (this.options.changes.read(change.id, change.version) === undefined || answer.outcome !== "view" || answer.view.digest !== digest) {
+    if (this.options.changes.read(id, version) === undefined || answer.outcome !== "view" || answer.view.digest !== digest) {
       return { outcome: "refused", reason: CHANGED };
     }
     if (app === undefined || typeof account === "string") return { outcome: "refused", reason: typeof account === "string" ? account : NOT_SET_UP };
-    const { id: changeId, version, repository, branch, ticket, reason, ownerName } = change;
-    const subject = { kind: "send", changeId, version, digest, repository, branch, ticket, reason, handedInBy: ownerName } as const;
+    const { repository, branch, ticket, reason, ownerName } = change;
+    const subject = { kind: "send", changeId: id, version, digest, repository, branch, ticket, reason, handedInBy: ownerName } as const;
     return this.open({ ...subject, accountId: account.id, login: account.login }, by, app, local);
   }
 
